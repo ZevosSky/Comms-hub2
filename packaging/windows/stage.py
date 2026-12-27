@@ -34,7 +34,11 @@ def main():
         sys.exit(f"{out} already exists")
     files = {exe: "comms-hub.exe", sdk / "build/native/x64/WebView2Loader.dll": "WebView2Loader.dll"}
     files |= {qt / "plugins" / kind / f"{name}.dll": f"plugins/{kind}/{name}.dll" for kind, names in PLUGINS.items() for name in names}
-    if missing := [str(f) for f in files if not f.exists()]:
+    # Texts that have to come along with Qt and with the loader.
+    ours = Path(__file__).resolve().parents[1] / "licenses"
+    texts = {ours / "GPL-3.0.txt": "GPL-3.0.txt", ours / "LGPL-3.0.txt": "LGPL-3.0.txt",
+             sdk / "LICENSE.txt": "WebView2-LICENSE.txt", sdk / "NOTICE.txt": "WebView2-NOTICE.txt"}
+    if missing := [str(f) for f in [*files, *texts] if not f.exists()]:
         sys.exit("Missing: " + ", ".join(missing))
     todo, seen = list(files), set()
     while todo:
@@ -46,17 +50,20 @@ def main():
             if source:  # Anything else is part of Windows.
                 files[source] = name
                 todo.append(source)
+    files |= {source: f"licenses/{name}" for source, name in texts.items()}
     for source, target in files.items():
         (out / target).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, out / target)
     (out / "qt.conf").write_text("[Paths]\nPrefix = .\nPlugins = plugins\n")
     (out / "THIRD-PARTY.md").write_text(
         "# Third-party software in this package\n\n"
-        "| Part | License | Source |\n| --- | --- | --- |\n"
+        "| Part | Licence | Source |\n| --- | --- | --- |\n"
         "| Qt 6 (Core, Gui, Widgets, Network, Svg, Image Formats) | LGPL-3.0-only | https://download.qt.io |\n"
         "| libwebp, inside qwebp.dll | BSD-3-Clause | https://chromium.googlesource.com/webm/libwebp |\n"
-        "| WebView2Loader.dll | Microsoft WebView2 SDK license (BSD-style) | https://www.nuget.org/packages/Microsoft.Web.WebView2 |\n\n"
-        "Qt is linked dynamically. You may replace the Qt DLLs with your own build of the same version.\n")
+        "| WebView2Loader.dll | Microsoft WebView2 SDK licence (BSD-style) | https://www.nuget.org/packages/Microsoft.Web.WebView2 |\n\n"
+        "The texts are in the folder licenses. Qt is linked dynamically: you may replace the Qt DLLs with your own build of\n"
+        "the same version. Qt contains code of other projects, which it lists with their licences at\n"
+        "https://doc.qt.io/qt-6/licenses-used-in-qt.html.\n")
 
     names = sorted(str(p.relative_to(out)).replace("/", "\\") for p in out.rglob("*") if p.is_file())
     dirs = sorted({str(p.relative_to(out)).replace("/", "\\") for p in out.rglob("*") if p.is_dir()}, key=len, reverse=True)

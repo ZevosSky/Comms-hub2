@@ -61,7 +61,7 @@ Section
   WriteRegDWORD HKCU "${UNINST}" "NoRepair" 1
 SectionEnd
 
-; Settings and sign-ins under %APPDATA% are the user's and are left alone. Only files this installer
+; Settings and sign-ins under %LOCALAPPDATA% are the user's and are left alone. Only files this installer
 ; wrote are removed: the generated list, never "everything in the folder".
 Section "Uninstall"
   Call un.WaitForClose

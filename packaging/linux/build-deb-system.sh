@@ -2,7 +2,7 @@
 # Builds comms-hub with this distribution's own Qt WebEngine (6.8 or later) and packs it as a .deb for this release.
 #   build-deb-system.sh <output folder>
 # The better choice where it works: the engine comes with H.264 and AAC, which video calls and streams use, and gets its
-# security fixes from the distribution. The package itself is only a few MB.
+# security fixes from the distribution. The package itself is under 1 MB.
 # Needs: cmake ninja-build g++ dpkg-dev qt6-base-dev qt6-svg-dev qt6-webengine-dev. Not root.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -28,4 +28,4 @@ depends=$(cd "$source" && dpkg-shlibdeps -O "$root/usr/bin/comms-hub" | sed -n '
 # Loaded at run time, so nothing in the program names them: the X11 and Wayland plug-ins, the SVG icons and WebP pictures.
 # "+" sorts above the bundled package, which has the bare version: moving from that one to this one is an upgrade.
 make_deb "$root" "$out/${name}_${version}_${release}_amd64.deb" "$version+$release" \
-    "$depends, qt6-qpa-plugins, qt6-wayland, qt6-svg-plugins, qt6-image-formats-plugins"
+    "$depends, qt6-qpa-plugins, qt6-wayland, qt6-svg-plugins, qt6-image-formats-plugins" "hunspell-en-us | hunspell-dictionary"

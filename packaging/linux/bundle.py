@@ -82,10 +82,7 @@ def copy_licenses(qt, sources, out):
         rows.append(f"| {name} {package['version']} | {package['license']} | {about.get('home', '')} | {recipe} | {', '.join(sorted(files))} |\n")
 
     # The LGPL of Qt and the exception of the GCC libraries both build on this text, which those packages leave out.
-    gpl = next((Path(p["extracted_package_dir"]) / "info/licenses/COPYING" for p in packages if p["name"] == "patchelf"), None)
-    if not gpl or "Version 3, 29 June 2007" not in gpl.read_text()[:200]:
-        sys.exit("the text of the GPL 3 is not where it was, in the package patchelf")
-    shutil.copyfile(gpl, out / "GPL-3.0.txt")
+    shutil.copyfile(Path(__file__).resolve().parents[1] / "licenses/GPL-3.0.txt", out / "GPL-3.0.txt")
     notice = (Path(__file__).parent / "THIRD-PARTY.md").read_text(encoding="utf-8")
     (out / "THIRD-PARTY.md").write_text(notice + "".join(rows), encoding="utf-8")
 

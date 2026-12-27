@@ -151,8 +151,8 @@ comms-hub [--hidden] [--profile-dir <path>] [--self-test] [--version] [--help]
 - `profiles`: one browser profile per app, with its cookies and cache. **Whoever can read this folder can use your
   accounts.** On Linux only your user can open it.
 
-"Remove app" can delete that app's profile as well. If Comms Hub ends before Edge has deleted it, it finishes at the next
-start. Uninstalling leaves the folder; delete it to remove everything.
+"Remove app" can delete that app's profile as well. If Comms Hub ends before that is done, it finishes at the next start.
+Uninstalling leaves the folder; delete it to remove everything.
 
 ## Security
 
@@ -171,18 +171,23 @@ The pages are treated as untrusted, even the ones you signed in to.
     If that site fills the whole page or pop-out, the yes lasts until the page is closed or reloaded.
   - An app can ask three times a minute, and only while you are looking at it; its pop-outs only while the app is open in
     the main window or the dock as well. What you have allowed goes on in the background.
-  - A question ignores clicks and keys for half a second whenever it comes to the front, so that a stray click does not
-    answer it.
+  - A question ignores clicks and keys for half a second whenever it comes to the front, and as long as a row of them goes
+    on, so that a stray click does not answer it.
   - "Reset site permissions" makes every other site ask again. One that is recording goes on until it stops or you reload
     the app.
 - **Boxes a page opens** name the site that opened them. On Linux a site inside another page cannot ask you to type
   something: that is refused, and the app says so.
+- **Files.** A page gets the files you choose for it and no others. On Linux, choosing a whole folder asks once more, with
+  Cancel as the default, because the page gets everything in it. The pickers with which a page can keep access to your
+  files and folders are off there.
+- **Full screen** names the site that fills the screen. Esc leaves it, and it ends by itself when a question appears.
 - **Where a page is.** The sidebar shows the site a page is really on. When that is neither the app's own site nor a
   known sign-in page, a line above the page says so.
 - **Links.** A window opened by an app stays in the app only for its own site and for known sign-in providers. Other web
   links go to your browser, and `mailto:` and `tel:` to the program your system uses for them. A link to any other
-  program (`msteams:`) asks each time. `file:`, `javascript:` and others that can do damage are blocked. All of it is
-  rate-limited per app.
+  program (`msteams:`) asks each time. `file:`, `javascript:` and others that can do damage are blocked, and so are
+  windows for pages that have no address of their own (`blob:`): you get a message instead. All of it is rate-limited per
+  app.
 - **Without a click** nothing opens in your browser, in another program or as an empty window, and an app that is not on
   screen opens no window at all. The title row says once what was refused, with a button to open it; for an app in the
   background it is only counted.
@@ -195,7 +200,8 @@ The pages are treated as untrusted, even the ones you signed in to.
 - **Updates.** The app asks GitHub for the latest version number and offers the release page. It never downloads or
   installs anything.
 - **One copy.** A second start only tells the first one to show itself, on Wayland together with the token that lets a
-  window come to the front. That is the only message the local socket understands, and only your user can reach it.
+  window come to the front. That is the only message the local socket understands, and only your user can reach it. When
+  the first one is just ending, the second waits for that and then starts.
 - **Engine switches** from the environment that weaken Chromium (remote debugging, no sandbox) are removed at start.
 
 What it cannot do: protect you from a service itself, or from another program that runs as your user.

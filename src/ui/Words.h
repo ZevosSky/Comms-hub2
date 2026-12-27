@@ -22,6 +22,7 @@ bool hasReminders(const Service& service);                ///< Google Calendar: 
 
 QString trouble(const ServiceRow& row);                   ///< "offline, trying again", or empty when all is normal.
 QString reason(const ServiceRow& row, bool isOpen);       ///< Why it is awake or silent: only the first reason, often none.
+QString didNotLoad(const ServiceState& state);            ///< Why there is no page and what to do, below "Teams didn't load".
 /** What sleeping would lose: "in a call or sharing", "unsent message", "unsaved changes", or empty. Stands in place of "Sleep". */
 QString wouldLose(const ServiceRow& row);
 QString refusal(Protection why);                          ///< The same as the end of a sentence: "it is in a call or sharing".

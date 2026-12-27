@@ -556,8 +556,9 @@ void HubApp::presentPage()
         else
         {
             content.title = state.offline ? u"Can't reach "_s + name : name + u" didn't load"_s;
-            content.body = state.offline ? u"You seem to be offline. Comms Hub keeps trying."_s : u"Check your connection, then try again."_s;
-            if (!state.offline) { content.error = state.error; } // "net::ERR_…" says no more than the heading does.
+            content.body = words::didNotLoad(state);
+            // While offline, "net::ERR_…" says no more than the heading does.
+            if (!state.offline && content.body != state.error) { content.error = state.error; }
             content.offer = PagePlaceholder::Offer::Retry;
         }
     }

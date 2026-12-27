@@ -568,6 +568,8 @@ private slots:
     void waitsForTheFirstDocument();
     void anArrivingPageTakesTheFocusOnlyFromWhereItWas();
     void explainsAPageThatIsOffline();
+    void saysWhyAPageDidNotLoad_data();
+    void saysWhyAPageDidNotLoad();
     void saysThatSleepingCalendarsStaySilent();
     void welcomesUsersOfThePreviousApp();
     void selectionSurvivesRestart();
@@ -1548,6 +1550,37 @@ void TestAppHub::explainsAPageThatIsOffline()
     Fixture::settle();
     QVERIFY(shows(u"one didn't load"_s));
     QVERIFY(shows(u"The site sent nothing."_s));
+}
+
+void TestAppHub::saysWhyAPageDidNotLoad_data()
+{
+    QTest::addColumn<LoadFailure>("kind");
+    QTest::addColumn<QString>("error");
+    QTest::addColumn<QString>("text");
+    QTest::newRow("certificate") << LoadFailure::Certificate << u"net::ERR_CERT_DATE_INVALID"_s
+                                 << u"The connection is not private. Check the computer's clock, or sign in to this network first."_s;
+    QTest::newRow("redirects") << LoadFailure::Redirects << u"net::ERR_TOO_MANY_REDIRECTS"_s
+                               << u"The site keeps sending the page in circles. Signing in again often helps."_s;
+    QTest::newRow("in words") << LoadFailure::Other << u"The site refused the request."_s << u"The site refused the request."_s;
+    QTest::newRow("a code") << LoadFailure::Other << u"net::ERR_INVALID_RESPONSE"_s << u"Comms Hub keeps trying."_s;
+}
+
+void TestAppHub::saysWhyAPageDidNotLoad()
+{
+    QFETCH(LoadFailure, kind);
+    QFETCH(QString, error);
+    QFETCH(QString, text);
+    Fixture hub;
+    hub.page(u"one"_s)->reportFailure(kind, error);
+    Fixture::settle();
+    const auto shown = [&](const QString& part)
+    {
+        return std::ranges::count_if(hub.app->mainWindow()->findChildren<Label*>(), [&](const Label* label) { return label->isVisible() && label->text().contains(part); });
+    };
+    QCOMPARE(shown(u"one didn't load"_s), 1);
+    QCOMPARE(shown(text), 1);
+    QCOMPARE(shown(error), 1); // The engine's own reason, once.
+    QCOMPARE(shown(u"Check your connection"_s), 0);
 }
 
 void TestAppHub::saysThatSleepingCalendarsStaySilent()

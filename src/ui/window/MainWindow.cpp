@@ -96,7 +96,7 @@ public:
     }
 
     void showStatus(const QString& text, Tone tone, const StatusAction& action) override { m_messages->show(text, tone, action); }
-    void openFind() override { m_pages->openFind(); }
+    bool openFind() override { return m_pages->openFind(); }
     void setFindResult(int active, int total) override { m_pages->setFindResult(active, total); }
 
     void render(const HubSnapshot& snapshot) override

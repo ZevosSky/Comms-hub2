@@ -1288,6 +1288,16 @@ void View::find(const QString& text, bool forward)
     m_find->Start(options.get(), started.get());
 }
 
+void View::pressFind()
+{
+    if (m_stage != Stage::Ready) { return; }
+    // Not a key of the keyboard, so it does not come by onKey().
+    constexpr LPCWSTR Down = L"{\"type\":\"rawKeyDown\",\"modifiers\":2,\"windowsVirtualKeyCode\":70,\"code\":\"KeyF\",\"key\":\"f\"}";
+    constexpr LPCWSTR Up = L"{\"type\":\"keyUp\",\"modifiers\":2,\"windowsVirtualKeyCode\":70,\"code\":\"KeyF\",\"key\":\"f\"}";
+    m_page->CallDevToolsProtocolMethod(L"Input.dispatchKeyEvent", Down, nullptr);
+    m_page->CallDevToolsProtocolMethod(L"Input.dispatchKeyEvent", Up, nullptr);
+}
+
 void View::onFindChanged()
 {
     if (m_findText.isEmpty()) { return; }

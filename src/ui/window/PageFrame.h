@@ -71,7 +71,7 @@ public:
 
     PageArea& area() { return *m_area; }
     void render(const HubSnapshot& snapshot);
-    void openFind();
+    bool openFind();                                        ///< See PageHost.
     void closeFind();
     bool isFindOpen() const { return m_findOpen; }
     void setFindResult(int active, int total);

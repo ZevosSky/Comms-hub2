@@ -48,6 +48,7 @@ public:
     bool isAudible() const override;
     void setZoom(double factor) override;
     void find(const QString& text, bool forward) override;
+    void pressFind() override;
     void openDevTools() override;
     void focusPage() override;
     void forgetPermissions() override;

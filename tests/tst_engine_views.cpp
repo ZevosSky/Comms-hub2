@@ -2082,6 +2082,34 @@ private slots:
         QCOMPARE(never, QStringList());
     }
 
+    void ctrlFCanBeMeantForThePage()
+    {
+        struct Around : QObject
+        {
+            int keys = 0;
+            bool eventFilter(QObject*, QEvent* event) override { keys += event->type() == QEvent::KeyPress ? 1 : 0; return false; }
+        } around;
+        m_site->page(u"/search"_s, "<title>0</title><script>onkeydown = (e) => { if (e.key !== 'Shift' && e.key !== 'Control') { document.title = [e.key, e.code, e.ctrlKey, e.isTrusted].join(); } }</script>" + InputProbe);
+        Shown view(makeView());
+        LOAD(view, m_site->url(u"/search"_s));
+        QVERIFY(acceptsInput(*view.view));
+        m_delegate.keys.clear();
+        m_delegate.swallow = Qt::Key_F;
+        QTest::keyClick(inputOf(*view.view), Qt::Key_F, Qt::ControlModifier);
+        QTest::qWait(200);
+        QCOMPARE(view->title(), u"ready"_s);
+        QCOMPARE(m_delegate.keys.count(Qt::Key_F), 1);
+        view.window.installEventFilter(&around);
+        view->pressFind();
+        QTRY_VERIFY(view->title() != u"ready"_s);
+#if __has_include(<QWebEngineView>)
+        QCOMPARE(view->title(), u"f,KeyF,true,true"_s);
+#endif
+        QCOMPARE(m_delegate.keys.count(Qt::Key_F), 1); // The app has had it already.
+        QTest::qWait(200);
+        QCOMPARE(around.keys, 0); // Nor does it hear of a key that the page has no use for.
+    }
+
     void focusReachesThePage()
     {
         m_site->page(u"/focus"_s, "<title>0</title><input><script>setInterval(() => { document.title = document.hasFocus(); }, 50)</script>");

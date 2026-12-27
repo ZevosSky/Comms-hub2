@@ -125,6 +125,7 @@ public:
 
     virtual void setZoom(double factor) = 0;
     virtual void find(const QString& text, bool forward) = 0; ///< Empty text clears the highlight.
+    virtual void pressFind() {} ///< Gives the page a Ctrl+F of its own. Many apps have a search that finds more than the page shows.
     virtual void openDevTools() = 0;
     virtual void focusPage() = 0;
 

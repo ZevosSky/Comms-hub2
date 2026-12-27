@@ -402,6 +402,11 @@ void QtWebView::handleZoom(double factor)
     emit zoomChanged(m_zoom);
 }
 
+void QtWebView::pressFind()
+{
+    m_live->view().pressFind();
+}
+
 void QtWebView::find(const QString& text, bool forward)
 {
     m_live->page().findText(text.left(MaxFindLength), forward ? QWebEnginePage::FindFlags() : QWebEnginePage::FindBackward);

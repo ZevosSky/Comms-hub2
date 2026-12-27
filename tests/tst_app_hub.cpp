@@ -35,6 +35,7 @@
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLineEdit>
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QProcess>
@@ -2473,8 +2474,34 @@ void TestAppHub::handlesShortcuts()
     QTest::keyClick(hub.app->mainWindow(), Qt::Key_1, Qt::ControlModifier);
     QTRY_COMPARE(hub.app->config().config().settings.activeServiceId, u"one"_s);
 
-    // In a pop-out they concern the pop-out.
+    // Ctrl+F opens our bar, and pressed there once more it goes to the page, which may have a search of its own.
+    const auto typesInBar = [&] { return qobject_cast<QLineEdit*>(hub.app->mainWindow()->focusWidget()) != nullptr; };
     page->reportCommit(OneHome);
+    QTRY_COMPARE(hub.app->mainWindow()->focusWidget(), page->widget());
+    QVERIFY(hub.app->keyPressed(*page, Qt::Key_F, Qt::ControlModifier, false));
+    QTRY_VERIFY(typesInBar());
+    QCOMPARE(page->findKeys, 0);
+    QTest::keyClick(hub.app->mainWindow()->focusWidget(), Qt::Key_F, Qt::ControlModifier);
+    QTRY_COMPARE(page->findKeys, 1);
+    QVERIFY(!typesInBar());
+    QVERIFY(hub.app->keyPressed(*page, Qt::Key_F, Qt::ControlModifier, false));
+    QTRY_VERIFY(typesInBar());
+    page->widget()->setFocus(); // From the page it leads back to the bar.
+    QVERIFY(hub.app->keyPressed(*page, Qt::Key_F, Qt::ControlModifier, false));
+    QTRY_VERIFY(typesInBar());
+    QCOMPARE(page->findKeys, 1);
+
+    // Right after the change to another app it is that one's bar, and stays.
+    page->widget()->setFocus();
+    QTest::keyClick(hub.app->mainWindow(), Qt::Key_2, Qt::ControlModifier);
+    QTest::keyClick(hub.app->mainWindow(), Qt::Key_F, Qt::ControlModifier);
+    QTRY_VERIFY(typesInBar());
+    QTest::qWait(200);
+    QVERIFY(typesInBar());
+    QTest::keyClick(hub.app->mainWindow(), Qt::Key_1, Qt::ControlModifier);
+    QTRY_COMPARE(hub.app->config().config().settings.activeServiceId, u"one"_s);
+
+    // In a pop-out they concern the pop-out.
     Page* popup = hub.popup(u"one"_s, QUrl(u"https://one.example.com/call"_s));
     QVERIFY(!hub.app->keyPressed(*popup, Qt::Key_2, Qt::ControlModifier, false));
     QVERIFY(hub.app->keyPressed(*popup, Qt::Key_Left, Qt::AltModifier, false));

@@ -80,6 +80,7 @@ public:
     /** For engines that do not tell whether a click started a navigation. The browser's own rule for windows is the same. */
     bool wasJustUsed() const;
     bool wasUsedWithin(int ms) const;
+    void pressFind();
 
 protected:
     void childEvent(QChildEvent* event) override;
@@ -92,6 +93,7 @@ private:
 
     LivePage& m_live;
     QElapsedTimer m_lastInput;
+    bool m_forPageOnly = false; ///< A key on its way that the app has already had.
     QTimer m_copying; ///< Runs while the page may write to the clipboard.
 };
 

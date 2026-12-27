@@ -775,7 +775,8 @@ void HubApp::runShortcutAction(const Shortcut& shortcut)
     case Shortcut::Action::ZoomReset: setZoom(active, 1.0); break;
     case Shortcut::Action::Find:
         if (!hostWindow()) { reveal(); }
-        if (PageHost* page = host(); page && m_manager->activeView()) { page->openFind(); }
+        if (m_renderTimer.isActive()) { render(); }         // Else the bar is still the last app's, and goes with it.
+        if (PageHost* page = host(); page && m_manager->activeView() && !page->openFind()) { m_manager->activeView()->pressFind(); }
         break;
     case Shortcut::Action::Back: goBack(); break;
     case Shortcut::Action::Forward: goForward(); break;

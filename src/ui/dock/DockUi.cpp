@@ -714,9 +714,9 @@ public:
         else if (tone == Tone::Error) { m_problem = format::singleLine(text); }
     }
 
-    void openFind() override
+    bool openFind() override
     {
-        if (m_expanded) { m_bubble->frame().openFind(); }
+        return !m_expanded || m_bubble->frame().openFind();
     }
 
     void setFindResult(int active, int total) override

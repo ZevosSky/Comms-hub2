@@ -19,6 +19,8 @@
 #include <QDialog>
 #include <QDir>
 #include <QKeyEvent>
+#include <QPointer>
+#include <QScopedValueRollback>
 #include <QTimer>
 #include <QVBoxLayout>
 #include <QWebEngineNavigationRequest>
@@ -281,6 +283,13 @@ void PageView::allowCopying(bool allow)
 
 bool PageView::eventFilter(QObject* watched, QEvent* event)
 {
+    if (watched == &m_live.container())
+    {
+        // The engine passes on what the page has no use for. The app has had this one before the page, see pressFind().
+        const bool returned = event->type() == QEvent::KeyPress && static_cast<QKeyEvent*>(event)->keyCombination() == (Qt::CTRL | Qt::Key_F);
+        if (returned) { event->accept(); }
+        return returned;
+    }
     switch (event->type())
     {
     case QEvent::KeyPress:
@@ -289,7 +298,7 @@ bool PageView::eventFilter(QObject* watched, QEvent* event)
     case QEvent::TouchEnd: noteInput(); break;
     default: break;
     }
-    if (event->type() == QEvent::KeyPress && m_live.delegate())
+    if (event->type() == QEvent::KeyPress && m_live.delegate() && !m_forPageOnly)
     {
         const LivePage::Busy busy(m_live);
         const auto* press = static_cast<QKeyEvent*>(event);
@@ -303,6 +312,18 @@ bool PageView::eventFilter(QObject* watched, QEvent* event)
         }
     }
     return QWebEngineView::eventFilter(watched, event);
+}
+
+void PageView::pressFind()
+{
+    constexpr quint32 PlaceOnKeyboard = 41; // What X11 and Wayland call the key marked F. Some pages go by it.
+    const QPointer<QWidget> target(focusProxy());
+    const QScopedValueRollback forPageOnly(m_forPageOnly, true);
+    for (const QEvent::Type type : { QEvent::KeyPress, QEvent::KeyRelease })
+    {
+        QKeyEvent key(type, Qt::Key_F, Qt::ControlModifier, PlaceOnKeyboard, 0, 0, u"\x06"_s);
+        if (target) { QCoreApplication::sendEvent(target, &key); }
+    }
 }
 
 void PageView::contextMenuEvent(QContextMenuEvent* event)
@@ -322,6 +343,7 @@ LivePage::LivePage(std::shared_ptr<ProfileHost> profile, WebView& webView, WebVi
       m_delegate(&delegate),
       m_serviceName(serviceName)
 {
+    m_container->installEventFilter(m_view.get());
     auto* layout = new QVBoxLayout(m_container.get());
     layout->setContentsMargins(0, 0, 0, 0);
     layout->addWidget(m_view.get());

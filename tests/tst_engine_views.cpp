@@ -1793,6 +1793,34 @@ private slots:
         QVERIFY(view.view->widget()->isVisible());
     }
 
+    void questionsEndFullScreen()
+    {
+        m_site->page(u"/full"_s, "<title>0</title><body style='height:90vh'><script>onclick = () => document.documentElement.requestFullscreen();"
+                                 "document.onfullscreenchange = () => { document.title = document.fullscreenElement ? 'full' : 'normal'; }</script>" + InputProbe);
+        Shown view(makeView());
+        LOAD(view, m_site->url(u"/full"_s));
+        QVERIFY(acceptsInput(*view.view));
+        QTest::mouseClick(inputOf(*view.view), Qt::LeftButton, {}, QPoint(200, 200));
+        EXPECT_TITLE(view, u"full"_s);
+        // The page's own menu does not.
+        QTest::mouseClick(inputOf(*view.view), Qt::RightButton, {}, QPoint(200, 200));
+        QMenu* menu = nullptr;
+        QTRY_VERIFY((menu = qobject_cast<QMenu*>(QApplication::activePopupWidget())) != nullptr);
+        QTest::qWait(300);
+        menu->close();
+        QTest::qWait(300);
+        QCOMPARE(view->title(), u"full"_s);
+
+        // As the app asks: the box belongs to the app's window, and that gets the keyboard once it is answered.
+        QMessageBox box(QMessageBox::Question, u"Allow?"_s, u"Allow?"_s, QMessageBox::Yes | QMessageBox::No, &view.window);
+        box.open();
+        EXPECT_TITLE(view, u"normal"_s);
+        QVERIFY(box.isVisible());
+        box.reject();
+        QTRY_VERIFY(view->widget()->isVisible());
+        for (const QWidget* window : QApplication::topLevelWidgets()) { QVERIFY(!window->isVisible() || !window->isFullScreen()); }
+    }
+
     void fullScreenNamesTheFrame()
     {
         m_site->page(u"/video"_s, "<script>onclick = () => document.documentElement.requestFullscreen()</script>");

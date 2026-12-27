@@ -5,9 +5,11 @@
 #include "engine/qtwebengine/FullScreenWindow.h"
 
 #include <QCloseEvent>
+#include <QGuiApplication>
 #include <QScreen>
 #include <QTimer>
 #include <QVBoxLayout>
+#include <QWindow>
 
 using namespace Qt::StringLiterals;
 
@@ -43,6 +45,14 @@ FullScreenWindow::FullScreenWindow(QWidget& view, const QWidget& shownIn, const 
     showFullScreen();
     view.show();
     m_notice.raise();
+
+    // A question belongs to the window behind this one, and that gets the keyboard back after the answer. Esc would then
+    // do nothing in here, although the notice has promised it.
+    connect(qGuiApp, &QGuiApplication::focusWindowChanged, this, [this](const QWindow* now)
+    {
+        const QWindow* own = windowHandle();
+        if (now && now != own && !own->isAncestorOf(now, QWindow::IncludeTransients)) { emit leaveRequested(); }
+    });
 }
 
 void FullScreenWindow::closeEvent(QCloseEvent* event)

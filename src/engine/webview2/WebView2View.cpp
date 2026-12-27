@@ -42,8 +42,10 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QDir>
+#include <QGuiApplication>
 #include <QLabel>
 #include <QScreen>
+#include <QWindow>
 
 #include <algorithm>
 #include <cmath>
@@ -629,6 +631,14 @@ void View::onFullScreenChanged()
     notice->move(screen.center().x() - notice->width() / 2, screen.top() + FullScreenNoticeMargin);
     notice->show();
     QTimer::singleShot(FullScreenNoticeMs, notice, &QObject::deleteLater);
+
+    // A question belongs to the window behind this one, and that gets the keyboard back after the answer. Esc would then
+    // do nothing in here. Only a box counts, because Edge moves the keyboard between its windows by itself.
+    connect(qGuiApp, &QGuiApplication::focusWindowChanged, m_fullScreen.get(), [this, own = m_fullScreen.get()](const QWindow* now)
+    {
+        if (!now || now->type() != Qt::Dialog || own->windowHandle()->isAncestorOf(now, QWindow::IncludeTransients)) { return; }
+        later([this] { leaveFullScreen(); });
+    });
 }
 
 void View::leaveFullScreen()

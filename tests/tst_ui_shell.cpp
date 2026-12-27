@@ -213,9 +213,9 @@ private slots:
         // One of every kind of row; what each action does is checked without widgets in tst_ui_model.
         auto* panel = window->findChild<PanelView*>();
         QVERIFY(panel);
-        expect(buttonNamed(panel, QStringLiteral("Reload")), QStringLiteral("reload 0"));
+        QVERIFY(!buttonNamed(panel, QStringLiteral("Reload"))); // It is in the bar above, and once is enough.
         expect(buttonNamed(panel, QStringLiteral("Open in browser")), QStringLiteral("browser gmail"));
-        expect(buttonNamed(panel, QStringLiteral("Send a test alert")), QStringLiteral("testAlert gmail"));
+        expect(buttonNamed(panel, QStringLiteral("Send test alert")), QStringLiteral("testAlert gmail"));
         expect(buttonNamed(panel, QStringLiteral("Zoom in")), QStringLiteral("zoom gmail 1.1"));
         expect(buttonNamed(panel, QStringLiteral("110%, Back to 100%")), QStringLiteral("zoom gmail 1"));
         expect(buttonNamed(panel, QStringLiteral("Move down")), QStringLiteral("reorder discord,gmail,messenger,slack,teams,app-1,app-2"));
@@ -609,7 +609,7 @@ private slots:
             stops.append(focus->accessibleName().isEmpty() && qobject_cast<QAbstractButton*>(focus)
                              ? qobject_cast<QAbstractButton*>(focus)->text() : focus->accessibleName());
         }
-        for (const char* name : { "Back", "Zoom in", "Dock mode", "Add an app", "Close the settings", "Edit", "Put idle apps to sleep", "Pop-up alerts, all apps",
+        for (const char* name : { "Back", "Zoom in", "Dock mode", "Add an app", "Close the settings", "Edit", "Send test alert", "Hide", "Put idle apps to sleep", "Pop-up alerts, all apps",
                                   "Higher", "Check now", "Show Messenger", "Put Slack to sleep" })
         {
             QVERIFY2(stops.contains(QString::fromLatin1(name)), name);

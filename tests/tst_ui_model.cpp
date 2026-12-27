@@ -195,10 +195,11 @@ private slots:
         const panel::Content content = contentOf(preview::mockup());
         QCOMPARE(content.sections.size(), 3);
         QCOMPARE(content.sections[0].title, QStringLiteral("Gmail"));
-        QCOMPARE(groupsOf(content.sections[0]).join(u' '), QStringLiteral("app.head app.commands app.background app.page"));
-        QCOMPARE(idsOf(content.findGroup(QStringLiteral("app.commands"))).join(u' '), QStringLiteral("app.reload app.edit app.browser app.away"));
-        QCOMPARE(idsOf(content.findGroup(QStringLiteral("app.background"))).join(u' '), QStringLiteral("app.popups app.unread app.awake app.test"));
+        QCOMPARE(groupsOf(content.sections[0]).join(u' '), QStringLiteral("app.head app.commands app.background app.page app.leaving"));
+        QCOMPARE(idsOf(content.findGroup(QStringLiteral("app.commands"))).join(u' '), QStringLiteral("app.edit app.browser app.test"));
+        QCOMPARE(idsOf(content.findGroup(QStringLiteral("app.background"))).join(u' '), QStringLiteral("app.popups app.unread app.awake"));
         QCOMPARE(idsOf(content.findGroup(QStringLiteral("app.page"))).join(u' '), QStringLiteral("app.zoom app.place"));
+        QCOMPARE(idsOf(content.findGroup(QStringLiteral("app.leaving"))).join(u' '), QStringLiteral("app.away")); // Apart from what does no harm.
         QCOMPARE(groupsOf(content.sections[1]).join(u' '), QStringLiteral("apps.awake apps.asleep apps.unopened"));
         QCOMPARE(content.sections[1].total, QStringLiteral("794"));
         QCOMPARE(content.sections[1].unit, QStringLiteral("MB in use"));
@@ -209,9 +210,13 @@ private slots:
         QCOMPARE(sum, content.sections[1].megabytes);
         QCOMPARE(content.findGroup(QStringLiteral("apps.awake"))->aside, QStringLiteral("sleep after 10 min"));
         QCOMPARE(groupsOf(content.sections[2]).join(u' '),
-                 QStringLiteral("settings.background settings.appearance settings.starting settings.downloads settings.version"));
-        QCOMPARE(idsOf(content.findGroup(QStringLiteral("settings.appearance"))).join(u' '),
-                 QStringLiteral("settings.colours settings.theme settings.dockHeight settings.titleBar"));
+                 QStringLiteral("settings.background settings.appearance settings.window settings.starting settings.downloads settings.version"));
+        QCOMPARE(idsOf(content.findGroup(QStringLiteral("settings.appearance"))).join(u' '), QStringLiteral("settings.colours settings.theme"));
+        QCOMPARE(idsOf(content.findGroup(QStringLiteral("settings.window"))).join(u' '), QStringLiteral("settings.titleBar settings.dockHeight"));
+        // The same things for one app and for all of them have the same words. What tells them apart is said, also to a screen reader.
+        QCOMPARE(content.findGroup(QStringLiteral("settings.background"))->title, content.findGroup(QStringLiteral("app.background"))->title);
+        QCOMPARE(content.findGroup(QStringLiteral("settings.background"))->aside, QStringLiteral("all apps"));
+        QCOMPARE(content.find(QStringLiteral("settings.popups"))->accessibleName, QStringLiteral("Pop-up alerts, all apps"));
 
         QCOMPARE(content.find(QStringLiteral("app.header"))->detail, QStringLiteral("mail.google.com"));
         QCOMPARE(content.find(QStringLiteral("app.header"))->value, QStringLiteral("151 MB"));
@@ -429,7 +434,13 @@ private slots:
         const auto more = [](const panel::Item& item) { return item.more.action; };
         const auto reset = [](const panel::Item& item) { return item.reset.action; };
 
-        QCOMPARE(act("app.reload", command), QStringLiteral("reload 0"));
+        QCOMPARE(act("app.reload", command), QStringLiteral("no such item")); // The title bar and the menu have it.
+        app.calls.clear();
+        QVERIFY(panel::perform({ panel::Verb::Reload, QStringLiteral("gmail") }, app.snapshot, app));
+        QCOMPARE(app.calls, QStringList { QStringLiteral("reload 0") });
+        QCOMPARE(act("app.permissions", command), QStringLiteral("no such item"));
+        app.snapshot.services[0].hasRememberedPermissions = true;
+        QCOMPARE(act("app.permissions", command), QStringLiteral("resetPermissions gmail"));
         QCOMPARE(act("app.edit", command), QStringLiteral("not here")); // It needs a window to ask in.
         QCOMPARE(act("app.browser", command), QStringLiteral("browser gmail"));
         QCOMPARE(act("app.test", command), QStringLiteral("testAlert gmail"));

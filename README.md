@@ -190,8 +190,8 @@ The pages are treated as untrusted, even the ones you signed in to.
     the main window or the dock as well. What you have allowed goes on in the background.
   - A question ignores clicks and keys for half a second whenever it comes to the front, and as long as a row of them goes
     on, so that a stray click does not answer it.
-  - "Reset site permissions" makes every other site ask again. One that is recording goes on until it stops or you reload
-    the app.
+  - "Reset site permissions", in the panel below the app and in its right-click menu, makes every other site ask again.
+    One that is recording goes on until it stops or you reload the app.
 - **Boxes a page opens** name the site that opened them. On Linux a site inside another page cannot ask you to type
   something: that is refused, and the app says so.
 - **Files.** A page gets the files you choose for it and no others. On Linux, choosing a whole folder asks once more, with

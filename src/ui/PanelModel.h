@@ -78,6 +78,7 @@ struct Item
     QString value {};           ///< The answer at the right edge.
     QString badge {};           ///< "12", or empty.
     QString badgeText {};       ///< "12 unread".
+    QString accessibleName {};  ///< Of a switch whose text means something only below its heading. Empty: the text says it all.
     QString tip {};
     bool trouble = false;       ///< The detail (or the header's value) tells of something wrong.
     bool open = false;          ///< The app on the page.

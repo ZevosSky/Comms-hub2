@@ -70,7 +70,7 @@ SwitchRow::SwitchRow(const QString& text, bool follows, QWidget* parent)
     connect(this, &QCheckBox::toggled, this, [this](bool on) { m_knob->go(on ? 1 : 0, theme::current().motion().move, theme::current().motion().out); });
 }
 
-void SwitchRow::setLabel(const QString& text, const QString& toolTip)
+void SwitchRow::setLabel(const QString& text, const QString& toolTip, const QString& accessibleName)
 {
     if (m_label != text)
     {
@@ -79,6 +79,7 @@ void SwitchRow::setLabel(const QString& text, const QString& toolTip)
         updateGeometry();
         update();
     }
+    if (this->accessibleName() != accessibleName) { setAccessibleName(accessibleName); }
     const QString tip = format::toolTip(toolTip);
     if (this->toolTip() != tip) { setToolTip(tip); }
 }

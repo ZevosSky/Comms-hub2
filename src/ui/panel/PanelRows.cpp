@@ -397,7 +397,7 @@ public:
 protected:
     void fill(const Item& item) override
     {
-        m_control->setLabel(item.text, item.tip);
+        m_control->setLabel(item.text, item.tip, item.accessibleName);
         m_control->setOn(item.on);
         m_control->setEnabled(item.enabled);
     }

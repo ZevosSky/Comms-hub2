@@ -4,6 +4,7 @@
  */
 #include "app/Tray.h"
 
+#include <QGuiApplication>
 #include <QIcon>
 #include <QMenu>
 
@@ -13,16 +14,39 @@
 #include <QDBusServiceWatcher>
 #endif
 
+#include <utility>
+
 using namespace Qt::StringLiterals;
 
 namespace hub
 {
 
+namespace
+{
+
+#ifdef COMMSHUB_DBUS
+const QString TrayService = u"org.kde.StatusNotifierWatcher"_s;
+#endif
+
+bool isTrayThere()
+{
+#ifdef COMMSHUB_DBUS
+    // Older versions of Qt remember a "no" for the life of the process, so it is not asked while it could only say that.
+    // On X11 it has to be: trays of the older kind do not announce themselves on the bus.
+    const QDBusConnection bus = QDBusConnection::sessionBus();
+    const bool announced = bus.isConnected() && bus.interface()->isServiceRegistered(TrayService);
+    if (!announced && QGuiApplication::platformName() != "xcb"_L1) { return false; }
+#endif
+    return QSystemTrayIcon::isSystemTrayAvailable();
+}
+
+} // namespace
+
 Tray::Tray(QObject* parent)
     : QObject(parent)
 {
     m_wait.setSingleShot(true);
-    connect(&m_wait, &QTimer::timeout, this, &Tray::create);
+    connect(&m_wait, &QTimer::timeout, this, &Tray::look);
 }
 
 Tray::~Tray() = default;
@@ -30,39 +54,41 @@ Tray::~Tray() = default;
 void Tray::start(int waitMs)
 {
 #ifdef COMMSHUB_DBUS
-    const QString host = u"org.kde.StatusNotifierWatcher"_s;
     const QDBusConnection bus = QDBusConnection::sessionBus();
-    if (waitMs > 0 && bus.isConnected() && !bus.interface()->isServiceRegistered(host))
+    if (bus.isConnected())
     {
-        auto* watcher = new QDBusServiceWatcher(host, bus, QDBusServiceWatcher::WatchForRegistration, &m_wait);
-        connect(watcher, &QDBusServiceWatcher::serviceRegistered, this, &Tray::create);
-        m_wait.start(waitMs);
-        return;
+        auto* watcher = new QDBusServiceWatcher(TrayService, bus, QDBusServiceWatcher::WatchForRegistration, this);
+        connect(watcher, &QDBusServiceWatcher::serviceRegistered, this, &Tray::look);
+        if (waitMs > 0 && !bus.interface()->isServiceRegistered(TrayService))
+        {
+            m_wait.start(waitMs);
+            return;
+        }
     }
 #else
     Q_UNUSED(waitMs)
 #endif
-    create();
+    look();
+}
+
+void Tray::look()
+{
+    m_wait.stop();
+    if (!m_icon && isTrayThere()) { create(); } // An icon finds its way into a tray that comes back by itself.
+    if (!std::exchange(m_answered, true)) { emit ready(isActive()); }
 }
 
 void Tray::create()
 {
-    if (m_done) { return; }
-    m_done = true;
-    m_wait.stop();
-    if (QSystemTrayIcon::isSystemTrayAvailable())
+    m_icon = std::make_unique<QSystemTrayIcon>(QIcon(u":/icon.png"_s));
+    connect(m_icon.get(), &QSystemTrayIcon::messageClicked, this, &Tray::messageClicked);
+    connect(m_icon.get(), &QSystemTrayIcon::activated, this, [this](QSystemTrayIcon::ActivationReason reason)
     {
-        m_icon = std::make_unique<QSystemTrayIcon>(QIcon(u":/icon.png"_s));
-        connect(m_icon.get(), &QSystemTrayIcon::messageClicked, this, &Tray::messageClicked);
-        connect(m_icon.get(), &QSystemTrayIcon::activated, this, [this](QSystemTrayIcon::ActivationReason reason)
-        {
-            if (reason == QSystemTrayIcon::Trigger || reason == QSystemTrayIcon::DoubleClick) { emit openRequested(); }
-        });
-        rebuildMenu();
-        updateToolTip();
-        m_icon->show();
-    }
-    emit ready(isActive());
+        if (reason == QSystemTrayIcon::Trigger || reason == QSystemTrayIcon::DoubleClick) { emit openRequested(); }
+    });
+    rebuildMenu();
+    updateToolTip();
+    m_icon->show();
 }
 
 bool Tray::isActive() const

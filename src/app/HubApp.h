@@ -52,6 +52,7 @@ struct HubOptions
     QString downloadFolder;                  ///< Empty: the user's Downloads folder.
     bool startHidden = false;
     int trayWaitMs = 15000;                  ///< How long a hidden start waits for a desktop that is still starting to offer a tray.
+    int trayGuardMs = 30000;                 ///< How often a window hidden in the tray checks that the tray still exists.
     /** False for tests and for the self-test: no tray, notifications, taskbar badge, login item or update check. */
     bool desktopIntegration = true;
     bool standardProfile = false;            ///< Not a test folder: "Launch at login" and the automatic update check apply.
@@ -171,6 +172,9 @@ private:
     void presentPage();
     void onMainCloseRequested();
     void onTrayReady(bool available);
+    void followLoginItem();                  ///< The switch shows what the system will really do.
+    void welcomeFromElectron();              ///< On the one start that copied the old app's settings.
+    QString asleepMessage(const Service& service) const;
 
     // Reactions
     void onConfigChanged();
@@ -235,6 +239,7 @@ private:
     QTimer m_foldTimer;
     QTimer m_trayGuard;                     ///< Runs while the app is only reachable through the tray.
     bool m_startHidden = false;
+    bool m_remindersExplained = false;      ///< Said once per run when a calendar falls asleep by itself.
     bool m_maximizeOnShow = false;
     bool m_updateAsked = false;             ///< The user pressed the button, so the outcome is announced.
     bool m_closing = false;

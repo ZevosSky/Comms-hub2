@@ -28,8 +28,9 @@ public:
     ~Tray() override;
 
     /**
-     * Creates the icon and emits ready() once. A Linux desktop that is still starting may take a while to offer a tray,
-     * and Qt remembers a "no" for the life of the process, so this waits up to `waitMs` for one before it looks.
+     * Creates the icon and emits ready() once. A Linux desktop that is still starting may take a while to offer a tray, so
+     * "no" is the answer only after `waitMs`. A tray that appears later still, with a restarted panel for example, gets
+     * its icon then.
      */
     void start(int waitMs);
 
@@ -46,6 +47,7 @@ signals:
     void messageClicked();
 
 private:
+    void look();
     void create();
     void rebuildMenu();
     void updateToolTip();
@@ -55,7 +57,7 @@ private:
     QTimer m_wait;
     DockItem m_dockItem = DockItem::Unavailable;
     int m_unread = 0;
-    bool m_done = false;
+    bool m_answered = false;
 };
 
 } // namespace hub

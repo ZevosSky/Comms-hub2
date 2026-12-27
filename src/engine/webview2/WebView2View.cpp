@@ -42,6 +42,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QDir>
+#include <QLabel>
 #include <QScreen>
 
 #include <algorithm>
@@ -66,6 +67,8 @@ constexpr int MediaRequestsMs = 60;
 /** Edge restores a site's own zoom right after a new document starts; later changes come from Ctrl and the wheel. */
 constexpr qint64 ZoomSettleMs = 250;
 constexpr double ZoomTolerance = 0.001;
+constexpr int FullScreenNoticeMs = 5000;
+constexpr int FullScreenNoticeMargin = 24;
 
 /** What a page may show in the main frame. Everything else is a link to another program, or an attempt at one. */
 bool isPageAddress(const QString& address)
@@ -607,11 +610,25 @@ void View::onFullScreenChanged()
     }
     m_fullScreen = std::make_unique<Host>(Host::Kind::FullScreen);
     watch(m_fullScreen.get());
-    m_fullScreen->setWindowTitle(m_title);
+    const QString site = url::originOf(url());
+    m_fullScreen->setWindowTitle(site);
     m_fullScreen->setGeometry(m_host->screen()->geometry());
     m_fullScreen->showFullScreen();
     m_fullScreen->activateWindow();
     m_fullScreen->setFocus(Qt::OtherFocusReason);
+
+    // So that a page cannot quietly draw a fake desktop. The notice is a window, since Edge's own covers any widget in
+    // this one. Edge does not say which frame asked.
+    const QString who = site.isEmpty() ? u"This page"_s : u"The page at %1, or a page inside it,"_s.arg(site);
+    auto* const notice = new QLabel(m_fullScreen.get(), Qt::ToolTip | Qt::WindowTransparentForInput);
+    notice->setTextFormat(Qt::PlainText);
+    notice->setText(u"%1 is now full screen. Press Esc to leave."_s.arg(who));
+    notice->setStyleSheet(u"background: #202124; color: #ffffff; padding: 12px 20px;"_s);
+    notice->adjustSize();
+    const QRect screen = m_fullScreen->geometry();
+    notice->move(screen.center().x() - notice->width() / 2, screen.top() + FullScreenNoticeMargin);
+    notice->show();
+    QTimer::singleShot(FullScreenNoticeMs, notice, &QObject::deleteLater);
 }
 
 void View::leaveFullScreen()
@@ -799,8 +816,7 @@ void View::onExternalScheme(ICoreWebView2LaunchingExternalUriSchemeEventArgs* ar
     // Those of the page itself never get here: onNavigationStarting() has taken them. A frame needs a click.
     if (!readFlag(args, &ICoreWebView2LaunchingExternalUriSchemeEventArgs::get_IsUserInitiated)) { return; }
     const QUrl target(readText(args, &ICoreWebView2LaunchingExternalUriSchemeEventArgs::get_Uri));
-    const bool clicked = readFlag(args, &ICoreWebView2LaunchingExternalUriSchemeEventArgs::get_IsUserInitiated);
-    later([this, target, clicked] { m_delegate.externalLink(*this, target, clicked); });
+    later([this, target] { m_delegate.externalLink(*this, target, true); });
 }
 
 void View::onContentLoading(ICoreWebView2ContentLoadingEventArgs* args)

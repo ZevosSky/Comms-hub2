@@ -66,7 +66,7 @@ public:
     /** The user has asked for the dock itself (tray, second start, a click on an alert): it gets the keyboard and shows even
      *  above a film, until the keyboard goes to another program. After arrange(). */
     void call();
-    /** A dialog of another process, such as the desktop's file chooser, is open and must not be covered. */
+    /** A dialog of another process is open and must not be covered. For the desktop's file chooser this happens by itself. */
     void standBack(bool on);
 
     /** Whether a window can follow the mouse while its size is being pulled. Otherwise only an outline does. */
@@ -74,6 +74,9 @@ public:
 
 signals:
     void changed();                                         ///< Another screen, size or free area: measure and arrange() again.
+    /** Something of the dock opens a dialog, which is not on the screen yet. The dock has to be there first: a window manager
+     *  puts a dialog above the window it belongs to only if it can see that one. */
+    void dialogOpens();
 
 protected:
     explicit DockStage(ScreenWatch& screens);

@@ -73,6 +73,11 @@ target_link_libraries(hub_platform PUBLIC hub_boxes)
 if(WIN32)
     target_link_libraries(hub_platform PUBLIC user32 shell32)
 else()
+    find_path(COMMSHUB_XCB_HEADERS xcb/xcb.h REQUIRED)      # Qt's own connection to the X server is used, and one before Qt starts.
+    find_library(COMMSHUB_XCB_LIBRARY xcb REQUIRED)
+    mark_as_advanced(COMMSHUB_XCB_HEADERS COMMSHUB_XCB_LIBRARY)
+    target_include_directories(hub_platform SYSTEM PRIVATE ${COMMSHUB_XCB_HEADERS})
+    target_link_libraries(hub_platform PRIVATE ${COMMSHUB_XCB_LIBRARY})
     include(src/platform/dock/layer/Module.cmake OPTIONAL)
 endif()
 

@@ -208,6 +208,7 @@ struct ServiceManager::Private
         state.protection = protectionOf(entry);
         state.error = entry.error;
         state.offline = entry.failure == Entry::Failure::Network;
+        state.givenUp = entry.failure != Entry::Failure::None && !entry.retryAt;
         state.manuallySlept = entry.manuallySlept;
         state.signedOut = entry.signedOutAt && !entry.loading;
         state.hasView = entry.view != nullptr;

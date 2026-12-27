@@ -27,6 +27,7 @@ QString wouldLose(const ServiceRow& row);
 QString refusal(Protection why);                          ///< The same as the end of a sentence: "it is in a call or sharing".
 QString describeBadge(const ServiceRow& row);             ///< "12 unread", "1 new alert", or empty.
 QString describe(const ServiceRow& row);                  ///< Tooltip and accessible name of an app in the rail or dock.
+QString silent(const Service& service, bool signedOut);   ///< "Teams is signed out. Messages do not arrive."
 
 QString closing(const Settings& settings);                ///< What the X does, with the switches as they stand.
 QString update(const UpdateInfo& info);                   ///< "up to date", "1.4.0 is available"...

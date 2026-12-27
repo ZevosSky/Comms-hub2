@@ -215,6 +215,7 @@ private slots:
 
     void disablingAndRemovingRelease();
     void aFailingFactoryWaitsForTheUser();
+    void theStateSaysWhetherAFailedPageIsTriedAgain();
     void anInvalidAddressIsNeverLoaded();
 
     void aViewSurvivesItsOwnSignals();
@@ -1626,6 +1627,24 @@ void LifecycleTest::aFailingFactoryWaitsForTheUser()
     h.manager->reloadActive(false);
     QCOMPARE(h.factoryCalls, 3);
     QVERIFY(h.manager->activeView());
+}
+
+void LifecycleTest::theStateSaysWhetherAFailedPageIsTriedAgain()
+{
+    Harness h({ makeService(u"b"_s), makeService(u"a"_s, Home, true) });
+    QVERIFY(!h.manager->state(u"a"_s).givenUp);
+    h.view(u"a"_s)->reportFailure(LoadFailure::Network, u"offline"_s);
+    QVERIFY(!h.manager->state(u"a"_s).givenUp);
+    h.advance(5 * Second);
+    for (int crash = 1; crash <= 4; ++crash)
+    {
+        h.view(u"a"_s)->reportCommit(Home);
+        h.view(u"a"_s)->reportCrash(u"crashed"_s);
+        QCOMPARE(h.manager->state(u"a"_s).givenUp, crash == 4);
+        h.advance(1 * Minute);
+    }
+    h.select(u"a"_s);
+    QVERIFY(!h.manager->state(u"a"_s).givenUp);
 }
 
 void LifecycleTest::anInvalidAddressIsNeverLoaded()

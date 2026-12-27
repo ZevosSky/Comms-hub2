@@ -138,6 +138,12 @@ QString describe(const ServiceRow& row)
     return parts.isEmpty() ? name : name + QStringLiteral(": ") + parts.join(QStringLiteral(", "));
 }
 
+QString silent(const Service& service, bool signedOut)
+{
+    return about({}, service.name, (signedOut ? QStringLiteral(" is signed out. ") : QStringLiteral(" didn't load. "))
+        + (hasReminders(service) ? QStringLiteral("Reminders") : QStringLiteral("Messages")) + QStringLiteral(" do not arrive."));
+}
+
 QString closing(const Settings& settings)
 {
     if (settings.closeToTray)

@@ -26,6 +26,7 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
 #include <vector>
 
 namespace hub
@@ -61,6 +62,7 @@ struct HubOptions
     std::function<bool(const QUrl&)> launch; ///< Hands a link to the system. Empty: QDesktopServices.
     int quietCheckMs = 60000;                ///< How often an outdated engine looks for a quiet moment to restart.
     int outdatedWarningMs = 24 * 60 * 60 * 1000; ///< After this long without one the user is told.
+    int signedOutMs = 120000;                ///< Renewing a session passes through a sign-in page. Only one that stays means signed out.
 };
 
 class HubApp : public QObject, public HubActions, public WebViewDelegate
@@ -156,6 +158,15 @@ private:
         qint64 quietUntil = 0; ///< One message for a page that keeps trying.
     };
 
+    /** An app that nothing arrives from. The entry goes when it works again. */
+    struct Silence
+    {
+        int failures = 0;                ///< In a row.
+        bool failed = false;             ///< The last thing heard of it.
+        bool told = false;
+        std::optional<qint64> signedOutAt {};
+    };
+
     /** What the rail badge is made of. */
     struct Attention
     {
@@ -199,6 +210,7 @@ private:
     void onViewClosing(const QString& id, WebView* view);
     void onServiceState(const QString& id);
     void onSleepRefused(const QString& id, Protection why);
+    void watchSilence(const QString& id);
     void scheduleRender();
     void render();
     void updateAttention();
@@ -263,6 +275,7 @@ private:
     qint64 m_memoryShell = -1;
     ToastThrottle m_throttle;
     QSet<QString> m_sleepAsked;             ///< Apps the user asked to put to sleep; the outcome is reported once.
+    QHash<QString, Silence> m_silence;      ///< At most one for each app.
     QPointer<WebView> m_searched;           ///< The page whose find highlight still has to be cleared.
     QPointer<WebView> m_presented;          ///< The page in the window. Null: the shell's own words are there instead.
     QString m_awaited;                      ///< The app whose page those words stand for,
@@ -270,6 +283,7 @@ private:
 
     QTimer m_renderTimer;
     QTimer m_foldTimer;
+    QTimer m_silenceTimer;                  ///< Runs while an app has just come to a sign-in page.
     QTimer m_trayGuard;                     ///< Runs while the app is only reachable through the tray, and while it waits for one.
     QTimer m_quietTimer;                    ///< Runs while the engine is outdated.
     int m_quietChecks = 0;                  ///< How many in a row found nobody in the app.

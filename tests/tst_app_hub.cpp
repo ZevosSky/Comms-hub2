@@ -122,6 +122,7 @@ struct EngineLog
     int liveWhenDeleted = -1;
     bool engineOutlivedViews = false;
     bool reportsOrphanedDownloads = true;
+    QString refused; ///< The app whose pages cannot be created.
     std::function<void(bool)> answerDeletion;
     bool outdated = false;
     int restarts = 0;
@@ -138,6 +139,7 @@ public:
     bool reportsOrphanedDownloads() const override { return m_log.reportsOrphanedDownloads; }
     std::unique_ptr<WebView> createView(const Service& service, WebViewDelegate&) override
     {
+        if (service.id == m_log.refused) { return nullptr; }
         auto page = std::make_unique<Page>(m_log.views, service);
         page->serial = m_log.views.created;
         return page;
@@ -604,6 +606,8 @@ private slots:
     void asksBeforeClosingPopupsForSleep();
     void refusesSleepInACall();
     void refusesSleepWithAnUnsavedPopup();
+    void saysOnceThatAnAwakeAppWentSilent();
+    void saysNothingAboutAppsNobodyWaitsFor();
     void handlesShortcuts();
     void clearsTheSearchOfAHiddenPage();
     void refusesDockWithoutAWindowSystemForIt();
@@ -2506,6 +2510,87 @@ void TestAppHub::refusesSleepWithAnUnsavedPopup()
     QTRY_COMPARE(hub.log.views.unanswered.size(), 1);
     hub.app.reset();
     hub.log.views.unanswered.first()({ true, false, 0, false });
+}
+
+void TestAppHub::saysOnceThatAnAwakeAppWentSilent()
+{
+#ifdef COMMSHUB_DBUS
+    if (!QDBusConnection::sessionBus().isConnected()) { QSKIP("needs the dbus-daemon program"); }
+    NotificationServer server(false);
+    QVERIFY(server.registered);
+    Fixture hub([](HubConfig& config) { for (Service& service : config.services) { service.keepAlive = service.id == u"two"_s; } },
+                false, true, [](HubOptions& options) { options.signedOutMs = 60; });
+    QTRY_VERIFY(hub.page(u"two"_s));
+    const QUrl home(u"https://two.example.com/"_s);
+    const QUrl signIn(u"https://accounts.google.com/signin"_s);
+
+    // A session that is renewed passes the sign-in page by.
+    hub.page(u"two"_s)->reportCommit(signIn);
+    hub.page(u"two"_s)->reportCommit(home);
+    QTest::qWait(150);
+    QCOMPARE(server.bodies, QStringList());
+
+    hub.page(u"two"_s)->reportCommit(signIn);
+    QTRY_COMPARE(server.bodies, QStringList { u"two is signed out. Messages do not arrive."_s });
+    hub.page(u"two"_s)->reportLoading(true);
+    hub.page(u"two"_s)->reportCommit(signIn);
+    QTest::qWait(150);
+    QCOMPARE(server.bodies.size(), 1);
+
+    // It worked in between, so this is news again. A failure counts once it did not pass at the third attempt.
+    hub.page(u"two"_s)->reportCommit(home);
+    for (int attempt = 1; attempt <= 5; ++attempt)
+    {
+        hub.page(u"two"_s)->reportFailure(LoadFailure::Network, u"net::ERR_TIMED_OUT"_s);
+        QTest::qWait(50);
+        QCOMPARE(server.bodies.size(), attempt < 3 ? 1 : 2);
+        hub.app->services().retryFailed();
+        hub.page(u"two"_s)->reportLoading(true);
+        hub.page(u"two"_s)->reportLoading(false);
+    }
+    QCOMPARE(server.bodies.last(), u"two didn't load. Messages do not arrive."_s);
+
+    // One that is not tried again says so at once.
+    hub.app->setServiceEnabled(u"two"_s, false);
+    hub.log.refused = u"two"_s;
+    hub.app->setServiceEnabled(u"two"_s, true);
+    QCOMPARE(server.bodies.size(), 2);
+    hub.app->setKeepAlive(u"two"_s, true);
+    QTRY_COMPARE(server.bodies.size(), 3);
+    QCOMPARE(server.bodies.last(), u"two didn't load. Messages do not arrive."_s);
+#else
+    QSKIP("built without D-Bus");
+#endif
+}
+
+void TestAppHub::saysNothingAboutAppsNobodyWaitsFor()
+{
+#ifdef COMMSHUB_DBUS
+    if (!QDBusConnection::sessionBus().isConnected()) { QSKIP("needs the dbus-daemon program"); }
+    NotificationServer server(false);
+    QVERIFY(server.registered);
+    Fixture hub([](HubConfig& config) { for (Service& service : config.services) { service.keepAlive = service.id == u"one"_s; } },
+                false, true, [](HubOptions& options) { options.signedOutMs = 30; });
+    const QUrl signIn(u"https://accounts.google.com/signin"_s);
+    hub.app->selectService(u"two"_s);
+    QTRY_VERIFY(hub.page(u"two"_s));
+    hub.app->selectService(u"one"_s);
+    QVERIFY(bringToFront(hub.app->mainWindow()));
+    hub.page(u"one"_s)->reportCommit(signIn);  // The user is looking at it.
+    hub.page(u"two"_s)->reportCommit(signIn);  // Nobody asked for its messages.
+    QTest::qWait(200);
+    QCOMPARE(server.bodies, QStringList());
+
+    // Alerts that are off stay off.
+    hub.app->selectService(u"two"_s);
+    hub.app->setServiceNotifications(u"one"_s, { false, true });
+    hub.page(u"one"_s)->reportCommit(OneHome);
+    hub.page(u"one"_s)->reportCommit(signIn);
+    QTRY_COMPARE(hub.message(), u"one is signed out. Messages do not arrive."_s);
+    QCOMPARE(server.bodies, QStringList());
+#else
+    QSKIP("built without D-Bus");
+#endif
 }
 
 void TestAppHub::handlesShortcuts()

@@ -47,6 +47,7 @@ namespace
 constexpr int TrayWaitVisibleMs = 3000;
 constexpr int FirstUpdateCheckMs = 15000;
 constexpr int PopupAnswerMs = 2000;
+constexpr int AttemptsBeforeAlert = 3;
 constexpr int QuietChecksToRestart = 10;
 constexpr int RestartAnswerMs = 3000;
 constexpr int MaxNameLength = 80;
@@ -145,6 +146,8 @@ HubApp::HubApp(HubOptions options, std::unique_ptr<Engine> engine)
     connect(&m_foldTimer, &QTimer::timeout, this, &HubApp::showFoldedToasts);
     m_trayGuard.setInterval(m_options.trayGuardMs);
     connect(&m_trayGuard, &QTimer::timeout, this, &HubApp::watchTray);
+    m_silenceTimer.setSingleShot(true);
+    connect(&m_silenceTimer, &QTimer::timeout, this, [this]() { for (const QString& id : m_silence.keys()) { watchSilence(id); } });
     connect(m_engine.get(), &Engine::outdated, this, &HubApp::onEngineOutdated);
     m_quietTimer.setInterval(m_options.quietCheckMs);
     connect(&m_quietTimer, &QTimer::timeout, this, &HubApp::restartEngineWhenQuiet);
@@ -156,6 +159,7 @@ HubApp::~HubApp()
     m_config->flush(); // Now, so that nothing that goes wrong while pages end can cost settings.
     m_renderTimer.stop();
     m_foldTimer.stop();
+    m_silenceTimer.stop();
     m_trayGuard.stop();
     m_quietTimer.stop();
     if (QCoreApplication* app = QCoreApplication::instance()) { app->removeEventFilter(this); }
@@ -667,7 +671,36 @@ void HubApp::onServiceState(const QString& id)
         showStatus(words::fellAsleep(*owner));
     }
     if (id == m_config->config().settings.activeServiceId && (!m_presented || m_presented != m_manager->activeView())) { presentPage(); }
+    watchSilence(id);
     scheduleRender();
+}
+
+void HubApp::watchSilence(const QString& id)
+{
+    const Service* owner = service(id);
+    const ServiceState state = m_manager->state(id);
+    const bool failed = state.status == ServiceStatus::Error;
+    const bool works = state.hasView && !state.blank && !state.signedOut && !failed && state.status != ServiceStatus::Loading;
+    if (!owner || !owner->enabled || works) { m_silence.remove(id); return; }
+
+    Silence& silence = m_silence[id];
+    if (!std::exchange(silence.failed, failed) && failed) { ++silence.failures; }
+    const qint64 now = monotonicMs();
+    if (!state.signedOut) { silence.signedOutAt.reset(); }
+    else if (!silence.signedOutAt) { silence.signedOutAt = now; }
+    if (silence.told || !owner->keepAlive) { return; }
+
+    // A page that is tried again by itself gets two more attempts, a sign-in page the time to pass by.
+    const qint64 left = silence.signedOutAt ? *silence.signedOutAt + m_options.signedOutMs - now : 0;
+    if (left > 0 && (!m_silenceTimer.isActive() || m_silenceTimer.remainingTime() > left)) { m_silenceTimer.start(static_cast<int>(left)); }
+    const bool gone = silence.signedOutAt && left <= 0;
+    if (!gone && !(failed && (state.givenUp || silence.failures >= AttemptsBeforeAlert))) { return; }
+    silence.told = true;
+    if (isViewing(id)) { return; } // The page says it itself.
+    const QString text = words::silent(*owner, gone);
+    const bool shown = owner->notifications.desktopEnabled
+        && showToast({ id, u"silent"_s, u"Comms Hub"_s, text, true, [this, id]() { activate(id); reveal(); }, {} });
+    if (!shown) { showStatus(text); }
 }
 
 void HubApp::onSleepRefused(const QString& id, Protection why)

@@ -118,7 +118,7 @@ public:
     void externalLink(WebView& source, const QUrl& url, bool userInitiated) override;
     bool allowNavigation(WebView& source, const QUrl& url, bool userInitiated) override;
     QString downloadPath(WebView& source, const QString& suggestedName) override;
-    void downloadFinished(WebView& source, const QString& path, bool ok) override;
+    void downloadFinished(WebView& source, const QString& path, bool ok, DownloadProblem problem = DownloadProblem::Unknown) override;
     void closeRequested(WebView& source) override;
     bool keyPressed(WebView& source, int qtKey, Qt::KeyboardModifiers modifiers, bool autoRepeat) override;
 

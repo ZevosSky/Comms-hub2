@@ -479,7 +479,7 @@ void HubApp::dropLostDownloads()
     for (const QString& id : std::as_const(released)) { m_manager->popupClosed(id); }
 }
 
-void HubApp::downloadFinished(WebView& source, const QString& path, bool ok)
+void HubApp::downloadFinished(WebView& source, const QString& path, bool ok, DownloadProblem)
 {
     m_downloads->finished(path);
     const auto known = std::find_if(m_running.begin(), m_running.end(), [&](const Download& one) { return one.path == path; });

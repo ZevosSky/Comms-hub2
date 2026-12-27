@@ -43,6 +43,9 @@ struct GuestState
 
 enum class LoadFailure { Network, Certificate, Other };
 
+/** Why a download did not get to its end. */
+enum class DownloadProblem { Unknown, ConnectionLost, DiskFull, NotWritable };
+
 struct WebNotification
 {
     QString title;             ///< Raw page text. Sanitise with NotificationPolicy before showing.
@@ -92,7 +95,7 @@ public:
     virtual bool allowNavigation(WebView& source, const QUrl& url, bool userInitiated) = 0;
     /** Where to save a download. Empty cancels it. suggestedName is untrusted and already reduced to a file name. */
     virtual QString downloadPath(WebView& source, const QString& suggestedName) = 0;
-    virtual void downloadFinished(WebView& source, const QString& path, bool ok) = 0;
+    virtual void downloadFinished(WebView& source, const QString& path, bool ok, DownloadProblem problem = DownloadProblem::Unknown) = 0;
     /** The page asked to close itself (window.close()). */
     virtual void closeRequested(WebView& source) = 0;
     /** A key press inside the page. True: the app handled it and the page must not see it. */

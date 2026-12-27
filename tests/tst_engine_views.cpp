@@ -27,6 +27,7 @@
 #include <QProcess>
 #include <QPushButton>
 #include <QScopeGuard>
+#include <QScopedValueRollback>
 #include <QSet>
 #include <QSignalSpy>
 #include <QSslCertificate>
@@ -117,6 +118,8 @@ public:
     }
     void useTls() { m_scheme = u"https"_s; }
     void delay(const QString& path, int ms) { m_delays.insert(path, ms); }
+    /** Announces more than it sends, so that the line seems to be cut in the middle. */
+    void cut(const QString& path) { m_cut.insert(path); }
     QByteArray request(const QString& path) const { return m_requests.value(path); }
     std::function<void(const QString& path)> onRequest;
 
@@ -144,7 +147,8 @@ private:
             answer = { "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"x\"\r\nContent-Type: text/html\r\n", "<title>refused</title>" };
         }
         answer.body.replace("{port}", QByteArray::number(m_server->serverPort()));
-        const QByteArray reply = answer.head + "Connection: close\r\nContent-Length: " + QByteArray::number(answer.body.size()) + "\r\n\r\n" + answer.body;
+        const qsizetype length = answer.body.size() + (m_cut.contains(path) ? 1000 : 0);
+        const QByteArray reply = answer.head + "Connection: close\r\nContent-Length: " + QByteArray::number(length) + "\r\n\r\n" + answer.body;
         QTimer::singleShot(m_delays.value(path), &socket, [&socket, reply] { socket.write(reply); socket.disconnectFromHost(); });
     }
 
@@ -154,6 +158,7 @@ private:
     QHash<QString, QByteArray> m_secrets;
     QHash<QString, QByteArray> m_requests;
     QHash<QString, int> m_delays;
+    QSet<QString> m_cut;
 };
 
 /** Records what a page asked for. Answers nothing by itself, which must mean no. */
@@ -188,7 +193,11 @@ public:
         downloads.append(suggestedName);
         return onDownload ? onDownload(source, suggestedName) : QString();
     }
-    void downloadFinished(WebView&, const QString& path, bool ok) override { finished.append({ path, ok }); }
+    void downloadFinished(WebView&, const QString& path, bool ok, DownloadProblem problem) override
+    {
+        finished.append({ path, ok });
+        problems.append(problem);
+    }
     void closeRequested(WebView& source) override { closing.append(&source); }
     bool keyPressed(WebView&, int key, Qt::KeyboardModifiers, bool) override
     {
@@ -212,6 +221,7 @@ public:
     QList<QUrl> navigations;
     QStringList downloads;
     QList<std::pair<QString, bool>> finished;
+    QList<DownloadProblem> problems; ///< One for each of those.
     QList<WebView*> closing;
     QList<int> keys;
 };
@@ -1559,6 +1569,89 @@ private slots:
         QVERIFY2(name.endsWith(u".txt"_s) && !name.contains(u'/') && !name.contains(u".."_s) && !name.contains(u':'), qPrintable(name));
         QCOMPARE(view->title(), u"get"_s); // The page stays.
         QCOMPARE(failed.size(), 0);
+    }
+
+    void aFailedDownloadSaysWhy_data()
+    {
+        QTest::addColumn<bool>("cut");
+        QTest::addColumn<DownloadProblem>("problem");
+        QTest::newRow("the line was cut") << true << DownloadProblem::ConnectionLost;
+        QTest::newRow("the folder is locked") << false << DownloadProblem::NotWritable;
+    }
+
+    void aFailedDownloadSaysWhy()
+    {
+        QFETCH(const bool, cut);
+        QFETCH(const DownloadProblem, problem);
+#ifdef Q_OS_UNIX
+        if (!cut && geteuid() == 0) { QSKIP("No folder is locked for this user."); }
+#endif
+#if __has_include(<QWebEngineView>)
+        const QScopedValueRollback quicker(ProfileHost::downloadPatienceMs, cut ? 1200 : 60000); // The disk is not waited for.
+#endif
+        const QString path = u"/file-%1"_s.arg(cut);
+        m_site->answer(path, "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"a.bin\"\r\n", QByteArray(5000, 'x'));
+        if (cut) { m_site->cut(path); }
+        m_site->page(u"/get-one"_s, "<title>get</title><script>setTimeout(() => { location.href = '" + path.toLatin1() + "'; }, 50)</script>");
+        QTemporaryDir folder;
+        if (!cut) { QVERIFY(QFile::setPermissions(folder.path(), QFile::ReadOwner | QFile::ExeOwner)); }
+        m_delegate.onDownload = [&](WebView&, const QString& name) { return folder.filePath(name); };
+        const Shown view(makeView());
+        LOAD(view, m_site->url(u"/get-one"_s));
+        QTRY_COMPARE(m_delegate.finished.size(), 1);
+        QVERIFY(!m_delegate.finished.constFirst().second);
+        QCOMPARE(m_delegate.problems.constFirst(), problem);
+        QFile::setPermissions(folder.path(), QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+        QTRY_COMPARE(QDir(folder.path()).entryList(QDir::Files).size(), 0); // Nothing half done stays behind.
+    }
+
+    void aDownloadOutlastsALossOfTheLine()
+    {
+#if __has_include(<QWebEngineView>)
+        QCOMPARE(ProfileHost::downloadPatienceMs, 60000);
+        const QScopedValueRollback quicker(ProfileHost::downloadPatienceMs, 6000);
+#endif
+        // Sends half of a file and is gone, like the network when the lid is closed. Later it is back and has the rest.
+        const QByteArray content = QByteArray(3000, 'a') + QByteArray(3000, 'b');
+        const QByteArray head = "Content-Type: application/octet-stream\r\nETag: \"x\"\r\nAccept-Ranges: bytes\r\nConnection: close\r\n";
+        QTcpServer server;
+        int requests = 0;
+        connect(&server, &QTcpServer::newConnection, &server, [&]
+        {
+            QTcpSocket* const socket = server.nextPendingConnection();
+            connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+            connect(socket, &QTcpSocket::readyRead, socket, [&, socket]
+            {
+                const QByteArray request = socket->readAll();
+                if (++requests == 1)
+                {
+                    socket->write("HTTP/1.1 200 OK\r\n" + head + "Content-Length: 6000\r\n\r\n" + content.first(3000));
+                    server.close();
+                }
+                else if (request.contains("Range: bytes=3000-"))
+                {
+                    socket->write("HTTP/1.1 206 Partial Content\r\n" + head + "Content-Range: bytes 3000-5999/6000\r\nContent-Length: 3000\r\n\r\n" + content.sliced(3000));
+                }
+                else { socket->write("HTTP/1.1 200 OK\r\n" + head + "Content-Length: 6000\r\n\r\n" + content); }
+                socket->disconnectFromHost();
+            });
+        });
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        const quint16 port = server.serverPort();
+        m_site->page(u"/get-half"_s, "<title>get</title><script>setTimeout(() => { location.href = 'http://127.0.0.1:" + QByteArray::number(port) + "/big.bin'; }, 50)</script>");
+        const QString target = m_folder->filePath(u"big.bin"_s);
+        m_delegate.onDownload = [&](WebView&, const QString&) { return target; };
+        const Shown view(makeView());
+        LOAD(view, m_site->url(u"/get-half"_s));
+        QTRY_VERIFY(!server.isListening());
+        QTest::qWait(1700); // Long enough for tries that fail.
+        QCOMPARE(m_delegate.finished.size(), 0);
+        QVERIFY(server.listen(QHostAddress::LocalHost, port));
+        QTRY_COMPARE_WITH_TIMEOUT(m_delegate.finished.size(), 1, LoadMs);
+        QVERIFY(m_delegate.finished.constFirst().second);
+        QFile file(target);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(file.readAll(), content);
     }
 
     void windowOpenedOnlyForADownloadIsClosed()

@@ -194,7 +194,7 @@ View::View(std::shared_ptr<Runtime> runtime, QString profile, const Service& ser
     m_mediaTimer.setInterval(MediaRequestsMs);
     connect(&m_mediaTimer, &QTimer::timeout, this, &View::askMediaRequests);
     connect(&m_downloads, &DownloadList::finished, this,
-            [this](const QString& path, bool ok) { m_delegate.downloadFinished(*this, path, ok); });
+            [this](const QString& path, bool ok, DownloadProblem problem) { m_delegate.downloadFinished(*this, path, ok, problem); });
     connect(m_runtime.get(), &Runtime::environmentReady, this, [this]
     {
         if (m_stage == Stage::Waiting) { createController(); }

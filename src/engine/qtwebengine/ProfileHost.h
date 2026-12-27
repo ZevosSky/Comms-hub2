@@ -50,6 +50,8 @@ public:
     const QList<LivePage*>& pages() const { return m_pages; }
 
     bool isDownloading() const { return m_downloads > 0; }
+    /** How long a download whose line was cut may stand still. Wi-Fi takes its time after the lid was opened. Shorter in tests. */
+    static inline int downloadPatienceMs = 60000;
     void cancelDownloads();
 
 signals:

@@ -4,8 +4,10 @@
  */
 #pragma once
 
+#include "engine/WebView.h"
 #include "engine/webview2/ComSupport.h"
 
+#include <QDeadlineTimer>
 #include <QObject>
 #include <QString>
 #include <QTimer>
@@ -33,7 +35,7 @@ public:
     void releaseAll();
 
 signals:
-    void finished(const QString& path, bool ok);
+    void finished(const QString& path, bool ok, DownloadProblem problem);
 
 private:
     struct Item
@@ -41,7 +43,9 @@ private:
         quint64 id = 0;
         ComPtr<ICoreWebView2DownloadOperation> operation;
         QString path;
-        QTimer grace;         ///< Runs while the download is interrupted but could still go on.
+        QTimer again;            ///< Runs while the download is interrupted but could still go on.
+        QDeadlineTimer patience; ///< Starts over whenever it has got further.
+        INT64 reached = -1;
         Subscriptions events;
     };
 

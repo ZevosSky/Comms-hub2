@@ -11,9 +11,11 @@
 
 #include <QElapsedTimer>
 #include <QList>
+#include <QWebEngineFrame>
 #include <QWebEnginePermission>
 
 #include <memory>
+#include <optional>
 
 class QAuthenticator;
 class QWebEngineCertificateError;
@@ -75,7 +77,9 @@ private:
     bool isOnScreen() const;
     void handleSignIn(const QUrl& url, QAuthenticator& answer, const QString& proxyHost);
     void handleFullScreen(QWebEngineFullScreenRequest request);
+    void handlePrint(const std::optional<QWebEngineFrame>& frame = {});
     void handleSecurityKey(QWebEngineWebAuthUxRequest& request);
+    void handleClose();
     void handlePermission(const QWebEnginePermission& permission);
     void answerCapture(const QWebEnginePermission& permission, bool allow, bool isRule);
     void setHandingOver(bool now);
@@ -91,6 +95,7 @@ private:
     std::shared_ptr<GuestQuery::Backlog> m_backlog = std::make_shared<GuestQuery::Backlog>();
     RateLimiter m_signIns { 3, 60000 };
     RateLimiter m_screenShares { 5, 60000 };
+    RateLimiter m_prints { 3, 60000 };
     RateLimiter m_securityKeys { 5, 60000 };
     QElapsedTimer m_clock;
     QList<QWebEnginePermission> m_captures;    ///< Camera and microphone: what the engine now allows without a question.
@@ -100,6 +105,7 @@ private:
     bool m_loading = false;
     bool m_commitPending = false;
     bool m_certificateRefused = false;
+    bool m_closeAfterPrint = false;
     bool m_handingOver = false; ///< The engine is being given the screen or window the user has just picked.
 };
 

@@ -13,11 +13,13 @@
 #include <QString>
 #include <QTimer>
 #include <QUrl>
+#include <QWebEngineFrame>
 #include <QWebEnginePage>
 #include <QWebEngineView>
 #include <QWidget>
 
 #include <memory>
+#include <optional>
 
 namespace hub
 {
@@ -25,6 +27,7 @@ namespace hub
 class DevToolsWindow;
 class FullScreenWindow;
 class LivePage;
+class PrintJob;
 class ProfileHost;
 
 /** The page. Holds the rules that apply whether or not anyone still listens to it. */
@@ -141,10 +144,15 @@ public:
     void setFullScreen(bool on, const QUrl& origin = {});
     bool isFullScreen() const { return m_fullScreen != nullptr; }
     void openDevTools();
+    void print(const std::optional<QWebEngineFrame>& frame = {}); ///< Null: the whole page.
+    bool isPrinting() const { return m_print != nullptr; }
 
     void noteCommit() { m_committed = true; }
     /** A window that only ever started a download shows nothing: asks the app to close it. */
     void downloadStarted();
+
+signals:
+    void printed(); ///< The print is over, or it was cancelled.
 
 private:
     static void end(std::unique_ptr<LivePage> page);
@@ -156,6 +164,7 @@ private:
     std::unique_ptr<PageView> m_view;
     std::unique_ptr<FullScreenWindow> m_fullScreen;
     std::unique_ptr<DevToolsWindow> m_devTools;
+    std::unique_ptr<PrintJob> m_print;
 
     WebView* m_webView;
     WebViewDelegate* m_delegate;

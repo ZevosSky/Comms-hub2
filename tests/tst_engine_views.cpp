@@ -13,6 +13,7 @@
 #include <QAbstractItemModel>
 #include <QApplication>
 #include <QClipboard>
+#include <QComboBox>
 #include <QDialog>
 #include <QDir>
 #include <QElapsedTimer>
@@ -72,6 +73,7 @@ namespace
 constexpr int LoadMs = 15000;
 /** Makes this program end the engine in the middle of downloads, instead of running the tests. */
 const QString EndSwitch = u"--end-during-downloads"_s;
+const QString EndPrintingSwitch = u"--end-while-printing"_s;
 
 /** A camera and a microphone that Chromium plays itself: the tests ask for them, and most machines have neither. */
 constexpr char FakeDevices[] = " --use-fake-device-for-media-stream";
@@ -290,6 +292,34 @@ GuestState guestState(WebView& view, bool askUnload = false, int timeoutMs = 500
     if (!QTest::qWaitFor([&] { return answer.has_value(); }, timeoutMs + 2000)) { qWarning("queryGuestState never called back"); }
     return answer.value_or(GuestState());
 }
+
+#if __has_include(<QWebEngineView>)
+/** Told by name: the tests have no other use for Qt's printing. */
+QList<QDialog*> printBoxes()
+{
+    QList<QDialog*> boxes;
+    for (QWidget* window : QApplication::topLevelWidgets())
+    {
+        if (window->isVisible() && window->inherits("QPrintDialog")) { boxes.append(static_cast<QDialog*>(window)); }
+    }
+    return boxes;
+}
+
+/** This machine may have printers. The last entry is always "Print to File (PDF)". */
+void printTo(const QString& path, const std::function<void()>& justBefore = {})
+{
+    QVERIFY(!printBoxes().isEmpty());
+    QDialog* const box = printBoxes().first();
+    auto* printers = box->findChild<QComboBox*>(u"printers"_s);
+    QVERIFY(printers);
+    printers->setCurrentIndex(printers->count() - 1);
+    auto* name = box->findChild<QLineEdit*>(u"filename"_s);
+    QVERIFY(name && name->isEnabled());
+    name->setText(path);
+    box->accept();
+    if (justBefore) { justBefore(); }
+}
+#endif
 
 #if __has_include(<QWebEngineView>)
 template <typename State>
@@ -2069,6 +2099,107 @@ private slots:
 #endif
     }
 
+    // --- Printing ----------------------------------------------------------------------------------------------------
+
+    void printingAsksWhereTo()
+    {
+#if __has_include(<QWebEngineView>)
+        m_site->page(u"/paper"_s, "<title>A <b>/ title</title><body style='height:90vh'>Words on paper<script>onmousedown = () => { for (let i = 0; i < 10; ++i) { print(); } }</script>"
+                                  "<script>addEventListener('keyup', () => { document.title = 'ready'; setTimeout(() => { document.title = 'A <b>/ title'; }, 100); }, { once: true })</script>");
+        m_site->page(u"/nagging"_s, "<title>nagging</title><script>setInterval(print, 100)</script>");
+        std::optional<Shown> view(makeView(u"paper"_s));
+        LOAD(*view, m_site->url(u"/paper"_s));
+        QVERIFY(acceptsInput(*view->view));
+        QTRY_VERIFY((*view)->title().startsWith(u"A "_s));
+        QTest::mouseClick(inputOf(*view->view), Qt::LeftButton, {}, QPoint(200, 200));
+        QTRY_COMPARE(printBoxes().size(), 1);
+        QTest::keyClick(printBoxes().first(), Qt::Key_Escape); // Meant for the page: too early to be an answer.
+        QTest::qWait(500);
+        QCOMPARE(printBoxes().size(), 1);
+        QCOMPARE(QApplication::activeModalWidget(), printBoxes().first());
+
+        // Another page gets none meanwhile, and one that nobody sees gets none ever.
+        const Shown other(makeView(u"nagging"_s));
+        LOAD(other, m_site->url(u"/nagging"_s));
+        QTest::qWait(500);
+        QCOMPARE(printBoxes().size(), 1);
+
+        // The page goes as soon as the printing has begun. The file is whole all the same.
+        other.view->widget()->hide();
+        const QString target = m_folder->filePath(u"paper.pdf"_s);
+        printTo(target);
+        view.reset();
+        QTRY_VERIFY_WITH_TIMEOUT(QFileInfo(target).size() > 0, LoadMs);
+        QTRY_VERIFY(printBoxes().isEmpty());
+        QFile file(target);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const QByteArray written = file.readAll();
+        QVERIFY(written.startsWith("%PDF") && written.trimmed().endsWith("%%EOF"));
+        QTest::qWait(500);
+        QCOMPARE(printBoxes().size(), 0);
+
+        // A page that asks by itself gets its box, but not for ever.
+        other.view->widget()->show();
+        for (int round = 0; round < 3; ++round)
+        {
+            QTRY_COMPARE(printBoxes().size(), 1);
+            printBoxes().first()->reject();
+        }
+        QTest::qWait(1000);
+        QCOMPARE(printBoxes().size(), 0);
+#endif
+    }
+
+    void aWindowOpenedToPrintStaysForIt()
+    {
+#if __has_include(<QWebEngineView>)
+        m_site->page(u"/ticket"_s, "<title>ticket</title>Seat 12<script>setTimeout(() => { print(); close(); }, 300)</script>");
+        const Shown view(makeView());
+        view->load(m_site->url(u"/ticket"_s));
+        QTRY_COMPARE_WITH_TIMEOUT(printBoxes().size(), 1, LoadMs);
+        QTest::qWait(300);
+        QVERIFY(m_delegate.closing.isEmpty());
+        const QString target = m_folder->filePath(u"ticket.pdf"_s);
+        printTo(target);
+        QTRY_COMPARE_WITH_TIMEOUT(m_delegate.closing.size(), 1, LoadMs);
+        QVERIFY(QFileInfo(target).size() > 0);
+#endif
+    }
+
+    void aFramePrintsToAFile()
+    {
+#if __has_include(<QWebEngineView>)
+        // Pages like to put what is to be printed in a frame of its own.
+        m_site->page(u"/receipt"_s, "<title>receipt</title><p>One coffee</p>");
+        m_site->page(u"/shop"_s, "<title>shop</title><iframe id=f src='/receipt'></iframe><script>onload = () => { f.contentWindow.print(); }</script>");
+        const Shown view(makeView());
+        view->load(m_site->url(u"/shop"_s));
+        QTRY_COMPARE_WITH_TIMEOUT(printBoxes().size(), 1, LoadMs);
+        const QString target = m_folder->filePath(u"receipt.pdf"_s);
+        printTo(target);
+        QTRY_VERIFY_WITH_TIMEOUT(QFileInfo(target).size() > 0, LoadMs);
+        QTRY_VERIFY(printBoxes().isEmpty());
+        QVERIFY(view.window.findChildren<Box*>().isEmpty());
+#endif
+    }
+
+    void aPrintThatFailsSaysSo()
+    {
+#if __has_include(<QWebEngineView>)
+        m_site->page(u"/ticket"_s, "<title>ticket</title>Seat 12<script>onload = () => { print(); }</script>");
+        const Shown view(makeView());
+        view->load(m_site->url(u"/ticket"_s));
+        QTRY_COMPARE_WITH_TIMEOUT(printBoxes().size(), 1, LoadMs);
+        QTemporaryDir folder;
+        printTo(folder.filePath(u"ticket.pdf"_s), [&] { folder.remove(); });
+        QTRY_COMPARE_WITH_TIMEOUT(view.window.findChildren<Box*>().size(), 1, LoadMs);
+        Box* const told = view.window.findChild<Box*>();
+        QTRY_VERIFY(told->isVisible());
+        QCOMPARE(told->text(), u"This page could not be printed"_s);
+        told->accept();
+#endif
+    }
+
     // --- Input and view ----------------------------------------------------------------------------------------------
 
     void appSeesKeysFirst()
@@ -2603,6 +2734,18 @@ private slots:
         QCOMPARE(app.exitCode(), 0);
     }
 
+    void appThatEndsFinishesItsPrint()
+    {
+#if __has_include(<QWebEngineView>)
+        QProcess app;
+        app.setProcessChannelMode(QProcess::ForwardedChannels);
+        app.start(QCoreApplication::applicationFilePath(), { EndPrintingSwitch });
+        QTRY_COMPARE_WITH_TIMEOUT(app.state(), QProcess::NotRunning, 60000);
+        QCOMPARE(app.exitStatus(), QProcess::NormalExit);
+        QCOMPARE(app.exitCode(), 0);
+#endif
+    }
+
     void memoryGoesBackAfterTheLastPage()
     {
 #if defined(__GLIBC__) && !defined(__SANITIZE_ADDRESS__)
@@ -2709,6 +2852,29 @@ int endWithDownloads()
     return 0;
 }
 
+int endWhilePrinting()
+{
+#if __has_include(<QWebEngineView>)
+    const QTemporaryDir folder;
+    const QString target = folder.filePath(u"long.pdf"_s);
+    Site site;
+    site.page(u"/long"_s, "<title>long</title><script>for (let i = 0; i < 3000; ++i) { document.write('<p>Line ' + i); } onload = () => { print(); }</script>");
+    QString error;
+    std::unique_ptr<Engine> engine = Engine::create({ folder.filePath(u"profiles"_s) }, &error);
+    if (!engine) { qWarning("%s", qPrintable(error)); return 1; }
+    Delegate delegate;
+    auto view = std::make_unique<Shown>(engine->createView(service(u"leaving"_s), delegate));
+    view->view->load(site.url(u"/long"_s));
+    if (!QTest::qWaitFor([] { return !printBoxes().isEmpty(); }, LoadMs)) { qWarning("No print box."); return 1; }
+    printTo(target);
+    view.reset();
+    engine.reset();
+    QFile file(target);
+    if (!file.open(QIODevice::ReadOnly) || !file.readAll().trimmed().endsWith("%%EOF")) { qWarning("The file is not whole."); return 1; }
+#endif
+    return 0;
+}
+
 /** Read by AddressSanitizer. The engine is built without it: only overwritten memory shows that the engine still uses some that is freed. */
 extern "C" const char* __asan_default_options() { return "max_free_fill_size=65536:free_fill_byte=221"; }
 
@@ -2721,6 +2887,7 @@ int main(int argc, char** argv)
     QApplication app(argc, argv);
     QApplication::setQuitOnLastWindowClosed(false);
     if (QCoreApplication::arguments().contains(EndSwitch)) { return endWithDownloads(); }
+    if (QCoreApplication::arguments().contains(EndPrintingSwitch)) { return endWhilePrinting(); }
     EngineViews tests;
     // Inside the event loop, as in the app: a page is taken down in another way once there is none.
     int result = 1;

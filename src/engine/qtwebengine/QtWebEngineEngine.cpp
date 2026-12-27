@@ -45,6 +45,8 @@ constexpr int LateWritesMs = 500;
  */
 constexpr int LeavingMs = 100;
 constexpr int TrimMs = 3000;
+/** At the end of the program: how long a print that is under way may take. */
+constexpr int LastPrintMs = 10000;
 
 /** The folder of a service. Its id comes from a file the user can edit, so anything unusual is replaced by a hash. */
 QString folderName(const QString& id)
@@ -115,6 +117,15 @@ QtWebEngineEngine::~QtWebEngineEngine()
     QEventLoop loop;
     QTimer::singleShot(LeavingMs, &loop, &QEventLoop::quit);
     loop.exec(QEventLoop::ExcludeUserInputEvents | QEventLoop::ExcludeSocketNotifiers);
+
+    // Who prints and quits still wants the paper.
+    const auto isPrinting = [this] { return std::ranges::any_of(m_slots, [](const auto& entry) { return entry.second.host && entry.second.host->isPrinting(); }); };
+    if (!isPrinting()) { return; }
+    QTimer check;
+    connect(&check, &QTimer::timeout, &loop, [&] { if (!isPrinting()) { QTimer::singleShot(LeavingMs, &loop, &QEventLoop::quit); } });
+    check.start(LeavingMs);
+    QTimer::singleShot(LastPrintMs, &loop, &QEventLoop::quit);
+    loop.exec(QEventLoop::ExcludeUserInputEvents);
 }
 
 QString QtWebEngineEngine::description() const

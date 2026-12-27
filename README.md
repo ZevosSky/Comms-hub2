@@ -112,7 +112,8 @@ and delete nothing.
 
 The bundle's Qt cannot play H.264 video or AAC sound, so some videos and streams may not play. It has no spell checker and
 no input through fcitx (try `QT_IM_MODULE=ibus`). Its sound goes through ALSA and needs the plug-in for your sound server:
-`pipewire-alsa`, or `libasound2-plugins` with PulseAudio. The `.deb` and `.rpm` recommend it.
+`pipewire-alsa`, or `libasound2-plugins` with PulseAudio. The `.deb` and `.rpm` recommend it. Printing on paper goes through
+CUPS, which they bring along; with the `.tar.gz` on a system without it there is only "Print to file (PDF)".
 
 The `.tar.gz` needs no installation: start `bin/comms-hub`. `./install-launcher.sh` adds it to your menu and, on Ubuntu 23.10
 and later, prints the two AppArmor commands. Run it again after you move the folder. The licence texts are in the folder
@@ -196,6 +197,7 @@ The pages are treated as untrusted, even the ones you signed in to.
   app. Only keys you plug in work there, no passkeys on a phone or in a password manager. Some versions of Qt, such as 6.10,
   do not tell when a site waits for a key: there the box comes only for a PIN, an account or a problem. On Windows the
   system asks.
+- **Printing.** On Linux only the page in front can ask to print, one at a time.
 - **Files.** A page gets the files you choose for it and no others. On Linux, choosing a whole folder asks once more, with
   Cancel as the default, because the page gets everything in it. The pickers with which a page can keep access to your
   files and folders are off there.

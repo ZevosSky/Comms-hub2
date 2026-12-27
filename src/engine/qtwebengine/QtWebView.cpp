@@ -9,6 +9,7 @@
 #include "core/UrlPolicy.h"
 #include "engine/qtwebengine/GuestQuery.h"
 #include "engine/qtwebengine/LivePage.h"
+#include "engine/qtwebengine/PrintJob.h"
 #include "engine/qtwebengine/ProfileHost.h"
 #include "engine/qtwebengine/ScreenPicker.h"
 #include "engine/qtwebengine/SecurityKeyRequest.h"
@@ -232,6 +233,8 @@ void QtWebView::connectPage()
     onPage(&Page::permissionRequested, [this](const QWebEnginePermission& permission) { handlePermission(permission); });
     onPage(&Page::desktopMediaRequested, [this](const QWebEngineDesktopMediaRequest& request) { handleScreenShare(request); });
     onPage(&Page::fullScreenRequested, [this](const QWebEngineFullScreenRequest& request) { handleFullScreen(request); });
+    onPage(&Page::printRequested, [this] { handlePrint(); });
+    onPage(&Page::printRequestedByFrame, [this](const QWebEngineFrame& frame) { handlePrint(frame); });
     onPage(&Page::webAuthUxRequested, [this](QWebEngineWebAuthUxRequest* request) { handleSecurityKey(*request); });
     onPage(&Page::certificateError, [this](const QWebEngineCertificateError& error) { handleCertificateError(error); });
     onPage(&Page::authenticationRequired, [this](const QUrl& url, QAuthenticator* answer) { handleSignIn(url, *answer, QString()); });
@@ -249,8 +252,10 @@ void QtWebView::connectPage()
     onPage(&Page::registerProtocolHandlerRequested, [](QWebEngineRegisterProtocolHandlerRequest request) { request.reject(); });
     onPage(&Page::fileSystemAccessRequested, [](QWebEngineFileSystemAccessRequest request) { request.reject(); });
 
-    // The app destroys the view in answer to these two, so they wait until the engine is done with the page.
-    connect(&m_live->page(), &Page::windowCloseRequested, m_async.get(), [this] { m_delegate.closeRequested(*this); }, Qt::QueuedConnection);
+    // The app destroys the view in answer to these two, so they wait until the engine is done with the page. A timer for the
+    // first, because the engine takes one for a request to print, and "print(); close()" has to arrive in that order.
+    connect(&m_live->page(), &Page::windowCloseRequested, m_async.get(), [this] { QTimer::singleShot(0, m_async.get(), [this] { handleClose(); }); });
+    connect(m_live.get(), &LivePage::printed, m_async.get(), [this] { if (m_closeAfterPrint) { handleClose(); } }, Qt::QueuedConnection);
     connect(&m_live->page(), &Page::renderProcessTerminated, m_async.get(),
         [this](Page::RenderProcessTerminationStatus status, int exitCode)
         {
@@ -536,6 +541,21 @@ void QtWebView::handleSecurityKey(QWebEngineWebAuthUxRequest& request)
         return;
     }
     showSecurityKeyBox(request, m_live->serviceName(), m_live->container());
+}
+
+/** One box at a time, for a page somebody looks at. A page made for printing asks by itself, as soon as it is there. */
+void QtWebView::handlePrint(const std::optional<QWebEngineFrame>& frame)
+{
+    if (!isOnScreen() || m_live->isPrinting() || PrintJob::isBoxOpen()) { return; }
+    if (!m_live->view().wasJustUsed() && !m_prints.take(QString(), m_clock.elapsed())) { return; }
+    m_live->print(frame);
+}
+
+/** Elsewhere print() returns when the box is gone, and pages close their window right after it. */
+void QtWebView::handleClose()
+{
+    m_closeAfterPrint = m_live->isPrinting();
+    if (!m_closeAfterPrint) { m_delegate.closeRequested(*this); }
 }
 
 void QtWebView::ask(const QUrl& origin, Permission permission, std::function<void(bool)> settle)

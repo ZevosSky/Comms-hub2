@@ -10,6 +10,7 @@
 #include "engine/qtwebengine/DevToolsWindow.h"
 #include "engine/qtwebengine/FullScreenWindow.h"
 #include "engine/qtwebengine/PageMenu.h"
+#include "engine/qtwebengine/PrintJob.h"
 #include "engine/qtwebengine/ProfileHost.h"
 
 #include <QApplication>
@@ -374,6 +375,7 @@ void LivePage::retire(std::unique_ptr<LivePage> page)
     page->m_delegate = nullptr;
     page->m_profile->removePage(*page);
     page->m_devTools.reset();
+    if (page->m_print && !page->m_print->isRunning()) { page->m_print.reset(); }
     page->setFullScreen(false);
     page->m_container->hide();
     page->m_container->setParent(nullptr);
@@ -435,6 +437,18 @@ void LivePage::openDevTools()
     m_devTools->show();
     m_devTools->raise();
     m_devTools->activateWindow();
+}
+
+void LivePage::print(const std::optional<QWebEngineFrame>& frame)
+{
+    if (m_print) { return; }
+    m_print = std::make_unique<PrintJob>(*this, frame);
+    connect(m_print.get(), &PrintJob::finished, this, [this]
+    {
+        const Busy busy(*this); // The job may be all that keeps this page.
+        m_print.reset();
+        emit printed();
+    }, Qt::QueuedConnection);
 }
 
 void LivePage::downloadStarted()

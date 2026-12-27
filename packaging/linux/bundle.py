@@ -82,7 +82,9 @@ def copy_licenses(qt, sources, out):
         rows.append(f"| {name} {package['version']} | {package['license']} | {about.get('home', '')} | {recipe} | {', '.join(sorted(files))} |\n")
 
     # The LGPL of Qt and the exception of the GCC libraries both build on this text, which those packages leave out.
-    shutil.copyfile(Path(__file__).resolve().parents[1] / "licenses/GPL-3.0.txt", out / "GPL-3.0.txt")
+    ours = Path(__file__).resolve().parents[1] / "licenses"
+    shutil.copyfile(ours / "GPL-3.0.txt", out / "GPL-3.0.txt")
+    shutil.copyfile(ours / "OFL-HankenGrotesk.txt", out / "OFL-HankenGrotesk.txt") # For the font inside the program.
     notice = (Path(__file__).parent / "THIRD-PARTY.md").read_text(encoding="utf-8")
     (out / "THIRD-PARTY.md").write_text(notice + "".join(rows), encoding="utf-8")
 

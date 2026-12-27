@@ -15,7 +15,8 @@ second browser that Electron ships, its Node.js runtime, and the browser process
 
 ## What is different from the Electron version
 
-- The rail, sidebar, dock and dialogs are native widgets. No web page draws them, so no page can reach them either.
+- The title bar, rail, settings panel, dock and dialogs are native widgets. No web page draws them, so no page can reach
+  them either.
 - An app that sleeps gives back its page, its process and its profile. Signing in again is not needed.
 - The dock needs a system that lets a program place its own windows: Windows, or Linux with X11. Wayland does not, so
   there the button is switched off and says why. Sharing the screen does not work there either, see "Calls and streams".
@@ -23,12 +24,24 @@ second browser that Electron ships, its Node.js runtime, and the browser process
   copied over; its folder is only read. If they cannot be read, every start tries again until you have set something up
   here. Sign-ins are not copied: sign in to each app once.
 - Calendar and Tasks are new. After such a first start they are hidden and the app offers once to add them; later you
-  find them in the sidebar under "Hidden on this device".
-- "Launch at login" starts switched off, also when the Electron version had it on, so that you do not get both. It
+  find them in the panel under "Hidden".
+- "Start at login" starts switched off, also when the Electron version had it on, so that you do not get both. It
   follows the desktop's own list: switch the entry off or remove it there, and the switch is off at the next start.
 - Spell checking on Linux uses the dictionaries of your distribution (`hunspell-en-us` and similar packages), and only
   works with the distribution's Qt.
 - "Add to dictionary" and the CPU figure per app are gone.
+
+## Look
+
+The settings panel (the gear, or Ctrl+,) has a group "Appearance":
+
+- **Light or dark** follows the system unless you choose one. Pages that follow the system follow this choice too.
+- **Theme** appears once there is more than one. The first is called Soft.
+- **Use the system's title bar.** The main window draws its own. If your window manager gets on badly with that, switch this
+  on. The app does so itself where a window cannot be moved or resized without the system's frame.
+
+Text is as large as the system's, between 100 and 150 %, and rows, buttons and the panel grow with it. Nothing moves when
+the system asks for reduced motion.
 
 ## Build on Windows
 
@@ -127,7 +140,7 @@ the window quits, and a hidden start shows up minimised. A tray that appears lat
 comms-hub [--hidden] [--profile-dir <path>] [--self-test] [--version] [--help]
 ```
 
-- `--hidden` starts in the tray. "Launch at login" uses it.
+- `--hidden` starts in the tray. "Start at login" uses it.
 - `--profile-dir <path>` keeps settings and sign-ins in another folder. Each folder can have one running copy.
 - `--self-test` proves that the engine and the app work together on this PC. It runs the real app with a temporary
   profile against small web servers on 127.0.0.1 (on Linux also one whose certificate must be refused), loads nothing from
@@ -181,7 +194,7 @@ The pages are treated as untrusted, even the ones you signed in to.
   Cancel as the default, because the page gets everything in it. The pickers with which a page can keep access to your
   files and folders are off there.
 - **Full screen** names the site that fills the screen. Esc leaves it, and it ends by itself when a question appears.
-- **Where a page is.** The sidebar shows the site a page is really on. When that is neither the app's own site nor a
+- **Where a page is.** The panel shows the site a page is really on. When that is neither the app's own site nor a
   known sign-in page, a line above the page says so.
 - **Links.** A window opened by an app stays in the app only for its own site and for known sign-in providers. Other web
   links go to your browser, and `mailto:` and `tel:` to the program your system uses for them. A link to any other
@@ -209,11 +222,11 @@ What it cannot do: protect you from a service itself, or from another program th
 ## Memory
 
 - An app costs nothing until you open it. Then it has a page process of its own.
-- With "Memory saver" on, an app you have not looked at for a while is put to sleep: page, process and profile are gone,
-  and it loads again when you open it. It stays awake while it plays sound, is in a call or shows a stream, has a pop-out
-  or a download, holds an unsent message, objects to being closed, or is set to "Keep alive".
-- A sleeping app cannot send you alerts, and Calendar's reminders wait too: set it to "Keep alive" if you rely on them. An
-  app that is signed out has none to send: it sleeps even with "Keep alive", and says "Signed out".
+- With "Put idle apps to sleep" on, an app you have not looked at for a while is put to sleep: page, process and profile
+  are gone, and it loads again when you open it. It stays awake while it plays sound, is in a call or shows a stream, has a
+  pop-out or a download, holds an unsent message, objects to being closed, or is set to "Stay awake for alerts".
+- A sleeping app cannot send you alerts, and Calendar's reminders wait too: set it to "Stay awake for alerts" if you rely
+  on them. An app that is signed out has none to send: it sleeps even with "Stay awake for alerts", and says so.
 - An app behind a separate sign-in, such as a company's, starts over once after it has been idle. Only then does Comms Hub
   know which site is the app's own; until then its alerts may be missing.
 - On Windows a site may ask you to sign in again after a sleep or a restart if you did not choose its "stay signed in". A
@@ -221,11 +234,11 @@ What it cannot do: protect you from a service itself, or from another program th
 - When Edge has updated itself, Comms Hub opens its pages again in the new version. It waits until nobody has used it for
   ten minutes and no page holds anything unsaved, a call, sound or a download. After a day without such a moment it asks you
   to restart it.
-- The dock and the full window never exist at the same time. Dialogs, the find bar and the update check exist while they
-  are in use.
+- The dock and the full window never exist at the same time, and only the theme in use is in memory. Dialogs, the find bar
+  and the update check exist while they are in use.
 - Lists that a page could fill (notifications, questions, pop-outs, waiting messages) all have a limit.
-- The figures in the sidebar are measured only while it is open. On Linux they are proportional shares (PSS), so memory
-  that processes share is counted once. On Windows they are private working sets.
+- The figures in the panel are measured only while it is open. On Linux they are proportional shares (PSS), so memory that
+  processes share is counted once. On Windows they are private working sets.
 
 Every object has one owner, which the type shows: `std::unique_ptr`, a Qt parent, or a borrowed `QPointer`. On exit
 pages go first, then their profiles, the engine and the program.
@@ -236,7 +249,7 @@ pages go first, then their profiles, the engine and the program.
 | --- | --- |
 | `src/core` | Rules without windows or an engine: settings, links, badges, shortcuts, sleeping |
 | `src/engine` | The interface to a browser engine, and its versions for WebView2 and Qt WebEngine |
-| `src/ui` | The widgets |
+| `src/ui` | What is shown (the models), how it looks (`Theme`, `themes`), and the widgets by place |
 | `src/app` | The program: connects the three, and the desktop (tray, notifications, login item, updates) |
 | `tests` | Qt Test programs |
 
@@ -251,3 +264,13 @@ The engine tests need a display and a user other than root and, on Ubuntu 23.10 
 `build-test/tst_engine_views`, made as in "Build on Linux".
 
 `-DCOMMSHUB_ENGINE=none` builds everything with empty pages in place of an engine, for work on the rest.
+
+The tests draw the interface into pictures, in every theme, light and dark:
+
+```bash
+COMMSHUB_SHOTS=<folder> QT_QPA_PLATFORM=offscreen QT_SCALE_FACTOR=2 build-test/tst_ui_look pictures
+```
+
+A new theme is one file in `src/ui/themes`, its function in `Themes.h` there, and one line in the table in
+`src/ui/ThemeHost.cpp`. `src/ui/Theme.h` says what it can change. The font is [Hanken
+Grotesk](https://github.com/marcologous/hanken-grotesk) under the SIL Open Font License.

@@ -59,7 +59,7 @@ Name: $name
 Version: $version
 Release: 1
 Summary: Your messaging apps in one light window
-License: LicenseRef-Comms-Hub AND LGPL-3.0-only AND BSD-3-Clause
+License: LicenseRef-Comms-Hub AND LGPL-3.0-only AND BSD-3-Clause AND OFL-1.1
 URL: https://github.com/ZevosSky/Comms-hub2
 Recommends: ca-certificates, xdg-desktop-portal, (pipewire-alsa or alsa-plugins-pulseaudio or alsa-plugins-pulse)
 AutoProv: no

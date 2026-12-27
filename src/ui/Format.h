@@ -35,6 +35,8 @@ QString memory(qint64 bytes);                           ///< "210 MB", "1.4 GB",
 double stepZoom(double factor, int direction);          ///< One 10 % step, kept in range.
 
 QString singleLine(const QString& text, int limit = 300); ///< No control characters, line breaks or bidi overrides.
+/** The host in Punycode, so look-alike letters show. A long one loses its front: the end decides whose site it is. */
+QString shortHost(const QUrl& url, int limit = 60);
 QString menuText(const QString& text);                    ///< For QAction and buttons: "&" stays a character.
 QString toolTip(const QString& text);                     ///< QToolTip guesses at rich text; this removes the guess.
 

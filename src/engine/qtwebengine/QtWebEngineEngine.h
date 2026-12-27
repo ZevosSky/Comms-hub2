@@ -27,6 +27,7 @@ public:
     ~QtWebEngineEngine() override;
 
     QString description() const override;
+    bool reportsOrphanedDownloads() const override { return true; }
     std::unique_ptr<WebView> createView(const Service& service, WebViewDelegate& delegate) override;
     void releaseProfile(const QString& serviceId) override;
     void deleteProfileData(const QString& serviceId, std::function<void(bool)> done) override;

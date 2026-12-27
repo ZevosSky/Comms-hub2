@@ -122,7 +122,7 @@ class StatusPill : public QWidget
 
 public:
     explicit StatusPill(QWidget* parent);
-    void showMessage(const QString& text, Tone tone);
+    void showMessage(const QString& text, Tone tone, const StatusAction& action = {});
     QString text() const;
 
     QSize sizeHint() const override;
@@ -138,6 +138,7 @@ private:
     {
         QString text;
         Tone tone = Tone::Info;
+        StatusAction action;
         qint64 expiresAt = 0;
     };
 
@@ -146,12 +147,15 @@ private:
     void expire();
     void refresh();
     QRect pillRect() const;
+    int controlsWidth() const;   ///< Room at the right end for the buttons of the message that is shown.
+    void placeControls();
 
     QList<Message> m_messages;   ///< At most four.
     QTimer m_expiry { this };             ///< Single shot, set to the next expiry. Stopped when there is no message.
     QVariantAnimation m_fade { this };    ///< Runs for a fraction of a second when the last message leaves.
     Message m_drawn;             ///< Kept while it fades out.
-    IconButton* m_dismiss;       // Child.
+    QPushButton* m_action;       // Children.
+    IconButton* m_dismiss;
 };
 
 /** Find bar and page area stacked; what the main window and the bubble share. */
@@ -176,7 +180,8 @@ private:
     void removeFind();
 
     HubActions& m_actions;
-    PageArea* m_area;            // Child.
+    QLabel* m_elsewhere;         // Children.
+    PageArea* m_area;
     QPointer<FindBar> m_find;    ///< Child that exists only while open.
     QString m_activeId;
     QString m_activeName;

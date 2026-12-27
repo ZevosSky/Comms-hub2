@@ -60,7 +60,7 @@ struct ExternalVerdict
 ExternalVerdict classifyExternal(const QUrl& url);
 
 /** Reduces a page-supplied download name to a safe file name: no path, no control or bidi characters, no reserved
- *  Windows names, no trailing dots or spaces, at most 200 characters, never empty. */
+ *  Windows names, no leading dot, no trailing dots or spaces, at most 200 characters, never empty. */
 QString safeFileName(const QString& suggested);
 
 } // namespace hub::url

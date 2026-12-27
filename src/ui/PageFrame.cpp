@@ -357,6 +357,14 @@ StatusPill::StatusPill(QWidget* parent) : QWidget(parent)
 {
     setFont(theme::font(0.88));
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    m_action = makeButton(QString(), "message", this);
+    m_action->hide();
+    connect(m_action, &QPushButton::clicked, this, [this]
+    {
+        const StatusAction action = m_drawn.action;
+        removeAt(currentIndex()); // First: what runs may show the next message.
+        if (action.run) { action.run(); }
+    });
     m_dismiss = new IconButton(Glyph::Close, QStringLiteral("Dismiss message"), QStringLiteral("Dismiss"), { 20, 20 }, this);
     m_dismiss->hide();
     connect(m_dismiss, &QPushButton::clicked, this, [this] { removeAt(currentIndex()); });
@@ -393,12 +401,13 @@ QString StatusPill::text() const
     return index < 0 ? QString() : m_messages.at(index).text;
 }
 
-void StatusPill::showMessage(const QString& text, Tone tone)
+void StatusPill::showMessage(const QString& text, Tone tone, const StatusAction& action)
 {
     const QString line = format::singleLine(text);
     if (line.isEmpty()) { return; }
     m_messages.removeIf([&](const Message& message) { return message.text == line && message.tone == tone; });
-    m_messages.append({ line, tone, monotonicMs() + (tone == Tone::Error ? ErrorMs : InfoMs) });
+    const bool lasting = tone == Tone::Error || !action.label.isEmpty();
+    m_messages.append({ line, tone, action, monotonicMs() + (lasting ? ErrorMs : InfoMs) });
     if (m_messages.size() > MaximumMessages) { m_messages.removeFirst(); }
     refresh();
     theme::announce(this, line, tone == Tone::Error);
@@ -425,6 +434,7 @@ void StatusPill::refresh()
     {
         m_expiry.stop();
         m_dismiss->hide();
+        m_action->hide();
         const bool animated = style()->styleHint(QStyle::SH_Widget_Animation_Duration, nullptr, this) > 0;
         if (animated && isVisible() && !m_drawn.text.isEmpty()) { m_fade.start(); }
         else { m_drawn = {}; }
@@ -436,16 +446,31 @@ void StatusPill::refresh()
     qint64 next = m_drawn.expiresAt;
     for (const Message& message : std::as_const(m_messages)) { next = std::min(next, message.expiresAt); }
     m_expiry.start(static_cast<int>(std::max<qint64>(1, next - monotonicMs())));
-    m_dismiss->setVisible(m_drawn.tone == Tone::Error);
+    const bool offers = !m_drawn.action.label.isEmpty();
+    m_dismiss->setVisible(offers || m_drawn.tone == Tone::Error);
+    m_action->setText(format::menuText(m_drawn.action.label));
+    m_action->resize(m_action->sizeHint().width(), 20);
+    m_action->setVisible(offers);
+    placeControls();
+    update();
+}
+
+void StatusPill::placeControls()
+{
     const QRect pill = pillRect();
     m_dismiss->move(pill.right() - 22, pill.top() + 3);
-    update();
+    m_action->move(m_dismiss->x() - 4 - m_action->width(), pill.top() + 3);
+}
+
+int StatusPill::controlsWidth() const
+{
+    const int dismiss = m_dismiss->isHidden() ? 0 : 16;
+    return dismiss + (m_action->isHidden() ? 0 : m_action->width() + 10);
 }
 
 QRect StatusPill::pillRect() const
 {
-    const int extra = m_drawn.tone == Tone::Error ? 40 : 24;
-    const int wanted = fontMetrics().horizontalAdvance(m_drawn.text) + extra;
+    const int wanted = fontMetrics().horizontalAdvance(m_drawn.text) + 24 + controlsWidth();
     const int pillWidth = std::min(wanted, width());
     return { (width() - pillWidth) / 2, (height() - 26) / 2, pillWidth, 26 };
 }
@@ -467,11 +492,7 @@ bool StatusPill::event(QEvent* event)
 
 void StatusPill::resizeEvent(QResizeEvent*)
 {
-    if (!m_messages.isEmpty())
-    {
-        const QRect pill = pillRect();
-        m_dismiss->move(pill.right() - 22, pill.top() + 3);
-    }
+    if (!m_messages.isEmpty()) { placeControls(); }
 }
 
 void StatusPill::paintEvent(QPaintEvent*)
@@ -484,7 +505,7 @@ void StatusPill::paintEvent(QPaintEvent*)
     theme::paintPanel(painter, QRectF(pill), 12.5, error ? QColor(0x3a, 0x15, 0x26) : QColor(0x0d, 0x26, 0x3a),
                       error ? QColor(0x8a, 0x26, 0x40) : QColor(0x2a, 0x4d, 0x66));
     painter.setPen(error ? QColor(0xfe, 0xcd, 0xd3) : QColor(0xdb, 0xea, 0xfe));
-    const QRect textRect = pill.adjusted(12, 0, error ? -26 : -10, 0);
+    const QRect textRect = pill.adjusted(12, 0, -10 - controlsWidth(), 0);
     painter.drawText(textRect, Qt::AlignVCenter | Qt::AlignLeft | Qt::TextSingleLine,
                      fontMetrics().elidedText(m_drawn.text, Qt::ElideRight, textRect.width()));
 }
@@ -496,6 +517,15 @@ PageFrame::PageFrame(HubActions& actions, const QString& emptyTitle, QWidget* pa
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(0);
+    // Over the page and not in the sidebar, which may be closed: a copy of the app's sign-in page must not pass for it.
+    m_elsewhere = makeLabel(QString(), 0.9, theme::Warn, this);
+    m_elsewhere->setContentsMargins(16, 5, 16, 5);
+    m_elsewhere->setWordWrap(true);
+    QSizePolicy policy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    policy.setHeightForWidth(true);
+    m_elsewhere->setSizePolicy(policy);
+    m_elsewhere->hide();
+    layout->addWidget(m_elsewhere);
     m_area = new PageArea(actions, emptyTitle, this);
     layout->addWidget(m_area, 1);
 }
@@ -514,6 +544,15 @@ void PageFrame::render(const HubSnapshot& snapshot)
             removeFind(); // Another page is showing already, so there is no highlight of ours left to clear.
         }
     }
+    const bool elsewhere = usable && active->pageIsForeign;
+    if (elsewhere)
+    {
+        // The same host without encryption is another site as well.
+        const QString scheme = active->pageOrigin.scheme() == QLatin1String("https") ? QString() : QStringLiteral("http://");
+        m_elsewhere->setText(QStringLiteral("This page is on %1, which is not part of %2's own site.")
+                                 .arg(scheme + format::shortHost(active->pageOrigin), format::singleLine(m_activeName)));
+    }
+    m_elsewhere->setVisible(elsewhere);
     m_area->render(snapshot);
 }
 

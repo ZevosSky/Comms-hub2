@@ -713,14 +713,14 @@ void View::onNavigationStarting(ICoreWebView2NavigationStartingEventArgs* borrow
     const QString address = readText(args.get(), &ICoreWebView2NavigationStartingEventArgs::get_Uri);
     const QUrl target(address);
     const UINT64 id = readValue(args.get(), &ICoreWebView2NavigationStartingEventArgs::get_NavigationId, UINT64 { 0 });
+    const bool clicked = readFlag(args.get(), &ICoreWebView2NavigationStartingEventArgs::get_IsUserInitiated);
 
     bool allowed = isPageAddress(address);
-    if (!allowed) { later([this, target] { m_delegate.externalLink(*this, target); }); }
+    if (!allowed) { later([this, target, clicked] { m_delegate.externalLink(*this, target, clicked); }); }
     else if (address.startsWith("http"_L1, Qt::CaseInsensitive) && !startedByApp(args.get(), target, id))
     {
         const QPointer<View> self(this);
-        allowed = m_delegate.allowNavigation(
-            *this, target, readFlag(args.get(), &ICoreWebView2NavigationStartingEventArgs::get_IsUserInitiated));
+        allowed = m_delegate.allowNavigation(*this, target, clicked);
         if (!self)
         {
             args->put_Cancel(TRUE);
@@ -756,7 +756,7 @@ void View::onFrameNavigationStarting(ICoreWebView2NavigationStartingEventArgs* a
     }
     args->put_Cancel(TRUE);
     if (!readFlag(args, &ICoreWebView2NavigationStartingEventArgs::get_IsUserInitiated)) { return; }
-    later([this, target = QUrl(address)] { m_delegate.externalLink(*this, target); });
+    later([this, target = QUrl(address)] { m_delegate.externalLink(*this, target, true); });
 }
 
 void View::onExternalScheme(ICoreWebView2LaunchingExternalUriSchemeEventArgs* args)
@@ -764,7 +764,8 @@ void View::onExternalScheme(ICoreWebView2LaunchingExternalUriSchemeEventArgs* ar
     // Never Edge's own "open this app?" box: one policy, the app's, decides about links to other programs.
     args->put_Cancel(TRUE);
     const QUrl target(readText(args, &ICoreWebView2LaunchingExternalUriSchemeEventArgs::get_Uri));
-    later([this, target] { m_delegate.externalLink(*this, target); });
+    const bool clicked = readFlag(args, &ICoreWebView2LaunchingExternalUriSchemeEventArgs::get_IsUserInitiated);
+    later([this, target, clicked] { m_delegate.externalLink(*this, target, clicked); });
 }
 
 void View::onContentLoading(ICoreWebView2ContentLoadingEventArgs* args)

@@ -181,7 +181,10 @@ public:
 
     void showPage(QWidget* page) override { m_frame->area().showPage(page); }
     void showPlaceholder(const PagePlaceholder& content) override { m_frame->area().showPlaceholder(content); }
-    void showStatus(const QString& text, Tone tone) override { m_title->status().showMessage(text, tone); }
+    void showStatus(const QString& text, Tone tone, const StatusAction& action) override
+    {
+        m_title->status().showMessage(text, tone, action);
+    }
     void openFind() override { m_frame->openFind(); }
     void setFindResult(int active, int total) override { m_frame->setFindResult(active, total); }
 

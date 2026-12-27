@@ -36,6 +36,8 @@ namespace
 {
 
 constexpr int MaxUnseen = 9999;
+constexpr qint64 RefusedQuietMs = 15000;
+constexpr qint64 EmptyWindowMs = 60000;
 
 /** window.open() without an address: the page that opened the window fills it in itself. */
 bool isBlank(const QUrl& url)
@@ -71,8 +73,19 @@ bool HubApp::isClosedPopup(const WebView& view) const
 
 QString HubApp::serviceIdFor(const WebView& view) const
 {
-    for (const Popup& popup : m_popups) { if (popup.view == &view) { return popup.serviceId; } }
-    return m_manager->serviceIdFor(&view);
+    if (const Popup* popup = popupFor(view)) { return popup->serviceId; }
+    // While the manager destroys its pages, one of them may still be asking for something.
+    return m_manager ? m_manager->serviceIdFor(&view) : QString();
+}
+
+bool HubApp::isOnScreen(const WebView& view) const
+{
+    if (!hostWindow()) { return false; }
+    const Popup* popup = popupFor(view);
+    if (!popup) { return m_manager->activeView() == &view; }
+    // A window of an app that is not showing would put its questions over another app's page.
+    return popup->window && popup->window->isVisible() && !popup->window->isMinimized()
+        && m_config->config().settings.activeServiceId == popup->serviceId;
 }
 
 bool HubApp::isOwnSite(const QUrl& url, const Service& service) const
@@ -100,6 +113,8 @@ void HubApp::onViewCreated(const QString& id, WebView* view)
         updateAttention();
     });
     connect(view, &WebView::zoomChanged, this, [this, id](double factor) { setZoom(id, factor); });
+    connect(view, &WebView::urlChanged, this, &HubApp::scheduleRender);
+    connect(view, &WebView::navigationCommitted, this, [this, id]() { m_refused.remove(id); });
     connect(view, &WebView::findResult, this, [this, view](int active, int total)
     {
         if (view == m_manager->activeView() && host()) { host()->setFindResult(active, total); }
@@ -116,6 +131,7 @@ void HubApp::onViewClosing(const QString& id, WebView* view)
         known->unreadInTitle = 0;
         updateAttention();
     }
+    m_refused.remove(id);
     // Its pop-outs lose their opener. Queued because the manager is in the middle of its own work.
     QMetaObject::invokeMethod(this, [this, id]() { closePopups(id); }, Qt::QueuedConnection);
     presentPage();
@@ -132,16 +148,60 @@ void HubApp::newWindow(WebView& source, std::shared_ptr<NewWindowRequest> reques
     const WebView* page = m_manager->view(id);
     const url::WindowDecision decision = url::decideNewWindow(request->url, page ? page->url() : QUrl(), *owner);
     if (decision == url::WindowDecision::Block) { return; }
+
+    // Without a click only what stays inside the app may open, and only for somebody who is looking at the app.
+    const bool blank = isBlank(request->url);
+    const bool onScreen = isOnScreen(source);
+    bool clicked = request->userInitiated;
+    if (!clicked && blank && onScreen) { clicked = m_emptyWindowUntil.take(id) > monotonicMs(); }
+    if (!clicked && (!onScreen || blank || decision != url::WindowDecision::Popup))
+    {
+        refuseUnasked(source, *owner, request->url);
+        return;
+    }
     if (decision == url::WindowDecision::Popup)
     {
-        if (page && m_popupGate.admit(id, monotonicMs())) { addPopup(*owner, *request); return; }
+        if (page && m_popupGate.admit(id, monotonicMs())) { addPopup(*owner, *request, clicked); return; }
         // Past the limit an empty window is refused; a page is still reachable in the browser.
-        if (isBlank(request->url)) { return; }
+        if (blank) { return; }
+        if (!clicked) { refuseUnasked(source, *owner, request->url); return; }
     }
     openLink(request->url, id, owner->name);
 }
 
-void HubApp::addPopup(const Service& owner, NewWindowRequest& request)
+void HubApp::refuseUnasked(const WebView& source, const Service& owner, const QUrl& url)
+{
+    const qint64 now = monotonicMs();
+    Refused& refused = m_refused[owner.id];
+    ++refused.count;
+    if (!isOnScreen(source) || now < std::exchange(refused.quietUntil, now + RefusedQuietMs)) { return; }
+
+    const QString id = owner.id;
+    const QString name = owner.name;
+    const bool blank = isBlank(url);
+    // An address that may never leave the app gets the usual message, and no button.
+    if (!blank && url::classifyExternal(url).action == url::ExternalAction::Block) { openLink(url, id, name); return; }
+    if (!m_refusedNotices.take(id, now)) { return; }
+
+    const QString what = blank          ? u"an empty window"_s
+                       : url::isWeb(url) ? url.host(QUrl::FullyEncoded).right(60)
+                                         : u"a \"%1:\" link"_s.arg(url.scheme().left(40));
+    QString text = u"%1 tried to open %2 without a click."_s.arg(name, what);
+    if (refused.count > 1) { text += u" (%1 so far)"_s.arg(refused.count); }
+    if (blank)
+    {
+        // It cannot be opened afterwards: the page that would fill it has already been told no.
+        showStatus(text, Tone::Info, { u"Allow once"_s, [this, id, name]()
+        {
+            m_emptyWindowUntil.insert(id, monotonicMs() + EmptyWindowMs);
+            showStatus(u"%1 may open one now. Repeat what you did there."_s.arg(name));
+        } });
+        return;
+    }
+    showStatus(text, Tone::Info, { u"Open"_s, [this, url, id, name]() { openLink(url, id, name); } });
+}
+
+void HubApp::addPopup(const Service& owner, NewWindowRequest& request, bool clicked)
 {
     const QString id = owner.id;
     std::unique_ptr<WebView> view = m_engine->createView(owner, *this);
@@ -155,7 +215,7 @@ void HubApp::addPopup(const Service& owner, NewWindowRequest& request)
     const QRect bounds = geometry::clampPopup(request.requestedGeometry, cursorWorkArea());
     auto* window = new PopupWindow(std::move(view), owner.name, serviceIcon(owner, m_config->iconsFolder()), bounds);
     // Listed before the page may load anything, so that its first request already finds its rules.
-    m_popups.push_back({ window, page, id, isBlank(request.url) ? Popup::Stage::Blank : Popup::Stage::Opening });
+    m_popups.push_back({ window, page, id, isBlank(request.url) ? Popup::Stage::Blank : Popup::Stage::Opening, clicked });
     m_popupWindows.removeIf([](const QPointer<PopupWindow>& one) { return one.isNull(); });
     m_popupWindows.append(window);
     connect(window, &PopupWindow::closed, this, [this, window]() { popupGone(window); });
@@ -174,9 +234,11 @@ void HubApp::addPopup(const Service& owner, NewWindowRequest& request)
         window->winId();
         window->windowHandle()->setTransientParent(dock->windowHandle());
     }
+    // The keyboard goes only to a window that somebody clicked for.
+    window->setAttribute(Qt::WA_ShowWithoutActivating, !clicked);
     window->show();
     window->raise();
-    window->activateWindow();
+    if (clicked) { window->activateWindow(); }
 }
 
 void HubApp::popupGone(const PopupWindow* window)
@@ -213,11 +275,15 @@ void HubApp::closePopups(const QString& serviceId)
 
 bool HubApp::allowNavigation(WebView& source, const QUrl& url, bool userInitiated)
 {
-    Q_UNUSED(userInitiated)
     if (m_closing || isClosedPopup(source)) { return false; }
     Popup* popup = popupFor(source);
-    // Links inside an app stay in the app, and a pop-out may follow its own links and sign-in steps.
-    if (!popup || popup->stage != Popup::Stage::Blank || isBlank(url)) { return true; }
+    // Links inside an app stay in the app.
+    if (!popup || isBlank(url)) { return true; }
+    // A pop-out may follow its own links and sign-in steps, which often go on without a click. One that nobody has clicked
+    // for or in may not: the page that opened it could take it anywhere.
+    popup->clicked = popup->clicked || userInitiated;
+    const bool first = popup->stage == Popup::Stage::Blank;
+    if (!first && popup->clicked) { return true; }
 
     // The first address of an empty window is the window.open() it stands for, and is judged like one.
     const QString id = popup->serviceId;
@@ -227,11 +293,13 @@ bool HubApp::allowNavigation(WebView& source, const QUrl& url, bool userInitiate
     const url::WindowDecision decision = url::decideNewWindow(url, page ? page->url() : QUrl(), *owner);
     if (decision == url::WindowDecision::Popup)
     {
-        popup->stage = Popup::Stage::Opening;
+        if (first) { popup->stage = Popup::Stage::Opening; }
         return true;
     }
-    closePopupSoon(source);
-    if (decision == url::WindowDecision::External) { openLink(url, id, owner->name); }
+    // A window without a page has nothing left to show.
+    if (popup->stage != Popup::Stage::Settled) { closePopupSoon(source); }
+    if (!popup->clicked) { refuseUnasked(source, *owner, url); }
+    else if (decision == url::WindowDecision::External) { openLink(url, id, owner->name); }
     return false;
 }
 
@@ -251,14 +319,20 @@ void HubApp::openLink(const QUrl& url, const QString& source, const QString& app
     }
 }
 
-void HubApp::externalLink(WebView& source, const QUrl& url)
+void HubApp::externalLink(WebView& source, const QUrl& url, bool userInitiated)
 {
     const QString id = serviceIdFor(source);
     const Service* owner = service(id);
     if (m_closing || !owner) { return; }
-    // A window opened only to hold a mailto: or app link has nothing left to show.
-    if (const Popup* popup = popupFor(source); popup && popup->stage != Popup::Stage::Settled) { closePopupSoon(source); }
-    openLink(url, id, owner->name);
+    bool clicked = userInitiated;
+    if (Popup* popup = popupFor(source); popup && popup->stage != Popup::Stage::Settled)
+    {
+        // Opened only to hold a mailto: or app link, so the click that opened it was for this link. It has nothing left to show.
+        clicked = std::exchange(popup->clicked, false) || clicked;
+        closePopupSoon(source);
+    }
+    if (clicked) { openLink(url, id, owner->name); }
+    else { refuseUnasked(source, *owner, url); }
 }
 
 // ------------------------------------------------------------------------------------------------------- permissions
@@ -276,9 +350,18 @@ void HubApp::permission(WebView& source, const QUrl& origin, Permission permissi
     request.parent = popup ? static_cast<QWidget*>(popup->window.data()) : hostWindow();
     request.origin = origin;
     request.owned = isOwnSite(origin, *owner);
-    request.onScreen = popup ? popup->window && popup->window->isVisible() : hostWindow() && m_manager->activeView() == &source;
+    request.onScreen = isOnScreen(source);
     request.permission = permission;
     m_permissions->request(request, std::move(answer));
+}
+
+void HubApp::onQuestionRefused(const QString& id, const QWidget* window)
+{
+    // Only for somebody who works in a pop-out while its app is out of sight, and would wonder why nothing happens there.
+    const Service* owner = service(id);
+    if (!owner || !window || window == hostWindow() || !window->isActiveWindow() || !m_refusedNotices.take(id, monotonicMs())) { return; }
+    showStatus(u"%1 may ask for that only while it is open in Comms Hub as well."_s.arg(owner->name), Tone::Error,
+               { u"Show %1"_s.arg(owner->name), [this, id]() { activate(id); } });
 }
 
 // ----------------------------------------------------------------------------------------------------- notifications
@@ -356,7 +439,9 @@ QString HubApp::downloadPath(WebView& source, const QString& suggestedName)
     const QPointer<WebView> page(&source);
     // Held like an open window: the app must not fall asleep under a Save As box or a running download.
     m_manager->popupOpened(id);
-    const QString path = m_downloads->choosePath(&source, id, suggestedName, m_config->config().settings.askWhereToSave, hostWindow());
+    // No box for an app that is not on screen: it would lie over another app and look like that app's.
+    const bool ask = m_config->config().settings.askWhereToSave && isOnScreen(source);
+    const QString path = m_downloads->choosePath(&source, { id, service(id)->name }, suggestedName, ask, hostWindow());
     if (!self) { return {}; }
     if (path.isEmpty() || !page)
     {
@@ -371,6 +456,13 @@ QString HubApp::downloadPath(WebView& source, const QString& suggestedName)
 void HubApp::dropLostDownloads()
 {
     if (m_closing) { return; }
+    // A window that was opened only for the download closes long before its end. The app's own page stands in for it, unless
+    // nobody would ever hear of the end: that would keep the app awake for good.
+    for (Download& one : m_running)
+    {
+        if (!one.source && m_engine->reportsOrphanedDownloads()) { one.source = m_manager->view(one.serviceId); }
+        if (one.source) { connect(one.source, &QObject::destroyed, this, &HubApp::dropLostDownloads, Qt::UniqueConnection); }
+    }
     QStringList released;
     m_running.removeIf([&](const Download& one)
     {
@@ -388,8 +480,8 @@ void HubApp::downloadFinished(WebView& source, const QString& path, bool ok)
     if (known == m_running.end()) { return; }
     const QString id = known->serviceId;
     m_running.erase(known);
-    m_manager->popupClosed(id);
     if (m_closing) { return; }
+    m_manager->popupClosed(id);
 
     // A window that was opened only to start this download never got a page of its own.
     if (const Popup* popup = popupFor(source); popup && popup->stage != Popup::Stage::Settled) { closePopupSoon(source); }

@@ -59,6 +59,7 @@ public:
 
 signals:
     void captureGranted(const QString& serviceId); ///< Camera, microphone or screen: the app must not be put to sleep.
+    void notAsked(const hub::PermissionBroker::Request& request); ///< Refused only because its app is not on screen.
 
 private:
     struct Pending

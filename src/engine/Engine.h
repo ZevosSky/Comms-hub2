@@ -55,6 +55,9 @@ public:
      */
     virtual void deleteProfileData(const QString& serviceId, std::function<void(bool)> done) = 0;
 
+    /** The end of a download is reported through another page of the app when the one that started it has gone. */
+    virtual bool reportsOrphanedDownloads() const { return false; }
+
     /** Engine processes that belong to no single page (browser, GPU, network). */
     virtual QList<qint64> sharedProcessIds() const = 0;
 };

@@ -88,7 +88,12 @@ void PermissionBroker::request(const Request& request, std::function<void(bool)>
     }
 
     // Not remembered: the page may ask again when it is in front.
-    if (!request.onScreen) { answer(false); return; }
+    if (!request.onScreen)
+    {
+        answer(false);
+        emit notAsked(request);
+        return;
+    }
 
     const QString id = request.serviceId + u'\n' + origin + u'\n' + QString::number(static_cast<int>(request.permission));
     if (const auto open = m_pending.find(id); open != m_pending.end())
@@ -117,8 +122,9 @@ void PermissionBroker::request(const Request& request, std::function<void(bool)>
     {
         question.buttons = { u"Allow"_s, u"Block"_s, u"Not now"_s };
         question.safeButton = 2;
-        question.checkbox = u"Remember for this app"_s;
-        question.checked = true;
+        // An app's own site is never asked about, so this is a stranger: a lasting yes takes a decision of its own. A
+        // Block always lasts.
+        question.checkbox = u"Always allow"_s;
     }
 
     // Registered first: a question that is refused because too many are open is answered inside ask().
@@ -126,7 +132,7 @@ void PermissionBroker::request(const Request& request, std::function<void(bool)>
     const QPointer<QMessageBox> box = m_prompts.ask(request.parent, question, this,
         [this, id, request, screen](const Answer& given)
         {
-            finish(id, request, given.button == 0, !screen && given.button <= 1 && given.checked);
+            finish(id, request, given.button == 0, !screen && (given.button == 1 || (given.button == 0 && given.checked)));
         });
     if (!box) { return; }
     if (const auto open = m_pending.find(id); open != m_pending.end()) { open->first().box = box; }

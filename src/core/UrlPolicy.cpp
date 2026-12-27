@@ -389,6 +389,13 @@ QString safeFileName(const QString& suggested)
     name = name.trimmed();
     if (name.isEmpty()) { name = u"download"_s; }
 
+    // A leading dot hides the file, and that is how start-up files are named.
+    if (name.startsWith(u'.'))
+    {
+        while (name.startsWith(u'.')) { name.remove(0, 1); }
+        name.prepend(u'_');
+    }
+
     // Windows gives these names to devices, with any extension and even with spaces before it.
     static const QRegularExpression reserved(
         u"^(?:con|prn|aux|nul|conin\\$|conout\\$|clock\\$|com[0-9\u00B9\u00B2\u00B3]|lpt[0-9\u00B9\u00B2\u00B3])\\s*(?:\\.|$)"_s,

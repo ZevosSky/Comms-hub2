@@ -20,8 +20,10 @@
 #include "app/UpdateChecker.h"
 #include "core/ConfigStore.h"
 #include "ui/Icons.h"
+#include "ui/PageFrame.h"
 
 #include <QApplication>
+#include <QCheckBox>
 #include <QDir>
 #include <QFile>
 #include <QFileDialog>
@@ -112,6 +114,7 @@ struct EngineLog
     QStringList deleted;
     int liveWhenDeleted = -1;
     bool engineOutlivedViews = false;
+    bool reportsOrphanedDownloads = true;
     std::function<void(bool)> answerDeletion;
 };
 
@@ -122,6 +125,7 @@ public:
     ~FakeEngine() override { m_log.engineOutlivedViews = m_log.views.live == 0; }
 
     QString description() const override { return u"Test engine"_s; }
+    bool reportsOrphanedDownloads() const override { return m_log.reportsOrphanedDownloads; }
     std::unique_ptr<WebView> createView(const Service& service, WebViewDelegate&) override
     {
         auto page = std::make_unique<Page>(m_log.views, service);
@@ -151,6 +155,16 @@ QList<QMessageBox*> openQuestions()
         if (box && box->isVisible()) { boxes.append(box); }
     }
     return boxes;
+}
+
+/** Asks again until it works: a window manager may hand the focus back to another window first. */
+bool bringToFront(QWidget* window)
+{
+    return QTest::qWaitFor([window]()
+    {
+        if (!window->isActiveWindow()) { window->activateWindow(); QTest::qWait(30); }
+        return window->isActiveWindow();
+    });
 }
 
 bool press(const QString& label)
@@ -221,15 +235,29 @@ public:
     Page* page(const QString& id) { return static_cast<Page*>(app->services().view(id)); }
 
     /** A page of `id` calls window.open(). Returns the pop-out's page, or null when none was made. */
-    Page* popup(const QString& id, const QUrl& url, WebView* source = nullptr)
+    Page* popup(const QString& id, const QUrl& url, WebView* source = nullptr, bool clicked = true)
     {
         WebView* made = nullptr;
         auto request = std::make_shared<NewWindowRequest>();
         request->url = url;
-        request->userInitiated = true;
+        request->userInitiated = clicked;
         request->accept = [&made](WebView* view) { made = view; };
         app->newWindow(source ? *source : *page(id), request);
         return static_cast<Page*>(made);
+    }
+
+    /** The same without a click. */
+    Page* unasked(const QString& id, const QUrl& url, WebView* source = nullptr) { return popup(id, url, source, false); }
+
+    QString message() const { return app->mainWindow()->findChild<StatusPill*>()->text(); }
+    /** Presses the button in the message that is showing. */
+    bool pressInMessage(const QString& label) const
+    {
+        for (QPushButton* button : app->mainWindow()->findChild<StatusPill*>()->findChildren<QPushButton*>())
+        {
+            if (button->isVisible() && button->text() == label) { button->click(); return true; }
+        }
+        return false;
     }
 
     int badge(const QString& id) const
@@ -435,6 +463,7 @@ private slots:
     void quotesExec();
     void writesAutostart();
     void findsFreeDownloadNames();
+    void neverSavesIntoTheHomeFolder();
     void escapesNotificationBodies();
     void comparesVersions();
     void acceptsOnlyReleasePages_data();
@@ -451,6 +480,7 @@ private slots:
     void survivesStaleSocket();
     void opensLinksOnlyByTheRules();
     void answersPromptsOnce();
+    void promptsIgnoreHastyInput();
     void notifiesOverDBus();
     void notifierStaysBounded();
 
@@ -463,6 +493,11 @@ private slots:
     void opensOwnPopups();
     void sendsOtherSitesToTheBrowser();
     void judgesTheFirstAddressOfAnEmptyPopup();
+    void backgroundAppsOpenNothing();
+    void outsideNeedsAClick();
+    void offersWhatItRefused();
+    void linksToProgramsNeedAClick();
+    void uninvitedPopupsStayAtHome();
     void closesPopupsWithTheirApp();
     void limitsPopupsOfAnApp();
     void letsOwnSiteUseTheCamera();
@@ -471,11 +506,15 @@ private slots:
     void withdrawsQuestionsOnNavigation();
     void alwaysAsksForTheScreen();
     void backgroundAppsCannotAsk();
+    void popupsAskOnlyWithTheirApp();
     void setsUpUploadedIcons();
     void countsOnlyOwnNotifications();
     void countsUnreadInTitles();
+    void showsWhereThePageReallyIs();
     void downloadsKeepAnAppAwake();
+    void aPopupsDownloadOutlivesIt();
     void saveAsCanBeCancelled();
+    void saveAsNamesTheAppAndNeedsItOnScreen();
     void savesApps();
     void removesApps();
     void hidesBuiltInApps();
@@ -487,6 +526,7 @@ private slots:
     void switchesToTheDockAndBack();
     void keepsSettingsWithTheirOwnActions();
     void endsWithEverythingOpen();
+    void endsWhilePagesStillAsk();
     void endsWhileSaveAsIsOpen();
 };
 
@@ -546,12 +586,56 @@ void TestAppHub::findsFreeDownloadNames()
     Downloads downloads;
     downloads.setFolder(folder.path());
     QObject page;
-    const QString first = downloads.choosePath(&page, u"one"_s, u"report.pdf"_s, false, nullptr);
-    const QString second = downloads.choosePath(&page, u"one"_s, u"report.pdf"_s, false, nullptr);
+    const QString first = downloads.choosePath(&page, { u"one"_s, u"One"_s }, u"report.pdf"_s, false, nullptr);
+    const QString second = downloads.choosePath(&page, { u"one"_s, u"One"_s }, u"report.pdf"_s, false, nullptr);
     QCOMPARE(QFileInfo(first).fileName(), u"report.pdf"_s);
     QCOMPARE(QFileInfo(second).fileName(), u"report (1).pdf"_s);
-    const QString hostile = downloads.choosePath(&page, u"one"_s, u"../../.bashrc"_s, false, nullptr);
+    const QString hostile = downloads.choosePath(&page, { u"one"_s, u"One"_s }, u"../../.bashrc"_s, false, nullptr);
     QCOMPARE(QFileInfo(hostile).absolutePath(), QFileInfo(folder.path()).absoluteFilePath());
+    QCOMPARE(QFileInfo(hostile).fileName(), u"_bashrc"_s);
+
+    // The engine may still be writing when the page that started the download is gone.
+    auto closing = std::make_unique<QObject>();
+    const QString running = downloads.choosePath(closing.get(), { u"one"_s, u"One"_s }, u"slow.bin"_s, false, nullptr);
+    closing.reset();
+    QCOMPARE_NE(downloads.choosePath(&page, { u"one"_s, u"One"_s }, u"slow.bin"_s, false, nullptr), running);
+    downloads.finished(running);
+    QCOMPARE(downloads.choosePath(&page, { u"one"_s, u"One"_s }, u"slow.bin"_s, false, nullptr), running);
+}
+
+void TestAppHub::neverSavesIntoTheHomeFolder()
+{
+#ifdef Q_OS_LINUX
+    // A desktop whose settings name the home folder, as xdg-user-dirs does when there is no Downloads folder.
+    QTemporaryDir home;
+    const QString real = QDir(home.path()).canonicalPath();
+    const QByteArray oldHome = qgetenv("HOME");
+    const QByteArray oldConfig = qgetenv("XDG_CONFIG_HOME");
+    const auto restore = qScopeGuard([&]()
+    {
+        qputenv("HOME", oldHome);
+        if (oldConfig.isNull()) { qunsetenv("XDG_CONFIG_HOME"); } else { qputenv("XDG_CONFIG_HOME", oldConfig); }
+    });
+    qputenv("HOME", real.toUtf8());
+    qputenv("XDG_CONFIG_HOME", (real + u"/.config"_s).toUtf8());
+    QVERIFY(QDir(real).mkpath(u".config"_s));
+    QFile folders(real + u"/.config/user-dirs.dirs"_s);
+    QVERIFY(folders.open(QIODevice::WriteOnly));
+    folders.write("XDG_DOWNLOAD_DIR=\"$HOME/\"\n");
+    folders.close();
+    const bool testMode = QStandardPaths::isTestModeEnabled();
+    QStandardPaths::setTestModeEnabled(false);
+    const QString standard = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
+    Downloads downloads;
+    QObject page;
+    const QString path = downloads.choosePath(&page, { u"one"_s, u"One"_s }, u".bash_profile"_s, false, nullptr);
+    QStandardPaths::setTestModeEnabled(testMode);
+    QCOMPARE(QDir(standard), QDir(real)); // What this is about.
+    QCOMPARE(path, real + u"/Downloads/_bash_profile"_s);
+    QVERIFY(QFileInfo(real + u"/Downloads"_s).isDir());
+#else
+    QSKIP("Linux only");
+#endif
 }
 
 void TestAppHub::escapesNotificationBodies()
@@ -869,6 +953,58 @@ void TestAppHub::answersPromptsOnce()
     QTRY_COMPARE(openQuestions().size(), 0);
 }
 
+void TestAppHub::promptsIgnoreHastyInput()
+{
+    QWidget window;
+    window.resize(600, 400);
+    window.show();
+    Prompts prompts;
+    int answers = 0;
+    Answer last;
+    Question question;
+    question.text = u"Allow?"_s;
+    question.buttons = { u"Allow"_s, u"Not now"_s };
+    question.safeButton = 1;
+    question.checkbox = u"Always"_s;
+    const QPointer<QMessageBox> box = prompts.ask(&window, question, nullptr, [&](const Answer& given) { ++answers; last = given; });
+    QVERIFY(bringToFront(box));
+    QAbstractButton* allow = box->buttons().first();
+    QCOMPARE(allow->text(), u"Allow"_s);
+
+    // The second click of a double-click, and somebody typing, right after it has appeared.
+    const auto poke = [&]()
+    {
+        QTest::mouseClick(allow, Qt::LeftButton);
+        QTest::mouseDClick(allow, Qt::LeftButton);
+        QTest::mouseClick(box->checkBox(), Qt::LeftButton);
+        allow->setFocus();
+        QTest::keyClick(allow, Qt::Key_Space);
+        QTest::keyClick(box, Qt::Key_Return);
+        QTest::keyClick(box, Qt::Key_Escape);
+    };
+    poke();
+    Fixture::settle();
+    QCOMPARE(answers, 0);
+    QVERIFY(box && box->isVisible());
+    QVERIFY(!box->checkBox()->isChecked());
+
+    // And when it comes to the front again.
+    QTest::qWait(600);
+    QWidget other;
+    other.show();
+    QVERIFY(bringToFront(&other));
+    QVERIFY(bringToFront(box));
+    poke();
+    Fixture::settle();
+    QCOMPARE(answers, 0);
+
+    QTest::qWait(600);
+    QTest::mouseClick(allow, Qt::LeftButton);
+    QCOMPARE(answers, 1);
+    QCOMPARE(last.button, 0);
+    QTRY_VERIFY(!box);
+}
+
 void TestAppHub::notifiesOverDBus()
 {
 #ifdef COMMSHUB_DBUS
@@ -1075,6 +1211,153 @@ void TestAppHub::judgesTheFirstAddressOfAnEmptyPopup()
     QCOMPARE(hub.log.views.destroyedWhileBusy, 0);
 }
 
+void TestAppHub::backgroundAppsOpenNothing()
+{
+    Fixture hub;
+    hub.page(u"one"_s)->reportCommit(OneHome);
+    hub.app->selectService(u"two"_s);
+    QTRY_VERIFY(hub.page(u"two"_s));
+    for (const char* address : { "https://news.example.org/story", "https://one.example.com/call", "https://accounts.google.com/", "about:blank", "mailto:a@b.example" })
+    {
+        QVERIFY2(!hub.unasked(u"one"_s, QUrl(QString::fromLatin1(address))), address);
+    }
+    hub.app->externalLink(*hub.page(u"one"_s), QUrl(u"mailto:a@b.example"_s), false);
+    QCOMPARE(hub.launched.size(), 0);
+    QCOMPARE(hub.app->popupCount(u"one"_s), 0);
+    QCOMPARE(openQuestions().size(), 0);
+    // The user is busy with something else, so nothing is said about it either. It is counted.
+    QCOMPARE(hub.message(), QString());
+    QCOMPARE(hub.app->refusedCount(u"one"_s), 6);
+
+    // A window nobody can see is not on screen either.
+    hub.app->mainWindow()->showMinimized();
+    QVERIFY(!hub.unasked(u"two"_s, QUrl(u"https://two.example.com/call"_s)));
+    QCOMPARE(hub.app->refusedCount(u"two"_s), 1);
+
+    // With a click it works as ever: the user may have changed apps while the page was thinking.
+    QVERIFY(hub.popup(u"one"_s, QUrl(u"https://one.example.com/call"_s)));
+}
+
+void TestAppHub::outsideNeedsAClick()
+{
+    Fixture hub;
+    hub.page(u"one"_s)->reportCommit(OneHome);
+    // What stays in the app may open, but takes nobody's keyboard away.
+    QVERIFY(bringToFront(hub.app->mainWindow()));
+    const Page* own = hub.unasked(u"one"_s, QUrl(u"https://one.example.com/call"_s));
+    QVERIFY(own);
+    QVERIFY(const_cast<Page*>(own)->widget()->window()->testAttribute(Qt::WA_ShowWithoutActivating));
+    QVERIFY(hub.unasked(u"one"_s, QUrl(u"https://accounts.google.com/signin"_s)));
+    QCOMPARE(hub.message(), QString());
+    QCOMPARE(hub.app->refusedCount(u"one"_s), 0);
+
+    QVERIFY(!hub.unasked(u"one"_s, QUrl(u"https://news.example.org/story"_s)));
+    QVERIFY(!hub.unasked(u"one"_s, QUrl(u"steam://run/1"_s)));
+    QVERIFY(!hub.unasked(u"one"_s, QUrl(u"tel:+123"_s)));
+    QVERIFY(!hub.unasked(u"one"_s, QUrl()));
+    QCOMPARE(hub.launched.size(), 0);
+    QCOMPARE(openQuestions().size(), 0);
+    QCOMPARE(hub.app->refusedCount(u"one"_s), 4);
+    // One message for all of them, about the first.
+    QCOMPARE(hub.message(), u"one tried to open news.example.org without a click."_s);
+}
+
+void TestAppHub::offersWhatItRefused()
+{
+    {
+        Fixture hub;
+        hub.page(u"one"_s)->reportCommit(OneHome);
+        QVERIFY(!hub.unasked(u"one"_s, QUrl(u"https://news.example.org/story"_s)));
+        QVERIFY(hub.pressInMessage(u"Open"_s));
+        QCOMPARE(hub.launched, QList<QUrl> { QUrl(u"https://news.example.org/story"_s) });
+        QCOMPARE(hub.message(), QString());
+    }
+    {
+        // The question that other programs need is still asked.
+        Fixture hub;
+        QVERIFY(!hub.unasked(u"one"_s, QUrl(u"steam://run/1"_s)));
+        QVERIFY(hub.pressInMessage(u"Open"_s));
+        QTRY_COMPARE(openQuestions().size(), 1);
+        QVERIFY(press(u"Cancel"_s));
+        QCOMPARE(hub.launched.size(), 0);
+        QTRY_COMPARE(openQuestions().size(), 0);
+    }
+    {
+        // An empty window: the page has been told no already, so the next one may open. Only the next one.
+        Fixture hub;
+        hub.page(u"one"_s)->reportCommit(OneHome);
+        QVERIFY(!hub.unasked(u"one"_s, QUrl()));
+        QVERIFY(hub.message().contains("an empty window"_L1));
+        QVERIFY(hub.pressInMessage(u"Allow once"_s));
+        QPointer<Page> popup = hub.unasked(u"one"_s, QUrl());
+        QVERIFY(popup);
+        QVERIFY(!hub.unasked(u"one"_s, QUrl()));
+        // From here on it is like one that was clicked for: the first address is judged, sign-in steps are not.
+        QVERIFY(hub.app->allowNavigation(*popup, QUrl(u"https://accounts.google.com/signin"_s), false));
+        popup->reportCommit(QUrl(u"https://accounts.google.com/signin"_s));
+        QVERIFY(hub.app->allowNavigation(*popup, QUrl(u"https://sso.example.org/"_s), false));
+    }
+    {
+        // An address that may never leave the app is not offered.
+        Fixture hub;
+        QVERIFY(!hub.unasked(u"one"_s, QUrl(u"ms-settings:display"_s)));
+        QVERIFY(!hub.pressInMessage(u"Open"_s));
+        QCOMPARE(hub.launched.size(), 0);
+    }
+}
+
+void TestAppHub::linksToProgramsNeedAClick()
+{
+    Fixture hub;
+    const QUrl mail(u"mailto:a@b.example"_s);
+    hub.page(u"one"_s)->reportCommit(OneHome);
+    hub.app->externalLink(*hub.page(u"one"_s), mail, true);
+    QCOMPARE(hub.launched, QList<QUrl> { mail });
+    hub.app->externalLink(*hub.page(u"one"_s), mail, false);
+    QCOMPARE(hub.launched.size(), 1);
+    QVERIFY(hub.message().contains("\"mailto:\""_L1));
+    QVERIFY(hub.pressInMessage(u"Open"_s));
+    QCOMPARE(hub.launched.size(), 2);
+
+    // An empty window that somebody clicked for, and that then turns out to be such a link. One click, one link.
+    QPointer<Page> popup = hub.popup(u"one"_s, QUrl());
+    QVERIFY(popup);
+    hub.app->externalLink(*popup, mail, false);
+    QCOMPARE(hub.launched.size(), 3);
+    hub.app->externalLink(*popup, mail, false);
+    QCOMPARE(hub.launched.size(), 3);
+    QTRY_VERIFY(!popup);
+}
+
+void TestAppHub::uninvitedPopupsStayAtHome()
+{
+    Fixture hub;
+    hub.page(u"one"_s)->reportCommit(OneHome);
+    const QUrl call(u"https://one.example.com/call"_s);
+    const QUrl elsewhere(u"https://elsewhere.example/"_s);
+    QPointer<Page> popup = hub.unasked(u"one"_s, call);
+    QVERIFY(popup);
+    QVERIFY(hub.app->allowNavigation(*popup, call, false));
+    popup->reportCommit(call);
+    // An advert opened it with the app's own address and now takes it somewhere else.
+    QVERIFY(!hub.app->allowNavigation(*popup, elsewhere, false));
+    QCOMPARE(hub.launched.size(), 0);
+    QVERIFY(hub.message().contains("elsewhere.example"_L1));
+    QVERIFY(hub.app->allowNavigation(*popup, QUrl(u"https://one.example.com/next"_s), false));
+    QVERIFY(hub.app->allowNavigation(*popup, QUrl(u"https://accounts.google.com/signin"_s), false));
+    Fixture::settle();
+    QVERIFY(popup);
+    // Once somebody has used the window, it follows its links and sign-in steps like any other.
+    QVERIFY(hub.app->allowNavigation(*popup, elsewhere, true));
+    QVERIFY(hub.app->allowNavigation(*popup, QUrl(u"https://sso.example.org/"_s), false));
+
+    // One that is sent away before it has shown anything has nothing left to show.
+    popup = hub.unasked(u"one"_s, call);
+    QVERIFY(popup);
+    QVERIFY(!hub.app->allowNavigation(*popup, elsewhere, false));
+    QTRY_VERIFY(!popup);
+}
+
 void TestAppHub::closesPopupsWithTheirApp()
 {
     Fixture hub;
@@ -1132,12 +1415,17 @@ void TestAppHub::asksForOtherSites()
     QCOMPARE(hub.lastAnswer(), std::optional(false));
     QVERIFY(hub.app->config().config().permissions.isEmpty()); // "Not now" is not remembered.
 
+    // A yes holds for this once, unless the user says more.
     QVERIFY(!hub.ask(u"one"_s, other, Permission::Camera).has_value());
+    QVERIFY(!openQuestions().first()->checkBox()->isChecked());
     QVERIFY(press(u"Allow"_s));
     QCOMPARE(hub.lastAnswer(), std::optional(true));
+    QVERIFY(hub.app->config().config().permissions.isEmpty());
+
+    QVERIFY(!hub.ask(u"one"_s, other, Permission::Camera).has_value());
+    openQuestions().first()->checkBox()->setChecked(true);
+    QVERIFY(press(u"Allow"_s));
     QCOMPARE(hub.ask(u"one"_s, other, Permission::Camera), std::optional(true)); // Remembered.
-    QVERIFY(!hub.ask(u"one"_s, other, Permission::Microphone).has_value());        // For the camera only.
-    QVERIFY(press(u"Not now"_s));
     // Three questions in a minute are enough.
     QCOMPARE(hub.ask(u"one"_s, QUrl(u"https://fourth.example/"_s), Permission::Camera), std::optional(false));
     QTRY_COMPARE(openQuestions().size(), 0);
@@ -1145,6 +1433,16 @@ void TestAppHub::asksForOtherSites()
 
 void TestAppHub::remembersABlock()
 {
+    {
+        Fixture hub;
+        const QUrl other(u"https://meet.example.org/"_s);
+        QVERIFY(!hub.ask(u"one"_s, other, Permission::Camera).has_value());
+        openQuestions().first()->checkBox()->setChecked(true);
+        QVERIFY(press(u"Allow"_s));
+        QVERIFY(!hub.ask(u"one"_s, other, Permission::Microphone).has_value()); // The yes was for the camera only.
+        QVERIFY(press(u"Not now"_s));
+        QTRY_COMPARE(openQuestions().size(), 0);
+    }
     Fixture hub;
     const QUrl other(u"https://meet.example.org/"_s);
     QVERIFY(!hub.ask(u"one"_s, other, Permission::Microphone).has_value());
@@ -1221,6 +1519,55 @@ void TestAppHub::backgroundAppsCannotAsk()
     QTRY_COMPARE(openQuestions().size(), 0);
 }
 
+void TestAppHub::popupsAskOnlyWithTheirApp()
+{
+    Fixture hub;
+    const QUrl other(u"https://meet.example.org/"_s);
+    hub.page(u"one"_s)->reportCommit(OneHome);
+    Page* popup = hub.popup(u"one"_s, QUrl(u"https://one.example.com/call"_s));
+    QVERIFY(popup);
+    QWidget* window = popup->widget()->window();
+    std::optional<bool> answer;
+    const auto ask = [&](const QUrl& origin, Permission permission)
+    {
+        answer.reset();
+        hub.app->permission(*popup, origin, permission, [&answer](bool allowed) { answer = allowed; });
+    };
+
+    ask(other, Permission::Microphone);
+    QVERIFY(!answer.has_value());
+    QTRY_COMPARE(openQuestions().size(), 1);
+    QCOMPARE(openQuestions().first()->parentWidget(), window);
+    QVERIFY(press(u"Not now"_s));
+
+    // Over another app its question would look like that app's.
+    hub.app->selectService(u"two"_s);
+    QTRY_VERIFY(hub.page(u"two"_s));
+    QVERIFY(bringToFront(hub.app->mainWindow()));
+    ask(other, Permission::Microphone);
+    QCOMPARE(answer, std::optional(false));
+    QCOMPARE(openQuestions().size(), 0);
+    QCOMPARE(hub.message(), QString());
+    ask(OneHome, Permission::CameraAndMicrophone); // A call in the app's own window goes on.
+    QCOMPARE(answer, std::optional(true));
+
+    // Somebody who works in that window is told why nothing happens, and how to change it.
+    QVERIFY(bringToFront(window));
+    ask(OneHome, Permission::ScreenCapture);
+    QCOMPARE(answer, std::optional(false));
+    QVERIFY(hub.message().startsWith("one may ask"_L1));
+    QVERIFY(hub.pressInMessage(u"Show one"_s));
+    QCOMPARE(hub.app->config().config().settings.activeServiceId, u"one"_s);
+    ask(OneHome, Permission::ScreenCapture);
+    QVERIFY(!answer.has_value());
+    QVERIFY(press(u"Don't share"_s));
+    QTRY_COMPARE(openQuestions().size(), 0);
+
+    window->showMinimized();
+    ask(other, Permission::Microphone);
+    QCOMPARE(answer, std::optional(false));
+}
+
 void TestAppHub::setsUpUploadedIcons()
 {
     Fixture hub;
@@ -1276,6 +1623,36 @@ void TestAppHub::countsUnreadInTitles()
     QTRY_VERIFY(hub.log.released.contains(u"one"_s));
 }
 
+void TestAppHub::showsWhereThePageReallyIs()
+{
+    Fixture hub;
+    Page* page = hub.page(u"one"_s);
+    page->reportCommit(OneHome);
+    QVERIFY(!hub.app->snapshot().find(u"one"_s)->pageIsForeign);
+    page->reportCommit(QUrl(u"https://accounts.google.com/signin"_s)); // On the way to signing in.
+    QVERIFY(!hub.app->snapshot().find(u"one"_s)->pageIsForeign);
+
+    // A link has led to a copy of the sign-in page.
+    page->reportCommit(QUrl(u"https://one-example.com.evil.example/signin"_s));
+    QCOMPARE(hub.app->snapshot().find(u"one"_s)->pageOrigin, QUrl(u"https://one-example.com.evil.example"_s));
+    QVERIFY(hub.app->snapshot().find(u"one"_s)->pageIsForeign);
+    const auto says = [&](QLatin1StringView text)
+    {
+        for (const QLabel* label : hub.app->mainWindow()->findChildren<QLabel*>())
+        {
+            if (label->isVisible() && label->text().contains(text)) { return true; }
+        }
+        return false;
+    };
+    QTRY_VERIFY(says("This page is on one-example.com.evil.example, which is not part of one's own site."_L1));
+    hub.app->selectService(u"two"_s);
+    QTRY_VERIFY(!says("This page is on"_L1));
+    hub.app->selectService(u"one"_s);
+    QTRY_VERIFY(says("This page is on"_L1));
+    page->reportCommit(OneHome);
+    QTRY_VERIFY(!says("This page is on"_L1));
+}
+
 void TestAppHub::downloadsKeepAnAppAwake()
 {
     Fixture hub;
@@ -1303,6 +1680,71 @@ void TestAppHub::downloadsKeepAnAppAwake()
     hub.app->selectService(u"three"_s);
     hub.app->sleepService(u"two"_s);
     QTRY_VERIFY(!hub.page(u"two"_s));
+}
+
+void TestAppHub::aPopupsDownloadOutlivesIt()
+{
+    Fixture hub;
+    hub.page(u"one"_s)->reportCommit(OneHome);
+    // An attachment that opens in a window of its own, which closes as soon as the download has begun.
+    QPointer<Page> popup = hub.popup(u"one"_s, QUrl(u"https://one.example.com/file"_s));
+    QVERIFY(popup);
+    const QString path = hub.app->downloadPath(*popup, u"report.pdf"_s);
+    QCOMPARE(path, hub.folder.filePath(u"downloads/report.pdf"_s));
+    hub.app->closeRequested(*popup);
+    QTRY_VERIFY(!popup);
+    Fixture::settle();
+
+    // The app stays awake, the name stays taken, and the end is reported.
+    hub.app->selectService(u"two"_s);
+    hub.app->sleepService(u"one"_s);
+    Fixture::settle();
+    QVERIFY(hub.page(u"one"_s));
+    QCOMPARE(hub.app->services().state(u"one"_s).protection, Protection::Popup);
+    const QString second = hub.app->downloadPath(*hub.page(u"one"_s), u"report.pdf"_s);
+    QCOMPARE(second, hub.folder.filePath(u"downloads/report (1).pdf"_s));
+    hub.app->downloadFinished(*hub.page(u"one"_s), second, true);
+    hub.app->downloadFinished(*hub.page(u"one"_s), path, false);
+    QCOMPARE(hub.message(), u"The download of report.pdf failed."_s);
+    QTRY_VERIFY(hub.app->services().state(u"one"_s).protection != Protection::Popup);
+    hub.app->sleepService(u"one"_s);
+    QTRY_VERIFY(!hub.page(u"one"_s));
+
+    // An engine that says nothing more must not keep the app awake for ever. The name stays taken all the same.
+    hub.log.reportsOrphanedDownloads = false;
+    hub.page(u"two"_s)->reportCommit(QUrl(u"https://two.example.com/"_s));
+    popup = hub.popup(u"two"_s, QUrl(u"https://two.example.com/file"_s));
+    QVERIFY(popup);
+    QCOMPARE(hub.app->downloadPath(*popup, u"other.pdf"_s), hub.folder.filePath(u"downloads/other.pdf"_s));
+    hub.app->closeRequested(*popup);
+    QTRY_VERIFY(!popup);
+    QCOMPARE(hub.app->downloadPath(*hub.page(u"two"_s), u"other.pdf"_s), hub.folder.filePath(u"downloads/other (1).pdf"_s));
+    hub.app->downloadFinished(*hub.page(u"two"_s), hub.folder.filePath(u"downloads/other (1).pdf"_s), true);
+    hub.app->selectService(u"three"_s);
+    hub.app->sleepService(u"two"_s);
+    QTRY_VERIFY(!hub.page(u"two"_s));
+}
+
+void TestAppHub::saveAsNamesTheAppAndNeedsItOnScreen()
+{
+    Fixture hub([](HubConfig& config) { config.settings.askWhereToSave = true; });
+    hub.app->selectService(u"two"_s);
+    QTRY_VERIFY(hub.page(u"two"_s));
+    QStringList titles;
+    QTimer watch;
+    connect(&watch, &QTimer::timeout, this, [&]()
+    {
+        for (QWidget* widget : QApplication::allWidgets())
+        {
+            if (auto* box = qobject_cast<QFileDialog*>(widget)) { titles.append(box->windowTitle()); box->reject(); return; }
+        }
+    });
+    watch.start(20);
+    // In the background there is no box: it would look like the box of the app on screen.
+    QCOMPARE(hub.app->downloadPath(*hub.page(u"one"_s), u"a.txt"_s), hub.folder.filePath(u"downloads/a.txt"_s));
+    QCOMPARE(titles, QStringList());
+    QCOMPARE(hub.app->downloadPath(*hub.page(u"two"_s), u"b.txt"_s), QString());
+    QCOMPARE(titles, QStringList { u"Save download from two"_s });
 }
 
 void TestAppHub::saveAsCanBeCancelled()
@@ -1542,6 +1984,45 @@ void TestAppHub::endsWithEverythingOpen()
     QCOMPARE(hub.log.views.destroyedWhileBusy, 0);
     QCOMPARE(openQuestions().size(), 0);
     Fixture::settle();
+}
+
+void TestAppHub::endsWhilePagesStillAsk()
+{
+    Fixture hub;
+    hub.app->selectService(u"two"_s);
+    QTRY_VERIFY(hub.page(u"two"_s));
+    hub.app->selectService(u"one"_s);
+    HubApp* app = hub.app.get();
+    Page* one = hub.page(u"one"_s);
+    one->reportCommit(OneHome);
+    const QString path = app->downloadPath(*one, u"a.bin"_s);
+    QVERIFY(!path.isEmpty());
+    // Destroying a page with developer tools runs whatever the engine still has to do for the others.
+    int asked = 0;
+    bool allowed = true;
+    hub.page(u"two"_s)->onDestroy = [&]()
+    {
+        ++asked;
+        auto request = std::make_shared<NewWindowRequest>();
+        request->url = OneHome;
+        request->userInitiated = true;
+        app->newWindow(*one, request);
+        app->permission(*one, OneHome, Permission::Notifications, [&](bool given) { allowed = given; });
+        WebNotification notification;
+        notification.origin = OneHome;
+        app->notification(*one, std::move(notification));
+        app->externalLink(*one, QUrl(u"mailto:a@b.example"_s), true);
+        app->allowNavigation(*one, OneHome, true);
+        QCOMPARE(app->downloadPath(*one, u"b.bin"_s), QString());
+        app->downloadFinished(*one, path, true);
+        app->keyPressed(*one, Qt::Key_2, Qt::ControlModifier, false);
+        app->closeRequested(*one);
+    };
+    hub.app.reset();
+    QCOMPARE(asked, 1);
+    QVERIFY(!allowed);
+    QCOMPARE(hub.launched.size(), 0);
+    QVERIFY(hub.log.engineOutlivedViews);
 }
 
 void TestAppHub::endsWhileSaveAsIsOpen()

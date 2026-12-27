@@ -471,6 +471,59 @@ private slots:
         QVERIFY(!toggle->isChecked());
     }
 
+    void saysWhereThePageIs()
+    {
+        Shell shell;
+        settle();
+        const auto shows = [&](const QString& text)
+        {
+            settle();
+            for (const ElidedLabel* label : shell.window->findChildren<ElidedLabel*>()) { if (label->text() == text) { return true; } }
+            return false;
+        };
+        ServiceRow& gmail = shell.app.snapshot.services[0];
+        QVERIFY(shows(gmail.service.url.toDisplayString()));
+        gmail.pageOrigin = QUrl(QStringLiteral("https://accounts.google.com/signin"));
+        shell.app.draw();
+        QVERIFY(shows(QStringLiteral("accounts.google.com")));
+
+        // A look-alike: in Punycode, with the end of a long name, in the sidebar and over the page.
+        gmail.pageOrigin = QUrl(QStringLiteral("https://g\u043Eogle.com/signin"));
+        gmail.pageIsForeign = true;
+        shell.app.draw();
+        const QString host = gmail.pageOrigin.host(QUrl::FullyEncoded);
+        QVERIFY(host.startsWith(QStringLiteral("xn--")));
+        QVERIFY(shows(QStringLiteral("Now on ") + host));
+        const auto banner = [&]()
+        {
+            for (const QLabel* label : shell.window->findChildren<QLabel*>())
+            {
+                if (label->isVisible() && label->text().startsWith(QStringLiteral("This page is on ") + host)) { return true; }
+            }
+            return false;
+        };
+        QVERIFY(banner());
+        shoot(shell.window.get(), QStringLiteral("elsewhere"));
+        // The end of a long name decides whose site it is, so the front goes.
+        gmail.pageOrigin = QUrl(QStringLiteral("https://accounts.google.com.sign-in.evil.example/"));
+        shell.app.draw();
+        QVERIFY(shows(QStringLiteral("Now on ….sign-in.evil.example")));
+        shell.window->resize(shell.window->minimumSize());
+        settle();
+        shoot(shell.window.get(), QStringLiteral("elsewhere-narrow"));
+        for (const QLabel* label : shell.window->findChildren<QLabel*>())
+        {
+            if (!label->isVisible() || !label->text().startsWith(QStringLiteral("This page is on"))) { continue; }
+            QCOMPARE_GE(label->height(), label->heightForWidth(label->width())); // Nothing of it is cut off.
+        }
+        QVERIFY(shell.window->size() == shell.window->minimumSize());
+        gmail.pageOrigin = QUrl(QStringLiteral("https://g\u043Eogle.com/signin"));
+        shell.app.snapshot.settings.sidebarCollapsed = true;
+        shell.app.draw();
+        settle();
+        QVERIFY(banner());
+    }
+
     void sidebarFollowsPreferenceAndWidth()
     {
         Shell shell(true);
@@ -1014,6 +1067,21 @@ private slots:
         QCOMPARE(pill->text(), QString()); // only the last four were kept
         shell.window->showStatus(QStringLiteral("Bye"), Tone::Info);
         QTRY_VERIFY_WITH_TIMEOUT(pill->text().isEmpty(), 6000);
+
+        // One that offers something: the button acts once, and the message goes with it.
+        int opened = 0;
+        const QString offer = QStringLiteral("Gmail tried to open a-rather-long-name-of-a-site.example.org without a click.");
+        shell.window->showStatus(offer, Tone::Info, { QStringLiteral("Open"), [&]() { ++opened; shell.window->showStatus(QStringLiteral("Next"), Tone::Info); } });
+        settle();
+        shoot(shell.window.get(), QStringLiteral("status-offer"));
+        auto* open = buttonNamed(shell.window.get(), QStringLiteral("Open"));
+        QVERIFY(open && open->isVisible());
+        QVERIFY(pill->rect().contains(open->geometry()));
+        QVERIFY(!open->geometry().intersects(buttonNamed(shell.window.get(), QStringLiteral("Dismiss message"))->geometry()));
+        click(open);
+        QCOMPARE(opened, 1);
+        QCOMPARE(pill->text(), QStringLiteral("Next"));
+        QVERIFY(!open->isVisible());
     }
 
     void findInPage()
@@ -1298,7 +1366,12 @@ private slots:
         QPointer<PopupWindow> popup = new PopupWindow(std::move(view), QStringLiteral("Gmail"), QIcon(), QRect(40, 60, 500, 400));
         QSignalSpy closed(popup, &PopupWindow::closed);
         QCOMPARE(popup->view(), raw);
-        QCOMPARE(popup->windowTitle(), QStringLiteral("Gmail"));
+        // Without an address our own words come first, whatever the page writes into the title.
+        QCOMPARE(popup->windowTitle(), QStringLiteral("No address, opened by Gmail"));
+        raw->setTitle(QStringLiteral("accounts.google.com — Sign in - Google Accounts"));
+        QCOMPARE(popup->windowTitle(), QStringLiteral("No address, opened by Gmail — accounts.google.com — Sign in - Google Accounts"));
+        raw->load(QUrl(QStringLiteral("about:blank")));
+        QVERIFY(popup->windowTitle().startsWith(QStringLiteral("No address, opened by Gmail — ")));
         raw->load(QUrl(QStringLiteral("https://accounts.google.com/signin?x=1")));
         raw->setTitle(QStringLiteral("Sign in\u202E - paypal.com"));
         QCOMPARE(popup->windowTitle(), QStringLiteral("accounts.google.com — Sign in - paypal.com — Gmail"));

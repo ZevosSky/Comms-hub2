@@ -7,9 +7,9 @@
 
 #include "core/RateLimiter.h"
 
-#include <QHash>
 #include <QObject>
 #include <QPointer>
+#include <QSet>
 #include <QString>
 
 #include <functional>
@@ -31,6 +31,12 @@ class Downloads : public QObject
     Q_OBJECT
 
 public:
+    struct Source
+    {
+        QString serviceId;
+        QString appName; ///< Shown in the title of the Save As box.
+    };
+
     using QObject::QObject;
     ~Downloads() override;
 
@@ -39,8 +45,9 @@ public:
     /**
      * Path for a new download of `page`, or empty to refuse it. With `ask` a Save As box opens and this call returns
      * only when it closes; the page may be gone by then, and the path is empty in that case.
+     * The name stays promised until finished(), also when the page goes first: the engine may still be writing.
      */
-    QString choosePath(QObject* page, const QString& serviceId, const QString& suggestedName, bool ask, QWidget* parent);
+    QString choosePath(QObject* page, const Source& source, const QString& suggestedName, bool ask, QWidget* parent);
     void finished(const QString& path);
     void cancelDialog(); ///< Closes an open Save As box; choosePath() then returns an empty path.
 
@@ -48,7 +55,7 @@ private:
     QString folder() const;
 
     QString m_folder;
-    QHash<QString, QPointer<QObject>> m_reserved; ///< Names promised to downloads that have not created their file yet.
+    QSet<QString> m_reserved; ///< Names promised to downloads that have not created their file yet.
     QPointer<QFileDialog> m_dialog;
     RateLimiter m_starts { 30, 60000 };
 };

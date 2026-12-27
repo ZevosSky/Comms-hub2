@@ -769,7 +769,13 @@ void CoreUrlTest::fileName_data()
     QTest::newRow("null character") << QString(u"a"_s + QChar(0) + u".exe"_s) << u"a_.exe"_s;
     QTest::newRow("line separator") << u"a\u2028b.txt"_s << u"a_b.txt"_s;
     QTest::newRow("other scripts") << u"счёт 請求書 😀.pdf"_s << u"счёт 請求書 😀.pdf"_s;
-    QTest::newRow("percent signs are not decoded") << u"..%2F..%2Fx"_s << u"..%2F..%2Fx"_s;
+    QTest::newRow("percent signs are not decoded") << u"%2F..%2Fx"_s << u"%2F..%2Fx"_s;
+    QTest::newRow("hidden file") << u".bashrc"_s << u"_bashrc"_s;
+    QTest::newRow("hidden file after a path") << u"../../.profile"_s << u"_profile"_s;
+    QTest::newRow("hidden behind spaces") << u"  .. .xinitrc"_s << u"_ .xinitrc"_s;
+    QTest::newRow("hidden behind a bidi mark") << u"\u200E.zshenv"_s << u"_zshenv"_s;
+    QTest::newRow("several leading dots") << u"..%2F..%2Fx"_s << u"_%2F..%2Fx"_s;
+    QTest::newRow("folder settings") << u".directory"_s << u"_directory"_s;
 }
 
 void CoreUrlTest::fileName()

@@ -101,6 +101,8 @@ HubApp::HubApp(HubOptions options, std::unique_ptr<Engine> engine)
     connect(m_config.get(), &ConfigStore::changed, this, &HubApp::onConfigChanged);
     connect(m_config.get(), &ConfigStore::saveFailed, this, [this](const QString& message) { showStatus(message, Tone::Error); });
     connect(m_links.get(), &LinkOpener::refused, this, [this](const QString& message) { showStatus(message, Tone::Error); });
+    connect(m_permissions.get(), &PermissionBroker::notAsked, this,
+            [this](const PermissionBroker::Request& request) { onQuestionRefused(request.serviceId, request.parent); });
     connect(m_permissions.get(), &PermissionBroker::captureGranted, m_manager.get(), &ServiceManager::protectCapture);
     connect(m_manager.get(), &ServiceManager::stateChanged, this, &HubApp::onServiceState);
     connect(m_manager.get(), &ServiceManager::viewCreated, this, &HubApp::onViewCreated);
@@ -145,6 +147,7 @@ HubApp::HubApp(HubOptions options, std::unique_ptr<Engine> engine)
 HubApp::~HubApp()
 {
     m_closing = true;
+    m_config->flush(); // Now, so that nothing that goes wrong while pages end can cost settings.
     m_renderTimer.stop();
     m_foldTimer.stop();
     m_trayGuard.stop();
@@ -512,7 +515,13 @@ HubSnapshot HubApp::snapshot() const
         row.service = service;
         row.state = m_manager->state(service.id);
         row.badge = badgeFor(service, &row.badgeIsAlerts);
-        row.memoryBytes = m_manager->view(service.id) ? m_memoryByService.value(service.id, -1) : -1;
+        const WebView* view = m_manager->view(service.id);
+        row.memoryBytes = view ? m_memoryByService.value(service.id, -1) : -1;
+        if (view && url::isWeb(view->url()))
+        {
+            row.pageOrigin = QUrl(url::originOf(view->url()));
+            row.pageIsForeign = !isOwnSite(view->url(), service) && !url::isSignInPage(view->url(), service);
+        }
         row.hasRememberedPermissions = !config.permissions.value(service.id).isEmpty();
         shot.services.append(row);
     }
@@ -611,10 +620,10 @@ void HubApp::runShortcutAction(const Shortcut& shortcut)
 
 // ---------------------------------------------------------------------------------------------------------- messages
 
-void HubApp::showStatus(const QString& text, Tone tone)
+void HubApp::showStatus(const QString& text, Tone tone, const StatusAction& action)
 {
     if (m_closing || text.isEmpty()) { return; }
-    if (hostWindow()) { host()->showStatus(text, tone); return; }
+    if (hostWindow()) { host()->showStatus(text, tone, action); return; }
     // Nobody would see an error in a hidden window. Plain news is not worth a notification.
     if (tone == Tone::Error) { showToast({ {}, u"status"_s, u"Comms Hub"_s, text, true, {}, {} }); }
 }

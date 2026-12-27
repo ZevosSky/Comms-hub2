@@ -68,13 +68,13 @@ QString Downloads::folder() const
 {
     if (!m_folder.isEmpty()) { return m_folder; }
     const QString standard = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
-    return standard.isEmpty() ? QDir::homePath() : standard;
+    // A desktop without a Downloads folder names the home folder. Programs read their settings there.
+    return standard.isEmpty() || QDir(standard) == QDir::home() ? QDir::home().filePath(u"Downloads"_s) : standard;
 }
 
-QString Downloads::choosePath(QObject* page, const QString& serviceId, const QString& suggestedName, bool ask, QWidget* parent)
+QString Downloads::choosePath(QObject* page, const Source& source, const QString& suggestedName, bool ask, QWidget* parent)
 {
-    if (!page || !m_starts.take(serviceId, monotonicMs())) { return {}; }
-    m_reserved.removeIf([](auto it) { return it.value().isNull(); });
+    if (!page || !m_starts.take(source.serviceId, monotonicMs())) { return {}; }
 
     const QString target = folder();
     if (!QDir().mkpath(target)) { return {}; }
@@ -94,7 +94,7 @@ QString Downloads::choosePath(QObject* page, const QString& serviceId, const QSt
     {
         const QPointer<QObject> stillThere(page);
         const QPointer<Downloads> self(this);
-        const QPointer<QFileDialog> dialog(new QFileDialog(parent, u"Save download"_s));
+        const QPointer<QFileDialog> dialog(new QFileDialog(parent, u"Save download from %1"_s.arg(source.appName)));
         m_dialog = dialog;
         dialog->setAcceptMode(QFileDialog::AcceptSave);
         dialog->setFileMode(QFileDialog::AnyFile);
@@ -108,7 +108,7 @@ QString Downloads::choosePath(QObject* page, const QString& serviceId, const QSt
         if (!self || !stillThere || files.isEmpty()) { return {}; }
         chosen = files.constFirst();
     }
-    m_reserved.insert(fold(chosen), page);
+    m_reserved.insert(fold(chosen));
     return chosen;
 }
 

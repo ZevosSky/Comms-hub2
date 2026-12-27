@@ -31,7 +31,8 @@ public:
     virtual void showPage(QWidget* page) = 0;                         ///< Null clears it.
     virtual void showPlaceholder(const PagePlaceholder& content) = 0;
     virtual void render(const HubSnapshot& snapshot) = 0;
-    virtual void showStatus(const QString& text, Tone tone) = 0;      ///< Announced to screen readers, fades out.
+    /** Announced to screen readers, fades out. One with a button stays longer. */
+    virtual void showStatus(const QString& text, Tone tone, const StatusAction& action = {}) = 0;
     virtual void openFind() = 0;
     virtual void setFindResult(int active, int total) = 0;
     virtual void editService(const QString& id) = 0;                  ///< Empty id: add a new app.

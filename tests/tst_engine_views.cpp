@@ -163,7 +163,11 @@ public:
         if (onPermission) { onPermission(source, permission, std::move(answer)); }
     }
     void notification(WebView&, WebNotification notification) override { notifications.push_back(std::move(notification)); }
-    void externalLink(WebView&, const QUrl& url) override { external.append(url); }
+    void externalLink(WebView&, const QUrl& url, bool userInitiated) override
+    {
+        external.append(url);
+        externalByUser.append(userInitiated);
+    }
     bool allowNavigation(WebView& source, const QUrl& url, bool) override
     {
         navigations.append(url);
@@ -194,6 +198,7 @@ public:
     QList<QUrl> origins;
     std::vector<WebNotification> notifications;
     QList<QUrl> external;
+    QList<bool> externalByUser;
     QList<QUrl> navigations;
     QStringList downloads;
     QList<std::pair<QString, bool>> finished;
@@ -639,7 +644,16 @@ private slots:
         EXPECT_TITLE(view, u"still here"_s);
         // The frame asked without a click, so it was not even mentioned.
         QCOMPARE(m_delegate.external, QList<QUrl> { QUrl(u"mailto:a@b.example"_s) });
+        QCOMPARE(m_delegate.externalByUser, QList<bool> { false });
         QCOMPARE(view->url(), m_site->url(u"/mail"_s));
+
+        // Whatever the version of the engine, a click is told apart from a page that acts on its own.
+        m_site->page(u"/link"_s, "<title>0</title><body style='height:90vh'><a href='mailto:c@d.example' style='position:fixed;inset:0'>x</a>" + InputProbe);
+        LOAD(view, m_site->url(u"/link"_s));
+        QVERIFY(acceptsInput(*view.view));
+        QTest::mouseClick(inputOf(*view.view), Qt::LeftButton, {}, QPoint(200, 200));
+        QTRY_COMPARE(m_delegate.external.size(), 2);
+        QCOMPARE(m_delegate.externalByUser, (QList<bool> { false, true }));
     }
 
     void delegateCanStopANavigation()
@@ -1289,6 +1303,76 @@ private slots:
         EXPECT_TITLE(view, u"blocked"_s);
         QCOMPARE(m_delegate.windows, QList<QUrl> { m_site->url(u"/second"_s) });
         QVERIFY(m_site->request(u"/second"_s).isEmpty());
+    }
+
+    void windowsSayWhetherSomebodyClicked_data()
+    {
+        QTest::addColumn<QByteArray>("body");
+        QTest::addColumn<int>("button");
+        QTest::addColumn<Qt::KeyboardModifiers>("modifiers");
+        const QByteArray cover = " style='position:fixed;inset:0'>x</";
+        const auto row = [](const char* name, const QByteArray& body, int button = Qt::LeftButton, Qt::KeyboardModifiers modifiers = {})
+        { QTest::newRow(name) << body << button << modifiers; };
+        row("script", "<script>onclick = () => { window.open('/second'); }</script>");
+        row("script, empty", "<script>onclick = () => { window.open(''); }</script>");
+        row("script, later", "<script>onclick = () => { setTimeout(() => { window.open('/second', 'x', 'noopener'); }, 500); }</script>");
+        row("link", "<a target=_blank href='/second'" + cover + "a>");
+        row("link with opener", "<a target=_blank rel=opener href='/second'" + cover + "a>");
+        row("link without referrer", "<a target=_blank rel=noreferrer href='/second'" + cover + "a>");
+        row("form", "<form target=_blank action='/second'><button" + cover + "button></form>");
+        row("Ctrl and click", "<a href='/second'" + cover + "a>", Qt::LeftButton, Qt::ControlModifier);
+        row("middle button", "<a href='/second'" + cover + "a>", Qt::MiddleButton);
+        row("Enter", "<a id=a target=_blank href='/second'" + cover + "a><script>a.focus()</script>", Qt::NoButton);
+        row("nobody", "<script>setTimeout(() => { window.open('/second'); }, 100)</script>", -1);
+        row("nobody, link", "<a id=a target=_blank href='/second'>x</a><script>setTimeout(() => { a.click(); }, 100)</script>", -1);
+    }
+    void windowsSayWhetherSomebodyClicked()
+    {
+        QFETCH(QByteArray, body);
+        QFETCH(int, button);
+        QFETCH(Qt::KeyboardModifiers, modifiers);
+        const bool clicked = button >= 0;
+        m_site->page(u"/open"_s, "<title>0</title><body style='height:90vh'>" + body + (clicked ? InputProbe : QByteArray()));
+        QList<bool> byUser;
+        m_delegate.onNewWindow = [&](WebView&, const std::shared_ptr<NewWindowRequest>& request) { byUser.append(request->userInitiated); };
+        const Shown view(makeView());
+        LOAD(view, m_site->url(u"/open"_s));
+        if (clicked)
+        {
+            QVERIFY(acceptsInput(*view.view));
+            QCOMPARE(byUser.size(), 0);
+            if (button == Qt::NoButton) { QTest::keyClick(inputOf(*view.view), Qt::Key_Return); }
+            else { QTest::mouseClick(inputOf(*view.view), static_cast<Qt::MouseButton>(button), modifiers, QPoint(200, 200)); }
+        }
+        QTRY_COMPARE(byUser, QList<bool> { clicked });
+    }
+
+    void emptyWindowAsksWhereverItGoes_data()
+    {
+        QTest::addColumn<QByteArray>("move");
+        QTest::newRow("address") << QByteArray("w.location = '/second'");
+        QTest::newRow("replace") << QByteArray("w.location.replace('/second')");
+        QTest::newRow("its own script") << QByteArray("w.document.write('<script>location.replace(\"/second\")</' + 'script>')");
+        QTest::newRow("refresh") << QByteArray("w.document.write('<meta http-equiv=refresh content=\"0;url=/second\">'); w.document.close()");
+    }
+    void emptyWindowAsksWhereverItGoes()
+    {
+        QFETCH(QByteArray, move);
+        m_site->page(u"/open"_s, "<title>0</title><script>const w = window.open('', 'x'); setTimeout(() => { " + move + "; }, 100)</script>");
+        std::unique_ptr<Shown> popup;
+        m_delegate.onNewWindow = [&](WebView&, const std::shared_ptr<NewWindowRequest>& request)
+        {
+            popup = std::make_unique<Shown>(makeView());
+            request->accept(popup->view.get());
+        };
+        m_delegate.onNavigation = [&](WebView& source, const QUrl&) { return !popup || &source != popup->view.get(); };
+        const Shown view(makeView());
+        LOAD(view, m_site->url(u"/open"_s));
+        QTRY_COMPARE(m_delegate.navigations, QList<QUrl> { m_site->url(u"/second"_s) });
+        QTest::qWait(300);
+        QVERIFY(popup);
+        QVERIFY(m_site->request(u"/second"_s).isEmpty());
+        QCOMPARE((*popup)->url().path(), u"blank"_s);
     }
 
     void acceptedWindowKeepsItsOpener()

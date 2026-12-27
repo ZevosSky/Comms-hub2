@@ -77,6 +77,9 @@ class PageView final : public QWebEngineView
 public:
     explicit PageView(LivePage& live);
 
+    /** For engines that do not tell whether a click started a navigation. The browser's own rule for windows is the same. */
+    bool wasJustUsed() const;
+
 protected:
     void childEvent(QChildEvent* event) override;
     bool eventFilter(QObject* watched, QEvent* event) override;
@@ -84,6 +87,7 @@ protected:
 
 private:
     LivePage& m_live;
+    QElapsedTimer m_lastInput;
 };
 
 class LivePage final : public QObject

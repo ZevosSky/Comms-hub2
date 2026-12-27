@@ -75,6 +75,8 @@ public:
     MainWindow* mainWindow() const { return m_main.get(); }
     /** Pop-out windows an app has open. */
     int popupCount(const QString& serviceId) const { return m_popupGate.openCount(serviceId); }
+    /** Windows and links refused because nobody clicked. */
+    int refusedCount(const QString& serviceId) const { return m_refused.value(serviceId).count; }
     HubSnapshot snapshot() const;
 
     // HubActions
@@ -108,7 +110,7 @@ public:
     void newWindow(WebView& source, std::shared_ptr<NewWindowRequest> request) override;
     void permission(WebView& source, const QUrl& origin, Permission permission, std::function<void(bool)> answer) override;
     void notification(WebView& source, WebNotification notification) override;
-    void externalLink(WebView& source, const QUrl& url) override;
+    void externalLink(WebView& source, const QUrl& url, bool userInitiated) override;
     bool allowNavigation(WebView& source, const QUrl& url, bool userInitiated) override;
     QString downloadPath(WebView& source, const QString& suggestedName) override;
     void downloadFinished(WebView& source, const QString& path, bool ok) override;
@@ -131,14 +133,22 @@ private:
         QPointer<WebView> view;
         QString serviceId;
         Stage stage = Stage::Blank;
+        bool clicked = false; ///< Somebody clicked to open it, or in it. Only then may it leave the app's own site.
     };
 
-    /** A running download keeps its app awake. The entry goes when it ends or its page does. */
+    /** A running download keeps its app awake. The entry goes when it ends or the last page that could tell does. */
     struct Download
     {
         QString path;
         QString serviceId;
-        QPointer<WebView> source;
+        QPointer<WebView> source; ///< The app's own page once the window that started it has closed.
+    };
+
+    /** Windows and links refused because nobody clicked, since the app's page was loaded. */
+    struct Refused
+    {
+        int count = 0;
+        qint64 quietUntil = 0; ///< One message for a page that keeps trying.
     };
 
     /** What the rail badge is made of. */
@@ -152,6 +162,8 @@ private:
     const Service* service(const QString& id) const;
     QString serviceIdFor(const WebView& view) const;  ///< Popups count for the app that opened them.
     Popup* popupFor(const WebView& view);
+    const Popup* popupFor(const WebView& view) const { return const_cast<HubApp*>(this)->popupFor(view); }
+    bool isOnScreen(const WebView& view) const;        ///< A pop-out only together with its app.
     bool isClosedPopup(const WebView& view) const;
     bool isOwnSite(const QUrl& url, const Service& service) const;
     int badgeFor(const Service& service, bool* alerts) const;
@@ -189,13 +201,15 @@ private:
     void updateService(const QString& id, const std::function<void(Service&)>& edit);
 
     // Messages
-    void showStatus(const QString& text, Tone tone = Tone::Info);
+    void showStatus(const QString& text, Tone tone = Tone::Info, const StatusAction& action = {});
     bool showToast(Toast toast, bool evenWhenOff = false);
     void showFoldedToasts();
     void openLink(const QUrl& url, const QString& source, const QString& appName);
+    void refuseUnasked(const WebView& source, const Service& owner, const QUrl& url);
+    void onQuestionRefused(const QString& id, const QWidget* window);
 
     // Popups
-    void addPopup(const Service& owner, NewWindowRequest& request);
+    void addPopup(const Service& owner, NewWindowRequest& request, bool clicked);
     void popupGone(const PopupWindow* window);
     void closePopupSoon(const WebView& view);          ///< Queued: the page is still running its own code.
     void closePopups(const QString& serviceId);
@@ -223,6 +237,9 @@ private:
     QPointer<MainWindow> m_retired;         ///< A main window waiting to be deleted.
     QList<Download> m_running;              ///< Downloads.
     PopupGate m_popupGate;
+    QHash<QString, Refused> m_refused;
+    RateLimiter m_refusedNotices { 5, 600000 };
+    QHash<QString, qint64> m_emptyWindowUntil; ///< The user allowed one empty window without a click, until then.
     QHash<QString, Attention> m_attention;
     QHash<QString, qint64> m_memoryByService;
     qint64 m_memoryTotal = -1;

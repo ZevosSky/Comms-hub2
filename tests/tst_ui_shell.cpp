@@ -293,7 +293,9 @@ private slots:
         const int folded = after->height();
 
         // The row stands at the lower edge: its values come into sight, all of them.
-        area->verticalScrollBar()->setValue(area->widget()->mapFrom(area->viewport(), QPoint()).y() + top(after) + folded + 8 - area->viewport()->height());
+        const auto toTheEdge = [&] { area->verticalScrollBar()->setValue(area->verticalScrollBar()->value() + top(after) + folded + 8 - area->viewport()->height()); };
+        toTheEdge();                                        // On the way the heading at the panel's foot goes, and the edge is lower.
+        toTheEdge();
         QCOMPARE_GE(top(after), area->viewport()->height() - 2 * folded);
         QAbstractButton* head = after->findChild<QAbstractButton*>();
         QTest::mouseClick(head, Qt::LeftButton);
@@ -431,6 +433,65 @@ private slots:
             QTest::qWait(20);
         }
         QVERIFY(saver->y() != inside);                      // It did have to make up for something.
+    }
+
+    /** Their heading is always in sight: at the panel's foot until its own place is. */
+    void theSettingsAreOnePressAway()
+    {
+        Shell shell(true, { 1280, 620 });
+        MainWindow* window = shell.window.get();
+        window->activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        QTest::qWait(300);
+        auto* panel = window->findChild<PanelView*>();
+        const auto foot = [&] { return buttonNamed(panel, QStringLiteral("Go to the settings")); };
+        const auto topOf = [&](const QWidget* widget) { return widget->mapTo(panel, QPoint()).y(); };
+        const Label* heading = nullptr;
+        for (const Label* one : panel->findChildren<Label*>()) { if (one->text() == QStringLiteral("Settings")) { heading = one; } }
+        QVERIFY(heading);
+        QVERIFY(foot());
+        QVERIFY(topOf(heading) > panel->height());
+        const QWidget* gear = buttonNamed(window, QStringLiteral("Close the settings"));
+        QCOMPARE(foot()->mapTo(window, QPoint()).y(), gear->mapTo(window, QPoint()).y());
+
+        // A row that comes into sight for the keyboard does not stop below it.
+        QAbstractButton* last = buttonNamed(panel, QStringLiteral("Show Messenger"));
+        last->setFocus(Qt::TabFocusReason);
+        QVERIFY(foot());
+        QVERIFY(topOf(last) + last->height() <= topOf(foot()));
+        panel->setScrollPosition(0);
+
+        // One gives way to the other in the same place: the word never jumps, is never there twice and never missing.
+        const int word = topOf(foot()) + (gear->height() - heading->height()) / 2;
+        const int change = topOf(heading) - word;
+        panel->setScrollPosition(change - 1);
+        QVERIFY(foot());
+        QCOMPARE(topOf(heading), word + 1);
+        panel->setScrollPosition(change);
+        QVERIFY(!foot());
+        QCOMPARE(topOf(heading), word);
+        panel->setScrollPosition(change - 1);
+        QVERIFY(foot());
+
+        // The wheel turns the panel there as well.
+        panel->setScrollPosition(0);
+        const QPoint over = foot()->rect().center();
+        QWheelEvent wheel(over, foot()->mapToGlobal(over), QPoint(), QPoint(0, -120), Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+        QApplication::sendEvent(foot(), &wheel);
+        QVERIFY(panel->scrollPosition() > 0);
+
+        panel->setScrollPosition(0);
+        click(foot());
+        QTRY_COMPARE(topOf(heading), 6);
+        QVERIFY(!foot());
+        QVERIFY(!panel->isAncestorOf(window->focusWidget()) || window->focusWidget() == last); // A click takes no keyboard.
+
+        // With the keyboard one is then at the first of them.
+        panel->setScrollPosition(0);
+        foot()->setFocus(Qt::TabFocusReason);
+        QTest::keyClick(foot(), Qt::Key_Return);
+        QTRY_COMPARE(window->focusWidget(), buttonNamed(panel, QStringLiteral("Pop-up alerts, all apps")));
+        QTRY_COMPARE(topOf(heading), 6);
     }
 
     void closingThePanelMayBeTakenBack()
@@ -609,7 +670,7 @@ private slots:
             stops.append(focus->accessibleName().isEmpty() && qobject_cast<QAbstractButton*>(focus)
                              ? qobject_cast<QAbstractButton*>(focus)->text() : focus->accessibleName());
         }
-        for (const char* name : { "Back", "Zoom in", "Dock mode", "Add an app", "Close the settings", "Edit", "Send test alert", "Hide", "Put idle apps to sleep", "Pop-up alerts, all apps",
+        for (const char* name : { "Back", "Zoom in", "Dock mode", "Add an app", "Close the settings", "Edit", "Send test alert", "Hide", "Go to the settings", "Put idle apps to sleep", "Pop-up alerts, all apps",
                                   "Higher", "Check now", "Show Messenger", "Put Slack to sleep" })
         {
             QVERIFY2(stops.contains(QString::fromLatin1(name)), name);

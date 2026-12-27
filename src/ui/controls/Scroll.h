@@ -20,6 +20,8 @@ public:
 
     /** Scrolls so far that `area`, in the content's coordinates, is in sight with `margin` around it. */
     void reveal(const QRect& area, int margin = 0);
+    /** Leaves so much free at the lower end, for something that does not scroll. */
+    void keepFree(int below) { if (viewportMargins().bottom() != below) { setViewportMargins(0, 0, 0, below); } }
 };
 
 } // namespace hub

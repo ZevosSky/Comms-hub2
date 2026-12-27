@@ -4,6 +4,9 @@
  *
  * It keeps a widget for each item as long as the item is there and places all of them itself, because a row that changes
  * its group slides to its new place. What the rows say comes from the model, what they do goes to the window.
+ *
+ * The settings come last. Until one has scrolled that far, their heading stands at the panel's foot, and a press on it
+ * goes there. It gives way to the real one at the very moment that one arrives in its place.
  */
 #pragma once
 
@@ -45,6 +48,7 @@ protected:
 private:
     class Body;
     friend class Body;
+    class Foot;
 
     /** Where a row or a label belongs, and how far from there it was when the present movement began. */
     struct Place
@@ -77,10 +81,14 @@ private:
     void setTabOrder();
     void act(PanelRow* row, const panel::Action& action);
     void watchName();
+    int settingsTop() const;                                ///< Of their heading, in the body.
+    void placeFoot();
+    void goToSettings();
 
     panel::Content m_content;
     Body* m_body;                                           // Children, owned by Qt's parent link.
     QuietScroll* m_scroll;
+    Foot* m_foot;
     QHash<QString, PanelRow*> m_rows;                       ///< By item id.
     QHash<QString, Label*> m_labels;                        ///< Headings, notes and totals, by a key of ours.
     QHash<QWidget*, Place> m_places;
@@ -90,6 +98,7 @@ private:
     Tween* m_slide;                                         ///< How much of the way to the new places is done, 0 .. 1.
     Tween* m_grow;                                          ///< Opacity of a new ground.
     Tween* m_in;                                            ///< The panel itself: 0 out, 1 in.
+    Tween* m_way;                                           ///< The scroll position on its way to the settings.
     Fade* m_fade;
     QDeadlineTimer m_rest { 0 };                            ///< Until then a click is taken for one that came too late.
     QString m_order;                                        ///< Of the rows that can move.

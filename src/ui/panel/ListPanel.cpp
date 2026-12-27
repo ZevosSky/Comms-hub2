@@ -6,11 +6,13 @@
 
 #include "ui/Motion.h"
 #include "ui/controls/Button.h"
+#include "ui/controls/TextBlock.h"
 #include "ui/panel/PanelRows.h"
 
 #include <QApplication>
 #include <QPainter>
 #include <QResizeEvent>
+#include <QWheelEvent>
 
 #include <algorithm>
 #include <limits>
@@ -33,6 +35,8 @@ constexpr int RestMs = 500;
 constexpr int NewMs = 160;                                  // What was not there before fades in.
 constexpr int Travel = 60;                                  // An app that goes farther lies above the others meanwhile.
 constexpr int Slip = 16;                                    // The panel comes from so far left.
+constexpr int SectionTop = 6;                               // Above a section that begins at the panel's upper edge.
+constexpr int GearFoot = 6;                                 // The rail's gear stands so far above the lower edge.
 
 bool needsGround(const panel::Group& group)
 {
@@ -78,15 +82,59 @@ private:
     ListPanel& m_panel;                                     ///< Its parent's parent.
 };
 
+/** The heading of the settings while its own place is below the edge. As tall as the gear beside it, and level with it. */
+class ListPanel::Foot : public ShellButton
+{
+public:
+    explicit Foot(QuietScroll* scroll) : ShellButton(scroll), m_scroll(scroll)
+    {
+        setTexts(QStringLiteral("Go to the settings"), {});
+        setCursor(Qt::PointingHandCursor);
+    }
+
+    void setWord(const QString& word) { m_word = word; }
+    QRect wordRect() const
+    {
+        const Theme& theme = theme::current();
+        const int line = theme.line(Text::Title);
+        return { theme.measures().margin, (theme.measure(theme.measures().tile) - line) / 2, QFontMetrics(theme.font(Text::Title, true)).horizontalAdvance(m_word), line };
+    }
+
+protected:
+    void paintEvent(QPaintEvent*) override
+    {
+        const Theme& theme = theme::current();
+        const ControlState state = controlState();
+        const QRect word = wordRect();
+        const double side = theme.measure(14);
+        const QRectF sign(word.right() + 1 + theme.measure(7), word.center().y() + 2 - side / 2, side, side);
+        QPainter painter(this);
+        painter.setPen(theme.colours().ink);
+        textblock::paint(painter, word.adjusted(0, 0, 8, 0), m_word, theme.font(Text::Title, true), word.height());
+        drawGlyph(painter, Glyph::Down, sign, state.over ? theme.colours().ink : theme.colours().quiet);
+        if (state.focus) { theme.paintFocus(painter, QRectF(word).united(sign).adjusted(-8, -4, 8, 4), theme.measures().rowRadius); }
+    }
+
+    /** A scroll area takes the wheel from its viewport only, and this lies beside that. */
+    void wheelEvent(QWheelEvent* event) override { QApplication::sendEvent(m_scroll->viewport(), event); }
+
+private:
+    QuietScroll* m_scroll;
+    QString m_word;
+};
+
 ListPanel::ListPanel(QWidget* parent)
-    : PanelView(parent), m_body(new Body(*this)), m_scroll(new QuietScroll(m_body, true, this)),
+    : PanelView(parent), m_body(new Body(*this)), m_scroll(new QuietScroll(m_body, true, this)), m_foot(new Foot(m_scroll)),
       m_slide(new Tween(this, [this](double) { place(); m_body->update(); })), m_grow(new Tween(this, [this](double) { m_body->update(); })),
-      m_in(new Tween(this, [this](double value) { m_scroll->move(-qRound(Slip * (1 - value)), 0); })), m_fade(new Fade(m_scroll))
+      m_in(new Tween(this, [this](double value) { m_scroll->move(-qRound(Slip * (1 - value)), 0); })),
+      m_way(new Tween(this, [this](double position) { scrollTo(qRound(position)); })), m_fade(new Fade(m_scroll))
 {
     for (Tween* tween : { m_slide, m_grow, m_in }) { tween->jump(1); }
+    m_foot->hide();
     setAccessibleName(QStringLiteral("Settings"));
     m_scroll->verticalScrollBar()->setSingleStep(theme::current().measure(theme::measures().row));
     connect(m_scroll->verticalScrollBar(), &QScrollBar::valueChanged, this, &ListPanel::watchName);
+    connect(m_foot, &QPushButton::clicked, this, &ListPanel::goToSettings);
     // Into the panel with Tab from outside: the scroll area only follows the focus inside it.
     connect(qApp, &QApplication::focusChanged, this, [this](QWidget*, QWidget* now)
     {
@@ -228,6 +276,11 @@ void ListPanel::setTabOrder()
     QWidget* previous = nullptr;
     for (const panel::Section& section : std::as_const(m_content.sections))
     {
+        if (section.id == QLatin1String("settings") && previous)
+        {
+            QWidget::setTabOrder(previous, m_foot);
+            previous = m_foot;
+        }
         for (const panel::Group& group : section.groups)
         {
             for (const Item& item : group.items)
@@ -274,7 +327,7 @@ int ListPanel::layOut()
         return label(key, size, colour, strong, words);
     };
 
-    int y = 6;
+    int y = SectionTop;
     bool firstSection = true;
     for (const panel::Section& section : std::as_const(m_content.sections))
     {
@@ -522,6 +575,7 @@ void ListPanel::leave()
 void ListPanel::resizeEvent(QResizeEvent*)
 {
     m_scroll->resize(size());
+    placeFoot();
 }
 
 void ListPanel::setScrollPosition(int position)
@@ -536,8 +590,38 @@ void ListPanel::scrollTo(int position)
     m_scroll->verticalScrollBar()->setValue(position);
 }
 
+int ListPanel::settingsTop() const
+{
+    const Label* title = m_labels.value(QStringLiteral("settings.title"));
+    return title ? m_places.value(const_cast<Label*>(title)).to.top() : 0;
+}
+
+void ListPanel::placeFoot()
+{
+    const Label* title = m_labels.value(QStringLiteral("settings.title"));
+    if (!title) { return; }
+    m_foot->setWord(title->text());
+    const int height = theme::current().measure(theme::measures().tile) + GearFoot;
+    const int top = this->height() - height;
+    const bool isBelow = settingsTop() - scrollPosition() > top + m_foot->wordRect().top();
+    m_foot->setGeometry(0, top, m_body->width(), height);
+    m_foot->setVisible(isBelow);
+    m_scroll->keepFree(isBelow ? height : 0);
+}
+
+void ListPanel::goToSettings()
+{
+    const bool byKeyboard = m_foot->hasFocus();
+    m_way->jump(scrollPosition());
+    m_way->go(settingsTop() - SectionTop, theme::current().motion().slide, theme::current().motion().out, [this, byKeyboard]
+    {
+        if (byKeyboard) { focusItem(QStringLiteral("settings.popups")); }
+    });
+}
+
 void ListPanel::watchName()
 {
+    placeFoot();
     const PanelRow* header = m_rows.value(QStringLiteral("app.header"));
     const bool inSight = header && m_places.value(const_cast<PanelRow*>(header)).to.top() + theme::current().line(Text::Title) > scrollPosition();
     if (m_nameInSight == inSight) { return; }

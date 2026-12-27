@@ -33,7 +33,8 @@ second browser that Electron ships, its Node.js runtime, and the browser process
 
 ## Look
 
-The settings panel (the gear, or Ctrl+,) has a group "Appearance":
+The gear, or Ctrl+, opens the panel: the open app first, then all apps, then the settings. Their heading stands at the
+panel's foot until you get there; a click on it goes there. The groups "Appearance" and "Window and dock":
 
 - **Light or dark** follows the system unless you choose one. Pages that follow the system follow this choice too.
 - **Theme** appears once there is more than one. The first is called Soft.

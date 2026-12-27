@@ -180,7 +180,8 @@ The pages are treated as untrusted, even the ones you signed in to.
   The program also asks a page whether it has drawn anything yet. The answer only decides the colour below the page.
 - **Permissions.** An app's own site may use the camera and microphone. Any other site inside it has to ask. "Always
   allow" makes a yes last; a Block always lasts. Sharing the screen asks every time. Only an app's own site can show
-  notifications. Location, reading the clipboard, USB and everything else is refused without a question.
+  notifications. Location, reading the clipboard, USB and everything else is refused without a question. A page can put
+  something on the clipboard only in the five seconds after you clicked or typed in it.
   - On Linux a yes without "Always allow" is for one use: what has started goes on, and the next time the site asks again.
     If that site fills the whole page or pop-out, the yes lasts until the page is closed or reloaded.
   - An app can ask three times a minute, and only while you are looking at it; its pop-outs only while the app is open in

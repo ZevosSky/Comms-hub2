@@ -91,7 +91,8 @@ void configure(QWebEngineSettings& settings)
     settings.setAttribute(S::AllowRunningInsecureContent, false);
     settings.setAttribute(S::AllowGeolocationOnInsecureOrigins, false);
 
-    // The clipboard is read only after the permission question. Writing after a click needs neither of these.
+    // The clipboard is read only after the permission question. While the first is on, a page may write to it at any time, also
+    // one that nobody looks at. So it stays off here, and PageView turns it on for a page that was just clicked.
     settings.setAttribute(S::JavascriptCanAccessClipboard, false);
     settings.setAttribute(S::JavascriptCanPaste, false);
 

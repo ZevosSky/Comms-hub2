@@ -11,6 +11,7 @@
 #include <QObject>
 #include <QPointer>
 #include <QString>
+#include <QTimer>
 #include <QUrl>
 #include <QWebEnginePage>
 #include <QWebEngineView>
@@ -78,6 +79,7 @@ public:
 
     /** For engines that do not tell whether a click started a navigation. The browser's own rule for windows is the same. */
     bool wasJustUsed() const;
+    bool wasUsedWithin(int ms) const;
 
 protected:
     void childEvent(QChildEvent* event) override;
@@ -85,8 +87,12 @@ protected:
     void contextMenuEvent(QContextMenuEvent* event) override;
 
 private:
+    void noteInput();
+    void allowCopying(bool allow);
+
     LivePage& m_live;
     QElapsedTimer m_lastInput;
+    QTimer m_copying; ///< Runs while the page may write to the clipboard.
 };
 
 class LivePage final : public QObject

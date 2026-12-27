@@ -11,6 +11,7 @@
 
 #include <QAbstractItemModel>
 #include <QApplication>
+#include <QClipboard>
 #include <QDialog>
 #include <QDir>
 #include <QElapsedTimer>
@@ -1862,6 +1863,58 @@ private slots:
         QTest::keyClicks(inputOf(*view.view), u"abc"_s);
         EXPECT_TITLE(view, u"readyac"_s);
         QCOMPARE(m_delegate.keys, (QList<int> { Qt::Key_A, Qt::Key_B, Qt::Key_C }));
+    }
+
+    void pagesCopyOnlyAfterAPress()
+    {
+        // Four times a second each tries both ways, and one to read, which must never work. Out of sight that is once a second.
+        for (const QByteArray name : { "a", "b" })
+        {
+            m_site->page(u'/' + QString::fromLatin1(name), "<title>0</title><textarea id=t>old way</textarea><script>const tell = (what) => fetch('/" + name + "-' + what);"
+                "addEventListener('keydown', () => { navigator.clipboard.writeText('by key').then(() => tell('key-wrote'), () => tell('key-refused')); });"
+                "addEventListener('mousedown', () => { document.title = 'pressed'; });"
+                "setInterval(async () => { t.select(); document.execCommand('copy');"
+                "try { await navigator.clipboard.writeText('new way'); tell('wrote'); } catch { tell('refused'); }"
+                "try { await navigator.clipboard.readText(); tell('read'); } catch {} }, 250)</script>");
+        }
+        QStringList seen;
+        QStringList never; // Any reading, and the writing of a page that nobody touched.
+        m_site->onRequest = [&](const QString& path) { (path.endsWith(u"-read"_s) || path == u"/a-wrote"_s ? never : seen).append(path); };
+        QClipboard& clipboard = *QGuiApplication::clipboard();
+        const Shown a(makeView());
+        LOAD(a, m_site->url(u"/a"_s));
+        a.view->widget()->hide();
+        const Shown b(makeView()); // One more of the same app: a press counts for the page it was in.
+        LOAD(b, m_site->url(u"/b"_s));
+        clipboard.setText(u"mine"_s);
+        seen.clear();
+        QTRY_VERIFY(seen.count(u"/a-refused"_s) >= 2 && seen.count(u"/b-refused"_s) >= 2);
+        QCOMPARE(clipboard.text(), u"mine"_s);
+
+        // The very press that turns it on counts, as when Enter is pressed on a "Copy" button.
+        const auto keys = [&] { return seen.filter(u"/b-key-"_s); };
+        QVERIFY(QTest::qWaitFor([&] { QTest::keyClick(inputOf(*b.view), Qt::Key_Return); QTest::qWait(100); return !keys().isEmpty(); }, LoadMs));
+        QCOMPARE(keys().first(), u"/b-key-wrote"_s);
+        QTRY_VERIFY(seen.contains(u"/b-wrote"_s));
+        QTRY_COMPARE(clipboard.text(), u"new way"_s);
+
+        // Five seconds later it is over, in sight and out of it.
+        b.view->widget()->hide();
+        QTest::qWait(5500);
+        clipboard.setText(u"mine again"_s);
+        seen.clear();
+        QTRY_VERIFY(seen.count(u"/b-refused"_s) >= 2);
+        b.view->widget()->show();
+        b.view->focusPage();
+        QTRY_VERIFY(seen.count(u"/b-refused"_s) >= 5);
+        QVERIFY(!seen.contains(u"/b-wrote"_s));
+        QCOMPARE(clipboard.text(), u"mine again"_s);
+
+        QVERIFY(QTest::qWaitFor([&] { QTest::mousePress(inputOf(*b.view), Qt::LeftButton, {}, QPoint(300, 300)); QTest::qWait(50); return b->title() == u"pressed"_s; }, LoadMs));
+        QTest::mouseRelease(inputOf(*b.view), Qt::LeftButton, {}, QPoint(300, 300));
+        QTRY_VERIFY(seen.contains(u"/b-wrote"_s));
+        QTRY_COMPARE(clipboard.text(), u"new way"_s);
+        QCOMPARE(never, QStringList());
     }
 
     void focusReachesThePage()

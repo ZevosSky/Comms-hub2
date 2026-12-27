@@ -22,6 +22,7 @@
 #include <QTimer>
 #include <QVBoxLayout>
 #include <QWebEngineNavigationRequest>
+#include <QWebEngineSettings>
 #include <QtWebEngineCoreVersion>
 
 #include <algorithm>
@@ -242,6 +243,9 @@ void GuestPage::javaScriptConsoleMessage(JavaScriptConsoleMessageLevel, const QS
 PageView::PageView(LivePage& live) : m_live(live)
 {
     setPage(&live.page());
+    m_copying.setSingleShot(true);
+    m_copying.setInterval(JustUsedMs);
+    connect(&m_copying, &QTimer::timeout, this, [this] { allowCopying(false); });
 }
 
 void PageView::childEvent(QChildEvent* event)
@@ -251,9 +255,28 @@ void PageView::childEvent(QChildEvent* event)
     QWebEngineView::childEvent(event);
 }
 
+bool PageView::wasUsedWithin(int ms) const
+{
+    return m_lastInput.isValid() && m_lastInput.elapsed() < ms;
+}
+
 bool PageView::wasJustUsed() const
 {
-    return m_lastInput.isValid() && m_lastInput.elapsed() < JustUsedMs;
+    return wasUsedWithin(JustUsedMs);
+}
+
+void PageView::noteInput()
+{
+    m_lastInput.start();
+    // "Copy link" and the like. The engine does not ask for a click itself, so a page gets this only for as long as a browser
+    // would let it. Not set again while it is on: each time the engine sends all settings to the page.
+    if (!m_copying.isActive()) { allowCopying(true); }
+    m_copying.start();
+}
+
+void PageView::allowCopying(bool allow)
+{
+    m_live.page().settings()->setAttribute(QWebEngineSettings::JavascriptCanAccessClipboard, allow);
 }
 
 bool PageView::eventFilter(QObject* watched, QEvent* event)
@@ -263,7 +286,7 @@ bool PageView::eventFilter(QObject* watched, QEvent* event)
     case QEvent::KeyPress:
     case QEvent::MouseButtonPress:
     case QEvent::MouseButtonRelease:
-    case QEvent::TouchEnd: m_lastInput.start(); break;
+    case QEvent::TouchEnd: noteInput(); break;
     default: break;
     }
     if (event->type() == QEvent::KeyPress && m_live.delegate())

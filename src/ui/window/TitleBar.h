@@ -11,12 +11,24 @@
 namespace hub
 {
 
+/** The distances a theme may set, in pixels. As they stand here they are the default's. */
+struct TitleBarLook
+{
+    int signs = 13;                                         ///< From the edge of the rail to the first sign.
+    int signGap = 0;
+    int name = 12;                                          ///< From the last sign to the name.
+    int alone = 12;                                         ///< From the edge of the rail to the name, when there are no signs.
+    int message = 12;                                       ///< From the name to a message.
+    int dock = 12;                                          ///< Before and behind the button for the dock.
+    QPoint nameFrom { 0, 0 };                               ///< From where the name comes while it appears.
+};
+
 class TitleBar : public TitleBarView
 {
     Q_OBJECT
 
 public:
-    explicit TitleBar(QWidget* parent);
+    TitleBar(const TitleBarLook& look, QWidget* parent);
 
     void render(const TitleBarState& state) override;
     void showMessage(const std::optional<Message>& message) override { m_message->setMessage(message); }
@@ -35,6 +47,7 @@ private:
     SignButton* sign(Glyph glyph, const QString& name, const QString& tip, TitleCommand command);
     void place();
 
+    const TitleBarLook m_look;
     TitleBarState m_state;
     int m_textStart = 0;
     QVector<SignButton*> m_signs;                           // Children, owned by Qt's parent link.

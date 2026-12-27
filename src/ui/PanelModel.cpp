@@ -284,8 +284,8 @@ Section Model::settingsSection(const HubSnapshot& snapshot) const
     background.items.append(switchItem(u"settings.popups"_s, u"Pop-up alerts"_s, settings.notificationsEnabled, Verb::AllPopups));
     background.items.last().accessibleName = u"Pop-up alerts, all apps"_s; // The open app has a switch of the same name.
     background.items.append(switchItem(u"settings.sleep"_s, u"Put idle apps to sleep"_s, settings.memorySaver, Verb::IdleSleep));
-    Item after { .id = u"settings.sleepAfter"_s, .kind = Kind::Choice, .text = u"Sleep after"_s, .enabled = settings.memorySaver, .action = { Verb::SleepAfter } };
-    for (const int minutes : SleepChoices) { after.options.append({ u"%1 min"_s.arg(minutes), minutes }); }
+    Item after { .id = u"settings.sleepAfter"_s, .kind = Kind::Choice, .text = u"Sleep after"_s, .enabled = settings.memorySaver, .unit = u"min"_s, .action = { Verb::SleepAfter } };
+    for (const int minutes : SleepChoices) { after.options.append({ u"%1 min"_s.arg(minutes), minutes, QString::number(minutes) }); }
     after.chosen = indexOf(after.options, settings.sleepAfterMinutes);
     background.items.append(after);
     section.groups.append(background);

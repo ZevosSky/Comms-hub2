@@ -40,6 +40,7 @@ ThemeHost& ThemeHost::instance()
 const std::vector<ThemeEntry>& ThemeHost::table()
 {
     static const std::vector<ThemeEntry> themes {
+        { QStringLiteral("type"), QStringLiteral("Type"), &createTypeTheme },
         { QStringLiteral("soft"), QStringLiteral("Soft"), &createSoftTheme },
     };
     return themes;
@@ -58,12 +59,12 @@ double ThemeHost::systemTextScale()
 }
 
 ThemeHost::ThemeHost(std::function<double()> textScale, std::vector<ThemeEntry> themes)
-    : m_themes(std::move(themes)), m_textScale(std::move(textScale)), m_wantedId(m_themes.front().id)
+    : m_themes(std::move(themes)), m_textScale(std::move(textScale))
 {
     Q_ASSERT(!theInstance);
     theInstance = this;
     QApplication::setStyle(new HubStyle);                   // The application owns it.
-    refresh();
+    apply(Settings());                                      // What is shown before the settings are read looks like a first start.
     connect(QGuiApplication::styleHints(), &QStyleHints::colorSchemeChanged, this, &ThemeHost::refresh);
     qApp->installEventFilter(this);
 }

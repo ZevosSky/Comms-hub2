@@ -11,6 +11,7 @@
 #include "ui/Theme.h"
 #include "ui/Views.h"
 #include "ui/controls/Button.h"
+#include "ui/window/PageFrame.h"
 
 #include <QApplication>
 #include <QDialogButtonBox>
@@ -35,7 +36,6 @@ namespace
 constexpr int TipDelayMs = 350;
 constexpr int TipWidth = 320;
 constexpr int TipGap = 10;                                  // Between a tile of the rail and its tooltip.
-constexpr int SheetRise = 8;
 
 /** Qt's tooltip is a private class. */
 bool isTip(const QWidget* widget) { return widget->inherits("QTipLabel"); }
@@ -47,25 +47,25 @@ bool canFadeWindows()
     return platform == QLatin1String("windows") || platform == QLatin1String("xcb");
 }
 
-/** Lets a window appear, a sheet with a small movement upwards. The window is at its place and not on the screen yet. */
-void arrive(QWidget& window, int milliseconds, int rise)
+/** Lets a window appear, a sheet with a small movement `from` beside its place. It is there and not on the screen yet. */
+void arrive(QWidget& window, int milliseconds, QPoint from)
 {
     if (!canFadeWindows()) { return; }
     const QString name = QStringLiteral("arrival");
     delete window.findChild<Tween*>(name, Qt::FindDirectChildrenOnly); // Closed and opened again before it had arrived.
     // The place is noted here: X11 has another one to report for a moment while the window opens.
-    auto* way = new Tween(&window, [&window, place = window.pos(), rise](double share) mutable
+    auto* way = new Tween(&window, [&window, place = window.pos(), from](double share) mutable
     {
         window.setWindowOpacity(share);
         // Of a see-through window Qt hands on only the new opacity. Wine ignores that, and it would never be seen there.
         if (window.testAttribute(Qt::WA_TranslucentBackground)) { window.update(); }
-        if (QGuiApplication::mouseButtons() != Qt::NoButton) { rise = 0; } // The user may already be moving it.
-        if (rise > 0) { window.move(place + QPoint(0, qRound((1.0 - share) * rise))); }
+        if (QGuiApplication::mouseButtons() != Qt::NoButton) { from = {}; } // The user may already be moving it.
+        if (!from.isNull()) { window.move(place + (QPointF(from) * (1.0 - share)).toPoint()); }
     });
     way->setObjectName(name);
     way->jump(1);
     way->jump(0);
-    way->go(1, milliseconds, rise > 0 ? theme::current().motion().out : QEasingCurve(QEasingCurve::Linear));
+    way->go(1, milliseconds, !from.isNull() ? theme::current().motion().out : QEasingCurve(QEasingCurve::Linear));
 }
 
 /** Watches menus and tooltips. These are not wider than a paragraph, and stand beside a tile of the rail or the dock. */
@@ -93,7 +93,7 @@ protected:
                 fit(static_cast<QLabel&>(*widget));
                 if (m_tile) { placeBeside(*widget); }
             }
-            if (widget->isWindow()) { arrive(*widget, theme::current().motion().quick, 0); }
+            if (widget->isWindow()) { arrive(*widget, theme::current().motion().quick, {}); }
             break;
         // The one that is still there gets another text and another place.
         case QEvent::Resize: if (tip && widget->isVisible()) { fit(static_cast<QLabel&>(*widget)); } break;
@@ -136,21 +136,14 @@ ControlState stateOf(const QStyleOption& option)
 
 constexpr int TabGap = 4;
 
-void paintTab(QPainter& painter, const QStyleOptionTab& tab)
+/** Where a sheet stands is the theme's business: in the middle of its window, or at the page it is about. */
+void putInPlace(Sheet& sheet)
 {
-    const Theme& theme = theme::current();
-    const Colours& c = theme.colours();
-    const ControlState state = stateOf(tab);
-    const bool chosen = tab.state & QStyle::State_Selected;
-    const QRect ground = tab.rect.adjusted(0, 0, -TabGap, 0);
-    const double radius = theme.measures().commandRadius;
-    if (chosen || state.over) { theme::fillRounded(painter, ground, radius, chosen ? c.chosen : c.over); }
-    painter.save();
-    painter.setFont(theme.font(Text::Body, chosen));
-    painter.setPen(!state.enabled ? theme::withAlpha(c.quiet, .5) : chosen || state.over ? c.ink : c.quiet);
-    painter.drawText(ground, Qt::AlignCenter | Qt::TextSingleLine, tab.text);
-    painter.restore();
-    if (state.focus && chosen) { theme.paintFocus(painter, ground, radius); }
+    const QWidget* over = sheet.parentWidget() ? sheet.parentWidget()->window() : nullptr;
+    if (!over || !over->isVisible() || sheet.isFramed()) { return; }
+    const auto* page = over->findChild<const PageFrame*>();
+    const QRect area = page ? QRect(page->mapToGlobal(QPoint(0, 0)), page->size()) : over->geometry();
+    sheet.move(theme::current().sheetPosition(sheet.size(), over->geometry(), area, over->screen()->availableGeometry()));
 }
 
 const Warmth* warmthOf(const QWidget* button)
@@ -189,7 +182,12 @@ void HubStyle::polish(QWidget* widget)
     else if (auto* sheet = qobject_cast<Sheet*>(widget))
     {
         disconnect(sheet, &Sheet::arriving, this, nullptr);
-        connect(sheet, &Sheet::arriving, this, [sheet] { arrive(*sheet, theme::current().motion().move, sheet->isFramed() ? 0 : SheetRise); });
+        connect(sheet, &Sheet::arriving, this, [sheet]
+        {
+            const Motion& motion = theme::current().motion();
+            putInPlace(*sheet);
+            arrive(*sheet, motion.move, sheet->isFramed() ? QPoint() : motion.sheet);
+        });
     }
     else if (auto* button = qobject_cast<QPushButton*>(widget); button && !qobject_cast<ShellButton*>(widget))
     {
@@ -219,7 +217,9 @@ void HubStyle::drawControl(ControlElement element, const QStyleOption* option, Q
 {
     if (const auto* tab = qstyleoption_cast<const QStyleOptionTab*>(option); element == CE_TabBarTab && tab)
     {
-        paintTab(*painter, *tab);
+        ControlState state = stateOf(*tab);
+        state.chosen = tab->state & QStyle::State_Selected;
+        theme::current().paintTab(*painter, tab->rect.adjusted(0, 0, -TabGap, 0), tab->text, state);
         return;
     }
     const auto* button = qstyleoption_cast<const QStyleOptionButton*>(option);
@@ -234,7 +234,7 @@ void HubStyle::drawControl(ControlElement element, const QStyleOption* option, Q
     if (const Warmth* warmth = warmthOf(widget)) { state.warmth = warmth->value(); }
     theme.paintButton(*painter, button->rect, look, state);
     painter->save();
-    painter->setFont(theme.font(Text::Body, look == ButtonLook::Main));
+    painter->setFont(theme.buttonFont(look));
     painter->setPen(theme.buttonText(look, state));
     painter->drawText(button->rect, Qt::AlignCenter | Qt::TextSingleLine | Qt::TextShowMnemonic | Qt::TextHideMnemonic, button->text);
     painter->restore();
@@ -242,17 +242,17 @@ void HubStyle::drawControl(ControlElement element, const QStyleOption* option, Q
 
 QSize HubStyle::sizeFromContents(ContentsType type, const QStyleOption* option, const QSize& size, const QWidget* widget) const
 {
-    // Wide enough for the semibold word of the default button and the chosen tab, so that nothing moves when that changes.
-    const QFontMetrics metrics(theme::current().font(Text::Body, true));
     if (const auto* tab = qstyleoption_cast<const QStyleOptionTab*>(option); type == CT_TabBarTab && tab)
     {
-        return { metrics.horizontalAdvance(tab->text) + 2 * theme::current().measure(8) + TabGap, theme::current().measure(28) };
+        // As wide as when it is chosen, so that nothing moves then.
+        return { QFontMetrics(theme::current().tabFont(true)).horizontalAdvance(tab->text) + 2 * theme::current().measure(8) + TabGap, theme::current().measure(28) };
     }
     const auto* button = qstyleoption_cast<const QStyleOptionButton*>(option);
     if (type != CT_PushButton || !button) { return QProxyStyle::sizeFromContents(type, option, size, widget); }
     if (qobject_cast<const ShellButton*>(widget)) { return size; } // Ours know their own.
     const Theme& theme = theme::current();
-    const int text = metrics.size(Qt::TextShowMnemonic, button->text).width();
+    // Wide enough for the semibold word of the default button, for the same reason.
+    const int text = QFontMetrics(theme.font(Text::Body, true)).size(Qt::TextShowMnemonic, button->text).width();
     return { std::max(theme.measure(72), text + 2 * theme.measure(16)), theme.measure(theme.measures().button) };
 }
 

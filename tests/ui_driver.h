@@ -167,6 +167,21 @@ template <typename Widget> bool shows(QWidget* root, const QString& text)
     return std::ranges::any_of(root->findChildren<Widget*>(), [&](const Widget* widget) { return widget->isVisible() && widget->text().contains(text); });
 }
 
+/** For initTestCase_data(): every test of the class runs once in each theme. */
+inline void eachTheme()
+{
+    QTest::addColumn<QString>("theme");
+    for (const ThemeEntry& entry : ThemeHost::table()) { QTest::newRow(qPrintable(entry.id)) << entry.id; }
+}
+
+inline void wear(const QString& theme, Appearance appearance = Appearance::Dark)
+{
+    Settings settings;
+    settings.theme = theme;
+    settings.appearance = appearance;
+    ThemeHost::instance().apply(settings);
+}
+
 /** The full window in front of a fake application. */
 struct Shell
 {
@@ -177,6 +192,7 @@ struct Shell
     {
         app.snapshot = snapshot;
         app.snapshot.settings.sidebarCollapsed = !panel;
+        app.snapshot.settings.theme = ThemeHost::instance().themeId();
         window.reset(MainWindow::create(app));
         window->resize(size);
         app.hosts = { window.get() };

@@ -189,7 +189,7 @@ private slots:
         config.services.prepend(custom);
         config.services[2].enabled = false;
         config.services[3].name = u"Chats"_s;
-        config.settings = { custom.id, false, false, 60, true, WindowMode::Dock, DockCorner::TopRight, 500, QSize(1000, 900), true, true, true, true, u"type"_s, Appearance::Dark, true };
+        config.settings = { custom.id, false, false, 60, true, WindowMode::Dock, DockCorner::TopRight, 500, QSize(1000, 900), true, true, true, true, u"soft"_s, Appearance::Light, true };
         config.mainWindow = WindowPlacement { QRect(-1200, 30, 1000, 700), true };
         config.permissions[u"gmail"_s][u"https://meet.google.com"_s] = { { u"camera"_s, true }, { u"microphone"_s, false } };
 
@@ -221,8 +221,15 @@ private slots:
     void themeAndAppearance()
     {
         const auto read = [](const char* json) { return configFromJson(parse(json)).settings; };
-        QCOMPARE(read(R"({"settings":{"theme":"type","appearance":"dark"}})").theme, u"type"_s);
-        QCOMPARE(read(R"({"settings":{"theme":"type","appearance":"dark"}})").appearance, Appearance::Dark);
+        // A first start, and a file from before there were themes.
+        for (const char* json : { "{}", R"({"settings":{"dockHeight":500}})" })
+        {
+            QCOMPARE(read(json).theme, u"type"_s);
+            QCOMPARE(read(json).appearance, Appearance::Dark);
+        }
+        // Whoever has chosen keeps the choice.
+        QCOMPARE(read(R"({"settings":{"theme":"soft","appearance":"system"}})").theme, u"soft"_s);
+        QCOMPARE(read(R"({"settings":{"theme":"soft","appearance":"system"}})").appearance, Appearance::System);
         QCOMPARE(read(R"({"settings":{"appearance":"light","systemTitleBar":true}})").appearance, Appearance::Light);
         QVERIFY(read(R"({"settings":{"systemTitleBar":true}})").systemTitleBar);
         // A theme of a newer version stays in the file: the interface shows its default for it.
@@ -231,11 +238,11 @@ private slots:
 "}})", R"({"settings":{"theme":5}})",
                                   R"({"settings":{"theme":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}})" })
         {
-            QCOMPARE(read(json).theme, u"soft"_s);
+            QCOMPARE(read(json).theme, u"type"_s);
         }
         for (const char* json : { R"({"settings":{"appearance":"Dark"}})", R"({"settings":{"appearance":true}})", R"({"settings":{"appearance":""}})" })
         {
-            QCOMPARE(read(json).appearance, Appearance::System);
+            QCOMPARE(read(json).appearance, Appearance::Dark);
         }
     }
 
@@ -270,8 +277,8 @@ private slots:
         QCOMPARE(config.settings.sleepAfterMinutes, 10);
         QCOMPARE(config.settings.bubbleSize, QSize(560, 2160));
         QVERIFY(!config.settings.closeToTray);
-        QCOMPARE(config.settings.theme, u"soft"_s);
-        QCOMPARE(config.settings.appearance, Appearance::System);
+        QCOMPARE(config.settings.theme, u"type"_s);
+        QCOMPARE(config.settings.appearance, Appearance::Dark);
         QVERIFY(!config.settings.systemTitleBar);
 
         const auto dockHeight = [](const char* json) { return configFromJson(parse(json)).settings.dockHeight; };

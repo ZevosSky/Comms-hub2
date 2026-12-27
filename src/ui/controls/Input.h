@@ -16,7 +16,9 @@ class Input : public QLineEdit
 public:
     static constexpr int Ring = 2;                          ///< The widget is larger than its ground by this on every side.
 
-    explicit Input(QWidget* parent);
+    /** `height` of the ground at a text size of 100 %. 0: the theme's. `ringInside`: there is no room around the ground. */
+    explicit Input(QWidget* parent, int height = 0, bool ringInside = false);
+    int room() const { return m_ringInside ? 0 : Ring; }
     void setProblem(bool problem);
     QSize sizeHint() const override;
     QSize minimumSizeHint() const override;
@@ -25,6 +27,8 @@ protected:
     void paintEvent(QPaintEvent* event) override;
 
 private:
+    int m_height;
+    bool m_ringInside;
     bool m_problem = false;
 };
 

@@ -26,16 +26,15 @@ constexpr int DragLeaveSlack = 60; // Letting go this far beside the list cancel
 
 ServiceList::ServiceList(HubActions& actions, QWidget* parent)
     : QWidget(parent), m_actions(actions), m_slide(new Tween(this, [this](double) { placeTiles(); })), m_plate(new Tween(this, [this](double) { update(); })),
-      m_plateShown(new Tween(this, [this](double) { update(); })), m_pulse(new QVariantAnimation(this))
+      m_plateShown(new Tween(this, [this](double) { update(); })), m_run(new QVariantAnimation(this))
 {
     setAccessibleName(QStringLiteral("Apps"));
     setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
-    m_pulse->setStartValue(0.0);
-    m_pulse->setKeyValueAt(0.5, 1.0);
-    m_pulse->setEndValue(0.0);
-    m_pulse->setDuration(900);
-    m_pulse->setLoopCount(-1);
-    connect(m_pulse, &QVariantAnimation::valueChanged, this, [this]
+    m_run->setStartValue(0.0);
+    m_run->setEndValue(1.0);
+    m_run->setDuration(theme::current().motion().wait);
+    m_run->setLoopCount(-1);
+    connect(m_run, &QVariantAnimation::valueChanged, this, [this]
     {
         for (AppTile* tile : std::as_const(m_tiles)) { if (tile->tile().loading) { tile->update(); } }
     });
@@ -167,9 +166,9 @@ void ServiceList::movePlate()
 void ServiceList::runPulse()
 {
     const bool loading = isVisible() && !motion::reduced() && std::ranges::any_of(m_tiles, [](const AppTile* tile) { return tile->tile().loading; });
-    if (loading == (m_pulse->state() == QAbstractAnimation::Running)) { return; }
-    if (loading) { m_pulse->start(); }
-    else { m_pulse->stop(); }
+    if (loading == (m_run->state() == QAbstractAnimation::Running)) { return; }
+    if (loading) { m_run->start(); }
+    else { m_run->stop(); }
 }
 
 void ServiceList::setTabStop()
@@ -368,8 +367,8 @@ void AppTile::paintEvent(QPaintEvent*)
     if (!m_tile.open) { theme.paintPlate(painter, rect(), state, &m_tile.service); }
     else if (state.focus) { theme.paintPlate(painter, rect(), { .focus = true, .warmth = 0.0 }, &m_tile.service); }
     state.chosen = m_tile.open;
-    const bool pulses = m_list.m_pulse->state() == QAbstractAnimation::Running;
-    theme.paintTile(painter, rect(), m_tile, state, { .pulse = pulses ? m_list.m_pulse->currentValue().toDouble() : 0.0, .rest = m_rest->value(), .mark = m_mark->value() });
+    const bool runs = m_list.m_run->state() == QAbstractAnimation::Running;
+    theme.paintTile(painter, rect(), m_tile, state, { .run = runs ? m_list.m_run->currentValue().toDouble() : -1.0, .rest = m_rest->value(), .mark = m_mark->value() });
 }
 
 void AppTile::mousePressEvent(QMouseEvent* event)

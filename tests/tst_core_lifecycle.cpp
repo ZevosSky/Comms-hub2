@@ -204,6 +204,9 @@ private slots:
     void syncIsIdempotent();
     void historyReachesTheState();
 
+    void reopeningKeepsEveryPlaceAndHasAMomentWithoutPages();
+    void reopeningIsRefusedWhileAPageIsBusy();
+
     void disablingAndRemovingRelease();
     void aFailingFactoryWaitsForTheUser();
     void anInvalidAddressIsNeverLoaded();
@@ -1311,6 +1314,68 @@ void LifecycleTest::historyReachesTheState()
 }
 
 // ---- Releasing ------------------------------------------------------------------------------------------------
+
+void LifecycleTest::reopeningKeepsEveryPlaceAndHasAMomentWithoutPages()
+{
+    Harness h({ makeService(u"a"_s), makeService(u"b"_s, Home, true), makeService(u"c"_s), makeService(u"d"_s) });
+    h.select(u"c"_s);
+    h.advance(20 * Minute); // "a" sleeps now, "b" is pinned, "d" was never opened.
+    const QUrl deep(u"https://mail.example.com/#thread/42"_s);
+    h.view(u"b"_s)->reportCommit(deep);
+    h.view(u"c"_s)->reportCommit(Home);
+    h.view(u"c"_s)->reportCrash(u"crashed"_s); // Has no page now, only a retry on its way.
+    h.advance(2 * Second);
+    QCOMPARE(h.manager->loadedIds(), (QStringList { u"b"_s, u"c"_s }));
+    h.view(u"c"_s)->reportCommit(QUrl(u"https://accounts.google.com/v3/signin"_s));
+    QVERIFY(h.manager->state(u"c"_s).signedOut);
+
+    QStringList between { u"not called"_s };
+    QVERIFY(h.manager->reopenPages([&]() { between = h.manager->loadedIds(); }));
+    QCOMPARE(between, QStringList());
+    Harness::pump();
+    QCOMPARE(h.views.live, 2);
+    QCOMPARE(h.manager->loadedIds(), (QStringList { u"b"_s, u"c"_s }));
+    QCOMPARE(h.view(u"b"_s)->loads, QList<QUrl> { deep });
+    QCOMPARE(h.view(u"c"_s)->loads, QList<QUrl> { Home }); // Addresses of sign-in pages expire.
+    QCOMPARE(h.manager->activeView(), h.manager->view(u"c"_s));
+    QCOMPARE(h.shown.last(), h.manager->view(u"c"_s));
+    QVERIFY(h.asleep(u"a"_s));
+    QCOMPARE(h.status(u"d"_s), ServiceStatus::Unloaded);
+    QCOMPARE(h.idleProfiles.count(u"b"_s), 0);
+}
+
+void LifecycleTest::reopeningIsRefusedWhileAPageIsBusy()
+{
+    Background h;
+    const auto refused = [&h]()
+    {
+        bool called = false;
+        const QPointer<FakeWebView> a = h.a();
+        const bool done = h.manager->reopenPages([&]() { called = true; });
+        Harness::pump();
+        return !done && !called && a && a == h.a();
+    };
+    h.manager->popupOpened(u"a"_s);
+    QVERIFY(refused());
+    h.manager->popupClosed(u"a"_s);
+    h.a()->reportAudible(true);
+    QVERIFY(refused());
+    h.a()->reportAudible(false);
+    QVERIFY(refused()); // Between two songs.
+    h.advance(Minute);
+    h.manager->protectCapture(u"b"_s);
+    QVERIFY(refused());
+    h.advance(Minute);
+    h.a()->reply = FakeWebView::Reply::Later;
+    QVERIFY(h.manager->sleep(u"a"_s));
+    QVERIFY(refused());
+    h.views.unanswered.takeFirst()(GuestState { true, false, 0, false });
+    Harness::pump();
+    QVERIFY(h.asleep(u"a"_s));
+    QVERIFY(h.manager->reopenPages([]() {}));
+    Harness::pump();
+    QCOMPARE(h.manager->loadedIds(), QStringList { u"b"_s });
+}
 
 void LifecycleTest::disablingAndRemovingRelease()
 {

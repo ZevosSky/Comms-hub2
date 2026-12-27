@@ -20,6 +20,7 @@
 #include "app/UpdateChecker.h"
 #include "core/ConfigStore.h"
 #include "ui/Icons.h"
+#include "ui/PageFrame.h"
 
 #include <QApplication>
 #include <QDir>
@@ -113,6 +114,9 @@ struct EngineLog
     int liveWhenDeleted = -1;
     bool engineOutlivedViews = false;
     std::function<void(bool)> answerDeletion;
+    bool outdated = false;
+    int restarts = 0;
+    QStringList loadedAtRestart; ///< Must be empty: the old engine ends only when all its pages are gone.
 };
 
 class FakeEngine : public Engine
@@ -135,6 +139,10 @@ public:
         m_log.answerDeletion = std::move(done);
     }
     QList<qint64> sharedProcessIds() const override { return {}; }
+    bool isOutdated() const override { return m_log.outdated; }
+    void restart() override { ++m_log.restarts; m_log.outdated = false; if (onRestart) { onRestart(); } }
+
+    std::function<void()> onRestart;
 
 private:
     EngineLog& m_log;
@@ -169,7 +177,8 @@ bool press(const QString& label)
 class Fixture
 {
 public:
-    explicit Fixture(const std::function<void(HubConfig&)>& edit = {}, bool startHidden = false, bool desktop = false)
+    explicit Fixture(const std::function<void(HubConfig&)>& edit = {}, bool startHidden = false, bool desktop = false,
+                     int outdatedWarningMs = 60000)
     {
         {
             ConfigStore store(folder.path(), {});
@@ -206,7 +215,12 @@ public:
         options.trayWaitMs = 200;
         options.startHidden = startHidden;
         options.launch = [this](const QUrl& url) { launched.append(url); return true; };
-        app = std::make_unique<HubApp>(std::move(options), std::make_unique<FakeEngine>(log));
+        options.quietCheckMs = 5;
+        options.outdatedWarningMs = outdatedWarningMs;
+        auto made = std::make_unique<FakeEngine>(log);
+        engine = made.get();
+        engine->onRestart = [this]() { log.loadedAtRestart = app->services().loadedIds(); };
+        app = std::make_unique<HubApp>(std::move(options), std::move(made));
         QObject::connect(app.get(), &HubApp::quitRequested, app.get(), [this]() { ++quits; });
         app->start();
         settle();
@@ -265,8 +279,16 @@ public:
     }
     std::optional<bool> lastAnswer() const { return *m_answers.last(); }
 
+    /** What Edge does when it has updated itself. */
+    void updateEngine()
+    {
+        log.outdated = true;
+        emit engine->outdated();
+    }
+
     QTemporaryDir folder;
     EngineLog log; ///< Outlives the app.
+    FakeEngine* engine = nullptr;
     QList<QUrl> launched;
     int quits = 0;
     std::unique_ptr<HubApp> app;
@@ -486,6 +508,9 @@ private slots:
     void refusesDockWithoutAWindowSystemForIt();
     void switchesToTheDockAndBack();
     void keepsSettingsWithTheirOwnActions();
+    void restartsAnOutdatedEngineWhenQuiet();
+    void restartsNoEngineUnderSomethingUnsaved();
+    void saysWhenAnOutdatedEngineCannotRestart();
     void endsWithEverythingOpen();
     void endsWhileSaveAsIsOpen();
 };
@@ -1515,6 +1540,75 @@ void TestAppHub::keepsSettingsWithTheirOwnActions()
     QCOMPARE(after.activeServiceId, u"two"_s);
     QCOMPARE(after.sleepAfterMinutes, 30);
     QVERIFY2(!after.launchAtLogin, "a test profile must not register a login item");
+}
+
+void TestAppHub::restartsAnOutdatedEngineWhenQuiet()
+{
+    Fixture hub;
+    hub.app->selectService(u"two"_s);
+    const QUrl deep(u"https://two.example.com/#chat/7"_s);
+    hub.page(u"one"_s)->reportCommit(OneHome);
+    hub.page(u"two"_s)->reportCommit(deep);
+    hub.app->mainWindow()->activateWindow();
+    QTRY_VERIFY(hub.app->mainWindow()->isActiveWindow());
+    const QPointer<Page> before = hub.page(u"two"_s);
+
+    hub.updateEngine();
+    QTest::qWait(200);
+    QCOMPARE(hub.log.restarts, 0); // Never under the user's hands.
+    QCOMPARE(hub.page(u"two"_s), before.data());
+
+    hub.app->mainWindow()->hide();
+    QTRY_COMPARE(hub.log.restarts, 1);
+    QCOMPARE(hub.log.loadedAtRestart, QStringList());
+    QTRY_VERIFY(!before);
+    QCOMPARE(hub.app->services().loadedIds(), (QStringList { u"one"_s, u"two"_s }));
+    QCOMPARE(hub.page(u"two"_s)->loads, QList<QUrl> { deep });
+    QCOMPARE(hub.log.views.live, 2);
+    QTest::qWait(200);
+    QCOMPARE(hub.log.restarts, 1);
+    QCOMPARE(hub.log.views.destroyedWhileBusy, 0);
+}
+
+void TestAppHub::restartsNoEngineUnderSomethingUnsaved()
+{
+    Fixture hub;
+    hub.app->mainWindow()->hide();
+    Page* page = hub.page(u"one"_s);
+    page->reportCommit(OneHome);
+    page->guest.draft = true;
+    hub.updateEngine();
+    QTRY_COMPARE_GE(page->questions, 2);
+    page->guest = { false, false, 0, false }; // A hung page may hold a draft as well.
+    const int asked = page->questions;
+    QTRY_COMPARE_GE(page->questions, asked + 2);
+    page->guest = { true, false, 0, false };
+    QVERIFY(hub.popup(u"one"_s, QUrl(u"https://one.example.com/pop"_s)));
+    for (QWidget* window : QApplication::topLevelWidgets()) { if (qobject_cast<PopupWindow*>(window)) { window->hide(); } }
+    QTest::qWait(200);
+    QCOMPARE(hub.log.restarts, 0);
+    QCOMPARE(hub.page(u"one"_s), page);
+
+    // Every page happened to sleep, so the engine moved on without help.
+    hub.log.outdated = false;
+    QTest::qWait(50);
+    const int last = page->questions;
+    QTest::qWait(150);
+    QCOMPARE(page->questions, last);
+}
+
+void TestAppHub::saysWhenAnOutdatedEngineCannotRestart()
+{
+    Fixture hub({}, false, false, 100);
+    const auto told = [&]()
+    {
+        const auto* pill = hub.app->mainWindow()->findChild<StatusPill*>();
+        return pill && pill->text().contains(u"security update"_s);
+    };
+    hub.updateEngine();
+    QTest::qWait(30);
+    QVERIFY(!told());
+    QTRY_VERIFY(told());
 }
 
 void TestAppHub::endsWithEverythingOpen()

@@ -16,6 +16,7 @@
 #include "ui/HubUi.h"
 #include "ui/Windows.h"
 
+#include <QDateTime>
 #include <QHash>
 #include <QList>
 #include <QObject>
@@ -56,6 +57,8 @@ struct HubOptions
     bool desktopIntegration = true;
     bool standardProfile = false;            ///< Not a test folder: "Launch at login" and the automatic update check apply.
     std::function<bool(const QUrl&)> launch; ///< Hands a link to the system. Empty: QDesktopServices.
+    int quietCheckMs = 60000;                ///< How often an outdated engine looks for a quiet moment to restart.
+    int outdatedWarningMs = 24 * 60 * 60 * 1000; ///< After this long without one the user is told.
 };
 
 class HubApp : public QObject, public HubActions, public WebViewDelegate
@@ -201,6 +204,12 @@ private:
     void closePopups(const QString& serviceId);
     void sleepClosingPopups(const QString& id);
 
+    // A newer engine
+    static bool isInUse();                             ///< The user is in one of our windows, or a box is open.
+    void onEngineOutdated();
+    void restartEngineWhenQuiet();                     ///< One look.
+    void restartEngine();
+
     HubOptions m_options;
     std::unique_ptr<Engine> m_engine;
     std::unique_ptr<ConfigStore> m_config;
@@ -234,6 +243,9 @@ private:
     QTimer m_renderTimer;
     QTimer m_foldTimer;
     QTimer m_trayGuard;                     ///< Runs while the app is only reachable through the tray.
+    QTimer m_quietTimer;                    ///< Runs while the engine is outdated.
+    int m_quietChecks = 0;                  ///< How many in a row found nobody in the app.
+    QDateTime m_warnOutdatedAt;
     bool m_startHidden = false;
     bool m_maximizeOnShow = false;
     bool m_updateAsked = false;             ///< The user pressed the button, so the outcome is announced.

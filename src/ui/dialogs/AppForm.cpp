@@ -85,7 +85,7 @@ AppFormSheet::AppFormSheet(QWidget* parent) : AppFormView(parent)
     outer->setSpacing(0);
 
     auto* head = new QHBoxLayout;
-    head->setContentsMargins(8, 0, 0, 14);
+    head->setContentsMargins(8, 0, 0, 14 - Input::Ring);
     m_title = new Label(Text::Title, &Colours::ink, this, true);
     m_title->setContentsMargins(0, 4, 0, 0);
     auto* close = new SignButton(Glyph::Close, QStringLiteral("Close"), QStringLiteral("Close (Esc)"), this);
@@ -95,7 +95,7 @@ AppFormSheet::AppFormSheet(QWidget* parent) : AppFormView(parent)
 
     // The pictures stand 6 px further left than the fields, so that what is seen of them begins on the same line.
     auto* grid = new QGridLayout;
-    grid->setContentsMargins(8, 0, 8, 0);
+    grid->setContentsMargins(8, 0, 8 - Input::Ring, 0);
     grid->setSpacing(0);
     grid->setColumnMinimumWidth(0, theme.measure(98));
     grid->setColumnStretch(1, 1);
@@ -110,10 +110,10 @@ AppFormSheet::AppFormSheet(QWidget* parent) : AppFormView(parent)
         input->setMaxLength(limit);
         caption->setBuddy(input);
         message = new Label(Text::Small, &Colours::bad, this);
-        message->setContentsMargins(0, 5, 0, 0);
+        message->setContentsMargins(Input::Ring, 5 - Input::Ring, 0, Input::Ring);
         message->hide();
         auto* column = new QVBoxLayout;
-        column->setContentsMargins(6, 0, 0, 12);
+        column->setContentsMargins(6 - Input::Ring, 0, 0, 12 - 2 * Input::Ring);
         column->setSpacing(0);
         column->addWidget(input);
         column->addWidget(message);
@@ -128,9 +128,10 @@ AppFormSheet::AppFormSheet(QWidget* parent) : AppFormView(parent)
 
     auto* caption = new Label(Text::Body, &Colours::ink, this);
     caption->setPlain(QStringLiteral("Icon"));
-    caption->setContentsMargins(0, 12, 0, 0);
+    caption->setContentsMargins(0, 12 + Input::Ring, 0, 0);
     grid->addWidget(caption, row, 0, Qt::AlignTop);
     auto* pictures = new QVBoxLayout;
+    pictures->setContentsMargins(0, Input::Ring, 0, 0);
     pictures->setSpacing(0);
     m_pictures = new QButtonGroup(this);
     m_pictureGrid = new QGridLayout;
@@ -142,7 +143,7 @@ AppFormSheet::AppFormSheet(QWidget* parent) : AppFormView(parent)
     m_pictureProblem = new Label(Text::Small, &Colours::bad, this);
     m_pictureProblem->setContentsMargins(0, 5, 0, 0);
     auto* below = new QVBoxLayout;
-    below->setContentsMargins(6, 8, 0, 0);
+    below->setContentsMargins(6, 8, Input::Ring, 0);
     below->setSpacing(0);
     below->addWidget(own, 0, Qt::AlignLeft);
     below->addWidget(m_pictureProblem);
@@ -166,6 +167,7 @@ AppFormSheet::AppFormSheet(QWidget* parent) : AppFormView(parent)
     foot->setSpacing(8);
     m_remove = new TextButton(QStringLiteral("Remove app"), ButtonLook::Large, this);
     auto* cancel = new TextButton(QStringLiteral("Cancel"), ButtonLook::Large, this);
+    for (TextButton* button : { m_remove, cancel }) { button->setMinimumWidth(button->sizeHint().width() + 2 * theme::current().measure(2)); } // As wide as in a box.
     m_save = new TextButton({}, ButtonLook::Main, this);
     m_save->setDefault(true);
     foot->addWidget(m_remove);

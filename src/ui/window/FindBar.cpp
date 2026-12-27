@@ -22,7 +22,7 @@ FindBar::FindBar(QWidget* parent) : FindBarView(parent)
 {
     m_input = new Input(this);
     m_input->setMaxLength(500);
-    m_input->setMaximumWidth(theme::current().measure(280));
+    m_input->setMaximumWidth(theme::current().measure(280) + 2 * Input::Ring);
     m_input->setMinimumWidth(120);
     m_input->installEventFilter(this);
     m_count = new Label(Text::Body, &Colours::quiet, this, false, Label::Fit::Cut);
@@ -35,13 +35,15 @@ FindBar::FindBar(QWidget* parent) : FindBarView(parent)
     m_next->setEnabled(false);
 
     auto* layout = new QHBoxLayout(this);
-    layout->setContentsMargins(6, 0, 8, 0);
-    layout->setSpacing(2);
+    layout->setContentsMargins(6 - Input::Ring, 0, 8, 0);
+    layout->setSpacing(0);
     layout->addWidget(m_input, 1);
     layout->addWidget(m_count);
+    layout->addSpacing(2);
     layout->addWidget(m_previous);
+    layout->addSpacing(2);
     layout->addWidget(m_next);
-    layout->addSpacing(8);
+    layout->addSpacing(10);
     layout->addWidget(close);
     layout->addStretch(1);
     layout->setStretch(0, 100);

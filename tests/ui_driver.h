@@ -18,10 +18,13 @@
 #include <QAbstractButton>
 #include <QApplication>
 #include <QDir>
+#include <QHelpEvent>
 #include <QPainter>
 #include <QPointer>
+#include <QScreen>
 #include <QScrollArea>
 #include <QTest>
+#include <QToolTip>
 
 #include <algorithm>
 #include <memory>
@@ -202,6 +205,41 @@ inline void shoot(QWidget* widget, const QString& name)
     if (folder.isEmpty()) { return; }
     QTest::qWait(350); // Everything that moves has arrived by then.
     QVERIFY(widget->grab().save(QDir(folder).filePath(name + QStringLiteral(".png"))));
+}
+
+/** Several windows as they stand on the screen, with the shapes that were cut out of them, above a plain desktop. */
+inline void shootScreen(const QList<QWidget*>& windows, const QString& name)
+{
+    const QString folder = qEnvironmentVariable("COMMSHUB_SHOTS");
+    if (folder.isEmpty()) { return; }
+    QTest::qWait(350);
+    const QScreen* screen = windows.constFirst()->screen();
+    QPixmap desktop(screen->size() * windows.constFirst()->devicePixelRatio());
+    desktop.setDevicePixelRatio(windows.constFirst()->devicePixelRatio());
+    desktop.fill(QColor(0x54, 0x67, 0x7e));
+    QPainter painter(&desktop);
+    for (QWidget* window : windows)
+    {
+        painter.save();
+        painter.translate(window->pos());
+        if (!window->mask().isEmpty()) { painter.setClipRegion(window->mask()); }
+        painter.drawPixmap(0, 0, window->grab());
+        painter.restore();
+    }
+    painter.end();
+    QVERIFY(desktop.save(QDir(folder).filePath(name + QStringLiteral(".png"))));
+}
+
+/** What appears when the pointer rests on `widget`. */
+inline QWidget* showTip(QWidget* widget)
+{
+    QToolTip::hideText();
+    QTest::qWait(400);
+    QHelpEvent help(QEvent::ToolTip, widget->rect().center(), widget->mapToGlobal(widget->rect().center()));
+    QApplication::sendEvent(widget, &help);
+    const QWidgetList all = QApplication::topLevelWidgets();
+    const auto tip = std::ranges::find_if(all, [](const QWidget* one) { return one->inherits("QTipLabel") && one->isVisible(); });
+    return tip == all.end() ? nullptr : *tip;
 }
 
 /** Whatever a test opened must be gone: a window that outlives its owner is a leak. */

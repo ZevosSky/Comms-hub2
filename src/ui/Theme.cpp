@@ -171,7 +171,15 @@ void Theme::paintButton(QPainter& painter, const QRectF& rect, ButtonLook look, 
         break;
     }
     theme::fillRounded(painter, rect, radius, ground);
-    if (state.focus) { paintFocus(painter, rect, radius); }
+    if (!state.focus) { return; }
+    if (look != ButtonLook::Main || !state.enabled) { paintFocus(painter, rect, radius); return; }
+    // The ring has the colour of this ground, so here it is a gap in it.
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setPen(QPen(m_colours.onInk, 2.0));
+    painter.setBrush(Qt::NoBrush);
+    painter.drawRoundedRect(rect.adjusted(3.0, 3.0, -3.0, -3.0), radius - 3.0, radius - 3.0);
+    painter.restore();
 }
 
 QColor Theme::buttonText(ButtonLook look, const ControlState& state) const
@@ -302,30 +310,29 @@ QString Theme::styleSheet() const
     // Solid, because a popup or a scroll bar has nothing of ours below it.
     const auto on = [&c](const QColor& over) { return theme::mix(c.group, QColor(over.rgb()), over.alphaF()).name(); };
     QString sheet = QStringLiteral(R"(
-QToolTip { background: @ink; color: @onInk; border: 0; padding: 6px 10px; font-size: @smallpx; }
-QMenu { background: @group; color: @ink; border: 1px solid @chosen; padding: 5px; }
-QMenu::item { padding: 6px 24px 6px 30px; border-radius: @commandRadiuspx; background: transparent; }
+hub--Sheet { qproperty-cornerRadius: 14; }
+hub--PlainText { qproperty-lineHeight: @line; }
+hub--PlainText#boxText { font-size: @titlepx; font-weight: 600; qproperty-lineHeight: @titleLine; }
+QLabel#boxMark { background: @red; color: @onRed; font-size: @smallpx; font-weight: 600; margin-top: @markToppx;
+    min-width: @countpx; max-width: @countpx; min-height: @countpx; max-height: @countpx; border-radius: @countHalfpx; }
+QToolTip { background: @ink; color: @onInk; border: 0; border-radius: @commandRadiuspx; padding: @tipToppx 4px @tipBottompx 4px; font-size: @smallpx; }
+QLabel#fullScreenNotice { background: @ink; color: @onInk; border: 1px solid @onInk; border-radius: @groundRadiuspx; padding: 12px 20px; }
+QMenu { background: @group; color: @ink; border: 1px solid @outline; border-radius: @groundRadiuspx; padding: 5px; }
+QMenu::item { padding: 7px 24px 7px 18px; border-radius: @commandRadiuspx; background: transparent; }
 QMenu::item:selected { background: @chosen; }
-QMenu::item:disabled { color: @quiet; }
+QMenu::item:disabled { color: @quiet; background: transparent; }
 QMenu::separator { height: 1px; margin: 5px 9px; background: @chosen; }
-QMenu::indicator { left: 9px; width: 14px; height: 14px; }
-QLineEdit, QSpinBox { padding: 7px 10px; border: 2px solid transparent; border-radius: @commandRadiuspx; background: @field; color: @ink;
-    selection-background-color: @quiet; selection-color: @onInk; }
-QLineEdit:focus, QSpinBox:focus { border-color: @ink; }
-QPushButton { padding: 0 @buttonPadpx; min-height: @buttonpx; border: 2px solid transparent; border-radius: @buttonRadiuspx; background: @key; color: @ink; }
-QPushButton:hover { background: @keyOver; }
-QPushButton:pressed { background: @keyDown; }
-QPushButton:default { background: @ink; color: @onInk; font-weight: 600; }
-QPushButton:disabled { background: @over; color: @quiet; }
-QPushButton:focus { border-color: @quiet; }
-hub--ShellButton { padding: 0; min-height: 0; border: 0; }
+QMenu::indicator { left: 9px; width: 16px; height: 16px; }
+QLineEdit, QSpinBox { min-height: @linepx; padding: 7px 8px; border: 2px solid transparent; border-radius: @buttonRadiuspx; background: @field;
+    background-clip: padding; color: @ink; placeholder-text-color: @quiet; selection-background-color: @quiet; selection-color: @onInk; }
+QLineEdit:focus, QSpinBox:focus { border-color: @ink; background-clip: border; }
 QListView, QTreeView, QTextEdit, QPlainTextEdit { background: @field; color: @ink; border: 0; border-radius: @commandRadiuspx; padding: 4px; outline: 0; }
 QListView::item { border-radius: @commandRadiuspx; padding: 4px; }
 QListView::item:hover { background: @over; }
 QListView::item:selected { background: @chosen; color: @ink; }
-QTabWidget::pane { border: 0; }
-QTabBar::tab { background: transparent; color: @quiet; padding: 5px 10px; margin-right: 4px; border-radius: @commandRadiuspx; }
-QTabBar::tab:selected { background: @chosen; color: @ink; font-weight: 600; }
+hub--Box QListView { background: transparent; padding: 0; }
+hub--Box QListView::item { height: @linepx; padding: 5px 3px; border: 2px solid transparent; }
+hub--Box QListView::item:focus { border-color: @ink; }
 QScrollArea, QScrollArea > QWidget#qt_scrollarea_viewport { background: transparent; border: 0; }
 QScrollBar:vertical { width: 8px; margin: 0; background: transparent; }
 QScrollBar:horizontal { height: 8px; margin: 0; background: transparent; }
@@ -336,13 +343,20 @@ QScrollBar::handle:hover { background: @offKnob; }
 QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; }
 QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
 )");
+    const int count = measure(18) / 2 * 2;                  // Even, or it is no circle.
+    // Around a tooltip Qt itself puts one pixel and the padding of the left side, on every side.
+    const int tipTop = std::max(0, (measure(32) - QFontMetrics(font(Text::Small)).height()) / 2 - 5);
+    const int tipBottom = std::max(0, (measure(32) - QFontMetrics(font(Text::Small)).height() + 1) / 2 - 5);
     const std::pair<const char*, QString> values[] = {
-        // The longer names first: one is the beginning of another.
-        { "@buttonRadius", QString::number(m_measures.buttonRadius) }, { "@buttonPad", QString::number(measure(14)) }, { "@button", QString::number(measure(m_measures.button) - 4) },
-        { "@commandRadius", QString::number(m_measures.commandRadius) }, { "@small", QString::number(measure(m_measures.small)) },
-        { "@keyOver", on(c.keyOver) }, { "@keyDown", on(c.keyDown) }, { "@key", on(c.key) }, { "@over", on(c.over) },
-        { "@onInk", c.onInk.name() }, { "@ink", c.ink.name() }, { "@quiet", c.quiet.name() }, { "@group", c.group.name() },
-        { "@chosen", c.chosen.name() }, { "@field", c.field.name() }, { "@offKnob", c.offKnob.name() },
+        // The longer names first: one can be the beginning of another.
+        { "@commandRadius", QString::number(m_measures.commandRadius) }, { "@buttonRadius", QString::number(m_measures.buttonRadius) },
+        { "@groundRadius", QString::number(m_measures.groundRadius) },
+        { "@markTop", QString::number((line(Text::Title) - count) / 2) }, { "@countHalf", QString::number(count / 2) }, { "@count", QString::number(count) },
+        { "@titleLine", QString::number(line(Text::Title)) }, { "@title", QString::number(measure(m_measures.title)) },
+        { "@line", QString::number(line(Text::Body)) }, { "@small", QString::number(measure(m_measures.small)) },
+        { "@tipTop", QString::number(tipTop) }, { "@tipBottom", QString::number(tipBottom) }, { "@outline", theme::mix(c.group, c.ink, 1.0 / 6).name() }, { "@over", on(c.over) },
+        { "@onInk", c.onInk.name() }, { "@onRed", c.onRed.name() }, { "@ink", c.ink.name() }, { "@quiet", c.quiet.name() }, { "@group", c.group.name() },
+        { "@chosen", c.chosen.name() }, { "@field", c.field.name() }, { "@offKnob", c.offKnob.name() }, { "@red", c.red.name() },
     };
     for (const auto& [name, value] : values) { sheet.replace(QLatin1StringView(name), value); }
     return sheet;

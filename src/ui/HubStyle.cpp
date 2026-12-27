@@ -1,0 +1,284 @@
+/**
+ * @file HubStyle.cpp
+ * @brief See HubStyle.h.
+ */
+#include "ui/HubStyle.h"
+
+#include "boxes/Sheet.h"
+#include "core/Geometry.h"
+#include "ui/Icons.h"
+#include "ui/Motion.h"
+#include "ui/Theme.h"
+#include "ui/Views.h"
+#include "ui/controls/Button.h"
+
+#include <QApplication>
+#include <QDialogButtonBox>
+#include <QHelpEvent>
+#include <QLabel>
+#include <QMenu>
+#include <QPainter>
+#include <QPushButton>
+#include <QScreen>
+#include <QStyleFactory>
+#include <QStyleOption>
+#include <QToolTip>
+
+#include <algorithm>
+
+namespace hub
+{
+
+namespace
+{
+
+constexpr int TipDelayMs = 350;
+constexpr int TipWidth = 320;
+constexpr int TipGap = 10;                                  // Between a tile of the rail and its tooltip.
+constexpr int SheetRise = 8;
+
+/** Qt's tooltip is a private class. */
+bool isTip(const QWidget* widget) { return widget->inherits("QTipLabel"); }
+
+/** Everywhere else the call is ignored with a warning, and a compositor of Wayland moves the windows itself. */
+bool canFadeWindows()
+{
+    const QString platform = QGuiApplication::platformName();
+    return platform == QLatin1String("windows") || platform == QLatin1String("xcb");
+}
+
+/** Lets a window appear, a sheet with a small movement upwards. The window is at its place and not on the screen yet. */
+void arrive(QWidget& window, int milliseconds, int rise)
+{
+    if (!canFadeWindows()) { return; }
+    const QString name = QStringLiteral("arrival");
+    delete window.findChild<Tween*>(name, Qt::FindDirectChildrenOnly); // Closed and opened again before it had arrived.
+    // The place is noted here: X11 has another one to report for a moment while the window opens.
+    auto* way = new Tween(&window, [&window, place = window.pos(), rise](double share) mutable
+    {
+        window.setWindowOpacity(share);
+        if (QGuiApplication::mouseButtons() != Qt::NoButton) { rise = 0; } // The user may already be moving it.
+        if (rise > 0) { window.move(place + QPoint(0, qRound((1.0 - share) * rise))); }
+    });
+    way->setObjectName(name);
+    way->jump(1);
+    way->jump(0);
+    way->go(1, milliseconds, rise > 0 ? theme::current().motion().out : QEasingCurve(QEasingCurve::Linear));
+}
+
+/** Watches menus and tooltips. These are not wider than a paragraph, and stand beside a tile of the rail or the dock. */
+class Popups : public QObject
+{
+public:
+    using QObject::QObject;
+
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override
+    {
+        auto* widget = static_cast<QWidget*>(watched);
+        const bool tip = isTip(widget);
+        switch (event->type())
+        {
+        case QEvent::ToolTip:
+            if (!qobject_cast<ShellButton*>(widget) || widget->toolTip().isEmpty()) { break; }
+            m_tile = widget;
+            QToolTip::showText(static_cast<QHelpEvent*>(event)->globalPos(), widget->toolTip(), widget);
+            m_tile = nullptr;
+            return true;
+        case QEvent::Show:
+            if (tip)
+            {
+                fit(static_cast<QLabel&>(*widget));
+                if (m_tile) { placeBeside(*widget); }
+            }
+            if (widget->isWindow()) { arrive(*widget, theme::current().motion().quick, 0); }
+            break;
+        // The one that is still there gets another text and another place.
+        case QEvent::Resize: if (tip && widget->isVisible()) { fit(static_cast<QLabel&>(*widget)); } break;
+        case QEvent::Move: if (tip && widget->isVisible() && m_tile) { placeBeside(*widget); } break;
+        default: break;
+        }
+        return false;
+    }
+
+private:
+    static void fit(QLabel& tip)
+    {
+        const int most = theme::current().measure(TipWidth);
+        if (tip.width() <= most) { return; }
+        tip.setWordWrap(true);
+        tip.resize(most, tip.heightForWidth(most));
+        const QRect room = tip.screen()->availableGeometry();
+        tip.move(std::min(tip.x(), room.right() - most), std::min(tip.y(), room.bottom() - tip.height()));
+    }
+
+    void placeBeside(QWidget& tip) const
+    {
+        const QRect tile(m_tile->mapToGlobal(QPoint(0, 0)), m_tile->size());
+        const QRect room = m_tile->screen()->availableGeometry();
+        const bool right = tile.center().x() < room.center().x();
+        const QPoint place(right ? tile.right() + 1 + TipGap : tile.left() - TipGap - tip.width(),
+                           std::clamp(tile.top() + (tile.height() - tip.height()) / 2, room.top(), std::max(room.top(), room.bottom() - tip.height())));
+        if (tip.pos() != place) { tip.move(place); }
+    }
+
+    QWidget* m_tile = nullptr;                              ///< Only during a call of QToolTip::showText().
+};
+
+ControlState stateOf(const QStyleOption& option)
+{
+    const bool enabled = option.state & QStyle::State_Enabled;
+    return { .enabled = enabled, .over = enabled && (option.state & QStyle::State_MouseOver), .down = bool(option.state & QStyle::State_Sunken),
+             .focus = (option.state & QStyle::State_HasFocus) && (option.state & QStyle::State_KeyboardFocusChange) };
+}
+
+constexpr int TabGap = 4;
+
+void paintTab(QPainter& painter, const QStyleOptionTab& tab)
+{
+    const Theme& theme = theme::current();
+    const Colours& c = theme.colours();
+    const ControlState state = stateOf(tab);
+    const bool chosen = tab.state & QStyle::State_Selected;
+    const QRect ground = tab.rect.adjusted(0, 0, -TabGap, 0);
+    const double radius = theme.measures().commandRadius;
+    if (chosen || state.over) { theme::fillRounded(painter, ground, radius, chosen ? c.chosen : c.over); }
+    painter.save();
+    painter.setFont(theme.font(Text::Body, chosen));
+    painter.setPen(!state.enabled ? theme::withAlpha(c.quiet, .5) : chosen || state.over ? c.ink : c.quiet);
+    painter.drawText(ground, Qt::AlignCenter | Qt::TextSingleLine, tab.text);
+    painter.restore();
+    if (state.focus && chosen) { theme.paintFocus(painter, ground, radius); }
+}
+
+const Warmth* warmthOf(const QWidget* button)
+{
+    return button ? button->findChild<Warmth*>(QString(), Qt::FindDirectChildrenOnly) : nullptr;
+}
+
+ButtonLook lookOf(const QStyleOptionButton& button)
+{
+    return button.features & QStyleOptionButton::DefaultButton ? ButtonLook::Main : ButtonLook::Large;
+}
+
+} // namespace
+
+HubStyle::HubStyle() : QProxyStyle(QStyleFactory::create(QStringLiteral("Fusion")))
+{
+    // They paint over a copy of the screen, which does not go with round corners. What appears here does it by itself.
+    for (const Qt::UIEffect effect : { Qt::UI_FadeMenu, Qt::UI_AnimateMenu, Qt::UI_FadeTooltip, Qt::UI_AnimateTooltip }) { QApplication::setEffectEnabled(effect, false); }
+    m_popups = new Popups(this);
+}
+
+void HubStyle::polish(QWidget* widget)
+{
+    QProxyStyle::polish(widget);
+    const bool menu = qobject_cast<QMenu*>(widget);
+    if (menu || isTip(widget))
+    {
+        // Both come here before they have a window, and after a change of the look a second time.
+        if (!widget->testAttribute(Qt::WA_WState_Created))
+        {
+            widget->overrideWindowFlags(widget->windowFlags() | Qt::FramelessWindowHint | Qt::NoDropShadowWindowHint);
+            widget->setAttribute(Qt::WA_TranslucentBackground);
+        }
+        widget->installEventFilter(m_popups);
+    }
+    else if (auto* sheet = qobject_cast<Sheet*>(widget))
+    {
+        disconnect(sheet, &Sheet::arriving, this, nullptr);
+        connect(sheet, &Sheet::arriving, this, [sheet] { arrive(*sheet, theme::current().motion().move, sheet->isFramed() ? 0 : SheetRise); });
+    }
+    else if (auto* button = qobject_cast<QPushButton*>(widget); button && !qobject_cast<ShellButton*>(widget))
+    {
+        if (!warmthOf(button)) { (new Warmth(button))->setParent(button); }
+    }
+    else if (button)
+    {
+        if (button->isWindow()) { widget->installEventFilter(m_popups); } // The handle of the folded dock.
+        for (const QWidget* parent = widget->parentWidget(); parent; parent = parent->parentWidget())
+        {
+            if (qobject_cast<const RailView*>(parent) || qobject_cast<const DockStripView*>(parent)) { widget->installEventFilter(m_popups); }
+        }
+    }
+}
+
+void HubStyle::drawPrimitive(PrimitiveElement element, const QStyleOption* option, QPainter* painter, const QWidget* widget) const
+{
+    if (element == PE_IndicatorMenuCheckMark)
+    {
+        drawGlyph(*painter, Glyph::Check, option->rect, theme::colours().ink);
+        return;
+    }
+    QProxyStyle::drawPrimitive(element, option, painter, widget);
+}
+
+void HubStyle::drawControl(ControlElement element, const QStyleOption* option, QPainter* painter, const QWidget* widget) const
+{
+    if (const auto* tab = qstyleoption_cast<const QStyleOptionTab*>(option); element == CE_TabBarTab && tab)
+    {
+        paintTab(*painter, *tab);
+        return;
+    }
+    const auto* button = qstyleoption_cast<const QStyleOptionButton*>(option);
+    if (element != CE_PushButton || !button)
+    {
+        QProxyStyle::drawControl(element, option, painter, widget);
+        return;
+    }
+    const Theme& theme = theme::current();
+    const ButtonLook look = lookOf(*button);
+    ControlState state = stateOf(*button);
+    if (const Warmth* warmth = warmthOf(widget)) { state.warmth = warmth->value(); }
+    theme.paintButton(*painter, button->rect, look, state);
+    painter->save();
+    painter->setFont(theme.font(Text::Body, look == ButtonLook::Main));
+    painter->setPen(theme.buttonText(look, state));
+    painter->drawText(button->rect, Qt::AlignCenter | Qt::TextSingleLine | Qt::TextShowMnemonic | Qt::TextHideMnemonic, button->text);
+    painter->restore();
+}
+
+QSize HubStyle::sizeFromContents(ContentsType type, const QStyleOption* option, const QSize& size, const QWidget* widget) const
+{
+    // Wide enough for the semibold word of the default button and the chosen tab, so that nothing moves when that changes.
+    const QFontMetrics metrics(theme::current().font(Text::Body, true));
+    if (const auto* tab = qstyleoption_cast<const QStyleOptionTab*>(option); type == CT_TabBarTab && tab)
+    {
+        return { metrics.horizontalAdvance(tab->text) + 2 * theme::current().measure(8) + TabGap, theme::current().measure(28) };
+    }
+    const auto* button = qstyleoption_cast<const QStyleOptionButton*>(option);
+    if (type != CT_PushButton || !button) { return QProxyStyle::sizeFromContents(type, option, size, widget); }
+    if (qobject_cast<const ShellButton*>(widget)) { return size; } // Ours know their own.
+    const Theme& theme = theme::current();
+    const int text = metrics.size(Qt::TextShowMnemonic, button->text).width();
+    return { std::max(theme.measure(72), text + 2 * theme.measure(16)), theme.measure(theme.measures().button) };
+}
+
+int HubStyle::pixelMetric(PixelMetric metric, const QStyleOption* option, const QWidget* widget) const
+{
+    // The chosen tab doesn't stand out of the row, and a pressed one doesn't move.
+    if (metric == PM_TabBarTabShiftHorizontal || metric == PM_TabBarTabShiftVertical || metric == PM_TabBarTabOverlap || metric == PM_TabBarBaseOverlap) { return 0; }
+    return QProxyStyle::pixelMetric(metric, option, widget);
+}
+
+int HubStyle::styleHint(StyleHint hint, const QStyleOption* option, const QWidget* widget, QStyleHintReturn* answer) const
+{
+    switch (hint)
+    {
+    case SH_ToolTip_WakeUpDelay: return TipDelayMs;
+    case SH_ToolTip_FallAsleepDelay: return 2 * TipDelayMs;
+    case SH_DialogButtonLayout: return QDialogButtonBox::GnomeLayout; // Cancel, then what is done.
+    case SH_Menu_Mask:
+    case SH_ToolTip_Mask:
+        // X11 can't promise a see-through window: without this, the corners would be black there.
+        if (auto* mask = qstyleoption_cast<QStyleHintReturnMask*>(answer); mask && widget && QGuiApplication::platformName() == QLatin1String("xcb"))
+        {
+            mask->region = geometry::roundRegion(widget->size(), hint == SH_Menu_Mask ? int(theme::measures().groundRadius) : int(theme::measures().commandRadius), {}, true);
+            return 1;
+        }
+        return 0;
+    default: return QProxyStyle::styleHint(hint, option, widget, answer);
+    }
+}
+
+} // namespace hub

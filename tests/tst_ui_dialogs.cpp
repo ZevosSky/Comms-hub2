@@ -2,15 +2,19 @@
  * @file tst_ui_dialogs.cpp
  * @brief Dialogs, questions, the dock and pop-out windows, driven with the mouse and the keyboard against a fake application.
  */
+#include "boxes/Box.h"
+#include "ui/Motion.h"
 #include "ui/controls/Text.h"
 #include "ui/dialogs/ServiceDialog.h"
 #include "ui/window/Messages.h"
 #include "ui_driver.h"
 
+#include <QClipboard>
 #include <QLineEdit>
-#include <QMessageBox>
 #include <QPixmapCache>
+#include <QPushButton>
 #include <QScreen>
+#include <QScrollBar>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QWindow>
@@ -147,21 +151,20 @@ private slots:
         {
             QTest::qWait(600); // Rows may have moved, and then a click that comes at once is taken for one meant for another.
             click(buttonNamed(shell.window->findChild<PanelView*>(), QStringLiteral("Remove")));
-            return shell.window->findChild<QMessageBox*>();
+            return shell.window->findChild<Box*>();
         };
         shell.app.calls.clear();
-        QMessageBox* box = ask();
+        Box* box = ask();
         QVERIFY(box);
-        QCOMPARE(box->textFormat(), Qt::PlainText);
+        for (const QLabel* label : box->findChildren<QLabel*>()) { QCOMPARE(label->textFormat(), Qt::PlainText); }
         QCOMPARE(box->text(), QStringLiteral("Remove <b>Bank</b>?"));
-        QVERIFY(!box->informativeText().contains(QStringLiteral("Bank"))); // that label cannot be made plain
         auto* wipe = buttonNamed(box, QStringLiteral("Also delete its sign-in data and cache"));
         QVERIFY(wipe && !wipe->isChecked());
         shoot(box, QStringLiteral("remove"));
         QTest::keyClick(box, Qt::Key_Return); // the default answer is the harmless one
         settle();
         QCOMPARE(shell.app.calls, QStringList());
-        QVERIFY(!shell.window->findChild<QMessageBox*>());
+        QVERIFY(!shell.window->findChild<Box*>());
 
         box = ask();
         click(buttonNamed(box, QStringLiteral("Also delete its sign-in data and cache")));
@@ -172,11 +175,133 @@ private slots:
         // The window goes while the question is open.
         shell.app.snapshot.activeId = QStringLiteral("app-2");
         shell.app.draw();
-        QPointer<QMessageBox> orphan = ask();
+        QPointer<Box> orphan = ask();
         QVERIFY(orphan);
         shell.app.hosts.clear();
         shell.window.reset();
         QVERIFY(!orphan);
+    }
+
+    /** What every box shares, whoever makes it. */
+    void boxesAreClearAndSafe()
+    {
+        Shell shell;
+        const QString hostile = QStringLiteral("<img src=x><b>Bank</b> & Co wants\n<a href=\"https://evil.example\">everything</a>");
+        QPointer<Box> box = new Box(QStringLiteral("Bank"), hostile, hostile, { QStringLiteral("No & leave"), QStringLiteral("Yes") }, shell.window.get());
+        box->setWarning();
+        box->open();
+        QVERIFY(QTest::qWaitForWindowExposed(box));
+        // Nothing a page writes becomes a link, a picture or a key.
+        for (const QLabel* label : box->findChildren<QLabel*>())
+        {
+            QCOMPARE(label->textFormat(), Qt::PlainText);
+            QCOMPARE(label->textInteractionFlags(), Qt::NoTextInteraction);
+        }
+        QCOMPARE(box->text(), hostile);
+        QCOMPARE(box->buttons().at(0)->text(), QStringLiteral("No && leave"));
+        QCOMPARE(box->accessibleName(), hostile);
+        QCOMPARE(box->accessibleDescription(), hostile);
+        QVERIFY(shows<QLabel>(box, QStringLiteral("!")));
+        // The harmless answer is the solid one, has the focus, and is what Enter, Escape and closing mean.
+        QCOMPARE(box->defaultButton(), box->buttons().at(0));
+        QVERIFY(box->buttons().at(0)->hasFocus());
+        const auto answer = [&](auto&& act, int expected)
+        {
+            box->open();
+            QSignalSpy finished(box, &Box::finished);
+            act();
+            QCOMPARE(finished.size(), 1);
+            QCOMPARE(finished.at(0).at(0).toInt(), expected);
+        };
+        answer([&] { QTest::keyClick(box, Qt::Key_Return); }, 0);
+        answer([&] { QTest::keyClick(box, Qt::Key_Escape); }, 0);
+        answer([&] { box->close(); }, 0);
+        answer([&] { click(box->buttons().at(1)); }, 1);
+        box->setDefault(1);
+        answer([&] { QTest::keyClick(box, Qt::Key_Return); }, 1);
+        answer([&] { QTest::keyClick(box, Qt::Key_Escape); }, 0);
+        delete box;
+    }
+
+    void aLongTextLeavesTheButtonsOnTheScreen()
+    {
+        Shell shell;
+        const QString text = QStringLiteral("A page can write as much as it likes. ").repeated(400);
+        Box box(QStringLiteral("Bank"), QStringLiteral("Bank says:"), text, { QStringLiteral("OK") }, shell.window.get());
+        box.open();
+        QVERIFY(QTest::qWaitForWindowExposed(&box));
+        const QRect screen = box.screen()->availableGeometry();
+        QVERIFY(screen.contains(box.geometry()));
+        QVERIFY(box.rect().contains(box.buttons().at(0)->geometry()));
+        Box brief(QStringLiteral("Bank"), QStringLiteral("Bank says:"), text.left(150), { QStringLiteral("OK") }, shell.window.get());
+        brief.open(); // Three lines need no scrolling.
+        QCOMPARE(brief.findChild<QScrollArea*>()->verticalScrollBar()->maximum(), 0);
+        QVERIFY(brief.findChild<QLabel*>(QStringLiteral("boxDetail"))->height() > 40);
+        brief.reject();
+        const QScrollBar* bar = box.findChild<QScrollArea*>()->verticalScrollBar();
+        QVERIFY(bar->maximum() > 0);
+        QTest::keyClick(&box, Qt::Key_PageDown);
+        QVERIFY(bar->value() > 0);
+        QTest::keyClick(&box, Qt::Key_PageUp);
+        QCOMPARE(bar->value(), 0);
+        QGuiApplication::clipboard()->clear();
+        QTest::keySequence(&box, QKeySequence::Copy);
+        QVERIFY(QGuiApplication::clipboard()->text().endsWith(text));
+        shoot(&box, QStringLiteral("box-long"));
+    }
+
+    void aTextBoxAsksForOneLine()
+    {
+        Shell shell;
+        TextBox box(QStringLiteral("Bank"), QStringLiteral("Bank asks:"), QStringLiteral("Your name?"), QStringLiteral("Ann"),
+                    { QStringLiteral("Cancel"), QStringLiteral("OK") }, shell.window.get());
+        box.setDefault(1);
+        box.open();
+        auto* field = box.findChild<QLineEdit*>();
+        QVERIFY(QTest::qWaitForWindowActive(&box));
+        QTRY_VERIFY(field->hasFocus());
+        QCOMPARE(field->accessibleName(), QStringLiteral("Your name?"));
+        QTest::keyClicks(field, QStringLiteral("Bob")); // What was there is chosen.
+        QCOMPARE(box.value(), QStringLiteral("Bob"));
+        QSignalSpy finished(&box, &Box::finished);
+        QTest::keyClick(field, Qt::Key_Return);
+        QCOMPARE(finished.at(0).at(0).toInt(), 1);
+    }
+
+    void menusAndTipsFollowTheTheme()
+    {
+        Shell shell(true, { 1100, 700 });
+        MainWindow* window = shell.window.get();
+        AppTile* slack = tile(window, QStringLiteral("slack"));
+        QContextMenuEvent press(QContextMenuEvent::Mouse, QPoint(20, 20), slack->mapToGlobal(QPoint(20, 20)));
+        QApplication::sendEvent(slack, &press);
+        QPointer<QWidget> menu = QApplication::activePopupWidget();
+        QVERIFY(menu);
+        // Round corners need both, and the system's shadow would be a square one.
+        QVERIFY(menu->testAttribute(Qt::WA_TranslucentBackground));
+        QVERIFY(menu->windowFlags().testFlags(Qt::FramelessWindowHint | Qt::NoDropShadowWindowHint));
+        QCOMPARE(menu->windowType(), Qt::Popup);
+        menu->close();
+
+        // A tile's name stands beside it and covers none of the others.
+        const QWidget* tip = showTip(slack);
+        QVERIFY(tip);
+        const QRect item(slack->mapToGlobal(QPoint(0, 0)), slack->size());
+        QCOMPARE(tip->x(), item.right() + 1 + 10);
+        QVERIFY(std::abs(tip->geometry().center().y() - item.center().y()) <= 1);
+        QVERIFY(tip->testAttribute(Qt::WA_TranslucentBackground));
+
+        // Another one moves it, and a long text gets several lines.
+        AppTile* mail = tile(window, QStringLiteral("app-1"));
+        mail->setToolTip(QStringLiteral("A rather long explanation of what went wrong with this app. ").repeated(4));
+        tip = showTip(mail);
+        QVERIFY(tip);
+        QVERIFY(tip->width() <= 320);
+        QVERIFY(tip->height() > 60);
+        QCOMPARE(tip->x(), item.right() + 1 + 10);
+        QCOMPARE(static_cast<const QLabel*>(tip)->text(), mail->toolTip());
+        QToolTip::hideText();
+        QTest::qWait(400);
     }
 
     void dockShowsCollapsesAndFrees()
@@ -211,7 +336,8 @@ private slots:
         const QRect area = QGuiApplication::primaryScreen()->availableGeometry();
         QVERIFY(area.contains(strip->geometry()));
         QVERIFY(area.contains(bubble->geometry()));
-        QVERIFY(!strip->geometry().intersects(bubble->geometry()));
+        QTRY_VERIFY(!strip->geometry().intersects(bubble->geometry())); // It comes out from under the strip.
+        QTRY_COMPARE(strip->findChild<DockStripView*>()->x(), 0);
         settle();
         for (const AppTile* button : strip->findChildren<AppTile*>()) // centred, and clear of the scroll bar
         {
@@ -283,7 +409,7 @@ private slots:
         click(buttonNamed(strip, QStringLiteral("Move to the next corner")));
         QCOMPARE(shell.app.snapshot.settings.dockCorner, DockCorner::BottomRight);
         QVERIFY(strip->x() > area.center().x());
-        QVERIFY(bubble->geometry().right() < strip->x());
+        QTRY_VERIFY(bubble->geometry().right() < strip->x());
         shoot(strip, QStringLiteral("dock-strip-right"));
         click(buttonNamed(strip, QStringLiteral("Move to the next corner")));
         QCOMPARE(shell.app.snapshot.settings.dockCorner, DockCorner::TopRight);
@@ -317,6 +443,74 @@ private slots:
         QVERIFY(!topLevel(Bubble));
     }
 
+    void theDockIsOneShapeAndMovesIn()
+    {
+        Dock shell;
+        shell.app.snapshot.settings.dockHeight = 420;
+        shell.app.snapshot.settings.bubbleSize = QSize(560, 520);
+        shell.app.draw();
+        DockUi* dock = shell.dock.get();
+        dock->setActive(true);
+        QWidget* strip = topLevel(Strip);
+        QWidget* bubble = topLevel(Bubble);
+        auto* view = strip->findChild<DockStripView*>();
+        QVERIFY(view);
+        QCOMPARE(strip->x(), QGuiApplication::primaryScreen()->availableGeometry().x()); // The window stands still, what is in it comes.
+        QVERIFY(view->x() < 0 && bubble->x() < strip->x() + strip->width());
+        QTRY_COMPARE(view->x(), 0);
+        QTRY_COMPARE(bubble->x(), strip->x() + strip->width());
+        // Its corners are round, but not the one that touches the strip.
+        QTRY_VERIFY(!bubble->mask().contains(QPoint(0, 0)));
+        QVERIFY(!bubble->mask().contains(bubble->rect().topRight()) && !bubble->mask().contains(bubble->rect().bottomRight()));
+        QVERIFY(bubble->mask().contains(bubble->rect().bottomLeft()));
+        // Clicks on the bar reach it: only its uppermost pixels are for pulling.
+        QAbstractButton* reload = buttonNamed(bubble, QStringLiteral("Reload"));
+        QCOMPARE(bubble->childAt(reload->mapTo(bubble, reload->rect().center())), reload);
+        QCOMPARE(bubble->childAt(reload->mapTo(bubble, QPoint(4, 0))), reload);
+
+        // The next corner, on the other side: both come again, from there.
+        click(buttonNamed(strip, QStringLiteral("Move to the next corner")));
+        QVERIFY(view->x() > 0);
+        QTRY_COMPARE(view->x(), 0);
+        QTRY_COMPARE(bubble->geometry().right() + 1, strip->x());
+        QVERIFY(bubble->mask().contains(bubble->rect().bottomRight()));
+        QVERIFY(!bubble->mask().contains(QPoint(0, 0)));
+
+        motion::setReduced(true);
+        dock->collapse();
+        dock->expand();
+        QCOMPARE(view->x(), 0);
+        QCOMPARE(bubble->geometry().right() + 1, strip->x());
+        motion::setReduced(false);
+    }
+
+    void aClickOnTheStripLeavesTheKeyboardWithThePage()
+    {
+        Dock shell;
+        shell.dock->setActive(true);
+        QWidget* strip = topLevel(Strip);
+        QWidget* bubble = topLevel(Bubble);
+        QAbstractButton* reload = buttonNamed(strip, QStringLiteral("Reload"));
+        QVERIFY(reload);
+        QVERIFY(strip->testAttribute(Qt::WA_AlwaysShowToolTips)); // Its signs have no words, and it is never the active window.
+
+        // A click makes it the active window first.
+        strip->activateWindow();
+        QTRY_VERIFY(strip->isActiveWindow());
+        QTRY_COMPARE(QApplication::focusWidget(), strip);   // No button: nobody asked for a ring.
+        click(reload);
+        QTRY_VERIFY(bubble->isActiveWindow());
+
+        // Somebody who goes through its buttons with Tab stays there.
+        strip->activateWindow();
+        QTRY_VERIFY(strip->isActiveWindow());
+        QTest::keyClick(strip, Qt::Key_Tab);
+        QVERIFY(qobject_cast<QAbstractButton*>(QApplication::focusWidget()) && strip->isAncestorOf(QApplication::focusWidget()));
+        QTest::keyClick(reload, Qt::Key_Space);
+        settle();
+        QVERIFY(strip->isActiveWindow());
+    }
+
     void bubbleResizesFromItsFreeEdges()
     {
         Dock shell;
@@ -325,6 +519,7 @@ private slots:
         DockUi* dock = shell.dock.get();
         dock->setActive(true);
         QWidget* bubble = topLevel(Bubble);
+        QTRY_COMPARE(bubble->x(), topLevel(Strip)->geometry().right() + 1);
         const QRect before = bubble->geometry();
         QSignalSpy resized(dock, &DockUi::bubbleResized);
         // Bottom left dock: the right and the top edge move, the other two stay.
@@ -339,12 +534,28 @@ private slots:
         QCOMPARE(resized.first().at(0).toSize(), bubble->size());
         QCOMPARE(bubble->geometry().bottomLeft(), before.bottomLeft());
 
+        // At the top a grip lies over the bar and passes on what happens in it, the shape of the pointer included.
+        const QPoint top(bubble->width() / 2, 2);
+        QWidget* grip = bubble->childAt(top);
+        QVERIFY(grip);
+        const QPoint inGrip = grip->mapFrom(bubble, top);
+        QMouseEvent hover(QEvent::MouseMove, inGrip, grip->mapToGlobal(inGrip), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(grip, &hover);              // QTest would move the real pointer, which not every system allows.
+        QCOMPARE(bubble->cursor().shape(), Qt::SizeVerCursor);
+        const int height = bubble->height();
+        QTest::mousePress(grip, Qt::LeftButton, {}, inGrip);
+        QTest::mouseMove(grip, inGrip - QPoint(0, 24));
+        QTest::mouseRelease(grip, Qt::LeftButton, {}, inGrip);
+        QVERIFY(bubble->height() > height);
+        QCOMPARE(bubble->geometry().bottomLeft(), before.bottomLeft());
+        QCOMPARE(resized.size(), 2);
+
         const QSize now = bubble->size();
         QTest::mousePress(bubble, Qt::LeftButton, {}, QPoint(0, bubble->height() / 2)); // the anchored side
         QTest::mouseMove(bubble, QPoint(50, bubble->height() / 2));
         QTest::mouseRelease(bubble, Qt::LeftButton, {}, QPoint(50, bubble->height() / 2));
         QCOMPARE(bubble->size(), now);
-        QCOMPARE(resized.size(), 1);
+        QCOMPARE(resized.size(), 2);
     }
 
     void dockStaysUntilItIsPutAway()

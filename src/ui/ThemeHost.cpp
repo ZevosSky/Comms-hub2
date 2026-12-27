@@ -4,6 +4,7 @@
  */
 #include "ui/ThemeHost.h"
 
+#include "ui/HubStyle.h"
 #include "ui/themes/Themes.h"
 
 #include <QApplication>
@@ -12,7 +13,6 @@
 #include <QFontInfo>
 #include <QPixmapCache>
 #include <QScopedValueRollback>
-#include <QStyleFactory>
 #include <QStyleHints>
 
 #include <algorithm>
@@ -62,8 +62,7 @@ ThemeHost::ThemeHost(std::function<double()> textScale, std::vector<ThemeEntry> 
 {
     Q_ASSERT(!theInstance);
     theInstance = this;
-    // One style everywhere: the native ones follow neither a palette nor a style sheet consistently.
-    QApplication::setStyle(QStyleFactory::create(QStringLiteral("Fusion")));
+    QApplication::setStyle(new HubStyle);                   // The application owns it.
     refresh();
     connect(QGuiApplication::styleHints(), &QStyleHints::colorSchemeChanged, this, &ThemeHost::refresh);
     qApp->installEventFilter(this);

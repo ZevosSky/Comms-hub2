@@ -71,6 +71,7 @@ constexpr int DockHeightMax = 720;
 constexpr int SleepOptions[] = { 5, 10, 15, 30, 60 };
 constexpr int MaxWindowCoordinate = 100000;
 constexpr int MaxWindowExtent = 20000;
+constexpr int MaxScreenText = 200;                    // The longest maker in Qt's table has 79 letters.
 
 constexpr int SaveDelayMs = 250;
 constexpr int FirstRetryMs = 2000;
@@ -362,6 +363,8 @@ HubConfig normalized(const HubConfig& raw, const HubConfig* previous, QHash<QStr
     const auto idLetter = [](QChar c) { return (c >= u'a' && c <= u'z') || (c >= u'0' && c <= u'9') || c == u'-'; };
     if (settings.theme.isEmpty() || settings.theme.size() > 32 || !std::ranges::all_of(settings.theme, idLetter)) { settings.theme = Settings().theme; }
     settings.dockHeight = std::clamp(settings.dockHeight, DockHeightMin, DockHeightMax);
+    // Compared letter by letter with what the system says, so it is kept as it is or not at all.
+    if (std::max(settings.dockScreen.name.size(), settings.dockScreen.monitor.size()) > MaxScreenText) { settings.dockScreen = {}; }
     // On a work area too large to matter, only the bubble's own limits are left.
     settings.bubbleSize = geometry::clampBubble(settings.bubbleSize, QRect(0, 0, MaxWindowCoordinate, MaxWindowCoordinate));
 
@@ -437,6 +440,8 @@ Settings settingsFromJson(const QJsonObject& json)
         if (appearance == known.name) { settings.appearance = known.appearance; }
     }
     settings.systemTitleBar = json["systemTitleBar"_L1].toBool(settings.systemTitleBar);
+    const QJsonObject screen = json["dockScreen"_L1].toObject();
+    settings.dockScreen = { screen["name"_L1].toString(), screen["monitor"_L1].toString() };
     return settings;
 }
 
@@ -1162,6 +1167,7 @@ QJsonObject configToJson(const HubConfig& config)
             { "theme"_L1, settings.theme },
             { "appearance"_L1, std::ranges::find(AppearanceNames, settings.appearance, &AppearanceName::appearance)->name },
             { "systemTitleBar"_L1, settings.systemTitleBar },
+            { "dockScreen"_L1, QJsonObject { { "name"_L1, settings.dockScreen.name }, { "monitor"_L1, settings.dockScreen.monitor } } },
         } },
         { "permissions"_L1, permissionsToJson(config.permissions) },
     };

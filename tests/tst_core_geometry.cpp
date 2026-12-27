@@ -57,6 +57,42 @@ private slots:
         }
     }
 
+    void aPointHasANearestCorner()
+    {
+        const QRect screen(-1920, 40, 1920, 1080);
+        QCOMPARE(geometry::cornerAt({ -1920, 40 }, screen), DockCorner::TopLeft);
+        QCOMPARE(geometry::cornerAt({ -1, 40 }, screen), DockCorner::TopRight);
+        QCOMPARE(geometry::cornerAt({ -1920, 1119 }, screen), DockCorner::BottomLeft);
+        QCOMPARE(geometry::cornerAt({ -1, 1119 }, screen), DockCorner::BottomRight);
+        QCOMPARE(geometry::cornerAt({ -959, 579 }, screen), DockCorner::TopRight); // Just beyond the middle, just above it.
+        QCOMPARE(geometry::cornerAt({ 5000, -5000 }, screen), DockCorner::TopRight); // Beside the screen.
+        for (const DockCorner corner : Corners)
+        {
+            QCOMPARE(geometry::cornerAt(geometry::dockBounds(screen, corner, 420).center(), screen), corner);
+        }
+    }
+
+    void aScreenIsRecognised()
+    {
+        const ScreenId laptop { QStringLiteral("eDP-1"), QStringLiteral("BOE/0x0BCA/") };
+        const ScreenId office { QStringLiteral("DP-1"), QStringLiteral("Dell Inc./DELL U2720Q/ABC123") };
+        const ScreenId home { QStringLiteral("DP-1"), QStringLiteral("LG Electronics/27GL850/7") };
+        const ScreenId silent { QStringLiteral("DP-2"), QString() };
+        QCOMPARE(geometry::findScreen(office, { laptop, office }), 1);
+        QCOMPARE(geometry::findScreen(office, { laptop, { QStringLiteral("HDMI-A-1"), office.monitor } }), 1); // Another connector.
+        QCOMPARE(geometry::findScreen(office, { laptop, home }), -1);   // Another monitor at the same connector.
+        QCOMPARE(geometry::findScreen(office, { laptop, { office.name, QString() } }), -1);
+        QCOMPARE(geometry::findScreen({}, { laptop, office }), -1);     // Nothing chosen,
+        QCOMPARE(geometry::findScreen(office, {}), -1);                 // nothing there.
+        QCOMPARE(geometry::findScreen(silent, { laptop, silent }), 1);
+        QCOMPARE(geometry::findScreen(silent, { { QStringLiteral("DP-3"), QString() } }), -1); // Two that say nothing are not the same.
+        // Two equal monitors without a serial number: the connector decides, and any of them is better than none.
+        const ScreenId one { QStringLiteral("DP-1"), QStringLiteral("Dell Inc./DELL U2720Q/") };
+        const ScreenId two { QStringLiteral("DP-2"), one.monitor };
+        QCOMPARE(geometry::findScreen(two, { one, two }), 1);
+        QCOMPARE(geometry::findScreen(two, { laptop, one }), 1);
+    }
+
     void bubbleSizeHasLimits()
     {
         QCOMPARE(geometry::clampBubble(QSize(980, 820), QRect(0, 0, 300, 250)), QSize(236, 214));

@@ -191,6 +191,7 @@ private slots:
         config.services[3].name = u"Chats"_s;
         config.settings = { custom.id, false, false, 60, true, WindowMode::Dock, DockCorner::TopRight, 500, QSize(1000, 900), true, true, true, true, u"type"_s, Appearance::Dark, true };
         config.mainWindow = WindowPlacement { QRect(-1200, 30, 1000, 700), true };
+        config.settings.dockScreen = { u"DP-1"_s, u"Dell Inc./DELL  \u00DC2720Q/ABC\t123"_s };
         config.permissions[u"gmail"_s][u"https://meet.google.com"_s] = { { u"camera"_s, true }, { u"microphone"_s, false } };
 
         const QJsonObject json = configToJson(config);
@@ -237,6 +238,28 @@ private slots:
         {
             QCOMPARE(read(json).appearance, Appearance::System);
         }
+    }
+
+    void theScreenOfTheDock()
+    {
+        const auto read = [](const char* json) { return configFromJson(parse(json)).settings.dockScreen; };
+        const ScreenId known { u"DP-1"_s, u"Dell Inc./DELL U2720Q/ABC123"_s };
+        QCOMPARE(read(R"({"settings":{"dockScreen":{"name":"DP-1","monitor":"Dell Inc./DELL U2720Q/ABC123"}}})"), known);
+        QCOMPARE(read(R"({"settings":{"dockScreen":{"name":"DP-1"}}})"), (ScreenId { u"DP-1"_s, {} }));
+        // A file from before there was a choice, and a damaged one, mean the primary screen.
+        for (const char* json : { "{}", R"({"settings":{"dockCorner":"top-left"}})", R"({"settings":{"dockScreen":"DP-1"}})", R"({"settings":{"dockScreen":[1]}})",
+                                  R"({"settings":{"dockScreen":{"name":7,"monitor":{}}}})" })
+        {
+            QVERIFY2(read(json).isEmpty(), json);
+        }
+        // Half a name would never be found again, and what is read has a limit.
+        HubConfig config = defaultConfig();
+        config.settings.dockScreen = { u"DP-1"_s, QString(200, u'x') };
+        QCOMPARE(configFromJson(configToJson(config)).settings.dockScreen, config.settings.dockScreen);
+        config.settings.dockScreen.monitor += u'x';
+        QVERIFY(configFromJson(configToJson(config)).settings.dockScreen.isEmpty());
+        config.settings.dockScreen = { QString(1000000, u'x'), known.monitor };
+        QVERIFY(configFromJson(configToJson(config)).settings.dockScreen.isEmpty());
     }
 
     void builtInsKeepTheirFixedFields()

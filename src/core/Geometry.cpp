@@ -23,16 +23,6 @@ constexpr int FreeSide = 8;                                 // Of the desktop, b
 constexpr int VerticalInset = 18;
 constexpr int MaxCoordinate = 100000;
 
-bool onRight(DockCorner corner)
-{
-    return corner == DockCorner::TopRight || corner == DockCorner::BottomRight;
-}
-
-bool onTop(DockCorner corner)
-{
-    return corner == DockCorner::TopLeft || corner == DockCorner::TopRight;
-}
-
 // QRect::width() is int arithmetic and overflows on the rectangles a hostile page or damaged file can produce.
 qint64 wideWidth(const QRect& rect) { return qint64(rect.right()) - rect.left() + 1; }
 qint64 wideHeight(const QRect& rect) { return qint64(rect.bottom()) - rect.top() + 1; }
@@ -85,6 +75,32 @@ QSize clampBubbleBeside(QSize wanted, const QRect& workArea, int dockWidth)
 }
 
 } // namespace
+
+bool onRight(DockCorner corner)
+{
+    return corner == DockCorner::TopRight || corner == DockCorner::BottomRight;
+}
+
+bool onTop(DockCorner corner)
+{
+    return corner == DockCorner::TopLeft || corner == DockCorner::TopRight;
+}
+
+DockCorner cornerAt(const QPoint& point, const QRect& screen)
+{
+    const QPoint middle = screen.center();
+    if (point.y() > middle.y()) { return point.x() > middle.x() ? DockCorner::BottomRight : DockCorner::BottomLeft; }
+    return point.x() > middle.x() ? DockCorner::TopRight : DockCorner::TopLeft;
+}
+
+int findScreen(const ScreenId& wanted, const QList<ScreenId>& screens)
+{
+    if (wanted.isEmpty()) { return -1; }
+    if (const qsizetype same = screens.indexOf(wanted); same >= 0) { return int(same); }
+    if (wanted.monitor.isEmpty()) { return -1; }
+    const auto moved = std::ranges::find(screens, wanted.monitor, &ScreenId::monitor);
+    return moved == screens.end() ? -1 : int(moved - screens.begin());
+}
 
 QSize clampBubble(QSize wanted, const QRect& workArea, int dockWidth)
 {

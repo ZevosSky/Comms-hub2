@@ -7,6 +7,7 @@
 #include "core/Types.h"
 
 #include <QList>
+#include <QPoint>
 #include <QRect>
 #include <QRegion>
 #include <QSize>
@@ -22,6 +23,14 @@ inline constexpr QSize PopupMinimum { 360, 320 };
 inline constexpr QSize PopupDefault { 1000, 760 };
 /** The usual width of the strip of apps. The theme's own is passed in where it matters. */
 inline constexpr int DockWidth = 56;
+
+bool onRight(DockCorner corner);
+bool onTop(DockCorner corner);
+/** The corner that is nearest to a point: where a dragged dock would land. */
+DockCorner cornerAt(const QPoint& point, const QRect& screen);
+/** Which of the screens is meant, or -1. The same monitor at another connector is still the same screen, another monitor at
+ *  the same connector is not. Of two equal monitors it is the one at the same connector. */
+int findScreen(const ScreenId& wanted, const QList<ScreenId>& screens);
 
 QSize clampBubble(QSize wanted, const QRect& workArea, int dockWidth = DockWidth);
 QRect dockBounds(const QRect& workArea, DockCorner corner, int height, int width = DockWidth);

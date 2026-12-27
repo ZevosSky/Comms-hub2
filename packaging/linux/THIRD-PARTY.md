@@ -12,5 +12,10 @@ https://doc.qt.io/qt-6/licenses-used-in-qt.html and https://doc.qt.io/qt-6/qtweb
 The program itself contains the font Hanken Grotesk under the SIL Open Font License 1.1 (`OFL-HankenGrotesk.txt`), from
 https://github.com/marcologous/hanken-grotesk.
 
+Its module for the dock on Wayland, `bin/libdocklayer.so`, contains code that wayland-scanner made from two protocol
+descriptions: wlr-layer-shell of the wlroots project (https://gitlab.freedesktop.org/wlroots/wlr-protocols) and xdg-shell of
+Wayland (https://gitlab.freedesktop.org/wayland/wayland-protocols). Both allow any use as long as their notices come along
+(`wayland-protocols.txt`).
+
 | Package | Licence | Home page | Recipe | Files here |
 | --- | --- | --- | --- | --- |

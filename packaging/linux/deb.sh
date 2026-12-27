@@ -65,3 +65,28 @@ EOF
     chmod 755 "$deb/DEBIAN/postinst" "$deb/DEBIAN/postrm"
     dpkg-deb --root-owner-group -Zxz -b "$deb" "$2"
 }
+
+# make_dock_deb <folder with the files to install> <package file> <version> <dependencies>: the dock's part for Wayland
+make_dock_deb() {
+    local deb
+    deb=$(mktemp -d "$out/deb-stage.XXXXXX")
+    cp -a "$1/." "$deb/"
+    chmod 755 "$deb"
+    mkdir "$deb/DEBIAN"
+    cat > "$deb/DEBIAN/control" <<EOF
+Package: $name-dock-wayland
+Version: $3
+Architecture: amd64
+Maintainer: $maintainer
+Section: net
+Priority: optional
+Installed-Size: $(du -sk "$deb" | cut -f1)
+Depends: $name (= $3), $4
+Homepage: https://github.com/ZevosSky/Comms-hub2
+Description: Comms Hub's dock on Wayland desktops
+ The dock mode of Comms Hub on KDE Plasma, Sway and other Wayland desktops with
+ wlr-layer-shell. It fits only the version of Qt it was built with, so it is a
+ package of its own. The full window does not need it.
+EOF
+    dpkg-deb --root-owner-group -Zxz -b "$deb" "$2"
+}

@@ -128,6 +128,9 @@ public:
     /** Renderer processes serving this page, for memory figures. Empty when unknown. */
     virtual QList<qint64> processIds() const = 0;
 
+    /** One of this view's callbacks is running, perhaps inside a dialog's event loop. An engine that cannot tell says yes. */
+    virtual bool isInCall() const { return true; }
+
 signals:
     void titleChanged(const QString& title);
     void urlChanged(const QUrl& url);                 ///< Includes in-page navigation.

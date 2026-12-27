@@ -197,6 +197,8 @@ private slots:
     void goHomeAndAddressChanges();
     void landingUrlIsRecordedOncePerFreshHomeLoad();
     void landingUrlIgnoresUnsafeAndRestoredPages();
+    void aNewAddressTellsWhereItLeads();
+    void theLandingBehindASignInIsFound();
     void zoomIsAppliedToTheSelectedPageOnly();
     void backgroundFollowsSelection();
     void activeViewIsAnnouncedOnlyWhenItChanges();
@@ -214,6 +216,7 @@ private slots:
     void listenersMayChangeEverything();
     void theFactoryMayCallBack();
     void aViewSurvivesANestedEventLoop();
+    void otherViewsGoDuringANestedEventLoop();
     void lateAnswersAreIgnored();
     void destroyingTheManagerIsSilentAndComplete();
     void theInternalTimerIsEnough();
@@ -1093,14 +1096,15 @@ void LifecycleTest::goHomeAndAddressChanges()
     h.manager->goHome();
     QCOMPARE(page->loads, (QList<QUrl> { Home, Home }));
 
-    // A new address reloads the same view once, and is what a later wake restores.
+    // A new address is loaded once, and is what a later wake restores.
     const QUrl moved(u"https://chat.example.org/"_s);
-    page->guest.draft = false;
     h.service(u"a"_s).url = moved;
     h.sync();
     h.sync();
-    QCOMPARE(h.views.created, 1);
-    QCOMPARE(page->loads, (QList<QUrl> { Home, Home, moved }));
+    // Once, in a page of its own: only there does its first document tell where the server sends the address.
+    QCOMPARE(h.views.created, 2);
+    QCOMPARE(h.views.live, 1);
+    QCOMPARE(h.view(u"a"_s)->loads, QList<QUrl> { moved });
     h.select(u"b"_s);
     h.advance(10 * Minute);
     QVERIFY(h.asleep(u"a"_s));
@@ -1116,7 +1120,7 @@ void LifecycleTest::goHomeAndAddressChanges()
     h.service(u"a"_s).url = Home;
     h.sync();
     QVERIFY(h.manager->state(u"a"_s).error.isEmpty());
-    QCOMPARE(h.view(u"a"_s)->loads, (QList<QUrl> { movedAsleep, Home }));
+    QCOMPARE(h.view(u"a"_s)->loads, QList<QUrl> { Home });
 
     // Home also wakes a page that crashed, and does nothing without a selected app.
     h.view(u"a"_s)->reportCrash(u"crashed"_s);
@@ -1159,8 +1163,17 @@ void LifecycleTest::landingUrlIgnoresUnsafeAndRestoredPages()
     h.view(u"a"_s)->reportCommit(QUrl(u"http://mail.example.com/"_s)); // A step down from https proves nothing.
     QVERIFY(h.manager->landingUrl(u"a"_s).isEmpty());
 
-    // A page restored after sleep did not start at the home address.
+    // An app that shows another site wakes at its own address once, in case the server leads there.
     const QUrl elsewhere(u"https://unrelated.example/"_s);
+    h.view(u"a"_s)->reportCommit(elsewhere);
+    h.select(u"b"_s);
+    h.advance(10 * Minute);
+    h.select(u"a"_s);
+    QCOMPARE(h.view(u"a"_s)->loads, QList<QUrl> { Home });
+    h.view(u"a"_s)->reportCommit(QUrl(u"http://mail.example.com/"_s));
+    QVERIFY(h.manager->landingUrl(u"a"_s).isEmpty());
+
+    // A page restored after sleep did not start at the home address.
     h.view(u"a"_s)->reportCommit(elsewhere);
     h.select(u"b"_s);
     h.advance(10 * Minute);
@@ -1170,12 +1183,89 @@ void LifecycleTest::landingUrlIgnoresUnsafeAndRestoredPages()
     QVERIFY(h.manager->landingUrl(u"a"_s).isEmpty());
 
     // The page of the old address may still commit after the address was changed.
-    h.view(u"b"_s)->reportHistory(false, false);
     Harness moving({ makeService(u"a"_s) });
+    FakeWebView* const old = moving.view(u"a"_s);
     moving.service(u"a"_s).url = QUrl(u"https://chat.example.org/"_s);
-    moving.sync();
-    moving.view(u"a"_s)->reportCommit(Home);
+    moving.manager->sync(moving.config);
+    old->reportCommit(Home);
     QVERIFY(moving.manager->landingUrl(u"a"_s).isEmpty());
+}
+
+void LifecycleTest::aNewAddressTellsWhereItLeads()
+{
+    Harness h({ makeService(u"a"_s), makeService(u"b"_s) });
+    h.view(u"a"_s)->reportCommit(Home);
+    const QUrl landing(u"https://app.other.example/home"_s);
+    h.service(u"a"_s).url = QUrl(u"https://new.example.org/"_s);
+    h.sync();
+    h.view(u"a"_s)->reportCommit(landing);
+    QCOMPARE(h.manager->landingUrl(u"a"_s), landing);
+
+    // An app in the background that was loaded stays loaded, so its messages still arrive.
+    h.select(u"b"_s);
+    const QUrl next(u"https://chat.example.org/"_s);
+    h.service(u"a"_s).url = next;
+    h.sync();
+    QVERIFY(h.view(u"a"_s));
+    QCOMPARE(h.view(u"a"_s)->loads, QList<QUrl> { next });
+    QCOMPARE(h.view(u"a"_s)->backgrounds, QList<bool> { true });
+    QCOMPARE(h.idleProfiles, QStringList()); // The session was in use all the time.
+    QCOMPARE(h.views.live, 2);
+}
+
+void LifecycleTest::theLandingBehindASignInIsFound()
+{
+    // The first page of a new app is a sign-in provider, and the app itself lives on a third site.
+    const QUrl landing(u"https://app.other.example/home"_s);
+    const auto signIn = [&](Harness& h)
+    {
+        h.view(u"a"_s)->reportCommit(SignIn);
+        h.view(u"a"_s)->reportCommit(landing);
+        // The provider's page had run by then. And right after a sign-in is no time to load anything else.
+        QVERIFY(h.manager->landingUrl(u"a"_s).isEmpty());
+        QCOMPARE(h.view(u"a"_s)->loads, QList<QUrl> { Home });
+    };
+
+    Harness asleep({ makeService(u"a"_s), makeService(u"b"_s) });
+    signIn(asleep);
+    asleep.select(u"b"_s);
+    asleep.advance(10 * Minute);
+    asleep.select(u"a"_s);
+    QCOMPARE(asleep.view(u"a"_s)->loads, QList<QUrl> { Home });
+    asleep.view(u"a"_s)->reportCommit(landing);
+    QCOMPARE(asleep.manager->landingUrl(u"a"_s), landing);
+    // Known now: from here on it wakes where it was.
+    asleep.select(u"b"_s);
+    asleep.advance(10 * Minute);
+    asleep.select(u"a"_s);
+    QCOMPARE(asleep.view(u"a"_s)->loads, QList<QUrl> { landing });
+
+    // An app that never sleeps starts over once, when it is quiet.
+    for (const bool pinned : { true, false })
+    {
+        Harness awake({ makeService(u"a"_s, Home, pinned), makeService(u"b"_s) });
+        awake.config.settings.memorySaver = pinned;
+        awake.sync();
+        signIn(awake);
+        awake.select(u"b"_s);
+        awake.view(u"a"_s)->guest.draft = true;
+        awake.advance(10 * Minute);
+        QCOMPARE(awake.views.created, 2); // Not while something is typed in it.
+        awake.view(u"a"_s)->guest.draft = false;
+        awake.advance(10 * Minute);
+        QCOMPARE(awake.views.created, 3);
+        QCOMPARE(awake.views.live, 2);
+        QCOMPARE(awake.view(u"a"_s)->loads, QList<QUrl> { Home });
+        QCOMPARE(awake.idleProfiles, QStringList());
+        // The server led to the provider again: that is tried once, not for ever.
+        awake.view(u"a"_s)->reportCommit(SignIn);
+        awake.view(u"a"_s)->reportCommit(landing);
+        awake.advance(60 * Minute);
+        awake.advance(60 * Minute);
+        QCOMPARE(awake.views.created, 3);
+        QVERIFY(awake.manager->landingUrl(u"a"_s).isEmpty());
+        QVERIFY(awake.protection(u"a"_s) == (pinned ? Protection::KeepAlive : Protection::None));
+    }
 }
 
 void LifecycleTest::zoomIsAppliedToTheSelectedPageOnly()
@@ -1589,6 +1679,38 @@ void LifecycleTest::aViewSurvivesANestedEventLoop()
     QCOMPARE(h.views.destroyedWhileBusy, 0);
     QCOMPARE(h.views.live, 0);
     QCOMPARE(h.idleProfiles, QStringList { u"a"_s });
+}
+
+void LifecycleTest::otherViewsGoDuringANestedEventLoop()
+{
+    // A box that the page in front opened stays open over the weekend.
+    Harness h({ makeService(u"a"_s), makeService(u"b"_s), makeService(u"c"_s) });
+    h.select(u"b"_s);
+    h.select(u"c"_s);
+    FakeWebView* const box = h.view(u"b"_s);
+    const QPointer<FakeWebView> idle = h.view(u"a"_s);
+    bool idleWent = false;
+    bool boxStayed = false;
+    QEventLoop application;
+    QTimer::singleShot(0, &application, [&]
+    {
+        box->during([&]
+        {
+            QEventLoop dialog;
+            QTimer::singleShot(0, &dialog, [&] { h.advance(10 * Minute); });
+            QTimer::singleShot(600, &dialog, &QEventLoop::quit);
+            dialog.exec();
+            idleWent = !idle;
+            boxStayed = h.views.live == 2 && !h.manager->view(u"b"_s);
+        });
+    });
+    QTimer::singleShot(1'500, &application, &QEventLoop::quit);
+    application.exec();
+    QVERIFY(idleWent);
+    QVERIFY(boxStayed);
+    QCOMPARE(h.views.destroyedWhileBusy, 0);
+    QCOMPARE(h.views.live, 1);
+    QCOMPARE(h.idleProfiles, (QStringList { u"a"_s, u"b"_s }));
 }
 
 void LifecycleTest::lateAnswersAreIgnored()

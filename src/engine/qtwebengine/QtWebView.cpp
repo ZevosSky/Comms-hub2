@@ -365,6 +365,11 @@ QList<qint64> QtWebView::processIds() const
     return pid > 0 ? QList<qint64> { pid } : QList<qint64>();
 }
 
+bool QtWebView::isInCall() const
+{
+    return m_live->isInCall();
+}
+
 // --- Requests --------------------------------------------------------------------------------------------------------
 
 void QtWebView::handleNewWindow(QWebEngineNewWindowRequest& request)

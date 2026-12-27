@@ -1,10 +1,12 @@
 /**
  * @file RailScroll.h
  * @brief A list of apps that may be longer than its window. It is cut half a row after a whole number of apps, and an
- *        arrow with the unread count of what waits beyond stands on that half row.
+ *        arrow with the unread count of what waits beyond stands on that half row. Between the ends the upper arrow takes
+ *        a whole row, so no icon is ever cut.
  */
 #pragma once
 
+#include "ui/Motion.h"
 #include "ui/controls/Scroll.h"
 #include "ui/window/ServiceList.h"
 
@@ -31,11 +33,14 @@ protected:
 private:
     class More;
     void showArrows();
+    void turn(int direction);                               ///< On by what was in sight, to whole rows.
+    void reveal(const QRect& area);
 
     ServiceList* m_list;                                    // Children, owned by Qt's parent link.
     QuietScroll* m_scroll;
     More* m_up;
     More* m_down;
+    Tween* m_glide;                                         ///< The scroll position after a click on an arrow.
 };
 
 } // namespace hub

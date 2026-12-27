@@ -31,7 +31,7 @@ public:
 
     static int pitch();                                     ///< Height of one tile.
     int count() const { return int(m_tiles.size()); }
-    /** Unread in the tiles whose centre lies between these heights. */
+    /** Unread in the tiles whose centre lies between these heights, once they have arrived there. */
     int unreadBetween(int top, int bottom) const;
     void focusOpenApp();
 
@@ -59,9 +59,10 @@ private:
     void cancelDrag();
     bool handleKey(AppTile* tile, QKeyEvent* event);
     void showMenu(AppTile* tile, const QPoint& globalPosition);
-    void placeTiles();
+    void placeTiles();                                      ///< On the way from the old order to the new one.
+    void slideTiles();                                      ///< Starts that way at the present places.
     void setTabStop();
-    void movePlate(bool animated);
+    void movePlate();
     void runPulse();
 
     HubActions& m_actions;
@@ -69,7 +70,10 @@ private:
     QVector<AppTile*> m_tiles;                              ///< Children in display order.
     AppTile* m_dragged = nullptr;                           ///< One of m_tiles while a drag runs.
     int m_dropIndex = -1;                                   ///< Place among the other tiles, or -1 when dropping changes nothing.
+    Tween* m_slide;                                         ///< How much of the way to a new order is done, 0 .. 1.
     Tween* m_plate;                                         ///< Where the plate of the open app is, in tiles.
+    Tween* m_plateShown;                                    ///< Its opacity: with no app open there is no plate.
+    std::optional<Service> m_plateOf;                       ///< The app it belongs or, on its way out, belonged to.
     int m_open = -1;
     QVariantAnimation* m_pulse;                             ///< Runs only while a visible tile loads.
 };
@@ -86,6 +90,8 @@ public:
     const rail::Tile& tile() const { return m_tile; }
     void render(const rail::Tile& tile);
     void setDragged(bool dragged);
+    void slideFrom(int y) { m_from = y; }                   ///< Where the way to the next place begins.
+    int slidesFrom() const { return m_from; }
 
 protected:
     void paintEvent(QPaintEvent* event) override;
@@ -98,7 +104,10 @@ protected:
 private:
     ServiceList& m_list;                                    ///< The parent, so it outlives this tile.
     rail::Tile m_tile;
+    Tween* m_rest;                                          ///< 0 awake .. 1 asleep. Children, as the next.
+    Tween* m_mark;                                          ///< Opacity of a count or failure mark that has just come.
     QPoint m_pressedAt;
+    int m_from = 0;
     bool m_dragged = false;
 };
 

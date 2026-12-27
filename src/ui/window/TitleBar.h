@@ -4,6 +4,7 @@
  */
 #pragma once
 
+#include "ui/controls/Fade.h"
 #include "ui/controls/Text.h"
 #include "ui/window/MessageStrip.h"
 
@@ -38,6 +39,7 @@ private:
     int m_textStart = 0;
     QVector<SignButton*> m_signs;                           // Children, owned by Qt's parent link.
     Label* m_name;
+    Fade* m_nameShown;
     MessageStrip* m_message;
     TextButton* m_dock;
     Caption* m_minimize;

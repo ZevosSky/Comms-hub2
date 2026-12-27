@@ -22,26 +22,31 @@ FindBar::FindBar(QWidget* parent) : FindBarView(parent)
 {
     m_input = new Input(this);
     m_input->setMaxLength(500);
-    m_input->setMaximumWidth(theme::current().measure(280));
+    m_input->setMaximumWidth(theme::current().measure(280) + 2 * Input::Ring);
     m_input->setMinimumWidth(120);
     m_input->installEventFilter(this);
     m_count = new Label(Text::Body, &Colours::quiet, this, false, Label::Fit::Cut);
     m_count->setMinimumWidth(theme::current().measure(112));
     m_count->setContentsMargins(12, 0, 12, 0);
-    m_previous = new SignButton(Glyph::Up, QStringLiteral("Previous match"), QStringLiteral("Previous (Shift+Enter)"), this);
-    m_next = new SignButton(Glyph::Down, QStringLiteral("Next match"), QStringLiteral("Next (Enter)"), this);
-    auto* close = new SignButton(Glyph::Close, QStringLiteral("Close find bar"), QStringLiteral("Close (Esc)"), this);
+    const QSize sign(32, 32);
+    m_previous = new SignButton(Glyph::Up, QStringLiteral("Previous match"), QStringLiteral("Previous (Shift+Enter)"), this, sign, 16);
+    m_next = new SignButton(Glyph::Down, QStringLiteral("Next match"), QStringLiteral("Next (Enter)"), this, sign, 16);
+    auto* close = new SignButton(Glyph::Close, QStringLiteral("Close find bar"), QStringLiteral("Close (Esc)"), this, sign, 16);
     m_previous->setEnabled(false);
     m_next->setEnabled(false);
+    m_signs = { m_previous, m_next, close };
+    for (SignButton* button : std::as_const(m_signs)) { button->setRingAround(); }
 
     auto* layout = new QHBoxLayout(this);
-    layout->setContentsMargins(6, 0, 8, 0);
-    layout->setSpacing(2);
+    layout->setContentsMargins(6 - Input::Ring, 0, 8, 0);
+    layout->setSpacing(0);
     layout->addWidget(m_input, 1);
     layout->addWidget(m_count);
+    layout->addSpacing(2);
     layout->addWidget(m_previous);
+    layout->addSpacing(2);
     layout->addWidget(m_next);
-    layout->addSpacing(8);
+    layout->addSpacing(10);
     layout->addWidget(close);
     layout->addStretch(1);
     layout->setStretch(0, 100);
@@ -51,9 +56,8 @@ FindBar::FindBar(QWidget* parent) : FindBarView(parent)
     connect(&m_delay, &QTimer::timeout, this, [this] { search(true); });
     connect(m_input, &QLineEdit::textChanged, this, [this](const QString& text)
     {
-        m_previous->setEnabled(!text.isEmpty());
-        m_next->setEnabled(!text.isEmpty());
         if (text.isEmpty()) { setResult(0, -1); }
+        else { for (SignButton* step : { m_previous, m_next }) { step->setEnabled(true); } } // Another word: it may be there again.
     });
     connect(m_input, &QLineEdit::textEdited, this, [this] { m_delay.start(); });
     connect(m_previous, &QPushButton::clicked, this, [this] { search(false); });
@@ -97,14 +101,16 @@ void FindBar::setResult(int active, int total)
     const bool answered = total >= 0 && !m_input->text().isEmpty();
     const bool none = answered && total == 0;
     m_count->setPlain(!answered ? QString() : none ? QStringLiteral("No matches") : QStringLiteral("%1 of %2").arg(active).arg(total));
-    m_count->setColour(none ? &Colours::bad : &Colours::quiet);
-    m_input->setProblem(none);
+    if (none && (m_previous->hasFocus() || m_next->hasFocus())) { m_input->setFocus(Qt::OtherFocusReason); } // They go off now.
+    for (SignButton* step : { m_previous, m_next }) { step->setEnabled(!m_input->text().isEmpty() && !none); }
     if (none) { theme::announce(m_count, m_count->text(), false); }
 }
 
 void FindBar::paintEvent(QPaintEvent*)
 {
-    QPainter(this).fillRect(rect(), theme::colours().group);
+    QPainter painter(this);
+    painter.fillRect(rect(), theme::colours().group);
+    for (const SignButton* button : std::as_const(m_signs)) { button->paintRing(painter); }
 }
 
 void FindBar::keyPressEvent(QKeyEvent* event)

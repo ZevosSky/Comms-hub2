@@ -60,7 +60,9 @@ ControlState ShellButton::controlState() const
 
 void ShellButton::paintRing(QPainter& painter) const
 {
-    if (hasFocus() && isVisible()) { theme::current().paintFocus(painter, ring(), theme::measures().commandRadius + RingRoom); }
+    if (!hasFocus() || !isVisible()) { return; }
+    const Measures& measures = theme::measures();
+    theme::current().paintFocus(painter, ring(), (look() == ButtonLook::Command ? measures.commandRadius : measures.buttonRadius) + RingRoom);
 }
 
 void ShellButton::focusInEvent(QFocusEvent* event)

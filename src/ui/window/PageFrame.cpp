@@ -26,6 +26,35 @@ PageArea::PageArea(HubActions& actions, const QString& emptyTitle, QWidget* pare
     refresh();
 }
 
+/**
+ * The words that stood for a page fade away over it. An engine's widget is black until it has drawn for the first time, and
+ * this lies over that. A picture, so nothing in it can be pressed: clicks and keys are the page's from the start.
+ */
+class PageArea::Parting : public QWidget
+{
+public:
+    Parting(const QPixmap& words, QWidget* parent) : QWidget(parent), m_words(words), m_way(new Tween(this, [this](double) { update(); }))
+    {
+        setAttribute(Qt::WA_TransparentForMouseEvents);
+        setGeometry(parent->rect());
+        m_way->jump(1);
+        show();
+        m_way->go(0, theme::current().motion().move, QEasingCurve::InExpo, [this] { hide(); m_words = {}; });
+    }
+
+protected:
+    void paintEvent(QPaintEvent*) override
+    {
+        QPainter painter(this);
+        painter.setOpacity(m_way->value());
+        painter.drawPixmap(0, 0, m_words);
+    }
+
+private:
+    QPixmap m_words;
+    Tween* m_way;                                           // A child.
+};
+
 PageArea::~PageArea()
 {
     releasePage();
@@ -59,26 +88,28 @@ void PageArea::focusInEvent(QFocusEvent* event)
     if (m_page && m_page->isVisibleTo(this)) { m_page->setFocus(event->reason()); }
 }
 
+void PageArea::takePage(QWidget* page)
+{
+    if (page == m_page && (!page || page->parentWidget() == this)) { return; }
+    releasePage();
+    m_page = page;
+    if (!page) { return; }
+    page->setParent(this);                                  // Which hides it.
+    page->setGeometry(rect());
+    // The view can die on its own (a crashed renderer): fall back to the empty state, not to a hole.
+    connect(page, &QObject::destroyed, this, [this] { refresh(); });
+}
+
 void PageArea::showPage(QWidget* page)
 {
-    if (page != m_page || (page && page->parentWidget() != this))
-    {
-        releasePage();
-        m_page = page;
-        if (page)
-        {
-            page->setParent(this);
-            page->setGeometry(rect());
-            // The view can die on its own (a crashed renderer): fall back to the empty state, not to a hole.
-            connect(page, &QObject::destroyed, this, [this] { refresh(); });
-        }
-    }
+    takePage(page);
     m_placeholder.reset();
     refresh();
 }
 
-void PageArea::showPlaceholder(const PagePlaceholder& content)
+void PageArea::showPlaceholder(const PagePlaceholder& content, QWidget* coming)
 {
+    takePage(coming);
     m_placeholder = content.title.isEmpty() ? std::nullopt : std::optional(content);
     refresh();
 }
@@ -115,8 +146,14 @@ void PageArea::refresh()
 {
     if (m_page && m_hasApps && !m_placeholder)
     {
+        const bool mine = m_page->parentWidget() == this;
+        // A native window can't be covered.
+        if (mine && m_state && isVisible() && !motion::reduced() && !m_page->testAttribute(Qt::WA_NativeWindow))
+        {
+            m_parting = std::make_unique<Parting>(m_state->grab(), this);
+        }
         retire(m_state);
-        if (m_page->parentWidget() == this)
+        if (mine)
         {
             m_page->show();
             if (window()->focusWidget() == this) { m_page->setFocus(Qt::OtherFocusReason); }
@@ -124,6 +161,7 @@ void PageArea::refresh()
         return;
     }
     if (m_page && m_page->parentWidget() == this && !m_page->isHidden()) { hidePage(); }
+    m_parting.reset();
     const PagePlaceholder next = content();
     const bool isNew = !m_state;
     if (isNew)
@@ -142,8 +180,8 @@ void PageArea::refresh()
     }
     const bool says = isNew || next.title != m_shown.title;
     m_shown = next;
+    m_state->show();                                        // Before it has something to say, so that it can fade that in.
     m_state->render(next);
-    m_state->show();
     if (says) { theme::announce(this, format::singleLine(next.title), false); }
 }
 
@@ -253,7 +291,10 @@ void PageFrame::makeFind()
 {
     m_find = theme::current().createFindBar(this);
     m_find->setAppName(m_activeName);
-    connect(m_find.get(), &FindBarView::searched, this, [this](const QString& text, bool forward) { m_actions.find(text, forward); });
+    connect(m_find.get(), &FindBarView::searched, this, [this](const QString& text, bool forward)
+    {
+        if (m_findOpen) { m_actions.find(text, forward); }  // On its way out it may still think of the word typed last.
+    });
     connect(m_find.get(), &FindBarView::closed, this, &PageFrame::closeFind);
     m_find->lower();
     m_find->show();
@@ -324,7 +365,7 @@ void PageFrame::resizeEvent(QResizeEvent*)
 void PageFrame::place()
 {
     const Theme& theme = theme::current();
-    const int bar = theme.measure(theme.measures().findBar);
+    const int bar = theme.findBarHeight();
     if (m_find) { m_find->setGeometry(0, 0, width(), bar); }
     int top = qRound(m_spread->value() * bar);
     if (m_elsewhere)

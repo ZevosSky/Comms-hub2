@@ -244,11 +244,11 @@ QPixmap servicePixmap(const Service& service, const QString& folder, int size, q
     return pixmap;
 }
 
-void paintServiceIcon(QPainter& painter, const QRectF& rect, const Service& service, const IconLook& look)
+void paintServiceIcon(QPainter& painter, const QRectF& rect, const Service& service, const IconLook& look, int size)
 {
     if (rect.isEmpty()) { return; }
     const qreal ratio = painter.device() ? painter.device()->devicePixelRatio() : 1.0;
-    const QPixmap picture = servicePixmap(service, iconsFolder(), qRound(rect.width()), ratio, look);
+    const QPixmap picture = servicePixmap(service, iconsFolder(), size > 0 ? size : qRound(rect.width()), ratio, look);
     painter.save();
     painter.setRenderHint(QPainter::SmoothPixmapTransform);
     painter.setOpacity(painter.opacity() * look.opacity);

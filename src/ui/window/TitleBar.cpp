@@ -9,6 +9,7 @@
 #include <QPainter>
 
 #include <algorithm>
+#include <cmath>
 
 namespace hub
 {
@@ -34,25 +35,42 @@ protected:
     {
         const Colours& c = theme::colours();
         QPainter painter(this);
-        const bool over = underMouse() || m_over;
-        const bool down = isDown() || m_down;
+        ControlState state = controlState();
+        if (m_over || m_down) { state = { .over = m_over, .down = m_down }; }
         const bool closes = m_sign == Sign::Close;
-        if (over || down) { painter.fillRect(rect(), closes ? (down ? theme::withAlpha(c.closeOver, .85) : c.closeOver) : down ? c.keyOver : c.key); }
-        painter.setPen(QPen(closes && over ? QColor(Qt::white) : c.ink, 1.0));
-        const QRectF box(std::floor(width() / 2.0) - 4.5, std::floor(height() / 2.0) - 4.5, 9, 9);
+        const QColor none = theme::withAlpha(closes ? c.closeOver : c.key, 0);
+        painter.fillRect(rect(), closes ? theme::warmed(state, none, c.closeOver, theme::withAlpha(c.closeOver, .85)) : theme::warmed(state, none, c.key, c.keyOver));
+
+        // Lines one pixel wide, on whole pixels where they are straight.
+        const QColor line = closes && (state.over || state.down) ? QColor(Qt::white) : c.ink;
+        const QPoint middle(width() / 2, height() / 2);
+        const auto across = [&](int x, int y, int length) { painter.fillRect(QRect(middle.x() + x, middle.y() + y, length, 1), line); };
+        const auto down = [&](int x, int y, int length) { painter.fillRect(QRect(middle.x() + x, middle.y() + y, 1, length), line); };
         switch (m_sign)
         {
-        case Sign::Minimize: painter.drawLine(QPointF(box.left(), box.center().y()), QPointF(box.right(), box.center().y())); break;
-        case Sign::Maximize: painter.drawRect(box); break;
+        case Sign::Minimize: across(-5, 0, 10); break;
+        case Sign::Maximize:
+            for (const int y : { -5, 6 }) { across(-5, y, 12); }
+            for (const int x : { -5, 6 }) { down(x, -4, 10); }
+            break;
         case Sign::Restore:
-            painter.drawRect(box.adjusted(0, 2, -2, 0));
-            painter.drawPolyline(QPolygonF({ { box.left() + 2, box.top() + 2 }, { box.left() + 2, box.top() }, box.topRight(), { box.right(), box.bottom() - 2 }, { box.right() - 2, box.bottom() - 2 } }));
+            for (const int y : { -2, 6 }) { across(-5, y, 9); }
+            for (const int x : { -5, 3 }) { down(x, -1, 7); }
+            across(-2, -5, 9);
+            across(4, 3, 3);
+            down(-2, -4, 2);
+            down(6, -4, 7);
             break;
         case Sign::Close:
+        {
             painter.setRenderHint(QPainter::Antialiasing);
-            painter.drawLine(box.topLeft(), box.bottomRight());
-            painter.drawLine(box.topRight(), box.bottomLeft());
+            painter.setPen(QPen(line, 1.0, Qt::SolidLine, Qt::FlatCap));
+            const QPointF centre(middle.x(), middle.y() + .5);
+            const double reach = 5.0 / std::sqrt(2.0);
+            painter.drawLine(centre - QPointF(reach, reach), centre + QPointF(reach, reach));
+            painter.drawLine(centre + QPointF(reach, -reach), centre + QPointF(-reach, reach));
             break;
+        }
         }
     }
 
@@ -71,8 +89,11 @@ TitleBar::TitleBar(QWidget* parent) : TitleBarView(parent)
     sign(Glyph::Search, QStringLiteral("Find in page"), QStringLiteral("Find in page (Ctrl+F)"), TitleCommand::Find);
     m_name = new Label(Text::Body, &Colours::ink, this, true, Label::Fit::Cut);
     m_name->setAttribute(Qt::WA_TransparentForMouseEvents);
+    m_name->hide();
+    m_nameShown = new Fade(m_name);
     m_message = new MessageStrip(this);
     m_dock = new TextButton(QStringLiteral("Dock mode"), ButtonLook::Command, this);
+    m_dock->setRingAround();
     m_minimize = new Caption(Caption::Sign::Minimize, this);
     m_maximize = new Caption(Caption::Sign::Maximize, this);
     m_close = new Caption(Caption::Sign::Close, this);
@@ -91,6 +112,7 @@ TitleBar::TitleBar(QWidget* parent) : TitleBarView(parent)
 SignButton* TitleBar::sign(Glyph glyph, const QString& name, const QString& tip, TitleCommand command)
 {
     auto* button = new SignButton(glyph, name, tip, this);
+    button->setRingAround();
     connect(button, &QPushButton::clicked, this, [this, command] { emit triggered(command); });
     m_signs.append(button);
     return button;
@@ -109,9 +131,17 @@ void TitleBar::apply(const TitleBarState& state)
     m_signs.at(4)->setEnabled(state.canFind);
     m_signs.at(4)->setChosen(state.findOpen);
     for (SignButton* button : std::as_const(m_signs)) { button->setVisible(state.hasApp); }
-    m_name->setPlain(state.name.isEmpty() ? QStringLiteral("Comms Hub") : format::singleLine(state.name));
     m_name->setColour(state.windowActive ? &Colours::ink : &Colours::quiet);
-    m_name->setVisible(state.showName);
+    const int quick = theme::current().motion().quick;
+    if (state.showName)
+    {
+        const QString name = state.name.isEmpty() ? QStringLiteral("Comms Hub") : format::singleLine(state.name);
+        if (m_name->isHidden() || m_name->text() != name) { m_nameShown->jump(0); }
+        m_name->setPlain(name);
+        m_name->show();
+        m_nameShown->go(1, quick, QEasingCurve::Linear);
+    }
+    else if (!m_name->isHidden()) { m_nameShown->go(0, quick, QEasingCurve::Linear, [this] { m_name->hide(); place(); }); }
     m_dock->setEnabled(state.canDock);
     m_dock->setTexts(QStringLiteral("Dock mode"), state.dockTip);
     for (Caption* button : { m_minimize, m_maximize, m_close }) { button->setVisible(state.ownFrame); }
@@ -148,22 +178,24 @@ void TitleBar::place()
     }
     const QSize dock = m_dock->sizeHint();
     m_dock->setGeometry(right - 12 - dock.width(), middle - dock.height() / 2, dock.width(), dock.height());
-    int x = m_state.ownFrame ? theme.measure(theme.measures().rail) + 13 : 13;
-    for (SignButton* button : std::as_const(m_signs))
+    const int last = m_dock->x() - 12;
+    int x = m_state.ownFrame ? theme.measure(theme.measures().rail) : 0;
+    if (m_state.hasApp)
     {
-        if (button->isHidden()) { continue; }
-        button->setGeometry(x, middle - 16, 32, 32);
-        x += 32;
+        x += 13;
+        for (SignButton* button : std::as_const(m_signs))
+        {
+            button->setGeometry(x, middle - 16, 32, 32);
+            x += 32;
+        }
     }
-    const int last = m_dock->x() - 14;
     x += 12;
-    if (m_state.showName)
+    if (!m_name->isHidden())
     {
-        // Up to the page's edge, so that a message never moves when the name comes or goes.
-        const int room = m_textStart > x + 60 ? m_textStart - 12 - x : width() * 26 / 100;
-        const int wide = std::min({ m_name->sizeHint().width(), room, std::max(0, last - x) });
-        m_name->setGeometry(x, middle - m_name->sizeHint().height() / 2, wide, m_name->sizeHint().height());
-        x += wide + 12;
+        const QSize name = m_name->sizeHint();
+        const int wide = std::clamp(std::min(width() * 26 / 100 - 24, last - x), 0, name.width());
+        m_name->setGeometry(x, middle - name.height() / 2, wide, name.height());
+        x += wide + 11;                                     // A label is one pixel wider than its text.
     }
     x = std::max(x, m_textStart);
     m_message->setGeometry(x, 0, std::max(0, last - x), height());
@@ -171,9 +203,11 @@ void TitleBar::place()
 
 void TitleBar::paintEvent(QPaintEvent*)
 {
+    QPainter painter(this);
+    for (const SignButton* button : std::as_const(m_signs)) { button->paintRing(painter); }
+    m_dock->paintRing(painter);
     if (!m_state.ownFrame) { return; }
     const Theme& theme = theme::current();
-    QPainter painter(this);
     QRectF mark(0, 0, 20, 20);
     mark.moveCenter(QPointF(theme.measure(theme.measures().rail) / 2.0, height() / 2.0));
     drawGlyph(painter, Glyph::Brand, mark, m_state.windowActive ? theme.colours().ink : theme.colours().quiet);

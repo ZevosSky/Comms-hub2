@@ -9,6 +9,7 @@
 
 #include "engine/WebView.h"
 #include "ui/ThemeHost.h"
+#include "ui/Motion.h"
 #include "ui/Views.h"
 #include "ui/Windows.h"
 #include "ui/panel/PanelRows.h"
@@ -92,9 +93,16 @@ inline AppTile* tile(QWidget* window, const QString& id)
     return nullptr;
 }
 
-/** The ids of the apps in the rail or the strip, from top to bottom. */
+/** Waits until nothing slides or fades any more. */
+inline bool atRest(QWidget* window)
+{
+    return QTest::qWaitFor([&] { return std::ranges::none_of(window->findChildren<Tween*>(), [](const Tween* one) { return one->isMoving(); }); }, 2000);
+}
+
+/** The ids of the apps in the rail or the strip, from top to bottom, once they have arrived there. */
 inline QStringList railOrder(QWidget* window)
 {
+    if (!atRest(window)) { return {}; }
     QList<AppTile*> tiles = window->findChildren<AppTile*>();
     tiles.removeIf([](AppTile* button) { return button->isHidden(); });
     std::sort(tiles.begin(), tiles.end(), [](AppTile* a, AppTile* b) { return a->y() < b->y(); });

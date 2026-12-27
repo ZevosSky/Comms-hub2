@@ -25,7 +25,8 @@ constexpr int DragLeaveSlack = 60; // Letting go this far beside the list cancel
 } // namespace
 
 ServiceList::ServiceList(HubActions& actions, QWidget* parent)
-    : QWidget(parent), m_actions(actions), m_plate(new Tween(this, [this](double) { update(); })), m_pulse(new QVariantAnimation(this))
+    : QWidget(parent), m_actions(actions), m_slide(new Tween(this, [this](double) { placeTiles(); })), m_plate(new Tween(this, [this](double) { update(); })),
+      m_plateShown(new Tween(this, [this](double) { update(); })), m_pulse(new QVariantAnimation(this))
 {
     setAccessibleName(QStringLiteral("Apps"));
     setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
@@ -53,10 +54,10 @@ QSize ServiceList::sizeHint() const
 int ServiceList::unreadBetween(int top, int bottom) const
 {
     int unread = 0;
-    for (const AppTile* tile : m_tiles)
+    for (qsizetype index = 0; index < m_tiles.size(); ++index)
     {
-        const int y = tile->geometry().center().y();
-        const ServiceRow* row = y >= top && y < bottom ? m_snapshot.find(tile->id()) : nullptr;
+        const int y = int(index) * pitch() + pitch() / 2;
+        const ServiceRow* row = y >= top && y < bottom ? m_snapshot.find(m_tiles.at(index)->id()) : nullptr;
         if (row) { unread += std::max(0, row->badge); }
     }
     return unread;
@@ -77,6 +78,7 @@ void ServiceList::render(const HubSnapshot& snapshot)
         {
             auto* made = new AppTile(*this, tile);
             connect(made, &QPushButton::clicked, this, [this, made] { emit activated(made->id()); });
+            made->slideFrom(-1);
             m_tiles.insert(position, made);
             made->show();
             changed = true;
@@ -105,29 +107,60 @@ void ServiceList::render(const HubSnapshot& snapshot)
     if (changed)
     {
         updateGeometry();
-        placeTiles();
+        slideTiles();
         update();
     }
-    movePlate(!changed);
+    movePlate();
     setTabStop();
     runPulse();
     if (changed || counted) { emit contentChanged(); }
+    if (!changed) { return; }
+    const auto focused = std::ranges::find_if(m_tiles, [](const AppTile* tile) { return tile->hasFocus(); });
+    if (focused != m_tiles.end()) { emit revealRequested({ 0, int(focused - m_tiles.begin()) * pitch(), width(), pitch() }); }
+}
+
+void ServiceList::slideTiles()
+{
+    // What is new stands at its place at once; the others give it room.
+    bool moves = false;
+    for (qsizetype index = 0; index < m_tiles.size(); ++index)
+    {
+        AppTile* tile = m_tiles.at(index);
+        const int to = int(index) * pitch();
+        tile->slideFrom(tile->slidesFrom() < 0 ? to : tile->y());
+        moves = moves || tile->slidesFrom() != to;
+    }
+    m_slide->jump(moves ? 0 : 1);
+    if (moves) { m_slide->go(1, theme::current().motion().slide, theme::current().motion().out); }
+    placeTiles();
 }
 
 void ServiceList::placeTiles()
 {
-    for (qsizetype index = 0; index < m_tiles.size(); ++index) { m_tiles.at(index)->setGeometry(0, int(index) * pitch(), width(), pitch()); }
+    const double way = m_slide->value();
+    for (qsizetype index = 0; index < m_tiles.size(); ++index)
+    {
+        AppTile* tile = m_tiles.at(index);
+        const int to = int(index) * pitch();
+        tile->setGeometry(0, qRound(tile->slidesFrom() + (to - tile->slidesFrom()) * way), width(), pitch());
+    }
 }
 
-void ServiceList::movePlate(bool animated)
+void ServiceList::movePlate()
 {
     const auto open = std::ranges::find_if(m_tiles, [](const AppTile* tile) { return tile->tile().open; });
     const int at = open == m_tiles.end() ? -1 : int(open - m_tiles.begin());
+    if (at >= 0) { m_plateOf = m_tiles.at(at)->tile().service; }
     if (at == m_open) { return; }
-    const bool moves = animated && m_open >= 0 && at >= 0;
+    const Motion& motion = theme::current().motion();
+    if (at < 0) { m_plateShown->go(0, motion.quick, QEasingCurve::Linear, [this] { m_plateOf.reset(); }); }
+    else if (m_open < 0)
+    {
+        m_plate->jump(at);
+        m_plateShown->go(1, motion.quick, QEasingCurve::Linear);
+    }
+    else { m_plate->go(at, motion.slide, motion.out); }
     m_open = at;
-    if (moves) { m_plate->go(at, theme::current().motion().slide, theme::current().motion().out); }
-    else { m_plate->jump(at); }
     update();
 }
 
@@ -180,16 +213,17 @@ void ServiceList::hideEvent(QHideEvent*)
 void ServiceList::paintEvent(QPaintEvent*)
 {
     QPainter painter(this);
-    if (m_open >= 0 && m_open < m_tiles.size())
+    if (m_plateOf)
     {
-        const Service service = m_tiles.at(m_open)->tile().service;
-        theme::current().paintPlate(painter, QRectF(0, m_plate->value() * pitch(), width(), pitch()), { .chosen = true }, &service);
+        painter.setOpacity(m_plateShown->value());
+        theme::current().paintPlate(painter, QRectF(0, m_plate->value() * pitch(), width(), pitch()), { .chosen = true }, &*m_plateOf);
+        painter.setOpacity(1.0);
     }
     if (!m_dragged || m_dropIndex < 0) { return; }
     // The marker sits in the gap where the app would land, counted without the dragged tile.
     int gap = m_dropIndex;
     if (gap >= m_tiles.indexOf(m_dragged)) { ++gap; }
-    const double y = std::clamp(gap * pitch() - 1.5, 0.0, height() - 3.0);
+    const int y = std::clamp(gap * pitch() - 2, 0, height() - 3);
     theme::fillRounded(painter, QRectF(12, y, width() - 24, 3), 2, theme::colours().ink);
 }
 
@@ -206,9 +240,9 @@ void ServiceList::moveDrag(QPoint position)
     if (!m_dragged) { return; }
     const bool beside = position.x() < -DragLeaveSlack || position.x() > width() + DragLeaveSlack;
     int index = 0;
-    for (const AppTile* tile : std::as_const(m_tiles))
+    for (qsizetype place = 0; place < m_tiles.size(); ++place)
     {
-        if (tile != m_dragged && position.y() > tile->geometry().center().y()) { ++index; }
+        if (m_tiles.at(place) != m_dragged && position.y() > place * pitch() + pitch() / 2) { ++index; }
     }
     const int next = beside || index == m_tiles.indexOf(m_dragged) ? -1 : index;
     if (next != m_dropIndex)
@@ -260,7 +294,7 @@ bool ServiceList::handleKey(AppTile* tile, QKeyEvent* event)
     AppTile* next = m_tiles.at(std::clamp<qsizetype>(target, 0, last));
     next->setFocus(Qt::TabFocusReason);
     setTabStop();
-    emit revealRequested(next->geometry());
+    emit revealRequested({ 0, int(m_tiles.indexOf(next)) * pitch(), width(), pitch() });
     return true;
 }
 
@@ -289,8 +323,11 @@ void ServiceList::showMenu(AppTile* tile, const QPoint& globalPosition)
 
 // --------------------------------------------------------------------------------------------------------------- tile
 
-AppTile::AppTile(ServiceList& list, const rail::Tile& tile) : ShellButton(&list), m_list(list), m_tile(tile)
+AppTile::AppTile(ServiceList& list, const rail::Tile& tile)
+    : ShellButton(&list), m_list(list), m_tile(tile), m_rest(new Tween(this, [this](double) { update(); })), m_mark(new Tween(this, [this](double) { update(); }))
 {
+    m_rest->jump(tile.resting ? 1 : 0);
+    m_mark->jump(1);
     setFocusPolicy(Qt::NoFocus);
     setCursor(Qt::PointingHandCursor);
     setTexts(tile.description, tile.description);
@@ -299,8 +336,17 @@ AppTile::AppTile(ServiceList& list, const rail::Tile& tile) : ShellButton(&list)
 void AppTile::render(const rail::Tile& tile)
 {
     if (m_tile == tile) { return; }
+    const Motion& motion = theme::current().motion();
+    const bool marked = !m_tile.badge.isEmpty() || m_tile.trouble;
+    const bool rested = m_tile.resting;
     m_tile = tile;
     setTexts(tile.description, tile.description);
+    if (rested != tile.resting) { m_rest->go(tile.resting ? 1 : 0, motion.slide, motion.out); }
+    if (!marked && (!tile.badge.isEmpty() || tile.trouble))
+    {
+        m_mark->jump(0);
+        m_mark->go(1, motion.move, QEasingCurve::Linear);
+    }
     update();
 }
 
@@ -319,9 +365,11 @@ void AppTile::paintEvent(QPaintEvent*)
     QPainter painter(this);
     if (m_dragged) { painter.setOpacity(0.4); }
     // The plate of the open app is the list's, because it moves; this is the one of a pointed or focused tile.
-    if (!m_tile.open || state.focus) { theme.paintPlate(painter, rect(), state, &m_tile.service); }
+    if (!m_tile.open) { theme.paintPlate(painter, rect(), state, &m_tile.service); }
+    else if (state.focus) { theme.paintPlate(painter, rect(), { .focus = true, .warmth = 0.0 }, &m_tile.service); }
     state.chosen = m_tile.open;
-    theme.paintTile(painter, rect(), m_tile, state, m_list.m_pulse->state() == QAbstractAnimation::Running ? m_list.m_pulse->currentValue().toDouble() : 0.0);
+    const bool pulses = m_list.m_pulse->state() == QAbstractAnimation::Running;
+    theme.paintTile(painter, rect(), m_tile, state, { .pulse = pulses ? m_list.m_pulse->currentValue().toDouble() : 0.0, .rest = m_rest->value(), .mark = m_mark->value() });
 }
 
 void AppTile::mousePressEvent(QMouseEvent* event)

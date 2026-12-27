@@ -29,7 +29,7 @@ public:
     ~PageArea() override;                                   ///< Gives the page back before Qt deletes this widget's children.
 
     void showPage(QWidget* page);
-    void showPlaceholder(const PagePlaceholder& content);
+    void showPlaceholder(const PagePlaceholder& content, QWidget* coming);
     void render(const HubSnapshot& snapshot);
     QWidget* page() const { return m_page; }
     bool showsState() const { return m_state != nullptr; }  ///< Something else stands where the page would be.
@@ -43,6 +43,8 @@ protected:
     void focusInEvent(QFocusEvent* event) override;
 
 private:
+    class Parting;
+    void takePage(QWidget* page);
     void releasePage();
     void hidePage();
     void refresh();
@@ -53,6 +55,7 @@ private:
     QPointer<QWidget> m_page;                               ///< Borrowed. Ours only while its parent is this widget.
     std::optional<PagePlaceholder> m_placeholder;
     std::unique_ptr<PageStateView> m_state;                 ///< Exists only while it is shown.
+    std::unique_ptr<Parting> m_parting;                     ///< Its picture, while the page appears.
     PagePlaceholder m_shown;
     bool m_hasApps = true;
     bool m_hasHiddenApps = false;

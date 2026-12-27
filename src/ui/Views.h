@@ -108,7 +108,9 @@ public:
     using QWidget::render;
     virtual void render(const TitleBarState& state) = 0;
     virtual void showMessage(const std::optional<Message>& message) = 0;
-    virtual void setTextStart(int x) = 0;                   ///< Where the page begins, so that a message starts there.
+    /** Where the page begins beside an open panel. A message starts there at the earliest, so it does not jump when the
+     *  panel or the name comes or goes. 0 in a narrow window: there it follows the name. */
+    virtual void setTextStart(int x) = 0;
     virtual bool isHandle(QPoint position) const = 0;       ///< Nothing to press there: the window is moved by it.
     virtual QRect maximizeButton() const = 0;               ///< For the snap menu of Windows. Empty without own frame.
     /** Windows itself watches the pointer over that button, so the window passes on what it says. */

@@ -30,7 +30,7 @@ namespace
 {
 
 constexpr int PlacementDelayMs = 400;
-constexpr int NarrowWidth = 1000;                           // Below it the panel starts closed and its state is not saved.
+constexpr int NarrowWidth = 1000;                           // Below it, at a text size of 100 %, the panel starts closed and its state is not saved.
 
 QVector<panel::Option> themeOptions()
 {
@@ -89,9 +89,9 @@ public:
         renderTitle();
     }
 
-    void showPlaceholder(const PagePlaceholder& content) override
+    void showPlaceholder(const PagePlaceholder& content, QWidget* coming) override
     {
-        m_pages->area().showPlaceholder(content);
+        m_pages->area().showPlaceholder(content, coming);
         renderTitle();
     }
 
@@ -167,6 +167,7 @@ protected:
         MainWindow::resizeEvent(event);
         syncPanel();
         place();
+        m_frame->place();                                   // Its grips lie along the edges, which have moved.
         m_placementTimer.start();
     }
 
@@ -262,6 +263,7 @@ private:
         if (m_panel) { m_panel->setScrollPosition(panelAt); }
         renderTitle();
         m_title->showMessage(m_messages->current());
+        m_frame->place();                                   // Its grips lie above everything, also above what is new.
         if (!item.isEmpty() && m_panel) { m_panel->focusItem(item); }
         else if (railHadFocus) { m_rail->focusOpenApp(); }
         else if (titleHadFocus) { m_pages->area().setFocus(Qt::OtherFocusReason); }
@@ -326,7 +328,7 @@ private:
     {
         const Measures& m = theme::measures();
         const Theme& theme = theme::current();
-        const int top = theme.measure(m.titleBar);
+        const int top = theme.titleBarHeight();
         const int rail = theme.measure(m.rail);
         const int panel = theme.measure(m.panel);
         m_title->setGeometry(0, 0, width(), top);
@@ -336,7 +338,7 @@ private:
         const bool arrived = m_model && !m_spread->isMoving();
         const int left = rail + (arrived ? panel : 0);
         m_pages->setGeometry(rail + qRound(m_spread->value() * panel), top, std::max(0, width() - left - m.inset), std::max(0, height() - top - m.inset));
-        m_title->setTextStart(rail + (m_model ? panel : 0));
+        m_title->setTextStart(m_narrow ? 0 : rail + panel);
     }
 
     /** Wide windows follow the saved preference. Narrow ones start with the panel closed, and a change of the
@@ -344,7 +346,7 @@ private:
     void syncPanel()
     {
         if (!m_rendered) { return; }
-        const bool narrow = width() < NarrowWidth;
+        const bool narrow = width() < theme::current().measure(NarrowWidth);
         const bool savedOpen = !m_snapshot.settings.sidebarCollapsed;
         if (narrow != m_narrow) { m_sessionOpen = false; }
         else if (narrow && savedOpen != m_savedOpen) { m_sessionOpen = !m_sessionOpen; }

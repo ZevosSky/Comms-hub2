@@ -12,6 +12,7 @@
 #include <QToolTip>
 
 #include <algorithm>
+#include <cmath>
 
 namespace hub
 {
@@ -19,10 +20,13 @@ namespace hub
 MessageStrip::MessageStrip(QWidget* parent)
     : QWidget(parent), m_action(new TextButton({}, ButtonLook::Command, this)),
       m_dismiss(new SignButton(Glyph::Close, QStringLiteral("Dismiss message"), QStringLiteral("Dismiss"), this, { 28, 28 }, 14)),
-      m_shown(new Tween(this, [this](double) { update(); }))
+      m_shown(new Fade(this))
 {
-    m_action->hide();
-    m_dismiss->hide();
+    for (ShellButton* button : { static_cast<ShellButton*>(m_action), static_cast<ShellButton*>(m_dismiss) })
+    {
+        button->setRingAround();
+        button->hide();
+    }
     connect(m_action, &QPushButton::clicked, this, &MessageStrip::accepted);
     connect(m_dismiss, &QPushButton::clicked, this, &MessageStrip::dismissed);
 }
@@ -30,14 +34,21 @@ MessageStrip::MessageStrip(QWidget* parent)
 void MessageStrip::setMessage(const std::optional<Message>& message)
 {
     if (m_message == message) { return; }
+    const Motion& motion = theme::current().motion();
+    if (!message && isVisible()) { m_last = grab(); }
     m_message = message;
     const bool offers = message && !message->action.isEmpty();
     if (offers) { m_action->setWord(message->action); }
     m_action->setVisible(offers);
     m_dismiss->setVisible(message && (offers || message->tone == Tone::Error));
-    place();
-    m_shown->jump(0);
-    if (message) { m_shown->go(1, theme::current().motion().move, QEasingCurve::Linear); }
+    if (message)
+    {
+        m_last = {};
+        place();
+        m_shown->jump(0);
+        m_shown->go(1, motion.move, QEasingCurve::Linear);
+    }
+    else { m_shown->go(0, motion.quick, QEasingCurve::Linear, [this] { m_last = {}; }); }
     update();
 }
 
@@ -46,25 +57,32 @@ bool MessageStrip::isButtonAt(QPoint position) const
     return qobject_cast<QAbstractButton*>(childAt(position)) != nullptr;
 }
 
-int MessageStrip::textWidth() const
+int MessageStrip::markWidth() const
 {
-    const int buttons = (m_action->isHidden() ? 0 : m_action->width() + 8) + (m_dismiss->isHidden() ? 0 : m_dismiss->width() + 8);
-    return std::max(0, contentsRect().width() - buttons);
+    return m_message && m_message->tone == Tone::Error ? theme::current().measure(18) + 8 : 0;
+}
+
+QRect MessageStrip::textRect() const
+{
+    const int buttons = (m_action->isHidden() ? 0 : m_action->sizeHint().width() + 8) + (m_dismiss->isHidden() ? 0 : m_dismiss->sizeHint().width() + 8);
+    const QRect all = contentsRect().adjusted(markWidth(), 0, -buttons, 0);
+    return { all.topLeft(), QSize(std::max(0, all.width()), all.height()) };
 }
 
 void MessageStrip::place()
 {
     if (!m_message) { return; }
-    m_action->resize(m_action->sizeHint());
-    m_dismiss->resize(m_dismiss->sizeHint());
-    const int text = int(std::ceil(textblock::measure(m_message->text, theme::current().font(Text::Body), textWidth(), 2).width));
-    int x = contentsRect().left() + text + 8;
-    if (!m_action->isHidden())
+    const QRect text = textRect();
+    const textblock::Extent extent = textblock::measure(m_message->text, theme::current().font(Text::Body), text.width(), 2);
+    // Two lines take all the room, so that the buttons don't stand wherever a line happens to break.
+    int x = text.left() + (extent.lines > 1 ? text.width() : int(std::ceil(extent.width))) + 8;
+    for (QPushButton* button : { static_cast<QPushButton*>(m_action), static_cast<QPushButton*>(m_dismiss) })
     {
-        m_action->move(x, (height() - m_action->height()) / 2);
-        x += m_action->width() + 8;
+        if (button->isHidden()) { continue; }
+        const QSize size = button->sizeHint();
+        button->setGeometry(x, (height() - size.height()) / 2, size.width(), size.height());
+        x += size.width() + 8;
     }
-    m_dismiss->move(x, (height() - m_dismiss->height()) / 2);
 }
 
 void MessageStrip::resizeEvent(QResizeEvent*)
@@ -85,14 +103,25 @@ bool MessageStrip::event(QEvent* event)
 
 void MessageStrip::paintEvent(QPaintEvent*)
 {
-    if (!m_message) { return; }
-    const Theme& theme = theme::current();
-    const int line = theme.measure(17);
-    const int lines = textblock::measure(m_message->text, theme.font(Text::Body), textWidth(), 2).lines;
     QPainter painter(this);
-    painter.setOpacity(m_shown->value());
-    painter.setPen(m_message->tone == Tone::Error ? theme.colours().bad : theme.colours().ink);
-    textblock::paint(painter, QRectF(contentsRect().left(), (height() - lines * line) / 2.0, textWidth(), lines * line), m_message->text, theme.font(Text::Body), line, Qt::AlignLeft, 2);
+    if (!m_message)
+    {
+        if (!m_last.isNull()) { painter.drawPixmap(0, 0, m_last); }
+        return;
+    }
+    const Theme& theme = theme::current();
+    const QRect text = textRect();
+    if (markWidth() > 0)
+    {
+        const double side = theme.measure(18);
+        theme.paintCount(painter, QRectF(contentsRect().left(), qRound((height() - side) / 2), side, side), QStringLiteral("!"), {});
+    }
+    const int line = theme.measure(17);
+    const int lines = textblock::measure(m_message->text, theme.font(Text::Body), text.width(), 2).lines;
+    painter.setPen(theme.colours().ink);
+    textblock::paint(painter, QRectF(text.left(), qRound((height() - lines * line) / 2.0), text.width(), lines * line), m_message->text, theme.font(Text::Body), line, Qt::AlignLeft, 2);
+    m_action->paintRing(painter);
+    m_dismiss->paintRing(painter);
 }
 
 } // namespace hub

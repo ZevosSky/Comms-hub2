@@ -108,6 +108,16 @@ int Theme::line(Text text) const
                    : text == Text::Page ? m_measures.pageLine : m_measures.line);
 }
 
+int Theme::titleBarHeight() const
+{
+    return std::max(m_measures.titleBar, 2 * measure(17) + 2);
+}
+
+int Theme::findBarHeight() const
+{
+    return std::max(m_measures.findBar, measure(m_measures.field) + 4);
+}
+
 QFont Theme::font(Text text, bool strong) const
 {
     const int size = text == Text::Small ? m_measures.small : text == Text::Title ? m_measures.title
@@ -212,7 +222,7 @@ void Theme::paintFocus(QPainter& painter, const QRectF& rect, double radius) con
 QSizeF Theme::countSize(const QString& text) const
 {
     const double height = measure(18);
-    return { std::max(height, std::ceil(QFontMetricsF(font(Text::Small, true)).horizontalAdvance(text)) + 2.0 * measure(5)), height };
+    return { std::max(height, QFontMetricsF(font(Text::Small, true)).horizontalAdvance(text) + 2.0 * measure(5)), height };
 }
 
 void Theme::paintCount(QPainter& painter, const QRectF& rect, const QString& text, const QColor& ring) const
@@ -220,9 +230,13 @@ void Theme::paintCount(QPainter& painter, const QRectF& rect, const QString& tex
     if (ring.isValid()) { theme::fillRounded(painter, rect.adjusted(-2.0, -2.0, 2.0, 2.0), rect.height(), ring); }
     theme::fillRounded(painter, rect, rect.height(), m_colours.red);
     painter.save();
-    painter.setFont(font(Text::Small, true));
+    const QFont face = font(Text::Small, true);
+    const QFontMetricsF metrics(face);
+    // On a whole pixel, and figures have nothing below the line: of two the lower one looks centred.
+    const double line = std::floor((rect.height() - std::round(metrics.ascent()) - std::round(metrics.descent())) / 2.0 + .5) + std::round(metrics.ascent());
+    painter.setFont(face);
     painter.setPen(m_colours.onRed);
-    painter.drawText(rect, Qt::AlignCenter, text);
+    painter.drawText(QPointF(rect.center().x() - metrics.horizontalAdvance(text) / 2.0, rect.top() + line), text);
     painter.restore();
 }
 
@@ -230,26 +244,37 @@ void Theme::paintPlate(QPainter& painter, const QRectF& tile, const ControlState
 {
     const double side = measure(m_measures.plate);
     const QRectF plate(tile.center().x() - side / 2, tile.center().y() - side / 2, side, side);
-    const QColor ground = state.chosen ? m_colours.chosen : state.down ? m_colours.keyOver : state.over ? m_colours.key : QColor();
+    const QColor ground = state.chosen ? m_colours.chosen : theme::warmed(state, theme::withAlpha(m_colours.key, 0), m_colours.key, m_colours.keyOver);
     theme::fillRounded(painter, plate, m_measures.plateRadius, ground);
     if (state.focus) { paintFocus(painter, plate, m_measures.plateRadius); }
 }
 
-void Theme::paintTile(QPainter& painter, const QRectF& rect, const rail::Tile& tile, const ControlState& state, double pulse) const
+void Theme::paintTile(QPainter& painter, const QRectF& rect, const rail::Tile& tile, const ControlState& state, const TileMotion& motion) const
 {
     const double full = measure(m_measures.tileIcon);
-    const double side = tile.resting ? full * .75 : full;
-    IconLook look = iconLook(tile.resting);
-    if (tile.resting && state.over) { look.opacity = .9; }
-    paintServiceIcon(painter, QRectF(rect.center().x() - side / 2, rect.center().y() - side / 2, side, side), tile.service, look);
+    const double side = full * (1.0 - .25 * motion.rest);
+    const QRectF picture(rect.center().x() - side / 2, rect.center().y() - side / 2, side, side);
+    IconLook asleep = iconLook(true);
+    const double warmth = state.warmth >= 0.0 ? std::min(state.warmth, 1.0) : state.over ? 1.0 : 0.0;
+    asleep.opacity += (std::max(.9, asleep.opacity) - asleep.opacity) * warmth;
+    // On the way one picture is laid over the other, so that nothing has to be drawn anew for each step.
+    IconLook awake = iconLook(false);
+    const double over = asleep.opacity * motion.rest;
+    const double together = awake.opacity + (asleep.opacity - awake.opacity) * motion.rest;
+    awake.opacity = over < 1.0 ? (together - over) / (1.0 - over) : 0.0;
+    asleep.opacity = over;
+    if (motion.rest < 1.0) { paintServiceIcon(painter, picture, tile.service, awake, qRound(full)); }
+    if (motion.rest > 0.0) { paintServiceIcon(painter, picture, tile.service, asleep, qRound(full * .75)); }
 
     const QRectF icon(rect.center().x() - full / 2, rect.center().y() - full / 2, full, full);
     const QColor ring = state.chosen ? m_colours.chosen : m_colours.frame;
     if (tile.loading)
     {
         const QRectF bar(icon.center().x() - 8, icon.bottom() + 2, 16, 3);
-        theme::fillRounded(painter, bar, 2, theme::withAlpha(m_colours.ink, 1.0 - .75 * pulse));
+        theme::fillRounded(painter, bar, 2, theme::withAlpha(m_colours.ink, 1.0 - .75 * motion.pulse));
     }
+    painter.save();
+    painter.setOpacity(painter.opacity() * motion.mark);
     if (tile.trouble)
     {
         const QSizeF size(measure(18), measure(18));
@@ -260,6 +285,7 @@ void Theme::paintTile(QPainter& painter, const QRectF& rect, const rail::Tile& t
         const QSizeF size = countSize(tile.badge);
         paintCount(painter, QRectF({ icon.right() + 7 - size.width(), icon.top() - 5 }, size), tile.badge, ring);
     }
+    painter.restore();
 }
 
 // --------------------------------------------------------------------------------------------------- Qt's own widgets

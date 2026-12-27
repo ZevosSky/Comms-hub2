@@ -29,7 +29,7 @@ void Input::setProblem(bool problem)
 
 QSize Input::sizeHint() const
 {
-    return { 280, theme::current().measure(theme::measures().field) };
+    return { theme::current().measure(280) + 2 * Ring, theme::current().measure(theme::measures().field) + 2 * Ring };
 }
 
 QSize Input::minimumSizeHint() const
@@ -43,13 +43,14 @@ void Input::paintEvent(QPaintEvent* event)
     const double radius = theme.measures().commandRadius;
     {
         QPainter painter(this);
-        theme::fillRounded(painter, rect(), radius, theme.colours().field);
+        const QRectF field = QRectF(rect()).adjusted(Ring, Ring, -Ring, -Ring);
+        theme::fillRounded(painter, field, radius, theme.colours().field);
         if (m_problem || hasFocus())
         {
             painter.setRenderHint(QPainter::Antialiasing);
-            painter.setPen(QPen(m_problem ? theme.colours().bad : theme.colours().ink, 2.0));
+            painter.setPen(QPen(m_problem ? theme.colours().bad : theme.colours().ink, Ring));
             painter.setBrush(Qt::NoBrush);
-            painter.drawRoundedRect(QRectF(rect()).adjusted(1, 1, -1, -1), radius - 1, radius - 1);
+            painter.drawRoundedRect(field.adjusted(-Ring / 2.0, -Ring / 2.0, Ring / 2.0, Ring / 2.0), radius + Ring / 2.0, radius + Ring / 2.0);
         }
     }
     QLineEdit::paintEvent(event);

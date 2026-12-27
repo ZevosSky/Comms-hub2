@@ -120,6 +120,14 @@ struct ControlState
     double warmth = -1.0;       ///< How far the ground has come from rest (0) by `over` (1) to `down` (2). -1: it does not move.
 };
 
+/** What of an app's tile is on its way. */
+struct TileMotion
+{
+    double pulse = 0.0;         ///< 0 .. 1 and back while the app loads.
+    double rest = 0.0;          ///< 0 awake .. 1 asleep or not opened yet.
+    double mark = 1.0;          ///< How far a new count or failure mark has appeared.
+};
+
 /** Which ground a button has. */
 enum class ButtonLook { Command, Large, Main, Sign };
 
@@ -154,6 +162,9 @@ public:
     /** A length that holds text: grows with the text size. */
     int measure(double pixels) const;
     int line(Text text) const;                                  ///< Its line height, already at the text's size.
+    /** The two bars keep their height while the text grows, until two lines of a message or the text field need more. */
+    virtual int titleBarHeight() const;
+    virtual int findBarHeight() const;
 
     virtual QFont font(Text text, bool strong = false) const;
     virtual QStringList fontFiles() const;                      ///< In the resources. Loaded while the theme is active.
@@ -169,8 +180,8 @@ public:
     virtual QSizeF countSize(const QString& text) const;
     /** A red count, or "!" for a failure. `ring` separates it from the icon below; invalid for none. */
     virtual void paintCount(QPainter& painter, const QRectF& rect, const QString& text, const QColor& ring) const;
-    /** One app of the rail or the dock's strip, without the plate behind it. `pulse` runs 0 .. 1 while the app loads. */
-    virtual void paintTile(QPainter& painter, const QRectF& rect, const rail::Tile& tile, const ControlState& state, double pulse) const;
+    /** One app of the rail or the dock's strip, without the plate behind it. */
+    virtual void paintTile(QPainter& painter, const QRectF& rect, const rail::Tile& tile, const ControlState& state, const TileMotion& motion) const;
     virtual void paintPlate(QPainter& painter, const QRectF& tile, const ControlState& state, const Service* service) const;
 
     /** For what Qt draws itself: menus, tooltips, questions and the dialogs of the page engine. */

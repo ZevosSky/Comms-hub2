@@ -486,7 +486,7 @@ public:
         {
             m_bubble.reset(new BubbleWindow(m_actions, asks()));
             m_bubble->render(m_snapshot);
-            if (m_placeholder) { m_bubble->frame().area().showPlaceholder(*m_placeholder); }
+            if (m_placeholder) { m_bubble->frame().area().showPlaceholder(*m_placeholder, m_page); }
             else if (m_page) { m_bubble->frame().area().showPage(m_page); }
         }
         place();
@@ -524,10 +524,11 @@ public:
         if (m_bubble) { m_bubble->frame().area().showPage(page); }
     }
 
-    void showPlaceholder(const PagePlaceholder& content) override
+    void showPlaceholder(const PagePlaceholder& content, QWidget* coming) override
     {
+        m_page = coming;
         m_placeholder = content;
-        if (m_bubble) { m_bubble->frame().area().showPlaceholder(content); }
+        if (m_bubble) { m_bubble->frame().area().showPlaceholder(content, coming); }
     }
 
     void render(const HubSnapshot& snapshot) override

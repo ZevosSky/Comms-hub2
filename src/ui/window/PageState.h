@@ -30,10 +30,14 @@ protected:
     void resizeEvent(QResizeEvent* event) override;
 
 private:
+    class Copy;
+    void setMargins();
+
     PagePlaceholder m_content;
     QuietScroll* m_scroll;                                  // Children, owned by Qt's parent link.
     QBoxLayout* m_row;
     AppPicture* m_picture;
+    Copy* m_copy;                                           ///< Everything beside the picture. It fades in with a new heading.
     Label* m_title;
     Label* m_body;
     ProgressLine* m_progress;

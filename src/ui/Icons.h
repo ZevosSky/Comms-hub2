@@ -25,8 +25,9 @@ void drawGlyph(QPainter& painter, Glyph glyph, const QRectF& rect, const QColor&
 
 /** An app's icon, `size` logical pixels square, in the shape and strength the look says. */
 QPixmap servicePixmap(const Service& service, const QString& folder, int size, qreal devicePixelRatio, const IconLook& look);
-/** The same from the usual folder, painted. `opacity` of the look is applied here, so it can change without a new picture. */
-void paintServiceIcon(QPainter& painter, const QRectF& rect, const Service& service, const IconLook& look);
+/** The same from the usual folder, painted. `opacity` of the look is applied here, so it can change without a new picture.
+ *  `size` is for an icon that grows or shrinks: the picture of that size is used on the whole way. */
+void paintServiceIcon(QPainter& painter, const QRectF& rect, const Service& service, const IconLook& look, int size = 0);
 
 /**
  * Decodes a picture to a `pixels` square, cropped to fill it. Null for anything that is not a small PNG, JPEG, GIF, WebP,

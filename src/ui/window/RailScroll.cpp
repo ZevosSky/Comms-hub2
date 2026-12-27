@@ -5,10 +5,12 @@
 #include "ui/window/RailScroll.h"
 
 #include "core/Badges.h"
+#include "ui/controls/Fade.h"
 
 #include <QPainter>
 
 #include <algorithm>
+#include <cmath>
 
 namespace hub
 {
@@ -53,17 +55,37 @@ private:
 };
 
 RailScroll::RailScroll(HubActions& actions, QWidget* parent)
-    : QWidget(parent), m_list(new ServiceList(actions, nullptr)), m_scroll(new QuietScroll(m_list, false, this)), m_up(new More(true, this)), m_down(new More(false, this))
+    : QWidget(parent), m_list(new ServiceList(actions, nullptr)), m_scroll(new QuietScroll(m_list, false, this)), m_up(new More(true, this)), m_down(new More(false, this)),
+      m_glide(new Tween(this, [this](double position) { m_scroll->verticalScrollBar()->setValue(qRound(position)); }))
 {
     QScrollBar* bar = m_scroll->verticalScrollBar();
     bar->setSingleStep(ServiceList::pitch() / 3);
-    connect(bar, &QScrollBar::valueChanged, this, &RailScroll::showArrows);
+    connect(bar, &QScrollBar::valueChanged, this, [this](int position)
+    {
+        if (m_glide->isMoving() && position != qRound(m_glide->value())) { m_glide->jump(position); } // The wheel or a key took over.
+        showArrows();
+    });
     connect(bar, &QScrollBar::rangeChanged, this, &RailScroll::showArrows);
     connect(m_list, &ServiceList::contentChanged, this, [this] { showArrows(); emit contentChanged(); });
-    connect(m_list, &ServiceList::revealRequested, this, [this](const QRect& area) { m_scroll->reveal(area, ServiceList::pitch() / 2 + 2); });
-    const auto page = [this, bar](int direction) { bar->setValue(bar->value() + direction * std::max(ServiceList::pitch(), height() - 2 * ServiceList::pitch())); };
-    connect(m_up, &QPushButton::clicked, this, [page] { page(-1); });
-    connect(m_down, &QPushButton::clicked, this, [page] { page(1); });
+    connect(m_list, &ServiceList::revealRequested, this, &RailScroll::reveal);
+    connect(m_up, &QPushButton::clicked, this, [this] { turn(-1); });
+    connect(m_down, &QPushButton::clicked, this, [this] { turn(1); });
+}
+
+void RailScroll::turn(int direction)
+{
+    const QScrollBar* bar = m_scroll->verticalScrollBar();
+    const int pitch = ServiceList::pitch();
+    const int rows = std::max(1, height() / pitch - 1);
+    const int target = (int(std::floor(double(bar->value()) / pitch + .25)) + direction * rows) * pitch;
+    m_glide->jump(bar->value());
+    m_glide->go(std::clamp(target, bar->minimum(), bar->maximum()), theme::current().motion().slide, theme::current().motion().out);
+}
+
+void RailScroll::reveal(const QRect& area)
+{
+    // Clear of the arrows: the upper one may take a whole row, the lower one takes half of one.
+    m_scroll->reveal(area.adjusted(0, -ServiceList::pitch(), 0, ServiceList::pitch() / 2));
 }
 
 void RailScroll::setScrollPosition(int position)
@@ -84,23 +106,32 @@ int RailScroll::heightWithin(int room) const
 void RailScroll::resizeEvent(QResizeEvent*)
 {
     m_scroll->setGeometry(rect());
-    const int strip = ServiceList::pitch() / 2 + 2;
-    m_up->setGeometry(0, 0, width(), strip);
-    m_down->setGeometry(0, height() - strip, width(), strip);
     showArrows();
 }
 
 void RailScroll::showArrows()
 {
     const QScrollBar* bar = m_scroll->verticalScrollBar();
+    const Theme& theme = theme::current();
     const int top = bar->value();
-    const int strip = ServiceList::pitch() / 2 + 2;
+    const int pitch = ServiceList::pitch();
+    const int strip = pitch / 2 + 2;
+    const int under = theme.measure(12);                    // A tile whose middle is nearer to the edge than this is under the arrow.
     const bool above = top > bar->minimum();
     const bool below = top < bar->maximum();
-    if (above) { m_up->setUnread(m_list->unreadBetween(0, top + strip)); }
-    if (below) { m_down->setUnread(m_list->unreadBetween(top + height() - strip, m_list->height())); }
-    m_up->setVisible(above);
-    m_down->setVisible(below);
+    const int upper = above && below ? pitch : strip;
+    m_up->setGeometry(0, 0, width(), upper);
+    m_down->setGeometry(0, height() - strip, width(), strip);
+    if (above) { m_up->setUnread(m_list->unreadBetween(0, top + (below ? pitch : under))); }
+    if (below) { m_down->setUnread(m_list->unreadBetween(top + height() - under, m_list->count() * pitch)); }
+    const auto show = [&theme](More* arrow, bool shown)
+    {
+        if (shown == !arrow->isHidden()) { return; }
+        arrow->setVisible(shown);
+        if (shown) { Fade::appear(arrow, theme.motion().quick); }
+    };
+    show(m_up, above);
+    show(m_down, below);
 }
 
 } // namespace hub

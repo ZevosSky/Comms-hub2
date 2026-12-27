@@ -57,6 +57,7 @@ public:
 
 protected:
     ControlState controlState() const;
+    virtual ButtonLook look() const { return ButtonLook::Command; } ///< The ring follows the ground's corners.
     void focusInEvent(QFocusEvent* event) override;
     void focusOutEvent(QFocusEvent* event) override;
     void mouseDoubleClickEvent(QMouseEvent* event) override;
@@ -85,6 +86,7 @@ public:
     QSize minimumSizeHint() const override { return sizeHint(); }
 
 protected:
+    ButtonLook look() const override { return m_look; }
     void paintEvent(QPaintEvent* event) override;
 
 private:
@@ -106,6 +108,7 @@ public:
     QSize minimumSizeHint() const override { return m_size; }
 
 protected:
+    ButtonLook look() const override { return ButtonLook::Sign; }
     void paintEvent(QPaintEvent* event) override;
 
 private:

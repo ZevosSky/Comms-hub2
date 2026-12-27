@@ -313,6 +313,19 @@ private slots:
         }
     }
 
+    /** With larger text the panel is wider, so a window that had room for both may be a narrow one. */
+    void narrowDependsOnTheText()
+    {
+        for (const auto& [scale, open] : { std::pair(1.0, true), std::pair(1.25, false) })
+        {
+            m_scale = scale;
+            use(Appearance::Dark);
+            Shell shell(true, { 1100, 700 });
+            QTest::qWait(300);
+            QCOMPARE(shell.window->isSidebarOpen(), open);
+        }
+    }
+
     void reducedMotionArrivesAtOnce()
     {
         motion::setReduced(true);
@@ -422,6 +435,122 @@ private slots:
         dock.dock->collapse();
         save(topLevel(Handle), "13-trigger");
         dock.dock->showPage(nullptr);
+    }
+
+    void windowPictures_data() { pictures_data(); }
+    /** The window's own parts in their other states: messages, waking, many apps, pointer and keyboard, larger text. */
+    void windowPictures()
+    {
+        if (qEnvironmentVariableIsEmpty("COMMSHUB_SHOTS")) { QSKIP("COMMSHUB_SHOTS is not set."); }
+        QFETCH(QString, theme);
+        QFETCH(Appearance, appearance);
+        const QString folder = QString::fromLatin1(QTest::currentDataTag());
+        QVERIFY(QDir(qEnvironmentVariable("COMMSHUB_SHOTS")).mkpath(folder));
+        const auto save = [&](MainWindow* window, const char* name) { shoot(window, folder + QStringLiteral("/w-") + QString::fromLatin1(name)); };
+        const auto point = [](QWidget* widget) { QTest::mouseMove(widget->window()->windowHandle(), widget->mapTo(widget->window(), widget->rect().center())); };
+        const auto away = [](QWidget* window) { QTest::mouseMove(window->windowHandle(), QPoint(window->width() / 2, 4)); };
+        const QString full = QStringLiteral("The file couldn't be saved: the disk is full.");
+        FakePage page;
+        const auto shell = [&](bool panel, QSize size, const HubSnapshot& snapshot)
+        {
+            auto made = std::make_unique<Shell>(panel, size, snapshot);
+            made->window->showPage(&page);
+            made->window->activateWindow();
+            return made;
+        };
+        for (const double scale : { 1.0, 1.25 })
+        {
+            m_scale = scale;
+            use(appearance, theme);
+            for (const bool panel : { true, false })
+            {
+                const std::unique_ptr<Shell> one = shell(panel, { 1440, 900 }, preview::mockup());
+                MainWindow* window = one->window.get();
+                if (scale > 1.0)
+                {
+                    save(window, panel ? "text125" : "text125-closed");
+                    window->showStatus(full, Tone::Error);
+                    save(window, panel ? "text125-error" : "text125-error-closed");
+                    continue;
+                }
+                save(window, panel ? "main" : "closed");
+                window->showStatus(full, Tone::Error);
+                save(window, panel ? "error-open" : "error");
+                window->findChild<Messages*>()->dismiss();
+                if (!panel)
+                {
+                    window->showStatus(QStringLiteral("Messenger is asleep. No alerts until you open it."), Tone::Info);
+                    save(window, "info-closed");
+                    continue;
+                }
+                window->showStatus(QStringLiteral("Comms Hub can't reach the update server: the certificate of updates.example.com is not valid before the first of January, so nothing was "
+                                                  "downloaded and the present version stays as it is. Try again later or open the release page."), Tone::Error);
+                save(window, "long");
+                window->findChild<Messages*>()->dismiss();
+                window->openFind();
+                save(window, "find-empty");
+                QTest::keyClicks(window->focusWidget(), QStringLiteral("swap"));
+                window->setFindResult(2, 7);
+                save(window, "find");
+                window->setFindResult(0, 0);
+                save(window, "find-none");
+                QTest::keyClick(window->focusWidget(), Qt::Key_Escape);
+                const Service& gmail = one->app.snapshot.services[0].service;
+                window->showPlaceholder({ .title = QStringLiteral("Waking Gmail"), .body = QStringLiteral("mail.google.com"), .busy = true, .service = gmail });
+                save(window, "waking");
+                window->showPlaceholder({ .title = QStringLiteral("Gmail didn't load"), .body = QStringLiteral("Check your connection, then try again."),
+                                          .offer = PagePlaceholder::Offer::Retry, .error = QStringLiteral("net::ERR_NAME_NOT_RESOLVED"),
+                                          .address = QStringLiteral("mail.google.com"), .service = gmail });
+                save(window, "failed-code");
+                window->showPage(&page);
+                for (const auto& [name, widget] : std::initializer_list<std::pair<const char*, QWidget*>> {
+                         { "hover-tile", tile(window, QStringLiteral("calendar")) }, { "hover-rest", tile(window, QStringLiteral("tasks")) },
+                         { "hover-nav", buttonNamed(window->findChild<TitleBarView*>(), QStringLiteral("Reload")) }, { "hover-dock", buttonNamed(window, QStringLiteral("Dock mode")) },
+                         { "hover-close", buttonNamed(window, QStringLiteral("Close")) }, { "hover-add", buttonNamed(window, QStringLiteral("Add an app")) } })
+                {
+                    point(widget);
+                    save(window, name);
+                }
+                away(window);
+                for (const auto& [name, widget] : std::initializer_list<std::pair<const char*, QWidget*>> {
+                         { "focus-tile", tile(window, QStringLiteral("calendar")) }, { "focus-nav", buttonNamed(window, QStringLiteral("Back")) },
+                         { "focus-dock", buttonNamed(window, QStringLiteral("Dock mode")) }, { "focus-gear", buttonNamed(window, QStringLiteral("Close the settings")) } })
+                {
+                    widget->setFocus(Qt::TabFocusReason);
+                    save(window, name);
+                }
+                window->showMaximized();
+                save(window, "maximized");
+            }
+            if (scale > 1.0) { continue; }
+            HubSnapshot many = preview::mockup();
+            const int counts[] = { 7, 0, 0, 0, 128, 0, 0, 0, 41, 0, 0, 0, 3, 0, 0, 0, 12, 0 };
+            for (int index = 0; index < int(std::size(counts)); ++index)
+            {
+                ServiceRow extra = preview::row(QStringLiteral("x%1").arg(index), QStringLiteral("Extra"), QStringLiteral("https://x.example/"), QStringLiteral("builtin:globe"),
+                                                index % 5 == 1 || index % 5 == 3 ? ServiceStatus::Sleeping : ServiceStatus::Idle);
+                extra.badge = counts[index];
+                many.services.append(extra);
+            }
+            for (const int height : { 900, 520 })
+            {
+                const std::unique_ptr<Shell> one = shell(true, { 1440, height < 560 ? 560 : height }, many);
+                MainWindow* window = one->window.get();
+                save(window, height > 600 ? "many" : "many-low");
+                QWidget* down = nullptr;
+                for (QWidget* widget : window->findChildren<QAbstractButton*>()) { if (widget->isVisible() && widget->accessibleName().startsWith(QStringLiteral("More apps"))) { down = widget; } }
+                QVERIFY(down);
+                QTest::mouseClick(down, Qt::LeftButton);
+                save(window, height > 600 ? "many-mid" : "many-low-mid");
+            }
+            const std::unique_ptr<Shell> narrow = shell(true, { 900, 700 }, preview::mockup());
+            save(narrow->window.get(), "narrow");
+            narrow->window->showStatus(full, Tone::Error);
+            save(narrow->window.get(), "narrow-msg");
+            narrow->window->toggleSidebar();
+            save(narrow->window.get(), "narrow-open");
+        }
+        page.setParent(nullptr);
     }
 };
 

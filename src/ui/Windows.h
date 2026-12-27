@@ -43,7 +43,11 @@ class PageHost
 public:
     virtual ~PageHost() = default;
     virtual void showPage(QWidget* page) = 0;                         ///< Null clears it.
-    virtual void showPlaceholder(const PagePlaceholder& content) = 0; ///< An empty title: nothing is chosen.
+    /**
+     * Words instead of a page. An empty title: nothing is chosen. `coming`: the page they stand for. It lies below them,
+     * hidden and at its size, until showPage() shows it.
+     */
+    virtual void showPlaceholder(const PagePlaceholder& content, QWidget* coming = nullptr) = 0;
     virtual void render(const HubSnapshot& snapshot) = 0;
     /** Announced to screen readers, goes by itself. One with a button stays longer. */
     virtual void showStatus(const QString& text, Tone tone, const StatusAction& action = {}) = 0;

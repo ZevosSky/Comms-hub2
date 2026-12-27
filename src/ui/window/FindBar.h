@@ -40,6 +40,7 @@ private:
     Label* m_count;
     SignButton* m_previous;
     SignButton* m_next;
+    QList<SignButton*> m_signs;                             ///< All of them.
 };
 
 } // namespace hub

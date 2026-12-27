@@ -899,6 +899,105 @@ private slots:
         QTRY_COMPARE(last->visibleRegion().boundingRect().size(), last->size());
     }
 
+    /** An arrow of the rail goes on by what was in sight, and no app is left half behind it. */
+    void anArrowTurnsToWholeRows()
+    {
+        Shell shell(false, { 1000, 560 });
+        MainWindow* window = shell.window.get();
+        shell.app.snapshot.services[0].badge = 7;           // The first one, soon out of sight.
+        for (int index = 0; index < 14; ++index)
+        {
+            shell.app.snapshot.services.append(preview::row(QStringLiteral("x%1").arg(index), QStringLiteral("Extra"), QStringLiteral("https://x.example/"),
+                                                            QStringLiteral("builtin:globe"), ServiceStatus::Idle));
+        }
+        shell.app.draw();
+        settle();
+        const auto arrows = [&]
+        {
+            QList<QAbstractButton*> found;
+            for (QAbstractButton* button : window->findChildren<QAbstractButton*>()) { if (button->isVisible() && button->accessibleName().startsWith(QStringLiteral("More apps"))) { found.append(button); } }
+            std::ranges::sort(found, {}, [&](const QAbstractButton* button) { return button->mapTo(window, QPoint()).y(); });
+            return found;
+        };
+        auto* rail = window->findChild<RailView*>();
+        QCOMPARE(arrows().size(), 1);                       // There is nothing above.
+        int before = rail->scrollPosition();
+        for (int turns = 0; turns < 10 && arrows().size() + (turns == 0) == 2; ++turns)
+        {
+            click(arrows().constLast());
+            QVERIFY(rail->scrollPosition() < before + ServiceList::pitch()); // On its way, not there at once.
+            QVERIFY(atRest(window));
+            QVERIFY(rail->scrollPosition() > before);
+            before = rail->scrollPosition();
+            if (arrows().size() == 2) { QCOMPARE(before % ServiceList::pitch(), 0); }
+        }
+        QCOMPARE(arrows().size(), 1);                       // The end: nothing below.
+        QCOMPARE(arrows().constFirst()->accessibleName().contains(QStringLiteral("unread")), true); // Of the apps above.
+        click(arrows().constFirst());
+        QVERIFY(atRest(window));
+        QVERIFY(rail->scrollPosition() < before);
+    }
+
+    /** Apps that change places and the plate of the open one travel, and then stand on whole rows. */
+    void theRailMoves()
+    {
+        Shell shell(false);
+        MainWindow* window = shell.window.get();
+        QVERIFY(atRest(window));
+        AppTile* gmail = tile(window, QStringLiteral("gmail"));
+        QCOMPARE(gmail->y(), 0);
+        // Beside the icon, where there is nothing but the plate.
+        const QPoint first = gmail->mapTo(window, QPoint(9, gmail->height() / 2));
+        const auto plateAt = [&](int row) { return window->grab().toImage().pixelColor(first + QPoint(0, row * ServiceList::pitch())) != theme::colours().frame; };
+        QVERIFY(plateAt(0) && !plateAt(1));
+        shell.app.snapshot.services.move(0, 3);            // One of them is hidden: two places in the rail.
+        shell.app.draw();
+        QVERIFY(gmail->y() < ServiceList::pitch());
+        QVERIFY(atRest(window));
+        QCOMPARE(gmail->y(), 2 * ServiceList::pitch());
+        QVERIFY(plateAt(2) && !plateAt(0));
+        shell.app.snapshot.activeId.clear();                // No app is open: no plate.
+        shell.app.draw();
+        QVERIFY(atRest(window));
+        QVERIFY(!plateAt(2));
+        shell.app.snapshot.activeId = QStringLiteral("gmail");
+        shell.app.draw();
+        QVERIFY(atRest(window));
+        QVERIFY(plateAt(2));
+    }
+
+    /** "Opening Gmail" fades over the page that has come, takes no click from it, and is gone. */
+    void wordsGoOverThePage()
+    {
+        Shell shell(false);
+        MainWindow* window = shell.window.get();
+        FakePage page;
+        window->showPlaceholder({ .title = QStringLiteral("Opening Gmail"), .busy = true }, &page);
+        QVERIFY(page.isHidden());
+        QVERIFY(page.parentWidget() && page.size() == page.parentWidget()->size()); // Laid out once, before it is seen.
+        const auto covers = [&]
+        {
+            int count = 0;
+            for (const QWidget* widget : page.parentWidget()->findChildren<QWidget*>(Qt::FindDirectChildrenOnly)) { count += widget != &page && widget->isVisible(); }
+            return count;
+        };
+        window->showPage(&page);
+        settle();
+        QVERIFY(page.isVisible());
+        QCOMPARE(covers(), 1);
+        QCOMPARE(window->childAt(page.mapTo(window, page.rect().center())), &page);
+        QTRY_COMPARE_WITH_TIMEOUT(covers(), 0, 1000);
+
+        // A page with a native window can't be covered, and with reduced motion nothing fades.
+        window->showPlaceholder({ .title = QStringLiteral("Waking Gmail"), .busy = true }, &page);
+        page.setAttribute(Qt::WA_NativeWindow);
+        window->showPage(&page);
+        settle();
+        QCOMPARE(covers(), 0);
+        window->showPage(nullptr);
+        QVERIFY(page.isHidden() && !page.parentWidget());
+    }
+
     void emptyStatesInvite()
     {
         Shell shell(false);
@@ -968,6 +1067,8 @@ private slots:
         QCOMPARE(messages->text(), QString()); // only the last four were kept
         shell.window->showStatus(QStringLiteral("Bye"), Tone::Info);
         QTRY_VERIFY_WITH_TIMEOUT(messages->text().isEmpty(), 6000);
+        QVERIFY(atRest(shell.window.get()));                // It has faded out.
+        QVERIFY(!buttonNamed(shell.window.get(), QStringLiteral("Dismiss message")));
 
         // One that offers something: the button acts once, and the message goes with it.
         int opened = 0;
@@ -1008,13 +1109,19 @@ private slots:
         QTest::keyClick(input, Qt::Key_Return);
         QTest::keyClick(input, Qt::Key_Return, Qt::ShiftModifier);
         QCOMPARE(shell.app.calls.join(u'|'), QStringLiteral("find 'abc' 1|find 'abc' 1|find 'abc' 0"));
+        const auto steps = [&] { return buttonNamed(bar, QStringLiteral("Next match"))->isEnabled() && buttonNamed(bar, QStringLiteral("Previous match"))->isEnabled(); };
+        QVERIFY(steps());
         shell.window->setFindResult(0, 0);
         QVERIFY(shows(QStringLiteral("No matches")));
+        QVERIFY(!steps());                                  // Nowhere to go.
+        QTest::keyClick(input, Qt::Key_Backspace);
+        QVERIFY(steps());                                   // Another word: it may be there.
 
         shell.app.calls.clear();
         QTest::keyClick(input, Qt::Key_Escape);
         QCOMPARE(shell.app.calls, QStringList { QStringLiteral("find '' 1") }); // clears the highlight
         QTRY_VERIFY((settle(), !bar));
+        QCOMPARE(shell.app.calls, QStringList { QStringLiteral("find '' 1") }); // Nor does the word typed last come after it.
 
         // Another app: the bar closes without searching in the new page.
         shell.window->openFind();
@@ -1105,6 +1212,45 @@ private slots:
         QVERIFY(window->windowFlags().testFlag(Qt::FramelessWindowHint));
         QVERIFY(buttonNamed(bar, QStringLiteral("Close")));
         window->showPage(nullptr);
+    }
+
+    /** The edges of a window that draws its own frame pull it larger, wherever they are now and whatever was made since. */
+    void theEdgesStayWithTheWindow()
+    {
+        Shell shell;
+        MainWindow* window = shell.window.get();
+        if (QGuiApplication::platformName() == QLatin1String("windows")) { QSKIP("Windows asks for the edges itself."); }
+        QVERIFY(window->windowFlags().testFlag(Qt::FramelessWindowHint));
+        const auto edges = [window]
+        {
+            const int right = window->width() - 1;
+            const int bottom = window->height() - 1;
+            const int across = window->width() / 2;
+            const int down = window->height() / 2;
+            const std::pair<QPoint, Qt::CursorShape> places[] = {
+                { { 0, down }, Qt::SizeHorCursor }, { { right, down }, Qt::SizeHorCursor }, { { across, 0 }, Qt::SizeVerCursor }, { { across, bottom }, Qt::SizeVerCursor },
+                { { 0, 0 }, Qt::SizeFDiagCursor }, { { right, bottom }, Qt::SizeFDiagCursor }, { { right, 0 }, Qt::SizeBDiagCursor }, { { 0, bottom }, Qt::SizeBDiagCursor } };
+            for (const auto& [place, shape] : places)
+            {
+                const QWidget* there = window->childAt(place);
+                if (!there || there->cursor().shape() != shape) { return false; }
+            }
+            // And nothing is left behind inside.
+            for (int x = 8; x < right - 8; x += 3) { if (const QWidget* there = window->childAt(x, down); there && there->cursor().shape() == Qt::SizeHorCursor) { return false; } }
+            return true;
+        };
+        QVERIFY(edges());
+        window->resize(1100, 700);
+        QVERIFY(edges());
+        window->resize(1400, 900);
+        QVERIFY(edges());
+        Settings settings = shell.app.snapshot.settings;
+        settings.appearance = settings.appearance == Appearance::Dark ? Appearance::Light : Appearance::Dark;
+        ThemeHost::instance().apply(settings);
+        QVERIFY(edges());
+        window->showMaximized();
+        QTRY_VERIFY(window->isMaximized());
+        QTRY_VERIFY(!window->childAt(0, window->height() / 2) || window->childAt(0, window->height() / 2)->cursor().shape() == Qt::ArrowCursor);
     }
 
     void thePageMovesOncePerPanel()

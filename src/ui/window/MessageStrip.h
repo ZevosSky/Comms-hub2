@@ -1,12 +1,14 @@
 /**
  * @file MessageStrip.h
- * @brief One message as a line of text with its buttons, for the title bar and the bubble's bar.
+ * @brief One message with its buttons, for the title bar and the bubble's bar. "!" marks a failure.
  */
 #pragma once
 
-#include "ui/Motion.h"
 #include "ui/Views.h"
 #include "ui/controls/Button.h"
+#include "ui/controls/Fade.h"
+
+#include <QPixmap>
 
 namespace hub
 {
@@ -32,12 +34,14 @@ protected:
 
 private:
     void place();
-    int textWidth() const;
+    QRect textRect() const;                                 ///< The room between the mark and the buttons.
+    int markWidth() const;                                  ///< With the gap behind it; 0 without a mark.
 
     std::optional<Message> m_message;
+    QPixmap m_last;                                         ///< The message that is just going. Its buttons are gone already.
     TextButton* m_action;                                   // Children.
     SignButton* m_dismiss;
-    Tween* m_shown;                                         ///< Fades the text in.
+    Fade* m_shown;
 };
 
 } // namespace hub

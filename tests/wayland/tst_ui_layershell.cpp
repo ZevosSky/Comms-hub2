@@ -1,0 +1,333 @@
+/**
+ * @file tst_ui_layershell.cpp
+ * @brief The dock with its module, Qt's Wayland platform and a small desktop that knows the rules (Desktop.h). Above all:
+ *        nothing is left behind on either side.
+ *
+ * What the stage decides is tested in tst_ui_layerstage. How real desktops behave no test can say.
+ */
+#include "Desktop.h"
+#include "boxes/Sheet.h"
+#include "platform/ScreenWatch.h"
+#include "platform/dock/LayerStage.h"
+#include "platform/dock/Stages.h"
+
+#include <QApplication>
+#include <QMenu>
+#include <QPainter>
+#include <QSignalSpy>
+#include <QTest>
+
+#include <wayland-client-core.h>
+
+using namespace hub;
+using namespace Qt::StringLiterals;
+using Role = Desktop::Role;
+
+namespace
+{
+
+Desktop* desktop = nullptr;                                 // Of main(): it has to be there before the program.
+
+constexpr uint32_t Top = 1, Bottom = 2, Left = 4, Right = 8; // Anchors, by the numbers of the protocol.
+
+class Page : public QWidget
+{
+protected:
+    void paintEvent(QPaintEvent*) override { QPainter(this).fillRect(rect(), Qt::blue); }
+};
+
+struct Dock
+{
+    Dock()
+    {
+        stage = createLayerStage(screens, problem);
+        if (!stage) { return; }
+        DockStage::dress(page, true);
+        DockStage::dress(strip, false);
+        QObject::connect(stage.get(), &DockStage::changed, &strip, [this] { if (open) { show(); } });
+    }
+    void show()
+    {
+        open = true;
+        stage->arrange({ { .window = &page, .spot = { {}, corner }, .size = size, .inset = { 56, 18 }, .takesKeys = true },
+                         { .window = &strip, .spot = { {}, corner }, .size = { 56, 300 }, .inset = { 0, 18 } } });
+    }
+    void hide()
+    {
+        open = false;
+        stage->arrange({});
+    }
+    /** Both windows are on the screen, with a picture, and a click may give the page the keyboard. */
+    static bool there(uint32_t keys = 2)
+    {
+        return QTest::qWaitFor([keys]
+        {
+            const QList<Desktop::Surface> all = desktop->on(Role::Layer);
+            return all.size() == 2 && all[0].picture && all[1].picture && all[0].keys == keys;
+        });
+    }
+    static bool gone() { return QTest::qWaitFor([] { return desktop->on(Role::Layer).isEmpty(); }); }
+
+    bool open = false;
+    DockCorner corner = DockCorner::BottomRight;
+    QSize size { 400, 300 };
+    ScreenWatch screens;
+    QString problem;
+    Page page;
+    Page strip;
+    std::unique_ptr<DockStage> stage;                       // First to go, as in the program.
+};
+
+/** Until the program has heard everything that the desktop has said. */
+void hear()
+{
+    wl_display_roundtrip(qGuiApp->nativeInterface<QNativeInterface::QWaylandApplication>()->display());
+    QCoreApplication::processEvents();
+}
+
+/** What the program still holds when it is at rest, without the pictures. Of these Qt keeps some for each window, more or fewer
+ *  by how fast everything goes. */
+QMap<QByteArray, int> held()
+{
+    QTest::qWait(50);
+    hear();
+    QMap<QByteArray, int> all = desktop->objects();
+    if (all.value("wl_buffer") > 12) { return all; }
+    for (const char* one : { "wl_buffer", "wl_shm_pool", "wl_callback" }) { all.remove(one); }
+    return all;
+}
+
+QScreen* screenNamed(const QString& name)
+{
+    for (QScreen* screen : QGuiApplication::screens()) { if (screen->name() == name) { return screen; } }
+    return nullptr;
+}
+
+} // namespace
+
+class TestLayerShell : public QObject
+{
+    Q_OBJECT
+
+private slots:
+    void cleanup()
+    {
+        desktop->offerPlasma(false);
+        desktop->offerLayerShell(4);
+        hear();
+        QCOMPARE(desktop->on(Role::Layer).size(), 0);
+    }
+
+    void onlyTheRightModuleIsUsed()
+    {
+        const QString file = QCoreApplication::applicationDirPath() + u"/" COMMSHUB_DOCK_MODULE_DIR "/libdocklayer.so"_s;
+        const std::unique_ptr<layer::Shell> shell = loadLayerShell(file);
+        QVERIFY(shell && shell->available());
+        QVERIFY(!loadLayerShell(file, "6.8.0"));
+        QVERIFY(!loadLayerShell(file, ""));
+    }
+
+    void desktopsThatCannotSayWhy()
+    {
+        for (const int version : { 0, 1, 3 })               // Before 4, a window has the keyboard always or never.
+        {
+            desktop->offerLayerShell(version);
+            hear();
+            QCOMPARE(Dock().problem, desktopHasNoWay());
+        }
+        // KDE Plasma 5: there, "always" is only a wish.
+        desktop->offerPlasma(true);
+        hear();
+        Dock dock;
+        QVERIFY(dock.stage);
+        dock.show();
+        QVERIFY(Dock::there(0));
+        desktop->click({ 5, 5 });
+        QTRY_COMPARE(desktop->on(Role::Layer).value(0).keys, 1U);
+    }
+
+    void theDesktopHearsThePlace()
+    {
+        Dock dock;
+        QVERIFY(dock.stage);
+        dock.show();
+        QVERIFY(Dock::there());
+        QCOMPARE(dock.stage->freeArea(*dock.stage->screen()).size(), Desktop::OutputSize - QSize(0, Desktop::PanelHeight));
+        const Desktop::Surface page = desktop->on(Role::Layer).value(0);
+        QCOMPARE(page.name, "comms-hub-dock");
+        QCOMPARE(page.output, "left");
+        QCOMPARE(page.anchors, Bottom | Right);
+        QCOMPARE(page.inset, QMargins(56, 18, 56, 18));
+        QCOMPARE(page.size, QSize(400, 300));
+        QCOMPARE(page.layer, 2U);
+        QCOMPARE(page.zone, 0);
+        QCOMPARE(desktop->on(Role::Layer).value(1).keys, 0U);
+        QCOMPARE(dock.page.size(), QSize(400, 300));
+
+        dock.size = { 500, 600 };
+        dock.show();
+        QTRY_COMPARE(dock.page.size(), QSize(500, 600));
+        QCOMPARE(desktop->on(Role::Layer).value(0).size, QSize(500, 600));
+        dock.stage->standBack(true);
+        QTRY_COMPARE(desktop->on(Role::Layer).value(0).layer, 1U);
+        dock.stage->standBack(false);
+        dock.corner = DockCorner::TopLeft;
+        dock.show();
+        QTRY_COMPARE(desktop->on(Role::Layer).value(0).anchors, Top | Left);
+        QVERIFY(Dock::there());
+    }
+
+    void withKWinTheWishComesWithTheClick()
+    {
+        desktop->offerPlasma(true);
+        hear();
+        Dock dock;
+        dock.show();
+        QVERIFY(Dock::there(0));
+        QTest::qWait(50);
+        QCOMPARE(desktop->on(Role::Layer).value(0).keys, 0U);
+        desktop->click({ 5, 5 });
+        QTRY_COMPARE(desktop->on(Role::Layer).value(0).keys, 2U);
+    }
+
+    void aHundredOpeningsLeaveNothing()
+    {
+        Dock dock;
+        const auto round = [&]
+        {
+            dock.show();
+            QVERIFY(Dock::there());
+            desktop->click({ 5, 5 });                       // Without one a program may not open a menu.
+            hear();
+            QMenu menu(&dock.page);
+            menu.addAction(u"Something"_s);
+            menu.popup(dock.page.mapToGlobal(QPoint(5, 5)));
+            QTRY_COMPARE(desktop->on(Role::Popup).size(), 1);
+            QVERIFY(desktop->on(Role::Popup).first().overLayer);
+            menu.close();
+            Sheet sheet(&dock.page);
+            sheet.open();
+            QTRY_COMPARE(desktop->on(Role::Layer).size(), 3);
+            if (dock.corner == DockCorner::TopLeft) { QTRY_VERIFY(desktop->on(Role::Layer).last().picture); } // And without: closed at once.
+            sheet.close();
+            dock.corner = dock.corner == DockCorner::TopLeft ? DockCorner::BottomRight : DockCorner::TopLeft;
+            dock.hide();
+            QVERIFY(Dock::gone());
+        };
+        round();
+        round();
+        const QMap<QByteArray, int> before = held();
+        for (int i = 0; i < 100; ++i)
+        {
+            round();
+            if (QTest::currentTestFailed()) { return; }
+        }
+        QCOMPARE(held(), before);
+    }
+
+    void aScreenThatGoesLeavesNothing()
+    {
+        Dock dock;
+        QSignalSpy screens(&dock.screens, &ScreenWatch::changed);
+        QMap<QByteArray, int> before;
+        for (int i = 0; i < 12; ++i)
+        {
+            desktop->addOutput("right", { 1920, 0 }, 2);    // Another scale needs new windows.
+            QTRY_VERIFY(screenNamed(u"right"_s));
+            dock.stage->setHome(ScreenWatch::idOf(*screenNamed(u"right"_s)));
+            dock.show();
+            QTRY_COMPARE(desktop->on(Role::Layer).value(0).output, "right");
+            QVERIFY(Dock::there());
+            Sheet sheet(&dock.page);
+            QSignalSpy answered(&sheet, &QDialog::finished);
+            sheet.open();
+            QTRY_COMPARE(desktop->on(Role::Layer).size(), 3);
+
+            desktop->removeOutput("right");
+            QTRY_COMPARE(desktop->on(Role::Layer).value(0).output, "left");
+            QTRY_COMPARE(desktop->on(Role::Layer).size(), 3); // The dialog has come along, above both.
+            QCOMPARE(desktop->on(Role::Layer).last().size, sheet.size());
+            QCOMPARE(desktop->on(Role::Layer).last().output, "left");
+            QVERIFY(sheet.isVisible() && answered.isEmpty());
+            sheet.close();
+            dock.hide();
+            QVERIFY(Dock::gone());
+            if (i == 1) { before = held(); }
+        }
+        QCOMPARE(held(), before);
+        QCOMPARE(screens.count(), 24);
+    }
+
+    void aDialogThatTheDesktopClosesIsANo()
+    {
+        Dock dock;
+        dock.show();
+        QVERIFY(Dock::there());
+        Sheet sheet(&dock.page);
+        QSignalSpy answered(&sheet, &QDialog::finished);
+        sheet.open();
+        QTRY_COMPARE(desktop->on(Role::Layer).size(), 3);
+        desktop->closeTopmost();
+        QTRY_COMPARE(answered.count(), 1);
+        QCOMPARE(answered.first().first().toInt(), int(QDialog::Rejected));
+        QTRY_COMPARE(desktop->on(Role::Layer).size(), 2);
+    }
+
+    void aDialogOfTheFullWindowStaysAnOrdinaryOne()
+    {
+        // The same dialog, once above the dock and once above the full window.
+        Dock dock;
+        dock.show();
+        QVERIFY(Dock::there());
+        Page window;
+        Sheet sheet(&dock.page);
+        sheet.open();
+        QTRY_COMPARE(desktop->on(Role::Layer).size(), 3);
+        sheet.close();
+        window.show();
+        QTRY_COMPARE(desktop->on(Role::Window).size(), 1);
+        sheet.setParent(&window, sheet.windowFlags());
+        sheet.open();
+        QTRY_COMPARE(desktop->on(Role::Window).size(), 2);
+        QCOMPARE(desktop->on(Role::Layer).size(), 2);
+    }
+
+    void theEndOfTheDockIsTheEndOfItsWindows()
+    {
+        const int others = desktop->objects().value("zwlr_layer_shell_v1"); // Before version 3 they stay for good.
+        QMap<QByteArray, int> before;
+        for (int i = 0; i < 5; ++i)
+        {
+            {
+                Dock dock;
+                dock.show();
+                QVERIFY(Dock::there());
+                dock.stage.reset();
+                QVERIFY(Dock::gone());
+                hear();
+                QCOMPARE(desktop->objects().value("zwlr_layer_shell_v1"), others);
+                dock.page.show();                           // An ordinary window from now on.
+                QTRY_COMPARE(desktop->on(Role::Window).size(), 1);
+            }
+            QTRY_COMPARE(desktop->surfaces().size(), 0);
+            if (i == 1) { before = held(); }
+        }
+        QCOMPARE(held(), before);
+    }
+};
+
+int main(int argc, char** argv)
+{
+    Desktop here;
+    desktop = &here;
+    qputenv("QT_QPA_PLATFORM", "wayland");
+    qputenv("QT_WAYLAND_DISABLE_WINDOWDECORATION", "1");    // They have surfaces of their own.
+    int result = 0;
+    {
+        QApplication app(argc, argv);
+        TestLayerShell test;
+        result = QTest::qExec(&test, argc, argv);
+    }
+    return result;
+}
+#include "tst_ui_layershell.moc"

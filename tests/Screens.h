@@ -12,9 +12,11 @@
 #include <QRect>
 #include <QScreen>
 #include <QString>
+#include <QWindow>
 
 #if __has_include(<qpa/qplatformnativeinterface.h>)
 #include <qpa/qplatformnativeinterface.h>
+#include <qpa/qwindowsysteminterface.h>
 #define COMMSHUB_TEST_SCREENS
 #endif
 
@@ -50,6 +52,22 @@ inline bool set([[maybe_unused]] const QList<Screen>& wanted)
     return true;
 #else
     return false;
+#endif
+}
+
+/** The user goes to another program. */
+inline void keyboardElsewhere()
+{
+#ifdef COMMSHUB_TEST_SCREENS
+    QWindowSystemInterface::handleFocusWindowChanged<QWindowSystemInterface::SynchronousDelivery>(nullptr);
+#endif
+}
+
+/** The mouse comes to this window, or the window to the mouse. */
+inline void mouseOver([[maybe_unused]] QWindow& window)
+{
+#ifdef COMMSHUB_TEST_SCREENS
+    QWindowSystemInterface::handleEnterEvent<QWindowSystemInterface::SynchronousDelivery>(&window, { 5, 5 }, window.mapToGlobal(QPoint(5, 5)));
 #endif
 }
 

@@ -956,6 +956,7 @@ QString HubApp::saveService(const ServiceDraft& draft)
     const auto finish = [this, wanted]()
     {
         if (!service(wanted.id)) { return; }
+        if (!wanted.enabled) { forgetAlerts(wanted.id); }
         updateService(wanted.id, [&](Service& service)
         {
             service.url = wanted.url;
@@ -1006,7 +1007,7 @@ void HubApp::removeNow(const QString& id, bool deleteData)
     // The page is closing by now; the engine deletes only after it has gone.
     m_engine->deleteProfileData(id, [self = QPointer<HubApp>(this), name](bool ok)
     {
-        if (self && !ok) { self->showStatus(u"Some sign-in data of %1 could not be deleted."_s.arg(name), Tone::Error); }
+        if (self && !ok) { self->showStatus(words::dataLeft(name), Tone::Error); }
     });
 }
 

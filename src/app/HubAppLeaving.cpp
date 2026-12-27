@@ -237,17 +237,14 @@ void HubApp::clearNow(const QString& id)
     for (const QString& one : ids)
     {
         closePopups(one);
+        forgetAlerts(one);
         m_permissions->forget(one);
-        m_throttle.forget(one);
         m_sleepAsked.remove(one);
-        m_attention.remove(one);
         m_silence[one].told = true; // Signed out, as the user wanted.
-        if (m_notifier) { m_notifier->forget(one); }
     }
     m_config->update([&](HubConfig& config) { for (const QString& one : ids) { config.permissions.remove(one); } });
     // None of them may open again before the old sign-in is gone, or it would live on in the new page.
     m_manager->lock(ids);
-    updateAttention();
 
     m_engine->deleteProfileData(id, [self = QPointer<HubApp>(this), profile, ids, name](bool ok)
     {
@@ -255,7 +252,7 @@ void HubApp::clearNow(const QString& id)
         self->m_clearing.remove(profile);
         self->m_manager->unlock(ids);
         if (ok) { self->showStatus(u"Signed out of %1 and cleared its data."_s.arg(shown(name))); }
-        else { self->showStatus(u"Some data of %1 could not be deleted. Comms Hub tries again at its next start."_s.arg(shown(name)), Tone::Error); }
+        else { self->showStatus(words::dataLeft(name), Tone::Error); }
     });
 }
 

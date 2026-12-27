@@ -220,6 +220,7 @@ QString cannotSleep(const QString& name, const QString& why)
 
 QString hid(const QString& name) { return about(QStringLiteral("Hid "), name, QStringLiteral(". Show it again under Apps.")); }
 QString isBack(const QString& name) { return about({}, name, QStringLiteral(" is back.")); }
+QString dataLeft(const QString& name) { return about(QStringLiteral("Some data of "), name, QStringLiteral(" could not be deleted. Comms Hub tries again at its next start.")); }
 QString sentTest(const QString& name) { return about(QStringLiteral("Sent a test alert for "), name, QStringLiteral(".")); }
 
 QString noTest(const QString& name, bool offForAll)

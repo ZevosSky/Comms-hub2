@@ -2563,10 +2563,17 @@ void TestAppHub::aHiddenAppTakesItsAlertsAlong()
         for (int i = 0; i < 8; ++i) { hub.notify(u"one"_s, OneHome); }
         QCOMPARE(hub.badge(u"one"_s), 8);
     };
+    for (const bool inForm : { false, true })
     {
         Fixture hub;
         hides(hub);
-        hub.app->setServiceEnabled(u"one"_s, false);
+        ServiceDraft draft;
+        draft.id = u"one"_s;
+        draft.name = u"one"_s;
+        draft.address = OneHome.toString();
+        draft.enabled = false;
+        if (inForm) { QCOMPARE(hub.app->saveService(draft), QString()); }
+        else { hub.app->setServiceEnabled(u"one"_s, false); }
         QCOMPARE(hub.badge(u"one"_s), 0);
         hub.app->setServiceEnabled(u"one"_s, true);
         QCOMPARE(hub.badge(u"one"_s), 0);

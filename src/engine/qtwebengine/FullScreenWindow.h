@@ -19,7 +19,7 @@ public:
     FullScreenWindow(QWidget& view, const QWidget& shownIn, const QString& origin);
 
 signals:
-    void leaveRequested(); ///< The window was closed, left full screen by the desktop, or lost the keyboard to another one of the app.
+    void leaveRequested(); ///< The window was closed, left full screen by the desktop, or lost the keyboard to a box or to the window behind it.
 
 protected:
     void closeEvent(QCloseEvent* event) override;

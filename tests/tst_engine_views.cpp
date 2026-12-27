@@ -1959,18 +1959,23 @@ private slots:
         QVERIFY(acceptsInput(*view.view));
         QTest::mouseClick(inputOf(*view.view), Qt::LeftButton, {}, QPoint(200, 200));
         EXPECT_TITLE(view, u"full"_s);
-        // The page's own menu does not.
+        // The page's own menu does not, nor does a pop-out.
         QTest::mouseClick(inputOf(*view.view), Qt::RightButton, {}, QPoint(200, 200));
         QMenu* menu = nullptr;
         QTRY_VERIFY((menu = qobject_cast<QMenu*>(QApplication::activePopupWidget())) != nullptr);
         QTest::qWait(300);
         menu->close();
+        QWidget popOut;
+        popOut.show();
+        popOut.activateWindow();
+        QTRY_VERIFY(popOut.isActiveWindow());
         QTest::qWait(300);
         QCOMPARE(view->title(), u"full"_s);
 
         // As the app asks: the box belongs to the app's window, and that gets the keyboard once it is answered.
         QMessageBox box(QMessageBox::Question, u"Allow?"_s, u"Allow?"_s, QMessageBox::Yes | QMessageBox::No, &view.window);
         box.open();
+        box.activateWindow();
         EXPECT_TITLE(view, u"normal"_s);
         QVERIFY(box.isVisible());
         box.reject();

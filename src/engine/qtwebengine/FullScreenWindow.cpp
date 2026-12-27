@@ -6,6 +6,7 @@
 
 #include <QCloseEvent>
 #include <QGuiApplication>
+#include <QPointer>
 #include <QScreen>
 #include <QTimer>
 #include <QVBoxLayout>
@@ -47,11 +48,11 @@ FullScreenWindow::FullScreenWindow(QWidget& view, const QWidget& shownIn, const 
     m_notice.raise();
 
     // A question belongs to the window behind this one, and that gets the keyboard back after the answer. Esc would then
-    // do nothing in here, although the notice has promised it.
-    connect(qGuiApp, &QGuiApplication::focusWindowChanged, this, [this](const QWindow* now)
+    // do nothing in here, although the notice has promised it. Pop-outs may be on another screen, so they change nothing.
+    connect(qGuiApp, &QGuiApplication::focusWindowChanged, this, [this, behind = QPointer<QWindow>(shownIn.window()->windowHandle())](const QWindow* now)
     {
-        const QWindow* own = windowHandle();
-        if (now && now != own && !own->isAncestorOf(now, QWindow::IncludeTransients)) { emit leaveRequested(); }
+        if (!now || (now->type() != Qt::Dialog && now != behind)) { return; }
+        if (!windowHandle()->isAncestorOf(now, QWindow::IncludeTransients)) { emit leaveRequested(); }
     });
 }
 

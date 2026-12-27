@@ -238,6 +238,7 @@ What it cannot do: protect you from a service itself, or from another program th
 - When Edge has updated itself, Comms Hub opens its pages again in the new version. It waits until nobody has used it for
   ten minutes and no page holds anything unsaved, a call, sound or a download. After a day without such a moment it asks you
   to restart it.
+- A page that hangs is replaced when you press Reload and it has not answered after two seconds.
 - The dock and the full window never exist at the same time, and only the theme in use is in memory. Dialogs, the find bar
   and the update check exist while they are in use.
 - Lists that a page could fill (notifications, questions, pop-outs, waiting messages) all have a limit.

@@ -51,6 +51,8 @@ constexpr qint64 SignedOutGraceMs = 2 * 60'000;
 constexpr int AnswerTimeoutMs = 3'000;
 /** Backstop on top of the view's own timeout: even a view that breaks its promise to call back cannot stay for ever. */
 constexpr qint64 AnswerBackstopMs = 2'000;
+/** A page that says nothing for this long after "Reload" hangs. It would never let go of itself, so it is replaced. */
+constexpr int HangMs = 2'000;
 
 constexpr qint64 DefaultIdleMs = 10 * 60'000;
 constexpr int NestedLoopRecheckMs = 250;
@@ -76,6 +78,7 @@ struct ServiceManager::Entry
     bool createDue = false;
     bool zoomDue = false;
     bool askDue = false;
+    bool checkDue = false;            ///< Before a reload: whether the page still answers.
     Navigation navigation = Navigation::None;
     std::optional<bool> toldBackground;
 
@@ -108,6 +111,7 @@ struct ServiceManager::Entry
     quint64 question = 0;
     bool questionManual = false;
     bool questionForced = false;
+    quint64 check = 0;                ///< Names the one of a reload. 0: none is on its way, or a new document was faster.
 
     qint64 inactiveSince = 0;
     std::optional<qint64> askedAt;    ///< The page had a reason to stay awake then; it gets another idle period.
@@ -299,6 +303,8 @@ struct ServiceManager::Private
         entry.serial = 0;
         entry.createDue = false;
         entry.zoomDue = false;
+        entry.checkDue = false;
+        entry.check = 0;
         entry.navigation = Entry::Navigation::None;
         entry.toldBackground.reset();
         entry.loading = false;
@@ -352,6 +358,17 @@ struct ServiceManager::Private
         }
         entry.serial = ++lastSerial;
         entry.createDue = true;
+    }
+
+    /** A page that hangs keeps the reload from getting anywhere, so the app gets another one. */
+    void checked(Entry& entry, const GuestState& guest, qint64 waited)
+    {
+        entry.check = 0;
+        // One without our script, such as a PDF, has nothing to say either, but says so at once.
+        if (guest.answered || waited < HangMs / 2) { return; }
+        closePage(entry);
+        ensure(entry);
+        entry.woken = false; // Not that the user would know of.
     }
 
     void retry(Entry& entry)
@@ -485,6 +502,7 @@ struct ServiceManager::Private
             clearFailure(entry);
         }
         entry.zoomDue = true;
+        entry.check = 0;
 
         // A page that never answers cannot start over by reloading itself.
         if (!entry.unanswered) { entry.askedAt.reset(); }
@@ -650,6 +668,22 @@ struct ServiceManager::Private
         {
             entry.zoomDue = false;
             view.setZoom(safeZoom(entry.service.zoom));
+            return true;
+        }
+        if (entry.checkDue)
+        {
+            // Asked first: a page that is well answers at once, however long its server then takes.
+            entry.checkDue = false;
+            entry.check = ++lastSerial;
+            view.queryGuestState(false, HangMs,
+                [manager = QPointer<ServiceManager>(q), id = entry.service.id, check = entry.check, asked = clock()](const GuestState& guest)
+                {
+                    if (!manager || manager->d->shutDown) { return; }
+                    Entry* const current = manager->d->find(id);
+                    if (!current || current->check != check) { return; }
+                    manager->d->checked(*current, guest, manager->d->clock() - asked);
+                    manager->d->settle();
+                });
             return true;
         }
         const QUrl target = entry.lastUrl;
@@ -945,7 +979,11 @@ void ServiceManager::reload(const QString& id, bool bypassCache)
     entry->crashes.clear();
     if (!entry->view) { d->ensure(*entry); }
     else if (!entry->committed) { entry->navigation = Entry::Navigation::Load; }
-    else { entry->navigation = bypassCache ? Entry::Navigation::HardReload : Entry::Navigation::Reload; }
+    else
+    {
+        entry->navigation = bypassCache ? Entry::Navigation::HardReload : Entry::Navigation::Reload;
+        entry->checkDue = entry->check == 0; // Pressing it again and again must not buy a page that hangs more time.
+    }
     d->settle();
 }
 

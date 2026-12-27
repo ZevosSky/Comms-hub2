@@ -190,6 +190,7 @@ private slots:
     void retryFailedReloadsNetworkFailuresOnly();
     void onlyConnectionProblemsCountAsOffline();
     void reloadWakesNobody();
+    void reloadReplacesAPageThatHangs();
     void aFailedPageSleepsAndStopsRetrying();
 
     void crashesRestartActiveAndPinnedAppsThreeTimes();
@@ -1046,6 +1047,69 @@ void LifecycleTest::onlyConnectionProblemsCountAsOffline()
     h.view(u"a"_s)->reportFailure(LoadFailure::Certificate, u"Bad certificate"_s);
     QCOMPARE(h.manager->state(u"a"_s).status, ServiceStatus::Error);
     QVERIFY(!h.manager->state(u"a"_s).offline);
+}
+
+void LifecycleTest::reloadReplacesAPageThatHangs()
+{
+    const GuestState silence;
+    const GuestState well { true, false, 0, false };
+    const QUrl deep(u"https://mail.example.com/inbox"_s);
+    Harness h({ makeService(u"a"_s) });
+    FakeWebView* const page = h.view(u"a"_s);
+    page->reportCommit(deep);
+    page->reply = FakeWebView::Reply::Later;
+
+    // One that is well answers while its server is slow, and is only reloaded.
+    h.manager->reloadActive(false);
+    QCOMPARE(page->reloads, 1);
+    QCOMPARE(h.views.unanswered.size(), 1);
+    h.views.unanswered.takeFirst()(well);
+    Harness::pump();
+    QCOMPARE(h.views.created, 1);
+
+    // So is one whose new document was faster than the answer.
+    h.manager->reloadActive(true);
+    QCOMPARE(page->hardReloads, 1);
+    page->reportCommit(deep);
+    h.advance(2 * Second);
+    h.views.unanswered.takeFirst()(silence);
+    Harness::pump();
+    QCOMPARE(h.views.created, 1);
+
+    // Having nothing to say is no hang: a PDF is shown without the script that would answer.
+    h.manager->reloadActive(false);
+    h.views.unanswered.takeFirst()(silence);
+    Harness::pump();
+    QCOMPARE(h.views.created, 1);
+
+    // Two presses ask once: the second does not buy it more time.
+    h.manager->reloadActive(false);
+    h.advance(1 * Second);
+    h.manager->reloadActive(false);
+    QCOMPARE(h.views.unanswered.size(), 1);
+    h.advance(1 * Second);
+    h.views.unanswered.takeFirst()(silence);
+    Harness::pump();
+    QCOMPARE(h.views.created, 2);
+    QCOMPARE(h.views.live, 1);
+    QCOMPARE(h.closing, QStringList { u"a"_s });
+    QCOMPARE(h.views.last()->loads, QList<QUrl> { deep });
+    QCOMPARE(h.manager->activeView(), h.views.last());
+    QVERIFY(!h.manager->state(u"a"_s).woken);
+
+    // An answer about a page that is gone says nothing about the next one.
+    h.view(u"a"_s)->reportCommit(deep);
+    h.view(u"a"_s)->reply = FakeWebView::Reply::Later;
+    h.manager->reloadActive(false);
+    h.config.services[0].enabled = false;
+    h.sync();
+    h.config.services[0].enabled = true;
+    h.sync();
+    QCOMPARE(h.views.created, 3);
+    h.advance(2 * Second);
+    h.views.unanswered.takeFirst()(silence);
+    Harness::pump();
+    QCOMPARE(h.views.created, 3);
 }
 
 void LifecycleTest::reloadWakesNobody()

@@ -6,6 +6,7 @@
  * Pages report through their title, because by design the app cannot run scripts in them.
  */
 #include "boxes/Box.h"
+#include "core/ServiceManager.h"
 #include "engine/Engine.h"
 #include "engine/WebView.h"
 
@@ -1541,6 +1542,47 @@ private slots:
         const Shown popup(makeView());
         kept->accept(popup.view.get());
         EXPECT_TITLE(popup, u"alone"_s);
+    }
+
+    void reloadReplacesAPageThatHangs()
+    {
+        m_site->page(u"/hang"_s, "<title>hangs</title><script>setTimeout(() => { for (;;); }, 300)</script>");
+        QWidget window;
+        window.resize(400, 300);
+        auto* layout = new QVBoxLayout(&window);
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        QElapsedTimer clock;
+        clock.start();
+        Service app = service(u"hanging"_s);
+        app.url = m_site->url(u"/hang"_s);
+        m_used.insert(app.id);
+        HubConfig config;
+        config.services = { app };
+        config.settings.activeServiceId = app.id;
+        ServiceManager manager([this](const Service& wanted) { return m_engine->createView(wanted, m_delegate); }, [&] { return clock.elapsed(); });
+        int created = 0;
+        connect(&manager, &ServiceManager::viewCreated, &window, [&](const QString&, WebView* view) { ++created; layout->addWidget(view->widget()); });
+        connect(&manager, &ServiceManager::viewClosing, &window, [](const QString&, WebView* view) { view->widget()->setParent(nullptr); });
+        manager.sync(config);
+        QTRY_VERIFY(manager.view(app.id) && manager.view(app.id)->title() == u"hangs"_s);
+        QTest::qWait(500);
+        const qint64 pid = manager.view(app.id)->processIds().value(0);
+        QVERIFY(isRunning(pid));
+
+        m_site->page(u"/hang"_s, "<title>well</title>");
+        manager.reload(app.id, false);
+        QTRY_VERIFY_WITH_TIMEOUT(manager.view(app.id) && manager.view(app.id)->title() == u"well"_s, LoadMs);
+        QCOMPARE(created, 2);
+        QVERIFY(manager.view(app.id)->processIds().value(0) != pid);
+        QTRY_VERIFY_WITH_TIMEOUT(!isRunning(pid), LoadMs); // It would keep a processor busy for good.
+
+        // One that is well is only reloaded.
+        m_site->page(u"/hang"_s, "<title>well again</title>");
+        manager.reload(app.id, false);
+        QTRY_VERIFY(manager.view(app.id)->title() == u"well again"_s);
+        QTest::qWait(2300);
+        QCOMPARE(created, 2);
     }
 
     // --- Downloads ---------------------------------------------------------------------------------------------------

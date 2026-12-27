@@ -8,6 +8,7 @@
 
 #include <QSet>
 #include <QThreadPool>
+#include <QTimer>
 
 #include <map>
 #include <vector>
@@ -38,14 +39,15 @@ public:
 private:
     struct Slot
     {
-        std::weak_ptr<ProfileHost> host; ///< Alive for as long as the engine or any page holds it.
-        std::shared_ptr<ProfileHost> kept; ///< The engine's own hold. Empty once released.
+        std::shared_ptr<ProfileHost> host; ///< Pages hold it as well. Empty once released.
+        int leaving = 0;                   ///< Pages that went less than LeavingMs ago.
         bool releaseWanted = false;
     };
     using Done = std::function<void(bool)>;
 
     std::shared_ptr<ProfileHost> hostFor(const QString& id);
     void letGo(const QString& id);
+    void pageGone(const QString& id);
     void hostGone(const QString& id);
     void removeFolder(const QString& id);
     void folderRemoved(const QString& id, const QString& grave, bool ok);
@@ -57,6 +59,7 @@ private:
     QSet<QString> m_seen;                         ///< Ids used since the start. Bounded by the number of apps.
     std::map<QString, std::vector<Done>> m_removals; ///< By id: data to delete once the profile is gone.
     std::map<QString, std::vector<Done>> m_removing; ///< By folder: being deleted right now.
+    QTimer m_trim;                                ///< Runs for a moment after a page has gone.
     QThreadPool m_disk;                           ///< Deletes folders. Its destructor waits for the running job.
 };
 

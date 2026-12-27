@@ -323,6 +323,7 @@ LivePage::~LivePage()
 {
     m_profile->removePage(*this); // For a page that never got as far as retire().
     setFullScreen(false);         // The full-screen window would delete the view it holds.
+    emit m_profile->pageGone();
 }
 
 LivePage::Busy::~Busy()
@@ -359,15 +360,14 @@ void LivePage::retire(std::unique_ptr<LivePage> page)
 
 /**
  * Qt WebEngine announces a download with a queued call that uses the page without asking whether it still exists. So the
- * page is emptied first, so that nothing new can be queued, and destroyed after such a call has arrived.
+ * page is emptied first, so that nothing new can be queued, and destroyed after such a call has arrived. When the program
+ * ends, that is in the engine's destructor.
  */
 void LivePage::end(std::unique_ptr<LivePage> page)
 {
     // Dialogs and menus go with these, and with them the engine's requests, which need the page as it is.
     page->m_view.reset();
     page->m_container.reset();
-    // Without an event loop no queued call arrives any more, and the profile must not outlive the engine.
-    if (QThread::currentThread()->loopLevel() == 0) { return; }
     page->m_page->empty();
     page.release()->deleteLater();
 }

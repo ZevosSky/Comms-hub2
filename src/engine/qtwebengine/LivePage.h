@@ -143,7 +143,7 @@ public:
 private:
     static void end(std::unique_ptr<LivePage> page);
 
-    // Members are destroyed from the last to the first: tools, view, page, and only then the profile they use.
+    // Members are destroyed from the last to the first: tools, view, page, and only then the hold on the profile they use.
     std::shared_ptr<ProfileHost> m_profile;
     std::unique_ptr<GuestPage> m_page;
     std::unique_ptr<QWidget> m_container;

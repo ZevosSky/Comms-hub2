@@ -26,8 +26,8 @@ class LivePage;
 QStringList dictionariesFor(const QStringList& languages, const QStringList& folders);
 
 /**
- * Shared by the engine and by every page that uses the profile, because a page must be gone before its profile.
- * Whoever lets go last destroys it.
+ * Shared by the engine and by every page that uses the profile, because a page must be gone before its profile. The engine
+ * is the last to let go.
  */
 class ProfileHost : public QObject
 {
@@ -54,6 +54,7 @@ public:
 
 signals:
     void downloadsFinished(); ///< The last running download ended.
+    void pageGone();          ///< One of the pages lets go of this profile. Emitted by the page.
 
 private:
     ProfileHost(std::unique_ptr<QWebEngineProfile> profile, const QString& guestScript, bool freshStart);

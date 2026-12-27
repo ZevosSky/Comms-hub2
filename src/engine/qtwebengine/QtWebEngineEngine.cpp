@@ -12,6 +12,7 @@
 
 #include <QCryptographicHash>
 #include <QDir>
+#include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
 #include <QRegularExpression>
@@ -22,6 +23,10 @@
 #include <algorithm>
 #include <iterator>
 
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
+
 using namespace Qt::StringLiterals;
 
 namespace hub
@@ -31,7 +36,15 @@ namespace
 {
 
 constexpr QLatin1StringView TrashFolder { ".trash" };
+/** An empty file in the folder of a profile that is to be deleted, for a start that finds the folder still there. */
+constexpr QLatin1StringView DeleteMark { "delete-me" };
 constexpr int LateWritesMs = 500;
+/**
+ * A profile stays this long after its last page. The engine starts a download in several steps on several threads, and it
+ * crashes when the profile goes between two of them.
+ */
+constexpr int LeavingMs = 100;
+constexpr int TrimMs = 3000;
 
 /** The folder of a service. Its id comes from a file the user can edit, so anything unusual is replaced by a hash. */
 QString folderName(const QString& id)
@@ -86,9 +99,23 @@ QtWebEngineEngine::QtWebEngineEngine(const QString& profileRoot, const QString& 
 {
     m_disk.setMaxThreadCount(1);
     emptyTrash(); // Left behind when the app was closed during a removal.
+#ifdef __GLIBC__
+    // The C library keeps what a page leaves behind for this process alone, and that is most of what a small one used.
+    m_trim.setSingleShot(true);
+    m_trim.setInterval(TrimMs);
+    connect(&m_trim, &QTimer::timeout, this, [] { malloc_trim(0); });
+#endif
 }
 
-QtWebEngineEngine::~QtWebEngineEngine() = default;
+QtWebEngineEngine::~QtWebEngineEngine()
+{
+    const bool inUse = std::ranges::any_of(m_slots, [](const auto& entry) { return entry.second.leaving > 0 || entry.second.host.use_count() > 1; });
+    if (!inUse) { return; }
+    // The last pages went a moment ago, see LivePage::end(). They end in here, and LeavingMs holds for their profiles too.
+    QEventLoop loop;
+    QTimer::singleShot(LeavingMs, &loop, &QEventLoop::quit);
+    loop.exec(QEventLoop::ExcludeUserInputEvents | QEventLoop::ExcludeSocketNotifiers);
+}
 
 QString QtWebEngineEngine::description() const
 {
@@ -99,7 +126,7 @@ QString QtWebEngineEngine::description() const
 int QtWebEngineEngine::liveProfiles() const
 {
     int alive = 0;
-    for (const auto& [id, slot] : m_slots) { alive += slot.host.expired() ? 0 : 1; }
+    for (const auto& [id, slot] : m_slots) { alive += slot.host ? 1 : 0; }
     return alive;
 }
 
@@ -107,19 +134,18 @@ std::shared_ptr<ProfileHost> QtWebEngineEngine::hostFor(const QString& id)
 {
     Slot& slot = m_slots[id];
     slot.releaseWanted = false;
-    // Two profiles on one folder would destroy each other's files, so one that is still in use is used again.
-    slot.kept = slot.host.lock();
-    if (slot.kept) { return slot.kept; }
+    // Two profiles on one folder would destroy each other's files, so one that is still there is used again.
+    if (slot.host) { return slot.host; }
 
     const QString folder = m_root + u'/' + folderName(id);
     makePrivateFolder(folder);
-    slot.kept = ProfileHost::open(folderName(id), folder, m_guestScript, !m_seen.contains(id));
-    if (!slot.kept) { m_slots.erase(id); return nullptr; }
-    slot.host = slot.kept;
+    slot.host = ProfileHost::open(folderName(id), folder, m_guestScript, !m_seen.contains(id));
+    if (!slot.host) { m_slots.erase(id); return nullptr; }
     m_seen.insert(id);
-    connect(slot.kept.get(), &QObject::destroyed, this, [this, id] { hostGone(id); }, Qt::QueuedConnection);
-    connect(slot.kept.get(), &ProfileHost::downloadsFinished, this, [this, id] { letGo(id); }, Qt::QueuedConnection);
-    return slot.kept;
+    connect(slot.host.get(), &QObject::destroyed, this, [this, id] { hostGone(id); }, Qt::QueuedConnection);
+    connect(slot.host.get(), &ProfileHost::downloadsFinished, this, [this, id] { letGo(id); }, Qt::QueuedConnection);
+    connect(slot.host.get(), &ProfileHost::pageGone, this, [this, id] { pageGone(id); });
+    return slot.host;
 }
 
 std::unique_ptr<WebView> QtWebEngineEngine::createView(const Service& service, WebViewDelegate& delegate)
@@ -139,18 +165,33 @@ void QtWebEngineEngine::releaseProfile(const QString& serviceId)
     letGo(profile);
 }
 
-/** Drops the engine's hold unless a download still runs. Pages have holds of their own; the last one to let go ends it. */
+/** Ends the profile, unless something still needs it. Whatever that is calls this again when it is done. */
 void QtWebEngineEngine::letGo(const QString& id)
 {
     const auto it = m_slots.find(id);
-    if (it == m_slots.end() || !it->second.releaseWanted || !it->second.kept || it->second.kept->isDownloading()) { return; }
-    const std::shared_ptr<ProfileHost> last = std::move(it->second.kept);
+    if (it == m_slots.end() || !it->second.releaseWanted || !it->second.host) { return; }
+    const Slot& slot = it->second;
+    if (slot.host->isDownloading() || slot.host.use_count() > 1 || slot.leaving > 0) { return; }
+    const std::shared_ptr<ProfileHost> last = std::move(it->second.host);
+}
+
+void QtWebEngineEngine::pageGone(const QString& id)
+{
+    ++m_slots[id].leaving;
+    QTimer::singleShot(LeavingMs, this, [this, id]
+    {
+        --m_slots[id].leaving;
+        letGo(id);
+    });
+#ifdef __GLIBC__
+    m_trim.start();
+#endif
 }
 
 void QtWebEngineEngine::hostGone(const QString& id)
 {
     // Announced through the event loop, so the app may have been opened again in the meantime.
-    if (const auto it = m_slots.find(id); it != m_slots.end() && it->second.host.expired()) { m_slots.erase(it); }
+    if (const auto it = m_slots.find(id); it != m_slots.end() && !it->second.host) { m_slots.erase(it); }
     if (!m_slots.contains(id) && m_removals.contains(id)) { removeFolder(id); }
 }
 
@@ -158,6 +199,12 @@ void QtWebEngineEngine::deleteProfileData(const QString& serviceId, std::functio
 {
     const QString profile = profileOf(serviceId);
     m_removals[profile].push_back(std::move(done));
+    // Pages and the profile have to go first, and the program may end before they have.
+    if (const QDir folder(m_root + u'/' + folderName(profile)); folder.exists())
+    {
+        QFile mark(folder.filePath(DeleteMark));
+        if (!mark.open(QIODevice::WriteOnly)) { qWarning("Comms Hub could not mark a profile for deletion."); }
+    }
     const auto it = m_slots.find(profile);
     if (it == m_slots.end())
     {
@@ -165,7 +212,7 @@ void QtWebEngineEngine::deleteProfileData(const QString& serviceId, std::functio
         QMetaObject::invokeMethod(this, [this, profile] { hostGone(profile); }, Qt::QueuedConnection);
         return;
     }
-    if (it->second.kept) { it->second.kept->cancelDownloads(); }
+    if (it->second.host) { it->second.host->cancelDownloads(); }
     releaseProfile(profile);
 }
 
@@ -209,6 +256,13 @@ void QtWebEngineEngine::folderRemoved(const QString& id, const QString& grave, b
 void QtWebEngineEngine::emptyTrash()
 {
     const QString trash = m_root + u'/' + TrashFolder;
+    const QDir root(m_root);
+    for (const QString& name : root.entryList(QDir::Dirs | QDir::NoDotAndDotDot))
+    {
+        const QString folder = root.filePath(name);
+        if (!QFileInfo::exists(folder + u'/' + DeleteMark) || !makePrivateFolder(trash)) { continue; }
+        QDir().rename(folder, trash + u'/' + QUuid::createUuid().toString(QUuid::WithoutBraces));
+    }
     if (QFileInfo::exists(trash)) { m_disk.start([trash] { removeCompletely(trash); }); }
 }
 
@@ -217,9 +271,8 @@ QList<qint64> QtWebEngineEngine::sharedProcessIds() const
     QSet<qint64> ofPages;
     for (const auto& [id, slot] : m_slots)
     {
-        const std::shared_ptr<ProfileHost> host = slot.host.lock();
-        if (!host) { continue; }
-        for (const LivePage* page : host->pages()) { ofPages.insert(page->page().renderProcessPid()); }
+        if (!slot.host) { continue; }
+        for (const LivePage* page : slot.host->pages()) { ofPages.insert(page->page().renderProcessPid()); }
     }
     // The engine names only the renderer of a page's main frame. Those of foreign frames are counted here, so that the
     // total is right. The browser part itself runs inside this process and is not listed.

@@ -22,6 +22,7 @@
 #include <QMenu>
 #include <QMessageBox>
 #include <QNetworkInterface>
+#include <QProcess>
 #include <QPushButton>
 #include <QScopeGuard>
 #include <QSet>
@@ -41,12 +42,15 @@
 #include "engine/qtwebengine/ProfileHost.h"
 
 #include <QWebEnginePage>
+#include <QWebEngineProfile>
 #include <QWebEngineSettings>
 #include <QWebEngineView>
 #endif
 
 #include <algorithm>
 #include <csignal>
+#include <cstdlib>
+#include <cstring>
 #include <optional>
 
 #ifdef Q_OS_UNIX
@@ -60,6 +64,8 @@ namespace
 {
 
 constexpr int LoadMs = 15000;
+/** Makes this program end the engine in the middle of downloads, instead of running the tests. */
+const QString EndSwitch = u"--end-during-downloads"_s;
 
 /** A camera and a microphone that Chromium plays itself: the tests ask for them, and most machines have neither. */
 constexpr char FakeDevices[] = " --use-fake-device-for-media-stream";
@@ -276,6 +282,50 @@ void runLoop(int ms)
     QEventLoop loop;
     QTimer::singleShot(ms, &loop, &QEventLoop::quit);
     loop.exec();
+}
+
+/**
+ * Shows a page that downloads files and ends it `ms` after a request, as when an app is switched off, or together with the
+ * engine, as when Comms Hub ends. The engine starts a download in steps on several threads, and it crashes now and then
+ * when the profile goes between two of them. So the profile has to stay longer than its page. Returns by how many
+ * milliseconds it did, or -1 when one of them is still there.
+ */
+qint64 endDuringDownload(Site& site, std::unique_ptr<Engine>& engine, const QString& folder, int ms, bool withEngine)
+{
+    Delegate delegate;
+    delegate.onDownload = [&](WebView&, const QString& name) { return folder + u'/' + name; };
+    site.answer(u"/file"_s, "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=a.bin\r\n", QByteArray(50000, 'x'));
+    site.page(u"/files"_s, "<script>setInterval(() => { location.href = '/file'; }, 40)</script>");
+    auto view = std::make_unique<Shown>(engine->createView(service(u"leaving"_s), delegate));
+
+    const QObject context;
+    QElapsedTimer pageGone;
+    qint64 stayed = -1;
+#if __has_include(<QWebEngineView>)
+    const QWebEnginePage* page = view->window.findChild<QWebEngineView*>()->page();
+    QObject::connect(page, &QObject::destroyed, &context, [&] { pageGone.start(); });
+    QObject::connect(page->profile(), &QObject::destroyed, &context, [&] { stayed = pageGone.isValid() ? pageGone.elapsed() : -1; });
+#endif
+
+    QEventLoop loop;
+    bool asked = false;
+    site.onRequest = [&](const QString& path)
+    {
+        if (path != u"/file"_s || std::exchange(asked, true)) { return; }
+        QTimer::singleShot(ms, Qt::PreciseTimer, &loop, [&]
+        {
+            if (withEngine) { loop.quit(); return; } // Which goes only when there is no event loop any more.
+            view.reset();
+            engine->releaseProfile(u"leaving"_s);
+            QTimer::singleShot(200, &loop, &QEventLoop::quit);
+        });
+    };
+    view->view->load(site.url(u"/files"_s));
+    loop.exec();
+    site.onRequest = nullptr;
+    view.reset();
+    if (withEngine) { engine.reset(); }
+    return stayed;
 }
 
 QStringList processLines(qint64 pid, const QByteArray& key)
@@ -766,6 +816,24 @@ private slots:
         QCOMPARE(calls, 1);
         QTRY_COMPARE(calls, 2);
         QVERIFY(ok);
+    }
+
+    void removalFinishesAtTheNextStart()
+    {
+        // The app ends right after somebody has removed an app and its data.
+        const QString id = u"doomed-later"_s;
+        {
+            const Shown view(makeView(id));
+            LOAD(view, m_site->url(u"/hello"_s));
+            m_engine->deleteProfileData(id, {});
+        }
+        QVERIFY(makeView(u"untouched"_s));
+        m_engine.reset();
+        QVERIFY(QFileInfo::exists(folderOf(id)));
+        QVERIFY(startEngine());
+        QVERIFY(!QFileInfo::exists(folderOf(id)));
+        QVERIFY(QFileInfo::exists(folderOf(u"untouched"_s)));
+        QTRY_VERIFY(!QFileInfo::exists(m_folder->filePath(u"profiles/.trash"_s)));
     }
 
     // --- Drafts, unload, capture -------------------------------------------------------------------------------------
@@ -2107,6 +2175,46 @@ private slots:
         QTRY_COMPARE(m_delegate.finished.size(), m_delegate.downloads.size());
     }
 
+    void profileCanGoJustAsItsDownloadStarts()
+    {
+        m_used.insert(u"leaving"_s);
+        for (int round = 0; round < 16; ++round)
+        {
+            const qint64 stayed = endDuringDownload(*m_site, m_engine, m_folder->path(), round % 8, false);
+            QVERIFY2(stayed >= 50, qPrintable(QString::number(stayed)));
+        }
+    }
+
+    void appCanEndJustAsADownloadStarts()
+    {
+        // In a program of its own, because the app takes its pages down after its event loop.
+        QProcess app;
+        app.setProcessChannelMode(QProcess::ForwardedChannels);
+        app.start(QCoreApplication::applicationFilePath(), { EndSwitch });
+        QTRY_COMPARE_WITH_TIMEOUT(app.state(), QProcess::NotRunning, 60000);
+        QCOMPARE(app.exitStatus(), QProcess::NormalExit);
+        QCOMPARE(app.exitCode(), 0);
+    }
+
+    void memoryGoesBackAfterTheLastPage()
+    {
+#if defined(__GLIBC__) && !defined(__SANITIZE_ADDRESS__)
+        // Many small blocks, freed again, below one that is still in use: the C library keeps all of that for later.
+        constexpr int Blocks = 60000;
+        constexpr int BlockSize = 1000;
+        QList<void*> blocks;
+        for (int i = 0; i < Blocks; ++i) { blocks.append(std::memset(std::malloc(BlockSize), 1, BlockSize)); }
+        const auto last = qScopeGuard([block = std::malloc(BlockSize)] { std::free(block); });
+        for (void* block : std::as_const(blocks)) { std::free(block); }
+        const auto used = [] { return processLines(getpid(), "RssAnon:").value(1).toInt(); }; // In KB.
+        const int before = used();
+        { QVERIFY(makeView(u"small"_s)); }
+        QTRY_VERIFY2_WITH_TIMEOUT(before - used() > Blocks / 2, qPrintable(u"%1 KB, was %2"_s.arg(used()).arg(before)), 6000);
+#else
+        QSKIP("Only for glibc's own allocator.");
+#endif
+    }
+
     void pageCanGoJustAsItsScreenQuestionArrives()
     {
         if (cannotShare()) { QSKIP("This engine cannot share a screen on Wayland."); }
@@ -2175,6 +2283,23 @@ private:
     static QString url(const QUrl& address) { return address.toString(QUrl::RemovePath); }
 };
 
+int endWithDownloads()
+{
+    const QTemporaryDir folder;
+    Site site;
+    for (int round = 0; round < 10; ++round)
+    {
+        // Each with a folder of its own, since the engine closes the last one's files on other threads.
+        QString error;
+        std::unique_ptr<Engine> engine = Engine::create({ folder.filePath(QString::number(round)) }, &error);
+        if (!engine) { qWarning("%s", qPrintable(error)); return 1; }
+        const qint64 stayed = endDuringDownload(site, engine, folder.path(), round % 8, true);
+        if (stayed < 50) { qWarning("The profile stayed %lld ms.", stayed); return 1; }
+        runLoop(30);
+    }
+    return 0;
+}
+
 /** Read by AddressSanitizer. The engine is built without it: only overwritten memory shows that the engine still uses some that is freed. */
 extern "C" const char* __asan_default_options() { return "max_free_fill_size=65536:free_fill_byte=221"; }
 
@@ -2183,8 +2308,9 @@ int main(int argc, char** argv)
     Engine::prepareProcess(argc, argv);
     qputenv("QTWEBENGINE_CHROMIUM_FLAGS", qgetenv("QTWEBENGINE_CHROMIUM_FLAGS") + FakeDevices);
     QApplication app(argc, argv);
-    EngineViews tests;
     QApplication::setQuitOnLastWindowClosed(false);
+    if (QCoreApplication::arguments().contains(EndSwitch)) { return endWithDownloads(); }
+    EngineViews tests;
     // Inside the event loop, as in the app: a page is taken down in another way once there is none.
     int result = 1;
     QTimer::singleShot(0, &app, [&]

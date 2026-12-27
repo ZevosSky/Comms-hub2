@@ -169,6 +169,7 @@ HubApp::~HubApp()
     m_updates.reset();
     m_memory.reset();
     m_notifier.reset();
+    m_tray.reset();
 
     // Views: hosts give the page back, pop-outs take theirs with them, then the manager destroys the rest.
     if (m_main) { m_main->showPage(nullptr); }
@@ -186,9 +187,12 @@ HubApp::~HubApp()
     delete m_retired.data();
     m_main.reset();
 
-    // Profiles go with the engine, after the last view and before QApplication.
-    m_engine.reset();
     m_config->flush();
+
+    // Profiles go with the engine, after the last view and before QApplication. That can take a moment in which events
+    // still arrive. What is queued for this object would find most of it gone.
+    QCoreApplication::removePostedEvents(this);
+    m_engine.reset();
 }
 
 // ---------------------------------------------------------------------------------------------------------- lifetime
@@ -270,6 +274,7 @@ void HubApp::welcomeFromElectron()
 
 void HubApp::reveal()
 {
+    if (m_closing) { return; }
     m_startHidden = false;
     if (dockMode())
     {
@@ -956,7 +961,7 @@ void HubApp::sleepClosingPopups(const QString& id)
     const auto poll = std::make_shared<Poll>();
     const auto finish = [this, id, poll]()
     {
-        if (std::exchange(poll->done, true)) { return; }
+        if (m_closing || std::exchange(poll->done, true)) { return; }
         const Service* target = service(id);
         if (!target) { return; }
         if (poll->refused)

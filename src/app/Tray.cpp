@@ -58,7 +58,7 @@ void Tray::start(int waitMs)
     if (bus.isConnected())
     {
         auto* watcher = new QDBusServiceWatcher(TrayService, bus, QDBusServiceWatcher::WatchForRegistration, this);
-        connect(watcher, &QDBusServiceWatcher::serviceRegistered, this, &Tray::look);
+        connect(watcher, &QDBusServiceWatcher::serviceRegistered, this, [this]() { look(); emit appeared(); });
         if (waitMs > 0 && !bus.interface()->isServiceRegistered(TrayService))
         {
             m_wait.start(waitMs);

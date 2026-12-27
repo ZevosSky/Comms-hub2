@@ -99,6 +99,7 @@ HubApp::HubApp(HubOptions options, std::unique_ptr<Engine> engine)
         m_wake = std::make_unique<WakeWatcher>();
         m_motion = std::make_unique<DesktopMotion>();
         connect(m_tray.get(), &Tray::ready, this, &HubApp::onTrayReady);
+        connect(m_tray.get(), &Tray::appeared, this, [this]() { if (m_waitsForTray) { watchTray(); } });
         connect(m_tray.get(), &Tray::openRequested, this, &HubApp::enterFullMode);
         connect(m_tray.get(), &Tray::dockRequested, this, [this]() { if (dockMode()) { reveal(); } else { enterDockMode(); } });
         connect(m_tray.get(), &Tray::quitRequested, this, &HubApp::quit);
@@ -143,14 +144,7 @@ HubApp::HubApp(HubOptions options, std::unique_ptr<Engine> engine)
     m_foldTimer.setSingleShot(true);
     connect(&m_foldTimer, &QTimer::timeout, this, &HubApp::showFoldedToasts);
     m_trayGuard.setInterval(m_options.trayGuardMs);
-    connect(&m_trayGuard, &QTimer::timeout, this, [this]()
-    {
-        // The desktop's tray can go away while the app sits in it. Then the taskbar is the way back.
-        if (dockMode() || !m_main || m_main->isVisible()) { m_trayGuard.stop(); return; }
-        if (m_tray && m_tray->isActive()) { return; }
-        m_trayGuard.stop();
-        m_main->showMinimized();
-    });
+    connect(&m_trayGuard, &QTimer::timeout, this, &HubApp::watchTray);
     connect(m_engine.get(), &Engine::outdated, this, &HubApp::onEngineOutdated);
     m_quietTimer.setInterval(m_options.quietCheckMs);
     connect(&m_quietTimer, &QTimer::timeout, this, &HubApp::restartEngineWhenQuiet);
@@ -431,6 +425,7 @@ void HubApp::ensureMainWindow()
 void HubApp::showMainWindow()
 {
     m_trayGuard.stop();
+    m_waitsForTray = false;
     if (std::exchange(m_maximizeOnShow, false)) { m_main->showMaximized(); }
     else if (m_main->isMinimized()) { m_main->setWindowState(m_main->windowState() & ~Qt::WindowMinimized); }
     m_main->show();
@@ -505,7 +500,27 @@ void HubApp::onTrayReady(bool available)
     if (dockMode() || !m_main || m_main->isVisible() || !std::exchange(m_startHidden, false)) { return; }
     // Hidden was only possible as long as there is a way back.
     if (available) { m_trayGuard.start(); }
-    else { m_main->showMinimized(); }
+    else { goToTaskbar(); }
+}
+
+void HubApp::goToTaskbar()
+{
+    m_main->showMinimized();
+    m_waitsForTray = true;
+}
+
+void HubApp::watchTray()
+{
+    // The desktop's tray can go away while the app sits in it, on GNOME with every locked screen. Then the taskbar is the
+    // way back, until the tray returns. A window that somebody has opened since stays where it is.
+    const bool waits = m_waitsForTray && m_main && m_main->isMinimized();
+    if (dockMode() || !m_main || (m_main->isVisible() && !waits)) { m_trayGuard.stop(); return; }
+    const bool available = m_tray && m_tray->isActive();
+    if (!waits && !available) { goToTaskbar(); }
+    if (!waits || !available) { return; }
+    m_waitsForTray = false;
+    m_main->hide();
+    m_trayGuard.start();
 }
 
 void HubApp::onMainCloseRequested()
@@ -609,6 +624,7 @@ bool HubApp::eventFilter(QObject* watched, QEvent* event)
     case QEvent::WindowStateChange:
         if (watched == m_main.get())
         {
+            m_waitsForTray = m_waitsForTray && m_main->isMinimized();
             // Queued: the window has not finished changing yet.
             QMetaObject::invokeMethod(this, &HubApp::updateMemorySampling, Qt::QueuedConnection);
         }

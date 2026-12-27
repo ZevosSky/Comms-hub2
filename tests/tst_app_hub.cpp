@@ -559,6 +559,7 @@ private slots:
     void hiddenStartKnowsAtOnceThatThereIsNoTray();
     void livesInTheTray();
     void aTrayThatGoesAwayBringsTheWindowBack();
+    void aTrayThatReturnsTakesOnlyItsOwnWindowBack();
     void aLateTrayIsUsed();
     void theTitleBarIsOnTheScreen_data();
     void theTitleBarIsOnTheScreen();
@@ -1348,6 +1349,57 @@ void TestAppHub::aTrayThatGoesAwayBringsTheWindowBack()
     QVERIFY(tray.waitForFinished(5000));
     QTRY_VERIFY(hub.app->mainWindow()->isVisible());
     QVERIFY(hub.app->mainWindow()->isMinimized());
+#else
+    QSKIP("built without D-Bus");
+#endif
+}
+
+void TestAppHub::aTrayThatReturnsTakesOnlyItsOwnWindowBack()
+{
+#ifdef COMMSHUB_DBUS
+    if (QGuiApplication::platformName() != "xcb"_L1 || !QDBusConnection::sessionBus().isConnected()) { QSKIP("needs X11 and the dbus-daemon program"); }
+    // As GNOME does it with every locked screen.
+    QProcess tray;
+    const auto appears = [&tray]() { tray.start(QCoreApplication::applicationFilePath(), { u"--tray"_s }); return tray.waitForReadyRead(10000); };
+    const auto goes = [&tray]() { tray.kill(); return tray.waitForFinished(5000); };
+    QVERIFY(appears());
+    Fixture hub([](HubConfig& config) { config.settings.closeToTray = true; }, true, true, [](HubOptions& options) { options.trayGuardMs = 200; });
+    const MainWindow* window = hub.app->mainWindow();
+    for (int round = 0; round < 2; ++round) // Watched again afterwards.
+    {
+        QVERIFY(!window->isVisible());
+        QVERIFY(goes());
+        QTRY_VERIFY(window->isVisible() && window->isMinimized());
+        QTest::qWait(500);
+        QVERIFY(window->isVisible());
+        QVERIFY(appears());
+        QTRY_VERIFY(!window->isVisible());
+    }
+    // It comes back as a window, not into the taskbar.
+    hub.app->reveal();
+    QTest::qWait(500);
+    QVERIFY(window->isVisible() && !window->isMinimized());
+    hub.app->mainWindow()->close(); // Into the tray again.
+    QTRY_VERIFY(!window->isVisible());
+
+    // Opened in between, it stays, also minimised again by hand.
+    QVERIFY(goes());
+    QTRY_VERIFY(window->isVisible() && window->isMinimized());
+    hub.app->reveal();
+    QTRY_VERIFY(!window->isMinimized());
+    hub.app->mainWindow()->showMinimized();
+    QTRY_VERIFY(window->isMinimized());
+    QVERIFY(appears());
+    QTest::qWait(600);
+    QVERIFY(window->isVisible());
+
+    // Nobody touches a window that is open.
+    hub.app->reveal();
+    QTRY_VERIFY(!window->isMinimized());
+    QTest::qWait(300);
+    QVERIFY(goes());
+    QTest::qWait(500);
+    QVERIFY(window->isVisible() && !window->isMinimized());
 #else
     QSKIP("built without D-Bus");
 #endif

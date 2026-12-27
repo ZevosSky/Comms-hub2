@@ -183,6 +183,8 @@ private:
     void applyWindowMode(bool hidden);
     void ensureMainWindow();
     void showMainWindow();
+    void goToTaskbar();                      ///< A hidden window without a tray. Hidden again when that comes back.
+    void watchTray();
     void releaseMainWindow();
     void saveMainPlacement();
     void presentPage();
@@ -268,11 +270,12 @@ private:
 
     QTimer m_renderTimer;
     QTimer m_foldTimer;
-    QTimer m_trayGuard;                     ///< Runs while the app is only reachable through the tray.
+    QTimer m_trayGuard;                     ///< Runs while the app is only reachable through the tray, and while it waits for one.
     QTimer m_quietTimer;                    ///< Runs while the engine is outdated.
     int m_quietChecks = 0;                  ///< How many in a row found nobody in the app.
     QDateTime m_warnOutdatedAt;
     bool m_startHidden = false;
+    bool m_waitsForTray = false;            ///< The window is in the taskbar only because the tray went away.
     bool m_remindersExplained = false;      ///< Said once per run when a calendar falls asleep by itself.
     bool m_maximizeOnShow = false;
     bool m_updateAsked = false;             ///< The user pressed the button, so the outcome is announced.

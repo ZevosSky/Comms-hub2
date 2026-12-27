@@ -137,8 +137,20 @@ Chromium's sandbox stays on and there is no switch to turn it off, so do not run
 AppArmor profile it needs (`packaging/linux/apparmor-comms-hub-native`) where AppArmor understands it, version 4 and later.
 For a program in any other folder see "Build on Linux".
 
-A tray icon on GNOME needs the AppIndicator extension, which Ubuntu includes. Without a tray the app never hides: closing
-the window quits, and a hidden start shows up minimised. A tray that appears later is used from then on.
+## Day to day
+
+- **Quitting**, closing a pop-out, hiding or removing an app and changing its address ask first when something would be
+  lost: a call, an unsent message, something unsaved or a download. Logging out and shutting down never ask.
+- **A page that did not load** is tried again by itself: soon when there is no connection, otherwise every ten minutes, and
+  at once when the network changes or the PC wakes up. A page that hangs is replaced when you press Reload.
+- **A download** whose connection breaks goes on by itself if the connection is back within a minute.
+- **Ctrl+F** searches the page. Pressed again in the search bar, it goes to the page, for apps with a search of their own.
+- **Tray.** On GNOME a tray icon needs the AppIndicator extension, which Ubuntu includes. Without a tray the app never
+  hides: closing the window quits, and a hidden start shows up minimised. A tray that appears later is used from then on.
+  If the tray goes away while the window is hidden, as on GNOME when the screen is locked, the window waits in the taskbar
+  and is hidden again when the tray returns.
+- **Alerts on Windows.** Windows does not say which tray message was clicked. If two apps had one within ten seconds, a click
+  opens Comms Hub, but no app.
 
 ## Options
 
@@ -167,12 +179,14 @@ comms-hub [--hidden] [--profile-dir <path>] [--self-test] [--version] [--help]
 
 - `hub-config.json`: apps, settings, window position and remembered camera and microphone answers. Beside it lies
   `hub-config.good.json`, what the last good start has read. It is used when the first file is damaged or gone.
+  `hub-config.v2.json` (or a higher number) is what a newer Comms Hub had written before an older one wrote over it.
 - `icons`: pictures you chose for apps.
 - `profiles`: one browser profile per app, with its cookies and cache. **Whoever can read this folder can use your
   accounts.** On Linux only your user can open it.
 
-"Remove app" can delete that app's profile as well. If Comms Hub ends before that is done, it finishes at the next start.
-Uninstalling leaves the folder; delete it to remove everything.
+"Remove app" can delete that app's profile as well. The built-in apps have "Sign out and clear data" instead: they stay,
+but their data goes. Gmail, Calendar and Tasks share one sign-in and are signed out together. If Comms Hub ends before the
+data is deleted, it finishes at the next start. Uninstalling leaves the folder; delete it to remove everything.
 
 ## Security
 
@@ -182,8 +196,9 @@ The pages are treated as untrusted, even the ones you signed in to.
   exception is Google: the built-in Gmail, Calendar and Tasks share one, so that you sign in once.
 - **No way into the app.** Pages get no bridge to the program. One small script (`resources/guest.js`) watches for
   unsent text, running calls and streams you watch. The program asks it and treats the answer as a hint that can keep
-  the app from sleeping, nothing more: hiding the app always ends its page. It also holds back passkey and security-key
-  questions that a page asks before you have touched it. That is a courtesy, not a protection: a page can get around it.
+  the app from sleeping, or bring up a question before you close it, nothing more: no page can keep itself open. It also
+  holds back passkey and security-key questions that a page asks before you have touched it. That is a courtesy, not a
+  protection: a page can get around it.
   The program also asks a page whether it has drawn anything yet. The answer only decides the colour below the page.
 - **Permissions.** An app's own site may use the camera and microphone. Any other site inside it has to ask. "Always
   allow" makes a yes last; a Block always lasts. Sharing the screen asks every time. Only an app's own site can show
@@ -242,7 +257,8 @@ What it cannot do: protect you from a service itself, or from another program th
 - "Sleep" in the panel or in an app's menu does it at once, also while the app plays sound. While it is in a call or
   sharing, holds an unsent message or something unsaved, there is no "Sleep", but the reason stands in its place.
 - A sleeping app cannot send you alerts, and Calendar's reminders wait too: set it to "Stay awake for alerts" if you rely
-  on them. An app that is signed out has none to send: it sleeps even with "Stay awake for alerts", and says so.
+  on them. Such an app tells you once when it has been signed out for two minutes or did not load three times in a row. One
+  that is signed out has no alerts to send: it sleeps even with "Stay awake for alerts", and says so.
 - An app behind a separate sign-in, such as a company's, starts over once after it has been idle. Only then does Comms Hub
   know which site is the app's own; until then its alerts may be missing.
 - On Windows a site may ask you to sign in again after a sleep or a restart if you did not choose its "stay signed in". A
@@ -250,7 +266,6 @@ What it cannot do: protect you from a service itself, or from another program th
 - When Edge has updated itself, Comms Hub opens its pages again in the new version. It waits until nobody has used it for
   ten minutes and no page holds anything unsaved, a call, sound or a download. After a day without such a moment it asks you
   to restart it.
-- A page that hangs is replaced when you press Reload and it has not answered after two seconds.
 - The dock and the full window never exist at the same time, and only the theme in use is in memory. Dialogs, the find bar
   and the update check exist while they are in use.
 - Lists that a page could fill (notifications, questions, pop-outs, waiting messages) all have a limit.

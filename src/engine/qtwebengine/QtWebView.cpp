@@ -404,6 +404,11 @@ void QtWebView::focusPage()
     m_live->view().setFocus(Qt::OtherFocusReason);
 }
 
+void QtWebView::leaveFullScreen()
+{
+    m_live->leaveFullScreen();
+}
+
 void QtWebView::setBackground(bool background)
 {
     // Hidden, not frozen: timers slow down, drawing and its memory go, but sockets and notifications keep working.

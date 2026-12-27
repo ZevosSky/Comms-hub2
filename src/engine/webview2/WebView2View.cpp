@@ -541,7 +541,7 @@ void View::watch(Host* host)
         // Hidden without having been hidden itself. The engine keeps the picture of a page that gave way to another one.
         if (host == m_host && !shown && !host->isHidden()) { m_ground->setWindowGone(); }
         // The app switched to another page or hid its window: full screen must not stay behind.
-        if (host == m_host && !shown) { leaveFullScreen(); }
+        if (host == m_host && !shown && !m_hostSteppedAside) { leaveFullScreen(); }
         if (host == activeHost()) { updateVisibility(); }
     });
     connect(host, &Host::keyboardEntered, this, [this, host](Qt::FocusReason reason)
@@ -679,6 +679,9 @@ void View::onFullScreenChanged()
         if (!now || now->type() != Qt::Dialog || own->windowHandle()->isAncestorOf(now, QWindow::IncludeTransients)) { return; }
         later([this] { leaveFullScreen(); });
     });
+    m_hostSteppedAside = true;
+    emit fullScreenChanged(true);
+    m_hostSteppedAside = false;
 }
 
 void View::leaveFullScreen()
@@ -697,6 +700,7 @@ void View::closeFullScreen()
     Host* const old = m_fullScreen.release();
     old->disconnect(this);
     attach();
+    emit fullScreenChanged(false);                          // Before that window goes, so that the keyboard stays with this program.
     old->hide();
     old->deleteLater();
     focusPage();

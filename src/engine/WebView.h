@@ -124,6 +124,8 @@ public:
     virtual void find(const QString& text, bool forward) = 0; ///< Empty text clears the highlight.
     virtual void openDevTools() = 0;
     virtual void focusPage() = 0;
+    /** Ends full screen, if the page is in it. The page is back in its host when this returns. */
+    virtual void leaveFullScreen() {}
 
     /**
      * Forgets the camera and microphone answers for the page shown now: the next request is asked about again. A capture that
@@ -154,6 +156,8 @@ signals:
     void audibleChanged(bool audible);
     void zoomChanged(double factor);                  ///< The user zoomed with Ctrl+wheel.
     void findResult(int active, int total);
+    /** The page has got a window of its own for full screen, or is about to lose it. Its host may hide meanwhile. */
+    void fullScreenChanged(bool on);
 };
 
 } // namespace hub

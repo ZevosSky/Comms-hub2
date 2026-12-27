@@ -28,6 +28,7 @@ protected:
 
 private:
     QLabel m_notice;
+    bool m_hadKeyboard = false;                             ///< The desktop is done with showing the window.
 };
 
 } // namespace hub

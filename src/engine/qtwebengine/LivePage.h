@@ -131,6 +131,7 @@ public:
 
     /** `origin`: who asked for it, which can be a frame of another site. */
     void setFullScreen(bool on, const QUrl& origin = {});
+    void leaveFullScreen();                                ///< Tells the page as well.
     bool isFullScreen() const { return m_fullScreen != nullptr; }
     void openDevTools();
 

@@ -50,6 +50,7 @@ public:
     void find(const QString& text, bool forward) override;
     void openDevTools() override;
     void focusPage() override;
+    void leaveFullScreen() override;
     void forgetPermissions() override;
     void setBackground(bool background) override;
     void queryGuestState(bool askUnload, int timeoutMs, std::function<void(GuestState)> callback) override;

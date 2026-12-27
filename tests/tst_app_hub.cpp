@@ -1154,6 +1154,12 @@ void TestAppHub::remembersABlock()
     QVERIFY(hub.app->snapshot().find(u"one"_s)->hasRememberedPermissions);
     hub.app->resetPermissions(u"one"_s);
     QVERIFY(!hub.app->snapshot().find(u"one"_s)->hasRememberedPermissions);
+    QCOMPARE(hub.page(u"one"_s)->forgotten, 1); // Its engine keeps answers too, also when nothing is written down.
+    const Page* popup = hub.popup(u"one"_s, QUrl(u"https://one.example.com/call"_s));
+    QVERIFY(popup);
+    hub.app->resetPermissions(u"one"_s);
+    QCOMPARE(hub.page(u"one"_s)->forgotten, 2);
+    QCOMPARE(popup->forgotten, 1);
     QVERIFY(!hub.ask(u"one"_s, other, Permission::Microphone).has_value());
     QVERIFY(press(u"Not now"_s));
     QTRY_COMPARE(openQuestions().size(), 0);
@@ -1186,6 +1192,7 @@ void TestAppHub::alwaysAsksForTheScreen()
         QVERIFY(!hub.ask(u"one"_s, OneHome, Permission::ScreenCapture).has_value());
         QTRY_COMPARE(openQuestions().size(), 1);
         QVERIFY(!openQuestions().first()->checkBox());
+        QVERIFY(openQuestions().first()->informativeText().contains("or by a page inside it"_L1));
         QCOMPARE(openQuestions().first()->defaultButton()->text(), u"Don't share"_s);
         QVERIFY(press(u"Share"_s));
         QCOMPARE(hub.lastAnswer(), std::optional(true));

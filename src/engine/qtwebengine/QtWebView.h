@@ -9,6 +9,8 @@
 #include "engine/qtwebengine/GuestQuery.h"
 
 #include <QElapsedTimer>
+#include <QList>
+#include <QWebEnginePermission>
 
 #include <memory>
 
@@ -18,7 +20,6 @@ class QWebEngineDesktopMediaRequest;
 class QWebEngineFullScreenRequest;
 class QWebEngineLoadingInfo;
 class QWebEngineNewWindowRequest;
-class QWebEnginePermission;
 
 namespace hub
 {
@@ -48,6 +49,7 @@ public:
     void find(const QString& text, bool forward) override;
     void openDevTools() override;
     void focusPage() override;
+    void forgetPermissions() override;
     void setBackground(bool background) override;
     void queryGuestState(bool askUnload, int timeoutMs, std::function<void(GuestState)> callback) override;
     QList<qint64> processIds() const override;
@@ -66,6 +68,7 @@ private:
     void handleSignIn(const QUrl& url, QAuthenticator& answer, const QString& proxyHost);
     void handleFullScreen(QWebEngineFullScreenRequest request);
     void handlePermission(const QWebEnginePermission& permission);
+    void answerCapture(const QWebEnginePermission& permission, bool allow, bool isRule);
     void setHandingOver(bool now);
     void handleScreenShare(const QWebEngineDesktopMediaRequest& request);
     /** Asks the delegate. `settle` runs at most once, and only while this page still shows the document that asked. */
@@ -79,6 +82,8 @@ private:
     RateLimiter m_signIns { 3, 60000 };
     RateLimiter m_screenShares { 5, 60000 };
     QElapsedTimer m_clock;
+    QList<QWebEnginePermission> m_captures;    ///< Camera and microphone: what the engine now allows without a question.
+    QList<QWebEnginePermission> m_capturesOnce; ///< The same, but only as long as this document is shown.
     double m_zoom = 1.0;
     int m_document = 0;          ///< Counts main-frame documents, to recognise answers that come too late.
     bool m_loading = false;

@@ -13,6 +13,7 @@
 
 #include <QAction>
 #include <QAuthenticator>
+#include <QMessageBox>
 #include <QWebEngineCertificateError>
 #include <QWebEngineClientCertificateSelection>
 #include <QWebEngineDesktopMediaRequest>
@@ -109,24 +110,48 @@ struct WindowOffer
     bool used = false;
 };
 
-/** One permission question. Dropping it unanswered is a no. */
-class Answer
+/**
+ * One permission question. Destroying it unanswered is a no. The view owns it and not whoever has to answer: the engine's
+ * request to share the screen reaches for its page when its last copy goes, so no copy may outlive the page.
+ */
+class Answer final : public QObject
 {
 public:
-    Answer(QObject* context, std::function<void(bool)> settle) : m_context(context), m_settle(std::move(settle)) {}
-    ~Answer() { give(false); }
-    Q_DISABLE_COPY_MOVE(Answer)
+    Answer(QObject& owner, std::function<void(bool)> settle) : QObject(&owner), m_settle(std::move(settle)) {}
+    ~Answer() override { give(false); }
 
     void give(bool allow)
     {
-        const std::function<void(bool)> settle = std::exchange(m_settle, nullptr);
-        if (settle && m_context) { settle(allow); }
+        if (const std::function<void(bool)> settle = std::exchange(m_settle, nullptr)) { settle(allow); }
     }
 
 private:
-    QPointer<QObject> m_context; ///< Gone once the view is: the engine has then dropped the request itself.
     std::function<void(bool)> m_settle;
 };
+
+/** Whether the engine will find no screen to share. It judges by the same two variables, whatever Qt itself draws with. */
+bool sharingNeedsPipeWire()
+{
+#ifdef COMMSHUB_NO_PIPEWIRE
+    return qgetenv("XDG_SESSION_TYPE").startsWith("wayland") && qEnvironmentVariableIsSet("WAYLAND_DISPLAY");
+#else
+    return false;
+#endif
+}
+
+void explainMissingPipeWire(QWidget& parent, const QString& serviceName)
+{
+    if (parent.findChild<QMessageBox*>(u"noPipeWire"_s)) { return; }
+    auto* box = new QMessageBox(QMessageBox::Information, u"Share your screen"_s, u"%1 can't share your screen here"_s.arg(serviceName),
+        QMessageBox::Ok, &parent);
+    box->setObjectName(u"noPipeWire"_s);
+    box->setTextFormat(Qt::PlainText);
+    box->setInformativeText(u"This desktop uses Wayland, where sharing needs PipeWire, and the browser engine in this copy of "
+                             "Comms Hub was built without it. To share your screen, open the app in your web browser."_s);
+    box->setAttribute(Qt::WA_DeleteOnClose);
+    box->setWindowModality(Qt::WindowModal);
+    box->show();
+}
 
 } // namespace
 
@@ -142,7 +167,8 @@ QtWebView::QtWebView(std::shared_ptr<ProfileHost> profile, const Service& servic
 
 QtWebView::~QtWebView()
 {
-    // Nothing that is still under way may call back from here on, not even while the page is being destroyed.
+    // Nothing that is still under way may call back from here on, not even while the page is being destroyed. Questions
+    // that are still open end here with a no.
     m_async.reset();
     LivePage::retire(std::move(m_live));
 }
@@ -307,6 +333,8 @@ void QtWebView::commit()
     m_live->noteCommit();
     m_live->page().documentChanged();
     m_live->setFullScreen(false);
+    // The engine would carry them over to the next page of the same site.
+    for (const QWebEnginePermission& permission : std::exchange(m_capturesOnce, {})) { permission.reset(); }
     // Older engines forget the zoom when the page changes to another site.
     if (!qFuzzyCompare(m_live->page().zoomFactor(), m_zoom)) { m_live->page().setZoomFactor(m_zoom); }
     emit navigationCommitted(url());
@@ -432,16 +460,18 @@ void QtWebView::handleFullScreen(QWebEngineFullScreenRequest request)
         return;
     }
     request.accept();
-    m_live->setFullScreen(request.toggleOn());
+    m_live->setFullScreen(request.toggleOn(), request.origin());
 }
 
 void QtWebView::ask(const QUrl& origin, Permission permission, std::function<void(bool)> settle)
 {
-    const auto answer = std::make_shared<Answer>(m_async.get(), std::move(settle));
-    m_delegate.permission(*this, origin, permission, [answer, self = QPointer<QtWebView>(this), document = m_document](bool allow)
+    const QPointer<Answer> answer(new Answer(*m_async, std::move(settle)));
+    // Goes with the last copy of the function below, so forgetting the question answers it.
+    const std::shared_ptr<void> dropped(nullptr, [answer](void*) { delete answer; });
+    m_delegate.permission(*this, origin, permission, [this, answer, dropped, document = m_document](bool allow)
     {
-        // After a navigation the yes was meant for a page that is gone.
-        answer->give(allow && self && self->m_document == document);
+        // After a navigation the yes was meant for a page that is gone. While there is an Answer, there is a view.
+        if (answer) { answer->give(allow && m_document == document); }
     });
 }
 
@@ -463,11 +493,47 @@ void QtWebView::handlePermission(const QWebEnginePermission& permission)
         permission.deny();
         return;
     }
-    ask(permission.origin(), *known, [permission](bool allow)
+    if (*known == Permission::Notifications || *known == Permission::ClipboardRead)
     {
-        if (allow) { permission.grant(); }
-        else { permission.deny(); }
-    });
+        ask(permission.origin(), *known, [permission](bool allow)
+        {
+            if (allow) { permission.grant(); }
+            else { permission.deny(); }
+        });
+        return;
+    }
+    const auto isRule = std::make_shared<bool>(true);
+    ask(permission.origin(), *known, [this, permission, isRule](bool allow) { answerCapture(permission, allow, *isRule); });
+    *isRule = false; // Whoever answers from now on answers for the user.
+}
+
+/**
+ * The engine keeps an answer for as long as the frame exists. That is too long for a no, because the user may want to say
+ * yes at the next call, and for a yes the user gave once: after the call the site could start again unseen. So these are
+ * taken back at once, and what has begun goes on. Only a capture by the page's own site would end with it, hence the
+ * second list. A rule may stay, or the page would lose the names of the devices.
+ */
+void QtWebView::answerCapture(const QWebEnginePermission& permission, bool allow, bool isRule)
+{
+    if (allow) { permission.grant(); }
+    else { permission.deny(); }
+
+    const QString page = url::originOf(url()); // Empty in a window that has been opened without an address.
+    const bool byPage = page.isEmpty() || page == url::originOf(permission.origin());
+    if (allow && isRule)
+    {
+        // Of frames that are gone.
+        m_captures.removeIf([](const QWebEnginePermission& one) { return one.state() != QWebEnginePermission::State::Granted; });
+        m_captures.append(permission);
+    }
+    else if (allow && byPage) { m_capturesOnce.append(permission); }
+    else { permission.reset(); }
+}
+
+void QtWebView::forgetPermissions()
+{
+    for (const QWebEnginePermission& permission : std::exchange(m_captures, {})) { permission.reset(); }
+    for (const QWebEnginePermission& permission : std::exchange(m_capturesOnce, {})) { permission.reset(); }
 }
 
 /**
@@ -500,7 +566,12 @@ void QtWebView::handleScreenShare(const QWebEngineDesktopMediaRequest& request)
         request.cancel();
         return;
     }
-    // Settling never runs once m_async is gone, so `this` is alive in there.
+    if (sharingNeedsPipeWire())
+    {
+        request.cancel();
+        if (m_live->view().isVisible()) { explainMissingPipeWire(m_live->container(), m_live->serviceName()); }
+        return;
+    }
     ask(origin, Permission::ScreenCapture, [this, request, origin](bool allow)
     {
         if (!allow || ScreenPicker::isOpenIn(*m_live->container().window()))

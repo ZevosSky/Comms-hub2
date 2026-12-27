@@ -107,6 +107,8 @@ void PermissionBroker::request(const Request& request, std::function<void(bool)>
                                     : u"Requested by %1, which is not part of this app's own site."_s.arg(origin);
     if (screen)
     {
+        // Qt WebEngine does not say which of the two it is.
+        if (request.owned) { question.detail = u"Requested by the page at %1, or by a page inside it."_s.arg(origin); }
         // Sharing needs a fresh yes every time, so there is nothing to remember.
         question.buttons = { u"Share"_s, u"Don't share"_s };
         question.safeButton = 1;

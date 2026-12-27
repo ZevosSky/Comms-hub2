@@ -70,6 +70,7 @@ public:
     int reloads = 0;
     int hardReloads = 0;
     int questions = 0;
+    int forgotten = 0;
     QList<double> zooms;
     QList<bool> backgrounds;
 
@@ -123,6 +124,7 @@ public:
     void find(const QString&, bool) override {}
     void openDevTools() override {}
     void focusPage() override {}
+    void forgetPermissions() override { ++forgotten; }
     void setBackground(bool background) override { backgrounds.append(background); }
     void queryGuestState(bool askUnload, int, std::function<void(GuestState)> callback) override
     {

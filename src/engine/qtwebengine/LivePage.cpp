@@ -14,7 +14,11 @@
 #include <QContextMenuEvent>
 #include <QCoreApplication>
 #include <QDialog>
+#include <QInputDialog>
 #include <QKeyEvent>
+#include <QLabel>
+#include <QMessageBox>
+#include <QThread>
 #include <QVBoxLayout>
 #include <QWebEngineNavigationRequest>
 #include <QtWebEngineCoreVersion>
@@ -71,6 +75,19 @@ GuestPage::GuestPage(LivePage& live, QWebEngineProfile& profile) : QWebEnginePag
 {
     m_clock.start();
     connect(this, &QWebEnginePage::navigationRequested, this, &GuestPage::checkNavigation);
+}
+
+void GuestPage::empty()
+{
+    m_isEmpty = true;
+    setVisible(false); // The engine empties no page that is in view.
+    setLifecycleState(LifecycleState::Discarded);
+}
+
+bool GuestPage::event(QEvent* event)
+{
+    // The calls that are queued for the page itself, such as a question to share the screen, are about the site that is gone.
+    return (m_isEmpty && event->type() == QEvent::MetaCall) || QWebEnginePage::event(event);
 }
 
 void GuestPage::checkNavigation(QWebEngineNavigationRequest& request)
@@ -132,16 +149,38 @@ bool GuestPage::mayShowMessage()
     return !m_messagesMuted;
 }
 
+bool GuestPage::isOwnOrigin(const QUrl& origin) const
+{
+    const QString site = url::originOf(origin);
+    return !site.isEmpty() && site == url::originOf(url());
+}
+
+/** First line of a box. A foreign frame, often an advert, must not pass for the app the user is signed in to. */
+QString GuestPage::speaker(const QUrl& origin) const
+{
+    const QString site = url::originOf(origin);
+    if (isOwnOrigin(origin)) { return site; }
+    return site.isEmpty() ? u"A page inside %1"_s.arg(m_live.serviceName()) : u"%1, a page inside %2,"_s.arg(site, m_live.serviceName());
+}
+
+bool GuestPage::showMessage(const QString& heading, const QString& message, QMessageBox::StandardButtons buttons)
+{
+    QMessageBox box(QMessageBox::NoIcon, m_live.serviceName(), heading, buttons, &m_live.container());
+    box.setInformativeText(message.left(MaxMessageLength));
+    for (QLabel* label : box.findChildren<QLabel*>()) { label->setTextFormat(Qt::PlainText); }
+    return box.exec() == QMessageBox::Ok;
+}
+
 void GuestPage::javaScriptAlert(const QUrl& origin, const QString& message)
 {
     const LivePage::Busy busy(m_live);
-    if (mayShowMessage()) { QWebEnginePage::javaScriptAlert(origin, message.left(MaxMessageLength)); }
+    if (mayShowMessage()) { showMessage(u"%1 says:"_s.arg(speaker(origin)), message, QMessageBox::Ok); }
 }
 
 bool GuestPage::javaScriptConfirm(const QUrl& origin, const QString& message)
 {
     const LivePage::Busy busy(m_live);
-    if (mayShowMessage()) { return QWebEnginePage::javaScriptConfirm(origin, message.left(MaxMessageLength)); }
+    if (mayShowMessage()) { return showMessage(u"%1 asks:"_s.arg(speaker(origin)), message, QMessageBox::Ok | QMessageBox::Cancel); }
     // "Leave this page?" comes through here as well. A page that has been silenced must not hold the user there.
     static const QString leave = QCoreApplication::translate("QWebEnginePage",
         "Are you sure you want to leave this page? Changes that you made may not be saved.");
@@ -151,8 +190,26 @@ bool GuestPage::javaScriptConfirm(const QUrl& origin, const QString& message)
 bool GuestPage::javaScriptPrompt(const QUrl& origin, const QString& message, const QString& defaultValue, QString* result)
 {
     const LivePage::Busy busy(m_live);
-    return mayShowMessage()
-        && QWebEnginePage::javaScriptPrompt(origin, message.left(MaxMessageLength), defaultValue.left(MaxMessageLength), result);
+    if (!mayShowMessage()) { return false; }
+    if (!isOwnOrigin(origin))
+    {
+        // What is typed goes to whoever asks, and "Session expired. Password:" is easily asked.
+        showMessage(u"%1 asked you to type something."_s.arg(speaker(origin)),
+            u"Comms Hub refused, because the answer might not go to %1."_s.arg(m_live.serviceName()), QMessageBox::Ok);
+        return false;
+    }
+    QInputDialog box(&m_live.container());
+    box.setWindowTitle(m_live.serviceName());
+    box.setLabelText(u"%1 asks:\n\n%2"_s.arg(speaker(origin), message.left(MaxMessageLength)));
+    for (QLabel* label : box.findChildren<QLabel*>())
+    {
+        label->setTextFormat(Qt::PlainText);
+        label->setWordWrap(true);
+    }
+    box.setTextValue(defaultValue.left(MaxMessageLength));
+    if (box.exec() != QDialog::Accepted) { return false; }
+    *result = box.textValue();
+    return true;
 }
 
 void GuestPage::javaScriptConsoleMessage(JavaScriptConsoleMessageLevel, const QString&, int, const QString&)
@@ -224,8 +281,12 @@ LivePage::~LivePage()
 
 LivePage::Busy::~Busy()
 {
-    // Not deleted here: the engine code that made the call still has to return through its own objects.
-    if (--m_page.m_calls == 0 && m_page.m_retired) { m_page.deleteLater(); }
+    if (--m_page.m_calls > 0 || !std::exchange(m_page.m_retired, false)) { return; } // Once: another call may still come.
+    // Not ended here: the engine code that made the call still has to return through its own objects. With deleteLater(),
+    // because that works even when the program is ending and no other queued call would arrive.
+    auto* returned = new QObject;
+    connect(returned, &QObject::destroyed, [page = &m_page] { end(std::unique_ptr<LivePage>(page)); });
+    returned->deleteLater();
 }
 
 void LivePage::retire(std::unique_ptr<LivePage> page)
@@ -237,21 +298,40 @@ void LivePage::retire(std::unique_ptr<LivePage> page)
     page->setFullScreen(false);
     page->m_container->hide();
     page->m_container->setParent(nullptr);
-    if (page->m_calls == 0) { return; } // Destroyed with the parameter.
+    if (page->m_calls == 0)
+    {
+        end(std::move(page));
+        return;
+    }
 
     page->m_retired = true;
     // An open dialog is what keeps the call from returning. All of them belong to the page's widget.
     for (QDialog* dialog : page->m_container->findChildren<QDialog*>()) { dialog->reject(); }
     // Nothing is stopped or loaded here: the engine may be in the middle of just that.
-    static_cast<void>(page.release()); // The last Busy deletes it.
+    static_cast<void>(page.release()); // The last Busy ends it.
 }
 
-void LivePage::setFullScreen(bool on)
+/**
+ * Qt WebEngine announces a download with a queued call that uses the page without asking whether it still exists. So the
+ * page is emptied first, so that nothing new can be queued, and destroyed after such a call has arrived.
+ */
+void LivePage::end(std::unique_ptr<LivePage> page)
+{
+    // Dialogs and menus go with these, and with them the engine's requests, which need the page as it is.
+    page->m_view.reset();
+    page->m_container.reset();
+    // Without an event loop no queued call arrives any more, and the profile must not outlive the engine.
+    if (QThread::currentThread()->loopLevel() == 0) { return; }
+    page->m_page->empty();
+    page.release()->deleteLater();
+}
+
+void LivePage::setFullScreen(bool on, const QUrl& origin)
 {
     if (on == isFullScreen()) { return; }
     if (on)
     {
-        m_fullScreen = std::make_unique<FullScreenWindow>(*m_view, *m_container, url::originOf(m_page->url()));
+        m_fullScreen = std::make_unique<FullScreenWindow>(*m_view, *m_container, url::originOf(origin));
         connect(m_fullScreen.get(), &FullScreenWindow::leaveRequested, this, [this]
         {
             m_page->triggerAction(QWebEnginePage::ExitFullScreen);

@@ -4,9 +4,9 @@
  *
  * SECURITY CONTRACT, for every implementation:
  *  - The engine sandbox is never disabled. No --no-sandbox, no remote debugging port, no file access from pages.
- *  - Nothing native is exposed to page script: no host objects, no web channel, no message handler. guest.js observes
- *    and holds back sign-in dialogs nobody asked for; its answer is PULLED with queryGuestState() and treated as
- *    untrusted (bounded, type-checked).
+ *  - Nothing native is exposed to page script: no host objects, no web channel, no message handler. guest.js observes;
+ *    its answer is PULLED with queryGuestState() and treated as untrusted (bounded, type-checked). It also holds back
+ *    sign-in dialogs nobody asked for. That is for the user's peace, not for security: a page can get around it.
  *  - A page that is not on screen never opens a dialog: HTTP sign-in is refused, certificates are never offered.
  *  - Requests the page makes (window, permission, external scheme) go to the delegate; no delegate means deny.
  *
@@ -75,6 +75,9 @@ public:
     virtual void newWindow(WebView& source, std::shared_ptr<NewWindowRequest> request) = 0;
     /**
      * answer(true) grants. May be answered later, at most once; never answering denies when the view goes.
+     * Camera and microphone: a yes given before this returns is a rule and may stand for the same request later. A yes
+     * given later is meant for one use: the next request is asked about again. Qt WebEngine cannot do that for the page's
+     * own site, where it would end what is running, so there it lasts until the next page.
      * Notifications are also asked about before a page loads, so that must never open a dialog. For ScreenCapture the
      * engine lets the user pick what to share after a yes.
      */
@@ -118,6 +121,12 @@ public:
     virtual void find(const QString& text, bool forward) = 0; ///< Empty text clears the highlight.
     virtual void openDevTools() = 0;
     virtual void focusPage() = 0;
+
+    /**
+     * Forgets the camera and microphone answers for the page shown now: the next request is asked about again. A capture that
+     * is running may go on until the page ends it or is reloaded. For an engine that keeps no answers this is nothing.
+     */
+    virtual void forgetPermissions() {}
 
     /** In the background a page keeps running (messages still arrive) but the engine trims its memory. */
     virtual void setBackground(bool background) = 0;

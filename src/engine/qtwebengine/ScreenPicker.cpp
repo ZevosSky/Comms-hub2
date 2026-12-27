@@ -40,7 +40,7 @@ ScreenPicker::ScreenPicker(const QWebEngineDesktopMediaRequest& request, const Q
     bold.setBold(true);
     heading->setFont(bold);
     layout->addWidget(heading);
-    auto* detail = new QLabel(u"Requested by %1. Choose what it may see."_s.arg(origin), this);
+    auto* detail = new QLabel(u"Requested by the page at %1, or by a page inside it. Choose what it may see."_s.arg(origin), this);
     detail->setTextFormat(Qt::PlainText);
     detail->setWordWrap(true);
     layout->addWidget(detail);

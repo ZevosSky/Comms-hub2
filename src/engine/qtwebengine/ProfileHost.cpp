@@ -10,6 +10,7 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QFileInfo>
+#include <QHash>
 #include <QLibraryInfo>
 #include <QLocale>
 #include <QRegularExpression>
@@ -69,25 +70,14 @@ QStringList userLanguages()
     return languages.isEmpty() ? QStringList { u"en-US"_s, u"en"_s } : languages;
 }
 
-/** Installed Hunspell dictionaries (*.bdic) for the user's languages. Qt WebEngine ships none itself. */
-QStringList spellCheckLanguages()
+/** Where Qt WebEngine looks for Hunspell dictionaries (*.bdic). It ships none itself. */
+QStringList dictionaryFolders()
 {
-    QStringList folders { QCoreApplication::applicationDirPath() + "/qtwebengine_dictionaries"_L1,
-                          QLibraryInfo::path(QLibraryInfo::DataPath) + "/qtwebengine_dictionaries"_L1 };
-    // Qt WebEngine looks nowhere else once this is set.
-    if (const QString chosen = qEnvironmentVariable("QTWEBENGINE_DICTIONARIES_PATH"); !chosen.isEmpty()) { folders = { chosen }; }
-
-    QStringList installed;
-    for (const QString& folder : std::as_const(folders))
-    {
-        for (const QFileInfo& file : QDir(folder).entryInfoList({ u"*.bdic"_s }, QDir::Files)) { installed.append(file.completeBaseName()); }
-    }
-    QStringList wanted;
-    for (const QString& language : userLanguages())
-    {
-        if (installed.contains(language) && !wanted.contains(language)) { wanted.append(language); }
-    }
-    return wanted;
+    // It looks nowhere else once this is set.
+    if (const QString chosen = qEnvironmentVariable("QTWEBENGINE_DICTIONARIES_PATH"); !chosen.isEmpty()) { return { chosen }; }
+    return { QCoreApplication::applicationDirPath() + "/qtwebengine_dictionaries"_L1,
+             QLibraryInfo::path(QLibraryInfo::DataPath) + "/qtwebengine_dictionaries"_L1,
+             u"/usr/share/hunspell-bdic"_s }; // Debian's and Ubuntu's own place.
 }
 
 void configure(QWebEngineSettings& settings)
@@ -139,8 +129,34 @@ void configure(QWebEngineSettings& settings)
 
 } // namespace
 
-ProfileHost::ProfileHost(const QString& name, const QString& folder, const QString& guestScript, bool freshStart)
-    : m_profile(createProfile(name, folder)), m_notices(std::make_unique<QObject>())
+QStringList dictionariesFor(const QStringList& languages, const QStringList& folders)
+{
+    // Languages are named "en-US", the files of most distributions "en_US". The engine wants the name of the file.
+    QHash<QString, QString> installed;
+    for (const QString& folder : folders)
+    {
+        for (const QFileInfo& file : QDir(folder).entryInfoList({ u"*.bdic"_s }, QDir::Files))
+        {
+            const QString name = file.completeBaseName();
+            installed.insert(QString(name).replace(u'_', u'-'), name);
+        }
+    }
+    QStringList wanted;
+    for (const QString& language : languages)
+    {
+        if (const QString name = installed.value(language); !name.isEmpty() && !wanted.contains(name)) { wanted.append(name); }
+    }
+    return wanted;
+}
+
+std::shared_ptr<ProfileHost> ProfileHost::open(const QString& name, const QString& folder, const QString& guestScript, bool freshStart)
+{
+    std::unique_ptr<QWebEngineProfile> profile = createProfile(name, folder);
+    return profile ? std::shared_ptr<ProfileHost>(new ProfileHost(std::move(profile), guestScript, freshStart)) : nullptr;
+}
+
+ProfileHost::ProfileHost(std::unique_ptr<QWebEngineProfile> profile, const QString& guestScript, bool freshStart)
+    : m_profile(std::move(profile)), m_notices(std::make_unique<QObject>())
 {
     m_profile->setPersistentPermissionsPolicy(QWebEngineProfile::PersistentPermissionsPolicy::AskEveryTime);
     m_profile->setHttpCacheType(QWebEngineProfile::DiskHttpCache);
@@ -157,9 +173,9 @@ ProfileHost::ProfileHost(const QString& name, const QString& folder, const QStri
     m_defaultUserAgent = m_profile->httpUserAgent().remove(engineToken).simplified();
     m_profile->setHttpUserAgent(m_defaultUserAgent);
 
-    if (const QStringList languages = spellCheckLanguages(); !languages.isEmpty())
+    if (const QStringList dictionaries = dictionariesFor(userLanguages(), dictionaryFolders()); !dictionaries.isEmpty())
     {
-        m_profile->setSpellCheckLanguages(languages);
+        m_profile->setSpellCheckLanguages(dictionaries);
         m_profile->setSpellCheckEnabled(true);
     }
 

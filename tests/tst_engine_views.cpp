@@ -13,6 +13,7 @@
 #include <QDialog>
 #include <QDir>
 #include <QElapsedTimer>
+#include <QEventLoop>
 #include <QFile>
 #include <QLabel>
 #include <QLineEdit>
@@ -21,6 +22,7 @@
 #include <QMessageBox>
 #include <QNetworkInterface>
 #include <QPushButton>
+#include <QScopeGuard>
 #include <QSet>
 #include <QSignalSpy>
 #include <QSslCertificate>
@@ -35,6 +37,8 @@
 #include <QTimer>
 #include <QVBoxLayout>
 #if __has_include(<QWebEngineView>)
+#include "engine/qtwebengine/ProfileHost.h"
+
 #include <QWebEnginePage>
 #include <QWebEngineSettings>
 #include <QWebEngineView>
@@ -55,6 +59,9 @@ namespace
 {
 
 constexpr int LoadMs = 15000;
+
+/** A camera and a microphone that Chromium plays itself: the tests ask for them, and most machines have neither. */
+constexpr char FakeDevices[] = " --use-fake-device-for-media-stream";
 
 /** Made for this test only: a certificate for 127.0.0.1 that nobody vouches for. */
 constexpr char TestKey[] =
@@ -101,6 +108,7 @@ public:
     void useTls() { m_scheme = u"https"_s; }
     void delay(const QString& path, int ms) { m_delays.insert(path, ms); }
     QByteArray request(const QString& path) const { return m_requests.value(path); }
+    std::function<void(const QString& path)> onRequest;
 
 private:
     struct Answer { QByteArray head; QByteArray body; };
@@ -119,6 +127,7 @@ private:
         const QByteArray request = socket.readAll();
         const QString path = QString::fromUtf8(request.split(' ').value(1));
         m_requests.insert(path, request);
+        if (onRequest) { onRequest(path); }
         Answer answer = m_answers.value(path, { "HTTP/1.1 404 Not Found\r\nContent-Type: text/html\r\n", "<title>missing</title>" });
         if (const QByteArray secret = m_secrets.value(path); !secret.isEmpty() && !request.contains(secret))
         {
@@ -255,6 +264,14 @@ GuestState guestState(WebView& view, bool askUnload = false, int timeoutMs = 500
     return answer.value_or(GuestState());
 }
 
+/** Waits in a loop like the app's own. */
+void runLoop(int ms)
+{
+    QEventLoop loop;
+    QTimer::singleShot(ms, &loop, &QEventLoop::quit);
+    loop.exec();
+}
+
 QStringList processLines(qint64 pid, const QByteArray& key)
 {
     QFile status(u"/proc/%1/status"_s.arg(pid));
@@ -357,6 +374,8 @@ private slots:
 
     void startIgnoresSmuggledSwitches()
     {
+        // The engine reads them with its first page, which comes after this test.
+        const auto restore = qScopeGuard([before = qgetenv("QTWEBENGINE_CHROMIUM_FLAGS")] { qputenv("QTWEBENGINE_CHROMIUM_FLAGS", before); });
         qputenv("QTWEBENGINE_CHROMIUM_FLAGS", "--no-sandbox --remote-debugging-port=9222");
         qputenv("QTWEBENGINE_DISABLE_SANDBOX", "1");
         qputenv("QTWEBENGINE_REMOTE_DEBUGGING", "9222");
@@ -699,6 +718,7 @@ private slots:
         }
         // The next start of Comms Hub ends the session, as closing a browser would.
         m_engine->releaseProfile(id);
+        QTRY_COMPARE(liveProfiles(), 0); // The next one could not use the folder yet.
         QVERIFY(startEngine());
         const Shown view(makeView(id));
         LOAD(view, m_site->url(u"/check"_s));
@@ -879,6 +899,37 @@ private slots:
         QCOMPARE(calls, 0);
     }
 
+    void findsDictionaries()
+    {
+#if __has_include(<QWebEngineView>)
+        const QTemporaryDir first;
+        const QTemporaryDir second;
+        for (const QString& path : { first.filePath(u"en_US.bdic"_s), first.filePath(u"fr.txt"_s), second.filePath(u"de-AT.bdic"_s) })
+        {
+            QVERIFY(QFile(path).open(QIODevice::WriteOnly));
+        }
+        const QStringList folders { first.path(), u"/nowhere"_s, second.path() };
+        QCOMPARE(dictionariesFor({ u"en-US"_s, u"en"_s }, folders), QStringList { u"en_US"_s });
+        QCOMPARE(dictionariesFor({ u"fr"_s, u"de-AT"_s, u"en-US"_s }, folders), (QStringList { u"de-AT"_s, u"en_US"_s }));
+        QVERIFY(dictionariesFor({ u"pl"_s }, folders).isEmpty());
+#else
+        QSKIP("Only Qt WebEngine needs dictionaries.");
+#endif
+    }
+
+    void folderInUseGivesNoView()
+    {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 9, 0) // Before, the engine does not notice.
+        const Shown view(makeView(u"in-use"_s));
+        LOAD(view, m_site->url(u"/hello"_s));
+        std::unique_ptr<Engine> first = std::move(m_engine);
+        const auto restore = qScopeGuard([&] { m_engine = std::move(first); });
+        QVERIFY(startEngine());
+        QVERIFY(!makeView(u"in-use"_s));
+        QCOMPARE(liveProfiles(), 0);
+#endif
+    }
+
     void watchingAStreamCounts()
     {
 #if __has_include(<QWebEngineView>)
@@ -934,9 +985,20 @@ private slots:
 #endif
     }
 
+    /** Then the app refuses before it asks, which is what screenShareSaysWhatIsMissing() is about. */
+    static bool cannotShare()
+    {
+#ifdef COMMSHUB_NO_PIPEWIRE
+        return qgetenv("XDG_SESSION_TYPE").startsWith("wayland") && qEnvironmentVariableIsSet("WAYLAND_DISPLAY");
+#else
+        return false;
+#endif
+    }
+
     void screenShareNeedsAChoice()
     {
         if (QGuiApplication::platformName() == u"offscreen"_s) { QSKIP("Listing the screens needs a real display."); }
+        if (cannotShare()) { QSKIP("This engine cannot share a screen on Wayland."); }
         m_site->page(u"/share"_s, "<title>0</title><body style='height:90vh'><script>onclick = () => navigator.mediaDevices.getDisplayMedia({ video: true })"
                                   ".then((s) => { window.s = s; document.title = 'sharing'; }, (e) => { document.title = e.name; })</script>" + InputProbe);
         const Shown view(makeView());
@@ -985,6 +1047,37 @@ private slots:
         share->click();
         EXPECT_TITLE(view, u"sharing"_s);
         QCOMPARE(guestState(*view.view).captures, 1);
+    }
+
+    void screenShareSaysWhatIsMissing()
+    {
+#ifdef COMMSHUB_NO_PIPEWIRE
+        const auto restore = qScopeGuard([type = qgetenv("XDG_SESSION_TYPE"), display = qgetenv("WAYLAND_DISPLAY")]
+        {
+            type.isEmpty() ? qunsetenv("XDG_SESSION_TYPE") : qputenv("XDG_SESSION_TYPE", type);
+            display.isEmpty() ? qunsetenv("WAYLAND_DISPLAY") : qputenv("WAYLAND_DISPLAY", display);
+        });
+        qputenv("XDG_SESSION_TYPE", "wayland");
+        qputenv("WAYLAND_DISPLAY", "wayland-0");
+        m_site->page(u"/share"_s, "<title>0</title><script>onhashchange = () => navigator.mediaDevices.getDisplayMedia({ video: true })"
+                                  ".catch((e) => { document.title = e.name + location.hash; })</script>");
+        const Shown view(makeView());
+        const auto boxes = [&] { return view.window.findChildren<QMessageBox*>(); };
+        LOAD(view, m_site->url(u"/share"_s));
+        view->load(m_site->url(u"/share#1"_s));
+        QTRY_VERIFY2(view->title().endsWith(u"Error#1"_s), qPrintable(view->title()));
+        QCOMPARE(boxes().size(), 1);
+        QVERIFY(boxes().first()->informativeText().contains(u"PipeWire"_s));
+        QVERIFY(m_delegate.asked.isEmpty()); // A yes would be of no use.
+        QVERIFY(!view.window.findChild<QDialog*>(u"screenPicker"_s));
+        view->load(m_site->url(u"/share#2"_s)); // The page cannot pile them up.
+        QTRY_VERIFY2(view->title().endsWith(u"Error#2"_s), qPrintable(view->title()));
+        QCOMPARE(boxes().size(), 1);
+        boxes().first()->accept();
+        QTRY_VERIFY(boxes().isEmpty());
+#else
+        QSKIP("This engine can share a screen on Wayland.");
+#endif
     }
 
     void screenCannotBeTakenUnasked_data()
@@ -1073,6 +1166,91 @@ private slots:
         LOAD(view, m_site->url(u"/ask"_s));
         EXPECT_TITLE(view, u"no place"_s);
         QCOMPARE(m_delegate.asked.size(), 0); // Never a question for the user.
+    }
+
+    /** Asks for the microphone whenever M is pressed, in the page itself or in its frame `f`, and shows how that ended. */
+    static QByteArray microphonePage(const QByteArray& frame = {})
+    {
+        return "<title>0</title>" + frame + "<script>const tracks = []; let n = 0;"
+               "onkeydown = (e) => { if (e.key === 'm') { (window.f ? f.contentWindow : window).postMessage('ask', '*'); } };"
+               "onmessage = async ({ data }) => { if (data !== 'ask') { document.title = data; return; } let got = 'no'; ++n;"
+               " try { tracks.push(...(await navigator.mediaDevices.getUserMedia({ audio: true })).getTracks()); got = 'yes'; } catch {}"
+               " setTimeout(() => { top.postMessage(n + ' ' + got + ' ' + tracks.map((track) => track.readyState), '*'); }, 300); };</script>" + InputProbe;
+    }
+
+    void oneTimeYesIsForOneUse()
+    {
+        m_site->page(u"/embedded"_s, microphonePage());
+        m_site->page(u"/calls"_s, microphonePage("<iframe id=f allow=microphone src='http://localhost:{port}/embedded'></iframe>"));
+        std::function<void(bool)> kept;
+        m_delegate.onPermission = [&](WebView&, Permission, std::function<void(bool)> answer) { kept = std::move(answer); };
+        const Shown view(makeView(u"once"_s));
+        LOAD(view, m_site->url(u"/calls"_s));
+        QVERIFY(acceptsInput(*view.view));
+        const auto ask = [&](bool allow)
+        {
+            QTest::keyClick(inputOf(*view.view), Qt::Key_M);
+            QTRY_VERIFY(kept);
+            std::exchange(kept, nullptr)(allow);
+        };
+        ask(true);
+        EXPECT_TITLE(view, u"1 yes live"_s);
+        QCOMPARE(m_delegate.origins, QList<QUrl> { m_site->url(u"/"_s, u"localhost"_s) });
+        ask(false); // Asked again, and the first use goes on.
+        EXPECT_TITLE(view, u"2 no live"_s);
+        ask(true); // A no is no rule either.
+        EXPECT_TITLE(view, u"3 yes live,live"_s);
+        QCOMPARE(m_delegate.asked, (QList<Permission> { Permission::Microphone, Permission::Microphone, Permission::Microphone }));
+    }
+
+    void oneTimeYesForThePageEndsWithIt()
+    {
+        m_site->page(u"/calls"_s, microphonePage());
+        std::function<void(bool)> kept;
+        m_delegate.onPermission = [&](WebView&, Permission, std::function<void(bool)> answer) { kept = std::move(answer); };
+        const Shown view(makeView(u"once-page"_s));
+        const auto ask = [&]
+        {
+            LOAD(view, m_site->url(u"/calls"_s));
+            QVERIFY(acceptsInput(*view.view));
+            QTest::keyClick(inputOf(*view.view), Qt::Key_M);
+            QTRY_VERIFY(kept);
+            std::exchange(kept, nullptr)(true);
+            EXPECT_TITLE(view, u"1 yes live"_s);
+        };
+        ask();
+        // Not asked again while it is shown: the engine would end what is running.
+        QTest::keyClick(inputOf(*view.view), Qt::Key_M);
+        EXPECT_TITLE(view, u"2 yes live,live"_s);
+        QVERIFY(!kept);
+        ask(); // Loaded again it is asked again.
+        QCOMPARE(m_delegate.asked.size(), 2);
+
+        view->forgetPermissions();
+        QTest::keyClick(inputOf(*view.view), Qt::Key_M);
+        QTRY_VERIFY(kept);
+        std::exchange(kept, nullptr)(false);
+        EXPECT_TITLE(view, u"2 no ended"_s); // Here the engine even ends what was running.
+    }
+
+    void ruleForTheMicrophoneStaysUntilForgotten()
+    {
+        m_site->page(u"/calls"_s, microphonePage());
+        m_delegate.onPermission = [](WebView&, Permission, const std::function<void(bool)>& answer) { answer(true); };
+        const Shown view(makeView(u"rule"_s));
+        LOAD(view, m_site->url(u"/calls"_s));
+        QVERIFY(acceptsInput(*view.view));
+        QTest::keyClick(inputOf(*view.view), Qt::Key_M);
+        EXPECT_TITLE(view, u"1 yes live"_s);
+        QTest::keyClick(inputOf(*view.view), Qt::Key_M);
+        EXPECT_TITLE(view, u"2 yes live,live"_s);
+        QCOMPARE(m_delegate.asked.size(), 1);
+
+        m_delegate.onPermission = [](WebView&, Permission, const std::function<void(bool)>& answer) { answer(false); };
+        view->forgetPermissions();
+        QTest::keyClick(inputOf(*view.view), Qt::Key_M);
+        EXPECT_TITLE(view, u"3 no ended,ended"_s);
+        QCOMPARE(m_delegate.asked.size(), 2);
     }
 
     void notificationsReachTheAppAndClicksThePage()
@@ -1225,6 +1403,39 @@ private slots:
         LOAD(view, m_site->url(u"/alerts"_s));
         EXPECT_TITLE(view, u"done"_s);
         QVERIFY2(boxes >= 1 && boxes <= 4, qPrintable(QString::number(boxes)));
+    }
+
+    void boxesNameWhoAsks()
+    {
+        m_site->page(u"/advert"_s, "<script>onmessage = () => { alert('<b>from the frame</b>'); confirm('sure?'); top.postMessage('frame got ' + prompt('Session expired. Password:'), '*'); }</script>");
+        m_site->page(u"/boxes"_s, "<title>0</title><iframe id=f src='http://localhost:{port}/advert'></iframe><script>"
+                                  "onmessage = ({ data }) => { document.title = data + ', page got ' + prompt('Your name?', 'nobody'); };"
+                                  "onload = () => { f.contentWindow.postMessage(0, '*'); };</script>");
+        const Shown view(makeView());
+        QStringList boxes;
+        QTimer typist;
+        connect(&typist, &QTimer::timeout, this, [&]
+        {
+            auto* box = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if (!box) { return; }
+            QStringList lines;
+            for (const QLabel* label : box->findChildren<QLabel*>())
+            {
+                if (label->text().isEmpty()) { continue; }
+                lines.append(label->textFormat() == Qt::PlainText ? label->text() : u"MARKUP"_s);
+            }
+            boxes.append(lines.join(u'|'));
+            if (auto* field = box->findChild<QLineEdit*>()) { field->setText(u"Ann"_s); }
+            box->accept();
+        });
+        typist.start(20);
+        LOAD(view, m_site->url(u"/boxes"_s));
+        EXPECT_TITLE(view, u"frame got null, page got Ann"_s);
+        const QString page = url(m_site->url(u"/"_s));
+        const QString frame = url(m_site->url(u"/"_s, u"localhost"_s)) + u", a page inside alpha,"_s;
+        QCOMPARE(boxes, (QStringList { frame + u" says:|<b>from the frame</b>"_s, frame + u" asks:|sure?"_s,
+                                       frame + u" asked you to type something.|Comms Hub refused, because the answer might not go to alpha."_s,
+                                       page + u" asks:\n\nYour name?"_s }));
     }
 
     void hiddenPageShowsNoMessageBox()
@@ -1464,6 +1675,31 @@ private slots:
         QVERIFY(view.view->widget()->isVisible());
     }
 
+    void fullScreenNamesTheFrame()
+    {
+        m_site->page(u"/video"_s, "<script>onclick = () => document.documentElement.requestFullscreen()</script>");
+        m_site->page(u"/full"_s, "<title>0</title><body style='margin:0;height:90vh'><iframe allow=fullscreen src='http://localhost:{port}/video'"
+                                 " style='border:0;width:300px;height:200px'></iframe>" + InputProbe);
+        const Shown view(makeView());
+        LOAD(view, m_site->url(u"/full"_s));
+        QVERIFY(acceptsInput(*view.view));
+        const auto notice = [&]() -> QString
+        {
+            for (const QWidget* window : QApplication::topLevelWidgets())
+            {
+                if (window == &view.window || !window->isVisible() || !window->isFullScreen()) { continue; }
+                const auto* label = window->findChild<QLabel*>();
+                return label && label->isVisible() ? label->text() : QString();
+            }
+            return {};
+        };
+        const QString frame = url(m_site->url(u"/"_s, u"localhost"_s));
+        QTest::mouseClick(inputOf(*view.view), Qt::LeftButton, {}, QPoint(100, 100));
+        QTRY_VERIFY2(notice().startsWith(frame + u' '), qPrintable(notice()));
+        QTest::keyClick(inputOf(*view.view), Qt::Key_Escape);
+        QTRY_VERIFY(notice().isEmpty());
+    }
+
     void devToolsGoWithThePage()
     {
         const auto tools = []
@@ -1564,6 +1800,110 @@ private slots:
         QTest::qWait(200); // Anything that still calls back would do it now.
     }
 
+    void openQuestionEndsBeforeItsPage_data()
+    {
+        QTest::addColumn<QByteArray>("call");
+        QTest::addColumn<bool>("withEngine");
+        QTest::newRow("screen") << QByteArray("getDisplayMedia({ video: true })") << false;
+        QTest::newRow("screen, at the end of the app") << QByteArray("getDisplayMedia({ video: true })") << true;
+        QTest::newRow("camera") << QByteArray("getUserMedia({ video: true })") << false;
+        QTest::newRow("camera, at the end of the app") << QByteArray("getUserMedia({ video: true })") << true;
+    }
+    void openQuestionEndsBeforeItsPage()
+    {
+        QFETCH(QByteArray, call);
+        QFETCH(bool, withEngine);
+        if (call.contains("Display") && cannotShare()) { QSKIP("This engine cannot share a screen on Wayland."); }
+        // Nobody clicks: a page can ask this by itself, and close itself too.
+        m_site->page(u"/ask"_s, "<title>0</title><script>navigator.mediaDevices." + call + ".catch(() => {})</script>");
+        std::function<void(bool)> kept;
+        m_delegate.onPermission = [&](WebView&, Permission, std::function<void(bool)> answer) { kept = std::move(answer); };
+        auto view = std::make_unique<Shown>(makeView(u"open-question"_s));
+        LOAD(*view, m_site->url(u"/ask"_s));
+        QTRY_VERIFY(kept);
+        view.reset();
+        if (withEngine)
+        {
+            m_engine->releaseProfile(u"open-question"_s);
+            QTRY_COMPARE(liveProfiles(), 0);
+            m_engine.reset();
+        }
+        kept(true); // The app may answer late,
+        kept = nullptr; // and it lets go of the question only now. The engine crashes here when anything of it is still in there.
+        QTest::qWait(100);
+        if (withEngine) { QVERIFY(startEngine()); }
+    }
+
+    void pageCanGoJustAsItsDownloadStarts()
+    {
+        // The engine announces a download with a queued call that uses the page. Pages can go right before such a call arrives
+        // by themselves: they open a window on a file and close it again. So this ends the view before the first queued call
+        // that follows the file, in the next round before the second, and so on.
+        class Interrupter : public QObject
+        {
+        public:
+            std::function<void()> act;
+            int left = 0;
+            bool eventFilter(QObject* watched, QEvent* event) override
+            {
+                if (!act || event->type() != QEvent::MetaCall || left-- > 0) { return false; }
+                const QPointer<QObject> receiver(watched);
+                std::exchange(act, nullptr)();
+                return !receiver; // A call to something that went as well.
+            }
+        } interrupter;
+        m_site->answer(u"/file"_s, "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=a.bin\r\n", "contents");
+        m_delegate.onDownload = [&](WebView&, const QString& name) { return m_folder->filePath(name); };
+        const Shown stays(makeView(u"download-gap"_s)); // The app hears of the download from this one.
+        LOAD(stays, m_site->url(u"/hello"_s));
+        qApp->installEventFilter(&interrupter);
+        std::unique_ptr<Shown> view;
+        m_site->onRequest = [&](const QString& path) { if (path == u"/file"_s) { interrupter.act = [&] { view.reset(); }; } };
+        for (int round = 0; round < 24; ++round)
+        {
+            view = std::make_unique<Shown>(makeView(u"download-gap"_s));
+            interrupter.left = round % 8;
+            view->view->load(m_site->url(u"/file"_s));
+            runLoop(150); // qWait() would not do: it destroys objects that wait for that ahead of the calls before them.
+            interrupter.act = nullptr;
+            view.reset();
+        }
+        QVERIFY(!m_delegate.downloads.isEmpty());
+        QTRY_COMPARE(m_delegate.finished.size(), m_delegate.downloads.size());
+    }
+
+    void pageCanGoJustAsItsScreenQuestionArrives()
+    {
+        if (cannotShare()) { QSKIP("This engine cannot share a screen on Wayland."); }
+        // This one is a queued call to the page itself, about a site that is gone when the view has ended just before.
+        class Interrupter : public QObject
+        {
+        public:
+            std::function<void()> act;
+            int hits = 0;
+            bool eventFilter(QObject* watched, QEvent* event) override
+            {
+                if (!act || event->type() != QEvent::MetaCall || !watched->inherits("QWebEnginePage")) { return false; }
+                const QPointer<QObject> page(watched);
+                ++hits;
+                std::exchange(act, nullptr)();
+                return !page;
+            }
+        } interrupter;
+        m_site->page(u"/ask"_s, "<title>0</title><script>onload = async () => { await fetch('/asks'); navigator.mediaDevices.getDisplayMedia().catch(() => {}); }</script>");
+        qApp->installEventFilter(&interrupter);
+        for (int round = 0; round < 3; ++round)
+        {
+            auto view = std::make_unique<Shown>(makeView(u"question-gap"_s));
+            m_site->onRequest = [&](const QString& path) { if (path == u"/asks"_s) { interrupter.act = [&] { view.reset(); }; } };
+            view->view->load(m_site->url(u"/ask"_s));
+            runLoop(500);
+            interrupter.act = nullptr;
+        }
+        QVERIFY(interrupter.hits > 0);
+        QVERIFY(m_delegate.asked.isEmpty());
+    }
+
     void nothingIsLeftBehind()
     {
         const QString id = u"cycle"_s;
@@ -1583,8 +1923,16 @@ private slots:
         QVERIFY(m_engine->findChildren<QObject*>().size() < 10);
         const auto alive = [&] { return std::ranges::count_if(renderers, isRunning); };
         QTRY_COMPARE_WITH_TIMEOUT(alive(), 0, LoadMs);
-        // What stays are the engine's own three helpers, not the frames' renderers.
-        QTRY_VERIFY2_WITH_TIMEOUT(m_engine->sharedProcessIds().size() <= 3, qPrintable(QString::number(m_engine->sharedProcessIds().size())), LoadMs);
+        // What stays are the engine's own three helpers, not the frames' renderers. One more comes with the first sound.
+        const auto helpers = [this]
+        {
+            return std::ranges::count_if(m_engine->sharedProcessIds(), [](qint64 pid)
+            {
+                QFile command(u"/proc/%1/cmdline"_s.arg(pid));
+                return !command.open(QIODevice::ReadOnly) || !command.readAll().contains("AudioService");
+            });
+        };
+        QTRY_VERIFY2_WITH_TIMEOUT(helpers() <= 3, qPrintable(QString::number(helpers())), LoadMs);
         QTRY_COMPARE_WITH_TIMEOUT(openFilesIn(folderOf(id)), 0, LoadMs);
     }
 
@@ -1592,11 +1940,24 @@ private:
     static QString url(const QUrl& address) { return address.toString(QUrl::RemovePath); }
 };
 
+/** Read by AddressSanitizer. The engine is built without it: only overwritten memory shows that the engine still uses some that is freed. */
+extern "C" const char* __asan_default_options() { return "max_free_fill_size=65536:free_fill_byte=221"; }
+
 int main(int argc, char** argv)
 {
     Engine::prepareProcess(argc, argv);
+    qputenv("QTWEBENGINE_CHROMIUM_FLAGS", qgetenv("QTWEBENGINE_CHROMIUM_FLAGS") + FakeDevices);
     QApplication app(argc, argv);
     EngineViews tests;
-    return QTest::qExec(&tests, argc, argv);
+    QApplication::setQuitOnLastWindowClosed(false);
+    // Inside the event loop, as in the app: a page is taken down in another way once there is none.
+    int result = 1;
+    QTimer::singleShot(0, &app, [&]
+    {
+        result = QTest::qExec(&tests, argc, argv);
+        QCoreApplication::quit();
+    });
+    QApplication::exec();
+    return result;
 }
 #include "tst_engine_views.moc"

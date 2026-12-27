@@ -19,6 +19,9 @@
 #include <QUuid>
 #include <QtWebEngineCore/qtwebenginecoreglobal.h>
 
+#include <algorithm>
+#include <iterator>
+
 using namespace Qt::StringLiterals;
 
 namespace hub
@@ -28,6 +31,7 @@ namespace
 {
 
 constexpr QLatin1StringView TrashFolder { ".trash" };
+constexpr int LateWritesMs = 500;
 
 /** The folder of a service. Its id comes from a file the user can edit, so anything unusual is replaced by a hash. */
 QString folderName(const QString& id)
@@ -109,7 +113,8 @@ std::shared_ptr<ProfileHost> QtWebEngineEngine::hostFor(const QString& id)
 
     const QString folder = m_root + u'/' + folderName(id);
     makePrivateFolder(folder);
-    slot.kept = std::make_shared<ProfileHost>(folderName(id), folder, m_guestScript, !m_seen.contains(id));
+    slot.kept = ProfileHost::open(folderName(id), folder, m_guestScript, !m_seen.contains(id));
+    if (!slot.kept) { m_slots.erase(id); return nullptr; }
     slot.host = slot.kept;
     m_seen.insert(id);
     connect(slot.kept.get(), &QObject::destroyed, this, [this, id] { hostGone(id); }, Qt::QueuedConnection);
@@ -120,6 +125,7 @@ std::shared_ptr<ProfileHost> QtWebEngineEngine::hostFor(const QString& id)
 std::unique_ptr<WebView> QtWebEngineEngine::createView(const Service& service, WebViewDelegate& delegate)
 {
     std::shared_ptr<ProfileHost> host = hostFor(profileOf(service.id));
+    if (!host) { return nullptr; }
     host->setUserAgent(service.userAgent);
     return std::make_unique<QtWebView>(std::move(host), service, delegate);
 }
@@ -177,18 +183,26 @@ void QtWebEngineEngine::removeFolder(const QString& id)
     auto waiting = m_removals.extract(id);
     waiting.key() = grave;
     m_removing.insert(std::move(waiting));
-    m_disk.start([this, folder, grave, nothingThere, moved]
+    m_disk.start([this, id, folder, grave, nothingThere, moved]
     {
         const bool ok = nothingThere || removeCompletely(moved ? grave : folder);
+        if (!nothingThere) { QThread::msleep(LateWritesMs); }
         // `this` is alive: its destructor waits for this job, and then drops the queued call.
-        QMetaObject::invokeMethod(this, [this, grave, ok] { folderRemoved(grave, ok); }, Qt::QueuedConnection);
+        QMetaObject::invokeMethod(this, [this, id, grave, ok] { folderRemoved(id, grave, ok); }, Qt::QueuedConnection);
     });
 }
 
-void QtWebEngineEngine::folderRemoved(const QString& grave, bool ok)
+void QtWebEngineEngine::folderRemoved(const QString& id, const QString& grave, bool ok)
 {
-    const auto finished = m_removing.extract(grave);
+    auto finished = m_removing.extract(grave);
     if (finished.empty()) { return; }
+    if (ok && !m_slots.contains(id) && QFileInfo::exists(m_root + u'/' + folderName(id)))
+    {
+        // Chromium's threads were still closing the cache and made the folder anew for its index.
+        std::ranges::move(finished.mapped(), std::back_inserter(m_removals[id]));
+        removeFolder(id);
+        return;
+    }
     for (const Done& done : finished.mapped()) { if (done) { done(ok); } }
 }
 

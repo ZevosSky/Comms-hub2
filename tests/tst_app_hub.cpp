@@ -114,6 +114,7 @@ struct EngineLog
     QStringList deleted;
     int liveWhenDeleted = -1;
     bool engineOutlivedViews = false;
+    bool reportsOrphanedDownloads = true;
     std::function<void(bool)> answerDeletion;
 };
 
@@ -124,6 +125,7 @@ public:
     ~FakeEngine() override { m_log.engineOutlivedViews = m_log.views.live == 0; }
 
     QString description() const override { return u"Test engine"_s; }
+    bool reportsOrphanedDownloads() const override { return m_log.reportsOrphanedDownloads; }
     std::unique_ptr<WebView> createView(const Service& service, WebViewDelegate&) override
     {
         auto page = std::make_unique<Page>(m_log.views, service);
@@ -461,6 +463,7 @@ private slots:
     void quotesExec();
     void writesAutostart();
     void findsFreeDownloadNames();
+    void neverSavesIntoTheHomeFolder();
     void escapesNotificationBodies();
     void comparesVersions();
     void acceptsOnlyReleasePages_data();
@@ -508,7 +511,9 @@ private slots:
     void countsOnlyOwnNotifications();
     void countsUnreadInTitles();
     void downloadsKeepAnAppAwake();
+    void aPopupsDownloadOutlivesIt();
     void saveAsCanBeCancelled();
+    void saveAsNamesTheAppAndNeedsItOnScreen();
     void savesApps();
     void removesApps();
     void hidesBuiltInApps();
@@ -579,12 +584,56 @@ void TestAppHub::findsFreeDownloadNames()
     Downloads downloads;
     downloads.setFolder(folder.path());
     QObject page;
-    const QString first = downloads.choosePath(&page, u"one"_s, u"report.pdf"_s, false, nullptr);
-    const QString second = downloads.choosePath(&page, u"one"_s, u"report.pdf"_s, false, nullptr);
+    const QString first = downloads.choosePath(&page, { u"one"_s, u"One"_s }, u"report.pdf"_s, false, nullptr);
+    const QString second = downloads.choosePath(&page, { u"one"_s, u"One"_s }, u"report.pdf"_s, false, nullptr);
     QCOMPARE(QFileInfo(first).fileName(), u"report.pdf"_s);
     QCOMPARE(QFileInfo(second).fileName(), u"report (1).pdf"_s);
-    const QString hostile = downloads.choosePath(&page, u"one"_s, u"../../.bashrc"_s, false, nullptr);
+    const QString hostile = downloads.choosePath(&page, { u"one"_s, u"One"_s }, u"../../.bashrc"_s, false, nullptr);
     QCOMPARE(QFileInfo(hostile).absolutePath(), QFileInfo(folder.path()).absoluteFilePath());
+    QCOMPARE(QFileInfo(hostile).fileName(), u"_bashrc"_s);
+
+    // The engine may still be writing when the page that started the download is gone.
+    auto closing = std::make_unique<QObject>();
+    const QString running = downloads.choosePath(closing.get(), { u"one"_s, u"One"_s }, u"slow.bin"_s, false, nullptr);
+    closing.reset();
+    QCOMPARE_NE(downloads.choosePath(&page, { u"one"_s, u"One"_s }, u"slow.bin"_s, false, nullptr), running);
+    downloads.finished(running);
+    QCOMPARE(downloads.choosePath(&page, { u"one"_s, u"One"_s }, u"slow.bin"_s, false, nullptr), running);
+}
+
+void TestAppHub::neverSavesIntoTheHomeFolder()
+{
+#ifdef Q_OS_LINUX
+    // A desktop whose settings name the home folder, as xdg-user-dirs does when there is no Downloads folder.
+    QTemporaryDir home;
+    const QString real = QDir(home.path()).canonicalPath();
+    const QByteArray oldHome = qgetenv("HOME");
+    const QByteArray oldConfig = qgetenv("XDG_CONFIG_HOME");
+    const auto restore = qScopeGuard([&]()
+    {
+        qputenv("HOME", oldHome);
+        if (oldConfig.isNull()) { qunsetenv("XDG_CONFIG_HOME"); } else { qputenv("XDG_CONFIG_HOME", oldConfig); }
+    });
+    qputenv("HOME", real.toUtf8());
+    qputenv("XDG_CONFIG_HOME", (real + u"/.config"_s).toUtf8());
+    QVERIFY(QDir(real).mkpath(u".config"_s));
+    QFile folders(real + u"/.config/user-dirs.dirs"_s);
+    QVERIFY(folders.open(QIODevice::WriteOnly));
+    folders.write("XDG_DOWNLOAD_DIR=\"$HOME/\"\n");
+    folders.close();
+    const bool testMode = QStandardPaths::isTestModeEnabled();
+    QStandardPaths::setTestModeEnabled(false);
+    const QString standard = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
+    Downloads downloads;
+    QObject page;
+    const QString path = downloads.choosePath(&page, { u"one"_s, u"One"_s }, u".bash_profile"_s, false, nullptr);
+    QStandardPaths::setTestModeEnabled(testMode);
+    QCOMPARE(QDir(standard), QDir(real)); // What this is about.
+    QCOMPARE(path, real + u"/Downloads/_bash_profile"_s);
+    QVERIFY(QFileInfo(real + u"/Downloads"_s).isDir());
+#else
+    QSKIP("Linux only");
+#endif
 }
 
 void TestAppHub::escapesNotificationBodies()
@@ -1592,6 +1641,71 @@ void TestAppHub::downloadsKeepAnAppAwake()
     hub.app->selectService(u"three"_s);
     hub.app->sleepService(u"two"_s);
     QTRY_VERIFY(!hub.page(u"two"_s));
+}
+
+void TestAppHub::aPopupsDownloadOutlivesIt()
+{
+    Fixture hub;
+    hub.page(u"one"_s)->reportCommit(OneHome);
+    // An attachment that opens in a window of its own, which closes as soon as the download has begun.
+    QPointer<Page> popup = hub.popup(u"one"_s, QUrl(u"https://one.example.com/file"_s));
+    QVERIFY(popup);
+    const QString path = hub.app->downloadPath(*popup, u"report.pdf"_s);
+    QCOMPARE(path, hub.folder.filePath(u"downloads/report.pdf"_s));
+    hub.app->closeRequested(*popup);
+    QTRY_VERIFY(!popup);
+    Fixture::settle();
+
+    // The app stays awake, the name stays taken, and the end is reported.
+    hub.app->selectService(u"two"_s);
+    hub.app->sleepService(u"one"_s);
+    Fixture::settle();
+    QVERIFY(hub.page(u"one"_s));
+    QCOMPARE(hub.app->services().state(u"one"_s).protection, Protection::Popup);
+    const QString second = hub.app->downloadPath(*hub.page(u"one"_s), u"report.pdf"_s);
+    QCOMPARE(second, hub.folder.filePath(u"downloads/report (1).pdf"_s));
+    hub.app->downloadFinished(*hub.page(u"one"_s), second, true);
+    hub.app->downloadFinished(*hub.page(u"one"_s), path, false);
+    QCOMPARE(hub.message(), u"The download of report.pdf failed."_s);
+    QTRY_VERIFY(hub.app->services().state(u"one"_s).protection != Protection::Popup);
+    hub.app->sleepService(u"one"_s);
+    QTRY_VERIFY(!hub.page(u"one"_s));
+
+    // An engine that says nothing more must not keep the app awake for ever. The name stays taken all the same.
+    hub.log.reportsOrphanedDownloads = false;
+    hub.page(u"two"_s)->reportCommit(QUrl(u"https://two.example.com/"_s));
+    popup = hub.popup(u"two"_s, QUrl(u"https://two.example.com/file"_s));
+    QVERIFY(popup);
+    QCOMPARE(hub.app->downloadPath(*popup, u"other.pdf"_s), hub.folder.filePath(u"downloads/other.pdf"_s));
+    hub.app->closeRequested(*popup);
+    QTRY_VERIFY(!popup);
+    QCOMPARE(hub.app->downloadPath(*hub.page(u"two"_s), u"other.pdf"_s), hub.folder.filePath(u"downloads/other (1).pdf"_s));
+    hub.app->downloadFinished(*hub.page(u"two"_s), hub.folder.filePath(u"downloads/other (1).pdf"_s), true);
+    hub.app->selectService(u"three"_s);
+    hub.app->sleepService(u"two"_s);
+    QTRY_VERIFY(!hub.page(u"two"_s));
+}
+
+void TestAppHub::saveAsNamesTheAppAndNeedsItOnScreen()
+{
+    Fixture hub([](HubConfig& config) { config.settings.askWhereToSave = true; });
+    hub.app->selectService(u"two"_s);
+    QTRY_VERIFY(hub.page(u"two"_s));
+    QStringList titles;
+    QTimer watch;
+    connect(&watch, &QTimer::timeout, this, [&]()
+    {
+        for (QWidget* widget : QApplication::allWidgets())
+        {
+            if (auto* box = qobject_cast<QFileDialog*>(widget)) { titles.append(box->windowTitle()); box->reject(); return; }
+        }
+    });
+    watch.start(20);
+    // In the background there is no box: it would look like the box of the app on screen.
+    QCOMPARE(hub.app->downloadPath(*hub.page(u"one"_s), u"a.txt"_s), hub.folder.filePath(u"downloads/a.txt"_s));
+    QCOMPARE(titles, QStringList());
+    QCOMPARE(hub.app->downloadPath(*hub.page(u"two"_s), u"b.txt"_s), QString());
+    QCOMPARE(titles, QStringList { u"Save download from two"_s });
 }
 
 void TestAppHub::saveAsCanBeCancelled()

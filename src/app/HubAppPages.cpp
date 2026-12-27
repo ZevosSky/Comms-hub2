@@ -439,7 +439,9 @@ QString HubApp::downloadPath(WebView& source, const QString& suggestedName)
     const QPointer<WebView> page(&source);
     // Held like an open window: the app must not fall asleep under a Save As box or a running download.
     m_manager->popupOpened(id);
-    const QString path = m_downloads->choosePath(&source, id, suggestedName, m_config->config().settings.askWhereToSave, hostWindow());
+    // No box for an app that is not on screen: it would lie over another app and look like that app's.
+    const bool ask = m_config->config().settings.askWhereToSave && isOnScreen(source);
+    const QString path = m_downloads->choosePath(&source, { id, service(id)->name }, suggestedName, ask, hostWindow());
     if (!self) { return {}; }
     if (path.isEmpty() || !page)
     {
@@ -454,6 +456,13 @@ QString HubApp::downloadPath(WebView& source, const QString& suggestedName)
 void HubApp::dropLostDownloads()
 {
     if (m_closing) { return; }
+    // A window that was opened only for the download closes long before its end. The app's own page stands in for it, unless
+    // nobody would ever hear of the end: that would keep the app awake for good.
+    for (Download& one : m_running)
+    {
+        if (!one.source && m_engine->reportsOrphanedDownloads()) { one.source = m_manager->view(one.serviceId); }
+        if (one.source) { connect(one.source, &QObject::destroyed, this, &HubApp::dropLostDownloads, Qt::UniqueConnection); }
+    }
     QStringList released;
     m_running.removeIf([&](const Download& one)
     {

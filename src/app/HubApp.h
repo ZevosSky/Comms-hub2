@@ -136,7 +136,7 @@ private:
         bool clicked = false; ///< Somebody clicked to open it, or in it. Only then may it leave the app's own site.
     };
 
-    /** A running download keeps its app awake. The entry goes when it ends or its page does. */
+    /** A running download keeps its app awake. The entry goes when it ends or the last page that could tell does. */
     struct Download
     {
         QString path;

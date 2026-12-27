@@ -1,0 +1,86 @@
+/**
+ * @file PageGround.cpp
+ * @brief See PageGround.h.
+ */
+#include "engine/common/PageGround.h"
+
+#include <QGuiApplication>
+#include <QPalette>
+#include <QPointer>
+
+#include <utility>
+
+namespace hub
+{
+
+using namespace Qt::StringLiterals;
+
+PageGround::PageGround(Page page, QObject* parent) : QObject(parent), m_page(std::move(page))
+{
+    m_timer.setSingleShot(true);
+    m_timer.setInterval(LookEveryMs);
+    connect(&m_timer, &QTimer::timeout, this, &PageGround::look);
+    apply();
+}
+
+void PageGround::apply()
+{
+    m_page.setGround(m_undrawn ? QGuiApplication::palette().color(QPalette::Window) : QColor(Qt::white));
+}
+
+void PageGround::setCommitted()
+{
+    m_committed = true;
+    follow();
+}
+
+void PageGround::setEmpty()
+{
+    m_committed = true;
+    m_undrawn = false;
+    apply();
+}
+
+void PageGround::setVisible(bool visible)
+{
+    m_visible = visible;
+    follow();
+}
+
+void PageGround::setWindowGone()
+{
+    if (m_undrawn) { return; }
+    m_undrawn = true;
+    m_looks = 0;
+    apply();
+}
+
+void PageGround::follow()
+{
+    if (!m_undrawn || !m_committed || !m_visible) { m_timer.stop(); }
+    else if (!m_asking && !m_timer.isActive()) { m_timer.start(); }
+}
+
+void PageGround::look()
+{
+    // The document has drawn something at all; or since it was asked this for the first time, two frames have come.
+    const QString script = !m_drawnBefore ? u"performance.getEntriesByType('paint').length"_s
+        : u"(() => { if (!window.commsHubDrawn) { window.commsHubDrawn = 1;"
+           "requestAnimationFrame(() => requestAnimationFrame(() => { window.commsHubDrawn = 2; })); }"
+           "return window.commsHubDrawn === 2 && delete window.commsHubDrawn ? 1 : 0; })()"_s;
+    m_asking = true;
+    m_page.ask(script, [self = QPointer<PageGround>(this)](int drawn)
+    {
+        if (!self) { return; }
+        self->m_asking = false;
+        if (self->m_visible && (drawn > 0 || ++self->m_looks >= MaxLooks))
+        {
+            self->m_undrawn = false;
+            self->m_drawnBefore = true;
+            self->apply();
+        }
+        self->follow();
+    });
+}
+
+} // namespace hub

@@ -5,6 +5,7 @@
 #pragma once
 
 #include "engine/WebView.h"
+#include "engine/common/PageGround.h"
 #include "engine/webview2/WebView2Downloads.h"
 #include "engine/webview2/WebView2GuestFrames.h"
 #include "engine/webview2/WebView2Host.h"
@@ -140,6 +141,7 @@ private:
     void onZoomChanged();
     void onFindChanged();
     void applyBackground();
+    PageGround* makeGround();
 
     /** Runs `call` once Edge's event has returned: the app may open dialogs, and Edge waits while an event runs. */
     template <class Call>
@@ -194,6 +196,7 @@ private:
     GuestFrames m_frames;
     NotificationList m_notifications;
     Subscriptions m_events;
+    PageGround* m_ground;             ///< A child.
     CallbackScope m_scope;            ///< Last: cancelled before anything a callback touches goes away.
 };
 

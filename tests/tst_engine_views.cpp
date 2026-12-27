@@ -1905,6 +1905,44 @@ private slots:
         QVERIFY(changes.constFirst().constFirst().toDouble() > 1.5);
     }
 
+    void aPageHasTheShellsGroundUntilItHasDrawn()
+    {
+#if __has_include(<QWebEngineView>)
+        const QColor shell(20, 60, 40);
+        const auto before = qScopeGuard([palette = QApplication::palette()] { QApplication::setPalette(palette); });
+        QPalette palette = QApplication::palette();
+        palette.setColor(QPalette::Window, shell);
+        QApplication::setPalette(palette);
+        m_site->page(u"/words"_s, "<title>words</title>words on no ground of their own");
+        Shown front(makeView());
+        const Shown behind(makeView());
+        behind.view->widget()->hide();
+        const auto ground = [](const Shown& view) { return view.view->widget()->findChild<QWebEngineView*>()->page()->backgroundColor(); };
+        for (const Shown* view : { &std::as_const(front), &behind })
+        {
+            QCOMPARE(ground(*view), shell);
+            LOAD((*view), m_site->url(u"/words"_s));
+        }
+        QTRY_COMPARE(ground(front), QColor(Qt::white));
+        // One that has loaded but was never on screen has drawn nothing yet.
+        QTest::qWait(300);
+        QCOMPARE(ground(behind), shell);
+        behind.view->widget()->show();
+        QTRY_COMPARE(ground(behind), QColor(Qt::white));
+
+        // Behind another app the engine keeps the page's picture. When the window goes it does not.
+        behind.view->widget()->hide();
+        QTest::qWait(100);
+        QCOMPARE(ground(behind), QColor(Qt::white));
+        front.window.hide();
+        QTRY_COMPARE(ground(front), shell);
+        front.window.show();
+        QTRY_COMPARE(ground(front), QColor(Qt::white));
+#else
+        QSKIP("Only Qt WebEngine tells which colour lies below a page.");
+#endif
+    }
+
     void openPagesFollowLightAndDark()
     {
         // The app sets the scheme on Qt. A page that is already open, shown or in the background, has to hear of it too.

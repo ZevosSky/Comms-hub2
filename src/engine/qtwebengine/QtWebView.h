@@ -6,6 +6,7 @@
 
 #include "core/RateLimiter.h"
 #include "engine/WebView.h"
+#include "engine/common/PageGround.h"
 #include "engine/qtwebengine/GuestQuery.h"
 
 #include <QElapsedTimer>
@@ -59,6 +60,7 @@ private:
     template <typename Signal, typename Handler>
     void onPage(Signal signal, Handler handler);
     void connectPage();
+    PageGround* makeGround();
 
     void handleLoading(const QWebEngineLoadingInfo& info);
     void commit();
@@ -79,6 +81,7 @@ private:
     WebViewDelegate& m_delegate;
     std::unique_ptr<LivePage> m_live;
     std::unique_ptr<QObject> m_async; ///< Context and parent of everything that calls back later. The first to go.
+    PageGround* m_ground;             ///< A child of m_async.
     std::shared_ptr<GuestQuery::Backlog> m_backlog = std::make_shared<GuestQuery::Backlog>();
     RateLimiter m_signIns { 3, 60000 };
     RateLimiter m_screenShares { 5, 60000 };

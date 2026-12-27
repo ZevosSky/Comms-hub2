@@ -29,6 +29,7 @@
 #include <QWebEnginePermission>
 #include <QWebEngineProfile>
 #include <QWebEngineRegisterProtocolHandlerRequest>
+#include <QWebEngineScript>
 #include <QWebEngineSettings>
 
 #include <algorithm>
@@ -160,7 +161,7 @@ void explainMissingPipeWire(QWidget& parent, const QString& serviceName)
 QtWebView::QtWebView(std::shared_ptr<ProfileHost> profile, const Service& service, WebViewDelegate& delegate)
     : m_delegate(delegate),
       m_live(std::make_unique<LivePage>(std::move(profile), *this, delegate, service.name)),
-      m_async(std::make_unique<QObject>())
+      m_async(std::make_unique<QObject>()), m_ground(makeGround())
 {
     m_clock.start();
     connectPage();
@@ -184,6 +185,25 @@ void QtWebView::onPage(Signal signal, Handler handler)
         const LivePage::Busy busy(*live);
         handler(std::forward<decltype(arguments)>(arguments)...);
     });
+}
+
+PageGround* QtWebView::makeGround()
+{
+    PageGround::Page page;
+    page.setGround = [live = m_live.get()](const QColor& ground) { live->page().setBackgroundColor(ground); };
+    page.ask = [live = m_live.get()](const QString& script, std::function<void(int)> answer)
+    {
+        live->page().runJavaScript(script, QWebEngineScript::ApplicationWorld, [answer = std::move(answer)](const QVariant& drawn) { answer(drawn.toInt()); });
+    };
+    auto* ground = new PageGround(std::move(page), m_async.get());
+    ground->setVisible(m_live->page().isVisible());
+    connect(&m_live->page(), &QWebEnginePage::visibleChanged, ground, [ground, live = m_live.get()](bool visible)
+    {
+        ground->setVisible(visible);
+        // Hidden without having been hidden itself. The engine keeps the picture of a page that gave way to another one.
+        if (!visible && !live->container().isHidden()) { ground->setWindowGone(); }
+    });
+    return ground;
 }
 
 void QtWebView::connectPage()
@@ -340,6 +360,7 @@ void QtWebView::commit()
     m_commitPending = false;
     ++m_document;
     m_live->noteCommit();
+    m_ground->setCommitted();
     m_live->page().documentChanged();
     m_live->setFullScreen(false);
     // The engine would carry them over to the next page of the same site.
@@ -434,7 +455,9 @@ void QtWebView::handleNewWindow(QWebEngineNewWindowRequest& request)
 bool QtWebView::adopt(QWebEngineNewWindowRequest& request)
 {
     if (m_document > 0 || m_loading) { return false; } // Already shows something of its own.
-    m_live->page().expectFirst(request.requestedUrl());
+    const QUrl url = request.requestedUrl();
+    m_live->page().expectFirst(url);
+    if (url.isEmpty() || url.scheme() == u"about"_s) { m_ground->setEmpty(); }
     request.openIn(&m_live->page());
     return true;
 }

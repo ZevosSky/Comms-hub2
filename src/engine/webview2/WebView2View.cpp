@@ -182,7 +182,7 @@ ComPtr<ICoreWebView2ExecuteScriptCompletedHandler> ignoreResult(const CallbackSc
 
 View::View(std::shared_ptr<Runtime> runtime, QString profile, const Service& service, WebViewDelegate& delegate)
     : m_runtime(std::move(runtime)), m_profile(std::move(profile)), m_userAgent(service.userAgent), m_builtIn(service.builtIn),
-      m_delegate(delegate), m_host(new Host(Host::Kind::Embedded))
+      m_delegate(delegate), m_host(new Host(Host::Kind::Embedded)), m_ground(makeGround())
 {
     watch(m_host);
     m_creationTimer.setSingleShot(true);
@@ -302,6 +302,7 @@ void View::onController(HRESULT result, ICoreWebView2Controller* controller)
     m_controller->put_IsVisible(FALSE);
     m_controller->put_ShouldDetectMonitorScaleChanges(FALSE);
     m_controller->put_BoundsMode(COREWEBVIEW2_BOUNDS_MODE_USE_RAW_PIXELS);
+    m_ground->apply();
     subscribe();
     followColourScheme();
 
@@ -478,6 +479,8 @@ void View::becomeWindow(HeldWindow held)
 void View::openHeldWindow()
 {
     const HeldWindow held = *std::exchange(m_heldWindow, std::nullopt);
+    const QUrl url(readText(held.args.get(), &ICoreWebView2NewWindowRequestedEventArgs::get_Uri));
+    if (url.isEmpty() || url.scheme() == u"about"_s) { m_ground->setEmpty(); }
     // The opener may have gone meanwhile, and its window.open() with it.
     if (held.decision->isOpen() && SUCCEEDED(held.args->put_NewWindow(m_page.get())))
     {
@@ -485,6 +488,24 @@ void View::openHeldWindow()
         return;
     }
     later([this] { m_delegate.closeRequested(*this); });
+}
+
+PageGround* View::makeGround()
+{
+    PageGround::Page page;
+    page.setGround = [this](const QColor& ground)
+    {
+        if (!m_controller) { return; }                      // It is applied again once there is one.
+        const auto part = [](int value) { return static_cast<BYTE>(value); };
+        m_controller->put_DefaultBackgroundColor({ 255, part(ground.red()), part(ground.green()), part(ground.blue()) });
+    };
+    page.ask = [this](const QString& script, std::function<void(int)> answer)
+    {
+        const auto completed = makeCallback<ICoreWebView2ExecuteScriptCompletedHandler>(
+            m_scope, [answer](HRESULT, LPCWSTR json) { answer(json ? QStringView(json).toInt() : 0); });
+        if (!m_page || FAILED(m_page->ExecuteScript(wide(script), completed.get()))) { answer(0); }
+    };
+    return new PageGround(std::move(page), this);
 }
 
 void View::creationFailed(const QString& message)
@@ -520,6 +541,7 @@ void View::watch(Host* host)
         // The app switched to another page or hid its window: full screen must not stay behind.
         if (host == m_host && !shown) { leaveFullScreen(); }
         if (host == activeHost()) { updateVisibility(); }
+        if (host == m_host && !shown && !host->isHidden()) { m_ground->setWindowGone(); }
     });
     connect(host, &Host::keyboardEntered, this, [this, host](Qt::FocusReason reason)
     {
@@ -554,6 +576,7 @@ void View::park()
 {
     if (!m_controller) { return; }
     m_visible = false;
+    m_ground->setVisible(false);
     m_controller->put_IsVisible(FALSE);
     m_controller->put_ParentWindow(m_runtime->parkingWindow());
 }
@@ -579,6 +602,7 @@ void View::updateVisibility()
     if (visible == m_visible) { return; }
     m_visible = visible;
     m_controller->put_IsVisible(visible ? TRUE : FALSE);
+    m_ground->setVisible(visible);
     if (visible && host->hasFocus()) { enterPage(Qt::OtherFocusReason); }
 }
 
@@ -850,6 +874,7 @@ void View::onContentLoading(ICoreWebView2ContentLoadingEventArgs* args)
     m_frames.documentReplaced();
     if (readFlag(args, &ICoreWebView2ContentLoadingEventArgs::get_IsErrorPage)) { return; }
     m_failedUrl.clear();
+    m_ground->setCommitted();
     const QPointer<View> self(this);
     updateUrl();
     if (self) { emit navigationCommitted(m_url); }

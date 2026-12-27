@@ -52,6 +52,7 @@ private:
     enum class Answer { None, Ok, HungUp };
 
     void accept();
+    void stopAnswering();
     Answer notifyOwner(const QDeadlineTimer& deadline); ///< One attempt.
     QLockFile::LockError takeLeftLock();
     qint64 ownerId() const;                             ///< Its process, or 0 when it can't be ended from here.

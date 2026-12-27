@@ -116,8 +116,7 @@ SingleInstance::SingleInstance(const QString& dataFolder, QObject* parent)
     m_server.setSocketOptions(QLocalServer::UserAccessOption);
     m_server.setMaxPendingConnections(MaxClients);
     connect(&m_server, &QLocalServer::newConnection, this, &SingleInstance::accept);
-    // A copy that is ending cannot show itself any more. The next one then waits for the lock.
-    connect(qApp, &QCoreApplication::aboutToQuit, &m_server, &QLocalServer::close);
+    connect(qApp, &QCoreApplication::aboutToQuit, this, &SingleInstance::stopAnswering);
 }
 
 SingleInstance::~SingleInstance() = default;
@@ -267,6 +266,13 @@ void SingleInstance::accept()
         connect(client, &QLocalSocket::readyRead, this, read);
         if (client->bytesAvailable() > 0) { read(); }
     }
+}
+
+/** A copy that is ending cannot show itself any more. The next one waits, and its connection tells it when this one has gone. */
+void SingleInstance::stopAnswering()
+{
+    disconnect(&m_server, nullptr, this, nullptr);
+    for (QLocalSocket* client : m_server.findChildren<QLocalSocket*>()) { client->disconnect(this); }
 }
 
 SingleInstance::Role claimOrAsk(SingleInstance& instance)

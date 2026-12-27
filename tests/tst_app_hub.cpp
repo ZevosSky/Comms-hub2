@@ -1167,6 +1167,19 @@ void TestAppHub::waitsForACopyThatIsEnding()
     first.reset();
     QTRY_VERIFY(second->isFinished());
     QCOMPARE(second->objectName(), u"primary"_s);
+
+    // The end takes longer when something is still being printed. The question that comes then goes by itself.
+    first = std::make_unique<SingleInstance>(folder.path());
+    QCOMPARE(first->claim(), SingleInstance::Role::Primary);
+    QVERIFY(QMetaObject::invokeMethod(qApp, "aboutToQuit"));
+    SingleInstance other(folder.path());
+    QCOMPARE(other.claim(300), SingleInstance::Role::Silent);
+    QSignalSpy moved(&other, &SingleInstance::ownerMoved);
+    QTest::qWait(100); // Here it hears of the connection, and must not answer.
+    QCOMPARE(moved.size(), 0);
+    first.reset();
+    QTRY_VERIFY(!moved.isEmpty());
+    QCOMPARE(other.claim(300), SingleInstance::Role::Primary);
 }
 
 namespace

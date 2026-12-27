@@ -140,7 +140,8 @@ For a program in any other folder see "Build on Linux".
 ## Day to day
 
 - **Quitting**, closing a pop-out, hiding or removing an app and changing its address ask first when something would be
-  lost: a call, an unsent message, something unsaved or a download. Logging out and shutting down never ask.
+  lost: a call, an unsent message, something unsaved or a download. Logging out and shutting down do not ask, except perhaps
+  on KDE Plasma with Wayland, which may close the window like you would.
 - **A page that did not load** is tried again by itself: soon when there is no connection, otherwise every ten minutes, and
   at once when the network changes or the PC wakes up. A page that hangs is replaced when you press Reload.
 - **A download** whose connection breaks goes on by itself if the connection is back within a minute.

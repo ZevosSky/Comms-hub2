@@ -23,6 +23,7 @@
 #include "ui/PageFrame.h"
 
 #include <QApplication>
+#include <QCheckBox>
 #include <QDir>
 #include <QFile>
 #include <QFileDialog>
@@ -476,6 +477,7 @@ private slots:
     void survivesStaleSocket();
     void opensLinksOnlyByTheRules();
     void answersPromptsOnce();
+    void promptsIgnoreHastyInput();
     void notifiesOverDBus();
     void notifierStaysBounded();
 
@@ -501,6 +503,7 @@ private slots:
     void withdrawsQuestionsOnNavigation();
     void alwaysAsksForTheScreen();
     void backgroundAppsCannotAsk();
+    void popupsAskOnlyWithTheirApp();
     void setsUpUploadedIcons();
     void countsOnlyOwnNotifications();
     void countsUnreadInTitles();
@@ -897,6 +900,58 @@ void TestAppHub::answersPromptsOnce()
     QCOMPARE(answers.size(), 20 - prompts.openCount());
     prompts.discardAll();
     QTRY_COMPARE(openQuestions().size(), 0);
+}
+
+void TestAppHub::promptsIgnoreHastyInput()
+{
+    QWidget window;
+    window.resize(600, 400);
+    window.show();
+    Prompts prompts;
+    int answers = 0;
+    Answer last;
+    Question question;
+    question.text = u"Allow?"_s;
+    question.buttons = { u"Allow"_s, u"Not now"_s };
+    question.safeButton = 1;
+    question.checkbox = u"Always"_s;
+    const QPointer<QMessageBox> box = prompts.ask(&window, question, nullptr, [&](const Answer& given) { ++answers; last = given; });
+    QVERIFY(bringToFront(box));
+    QAbstractButton* allow = box->buttons().first();
+    QCOMPARE(allow->text(), u"Allow"_s);
+
+    // The second click of a double-click, and somebody typing, right after it has appeared.
+    const auto poke = [&]()
+    {
+        QTest::mouseClick(allow, Qt::LeftButton);
+        QTest::mouseDClick(allow, Qt::LeftButton);
+        QTest::mouseClick(box->checkBox(), Qt::LeftButton);
+        allow->setFocus();
+        QTest::keyClick(allow, Qt::Key_Space);
+        QTest::keyClick(box, Qt::Key_Return);
+        QTest::keyClick(box, Qt::Key_Escape);
+    };
+    poke();
+    Fixture::settle();
+    QCOMPARE(answers, 0);
+    QVERIFY(box && box->isVisible());
+    QVERIFY(!box->checkBox()->isChecked());
+
+    // And when it comes to the front again.
+    QTest::qWait(600);
+    QWidget other;
+    other.show();
+    QVERIFY(bringToFront(&other));
+    QVERIFY(bringToFront(box));
+    poke();
+    Fixture::settle();
+    QCOMPARE(answers, 0);
+
+    QTest::qWait(600);
+    QTest::mouseClick(allow, Qt::LeftButton);
+    QCOMPARE(answers, 1);
+    QCOMPARE(last.button, 0);
+    QTRY_VERIFY(!box);
 }
 
 void TestAppHub::notifiesOverDBus()
@@ -1309,12 +1364,17 @@ void TestAppHub::asksForOtherSites()
     QCOMPARE(hub.lastAnswer(), std::optional(false));
     QVERIFY(hub.app->config().config().permissions.isEmpty()); // "Not now" is not remembered.
 
+    // A yes holds for this once, unless the user says more.
     QVERIFY(!hub.ask(u"one"_s, other, Permission::Camera).has_value());
+    QVERIFY(!openQuestions().first()->checkBox()->isChecked());
     QVERIFY(press(u"Allow"_s));
     QCOMPARE(hub.lastAnswer(), std::optional(true));
+    QVERIFY(hub.app->config().config().permissions.isEmpty());
+
+    QVERIFY(!hub.ask(u"one"_s, other, Permission::Camera).has_value());
+    openQuestions().first()->checkBox()->setChecked(true);
+    QVERIFY(press(u"Allow"_s));
     QCOMPARE(hub.ask(u"one"_s, other, Permission::Camera), std::optional(true)); // Remembered.
-    QVERIFY(!hub.ask(u"one"_s, other, Permission::Microphone).has_value());        // For the camera only.
-    QVERIFY(press(u"Not now"_s));
     // Three questions in a minute are enough.
     QCOMPARE(hub.ask(u"one"_s, QUrl(u"https://fourth.example/"_s), Permission::Camera), std::optional(false));
     QTRY_COMPARE(openQuestions().size(), 0);
@@ -1322,6 +1382,16 @@ void TestAppHub::asksForOtherSites()
 
 void TestAppHub::remembersABlock()
 {
+    {
+        Fixture hub;
+        const QUrl other(u"https://meet.example.org/"_s);
+        QVERIFY(!hub.ask(u"one"_s, other, Permission::Camera).has_value());
+        openQuestions().first()->checkBox()->setChecked(true);
+        QVERIFY(press(u"Allow"_s));
+        QVERIFY(!hub.ask(u"one"_s, other, Permission::Microphone).has_value()); // The yes was for the camera only.
+        QVERIFY(press(u"Not now"_s));
+        QTRY_COMPARE(openQuestions().size(), 0);
+    }
     Fixture hub;
     const QUrl other(u"https://meet.example.org/"_s);
     QVERIFY(!hub.ask(u"one"_s, other, Permission::Microphone).has_value());
@@ -1389,6 +1459,55 @@ void TestAppHub::backgroundAppsCannotAsk()
     QVERIFY(!hub.ask(u"one"_s, other, Permission::Camera).has_value());
     QVERIFY(press(u"Not now"_s));
     QTRY_COMPARE(openQuestions().size(), 0);
+}
+
+void TestAppHub::popupsAskOnlyWithTheirApp()
+{
+    Fixture hub;
+    const QUrl other(u"https://meet.example.org/"_s);
+    hub.page(u"one"_s)->reportCommit(OneHome);
+    Page* popup = hub.popup(u"one"_s, QUrl(u"https://one.example.com/call"_s));
+    QVERIFY(popup);
+    QWidget* window = popup->widget()->window();
+    std::optional<bool> answer;
+    const auto ask = [&](const QUrl& origin, Permission permission)
+    {
+        answer.reset();
+        hub.app->permission(*popup, origin, permission, [&answer](bool allowed) { answer = allowed; });
+    };
+
+    ask(other, Permission::Microphone);
+    QVERIFY(!answer.has_value());
+    QTRY_COMPARE(openQuestions().size(), 1);
+    QCOMPARE(openQuestions().first()->parentWidget(), window);
+    QVERIFY(press(u"Not now"_s));
+
+    // Over another app its question would look like that app's.
+    hub.app->selectService(u"two"_s);
+    QTRY_VERIFY(hub.page(u"two"_s));
+    QVERIFY(bringToFront(hub.app->mainWindow()));
+    ask(other, Permission::Microphone);
+    QCOMPARE(answer, std::optional(false));
+    QCOMPARE(openQuestions().size(), 0);
+    QCOMPARE(hub.message(), QString());
+    ask(OneHome, Permission::CameraAndMicrophone); // A call in the app's own window goes on.
+    QCOMPARE(answer, std::optional(true));
+
+    // Somebody who works in that window is told why nothing happens, and how to change it.
+    QVERIFY(bringToFront(window));
+    ask(OneHome, Permission::ScreenCapture);
+    QCOMPARE(answer, std::optional(false));
+    QVERIFY(hub.message().startsWith("one may ask"_L1));
+    QVERIFY(hub.pressInMessage(u"Show one"_s));
+    QCOMPARE(hub.app->config().config().settings.activeServiceId, u"one"_s);
+    ask(OneHome, Permission::ScreenCapture);
+    QVERIFY(!answer.has_value());
+    QVERIFY(press(u"Don't share"_s));
+    QTRY_COMPARE(openQuestions().size(), 0);
+
+    window->showMinimized();
+    ask(other, Permission::Microphone);
+    QCOMPARE(answer, std::optional(false));
 }
 
 void TestAppHub::setsUpUploadedIcons()

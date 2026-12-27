@@ -6,6 +6,8 @@
 
 #include <QAbstractButton>
 #include <QCheckBox>
+#include <QElapsedTimer>
+#include <QEvent>
 #include <QLabel>
 #include <QPushButton>
 
@@ -16,6 +18,49 @@ namespace
 {
 
 constexpr int MaxOpen = 6;
+constexpr int HoldMs = 500;
+
+/**
+ * Drops clicks and keys while a box has only just appeared or come to the front. A page decides when it asks, so it could
+ * put the box under the second click of a double-click, or in the way of somebody typing.
+ */
+class InputHold : public QObject
+{
+public:
+    explicit InputHold(QMessageBox& box) : QObject(&box)
+    {
+        m_since.start();
+        box.installEventFilter(this);
+        for (QWidget* child : box.findChildren<QWidget*>()) { child->installEventFilter(this); }
+    }
+
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override
+    {
+        switch (event->type())
+        {
+        case QEvent::Show:
+        case QEvent::WindowActivate:
+            if (watched == parent()) { m_since.restart(); }
+            return false;
+        case QEvent::MouseButtonPress:
+        case QEvent::MouseButtonRelease:
+        case QEvent::MouseButtonDblClick:
+        case QEvent::TouchBegin:
+        case QEvent::TouchUpdate:
+        case QEvent::TouchEnd:
+        case QEvent::KeyPress:
+        case QEvent::KeyRelease:
+        case QEvent::Shortcut:
+            return m_since.elapsed() < HoldMs;
+        default:
+            return false;
+        }
+    }
+
+private:
+    QElapsedTimer m_since;
+};
 
 } // namespace
 
@@ -43,6 +88,8 @@ QPointer<QMessageBox> Prompts::ask(QWidget* parent, const Question& question, QO
 
     auto* box = new QMessageBox(parent);
     box->setAttribute(Qt::WA_DeleteOnClose);
+    // Some desktops draw such boxes themselves, and then none of the rules below would hold.
+    box->setOption(QMessageBox::Option::DontUseNativeDialog);
     box->setIcon(question.icon);
     box->setWindowTitle(question.title);
     box->setText(question.text);
@@ -84,6 +131,7 @@ QPointer<QMessageBox> Prompts::ask(QWidget* parent, const Question& question, QO
 
     m_open.append({ box, pending });
     if (parent) { box->setWindowModality(Qt::WindowModal); }
+    new InputHold(*box); // Its child.
     // Brought to the top, but the keyboard is not taken from another program the user may be typing in.
     box->show();
     box->raise();

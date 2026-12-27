@@ -101,6 +101,8 @@ HubApp::HubApp(HubOptions options, std::unique_ptr<Engine> engine)
     connect(m_config.get(), &ConfigStore::changed, this, &HubApp::onConfigChanged);
     connect(m_config.get(), &ConfigStore::saveFailed, this, [this](const QString& message) { showStatus(message, Tone::Error); });
     connect(m_links.get(), &LinkOpener::refused, this, [this](const QString& message) { showStatus(message, Tone::Error); });
+    connect(m_permissions.get(), &PermissionBroker::notAsked, this,
+            [this](const PermissionBroker::Request& request) { onQuestionRefused(request.serviceId, request.parent); });
     connect(m_permissions.get(), &PermissionBroker::captureGranted, m_manager.get(), &ServiceManager::protectCapture);
     connect(m_manager.get(), &ServiceManager::stateChanged, this, &HubApp::onServiceState);
     connect(m_manager.get(), &ServiceManager::viewCreated, this, &HubApp::onViewCreated);

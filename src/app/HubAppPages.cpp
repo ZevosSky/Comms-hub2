@@ -350,9 +350,18 @@ void HubApp::permission(WebView& source, const QUrl& origin, Permission permissi
     request.parent = popup ? static_cast<QWidget*>(popup->window.data()) : hostWindow();
     request.origin = origin;
     request.owned = isOwnSite(origin, *owner);
-    request.onScreen = popup ? popup->window && popup->window->isVisible() : hostWindow() && m_manager->activeView() == &source;
+    request.onScreen = isOnScreen(source);
     request.permission = permission;
     m_permissions->request(request, std::move(answer));
+}
+
+void HubApp::onQuestionRefused(const QString& id, const QWidget* window)
+{
+    // Only for somebody who works in a pop-out while its app is out of sight, and would wonder why nothing happens there.
+    const Service* owner = service(id);
+    if (!owner || !window || window == hostWindow() || !window->isActiveWindow() || !m_refusedNotices.take(id, monotonicMs())) { return; }
+    showStatus(u"%1 may ask for that only while it is open in Comms Hub as well."_s.arg(owner->name), Tone::Error,
+               { u"Show %1"_s.arg(owner->name), [this, id]() { activate(id); } });
 }
 
 // ----------------------------------------------------------------------------------------------------- notifications

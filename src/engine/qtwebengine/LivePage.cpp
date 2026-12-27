@@ -82,6 +82,7 @@ GuestPage::GuestPage(LivePage& live, QWebEngineProfile& profile) : QWebEnginePag
 {
     m_clock.start();
     connect(this, &QWebEnginePage::navigationRequested, this, &GuestPage::checkNavigation);
+    connect(this, &QWebEnginePage::loadStarted, this, [this] { m_wasRefused = false; });
     // By now the page has arrived, or it never will: a server may answer with nothing or with a download.
     connect(this, &QWebEnginePage::loadFinished, this, [this] { m_destination.clear(); });
 }
@@ -108,6 +109,7 @@ void GuestPage::checkNavigation(QWebEngineNavigationRequest& request)
     const bool mainFrame = request.isMainFrame();
     const std::optional<bool> known = isUserInitiated(request);
     const bool userInitiated = known.value_or(m_live.view().wasJustUsed());
+    if (mainFrame) { m_wasRefused = true; } // Until the end of this function says otherwise.
 
     if (!mayLoad(url, mainFrame))
     {
@@ -141,6 +143,7 @@ void GuestPage::checkNavigation(QWebEngineNavigationRequest& request)
         request.reject();
         return;
     }
+    m_wasRefused = false;
     m_destination = url;
 }
 

@@ -216,13 +216,18 @@ void QtWebView::connectPage()
     using Page = QWebEnginePage;
 
     onPage(&Page::titleChanged, [this](const QString& title) { emit titleChanged(title.left(MaxTitleLength)); });
-    onPage(&Page::urlChanged, [this](const QUrl& url) { emit urlChanged(url); });
+    onPage(&Page::urlChanged, [this](const QUrl& url)
+    {
+        const QPointer<QtWebView> self(this);
+        emit urlChanged(url);
+        if (self) { commitAfterRefusal(); }
+    });
     onPage(&Page::loadingChanged, [this](const QWebEngineLoadingInfo& info) { handleLoading(info); });
     onPage(&Page::loadProgress, [this](int progress)
     {
         // The engine has no signal for a new document. Its progress goes from 0 to something only once there is one, and
-        // straight to 100 when there will be none.
-        if (progress > 0 && progress < 100) { commit(); }
+        // straight to 100 when there will be none. After a refusal it can stop on its way there.
+        if (progress > 0 && progress < 100 && !m_live->page().wasRefused()) { commit(); }
     });
     onPage(&Page::recentlyAudibleChanged, [this](bool audible) { emit audibleChanged(audible); });
     onPage(&Page::zoomFactorChanged, [this](qreal factor) { handleZoom(factor); });
@@ -246,7 +251,10 @@ void QtWebView::connectPage()
     });
     onPage(&Page::navigationRequested, [this](const QWebEngineNavigationRequest& request)
     {
-        if (request.isMainFrame() && url::isWeb(request.url())) { offerNotifications(request.url()); }
+        if (!request.isMainFrame()) { return; }
+        const QPointer<QtWebView> self(this);
+        if (url::isWeb(request.url())) { offerNotifications(request.url()); }
+        if (self) { commitAfterRefusal(); }
     });
 
     // Never: sending a certificate that names the user, becoming a handler for a scheme, writing to the user's files.
@@ -375,6 +383,15 @@ void QtWebView::checkErrorPage(int status)
             if (!context || m_document != document || m_loading || !isEmpty.toBool()) { return; }
             emit loadFailed(LoadFailure::Other, u"The site answered with error %1 and nothing else."_s.arg(status));
         });
+}
+
+/**
+ * For a page that calls another program, or wants to leave, while it loads. The engine ends its load as well and says
+ * nothing more of it. The page has the address that it was on its way to by then, or gets it right after.
+ */
+void QtWebView::commitAfterRefusal()
+{
+    if (m_live->page().wasRefused() && m_live->page().hasArrived()) { commit(); }
 }
 
 void QtWebView::commit()

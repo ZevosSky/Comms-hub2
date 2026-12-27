@@ -40,6 +40,10 @@ public:
 
     /** The address the main frame is on its way to, or else the one it shows. */
     QUrl destination() const { return m_destination.isEmpty() ? url() : m_destination; }
+    /** The main frame wanted to go somewhere last and was not allowed to, so no new document comes of it. */
+    bool wasRefused() const { return m_wasRefused; }
+    /** Still loading, but already the page on screen. */
+    bool hasArrived() const { return !m_destination.isEmpty() && m_destination == url(); }
     /** A new document replaced the old one: message boxes may appear again, within the limit. */
     void documentChanged() { m_messagesMuted = false; }
     /** The first navigation of a popup goes where window.open() said, and the app has already agreed to that. */
@@ -68,6 +72,7 @@ private:
     QUrl m_expected;
     RateLimiter m_messages { 4, 30000 };
     QElapsedTimer m_clock;
+    bool m_wasRefused = false;
     bool m_messagesMuted = false;
     bool m_isEmpty = false;
 };

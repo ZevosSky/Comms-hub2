@@ -793,6 +793,68 @@ private slots:
         QCOMPARE(m_delegate.externalByUser, (QList<bool> { false, true }));
     }
 
+    void aRefusedNavigationIsNoNewDocument()
+    {
+#if __has_include(<QWebEngineView>)
+        m_site->page(u"/stay"_s, "<title>0</title><script>const go = (to, title) => { location.href = to;"
+                                 " setTimeout(() => { document.title = title; }, 200); };"
+                                 " setTimeout(() => go('mailto:a@b.example', '1'), 100); setTimeout(() => go('/second', '2'), 600);</script>");
+        m_site->page(u"/third"_s, "<title>third</title>");
+        m_delegate.onNavigation = [](WebView&, const QUrl& url) { return url.path() != "/second"_L1; };
+        const Shown view(makeView());
+        LOAD(view, m_site->url(u"/stay"_s));
+        int commits = 0;
+        QObject::connect(view.view.get(), &WebView::navigationCommitted, view.view.get(), [&]() { ++commits; });
+        // On a busy computer the engine tells of progress when it has already been told no.
+        QWebEnginePage* page = view->widget()->findChild<QWebEngineView*>()->page();
+        int refusals = 0;
+        const auto late = connect(page, &QWebEnginePage::navigationRequested, page, [&]() { ++refusals; emit page->loadProgress(10); });
+        EXPECT_TITLE(view, u"1"_s);
+        QCOMPARE(refusals, 1);
+        QCOMPARE(commits, 0);
+        EXPECT_TITLE(view, u"2"_s);
+        QCOMPARE(refusals, 2);
+        QCOMPARE(commits, 0);
+        disconnect(late);
+        LOAD(view, m_site->url(u"/third"_s));
+        QCOMPARE(commits, 1);
+#else
+        QSKIP("The other engine says when there is a new document.");
+#endif
+    }
+
+    void aPageThatIsRefusedWhileItLoadsIsNew_data()
+    {
+        QTest::addColumn<QByteArray>("script");
+        QTest::newRow("at once") << QByteArray("location.href = 'mailto:a@b.example';");
+        QTest::newRow("when loaded") << QByteArray("onload = () => { location.href = 'mailto:a@b.example'; };");
+        QTest::newRow("a refused site") << QByteArray("location.href = '/second';");
+    }
+
+    void aPageThatIsRefusedWhileItLoadsIsNew()
+    {
+        QFETCH(QByteArray, script);
+        m_site->page(u"/first"_s, "<title>first</title>");
+        m_site->page(u"/launcher"_s, "<title>launcher</title><script>" + script + "</script>");
+        m_delegate.onNavigation = [](WebView&, const QUrl& url) { return url.path() != "/second"_L1; };
+        const Shown view(makeView());
+        LOAD(view, m_site->url(u"/first"_s));
+        QList<QUrl> commits;
+        QObject::connect(view.view.get(), &WebView::navigationCommitted, view.view.get(), [&](const QUrl& url) { commits.append(url); });
+        LOAD(view, m_site->url(u"/launcher"_s));
+        EXPECT_TITLE(view, u"launcher"_s);
+        QTRY_COMPARE(commits, QList<QUrl> { m_site->url(u"/launcher"_s) });
+        QTest::qWait(200);
+        QCOMPARE(commits.size(), 1);
+
+        // The app may close the page there and then.
+        auto going = std::make_unique<Shown>(makeView());
+        connect(going->view.get(), &WebView::navigationCommitted, this, [&]() { going.reset(); });
+        going->view->load(m_site->url(u"/launcher"_s));
+        QTRY_VERIFY_WITH_TIMEOUT(!going, LoadMs);
+        QTest::qWait(200);
+    }
+
     void delegateCanStopANavigation()
     {
         m_site->page(u"/leave"_s, "<title>before</title><script>setTimeout(() => { location.href = '/second'; }, 50)</script>");

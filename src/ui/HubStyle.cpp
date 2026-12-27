@@ -57,6 +57,8 @@ void arrive(QWidget& window, int milliseconds, int rise)
     auto* way = new Tween(&window, [&window, place = window.pos(), rise](double share) mutable
     {
         window.setWindowOpacity(share);
+        // Of a see-through window Qt hands on only the new opacity. Wine ignores that, and it would never be seen there.
+        if (window.testAttribute(Qt::WA_TranslucentBackground)) { window.update(); }
         if (QGuiApplication::mouseButtons() != Qt::NoButton) { rise = 0; } // The user may already be moving it.
         if (rise > 0) { window.move(place + QPoint(0, qRound((1.0 - share) * rise))); }
     });

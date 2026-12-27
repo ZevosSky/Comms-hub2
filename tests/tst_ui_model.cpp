@@ -462,11 +462,11 @@ private slots:
         QCOMPARE(act("settings.titleBar", itself), QStringLiteral("settings"));
         QVERIFY(app.snapshot.settings.systemTitleBar);
 
-        // Hidden apps are not kept awake.
+        // One step, because the application may ask first: whoever says no keeps the app as it is, awake included.
         app.setKeepAlive(QStringLiteral("slack"), true);
         app.calls.clear();
         QVERIFY(panel::perform({ panel::Verb::Hide, QStringLiteral("slack") }, app.snapshot, app));
-        QCOMPARE(app.calls.join(u'|'), QStringLiteral("keepAlive slack 0|enable slack 0"));
+        QCOMPARE(app.calls.join(u'|'), QStringLiteral("enable slack 0"));
         // An app that is gone by now.
         app.calls.clear();
         panel::perform({ panel::Verb::Zoom, QStringLiteral("gone"), 1 }, app.snapshot, app);

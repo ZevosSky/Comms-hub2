@@ -25,6 +25,7 @@
 #include <QTimer>
 
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <vector>
@@ -33,6 +34,7 @@ namespace hub
 {
 
 class ConfigStore;
+class Box;
 class DesktopMotion;
 class Downloads;
 class LinkOpener;
@@ -158,6 +160,26 @@ private:
         qint64 quietUntil = 0; ///< One message for a page that keeps trying.
     };
 
+    /** One page that was asked what it holds. */
+    struct Asked
+    {
+        QPointer<WebView> page; ///< Null: closed before it had answered, so it holds nothing any more.
+        QString serviceId;
+        GuestState guest {};
+    };
+
+    /** Something that is about to close, and what to ask when that would lose something. */
+    struct Leaving
+    {
+        QString key {};                  ///< An app's id, one per window, or empty for the whole program. Asked about once at a time.
+        QString question {};             ///< "Quit Comms Hub?"
+        QString button {};               ///< "Quit"
+        QList<WebView*> pages {};
+        qsizetype downloads = 0;         ///< That would end with it.
+        QPointer<PopupWindow> window {}; ///< Where to ask. Null: in the main window or the dock.
+        std::function<void()> then {};
+    };
+
     /** An app that nothing arrives from. The entry goes when it works again. */
     struct Silence
     {
@@ -237,6 +259,19 @@ private:
     void closePopups(const QString& serviceId);
     void sleepClosingPopups(const QString& id);
 
+    // Leaving, see HubAppLeaving.cpp.
+    QList<WebView*> pagesOf(const QString& serviceId) const; ///< Its own page first, then its pop-outs.
+    qsizetype downloadsOf(const QStringList& serviceIds) const;
+    qsizetype downloadsLost(const QStringList& serviceIds) const; ///< The same, where they end with the app's pages.
+    static Protection heldBy(const GuestState& guest);       ///< What a page said it would lose. None also when it said nothing.
+    void askPages(const QList<WebView*>& pages, int answerMs, std::function<void(const QList<Asked>&)> done);
+    void askIfBusy(const Leaving& leaving);
+    void askToClose(PopupWindow& window);
+    void quitNow();
+    void removeNow(const QString& id, bool deleteData);
+    void hideNow(const QString& id);
+    QStringList sharingProfile(const QString& serviceId) const; ///< Every app there is that signs in together with this one.
+
     // A newer engine
     static bool isInUse();                             ///< The user is in one of our windows, or a box is open.
     void onEngineOutdated();
@@ -275,6 +310,7 @@ private:
     qint64 m_memoryShell = -1;
     ToastThrottle m_throttle;
     QSet<QString> m_sleepAsked;             ///< Apps the user asked to put to sleep; the outcome is reported once.
+    std::map<QString, QPointer<Box>> m_leaving; ///< What is being asked about, see Leaving::key. Null: its pages are.
     QHash<QString, Silence> m_silence;      ///< At most one for each app.
     QPointer<WebView> m_searched;           ///< The page whose find highlight still has to be cleared.
     QPointer<WebView> m_presented;          ///< The page in the window. Null: the shell's own words are there instead.

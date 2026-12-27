@@ -109,6 +109,17 @@ QString refusal(Protection why)
     return {};
 }
 
+QString holds(const QString& name, Protection why)
+{
+    constexpr qsizetype It = 2;                             // Every refusal() begins with that word.
+    return about({}, name, refusal(why).mid(It) + u'.');
+}
+
+QString downloading(qsizetype count)
+{
+    return count == 1 ? QStringLiteral("A download is running.") : QString::number(count) + QStringLiteral(" downloads are running.");
+}
+
 QString describeBadge(const ServiceRow& row)
 {
     if (row.badge <= 0) { return {}; }

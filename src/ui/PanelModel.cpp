@@ -371,14 +371,7 @@ bool perform(const Action& action, const HubSnapshot& snapshot, HubActions& acti
         else { actions.reloadService(id); }
         break;
     case Verb::OpenInBrowser: actions.openInBrowser(id); break;
-    case Verb::Hide:
-    {
-        // A hidden app is not kept awake either.
-        const ServiceRow* row = snapshot.find(id);
-        if (row && row->service.keepAlive) { actions.setKeepAlive(id, false); }
-        actions.setServiceEnabled(id, false);
-        break;
-    }
+    case Verb::Hide: actions.setServiceEnabled(id, false); break;
     case Verb::Show: actions.setServiceEnabled(id, true); break;
     case Verb::Sleep: actions.sleepService(id); break;
     case Verb::ResetPermissions: actions.resetPermissions(id); break;

@@ -223,6 +223,7 @@ void HubApp::addPopup(const Service& owner, NewWindowRequest& request, bool clic
     m_popups.push_back({ window, page, id, isBlank(request.url) ? Popup::Stage::Blank : Popup::Stage::Opening, clicked });
     m_popupWindows.removeIf([](const QPointer<PopupWindow>& one) { return one.isNull(); });
     m_popupWindows.append(window);
+    connect(window, &PopupWindow::closeRequested, this, [this, window]() { askToClose(*window); });
     connect(window, &PopupWindow::closed, this, [this, window]() { popupGone(window); });
     connect(window, &QObject::destroyed, this, [this]() { popupGone(nullptr); });
     connect(page, &WebView::navigationCommitted, this, [this, page](const QUrl& url)
@@ -267,7 +268,7 @@ void HubApp::closePopupSoon(const WebView& view)
 {
     if (const Popup* popup = popupFor(view); popup && popup->window)
     {
-        QMetaObject::invokeMethod(popup->window, &QWidget::close, Qt::QueuedConnection);
+        QMetaObject::invokeMethod(popup->window, &PopupWindow::closeNow, Qt::QueuedConnection);
     }
 }
 
@@ -275,7 +276,7 @@ void HubApp::closePopups(const QString& serviceId)
 {
     QList<QPointer<PopupWindow>> windows;
     for (const Popup& popup : m_popups) { if (popup.serviceId == serviceId) { windows.append(popup.window); } }
-    for (const QPointer<PopupWindow>& window : std::as_const(windows)) { if (window) { window->close(); } }
+    for (const QPointer<PopupWindow>& window : std::as_const(windows)) { if (window) { window->closeNow(); } }
 }
 
 bool HubApp::allowNavigation(WebView& source, const QUrl& url, bool userInitiated)

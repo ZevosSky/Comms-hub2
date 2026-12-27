@@ -1410,14 +1410,16 @@ void LifecycleTest::reopeningKeepsEveryPlaceAndHasAMomentWithoutPages()
     Harness h({ makeService(u"a"_s), makeService(u"b"_s, Home, true), makeService(u"c"_s), makeService(u"d"_s) });
     h.select(u"c"_s);
     h.advance(20 * Minute); // "a" sleeps now, "b" is pinned, "d" was never opened.
-    const QUrl deep(u"https://mail.example.com/#thread/42"_s);
-    h.view(u"b"_s)->reportCommit(deep);
     h.view(u"c"_s)->reportCommit(Home);
     h.view(u"c"_s)->reportCrash(u"crashed"_s); // Has no page now, only a retry on its way.
     h.advance(2 * Second);
     QCOMPARE(h.manager->loadedIds(), (QStringList { u"b"_s, u"c"_s }));
     h.view(u"c"_s)->reportCommit(QUrl(u"https://accounts.google.com/v3/signin"_s));
     QVERIFY(h.manager->state(u"c"_s).signedOut);
+    // Even on a site that is not known as the app's own: starting over there can wait until the app is idle.
+    const QUrl deep(u"https://app.other.example/#thread/42"_s);
+    h.view(u"b"_s)->reportCommit(SignIn);
+    h.view(u"b"_s)->reportCommit(deep);
 
     QStringList between { u"not called"_s };
     QVERIFY(h.manager->reopenPages([&]() { between = h.manager->loadedIds(); }));

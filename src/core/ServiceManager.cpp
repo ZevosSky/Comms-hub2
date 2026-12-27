@@ -292,16 +292,24 @@ struct ServiceManager::Private
         closing.push_back({ entry.service.id, std::move(entry.view) });
     }
 
+    /** The next page opens where this one was. */
+    void closePage(Entry& entry)
+    {
+        clearFailure(entry);
+        dropView(entry);
+        // Addresses of sign-in pages expire. The home address leads to a fresh one, or into the app.
+        if (entry.signedOutAt) { entry.lastUrl = entry.service.url; }
+    }
+
     void putToSleep(Entry& entry, bool manual)
     {
         const bool startOver = mayStartOver(entry);
-        clearFailure(entry);
-        dropView(entry);
+        closePage(entry);
         entry.manuallySlept = manual;
-        // Addresses of sign-in pages expire. The home address leads to a fresh one, or into the app.
-        if (entry.signedOutAt || startOver) { entry.lastUrl = entry.service.url; }
-        entry.startedOver = entry.startedOver || startOver;
-        // One that is kept loaded was only closed to start over.
+        if (!startOver) { return; }
+        entry.startedOver = true;
+        entry.lastUrl = entry.service.url;
+        // One that is kept loaded was only closed for this.
         if (wantsLoaded(entry)) { ensure(entry); }
     }
 
@@ -933,7 +941,7 @@ bool ServiceManager::reopenPages(const std::function<void()>& between)
     {
         if (item.second->serial == 0) { continue; }
         ids.append(item.first);
-        d->putToSleep(*item.second, false);
+        d->closePage(*item.second);
     }
     d->settle();
     between();

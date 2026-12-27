@@ -248,6 +248,7 @@ pages go first, then their profiles, the engine and the program.
 | Folder | |
 | --- | --- |
 | `src/core` | Rules without windows or an engine: settings, links, badges, shortcuts, sleeping |
+| `src/boxes` | Questions and messages, wherever they come from. The style sheet of the theme gives them their look |
 | `src/engine` | The interface to a browser engine, and its versions for WebView2 and Qt WebEngine |
 | `src/ui` | What is shown (the models), how it looks (`Theme`, `themes`), and the widgets by place |
 | `src/app` | The program: connects the three, and the desktop (tray, notifications, login item, updates) |

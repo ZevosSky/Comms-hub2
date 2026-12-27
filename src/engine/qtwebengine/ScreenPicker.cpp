@@ -5,14 +5,14 @@
 #include "engine/qtwebengine/ScreenPicker.h"
 
 #include <QAbstractItemModel>
-#include <QDialogButtonBox>
+#include <QBoxLayout>
 #include <QItemSelectionModel>
-#include <QLabel>
 #include <QListView>
 #include <QPointer>
 #include <QPushButton>
+#include <QStackedWidget>
+#include <QTabBar>
 #include <QTimer>
-#include <QVBoxLayout>
 
 #include <algorithm>
 #include <chrono>
@@ -23,48 +23,50 @@ using namespace std::chrono_literals;
 namespace hub
 {
 
+namespace
+{
+
+constexpr int Share = 1;                                    // The second button.
+constexpr QLatin1StringView Titles[] { "Screens"_L1, "Windows"_L1 };
+
+} // namespace
+
 ScreenPicker::ScreenPicker(const QWebEngineDesktopMediaRequest& request, const QString& serviceName, const QString& origin, QWidget& parent)
-    : QDialog(&parent), m_request(request)
+    : Box(u"Share your screen"_s, u"Choose what to share"_s,
+          u"%1 wants to share your screen. The page at %2 asks for it, or a page inside it."_s.arg(serviceName, origin),
+          { u"Cancel"_s, u"Share"_s }, &parent, 34), m_request(request)
 {
     setObjectName(u"screenPicker"_s);
     setAttribute(Qt::WA_DeleteOnClose);
-    setWindowTitle(u"Share your screen"_s);
     setWindowModality(Qt::WindowModal);
-    resize(460, 440);
-
-    auto* layout = new QVBoxLayout(this);
-    auto* heading = new QLabel(u"%1 wants to share your screen"_s.arg(serviceName), this);
-    heading->setTextFormat(Qt::PlainText);
-    heading->setWordWrap(true);
-    QFont bold = heading->font();
-    bold.setBold(true);
-    heading->setFont(bold);
-    layout->addWidget(heading);
-    auto* detail = new QLabel(u"Requested by the page at %1, or by a page inside it. Choose what it may see."_s.arg(origin), this);
-    detail->setTextFormat(Qt::PlainText);
-    detail->setWordWrap(true);
-    layout->addWidget(detail);
-
-    addList(u"Screens"_s, m_request.screensModel(), u"screens"_s);
-    addList(u"Windows"_s, m_request.windowsModel(), u"windows"_s);
-
-    // On Wayland the desktop asks the user itself and lists nothing until that is done.
-    m_empty = new QLabel(u"No screen or window is listed yet. Your desktop may be asking you to choose in a window of its own."_s, this);
-    m_empty->setWordWrap(true);
-    layout->addWidget(m_empty);
-
-    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, this);
-    m_share = buttons->addButton(u"Share"_s, QDialogButtonBox::AcceptRole);
-    m_share->setObjectName(u"share"_s);
     // Enter must not share by accident.
-    m_share->setAutoDefault(false);
-    buttons->button(QDialogButtonBox::Cancel)->setDefault(true);
-    connect(buttons, &QDialogButtonBox::accepted, this, &ScreenPicker::share);
-    connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
-    layout->addWidget(buttons);
+    buttons().at(Share)->setObjectName(u"share"_s);
+    buttons().at(Share)->setAutoDefault(false);
+
+    m_tabs = new QTabBar(this);
+    m_tabs->setDrawBase(false);
+    m_tabs->setExpanding(false);
+    m_tabs->setAccessibleName(u"What to share"_s);
+    m_pages = new QStackedWidget(this);
+    m_pages->setFixedHeight(em(15));
+    // On Wayland the desktop asks the user itself and lists nothing until that is done.
+    m_empty = new PlainText(u"No screen or window is listed yet. Your desktop may be asking you to choose in a window of its own."_s, QPalette::PlaceholderText, this);
+    m_empty->setContentsMargins(Reach, 20, Reach, 0);
+    body().addSpacing(14);
+    body().addWidget(m_tabs, 0, Qt::AlignLeft);
+    body().addSpacing(8);
+    body().addWidget(m_pages);
+    body().addWidget(m_empty);
+
+    addList(u"screens"_s, m_request.screensModel());
+    addList(u"windows"_s, m_request.windowsModel());
+    connect(m_tabs, &QTabBar::currentChanged, m_pages, &QStackedWidget::setCurrentIndex);
+    setTabOrder(m_tabs, m_lists.at(0));
+    setTabOrder(m_lists.at(0), m_lists.at(1));
+    setTabOrder(m_lists.at(1), buttons().constFirst());
 
     QTimer::singleShot(2min, this, &QDialog::reject);
-    updateButtons();
+    refresh();
 }
 
 ScreenPicker::~ScreenPicker()
@@ -78,25 +80,26 @@ bool ScreenPicker::isOpenIn(const QWidget& window)
     return std::ranges::any_of(pickers, [](const ScreenPicker* picker) { return picker->isVisible(); });
 }
 
-void ScreenPicker::addList(const QString& title, QAbstractItemModel* model, const QString& name)
+void ScreenPicker::addList(const QString& name, QAbstractItemModel* model)
 {
-    auto* label = new QLabel(title, this);
     auto* list = new QListView(this);
     list->setObjectName(name);
+    list->setFrameShape(QFrame::NoFrame);
     list->setModel(model);
     list->setEditTriggers(QAbstractItemView::NoEditTriggers);
     list->setTextElideMode(Qt::ElideRight);
-    list->setAccessibleName(title);
-    label->setBuddy(list);
-    layout()->addWidget(label);
-    layout()->addWidget(list);
+    list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    list->setMouseTracking(true);
+    list->setAccessibleName(Titles[m_lists.size()]);
+    m_tabs->addTab(QString());
+    m_pages->addWidget(list);
     m_lists.append(list);
 
     connect(list->selectionModel(), &QItemSelectionModel::selectionChanged, this, [this, list] { choose(list); });
     // Sources come and go while the dialog is open.
-    connect(model, &QAbstractItemModel::rowsInserted, this, &ScreenPicker::updateButtons);
-    connect(model, &QAbstractItemModel::rowsRemoved, this, &ScreenPicker::updateButtons);
-    connect(model, &QAbstractItemModel::modelReset, this, &ScreenPicker::updateButtons);
+    connect(model, &QAbstractItemModel::rowsInserted, this, &ScreenPicker::refresh);
+    connect(model, &QAbstractItemModel::rowsRemoved, this, &ScreenPicker::refresh);
+    connect(model, &QAbstractItemModel::modelReset, this, &ScreenPicker::refresh);
 }
 
 void ScreenPicker::choose(QListView* list)
@@ -106,33 +109,46 @@ void ScreenPicker::choose(QListView* list)
     {
         for (QListView* other : std::as_const(m_lists)) { if (other != list) { other->clearSelection(); } }
     }
-    updateButtons();
+    refresh();
 }
 
-void ScreenPicker::updateButtons()
+void ScreenPicker::refresh()
 {
-    const auto isEmpty = [](const QListView* list) { return list->model()->rowCount() == 0; };
     const auto isChosen = [](const QListView* list) { return list->selectionModel()->hasSelection(); };
-    m_empty->setVisible(std::ranges::all_of(m_lists, isEmpty));
-    m_share->setEnabled(std::ranges::any_of(m_lists, isChosen));
+    const auto count = [this](int index) { return m_lists.at(index)->model()->rowCount(); };
+    for (int index = 0; index < m_lists.size(); ++index)
+    {
+        m_tabs->setTabText(index, u"%1 %2"_s.arg(Titles[index]).arg(count(index)));
+        m_tabs->setTabEnabled(index, count(index) > 0);     // The bar goes to the other one by itself.
+    }
+    const bool any = count(0) + count(1) > 0;
+    m_tabs->setVisible(any);
+    m_pages->setVisible(any);
+    m_empty->setVisible(!any);
+    buttons().at(Share)->setEnabled(std::ranges::any_of(m_lists, isChosen));
 }
 
-void ScreenPicker::share()
+/** False if this object is gone. */
+bool ScreenPicker::share()
 {
+    const QPointer<ScreenPicker> self(this);
     for (qsizetype i = 0; i < m_lists.size(); ++i)
     {
         const QModelIndexList chosen = m_lists.at(i)->selectionModel()->selectedIndexes();
         if (chosen.isEmpty()) { continue; }
         m_answered = true;
-        const QPointer<ScreenPicker> self(this);
         emit handingOver(true);
         if (i == 0) { m_request.selectScreen(chosen.constFirst()); }
         else { m_request.selectWindow(chosen.constFirst()); }
-        if (!self) { return; }
-        emit handingOver(false);
-        accept();
-        return;
+        if (self) { emit handingOver(false); }
+        break;
     }
+    return self;
+}
+
+void ScreenPicker::done(int answer)
+{
+    if (answer != Share || share()) { Box::done(answer); }
 }
 
 } // namespace hub

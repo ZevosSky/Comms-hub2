@@ -7,8 +7,8 @@
  */
 #pragma once
 
+#include "boxes/Sheet.h"
 #include "ui/Views.h"
-#include "ui/dialogs/Sheet.h"
 
 #include <memory>
 

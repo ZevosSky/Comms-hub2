@@ -5,6 +5,7 @@
 #include "core/Geometry.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 
 namespace hub::geometry
@@ -18,7 +19,7 @@ constexpr QSize BubbleMinimum { 560, 520 };
 constexpr QSize BubbleMaximum { 3840, 2160 };
 constexpr QSize TriggerSize { 18, 112 };
 constexpr int DockDefaultHeight = 420;
-constexpr int SideInset = 4;
+constexpr int FreeSide = 8;                                 // Of the desktop, beyond the largest bubble.
 constexpr int VerticalInset = 18;
 constexpr int MaxCoordinate = 100000;
 
@@ -79,7 +80,7 @@ QRect usableSaved(const std::optional<WindowPlacement>& saved)
 QSize clampBubbleBeside(QSize wanted, const QRect& workArea, int dockWidth)
 {
     const QSize preferred = (wanted.isValid() ? wanted : BubbleDefault).expandedTo(BubbleMinimum).boundedTo(BubbleMaximum);
-    const QSize room(std::max(1, workArea.width() - dockWidth - SideInset * 2), std::max(1, workArea.height() - VerticalInset * 2));
+    const QSize room(std::max(1, workArea.width() - dockWidth - FreeSide), std::max(1, workArea.height() - VerticalInset * 2));
     return preferred.boundedTo(room);
 }
 
@@ -93,8 +94,8 @@ QSize clampBubble(QSize wanted, const QRect& workArea, int dockWidth)
 QRect dockBounds(const QRect& workArea, DockCorner corner, int height, int width)
 {
     const int dockHeight = std::min(std::max(1, workArea.height() - VerticalInset * 2), std::max(1, height));
-    const int dockWidth = std::min(width, std::max(1, workArea.width() - SideInset * 2));
-    const int x = onRight(corner) ? workArea.x() + workArea.width() - dockWidth - SideInset : workArea.x() + SideInset;
+    const int dockWidth = std::min(width, std::max(1, workArea.width()));
+    const int x = onRight(corner) ? workArea.x() + workArea.width() - dockWidth : workArea.x();
     const int y = onTop(corner) ? workArea.y() + VerticalInset : workArea.y() + workArea.height() - dockHeight - VerticalInset;
     return { x, y, dockWidth, dockHeight };
 }
@@ -110,9 +111,9 @@ QRect bubbleBounds(const QRect& workArea, const QRect& dock, DockCorner corner, 
 QRect triggerBounds(const QRect& workArea, DockCorner corner, int dockHeight)
 {
     const QRect dock = dockBounds(workArea, corner, dockHeight);
-    const int width = std::min(TriggerSize.width(), std::max(1, workArea.width() - SideInset * 2));
+    const int width = std::min(TriggerSize.width(), std::max(1, workArea.width()));
     const int height = std::min(TriggerSize.height(), dock.height());
-    const int x = onRight(corner) ? workArea.x() + workArea.width() - width - SideInset : workArea.x() + SideInset;
+    const int x = onRight(corner) ? workArea.x() + workArea.width() - width : workArea.x();
     return { x, dock.y() + (dock.height() - height) / 2, width, height };
 }
 
@@ -168,6 +169,47 @@ QRect clampPopup(const std::optional<QRect>& wanted, const QRect& workArea)
     }
     return { std::clamp(wanted->x(), area.x(), area.x() + area.width() - width),
              std::clamp(wanted->y(), area.y(), area.y() + area.height() - height), width, height };
+}
+
+QPoint sheetPosition(const QSize& size, const QRect& over, const QRect& workArea)
+{
+    constexpr int fromTop = 88;                             // Below the title bar and the first lines of the page.
+    const int x = over.x() + (over.width() - size.width()) / 2;
+    const int y = over.y() + std::clamp(over.height() - size.height(), 0, fromTop);
+    if (workArea.isEmpty()) { return { x, y }; }
+    // The upper left corner wins: without it there is no way to grip the window.
+    return { std::max(workArea.x(), std::min(x, workArea.x() + workArea.width() - size.width())),
+             std::max(workArea.y(), std::min(y, workArea.y() + workArea.height() - size.height())) };
+}
+
+DockCorners dockCorners(const QRect& strip, const QRect& bubble, DockCorner corner, int radius)
+{
+    // Free by less than its radius, a round corner would leave a gap between the two.
+    const bool stripAbove = strip.top() + radius <= bubble.top();
+    const bool stripBelow = strip.bottom() - radius >= bubble.bottom();
+    const bool bubbleAbove = bubble.top() + radius <= strip.top();
+    const bool bubbleBelow = bubble.bottom() - radius >= strip.bottom();
+    if (onRight(corner)) { return { { stripAbove, false, stripBelow, false }, { true, bubbleAbove, true, bubbleBelow } }; }
+    return { { false, stripAbove, false, stripBelow }, { bubbleAbove, true, bubbleBelow, true } };
+}
+
+QRegion roundRegion(const QSize& size, int radius, const RoundCorners& corners, bool partly)
+{
+    const int round = std::clamp(radius, 0, std::min(size.width(), size.height()) / 2);
+    QRegion region(0, round, size.width(), size.height() - 2 * round);
+    for (int row = 0; row < round; ++row)
+    {
+        const double rise = round - row - (partly ? 1.0 : 0.0);
+        const double gone = round - std::sqrt(round * round - rise * rise);
+        const int cut = int(partly ? std::floor(gone) : std::ceil(gone));
+        const auto line = [&](int y, bool left, bool right)
+        {
+            region += QRect(left ? cut : 0, y, size.width() - (left ? cut : 0) - (right ? cut : 0), 1);
+        };
+        line(row, corners.topLeft, corners.topRight);
+        line(size.height() - 1 - row, corners.bottomLeft, corners.bottomRight);
+    }
+    return region;
 }
 
 } // namespace hub::geometry

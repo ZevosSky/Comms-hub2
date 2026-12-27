@@ -4,7 +4,8 @@
  */
 #pragma once
 
-#include <QDialog>
+#include "boxes/Box.h"
+
 #include <QLineEdit>
 
 class QAuthenticator;
@@ -12,7 +13,7 @@ class QAuthenticator;
 namespace hub
 {
 
-class SignInDialog final : public QDialog
+class SignInDialog final : public Box
 {
     Q_OBJECT
 

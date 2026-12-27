@@ -5,6 +5,7 @@
  * Needs the real engine with its sandbox, so not root. Pages come from a server on 127.0.0.1; nothing leaves the machine.
  * Pages report through their title, because by design the app cannot run scripts in them.
  */
+#include "boxes/Box.h"
 #include "engine/Engine.h"
 #include "engine/WebView.h"
 
@@ -1149,12 +1150,12 @@ private slots:
         m_site->page(u"/share"_s, "<title>0</title><script>onhashchange = () => navigator.mediaDevices.getDisplayMedia({ video: true })"
                                   ".catch((e) => { document.title = e.name + location.hash; })</script>");
         const Shown view(makeView());
-        const auto boxes = [&] { return view.window.findChildren<QMessageBox*>(); };
+        const auto boxes = [&] { return view.window.findChildren<Box*>(); };
         LOAD(view, m_site->url(u"/share"_s));
         view->load(m_site->url(u"/share#1"_s));
         QTRY_VERIFY2(view->title().endsWith(u"Error#1"_s), qPrintable(view->title()));
         QCOMPARE(boxes().size(), 1);
-        QVERIFY(boxes().first()->informativeText().contains(u"PipeWire"_s));
+        QVERIFY(boxes().first()->detail().contains(u"PipeWire"_s));
         QVERIFY(m_delegate.asked.isEmpty()); // A yes would be of no use.
         QVERIFY(!view.window.findChild<QDialog*>(u"screenPicker"_s));
         view->load(m_site->url(u"/share#2"_s)); // The page cannot pile them up.
@@ -1554,7 +1555,7 @@ private slots:
         QTimer closer;
         connect(&closer, &QTimer::timeout, this, [&]
         {
-            if (auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) { ++boxes; box->accept(); }
+            if (auto* box = qobject_cast<Box*>(QApplication::activeModalWidget())) { ++boxes; box->accept(); }
         });
         closer.start(20);
         LOAD(view, m_site->url(u"/alerts"_s));
@@ -1592,7 +1593,7 @@ private slots:
         const QString frame = url(m_site->url(u"/"_s, u"localhost"_s)) + u", a page inside alpha,"_s;
         QCOMPARE(boxes, (QStringList { frame + u" says:|<b>from the frame</b>"_s, frame + u" asks:|sure?"_s,
                                        frame + u" asked you to type something.|Comms Hub refused, because the answer might not go to alpha."_s,
-                                       page + u" asks:\n\nYour name?"_s }));
+                                       page + u" asks:|Your name?"_s }));
     }
 
     void hiddenPageShowsNoMessageBox()
@@ -1769,15 +1770,15 @@ private slots:
                 chooser->findChild<QLineEdit*>()->setText(folder);
                 QMetaObject::invokeMethod(chooser, "accept");
             }
-            else if (auto* box = qobject_cast<QMessageBox*>(open))
+            else if (auto* box = qobject_cast<Box*>(open))
             {
-                QTest::keyClick(box, Qt::Key_Y);
+                QTest::keyClick(box, Qt::Key_U);
                 QTest::keyClick(box, Qt::Key_Return);
                 QVERIFY(box->isVisible());
-                QCOMPARE(box->defaultButton(), box->button(QMessageBox::Cancel));
-                questions.append(box->text() + u'|' + box->informativeText());
+                QCOMPARE(box->defaultButton()->text(), u"Cancel"_s);
+                questions.append(box->text() + u'|' + box->detail());
                 for (const QLabel* label : box->findChildren<QLabel*>()) { QVERIFY(label->text().isEmpty() || label->textFormat() == Qt::PlainText); }
-                box->done(agree ? QMessageBox::Yes : QMessageBox::Cancel);
+                box->done(agree ? 1 : 0);
             }
         });
         person.start(50);

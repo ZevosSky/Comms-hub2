@@ -4,21 +4,22 @@
  */
 #pragma once
 
-#include <QDialog>
+#include "boxes/Box.h"
+
 #include <QWebEngineDesktopMediaRequest>
 
-class QLabel;
 class QListView;
-class QPushButton;
+class QStackedWidget;
+class QTabBar;
 
 namespace hub
 {
 
 /**
  * Nothing is chosen in advance and only "Share" shares: closing it, the time running out and the page going away all
- * refuse. Deletes itself.
+ * refuse. Deletes itself. The engine gives names only, no pictures of the screens and windows and no choice about sound.
  */
-class ScreenPicker final : public QDialog
+class ScreenPicker final : public Box
 {
     Q_OBJECT
 
@@ -29,20 +30,23 @@ public:
     /** True when a window already shows one: a second request has to wait for the user's next click in the page. */
     static bool isOpenIn(const QWidget& window);
 
+    void done(int answer) override;
+
 signals:
     /** True just before the choice is handed to the engine, false right after. The engine checks it in between. */
     void handingOver(bool now);
 
 private:
-    void addList(const QString& title, QAbstractItemModel* model, const QString& name);
+    void addList(const QString& name, QAbstractItemModel* model);
     void choose(QListView* list);
-    void updateButtons();
-    void share();
+    void refresh();
+    bool share();
 
     QWebEngineDesktopMediaRequest m_request;
-    QList<QListView*> m_lists; ///< Screens, then windows. Children of this dialog.
-    QLabel* m_empty;
-    QPushButton* m_share;
+    QTabBar* m_tabs;           // Children of this dialog.
+    QStackedWidget* m_pages;
+    QList<QListView*> m_lists; ///< Screens, then windows.
+    PlainText* m_empty;
     bool m_answered = false;
 };
 

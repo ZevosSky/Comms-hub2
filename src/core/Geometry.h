@@ -8,6 +8,7 @@
 
 #include <QList>
 #include <QRect>
+#include <QRegion>
 #include <QSize>
 
 namespace hub::geometry
@@ -33,5 +34,27 @@ QRect triggerBounds(const QRect& workArea, DockCorner corner, int dockHeight);
 QRect restoreMain(const std::optional<WindowPlacement>& saved, const QList<QRect>& workAreas, const QRect& primary, int titleBar = TitleBar);
 /** (0, 0) means the page asked for a size but no place: the window is centred. A side of 0 or less was not asked for. */
 QRect clampPopup(const std::optional<QRect>& wanted, const QRect& workArea);
+/** Where a window of its own above `over` stands: in the middle, a little below the top, and wholly on the screen if it fits. */
+QPoint sheetPosition(const QSize& size, const QRect& over, const QRect& workArea);
+
+struct RoundCorners
+{
+    bool topLeft = true;
+    bool topRight = true;
+    bool bottomLeft = true;
+    bool bottomRight = true;
+};
+
+/** The open dock and its bubble are two windows and look like one: a corner is round only where it stands free. */
+struct DockCorners
+{
+    RoundCorners strip;
+    RoundCorners bubble;
+};
+DockCorners dockCorners(const QRect& strip, const QRect& bubble, DockCorner corner, int radius);
+
+/** A window's mask with round corners. `partly`: with the pixels that are covered only in part, for a window that draws
+ *  them half see-through itself. */
+QRegion roundRegion(const QSize& size, int radius, const RoundCorners& corners = {}, bool partly = false);
 
 } // namespace hub::geometry

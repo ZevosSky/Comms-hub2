@@ -46,11 +46,11 @@ LinkOpener::Outcome LinkOpener::open(const QUrl& url, const Context& context)
     if (m_asking || !m_questions.take(context.source, now)) { return Outcome::Dropped; }
     m_asking = true;
     Question question;
-    question.icon = verdict.appName.isEmpty() ? QMessageBox::Warning : QMessageBox::Question;
+    question.warning = verdict.appName.isEmpty();
     question.title = u"Open link"_s;
-    question.text = verdict.appName.isEmpty() ? u"Open this link in another app?"_s : u"Open %1?"_s.arg(verdict.appName);
-    question.detail = u"%1 wants to open:\n%2"_s.arg(context.appName.isEmpty() ? u"Comms Hub"_s : context.appName,
-                                                     verdict.url.toString(QUrl::FullyEncoded).left(300));
+    question.text = u"%1 wants to open %2"_s.arg(context.appName.isEmpty() ? u"Comms Hub"_s : context.appName,
+                                                verdict.appName.isEmpty() ? u"a link in another app"_s : verdict.appName);
+    question.detail = verdict.url.toString(QUrl::FullyEncoded).left(300);
     question.buttons = { u"Open"_s, u"Cancel"_s };
     question.safeButton = 1;
     m_prompts.ask(context.parent, question, this, [this, target = verdict.url](const Answer& answer)

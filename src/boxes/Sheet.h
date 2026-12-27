@@ -1,0 +1,47 @@
+/**
+ * @file Sheet.h
+ * @brief The window of every dialog and question: a sheet without the system's title bar, laid over the upper part of its
+ *        window.
+ *
+ * It is a window of its own and not a layer in the main window, because nothing may be drawn over a page and a native page
+ * could not be covered anyway. Where the system uses its own title bar for the main window, the sheet does too.
+ *
+ * This folder knows no theme, so the page engine and the application use it as well as the shell: colours come from the
+ * palette, everything else from the application's style sheet. Without either it is a plain dialog.
+ */
+#pragma once
+
+#include <QDialog>
+
+namespace hub
+{
+
+class Sheet : public QDialog
+{
+    Q_OBJECT
+    Q_PROPERTY(int cornerRadius READ cornerRadius WRITE setCornerRadius)
+
+public:
+    explicit Sheet(QWidget* parent);
+
+    int cornerRadius() const { return m_cornerRadius; }
+    void setCornerRadius(int pixels);
+    /** Whether the system draws a title bar around it. */
+    bool isFramed() const { return !(windowFlags() & Qt::FramelessWindowHint); }
+
+signals:
+    void arriving();                                        ///< In its place, but not on the screen yet.
+
+protected:
+    void paintEvent(QPaintEvent* event) override;
+    void showEvent(QShowEvent* event) override;
+    void resizeEvent(QResizeEvent* event) override;
+    void mousePressEvent(QMouseEvent* event) override;      ///< Its empty ground moves the window: there is no title bar.
+
+private:
+    void cutCorners();
+
+    int m_cornerRadius = 0;
+};
+
+} // namespace hub

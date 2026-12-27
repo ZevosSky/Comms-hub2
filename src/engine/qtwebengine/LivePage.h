@@ -8,7 +8,6 @@
 #include "engine/WebView.h"
 
 #include <QElapsedTimer>
-#include <QMessageBox>
 #include <QObject>
 #include <QPointer>
 #include <QString>
@@ -59,7 +58,6 @@ private:
     bool mayShowMessage();
     bool isOwnOrigin(const QUrl& origin) const;
     QString speaker(const QUrl& origin) const;
-    bool showMessage(const QString& heading, const QString& message, QMessageBox::StandardButtons buttons);
 
     LivePage& m_live;
     QUrl m_destination;

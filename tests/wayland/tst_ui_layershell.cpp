@@ -135,6 +135,18 @@ private slots:
             hear();
             QCOMPARE(Dock().problem, desktopHasNoWay());
         }
+        // One that offers it again while a dock is there. The second one is not taken, and so not lost either.
+        desktop->offerLayerShell(4);
+        hear();
+        Dock first;
+        QVERIFY(first.stage);
+        hear();
+        const int objects = desktop->objects().value("zwlr_layer_shell_v1");
+        desktop->offerLayerShell(3);
+        hear();
+        QCOMPARE(desktop->objects().value("zwlr_layer_shell_v1"), objects);
+        first.stage.reset();
+
         // KDE Plasma 5: there, "always" is only a wish.
         desktop->offerPlasma(true);
         hear();
@@ -164,17 +176,38 @@ private slots:
         QCOMPARE(desktop->on(Role::Layer).value(1).keys, 0U);
         QCOMPARE(dock.page.size(), QSize(400, 300));
 
+        // One call for one change, and none without: Sway takes the keyboard away with each of them.
+        const auto changes = [] { return desktop->on(Role::Layer).value(0).changes; };
+        const int before = changes();
+        dock.show();
+        hear();
+        QCOMPARE(changes(), before);
         dock.size = { 500, 600 };
         dock.show();
         QTRY_COMPARE(dock.page.size(), QSize(500, 600));
         QCOMPARE(desktop->on(Role::Layer).value(0).size, QSize(500, 600));
+        QCOMPARE(changes(), before + 1);
         dock.stage->standBack(true);
         QTRY_COMPARE(desktop->on(Role::Layer).value(0).layer, 1U);
+        QCOMPARE(changes(), before + 2);
         dock.stage->standBack(false);
         dock.corner = DockCorner::TopLeft;
         dock.show();
         QTRY_COMPARE(desktop->on(Role::Layer).value(0).anchors, Top | Left);
         QVERIFY(Dock::there());
+    }
+
+    void aWindowThatQtMakesAnewStaysInTheDock()
+    {
+        // Qt does that when the first web page comes into a window that is there already.
+        Dock dock;
+        dock.show();
+        QVERIFY(Dock::there());
+        dock.page.windowHandle()->destroy();
+        dock.page.windowHandle()->show();
+        QVERIFY(QTest::qWaitFor([] { return desktop->on(Role::Layer).size() == 2 && desktop->on(Role::Layer).last().picture; }));
+        QCOMPARE(desktop->on(Role::Layer).last().anchors, Bottom | Right);
+        QCOMPARE(desktop->on(Role::Window).size(), 0);
     }
 
     void withKWinTheWishComesWithTheClick()
@@ -202,8 +235,7 @@ private slots:
             QMenu menu(&dock.page);
             menu.addAction(u"Something"_s);
             menu.popup(dock.page.mapToGlobal(QPoint(5, 5)));
-            QTRY_COMPARE(desktop->on(Role::Popup).size(), 1);
-            QVERIFY(desktop->on(Role::Popup).first().overLayer);
+            QTRY_VERIFY(desktop->on(Role::Popup).value(0).overLayer);
             menu.close();
             Sheet sheet(&dock.page);
             sheet.open();

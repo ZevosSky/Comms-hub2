@@ -185,15 +185,21 @@ const struct xdg_wm_base_interface WmBase = {
 
 // Layer windows.
 
+/** Every call that changes something goes through here: Sway takes the keyboard away with each of them. */
+Known& changed(wl_resource* resource)
+{
+    ++of<Known>(resource)->changes;
+    return *of<Known>(resource);
+}
 const struct zwlr_layer_surface_v1_interface LayerSurface = {
-    .set_size = [](wl_client*, wl_resource* resource, uint32_t width, uint32_t height) { of<Known>(resource)->size = QSize(int(width), int(height)); },
-    .set_anchor = [](wl_client*, wl_resource* resource, uint32_t anchors) { of<Known>(resource)->anchors = anchors; },
-    .set_exclusive_zone = [](wl_client*, wl_resource* resource, int32_t zone) { of<Known>(resource)->zone = zone; },
-    .set_margin = [](wl_client*, wl_resource* resource, int32_t top, int32_t right, int32_t bottom, int32_t left) { of<Known>(resource)->inset = { left, top, right, bottom }; },
+    .set_size = [](wl_client*, wl_resource* resource, uint32_t width, uint32_t height) { changed(resource).size = QSize(int(width), int(height)); },
+    .set_anchor = [](wl_client*, wl_resource* resource, uint32_t anchors) { changed(resource).anchors = anchors; },
+    .set_exclusive_zone = [](wl_client*, wl_resource* resource, int32_t zone) { changed(resource).zone = zone; },
+    .set_margin = [](wl_client*, wl_resource* resource, int32_t top, int32_t right, int32_t bottom, int32_t left) { changed(resource).inset = { left, top, right, bottom }; },
     .set_keyboard_interactivity = [](wl_client*, wl_resource* resource, uint32_t keys)
     {
         if (keys == 2 && wl_resource_get_version(resource) < 4) { wl_resource_post_error(resource, ZWLR_LAYER_SURFACE_V1_ERROR_INVALID_KEYBOARD_INTERACTIVITY, "not in this version"); }
-        of<Known>(resource)->keys = keys;
+        changed(resource).keys = keys;
     },
     .get_popup = [](wl_client*, wl_resource*, wl_resource* popup) { of<Known>(popup)->overLayer = of<Known>(popup)->hasParent = true; },
     .ack_configure = [](wl_client*, wl_resource* resource, uint32_t serial)
@@ -201,7 +207,7 @@ const struct zwlr_layer_surface_v1_interface LayerSurface = {
         if (Known* const surface = of<Known>(resource); surface->serial == serial) { surface->agreed = true; }
     },
     .destroy = destroy,
-    .set_layer = [](wl_client*, wl_resource* resource, uint32_t layer) { of<Known>(resource)->layer = layer; },
+    .set_layer = [](wl_client*, wl_resource* resource, uint32_t layer) { changed(resource).layer = layer; },
     .set_exclusive_edge = [](wl_client*, wl_resource*, uint32_t) {},
 };
 const struct zwlr_layer_shell_v1_interface LayerShell = {

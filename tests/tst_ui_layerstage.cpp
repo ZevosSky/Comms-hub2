@@ -505,6 +505,7 @@ private slots:
             QCOMPARE(answer, -1);
             sheet.done(7);
         });
+        QTimer::singleShot(2000, &sheet, &QDialog::reject); // For a test that fails above.
         answer = sheet.exec();
         QCOMPARE(answer, 7);
     }

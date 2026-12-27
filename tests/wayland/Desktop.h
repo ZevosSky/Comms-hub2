@@ -38,6 +38,7 @@ public:
         int32_t zone = -1;
         QMargins inset;
         QSize size { 0, 0 };                                ///< Asked for.
+        int changes = 0;                                    ///< Of all of this, by how often the program has said something.
         bool picture = false;                               ///< It is on the screen.
         bool overLayer = false;                             ///< A menu of a layer window.
     };

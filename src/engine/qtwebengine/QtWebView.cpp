@@ -13,7 +13,9 @@
 
 #include <QAction>
 #include <QAuthenticator>
+#include <QGuiApplication>
 #include <QMessageBox>
+#include <QStyleHints>
 #include <QWebEngineCertificateError>
 #include <QWebEngineClientCertificateSelection>
 #include <QWebEngineDesktopMediaRequest>
@@ -232,6 +234,13 @@ void QtWebView::connectPage()
             m_live->setFullScreen(false);
             emit rendererGone(describe(status, exitCode));
         }, Qt::QueuedConnection);
+
+    // Light or dark: a page asks once, when it is made. Setting anything on it, even what it is already set to, makes the
+    // engine ask again. It has to be after the engine's own handling of the same signal, which is why this one waits.
+    connect(QGuiApplication::styleHints(), &QStyleHints::colorSchemeChanged, m_async.get(), [live = m_live.get()]
+    {
+        live->page().settings()->resetAttribute(QWebEngineSettings::LinksIncludedInFocusChain);
+    }, Qt::QueuedConnection);
 
     for (const Page::WebAction action : { Page::Back, Page::Forward })
     {

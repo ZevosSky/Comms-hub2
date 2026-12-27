@@ -90,6 +90,7 @@ private:
     void createController();
     void onController(HRESULT result, ICoreWebView2Controller* controller);
     bool lockDown() const;
+    void followColourScheme();
     void subscribe();
     void onReady();
     void openHeldWindow();

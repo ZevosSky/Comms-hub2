@@ -45,6 +45,7 @@
 #include <QGuiApplication>
 #include <QLabel>
 #include <QScreen>
+#include <QStyleHints>
 #include <QWindow>
 
 #include <algorithm>
@@ -202,6 +203,7 @@ View::View(std::shared_ptr<Runtime> runtime, QString profile, const Service& ser
     {
         if (m_stage == Stage::Waiting) { creationFailed(message); }
     });
+    connect(QGuiApplication::styleHints(), &QStyleHints::colorSchemeChanged, this, &View::followColourScheme);
     // Later, so that whoever creates the view can connect to it before anything is reported.
     later([this] { start(); });
 }
@@ -301,6 +303,7 @@ void View::onController(HRESULT result, ICoreWebView2Controller* controller)
     m_controller->put_ShouldDetectMonitorScaleChanges(FALSE);
     m_controller->put_BoundsMode(COREWEBVIEW2_BOUNDS_MODE_USE_RAW_PIXELS);
     subscribe();
+    followColourScheme();
 
     // The first page may load only after Edge has confirmed the script, or its first frames would run without it.
     const auto registered = makeCallback<ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler>(
@@ -341,6 +344,17 @@ bool View::lockDown() const
     ComPtr<ICoreWebView2Profile> profile;
     return SUCCEEDED(m_page->get_Profile(profile.put())) && profile &&
            readText(profile.get(), &ICoreWebView2Profile::get_ProfileName).compare(m_profile, Qt::CaseInsensitive) == 0;
+}
+
+/** Pages that offer a light and a dark look use the one Comms Hub has, which need not be the system's. */
+void View::followColourScheme()
+{
+    ComPtr<ICoreWebView2Profile> profile;
+    if (!m_page || FAILED(m_page->get_Profile(profile.put())) || !profile) { return; }
+    const Qt::ColorScheme scheme = QGuiApplication::styleHints()->colorScheme();
+    profile->put_PreferredColorScheme(scheme == Qt::ColorScheme::Dark    ? COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK
+                                      : scheme == Qt::ColorScheme::Light ? COREWEBVIEW2_PREFERRED_COLOR_SCHEME_LIGHT
+                                                                         : COREWEBVIEW2_PREFERRED_COLOR_SCHEME_AUTO);
 }
 
 void View::subscribe()

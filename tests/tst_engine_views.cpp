@@ -32,6 +32,7 @@
 #include <QSslKey>
 #include <QSslServer>
 #include <QSslSocket>
+#include <QStyleHints>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
@@ -1904,6 +1905,33 @@ private slots:
         QVERIFY(changes.constFirst().constFirst().toDouble() > 1.5);
     }
 
+    void openPagesFollowLightAndDark()
+    {
+        // The app sets the scheme on Qt. A page that is already open, shown or in the background, has to hear of it too.
+        QStyleHints* hints = QGuiApplication::styleHints();
+        hints->setColorScheme(Qt::ColorScheme::Dark);
+        const auto undo = qScopeGuard([hints] { hints->unsetColorScheme(); });
+        if (!QTest::qWaitFor([hints] { return hints->colorScheme() == Qt::ColorScheme::Dark; }, 1000)) { QSKIP("Qt can't change the scheme on this desktop."); }
+        m_site->page(u"/scheme"_s, "<script>const dark = matchMedia('(prefers-color-scheme: dark)'); let turns = 0;"
+                                   "const say = () => { document.title = (dark.matches ? 'dark ' : 'light ') + turns++; };"
+                                   "dark.onchange = say; say();</script>");
+        const Shown front(makeView());
+        const Shown behind(makeView());
+        LOAD(front, m_site->url(u"/scheme"_s));
+        LOAD(behind, m_site->url(u"/scheme"_s));
+        EXPECT_TITLE(front, u"dark 0"_s);
+        EXPECT_TITLE(behind, u"dark 0"_s);
+        behind.view->widget()->hide();
+        hints->setColorScheme(Qt::ColorScheme::Light);
+        EXPECT_TITLE(front, u"light 1"_s);
+        QTest::qWait(100);
+        behind.view->widget()->show(); // A page tells its scripts about it when it draws the next time.
+        EXPECT_TITLE(behind, u"light 1"_s);
+        hints->setColorScheme(Qt::ColorScheme::Dark);
+        EXPECT_TITLE(front, u"dark 2"_s);
+        EXPECT_TITLE(behind, u"dark 2"_s);
+    }
+
     void findCounts()
     {
         m_site->page(u"/text"_s, "<title>text</title>word word word");
@@ -2312,6 +2340,8 @@ extern "C" const char* __asan_default_options() { return "max_free_fill_size=655
 
 int main(int argc, char** argv)
 {
+    // As in the app: without a theme that can, Qt does not change between light and dark.
+    if (!qEnvironmentVariableIsSet("QT_QPA_PLATFORMTHEME")) { qputenv("QT_QPA_PLATFORMTHEME", "gnome"); }
     Engine::prepareProcess(argc, argv);
     qputenv("QTWEBENGINE_CHROMIUM_FLAGS", qgetenv("QTWEBENGINE_CHROMIUM_FLAGS") + FakeDevices);
     QApplication app(argc, argv);

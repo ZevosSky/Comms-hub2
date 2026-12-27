@@ -308,6 +308,8 @@ void QtWebView::commit()
     m_live->noteCommit();
     m_live->page().documentChanged();
     m_live->setFullScreen(false);
+    // The engine would carry them over to the next page of the same site.
+    for (const QWebEnginePermission& permission : std::exchange(m_capturesOnce, {})) { permission.reset(); }
     // Older engines forget the zoom when the page changes to another site.
     if (!qFuzzyCompare(m_live->page().zoomFactor(), m_zoom)) { m_live->page().setZoomFactor(m_zoom); }
     emit navigationCommitted(url());
@@ -466,11 +468,47 @@ void QtWebView::handlePermission(const QWebEnginePermission& permission)
         permission.deny();
         return;
     }
-    ask(permission.origin(), *known, [permission](bool allow)
+    if (*known == Permission::Notifications || *known == Permission::ClipboardRead)
     {
-        if (allow) { permission.grant(); }
-        else { permission.deny(); }
-    });
+        ask(permission.origin(), *known, [permission](bool allow)
+        {
+            if (allow) { permission.grant(); }
+            else { permission.deny(); }
+        });
+        return;
+    }
+    const auto isRule = std::make_shared<bool>(true);
+    ask(permission.origin(), *known, [this, permission, isRule](bool allow) { answerCapture(permission, allow, *isRule); });
+    *isRule = false; // Whoever answers from now on answers for the user.
+}
+
+/**
+ * The engine keeps an answer for as long as the frame exists. That is too long for a no, because the user may want to say
+ * yes at the next call, and for a yes the user gave once: after the call the site could start again unseen. So these are
+ * taken back at once, and what has begun goes on. Only a capture by the page's own site would end with it, hence the
+ * second list. A rule may stay, or the page would lose the names of the devices.
+ */
+void QtWebView::answerCapture(const QWebEnginePermission& permission, bool allow, bool isRule)
+{
+    if (allow) { permission.grant(); }
+    else { permission.deny(); }
+
+    const QString page = url::originOf(url()); // Empty in a window that has been opened without an address.
+    const bool byPage = page.isEmpty() || page == url::originOf(permission.origin());
+    if (allow && isRule)
+    {
+        // Of frames that are gone.
+        m_captures.removeIf([](const QWebEnginePermission& one) { return one.state() != QWebEnginePermission::State::Granted; });
+        m_captures.append(permission);
+    }
+    else if (allow && byPage) { m_capturesOnce.append(permission); }
+    else { permission.reset(); }
+}
+
+void QtWebView::forgetPermissions()
+{
+    for (const QWebEnginePermission& permission : std::exchange(m_captures, {})) { permission.reset(); }
+    for (const QWebEnginePermission& permission : std::exchange(m_capturesOnce, {})) { permission.reset(); }
 }
 
 /**

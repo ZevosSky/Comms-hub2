@@ -75,6 +75,9 @@ public:
     virtual void newWindow(WebView& source, std::shared_ptr<NewWindowRequest> request) = 0;
     /**
      * answer(true) grants. May be answered later, at most once; never answering denies when the view goes.
+     * Camera and microphone: a yes given before this returns is a rule and may stand for the same request later. A yes
+     * given later is meant for one use: the next request is asked about again. Qt WebEngine cannot do that for the page's
+     * own site, where it would end what is running, so there it lasts until the next page.
      * Notifications are also asked about before a page loads, so that must never open a dialog. For ScreenCapture the
      * engine lets the user pick what to share after a yes.
      */
@@ -118,6 +121,12 @@ public:
     virtual void find(const QString& text, bool forward) = 0; ///< Empty text clears the highlight.
     virtual void openDevTools() = 0;
     virtual void focusPage() = 0;
+
+    /**
+     * Forgets the camera and microphone answers for the page shown now: the next request is asked about again. A capture that
+     * is running may go on until the page ends it or is reloaded. For an engine that keeps no answers this is nothing.
+     */
+    virtual void forgetPermissions() {}
 
     /** In the background a page keeps running (messages still arrive) but the engine trims its memory. */
     virtual void setBackground(bool background) = 0;

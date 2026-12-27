@@ -1104,6 +1104,91 @@ private slots:
         QCOMPARE(m_delegate.asked.size(), 0); // Never a question for the user.
     }
 
+    /** Asks for the microphone whenever M is pressed, in the page itself or in its frame `f`, and shows how that ended. */
+    static QByteArray microphonePage(const QByteArray& frame = {})
+    {
+        return "<title>0</title>" + frame + "<script>const tracks = []; let n = 0;"
+               "onkeydown = (e) => { if (e.key === 'm') { (window.f ? f.contentWindow : window).postMessage('ask', '*'); } };"
+               "onmessage = async ({ data }) => { if (data !== 'ask') { document.title = data; return; } let got = 'no'; ++n;"
+               " try { tracks.push(...(await navigator.mediaDevices.getUserMedia({ audio: true })).getTracks()); got = 'yes'; } catch {}"
+               " setTimeout(() => { top.postMessage(n + ' ' + got + ' ' + tracks.map((track) => track.readyState), '*'); }, 300); };</script>" + InputProbe;
+    }
+
+    void oneTimeYesIsForOneUse()
+    {
+        m_site->page(u"/embedded"_s, microphonePage());
+        m_site->page(u"/calls"_s, microphonePage("<iframe id=f allow=microphone src='http://localhost:{port}/embedded'></iframe>"));
+        std::function<void(bool)> kept;
+        m_delegate.onPermission = [&](WebView&, Permission, std::function<void(bool)> answer) { kept = std::move(answer); };
+        const Shown view(makeView(u"once"_s));
+        LOAD(view, m_site->url(u"/calls"_s));
+        QVERIFY(acceptsInput(*view.view));
+        const auto ask = [&](bool allow)
+        {
+            QTest::keyClick(inputOf(*view.view), Qt::Key_M);
+            QTRY_VERIFY(kept);
+            std::exchange(kept, nullptr)(allow);
+        };
+        ask(true);
+        EXPECT_TITLE(view, u"1 yes live"_s);
+        QCOMPARE(m_delegate.origins, QList<QUrl> { m_site->url(u"/"_s, u"localhost"_s) });
+        ask(false); // Asked again, and the first use goes on.
+        EXPECT_TITLE(view, u"2 no live"_s);
+        ask(true); // A no is no rule either.
+        EXPECT_TITLE(view, u"3 yes live,live"_s);
+        QCOMPARE(m_delegate.asked, (QList<Permission> { Permission::Microphone, Permission::Microphone, Permission::Microphone }));
+    }
+
+    void oneTimeYesForThePageEndsWithIt()
+    {
+        m_site->page(u"/calls"_s, microphonePage());
+        std::function<void(bool)> kept;
+        m_delegate.onPermission = [&](WebView&, Permission, std::function<void(bool)> answer) { kept = std::move(answer); };
+        const Shown view(makeView(u"once-page"_s));
+        const auto ask = [&]
+        {
+            LOAD(view, m_site->url(u"/calls"_s));
+            QVERIFY(acceptsInput(*view.view));
+            QTest::keyClick(inputOf(*view.view), Qt::Key_M);
+            QTRY_VERIFY(kept);
+            std::exchange(kept, nullptr)(true);
+            EXPECT_TITLE(view, u"1 yes live"_s);
+        };
+        ask();
+        // Not asked again while it is shown: the engine would end what is running.
+        QTest::keyClick(inputOf(*view.view), Qt::Key_M);
+        EXPECT_TITLE(view, u"2 yes live,live"_s);
+        QVERIFY(!kept);
+        ask(); // Loaded again it is asked again.
+        QCOMPARE(m_delegate.asked.size(), 2);
+
+        view->forgetPermissions();
+        QTest::keyClick(inputOf(*view.view), Qt::Key_M);
+        QTRY_VERIFY(kept);
+        std::exchange(kept, nullptr)(false);
+        EXPECT_TITLE(view, u"2 no ended"_s); // Here the engine even ends what was running.
+    }
+
+    void ruleForTheMicrophoneStaysUntilForgotten()
+    {
+        m_site->page(u"/calls"_s, microphonePage());
+        m_delegate.onPermission = [](WebView&, Permission, const std::function<void(bool)>& answer) { answer(true); };
+        const Shown view(makeView(u"rule"_s));
+        LOAD(view, m_site->url(u"/calls"_s));
+        QVERIFY(acceptsInput(*view.view));
+        QTest::keyClick(inputOf(*view.view), Qt::Key_M);
+        EXPECT_TITLE(view, u"1 yes live"_s);
+        QTest::keyClick(inputOf(*view.view), Qt::Key_M);
+        EXPECT_TITLE(view, u"2 yes live,live"_s);
+        QCOMPARE(m_delegate.asked.size(), 1);
+
+        m_delegate.onPermission = [](WebView&, Permission, const std::function<void(bool)>& answer) { answer(false); };
+        view->forgetPermissions();
+        QTest::keyClick(inputOf(*view.view), Qt::Key_M);
+        EXPECT_TITLE(view, u"3 no ended,ended"_s);
+        QCOMPARE(m_delegate.asked.size(), 2);
+    }
+
     void notificationsReachTheAppAndClicksThePage()
     {
         m_site->page(u"/notify"_s, "<title>0</title><script>document.title = Notification.permission;"

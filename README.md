@@ -216,7 +216,7 @@ The pages are treated as untrusted, even the ones you signed in to.
   installs anything.
 - **One copy.** A second start only tells the first one to show itself, on Wayland together with the token that lets a
   window come to the front. That is the only message the local socket understands, and only your user can reach it. When
-  the first one is just ending, the second waits for that and then starts.
+  the first one is just ending, the second waits for that and then starts. When it hangs, the second offers to end it.
 - **Engine switches** from the environment that weaken Chromium (remote debugging, no sandbox) are removed at start.
 
 What it cannot do: protect you from a service itself, or from another program that runs as your user.

@@ -46,6 +46,7 @@
 #include <QSslKey>
 #include <QSslServer>
 #include <QStandardPaths>
+#include <QSysInfo>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
@@ -60,6 +61,7 @@
 #endif
 
 #include <algorithm>
+#include <csignal>
 #include <cstdio>
 #include <functional>
 #include <memory>
@@ -447,6 +449,24 @@ int runTrayHost(int argc, char** argv)
 }
 #endif
 
+constexpr int LongMs = 120000; // Then a copy that nobody has ended does so itself.
+
+/** The copy that runs, in a process of its own. It hangs for `ms`; a stubborn one does not end when asked to. */
+int runOtherCopy(int argc, char** argv)
+{
+    QCoreApplication app(argc, argv);
+    SingleInstance instance(QString::fromLocal8Bit(argv[2]));
+    if (instance.claim() != SingleInstance::Role::Primary) { return 1; }
+#ifndef Q_OS_WIN
+    if (argc > 4) { std::signal(SIGTERM, SIG_IGN); }
+#endif
+    std::puts("ready");
+    std::fflush(stdout);
+    QThread::msleep(QByteArrayView(argv[3]).toULong());
+    QTimer::singleShot(LongMs, &app, &QCoreApplication::quit);
+    return QCoreApplication::exec();
+}
+
 /** Serves scripted answers over TLS on 127.0.0.1 with a certificate made for this run. */
 class TlsServer
 {
@@ -545,6 +565,13 @@ private slots:
     void ignoresOtherMessages();
     void survivesStaleSocket();
     void waitsForACopyThatIsEnding();
+    void aLockFromElsewhereStopsNobody_data();
+    void aLockFromElsewhereStopsNobody();
+    void aCopyThatHangsIsNoRunningCopy();
+    void aCopyThatHangsCanBeEnded_data();
+    void aCopyThatHangsCanBeEnded();
+    void endsNothingButItsOwnKind();
+    void aSlowCopyClosesTheQuestion();
     void opensLinksOnlyByTheRules();
     void answersPromptsOnce();
     void promptsIgnoreHastyInput();
@@ -1062,6 +1089,180 @@ void TestAppHub::waitsForACopyThatIsEnding()
     first.reset();
     QTRY_VERIFY(second->isFinished());
     QCOMPARE(second->objectName(), u"primary"_s);
+}
+
+namespace
+{
+
+QString lockIn(const QTemporaryDir& folder) { return folder.filePath(u"instance.lock"_s); }
+
+bool writeLock(const QString& path, const QByteArray& text)
+{
+    QFile file(path);
+    return file.open(QIODevice::WriteOnly) && file.write(text) == text.size();
+}
+
+QByteArray lockText(qint64 id, const QString& program, const QString& computer)
+{
+    const bool here = computer == QSysInfo::machineHostName();
+    return QByteArray::number(id) + '\n' + program.toUtf8() + '\n' + computer.toUtf8() + '\n' + (here ? QSysInfo::machineUniqueId() : QByteArray(32, '0')) + '\n'
+        + (here ? QSysInfo::bootUniqueId() : QByteArray("00000000-0000-0000-0000-000000000000")) + '\n';
+}
+
+/** Starts one that hangs for `ms`. */
+bool startOtherCopy(QProcess& process, const QTemporaryDir& folder, int ms, bool stubborn = false)
+{
+    QStringList arguments { u"--copy"_s, folder.path(), QString::number(ms) };
+    if (stubborn) { arguments.append(u"stubborn"_s); }
+    process.start(QCoreApplication::applicationFilePath(), arguments);
+    return process.waitForReadyRead(20000) && process.readAllStandardOutput().startsWith("ready");
+}
+
+} // namespace
+
+void TestAppHub::aLockFromElsewhereStopsNobody_data()
+{
+    QTest::addColumn<QByteArray>("text");
+    QTest::newRow("another computer") << lockText(QCoreApplication::applicationPid(), u"comms-hub"_s, u"the-old-pc"_s);
+    QTest::newRow("another computer, a number that is free here") << lockText(4999999, u"comms-hub"_s, u"the-old-pc"_s);
+    QTest::newRow("emptied by a full disk") << QByteArray();
+    QTest::newRow("garbage") << QByteArray(3000, '\0');
+}
+
+void TestAppHub::aLockFromElsewhereStopsNobody()
+{
+    QFETCH(QByteArray, text);
+    QTemporaryDir folder;
+    QVERIFY(writeLock(lockIn(folder), text));
+    SingleInstance instance(folder.path());
+    QCOMPARE(instance.claim(300), SingleInstance::Role::Primary);
+    QCOMPARE(QDir(folder.path()).entryList(QDir::Files), QStringList { u"instance.lock"_s });
+#ifndef Q_OS_WIN
+    // The same words over a lock that a living copy holds: they do not matter, and nothing starts.
+    QVERIFY(writeLock(lockIn(folder), text));
+    std::unique_ptr<QThread> second(QThread::create([&]()
+    {
+        SingleInstance other(folder.path());
+        if (other.claim(300) == SingleInstance::Role::Silent) { QThread::currentThread()->setObjectName(u"silent"_s); }
+    }));
+    second->start();
+    QVERIFY(second->wait(20000)); // Without an event loop here, so nobody answers.
+    QCOMPARE(second->objectName(), u"silent"_s);
+    QVERIFY(QFile::exists(lockIn(folder)));
+#endif
+}
+
+void TestAppHub::aCopyThatHangsIsNoRunningCopy()
+{
+    // The system accepts the connection and the message for a program that hangs.
+    QTemporaryDir folder;
+    QLockFile lock(lockIn(folder));
+    QVERIFY(lock.tryLock(0));
+    SingleInstance instance(folder.path());
+    QLocalServer server;
+    QVERIFY(server.listen(instance.serverName()));
+    QSignalSpy moved(&instance, &SingleInstance::ownerMoved);
+    QCOMPARE(instance.claim(200), SingleInstance::Role::Silent);
+    QVERIFY(!instance.canEndOwner()); // It is this very process.
+    QVERIFY(!instance.endOwner());
+
+    // When it comes to itself, that is heard.
+    QTRY_VERIFY(server.hasPendingConnections());
+    QCOMPARE(moved.size(), 0);
+    QLocalSocket* late = server.nextPendingConnection();
+    late->write("ok\n");
+    QTRY_VERIFY(!moved.isEmpty());
+
+    // An older Comms Hub reads and hangs up without a word. It is running.
+    std::unique_ptr<QThread> second(QThread::create([&]()
+    {
+        SingleInstance other(folder.path());
+        if (other.claim(500) == SingleInstance::Role::Secondary) { QThread::currentThread()->setObjectName(u"secondary"_s); }
+    }));
+    connect(&server, &QLocalServer::newConnection, &server, [&]()
+    {
+        while (QLocalSocket* client = server.nextPendingConnection()) { connect(client, &QLocalSocket::readyRead, client, &QLocalSocket::abort); }
+    });
+    second->start();
+    QTRY_VERIFY(second->isFinished());
+    QCOMPARE(second->objectName(), u"secondary"_s);
+}
+
+void TestAppHub::aCopyThatHangsCanBeEnded_data()
+{
+    QTest::addColumn<bool>("stubborn");
+    QTest::newRow("ends when asked to") << false;
+    QTest::newRow("has to be stopped") << true;
+}
+
+void TestAppHub::aCopyThatHangsCanBeEnded()
+{
+    QFETCH(bool, stubborn);
+    QTemporaryDir folder;
+    QProcess hanging;
+    QVERIFY(startOtherCopy(hanging, folder, LongMs, stubborn));
+    const auto answer = [](const QString& label)
+    {
+        auto* timer = new QTimer;
+        QObject::connect(timer, &QTimer::timeout, timer, [timer, label]() { if (press(label)) { timer->deleteLater(); } });
+        timer->start(20);
+    };
+    SingleInstance instance(folder.path());
+    answer(u"Cancel"_s);
+    QCOMPARE(claimOrAsk(instance), SingleInstance::Role::Secondary);
+    QCOMPARE(hanging.state(), QProcess::Running);
+    answer(u"End it and start again"_s);
+    QCOMPARE(claimOrAsk(instance), SingleInstance::Role::Primary);
+    QVERIFY(hanging.waitForFinished(10000));
+    QVERIFY(hanging.exitStatus() == QProcess::CrashExit || hanging.exitCode() == 1); // The latter on Windows.
+}
+
+void TestAppHub::endsNothingButItsOwnKind()
+{
+#ifdef Q_OS_WIN
+    QSKIP("A lock that is held can't be written over there");
+#else
+    QTemporaryDir folder;
+    QProcess other;
+    QVERIFY(startOtherCopy(other, folder, LongMs));
+    const QString program = QFileInfo(QCoreApplication::applicationFilePath()).fileName();
+    const QString here = QSysInfo::machineHostName();
+    SingleInstance instance(folder.path());
+    QProcess foreign; // It has the number that the file names, whatever name stands beside it.
+    foreign.start(u"sleep"_s, { u"120"_s });
+    QVERIFY(foreign.waitForStarted());
+    const auto stop = qScopeGuard([&]() { foreign.kill(); foreign.waitForFinished(10000); });
+    for (const QByteArray& text : { lockText(foreign.processId(), program, here), lockText(foreign.processId(), u"sleep"_s, here),
+                                    lockText(other.processId(), program, u"the-old-pc"_s), lockText(-1, program, here), lockText(0, program, here), QByteArray() })
+    {
+        QVERIFY(writeLock(lockIn(folder), text));
+        QVERIFY(!instance.canEndOwner());
+        QVERIFY(!instance.endOwner());
+        QVERIFY(!foreign.waitForFinished(30));
+        QCOMPARE(other.state(), QProcess::Running);
+    }
+    QVERIFY(writeLock(lockIn(folder), lockText(other.processId(), program, here)));
+    QVERIFY(instance.canEndOwner());
+    QVERIFY(instance.endOwner());
+    QVERIFY(other.waitForFinished(10000));
+#endif
+}
+
+void TestAppHub::aSlowCopyClosesTheQuestion()
+{
+    QTemporaryDir folder;
+    QProcess slow;
+    QVERIFY(startOtherCopy(slow, folder, 5000));
+    SingleInstance instance(folder.path());
+    bool asked = false;
+    QTimer watch;
+    connect(&watch, &QTimer::timeout, &watch, [&]() { asked = asked || !openQuestions().isEmpty(); });
+    watch.start(20);
+    QCOMPARE(claimOrAsk(instance), SingleInstance::Role::Secondary);
+    QVERIFY(asked);
+    QCOMPARE(slow.state(), QProcess::Running);
+    slow.kill();
+    QVERIFY(slow.waitForFinished(10000));
 }
 
 void TestAppHub::opensLinksOnlyByTheRules()
@@ -2732,6 +2933,7 @@ int main(int argc, char** argv)
 #ifdef COMMSHUB_DBUS
     if (argc == 2 && qstrcmp(argv[1], "--tray") == 0) { return runTrayHost(argc, argv); }
 #endif
+    if (argc >= 4 && qstrcmp(argv[1], "--copy") == 0) { return runOtherCopy(argc, argv); }
     if (!qEnvironmentVariableIsSet("QT_QPA_PLATFORM") && !qEnvironmentVariableIsSet("DISPLAY")) { qputenv("QT_QPA_PLATFORM", "offscreen"); }
     // Nothing may touch the user's own settings or desktop.
     QTemporaryDir settings;

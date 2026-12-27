@@ -147,7 +147,12 @@ void HubApp::newWindow(WebView& source, std::shared_ptr<NewWindowRequest> reques
     // A pop-out's own window.open() is judged against the service page that owns it, never against the pop-out's address.
     const WebView* page = m_manager->view(id);
     const url::WindowDecision decision = url::decideNewWindow(request->url, page ? page->url() : QUrl(), *owner);
-    if (decision == url::WindowDecision::Block) { return; }
+    if (decision == url::WindowDecision::Block)
+    {
+        // Opens nothing, but says so to somebody who has clicked and waits.
+        if (request->userInitiated && isOnScreen(source)) { openLink(request->url, id, owner->name); }
+        return;
+    }
 
     // Without a click only what stays inside the app may open, and only for somebody who is looking at the app.
     const bool blank = isBlank(request->url);
@@ -276,6 +281,7 @@ void HubApp::closePopups(const QString& serviceId)
 bool HubApp::allowNavigation(WebView& source, const QUrl& url, bool userInitiated)
 {
     if (m_closing || isClosedPopup(source)) { return false; }
+    if (!url::isWeb(url) && !isBlank(url)) { externalLink(source, url, userInitiated); return false; }
     Popup* popup = popupFor(source);
     // Links inside an app stay in the app.
     if (!popup || isBlank(url)) { return true; }

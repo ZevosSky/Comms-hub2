@@ -106,7 +106,14 @@ void GuestPage::checkNavigation(QWebEngineNavigationRequest& request)
     {
         // Rejected before anyone is asked: Qt WebEngine opens an accepted foreign scheme with the desktop's own handler.
         request.reject();
-        if (!m_live.delegate() || isInternalScheme(url.scheme())) { return; }
+        if (!m_live.delegate()) { return; }
+        // Pages show documents this way. The app can only say that it is refused, and close a window that stays empty.
+        if (mainFrame && url.scheme() == "blob"_L1)
+        {
+            m_live.delegate()->allowNavigation(*m_live.webView(), url, userInitiated);
+            return;
+        }
+        if (isInternalScheme(url.scheme())) { return; }
         // A frame, often an advert, gets no say in what the desktop opens unless the user clicked there. That takes the
         // engine's word: the last click may have been anywhere in the page.
         if (mainFrame || known.value_or(false)) { m_live.delegate()->externalLink(*m_live.webView(), url, userInitiated); }

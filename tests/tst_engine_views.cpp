@@ -620,6 +620,8 @@ private slots:
         EXPECT_TITLE(view, u"still here"_s);
         QCOMPARE(view->url(), m_site->url(u"/go"_s));
         QCOMPARE(m_delegate.external.size(), 0); // Nor does the desktop hear of it.
+        // The app hears of the one that pages use in good faith, so that it can say what became of the click.
+        QCOMPARE(m_delegate.navigations.size(), qstrcmp(QTest::currentDataTag(), "blob") == 0 ? 1 : 0);
     }
 
     void framesMayUseBlobAndData()

@@ -31,7 +31,9 @@ LinkOpener::Outcome LinkOpener::open(const QUrl& url, const Context& context)
         if (url.scheme() != "about"_L1 && m_notices.take(u"blocked"_s, now))
         {
             const QString target = url.scheme().isEmpty() ? u"an invalid address"_s : u"\"%1:\""_s.arg(url.scheme().left(40));
-            emit refused(u"Blocked a link that tried to open %1 outside Comms Hub."_s.arg(target));
+            const bool isContent = url.scheme() == "blob"_L1 || url.scheme() == "data"_L1;
+            emit refused(isContent ? u"Blocked a page that has no address of its own (%1)."_s.arg(target)
+                                   : u"Blocked a link that tried to open %1 outside Comms Hub."_s.arg(target));
         }
         return Outcome::Blocked;
     }

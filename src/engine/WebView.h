@@ -85,7 +85,10 @@ public:
     virtual void notification(WebView& source, WebNotification notification) = 0;
     /** A non-web scheme the page navigated to (mailto:, msteams:). The engine has already cancelled it. */
     virtual void externalLink(WebView& source, const QUrl& url, bool userInitiated) = 0;
-    /** Top-level navigation started by the page itself. False cancels it. Only popups use this today. */
+    /**
+     * Top-level navigation started by the page itself. False cancels it. Only popups use this today. Qt WebEngine also tells
+     * of blob: pages, which it never shows, whatever the answer.
+     */
     virtual bool allowNavigation(WebView& source, const QUrl& url, bool userInitiated) = 0;
     /** Where to save a download. Empty cancels it. suggestedName is untrusted and already reduced to a file name. */
     virtual QString downloadPath(WebView& source, const QString& suggestedName) = 0;

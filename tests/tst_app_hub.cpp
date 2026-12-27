@@ -529,6 +529,7 @@ private slots:
     void opensOwnPopups();
     void sendsOtherSitesToTheBrowser();
     void judgesTheFirstAddressOfAnEmptyPopup();
+    void explainsPagesWithoutAnAddress();
     void backgroundAppsOpenNothing();
     void outsideNeedsAClick();
     void offersWhatItRefused();
@@ -1569,6 +1570,36 @@ void TestAppHub::judgesTheFirstAddressOfAnEmptyPopup()
     Fixture::settle();
     QVERIFY(own);
     QCOMPARE(hub.log.views.destroyedWhileBusy, 0);
+}
+
+void TestAppHub::explainsPagesWithoutAnAddress()
+{
+    const QUrl blob(u"blob:https://one.example.com/0b4c"_s);
+    {
+        // The engine shows it neither, so an empty window would stay empty.
+        Fixture hub;
+        hub.page(u"one"_s)->reportCommit(OneHome);
+        QPointer<Page> popup = hub.popup(u"one"_s, QUrl(u"about:blank"_s));
+        QVERIFY(popup);
+        QCOMPARE(hub.message(), QString());
+        QVERIFY(!hub.app->allowNavigation(*popup, blob, false));
+        QCOMPARE(hub.message(), u"Blocked a page that has no address of its own (\"blob:\")."_s);
+        QTRY_VERIFY(!popup);
+    }
+    {
+        Fixture hub;
+        hub.page(u"one"_s)->reportCommit(OneHome);
+        QVERIFY(!hub.popup(u"one"_s, blob));
+        QVERIFY(hub.message().contains("\"blob:\""_L1));
+        QCOMPARE(hub.launched.size(), 0);
+        QCOMPARE(openQuestions().size(), 0);
+    }
+    {
+        Fixture hub;
+        hub.page(u"one"_s)->reportCommit(OneHome);
+        QVERIFY(!hub.app->allowNavigation(*hub.page(u"one"_s), QUrl(u"data:text/html,x"_s), true));
+        QVERIFY(hub.message().contains("\"data:\""_L1));
+    }
 }
 
 void TestAppHub::backgroundAppsOpenNothing()

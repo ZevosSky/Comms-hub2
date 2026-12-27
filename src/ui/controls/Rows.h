@@ -41,6 +41,7 @@ private:
     QString m_label;
     bool m_follows;
     Tween* m_knob;                                      // A child.
+    Warmth m_warmth { this };
 };
 
 /** One of the values a choice can have. */
@@ -56,9 +57,12 @@ protected:
     void paintEvent(QPaintEvent* event) override;
     bool hitButton(const QPoint& position) const override { return rect().contains(position); }
     void nextCheckState() override {}                   // The choice decides, not the click.
+    /** When the list scrolls into sight, an option can come to lie below the pointer that opened it. */
+    void mouseDoubleClickEvent(QMouseEvent* event) override;
 
 private:
     QString m_label;
+    Warmth m_warmth { this };
 };
 
 /** A text and its present value; a press opens the list of values below it, in place. */
@@ -129,6 +133,8 @@ private:
     class Step;
     class Value;
     void place();
+    int valueWidth() const;                             ///< With the ground it has as a command.
+    int labelWidth(int width) const;
 
     QString m_label;
     Value* m_value;                                     // Children, owned by Qt's parent link.

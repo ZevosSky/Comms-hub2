@@ -9,6 +9,7 @@
 #include <QTextLayout>
 
 #include <algorithm>
+#include <cmath>
 
 namespace hub::textblock
 {
@@ -48,6 +49,13 @@ void breakLines(const QString& text, const QFont& font, double width, int maximu
 
 } // namespace
 
+int baseline(const QFont& font, int lineHeight)
+{
+    const QFontMetricsF metrics(font);
+    const int ascent = int(std::lround(metrics.ascent()));
+    return int(std::floor((lineHeight - ascent - std::lround(metrics.descent())) / 2.0)) + ascent;
+}
+
 Extent measure(const QString& text, const QFont& font, double width, int maximum)
 {
     Extent extent;
@@ -63,10 +71,11 @@ Extent measure(const QString& text, const QFont& font, double width, int maximum
 void paint(QPainter& painter, const QRectF& rect, const QString& text, const QFont& font, int lineHeight, Qt::Alignment align, int maximum)
 {
     painter.setFont(font);
-    breakLines(text, font, rect.width(), maximum, [&](const QString& part, double, int index)
+    const double first = rect.top() + baseline(font, lineHeight);
+    breakLines(text, font, rect.width(), maximum, [&](const QString& part, double wide, int index)
     {
-        painter.drawText(QRectF(rect.left(), rect.top() + index * lineHeight, rect.width(), lineHeight),
-                         int(Qt::AlignVCenter | align | Qt::TextSingleLine), part);
+        const double free = align & Qt::AlignRight ? rect.width() - wide : align & Qt::AlignHCenter ? (rect.width() - wide) / 2 : 0.0;
+        painter.drawText(QPointF(rect.left() + free, first + index * lineHeight), part);
     });
 }
 

@@ -3,6 +3,7 @@
  * @brief The main window, driven with the mouse and the keyboard against a fake application.
  */
 #include "ui/controls/Text.h"
+#include "ui/controls/WordChoice.h"
 #include "ui/dialogs/ServiceDialog.h"
 #include "ui/window/Messages.h"
 #include "ui_driver.h"
@@ -27,7 +28,13 @@ private:
     std::unique_ptr<ThemeHost> m_host;
 
 private slots:
+    void initTestCase_data() { eachTheme(); }
     void initTestCase() { m_host = std::make_unique<ThemeHost>([] { return 1.0; }); }
+    void init()
+    {
+        QFETCH_GLOBAL(QString, theme);
+        wear(theme);
+    }
     void cleanup() { expectNoWindows(); }
     void cleanupTestCase() { m_host.reset(); }
 
@@ -242,12 +249,75 @@ private slots:
         expect(name, QStringLiteral("select slack"));
     }
 
+    /** The second press of a double click on a theme's name comes down in a panel that was just made. */
+    void aNewPanelRestsAtFirst()
+    {
+        QFETCH_GLOBAL(QString, theme);
+        Shell shell;
+        MainWindow* window = shell.window.get();
+        QTest::qWait(300);
+        wear(theme == QLatin1String("soft") ? QStringLiteral("type") : QStringLiteral("soft"));
+        settle();
+        shell.app.calls.clear();
+        const auto turn = [&] { return row(window, QStringLiteral("settings.popups"))->findChild<QAbstractButton*>(); };
+        click(turn());
+        QVERIFY(shell.app.calls.isEmpty());
+        turn()->setFocus(Qt::TabFocusReason);               // The keyboard means the row it is on.
+        QTest::keyClick(turn(), Qt::Key_Space);
+        QCOMPARE(shell.app.calls.size(), 1);
+        turn()->clearFocus();
+        QTest::qWait(600);
+        click(turn());
+        QCOMPARE(shell.app.calls.size(), 2);
+    }
+
+    /** What stands above the list has another height for another app, and an app that wakes goes to another group. */
+    void anOpenedAppStaysUnderThePointer()
+    {
+        QFETCH_GLOBAL(QString, theme);
+        if (theme != QLatin1String("type")) { QSKIP("There the list keeps its place."); }
+        Shell shell(true, { 1280, 560 });
+        MainWindow* window = shell.window.get();
+        QTest::qWait(300);
+        auto* area = window->findChild<PanelView*>()->findChild<QScrollArea*>();
+        const auto top = [&](const QString& id) { return row(window, id)->mapTo(area->viewport(), QPoint()).y(); };
+        area->verticalScrollBar()->setValue(area->widget()->mapFrom(area->viewport(), QPoint()).y() + top(QStringLiteral("apps.discord")) - 120);
+        for (const char* id : { "app-2", "teams", "slack" })
+        {
+            const QString item = QStringLiteral("apps.") + QLatin1String(id);
+            const int before = top(item);
+            const int scrolled = area->verticalScrollBar()->value();
+            QTest::mouseClick(row(window, item)->findChild<QAbstractButton*>(), Qt::LeftButton);
+            QCOMPARE(shell.app.calls.takeLast(), QStringLiteral("select ") + QLatin1String(id));
+            shell.app.snapshot.activeId = QString::fromLatin1(id);
+            for (ServiceRow& entry : shell.app.snapshot.services)
+            {
+                if (entry.service.id != QLatin1String(id)) { continue; }
+                entry.state.status = ServiceStatus::Active;
+                entry.state.hasView = true;
+                entry.memoryBytes = 90LL << 20;
+            }
+            shell.app.draw();
+            QCOMPARE(top(item), before);                    // From the first moment
+            QVERIFY(atRest(window));
+            QCOMPARE(top(item), before);                    // to the last.
+            if (QLatin1String(id) == QLatin1String("teams")) { QVERIFY(area->verticalScrollBar()->value() != scrolled); }
+            // Whoever scrolls has let go of it.
+            area->verticalScrollBar()->setValue(area->verticalScrollBar()->value() - 10);
+            QCOMPARE(top(item), before + 10);
+            shell.app.snapshot.services.first().service.name += u'x';
+            shell.app.draw();
+            QTest::qWait(600);
+        }
+    }
+
     void aChoiceOpensInPlace()
     {
         Shell shell;
         MainWindow* window = shell.window.get();
         PanelRow* colours = row(window, QStringLiteral("settings.colours"));
         QVERIFY(colours);
+        if (colours->findChild<WordChoice*>()) { QSKIP("All values are in sight: aChoiceInWords()."); }
         const int folded = colours->height();
         QAbstractButton* head = colours->findChild<QAbstractButton*>();
         click(head);
@@ -262,11 +332,11 @@ private slots:
             }
             return nullptr;
         };
-        QVERIFY(option(QStringLiteral("Dark")));
+        QVERIFY(option(QStringLiteral("Light")));
         shell.app.calls.clear();
-        click(option(QStringLiteral("Dark")));
+        click(option(QStringLiteral("Light")));
         QCOMPARE(shell.app.calls, QStringList { QStringLiteral("settings") });
-        QCOMPARE(shell.app.snapshot.settings.appearance, Appearance::Dark);
+        QCOMPARE(shell.app.snapshot.settings.appearance, Appearance::Light);
         QTRY_COMPARE(colours->height(), folded);
 
         // Only one is open at a time, and Escape closes it without choosing.
@@ -281,6 +351,60 @@ private slots:
         QCOMPARE(shell.app.calls, QStringList());
     }
 
+    /** The other form of a choice: a radio group on one line. */
+    void aChoiceInWords()
+    {
+        Shell shell;
+        MainWindow* window = shell.window.get();
+        PanelRow* colours = row(window, QStringLiteral("settings.colours"));
+        auto* choice = colours->findChild<WordChoice*>();
+        if (!choice) { QSKIP("The values open below the row: aChoiceOpensInPlace()."); }
+        QCOMPARE(choice->accessibleName(), QStringLiteral("Light or dark"));
+        const auto word = [&](PanelRow* which, const char* name) { return buttonNamed<QRadioButton>(which, QString::fromLatin1(name)); };
+        const auto checked = [](PanelRow* which)
+        {
+            QStringList names;
+            for (const QRadioButton* one : which->findChildren<QRadioButton*>()) { if (one->isChecked()) { names.append(one->accessibleName()); } }
+            return names;
+        };
+        QCOMPARE(colours->findChildren<QRadioButton*>().size(), 3);
+        QCOMPARE(checked(colours), QStringList { QStringLiteral("Dark") });
+        // One stop for Tab, and no word moves when another becomes the strong one.
+        QVERIFY(word(colours, "Dark")->focusPolicy() == Qt::TabFocus && word(colours, "Light")->focusPolicy() == Qt::NoFocus);
+        const QRect before = word(colours, "System")->geometry();
+
+        shell.app.calls.clear();
+        QWidget* focus = window->focusWidget();
+        click(word(colours, "Light"));
+        QCOMPARE(shell.app.calls, QStringList { QStringLiteral("settings") });
+        QCOMPARE(shell.app.snapshot.settings.appearance, Appearance::Light);
+        QCOMPARE(checked(colours), QStringList { QStringLiteral("Light") });
+        QCOMPARE(window->focusWidget(), focus);             // Not by the mouse.
+        QCOMPARE(word(colours, "System")->geometry(), before);
+        click(word(colours, "Light"));                      // The same again: nothing.
+        QCOMPARE(shell.app.calls.size(), 1);
+
+        const auto press = [&](Qt::Key key) { QTest::keyClick(window->focusWidget(), key); return window->focusWidget()->accessibleName(); };
+        word(colours, "Light")->setFocus(Qt::TabFocusReason);
+        QCOMPARE(press(Qt::Key_Right), QStringLiteral("Dark"));
+        QCOMPARE(press(Qt::Key_Right), QStringLiteral("Dark")); // The last one.
+        QCOMPARE(shell.app.calls.size(), 2);
+        QCOMPARE(press(Qt::Key_Home), QStringLiteral("System"));
+        QCOMPARE(shell.app.snapshot.settings.appearance, Appearance::System);
+
+        // Short on the screen, whole for a screen reader.
+        PanelRow* after = row(window, QStringLiteral("settings.sleepAfter"));
+        QCOMPARE(checked(after), QStringList { QStringLiteral("10 min") });
+        QCOMPARE(word(after, "30 min")->text(), QStringLiteral("30"));
+        shell.app.snapshot.settings.memorySaver = false;
+        shell.app.draw();
+        QVERIFY(!word(after, "30 min")->isEnabled());
+        QCOMPARE(checked(after), QStringList { QStringLiteral("10 min") });
+        QCOMPARE(after->height(), colours->height());       // One line each,
+        after->resize(150, after->height());
+        QVERIFY(after->heightForWidth(150) > colours->height()); // or more where they don't fit beside the text.
+    }
+
     void aChoiceComesIntoSight()
     {
         Shell shell(true, { 1280, 560 });
@@ -289,6 +413,7 @@ private slots:
         auto* area = window->findChild<PanelView*>()->findChild<QScrollArea*>();
         PanelRow* after = row(window, QStringLiteral("settings.sleepAfter"));
         PanelRow* colours = row(window, QStringLiteral("settings.colours"));
+        if (colours->findChild<WordChoice*>()) { QSKIP("All values are in sight: aChoiceInWords()."); }
         const auto top = [&](const PanelRow* which) { return which->mapTo(area->viewport(), QPoint()).y(); };
         const int folded = after->height();
 

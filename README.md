@@ -35,8 +35,10 @@ second browser that Electron ships, its Node.js runtime, and the browser process
 
 The settings panel (the gear, or Ctrl+,) has a group "Appearance":
 
-- **Light or dark** follows the system unless you choose one. Pages that follow the system follow this choice too.
-- **Theme** appears once there is more than one. The first is called Soft.
+- **Light or dark.** A new installation starts dark. "System" follows the system. Pages that follow the system follow this
+  choice too.
+- **Theme.** "Type" is the first: words on one ground, large names, no boxes. "Soft" sets the rows on soft grounds. Both show
+  and do the same.
 - **Use the system's title bar.** The main window draws its own. If your window manager gets on badly with that, switch this
   on. The app does so itself where a window cannot be moved or resized without the system's frame.
 
@@ -280,4 +282,6 @@ COMMSHUB_SHOTS=<folder> QT_QPA_PLATFORM=offscreen QT_SCALE_FACTOR=2 build-test/t
 ```
 
 A new theme is one file in `src/ui/themes`, its function in `Themes.h` there, and one line in the table in
-`src/ui/ThemeHost.cpp`. `src/ui/Theme.h` says what it can change.
+`src/ui/ThemeHost.cpp`; the first line of the table is the default. `src/ui/Theme.h` says what it can change. Most views take
+their measures in a struct (`TitleBarLook`, `FindBarLook` and so on), and `src/ui/panel/RowPanel.h` does everything about the
+panel but the places of its rows. The tests run every window in every theme of the table.

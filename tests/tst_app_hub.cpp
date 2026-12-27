@@ -503,6 +503,7 @@ private slots:
     void passesTheActivationTokenOn();
     void ignoresOtherMessages();
     void survivesStaleSocket();
+    void waitsForACopyThatIsEnding();
     void opensLinksOnlyByTheRules();
     void answersPromptsOnce();
     void promptsIgnoreHastyInput();
@@ -993,6 +994,25 @@ void TestAppHub::survivesStaleSocket()
     // Only this user may talk to it.
     QCOMPARE(QFile::permissions(name) & (QFile::ReadGroup | QFile::WriteGroup | QFile::ReadOther | QFile::WriteOther), QFile::Permissions());
 #endif
+}
+
+void TestAppHub::waitsForACopyThatIsEnding()
+{
+    // It still has the lock while it writes its settings and closes its pages, but no window to show any more.
+    QTemporaryDir folder;
+    auto first = std::make_unique<SingleInstance>(folder.path());
+    QCOMPARE(first->claim(), SingleInstance::Role::Primary);
+    QVERIFY(QMetaObject::invokeMethod(qApp, "aboutToQuit"));
+    std::unique_ptr<QThread> second(QThread::create([&]()
+    {
+        SingleInstance other(folder.path());
+        if (other.claim() == SingleInstance::Role::Primary) { QThread::currentThread()->setObjectName(u"primary"_s); }
+    }));
+    second->start();
+    QTest::qWait(300);
+    first.reset();
+    QTRY_VERIFY(second->isFinished());
+    QCOMPARE(second->objectName(), u"primary"_s);
 }
 
 void TestAppHub::opensLinksOnlyByTheRules()

@@ -23,7 +23,7 @@ public:
     enum class Role
     {
         Primary,   ///< This copy owns the folder and listens.
-        Secondary, ///< Another copy owns it and was asked to show itself.
+        Secondary, ///< Another copy owns it and was asked to show itself. One that is ending is waited for instead.
         Silent,    ///< Another copy owns it but did not answer in time.
         Failed     ///< The lock file could not be created.
     };
@@ -39,7 +39,7 @@ signals:
 
 private:
     void accept();
-    bool notifyOwner(int timeoutMs) const;
+    bool notifyOwner(int timeoutMs) const; ///< One attempt.
 
     QString m_name;
     QLockFile m_lock;

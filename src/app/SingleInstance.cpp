@@ -4,6 +4,7 @@
  */
 #include "app/SingleInstance.h"
 
+#include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDeadlineTimer>
 #include <QDir>
@@ -75,16 +76,22 @@ SingleInstance::SingleInstance(const QString& dataFolder, QObject* parent)
     m_server.setSocketOptions(QLocalServer::UserAccessOption);
     m_server.setMaxPendingConnections(MaxClients);
     connect(&m_server, &QLocalServer::newConnection, this, &SingleInstance::accept);
+    // A copy that is ending cannot show itself any more. The next one then waits for the lock.
+    connect(qApp, &QCoreApplication::aboutToQuit, &m_server, &QLocalServer::close);
 }
 
 SingleInstance::~SingleInstance() = default;
 
 SingleInstance::Role SingleInstance::claim(int timeoutMs)
 {
-    if (!m_lock.tryLock(0))
+    // The owner may still be starting, between taking the lock and listening, or it may be on its way out.
+    const QDeadlineTimer deadline(timeoutMs);
+    while (!m_lock.tryLock(0))
     {
         if (m_lock.error() != QLockFile::LockFailedError) { return Role::Failed; }
-        return notifyOwner(timeoutMs) ? Role::Secondary : Role::Silent;
+        if (notifyOwner(static_cast<int>(qMin<qint64>(500, deadline.remainingTime())))) { return Role::Secondary; }
+        if (deadline.hasExpired()) { return Role::Silent; }
+        QThread::msleep(100);
     }
 
     // This copy holds the lock, so a socket that still exists was left behind by a crash.
@@ -106,22 +113,13 @@ bool SingleInstance::notifyOwner(int timeoutMs) const
     // Wayland lets a program come to the front only with the token that the launcher gave to the one the user started.
     const QByteArray token = qgetenv("XDG_ACTIVATION_TOKEN");
     const QByteArray message = (isActivationToken(token) ? TokenPrefix.toByteArray() + token : ShowCommand.toByteArray()) + '\n';
-    // The owner may still be starting, between taking the lock and listening.
-    const QDeadlineTimer deadline(timeoutMs);
-    do
-    {
-        QLocalSocket socket;
-        socket.connectToServer(m_name);
-        if (socket.waitForConnected(static_cast<int>(qMin<qint64>(500, deadline.remainingTime()))))
-        {
-            socket.write(message);
-            socket.waitForBytesWritten(500);
-            socket.disconnectFromServer();
-            return true;
-        }
-        QThread::msleep(100);
-    } while (!deadline.hasExpired());
-    return false;
+    QLocalSocket socket;
+    socket.connectToServer(m_name);
+    if (!socket.waitForConnected(timeoutMs)) { return false; }
+    socket.write(message);
+    socket.waitForBytesWritten(500);
+    socket.disconnectFromServer();
+    return true;
 }
 
 void SingleInstance::accept()

@@ -3,8 +3,11 @@
 abi <abi/4.0>,
 include <tunables/global>
 
-# /usr/bin is the build that uses the system's Qt, whose QtWebEngineProcess has a profile of its own.
-profile comms-hub-native /{opt/comms-hub/{bin/comms-hub,libexec/QtWebEngineProcess},usr/bin/comms-hub} flags=(unconfined) {
+# Where the packages put the programs. For a copy in any other folder, apparmor-profile.sh writes a profile of its own.
+# /usr/bin is the build that uses the system's Qt, whose QtWebEngineProcess has a profile already.
+@{comms_hub} = /opt/comms-hub/{bin/comms-hub,libexec/QtWebEngineProcess} /usr/bin/comms-hub
+
+profile comms-hub-native @{comms_hub} flags=(unconfined) {
   userns,
   include if exists <local/comms-hub-native>
 }

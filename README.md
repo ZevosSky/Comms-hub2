@@ -173,10 +173,10 @@ The pages are treated as untrusted, even the ones you signed in to.
 
 - **Separate profiles.** Each app has its own cookies, storage and cache, also when two apps use the same site. The one
   exception is Google: the built-in Gmail, Calendar and Tasks share one, so that you sign in once.
-- **No way into the app.** Pages get no bridge to the program. One small script (`resources/guest.js`) watches for unsent
-  text, running calls and streams you watch. The program asks it and treats the answer as a hint that can delay sleep,
-  nothing more. It also holds back passkey and security-key questions that a page asks before you have touched it. That
-  is a courtesy, not a protection: a page can get around it.
+- **No way into the app.** Pages get no bridge to the program. One small script (`resources/guest.js`) watches for
+  unsent text, running calls and streams you watch. The program asks it and treats the answer as a hint that can keep
+  the app from sleeping, nothing more: hiding the app always ends its page. It also holds back passkey and security-key
+  questions that a page asks before you have touched it. That is a courtesy, not a protection: a page can get around it.
 - **Permissions.** An app's own site may use the camera and microphone. Any other site inside it has to ask. "Always
   allow" makes a yes last; a Block always lasts. Sharing the screen asks every time. Only an app's own site can show
   notifications. Location, reading the clipboard, USB and everything else is refused without a question.
@@ -225,6 +225,8 @@ What it cannot do: protect you from a service itself, or from another program th
 - With "Put idle apps to sleep" on, an app you have not looked at for a while is put to sleep: page, process and profile
   are gone, and it loads again when you open it. It stays awake while it plays sound, is in a call or shows a stream, has a
   pop-out or a download, holds an unsent message, objects to being closed, or is set to "Stay awake for alerts".
+- "Sleep" in the panel or in an app's menu does it at once, also while the app plays sound. While it is in a call or
+  sharing, holds an unsent message or something unsaved, there is no "Sleep", but the reason stands in its place.
 - A sleeping app cannot send you alerts, and Calendar's reminders wait too: set it to "Stay awake for alerts" if you rely
   on them. An app that is signed out has none to send: it sleeps even with "Stay awake for alerts", and says so.
 - An app behind a separate sign-in, such as a company's, starts over once after it has been idle. Only then does Comms Hub

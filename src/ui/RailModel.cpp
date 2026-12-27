@@ -35,9 +35,10 @@ QVector<MenuEntry> menu(const HubSnapshot& snapshot, const QString& id)
     const Service& service = row->service;
     const bool open = id == snapshot.activeId;
     const bool loaded = row->state.hasView;
+    const QString lost = open ? QString() : words::wouldLose(*row);
     QVector<MenuEntry> entries {
         { .text = u"Reload"_s, .action = { Verb::Reload, id }, .enabled = loaded || open },
-        { .text = u"Sleep"_s, .action = { Verb::Sleep, id }, .enabled = loaded && !open },
+        { .text = lost.isEmpty() ? u"Sleep"_s : u"Can't sleep: "_s + lost, .action = { Verb::Sleep, id }, .enabled = loaded && !open && lost.isEmpty() },
         {},
         { .text = u"Stay awake for alerts"_s, .action = { Verb::StayAwake, id, !service.keepAlive }, .checked = service.keepAlive },
         { .text = u"Pop-up alerts"_s, .action = { Verb::AppPopups, id, !service.notifications.desktopEnabled }, .checked = service.notifications.desktopEnabled },

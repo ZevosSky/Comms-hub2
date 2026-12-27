@@ -112,7 +112,9 @@ struct ServiceManager::Entry
     qint64 captureUntil = 0;
     qint64 mediaUntil = 0;
 
-    std::optional<qint64> sleepAt;
+    std::optional<Protection> refusal; ///< "Sleep now" was refused for this, and nobody has been told yet.
+
+    std::optional<qint64> sleepAt;    ///< When the page is asked whether it may sleep.
     std::optional<qint64> retryAt;
     std::optional<qint64> answerBy;
 
@@ -179,18 +181,23 @@ struct ServiceManager::Private
         return isActive(entry) || (pinned(entry) && !mayStartOver(entry)) || entry.popups > 0 || entry.view->isAudible();
     }
 
+    /** What the user would lose if this app slept now. It stops even "Sleep now". None: nothing that is known. */
+    Protection holds(const Entry& entry) const
+    {
+        if (entry.captures > 0 || entry.captureUntil > clock()) { return Protection::Capture; }
+        if (entry.draft) { return Protection::Draft; }
+        return entry.vetoed ? Protection::UnloadVeto : Protection::None;
+    }
+
+    /** The first reason that counts: what would be lost comes before what only keeps the app awake. */
     Protection protectionOf(const Entry& entry) const
     {
-        const qint64 now = clock();
         if (!entry.view) { return Protection::None; }
         if (isActive(entry)) { return Protection::Active; }
+        if (const Protection lost = holds(entry); lost != Protection::None) { return lost; }
         if (pinned(entry)) { return Protection::KeepAlive; }
-        if (entry.captures > 0 || entry.captureUntil > now) { return Protection::Capture; }
         if (entry.popups > 0) { return Protection::Popup; }
-        if (entry.draft) { return Protection::Draft; }
-        if (entry.view->isAudible() || entry.mediaUntil > now) { return Protection::Media; }
-        if (entry.vetoed) { return Protection::UnloadVeto; }
-        return Protection::None;
+        return entry.view->isAudible() || entry.mediaUntil > clock() ? Protection::Media : Protection::None;
     }
 
     ServiceState stateOf(const Entry& entry) const
@@ -239,11 +246,19 @@ struct ServiceManager::Private
         entry.vetoed = false;
     }
 
+    void believe(Entry& entry, const GuestState& guest)
+    {
+        entry.draft = guest.draft;
+        entry.captures = std::clamp(guest.captures, 0, MaxCaptures);
+        entry.vetoed = guest.vetoesUnload;
+    }
+
     void cancelQuestion(Entry& entry)
     {
         entry.question = 0;
         entry.askDue = false;
         entry.answerBy.reset();
+        entry.refusal.reset();
     }
 
     void ask(Entry& entry, bool manual, bool forced)
@@ -263,7 +278,13 @@ struct ServiceManager::Private
     void schedule(Entry& entry)
     {
         entry.sleepAt.reset();
-        if (!entry.view || entry.question != 0 || !maySleep(entry)) { return; }
+        if (!entry.view || entry.question != 0) { return; }
+        if (!maySleep(entry))
+        {
+            // What it said when "Sleep now" was refused is shown to the user, so it is asked again, only to know.
+            if (entry.askedAt && holds(entry) != Protection::None) { entry.sleepAt = *entry.askedAt + idleMs; }
+            return;
+        }
         const qint64 signInOver = entry.signedOutAt ? *entry.signedOutAt + SignedOutGraceMs : 0;
         entry.sleepAt = std::max({ entry.askedAt.value_or(entry.inactiveSince) + idleMs, entry.captureUntil, entry.mediaUntil, signInOver });
     }
@@ -375,17 +396,27 @@ struct ServiceManager::Private
 
         if (manual)
         {
-            // Only the page's own objection or a window it opened meanwhile stops "Sleep now". A hung page cannot object.
-            entry.vetoed = guest.answered && guest.vetoesUnload;
-            if (entry.vetoed) { entry.askedAt = now; }
-            if (entry.vetoed || (entry.popups > 0 && !forced)) { schedule(entry); }
-            else { putToSleep(entry, true); }
+            // What would be lost stops "Sleep now", and so does a window opened meanwhile. A hung page cannot object.
+            forgetAnswers(entry);
+            if (guest.answered) { believe(entry, guest); }
+            const Protection lost = holds(entry);
+            const Protection why = lost != Protection::None ? lost : entry.popups > 0 && !forced ? Protection::Popup : Protection::None;
+            if (why == Protection::None) { putToSleep(entry, true); return; }
+            if (lost != Protection::None) { entry.askedAt = now; }
+            entry.refusal = why;
+            schedule(entry);
             return;
         }
 
         // The app may have been pinned, or started a call or a sound, while the page was answering.
-        if (!maySleep(entry) || entry.captureUntil > now || entry.mediaUntil > now)
+        const bool onlyToKnow = !maySleep(entry);
+        if (onlyToKnow || entry.captureUntil > now || entry.mediaUntil > now)
         {
+            if (onlyToKnow && entry.askedAt)
+            {
+                if (guest.answered) { believe(entry, guest); }
+                entry.askedAt = now;
+            }
             schedule(entry);
             return;
         }
@@ -401,9 +432,7 @@ struct ServiceManager::Private
         const bool captured = entry.captures > 0;
         entry.unanswered = false;
         entry.askedAt.reset();
-        entry.draft = guest.draft;
-        entry.captures = std::clamp(guest.captures, 0, MaxCaptures);
-        entry.vetoed = guest.vetoesUnload;
+        believe(entry, guest);
         if (entry.draft || entry.captures > 0 || entry.vetoed)
         {
             entry.askedAt = now;
@@ -560,6 +589,14 @@ struct ServiceManager::Private
             item.second->announced = std::move(state);
             const QString id = item.first;
             emit q->stateChanged(id);
+            return true;
+        }
+        for (const auto& item : q->m_entries)
+        {
+            const std::optional<Protection> why = std::exchange(item.second->refusal, {});
+            if (!why) { continue; }
+            const QString id = item.first;
+            emit q->sleepRefused(id, *why);
             return true;
         }
         return announceIdleProfile();

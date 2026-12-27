@@ -74,25 +74,39 @@ QString reason(const ServiceRow& row, bool isOpen)
     if (now == Condition::Loading) { return QStringLiteral("loading…"); }
     if (now != Condition::Connected) { return {}; }
     if (isOpen) { return QStringLiteral("open now"); }
+    // What forbids "Sleep" comes before the switch: one looks here for the reason.
+    const QString lost = wouldLose(row);
+    if (!lost.isEmpty()) { return lost; }
     if (row.service.keepAlive) { return QStringLiteral("stays awake"); }
+    if (row.state.protection == Protection::Media) { return QStringLiteral("playing sound"); }
+    return row.state.protection == Protection::Popup ? QStringLiteral("has a window open") : QString();
+}
+
+QString wouldLose(const ServiceRow& row)
+{
     switch (row.state.protection)
     {
     case Protection::Capture: return QStringLiteral("in a call or sharing");
     case Protection::Draft: return QStringLiteral("unsent message");
     case Protection::UnloadVeto: return QStringLiteral("unsaved changes");
-    case Protection::Media: return QStringLiteral("playing sound");
-    case Protection::Popup: return QStringLiteral("has a window open");
-    case Protection::None:
-    case Protection::Active:
-    case Protection::KeepAlive: break;
+    default: return {};
     }
-    return {};
 }
 
-bool mustStayAwake(const ServiceRow& row)
+QString refusal(Protection why)
 {
-    const Protection why = row.state.protection;
-    return why == Protection::Capture || why == Protection::Draft || why == Protection::UnloadVeto;
+    switch (why)
+    {
+    case Protection::Capture: return QStringLiteral("it is in a call or sharing");
+    case Protection::Draft: return QStringLiteral("it holds an unsent message");
+    case Protection::UnloadVeto: return QStringLiteral("it says it has something unsaved");
+    case Protection::Popup: return QStringLiteral("it has a window open");
+    case Protection::Active: return QStringLiteral("it is the open app");
+    case Protection::None:
+    case Protection::KeepAlive:
+    case Protection::Media: break;
+    }
+    return {};
 }
 
 QString describeBadge(const ServiceRow& row)

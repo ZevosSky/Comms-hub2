@@ -597,6 +597,7 @@ private slots:
     void removesApps();
     void hidesBuiltInApps();
     void asksBeforeClosingPopupsForSleep();
+    void refusesSleepInACall();
     void refusesSleepWithAnUnsavedPopup();
     void handlesShortcuts();
     void clearsTheSearchOfAHiddenPage();
@@ -2321,6 +2322,44 @@ void TestAppHub::asksBeforeClosingPopupsForSleep()
     QTRY_VERIFY(!popup);
     QTRY_VERIFY(!hub.page(u"one"_s));
     QTRY_COMPARE(hub.app->services().state(u"one"_s).status, ServiceStatus::Sleeping);
+}
+
+void TestAppHub::refusesSleepInACall()
+{
+    Fixture hub;
+    hub.page(u"one"_s)->reportCommit(OneHome);
+    hub.app->selectService(u"two"_s);
+    hub.page(u"one"_s)->guest = { true, false, 1, false };
+    hub.app->sleepService(u"one"_s);
+    QTRY_COMPARE(hub.message(), u"one can't sleep right now: it is in a call or sharing."_s);
+    QVERIFY(hub.page(u"one"_s));
+    hub.page(u"one"_s)->guest = { true, true, 0, false };
+    hub.app->sleepService(u"one"_s);
+    QTRY_COMPARE(hub.message(), u"one can't sleep right now: it holds an unsent message."_s);
+
+    // With a window open there is a question first. Its windows stay when the app does.
+    QPointer<Page> popup = hub.popup(u"one"_s, QUrl(u"https://one.example.com/call"_s));
+    QVERIFY(popup);
+    hub.app->selectService(u"two"_s);
+    const auto agree = [&]
+    {
+        hub.app->sleepService(u"one"_s);
+        QTRY_COMPARE(openQuestions().size(), 1);
+        QVERIFY(press(u"Close windows and sleep"_s));
+    };
+    hub.page(u"one"_s)->guest = { true, false, 2, false };
+    agree();
+    QTRY_COMPARE(hub.message(), u"one can't sleep right now: it is in a call or sharing."_s);
+    QVERIFY(popup);
+    hub.page(u"one"_s)->guest = { true, false, 0, false };
+    popup->guest = { true, false, 1, false };
+    agree();
+    QTRY_COMPARE(hub.message(), u"one can't sleep right now: one of its windows is in a call or sharing."_s);
+    QVERIFY(popup);
+    popup->guest = { true, false, 0, false };
+    agree();
+    QTRY_VERIFY(!popup);
+    QTRY_VERIFY(!hub.page(u"one"_s));
 }
 
 void TestAppHub::refusesSleepWithAnUnsavedPopup()

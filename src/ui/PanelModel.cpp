@@ -199,7 +199,13 @@ Section Model::appsSection(const HubSnapshot& snapshot)
                     .value = mb < 0 ? QString() : format::count(mb), .badge = badgeText(row), .badgeText = words::describeBadge(row),
                     .trouble = words::isTrouble(words::condition(row)), .open = open, .megabytes = mb,
                     .action = { Verb::Open, row.service.id }, .service = row.service };
-        if (row.state.hasView && !open && !words::mustStayAwake(row))
+        const QString lost = open ? QString() : words::wouldLose(row);
+        if (!lost.isEmpty())
+        {
+            // No command, but why there is none, also beside "signed out".
+            if (!item.detail.endsWith(lost)) { item.detail += u", "_s + lost; }
+        }
+        else if (row.state.hasView && !open)
         {
             item.command = { .text = u"Sleep"_s, .action = { Verb::Sleep, row.service.id },
                              .tip = u"Put "_s + name + (mb < 0 ? u" to sleep: no alerts until you open it"_s

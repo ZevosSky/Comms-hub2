@@ -196,6 +196,7 @@ private:
     void onViewCreated(const QString& id, WebView* view);
     void onViewClosing(const QString& id, WebView* view);
     void onServiceState(const QString& id);
+    void onSleepRefused(const QString& id, Protection why);
     void scheduleRender();
     void render();
     void updateAttention();

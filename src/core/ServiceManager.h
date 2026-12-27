@@ -59,7 +59,10 @@ public:
     void reload(const QString& id, bool bypassCache); ///< The selected app is loaded if it is not; others are left asleep.
     void reloadActive(bool bypassCache);
     void goHome();
-    /** False when refused: the selected app, not loaded, or popups open without `force`. */
+    /**
+     * "Sleep now". False when refused at once: the selected app, not loaded, or popups open without `force`. Otherwise the
+     * page is asked, and a call, an unsent message or its own objection still refuses: see sleepRefused().
+     */
     bool sleep(const QString& id, bool force = false);
     void retryFailed();                             ///< Network came back, or the PC woke up.
     /**
@@ -80,6 +83,8 @@ public:
 
 signals:
     void stateChanged(const QString& id);
+    /** The answer to sleep(): it stays awake, because of `why`. Capture, Draft, UnloadVeto, or Popup for one opened meanwhile. */
+    void sleepRefused(const QString& id, hub::Protection why);
     void viewCreated(const QString& id, hub::WebView* view);
     void viewClosing(const QString& id, hub::WebView* view); ///< Last chance to un-parent widget().
     void activeViewChanged(hub::WebView* view);              ///< Null: nothing to show (loading failed, disabled).

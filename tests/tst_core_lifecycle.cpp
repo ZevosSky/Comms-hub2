@@ -49,6 +49,7 @@ struct Harness
     QStringList idleProfiles;
     QStringList changed;
     QList<QPointer<WebView>> shown;       ///< Every activeViewChanged, null included.
+    QList<Protection> refusals;           ///< Why "Sleep now" did not.
     int liveWhenIdle = -1;
     int factoryFailures = 0;              ///< How many of the next factory calls return nothing.
     int factoryCalls = 0;
@@ -85,6 +86,7 @@ struct Harness
         });
         QObject::connect(manager.get(), &ServiceManager::stateChanged, manager.get(), [this](const QString& id) { changed.append(id); });
         QObject::connect(manager.get(), &ServiceManager::activeViewChanged, manager.get(), [this](WebView* view) { shown.append(view); });
+        QObject::connect(manager.get(), &ServiceManager::sleepRefused, manager.get(), [this](const QString&, Protection why) { refusals.append(why); });
         sync();
     }
 
@@ -175,6 +177,7 @@ private slots:
 
     void sleepNow();
     void sleepNowIsRefusedWhilePopupsAreOpen();
+    void sleepNowIsRefusedWhenSomethingWouldBeLost();
     void sleepNowRespectsAnUnloadVeto();
     void sleepNowClosesAHungPage();
     void sleepNowTakesOverAnIdleQuestion();
@@ -766,9 +769,7 @@ void LifecycleTest::sleepNow()
     QVERIFY(!h.manager->sleep(u"c"_s));
     QVERIFY(!h.manager->sleep(u"missing"_s));
 
-    // A draft does not stop it: the user asked.
-    h.view(u"b"_s)->guest.draft = true;
-    QVERIFY(h.manager->sleep(u"b"_s));
+    QVERIFY(h.manager->sleep(u"b"_s)); // A pinned one may sleep: the user asked.
     Harness::pump();
     QVERIFY(h.asleep(u"b"_s));
     QVERIFY(h.manager->state(u"b"_s).manuallySlept);
@@ -812,6 +813,72 @@ void LifecycleTest::sleepNowIsRefusedWhilePopupsAreOpen()
     h.views.unanswered.takeFirst()(GuestState { true, false, 0, false });
     QVERIFY(h.manager->view(u"a"_s));
     QCOMPARE(h.protection(u"a"_s), Protection::Popup);
+    QCOMPARE(h.refusals, QList<Protection> { Protection::Popup });
+}
+
+void LifecycleTest::sleepNowIsRefusedWhenSomethingWouldBeLost()
+{
+    const std::pair<GuestState, Protection> cases[] {
+        { { true, false, 1, false }, Protection::Capture },
+        { { true, true, 0, false }, Protection::Draft },
+        { { true, true, 2, true }, Protection::Capture }, // The first reason, not the last.
+    };
+    for (const auto& [guest, why] : cases)
+    {
+        for (const bool pinned : { false, true })
+        {
+            Background h;
+            h.service(u"a"_s).keepAlive = pinned;
+            h.sync();
+            h.a()->guest = guest;
+            QVERIFY(h.manager->sleep(u"a"_s));
+            QVERIFY(h.manager->view(u"a"_s));
+            QCOMPARE(h.refusals, QList<Protection> { why });
+            QCOMPARE(h.protection(u"a"_s), why); // Also for a pinned one: this is why there is no "Sleep".
+            QVERIFY(!h.manager->state(u"a"_s).manuallySlept);
+            QVERIFY(h.manager->sleep(u"a"_s));
+            QCOMPARE(h.refusals.size(), 2); // Every try is answered, not only the first.
+
+            // Nothing is asked for in the meantime, and what is shown does not outlive its reason.
+            h.a()->guest = GuestState { true, false, 0, false };
+            QCOMPARE(h.a()->questions, 2);
+            if (pinned)
+            {
+                h.advance(10 * Minute);
+                QCOMPARE(h.a()->questions, 3);
+                QCOMPARE(h.protection(u"a"_s), Protection::KeepAlive);
+                h.advance(60 * Minute);
+                QCOMPARE(h.a()->questions, 3);
+            }
+            QVERIFY(h.manager->sleep(u"a"_s));
+            QVERIFY(h.asleep(u"a"_s));
+            QCOMPARE(h.refusals.size(), 2);
+        }
+    }
+
+    // The microphone was granted a moment ago, and the page has nothing to show for it yet.
+    Background h;
+    h.manager->protectCapture(u"a"_s);
+    QVERIFY(h.manager->sleep(u"a"_s));
+    QCOMPARE(h.refusals, QList<Protection> { Protection::Capture });
+    h.advance(45 * Second);
+    QVERIFY(h.manager->sleep(u"a"_s));
+    QVERIFY(h.asleep(u"a"_s));
+
+    // Without the memory saver nothing sleeps by itself, but the reason is looked at again all the same.
+    h.select(u"a"_s);
+    h.select(u"b"_s);
+    h.config.settings.memorySaver = false;
+    h.sync();
+    h.a()->guest.captures = 1;
+    QVERIFY(h.manager->sleep(u"a"_s));
+    h.a()->guest = GuestState {}; // Too busy to answer: that proves nothing.
+    h.advance(10 * Minute);
+    QCOMPARE(h.protection(u"a"_s), Protection::Capture);
+    h.a()->guest = GuestState { true, false, 0, false };
+    h.advance(10 * Minute);
+    QCOMPARE(h.protection(u"a"_s), Protection::None);
+    QVERIFY(h.manager->view(u"a"_s));
 }
 
 void LifecycleTest::sleepNowRespectsAnUnloadVeto()
@@ -855,7 +922,10 @@ void LifecycleTest::sleepNowTakesOverAnIdleQuestion()
     QVERIFY(h.manager->sleep(u"a"_s));
     QVERIFY(h.manager->sleep(u"a"_s));
     QCOMPARE(h.a()->questions, 1);
-    h.views.unanswered.takeFirst()(GuestState { true, true, 0, false }); // Idle would have kept the draft.
+    h.views.unanswered.takeFirst()(GuestState { true, true, 0, false });
+    QCOMPARE(h.refusals, QList<Protection> { Protection::Draft }); // Idle would have said nothing.
+    QVERIFY(h.manager->sleep(u"a"_s));
+    h.views.unanswered.takeFirst()(GuestState { true, false, 0, false });
     QVERIFY(h.asleep(u"a"_s));
     QVERIFY(h.manager->state(u"a"_s).manuallySlept);
 }

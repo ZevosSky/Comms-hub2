@@ -125,6 +125,10 @@ private slots:
         }
         row.service.keepAlive = true;
         QCOMPARE(words::reason(row, false), QStringLiteral("stays awake"));
+        row.state.protection = Protection::Popup;
+        QCOMPARE(words::reason(row, false), QStringLiteral("stays awake"));
+        row.state.protection = Protection::Draft; // This is why it has no "Sleep", so it comes first.
+        QCOMPARE(words::reason(row, false), QStringLiteral("unsent message"));
         row.state.signedOut = true; // Nobody may believe that alerts arrive when none can.
         QCOMPARE(words::reason(row, false), QStringLiteral("signed out"));
         QCOMPARE(words::reason(row, true), QStringLiteral("signed out"));
@@ -240,8 +244,6 @@ private slots:
         QVERIFY(item->trouble);
         QCOMPARE(item->megabytes, 17);
         QCOMPARE(item->command.action, (panel::Action { panel::Verb::Sleep, QStringLiteral("app-1") })); // Its page holds memory.
-        // A call must not end by a click on a word in a list.
-        QVERIFY(content.find(QStringLiteral("apps.discord"))->command.text.isEmpty());
         QCOMPARE(content.find(QStringLiteral("apps.messenger"))->command.text, QStringLiteral("Show"));
         QCOMPARE(content.find(QStringLiteral("apps.messenger"))->action.verb, panel::Verb::None);
 
@@ -251,6 +253,45 @@ private slots:
         QCOMPARE(signedOut.find(QStringLiteral("app.header"))->value, QStringLiteral("signed out"));
         QVERIFY(signedOut.find(QStringLiteral("app.header"))->trouble);
         QVERIFY(signedOut.find(QStringLiteral("app.awake"))->tip.contains(QStringLiteral("no alerts until you sign in")));
+    }
+
+    void nothingIsLostByAClickOnSleep()
+    {
+        // The reason stands in place of the command, in the list and in the menu, whatever else keeps the app awake.
+        HubSnapshot snapshot = preview::sample();
+        ServiceRow& slack = find(snapshot, "slack");
+        const auto check = [&](const QString& reason, const QString& detail)
+        {
+            const panel::Content content = contentOf(snapshot);
+            const panel::Item* item = content.find(QStringLiteral("apps.slack"));
+            QCOMPARE(item->detail, detail);
+            QVERIFY(item->command.text.isEmpty());
+            const rail::MenuEntry entry = rail::menu(snapshot, QStringLiteral("slack"))[1];
+            QCOMPARE(entry.text, QStringLiteral("Can't sleep: ") + reason);
+            QVERIFY(!entry.enabled);
+        };
+        const std::pair<Protection, QString> reasons[] = { { Protection::Capture, QStringLiteral("in a call or sharing") },
+            { Protection::Draft, QStringLiteral("unsent message") }, { Protection::UnloadVeto, QStringLiteral("unsaved changes") } };
+        for (const auto& [why, text] : reasons)
+        {
+            slack.state.protection = why;
+            for (const bool pinned : { false, true })
+            {
+                slack.service.keepAlive = pinned;
+                check(text, text);
+            }
+        }
+        slack.state.signedOut = true;
+        check(QStringLiteral("unsaved changes"), QStringLiteral("signed out, unsaved changes"));
+        slack.state.signedOut = false;
+
+        // What only keeps it awake does not forbid it.
+        for (const Protection why : { Protection::Media, Protection::Popup, Protection::KeepAlive, Protection::None })
+        {
+            slack.state.protection = why;
+            QCOMPARE(contentOf(snapshot).find(QStringLiteral("apps.slack"))->command.text, QStringLiteral("Sleep"));
+            QVERIFY(rail::menu(snapshot, QStringLiteral("slack"))[1].enabled);
+        }
     }
 
     void theOrderRestsWhileThePanelIsOpen()

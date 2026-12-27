@@ -112,6 +112,7 @@ HubApp::HubApp(HubOptions options, std::unique_ptr<Engine> engine)
             [this](const PermissionBroker::Request& request) { onQuestionRefused(request.serviceId, request.parent); });
     connect(m_permissions.get(), &PermissionBroker::captureGranted, m_manager.get(), &ServiceManager::protectCapture);
     connect(m_manager.get(), &ServiceManager::stateChanged, this, &HubApp::onServiceState);
+    connect(m_manager.get(), &ServiceManager::sleepRefused, this, &HubApp::onSleepRefused);
     connect(m_manager.get(), &ServiceManager::viewCreated, this, &HubApp::onViewCreated);
     connect(m_manager.get(), &ServiceManager::viewClosing, this, &HubApp::onViewClosing);
     connect(m_manager.get(), &ServiceManager::activeViewChanged, this, &HubApp::presentPage);
@@ -623,15 +624,12 @@ void HubApp::onServiceState(const QString& id)
     const ServiceState state = m_manager->state(id);
     if (m_sleepAsked.contains(id))
     {
-        const Service* owner = service(id);
-        const QString name = owner ? owner->name : QString();
-        // Only what can end "Sleep now" is an outcome. A draft or a playing sound does not stop it.
-        const bool vetoed = state.protection == Protection::UnloadVeto;
+        // Only what can end "Sleep now" is an outcome. A refusal comes by itself, see onSleepRefused().
         const bool overtaken = state.protection == Protection::Popup || state.protection == Protection::Active
             || state.status == ServiceStatus::Disabled || state.status == ServiceStatus::Error;
+        const Service* owner = service(id);
         if (state.status == ServiceStatus::Sleeping && owner) { showStatus(words::fellAsleep(*owner)); }
-        else if (vetoed) { showStatus(words::cannotSleep(name, u"it says it has something unsaved"_s)); }
-        if (state.status == ServiceStatus::Sleeping || vetoed || overtaken) { m_sleepAsked.remove(id); }
+        if (state.status == ServiceStatus::Sleeping || overtaken) { m_sleepAsked.remove(id); }
     }
     else if (const Service* owner = service(id); owner && state.status == ServiceStatus::Sleeping && !state.signedOut
              && words::hasReminders(*owner) && hostWindow() && !std::exchange(m_remindersExplained, true))
@@ -640,6 +638,14 @@ void HubApp::onServiceState(const QString& id)
     }
     if (id == m_config->config().settings.activeServiceId && !m_manager->activeView()) { presentPage(); }
     scheduleRender();
+}
+
+void HubApp::onSleepRefused(const QString& id, Protection why)
+{
+    m_sleepAsked.remove(id);
+    const Service* owner = service(id);
+    if (!owner || m_closing) { return; }
+    showStatus(words::cannotSleep(owner->name, isDownloading(id) ? u"a download is running"_s : words::refusal(why)));
 }
 
 void HubApp::scheduleRender()
@@ -937,7 +943,7 @@ void HubApp::sleepService(const QString& id)
     const QString name = target->name;
     if (id == m_config->config().settings.activeServiceId)
     {
-        showStatus(words::cannotSleep(name, u"it is the open app"_s));
+        showStatus(words::cannotSleep(name, words::refusal(Protection::Active)));
         return;
     }
     if (isDownloading(id)) { showStatus(words::cannotSleep(name, u"a download is running"_s)); return; }
@@ -963,7 +969,7 @@ void HubApp::sleepClosingPopups(const QString& id)
     struct Poll
     {
         int waiting = 0;
-        bool refused = false;
+        QString refusal {};                                 ///< Of the page itself or of one of its windows.
         bool done = false;
     };
     const auto poll = std::make_shared<Poll>();
@@ -972,9 +978,9 @@ void HubApp::sleepClosingPopups(const QString& id)
         if (m_closing || std::exchange(poll->done, true)) { return; }
         const Service* target = service(id);
         if (!target) { return; }
-        if (poll->refused)
+        if (!poll->refusal.isEmpty())
         {
-            showStatus(words::cannotSleep(target->name, u"one of its windows holds something unsaved"_s));
+            showStatus(words::cannotSleep(target->name, poll->refusal));
             return;
         }
         closePopups(id);
@@ -982,17 +988,27 @@ void HubApp::sleepClosingPopups(const QString& id)
         if (!m_manager->sleep(id, true)) { m_sleepAsked.remove(id); }
     };
 
+    // The app's own page too, or its windows would be closed for nothing.
+    const QPointer<WebView> own = m_manager->view(id);
     QList<QPointer<WebView>> pages;
+    if (own) { pages.append(own); }
     for (const Popup& popup : m_popups) { if (popup.serviceId == id && popup.view) { pages.append(popup.view); } }
     poll->waiting = static_cast<int>(pages.size());
     for (const QPointer<WebView>& page : std::as_const(pages))
     {
         if (!page) { continue; }
-        page->queryGuestState(true, PopupAnswerMs, [self = QPointer<HubApp>(this), poll, finish](const GuestState& state)
+        page->queryGuestState(true, PopupAnswerMs, [self = QPointer<HubApp>(this), poll, finish, isOwn = page == own](const GuestState& state)
         {
             if (!self) { return; }
+            if (isOwn)
+            {
+                const Protection why = state.captures > 0 ? Protection::Capture : state.draft ? Protection::Draft
+                    : state.vetoesUnload ? Protection::UnloadVeto : Protection::None;
+                if (state.answered && why != Protection::None) { poll->refusal = words::refusal(why); }
+            }
             // A window that is too busy to answer may hold anything.
-            poll->refused = poll->refused || !state.answered || state.vetoesUnload || state.draft;
+            else if (state.answered && state.captures > 0) { poll->refusal = u"one of its windows is in a call or sharing"_s; }
+            else if (!state.answered || state.vetoesUnload || state.draft) { poll->refusal = u"one of its windows holds something unsaved"_s; }
             if (--poll->waiting == 0) { finish(); }
         });
     }

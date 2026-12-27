@@ -25,6 +25,7 @@ DevToolsWindow::DevToolsWindow(QWebEnginePage& inspected, const QString& service
     m_profile->settings()->setAttribute(QWebEngineSettings::LocalContentCanAccessFileUrls, false);
     m_view->setPage(m_page.get());
     m_page->setInspectedPage(&inspected);
+    m_page->setBackgroundColor(palette().color(QPalette::Window)); // Before the tools have drawn anything.
 
     setWindowTitle(u"Developer tools - %1"_s.arg(serviceName));
     resize(1000, 700);

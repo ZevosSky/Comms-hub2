@@ -1483,6 +1483,40 @@ private slots:
         QVERIFY(m_site->request(u"/second"_s).isEmpty());
     }
 
+    void aNewPageDoesNotFlash()
+    {
+#if __has_include(<QWebEngineView>)
+        const auto before = qScopeGuard([palette = QApplication::palette()] { QApplication::setPalette(palette); });
+        QPalette palette = QApplication::palette();
+        const QColor around(0x20, 0x30, 0x40);
+        palette.setColor(QPalette::Window, around);
+        QApplication::setPalette(palette);
+        const auto ground = [](const Shown& view) { return view.window.findChild<QWebEngineView*>()->page()->backgroundColor(); };
+
+        m_site->page(u"/slow"_s, "<title>slow</title>text"); // Black on what is behind it, so that must be white again.
+        m_site->delay(u"/slow"_s, 500);
+        m_site->page(u"/open"_s, "<title>0</title><script>open('/slow', 'a', 'width=300,height=200'); open('', 'b', 'width=300,height=200')</script>");
+        std::unique_ptr<Shown> loads, empty;
+        m_delegate.onNewWindow = [&](WebView&, const std::shared_ptr<NewWindowRequest>& request)
+        {
+            std::unique_ptr<Shown>& popup = request->url.path() == u"/slow"_s ? loads : empty;
+            popup = std::make_unique<Shown>(makeView());
+            request->accept(popup->view.get());
+        };
+        const Shown view(makeView());
+        QCOMPARE(ground(view), around);
+        LOAD(view, m_site->url(u"/open"_s));
+        QCOMPARE(ground(view), QColor(Qt::white));
+        QTRY_VERIFY(loads && empty);
+        QCOMPARE(ground(*empty), QColor(Qt::white));         // Its opener may write into it right now.
+        QCOMPARE(ground(*loads), around);
+        EXPECT_TITLE(*loads, u"slow"_s);
+        QTRY_COMPARE(ground(*loads), QColor(Qt::white));
+#else
+        QSKIP("Only Qt WebEngine tells its colour.");
+#endif
+    }
+
     void lateWindowOpensWithoutOpener()
     {
         m_site->page(u"/open"_s, "<title>0</title><script>window.open('/child')</script>");

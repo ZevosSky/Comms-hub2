@@ -140,6 +140,7 @@ private:
     void onZoomChanged();
     void onFindChanged();
     void applyBackground();
+    void setGround(const QColor& colour);                    ///< What shows where the page itself draws nothing.
 
     /** Runs `call` once Edge's event has returned: the app may open dialogs, and Edge waits while an event runs. */
     template <class Call>

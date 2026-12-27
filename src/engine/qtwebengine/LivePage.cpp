@@ -80,6 +80,20 @@ GuestPage::GuestPage(LivePage& live, QWebEngineProfile& profile) : QWebEnginePag
     connect(this, &QWebEnginePage::navigationRequested, this, &GuestPage::checkNavigation);
     // By now the page has arrived, or it never will: a server may answer with nothing or with a download.
     connect(this, &QWebEnginePage::loadFinished, this, [this] { m_destination.clear(); });
+
+    // Until the first document has been laid out, the colour of the window around it: white would flash in a dark one.
+    // From then on white, which a page without a colour of its own counts on.
+    setBackgroundColor(QGuiApplication::palette().color(QPalette::Window));
+    const auto becomeWhite = [this] { setBackgroundColor(Qt::white); };
+    connect(this, &QWebEnginePage::contentsSizeChanged, this, becomeWhite, Qt::SingleShotConnection);
+    connect(this, &QWebEnginePage::loadFinished, this, becomeWhite, Qt::SingleShotConnection);
+}
+
+void GuestPage::expectFirst(const QUrl& url)
+{
+    m_expected = url;
+    // Nothing gets loaded into an empty window. Its opener writes the page, and may do so right away.
+    if (url.isEmpty() || url.scheme() == u"about"_s) { setBackgroundColor(Qt::white); }
 }
 
 void GuestPage::empty()

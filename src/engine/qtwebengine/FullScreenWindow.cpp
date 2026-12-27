@@ -34,7 +34,7 @@ FullScreenWindow::FullScreenWindow(QWidget& view, const QWidget& shownIn, const 
 
     m_notice.setTextFormat(Qt::PlainText);
     m_notice.setText(u"%1 is now full screen. Press Esc to leave."_s.arg(origin.isEmpty() ? u"This page"_s : origin));
-    m_notice.setStyleSheet(u"background: #202124; color: #ffffff; padding: 12px 20px; border-radius: 6px;"_s);
+    m_notice.setObjectName(u"fullScreenNotice"_s); // For the style sheet of the program.
     m_notice.setAttribute(Qt::WA_TransparentForMouseEvents);
     QTimer::singleShot(NoticeMs, &m_notice, &QWidget::hide);
 

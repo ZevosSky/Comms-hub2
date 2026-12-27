@@ -39,7 +39,7 @@ public:
     /** A new document replaced the old one: message boxes may appear again, within the limit. */
     void documentChanged() { m_messagesMuted = false; }
     /** The first navigation of a popup goes where window.open() said, and the app has already agreed to that. */
-    void expectFirst(const QUrl& url) { m_expected = url; }
+    void expectFirst(const QUrl& url);
     /** Ends the site and keeps only this object, for a queued call of the engine's that still uses it. */
     void empty();
 

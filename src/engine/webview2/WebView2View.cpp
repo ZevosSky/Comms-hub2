@@ -364,6 +364,9 @@ void View::subscribe()
         m_page, m_scope, [this](ICoreWebView2*, auto* args) { onNavigationStarting(args); });
     m_events.add<&ICoreWebView2::add_ContentLoading, &ICoreWebView2::remove_ContentLoading>(
         m_page, m_scope, [this](ICoreWebView2*, auto* args) { onContentLoading(args); });
+    // White is what a page without a colour of its own counts on.
+    m_events.add<&ICoreWebView2_2::add_DOMContentLoaded, &ICoreWebView2_2::remove_DOMContentLoaded>(
+        m_page, m_scope, [this](ICoreWebView2*, ICoreWebView2DOMContentLoadedEventArgs*) { setGround(Qt::white); });
     m_events.add<&ICoreWebView2::add_NavigationCompleted, &ICoreWebView2::remove_NavigationCompleted>(
         m_page, m_scope, [this](ICoreWebView2*, auto* args) { onNavigationCompleted(args); });
     m_events.add<&ICoreWebView2::add_SourceChanged, &ICoreWebView2::remove_SourceChanged>(
@@ -461,6 +464,10 @@ void View::onReady()
     m_creationTimer.stop();
     if (m_zoom) { m_controller->put_ZoomFactor(*m_zoom); }
     applyBackground();
+    // Until the first document is there, the colour of the window around it: white would flash in a dark one. Nothing gets
+    // loaded into an empty window, whose opener writes the page and may do so right away.
+    const QUrl first(m_heldWindow ? readText(m_heldWindow->args.get(), &ICoreWebView2NewWindowRequestedEventArgs::get_Uri) : u"https:"_s);
+    if (!first.isEmpty() && first.scheme() != u"about"_s) { setGround(QGuiApplication::palette().color(QPalette::Window)); }
     attach();
     if (m_heldWindow) { openHeldWindow(); }
     if (!m_pendingUrl.isEmpty()) { navigate(std::exchange(m_pendingUrl, {})); }
@@ -639,7 +646,8 @@ void View::onFullScreenChanged()
     auto* const notice = new QLabel(m_fullScreen.get(), Qt::ToolTip | Qt::WindowTransparentForInput);
     notice->setTextFormat(Qt::PlainText);
     notice->setText(u"%1 is now full screen. Press Esc to leave."_s.arg(who));
-    notice->setStyleSheet(u"background: #202124; color: #ffffff; padding: 12px 20px;"_s);
+    notice->setObjectName(u"fullScreenNotice"_s); // For the style sheet of the program.
+    notice->setAttribute(Qt::WA_TranslucentBackground);
     notice->adjustSize();
     const QRect screen = m_fullScreen->geometry();
     notice->move(screen.center().x() - notice->width() / 2, screen.top() + FullScreenNoticeMargin);
@@ -1273,6 +1281,11 @@ void View::setBackground(bool background)
 {
     m_background = background;
     if (m_stage == Stage::Ready) { applyBackground(); }
+}
+
+void View::setGround(const QColor& colour)
+{
+    m_controller->put_DefaultBackgroundColor({ 255, BYTE(colour.red()), BYTE(colour.green()), BYTE(colour.blue()) });
 }
 
 void View::applyBackground()

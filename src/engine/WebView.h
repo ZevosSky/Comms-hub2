@@ -1,0 +1,144 @@
+/**
+ * @file WebView.h
+ * @brief One live web page. Implemented by Qt WebEngine (Linux) and WebView2 (Windows).
+ *
+ * SECURITY CONTRACT, for every implementation:
+ *  - The engine sandbox is never disabled. No --no-sandbox, no remote debugging port, no file access from pages.
+ *  - Nothing native is exposed to page script: no host objects, no web channel, no message handler. guest.js observes
+ *    and holds back sign-in dialogs nobody asked for; its answer is PULLED with queryGuestState() and treated as
+ *    untrusted (bounded, type-checked).
+ *  - A page that is not on screen never opens a dialog: HTTP sign-in is refused, certificates are never offered.
+ *  - Requests the page makes (window, permission, external scheme) go to the delegate; no delegate means deny.
+ *
+ * OWNERSHIP CONTRACT:
+ *  - Destroying a WebView destroys its widget, page and renderer, and releases every engine reference and callback.
+ *  - No callback runs after destruction. Asynchronous completions are guarded (QPointer or a cancelled token).
+ */
+#pragma once
+
+#include "core/Types.h"
+
+#include <QObject>
+#include <QPointer>
+#include <QRect>
+
+#include <functional>
+#include <memory>
+
+class QWidget;
+
+namespace hub
+{
+
+class WebView;
+
+/** What guest.js reports when asked. Untrusted: it only ever delays sleeping. */
+struct GuestState
+{
+    bool answered = false;     ///< False: the page did not reply in time (hung) or could not be asked.
+    bool draft = false;        ///< An editor the user typed in still holds unsent text.
+    int captures = 0;          ///< Live camera, microphone and screen tracks, and calls or streams the page receives.
+    bool vetoesUnload = false; ///< A beforeunload handler objects. Only filled in when askUnload was true.
+};
+
+enum class LoadFailure { Network, Certificate, Other };
+
+struct WebNotification
+{
+    QString title;             ///< Raw page text. Sanitise with NotificationPolicy before showing.
+    QString body;
+    QString tag;
+    QUrl origin;
+    bool silent = false;
+    std::function<void()> click; ///< Safe to call late, or never; a no-op once the page is gone.
+    std::function<void()> close;
+};
+
+/** A window.open(). Call exactly one of accept / nothing: destroying it unanswered blocks the window. */
+struct NewWindowRequest
+{
+    QUrl url;
+    bool userInitiated = false;
+    std::optional<QRect> requestedGeometry;
+    /**
+     * popup comes from Engine::createView(service). Call it inside newWindow(): later, Qt WebEngine can only open the
+     * address as an ordinary page without window.opener. Neither engine tells which frame of the page asked.
+     */
+    std::function<void(WebView* popup)> accept;
+};
+
+/** Policy decisions. Called on the UI thread. Implemented by the app layer, never by the page's own engine code. */
+class WebViewDelegate
+{
+public:
+    virtual ~WebViewDelegate() = default;
+    virtual void newWindow(WebView& source, std::shared_ptr<NewWindowRequest> request) = 0;
+    /**
+     * answer(true) grants. May be answered later, at most once; never answering denies when the view goes.
+     * Notifications are also asked about before a page loads, so that must never open a dialog. For ScreenCapture the
+     * engine lets the user pick what to share after a yes.
+     */
+    virtual void permission(WebView& source, const QUrl& origin, Permission permission, std::function<void(bool)> answer) = 0;
+    virtual void notification(WebView& source, WebNotification notification) = 0;
+    /** A non-web scheme the page navigated to (mailto:, msteams:). The engine has already cancelled it. */
+    virtual void externalLink(WebView& source, const QUrl& url) = 0;
+    /** Top-level navigation started by the page itself. False cancels it. Only popups use this today. */
+    virtual bool allowNavigation(WebView& source, const QUrl& url, bool userInitiated) = 0;
+    /** Where to save a download. Empty cancels it. suggestedName is untrusted and already reduced to a file name. */
+    virtual QString downloadPath(WebView& source, const QString& suggestedName) = 0;
+    virtual void downloadFinished(WebView& source, const QString& path, bool ok) = 0;
+    /** The page asked to close itself (window.close()). */
+    virtual void closeRequested(WebView& source) = 0;
+    /** A key press inside the page. True: the app handled it and the page must not see it. */
+    virtual bool keyPressed(WebView& source, int qtKey, Qt::KeyboardModifiers modifiers, bool autoRepeat) = 0;
+};
+
+class WebView : public QObject
+{
+    Q_OBJECT
+
+public:
+    using QObject::QObject;
+    ~WebView() override = default;
+
+    /** The widget to place in a layout. Owned by this WebView; hosts must un-parent it, never delete it. */
+    virtual QWidget* widget() = 0;
+
+    virtual void load(const QUrl& url) = 0; ///< http(s) only. Anything else is ignored.
+    virtual void reload(bool bypassCache) = 0;
+    virtual void back() = 0;
+    virtual void forward() = 0;
+    virtual bool canGoBack() const = 0;
+    virtual bool canGoForward() const = 0;
+    virtual QUrl url() const = 0;
+    virtual QString title() const = 0;
+    virtual bool isAudible() const = 0;
+
+    virtual void setZoom(double factor) = 0;
+    virtual void find(const QString& text, bool forward) = 0; ///< Empty text clears the highlight.
+    virtual void openDevTools() = 0;
+    virtual void focusPage() = 0;
+
+    /** In the background a page keeps running (messages still arrive) but the engine trims its memory. */
+    virtual void setBackground(bool background) = 0;
+
+    /** Asks every frame. The callback runs once, within timeoutMs, unless this view is destroyed first. */
+    virtual void queryGuestState(bool askUnload, int timeoutMs, std::function<void(GuestState)> callback) = 0;
+
+    /** Renderer processes serving this page, for memory figures. Empty when unknown. */
+    virtual QList<qint64> processIds() const = 0;
+
+signals:
+    void titleChanged(const QString& title);
+    void urlChanged(const QUrl& url);                 ///< Includes in-page navigation.
+    void navigationCommitted(const QUrl& url);        ///< A new main-frame document replaced the old one. Never for the engine's own error page.
+    void loadingChanged(bool loading);
+    void historyChanged();
+    void loadFailed(hub::LoadFailure kind, const QString& message);
+    void rendererGone(const QString& reason);         ///< Crashed or killed. The view is dead; replace it.
+    void audibleChanged(bool audible);
+    void zoomChanged(double factor);                  ///< The user zoomed with Ctrl+wheel.
+    void findResult(int active, int total);
+};
+
+} // namespace hub

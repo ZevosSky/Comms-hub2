@@ -1,0 +1,90 @@
+/**
+ * @file ServiceManager.h
+ * @brief Decides which apps are loaded, protects busy ones, and puts idle ones to sleep. Owns every service view.
+ *
+ * Port of electron/serviceManager.js. Works only through WebView, so tests drive it with a fake view and clock.
+ */
+#pragma once
+
+#include "core/Types.h"
+#include "engine/WebView.h"
+
+#include <QObject>
+#include <QTimer>
+
+#include <functional>
+#include <map>
+#include <memory>
+
+namespace hub
+{
+
+enum class ServiceStatus { Disabled, Unloaded, Loading, Active, Protected, Idle, Sleeping, Error };
+enum class Protection { None, Active, KeepAlive, Capture, Popup, Draft, Media, UnloadVeto };
+
+struct ServiceState
+{
+    ServiceStatus status = ServiceStatus::Unloaded;
+    Protection protection = Protection::None;
+    QString error;
+    bool canGoBack = false;
+    bool canGoForward = false;
+    bool manuallySlept = false;
+    bool offline = false;       ///< The error is about the connection, and the page is retried by itself.
+    bool signedOut = false;     ///< It shows, or showed when it went to sleep, a sign-in page. Nothing arrives until the user opens it.
+    bool operator==(const ServiceState&) const = default;
+};
+
+class ServiceManager : public QObject
+{
+    Q_OBJECT
+
+public:
+    using ViewFactory = std::function<std::unique_ptr<WebView>(const Service&)>;
+    using Clock = std::function<qint64()>; ///< Monotonic milliseconds.
+
+    ServiceManager(ViewFactory factory, Clock clock, QObject* parent = nullptr);
+    ~ServiceManager() override;
+
+    /** Applies the config: creates, reloads, releases and reschedules as needed. Idempotent. */
+    void sync(const HubConfig& config);
+
+    WebView* activeView() const;                   ///< Null while the selected app shows an error. See view().
+    WebView* view(const QString& id) const;        ///< Null when asleep or not loaded.
+    QString serviceIdFor(const WebView* view) const;
+    ServiceState state(const QString& id) const;
+    QStringList loadedIds() const;
+
+    void reload(const QString& id, bool bypassCache); ///< The selected app is loaded if it is not; others are left asleep.
+    void reloadActive(bool bypassCache);
+    void goHome();
+    /** False when refused: the selected app, not loaded, or popups open without `force`. */
+    bool sleep(const QString& id, bool force = false);
+    void retryFailed();                             ///< Network came back, or the PC woke up.
+
+    void protectCapture(const QString& id);         ///< Camera, microphone or screen was just granted.
+    void popupOpened(const QString& id);
+    void popupClosed(const QString& id);
+
+    /** Where the home address landed after server redirects only; counts as the app's own site. */
+    QUrl landingUrl(const QString& id) const;
+
+    /** Runs every due timer now. Tests call it after advancing the clock; the app uses an internal QTimer. */
+    void tick();
+
+signals:
+    void stateChanged(const QString& id);
+    void viewCreated(const QString& id, hub::WebView* view);
+    void viewClosing(const QString& id, hub::WebView* view); ///< Last chance to un-parent widget().
+    void activeViewChanged(hub::WebView* view);              ///< Null: nothing to show (loading failed, disabled).
+    /** The app's last view is gone and none is coming back: asleep, disabled, removed or crashed for good. */
+    void profileIdle(const QString& id);
+
+private:
+    struct Entry;
+    std::map<QString, std::unique_ptr<Entry>> m_entries;
+    struct Private;
+    std::unique_ptr<Private> d;
+};
+
+} // namespace hub

@@ -1,0 +1,17 @@
+/build*/
+/out*/
+/stage/
+*.deb
+*.rpm
+*.tar.gz
+*.exe
+*.zip
+uninstall-files.nsh
+CMakeUserPresets.json
+.vs/
+.vscode/
+.idea/
+.cache/
+__pycache__/
+.DS_Store
+Thumbs.db

@@ -1,0 +1,72 @@
+#!/usr/bin/env python3
+"""Collects comms-hub.exe and everything it loads into one folder, and writes the uninstaller's file list.
+
+  stage.py <comms-hub.exe> <Qt prefix> <WebView2 SDK> <output folder> <uninstall list> [extra DLL folder ...]
+
+Works on Windows (MSVC) and for the MinGW cross-build: it follows the DLL import tables with objdump or dumpbin.
+"""
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+PLUGINS = {
+    "platforms": ["qwindows"], "styles": ["qmodernwindowsstyle"], "tls": ["qschannelbackend"],
+    "imageformats": ["qsvg", "qgif", "qico", "qjpeg"], "iconengines": ["qsvgicon"], "networkinformation": ["qnetworklistmanager"],
+}
+
+
+def imports(path):
+    for tool in (["x86_64-w64-mingw32-objdump", "-p"], ["objdump", "-p"], ["dumpbin", "/nologo", "/dependents"]):
+        if shutil.which(tool[0]):
+            out = subprocess.run([*tool, str(path)], capture_output=True, text=True, check=True).stdout
+            return set(re.findall(r"(?:DLL Name:\s*|^\s+)([\w.+-]+\.dll)\s*$", out, re.M | re.I))
+    sys.exit("objdump or dumpbin is needed")
+
+
+def main():
+    exe, qt, sdk, out, listing = (Path(a).resolve() for a in sys.argv[1:6])
+    folders = [qt / "bin", *(Path(a) for a in sys.argv[6:])]
+    if out.exists():
+        sys.exit(f"{out} already exists")
+    out.mkdir(parents=True)
+    files = {exe: "comms-hub.exe", sdk / "build/native/x64/WebView2Loader.dll": "WebView2Loader.dll"}
+    for kind, names in PLUGINS.items():
+        for name in names:
+            plugin = qt / "plugins" / kind / f"{name}.dll"
+            if plugin.exists():
+                files[plugin] = f"plugins/{kind}/{name}.dll"
+            elif kind in ("platforms", "tls", "iconengines"):
+                sys.exit(f"{plugin} is missing")
+    todo, seen = list(files), set()
+    while todo:
+        for name in imports(todo.pop()):
+            if name.lower() in seen:
+                continue
+            seen.add(name.lower())
+            source = next((f / name for f in folders if (f / name).exists()), None)
+            if source:  # Anything else is part of Windows.
+                files[source] = name
+                todo.append(source)
+    for source, target in files.items():
+        (out / target).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, out / target)
+    (out / "qt.conf").write_text("[Paths]\nPrefix = .\nPlugins = plugins\n")
+    (out / "THIRD-PARTY.md").write_text(
+        "# Third-party software in this package\n\n"
+        "| Part | License | Source |\n| --- | --- | --- |\n"
+        "| Qt 6 (Core, Gui, Widgets, Network, Svg) | LGPL-3.0-only | https://download.qt.io |\n"
+        "| WebView2Loader.dll | Microsoft WebView2 SDK license (BSD-style) | https://www.nuget.org/packages/Microsoft.Web.WebView2 |\n\n"
+        "Qt is linked dynamically. You may replace the Qt DLLs with your own build of the same version.\n")
+
+    names = sorted(str(p.relative_to(out)).replace("/", "\\") for p in out.rglob("*") if p.is_file())
+    dirs = sorted({str(p.relative_to(out)).replace("/", "\\") for p in out.rglob("*") if p.is_dir()}, key=len, reverse=True)
+    listing.write_text("".join(f'Delete "$INSTDIR\\{n}"\n' for n in names) + "".join(f'RMDir "$INSTDIR\\{d}"\n' for d in dirs))
+    print(f"{len(names)} files, {sum(p.stat().st_size for p in out.rglob('*') if p.is_file()) // 2**20} MB in {out}")
+    unresolved = sorted(n for n in seen if re.match(r"(lib.*|qt6.*|msvcp.*|vcruntime.*)\.dll", n) and not (out / n).exists() and not any(n == t.lower() for t in map(str, names)))
+    if unresolved:
+        sys.exit("Not found, and not part of Windows: " + ", ".join(unresolved))
+
+
+main()

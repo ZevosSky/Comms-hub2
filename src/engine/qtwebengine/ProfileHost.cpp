@@ -1,0 +1,339 @@
+/**
+ * @file ProfileHost.cpp
+ * @brief Creates and configures a profile, and hands its notifications and downloads to the page they belong to.
+ */
+#include "engine/qtwebengine/ProfileHost.h"
+
+#include "core/UrlPolicy.h"
+#include "engine/qtwebengine/LivePage.h"
+
+#include <QCoreApplication>
+#include <QDir>
+#include <QFileInfo>
+#include <QLibraryInfo>
+#include <QLocale>
+#include <QRegularExpression>
+#include <QTimer>
+#include <QWebEngineCookieStore>
+#include <QWebEngineDownloadRequest>
+#include <QWebEngineNotification>
+#include <QWebEngineProfile>
+#include <QWebEngineScript>
+#include <QWebEngineScriptCollection>
+#include <QWebEngineSettings>
+#include <QtWebEngineCoreVersion>
+#if QTWEBENGINECORE_VERSION >= QT_VERSION_CHECK(6, 9, 0)
+#include <QWebEngineProfileBuilder>
+#endif
+
+using namespace Qt::StringLiterals;
+
+namespace hub
+{
+
+namespace
+{
+
+constexpr int HttpCacheBytes = 64 * 1024 * 1024; // Per profile, and there is one for nearly every app.
+constexpr int MaxOpenNotices = 32;
+constexpr int MaxLanguages = 5;
+constexpr int InterruptedDownloadGraceMs = 10000;
+
+std::unique_ptr<QWebEngineProfile> createProfile(const QString& name, const QString& folder)
+{
+    const QString data = folder + "/data"_L1;
+    const QString cache = folder + "/cache"_L1;
+#if QTWEBENGINECORE_VERSION >= QT_VERSION_CHECK(6, 9, 0)
+    QWebEngineProfileBuilder builder;
+    builder.setPersistentStoragePath(data);
+    builder.setCachePath(cache);
+    std::unique_ptr<QWebEngineProfile> profile(builder.createProfile(name));
+#else
+    auto profile = std::make_unique<QWebEngineProfile>(name);
+    profile->setPersistentStoragePath(data);
+    profile->setCachePath(cache);
+#endif
+    return profile;
+}
+
+/** The user's languages, best first, as web pages expect them ("de-AT,de,en"). */
+QStringList userLanguages()
+{
+    QStringList languages;
+    for (const QString& language : QLocale::system().uiLanguages(QLocale::TagSeparator::Dash))
+    {
+        if (language == "C"_L1 || language.contains("POSIX"_L1) || languages.contains(language)) { continue; }
+        languages.append(language);
+        if (languages.size() == MaxLanguages) { break; }
+    }
+    return languages.isEmpty() ? QStringList { u"en-US"_s, u"en"_s } : languages;
+}
+
+/** Installed Hunspell dictionaries (*.bdic) for the user's languages. Qt WebEngine ships none itself. */
+QStringList spellCheckLanguages()
+{
+    QStringList folders { QCoreApplication::applicationDirPath() + "/qtwebengine_dictionaries"_L1,
+                          QLibraryInfo::path(QLibraryInfo::DataPath) + "/qtwebengine_dictionaries"_L1 };
+    // Qt WebEngine looks nowhere else once this is set.
+    if (const QString chosen = qEnvironmentVariable("QTWEBENGINE_DICTIONARIES_PATH"); !chosen.isEmpty()) { folders = { chosen }; }
+
+    QStringList installed;
+    for (const QString& folder : std::as_const(folders))
+    {
+        for (const QFileInfo& file : QDir(folder).entryInfoList({ u"*.bdic"_s }, QDir::Files)) { installed.append(file.completeBaseName()); }
+    }
+    QStringList wanted;
+    for (const QString& language : userLanguages())
+    {
+        if (installed.contains(language) && !wanted.contains(language)) { wanted.append(language); }
+    }
+    return wanted;
+}
+
+void configure(QWebEngineSettings& settings)
+{
+    using S = QWebEngineSettings;
+
+    // Pages cannot reach the disk, and nothing they get from it could reach the network.
+    settings.setAttribute(S::LocalContentCanAccessFileUrls, false);
+    settings.setAttribute(S::LocalContentCanAccessRemoteUrls, false);
+    settings.setAttribute(S::NavigateOnDropEnabled, false);
+    settings.setAttribute(S::AllowRunningInsecureContent, false);
+    settings.setAttribute(S::AllowGeolocationOnInsecureOrigins, false);
+
+    // The clipboard is read only after the permission question. Writing after a click needs neither of these.
+    settings.setAttribute(S::JavascriptCanAccessClipboard, false);
+    settings.setAttribute(S::JavascriptCanPaste, false);
+
+    // Private addresses stay out of WebRTC, and no request is made only to report or to guess ahead.
+    settings.setAttribute(S::WebRTCPublicInterfacesOnly, true);
+    settings.setAttribute(S::HyperlinkAuditingEnabled, false);
+    settings.setAttribute(S::DnsPrefetchEnabled, false);
+    settings.setAttribute(S::AutoLoadIconsForPage, false);
+
+    // A background page must not pull its window forward or take the keyboard.
+    settings.setAttribute(S::AllowWindowActivationFromJavaScript, false);
+    settings.setAttribute(S::FocusOnNavigationEnabled, false);
+
+    // Every window.open(), with or without a click, reaches newWindowRequested, where the app decides. With this off
+    // the engine would drop some of them unseen, and nothing would open unasked either way.
+    settings.setAttribute(S::JavascriptCanOpenWindows, true);
+
+    // The built-in PDF viewer is the only plugin this engine has, and it needs the plugin switch as well as its own.
+    settings.setAttribute(S::PluginsEnabled, true);
+    settings.setAttribute(S::PdfViewerEnabled, true);
+
+    // Stays off, although desktopMediaRequested is emitted all the same. While it is on, a page that names a source itself
+    // (getUserMedia with chromeMediaSourceId "screen:-1:0") gets the whole X11 desktop, and nobody is asked. QtWebView
+    // turns it on for the one call that passes on what the user picked.
+    settings.setAttribute(S::ScreenCaptureEnabled, false);
+
+    settings.setAttribute(S::FullScreenSupportEnabled, true); // Asks through fullScreenRequested.
+    settings.setAttribute(S::PlaybackRequiresUserGesture, false); // Ring tones and message sounds.
+    settings.setAttribute(S::ErrorPageEnabled, false);        // The app shows its own message.
+
+    // Other schemes (mailto:) must come to LivePage's navigation check, which refuses every one of them and tells the
+    // app. "Disallow" would drop them unseen. Accepting one there would make the engine open it by itself.
+    settings.setUnknownUrlSchemePolicy(S::AllowAllUnknownUrlSchemes);
+}
+
+} // namespace
+
+ProfileHost::ProfileHost(const QString& name, const QString& folder, const QString& guestScript, bool freshStart)
+    : m_profile(createProfile(name, folder)), m_notices(std::make_unique<QObject>())
+{
+    m_profile->setPersistentPermissionsPolicy(QWebEngineProfile::PersistentPermissionsPolicy::AskEveryTime);
+    m_profile->setHttpCacheType(QWebEngineProfile::DiskHttpCache);
+    m_profile->setHttpCacheMaximumSize(HttpCacheBytes);
+    m_profile->setPushServiceEnabled(false);
+    m_profile->setHttpAcceptLanguage(userLanguages().join(u','));
+
+    // An app that sleeps loses its profile object, and with it cookies that live only in memory: the user would have to
+    // sign in again. So they go to disk, and are dropped when Comms Hub starts, which is when a browser would.
+    m_profile->setPersistentCookiesPolicy(QWebEngineProfile::ForcePersistentCookies);
+    if (freshStart) { m_profile->cookieStore()->deleteSessionCookies(); }
+
+    static const QRegularExpression engineToken(u"\\s*\\bQtWebEngine/\\S+"_s);
+    m_defaultUserAgent = m_profile->httpUserAgent().remove(engineToken).simplified();
+    m_profile->setHttpUserAgent(m_defaultUserAgent);
+
+    if (const QStringList languages = spellCheckLanguages(); !languages.isEmpty())
+    {
+        m_profile->setSpellCheckLanguages(languages);
+        m_profile->setSpellCheckEnabled(true);
+    }
+
+    configure(*m_profile->settings());
+
+    QWebEngineScript script;
+    script.setName(u"comms-hub-guest"_s);
+    script.setSourceCode(guestScript);
+    script.setInjectionPoint(QWebEngineScript::DocumentCreation);
+    script.setWorldId(QWebEngineScript::MainWorld); // It has to see the page's own media calls.
+    script.setRunsOnSubFrames(true);
+    m_profile->scripts()->insert(script);
+
+    m_profile->setNotificationPresenter([self = QPointer<ProfileHost>(this)](std::unique_ptr<QWebEngineNotification> notification)
+    {
+        if (self) { self->showNotification(std::move(notification)); }
+    });
+    connect(m_profile.get(), &QWebEngineProfile::downloadRequested, this, &ProfileHost::startDownload);
+}
+
+ProfileHost::~ProfileHost()
+{
+    disconnect(m_profile.get(), nullptr, this, nullptr);
+    cancelDownloads();
+}
+
+void ProfileHost::setUserAgent(const QString& userAgent)
+{
+    const QString wanted = userAgent.isEmpty() ? m_defaultUserAgent : userAgent;
+    // The client hints (Sec-CH-UA) go on naming Chromium. QWebEngineClientHints has a switch for them, but it does nothing
+    // in Qt WebEngine 6.12, so a user agent of another browser is only half a disguise.
+    if (wanted != m_profile->httpUserAgent()) { m_profile->setHttpUserAgent(wanted); }
+}
+
+void ProfileHost::removePage(LivePage& page)
+{
+    m_pages.removeOne(&page);
+    // Without a page nobody could follow a click.
+    if (m_pages.isEmpty()) { m_notices = std::make_unique<QObject>(); }
+}
+
+LivePage* ProfileHost::pageShowing(const QUrl& origin) const
+{
+    const QString wanted = url::originOf(origin);
+    if (wanted.isEmpty()) { return nullptr; }
+    for (LivePage* page : m_pages)
+    {
+        if (url::originOf(page->currentUrl()) == wanted) { return page; }
+    }
+    return nullptr;
+}
+
+void ProfileHost::showNotification(std::unique_ptr<QWebEngineNotification> notification)
+{
+    // Only the site a page of this app shows may notify, not a third-party frame inside it. Its service worker counts.
+    const QPointer<LivePage> page = pageShowing(notification->origin());
+    if (!page || !page->delegate())
+    {
+        notification->close();
+        return;
+    }
+
+    QObjectList known = m_notices->children();
+    for (QObject* child : std::as_const(known))
+    {
+        auto* earlier = qobject_cast<QWebEngineNotification*>(child);
+        const bool replaced = earlier && !earlier->tag().isEmpty() && notification->matches(earlier);
+        if (replaced || m_notices->children().size() >= MaxOpenNotices)
+        {
+            child->disconnect(this);
+            if (earlier) { earlier->close(); }
+            delete child;
+        }
+    }
+
+    const QPointer<QWebEngineNotification> open = notification.release();
+    open->setParent(m_notices.get());
+    connect(open, &QWebEngineNotification::closed, this, [open] { if (open) { open->deleteLater(); } });
+
+    WebNotification shown;
+    shown.title = open->title();
+    shown.body = open->message();
+    shown.tag = open->tag();
+    shown.origin = open->origin();
+    shown.click = [open, page] { if (open && page && page->delegate()) { open->click(); } };
+    shown.close = [open, page] { if (open && page && page->delegate()) { open->close(); } };
+
+    const LivePage::Busy busy(*page);
+    open->show(); // The page's "show" event.
+    page->delegate()->notification(*page->webView(), std::move(shown));
+}
+
+void ProfileHost::startDownload(QWebEngineDownloadRequest* download)
+{
+    // A download that is not accepted by the end of this function is cancelled and deleted by the engine.
+    LivePage* page = nullptr;
+    for (LivePage* candidate : std::as_const(m_pages))
+    {
+        if (candidate->isPage(download->page())) { page = candidate; }
+    }
+    if (!page && !m_pages.isEmpty()) { page = m_pages.constFirst(); }
+    if (!page || !page->delegate() || download->isSavePageDownload()) { return; }
+
+    // The delegate may show a dialog. Meanwhile the page can close; Busy keeps it, and so this profile, until the end.
+    const LivePage::Busy busy(*page);
+    const QPointer<QWebEngineDownloadRequest> guard(download);
+    const QString path = page->delegate()->downloadPath(*page->webView(), url::safeFileName(download->suggestedFileName()));
+    if (!guard) { return; }
+    if (path.isEmpty() || !page->webView())
+    {
+        download->cancel();
+        return;
+    }
+
+    const QFileInfo target(path);
+    download->setDownloadDirectory(target.absolutePath());
+    download->setDownloadFileName(target.fileName());
+
+    ++m_downloads;
+    const QPointer<LivePage> source(page);
+    auto* stalled = new QTimer(download);
+    stalled->setSingleShot(true);
+    stalled->setInterval(InterruptedDownloadGraceMs);
+    connect(stalled, &QTimer::timeout, this, [this, guard, source] { if (guard) { endDownload(guard, source, false); } });
+    connect(download, &QWebEngineDownloadRequest::stateChanged, this,
+        [this, guard, source, stalled](QWebEngineDownloadRequest::DownloadState state)
+        {
+            if (!guard) { return; }
+            switch (state)
+            {
+            case QWebEngineDownloadRequest::DownloadCompleted: endDownload(guard, source, true); break;
+            case QWebEngineDownloadRequest::DownloadCancelled: endDownload(guard, source, false); break;
+            case QWebEngineDownloadRequest::DownloadInterrupted:
+                // A dropped connection is sometimes picked up again. Nothing here offers to resume it later.
+                if (guard->isFinished()) { endDownload(guard, source, false); }
+                else { stalled->start(); }
+                break;
+            case QWebEngineDownloadRequest::DownloadRequested:
+            case QWebEngineDownloadRequest::DownloadInProgress: stalled->stop(); break;
+            }
+        });
+    download->accept();
+    page->downloadStarted();
+}
+
+void ProfileHost::endDownload(QWebEngineDownloadRequest* download, const QPointer<LivePage>& source, bool ok)
+{
+    // Exactly once: finishing disconnects it. The engine never deletes an accepted request itself.
+    download->disconnect(this);
+    const QString path = QDir(download->downloadDirectory()).filePath(download->downloadFileName());
+    if (!ok) { download->cancel(); } // Removes the partial file.
+    download->deleteLater();
+    --m_downloads;
+
+    // A window opened only for the download may be closed by now: then the app hears it from another page.
+    LivePage* page = source && source->delegate() ? source.data() : nullptr;
+    if (!page && !m_pages.isEmpty()) { page = m_pages.constFirst(); }
+    if (page && page->delegate())
+    {
+        const LivePage::Busy busy(*page);
+        page->delegate()->downloadFinished(*page->webView(), path, ok);
+    }
+    if (m_downloads == 0) { emit downloadsFinished(); }
+}
+
+void ProfileHost::cancelDownloads()
+{
+    for (QWebEngineDownloadRequest* download : m_profile->findChildren<QWebEngineDownloadRequest*>())
+    {
+        download->disconnect(this);
+        if (!download->isFinished()) { download->cancel(); }
+        download->deleteLater();
+    }
+    m_downloads = 0;
+}
+
+} // namespace hub

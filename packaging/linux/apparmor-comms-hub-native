@@ -1,0 +1,10 @@
+# Ubuntu 23.10 and later only let programs with a profile create the user namespaces that the
+# browser sandbox is built from. This grants that one right and restricts nothing else.
+abi <abi/4.0>,
+include <tunables/global>
+
+# /usr/bin is the build that uses the system's Qt, whose QtWebEngineProcess has a profile of its own.
+profile comms-hub-native /{opt/comms-hub/{bin/comms-hub,libexec/QtWebEngineProcess},usr/bin/comms-hub} flags=(unconfined) {
+  userns,
+  include if exists <local/comms-hub-native>
+}

@@ -1,0 +1,186 @@
+/**
+ * @file WebView2Engine.cpp
+ * @brief Process preparation, start-up checks and the engine itself.
+ *
+ * What cannot be closed from here: administrators, and programs that already run as this user, can still pass switches
+ * to Edge through the registry (Software\Policies\Microsoft\Edge\WebView2). Edge reads that itself.
+ */
+#include "engine/webview2/WebView2Engine.h"
+
+#include "core/ConfigStore.h"
+#include "engine/webview2/WebView2View.h"
+
+#include <QCoreApplication>
+#include <QCryptographicHash>
+#include <QDir>
+#include <QEventLoop>
+#include <QTimer>
+
+#include <algorithm>
+#include <cstdlib>
+#include <cstring>
+
+using namespace Qt::StringLiterals;
+
+namespace hub
+{
+
+namespace webview2
+{
+
+namespace
+{
+
+/** Starting the browser process on a cold, busy PC takes seconds, not this long. */
+constexpr int EnvironmentTimeoutMs = 30000;
+
+/** Edge reads WEBVIEW2_* variables itself: other binaries, another data folder, any switch, a debugger pipe. */
+void removeBrowserVariables()
+{
+    LPWCH block = GetEnvironmentStringsW();
+    if (!block) { return; }
+    std::vector<std::wstring> names;
+    for (const wchar_t* entry = block; *entry; entry += std::wcslen(entry) + 1)
+    {
+        const std::wstring_view line(entry);
+        const QStringView text(entry, static_cast<qsizetype>(line.size()));
+        // From 1: names of the hidden per-drive entries start with '='.
+        const std::size_t end = line.find(L'=', 1);
+        if (end != std::wstring_view::npos && (text.startsWith("WEBVIEW2_"_L1, Qt::CaseInsensitive) ||
+                                               text.startsWith("COREWEBVIEW2_"_L1, Qt::CaseInsensitive)))
+        {
+            names.emplace_back(line.substr(0, end));
+        }
+    }
+    FreeEnvironmentStringsW(block);
+    for (const std::wstring& name : names)
+    {
+        // The C runtime keeps a copy of its own, which child processes and qgetenv() see.
+        _wputenv_s(name.c_str(), L"");
+        SetEnvironmentVariableW(name.c_str(), nullptr);
+    }
+}
+
+bool isBrowserSwitch(const char* argument)
+{
+    static constexpr const char* prefixes[] = { "--remote-debugging", "--remote-allow-origins", "--no-sandbox",
+                                                "--disable-web-security", "--edge-webview-switches", "--load-extension",
+                                                "--user-data-dir", "--webview2-" };
+    return std::ranges::any_of(prefixes, [argument](const char* prefix)
+                               { return qstrnicmp(argument, prefix, std::strlen(prefix)) == 0; });
+}
+
+} // namespace
+
+QString profileNameFor(const QString& serviceId)
+{
+    // Edge compares names without case and allows few characters, so anything unusual goes through a digest.
+    constexpr qsizetype MaxPlainLength = 50;
+    const bool plain = !serviceId.isEmpty() && serviceId.size() <= MaxPlainLength &&
+                       std::ranges::all_of(serviceId, [](QChar c)
+                       { return (c >= u'a' && c <= u'z') || (c >= u'0' && c <= u'9') || c == u'-' || c == u'_'; });
+    if (plain) { return u"app-"_s + serviceId; }
+    const QByteArray digest = QCryptographicHash::hash(serviceId.toUtf8(), QCryptographicHash::Sha256).toHex();
+    // 56 bits short of the full digest, to stay under Edge's limit of 64 characters. "id." cannot start a plain name.
+    return u"id."_s + QLatin1StringView(digest.first(MaxPlainLength));
+}
+
+QString WebView2Engine::description() const
+{
+    return u"Microsoft Edge WebView2 %1"_s.arg(m_version);
+}
+
+std::unique_ptr<WebView> WebView2Engine::createView(const Service& service, WebViewDelegate& delegate)
+{
+    return std::make_unique<View>(m_runtime, profileNameFor(profileOf(service.id)), service, delegate);
+}
+
+void WebView2Engine::releaseProfile(const QString&)
+{
+    // Nothing to drop: a profile lives in Edge's processes and leaves memory with the last page that uses it.
+}
+
+void WebView2Engine::deleteProfileData(const QString& serviceId, std::function<void(bool)> done)
+{
+    std::erase_if(m_erasers, [](const auto& eraser) { return eraser->isFinished(); });
+    m_erasers.push_back(std::make_unique<ProfileEraser>(m_runtime, profileNameFor(profileOf(serviceId)), std::move(done)));
+}
+
+QList<qint64> WebView2Engine::sharedProcessIds() const
+{
+    return m_runtime->sharedProcesses();
+}
+
+} // namespace webview2
+
+void Engine::prepareProcess(int& argc, char** argv)
+{
+    webview2::removeBrowserVariables();
+
+    int kept = std::min(argc, 1);
+    for (int index = kept; index < argc; ++index)
+    {
+        if (!webview2::isBrowserSwitch(argv[index])) { argv[kept++] = argv[index]; }
+    }
+    argc = kept;
+    if (argv) { argv[argc] = nullptr; }
+
+    // A page needs a native window. Without this, Qt would give one to every widget beside it as well.
+    QCoreApplication::setAttribute(Qt::AA_DontCreateNativeWidgetSiblings);
+}
+
+std::unique_ptr<Engine> Engine::create(const EngineOptions& options, QString* error)
+{
+    using namespace webview2;
+
+    QString problem;
+    const auto refuse = [&](const QString& message) -> std::unique_ptr<Engine>
+    {
+        if (error) { *error = message; }
+        return nullptr;
+    };
+
+    const std::optional<LoaderApi> loader = loadLoader(&problem);
+    if (!loader) { return refuse(problem); }
+    if (!QDir().mkpath(options.profileRoot))
+    {
+        return refuse(u"The folder for the browser data could not be created: %1"_s.arg(
+            QDir::toNativeSeparators(options.profileRoot)));
+    }
+
+    auto runtime = std::make_shared<Runtime>(*loader, options.profileRoot);
+    if (FAILED(runtime->apartmentResult()) || !runtime->parkingWindow()) { return refuse(describeError(E_UNEXPECTED)); }
+
+    // Asked first, because creating the environment reports a missing runtime only with a bare error code.
+    LPWSTR installed = nullptr;
+    const HRESULT found = loader->availableVersion(nullptr, &installed);
+    const bool missing = FAILED(found) || !installed || !*installed;
+    CoTaskMemFree(installed);
+    if (missing)
+    {
+        return refuse(u"Comms Hub needs the Microsoft Edge WebView2 Runtime, which is not installed on this PC. Get it "
+                       "free from Microsoft at https://developer.microsoft.com/microsoft-edge/webview2/ and start "
+                       "Comms Hub again."_s);
+    }
+
+    QEventLoop wait;
+    QTimer timeout;
+    timeout.setSingleShot(true);
+    problem = u"The Microsoft Edge WebView2 Runtime did not start in time. Restart the PC and try again."_s;
+    QObject::connect(&timeout, &QTimer::timeout, &wait, &QEventLoop::quit);
+    QObject::connect(runtime.get(), &Runtime::environmentReady, &wait, &QEventLoop::quit);
+    QObject::connect(runtime.get(), &Runtime::environmentFailed, &wait, [&](const QString& message)
+    {
+        problem = message;
+        wait.quit();
+    });
+    // Asked from inside the loop, because an answer that comes at once would quit a loop that has not started.
+    QMetaObject::invokeMethod(runtime.get(), &Runtime::requestEnvironment, Qt::QueuedConnection);
+    timeout.start(EnvironmentTimeoutMs);
+    wait.exec(QEventLoop::ExcludeUserInputEvents);
+    if (!runtime->hasEnvironment()) { return refuse(problem); }
+
+    return std::make_unique<WebView2Engine>(std::move(runtime));
+}
+
+} // namespace hub

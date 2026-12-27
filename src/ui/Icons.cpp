@@ -1,0 +1,264 @@
+/**
+ * @file Icons.cpp
+ * @brief Renders glyphs and app icons. Nothing is kept outside QPixmapCache, whose size Qt limits.
+ */
+#include "ui/Icons.h"
+
+#include "ui/Format.h"
+#include "ui/Theme.h"
+#include "ui/Windows.h"
+
+#include <QApplication>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QImageReader>
+#include <QPainter>
+#include <QPixmapCache>
+#include <QSvgRenderer>
+#include <QVariant>
+
+#include <algorithm>
+
+namespace hub
+{
+
+namespace
+{
+
+constexpr qint64 MaximumPictureBytes = 4 * 1024 * 1024;
+constexpr int MaximumPictureSide = 8192;
+
+QByteArray glyphBody(Glyph glyph)
+{
+    switch (glyph)
+    {
+    case Glyph::None: break;
+    case Glyph::Back: return R"(<path d="M15 18l-6-6 6-6"/>)";
+    case Glyph::Forward: return R"(<path d="M9 18l6-6-6-6"/>)";
+    case Glyph::Home: return R"(<path d="M4 11l8-7 8 7"/><path d="M6 9.5V20h4.5v-5.5h3V20H18V9.5"/>)";
+    case Glyph::Reload: return R"(<path d="M20 12a8 8 0 1 1-2.34-5.66"/><path d="M20 4v5h-5"/>)";
+    case Glyph::Search: return R"(<circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/>)";
+    case Glyph::Close: return R"(<path d="M6 6l12 12M18 6L6 18"/>)";
+    case Glyph::Up: return R"(<path d="M6 15l6-6 6 6"/>)";
+    case Glyph::Down: return R"(<path d="M6 9l6 6 6-6"/>)";
+    case Glyph::Minimize: return R"(<path d="M5 12h14"/>)";
+    case Glyph::Expand: return R"(<path d="M4 9V4h5"/><path d="M20 15v5h-5"/><path d="M4 4l6 6"/><path d="M20 20l-6-6"/>)";
+    case Glyph::Corner: return R"(<rect x="4" y="4" width="16" height="16" rx="3"/><path d="M13 17h4v-4"/>)";
+    case Glyph::Plus: return R"(<path d="M12 5v14M5 12h14"/>)";
+    case Glyph::Moon: return R"(<path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/>)";
+    case Glyph::Dock: return R"(<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/>)";
+    case Glyph::Settings:
+        return R"(<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06)"
+               R"(a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 )"
+               R"(0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h)"
+               R"(.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68)"
+               R"(a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1)"
+               R"( 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>)";
+    case Glyph::Check: return R"(<path d="M5 12.5l4.5 4.5L19 7.5"/>)";
+    case Glyph::Brand:
+        return R"svg(<g transform="scale(0.375)" stroke-width="4"><path d="M20 32h10M30 12v40M30 12h8M30 25.33h8M30 38.67h8M30 52h8"/>)svg"
+               R"(<g fill="COLOR" stroke="none"><circle cx="14" cy="32" r="6"/><circle cx="44" cy="12" r="5.5"/>)"
+               R"(<circle cx="44" cy="25.33" r="5.5"/><circle cx="44" cy="38.67" r="5.5"/><circle cx="44" cy="52" r="5.5"/></g></g>)";
+    }
+    return {};
+}
+
+QByteArray glyphSvg(Glyph glyph, const QColor& color)
+{
+    QByteArray svg = R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="COLOR" stroke-width="2" )"
+                     R"(stroke-linecap="round" stroke-linejoin="round">)" + glyphBody(glyph) + "</svg>";
+    return svg.replace("COLOR", color.name(QColor::HexRgb).toLatin1());
+}
+
+/** The rectangle that covers a square of `pixels` while keeping the source's proportions. */
+QRectF coverRect(QSizeF source, int pixels)
+{
+    if (source.isEmpty()) { source = QSizeF(1, 1); }
+    const QSizeF size = source.scaled(QSizeF(pixels, pixels), Qt::KeepAspectRatioByExpanding);
+    return QRectF(QPointF((pixels - size.width()) / 2.0, (pixels - size.height()) / 2.0), size);
+}
+
+QImage renderSvg(const QByteArray& data, int pixels)
+{
+    QSvgRenderer renderer;
+    renderer.setOptions(QtSvg::Tiny12FeaturesOnly);
+    renderer.setAnimationEnabled(false);
+    if (!renderer.load(data) || !renderer.isValid()) { return {}; }
+    QImage image(pixels, pixels, QImage::Format_ARGB32_Premultiplied);
+    image.fill(Qt::transparent);
+    QPainter painter(&image);
+    painter.setRenderHint(QPainter::Antialiasing);
+    renderer.render(&painter, coverRect(renderer.viewBoxF().size(), pixels));
+    return image;
+}
+
+QImage readRaster(const QString& path, int pixels)
+{
+    static const QList<QByteArray> known { "png", "jpeg", "jpg", "gif", "webp", "ico" };
+    QImageReader reader(path);
+    if (!known.contains(reader.format())) { return {}; } // By content, so a renamed PDF or TIFF is refused too.
+    reader.setAutoTransform(true);
+    const QSize source = reader.size();
+    if (!source.isValid() || source.isEmpty() || source.width() > MaximumPictureSide || source.height() > MaximumPictureSide)
+    {
+        return {};
+    }
+    const QSize wanted = source.scaled(pixels, pixels, Qt::KeepAspectRatioByExpanding);
+    if (wanted.width() < source.width()) { reader.setScaledSize(wanted); }
+    const QImage decoded = reader.read();
+    if (decoded.isNull()) { return {}; }
+    QImage image(pixels, pixels, QImage::Format_ARGB32_Premultiplied);
+    image.fill(Qt::transparent);
+    QPainter painter(&image);
+    painter.setRenderHint(QPainter::SmoothPixmapTransform);
+    painter.drawImage(coverRect(decoded.size(), pixels), decoded);
+    return image;
+}
+
+/** File names only: a stored icon can never point outside the icons folder. */
+bool isPlainFileName(const QString& name)
+{
+    return !name.isEmpty() && name.size() <= 255 && !name.contains(u'/') && !name.contains(u'\\') && !name.contains(u':')
+        && name != QLatin1String(".") && name != QLatin1String("..");
+}
+
+QImage loadServicePicture(const QString& icon, const QString& folder, int pixels)
+{
+    static const QString prefix = QStringLiteral("builtin:");
+    if (icon.startsWith(prefix))
+    {
+        const QString key = icon.mid(prefix.size());
+        if (!isPlainFileName(key)) { return {}; }
+        QFile file(QStringLiteral(":/icons/%1.svg").arg(key));
+        return file.open(QIODevice::ReadOnly) ? renderSvg(file.readAll(), pixels) : QImage();
+    }
+    if (folder.isEmpty() || !isPlainFileName(icon)) { return {}; }
+    return loadPicture(QDir(folder).filePath(icon), pixels);
+}
+
+/** What an app shows when its picture is missing: the first letter on a colour that follows from the name. */
+QImage letterTile(const QString& name, int pixels)
+{
+    const QString line = format::singleLine(name);
+    uint seed = 0;
+    for (const QChar character : line) { seed = seed * 31 + character.unicode(); }
+    QImage image(pixels, pixels, QImage::Format_ARGB32_Premultiplied);
+    image.fill(QColor::fromHsl(static_cast<int>(seed % 360), 110, 90));
+    QPainter painter(&image);
+    QFont font = theme::font(1.0, QFont::DemiBold);
+    font.setPixelSize(std::max(6, pixels / 2));
+    painter.setFont(font);
+    painter.setPen(Qt::white);
+    const QString letter = line.isEmpty() ? QStringLiteral("?") : line.left(line.front().isHighSurrogate() ? 2 : 1).toUpper();
+    painter.drawText(image.rect(), Qt::AlignCenter, letter);
+    return image;
+}
+
+QImage rounded(const QImage& source)
+{
+    QImage image(source.size(), QImage::Format_ARGB32_Premultiplied);
+    image.fill(Qt::transparent);
+    QPainter painter(&image);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(QBrush(source));
+    const double radius = source.width() * 0.28;
+    painter.drawRoundedRect(QRectF(source.rect()), radius, radius);
+    return image;
+}
+
+/** 65 % towards grey at 45 % opacity, as the old style sheet did for sleeping apps. */
+void dim(QImage& image)
+{
+    for (int y = 0; y < image.height(); ++y)
+    {
+        auto* line = reinterpret_cast<QRgb*>(image.scanLine(y));
+        for (int x = 0; x < image.width(); ++x)
+        {
+            const QRgb pixel = line[x];
+            const int grey = qGray(pixel);
+            const auto mix = [grey](int channel) { return (channel * 35 + grey * 65) / 100 * 45 / 100; };
+            line[x] = qRgba(mix(qRed(pixel)), mix(qGreen(pixel)), mix(qBlue(pixel)), qAlpha(pixel) * 45 / 100);
+        }
+    }
+}
+
+} // namespace
+
+QIcon glyphIcon(Glyph glyph, const QColor& color)
+{
+    QIcon icon;
+    for (const int side : { 16, 24, 32, 48 }) // Up to 300 % screen scaling.
+    {
+        QPixmap pixmap(side, side);
+        pixmap.fill(Qt::transparent);
+        QPainter painter(&pixmap);
+        drawGlyph(painter, glyph, QRectF(0.0, 0.0, side, side), color);
+        painter.end();
+        icon.addPixmap(pixmap);
+    }
+    return icon;
+}
+
+QString iconsFolder()
+{
+    return qApp->property("iconsFolder").toString();
+}
+
+QImage loadPicture(const QString& path, int pixels)
+{
+    const QFileInfo info(path);
+    if (!info.isFile() || info.size() <= 0 || info.size() > MaximumPictureBytes) { return {}; }
+    if (info.suffix().compare(QLatin1String("svg"), Qt::CaseInsensitive) != 0) { return readRaster(path, pixels); }
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? renderSvg(file.read(MaximumPictureBytes), pixels) : QImage();
+}
+
+void drawGlyph(QPainter& painter, Glyph glyph, const QRectF& rect, const QColor& color)
+{
+    if (glyph == Glyph::None || rect.isEmpty()) { return; }
+    const qreal ratio = painter.device() ? painter.device()->devicePixelRatio() : 1.0;
+    const int pixels = std::max(1, qCeil(rect.width() * ratio));
+    const QString key = QStringLiteral("hub:glyph:%1:%2:%3").arg(static_cast<int>(glyph)).arg(color.rgb()).arg(pixels);
+    QPixmap pixmap;
+    if (!QPixmapCache::find(key, &pixmap))
+    {
+        pixmap = QPixmap::fromImage(renderSvg(glyphSvg(glyph, color), pixels));
+        QPixmapCache::insert(key, pixmap);
+    }
+    painter.save();
+    painter.setRenderHint(QPainter::SmoothPixmapTransform);
+    painter.setOpacity(painter.opacity() * color.alphaF());
+    painter.drawPixmap(rect, pixmap, QRectF(pixmap.rect()));
+    painter.restore();
+}
+
+QPixmap servicePixmap(const Service& service, const QString& folder, int size, qreal devicePixelRatio, bool dimmed)
+{
+    const int pixels = std::max(1, qRound(size * devicePixelRatio));
+    // The name is part of the key because it decides the letter tile of an app without a picture.
+    const QString key = QStringLiteral("hub:app:%1:%2:").arg(pixels).arg(dimmed ? 1 : 0) + service.icon + u'\n' + service.name;
+    QPixmap pixmap;
+    if (!QPixmapCache::find(key, &pixmap))
+    {
+        QImage image = loadServicePicture(service.icon, folder, pixels);
+        if (image.isNull()) { image = letterTile(service.name, pixels); }
+        image = rounded(image);
+        if (dimmed) { dim(image); }
+        pixmap = QPixmap::fromImage(std::move(image));
+        QPixmapCache::insert(key, pixmap);
+    }
+    pixmap.setDevicePixelRatio(devicePixelRatio);
+    return pixmap;
+}
+
+QIcon serviceIcon(const Service& service, const QString& folder)
+{
+    // Only the sizes a tray, a task bar and a title bar ask for, so a QIcon someone keeps stays small.
+    QIcon icon;
+    for (const int size : { 16, 24, 32, 48, 64 }) { icon.addPixmap(servicePixmap(service, folder, size, 1.0, false)); }
+    return icon;
+}
+
+} // namespace hub

@@ -1,0 +1,177 @@
+/**
+ * @file ui_preview.h
+ * @brief A sample snapshot and a small in-memory application, so the widgets can be tested and drawn without an engine.
+ */
+#pragma once
+
+#include "ui/Windows.h"
+
+#include <QStringList>
+
+#include <functional>
+
+namespace preview
+{
+
+inline hub::ServiceRow row(const QString& id, const QString& name, const QString& url, const QString& icon, hub::ServiceStatus status)
+{
+    hub::ServiceRow result;
+    result.service.id = id;
+    result.service.name = name;
+    result.service.url = QUrl(url);
+    result.service.icon = icon;
+    result.state.status = status;
+    return result;
+}
+
+inline hub::HubSnapshot sample()
+{
+    using hub::ServiceStatus;
+    hub::HubSnapshot snapshot;
+    constexpr qint64 mega = 1024 * 1024;
+    hub::ServiceRow gmail = row(QStringLiteral("gmail"), QStringLiteral("Gmail"), QStringLiteral("https://mail.google.com/mail/u/0/"),
+                                QStringLiteral("builtin:gmail"), ServiceStatus::Active);
+    gmail.service.builtIn = true;
+    gmail.state.canGoBack = true;
+    gmail.badge = 7;
+    gmail.memoryBytes = 214 * mega;
+    hub::ServiceRow discord = row(QStringLiteral("discord"), QStringLiteral("Discord"), QStringLiteral("https://discord.com/app"),
+                                  QStringLiteral("builtin:discord"), ServiceStatus::Protected);
+    discord.service.builtIn = true;
+    discord.state.protection = hub::Protection::Capture;
+    discord.badge = 128;
+    discord.memoryBytes = 341 * mega;
+    hub::ServiceRow slack = row(QStringLiteral("slack"), QStringLiteral("Slack"), QStringLiteral("https://app.slack.com/client"),
+                                QStringLiteral("builtin:slack"), ServiceStatus::Idle);
+    slack.service.builtIn = true;
+    slack.badge = 3;
+    slack.badgeIsAlerts = true;
+    slack.memoryBytes = 187 * mega;
+    hub::ServiceRow teams = row(QStringLiteral("teams"), QStringLiteral("Teams"), QStringLiteral("https://teams.microsoft.com/v2/"),
+                                QStringLiteral("builtin:teams"), ServiceStatus::Sleeping);
+    teams.service.builtIn = true;
+    hub::ServiceRow wiki = row(QStringLiteral("app-1"), QStringLiteral("Team wiki"), QStringLiteral("http://wiki.example.com/"),
+                               QStringLiteral("missing.png"), ServiceStatus::Error);
+    wiki.state.error = QStringLiteral("The network connection was lost.");
+    hub::ServiceRow calendar = row(QStringLiteral("app-2"), QStringLiteral("Calendar"), QStringLiteral("https://calendar.example.com/"),
+                                   QStringLiteral("builtin:globe"), ServiceStatus::Loading);
+    hub::ServiceRow messenger = row(QStringLiteral("messenger"), QStringLiteral("Messenger"), QStringLiteral("https://www.facebook.com/messages/"),
+                                    QStringLiteral("builtin:messenger"), ServiceStatus::Disabled);
+    messenger.service.builtIn = true;
+    messenger.service.enabled = false;
+    // The hidden app sits between visible ones on purpose: reordering must leave it in its slot.
+    snapshot.services = { gmail, discord, messenger, slack, teams, wiki, calendar };
+    snapshot.activeId = QStringLiteral("gmail");
+    snapshot.settings.activeServiceId = snapshot.activeId;
+    snapshot.totalMemoryBytes = 1043 * mega;
+    snapshot.shellMemoryBytes = 143 * mega;
+    snapshot.update.status = hub::UpdateInfo::Status::UpToDate;
+    snapshot.dockSupported = true;
+    snapshot.version = QStringLiteral("2.0.0");
+    snapshot.engine = QStringLiteral("Qt WebEngine 6.140 (Chromium 140)");
+    return snapshot;
+}
+
+/** Records every call and applies the ones that change the snapshot, drawing at once like the real app may. */
+class Application : public hub::HubActions
+{
+public:
+    hub::HubSnapshot snapshot = sample();
+    QStringList calls;
+    QList<hub::PageHost*> hosts;                 ///< Drawn after each change.
+    QString saveError;                           ///< What saveService answers.
+    hub::ServiceDraft lastDraft;
+    std::function<void(const QString&)> onCall;  ///< Runs inside the call, for tests that destroy a window there.
+
+    void draw()
+    {
+        for (hub::PageHost* host : QList<hub::PageHost*>(hosts)) { host->render(snapshot); }
+    }
+
+    void selectService(const QString& id) override
+    {
+        snapshot.activeId = id;
+        snapshot.settings.activeServiceId = id;
+        note(QStringLiteral("select ") + id);
+    }
+    void reorderServices(const QStringList& ids) override
+    {
+        QVector<hub::ServiceRow> next;
+        for (const QString& id : ids) { if (const hub::ServiceRow* found = snapshot.find(id)) { next.append(*found); } }
+        snapshot.services = next;
+        note(QStringLiteral("reorder ") + ids.join(u','));
+    }
+    QString saveService(const hub::ServiceDraft& draft) override
+    {
+        lastDraft = draft;
+        if (!saveError.isEmpty())
+        {
+            note(QStringLiteral("refuse"));
+            return saveError;
+        }
+        change(draft.id, [&](hub::ServiceRow& entry) { entry.service.name = draft.name; });
+        note(QStringLiteral("save ") + draft.name);
+        return {};
+    }
+    void removeService(const QString& id, bool deleteData) override
+    {
+        snapshot.services.removeIf([&](const hub::ServiceRow& entry) { return entry.service.id == id; });
+        note(QStringLiteral("remove %1 %2").arg(id, deleteData ? QStringLiteral("wipe") : QStringLiteral("keep")));
+    }
+    void setServiceEnabled(const QString& id, bool enabled) override
+    {
+        change(id, [&](hub::ServiceRow& entry) { entry.service.enabled = enabled; });
+        note(QStringLiteral("enable %1 %2").arg(id).arg(enabled));
+    }
+    void setKeepAlive(const QString& id, bool keepAlive) override
+    {
+        change(id, [&](hub::ServiceRow& entry) { entry.service.keepAlive = keepAlive; });
+        note(QStringLiteral("keepAlive %1 %2").arg(id).arg(keepAlive));
+    }
+    void setServiceNotifications(const QString& id, const hub::NotificationSettings& settings) override
+    {
+        change(id, [&](hub::ServiceRow& entry) { entry.service.notifications = settings; });
+        note(QStringLiteral("notifications %1 %2 %3").arg(id).arg(settings.desktopEnabled).arg(settings.badgeEnabled));
+    }
+    void setZoom(const QString& id, double factor) override
+    {
+        change(id, [&](hub::ServiceRow& entry) { entry.service.zoom = factor; });
+        note(QStringLiteral("zoom %1 %2").arg(id).arg(factor));
+    }
+    void sleepService(const QString& id) override { note(QStringLiteral("sleep ") + id); }
+    void resetPermissions(const QString& id) override { note(QStringLiteral("resetPermissions ") + id); }
+    void openInBrowser(const QString& id) override { note(QStringLiteral("browser ") + id); }
+    void sendTestAlert(const QString& id) override { note(QStringLiteral("testAlert ") + id); }
+    void reload(bool bypassCache) override { note(QStringLiteral("reload %1").arg(bypassCache)); }
+    void reloadService(const QString& id) override { note(QStringLiteral("reload ") + id); }
+    void goBack() override { note(QStringLiteral("back")); }
+    void goForward() override { note(QStringLiteral("forward")); }
+    void goHome() override { note(QStringLiteral("home")); }
+    void find(const QString& text, bool forward) override { note(QStringLiteral("find '%1' %2").arg(text).arg(forward)); }
+    void openDevTools() override { note(QStringLiteral("devtools")); }
+    void changeSettings(const hub::Settings& settings) override
+    {
+        snapshot.settings = settings;
+        note(QStringLiteral("settings"));
+    }
+    void enterDockMode() override { note(QStringLiteral("dock")); }
+    void enterFullMode() override { note(QStringLiteral("full")); }
+    void checkForUpdates() override { note(QStringLiteral("checkUpdates")); }
+    void openUpdatePage() override { note(QStringLiteral("openUpdate")); }
+    void quit() override { note(QStringLiteral("quit")); }
+
+private:
+    void change(const QString& id, const std::function<void(hub::ServiceRow&)>& edit)
+    {
+        for (hub::ServiceRow& entry : snapshot.services) { if (entry.service.id == id) { edit(entry); } }
+    }
+
+    void note(const QString& call)
+    {
+        calls.append(call);
+        draw();
+        if (onCall) { onCall(call); }
+    }
+};
+
+} // namespace preview

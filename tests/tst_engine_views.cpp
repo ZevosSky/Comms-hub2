@@ -1,0 +1,1602 @@
+/**
+ * @file tst_engine_views.cpp
+ * @brief Drives real pages through the Engine interface: isolation, page requests, drafts, crashes and teardown.
+ *
+ * Needs the real engine with its sandbox, so not root. Pages come from a server on 127.0.0.1; nothing leaves the machine.
+ * Pages report through their title, because by design the app cannot run scripts in them.
+ */
+#include "engine/Engine.h"
+#include "engine/WebView.h"
+
+#include <QAbstractItemModel>
+#include <QApplication>
+#include <QDialog>
+#include <QDir>
+#include <QElapsedTimer>
+#include <QFile>
+#include <QLabel>
+#include <QLineEdit>
+#include <QListView>
+#include <QMenu>
+#include <QMessageBox>
+#include <QNetworkInterface>
+#include <QPushButton>
+#include <QSet>
+#include <QSignalSpy>
+#include <QSslCertificate>
+#include <QSslConfiguration>
+#include <QSslKey>
+#include <QSslServer>
+#include <QSslSocket>
+#include <QTcpServer>
+#include <QTcpSocket>
+#include <QTemporaryDir>
+#include <QTest>
+#include <QTimer>
+#include <QVBoxLayout>
+#if __has_include(<QWebEngineView>)
+#include <QWebEnginePage>
+#include <QWebEngineSettings>
+#include <QWebEngineView>
+#endif
+
+#include <algorithm>
+#include <csignal>
+#include <optional>
+
+#ifdef Q_OS_UNIX
+#include <unistd.h>
+#endif
+
+using namespace Qt::StringLiterals;
+using namespace hub;
+
+namespace
+{
+
+constexpr int LoadMs = 15000;
+
+/** Made for this test only: a certificate for 127.0.0.1 that nobody vouches for. */
+constexpr char TestKey[] =
+    "-----BEGIN PRIVATE KEY-----\n"
+    "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgf45wCM9npzoZWZgu\n"
+    "0dPQivlrxMB3PYDG1OxbCAN5M4GhRANCAARovyt9xfY2rvOgeO/hNpp1lo1nNPRG\n"
+    "gM6zaugkDzAIR1rnfBVlTgdEuuU1A5o7nSY/OkRx2kbYpK997Dg3AJai\n"
+    "-----END PRIVATE KEY-----\n";
+constexpr char TestCertificate[] =
+    "-----BEGIN CERTIFICATE-----\n"
+    "MIIBkDCCATagAwIBAgIUUmgnhLfCMnrxRTi5CAyriGMf1i4wCgYIKoZIzj0EAwIw\n"
+    "FDESMBAGA1UEAwwJMTI3LjAuMC4xMCAXDTI2MTIyNzA2MjQ0OVoYDzIxMjYxMjAz\n"
+    "MDYyNDQ5WjAUMRIwEAYDVQQDDAkxMjcuMC4wLjEwWTATBgcqhkjOPQIBBggqhkjO\n"
+    "PQMBBwNCAARovyt9xfY2rvOgeO/hNpp1lo1nNPRGgM6zaugkDzAIR1rnfBVlTgdE\n"
+    "uuU1A5o7nSY/OkRx2kbYpK997Dg3AJaio2QwYjAdBgNVHQ4EFgQU22qQ5mz9NSdK\n"
+    "+bYPJnLS8aL7U3QwHwYDVR0jBBgwFoAU22qQ5mz9NSdK+bYPJnLS8aL7U3QwDwYD\n"
+    "VR0TAQH/BAUwAwEB/zAPBgNVHREECDAGhwR/AAABMAoGCCqGSM49BAMCA0gAMEUC\n"
+    "IF3IDYVfLeu4S301WF7TZy5g/v3F55ksXsSKhu8yiQDQAiEAptF9ndnFJcl+gD2c\n"
+    "EtXBP+v4jf3j0KwQlHUsOQOYgFE=\n"
+    "-----END CERTIFICATE-----\n";
+
+/** Serves fixed pages by path and remembers the last request for each. */
+class Site
+{
+public:
+    explicit Site(std::unique_ptr<QTcpServer> server = std::make_unique<QTcpServer>()) : m_server(std::move(server))
+    {
+        m_server->listen(QHostAddress::LocalHost);
+        QObject::connect(m_server.get(), &QTcpServer::pendingConnectionAvailable, m_server.get(), [this] { accept(); });
+    }
+
+    void page(const QString& path, const QByteArray& html, const QByteArray& headers = {})
+    {
+        answer(path, "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n" + headers, html);
+    }
+    void answer(const QString& path, const QByteArray& head, const QByteArray& body) { m_answers.insert(path, { head, body }); }
+    /** Requests to `path` without this Authorization header get a 401. */
+    void protect(const QString& path, const QByteArray& credentials) { m_secrets.insert(path, "Basic " + credentials.toBase64()); }
+
+    QUrl url(const QString& path, const QString& host = u"127.0.0.1"_s) const
+    {
+        return QUrl(u"%1://%2:%3%4"_s.arg(m_scheme, host).arg(m_server->serverPort()).arg(path));
+    }
+    void useTls() { m_scheme = u"https"_s; }
+    void delay(const QString& path, int ms) { m_delays.insert(path, ms); }
+    QByteArray request(const QString& path) const { return m_requests.value(path); }
+
+private:
+    struct Answer { QByteArray head; QByteArray body; };
+
+    void accept()
+    {
+        while (QTcpSocket* socket = m_server->nextPendingConnection())
+        {
+            QObject::connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+            QObject::connect(socket, &QTcpSocket::readyRead, socket, [this, socket] { reply(*socket); });
+        }
+    }
+
+    void reply(QTcpSocket& socket)
+    {
+        const QByteArray request = socket.readAll();
+        const QString path = QString::fromUtf8(request.split(' ').value(1));
+        m_requests.insert(path, request);
+        Answer answer = m_answers.value(path, { "HTTP/1.1 404 Not Found\r\nContent-Type: text/html\r\n", "<title>missing</title>" });
+        if (const QByteArray secret = m_secrets.value(path); !secret.isEmpty() && !request.contains(secret))
+        {
+            answer = { "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"x\"\r\nContent-Type: text/html\r\n", "<title>refused</title>" };
+        }
+        answer.body.replace("{port}", QByteArray::number(m_server->serverPort()));
+        const QByteArray reply = answer.head + "Connection: close\r\nContent-Length: " + QByteArray::number(answer.body.size()) + "\r\n\r\n" + answer.body;
+        QTimer::singleShot(m_delays.value(path), &socket, [&socket, reply] { socket.write(reply); socket.disconnectFromHost(); });
+    }
+
+    std::unique_ptr<QTcpServer> m_server;
+    QString m_scheme = u"http"_s;
+    QHash<QString, Answer> m_answers;
+    QHash<QString, QByteArray> m_secrets;
+    QHash<QString, QByteArray> m_requests;
+    QHash<QString, int> m_delays;
+};
+
+/** Records what a page asked for. Answers nothing by itself, which must mean no. */
+class Delegate : public WebViewDelegate
+{
+public:
+    void newWindow(WebView& source, std::shared_ptr<NewWindowRequest> request) override
+    {
+        windows.append(request->url);
+        if (onNewWindow) { onNewWindow(source, std::move(request)); }
+    }
+    void permission(WebView& source, const QUrl& origin, Permission permission, std::function<void(bool)> answer) override
+    {
+        if (permission == Permission::Notifications && !notificationsCount) { return; }
+        asked.append(permission);
+        origins.append(origin);
+        if (onPermission) { onPermission(source, permission, std::move(answer)); }
+    }
+    void notification(WebView&, WebNotification notification) override { notifications.push_back(std::move(notification)); }
+    void externalLink(WebView&, const QUrl& url) override { external.append(url); }
+    bool allowNavigation(WebView& source, const QUrl& url, bool) override
+    {
+        navigations.append(url);
+        return onNavigation ? onNavigation(source, url) : true;
+    }
+    QString downloadPath(WebView& source, const QString& suggestedName) override
+    {
+        downloads.append(suggestedName);
+        return onDownload ? onDownload(source, suggestedName) : QString();
+    }
+    void downloadFinished(WebView&, const QString& path, bool ok) override { finished.append({ path, ok }); }
+    void closeRequested(WebView& source) override { closing.append(&source); }
+    bool keyPressed(WebView&, int key, Qt::KeyboardModifiers, bool) override
+    {
+        keys.append(key);
+        return swallow == key;
+    }
+
+    std::function<void(WebView&, std::shared_ptr<NewWindowRequest>)> onNewWindow;
+    std::function<void(WebView&, Permission, std::function<void(bool)>)> onPermission;
+    std::function<bool(WebView&, const QUrl&)> onNavigation;
+    std::function<QString(WebView&, const QString&)> onDownload;
+    bool notificationsCount = false; ///< The engine also offers this one by itself before a page loads.
+    int swallow = 0;
+
+    QList<QUrl> windows;
+    QList<Permission> asked;
+    QList<QUrl> origins;
+    std::vector<WebNotification> notifications;
+    QList<QUrl> external;
+    QList<QUrl> navigations;
+    QStringList downloads;
+    QList<std::pair<QString, bool>> finished;
+    QList<WebView*> closing;
+    QList<int> keys;
+};
+
+Service service(const QString& id)
+{
+    Service made;
+    made.id = id;
+    made.name = id;
+    return made;
+}
+
+/** A window that hosts a view the way the app does: borrowed, taken out again before the view goes. */
+struct Shown
+{
+    explicit Shown(std::unique_ptr<WebView> made) : view(std::move(made))
+    {
+        window.resize(640, 480);
+        auto* layout = new QVBoxLayout(&window);
+        layout->setContentsMargins(0, 0, 0, 0);
+        layout->addWidget(view->widget());
+        window.show();
+        window.activateWindow();
+        view->focusPage();
+    }
+    ~Shown() { if (view) { view->widget()->setParent(nullptr); } }
+
+    WebView* operator->() const { return view.get(); }
+
+    QWidget window;
+    std::unique_ptr<WebView> view;
+};
+
+/** The widget that gets a page's input. */
+QWidget* inputOf(WebView& view)
+{
+    QWidget* target = view.widget();
+    while (target->focusProxy()) { target = target->focusProxy(); }
+    return target;
+}
+
+/** Added to pages that are clicked or typed into: says so once input arrives. */
+const QByteArray InputProbe = "<script>addEventListener('keyup', () => { document.title = 'ready'; }, { once: true })</script>";
+
+/** The engine hands the page a window object even when there is no window, and then reports it as closed. */
+const QByteArray TryWindow = "<title>0</title><script>const w = window.open('/second');"
+                             "setTimeout(() => { document.title = !w || w.closed ? 'blocked' : 'opened'; }, 500)</script>";
+
+/** The engine throws keys and clicks away until a page has first been drawn. Pages need InputProbe. */
+bool acceptsInput(WebView& view)
+{
+    return QTest::qWaitFor([&]
+    {
+        QTest::keyClick(inputOf(view), Qt::Key_Shift);
+        QTest::qWait(20);
+        return view.title() == u"ready"_s;
+    }, LoadMs);
+}
+
+GuestState guestState(WebView& view, bool askUnload = false, int timeoutMs = 5000)
+{
+    std::optional<GuestState> answer;
+    view.queryGuestState(askUnload, timeoutMs, [&](GuestState state) { answer = state; });
+    if (!QTest::qWaitFor([&] { return answer.has_value(); }, timeoutMs + 2000)) { qWarning("queryGuestState never called back"); }
+    return answer.value_or(GuestState());
+}
+
+QStringList processLines(qint64 pid, const QByteArray& key)
+{
+    QFile status(u"/proc/%1/status"_s.arg(pid));
+    if (!status.open(QIODevice::ReadOnly)) { return {}; }
+    for (const QByteArray& line : status.readAll().split('\n'))
+    {
+        if (line.startsWith(key)) { return QString::fromLatin1(line).simplified().split(u' '); }
+    }
+    return {};
+}
+
+bool isRunning(qint64 pid)
+{
+    const QStringList state = processLines(pid, "State:");
+    return !state.isEmpty() && state.value(1) != u"Z"_s && state.value(1) != u"X"_s;
+}
+
+/** Files under `folder` this process still has open. */
+int openFilesIn(const QString& folder)
+{
+    int open = 0;
+    const QDir descriptors(u"/proc/self/fd"_s);
+    for (const QString& name : descriptors.entryList(QDir::Files | QDir::System)) { open += QFile::symLinkTarget(descriptors.filePath(name)).startsWith(folder); }
+    return open;
+}
+
+} // namespace
+
+#define LOAD(view, address) \
+    do \
+    { \
+        QSignalSpy loadStates((view).operator->(), &WebView::loadingChanged); \
+        (view)->load(address); \
+        QTRY_VERIFY_WITH_TIMEOUT(!loadStates.isEmpty() && !loadStates.constLast().constFirst().toBool(), LoadMs); \
+    } while (false)
+#define EXPECT_TITLE(view, text) QTRY_COMPARE_WITH_TIMEOUT((view)->title(), text, LoadMs)
+
+class EngineViews : public QObject
+{
+    Q_OBJECT
+
+private:
+    std::unique_ptr<WebView> makeView(const Service& wanted, WebViewDelegate& delegate)
+    {
+        m_used.insert(wanted.id);
+        return m_engine->createView(wanted, delegate);
+    }
+    std::unique_ptr<WebView> makeView(const Service& wanted) { return makeView(wanted, m_delegate); }
+    std::unique_ptr<WebView> makeView(const QString& id = u"alpha"_s) { return makeView(service(id)); }
+    int liveProfiles() const { return m_engine->property("liveProfiles").toInt(); }
+    QString folderOf(const QString& id) const { return m_folder->filePath(u"profiles/"_s + id); }
+    bool startEngine()
+    {
+        QString error;
+        m_engine = Engine::create({ m_folder->filePath(u"profiles"_s) }, &error);
+        if (!m_engine) { qWarning("%s", qPrintable(error)); }
+        return m_engine != nullptr;
+    }
+
+    std::unique_ptr<QTemporaryDir> m_folder;
+    std::unique_ptr<Site> m_site;
+    std::unique_ptr<Engine> m_engine;
+    Delegate m_delegate;
+    QSet<QString> m_used; ///< Apps the current test opened.
+
+private slots:
+    void initTestCase()
+    {
+#ifdef Q_OS_UNIX
+        if (geteuid() == 0) { QSKIP("The engine keeps its sandbox, so it does not run as root."); }
+#endif
+        m_folder = std::make_unique<QTemporaryDir>();
+        QVERIFY(startEngine());
+        if (!m_engine->property("liveProfiles").isValid()) { QSKIP("Written for the Qt WebEngine engine."); }
+    }
+
+    void cleanupTestCase()
+    {
+        m_engine.reset();
+        if (m_folder) { QTRY_VERIFY(m_folder->remove()); } // The engine's threads may still be writing a last file.
+    }
+
+    void init()
+    {
+        m_delegate = Delegate();
+        m_site = std::make_unique<Site>();
+        m_site->page(u"/hello"_s, "<title>hello</title>hello");
+        m_site->page(u"/second"_s, "<title>second</title>second");
+    }
+
+    /** After every test: no window left, and every profile goes once it is released. */
+    void cleanup()
+    {
+        for (const QString& id : std::exchange(m_used, {})) { m_engine->releaseProfile(id); }
+        QTRY_COMPARE(liveProfiles(), 0);
+        for (QWidget* window : QApplication::topLevelWidgets()) { QVERIFY2(!window->isVisible(), window->metaObject()->className()); }
+    }
+
+    // --- Start -------------------------------------------------------------------------------------------------------
+
+    void startIgnoresSmuggledSwitches()
+    {
+        qputenv("QTWEBENGINE_CHROMIUM_FLAGS", "--no-sandbox --remote-debugging-port=9222");
+        qputenv("QTWEBENGINE_DISABLE_SANDBOX", "1");
+        qputenv("QTWEBENGINE_REMOTE_DEBUGGING", "9222");
+        qputenv("SSLKEYLOGFILE", "/tmp/keys");
+        QByteArray words[] = { "hub", "--hidden", "--remote-debugging-port=9222", "--no-sandbox", "-platform", "offscreen",
+                               "--disable-web-security", "--webEngineArgs", "--load-extension=/x", "after" };
+        std::vector<char*> argv;
+        for (QByteArray& word : words) { argv.push_back(word.data()); }
+        argv.push_back(nullptr);
+        int argc = static_cast<int>(std::size(words));
+
+        Engine::prepareProcess(argc, argv.data());
+
+        QStringList left;
+        for (int i = 0; i < argc; ++i) { left.append(QString::fromLatin1(argv[static_cast<size_t>(i)])); }
+        QCOMPARE(left, (QStringList { u"hub"_s, u"--hidden"_s, u"-platform"_s, u"offscreen"_s }));
+        QVERIFY(!argv[static_cast<size_t>(argc)]);
+        QVERIFY(!qEnvironmentVariableIsSet("QTWEBENGINE_DISABLE_SANDBOX"));
+        QVERIFY(!qEnvironmentVariableIsSet("QTWEBENGINE_REMOTE_DEBUGGING"));
+        QVERIFY(!qEnvironmentVariableIsSet("SSLKEYLOGFILE"));
+        const QByteArray flags = qgetenv("QTWEBENGINE_CHROMIUM_FLAGS");
+        QVERIFY(!flags.isEmpty()); // Empty would let the command line speak again.
+        QVERIFY(!flags.contains("sandbox"));
+        QVERIFY(!flags.contains("debugging"));
+    }
+
+    void profileFolderIsPrivate()
+    {
+        const Shown view(makeView());
+        const QFile::Permissions others = QFile::ReadGroup | QFile::WriteGroup | QFile::ExeGroup | QFile::ReadOther | QFile::WriteOther | QFile::ExeOther;
+        QVERIFY(!(QFile::permissions(m_folder->filePath(u"profiles"_s)) & others));
+        QVERIFY(!(QFile::permissions(folderOf(u"alpha"_s)) & others));
+    }
+
+    void serviceIdCannotEscapeTheFolder()
+    {
+        {
+            const Shown view(makeView(u"../../escape"_s));
+            LOAD(view, m_site->url(u"/hello"_s));
+        }
+        m_engine->releaseProfile(u"../../escape"_s);
+        QVERIFY(!QFileInfo::exists(m_folder->filePath(u"escape"_s)));
+        QVERIFY(!QFileInfo::exists(m_folder->filePath(u"../escape"_s)));
+    }
+
+    // --- Loading -----------------------------------------------------------------------------------------------------
+
+    void loadsAndReports()
+    {
+        const Shown view(makeView());
+        QSignalSpy titles(view.view.get(), &WebView::titleChanged);
+        QSignalSpy commits(view.view.get(), &WebView::navigationCommitted);
+        QSignalSpy loading(view.view.get(), &WebView::loadingChanged);
+        QSignalSpy history(view.view.get(), &WebView::historyChanged);
+        LOAD(view, m_site->url(u"/hello"_s));
+        EXPECT_TITLE(view, u"hello"_s);
+        QCOMPARE(titles.constLast().constFirst().toString(), u"hello"_s);
+        QCOMPARE(view->url(), m_site->url(u"/hello"_s));
+        QCOMPARE(commits.size(), 1);
+        QCOMPARE(commits.constFirst().constFirst().toUrl(), m_site->url(u"/hello"_s));
+        QCOMPARE(loading.size(), 2);
+        QVERIFY(!view->canGoBack());
+
+        LOAD(view, m_site->url(u"/second"_s));
+        QTRY_VERIFY(view->canGoBack());
+        QVERIFY(!history.isEmpty());
+        view->back();
+        EXPECT_TITLE(view, u"hello"_s);
+        QTRY_VERIFY(view->canGoForward());
+        QTRY_COMPARE(commits.size(), 3);
+        view->reload(true);
+        QTRY_COMPARE_WITH_TIMEOUT(commits.size(), 4, LoadMs); // The address did not change, the document did.
+    }
+
+    void inPageNavigationIsNotANewDocument()
+    {
+        m_site->page(u"/app"_s, "<title>app</title><script>setTimeout(() => { history.pushState(1, '', '/room'); document.title = 'room'; }, 300)</script>");
+        const Shown view(makeView());
+        QSignalSpy commits(view.view.get(), &WebView::navigationCommitted);
+        LOAD(view, m_site->url(u"/app"_s));
+        EXPECT_TITLE(view, u"room"_s);
+        QTRY_COMPARE(view->url(), m_site->url(u"/room"_s));
+        QCOMPARE(commits.size(), 1);
+    }
+
+    void commitWaitsForTheServer()
+    {
+        m_site->page(u"/slow"_s, "<title>slow</title>");
+        m_site->delay(u"/slow"_s, 600);
+        const Shown view(makeView());
+        LOAD(view, m_site->url(u"/hello"_s));
+        QSignalSpy commits(view.view.get(), &WebView::navigationCommitted);
+        view->load(m_site->url(u"/slow"_s));
+        QTRY_VERIFY(!m_site->request(u"/slow"_s).isEmpty());
+        QTest::qWait(300);
+        QCOMPARE(commits.size(), 0); // The old document is still there, with whatever the user typed in it.
+        QCOMPARE(view->title(), u"hello"_s);
+        QTRY_COMPARE(commits.size(), 1);
+        EXPECT_TITLE(view, u"slow"_s);
+    }
+
+    void pdfOpensInPlace()
+    {
+        m_site->answer(u"/a.pdf"_s, "HTTP/1.1 200 OK\r\nContent-Type: application/pdf\r\n",
+            "%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n"
+            "3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Contents 4 0 R>>endobj\n"
+            "4 0 obj<</Length 24>>stream\n1 0 0 rg 0 0 200 200 re f\nendstream endobj\ntrailer<</Root 1 0 R>>\n");
+        const Shown view(makeView());
+        LOAD(view, m_site->url(u"/a.pdf"_s));
+        QCOMPARE(m_delegate.downloads.size(), 0);
+        QCOMPARE(view->url(), m_site->url(u"/a.pdf"_s));
+        // The document is one red square. The viewer around it is grey.
+        const auto isRed = [&]
+        {
+            const QImage shown = view->widget()->grab().toImage();
+            for (int x = 0; x < shown.width(); x += 10)
+            {
+                if (shown.pixelColor(x, shown.height() / 3) == QColor(255, 0, 0)) { return true; }
+            }
+            return false;
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(isRed(), LoadMs);
+        QVERIFY(guestState(*view.view, true).answered); // Or a page that shows a PDF could never sleep.
+    }
+
+    void rendererIsSandboxedAndListed()
+    {
+        const Shown view(makeView());
+        LOAD(view, m_site->url(u"/hello"_s));
+        QTRY_COMPARE(view->processIds().size(), 1);
+        const qint64 pid = view->processIds().constFirst();
+        QVERIFY(isRunning(pid));
+        QCOMPARE(processLines(pid, "Seccomp:").value(1), u"2"_s);    // Filtered system calls.
+        QCOMPARE(processLines(pid, "NoNewPrivs:").value(1), u"1"_s);
+        QCOMPARE(processLines(pid, "CapEff:").value(1).toULongLong(nullptr, 16), 0ULL);
+        // In a process namespace of its own it has a second number.
+        QVERIFY(processLines(pid, "NSpid:").size() > 2);
+        QVERIFY(!m_engine->sharedProcessIds().isEmpty());
+        QVERIFY(!m_engine->sharedProcessIds().contains(pid));
+        QVERIFY(!m_engine->sharedProcessIds().contains(QCoreApplication::applicationPid()));
+    }
+
+    void looksLikeAnOrdinaryBrowser()
+    {
+        const Shown view(makeView());
+        LOAD(view, m_site->url(u"/hello"_s));
+        const QByteArray request = m_site->request(u"/hello"_s).toLower();
+        QVERIFY(request.contains("user-agent: mozilla/5.0"));
+        QVERIFY(request.contains("chrome/"));
+        QVERIFY(request.contains("sec-ch-ua:"));
+        QVERIFY(request.contains("accept-language: "));
+        QVERIFY2(!request.contains("qtwebengine"), request);
+    }
+
+    void customUserAgentIsSent()
+    {
+        Service custom = service(u"custom-agent"_s);
+        custom.userAgent = u"Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0"_s;
+        const Shown view(makeView(custom));
+        LOAD(view, m_site->url(u"/hello"_s));
+        QVERIFY(m_site->request(u"/hello"_s).contains("User-Agent: " + custom.userAgent.toLatin1() + "\r\n"));
+    }
+
+    void failuresAreTold()
+    {
+        const Shown view(makeView());
+        QSignalSpy failed(view.view.get(), &WebView::loadFailed);
+        QSignalSpy commits(view.view.get(), &WebView::navigationCommitted);
+        quint16 closedPort = 0;
+        {
+            QTcpServer reserved;
+            QVERIFY(reserved.listen(QHostAddress::LocalHost));
+            closedPort = reserved.serverPort();
+        }
+        LOAD(view, QUrl(u"http://127.0.0.1:%1/"_s.arg(closedPort)));
+        QCOMPARE(failed.size(), 1);
+        QCOMPARE(failed.constFirst().constFirst().value<LoadFailure>(), LoadFailure::Network);
+        QCOMPARE(commits.size(), 0);
+        // A server's own "not found" page is a page.
+        LOAD(view, m_site->url(u"/nowhere"_s));
+        EXPECT_TITLE(view, u"missing"_s);
+        QCOMPARE(failed.size(), 1);
+        QCOMPARE(commits.size(), 1);
+    }
+
+    void badCertificateIsRefused()
+    {
+        QSslConfiguration configuration = QSslConfiguration::defaultConfiguration();
+        configuration.setPrivateKey(QSslKey(TestKey, QSsl::Ec));
+        configuration.setLocalCertificate(QSslCertificate(TestCertificate));
+        configuration.setPeerVerifyMode(QSslSocket::VerifyNone);
+        auto server = std::make_unique<QSslServer>();
+        server->setSslConfiguration(configuration);
+        Site secure(std::move(server));
+        secure.useTls();
+        secure.page(u"/hello"_s, "<title>reached</title>");
+
+        const Shown view(makeView());
+        QSignalSpy failed(view.view.get(), &WebView::loadFailed);
+        LOAD(view, secure.url(u"/hello"_s));
+        QCOMPARE(failed.size(), 1);
+        QCOMPARE(failed.constFirst().constFirst().value<LoadFailure>(), LoadFailure::Certificate);
+        QVERIFY(view->title() != u"reached"_s);
+        QVERIFY(secure.request(u"/hello"_s).isEmpty()); // Not one byte of the request was sent.
+    }
+
+    void onlyWebAddressesLoad()
+    {
+        const Shown view(makeView());
+        LOAD(view, m_site->url(u"/hello"_s));
+        QSignalSpy loading(view.view.get(), &WebView::loadingChanged);
+        for (const char* address : { "file:///etc/passwd", "chrome://version", "data:text/html,<title>data</title>", "about:blank",
+                                     "javascript:document.title='js'", "view-source:http://127.0.0.1/", "qrc:/guest.js", "mailto:a@b.example" })
+        {
+            view->load(QUrl(QString::fromLatin1(address)));
+        }
+        QTest::qWait(300);
+        QCOMPARE(loading.size(), 0);
+        QCOMPARE(view->url(), m_site->url(u"/hello"_s));
+    }
+
+    void pageCannotLeaveTheWeb_data()
+    {
+        QTest::addColumn<QByteArray>("address");
+        QTest::newRow("file") << QByteArray("'file:///etc/passwd'");
+        QTest::newRow("data") << QByteArray("'data:text/html,<title>data</title>'");
+        QTest::newRow("blob") << QByteArray("URL.createObjectURL(new Blob(['<title>blob</title>'], { type: 'text/html' }))");
+        QTest::newRow("chrome") << QByteArray("'chrome://version'");
+    }
+    void pageCannotLeaveTheWeb()
+    {
+        QFETCH(QByteArray, address);
+        m_site->page(u"/go"_s, "<title>before</title><script>setTimeout(() => { location.href = " + address
+                                   + "; setTimeout(() => { document.title = 'still here'; }, 300); }, 50)</script>");
+        const Shown view(makeView());
+        LOAD(view, m_site->url(u"/go"_s));
+        EXPECT_TITLE(view, u"still here"_s);
+        QCOMPARE(view->url(), m_site->url(u"/go"_s));
+        QCOMPARE(m_delegate.external.size(), 0); // Nor does the desktop hear of it.
+    }
+
+    void framesMayUseBlobAndData()
+    {
+        m_site->page(u"/frames"_s, "<title>0</title><script>let n = 0; addEventListener('message', () => { document.title = ++n; });</script>"
+                                   "<iframe src=\"data:text/html,<script>parent.postMessage(1,'*')</script>\"></iframe>"
+                                   "<iframe id=b></iframe><iframe srcdoc=\"<script>parent.postMessage(1,'*')</script>\"></iframe>"
+                                   "<script>b.src = URL.createObjectURL(new Blob([\"<script>parent.postMessage(1,'*')</\" + \"script>\"], { type: 'text/html' }))</script>");
+        const Shown view(makeView());
+        LOAD(view, m_site->url(u"/frames"_s));
+        EXPECT_TITLE(view, u"3"_s);
+    }
+
+    void otherSchemesGoToTheApp()
+    {
+        m_site->page(u"/mail"_s, "<title>before</title><iframe id=f></iframe><script>setTimeout(() => {"
+                                 " f.contentWindow.location = 'msteams:from-a-frame';"
+                                 " setTimeout(() => { location.href = 'mailto:a@b.example'; setTimeout(() => { document.title = 'still here'; }, 300); }, 200);"
+                                 " }, 50)</script>");
+        const Shown view(makeView());
+        LOAD(view, m_site->url(u"/mail"_s));
+        EXPECT_TITLE(view, u"still here"_s);
+        // The frame asked without a click, so it was not even mentioned.
+        QCOMPARE(m_delegate.external, QList<QUrl> { QUrl(u"mailto:a@b.example"_s) });
+        QCOMPARE(view->url(), m_site->url(u"/mail"_s));
+    }
+
+    void delegateCanStopANavigation()
+    {
+        m_site->page(u"/leave"_s, "<title>before</title><script>setTimeout(() => { location.href = '/second'; }, 50)</script>");
+        m_delegate.onNavigation = [](WebView&, const QUrl&) { return false; };
+        const Shown view(makeView());
+        LOAD(view, m_site->url(u"/leave"_s)); // Our own load() is not the page's navigation.
+        QTRY_COMPARE(m_delegate.navigations, QList<QUrl> { m_site->url(u"/second"_s) });
+        QTest::qWait(300);
+        QCOMPARE(view->title(), u"before"_s);
+        QVERIFY(m_site->request(u"/second"_s).isEmpty());
+    }
+
+    // --- Profiles ----------------------------------------------------------------------------------------------------
+
+    void appsDoNotShareStorage()
+    {
+        m_site->page(u"/write"_s, "<script>document.cookie = 'who=alpha; max-age=3600'; localStorage.who = 'alpha'; document.title = 'written'</script>");
+        m_site->page(u"/read"_s, "<script>document.title = document.cookie + '|' + localStorage.who</script>");
+        const Shown alpha(makeView(u"alpha"_s));
+        LOAD(alpha, m_site->url(u"/write"_s));
+        EXPECT_TITLE(alpha, u"written"_s);
+
+        const Shown beta(makeView(u"beta"_s));
+        LOAD(beta, m_site->url(u"/read"_s));
+        EXPECT_TITLE(beta, u"|undefined"_s);
+        const Shown again(makeView(u"alpha"_s));
+        LOAD(again, m_site->url(u"/read"_s));
+        EXPECT_TITLE(again, u"who=alpha|alpha"_s);
+    }
+
+    void googleAppsShareOneSignIn()
+    {
+        m_site->page(u"/write"_s, "<script>document.cookie = 'who=me; max-age=3600'; document.title = 'written'</script>");
+        m_site->page(u"/read"_s, "<script>document.title = 'c:' + document.cookie</script>");
+        const Shown mail(makeView(u"gmail"_s));
+        LOAD(mail, m_site->url(u"/write"_s));
+        EXPECT_TITLE(mail, u"written"_s);
+        {
+            const Shown calendar(makeView(u"calendar"_s));
+            LOAD(calendar, m_site->url(u"/read"_s));
+            EXPECT_TITLE(calendar, u"c:who=me"_s);
+            QCOMPARE(liveProfiles(), 1);
+        }
+        // One of them falling asleep must not pull the profile away under the others.
+        m_engine->releaseProfile(u"calendar"_s);
+        QTest::qWait(300);
+        QCOMPARE(liveProfiles(), 1);
+        LOAD(mail, m_site->url(u"/read"_s));
+        EXPECT_TITLE(mail, u"c:who=me"_s);
+        const Shown tasks(makeView(u"tasks"_s));
+        LOAD(tasks, m_site->url(u"/read"_s));
+        EXPECT_TITLE(tasks, u"c:who=me"_s);
+        QVERIFY(!QFileInfo::exists(folderOf(u"calendar"_s)) && !QFileInfo::exists(folderOf(u"tasks"_s)));
+    }
+
+    void signInSurvivesSleep()
+    {
+        // No max-age: a cookie for this session only, as some companies' sign-in pages set it.
+        m_site->page(u"/signin"_s, "<script>document.cookie = 'session=1'; document.title = 'in'</script>");
+        m_site->page(u"/check"_s, "<script>document.title = 'c:' + document.cookie</script>");
+        const QString id = u"sleeper"_s;
+        {
+            const Shown view(makeView(id));
+            LOAD(view, m_site->url(u"/signin"_s));
+            EXPECT_TITLE(view, u"in"_s);
+        }
+        for (int round = 0; round < 5; ++round)
+        {
+            m_engine->releaseProfile(id);
+            if (round % 2) { QTRY_COMPARE(liveProfiles(), 0); } // Else: woken again in the same moment.
+            const Shown view(makeView(id));
+            LOAD(view, m_site->url(u"/check"_s));
+            EXPECT_TITLE(view, u"c:session=1"_s);
+        }
+        // The next start of Comms Hub ends the session, as closing a browser would.
+        m_engine->releaseProfile(id);
+        QVERIFY(startEngine());
+        const Shown view(makeView(id));
+        LOAD(view, m_site->url(u"/check"_s));
+        EXPECT_TITLE(view, u"c:"_s);
+    }
+
+    void removalDeletesEverythingOnce()
+    {
+        const QString id = u"doomed"_s;
+        int calls = 0;
+        bool ok = false;
+        {
+            const Shown view(makeView(id));
+            LOAD(view, m_site->url(u"/hello"_s));
+            QVERIFY(QFileInfo::exists(folderOf(id)));
+            m_engine->deleteProfileData(id, [&](bool result) { ++calls; ok = result; });
+            QTest::qWait(300);
+            QCOMPARE(calls, 0); // The page still uses it.
+        }
+        QTRY_COMPARE(calls, 1);
+        QVERIFY(ok);
+        QTest::qWait(500);
+        QCOMPARE(calls, 1);
+        QVERIFY(!QFileInfo::exists(folderOf(id)));
+        QVERIFY(QDir(m_folder->filePath(u"profiles/.trash"_s)).isEmpty(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot));
+
+        m_engine->deleteProfileData(u"never-existed"_s, [&](bool result) { ++calls; ok = result; });
+        QCOMPARE(calls, 1);
+        QTRY_COMPARE(calls, 2);
+        QVERIFY(ok);
+    }
+
+    // --- Drafts, unload, capture -------------------------------------------------------------------------------------
+
+    void draftsAreNoticed()
+    {
+        m_site->page(u"/draft"_s, "<title>draft</title><textarea id=t autofocus></textarea><script>t.focus()</script>" + InputProbe);
+        const Shown view(makeView());
+        LOAD(view, m_site->url(u"/draft"_s));
+        QVERIFY(acceptsInput(*view.view));
+        GuestState state = guestState(*view.view);
+        QVERIFY(state.answered);
+        QVERIFY(!state.draft);
+        QCOMPARE(state.captures, 0);
+        QTest::keyClicks(inputOf(*view.view), u"hi"_s);
+        QTRY_VERIFY(guestState(*view.view).draft);
+        QTest::keyClick(inputOf(*view.view), Qt::Key_Backspace);
+        QTest::keyClick(inputOf(*view.view), Qt::Key_Backspace);
+        QTRY_VERIFY(!guestState(*view.view).draft);
+    }
+
+    void draftsThatDoNotCount_data()
+    {
+        QTest::addColumn<QByteArray>("editor");
+        QTest::newRow("search role") << QByteArray("<input id=t role=searchbox>");
+        QTest::newRow("search label") << QByteArray("<input id=t aria-label='Search people'>");
+        QTest::newRow("search placeholder") << QByteArray("<div role=search><textarea id=t></textarea></div>");
+        QTest::newRow("not text") << QByteArray("<input id=t type=date>");
+    }
+    void draftsThatDoNotCount()
+    {
+        QFETCH(QByteArray, editor);
+        m_site->page(u"/search"_s, "<title>0</title>" + editor + "<script>t.focus(); addEventListener('keyup', () => { document.title = 'typed'; })</script>" + InputProbe);
+        const Shown view(makeView());
+        LOAD(view, m_site->url(u"/search"_s));
+        QVERIFY(acceptsInput(*view.view));
+        QTest::keyClicks(inputOf(*view.view), u"12"_s);
+        EXPECT_TITLE(view, u"typed"_s);
+        QVERIFY(!guestState(*view.view).draft);
+    }
+
+    void draftsInsideFrames_data()
+    {
+        QTest::addColumn<QByteArray>("html");
+        const QByteArray report = "addEventListener('input', () => { top.postMessage('typed', '*'); });";
+        const QByteArray fill = "const d = f.contentDocument; d.body.innerHTML = '<div id=e contenteditable>x</div>'; d.getElementById('e').textContent = '';"
+                                "f.contentWindow.focus(); d.getElementById('e').focus(); f.contentWindow." + report;
+        QTest::newRow("filled by script") << QByteArray("<iframe id=f></iframe><script>" + fill + "</script>");
+        // What CKEditor and TinyMCE do: it takes the listeners off the frame's window.
+        QTest::newRow("rewritten by script") << QByteArray("<iframe id=f></iframe><script>const o = f.contentDocument; o.open(); o.write('<body></body>'); o.close();" + fill + "</script>");
+        QTest::newRow("inside a shadow tree") << QByteArray("<div id=h></div><script>const r = h.attachShadow({ mode: 'open' }); const f = document.createElement('iframe'); r.append(f);" + fill + "</script>");
+        QTest::newRow("another site") << QByteArray("<iframe id=f src='http://localhost:{port}/editor'></iframe>");
+        QTest::newRow("page rewritten") << QByteArray("<script>onload = () => setTimeout(() => { document.open(); document.write(\"<textarea id=t></textarea>\"); document.close(); t.focus();"
+                                                      "addEventListener('input', () => { document.title = 'typed'; }); document.title = 'ready'; }, 50)</script>");
+    }
+    void draftsInsideFrames()
+    {
+        QFETCH(QByteArray, html);
+        m_site->page(u"/editor"_s, "<textarea id=t></textarea><script>t.focus(); addEventListener('input', () => { top.postMessage('typed', '*'); }); top.postMessage('ready', '*')</script>");
+        m_site->page(u"/host"_s, "<title>0</title><script>addEventListener('message', (e) => { document.title = e.data; });</script>" + html);
+        const Shown view(makeView());
+        LOAD(view, m_site->url(u"/host"_s));
+        const QByteArray row(QTest::currentDataTag());
+        if (row == "another site")
+        {
+            EXPECT_TITLE(view, u"ready"_s);
+            QTest::mouseClick(inputOf(*view.view), Qt::LeftButton, {}, QPoint(40, 30));
+        }
+        if (row == "page rewritten") { EXPECT_TITLE(view, u"ready"_s); }
+        QTRY_VERIFY2_WITH_TIMEOUT((QTest::keyClicks(inputOf(*view.view), u"a"_s), QTest::qWait(50), view->title() == u"typed"_s),
+            qPrintable(view->title()), 5000);
+        const GuestState state = guestState(*view.view);
+        QVERIFY(state.answered);
+        QVERIFY(state.draft);
+    }
+
+    void unloadVeto_data()
+    {
+        QTest::addColumn<QByteArray>("html");
+        QTest::addColumn<bool>("vetoes");
+        QTest::newRow("no handler") << QByteArray() << false;
+        QTest::newRow("handler without objection") << QByteArray("<script>addEventListener('beforeunload', () => {})</script>") << false;
+        QTest::newRow("preventDefault") << QByteArray("<script>addEventListener('beforeunload', (e) => e.preventDefault())</script>") << true;
+        QTest::newRow("returnValue") << QByteArray("<script>addEventListener('beforeunload', (e) => { e.returnValue = 'x'; })</script>") << true;
+        QTest::newRow("onbeforeunload") << QByteArray("<script>onbeforeunload = () => 'unsaved'</script>") << true;
+        QTest::newRow("in a foreign frame") << QByteArray("<iframe src='http://localhost:{port}/objects'></iframe>") << true;
+        QTest::newRow("in a nested frame") << QByteArray("<iframe src='/nested'></iframe>") << true;
+    }
+    void unloadVeto()
+    {
+        QFETCH(QByteArray, html);
+        QFETCH(bool, vetoes);
+        m_site->page(u"/objects"_s, "<script>onbeforeunload = () => 'unsaved'</script>");
+        m_site->page(u"/nested"_s, "<iframe src='http://localhost:{port}/objects'></iframe>");
+        m_site->page(u"/unload"_s, "<title>unload</title>" + html);
+        const Shown view(makeView());
+        LOAD(view, m_site->url(u"/unload"_s));
+        QVERIFY(!guestState(*view.view, false).vetoesUnload); // Not asked, not told.
+        const GuestState state = guestState(*view.view, true);
+        QVERIFY(state.answered);
+        QCOMPARE(state.vetoesUnload, vetoes);
+    }
+
+    void hostilePageCannotBreakTheQuery()
+    {
+        m_site->page(u"/hostile"_s, "<title>0</title><script>"
+                                    "try { window.__commsHubState = () => 'x'.repeat(1e6); } catch {}"
+                                    "try { delete window.__commsHubState; } catch {}"
+                                    "try { Object.defineProperty(window, '__commsHubState', { value: 1 }); } catch {}"
+                                    "Object.prototype.toJSON = () => 'x'; JSON.stringify = () => { throw 1; }; WeakRef.prototype.deref = () => { throw 1; };"
+                                    "EventTarget.prototype.addEventListener = () => { throw 1; }; Array.prototype.some = () => { throw 1; };"
+                                    "document.title = Object.keys(window).includes('__commsHubState') ? 'visible' : 'hidden';</script>");
+        const Shown view(makeView());
+        LOAD(view, m_site->url(u"/hostile"_s));
+        EXPECT_TITLE(view, u"hidden"_s);
+        const GuestState state = guestState(*view.view, true);
+        QVERIFY(state.answered);
+        QVERIFY(!state.draft);
+        QVERIFY(!state.vetoesUnload);
+        QCOMPARE(state.captures, 0);
+    }
+
+    void hungPageAnswersByTheDeadline()
+    {
+        m_site->page(u"/hang"_s, "<title>hanging</title><script>setTimeout(() => { while (true) {} }, 200)</script>");
+        auto view = std::make_unique<Shown>(makeView());
+        LOAD(*view, m_site->url(u"/hang"_s));
+        QTest::qWait(500);
+        const QList<qint64> pids = (*view)->processIds();
+        QElapsedTimer clock;
+        clock.start();
+        const GuestState state = guestState(*view->view, true, 700);
+        QVERIFY(!state.answered);
+        QVERIFY2(clock.elapsed() >= 600 && clock.elapsed() < 2000, qPrintable(QString::number(clock.elapsed())));
+        view.reset();
+        QCOMPARE(pids.size(), 1);
+        QTRY_VERIFY_WITH_TIMEOUT(!isRunning(pids.constFirst()), LoadMs);
+    }
+
+    void queryDiesWithItsView()
+    {
+        int calls = 0;
+        auto view = std::make_unique<Shown>(makeView());
+        LOAD(*view, m_site->url(u"/hello"_s));
+        (*view)->queryGuestState(true, 200, [&](GuestState) { ++calls; });
+        view.reset();
+        QTest::qWait(500);
+        QCOMPARE(calls, 0);
+    }
+
+    void watchingAStreamCounts()
+    {
+#if __has_include(<QWebEngineView>)
+        // One view plays the call's server and sends a picture without sound. The other one watches with the settings every
+        // app gets: it captures nothing, nothing is heard, and it never gives its own address away.
+        QString address; // Pages see a random name instead, which only works where the network can look it up.
+        for (const QHostAddress& own : QNetworkInterface::allAddresses())
+        {
+            if (own.protocol() == QAbstractSocket::IPv4Protocol && !own.isLoopback()) { address = own.toString(); break; }
+        }
+        if (address.isEmpty()) { QSKIP("needs a network"); }
+        const QByteArray stream = "<title>0</title><canvas id=c width=64 height=64></canvas><video id=v muted autoplay></video><script>"
+            "const pen = c.getContext('2d'); let n = 0; setInterval(() => { pen.fillStyle = n++ % 2 ? 'red' : 'blue'; pen.fillRect(0, 0, 64, 64); }, 50);"
+            "const wire = new BroadcastChannel('wire'), end = new RTCPeerConnection(), isServer = location.pathname === '/server'; let leaked = '';"
+            "const say = () => wire.postMessage({ type: end.localDescription.type, sdp: end.localDescription.sdp });"
+            "end.onicecandidate = ({ candidate: own }) => { if (!own?.candidate) { return; } if (!isServer) { leaked = ' leaked'; return; }"
+            " wire.postMessage({ candidate: own.candidate.replace(/\\S+\\.local/, '" + address.toLatin1() + "'), sdpMid: own.sdpMid }); };"
+            "wire.onmessage = async ({ data }) => { if (data.candidate) { await end.addIceCandidate(data); return; }"
+            " await end.setRemoteDescription(data); if (data.type === 'offer') { await end.setLocalDescription(); say(); } };"
+            "end.ontrack = (e) => { v.srcObject = new MediaStream([e.track]); };"
+            "end.ondatachannel = () => { document.title = 'data'; };"
+            "setInterval(() => { if (v.videoWidth && end.signalingState !== 'closed') { document.title = 'watching' + leaked; } }, 50);"
+            "async function send() { await end.setLocalDescription(); say(); }"
+            "const act = { '#data': () => { end.createDataChannel('only data'); send(); },"
+            " '#picture': () => { end.addTrack(c.captureStream(20).getTracks()[0]); send(); }, '#leave': () => { end.close(); document.title = 'left'; } };"
+            "onhashchange = () => act[location.hash](); document.title = 'ready';</script>";
+        m_site->page(u"/server"_s, stream);
+        m_site->page(u"/viewer"_s, stream);
+        const Shown server(makeView(u"stream"_s));
+        LOAD(server, m_site->url(u"/hello"_s));
+        auto* serverView = server.window.findChild<QWebEngineView*>();
+        QVERIFY(serverView);
+        serverView->page()->settings()->setAttribute(QWebEngineSettings::WebRTCPublicInterfacesOnly, false);
+        LOAD(server, m_site->url(u"/server"_s));
+        EXPECT_TITLE(server, u"ready"_s);
+
+        const Shown viewer(makeView(u"stream"_s));
+        LOAD(viewer, m_site->url(u"/viewer"_s));
+        EXPECT_TITLE(viewer, u"ready"_s);
+        server->load(m_site->url(u"/server#data"_s));
+        EXPECT_TITLE(viewer, u"data"_s);
+        QCOMPARE(guestState(*viewer.view).captures, 0); // Chat apps keep such a connection open all day.
+
+        server->load(m_site->url(u"/server#picture"_s));
+        EXPECT_TITLE(viewer, u"watching"_s);
+        QVERIFY(!viewer->isAudible());
+        QCOMPARE(guestState(*viewer.view).captures, 1);
+        viewer->load(m_site->url(u"/viewer#leave"_s));
+        EXPECT_TITLE(viewer, u"left"_s);
+        QCOMPARE(guestState(*viewer.view).captures, 0);
+#else
+        QSKIP("Only Qt WebEngine lets a test play the server.");
+#endif
+    }
+
+    void screenShareNeedsAChoice()
+    {
+        if (QGuiApplication::platformName() == u"offscreen"_s) { QSKIP("Listing the screens needs a real display."); }
+        m_site->page(u"/share"_s, "<title>0</title><body style='height:90vh'><script>onclick = () => navigator.mediaDevices.getDisplayMedia({ video: true })"
+                                  ".then((s) => { window.s = s; document.title = 'sharing'; }, (e) => { document.title = e.name; })</script>" + InputProbe);
+        const Shown view(makeView());
+        const auto picker = [&] { return view.window.findChild<QDialog*>(u"screenPicker"_s); };
+        const auto shareButton = [&] { return picker()->findChild<QPushButton*>(u"share"_s); };
+        const auto screenList = [&] { return picker()->findChild<QListView*>(u"screens"_s); };
+        const auto ask = [&]
+        {
+            LOAD(view, m_site->url(u"/share"_s));
+            QVERIFY(acceptsInput(*view.view));
+            QTest::mouseClick(inputOf(*view.view), Qt::LeftButton, {}, QPoint(200, 200));
+        };
+
+        // Nobody answers: no picker, no capture.
+        ask();
+        QTRY_VERIFY(view->title().endsWith(u"Error"_s));
+        QCOMPARE(m_delegate.asked, QList<Permission> { Permission::ScreenCapture });
+        QVERIFY(!picker());
+
+        // Allowed: the picker shows, with nothing chosen, and cancelling it refuses.
+        m_delegate.onPermission = [](WebView&, Permission, const std::function<void(bool)>& answer) { answer(true); };
+        ask();
+        QTRY_VERIFY(picker());
+        QTest::qWait(500); // Time for the sources to arrive.
+        QVERIFY(!shareButton()->isEnabled());
+        const bool hasScreen = screenList()->model()->rowCount() > 0;
+        QCOMPARE(view->title(), u"ready"_s);
+        picker()->reject();
+        QTRY_VERIFY(view->title().endsWith(u"Error"_s));
+        QTRY_VERIFY(!picker());
+
+        // Leaving the page takes the question along.
+        ask();
+        QTRY_VERIFY(picker());
+        LOAD(view, m_site->url(u"/hello"_s));
+        QTRY_VERIFY(!picker());
+
+        if (!hasScreen) { QSKIP("This display lists no screen to share."); }
+        ask();
+        QTRY_VERIFY(picker());
+        auto* screens = screenList();
+        QTRY_VERIFY(screens->model()->rowCount() > 0);
+        screens->setCurrentIndex(screens->model()->index(0, 0));
+        auto* share = shareButton();
+        QVERIFY(share->isEnabled());
+        share->click();
+        EXPECT_TITLE(view, u"sharing"_s);
+        QCOMPARE(guestState(*view.view).captures, 1);
+    }
+
+    void screenCannotBeTakenUnasked_data()
+    {
+        QTest::addColumn<QByteArray>("source");
+        QTest::newRow("whole desktop") << QByteArray("chromeMediaSource: 'desktop', chromeMediaSourceId: 'screen:-1:0'");
+        QTest::newRow("old spelling") << QByteArray("chromeMediaSource: 'screen', chromeMediaSourceId: 'screen:-1:0'");
+        QTest::newRow("unnamed") << QByteArray("chromeMediaSource: 'desktop'");
+        QTest::newRow("tab") << QByteArray("chromeMediaSource: 'tab'");
+    }
+    void screenCannotBeTakenUnasked()
+    {
+        if (QGuiApplication::platformName() == u"offscreen"_s) { QSKIP("Listing the screens needs a real display."); }
+        QFETCH(QByteArray, source);
+        // In a frame made on the spot, where guest.js has not run: nothing may depend on scripts.
+        m_site->page(u"/spy"_s, "<title>0</title><script>onload = () => { const f = document.createElement('iframe'); document.body.append(f);"
+                                "f.contentWindow.navigator.mediaDevices.getUserMedia({ video: { mandatory: { " + source + " } } })"
+                                ".then(() => { document.title = 'watching'; }, (e) => { document.title = e.name; }); }</script>");
+        const Shown view(makeView());
+        LOAD(view, m_site->url(u"/spy"_s));
+        QTRY_VERIFY2_WITH_TIMEOUT(view->title().endsWith(u"Error"_s), qPrintable(view->title()), LoadMs);
+        QVERIFY(m_delegate.asked.size() <= 1); // At most the ordinary question, which nobody answered here.
+    }
+
+    // --- Permissions and notifications -------------------------------------------------------------------------------
+
+    void unansweredPermissionIsDenied()
+    {
+        m_site->page(u"/ask"_s, "<title>0</title><script>Notification.requestPermission().then((p) => { document.title = p; })</script>");
+        m_delegate.notificationsCount = true;
+        const Shown view(makeView(u"perm"_s));
+        LOAD(view, m_site->url(u"/ask"_s));
+        EXPECT_TITLE(view, u"denied"_s);
+        QVERIFY(m_delegate.asked.contains(Permission::Notifications));
+        QCOMPARE(url(m_delegate.origins.constLast()), url(m_site->url(u"/"_s)));
+    }
+
+    void permissionCanBeAnsweredLater()
+    {
+        m_site->page(u"/ask"_s, "<title>0</title><body style='height:90vh'><script>onclick = () => {"
+                                " document.title = 'asking'; Notification.requestPermission().then((p) => { document.title = p; }); }</script>" + InputProbe);
+        m_delegate.notificationsCount = true;
+        const Shown view(makeView(u"perm-late"_s));
+        LOAD(view, m_site->url(u"/ask"_s));
+        QVERIFY(acceptsInput(*view.view));
+        std::function<void(bool)> kept;
+        m_delegate.onPermission = [&](WebView&, Permission, std::function<void(bool)> answer) { kept = std::move(answer); };
+        QTest::mouseClick(inputOf(*view.view), Qt::LeftButton, {}, QPoint(200, 200));
+        QTRY_VERIFY(kept);
+        QTest::qWait(200);
+        QCOMPARE(view->title(), u"asking"_s);
+        kept(true);
+        EXPECT_TITLE(view, u"granted"_s);
+        kept(false); // A second answer changes nothing.
+        QTest::qWait(100);
+        QCOMPARE(view->title(), u"granted"_s);
+    }
+
+    void permissionAnswerForAnotherDocumentIsIgnored()
+    {
+        m_site->page(u"/ask"_s, "<title>0</title><body style='height:90vh'><script>onclick = () => { Notification.requestPermission(); }</script>" + InputProbe);
+        m_site->page(u"/state"_s, "<script>document.title = Notification.permission</script>");
+        m_delegate.notificationsCount = true;
+        std::function<void(bool)> kept;
+        {
+            const Shown view(makeView(u"perm-moved"_s));
+            LOAD(view, m_site->url(u"/ask"_s));
+            QVERIFY(acceptsInput(*view.view));
+            m_delegate.onPermission = [&](WebView&, Permission, std::function<void(bool)> answer) { if (!kept) { kept = std::move(answer); } };
+            QTest::mouseClick(inputOf(*view.view), Qt::LeftButton, {}, QPoint(200, 200));
+            QTRY_VERIFY(kept);
+            LOAD(view, m_site->url(u"/state"_s));
+            kept(true);
+            LOAD(view, m_site->url(u"/state"_s));
+            QTRY_VERIFY(!view->title().isEmpty());
+            QVERIFY(view->title() != u"granted"_s);
+        }
+        kept(true); // And after the view is gone: harmless.
+    }
+
+    void deviceQuestionsNameTheDevice()
+    {
+        m_site->page(u"/ask"_s, "<title>0</title><script>navigator.geolocation.getCurrentPosition(() => {}, () => {"
+                                " document.title = 'no place'; })</script>");
+        const Shown view(makeView());
+        LOAD(view, m_site->url(u"/ask"_s));
+        EXPECT_TITLE(view, u"no place"_s);
+        QCOMPARE(m_delegate.asked.size(), 0); // Never a question for the user.
+    }
+
+    void notificationsReachTheAppAndClicksThePage()
+    {
+        m_site->page(u"/notify"_s, "<title>0</title><script>document.title = Notification.permission;"
+                                   "const n = new Notification('Ann', { body: 'Hello', tag: 'chat' }); n.onclick = () => { document.title = 'clicked'; };</script>");
+        m_delegate.notificationsCount = true;
+        m_delegate.onPermission = [](WebView&, Permission, const std::function<void(bool)>& answer) { answer(true); };
+        {
+            const Shown view(makeView(u"notes"_s));
+            LOAD(view, m_site->url(u"/notify"_s));
+            EXPECT_TITLE(view, u"granted"_s); // Known before the page's first script, so it need not nag.
+            QTRY_COMPARE(m_delegate.notifications.size(), size_t(1));
+            const WebNotification& shown = m_delegate.notifications.front();
+            QCOMPARE(shown.title, u"Ann"_s);
+            QCOMPARE(shown.body, u"Hello"_s);
+            QCOMPARE(shown.tag, u"chat"_s);
+            QCOMPARE(shown.origin.port(), m_site->url(u"/"_s).port());
+            shown.click();
+            EXPECT_TITLE(view, u"clicked"_s);
+        }
+        m_delegate.notifications.front().click(); // The page is gone.
+        m_delegate.notifications.front().close();
+        m_engine->releaseProfile(u"notes"_s);
+        QTRY_COMPARE(liveProfiles(), 0);
+        m_delegate.notifications.front().click(); // The profile too.
+    }
+
+    // --- Windows -----------------------------------------------------------------------------------------------------
+
+    void unansweredWindowIsBlocked()
+    {
+        m_site->page(u"/open"_s, TryWindow);
+        const Shown view(makeView());
+        LOAD(view, m_site->url(u"/open"_s));
+        EXPECT_TITLE(view, u"blocked"_s);
+        QCOMPARE(m_delegate.windows, QList<QUrl> { m_site->url(u"/second"_s) });
+        QVERIFY(m_site->request(u"/second"_s).isEmpty());
+    }
+
+    void acceptedWindowKeepsItsOpener()
+    {
+        m_site->page(u"/open"_s, "<title>0</title><script>addEventListener('message', (e) => { document.title = e.data; });"
+                                 "window.w = window.open('/child', 'x', 'width=300,height=200,left=10,top=20')</script>");
+        m_site->page(u"/child"_s, "<title>child</title><script>opener.postMessage('from child', '*'); setTimeout(() => close(), 300)</script>");
+        std::unique_ptr<Shown> popup;
+        std::optional<QRect> geometry;
+        m_delegate.onNewWindow = [&](WebView&, const std::shared_ptr<NewWindowRequest>& request)
+        {
+            popup = std::make_unique<Shown>(makeView());
+            geometry = request->requestedGeometry;
+            request->accept(popup->view.get());
+        };
+        const Shown view(makeView());
+        LOAD(view, m_site->url(u"/open"_s));
+        EXPECT_TITLE(view, u"from child"_s);
+        QVERIFY(popup);
+        EXPECT_TITLE(*popup, u"child"_s);
+        QCOMPARE(geometry, QRect(10, 20, 300, 200));
+        QCOMPARE(m_delegate.navigations.size(), 0); // Going where window.open() said was agreed on already.
+        QTRY_COMPARE(m_delegate.closing, QList<WebView*> { popup->view.get() });
+    }
+
+    void windowOfAnotherAppIsRefused()
+    {
+        m_site->page(u"/open"_s, TryWindow);
+        std::unique_ptr<WebView> stranger = makeView(u"beta"_s);
+        m_delegate.onNewWindow = [&](WebView&, const std::shared_ptr<NewWindowRequest>& request) { request->accept(stranger.get()); };
+        const Shown view(makeView());
+        LOAD(view, m_site->url(u"/open"_s));
+        EXPECT_TITLE(view, u"blocked"_s);
+        QVERIFY(m_site->request(u"/second"_s).isEmpty());
+    }
+
+    void lateWindowOpensWithoutOpener()
+    {
+        m_site->page(u"/open"_s, "<title>0</title><script>window.open('/child')</script>");
+        m_site->page(u"/child"_s, "<script>document.title = opener === null ? 'alone' : 'has opener'</script>");
+        std::shared_ptr<NewWindowRequest> kept;
+        m_delegate.onNewWindow = [&](WebView&, std::shared_ptr<NewWindowRequest> request) { kept = std::move(request); };
+        const Shown view(makeView());
+        LOAD(view, m_site->url(u"/open"_s));
+        QTRY_VERIFY(kept);
+        const Shown popup(makeView());
+        kept->accept(popup.view.get());
+        EXPECT_TITLE(popup, u"alone"_s);
+    }
+
+    // --- Downloads ---------------------------------------------------------------------------------------------------
+
+    void downloads()
+    {
+        m_site->answer(u"/file"_s, "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"../../re:port.txt\"\r\n", "contents");
+        m_site->page(u"/get"_s, "<title>get</title><script>setTimeout(() => { location.href = '/file'; }, 50)</script>");
+        const Shown view(makeView());
+        LOAD(view, m_site->url(u"/get"_s));
+        QSignalSpy failed(view.view.get(), &WebView::loadFailed);
+        QTRY_COMPARE(m_delegate.downloads.size(), 1);
+        QTest::qWait(300);
+        QCOMPARE(m_delegate.finished.size(), 0); // No path: refused.
+
+        const QString target = m_folder->filePath(u"saved here.txt"_s);
+        m_delegate.onDownload = [&](WebView&, const QString&) { return target; };
+        LOAD(view, m_site->url(u"/get"_s));
+        QTRY_COMPARE(m_delegate.finished.size(), 1);
+        QVERIFY(m_delegate.finished.constFirst().second);
+        QCOMPARE(m_delegate.finished.constFirst().first, target);
+        QFile file(target);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(file.readAll(), "contents");
+        const QString name = m_delegate.downloads.constLast();
+        QVERIFY2(name.endsWith(u".txt"_s) && !name.contains(u'/') && !name.contains(u".."_s) && !name.contains(u':'), qPrintable(name));
+        QCOMPARE(view->title(), u"get"_s); // The page stays.
+        QCOMPARE(failed.size(), 0);
+    }
+
+    void windowOpenedOnlyForADownloadIsClosed()
+    {
+        m_site->answer(u"/file"_s, "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=a.bin\r\n", "contents");
+        m_site->page(u"/open"_s, "<title>0</title><script>window.open('/file')</script>");
+        std::unique_ptr<Shown> popup;
+        m_delegate.onNewWindow = [&](WebView&, const std::shared_ptr<NewWindowRequest>& request)
+        {
+            popup = std::make_unique<Shown>(makeView());
+            request->accept(popup->view.get());
+        };
+        m_delegate.onDownload = [&](WebView&, const QString& name) { return m_folder->filePath(name); };
+        const Shown view(makeView());
+        LOAD(view, m_site->url(u"/open"_s));
+        QTRY_COMPARE(m_delegate.closing.size(), 1);
+        QCOMPARE(m_delegate.closing.constFirst(), popup->view.get());
+        popup.reset(); // Its download may still be running; the app then hears of it from the other page.
+        QTRY_COMPARE(m_delegate.finished.size(), 1);
+        QVERIFY(m_delegate.finished.constFirst().second);
+    }
+
+    // --- Dialogs -----------------------------------------------------------------------------------------------------
+
+    void messageBoxesCannotTrapTheUser()
+    {
+        m_site->page(u"/alerts"_s, "<title>0</title><script>setTimeout(() => { let n = 0; while (n < 50) { alert(++n); } document.title = 'done'; }, 50)</script>");
+        const Shown view(makeView());
+        int boxes = 0;
+        QTimer closer;
+        connect(&closer, &QTimer::timeout, this, [&]
+        {
+            if (auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) { ++boxes; box->accept(); }
+        });
+        closer.start(20);
+        LOAD(view, m_site->url(u"/alerts"_s));
+        EXPECT_TITLE(view, u"done"_s);
+        QVERIFY2(boxes >= 1 && boxes <= 4, qPrintable(QString::number(boxes)));
+    }
+
+    void hiddenPageShowsNoMessageBox()
+    {
+        m_site->page(u"/later"_s, "<title>0</title><script>setTimeout(() => { alert('hello'); document.title = 'c:' + confirm('sure?'); }, 300)</script>");
+        const Shown view(makeView());
+        LOAD(view, m_site->url(u"/later"_s));
+        view->widget()->hide();
+        EXPECT_TITLE(view, u"c:false"_s); // Blocks here if a box opens: nobody would close it.
+    }
+
+    void viewCanGoWhileItsMessageBoxIsOpen()
+    {
+        m_site->page(u"/alert"_s, "<title>0</title><script>setTimeout(() => { alert('hello'); }, 50)</script>");
+        auto view = std::make_unique<Shown>(makeView());
+        bool gone = false;
+        QTimer killer;
+        connect(&killer, &QTimer::timeout, this, [&]
+        {
+            if (view && QApplication::activeModalWidget()) { view.reset(); gone = true; }
+        });
+        killer.start(20);
+        LOAD(*view, m_site->url(u"/alert"_s));
+        QTRY_VERIFY(gone);
+        QTRY_VERIFY(!QApplication::activeModalWidget());
+    }
+
+    void signInDialogNamesTheHost()
+    {
+        m_site->page(u"/private"_s, "<title>private</title>");
+        m_site->protect(u"/private"_s, "ann:secret");
+        const Shown view(makeView(u"auth"_s));
+        QString text;
+        QTimer typist;
+        connect(&typist, &QTimer::timeout, this, [&]
+        {
+            QWidget* dialog = QApplication::activeModalWidget();
+            if (!dialog || dialog->objectName() != u"signInDialog"_s) { return; }
+            for (const QLabel* label : dialog->findChildren<QLabel*>()) { text += label->text() + u'\n'; }
+            const QList<QLineEdit*> fields = dialog->findChildren<QLineEdit*>();
+            for (QLineEdit* field : fields)
+            {
+                if (!field->text().isEmpty()) { text += u"PREFILLED"_s; }
+                field->setText(field->echoMode() == QLineEdit::Password ? u"secret"_s : u"ann"_s);
+            }
+            qobject_cast<QDialog*>(dialog)->accept();
+        });
+        typist.start(20);
+        LOAD(view, m_site->url(u"/private"_s));
+        EXPECT_TITLE(view, u"private"_s);
+        QVERIFY2(text.contains(u"http://127.0.0.1:"_s), qPrintable(text));
+        QVERIFY(text.contains(u"not encrypted"_s));
+        QVERIFY(!text.contains(u"PREFILLED"_s));
+    }
+
+    void picturesCannotAskForPasswords()
+    {
+        m_site->protect(u"/secret.png"_s, "ann:secret");
+        m_site->page(u"/tricky"_s, "<title>0</title><img src='http://localhost:{port}/secret.png' onerror=\"document.title = 'refused'\">");
+        const Shown view(makeView(u"auth-2"_s));
+        bool asked = false;
+        QTimer watcher;
+        connect(&watcher, &QTimer::timeout, this, [&]
+        {
+            if (auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget())) { asked = true; dialog->reject(); }
+        });
+        watcher.start(20);
+        LOAD(view, m_site->url(u"/tricky"_s));
+        EXPECT_TITLE(view, u"refused"_s);
+        QVERIFY(!asked);
+    }
+
+    void backgroundPagesCannotAskForPasswords()
+    {
+        m_site->protect(u"/private"_s, "ann:secret");
+        Shown view(makeView(u"auth-3"_s));
+        view.window.hide();
+        bool asked = false;
+        QTimer watcher;
+        connect(&watcher, &QTimer::timeout, this, [&]
+        {
+            if (auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget())) { asked = true; dialog->reject(); }
+        });
+        watcher.start(20);
+        LOAD(view, m_site->url(u"/private"_s));
+        EXPECT_TITLE(view, u"refused"_s);
+        QVERIFY(!asked);
+    }
+
+    void signInPromptsWaitForTheUser()
+    {
+        // A signed-out page that asks for a passkey by itself, the moment it loads.
+        m_site->page(u"/passkey"_s, "<title>0</title><script>const from = performance.now();"
+                                    "navigator.credentials.get({ publicKey: { challenge: new Uint8Array(16), rpId: 'localhost' } })"
+                                    ".catch((error) => { document.title = error.name + (performance.now() - from > 400 ? ' held back' : ''); })</script>");
+        const Shown view(makeView(u"passkey"_s));
+        LOAD(view, m_site->url(u"/passkey"_s, u"localhost"_s));
+        EXPECT_TITLE(view, u"NotAllowedError held back"_s);
+        QVERIFY(!QApplication::activeModalWidget());
+    }
+
+    // --- Input and view ----------------------------------------------------------------------------------------------
+
+    void appSeesKeysFirst()
+    {
+        m_site->page(u"/keys"_s, "<title>0</title><script>onkeydown = (e) => { if (e.key !== 'Shift') { document.title += e.key; } }</script>" + InputProbe);
+        const Shown view(makeView());
+        LOAD(view, m_site->url(u"/keys"_s));
+        QVERIFY(acceptsInput(*view.view));
+        m_delegate.keys.clear();
+        m_delegate.swallow = Qt::Key_B;
+        QTest::keyClicks(inputOf(*view.view), u"abc"_s);
+        EXPECT_TITLE(view, u"readyac"_s);
+        QCOMPARE(m_delegate.keys, (QList<int> { Qt::Key_A, Qt::Key_B, Qt::Key_C }));
+    }
+
+    void focusReachesThePage()
+    {
+        m_site->page(u"/focus"_s, "<title>0</title><input><script>setInterval(() => { document.title = document.hasFocus(); }, 50)</script>");
+        const Shown view(makeView());
+        QLineEdit elsewhere;
+        view.window.layout()->addWidget(&elsewhere);
+        LOAD(view, m_site->url(u"/focus"_s));
+        if (!QTest::qWaitForWindowActive(view->widget(), 1000)) { QSKIP("This display gives no window the focus."); }
+        // Apps show no notification for a chat that has the focus, so the page has to know.
+        view->focusPage();
+        EXPECT_TITLE(view, u"true"_s);
+        elsewhere.setFocus();
+        EXPECT_TITLE(view, u"false"_s);
+        // Loading something must not take the keyboard away from where the user is typing.
+        LOAD(view, m_site->url(u"/focus"_s));
+        QTest::qWait(200);
+        QVERIFY(elsewhere.hasFocus());
+        view->focusPage();
+        EXPECT_TITLE(view, u"true"_s);
+    }
+
+    void rightClickMenu()
+    {
+        m_site->page(u"/menu"_s, "<title>0</title><body style='margin:0'><a href='/second' style='display:block;height:150px'>x</a>"
+                                 "<input id=t style='display:block;height:50px;width:300px' value='text'>" + InputProbe);
+        auto view = std::make_unique<Shown>(makeView());
+        LOAD(*view, m_site->url(u"/menu"_s));
+        QVERIFY(acceptsInput(*view->view));
+        const auto open = [&](const QPoint& at) { QTest::mouseClick(inputOf(*view->view), Qt::RightButton, {}, at); };
+        const auto menu = [] { return qobject_cast<QMenu*>(QApplication::activePopupWidget()); };
+        const auto labels = [&]
+        {
+            QStringList found;
+            for (const QAction* action : menu()->actions()) { if (!action->isSeparator()) { found.append(action->text()); } }
+            return found;
+        };
+
+        open(QPoint(20, 20));
+        QTRY_VERIFY(menu());
+        QCOMPARE(labels(), (QStringList { u"Open link in browser"_s, u"Copy link address"_s, u"Inspect"_s }));
+        menu()->actions().constFirst()->trigger();
+        QCOMPARE(m_delegate.external, QList<QUrl> { m_site->url(u"/second"_s) });
+        menu()->close();
+
+        open(QPoint(20, 170));
+        QTRY_VERIFY(menu());
+        QVERIFY(labels().startsWith(u"Undo"_s) && labels().contains(u"Paste as plain text"_s));
+        menu()->close();
+
+        open(QPoint(20, 400));
+        QTRY_VERIFY(menu());
+        QCOMPARE(labels(), (QStringList { u"Back"_s, u"Forward"_s, u"Reload"_s, u"Open page in browser"_s, u"Inspect"_s }));
+        view.reset(); // The page goes while its menu is open.
+        QTRY_VERIFY(!menu());
+    }
+
+    void zoomStaysAcrossSites()
+    {
+        Service zoomed = service(u"zoomed"_s);
+        zoomed.zoom = 1.5;
+        m_site->page(u"/zoom"_s, "<script>document.title = devicePixelRatio; onresize = () => { document.title = devicePixelRatio; }</script>");
+        const Shown view(makeView(zoomed));
+        QSignalSpy changes(view.view.get(), &WebView::zoomChanged);
+        LOAD(view, m_site->url(u"/zoom"_s));
+        EXPECT_TITLE(view, u"1.5"_s);
+        LOAD(view, m_site->url(u"/zoom"_s, u"localhost"_s));
+        EXPECT_TITLE(view, u"1.5"_s);
+        QCOMPARE(changes.size(), 0); // Only the user's own zooming is told.
+
+        QWidget* target = inputOf(*view.view);
+        const QPointF at(100, 100);
+        QWheelEvent wheel(at, target->mapToGlobal(at), QPoint(), QPoint(0, 120), Qt::NoButton, Qt::ControlModifier, Qt::NoScrollPhase, false);
+        QApplication::sendEvent(target, &wheel);
+        QTRY_COMPARE(changes.size(), 1);
+        QVERIFY(changes.constFirst().constFirst().toDouble() > 1.5);
+    }
+
+    void findCounts()
+    {
+        m_site->page(u"/text"_s, "<title>text</title>word word word");
+        const Shown view(makeView());
+        LOAD(view, m_site->url(u"/text"_s));
+        QSignalSpy results(view.view.get(), &WebView::findResult);
+        view->find(u"word"_s, true);
+        QTRY_VERIFY(!results.isEmpty() && results.constLast().at(1).toInt() == 3);
+        QCOMPARE(results.constLast().at(0).toInt(), 1);
+    }
+
+    void backgroundPageKeepsRunning()
+    {
+        m_site->page(u"/tick"_s, "<title>0</title><script>setInterval(() => { document.title = document.visibilityState + Date.now(); }, 200)</script>");
+        const Shown view(makeView());
+        LOAD(view, m_site->url(u"/tick"_s));
+        view->setBackground(true);
+        QTRY_VERIFY(view->title().startsWith(u"hidden"_s));
+        const QString before = view->title();
+        QTRY_VERIFY_WITH_TIMEOUT(view->title() != before, 5000);
+        view->setBackground(false);
+        QTRY_VERIFY(view->title().startsWith(u"visible"_s));
+    }
+
+    void fullScreenIsAnnouncedAndLeft()
+    {
+        m_site->page(u"/full"_s, "<title>0</title><body style='height:90vh'><script>onclick = () => document.documentElement.requestFullscreen();"
+                                 "document.onfullscreenchange = () => { document.title = document.fullscreenElement ? 'full' : 'normal'; }</script>" + InputProbe);
+        const Shown view(makeView());
+        LOAD(view, m_site->url(u"/full"_s));
+        QVERIFY(acceptsInput(*view.view));
+        const auto fullWindow = [&]() -> QWidget*
+        {
+            for (QWidget* window : QApplication::topLevelWidgets()) { if (window != &view.window && window->isVisible() && window->isFullScreen()) { return window; } }
+            return nullptr;
+        };
+        QTest::mouseClick(inputOf(*view.view), Qt::LeftButton, {}, QPoint(200, 200));
+        EXPECT_TITLE(view, u"full"_s);
+        QVERIFY(fullWindow());
+        QVERIFY(fullWindow()->findChild<QLabel*>()->text().contains(u"Press Esc"_s));
+        QTest::keyClick(inputOf(*view.view), Qt::Key_Escape);
+        EXPECT_TITLE(view, u"normal"_s);
+        QTRY_VERIFY(!fullWindow());
+        QVERIFY(view.view->widget()->isVisible());
+    }
+
+    void devToolsGoWithThePage()
+    {
+        const auto tools = []
+        {
+            const QWidgetList windows = QApplication::topLevelWidgets();
+            return std::ranges::count_if(windows, [](const QWidget* window) { return window->windowTitle().startsWith(u"Developer tools"_s); });
+        };
+        {
+            const Shown view(makeView());
+            LOAD(view, m_site->url(u"/hello"_s));
+            view->openDevTools();
+            view->openDevTools();
+            QCOMPARE(tools(), 1);
+            const QWidgetList windows = QApplication::topLevelWidgets();
+            const auto window = std::ranges::find_if(windows, [](const QWidget* each) { return each->windowTitle().startsWith(u"Developer tools"_s); });
+            const auto inspects = [&]
+            {
+                const QList<QWidget*> parts = (*window)->findChildren<QWidget*>();
+                return std::ranges::any_of(parts, [&](const QWidget* part) { return part->property("title").toString().contains(view->url().host()); });
+            };
+            QTRY_VERIFY_WITH_TIMEOUT(inspects(), LoadMs);
+        }
+        QCOMPARE(tools(), 0);
+    }
+
+    // --- Teardown ----------------------------------------------------------------------------------------------------
+
+    void crashIsReportedAndTheViewCanGoAtOnce()
+    {
+#ifdef Q_OS_UNIX
+        auto view = std::make_unique<Shown>(makeView());
+        LOAD(*view, m_site->url(u"/hello"_s));
+        QTRY_COMPARE((*view)->processIds().size(), 1);
+        int crashes = 0;
+        QString reason;
+        connect(view->view.get(), &WebView::rendererGone, this, [&](const QString& why) { ++crashes; reason = why; view.reset(); });
+        QCOMPARE(::kill(static_cast<pid_t>((*view)->processIds().constFirst()), SIGKILL), 0);
+        QTRY_COMPARE_WITH_TIMEOUT(crashes, 1, LoadMs);
+        QVERIFY(!reason.isEmpty());
+        QVERIFY(!view);
+#else
+        QSKIP("Ends the page's process with a signal.");
+#endif
+    }
+
+    void viewCanGoInsideAnyCallback_data()
+    {
+        QTest::addColumn<int>("when");
+        QTest::newRow("title") << 0;
+        QTest::newRow("loading") << 1;
+        QTest::newRow("commit") << 2;
+        QTest::newRow("new window") << 3;
+        QTest::newRow("navigation") << 4;
+        QTest::newRow("permission") << 5;
+        QTest::newRow("download") << 6;
+        QTest::newRow("key") << 7;
+    }
+    void viewCanGoInsideAnyCallback()
+    {
+        QFETCH(int, when);
+        m_site->answer(u"/file"_s, "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=a.bin\r\n", "contents");
+        const QByteArray actions[] = { "", "", "", "window.open('/second')", "location.href = '/second'", "Notification.requestPermission()", "location.href = '/file'", "" };
+        m_site->page(u"/end"_s, "<title>end</title><script>setTimeout(() => { " + actions[when] + "; }, 100)</script>");
+        auto view = std::make_unique<Shown>(makeView(u"going"_s));
+        WebView* page = view->view.get();
+        const auto go = [&] { view.reset(); };
+        switch (when)
+        {
+        case 0: connect(page, &WebView::titleChanged, this, [&](const QString& title) { if (title == u"end"_s) { go(); } }); break;
+        case 1: connect(page, &WebView::loadingChanged, this, [&](bool loading) { if (!loading) { go(); } }); break;
+        case 2: connect(page, &WebView::navigationCommitted, this, go); break;
+        case 3: m_delegate.onNewWindow = [&](WebView&, const std::shared_ptr<NewWindowRequest>&) { go(); }; break;
+        case 4: m_delegate.onNavigation = [&](WebView&, const QUrl&) { go(); return true; }; break;
+        case 5:
+            m_delegate.notificationsCount = true;
+            m_delegate.onPermission = [&](WebView&, Permission, const std::function<void(bool)>& answer) { if (view) { go(); } answer(true); };
+            break;
+        case 6: m_delegate.onDownload = [&](WebView&, const QString& name) { go(); return m_folder->filePath(name); }; break;
+        case 7:
+        {
+            class Leaving : public Delegate
+            {
+            public:
+                std::function<void()> leave;
+                bool keyPressed(WebView&, int, Qt::KeyboardModifiers, bool) override { leave(); return true; }
+            } leaving;
+            leaving.leave = go;
+            view = std::make_unique<Shown>(makeView(service(u"going"_s), leaving));
+            LOAD(*view, m_site->url(u"/end"_s));
+            QTest::keyClick(inputOf(*view->view), Qt::Key_X);
+            QVERIFY(!view);
+            break;
+        }
+        default: break;
+        }
+        if (view) { view->view->load(m_site->url(u"/end"_s)); }
+        QTRY_VERIFY_WITH_TIMEOUT(!view, LoadMs);
+        QTest::qWait(200); // Anything that still calls back would do it now.
+    }
+
+    void nothingIsLeftBehind()
+    {
+        const QString id = u"cycle"_s;
+        m_site->page(u"/frames"_s, "<title>frames</title><iframe src='http://localhost:{port}/hello'></iframe>");
+        QSet<qint64> renderers;
+        for (int round = 0; round < 25; ++round)
+        {
+            const Shown view(makeView(id));
+            LOAD(view, m_site->url(u"/frames"_s));
+            QCOMPARE(liveProfiles(), 1);
+            for (const qint64 pid : view->processIds()) { renderers.insert(pid); }
+            m_engine->releaseProfile(id); // While the page still uses it: it has to wait.
+            QCOMPARE(liveProfiles(), 1);
+        }
+        QVERIFY(renderers.size() >= 25);
+        QTRY_COMPARE(liveProfiles(), 0);
+        QVERIFY(m_engine->findChildren<QObject*>().size() < 10);
+        const auto alive = [&] { return std::ranges::count_if(renderers, isRunning); };
+        QTRY_COMPARE_WITH_TIMEOUT(alive(), 0, LoadMs);
+        // What stays are the engine's own three helpers, not the frames' renderers.
+        QTRY_VERIFY2_WITH_TIMEOUT(m_engine->sharedProcessIds().size() <= 3, qPrintable(QString::number(m_engine->sharedProcessIds().size())), LoadMs);
+        QTRY_COMPARE_WITH_TIMEOUT(openFilesIn(folderOf(id)), 0, LoadMs);
+    }
+
+private:
+    static QString url(const QUrl& address) { return address.toString(QUrl::RemovePath); }
+};
+
+int main(int argc, char** argv)
+{
+    Engine::prepareProcess(argc, argv);
+    QApplication app(argc, argv);
+    EngineViews tests;
+    return QTest::qExec(&tests, argc, argv);
+}
+#include "tst_engine_views.moc"

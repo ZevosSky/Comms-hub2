@@ -1,0 +1,1583 @@
+/**
+ * @file tst_app_hub.cpp
+ * @brief The application layer: its small classes, and HubApp driven by pages without an engine.
+ *
+ * Nothing here reaches the user's desktop: the platform is "offscreen" unless one is chosen, and the D-Bus session is
+ * a private one that this program starts and ends.
+ */
+#include "FakeWebView.h"
+
+#include "app/Autostart.h"
+#include "app/Downloads.h"
+#include "app/HubApp.h"
+#include "app/LinkOpener.h"
+#include "app/MemoryStats.h"
+#include "app/Notifier.h"
+#include "app/PermissionBroker.h"
+#include "app/PopupGate.h"
+#include "app/Prompts.h"
+#include "app/SingleInstance.h"
+#include "app/UpdateChecker.h"
+#include "core/ConfigStore.h"
+#include "ui/Icons.h"
+
+#include <QApplication>
+#include <QDir>
+#include <QFile>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QLocalServer>
+#include <QLocalSocket>
+#include <QMessageBox>
+#include <QProcess>
+#include <QPushButton>
+#include <QSignalSpy>
+#include <QSslCertificate>
+#include <QSslConfiguration>
+#include <QSslKey>
+#include <QSslServer>
+#include <QStandardPaths>
+#include <QTcpServer>
+#include <QTcpSocket>
+#include <QTemporaryDir>
+#include <QTest>
+#include <QThread>
+#include <QTimer>
+
+#ifdef COMMSHUB_DBUS
+#include <QDBusConnection>
+#include <QDBusConnectionInterface>
+#include <QDBusMessage>
+#endif
+
+#include <algorithm>
+#include <cstdio>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <utility>
+
+#ifndef Q_OS_WIN
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <unistd.h>
+#endif
+
+using namespace Qt::StringLiterals;
+using namespace hub;
+
+#if defined(__SANITIZE_ADDRESS__) && !defined(Q_OS_WIN)
+// OpenSSL sets itself up once per process and never frees that (614 bytes, whatever is done with it). Leaked objects of
+// ours or of Qt's are still reported: only the allocations made inside libcrypto are left out.
+extern "C" const char* __lsan_default_suppressions();
+extern "C" const char* __lsan_default_suppressions() { return "leak:libcrypto.so\n"; }
+#endif
+
+namespace
+{
+
+// ---------------------------------------------------------------------------------------------------- pages and engine
+
+/** A page with a real widget, as HubApp needs one to show. */
+class Page : public test::FakeWebView
+{
+public:
+    using FakeWebView::FakeWebView;
+
+    ~Page() override { delete m_widget; }
+
+    QWidget* widget() override
+    {
+        if (!m_widget) { m_widget = new QWidget; }
+        return m_widget;
+    }
+    void find(const QString& text, bool) override { searches.append(text); }
+    void back() override { ++backs; }
+    QList<qint64> processIds() const override { return { 1000 + serial }; }
+
+    QStringList searches;
+    int backs = 0;
+    int serial = 0;
+
+private:
+    QPointer<QWidget> m_widget;
+};
+
+struct EngineLog
+{
+    test::FakeWebViews views;
+    QStringList released;
+    QStringList deleted;
+    int liveWhenDeleted = -1;
+    bool engineOutlivedViews = false;
+    std::function<void(bool)> answerDeletion;
+};
+
+class FakeEngine : public Engine
+{
+public:
+    explicit FakeEngine(EngineLog& log) : m_log(log) {}
+    ~FakeEngine() override { m_log.engineOutlivedViews = m_log.views.live == 0; }
+
+    QString description() const override { return u"Test engine"_s; }
+    std::unique_ptr<WebView> createView(const Service& service, WebViewDelegate&) override
+    {
+        auto page = std::make_unique<Page>(m_log.views, service);
+        page->serial = m_log.views.created;
+        return page;
+    }
+    void releaseProfile(const QString& id) override { m_log.released.append(id); }
+    void deleteProfileData(const QString& id, std::function<void(bool)> done) override
+    {
+        m_log.deleted.append(id);
+        m_log.answerDeletion = std::move(done);
+    }
+    QList<qint64> sharedProcessIds() const override { return {}; }
+
+private:
+    EngineLog& m_log;
+};
+
+// -------------------------------------------------------------------------------------------------------- question boxes
+
+QList<QMessageBox*> openQuestions()
+{
+    QList<QMessageBox*> boxes;
+    for (QWidget* window : QApplication::allWidgets())
+    {
+        auto* box = qobject_cast<QMessageBox*>(window);
+        if (box && box->isVisible()) { boxes.append(box); }
+    }
+    return boxes;
+}
+
+bool press(const QString& label)
+{
+    for (const QMessageBox* box : openQuestions())
+    {
+        for (QAbstractButton* button : box->buttons())
+        {
+            if (button->text() == label) { button->click(); return true; }
+        }
+    }
+    return false;
+}
+
+/** The app with three apps of its own ("one", "two", "three") and every built-in one hidden. */
+class Fixture
+{
+public:
+    explicit Fixture(const std::function<void(HubConfig&)>& edit = {}, bool startHidden = false, bool desktop = false)
+    {
+        {
+            ConfigStore store(folder.path(), {});
+            store.load();
+            store.update([&](HubConfig& config)
+            {
+                for (Service& service : config.services)
+                {
+                    service.enabled = false;
+                    service.keepAlive = false;
+                }
+                for (const QString& id : { u"one"_s, u"two"_s, u"three"_s })
+                {
+                    Service service;
+                    service.id = id;
+                    service.name = id;
+                    service.url = QUrl(u"https://%1.example.com/"_s.arg(id));
+                    service.icon = u"builtin:globe"_s;
+                    service.enabled = true;
+                    service.badgeFromTitle = true;
+                    config.services.append(service);
+                }
+                config.settings.activeServiceId = u"one"_s;
+                config.settings.sidebarCollapsed = true;
+                if (edit) { edit(config); }
+            });
+            store.flush();
+        }
+        HubOptions options;
+        options.dataFolder = folder.path();
+        options.downloadFolder = folder.filePath(u"downloads"_s);
+        QDir().mkpath(options.downloadFolder);
+        options.desktopIntegration = desktop;
+        options.trayWaitMs = 200;
+        options.startHidden = startHidden;
+        options.launch = [this](const QUrl& url) { launched.append(url); return true; };
+        app = std::make_unique<HubApp>(std::move(options), std::make_unique<FakeEngine>(log));
+        QObject::connect(app.get(), &HubApp::quitRequested, app.get(), [this]() { ++quits; });
+        app->start();
+        settle();
+    }
+
+    static void settle()
+    {
+        // Longer than one round of deferred deletions and queued calls.
+        for (int i = 0; i < 5; ++i) { QTest::qWait(2); }
+    }
+
+    Page* page(const QString& id) { return static_cast<Page*>(app->services().view(id)); }
+
+    /** A page of `id` calls window.open(). Returns the pop-out's page, or null when none was made. */
+    Page* popup(const QString& id, const QUrl& url, WebView* source = nullptr)
+    {
+        WebView* made = nullptr;
+        auto request = std::make_shared<NewWindowRequest>();
+        request->url = url;
+        request->userInitiated = true;
+        request->accept = [&made](WebView* view) { made = view; };
+        app->newWindow(source ? *source : *page(id), request);
+        return static_cast<Page*>(made);
+    }
+
+    int badge(const QString& id) const
+    {
+        const HubSnapshot shot = app->snapshot();
+        const ServiceRow* row = shot.find(id);
+        return row ? row->badge : -1;
+    }
+
+    /** Runs `action` inside an event loop, as an engine's callbacks do. Deferred deletions depend on it. */
+    void inLoop(const std::function<void()>& action)
+    {
+        QEventLoop loop;
+        QTimer::singleShot(0, &loop, [&]() { action(); loop.quit(); });
+        loop.exec();
+    }
+
+    void notify(const QString& id, const QUrl& origin)
+    {
+        WebNotification notification;
+        notification.title = u"New message"_s;
+        notification.body = u"Hello"_s;
+        notification.origin = origin;
+        app->notification(*page(id), std::move(notification));
+    }
+
+    std::optional<bool> ask(const QString& id, const QUrl& origin, Permission permission)
+    {
+        const auto answer = std::make_shared<std::optional<bool>>();
+        m_answers.append(answer);
+        app->permission(*page(id), origin, permission, [answer](bool allowed) { *answer = allowed; });
+        return *answer;
+    }
+    std::optional<bool> lastAnswer() const { return *m_answers.last(); }
+
+    QTemporaryDir folder;
+    EngineLog log; ///< Outlives the app.
+    QList<QUrl> launched;
+    int quits = 0;
+    std::unique_ptr<HubApp> app;
+
+private:
+    QList<std::shared_ptr<std::optional<bool>>> m_answers;
+};
+
+const QUrl OneHome(u"https://one.example.com/"_s);
+
+#ifdef COMMSHUB_DBUS
+/** org.freedesktop.Notifications as a desktop offers it, on a connection of its own. */
+class NotificationServer : public QObject
+{
+    Q_OBJECT
+    Q_CLASSINFO("D-Bus Interface", "org.freedesktop.Notifications")
+
+public:
+    explicit NotificationServer(bool markup) : m_markup(markup), m_bus(QDBusConnection::connectToBus(QDBusConnection::SessionBus, u"server"_s))
+    {
+        m_bus.registerObject(u"/org/freedesktop/Notifications"_s, this, QDBusConnection::ExportAllSlots | QDBusConnection::ExportAllSignals);
+        registered = m_bus.registerService(u"org.freedesktop.Notifications"_s);
+    }
+    ~NotificationServer() override
+    {
+        m_bus.unregisterService(u"org.freedesktop.Notifications"_s);
+        m_bus.unregisterObject(u"/org/freedesktop/Notifications"_s);
+        m_bus = QDBusConnection(QString());
+        QDBusConnection::disconnectFromBus(u"server"_s);
+    }
+
+    bool registered = false;
+    QStringList titles;
+    QStringList bodies;
+    QList<uint> replaced;
+    QList<uint> withdrawn;
+    uint lastId = 0;
+
+public slots:
+    QStringList GetCapabilities() { return m_markup ? QStringList { u"body"_s, u"body-markup"_s, u"actions"_s } : QStringList { u"body"_s }; }
+    uint Notify(const QString&, uint replaces, const QString&, const QString& title, const QString& body, const QStringList&, const QVariantMap&, int)
+    {
+        titles.append(title);
+        bodies.append(body);
+        replaced.append(replaces);
+        lastId = replaces ? replaces : lastId + 1;
+        return lastId;
+    }
+    void CloseNotification(uint id) { withdrawn.append(id); }
+
+signals:
+    void ActionInvoked(uint id, const QString& action);
+    void NotificationClosed(uint id, uint reason);
+
+private:
+    bool m_markup;
+    QDBusConnection m_bus;
+};
+#endif
+
+#ifdef COMMSHUB_DBUS
+/** The part of a desktop that offers a tray. Runs in a process of its own. */
+class TrayHost : public QObject
+{
+    Q_OBJECT
+    Q_CLASSINFO("D-Bus Interface", "org.kde.StatusNotifierWatcher")
+    Q_PROPERTY(bool IsStatusNotifierHostRegistered READ isHostRegistered CONSTANT)
+    Q_PROPERTY(int ProtocolVersion READ protocolVersion CONSTANT)
+
+public:
+    bool isHostRegistered() const { return true; }
+    int protocolVersion() const { return 0; }
+public slots:
+    void RegisterStatusNotifierItem(const QString&) {}
+};
+
+int runTrayHost(int argc, char** argv)
+{
+    QCoreApplication app(argc, argv);
+    TrayHost host;
+    QDBusConnection bus = QDBusConnection::sessionBus();
+    if (!bus.registerObject(u"/StatusNotifierWatcher"_s, &host, QDBusConnection::ExportAllContents) || !bus.registerService(u"org.kde.StatusNotifierWatcher"_s)) { return 1; }
+    std::puts("ready");
+    std::fflush(stdout);
+    return QCoreApplication::exec();
+}
+#endif
+
+/** Serves scripted answers over TLS on 127.0.0.1 with a certificate made for this run. */
+class TlsServer
+{
+public:
+    /** False when the openssl program is missing. */
+    bool start()
+    {
+        const QString key = m_folder.filePath(u"key.pem"_s);
+        const QString certificate = m_folder.filePath(u"cert.pem"_s);
+        QProcess openssl;
+        openssl.start(u"openssl"_s, { u"req"_s, u"-x509"_s, u"-newkey"_s, u"rsa:2048"_s, u"-nodes"_s, u"-days"_s, u"2"_s, u"-subj"_s, u"/CN=localhost"_s,
+                                      u"-addext"_s, u"subjectAltName=DNS:localhost,IP:127.0.0.1"_s, u"-keyout"_s, key, u"-out"_s, certificate });
+        if (!openssl.waitForFinished(30000) || openssl.exitCode() != 0) { return false; }
+        QFile keyFile(key);
+        QFile certificateFile(certificate);
+        if (!keyFile.open(QIODevice::ReadOnly) || !certificateFile.open(QIODevice::ReadOnly)) { return false; }
+        m_certificate = QSslCertificate(certificateFile.readAll());
+        QSslConfiguration configuration = QSslConfiguration::defaultConfiguration();
+        configuration.setLocalCertificate(m_certificate);
+        configuration.setPrivateKey(QSslKey(keyFile.readAll(), QSsl::Rsa));
+        m_server.setSslConfiguration(configuration);
+        QObject::connect(&m_server, &QTcpServer::pendingConnectionAvailable, &m_server, [this]()
+        {
+            while (QTcpSocket* socket = m_server.nextPendingConnection())
+            {
+                QObject::connect(socket, &QTcpSocket::readyRead, &m_server, [this, socket]()
+                {
+                    if (!socket->peek(8192).contains("\r\n\r\n")) { return; }
+                    const QByteArray path = socket->readLine().split(' ').value(1);
+                    socket->readAll();
+                    requests.append(QString::fromLatin1(path));
+                    socket->write(answers.value(QString::fromLatin1(path), "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n"));
+                    socket->disconnectFromHost();
+                });
+            }
+        });
+        return !m_certificate.isNull() && m_server.listen(QHostAddress::LocalHost);
+    }
+
+    QUrl url(const QString& path) const { return QUrl(u"https://localhost:%1%2"_s.arg(QString::number(m_server.serverPort()), path)); }
+
+    static QByteArray ok(const QByteArray& body)
+    {
+        return "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
+    }
+    static QByteArray redirect(const QByteArray& target)
+    {
+        return "HTTP/1.1 302 Found\r\nLocation: " + target + "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    }
+
+    void trust() const
+    {
+        QSslConfiguration configuration = QSslConfiguration::defaultConfiguration();
+        configuration.addCaCertificate(m_certificate);
+        QSslConfiguration::setDefaultConfiguration(configuration);
+    }
+
+    QHash<QString, QByteArray> answers;
+    QStringList requests;
+
+private:
+    QTemporaryDir m_folder;
+    QSslCertificate m_certificate;
+    QSslServer m_server;
+};
+
+} // namespace
+
+class TestAppHub : public QObject
+{
+    Q_OBJECT
+
+private slots:
+    void cleanup() { QCOMPARE(openQuestions().size(), 0); }
+
+    // Small classes
+    void quotesExec_data();
+    void quotesExec();
+    void writesAutostart();
+    void findsFreeDownloadNames();
+    void escapesNotificationBodies();
+    void comparesVersions();
+    void acceptsOnlyReleasePages_data();
+    void acceptsOnlyReleasePages();
+    void readsReleases();
+    void updateNeedsHttpsAndTrust();
+    void updateFollowsOnlySafeRedirects();
+    void measuresMemory();
+    void readsOwnMemory();
+    void limitsPopups();
+    void decidesPermissions();
+    void runsOnce();
+    void ignoresOtherMessages();
+    void survivesStaleSocket();
+    void opensLinksOnlyByTheRules();
+    void answersPromptsOnce();
+    void notifiesOverDBus();
+    void notifierStaysBounded();
+
+    // The app
+    void loadsTheSelectedApp();
+    void closingWithoutTrayQuits();
+    void hiddenStartWithoutTrayStaysReachable();
+    void livesInTheTray();
+    void selectionSurvivesRestart();
+    void opensOwnPopups();
+    void sendsOtherSitesToTheBrowser();
+    void judgesTheFirstAddressOfAnEmptyPopup();
+    void closesPopupsWithTheirApp();
+    void limitsPopupsOfAnApp();
+    void letsOwnSiteUseTheCamera();
+    void asksForOtherSites();
+    void remembersABlock();
+    void withdrawsQuestionsOnNavigation();
+    void alwaysAsksForTheScreen();
+    void backgroundAppsCannotAsk();
+    void setsUpUploadedIcons();
+    void countsOnlyOwnNotifications();
+    void countsUnreadInTitles();
+    void downloadsKeepAnAppAwake();
+    void saveAsCanBeCancelled();
+    void savesApps();
+    void removesApps();
+    void hidesBuiltInApps();
+    void asksBeforeClosingPopupsForSleep();
+    void refusesSleepWithAnUnsavedPopup();
+    void handlesShortcuts();
+    void clearsTheSearchOfAHiddenPage();
+    void refusesDockWithoutAWindowSystemForIt();
+    void switchesToTheDockAndBack();
+    void keepsSettingsWithTheirOwnActions();
+    void endsWithEverythingOpen();
+    void endsWhileSaveAsIsOpen();
+};
+
+// ------------------------------------------------------------------------------------------------------- small classes
+
+void TestAppHub::quotesExec_data()
+{
+    QTest::addColumn<QString>("path");
+    QTest::addColumn<QString>("quoted");
+    QTest::newRow("plain") << u"/opt/hub/hub"_s << u"\"/opt/hub/hub\""_s;
+    QTest::newRow("space") << u"/opt/comms hub/hub"_s << u"\"/opt/comms hub/hub\""_s;
+    QTest::newRow("quote") << u"/a\"b"_s << u"\"/a\\\\\"b\""_s;
+    QTest::newRow("dollar and backtick") << u"/a$HOME`id`"_s << u"\"/a\\\\$HOME\\\\`id\\\\`\""_s;
+    QTest::newRow("backslash") << u"/a\\b"_s << u"\"/a\\\\\\\\b\""_s;
+    QTest::newRow("percent") << u"/a%fb"_s << u"\"/a%%fb\""_s;
+    QTest::newRow("line break") << u"/a\nExec=evil"_s << QString();
+}
+
+void TestAppHub::quotesExec()
+{
+    QFETCH(QString, path);
+    QFETCH(QString, quoted);
+    QCOMPARE(autostart::quoteExecArgument(path), quoted);
+}
+
+void TestAppHub::writesAutostart()
+{
+#ifdef Q_OS_WIN
+    QCOMPARE(autostart::runCommand(u"C:/Program Files/Comms Hub/comms-hub.exe"_s), u"\"C:\\Program Files\\Comms Hub\\comms-hub.exe\" --hidden"_s);
+#else
+    // main() points the configuration folder at a temporary one.
+    QVERIFY(!autostart::isEnabled());
+    QCOMPARE(autostart::setEnabled(true, u"/opt/comms hub/comms-hub"_s), QString());
+    QVERIFY(autostart::isEnabled());
+    QFile file(QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation) + u"/autostart/com.garyyang.commshub.native.desktop"_s);
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    const QByteArrayList lines = file.readAll().split('\n');
+    QCOMPARE(lines.first(), "[Desktop Entry]");
+    QVERIFY(lines.contains("Exec=\"/opt/comms hub/comms-hub\" --hidden"));
+    QVERIFY(!autostart::setEnabled(true, u"/opt/a\nb"_s).isEmpty());
+    QCOMPARE(autostart::setEnabled(false), QString());
+    QVERIFY(!autostart::isEnabled());
+    QCOMPARE(autostart::setEnabled(false), QString());
+#endif
+}
+
+void TestAppHub::findsFreeDownloadNames()
+{
+    QStringList taken { u"/d/a.txt"_s, u"/d/a (1).txt"_s };
+    const auto isTaken = [&](const QString& path) { return taken.contains(path); };
+    QCOMPARE(uniqueDownloadPath(u"/d"_s, u"b.txt"_s, isTaken), u"/d/b.txt"_s);
+    QCOMPARE(uniqueDownloadPath(u"/d"_s, u"a.txt"_s, isTaken), u"/d/a (2).txt"_s);
+    QCOMPARE(uniqueDownloadPath(u"/d"_s, u"a.txt"_s, [](const QString&) { return true; }), QString());
+
+    // Two downloads that start before either has written anything must not get one name.
+    QTemporaryDir folder;
+    Downloads downloads;
+    downloads.setFolder(folder.path());
+    QObject page;
+    const QString first = downloads.choosePath(&page, u"one"_s, u"report.pdf"_s, false, nullptr);
+    const QString second = downloads.choosePath(&page, u"one"_s, u"report.pdf"_s, false, nullptr);
+    QCOMPARE(QFileInfo(first).fileName(), u"report.pdf"_s);
+    QCOMPARE(QFileInfo(second).fileName(), u"report (1).pdf"_s);
+    const QString hostile = downloads.choosePath(&page, u"one"_s, u"../../.bashrc"_s, false, nullptr);
+    QCOMPARE(QFileInfo(hostile).absolutePath(), QFileInfo(folder.path()).absoluteFilePath());
+}
+
+void TestAppHub::escapesNotificationBodies()
+{
+    QCOMPARE(Notifier::bodyFor(u"<a href=\"x\">&</a>"_s, true), u"&lt;a href=&quot;x&quot;&gt;&amp;&lt;/a&gt;"_s);
+    QCOMPARE(Notifier::bodyFor(u"a < b"_s, false), u"a < b"_s);
+}
+
+void TestAppHub::comparesVersions()
+{
+    QCOMPARE(compareVersions(u"v2.0.1"_s, u"2.0.0"_s), 1);
+    QCOMPARE(compareVersions(u"2.0"_s, u"2.0.0"_s), 0);
+    QCOMPARE(compareVersions(u"1.10.0"_s, u"1.9.9"_s), 1);
+    QCOMPARE(compareVersions(u"1.9.9"_s, u"1.10.0"_s), -1);
+}
+
+void TestAppHub::acceptsOnlyReleasePages_data()
+{
+    QTest::addColumn<QString>("address");
+    QTest::addColumn<bool>("accepted");
+    QTest::newRow("tag") << u"https://github.com/ZevosSky/Comms-hub2/releases/tag/v2.1.0"_s << true;
+    QTest::newRow("http") << u"http://github.com/ZevosSky/Comms-hub2/releases/tag/v2.1.0"_s << false;
+    QTest::newRow("other repository") << u"https://github.com/ZevosSky/other/releases/tag/v2"_s << false;
+    QTest::newRow("climbs out") << u"https://github.com/ZevosSky/Comms-hub2/releases/../../evil"_s << false;
+    QTest::newRow("encoded climb") << u"https://github.com/ZevosSky/Comms-hub2/releases/%2e%2e/%2e%2e/evil"_s << false;
+    QTest::newRow("look-alike host") << u"https://github.com.evil.example/ZevosSky/Comms-hub2/releases/tag/v2"_s << false;
+    QTest::newRow("user name") << u"https://github.com@evil.example/ZevosSky/Comms-hub2/releases/tag/v2"_s << false;
+    QTest::newRow("port") << u"https://github.com:8443/ZevosSky/Comms-hub2/releases/tag/v2"_s << false;
+}
+
+void TestAppHub::acceptsOnlyReleasePages()
+{
+    QFETCH(QString, address);
+    QFETCH(bool, accepted);
+    QCOMPARE(isReleasePage(QUrl(address)), accepted);
+}
+
+void TestAppHub::readsReleases()
+{
+    const auto json = [](const QString& tag, const QString& page)
+    {
+        return QJsonDocument(QJsonObject { { u"tag_name"_s, tag }, { u"html_url"_s, page } }).toJson();
+    };
+    const QString good = u"https://github.com/ZevosSky/Comms-hub2/releases/tag/v2.1.0"_s;
+    ReleaseAnswer answer = readRelease(json(u"v2.1.0"_s, good), u"2.0.0"_s);
+    QCOMPARE(answer.info.status, UpdateInfo::Status::Available);
+    QCOMPARE(answer.info.latestVersion, u"2.1.0"_s);
+    QCOMPARE(answer.page, QUrl(good));
+    QCOMPARE(readRelease(json(u"v2.0.0"_s, good), u"2.0.0"_s).info.status, UpdateInfo::Status::UpToDate);
+    QVERIFY(readRelease(json(u"v9.0.0"_s, u"https://evil.example/x"_s), u"2.0.0"_s).page.isEmpty());
+    QCOMPARE(readRelease("not json", u"2.0.0"_s).info.status, UpdateInfo::Status::Failed);
+    QCOMPARE(readRelease(json(u"latest"_s, good), u"2.0.0"_s).info.status, UpdateInfo::Status::Failed);
+}
+
+void TestAppHub::updateNeedsHttpsAndTrust()
+{
+    UpdateChecker plain(nullptr, QUrl(u"http://127.0.0.1:9/"_s));
+    plain.check();
+    QCOMPARE(plain.info().status, UpdateInfo::Status::Failed);
+
+    TlsServer server;
+    if (!server.start()) { QSKIP("needs the openssl program"); }
+    server.answers.insert(u"/latest"_s, TlsServer::ok(R"({"tag_name":"v99.0.0"})"));
+    UpdateChecker untrusted(nullptr, server.url(u"/latest"_s));
+    untrusted.check();
+    QCOMPARE(untrusted.info().status, UpdateInfo::Status::Checking);
+    QTRY_COMPARE(untrusted.info().status, UpdateInfo::Status::Failed);
+    QVERIFY2(server.requests.isEmpty(), "a request was sent to a server with an unknown certificate");
+
+    // Destroyed in the middle of a check: the sanitizers watch this.
+    auto abandoned = std::make_unique<UpdateChecker>(nullptr, server.url(u"/latest"_s));
+    abandoned->check();
+    abandoned.reset();
+    QTest::qWait(100); // Qt ends the request's thread in its own time.
+}
+
+void TestAppHub::updateFollowsOnlySafeRedirects()
+{
+    TlsServer server;
+    if (!server.start()) { QSKIP("needs the openssl program"); }
+    const QSslConfiguration before = QSslConfiguration::defaultConfiguration();
+    server.trust();
+    const auto restore = qScopeGuard([&]() { QSslConfiguration::setDefaultConfiguration(before); });
+
+    const QByteArray release = R"({"tag_name":"v99.0.0","html_url":"https://github.com/ZevosSky/Comms-hub2/releases/tag/v99.0.0"})";
+    server.answers.insert(u"/latest"_s, TlsServer::ok(release));
+    server.answers.insert(u"/moved"_s, TlsServer::redirect(server.url(u"/latest"_s).toEncoded()));
+    // Both targets would answer well, so only the rule about redirects can refuse them.
+    QTcpServer plain;
+    connect(&plain, &QTcpServer::newConnection, &plain, [&]()
+    {
+        QTcpSocket* socket = plain.nextPendingConnection();
+        connect(socket, &QTcpSocket::readyRead, socket, [socket, release]() { socket->readAll(); socket->write(TlsServer::ok(release)); socket->disconnectFromHost(); });
+    });
+    QVERIFY(plain.listen(QHostAddress::LocalHost));
+    server.answers.insert(u"/plain"_s, TlsServer::redirect("http://localhost:" + QByteArray::number(plain.serverPort()) + "/latest"));
+    QUrl other = server.url(u"/latest"_s);
+    other.setHost(u"127.0.0.1"_s);
+    server.answers.insert(u"/other"_s, TlsServer::redirect(other.toEncoded()));
+    server.answers.insert(u"/huge"_s, TlsServer::ok(QByteArray(UpdateChecker::MaxReplyBytes + 1, ' ')));
+
+    const auto outcome = [&](const QString& path)
+    {
+        UpdateChecker checker(nullptr, server.url(path));
+        checker.check();
+        if (!QTest::qWaitFor([&]() { return checker.info().status != UpdateInfo::Status::Checking; }, 10000)) { return UpdateInfo::Status::Checking; }
+        return checker.info().status;
+    };
+    QCOMPARE(outcome(u"/latest"_s), UpdateInfo::Status::Available);
+    QCOMPARE(outcome(u"/moved"_s), UpdateInfo::Status::Available);
+    QCOMPARE(outcome(u"/plain"_s), UpdateInfo::Status::Failed);
+    QCOMPARE(outcome(u"/other"_s), UpdateInfo::Status::Failed);
+    QCOMPARE(outcome(u"/huge"_s), UpdateInfo::Status::Failed);
+}
+
+void TestAppHub::measuresMemory()
+{
+    const QHash<qint64, qint64> sizes { { 1, 10 }, { 2, 100 }, { 3, 1000 }, { 4, 10000 } };
+    MemoryRequest request;
+    request.services = { { u"one"_s, { 2, 3 } }, { u"two"_s, { 3, 99 } } };
+    request.shared = { 4 };
+    const MemorySample sample = measureMemory(request, 1, [&](qint64 pid) { return sizes.value(pid, -1); });
+    QCOMPARE(sample.services.value(u"one"_s), 1100);
+    QCOMPARE(sample.services.value(u"two"_s), 1000);
+    QCOMPARE(sample.total, 11110); // The shared page process counts once.
+    QCOMPARE(sample.shell, 10010);
+}
+
+void TestAppHub::readsOwnMemory()
+{
+    QCOMPARE_GT(processMemory(QCoreApplication::applicationPid()), 1024 * 1024);
+    QCOMPARE(processMemory(-1), -1);
+}
+
+void TestAppHub::limitsPopups()
+{
+    PopupGate gate;
+    for (int i = 0; i < PopupGate::MaxOpen; ++i) { QVERIFY(gate.admit(u"one"_s, i)); }
+    QVERIFY(!gate.admit(u"one"_s, 10));
+    QVERIFY(gate.admit(u"two"_s, 10)); // Each app has its own limits.
+    for (int i = 0; i < PopupGate::MaxOpen; ++i)
+    {
+        gate.release(u"one"_s);
+        QVERIFY(gate.admit(u"one"_s, 20 + i));
+    }
+    gate.release(u"one"_s);
+    QVERIFY2(!gate.admit(u"one"_s, 100), "more than 10 windows in 30 seconds");
+    QVERIFY(gate.admit(u"one"_s, 40000));
+}
+
+void TestAppHub::decidesPermissions()
+{
+    const QString own = u"https://one.example.com"_s;
+    using enum PermissionVerdict;
+    QCOMPARE(decidePermission(Permission::Camera, own, true, {}), Allow);
+    QCOMPARE(decidePermission(Permission::Camera, own, true, { { u"camera"_s, false } }), Deny);
+    QCOMPARE(decidePermission(Permission::Camera, own, false, {}), Ask);
+    QCOMPARE(decidePermission(Permission::Camera, own, false, { { u"camera"_s, true } }), Allow);
+    // Both halves are needed; one remembered Block is enough to refuse.
+    QCOMPARE(decidePermission(Permission::CameraAndMicrophone, own, false, { { u"camera"_s, true } }), Ask);
+    QCOMPARE(decidePermission(Permission::CameraAndMicrophone, own, true, { { u"microphone"_s, false } }), Deny);
+    QCOMPARE(decidePermission(Permission::ScreenCapture, own, true, { { u"screen"_s, true } }), Ask);
+    QCOMPARE(decidePermission(Permission::Notifications, own, true, {}), Allow);
+    QCOMPARE(decidePermission(Permission::Notifications, own, false, {}), Deny);
+    QCOMPARE(decidePermission(Permission::ClipboardRead, own, true, {}), Deny);
+    QCOMPARE(decidePermission(Permission::Camera, {}, true, {}), Deny);
+}
+
+void TestAppHub::runsOnce()
+{
+    QTemporaryDir folder;
+    SingleInstance first(folder.path());
+    QCOMPARE(first.claim(), SingleInstance::Role::Primary);
+    QSignalSpy shown(&first, &SingleInstance::showRequested);
+
+    // The second copy waits for its answer, so it needs a thread while this one serves the socket.
+    std::unique_ptr<QThread> second(QThread::create([&]()
+    {
+        SingleInstance other(folder.path());
+        if (other.claim() == SingleInstance::Role::Secondary) { QThread::currentThread()->setObjectName(u"secondary"_s); }
+    }));
+    second->start();
+    QTRY_VERIFY(second->isFinished());
+    QCOMPARE(second->objectName(), u"secondary"_s);
+    QTRY_COMPARE(shown.size(), 1);
+
+    QTemporaryDir elsewhere;
+    SingleInstance other(elsewhere.path());
+    QCOMPARE(other.claim(), SingleInstance::Role::Primary);
+}
+
+void TestAppHub::ignoresOtherMessages()
+{
+    QTemporaryDir folder;
+    SingleInstance instance(folder.path());
+    QCOMPARE(instance.claim(), SingleInstance::Role::Primary);
+    QSignalSpy shown(&instance, &SingleInstance::showRequested);
+    for (const QByteArray& message : { QByteArray("show me\n"), QByteArray("open https://evil.example\n"), QByteArray("SHOW\n"), QByteArray(100000, 'a') })
+    {
+        QLocalSocket socket;
+        socket.connectToServer(instance.serverName());
+        QTRY_COMPARE(socket.state(), QLocalSocket::ConnectedState);
+        socket.write(message);
+        QTRY_COMPARE(socket.state(), QLocalSocket::UnconnectedState); // Thrown out.
+    }
+    // One that says nothing is thrown out as well.
+    QLocalSocket silent;
+    silent.connectToServer(instance.serverName());
+    QTRY_COMPARE(silent.state(), QLocalSocket::ConnectedState);
+    QTRY_COMPARE(silent.state(), QLocalSocket::UnconnectedState);
+    QCOMPARE(shown.size(), 0);
+}
+
+void TestAppHub::survivesStaleSocket()
+{
+#ifdef Q_OS_WIN
+    QSKIP("Windows removes a pipe with its process");
+#else
+    QTemporaryDir folder;
+    QString name;
+    {
+        SingleInstance probe(folder.path());
+        name = probe.serverName();
+    }
+    // A socket file nobody listens on, as a crash leaves it.
+    const int socket = ::socket(AF_UNIX, SOCK_STREAM, 0);
+    sockaddr_un address {};
+    address.sun_family = AF_UNIX;
+    const QByteArray path = QFile::encodeName(name);
+    QVERIFY(path.size() < static_cast<qsizetype>(sizeof(address.sun_path)));
+    std::copy(path.cbegin(), path.cend(), address.sun_path);
+    QCOMPARE(::bind(socket, reinterpret_cast<const sockaddr*>(&address), sizeof(address)), 0);
+    ::close(socket);
+    QVERIFY(QFileInfo::exists(name));
+
+    SingleInstance instance(folder.path());
+    QCOMPARE(instance.claim(), SingleInstance::Role::Primary);
+    QLocalSocket client;
+    client.connectToServer(name);
+    QTRY_COMPARE(client.state(), QLocalSocket::ConnectedState);
+    // Only this user may talk to it.
+    QCOMPARE(QFile::permissions(name) & (QFile::ReadGroup | QFile::WriteGroup | QFile::ReadOther | QFile::WriteOther), QFile::Permissions());
+#endif
+}
+
+void TestAppHub::opensLinksOnlyByTheRules()
+{
+    Prompts prompts;
+    QList<QUrl> launched;
+    LinkOpener opener(prompts, [&](const QUrl& url) { launched.append(url); return true; });
+    QSignalSpy refused(&opener, &LinkOpener::refused);
+    using Outcome = LinkOpener::Outcome;
+
+    const LinkOpener::Context one { u"one"_s, u"One"_s, {} };
+    QCOMPARE(opener.open(QUrl(u"https://example.com/"_s), one), Outcome::Opened);
+    QCOMPARE(opener.open(QUrl(u"file:///etc/passwd"_s), one), Outcome::Blocked);
+    QCOMPARE(opener.open(QUrl(u"javascript:alert(1)"_s), one), Outcome::Blocked);
+    QCOMPARE(refused.size(), 1); // A flood of refusals is one message.
+
+    QCOMPARE(opener.open(QUrl(u"https://example.com/2"_s), one), Outcome::Opened);
+    QCOMPARE(opener.open(QUrl(u"https://example.com/3"_s), one), Outcome::Opened);
+    QCOMPARE(opener.open(QUrl(u"https://example.com/4"_s), one), Outcome::Dropped);
+    QCOMPARE(opener.open(QUrl(u"https://example.com/5"_s), { u"two"_s, u"Two"_s, {} }), Outcome::Opened);
+    QCOMPARE(launched.size(), 4);
+
+    // An unknown app link asks, and Cancel is the default.
+    const QUrl unknown(u"someapp://join/1"_s);
+    QCOMPARE(opener.open(unknown, one), Outcome::Asking);
+    QCOMPARE(opener.open(unknown, one), Outcome::Dropped); // One question at a time.
+    QTRY_COMPARE(openQuestions().size(), 1);
+    QCOMPARE(openQuestions().first()->defaultButton()->text(), u"Cancel"_s);
+    QVERIFY(press(u"Cancel"_s));
+    QCOMPARE(launched.size(), 4);
+    QCOMPARE(opener.open(unknown, one), Outcome::Asking);
+    QVERIFY(press(u"Open"_s));
+    QCOMPARE(launched.last(), unknown);
+    QTRY_COMPARE(openQuestions().size(), 0);
+}
+
+void TestAppHub::answersPromptsOnce()
+{
+    Prompts prompts;
+    Question question;
+    question.text = u"<b>Text</b>"_s;
+    question.buttons = { u"Yes"_s, u"No"_s };
+    question.safeButton = 1;
+    QList<int> answers;
+    const auto note = [&](const Answer& answer) { answers.append(answer.button); };
+
+    // Losing its parent window is the safe answer.
+    auto parent = std::make_unique<QWidget>();
+    QPointer<QMessageBox> box = prompts.ask(parent.get(), question, this, note);
+    QVERIFY(box);
+    QCOMPARE(box->textFormat(), Qt::PlainText);
+    parent.reset();
+    QTRY_COMPARE(answers, QList<int> { 1 });
+
+    // A context that is gone gets no answer, and neither does anyone after discardAll().
+    auto context = std::make_unique<QObject>();
+    box = prompts.ask(nullptr, question, context.get(), note);
+    context.reset();
+    if (box) { box->reject(); }
+    prompts.ask(nullptr, question, this, note);
+    prompts.discardAll();
+    QTRY_COMPARE(openQuestions().size(), 0);
+    QCOMPARE(answers.size(), 1);
+    QCOMPARE(prompts.openCount(), 0);
+
+    // A page cannot bury the user in questions.
+    answers.clear();
+    for (int i = 0; i < 20; ++i) { prompts.ask(nullptr, question, this, note); }
+    QCOMPARE_LE(prompts.openCount(), 6);
+    QCOMPARE(answers.size(), 20 - prompts.openCount());
+    prompts.discardAll();
+    QTRY_COMPARE(openQuestions().size(), 0);
+}
+
+void TestAppHub::notifiesOverDBus()
+{
+#ifdef COMMSHUB_DBUS
+    if (!QDBusConnection::sessionBus().isConnected()) { QSKIP("needs the dbus-daemon program"); }
+    NotificationServer server(true);
+    QVERIFY(server.registered);
+    Notifier notifier(nullptr);
+    int clicks = 0;
+    int closes = 0;
+    const auto toast = [&](const QString& tag, const QString& body)
+    {
+        return Toast { u"one"_s, tag, u"One"_s, body, false, [&]() { ++clicks; }, [&]() { ++closes; } };
+    };
+    notifier.show(toast(u"chat"_s, u"<img src=x>"_s));
+    QTRY_COMPARE(server.bodies.size(), 1);
+    QCOMPARE(server.bodies.first(), u"&lt;img src=x&gt;"_s);
+    QTRY_COMPARE(notifier.trackedCount(), 1);
+
+    // The same tag replaces, a click is delivered once, and an unknown id is nobody's.
+    notifier.show(toast(u"chat"_s, u"second"_s));
+    QTRY_COMPARE(server.bodies.size(), 2);
+    QCOMPARE(server.replaced.last(), server.lastId);
+    QCOMPARE(notifier.trackedCount(), 1);
+    emit server.ActionInvoked(server.lastId + 7, u"default"_s);
+    emit server.ActionInvoked(server.lastId, u"default"_s);
+    emit server.ActionInvoked(server.lastId, u"default"_s);
+    QTRY_COMPARE(clicks, 1);
+    QCOMPARE(notifier.trackedCount(), 0);
+
+    notifier.show(toast({}, u"third"_s));
+    QTRY_COMPARE(notifier.trackedCount(), 1);
+    emit server.NotificationClosed(server.lastId, 2);
+    QTRY_COMPARE(closes, 1);
+    QCOMPARE(notifier.trackedCount(), 0);
+
+    notifier.show(toast({}, u"fourth"_s));
+    QTRY_COMPARE(notifier.trackedCount(), 1);
+    notifier.forget(u"one"_s);
+    QCOMPARE(notifier.trackedCount(), 0);
+    QTRY_VERIFY(server.withdrawn.contains(server.lastId));
+    QCOMPARE(clicks, 1);
+#else
+    QSKIP("built without D-Bus");
+#endif
+}
+
+void TestAppHub::notifierStaysBounded()
+{
+#ifdef COMMSHUB_DBUS
+    if (!QDBusConnection::sessionBus().isConnected()) { QSKIP("needs the dbus-daemon program"); }
+    NotificationServer server(false);
+    Notifier notifier(nullptr);
+    for (int i = 0; i < 100; ++i) { notifier.show({ u"one"_s, {}, u"One"_s, u"waiting"_s, false, {}, {} }); }
+    QCOMPARE_LE(notifier.trackedCount(), 20);
+    QTRY_VERIFY(!server.bodies.isEmpty());
+    for (int i = 0; i < 80; ++i)
+    {
+        const qsizetype before = server.bodies.size();
+        notifier.show({ u"one"_s, {}, u"One"_s, u"a < b"_s, false, {}, {} });
+        QTRY_VERIFY(server.bodies.size() > before);
+    }
+    QCOMPARE(server.bodies.last(), u"a < b"_s); // This server does not read markup.
+    QTRY_COMPARE(notifier.trackedCount(), 50);
+#else
+    QSKIP("built without D-Bus");
+#endif
+}
+
+// ------------------------------------------------------------------------------------------------------------- the app
+
+void TestAppHub::loadsTheSelectedApp()
+{
+    Fixture hub;
+    QVERIFY(hub.app->mainWindow()->isVisible());
+    QVERIFY(hub.page(u"one"_s));
+    QCOMPARE(hub.page(u"one"_s)->loads, QList<QUrl> { OneHome });
+    QVERIFY(!hub.page(u"two"_s));
+    QVERIFY(hub.app->mainWindow()->isAncestorOf(hub.page(u"one"_s)->widget()));
+
+    hub.app->selectService(u"two"_s);
+    QTRY_VERIFY(hub.page(u"two"_s));
+    QTRY_VERIFY(hub.app->mainWindow()->isAncestorOf(hub.page(u"two"_s)->widget()));
+    QVERIFY(!hub.app->mainWindow()->isAncestorOf(hub.page(u"one"_s)->widget()) || !hub.page(u"one"_s)->widget()->isVisible());
+}
+
+void TestAppHub::closingWithoutTrayQuits()
+{
+    Fixture hub([](HubConfig& config) { config.settings.closeToTray = true; });
+    hub.app->mainWindow()->close();
+    QTRY_COMPARE(hub.quits, 1); // Hiding it would leave a program nobody can reach.
+}
+
+void TestAppHub::hiddenStartWithoutTrayStaysReachable()
+{
+    if (QGuiApplication::platformName() != "offscreen"_L1) { QSKIP("this desktop may have a tray"); }
+    Fixture hub({}, true, true);
+    QVERIFY(!hub.app->mainWindow()->isVisible());
+    // No tray shows up, so the window goes to the taskbar instead of nowhere.
+    QTRY_VERIFY(hub.app->mainWindow()->isVisible());
+    QVERIFY(hub.app->mainWindow()->isMinimized());
+    hub.app->reveal();
+    QVERIFY(!hub.app->mainWindow()->isMinimized());
+    hub.app->mainWindow()->close();
+    QTRY_COMPARE(hub.quits, 1);
+}
+
+void TestAppHub::livesInTheTray()
+{
+#ifdef COMMSHUB_DBUS
+    if (QGuiApplication::platformName() != "xcb"_L1 || !QDBusConnection::sessionBus().isConnected()) { QSKIP("needs X11 and the dbus-daemon program"); }
+    // A program of its own, because Qt asks the tray with calls that wait for the answer.
+    QProcess tray;
+    tray.start(QCoreApplication::applicationFilePath(), { u"--tray"_s });
+    QVERIFY(tray.waitForReadyRead(10000));
+    {
+        Fixture hub([](HubConfig& config) { config.settings.closeToTray = true; }, true, true);
+        QTest::qWait(500);
+        QVERIFY(!hub.app->mainWindow()->isVisible());
+        QVERIFY(hub.page(u"one"_s)); // It works in the background.
+        hub.app->reveal();
+        QVERIFY(hub.app->mainWindow()->isVisible());
+        hub.app->mainWindow()->close();
+        QTRY_VERIFY(!hub.app->mainWindow()->isVisible());
+        QCOMPARE(hub.quits, 0);
+
+        // The tray goes away. Closing must not hide the window any more.
+        hub.app->reveal();
+        tray.kill();
+        QVERIFY(tray.waitForFinished(5000));
+        QTRY_VERIFY(!QDBusConnection::sessionBus().interface()->isServiceRegistered(u"org.kde.StatusNotifierWatcher"_s).value());
+        hub.app->mainWindow()->close();
+        QTRY_COMPARE(hub.quits, 1);
+    }
+#else
+    QSKIP("built without D-Bus");
+#endif
+}
+
+void TestAppHub::selectionSurvivesRestart()
+{
+    Fixture hub;
+    hub.app->selectService(u"three"_s);
+    hub.app.reset();
+    ConfigStore store(hub.folder.path(), {});
+    store.load();
+    QCOMPARE(store.config().settings.activeServiceId, u"three"_s);
+}
+
+void TestAppHub::opensOwnPopups()
+{
+    Fixture hub;
+    hub.page(u"one"_s)->reportCommit(OneHome);
+    Page* popup = hub.popup(u"one"_s, QUrl(u"https://one.example.com/call"_s));
+    QVERIFY(popup);
+    QCOMPARE(hub.app->popupCount(u"one"_s), 1);
+    QCOMPARE(popup->service.id, u"one"_s); // It shares the app's session.
+    QVERIFY(popup->widget()->window()->isVisible());
+
+    // An app with a window open does not fall asleep, and the window may follow its own links.
+    popup->reportCommit(QUrl(u"https://one.example.com/call"_s));
+    QVERIFY(hub.app->allowNavigation(*popup, QUrl(u"https://elsewhere.example/"_s), true));
+
+    // window.close() closes a pop-out but never the app's own page.
+    QPointer<Page> page = popup;
+    popup->during([&]() { hub.app->closeRequested(*popup); });
+    hub.app->closeRequested(*hub.page(u"one"_s));
+    QTRY_VERIFY(!page);
+    QCOMPARE(hub.app->popupCount(u"one"_s), 0);
+    QVERIFY(hub.page(u"one"_s));
+    QCOMPARE(hub.log.views.destroyedWhileBusy, 0);
+}
+
+void TestAppHub::sendsOtherSitesToTheBrowser()
+{
+    Fixture hub;
+    hub.page(u"one"_s)->reportCommit(OneHome);
+    QVERIFY(!hub.popup(u"one"_s, QUrl(u"https://news.example.org/story"_s)));
+    QCOMPARE(hub.launched, QList<QUrl> { QUrl(u"https://news.example.org/story"_s) });
+    QVERIFY(!hub.popup(u"one"_s, QUrl(u"file:///etc/passwd"_s)));
+    QVERIFY(!hub.popup(u"one"_s, QUrl(u"javascript:alert(1)"_s)));
+    QCOMPARE(hub.launched.size(), 1);
+}
+
+void TestAppHub::judgesTheFirstAddressOfAnEmptyPopup()
+{
+    Fixture hub;
+    hub.page(u"one"_s)->reportCommit(OneHome);
+    // Many apps open an empty window first and then send it somewhere.
+    QPointer<Page> link = hub.popup(u"one"_s, QUrl(u"about:blank"_s));
+    QVERIFY(link);
+    link->reportCommit(QUrl(u"about:blank"_s));
+    bool allowed = true;
+    link->during([&]() { allowed = hub.app->allowNavigation(*link, QUrl(u"https://news.example.org/story"_s), false); });
+    QVERIFY(!allowed);
+    QCOMPARE(hub.launched, QList<QUrl> { QUrl(u"https://news.example.org/story"_s) });
+    QTRY_VERIFY(!link);
+
+    QPointer<Page> own = hub.popup(u"one"_s, QUrl());
+    QVERIFY(own);
+    QVERIFY(hub.app->allowNavigation(*own, QUrl(u"https://one.example.com/call"_s), false));
+    own->reportCommit(QUrl(u"https://one.example.com/call"_s));
+    Fixture::settle();
+    QVERIFY(own);
+    QCOMPARE(hub.log.views.destroyedWhileBusy, 0);
+}
+
+void TestAppHub::closesPopupsWithTheirApp()
+{
+    Fixture hub;
+    hub.page(u"one"_s)->reportCommit(OneHome);
+    QPointer<Page> popup = hub.popup(u"one"_s, QUrl(u"https://one.example.com/call"_s));
+    QVERIFY(popup);
+    hub.app->setServiceEnabled(u"one"_s, false);
+    QTRY_VERIFY(!popup);
+    QTRY_VERIFY(!hub.page(u"one"_s));
+    QCOMPARE(hub.app->popupCount(u"one"_s), 0);
+    QCOMPARE(hub.app->config().config().settings.activeServiceId, u"two"_s);
+
+    // A crashed pop-out goes on its own.
+    hub.page(u"two"_s)->reportCommit(QUrl(u"https://two.example.com/"_s));
+    popup = hub.popup(u"two"_s, QUrl(u"https://two.example.com/call"_s));
+    QVERIFY(popup);
+    popup->reportCrash(u"crashed"_s);
+    QTRY_VERIFY(!popup);
+    QCOMPARE(hub.app->popupCount(u"two"_s), 0);
+    QCOMPARE(hub.log.views.destroyedWhileBusy, 0);
+}
+
+void TestAppHub::limitsPopupsOfAnApp()
+{
+    Fixture hub;
+    hub.page(u"one"_s)->reportCommit(OneHome);
+    int opened = 0;
+    for (int i = 0; i < 12; ++i) { opened += hub.popup(u"one"_s, QUrl(u"https://one.example.com/%1"_s.arg(i))) ? 1 : 0; }
+    QCOMPARE(opened, 5);
+    QCOMPARE_LE(hub.launched.size(), 3); // The rest falls back to the browser, which has a limit too.
+    QVERIFY(!hub.popup(u"one"_s, QUrl(u"about:blank"_s)));
+}
+
+void TestAppHub::letsOwnSiteUseTheCamera()
+{
+    Fixture hub;
+    hub.page(u"one"_s)->reportCommit(OneHome);
+    QCOMPARE(hub.ask(u"one"_s, OneHome, Permission::CameraAndMicrophone), std::optional(true));
+    QCOMPARE(hub.app->services().state(u"one"_s).status, ServiceStatus::Active);
+    QCOMPARE(hub.ask(u"one"_s, OneHome, Permission::ClipboardRead), std::optional(false));
+    hub.app->selectService(u"two"_s);
+    // It is in a call as far as anyone knows, so it may not be put to sleep.
+    QTRY_COMPARE(hub.app->services().state(u"one"_s).protection, Protection::Capture);
+}
+
+void TestAppHub::asksForOtherSites()
+{
+    Fixture hub;
+    const QUrl other(u"https://meet.example.org/"_s);
+    QVERIFY(!hub.ask(u"one"_s, other, Permission::Camera).has_value());
+    QTRY_COMPARE(openQuestions().size(), 1);
+    QVERIFY(openQuestions().first()->informativeText().contains("https://meet.example.org"_L1));
+    QCOMPARE(openQuestions().first()->defaultButton()->text(), u"Not now"_s);
+    QVERIFY(press(u"Not now"_s));
+    QCOMPARE(hub.lastAnswer(), std::optional(false));
+    QVERIFY(hub.app->config().config().permissions.isEmpty()); // "Not now" is not remembered.
+
+    QVERIFY(!hub.ask(u"one"_s, other, Permission::Camera).has_value());
+    QVERIFY(press(u"Allow"_s));
+    QCOMPARE(hub.lastAnswer(), std::optional(true));
+    QCOMPARE(hub.ask(u"one"_s, other, Permission::Camera), std::optional(true)); // Remembered.
+    QVERIFY(!hub.ask(u"one"_s, other, Permission::Microphone).has_value());        // For the camera only.
+    QVERIFY(press(u"Not now"_s));
+    // Three questions in a minute are enough.
+    QCOMPARE(hub.ask(u"one"_s, QUrl(u"https://fourth.example/"_s), Permission::Camera), std::optional(false));
+    QTRY_COMPARE(openQuestions().size(), 0);
+}
+
+void TestAppHub::remembersABlock()
+{
+    Fixture hub;
+    const QUrl other(u"https://meet.example.org/"_s);
+    QVERIFY(!hub.ask(u"one"_s, other, Permission::Microphone).has_value());
+    QVERIFY(press(u"Block"_s));
+    QCOMPARE(hub.lastAnswer(), std::optional(false));
+    QCOMPARE(hub.ask(u"one"_s, other, Permission::CameraAndMicrophone), std::optional(false));
+    QVERIFY(hub.app->snapshot().find(u"one"_s)->hasRememberedPermissions);
+    hub.app->resetPermissions(u"one"_s);
+    QVERIFY(!hub.app->snapshot().find(u"one"_s)->hasRememberedPermissions);
+    QVERIFY(!hub.ask(u"one"_s, other, Permission::Microphone).has_value());
+    QVERIFY(press(u"Not now"_s));
+    QTRY_COMPARE(openQuestions().size(), 0);
+}
+
+void TestAppHub::withdrawsQuestionsOnNavigation()
+{
+    Fixture hub;
+    QVERIFY(!hub.ask(u"one"_s, QUrl(u"https://meet.example.org/"_s), Permission::Camera).has_value());
+    QTRY_COMPARE(openQuestions().size(), 1);
+    // Whatever page comes next must not receive an answer that was meant for this one.
+    hub.page(u"one"_s)->reportCommit(QUrl(u"https://one.example.com/next"_s));
+    QTRY_COMPARE(openQuestions().size(), 0);
+    QCOMPARE(hub.lastAnswer(), std::optional(false));
+    QVERIFY(hub.app->config().config().permissions.isEmpty());
+
+    // And the page itself may go while the question is open.
+    QVERIFY(!hub.ask(u"one"_s, QUrl(u"https://meet.example.org/"_s), Permission::Camera).has_value());
+    hub.app->removeService(u"one"_s, false);
+    QTRY_VERIFY(!hub.page(u"one"_s));
+    QTRY_COMPARE(openQuestions().size(), 0);
+    QVERIFY(!hub.lastAnswer().value_or(false));
+}
+
+void TestAppHub::alwaysAsksForTheScreen()
+{
+    Fixture hub;
+    for (int i = 0; i < 2; ++i)
+    {
+        QVERIFY(!hub.ask(u"one"_s, OneHome, Permission::ScreenCapture).has_value());
+        QTRY_COMPARE(openQuestions().size(), 1);
+        QVERIFY(!openQuestions().first()->checkBox());
+        QCOMPARE(openQuestions().first()->defaultButton()->text(), u"Don't share"_s);
+        QVERIFY(press(u"Share"_s));
+        QCOMPARE(hub.lastAnswer(), std::optional(true));
+        QTRY_COMPARE(openQuestions().size(), 0);
+    }
+}
+
+void TestAppHub::backgroundAppsCannotAsk()
+{
+    Fixture hub;
+    const QUrl other(u"https://meet.example.org/"_s);
+    hub.app->selectService(u"two"_s);
+    QVERIFY(hub.page(u"one"_s));
+    QCOMPARE(hub.ask(u"one"_s, other, Permission::Camera), std::optional(false));
+    QCOMPARE(hub.ask(u"one"_s, OneHome, Permission::ScreenCapture), std::optional(false));
+    QCOMPARE(openQuestions().size(), 0);
+    QVERIFY(hub.app->config().config().permissions.isEmpty());
+
+    hub.app->mainWindow()->hide();
+    QCOMPARE(hub.ask(u"two"_s, other, Permission::Camera), std::optional(false));
+    hub.app->reveal();
+    // The refusals did not use up the app's questions, and nothing keeps it from asking in front.
+    hub.app->selectService(u"one"_s);
+    QVERIFY(!hub.ask(u"one"_s, other, Permission::Camera).has_value());
+    QVERIFY(press(u"Not now"_s));
+    QTRY_COMPARE(openQuestions().size(), 0);
+}
+
+void TestAppHub::setsUpUploadedIcons()
+{
+    Fixture hub;
+    QImage picture(40, 40, QImage::Format_RGB32);
+    picture.fill(Qt::red);
+    const QString file = hub.folder.filePath(u"mine.png"_s);
+    QVERIFY(picture.save(file));
+    QCOMPARE(hub.app->saveService({ u"one"_s, u"one"_s, OneHome.toString(), {}, file, true, false }), QString());
+    const Service saved = hub.app->snapshot().find(u"one"_s)->service; // A copy: the snapshot is gone after this line.
+    QVERIFY(!saved.icon.startsWith("builtin:"_L1));
+    // The widgets look where the settings put it, not only the code that is handed the folder.
+    QCOMPARE(iconsFolder(), hub.app->config().iconsFolder());
+    QCOMPARE(QColor(servicePixmap(saved, iconsFolder(), 32, 1.0, false).toImage().pixel(16, 16)), QColor(Qt::red));
+}
+
+void TestAppHub::countsOnlyOwnNotifications()
+{
+    Fixture hub;
+    hub.app->selectService(u"two"_s);
+    QTRY_VERIFY(hub.page(u"two"_s));
+    hub.notify(u"one"_s, QUrl(u"https://ads.example.org/"_s));
+    QCOMPARE(hub.badge(u"one"_s), 0);
+    hub.notify(u"one"_s, OneHome);
+    QCOMPARE(hub.badge(u"one"_s), 1);
+    QVERIFY(hub.app->snapshot().find(u"one"_s)->badgeIsAlerts);
+    // A flood cannot count without limit, and looking at the app settles it.
+    for (int i = 0; i < 1000; ++i) { hub.notify(u"one"_s, OneHome); }
+    QCOMPARE_LT(hub.badge(u"one"_s), 1000);
+    hub.app->selectService(u"one"_s);
+    QCOMPARE(hub.badge(u"one"_s), 0);
+}
+
+void TestAppHub::countsUnreadInTitles()
+{
+    Fixture hub;
+    Page* page = hub.page(u"one"_s);
+    page->reportTitle(u"(3) Chat"_s);
+    QCOMPARE(hub.badge(u"one"_s), 3);
+    QVERIFY(!hub.app->snapshot().find(u"one"_s)->badgeIsAlerts);
+    NotificationSettings off;
+    off.badgeEnabled = false;
+    hub.app->setServiceNotifications(u"one"_s, off);
+    QCOMPARE(hub.badge(u"one"_s), 0);
+    hub.app->setServiceNotifications(u"one"_s, {});
+    QCOMPARE(hub.badge(u"one"_s), 3);
+
+    // The count belongs to the page: once the app sleeps, nobody keeps it up to date.
+    hub.app->selectService(u"two"_s);
+    QTRY_VERIFY(hub.page(u"two"_s));
+    hub.app->sleepService(u"one"_s);
+    QTRY_VERIFY(!hub.page(u"one"_s));
+    QTRY_COMPARE(hub.badge(u"one"_s), 0);
+    QTRY_VERIFY(hub.log.released.contains(u"one"_s));
+}
+
+void TestAppHub::downloadsKeepAnAppAwake()
+{
+    Fixture hub;
+    const QString path = hub.app->downloadPath(*hub.page(u"one"_s), u"report.pdf"_s);
+    QCOMPARE(path, hub.folder.filePath(u"downloads/report.pdf"_s));
+    hub.app->selectService(u"two"_s);
+    hub.app->sleepService(u"one"_s);
+    Fixture::settle();
+    QVERIFY(hub.page(u"one"_s));
+    QCOMPARE(hub.app->services().state(u"one"_s).protection, Protection::Popup);
+
+    hub.app->downloadFinished(*hub.page(u"one"_s), path, true);
+    QTRY_VERIFY(hub.app->services().state(u"one"_s).protection != Protection::Popup);
+    hub.app->sleepService(u"one"_s);
+    QTRY_VERIFY(!hub.page(u"one"_s));
+
+    // A page that goes away in the middle of a download does not stay protected for ever.
+    hub.app->downloadPath(*hub.page(u"two"_s), u"a.bin"_s);
+    hub.app->setServiceEnabled(u"two"_s, false);
+    QTRY_VERIFY(!hub.page(u"two"_s));
+    Fixture::settle();
+    hub.app->setServiceEnabled(u"two"_s, true);
+    hub.app->selectService(u"two"_s);
+    QTRY_VERIFY(hub.page(u"two"_s));
+    hub.app->selectService(u"three"_s);
+    hub.app->sleepService(u"two"_s);
+    QTRY_VERIFY(!hub.page(u"two"_s));
+}
+
+void TestAppHub::saveAsCanBeCancelled()
+{
+    Fixture hub([](HubConfig& config) { config.settings.askWhereToSave = true; });
+    const auto dialog = []()
+    {
+        for (QWidget* window : QApplication::topLevelWidgets()) { if (auto* found = qobject_cast<QFileDialog*>(window)) { return found; } }
+        QFileDialog* child = nullptr;
+        for (QWidget* widget : QApplication::allWidgets()) { if (auto* found = qobject_cast<QFileDialog*>(widget)) { child = found; } }
+        return child;
+    };
+    QTimer::singleShot(50, &*hub.app, [&]() { if (QFileDialog* box = dialog()) { box->reject(); } });
+    QCOMPARE(hub.app->downloadPath(*hub.page(u"one"_s), u"a.txt"_s), QString());
+
+    // The app is removed while its Save As box is open. The page must survive until the engine's call has returned.
+    QPointer<Page> page = hub.page(u"one"_s);
+    bool aliveInside = false;
+    QTimer::singleShot(50, &*hub.app, [&]() { hub.app->removeService(u"one"_s, false); });
+    QTimer::singleShot(300, &*hub.app, [&]() { aliveInside = !page.isNull(); if (QFileDialog* box = dialog()) { box->reject(); } });
+    hub.inLoop([&]() { page->during([&]() { hub.app->downloadPath(*page, u"b.txt"_s); }); });
+    QVERIFY(aliveInside);
+    QTRY_VERIFY(!page);
+    QCOMPARE(hub.log.views.destroyedWhileBusy, 0);
+}
+
+void TestAppHub::savesApps()
+{
+    Fixture hub;
+    ServiceDraft draft;
+    draft.name = u"  "_s;
+    draft.address = u"chat.example.net"_s;
+    QVERIFY(!hub.app->saveService(draft).isEmpty());
+    draft.name = u"New   chat"_s;
+    draft.address = u"file:///etc/passwd"_s;
+    QVERIFY(!hub.app->saveService(draft).isEmpty());
+    const qsizetype before = hub.app->config().config().services.size();
+
+    draft.address = u"chat.example.net"_s;
+    QCOMPARE(hub.app->saveService(draft), QString());
+    const Service added = hub.app->config().config().services.last();
+    QCOMPARE(hub.app->config().config().services.size(), before + 1);
+    QCOMPARE(added.name, u"New chat"_s);
+    QCOMPARE(added.url, QUrl(u"https://chat.example.net/"_s));
+    QCOMPARE(hub.app->config().config().settings.activeServiceId, added.id);
+    QTRY_VERIFY(hub.page(added.id));
+
+    // Editing keeps the identity, and with it the session.
+    draft.id = added.id;
+    draft.name = u"Renamed"_s;
+    draft.address = u"https://chat.example.net/"_s;
+    QCOMPARE(hub.app->saveService(draft), QString());
+    QCOMPARE(hub.app->config().config().services.size(), before + 1);
+    QCOMPARE(hub.app->config().config().services.last().name, u"Renamed"_s);
+    draft.id = u"gone"_s;
+    QVERIFY(!hub.app->saveService(draft).isEmpty());
+}
+
+void TestAppHub::removesApps()
+{
+    Fixture hub;
+    QPointer<Page> page = hub.page(u"one"_s);
+    hub.app->removeService(u"one"_s, true);
+    QCOMPARE(hub.app->config().config().settings.activeServiceId, u"two"_s);
+    QCOMPARE(hub.log.deleted, QStringList { u"one"_s });
+    QTRY_VERIFY(!page);
+    // The engine may take its time, even longer than the app lives.
+    hub.app.reset();
+    QVERIFY(hub.log.answerDeletion);
+    hub.log.answerDeletion(false);
+
+    ConfigStore store(hub.folder.path(), {});
+    store.load();
+    for (const Service& service : store.config().services) { QVERIFY(service.id != "one"_L1); }
+}
+
+void TestAppHub::hidesBuiltInApps()
+{
+    Fixture hub;
+    const Service builtIn = hub.app->config().config().services.first();
+    QVERIFY(builtIn.builtIn);
+    hub.app->setServiceEnabled(builtIn.id, true);
+    hub.app->removeService(builtIn.id, true);
+    const Service after = hub.app->config().config().services.first();
+    QCOMPARE(after.id, builtIn.id);
+    QVERIFY(!after.enabled);
+    QVERIFY(hub.log.deleted.isEmpty());
+}
+
+void TestAppHub::asksBeforeClosingPopupsForSleep()
+{
+    Fixture hub;
+    hub.page(u"one"_s)->reportCommit(OneHome);
+    QPointer<Page> popup = hub.popup(u"one"_s, QUrl(u"https://one.example.com/call"_s));
+    hub.app->selectService(u"two"_s);
+    hub.app->sleepService(u"one"_s);
+    QTRY_COMPARE(openQuestions().size(), 1);
+    QCOMPARE(openQuestions().first()->defaultButton()->text(), u"Cancel"_s);
+    QVERIFY(press(u"Cancel"_s));
+    Fixture::settle();
+    QVERIFY(popup);
+
+    hub.app->sleepService(u"one"_s);
+    QTRY_COMPARE(openQuestions().size(), 1);
+    QVERIFY(press(u"Close windows and sleep"_s));
+    QTRY_VERIFY(!popup);
+    QTRY_VERIFY(!hub.page(u"one"_s));
+    QTRY_COMPARE(hub.app->services().state(u"one"_s).status, ServiceStatus::Sleeping);
+}
+
+void TestAppHub::refusesSleepWithAnUnsavedPopup()
+{
+    Fixture hub;
+    hub.page(u"one"_s)->reportCommit(OneHome);
+    QPointer<Page> popup = hub.popup(u"one"_s, QUrl(u"https://one.example.com/compose"_s));
+    popup->guest = { true, true, 0, false };
+    hub.app->selectService(u"two"_s);
+    hub.app->sleepService(u"one"_s);
+    QTRY_COMPARE(openQuestions().size(), 1);
+    QVERIFY(press(u"Close windows and sleep"_s));
+    Fixture::settle();
+    QVERIFY(popup);
+    QVERIFY(hub.page(u"one"_s));
+
+    // The app may end while a window still owes its answer.
+    popup->reply = test::FakeWebView::Reply::Later;
+    hub.app->sleepService(u"one"_s);
+    QTRY_COMPARE(openQuestions().size(), 1);
+    QVERIFY(press(u"Close windows and sleep"_s));
+    QTRY_COMPARE(hub.log.views.unanswered.size(), 1);
+    hub.app.reset();
+    hub.log.views.unanswered.first()({ true, false, 0, false });
+}
+
+void TestAppHub::handlesShortcuts()
+{
+    Fixture hub;
+    Page* page = hub.page(u"one"_s);
+    bool handled = false;
+    page->during([&]() { handled = hub.app->keyPressed(*page, Qt::Key_2, Qt::ControlModifier, false); });
+    QVERIFY(handled);
+    QTRY_COMPARE(hub.app->config().config().settings.activeServiceId, u"two"_s);
+    QTRY_VERIFY(hub.page(u"two"_s));
+    // A page in the background does not steer the window, and typing stays with the page.
+    QVERIFY(!hub.app->keyPressed(*page, Qt::Key_3, Qt::ControlModifier, false));
+    QVERIFY(!hub.app->keyPressed(*hub.page(u"two"_s), Qt::Key_A, Qt::NoModifier, false));
+
+    // The same key pressed on the window around the page.
+    QTest::keyClick(hub.app->mainWindow(), Qt::Key_1, Qt::ControlModifier);
+    QTRY_COMPARE(hub.app->config().config().settings.activeServiceId, u"one"_s);
+
+    // In a pop-out they concern the pop-out.
+    page->reportCommit(OneHome);
+    Page* popup = hub.popup(u"one"_s, QUrl(u"https://one.example.com/call"_s));
+    QVERIFY(!hub.app->keyPressed(*popup, Qt::Key_2, Qt::ControlModifier, false));
+    QVERIFY(hub.app->keyPressed(*popup, Qt::Key_Left, Qt::AltModifier, false));
+    QTRY_COMPARE(popup->backs, 1);
+    QCOMPARE(page->backs, 0);
+}
+
+void TestAppHub::clearsTheSearchOfAHiddenPage()
+{
+    Fixture hub;
+    QPointer<Page> page = hub.page(u"one"_s);
+    hub.app->find(u"needle"_s, true);
+    QCOMPARE(page->searches, QStringList { u"needle"_s });
+    hub.app->selectService(u"two"_s);
+    QTRY_COMPARE(page->searches, (QStringList { u"needle"_s, QString() }));
+}
+
+void TestAppHub::refusesDockWithoutAWindowSystemForIt()
+{
+    if (QGuiApplication::platformName() == "xcb"_L1 || QGuiApplication::platformName() == "windows"_L1) { QSKIP("the dock works here"); }
+    // Saved by a session where it did work.
+    Fixture hub([](HubConfig& config) { config.settings.windowMode = WindowMode::Dock; });
+    QVERIFY(hub.app->mainWindow());
+    QVERIFY(hub.app->mainWindow()->isVisible());
+    QVERIFY(!hub.app->snapshot().dockSupported);
+    QVERIFY(!hub.app->snapshot().dockUnavailableReason.isEmpty());
+    hub.app->enterDockMode();
+    QCOMPARE(hub.app->config().config().settings.windowMode, WindowMode::Full);
+}
+
+void TestAppHub::switchesToTheDockAndBack()
+{
+    if (QGuiApplication::platformName() != "xcb"_L1 && QGuiApplication::platformName() != "windows"_L1) { QSKIP("needs X11 or Windows"); }
+    Fixture hub;
+    QPointer<Page> page = hub.page(u"one"_s);
+    for (int round = 0; round < 3; ++round)
+    {
+        QPointer<MainWindow> window = hub.app->mainWindow();
+        hub.app->enterDockMode();
+        QVERIFY(!hub.app->mainWindow());
+        QTRY_VERIFY(!window); // The full window's memory is given back.
+        QVERIFY(page);        // The page is the same one, still running.
+        QTRY_VERIFY(page->widget()->isVisible());
+        hub.app->enterFullMode();
+        QVERIFY(hub.app->mainWindow());
+        QTRY_VERIFY(hub.app->mainWindow()->isAncestorOf(page->widget()));
+    }
+    hub.app->enterDockMode();
+    hub.app.reset(); // From inside the dock.
+    QVERIFY(!page);
+    QVERIFY(hub.log.engineOutlivedViews);
+}
+
+void TestAppHub::keepsSettingsWithTheirOwnActions()
+{
+    Fixture hub;
+    Settings settings = hub.app->config().config().settings;
+    hub.app->selectService(u"two"_s);
+    // A settings page drawn before the selection changed sends the old one back.
+    settings.sleepAfterMinutes = 30;
+    settings.launchAtLogin = true;
+    hub.app->changeSettings(settings);
+    const Settings& after = hub.app->config().config().settings;
+    QCOMPARE(after.activeServiceId, u"two"_s);
+    QCOMPARE(after.sleepAfterMinutes, 30);
+    QVERIFY2(!after.launchAtLogin, "a test profile must not register a login item");
+}
+
+void TestAppHub::endsWithEverythingOpen()
+{
+    Fixture hub;
+    hub.page(u"one"_s)->reportCommit(OneHome);
+    QVERIFY(hub.popup(u"one"_s, QUrl(u"https://one.example.com/a"_s)));
+    Page* second = hub.popup(u"one"_s, QUrl(u"https://one.example.com/b"_s));
+    QVERIFY(second);
+    QVERIFY(!hub.ask(u"one"_s, QUrl(u"https://meet.example.org/"_s), Permission::Camera).has_value());
+    hub.app->mainWindow()->editService({});
+    hub.app->downloadPath(*hub.page(u"one"_s), u"a.bin"_s);
+    // One window that is closed but not deleted yet.
+    second->widget()->window()->close();
+    hub.app.reset();
+    QCOMPARE(hub.log.views.live, 0);
+    QVERIFY(hub.log.engineOutlivedViews);
+    QCOMPARE(hub.log.views.destroyedWhileBusy, 0);
+    QCOMPARE(openQuestions().size(), 0);
+    Fixture::settle();
+}
+
+void TestAppHub::endsWhileSaveAsIsOpen()
+{
+    Fixture hub([](HubConfig& config) { config.settings.askWhereToSave = true; });
+    // What Quit does: the outermost loop is told to end, and the box's own loop returns first.
+    QTimer::singleShot(100, &*hub.app, []() { QCoreApplication::exit(0); });
+    QTimer::singleShot(0, &*hub.app, [&]()
+    {
+        QCOMPARE(hub.app->downloadPath(*hub.page(u"one"_s), u"a.txt"_s), QString());
+    });
+    QCoreApplication::exec();
+    hub.app.reset();
+    QVERIFY(hub.log.engineOutlivedViews);
+}
+
+int main(int argc, char** argv)
+{
+#ifdef COMMSHUB_DBUS
+    if (argc == 2 && qstrcmp(argv[1], "--tray") == 0) { return runTrayHost(argc, argv); }
+#endif
+    if (!qEnvironmentVariableIsSet("QT_QPA_PLATFORM") && !qEnvironmentVariableIsSet("DISPLAY")) { qputenv("QT_QPA_PLATFORM", "offscreen"); }
+    // Nothing may touch the user's own settings or desktop.
+    QTemporaryDir settings;
+    qputenv("XDG_CONFIG_HOME", QFile::encodeName(settings.path()));
+    qunsetenv("DBUS_SESSION_BUS_ADDRESS");
+    QProcess bus;
+#ifdef COMMSHUB_DBUS
+    bus.start(u"dbus-daemon"_s, { u"--session"_s, u"--nofork"_s, u"--print-address"_s });
+    if (bus.waitForReadyRead(5000)) { qputenv("DBUS_SESSION_BUS_ADDRESS", bus.readLine().trimmed()); }
+    else { qputenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent"); }
+#endif
+    int result = 0;
+    {
+        QApplication app(argc, argv);
+        QApplication::setQuitOnLastWindowClosed(false);
+        applyTheme();
+        TestAppHub test;
+        result = QTest::qExec(&test, argc, argv);
+    }
+    bus.kill();
+    bus.waitForFinished(5000);
+    return result;
+}
+
+#include "tst_app_hub.moc"

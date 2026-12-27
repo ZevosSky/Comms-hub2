@@ -1,0 +1,102 @@
+/**
+ * @file HubUi.h
+ * @brief The line between widgets and application logic. Widgets draw a HubSnapshot and call HubActions; nothing else.
+ */
+#pragma once
+
+#include "core/ServiceManager.h"
+#include "core/Types.h"
+
+#include <QString>
+#include <QVector>
+
+namespace hub
+{
+
+struct ServiceRow
+{
+    Service service;
+    ServiceState state;
+    int badge = 0;
+    bool badgeIsAlerts = false;   ///< Counted from notifications, not from the page title. Drawn in another colour.
+    qint64 memoryBytes = -1;      ///< -1: unknown or not loaded.
+    bool hasRememberedPermissions = false;
+};
+
+struct UpdateInfo
+{
+    enum class Status { NotChecked, Checking, UpToDate, Available, Failed } status = Status::NotChecked;
+    QString latestVersion;
+    QString message;
+};
+
+struct HubSnapshot
+{
+    QVector<ServiceRow> services;  ///< Every service in rail order, hidden built-ins included.
+    QString activeId;
+    Settings settings;
+    qint64 totalMemoryBytes = -1;
+    qint64 shellMemoryBytes = -1;  ///< Everything that is not a page: the app itself plus shared engine processes.
+    UpdateInfo update;
+    bool dockSupported = false;
+    QString dockUnavailableReason;
+    bool autostartSupported = true;
+    QString version;
+    QString engine;
+
+    const ServiceRow* find(const QString& id) const
+    {
+        for (const ServiceRow& row : services) { if (row.service.id == id) { return &row; } }
+        return nullptr;
+    }
+};
+
+struct ServiceDraft
+{
+    QString id;           ///< Empty for a new app.
+    QString name;
+    QString address;      ///< As typed; the app layer validates it.
+    QString icon;         ///< "builtin:<key>", an existing icon name, or empty to keep it.
+    QString iconFile;     ///< A picture the user just picked, still outside the icons folder.
+    bool enabled = true;
+    bool keepAlive = false;
+};
+
+class HubActions
+{
+public:
+    virtual ~HubActions() = default;
+
+    virtual void selectService(const QString& id) = 0;
+    virtual void reorderServices(const QStringList& ids) = 0;
+    /** Returns an error to show in the dialog, or an empty string when saved. */
+    virtual QString saveService(const ServiceDraft& draft) = 0;
+    virtual void removeService(const QString& id, bool deleteData) = 0; ///< Built-ins are hidden instead.
+    virtual void setServiceEnabled(const QString& id, bool enabled) = 0;
+    virtual void setKeepAlive(const QString& id, bool keepAlive) = 0;
+    virtual void setServiceNotifications(const QString& id, const NotificationSettings& settings) = 0;
+    virtual void setZoom(const QString& id, double factor) = 0;
+    virtual void sleepService(const QString& id) = 0;
+    virtual void resetPermissions(const QString& id) = 0;
+    virtual void openInBrowser(const QString& id) = 0;
+    virtual void sendTestAlert(const QString& id) = 0;
+
+    virtual void reload(bool bypassCache) = 0;                 ///< The selected app.
+    virtual void reloadService(const QString& id) = 0;         ///< Any app that is loaded.
+    virtual void goBack() = 0;
+    virtual void goForward() = 0;
+    virtual void goHome() = 0;
+    virtual void find(const QString& text, bool forward) = 0;
+    virtual void openDevTools() = 0;
+
+    virtual void changeSettings(const Settings& settings) = 0;
+    virtual void enterDockMode() = 0;
+    virtual void enterFullMode() = 0;
+    virtual void checkForUpdates() = 0;
+    virtual void openUpdatePage() = 0;
+    virtual void quit() = 0;
+};
+
+enum class Tone { Info, Error };
+
+} // namespace hub

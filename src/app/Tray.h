@@ -1,0 +1,61 @@
+/**
+ * @file Tray.h
+ * @brief The notification-area icon and its menu. Port of electron/trayController.js.
+ *
+ * isActive() is the promise "the user can get back from here": the app hides its last window only while it holds.
+ */
+#pragma once
+
+#include <QObject>
+#include <QSystemTrayIcon>
+#include <QTimer>
+
+#include <memory>
+
+class QMenu;
+
+namespace hub
+{
+
+class Tray : public QObject
+{
+    Q_OBJECT
+
+public:
+    enum class DockItem { Unavailable, Enter, Show };
+
+    explicit Tray(QObject* parent = nullptr);
+    ~Tray() override;
+
+    /**
+     * Creates the icon and emits ready() once. A Linux desktop that is still starting may take a while to offer a tray,
+     * and Qt remembers a "no" for the life of the process, so this waits up to `waitMs` for one before it looks.
+     */
+    void start(int waitMs);
+
+    bool isActive() const;
+    void setDockItem(DockItem item);
+    void setUnread(int count);
+    bool showMessage(const QString& title, const QString& body); ///< False when there is no icon to show it from.
+
+signals:
+    void ready(bool available);
+    void openRequested();
+    void dockRequested();
+    void quitRequested();
+    void messageClicked();
+
+private:
+    void create();
+    void rebuildMenu();
+    void updateToolTip();
+
+    std::unique_ptr<QMenu> m_menu;           ///< Declared before the icon: the icon must go first.
+    std::unique_ptr<QSystemTrayIcon> m_icon;
+    QTimer m_wait;
+    DockItem m_dockItem = DockItem::Unavailable;
+    int m_unread = 0;
+    bool m_done = false;
+};
+
+} // namespace hub

@@ -1,0 +1,436 @@
+/**
+ * @file HubAppPages.cpp
+ * @brief The pages' side of HubApp: windows, permissions, notifications, links, downloads and keys that pages ask for.
+ *
+ * Everything here may run inside an engine callback. Nothing in this file destroys a view or a window directly, and
+ * `source` is not used again after anything that can run a nested event loop.
+ */
+#include "app/HubApp.h"
+
+#include "app/Downloads.h"
+#include "app/LinkOpener.h"
+#include "app/MonotonicClock.h"
+#include "app/Notifier.h"
+#include "app/PermissionBroker.h"
+#include "core/Badges.h"
+#include "core/ConfigStore.h"
+#include "core/Geometry.h"
+#include "core/Shortcuts.h"
+#include "core/UrlPolicy.h"
+
+#include <QCursor>
+#include <QFileInfo>
+#include <QGuiApplication>
+#include <QScreen>
+#include <QWindow>
+
+#include <algorithm>
+#include <utility>
+
+using namespace Qt::StringLiterals;
+
+namespace hub
+{
+
+namespace
+{
+
+constexpr int MaxUnseen = 9999;
+
+/** window.open() without an address: the page that opened the window fills it in itself. */
+bool isBlank(const QUrl& url)
+{
+    return url.isEmpty() || url.scheme() == "about"_L1;
+}
+
+QRect cursorWorkArea()
+{
+    const QScreen* screen = QGuiApplication::screenAt(QCursor::pos());
+    if (!screen) { screen = QGuiApplication::primaryScreen(); }
+    return screen ? screen->availableGeometry() : QRect();
+}
+
+} // namespace
+
+// ------------------------------------------------------------------------------------------------------------ lookup
+
+HubApp::Popup* HubApp::popupFor(const WebView& view)
+{
+    const auto it = std::find_if(m_popups.begin(), m_popups.end(), [&](const Popup& popup) { return popup.view == &view; });
+    return it == m_popups.end() ? nullptr : &*it;
+}
+
+bool HubApp::isClosedPopup(const WebView& view) const
+{
+    // A closed window lives on until Qt has deleted it. Its page gets no more favours.
+    const auto open = [&](const Popup& popup) { return popup.view == &view; };
+    return std::none_of(m_popups.cbegin(), m_popups.cend(), open)
+        && std::any_of(m_popupWindows.cbegin(), m_popupWindows.cend(),
+                       [&](const QPointer<PopupWindow>& window) { return window && window->view() == &view; });
+}
+
+QString HubApp::serviceIdFor(const WebView& view) const
+{
+    for (const Popup& popup : m_popups) { if (popup.view == &view) { return popup.serviceId; } }
+    return m_manager->serviceIdFor(&view);
+}
+
+bool HubApp::isOwnSite(const QUrl& url, const Service& service) const
+{
+    return url::isOwned(url, service, m_manager->landingUrl(service.id));
+}
+
+bool HubApp::isDownloading(const QString& serviceId) const
+{
+    return std::any_of(m_running.cbegin(), m_running.cend(), [&](const Download& one) { return one.serviceId == serviceId; });
+}
+
+// ------------------------------------------------------------------------------------------------------ service views
+
+void HubApp::onViewCreated(const QString& id, WebView* view)
+{
+    // Slots of a view end with it: `view` is the sender and this object the context.
+    connect(view, &WebView::titleChanged, this, [this, id](const QString& title)
+    {
+        const Service* owner = service(id);
+        const std::optional<int> count = owner ? badges::parseTitle(title, *owner) : std::nullopt;
+        // No count in this title (a thread, a flashing "X messaged you"): keep the last one.
+        if (!count || m_attention.value(id).unreadInTitle == *count) { return; }
+        m_attention[id].unreadInTitle = *count;
+        updateAttention();
+    });
+    connect(view, &WebView::zoomChanged, this, [this, id](double factor) { setZoom(id, factor); });
+    connect(view, &WebView::findResult, this, [this, view](int active, int total)
+    {
+        if (view == m_manager->activeView() && host()) { host()->setFindResult(active, total); }
+    });
+    if (const Service* owner = service(id); owner && !owner->badgeFromTitle) { m_attention[id].unreadInTitle = 0; }
+}
+
+void HubApp::onViewClosing(const QString& id, WebView* view)
+{
+    if (PageHost* page = host(); page && view->widget() && view->widget()->parentWidget()) { page->showPage(nullptr); }
+    // The page takes its count with it; alerts nobody has looked at stay.
+    if (const auto known = m_attention.find(id); known != m_attention.end() && known->unreadInTitle > 0)
+    {
+        known->unreadInTitle = 0;
+        updateAttention();
+    }
+    // Its pop-outs lose their opener. Queued because the manager is in the middle of its own work.
+    QMetaObject::invokeMethod(this, [this, id]() { closePopups(id); }, Qt::QueuedConnection);
+    presentPage();
+}
+
+// ------------------------------------------------------------------------------------------------------------ popups
+
+void HubApp::newWindow(WebView& source, std::shared_ptr<NewWindowRequest> request)
+{
+    const QString id = serviceIdFor(source);
+    const Service* owner = service(id);
+    if (m_closing || !request || !owner || !owner->enabled) { return; }
+    // A pop-out's own window.open() is judged against the service page that owns it, never against the pop-out's address.
+    const WebView* page = m_manager->view(id);
+    const url::WindowDecision decision = url::decideNewWindow(request->url, page ? page->url() : QUrl(), *owner);
+    if (decision == url::WindowDecision::Block) { return; }
+    if (decision == url::WindowDecision::Popup)
+    {
+        if (page && m_popupGate.admit(id, monotonicMs())) { addPopup(*owner, *request); return; }
+        // Past the limit an empty window is refused; a page is still reachable in the browser.
+        if (isBlank(request->url)) { return; }
+    }
+    openLink(request->url, id, owner->name);
+}
+
+void HubApp::addPopup(const Service& owner, NewWindowRequest& request)
+{
+    const QString id = owner.id;
+    std::unique_ptr<WebView> view = m_engine->createView(owner, *this);
+    if (!view || !request.accept)
+    {
+        m_popupGate.release(id);
+        return;
+    }
+
+    WebView* page = view.get();
+    const QRect bounds = geometry::clampPopup(request.requestedGeometry, cursorWorkArea());
+    auto* window = new PopupWindow(std::move(view), owner.name, serviceIcon(owner, m_config->iconsFolder()), bounds);
+    // Listed before the page may load anything, so that its first request already finds its rules.
+    m_popups.push_back({ window, page, id, isBlank(request.url) ? Popup::Stage::Blank : Popup::Stage::Opening });
+    m_popupWindows.removeIf([](const QPointer<PopupWindow>& one) { return one.isNull(); });
+    m_popupWindows.append(window);
+    connect(window, &PopupWindow::closed, this, [this, window]() { popupGone(window); });
+    connect(window, &QObject::destroyed, this, [this]() { popupGone(nullptr); });
+    connect(page, &WebView::navigationCommitted, this, [this, page](const QUrl& url)
+    {
+        if (Popup* popup = popupFor(*page); popup && !isBlank(url)) { popup->stage = Popup::Stage::Settled; }
+    });
+    connect(page, &WebView::rendererGone, this, [this, page]() { closePopupSoon(*page); });
+
+    request.accept(page);
+    m_manager->popupOpened(id);
+    // The dock's page floats above other windows; its pop-outs must not open behind it.
+    if (QWidget* dock = dockMode() ? hostWindow() : nullptr; dock && dock->windowHandle())
+    {
+        window->winId();
+        window->windowHandle()->setTransientParent(dock->windowHandle());
+    }
+    window->show();
+    window->raise();
+    window->activateWindow();
+}
+
+void HubApp::popupGone(const PopupWindow* window)
+{
+    // Closed windows, and any that were destroyed without a word (their pointer is null by now).
+    QStringList gone;
+    std::erase_if(m_popups, [&](const Popup& popup)
+    {
+        if (popup.window && popup.window != window) { return false; }
+        gone.append(popup.serviceId);
+        return true;
+    });
+    for (const QString& id : std::as_const(gone))
+    {
+        m_popupGate.release(id);
+        m_manager->popupClosed(id);
+    }
+}
+
+void HubApp::closePopupSoon(const WebView& view)
+{
+    if (const Popup* popup = popupFor(view); popup && popup->window)
+    {
+        QMetaObject::invokeMethod(popup->window, &QWidget::close, Qt::QueuedConnection);
+    }
+}
+
+void HubApp::closePopups(const QString& serviceId)
+{
+    QList<QPointer<PopupWindow>> windows;
+    for (const Popup& popup : m_popups) { if (popup.serviceId == serviceId) { windows.append(popup.window); } }
+    for (const QPointer<PopupWindow>& window : std::as_const(windows)) { if (window) { window->close(); } }
+}
+
+bool HubApp::allowNavigation(WebView& source, const QUrl& url, bool userInitiated)
+{
+    Q_UNUSED(userInitiated)
+    if (m_closing || isClosedPopup(source)) { return false; }
+    Popup* popup = popupFor(source);
+    // Links inside an app stay in the app, and a pop-out may follow its own links and sign-in steps.
+    if (!popup || popup->stage != Popup::Stage::Blank || isBlank(url)) { return true; }
+
+    // The first address of an empty window is the window.open() it stands for, and is judged like one.
+    const QString id = popup->serviceId;
+    const Service* owner = service(id);
+    if (!owner) { return false; }
+    const WebView* page = m_manager->view(id);
+    const url::WindowDecision decision = url::decideNewWindow(url, page ? page->url() : QUrl(), *owner);
+    if (decision == url::WindowDecision::Popup)
+    {
+        popup->stage = Popup::Stage::Opening;
+        return true;
+    }
+    closePopupSoon(source);
+    if (decision == url::WindowDecision::External) { openLink(url, id, owner->name); }
+    return false;
+}
+
+void HubApp::closeRequested(WebView& source)
+{
+    // Only windows a page opened may close themselves; an app's own page stays.
+    closePopupSoon(source);
+}
+
+// ------------------------------------------------------------------------------------------------------------- links
+
+void HubApp::openLink(const QUrl& url, const QString& source, const QString& appName)
+{
+    if (m_links->open(url, { source, appName, hostWindow() }) == LinkOpener::Outcome::Failed)
+    {
+        showStatus(u"The link could not be opened. Is a default browser set?"_s, Tone::Error);
+    }
+}
+
+void HubApp::externalLink(WebView& source, const QUrl& url)
+{
+    const QString id = serviceIdFor(source);
+    const Service* owner = service(id);
+    if (m_closing || !owner) { return; }
+    // A window opened only to hold a mailto: or app link has nothing left to show.
+    if (const Popup* popup = popupFor(source); popup && popup->stage != Popup::Stage::Settled) { closePopupSoon(source); }
+    openLink(url, id, owner->name);
+}
+
+// ------------------------------------------------------------------------------------------------------- permissions
+
+void HubApp::permission(WebView& source, const QUrl& origin, Permission permission, std::function<void(bool)> answer)
+{
+    const QString id = serviceIdFor(source);
+    const Service* owner = service(id);
+    if (m_closing || !owner || !owner->enabled) { answer(false); return; }
+    const Popup* popup = popupFor(source);
+    PermissionBroker::Request request;
+    request.serviceId = id;
+    request.serviceName = owner->name;
+    request.page = &source;
+    request.parent = popup ? static_cast<QWidget*>(popup->window.data()) : hostWindow();
+    request.origin = origin;
+    request.owned = isOwnSite(origin, *owner);
+    request.onScreen = popup ? popup->window && popup->window->isVisible() : hostWindow() && m_manager->activeView() == &source;
+    request.permission = permission;
+    m_permissions->request(request, std::move(answer));
+}
+
+// ----------------------------------------------------------------------------------------------------- notifications
+
+void HubApp::notification(WebView& source, WebNotification notification)
+{
+    const QString id = serviceIdFor(source);
+    const Service* owner = service(id);
+    // Only the app's own site may speak in its name: not an embedded page, not a site the app has moved to.
+    if (m_closing || !owner || !owner->enabled || !isOwnSite(notification.origin, *owner)) { return; }
+    const ToastThrottle::Verdict verdict = m_throttle.offer(id, monotonicMs());
+    if (verdict == ToastThrottle::Verdict::Ignored) { return; }
+
+    if (!isViewing(id))
+    {
+        int& unseen = m_attention[id].unseenAlerts;
+        unseen = std::min(unseen + 1, MaxUnseen);
+        updateAttention();
+    }
+    if (verdict == ToastThrottle::Verdict::Folded)
+    {
+        showFoldedToasts();
+        return;
+    }
+    if (!owner->notifications.desktopEnabled) { return; }
+
+    const ToastText text = cleanToast(owner->name, notification.title, notification.body);
+    const Popup* popup = popupFor(source);
+    Toast toast;
+    toast.group = id;
+    toast.tag = notification.tag.left(200);
+    toast.title = text.title;
+    toast.body = text.body;
+    toast.silent = notification.silent;
+    toast.closed = std::move(notification.close);
+    toast.clicked = [this, id, window = popup ? popup->window : QPointer<PopupWindow>(), click = std::move(notification.click)]()
+    {
+        activate(id);
+        reveal();
+        if (window)
+        {
+            window->setWindowState(window->windowState() & ~Qt::WindowMinimized);
+            window->raise();
+            window->activateWindow();
+        }
+        if (click) { click(); }
+    };
+    showToast(std::move(toast));
+}
+
+void HubApp::showFoldedToasts()
+{
+    const qint64 now = monotonicMs();
+    for (const ToastThrottle::Fold& fold : m_throttle.takeDueFolds(now))
+    {
+        const Service* owner = service(fold.serviceId);
+        if (!owner || !owner->enabled || !owner->notifications.desktopEnabled) { continue; }
+        const QString body = fold.count == 1 ? u"1 more notification"_s : u"%1 more notifications"_s.arg(fold.count);
+        const QString id = owner->id;
+        showToast({ id, u"folded"_s, cleanToast(owner->name, {}, {}).title, body, true, [this, id]() { activate(id); reveal(); }, {} });
+    }
+    if (const std::optional<qint64> due = m_throttle.nextDue())
+    {
+        m_foldTimer.start(static_cast<int>(std::clamp<qint64>(*due - now, 0, 60000)));
+    }
+}
+
+// --------------------------------------------------------------------------------------------------------- downloads
+
+QString HubApp::downloadPath(WebView& source, const QString& suggestedName)
+{
+    const QString id = serviceIdFor(source);
+    if (m_closing || !service(id)) { return {}; }
+    const QPointer<HubApp> self(this);
+    const QPointer<WebView> page(&source);
+    // Held like an open window: the app must not fall asleep under a Save As box or a running download.
+    m_manager->popupOpened(id);
+    const QString path = m_downloads->choosePath(&source, id, suggestedName, m_config->config().settings.askWhereToSave, hostWindow());
+    if (!self) { return {}; }
+    if (path.isEmpty() || !page)
+    {
+        m_manager->popupClosed(id);
+        return {};
+    }
+    m_running.append({ path, id, page });
+    connect(page, &QObject::destroyed, this, &HubApp::dropLostDownloads, Qt::UniqueConnection);
+    return path;
+}
+
+void HubApp::dropLostDownloads()
+{
+    if (m_closing) { return; }
+    QStringList released;
+    m_running.removeIf([&](const Download& one)
+    {
+        if (one.source) { return false; }
+        released.append(one.serviceId);
+        return true;
+    });
+    for (const QString& id : std::as_const(released)) { m_manager->popupClosed(id); }
+}
+
+void HubApp::downloadFinished(WebView& source, const QString& path, bool ok)
+{
+    m_downloads->finished(path);
+    const auto known = std::find_if(m_running.begin(), m_running.end(), [&](const Download& one) { return one.path == path; });
+    if (known == m_running.end()) { return; }
+    const QString id = known->serviceId;
+    m_running.erase(known);
+    m_manager->popupClosed(id);
+    if (m_closing) { return; }
+
+    // A window that was opened only to start this download never got a page of its own.
+    if (const Popup* popup = popupFor(source); popup && popup->stage != Popup::Stage::Settled) { closePopupSoon(source); }
+
+    const QString name = QFileInfo(path).fileName();
+    if (!ok)
+    {
+        const QString text = u"The download of %1 failed."_s.arg(name);
+        if (hostWindow()) { showStatus(text, Tone::Error); }
+        showToast({ {}, {}, u"Download failed"_s, name, false, {}, {} }, true);
+        return;
+    }
+    showStatus(u"Downloaded %1."_s.arg(name));
+    showToast({ {}, {}, u"Download complete"_s, name + u"\nClick to show it in its folder."_s, false,
+                [this, path]() { revealInFolder(path, this); }, {} }, true);
+}
+
+// -------------------------------------------------------------------------------------------------------------- keys
+
+bool HubApp::keyPressed(WebView& source, int qtKey, Qt::KeyboardModifiers modifiers, bool autoRepeat)
+{
+    if (m_closing) { return false; }
+    if (!popupFor(source))
+    {
+        return m_manager->activeView() == &source && runShortcut(qtKey, modifiers, autoRepeat);
+    }
+
+    // A pop-out answers for itself. Shortcuts that belong to the main window go to the page.
+    const std::optional<Shortcut> shortcut = resolveShortcut(qtKey, modifiers, autoRepeat);
+    if (!shortcut) { return false; }
+    const auto later = [&source](auto action) { QMetaObject::invokeMethod(&source, [&source, action]() { action(source); }, Qt::QueuedConnection); };
+    switch (shortcut->action)
+    {
+    case Shortcut::Action::Reload: later([](WebView& view) { view.reload(false); }); return true;
+    case Shortcut::Action::HardReload: later([](WebView& view) { view.reload(true); }); return true;
+    case Shortcut::Action::Back: later([](WebView& view) { view.back(); }); return true;
+    case Shortcut::Action::Forward: later([](WebView& view) { view.forward(); }); return true;
+    case Shortcut::Action::DevTools: later([](WebView& view) { view.openDevTools(); }); return true;
+    case Shortcut::Action::Swallow: return true;
+    default: return false;
+    }
+}
+
+} // namespace hub

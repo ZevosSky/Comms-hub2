@@ -1,0 +1,47 @@
+/**
+ * @file WebView2ProfileEraser.h
+ * @brief Deletes one app's browser profile. Edge offers that only on a profile that is open, so this opens a hidden page
+ *        in it, deletes, and closes the page again.
+ */
+#pragma once
+
+#include "engine/webview2/WebView2Runtime.h"
+
+#include <QObject>
+#include <QTimer>
+
+#include <functional>
+#include <memory>
+
+namespace hub::webview2
+{
+
+class ProfileEraser final : public QObject
+{
+    Q_OBJECT
+
+public:
+    /** `done` runs once, never from inside this constructor, unless this object is destroyed first. */
+    ProfileEraser(std::shared_ptr<Runtime> runtime, QString profile, std::function<void(bool)> done);
+    ~ProfileEraser() override;
+
+    bool isFinished() const noexcept { return !m_done; }
+
+private:
+    void start();
+    void onController(HRESULT result, ICoreWebView2Controller* controller);
+    void clearContents(ICoreWebView2Profile* profile);
+    void finish(bool ok);
+    void release();
+
+    const std::shared_ptr<Runtime> m_runtime;
+    const QString m_profile;
+    std::function<void(bool)> m_done;
+    QTimer m_timeout;
+    bool m_started = false;
+    ComPtr<ICoreWebView2Controller> m_controller;
+    Subscriptions m_events;
+    CallbackScope m_scope;
+};
+
+} // namespace hub::webview2

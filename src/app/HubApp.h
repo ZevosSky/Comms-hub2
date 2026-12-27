@@ -1,0 +1,243 @@
+/**
+ * @file HubApp.h
+ * @brief The application: connects pages, settings, windows and the desktop, and applies every policy.
+ *
+ * Widgets reach it as HubActions, pages as WebViewDelegate. It is the only place where the two meet.
+ *
+ * LIFETIME: views go first, then the engine (which holds the profiles), then QApplication. The destructor takes that
+ * order; main() destroys this object after exec() has returned and before QApplication.
+ */
+#pragma once
+
+#include "app/PopupGate.h"
+#include "core/NotificationPolicy.h"
+#include "core/ServiceManager.h"
+#include "engine/Engine.h"
+#include "ui/HubUi.h"
+#include "ui/Windows.h"
+
+#include <QHash>
+#include <QList>
+#include <QObject>
+#include <QPointer>
+#include <QSet>
+#include <QTimer>
+
+#include <functional>
+#include <memory>
+#include <vector>
+
+namespace hub
+{
+
+class ConfigStore;
+class Downloads;
+class LinkOpener;
+class MemoryStats;
+class Notifier;
+class PermissionBroker;
+class Prompts;
+class TaskbarBadge;
+class Tray;
+class UpdateChecker;
+class WakeWatcher;
+struct MemorySample;
+struct Shortcut;
+struct Toast;
+
+struct HubOptions
+{
+    QString dataFolder;                      ///< AppPaths::data, already prepared.
+    QString electronFolder;                  ///< Empty: import nothing.
+    QString downloadFolder;                  ///< Empty: the user's Downloads folder.
+    bool startHidden = false;
+    int trayWaitMs = 15000;                  ///< How long a hidden start waits for a desktop that is still starting to offer a tray.
+    /** False for tests and for the self-test: no tray, notifications, taskbar badge, login item or update check. */
+    bool desktopIntegration = true;
+    bool standardProfile = false;            ///< Not a test folder: "Launch at login" and the automatic update check apply.
+    std::function<bool(const QUrl&)> launch; ///< Hands a link to the system. Empty: QDesktopServices.
+};
+
+class HubApp : public QObject, public HubActions, public WebViewDelegate
+{
+    Q_OBJECT
+
+public:
+    HubApp(HubOptions options, std::unique_ptr<Engine> engine);
+    ~HubApp() override;
+
+    void start();
+    void reveal();                           ///< Brings the app back in its current mode. A second launch does this.
+    void saveNow();                          ///< Writes pending settings. The session is ending.
+
+    ServiceManager& services() const { return *m_manager; }
+    ConfigStore& config() const { return *m_config; }
+    MainWindow* mainWindow() const { return m_main.get(); }
+    /** Pop-out windows an app has open. */
+    int popupCount(const QString& serviceId) const { return m_popupGate.openCount(serviceId); }
+    HubSnapshot snapshot() const;
+
+    // HubActions
+    void selectService(const QString& id) override;
+    void reorderServices(const QStringList& ids) override;
+    QString saveService(const ServiceDraft& draft) override;
+    void removeService(const QString& id, bool deleteData) override;
+    void setServiceEnabled(const QString& id, bool enabled) override;
+    void setKeepAlive(const QString& id, bool keepAlive) override;
+    void setServiceNotifications(const QString& id, const NotificationSettings& settings) override;
+    void setZoom(const QString& id, double factor) override;
+    void sleepService(const QString& id) override;
+    void resetPermissions(const QString& id) override;
+    void openInBrowser(const QString& id) override;
+    void sendTestAlert(const QString& id) override;
+    void reload(bool bypassCache) override;
+    void reloadService(const QString& id) override;
+    void goBack() override;
+    void goForward() override;
+    void goHome() override;
+    void find(const QString& text, bool forward) override;
+    void openDevTools() override;
+    void changeSettings(const Settings& settings) override;
+    void enterDockMode() override;
+    void enterFullMode() override;
+    void checkForUpdates() override;
+    void openUpdatePage() override;
+    void quit() override;
+
+    // WebViewDelegate
+    void newWindow(WebView& source, std::shared_ptr<NewWindowRequest> request) override;
+    void permission(WebView& source, const QUrl& origin, Permission permission, std::function<void(bool)> answer) override;
+    void notification(WebView& source, WebNotification notification) override;
+    void externalLink(WebView& source, const QUrl& url) override;
+    bool allowNavigation(WebView& source, const QUrl& url, bool userInitiated) override;
+    QString downloadPath(WebView& source, const QString& suggestedName) override;
+    void downloadFinished(WebView& source, const QString& path, bool ok) override;
+    void closeRequested(WebView& source) override;
+    bool keyPressed(WebView& source, int qtKey, Qt::KeyboardModifiers modifiers, bool autoRepeat) override;
+
+signals:
+    void quitRequested();
+
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override;
+
+private:
+    /** A window a page opened. `window` deletes itself; the entry goes with its closed() signal. */
+    struct Popup
+    {
+        /** Blank: the page's first address decides whether this is a pop-out or a link in disguise. */
+        enum class Stage { Blank, Opening, Settled };
+        QPointer<PopupWindow> window;
+        QPointer<WebView> view;
+        QString serviceId;
+        Stage stage = Stage::Blank;
+    };
+
+    /** A running download keeps its app awake. The entry goes when it ends or its page does. */
+    struct Download
+    {
+        QString path;
+        QString serviceId;
+        QPointer<WebView> source;
+    };
+
+    /** What the rail badge is made of. */
+    struct Attention
+    {
+        int unreadInTitle = 0;
+        int unseenAlerts = 0;
+    };
+
+    // Lookup
+    const Service* service(const QString& id) const;
+    QString serviceIdFor(const WebView& view) const;  ///< Popups count for the app that opened them.
+    Popup* popupFor(const WebView& view);
+    bool isClosedPopup(const WebView& view) const;
+    bool isOwnSite(const QUrl& url, const Service& service) const;
+    int badgeFor(const Service& service, bool* alerts) const;
+    bool isViewing(const QString& serviceId) const;
+    bool isDownloading(const QString& serviceId) const;
+
+    // Windows
+    bool dockMode() const;
+    static QString dockProblem();                      ///< Empty when dock mode works here.
+    PageHost* host() const;                            ///< Shows the selected page: the main window or the dock.
+    QWidget* hostWindow() const;                       ///< Its window when the user can see it, else null.
+    void applyWindowMode(bool hidden);
+    void ensureMainWindow();
+    void showMainWindow();
+    void releaseMainWindow();
+    void saveMainPlacement();
+    void presentPage();
+    void onMainCloseRequested();
+    void onTrayReady(bool available);
+
+    // Reactions
+    void onConfigChanged();
+    void onViewCreated(const QString& id, WebView* view);
+    void onViewClosing(const QString& id, WebView* view);
+    void onServiceState(const QString& id);
+    void scheduleRender();
+    void render();
+    void updateAttention();
+    void updateMemorySampling();
+    void dropLostDownloads();
+    void markSeen(const QString& id);
+    bool runShortcut(int qtKey, Qt::KeyboardModifiers modifiers, bool autoRepeat);
+    void runShortcutAction(const Shortcut& shortcut);
+    void activate(const QString& id);                  ///< Selects an app without bringing a window up.
+    void updateService(const QString& id, const std::function<void(Service&)>& edit);
+
+    // Messages
+    void showStatus(const QString& text, Tone tone = Tone::Info);
+    bool showToast(Toast toast, bool evenWhenOff = false);
+    void showFoldedToasts();
+    void openLink(const QUrl& url, const QString& source, const QString& appName);
+
+    // Popups
+    void addPopup(const Service& owner, NewWindowRequest& request);
+    void popupGone(const PopupWindow* window);
+    void closePopupSoon(const WebView& view);          ///< Queued: the page is still running its own code.
+    void closePopups(const QString& serviceId);
+    void sleepClosingPopups(const QString& id);
+
+    HubOptions m_options;
+    std::unique_ptr<Engine> m_engine;
+    std::unique_ptr<ConfigStore> m_config;
+    std::unique_ptr<Prompts> m_prompts;
+    std::unique_ptr<LinkOpener> m_links;
+    std::unique_ptr<PermissionBroker> m_permissions;
+    std::unique_ptr<Downloads> m_downloads;
+    std::unique_ptr<Tray> m_tray;
+    std::unique_ptr<Notifier> m_notifier;
+    std::unique_ptr<TaskbarBadge> m_taskbar;
+    std::unique_ptr<UpdateChecker> m_updates;
+    std::unique_ptr<WakeWatcher> m_wake;
+    std::unique_ptr<MemoryStats> m_memory;
+    std::unique_ptr<ServiceManager> m_manager;
+    std::unique_ptr<MainWindow> m_main;
+    std::unique_ptr<DockUi> m_dock;
+
+    std::vector<Popup> m_popups;            ///< Open windows only.
+    QList<QPointer<PopupWindow>> m_popupWindows; ///< Closed ones as well, until Qt has deleted them.
+    QPointer<MainWindow> m_retired;         ///< A main window waiting to be deleted.
+    QList<Download> m_running;              ///< Downloads.
+    PopupGate m_popupGate;
+    QHash<QString, Attention> m_attention;
+    QHash<QString, qint64> m_memoryByService;
+    qint64 m_memoryTotal = -1;
+    qint64 m_memoryShell = -1;
+    ToastThrottle m_throttle;
+    QSet<QString> m_sleepAsked;             ///< Apps the user asked to put to sleep; the outcome is reported once.
+    QPointer<WebView> m_searched;           ///< The page whose find highlight still has to be cleared.
+
+    QTimer m_renderTimer;
+    QTimer m_foldTimer;
+    QTimer m_trayGuard;                     ///< Runs while the app is only reachable through the tray.
+    bool m_startHidden = false;
+    bool m_maximizeOnShow = false;
+    bool m_updateAsked = false;             ///< The user pressed the button, so the outcome is announced.
+    bool m_closing = false;
+};
+
+} // namespace hub

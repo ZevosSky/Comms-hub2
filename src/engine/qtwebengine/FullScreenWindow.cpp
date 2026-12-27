@@ -1,0 +1,71 @@
+/**
+ * @file FullScreenWindow.cpp
+ * @brief Full-screen window with a notice, so a page cannot quietly draw a fake desktop.
+ */
+#include "engine/qtwebengine/FullScreenWindow.h"
+
+#include <QCloseEvent>
+#include <QScreen>
+#include <QTimer>
+#include <QVBoxLayout>
+
+using namespace Qt::StringLiterals;
+
+namespace hub
+{
+
+namespace
+{
+
+constexpr int NoticeMs = 5000;
+constexpr int NoticeMargin = 24;
+
+} // namespace
+
+FullScreenWindow::FullScreenWindow(QWidget& view, const QWidget& shownIn, const QString& origin) : m_notice(this)
+{
+    setWindowTitle(origin);
+    auto* layout = new QVBoxLayout(this);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->addWidget(&view);
+
+    m_notice.setTextFormat(Qt::PlainText);
+    m_notice.setText(u"%1 is now full screen. Press Esc to leave."_s.arg(origin.isEmpty() ? u"This page"_s : origin));
+    m_notice.setStyleSheet(u"background: #202124; color: #ffffff; padding: 12px 20px; border-radius: 6px;"_s);
+    m_notice.setAttribute(Qt::WA_TransparentForMouseEvents);
+    QTimer::singleShot(NoticeMs, &m_notice, &QWidget::hide);
+
+    if (QScreen* screen = shownIn.screen())
+    {
+        setScreen(screen);
+        setGeometry(screen->geometry());
+    }
+    showFullScreen();
+    view.show();
+    m_notice.raise();
+}
+
+void FullScreenWindow::closeEvent(QCloseEvent* event)
+{
+    // The view is still in here. The owner takes it out and then destroys this window.
+    event->ignore();
+    emit leaveRequested();
+}
+
+void FullScreenWindow::changeEvent(QEvent* event)
+{
+    if (event->type() == QEvent::WindowStateChange && isVisible() && !(windowState() & (Qt::WindowFullScreen | Qt::WindowMinimized)))
+    {
+        emit leaveRequested();
+    }
+    QWidget::changeEvent(event);
+}
+
+void FullScreenWindow::resizeEvent(QResizeEvent* event)
+{
+    QWidget::resizeEvent(event);
+    m_notice.adjustSize();
+    m_notice.move((width() - m_notice.width()) / 2, NoticeMargin);
+}
+
+} // namespace hub

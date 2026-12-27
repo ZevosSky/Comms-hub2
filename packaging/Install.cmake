@@ -1,0 +1,10 @@
+# `cmake --install` for a build against the system's own Qt (distribution packagers).
+if(UNIX AND NOT APPLE)
+    include(GNUInstallDirs)
+    install(TARGETS comms-hub RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+    install(FILES packaging/linux/com.garyyang.commshub.native.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+    install(FILES resources/icon.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps
+        RENAME com.garyyang.commshub.native.svg)
+elseif(WIN32)
+    install(TARGETS comms-hub RUNTIME DESTINATION .)
+endif()

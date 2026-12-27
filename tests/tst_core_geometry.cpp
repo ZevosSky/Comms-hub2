@@ -1,0 +1,166 @@
+/**
+ * @file tst_core_geometry.cpp
+ * @brief Window placement: ports the geometry cases of tests/window-behavior, app-lifecycle and guest-ux.
+ */
+#include "core/Geometry.h"
+
+#include <QTest>
+
+#include <limits>
+
+using namespace hub;
+
+namespace
+{
+
+constexpr DockCorner Corners[] = { DockCorner::TopLeft, DockCorner::TopRight, DockCorner::BottomLeft, DockCorner::BottomRight };
+
+QRect restore(const std::optional<WindowPlacement>& saved, const QList<QRect>& areas, const QRect& primary)
+{
+    return geometry::restoreMain(saved, areas, primary);
+}
+
+} // namespace
+
+class TestGeometry : public QObject
+{
+    Q_OBJECT
+
+private slots:
+    void dockSitsInItsCorner()
+    {
+        const QRect area(0, 0, 1280, 900);
+        QCOMPARE(geometry::dockBounds(area, DockCorner::BottomLeft, 420), QRect(4, 462, 72, 420));
+        QCOMPARE(geometry::dockBounds(area, DockCorner::TopLeft, 420), QRect(4, 18, 72, 420));
+        QCOMPARE(geometry::dockBounds(area, DockCorner::TopRight, 420), QRect(1204, 18, 72, 420));
+        QCOMPARE(geometry::dockBounds(area, DockCorner::BottomRight, 420), QRect(1204, 462, 72, 420));
+        QCOMPARE(geometry::dockBounds(QRect(-1920, 40, 1920, 300), DockCorner::BottomRight, 720), QRect(-76, 58, 72, 264));
+    }
+
+    void bubbleOpensBesideTheDock()
+    {
+        const QRect area(0, 0, 1280, 900);
+        const QRect dock = geometry::dockBounds(area, DockCorner::BottomLeft, 420);
+        QCOMPARE(geometry::bubbleBounds(area, dock, DockCorner::BottomLeft, QSize(980, 820)), QRect(76, 62, 980, 820));
+
+        for (const QRect& screen : { area, QRect(-1280, 25, 1280, 700), QRect(1920, -200, 3840, 2100) })
+        {
+            for (const DockCorner corner : Corners)
+            {
+                const QRect strip = geometry::dockBounds(screen, corner, 420);
+                const QRect bubble = geometry::bubbleBounds(screen, strip, corner, QSize(980, 820));
+                QVERIFY(screen.contains(strip));
+                QVERIFY(screen.contains(bubble));
+                QVERIFY(!strip.intersects(bubble));
+            }
+        }
+    }
+
+    void bubbleSizeHasLimits()
+    {
+        QCOMPARE(geometry::clampBubble(QSize(980, 820), QRect(0, 0, 300, 250)), QSize(220, 214));
+        const QRect huge(0, 0, 100000, 100000);
+        QCOMPARE(geometry::clampBubble(QSize(1, 1), huge), QSize(560, 520));
+        QCOMPARE(geometry::clampBubble(QSize(99999, 99999), huge), QSize(3840, 2160));
+        QCOMPARE(geometry::clampBubble(QSize(), huge), QSize(980, 820));
+        QVERIFY(!geometry::clampBubble(QSize(980, 820), QRect()).isEmpty());
+    }
+
+    void triggerIsCentredOnTheDock()
+    {
+        const QRect area(0, 0, 1280, 900);
+        QCOMPARE(geometry::triggerBounds(area, DockCorner::BottomLeft, 420), QRect(4, 616, 18, 112));
+        QCOMPARE(geometry::triggerBounds(area, DockCorner::TopRight, 420), QRect(1258, 172, 18, 112));
+        QCOMPARE(geometry::triggerBounds(area, DockCorner::BottomLeft, 700), QRect(4, 476, 18, 112));
+        for (const DockCorner corner : Corners)
+        {
+            const QRect low(0, 0, 200, 90);
+            const QRect trigger = geometry::triggerBounds(low, corner, 420);
+            QVERIFY(low.contains(trigger));
+            QCOMPARE(trigger.height(), 54);
+        }
+    }
+
+    void savedBoundsStayOnACurrentScreen()
+    {
+        const QRect primary(0, 0, 1920, 1040);
+        const QRect right(1920, 0, 2560, 1400);
+        const QList<QRect> both { primary, right };
+        const QRect centred(240, 40, 1440, 960);
+
+        QCOMPARE(restore(std::nullopt, both, primary), centred);
+        const WindowPlacement onRight { QRect(2100, 100, 1200, 800), true };
+        QCOMPARE(restore(onRight, both, primary), onRight.bounds);
+        QCOMPARE(restore(onRight, { primary }, primary), centred);
+        QCOMPARE(restore(WindowPlacement { QRect(-300, 100, 1000, 700), false }, both, primary), QRect(0, 100, 1000, 700));
+        QCOMPARE(restore(WindowPlacement { QRect(-5000, -5000, 1000, 700), false }, both, primary), centred);
+        QCOMPARE(restore(WindowPlacement { QRect(100, 50, 3000, 2000), false }, both, primary), QRect(0, 0, 1920, 1040));
+        // Mostly on neither screen's area: a strip of 100 pixels is not "on screen".
+        QCOMPARE(restore(WindowPlacement { QRect(-900, 100, 1000, 700), false }, both, primary), centred);
+    }
+
+    void defaultFitsSmallScreens()
+    {
+        const QRect laptop(0, 0, 1280, 688);
+        QCOMPARE(restore(std::nullopt, { laptop }, laptop), QRect(0, 0, 1280, 688));
+        const QRect tiny(10, 20, 700, 500);
+        QCOMPARE(restore(std::nullopt, { tiny }, tiny), QRect(QPoint(10, 20), geometry::MainMinimum));
+        QCOMPARE(restore(std::nullopt, {}, QRect()), QRect(QPoint(0, 0), geometry::MainDefault));
+        QCOMPARE(restore(std::nullopt, { QRect(), laptop }, QRect()), QRect(0, 0, 1280, 688));
+    }
+
+    void damagedBoundsFallBack()
+    {
+        const QRect primary(0, 0, 1920, 1040);
+        const QRect centred(240, 40, 1440, 960);
+        constexpr int Max = std::numeric_limits<int>::max();
+        constexpr int Min = std::numeric_limits<int>::min();
+        QRect everything;
+        everything.setCoords(Min, Min, Max, Max);
+        QRect farAway;
+        farAway.setCoords(Max - 900, Max - 700, Max, Max);
+        for (const QRect& bounds : { QRect(), QRect(0, 0, 0, 600), everything, farAway })
+        {
+            QCOMPARE(restore(WindowPlacement { bounds, false }, { primary }, primary), centred);
+        }
+        // Smaller than the minimum is still a position worth keeping.
+        QCOMPARE(restore(WindowPlacement { QRect(200, 100, 300, 200), false }, { primary }, primary), QRect(200, 100, 800, 560));
+    }
+
+    void popupsStayInsideTheWorkArea()
+    {
+        const QRect first(0, 0, 1920, 1040);
+        const QRect second(-1280, 0, 1280, 984);
+        QCOMPARE(geometry::clampPopup(std::nullopt, first), QRect(460, 140, 1000, 760));
+        QCOMPARE(geometry::clampPopup(QRect(5000, 5000, 600, 500), second), QRect(-600, 484, 600, 500));
+        QCOMPARE(geometry::clampPopup(QRect(-9000, -10, 10, 10), second), QRect(-1280, 0, 360, 320));
+        QVERIFY(second.contains(geometry::clampPopup(QRect(3, 3, 4000, 4000), second)));
+        QCOMPARE(geometry::clampPopup(QRect(0, 0, 1000, 1000), QRect(0, 0, 300, 200)), QRect(0, 0, 300, 200));
+        QCOMPARE(geometry::clampPopup(QRect(10, 10, 500, 400), QRect()).size(), QSize(500, 400));
+        // A size without a position is centred; so is a request that says nothing at all.
+        QCOMPARE(geometry::clampPopup(QRect(0, 0, 600, 500), first), QRect(660, 270, 600, 500));
+        QCOMPARE(geometry::clampPopup(QRect(0, 0, 0, 0), first), QRect(460, 140, 1000, 760));
+        QCOMPARE(geometry::clampPopup(QRect(50, 60, 700, 0), first), QRect(50, 60, 700, 760));
+    }
+
+    void hostilePopupBoundsAreHarmless()
+    {
+        const QRect area(0, 0, 1920, 1040);
+        constexpr int Max = std::numeric_limits<int>::max();
+        constexpr int Min = std::numeric_limits<int>::min();
+        for (const int left : { Min, -1, 1, Max })
+        {
+            for (const int right : { Min, 0, Max })
+            {
+                QRect wanted;
+                wanted.setCoords(left, left, right, right);
+                const QRect popup = geometry::clampPopup(wanted, area);
+                QVERIFY(area.contains(popup));
+                QVERIFY(popup.width() >= geometry::PopupMinimum.width() && popup.height() >= geometry::PopupMinimum.height());
+            }
+        }
+    }
+};
+
+QTEST_APPLESS_MAIN(TestGeometry)
+#include "tst_core_geometry.moc"

@@ -1,0 +1,700 @@
+/**
+ * @file SelfTest.cpp
+ * @brief The self-test: a loopback web server, pages that do as they are told and report back, and the checks.
+ *
+ * The app under test is a complete HubApp with two apps at the same address. The pages ask the server for their next
+ * command and report over HTTP, so nothing has to be injected into them and both engines run the same test.
+ */
+#include "app/SelfTest.h"
+
+#include "app/HubApp.h"
+#include "core/ConfigStore.h"
+
+#include <QApplication>
+#include <QDir>
+#include <QElapsedTimer>
+#include <QEventLoop>
+#include <QFile>
+#include <QHostAddress>
+#include <QTcpServer>
+#include <QTcpSocket>
+#include <QTemporaryDir>
+#include <QUrlQuery>
+
+#include <algorithm>
+#include <chrono>
+#include <condition_variable>
+#include <cstdio>
+#include <cstdlib>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <thread>
+#include <utility>
+
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#endif
+
+using namespace Qt::StringLiterals;
+
+namespace hub
+{
+
+namespace
+{
+
+constexpr int StepMs = 12000;      ///< The longest any single step may take.
+constexpr int RunMs = 80000;       ///< Steps stop waiting after this.
+constexpr int WatchdogMs = 88000;  ///< The process is ended from another thread after this, whatever hangs.
+constexpr int Cycles = 10;
+constexpr int MaxRequestBytes = 32 * 1024;
+constexpr int MaxSockets = 64;
+
+constexpr char DownloadBytes[] = "Comms Hub self-test download\n";
+
+/** Asks for commands until the server goes away. `app` tells the two apps apart; everything else about them is equal. */
+constexpr char PageHtml[] = R"html(<!doctype html>
+<meta charset="utf-8">
+<title>Self-test</title>
+<textarea id="editor" aria-label="Message"></textarea>
+<script>
+"use strict";
+const app = new URLSearchParams(location.search).get("app");
+const editor = document.getElementById("editor");
+const report = (key, value) => fetch("/report?" + new URLSearchParams({ app, key, value }), { cache: "no-store" });
+const session = () => document.cookie + "|" + (localStorage.getItem("hub") ?? "");
+const follow = (href, download) => {
+    const link = document.createElement("a");
+    link.href = href;
+    if (download) { link.download = ""; }
+    document.body.append(link);
+    link.click();
+    link.remove();
+};
+const commands = {
+    ping: () => report("ping", "pong"),
+    session: () => report("session", session()),
+    signIn: () => {
+        document.cookie = "hub=" + app + "; Max-Age=3600; Path=/; SameSite=Lax";
+        localStorage.setItem("hub", app);
+        report("signedIn", session());
+    },
+    draft: () => {
+        editor.focus();
+        report("draft", String(document.execCommand("insertText", false, "An unsent message")));
+    },
+    veto: () => {
+        editor.value = "";
+        addEventListener("beforeunload", (event) => event.preventDefault());
+        report("veto", "armed");
+    },
+    popup: () => {
+        const popup = window.open("/popup?app=" + app, "_blank", "width=420,height=320");
+        report("popup", popup ? "opened" : "refused");
+    },
+    permit: async () => { report("permission", await Notification.requestPermission()); },
+    notify: () => { window.sample = new Notification("Self-test", { body: "Sample" }); },
+    mail: () => { location.href = "mailto:self-test@example.invalid"; },
+    elsewhere: () => { window.open("https://example.invalid/page", "_blank"); },
+    download: () => follow("/file", true)
+};
+addEventListener("message", (event) => {
+    if (event.origin === location.origin && typeof event.data === "string") { report("message", event.data); }
+});
+(async () => {
+    await report("loaded", session());
+    for (let failures = 0; failures < 50;) {
+        try {
+            const reply = await fetch("/next?app=" + app, { cache: "no-store" });
+            const name = await reply.text();
+            if (Object.hasOwn(commands, name)) { await commands[name](); }
+            failures = 0;
+        } catch {
+            ++failures;
+            await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+    }
+})();
+</script>
+)html";
+
+constexpr char PopupHtml[] = R"html(<!doctype html>
+<meta charset="utf-8">
+<title>Self-test pop-out</title>
+<script>
+"use strict";
+if (window.opener) {
+    window.opener.postMessage("pop-out " + document.cookie, location.origin);
+    const app = new URLSearchParams(location.search).get("app");
+    const report = (value) => fetch("/report?" + new URLSearchParams({ app, key: "location", value }), { cache: "no-store" });
+    // Asked from here because engines keep this question back while a page is not visible.
+    navigator.geolocation.getCurrentPosition(() => report("granted"), (error) => report("error " + error.code));
+    fetch("/wait?app=" + app, { cache: "no-store" }).then(() => window.close(), () => {});
+}
+</script>
+)html";
+
+/** Just enough HTTP for the pages above. Listens on 127.0.0.1 only, for as long as the test runs. */
+class PageServer : public QObject
+{
+public:
+    PageServer()
+    {
+        m_server.setMaxPendingConnections(MaxSockets);
+        connect(&m_server, &QTcpServer::newConnection, this, [this]()
+        {
+            while (QTcpSocket* socket = m_server.nextPendingConnection()) { serve(socket); }
+        });
+    }
+
+    ~PageServer() override
+    {
+        // Sockets are children of the server and tell nobody any more.
+        for (QTcpSocket* socket : m_server.findChildren<QTcpSocket*>()) { socket->disconnect(this); }
+    }
+
+    bool listen() { return m_server.listen(QHostAddress::LocalHost); }
+    QUrl address(const QString& app) const
+    {
+        return QUrl(u"http://127.0.0.1:%1/app?app=%2"_s.arg(QString::number(m_server.serverPort()), app));
+    }
+
+    /** What a page said under a name, taken out so that the next wait needs a new answer. */
+    std::optional<QString> take(const QString& app, const QString& key)
+    {
+        const auto known = m_reports.constFind(app + u'.' + key);
+        if (known == m_reports.cend()) { return std::nullopt; }
+        const QString value = *known;
+        m_reports.erase(known);
+        return value;
+    }
+
+    /** Hands `command` to the page's open request, or keeps it for its next one. */
+    void tell(const QString& app, const QByteArray& command)
+    {
+        m_commands[app].append(command);
+        deliver(app);
+    }
+
+    void forget(const QString& app) { m_commands.remove(app); }
+    void releasePopup(const QString& app)
+    {
+        if (const QPointer<QTcpSocket> socket = m_popups.take(app)) { reply(*socket, "text/plain", "close"); }
+    }
+
+private:
+    void serve(QTcpSocket* socket)
+    {
+        connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+        connect(socket, &QTcpSocket::readyRead, this, [this, socket]()
+        {
+            if (socket->bytesAvailable() > MaxRequestBytes) { socket->abort(); return; }
+            // The whole head has to be there; none of these requests has a body.
+            if (!socket->peek(MaxRequestBytes).contains("\r\n\r\n")) { return; }
+            const QList<QByteArray> line = socket->readLine().split(' ');
+            socket->readAll();
+            if (line.size() == 3 && line.at(0) == "GET") { answer(*socket, QUrl::fromEncoded(line.at(1))); }
+            else { socket->abort(); }
+        });
+    }
+
+    void answer(QTcpSocket& socket, const QUrl& target)
+    {
+        const QUrlQuery query(target);
+        const QString app = query.queryItemValue(u"app"_s);
+        const QString path = target.path();
+        if (path == "/app"_L1) { reply(socket, "text/html", PageHtml); }
+        else if (path == "/popup"_L1) { reply(socket, "text/html", PopupHtml); }
+        else if (path == "/report"_L1)
+        {
+            // URLSearchParams writes a space as "+".
+            const QString value = query.queryItemValue(u"value"_s, QUrl::FullyEncoded).replace(u'+', u' ');
+            m_reports.insert(app + u'.' + query.queryItemValue(u"key"_s), QUrl::fromPercentEncoding(value.toUtf8()));
+            reply(socket, "text/plain", "ok");
+        }
+        else if (path == "/next"_L1)
+        {
+            m_waiting.insert(app, &socket);
+            deliver(app);
+        }
+        else if (path == "/wait"_L1) { m_popups.insert(app, &socket); }
+        else if (path == "/file"_L1)
+        {
+            // A name that tries to climb out of the folder.
+            reply(socket, "application/octet-stream", DownloadBytes, "Content-Disposition: attachment; filename=\"../../self-test.txt\"\r\n");
+        }
+        else { reply(socket, "text/plain", {}, {}, "404 Not Found"); }
+    }
+
+    void deliver(const QString& app)
+    {
+        const QPointer<QTcpSocket> socket = m_waiting.value(app);
+        QList<QByteArray>& commands = m_commands[app];
+        if (!socket || socket->state() != QAbstractSocket::ConnectedState || commands.isEmpty()) { return; }
+        m_waiting.remove(app);
+        reply(*socket, "text/plain", commands.takeFirst());
+    }
+
+    static void reply(QTcpSocket& socket, const QByteArray& type, const QByteArray& body, const QByteArray& headers = {},
+                      const QByteArray& status = "200 OK")
+    {
+        socket.write("HTTP/1.1 " + status + "\r\nContent-Type: " + type + "\r\nContent-Length: " + QByteArray::number(body.size())
+                     + "\r\nCache-Control: no-store\r\nConnection: close\r\n" + headers + "\r\n" + body);
+        socket.disconnectFromHost();
+    }
+
+    QTcpServer m_server;
+    QHash<QString, QString> m_reports;             ///< "app.key": the last value. The pages know a dozen keys.
+    QHash<QString, QList<QByteArray>> m_commands;
+    QHash<QString, QPointer<QTcpSocket>> m_waiting;
+    QHash<QString, QPointer<QTcpSocket>> m_popups;
+};
+
+/** Ends the process when the test hangs, for example inside the engine. */
+class Watchdog
+{
+public:
+    Watchdog() : m_thread([this]() { run(); }) {}
+    ~Watchdog()
+    {
+        {
+            const std::lock_guard lock(m_mutex);
+            m_done = true;
+        }
+        m_wake.notify_all();
+        m_thread.join();
+    }
+    Watchdog(const Watchdog&) = delete;
+    Watchdog& operator=(const Watchdog&) = delete;
+
+private:
+    void run()
+    {
+        std::unique_lock lock(m_mutex);
+        if (m_wake.wait_for(lock, std::chrono::milliseconds(WatchdogMs), [this]() { return m_done; })) { return; }
+        std::fputs("FAIL  the self-test stopped responding and was ended\n", stdout);
+        std::fflush(stdout);
+        std::_Exit(3);
+    }
+
+    std::mutex m_mutex;
+    std::condition_variable m_wake;
+    bool m_done = false;
+    std::thread m_thread; ///< Last: it uses the members above.
+};
+
+bool isRunning(qint64 pid)
+{
+#ifdef Q_OS_WIN
+    const HANDLE process = OpenProcess(SYNCHRONIZE, FALSE, static_cast<DWORD>(pid));
+    if (!process) { return GetLastError() == ERROR_ACCESS_DENIED; }
+    const bool running = WaitForSingleObject(process, 0) == WAIT_TIMEOUT;
+    CloseHandle(process);
+    return running;
+#else
+    QFile stat(u"/proc/%1/stat"_s.arg(pid));
+    if (!stat.open(QIODevice::ReadOnly)) { return false; }
+    // "pid (name) state ...": a zombie holds no memory, only its exit code.
+    const QByteArray line = stat.readAll();
+    return line.mid(line.lastIndexOf(')') + 2, 1) != "Z";
+#endif
+}
+
+/** Keeps the app's windows off the screen while pages and widgets see them as open, which some web features wait for. */
+class WindowHider : public QObject
+{
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override
+    {
+        if (event->type() == QEvent::Polish && (qobject_cast<PopupWindow*>(watched) || qobject_cast<MainWindow*>(watched)))
+        {
+            static_cast<QWidget*>(watched)->setAttribute(Qt::WA_DontShowOnScreen);
+        }
+        return false;
+    }
+};
+
+class SelfTest
+{
+public:
+    int run();
+
+private:
+    using Check = QString (SelfTest::*)(); ///< Returns what went wrong; empty when nothing did.
+
+    void print(const QString& line);
+    void check(const QString& name, Check step);
+    bool waitFor(const std::function<bool()>& done, int timeoutMs = StepMs);
+    std::optional<QString> hear(const QString& app, const QString& key, int timeoutMs = StepMs);
+    std::optional<QString> ask(const QString& app, const QByteArray& command, const QString& key);
+    bool processesGone(const QSet<qint64>& processes);
+    void notePages();
+
+    QString startApp();
+    QString isolatesSessions();
+    QString asksThePage();
+    QString opensPopup();
+    QString countsNotification();
+    QString measuresMemory();
+    QString interceptsLinks();
+    QString savesDownload();
+    QString sleepsAndWakes();
+    QString survivesCycles();
+    QString closesCleanly();
+
+    const QString m_a = u"selftest-a"_s;
+    const QString m_b = u"selftest-b"_s;
+    QElapsedTimer m_clock;
+    QFile m_log;
+    int m_failures = 0;
+    std::unique_ptr<QTemporaryDir> m_folder;
+    PageServer m_server;                 ///< Outlives the app: its pages talk to it until they are gone.
+    QList<QUrl> m_launched;              ///< Links the app handed to "the system".
+    QSet<qint64> m_pageProcesses;        ///< Every process that ever served a page.
+    std::unique_ptr<HubApp> m_hub;
+};
+
+void SelfTest::print(const QString& line)
+{
+    const QByteArray text = line.toUtf8() + '\n';
+    std::fwrite(text.constData(), 1, static_cast<size_t>(text.size()), stdout);
+    std::fflush(stdout);
+    m_log.write(text);
+    m_log.flush();
+}
+
+bool SelfTest::waitFor(const std::function<bool()>& done, int timeoutMs)
+{
+    const qint64 end = std::min<qint64>(m_clock.elapsed() + timeoutMs, RunMs);
+    while (!done())
+    {
+        const qint64 left = end - m_clock.elapsed();
+        if (left <= 0) { return false; }
+        // Never nested: this is the program's outermost loop, so deferred deletions run as they do in the app.
+        QEventLoop loop;
+        QTimer::singleShot(static_cast<int>(std::min<qint64>(left, 20)), &loop, &QEventLoop::quit);
+        loop.exec();
+    }
+    return true;
+}
+
+std::optional<QString> SelfTest::hear(const QString& app, const QString& key, int timeoutMs)
+{
+    std::optional<QString> value;
+    waitFor([&]() { value = m_server.take(app, key); return value.has_value(); }, timeoutMs);
+    return value;
+}
+
+std::optional<QString> SelfTest::ask(const QString& app, const QByteArray& command, const QString& key)
+{
+    m_server.take(app, key);
+    m_server.tell(app, command);
+    return hear(app, key);
+}
+
+void SelfTest::notePages()
+{
+    for (const QString& id : m_hub->services().loadedIds())
+    {
+        if (const WebView* view = m_hub->services().view(id))
+        {
+            for (const qint64 pid : view->processIds()) { m_pageProcesses.insert(pid); }
+        }
+    }
+}
+
+bool SelfTest::processesGone(const QSet<qint64>& processes)
+{
+    return waitFor([&]()
+    {
+        return std::none_of(processes.cbegin(), processes.cend(), [](qint64 pid) { return isRunning(pid); });
+    });
+}
+
+void SelfTest::check(const QString& name, Check step)
+{
+    const qint64 start = m_clock.elapsed();
+    const QString problem = (this->*step)();
+    if (!problem.isEmpty()) { ++m_failures; }
+    const QString seconds = QString::number(static_cast<double>(m_clock.elapsed() - start) / 1000.0, 'f', 1);
+    print(problem.isEmpty() ? u"PASS  %1 (%2 s)"_s.arg(name, seconds) : u"FAIL  %1 (%2 s): %3"_s.arg(name, seconds, problem));
+}
+
+// ------------------------------------------------------------------------------------------------------------ checks
+
+QString SelfTest::startApp()
+{
+    if (!m_server.listen()) { return u"no free port on 127.0.0.1"_s; }
+    const QString data = m_folder->filePath(u"data"_s);
+    if (!QDir().mkpath(data) || !QDir().mkpath(m_folder->filePath(u"downloads"_s))) { return u"the temporary folder cannot be written"_s; }
+    {
+        // Only the two test apps may load: the built-in ones would go to the internet.
+        ConfigStore store(data, {});
+        store.load();
+        store.update([&](HubConfig& config)
+        {
+            for (Service& service : config.services)
+            {
+                service.enabled = false;
+                service.keepAlive = false;
+            }
+            for (const QString& id : { m_a, m_b })
+            {
+                Service service;
+                service.id = id;
+                service.name = id;
+                service.url = m_server.address(id);
+                service.icon = u"builtin:globe"_s;
+                service.enabled = true;
+                config.services.append(service);
+            }
+            config.settings.activeServiceId = m_a;
+            config.settings.askWhereToSave = false;
+            config.settings.memorySaver = false; // Nothing falls asleep on its own while the test looks.
+        });
+        store.flush();
+    }
+
+    QString error;
+    std::unique_ptr<Engine> engine = Engine::create({ data + u"/profiles"_s }, &error);
+    if (!engine) { return error; }
+    print(u"      engine: "_s + engine->description());
+
+    HubOptions options;
+    options.dataFolder = data;
+    options.downloadFolder = m_folder->filePath(u"downloads"_s);
+    options.desktopIntegration = false;
+    options.launch = [this](const QUrl& url) { m_launched.append(url); return true; };
+    m_hub = std::make_unique<HubApp>(std::move(options), std::move(engine));
+    m_hub->start();
+    if (!hear(m_a, u"loaded"_s, 2 * StepMs)) { return u"the page never reported. "_s + m_hub->services().state(m_a).error; }
+    notePages();
+    return m_pageProcesses.isEmpty() ? u"the engine does not say which process serves the page"_s : QString();
+}
+
+QString SelfTest::isolatesSessions()
+{
+    const QString signedIn = ask(m_a, "signIn", u"signedIn"_s).value_or(QString());
+    if (signedIn != "hub=%1|%1"_L1.arg(m_a)) { return u"the first app could not store its session: \"%1\""_s.arg(signedIn); }
+    m_hub->selectService(m_b);
+    const std::optional<QString> first = hear(m_b, u"loaded"_s);
+    if (!first) { return u"the second app did not load"_s; }
+    notePages();
+    if (*first != "|"_L1) { return u"the second app sees a session of the first: \"%1\""_s.arg(*first); }
+    if (ask(m_b, "signIn", u"signedIn"_s) != "hub=%1|%1"_L1.arg(m_b)) { return u"the second app could not store its session"_s; }
+    const QString after = ask(m_a, "session", u"session"_s).value_or(QString());
+    return after == "hub=%1|%1"_L1.arg(m_a) ? QString() : u"the first app's session changed to \"%1\""_s.arg(after);
+}
+
+QString SelfTest::asksThePage()
+{
+    // The second app is selected, so the first is in the background, as it is when the memory saver asks.
+    WebView* view = m_hub->services().view(m_a);
+    if (!view) { return u"the app is not loaded"_s; }
+    const auto question = [&]()
+    {
+        const auto answer = std::make_shared<std::optional<GuestState>>();
+        view->queryGuestState(true, 3000, [answer](const GuestState& state) { *answer = state; });
+        waitFor([&]() { return answer->has_value(); }, 5000);
+        return answer->value_or(GuestState {});
+    };
+
+    const GuestState clean = question();
+    if (!clean.answered) { return u"no answer from the page"_s; }
+    if (clean.draft || clean.vetoesUnload || clean.captures != 0) { return u"an untouched page claims unsaved work"_s; }
+
+    if (ask(m_a, "draft", u"draft"_s) != "true"_L1) { return u"the page could not type into its editor"_s; }
+    const GuestState typed = question();
+    if (!typed.draft || typed.vetoesUnload) { return u"an unsent message was not noticed"_s; }
+
+    if (!ask(m_a, "veto", u"veto"_s)) { return u"the page stopped answering"_s; }
+    const GuestState vetoed = question();
+    if (vetoed.draft) { return u"an emptied editor still counts as an unsent message"_s; }
+    if (!vetoed.vetoesUnload) { return u"the page's \"unsaved changes\" veto was not noticed"_s; }
+    // The rest of the app has to respect that as well.
+    m_hub->sleepService(m_a);
+    const bool refused = waitFor([&]() { return m_hub->services().state(m_a).protection == Protection::UnloadVeto; }, 5000);
+    return refused && m_hub->services().view(m_a) ? QString() : u"\"Sleep now\" ignored the page's veto"_s;
+}
+
+QString SelfTest::opensPopup()
+{
+    m_server.take(m_a, u"message"_s);
+    m_server.take(m_a, u"location"_s);
+    const std::optional<QString> opened = ask(m_a, "popup", u"popup"_s);
+    if (opened != "opened"_L1) { return u"window.open() returned no window"_s; }
+    const std::optional<QString> message = hear(m_a, u"message"_s);
+    if (!message) { return u"the pop-out could not reach the page that opened it"_s; }
+    if (*message != "pop-out hub=%1"_L1.arg(m_a)) { return u"the pop-out has another session: \"%1\""_s.arg(*message); }
+    if (m_hub->popupCount(m_a) != 1) { return u"%1 pop-outs are open instead of 1"_s.arg(m_hub->popupCount(m_a)); }
+    // Nothing in the app names this permission, so it has to be refused without a question.
+    const QString location = hear(m_a, u"location"_s).value_or(u"no answer"_s);
+    if (location != "error 1"_L1) { return u"asking for the location gave \"%1\" instead of a denial"_s.arg(location); }
+    m_server.releasePopup(m_a);
+    return waitFor([&]() { return m_hub->popupCount(m_a) == 0; }) ? QString() : u"window.close() did not close the pop-out"_s;
+}
+
+QString SelfTest::countsNotification()
+{
+    m_hub->selectService(m_a);
+    const QString answer = ask(m_a, "permit", u"permission"_s).value_or(u"no answer"_s);
+    if (answer != "granted"_L1) { return u"the app's own site was told \"%1\""_s.arg(answer); }
+    // In the background its rail badge has to show the alert.
+    m_hub->selectService(m_b);
+    m_server.tell(m_a, "notify");
+    const bool counted = waitFor([&]()
+    {
+        const HubSnapshot shot = m_hub->snapshot();
+        const ServiceRow* row = shot.find(m_a);
+        return row && row->badge == 1 && row->badgeIsAlerts;
+    });
+    return counted ? QString() : u"the notification never reached the app"_s;
+}
+
+QString SelfTest::measuresMemory()
+{
+    const auto known = [&]()
+    {
+        const HubSnapshot shot = m_hub->snapshot();
+        const auto hasFigure = [&](const QString& id) { const ServiceRow* row = shot.find(id); return row && row->memoryBytes > 0; };
+        return hasFigure(m_a) && hasFigure(m_b) && shot.totalMemoryBytes > shot.shellMemoryBytes && shot.shellMemoryBytes > 0;
+    };
+    if (!waitFor(known)) { return u"no figures for the two apps"_s; }
+    const HubSnapshot shot = m_hub->snapshot();
+    print(u"      now: %1 MB, of which %2 MB outside the two pages"_s.arg(shot.totalMemoryBytes / 1000000).arg(shot.shellMemoryBytes / 1000000));
+    return {};
+}
+
+QString SelfTest::interceptsLinks()
+{
+    const auto launched = [&](const QString& url) { return waitFor([&]() { return m_launched.contains(QUrl(url)); }); };
+    m_server.tell(m_a, "mail");
+    if (!launched(u"mailto:self-test@example.invalid"_s)) { return u"a mailto: link did not reach the system"_s; }
+    m_server.tell(m_a, "elsewhere");
+    if (!launched(u"https://example.invalid/page"_s)) { return u"a link to another site did not reach the browser"_s; }
+    if (m_hub->popupCount(m_a) != 0) { return u"a link to another site opened a window of the app"_s; }
+    if (m_launched.size() != 2) { return u"%1 links were opened instead of 2"_s.arg(m_launched.size()); }
+    return ask(m_a, "ping", u"ping"_s) ? QString() : u"the page is gone after following a link"_s;
+}
+
+QString SelfTest::savesDownload()
+{
+    const QDir folder(m_folder->filePath(u"downloads"_s));
+    const auto saved = [&](const QString& name)
+    {
+        return waitFor([&]()
+        {
+            QFile file(folder.filePath(name));
+            return file.open(QIODevice::ReadOnly) && file.readAll() == DownloadBytes;
+        });
+    };
+    m_server.tell(m_a, "download");
+    if (!saved(u"self-test.txt"_s)) { return u"the file did not arrive. Found: "_s + folder.entryList(QDir::Files).join(u", "_s); }
+    // The second one must not replace the first.
+    m_server.tell(m_a, "download");
+    if (!saved(u"self-test (1).txt"_s)) { return u"a second download did not get a name of its own. Found: "_s + folder.entryList(QDir::Files).join(u", "_s); }
+    return QFile::exists(m_folder->filePath(u"self-test.txt"_s)) ? u"the file name escaped from the folder"_s : QString();
+}
+
+QString SelfTest::sleepsAndWakes()
+{
+    // A fresh page: the old one holds a veto from the check above.
+    m_hub->selectService(m_a);
+    m_server.take(m_a, u"loaded"_s);
+    m_hub->reload(true);
+    if (!hear(m_a, u"loaded"_s)) { return u"the page did not reload"_s; }
+    notePages();
+    m_hub->selectService(m_b);
+    const WebView* view = m_hub->services().view(m_a);
+    const QList<qint64> before = view ? view->processIds() : QList<qint64>();
+    if (before.isEmpty() || !isRunning(before.first())) { return u"the page's process cannot be seen"_s; }
+
+    m_hub->sleepService(m_a);
+    if (!waitFor([&]() { return m_hub->services().state(m_a).status == ServiceStatus::Sleeping && !m_hub->services().view(m_a); })) { return u"the app did not fall asleep"_s; }
+    if (!processesGone(QSet<qint64>(before.cbegin(), before.cend()))) { return u"its process is still running"_s; }
+
+    m_server.forget(m_a);
+    m_hub->selectService(m_a);
+    const std::optional<QString> session = hear(m_a, u"loaded"_s);
+    if (!session) { return u"the app did not wake up"_s; }
+    notePages();
+    return *session == "hub=%1|%1"_L1.arg(m_a) ? QString() : u"the sign-in was lost: \"%1\""_s.arg(*session);
+}
+
+QString SelfTest::survivesCycles()
+{
+    QSet<qint64> closed;
+    for (int cycle = 1; cycle <= Cycles; ++cycle)
+    {
+        m_server.take(m_b, u"loaded"_s);
+        m_hub->setServiceEnabled(m_b, false);
+        if (!waitFor([&]() { return !m_hub->services().view(m_b); })) { return u"cycle %1: the page did not close"_s.arg(cycle); }
+        m_server.forget(m_b);
+        m_hub->setServiceEnabled(m_b, true);
+        m_hub->selectService(m_b);
+        if (!hear(m_b, u"loaded"_s)) { return u"cycle %1: the page did not load"_s.arg(cycle); }
+        for (const qint64 pid : m_hub->services().view(m_b)->processIds()) { closed.insert(pid); }
+        notePages();
+        m_hub->selectService(m_a);
+    }
+    m_hub->setServiceEnabled(m_b, false);
+    if (closed.isEmpty()) { return u"the pages had no processes"_s; }
+    return processesGone(closed) ? QString() : u"page processes are still running after their pages were closed"_s;
+}
+
+QString SelfTest::closesCleanly()
+{
+    // With a pop-out open, which is how people quit.
+    if (ask(m_a, "popup", u"popup"_s) != "opened"_L1 || !waitFor([&]() { return m_hub->popupCount(m_a) == 1; })) { return u"the pop-out did not open"_s; }
+    notePages();
+    m_hub.reset();
+    if (!processesGone(m_pageProcesses)) { return u"page processes are still running after the app closed"_s; }
+    // The browser process lets go of its files a moment after the last page.
+    return waitFor([&]() { return QDir(m_folder->path()).removeRecursively(); }) ? QString() : u"the temporary profile is still in use: "_s + m_folder->path();
+}
+
+int SelfTest::run()
+{
+    m_clock.start();
+    m_folder = std::make_unique<QTemporaryDir>(QDir::tempPath() + u"/comms-hub-self-test-XXXXXX"_s);
+    if (!m_folder->isValid())
+    {
+        print(u"FAIL  no temporary folder: "_s + m_folder->errorString());
+        return 1;
+    }
+    m_log.setFileName(m_folder->path() + u".log"_s);
+    if (!m_log.open(QIODevice::WriteOnly | QIODevice::Truncate)) { print(u"      the log file could not be created"_s); }
+    print(u"Comms Hub "_s + QStringLiteral(COMMSHUB_VERSION) + u" self-test, log: "_s + QDir::toNativeSeparators(m_log.fileName()));
+
+    WindowHider hider;
+    qApp->installEventFilter(&hider);
+    check(u"a page loads"_s, &SelfTest::startApp);
+    if (m_failures == 0)
+    {
+        check(u"two apps at one address have separate sessions"_s, &SelfTest::isolatesSessions);
+        check(u"drafts and unsaved changes are noticed"_s, &SelfTest::asksThePage);
+        check(u"a pop-out opens, is refused a permission by default, and closes"_s, &SelfTest::opensPopup);
+        check(u"notifications of the app's own site arrive"_s, &SelfTest::countsNotification);
+        check(u"the memory of each app is measured"_s, &SelfTest::measuresMemory);
+        check(u"links leave the app and are not followed"_s, &SelfTest::interceptsLinks);
+        check(u"downloads are saved under safe, unused names"_s, &SelfTest::savesDownload);
+        check(u"an app sleeps, frees its process and wakes signed in"_s, &SelfTest::sleepsAndWakes);
+        check(u"ten pages come and go without leaving a process"_s, &SelfTest::survivesCycles);
+        check(u"the app closes cleanly with a pop-out open"_s, &SelfTest::closesCleanly);
+    }
+    m_hub.reset();
+    print(m_failures == 0 ? u"Every check passed in %1 s."_s.arg(m_clock.elapsed() / 1000)
+                          : u"%1 checks failed. The rest passed, or was not run after a failed start."_s.arg(m_failures));
+    return m_failures == 0 ? 0 : 1;
+}
+
+} // namespace
+
+int runSelfTest()
+{
+    const Watchdog watchdog;
+    return SelfTest().run();
+}
+
+} // namespace hub

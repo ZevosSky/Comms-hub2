@@ -1,0 +1,145 @@
+/**
+ * @file LivePage.h
+ * @brief One page with its widget, windows and profile, kept in an order in which they can be taken apart safely.
+ */
+#pragma once
+
+#include "core/RateLimiter.h"
+#include "engine/WebView.h"
+
+#include <QElapsedTimer>
+#include <QObject>
+#include <QPointer>
+#include <QString>
+#include <QUrl>
+#include <QWebEnginePage>
+#include <QWebEngineView>
+#include <QWidget>
+
+#include <memory>
+
+namespace hub
+{
+
+class DevToolsWindow;
+class FullScreenWindow;
+class LivePage;
+class ProfileHost;
+
+/** The page. Holds the rules that apply whether or not anyone still listens to it. */
+class GuestPage final : public QWebEnginePage
+{
+    Q_OBJECT
+
+public:
+    GuestPage(LivePage& live, QWebEngineProfile& profile);
+
+    /** The address the main frame shows or is on its way to. */
+    QUrl destination() const { return m_destination.isEmpty() ? url() : m_destination; }
+    /** A new document replaced the old one: message boxes may appear again, within the limit. */
+    void documentChanged() { m_messagesMuted = false; }
+    /** The first navigation of a popup goes where window.open() said, and the app has already agreed to that. */
+    void expectFirst(const QUrl& url) { m_expected = url; }
+
+protected:
+    QWebEnginePage* createWindow(WebWindowType type) override;
+    QStringList chooseFiles(FileSelectionMode mode, const QStringList& oldFiles, const QStringList& acceptedMimeTypes) override;
+    void javaScriptAlert(const QUrl& origin, const QString& message) override;
+    bool javaScriptConfirm(const QUrl& origin, const QString& message) override;
+    bool javaScriptPrompt(const QUrl& origin, const QString& message, const QString& defaultValue, QString* result) override;
+    void javaScriptConsoleMessage(JavaScriptConsoleMessageLevel level, const QString& message, int line, const QString& source) override;
+
+private:
+    void checkNavigation(QWebEngineNavigationRequest& request);
+    bool mayShowMessage();
+
+    LivePage& m_live;
+    QUrl m_destination;
+    QUrl m_expected;
+    RateLimiter m_messages { 4, 30000 };
+    QElapsedTimer m_clock;
+    bool m_messagesMuted = false;
+};
+
+/** The widget that draws the page. Offers key presses to the app first and shows the right-click menu. */
+class PageView final : public QWebEngineView
+{
+    Q_OBJECT
+
+public:
+    explicit PageView(LivePage& live);
+
+protected:
+    void childEvent(QChildEvent* event) override;
+    bool eventFilter(QObject* watched, QEvent* event) override;
+    void contextMenuEvent(QContextMenuEvent* event) override;
+
+private:
+    LivePage& m_live;
+};
+
+class LivePage final : public QObject
+{
+    Q_OBJECT
+
+public:
+    LivePage(std::shared_ptr<ProfileHost> profile, WebView& webView, WebViewDelegate& delegate, const QString& serviceName);
+    ~LivePage() override;
+
+    /**
+     * Marks that a call from the engine is on the stack. The app may destroy the WebView during such a call, also from
+     * inside a dialog the call opened. The page then lives on until the last of these calls has returned.
+     */
+    class Busy
+    {
+    public:
+        explicit Busy(LivePage& page) : m_page(page) { ++m_page.m_calls; }
+        ~Busy();
+        Q_DISABLE_COPY_MOVE(Busy)
+
+    private:
+        LivePage& m_page;
+    };
+
+    /** The WebView is going: cuts every tie to it and the delegate, then destroys the page now or as soon as possible. */
+    static void retire(std::unique_ptr<LivePage> page);
+
+    WebView* webView() const { return m_webView; }         ///< Null once retired.
+    WebViewDelegate* delegate() const { return m_delegate; } ///< Null once retired.
+    const QString& serviceName() const { return m_serviceName; }
+
+    ProfileHost& profile() const { return *m_profile; }
+    GuestPage& page() const { return *m_page; }
+    PageView& view() const { return *m_view; }
+    /** What the app puts in its layout. Full screen moves the view out of it, so the app never notices. */
+    QWidget& container() const { return *m_container; }
+
+    QUrl currentUrl() const { return m_page->url(); }
+    bool isPage(const QWebEnginePage* page) const { return page == m_page.get(); }
+
+    void setFullScreen(bool on);
+    bool isFullScreen() const { return m_fullScreen != nullptr; }
+    void openDevTools();
+
+    void noteCommit() { m_committed = true; }
+    /** A window that only ever started a download shows nothing: asks the app to close it. */
+    void downloadStarted();
+
+private:
+    // Members are destroyed from the last to the first: tools, view, page, and only then the profile they use.
+    std::shared_ptr<ProfileHost> m_profile;
+    std::unique_ptr<GuestPage> m_page;
+    std::unique_ptr<QWidget> m_container;
+    std::unique_ptr<PageView> m_view;
+    std::unique_ptr<FullScreenWindow> m_fullScreen;
+    std::unique_ptr<DevToolsWindow> m_devTools;
+
+    WebView* m_webView;
+    WebViewDelegate* m_delegate;
+    QString m_serviceName;
+    int m_calls = 0;
+    bool m_retired = false;
+    bool m_committed = false;
+};
+
+} // namespace hub

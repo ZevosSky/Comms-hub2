@@ -1,0 +1,64 @@
+/**
+ * @file WebView2Host.h
+ * @brief The native child window a page lives in. Reports what the controller must be told: window handle, size, scale,
+ *        position, visibility and keyboard focus. Knows nothing about WebView2 itself.
+ */
+#pragma once
+
+#include <QPointer>
+#include <QWidget>
+
+#include <windows.h>
+
+class QWindow;
+
+namespace hub::webview2
+{
+
+class Host final : public QWidget
+{
+    Q_OBJECT
+
+public:
+    enum class Kind { Embedded, FullScreen };
+
+    explicit Host(Kind kind);
+    ~Host() override;
+
+    /** The window's handle, or null while Qt has none. Never creates one. */
+    HWND nativeWindow() const;
+    QRect physicalBounds() const;       ///< Client area in real pixels, exactly as Windows sees it.
+    bool isShown() const { return m_shown; } ///< Visible and not minimised.
+    bool holdsKeyboard() const;         ///< Windows sends key presses to this window or to the page inside it.
+    void leaveBy(bool forward);         ///< Tab left the page: moves on to the next or previous widget.
+
+signals:
+    void nativeWindowChanged();
+    void nativeWindowClosing();         ///< Last chance to move the page out before Windows destroys it with the parent.
+    void boundsChanged();
+    void positionChanged();
+    void shownChanged(bool shown);
+    void keyboardEntered(Qt::FocusReason reason);
+    void closeRequested();              ///< Alt+F4 on a full-screen page.
+
+protected:
+    bool event(QEvent* event) override;
+    bool eventFilter(QObject* watched, QEvent* event) override;
+    bool nativeEvent(const QByteArray& eventType, void* message, qintptr* result) override;
+    void showEvent(QShowEvent* event) override;
+    void hideEvent(QHideEvent* event) override;
+    void focusInEvent(QFocusEvent* event) override;
+    void closeEvent(QCloseEvent* event) override;
+
+private:
+    void watchWindows();
+    void setShown(bool shown);
+    void onFocusChanged(const QWidget* now);
+
+    const Kind m_kind;
+    QPointer<QWindow> m_watchedWindow;
+    QPointer<QWidget> m_watchedTopLevel;
+    bool m_shown = false;
+};
+
+} // namespace hub::webview2

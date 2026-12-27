@@ -1,0 +1,30 @@
+# LeakSanitizer suppressions for tst_engine_views:
+#     LSAN_OPTIONS=suppressions=<this file>
+#
+# Chromium keeps some objects until the process ends, about 470 KB in all. The amount is the same after 1 page and after 25,
+# so it is not a leak per page.
+#
+# A line matches when the name occurs ANYWHERE in the call stack. Our code is called from inside Qt WebEngine all the time,
+# so naming the whole library would hide our own leaks. Each line below names code that never calls back into ours. Do not
+# add a library that does (Qt WebEngine, Qt Core, Qt Widgets), and never a function of ours.
+
+# Starting and stopping the browser part, once per process.
+leak:QtWebEngineCore::WebEngineContext::WebEngineContext
+leak:QtWebEngineCore::WebEngineContext::destroy
+leak:content::InProcessGpuThread
+leak:device::CreateDeviceService
+
+# The network service with its built-in certificates.
+leak:QtWebEngineCore::SystemNetworkContextManager
+leak:network::NetworkService::CreateNetworkContext
+leak:cert_verifier::
+
+# Chromium's own threads and message pipes.
+leak:content::BrowserProcessIOThread
+leak:base::internal::WorkerThread::ThreadMain
+leak:metrics::UkmRecorderFactoryImpl
+leak:mojo::Connector::WaitToReadMore
+
+# Libraries it loads.
+leak:libudev.so
+leak:libcrypto.so

@@ -1,0 +1,166 @@
+/**
+ * @file Processes.cpp
+ * @brief Sandbox check, the engine command line, and the helper process list.
+ */
+#include "engine/qtwebengine/Processes.h"
+
+#include "engine/Engine.h"
+
+#include <QCoreApplication>
+#include <QDir>
+#include <QFile>
+#include <QHash>
+#include <QtWebEngineCore/qtwebenginecoreglobal.h>
+
+#include <cstring>
+
+#ifdef Q_OS_LINUX
+#include <cerrno>
+#include <sched.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
+
+using namespace Qt::StringLiterals;
+
+namespace hub
+{
+
+namespace
+{
+
+/**
+ * The whole Chromium command line of this app. Neither flag touches the sandbox.
+ *  --site-per-process: every site gets its own renderer, also on machines where Chromium would economise on that.
+ *  SpareRendererForSitePerProcess off: do not keep an extra, empty renderer process waiting for the next page.
+ */
+constexpr char EngineFlags[] = "--site-per-process --disable-features=SpareRendererForSitePerProcess";
+
+/** Read by Qt WebEngine or Chromium at start; each can weaken the engine or record its secrets. */
+constexpr const char* DangerousVariables[] = {
+    "QTWEBENGINE_CHROMIUM_FLAGS",  // Any switch at all.
+    "QTWEBENGINE_REMOTE_DEBUGGING", // A port that controls every page.
+    "QTWEBENGINE_DISABLE_SANDBOX",
+    "CHROME_DEVEL_SANDBOX",        // Path of a replacement sandbox helper.
+    "SSLKEYLOGFILE",               // Writes the TLS keys of every connection to a file.
+};
+
+/** Command line switches meant for the engine. The app itself uses none that start like these. */
+constexpr const char* EngineSwitches[] = {
+    "--remote-debugging", "--remote-allow-origins", "--no-sandbox", "--no-zygote", "--disable-", "--enable-", "--allow-",
+    "--ignore-", "--unsafely-", "--single-process", "--in-process", "--process-per", "--renderer-", "--utility-", "--gpu-",
+    "--js-flags", "--user-data-dir", "--load-extension", "--proxy-", "--no-proxy", "--host-r", "--ssl-", "--log-net-log",
+    "--net-log", "--test-type", "--type=", "--auto-", "--use-", "--force-", "--webview-", "--headless",
+};
+
+bool isEngineSwitch(const char* argument)
+{
+    for (const char* prefix : EngineSwitches)
+    {
+        if (std::strncmp(argument, prefix, std::strlen(prefix)) == 0) { return true; }
+    }
+    return false;
+}
+
+#ifdef Q_OS_LINUX
+bool userNamespacesWork()
+{
+    const pid_t child = fork();
+    if (child < 0) { return true; } // Cannot tell. The engine will find out.
+    if (child == 0)
+    {
+        // Only async-signal-safe calls between fork and _exit. The second one needs a privilege inside the new
+        // namespace: Ubuntu's AppArmor rule lets a program create the namespace and then takes its privileges away.
+        _exit(unshare(CLONE_NEWUSER) == 0 && unshare(CLONE_NEWNET) == 0 ? 0 : 1);
+    }
+    int status = 0;
+    while (waitpid(child, &status, 0) < 0)
+    {
+        if (errno != EINTR) { return true; }
+    }
+    return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+#endif
+
+} // namespace
+
+QString sandboxProblem()
+{
+#ifdef Q_OS_LINUX
+    if (geteuid() == 0) { return u"Comms Hub does not run as root: web pages could not be kept in a sandbox."_s; }
+    if (!userNamespacesWork())
+    {
+        return u"This system does not let Comms Hub put web pages in a sandbox, so it will not open any. "
+               u"Unprivileged user namespaces are switched off, or AppArmor has no profile for Comms Hub."_s;
+    }
+#endif
+    return {};
+}
+
+QList<qint64> engineProcessIds()
+{
+    QList<qint64> found;
+#ifdef Q_OS_LINUX
+    struct Process
+    {
+        qint64 parent = 0;
+        bool isHelper = false;
+    };
+    // The kernel keeps the first 15 characters of a process name.
+    const QByteArray helperName = QByteArray(qWebEngineProcessName()).left(15);
+
+    QHash<qint64, Process> processes;
+    const QStringList folders = QDir(u"/proc"_s).entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+    for (const QString& folder : folders)
+    {
+        bool isPid = false;
+        const qint64 pid = folder.toLongLong(&isPid);
+        if (!isPid) { continue; }
+        QFile file(u"/proc/%1/stat"_s.arg(pid));
+        if (!file.open(QIODevice::ReadOnly)) { continue; }
+        // "pid (name) state parent ...". The name may hold spaces and brackets, so split at the last one.
+        const QByteArray stat = file.readAll();
+        const qsizetype open = stat.indexOf('(');
+        const qsizetype close = stat.lastIndexOf(')');
+        const QList<QByteArray> rest = stat.mid(close + 2).split(' ');
+        if (open < 0 || close < open || rest.size() < 2 || rest[0] == "Z" || rest[0] == "X") { continue; }
+        processes.insert(pid, { rest[1].toLongLong(), stat.mid(open + 1, close - open - 1) == helperName });
+    }
+
+    const qint64 self = QCoreApplication::applicationPid();
+    for (auto it = processes.cbegin(); it != processes.cend(); ++it)
+    {
+        if (!it->isHelper) { continue; }
+        // Renderers are started by helpers of helpers. The list changes while it is read, so do not trust it to end.
+        qint64 ancestor = it->parent;
+        for (int step = 0; step < 16 && ancestor > 1 && ancestor != self; ++step)
+        {
+            ancestor = processes.value(ancestor).parent;
+        }
+        if (ancestor == self) { found.append(it.key()); }
+    }
+#endif
+    return found;
+}
+
+void Engine::prepareProcess(int& argc, char** argv)
+{
+    // QTWEBENGINEPROCESS_PATH and the resource paths stay: packages set them, and whoever can choose the programs this
+    // process starts does not need the engine's help.
+    for (const char* name : DangerousVariables) { qunsetenv(name); }
+    // While this variable is set, Qt WebEngine takes no switches from the program's own command line.
+    qputenv("QTWEBENGINE_CHROMIUM_FLAGS", EngineFlags);
+
+    int kept = argc > 0 ? 1 : 0;
+    for (int i = 1; i < argc; ++i)
+    {
+        if (std::strcmp(argv[i], "--webEngineArgs") == 0) { break; } // Everything after it is for Chromium.
+        if (!isEngineSwitch(argv[i])) { argv[kept++] = argv[i]; }
+    }
+    argc = kept;
+    argv[argc] = nullptr;
+
+    QCoreApplication::setAttribute(Qt::AA_ShareOpenGLContexts);
+}
+
+} // namespace hub

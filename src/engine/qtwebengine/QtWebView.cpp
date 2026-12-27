@@ -1,0 +1,519 @@
+/**
+ * @file QtWebView.cpp
+ * @brief WebView on Qt WebEngine.
+ */
+#include "engine/qtwebengine/QtWebView.h"
+
+#include "core/UrlPolicy.h"
+#include "engine/qtwebengine/GuestQuery.h"
+#include "engine/qtwebengine/LivePage.h"
+#include "engine/qtwebengine/ProfileHost.h"
+#include "engine/qtwebengine/ScreenPicker.h"
+#include "engine/qtwebengine/SignInDialog.h"
+
+#include <QAction>
+#include <QAuthenticator>
+#include <QWebEngineCertificateError>
+#include <QWebEngineClientCertificateSelection>
+#include <QWebEngineDesktopMediaRequest>
+#include <QWebEngineFileSystemAccessRequest>
+#include <QWebEngineFindTextResult>
+#include <QWebEngineFullScreenRequest>
+#include <QWebEngineHistory>
+#include <QWebEngineLoadingInfo>
+#include <QWebEngineNavigationRequest>
+#include <QWebEngineNewWindowRequest>
+#include <QWebEnginePermission>
+#include <QWebEngineProfile>
+#include <QWebEngineRegisterProtocolHandlerRequest>
+#include <QWebEngineSettings>
+
+#include <algorithm>
+
+using namespace Qt::StringLiterals;
+
+namespace hub
+{
+
+namespace
+{
+
+constexpr double MinimumZoom = 0.5;
+constexpr double MaximumZoom = 2.0;
+constexpr int MaxFindLength = 500;
+constexpr int MaxTitleLength = 1000;
+
+std::optional<Permission> permissionFor(QWebEnginePermission::PermissionType type)
+{
+    using Type = QWebEnginePermission::PermissionType;
+    switch (type)
+    {
+    case Type::MediaAudioCapture: return Permission::Microphone;
+    case Type::MediaVideoCapture: return Permission::Camera;
+    case Type::MediaAudioVideoCapture: return Permission::CameraAndMicrophone;
+    case Type::Notifications: return Permission::Notifications;
+    case Type::ClipboardReadWrite: return Permission::ClipboardRead;
+    case Type::DesktopVideoCapture: // Not a question: see handlePermission().
+    case Type::DesktopAudioVideoCapture:
+    case Type::Geolocation:
+    case Type::MouseLock:
+    case Type::LocalFontsAccess:
+    case Type::Unsupported: break;
+    }
+    return std::nullopt;
+}
+
+/** Chromium's ERR_ABORTED: replaced by another load, stopped, or turned into a download. Not a failure to report. */
+bool wasAborted(const QWebEngineLoadingInfo& info)
+{
+    return info.status() == QWebEngineLoadingInfo::LoadStoppedStatus || info.errorCode() == -3;
+}
+
+LoadFailure failureKind(const QWebEngineLoadingInfo& info)
+{
+    // Chromium's net_error_list.h: these are about the connection too, though they are numbered as general errors.
+    constexpr int TimedOut = -7;
+    constexpr int SocketNotConnected = -15;
+    constexpr int NetworkChanged = -21;
+
+    switch (info.errorDomain())
+    {
+    case QWebEngineLoadingInfo::CertificateErrorDomain: return LoadFailure::Certificate;
+    case QWebEngineLoadingInfo::ConnectionErrorDomain:
+    case QWebEngineLoadingInfo::DnsErrorDomain: return LoadFailure::Network;
+    default: break;
+    }
+    const int code = info.errorCode();
+    return code == TimedOut || code == SocketNotConnected || code == NetworkChanged ? LoadFailure::Network : LoadFailure::Other;
+}
+
+QString describe(QWebEnginePage::RenderProcessTerminationStatus status, int exitCode)
+{
+    switch (status)
+    {
+    case QWebEnginePage::NormalTerminationStatus: return u"The page's process ended."_s;
+    case QWebEnginePage::AbnormalTerminationStatus: return u"The page's process ended with code %1."_s.arg(exitCode);
+    case QWebEnginePage::CrashedTerminationStatus: return u"The page crashed (code %1)."_s.arg(exitCode);
+    case QWebEnginePage::KilledTerminationStatus: return u"The page's process was stopped, perhaps to free memory (code %1)."_s.arg(exitCode);
+    }
+    return u"The page's process is gone."_s;
+}
+
+/**
+ * What a window.open() needs until it is answered. The engine's request exists only while its signal is delivered, so
+ * only an answer given then can keep window.opener.
+ */
+struct WindowOffer
+{
+    QWebEngineNewWindowRequest* request = nullptr;
+    bool used = false;
+};
+
+/** One permission question. Dropping it unanswered is a no. */
+class Answer
+{
+public:
+    Answer(QObject* context, std::function<void(bool)> settle) : m_context(context), m_settle(std::move(settle)) {}
+    ~Answer() { give(false); }
+    Q_DISABLE_COPY_MOVE(Answer)
+
+    void give(bool allow)
+    {
+        const std::function<void(bool)> settle = std::exchange(m_settle, nullptr);
+        if (settle && m_context) { settle(allow); }
+    }
+
+private:
+    QPointer<QObject> m_context; ///< Gone once the view is: the engine has then dropped the request itself.
+    std::function<void(bool)> m_settle;
+};
+
+} // namespace
+
+QtWebView::QtWebView(std::shared_ptr<ProfileHost> profile, const Service& service, WebViewDelegate& delegate)
+    : m_delegate(delegate),
+      m_live(std::make_unique<LivePage>(std::move(profile), *this, delegate, service.name)),
+      m_async(std::make_unique<QObject>())
+{
+    m_clock.start();
+    connectPage();
+    setZoom(service.zoom);
+}
+
+QtWebView::~QtWebView()
+{
+    // Nothing that is still under way may call back from here on, not even while the page is being destroyed.
+    m_async.reset();
+    LivePage::retire(std::move(m_live));
+}
+
+/** Connects a page signal. While the handler runs, the app may destroy this view: nothing here is touched after it. */
+template <typename Signal, typename Handler>
+void QtWebView::onPage(Signal signal, Handler handler)
+{
+    connect(&m_live->page(), signal, m_async.get(), [live = m_live.get(), handler](auto&&... arguments)
+    {
+        const LivePage::Busy busy(*live);
+        handler(std::forward<decltype(arguments)>(arguments)...);
+    });
+}
+
+void QtWebView::connectPage()
+{
+    using Page = QWebEnginePage;
+
+    onPage(&Page::titleChanged, [this](const QString& title) { emit titleChanged(title.left(MaxTitleLength)); });
+    onPage(&Page::urlChanged, [this](const QUrl& url) { emit urlChanged(url); });
+    onPage(&Page::loadingChanged, [this](const QWebEngineLoadingInfo& info) { handleLoading(info); });
+    onPage(&Page::loadProgress, [this](int progress)
+    {
+        // The engine has no signal for a new document. Its progress goes from 0 to something only once there is one, and
+        // straight to 100 when there will be none.
+        if (progress > 0 && progress < 100) { commit(); }
+    });
+    onPage(&Page::recentlyAudibleChanged, [this](bool audible) { emit audibleChanged(audible); });
+    onPage(&Page::zoomFactorChanged, [this](qreal factor) { handleZoom(factor); });
+    onPage(&Page::findTextFinished, [this](const QWebEngineFindTextResult& result)
+    {
+        emit findResult(result.activeMatch(), result.numberOfMatches());
+    });
+
+    onPage(&Page::newWindowRequested, [this](QWebEngineNewWindowRequest& request) { handleNewWindow(request); });
+    onPage(&Page::permissionRequested, [this](const QWebEnginePermission& permission) { handlePermission(permission); });
+    onPage(&Page::desktopMediaRequested, [this](const QWebEngineDesktopMediaRequest& request) { handleScreenShare(request); });
+    onPage(&Page::fullScreenRequested, [this](const QWebEngineFullScreenRequest& request) { handleFullScreen(request); });
+    onPage(&Page::certificateError, [this](const QWebEngineCertificateError& error) { handleCertificateError(error); });
+    onPage(&Page::authenticationRequired, [this](const QUrl& url, QAuthenticator* answer) { handleSignIn(url, *answer, QString()); });
+    onPage(&Page::proxyAuthenticationRequired, [this](const QUrl& url, QAuthenticator* answer, const QString& proxy)
+    {
+        handleSignIn(url, *answer, proxy);
+    });
+    onPage(&Page::navigationRequested, [this](const QWebEngineNavigationRequest& request)
+    {
+        if (request.isMainFrame() && url::isWeb(request.url())) { offerNotifications(request.url()); }
+    });
+
+    // Never: sending a certificate that names the user, becoming a handler for a scheme, writing to the user's files.
+    onPage(&Page::selectClientCertificate, [](QWebEngineClientCertificateSelection selection) { selection.selectNone(); });
+    onPage(&Page::registerProtocolHandlerRequested, [](QWebEngineRegisterProtocolHandlerRequest request) { request.reject(); });
+    onPage(&Page::fileSystemAccessRequested, [](QWebEngineFileSystemAccessRequest request) { request.reject(); });
+
+    // The app destroys the view in answer to these two, so they wait until the engine is done with the page.
+    connect(&m_live->page(), &Page::windowCloseRequested, m_async.get(), [this] { m_delegate.closeRequested(*this); }, Qt::QueuedConnection);
+    connect(&m_live->page(), &Page::renderProcessTerminated, m_async.get(),
+        [this](Page::RenderProcessTerminationStatus status, int exitCode)
+        {
+            m_live->setFullScreen(false);
+            emit rendererGone(describe(status, exitCode));
+        }, Qt::QueuedConnection);
+
+    for (const Page::WebAction action : { Page::Back, Page::Forward })
+    {
+        connect(m_live->page().action(action), &QAction::enabledChanged, m_async.get(), [this, live = m_live.get()]
+        {
+            const LivePage::Busy busy(*live);
+            emit historyChanged();
+        });
+    }
+}
+
+// --- Loading ---------------------------------------------------------------------------------------------------------
+
+QWidget* QtWebView::widget()
+{
+    return &m_live->container();
+}
+
+void QtWebView::load(const QUrl& url)
+{
+    if (url::isWeb(url)) { m_live->page().load(url); }
+}
+
+void QtWebView::reload(bool bypassCache)
+{
+    m_live->page().triggerAction(bypassCache ? QWebEnginePage::ReloadAndBypassCache : QWebEnginePage::Reload);
+}
+
+void QtWebView::back()
+{
+    m_live->page().history()->back();
+}
+
+void QtWebView::forward()
+{
+    m_live->page().history()->forward();
+}
+
+bool QtWebView::canGoBack() const
+{
+    return m_live->page().history()->canGoBack();
+}
+
+bool QtWebView::canGoForward() const
+{
+    return m_live->page().history()->canGoForward();
+}
+
+QUrl QtWebView::url() const
+{
+    return m_live->page().url();
+}
+
+QString QtWebView::title() const
+{
+    return m_live->page().title().left(MaxTitleLength);
+}
+
+bool QtWebView::isAudible() const
+{
+    return m_live->page().recentlyAudible();
+}
+
+void QtWebView::handleLoading(const QWebEngineLoadingInfo& info)
+{
+    const QPointer<QtWebView> self(this);
+    if (info.status() == QWebEngineLoadingInfo::LoadStartedStatus)
+    {
+        m_loading = true;
+        m_commitPending = true;
+        m_certificateRefused = false;
+        emit loadingChanged(true);
+        return;
+    }
+
+    m_loading = false;
+    // A server's error page is a page like any other: only its status says "failed".
+    const bool answered = info.status() == QWebEngineLoadingInfo::LoadSucceededStatus
+                       || info.errorDomain() == QWebEngineLoadingInfo::HttpStatusCodeDomain;
+    if (answered || wasAborted(info))
+    {
+        if (answered) { commit(); }
+        else { m_commitPending = false; } // The old page stays.
+        if (self) { emit loadingChanged(false); }
+        return;
+    }
+    m_commitPending = false;
+    const LoadFailure kind = m_certificateRefused ? LoadFailure::Certificate : failureKind(info);
+    const QString message = info.errorString();
+    emit loadingChanged(false);
+    if (self) { emit loadFailed(kind, message); }
+}
+
+void QtWebView::commit()
+{
+    if (!m_commitPending) { return; }
+    m_commitPending = false;
+    ++m_document;
+    m_live->noteCommit();
+    m_live->page().documentChanged();
+    m_live->setFullScreen(false);
+    // Older engines forget the zoom when the page changes to another site.
+    if (!qFuzzyCompare(m_live->page().zoomFactor(), m_zoom)) { m_live->page().setZoomFactor(m_zoom); }
+    emit navigationCommitted(url());
+}
+
+// --- View ------------------------------------------------------------------------------------------------------------
+
+void QtWebView::setZoom(double factor)
+{
+    m_zoom = std::clamp(qIsFinite(factor) ? factor : 1.0, MinimumZoom, MaximumZoom);
+    m_live->page().setZoomFactor(m_zoom);
+}
+
+void QtWebView::handleZoom(double factor)
+{
+    if (qFuzzyCompare(factor, m_zoom)) { return; }
+    if (m_loading)
+    {
+        // Not the user: the engine starts a new site at 100 %.
+        m_live->page().setZoomFactor(m_zoom);
+        return;
+    }
+    setZoom(factor);
+    emit zoomChanged(m_zoom);
+}
+
+void QtWebView::find(const QString& text, bool forward)
+{
+    m_live->page().findText(text.left(MaxFindLength), forward ? QWebEnginePage::FindFlags() : QWebEnginePage::FindBackward);
+}
+
+void QtWebView::openDevTools()
+{
+    m_live->openDevTools();
+}
+
+void QtWebView::focusPage()
+{
+    m_live->view().setFocus(Qt::OtherFocusReason);
+}
+
+void QtWebView::setBackground(bool background)
+{
+    // Hidden, not frozen: timers slow down, drawing and its memory go, but sockets and notifications keep working.
+    m_live->page().setVisible(!background);
+}
+
+void QtWebView::queryGuestState(bool askUnload, int timeoutMs, std::function<void(GuestState)> callback)
+{
+    new GuestQuery(m_live->page(), askUnload, timeoutMs, m_backlog, std::move(callback), m_async.get()); // Deletes itself.
+}
+
+QList<qint64> QtWebView::processIds() const
+{
+    const qint64 pid = m_live->page().renderProcessPid();
+    return pid > 0 ? QList<qint64> { pid } : QList<qint64>();
+}
+
+// --- Requests --------------------------------------------------------------------------------------------------------
+
+void QtWebView::handleNewWindow(QWebEngineNewWindowRequest& request)
+{
+    const auto offer = std::make_shared<WindowOffer>();
+    offer->request = &request;
+
+    const auto question = std::make_shared<NewWindowRequest>();
+    question->url = request.requestedUrl();
+    question->userInitiated = request.isUserInitiated();
+    if (const QRect wanted = request.requestedGeometry(); !wanted.isEmpty()) { question->requestedGeometry = wanted; }
+    question->accept = [offer, profile = &m_live->profile(), url = question->url](WebView* popup)
+    {
+        // Another app's profile would put this site's window in a place where its sign-in does not belong.
+        auto* view = qobject_cast<QtWebView*>(popup);
+        if (offer->used || !view || &view->m_live->profile() != profile) { return; }
+        offer->used = true;
+        // Too late for the engine's own window: it opens as an ordinary page, without an opener.
+        if (!offer->request || !view->adopt(*offer->request)) { view->load(url); }
+    };
+    m_delegate.newWindow(*this, question);
+    offer->request = nullptr;
+}
+
+bool QtWebView::adopt(QWebEngineNewWindowRequest& request)
+{
+    if (m_document > 0 || m_loading) { return false; } // Already shows something of its own.
+    m_live->page().expectFirst(request.requestedUrl());
+    request.openIn(&m_live->page());
+    return true;
+}
+
+void QtWebView::handleCertificateError(QWebEngineCertificateError error)
+{
+    if (error.isMainFrame()) { m_certificateRefused = true; }
+    error.rejectCertificate();
+}
+
+void QtWebView::handleSignIn(const QUrl& url, QAuthenticator& answer, const QString& proxyHost)
+{
+    // Only for the page itself, and only while someone looks at it: a picture or frame from elsewhere must not be able to
+    // ask for a password here, and an app in the background must not put a dialog in front of another one.
+    const QWidget& window = *m_live->view().window();
+    const bool onScreen = m_live->view().isVisible() && !window.isMinimized();
+    const bool forPage = !proxyHost.isEmpty() || url::originOf(url) == url::originOf(m_live->page().destination());
+    if (!onScreen || !forPage || !m_signIns.take(QString(), m_clock.elapsed()))
+    {
+        answer = QAuthenticator();
+        return;
+    }
+    SignInDialog::Question question;
+    question.serviceName = m_live->serviceName();
+    question.host = proxyHost.isEmpty() ? url::originOf(url) : proxyHost;
+    question.isProxy = !proxyHost.isEmpty();
+    question.isEncrypted = question.isProxy || url.scheme() == "https"_L1;
+    SignInDialog::ask(question, answer, m_live->container());
+}
+
+void QtWebView::handleFullScreen(QWebEngineFullScreenRequest request)
+{
+    // A page nobody is looking at has no business covering the screen.
+    if (request.toggleOn() && !m_live->view().isVisible())
+    {
+        request.reject();
+        return;
+    }
+    request.accept();
+    m_live->setFullScreen(request.toggleOn());
+}
+
+void QtWebView::ask(const QUrl& origin, Permission permission, std::function<void(bool)> settle)
+{
+    const auto answer = std::make_shared<Answer>(m_async.get(), std::move(settle));
+    m_delegate.permission(*this, origin, permission, [answer, self = QPointer<QtWebView>(this), document = m_document](bool allow)
+    {
+        // After a navigation the yes was meant for a page that is gone.
+        answer->give(allow && self && self->m_document == document);
+    });
+}
+
+void QtWebView::handlePermission(const QWebEnginePermission& permission)
+{
+    using Type = QWebEnginePermission::PermissionType;
+    const Type type = permission.permissionType();
+    if (type == Type::DesktopVideoCapture || type == Type::DesktopAudioVideoCapture)
+    {
+        // The engine asks this about a picked source, from within the call that hands it over. At any other time nobody
+        // has picked anything.
+        if (m_handingOver) { permission.grant(); }
+        else { permission.deny(); }
+        return;
+    }
+    const std::optional<Permission> known = permissionFor(type);
+    if (!known || !url::isWeb(permission.origin()))
+    {
+        permission.deny();
+        return;
+    }
+    ask(permission.origin(), *known, [permission](bool allow)
+    {
+        if (allow) { permission.grant(); }
+        else { permission.deny(); }
+    });
+}
+
+/**
+ * Pages read Notification.permission while they load, and nag when it says "default". The engine remembers no answer
+ * (AskEveryTime), so the delegate is asked before the page arrives instead of after it has complained. A no changes
+ * nothing: the page may still ask.
+ */
+void QtWebView::offerNotifications(const QUrl& destination)
+{
+    const QWebEnginePermission permission =
+        m_live->profile().profile().queryPermission(destination, QWebEnginePermission::PermissionType::Notifications);
+    if (!permission.isValid() || permission.state() != QWebEnginePermission::State::Ask) { return; }
+    ask(permission.origin(), Permission::Notifications, [permission](bool allow) { if (allow) { permission.grant(); } });
+}
+
+/** Screen capture is possible only in here. No page can use the moment: its requests wait for the event loop. */
+void QtWebView::setHandingOver(bool now)
+{
+    m_handingOver = now;
+    m_live->page().settings()->setAttribute(QWebEngineSettings::ScreenCaptureEnabled, now);
+}
+
+void QtWebView::handleScreenShare(const QWebEngineDesktopMediaRequest& request)
+{
+    // The engine does not say which frame asks. A foreign frame can only ask when the page has handed it this right, so
+    // the page's own address is the one to name.
+    const QUrl origin = url();
+    if (!url::isWeb(origin) || !m_screenShares.take(QString(), m_clock.elapsed()))
+    {
+        request.cancel();
+        return;
+    }
+    // Settling never runs once m_async is gone, so `this` is alive in there.
+    ask(origin, Permission::ScreenCapture, [this, request, origin](bool allow)
+    {
+        if (!allow || ScreenPicker::isOpenIn(*m_live->container().window()))
+        {
+            request.cancel();
+            return;
+        }
+        auto* picker = new ScreenPicker(request, m_live->serviceName(), url::originOf(origin), m_live->container()); // Deletes itself.
+        connect(picker, &ScreenPicker::handingOver, m_async.get(), [this](bool now) { setHandingOver(now); });
+        connect(this, &WebView::navigationCommitted, picker, &QDialog::reject);
+        connect(this, &WebView::rendererGone, picker, &QDialog::reject);
+        picker->show();
+    });
+}
+
+} // namespace hub

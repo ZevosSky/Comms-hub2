@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Comms Hub
+GenericName=Messaging
+Comment=Your messaging apps in one light window
+Exec=comms-hub
+Icon=com.garyyang.commshub.native
+Terminal=false
+Categories=Network;InstantMessaging;Chat;
+Keywords=gmail;discord;slack;teams;messenger;
+StartupNotify=true
+StartupWMClass=comms-hub

@@ -1,0 +1,86 @@
+/**
+ * @file Types.h
+ * @brief Plain data shared by every layer. No behaviour, no engine or widget types.
+ */
+#pragma once
+
+#include <QHash>
+#include <QList>
+#include <QRect>
+#include <QSize>
+#include <QString>
+#include <QUrl>
+
+#include <optional>
+
+namespace hub
+{
+
+struct NotificationSettings
+{
+    bool desktopEnabled = true;
+    bool badgeEnabled = true;
+    bool operator==(const NotificationSettings&) const = default;
+};
+
+/** One web app in the rail. */
+struct Service
+{
+    QString id;                 ///< Stable. Also names the app's isolated browser profile.
+    QString name;
+    QUrl url;                   ///< Always http(s) after normalisation.
+    QString icon;               ///< "builtin:<key>" or a file name inside the icons folder. Never a path from outside.
+    bool builtIn = false;
+    bool enabled = true;
+    bool keepAlive = false;
+    bool badgeFromTitle = true; ///< False for apps whose title never carries a count (Slack).
+    double zoom = 1.0;          ///< 0.5 .. 2.0
+    QString userAgent;          ///< Empty: the engine's cleaned default.
+    NotificationSettings notifications;
+    bool operator==(const Service&) const = default;
+};
+
+enum class WindowMode { Full, Dock };
+enum class DockCorner { TopLeft, TopRight, BottomLeft, BottomRight };
+
+struct Settings
+{
+    QString activeServiceId = QStringLiteral("gmail");
+    bool notificationsEnabled = true;
+    bool memorySaver = true;
+    int sleepAfterMinutes = 10; ///< One of 5, 10, 15, 30, 60.
+    bool sidebarCollapsed = false;
+    WindowMode windowMode = WindowMode::Full;
+    DockCorner dockCorner = DockCorner::BottomLeft;
+    int dockHeight = 420;
+    QSize bubbleSize { 980, 820 };
+    bool closeToTray = false;
+    bool launchAtLogin = false;
+    bool startMinimized = false;
+    bool askWhereToSave = false;
+    bool operator==(const Settings&) const = default;
+};
+
+struct WindowPlacement
+{
+    QRect bounds;
+    bool maximized = false;
+    bool operator==(const WindowPlacement&) const = default;
+};
+
+/** Web permissions the user can be asked about. Anything else is denied without a prompt. */
+enum class Permission { Camera, Microphone, CameraAndMicrophone, ScreenCapture, Notifications, ClipboardRead };
+
+/** Remembered answers: service id -> origin -> permission name ("camera", "microphone") -> allowed. */
+using PermissionMemory = QHash<QString, QHash<QString, QHash<QString, bool>>>;
+
+struct HubConfig
+{
+    QList<Service> services;
+    Settings settings;
+    std::optional<WindowPlacement> mainWindow;
+    PermissionMemory permissions;
+    bool operator==(const HubConfig&) const = default;
+};
+
+} // namespace hub

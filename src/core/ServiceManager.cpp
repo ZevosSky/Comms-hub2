@@ -36,6 +36,8 @@ namespace
 
 /** Delay before each automatic reload of a page that failed for network reasons. The last one repeats. */
 constexpr std::array<qint64, 7> NetworkRetryDelaysMs { 5'000, 15'000, 30'000, 60'000, 120'000, 300'000, 600'000 };
+/** The same for any other reason: a wrong clock, a network that wants a sign-in, a server that starts over. */
+constexpr qint64 OtherRetryDelayMs = 600'000;
 /** Delay before each automatic restart of a crashed page. Further crashes inside the window need a manual reload. */
 constexpr std::array<qint64, 3> CrashRecoveryDelaysMs { 2'000, 15'000, 60'000 };
 constexpr qint64 CrashWindowMs = 30 * 60'000;
@@ -97,6 +99,7 @@ struct ServiceManager::Entry
     std::optional<qint64> signedOutAt; ///< Since when the page has been a sign-in page. Kept while the app sleeps.
 
     Failure failure = Failure::None;
+    LoadFailure reason = LoadFailure::Other; ///< Of a page that could not be loaded.
     QString error;
     int retryAttempt = 0;
     QList<qint64> crashes;
@@ -212,6 +215,7 @@ struct ServiceManager::Private
         state.protection = protectionOf(entry);
         state.error = entry.error;
         state.offline = entry.failure == Entry::Failure::Network;
+        state.reason = entry.reason;
         state.manuallySlept = entry.manuallySlept;
         state.signedOut = entry.signedOutAt && !entry.loading;
         state.hasView = entry.view != nullptr;
@@ -237,6 +241,7 @@ struct ServiceManager::Private
     void clearFailure(Entry& entry)
     {
         entry.failure = Entry::Failure::None;
+        entry.reason = LoadFailure::Other;
         entry.error.clear();
         entry.retryAt.reset();
     }
@@ -244,6 +249,7 @@ struct ServiceManager::Private
     void fail(Entry& entry, Entry::Failure kind, const QString& message)
     {
         entry.failure = kind;
+        entry.reason = LoadFailure::Other;
         entry.error = message.isEmpty() ? u"The page could not be loaded."_s : message;
     }
 
@@ -397,7 +403,6 @@ struct ServiceManager::Private
         forgetAnswers(entry);
         cancelQuestion(entry);
         if (entry.failure == Entry::Failure::None) { return; }
-        if (entry.view && entry.failure != Entry::Failure::Network) { return; }
         entry.retryAttempt = 0;
         entry.crashes.clear();
         retry(entry);
@@ -518,9 +523,9 @@ struct ServiceManager::Private
     {
         const bool network = kind == LoadFailure::Network;
         fail(entry, network ? Entry::Failure::Network : Entry::Failure::Load, message);
+        entry.reason = kind;
         entry.blank = true;
-        entry.retryAt.reset();
-        if (!network) { return; }
+        if (!network) { entry.retryAt = clock() + OtherRetryDelayMs; return; }
         const auto attempt = std::min<std::size_t>(static_cast<std::size_t>(entry.retryAttempt), NetworkRetryDelaysMs.size() - 1);
         entry.retryAt = clock() + NetworkRetryDelaysMs[attempt];
         entry.retryAttempt = static_cast<int>(attempt) + 1;
@@ -1018,7 +1023,8 @@ void ServiceManager::retryFailed()
 {
     for (const auto& item : m_entries)
     {
-        if (item.second->failure != Entry::Failure::Network) { continue; }
+        // Only pages that could not be loaded. One that keeps crashing has none, and waits for the user.
+        if (item.second->failure == Entry::Failure::None || !item.second->view) { continue; }
         item.second->retryAttempt = 0;
         d->retry(*item.second);
     }

@@ -6,6 +6,7 @@
 
 #include "ui/HubUi.h"
 
+#include <QDateTime>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QObject>
@@ -41,6 +42,11 @@ public:
     ~UpdateChecker() override;
 
     void check(); ///< Does nothing while a check runs.
+    /**
+     * Checks when the last one is `everyMs` old, or a 24th of that if it failed. Not before the first check(). There is no
+     * timer for it: whoever notices that the user is back calls this.
+     */
+    void checkIfDue(qint64 everyMs);
     const UpdateInfo& info() const { return m_info; }
     QUrl releasePage() const { return m_page; }
 
@@ -55,6 +61,7 @@ private:
     QUrl m_endpoint;
     UpdateInfo m_info;
     QUrl m_page;
+    QDateTime m_checkedAt;                            ///< When the last check began. The clock on the wall also counts time asleep.
     std::unique_ptr<QNetworkAccessManager> m_network; ///< Exists only during a check. Owns the reply.
     QNetworkReply* m_reply = nullptr;                 ///< Borrowed from m_network; null when no check runs.
 };

@@ -38,6 +38,7 @@
 #include <QWebEngineWebAuthUxRequest>
 
 #include <algorithm>
+#include <array>
 
 using namespace Qt::StringLiterals;
 
@@ -80,10 +81,11 @@ bool wasAborted(const QWebEngineLoadingInfo& info)
 
 LoadFailure failureKind(const QWebEngineLoadingInfo& info)
 {
-    // Chromium's net_error_list.h: these are about the connection too, though they are numbered as general errors.
-    constexpr int TimedOut = -7;
-    constexpr int SocketNotConnected = -15;
-    constexpr int NetworkChanged = -21;
+    // Chromium's net_error_list.h: these are about the connection too, though they are numbered as general or as HTTP errors.
+    // Timed out, socket not connected, network changed; then empty response, I/O suspended, and connections that broke off:
+    // HTTP/2 protocol, refused stream and ping, QUIC protocol.
+    constexpr std::array NetworkCodes { -7, -15, -21, -324, -331, -337, -351, -352, -356 };
+    constexpr int TooManyRedirects = -310;
 
     switch (info.errorDomain())
     {
@@ -92,8 +94,8 @@ LoadFailure failureKind(const QWebEngineLoadingInfo& info)
     case QWebEngineLoadingInfo::DnsErrorDomain: return LoadFailure::Network;
     default: break;
     }
-    const int code = info.errorCode();
-    return code == TimedOut || code == SocketNotConnected || code == NetworkChanged ? LoadFailure::Network : LoadFailure::Other;
+    if (info.errorCode() == TooManyRedirects) { return LoadFailure::Redirects; }
+    return std::ranges::find(NetworkCodes, info.errorCode()) != NetworkCodes.end() ? LoadFailure::Network : LoadFailure::Other;
 }
 
 QString describe(QWebEnginePage::RenderProcessTerminationStatus status, int exitCode)

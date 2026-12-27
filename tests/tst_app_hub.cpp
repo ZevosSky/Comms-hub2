@@ -47,6 +47,7 @@
 #include <QSslKey>
 #include <QSslServer>
 #include <QStandardPaths>
+#include <QSysInfo>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
@@ -61,6 +62,7 @@
 #endif
 
 #include <algorithm>
+#include <csignal>
 #include <cstdio>
 #include <functional>
 #include <memory>
@@ -448,6 +450,24 @@ int runTrayHost(int argc, char** argv)
 }
 #endif
 
+constexpr int LongMs = 120000; // Then a copy that nobody has ended does so itself.
+
+/** The copy that runs, in a process of its own. It hangs for `ms`; a stubborn one does not end when asked to. */
+int runOtherCopy(int argc, char** argv)
+{
+    QCoreApplication app(argc, argv);
+    SingleInstance instance(QString::fromLocal8Bit(argv[2]));
+    if (instance.claim() != SingleInstance::Role::Primary) { return 1; }
+#ifndef Q_OS_WIN
+    if (argc > 4) { std::signal(SIGTERM, SIG_IGN); }
+#endif
+    std::puts("ready");
+    std::fflush(stdout);
+    QThread::msleep(QByteArrayView(argv[3]).toULong());
+    QTimer::singleShot(LongMs, &app, &QCoreApplication::quit);
+    return QCoreApplication::exec();
+}
+
 /** Serves scripted answers over TLS on 127.0.0.1 with a certificate made for this run. */
 class TlsServer
 {
@@ -536,6 +556,7 @@ private slots:
     void readsReleases();
     void updateNeedsHttpsAndTrust();
     void updateFollowsOnlySafeRedirects();
+    void looksForUpdatesOnceADay();
     void measuresMemory();
     void readsOwnMemory();
     void limitsPopups();
@@ -546,7 +567,15 @@ private slots:
     void ignoresOtherMessages();
     void survivesStaleSocket();
     void waitsForACopyThatIsEnding();
+    void aLockFromElsewhereStopsNobody_data();
+    void aLockFromElsewhereStopsNobody();
+    void aCopyThatHangsIsNoRunningCopy();
+    void aCopyThatHangsCanBeEnded_data();
+    void aCopyThatHangsCanBeEnded();
+    void endsNothingButItsOwnKind();
+    void aSlowCopyClosesTheQuestion();
     void opensLinksOnlyByTheRules();
+    void clickedLinksGetMoreRoom();
     void answersPromptsOnce();
     void promptsIgnoreHastyInput();
     void notifiesOverDBus();
@@ -569,6 +598,8 @@ private slots:
     void waitsForTheFirstDocument();
     void anArrivingPageTakesTheFocusOnlyFromWhereItWas();
     void explainsAPageThatIsOffline();
+    void saysWhyAPageDidNotLoad_data();
+    void saysWhyAPageDidNotLoad();
     void saysThatSleepingCalendarsStaySilent();
     void welcomesUsersOfThePreviousApp();
     void selectionSurvivesRestart();
@@ -592,9 +623,15 @@ private slots:
     void popupsAskOnlyWithTheirApp();
     void setsUpUploadedIcons();
     void countsOnlyOwnNotifications();
+    void countsWhatIsHeldBack();
+    void aHiddenAppTakesItsAlertsAlong();
     void countsUnreadInTitles();
+    void signingOutClearsTheUnreadNumber();
     void showsWhereThePageReallyIs();
     void downloadsKeepAnAppAwake();
+    void saysWhyADownloadFailed_data();
+    void saysWhyADownloadFailed();
+    void saysThatADownloadWasRefused();
     void aPopupsDownloadOutlivesIt();
     void saveAsCanBeCancelled();
     void saveAsNamesTheAppAndNeedsItOnScreen();
@@ -853,6 +890,61 @@ void TestAppHub::updateFollowsOnlySafeRedirects()
     QCOMPARE(outcome(u"/huge"_s), UpdateInfo::Status::Failed);
 }
 
+void TestAppHub::looksForUpdatesOnceADay()
+{
+    TlsServer server;
+    if (!server.start()) { QSKIP("needs the openssl program"); }
+    const QSslConfiguration before = QSslConfiguration::defaultConfiguration();
+    server.trust();
+    const auto restore = qScopeGuard([&]() { QSslConfiguration::setDefaultConfiguration(before); });
+    server.answers.insert(u"/latest"_s, TlsServer::ok(R"({"tag_name":"v0.0.1"})"));
+    constexpr qint64 Day = 24 * 60 * 60 * 1000;
+
+    UpdateChecker checker(nullptr, server.url(u"/latest"_s));
+    const auto idle = [&]() { return checker.info().status != UpdateInfo::Status::Checking; };
+    checker.checkIfDue(0);
+    QCOMPARE(checker.info().status, UpdateInfo::Status::NotChecked); // The first one has its own time, after the start.
+    checker.check();
+    QTRY_VERIFY(idle());
+    QCOMPARE(checker.info().status, UpdateInfo::Status::UpToDate);
+    checker.checkIfDue(Day);
+    QVERIFY(idle());
+    checker.checkIfDue(0);
+    QVERIFY(!idle());
+    QTRY_VERIFY(idle());
+    QCOMPARE(server.requests.size(), 2);
+    // An update that was found stays found.
+    server.answers.insert(u"/latest"_s, TlsServer::ok(R"({"tag_name":"v99.0.0"})"));
+    checker.check();
+    QTRY_VERIFY(idle());
+    checker.checkIfDue(0);
+    QCOMPARE(checker.info().status, UpdateInfo::Status::Available);
+
+    // In the app nothing runs for it at rest: coming back to the window is what asks.
+    server.answers.clear();
+    for (const bool asks : { false, true })
+    {
+        const int everyMs = asks ? 0 : static_cast<int>(Day);
+        server.requests.clear();
+        Fixture hub({}, false, false, [&](HubOptions& options)
+        {
+            options.standardProfile = true;
+            options.updateEndpoint = server.url(u"/latest"_s);
+            options.firstUpdateCheckMs = 1;
+            options.updateCheckMs = everyMs;
+        });
+        const auto comeBack = [&]() { QEvent event(QEvent::WindowActivate); QCoreApplication::sendEvent(hub.app->mainWindow(), &event); };
+        QTRY_VERIFY(!server.requests.isEmpty());
+        QTRY_COMPARE(hub.app->snapshot().update.status, UpdateInfo::Status::Failed);
+        QTest::qWait(100);
+        const qsizetype sofar = server.requests.size();
+        comeBack();
+        QCOMPARE(hub.app->snapshot().update.status == UpdateInfo::Status::Checking, asks);
+        QTRY_COMPARE(server.requests.size(), sofar + (asks ? 1 : 0));
+        QTRY_COMPARE(hub.app->snapshot().update.status, UpdateInfo::Status::Failed);
+    }
+}
+
 void TestAppHub::measuresMemory()
 {
     const QHash<qint64, qint64> sizes { { 1, 10 }, { 2, 100 }, { 3, 1000 }, { 4, 10000 } };
@@ -1061,6 +1153,205 @@ void TestAppHub::waitsForACopyThatIsEnding()
     first.reset();
     QTRY_VERIFY(second->isFinished());
     QCOMPARE(second->objectName(), u"primary"_s);
+}
+
+namespace
+{
+
+QString lockIn(const QTemporaryDir& folder) { return folder.filePath(u"instance.lock"_s); }
+
+bool writeLock(const QString& path, const QByteArray& text)
+{
+    QFile file(path);
+    return file.open(QIODevice::WriteOnly) && file.write(text) == text.size();
+}
+
+QByteArray lockText(qint64 id, const QString& program, const QString& computer)
+{
+    const bool here = computer == QSysInfo::machineHostName();
+    return QByteArray::number(id) + '\n' + program.toUtf8() + '\n' + computer.toUtf8() + '\n' + (here ? QSysInfo::machineUniqueId() : QByteArray(32, '0')) + '\n'
+        + (here ? QSysInfo::bootUniqueId() : QByteArray("00000000-0000-0000-0000-000000000000")) + '\n';
+}
+
+/** Starts one that hangs for `ms`. */
+bool startOtherCopy(QProcess& process, const QTemporaryDir& folder, int ms, bool stubborn = false)
+{
+    QStringList arguments { u"--copy"_s, folder.path(), QString::number(ms) };
+    if (stubborn) { arguments.append(u"stubborn"_s); }
+    process.start(QCoreApplication::applicationFilePath(), arguments);
+    return process.waitForReadyRead(20000) && process.readAllStandardOutput().startsWith("ready");
+}
+
+} // namespace
+
+void TestAppHub::aLockFromElsewhereStopsNobody_data()
+{
+    QTest::addColumn<QByteArray>("text");
+    QTest::newRow("another computer") << lockText(QCoreApplication::applicationPid(), u"comms-hub"_s, u"the-old-pc"_s);
+    QTest::newRow("another computer, a number that is free here") << lockText(4999999, u"comms-hub"_s, u"the-old-pc"_s);
+    QTest::newRow("emptied by a full disk") << QByteArray();
+    QTest::newRow("garbage") << QByteArray(3000, '\0');
+}
+
+void TestAppHub::aLockFromElsewhereStopsNobody()
+{
+    QFETCH(QByteArray, text);
+    QTemporaryDir folder;
+    QVERIFY(writeLock(lockIn(folder), text));
+    SingleInstance instance(folder.path());
+    QCOMPARE(instance.claim(300), SingleInstance::Role::Primary);
+    QCOMPARE(QDir(folder.path()).entryList(QDir::Files), QStringList { u"instance.lock"_s });
+#ifndef Q_OS_WIN
+    // The same words over a lock that a living copy holds: they do not matter, and nothing starts.
+    QVERIFY(writeLock(lockIn(folder), text));
+    std::unique_ptr<QThread> second(QThread::create([&]()
+    {
+        SingleInstance other(folder.path());
+        if (other.claim(300) == SingleInstance::Role::Silent) { QThread::currentThread()->setObjectName(u"silent"_s); }
+    }));
+    second->start();
+    QVERIFY(second->wait(20000)); // Without an event loop here, so nobody answers.
+    QCOMPARE(second->objectName(), u"silent"_s);
+    QVERIFY(QFile::exists(lockIn(folder)));
+#endif
+}
+
+void TestAppHub::aCopyThatHangsIsNoRunningCopy()
+{
+    // The system accepts the connection and the message for a program that hangs.
+    QTemporaryDir folder;
+    QLockFile lock(lockIn(folder));
+    QVERIFY(lock.tryLock(0));
+    SingleInstance instance(folder.path());
+    QLocalServer server;
+    QVERIFY(server.listen(instance.serverName()));
+    QSignalSpy moved(&instance, &SingleInstance::ownerMoved);
+    QCOMPARE(instance.claim(200), SingleInstance::Role::Silent);
+    QVERIFY(!instance.canEndOwner()); // It is this very process.
+    QVERIFY(!instance.endOwner());
+
+    // When it comes to itself, that is heard.
+    QTRY_VERIFY(server.hasPendingConnections());
+    QCOMPARE(moved.size(), 0);
+    QLocalSocket* late = server.nextPendingConnection();
+    late->write("ok\n");
+    QTRY_VERIFY(!moved.isEmpty());
+
+    // An older Comms Hub reads and hangs up without a word. It is running.
+    std::unique_ptr<QThread> second(QThread::create([&]()
+    {
+        SingleInstance other(folder.path());
+        if (other.claim(500) == SingleInstance::Role::Secondary) { QThread::currentThread()->setObjectName(u"secondary"_s); }
+    }));
+    connect(&server, &QLocalServer::newConnection, &server, [&]()
+    {
+        while (QLocalSocket* client = server.nextPendingConnection()) { connect(client, &QLocalSocket::readyRead, client, &QLocalSocket::abort); }
+    });
+    second->start();
+    QTRY_VERIFY(second->isFinished());
+    QCOMPARE(second->objectName(), u"secondary"_s);
+}
+
+void TestAppHub::aCopyThatHangsCanBeEnded_data()
+{
+    QTest::addColumn<bool>("stubborn");
+    QTest::newRow("ends when asked to") << false;
+    QTest::newRow("has to be stopped") << true;
+}
+
+void TestAppHub::aCopyThatHangsCanBeEnded()
+{
+    QFETCH(bool, stubborn);
+    QTemporaryDir folder;
+    QProcess hanging;
+    QVERIFY(startOtherCopy(hanging, folder, LongMs, stubborn));
+    const auto answer = [](const QString& label)
+    {
+        auto* timer = new QTimer;
+        QObject::connect(timer, &QTimer::timeout, timer, [timer, label]() { if (press(label)) { timer->deleteLater(); } });
+        timer->start(20);
+    };
+    SingleInstance instance(folder.path());
+    answer(u"Cancel"_s);
+    QCOMPARE(claimOrAsk(instance), SingleInstance::Role::Secondary);
+    QCOMPARE(hanging.state(), QProcess::Running);
+    answer(u"End it and start again"_s);
+    QCOMPARE(claimOrAsk(instance), SingleInstance::Role::Primary);
+    QVERIFY(hanging.waitForFinished(10000));
+    QVERIFY(hanging.exitStatus() == QProcess::CrashExit || hanging.exitCode() == 1); // The latter on Windows.
+}
+
+void TestAppHub::endsNothingButItsOwnKind()
+{
+#ifdef Q_OS_WIN
+    QSKIP("A lock that is held can't be written over there");
+#else
+    QTemporaryDir folder;
+    QProcess other;
+    QVERIFY(startOtherCopy(other, folder, LongMs));
+    const QString program = QFileInfo(QCoreApplication::applicationFilePath()).fileName();
+    const QString here = QSysInfo::machineHostName();
+    SingleInstance instance(folder.path());
+    QProcess foreign; // It has the number that the file names, whatever name stands beside it.
+    foreign.start(u"sleep"_s, { u"120"_s });
+    QVERIFY(foreign.waitForStarted());
+    const auto stop = qScopeGuard([&]() { foreign.kill(); foreign.waitForFinished(10000); });
+    for (const QByteArray& text : { lockText(foreign.processId(), program, here), lockText(foreign.processId(), u"sleep"_s, here),
+                                    lockText(other.processId(), program, u"the-old-pc"_s), lockText(-1, program, here), lockText(0, program, here), QByteArray() })
+    {
+        QVERIFY(writeLock(lockIn(folder), text));
+        QVERIFY(!instance.canEndOwner());
+        QVERIFY(!instance.endOwner());
+        QVERIFY(!foreign.waitForFinished(30));
+        QCOMPARE(other.state(), QProcess::Running);
+    }
+    QVERIFY(writeLock(lockIn(folder), lockText(other.processId(), program, here)));
+    QVERIFY(instance.canEndOwner());
+    QVERIFY(instance.endOwner());
+    QVERIFY(other.waitForFinished(10000));
+#endif
+}
+
+void TestAppHub::aSlowCopyClosesTheQuestion()
+{
+    QTemporaryDir folder;
+    QProcess slow;
+    QVERIFY(startOtherCopy(slow, folder, 5000));
+    SingleInstance instance(folder.path());
+    bool asked = false;
+    QTimer watch;
+    connect(&watch, &QTimer::timeout, &watch, [&]() { asked = asked || !openQuestions().isEmpty(); });
+    watch.start(20);
+    QCOMPARE(claimOrAsk(instance), SingleInstance::Role::Secondary);
+    QVERIFY(asked);
+    QCOMPARE(slow.state(), QProcess::Running);
+    slow.kill();
+    QVERIFY(slow.waitForFinished(10000));
+}
+
+void TestAppHub::clickedLinksGetMoreRoom()
+{
+    Prompts prompts;
+    int launched = 0;
+    LinkOpener opener(prompts, [&](const QUrl&) { ++launched; return true; });
+    QSignalSpy refused(&opener, &LinkOpener::refused);
+    LinkOpener::Context clicked { u"one"_s, u"One"_s, {}, true };
+    const QUrl link(u"https://example.com/"_s);
+    for (int i = 0; i < 10; ++i) { QCOMPARE(opener.open(link, clicked), LinkOpener::Outcome::Opened); }
+    QCOMPARE(refused.size(), 0);
+    for (int i = 0; i < 5; ++i) { QCOMPARE(opener.open(link, clicked), LinkOpener::Outcome::Dropped); }
+    QCOMPARE(launched, 10);
+    QCOMPARE(refused.size(), 1); // Said once.
+    QCOMPARE(refused.first().first().toString(), u"Too many links at once. Try again in a moment."_s);
+
+    // The same in the app: five quick clicks are five pages in the browser.
+    Fixture hub;
+    for (int i = 0; i < 5; ++i) { hub.app->externalLink(*hub.page(u"one"_s), link, true); }
+    QCOMPARE(hub.launched.size(), 5);
+    QCOMPARE(hub.message(), QString());
+    for (int i = 0; i < 6; ++i) { hub.app->externalLink(*hub.page(u"one"_s), link, true); }
+    QCOMPARE(hub.launched.size(), 10);
+    QCOMPARE(hub.message(), u"Too many links at once. Try again in a moment."_s);
 }
 
 void TestAppHub::opensLinksOnlyByTheRules()
@@ -1551,6 +1842,37 @@ void TestAppHub::explainsAPageThatIsOffline()
     QVERIFY(shows(u"The site sent nothing."_s));
 }
 
+void TestAppHub::saysWhyAPageDidNotLoad_data()
+{
+    QTest::addColumn<LoadFailure>("kind");
+    QTest::addColumn<QString>("error");
+    QTest::addColumn<QString>("text");
+    QTest::newRow("certificate") << LoadFailure::Certificate << u"net::ERR_CERT_DATE_INVALID"_s
+                                 << u"The connection is not private. Check the computer's clock, or sign in to this network first."_s;
+    QTest::newRow("redirects") << LoadFailure::Redirects << u"net::ERR_TOO_MANY_REDIRECTS"_s
+                               << u"The site keeps sending the page in circles. Signing in again often helps."_s;
+    QTest::newRow("in words") << LoadFailure::Other << u"The site refused the request."_s << u"The site refused the request."_s;
+    QTest::newRow("a code") << LoadFailure::Other << u"net::ERR_INVALID_RESPONSE"_s << u"Comms Hub keeps trying."_s;
+}
+
+void TestAppHub::saysWhyAPageDidNotLoad()
+{
+    QFETCH(LoadFailure, kind);
+    QFETCH(QString, error);
+    QFETCH(QString, text);
+    Fixture hub;
+    hub.page(u"one"_s)->reportFailure(kind, error);
+    Fixture::settle();
+    const auto shown = [&](const QString& part)
+    {
+        return std::ranges::count_if(hub.app->mainWindow()->findChildren<Label*>(), [&](const Label* label) { return label->isVisible() && label->text().contains(part); });
+    };
+    QCOMPARE(shown(u"one didn't load"_s), 1);
+    QCOMPARE(shown(text), 1);
+    QCOMPARE(shown(error), 1); // The engine's own reason, once.
+    QCOMPARE(shown(u"Check your connection"_s), 0);
+}
+
 void TestAppHub::saysThatSleepingCalendarsStaySilent()
 {
     Fixture hub([](HubConfig& config)
@@ -1928,7 +2250,9 @@ void TestAppHub::limitsPopupsOfAnApp()
     for (int i = 0; i < 12; ++i) { opened += hub.popup(u"one"_s, QUrl(u"https://one.example.com/%1"_s.arg(i))) ? 1 : 0; }
     QCOMPARE(opened, 5);
     QCOMPARE_LE(hub.launched.size(), 3); // The rest falls back to the browser, which has a limit too.
+    QCOMPARE(hub.message(), u"Too many links at once. Try again in a moment."_s);
     QVERIFY(!hub.popup(u"one"_s, QUrl(u"about:blank"_s)));
+    QCOMPARE(hub.message(), u"one has too many windows open. Close a window first."_s);
 }
 
 void TestAppHub::letsOwnSiteUseTheCamera()
@@ -2140,6 +2464,61 @@ void TestAppHub::countsOnlyOwnNotifications()
     QCOMPARE(hub.badge(u"one"_s), 0);
 }
 
+void TestAppHub::countsWhatIsHeldBack()
+{
+    // Past the limits on what pops up, the number is the only thing that tells.
+    Fixture hub;
+    hub.app->selectService(u"two"_s);
+    QTRY_VERIFY(hub.page(u"two"_s));
+    for (int i = 1; i <= 100; ++i) { hub.notify(u"one"_s, OneHome); QCOMPARE(hub.badge(u"one"_s), i); }
+}
+
+void TestAppHub::aHiddenAppTakesItsAlertsAlong()
+{
+    const auto hides = [](Fixture& hub)
+    {
+        hub.app->selectService(u"two"_s);
+        QTRY_VERIFY(hub.page(u"two"_s));
+        for (int i = 0; i < 8; ++i) { hub.notify(u"one"_s, OneHome); }
+        QCOMPARE(hub.badge(u"one"_s), 8);
+    };
+    {
+        Fixture hub;
+        hides(hub);
+        hub.app->setServiceEnabled(u"one"_s, false);
+        QCOMPARE(hub.badge(u"one"_s), 0);
+        hub.app->setServiceEnabled(u"one"_s, true);
+        QCOMPARE(hub.badge(u"one"_s), 0);
+    }
+#ifdef COMMSHUB_DBUS
+    if (!QDBusConnection::sessionBus().isConnected()) { QSKIP("needs the dbus-daemon program"); }
+    NotificationServer server(false);
+    Fixture hub({}, false, true);
+    hides(hub);
+    QTRY_VERIFY(server.lastId >= 5);
+    const uint last = server.lastId;
+    QTest::qWait(50); // The answers with the numbers are on their way.
+    hub.app->setServiceEnabled(u"one"_s, false);
+    for (uint id = 1; id <= last; ++id) { QTRY_VERIFY2(server.withdrawn.contains(id), qPrintable(QString::number(id))); }
+#endif
+}
+
+void TestAppHub::signingOutClearsTheUnreadNumber()
+{
+    Fixture hub;
+    Page* page = hub.page(u"one"_s);
+    page->reportCommit(OneHome);
+    page->reportTitle(u"Inbox (3)"_s);
+    QCOMPARE(hub.badge(u"one"_s), 3);
+    page->reportCommit(QUrl(u"https://accounts.google.com/v3/signin/identifier"_s));
+    QCOMPARE(hub.badge(u"one"_s), 0);
+    page->reportTitle(u"(1) Sign in"_s);
+    QCOMPARE(hub.badge(u"one"_s), 0);
+    page->reportCommit(OneHome);
+    page->reportTitle(u"Inbox (4)"_s);
+    QCOMPARE(hub.badge(u"one"_s), 4);
+}
+
 void TestAppHub::countsUnreadInTitles()
 {
     Fixture hub;
@@ -2220,6 +2599,61 @@ void TestAppHub::downloadsKeepAnAppAwake()
     hub.app->selectService(u"three"_s);
     hub.app->sleepService(u"two"_s);
     QTRY_VERIFY(!hub.page(u"two"_s));
+}
+
+void TestAppHub::saysWhyADownloadFailed_data()
+{
+    QTest::addColumn<DownloadProblem>("problem");
+    QTest::addColumn<QString>("text");
+    QTest::newRow("unknown") << DownloadProblem::Unknown << u"The download of a.txt failed."_s;
+    QTest::newRow("connection") << DownloadProblem::ConnectionLost << u"The download of a.txt failed. The connection was lost."_s;
+    QTest::newRow("disk") << DownloadProblem::DiskFull << u"The download of a.txt failed. The disk is full."_s;
+    QTest::newRow("folder") << DownloadProblem::NotWritable << u"The download of a.txt failed. The folder cannot be written to."_s;
+}
+
+void TestAppHub::saysWhyADownloadFailed()
+{
+    QFETCH(DownloadProblem, problem);
+    QFETCH(QString, text);
+    Fixture hub;
+    const QString path = hub.app->downloadPath(*hub.page(u"one"_s), u"a.txt"_s);
+    QVERIFY(!path.isEmpty());
+    hub.app->downloadFinished(*hub.page(u"one"_s), path, false, problem);
+    QCOMPARE(hub.message(), text);
+}
+
+void TestAppHub::saysThatADownloadWasRefused()
+{
+    {
+        Fixture hub;
+        Page& page = *hub.page(u"one"_s);
+        QStringList paths;
+        for (int i = 0; i < 40; ++i)
+        {
+            if (const QString path = hub.app->downloadPath(page, u"a.txt"_s); !path.isEmpty()) { paths.append(path); }
+        }
+        QCOMPARE(paths.size(), 30);
+        QCOMPARE(hub.message(), u"A download from one was refused. Too many started at once. Try again in a moment."_s);
+        // A page that goes on says nothing new.
+        hub.app->mainWindow()->findChild<Messages*>()->dismiss();
+        QCOMPARE(hub.app->downloadPath(page, u"a.txt"_s), QString());
+        QCOMPARE(hub.message(), QString());
+    }
+#ifndef Q_OS_WIN
+    if (::geteuid() != 0) // Root may write everywhere.
+    {
+        Fixture hub;
+        const QString downloads = hub.folder.filePath(u"downloads"_s);
+        QVERIFY(QFile::setPermissions(downloads, QFile::ReadOwner | QFile::ExeOwner));
+        QCOMPARE(hub.app->downloadPath(*hub.page(u"one"_s), u"a.txt"_s), QString());
+        QCOMPARE(hub.message(), u"A download from one was refused. The folder cannot be written to."_s);
+        QVERIFY(QFile::setPermissions(downloads, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+    }
+#endif
+    // A folder that can't be made, because a file is in the way.
+    Fixture hub({}, false, false, [](HubOptions& options) { options.downloadFolder = options.dataFolder + u"/hub-config.json/downloads"_s; });
+    QCOMPARE(hub.app->downloadPath(*hub.page(u"one"_s), u"a.txt"_s), QString());
+    QCOMPARE(hub.message(), u"A download from one was refused. The folder cannot be written to."_s);
 }
 
 void TestAppHub::aPopupsDownloadOutlivesIt()
@@ -2726,6 +3160,7 @@ int main(int argc, char** argv)
 #ifdef COMMSHUB_DBUS
     if (argc == 2 && qstrcmp(argv[1], "--tray") == 0) { return runTrayHost(argc, argv); }
 #endif
+    if (argc >= 4 && qstrcmp(argv[1], "--copy") == 0) { return runOtherCopy(argc, argv); }
     if (!qEnvironmentVariableIsSet("QT_QPA_PLATFORM") && !qEnvironmentVariableIsSet("DISPLAY")) { qputenv("QT_QPA_PLATFORM", "offscreen"); }
     // Nothing may touch the user's own settings or desktop.
     QTemporaryDir settings;

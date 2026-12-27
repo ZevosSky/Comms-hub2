@@ -17,6 +17,7 @@
 #include "core/Geometry.h"
 #include "core/Shortcuts.h"
 #include "core/UrlPolicy.h"
+#include "ui/Words.h"
 
 #include <QCursor>
 #include <QFileInfo>
@@ -35,7 +36,7 @@ namespace hub
 namespace
 {
 
-constexpr int MaxUnseen = 9999;
+constexpr int MaxUnseen = 999;
 constexpr qint64 RefusedQuietMs = 15000;
 constexpr qint64 EmptyWindowMs = 60000;
 
@@ -106,7 +107,8 @@ void HubApp::onViewCreated(const QString& id, WebView* view)
     connect(view, &WebView::titleChanged, this, [this, id](const QString& title)
     {
         const Service* owner = service(id);
-        const std::optional<int> count = owner ? badges::parseTitle(title, *owner) : std::nullopt;
+        // A sign-in page counts nothing.
+        const std::optional<int> count = owner && !m_manager->state(id).signedOut ? badges::parseTitle(title, *owner) : std::nullopt;
         // No count in this title (a thread, a flashing "X messaged you"): keep the last one.
         if (!count || m_attention.value(id).unreadInTitle == *count) { return; }
         m_attention[id].unreadInTitle = *count;
@@ -168,8 +170,16 @@ void HubApp::newWindow(WebView& source, std::shared_ptr<NewWindowRequest> reques
     {
         if (page && m_popupGate.admit(id, monotonicMs())) { addPopup(*owner, *request, clicked); return; }
         // Past the limit an empty window is refused; a page is still reachable in the browser.
-        if (blank) { return; }
+        if (blank)
+        {
+            showStatus(m_popupGate.openCount(id) >= PopupGate::MaxOpen ? u"%1 has too many windows open. Close a window first."_s.arg(owner->name)
+                                                                       : u"Too many windows at once. Try again in a moment."_s, Tone::Error);
+            return;
+        }
         if (!clicked) { refuseUnasked(source, *owner, request->url); return; }
+        // One click can open many windows, so this is not the room that a clicked link gets.
+        openLink(request->url, id, owner->name, false);
+        return;
     }
     openLink(request->url, id, owner->name);
 }
@@ -317,9 +327,9 @@ void HubApp::closeRequested(WebView& source)
 
 // ------------------------------------------------------------------------------------------------------------- links
 
-void HubApp::openLink(const QUrl& url, const QString& source, const QString& appName)
+void HubApp::openLink(const QUrl& url, const QString& source, const QString& appName, bool clicked)
 {
-    if (m_links->open(url, { source, appName, hostWindow() }) == LinkOpener::Outcome::Failed)
+    if (m_links->open(url, { source, appName, hostWindow(), clicked }) == LinkOpener::Outcome::Failed)
     {
         showStatus(u"The link could not be opened. Is a default browser set?"_s, Tone::Error);
     }
@@ -378,15 +388,14 @@ void HubApp::notification(WebView& source, WebNotification notification)
     const Service* owner = service(id);
     // Only the app's own site may speak in its name: not an embedded page, not a site the app has moved to.
     if (m_closing || !owner || !owner->enabled || !isOwnSite(notification.origin, *owner)) { return; }
-    const ToastThrottle::Verdict verdict = m_throttle.offer(id, monotonicMs());
-    if (verdict == ToastThrottle::Verdict::Ignored) { return; }
-
-    if (!isViewing(id))
+    // Counted before the limits on what pops up: what is held back is the last that one hears of it.
+    if (!isViewing(id) && m_attention.value(id).unseenAlerts < MaxUnseen)
     {
-        int& unseen = m_attention[id].unseenAlerts;
-        unseen = std::min(unseen + 1, MaxUnseen);
+        ++m_attention[id].unseenAlerts;
         updateAttention();
     }
+    const ToastThrottle::Verdict verdict = m_throttle.offer(id, monotonicMs());
+    if (verdict == ToastThrottle::Verdict::Ignored) { return; }
     if (verdict == ToastThrottle::Verdict::Folded)
     {
         showFoldedToasts();
@@ -447,8 +456,12 @@ QString HubApp::downloadPath(WebView& source, const QString& suggestedName)
     m_manager->popupOpened(id);
     // No box for an app that is not on screen: it would lie over another app and look like that app's.
     const bool ask = m_config->config().settings.askWhereToSave && isOnScreen(source);
-    const QString path = m_downloads->choosePath(&source, { id, service(id)->name }, suggestedName, ask, hostWindow());
+    const QString name = service(id)->name;
+    QString problem;
+    const QString path = m_downloads->choosePath(&source, { id, name }, suggestedName, ask, hostWindow(), &problem);
     if (!self) { return {}; }
+    // A page can start any number of them by itself.
+    if (!problem.isEmpty() && m_downloadNotices.take(id, monotonicMs())) { showStatus(u"A download from %1 was refused. "_s.arg(name) + problem, Tone::Error); }
     if (path.isEmpty() || !page)
     {
         m_manager->popupClosed(id);
@@ -479,7 +492,7 @@ void HubApp::dropLostDownloads()
     for (const QString& id : std::as_const(released)) { m_manager->popupClosed(id); }
 }
 
-void HubApp::downloadFinished(WebView& source, const QString& path, bool ok, DownloadProblem)
+void HubApp::downloadFinished(WebView& source, const QString& path, bool ok, DownloadProblem problem)
 {
     m_downloads->finished(path);
     const auto known = std::find_if(m_running.begin(), m_running.end(), [&](const Download& one) { return one.path == path; });
@@ -495,9 +508,9 @@ void HubApp::downloadFinished(WebView& source, const QString& path, bool ok, Dow
     const QString name = QFileInfo(path).fileName();
     if (!ok)
     {
-        const QString text = u"The download of %1 failed."_s.arg(name);
-        if (hostWindow()) { showStatus(text, Tone::Error); }
-        showToast({ {}, {}, u"Download failed"_s, name, false, {}, {} }, true);
+        const QString why = words::downloadProblem(problem);
+        if (hostWindow()) { showStatus((u"The download of %1 failed. "_s.arg(name) + why).trimmed(), Tone::Error); }
+        showToast({ {}, {}, u"Download failed"_s, why.isEmpty() ? name : name + u'\n' + why, false, {}, {} }, true);
         return;
     }
     showStatus(u"Downloaded %1."_s.arg(name));

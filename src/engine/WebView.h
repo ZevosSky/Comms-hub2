@@ -41,7 +41,7 @@ struct GuestState
     bool vetoesUnload = false; ///< A beforeunload handler objects. Only filled in when askUnload was true.
 };
 
-enum class LoadFailure { Network, Certificate, Other };
+enum class LoadFailure { Network, Certificate, Redirects, Other };
 
 /** Why a download did not get to its end. */
 enum class DownloadProblem { Unknown, ConnectionLost, DiskFull, NotWritable };

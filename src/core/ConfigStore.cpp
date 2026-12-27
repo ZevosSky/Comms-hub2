@@ -55,6 +55,8 @@ constexpr qint64 SvgLetterCost = 50;                  // In elements: a letter w
 constexpr qint64 SvgDashFactor = 1000;                // One line can be thousands of dashes, however few the file spells out.
 
 constexpr QLatin1StringView ImportPending = "importPending"_L1;
+constexpr QLatin1StringView FormatVersion = "version"_L1;
+constexpr int OurFormat = 1;
 
 constexpr int MaxNameLength = 80;
 constexpr int MaxUserAgentLength = 512;
@@ -567,6 +569,14 @@ bool writePrivately(const QString& path, const QByteArray& bytes, QString& error
         error = file.errorString();
         return false;
     });
+}
+
+/** A copy that is there already is not written again. */
+bool keepCopy(const QString& path, const QByteArray& bytes)
+{
+    QByteArray present;
+    QString error;
+    return (readCapped(path, MaxSettingsBytes, present) == ReadResult::Ok && present == bytes) || writePrivately(path, bytes, error);
 }
 
 /** The root object, or nothing when the text is not JSON or its main parts have the wrong type. */
@@ -1142,7 +1152,7 @@ QJsonObject configToJson(const HubConfig& config)
     const Settings& settings = config.settings;
     const auto corner = std::ranges::find(CornerNames, settings.dockCorner, &CornerName::corner);
     QJsonObject json {
-        { "version"_L1, 1 },
+        { FormatVersion, OurFormat },
         { "services"_L1, services },
         { "settings"_L1, QJsonObject {
             { "activeServiceId"_L1, settings.activeServiceId },
@@ -1281,6 +1291,31 @@ ConfigStore::Import ConfigStore::importElectron()
     return Import::Done;
 }
 
+void ConfigStore::saveSoon()
+{
+    if (m_keepFile) { return; }
+    m_dirty = true;
+    // Left alone while it runs: a stream of changes must not push the save back for ever.
+    if (!m_saveTimer.isActive()) { m_saveTimer.start(); }
+}
+
+void ConfigStore::adopt(const QJsonObject& json)
+{
+    m_config = configFromJson(json);
+    if (!json.value(ImportPending).toBool()) { return; }
+    // Quiet from the second time on: the user was told, and a file that is damaged for good stays damaged.
+    const std::optional<WindowPlacement> place = m_config.mainWindow;
+    m_importPending = importElectron() == Import::Unreadable;
+    if (m_importPending) { return; }
+    if (place) { m_config.mainWindow = place; }
+    saveSoon();
+}
+
+/**
+ * Three files. hub-config.json is the one in use, and every write replaces it as a whole. hub-config.good.json is what the
+ * last good start has read; it stands in when the first is damaged or gone, so a crash between any two steps here costs
+ * nothing. hub-config.v2.json, and so on, is what a newer Comms Hub had written before this one wrote over it.
+ */
 void ConfigStore::load()
 {
     flush();
@@ -1289,8 +1324,11 @@ void ConfigStore::load()
     m_importPending = false;
     m_config = defaultConfig();
     m_keepFile = false;
+    m_goodIcons.clear();
 
-    const QString path = QDir(m_folder).filePath(u"hub-config.json"_s);
+    const QDir folder(m_folder);
+    const QString path = folder.filePath(u"hub-config.json"_s);
+    const QString goodPath = folder.filePath(u"hub-config.good.json"_s);
     QByteArray bytes;
     // Without the folder, "no such file" could also mean that a network drive is away.
     const ReadResult result = ensurePrivateFolder(m_folder) ? readCapped(path, MaxSettingsBytes, bytes) : ReadResult::Failed;
@@ -1298,20 +1336,30 @@ void ConfigStore::load()
     {
         if (const auto json = parseSettings(bytes, { "settings"_L1, "permissions"_L1, "mainWindow"_L1 }))
         {
-            m_config = configFromJson(*json);
-            if (!json->value(ImportPending).toBool()) { return; }
-            // Quiet from the second time on: the user was told, and a file that is damaged for good stays damaged.
-            const std::optional<WindowPlacement> place = m_config.mainWindow;
-            m_importPending = importElectron() == Import::Unreadable;
-            if (m_importPending) { return; }
-            if (place) { m_config.mainWindow = place; }
-            m_dirty = true;
-            m_saveTimer.start();
+            // A file without apps is not one of ours, however well it reads. Without room for the copy the older one stays.
+            if (json->contains("services"_L1)) { keepCopy(goodPath, bytes); }
+            if (const int format = json->value(FormatVersion).toInt(); format > OurFormat)
+            {
+                const QString name = u"hub-config.v%1.json"_s.arg(format);
+                m_keepFile = !keepCopy(folder.filePath(name), bytes);
+                m_problem = m_keepFile
+                    ? u"The settings are from a newer Comms Hub, and no copy of them could be made. Changes will not be saved, so that nothing is lost."_s
+                    : u"The settings are from a newer Comms Hub. This version leaves out what it does not know. A copy was kept as %1."_s.arg(name);
+            }
+            adopt(*json);
+            for (const Service& service : std::as_const(m_config.services)) { m_goodIcons.insert(service.icon.toLower()); }
             return;
         }
     }
 
-    if (result == ReadResult::Missing)
+    QByteArray goodBytes;
+    const ReadResult goodResult = readCapped(goodPath, MaxSettingsBytes, goodBytes);
+    const auto good = goodResult == ReadResult::Ok ? parseSettings(goodBytes, { "settings"_L1, "permissions"_L1, "mainWindow"_L1 }) : std::nullopt;
+    if (result == ReadResult::Missing && good)
+    {
+        m_problem = u"The settings file was gone, so Comms Hub went back to the settings of the last good start."_s;
+    }
+    else if (result == ReadResult::Missing && goodResult != ReadResult::Failed)
     {
         if (importElectron() == Import::Unreadable)
         {
@@ -1321,18 +1369,18 @@ void ConfigStore::load()
     }
     else
     {
-        const QString kept = result == ReadResult::Failed ? QString() : moveAside(path);
-        if (kept.isEmpty())
-        {
-            m_keepFile = true;
-            m_problem = u"Comms Hub could not read its settings file. It uses the defaults for now and will not save changes "
-                        "until it can read the file at the next start."_s;
-            return;
-        }
-        m_problem = u"The settings file was damaged, so Comms Hub started with the defaults. The old file was kept as %1."_s.arg(kept);
+        // Nor is anything saved while the good copy can't be read: the next start would take what is saved now for good.
+        const bool waits = result == ReadResult::Failed || (!good && goodResult == ReadResult::Failed);
+        const QString kept = waits ? QString() : moveAside(path);
+        m_keepFile = kept.isEmpty();
+        const QString used = good ? u"the settings of the last good start"_s : u"the defaults"_s;
+        m_problem = m_keepFile
+            ? u"Comms Hub could not read its settings file. It uses %1 for now and will not save changes "
+               "until it can read the file at the next start."_s.arg(used)
+            : u"The settings file was damaged, so Comms Hub started with %1. The old file was kept as %2."_s.arg(used, kept);
     }
-    m_dirty = true;
-    m_saveTimer.start();
+    if (good) { adopt(*good); }
+    saveSoon();
 }
 
 void ConfigStore::update(const std::function<void(HubConfig&)>& edit)
@@ -1347,12 +1395,7 @@ void ConfigStore::update(const std::function<void(HubConfig&)>& edit)
     // An import replaces everything, so it is off once the user has set up anything here.
     if (m_importPending) { m_importPending = sameSetUp(next, m_config); }
     m_config = std::move(next);
-    if (!m_keepFile)
-    {
-        m_dirty = true;
-        // Left alone while it runs: a stream of changes must not push the save back for ever.
-        if (!m_saveTimer.isActive()) { m_saveTimer.start(); }
-    }
+    saveSoon();
     emit changed();
 }
 
@@ -1375,7 +1418,7 @@ bool ConfigStore::flush()
     // Retried more and more slowly. The interval also tells whether the user has been told already.
     const bool firstFailure = m_saveTimer.interval() == SaveDelayMs;
     m_saveTimer.start(firstFailure ? FirstRetryMs : std::min(LongestRetryMs, m_saveTimer.interval() * 2));
-    if (firstFailure) { emit saveFailed(u"Comms Hub could not save its settings and will keep trying. "_s + error); }
+    if (firstFailure) { emit saveFailed(u"Comms Hub could not save %1 and will keep trying. %2"_s.arg(QDir::toNativeSeparators(path), error)); }
     return false;
 }
 
@@ -1401,7 +1444,7 @@ void ConfigStore::removeUnusedIcons()
     // While the settings on disk are not the ones in memory, a picture that looks unused may still be needed.
     if (!m_problem.isEmpty() || m_config.services.isEmpty() || !flush()) { return; }
 
-    QSet<QString> used;
+    QSet<QString> used = m_goodIcons;
     for (const Service& service : std::as_const(m_config.services)) { used.insert(service.icon.toLower()); }
     // Only names storeIcon() makes, and what an interrupted save leaves behind ("<name>.png.AbCdEf").
     static const QRegularExpression ours(QRegularExpression::anchoredPattern(u"[0-9a-f-]{36}\\.png(?:\\.[A-Za-z]{6})?"_s));

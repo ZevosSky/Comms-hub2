@@ -145,7 +145,7 @@ int runHub(QApplication& app, const QString& profileFolder, bool hidden)
 
     // Before the engine touches the profiles: two browsers on one profile damage it.
     hub::SingleInstance instance(paths.data);
-    switch (instance.claim())
+    switch (hub::claimOrAsk(instance))
     {
     case hub::SingleInstance::Role::Primary: break;
     case hub::SingleInstance::Role::Secondary: return 0;

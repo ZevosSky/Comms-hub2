@@ -186,8 +186,8 @@ private slots:
 
     void networkFailuresBackOff();
     void networkRetryLoadsWhenNothingWasCommitted();
-    void otherFailuresWaitForTheUser();
-    void retryFailedReloadsNetworkFailuresOnly();
+    void otherFailuresAreRetriedEveryTenMinutes();
+    void retryFailedReloadsEveryFailedPage();
     void onlyConnectionProblemsCountAsOffline();
     void reloadWakesNobody();
     void reloadReplacesAPageThatHangs();
@@ -1001,40 +1001,62 @@ void LifecycleTest::networkRetryLoadsWhenNothingWasCommitted()
     QCOMPARE(page->loads, (QList<QUrl> { Home, Home }));
 }
 
-void LifecycleTest::otherFailuresWaitForTheUser()
+void LifecycleTest::otherFailuresAreRetriedEveryTenMinutes()
 {
     Harness h({ makeService(u"a"_s) });
     FakeWebView* const page = h.view(u"a"_s);
     page->reportCommit(Home);
-    for (const LoadFailure kind : { LoadFailure::Certificate, LoadFailure::Other })
+    for (const LoadFailure kind : { LoadFailure::Certificate, LoadFailure::Redirects, LoadFailure::Other })
     {
         page->reloads = 0;
         page->reportFailure(LoadFailure::Network, u"First"_s);
-        page->reportFailure(kind, u"Then this"_s); // Cancels the retry of the first failure.
-        h.advance(60 * Minute);
-        h.sync();
+        page->reportFailure(kind, u"Then this"_s); // Replaces the retry of the first failure.
+        QCOMPARE(h.manager->state(u"a"_s).reason, kind);
+        QVERIFY(!h.manager->state(u"a"_s).offline);
+        h.advance(10 * Minute - 1000);
         QCOMPARE(page->reloads, 0);
         QCOMPARE(h.status(u"a"_s), ServiceStatus::Error);
-        h.manager->reloadActive(false);
+        h.advance(1000);
         QCOMPARE(page->reloads, 1);
+        page->reportFailure(kind, u"Still"_s); // As patient the second time.
+        h.advance(10 * Minute - 1000);
+        QCOMPARE(page->reloads, 1);
+        h.advance(1000);
+        QCOMPARE(page->reloads, 2);
         QVERIFY(h.manager->state(u"a"_s).error.isEmpty());
+        page->reportCommit(Home);
+        h.advance(60 * Minute);
+        QCOMPARE(page->reloads, 2); // It is there now.
+
+        page->reportFailure(kind, u"Again"_s);
+        h.manager->reloadActive(false); // The user does not have to wait.
+        QCOMPARE(page->reloads, 3);
+        page->reportCommit(Home);
     }
+    page->reportFailure(LoadFailure::Certificate, u"Bad certificate"_s);
     h.manager->reloadActive(true);
     QCOMPARE(page->hardReloads, 1);
 }
 
-void LifecycleTest::retryFailedReloadsNetworkFailuresOnly()
+void LifecycleTest::retryFailedReloadsEveryFailedPage()
 {
     Harness h({ makeService(u"a"_s), makeService(u"b"_s, Home, true), makeService(u"c"_s, Home, true) });
     for (const auto& page : h.views.all) { page->reportCommit(Home); }
     h.view(u"a"_s)->reportFailure(LoadFailure::Certificate, u"Bad certificate"_s);
     h.view(u"b"_s)->reportFailure(LoadFailure::Network, u"No connection"_s);
     h.manager->retryFailed();
-    QCOMPARE(h.view(u"a"_s)->reloads, 0);
+    QCOMPARE(h.view(u"a"_s)->reloads, 1);
     QCOMPARE(h.view(u"b"_s)->reloads, 1);
     QCOMPARE(h.view(u"c"_s)->reloads, 0);
     h.advance(60 * Minute);
-    QCOMPARE(h.view(u"b"_s)->reloads, 1); // The pending retry was used up.
+    QCOMPARE(h.view(u"a"_s)->reloads, 1); // The pending retries were used up.
+    QCOMPARE(h.view(u"b"_s)->reloads, 1);
+
+    // Somebody who comes to look at it does not wait either.
+    h.select(u"b"_s);
+    h.view(u"a"_s)->reportFailure(LoadFailure::Certificate, u"Bad certificate"_s);
+    h.select(u"a"_s);
+    QCOMPARE(h.view(u"a"_s)->reloads, 2);
 }
 
 void LifecycleTest::onlyConnectionProblemsCountAsOffline()

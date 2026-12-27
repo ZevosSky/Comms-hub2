@@ -678,10 +678,26 @@ private slots:
         QCOMPARE(failed.size(), 1);
         QCOMPARE(failed.constFirst().constFirst().value<LoadFailure>(), LoadFailure::Network);
         QCOMPARE(commits.size(), 0);
+        // A server that is just starting over hangs up without an answer. That passes as well.
+        QTcpServer restarting;
+        connect(&restarting, &QTcpServer::newConnection, &restarting, [&restarting]
+        {
+            QTcpSocket* socket = restarting.nextPendingConnection();
+            connect(socket, &QTcpSocket::readyRead, socket, [socket] { socket->readAll(); socket->disconnectFromHost(); });
+        });
+        QVERIFY(restarting.listen(QHostAddress::LocalHost));
+        LOAD(view, QUrl(u"http://127.0.0.1:%1/"_s.arg(restarting.serverPort())));
+        QCOMPARE(failed.size(), 2);
+        QCOMPARE(failed.constLast().constFirst().value<LoadFailure>(), LoadFailure::Network);
+        m_site->answer(u"/circle"_s, "HTTP/1.1 302 Found\r\nLocation: /circle\r\n", {});
+        LOAD(view, m_site->url(u"/circle"_s));
+        QCOMPARE(failed.size(), 3);
+        QCOMPARE(failed.constLast().constFirst().value<LoadFailure>(), LoadFailure::Redirects);
+        QCOMPARE(commits.size(), 0);
         // A server's own "not found" page is a page.
         LOAD(view, m_site->url(u"/nowhere"_s));
         EXPECT_TITLE(view, u"missing"_s);
-        QCOMPARE(failed.size(), 1);
+        QCOMPARE(failed.size(), 3);
         QCOMPARE(commits.size(), 1);
     }
 

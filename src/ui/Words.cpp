@@ -82,6 +82,21 @@ QString reason(const ServiceRow& row, bool isOpen)
     return row.state.protection == Protection::Popup ? QStringLiteral("has a window open") : QString();
 }
 
+QString didNotLoad(const ServiceState& state)
+{
+    if (state.offline) { return QStringLiteral("You seem to be offline. Comms Hub keeps trying."); }
+    if (state.reason == LoadFailure::Certificate)
+    {
+        return QStringLiteral("The connection is not private. Check the computer's clock, or sign in to this network first.");
+    }
+    if (state.reason == LoadFailure::Redirects)
+    {
+        return QStringLiteral("The site keeps sending the page in circles. Signing in again often helps.");
+    }
+    // An engine that has no words for it gives its own name of the error, such as "net::ERR_INVALID_RESPONSE".
+    return state.error.contains(QStringLiteral("ERR_")) ? QStringLiteral("Comms Hub keeps trying.") : state.error;
+}
+
 QString wouldLose(const ServiceRow& row)
 {
     switch (row.state.protection)
@@ -136,6 +151,18 @@ QString describe(const ServiceRow& row)
     }
     const QString name = format::singleLine(row.service.name);
     return parts.isEmpty() ? name : name + QStringLiteral(": ") + parts.join(QStringLiteral(", "));
+}
+
+QString downloadProblem(DownloadProblem problem)
+{
+    switch (problem)
+    {
+    case DownloadProblem::ConnectionLost: return QStringLiteral("The connection was lost.");
+    case DownloadProblem::DiskFull: return QStringLiteral("The disk is full.");
+    case DownloadProblem::NotWritable: return QStringLiteral("The folder cannot be written to.");
+    case DownloadProblem::Unknown: break;
+    }
+    return {};
 }
 
 QString closing(const Settings& settings)

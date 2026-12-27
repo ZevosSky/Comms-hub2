@@ -941,9 +941,9 @@ std::optional<View::Failure> View::failureOf(ICoreWebView2NavigationCompletedEve
     case COREWEBVIEW2_WEB_ERROR_STATUS_VALID_AUTHENTICATION_CREDENTIALS_REQUIRED:
         return Failure { LoadFailure::Other, u"The site asks for a browser password, which Comms Hub does not send."_s };
     case COREWEBVIEW2_WEB_ERROR_STATUS_REDIRECT_FAILED:
-        return Failure { LoadFailure::Other, u"The site redirected too often."_s };
-    default:
-        return Failure { LoadFailure::Other, u"The page could not be loaded."_s };
+        return Failure { LoadFailure::Redirects, u"The site redirected too often."_s };
+    default: // Edge has no name for it. What is left is nearly always a connection that broke off.
+        return Failure { LoadFailure::Network, u"The page could not be loaded."_s };
     }
 }
 

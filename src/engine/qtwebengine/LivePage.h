@@ -8,6 +8,7 @@
 #include "engine/WebView.h"
 
 #include <QElapsedTimer>
+#include <QMessageBox>
 #include <QObject>
 #include <QPointer>
 #include <QString>
@@ -55,6 +56,9 @@ protected:
 private:
     void checkNavigation(QWebEngineNavigationRequest& request);
     bool mayShowMessage();
+    bool isOwnOrigin(const QUrl& origin) const;
+    QString speaker(const QUrl& origin) const;
+    bool showMessage(const QString& heading, const QString& message, QMessageBox::StandardButtons buttons);
 
     LivePage& m_live;
     QUrl m_destination;
@@ -121,7 +125,8 @@ public:
     QUrl currentUrl() const { return m_page->url(); }
     bool isPage(const QWebEnginePage* page) const { return page == m_page.get(); }
 
-    void setFullScreen(bool on);
+    /** `origin`: who asked for it, which can be a frame of another site. */
+    void setFullScreen(bool on, const QUrl& origin = {});
     bool isFullScreen() const { return m_fullScreen != nullptr; }
     void openDevTools();
 

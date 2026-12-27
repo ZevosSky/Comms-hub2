@@ -435,7 +435,7 @@ void QtWebView::handleFullScreen(QWebEngineFullScreenRequest request)
         return;
     }
     request.accept();
-    m_live->setFullScreen(request.toggleOn());
+    m_live->setFullScreen(request.toggleOn(), request.origin());
 }
 
 void QtWebView::ask(const QUrl& origin, Permission permission, std::function<void(bool)> settle)

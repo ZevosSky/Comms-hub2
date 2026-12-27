@@ -1341,6 +1341,39 @@ private slots:
         QVERIFY2(boxes >= 1 && boxes <= 4, qPrintable(QString::number(boxes)));
     }
 
+    void boxesNameWhoAsks()
+    {
+        m_site->page(u"/advert"_s, "<script>onmessage = () => { alert('<b>from the frame</b>'); confirm('sure?'); top.postMessage('frame got ' + prompt('Session expired. Password:'), '*'); }</script>");
+        m_site->page(u"/boxes"_s, "<title>0</title><iframe id=f src='http://localhost:{port}/advert'></iframe><script>"
+                                  "onmessage = ({ data }) => { document.title = data + ', page got ' + prompt('Your name?', 'nobody'); };"
+                                  "onload = () => { f.contentWindow.postMessage(0, '*'); };</script>");
+        const Shown view(makeView());
+        QStringList boxes;
+        QTimer typist;
+        connect(&typist, &QTimer::timeout, this, [&]
+        {
+            auto* box = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if (!box) { return; }
+            QStringList lines;
+            for (const QLabel* label : box->findChildren<QLabel*>())
+            {
+                if (label->text().isEmpty()) { continue; }
+                lines.append(label->textFormat() == Qt::PlainText ? label->text() : u"MARKUP"_s);
+            }
+            boxes.append(lines.join(u'|'));
+            if (auto* field = box->findChild<QLineEdit*>()) { field->setText(u"Ann"_s); }
+            box->accept();
+        });
+        typist.start(20);
+        LOAD(view, m_site->url(u"/boxes"_s));
+        EXPECT_TITLE(view, u"frame got null, page got Ann"_s);
+        const QString page = url(m_site->url(u"/"_s));
+        const QString frame = url(m_site->url(u"/"_s, u"localhost"_s)) + u", a page inside alpha,"_s;
+        QCOMPARE(boxes, (QStringList { frame + u" says:|<b>from the frame</b>"_s, frame + u" asks:|sure?"_s,
+                                       frame + u" asked you to type something.|Comms Hub refused, because the answer might not go to alpha."_s,
+                                       page + u" asks:\n\nYour name?"_s }));
+    }
+
     void hiddenPageShowsNoMessageBox()
     {
         m_site->page(u"/later"_s, "<title>0</title><script>setTimeout(() => { alert('hello'); document.title = 'c:' + confirm('sure?'); }, 300)</script>");
@@ -1576,6 +1609,31 @@ private slots:
         EXPECT_TITLE(view, u"normal"_s);
         QTRY_VERIFY(!fullWindow());
         QVERIFY(view.view->widget()->isVisible());
+    }
+
+    void fullScreenNamesTheFrame()
+    {
+        m_site->page(u"/video"_s, "<script>onclick = () => document.documentElement.requestFullscreen()</script>");
+        m_site->page(u"/full"_s, "<title>0</title><body style='margin:0;height:90vh'><iframe allow=fullscreen src='http://localhost:{port}/video'"
+                                 " style='border:0;width:300px;height:200px'></iframe>" + InputProbe);
+        const Shown view(makeView());
+        LOAD(view, m_site->url(u"/full"_s));
+        QVERIFY(acceptsInput(*view.view));
+        const auto notice = [&]() -> QString
+        {
+            for (const QWidget* window : QApplication::topLevelWidgets())
+            {
+                if (window == &view.window || !window->isVisible() || !window->isFullScreen()) { continue; }
+                const auto* label = window->findChild<QLabel*>();
+                return label && label->isVisible() ? label->text() : QString();
+            }
+            return {};
+        };
+        const QString frame = url(m_site->url(u"/"_s, u"localhost"_s));
+        QTest::mouseClick(inputOf(*view.view), Qt::LeftButton, {}, QPoint(100, 100));
+        QTRY_VERIFY2(notice().startsWith(frame + u' '), qPrintable(notice()));
+        QTest::keyClick(inputOf(*view.view), Qt::Key_Escape);
+        QTRY_VERIFY(notice().isEmpty());
     }
 
     void devToolsGoWithThePage()

@@ -15,7 +15,7 @@ class FullScreenWindow final : public QWidget
     Q_OBJECT
 
 public:
-    /** Takes `view` out of its layout. The owner puts it back before this window goes. `origin` is what the page is. */
+    /** Takes `view` out of its layout. The owner puts it back before this window goes. `origin` is the site that asked. */
     FullScreenWindow(QWidget& view, const QWidget& shownIn, const QString& origin);
 
 signals:

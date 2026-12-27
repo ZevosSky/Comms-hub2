@@ -14,6 +14,7 @@
 #include <QContextMenuEvent>
 #include <QCoreApplication>
 #include <QDialog>
+#include <QInputDialog>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QMessageBox>
@@ -148,16 +149,38 @@ bool GuestPage::mayShowMessage()
     return !m_messagesMuted;
 }
 
+bool GuestPage::isOwnOrigin(const QUrl& origin) const
+{
+    const QString site = url::originOf(origin);
+    return !site.isEmpty() && site == url::originOf(url());
+}
+
+/** First line of a box. A foreign frame, often an advert, must not pass for the app the user is signed in to. */
+QString GuestPage::speaker(const QUrl& origin) const
+{
+    const QString site = url::originOf(origin);
+    if (isOwnOrigin(origin)) { return site; }
+    return site.isEmpty() ? u"A page inside %1"_s.arg(m_live.serviceName()) : u"%1, a page inside %2,"_s.arg(site, m_live.serviceName());
+}
+
+bool GuestPage::showMessage(const QString& heading, const QString& message, QMessageBox::StandardButtons buttons)
+{
+    QMessageBox box(QMessageBox::NoIcon, m_live.serviceName(), heading, buttons, &m_live.container());
+    box.setInformativeText(message.left(MaxMessageLength));
+    for (QLabel* label : box.findChildren<QLabel*>()) { label->setTextFormat(Qt::PlainText); }
+    return box.exec() == QMessageBox::Ok;
+}
+
 void GuestPage::javaScriptAlert(const QUrl& origin, const QString& message)
 {
     const LivePage::Busy busy(m_live);
-    if (mayShowMessage()) { QWebEnginePage::javaScriptAlert(origin, message.left(MaxMessageLength)); }
+    if (mayShowMessage()) { showMessage(u"%1 says:"_s.arg(speaker(origin)), message, QMessageBox::Ok); }
 }
 
 bool GuestPage::javaScriptConfirm(const QUrl& origin, const QString& message)
 {
     const LivePage::Busy busy(m_live);
-    if (mayShowMessage()) { return QWebEnginePage::javaScriptConfirm(origin, message.left(MaxMessageLength)); }
+    if (mayShowMessage()) { return showMessage(u"%1 asks:"_s.arg(speaker(origin)), message, QMessageBox::Ok | QMessageBox::Cancel); }
     // "Leave this page?" comes through here as well. A page that has been silenced must not hold the user there.
     static const QString leave = QCoreApplication::translate("QWebEnginePage",
         "Are you sure you want to leave this page? Changes that you made may not be saved.");
@@ -167,8 +190,26 @@ bool GuestPage::javaScriptConfirm(const QUrl& origin, const QString& message)
 bool GuestPage::javaScriptPrompt(const QUrl& origin, const QString& message, const QString& defaultValue, QString* result)
 {
     const LivePage::Busy busy(m_live);
-    return mayShowMessage()
-        && QWebEnginePage::javaScriptPrompt(origin, message.left(MaxMessageLength), defaultValue.left(MaxMessageLength), result);
+    if (!mayShowMessage()) { return false; }
+    if (!isOwnOrigin(origin))
+    {
+        // What is typed goes to whoever asks, and "Session expired. Password:" is easily asked.
+        showMessage(u"%1 asked you to type something."_s.arg(speaker(origin)),
+            u"Comms Hub refused, because the answer might not go to %1."_s.arg(m_live.serviceName()), QMessageBox::Ok);
+        return false;
+    }
+    QInputDialog box(&m_live.container());
+    box.setWindowTitle(m_live.serviceName());
+    box.setLabelText(u"%1 asks:\n\n%2"_s.arg(speaker(origin), message.left(MaxMessageLength)));
+    for (QLabel* label : box.findChildren<QLabel*>())
+    {
+        label->setTextFormat(Qt::PlainText);
+        label->setWordWrap(true);
+    }
+    box.setTextValue(defaultValue.left(MaxMessageLength));
+    if (box.exec() != QDialog::Accepted) { return false; }
+    *result = box.textValue();
+    return true;
 }
 
 void GuestPage::javaScriptConsoleMessage(JavaScriptConsoleMessageLevel, const QString&, int, const QString&)
@@ -285,12 +326,12 @@ void LivePage::end(std::unique_ptr<LivePage> page)
     page.release()->deleteLater();
 }
 
-void LivePage::setFullScreen(bool on)
+void LivePage::setFullScreen(bool on, const QUrl& origin)
 {
     if (on == isFullScreen()) { return; }
     if (on)
     {
-        m_fullScreen = std::make_unique<FullScreenWindow>(*m_view, *m_container, url::originOf(m_page->url()));
+        m_fullScreen = std::make_unique<FullScreenWindow>(*m_view, *m_container, url::originOf(origin));
         connect(m_fullScreen.get(), &FullScreenWindow::leaveRequested, this, [this]
         {
             m_page->triggerAction(QWebEnginePage::ExitFullScreen);

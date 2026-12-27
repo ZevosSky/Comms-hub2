@@ -1192,6 +1192,7 @@ void TestAppHub::alwaysAsksForTheScreen()
         QVERIFY(!hub.ask(u"one"_s, OneHome, Permission::ScreenCapture).has_value());
         QTRY_COMPARE(openQuestions().size(), 1);
         QVERIFY(!openQuestions().first()->checkBox());
+        QVERIFY(openQuestions().first()->informativeText().contains("or by a page inside it"_L1));
         QCOMPARE(openQuestions().first()->defaultButton()->text(), u"Don't share"_s);
         QVERIFY(press(u"Share"_s));
         QCOMPARE(hub.lastAnswer(), std::optional(true));

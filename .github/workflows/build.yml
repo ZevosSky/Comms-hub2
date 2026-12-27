@@ -87,11 +87,22 @@ jobs:
             -DCMAKE_PREFIX_PATH="$env" -DCMAKE_MAKE_PROGRAM="$env/bin/ninja" -DCMAKE_CXX_COMPILER="$env/bin/x86_64-conda-linux-gnu-g++"
           "$env/bin/ninja" -C asan
           LSAN_OPTIONS="suppressions=$PWD/tests/lsan.supp" "$env/bin/ctest" --test-dir asan --output-on-failure --timeout 180 -E "^tst_engine_"
-      # Installs the real package, so the AppArmor profile and the dependency list are tested too.
+      # Installs the real package, so the AppArmor profile and the dependency list are tested too. The browsers of the build
+      # machine go first: they bring a copy of NSS, which would hide that the bundle lacks a part of its own.
       - name: Self-test of the installed package
         run: |
+          sudo apt-get purge -y libnss3
           sudo apt-get install --no-install-recommends -y ./out/*.deb
           dbus-run-session -- xvfb-run -a comms-hub --self-test
+      # As README and the archive's own README.txt say, for a folder that no package made.
+      - name: Self-test of the unpacked archive
+        run: |
+          mkdir portable
+          tar -xzf out/*.tar.gz -C portable --strip-components=1
+          portable/install-launcher.sh
+          portable/apparmor-profile.sh comms-hub-portable portable/bin/comms-hub portable/libexec/QtWebEngineProcess | sudo tee /etc/apparmor.d/comms-hub-portable
+          sudo apparmor_parser -r /etc/apparmor.d/comms-hub-portable
+          dbus-run-session -- xvfb-run -a portable/bin/comms-hub --self-test
       - uses: actions/upload-artifact@v4
         with:
           name: comms-hub-native-linux
@@ -100,25 +111,33 @@ jobs:
             out/*.rpm
             out/*.tar.gz
 
-  # Smaller, and with H.264 and AAC: the engine comes from Ubuntu.
+  # Smaller, and with H.264 and AAC: the engine comes from Ubuntu. A virtual machine and not a container, because the
+  # sandbox and AppArmor belong to what is tested.
   ubuntu:
     name: Ubuntu 26.04 (its own Qt WebEngine)
-    runs-on: ubuntu-latest
-    container: ubuntu:26.04
-    timeout-minutes: 30
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
     steps:
+      - uses: actions/checkout@v4
       - name: Tools and Qt
         run: |
-          apt-get update
-          apt-get install --no-install-recommends -y git ca-certificates cmake ninja-build g++ dpkg-dev qt6-base-dev qt6-svg-dev qt6-webengine-dev
-      - uses: actions/checkout@v4
-      - name: Unit tests
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y cmake ninja-build g++ dpkg-dev qt6-base-dev qt6-svg-dev qt6-webengine-dev \
+            qt6-qpa-plugins qt6-svg-plugins xvfb xauth dbus-x11 openbox
+      - name: Tests, with the real engine
         run: |
           cmake -G Ninja -S . -B build -DCMAKE_BUILD_TYPE=Release -DCOMMSHUB_WERROR=ON
           ninja -C build
-          ctest --test-dir build --output-on-failure -R "^tst_core_|^tst_ui_"
+          packaging/linux/apparmor-profile.sh comms-hub-build build/comms-hub build/tst_engine_views | sudo tee /etc/apparmor.d/comms-hub-build
+          sudo apparmor_parser -r /etc/apparmor.d/comms-hub-build
+          dbus-run-session -- xvfb-run -a -s "-screen 0 1920x1080x24" bash -c 'openbox & ctest --test-dir build --output-on-failure'
+          dbus-run-session -- xvfb-run -a build/comms-hub --self-test
       - name: Build the package
         run: packaging/linux/build-deb-system.sh "$PWD/out"
+      - name: Self-test of the installed package
+        run: |
+          sudo apt-get install --no-install-recommends -y ./out/*.deb
+          dbus-run-session -- xvfb-run -a comms-hub --self-test
       - uses: actions/upload-artifact@v4
         with:
           name: comms-hub-native-ubuntu-26.04

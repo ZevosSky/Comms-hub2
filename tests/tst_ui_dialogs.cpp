@@ -436,21 +436,23 @@ private slots:
         QPointer<ServiceDialog> dialog = bubble->findChild<ServiceDialog*>();
         QVERIFY(dialog);
 
-        // What acts on the page and on the window is in the bubble's bar, and only there.
+        // What acts on the page is in the bubble's bar, and only there.
         dialog->close();
         settle();
-        QVERIFY(!buttonNamed(strip, QStringLiteral("Reload")) && !buttonNamed(strip, QStringLiteral("Open full window")));
+        QVERIFY(!buttonNamed(strip, QStringLiteral("Reload")));
         shell.app.calls.clear();
         click(buttonNamed(bubble, QStringLiteral("Reload")));
         QCOMPARE(shell.app.calls, QStringList { QStringLiteral("reload 0") });
 
-        // "Open full window" switches the dock off from inside its own button.
+        // "Open full window" switches the dock off from inside its own button, in either place.
         shell.app.onCall = [&](const QString& call) { if (call == QLatin1String("full")) { dock->setActive(false); } };
-        click(buttonNamed(bubble, QStringLiteral("Open full window")));
+        click(buttonNamed(strip, QStringLiteral("Open full window")));
         settle();
         QVERIFY(!topLevel(Strip) && !topLevel(Bubble));
         dock->setActive(true);
-        QVERIFY(topLevel(Strip) && topLevel(Bubble));
+        click(buttonNamed(topLevel(Bubble), QStringLiteral("Open full window")));
+        settle();
+        QVERIFY(!topLevel(Bubble));
     }
 
     /** At the height a new installation has, no app that comes with the program is hidden behind an arrow. */
@@ -463,6 +465,7 @@ private slots:
         QVERIFY(atRest(strip));
         QCOMPARE(railOrder(strip).size(), 7);
         const QRect corner = buttonNamed(strip, QStringLiteral("Move to the next corner"))->geometry();
+        QVERIFY(corner.bottom() < buttonNamed(strip, QStringLiteral("Open full window"))->y()); // Which stays the last.
         for (const QString& id : railOrder(strip))
         {
             const AppTile* one = tile(strip, id);
@@ -521,7 +524,7 @@ private slots:
         QWidget* bubble = topLevel(Bubble);
         QAbstractButton* corner = buttonNamed(strip, QStringLiteral("Move to the next corner"));
         QVERIFY(corner);
-        QVERIFY(strip->testAttribute(Qt::WA_AlwaysShowToolTips)); // Its sign has no words, and it is never the active window.
+        QVERIFY(strip->testAttribute(Qt::WA_AlwaysShowToolTips)); // Its signs have no words, and it is never the active window.
 
         // A click makes it the active window first.
         strip->activateWindow();

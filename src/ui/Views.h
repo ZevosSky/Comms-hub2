@@ -156,8 +156,8 @@ signals:
 };
 
 /**
- * The small column of apps while the dock is open: which app, and where the dock stands. What acts on the page or on the
- * window is in the bubble's bar, which is always there together with it.
+ * The small column of apps while the dock is open: which app, and where the dock goes. What acts on the page is in the
+ * bubble's bar, which is always there together with it.
  */
 class DockStripView : public QWidget
 {
@@ -172,6 +172,7 @@ signals:
     void activated(const QString& id);
     void triggered(const hub::panel::Action& action);
     void nextCornerRequested();
+    void fullWindowRequested();
 };
 
 struct BubbleBarState

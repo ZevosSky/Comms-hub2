@@ -231,6 +231,7 @@ private:
             settings.dockCorner = nextCorner(settings.dockCorner);
             m_actions.changeSettings(settings);
         });
+        connect(m_view.get(), &DockStripView::fullWindowRequested, this, [this] { m_actions.enterFullMode(); });
         m_view->setGeometry(rect().translated(away(), 0));
         m_view->show();
     }

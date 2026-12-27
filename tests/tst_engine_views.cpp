@@ -795,7 +795,8 @@ private slots:
     void draftsThatDoNotCount()
     {
         QFETCH(QByteArray, editor);
-        m_site->page(u"/search"_s, "<title>0</title>" + editor + "<script>t.focus(); addEventListener('keyup', () => { document.title = 'typed'; })</script>" + InputProbe);
+        // Only the last key counts: those of acceptsInput() may still arrive after the page has said that it is ready.
+        m_site->page(u"/search"_s, "<title>0</title>" + editor + "<script>t.focus(); addEventListener('keyup', ({ key }) => { if (key === '2') { document.title = 'typed'; } })</script>" + InputProbe);
         const Shown view(makeView());
         LOAD(view, m_site->url(u"/search"_s));
         QVERIFY(acceptsInput(*view.view));

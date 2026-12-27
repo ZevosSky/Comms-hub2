@@ -288,8 +288,8 @@ Section Model::settingsSection(const HubSnapshot& snapshot) const
         .note = u"Asleep, apps stay signed in but send no alerts. The open app, a call or an unsent message never sleeps."_s };
     background.items.append(switchItem(u"settings.popups"_s, u"Pop-up alerts, all apps"_s, settings.notificationsEnabled, Verb::AllPopups));
     background.items.append(switchItem(u"settings.sleep"_s, u"Put idle apps to sleep"_s, settings.memorySaver, Verb::IdleSleep));
-    Item after { .id = u"settings.sleepAfter"_s, .kind = Kind::Choice, .text = u"Sleep after"_s, .enabled = settings.memorySaver, .action = { Verb::SleepAfter } };
-    for (const int minutes : SleepChoices) { after.options.append({ u"%1 min"_s.arg(minutes), minutes }); }
+    Item after { .id = u"settings.sleepAfter"_s, .kind = Kind::Choice, .text = u"Sleep after"_s, .enabled = settings.memorySaver, .unit = u"min"_s, .action = { Verb::SleepAfter } };
+    for (const int minutes : SleepChoices) { after.options.append({ u"%1 min"_s.arg(minutes), minutes, QString::number(minutes) }); }
     after.chosen = indexOf(after.options, settings.sleepAfterMinutes);
     background.items.append(after);
     section.groups.append(background);

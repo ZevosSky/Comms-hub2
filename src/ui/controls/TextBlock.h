@@ -20,6 +20,8 @@ struct Extent
     double width = 0.0;         ///< Of the widest line.
 };
 
+/** Of the whole text on one line, as a whole number of pixels. */
+double width(const QString& text, const QFont& font);
 /** Of the first line, from the top of a line of this height. Always a whole pixel, so letters stay sharp. */
 int baseline(const QFont& font, int lineHeight);
 /** Breaks at words, and inside one that is wider than `width`. Not more than `maximum` lines: the rest is cut. */

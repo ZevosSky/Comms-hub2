@@ -114,7 +114,7 @@ public:
     void setValue(const QString& value, const QString& toolTip);
     void setSteps(const QString& lessName, const QString& lessTip, bool canLess, const QString& moreName, const QString& moreTip, bool canMore);
     void setReset(const QString& name, bool canReset);  ///< An empty name: the value is no button.
-    void setColumn(int width);                          ///< Of the two step buttons, so that several rows line up.
+    void setColumn(int width);                          ///< Of the two step buttons, so that the values of several rows line up.
     int neededColumn() const;
 
     bool hasHeightForWidth() const override { return true; }
@@ -133,7 +133,6 @@ private:
     class Step;
     class Value;
     void place();
-    int valueWidth() const;                             ///< With the ground it has as a command.
     int labelWidth(int width) const;
 
     QString m_label;
@@ -146,6 +145,8 @@ private:
 namespace rows
 {
 inline constexpr int Padding = 8;                       ///< Left and right of a row's content.
+int gap();                                              ///< Between a text and what follows it.
+int height();                                           ///< Of a row with one line.
 /** Height of a text of the body size in this width, by whole lines of the theme, at least one row high. */
 int textHeight(const QString& text, int width);
 void paintLabel(QPainter& painter, const QRect& row, int width, const QString& text, const QColor& colour, bool strong = false);

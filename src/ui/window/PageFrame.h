@@ -70,6 +70,8 @@ public:
     PageFrame(HubActions& actions, const QString& emptyTitle, QWidget* parent);
 
     PageArea& area() { return *m_area; }
+    /** Of the bar for searching from both sides, where it lies on the frame and the page reaches from edge to edge. */
+    void setFindInset(int pixels) { m_findInset = pixels; }
     void render(const HubSnapshot& snapshot);
     bool openFind();                                        ///< See PageHost.
     void closeFind();
@@ -90,6 +92,7 @@ private:
     void removeFind();
     void makeElsewhere();
     void place();
+    QRect sheet() const;                                    ///< What is round at the corners: the page and all that lies on it.
 
     HubActions& m_actions;
     std::unique_ptr<FindBarView> m_find;                    ///< Exists while it is open or on its way out.
@@ -99,6 +102,7 @@ private:
     PageArea* m_area;                                       // Children, owned by Qt's parent link.
     QVector<Corner*> m_corners;
     Tween* m_spread;                                        ///< How far the bar has pushed the page down, 0 .. 1.
+    int m_findInset = 0;
     QString m_activeId;
     QString m_activeName;
 };

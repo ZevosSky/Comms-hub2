@@ -10,8 +10,15 @@
 #include <QMouseEvent>
 #include <QPainter>
 
+#include <algorithm>
+
 namespace hub
 {
+
+namespace
+{
+constexpr int SignGap = 5;                              // Between the sign and the word of a command.
+}
 
 Warmth::Warmth(QAbstractButton* button) : m_button(button)
 {
@@ -58,11 +65,16 @@ ControlState ShellButton::controlState() const
     return { .enabled = isEnabled(), .over = isEnabled() && underMouse(), .down = isDown(), .focus = hasFocus() && !m_ringAround, .warmth = m_warmth.value() };
 }
 
+int ShellButton::ringRoom() const
+{
+    const QRect place = geometry();
+    return std::clamp(std::min({ place.left(), place.top(), parentWidget()->width() - place.right() - 1, parentWidget()->height() - place.bottom() - 1 }), 0, RingRoom);
+}
+
 void ShellButton::paintRing(QPainter& painter) const
 {
     if (!hasFocus() || !isVisible()) { return; }
-    const Measures& measures = theme::measures();
-    theme::current().paintFocus(painter, ring(), (look() == ButtonLook::Command ? measures.commandRadius : measures.buttonRadius) + RingRoom);
+    theme::current().paintFocus(painter, ring(), theme::current().buttonRadius(look()) + ringRoom());
 }
 
 void ShellButton::focusInEvent(QFocusEvent* event)
@@ -90,7 +102,7 @@ void ShellButton::keyPressEvent(QKeyEvent* event)
     else { QPushButton::keyPressEvent(event); }
 }
 
-TextButton::TextButton(const QString& text, ButtonLook look, QWidget* parent) : ShellButton(parent), m_look(look)
+TextButton::TextButton(const QString& text, ButtonLook look, QWidget* parent, Glyph glyph) : ShellButton(parent), m_look(look), m_glyph(glyph)
 {
     setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     setWord(text);
@@ -105,36 +117,58 @@ void TextButton::setWord(const QString& text)
     update();
 }
 
-void TextButton::setLook(ButtonLook look)
+void TextButton::setGlyph(Glyph glyph)
 {
-    if (m_look == look) { return; }
-    m_look = look;
+    if (m_glyph == glyph) { return; }
+    m_glyph = glyph;
     updateGeometry();
     update();
+}
+
+void TextButton::setSignOnly(bool signOnly)
+{
+    if (m_signOnly == signOnly) { return; }
+    m_signOnly = signOnly;
+    updateGeometry();
+    update();
+}
+
+int TextButton::signSide() const
+{
+    return m_glyph == Glyph::None || m_look == ButtonLook::Main ? 0 : theme::measures().commandGlyph;
 }
 
 QSize TextButton::sizeHint() const
 {
     const Theme& theme = theme::current();
-    const bool small = m_look == ButtonLook::Command;
-    const QFontMetricsF metrics(theme.font(Text::Body, m_look == ButtonLook::Main));
-    return { int(std::lround(metrics.horizontalAdvance(m_word))) + 2 * theme.measure(small ? 8 : m_look == ButtonLook::Main ? 16 : 14),
-             theme.measure(small ? theme.measures().command : theme.measures().button) };
+    const int sign = signSide();
+    int width = 2 * theme.buttonPadding(m_look) + sign;
+    if (!m_signOnly || sign == 0) { width += int(std::lround(QFontMetricsF(theme.buttonFont(m_look)).horizontalAdvance(m_word))) + (sign > 0 ? SignGap : 0); }
+    return { width, theme.buttonHeight(m_look) };
 }
 
 void TextButton::paintEvent(QPaintEvent*)
 {
     const Theme& theme = theme::current();
     const ControlState state = controlState();
+    const QColor ink = theme.buttonText(m_look, state);
     QPainter painter(this);
     theme.paintButton(painter, rect(), m_look, state);
-    painter.setFont(theme.font(Text::Body, m_look == ButtonLook::Main));
-    painter.setPen(theme.buttonText(m_look, state));
-    painter.drawText(rect(), Qt::AlignCenter | Qt::TextSingleLine, m_word);
+    QRectF area = rect();
+    if (const int sign = signSide(); sign > 0)
+    {
+        const double left = (width() - sizeHint().width()) / 2.0 + theme.buttonPadding(m_look);
+        drawGlyph(painter, m_glyph, QRectF(left, (height() - sign) / 2.0, sign, sign), ink);
+        if (m_signOnly) { return; }
+        area.setLeft(left + sign + SignGap);
+    }
+    painter.setFont(theme.buttonFont(m_look));
+    painter.setPen(ink);
+    painter.drawText(area, (signSide() > 0 ? Qt::AlignVCenter | Qt::AlignLeft : Qt::AlignCenter) | Qt::TextSingleLine, m_word);
 }
 
 SignButton::SignButton(Glyph glyph, const QString& accessibleName, const QString& toolTip, QWidget* parent, QSize size, int glyphSide)
-    : ShellButton(parent), m_glyph(glyph), m_size(size), m_glyphSide(glyphSide)
+    : ShellButton(parent), m_glyph(glyph), m_size(size.isEmpty() ? theme::measures().sign : size), m_glyphSide(glyphSide > 0 ? glyphSide : theme::measures().signGlyph)
 {
     setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     setTexts(accessibleName, toolTip);
@@ -147,23 +181,16 @@ void SignButton::setChosen(bool chosen)
     update();
 }
 
-void SignButton::setGlyph(Glyph glyph)
-{
-    if (m_glyph == glyph) { return; }
-    m_glyph = glyph;
-    update();
-}
-
 void SignButton::paintEvent(QPaintEvent*)
 {
     const Theme& theme = theme::current();
     ControlState state = controlState();
     state.chosen = m_chosen;
     QPainter painter(this);
-    theme.paintButton(painter, rect(), ButtonLook::Sign, state);
+    theme.paintButton(painter, rect(), m_look, state);
     QRectF place(0, 0, m_glyphSide, m_glyphSide);
     place.moveCenter(QRectF(rect()).center());
-    drawGlyph(painter, m_glyph, place, theme.buttonText(ButtonLook::Sign, state));
+    drawGlyph(painter, m_glyph, place, theme.buttonText(m_look, state));
 }
 
 } // namespace hub

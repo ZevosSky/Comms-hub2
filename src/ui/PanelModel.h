@@ -51,8 +51,9 @@ struct Command
 
 struct Option
 {
-    QString text;
+    QString text;               ///< "5 min". Also what a screen reader says.
     QVariant value;
+    QString brief {};           ///< "5", for a theme that shows all options beside each other. Empty: the text.
     bool operator==(const Option&) const = default;
 };
 
@@ -86,6 +87,7 @@ struct Item
     int megabytes = -1;         ///< The bare figure behind `value`, for themes that draw amounts. -1: none.
     QVector<Option> options {};
     int chosen = -1;
+    QString unit {};            ///< "min", once for all brief options.
     Command command {};
     Command less {};
     Command more {};

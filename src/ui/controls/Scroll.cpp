@@ -28,8 +28,8 @@ protected:
         initStyleOption(&option);
         const QRect thumb = style()->subControlRect(QStyle::CC_ScrollBar, &option, QStyle::SC_ScrollBarSlider, this);
         QPainter painter(this);
-        const Colours& colours = theme::colours();
-        theme::fillRounded(painter, QRectF(thumb).adjusted(2, 2, -2, -2), 2, isSliderDown() ? colours.keyDown : colours.keyOver);
+        const QColor colour = theme::colours().thumb;
+        theme::fillRounded(painter, QRectF(thumb).adjusted(2, 2, -2, -2), 2, isSliderDown() ? theme::withAlpha(colour, colour.alphaF() * 1.42) : colour);
     }
 
 private:

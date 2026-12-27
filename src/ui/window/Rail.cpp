@@ -31,7 +31,7 @@ protected:
         theme.paintPlate(painter, rect(), state, nullptr);
         QRectF place(0, 0, 20, 20);
         place.moveCenter(QRectF(rect()).center());
-        drawGlyph(painter, m_glyph, place, state.over || state.chosen ? theme.colours().ink : theme.colours().quiet);
+        drawGlyph(painter, m_glyph, place, theme.buttonText(ButtonLook::Sign, state));
     }
 
 private:

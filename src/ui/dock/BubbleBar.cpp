@@ -11,34 +11,50 @@
 namespace hub
 {
 
-BubbleBar::BubbleBar(QWidget* parent) : BubbleBarView(parent)
+namespace
+{
+constexpr int NameFrom = 380;                           // Below this width everything else needs the room.
+}
+
+BubbleBar::BubbleBar(const BubbleBarLook& look, QWidget* parent) : BubbleBarView(parent), m_look(look)
 {
     const Theme& theme = theme::current();
-    m_picture = new AppPicture(20, this);
+    m_picture = new AppPicture(look.picture, this);
     m_name = new Label(Text::Body, &Colours::ink, this, true, Label::Fit::Cut);
     m_name->setMaximumWidth(theme.measure(150));
     m_back = new SignButton(Glyph::Back, QStringLiteral("Back"), QStringLiteral("Back (Alt+Left)"), this);
     m_reload = new SignButton(Glyph::Reload, QStringLiteral("Reload"), QStringLiteral("Reload (Ctrl+R)"), this);
     m_zoom = new StepperRow({}, false, this);
-    m_zoom->setFixedSize(theme.measure(134), theme.measure(theme.measures().row));
+    m_zoom->setFixedSize(theme.measure(look.zoom), theme.measure(theme.measures().row));
     m_message = new MessageStrip(this);
     m_message->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Expanding); // The name first, then the message and the room around it.
-    m_message->setContentsMargins(14, 0, 14, 0);
-    auto* fold = new SignButton(Glyph::Down, QStringLiteral("Collapse to dock"), QStringLiteral("Collapse (Esc)"), this);
-    auto* full = new SignButton(Glyph::Expand, QStringLiteral("Open full window"), QStringLiteral("Open full window"), this);
+    m_message->setContentsMargins(look.message, 0, look.message, 0);
+    m_message->setMinimumWidth(theme.measures().stepReach); // The sign beside it reaches out so far.
+    const auto wayOut = [&](Glyph glyph, const QString& word, const QString& name, const QString& tip) -> ShellButton*
+    {
+        if (!look.words) { return new SignButton(glyph, name, tip, this); }
+        auto* button = new TextButton(word, ButtonLook::Command, this, glyph);
+        button->setTexts(name, tip);
+        m_words.append(button);
+        return button;
+    };
+    ShellButton* fold = wayOut(look.words ? Glyph::Collapse : Glyph::Down, QStringLiteral("Collapse"), QStringLiteral("Collapse to dock"), QStringLiteral("Collapse (Esc)"));
+    ShellButton* full = wayOut(Glyph::Expand, QStringLiteral("Open full window"), QStringLiteral("Open full window"), QStringLiteral("Open full window"));
 
     auto* row = new QHBoxLayout(this);
-    row->setContentsMargins(10, 0, 4, 0);
+    row->setContentsMargins(look.left, 0, look.right, 0);
     row->setSpacing(0);
     row->addWidget(m_picture);
-    row->addSpacing(10);
+    row->addSpacing(look.gap);
     row->addWidget(m_name);
-    row->addSpacing(10);
+    row->addSpacing(look.gap);
     row->addWidget(m_back);
+    row->addSpacing(look.signGap);
     row->addWidget(m_reload);
     row->addWidget(m_zoom);
     row->addWidget(m_message, 1);
     row->addWidget(fold);
+    row->addSpacing(look.words ? look.gap : look.signGap);
     row->addWidget(full);
 
     const auto says = [this](QPushButton* button, BubbleCommand command) { connect(button, &QPushButton::clicked, this, [this, command] { emit triggered(command); }); };
@@ -50,6 +66,26 @@ BubbleBar::BubbleBar(QWidget* parent) : BubbleBarView(parent)
     connect(m_zoom, &StepperRow::resetRequested, this, [this] { emit triggered(BubbleCommand::ZoomReset); });
     connect(m_message, &MessageStrip::accepted, this, &BubbleBar::messageAccepted);
     connect(m_message, &MessageStrip::dismissed, this, &BubbleBar::messageDismissed);
+}
+
+void BubbleBar::showMessage(const std::optional<Message>& message)
+{
+    m_message->setMessage(message);
+    m_speaks = message.has_value();
+    makeRoom();
+}
+
+void BubbleBar::resizeEvent(QResizeEvent*)
+{
+    makeRoom();
+}
+
+void BubbleBar::makeRoom()
+{
+    const bool narrow = m_look.words && width() < theme::current().measure(m_look.narrow);
+    for (TextButton* button : std::as_const(m_words)) { button->setSignOnly(narrow); }
+    // On a very small screen the icon alone says which app it is.
+    m_name->setVisible(!(narrow && m_speaks) && width() >= theme::current().measure(NameFrom));
 }
 
 void BubbleBar::render(const BubbleBarState& state)

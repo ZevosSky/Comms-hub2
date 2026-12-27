@@ -11,7 +11,6 @@
 #include <QPainter>
 
 #include <algorithm>
-#include <cmath>
 
 namespace hub
 {
@@ -39,12 +38,6 @@ void Label::setColour(QColor Colours::* colour)
     update();
 }
 
-void Label::setStrong(bool strong)
-{
-    const QFont wanted = theme::current().font(m_size, strong);
-    if (font() != wanted) { setFont(wanted); }
-}
-
 int Label::baseline() const
 {
     return contentsMargins().top() + textblock::baseline(font(), theme::current().line(m_size));
@@ -60,7 +53,7 @@ int Label::heightForWidth(int width) const
 QSize Label::sizeHint() const
 {
     const QMargins margins = contentsMargins();
-    int width = int(std::ceil(QFontMetricsF(font()).horizontalAdvance(text()))) + 1 + margins.left() + margins.right();
+    int width = int(textblock::width(text(), font())) + 1 + margins.left() + margins.right();
     if (m_fit == Fit::Wrap) { width = std::min(width, theme::current().measure(480)); }
     return { width, heightForWidth(width) };
 }

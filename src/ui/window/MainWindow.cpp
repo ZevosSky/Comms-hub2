@@ -286,7 +286,6 @@ private:
         state.canFind = active && m_pages->area().page() && !m_pages->area().showsState();
         state.showName = !(m_model && m_panel && m_panel->isNameInSight());
         state.findOpen = m_pages->isFindOpen();
-        state.panelOpen = m_model.has_value();
         state.canDock = m_snapshot.dockSupported;
         state.dockTip = m_snapshot.dockSupported ? QStringLiteral("Switch to the floating dock") : m_snapshot.dockUnavailableReason;
         state.ownFrame = m_frame->isOwn();
@@ -330,7 +329,7 @@ private:
         const Theme& theme = theme::current();
         const int top = theme.titleBarHeight();
         const int rail = theme.measure(m.rail);
-        const int panel = theme.measure(m.panel);
+        const int panel = theme.panelWidth();
         m_title->setGeometry(0, 0, width(), top);
         m_rail->setGeometry(0, top, rail, height() - top);
         if (m_panel) { m_panel->setGeometry(rail, top, panel, height() - top); }

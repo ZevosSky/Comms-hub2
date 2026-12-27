@@ -4,6 +4,7 @@
  */
 #include "ui/Theme.h"
 
+#include "core/Geometry.h"
 #include "ui/Icons.h"
 #include "ui/RailModel.h"
 #include "ui/dialogs/AppForm.h"
@@ -19,6 +20,7 @@
 #include <QApplication>
 #include <QFontMetricsF>
 #include <QPainter>
+#include <QPainterPath>
 
 #include <algorithm>
 #include <cmath>
@@ -105,7 +107,7 @@ int Theme::measure(double pixels) const
 int Theme::line(Text text) const
 {
     return measure(text == Text::Small ? m_measures.smallLine : text == Text::Title ? m_measures.titleLine
-                   : text == Text::Page ? m_measures.pageLine : m_measures.line);
+                   : text == Text::Page ? m_measures.pageLine : text == Text::Large ? m_measures.largeLine : m_measures.line);
 }
 
 int Theme::titleBarHeight() const
@@ -118,10 +120,20 @@ int Theme::findBarHeight() const
     return std::max(m_measures.findBar, measure(m_measures.field) + 4);
 }
 
+int Theme::panelWidth() const
+{
+    return measure(m_measures.panel);
+}
+
+QPoint Theme::sheetPosition(const QSize& sheet, const QRect& window, const QRect&, const QRect& screen) const
+{
+    return geometry::sheetPosition(sheet, window, screen);
+}
+
 QFont Theme::font(Text text, bool strong) const
 {
-    const int size = text == Text::Small ? m_measures.small : text == Text::Title ? m_measures.title
-                   : text == Text::Page ? m_measures.page : m_measures.body;
+    const int size = text == Text::Small ? m_measures.small : text == Text::Title ? m_measures.title : text == Text::Page ? m_measures.page
+                   : text == Text::Large ? m_measures.large : m_measures.body;
     QFont font;
     // The second names are what Windows and other systems have, should the first ever be missing.
     font.setFamilies({ QStringLiteral("Hanken Grotesk"), QStringLiteral("Segoe UI"), QStringLiteral("Noto Sans"), QStringLiteral("sans-serif") });
@@ -133,6 +145,31 @@ QFont Theme::font(Text text, bool strong) const
     return font;
 }
 
+QFont Theme::buttonFont(ButtonLook look) const
+{
+    return font(Text::Body, look == ButtonLook::Main);
+}
+
+QFont Theme::tabFont(bool chosen) const
+{
+    return font(Text::Body, chosen);
+}
+
+int Theme::buttonHeight(ButtonLook look) const
+{
+    return measure(look == ButtonLook::Main || look == ButtonLook::Large ? m_measures.button : m_measures.command);
+}
+
+int Theme::buttonPadding(ButtonLook look) const
+{
+    return measure(look == ButtonLook::Main ? 16 : look == ButtonLook::Large ? 14 : m_measures.commandPadding);
+}
+
+double Theme::buttonRadius(ButtonLook look) const
+{
+    return look == ButtonLook::Command || look == ButtonLook::Less || look == ButtonLook::More ? m_measures.commandRadius : m_measures.buttonRadius;
+}
+
 QStringList Theme::fontFiles() const
 {
     return { QStringLiteral(":/fonts/HankenGrotesk-Regular.ttf"), QStringLiteral(":/fonts/HankenGrotesk-SemiBold.ttf") };
@@ -140,18 +177,16 @@ QStringList Theme::fontFiles() const
 
 QColor Theme::appColour(const Service& service) const
 {
-    struct Known { QLatin1StringView icon; QRgb colour; };
-    static constexpr Known Apps[] = {
-        { QLatin1StringView("gmail"), 0xffd9691e }, { QLatin1StringView("calendar"), 0xff2d70dc }, { QLatin1StringView("tasks"), 0xff1f8a80 },
-        { QLatin1StringView("discord"), 0xff5865f2 }, { QLatin1StringView("messenger"), 0xff1e8fe0 }, { QLatin1StringView("slack"), 0xffa8488a },
-        { QLatin1StringView("teams"), 0xff6f6adf },
+    const std::pair<QLatin1StringView, QRgb> known[] = {
+        { QLatin1StringView("gmail"), m_appColours.gmail }, { QLatin1StringView("calendar"), m_appColours.calendar }, { QLatin1StringView("tasks"), m_appColours.tasks },
+        { QLatin1StringView("discord"), m_appColours.discord }, { QLatin1StringView("messenger"), m_appColours.messenger }, { QLatin1StringView("slack"), m_appColours.slack },
+        { QLatin1StringView("teams"), m_appColours.teams },
     };
-    static constexpr QRgb Others[] = { 0xffa8831a, 0xff5f8a30, 0xff8a6a52, 0xff5f7f98, 0xffb05f85, 0xff4d7a5f };
     const QStringView icon = QStringView(service.icon).mid(service.icon.startsWith(QStringLiteral("builtin:")) ? 8 : 0);
-    for (const Known& app : Apps) { if (icon == app.icon) { return QColor(app.colour); } }
+    for (const auto& [name, colour] : known) { if (icon == name) { return QColor(colour); } }
     uint sum = 0;
     for (const QChar character : service.name) { sum = sum * 31 + character.unicode(); }
-    return QColor(Others[sum % std::size(Others)]);
+    return QColor(m_appColours.others[sum % m_appColours.others.size()]);
 }
 
 IconLook Theme::iconLook(bool resting) const
@@ -163,7 +198,21 @@ IconLook Theme::iconLook(bool resting) const
 
 void Theme::paintButton(QPainter& painter, const QRectF& rect, ButtonLook look, const ControlState& state) const
 {
-    const double radius = look == ButtonLook::Command ? m_measures.commandRadius : m_measures.buttonRadius;
+    const double radius = buttonRadius(look);
+    if (look == ButtonLook::Less || look == ButtonLook::More)
+    {
+        // Two halves of one shape: the outer corners are those of a command, the inner ones nearly square.
+        const bool first = look == ButtonLook::Less;
+        QPainterPath path;
+        path.addRoundedRect(rect, radius, radius);
+        QPainterPath inner;
+        inner.addRoundedRect(rect.adjusted(first ? radius : 0, 0, first ? 0 : -radius, 0), 3, 3);
+        painter.save();
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.fillPath(path.united(inner), !state.enabled ? m_colours.over : theme::warmed(state, m_colours.key, m_colours.keyOver, m_colours.keyDown));
+        painter.restore();
+        return;
+    }
     QColor ground;
     switch (look)
     {
@@ -179,6 +228,8 @@ void Theme::paintButton(QPainter& painter, const QRectF& rect, ButtonLook look, 
     case ButtonLook::Large:
         ground = !state.enabled ? m_colours.over : theme::warmed(state, m_colours.key, m_colours.keyOver, m_colours.keyDown);
         break;
+    case ButtonLook::Less:
+    case ButtonLook::More: break;
     }
     theme::fillRounded(painter, rect, radius, ground);
     if (!state.focus) { return; }
@@ -200,6 +251,7 @@ QColor Theme::buttonText(ButtonLook look, const ControlState& state) const
         if (!state.enabled) { return theme::withAlpha(m_colours.quiet, .38); }
         return state.over || state.down || state.chosen ? m_colours.ink : m_colours.quiet;
     }
+    if (look == ButtonLook::Less || look == ButtonLook::More) { return state.enabled ? m_colours.ink : theme::withAlpha(m_colours.quiet, .5); }
     return state.enabled ? m_colours.ink : m_colours.quiet;
 }
 
@@ -235,17 +287,44 @@ QSizeF Theme::countSize(const QString& text) const
 
 void Theme::paintCount(QPainter& painter, const QRectF& rect, const QString& text, const QColor& ring) const
 {
+    paintMark(painter, rect, text, m_colours.red, m_colours.onRed, ring);
+}
+
+void Theme::paintMark(QPainter& painter, const QRectF& rect, const QString& text, const QColor& ground, const QColor& ink, const QColor& ring) const
+{
     if (ring.isValid()) { theme::fillRounded(painter, rect.adjusted(-2.0, -2.0, 2.0, 2.0), rect.height(), ring); }
-    theme::fillRounded(painter, rect, rect.height(), m_colours.red);
+    theme::fillRounded(painter, rect, rect.height(), ground);
     painter.save();
     const QFont face = font(Text::Small, true);
     const QFontMetricsF metrics(face);
     // On a whole pixel, and figures have nothing below the line: of two the lower one looks centred.
     const double line = std::floor((rect.height() - std::round(metrics.ascent()) - std::round(metrics.descent())) / 2.0 + .5) + std::round(metrics.ascent());
     painter.setFont(face);
-    painter.setPen(m_colours.onRed);
+    painter.setPen(ink);
     painter.drawText(QPointF(rect.center().x() - metrics.horizontalAdvance(text) / 2.0, rect.top() + line), text);
     painter.restore();
+}
+
+void Theme::paintTrouble(QPainter& painter, const QRectF& rect, const QColor& ring) const
+{
+    paintMark(painter, rect, QStringLiteral("!"), m_colours.alarm, m_colours.onAlarm, ring);
+}
+
+void Theme::paintLoading(QPainter& painter, const QRectF& icon, double run) const
+{
+    const double pulse = run < 0.0 ? 0.0 : 1.0 - std::abs(2.0 * run - 1.0);
+    theme::fillRounded(painter, QRectF(icon.center().x() - 8, icon.bottom() + 2, 16, 3), 2, theme::withAlpha(m_colours.ink, 1.0 - .75 * pulse));
+}
+
+void Theme::paintTab(QPainter& painter, const QRectF& rect, const QString& text, const ControlState& state) const
+{
+    if (state.chosen || state.over) { theme::fillRounded(painter, rect, m_measures.commandRadius, state.chosen ? m_colours.picked : m_colours.over); }
+    painter.save();
+    painter.setFont(tabFont(state.chosen));
+    painter.setPen(!state.enabled ? theme::withAlpha(m_colours.quiet, .5) : state.chosen || state.over ? m_colours.ink : m_colours.quiet);
+    painter.drawText(rect, Qt::AlignCenter | Qt::TextSingleLine, text);
+    painter.restore();
+    if (state.focus && state.chosen) { paintFocus(painter, rect, m_measures.commandRadius); }
 }
 
 void Theme::paintPlate(QPainter& painter, const QRectF& tile, const ControlState& state, const Service*) const
@@ -276,22 +355,19 @@ void Theme::paintTile(QPainter& painter, const QRectF& rect, const rail::Tile& t
 
     const QRectF icon(rect.center().x() - full / 2, rect.center().y() - full / 2, full, full);
     const QColor ring = state.chosen ? m_colours.chosen : m_colours.frame;
-    if (tile.loading)
-    {
-        const QRectF bar(icon.center().x() - 8, icon.bottom() + 2, 16, 3);
-        theme::fillRounded(painter, bar, 2, theme::withAlpha(m_colours.ink, 1.0 - .75 * motion.pulse));
-    }
+    const QPoint out = m_measures.tileMark;
+    if (tile.loading) { paintLoading(painter, icon, motion.run); }
     painter.save();
     painter.setOpacity(painter.opacity() * motion.mark);
     if (tile.trouble)
     {
         const QSizeF size(measure(18), measure(18));
-        paintCount(painter, QRectF({ icon.right() + 7 - size.width(), icon.bottom() + 5 - size.height() }, size), QStringLiteral("!"), ring);
+        paintTrouble(painter, QRectF({ icon.right() + out.x() - size.width(), icon.bottom() + out.y() - size.height() }, size), ring);
     }
     if (!tile.badge.isEmpty())
     {
         const QSizeF size = countSize(tile.badge);
-        paintCount(painter, QRectF({ icon.right() + 7 - size.width(), icon.top() - 5 }, size), tile.badge, ring);
+        paintCount(painter, QRectF({ icon.right() + out.x() - size.width(), icon.top() - out.y() }, size), tile.badge, ring);
     }
     painter.restore();
 }
@@ -323,7 +399,7 @@ QPalette Theme::palette() const
     set(QPalette::ToolTipBase, m_colours.ink);
     set(QPalette::ToolTipText, m_colours.onInk);
     set(QPalette::Light, m_colours.group);
-    set(QPalette::Midlight, m_colours.chosen);
+    set(QPalette::Midlight, m_colours.picked);
     set(QPalette::Mid, m_colours.off);
     set(QPalette::Dark, m_colours.offKnob);
     set(QPalette::Shadow, m_colours.offKnob);
@@ -336,18 +412,18 @@ QString Theme::styleSheet() const
     // Solid, because a popup or a scroll bar has nothing of ours below it.
     const auto on = [&c](const QColor& over) { return theme::mix(c.group, QColor(over.rgb()), over.alphaF()).name(); };
     QString sheet = QStringLiteral(R"(
-hub--Sheet { qproperty-cornerRadius: 14; }
+hub--Sheet { qproperty-cornerRadius: @sheetRadius; }
 hub--PlainText { qproperty-lineHeight: @line; }
-hub--PlainText#boxText { font-size: @titlepx; font-weight: 600; qproperty-lineHeight: @titleLine; }
-QLabel#boxMark { background: @red; color: @onRed; font-size: @smallpx; font-weight: 600; margin-top: @markToppx;
+hub--PlainText#boxText { font-size: @titlepx; font-weight: @titleWeight; qproperty-lineHeight: @titleLine; }
+QLabel#boxMark { background: @alarm; color: @onAlarm; font-size: @smallpx; font-weight: 600; margin-top: @markToppx;
     min-width: @countpx; max-width: @countpx; min-height: @countpx; max-height: @countpx; border-radius: @countHalfpx; }
 QToolTip { background: @ink; color: @onInk; border: 0; border-radius: @commandRadiuspx; padding: @tipToppx 4px @tipBottompx 4px; font-size: @smallpx; }
 QLabel#fullScreenNotice { background: @ink; color: @onInk; border: 1px solid @onInk; border-radius: @groundRadiuspx; padding: 12px 20px; }
 QMenu { background: @group; color: @ink; border: 1px solid @outline; border-radius: @groundRadiuspx; padding: 5px; }
 QMenu::item { padding: 7px 24px 7px 18px; border-radius: @commandRadiuspx; background: transparent; }
-QMenu::item:selected { background: @chosen; }
+QMenu::item:selected { background: @picked; }
 QMenu::item:disabled { color: @quiet; background: transparent; }
-QMenu::separator { height: 1px; margin: 5px 9px; background: @chosen; }
+QMenu::separator { height: 1px; margin: 5px 9px; background: @picked; }
 QMenu::indicator { left: 9px; width: 16px; height: 16px; }
 QLineEdit, QSpinBox { min-height: @linepx; padding: 7px 8px; border: 2px solid transparent; border-radius: @buttonRadiuspx; background: @field;
     background-clip: padding; color: @ink; placeholder-text-color: @quiet; selection-background-color: @quiet; selection-color: @onInk; }
@@ -355,14 +431,14 @@ QLineEdit:focus, QSpinBox:focus { border-color: @ink; background-clip: border; }
 QListView, QTreeView, QTextEdit, QPlainTextEdit { background: @field; color: @ink; border: 0; border-radius: @commandRadiuspx; padding: 4px; outline: 0; }
 QListView::item { border-radius: @commandRadiuspx; padding: 4px; }
 QListView::item:hover { background: @over; }
-QListView::item:selected { background: @chosen; color: @ink; }
+QListView::item:selected { background: @picked; color: @ink; }
 hub--Box QListView { background: transparent; padding: 0; }
 hub--Box QListView::item { height: @linepx; padding: 5px 3px; border: 2px solid transparent; }
 hub--Box QListView::item:focus { border-color: @ink; }
 QScrollArea, QScrollArea > QWidget#qt_scrollarea_viewport { background: transparent; border: 0; }
 QScrollBar:vertical { width: 8px; margin: 0; background: transparent; }
 QScrollBar:horizontal { height: 8px; margin: 0; background: transparent; }
-QScrollBar::handle { margin: 2px; border-radius: 2px; background: @chosen; }
+QScrollBar::handle { margin: 2px; border-radius: 2px; background: @picked; }
 QScrollBar::handle:vertical { min-height: 32px; }
 QScrollBar::handle:horizontal { min-width: 32px; }
 QScrollBar::handle:hover { background: @offKnob; }
@@ -376,13 +452,13 @@ QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
     const std::pair<const char*, QString> values[] = {
         // The longer names first: one can be the beginning of another.
         { "@commandRadius", QString::number(m_measures.commandRadius) }, { "@buttonRadius", QString::number(m_measures.buttonRadius) },
-        { "@groundRadius", QString::number(m_measures.groundRadius) },
+        { "@groundRadius", QString::number(m_measures.groundRadius) }, { "@sheetRadius", QString::number(m_measures.sheetRadius) },
         { "@markTop", QString::number((line(Text::Title) - count) / 2) }, { "@countHalf", QString::number(count / 2) }, { "@count", QString::number(count) },
-        { "@titleLine", QString::number(line(Text::Title)) }, { "@title", QString::number(measure(m_measures.title)) },
+        { "@titleLine", QString::number(line(Text::Title)) }, { "@titleWeight", QString::number(font(Text::Title, true).weight()) }, { "@title", QString::number(measure(m_measures.title)) },
         { "@line", QString::number(line(Text::Body)) }, { "@small", QString::number(measure(m_measures.small)) },
         { "@tipTop", QString::number(tipTop) }, { "@tipBottom", QString::number(tipBottom) }, { "@outline", theme::mix(c.group, c.ink, 1.0 / 6).name() }, { "@over", on(c.over) },
-        { "@onInk", c.onInk.name() }, { "@onRed", c.onRed.name() }, { "@ink", c.ink.name() }, { "@quiet", c.quiet.name() }, { "@group", c.group.name() },
-        { "@chosen", c.chosen.name() }, { "@field", c.field.name() }, { "@offKnob", c.offKnob.name() }, { "@red", c.red.name() },
+        { "@onInk", c.onInk.name() }, { "@onAlarm", c.onAlarm.name() }, { "@ink", c.ink.name() }, { "@quiet", c.quiet.name() }, { "@group", c.group.name() },
+        { "@picked", c.picked.name() }, { "@field", c.field.name() }, { "@offKnob", c.offKnob.name() }, { "@alarm", c.alarm.name() },
     };
     for (const auto& [name, value] : values) { sheet.replace(QLatin1StringView(name), value); }
     return sheet;
@@ -392,11 +468,11 @@ QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
 
 std::unique_ptr<PanelView> Theme::createPanel(QWidget* parent) const { return std::make_unique<ListPanel>(parent); }
 std::unique_ptr<RailView> Theme::createRail(HubActions& actions, QWidget* parent) const { return std::make_unique<Rail>(actions, parent); }
-std::unique_ptr<TitleBarView> Theme::createTitleBar(QWidget* parent) const { return std::make_unique<TitleBar>(parent); }
-std::unique_ptr<FindBarView> Theme::createFindBar(QWidget* parent) const { return std::make_unique<FindBar>(parent); }
-std::unique_ptr<PageStateView> Theme::createPageState(QWidget* parent) const { return std::make_unique<PageState>(parent); }
-std::unique_ptr<DockStripView> Theme::createDockStrip(HubActions& actions, QWidget* parent) const { return std::make_unique<DockStrip>(actions, parent); }
-std::unique_ptr<BubbleBarView> Theme::createBubbleBar(QWidget* parent) const { return std::make_unique<BubbleBar>(parent); }
-std::unique_ptr<AppFormView> Theme::createAppForm(QWidget* parent) const { return std::make_unique<AppFormSheet>(parent); }
+std::unique_ptr<TitleBarView> Theme::createTitleBar(QWidget* parent) const { return std::make_unique<TitleBar>(TitleBarLook(), parent); }
+std::unique_ptr<FindBarView> Theme::createFindBar(QWidget* parent) const { return std::make_unique<FindBar>(FindBarLook(), parent); }
+std::unique_ptr<PageStateView> Theme::createPageState(QWidget* parent) const { return std::make_unique<PageState>(PageStateLook(), parent); }
+std::unique_ptr<DockStripView> Theme::createDockStrip(HubActions& actions, QWidget* parent) const { return std::make_unique<DockStrip>(DockStripLook(), actions, parent); }
+std::unique_ptr<BubbleBarView> Theme::createBubbleBar(QWidget* parent) const { return std::make_unique<BubbleBar>(BubbleBarLook(), parent); }
+std::unique_ptr<AppFormView> Theme::createAppForm(QWidget* parent) const { return std::make_unique<AppFormSheet>(AppFormLook(), parent); }
 
 } // namespace hub

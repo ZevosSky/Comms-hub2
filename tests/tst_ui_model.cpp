@@ -21,7 +21,7 @@ constexpr qint64 Mega = 1024 * 1024;
 
 panel::Content contentOf(const HubSnapshot& snapshot)
 {
-    panel::Model model({ { QStringLiteral("Soft"), QStringLiteral("soft") }, { QStringLiteral("Other"), QStringLiteral("other") } });
+    panel::Model model({ { QStringLiteral("Type"), QStringLiteral("type") }, { QStringLiteral("Other"), QStringLiteral("other") } });
     model.update(snapshot);
     return model.content();
 }
@@ -453,9 +453,9 @@ private slots:
         QVERIFY(!app.snapshot.settings.memorySaver); // One switch never undoes another.
         QCOMPARE(act("settings.sleepAfter", [](const panel::Item& item) { return item.choose(0); }), QStringLiteral("settings"));
         QCOMPARE(app.snapshot.settings.sleepAfterMinutes, contentOf(app.snapshot).find(QStringLiteral("settings.sleepAfter"))->options.first().value.toInt());
-        QCOMPARE(act("settings.colours", [](const panel::Item& item) { return item.choose(2); }), QStringLiteral("settings"));
-        QCOMPARE(app.snapshot.settings.appearance, Appearance::Dark);
-        QCOMPARE(act("settings.colours", [](const panel::Item& item) { return item.choose(2); }), QString()); // The same again: nothing.
+        QCOMPARE(act("settings.colours", [](const panel::Item& item) { return item.choose(1); }), QStringLiteral("settings"));
+        QCOMPARE(app.snapshot.settings.appearance, Appearance::Light);
+        QCOMPARE(act("settings.colours", [](const panel::Item& item) { return item.choose(1); }), QString()); // The same again: nothing.
         QCOMPARE(act("settings.theme", [](const panel::Item& item) { return item.choose(1); }), QStringLiteral("settings"));
         QCOMPARE(app.snapshot.settings.theme, QStringLiteral("other"));
         QCOMPARE(act("settings.dockHeight", more), QStringLiteral("settings"));
@@ -484,7 +484,7 @@ private slots:
         QCOMPARE(tiles.size(), 6); // The hidden one has no place.
         QVERIFY(tiles[0].open);
         QCOMPARE(tiles[1].badge, QStringLiteral("99+"));
-        QVERIFY(tiles[2].badgeIsAlerts);
+        QVERIFY(tiles[2].description.contains(QStringLiteral("3 new alerts")));
         QVERIFY(tiles[3].resting && !tiles[3].trouble);
         QVERIFY(tiles[4].trouble && !tiles[4].resting);
         QVERIFY(tiles[5].loading);

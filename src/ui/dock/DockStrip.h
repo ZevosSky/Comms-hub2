@@ -10,12 +10,17 @@
 namespace hub
 {
 
+struct DockStripLook
+{
+    int alert = 0;                                          ///< Side of the red mark of a failure. 0: a sign like the others.
+};
+
 class DockStrip : public DockStripView
 {
     Q_OBJECT
 
 public:
-    DockStrip(HubActions& actions, QWidget* parent);
+    DockStrip(const DockStripLook& look, HubActions& actions, QWidget* parent);
     void render(const HubSnapshot& snapshot) override { m_apps->list().render(snapshot); }
     void setProblem(const QString& text) override;
 
@@ -23,6 +28,7 @@ protected:
     void resizeEvent(QResizeEvent* event) override;
 
 private:
+    class Problem;
     void place();
 
     RailScroll* m_apps;                                     // Children, owned by Qt's parent link.

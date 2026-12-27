@@ -17,12 +17,28 @@ namespace hub
 
 class ProgressLine;
 
+/** What a theme may set, in pixels. As it stands here it is the default's. */
+struct PageStateLook
+{
+    int picture = 44;                                       ///< The app's, beside the heading. 0: none.
+    QMargins margins { 40, 44, 32, 24 };                    ///< From the page's edge to the text.
+    QMargins narrowMargins { 20, 28, 12, 24 };
+    int textWidth = 544;                                    ///< At most.
+    QSizeF line { 200, 4 };                                 ///< Of what runs while the app comes.
+    double bar = .4;                                        ///< The running part of it.
+    int beforeLine = 18;
+    ButtonLook second = ButtonLook::Large;                  ///< "Open in browser".
+    int buttonGap = 8;
+    int facts = 72;                                         ///< Width of their names.
+    int factLine = 20;
+};
+
 class PageState : public PageStateView
 {
     Q_OBJECT
 
 public:
-    explicit PageState(QWidget* parent);
+    PageState(const PageStateLook& look, QWidget* parent);
     void render(const PagePlaceholder& content) override;
 
 protected:
@@ -33,6 +49,7 @@ private:
     class Copy;
     void setMargins();
 
+    const PageStateLook m_look;
     PagePlaceholder m_content;
     QuietScroll* m_scroll;                                  // Children, owned by Qt's parent link.
     QBoxLayout* m_row;
@@ -56,7 +73,7 @@ class ProgressLine : public QWidget
     Q_OBJECT
 
 public:
-    explicit ProgressLine(QWidget* parent);
+    ProgressLine(const PageStateLook& look, QWidget* parent);
     void setColour(const QColor& colour);
 
 protected:
@@ -65,6 +82,8 @@ protected:
     void hideEvent(QHideEvent* event) override;
 
 private:
+    QSizeF m_line;
+    double m_bar;
     QVariantAnimation* m_run;                               // A child.
     QColor m_colour;
 };

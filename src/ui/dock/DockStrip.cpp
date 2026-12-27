@@ -6,6 +6,8 @@
 
 #include "ui/Format.h"
 
+#include <QPainter>
+
 #include <algorithm>
 
 namespace hub
@@ -15,25 +17,48 @@ namespace
 {
 constexpr int Edge = 6;                                     // Above the first app and below the last sign.
 constexpr int Step = 34;
+constexpr QSize SignSize { 44, 32 };
 }
 
-DockStrip::DockStrip(HubActions& actions, QWidget* parent) : DockStripView(parent), m_apps(new RailScroll(actions, this))
+/** What went wrong while no bubble could say it. */
+class DockStrip::Problem : public SignButton
+{
+public:
+    Problem(int mark, QWidget* parent) : SignButton(Glyph::Alert, QStringLiteral("Dismiss message"), QStringLiteral("Dismiss message"), parent, SignSize), m_mark(mark) {}
+
+protected:
+    void paintEvent(QPaintEvent* event) override
+    {
+        if (m_mark == 0) { SignButton::paintEvent(event); return; }
+        const Theme& theme = theme::current();
+        QPainter painter(this);
+        QRectF mark(0, 0, m_mark, m_mark);
+        mark.moveCenter(QRectF(rect()).center());
+        theme.paintCount(painter, mark, QStringLiteral("!"), {});
+        if (controlState().focus) { theme.paintFocus(painter, rect(), theme.buttonRadius(ButtonLook::Sign)); }
+    }
+
+private:
+    int m_mark;
+};
+
+DockStrip::DockStrip(const DockStripLook& look, HubActions& actions, QWidget* parent) : DockStripView(parent), m_apps(new RailScroll(actions, this))
 {
     connect(&m_apps->list(), &ServiceList::activated, this, &DockStrip::activated);
     connect(&m_apps->list(), &ServiceList::triggered, this, &DockStrip::triggered);
     connect(m_apps, &RailScroll::contentChanged, this, &DockStrip::place);
-    const auto sign = [this](Glyph glyph, const QString& name, void (DockStripView::*says)())
+    const auto add = [this](SignButton* button, void (DockStripView::*says)())
     {
-        auto* button = new SignButton(glyph, name, name, this, { 44, 32 });
         connect(button, &QPushButton::clicked, this, says);
         m_signs.append(button);
-        return button;
     };
-    m_problem = sign(Glyph::Alert, QStringLiteral("Dismiss message"), &DockStripView::problemDismissed);
+    const auto sign = [this](Glyph glyph, const QString& name) { return new SignButton(glyph, name, name, this, SignSize); };
+    m_problem = new Problem(look.alert, this);
     m_problem->hide();
-    sign(Glyph::Reload, QStringLiteral("Reload"), &DockStripView::reloadRequested);
-    sign(Glyph::Corner, QStringLiteral("Move to the next corner"), &DockStripView::nextCornerRequested);
-    sign(Glyph::Expand, QStringLiteral("Open full window"), &DockStripView::fullWindowRequested);
+    add(m_problem, &DockStripView::problemDismissed);
+    add(sign(Glyph::Reload, QStringLiteral("Reload")), &DockStripView::reloadRequested);
+    add(sign(Glyph::Corner, QStringLiteral("Move to the next corner")), &DockStripView::nextCornerRequested);
+    add(sign(Glyph::Expand, QStringLiteral("Open full window")), &DockStripView::fullWindowRequested);
 }
 
 void DockStrip::setProblem(const QString& text)
@@ -59,7 +84,7 @@ void DockStrip::place()
     {
         SignButton* button = m_signs.at(i);
         if (button->isHidden()) { continue; }
-        button->setGeometry((width() - 44) / 2, bottom - 32, 44, 32);
+        button->setGeometry(QRect({ (width() - SignSize.width()) / 2, bottom - SignSize.height() }, SignSize));
         bottom -= Step;
     }
     m_apps->setGeometry(0, Edge, width(), m_apps->heightWithin(std::max(ServiceList::pitch(), bottom - 8 - Edge)));

@@ -35,6 +35,8 @@ protected:
 private:
     void place();
     QRect textRect() const;                                 ///< The room between the mark and the buttons.
+    bool isFailure() const;
+    QFont face() const;
     int markWidth() const;                                  ///< With the gap behind it; 0 without a mark.
 
     std::optional<Message> m_message;

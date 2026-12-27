@@ -213,11 +213,11 @@ public:
         setAttribute(Qt::WA_NoSystemBackground);
     }
 
-    void place(QSize frame, int radius)
+    void place(const QRect& sheet, int radius)
     {
         const bool right = m_which & 1;
         const bool bottom = m_which & 2;
-        setGeometry(right ? frame.width() - radius : 0, bottom ? frame.height() - radius : 0, radius, radius);
+        setGeometry(right ? sheet.right() + 1 - radius : sheet.left(), bottom ? sheet.bottom() + 1 - radius : sheet.top(), radius, radius);
     }
 
 protected:
@@ -368,11 +368,22 @@ void PageFrame::resizeEvent(QResizeEvent*)
     place();
 }
 
+QRect PageFrame::sheet() const
+{
+    const Theme& theme = theme::current();
+    if (theme.findsOnSheet()) { return rect(); }
+    // While the bar comes the page keeps its height, and gets the smaller one when the bar has arrived.
+    const int bar = theme.findBarHeight();
+    const bool arrived = m_findOpen && !m_spread->isMoving();
+    return { 0, qRound(m_spread->value() * bar), width(), height() - (arrived ? bar : 0) };
+}
+
 void PageFrame::place()
 {
     const Theme& theme = theme::current();
     const int bar = theme.findBarHeight();
-    if (m_find) { m_find->setGeometry(0, 0, width(), bar); }
+    const int inset = theme.findsOnSheet() ? 0 : m_findInset;
+    if (m_find) { m_find->setGeometry(inset, 0, width() - 2 * inset, bar); }
     int top = qRound(m_spread->value() * bar);
     if (m_elsewhere)
     {
@@ -380,7 +391,6 @@ void PageFrame::place()
         m_elsewhere->setGeometry(0, top, width(), height);
         top += height;
     }
-    // While the bar comes the page keeps its height, and gets the smaller one when the bar has arrived.
     const bool arrived = m_findOpen && !m_spread->isMoving();
     const int fixed = m_elsewhere ? m_elsewhere->height() : 0;
     m_area->setGeometry(0, top, width(), std::max(0, height() - fixed - (arrived ? bar : 0)));
@@ -390,14 +400,17 @@ void PageFrame::place()
     const bool native = page && page->isVisibleTo(m_area) && page->testAttribute(Qt::WA_NativeWindow);
     for (Corner* corner : std::as_const(m_corners))
     {
-        corner->place(size(), theme.measures().pageRadius);
+        corner->place(sheet(), theme.measures().pageRadius);
         corner->setVisible(!native && theme.measures().pageRadius > 0);
     }
 }
 
 void PageFrame::paintEvent(QPaintEvent*)
 {
-    QPainter(this).fillRect(rect(), theme::colours().group);
+    const QRect sheet = this->sheet();
+    QPainter painter(this);
+    if (sheet != rect()) { painter.fillRect(rect(), theme::colours().frame); }
+    painter.fillRect(sheet, theme::colours().group);
 }
 
 } // namespace hub

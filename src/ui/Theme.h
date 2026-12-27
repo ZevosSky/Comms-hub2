@@ -20,9 +20,12 @@
 #include <QEasingCurve>
 #include <QFont>
 #include <QPalette>
+#include <QPoint>
 #include <QRectF>
+#include <QSize>
 #include <QStringList>
 
+#include <array>
 #include <memory>
 
 class QPainter;
@@ -47,35 +50,42 @@ struct Colours
 {
     QColor frame;       ///< The one ground of title bar, rail and panel.
     QColor group;       ///< What runs or can be switched; also dialogs and page states.
-    QColor chosen;      ///< The open app, a chosen option, an active sign.
+    QColor chosen;      ///< The open app, an active sign.
+    QColor picked;      ///< The same on a group: a chosen picture, tab or menu entry.
     QColor field;       ///< A text field on a group.
     QColor ink;
     QColor quiet;       ///< Secondary text and signs.
+    QColor value;       ///< What a setting stands at, where it can't be pressed.
     QColor onInk;       ///< Text on a solid main button.
     QColor key;         ///< The ground of a command, translucent; then hovered and pressed.
     QColor keyOver;
     QColor keyDown;
     QColor over;        ///< A hovered row, translucent.
+    QColor thumb;       ///< Of a scroll bar.
+    QColor track;       ///< Below the line that runs while a page comes.
     QColor off;         ///< A switch that is off, and its knob.
     QColor offKnob;
     QColor red;         ///< Unread counts and failures, nothing else.
     QColor onRed;
+    QColor alarm;       ///< The mark of a warning, or of an app that has trouble.
+    QColor onAlarm;
     QColor bad;         ///< Text about a failure.
-    QColor shade;       ///< Over a window behind a dialog, where nothing of a page is.
     QColor closeOver;   ///< The close button of the window under the pointer.
 };
 
-enum class Text { Small, Body, Title, Page };
+enum class Text { Small, Body, Large, Title, Page };
 
 /** In logical pixels for a text size of 100 %. Read them through Theme::measure() where they hold text. */
 struct Measures
 {
     int small = 13;
     int body = 14;
+    int large = 16;             ///< For names and figures of apps, where a theme wants them larger than the rest.
     int title = 18;
     int page = 26;
     int smallLine = 18;         ///< Line heights.
     int line = 20;
+    int largeLine = 20;
     int titleLine = 24;
     int pageLine = 32;
     int rail = 56;
@@ -89,14 +99,26 @@ struct Measures
     int tileIcon = 32;
     int plate = 44;
     double plateRadius = 14;
+    QPoint tileMark { 7, 5 };   ///< How far a count stands out of the icon, to the right and up; a failure mark down.
     int row = 34;
     double rowRadius = 8;
     double groundRadius = 12;
+    double sheetRadius = 14;    ///< Of dialogs and questions.
     int command = 26;
     double commandRadius = 8;
+    int commandPadding = 8;
+    int commandReach = 0;       ///< How far its ground stands out beyond the text's edge, where the word itself stands on it.
+    int commandGlyph = 0;       ///< The sign before the word of a command. 0: words alone.
     int button = 34;            ///< The main buttons of dialogs and page states.
     double buttonRadius = 10;
+    QSize sign { 32, 32 };      ///< A button that is only a sign, and the drawing in it.
+    int signGlyph = 18;
+    double glyphLine = 0;       ///< Width of the signs' lines at every size. 0: it grows with them.
+    bool arrows = false;        ///< One up and one down are arrows, not angles.
+    int step = 0;               ///< Width of each of the two buttons of a stepper. 0: they share the column of commands.
+    int stepReach = 0;          ///< How far those reach beyond the text's right edge, for the empty rim of a sign.
     int field = 34;
+    int fieldPadding = 10;
     QSize toggle { 36, 20 };
     int margin = 20;            ///< Left edge of the panel's text.
 };
@@ -106,6 +128,9 @@ struct Motion
     int quick = 120;            ///< A ground, a tone.
     int move = 180;             ///< A knob, a list, the find bar.
     int slide = 220;            ///< The panel and the page, the plate in the rail.
+    int wait = 900;             ///< One turn of what says that an app loads.
+    QPoint come { 0, 0 };       ///< From how far new words move to their place while they appear.
+    QPoint sheet { 0, 8 };      ///< The same for a dialog.
     QEasingCurve out;           ///< For what arrives or moves.
     QEasingCurve in;            ///< For what leaves.
 };
@@ -123,13 +148,13 @@ struct ControlState
 /** What of an app's tile is on its way. */
 struct TileMotion
 {
-    double pulse = 0.0;         ///< 0 .. 1 and back while the app loads.
+    double run = -1.0;          ///< 0 .. 1, again and again, while the app loads. -1: nothing moves.
     double rest = 0.0;          ///< 0 awake .. 1 asleep or not opened yet.
     double mark = 1.0;          ///< How far a new count or failure mark has appeared.
 };
 
-/** Which ground a button has. */
-enum class ButtonLook { Command, Large, Main, Sign };
+/** Which ground a button has. Less and More are the two halves of a stepper. */
+enum class ButtonLook { Command, Large, Main, Sign, Less, More };
 
 /** How an app's picture is drawn. Part of the key under which it is cached. */
 struct IconLook
@@ -137,6 +162,19 @@ struct IconLook
     double radius = 0.25;       ///< Of its side.
     double saturation = 1.0;
     double opacity = 1.0;
+};
+
+/** The apps' own colours, readable as a mark on the frame. */
+struct AppColours
+{
+    QRgb gmail = 0xffd9691e;
+    QRgb calendar = 0xff2d70dc;
+    QRgb tasks = 0xff1f8a80;
+    QRgb discord = 0xff5865f2;
+    QRgb messenger = 0xff1e8fe0;
+    QRgb slack = 0xffa8488a;
+    QRgb teams = 0xff6f6adf;
+    std::array<QRgb, 6> others { 0xffa8831a, 0xff5f8a30, 0xff8a6a52, 0xff5f7f98, 0xffb05f85, 0xff4d7a5f }; ///< One of them for any other app, by its name.
 };
 
 class Theme
@@ -165,10 +203,22 @@ public:
     /** The two bars keep their height while the text grows, until two lines of a message or the text field need more. */
     virtual int titleBarHeight() const;
     virtual int findBarHeight() const;
+    virtual int panelWidth() const;
+    /** The bar for searching is the top of the page's sheet. Else it lies on the frame, and the sheet moves down whole. */
+    virtual bool findsOnSheet() const { return true; }
+    /** A failure in a message is told by a mark before it. Else by its colour. */
+    virtual bool marksFailures() const { return true; }
+    /** Where a dialog opens. `page` is the sheet of the open app, all in the coordinates of the screen. */
+    virtual QPoint sheetPosition(const QSize& sheet, const QRect& window, const QRect& page, const QRect& screen) const;
 
     virtual QFont font(Text text, bool strong = false) const;
+    virtual QFont buttonFont(ButtonLook look) const;
+    virtual QFont tabFont(bool chosen) const;
+    int buttonHeight(ButtonLook look) const;
+    int buttonPadding(ButtonLook look) const;                   ///< Left and right of what it says.
+    double buttonRadius(ButtonLook look) const;
     virtual QStringList fontFiles() const;                      ///< In the resources. Loaded while the theme is active.
-    virtual QColor appColour(const Service& service) const;     ///< The app's own colour, readable as a mark on the frame.
+    QColor appColour(const Service& service) const;
     virtual IconLook iconLook(bool resting) const;
 
     // Small shapes. Each paints into the rectangle it is given and changes nothing else on the painter.
@@ -178,8 +228,14 @@ public:
     virtual void paintSwitch(QPainter& painter, const QRectF& rect, double position, const ControlState& state) const;
     virtual void paintFocus(QPainter& painter, const QRectF& rect, double radius) const;
     virtual QSizeF countSize(const QString& text) const;
-    /** A red count, or "!" for a failure. `ring` separates it from the icon below; invalid for none. */
+    /** A red count. `ring` separates it from the icon below; invalid for none. */
     virtual void paintCount(QPainter& painter, const QRectF& rect, const QString& text, const QColor& ring) const;
+    /** The same with "!": something is wrong with an app. */
+    virtual void paintTrouble(QPainter& painter, const QRectF& rect, const QColor& ring) const;
+    /** An app loads. `icon` is where it stands awake, `run` as in TileMotion. */
+    virtual void paintLoading(QPainter& painter, const QRectF& icon, double run) const;
+    /** One of the tabs of a dialog, with the word in it. */
+    virtual void paintTab(QPainter& painter, const QRectF& rect, const QString& text, const ControlState& state) const;
     /** One app of the rail or the dock's strip, without the plate behind it. */
     virtual void paintTile(QPainter& painter, const QRectF& rect, const rail::Tile& tile, const ControlState& state, const TileMotion& motion) const;
     virtual void paintPlate(QPainter& painter, const QRectF& tile, const ControlState& state, const Service* service) const;
@@ -202,6 +258,10 @@ protected:
     Colours m_colours;          // Set by the constructor of the theme, then never again.
     Measures m_measures;
     Motion m_motion;
+    AppColours m_appColours;
+
+    /** The shape of a count, for a mark in other colours. */
+    void paintMark(QPainter& painter, const QRectF& rect, const QString& text, const QColor& ground, const QColor& ink, const QColor& ring) const;
 
 private:
     Setting m_setting;

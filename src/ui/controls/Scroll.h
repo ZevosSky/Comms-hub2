@@ -15,8 +15,6 @@ class QuietScroll : public QScrollArea
     Q_OBJECT
 
 public:
-    static constexpr int BarWidth = 8;
-
     /** Takes ownership of `content`, as QScrollArea::setWidget does. `bar`: false for the rail, whose arrows tell instead. */
     QuietScroll(QWidget* content, bool bar, QWidget* parent);
 

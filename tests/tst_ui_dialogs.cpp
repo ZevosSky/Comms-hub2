@@ -31,7 +31,13 @@ private:
     std::unique_ptr<ThemeHost> m_host;
 
 private slots:
+    void initTestCase_data() { eachTheme(); }
     void initTestCase() { m_host = std::make_unique<ThemeHost>([] { return 1.0; }); }
+    void init()
+    {
+        QFETCH_GLOBAL(QString, theme);
+        wear(theme);
+    }
     void cleanup() { expectNoWindows(); }
     void cleanupTestCase() { m_host.reset(); }
 

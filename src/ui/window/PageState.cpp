@@ -14,10 +14,11 @@
 namespace hub
 {
 
-ProgressLine::ProgressLine(QWidget* parent) : QWidget(parent), m_run(new QVariantAnimation(this)), m_colour(theme::colours().ink)
+ProgressLine::ProgressLine(const PageStateLook& look, QWidget* parent)
+    : QWidget(parent), m_line(look.line), m_bar(look.bar), m_run(new QVariantAnimation(this)), m_colour(theme::colours().ink)
 {
-    setFixedSize(200, 22);                                   // With the distance to the text above.
-    m_run->setStartValue(-0.4);
+    setFixedSize(QSizeF(m_line.width(), look.beforeLine + m_line.height()).toSize()); // With the distance to the text above.
+    m_run->setStartValue(-m_bar);
     m_run->setEndValue(1.0);
     m_run->setDuration(1100);
     m_run->setLoopCount(-1);
@@ -47,10 +48,10 @@ void ProgressLine::hideEvent(QHideEvent*)
 void ProgressLine::paintEvent(QPaintEvent*)
 {
     QPainter painter(this);
-    const QRectF line(0, height() - 4, width(), 4);
-    theme::fillRounded(painter, line, 2, theme::colours().key);
+    const QRectF line(QPointF(0, height() - m_line.height()), m_line);
+    theme::fillRounded(painter, line, 2, theme::colours().track);
     const double at = m_run->state() == QAbstractAnimation::Running ? m_run->currentValue().toDouble() : 0.3;
-    const QRectF bar = QRectF(at * width(), line.top(), 0.4 * width(), 4) & line;
+    const QRectF bar = QRectF(at * width(), line.top(), m_bar * width(), line.height()) & line;
     theme::fillRounded(painter, bar, 2, m_colour);
 }
 
@@ -68,14 +69,14 @@ protected:
     }
 };
 
-PageState::PageState(QWidget* parent) : PageStateView(parent)
+PageState::PageState(const PageStateLook& look, QWidget* parent) : PageStateView(parent), m_look(look)
 {
     const Theme& theme = theme::current();
     auto* content = new QWidget;
     m_scroll = new QuietScroll(content, true, this);
     m_row = new QHBoxLayout(content);
     m_row->setSpacing(16 - ShellButton::RingRoom);
-    m_picture = new AppPicture(44, content);
+    m_picture = new AppPicture(look.picture, content);
     m_row->addWidget(m_picture, 0, Qt::AlignTop);
 
     m_copy = new Copy(content);
@@ -84,7 +85,7 @@ PageState::PageState(QWidget* parent) : PageStateView(parent)
     m_row->addWidget(m_copy, 1);
     m_title = new Label(Text::Page, &Colours::ink, m_copy, true);
     m_body = new Label(Text::Body, &Colours::ink, m_copy);
-    m_progress = new ProgressLine(m_copy);
+    m_progress = new ProgressLine(look, m_copy);
     column->addWidget(m_title);
     column->addSpacing(6);
     column->addWidget(m_body);
@@ -92,9 +93,9 @@ PageState::PageState(QWidget* parent) : PageStateView(parent)
 
     auto* buttons = new QHBoxLayout;
     buttons->setContentsMargins(0, 20, 0, 0);
-    buttons->setSpacing(8);
+    buttons->setSpacing(look.buttonGap);
     m_offer = new TextButton({}, ButtonLook::Main, m_copy);
-    m_browser = new TextButton(QStringLiteral("Open in browser"), ButtonLook::Large, m_copy);
+    m_browser = new TextButton(QStringLiteral("Open in browser"), look.second, m_copy, Glyph::External);
     for (TextButton* button : { m_offer, m_browser })
     {
         button->setRingAround();
@@ -107,15 +108,16 @@ PageState::PageState(QWidget* parent) : PageStateView(parent)
     auto* facts = new QGridLayout(m_facts);
     facts->setContentsMargins(0, 28, 0, 0);
     facts->setSpacing(0);
-    facts->setColumnMinimumWidth(0, theme.measure(72));
+    facts->setColumnMinimumWidth(0, theme.measure(look.facts));
     facts->setColumnStretch(1, 1);
-    m_facts->setMaximumWidth(theme.measure(72) + theme.measure(544));
+    m_facts->setMaximumWidth(theme.measure(look.facts) + theme.measure(look.textWidth));
+    const int factAir = (look.factLine - theme.measures().smallLine) / 2; // More than in the panel.
     const auto fact = [&](int row, const QString& name, Label*& nameLabel, Label*& value)
     {
         nameLabel = new Label(Text::Small, &Colours::quiet, m_facts);
         nameLabel->setPlain(name);
         value = new Label(Text::Small, &Colours::ink, m_facts);
-        for (Label* label : { nameLabel, value }) { label->setContentsMargins(0, 1, 0, 1); } // A little more air than in the panel.
+        for (Label* label : { nameLabel, value }) { label->setContentsMargins(0, factAir, 0, factAir); }
         facts->addWidget(nameLabel, row, 0, Qt::AlignTop);
         facts->addWidget(value, row, 1);
     };
@@ -126,7 +128,7 @@ PageState::PageState(QWidget* parent) : PageStateView(parent)
     m_row->addStretch(0);
     for (Label* label : { m_title, m_body, m_error, m_address })
     {
-        label->setMaximumWidth(theme.measure(544));
+        label->setMaximumWidth(theme.measure(look.textWidth));
         QSizePolicy policy(QSizePolicy::Ignored, QSizePolicy::Fixed);
         policy.setHeightForWidth(true);
         label->setSizePolicy(policy);
@@ -142,9 +144,9 @@ void PageState::render(const PagePlaceholder& content)
     const bool isNew = m_content.title != content.title;
     m_content = content;
     using Offer = PagePlaceholder::Offer;
-    m_picture->setVisible(content.service.has_value());
+    m_picture->setVisible(content.service && m_look.picture > 0);
     // The heading's letters on the height of the picture; room for a ring on the left.
-    m_copy->layout()->setContentsMargins(ShellButton::RingRoom, content.service ? 6 : 0, 0, 0);
+    m_copy->layout()->setContentsMargins(ShellButton::RingRoom, m_picture->isHidden() ? 0 : 6, 0, 0);
     setMargins();
     if (content.service)
     {
@@ -166,7 +168,7 @@ void PageState::render(const PagePlaceholder& content)
     m_address->setVisible(says && !content.address.isEmpty());
     m_addressName->setVisible(says && !content.address.isEmpty());
     m_facts->setVisible(says && !(content.error.isEmpty() && content.address.isEmpty()));
-    if (isNew) { Fade::appear(m_copy, theme::current().motion().move); }
+    if (isNew) { Fade::appear(m_copy, theme::current().motion().move, theme::current().motion().come); }
 }
 
 void PageState::resizeEvent(QResizeEvent*)
@@ -177,9 +179,7 @@ void PageState::resizeEvent(QResizeEvent*)
 
 void PageState::setMargins()
 {
-    const bool wide = width() >= 480;
-    const int left = (wide ? 40 : 20) - (m_content.service ? 0 : ShellButton::RingRoom);
-    m_row->setContentsMargins(left, wide ? 44 : 28, wide ? 32 : 12, 24);
+    m_row->setContentsMargins((width() >= 480 ? m_look.margins : m_look.narrowMargins) - QMargins(m_picture->isHidden() ? ShellButton::RingRoom : 0, 0, 0, 0));
 }
 
 void PageState::paintEvent(QPaintEvent*)

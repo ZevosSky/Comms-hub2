@@ -862,6 +862,10 @@ private slots:
         QTest::newRow("svg: too many blurs") << svg("<filter id='f'><feGaussianBlur stdDeviation='20'/></filter>"
             + QByteArray("<rect width='64' height='64' filter='url(#f)'/>").repeated(600)) << u"complicated"_s;
 
+        // One small shape and one filter, which takes many seconds to draw.
+        QTest::newRow("svg: a filter with many steps") << svg("<filter id='f'>" + QByteArray("<feGaussianBlur stdDeviation='9'/>").repeated(1000)
+            + "</filter><rect width='64' height='64' fill='red' filter='url(#f)'/>") << u"complicated"_s;
+
         // Forty short lines that stand for 2^40 squares.
         QByteArray layers = "<g id='l0'>" + RedSquare + "</g>";
         QByteArray masks = "<mask id='m0'>" + RedSquare + "</mask>";
@@ -910,6 +914,10 @@ private slots:
         QTest::newRow("gradient in a style sheet") << svg("<defs><style>.a{fill:url(#g)}</style>" + gradient + "</defs><rect class='a' width='64' height='64'/>");
         QTest::newRow("shared shape") << svg("<defs><g id='s'>" + RedSquare + "</g></defs><use xlink:href='#s'/><use href='#s' x='9'/>");
         QTest::newRow("embedded picture") << svg("<image width='64' height='64' xlink:href='data:image/png;base64," + encoded(plain(8, 8, Qt::red), "PNG").toBase64() + "'/>");
+        // As drawing programs write it.
+        QTest::newRow("drop shadow") << svg("<filter id='f'><feFlood flood-opacity='0' result='a'/><feColorMatrix in='SourceAlpha' type='matrix' "
+            "values='0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0'/><feOffset dy='1'/><feGaussianBlur stdDeviation='1'/><feBlend in2='a' result='b'/>"
+            "<feBlend in='SourceGraphic' in2='b'/></filter><g filter='url(#f)'><rect width='64' height='64' fill='red'/></g>");
         QTest::newRow("editor's notes") << QByteArray("<?xml version='1.0'?><!-- made by hand -->"
             "<svg xmlns='http://www.w3.org/2000/svg' xmlns:i='http://www.inkscape.org/namespaces/inkscape' width='20' height='10' i:export-filename='C:\\x.png'>"
             "<i:page a='b'/><rect id='r' width='20' height='10' fill='red'/><rect id='r' width='1' height='1' fill='red'/></svg>");
@@ -1223,6 +1231,55 @@ private slots:
         ConfigStore store(root.filePath(u"new"_s), old);
         store.load();
         QVERIFY(store.importedFromElectron() && store.config().settings.closeToTray);
+    }
+
+    void aFailedImportOutlivesTheFirstSave()
+    {
+        // The window reports its place soon after every start, and that is saved.
+        QTemporaryDir root;
+        const QString old = root.filePath(u"old"_s);
+        const QString oldFile = old + u"/comms-app-config.json"_s;
+        const WindowPlacement place { QRect(40, 50, 1000, 700), false };
+        const auto start = [&](bool imported, bool problem)
+        {
+            auto store = std::make_unique<ConfigStore>(root.filePath(u"new"_s), old);
+            store->load();
+            QCOMPARE(store->importedFromElectron(), imported);
+            QCOMPARE(!store->loadProblem().isEmpty(), problem);
+            store->update([&](HubConfig& config) { config.mainWindow = place; config.settings.activeServiceId = u"slack"_s; });
+        };
+        QVERIFY(QDir().mkpath(old));
+        QVERIFY(writeAll(oldFile, "{bad"));
+        start(false, true);
+        QVERIFY(QFile::exists(root.filePath(u"new/hub-config.json"_s)));
+        start(false, false); // Still damaged. Once is enough to say so.
+        const QByteArray good = QJsonDocument(QJsonObject { { u"services"_s, QJsonArray { customEntry(u"c1"_s) } } }).toJson();
+        QVERIFY(writeAll(oldFile, good));
+        start(true, false);
+        start(false, false); // Once and for all.
+        ConfigStore store(root.filePath(u"new"_s), old);
+        store.load();
+        QCOMPARE(service(store.config(), u"c1"_s).id, u"c1"_s);
+        QCOMPARE(store.config().mainWindow, std::optional(place));
+    }
+
+    void aLateImportReplacesNothingTheUserSetUp()
+    {
+        QTemporaryDir root;
+        const QString old = root.filePath(u"old"_s);
+        const QString oldFile = old + u"/comms-app-config.json"_s;
+        QVERIFY(QDir().mkpath(old));
+        QVERIFY(writeAll(oldFile, "{bad"));
+        {
+            ConfigStore store(root.filePath(u"new"_s), old);
+            store.load();
+            store.update([](HubConfig& config) { config.settings.sleepAfterMinutes = 30; });
+        }
+        QVERIFY(writeAll(oldFile, "{\"ui\":{\"closeToTray\":true}}"));
+        ConfigStore store(root.filePath(u"new"_s), old);
+        store.load();
+        QVERIFY(!store.importedFromElectron() && !store.config().settings.closeToTray);
+        QCOMPARE(store.config().settings.sleepAfterMinutes, 30);
     }
 };
 

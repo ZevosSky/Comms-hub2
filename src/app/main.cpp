@@ -7,19 +7,25 @@
 #include "app/SelfTest.h"
 #include "app/SingleInstance.h"
 #include "boxes/Box.h"
+#include "core/ConfigStore.h"
 #include "engine/Engine.h"
+#include "platform/dock/DockStage.h"
 #include "ui/ThemeHost.h"
 
 #include <QApplication>
 #include <QCommandLineParser>
 #include <QDir>
+#include <QFile>
 #include <QIcon>
 #include <QSessionManager>
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <memory>
+#include <thread>
+#include <vector>
 
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
@@ -30,6 +36,7 @@
 #include <cstdlib>
 #include <fcntl.h>
 #include <sys/socket.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #endif
 
@@ -128,6 +135,81 @@ bool choosePlatformTheme()
 }
 #endif
 
+struct Wishes
+{
+    QString problem;                                        ///< Why the command line makes no sense. Mostly empty.
+    QString folder;                                         ///< Empty: the usual one.
+    bool hidden = false;
+    bool selfTest = false;
+};
+
+Wishes readCommandLine(const QStringList& arguments)
+{
+    QCommandLineParser parser;
+    const QCommandLineOption hidden(u"hidden"_s);
+    const QCommandLineOption selfTest(u"self-test"_s);
+    const QCommandLineOption profile(u"profile-dir"_s, {}, u"path"_s);
+    parser.addOptions({ hidden, selfTest, profile });
+    Wishes wishes;
+    if (!parser.parse(arguments)) { wishes.problem = parser.errorText(); }
+    wishes.folder = parser.value(profile);
+    wishes.hidden = parser.isSet(hidden);
+    wishes.selfTest = parser.isSet(selfTest);
+    // A forgotten path would make the next option the name of a folder.
+    if (wishes.problem.isEmpty() && parser.isSet(profile) && (wishes.folder.isEmpty() || wishes.folder.startsWith(u'-')))
+    {
+        wishes.problem = u"--profile-dir needs a folder."_s;
+    }
+    return wishes;
+}
+
+hub::AppPaths pathsFor(const QString& folder)
+{
+    return folder.isEmpty() ? hub::AppPaths::standard() : hub::AppPaths::custom(folder);
+}
+
+#ifndef Q_OS_WIN
+/**
+ * On some Wayland desktops the dock works only through X11, and Qt has to know that before it starts. As an argument, because
+ * the programs that are started from here would inherit a variable. The full window stays with Wayland.
+ */
+void choosePlatform(QList<QByteArray>& arguments)
+{
+    if (arguments.contains("-platform") || arguments.contains("--platform")) { return; } // The user has decided.
+    QStringList readable;
+    for (const QByteArray& argument : std::as_const(arguments)) { readable.append(QString::fromLocal8Bit(argument)); }
+    const Wishes wishes = readCommandLine(readable);
+    if (wishes.selfTest || hub::savedWindowMode(pathsFor(wishes.folder).data) != hub::WindowMode::Dock) { return; }
+    const QByteArray platform = hub::DockStage::platformForDock();
+    if (platform.isEmpty()) { return; }
+    arguments.insert(1, "-platform");
+    arguments.insert(2, platform + ";wayland");
+}
+
+/**
+ * The same program once more, in the same process and as it was started, but not hidden: the user is waiting for it.
+ * `program` is its file. The link leads there, too, but the process would then be called "exe".
+ */
+int startAgain(const QByteArray& program, QList<QByteArray> arguments)
+{
+    // The engine's helpers end when nobody talks to them any more. The program that starts now would never ask for them, and they
+    // would stay as dead entries of its own.
+    for (const QString& open : QDir(u"/proc/self/fd"_s).entryList(QDir::Files | QDir::System))
+    {
+        if (const int number = open.toInt(); number > STDERR_FILENO) { ::close(number); }
+    }
+    for (int i = 0; i < 100 && ::waitpid(-1, nullptr, WNOHANG) >= 0; ++i) { std::this_thread::sleep_for(std::chrono::milliseconds(20)); }
+    arguments.removeAll("--hidden");
+    std::vector<char*> pointers;
+    for (QByteArray& argument : arguments) { pointers.push_back(argument.data()); }
+    pointers.push_back(nullptr);
+    ::execv(program.constData(), pointers.data());
+    ::execv("/proc/self/exe", pointers.data());             // The file is gone: an update is under way.
+    std::fprintf(stderr, "Comms Hub: could not start again: %s\n", std::strerror(errno));
+    return 1;
+}
+#endif
+
 int failToStart(const QString& message)
 {
     std::fprintf(stderr, "Comms Hub: %s\n", qUtf8Printable(message));
@@ -137,10 +219,11 @@ int failToStart(const QString& message)
     return 1;
 }
 
-int runHub(QApplication& app, const QString& profileFolder, bool hidden)
+/** `again`: becomes true when the user wants the program to end and start anew. */
+int runHub(QApplication& app, const QString& profileFolder, bool hidden, bool& again)
 {
     const bool standard = profileFolder.isEmpty();
-    const hub::AppPaths paths = standard ? hub::AppPaths::standard() : hub::AppPaths::custom(profileFolder);
+    const hub::AppPaths paths = pathsFor(profileFolder);
     if (const QString problem = paths.prepare(); !problem.isEmpty()) { return failToStart(problem); }
 
     // Before the engine touches the profiles: two browsers on one profile damage it.
@@ -169,17 +252,48 @@ int runHub(QApplication& app, const QString& profileFolder, bool hidden)
     QObject::connect(&instance, &hub::SingleInstance::showRequested, &hub, &hub::HubApp::reveal);
     // exit() and not quit(): quit() asks every window to close first, and closing the main window means "to the tray".
     QObject::connect(&hub, &hub::HubApp::quitRequested, &app, []() { QCoreApplication::exit(0); });
+    QObject::connect(&hub, &hub::HubApp::restartRequested, &app, [&again]() { again = true; QCoreApplication::exit(0); });
     QObject::connect(&app, &QGuiApplication::commitDataRequest, &hub, [&hub](QSessionManager& session)
     {
         hub.saveNow();
         // The login item starts the app when the user wants that; the session manager must not add a second start.
         session.setRestartHint(QSessionManager::RestartNever);
     });
-#ifndef Q_OS_WIN
+#ifdef Q_OS_WIN
+    // After a crash Windows starts it again, once it has run for a minute. After a restart of the computer the login item does.
+    if (standard) { RegisterApplicationRestart(L"", RESTART_NO_PATCH | RESTART_NO_REBOOT); }
+#else
     exitOnSignals(&hub);
 #endif
     hub.start();
     return QCoreApplication::exec();
+}
+
+int run(int& argc, char** argv, bool& again)
+{
+#ifndef Q_OS_WIN
+    const bool themeChosen = choosePlatformTheme();
+#endif
+    QApplication app(argc, argv);
+#ifndef Q_OS_WIN
+    if (themeChosen) { qunsetenv("QT_QPA_PLATFORMTHEME"); }
+#endif
+    QCoreApplication::setApplicationVersion(QStringLiteral(COMMSHUB_VERSION));
+    QGuiApplication::setApplicationDisplayName(u"Comms Hub"_s);
+    QGuiApplication::setDesktopFileName(u"com.garyyang.commshub.native"_s);
+    // The app lives on in the notification area and in the dock; it ends only through quitRequested.
+    QApplication::setQuitOnLastWindowClosed(false);
+    QApplication::setWindowIcon(QIcon(u":/icon.png"_s));
+    const hub::ThemeHost look; // Outlives every window: they are gone when runHub() returns.
+
+    const Wishes wishes = readCommandLine(QCoreApplication::arguments());
+    if (!wishes.problem.isEmpty())
+    {
+        std::fprintf(stderr, "Comms Hub: %s\n\n%s", qUtf8Printable(wishes.problem), HelpText);
+        return 2;
+    }
+    if (wishes.selfTest) { return hub::runSelfTest(); }
+    return runHub(app, wishes.folder, wishes.hidden, again);
 }
 
 } // namespace
@@ -193,37 +307,21 @@ int main(int argc, char** argv)
 #endif
     if (answeredOnConsole(argc, argv)) { return 0; }
 
-#ifndef Q_OS_WIN
-    const bool themeChosen = choosePlatformTheme();
-#endif
+    [[maybe_unused]] const QList<QByteArray> started(argv, argv + argc); // Both the engine and Qt take out what is theirs.
     hub::Engine::prepareProcess(argc, argv);
-    QApplication app(argc, argv);
-#ifndef Q_OS_WIN
-    if (themeChosen) { qunsetenv("QT_QPA_PLATFORMTHEME"); }
+    QCoreApplication::setApplicationName(u"Comms Hub Native"_s); // Names the folder of the settings as well.
+    bool again = false;
+#ifdef Q_OS_WIN
+    return run(argc, argv, again);
+#else
+    const QByteArray program = QFile::encodeName(QFile::symLinkTarget(u"/proc/self/exe"_s));
+    QList<QByteArray> arguments(argv, argv + argc);
+    choosePlatform(arguments);
+    std::vector<char*> pointers;
+    for (QByteArray& argument : arguments) { pointers.push_back(argument.data()); }
+    int count = int(pointers.size());
+    pointers.push_back(nullptr);
+    const int result = run(count, pointers.data(), again);
+    return again ? startAgain(program, started) : result;
 #endif
-    QCoreApplication::setApplicationName(u"Comms Hub Native"_s);
-    QCoreApplication::setApplicationVersion(QStringLiteral(COMMSHUB_VERSION));
-    QGuiApplication::setApplicationDisplayName(u"Comms Hub"_s);
-    QGuiApplication::setDesktopFileName(u"com.garyyang.commshub.native"_s);
-    // The app lives on in the notification area and in the dock; it ends only through quitRequested.
-    QApplication::setQuitOnLastWindowClosed(false);
-    QApplication::setWindowIcon(QIcon(u":/icon.png"_s));
-    const hub::ThemeHost look; // Outlives every window: they are gone when runHub() returns.
-
-    QCommandLineParser parser;
-    const QCommandLineOption hidden(u"hidden"_s);
-    const QCommandLineOption selfTest(u"self-test"_s);
-    const QCommandLineOption profile(u"profile-dir"_s, {}, u"path"_s);
-    parser.addOptions({ hidden, selfTest, profile });
-    const bool understood = parser.parse(QCoreApplication::arguments());
-    const QString folder = parser.value(profile);
-    // A forgotten path would make the next option the name of a folder.
-    if (!understood || (parser.isSet(profile) && (folder.isEmpty() || folder.startsWith(u'-'))))
-    {
-        const QString problem = understood ? u"--profile-dir needs a folder."_s : parser.errorText();
-        std::fprintf(stderr, "Comms Hub: %s\n\n%s", qUtf8Printable(problem), HelpText);
-        return 2;
-    }
-    if (parser.isSet(selfTest)) { return hub::runSelfTest(); }
-    return runHub(app, folder, parser.isSet(hidden));
 }

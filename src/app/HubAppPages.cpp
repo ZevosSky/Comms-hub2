@@ -480,8 +480,8 @@ void HubApp::downloadFinished(WebView& source, const QString& path, bool ok)
     if (known == m_running.end()) { return; }
     const QString id = known->serviceId;
     m_running.erase(known);
-    m_manager->popupClosed(id);
     if (m_closing) { return; }
+    m_manager->popupClosed(id);
 
     // A window that was opened only to start this download never got a page of its own.
     if (const Popup* popup = popupFor(source); popup && popup->stage != Popup::Stage::Settled) { closePopupSoon(source); }

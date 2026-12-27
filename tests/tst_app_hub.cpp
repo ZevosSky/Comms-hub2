@@ -526,6 +526,7 @@ private slots:
     void switchesToTheDockAndBack();
     void keepsSettingsWithTheirOwnActions();
     void endsWithEverythingOpen();
+    void endsWhilePagesStillAsk();
     void endsWhileSaveAsIsOpen();
 };
 
@@ -1976,6 +1977,45 @@ void TestAppHub::endsWithEverythingOpen()
     QCOMPARE(hub.log.views.destroyedWhileBusy, 0);
     QCOMPARE(openQuestions().size(), 0);
     Fixture::settle();
+}
+
+void TestAppHub::endsWhilePagesStillAsk()
+{
+    Fixture hub;
+    hub.app->selectService(u"two"_s);
+    QTRY_VERIFY(hub.page(u"two"_s));
+    hub.app->selectService(u"one"_s);
+    HubApp* app = hub.app.get();
+    Page* one = hub.page(u"one"_s);
+    one->reportCommit(OneHome);
+    const QString path = app->downloadPath(*one, u"a.bin"_s);
+    QVERIFY(!path.isEmpty());
+    // Destroying a page with developer tools runs whatever the engine still has to do for the others.
+    int asked = 0;
+    bool allowed = true;
+    hub.page(u"two"_s)->onDestroy = [&]()
+    {
+        ++asked;
+        auto request = std::make_shared<NewWindowRequest>();
+        request->url = OneHome;
+        request->userInitiated = true;
+        app->newWindow(*one, request);
+        app->permission(*one, OneHome, Permission::Notifications, [&](bool given) { allowed = given; });
+        WebNotification notification;
+        notification.origin = OneHome;
+        app->notification(*one, std::move(notification));
+        app->externalLink(*one, QUrl(u"mailto:a@b.example"_s), true);
+        app->allowNavigation(*one, OneHome, true);
+        QCOMPARE(app->downloadPath(*one, u"b.bin"_s), QString());
+        app->downloadFinished(*one, path, true);
+        app->keyPressed(*one, Qt::Key_2, Qt::ControlModifier, false);
+        app->closeRequested(*one);
+    };
+    hub.app.reset();
+    QCOMPARE(asked, 1);
+    QVERIFY(!allowed);
+    QCOMPARE(hub.launched.size(), 0);
+    QVERIFY(hub.log.engineOutlivedViews);
 }
 
 void TestAppHub::endsWhileSaveAsIsOpen()

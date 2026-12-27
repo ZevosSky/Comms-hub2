@@ -147,6 +147,7 @@ HubApp::HubApp(HubOptions options, std::unique_ptr<Engine> engine)
 HubApp::~HubApp()
 {
     m_closing = true;
+    m_config->flush(); // Now, so that nothing that goes wrong while pages end can cost settings.
     m_renderTimer.stop();
     m_foldTimer.stop();
     m_trayGuard.stop();

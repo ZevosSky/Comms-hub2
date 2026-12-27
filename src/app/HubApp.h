@@ -61,6 +61,9 @@ struct HubOptions
     std::function<bool(const QUrl&)> launch; ///< Hands a link to the system. Empty: QDesktopServices.
     int quietCheckMs = 60000;                ///< How often an outdated engine looks for a quiet moment to restart.
     int outdatedWarningMs = 24 * 60 * 60 * 1000; ///< After this long without one the user is told.
+    QUrl updateEndpoint;                     ///< Empty: where the releases are.
+    int firstUpdateCheckMs = 15000;
+    int updateCheckMs = 24 * 60 * 60 * 1000; ///< Then this often, but only when somebody comes to the app or the PC wakes up.
 };
 
 class HubApp : public QObject, public HubActions, public WebViewDelegate
@@ -189,6 +192,7 @@ private:
     void onMainCloseRequested();
     void onTrayReady(bool available);
     void followLoginItem();                  ///< The switch shows what the system will really do.
+    void checkForUpdatesAgain();             ///< The user or the PC is back. Mostly nothing: see UpdateChecker::checkIfDue().
     void welcomeFromElectron();              ///< On the one start that copied the old app's settings.
 
     // Reactions
@@ -203,6 +207,7 @@ private:
     void updateMemorySampling();
     void dropLostDownloads();
     void markSeen(const QString& id);
+    void forgetAlerts(const QString& id);              ///< Of an app that goes: the count, what is on the desktop and what waits.
     bool runShortcut(int qtKey, Qt::KeyboardModifiers modifiers, bool autoRepeat);
     void runShortcutAction(const Shortcut& shortcut);
     void activate(const QString& id);                  ///< Selects an app without bringing a window up.

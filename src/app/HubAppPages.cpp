@@ -36,7 +36,7 @@ namespace hub
 namespace
 {
 
-constexpr int MaxUnseen = 9999;
+constexpr int MaxUnseen = 999;
 constexpr qint64 RefusedQuietMs = 15000;
 constexpr qint64 EmptyWindowMs = 60000;
 
@@ -107,7 +107,8 @@ void HubApp::onViewCreated(const QString& id, WebView* view)
     connect(view, &WebView::titleChanged, this, [this, id](const QString& title)
     {
         const Service* owner = service(id);
-        const std::optional<int> count = owner ? badges::parseTitle(title, *owner) : std::nullopt;
+        // A sign-in page counts nothing.
+        const std::optional<int> count = owner && !m_manager->state(id).signedOut ? badges::parseTitle(title, *owner) : std::nullopt;
         // No count in this title (a thread, a flashing "X messaged you"): keep the last one.
         if (!count || m_attention.value(id).unreadInTitle == *count) { return; }
         m_attention[id].unreadInTitle = *count;
@@ -387,15 +388,14 @@ void HubApp::notification(WebView& source, WebNotification notification)
     const Service* owner = service(id);
     // Only the app's own site may speak in its name: not an embedded page, not a site the app has moved to.
     if (m_closing || !owner || !owner->enabled || !isOwnSite(notification.origin, *owner)) { return; }
-    const ToastThrottle::Verdict verdict = m_throttle.offer(id, monotonicMs());
-    if (verdict == ToastThrottle::Verdict::Ignored) { return; }
-
-    if (!isViewing(id))
+    // Counted before the limits on what pops up: what is held back is the last that one hears of it.
+    if (!isViewing(id) && m_attention.value(id).unseenAlerts < MaxUnseen)
     {
-        int& unseen = m_attention[id].unseenAlerts;
-        unseen = std::min(unseen + 1, MaxUnseen);
+        ++m_attention[id].unseenAlerts;
         updateAttention();
     }
+    const ToastThrottle::Verdict verdict = m_throttle.offer(id, monotonicMs());
+    if (verdict == ToastThrottle::Verdict::Ignored) { return; }
     if (verdict == ToastThrottle::Verdict::Folded)
     {
         showFoldedToasts();

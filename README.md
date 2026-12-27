@@ -212,8 +212,8 @@ The pages are treated as untrusted, even the ones you signed in to.
 - **Downloads** get a safe, unused name in the Downloads folder, without a leading dot and never in the home folder itself,
   or go where you choose. The "Save as" box names the app and opens only for the app on screen. The app never opens a file.
 - **Notifications** carry the app's name, are cleaned of markup, and are folded together when there are too many.
-- **Updates.** The app asks GitHub for the latest version number and offers the release page. It never downloads or
-  installs anything.
+- **Updates.** The app asks GitHub for the latest version number, after the start and at most once a day while you use it,
+  and offers the release page. It never downloads or installs anything.
 - **One copy.** A second start only tells the first one to show itself, on Wayland together with the token that lets a
   window come to the front. That is the only message the local socket understands, and only your user can reach it. When
   the first one is just ending, the second waits for that and then starts. When it hangs, the second offers to end it.

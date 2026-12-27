@@ -45,7 +45,6 @@ namespace
 {
 
 constexpr int TrayWaitVisibleMs = 3000;
-constexpr int FirstUpdateCheckMs = 15000;
 constexpr int PopupAnswerMs = 2000;
 constexpr int QuietChecksToRestart = 10;
 constexpr int RestartAnswerMs = 3000;
@@ -76,7 +75,7 @@ HubApp::HubApp(HubOptions options, std::unique_ptr<Engine> engine)
     m_permissions = std::make_unique<PermissionBroker>(*m_config, *m_prompts);
     m_downloads = std::make_unique<Downloads>();
     m_downloads->setFolder(m_options.downloadFolder);
-    m_updates = std::make_unique<UpdateChecker>();
+    m_updates = std::make_unique<UpdateChecker>(nullptr, m_options.updateEndpoint);
     m_memory = std::make_unique<MemoryStats>([this]()
     {
         MemoryRequest request;
@@ -103,6 +102,7 @@ HubApp::HubApp(HubOptions options, std::unique_ptr<Engine> engine)
         connect(m_tray.get(), &Tray::dockRequested, this, [this]() { if (dockMode()) { reveal(); } else { enterDockMode(); } });
         connect(m_tray.get(), &Tray::quitRequested, this, &HubApp::quit);
         connect(m_wake.get(), &WakeWatcher::retryWorthwhile, m_manager.get(), &ServiceManager::retryFailed);
+        connect(m_wake.get(), &WakeWatcher::retryWorthwhile, this, &HubApp::checkForUpdatesAgain);
     }
 
     connect(m_config.get(), &ConfigStore::changed, this, &HubApp::onConfigChanged);
@@ -218,7 +218,7 @@ void HubApp::start()
     m_startHidden = m_options.startHidden || minimized;
     QCoreApplication::instance()->installEventFilter(this);
 
-    if (m_options.standardProfile) { QTimer::singleShot(FirstUpdateCheckMs, m_updates.get(), &UpdateChecker::check); }
+    if (m_options.standardProfile) { QTimer::singleShot(m_options.firstUpdateCheckMs, m_updates.get(), &UpdateChecker::check); }
     // The open app's page exists before the window does, see applyWindowMode().
     m_manager->sync(m_config->config());
     applyWindowMode(m_startHidden);
@@ -602,6 +602,7 @@ bool HubApp::eventFilter(QObject* watched, QEvent* event)
         if (watched == m_main.get() || (m_dock && watched == m_dock->window()))
         {
             markSeen(m_config->config().settings.activeServiceId);
+            checkForUpdatesAgain();
         }
         break;
     case QEvent::Show:
@@ -636,6 +637,12 @@ void HubApp::onConfigChanged()
 void HubApp::onServiceState(const QString& id)
 {
     const ServiceState state = m_manager->state(id);
+    // What the last page counted is not known any more. Alerts did arrive, so they stay.
+    if (const auto known = m_attention.find(id); state.signedOut && known != m_attention.end() && known->unreadInTitle > 0)
+    {
+        known->unreadInTitle = 0;
+        updateAttention();
+    }
     if (m_sleepAsked.contains(id))
     {
         // Only what can end "Sleep now" is an outcome. A refusal comes by itself, see onSleepRefused().
@@ -732,6 +739,13 @@ void HubApp::markSeen(const QString& id)
     if (known == m_attention.end() || known->unseenAlerts == 0) { return; }
     known->unseenAlerts = 0;
     updateAttention();
+}
+
+void HubApp::forgetAlerts(const QString& id)
+{
+    markSeen(id);
+    m_throttle.forget(id);
+    if (m_notifier) { m_notifier->forget(id); }
 }
 
 void HubApp::updateMemorySampling()
@@ -896,10 +910,9 @@ void HubApp::removeService(const QString& id, bool deleteData)
     const QString name = target->name;
 
     closePopups(id);
+    forgetAlerts(id);
     m_permissions->forget(id);
-    m_throttle.forget(id);
     m_sleepAsked.remove(id);
-    if (m_notifier) { m_notifier->forget(id); }
     m_config->update([&](HubConfig& config)
     {
         config.services.removeIf([&](const Service& service) { return service.id == id; });
@@ -924,7 +937,7 @@ void HubApp::setServiceEnabled(const QString& id, bool enabled)
     const Service* target = service(id);
     if (!target || target->enabled == enabled) { return; }
     const QString name = target->name;
-    if (!enabled) { closePopups(id); }
+    if (!enabled) { closePopups(id); forgetAlerts(id); }
     updateService(id, [&](Service& service)
     {
         service.enabled = enabled;
@@ -1121,6 +1134,11 @@ void HubApp::checkForUpdates()
 {
     m_updateAsked = true;
     m_updates->check();
+}
+
+void HubApp::checkForUpdatesAgain()
+{
+    if (m_options.standardProfile) { m_updates->checkIfDue(m_options.updateCheckMs); }
 }
 
 void HubApp::openUpdatePage()

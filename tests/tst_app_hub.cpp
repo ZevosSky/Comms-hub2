@@ -555,6 +555,7 @@ private slots:
     void readsReleases();
     void updateNeedsHttpsAndTrust();
     void updateFollowsOnlySafeRedirects();
+    void looksForUpdatesOnceADay();
     void measuresMemory();
     void readsOwnMemory();
     void limitsPopups();
@@ -621,7 +622,10 @@ private slots:
     void popupsAskOnlyWithTheirApp();
     void setsUpUploadedIcons();
     void countsOnlyOwnNotifications();
+    void countsWhatIsHeldBack();
+    void aHiddenAppTakesItsAlertsAlong();
     void countsUnreadInTitles();
+    void signingOutClearsTheUnreadNumber();
     void showsWhereThePageReallyIs();
     void downloadsKeepAnAppAwake();
     void saysWhyADownloadFailed_data();
@@ -883,6 +887,61 @@ void TestAppHub::updateFollowsOnlySafeRedirects()
     QCOMPARE(outcome(u"/plain"_s), UpdateInfo::Status::Failed);
     QCOMPARE(outcome(u"/other"_s), UpdateInfo::Status::Failed);
     QCOMPARE(outcome(u"/huge"_s), UpdateInfo::Status::Failed);
+}
+
+void TestAppHub::looksForUpdatesOnceADay()
+{
+    TlsServer server;
+    if (!server.start()) { QSKIP("needs the openssl program"); }
+    const QSslConfiguration before = QSslConfiguration::defaultConfiguration();
+    server.trust();
+    const auto restore = qScopeGuard([&]() { QSslConfiguration::setDefaultConfiguration(before); });
+    server.answers.insert(u"/latest"_s, TlsServer::ok(R"({"tag_name":"v0.0.1"})"));
+    constexpr qint64 Day = 24 * 60 * 60 * 1000;
+
+    UpdateChecker checker(nullptr, server.url(u"/latest"_s));
+    const auto idle = [&]() { return checker.info().status != UpdateInfo::Status::Checking; };
+    checker.checkIfDue(0);
+    QCOMPARE(checker.info().status, UpdateInfo::Status::NotChecked); // The first one has its own time, after the start.
+    checker.check();
+    QTRY_VERIFY(idle());
+    QCOMPARE(checker.info().status, UpdateInfo::Status::UpToDate);
+    checker.checkIfDue(Day);
+    QVERIFY(idle());
+    checker.checkIfDue(0);
+    QVERIFY(!idle());
+    QTRY_VERIFY(idle());
+    QCOMPARE(server.requests.size(), 2);
+    // An update that was found stays found.
+    server.answers.insert(u"/latest"_s, TlsServer::ok(R"({"tag_name":"v99.0.0"})"));
+    checker.check();
+    QTRY_VERIFY(idle());
+    checker.checkIfDue(0);
+    QCOMPARE(checker.info().status, UpdateInfo::Status::Available);
+
+    // In the app nothing runs for it at rest: coming back to the window is what asks.
+    server.answers.clear();
+    for (const bool asks : { false, true })
+    {
+        const int everyMs = asks ? 0 : static_cast<int>(Day);
+        server.requests.clear();
+        Fixture hub({}, false, false, [&](HubOptions& options)
+        {
+            options.standardProfile = true;
+            options.updateEndpoint = server.url(u"/latest"_s);
+            options.firstUpdateCheckMs = 1;
+            options.updateCheckMs = everyMs;
+        });
+        const auto comeBack = [&]() { QEvent event(QEvent::WindowActivate); QCoreApplication::sendEvent(hub.app->mainWindow(), &event); };
+        QTRY_VERIFY(!server.requests.isEmpty());
+        QTRY_COMPARE(hub.app->snapshot().update.status, UpdateInfo::Status::Failed);
+        QTest::qWait(100);
+        const qsizetype sofar = server.requests.size();
+        comeBack();
+        QCOMPARE(hub.app->snapshot().update.status == UpdateInfo::Status::Checking, asks);
+        QTRY_COMPARE(server.requests.size(), sofar + (asks ? 1 : 0));
+        QTRY_COMPARE(hub.app->snapshot().update.status, UpdateInfo::Status::Failed);
+    }
 }
 
 void TestAppHub::measuresMemory()
@@ -2402,6 +2461,61 @@ void TestAppHub::countsOnlyOwnNotifications()
     QCOMPARE_LT(hub.badge(u"one"_s), 1000);
     hub.app->selectService(u"one"_s);
     QCOMPARE(hub.badge(u"one"_s), 0);
+}
+
+void TestAppHub::countsWhatIsHeldBack()
+{
+    // Past the limits on what pops up, the number is the only thing that tells.
+    Fixture hub;
+    hub.app->selectService(u"two"_s);
+    QTRY_VERIFY(hub.page(u"two"_s));
+    for (int i = 1; i <= 100; ++i) { hub.notify(u"one"_s, OneHome); QCOMPARE(hub.badge(u"one"_s), i); }
+}
+
+void TestAppHub::aHiddenAppTakesItsAlertsAlong()
+{
+    const auto hides = [](Fixture& hub)
+    {
+        hub.app->selectService(u"two"_s);
+        QTRY_VERIFY(hub.page(u"two"_s));
+        for (int i = 0; i < 8; ++i) { hub.notify(u"one"_s, OneHome); }
+        QCOMPARE(hub.badge(u"one"_s), 8);
+    };
+    {
+        Fixture hub;
+        hides(hub);
+        hub.app->setServiceEnabled(u"one"_s, false);
+        QCOMPARE(hub.badge(u"one"_s), 0);
+        hub.app->setServiceEnabled(u"one"_s, true);
+        QCOMPARE(hub.badge(u"one"_s), 0);
+    }
+#ifdef COMMSHUB_DBUS
+    if (!QDBusConnection::sessionBus().isConnected()) { QSKIP("needs the dbus-daemon program"); }
+    NotificationServer server(false);
+    Fixture hub({}, false, true);
+    hides(hub);
+    QTRY_VERIFY(server.lastId >= 5);
+    const uint last = server.lastId;
+    QTest::qWait(50); // The answers with the numbers are on their way.
+    hub.app->setServiceEnabled(u"one"_s, false);
+    for (uint id = 1; id <= last; ++id) { QTRY_VERIFY2(server.withdrawn.contains(id), qPrintable(QString::number(id))); }
+#endif
+}
+
+void TestAppHub::signingOutClearsTheUnreadNumber()
+{
+    Fixture hub;
+    Page* page = hub.page(u"one"_s);
+    page->reportCommit(OneHome);
+    page->reportTitle(u"Inbox (3)"_s);
+    QCOMPARE(hub.badge(u"one"_s), 3);
+    page->reportCommit(QUrl(u"https://accounts.google.com/v3/signin/identifier"_s));
+    QCOMPARE(hub.badge(u"one"_s), 0);
+    page->reportTitle(u"(1) Sign in"_s);
+    QCOMPARE(hub.badge(u"one"_s), 0);
+    page->reportCommit(OneHome);
+    page->reportTitle(u"Inbox (4)"_s);
+    QCOMPARE(hub.badge(u"one"_s), 4);
 }
 
 void TestAppHub::countsUnreadInTitles()

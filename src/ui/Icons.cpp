@@ -5,7 +5,6 @@
 #include "ui/Icons.h"
 
 #include "ui/Format.h"
-#include "ui/Theme.h"
 #include "ui/Windows.h"
 
 #include <QApplication>
@@ -42,7 +41,7 @@ QByteArray glyphBody(Glyph glyph)
     case Glyph::Close: return R"(<path d="M6 6l12 12M18 6L6 18"/>)";
     case Glyph::Up: return R"(<path d="M6 15l6-6 6 6"/>)";
     case Glyph::Down: return R"(<path d="M6 9l6 6 6-6"/>)";
-    case Glyph::Minimize: return R"(<path d="M5 12h14"/>)";
+    case Glyph::Minus: return R"(<path d="M5 12h14"/>)";
     case Glyph::Expand: return R"(<path d="M4 9V4h5"/><path d="M20 15v5h-5"/><path d="M4 4l6 6"/><path d="M20 20l-6-6"/>)";
     case Glyph::Corner: return R"(<rect x="4" y="4" width="16" height="16" rx="3"/><path d="M13 17h4v-4"/>)";
     case Glyph::Plus: return R"(<path d="M12 5v14M5 12h14"/>)";
@@ -56,6 +55,10 @@ QByteArray glyphBody(Glyph glyph)
                R"(a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1)"
                R"( 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>)";
     case Glyph::Check: return R"(<path d="M5 12.5l4.5 4.5L19 7.5"/>)";
+    case Glyph::Edit: return R"(<path d="M4 20l1-4.5L16 4.5l3.5 3.5L8.5 19z"/><path d="M13.5 7l3.5 3.5"/>)";
+    case Glyph::External:
+        return R"(<path d="M14 4h6v6"/><path d="M20 4l-8.5 8.5"/><path d="M18 14v4.5a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 4 18.5v-11A1.5 1.5 0 0 1 5.5 6H10"/>)";
+    case Glyph::Alert: return R"(<path d="M12 5v9"/><path d="M12 18.4v.1"/>)";
     case Glyph::Brand:
         return R"svg(<g transform="scale(0.375)" stroke-width="4"><path d="M20 32h10M30 12v40M30 12h8M30 25.33h8M30 38.67h8M30 52h8"/>)svg"
                R"(<g fill="COLOR" stroke="none"><circle cx="14" cy="32" r="6"/><circle cx="44" cy="12" r="5.5"/>)"
@@ -66,7 +69,7 @@ QByteArray glyphBody(Glyph glyph)
 
 QByteArray glyphSvg(Glyph glyph, const QColor& color)
 {
-    QByteArray svg = R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="COLOR" stroke-width="2" )"
+    QByteArray svg = R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="COLOR" stroke-width="1.6" )"
                      R"(stroke-linecap="round" stroke-linejoin="round">)" + glyphBody(glyph) + "</svg>";
     return svg.replace("COLOR", color.name(QColor::HexRgb).toLatin1());
 }
@@ -146,7 +149,7 @@ QImage letterTile(const QString& name, int pixels)
     QImage image(pixels, pixels, QImage::Format_ARGB32_Premultiplied);
     image.fill(QColor::fromHsl(static_cast<int>(seed % 360), 110, 90));
     QPainter painter(&image);
-    QFont font = theme::font(1.0, QFont::DemiBold);
+    QFont font = theme::current().font(Text::Body, true);
     font.setPixelSize(std::max(6, pixels / 2));
     painter.setFont(font);
     painter.setPen(Qt::white);
@@ -155,22 +158,24 @@ QImage letterTile(const QString& name, int pixels)
     return image;
 }
 
-QImage rounded(const QImage& source)
+QImage rounded(const QImage& source, double share)
 {
+    if (share <= 0.0) { return source; }
     QImage image(source.size(), QImage::Format_ARGB32_Premultiplied);
     image.fill(Qt::transparent);
     QPainter painter(&image);
     painter.setRenderHint(QPainter::Antialiasing);
     painter.setPen(Qt::NoPen);
     painter.setBrush(QBrush(source));
-    const double radius = source.width() * 0.28;
+    const double radius = source.width() * share;
     painter.drawRoundedRect(QRectF(source.rect()), radius, radius);
     return image;
 }
 
-/** 65 % towards grey at 45 % opacity, as the old style sheet did for sleeping apps. */
-void dim(QImage& image)
+/** Towards grey: 1 keeps the colours, 0 leaves none. */
+void fade(QImage& image, double saturation)
 {
+    const int kept = qRound(saturation * 256);
     for (int y = 0; y < image.height(); ++y)
     {
         auto* line = reinterpret_cast<QRgb*>(image.scanLine(y));
@@ -178,28 +183,13 @@ void dim(QImage& image)
         {
             const QRgb pixel = line[x];
             const int grey = qGray(pixel);
-            const auto mix = [grey](int channel) { return (channel * 35 + grey * 65) / 100 * 45 / 100; };
-            line[x] = qRgba(mix(qRed(pixel)), mix(qGreen(pixel)), mix(qBlue(pixel)), qAlpha(pixel) * 45 / 100);
+            const auto mix = [grey, kept](int channel) { return (channel * kept + grey * (256 - kept)) / 256; };
+            line[x] = qRgba(mix(qRed(pixel)), mix(qGreen(pixel)), mix(qBlue(pixel)), qAlpha(pixel));
         }
     }
 }
 
 } // namespace
-
-QIcon glyphIcon(Glyph glyph, const QColor& color)
-{
-    QIcon icon;
-    for (const int side : { 16, 24, 32, 48 }) // Up to 300 % screen scaling.
-    {
-        QPixmap pixmap(side, side);
-        pixmap.fill(Qt::transparent);
-        QPainter painter(&pixmap);
-        drawGlyph(painter, glyph, QRectF(0.0, 0.0, side, side), color);
-        painter.end();
-        icon.addPixmap(pixmap);
-    }
-    return icon;
-}
 
 QString iconsFolder()
 {
@@ -234,18 +224,19 @@ void drawGlyph(QPainter& painter, Glyph glyph, const QRectF& rect, const QColor&
     painter.restore();
 }
 
-QPixmap servicePixmap(const Service& service, const QString& folder, int size, qreal devicePixelRatio, bool dimmed)
+QPixmap servicePixmap(const Service& service, const QString& folder, int size, qreal devicePixelRatio, const IconLook& look)
 {
     const int pixels = std::max(1, qRound(size * devicePixelRatio));
     // The name is part of the key because it decides the letter tile of an app without a picture.
-    const QString key = QStringLiteral("hub:app:%1:%2:").arg(pixels).arg(dimmed ? 1 : 0) + service.icon + u'\n' + service.name;
+    const QString key = QStringLiteral("hub:app:%1:%2:%3:").arg(pixels).arg(qRound(look.radius * 1000)).arg(qRound(look.saturation * 1000))
+        + service.icon + u'\n' + service.name;
     QPixmap pixmap;
     if (!QPixmapCache::find(key, &pixmap))
     {
         QImage image = loadServicePicture(service.icon, folder, pixels);
         if (image.isNull()) { image = letterTile(service.name, pixels); }
-        image = rounded(image);
-        if (dimmed) { dim(image); }
+        image = rounded(image, look.radius);
+        if (look.saturation < 1.0) { fade(image, look.saturation); }
         pixmap = QPixmap::fromImage(std::move(image));
         QPixmapCache::insert(key, pixmap);
     }
@@ -253,11 +244,24 @@ QPixmap servicePixmap(const Service& service, const QString& folder, int size, q
     return pixmap;
 }
 
+void paintServiceIcon(QPainter& painter, const QRectF& rect, const Service& service, const IconLook& look)
+{
+    if (rect.isEmpty()) { return; }
+    const qreal ratio = painter.device() ? painter.device()->devicePixelRatio() : 1.0;
+    const QPixmap picture = servicePixmap(service, iconsFolder(), qRound(rect.width()), ratio, look);
+    painter.save();
+    painter.setRenderHint(QPainter::SmoothPixmapTransform);
+    painter.setOpacity(painter.opacity() * look.opacity);
+    painter.drawPixmap(rect, picture, QRectF(picture.rect()));
+    painter.restore();
+}
+
 QIcon serviceIcon(const Service& service, const QString& folder)
 {
-    // Only the sizes a tray, a task bar and a title bar ask for, so a QIcon someone keeps stays small.
+    // Only the sizes a tray, a task bar and a title bar ask for, so a QIcon someone keeps stays small. The same in every
+    // theme: outside our windows an app should not change its picture.
     QIcon icon;
-    for (const int size : { 16, 24, 32, 48, 64 }) { icon.addPixmap(servicePixmap(service, folder, size, 1.0, false)); }
+    for (const int size : { 16, 24, 32, 48, 64 }) { icon.addPixmap(servicePixmap(service, folder, size, 1.0, {})); }
     return icon;
 }
 

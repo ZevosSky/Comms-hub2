@@ -1,0 +1,391 @@
+/**
+ * @file PanelModel.cpp
+ * @brief Content of the settings panel. See PanelModel.h.
+ */
+#include "ui/PanelModel.h"
+
+#include "core/Badges.h"
+#include "ui/Format.h"
+#include "ui/Words.h"
+
+#include <QSet>
+
+#include <algorithm>
+#include <cmath>
+
+namespace hub::panel
+{
+
+using namespace Qt::StringLiterals;
+using words::Condition;
+
+namespace
+{
+
+constexpr int SleepChoices[] = { 5, 10, 15, 30, 60 };
+
+Item switchItem(const QString& id, const QString& text, bool on, Verb verb, const QString& app = {}, const QString& tip = {})
+{
+    return { .id = id, .kind = Kind::Switch, .text = text, .tip = tip, .on = on, .action = { verb, app, !on } };
+}
+
+Item factItem(const QString& id, const QString& text, const QString& value)
+{
+    return { .id = id, .kind = Kind::Fact, .text = text, .value = value };
+}
+
+QString figures(const ServiceRow& row)
+{
+    const int mb = format::megabytes(row.memoryBytes);
+    return mb < 0 ? QString() : format::count(mb) + u" MB"_s;
+}
+
+QString badgeText(const ServiceRow& row)
+{
+    return row.badge > 0 ? badges::format(row.badge) : QString();
+}
+
+/** The value of the option that is on now, or of the first one. */
+int indexOf(const QVector<Option>& options, const QVariant& value)
+{
+    const auto at = std::ranges::find(options, value, &Option::value);
+    return at == options.end() ? 0 : int(at - options.begin());
+}
+
+} // namespace
+
+// ------------------------------------------------------------------------------------------------------------ content
+
+Action Item::choose(int option) const
+{
+    if (option < 0 || option >= options.size()) { return {}; }
+    return { action.verb, action.app, options.at(option).value };
+}
+
+const Item* Content::find(const QString& id) const
+{
+    for (const Section& section : sections)
+    {
+        for (const Group& group : section.groups)
+        {
+            for (const Item& item : group.items) { if (item.id == id) { return &item; } }
+        }
+    }
+    return nullptr;
+}
+
+const Group* Content::findGroup(const QString& id) const
+{
+    for (const Section& section : sections)
+    {
+        for (const Group& group : section.groups) { if (group.id == id) { return &group; } }
+    }
+    return nullptr;
+}
+
+bool Model::update(const HubSnapshot& snapshot)
+{
+    Content next;
+    const bool any = std::ranges::any_of(snapshot.services, [](const ServiceRow& row) { return row.service.enabled; });
+    if (any) { next.sections.append(appSection(snapshot)); } // Without apps, the page says so and offers to add one.
+    next.sections.append(appsSection(snapshot));
+    next.sections.append(settingsSection(snapshot));
+    if (next == m_content) { return false; }
+    m_content = std::move(next);
+    return true;
+}
+
+Section Model::appSection(const HubSnapshot& snapshot) const
+{
+    const ServiceRow* row = snapshot.find(snapshot.activeId);
+    if (!row)
+    {
+        return { .id = u"app"_s, .title = {}, .groups = { { .id = u"app.none"_s, .items = {
+            { .id = u"app.none"_s, .kind = Kind::Note, .text = u"No app is open. Choose one on the left."_s } } } } };
+    }
+    const Service& service = row->service;
+    const QString& id = service.id;
+    const QString name = format::singleLine(service.name);
+    Section section { .id = u"app"_s, .title = name };
+
+    Item header { .id = u"app.header"_s, .kind = Kind::AppHeader, .text = name, .detail = format::shortHost(service.url),
+                  .value = figures(*row), .tip = format::singleLine(service.url.toString(), 200), .megabytes = format::megabytes(row->memoryBytes), .service = service };
+    if (row->pageIsForeign) { header.detail = u"now on "_s + format::shortHost(row->pageOrigin); }
+    const QString wrong = words::trouble(*row);
+    if (!wrong.isEmpty())
+    {
+        header.value = wrong;
+        header.trouble = true;
+    }
+    else if (words::condition(*row) == Condition::Loading) { header.value = u"loading…"_s; }
+    section.groups.append({ .id = u"app.head"_s, .items = { header } });
+
+    Group commands { .id = u"app.commands"_s };
+    const auto command = [&](const char16_t* key, const QString& text, Verb verb)
+    {
+        commands.items.append({ .id = u"app."_s + QString(key), .kind = Kind::Command, .text = text, .command = { .text = text, .action = { verb, id } } });
+    };
+    command(u"reload", u"Reload"_s, Verb::Reload);
+    command(u"edit", u"Edit"_s, Verb::Edit);
+    command(u"browser", u"Open in browser"_s, Verb::OpenInBrowser);
+    // One id for both, so that a theme places them alike.
+    command(u"away", service.builtIn ? u"Hide"_s : u"Remove"_s, service.builtIn ? Verb::Hide : Verb::Remove);
+    section.groups.append(commands);
+
+    Group background { .id = u"app.background"_s, .title = u"In the background"_s };
+    // A switch that would do nothing is not shown as one.
+    background.items.append(snapshot.settings.notificationsEnabled
+        ? switchItem(u"app.popups"_s, u"Pop-up alerts"_s, service.notifications.desktopEnabled, Verb::AppPopups, id)
+        : factItem(u"app.popups"_s, u"Pop-up alerts"_s, u"off for all apps"_s));
+    background.items.append(switchItem(u"app.unread"_s, u"Unread count on the icon"_s, service.notifications.badgeEnabled, Verb::UnreadCount, id));
+    background.items.append(switchItem(u"app.awake"_s, u"Stay awake for alerts"_s, service.keepAlive, Verb::StayAwake, id,
+        row->state.signedOut ? u"Signed out: no alerts until you sign in."_s
+        : words::hasReminders(service) ? u"Without this, reminders wait while the app sleeps."_s : QString()));
+    background.items.append({ .id = u"app.test"_s, .kind = Kind::Fact, .text = u"Test alert"_s,
+        .command = { .text = u"Send"_s, .action = { Verb::TestAlert, id }, .accessibleName = u"Send a test alert"_s } });
+    section.groups.append(background);
+
+    const QStringList order = format::enabledIds(snapshot.services);
+    const qsizetype place = order.indexOf(id);
+    Group page { .id = u"app.page"_s };
+    page.items.append({ .id = u"app.zoom"_s, .kind = Kind::Stepper, .text = u"Page zoom"_s,
+        .value = QString::number(std::lround(service.zoom * 100)) + u'%',
+        .less = { u"Zoom out"_s, { Verb::Zoom, id, -1 }, service.zoom > format::ZoomMinimum + 0.001 },
+        .more = { u"Zoom in"_s, { Verb::Zoom, id, 1 }, service.zoom < format::ZoomMaximum - 0.001 },
+        .reset = { u"Back to 100%"_s, { Verb::Zoom, id }, std::abs(service.zoom - 1.0) > 0.001 } });
+    page.items.append({ .id = u"app.place"_s, .kind = Kind::Stepper, .text = u"Place in the rail"_s,
+        .value = u"%1 of %2"_s.arg(place + 1).arg(order.size()),
+        .less = { u"Move up"_s, { Verb::Move, id, -1 }, place > 0, u"Move up (Alt+Up)"_s },
+        .more = { u"Move down"_s, { Verb::Move, id, 1 }, place >= 0 && place + 1 < order.size(), u"Move down (Alt+Down)"_s } });
+    section.groups.append(page);
+    return section;
+}
+
+Section Model::appsSection(const HubSnapshot& snapshot)
+{
+    QVector<const ServiceRow*> trouble, awake, asleep, unopened, hidden;
+    QString membership;
+    for (const ServiceRow& row : snapshot.services)
+    {
+        const Condition now = words::condition(row);
+        QVector<const ServiceRow*>& group = now == Condition::Hidden ? hidden : words::isTrouble(now) ? trouble
+            : now == Condition::Asleep ? asleep : now == Condition::NotOpened ? unopened : awake;
+        group.append(&row);
+        // An app whose first measurement arrives counts as a change too, or it would stay at the end.
+        membership += row.service.id + (&group == &trouble ? u":t"_s : &group == &awake ? u":a"_s : u":r"_s) + (row.memoryBytes >= 0 ? u"+ "_s : u" "_s);
+    }
+    if (membership != m_membership)
+    {
+        m_membership = membership;
+        QVector<const ServiceRow*> bySize = trouble + awake;
+        std::ranges::stable_sort(bySize, std::ranges::greater(), [](const ServiceRow* row) { return format::megabytes(row->memoryBytes); });
+        m_rank.clear();
+        for (const ServiceRow* row : std::as_const(bySize)) { m_rank.insert(row->service.id, int(m_rank.size())); }
+    }
+    for (QVector<const ServiceRow*>* group : { &trouble, &awake })
+    {
+        std::ranges::stable_sort(*group, std::ranges::less(), [this](const ServiceRow* row) { return m_rank.value(row->service.id); });
+    }
+
+    Section section { .id = u"apps"_s, .title = u"Apps"_s };
+    int shown = 0;
+    const auto appItem = [&](const ServiceRow& row)
+    {
+        const bool open = row.service.id == snapshot.activeId;
+        const int mb = format::megabytes(row.memoryBytes);
+        shown += std::max(0, mb);
+        const QString name = format::singleLine(row.service.name);
+        Item item { .id = u"apps."_s + row.service.id, .kind = Kind::App, .text = name, .detail = words::reason(row, open),
+                    .value = mb < 0 ? QString() : format::count(mb), .badge = badgeText(row), .badgeText = words::describeBadge(row),
+                    .trouble = words::isTrouble(words::condition(row)), .open = open, .megabytes = mb,
+                    .action = { Verb::Open, row.service.id }, .service = row.service };
+        if (row.state.hasView && !open && !words::mustStayAwake(row))
+        {
+            item.command = { .text = u"Sleep"_s, .action = { Verb::Sleep, row.service.id },
+                             .tip = u"Put "_s + name + (mb < 0 ? u" to sleep: no alerts until you open it"_s
+                                                              : u" to sleep: frees "_s + format::count(mb) + u" MB, no alerts until you open it"_s),
+                             .accessibleName = u"Put "_s + name + u" to sleep"_s };
+        }
+        return item;
+    };
+    const auto restingItem = [&](const ServiceRow& row)
+    {
+        const QString name = format::singleLine(row.service.name);
+        Item item { .id = u"apps."_s + row.service.id, .kind = Kind::RestingApp, .text = name, .badge = badgeText(row), .badgeText = words::describeBadge(row),
+                    .action = { Verb::Open, row.service.id }, .service = row.service };
+        if (!row.service.enabled)
+        {
+            item.action = {}; // It has no place on the page until it is shown again.
+            item.command = { .text = u"Show"_s, .action = { Verb::Show, row.service.id }, .accessibleName = u"Show "_s + name };
+        }
+        return item;
+    };
+    const auto group = [&](const QString& id, const QString& title, const QString& aside, const QVector<const ServiceRow*>& rows, const auto& item)
+    {
+        Group made { .id = u"apps."_s + id, .title = title, .aside = aside };
+        for (const ServiceRow* row : rows) { made.items.append(item(*row)); }
+        return made;
+    };
+
+    if (!trouble.isEmpty()) { section.groups.append(group(u"trouble"_s, u"Not connected"_s, {}, trouble, appItem)); }
+    const bool measured = snapshot.totalMemoryBytes >= 0;
+    Group lit = group(u"awake"_s, awake.isEmpty() ? QString() : u"Awake"_s,
+                      snapshot.settings.memorySaver && !awake.isEmpty() ? u"sleep after %1 min"_s.arg(snapshot.settings.sleepAfterMinutes) : QString(), awake, appItem);
+    if (measured)
+    {
+        // Each figure is rounded by itself; the last one takes the difference, so that the column adds up.
+        const int total = format::megabytes(snapshot.totalMemoryBytes);
+        const int itself = std::max(0, total - shown);
+        lit.items.append({ .id = u"apps.itself"_s, .kind = Kind::App, .text = u"Comms Hub itself"_s, .value = format::count(itself), .megabytes = itself });
+        section.total = format::count(total);
+        section.unit = u"MB in use"_s;
+        section.megabytes = total;
+    }
+    if (!lit.items.isEmpty()) { section.groups.append(lit); }
+    if (!asleep.isEmpty()) { section.groups.append(group(u"asleep"_s, u"Asleep"_s, u"no alerts"_s, asleep, restingItem)); }
+    if (!unopened.isEmpty()) { section.groups.append(group(u"unopened"_s, u"Not opened yet"_s, u"no alerts"_s, unopened, restingItem)); }
+    if (!hidden.isEmpty()) { section.groups.append(group(u"hidden"_s, u"Hidden"_s, {}, hidden, restingItem)); }
+    return section;
+}
+
+Section Model::settingsSection(const HubSnapshot& snapshot) const
+{
+    const Settings& settings = snapshot.settings;
+    Section section { .id = u"settings"_s, .title = u"Settings"_s };
+
+    Group background { .id = u"settings.background"_s, .title = u"In the background"_s,
+        .note = u"Asleep, apps stay signed in but send no alerts. The open app, a call or an unsent message never sleeps."_s };
+    background.items.append(switchItem(u"settings.popups"_s, u"Pop-up alerts, all apps"_s, settings.notificationsEnabled, Verb::AllPopups));
+    background.items.append(switchItem(u"settings.sleep"_s, u"Put idle apps to sleep"_s, settings.memorySaver, Verb::IdleSleep));
+    Item after { .id = u"settings.sleepAfter"_s, .kind = Kind::Choice, .text = u"Sleep after"_s, .enabled = settings.memorySaver, .action = { Verb::SleepAfter } };
+    for (const int minutes : SleepChoices) { after.options.append({ u"%1 min"_s.arg(minutes), minutes }); }
+    after.chosen = indexOf(after.options, settings.sleepAfterMinutes);
+    background.items.append(after);
+    section.groups.append(background);
+
+    Group appearance { .id = u"settings.appearance"_s, .title = u"Appearance"_s };
+    Item colours { .id = u"settings.colours"_s, .kind = Kind::Choice, .text = u"Light or dark"_s, .action = { Verb::Appearance } };
+    colours.options = { { u"System"_s, int(Appearance::System) }, { u"Light"_s, int(Appearance::Light) }, { u"Dark"_s, int(Appearance::Dark) } };
+    colours.chosen = indexOf(colours.options, int(settings.appearance));
+    appearance.items.append(colours);
+    Item theme { .id = u"settings.theme"_s, .kind = Kind::Choice, .text = u"Theme"_s, .options = m_themes, .action = { Verb::Theme } };
+    theme.chosen = indexOf(theme.options, settings.theme);
+    if (m_themes.size() > 1) { appearance.items.append(theme); }
+    if (snapshot.dockSupported)
+    {
+        appearance.items.append({ .id = u"settings.dockHeight"_s, .kind = Kind::Stepper, .text = u"Dock height"_s, .value = u"%1 px"_s.arg(settings.dockHeight),
+            .tip = u"%1 to %2 px"_s.arg(format::DockHeightMinimum).arg(format::DockHeightMaximum),
+            .less = { u"Lower"_s, { Verb::DockHeight, {}, -1 }, settings.dockHeight > format::DockHeightMinimum },
+            .more = { u"Higher"_s, { Verb::DockHeight, {}, 1 }, settings.dockHeight < format::DockHeightMaximum } });
+    }
+    else
+    {
+        appearance.items.append(factItem(u"settings.dockHeight"_s, u"Dock height"_s, snapshot.dockUnavailableReason.isEmpty()
+            ? u"The floating dock is not available on this desktop."_s : format::singleLine(snapshot.dockUnavailableReason)));
+    }
+    appearance.items.append(switchItem(u"settings.titleBar"_s, u"Use the system's title bar"_s, settings.systemTitleBar, Verb::SystemTitleBar));
+    section.groups.append(appearance);
+
+    Group starting { .id = u"settings.starting"_s, .title = u"Starting and closing"_s, .note = words::closing(settings) };
+    starting.items.append(switchItem(u"settings.keepRunning"_s, u"Keep running when closed"_s, settings.closeToTray, Verb::KeepRunning));
+    starting.items.append(snapshot.autostartSupported
+        ? switchItem(u"settings.atLogin"_s, u"Start at login"_s, settings.launchAtLogin, Verb::AtLogin)
+        : factItem(u"settings.atLogin"_s, u"Start at login"_s, u"not available here"_s));
+    starting.items.append(switchItem(u"settings.inTray"_s, u"Start in the tray"_s, settings.startMinimized, Verb::InTray));
+    section.groups.append(starting);
+
+    Group downloads { .id = u"settings.downloads"_s, .note = settings.askWhereToSave ? QString() : u"Downloads go to the Downloads folder."_s };
+    downloads.items.append(switchItem(u"settings.askDownloads"_s, u"Ask where to save downloads"_s, settings.askWhereToSave, Verb::AskDownloads));
+    section.groups.append(downloads);
+
+    const UpdateInfo& update = snapshot.update;
+    Item version { .id = u"settings.version"_s, .kind = Kind::Fact, .text = snapshot.version.isEmpty() ? u"Version"_s : u"Version "_s + snapshot.version,
+                   .detail = words::update(update), .tip = format::singleLine(update.message), .trouble = update.status == UpdateInfo::Status::Failed };
+    version.command = update.status == UpdateInfo::Status::Available
+        ? Command { .text = u"Open release page"_s, .action = { Verb::OpenUpdate } }
+        : Command { .text = u"Check now"_s, .action = { Verb::CheckForUpdates }, .enabled = update.status != UpdateInfo::Status::Checking };
+    section.groups.append({ .id = u"settings.version"_s, .note = format::singleLine(snapshot.engine), .items = { version } });
+    return section;
+}
+
+// ------------------------------------------------------------------------------------------------------------ actions
+
+int stepDockHeight(int height, int direction)
+{
+    constexpr int Step = format::DockHeightStep;
+    const int next = direction > 0 ? (height / Step + 1) * Step : (height - 1) / Step * Step;
+    return std::clamp(next, format::DockHeightMinimum, format::DockHeightMaximum);
+}
+
+bool perform(const Action& action, const HubSnapshot& snapshot, HubActions& actions)
+{
+    const QString& id = action.app;
+    const bool on = action.value.toBool();
+    const auto change = [&](auto edit)
+    {
+        Settings settings = snapshot.settings;
+        edit(settings);
+        if (settings != snapshot.settings) { actions.changeSettings(settings); }
+    };
+    const auto alerts = [&](auto edit)
+    {
+        const ServiceRow* row = snapshot.find(id);
+        if (!row) { return; }
+        NotificationSettings settings = row->service.notifications;
+        edit(settings);
+        actions.setServiceNotifications(id, settings);
+    };
+    switch (action.verb)
+    {
+    case Verb::None:
+    case Verb::Edit:
+    case Verb::Remove: return false;
+    case Verb::Open: actions.selectService(id); break;
+    case Verb::Reload:
+        if (id == snapshot.activeId) { actions.reload(false); }
+        else { actions.reloadService(id); }
+        break;
+    case Verb::OpenInBrowser: actions.openInBrowser(id); break;
+    case Verb::Hide:
+    {
+        // A hidden app is not kept awake either.
+        const ServiceRow* row = snapshot.find(id);
+        if (row && row->service.keepAlive) { actions.setKeepAlive(id, false); }
+        actions.setServiceEnabled(id, false);
+        break;
+    }
+    case Verb::Show: actions.setServiceEnabled(id, true); break;
+    case Verb::Sleep: actions.sleepService(id); break;
+    case Verb::ResetPermissions: actions.resetPermissions(id); break;
+    case Verb::AppPopups: alerts([&](NotificationSettings& settings) { settings.desktopEnabled = on; }); break;
+    case Verb::UnreadCount: alerts([&](NotificationSettings& settings) { settings.badgeEnabled = on; }); break;
+    case Verb::StayAwake: actions.setKeepAlive(id, on); break;
+    case Verb::TestAlert: actions.sendTestAlert(id); break;
+    case Verb::Zoom:
+        if (const ServiceRow* row = snapshot.find(id))
+        {
+            const double next = action.value.isValid() ? format::stepZoom(row->service.zoom, action.value.toInt()) : 1.0;
+            if (std::abs(next - row->service.zoom) > 0.001) { actions.setZoom(id, next); }
+        }
+        break;
+    case Verb::Move:
+        if (const auto order = format::moveAmongVisible(snapshot.services, id, action.value.toInt())) { actions.reorderServices(*order); }
+        break;
+    case Verb::AllPopups: change([&](Settings& settings) { settings.notificationsEnabled = on; }); break;
+    case Verb::IdleSleep: change([&](Settings& settings) { settings.memorySaver = on; }); break;
+    case Verb::SleepAfter: change([&](Settings& settings) { settings.sleepAfterMinutes = action.value.toInt(); }); break;
+    case Verb::Appearance: change([&](Settings& settings) { settings.appearance = static_cast<Appearance>(action.value.toInt()); }); break;
+    case Verb::Theme: change([&](Settings& settings) { settings.theme = action.value.toString(); }); break;
+    case Verb::SystemTitleBar: change([&](Settings& settings) { settings.systemTitleBar = on; }); break;
+    case Verb::DockHeight: change([&](Settings& settings) { settings.dockHeight = stepDockHeight(settings.dockHeight, action.value.toInt()); }); break;
+    case Verb::KeepRunning: change([&](Settings& settings) { settings.closeToTray = on; }); break;
+    case Verb::AtLogin: change([&](Settings& settings) { settings.launchAtLogin = on; }); break;
+    case Verb::InTray: change([&](Settings& settings) { settings.startMinimized = on; }); break;
+    case Verb::AskDownloads: change([&](Settings& settings) { settings.askWhereToSave = on; }); break;
+    case Verb::CheckForUpdates: actions.checkForUpdates(); break;
+    case Verb::OpenUpdate: actions.openUpdatePage(); break;
+    }
+    return true;
+}
+
+} // namespace hub::panel

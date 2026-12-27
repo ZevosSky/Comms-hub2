@@ -8,6 +8,7 @@
 #include "FakeWebView.h"
 
 #include "app/Autostart.h"
+#include "app/DesktopMotion.h"
 #include "app/Downloads.h"
 #include "app/HubApp.h"
 #include "app/LinkOpener.h"
@@ -20,7 +21,10 @@
 #include "app/UpdateChecker.h"
 #include "core/ConfigStore.h"
 #include "ui/Icons.h"
-#include "ui/PageFrame.h"
+#include "ui/Motion.h"
+#include "ui/ThemeHost.h"
+#include "ui/controls/Text.h"
+#include "ui/window/Messages.h"
 
 #include <QApplication>
 #include <QCheckBox>
@@ -30,7 +34,6 @@
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
-#include <QLabel>
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QMessageBox>
@@ -264,11 +267,11 @@ public:
     /** The same without a click. */
     Page* unasked(const QString& id, const QUrl& url, WebView* source = nullptr) { return popup(id, url, source, false); }
 
-    QString message() const { return app->mainWindow()->findChild<StatusPill*>()->text(); }
+    QString message() const { return app->mainWindow()->findChild<Messages*>()->text(); }
     /** Presses the button in the message that is showing. */
     bool pressInMessage(const QString& label) const
     {
-        for (QPushButton* button : app->mainWindow()->findChild<StatusPill*>()->findChildren<QPushButton*>())
+        for (QPushButton* button : app->mainWindow()->findChildren<QPushButton*>())
         {
             if (button->isVisible() && button->text() == label) { button->click(); return true; }
         }
@@ -374,6 +377,42 @@ signals:
 
 private:
     bool m_markup;
+    QDBusConnection m_bus;
+};
+
+/** The settings a desktop tells to programs. */
+class SettingsPortal : public QObject
+{
+    Q_OBJECT
+    Q_CLASSINFO("D-Bus Interface", "org.freedesktop.portal.Settings")
+
+public:
+    SettingsPortal() : m_bus(QDBusConnection::connectToBus(QDBusConnection::SessionBus, u"portal"_s))
+    {
+        m_bus.registerObject(u"/org/freedesktop/portal/desktop"_s, this, QDBusConnection::ExportAllSlots | QDBusConnection::ExportAllSignals);
+        registered = m_bus.registerService(u"org.freedesktop.portal.Desktop"_s);
+    }
+    ~SettingsPortal() override
+    {
+        m_bus.unregisterService(u"org.freedesktop.portal.Desktop"_s);
+        m_bus.unregisterObject(u"/org/freedesktop/portal/desktop"_s);
+        m_bus = QDBusConnection(QString());
+        QDBusConnection::disconnectFromBus(u"portal"_s);
+    }
+
+    bool registered = false;
+    QVariantMap values;
+
+public slots:
+    QDBusVariant Read(const QString&, const QString& key)
+    {
+        return QDBusVariant(QVariant::fromValue(QDBusVariant(values.value(key, 0u)))); // Packed twice, as the real one does.
+    }
+
+signals:
+    void SettingChanged(const QString& group, const QString& key, const QDBusVariant& value);
+
+private:
     QDBusConnection m_bus;
 };
 #endif
@@ -508,6 +547,7 @@ private slots:
     void answersPromptsOnce();
     void promptsIgnoreHastyInput();
     void notifiesOverDBus();
+    void nothingMovesWhereTheDesktopSaysSo();
     void notifierStaysBounded();
 
     // The app
@@ -518,6 +558,7 @@ private slots:
     void livesInTheTray();
     void aTrayThatGoesAwayBringsTheWindowBack();
     void aLateTrayIsUsed();
+    void theTitleBarIsOnTheScreen_data();
     void theTitleBarIsOnTheScreen();
     void theEndOfTheSessionEndsTheApp_data();
     void theEndOfTheSessionEndsTheApp();
@@ -1150,6 +1191,29 @@ void TestAppHub::promptsIgnoreHastyInput()
     QTRY_VERIFY(!box);
 }
 
+void TestAppHub::nothingMovesWhereTheDesktopSaysSo()
+{
+#ifdef COMMSHUB_DBUS
+    if (!QDBusConnection::sessionBus().isConnected()) { QSKIP("needs the dbus-daemon program"); }
+    SettingsPortal portal;
+    QVERIFY(portal.registered);
+    portal.values = { { u"enable-animations"_s, true }, { u"reduced-motion"_s, 1u } };
+    motion::setReduced(false);
+    if (motion::reduced()) { QSKIP("this desktop reduces motion"); }
+    const DesktopMotion desktop;
+    QTRY_VERIFY(motion::reduced());
+    const auto change = [&](const QString& group, const QString& key, const QVariant& value) { emit portal.SettingChanged(group, key, QDBusVariant(value)); };
+    change(u"org.freedesktop.appearance"_s, u"reduced-motion"_s, 0u);
+    QTRY_VERIFY(!motion::reduced());
+    change(u"org.gnome.desktop.interface"_s, u"enable-animations"_s, false);
+    QTRY_VERIFY(motion::reduced());
+    change(u"org.gnome.desktop.interface"_s, u"enable-animations"_s, true);
+    QTRY_VERIFY(!motion::reduced());
+#else
+    QSKIP("built without D-Bus");
+#endif
+}
+
 void TestAppHub::notifiesOverDBus()
 {
 #ifdef COMMSHUB_DBUS
@@ -1305,16 +1369,29 @@ void TestAppHub::aLateTrayIsUsed()
 #endif
 }
 
+void TestAppHub::theTitleBarIsOnTheScreen_data()
+{
+    QTest::addColumn<bool>("system");
+    QTest::newRow("the system's") << true;
+    QTest::newRow("our own") << false;
+}
+
 void TestAppHub::theTitleBarIsOnTheScreen()
 {
+    QFETCH(bool, system);
     if (QGuiApplication::platformName() != "xcb"_L1) { QSKIP("needs a window manager"); }
     const QRect area = QGuiApplication::primaryScreen()->availableGeometry();
     // What a version that did not know about title bars has saved.
-    Fixture hub([&](HubConfig& config) { config.mainWindow = WindowPlacement { area, false }; });
+    Fixture hub([&](HubConfig& config)
+    {
+        config.mainWindow = WindowPlacement { area, false };
+        config.settings.systemTitleBar = system;
+    });
     const auto check = [&](const MainWindow& window)
     {
         QTest::qWait(700); // The window manager has framed it, and its place is saved.
-        if (window.frameGeometry() == window.geometry()) { QSKIP("needs a window manager"); }
+        if (system && window.frameGeometry() == window.geometry()) { QSKIP("needs a window manager"); }
+        if (!system) { QCOMPARE(window.frameGeometry(), window.geometry()); } // Nobody else frames it.
         QVERIFY(window.frameGeometry().top() >= area.top());
         QVERIFY(area.contains(window.geometry()));
     };
@@ -1388,17 +1465,17 @@ void TestAppHub::explainsAPageThatIsOffline()
     Fixture hub;
     const auto shows = [&](const QString& text)
     {
-        return std::ranges::any_of(hub.app->mainWindow()->findChildren<QLabel*>(), [&](const QLabel* label) { return label->isVisible() && label->text().contains(text); });
+        return std::ranges::any_of(hub.app->mainWindow()->findChildren<Label*>(), [&](const Label* label) { return label->isVisible() && label->text().contains(text); });
     };
     hub.page(u"one"_s)->reportFailure(LoadFailure::Network, u"net::ERR_NAME_NOT_RESOLVED"_s);
     Fixture::settle();
     QVERIFY(shows(u"Can't reach one"_s));
-    QVERIFY(shows(u"You seem to be offline. Comms Hub will retry automatically."_s));
+    QVERIFY(shows(u"You seem to be offline. Comms Hub keeps trying."_s));
     QVERIFY(!shows(u"net::"_s));
     hub.app->reload(false);
     hub.page(u"one"_s)->reportFailure(LoadFailure::Other, u"The site sent nothing."_s);
     Fixture::settle();
-    QVERIFY(shows(u"Unable to load one"_s));
+    QVERIFY(shows(u"one didn't load"_s));
     QVERIFY(shows(u"The site sent nothing."_s));
 }
 
@@ -1414,8 +1491,8 @@ void TestAppHub::saysThatSleepingCalendarsStaySilent()
     hub.app->sleepService(u"calendar"_s);
     Fixture::settle();
     QVERIFY(!hub.page(u"calendar"_s));
-    const QString said = hub.app->mainWindow()->findChild<StatusPill*>()->text();
-    QVERIFY2(said.contains(u"reminders"_s) && said.contains(u"Keep alive"_s), qPrintable(said));
+    const QString said = hub.app->mainWindow()->findChild<Messages*>()->text();
+    QVERIFY2(said.contains(u"reminders"_s) && said.contains(u"Stay awake for alerts"_s), qPrintable(said));
 }
 
 void TestAppHub::welcomesUsersOfThePreviousApp()
@@ -1468,7 +1545,7 @@ void TestAppHub::welcomesUsersOfThePreviousApp()
     {
         QCOMPARE(openQuestions().size(), 0); // Nothing is new to them.
         QVERIFY(shown(app, u"calendar"_s) && shown(app, u"tasks"_s));
-        QVERIFY(app.mainWindow()->findChild<StatusPill*>()->text().contains(u"Sign in to each app once"_s));
+        QVERIFY(app.mainWindow()->findChild<Messages*>()->text().contains(u"Sign in to each app once"_s));
     });
 }
 
@@ -1971,7 +2048,7 @@ void TestAppHub::setsUpUploadedIcons()
     QVERIFY(!saved.icon.startsWith("builtin:"_L1));
     // The widgets look where the settings put it, not only the code that is handed the folder.
     QCOMPARE(iconsFolder(), hub.app->config().iconsFolder());
-    QCOMPARE(QColor(servicePixmap(saved, iconsFolder(), 32, 1.0, false).toImage().pixel(16, 16)), QColor(Qt::red));
+    QCOMPARE(QColor(servicePixmap(saved, iconsFolder(), 32, 1.0, {}).toImage().pixel(16, 16)), QColor(Qt::red));
 }
 
 void TestAppHub::countsOnlyOwnNotifications()
@@ -2029,7 +2106,7 @@ void TestAppHub::showsWhereThePageReallyIs()
     QVERIFY(hub.app->snapshot().find(u"one"_s)->pageIsForeign);
     const auto says = [&](QLatin1StringView text)
     {
-        for (const QLabel* label : hub.app->mainWindow()->findChildren<QLabel*>())
+        for (const Label* label : hub.app->mainWindow()->findChildren<Label*>())
         {
             if (label->isVisible() && label->text().contains(text)) { return true; }
         }
@@ -2417,8 +2494,8 @@ void TestAppHub::saysWhenAnOutdatedEngineCannotRestart()
     Fixture hub({}, false, false, [](HubOptions& options) { options.outdatedWarningMs = 1000; });
     const auto told = [&]()
     {
-        const auto* pill = hub.app->mainWindow()->findChild<StatusPill*>();
-        return pill && pill->text().contains(u"security update"_s);
+        const auto* messages = hub.app->mainWindow()->findChild<Messages*>();
+        return messages && messages->text().contains(u"security update"_s);
     };
     hub.updateEngine();
     QTest::qWait(30);
@@ -2527,7 +2604,7 @@ int main(int argc, char** argv)
     {
         QApplication app(argc, argv);
         QApplication::setQuitOnLastWindowClosed(false);
-        applyTheme();
+        const ThemeHost look;
         TestAppHub test;
         result = QTest::qExec(&test, argc, argv);
     }

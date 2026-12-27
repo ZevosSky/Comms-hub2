@@ -7,7 +7,7 @@
 #include "app/SelfTest.h"
 #include "app/SingleInstance.h"
 #include "engine/Engine.h"
-#include "ui/Windows.h"
+#include "ui/ThemeHost.h"
 
 #include <QApplication>
 #include <QCommandLineParser>
@@ -16,6 +16,7 @@
 #include <QMessageBox>
 #include <QSessionManager>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <memory>
@@ -111,6 +112,22 @@ void exitOnSignals(QObject* context)
 }
 #endif
 
+#ifndef Q_OS_WIN
+/**
+ * On a desktop that Qt has no plugin for, its plainest one takes over, and that one can't change between light and dark:
+ * neither this app's windows nor its pages would follow the user's choice. The GNOME one can. True: the variable was set
+ * for this and is not meant for the programs that are started from here.
+ */
+bool choosePlatformTheme()
+{
+    if (qEnvironmentVariableIsSet("QT_QPA_PLATFORMTHEME")) { return false; }
+    const QStringList desktops = qEnvironmentVariable("XDG_CURRENT_DESKTOP").toUpper().split(u':', Qt::SkipEmptyParts);
+    const QStringList known { u"KDE"_s, u"GNOME"_s, u"X-CINNAMON"_s, u"PANTHEON"_s, u"UNITY"_s, u"MATE"_s, u"XFCE"_s, u"LXDE"_s, u"LXQT"_s };
+    const auto isKnown = [&](const QString& desktop) { return known.contains(desktop); };
+    return std::ranges::none_of(desktops, isKnown) && qputenv("QT_QPA_PLATFORMTHEME", "gnome");
+}
+#endif
+
 int failToStart(const QString& message)
 {
     std::fprintf(stderr, "Comms Hub: %s\n", qUtf8Printable(message));
@@ -177,8 +194,14 @@ int main(int argc, char** argv)
 #endif
     if (answeredOnConsole(argc, argv)) { return 0; }
 
+#ifndef Q_OS_WIN
+    const bool themeChosen = choosePlatformTheme();
+#endif
     hub::Engine::prepareProcess(argc, argv);
     QApplication app(argc, argv);
+#ifndef Q_OS_WIN
+    if (themeChosen) { qunsetenv("QT_QPA_PLATFORMTHEME"); }
+#endif
     QCoreApplication::setApplicationName(u"Comms Hub Native"_s);
     QCoreApplication::setApplicationVersion(QStringLiteral(COMMSHUB_VERSION));
     QGuiApplication::setApplicationDisplayName(u"Comms Hub"_s);
@@ -186,7 +209,7 @@ int main(int argc, char** argv)
     // The app lives on in the notification area and in the dock; it ends only through quitRequested.
     QApplication::setQuitOnLastWindowClosed(false);
     QApplication::setWindowIcon(QIcon(u":/icon.png"_s));
-    hub::applyTheme();
+    const hub::ThemeHost look; // Outlives every window: they are gone when runHub() returns.
 
     QCommandLineParser parser;
     const QCommandLineOption hidden(u"hidden"_s);

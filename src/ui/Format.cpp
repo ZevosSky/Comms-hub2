@@ -1,10 +1,10 @@
 /**
  * @file Format.cpp
- * @brief Wording, number formatting and reordering rules of the shell.
+ * @brief See Format.h.
  */
 #include "ui/Format.h"
 
-#include "core/Badges.h"
+#include <QLocale>
 
 #include <algorithm>
 #include <cmath>
@@ -14,22 +14,6 @@ namespace hub::format
 
 namespace
 {
-
-QString protectionLabel(Protection protection)
-{
-    switch (protection)
-    {
-    case Protection::Capture: return QStringLiteral("in a call or sharing");
-    case Protection::Popup: return QStringLiteral("popup open");
-    case Protection::Draft: return QStringLiteral("unsent draft");
-    case Protection::Media: return QStringLiteral("playing media");
-    case Protection::UnloadVeto: return QStringLiteral("unsaved changes");
-    case Protection::None:
-    case Protection::Active:
-    case Protection::KeepAlive: break;
-    }
-    return {};
-}
 
 /** Writes a new visible order back into the full one: hidden ids stay where they are. */
 QStringList mergeVisibleOrder(const QVector<ServiceRow>& rows, const QStringList& visible)
@@ -46,123 +30,14 @@ QStringList mergeVisibleOrder(const QVector<ServiceRow>& rows, const QStringList
 
 } // namespace
 
-bool hasReminders(const Service& service)
+int megabytes(qint64 bytes)
 {
-    return service.id == QStringLiteral("calendar") || service.url.host() == QStringLiteral("calendar.google.com");
+    return bytes < 0 ? -1 : int(std::min<qint64>((bytes + 512 * 1024) / (1024 * 1024), 9'999'999));
 }
 
-Condition condition(const ServiceRow& row)
+QString count(int number)
 {
-    if (!row.service.enabled) { return Condition::Hidden; }
-    switch (row.state.status)
-    {
-    case ServiceStatus::Disabled: return Condition::Hidden;
-    case ServiceStatus::Unloaded:
-    case ServiceStatus::Sleeping: return Condition::Asleep;
-    case ServiceStatus::Loading: return Condition::Loading;
-    case ServiceStatus::Error: return row.state.offline ? Condition::Offline : Condition::Failed;
-    case ServiceStatus::Active:
-    case ServiceStatus::Protected:
-    case ServiceStatus::Idle: break;
-    }
-    return row.state.signedOut ? Condition::SignedOut : Condition::Connected;
-}
-
-ChipTone tone(Condition condition)
-{
-    switch (condition)
-    {
-    case Condition::Connected: return ChipTone::Ok;
-    case Condition::Loading:
-    case Condition::SignedOut:
-    case Condition::Offline: return ChipTone::Warn;
-    case Condition::Failed: return ChipTone::Error;
-    case Condition::Hidden:
-    case Condition::Asleep: break;
-    }
-    return ChipTone::Muted;
-}
-
-QString stateLabel(const ServiceRow& row, const Settings& settings)
-{
-    switch (condition(row))
-    {
-    case Condition::Hidden: return QStringLiteral("Hidden on this device");
-    case Condition::Failed: return QStringLiteral("Load failed");
-    case Condition::Offline: return QStringLiteral("Offline — retrying");
-    case Condition::SignedOut: return QStringLiteral("Signed out");
-    case Condition::Loading: return QStringLiteral("Loading…");
-    case Condition::Asleep:
-        if (row.state.signedOut) { return QStringLiteral("Signed out"); }
-        if (row.state.manuallySlept) { return QStringLiteral("Asleep (put to sleep)"); }
-        return row.state.status == ServiceStatus::Unloaded ? QStringLiteral("Not loaded yet") : QStringLiteral("Sleeping");
-    case Condition::Connected: break;
-    }
-    if (row.state.status == ServiceStatus::Active) { return QStringLiteral("Open now"); }
-    const QString reason = protectionLabel(row.state.protection);
-    if (!reason.isEmpty()) { return QStringLiteral("Kept awake: %1").arg(reason); }
-    if (row.service.keepAlive) { return QStringLiteral("Kept alive"); }
-    if (!settings.memorySaver) { return QStringLiteral("Kept loaded"); }
-    return QStringLiteral("Sleeps after %1 min").arg(settings.sleepAfterMinutes);
-}
-
-QString describeBadge(const ServiceRow& row)
-{
-    if (row.badge <= 0) { return {}; }
-    const QString count = badges::format(row.badge);
-    if (!row.badgeIsAlerts) { return QStringLiteral("%1 unread").arg(count); }
-    return row.badge == 1 ? QStringLiteral("%1 new alert").arg(count) : QStringLiteral("%1 new alerts").arg(count);
-}
-
-QString describe(const ServiceRow& row, bool isActive)
-{
-    QStringList parts;
-    QString suffix;
-    const QString badge = describeBadge(row);
-    if (!badge.isEmpty()) { parts.append(badge); }
-    // Waking a signed-out app leads to its sign-in page, so that is what the user needs to know about it.
-    const bool signedOutAsleep = condition(row) == Condition::Asleep && row.state.signedOut;
-    switch (signedOutAsleep ? Condition::SignedOut : condition(row))
-    {
-    case Condition::Asleep:
-    {
-        const bool neverLoaded = row.state.status == ServiceStatus::Unloaded && !row.state.manuallySlept;
-        parts.append((neverLoaded ? QStringLiteral("not loaded")
-                      : row.state.manuallySlept ? QStringLiteral("put to sleep")
-                                                : QStringLiteral("sleeping"))
-                     + (hasReminders(row.service) ? QStringLiteral(" (alerts and reminders paused)") : QStringLiteral(" (alerts paused)")));
-        if (!isActive) { suffix = neverLoaded ? QStringLiteral(" Click to load.") : QStringLiteral(" Click to wake."); }
-        break;
-    }
-    case Condition::Loading: parts.append(QStringLiteral("loading…")); break;
-    case Condition::Failed:
-        parts.append(QStringLiteral("failed to load"));
-        suffix = QStringLiteral(" Click to open and retry.");
-        break;
-    case Condition::Offline:
-        parts.append(QStringLiteral("offline, retrying"));
-        suffix = QStringLiteral(" Click to open and retry.");
-        break;
-    case Condition::SignedOut:
-        parts.append(QStringLiteral("signed out (no alerts)"));
-        if (!isActive) { suffix = QStringLiteral(" Click to sign in."); }
-        break;
-    case Condition::Hidden:
-    case Condition::Connected: break;
-    }
-    // Joined, not chained arg() calls: a name containing "%1" must stay a name.
-    const QString name = singleLine(row.service.name);
-    const QString head = parts.isEmpty() ? name : name + QStringLiteral(" — ") + parts.join(QStringLiteral(", "));
-    return suffix.isEmpty() ? head : head + u'.' + suffix;
-}
-
-QString memory(qint64 bytes)
-{
-    if (bytes < 0) { return QStringLiteral("—"); }
-    const double megabytes = static_cast<double>(bytes) / (1024.0 * 1024.0);
-    if (megabytes < 1024.0) { return QStringLiteral("%1 MB").arg(std::lround(megabytes)); }
-    const double gigabytes = megabytes / 1024.0;
-    return QStringLiteral("%1 GB").arg(gigabytes, 0, 'f', gigabytes >= 10.0 ? 0 : 1);
+    return QLocale().toString(number);
 }
 
 double stepZoom(double factor, int direction)

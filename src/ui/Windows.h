@@ -1,6 +1,9 @@
 /**
  * @file Windows.h
  * @brief The top-level windows, seen from the app layer.
+ *
+ * Who owns what: the windows own their views (Views.h), the queue of messages and their dialogs. The page in them is
+ * borrowed. The active theme belongs to ThemeHost; a window only listens for its changed().
  */
 #pragma once
 
@@ -10,17 +13,28 @@
 #include <QWidget>
 
 #include <memory>
+#include <optional>
+
+class QIcon;
 
 namespace hub
 {
 
-/** What the page area shows when there is no page, or on top of none. */
+class WebView;
+
+/** What stands where a page would be. */
 struct PagePlaceholder
 {
-    QString title;
-    QString body;
-    QString actionLabel;            ///< Empty: no button. Pressing it calls HubActions::reload(false).
+    enum class Offer { None, Retry, Add };
+
+    QString title {};
+    QString body {};
+    Offer offer = Offer::None;          ///< The main button. Retry calls HubActions::reload(false), Add opens the dialog.
+    QString error {};                   ///< As the engine says it, small. Page-controlled at worst: plain text.
+    QString address {};
     bool busy = false;
+    std::optional<Service> service {};  ///< For the icon, the colour and "Open in browser" beside Retry.
+    bool operator==(const PagePlaceholder&) const = default;
 };
 
 /** Anything that can host the selected page. A page widget is borrowed: hosts un-parent it, never delete it. */
@@ -29,16 +43,16 @@ class PageHost
 public:
     virtual ~PageHost() = default;
     virtual void showPage(QWidget* page) = 0;                         ///< Null clears it.
-    virtual void showPlaceholder(const PagePlaceholder& content) = 0;
+    virtual void showPlaceholder(const PagePlaceholder& content) = 0; ///< An empty title: nothing is chosen.
     virtual void render(const HubSnapshot& snapshot) = 0;
-    /** Announced to screen readers, fades out. One with a button stays longer. */
+    /** Announced to screen readers, goes by itself. One with a button stays longer. */
     virtual void showStatus(const QString& text, Tone tone, const StatusAction& action = {}) = 0;
     virtual void openFind() = 0;
     virtual void setFindResult(int active, int total) = 0;
     virtual void editService(const QString& id) = 0;                  ///< Empty id: add a new app.
 };
 
-/** Full window: rail, optional settings sidebar, title row, page. */
+/** Full window: title bar, rail, optional panel, page. */
 class MainWindow : public QWidget, public PageHost
 {
     Q_OBJECT
@@ -48,6 +62,8 @@ public:
     using PageHost::render;                   ///< QWidget has a render() as well.
     virtual void toggleSidebar() = 0;
     virtual bool isSidebarOpen() const = 0;   ///< In a narrow window this differs from the saved setting.
+    /** Whether a window with these settings draws its own title bar here, before there is one. */
+    static bool drawsOwnTitleBar(const Settings& settings);
 
 signals:
     void sidebarToggled(bool open);
@@ -103,8 +119,5 @@ private:
 
 /** Icon for a service: resource, icons-folder file, or a letter tile when missing. Cached by icon and size, bounded. */
 QIcon serviceIcon(const Service& service, const QString& iconsFolder);
-
-/** Palette, font and style sheet. Call once after QApplication. */
-void applyTheme();
 
 } // namespace hub

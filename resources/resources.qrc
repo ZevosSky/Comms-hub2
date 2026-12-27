@@ -11,6 +11,9 @@
         <file>icons/calendar.svg</file>
         <file>icons/tasks.svg</file>
         <file>icons/globe.svg</file>
+        <file>fonts/HankenGrotesk-Light.ttf</file>
+        <file>fonts/HankenGrotesk-Regular.ttf</file>
+        <file>fonts/HankenGrotesk-SemiBold.ttf</file>
         <file>guest.js</file>
     </qresource>
 </RCC>

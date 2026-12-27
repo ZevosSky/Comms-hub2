@@ -1,0 +1,73 @@
+/**
+ * @file TextBlock.cpp
+ * @brief See TextBlock.h.
+ */
+#include "ui/controls/TextBlock.h"
+
+#include <QFontMetricsF>
+#include <QPainter>
+#include <QTextLayout>
+
+#include <algorithm>
+
+namespace hub::textblock
+{
+
+namespace
+{
+
+/** Calls line(text, width, index) for each line. */
+template <typename Line>
+void breakLines(const QString& text, const QFont& font, double width, int maximum, Line line)
+{
+    const QFontMetricsF metrics(font);
+    // By far the usual case, and the only one that needs no layout.
+    if (metrics.horizontalAdvance(text) <= width || maximum <= 1)
+    {
+        const QString whole = metrics.elidedText(text, Qt::ElideRight, width);
+        line(whole, metrics.horizontalAdvance(whole), 0);
+        return;
+    }
+    QTextLayout layout(text, font);
+    QTextOption option;
+    option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+    layout.setTextOption(option);
+    layout.beginLayout();
+    for (int index = 0; index < maximum; ++index)
+    {
+        QTextLine next = layout.createLine();
+        if (!next.isValid()) { break; }
+        next.setLineWidth(std::max(1.0, width));
+        const bool cut = index + 1 == maximum && next.textStart() + next.textLength() < text.size();
+        const QString part = cut ? metrics.elidedText(text.mid(next.textStart()), Qt::ElideRight, width)
+                                 : text.mid(next.textStart(), next.textLength()).trimmed();
+        line(part, metrics.horizontalAdvance(part), index);
+    }
+    layout.endLayout();
+}
+
+} // namespace
+
+Extent measure(const QString& text, const QFont& font, double width, int maximum)
+{
+    Extent extent;
+    breakLines(text, font, width, maximum, [&extent](const QString&, double wide, int index)
+    {
+        extent.lines = index + 1;
+        extent.lastWidth = wide;
+        extent.width = std::max(extent.width, wide);
+    });
+    return extent;
+}
+
+void paint(QPainter& painter, const QRectF& rect, const QString& text, const QFont& font, int lineHeight, Qt::Alignment align, int maximum)
+{
+    painter.setFont(font);
+    breakLines(text, font, rect.width(), maximum, [&](const QString& part, double, int index)
+    {
+        painter.drawText(QRectF(rect.left(), rect.top() + index * lineHeight, rect.width(), lineHeight),
+                         int(Qt::AlignVCenter | align | Qt::TextSingleLine), part);
+    });
+}
+
+} // namespace hub::textblock

@@ -1,0 +1,369 @@
+/**
+ * @file ServiceList.cpp
+ * @brief See ServiceList.h. Reordering moves nothing until the drop: a marker shows where the app would land.
+ */
+#include "ui/window/ServiceList.h"
+
+#include "ui/Format.h"
+
+#include <QApplication>
+#include <QContextMenuEvent>
+#include <QKeyEvent>
+#include <QMenu>
+#include <QPainter>
+
+#include <algorithm>
+
+namespace hub
+{
+
+namespace
+{
+
+constexpr int DragLeaveSlack = 60; // Letting go this far beside the list cancels the drag.
+
+} // namespace
+
+ServiceList::ServiceList(HubActions& actions, QWidget* parent)
+    : QWidget(parent), m_actions(actions), m_plate(new Tween(this, [this](double) { update(); })), m_pulse(new QVariantAnimation(this))
+{
+    setAccessibleName(QStringLiteral("Apps"));
+    setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+    m_pulse->setStartValue(0.0);
+    m_pulse->setKeyValueAt(0.5, 1.0);
+    m_pulse->setEndValue(0.0);
+    m_pulse->setDuration(900);
+    m_pulse->setLoopCount(-1);
+    connect(m_pulse, &QVariantAnimation::valueChanged, this, [this]
+    {
+        for (AppTile* tile : std::as_const(m_tiles)) { if (tile->tile().loading) { tile->update(); } }
+    });
+}
+
+int ServiceList::pitch()
+{
+    return theme::current().measure(theme::measures().tile);
+}
+
+QSize ServiceList::sizeHint() const
+{
+    return { pitch(), count() * pitch() };
+}
+
+int ServiceList::unreadBetween(int top, int bottom) const
+{
+    int unread = 0;
+    for (const AppTile* tile : m_tiles)
+    {
+        const int y = tile->geometry().center().y();
+        const ServiceRow* row = y >= top && y < bottom ? m_snapshot.find(tile->id()) : nullptr;
+        if (row) { unread += std::max(0, row->badge); }
+    }
+    return unread;
+}
+
+void ServiceList::render(const HubSnapshot& snapshot)
+{
+    m_snapshot = snapshot;
+    bool changed = false;
+    bool counted = false;
+    qsizetype position = 0;
+    const QVector<rail::Tile> tiles = rail::tiles(snapshot);
+    for (const rail::Tile& tile : tiles)
+    {
+        const auto begin = m_tiles.begin() + position;
+        const auto found = std::find_if(begin, m_tiles.end(), [&tile](const AppTile* made) { return made->id() == tile.service.id; });
+        if (found == m_tiles.end())
+        {
+            auto* made = new AppTile(*this, tile);
+            connect(made, &QPushButton::clicked, this, [this, made] { emit activated(made->id()); });
+            m_tiles.insert(position, made);
+            made->show();
+            changed = true;
+        }
+        else if (found != begin)
+        {
+            std::rotate(begin, found, found + 1);
+            changed = true;
+        }
+        counted = counted || m_tiles.at(position)->tile().badge != tile.badge;
+        m_tiles.at(position)->render(tile);
+        ++position;
+    }
+    if (position < m_tiles.size())
+    {
+        for (qsizetype index = position; index < m_tiles.size(); ++index)
+        {
+            AppTile* tile = m_tiles.at(index);
+            if (tile == m_dragged) { cancelDrag(); }
+            tile->hide();
+            tile->deleteLater(); // It may be handling the very click that removed it.
+        }
+        m_tiles.resize(position);
+        changed = true;
+    }
+    if (changed)
+    {
+        updateGeometry();
+        placeTiles();
+        update();
+    }
+    movePlate(!changed);
+    setTabStop();
+    runPulse();
+    if (changed || counted) { emit contentChanged(); }
+}
+
+void ServiceList::placeTiles()
+{
+    for (qsizetype index = 0; index < m_tiles.size(); ++index) { m_tiles.at(index)->setGeometry(0, int(index) * pitch(), width(), pitch()); }
+}
+
+void ServiceList::movePlate(bool animated)
+{
+    const auto open = std::ranges::find_if(m_tiles, [](const AppTile* tile) { return tile->tile().open; });
+    const int at = open == m_tiles.end() ? -1 : int(open - m_tiles.begin());
+    if (at == m_open) { return; }
+    const bool moves = animated && m_open >= 0 && at >= 0;
+    m_open = at;
+    if (moves) { m_plate->go(at, theme::current().motion().slide, theme::current().motion().out); }
+    else { m_plate->jump(at); }
+    update();
+}
+
+void ServiceList::runPulse()
+{
+    const bool loading = isVisible() && !motion::reduced() && std::ranges::any_of(m_tiles, [](const AppTile* tile) { return tile->tile().loading; });
+    if (loading == (m_pulse->state() == QAbstractAnimation::Running)) { return; }
+    if (loading) { m_pulse->start(); }
+    else { m_pulse->stop(); }
+}
+
+void ServiceList::setTabStop()
+{
+    // One Tab stop for the whole list; the arrow keys move inside it.
+    AppTile* stop = m_tiles.isEmpty() ? nullptr : m_tiles.front();
+    for (AppTile* tile : std::as_const(m_tiles))
+    {
+        if (tile->hasFocus()) { stop = tile; break; }
+        if (tile->tile().open) { stop = tile; }
+    }
+    for (AppTile* tile : std::as_const(m_tiles))
+    {
+        const Qt::FocusPolicy policy = tile == stop ? Qt::TabFocus : Qt::NoFocus;
+        if (tile->focusPolicy() != policy) { tile->setFocusPolicy(policy); }
+    }
+}
+
+void ServiceList::focusOpenApp()
+{
+    const auto stop = std::ranges::find_if(m_tiles, [](const AppTile* tile) { return tile->focusPolicy() == Qt::TabFocus; });
+    if (stop != m_tiles.end()) { (*stop)->setFocus(Qt::TabFocusReason); }
+}
+
+void ServiceList::resizeEvent(QResizeEvent*)
+{
+    placeTiles();
+}
+
+void ServiceList::showEvent(QShowEvent*)
+{
+    runPulse();
+}
+
+void ServiceList::hideEvent(QHideEvent*)
+{
+    cancelDrag();
+    runPulse();
+}
+
+void ServiceList::paintEvent(QPaintEvent*)
+{
+    QPainter painter(this);
+    if (m_open >= 0 && m_open < m_tiles.size())
+    {
+        const Service service = m_tiles.at(m_open)->tile().service;
+        theme::current().paintPlate(painter, QRectF(0, m_plate->value() * pitch(), width(), pitch()), { .chosen = true }, &service);
+    }
+    if (!m_dragged || m_dropIndex < 0) { return; }
+    // The marker sits in the gap where the app would land, counted without the dragged tile.
+    int gap = m_dropIndex;
+    if (gap >= m_tiles.indexOf(m_dragged)) { ++gap; }
+    const double y = std::clamp(gap * pitch() - 1.5, 0.0, height() - 3.0);
+    theme::fillRounded(painter, QRectF(12, y, width() - 24, 3), 2, theme::colours().ink);
+}
+
+void ServiceList::beginDrag(AppTile* tile)
+{
+    if (m_tiles.size() < 2) { return; }
+    m_dragged = tile;
+    m_dropIndex = -1;
+    tile->setDragged(true);
+}
+
+void ServiceList::moveDrag(QPoint position)
+{
+    if (!m_dragged) { return; }
+    const bool beside = position.x() < -DragLeaveSlack || position.x() > width() + DragLeaveSlack;
+    int index = 0;
+    for (const AppTile* tile : std::as_const(m_tiles))
+    {
+        if (tile != m_dragged && position.y() > tile->geometry().center().y()) { ++index; }
+    }
+    const int next = beside || index == m_tiles.indexOf(m_dragged) ? -1 : index;
+    if (next != m_dropIndex)
+    {
+        m_dropIndex = next;
+        update();
+    }
+    emit revealRequested(QRect(0, position.y() - 40, width(), 80));
+}
+
+void ServiceList::endDrag()
+{
+    if (!m_dragged) { return; }
+    const QString id = m_dragged->id();
+    const int index = m_dropIndex;
+    cancelDrag();
+    if (index < 0) { return; }
+    if (const auto order = format::dropAmongVisible(m_snapshot.services, id, index)) { m_actions.reorderServices(*order); }
+}
+
+void ServiceList::cancelDrag()
+{
+    if (!m_dragged) { return; }
+    m_dragged->setDragged(false);
+    m_dragged = nullptr;
+    m_dropIndex = -1;
+    update();
+}
+
+bool ServiceList::handleKey(AppTile* tile, QKeyEvent* event)
+{
+    const Qt::KeyboardModifiers modifiers = event->modifiers() & ~Qt::KeypadModifier;
+    const bool up = event->key() == Qt::Key_Up;
+    const bool down = event->key() == Qt::Key_Down;
+    if (modifiers == Qt::AltModifier && (up || down))
+    {
+        // The tile moves with its app, so it keeps the focus after the new order is drawn.
+        if (const auto order = format::moveAmongVisible(m_snapshot.services, tile->id(), up ? -1 : 1)) { m_actions.reorderServices(*order); }
+        return true;
+    }
+    if (modifiers != Qt::NoModifier) { return false; }
+    const qsizetype last = m_tiles.size() - 1;
+    qsizetype target = m_tiles.indexOf(tile);
+    if (up) { --target; }
+    else if (down) { ++target; }
+    else if (event->key() == Qt::Key_Home) { target = 0; }
+    else if (event->key() == Qt::Key_End) { target = last; }
+    else { return false; }
+    AppTile* next = m_tiles.at(std::clamp<qsizetype>(target, 0, last));
+    next->setFocus(Qt::TabFocusReason);
+    setTabStop();
+    emit revealRequested(next->geometry());
+    return true;
+}
+
+void ServiceList::showMenu(AppTile* tile, const QPoint& globalPosition)
+{
+    const QVector<rail::MenuEntry> entries = rail::menu(m_snapshot, tile->id());
+    if (entries.isEmpty()) { return; }
+    // popup() returns at once. The menu is a child, and every handler has the list as context: if the window goes while
+    // the menu is open, both go with it.
+    auto* menu = new QMenu(this);
+    menu->setAttribute(Qt::WA_DeleteOnClose);
+    menu->setAccessibleName(format::singleLine(tile->tile().service.name));
+    for (const rail::MenuEntry& entry : entries)
+    {
+        if (entry.text.isEmpty()) { menu->addSeparator(); continue; }
+        QAction* action = menu->addAction(entry.text, this, [this, what = entry.action] { emit triggered(what); });
+        action->setEnabled(entry.enabled);
+        if (entry.checked)
+        {
+            action->setCheckable(true);
+            action->setChecked(*entry.checked);
+        }
+    }
+    menu->popup(globalPosition);
+}
+
+// --------------------------------------------------------------------------------------------------------------- tile
+
+AppTile::AppTile(ServiceList& list, const rail::Tile& tile) : ShellButton(&list), m_list(list), m_tile(tile)
+{
+    setFocusPolicy(Qt::NoFocus);
+    setCursor(Qt::PointingHandCursor);
+    setTexts(tile.description, tile.description);
+}
+
+void AppTile::render(const rail::Tile& tile)
+{
+    if (m_tile == tile) { return; }
+    m_tile = tile;
+    setTexts(tile.description, tile.description);
+    update();
+}
+
+void AppTile::setDragged(bool dragged)
+{
+    m_dragged = dragged;
+    setDown(false);
+    setCursor(dragged ? Qt::ClosedHandCursor : Qt::PointingHandCursor);
+    update();
+}
+
+void AppTile::paintEvent(QPaintEvent*)
+{
+    const Theme& theme = theme::current();
+    ControlState state = controlState();
+    QPainter painter(this);
+    if (m_dragged) { painter.setOpacity(0.4); }
+    // The plate of the open app is the list's, because it moves; this is the one of a pointed or focused tile.
+    if (!m_tile.open || state.focus) { theme.paintPlate(painter, rect(), state, &m_tile.service); }
+    state.chosen = m_tile.open;
+    theme.paintTile(painter, rect(), m_tile, state, m_list.m_pulse->state() == QAbstractAnimation::Running ? m_list.m_pulse->currentValue().toDouble() : 0.0);
+}
+
+void AppTile::mousePressEvent(QMouseEvent* event)
+{
+    if (event->button() == Qt::LeftButton) { m_pressedAt = event->position().toPoint(); }
+    ShellButton::mousePressEvent(event);
+}
+
+void AppTile::mouseMoveEvent(QMouseEvent* event)
+{
+    if (event->buttons() == Qt::LeftButton)
+    {
+        const QPoint position = event->position().toPoint();
+        if (!m_dragged && (position - m_pressedAt).manhattanLength() >= QApplication::startDragDistance()) { m_list.beginDrag(this); }
+        if (m_dragged)
+        {
+            m_list.moveDrag(mapToParent(position));
+            return;
+        }
+    }
+    ShellButton::mouseMoveEvent(event);
+}
+
+void AppTile::mouseReleaseEvent(QMouseEvent* event)
+{
+    if (m_dragged)
+    {
+        m_list.endDrag(); // Not a click: the base class must not see it.
+        return;
+    }
+    ShellButton::mouseReleaseEvent(event);
+}
+
+void AppTile::keyPressEvent(QKeyEvent* event)
+{
+    if (!m_list.handleKey(this, event)) { ShellButton::keyPressEvent(event); }
+}
+
+void AppTile::contextMenuEvent(QContextMenuEvent* event)
+{
+    const bool keyboard = event->reason() == QContextMenuEvent::Keyboard;
+    m_list.showMenu(this, keyboard ? mapToGlobal(QPoint(width(), height() / 2)) : event->globalPos());
+}
+
+} // namespace hub

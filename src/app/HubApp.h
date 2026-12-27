@@ -32,6 +32,7 @@ namespace hub
 {
 
 class ConfigStore;
+class DesktopMotion;
 class Downloads;
 class LinkOpener;
 class MemoryStats;
@@ -56,7 +57,7 @@ struct HubOptions
     int trayGuardMs = 30000;                 ///< How often a window hidden in the tray checks that the tray still exists.
     /** False for tests and for the self-test: no tray, notifications, taskbar badge, login item or update check. */
     bool desktopIntegration = true;
-    bool standardProfile = false;            ///< Not a test folder: "Launch at login" and the automatic update check apply.
+    bool standardProfile = false;            ///< Not a test folder: "Start at login" and the automatic update check apply.
     std::function<bool(const QUrl&)> launch; ///< Hands a link to the system. Empty: QDesktopServices.
     int quietCheckMs = 60000;                ///< How often an outdated engine looks for a quiet moment to restart.
     int outdatedWarningMs = 24 * 60 * 60 * 1000; ///< After this long without one the user is told.
@@ -189,7 +190,6 @@ private:
     void onTrayReady(bool available);
     void followLoginItem();                  ///< The switch shows what the system will really do.
     void welcomeFromElectron();              ///< On the one start that copied the old app's settings.
-    QString asleepMessage(const Service& service) const;
 
     // Reactions
     void onConfigChanged();
@@ -240,6 +240,7 @@ private:
     std::unique_ptr<TaskbarBadge> m_taskbar;
     std::unique_ptr<UpdateChecker> m_updates;
     std::unique_ptr<WakeWatcher> m_wake;
+    std::unique_ptr<DesktopMotion> m_motion;
     std::unique_ptr<MemoryStats> m_memory;
     std::unique_ptr<ServiceManager> m_manager;
     std::unique_ptr<MainWindow> m_main;

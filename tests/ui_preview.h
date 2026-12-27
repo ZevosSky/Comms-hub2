@@ -73,6 +73,44 @@ inline hub::HubSnapshot sample()
     return snapshot;
 }
 
+/** The apps and figures of the designed pictures, for comparing them with what is drawn here. */
+inline hub::HubSnapshot mockup()
+{
+    using hub::ServiceStatus;
+    constexpr qint64 mega = 1024 * 1024;
+    hub::HubSnapshot snapshot;
+    const auto add = [&](const char* id, const char* name, const char* url, ServiceStatus status, int megabytes, int badge)
+    {
+        const QString key = QString::fromLatin1(id);
+        hub::ServiceRow entry = row(key, QString::fromLatin1(name), QString::fromLatin1(url), QStringLiteral("builtin:") + key, status);
+        entry.service.builtIn = true;
+        entry.memoryBytes = megabytes * mega;
+        entry.badge = badge;
+        entry.state.hasView = megabytes > 0;
+        snapshot.services.append(entry);
+    };
+    add("gmail", "Gmail", "https://mail.google.com/", ServiceStatus::Active, 151, 0);
+    add("calendar", "Calendar", "https://calendar.google.com/", ServiceStatus::Protected, 99, 0);
+    add("tasks", "Tasks", "https://tasks.google.com/", ServiceStatus::Sleeping, 0, 0);
+    add("discord", "Discord", "https://discord.com/app", ServiceStatus::Idle, 233, 12);
+    add("messenger", "Messenger", "https://www.messenger.com/", ServiceStatus::Sleeping, 0, 0);
+    add("slack", "Slack", "https://app.slack.com/client", ServiceStatus::Idle, 193, 3);
+    add("teams", "Teams", "https://teams.microsoft.com/", ServiceStatus::Unloaded, 0, 0);
+    snapshot.services[0].service.keepAlive = true;
+    snapshot.services[0].state.canGoBack = true;
+    snapshot.services[1].service.keepAlive = true;
+    snapshot.services[1].state.protection = hub::Protection::KeepAlive;
+    snapshot.activeId = QStringLiteral("gmail");
+    snapshot.settings.activeServiceId = snapshot.activeId;
+    snapshot.totalMemoryBytes = 794 * mega;
+    snapshot.shellMemoryBytes = 118 * mega;
+    snapshot.update.status = hub::UpdateInfo::Status::UpToDate;
+    snapshot.dockSupported = true;
+    snapshot.version = QStringLiteral("1.3.12");
+    snapshot.engine = QStringLiteral("Chromium 140");
+    return snapshot;
+}
+
 /** Records every call and applies the ones that change the snapshot, drawing at once like the real app may. */
 class Application : public hub::HubActions
 {

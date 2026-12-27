@@ -630,7 +630,7 @@ QString SelfTest::countsNotification()
 
 QString SelfTest::measuresMemory()
 {
-    // Measured only while the sidebar shows the figures, and a small screen makes a window that starts without it.
+    // Measured only while the panel shows the figures, and a small screen makes a window that starts without it.
     for (QWidget* widget : QApplication::topLevelWidgets())
     {
         MainWindow* window = qobject_cast<MainWindow*>(widget);

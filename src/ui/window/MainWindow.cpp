@@ -1,0 +1,433 @@
+/**
+ * @file MainWindow.cpp
+ * @brief The full window: title bar, rail, panel and the page of the selected app.
+ *
+ * It places its parts itself, because the page slides over the panel and is resized once for each movement. Three of the
+ * parts are views of the active theme, made again by remake(); the page frame stays and only changes what is around the
+ * page.
+ */
+#include "core/Geometry.h"
+#include "ui/Format.h"
+#include "ui/ThemeHost.h"
+#include "ui/Windows.h"
+#include "ui/dialogs/Questions.h"
+#include "ui/dialogs/ServiceDialog.h"
+#include "ui/window/Messages.h"
+#include "ui/window/PageFrame.h"
+#include "ui/window/WindowFrame.h"
+
+#include <QCloseEvent>
+#include <QMouseEvent>
+#include <QPainter>
+#include <QTimer>
+
+#include <utility>
+
+namespace hub
+{
+
+namespace
+{
+
+constexpr int PlacementDelayMs = 400;
+constexpr int NarrowWidth = 1000;                           // Below it the panel starts closed and its state is not saved.
+
+QVector<panel::Option> themeOptions()
+{
+    QVector<panel::Option> options;
+    for (const ThemeEntry& entry : ThemeHost::instance().themes()) { options.append({ entry.name, entry.id }); }
+    return options;
+}
+
+class MainWindowImpl final : public MainWindow
+{
+public:
+    explicit MainWindowImpl(HubActions& actions)
+        : m_actions(actions), m_messages(new Messages(this)),
+          m_frame(new WindowFrame(this, { [this](QPoint at) { return hit(at); },
+                                          [this](bool over, bool down) { m_title->setMaximizeState(over, down); }, [this] { toggleMaximized(); } })),
+          m_spread(new Tween(this, [this](double) { place(); }))
+    {
+        setWindowTitle(QStringLiteral("Comms Hub"));
+        setMinimumSize(geometry::MainMinimum);
+        resize(geometry::MainDefault);
+        setAttribute(Qt::WA_OpaquePaintEvent);
+
+        m_pages = new PageFrame(actions, QStringLiteral("Choose an app on the left"), this);
+        m_pages->area().setFocus();                         // Not the first button: a focus ring nobody asked for looks like a fault.
+        makeViews();
+        connect(m_pages, &PageFrame::findToggled, this, [this] { renderTitle(); });
+        connect(&m_pages->area(), &PageArea::addRequested, this, [this] { editService(QString()); });
+        connect(m_messages, &Messages::changed, this, [this] { m_title->showMessage(m_messages->current()); });
+        connect(&ThemeHost::instance(), &ThemeHost::changed, this, [this] { remake(); });
+        connect(m_frame, &WindowFrame::unavailable, this, [this]
+        {
+            m_frameRefused = true;
+            QMetaObject::invokeMethod(this, [this] { useOwnFrame(); }, Qt::QueuedConnection);
+        });
+
+        m_placementTimer.setSingleShot(true);
+        m_placementTimer.setInterval(PlacementDelayMs);
+        connect(&m_placementTimer, &QTimer::timeout, this, [this]
+        {
+            // Minimised and full-screen bounds are not what the user wants back next launch.
+            if (isVisible() && !isMinimized() && !isFullScreen())
+            {
+                emit placementChanged(isMaximized() ? normalGeometry() : geometry(), isMaximized());
+            }
+        });
+    }
+
+    ~MainWindowImpl() override
+    {
+        m_pages->area().showPage(nullptr);                  // Borrowed: give it back before any child is destroyed.
+    }
+
+    void showPage(QWidget* page) override
+    {
+        m_pages->area().showPage(page);
+        renderTitle();
+    }
+
+    void showPlaceholder(const PagePlaceholder& content) override
+    {
+        m_pages->area().showPlaceholder(content);
+        renderTitle();
+    }
+
+    void showStatus(const QString& text, Tone tone, const StatusAction& action) override { m_messages->show(text, tone, action); }
+    void openFind() override { m_pages->openFind(); }
+    void setFindResult(int active, int total) override { m_pages->setFindResult(active, total); }
+
+    void render(const HubSnapshot& snapshot) override
+    {
+        m_snapshot = snapshot;
+        const bool first = !std::exchange(m_rendered, true);
+        if (first || m_ownFrameWanted != !m_snapshot.settings.systemTitleBar)
+        {
+            m_ownFrameWanted = !m_snapshot.settings.systemTitleBar;
+            m_frameRefused = false;                         // Asked for anew, so tried anew.
+            if (first) { useOwnFrame(); }
+            else { QMetaObject::invokeMethod(this, [this] { useOwnFrame(); }, Qt::QueuedConnection); } // Not under the click on the switch.
+        }
+        m_rail->render(m_snapshot);
+        m_pages->render(m_snapshot);
+        syncPanel();
+        if (m_model && m_panel && m_model->update(m_snapshot)) { m_panel->render(m_model->content()); }
+        renderTitle();
+        if (m_dialog) { m_dialog->render(m_snapshot); }
+    }
+
+    void editService(const QString& id) override
+    {
+        if (m_dialog)
+        {
+            // Never throw away what the user typed; bring the open dialog forward instead.
+            m_dialog->raise();
+            m_dialog->activateWindow();
+            return;
+        }
+        const ServiceRow* row = id.isEmpty() ? nullptr : m_snapshot.find(id);
+        if (!id.isEmpty() && !row) { return; }
+        m_dialog = new ServiceDialog(m_actions, row, this);
+        m_dialog->open();
+    }
+
+    bool isSidebarOpen() const override { return m_model.has_value(); }
+
+    void toggleSidebar() override
+    {
+        if (m_narrow)
+        {
+            // Too little room to keep it open for good: this choice lasts for the session and is not saved.
+            m_sessionOpen = !m_sessionOpen;
+            syncPanel();
+            return;
+        }
+        Settings settings = m_snapshot.settings;
+        settings.sidebarCollapsed = !settings.sidebarCollapsed;
+        m_actions.changeSettings(settings);
+    }
+
+protected:
+    void closeEvent(QCloseEvent* event) override
+    {
+        event->ignore();
+        emit closeRequested();
+    }
+
+    void showEvent(QShowEvent* event) override
+    {
+        MainWindow::showEvent(event);
+        m_frame->place();                                   // Only now is there a window to ask the system about.
+    }
+
+    void resizeEvent(QResizeEvent* event) override
+    {
+        MainWindow::resizeEvent(event);
+        syncPanel();
+        place();
+        m_placementTimer.start();
+    }
+
+    void moveEvent(QMoveEvent* event) override
+    {
+        MainWindow::moveEvent(event);
+        m_placementTimer.start();
+    }
+
+    void changeEvent(QEvent* event) override
+    {
+        MainWindow::changeEvent(event);
+        if (event->type() == QEvent::WindowStateChange)
+        {
+            m_placementTimer.start();
+            m_frame->place();
+        }
+        if (event->type() == QEvent::WindowStateChange || event->type() == QEvent::ActivationChange) { renderTitle(); }
+    }
+
+    // What the title bar does not use itself arrives here.
+    void mousePressEvent(QMouseEvent* event) override
+    {
+        if (!m_frame->pressed(event)) { MainWindow::mousePressEvent(event); }
+    }
+    void mouseMoveEvent(QMouseEvent* event) override
+    {
+        if (!m_frame->moved(event)) { MainWindow::mouseMoveEvent(event); }
+    }
+    void mouseDoubleClickEvent(QMouseEvent* event) override
+    {
+        if (!m_frame->doubleClicked(event)) { MainWindow::mouseDoubleClickEvent(event); }
+    }
+    bool nativeEvent(const QByteArray& type, void* message, qintptr* result) override
+    {
+        return m_frame->nativeEvent(message, result) || MainWindow::nativeEvent(type, message, result);
+    }
+
+    void paintEvent(QPaintEvent*) override
+    {
+        QPainter(this).fillRect(rect(), theme::colours().frame);
+    }
+
+private:
+    // -------------------------------------------------------------------------------------------------------- views
+
+    void makeViews()
+    {
+        const Theme& theme = theme::current();
+        m_title = theme.createTitleBar(this);
+        connect(m_title.get(), &TitleBarView::triggered, this, [this](TitleCommand command) { run(command); });
+        connect(m_title.get(), &TitleBarView::messageAccepted, m_messages, &Messages::accept);
+        connect(m_title.get(), &TitleBarView::messageDismissed, m_messages, &Messages::dismiss);
+        m_rail = theme.createRail(m_actions, this);
+        connect(m_rail.get(), &RailView::activated, this, [this](const QString& id) { m_actions.selectService(id); });
+        connect(m_rail.get(), &RailView::addRequested, this, [this] { editService(QString()); });
+        connect(m_rail.get(), &RailView::settingsRequested, this, [this] { toggleSidebar(); });
+        connect(m_rail.get(), &RailView::triggered, this, [this](const panel::Action& action) { perform(action); });
+        m_title->show();
+        m_rail->show();
+    }
+
+    void makePanel()
+    {
+        m_panel = theme::current().createPanel(this);
+        connect(m_panel.get(), &PanelView::triggered, this, [this](const panel::Action& action) { perform(action); });
+        connect(m_panel.get(), &PanelView::nameInSightChanged, this, [this] { renderTitle(); });
+        m_panel->render(m_model->content());
+        m_panel->stackUnder(m_pages);
+        place();
+        m_panel->show();
+    }
+
+    /** Another look. Everything the user could lose is read from the old views and given to the new ones. */
+    void remake()
+    {
+        const QWidget* focus = focusWidget();
+        const bool railHadFocus = focus && m_rail->isAncestorOf(focus);
+        const bool titleHadFocus = focus && m_title->isAncestorOf(focus);
+        const QString item = m_panel ? m_panel->focusedItem() : QString();
+        const int railAt = m_rail->scrollPosition();
+        const int panelAt = m_panel ? m_panel->scrollPosition() : 0;
+
+        m_panel.reset();
+        makeViews();                                        // Replaces, and so destroys, the old ones.
+        m_spread->jump(m_model ? 1 : 0);
+        if (m_model) { makePanel(); }
+        m_pages->remake();
+        place();
+        if (m_rendered) { m_rail->render(m_snapshot); }
+        m_rail->setPanelOpen(m_model.has_value());
+        m_rail->setScrollPosition(railAt);
+        if (m_panel) { m_panel->setScrollPosition(panelAt); }
+        renderTitle();
+        m_title->showMessage(m_messages->current());
+        if (!item.isEmpty() && m_panel) { m_panel->focusItem(item); }
+        else if (railHadFocus) { m_rail->focusOpenApp(); }
+        else if (titleHadFocus) { m_pages->area().setFocus(Qt::OtherFocusReason); }
+        update();
+    }
+
+    void renderTitle()
+    {
+        const ServiceRow* active = m_snapshot.find(m_snapshot.activeId);
+        if (active && !active->service.enabled) { active = nullptr; }
+        TitleBarState state;
+        if (active)
+        {
+            state.name = active->service.name;
+            state.service = active->service;
+            state.canGoBack = active->state.canGoBack;
+            state.canGoForward = active->state.canGoForward;
+            state.hasApp = true;
+        }
+        state.canFind = active && m_pages->area().page() && !m_pages->area().showsState();
+        state.showName = !(m_model && m_panel && m_panel->isNameInSight());
+        state.findOpen = m_pages->isFindOpen();
+        state.panelOpen = m_model.has_value();
+        state.canDock = m_snapshot.dockSupported;
+        state.dockTip = m_snapshot.dockSupported ? QStringLiteral("Switch to the floating dock") : m_snapshot.dockUnavailableReason;
+        state.ownFrame = m_frame->isOwn();
+        state.maximized = isMaximized() || isFullScreen();
+        state.windowActive = isActiveWindow() || !isVisible();
+        m_title->render(state);
+    }
+
+    void run(TitleCommand command)
+    {
+        switch (command)
+        {
+        case TitleCommand::Back: m_actions.goBack(); break;
+        case TitleCommand::Forward: m_actions.goForward(); break;
+        case TitleCommand::Home: m_actions.goHome(); break;
+        case TitleCommand::Reload: m_actions.reload(false); break;
+        case TitleCommand::Find:
+            if (m_pages->isFindOpen()) { m_pages->closeFind(); }
+            else { m_pages->openFind(); }
+            break;
+        case TitleCommand::DockMode: m_actions.enterDockMode(); break;
+        case TitleCommand::Minimize: showMinimized(); break;
+        case TitleCommand::Maximize: toggleMaximized(); break;
+        case TitleCommand::Close: close(); break;
+        }
+    }
+
+    void perform(const panel::Action& action)
+    {
+        if (panel::perform(action, m_snapshot, m_actions)) { return; }
+        const ServiceRow* row = m_snapshot.find(action.app);
+        if (action.verb == panel::Verb::Edit) { editService(action.app); }
+        else if (action.verb == panel::Verb::Remove && row) { askToRemove(this, m_actions, row->service); }
+    }
+
+    // -------------------------------------------------------------------------------------------------------- places
+
+    void place()
+    {
+        const Measures& m = theme::measures();
+        const Theme& theme = theme::current();
+        const int top = theme.measure(m.titleBar);
+        const int rail = theme.measure(m.rail);
+        const int panel = theme.measure(m.panel);
+        m_title->setGeometry(0, 0, width(), top);
+        m_rail->setGeometry(0, top, rail, height() - top);
+        if (m_panel) { m_panel->setGeometry(rail, top, panel, height() - top); }
+        // On its way over the panel the page keeps its size, and gets the smaller one when it has arrived.
+        const bool arrived = m_model && !m_spread->isMoving();
+        const int left = rail + (arrived ? panel : 0);
+        m_pages->setGeometry(rail + qRound(m_spread->value() * panel), top, std::max(0, width() - left - m.inset), std::max(0, height() - top - m.inset));
+        m_title->setTextStart(rail + (m_model ? panel : 0));
+    }
+
+    /** Wide windows follow the saved preference. Narrow ones start with the panel closed, and a change of the
+     *  preference (Ctrl+, in another place) counts as a toggle there. */
+    void syncPanel()
+    {
+        if (!m_rendered) { return; }
+        const bool narrow = width() < NarrowWidth;
+        const bool savedOpen = !m_snapshot.settings.sidebarCollapsed;
+        if (narrow != m_narrow) { m_sessionOpen = false; }
+        else if (narrow && savedOpen != m_savedOpen) { m_sessionOpen = !m_sessionOpen; }
+        m_narrow = narrow;
+        m_savedOpen = savedOpen;
+
+        const bool open = narrow ? m_sessionOpen : savedOpen;
+        if (open == m_model.has_value()) { return; }
+        const Motion& motion = theme::current().motion();
+        if (open)
+        {
+            m_model.emplace(themeOptions());
+            m_model->update(m_snapshot);
+            m_panel.reset();                                // One that is still leaving.
+            m_spread->go(1, motion.slide, motion.out, [this] { place(); });
+            makePanel();                                    // After go(): the page must not take its new size before it has arrived.
+        }
+        else
+        {
+            m_model.reset();
+            const QWidget* focus = focusWidget();
+            if (focus && m_panel->isAncestorOf(focus)) { m_pages->area().setFocus(Qt::OtherFocusReason); }
+            m_panel->setEnabled(false);                     // Nothing in it can be pressed while the page covers it.
+            m_spread->go(0, motion.slide, motion.out, [this] { retire(m_panel); });
+        }
+        place();
+        m_rail->setPanelOpen(open);
+        renderTitle();
+        emit sidebarToggled(open);
+    }
+
+    // --------------------------------------------------------------------------------------------------------- frame
+
+    void useOwnFrame()
+    {
+        m_frame->setOwn(m_ownFrameWanted && !m_frameRefused);
+        renderTitle();
+    }
+
+    WindowFrame::Hit hit(QPoint at) const
+    {
+        const QPoint inTitle = at - m_title->pos();
+        if (m_title->maximizeButton().contains(inTitle)) { return WindowFrame::Hit::MaximizeButton; }
+        return m_title->isHandle(inTitle) ? WindowFrame::Hit::Handle : WindowFrame::Hit::Content;
+    }
+
+    void toggleMaximized()
+    {
+        if (isMaximized() || isFullScreen()) { showNormal(); }
+        else { showMaximized(); }
+    }
+
+    HubActions& m_actions;
+    HubSnapshot m_snapshot;                                 ///< Implicitly shared with the caller's copy.
+    QTimer m_placementTimer { this };                       ///< Runs only after the window moved, was resized or changed state.
+    std::unique_ptr<TitleBarView> m_title;                  ///< The theme's views.
+    std::unique_ptr<RailView> m_rail;
+    std::unique_ptr<PanelView> m_panel;                     ///< Exists while the panel is open or on its way out.
+    std::optional<panel::Model> m_model;                    ///< Exists while the panel is open. It outlives a change of the look.
+    QPointer<ServiceDialog> m_dialog;                       ///< Child that exists only while open.
+    // Children, owned by Qt's parent link.
+    Messages* m_messages;
+    WindowFrame* m_frame;
+    PageFrame* m_pages = nullptr;
+    Tween* m_spread;                                        ///< How far the page has made room for the panel, 0 .. 1.
+    bool m_rendered = false;
+    bool m_narrow = false;
+    bool m_savedOpen = false;
+    bool m_sessionOpen = false;
+    bool m_ownFrameWanted = false;
+    bool m_frameRefused = false;
+};
+
+} // namespace
+
+MainWindow* MainWindow::create(HubActions& actions)
+{
+    return new MainWindowImpl(actions);
+}
+
+bool MainWindow::drawsOwnTitleBar(const Settings& settings)
+{
+    return !settings.systemTitleBar && WindowFrame::isPossible();
+}
+
+} // namespace hub

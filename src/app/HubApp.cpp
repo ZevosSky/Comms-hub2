@@ -5,6 +5,7 @@
 #include "app/HubApp.h"
 
 #include "app/Autostart.h"
+#include "app/DesktopMotion.h"
 #include "app/Downloads.h"
 #include "app/LinkOpener.h"
 #include "app/MemoryStats.h"
@@ -22,6 +23,8 @@
 #include "core/Shortcuts.h"
 #include "core/UrlPolicy.h"
 #include "ui/Format.h"
+#include "ui/ThemeHost.h"
+#include "ui/Words.h"
 
 #include <QApplication>
 #include <QKeyEvent>
@@ -94,6 +97,7 @@ HubApp::HubApp(HubOptions options, std::unique_ptr<Engine> engine)
         m_notifier = std::make_unique<Notifier>(m_tray.get());
         m_taskbar = std::make_unique<TaskbarBadge>();
         m_wake = std::make_unique<WakeWatcher>();
+        m_motion = std::make_unique<DesktopMotion>();
         connect(m_tray.get(), &Tray::ready, this, &HubApp::onTrayReady);
         connect(m_tray.get(), &Tray::openRequested, this, &HubApp::enterFullMode);
         connect(m_tray.get(), &Tray::dockRequested, this, [this]() { if (dockMode()) { reveal(); } else { enterDockMode(); } });
@@ -166,6 +170,7 @@ HubApp::~HubApp()
     m_downloads->cancelDialog();
     m_prompts->discardAll();
     m_wake.reset();
+    m_motion.reset();
     m_updates.reset();
     m_memory.reset();
     m_notifier.reset();
@@ -200,6 +205,7 @@ HubApp::~HubApp()
 void HubApp::start()
 {
     m_config->load();
+    ThemeHost::instance().apply(m_config->config().settings); // Before the first window, and before the first page asks for it.
     qApp->setProperty("iconsFolder", m_config->iconsFolder()); // Where the widgets find uploaded icons.
     if (dockMode() && !dockProblem().isEmpty())
     {
@@ -258,8 +264,8 @@ void HubApp::welcomeFromElectron()
     question.icon = QMessageBox::Information;
     question.title = u"Comms Hub"_s;
     question.text = copied;
-    question.detail = (ids.size() == 1 ? u"%1 is new here. Add it now, or later under \"Hidden on this device\" in the sidebar."_s
-                                       : u"%1 are new here. Add them now, or later under \"Hidden on this device\" in the sidebar."_s).arg(names.join(u" and "_s));
+    question.detail = (ids.size() == 1 ? u"%1 is new here. Add it now, or later under \"Hidden\" in the settings."_s
+                                       : u"%1 are new here. Add them now, or later under \"Hidden\" in the settings."_s).arg(names.join(u" and "_s));
     question.buttons = { ids.size() == 1 ? u"Add it"_s : u"Add them"_s, u"Not now"_s };
     question.safeButton = 1;
     m_prompts->ask(hostWindow(), question, this, [this, ids](const Answer& answer)
@@ -412,7 +418,8 @@ void HubApp::ensureMainWindow()
     const QScreen* primary = QGuiApplication::primaryScreen();
     const std::optional<WindowPlacement> saved = m_config->config().mainWindow;
     m_maximizeOnShow = saved && saved->maximized;
-    m_main->setGeometry(geometry::restoreMain(saved, areas, primary ? primary->availableGeometry() : QRect()));
+    const int titleBar = MainWindow::drawsOwnTitleBar(m_config->config().settings) ? 0 : geometry::TitleBar;
+    m_main->setGeometry(geometry::restoreMain(saved, areas, primary ? primary->availableGeometry() : QRect(), titleBar));
     connect(m_main.get(), &MainWindow::sidebarToggled, this, &HubApp::updateMemorySampling);
     m_main->render(snapshot());
 }
@@ -526,15 +533,22 @@ void HubApp::presentPage()
     if (selected && selected->enabled)
     {
         const ServiceState state = m_manager->state(active);
+        const QString name = selected->name;
+        content.service = *selected;
+        content.address = format::shortHost(selected->url);
         content.busy = state.status != ServiceStatus::Error;
-        content.title = (content.busy ? u"Opening %1"_s : u"Unable to load %1"_s).arg(selected->name);
-        content.body = state.error;
-        if (state.offline)
+        if (content.busy)
         {
-            content.title = u"Can't reach %1"_s.arg(selected->name);
-            content.body = u"You seem to be offline. Comms Hub will retry automatically."_s;
+            content.title = (state.status == ServiceStatus::Sleeping ? u"Waking "_s : u"Opening "_s) + name;
+            content.body = content.address;
         }
-        if (!content.busy) { content.actionLabel = u"Reload now"_s; }
+        else
+        {
+            content.title = state.offline ? u"Can't reach "_s + name : name + u" didn't load"_s;
+            content.body = state.offline ? u"You seem to be offline. Comms Hub keeps trying."_s : u"Check your connection, then try again."_s;
+            if (!state.offline) { content.error = state.error; } // "net::ERR_…" says no more than the heading does.
+            content.offer = PagePlaceholder::Offer::Retry;
+        }
     }
     page->showPlaceholder(content);
 }
@@ -615,23 +629,17 @@ void HubApp::onServiceState(const QString& id)
         const bool vetoed = state.protection == Protection::UnloadVeto;
         const bool overtaken = state.protection == Protection::Popup || state.protection == Protection::Active
             || state.status == ServiceStatus::Disabled || state.status == ServiceStatus::Error;
-        if (state.status == ServiceStatus::Sleeping && owner) { showStatus(asleepMessage(*owner)); }
-        else if (vetoed) { showStatus(u"%1 can't sleep right now: it says it has something unsaved."_s.arg(name)); }
+        if (state.status == ServiceStatus::Sleeping && owner) { showStatus(words::fellAsleep(*owner)); }
+        else if (vetoed) { showStatus(words::cannotSleep(name, u"it says it has something unsaved"_s)); }
         if (state.status == ServiceStatus::Sleeping || vetoed || overtaken) { m_sleepAsked.remove(id); }
     }
     else if (const Service* owner = service(id); owner && state.status == ServiceStatus::Sleeping && !state.signedOut
-             && format::hasReminders(*owner) && hostWindow() && !std::exchange(m_remindersExplained, true))
+             && words::hasReminders(*owner) && hostWindow() && !std::exchange(m_remindersExplained, true))
     {
-        showStatus(asleepMessage(*owner));
+        showStatus(words::fellAsleep(*owner));
     }
     if (id == m_config->config().settings.activeServiceId && !m_manager->activeView()) { presentPage(); }
     scheduleRender();
-}
-
-QString HubApp::asleepMessage(const Service& service) const
-{
-    if (!format::hasReminders(service)) { return u"%1 is asleep. Alerts are paused until you open it."_s.arg(service.name); }
-    return u"%1 is asleep, so its reminders wait too. Right-click it and choose Keep alive to get them."_s.arg(service.name);
 }
 
 void HubApp::scheduleRender()
@@ -902,7 +910,7 @@ void HubApp::setServiceEnabled(const QString& id, bool enabled)
         service.enabled = enabled;
         if (!enabled) { service.keepAlive = false; }
     });
-    showStatus((enabled ? u"Restored %1."_s : u"Hid %1 on this device."_s).arg(name));
+    showStatus(enabled ? words::isBack(name) : words::hid(name));
 }
 
 void HubApp::setKeepAlive(const QString& id, bool keepAlive)
@@ -929,16 +937,16 @@ void HubApp::sleepService(const QString& id)
     const QString name = target->name;
     if (id == m_config->config().settings.activeServiceId)
     {
-        showStatus(u"%1 is the app you're viewing. Switch to another app first."_s.arg(name));
+        showStatus(words::cannotSleep(name, u"it is the open app"_s));
         return;
     }
-    if (isDownloading(id)) { showStatus(u"%1 can't sleep right now: a download is running."_s.arg(name)); return; }
+    if (isDownloading(id)) { showStatus(words::cannotSleep(name, u"a download is running"_s)); return; }
 
     const int windows = m_popupGate.openCount(id);
     if (windows == 0)
     {
         m_sleepAsked.insert(id);
-        if (!m_manager->sleep(id)) { m_sleepAsked.remove(id); showStatus(u"%1 can't sleep right now."_s.arg(name)); }
+        if (!m_manager->sleep(id)) { m_sleepAsked.remove(id); showStatus(words::cannotSleep(name)); }
         return;
     }
     Question question;
@@ -966,7 +974,7 @@ void HubApp::sleepClosingPopups(const QString& id)
         if (!target) { return; }
         if (poll->refused)
         {
-            showStatus(u"%1 can't sleep right now: one of its windows holds something unsaved."_s.arg(target->name));
+            showStatus(words::cannotSleep(target->name, u"one of its windows holds something unsaved"_s));
             return;
         }
         closePopups(id);
@@ -1023,7 +1031,7 @@ void HubApp::sendTestAlert(const QString& id)
     if (!isViewing(id)) { ++m_attention[id].unseenAlerts; updateAttention(); }
     Toast toast { id, u"test"_s, text.title, text.body, false, [this, id]() { activate(id); reveal(); }, {} };
     const bool shown = target->notifications.desktopEnabled && showToast(std::move(toast));
-    showStatus(shown ? u"Sent a test alert for %1."_s.arg(name) : u"Test alert recorded. Turn on desktop notifications to see it on the desktop."_s);
+    showStatus(shown ? words::sentTest(name) : words::noTest(name, !m_config->config().settings.notificationsEnabled));
 }
 
 void HubApp::reload(bool bypassCache) { m_manager->reloadActive(bypassCache); }
@@ -1054,10 +1062,12 @@ void HubApp::changeSettings(const Settings& settings)
         if (!problem.isEmpty())
         {
             next.launchAtLogin = before.launchAtLogin;
-            showStatus(u"Couldn't change \"Launch at login\". "_s + problem, Tone::Error);
+            showStatus(u"Couldn't change \"Start at login\". "_s + problem, Tone::Error);
         }
     }
     m_config->update([&](HubConfig& config) { config.settings = next; });
+    // Later: the click came from a view that the new look takes away.
+    if (next.theme != before.theme || next.appearance != before.appearance) { ThemeHost::instance().applyLater(next); }
     scheduleRender();
 }
 

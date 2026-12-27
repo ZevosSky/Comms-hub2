@@ -1,0 +1,290 @@
+/**
+ * @file AppForm.cpp
+ * @brief See AppForm.h.
+ */
+#include "ui/dialogs/AppForm.h"
+
+#include "core/ConfigStore.h"
+#include "ui/Format.h"
+
+#include <QBoxLayout>
+#include <QButtonGroup>
+#include <QGridLayout>
+#include <QPainter>
+#include <QRadioButton>
+
+namespace hub
+{
+
+namespace
+{
+
+constexpr int Columns = 8;
+constexpr int NameMaximum = 80;
+constexpr int AddressMaximum = 2048;
+
+QString builtin(const IconChoice& choice)
+{
+    return QStringLiteral("builtin:") + choice.key;
+}
+
+} // namespace
+
+/** One picture to choose. A radio button underneath, so the arrow keys and screen readers work. */
+class AppFormSheet::Picture : public QRadioButton
+{
+public:
+    Picture(const QString& icon, const QString& file, const QString& label, const Service& app, QWidget* parent)
+        : QRadioButton(parent), m_icon(icon), m_file(file), m_app(app)
+    {
+        m_app.icon = icon;
+        setAccessibleName(label);
+        setToolTip(label);
+        setCursor(Qt::PointingHandCursor);
+        setAttribute(Qt::WA_Hover);
+        setFixedSize(44, 44);
+    }
+
+    const QString& icon() const { return m_icon; }
+    const QString& file() const { return m_file; }
+
+protected:
+    bool hitButton(const QPoint& position) const override { return rect().contains(position); }
+
+    void paintEvent(QPaintEvent*) override
+    {
+        const Theme& theme = theme::current();
+        QPainter painter(this);
+        if (isChecked()) { theme::fillRounded(painter, rect(), 13, theme.colours().chosen); }
+        else if (underMouse()) { theme::fillRounded(painter, rect(), 13, theme.colours().over); }
+        const QRectF place(6, 6, 32, 32);
+        if (m_file.isEmpty()) { paintServiceIcon(painter, place, m_app, theme.iconLook(false)); }
+        else
+        {
+            const int pixels = qRound(32 * devicePixelRatioF());
+            if (m_picture.width() != pixels) { m_picture = loadPicture(m_file, pixels); }
+            painter.setRenderHint(QPainter::SmoothPixmapTransform);
+            painter.drawImage(place, m_picture);
+        }
+        if (hasFocus()) { theme.paintFocus(painter, rect(), 13); }
+    }
+
+private:
+    QString m_icon;
+    QString m_file;
+    Service m_app;
+    QImage m_picture;
+};
+
+AppFormSheet::AppFormSheet(QWidget* parent) : AppFormView(parent)
+{
+    const Theme& theme = theme::current();
+    setFixedWidth(theme.measure(520));
+    auto* outer = new QVBoxLayout(this);
+    outer->setContentsMargins(16, 16, 16, 20);              // Less than the texts: a switch's row and the closing sign reach further out.
+    outer->setSpacing(0);
+
+    auto* head = new QHBoxLayout;
+    head->setContentsMargins(8, 0, 0, 14);
+    m_title = new Label(Text::Title, &Colours::ink, this, true);
+    m_title->setContentsMargins(0, 4, 0, 0);
+    auto* close = new SignButton(Glyph::Close, QStringLiteral("Close"), QStringLiteral("Close (Esc)"), this);
+    head->addWidget(m_title, 1, Qt::AlignTop);
+    head->addWidget(close, 0, Qt::AlignTop);
+    outer->addLayout(head);
+
+    // The pictures stand 6 px further left than the fields, so that what is seen of them begins on the same line.
+    auto* grid = new QGridLayout;
+    grid->setContentsMargins(8, 0, 8, 0);
+    grid->setSpacing(0);
+    grid->setColumnMinimumWidth(0, theme.measure(98));
+    grid->setColumnStretch(1, 1);
+    int row = 0;
+    const auto field = [&](const QString& name, const QString& placeholder, int limit, Input*& input, Label*& message)
+    {
+        auto* caption = new Label(Text::Body, &Colours::ink, this);
+        caption->setPlain(name);
+        input = new Input(this);
+        input->setAccessibleName(name);
+        input->setPlaceholderText(placeholder);
+        input->setMaxLength(limit);
+        caption->setBuddy(input);
+        message = new Label(Text::Small, &Colours::bad, this);
+        message->setContentsMargins(0, 5, 0, 0);
+        message->hide();
+        auto* column = new QVBoxLayout;
+        column->setContentsMargins(6, 0, 0, 12);
+        column->setSpacing(0);
+        column->addWidget(input);
+        column->addWidget(message);
+        const int line = theme.line(Text::Body);
+        caption->setContentsMargins(0, (input->sizeHint().height() - line) / 2, 8, 0);
+        grid->addWidget(caption, row, 0, Qt::AlignTop);
+        grid->addLayout(column, row, 1);
+        ++row;
+    };
+    field(QStringLiteral("Name"), QStringLiteral("For example Outlook"), NameMaximum, m_name, m_nameProblem);
+    field(QStringLiteral("Web address"), QStringLiteral("For example outlook.office.com"), AddressMaximum, m_address, m_addressMessage);
+
+    auto* caption = new Label(Text::Body, &Colours::ink, this);
+    caption->setPlain(QStringLiteral("Icon"));
+    caption->setContentsMargins(0, 12, 0, 0);
+    grid->addWidget(caption, row, 0, Qt::AlignTop);
+    auto* pictures = new QVBoxLayout;
+    pictures->setSpacing(0);
+    m_pictures = new QButtonGroup(this);
+    m_pictureGrid = new QGridLayout;
+    m_pictureGrid->setSpacing(0);
+    m_pictureGrid->setColumnStretch(Columns, 1);
+    pictures->addLayout(m_pictureGrid);
+    auto* own = new TextButton(QStringLiteral("Choose a picture…"), ButtonLook::Command, this);
+    own->setTexts({}, QStringLiteral("PNG, JPEG, GIF, WebP, ICO or SVG, up to 2 MB"));
+    m_pictureProblem = new Label(Text::Small, &Colours::bad, this);
+    m_pictureProblem->setContentsMargins(0, 5, 0, 0);
+    auto* below = new QVBoxLayout;
+    below->setContentsMargins(6, 8, 0, 0);
+    below->setSpacing(0);
+    below->addWidget(own, 0, Qt::AlignLeft);
+    below->addWidget(m_pictureProblem);
+    pictures->addLayout(below);
+    grid->addLayout(pictures, row, 1);
+    outer->addLayout(grid);
+
+    outer->addSpacing(14);
+    m_enabled = new SwitchRow(QStringLiteral("Show on this device"), false, this);
+    outer->addWidget(m_enabled);
+    m_builtIn = new Label(Text::Small, &Colours::quiet, this);
+    m_builtIn->setContentsMargins(8, 0, 8, 0);
+    m_builtIn->setPlain(QStringLiteral("Built-in apps can be hidden and shown again."));
+    outer->addWidget(m_builtIn);
+    m_problem = new Label(Text::Body, &Colours::bad, this);
+    m_problem->setContentsMargins(8, 14, 8, 0);
+    outer->addWidget(m_problem);
+
+    auto* foot = new QHBoxLayout;
+    foot->setContentsMargins(8, 22, 8, 0);
+    foot->setSpacing(8);
+    m_remove = new TextButton(QStringLiteral("Remove app"), ButtonLook::Large, this);
+    auto* cancel = new TextButton(QStringLiteral("Cancel"), ButtonLook::Large, this);
+    m_save = new TextButton({}, ButtonLook::Main, this);
+    m_save->setDefault(true);
+    foot->addWidget(m_remove);
+    foot->addStretch(1);
+    foot->addWidget(cancel);
+    foot->addWidget(m_save);
+    outer->addLayout(foot);
+
+    // The way with Tab: fields first, the sign at the top last.
+    QWidget::setTabOrder(m_save, close);
+
+    const auto changed = [this] { if (!m_rendering) { emit edited(); } };
+    for (Input* input : { m_name, m_address })
+    {
+        connect(input, &QLineEdit::textChanged, this, changed);
+        connect(input, &QLineEdit::editingFinished, this, changed);
+        connect(input, &QLineEdit::returnPressed, this, [this] { if (!m_save->isEnabled()) { emit saveRequested(); } });
+    }
+    connect(m_enabled, &QCheckBox::toggled, this, changed);
+    connect(m_pictures, &QButtonGroup::idClicked, this, changed);
+    connect(own, &QPushButton::clicked, this, &AppFormView::pictureRequested);
+    connect(m_remove, &QPushButton::clicked, this, &AppFormView::removeRequested);
+    connect(cancel, &QPushButton::clicked, this, &AppFormView::cancelRequested);
+    connect(close, &QPushButton::clicked, this, &AppFormView::cancelRequested);
+    connect(m_save, &QPushButton::clicked, this, &AppFormView::saveRequested);
+}
+
+void AppFormSheet::showPictures()
+{
+    const ServiceDraft& draft = m_form.draft;
+    Service app;                                            // For the letter that stands in for a missing picture.
+    app.id = draft.id;
+    app.name = draft.name;
+    const auto add = [&](const QString& icon, const QString& file, const QString& label)
+    {
+        const int index = int(m_pictures->buttons().size());
+        auto* picture = new Picture(icon, file, label, app, this);
+        m_pictures->addButton(picture, index);
+        m_pictureGrid->addWidget(picture, index / Columns, index % Columns);
+        picture->show();
+        QWidget::setTabOrder(index == 0 ? static_cast<QWidget*>(m_address) : m_pictures->button(index - 1), picture);
+    };
+    if (m_pictures->buttons().isEmpty())
+    {
+        for (const IconChoice& choice : iconLibrary()) { add(builtin(choice), {}, choice.label); }
+    }
+    const bool known = draft.iconFile.isEmpty() && std::ranges::any_of(iconLibrary(), [&draft](const IconChoice& choice) { return builtin(choice) == draft.icon; });
+    // One more place for a picture of one's own: a second one replaces the first.
+    const QString own = known ? m_ownPicture : draft.iconFile.isEmpty() ? draft.icon : draft.iconFile;
+    if (own != m_ownPicture)
+    {
+        if (!m_ownPicture.isEmpty()) { delete m_pictures->buttons().last(); }
+        m_ownPicture = own;
+        if (!own.isEmpty()) { add(draft.icon, draft.iconFile, QStringLiteral("Your own picture")); }
+    }
+    for (QAbstractButton* button : m_pictures->buttons())
+    {
+        const auto* picture = static_cast<Picture*>(button);
+        if (picture->icon() == draft.icon && picture->file() == draft.iconFile) { button->setChecked(true); }
+    }
+}
+
+void AppFormSheet::render(const AppForm& form)
+{
+    m_rendering = true;
+    m_form = form;
+    const ServiceDraft& draft = form.draft;
+    const bool first = m_title->text().isEmpty();
+    if (first)
+    {
+        m_title->setPlain(form.isNew ? QStringLiteral("Add an app") : QStringLiteral("Edit ") + format::singleLine(draft.name, NameMaximum));
+        m_save->setWord(form.isNew ? QStringLiteral("Add app") : QStringLiteral("Save"));
+        m_remove->setVisible(!form.isNew && !form.builtIn);
+        m_builtIn->setVisible(form.builtIn);
+        m_name->setText(draft.name);
+        m_address->setText(draft.address);
+        m_address->setCursorPosition(0);
+        if (Input* input = form.focus == QLatin1String("address") ? m_address : form.focus == QLatin1String("name") ? m_name : nullptr)
+        {
+            input->setFocus(Qt::OtherFocusReason);
+            if (form.cursor >= 0) { input->setCursorPosition(form.cursor); }
+        }
+    }
+    const auto say = [](Label* label, const QString& text)
+    {
+        label->setPlain(text);
+        label->setVisible(!text.isEmpty());
+    };
+    say(m_nameProblem, form.nameProblem);
+    m_name->setProblem(!form.nameProblem.isEmpty());
+    m_name->setAccessibleDescription(form.nameProblem);
+    const bool wrong = !form.addressProblem.isEmpty();
+    m_addressMessage->setColour(wrong ? &Colours::bad : &Colours::quiet);
+    say(m_addressMessage, wrong ? form.addressProblem : form.addressHint);
+    m_address->setProblem(wrong);
+    m_address->setAccessibleDescription(m_addressMessage->text());
+    showPictures();
+    say(m_pictureProblem, form.pictureProblem);
+    m_enabled->setOn(draft.enabled);
+    say(m_problem, form.problem);
+    m_save->setEnabled(form.canSave);
+    m_rendering = false;
+}
+
+AppForm AppFormSheet::form() const
+{
+    AppForm now = m_form;
+    now.draft.name = m_name->text();
+    now.draft.address = m_address->text();
+    now.draft.enabled = m_enabled->isChecked();
+    if (const auto* picture = static_cast<const Picture*>(m_pictures->checkedButton()))
+    {
+        now.draft.icon = picture->icon();
+        now.draft.iconFile = picture->file();
+    }
+    const QWidget* focus = window()->focusWidget();
+    now.focus = focus == m_name ? QStringLiteral("name") : focus == m_address ? QStringLiteral("address") : QString();
+    now.cursor = focus == m_name ? m_name->cursorPosition() : focus == m_address ? m_address->cursorPosition() : -1;
+    return now;
+}
+
+} // namespace hub

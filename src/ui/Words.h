@@ -1,0 +1,41 @@
+/**
+ * @file Words.h
+ * @brief What an app's state is called, and the sentences the program says about it. The same in every theme.
+ *
+ * Pure functions. The program owns the words, a theme only decides how they look. The panel's own labels are in
+ * PanelModel.cpp, where each is used once.
+ */
+#pragma once
+
+#include "ui/HubUi.h"
+
+namespace hub::words
+{
+
+/** What an app can do for the user now. Decides its group in the panel and its mark in the rail. */
+enum class Condition { Hidden, NotOpened, Asleep, Loading, Connected, SignedOut, Offline, Failed };
+
+Condition condition(const ServiceRow& row);
+bool isTrouble(Condition condition);                      ///< Silent though the user counts on it.
+bool isResting(Condition condition);                      ///< Hidden, asleep or not opened: no page, no alerts.
+bool hasReminders(const Service& service);                ///< Google Calendar: more than messages is missed while it sleeps.
+
+QString trouble(const ServiceRow& row);                   ///< "offline, trying again", or empty when all is normal.
+QString reason(const ServiceRow& row, bool isOpen);       ///< Why it is awake or silent: only the first reason, often none.
+/** Sleeping would lose something, so no "Sleep" is offered: a call, an unsent message, unsaved changes. */
+bool mustStayAwake(const ServiceRow& row);
+QString describeBadge(const ServiceRow& row);             ///< "12 unread", "1 new alert", or empty.
+QString describe(const ServiceRow& row);                  ///< Tooltip and accessible name of an app in the rail or dock.
+
+QString closing(const Settings& settings);                ///< What the X does, with the switches as they stand.
+QString update(const UpdateInfo& info);                   ///< "up to date", "1.4.0 is available"...
+
+// Messages. Each is one whole sentence with the app's name in it.
+QString fellAsleep(const Service& service);
+QString cannotSleep(const QString& name, const QString& why = {}); ///< `why` without a full stop.
+QString hid(const QString& name);
+QString isBack(const QString& name);
+QString sentTest(const QString& name);
+QString noTest(const QString& name, bool offForAll);
+
+} // namespace hub::words

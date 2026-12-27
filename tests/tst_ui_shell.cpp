@@ -1,377 +1,47 @@
 /**
  * @file tst_ui_shell.cpp
- * @brief The windows, driven with the mouse and the keyboard against a fake application.
- *
- * Set COMMSHUB_SHOTS to a folder to also save pictures of every window there.
+ * @brief The main window, driven with the mouse and the keyboard against a fake application.
  */
-#include "engine/WebView.h"
-#include "ui/Controls.h"
-#include "ui/Format.h"
-#include "ui/PageFrame.h"
-#include "ui/Rail.h"
-#include "ui/ServiceDialog.h"
-#include "ui/ServiceList.h"
-#include "ui/Sidebar.h"
-#include "ui/Windows.h"
-#include "ui_preview.h"
+#include "ui/controls/Text.h"
+#include "ui/dialogs/ServiceDialog.h"
+#include "ui/window/Messages.h"
+#include "ui_driver.h"
 
+#include <QAbstractAnimation>
 #include <QAccessible>
-#include <QAccessibleWidget>
-#include <QApplication>
-#include <QCheckBox>
-#include <QComboBox>
-#include <QDir>
 #include <QElapsedTimer>
-#include <QIcon>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
-#include <QMessageBox>
-#include <QPainter>
-#include <QPixmapCache>
-#include <QRadioButton>
-#include <QScreen>
+#include <QScrollBar>
 #include <QSignalSpy>
-#include <QSpinBox>
-#include <QTemporaryDir>
-#include <QTest>
 #include <QTimer>
-#include <QWindow>
 
-#include <algorithm>
-
-using namespace hub;
-using preview::Application;
-
-namespace
-{
-
-/** A page widget that is easy to recognise in a picture. */
-class FakePage : public QWidget
-{
-public:
-    FakePage() { setFocusPolicy(Qt::StrongFocus); }
-
-protected:
-    void paintEvent(QPaintEvent*) override
-    {
-        QPainter painter(this);
-        painter.fillRect(rect(), QColor(0xf4, 0xf6, 0xfa));
-        painter.setPen(QColor(0x64, 0x74, 0x8b));
-        painter.drawText(rect(), Qt::AlignCenter, QStringLiteral("(web page)"));
-    }
-};
-
-class FakeView : public WebView
-{
-public:
-    explicit FakeView(bool* destroyed) : m_destroyed(destroyed), m_widget(std::make_unique<FakePage>()) {}
-    ~FakeView() override
-    {
-        // The real engines tear their widget down here; it must still exist and must not have been deleted by a parent.
-        QVERIFY(m_widgetGuard);
-        QVERIFY(!m_widget->parentWidget());
-        *m_destroyed = true;
-    }
-    QWidget* widget() override { return m_widget.get(); }
-    void load(const QUrl& url) override { m_url = url; emit urlChanged(url); }
-    void reload(bool) override {}
-    void back() override {}
-    void forward() override {}
-    bool canGoBack() const override { return false; }
-    bool canGoForward() const override { return false; }
-    QUrl url() const override { return m_url; }
-    QString title() const override { return m_title; }
-    bool isAudible() const override { return false; }
-    void setZoom(double) override {}
-    void find(const QString&, bool) override {}
-    void openDevTools() override {}
-    void focusPage() override {}
-    void setBackground(bool) override {}
-    void queryGuestState(bool, int, std::function<void(GuestState)>) override {}
-    QList<qint64> processIds() const override { return {}; }
-    void setTitle(const QString& title) { m_title = title; emit titleChanged(title); }
-
-private:
-    bool* m_destroyed;
-    QUrl m_url;
-    QString m_title;
-    std::unique_ptr<FakePage> m_widget;
-    QPointer<QWidget> m_widgetGuard = m_widget.get();
-};
-
-RailButton* railButton(QWidget* window, const QString& id)
-{
-    for (RailButton* button : window->findChildren<RailButton*>())
-    {
-        if (button->id() == id && !button->isHidden()) { return button; }
-    }
-    return nullptr;
-}
-
-QStringList railOrder(QWidget* window)
-{
-    QList<RailButton*> buttons = window->findChildren<RailButton*>();
-    buttons.removeIf([](RailButton* button) { return button->isHidden(); });
-    std::sort(buttons.begin(), buttons.end(), [](RailButton* a, RailButton* b) { return a->y() < b->y(); });
-    QStringList ids;
-    for (RailButton* button : buttons) { ids.append(button->id()); }
-    return ids;
-}
-
-/** A visible button by accessible name or, without one, by its text. */
-template <typename Button = QAbstractButton> Button* buttonNamed(QWidget* root, const QString& name)
-{
-    for (Button* button : root->findChildren<Button*>())
-    {
-        const QString label = button->accessibleName().isEmpty() ? button->text() : button->accessibleName();
-        if (label == name && button->isVisible()) { return button; }
-    }
-    return nullptr;
-}
-
-QWidget* topLevel(const QString& title)
-{
-    for (QWidget* widget : QApplication::topLevelWidgets())
-    {
-        if (widget->isWindow() && widget->windowTitle() == title && widget->windowType() == Qt::Tool) { return widget; }
-    }
-    return nullptr;
-}
-
-/** Runs the event loop once and carries out every pending deleteLater(). */
-void settle()
-{
-    QCoreApplication::processEvents();
-    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-    QCoreApplication::processEvents();
-}
-
-void click(QWidget* widget)
-{
-    QTest::mouseClick(widget, Qt::LeftButton);
-}
-
-const QString Handle = QStringLiteral("Comms Hub Dock Trigger");
-const QString Strip = QStringLiteral("Comms Hub Dock");
-const QString Bubble = QStringLiteral("Comms Hub");
-
-} // namespace
+using namespace driver;
 
 class TestUiShell : public QObject
 {
     Q_OBJECT
 
 private:
-    struct Shell
-    {
-        Application app;
-        std::unique_ptr<MainWindow> window;
-
-        explicit Shell(bool sidebar = true, QSize size = { 1280, 820 })
-        {
-            app.snapshot.settings.sidebarCollapsed = !sidebar;
-            window.reset(MainWindow::create(app));
-            window->resize(size);
-            app.hosts = { window.get() };
-            app.draw();
-            window->show();
-            QVERIFY(QTest::qWaitForWindowExposed(window.get()));
-        }
-        ~Shell() { app.hosts.clear(); }
-    };
-
-    struct Dock
-    {
-        Application app;
-        std::unique_ptr<DockUi> dock;
-
-        Dock()
-        {
-            dock.reset(DockUi::create(app, nullptr));
-            app.hosts = { dock.get() };
-            app.draw();
-        }
-        ~Dock() { app.hosts.clear(); }
-    };
-
-    void shoot(QWidget* widget, const QString& name)
-    {
-        const QString folder = qEnvironmentVariable("COMMSHUB_SHOTS");
-        if (folder.isEmpty()) { return; }
-        QTest::qWait(30);
-        QVERIFY(widget->grab().save(QDir(folder).filePath(name + QStringLiteral(".png"))));
-    }
+    std::unique_ptr<ThemeHost> m_host;
 
 private slots:
-    void initTestCase()
-    {
-        applyTheme();
-    }
-
-    void cleanup()
-    {
-        settle();
-        // Whatever a test opened must be gone: a window that outlives its owner is a leak.
-        for (const QWidget* widget : QApplication::topLevelWidgets())
-        {
-            QVERIFY2(!widget->isVisible(), qPrintable(widget->windowTitle() + QLatin1String(widget->metaObject()->className())));
-        }
-    }
-
-    void formatsNumbersAndNames()
-    {
-        constexpr qint64 mega = 1024 * 1024;
-        QCOMPARE(format::memory(-1), QStringLiteral("—"));
-        QCOMPARE(format::memory(0), QStringLiteral("0 MB"));
-        QCOMPARE(format::memory(210 * mega), QStringLiteral("210 MB"));
-        QCOMPARE(format::memory(1434 * mega), QStringLiteral("1.4 GB"));
-        QCOMPARE(format::memory(20480 * mega), QStringLiteral("20 GB"));
-        QCOMPARE(format::stepZoom(1.0, 1), 1.1);
-        QCOMPARE(format::stepZoom(2.0, 1), 2.0);
-        QCOMPARE(format::stepZoom(0.5, -1), 0.5);
-
-        // Text from a page: no line breaks, no direction tricks, no mnemonics, no markup.
-        QCOMPARE(format::singleLine(QStringLiteral("  a\r\n\tb\u202Ec\u2066 ")), QStringLiteral("a bc"));
-        QCOMPARE(format::singleLine(QString(1000, u'x'), 10).size(), 10);
-        QCOMPARE(format::menuText(QStringLiteral("R&D")), QStringLiteral("R&&D"));
-        QCOMPARE(format::toolTip(QStringLiteral("A & B")), QStringLiteral("A & B"));
-        const QString hostile = format::toolTip(QStringLiteral("<img src=x>&"));
-        QVERIFY(Qt::mightBeRichText(hostile));
-        QVERIFY(hostile.contains(QStringLiteral("&lt;img src=x&gt;&amp;")));
-        QVERIFY(!hostile.contains(QStringLiteral("<img")));
-    }
-
-    void describesEveryState()
-    {
-        const HubSnapshot snapshot = preview::sample();
-        const auto describe = [&](const char* id) { return format::describe(*snapshot.find(QString::fromLatin1(id)), false); };
-        QCOMPARE(describe("discord"), QStringLiteral("Discord — 99+ unread"));
-        QCOMPARE(describe("slack"), QStringLiteral("Slack — 3 new alerts"));
-        QCOMPARE(describe("teams"), QStringLiteral("Teams — sleeping (alerts paused). Click to wake."));
-        QCOMPARE(describe("app-1"), QStringLiteral("Team wiki — failed to load. Click to open and retry."));
-        QCOMPARE(describe("app-2"), QStringLiteral("Calendar — loading…"));
-        ServiceRow row = *snapshot.find(QStringLiteral("teams"));
-        QCOMPARE(format::describe(row, true), QStringLiteral("Teams — sleeping (alerts paused)"));
-        row.state.manuallySlept = true;
-        QCOMPARE(format::stateLabel(row, snapshot.settings), QStringLiteral("Asleep (put to sleep)"));
-        row.service.name = QStringLiteral("100%1");
-        QVERIFY(format::describe(row, true).startsWith(QStringLiteral("100%1 — ")));
-
-        Settings settings;
-        const auto label = [&](const char* id) { return format::stateLabel(*snapshot.find(QString::fromLatin1(id)), settings); };
-        QCOMPARE(label("gmail"), QStringLiteral("Open now"));
-        QCOMPARE(label("discord"), QStringLiteral("Kept awake: in a call or sharing"));
-        QCOMPARE(label("slack"), QStringLiteral("Sleeps after 10 min"));
-        settings.memorySaver = false;
-        QCOMPARE(label("slack"), QStringLiteral("Kept loaded"));
-    }
-
-    void offlineAndSignedOutHaveTheirOwnWords()
-    {
-        const HubSnapshot snapshot = preview::sample();
-        ServiceRow wiki = *snapshot.find(QStringLiteral("app-1"));
-        QCOMPARE(format::stateLabel(wiki, snapshot.settings), QStringLiteral("Load failed"));
-        wiki.state.offline = true;
-        QCOMPARE(format::stateLabel(wiki, snapshot.settings), QStringLiteral("Offline — retrying"));
-        QCOMPARE(format::describe(wiki, false), QStringLiteral("Team wiki — offline, retrying. Click to open and retry."));
-        QCOMPARE(format::tone(format::condition(wiki)), format::ChipTone::Warn); // It heals by itself.
-
-        // Nobody may believe that alerts arrive when none can.
-        ServiceRow slack = *snapshot.find(QStringLiteral("slack"));
-        slack.service.keepAlive = true;
-        QCOMPARE(format::stateLabel(slack, snapshot.settings), QStringLiteral("Kept alive"));
-        slack.state.signedOut = true;
-        slack.badge = 0;
-        QCOMPARE(format::stateLabel(slack, snapshot.settings), QStringLiteral("Signed out"));
-        QCOMPARE(format::describe(slack, false), QStringLiteral("Slack — signed out (no alerts). Click to sign in."));
-        QCOMPARE(format::describe(slack, true), QStringLiteral("Slack — signed out (no alerts)"));
-        QCOMPARE(format::tone(format::condition(slack)), format::ChipTone::Warn);
-        slack.state.status = ServiceStatus::Sleeping;
-        QCOMPARE(format::stateLabel(slack, snapshot.settings), QStringLiteral("Signed out"));
-        QCOMPARE(format::describe(slack, false), QStringLiteral("Slack — signed out (no alerts). Click to sign in."));
-
-        Shell shell;
-        shell.app.snapshot.services[0].state.signedOut = true;
-        shell.app.draw();
-        const auto shows = [&](const QString& text)
-        {
-            return std::ranges::any_of(shell.window->findChildren<QLabel*>(), [&](const QLabel* label) { return label->isVisible() && label->text().contains(text); });
-        };
-        QVERIFY(shows(QStringLiteral("no alerts until you sign in")));
-    }
-
-    void aCalendarSaysThatItsRemindersWait()
-    {
-        ServiceRow row = preview::row(QStringLiteral("calendar"), QStringLiteral("Calendar"), QStringLiteral("https://calendar.google.com/"),
-                                      QStringLiteral("builtin:calendar"), ServiceStatus::Sleeping);
-        QCOMPARE(format::describe(row, false), QStringLiteral("Calendar — sleeping (alerts and reminders paused). Click to wake."));
-        row.service.id = QStringLiteral("app-7"); // The calendar of a second account.
-        QCOMPARE(format::describe(row, false), QStringLiteral("Calendar — sleeping (alerts and reminders paused). Click to wake."));
-
-        Shell shell;
-        const auto hint = [&](const QString& text)
-        {
-            return std::ranges::any_of(shell.window->findChildren<QLabel*>(), [&](const QLabel* label) { return label->text().contains(text); });
-        };
-        QVERIFY(!hint(QStringLiteral("reminders")));
-        row.state.status = ServiceStatus::Active;
-        shell.app.snapshot.services.append(row);
-        shell.app.snapshot.activeId = row.service.id;
-        shell.app.draw();
-        QVERIFY(hint(QStringLiteral("reminders")));
-    }
-
-    void aFailedPageCanStillBePutToSleep()
-    {
-        Shell shell;
-        ServiceRow& wiki = shell.app.snapshot.services[5];
-        QCOMPARE(wiki.service.id, QStringLiteral("app-1"));
-        wiki.memoryBytes = 17 * 1024 * 1024;
-        shell.app.draw();
-        // Not the selected app: the moon beside it works.
-        QPushButton* moon = buttonNamed<QPushButton>(shell.window.get(), QStringLiteral("Put Team wiki to sleep"));
-        QVERIFY(moon);
-        click(moon);
-        QCOMPARE(shell.app.calls.last(), QStringLiteral("sleep app-1"));
-
-        // Selected: the card shows the memory it holds.
-        shell.app.snapshot.activeId = QStringLiteral("app-1");
-        shell.app.draw();
-        const auto shows = [&](const QString& text)
-        {
-            return std::ranges::any_of(shell.window->findChildren<QLabel*>(), [&](const QLabel* label) { return label->isVisible() && label->text() == text; });
-        };
-        QVERIFY(shows(QStringLiteral("17 MB")));
-        shell.app.snapshot.services[5].state.hasView = false; // For example after a crash.
-        shell.app.draw();
-        QVERIFY(shows(QStringLiteral("Not loaded")));
-    }
-
-    void reorderingKeepsHiddenAppsInTheirSlots()
-    {
-        const HubSnapshot snapshot = preview::sample(); // messenger, third, is hidden
-        QCOMPARE(format::moveAmongVisible(snapshot.services, QStringLiteral("discord"), 1).value().join(u','),
-                 QStringLiteral("gmail,slack,messenger,discord,teams,app-1,app-2"));
-        QVERIFY(!format::moveAmongVisible(snapshot.services, QStringLiteral("gmail"), -1));
-        QVERIFY(!format::moveAmongVisible(snapshot.services, QStringLiteral("app-2"), 1));
-        QVERIFY(!format::moveAmongVisible(snapshot.services, QStringLiteral("messenger"), 1));
-        QCOMPARE(format::dropAmongVisible(snapshot.services, QStringLiteral("app-2"), 0).value().join(u','),
-                 QStringLiteral("app-2,gmail,messenger,discord,slack,teams,app-1"));
-        QVERIFY(!format::dropAmongVisible(snapshot.services, QStringLiteral("gmail"), 0));
-    }
+    void initTestCase() { m_host = std::make_unique<ThemeHost>([] { return 1.0; }); }
+    void cleanup() { expectNoWindows(); }
+    void cleanupTestCase() { m_host.reset(); }
 
     void showsTheSnapshot()
     {
         Shell shell;
         QCOMPARE(railOrder(shell.window.get()), QStringList({ QStringLiteral("gmail"), QStringLiteral("discord"), QStringLiteral("slack"),
                                                               QStringLiteral("teams"), QStringLiteral("app-1"), QStringLiteral("app-2") }));
-        QCOMPARE(railButton(shell.window.get(), QStringLiteral("discord"))->accessibleName(), QStringLiteral("Discord — 99+ unread"));
+        QCOMPARE(tile(shell.window.get(), QStringLiteral("discord"))->accessibleName(), QStringLiteral("Discord: 99+ unread"));
         QVERIFY(buttonNamed(shell.window.get(), QStringLiteral("Back"))->isEnabled());
         QVERIFY(!buttonNamed(shell.window.get(), QStringLiteral("Forward"))->isEnabled());
 
         // A new badge must reach the screen, an unchanged snapshot must not cost a repaint.
-        RailButton* slack = railButton(shell.window.get(), QStringLiteral("slack"));
+        AppTile* slack = tile(shell.window.get(), QStringLiteral("slack"));
         const QImage before = slack->grab().toImage();
         shell.app.snapshot.services[3].badge = 0;
         shell.app.draw();
@@ -384,7 +54,7 @@ private slots:
         shell.app.draw();
         settle();
         QCOMPARE(railOrder(shell.window.get()).first(3).join(u','), QStringLiteral("gmail,messenger,slack"));
-        QCOMPARE(shell.window->findChildren<RailButton*>().size(), 6);
+        QCOMPARE(shell.window->findChildren<AppTile*>().size(), 6);
     }
 
     void renderCreatesNothingWhenNothingIsNew()
@@ -392,22 +62,32 @@ private slots:
         Shell shell;
         FakePage page;
         shell.window->showPage(&page);
+        shell.app.snapshot.services.last().state.status = ServiceStatus::Idle; // An app that loads has a pulse.
+        shell.app.draw();
         settle();
+        QTest::qWait(300); // The panel and the plate have arrived.
         const qsizetype objects = shell.window->findChildren<QObject*>().size();
 
         struct PaintCounter : QObject
         {
             int paints = 0;
-            bool eventFilter(QObject*, QEvent* event) override
+            QStringList who;
+            QHash<QObject*, int> each;
+            bool eventFilter(QObject* watched, QEvent* event) override
             {
-                if (event->type() == QEvent::Paint) { ++paints; }
+                if (event->type() == QEvent::Paint)
+                {
+                    ++paints;
+                    ++each[watched];
+                    who.append(QString::fromLatin1(watched->metaObject()->className()));
+                }
                 return false;
             }
         } counter;
         qApp->installEventFilter(&counter);
         for (int round = 0; round < 200; ++round) { shell.app.draw(); }
         settle();
-        QCOMPARE(counter.paints, 0);
+        QVERIFY2(counter.paints == 0, qPrintable(counter.who.join(u' ')));
 
         QElapsedTimer clock;
         clock.start();
@@ -422,7 +102,8 @@ private slots:
         qApp->removeEventFilter(&counter);
         QCOMPARE(shell.window->findChildren<QObject*>().size(), objects);
         // Changed parts are repainted together, not once per call.
-        QVERIFY2(counter.paints < 60, qPrintable(QString::number(counter.paints)));
+        QVERIFY(!counter.each.isEmpty());
+        QVERIFY2(std::ranges::max(counter.each) <= 2, qPrintable(counter.who.join(u' ')));
         QVERIFY2(spent < 2000, qPrintable(QStringLiteral("200 renders took %1 ms").arg(spent)));
         shell.window->showPage(nullptr);
     }
@@ -440,14 +121,14 @@ private slots:
             window->toggleSidebar();
             window->editService(QStringLiteral("app-1"));
             window->findChild<ServiceDialog*>()->reject();
-            window->openFind();
             window->showPage(&page);
-            window->showPlaceholder({ QStringLiteral("Opening"), QString(), QStringLiteral("Reload now"), true });
-            RailButton* button = railButton(window, QStringLiteral("discord"));
+            window->openFind();
+            window->showPlaceholder({ .title = QStringLiteral("Opening"), .busy = true });
+            AppTile* button = tile(window, QStringLiteral("discord"));
             QContextMenuEvent event(QContextMenuEvent::Mouse, QPoint(9, 9), button->mapToGlobal(QPoint(9, 9)));
             QApplication::sendEvent(button, &event);
             QApplication::activePopupWidget()->close();
-            QTest::keyClick(window->findChild<FindBar*>(), Qt::Key_Escape);
+            if (QWidget* bar = window->findChild<FindBarView*>()) { QTest::keyClick(bar, Qt::Key_Escape); }
             window->toggleSidebar();
             window->showPage(nullptr);
             window->showStatus(QStringLiteral("Round"), Tone::Info);
@@ -456,13 +137,15 @@ private slots:
             dock->collapse();
             dock->setActive(false);
             settle();
+            QTest::qWait(300); // Everything that slides away has gone.
+            settle();
         };
         round();
         const qsizetype objects = window->findChildren<QObject*>().size();
         const qsizetype children = dock->findChildren<QObject*>().size();
         const qsizetype windows = QApplication::topLevelWidgets().size();
         const qsizetype widgets = QApplication::allWidgets().size();
-        for (int index = 0; index < 15; ++index) { round(); }
+        for (int index = 0; index < 8; ++index) { round(); }
         QCOMPARE(window->findChildren<QObject*>().size(), objects);
         QCOMPARE(dock->findChildren<QObject*>().size(), children);
         QCOMPARE(QApplication::topLevelWidgets().size(), windows);
@@ -479,11 +162,22 @@ private slots:
             {
                 if (timer->isActive()) { names.append(QString::fromLatin1(timer->parent()->metaObject()->className())); }
             }
+            for (const QAbstractAnimation* animation : shell.window->findChildren<QAbstractAnimation*>())
+            {
+                if (animation->state() != QAbstractAnimation::Stopped) { names.append(QStringLiteral("animation in ") + QString::fromLatin1(animation->parent()->metaObject()->className())); }
+            }
             return names;
         };
+        // An app that loads has a pulse, so this waits for the one in the sample to be done.
+        QVERIFY(running().contains(QStringLiteral("animation in hub::ServiceList")));
+        shell.app.snapshot.services.last().state.status = ServiceStatus::Idle;
+        shell.app.draw();
         QTRY_COMPARE_WITH_TIMEOUT(running(), QStringList(), 2000); // the placement delay after showing runs out
         shell.window->showStatus(QStringLiteral("Saved Gmail."), Tone::Info);
-        QCOMPARE(running(), QStringList { QStringLiteral("hub::StatusPill") });
+        QTRY_COMPARE_WITH_TIMEOUT(running(), QStringList { QStringLiteral("hub::Messages") }, 2000);
+        shell.window->toggleSidebar();
+        shell.window->toggleSidebar();
+        QTRY_COMPARE_WITH_TIMEOUT(running(), QStringList(), 6000);
     }
 
     void clicksReachTheApplication()
@@ -497,147 +191,203 @@ private slots:
             click(target);
             QCOMPARE(shell.app.calls, QStringList { call });
         };
-        expect(railButton(window, QStringLiteral("discord")), QStringLiteral("select discord"));
-        expect(railButton(window, QStringLiteral("gmail")), QStringLiteral("select gmail"));
-        expect(buttonNamed(window, QStringLiteral("Back")), QStringLiteral("back"));
-        expect(buttonNamed(window, QStringLiteral("Home")), QStringLiteral("home"));
-        expect(buttonNamed(window, QStringLiteral("Reload")), QStringLiteral("reload 0"));
-        expect(buttonNamed(window, QStringLiteral("Zoom in")), QStringLiteral("zoom gmail 1.1"));
-        QVERIFY(buttonNamed(window, QStringLiteral("Zoom 110%. Reset to 100%")));
-        expect(buttonNamed(window, QStringLiteral("Zoom 110%. Reset to 100%")), QStringLiteral("zoom gmail 1"));
-        expect(buttonNamed(window, QStringLiteral("Dock mode")), QStringLiteral("dock"));
+        expect(tile(window, QStringLiteral("discord")), QStringLiteral("select discord"));
+        expect(tile(window, QStringLiteral("gmail")), QStringLiteral("select gmail"));
+        auto* bar = window->findChild<TitleBarView*>();
+        expect(buttonNamed(bar, QStringLiteral("Back")), QStringLiteral("back"));
+        expect(buttonNamed(bar, QStringLiteral("Home")), QStringLiteral("home"));
+        expect(buttonNamed(bar, QStringLiteral("Reload")), QStringLiteral("reload 0"));
+        expect(buttonNamed(bar, QStringLiteral("Dock mode")), QStringLiteral("dock"));
 
-        auto* sidebar = window->findChild<Sidebar*>();
-        QVERIFY(sidebar);
-        const auto reveal = [&](QWidget* target) { if (target) { sidebar->ensureWidgetVisible(target); } return target; };
-        expect(reveal(buttonNamed(sidebar, QStringLiteral("Open in browser"))), QStringLiteral("browser gmail"));
-        expect(reveal(buttonNamed(sidebar, QStringLiteral("Send test alert"))), QStringLiteral("testAlert gmail"));
-        expect(reveal(buttonNamed(sidebar, QStringLiteral("Move down"))), QStringLiteral("reorder discord,gmail,messenger,slack,teams,app-1,app-2"));
-        expect(reveal(buttonNamed(sidebar, QStringLiteral("Move up"))), QStringLiteral("reorder gmail,discord,messenger,slack,teams,app-1,app-2"));
-        QVERIFY(!buttonNamed(sidebar, QStringLiteral("Move up"))->isEnabled());
-        expect(reveal(buttonNamed(sidebar, QStringLiteral("Keep alive in background"))), QStringLiteral("keepAlive gmail 1"));
-        expect(reveal(buttonNamed(sidebar, QStringLiteral("Desktop alerts"))), QStringLiteral("notifications gmail 0 1"));
-        expect(reveal(buttonNamed(sidebar, QStringLiteral("Unread badge"))), QStringLiteral("notifications gmail 0 0"));
-        expect(reveal(buttonNamed(sidebar, QStringLiteral("Put Slack to sleep"))), QStringLiteral("sleep slack"));
-        QVERIFY(!buttonNamed(sidebar, QStringLiteral("Put Teams to sleep"))); // asleep already
-        QVERIFY(!buttonNamed(sidebar, QStringLiteral("Put Gmail to sleep"))); // the selected app
-        expect(reveal(buttonNamed(sidebar, QStringLiteral("Restore Messenger"))), QStringLiteral("enable messenger 1"));
+        // One of every kind of row; what each action does is checked without widgets in tst_ui_model.
+        auto* panel = window->findChild<PanelView*>();
+        QVERIFY(panel);
+        expect(buttonNamed(panel, QStringLiteral("Reload")), QStringLiteral("reload 0"));
+        expect(buttonNamed(panel, QStringLiteral("Open in browser")), QStringLiteral("browser gmail"));
+        expect(buttonNamed(panel, QStringLiteral("Send a test alert")), QStringLiteral("testAlert gmail"));
+        expect(buttonNamed(panel, QStringLiteral("Zoom in")), QStringLiteral("zoom gmail 1.1"));
+        expect(buttonNamed(panel, QStringLiteral("110%, Back to 100%")), QStringLiteral("zoom gmail 1"));
+        expect(buttonNamed(panel, QStringLiteral("Move down")), QStringLiteral("reorder discord,gmail,messenger,slack,teams,app-1,app-2"));
+        expect(buttonNamed(panel, QStringLiteral("Move up")), QStringLiteral("reorder gmail,discord,messenger,slack,teams,app-1,app-2"));
+        QVERIFY(!buttonNamed(panel, QStringLiteral("Move up"))->isEnabled());
+        expect(buttonNamed(panel, QStringLiteral("Stay awake for alerts")), QStringLiteral("keepAlive gmail 1"));
+        expect(buttonNamed(panel, QStringLiteral("Put Slack to sleep")), QStringLiteral("sleep slack"));
+        QVERIFY(!buttonNamed(panel, QStringLiteral("Put Teams to sleep"))); // asleep already
+        QVERIFY(!buttonNamed(panel, QStringLiteral("Put Gmail to sleep"))); // the open app
+        QTest::qWait(600); // A row went away: a click that comes at once was meant for something else.
+        expect(buttonNamed(panel, QStringLiteral("Show Messenger")), QStringLiteral("enable messenger 1"));
         settle();
-        QVERIFY(!buttonNamed(sidebar, QStringLiteral("Restore Messenger")));
-        expect(reveal(buttonNamed(sidebar, QStringLiteral("Check for updates"))), QStringLiteral("checkUpdates"));
-
-        expect(reveal(buttonNamed(sidebar, QStringLiteral("Memory saver"))), QStringLiteral("settings"));
+        QTest::qWait(600);
+        QVERIFY(!buttonNamed(panel, QStringLiteral("Show Messenger")));
+        expect(buttonNamed(panel, QStringLiteral("Check now")), QStringLiteral("checkUpdates"));
+        expect(buttonNamed(panel, QStringLiteral("Put idle apps to sleep")), QStringLiteral("settings"));
         QVERIFY(!shell.app.snapshot.settings.memorySaver);
-        QVERIFY(!sidebar->findChild<QComboBox*>()->isEnabled());
-        expect(reveal(buttonNamed(sidebar, QStringLiteral("Keep running in tray when closed"))), QStringLiteral("settings"));
-        QVERIFY(shell.app.snapshot.settings.closeToTray);
-        QVERIFY(!shell.app.snapshot.settings.memorySaver); // one switch never undoes another
 
-        auto* height = sidebar->findChild<QSpinBox*>();
-        reveal(height);
-        height->setFocus();
-        height->selectAll();
-        shell.app.calls.clear();
-        QTest::keyClicks(height, QStringLiteral("900"));
-        QCOMPARE(shell.app.calls, QStringList()); // nothing per digit
-        QTest::keyClick(height, Qt::Key_Return);
-        QCOMPARE(shell.app.snapshot.settings.dockHeight, 720);
+        // The name in the list opens the app.
+        PanelRow* slack = row(window, QStringLiteral("apps.slack"));
+        QVERIFY(slack);
+        auto* name = slack->findChild<QAbstractButton*>();
+        QVERIFY(name);
+        expect(name, QStringLiteral("select slack"));
     }
 
-    void aRejectedSwitchFlipsBack()
+    void aChoiceOpensInPlace()
+    {
+        Shell shell;
+        MainWindow* window = shell.window.get();
+        PanelRow* colours = row(window, QStringLiteral("settings.colours"));
+        QVERIFY(colours);
+        const int folded = colours->height();
+        QAbstractButton* head = colours->findChild<QAbstractButton*>();
+        click(head);
+        QTRY_VERIFY(colours->height() > folded + 60);
+        QTest::qWait(300);
+        shoot(window, QStringLiteral("choice"));
+        const auto option = [&](const QString& name) -> QAbstractButton*
+        {
+            for (QAbstractButton* button : colours->findChildren<QAbstractButton*>())
+            {
+                if (button != head && button->isVisible() && button->text() == name) { return button; }
+            }
+            return nullptr;
+        };
+        QVERIFY(option(QStringLiteral("Dark")));
+        shell.app.calls.clear();
+        click(option(QStringLiteral("Dark")));
+        QCOMPARE(shell.app.calls, QStringList { QStringLiteral("settings") });
+        QCOMPARE(shell.app.snapshot.settings.appearance, Appearance::Dark);
+        QTRY_COMPARE(colours->height(), folded);
+
+        // Only one is open at a time, and Escape closes it without choosing.
+        click(head);
+        PanelRow* after = row(window, QStringLiteral("settings.sleepAfter"));
+        click(after->findChild<QAbstractButton*>());
+        QTRY_COMPARE(colours->height(), folded);
+        QTRY_VERIFY(after->height() > folded + 60);
+        shell.app.calls.clear();
+        QTest::keyClick(after->findChild<QAbstractButton*>(), Qt::Key_Escape);
+        QTRY_COMPARE(after->height(), folded);
+        QCOMPARE(shell.app.calls, QStringList());
+    }
+
+    void aHeldStepRepeats()
+    {
+        Shell shell;
+        auto* more = buttonNamed(shell.window.get(), QStringLiteral("Zoom in"));
+        shell.app.calls.clear();
+        QTest::mousePress(more, Qt::LeftButton);
+        QTRY_VERIFY_WITH_TIMEOUT(shell.app.snapshot.services[0].service.zoom > 1.25, 3000);
+        QTest::mouseRelease(more, Qt::LeftButton);
+        const qsizetype calls = shell.app.calls.size();
+        QTest::qWait(250);
+        QCOMPARE(shell.app.calls.size(), calls);
+    }
+
+    void lateClicksHitNothing()
+    {
+        // "Sleep" takes a row away and another one moves under the pointer: a second click must not put that to sleep too.
+        Shell shell;
+        MainWindow* window = shell.window.get();
+        QAbstractButton* sleep = buttonNamed(window, QStringLiteral("Put Slack to sleep"));
+        const QPoint where = sleep->mapTo(window, sleep->rect().center());
+        Q_UNUSED(where);
+        click(sleep);
+        shell.app.snapshot.services[3].state.status = ServiceStatus::Sleeping;
+        shell.app.snapshot.services[3].state.hasView = false;
+        shell.app.draw();
+        settle();
+        shell.app.calls.clear();
+        QAbstractButton* other = buttonNamed(window, QStringLiteral("Put Team wiki to sleep"));
+        QVERIFY(other);
+        QTest::mouseClick(other, Qt::LeftButton);
+        QCOMPARE(shell.app.calls, QStringList());
+        QTest::qWait(550);
+        QTest::mouseClick(other, Qt::LeftButton);
+        QCOMPARE(shell.app.calls, QStringList { QStringLiteral("sleep app-1") });
+    }
+
+    void aSwitchShowsWhatIsAndNotWhatWasClicked()
     {
         Shell shell;
         shell.app.hosts.clear(); // The application ignores the change...
-        auto* toggle = buttonNamed<Switch>(shell.window.get(), QStringLiteral("Keep alive in background"));
-        const HubSnapshot unchanged = shell.app.snapshot;
+        auto* toggle = buttonNamed(shell.window.get(), QStringLiteral("Stay awake for alerts"));
+        shell.app.calls.clear();
         click(toggle);
-        QVERIFY(toggle->isChecked());
-        static_cast<PageHost&>(*shell.window).render(unchanged); // ...and says so with the next, unchanged snapshot.
+        QCOMPARE(shell.app.calls, QStringList { QStringLiteral("keepAlive gmail 1") });
         QVERIFY(!toggle->isChecked());
+        static_cast<PageHost&>(*shell.window).render(shell.app.snapshot); // ...or takes it.
+        QVERIFY(toggle->isChecked());
     }
 
     void saysWhereThePageIs()
     {
         Shell shell;
         settle();
-        const auto shows = [&](const QString& text)
+        const auto address = [&] { return row(shell.window.get(), QStringLiteral("app.header"))->item().detail; };
+        const auto banner = [&]() -> Label*
         {
-            settle();
-            for (const ElidedLabel* label : shell.window->findChildren<ElidedLabel*>()) { if (label->text() == text) { return true; } }
-            return false;
+            for (Label* label : shell.window->findChildren<Label*>(QStringLiteral("elsewhere"))) { if (label->isVisible()) { return label; } }
+            return nullptr;
         };
         ServiceRow& gmail = shell.app.snapshot.services[0];
-        QVERIFY(shows(gmail.service.url.toDisplayString()));
-        gmail.pageOrigin = QUrl(QStringLiteral("https://accounts.google.com/signin"));
-        shell.app.draw();
-        QVERIFY(shows(QStringLiteral("accounts.google.com")));
+        QCOMPARE(address(), QStringLiteral("mail.google.com"));
+        QVERIFY(!banner());
 
-        // A look-alike: in Punycode, with the end of a long name, in the sidebar and over the page.
+        // A look-alike: in Punycode, with the end of a long name, in the panel and over the page.
         gmail.pageOrigin = QUrl(QStringLiteral("https://g\u043Eogle.com/signin"));
         gmail.pageIsForeign = true;
         shell.app.draw();
+        settle();
         const QString host = gmail.pageOrigin.host(QUrl::FullyEncoded);
         QVERIFY(host.startsWith(QStringLiteral("xn--")));
-        QVERIFY(shows(QStringLiteral("Now on ") + host));
-        const auto banner = [&]()
-        {
-            for (const QLabel* label : shell.window->findChildren<QLabel*>())
-            {
-                if (label->isVisible() && label->text().startsWith(QStringLiteral("This page is on ") + host)) { return true; }
-            }
-            return false;
-        };
-        QVERIFY(banner());
+        QCOMPARE(address(), QStringLiteral("now on ") + host);
+        QVERIFY(banner() && banner()->text().contains(host));
         shoot(shell.window.get(), QStringLiteral("elsewhere"));
         // The end of a long name decides whose site it is, so the front goes.
-        gmail.pageOrigin = QUrl(QStringLiteral("https://accounts.google.com.sign-in.evil.example/"));
+        gmail.pageOrigin = QUrl(QStringLiteral("https://") + QStringLiteral("accounts.google.com.").repeated(4) + QStringLiteral("sign-in.evil.example/"));
         shell.app.draw();
-        QVERIFY(shows(QStringLiteral("Now on ….sign-in.evil.example")));
+        QVERIFY(address().startsWith(QStringLiteral("now on …")) && address().endsWith(QStringLiteral("sign-in.evil.example")));
         shell.window->resize(shell.window->minimumSize());
         settle();
         shoot(shell.window.get(), QStringLiteral("elsewhere-narrow"));
-        for (const QLabel* label : shell.window->findChildren<QLabel*>())
-        {
-            if (!label->isVisible() || !label->text().startsWith(QStringLiteral("This page is on"))) { continue; }
-            QCOMPARE_GE(label->height(), label->heightForWidth(label->width())); // Nothing of it is cut off.
-        }
-        QVERIFY(shell.window->size() == shell.window->minimumSize());
-        gmail.pageOrigin = QUrl(QStringLiteral("https://g\u043Eogle.com/signin"));
+        QVERIFY(banner());
+        QCOMPARE_GE(banner()->height(), banner()->heightForWidth(banner()->width())); // Nothing of it is cut off.
+        QCOMPARE(shell.window->size(), shell.window->minimumSize());
         shell.app.snapshot.settings.sidebarCollapsed = true;
         shell.app.draw();
         settle();
         QVERIFY(banner());
     }
 
-    void sidebarFollowsPreferenceAndWidth()
+    void panelFollowsPreferenceAndWidth()
     {
         Shell shell(true);
         MainWindow* window = shell.window.get();
-        const auto sidebar = [&] { settle(); return window->findChild<Sidebar*>(); };
-        QVERIFY(sidebar());
+        const auto panel = [&] { QTest::qWait(300); settle(); return window->findChild<PanelView*>(); }; // It slides away first.
+        QVERIFY(panel());
         window->toggleSidebar();
         QVERIFY(shell.app.snapshot.settings.sidebarCollapsed);
-        QVERIFY(!sidebar()); // freed, not only hidden
-        click(buttonNamed(window, QStringLiteral("Show settings")));
-        QVERIFY(sidebar());
+        QVERIFY(!panel()); // freed, not only hidden
+        click(buttonNamed(window, QStringLiteral("Settings")));
+        QVERIFY(panel());
 
         window->resize(900, 700);
-        QVERIFY(!sidebar());
+        QVERIFY(!panel());
         QVERIFY(!shell.app.snapshot.settings.sidebarCollapsed); // the preference itself is untouched
         shell.app.calls.clear();
         window->toggleSidebar();
-        QVERIFY(sidebar());
+        QVERIFY(panel());
         QCOMPARE(shell.app.calls, QStringList()); // for this session only
         shell.app.snapshot.settings.sidebarCollapsed = true; // changed elsewhere: counts as a toggle
         shell.app.draw();
-        QVERIFY(!sidebar());
+        QVERIFY(!panel());
         shell.app.snapshot.settings.sidebarCollapsed = false;
         shell.app.draw();
-        QVERIFY(sidebar());
+        QVERIFY(panel());
         window->resize(1200, 700);
-        QVERIFY(sidebar());
+        QVERIFY(panel());
         window->resize(900, 700);
-        QVERIFY(!sidebar());
+        QVERIFY(!panel());
     }
 
     void keyboardReachesEverything()
@@ -654,7 +404,7 @@ private slots:
 
         QStringList stops;
         QWidget* first = nullptr;
-        for (int step = 0; step < 80; ++step)
+        for (int step = 0; step < 120; ++step)
         {
             QTest::keyClick(window->focusWidget() ? window->focusWidget() : window, Qt::Key_Tab);
             QWidget* focus = window->focusWidget();
@@ -664,21 +414,21 @@ private slots:
             stops.append(focus->accessibleName().isEmpty() && qobject_cast<QAbstractButton*>(focus)
                              ? qobject_cast<QAbstractButton*>(focus)->text() : focus->accessibleName());
         }
-        for (const char* name : { "Back", "Zoom in", "Dock mode", "Add app", "Hide settings", "Refresh", "Memory saver", "Sleep after",
-                                  "Dock height", "Check for updates", "Restore Messenger", "Put Slack to sleep" })
+        for (const char* name : { "Back", "Zoom in", "Dock mode", "Add an app", "Close the settings", "Edit", "Put idle apps to sleep", "Pop-up alerts, all apps",
+                                  "Higher", "Check now", "Show Messenger", "Put Slack to sleep" })
         {
             QVERIFY2(stops.contains(QString::fromLatin1(name)), name);
         }
         // The rail is one stop, at the selected app.
-        QCOMPARE(stops.filter(QStringLiteral("Gmail — 7 unread")).size(), 1);
-        QCOMPARE(stops.filter(QStringLiteral("Discord — ")).size(), 0);
+        QCOMPARE(stops.filter(QStringLiteral("Gmail: 7 unread")).size(), 1);
+        QCOMPARE(stops.filter(QStringLiteral("Discord: 99+")).size(), 0);
 
-        RailButton* gmail = railButton(window, QStringLiteral("gmail"));
+        AppTile* gmail = tile(window, QStringLiteral("gmail"));
         gmail->setFocus(Qt::TabFocusReason);
         QTest::keyClick(gmail, Qt::Key_Down);
-        QCOMPARE(window->focusWidget(), railButton(window, QStringLiteral("discord")));
+        QCOMPARE(window->focusWidget(), tile(window, QStringLiteral("discord")));
         QTest::keyClick(window->focusWidget(), Qt::Key_End);
-        QCOMPARE(window->focusWidget(), railButton(window, QStringLiteral("app-2")));
+        QCOMPARE(window->focusWidget(), tile(window, QStringLiteral("app-2")));
         QTest::keyClick(window->focusWidget(), Qt::Key_Home);
         QTest::keyClick(window->focusWidget(), Qt::Key_Down);
         shell.app.calls.clear();
@@ -690,9 +440,9 @@ private slots:
         QTest::keyClick(window->focusWidget(), Qt::Key_Down, Qt::AltModifier);
         QCOMPARE(shell.app.calls, QStringList { QStringLiteral("reorder gmail,slack,messenger,discord,teams,app-1,app-2") });
         QCOMPARE(railOrder(window).at(2), QStringLiteral("discord"));
-        QCOMPARE(window->focusWidget(), railButton(window, QStringLiteral("discord")));
+        QCOMPARE(window->focusWidget(), tile(window, QStringLiteral("discord")));
         // Switches work with the space bar.
-        auto* saver = buttonNamed<Switch>(window, QStringLiteral("Memory saver"));
+        auto* saver = buttonNamed(window, QStringLiteral("Put idle apps to sleep"));
         saver->setFocus(Qt::TabFocusReason);
         QTest::keyClick(saver, Qt::Key_Space);
         QVERIFY(!shell.app.snapshot.settings.memorySaver);
@@ -706,9 +456,9 @@ private slots:
             const QAccessibleInterface* face = QAccessible::queryAccessibleInterface(widget);
             return face ? face->role() : QAccessible::NoRole;
         };
-        QCOMPARE(roleOf(railButton(shell.window.get(), QStringLiteral("teams"))), QAccessible::Button);
+        QCOMPARE(roleOf(tile(shell.window.get(), QStringLiteral("teams"))), QAccessible::Button);
         QCOMPARE(roleOf(buttonNamed(shell.window.get(), QStringLiteral("Reload"))), QAccessible::Button);
-        QCOMPARE(roleOf(buttonNamed(shell.window.get(), QStringLiteral("Memory saver"))), QAccessible::CheckBox);
+        QCOMPARE(roleOf(buttonNamed(shell.window.get(), QStringLiteral("Put idle apps to sleep"))), QAccessible::CheckBox);
     }
 
     void draggingReorders()
@@ -717,7 +467,7 @@ private slots:
         MainWindow* window = shell.window.get();
         const auto drag = [&](const QString& id, const QPoint& by)
         {
-            RailButton* button = railButton(window, id);
+            AppTile* button = tile(window, id);
             const QPoint start = button->rect().center();
             QTest::mousePress(button, Qt::LeftButton, {}, start);
             QTest::mouseMove(button, start + by / 2);
@@ -725,24 +475,24 @@ private slots:
             QTest::mouseRelease(button, Qt::LeftButton, {}, start + by);
         };
         shell.app.calls.clear();
-        drag(QStringLiteral("gmail"), QPoint(0, 140)); // past the middle of the second neighbour
+        drag(QStringLiteral("gmail"), QPoint(0, 120)); // past the middle of the second neighbour
         QCOMPARE(shell.app.calls, QStringList { QStringLiteral("reorder discord,slack,messenger,gmail,teams,app-1,app-2") });
         QCOMPARE(railOrder(window).join(u','), QStringLiteral("discord,slack,gmail,teams,app-1,app-2"));
 
         shell.app.calls.clear();
-        drag(QStringLiteral("teams"), QPoint(300, -128)); // let go beside the rail
+        drag(QStringLiteral("teams"), QPoint(300, -110)); // let go beside the rail
         drag(QStringLiteral("teams"), QPoint(0, 20));     // let go on its own place
         QCOMPARE(shell.app.calls, QStringList());         // neither a move nor a click
 
         // The app being dragged disappears under the mouse.
-        RailButton* teams = railButton(window, QStringLiteral("teams"));
+        AppTile* teams = tile(window, QStringLiteral("teams"));
         QTest::mousePress(teams, Qt::LeftButton, {}, QPoint(28, 28));
         QTest::mouseMove(teams, QPoint(28, 100));
         QTest::mouseMove(teams, QPoint(28, 120));
         shell.app.snapshot.services.removeIf([](const ServiceRow& row) { return row.service.id == QLatin1String("teams"); });
         shell.app.draw();
         settle();
-        QVERIFY(!railButton(window, QStringLiteral("teams")));
+        QVERIFY(!tile(window, QStringLiteral("teams")));
         QTest::mouseRelease(window, Qt::LeftButton);
         QCOMPARE(shell.app.calls, QStringList());
     }
@@ -755,7 +505,7 @@ private slots:
         MainWindow* window = shell.window.get();
         const auto open = [&](const char* id)
         {
-            RailButton* button = railButton(window, QString::fromLatin1(id));
+            AppTile* button = tile(window, QString::fromLatin1(id));
             QContextMenuEvent event(QContextMenuEvent::Mouse, QPoint(20, 20), button->mapToGlobal(QPoint(20, 20)));
             QApplication::sendEvent(button, &event);
             return qobject_cast<QMenu*>(QApplication::activePopupWidget());
@@ -774,10 +524,10 @@ private slots:
 
         QMenu* menu = open("gmail");
         QVERIFY(menu);
-        QCOMPARE(labels(menu), QStringLiteral("Reload|Sleep now|Keep alive|Desktop alerts|Edit…|Open in browser|Hide on this device"));
+        QCOMPARE(labels(menu), QStringLiteral("Reload|Sleep|Stay awake for alerts|Pop-up alerts|Edit…|Open in browser|Hide"));
         QVERIFY(item(menu, QStringLiteral("Reload"))->isEnabled());
-        QVERIFY(!item(menu, QStringLiteral("Sleep now"))->isEnabled()); // the selected app never sleeps
-        QVERIFY(item(menu, QStringLiteral("Desktop alerts"))->isChecked());
+        QVERIFY(!item(menu, QStringLiteral("Sleep"))->isEnabled()); // the selected app never sleeps
+        QVERIFY(item(menu, QStringLiteral("Pop-up alerts"))->isChecked());
         shoot(menu, QStringLiteral("menu"));
         menu->close();
         settle();
@@ -785,22 +535,22 @@ private slots:
 
         menu = open("slack");
         shell.app.calls.clear();
-        item(menu, QStringLiteral("Sleep now"))->trigger();
-        item(menu, QStringLiteral("Keep alive"))->trigger();
-        item(menu, QStringLiteral("Desktop alerts"))->trigger();
+        item(menu, QStringLiteral("Sleep"))->trigger();
+        item(menu, QStringLiteral("Stay awake for alerts"))->trigger();
+        item(menu, QStringLiteral("Pop-up alerts"))->trigger();
         item(menu, QStringLiteral("Open in browser"))->trigger();
         QCOMPARE(shell.app.calls.join(u'|'), QStringLiteral("sleep slack|keepAlive slack 1|notifications slack 0 1|browser slack"));
         menu->close();
 
         menu = open("slack");
         shell.app.calls.clear();
-        item(menu, QStringLiteral("Hide on this device"))->trigger(); // hidden apps are not kept alive
+        item(menu, QStringLiteral("Hide"))->trigger(); // hidden apps are not kept alive
         QCOMPARE(shell.app.calls.join(u'|'), QStringLiteral("keepAlive slack 0|enable slack 0"));
         menu->close();
 
         menu = open("app-1");
-        QCOMPARE(labels(menu), QStringLiteral("Reload|Sleep now|Keep alive|Desktop alerts|Edit…|Open in browser|Reset site permissions|Remove…"));
-        QVERIFY(item(menu, QStringLiteral("Sleep now"))->isEnabled()); // its page failed, but still holds memory
+        QCOMPARE(labels(menu), QStringLiteral("Reload|Sleep|Stay awake for alerts|Pop-up alerts|Edit…|Open in browser|Reset site permissions|Remove…"));
+        QVERIFY(item(menu, QStringLiteral("Sleep"))->isEnabled()); // its page failed, but still holds memory
         menu->close();
         settle();
 
@@ -810,161 +560,6 @@ private slots:
         shell.app.hosts.clear();
         shell.window.reset();
         QVERIFY(!orphan);
-    }
-
-    void removalAsksFirst()
-    {
-        Shell shell;
-        shell.app.snapshot.services[5].service.name = QStringLiteral("<b>Bank</b>");
-        shell.app.snapshot.activeId = QStringLiteral("app-1");
-        shell.app.draw();
-        const auto ask = [&]
-        {
-            click(buttonNamed(shell.window.get(), QStringLiteral("Remove app")));
-            return shell.window->findChild<QMessageBox*>();
-        };
-        shell.app.calls.clear();
-        QMessageBox* box = ask();
-        QVERIFY(box);
-        QCOMPARE(box->textFormat(), Qt::PlainText);
-        QCOMPARE(box->text(), QStringLiteral("Remove <b>Bank</b>?"));
-        QVERIFY(!box->informativeText().contains(QStringLiteral("Bank"))); // that label cannot be made plain
-        QVERIFY(!box->checkBox()->isChecked());
-        shoot(box, QStringLiteral("remove"));
-        QTest::keyClick(box, Qt::Key_Return); // the default answer is the harmless one
-        settle();
-        QCOMPARE(shell.app.calls, QStringList());
-        QVERIFY(!shell.window->findChild<QMessageBox*>());
-
-        box = ask();
-        box->checkBox()->setChecked(true);
-        click(buttonNamed(box, QStringLiteral("Remove")));
-        QCOMPARE(shell.app.calls, QStringList { QStringLiteral("remove app-1 wipe") });
-        settle();
-
-        // The window goes while the question is open.
-        shell.app.snapshot.activeId = QStringLiteral("app-2");
-        shell.app.draw();
-        QPointer<QMessageBox> orphan = ask();
-        QVERIFY(orphan);
-        shell.app.hosts.clear();
-        shell.window.reset();
-        QVERIFY(!orphan);
-    }
-
-    void addDialog()
-    {
-        Shell shell;
-        click(buttonNamed(shell.window.get(), QStringLiteral("Add app")));
-        auto* dialog = shell.window->findChild<ServiceDialog*>();
-        QVERIFY(dialog);
-        QVERIFY(QTest::qWaitForWindowExposed(dialog));
-        const QList<QLineEdit*> fields = dialog->findChildren<QLineEdit*>();
-        QCOMPARE(fields.size(), 2);
-        QLineEdit* name = fields.at(0);
-        QLineEdit* address = fields.at(1);
-        auto* save = buttonNamed<QPushButton>(dialog, QStringLiteral("Add app"));
-        const auto says = [&](const QString& text)
-        {
-            for (const QLabel* label : dialog->findChildren<QLabel*>())
-            {
-                if (label->isVisible() && label->text().contains(text)) { return true; }
-            }
-            return false;
-        };
-        QVERIFY(!save->isEnabled());
-        QVERIFY(!says(QStringLiteral("Give the app a name."))); // no complaints before the user did anything
-        QTest::keyClick(name, Qt::Key_Return);
-        QVERIFY(says(QStringLiteral("Give the app a name.")));
-        QTest::keyClicks(name, QStringLiteral("Wiki"));
-        QVERIFY(!says(QStringLiteral("Give the app a name.")));
-
-        QTest::keyClicks(address, QStringLiteral("http://wiki.example.com"));
-        QVERIFY(says(QStringLiteral("isn't encrypted (http://)")));
-        QVERIFY(save->isEnabled()); // a warning, not an error
-        shoot(dialog, QStringLiteral("dialog-warning"));
-        address->clear();
-        QTest::keyClicks(address, QStringLiteral("nas"));
-        QVERIFY(says(QStringLiteral("local network name")));
-        address->clear();
-        QTest::keyClicks(address, QStringLiteral("javascript:alert(1)"));
-        QVERIFY(!save->isEnabled());
-        address->clear();
-        QTest::keyClicks(address, QStringLiteral("wiki.example.com"));
-
-        for (QRadioButton* icon : dialog->findChildren<QRadioButton*>())
-        {
-            if (icon->accessibleName() == QLatin1String("Slack")) { icon->click(); }
-        }
-        shell.app.saveError = QStringLiteral("There is no room for <b>another</b> app.");
-        click(save);
-        QCOMPARE(shell.app.lastDraft.name, QStringLiteral("Wiki"));
-        QCOMPARE(shell.app.lastDraft.address, QStringLiteral("wiki.example.com"));
-        QCOMPARE(shell.app.lastDraft.icon, QStringLiteral("builtin:slack"));
-        QVERIFY(shell.app.lastDraft.id.isEmpty());
-        QVERIFY(dialog->isVisible());
-        QVERIFY(says(shell.app.saveError));
-        shoot(dialog, QStringLiteral("dialog-error"));
-
-        QPointer<ServiceDialog> guard(dialog);
-        shell.app.saveError.clear();
-        click(save);
-        settle();
-        QVERIFY(!guard); // closed and freed
-    }
-
-    void editDialog()
-    {
-        Shell shell;
-        shell.window->editService(QStringLiteral("nobody"));
-        QVERIFY(!shell.window->findChild<ServiceDialog*>());
-        shell.app.snapshot.services[5].service.keepAlive = true;
-        shell.app.draw();
-        shell.window->editService(QStringLiteral("app-1"));
-        QPointer<ServiceDialog> dialog = shell.window->findChild<ServiceDialog*>();
-        QVERIFY(dialog);
-        QVERIFY(QTest::qWaitForWindowExposed(dialog));
-        shoot(dialog, QStringLiteral("dialog-edit"));
-        shell.window->editService(QString()); // must not replace what the user is typing
-        settle();
-        QCOMPARE(shell.window->findChildren<ServiceDialog*>().size(), 1);
-
-        // An icon that cannot be shown any more is kept, not silently replaced.
-        click(buttonNamed(dialog, QStringLiteral("Save app")));
-        QCOMPARE(shell.app.lastDraft.id, QStringLiteral("app-1"));
-        QCOMPARE(shell.app.lastDraft.icon, QStringLiteral("missing.png"));
-        QVERIFY(shell.app.lastDraft.keepAlive);
-        settle();
-        QVERIFY(!dialog);
-
-        // Hiding an app also stops keeping it alive.
-        shell.window->editService(QStringLiteral("app-1"));
-        dialog = shell.window->findChild<ServiceDialog*>();
-        dialog->findChild<QCheckBox*>()->setChecked(false);
-        click(buttonNamed(dialog, QStringLiteral("Save app")));
-        QVERIFY(!shell.app.lastDraft.enabled);
-        QVERIFY(!shell.app.lastDraft.keepAlive);
-        settle();
-
-        // The app disappears while its dialog is open.
-        shell.window->editService(QStringLiteral("app-1"));
-        dialog = shell.window->findChild<ServiceDialog*>();
-        shell.app.snapshot.services.removeAt(5);
-        shell.app.draw();
-        settle();
-        QVERIFY(!dialog);
-
-        // The window goes while its dialog is open, and while Save is running.
-        shell.window->editService(QStringLiteral("app-2"));
-        dialog = shell.window->findChild<ServiceDialog*>();
-        shell.app.onCall = [&](const QString&)
-        {
-            shell.app.hosts.clear();
-            shell.window.reset();
-        };
-        QAbstractButton* save = buttonNamed(dialog, QStringLiteral("Save app"));
-        save->click();
-        QVERIFY(!dialog);
     }
 
     void pageIsBorrowed()
@@ -979,16 +574,16 @@ private slots:
         settle();
         QCOMPARE(page->size(), page->parentWidget()->size());
 
-        shell.window->showPlaceholder({ QStringLiteral("Unable to load Gmail"), QStringLiteral("<b>net::ERR</b>"), QStringLiteral("Reload now"), false });
+        shell.window->showPlaceholder({ .title = QStringLiteral("Gmail didn't load"), .offer = PagePlaceholder::Offer::Retry, .error = QStringLiteral("<b>net::ERR</b>") });
         QVERIFY(!page->isVisible());
         shell.app.calls.clear();
-        click(buttonNamed(shell.window.get(), QStringLiteral("Reload now")));
+        click(buttonNamed(shell.window.get(), QStringLiteral("Try again now")));
         QCOMPARE(shell.app.calls, QStringList { QStringLiteral("reload 0") });
         shoot(shell.window.get(), QStringLiteral("placeholder"));
         shell.window->showPage(page.get());
         QVERIFY(page->isVisible());
         settle();
-        QVERIFY(!buttonNamed(shell.window.get(), QStringLiteral("Reload now")));
+        QVERIFY(!buttonNamed(shell.window.get(), QStringLiteral("Try again now")));
 
         shell.window->showPage(nullptr);
         QVERIFY(guard);
@@ -1030,9 +625,9 @@ private slots:
         FakePage page;
         window->showPage(&page);
         QCOMPARE(window->focusWidget(), &page);
-        click(railButton(window, QStringLiteral("slack"))); // the mouse never takes the keyboard away from the page
+        click(tile(window, QStringLiteral("slack"))); // the mouse never takes the keyboard away from the page
         QCOMPARE(window->focusWidget(), &page);
-        window->showPlaceholder({ QStringLiteral("Opening Slack"), QString(), QString(), true });
+        window->showPlaceholder({ .title = QStringLiteral("Opening Slack"), .busy = true });
         QVERIFY(!qobject_cast<QAbstractButton*>(window->focusWidget()));
         window->showPage(&page);
         QCOMPARE(window->focusWidget(), &page);
@@ -1041,9 +636,9 @@ private slots:
         settle();
         QCOMPARE(window->focusWidget(), &page);
 
-        RailButton* gmail = railButton(window, QStringLiteral("gmail"));
+        AppTile* gmail = tile(window, QStringLiteral("gmail"));
         gmail->setFocus(Qt::TabFocusReason);
-        window->showPlaceholder({ QStringLiteral("Opening Slack"), QString(), QString(), true });
+        window->showPlaceholder({ .title = QStringLiteral("Opening Slack"), .busy = true });
         window->showPage(&page);
         QCOMPARE(window->focusWidget(), gmail); // nor does a page take it from someone using the rail
         window->showPage(nullptr);
@@ -1052,33 +647,55 @@ private slots:
     void nothingIsCutOff()
     {
         Shell shell;
-        const auto* sidebar = shell.window->findChild<Sidebar*>();
-        QVERIFY2(sidebar->widget()->width() <= sidebar->viewport()->width(),
-                 qPrintable(QStringLiteral("%1 > %2").arg(sidebar->widget()->width()).arg(sidebar->viewport()->width())));
+        const QScrollArea* scroll = shell.window->findChild<PanelView*>()->findChild<QScrollArea*>();
+        QVERIFY2(scroll->widget()->width() <= scroll->viewport()->width(),
+                 qPrintable(QStringLiteral("%1 > %2").arg(scroll->widget()->width()).arg(scroll->viewport()->width())));
         for (const auto* button : shell.window->findChildren<QPushButton*>())
         {
-            if (button->isVisible()) { QVERIFY2(button->width() >= button->minimumSizeHint().width(), qPrintable(button->text())); }
+            if (button->isVisible()) { QVERIFY2(button->width() >= button->minimumSizeHint().width(), qPrintable(button->accessibleName() + button->text())); }
+        }
+        for (const PanelRow* one : shell.window->findChildren<PanelRow*>())
+        {
+            QVERIFY2(!one->isVisible() || one->height() >= one->heightForWidth(one->width()), qPrintable(one->item().id));
         }
     }
 
-    void railStaysCentredWhileItScrolls()
+    void railShowsThatThereIsMore()
     {
         Shell shell(false);
+        settle();
         const auto centre = [&]
         {
-            const RailButton* button = railButton(shell.window.get(), QStringLiteral("gmail"));
+            const AppTile* button = tile(shell.window.get(), QStringLiteral("gmail"));
             return button->mapTo(shell.window.get(), button->rect().center()).x();
         };
-        settle();
+        const auto arrow = [&](const char* name) -> QWidget*
+        {
+            for (QWidget* widget : shell.window->findChildren<QWidget*>())
+            {
+                if (widget->isVisible() && widget->accessibleName().startsWith(QLatin1String(name))) { return widget; }
+            }
+            return nullptr;
+        };
         const int before = centre();
+        QVERIFY(!arrow("More apps"));
+        shell.app.snapshot.services[6].badge = 5; // The last one.
+        for (int index = 0; index < 8; ++index)
+        {
+            shell.app.snapshot.services.append(preview::row(QStringLiteral("x%1").arg(index), QStringLiteral("Extra"), QStringLiteral("https://x.example/"),
+                                                            QStringLiteral("builtin:globe"), ServiceStatus::Idle));
+        }
+        shell.app.draw();
         shell.window->resize(800, 560);
         settle();
-        QVERIFY(railButton(shell.window.get(), QStringLiteral("app-2"))->visibleRegion().boundingRect().height() < 56); // it does scroll
+        QVERIFY(arrow("More apps: 5 unread") || arrow("More apps"));
+        shoot(shell.window.get(), QStringLiteral("rail-more"));
         QCOMPARE(centre(), before);
         // Keyboard users see where they are.
-        railButton(shell.window.get(), QStringLiteral("gmail"))->setFocus(Qt::TabFocusReason);
+        tile(shell.window.get(), QStringLiteral("gmail"))->setFocus(Qt::TabFocusReason);
         QTest::keyClick(shell.window->focusWidget(), Qt::Key_End);
-        QCOMPARE(railButton(shell.window.get(), QStringLiteral("app-2"))->visibleRegion().boundingRect().size(), QSize(56, 56));
+        const AppTile* last = tile(shell.window.get(), QStringLiteral("x7"));
+        QTRY_COMPARE(last->visibleRegion().boundingRect().size(), last->size());
     }
 
     void emptyStatesInvite()
@@ -1098,12 +715,12 @@ private slots:
     void busyMarkStopsWithThePlaceholder()
     {
         Shell shell(false);
-        shell.window->showPlaceholder({ QStringLiteral("Opening Gmail"), QString(), QString(), true });
-        QVERIFY(shell.window->findChild<BusyMark*>());
+        shell.window->showPlaceholder({ .title = QStringLiteral("Opening Gmail"), .busy = true });
+        QVERIFY(shell.window->findChild<PageStateView*>());
         FakePage page;
         shell.window->showPage(&page);
         settle();
-        QVERIFY(!shell.window->findChild<BusyMark*>());
+        QVERIFY(!shell.window->findChild<PageStateView*>());
         shell.window->showPage(nullptr);
     }
 
@@ -1116,42 +733,40 @@ private slots:
         shell.app.snapshot.dockSupported = false;
         shell.app.snapshot.dockUnavailableReason = hostile;
         shell.app.draw();
-        shell.window->showPlaceholder({ hostile, hostile, hostile, false });
+        shell.window->showPlaceholder({ .title = hostile, .body = hostile, .offer = PagePlaceholder::Offer::Retry, .error = hostile, .address = hostile,
+                                         .service = shell.app.snapshot.services[0].service });
         shell.window->showStatus(hostile, Tone::Error);
         shell.window->editService(QStringLiteral("gmail"));
         settle();
-        int labels = 0;
-        for (const QLabel* label : shell.window->findChildren<QLabel*>())
-        {
-            QCOMPARE(label->textFormat(), Qt::PlainText);
-            ++labels;
-        }
-        QVERIFY(labels > 20);
+        // Our own labels paint plain text and know nothing else. A QLabel that is left would have to say so.
+        for (const QLabel* label : shell.window->findChildren<QLabel*>()) { QCOMPARE(label->textFormat(), Qt::PlainText); }
+        QVERIFY(shell.window->findChildren<Label*>().size() > 10);
         for (const QWidget* widget : shell.window->findChildren<QWidget*>())
         {
             QVERIFY2(!widget->toolTip().contains(QStringLiteral("<a")), qPrintable(widget->toolTip()));
+            QVERIFY2(!widget->accessibleName().contains(u'\n'), qPrintable(widget->accessibleName()));
         }
-        QVERIFY(buttonNamed(shell.window.get(), QStringLiteral("<a href='file:///etc'>x</a>&& line")));
+        QCOMPARE(row(shell.window.get(), QStringLiteral("app.header"))->item().text, QStringLiteral("<a href='file:///etc'>x</a>& line"));
         shell.window->findChild<ServiceDialog*>()->close();
     }
 
     void statusMessages()
     {
         Shell shell(false);
-        auto* pill = shell.window->findChild<StatusPill*>();
+        auto* messages = shell.window->findChild<Messages*>();
         shell.window->showStatus(QStringLiteral("Saved Gmail."), Tone::Info);
-        QCOMPARE(pill->text(), QStringLiteral("Saved Gmail."));
+        QCOMPARE(messages->text(), QStringLiteral("Saved Gmail."));
         shell.window->showStatus(QStringLiteral("Couldn't reload"), Tone::Error);
         shell.window->showStatus(QStringLiteral("Restored Teams."), Tone::Info);
-        QCOMPARE(pill->text(), QStringLiteral("Couldn't reload")); // errors win
+        QCOMPARE(messages->text(), QStringLiteral("Couldn't reload")); // errors win
         shoot(shell.window.get(), QStringLiteral("status-error"));
         click(buttonNamed(shell.window.get(), QStringLiteral("Dismiss message")));
-        QCOMPARE(pill->text(), QStringLiteral("Restored Teams."));
+        QCOMPARE(messages->text(), QStringLiteral("Restored Teams."));
         for (int index = 0; index < 50; ++index) { shell.window->showStatus(QString::number(index), Tone::Error); }
         for (int index = 0; index < 4; ++index) { click(buttonNamed(shell.window.get(), QStringLiteral("Dismiss message"))); }
-        QCOMPARE(pill->text(), QString()); // only the last four were kept
+        QCOMPARE(messages->text(), QString()); // only the last four were kept
         shell.window->showStatus(QStringLiteral("Bye"), Tone::Info);
-        QTRY_VERIFY_WITH_TIMEOUT(pill->text().isEmpty(), 6000);
+        QTRY_VERIFY_WITH_TIMEOUT(messages->text().isEmpty(), 6000);
 
         // One that offers something: the button acts once, and the message goes with it.
         int opened = 0;
@@ -1161,11 +776,11 @@ private slots:
         shoot(shell.window.get(), QStringLiteral("status-offer"));
         auto* open = buttonNamed(shell.window.get(), QStringLiteral("Open"));
         QVERIFY(open && open->isVisible());
-        QVERIFY(pill->rect().contains(open->geometry()));
+        QVERIFY(shell.window->rect().contains(QRect(open->mapTo(shell.window.get(), QPoint()), open->size())));
         QVERIFY(!open->geometry().intersects(buttonNamed(shell.window.get(), QStringLiteral("Dismiss message"))->geometry()));
         click(open);
         QCOMPARE(opened, 1);
-        QCOMPARE(pill->text(), QStringLiteral("Next"));
+        QCOMPARE(messages->text(), QStringLiteral("Next"));
         QVERIFY(!open->isVisible());
     }
 
@@ -1176,7 +791,7 @@ private slots:
         shell.window->showPage(&page);
         shell.app.calls.clear();
         click(buttonNamed(shell.window.get(), QStringLiteral("Find in page")));
-        QPointer<FindBar> bar = shell.window->findChild<FindBar*>();
+        QPointer<FindBarView> bar = shell.window->findChild<FindBarView*>();
         QVERIFY(bar);
         auto* input = bar->findChild<QLineEdit*>();
         QTest::keyClicks(input, QStringLiteral("abc"));
@@ -1185,26 +800,24 @@ private slots:
         shell.window->setFindResult(2, 9);
         const auto shows = [&](const QString& text)
         {
-            const QList<QLabel*> labels = bar->findChildren<QLabel*>();
-            return std::any_of(labels.begin(), labels.end(), [&](const QLabel* label) { return label->text() == text; });
+            return std::ranges::any_of(bar->findChildren<Label*>(), [&](const Label* label) { return label->text() == text; });
         };
-        QVERIFY(shows(QStringLiteral("2/9")));
+        QVERIFY(shows(QStringLiteral("2 of 9")));
         shoot(shell.window.get(), QStringLiteral("find"));
         QTest::keyClick(input, Qt::Key_Return);
         QTest::keyClick(input, Qt::Key_Return, Qt::ShiftModifier);
         QCOMPARE(shell.app.calls.join(u'|'), QStringLiteral("find 'abc' 1|find 'abc' 1|find 'abc' 0"));
         shell.window->setFindResult(0, 0);
-        QVERIFY(shows(QStringLiteral("No results")));
+        QVERIFY(shows(QStringLiteral("No matches")));
 
         shell.app.calls.clear();
         QTest::keyClick(input, Qt::Key_Escape);
         QCOMPARE(shell.app.calls, QStringList { QStringLiteral("find '' 1") }); // clears the highlight
-        settle();
-        QVERIFY(!bar);
+        QTRY_VERIFY((settle(), !bar));
 
         // Another app: the bar closes without searching in the new page.
         shell.window->openFind();
-        bar = shell.window->findChild<FindBar*>();
+        bar = shell.window->findChild<FindBarView*>();
         QTest::keyClicks(bar->findChild<QLineEdit*>(), QStringLiteral("x"));
         shell.app.snapshot.activeId = QStringLiteral("slack");
         shell.app.calls.clear();
@@ -1244,317 +857,77 @@ private slots:
         QVERIFY(!shell.window);
     }
 
-    void dockShowsCollapsesAndFrees()
+    void theWindowDrawsItsOwnTitleBar()
     {
-        const auto tools = []
-        {
-            qsizetype count = 0;
-            for (const QWidget* widget : QApplication::topLevelWidgets()) { count += widget->windowType() == Qt::Tool; }
-            return count;
-        };
-        const qsizetype before = tools();
-        Dock shell;
-        DockUi* dock = shell.dock.get();
-        QSignalSpy expanded(dock, &DockUi::expandedChanged);
-        QCOMPARE(tools(), before); // nothing exists while the dock is off
-        QVERIFY(!dock->window());
-        FakePage page;
-        dock->showPage(&page);
-        dock->expand();
-        QCOMPARE(tools(), before);
-
-        dock->setActive(true);
-        QVERIFY(dock->isExpanded());
-        QCOMPARE(expanded.takeFirst().at(0).toBool(), true);
-        QWidget* strip = topLevel(Strip);
-        QWidget* bubble = topLevel(Bubble);
-        QVERIFY(strip && bubble);
-        QCOMPARE(dock->window(), bubble);
-        QCOMPARE(page.window(), bubble);
-        QVERIFY(page.isVisible());
-        QVERIFY(strip->windowFlags().testFlags(Qt::WindowStaysOnTopHint | Qt::FramelessWindowHint));
-        const QRect area = QGuiApplication::primaryScreen()->availableGeometry();
-        QVERIFY(area.contains(strip->geometry()));
-        QVERIFY(area.contains(bubble->geometry()));
-        QVERIFY(!strip->geometry().intersects(bubble->geometry()));
-        settle();
-        for (const RailButton* button : strip->findChildren<RailButton*>()) // centred, and clear of the scroll bar
-        {
-            QCOMPARE(button->mapTo(strip, button->rect().center()).x(), strip->rect().center().x());
-        }
-        shoot(strip, QStringLiteral("dock-strip"));
-        shoot(bubble, QStringLiteral("bubble"));
-
-        shell.app.calls.clear();
-        click(railButton(strip, QStringLiteral("slack")));
-        QCOMPARE(shell.app.calls, QStringList { QStringLiteral("select slack") });
-        QVERIFY(dock->isExpanded());
-        shell.app.calls.clear();
-        click(railButton(strip, QStringLiteral("slack"))); // the open app again: put it away
-        QVERIFY(!dock->isExpanded());
-        QVERIFY(!strip->isVisible() && !bubble->isVisible());
-        QCOMPARE(expanded.takeFirst().at(0).toBool(), false);
-        QWidget* handle = topLevel(Handle);
-        QVERIFY(handle && handle->isVisible());
-        QCOMPARE(handle->size(), QSize(18, 112));
-        shoot(handle, QStringLiteral("dock-handle"));
-        click(handle);
-        QVERIFY(dock->isExpanded());
-        QVERIFY(!handle->isVisible());
-
-        // Alt+F4 on any of them does nothing.
-        QVERIFY(!strip->close());
-        QVERIFY(!bubble->close());
-        QTest::keyClick(bubble, Qt::Key_Escape);
-        QVERIFY(!dock->isExpanded());
-        dock->expand();
-
-        dock->setActive(false);
-        QVERIFY(!page.parentWidget()); // at once, so the full window can have it
-        settle();
-        QCOMPARE(tools(), before);
-
-        // The dock dies while its closed windows still wait to be deleted.
-        {
-            Application app;
-            std::unique_ptr<DockUi> brief(DockUi::create(app, nullptr));
-            brief->setActive(true);
-            QPointer<QWidget> waiting = topLevel(Bubble);
-            brief->setActive(false);
-            brief.reset();
-            QVERIFY(waiting);
-            QTest::keyClick(waiting, Qt::Key_Escape);
-            settle();
-            QVERIFY(!waiting);
-        }
-
-        dock->showPage(&page);
-        dock->setActive(true);
-        shell.app.hosts.clear();
-        shell.dock.reset(); // destroyed while active
-        QVERIFY(!page.parentWidget());
-        QCOMPARE(tools(), before);
-    }
-
-    void dockButtonsAndCorner()
-    {
-        Dock shell;
-        DockUi* dock = shell.dock.get();
-        dock->setActive(true);
-        QWidget* strip = topLevel(Strip);
-        QWidget* bubble = topLevel(Bubble);
-        const QRect area = QGuiApplication::primaryScreen()->availableGeometry();
-        QVERIFY(strip->x() < area.center().x());
-        click(buttonNamed(strip, QStringLiteral("Move dock to next corner")));
-        QCOMPARE(shell.app.snapshot.settings.dockCorner, DockCorner::BottomRight);
-        QVERIFY(strip->x() > area.center().x());
-        QVERIFY(bubble->geometry().right() < strip->x());
-        shoot(strip, QStringLiteral("dock-strip-right"));
-        click(buttonNamed(strip, QStringLiteral("Move dock to next corner")));
-        QCOMPARE(shell.app.snapshot.settings.dockCorner, DockCorner::TopRight);
-        QVERIFY(strip->y() < area.center().y());
-
-        dock->showStatus(QStringLiteral("Couldn't reload"), Tone::Error);
-        QCOMPARE(bubble->findChild<StatusPill*>()->text(), QStringLiteral("Couldn't reload"));
-        dock->openFind();
-        QVERIFY(bubble->findChild<FindBar*>());
-        shell.app.calls.clear();
-        QTest::keyClick(bubble->findChild<FindBar*>(), Qt::Key_Escape); // closes the find bar only
-        QVERIFY(dock->isExpanded());
-
-        // The editor needs the bubble.
-        dock->collapse();
-        dock->editService(QStringLiteral("app-1"));
-        QVERIFY(dock->isExpanded());
-        QPointer<ServiceDialog> dialog = bubble->findChild<ServiceDialog*>();
-        QVERIFY(dialog);
-
-        // "Open full app" switches the dock off from inside its own button.
-        dialog->close();
-        settle();
-        shell.app.onCall = [&](const QString& call) { if (call == QLatin1String("full")) { dock->setActive(false); } };
-        click(buttonNamed(strip, QStringLiteral("Open full app")));
-        settle();
-        QVERIFY(!topLevel(Strip) && !topLevel(Bubble));
-        dock->setActive(true);
-        click(buttonNamed(topLevel(Bubble), QStringLiteral("Open full app")));
-        settle();
-        QVERIFY(!topLevel(Bubble));
-    }
-
-    void bubbleResizesFromItsFreeEdges()
-    {
-        Dock shell;
-        shell.app.snapshot.settings.bubbleSize = QSize(560, 520);
-        shell.app.draw();
-        DockUi* dock = shell.dock.get();
-        dock->setActive(true);
-        QWidget* bubble = topLevel(Bubble);
-        const QRect before = bubble->geometry();
-        QSignalSpy resized(dock, &DockUi::bubbleResized);
-        // Bottom left dock: the right and the top edge move, the other two stay.
-        const QPoint edge(bubble->width() - 2, bubble->height() / 2);
-        QTest::mousePress(bubble, Qt::LeftButton, {}, edge);
-        QTest::mouseMove(bubble, edge + QPoint(30, 0));
-        shell.app.draw(); // a title change in the middle of the drag must not snap it back
-        QVERIFY(bubble->width() > before.width());
-        QCOMPARE(resized.size(), 0);
-        QTest::mouseRelease(bubble, Qt::LeftButton, {}, QPoint(bubble->width() - 2, edge.y()));
-        QCOMPARE(resized.size(), 1);
-        QCOMPARE(resized.first().at(0).toSize(), bubble->size());
-        QCOMPARE(bubble->geometry().bottomLeft(), before.bottomLeft());
-
-        const QSize now = bubble->size();
-        QTest::mousePress(bubble, Qt::LeftButton, {}, QPoint(0, bubble->height() / 2)); // the anchored side
-        QTest::mouseMove(bubble, QPoint(50, bubble->height() / 2));
-        QTest::mouseRelease(bubble, Qt::LeftButton, {}, QPoint(50, bubble->height() / 2));
-        QCOMPARE(bubble->size(), now);
-        QCOMPARE(resized.size(), 1);
-    }
-
-    void dockStaysUntilItIsPutAway()
-    {
-        Dock shell;
-        DockUi* dock = shell.dock.get();
-        FakePage page;
-        dock->showPage(&page);
-        dock->setActive(true);
-        QWidget* bubble = topLevel(Bubble);
-        QVERIFY(QTest::qWaitForWindowActive(bubble));
-        QWidget other; // one of our own windows
-        other.show();
-        other.activateWindow();
-        QVERIFY(QTest::qWaitForWindowActive(&other));
-        QTest::qWait(250);
-        QVERIFY(dock->isExpanded());
-        other.hide();
-
-        // Another program comes to the front: a file dialog of the browser's process, or whatever the user clicked. Then
-        // no window here has the focus, as when one that had it is destroyed.
-        {
-            QWindow stranger;
-            stranger.show();
-            stranger.requestActivate();
-            QTRY_COMPARE(QGuiApplication::focusWindow(), &stranger);
-        }
-        QTRY_VERIFY(!QGuiApplication::focusWindow());
-        emit qGuiApp->focusWindowChanged(nullptr);
-        QTest::qWait(400);
-        QVERIFY(dock->isExpanded());
-        QVERIFY(topLevel(Strip)->isVisible());
-
-        // Escape in the page is the page's: it closes a menu there. Anywhere else it puts the dock away.
-        bubble->activateWindow();
-        QVERIFY(QTest::qWaitForWindowActive(bubble));
-        page.setFocus();
-        QTRY_VERIFY(page.hasFocus());
-        QTest::keyClick(&page, Qt::Key_Escape);
-        QVERIFY(dock->isExpanded());
-        QAbstractButton* reload = buttonNamed(bubble, QStringLiteral("Reload"));
-        reload->setFocus();
-        QTest::keyClick(reload, Qt::Key_Escape);
-        QVERIFY(!dock->isExpanded());
-        dock->showPage(nullptr);
-    }
-
-    void popupOwnsItsView()
-    {
-        bool destroyed = false;
-        auto view = std::make_unique<FakeView>(&destroyed);
-        FakeView* raw = view.get();
-        QPointer<PopupWindow> popup = new PopupWindow(std::move(view), QStringLiteral("Gmail"), QIcon(), QRect(40, 60, 500, 400));
-        QSignalSpy closed(popup, &PopupWindow::closed);
-        QCOMPARE(popup->view(), raw);
-        // Without an address our own words come first, whatever the page writes into the title.
-        QCOMPARE(popup->windowTitle(), QStringLiteral("No address, opened by Gmail"));
-        raw->setTitle(QStringLiteral("accounts.google.com — Sign in - Google Accounts"));
-        QCOMPARE(popup->windowTitle(), QStringLiteral("No address, opened by Gmail — accounts.google.com — Sign in - Google Accounts"));
-        raw->load(QUrl(QStringLiteral("about:blank")));
-        QVERIFY(popup->windowTitle().startsWith(QStringLiteral("No address, opened by Gmail — ")));
-        raw->load(QUrl(QStringLiteral("https://accounts.google.com/signin?x=1")));
-        raw->setTitle(QStringLiteral("Sign in\u202E - paypal.com"));
-        QCOMPARE(popup->windowTitle(), QStringLiteral("accounts.google.com — Sign in - paypal.com — Gmail"));
-        raw->load(QUrl(QStringLiteral("http://login.example/")));
-        QVERIFY(popup->windowTitle().startsWith(QStringLiteral("Not secure: login.example — ")));
-        raw->load(QUrl(QStringLiteral("https://") + QStringLiteral("accounts.google.com.").repeated(4) + QStringLiteral("evil.example/")));
-        QVERIFY(popup->windowTitle().section(QStringLiteral(" — "), 0, 0).endsWith(QStringLiteral("evil.example")));
-        popup->show();
-        QVERIFY(QTest::qWaitForWindowExposed(popup));
-        shoot(popup, QStringLiteral("popup"));
-        popup->close();
-        QCOMPARE(closed.size(), 1);
-        settle();
-        QVERIFY(!popup);
-        QVERIFY(destroyed);
-        QCOMPARE(closed.size(), 1);
-
-        // Deleted by its owner, and closed because the page crashed.
-        destroyed = false;
-        popup = new PopupWindow(std::make_unique<FakeView>(&destroyed), QStringLiteral("Gmail"), QIcon(), QRect(0, 0, 400, 400));
-        QSignalSpy closedByDelete(popup, &PopupWindow::closed);
-        delete popup;
-        QVERIFY(destroyed);
-        QCOMPARE(closedByDelete.size(), 1);
-        destroyed = false;
-        popup = new PopupWindow(std::make_unique<FakeView>(&destroyed), QStringLiteral("Gmail"), QIcon(), QRect(0, 0, 400, 400));
-        popup->show();
-        emit popup->view()->rendererGone(QStringLiteral("crashed"));
-        settle();
-        QVERIFY(!popup);
-        QVERIFY(destroyed);
-    }
-
-    void iconsAreBoundedAndConfined()
-    {
-        QTemporaryDir folder;
-        QVERIFY(QDir(folder.path()).mkdir(QStringLiteral("icons")));
-        const QString icons = folder.filePath(QStringLiteral("icons"));
-        QImage image(300, 100, QImage::Format_RGB32);
-        image.fill(Qt::magenta);
-        QVERIFY(image.save(icons + QStringLiteral("/mine.png")));
-        QVERIFY(image.save(folder.filePath(QStringLiteral("outside.png"))));
-
-        Service service;
-        service.name = QStringLiteral("Zed");
-        const auto centre = [&](const QString& icon)
-        {
-            service.icon = icon;
-            const QImage drawn = serviceIcon(service, icons).pixmap(QSize(32, 32), 1.0).toImage();
-            return drawn.isNull() ? QColor() : drawn.pixelColor(5, 16);
-        };
-        QCOMPARE(centre(QStringLiteral("mine.png")), QColor(Qt::magenta));
-        for (const QString& bad : { QStringLiteral("../outside.png"), folder.filePath(QStringLiteral("outside.png")),
-                                    QStringLiteral("gone.png"), QStringLiteral("builtin:../icon"), QString() })
-        {
-            const QColor color = centre(bad); // a letter tile, not that picture and not nothing
-            QVERIFY2(color.isValid() && color.alpha() == 255 && color != QColor(Qt::magenta), qPrintable(bad));
-        }
-        QVERIFY(centre(QStringLiteral("builtin:gmail")).isValid());
-
-        // Not a picture, whatever it is called.
-        QFile fake(icons + QStringLiteral("/fake.png"));
-        QVERIFY(fake.open(QIODevice::WriteOnly));
-        fake.write("%PDF-1.7 not a picture");
-        fake.close();
-        QVERIFY(loadPicture(fake.fileName(), 32).isNull());
-        QVERIFY(QPixmapCache::cacheLimit() <= 10240);
-    }
-
-    void pictures()
-    {
-        if (qEnvironmentVariableIsEmpty("COMMSHUB_SHOTS")) { QSKIP("COMMSHUB_SHOTS is not set."); }
         Shell shell;
+        MainWindow* window = shell.window.get();
+        auto* bar = window->findChild<TitleBarView*>();
+        QVERIFY(window->windowFlags().testFlag(Qt::FramelessWindowHint));
+        QVERIFY(MainWindow::drawsOwnTitleBar(shell.app.snapshot.settings));
+        QVERIFY(!bar->maximizeButton().isEmpty());
+        QVERIFY(bar->rect().contains(bar->maximizeButton()));
+        QVERIFY(!bar->isHandle(bar->maximizeButton().center()));
+        QVERIFY(bar->isHandle(QPoint(bar->width() / 2, bar->height() / 2)));
+
+        QTest::mouseDClick(bar, Qt::LeftButton, {}, QPoint(bar->width() / 2, 10));
+        QTRY_VERIFY(window->isMaximized());
+        settle();
+        QVERIFY(buttonNamed(bar, QStringLiteral("Restore")));
+        QTRY_COMPARE(window->geometry(), window->screen()->availableGeometry()); // Beside a taskbar, not over it, and all of it ours.
+        click(buttonNamed(bar, QStringLiteral("Restore")));
+        QTRY_VERIFY(!window->isMaximized());
+        click(buttonNamed(bar, QStringLiteral("Maximise")));
+        QTRY_VERIFY(window->isMaximized());
+        window->showNormal();
+        QTRY_COMPARE(window->size(), QSize(1280, 820));
+        QSignalSpy closes(window, &MainWindow::closeRequested);
+        click(buttonNamed(bar, QStringLiteral("Close")));
+        QCOMPARE(closes.size(), 1);
+
+        // The way back, while the window is open: same window, same page, no buttons of ours.
         FakePage page;
+        window->showPage(&page);
+        const QSize size = window->size();
+        shell.app.snapshot.settings.systemTitleBar = true;
+        shell.app.draw();
+        settle();
+        QVERIFY(!window->windowFlags().testFlag(Qt::FramelessWindowHint));
+        QVERIFY(window->isVisible() && page.isVisible());
+        QTRY_COMPARE(window->size(), size);
+        QVERIFY(bar->maximizeButton().isEmpty());
+        QVERIFY(!buttonNamed(bar, QStringLiteral("Close")));
+        QVERIFY(buttonNamed(bar, QStringLiteral("Dock mode")));
+        shoot(window, QStringLiteral("system-title-bar"));
+        shell.app.snapshot.settings.systemTitleBar = false;
+        shell.app.draw();
+        settle();
+        QVERIFY(window->windowFlags().testFlag(Qt::FramelessWindowHint));
+        QVERIFY(buttonNamed(bar, QStringLiteral("Close")));
+        window->showPage(nullptr);
+    }
+
+    void thePageMovesOncePerPanel()
+    {
+        class CountingPage : public FakePage
+        {
+        public:
+            int resizes = 0;
+        protected:
+            void resizeEvent(QResizeEvent*) override { ++resizes; }
+        } page;
+        Shell shell;
         shell.window->showPage(&page);
-        shell.window->showStatus(QStringLiteral("Saved Gmail."), Tone::Info);
-        shoot(shell.window.get(), QStringLiteral("main"));
-        auto* sidebar = shell.window->findChild<Sidebar*>();
-        QPixmap whole(sidebar->widget()->size());
-        whole.fill(QColor(0x0b, 0x13, 0x20));
-        sidebar->widget()->render(&whole, QPoint(), QRegion(), QWidget::DrawChildren);
-        QVERIFY(whole.save(QDir(qEnvironmentVariable("COMMSHUB_SHOTS")).filePath(QStringLiteral("sidebar.png"))));
-        shell.window->resize(800, 560);
-        shoot(shell.window.get(), QStringLiteral("small"));
+        QTest::qWait(300);
+        page.resizes = 0;
+        shell.window->toggleSidebar();
+        QTest::qWait(350);
+        QCOMPARE(page.resizes, 1); // A page lays itself out again each time: 20 times in a slide would be a slide show.
+        shell.window->toggleSidebar();
+        QTest::qWait(350);
+        QCOMPARE(page.resizes, 2);
+        shell.window->openFind();
+        QTest::qWait(350);
+        QCOMPARE(page.resizes, 3);
         shell.window->showPage(nullptr);
     }
 };

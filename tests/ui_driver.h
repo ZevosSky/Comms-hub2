@@ -1,0 +1,217 @@
+/**
+ * @file ui_driver.h
+ * @brief What the tests of the windows share: a page to show, a window with a fake application behind it, and ways to
+ * find and press things.
+ *
+ * Set COMMSHUB_SHOTS to a folder to also save pictures of every window there.
+ */
+#pragma once
+
+#include "engine/WebView.h"
+#include "ui/ThemeHost.h"
+#include "ui/Views.h"
+#include "ui/Windows.h"
+#include "ui/panel/PanelRows.h"
+#include "ui/window/ServiceList.h"
+#include "ui_preview.h"
+
+#include <QAbstractButton>
+#include <QApplication>
+#include <QDir>
+#include <QPainter>
+#include <QPointer>
+#include <QScrollArea>
+#include <QTest>
+
+#include <algorithm>
+#include <memory>
+
+namespace driver
+{
+
+using namespace hub;
+using preview::Application;
+
+/** A page widget that is easy to recognise in a picture. */
+class FakePage : public QWidget
+{
+public:
+    FakePage() { setFocusPolicy(Qt::StrongFocus); }
+
+protected:
+    void paintEvent(QPaintEvent*) override
+    {
+        QPainter painter(this);
+        painter.fillRect(rect(), Qt::white);
+        painter.setPen(QColor(0x64, 0x74, 0x8b));
+        painter.drawText(rect(), Qt::AlignCenter, QStringLiteral("(web page)"));
+    }
+};
+
+class FakeView : public WebView
+{
+public:
+    explicit FakeView(bool* destroyed) : m_destroyed(destroyed), m_widget(std::make_unique<FakePage>()) {}
+    ~FakeView() override
+    {
+        // The real engines tear their widget down here; it must still exist and must not have been deleted by a parent.
+        QVERIFY(m_widgetGuard);
+        QVERIFY(!m_widget->parentWidget());
+        *m_destroyed = true;
+    }
+    QWidget* widget() override { return m_widget.get(); }
+    void load(const QUrl& url) override { m_url = url; emit urlChanged(url); }
+    void reload(bool) override {}
+    void back() override {}
+    void forward() override {}
+    bool canGoBack() const override { return false; }
+    bool canGoForward() const override { return false; }
+    QUrl url() const override { return m_url; }
+    QString title() const override { return m_title; }
+    bool isAudible() const override { return false; }
+    void setZoom(double) override {}
+    void find(const QString&, bool) override {}
+    void openDevTools() override {}
+    void focusPage() override {}
+    void setBackground(bool) override {}
+    void queryGuestState(bool, int, std::function<void(GuestState)>) override {}
+    QList<qint64> processIds() const override { return {}; }
+    void setTitle(const QString& title) { m_title = title; emit titleChanged(title); }
+
+private:
+    bool* m_destroyed;
+    QUrl m_url;
+    QString m_title;
+    std::unique_ptr<FakePage> m_widget;
+    QPointer<QWidget> m_widgetGuard = m_widget.get();
+};
+
+inline AppTile* tile(QWidget* window, const QString& id)
+{
+    for (AppTile* button : window->findChildren<AppTile*>()) { if (button->id() == id && !button->isHidden()) { return button; } }
+    return nullptr;
+}
+
+/** The ids of the apps in the rail or the strip, from top to bottom. */
+inline QStringList railOrder(QWidget* window)
+{
+    QList<AppTile*> tiles = window->findChildren<AppTile*>();
+    tiles.removeIf([](AppTile* button) { return button->isHidden(); });
+    std::sort(tiles.begin(), tiles.end(), [](AppTile* a, AppTile* b) { return a->y() < b->y(); });
+    QStringList ids;
+    for (AppTile* button : tiles) { ids.append(button->id()); }
+    return ids;
+}
+
+/** A row of the panel by the id of its item. */
+inline PanelRow* row(QWidget* window, const QString& id)
+{
+    for (PanelRow* candidate : window->findChildren<PanelRow*>()) { if (candidate->item().id == id && candidate->isVisible()) { return candidate; } }
+    return nullptr;
+}
+
+/** A visible button by accessible name or, without one, by its text. */
+template <typename Button = QAbstractButton> Button* buttonNamed(QWidget* root, const QString& name)
+{
+    for (Button* button : root->findChildren<Button*>())
+    {
+        const QString label = button->accessibleName().isEmpty() ? button->text() : button->accessibleName();
+        if (label == name && button->isVisible()) { return button; }
+    }
+    return nullptr;
+}
+
+/** One of the dock's windows by its title. */
+inline QWidget* topLevel(const QString& title)
+{
+    for (QWidget* widget : QApplication::topLevelWidgets())
+    {
+        if (widget->isWindow() && widget->windowTitle() == title && widget->windowType() == Qt::Tool) { return widget; }
+    }
+    return nullptr;
+}
+
+/** Runs the event loop once and carries out every pending deleteLater(). */
+inline void settle()
+{
+    QCoreApplication::processEvents();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QCoreApplication::processEvents();
+}
+
+/** Scrolls to it first, as a user has to. */
+inline void click(QWidget* widget)
+{
+    if (!widget) { QFAIL("There is nothing to click."); }
+    for (QWidget* parent = widget->parentWidget(); parent; parent = parent->parentWidget())
+    {
+        if (auto* area = qobject_cast<QScrollArea*>(parent)) { area->ensureWidgetVisible(widget); }
+    }
+    QTest::mouseClick(widget, Qt::LeftButton);
+}
+
+/** Every text that is on the screen as a child widget says it, for "does it say so anywhere". */
+template <typename Widget> bool shows(QWidget* root, const QString& text)
+{
+    return std::ranges::any_of(root->findChildren<Widget*>(), [&](const Widget* widget) { return widget->isVisible() && widget->text().contains(text); });
+}
+
+/** The full window in front of a fake application. */
+struct Shell
+{
+    Application app;
+    std::unique_ptr<MainWindow> window;
+
+    explicit Shell(bool panel = true, QSize size = { 1280, 820 }, const HubSnapshot& snapshot = preview::sample())
+    {
+        app.snapshot = snapshot;
+        app.snapshot.settings.sidebarCollapsed = !panel;
+        window.reset(MainWindow::create(app));
+        window->resize(size);
+        app.hosts = { window.get() };
+        app.draw();
+        window->show();
+        QVERIFY(QTest::qWaitForWindowExposed(window.get()));
+    }
+    ~Shell() { app.hosts.clear(); }
+};
+
+/** The dock in front of a fake application. */
+struct Dock
+{
+    Application app;
+    std::unique_ptr<DockUi> dock;
+
+    explicit Dock(const HubSnapshot& snapshot = preview::sample())
+    {
+        app.snapshot = snapshot;
+        dock.reset(DockUi::create(app, nullptr));
+        app.hosts = { dock.get() };
+        app.draw();
+    }
+    ~Dock() { app.hosts.clear(); }
+};
+
+inline const QString Handle = QStringLiteral("Comms Hub Dock Trigger");
+inline const QString Strip = QStringLiteral("Comms Hub Dock");
+inline const QString Bubble = QStringLiteral("Comms Hub");
+
+inline void shoot(QWidget* widget, const QString& name)
+{
+    const QString folder = qEnvironmentVariable("COMMSHUB_SHOTS");
+    if (folder.isEmpty()) { return; }
+    QTest::qWait(350); // Everything that moves has arrived by then.
+    QVERIFY(widget->grab().save(QDir(folder).filePath(name + QStringLiteral(".png"))));
+}
+
+/** Whatever a test opened must be gone: a window that outlives its owner is a leak. */
+inline void expectNoWindows()
+{
+    settle();
+    for (const QWidget* widget : QApplication::topLevelWidgets())
+    {
+        QVERIFY2(!widget->isVisible(), qPrintable(widget->windowTitle() + QLatin1String(widget->metaObject()->className())));
+    }
+}
+
+} // namespace driver

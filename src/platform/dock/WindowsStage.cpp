@@ -1,16 +1,81 @@
 /**
  * @file WindowsStage.cpp
- * @brief The dock on Windows.
+ * @brief The dock on Windows. Tool windows of a program are on every virtual desktop and in no task list by themselves, and Qt
+ *        asks once that they stay on top.
  */
 #include "platform/dock/Stages.h"
+#include "platform/dock/WindowsDesktop.h"
+
+#include <QWindow>
+
+#include <algorithm>
 
 namespace hub
 {
 
-std::unique_ptr<DockStage> createWindowsStage(ScreenWatch&, QString& problem)
+namespace
 {
-    problem = desktopHasNoWay();                            // Not built yet.
-    return nullptr;
+
+class WindowsStage final : public DockStage
+{
+public:
+    explicit WindowsStage(ScreenWatch& screens) : DockStage(screens)
+    {
+        connect(&m_desktop, &WindowsDesktop::changed, this, &WindowsStage::refresh);
+        connect(&m_desktop, &WindowsDesktop::taskbarCreated, this, &WindowsStage::changed);
+    }
+
+    QRect freeArea(const QScreen& screen) const override { return screen.availableGeometry(); }
+
+protected:
+    void apply() override
+    {
+        const QList<Piece> wanted = pieces();
+        for (const Piece& piece : wanted) { if (!m_ours.contains(piece.window)) { m_ours.append(piece.window); } }
+        const bool away = !screen() || (m_desktop.isCovered(*screen()) && !isCalled());
+        // First out, then in: so the keyboard goes back to the program that had it before.
+        for (QWidget* const window : QList<QWidget*>(m_ours))
+        {
+            const bool stays = !away && std::ranges::any_of(wanted, [window](const Piece& piece) { return piece.window == window; });
+            if (!stays && window->isVisible()) { window->hide(); }
+        }
+        if (away) { return; }
+        bool isLater = false;
+        for (const Piece& piece : wanted)
+        {
+            place(piece);
+            if (!piece.window->isVisible()) { piece.window->show(); isLater = true; }
+            else if (isLater) { piece.window->raise(); }    // Among our own only: a lower one has just been shown on top.
+            // Windows or another program may have taken it out of the topmost ones. Looked at only when the dock is placed anyway,
+            // never in answer to a rival: two programs doing that would never stop.
+            WindowsDesktop::keepOnTop(reinterpret_cast<HWND>(piece.window->winId()));
+        }
+    }
+
+    void giveKeys(QWidget& window, quint32) override { window.activateWindow(); }
+    void forget(const QWidget* window) override { m_ours.removeIf([window](const QWidget* one) { return one == window; }); }
+
+private:
+    void place(const Piece& piece)
+    {
+        QWidget& window = *piece.window;
+        QScreen* const target = piece.spot.screen ? piece.spot.screen.get() : screen();
+        if (window.screen() != target) { window.setScreen(target); }
+        // Compared with where it really is: Windows moves windows without telling the widget, and the widget would do nothing.
+        const QRect wanted = placeOf(piece);
+        if (window.geometry() != wanted) { window.setGeometry(wanted); }
+        if (window.windowHandle()->geometry() != wanted) { window.windowHandle()->setGeometry(wanted); }
+    }
+
+    WindowsDesktop m_desktop;
+    QList<QWidget*> m_ours;
+};
+
+} // namespace
+
+std::unique_ptr<DockStage> createWindowsStage(ScreenWatch& screens, QString&)
+{
+    return std::make_unique<WindowsStage>(screens);
 }
 
 } // namespace hub

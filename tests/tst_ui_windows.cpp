@@ -1,0 +1,204 @@
+/**
+ * @file tst_ui_windows.cpp
+ * @brief The dock on Windows: programs in full screen, a new taskbar, and the place on top. Needs a real desktop (or Wine's).
+ *
+ * The program in full screen is this one, started again with --film. What the taskbar would say about it is said by the test.
+ */
+#include <QApplication>
+#include <QTest>
+
+#ifdef Q_OS_WIN
+
+#include "platform/dock/DockStage.h"
+#include "platform/dock/WindowsDesktop.h"
+
+#include <QProcess>
+#include <QScreen>
+#include <QSignalSpy>
+#include <QWidget>
+
+#include <shellapi.h>
+
+#include <cstdio>
+#include <memory>
+
+using namespace hub;
+using namespace Qt::StringLiterals;
+
+namespace
+{
+
+constexpr UINT AppBarMessage = WM_APP + 1;
+
+HWND handleOf(const QWidget& window) { return reinterpret_cast<HWND>(window.winId()); }
+bool isOnTop(const QWidget& window) { return GetWindowLongPtrW(handleOf(window), GWL_EXSTYLE) & WS_EX_TOPMOST; }
+void takeFromTop(const QWidget& window) { SetWindowPos(handleOf(window), HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); }
+void taskbarSays(HWND to, bool film) { SendMessageW(to, AppBarMessage, ABN_FULLSCREENAPP, film); }
+
+/** Another program with a window in front, until it is destroyed. */
+class Film
+{
+public:
+    explicit Film(const QString& kind)
+    {
+        m_program.start(QCoreApplication::applicationFilePath(), { kind });
+        m_isThere = m_program.waitForReadyRead(20000)
+            && QTest::qWaitFor([this] { DWORD process = 0; GetWindowThreadProcessId(GetForegroundWindow(), &process); return process == m_program.processId(); });
+    }
+    ~Film()
+    {
+        m_program.kill();
+        m_program.waitForFinished();
+    }
+    bool isThere() const { return m_isThere; }
+
+private:
+    QProcess m_program;
+    bool m_isThere = false;
+};
+
+int showFilm(int argc, char** argv, bool full)
+{
+    QApplication app(argc, argv);
+    QWidget window(nullptr, Qt::FramelessWindowHint);
+    const QRect screen = QGuiApplication::primaryScreen()->geometry();
+    window.setGeometry(full ? screen : screen.adjusted(0, 0, 0, -60));
+    window.show();
+    window.activateWindow();
+    QObject::connect(&app, &QGuiApplication::focusWindowChanged, &app, [] { std::puts("there"); std::fflush(stdout); });
+    return QApplication::exec();
+}
+
+} // namespace
+
+class TestWindows : public QObject
+{
+    Q_OBJECT
+
+private slots:
+    void initTestCase()
+    {
+        if (QGuiApplication::platformName() != "windows"_L1) { QSKIP("Needs the desktop."); }
+    }
+
+    void aFilmCoversItsScreen()
+    {
+        WindowsDesktop desktop;
+        QVERIFY(desktop.window());
+        QVERIFY(!IsWindowVisible(desktop.window()));
+        const QScreen& screen = *QGuiApplication::primaryScreen();
+        QSignalSpy changed(&desktop, &WindowsDesktop::changed);
+        {
+            const Film film(u"--film"_s);
+            QVERIFY(film.isThere());
+            QVERIFY(!desktop.isCovered(screen));            // Only when the taskbar has said so: a maximised window looks the same.
+            taskbarSays(desktop.window(), true);
+            QCOMPARE(changed.count(), 1);
+            QVERIFY(desktop.isCovered(screen));
+            taskbarSays(desktop.window(), true);
+            QCOMPARE(changed.count(), 1);
+
+            QWidget own;                                    // The user works in another window, and the film is still there.
+            own.show();
+            own.activateWindow();
+            QVERIFY(QTest::qWaitForWindowActive(&own));
+            QVERIFY(desktop.isCovered(screen));
+        }
+        QVERIFY(!desktop.isCovered(screen));
+        taskbarSays(desktop.window(), false);
+        QCOMPARE(changed.count(), 2);
+    }
+
+    void aSmallerWindowCoversNothing()
+    {
+        WindowsDesktop desktop;
+        const Film film(u"--no-film"_s);                    // On another screen, for instance.
+        QVERIFY(film.isThere());
+        taskbarSays(desktop.window(), true);
+        QVERIFY(!desktop.isCovered(*QGuiApplication::primaryScreen()));
+    }
+
+    void aNewTaskbarIsHeard()
+    {
+        WindowsDesktop desktop;
+        taskbarSays(desktop.window(), true);
+        QSignalSpy created(&desktop, &WindowsDesktop::taskbarCreated);
+        QSignalSpy changed(&desktop, &WindowsDesktop::changed);
+        SendMessageW(desktop.window(), RegisterWindowMessageW(L"TaskbarCreated"), 0, 0);
+        QCOMPARE(created.count(), 1);
+        QCOMPARE(changed.count(), 1);                       // What was in full screen is not known any more.
+    }
+
+    void theDockStaysOnTopWithoutAFight()
+    {
+        ScreenWatch screens;
+        QString problem;
+        const std::unique_ptr<DockStage> stage = DockStage::create(screens, &problem);
+        QVERIFY2(stage, qPrintable(problem));
+        QVERIFY(DockStage::platformForDock().isEmpty());
+        QWidget page;
+        DockStage::dress(page, true);
+        QWidget other;
+        other.show();
+        other.activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(&other));
+
+        const DockStage::Piece piece { .window = &page, .spot = { {}, DockCorner::BottomRight }, .size = { 300, 200 }, .inset = { 10, 20 }, .takesKeys = true };
+        stage->arrange({ piece });
+        QVERIFY(page.isVisible());
+        QVERIFY(isOnTop(page));
+        const QRect area = QGuiApplication::primaryScreen()->availableGeometry();
+        QCOMPARE(page.windowHandle()->geometry(), QRect(QPoint(area.right() - 309, area.bottom() - 219), QSize(300, 200)));
+        QTest::qWait(100);
+        QVERIFY(other.isActiveWindow());                    // Opening leaves the keyboard where it is.
+
+        takeFromTop(page);
+        QTest::qWait(300);
+        QVERIFY(!isOnTop(page));                            // Nobody watches it all the time,
+        stage->arrange({ piece });
+        QVERIFY(isOnTop(page));                             // but it is looked at whenever the dock is placed.
+        QVERIFY(!WindowsDesktop::keepOnTop(handleOf(page)));
+
+        const HWND listener = FindWindowExW(nullptr, nullptr, L"CommsHubDesktop", nullptr);
+        QVERIFY(listener);
+        {
+            const Film film(u"--film"_s);
+            QVERIFY(film.isThere());
+            taskbarSays(listener, true);
+            QVERIFY(!page.isVisible());
+            stage->arrange({ piece });
+            QVERIFY(!page.isVisible());
+            stage->call();
+            QVERIFY(page.isVisible());
+        }
+        taskbarSays(listener, false);
+        QVERIFY(page.isVisible());
+        stage->arrange({});
+        QVERIFY(!page.isVisible());
+    }
+};
+
+int main(int argc, char** argv)
+{
+    if (argc == 2 && qstrcmp(argv[1], "--film") == 0) { return showFilm(argc, argv, true); }
+    if (argc == 2 && qstrcmp(argv[1], "--no-film") == 0) { return showFilm(argc, argv, false); }
+    QApplication app(argc, argv);
+    TestWindows test;
+    return QTest::qExec(&test, argc, argv);
+}
+
+#else
+
+class TestWindows : public QObject
+{
+    Q_OBJECT
+
+private slots:
+    void initTestCase() { QSKIP("Needs Windows."); }
+};
+
+QTEST_MAIN(TestWindows)
+
+#endif
+
+#include "tst_ui_windows.moc"

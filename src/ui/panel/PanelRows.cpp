@@ -5,6 +5,7 @@
 #include "ui/panel/PanelRows.h"
 
 #include "ui/Format.h"
+#include "ui/Motion.h"
 #include "ui/controls/Rows.h"
 #include "ui/controls/Text.h"
 #include "ui/controls/TextBlock.h"
@@ -31,8 +32,11 @@ void PanelRow::render(const Item& item)
 namespace
 {
 
-constexpr int Gap = 10;                                     // Between a text and the figure or command after it.
-constexpr int Side = 20;                                    // Of an app's icon in a row.
+int gap() { return theme::current().measure(10); }          // Between a text and the figure or command after it.
+int side() { return theme::current().measure(20); }         // Of an app's icon in a row.
+
+bool isApp(Kind kind) { return kind == Kind::App || kind == Kind::RestingApp; }
+bool standsInColumns(const Item& item) { return item.kind == Kind::RestingApp && item.command.text.isEmpty(); }
 
 double wide(const QString& text, Text size, bool strong = false)
 {
@@ -48,38 +52,46 @@ public:
         : m_item(item), m_strong(!item.badge.isEmpty())
     {
         const Theme& theme = theme::current();
-        m_pad = (theme.measure(item.kind == Kind::RestingApp && item.command.text.isEmpty() ? 32 : theme.measures().row) - theme.line(Text::Body)) / 2;
+        const int free = theme.measure(standsInColumns(item) ? 32 : theme.measures().row) - theme.line(Text::Body);
+        m_pad = free / 2;
         m_left = rows::Padding + before;
         m_right = width - rows::Padding - after;
         const double value = item.value.isEmpty() ? 0 : wide(item.value, Text::Body);
         double end = m_right;
         const textblock::Extent alone = textblock::measure(item.text, theme.font(Text::Body, m_strong), std::max(20.0, end - m_left));
         // A figure keeps its place beside the name; a longer answer goes below it.
-        m_valueBelow = value > 0 && item.megabytes < 0 && alone.width + Gap + value > end - m_left;
-        if (value > 0 && !m_valueBelow) { end -= value + Gap; }
+        m_valueBelow = value > 0 && item.megabytes < 0 && alone.width + gap() + value > end - m_left;
+        if (value > 0 && !m_valueBelow) { end -= value + gap(); }
         m_width = std::max(20.0, end - m_left);
 
         const textblock::Extent name = textblock::measure(item.text, theme.font(Text::Body, m_strong), m_width);
         m_nameLines = name.lines;
         int y = m_pad + (name.lines - 1) * theme.line(Text::Body);
-        double x = name.lastWidth + 7;
+        const int space = theme.measure(isApp(item.kind) ? 7 : 4);
+        double x = name.lastWidth + space;
         if (!item.badge.isEmpty())
         {
             const QSizeF count = theme.countSize(item.badge);
             if (x + count.width() > m_width) { x = 0; y += theme.line(Text::Body); }
-            m_count = QRectF(QPointF(m_left + x, y + (theme.line(Text::Body) - count.height()) / 2), count);
-            x += count.width() + 7;
+            // Its digits stand on the line of the name.
+            m_count = QRectF(QPointF(m_left + x, y + std::floor((theme.line(Text::Body) - count.height()) / 2) + 1), count);
+            x += count.width() + space;
         }
         y += theme.line(Text::Body);
         if (!item.detail.isEmpty())
         {
             const double detail = wide(item.detail, Text::Small);
-            if (x + detail <= m_width) { m_detail = QRectF(m_left + x, y - theme.line(Text::Body), detail + 1, theme.line(Text::Body)); }
+            // Beside the name it stands on the name's baseline, and below it there as well.
+            const int down = textblock::baseline(theme.font(Text::Body), theme.line(Text::Body)) - textblock::baseline(theme.font(Text::Small), theme.line(Text::Small));
+            if (x + detail <= m_width)
+            {
+                m_detail = QRectF(m_left + x, y - theme.line(Text::Body) + down, detail + 1, theme.line(Text::Small));
+            }
             else
             {
                 const int lines = textblock::measure(item.detail, theme.font(Text::Small), m_width).lines;
-                m_detail = QRectF(m_left, y, m_width, lines * theme.line(Text::Small));
-                y += lines * theme.line(Text::Small);
+                m_detail = QRectF(m_left, y + down, m_width, lines * theme.line(Text::Small));
+                y += down + lines * theme.line(Text::Small);
             }
         }
         if (m_valueBelow)
@@ -88,10 +100,11 @@ public:
             m_value = QRectF(m_left, y, m_right - m_left, lines * theme.line(Text::Small));
             y += lines * theme.line(Text::Small);
         }
-        m_height = y + m_pad;
+        m_height = y + free - m_pad;
     }
 
     int height() const { return m_height; }
+    int top() const { return m_pad; }                       ///< Of the first line, and of the icon beside it.
 
     void paint(QPainter& painter, bool quiet) const
     {
@@ -102,16 +115,11 @@ public:
         textblock::paint(painter, QRectF(m_left, m_pad, m_width, m_nameLines * line), m_item.text, theme.font(Text::Body, m_strong), line);
         if (!m_item.badge.isEmpty()) { theme.paintCount(painter, m_count, m_item.badge, {}); }
         painter.setPen(m_item.trouble ? c.bad : c.quiet);
-        const bool inLine = m_detail.top() < m_pad + m_nameLines * line;
-        if (!m_item.detail.isEmpty()) { textblock::paint(painter, m_detail, m_item.detail, theme.font(Text::Small), inLine ? line : theme.line(Text::Small)); }
+        if (!m_item.detail.isEmpty()) { textblock::paint(painter, m_detail, m_item.detail, theme.font(Text::Small), theme.line(Text::Small)); }
         if (m_item.value.isEmpty()) { return; }
         painter.setPen(quiet || m_item.megabytes < 0 ? c.quiet : c.ink);
         if (m_valueBelow) { textblock::paint(painter, m_value, m_item.value, theme.font(Text::Small), theme.line(Text::Small)); }
-        else
-        {
-            painter.setFont(theme.font(Text::Body));
-            painter.drawText(QRectF(m_left, m_pad, m_right - m_left, line), int(Qt::AlignRight | Qt::AlignVCenter | Qt::TextSingleLine), m_item.value);
-        }
+        else { textblock::paint(painter, QRectF(m_left, m_pad, m_right - m_left, line), m_item.value, theme.font(Text::Body), line, Qt::AlignRight); }
     }
 
 private:
@@ -140,8 +148,11 @@ class TextRow : public PanelRow
 {
 public:
     TextRow(const Item& item, QWidget* parent)
-        : PanelRow(item, parent), m_isApp(item.kind == Kind::App || item.kind == Kind::RestingApp), m_command(new TextButton({}, ButtonLook::Command, this))
+        : PanelRow(item, parent), m_isApp(isApp(item.kind)), m_command(new TextButton({}, ButtonLook::Command, this)),
+          m_rest(new Tween(this, [this](double) { update(); }))
     {
+        m_command->setRingAround();
+        m_rest->jump(item.kind == Kind::RestingApp ? 1 : 0);
         connect(m_command, &QPushButton::clicked, this, [this] { emit triggered(this->item().command.action); });
         fill(item);
     }
@@ -156,10 +167,17 @@ public:
     }
     QWidget* command() const override { return m_isApp && !item().command.text.isEmpty() ? m_command : nullptr; }
     int heightForWidth(int width) const override { return RowText(item(), width, before(), after()).height(); }
+    void setGround(const QColor& colour) override
+    {
+        if (m_ground == colour) { return; }
+        m_ground = colour;
+        update();
+    }
 
 protected:
     void fill(const Item& item) override
     {
+        m_rest->go(item.kind == Kind::RestingApp ? 1 : 0, theme::current().motion().slide, theme::current().motion().out);
         // Something to press is a button, and only that: a screen reader should not offer what does nothing.
         const bool opens = item.action.verb != panel::Verb::None;
         if (opens && !m_open)
@@ -227,23 +245,32 @@ private:
     void paint(QPainter& painter, const ControlState& state)
     {
         const Theme& theme = theme::current();
-        if (item().open) { theme::fillRounded(painter, rect(), theme.measures().rowRadius, theme.colours().chosen); }
+        const QColor ground = m_ground.isValid() ? m_ground : item().open ? theme.colours().chosen : QColor();
+        theme::fillRounded(painter, rect(), theme.measures().rowRadius, ground);
         rows::paintHover(painter, rect(), state);
-        const bool resting = item().kind == Kind::RestingApp;
+        const RowText text(item(), width(), before(), after());
         if (item().service)
         {
-            const int pad = (std::min(heightForWidth(width()), theme.measure(resting && item().command.text.isEmpty() ? 32 : theme.measures().row)) - Side) / 2;
-            paintServiceIcon(painter, QRectF(rows::Padding, pad, Side, Side), *item().service, theme.iconLook(resting));
+            const QRectF place(rows::Padding, text.top(), side(), side());
+            // Between awake and asleep both pictures lie over each other.
+            const double rest = m_rest->value();
+            for (const bool resting : { false, true })
+            {
+                painter.setOpacity(resting ? rest : 1 - rest);
+                if (painter.opacity() > 0) { paintServiceIcon(painter, place, *item().service, theme.iconLook(resting)); }
+            }
+            painter.setOpacity(1);
         }
-        RowText(item(), width(), before(), after()).paint(painter, m_isApp && !item().service);
+        text.paint(painter, m_isApp && !item().service);
+        m_command->paintRing(painter);
     }
 
-    int before() const { return m_isApp ? Side + Gap : 0; }
+    int before() const { return m_isApp ? side() + gap() : 0; }
     int commandWidth() const { return item().command.text.isEmpty() ? 0 : std::max(m_column, m_command->sizeHint().width()); }
     int after() const
     {
-        if (item().kind == Kind::App) { return m_column + Gap; } // Also without a command, for the column of figures.
-        return commandWidth() == 0 ? 0 : commandWidth() + Gap;
+        if (item().kind == Kind::App) { return m_column + gap(); } // Also without a command, for the column of figures.
+        return commandWidth() == 0 ? 0 : commandWidth() + gap();
     }
 
     void place()
@@ -259,6 +286,8 @@ private:
     Whole* m_open = nullptr;                                // Children, owned by Qt's parent link.
     Still* m_text = nullptr;
     TextButton* m_command;
+    Tween* m_rest;                                          ///< From awake (0) to asleep (1): the strength of the icon.
+    QColor m_ground;
 };
 
 // --------------------------------------------------------------------------------------------------- the open app
@@ -267,16 +296,13 @@ class HeaderRow : public PanelRow
 {
 public:
     HeaderRow(const Item& item, QWidget* parent)
-        : PanelRow(item, parent), m_picture(new AppPicture(48, this)), m_name(new Label(Text::Title, &Colours::ink, this, true)),
+        : PanelRow(item, parent), m_picture(new AppPicture(theme::current().measure(48), this)), m_name(new Label(Text::Title, &Colours::ink, this, true)),
           m_detail(new Label(Text::Small, &Colours::quiet, this)), m_value(new Label(Text::Small, &Colours::quiet, this))
     {
         fill(item);
     }
 
     int heightForWidth(int width) const override { return place(width, false); }
-    /** Where the name ends, from the top of the row. */
-    int nameBottom() const { return m_name->geometry().bottom(); }
-
 protected:
     void fill(const Item& item) override
     {
@@ -293,7 +319,8 @@ protected:
 private:
     int place(int width, bool apply) const
     {
-        const int left = 60;
+        const int left = m_picture->width() + 12;
+        const int above = theme::current().measure(6);
         int y = 0;
         for (Label* label : { m_name, m_detail, m_value })
         {
@@ -301,8 +328,8 @@ private:
             if (apply) { label->setGeometry(left, y, width - left, height); }
             y += height;
         }
-        if (apply) { m_picture->move(0, 6); }
-        return std::max(y, 54);
+        if (apply) { m_picture->move(0, above); }
+        return std::max(y, above + m_picture->height());
     }
 
     AppPicture* m_picture;                                  // Children, owned by Qt's parent link.
@@ -316,11 +343,14 @@ class CommandRow : public PanelRow
 public:
     CommandRow(const Item& item, QWidget* parent) : PanelRow(item, parent), m_button(new TextButton({}, ButtonLook::Command, this))
     {
+        m_button->setRingAround();
         connect(m_button, &QPushButton::clicked, this, [this] { emit triggered(this->item().command.action); });
         fill(item);
     }
 
-    QSize sizeHint() const override { return m_button->sizeHint(); }
+    /** With room for the ring of the keyboard's focus on every side, so commands beside each other overlap a little. */
+    static constexpr int Room = ShellButton::RingRoom;
+    QSize sizeHint() const override { return m_button->sizeHint() + QSize(2 * Room, 2 * Room); }
     int heightForWidth(int) const override { return sizeHint().height(); }
 
 protected:
@@ -333,7 +363,12 @@ protected:
         m_button->setOnce(command.action.verb == panel::Verb::Hide);
         m_button->setEnabled(command.enabled);
     }
-    void resizeEvent(QResizeEvent*) override { m_button->setGeometry(rect()); }
+    void resizeEvent(QResizeEvent*) override { m_button->setGeometry(rect().adjusted(Room, Room, -Room, -Room)); }
+    void paintEvent(QPaintEvent*) override
+    {
+        QPainter painter(this);
+        m_button->paintRing(painter);
+    }
 
 private:
     TextButton* m_button;                                   // A child.
@@ -379,7 +414,7 @@ public:
     {
         connect(m_control, &ChoiceRow::chosen, this, [this](int option) { emit triggered(this->item().choose(option)); });
         connect(m_control, &ChoiceRow::heightChanged, this, &PanelRow::heightChanged);
-        connect(m_control, &ChoiceRow::openChanged, this, [this](bool open) { if (open) { emit listOpened(); } });
+        connect(m_control, &ChoiceRow::openChanged, this, &PanelRow::listToggled);
         fill(item);
     }
     void closeList() override { m_control->setOpen(false); }
@@ -427,6 +462,11 @@ protected:
 };
 
 } // namespace
+
+bool canShow(const PanelRow& row, const Item& item)
+{
+    return row.item().kind == item.kind || (isApp(row.item().kind) && isApp(item.kind));
+}
 
 PanelRow* makePanelRow(const Item& item, QWidget* parent)
 {

@@ -294,6 +294,63 @@ private slots:
         }
     }
 
+    void figuresStandStill()
+    {
+        constexpr qint64 mega = 1024 * 1024;
+        HubSnapshot snapshot = preview::mockup();
+        panel::Model model({});
+        const auto value = [&](const char* id) { return model.content().find(QLatin1String(id))->value; };
+        const auto total = [&] { return model.content().sections[1].total; };
+        // One measurement: the whole is what its parts add up to.
+        const auto measured = [&]
+        {
+            snapshot.totalMemoryBytes = snapshot.shellMemoryBytes;
+            for (const ServiceRow& row : snapshot.services) { snapshot.totalMemoryBytes += std::max<qint64>(0, row.memoryBytes); }
+            return model.update(snapshot);
+        };
+        QVERIFY(measured());
+        QCOMPARE(total(), QStringLiteral("794"));
+        // Small changes, up and down, one after the other: nothing to draw.
+        for (const int change : { 8, -8, 5 })
+        {
+            find(snapshot, "slack").memoryBytes = (193 + change) * mega;
+            snapshot.shellMemoryBytes = (118 + change) * mega;
+            QVERIFY(!measured());
+        }
+        // 5 % of a large one.
+        find(snapshot, "discord").memoryBytes = 244 * mega;
+        QVERIFY(!measured());
+        find(snapshot, "discord").memoryBytes = 245 * mega;
+        find(snapshot, "gmail").memoryBytes = 300 * mega;
+        QVERIFY(measured());
+        QCOMPARE(value("apps.discord"), QStringLiteral("245"));
+        QCOMPARE(value("apps.gmail"), QStringLiteral("300"));
+        QCOMPARE(value("app.header"), QStringLiteral("300 MB")); // The same app has the same figure everywhere.
+        QCOMPARE(total(), QStringLiteral("955"));
+
+        // An app that falls asleep leaves the list and the total in one step, before the next measurement.
+        find(snapshot, "discord").state.status = ServiceStatus::Sleeping;
+        find(snapshot, "discord").state.hasView = false;
+        find(snapshot, "discord").memoryBytes = -1;
+        QVERIFY(model.update(snapshot));
+        QCOMPARE(total(), QStringLiteral("710"));
+        QCOMPARE(value("apps.itself"), QStringLiteral("118"));
+        // Awake again it is new: whatever is measured then counts.
+        find(snapshot, "discord").state.status = ServiceStatus::Idle;
+        find(snapshot, "discord").state.hasView = true;
+        find(snapshot, "discord").memoryBytes = 241 * mega;
+        QVERIFY(measured());
+        QCOMPARE(value("apps.discord"), QStringLiteral("241"));
+
+        // A process that two apps share counts once in the total, and the column still adds up.
+        snapshot.shellMemoryBytes = 118 * mega;
+        QVERIFY(!measured());
+        snapshot.totalMemoryBytes -= 40 * mega;
+        QVERIFY(model.update(snapshot));
+        QCOMPARE(value("apps.itself"), QStringLiteral("78"));
+        QCOMPARE(total(), QString::number(241 + 193 + 300 + 99 + 78));
+    }
+
     void theOrderRestsWhileThePanelIsOpen()
     {
         HubSnapshot snapshot = preview::mockup();
@@ -350,6 +407,7 @@ private slots:
         const panel::Content content = contentOf(snapshot);
         QCOMPARE(content.sections.first().id, QStringLiteral("apps"));
         QCOMPARE(content.findGroup(QStringLiteral("apps.hidden"))->items.size(), 7);
+        QVERIFY(content.find(QStringLiteral("apps.discord"))->badge.isEmpty()); // Nobody counts for a hidden app.
     }
 
     void actionsReachTheApplication()

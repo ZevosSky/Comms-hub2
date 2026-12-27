@@ -38,6 +38,9 @@ public:
     virtual QString focusedItem() const = 0;                ///< An item's id, or empty.
     virtual void focusItem(const QString& id) = 0;          ///< Unknown or empty: the first control.
     virtual bool isNameInSight() const = 0;                 ///< The name of the open app; if not, the title bar shows it.
+    /** The panel is being opened or closed, while the page moves over it. The window deletes it when the page has arrived. */
+    virtual void arrive() {}
+    virtual void leave() {}                                 ///< It may still be told to arrive() again.
 
 signals:
     void triggered(const hub::panel::Action& action);

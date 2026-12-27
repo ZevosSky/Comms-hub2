@@ -130,6 +130,9 @@ struct Content
  * Turns snapshots into content. It lives as long as the panel is open, because the order of the awake apps does: largest
  * memory first when the panel opens and again when an app comes, goes or changes its group, but never because of a new
  * measurement, so no row moves away under the pointer. A change of the theme keeps it.
+ *
+ * Figures one compares stand still as well: a new measurement replaces a shown one only when it differs by more than 5 %
+ * and 8 MB. The total is the sum of what is shown, so an app that falls asleep leaves the list and the total together.
  */
 class Model
 {
@@ -141,6 +144,8 @@ public:
     const Content& content() const { return m_content; }
 
 private:
+    void measure(const HubSnapshot& snapshot);
+    int figure(const ServiceRow& row) const { return m_figures.value(row.service.id, -1); }
     Section appSection(const HubSnapshot& snapshot) const;
     Section appsSection(const HubSnapshot& snapshot);
     Section settingsSection(const HubSnapshot& snapshot) const;
@@ -148,6 +153,7 @@ private:
     QVector<Option> m_themes;
     QString m_membership;                       ///< Which app stands in which group. The order is made anew when it changes.
     QHash<QString, int> m_rank;
+    QHash<QString, int> m_figures;              ///< MB as they are shown, by app; the program itself under an empty id.
     Content m_content;
 };
 

@@ -23,6 +23,7 @@ namespace
 {
 
 constexpr int SleepChoices[] = { 5, 10, 15, 30, 60 };
+constexpr int SmallChange = 8;              // MB, or 5 %: a figure that differs by less stays.
 
 Item switchItem(const QString& id, const QString& text, bool on, Verb verb, const QString& app = {}, const QString& tip = {})
 {
@@ -32,12 +33,6 @@ Item switchItem(const QString& id, const QString& text, bool on, Verb verb, cons
 Item factItem(const QString& id, const QString& text, const QString& value)
 {
     return { .id = id, .kind = Kind::Fact, .text = text, .value = value };
-}
-
-QString figures(const ServiceRow& row)
-{
-    const int mb = format::megabytes(row.memoryBytes);
-    return mb < 0 ? QString() : format::count(mb) + u" MB"_s;
 }
 
 QString badgeText(const ServiceRow& row)
@@ -85,6 +80,7 @@ const Group* Content::findGroup(const QString& id) const
 
 bool Model::update(const HubSnapshot& snapshot)
 {
+    measure(snapshot);
     Content next;
     const bool any = std::ranges::any_of(snapshot.services, [](const ServiceRow& row) { return row.service.enabled; });
     if (any) { next.sections.append(appSection(snapshot)); } // Without apps, the page says so and offers to add one.
@@ -93,6 +89,30 @@ bool Model::update(const HubSnapshot& snapshot)
     if (next == m_content) { return false; }
     m_content = std::move(next);
     return true;
+}
+
+void Model::measure(const HubSnapshot& snapshot)
+{
+    QHash<QString, int> next;
+    const auto take = [&](const QString& id, qint64 bytes)
+    {
+        const int now = format::megabytes(bytes);
+        if (now < 0) { return; }
+        const int shown = m_figures.value(id, -1);
+        next.insert(id, shown >= 0 && std::abs(now - shown) <= std::max(shown / 20, SmallChange) ? shown : now);
+    };
+    qint64 pages = 0;
+    for (const ServiceRow& row : snapshot.services)
+    {
+        take(row.service.id, row.memoryBytes);
+        pages += std::max<qint64>(0, row.memoryBytes);
+    }
+    // A process that two apps share counts for both of them, but once in the total. The last figure takes the difference,
+    // so that the column adds up.
+    const qint64 itself = snapshot.shellMemoryBytes;
+    const qint64 twice = snapshot.totalMemoryBytes < 0 ? 0 : std::clamp<qint64>(pages + itself - snapshot.totalMemoryBytes, 0, std::max<qint64>(0, itself));
+    take({}, itself - twice);
+    m_figures = std::move(next);
 }
 
 Section Model::appSection(const HubSnapshot& snapshot) const
@@ -108,8 +128,9 @@ Section Model::appSection(const HubSnapshot& snapshot) const
     const QString name = format::singleLine(service.name);
     Section section { .id = u"app"_s, .title = name };
 
+    const int mb = figure(*row);
     Item header { .id = u"app.header"_s, .kind = Kind::AppHeader, .text = name, .detail = format::shortHost(service.url),
-                  .value = figures(*row), .tip = format::singleLine(service.url.toString(), 200), .megabytes = format::megabytes(row->memoryBytes), .service = service };
+                  .value = mb < 0 ? QString() : format::count(mb) + u" MB"_s, .tip = format::singleLine(service.url.toString(), 200), .megabytes = mb, .service = service };
     if (row->pageIsForeign) { header.detail = u"now on "_s + format::shortHost(row->pageOrigin); }
     const QString wrong = words::trouble(*row);
     if (!wrong.isEmpty())
@@ -178,7 +199,7 @@ Section Model::appsSection(const HubSnapshot& snapshot)
     {
         m_membership = membership;
         QVector<const ServiceRow*> bySize = trouble + awake;
-        std::ranges::stable_sort(bySize, std::ranges::greater(), [](const ServiceRow* row) { return format::megabytes(row->memoryBytes); });
+        std::ranges::stable_sort(bySize, std::ranges::greater(), [this](const ServiceRow* row) { return figure(*row); });
         m_rank.clear();
         for (const ServiceRow* row : std::as_const(bySize)) { m_rank.insert(row->service.id, int(m_rank.size())); }
     }
@@ -192,7 +213,7 @@ Section Model::appsSection(const HubSnapshot& snapshot)
     const auto appItem = [&](const ServiceRow& row)
     {
         const bool open = row.service.id == snapshot.activeId;
-        const int mb = format::megabytes(row.memoryBytes);
+        const int mb = figure(row);
         shown += std::max(0, mb);
         const QString name = format::singleLine(row.service.name);
         Item item { .id = u"apps."_s + row.service.id, .kind = Kind::App, .text = name, .detail = words::reason(row, open),
@@ -221,6 +242,7 @@ Section Model::appsSection(const HubSnapshot& snapshot)
                     .action = { Verb::Open, row.service.id }, .service = row.service };
         if (!row.service.enabled)
         {
+            item.badge = item.badgeText = QString(); // Nobody counts for it.
             item.action = {}; // It has no place on the page until it is shown again.
             item.command = { .text = u"Show"_s, .action = { Verb::Show, row.service.id }, .accessibleName = u"Show "_s + name };
         }
@@ -234,14 +256,11 @@ Section Model::appsSection(const HubSnapshot& snapshot)
     };
 
     if (!trouble.isEmpty()) { section.groups.append(group(u"trouble"_s, u"Not connected"_s, {}, trouble, appItem)); }
-    const bool measured = snapshot.totalMemoryBytes >= 0;
     Group lit = group(u"awake"_s, awake.isEmpty() ? QString() : u"Awake"_s,
                       snapshot.settings.memorySaver && !awake.isEmpty() ? u"sleep after %1 min"_s.arg(snapshot.settings.sleepAfterMinutes) : QString(), awake, appItem);
-    if (measured)
+    if (const int itself = m_figures.value({}, -1); itself >= 0)
     {
-        // Each figure is rounded by itself; the last one takes the difference, so that the column adds up.
-        const int total = format::megabytes(snapshot.totalMemoryBytes);
-        const int itself = std::max(0, total - shown);
+        const int total = shown + itself;
         lit.items.append({ .id = u"apps.itself"_s, .kind = Kind::App, .text = u"Comms Hub itself"_s, .value = format::count(itself), .megabytes = itself });
         section.total = format::count(total);
         section.unit = u"MB in use"_s;

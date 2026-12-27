@@ -239,8 +239,9 @@ What it cannot do: protect you from a service itself, or from another program th
 - The dock and the full window never exist at the same time, and only the theme in use is in memory. Dialogs, the find bar
   and the update check exist while they are in use.
 - Lists that a page could fill (notifications, questions, pop-outs, waiting messages) all have a limit.
-- The figures in the panel are measured only while it is open. On Linux they are proportional shares (PSS), so memory that
-  processes share is counted once. On Windows they are private working sets.
+- The figures in the panel are measured only while it is open, and one stays until it is off by more than 5 % and 8 MB.
+  On Linux they are proportional shares (PSS), so memory that processes share is counted once. On Windows they are private
+  working sets.
 
 Every object has one owner, which the type shows: `std::unique_ptr`, a Qt parent, or a borrowed `QPointer`. On exit
 pages go first, then their profiles, the engine and the program.

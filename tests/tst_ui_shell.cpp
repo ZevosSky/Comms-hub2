@@ -100,6 +100,7 @@ private slots:
         const qint64 spent = clock.elapsed();
         settle();
         qApp->removeEventFilter(&counter);
+        QTest::qWait(300); // A total that changed has faded in.
         QCOMPARE(shell.window->findChildren<QObject*>().size(), objects);
         // Changed parts are repainted together, not once per call.
         QVERIFY(!counter.each.isEmpty());
@@ -173,6 +174,16 @@ private slots:
         shell.app.snapshot.services.last().state.status = ServiceStatus::Idle;
         shell.app.draw();
         QTRY_COMPARE_WITH_TIMEOUT(running(), QStringList(), 2000); // the placement delay after showing runs out
+        // Hovered grounds warm up and cool down, and then rest.
+        QAbstractButton* sleep = buttonNamed(shell.window.get(), QStringLiteral("Put Slack to sleep"));
+        for (const bool over : { true, false })
+        {
+            sleep->setAttribute(Qt::WA_UnderMouse, over);
+            QEvent event(over ? QEvent::Enter : QEvent::Leave);
+            QApplication::sendEvent(sleep, &event);
+            QCOMPARE(running().size(), 1);
+            QTRY_COMPARE_WITH_TIMEOUT(running(), QStringList(), 1000);
+        }
         shell.window->showStatus(QStringLiteral("Saved Gmail."), Tone::Info);
         QTRY_COMPARE_WITH_TIMEOUT(running(), QStringList { QStringLiteral("hub::Messages") }, 2000);
         shell.window->toggleSidebar();
@@ -268,6 +279,190 @@ private slots:
         QTest::keyClick(after->findChild<QAbstractButton*>(), Qt::Key_Escape);
         QTRY_COMPARE(after->height(), folded);
         QCOMPARE(shell.app.calls, QStringList());
+    }
+
+    void aChoiceComesIntoSight()
+    {
+        Shell shell(true, { 1280, 560 });
+        MainWindow* window = shell.window.get();
+        QTest::qWait(300);
+        auto* area = window->findChild<PanelView*>()->findChild<QScrollArea*>();
+        PanelRow* after = row(window, QStringLiteral("settings.sleepAfter"));
+        PanelRow* colours = row(window, QStringLiteral("settings.colours"));
+        const auto top = [&](const PanelRow* which) { return which->mapTo(area->viewport(), QPoint()).y(); };
+        const int folded = after->height();
+
+        // The row stands at the lower edge: its values come into sight, all of them.
+        area->verticalScrollBar()->setValue(area->widget()->mapFrom(area->viewport(), QPoint()).y() + top(after) + folded + 8 - area->viewport()->height());
+        QCOMPARE_GE(top(after), area->viewport()->height() - 2 * folded);
+        QAbstractButton* head = after->findChild<QAbstractButton*>();
+        QTest::mouseClick(head, Qt::LeftButton);
+        QTRY_VERIFY(after->height() > folded + 60);
+        QTest::qWait(300);
+        QCOMPARE_LE(top(after) + after->height(), area->viewport()->height());
+
+        // Another one opens below it. While the first closes above, the pressed row stays below the pointer.
+        area->ensureWidgetVisible(colours, 0, 40);
+        const int before = top(colours);
+        QTest::mouseClick(colours->findChild<QAbstractButton*>(), Qt::LeftButton);
+        for (int step = 0; step < 30 && after->height() > folded; ++step)
+        {
+            QTest::qWait(10);
+            QVERIFY2(top(colours) <= before + 1, qPrintable(QString::number(top(colours) - before)));
+            QCOMPARE_GE(top(colours) + colours->height(), std::min(before, area->viewport()->height() - colours->height()));
+        }
+        QTest::qWait(300);
+        QCOMPARE(after->height(), folded);
+        QCOMPARE_LE(top(colours) + colours->height(), area->viewport()->height());
+
+        // The second click of a double click neither closes it again nor chooses what now lies below the pointer.
+        shell.app.calls.clear();
+        const int open = colours->height();
+        for (QAbstractButton* button : colours->findChildren<QAbstractButton*>())
+        {
+            QMouseEvent second(QEvent::MouseButtonDblClick, QPointF(9, 9), button->mapToGlobal(QPointF(9, 9)), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+            QApplication::sendEvent(button, &second);
+            QTest::mouseRelease(button, Qt::LeftButton, Qt::NoModifier, QPoint(9, 9));
+        }
+        QTest::qWait(300);
+        QCOMPARE(colours->height(), open);
+        QCOMPARE(shell.app.calls, QStringList());
+
+        // Without the saver there is nothing to choose, but the value can still be read.
+        shell.app.snapshot.settings.memorySaver = false;
+        shell.app.draw();
+        QVERIFY(!head->isEnabled());
+        QCOMPARE(head->accessibleDescription(), QStringLiteral("10 min"));
+    }
+
+    void anAppTravelsToItsNewPlace()
+    {
+        Shell shell;
+        MainWindow* window = shell.window.get();
+        window->activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        QTest::qWait(300);
+        const QPointer<PanelRow> slack = row(window, QStringLiteral("apps.slack"));
+        const auto top = [](const PanelRow* which) { return which->pos().y(); };
+        const int from = top(slack);
+        const int heading = top(row(window, QStringLiteral("apps.teams")));
+        QAbstractButton* sleep = buttonNamed(window, QStringLiteral("Put Slack to sleep"));
+        sleep->setFocus(Qt::TabFocusReason);
+        shell.app.snapshot.services[3].state.status = ServiceStatus::Sleeping;
+        shell.app.snapshot.services[3].state.hasView = false;
+        shell.app.snapshot.services[3].memoryBytes = -1;
+        shell.app.draw();
+
+        // The same row, on its way from where it was: nothing jumps.
+        QCOMPARE(row(window, QStringLiteral("apps.slack")), slack.data());
+        QCOMPARE(top(slack), from);
+        QVERIFY(!sleep->isVisible());
+        // The keyboard stays with the commands, at the next app that has one.
+        QCOMPARE(window->focusWidget(), buttonNamed(window, QStringLiteral("Put Calendar to sleep")));
+        QTRY_VERIFY(top(slack) > from + 10);
+        QTest::qWait(300);
+        QCOMPARE(top(slack), top(row(window, QStringLiteral("apps.teams"))));
+        QCOMPARE_LT(top(slack), heading);                   // One row less stands above them.
+
+        // And back again. A change on the way starts from where the row is.
+        shell.app.snapshot.services[3].state.status = ServiceStatus::Loading;
+        shell.app.snapshot.services[3].state.hasView = true;
+        const int below = top(slack);
+        shell.app.draw();
+        QTRY_VERIFY(top(slack) < below - 10);
+        const int middle = top(slack);
+        shell.app.snapshot.services[3].state.status = ServiceStatus::Sleeping;
+        shell.app.snapshot.services[3].state.hasView = false;
+        shell.app.draw();
+        QCOMPARE_LE(std::abs(top(slack) - middle), 1);
+        QTest::qWait(300);
+        QCOMPARE(top(slack), below);
+        QVERIFY(slack && slack->isVisible());
+    }
+
+    void theOpenAppMayGo()
+    {
+        Shell shell;
+        MainWindow* window = shell.window.get();
+        QTest::qWait(300);
+        shell.app.snapshot.activeId.clear();
+        shell.app.draw();
+        QVERIFY(!row(window, QStringLiteral("app.header")));
+        shell.app.snapshot.activeId = QStringLiteral("slack");
+        shell.app.draw();
+        QVERIFY(row(window, QStringLiteral("app.header")));
+        for (ServiceRow& each : shell.app.snapshot.services)
+        {
+            each.service.enabled = false;
+            each.state.status = ServiceStatus::Disabled;
+            each.state.hasView = false;
+        }
+        shell.app.snapshot.activeId.clear();
+        shell.app.draw();
+        QTest::qWait(300);
+        QVERIFY(buttonNamed(window, QStringLiteral("Show Slack")));
+        shell.app.snapshot.services.clear();
+        shell.app.draw();
+        QTest::qWait(300);
+        QVERIFY(row(window, QStringLiteral("settings.sleep")));
+    }
+
+    void whatIsInSightStays()
+    {
+        // An app falls asleep by itself far above, while a setting is about to be pressed.
+        Shell shell(true, { 1280, 620 });
+        MainWindow* window = shell.window.get();
+        QTest::qWait(300);
+        auto* area = window->findChild<PanelView*>()->findChild<QScrollArea*>();
+        PanelRow* saver = row(window, QStringLiteral("settings.sleep"));
+        area->verticalScrollBar()->setValue(saver->y() - 200);
+        const auto top = [&] { return saver->mapTo(area->viewport(), QPoint()).y(); };
+        const int before = top();
+        const int inside = saver->y();
+        for (const int index : { 3, 5 })
+        {
+            shell.app.snapshot.services[index].state.status = ServiceStatus::Sleeping;
+            shell.app.snapshot.services[index].state.hasView = false;
+        }
+        shell.app.draw();
+        for (int step = 0; step < 15; ++step)
+        {
+            QCOMPARE(top(), before);
+            QTest::qWait(20);
+        }
+        QVERIFY(saver->y() != inside);                      // It did have to make up for something.
+    }
+
+    void closingThePanelMayBeTakenBack()
+    {
+        Shell shell(true, { 1280, 620 });
+        MainWindow* window = shell.window.get();
+        QTest::qWait(300);
+        const QPointer<PanelView> panel = window->findChild<PanelView*>();
+        panel->setScrollPosition(300);
+        const QPoint inside = panel->mapTo(window, QPoint(120, 200));
+        QVERIFY(panel->isAncestorOf(window->childAt(inside)));
+
+        window->toggleSidebar();
+        QVERIFY(panel);
+        QVERIFY(!panel->isAncestorOf(window->childAt(inside))); // A click there means the page, which is about to cover it.
+        QTest::qWait(20);
+        window->toggleSidebar();                            // The same one turns round.
+        QTest::qWait(350);
+        settle();
+        QCOMPARE(window->findChildren<PanelView*>().size(), 1);
+        QCOMPARE(window->findChild<PanelView*>(), panel.data());
+        QVERIFY(panel->isAncestorOf(window->childAt(inside)));
+        QCOMPARE(panel->scrollPosition(), 300);
+
+        // Closed it is gone, and the next one begins where it was left.
+        window->toggleSidebar();
+        QTest::qWait(350);
+        settle();
+        QVERIFY(!panel);
+        window->toggleSidebar();
+        QTest::qWait(300);
+        QCOMPARE(window->findChild<PanelView*>()->scrollPosition(), 300);
     }
 
     void aHeldStepRepeats()
@@ -459,6 +654,12 @@ private slots:
         QCOMPARE(roleOf(tile(shell.window.get(), QStringLiteral("teams"))), QAccessible::Button);
         QCOMPARE(roleOf(buttonNamed(shell.window.get(), QStringLiteral("Reload"))), QAccessible::Button);
         QCOMPARE(roleOf(buttonNamed(shell.window.get(), QStringLiteral("Put idle apps to sleep"))), QAccessible::CheckBox);
+
+        // A row says all it shows, also why an app cannot be put to sleep. Its command has a name of its own.
+        const auto spoken = [&](const char* id) { return row(shell.window.get(), QString::fromLatin1(id))->findChild<QAbstractButton*>()->accessibleName(); };
+        QCOMPARE(spoken("apps.discord"), QStringLiteral("Discord, 99+ unread, in a call or sharing, 341 MB"));
+        QVERIFY(!buttonNamed(shell.window.get(), QStringLiteral("Put Discord to sleep")));
+        QVERIFY(buttonNamed(shell.window.get(), QStringLiteral("Put Slack to sleep")));
     }
 
     void draggingReorders()

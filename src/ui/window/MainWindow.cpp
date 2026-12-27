@@ -232,7 +232,7 @@ private:
     void makePanel()
     {
         m_panel = theme::current().createPanel(this);
-        connect(m_panel.get(), &PanelView::triggered, this, [this](const panel::Action& action) { perform(action); });
+        connect(m_panel.get(), &PanelView::triggered, this, [this](const panel::Action& action) { if (m_model) { perform(action); } });
         connect(m_panel.get(), &PanelView::nameInSightChanged, this, [this] { renderTitle(); });
         m_panel->render(m_model->content());
         m_panel->stackUnder(m_pages);
@@ -358,16 +358,28 @@ private:
         {
             m_model.emplace(themeOptions());
             m_model->update(m_snapshot);
-            m_panel.reset();                                // One that is still leaving.
             m_spread->go(1, motion.slide, motion.out, [this] { place(); });
-            makePanel();                                    // After go(): the page must not take its new size before it has arrived.
+            // After go(): the page must not take its new size before it has arrived.
+            if (!m_panel)
+            {
+                makePanel();
+                m_panel->setScrollPosition(m_panelAt);
+            }
+            else                                            // Still on its way out: it turns round.
+            {
+                m_panel->setAttribute(Qt::WA_TransparentForMouseEvents, false);
+                m_panel->render(m_model->content());
+            }
+            m_panel->arrive();
         }
         else
         {
             m_model.reset();
             const QWidget* focus = focusWidget();
             if (focus && m_panel->isAncestorOf(focus)) { m_pages->area().setFocus(Qt::OtherFocusReason); }
-            m_panel->setEnabled(false);                     // Nothing in it can be pressed while the page covers it.
+            m_panel->setAttribute(Qt::WA_TransparentForMouseEvents); // Nothing in it can be pressed while the page covers it, see makePanel().
+            m_panelAt = m_panel->scrollPosition();
+            m_panel->leave();
             m_spread->go(0, motion.slide, motion.out, [this] { retire(m_panel); });
         }
         place();
@@ -410,6 +422,7 @@ private:
     WindowFrame* m_frame;
     PageFrame* m_pages = nullptr;
     Tween* m_spread;                                        ///< How far the page has made room for the panel, 0 .. 1.
+    int m_panelAt = 0;                                      ///< Where the panel was scrolled to when it was closed.
     bool m_rendered = false;
     bool m_narrow = false;
     bool m_savedOpen = false;

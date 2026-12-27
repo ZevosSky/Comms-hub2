@@ -199,7 +199,7 @@ private slots:
         QCOMPARE(idsOf(content.findGroup(QStringLiteral("app.commands"))).join(u' '), QStringLiteral("app.edit app.browser app.test"));
         QCOMPARE(idsOf(content.findGroup(QStringLiteral("app.background"))).join(u' '), QStringLiteral("app.popups app.unread app.awake"));
         QCOMPARE(idsOf(content.findGroup(QStringLiteral("app.page"))).join(u' '), QStringLiteral("app.zoom app.place"));
-        QCOMPARE(idsOf(content.findGroup(QStringLiteral("app.leaving"))).join(u' '), QStringLiteral("app.away")); // Apart from what does no harm.
+        QCOMPARE(idsOf(content.findGroup(QStringLiteral("app.leaving"))).join(u' '), QStringLiteral("app.away")); // Beside nothing else.
         QCOMPARE(groupsOf(content.sections[1]).join(u' '), QStringLiteral("apps.awake apps.asleep apps.unopened"));
         QCOMPARE(content.sections[1].total, QStringLiteral("794"));
         QCOMPARE(content.sections[1].unit, QStringLiteral("MB in use"));
@@ -213,10 +213,11 @@ private slots:
                  QStringLiteral("settings.background settings.appearance settings.window settings.starting settings.downloads settings.version"));
         QCOMPARE(idsOf(content.findGroup(QStringLiteral("settings.appearance"))).join(u' '), QStringLiteral("settings.colours settings.theme"));
         QCOMPARE(idsOf(content.findGroup(QStringLiteral("settings.window"))).join(u' '), QStringLiteral("settings.titleBar settings.dockHeight"));
-        // The same things for one app and for all of them have the same words. What tells them apart is said, also to a screen reader.
+        // The same things for one app and for all of them have the same heading. Which of the two is said, and the switch
+        // that silences every app says it by itself.
         QCOMPARE(content.findGroup(QStringLiteral("settings.background"))->title, content.findGroup(QStringLiteral("app.background"))->title);
         QCOMPARE(content.findGroup(QStringLiteral("settings.background"))->aside, QStringLiteral("all apps"));
-        QCOMPARE(content.find(QStringLiteral("settings.popups"))->accessibleName, QStringLiteral("Pop-up alerts, all apps"));
+        QCOMPARE(content.find(QStringLiteral("settings.popups"))->text, QStringLiteral("Pop-up alerts, all apps"));
 
         QCOMPARE(content.find(QStringLiteral("app.header"))->detail, QStringLiteral("mail.google.com"));
         QCOMPARE(content.find(QStringLiteral("app.header"))->value, QStringLiteral("151 MB"));
@@ -441,6 +442,7 @@ private slots:
         QCOMPARE(act("app.permissions", command), QStringLiteral("no such item"));
         app.snapshot.services[0].hasRememberedPermissions = true;
         QCOMPARE(act("app.permissions", command), QStringLiteral("resetPermissions gmail"));
+        QCOMPARE(idsOf(contentOf(app.snapshot).findGroup(QStringLiteral("app.leaving"))).join(u' '), QStringLiteral("app.away"));
         QCOMPARE(act("app.edit", command), QStringLiteral("not here")); // It needs a window to ask in.
         QCOMPARE(act("app.browser", command), QStringLiteral("browser gmail"));
         QCOMPARE(act("app.test", command), QStringLiteral("testAlert gmail"));

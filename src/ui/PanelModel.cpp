@@ -172,14 +172,17 @@ Section Model::appSection(const HubSnapshot& snapshot) const
         .value = u"%1 of %2"_s.arg(place + 1).arg(order.size()),
         .less = { u"Move up"_s, { Verb::Move, id, -1 }, place > 0, u"Move up (Alt+Up)"_s },
         .more = { u"Move down"_s, { Verb::Move, id, 1 }, place >= 0 && place + 1 < order.size(), u"Move down (Alt+Down)"_s } });
+    if (row->hasRememberedPermissions)
+    {
+        page.items.append({ .id = u"app.permissions"_s, .kind = Kind::Fact, .text = u"Site permissions"_s,
+            .command = { .text = u"Reset"_s, .action = { Verb::ResetPermissions, id }, .accessibleName = u"Reset site permissions"_s } });
+    }
     section.groups.append(page);
 
-    // What takes something away stands last and by itself, as in the right-click menu. One id for "Hide" and "Remove", so
-    // that a theme places them alike.
-    Group leaving { .id = u"app.leaving"_s };
-    leaving.items.append(service.builtIn ? command(u"away", u"Hide"_s, Verb::Hide) : command(u"away", u"Remove"_s, Verb::Remove));
-    if (row->hasRememberedPermissions) { leaving.items.append(command(u"permissions", u"Reset site permissions"_s, Verb::ResetPermissions)); }
-    section.groups.append(leaving);
+    // What takes the app away stands last and by itself, as in the right-click menu. One id for "Hide" and "Remove", so that
+    // a theme places them alike.
+    section.groups.append({ .id = u"app.leaving"_s, .items = {
+        service.builtIn ? command(u"away", u"Hide"_s, Verb::Hide) : command(u"away", u"Remove"_s, Verb::Remove) } });
     return section;
 }
 
@@ -281,8 +284,7 @@ Section Model::settingsSection(const HubSnapshot& snapshot) const
 
     Group background { .id = u"settings.background"_s, .title = u"Alerts and sleep"_s, .aside = u"all apps"_s,
         .note = u"Asleep, apps stay signed in but send no alerts. The open app, a call or an unsent message never sleeps."_s };
-    background.items.append(switchItem(u"settings.popups"_s, u"Pop-up alerts"_s, settings.notificationsEnabled, Verb::AllPopups));
-    background.items.last().accessibleName = u"Pop-up alerts, all apps"_s; // The open app has a switch of the same name.
+    background.items.append(switchItem(u"settings.popups"_s, u"Pop-up alerts, all apps"_s, settings.notificationsEnabled, Verb::AllPopups));
     background.items.append(switchItem(u"settings.sleep"_s, u"Put idle apps to sleep"_s, settings.memorySaver, Verb::IdleSleep));
     Item after { .id = u"settings.sleepAfter"_s, .kind = Kind::Choice, .text = u"Sleep after"_s, .enabled = settings.memorySaver, .unit = u"min"_s, .action = { Verb::SleepAfter } };
     for (const int minutes : SleepChoices) { after.options.append({ u"%1 min"_s.arg(minutes), minutes, QString::number(minutes) }); }

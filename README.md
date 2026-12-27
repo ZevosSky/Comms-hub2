@@ -34,7 +34,8 @@ second browser that Electron ships, its Node.js runtime, and the browser process
 ## Look
 
 The gear, or Ctrl+, opens the panel: the open app first, then all apps, then the settings. Their heading stands at the
-panel's foot until you get there; a click on it goes there. The groups "Appearance" and "Window and dock":
+panel's foot until you get there; a click on it goes there. With Tab it is the panel's first stop. The groups "Appearance"
+and "Window and dock":
 
 - **Light or dark.** A new installation starts dark. "System" follows the system. Pages that follow the system follow this
   choice too.
@@ -193,8 +194,8 @@ The pages are treated as untrusted, even the ones you signed in to.
     the main window or the dock as well. What you have allowed goes on in the background.
   - A question ignores clicks and keys for half a second whenever it comes to the front, and as long as a row of them goes
     on, so that a stray click does not answer it.
-  - "Reset site permissions", in the panel below the app and in its right-click menu, makes every other site ask again.
-    One that is recording goes on until it stops or you reload the app.
+  - "Site permissions: Reset" in the panel, or "Reset site permissions" in the app's right-click menu, makes every other site
+    ask again. One that is recording goes on until it stops or you reload the app.
 - **Boxes a page opens** name the site that opened them. On Linux a site inside another page cannot ask you to type
   something: that is refused, and the app says so.
 - **Files.** A page gets the files you choose for it and no others. On Linux, choosing a whole folder asks once more, with

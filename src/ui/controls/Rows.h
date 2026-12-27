@@ -24,7 +24,7 @@ class SwitchRow : public QCheckBox
 public:
     /** `follows`: a click does not turn it, only says clicked(). It turns when setOn() says so: a refused change stays put. */
     SwitchRow(const QString& text, bool follows, QWidget* parent);
-    void setLabel(const QString& text, const QString& toolTip, const QString& accessibleName = {}); ///< An empty name: the text.
+    void setLabel(const QString& text, const QString& toolTip);
     void setOn(bool on);                                ///< With movement once the row has been seen.
 
     bool hasHeightForWidth() const override { return true; }

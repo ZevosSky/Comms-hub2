@@ -7,8 +7,8 @@
  * everything stands (layOut), how a row is made and what is painted below the rows. What the rows say comes from the
  * model, what they do goes to the window.
  *
- * The settings come last. Until one has scrolled that far, their heading stands at the panel's foot, and a press on it
- * goes there. It gives way to the real one at the very moment that one arrives in its place.
+ * The settings come last. Until the first of them is in sight, their heading is a button: at the panel's foot, or in its
+ * own place once that is above the foot. A press goes to them. Then the plain heading takes over, in the same place.
  */
 #pragma once
 
@@ -121,7 +121,9 @@ private:
     bool isHeld() const { return !m_held.id.isEmpty() && m_held.scrolled == scrollPosition() && (QCursor::pos() - m_held.pointer).manhattanLength() <= HeldSlack; }
     void showList(PanelRow* row);
     void scrollTo(int position);
-    void keepFocus(PanelRow* before, bool wasCommand, const QStringList& commands);
+    /** `beside`: the rows to try first, because the one that had the focus is gone. */
+    void keepFocus(PanelRow* before, bool wasCommand, const QStringList& commands, const QStringList& beside);
+    void focusSettings();
     void setTabOrder();
     void act(PanelRow* row, const panel::Action& action);
     void watchName();
@@ -150,6 +152,7 @@ private:
     Tween* m_way;                                           ///< The scroll position on its way to the settings.
     Fade* m_fade;
     QDeadlineTimer m_rest { 0 };                            ///< Until then a click is taken for one that came too late.
+    QDeadlineTimer m_keyRest { 0 };                         ///< The same for the keyboard, after it was led to another row.
     QString m_order;                                        ///< Of the rows that can move.
     Held m_held;
     bool m_holds = false;

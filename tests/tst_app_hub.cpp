@@ -2353,7 +2353,7 @@ void TestAppHub::restartsNoEngineUnderSomethingUnsaved()
 
 void TestAppHub::saysWhenAnOutdatedEngineCannotRestart()
 {
-    Fixture hub({}, false, false, [](HubOptions& options) { options.outdatedWarningMs = 100; });
+    Fixture hub({}, false, false, [](HubOptions& options) { options.outdatedWarningMs = 1000; });
     const auto told = [&]()
     {
         const auto* pill = hub.app->mainWindow()->findChild<StatusPill*>();

@@ -51,6 +51,8 @@ constexpr int MaxSvgDepth = 100;
 constexpr qint64 MaxSvgElements = 10000;              // Counted after every <use> and url(#...) is followed.
 constexpr qint64 SvgReferenceCost = 20;               // In elements: a mask or blur takes far longer than a shape.
 constexpr qint64 SvgFilterStepCost = 100;             // In elements: each step works on every pixel. A drop shadow has about seven.
+constexpr qint64 SvgLetterCost = 50;                  // In elements: a letter with an outline is a long path.
+constexpr qint64 SvgDashFactor = 1000;                // One line can be thousands of dashes, however few the file spells out.
 
 constexpr QLatin1StringView ImportPending = "importPending"_L1;
 
@@ -673,6 +675,23 @@ qint64 drawnElements(QList<SvgGroup>& groups, const QHash<QString, int>& ids, in
     return group.cost;
 }
 
+/** How many numbers a path or a list of points has: each corner takes about as long to draw as a small shape. */
+qint64 numbersIn(QStringView text)
+{
+    qint64 count = 0;
+    bool inside = false;
+    bool point = false;
+    for (const QChar c : text)
+    {
+        const bool digit = c >= u'0' && c <= u'9';
+        const bool starts = digit ? !inside : c == u'.' && (!inside || point); // "0.5.5" is two numbers.
+        if (starts) { ++count; }
+        inside = digit || c == u'.';
+        point = c == u'.' || (digit && point && !starts);
+    }
+    return count;
+}
+
 /** Collects the ids that url(#id) names. False when the text names anything outside the picture. */
 bool collectCssReferences(const QString& css, QStringList& references)
 {
@@ -702,6 +721,12 @@ bool isSafeEmbeddedPicture(const QString& address, qint64& pixelsLeft)
     return !image.isNull();
 }
 
+bool hasDashes(const QString& css)
+{
+    static const QRegularExpression dashes(u"dasharray(?!\\s*:\\s*none)"_s, QRegularExpression::CaseInsensitiveOption);
+    return dashes.match(css).hasMatch();
+}
+
 /** Why this SVG is refused, or an empty string. */
 QString svgProblem(const QByteArray& bytes)
 {
@@ -715,6 +740,8 @@ QString svgProblem(const QByteArray& bytes)
     QList<int> open;          // The group each open element belongs to.
     QString style;            // Text of the open <style>. It can arrive in pieces that are only harmful together.
     int styleDepth = 0;
+    int textDepth = 0;
+    bool dashed = false;
     QStringList styleReferences;
     QSet<QString> plainTargets;
     qint64 elements = 0;
@@ -734,6 +761,7 @@ QString svgProblem(const QByteArray& bytes)
             const QString element = xml.name().toString().toLower();
             if (open.isEmpty() && element != "svg"_L1) { return unreadablePicture(); }
             if (refusedElements.contains(element)) { return active; }
+            if (element == "glyph"_L1 || element == "missing-glyph"_L1) { return heavy; } // Drawn once for every letter.
             if (open.size() >= MaxSvgDepth || ++elements > MaxSvgElements) { return heavy; }
 
             const QXmlStreamAttributes attributes = xml.attributes();
@@ -750,7 +778,8 @@ QString svgProblem(const QByteArray& bytes)
                 if (element.endsWith("gradient"_L1) || element == "clippath"_L1) { plainTargets.insert(id); }
             }
             open.append(group);
-            groups[group].elements += element.startsWith("fe"_L1) ? SvgFilterStepCost : 1;
+            const qint64 numbers = numbersIn(attributes.value("d"_L1)) + numbersIn(attributes.value("points"_L1));
+            groups[group].elements += (element.startsWith("fe"_L1) ? SvgFilterStepCost : 1) + numbers;
 
             for (const QXmlStreamAttribute& attribute : attributes)
             {
@@ -766,21 +795,34 @@ QString svgProblem(const QByteArray& bytes)
                 }
                 // A backslash can spell "url" in a way this check would not see.
                 if (name == "style"_L1 && value.contains(u'\\')) { return active; }
-                if (!collectCssReferences(value, groups[group].references)) { return active; }
+                QStringList& references = groups[group].references;
+                const qsizetype before = references.size();
+                if (!collectCssReferences(value, references)) { return active; }
+                // A marker is drawn at every corner of the path.
+                if (references.size() > before && (name.startsWith("marker"_L1) || value.contains("marker"_L1, Qt::CaseInsensitive)))
+                {
+                    const QStringList drawn = references.sliced(before);
+                    for (qint64 i = 1; i < numbers && references.size() <= MaxSvgElements / SvgReferenceCost; ++i) { references += drawn; }
+                }
+                dashed = dashed || hasDashes(name + u':' + value);
             }
             if (element == "style"_L1 && styleDepth == 0) { styleDepth = int(open.size()); }
+            if (element.startsWith("text"_L1) && textDepth == 0) { textDepth = int(open.size()); }
             break;
         }
         case QXmlStreamReader::Characters:
             if (styleDepth > 0) { style += xml.text(); }
+            if (textDepth > 0) { groups[open.constLast()].elements += SvgLetterCost * xml.text().trimmed().size(); }
             break;
         case QXmlStreamReader::EndElement:
             if (styleDepth == open.size())
             {
                 if (style.contains(u'\\') || !collectCssReferences(style, styleReferences)) { return active; }
+                dashed = dashed || hasDashes(style);
                 style.clear();
                 styleDepth = 0;
             }
+            if (textDepth == open.size()) { textDepth = 0; }
             open.removeLast();
             break;
         default:
@@ -794,7 +836,7 @@ QString svgProblem(const QByteArray& bytes)
         return !ids.contains(id) || (plainTargets.contains(id) && ids.value(id) != RepeatedId);
     });
     if (!cheapStyle) { return heavy; }
-    return drawnElements(groups, ids, 0, 0) > MaxSvgElements ? heavy : QString();
+    return drawnElements(groups, ids, 0, 0) * (dashed ? SvgDashFactor : 1) > MaxSvgElements ? heavy : QString();
 }
 
 QImage decodeSvg(const QByteArray& bytes, QString& problem)

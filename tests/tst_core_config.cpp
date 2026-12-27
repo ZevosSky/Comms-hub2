@@ -868,6 +868,23 @@ private slots:
         QTest::newRow("svg: a filter with many steps") << svg("<filter id='f'>" + QByteArray("<feGaussianBlur stdDeviation='9'/>").repeated(1000)
             + "</filter><rect width='64' height='64' fill='red' filter='url(#f)'/>") << u"complicated"_s;
 
+        // The outline of a letter is a long path, and so is a path with many numbers in one element.
+        const QByteArray outline = " fill='none' stroke='red' stroke-width='60' stroke-linejoin='round'";
+        QTest::newRow("svg: long text") << svg(("<text y='30' font-size='3'" + outline + ">" + QByteArray("gW").repeated(50) + "</text>").repeated(100))
+            << u"complicated"_s;
+        QTest::newRow("svg: long path") << svg("<path d='M0 0L" + QByteArray("9 60 50 .5.5 9").repeated(20000) + "'" + outline + "/>") << u"complicated"_s;
+        QTest::newRow("svg: long polygon") << svg("<polygon points='" + QByteArray("9,60 50,5 ").repeated(20000) + "'" + outline + "/>") << u"complicated"_s;
+        // Short files that stand for long paths.
+        const QByteArray scribble = "M0 0L" + QByteArray("9 60 50 5 ").repeated(500);
+        const QByteArray dots = "<path d='" + QByteArray("M0 9H60").repeated(50) + "'" + outline;
+        QTest::newRow("svg: tiny dashes") << svg(dots + " stroke-dasharray='.01'/>") << u"complicated"_s;
+        QTest::newRow("svg: tiny dashes in a style") << svg(dots + " style='STROKE-DASHARRAY : .01'/>") << u"complicated"_s;
+        QTest::newRow("svg: tiny dashes in a style sheet") << svg("<style>path{stroke-dasharray:.01}</style>" + dots + "/>") << u"complicated"_s;
+        QTest::newRow("svg: a marker at every corner") << svg("<marker id='m' markerWidth='64' markerHeight='64'><path d='" + scribble + "'" + outline + "/></marker>"
+            "<path stroke='red' marker-mid='url(#m)' d='M0 0L" + QByteArray("9 60 50 5 ").repeated(20) + "'/>") << u"complicated"_s;
+        QTest::newRow("svg: letters of its own") << svg("<font id='f'><font-face font-family='X' units-per-em='64'/><glyph unicode='a' d='" + scribble + "'/></font>"
+            "<text y='60' font-family='X' font-size='60'" + outline + ">" + QByteArray(60, 'a') + "</text>") << u"complicated"_s;
+
         // Forty short lines that stand for 2^40 squares.
         QByteArray layers = "<g id='l0'>" + RedSquare + "</g>";
         QByteArray masks = "<mask id='m0'>" + RedSquare + "</mask>";
@@ -916,6 +933,11 @@ private slots:
         QTest::newRow("gradient in a style sheet") << svg("<defs><style>.a{fill:url(#g)}</style>" + gradient + "</defs><rect class='a' width='64' height='64'/>");
         QTest::newRow("shared shape") << svg("<defs><g id='s'>" + RedSquare + "</g></defs><use xlink:href='#s'/><use href='#s' x='9'/>");
         QTest::newRow("embedded picture") << svg("<image width='64' height='64' xlink:href='data:image/png;base64," + encoded(plain(8, 8, Qt::red), "PNG").toBase64() + "'/>");
+        QTest::newRow("a word") << svg(RedSquare + "<title>" + QByteArray("words ").repeated(100) + "</title><text x='9' y='40' stroke='blue'>Work <tspan>mail</tspan></text>");
+        QTest::newRow("a detailed drawing") << svg(RedSquare + "<path d='M0 0c" + QByteArray(".51.25.75 12.5-.5-30 ").repeated(1500) + "z'/>");
+        QTest::newRow("dashes") << svg("<style>path{stroke-dasharray: none}</style><rect width='64' height='64' fill='red' stroke='blue' stroke-dasharray='4 2'/>");
+        QTest::newRow("arrow") << svg("<marker id='m' markerWidth='4' markerHeight='4'><path d='M0 0L4 2L0 4z'/></marker>" + RedSquare
+            + "<path d='M9 9L20 20L40 20' stroke='blue' marker-end='url(#m)'/>");
         // As drawing programs write it.
         QTest::newRow("drop shadow") << svg("<filter id='f'><feFlood flood-opacity='0' result='a'/><feColorMatrix in='SourceAlpha' type='matrix' "
             "values='0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0'/><feOffset dy='1'/><feGaussianBlur stdDeviation='1'/><feBlend in2='a' result='b'/>"

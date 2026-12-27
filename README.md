@@ -40,8 +40,11 @@ The settings panel (the gear, or Ctrl+,) has a group "Appearance":
 - **Use the system's title bar.** The main window draws its own. If your window manager gets on badly with that, switch this
   on. The app does so itself where a window cannot be moved or resized without the system's frame.
 
+A change shows at once: open pages stay as they are, and so does what you have typed in a box.
+
 Text is as large as the system's, between 100 and 150 %, and rows, buttons and the panel grow with it. Nothing moves when
-the system asks for reduced motion.
+the system asks for reduced motion. The app brings its own font, [Hanken
+Grotesk](https://github.com/marcologous/hanken-grotesk) under the SIL Open Font License.
 
 ## Build on Windows
 
@@ -277,5 +280,4 @@ COMMSHUB_SHOTS=<folder> QT_QPA_PLATFORM=offscreen QT_SCALE_FACTOR=2 build-test/t
 ```
 
 A new theme is one file in `src/ui/themes`, its function in `Themes.h` there, and one line in the table in
-`src/ui/ThemeHost.cpp`. `src/ui/Theme.h` says what it can change. The font is [Hanken
-Grotesk](https://github.com/marcologous/hanken-grotesk) under the SIL Open Font License.
+`src/ui/ThemeHost.cpp`. `src/ui/Theme.h` says what it can change.

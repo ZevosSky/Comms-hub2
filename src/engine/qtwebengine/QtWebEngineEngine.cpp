@@ -113,7 +113,8 @@ std::shared_ptr<ProfileHost> QtWebEngineEngine::hostFor(const QString& id)
 
     const QString folder = m_root + u'/' + folderName(id);
     makePrivateFolder(folder);
-    slot.kept = std::make_shared<ProfileHost>(folderName(id), folder, m_guestScript, !m_seen.contains(id));
+    slot.kept = ProfileHost::open(folderName(id), folder, m_guestScript, !m_seen.contains(id));
+    if (!slot.kept) { m_slots.erase(id); return nullptr; }
     slot.host = slot.kept;
     m_seen.insert(id);
     connect(slot.kept.get(), &QObject::destroyed, this, [this, id] { hostGone(id); }, Qt::QueuedConnection);
@@ -124,6 +125,7 @@ std::shared_ptr<ProfileHost> QtWebEngineEngine::hostFor(const QString& id)
 std::unique_ptr<WebView> QtWebEngineEngine::createView(const Service& service, WebViewDelegate& delegate)
 {
     std::shared_ptr<ProfileHost> host = hostFor(profileOf(service.id));
+    if (!host) { return nullptr; }
     host->setUserAgent(service.userAgent);
     return std::make_unique<QtWebView>(std::move(host), service, delegate);
 }

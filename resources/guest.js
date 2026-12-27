@@ -4,8 +4,11 @@
  *        camera, microphone and screen tracks and which calls are live, so the memory saver never drops unsent text, a
  *        call or a stream someone is watching.
  *
- * It also refuses sign-in dialogs (passkey, security key, "Sign in with ...") that a page opens before anyone has touched
- * it. Apart from that it only observes. Nothing is sent anywhere: the native side PULLS an answer by calling
+ * It also holds back sign-in dialogs (passkey, security key, "Sign in with ...") that a page opens before anyone has
+ * touched it. That is a courtesy, not a protection: a page that wants to can still reach the browser's own function, for
+ * example through a new empty frame.
+ *
+ * Apart from that it only observes. Nothing is sent anywhere: the native side PULLS an answer by calling
  * window.__commsHubState(askUnload), which returns the string
  *     {"draft":boolean,"captures":number,"veto":boolean}
  * The page can lie or break it. That is accepted: the answer is untrusted and only ever delays sleeping.

@@ -13,6 +13,7 @@
 
 #include <QAction>
 #include <QAuthenticator>
+#include <QMessageBox>
 #include <QWebEngineCertificateError>
 #include <QWebEngineClientCertificateSelection>
 #include <QWebEngineDesktopMediaRequest>
@@ -127,6 +128,30 @@ public:
 private:
     std::function<void(bool)> m_settle;
 };
+
+/** Whether the engine will find no screen to share. It judges by the same two variables, whatever Qt itself draws with. */
+bool sharingNeedsPipeWire()
+{
+#ifdef COMMSHUB_NO_PIPEWIRE
+    return qgetenv("XDG_SESSION_TYPE").startsWith("wayland") && qEnvironmentVariableIsSet("WAYLAND_DISPLAY");
+#else
+    return false;
+#endif
+}
+
+void explainMissingPipeWire(QWidget& parent, const QString& serviceName)
+{
+    if (parent.findChild<QMessageBox*>(u"noPipeWire"_s)) { return; }
+    auto* box = new QMessageBox(QMessageBox::Information, u"Share your screen"_s, u"%1 can't share your screen here"_s.arg(serviceName),
+        QMessageBox::Ok, &parent);
+    box->setObjectName(u"noPipeWire"_s);
+    box->setTextFormat(Qt::PlainText);
+    box->setInformativeText(u"This desktop uses Wayland, where sharing needs PipeWire, and the browser engine in this copy of "
+                             "Comms Hub was built without it. To share your screen, open the app in your web browser."_s);
+    box->setAttribute(Qt::WA_DeleteOnClose);
+    box->setWindowModality(Qt::WindowModal);
+    box->show();
+}
 
 } // namespace
 
@@ -541,7 +566,12 @@ void QtWebView::handleScreenShare(const QWebEngineDesktopMediaRequest& request)
         request.cancel();
         return;
     }
-    // Settling never runs once m_async is gone, so `this` is alive in there.
+    if (sharingNeedsPipeWire())
+    {
+        request.cancel();
+        if (m_live->view().isVisible()) { explainMissingPipeWire(m_live->container(), m_live->serviceName()); }
+        return;
+    }
     ask(origin, Permission::ScreenCapture, [this, request, origin](bool allow)
     {
         if (!allow || ScreenPicker::isOpenIn(*m_live->container().window()))

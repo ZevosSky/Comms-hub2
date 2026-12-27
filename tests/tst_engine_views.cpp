@@ -37,6 +37,8 @@
 #include <QTimer>
 #include <QVBoxLayout>
 #if __has_include(<QWebEngineView>)
+#include "engine/qtwebengine/ProfileHost.h"
+
 #include <QWebEnginePage>
 #include <QWebEngineSettings>
 #include <QWebEngineView>
@@ -897,6 +899,37 @@ private slots:
         QCOMPARE(calls, 0);
     }
 
+    void findsDictionaries()
+    {
+#if __has_include(<QWebEngineView>)
+        const QTemporaryDir first;
+        const QTemporaryDir second;
+        for (const QString& path : { first.filePath(u"en_US.bdic"_s), first.filePath(u"fr.txt"_s), second.filePath(u"de-AT.bdic"_s) })
+        {
+            QVERIFY(QFile(path).open(QIODevice::WriteOnly));
+        }
+        const QStringList folders { first.path(), u"/nowhere"_s, second.path() };
+        QCOMPARE(dictionariesFor({ u"en-US"_s, u"en"_s }, folders), QStringList { u"en_US"_s });
+        QCOMPARE(dictionariesFor({ u"fr"_s, u"de-AT"_s, u"en-US"_s }, folders), (QStringList { u"de-AT"_s, u"en_US"_s }));
+        QVERIFY(dictionariesFor({ u"pl"_s }, folders).isEmpty());
+#else
+        QSKIP("Only Qt WebEngine needs dictionaries.");
+#endif
+    }
+
+    void folderInUseGivesNoView()
+    {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 9, 0) // Before, the engine does not notice.
+        const Shown view(makeView(u"in-use"_s));
+        LOAD(view, m_site->url(u"/hello"_s));
+        std::unique_ptr<Engine> first = std::move(m_engine);
+        const auto restore = qScopeGuard([&] { m_engine = std::move(first); });
+        QVERIFY(startEngine());
+        QVERIFY(!makeView(u"in-use"_s));
+        QCOMPARE(liveProfiles(), 0);
+#endif
+    }
+
     void watchingAStreamCounts()
     {
 #if __has_include(<QWebEngineView>)
@@ -1014,6 +1047,37 @@ private slots:
         share->click();
         EXPECT_TITLE(view, u"sharing"_s);
         QCOMPARE(guestState(*view.view).captures, 1);
+    }
+
+    void screenShareSaysWhatIsMissing()
+    {
+#ifdef COMMSHUB_NO_PIPEWIRE
+        const auto restore = qScopeGuard([type = qgetenv("XDG_SESSION_TYPE"), display = qgetenv("WAYLAND_DISPLAY")]
+        {
+            type.isEmpty() ? qunsetenv("XDG_SESSION_TYPE") : qputenv("XDG_SESSION_TYPE", type);
+            display.isEmpty() ? qunsetenv("WAYLAND_DISPLAY") : qputenv("WAYLAND_DISPLAY", display);
+        });
+        qputenv("XDG_SESSION_TYPE", "wayland");
+        qputenv("WAYLAND_DISPLAY", "wayland-0");
+        m_site->page(u"/share"_s, "<title>0</title><script>onhashchange = () => navigator.mediaDevices.getDisplayMedia({ video: true })"
+                                  ".catch((e) => { document.title = e.name + location.hash; })</script>");
+        const Shown view(makeView());
+        const auto boxes = [&] { return view.window.findChildren<QMessageBox*>(); };
+        LOAD(view, m_site->url(u"/share"_s));
+        view->load(m_site->url(u"/share#1"_s));
+        QTRY_VERIFY2(view->title().endsWith(u"Error#1"_s), qPrintable(view->title()));
+        QCOMPARE(boxes().size(), 1);
+        QVERIFY(boxes().first()->informativeText().contains(u"PipeWire"_s));
+        QVERIFY(m_delegate.asked.isEmpty()); // A yes would be of no use.
+        QVERIFY(!view.window.findChild<QDialog*>(u"screenPicker"_s));
+        view->load(m_site->url(u"/share#2"_s)); // The page cannot pile them up.
+        QTRY_VERIFY2(view->title().endsWith(u"Error#2"_s), qPrintable(view->title()));
+        QCOMPARE(boxes().size(), 1);
+        boxes().first()->accept();
+        QTRY_VERIFY(boxes().isEmpty());
+#else
+        QSKIP("This engine can share a screen on Wayland.");
+#endif
     }
 
     void screenCannotBeTakenUnasked_data()

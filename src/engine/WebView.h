@@ -4,9 +4,9 @@
  *
  * SECURITY CONTRACT, for every implementation:
  *  - The engine sandbox is never disabled. No --no-sandbox, no remote debugging port, no file access from pages.
- *  - Nothing native is exposed to page script: no host objects, no web channel, no message handler. guest.js observes
- *    and holds back sign-in dialogs nobody asked for; its answer is PULLED with queryGuestState() and treated as
- *    untrusted (bounded, type-checked).
+ *  - Nothing native is exposed to page script: no host objects, no web channel, no message handler. guest.js observes;
+ *    its answer is PULLED with queryGuestState() and treated as untrusted (bounded, type-checked). It also holds back
+ *    sign-in dialogs nobody asked for. That is for the user's peace, not for security: a page can get around it.
  *  - A page that is not on screen never opens a dialog: HTTP sign-in is refused, certificates are never offered.
  *  - Requests the page makes (window, permission, external scheme) go to the delegate; no delegate means deny.
  *

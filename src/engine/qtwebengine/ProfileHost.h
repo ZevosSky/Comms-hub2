@@ -8,6 +8,7 @@
 #include <QObject>
 #include <QPointer>
 #include <QString>
+#include <QStringList>
 #include <QUrl>
 
 #include <memory>
@@ -21,6 +22,9 @@ namespace hub
 
 class LivePage;
 
+/** The names the engine knows the installed dictionaries by, for `languages` in their order. */
+QStringList dictionariesFor(const QStringList& languages, const QStringList& folders);
+
 /**
  * Shared by the engine and by every page that uses the profile, because a page must be gone before its profile.
  * Whoever lets go last destroys it.
@@ -30,8 +34,11 @@ class ProfileHost : public QObject
     Q_OBJECT
 
 public:
-    /** `freshStart`: first use since the app started. Cookies meant for one browser session end there. */
-    ProfileHost(const QString& name, const QString& folder, const QString& guestScript, bool freshStart);
+    /**
+     * `freshStart`: first use since the app started. Cookies meant for one browser session end there. Null when the engine
+     * refuses, as it does for a folder that another profile still uses.
+     */
+    static std::shared_ptr<ProfileHost> open(const QString& name, const QString& folder, const QString& guestScript, bool freshStart);
     ~ProfileHost() override;
 
     QWebEngineProfile& profile() { return *m_profile; }
@@ -49,6 +56,8 @@ signals:
     void downloadsFinished(); ///< The last running download ended.
 
 private:
+    ProfileHost(std::unique_ptr<QWebEngineProfile> profile, const QString& guestScript, bool freshStart);
+
     void showNotification(std::unique_ptr<QWebEngineNotification> notification);
     void startDownload(QWebEngineDownloadRequest* download);
     void endDownload(QWebEngineDownloadRequest* download, const QPointer<LivePage>& source, bool ok);

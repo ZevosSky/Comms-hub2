@@ -8,6 +8,7 @@
 #include <QPalette>
 #include <QPointer>
 
+#include <algorithm>
 #include <utility>
 
 namespace hub
@@ -34,6 +35,11 @@ void PageGround::setCommitted()
     follow();
 }
 
+void PageGround::setLoaded()
+{
+    m_looks = std::max(m_looks, MaxLooks - LooksWhenLoaded);
+}
+
 void PageGround::setEmpty()
 {
     m_committed = true;
@@ -49,7 +55,7 @@ void PageGround::setVisible(bool visible)
 
 void PageGround::setWindowGone()
 {
-    if (m_undrawn) { return; }
+    if (m_undrawn || !m_visible) { return; }
     m_undrawn = true;
     m_looks = 0;
     apply();

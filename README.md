@@ -177,6 +177,7 @@ The pages are treated as untrusted, even the ones you signed in to.
   unsent text, running calls and streams you watch. The program asks it and treats the answer as a hint that can keep
   the app from sleeping, nothing more: hiding the app always ends its page. It also holds back passkey and security-key
   questions that a page asks before you have touched it. That is a courtesy, not a protection: a page can get around it.
+  The program also asks a page whether it has drawn anything yet. The answer only decides the colour below the page.
 - **Permissions.** An app's own site may use the camera and microphone. Any other site inside it has to ask. "Always
   allow" makes a yes last; a Block always lasts. Sharing the screen asks every time. Only an app's own site can show
   notifications. Location, reading the clipboard, USB and everything else is refused without a question.
@@ -251,6 +252,7 @@ pages go first, then their profiles, the engine and the program.
 | Folder | |
 | --- | --- |
 | `src/core` | Rules without windows or an engine: settings, links, badges, shortcuts, sleeping |
+| `src/boxes` | Questions and messages, wherever they come from. The style sheet of the theme gives them their look |
 | `src/engine` | The interface to a browser engine, and its versions for WebView2 and Qt WebEngine |
 | `src/ui` | What is shown (the models), how it looks (`Theme`, `themes`), and the widgets by place |
 | `src/app` | The program: connects the three, and the desktop (tray, notifications, login item, updates) |

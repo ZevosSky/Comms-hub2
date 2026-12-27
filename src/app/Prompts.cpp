@@ -1,14 +1,12 @@
 /**
  * @file Prompts.cpp
- * @brief QMessageBox without exec().
+ * @brief A Box without exec().
  */
 #include "app/Prompts.h"
 
 #include "engine/common/InputHold.h"
+#include "ui/controls/Rows.h"
 
-#include <QAbstractButton>
-#include <QCheckBox>
-#include <QLabel>
 #include <QPushButton>
 
 namespace hub
@@ -33,8 +31,7 @@ int Prompts::openCount() const
     return count;
 }
 
-QPointer<QMessageBox> Prompts::ask(QWidget* parent, const Question& question, QObject* context,
-                                   std::function<void(const Answer&)> done)
+QPointer<Box> Prompts::ask(QWidget* parent, const Question& question, QObject* context, std::function<void(const Answer&)> done)
 {
     m_open.removeIf([](const Open& open) { return open.box.isNull(); });
     if (m_open.size() >= MaxOpen)
@@ -43,34 +40,17 @@ QPointer<QMessageBox> Prompts::ask(QWidget* parent, const Question& question, QO
         return {};
     }
 
-    auto* box = new QMessageBox(parent);
+    auto* box = new Box(question.title, question.text, question.detail, question.buttons, parent);
     box->setAttribute(Qt::WA_DeleteOnClose);
-    // Some desktops draw such boxes themselves, and then none of the rules below would hold.
-    box->setOption(QMessageBox::Option::DontUseNativeDialog);
-    box->setIcon(question.icon);
-    box->setWindowTitle(question.title);
-    box->setText(question.text);
-    box->setInformativeText(question.detail);
-    QList<QAbstractButton*> buttons;
-    for (const QString& label : question.buttons)
-    {
-        QPushButton* button = box->addButton(label, QMessageBox::ActionRole);
-        button->setAutoDefault(false);
-        buttons.append(button);
-    }
-    if (question.safeButton >= 0 && question.safeButton < buttons.size())
-    {
-        box->setDefaultButton(static_cast<QPushButton*>(buttons.at(question.safeButton)));
-        box->setEscapeButton(buttons.at(question.safeButton));
-    }
+    box->setSafe(question.safeButton);
+    for (QPushButton* button : box->buttons()) { button->setAutoDefault(false); } // Enter is the safe answer wherever the focus is.
+    if (question.warning) { box->setWarning(); }
     if (!question.checkbox.isEmpty())
     {
-        auto* check = new QCheckBox(question.checkbox, box);
-        check->setChecked(question.checked);
+        auto* check = new SwitchRow(question.checkbox, false, box);
+        check->setOn(question.checked);
         box->setCheckBox(check);
     }
-    // App names and addresses come from outside. The box would otherwise guess that a text with tags is rich text.
-    for (QLabel* label : box->findChildren<QLabel*>()) { label->setTextFormat(Qt::PlainText); }
 
     // destroyed() covers a box that goes down with its parent window: the question is then answered safely, not lost.
     const auto pending = std::make_shared<Done>(std::move(done));
@@ -79,11 +59,7 @@ QPointer<QMessageBox> Prompts::ask(QWidget* parent, const Question& question, QO
         if (const auto run = std::exchange(*pending, nullptr)) { run(answer); }
     };
     QObject* receiver = context ? context : this;
-    connect(box, &QMessageBox::finished, receiver, [box, buttons, finish, safe = question.safeButton]()
-    {
-        const int clicked = static_cast<int>(buttons.indexOf(box->clickedButton()));
-        finish({ clicked < 0 ? safe : clicked, box->checkBox() && box->checkBox()->isChecked() });
-    });
+    connect(box, &Box::finished, receiver, [box, finish](int button) { finish({ button, box->checkBox() && box->checkBox()->isChecked() }); });
     connect(box, &QObject::destroyed, receiver, [finish, safe = question.safeButton]() { finish({ safe, false }); });
 
     m_open.append({ box, pending });

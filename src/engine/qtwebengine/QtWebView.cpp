@@ -4,6 +4,7 @@
  */
 #include "engine/qtwebengine/QtWebView.h"
 
+#include "boxes/Box.h"
 #include "core/UrlPolicy.h"
 #include "engine/qtwebengine/GuestQuery.h"
 #include "engine/qtwebengine/LivePage.h"
@@ -14,7 +15,6 @@
 #include <QAction>
 #include <QAuthenticator>
 #include <QGuiApplication>
-#include <QMessageBox>
 #include <QStyleHints>
 #include <QWebEngineCertificateError>
 #include <QWebEngineClientCertificateSelection>
@@ -144,13 +144,11 @@ bool sharingNeedsPipeWire()
 
 void explainMissingPipeWire(QWidget& parent, const QString& serviceName)
 {
-    if (parent.findChild<QMessageBox*>(u"noPipeWire"_s)) { return; }
-    auto* box = new QMessageBox(QMessageBox::Information, u"Share your screen"_s, u"%1 can't share your screen here"_s.arg(serviceName),
-        QMessageBox::Ok, &parent);
+    if (parent.findChild<Box*>(u"noPipeWire"_s)) { return; }
+    auto* box = new Box(u"Share your screen"_s, u"%1 can't share your screen here"_s.arg(serviceName),
+                        u"This desktop uses Wayland, where sharing needs PipeWire, and the browser engine in this copy of "
+                         "Comms Hub was built without it. To share your screen, open the app in your web browser."_s, { u"OK"_s }, &parent);
     box->setObjectName(u"noPipeWire"_s);
-    box->setTextFormat(Qt::PlainText);
-    box->setInformativeText(u"This desktop uses Wayland, where sharing needs PipeWire, and the browser engine in this copy of "
-                             "Comms Hub was built without it. To share your screen, open the app in your web browser."_s);
     box->setAttribute(Qt::WA_DeleteOnClose);
     box->setWindowModality(Qt::WindowModal);
     box->show();
@@ -199,9 +197,9 @@ PageGround* QtWebView::makeGround()
     ground->setVisible(m_live->page().isVisible());
     connect(&m_live->page(), &QWebEnginePage::visibleChanged, ground, [ground, live = m_live.get()](bool visible)
     {
-        ground->setVisible(visible);
         // Hidden without having been hidden itself. The engine keeps the picture of a page that gave way to another one.
         if (!visible && !live->container().isHidden()) { ground->setWindowGone(); }
+        ground->setVisible(visible);
     });
     return ground;
 }
@@ -342,7 +340,7 @@ void QtWebView::handleLoading(const QWebEngineLoadingInfo& info)
                        || info.errorDomain() == QWebEngineLoadingInfo::HttpStatusCodeDomain;
     if (answered || wasAborted(info))
     {
-        if (answered) { commit(); }
+        if (answered) { m_ground->setLoaded(); commit(); }
         else { m_commitPending = false; } // The old page stays.
         if (self) { emit loadingChanged(false); }
         return;

@@ -538,10 +538,11 @@ void View::watch(Host* host)
     });
     connect(host, &Host::shownChanged, this, [this, host](bool shown)
     {
+        // Hidden without having been hidden itself. The engine keeps the picture of a page that gave way to another one.
+        if (host == m_host && !shown && !host->isHidden()) { m_ground->setWindowGone(); }
         // The app switched to another page or hid its window: full screen must not stay behind.
         if (host == m_host && !shown) { leaveFullScreen(); }
         if (host == activeHost()) { updateVisibility(); }
-        if (host == m_host && !shown && !host->isHidden()) { m_ground->setWindowGone(); }
     });
     connect(host, &Host::keyboardEntered, this, [this, host](Qt::FocusReason reason)
     {
@@ -663,7 +664,8 @@ void View::onFullScreenChanged()
     auto* const notice = new QLabel(m_fullScreen.get(), Qt::ToolTip | Qt::WindowTransparentForInput);
     notice->setTextFormat(Qt::PlainText);
     notice->setText(u"%1 is now full screen. Press Esc to leave."_s.arg(who));
-    notice->setStyleSheet(u"background: #202124; color: #ffffff; padding: 12px 20px;"_s);
+    notice->setObjectName(u"fullScreenNotice"_s); // For the style sheet of the program.
+    notice->setAttribute(Qt::WA_TranslucentBackground);
     notice->adjustSize();
     const QRect screen = m_fullScreen->geometry();
     notice->move(screen.center().x() - notice->width() / 2, screen.top() + FullScreenNoticeMargin);
@@ -887,6 +889,7 @@ void View::onNavigationCompleted(ICoreWebView2NavigationCompletedEventArgs* args
     m_appTarget.clear();
     const std::optional<Failure> failure = m_becameDownload ? std::nullopt : failureOf(args);
     if (failure) { m_failedUrl = m_navigationUrl; }
+    else { m_ground->setLoaded(); }
     const QPointer<View> self(this);
     setLoading(false);
     if (self && failure) { emit loadFailed(failure->kind, failure->message); }

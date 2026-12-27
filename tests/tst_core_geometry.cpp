@@ -30,19 +30,19 @@ private slots:
     void dockSitsInItsCorner()
     {
         const QRect area(0, 0, 1280, 900);
-        QCOMPARE(geometry::dockBounds(area, DockCorner::BottomLeft, 420), QRect(4, 462, 56, 420));
-        QCOMPARE(geometry::dockBounds(area, DockCorner::TopLeft, 420), QRect(4, 18, 56, 420));
-        QCOMPARE(geometry::dockBounds(area, DockCorner::TopRight, 420), QRect(1220, 18, 56, 420));
-        QCOMPARE(geometry::dockBounds(area, DockCorner::BottomRight, 420), QRect(1220, 462, 56, 420));
-        QCOMPARE(geometry::dockBounds(area, DockCorner::BottomRight, 420, 60), QRect(1216, 462, 60, 420)); // Another theme, or larger text.
-        QCOMPARE(geometry::dockBounds(QRect(-1920, 40, 1920, 300), DockCorner::BottomRight, 720), QRect(-60, 58, 56, 264));
+        QCOMPARE(geometry::dockBounds(area, DockCorner::BottomLeft, 420), QRect(0, 462, 56, 420));
+        QCOMPARE(geometry::dockBounds(area, DockCorner::TopLeft, 420), QRect(0, 18, 56, 420));
+        QCOMPARE(geometry::dockBounds(area, DockCorner::TopRight, 420), QRect(1224, 18, 56, 420));
+        QCOMPARE(geometry::dockBounds(area, DockCorner::BottomRight, 420), QRect(1224, 462, 56, 420));
+        QCOMPARE(geometry::dockBounds(area, DockCorner::BottomRight, 420, 60), QRect(1220, 462, 60, 420)); // Another theme, or larger text.
+        QCOMPARE(geometry::dockBounds(QRect(-1920, 40, 1920, 300), DockCorner::BottomRight, 720), QRect(-56, 58, 56, 264));
     }
 
     void bubbleOpensBesideTheDock()
     {
         const QRect area(0, 0, 1280, 900);
         const QRect dock = geometry::dockBounds(area, DockCorner::BottomLeft, 420);
-        QCOMPARE(geometry::bubbleBounds(area, dock, DockCorner::BottomLeft, QSize(980, 820)), QRect(60, 62, 980, 820));
+        QCOMPARE(geometry::bubbleBounds(area, dock, DockCorner::BottomLeft, QSize(980, 820)), QRect(56, 62, 980, 820));
 
         for (const QRect& screen : { area, QRect(-1280, 25, 1280, 700), QRect(1920, -200, 3840, 2100) })
         {
@@ -71,9 +71,9 @@ private slots:
     void triggerIsCentredOnTheDock()
     {
         const QRect area(0, 0, 1280, 900);
-        QCOMPARE(geometry::triggerBounds(area, DockCorner::BottomLeft, 420), QRect(4, 616, 18, 112));
-        QCOMPARE(geometry::triggerBounds(area, DockCorner::TopRight, 420), QRect(1258, 172, 18, 112));
-        QCOMPARE(geometry::triggerBounds(area, DockCorner::BottomLeft, 700), QRect(4, 476, 18, 112));
+        QCOMPARE(geometry::triggerBounds(area, DockCorner::BottomLeft, 420), QRect(0, 616, 18, 112));
+        QCOMPARE(geometry::triggerBounds(area, DockCorner::TopRight, 420), QRect(1262, 172, 18, 112));
+        QCOMPARE(geometry::triggerBounds(area, DockCorner::BottomLeft, 700), QRect(0, 476, 18, 112));
         for (const DockCorner corner : Corners)
         {
             const QRect low(0, 0, 200, 90);
@@ -81,6 +81,61 @@ private slots:
             QVERIFY(low.contains(trigger));
             QCOMPARE(trigger.height(), 54);
         }
+    }
+
+    void theDockLooksLikeOneShape()
+    {
+        const auto corners = [](const geometry::RoundCorners& c) { return QList<bool> { c.topLeft, c.topRight, c.bottomLeft, c.bottomRight }; };
+        const auto of = [](const QRect& strip, const QRect& bubble, DockCorner corner) { return geometry::dockCorners(strip, bubble, corner, 12); };
+        const QRect strip(0, 300, 56, 500);
+        // As usual: the bubble is higher than the strip and stands on the same line.
+        geometry::DockCorners shape = of(strip, QRect(56, 100, 900, 700), DockCorner::BottomLeft);
+        QCOMPARE(corners(shape.strip), (QList<bool> { false, false, false, false }));
+        QCOMPARE(corners(shape.bubble), (QList<bool> { true, true, false, true }));
+        // A low bubble leaves the strip's corner free.
+        shape = of(strip, QRect(56, 500, 900, 300), DockCorner::BottomLeft);
+        QCOMPARE(corners(shape.strip), (QList<bool> { false, true, false, false }));
+        QCOMPARE(corners(shape.bubble), (QList<bool> { false, true, false, true }));
+        // Less than the radius would leave a hole between the two.
+        shape = of(strip, QRect(56, 295, 900, 505), DockCorner::BottomLeft);
+        QCOMPARE(corners(shape.strip), (QList<bool> { false, false, false, false }));
+        QCOMPARE(corners(shape.bubble), (QList<bool> { false, true, false, true }));
+        // The other two sides, hanging from the top.
+        shape = of(QRect(1224, 18, 56, 420), QRect(244, 18, 980, 820), DockCorner::TopRight);
+        QCOMPARE(corners(shape.strip), (QList<bool> { false, false, false, false }));
+        QCOMPARE(corners(shape.bubble), (QList<bool> { true, false, true, true }));
+        shape = of(QRect(1224, 18, 56, 420), QRect(244, 18, 980, 200), DockCorner::TopRight);
+        QCOMPARE(corners(shape.strip), (QList<bool> { false, false, true, false }));
+    }
+
+    void cornersAreCutFromAWindow()
+    {
+        const QSize size(60, 40);
+        const QRegion all = geometry::roundRegion(size, 12);
+        QCOMPARE(all.boundingRect(), QRect(QPoint(0, 0), size));
+        for (const QPoint& corner : { QPoint(0, 0), QPoint(59, 0), QPoint(0, 39), QPoint(59, 39) }) { QVERIFY(!all.contains(corner)); }
+        QVERIFY(all.contains(QPoint(30, 0)) && all.contains(QPoint(0, 20)) && all.contains(QPoint(59, 20)) && all.contains(QPoint(4, 4)));
+        const QRegion one = geometry::roundRegion(size, 12, { .topLeft = false, .topRight = true, .bottomLeft = false, .bottomRight = false });
+        QVERIFY(one.contains(QPoint(0, 0)) && one.contains(QPoint(0, 39)) && one.contains(QPoint(59, 39)));
+        QVERIFY(!one.contains(QPoint(59, 0)));
+        QVERIFY(geometry::roundRegion(size, 12, {}, true).contains(QPoint(3, 3))); // A pixel that is drawn half see-through.
+        QCOMPARE(geometry::roundRegion(size, 0), QRegion(QRect(QPoint(0, 0), size)));
+        QVERIFY(!geometry::roundRegion({ 10, 4 }, 12).isEmpty());
+        QVERIFY(geometry::roundRegion({}, 12).isEmpty());
+    }
+
+    void dialogsStandAboveTheirWindow()
+    {
+        const QRect screen(0, 0, 1920, 1040);
+        QCOMPARE(geometry::sheetPosition({ 520, 350 }, QRect(100, 50, 1440, 900), screen), QPoint(560, 138));
+        // As much lower than the window's top as there is room for, at last none.
+        QCOMPARE(geometry::sheetPosition({ 520, 460 }, QRect(100, 50, 800, 500), screen), QPoint(240, 90));
+        QCOMPARE(geometry::sheetPosition({ 520, 700 }, QRect(100, 50, 800, 500), screen), QPoint(240, 50));
+        // The whole of it stays on the screen, and of one that is too large the upper left corner.
+        QCOMPARE(geometry::sheetPosition({ 520, 350 }, QRect(-600, 900, 800, 600), screen), QPoint(0, 690));
+        QCOMPARE(geometry::sheetPosition({ 520, 350 }, QRect(1800, -300, 800, 600), screen), QPoint(1400, 0));
+        QCOMPARE(geometry::sheetPosition({ 2000, 1200 }, QRect(100, 50, 800, 600), screen), QPoint(0, 0));
+        QCOMPARE(geometry::sheetPosition({ 520, 350 }, QRect(100, 50, 1440, 900), QRect()), QPoint(560, 138));
     }
 
     void savedBoundsStayOnACurrentScreen()

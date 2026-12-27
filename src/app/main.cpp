@@ -6,6 +6,7 @@
 #include "app/HubApp.h"
 #include "app/SelfTest.h"
 #include "app/SingleInstance.h"
+#include "boxes/Box.h"
 #include "engine/Engine.h"
 #include "ui/ThemeHost.h"
 
@@ -13,7 +14,6 @@
 #include <QCommandLineParser>
 #include <QDir>
 #include <QIcon>
-#include <QMessageBox>
 #include <QSessionManager>
 
 #include <algorithm>
@@ -131,9 +131,8 @@ bool choosePlatformTheme()
 int failToStart(const QString& message)
 {
     std::fprintf(stderr, "Comms Hub: %s\n", qUtf8Printable(message));
-    QMessageBox box(QMessageBox::Critical, u"Comms Hub"_s, u"Comms Hub could not start."_s, QMessageBox::Close);
-    box.setInformativeText(message);
-    box.setTextFormat(Qt::PlainText);
+    hub::Box box(u"Comms Hub"_s, u"Comms Hub could not start"_s, message, { u"Close"_s }, nullptr);
+    box.setWarning();
     box.exec();
     return 1;
 }

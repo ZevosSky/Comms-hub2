@@ -2,6 +2,7 @@
  * @file tst_ui_look.cpp
  * @brief Themes: the table, light and dark, switching while everything is open, and pictures of every window.
  */
+#include "boxes/Box.h"
 #include "ui/Motion.h"
 #include "ui/controls/Text.h"
 #include "ui/dialogs/Questions.h"
@@ -13,7 +14,6 @@
 #include <QContextMenuEvent>
 #include <QLineEdit>
 #include <QMenu>
-#include <QMessageBox>
 #include <QPixmapCache>
 #include <QScrollBar>
 
@@ -407,8 +407,8 @@ private slots:
             save(window->findChild<ServiceDialog*>(), "06-edit-app");
             window->findChild<ServiceDialog*>()->reject();
             askToRemove(window, shell.app, gmail);
-            save(window->findChild<QMessageBox*>(), "16-remove");
-            window->findChild<QMessageBox*>()->reject();
+            save(window->findChild<Box*>(), "16-remove");
+            window->findChild<Box*>()->reject();
             settle();
             AppTile* slack = tile(window, QStringLiteral("slack"));
             QContextMenuEvent press(QContextMenuEvent::Mouse, QPoint(20, 20), slack->mapToGlobal(QPoint(20, 20)));
@@ -417,6 +417,23 @@ private slots:
             save(QApplication::activePopupWidget(), "17-menu");
             QApplication::activePopupWidget()->close();
             window->showPage(&page);
+            window->move(0, 0);
+            QWidget* tip = showTip(tile(window, QStringLiteral("tasks")));
+            QVERIFY(tip);
+            shootScreen({ window, tip }, folder + QStringLiteral("/13-tooltip"));
+            tip = showTip(buttonNamed(window, QStringLiteral("Find in page")));
+            QVERIFY(tip);
+            shootScreen({ window, tip }, folder + QStringLiteral("/18-tooltip-below"));
+            QToolTip::hideText();
+            Box question(QStringLiteral("Gmail"), QStringLiteral("Gmail wants to use the camera"),
+                         QStringLiteral("The page at mail.google.com asks for it. You can change this later under \"What sites may do\"."),
+                         { QStringLiteral("Not now"), QStringLiteral("Allow"), QStringLiteral("Block") }, window);
+            question.setWarning();
+            question.open();
+            shootScreen({ window, &question }, folder + QStringLiteral("/19-question"));
+            QTest::keyClick(&question, Qt::Key_Tab);
+            save(&question, "20-question-focus");
+            question.reject();
             shell.app.snapshot.settings.sidebarCollapsed = false;
             shell.app.draw();
             window->resize(900, 700);
@@ -427,10 +444,16 @@ private slots:
             shell.app.draw();
             save(window, "10-empty");
         }
-        Dock dock(preview::mockup());
+        HubSnapshot docked = preview::mockup();
+        docked.settings.dockHeight = 520;
+        Dock dock(docked);
         dock.dock->showPage(&page);
         dock.dock->setActive(true);
-        save(topLevel(Strip), "11-dock");
+        const QWidgetList all = QApplication::topLevelWidgets();
+        const auto edge = std::ranges::find_if(all, [](const QWidget* one) { return one->objectName() == QLatin1String("bubbleEdge"); });
+        QVERIFY(edge != all.end());
+        shootScreen({ *edge, topLevel(Strip), topLevel(Bubble) }, folder + QStringLiteral("/11-dock"));
+        save(topLevel(Strip), "11-strip");
         save(topLevel(Bubble), "12-bubble");
         dock.dock->collapse();
         save(topLevel(Handle), "13-trigger");

@@ -129,7 +129,7 @@ void PermissionBroker::request(const Request& request, std::function<void(bool)>
 
     // Registered first: a question that is refused because too many are open is answered inside ask().
     m_pending.insert(id, { { {}, request.page, std::move(answer) } });
-    const QPointer<QMessageBox> box = m_prompts.ask(request.parent, question, this,
+    const QPointer<Box> box = m_prompts.ask(request.parent, question, this,
         [this, id, request, screen](const Answer& given)
         {
             finish(id, request, given.button == 0, !screen && (given.button == 1 || (given.button == 0 && given.checked)));
@@ -137,9 +137,9 @@ void PermissionBroker::request(const Request& request, std::function<void(bool)>
     if (!box) { return; }
     if (const auto open = m_pending.find(id); open != m_pending.end()) { open->first().box = box; }
     // The page the question is about is gone: an answer would go to whatever replaced it.
-    connect(request.page, &WebView::navigationCommitted, box, &QMessageBox::reject);
-    connect(request.page, &WebView::rendererGone, box, &QMessageBox::reject);
-    connect(request.page, &QObject::destroyed, box, &QMessageBox::reject);
+    connect(request.page, &WebView::navigationCommitted, box, &Box::reject);
+    connect(request.page, &WebView::rendererGone, box, &Box::reject);
+    connect(request.page, &QObject::destroyed, box, &Box::reject);
 }
 
 void PermissionBroker::finish(const QString& id, const Request& request, bool allow, bool remember)
@@ -171,12 +171,12 @@ void PermissionBroker::finish(const QString& id, const Request& request, bool al
 void PermissionBroker::forget(const QString& serviceId)
 {
     m_questions.forget(serviceId);
-    QList<QPointer<QMessageBox>> boxes;
+    QList<QPointer<Box>> boxes;
     for (auto it = m_pending.cbegin(); it != m_pending.cend(); ++it)
     {
         if (it.key().startsWith(serviceId + u'\n') && !it->isEmpty()) { boxes.append(it->first().box); }
     }
-    for (const QPointer<QMessageBox>& box : std::as_const(boxes)) { if (box) { box->reject(); } }
+    for (const QPointer<Box>& box : std::as_const(boxes)) { if (box) { box->reject(); } }
 }
 
 } // namespace hub

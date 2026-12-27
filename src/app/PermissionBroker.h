@@ -4,12 +4,12 @@
  */
 #pragma once
 
+#include "boxes/Box.h"
 #include "core/RateLimiter.h"
 #include "core/Types.h"
 
 #include <QHash>
 #include <QList>
-#include <QMessageBox>
 #include <QObject>
 #include <QPointer>
 #include <QWidget>
@@ -64,7 +64,7 @@ signals:
 private:
     struct Pending
     {
-        QPointer<QMessageBox> box;
+        QPointer<Box> box;
         QPointer<WebView> page;
         std::function<void(bool)> answer;
     };

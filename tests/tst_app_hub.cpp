@@ -19,6 +19,7 @@
 #include "app/Prompts.h"
 #include "app/SingleInstance.h"
 #include "app/UpdateChecker.h"
+#include "boxes/Box.h"
 #include "core/ConfigStore.h"
 #include "ui/Icons.h"
 #include "ui/Motion.h"
@@ -36,7 +37,6 @@
 #include <QJsonObject>
 #include <QLocalServer>
 #include <QLocalSocket>
-#include <QMessageBox>
 #include <QProcess>
 #include <QPushButton>
 #include <QScreen>
@@ -160,12 +160,12 @@ private:
 
 // -------------------------------------------------------------------------------------------------------- question boxes
 
-QList<QMessageBox*> openQuestions()
+QList<Box*> openQuestions()
 {
-    QList<QMessageBox*> boxes;
+    QList<Box*> boxes;
     for (QWidget* window : QApplication::allWidgets())
     {
-        auto* box = qobject_cast<QMessageBox*>(window);
+        auto* box = qobject_cast<Box*>(window);
         if (box && box->isVisible()) { boxes.append(box); }
     }
     return boxes;
@@ -183,7 +183,7 @@ bool bringToFront(QWidget* window)
 
 bool press(const QString& label)
 {
-    for (const QMessageBox* box : openQuestions())
+    for (const Box* box : openQuestions())
     {
         for (QAbstractButton* button : box->buttons())
         {
@@ -1108,9 +1108,9 @@ void TestAppHub::answersPromptsOnce()
 
     // Losing its parent window is the safe answer.
     auto parent = std::make_unique<QWidget>();
-    QPointer<QMessageBox> box = prompts.ask(parent.get(), question, this, note);
+    QPointer<Box> box = prompts.ask(parent.get(), question, this, note);
     QVERIFY(box);
-    QCOMPARE(box->textFormat(), Qt::PlainText);
+    for (const QLabel* label : box->findChildren<QLabel*>()) { QCOMPARE(label->textFormat(), Qt::PlainText); }
     parent.reset();
     QTRY_COMPARE(answers, QList<int> { 1 });
 
@@ -1147,7 +1147,7 @@ void TestAppHub::promptsIgnoreHastyInput()
     question.buttons = { u"Allow"_s, u"Not now"_s };
     question.safeButton = 1;
     question.checkbox = u"Always"_s;
-    const QPointer<QMessageBox> box = prompts.ask(&window, question, nullptr, [&](const Answer& given) { ++answers; last = given; });
+    const QPointer<Box> box = prompts.ask(&window, question, nullptr, [&](const Answer& given) { ++answers; last = given; });
     QVERIFY(bringToFront(box));
     QAbstractButton* allow = box->buttons().first();
     QCOMPARE(allow->text(), u"Allow"_s);
@@ -1599,7 +1599,7 @@ void TestAppHub::welcomesUsersOfThePreviousApp()
     run(gmail, [&](HubApp& app)
     {
         QCOMPARE(openQuestions().size(), 1);
-        const QString said = openQuestions().first()->text() + openQuestions().first()->informativeText();
+        const QString said = openQuestions().first()->text() + openQuestions().first()->detail();
         QVERIFY(said.contains(u"Sign in to each app once"_s) && said.contains(u"Calendar and Tasks"_s));
         QVERIFY(!shown(app, u"calendar"_s));
         QVERIFY(press(u"Not now"_s));
@@ -1948,7 +1948,7 @@ void TestAppHub::asksForOtherSites()
     const QUrl other(u"https://meet.example.org/"_s);
     QVERIFY(!hub.ask(u"one"_s, other, Permission::Camera).has_value());
     QTRY_COMPARE(openQuestions().size(), 1);
-    QVERIFY(openQuestions().first()->informativeText().contains("https://meet.example.org"_L1));
+    QVERIFY(openQuestions().first()->detail().contains("https://meet.example.org"_L1));
     QCOMPARE(openQuestions().first()->defaultButton()->text(), u"Not now"_s);
     QVERIFY(press(u"Not now"_s));
     QCOMPARE(hub.lastAnswer(), std::optional(false));
@@ -2029,7 +2029,7 @@ void TestAppHub::alwaysAsksForTheScreen()
         QVERIFY(!hub.ask(u"one"_s, OneHome, Permission::ScreenCapture).has_value());
         QTRY_COMPARE(openQuestions().size(), 1);
         QVERIFY(!openQuestions().first()->checkBox());
-        QVERIFY(openQuestions().first()->informativeText().contains("or by a page inside it"_L1));
+        QVERIFY(openQuestions().first()->detail().contains("or by a page inside it"_L1));
         QCOMPARE(openQuestions().first()->defaultButton()->text(), u"Don't share"_s);
         QVERIFY(press(u"Share"_s));
         QCOMPARE(hub.lastAnswer(), std::optional(true));

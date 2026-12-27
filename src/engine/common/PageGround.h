@@ -31,9 +31,13 @@ public:
     PageGround(Page page, QObject* parent);
     void apply();                                           ///< Once more, for an engine that had no page yet.
     void setCommitted();                                    ///< There is a document now.
+    void setLoaded();                                       ///< All of it. A page that still draws nothing may be meant to be empty.
     void setEmpty();                                        ///< Nothing gets loaded: who opened the window writes the page, maybe right now.
     void setVisible(bool visible);                          ///< Only a page on screen draws.
-    /** Its window went away with the page in it: when it comes back, the engine has to draw the page anew. */
+    /**
+     * Its window went away with the page in it: when it comes back, the engine has to draw the page anew. Comes before
+     * setVisible(false), because only what was on screen can go. Qt also reports pages as hidden that never were.
+     */
     void setWindowGone();
 
 private:
@@ -41,7 +45,8 @@ private:
     void look();
 
     static constexpr int LookEveryMs = 60;
-    static constexpr int MaxLooks = 150;                    ///< A page can stay empty for ever.
+    static constexpr int MaxLooks = 150;                    ///< A page can go on loading for ever,
+    static constexpr int LooksWhenLoaded = 15;              ///< or be empty.
 
     Page m_page;
     QTimer m_timer { this };                                ///< Runs only while a page on screen has drawn nothing yet.

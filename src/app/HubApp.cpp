@@ -264,11 +264,11 @@ void HubApp::welcomeFromElectron()
     if (ids.isEmpty()) { showStatus(copied); return; }
 
     Question question;
-    question.icon = QMessageBox::Information;
     question.title = u"Comms Hub"_s;
-    question.text = copied;
-    question.detail = (ids.size() == 1 ? u"%1 is new here. Add it now, or later under \"Hidden\" in the settings."_s
-                                       : u"%1 are new here. Add them now, or later under \"Hidden\" in the settings."_s).arg(names.join(u" and "_s));
+    question.text = u"Your apps and settings are here"_s;
+    question.detail = u"They were copied from the previous Comms Hub. Sign in to each app once.\n\n"_s
+        + (ids.size() == 1 ? u"%1 is new here. Add it now, or later under \"Hidden\" in the settings."_s
+                           : u"%1 are new here. Add them now, or later under \"Hidden\" in the settings."_s).arg(names.join(u" and "_s));
     question.buttons = { ids.size() == 1 ? u"Add it"_s : u"Add them"_s, u"Not now"_s };
     question.safeButton = 1;
     m_prompts->ask(hostWindow(), question, this, [this, ids](const Answer& answer)

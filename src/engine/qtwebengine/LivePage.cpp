@@ -4,6 +4,7 @@
  */
 #include "engine/qtwebengine/LivePage.h"
 
+#include "boxes/Box.h"
 #include "core/UrlPolicy.h"
 #include "engine/common/InputHold.h"
 #include "engine/qtwebengine/DevToolsWindow.h"
@@ -17,10 +18,7 @@
 #include <QCoreApplication>
 #include <QDialog>
 #include <QDir>
-#include <QInputDialog>
 #include <QKeyEvent>
-#include <QLabel>
-#include <QMessageBox>
 #include <QTimer>
 #include <QVBoxLayout>
 #include <QWebEngineNavigationRequest>
@@ -161,14 +159,12 @@ QStringList GuestPage::chooseFiles(FileSelectionMode mode, const QStringList& ol
 /** The box for folders opens in one, often the home folder, so a single key press is enough to choose it. */
 bool GuestPage::mayHaveFolder(const QString& folder)
 {
-    QMessageBox box(QMessageBox::Warning, m_live.serviceName(), u"Upload every file in this folder?"_s,
-                    QMessageBox::Yes | QMessageBox::Cancel, &m_live.container());
-    box.setInformativeText(u"%1\n\nThe page in %2 gets all of them, also hidden ones and those in the folders inside it."_s
-        .arg(QDir::toNativeSeparators(folder), m_live.serviceName()));
-    for (QLabel* label : box.findChildren<QLabel*>()) { label->setTextFormat(Qt::PlainText); }
-    box.setDefaultButton(QMessageBox::Cancel);
+    Box box(m_live.serviceName(), u"Upload every file in this folder?"_s,
+            u"%1\n\nThe page in %2 gets all of them, also hidden ones and those in the folders inside it."_s
+                .arg(QDir::toNativeSeparators(folder), m_live.serviceName()), { u"Cancel"_s, u"Upload"_s }, &m_live.container());
+    box.setWarning();
     new InputHold(box); // Its child.
-    return box.exec() == QMessageBox::Yes && m_live.delegate();
+    return box.exec() == 1 && m_live.delegate();
 }
 
 /**
@@ -196,24 +192,21 @@ QString GuestPage::speaker(const QUrl& origin) const
     return site.isEmpty() ? u"A page inside %1"_s.arg(m_live.serviceName()) : u"%1, a page inside %2,"_s.arg(site, m_live.serviceName());
 }
 
-bool GuestPage::showMessage(const QString& heading, const QString& message, QMessageBox::StandardButtons buttons)
-{
-    QMessageBox box(QMessageBox::NoIcon, m_live.serviceName(), heading, buttons, &m_live.container());
-    box.setInformativeText(message.left(MaxMessageLength));
-    for (QLabel* label : box.findChildren<QLabel*>()) { label->setTextFormat(Qt::PlainText); }
-    return box.exec() == QMessageBox::Ok;
-}
-
 void GuestPage::javaScriptAlert(const QUrl& origin, const QString& message)
 {
     const LivePage::Busy busy(m_live);
-    if (mayShowMessage()) { showMessage(u"%1 says:"_s.arg(speaker(origin)), message, QMessageBox::Ok); }
+    if (mayShowMessage()) { Box(m_live.serviceName(), u"%1 says:"_s.arg(speaker(origin)), message.left(MaxMessageLength), { u"OK"_s }, &m_live.container()).exec(); }
 }
 
 bool GuestPage::javaScriptConfirm(const QUrl& origin, const QString& message)
 {
     const LivePage::Busy busy(m_live);
-    if (mayShowMessage()) { return showMessage(u"%1 asks:"_s.arg(speaker(origin)), message, QMessageBox::Ok | QMessageBox::Cancel); }
+    if (mayShowMessage())
+    {
+        Box box(m_live.serviceName(), u"%1 asks:"_s.arg(speaker(origin)), message.left(MaxMessageLength), { u"Cancel"_s, u"OK"_s }, &m_live.container());
+        box.setDefault(1);
+        return box.exec() == 1;
+    }
     // "Leave this page?" comes through here as well. A page that has been silenced must not hold the user there.
     static const QString leave = QCoreApplication::translate("QWebEnginePage",
         "Are you sure you want to leave this page? Changes that you made may not be saved.");
@@ -227,21 +220,15 @@ bool GuestPage::javaScriptPrompt(const QUrl& origin, const QString& message, con
     if (!isOwnOrigin(origin))
     {
         // What is typed goes to whoever asks, and "Session expired. Password:" is easily asked.
-        showMessage(u"%1 asked you to type something."_s.arg(speaker(origin)),
-            u"Comms Hub refused, because the answer might not go to %1."_s.arg(m_live.serviceName()), QMessageBox::Ok);
+        Box(m_live.serviceName(), u"%1 asked you to type something."_s.arg(speaker(origin)),
+            u"Comms Hub refused, because the answer might not go to %1."_s.arg(m_live.serviceName()), { u"OK"_s }, &m_live.container()).exec();
         return false;
     }
-    QInputDialog box(&m_live.container());
-    box.setWindowTitle(m_live.serviceName());
-    box.setLabelText(u"%1 asks:\n\n%2"_s.arg(speaker(origin), message.left(MaxMessageLength)));
-    for (QLabel* label : box.findChildren<QLabel*>())
-    {
-        label->setTextFormat(Qt::PlainText);
-        label->setWordWrap(true);
-    }
-    box.setTextValue(defaultValue.left(MaxMessageLength));
-    if (box.exec() != QDialog::Accepted) { return false; }
-    *result = box.textValue();
+    TextBox box(m_live.serviceName(), u"%1 asks:"_s.arg(speaker(origin)), message.left(MaxMessageLength), defaultValue.left(MaxMessageLength),
+                { u"Cancel"_s, u"OK"_s }, &m_live.container());
+    box.setDefault(1);
+    if (box.exec() != 1) { return false; }
+    *result = box.value();
     return true;
 }
 

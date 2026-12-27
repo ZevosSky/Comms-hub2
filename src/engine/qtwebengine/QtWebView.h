@@ -64,6 +64,7 @@ private:
 
     void handleLoading(const QWebEngineLoadingInfo& info);
     void commit();
+    void checkErrorPage(int status);
     void handleZoom(double factor);
     void handleNewWindow(QWebEngineNewWindowRequest& request);
     bool adopt(QWebEngineNewWindowRequest& request);

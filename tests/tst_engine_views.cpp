@@ -1585,6 +1585,36 @@ private slots:
         QCOMPARE(created, 2);
     }
 
+    void anEmptyErrorIsAFailure()
+    {
+        const auto error = [this](const QString& path, const QByteArray& type, const QByteArray& body)
+        { m_site->answer(path, "HTTP/1.1 503 Service Unavailable\r\nContent-Type: " + type + "\r\n", body); };
+        error(u"/nothing"_s, "text/html", {});
+        error(u"/no-text"_s, "text/plain", "\n");
+        error(u"/sorry"_s, "text/html", "<title>sorry</title>Back soon");
+        error(u"/picture"_s, "text/html", "<img src=/x.png alt=''>");
+        m_site->answer(u"/empty"_s, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n", {});
+        const Shown view(makeView());
+        QSignalSpy failed(view.view.get(), &WebView::loadFailed);
+        // The server's own words are the better explanation, and a page may be empty for a reason.
+        for (const QString& path : { u"/sorry"_s, u"/picture"_s, u"/empty"_s }) { LOAD(view, m_site->url(path)); QTest::qWait(300); }
+        QCOMPARE(failed.size(), 0);
+        for (const QString& path : { u"/nothing"_s, u"/no-text"_s })
+        {
+            failed.clear();
+            view->load(m_site->url(path));
+            QTRY_COMPARE(failed.size(), 1);
+            QCOMPARE(failed.constFirst().at(0).value<LoadFailure>(), LoadFailure::Other);
+            QVERIFY(failed.constFirst().at(1).toString().contains(u"503"_s));
+        }
+        // An answer that comes late is not about the next page.
+        LOAD(view, m_site->url(u"/nothing"_s));
+        LOAD(view, m_site->url(u"/sorry"_s));
+        failed.clear();
+        QTest::qWait(300);
+        QCOMPARE(failed.size(), 0);
+    }
+
     // --- Downloads ---------------------------------------------------------------------------------------------------
 
     void downloads()

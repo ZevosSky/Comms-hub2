@@ -817,6 +817,7 @@ void View::onNavigationStarting(ICoreWebView2NavigationStartingEventArgs* borrow
     m_navigation = id;
     m_navigationUrl = target;
     m_becameDownload = false;
+    m_isErrorPage = false;
     setLoading(true);
 }
 
@@ -874,7 +875,8 @@ void View::onContentLoading(ICoreWebView2ContentLoadingEventArgs* args)
     m_documentAge.start();
     m_findText.clear();
     m_frames.documentReplaced();
-    if (readFlag(args, &ICoreWebView2ContentLoadingEventArgs::get_IsErrorPage)) { return; }
+    m_isErrorPage = readFlag(args, &ICoreWebView2ContentLoadingEventArgs::get_IsErrorPage);
+    if (m_isErrorPage) { return; }
     m_failedUrl.clear();
     m_ground->setCommitted();
     const QPointer<View> self(this);
@@ -895,14 +897,16 @@ void View::onNavigationCompleted(ICoreWebView2NavigationCompletedEventArgs* args
     if (self && failure) { emit loadFailed(failure->kind, failure->message); }
 }
 
-std::optional<View::Failure> View::failureOf(ICoreWebView2NavigationCompletedEventArgs* args)
+std::optional<View::Failure> View::failureOf(ICoreWebView2NavigationCompletedEventArgs* args) const
 {
     if (readFlag(args, &ICoreWebView2NavigationCompletedEventArgs::get_IsSuccess)) { return std::nullopt; }
-    // The server answered, if only with its own error page. That page is on screen, so nothing failed to load.
+    // The server answered, if only with its own error page. That page is on screen, so nothing failed to load. Without one it
+    // sent only the number.
     const auto details = queryAs<ICoreWebView2NavigationCompletedEventArgs2>(args);
     const int http = readValue(details.get(), &ICoreWebView2NavigationCompletedEventArgs2::get_HttpStatusCode, 0);
     const auto status = readValue(args, &ICoreWebView2NavigationCompletedEventArgs::get_WebErrorStatus,
                                   COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN);
+    if (http >= 400 && m_isErrorPage) { return Failure { LoadFailure::Other, u"The site answered with error %1 and nothing else."_s.arg(http) }; }
     if (http >= 400 || (http > 0 && status == COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN)) { return std::nullopt; }
     switch (status)
     {

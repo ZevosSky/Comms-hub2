@@ -343,6 +343,7 @@ void QtWebView::handleLoading(const QWebEngineLoadingInfo& info)
         if (answered) { m_ground->setLoaded(); commit(); }
         else { m_commitPending = false; } // The old page stays.
         if (self) { emit loadingChanged(false); }
+        if (self && answered && info.status() == QWebEngineLoadingInfo::LoadFailedStatus) { checkErrorPage(info.errorCode()); }
         return;
     }
     m_commitPending = false;
@@ -350,6 +351,18 @@ void QtWebView::handleLoading(const QWebEngineLoadingInfo& info)
     const QString message = info.errorString();
     emit loadingChanged(false);
     if (self) { emit loadFailed(kind, message); }
+}
+
+/** A server can send an error without a page. A browser then shows one of its own, but this engine an empty white one. */
+void QtWebView::checkErrorPage(int status)
+{
+    const QString nothing = u"document.documentElement.textContent.trim() === '' && !document.querySelector(':not(html, head, meta, body, pre)')"_s;
+    m_live->page().runJavaScript(nothing, QWebEngineScript::ApplicationWorld,
+        [context = QPointer(m_async.get()), this, status, document = m_document](const QVariant& isEmpty)
+        {
+            if (!context || m_document != document || m_loading || !isEmpty.toBool()) { return; }
+            emit loadFailed(LoadFailure::Other, u"The site answered with error %1 and nothing else."_s.arg(status));
+        });
 }
 
 void QtWebView::commit()

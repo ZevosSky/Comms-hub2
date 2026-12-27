@@ -2204,6 +2204,8 @@ private slots:
     void memoryGoesBackAfterTheLastPage()
     {
 #if defined(__GLIBC__) && !defined(__SANITIZE_ADDRESS__)
+        const Shown first(makeView()); // The engine itself takes some with its first page.
+        LOAD(first, m_site->url(u"/hello"_s));
         // Many small blocks, freed again, below one that is still in use: the C library keeps all of that for later.
         constexpr int Blocks = 60000;
         constexpr int BlockSize = 1000;

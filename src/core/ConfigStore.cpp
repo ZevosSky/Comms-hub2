@@ -99,6 +99,17 @@ constexpr CornerName CornerNames[] = {
     { DockCorner::BottomRight, "bottom-right"_L1 },
 };
 
+struct AppearanceName
+{
+    Appearance appearance;
+    QLatin1StringView name;
+};
+constexpr AppearanceName AppearanceNames[] = {
+    { Appearance::System, "system"_L1 },
+    { Appearance::Light, "light"_L1 },
+    { Appearance::Dark, "dark"_L1 },
+};
+
 // ---------------------------------------------------------------------------------------------- text, ids, addresses
 
 /** One trimmed line without control characters or bidi overrides, cut without splitting a character. */
@@ -347,6 +358,9 @@ HubConfig normalized(const HubConfig& raw, const HubConfig* previous, QHash<QStr
     {
         settings.sleepAfterMinutes = Settings().sleepAfterMinutes;
     }
+    // Which themes there are is the interface's business. An id only has to look like one.
+    const auto idLetter = [](QChar c) { return (c >= u'a' && c <= u'z') || (c >= u'0' && c <= u'9') || c == u'-'; };
+    if (settings.theme.isEmpty() || settings.theme.size() > 32 || !std::ranges::all_of(settings.theme, idLetter)) { settings.theme = Settings().theme; }
     settings.dockHeight = std::clamp(settings.dockHeight, DockHeightMin, DockHeightMax);
     // On a work area too large to matter, only the bubble's own limits are left.
     settings.bubbleSize = geometry::clampBubble(settings.bubbleSize, QRect(0, 0, MaxWindowCoordinate, MaxWindowCoordinate));
@@ -416,6 +430,13 @@ Settings settingsFromJson(const QJsonObject& json)
     settings.launchAtLogin = json["launchAtLogin"_L1].toBool(settings.launchAtLogin);
     settings.startMinimized = json["startMinimized"_L1].toBool(settings.startMinimized);
     settings.askWhereToSave = json["askWhereToSave"_L1].toBool(settings.askWhereToSave);
+    settings.theme = json["theme"_L1].toString(settings.theme);
+    const QString appearance = json["appearance"_L1].toString();
+    for (const AppearanceName& known : AppearanceNames)
+    {
+        if (appearance == known.name) { settings.appearance = known.appearance; }
+    }
+    settings.systemTitleBar = json["systemTitleBar"_L1].toBool(settings.systemTitleBar);
     return settings;
 }
 
@@ -1138,6 +1159,9 @@ QJsonObject configToJson(const HubConfig& config)
             { "launchAtLogin"_L1, settings.launchAtLogin },
             { "startMinimized"_L1, settings.startMinimized },
             { "askWhereToSave"_L1, settings.askWhereToSave },
+            { "theme"_L1, settings.theme },
+            { "appearance"_L1, std::ranges::find(AppearanceNames, settings.appearance, &AppearanceName::appearance)->name },
+            { "systemTitleBar"_L1, settings.systemTitleBar },
         } },
         { "permissions"_L1, permissionsToJson(config.permissions) },
     };

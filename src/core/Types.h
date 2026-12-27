@@ -43,6 +43,9 @@ struct Service
 enum class WindowMode { Full, Dock };
 enum class DockCorner { TopLeft, TopRight, BottomLeft, BottomRight };
 
+/** Which of a theme's two palettes is shown. System follows the desktop. */
+enum class Appearance { System, Light, Dark };
+
 struct Settings
 {
     QString activeServiceId = QStringLiteral("gmail");
@@ -58,6 +61,9 @@ struct Settings
     bool launchAtLogin = false;
     bool startMinimized = false;
     bool askWhereToSave = false;
+    QString theme = QStringLiteral("soft"); ///< An id of the interface's table of themes. One it does not know means the default.
+    Appearance appearance = Appearance::System;
+    bool systemTitleBar = false; ///< The main window keeps the frame of the desktop instead of drawing its own.
     bool operator==(const Settings&) const = default;
 };
 

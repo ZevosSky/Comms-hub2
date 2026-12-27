@@ -58,10 +58,10 @@ QRect fitInside(const QRect& bounds, const QRect& area)
     return { x, y, width, height };
 }
 
-/** Where a page area may be, so that the title bar above it is on the screen too. */
-QRect belowTitleBar(const QRect& area)
+/** Where the inside of a window may be, so that the title bar above it is on the screen too. */
+QRect belowTitleBar(const QRect& area, int titleBar)
 {
-    return area.isEmpty() ? area : area.adjusted(0, TitleBar, 0, 0);
+    return area.isEmpty() ? area : area.adjusted(0, titleBar, 0, 0);
 }
 
 /** The saved rectangle with at least the minimum size, or an empty one when no screen could ever hold it. */
@@ -85,15 +85,15 @@ QSize clampBubbleBeside(QSize wanted, const QRect& workArea, int dockWidth)
 
 } // namespace
 
-QSize clampBubble(QSize wanted, const QRect& workArea)
+QSize clampBubble(QSize wanted, const QRect& workArea, int dockWidth)
 {
-    return clampBubbleBeside(wanted, workArea, DockWidth);
+    return clampBubbleBeside(wanted, workArea, dockWidth);
 }
 
-QRect dockBounds(const QRect& workArea, DockCorner corner, int height)
+QRect dockBounds(const QRect& workArea, DockCorner corner, int height, int width)
 {
     const int dockHeight = std::min(std::max(1, workArea.height() - VerticalInset * 2), std::max(1, height));
-    const int dockWidth = std::min(DockWidth, std::max(1, workArea.width() - SideInset * 2));
+    const int dockWidth = std::min(width, std::max(1, workArea.width() - SideInset * 2));
     const int x = onRight(corner) ? workArea.x() + workArea.width() - dockWidth - SideInset : workArea.x() + SideInset;
     const int y = onTop(corner) ? workArea.y() + VerticalInset : workArea.y() + workArea.height() - dockHeight - VerticalInset;
     return { x, y, dockWidth, dockHeight };
@@ -116,7 +116,7 @@ QRect triggerBounds(const QRect& workArea, DockCorner corner, int dockHeight)
     return { x, dock.y() + (dock.height() - height) / 2, width, height };
 }
 
-QRect restoreMain(const std::optional<WindowPlacement>& saved, const QList<QRect>& workAreas, const QRect& primary)
+QRect restoreMain(const std::optional<WindowPlacement>& saved, const QList<QRect>& workAreas, const QRect& primary, int titleBar)
 {
     const QRect wanted = usableSaved(saved);
     if (!wanted.isEmpty())
@@ -133,7 +133,7 @@ QRect restoreMain(const std::optional<WindowPlacement>& saved, const QList<QRect
             }
         }
         // Half of the smaller of the two, so a window larger than the screen can still qualify.
-        if (bestOverlap > 0 && bestOverlap * 2 >= std::min(areaOf(wanted), areaOf(best))) { return fitInside(wanted, belowTitleBar(best)); }
+        if (bestOverlap > 0 && bestOverlap * 2 >= std::min(areaOf(wanted), areaOf(best))) { return fitInside(wanted, belowTitleBar(best, titleBar)); }
     }
 
     QRect home = primary;
@@ -143,7 +143,7 @@ QRect restoreMain(const std::optional<WindowPlacement>& saved, const QList<QRect
         home = area;
     }
     if (home.isEmpty()) { return { QPoint(0, 0), MainDefault }; }
-    home = belowTitleBar(home);
+    home = belowTitleBar(home, titleBar);
     const QSize size = fitInside({ home.topLeft(), MainDefault }, home).size();
     return { home.x() + std::max(0, home.width() - size.width()) / 2,
              home.y() + std::max(0, home.height() - size.height()) / 2, size.width(), size.height() };

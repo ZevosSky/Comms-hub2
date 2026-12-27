@@ -30,18 +30,19 @@ private slots:
     void dockSitsInItsCorner()
     {
         const QRect area(0, 0, 1280, 900);
-        QCOMPARE(geometry::dockBounds(area, DockCorner::BottomLeft, 420), QRect(4, 462, 72, 420));
-        QCOMPARE(geometry::dockBounds(area, DockCorner::TopLeft, 420), QRect(4, 18, 72, 420));
-        QCOMPARE(geometry::dockBounds(area, DockCorner::TopRight, 420), QRect(1204, 18, 72, 420));
-        QCOMPARE(geometry::dockBounds(area, DockCorner::BottomRight, 420), QRect(1204, 462, 72, 420));
-        QCOMPARE(geometry::dockBounds(QRect(-1920, 40, 1920, 300), DockCorner::BottomRight, 720), QRect(-76, 58, 72, 264));
+        QCOMPARE(geometry::dockBounds(area, DockCorner::BottomLeft, 420), QRect(4, 462, 56, 420));
+        QCOMPARE(geometry::dockBounds(area, DockCorner::TopLeft, 420), QRect(4, 18, 56, 420));
+        QCOMPARE(geometry::dockBounds(area, DockCorner::TopRight, 420), QRect(1220, 18, 56, 420));
+        QCOMPARE(geometry::dockBounds(area, DockCorner::BottomRight, 420), QRect(1220, 462, 56, 420));
+        QCOMPARE(geometry::dockBounds(area, DockCorner::BottomRight, 420, 60), QRect(1216, 462, 60, 420)); // Another theme, or larger text.
+        QCOMPARE(geometry::dockBounds(QRect(-1920, 40, 1920, 300), DockCorner::BottomRight, 720), QRect(-60, 58, 56, 264));
     }
 
     void bubbleOpensBesideTheDock()
     {
         const QRect area(0, 0, 1280, 900);
         const QRect dock = geometry::dockBounds(area, DockCorner::BottomLeft, 420);
-        QCOMPARE(geometry::bubbleBounds(area, dock, DockCorner::BottomLeft, QSize(980, 820)), QRect(76, 62, 980, 820));
+        QCOMPARE(geometry::bubbleBounds(area, dock, DockCorner::BottomLeft, QSize(980, 820)), QRect(60, 62, 980, 820));
 
         for (const QRect& screen : { area, QRect(-1280, 25, 1280, 700), QRect(1920, -200, 3840, 2100) })
         {
@@ -58,7 +59,8 @@ private slots:
 
     void bubbleSizeHasLimits()
     {
-        QCOMPARE(geometry::clampBubble(QSize(980, 820), QRect(0, 0, 300, 250)), QSize(220, 214));
+        QCOMPARE(geometry::clampBubble(QSize(980, 820), QRect(0, 0, 300, 250)), QSize(236, 214));
+        QCOMPARE(geometry::clampBubble(QSize(980, 820), QRect(0, 0, 300, 250), 72), QSize(220, 214));
         const QRect huge(0, 0, 100000, 100000);
         QCOMPARE(geometry::clampBubble(QSize(1, 1), huge), QSize(560, 520));
         QCOMPARE(geometry::clampBubble(QSize(99999, 99999), huge), QSize(3840, 2160));
@@ -126,6 +128,15 @@ private slots:
         // A window that has room for it stays exactly where it was.
         const QRect roomy(100, 31, 1000, 700);
         QCOMPARE(restore(WindowPlacement { roomy, false }, { QRect(0, 0, 1366, 768) }, QRect()), roomy);
+    }
+
+    void aWindowWithItsOwnTitleBarMayTouchTheTop()
+    {
+        const QRect area(0, 0, 1920, 1040);
+        const WindowPlacement atTheTop { QRect(100, 0, 1000, 700), false };
+        QCOMPARE(geometry::restoreMain(atTheTop, { area }, area, 0), atTheTop.bounds); // At each start again: it does not wander.
+        QCOMPARE(geometry::restoreMain(std::nullopt, { area }, area, 0), QRect(240, 40, 1440, 960));
+        QCOMPARE(geometry::restoreMain(atTheTop, { area }, area), QRect(100, 31, 1000, 700));
     }
 
     void damagedBoundsFallBack()

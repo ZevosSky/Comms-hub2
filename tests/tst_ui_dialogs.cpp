@@ -677,6 +677,26 @@ private slots:
         }
         QVERIFY(centre(QStringLiteral("builtin:gmail")).isValid());
 
+        // Own apps without a picture: a letter from the name, a colour from the address. The globe is for the choice in the form.
+        const auto drawn = [&](const QString& name, const QString& address, bool builtIn = false)
+        {
+            Service app;
+            app.name = name;
+            app.url = QUrl(address);
+            app.icon = QStringLiteral("builtin:globe");
+            app.builtIn = builtIn;
+            return serviceIcon(app, icons).pixmap(QSize(32, 32), 1.0).toImage();
+        };
+        const QImage wiki = drawn(QStringLiteral("Wiki"), QStringLiteral("https://wiki.example/"));
+        const QImage board = drawn(QStringLiteral("Board"), QStringLiteral("https://wiki.example/"));
+        const QImage other = drawn(QStringLiteral("Wiki"), QStringLiteral("https://other.example/"));
+        const QImage globe = drawn(QStringLiteral("Wiki"), QString());
+        QVERIFY(wiki != board);
+        QCOMPARE(wiki.pixelColor(5, 16), board.pixelColor(5, 16)); // A new name keeps the colour.
+        QVERIFY(wiki.pixelColor(5, 16) != other.pixelColor(5, 16));
+        QVERIFY(globe != wiki && globe != other);
+        QCOMPARE(drawn(QStringLiteral("Board"), QStringLiteral("https://wiki.example/"), true), globe);
+
         // Not a picture, whatever it is called.
         QFile fake(icons + QStringLiteral("/fake.png"));
         QVERIFY(fake.open(QIODevice::WriteOnly));

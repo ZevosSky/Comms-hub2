@@ -140,14 +140,26 @@ QImage loadServicePicture(const QString& icon, const QString& folder, int pixels
     return loadPicture(QDir(folder).filePath(icon), pixels);
 }
 
-/** What an app shows when its picture is missing: the first letter on a colour that follows from the name. */
-QImage letterTile(const QString& name, int pixels)
+/** An own app that nobody gave a picture. Among the choices of the form there is no address yet, so the globe shows there. */
+bool hasNoPicture(const Service& service)
+{
+    return !service.builtIn && service.icon == QLatin1String("builtin:globe") && !service.url.host().isEmpty();
+}
+
+/** 0 to 359, from the address, so that a new name keeps the colour. */
+int tileHue(const Service& service)
+{
+    uint seed = 0;
+    for (const QChar character : service.url.host() + service.url.path()) { seed = seed * 31 + character.unicode(); }
+    return static_cast<int>(seed % 360);
+}
+
+/** What an app without a picture shows, or one whose picture is missing: the first letter on a colour of its own. */
+QImage letterTile(const QString& name, int hue, int pixels)
 {
     const QString line = format::singleLine(name);
-    uint seed = 0;
-    for (const QChar character : line) { seed = seed * 31 + character.unicode(); }
     QImage image(pixels, pixels, QImage::Format_ARGB32_Premultiplied);
-    image.fill(QColor::fromHsl(static_cast<int>(seed % 360), 110, 90));
+    image.fill(QColor::fromHsl(hue, 110, 90));
     QPainter painter(&image);
     QFont font = theme::current().font(Text::Body, true);
     font.setPixelSize(std::max(6, pixels / 2));
@@ -227,14 +239,15 @@ void drawGlyph(QPainter& painter, Glyph glyph, const QRectF& rect, const QColor&
 QPixmap servicePixmap(const Service& service, const QString& folder, int size, qreal devicePixelRatio, const IconLook& look)
 {
     const int pixels = std::max(1, qRound(size * devicePixelRatio));
-    // The name is part of the key because it decides the letter tile of an app without a picture.
+    const int hue = tileHue(service);
+    // Name and colour are part of the key because they decide the letter tile of an app without a picture.
     const QString key = QStringLiteral("hub:app:%1:%2:%3:").arg(pixels).arg(qRound(look.radius * 1000)).arg(qRound(look.saturation * 1000))
-        + service.icon + u'\n' + service.name;
+        + QString::number(hue) + (hasNoPicture(service) ? QStringLiteral(":letter:") : QStringLiteral(":")) + service.icon + u'\n' + service.name;
     QPixmap pixmap;
     if (!QPixmapCache::find(key, &pixmap))
     {
-        QImage image = loadServicePicture(service.icon, folder, pixels);
-        if (image.isNull()) { image = letterTile(service.name, pixels); }
+        QImage image = hasNoPicture(service) ? QImage() : loadServicePicture(service.icon, folder, pixels);
+        if (image.isNull()) { image = letterTile(service.name, hue, pixels); }
         image = rounded(image, look.radius);
         if (look.saturation < 1.0) { fade(image, look.saturation); }
         pixmap = QPixmap::fromImage(std::move(image));

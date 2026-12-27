@@ -423,6 +423,7 @@ private slots:
     /** After every test: no window left, and every profile goes once it is released. */
     void cleanup()
     {
+        m_site->onRequest = nullptr; // It refers to what the test had on its stack, and a request can still be under way.
         for (const QString& id : std::exchange(m_used, {})) { m_engine->releaseProfile(id); }
         QTRY_COMPARE(liveProfiles(), 0);
         for (QWidget* window : QApplication::topLevelWidgets()) { QVERIFY2(!window->isVisible(), window->metaObject()->className()); }

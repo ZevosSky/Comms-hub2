@@ -269,7 +269,7 @@ PageArea::Content PageArea::content() const
                  format::singleLine(m_placeholder->actionLabel, 60), m_placeholder->busy, false };
     }
     return { QStringLiteral("No app selected"), m_emptyTitle,
-             QStringLiteral("Each app keeps its own sign-in and can be reopened anytime."), QString(), false, false };
+             QStringLiteral("Each app stays signed in and can be reopened anytime."), QString(), false, false };
 }
 
 void PageArea::refresh()

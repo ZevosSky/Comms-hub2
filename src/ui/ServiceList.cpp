@@ -227,7 +227,7 @@ void ServiceList::showMenu(RailButton* button, const QPoint& globalPosition)
     const Service service = row->service;
     const QString id = service.id;
     const bool active = id == m_snapshot.activeId;
-    const bool loaded = format::isLoaded(row->state);
+    const bool loaded = row->state.hasView;
 
     // popup() returns at once. The menu is a child, and every handler has the list as context: if the window goes while
     // the menu is open, both go with it.
@@ -283,7 +283,7 @@ RailButton::RailButton(ServiceList& list, const ServiceRow& row, int side) : QPu
 void RailButton::render(const ServiceRow& row, bool active)
 {
     const bool same = m_active == active && m_row.badge == row.badge && m_row.badgeIsAlerts == row.badgeIsAlerts
-        && m_row.state.status == row.state.status && m_row.service.icon == row.service.icon
+        && format::condition(m_row) == format::condition(row) && m_row.service.icon == row.service.icon
         && m_row.service.name == row.service.name;
     m_row = row;
     m_active = active;
@@ -331,11 +331,12 @@ void RailButton::paintEvent(QPaintEvent*)
                                        condition == format::Condition::Asleep);
     painter.drawPixmap(QPointF((width() - iconSide) / 2.0, (height() - iconSide) / 2.0), icon);
 
-    if (condition == format::Condition::Loading || condition == format::Condition::Failed)
+    const bool offline = condition == format::Condition::Offline;
+    if (condition == format::Condition::Loading || condition == format::Condition::Failed || offline)
     {
         painter.setRenderHint(QPainter::Antialiasing);
         painter.setPen(QPen(theme::RailBase, 2.0));
-        painter.setBrush(condition == format::Condition::Loading ? QColor(0x38, 0xbd, 0xf8) : theme::Danger);
+        painter.setBrush(condition == format::Condition::Loading ? QColor(0x38, 0xbd, 0xf8) : offline ? theme::Warn : theme::Danger);
         painter.drawEllipse(QRectF(width() - 16.0, height() - 16.0, 13.0, 13.0));
     }
     if (m_row.badge > 0)

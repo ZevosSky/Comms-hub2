@@ -21,6 +21,7 @@ inline hub::ServiceRow row(const QString& id, const QString& name, const QString
     result.service.url = QUrl(url);
     result.service.icon = icon;
     result.state.status = status;
+    result.state.hasView = status != hub::ServiceStatus::Sleeping && status != hub::ServiceStatus::Disabled;
     return result;
 }
 

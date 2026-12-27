@@ -16,6 +16,7 @@
 #include <QEventLoop>
 #include <QFile>
 #include <QHostAddress>
+#include <QPushButton>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
@@ -520,6 +521,7 @@ QString SelfTest::asksThePage()
 
 QString SelfTest::opensPopup()
 {
+    m_hub->selectService(m_a); // Without a click a window opens only from the app on screen.
     m_server.take(m_a, u"message"_s);
     m_server.take(m_a, u"location"_s);
     const std::optional<QString> opened = ask(m_a, "popup", u"popup"_s);
@@ -568,13 +570,21 @@ QString SelfTest::measuresMemory()
 
 QString SelfTest::interceptsLinks()
 {
-    const auto launched = [&](const QString& url) { return waitFor([&]() { return m_launched.contains(QUrl(url)); }); };
+    m_hub->selectService(m_a);
+    const auto refused = [&](int count) { return waitFor([&]() { return m_hub->refusedCount(m_a) == count; }); };
+    // Nobody clicks here, so nothing may open by itself.
     m_server.tell(m_a, "mail");
-    if (!launched(u"mailto:self-test@example.invalid"_s)) { return u"a mailto: link did not reach the system"_s; }
+    if (!refused(1)) { return u"a mailto: link that nobody clicked was not refused"_s; }
     m_server.tell(m_a, "elsewhere");
-    if (!launched(u"https://example.invalid/page"_s)) { return u"a link to another site did not reach the browser"_s; }
+    if (!refused(2)) { return u"a window for another site that nobody clicked for was not refused"_s; }
     if (m_hub->popupCount(m_a) != 0) { return u"a link to another site opened a window of the app"_s; }
-    if (m_launched.size() != 2) { return u"%1 links were opened instead of 2"_s.arg(m_launched.size()); }
+    if (!m_launched.isEmpty()) { return u"%1 links were opened without a click"_s.arg(m_launched.size()); }
+    // The message about the first offers to open it.
+    const auto buttons = m_hub->mainWindow()->findChildren<QPushButton*>();
+    const auto open = std::ranges::find_if(buttons, [](const QPushButton* button) { return button->isVisible() && button->text() == "Open"_L1; });
+    if (open == buttons.end()) { return u"no message offers to open the refused link"_s; }
+    (*open)->click();
+    if (m_launched != QList<QUrl> { QUrl(u"mailto:self-test@example.invalid"_s) }) { return u"the refused link did not reach the system"_s; }
     return ask(m_a, "ping", u"ping"_s) ? QString() : u"the page is gone after following a link"_s;
 }
 
@@ -677,7 +687,7 @@ int SelfTest::run()
         check(u"a pop-out opens, is refused a permission by default, and closes"_s, &SelfTest::opensPopup);
         check(u"notifications of the app's own site arrive"_s, &SelfTest::countsNotification);
         check(u"the memory of each app is measured"_s, &SelfTest::measuresMemory);
-        check(u"links leave the app and are not followed"_s, &SelfTest::interceptsLinks);
+        check(u"links leave the app, and only when somebody wants them to"_s, &SelfTest::interceptsLinks);
         check(u"downloads are saved under safe, unused names"_s, &SelfTest::savesDownload);
         check(u"an app sleeps, frees its process and wakes signed in"_s, &SelfTest::sleepsAndWakes);
         check(u"ten pages come and go without leaving a process"_s, &SelfTest::survivesCycles);

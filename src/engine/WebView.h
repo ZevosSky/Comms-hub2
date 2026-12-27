@@ -81,7 +81,7 @@ public:
     virtual void permission(WebView& source, const QUrl& origin, Permission permission, std::function<void(bool)> answer) = 0;
     virtual void notification(WebView& source, WebNotification notification) = 0;
     /** A non-web scheme the page navigated to (mailto:, msteams:). The engine has already cancelled it. */
-    virtual void externalLink(WebView& source, const QUrl& url) = 0;
+    virtual void externalLink(WebView& source, const QUrl& url, bool userInitiated) = 0;
     /** Top-level navigation started by the page itself. False cancels it. Only popups use this today. */
     virtual bool allowNavigation(WebView& source, const QUrl& url, bool userInitiated) = 0;
     /** Where to save a download. Empty cancels it. suggestedName is untrusted and already reduced to a file name. */

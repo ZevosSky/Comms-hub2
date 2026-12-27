@@ -28,7 +28,7 @@ void addLink(QMenu& menu, LivePage& live, const QString& label, const QUrl& url)
     menu.addAction(label, &live, [&live, url]
     {
         const LivePage::Busy busy(live);
-        if (live.delegate()) { live.delegate()->externalLink(*live.webView(), url); }
+        if (live.delegate()) { live.delegate()->externalLink(*live.webView(), url, true); }
     });
 }
 

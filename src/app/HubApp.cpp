@@ -611,10 +611,10 @@ void HubApp::runShortcutAction(const Shortcut& shortcut)
 
 // ---------------------------------------------------------------------------------------------------------- messages
 
-void HubApp::showStatus(const QString& text, Tone tone)
+void HubApp::showStatus(const QString& text, Tone tone, const StatusAction& action)
 {
     if (m_closing || text.isEmpty()) { return; }
-    if (hostWindow()) { host()->showStatus(text, tone); return; }
+    if (hostWindow()) { host()->showStatus(text, tone, action); return; }
     // Nobody would see an error in a hidden window. Plain news is not worth a notification.
     if (tone == Tone::Error) { showToast({ {}, u"status"_s, u"Comms Hub"_s, text, true, {}, {} }); }
 }

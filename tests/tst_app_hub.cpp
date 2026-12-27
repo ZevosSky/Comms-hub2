@@ -20,6 +20,7 @@
 #include "app/UpdateChecker.h"
 #include "core/ConfigStore.h"
 #include "ui/Icons.h"
+#include "ui/PageFrame.h"
 
 #include <QApplication>
 #include <QDir>
@@ -153,6 +154,16 @@ QList<QMessageBox*> openQuestions()
     return boxes;
 }
 
+/** Asks again until it works: a window manager may hand the focus back to another window first. */
+bool bringToFront(QWidget* window)
+{
+    return QTest::qWaitFor([window]()
+    {
+        if (!window->isActiveWindow()) { window->activateWindow(); QTest::qWait(30); }
+        return window->isActiveWindow();
+    });
+}
+
 bool press(const QString& label)
 {
     for (const QMessageBox* box : openQuestions())
@@ -221,15 +232,29 @@ public:
     Page* page(const QString& id) { return static_cast<Page*>(app->services().view(id)); }
 
     /** A page of `id` calls window.open(). Returns the pop-out's page, or null when none was made. */
-    Page* popup(const QString& id, const QUrl& url, WebView* source = nullptr)
+    Page* popup(const QString& id, const QUrl& url, WebView* source = nullptr, bool clicked = true)
     {
         WebView* made = nullptr;
         auto request = std::make_shared<NewWindowRequest>();
         request->url = url;
-        request->userInitiated = true;
+        request->userInitiated = clicked;
         request->accept = [&made](WebView* view) { made = view; };
         app->newWindow(source ? *source : *page(id), request);
         return static_cast<Page*>(made);
+    }
+
+    /** The same without a click. */
+    Page* unasked(const QString& id, const QUrl& url, WebView* source = nullptr) { return popup(id, url, source, false); }
+
+    QString message() const { return app->mainWindow()->findChild<StatusPill*>()->text(); }
+    /** Presses the button in the message that is showing. */
+    bool pressInMessage(const QString& label) const
+    {
+        for (QPushButton* button : app->mainWindow()->findChild<StatusPill*>()->findChildren<QPushButton*>())
+        {
+            if (button->isVisible() && button->text() == label) { button->click(); return true; }
+        }
+        return false;
     }
 
     int badge(const QString& id) const
@@ -463,6 +488,11 @@ private slots:
     void opensOwnPopups();
     void sendsOtherSitesToTheBrowser();
     void judgesTheFirstAddressOfAnEmptyPopup();
+    void backgroundAppsOpenNothing();
+    void outsideNeedsAClick();
+    void offersWhatItRefused();
+    void linksToProgramsNeedAClick();
+    void uninvitedPopupsStayAtHome();
     void closesPopupsWithTheirApp();
     void limitsPopupsOfAnApp();
     void letsOwnSiteUseTheCamera();
@@ -1073,6 +1103,153 @@ void TestAppHub::judgesTheFirstAddressOfAnEmptyPopup()
     Fixture::settle();
     QVERIFY(own);
     QCOMPARE(hub.log.views.destroyedWhileBusy, 0);
+}
+
+void TestAppHub::backgroundAppsOpenNothing()
+{
+    Fixture hub;
+    hub.page(u"one"_s)->reportCommit(OneHome);
+    hub.app->selectService(u"two"_s);
+    QTRY_VERIFY(hub.page(u"two"_s));
+    for (const char* address : { "https://news.example.org/story", "https://one.example.com/call", "https://accounts.google.com/", "about:blank", "mailto:a@b.example" })
+    {
+        QVERIFY2(!hub.unasked(u"one"_s, QUrl(QString::fromLatin1(address))), address);
+    }
+    hub.app->externalLink(*hub.page(u"one"_s), QUrl(u"mailto:a@b.example"_s), false);
+    QCOMPARE(hub.launched.size(), 0);
+    QCOMPARE(hub.app->popupCount(u"one"_s), 0);
+    QCOMPARE(openQuestions().size(), 0);
+    // The user is busy with something else, so nothing is said about it either. It is counted.
+    QCOMPARE(hub.message(), QString());
+    QCOMPARE(hub.app->refusedCount(u"one"_s), 6);
+
+    // A window nobody can see is not on screen either.
+    hub.app->mainWindow()->showMinimized();
+    QVERIFY(!hub.unasked(u"two"_s, QUrl(u"https://two.example.com/call"_s)));
+    QCOMPARE(hub.app->refusedCount(u"two"_s), 1);
+
+    // With a click it works as ever: the user may have changed apps while the page was thinking.
+    QVERIFY(hub.popup(u"one"_s, QUrl(u"https://one.example.com/call"_s)));
+}
+
+void TestAppHub::outsideNeedsAClick()
+{
+    Fixture hub;
+    hub.page(u"one"_s)->reportCommit(OneHome);
+    // What stays in the app may open, but takes nobody's keyboard away.
+    QVERIFY(bringToFront(hub.app->mainWindow()));
+    const Page* own = hub.unasked(u"one"_s, QUrl(u"https://one.example.com/call"_s));
+    QVERIFY(own);
+    QVERIFY(const_cast<Page*>(own)->widget()->window()->testAttribute(Qt::WA_ShowWithoutActivating));
+    QVERIFY(hub.unasked(u"one"_s, QUrl(u"https://accounts.google.com/signin"_s)));
+    QCOMPARE(hub.message(), QString());
+    QCOMPARE(hub.app->refusedCount(u"one"_s), 0);
+
+    QVERIFY(!hub.unasked(u"one"_s, QUrl(u"https://news.example.org/story"_s)));
+    QVERIFY(!hub.unasked(u"one"_s, QUrl(u"steam://run/1"_s)));
+    QVERIFY(!hub.unasked(u"one"_s, QUrl(u"tel:+123"_s)));
+    QVERIFY(!hub.unasked(u"one"_s, QUrl()));
+    QCOMPARE(hub.launched.size(), 0);
+    QCOMPARE(openQuestions().size(), 0);
+    QCOMPARE(hub.app->refusedCount(u"one"_s), 4);
+    // One message for all of them, about the first.
+    QCOMPARE(hub.message(), u"one tried to open news.example.org without a click."_s);
+}
+
+void TestAppHub::offersWhatItRefused()
+{
+    {
+        Fixture hub;
+        hub.page(u"one"_s)->reportCommit(OneHome);
+        QVERIFY(!hub.unasked(u"one"_s, QUrl(u"https://news.example.org/story"_s)));
+        QVERIFY(hub.pressInMessage(u"Open"_s));
+        QCOMPARE(hub.launched, QList<QUrl> { QUrl(u"https://news.example.org/story"_s) });
+        QCOMPARE(hub.message(), QString());
+    }
+    {
+        // The question that other programs need is still asked.
+        Fixture hub;
+        QVERIFY(!hub.unasked(u"one"_s, QUrl(u"steam://run/1"_s)));
+        QVERIFY(hub.pressInMessage(u"Open"_s));
+        QTRY_COMPARE(openQuestions().size(), 1);
+        QVERIFY(press(u"Cancel"_s));
+        QCOMPARE(hub.launched.size(), 0);
+        QTRY_COMPARE(openQuestions().size(), 0);
+    }
+    {
+        // An empty window: the page has been told no already, so the next one may open. Only the next one.
+        Fixture hub;
+        hub.page(u"one"_s)->reportCommit(OneHome);
+        QVERIFY(!hub.unasked(u"one"_s, QUrl()));
+        QVERIFY(hub.message().contains("an empty window"_L1));
+        QVERIFY(hub.pressInMessage(u"Allow once"_s));
+        QPointer<Page> popup = hub.unasked(u"one"_s, QUrl());
+        QVERIFY(popup);
+        QVERIFY(!hub.unasked(u"one"_s, QUrl()));
+        // From here on it is like one that was clicked for: the first address is judged, sign-in steps are not.
+        QVERIFY(hub.app->allowNavigation(*popup, QUrl(u"https://accounts.google.com/signin"_s), false));
+        popup->reportCommit(QUrl(u"https://accounts.google.com/signin"_s));
+        QVERIFY(hub.app->allowNavigation(*popup, QUrl(u"https://sso.example.org/"_s), false));
+    }
+    {
+        // An address that may never leave the app is not offered.
+        Fixture hub;
+        QVERIFY(!hub.unasked(u"one"_s, QUrl(u"ms-settings:display"_s)));
+        QVERIFY(!hub.pressInMessage(u"Open"_s));
+        QCOMPARE(hub.launched.size(), 0);
+    }
+}
+
+void TestAppHub::linksToProgramsNeedAClick()
+{
+    Fixture hub;
+    const QUrl mail(u"mailto:a@b.example"_s);
+    hub.page(u"one"_s)->reportCommit(OneHome);
+    hub.app->externalLink(*hub.page(u"one"_s), mail, true);
+    QCOMPARE(hub.launched, QList<QUrl> { mail });
+    hub.app->externalLink(*hub.page(u"one"_s), mail, false);
+    QCOMPARE(hub.launched.size(), 1);
+    QVERIFY(hub.message().contains("\"mailto:\""_L1));
+    QVERIFY(hub.pressInMessage(u"Open"_s));
+    QCOMPARE(hub.launched.size(), 2);
+
+    // An empty window that somebody clicked for, and that then turns out to be such a link. One click, one link.
+    QPointer<Page> popup = hub.popup(u"one"_s, QUrl());
+    QVERIFY(popup);
+    hub.app->externalLink(*popup, mail, false);
+    QCOMPARE(hub.launched.size(), 3);
+    hub.app->externalLink(*popup, mail, false);
+    QCOMPARE(hub.launched.size(), 3);
+    QTRY_VERIFY(!popup);
+}
+
+void TestAppHub::uninvitedPopupsStayAtHome()
+{
+    Fixture hub;
+    hub.page(u"one"_s)->reportCommit(OneHome);
+    const QUrl call(u"https://one.example.com/call"_s);
+    const QUrl elsewhere(u"https://elsewhere.example/"_s);
+    QPointer<Page> popup = hub.unasked(u"one"_s, call);
+    QVERIFY(popup);
+    QVERIFY(hub.app->allowNavigation(*popup, call, false));
+    popup->reportCommit(call);
+    // An advert opened it with the app's own address and now takes it somewhere else.
+    QVERIFY(!hub.app->allowNavigation(*popup, elsewhere, false));
+    QCOMPARE(hub.launched.size(), 0);
+    QVERIFY(hub.message().contains("elsewhere.example"_L1));
+    QVERIFY(hub.app->allowNavigation(*popup, QUrl(u"https://one.example.com/next"_s), false));
+    QVERIFY(hub.app->allowNavigation(*popup, QUrl(u"https://accounts.google.com/signin"_s), false));
+    Fixture::settle();
+    QVERIFY(popup);
+    // Once somebody has used the window, it follows its links and sign-in steps like any other.
+    QVERIFY(hub.app->allowNavigation(*popup, elsewhere, true));
+    QVERIFY(hub.app->allowNavigation(*popup, QUrl(u"https://sso.example.org/"_s), false));
+
+    // One that is sent away before it has shown anything has nothing left to show.
+    popup = hub.unasked(u"one"_s, call);
+    QVERIFY(popup);
+    QVERIFY(!hub.app->allowNavigation(*popup, elsewhere, false));
+    QTRY_VERIFY(!popup);
 }
 
 void TestAppHub::closesPopupsWithTheirApp()

@@ -576,9 +576,9 @@ public:
         if (moved && m_active) { place(); }
     }
 
-    void showStatus(const QString& text, Tone tone) override
+    void showStatus(const QString& text, Tone tone, const StatusAction& action) override
     {
-        if (m_bubble) { m_bubble->status().showMessage(text, tone); }
+        if (m_bubble) { m_bubble->status().showMessage(text, tone, action); }
     }
 
     void openFind() override

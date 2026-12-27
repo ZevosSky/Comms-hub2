@@ -1014,6 +1014,21 @@ private slots:
         QCOMPARE(pill->text(), QString()); // only the last four were kept
         shell.window->showStatus(QStringLiteral("Bye"), Tone::Info);
         QTRY_VERIFY_WITH_TIMEOUT(pill->text().isEmpty(), 6000);
+
+        // One that offers something: the button acts once, and the message goes with it.
+        int opened = 0;
+        const QString offer = QStringLiteral("Gmail tried to open a-rather-long-name-of-a-site.example.org without a click.");
+        shell.window->showStatus(offer, Tone::Info, { QStringLiteral("Open"), [&]() { ++opened; shell.window->showStatus(QStringLiteral("Next"), Tone::Info); } });
+        settle();
+        shoot(shell.window.get(), QStringLiteral("status-offer"));
+        auto* open = buttonNamed(shell.window.get(), QStringLiteral("Open"));
+        QVERIFY(open && open->isVisible());
+        QVERIFY(pill->rect().contains(open->geometry()));
+        QVERIFY(!open->geometry().intersects(buttonNamed(shell.window.get(), QStringLiteral("Dismiss message"))->geometry()));
+        click(open);
+        QCOMPARE(opened, 1);
+        QCOMPARE(pill->text(), QStringLiteral("Next"));
+        QVERIFY(!open->isVisible());
     }
 
     void findInPage()

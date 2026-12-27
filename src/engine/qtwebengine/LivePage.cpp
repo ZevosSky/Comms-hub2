@@ -20,6 +20,7 @@
 #include <QtWebEngineCoreVersion>
 
 #include <algorithm>
+#include <optional>
 
 using namespace Qt::StringLiterals;
 
@@ -30,6 +31,7 @@ namespace
 {
 
 constexpr int MaxMessageLength = 2000;
+constexpr int JustUsedMs = 5000;
 
 /** Schemes that mean something inside a browser. They are never handed to the app, let alone to the desktop. */
 bool isInternalScheme(const QString& scheme)
@@ -56,11 +58,11 @@ bool mayLoad(const QUrl& url, bool mainFrame)
  * that of 6.12. A template, because only there may the missing function be named.
  */
 template <typename Request>
-bool isUserInitiated(const Request& request)
+std::optional<bool> isUserInitiated(const Request& request)
 {
     if constexpr (requires { request.isUserInitiated(); }) { return request.isUserInitiated(); }
     // Older engines do not say. Chromium also calls a script's own navigation a clicked link, so there is no telling.
-    else { return false; }
+    else { return std::nullopt; }
 }
 
 } // namespace
@@ -80,23 +82,26 @@ void GuestPage::checkNavigation(QWebEngineNavigationRequest& request)
     const LivePage::Busy busy(m_live);
     const QUrl url = request.url();
     const bool mainFrame = request.isMainFrame();
-    const bool userInitiated = isUserInitiated(request);
+    const std::optional<bool> known = isUserInitiated(request);
+    const bool userInitiated = known.value_or(m_live.view().wasJustUsed());
 
     if (!mayLoad(url, mainFrame))
     {
         // Rejected before anyone is asked: Qt WebEngine opens an accepted foreign scheme with the desktop's own handler.
         request.reject();
         if (!m_live.delegate() || isInternalScheme(url.scheme())) { return; }
-        // A frame, often an advert, gets no say in what the desktop opens unless the user clicked there.
-        if (mainFrame || userInitiated) { m_live.delegate()->externalLink(*m_live.webView(), url); }
+        // A frame, often an advert, gets no say in what the desktop opens unless the user clicked there. That takes the
+        // engine's word: the last click may have been anywhere in the page.
+        if (mainFrame || known.value_or(false)) { m_live.delegate()->externalLink(*m_live.webView(), url, userInitiated); }
         return;
     }
     if (!mainFrame) { return; }
 
-    // Our own load(), back, forward and reload, and where a server sends an allowed navigation on to, are not the page's.
+    // Our own load(), back, forward and reload are not the page's. A redirect may be: location.replace() and a page's own
+    // refresh count as one, like a server's.
     const Request::NavigationType type = request.navigationType();
     const bool startedByPage = type == Request::LinkClickedNavigation || type == Request::FormSubmittedNavigation
-                            || type == Request::OtherNavigation;
+                            || type == Request::RedirectNavigation || type == Request::OtherNavigation;
     const bool agreedBefore = !m_expected.isEmpty() && url == m_expected;
     m_expected.clear();
     if (startedByPage && !agreedBefore && m_live.delegate() && url::isWeb(url)
@@ -174,8 +179,21 @@ void PageView::childEvent(QChildEvent* event)
     QWebEngineView::childEvent(event);
 }
 
+bool PageView::wasJustUsed() const
+{
+    return m_lastInput.isValid() && m_lastInput.elapsed() < JustUsedMs;
+}
+
 bool PageView::eventFilter(QObject* watched, QEvent* event)
 {
+    switch (event->type())
+    {
+    case QEvent::KeyPress:
+    case QEvent::MouseButtonPress:
+    case QEvent::MouseButtonRelease:
+    case QEvent::TouchEnd: m_lastInput.start(); break;
+    default: break;
+    }
     if (event->type() == QEvent::KeyPress && m_live.delegate())
     {
         const LivePage::Busy busy(m_live);

@@ -10,6 +10,8 @@
 #include <QString>
 #include <QVector>
 
+#include <functional>
+
 namespace hub
 {
 
@@ -98,5 +100,12 @@ public:
 };
 
 enum class Tone { Info, Error };
+
+/** A button in a status message. An empty label: none. */
+struct StatusAction
+{
+    QString label;
+    std::function<void()> run;
+};
 
 } // namespace hub

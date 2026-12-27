@@ -141,6 +141,7 @@ QPushButton[variant="primary"]:focus { border-color: white; }
 QPushButton[variant="secondary"], QPushButton[variant="compact"] { background: #0d2a40; border-color: #1f5273; color: #c7ecff; }
 QPushButton[variant="secondary"]:hover, QPushButton[variant="compact"]:hover { background: #123a57; border-color: #3b7ea6; }
 QPushButton[variant="compact"] { padding: 5px 10px; border-radius: 9px; }
+QPushButton[variant="message"] { padding: 0px 8px; border-radius: 9px; }
 QPushButton[variant="zoom"] { padding: 0; border-radius: 8px; color: #f8fbff; }
 QPushButton[variant="zoom"]:disabled { color: #9fb1ca; }
 QPushButton[variant="secondary"]:disabled, QPushButton[variant="compact"]:disabled { background: #101c2c; border-color: #1c2c40; color: #64748b; }

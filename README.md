@@ -159,7 +159,8 @@ comms-hub [--hidden] [--profile-dir <path>] [--self-test] [--version] [--help]
 | Windows | `%LOCALAPPDATA%\Comms Hub Native` |
 | Linux | `~/.config/Comms Hub Native` (or under `$XDG_CONFIG_HOME`) |
 
-- `hub-config.json`: apps, settings, window position and remembered camera and microphone answers.
+- `hub-config.json`: apps, settings, window position and remembered camera and microphone answers. Beside it lies
+  `hub-config.good.json`, what the last good start has read. It is used when the first file is damaged or gone.
 - `icons`: pictures you chose for apps.
 - `profiles`: one browser profile per app, with its cookies and cache. **Whoever can read this folder can use your
   accounts.** On Linux only your user can open it.

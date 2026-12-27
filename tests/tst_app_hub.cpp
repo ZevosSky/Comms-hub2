@@ -1540,13 +1540,21 @@ void TestAppHub::endsWithEverythingOpen()
 void TestAppHub::endsWhileSaveAsIsOpen()
 {
     Fixture hub([](HubConfig& config) { config.settings.askWhereToSave = true; });
-    // What Quit does: the outermost loop is told to end, and the box's own loop returns first.
-    QTimer::singleShot(100, &*hub.app, []() { QCoreApplication::exit(0); });
+    // As in main.cpp. The box is closed before that, because Windows' own runs a loop that exit() does not end.
+    bool boxWasClosed = false;
+    connect(hub.app.get(), &HubApp::quitRequested, hub.app.get(), [&]()
+    {
+        const QWidgetList widgets = QApplication::allWidgets();
+        boxWasClosed = std::none_of(widgets.cbegin(), widgets.cend(), [](const QWidget* widget) { return qobject_cast<const QFileDialog*>(widget) && widget->isVisible(); });
+        QCoreApplication::exit(0);
+    });
+    QTimer::singleShot(100, &*hub.app, [&]() { QVERIFY(QApplication::activeModalWidget()); hub.app->quit(); });
     QTimer::singleShot(0, &*hub.app, [&]()
     {
         QCOMPARE(hub.app->downloadPath(*hub.page(u"one"_s), u"a.txt"_s), QString());
     });
     QCoreApplication::exec();
+    QVERIFY(boxWasClosed);
     hub.app.reset();
     QVERIFY(hub.log.engineOutlivedViews);
 }

@@ -232,7 +232,10 @@ void HubApp::saveNow()
 
 void HubApp::quit()
 {
-    if (!m_closing) { emit quitRequested(); }
+    if (m_closing) { return; }
+    // Windows' own Save As box runs a loop that does not end with Qt's.
+    m_downloads->cancelDialog();
+    emit quitRequested();
 }
 
 // ----------------------------------------------------------------------------------------------------------- windows
@@ -317,7 +320,6 @@ void HubApp::releaseMainWindow()
     m_main->showPage(nullptr);
     m_main->disconnect(this);
     m_main->hide();
-    if (m_taskbar) { m_taskbar->setWindow(nullptr); }
     // The request to leave may have come from one of its own buttons.
     m_retired = m_main.release();
     m_retired->deleteLater();
@@ -449,7 +451,6 @@ bool HubApp::eventFilter(QObject* watched, QEvent* event)
         {
             // Queued: the window has not finished changing yet.
             QMetaObject::invokeMethod(this, &HubApp::updateMemorySampling, Qt::QueuedConnection);
-            if (m_taskbar && event->type() == QEvent::Show) { m_taskbar->setWindow(m_main.get()); }
         }
         break;
     default:

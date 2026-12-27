@@ -31,8 +31,8 @@ constexpr int IntervalMs = 5000;
 
 qint64 processMemory(qint64 processId)
 {
-    // PROCESS_MEMORY_COUNTERS_EX2, spelled out because older SDKs do not have it. Windows 10 before 22H2 refuses the
-    // longer size; the private commit charge is the next best figure there.
+    // PROCESS_MEMORY_COUNTERS_EX2, spelled out because older SDKs do not have it. Older systems refuse the longer size, or
+    // accept it and leave the new fields alone; the private commit charge is the next best figure there.
     struct Counters
     {
         PROCESS_MEMORY_COUNTERS_EX base;
@@ -43,19 +43,11 @@ qint64 processMemory(qint64 processId)
     if (!process) { return -1; }
     Counters counters = {};
     counters.base.cb = sizeof(counters);
+    auto* const basic = reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&counters);
     qint64 bytes = -1;
-    if (::GetProcessMemoryInfo(process, reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&counters), sizeof(counters)))
+    if (::GetProcessMemoryInfo(process, basic, sizeof(counters)) || ::GetProcessMemoryInfo(process, basic, sizeof(counters.base)))
     {
-        bytes = static_cast<qint64>(counters.privateWorkingSet);
-    }
-    else
-    {
-        PROCESS_MEMORY_COUNTERS_EX basic = {};
-        basic.cb = sizeof(basic);
-        if (::GetProcessMemoryInfo(process, reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&basic), sizeof(basic)))
-        {
-            bytes = static_cast<qint64>(basic.PrivateUsage);
-        }
+        bytes = static_cast<qint64>(counters.privateWorkingSet > 0 ? counters.privateWorkingSet : counters.base.PagefileUsage);
     }
     ::CloseHandle(process);
     return bytes;

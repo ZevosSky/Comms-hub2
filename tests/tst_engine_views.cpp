@@ -1547,6 +1547,37 @@ private slots:
         QTRY_VERIFY(!QApplication::activeModalWidget());
     }
 
+    void anotherViewCanGoWhileAMessageBoxIsOpen()
+    {
+        m_site->page(u"/asks"_s, "<title>0</title><script>setTimeout(() => { alert('hello'); document.title = 'done'; }, 50)</script>");
+        m_site->page(u"/other"_s, "<title>other</title>");
+        std::unique_ptr<WebView> other = makeView(u"beta"_s);
+        LOAD(other, m_site->url(u"/other"_s));
+        EXPECT_TITLE(other, u"other"_s);
+        const QPointer<WebView> watched = other.get();
+        const Shown view(makeView());
+        // The app frees a page inside such a loop only when the page is not itself waiting there: this is how it knows.
+        QList<bool> waiting;
+        QTimer killer;
+        connect(&killer, &QTimer::timeout, this, [&]
+        {
+            QWidget* const box = QApplication::activeModalWidget();
+            if (!box) { return; }
+            if (other)
+            {
+                waiting = { view->isInCall(), other->isInCall() };
+                other.release()->deleteLater();
+            }
+            else if (!watched) { box->close(); }
+        });
+        killer.start(20);
+        LOAD(view, m_site->url(u"/asks"_s));
+        EXPECT_TITLE(view, u"done"_s);
+        QCOMPARE(waiting, (QList<bool> { true, false }));
+        QVERIFY(!watched);
+        QVERIFY(!view->isInCall());
+    }
+
     void signInDialogNamesTheHost()
     {
         m_site->page(u"/private"_s, "<title>private</title>");

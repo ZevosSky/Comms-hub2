@@ -625,6 +625,23 @@ private slots:
         QVERIFY(!m_engine->sharedProcessIds().contains(QCoreApplication::applicationPid()));
     }
 
+    /** Nothing of ours: the engine marks its pages for that. This is here to notice if it ever stops. */
+    void pagesGoFirstWhenMemoryRunsOut()
+    {
+        if (!QFile::exists(u"/proc/self/oom_score_adj"_s)) { QSKIP("Linux only."); }
+        const auto score = [](qint64 pid)
+        {
+            QFile file(u"/proc/%1/oom_score_adj"_s.arg(pid));
+            return file.open(QIODevice::ReadOnly) ? file.readAll().trimmed().toInt() : -1;
+        };
+        const Shown view(makeView());
+        LOAD(view, m_site->url(u"/hello"_s));
+        QTRY_COMPARE(view->processIds().size(), 1);
+        const int own = score(QCoreApplication::applicationPid());
+        if (own >= 300) { QSKIP("Whoever started this has marked it already."); }
+        QTRY_VERIFY(score(view->processIds().constFirst()) > own);
+    }
+
     void looksLikeAnOrdinaryBrowser()
     {
         const Shown view(makeView());

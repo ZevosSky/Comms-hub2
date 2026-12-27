@@ -13,6 +13,31 @@
 namespace hub
 {
 
+Warmth::Warmth(QAbstractButton* button) : m_button(button)
+{
+    button->installEventFilter(this);
+    connect(button, &QAbstractButton::pressed, this, &Warmth::follow);
+    connect(button, &QAbstractButton::released, this, &Warmth::follow);
+}
+
+bool Warmth::eventFilter(QObject*, QEvent* event)
+{
+    const QEvent::Type type = event->type();
+    if (type == QEvent::Enter || type == QEvent::Leave || type == QEvent::EnabledChange || type == QEvent::Hide) { follow(); }
+    return false;
+}
+
+void Warmth::follow()
+{
+    const double target = !m_button->isEnabled() ? 0.0 : m_button->isDown() ? 2.0 : m_button->underMouse() ? 1.0 : 0.0;
+    if (!m_way)
+    {
+        if (target == 0.0) { return; }
+        m_way = new Tween(m_button, [button = m_button](double) { button->update(); });
+    }
+    m_way->go(target, theme::current().motion().quick, QEasingCurve::Linear);
+}
+
 ShellButton::ShellButton(QWidget* parent) : QPushButton(parent)
 {
     setFocusPolicy(Qt::TabFocus);
@@ -30,7 +55,24 @@ void ShellButton::setTexts(const QString& accessibleName, const QString& toolTip
 
 ControlState ShellButton::controlState() const
 {
-    return { .enabled = isEnabled(), .over = isEnabled() && underMouse(), .down = isDown(), .focus = hasFocus(), .chosen = false };
+    return { .enabled = isEnabled(), .over = isEnabled() && underMouse(), .down = isDown(), .focus = hasFocus() && !m_ringAround, .warmth = m_warmth.value() };
+}
+
+void ShellButton::paintRing(QPainter& painter) const
+{
+    if (hasFocus() && isVisible()) { theme::current().paintFocus(painter, ring(), theme::measures().commandRadius + RingRoom); }
+}
+
+void ShellButton::focusInEvent(QFocusEvent* event)
+{
+    QPushButton::focusInEvent(event);
+    if (m_ringAround) { parentWidget()->update(ring()); }
+}
+
+void ShellButton::focusOutEvent(QFocusEvent* event)
+{
+    QPushButton::focusOutEvent(event);
+    if (m_ringAround) { parentWidget()->update(ring()); }
 }
 
 void ShellButton::mouseDoubleClickEvent(QMouseEvent* event)
@@ -74,7 +116,7 @@ QSize TextButton::sizeHint() const
     const Theme& theme = theme::current();
     const bool small = m_look == ButtonLook::Command;
     const QFontMetricsF metrics(theme.font(Text::Body, m_look == ButtonLook::Main));
-    return { int(std::ceil(metrics.horizontalAdvance(m_word))) + 2 * theme.measure(small ? 8 : m_look == ButtonLook::Main ? 16 : 14),
+    return { int(std::lround(metrics.horizontalAdvance(m_word))) + 2 * theme.measure(small ? 8 : m_look == ButtonLook::Main ? 16 : 14),
              theme.measure(small ? theme.measures().command : theme.measures().button) };
 }
 
@@ -116,10 +158,10 @@ void SignButton::paintEvent(QPaintEvent*)
     ControlState state = controlState();
     state.chosen = m_chosen;
     QPainter painter(this);
-    theme.paintButton(painter, rect(), m_look, state);
+    theme.paintButton(painter, rect(), ButtonLook::Sign, state);
     QRectF place(0, 0, m_glyphSide, m_glyphSide);
     place.moveCenter(QRectF(rect()).center());
-    drawGlyph(painter, m_glyph, place, theme.buttonText(m_look, state));
+    drawGlyph(painter, m_glyph, place, theme.buttonText(ButtonLook::Sign, state));
 }
 
 } // namespace hub

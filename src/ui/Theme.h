@@ -117,6 +117,7 @@ struct ControlState
     bool down = false;
     bool focus = false;         ///< From the keyboard.
     bool chosen = false;
+    double warmth = -1.0;       ///< How far the ground has come from rest (0) by `over` (1) to `down` (2). -1: it does not move.
 };
 
 /** Which ground a button has. */
@@ -213,6 +214,8 @@ inline const Colours& colours() { return current().colours(); }
 inline const Measures& measures() { return current().measures(); }
 
 QColor withAlpha(QColor color, double alpha);
+/** The ground for a state: one of the three, or between two of them on the way. All three are the same ink, more or less of it. */
+QColor warmed(const ControlState& state, const QColor& rest, const QColor& over, const QColor& down);
 /** `share` of `over` on top of `base`. */
 QColor mix(const QColor& base, const QColor& over, double share);
 void fillRounded(QPainter& painter, const QRectF& rect, double radius, const QColor& colour);

@@ -8,6 +8,7 @@
 #include "ui/controls/TextBlock.h"
 
 #include <QKeyEvent>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
 
@@ -20,8 +21,7 @@ namespace hub
 namespace
 {
 
-constexpr int Gap = 10;                                 ///< Between a text and what follows it.
-
+int gap() { return theme::current().measure(10); }      ///< Between a text and what follows it.
 int lineHeight() { return theme::current().measure(theme::measures().line); }
 int rowPadding() { return (theme::current().measure(theme::measures().row) - lineHeight()) / 2; }
 QSize toggleSize()
@@ -38,7 +38,7 @@ double wide(const QString& text, bool strong = false)
 
 int rows::textHeight(const QString& text, int width)
 {
-    return textblock::measure(text, theme::current().font(Text::Body), width).lines * lineHeight() + 2 * rowPadding();
+    return theme::current().measure(theme::measures().row) + (textblock::measure(text, theme::current().font(Text::Body), width).lines - 1) * lineHeight();
 }
 
 void rows::paintLabel(QPainter& painter, const QRect& row, int width, const QString& text, const QColor& colour, bool strong)
@@ -51,7 +51,7 @@ void rows::paintLabel(QPainter& painter, const QRect& row, int width, const QStr
 void rows::paintHover(QPainter& painter, const QRect& rect, const ControlState& state)
 {
     const Colours& colours = theme::colours();
-    if (state.enabled && (state.over || state.down)) { theme::fillRounded(painter, rect, theme::measures().rowRadius, state.down ? colours.key : colours.over); }
+    if (state.enabled) { theme::fillRounded(painter, rect, theme::measures().rowRadius, theme::warmed(state, theme::withAlpha(colours.over, 0), colours.over, colours.key)); }
     if (state.focus) { theme::current().paintFocus(painter, rect, theme::measures().rowRadius); }
 }
 
@@ -95,21 +95,21 @@ void SwitchRow::nextCheckState()
 
 int SwitchRow::heightForWidth(int width) const
 {
-    return rows::textHeight(m_label, width - 2 * rows::Padding - Gap - toggleSize().width());
+    return rows::textHeight(m_label, width - 2 * rows::Padding - gap() - toggleSize().width());
 }
 
 QSize SwitchRow::sizeHint() const
 {
-    return { int(wide(m_label)) + 2 * rows::Padding + Gap + toggleSize().width(), theme::current().measure(theme::measures().row) };
+    return { int(wide(m_label)) + 2 * rows::Padding + gap() + toggleSize().width(), theme::current().measure(theme::measures().row) };
 }
 
 void SwitchRow::paintEvent(QPaintEvent*)
 {
     QPainter painter(this);
-    const ControlState state { .enabled = isEnabled(), .over = isEnabled() && underMouse(), .down = isDown(), .focus = hasFocus() };
+    const ControlState state { .enabled = isEnabled(), .over = isEnabled() && underMouse(), .down = isDown(), .focus = hasFocus(), .warmth = m_warmth.value() };
     rows::paintHover(painter, rect(), state);
     const QSize toggle = toggleSize();
-    rows::paintLabel(painter, rect(), width() - 2 * rows::Padding - Gap - toggle.width(), m_label, isEnabled() ? theme::colours().ink : theme::colours().quiet);
+    rows::paintLabel(painter, rect(), width() - 2 * rows::Padding - gap() - toggle.width(), m_label, isEnabled() ? theme::colours().ink : theme::colours().quiet);
     theme::current().paintSwitch(painter, QRectF(QPointF(width() - rows::Padding - toggle.width(), rowPadding()), toggle), m_knob->value(), state);
 }
 
@@ -126,25 +126,35 @@ OptionButton::OptionButton(const QString& text, QWidget* parent) : QRadioButton(
 
 QSize OptionButton::sizeHint() const
 {
-    return { int(wide(m_label, true)) + 2 * rows::Padding + 30, theme::current().measure(30) };
+    return { int(wide(m_label, true)) + 2 * rows::Padding + theme::current().measure(30), theme::current().measure(30) };
+}
+
+void OptionButton::mouseDoubleClickEvent(QMouseEvent* event)
+{
+    event->accept();
 }
 
 void OptionButton::paintEvent(QPaintEvent*)
 {
     QPainter painter(this);
-    rows::paintHover(painter, rect(), { .over = underMouse(), .down = isDown(), .focus = hasFocus() });
+    rows::paintHover(painter, rect(), { .over = underMouse(), .down = isDown(), .focus = hasFocus(), .warmth = m_warmth.value() });
     const Colours& colours = theme::colours();
-    if (isChecked()) { drawGlyph(painter, Glyph::Check, QRectF(rows::Padding + 2, (height() - 16) / 2.0, 16, 16), colours.ink); }
+    const int column = theme::current().measure(20);    // Of the tick; as wide as an app's icon in the rows above.
+    if (isChecked()) { drawGlyph(painter, Glyph::Check, QRectF(rows::Padding + (column - 16) / 2.0, (height() - 16) / 2.0, 16, 16), colours.ink); }
     painter.setFont(theme::current().font(Text::Body, isChecked()));
     painter.setPen(colours.ink);
-    painter.drawText(rect().adjusted(rows::Padding + 30, 0, 0, 0), Qt::AlignVCenter | Qt::TextSingleLine, m_label);
+    painter.drawText(rect().adjusted(rows::Padding + theme::current().measure(30), 0, 0, 0), Qt::AlignVCenter | Qt::TextSingleLine, m_label);
 }
 
 /** The row itself: label, present value, arrow. */
 class ChoiceRow::Head : public ShellButton
 {
 public:
-    Head(const QString& text, ChoiceRow* choice) : ShellButton(choice), m_choice(choice), m_label(text) { setCursor(Qt::PointingHandCursor); }
+    Head(const QString& text, ChoiceRow* choice) : ShellButton(choice), m_choice(choice), m_label(text)
+    {
+        setCursor(Qt::PointingHandCursor);
+        setOnce(true);                                  // A double click must not close at once what it has opened.
+    }
 
     void setValue(const QString& value)
     {
@@ -163,19 +173,23 @@ protected:
         QPainter painter(this);
         rows::paintHover(painter, rect(), controlState());
         const Colours& colours = theme::colours();
+        const Theme& theme = theme::current();
+        const QFont font = theme.font(Text::Body);
         const double valueWidth = wide(m_value);
-        const int right = width() - rows::Padding + 3;  // The arrow's own margin is optical.
-        rows::paintLabel(painter, rect(), int(right - 16 - 6 - valueWidth - Gap - rows::Padding), m_label, isEnabled() ? colours.ink : colours.quiet);
+        const double arrow = width() - rows::Padding + theme.measure(3) - Arrow; // Its own margin is optical.
+        // Switched off, there is nothing to open: only what is set stays, on the edge of the other values.
+        const double right = isEnabled() ? arrow - theme.measure(6) : width() - rows::Padding;
+        rows::paintLabel(painter, rect(), int(right - valueWidth - gap() - rows::Padding), m_label, isEnabled() ? colours.ink : colours.quiet);
         painter.setPen(colours.quiet);
-        painter.setFont(theme::current().font(Text::Body));
-        painter.drawText(QRectF(right - 16 - 6 - valueWidth - 1, rowPadding(), valueWidth + 1, lineHeight()), Qt::AlignVCenter | Qt::AlignRight | Qt::TextSingleLine, m_value);
-        const QPointF centre(right - 8, rowPadding() + lineHeight() / 2.0);
-        painter.translate(centre);
+        textblock::paint(painter, QRectF(right - valueWidth, rowPadding(), valueWidth, lineHeight()), m_value, font, lineHeight(), Qt::AlignRight);
+        if (!isEnabled()) { return; }
+        painter.translate(arrow + Arrow / 2.0, rowPadding() + lineHeight() / 2.0);
         painter.rotate(180.0 * m_choice->m_spread->value());
-        drawGlyph(painter, Glyph::Down, QRectF(-8, -8, 16, 16), isEnabled() ? colours.quiet : theme::withAlpha(colours.quiet, .5));
+        drawGlyph(painter, Glyph::Down, QRectF(-Arrow / 2.0, -Arrow / 2.0, Arrow, Arrow), colours.quiet);
     }
 
 private:
+    static constexpr int Arrow = 14;
     ChoiceRow* m_choice;                                // The parent.
     QString m_label;
     QString m_value;
@@ -236,8 +250,8 @@ void ChoiceRow::setOpen(bool open)
         m_list->show();
         if (m_head->hasFocus() && m_chosen >= 0) { m_options.at(m_chosen)->setFocus(Qt::TabFocusReason); }
     }
+    emit openChanged(open);                                 // Before it grows, so whoever places it knows why.
     m_spread->go(open ? 1 : 0, theme::current().motion().move, theme::current().motion().out, [this] { if (!m_open) { m_list->hide(); } });
-    emit openChanged(open);
 }
 
 int ChoiceRow::listHeight() const
@@ -323,12 +337,12 @@ bool ChoiceRow::eventFilter(QObject* watched, QEvent* event)
 class StepperRow::Step : public SignButton
 {
 public:
-    Step(Glyph glyph, bool first, QWidget* parent) : SignButton(glyph, {}, {}, parent, { 27, 26 }, 14), m_sign(glyph), m_first(first)
+    Step(Glyph glyph, bool first, QWidget* parent) : SignButton(glyph, {}, {}, parent, { 27, 26 }, Sign), m_sign(glyph), m_first(first)
     {
         setAutoRepeat(true);
         setAutoRepeatDelay(420);
         setAutoRepeatInterval(90);
-        setLook(ButtonLook::Command);
+        setRingAround();
     }
 
 protected:
@@ -345,14 +359,14 @@ protected:
         QPainterPath inner;
         inner.addRoundedRect(QRectF(rect()).adjusted(m_first ? radius : 0, 0, m_first ? 0 : -radius, 0), 3, 3);
         painter.setRenderHint(QPainter::Antialiasing);
-        painter.fillPath(path.united(inner), !state.enabled ? c.over : state.down ? c.keyDown : state.over ? c.keyOver : c.key);
-        if (state.focus) { theme.paintFocus(painter, rect(), radius); }
-        QRectF place(0, 0, 14, 14);
+        painter.fillPath(path.united(inner), !state.enabled ? c.over : theme::warmed(state, c.key, c.keyOver, c.keyDown));
+        QRectF place(0, 0, Sign, Sign);
         place.moveCenter(QRectF(rect()).center());
         drawGlyph(painter, m_sign, place, state.enabled ? c.ink : theme::withAlpha(c.quiet, .5));
     }
 
 private:
+    static constexpr int Sign = 16;
     Glyph m_sign;
     bool m_first;
 };
@@ -361,7 +375,7 @@ private:
 class StepperRow::Value : public ShellButton
 {
 public:
-    explicit Value(QWidget* parent) : ShellButton(parent) {}
+    explicit Value(QWidget* parent) : ShellButton(parent) { setRingAround(); }
     void setValue(const QString& value)
     {
         if (m_value == value) { return; }
@@ -379,7 +393,7 @@ protected:
         if (isEnabled()) { theme.paintButton(painter, rect(), ButtonLook::Command, controlState()); }
         painter.setFont(theme.font(Text::Body));
         painter.setPen(isEnabled() ? theme.colours().ink : theme.colours().quiet);
-        painter.drawText(rect().adjusted(0, 0, -6, 0), Qt::AlignVCenter | Qt::AlignRight | Qt::TextSingleLine, m_value);
+        painter.drawText(rect().adjusted(0, 0, -theme.measure(6), 0), Qt::AlignVCenter | Qt::AlignRight | Qt::TextSingleLine, m_value);
     }
 
 private:
@@ -403,6 +417,7 @@ void StepperRow::setValue(const QString& value, const QString& toolTip)
     if (m_value->value() == value) { return; }
     m_value->setValue(value);
     place();
+    updateGeometry();
 }
 
 void StepperRow::setSteps(const QString& lessName, const QString& lessTip, bool canLess, const QString& moreName, const QString& moreTip, bool canMore)
@@ -431,6 +446,16 @@ int StepperRow::neededColumn() const
     return theme::current().measure(56);
 }
 
+int StepperRow::valueWidth() const
+{
+    return int(wide(m_value->value())) + 2 * theme::current().measure(6);
+}
+
+int StepperRow::labelWidth(int width) const
+{
+    return width - 2 * rows::Padding - std::max(m_column, neededColumn()) - 2 * gap() - int(wide(m_value->value()));
+}
+
 void StepperRow::setColumn(int width)
 {
     if (m_column == width) { return; }
@@ -440,8 +465,7 @@ void StepperRow::setColumn(int width)
 
 int StepperRow::heightForWidth(int width) const
 {
-    const int value = int(wide(m_value->value())) + 12;
-    return rows::textHeight(m_label, width - 2 * rows::Padding - std::max(m_column, neededColumn()) - Gap - value);
+    return rows::textHeight(m_label, labelWidth(width));
 }
 
 QSize StepperRow::sizeHint() const
@@ -464,15 +488,16 @@ void StepperRow::place()
     const int half = (column - 2) / 2;
     m_less->setGeometry(right - column, top, half, high);
     m_more->setGeometry(right - half, top, half, high);
-    const int value = int(wide(m_value->value())) + 12;
-    m_value->setGeometry(right - column - Gap + 6 - value, top, value, high);
+    const int value = valueWidth();
+    m_value->setGeometry(right - column - gap() + theme.measure(6) - value, top, value, high);
     update();
 }
 
 void StepperRow::paintEvent(QPaintEvent*)
 {
     QPainter painter(this);
-    rows::paintLabel(painter, rect(), m_value->x() - Gap - rows::Padding, m_label, theme::colours().ink);
+    rows::paintLabel(painter, rect(), labelWidth(width()), m_label, theme::colours().ink);
+    for (const ShellButton* button : { static_cast<ShellButton*>(m_value), static_cast<ShellButton*>(m_less), static_cast<ShellButton*>(m_more) }) { button->paintRing(painter); }
 }
 
 } // namespace hub

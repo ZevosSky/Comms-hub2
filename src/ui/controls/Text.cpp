@@ -47,8 +47,7 @@ void Label::setStrong(bool strong)
 
 int Label::baseline() const
 {
-    const QFontMetrics metrics = fontMetrics();
-    return contentsMargins().top() + (theme::current().line(m_size) - metrics.height()) / 2 + metrics.ascent();
+    return contentsMargins().top() + textblock::baseline(font(), theme::current().line(m_size));
 }
 
 int Label::heightForWidth(int width) const

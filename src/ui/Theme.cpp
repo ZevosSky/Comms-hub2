@@ -43,6 +43,15 @@ QColor mix(const QColor& base, const QColor& over, double share)
     return { part(base.red(), over.red()), part(base.green(), over.green()), part(base.blue(), over.blue()) };
 }
 
+QColor warmed(const ControlState& state, const QColor& rest, const QColor& over, const QColor& down)
+{
+    const double warmth = state.warmth >= 0.0 ? state.warmth : state.down ? 2.0 : state.over ? 1.0 : 0.0;
+    const QColor& from = warmth <= 1.0 ? rest : over;
+    const QColor& to = warmth <= 1.0 ? over : down;
+    const double share = warmth <= 1.0 ? warmth : warmth - 1.0;
+    return withAlpha(mix(from, to, share), from.alphaF() + (to.alphaF() - from.alphaF()) * share);
+}
+
 void fillRounded(QPainter& painter, const QRectF& rect, double radius, const QColor& colour)
 {
     if (!colour.isValid() || colour.alpha() == 0 || rect.isEmpty()) { return; }
@@ -149,16 +158,16 @@ void Theme::paintButton(QPainter& painter, const QRectF& rect, ButtonLook look, 
     switch (look)
     {
     case ButtonLook::Main:
-        ground = !state.enabled ? m_colours.over : state.down ? theme::mix(m_colours.frame, m_colours.ink, .74)
-               : state.over ? theme::mix(m_colours.frame, m_colours.ink, .86) : m_colours.ink;
+        ground = !state.enabled ? m_colours.over
+               : theme::warmed(state, m_colours.ink, theme::mix(m_colours.frame, m_colours.ink, .86), theme::mix(m_colours.frame, m_colours.ink, .74));
         break;
     case ButtonLook::Sign:
         if (state.chosen) { ground = m_colours.chosen; }
-        else if (state.enabled && (state.over || state.down)) { ground = state.down ? m_colours.keyOver : m_colours.key; }
+        else if (state.enabled) { ground = theme::warmed(state, theme::withAlpha(m_colours.key, 0), m_colours.key, m_colours.keyOver); }
         break;
     case ButtonLook::Command:
     case ButtonLook::Large:
-        ground = !state.enabled ? m_colours.over : state.down ? m_colours.keyDown : state.over ? m_colours.keyOver : m_colours.key;
+        ground = !state.enabled ? m_colours.over : theme::warmed(state, m_colours.key, m_colours.keyOver, m_colours.keyDown);
         break;
     }
     theme::fillRounded(painter, rect, radius, ground);

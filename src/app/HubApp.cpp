@@ -22,6 +22,7 @@
 #include "core/Geometry.h"
 #include "core/Shortcuts.h"
 #include "core/UrlPolicy.h"
+#include "platform/ScreenWatch.h"
 #include "ui/Format.h"
 #include "ui/ThemeHost.h"
 #include "ui/Words.h"
@@ -68,7 +69,7 @@ void repairSelection(HubConfig& config)
 } // namespace
 
 HubApp::HubApp(HubOptions options, std::unique_ptr<Engine> engine)
-    : m_options(std::move(options)), m_engine(std::move(engine))
+    : m_options(std::move(options)), m_screens(std::make_unique<ScreenWatch>()), m_engine(std::move(engine))
 {
     m_config = std::make_unique<ConfigStore>(m_options.dataFolder, m_options.electronFolder);
     m_prompts = std::make_unique<Prompts>();

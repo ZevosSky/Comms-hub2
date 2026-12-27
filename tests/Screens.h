@@ -1,0 +1,63 @@
+/**
+ * @file Screens.h
+ * @brief Screens on the offscreen platform that come, go and change while a test runs. Qt tells the program about them as it
+ *        does about real ones.
+ */
+#pragma once
+
+#include <QGuiApplication>
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QList>
+#include <QRect>
+#include <QScreen>
+#include <QString>
+
+#if __has_include(<qpa/qplatformnativeinterface.h>)
+#include <qpa/qplatformnativeinterface.h>
+#define COMMSHUB_TEST_SCREENS
+#endif
+
+#include <algorithm>
+
+namespace screens
+{
+
+struct Screen
+{
+    QString name;                                           ///< One that stays the same is the same screen.
+    QRect area;
+    int dpi = 96;                                           ///< 144: a scale of 150 %, and the program sees a smaller area.
+};
+
+/** These screens and no others. The first new one of an empty desk is the primary one. False: not possible here, skip the test. */
+inline bool set([[maybe_unused]] const QList<Screen>& wanted)
+{
+#ifdef COMMSHUB_TEST_SCREENS
+    if (QGuiApplication::platformName() != QLatin1String("offscreen")) { return false; }
+    QPlatformNativeInterface* const platform = QGuiApplication::platformNativeInterface();
+    using SetConfiguration = void (*)(const QJsonObject&, QPlatformNativeInterface*);
+    const auto setConfiguration = reinterpret_cast<SetConfiguration>(platform ? platform->nativeResourceForIntegration("setConfiguration") : nullptr);
+    if (!setConfiguration) { return false; }
+    QJsonArray list;
+    for (const Screen& screen : wanted)
+    {
+        list.append(QJsonObject { { QStringLiteral("name"), screen.name }, { QStringLiteral("x"), screen.area.x() }, { QStringLiteral("y"), screen.area.y() },
+                                  { QStringLiteral("width"), screen.area.width() }, { QStringLiteral("height"), screen.area.height() },
+                                  { QStringLiteral("logicalDpi"), screen.dpi } });
+    }
+    setConfiguration({ { QStringLiteral("screens"), list } }, platform);
+    return true;
+#else
+    return false;
+#endif
+}
+
+inline QScreen* named(const QString& name)
+{
+    const QList<QScreen*> all = QGuiApplication::screens();
+    const auto found = std::ranges::find(all, name, &QScreen::name);
+    return found == all.end() ? nullptr : *found;
+}
+
+} // namespace screens

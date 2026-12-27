@@ -39,6 +39,7 @@ class MemoryStats;
 class Notifier;
 class PermissionBroker;
 class Prompts;
+class ScreenWatch;
 class TaskbarBadge;
 class Tray;
 class UpdateChecker;
@@ -230,6 +231,7 @@ private:
     void restartEngine();
 
     HubOptions m_options;
+    std::unique_ptr<ScreenWatch> m_screens; ///< Outlives every window that listens to it.
     std::unique_ptr<Engine> m_engine;
     std::unique_ptr<ConfigStore> m_config;
     std::unique_ptr<Prompts> m_prompts;

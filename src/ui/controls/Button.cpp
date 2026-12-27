@@ -105,14 +105,6 @@ void TextButton::setWord(const QString& text)
     update();
 }
 
-void TextButton::setLook(ButtonLook look)
-{
-    if (m_look == look) { return; }
-    m_look = look;
-    updateGeometry();
-    update();
-}
-
 QSize TextButton::sizeHint() const
 {
     const Theme& theme = theme::current();
@@ -144,13 +136,6 @@ void SignButton::setChosen(bool chosen)
 {
     if (m_chosen == chosen) { return; }
     m_chosen = chosen;
-    update();
-}
-
-void SignButton::setGlyph(Glyph glyph)
-{
-    if (m_glyph == glyph) { return; }
-    m_glyph = glyph;
     update();
 }
 

@@ -25,7 +25,6 @@ public:
     Label(Text size, QColor Colours::* colour, QWidget* parent, bool strong = false, Fit fit = Fit::Wrap);
     void setPlain(const QString& text);                 ///< Compares first. Use it instead of setText().
     void setColour(QColor Colours::* colour);
-    void setStrong(bool strong);
     int baseline() const;                               ///< Of the first line, from the top: to line up texts of two sizes.
 
     bool hasHeightForWidth() const override { return m_fit == Fit::Wrap; }

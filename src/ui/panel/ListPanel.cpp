@@ -42,11 +42,6 @@ bool needsGround(const panel::Group& group)
     });
 }
 
-bool standsInColumns(const Item& item)
-{
-    return item.kind == Kind::RestingApp && item.command.text.isEmpty();
-}
-
 QList<QWidget*> stopsOf(const QWidget* row)
 {
     QList<QWidget*> stops;

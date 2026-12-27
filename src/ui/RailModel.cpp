@@ -21,7 +21,7 @@ QVector<Tile> tiles(const HubSnapshot& snapshot)
         if (!row.service.enabled) { continue; }
         const words::Condition now = words::condition(row);
         const bool signedOutAsleep = now == words::Condition::SignedOut && !row.state.hasView;
-        result.append({ .service = row.service, .badge = row.badge > 0 ? badges::format(row.badge) : QString(), .badgeIsAlerts = row.badgeIsAlerts,
+        result.append({ .service = row.service, .badge = row.badge > 0 ? badges::format(row.badge) : QString(),
                         .open = row.service.id == snapshot.activeId, .resting = words::isResting(now) || signedOutAsleep,
                         .loading = now == words::Condition::Loading, .trouble = words::isTrouble(now), .description = words::describe(row) });
     }

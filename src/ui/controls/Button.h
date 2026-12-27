@@ -80,7 +80,6 @@ public:
     TextButton(const QString& text, ButtonLook look, QWidget* parent);
     void setWord(const QString& text);                  ///< Plain text: an "&" stays one.
     const QString& word() const { return m_word; }
-    void setLook(ButtonLook look);
 
     QSize sizeHint() const override;
     QSize minimumSizeHint() const override { return sizeHint(); }
@@ -102,7 +101,6 @@ class SignButton : public ShellButton
 public:
     SignButton(Glyph glyph, const QString& accessibleName, const QString& toolTip, QWidget* parent, QSize size = { 32, 32 }, int glyphSide = 18);
     void setChosen(bool chosen);
-    void setGlyph(Glyph glyph);
 
     QSize sizeHint() const override { return m_size; }
     QSize minimumSizeHint() const override { return m_size; }

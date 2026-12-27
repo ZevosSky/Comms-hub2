@@ -61,7 +61,6 @@ struct Colours
     QColor red;         ///< Unread counts and failures, nothing else.
     QColor onRed;
     QColor bad;         ///< Text about a failure.
-    QColor shade;       ///< Over a window behind a dialog, where nothing of a page is.
     QColor closeOver;   ///< The close button of the window under the pointer.
 };
 

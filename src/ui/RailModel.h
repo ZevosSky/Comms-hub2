@@ -17,7 +17,6 @@ struct Tile
 {
     Service service;
     QString badge;                  ///< "12", "99+", or empty.
-    bool badgeIsAlerts = false;     ///< Counted from alerts, not from the page's title.
     bool open = false;
     bool resting = false;           ///< Asleep or not opened yet.
     bool loading = false;

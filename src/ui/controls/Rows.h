@@ -146,6 +146,7 @@ private:
 namespace rows
 {
 inline constexpr int Padding = 8;                       ///< Left and right of a row's content.
+int gap();                                              ///< Between a text and what follows it.
 /** Height of a text of the body size in this width, by whole lines of the theme, at least one row high. */
 int textHeight(const QString& text, int width);
 void paintLabel(QPainter& painter, const QRect& row, int width, const QString& text, const QColor& colour, bool strong = false);

@@ -89,7 +89,6 @@ struct TitleBarState
     bool hasApp = false;                                    ///< Home and Reload have something to act on.
     bool canFind = false;                                   ///< There is a page.
     bool findOpen = false;
-    bool panelOpen = false;
     bool canDock = false;
     QString dockTip {};                                     ///< Why there is no dock mode, or what it does.
     bool ownFrame = true;                                   ///< The window has no frame of the system: show brand and window buttons.

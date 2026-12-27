@@ -483,7 +483,7 @@ private slots:
         QCOMPARE(tiles.size(), 6); // The hidden one has no place.
         QVERIFY(tiles[0].open);
         QCOMPARE(tiles[1].badge, QStringLiteral("99+"));
-        QVERIFY(tiles[2].badgeIsAlerts);
+        QVERIFY(tiles[2].description.contains(QStringLiteral("3 new alerts")));
         QVERIFY(tiles[3].resting && !tiles[3].trouble);
         QVERIFY(tiles[4].trouble && !tiles[4].resting);
         QVERIFY(tiles[5].loading);

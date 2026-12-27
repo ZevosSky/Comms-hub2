@@ -32,16 +32,11 @@ void PanelRow::render(const Item& item)
 namespace
 {
 
-int gap() { return theme::current().measure(10); }          // Between a text and the figure or command after it.
+using rows::gap;
+
 int side() { return theme::current().measure(20); }         // Of an app's icon in a row.
 
 bool isApp(Kind kind) { return kind == Kind::App || kind == Kind::RestingApp; }
-bool standsInColumns(const Item& item) { return item.kind == Kind::RestingApp && item.command.text.isEmpty(); }
-
-double wide(const QString& text, Text size, bool strong = false)
-{
-    return std::ceil(QFontMetricsF(theme::current().font(size, strong)).horizontalAdvance(text));
-}
 
 /** Text, count, small text and figure of one row, placed. The small text goes below as a whole when it does not fit. */
 class RowText
@@ -56,7 +51,7 @@ public:
         m_pad = free / 2;
         m_left = rows::Padding + before;
         m_right = width - rows::Padding - after;
-        const double value = item.value.isEmpty() ? 0 : wide(item.value, Text::Body);
+        const double value = item.value.isEmpty() ? 0 : textblock::width(item.value, theme.font(Text::Body));
         double end = m_right;
         const textblock::Extent alone = textblock::measure(item.text, theme.font(Text::Body, m_strong), std::max(20.0, end - m_left));
         // A figure keeps its place beside the name; a longer answer goes below it.
@@ -74,13 +69,13 @@ public:
             const QSizeF count = theme.countSize(item.badge);
             if (x + count.width() > m_width) { x = 0; y += theme.line(Text::Body); }
             // Its digits stand on the line of the name.
-            m_count = QRectF(QPointF(m_left + x, y + std::floor((theme.line(Text::Body) - count.height()) / 2) + 1), count);
+            m_count = QRectF(QPointF(m_left + x, y + std::floor((theme.line(Text::Body) - count.height()) / 2)), count);
             x += count.width() + space;
         }
         y += theme.line(Text::Body);
         if (!item.detail.isEmpty())
         {
-            const double detail = wide(item.detail, Text::Small);
+            const double detail = textblock::width(item.detail, theme.font(Text::Small));
             // Beside the name it stands on the name's baseline, and below it there as well.
             const int down = textblock::baseline(theme.font(Text::Body), theme.line(Text::Body)) - textblock::baseline(theme.font(Text::Small), theme.line(Text::Small));
             if (x + detail <= m_width)
@@ -303,6 +298,7 @@ public:
     }
 
     int heightForWidth(int width) const override { return place(width, false); }
+
 protected:
     void fill(const Item& item) override
     {
@@ -462,6 +458,8 @@ protected:
 };
 
 } // namespace
+
+bool standsInColumns(const Item& item) { return item.kind == Kind::RestingApp && item.command.text.isEmpty(); }
 
 bool canShow(const PanelRow& row, const Item& item)
 {

@@ -47,6 +47,8 @@ private:
     panel::Item m_item;
 };
 
+/** An app at rest without a command: such rows stand two beside each other. */
+bool standsInColumns(const panel::Item& item);
 /** Whether a row made for `row` can show `item` as well. */
 bool canShow(const PanelRow& row, const panel::Item& item);
 /** The right row for the item's kind, already rendered. The parent owns it. */

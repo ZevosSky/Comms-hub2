@@ -286,7 +286,6 @@ private:
         state.canFind = active && m_pages->area().page() && !m_pages->area().showsState();
         state.showName = !(m_model && m_panel && m_panel->isNameInSight());
         state.findOpen = m_pages->isFindOpen();
-        state.panelOpen = m_model.has_value();
         state.canDock = m_snapshot.dockSupported;
         state.dockTip = m_snapshot.dockSupported ? QStringLiteral("Switch to the floating dock") : m_snapshot.dockUnavailableReason;
         state.ownFrame = m_frame->isOwn();

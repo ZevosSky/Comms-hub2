@@ -49,6 +49,8 @@ void breakLines(const QString& text, const QFont& font, double width, int maximu
 
 } // namespace
 
+double width(const QString& text, const QFont& font) { return std::ceil(QFontMetricsF(font).horizontalAdvance(text)); }
+
 int baseline(const QFont& font, int lineHeight)
 {
     const QFontMetricsF metrics(font);

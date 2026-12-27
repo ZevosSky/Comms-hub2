@@ -20,7 +20,7 @@ struct ServiceRow
     Service service;
     ServiceState state;
     int badge = 0;
-    bool badgeIsAlerts = false;   ///< Counted from notifications, not from the page title. Drawn in another colour.
+    bool badgeIsAlerts = false;   ///< Counted from notifications, not from the page title. Said in other words.
     qint64 memoryBytes = -1;      ///< -1: unknown or not loaded.
     bool hasRememberedPermissions = false;
     QUrl pageOrigin;              ///< Where the page really is. Empty when not loaded.

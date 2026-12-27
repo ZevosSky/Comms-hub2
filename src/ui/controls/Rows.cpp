@@ -21,20 +21,20 @@ namespace hub
 namespace
 {
 
-int gap() { return theme::current().measure(10); }      ///< Between a text and what follows it.
-int lineHeight() { return theme::current().measure(theme::measures().line); }
+using rows::gap;
+
+int lineHeight() { return theme::current().line(Text::Body); }
 int rowPadding() { return (theme::current().measure(theme::measures().row) - lineHeight()) / 2; }
 QSize toggleSize()
 {
     const Theme& theme = theme::current();
     return { theme.measure(theme.measures().toggle.width()), theme.measure(theme.measures().toggle.height()) };
 }
-double wide(const QString& text, bool strong = false)
-{
-    return std::ceil(QFontMetricsF(theme::current().font(Text::Body, strong)).horizontalAdvance(text));
-}
+int wide(const QString& text, bool strong = false) { return int(textblock::width(text, theme::current().font(Text::Body, strong))); }
 
 } // namespace
+
+int rows::gap() { return theme::current().measure(10); }
 
 int rows::textHeight(const QString& text, int width)
 {
@@ -100,7 +100,7 @@ int SwitchRow::heightForWidth(int width) const
 
 QSize SwitchRow::sizeHint() const
 {
-    return { int(wide(m_label)) + 2 * rows::Padding + gap() + toggleSize().width(), theme::current().measure(theme::measures().row) };
+    return { wide(m_label) + 2 * rows::Padding + gap() + toggleSize().width(), theme::current().measure(theme::measures().row) };
 }
 
 void SwitchRow::paintEvent(QPaintEvent*)
@@ -126,7 +126,7 @@ OptionButton::OptionButton(const QString& text, QWidget* parent) : QRadioButton(
 
 QSize OptionButton::sizeHint() const
 {
-    return { int(wide(m_label, true)) + 2 * rows::Padding + theme::current().measure(30), theme::current().measure(30) };
+    return { wide(m_label, true) + 2 * rows::Padding + theme::current().measure(30), theme::current().measure(30) };
 }
 
 void OptionButton::mouseDoubleClickEvent(QMouseEvent* event)
@@ -175,7 +175,7 @@ protected:
         const Colours& colours = theme::colours();
         const Theme& theme = theme::current();
         const QFont font = theme.font(Text::Body);
-        const double valueWidth = wide(m_value);
+        const int valueWidth = wide(m_value);
         const double arrow = width() - rows::Padding + theme.measure(3) - Arrow; // Its own margin is optical.
         // Switched off, there is nothing to open: only what is set stays, on the edge of the other values.
         const double right = isEnabled() ? arrow - theme.measure(6) : width() - rows::Padding;
@@ -448,12 +448,12 @@ int StepperRow::neededColumn() const
 
 int StepperRow::valueWidth() const
 {
-    return int(wide(m_value->value())) + 2 * theme::current().measure(6);
+    return wide(m_value->value()) + 2 * theme::current().measure(6);
 }
 
 int StepperRow::labelWidth(int width) const
 {
-    return width - 2 * rows::Padding - std::max(m_column, neededColumn()) - 2 * gap() - int(wide(m_value->value()));
+    return width - 2 * rows::Padding - std::max(m_column, neededColumn()) - 2 * gap() - wide(m_value->value());
 }
 
 void StepperRow::setColumn(int width)

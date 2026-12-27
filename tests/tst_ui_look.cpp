@@ -35,7 +35,7 @@ public:
         ++alive;
         m_colours = { .frame = 0x204060, .group = 0x305070, .chosen = 0x406080, .field = 0x102030, .ink = 0xffffff, .quiet = 0xd0d8e0, .onInk = 0x102030,
                       .key = 0x406080, .keyOver = 0x507090, .keyDown = 0x6080a0, .over = 0x355575, .off = 0x506070, .offKnob = 0xa0b0c0,
-                      .red = 0xc02020, .onRed = 0xffffff, .bad = 0xffb0b0, .shade = 0x010101, .closeOver = 0xc02020 };
+                      .red = 0xc02020, .onRed = 0xffffff, .bad = 0xffb0b0, .closeOver = 0xc02020 };
         m_measures.titleBar = 40;
         m_measures.rail = 64;
         m_measures.panel = 380;

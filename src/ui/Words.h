@@ -29,6 +29,7 @@ QString refusal(Protection why);                          ///< The same as the e
 QString describeBadge(const ServiceRow& row);             ///< "12 unread", "1 new alert", or empty.
 QString describe(const ServiceRow& row);                  ///< Tooltip and accessible name of an app in the rail or dock.
 
+QString downloadProblem(DownloadProblem problem);         ///< One sentence, or empty when nobody knows.
 QString closing(const Settings& settings);                ///< What the X does, with the switches as they stand.
 QString update(const UpdateInfo& info);                   ///< "up to date", "1.4.0 is available"...
 

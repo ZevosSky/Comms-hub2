@@ -573,6 +573,7 @@ private slots:
     void endsNothingButItsOwnKind();
     void aSlowCopyClosesTheQuestion();
     void opensLinksOnlyByTheRules();
+    void clickedLinksGetMoreRoom();
     void answersPromptsOnce();
     void promptsIgnoreHastyInput();
     void notifiesOverDBus();
@@ -623,6 +624,9 @@ private slots:
     void countsUnreadInTitles();
     void showsWhereThePageReallyIs();
     void downloadsKeepAnAppAwake();
+    void saysWhyADownloadFailed_data();
+    void saysWhyADownloadFailed();
+    void saysThatADownloadWasRefused();
     void aPopupsDownloadOutlivesIt();
     void saveAsCanBeCancelled();
     void saveAsNamesTheAppAndNeedsItOnScreen();
@@ -1263,6 +1267,31 @@ void TestAppHub::aSlowCopyClosesTheQuestion()
     QCOMPARE(slow.state(), QProcess::Running);
     slow.kill();
     QVERIFY(slow.waitForFinished(10000));
+}
+
+void TestAppHub::clickedLinksGetMoreRoom()
+{
+    Prompts prompts;
+    int launched = 0;
+    LinkOpener opener(prompts, [&](const QUrl&) { ++launched; return true; });
+    QSignalSpy refused(&opener, &LinkOpener::refused);
+    LinkOpener::Context clicked { u"one"_s, u"One"_s, {}, true };
+    const QUrl link(u"https://example.com/"_s);
+    for (int i = 0; i < 10; ++i) { QCOMPARE(opener.open(link, clicked), LinkOpener::Outcome::Opened); }
+    QCOMPARE(refused.size(), 0);
+    for (int i = 0; i < 5; ++i) { QCOMPARE(opener.open(link, clicked), LinkOpener::Outcome::Dropped); }
+    QCOMPARE(launched, 10);
+    QCOMPARE(refused.size(), 1); // Said once.
+    QCOMPARE(refused.first().first().toString(), u"Too many links at once. Try again in a moment."_s);
+
+    // The same in the app: five quick clicks are five pages in the browser.
+    Fixture hub;
+    for (int i = 0; i < 5; ++i) { hub.app->externalLink(*hub.page(u"one"_s), link, true); }
+    QCOMPARE(hub.launched.size(), 5);
+    QCOMPARE(hub.message(), QString());
+    for (int i = 0; i < 6; ++i) { hub.app->externalLink(*hub.page(u"one"_s), link, true); }
+    QCOMPARE(hub.launched.size(), 10);
+    QCOMPARE(hub.message(), u"Too many links at once. Try again in a moment."_s);
 }
 
 void TestAppHub::opensLinksOnlyByTheRules()
@@ -2161,7 +2190,9 @@ void TestAppHub::limitsPopupsOfAnApp()
     for (int i = 0; i < 12; ++i) { opened += hub.popup(u"one"_s, QUrl(u"https://one.example.com/%1"_s.arg(i))) ? 1 : 0; }
     QCOMPARE(opened, 5);
     QCOMPARE_LE(hub.launched.size(), 3); // The rest falls back to the browser, which has a limit too.
+    QCOMPARE(hub.message(), u"Too many links at once. Try again in a moment."_s);
     QVERIFY(!hub.popup(u"one"_s, QUrl(u"about:blank"_s)));
+    QCOMPARE(hub.message(), u"one has too many windows open. Close a window first."_s);
 }
 
 void TestAppHub::letsOwnSiteUseTheCamera()
@@ -2453,6 +2484,61 @@ void TestAppHub::downloadsKeepAnAppAwake()
     hub.app->selectService(u"three"_s);
     hub.app->sleepService(u"two"_s);
     QTRY_VERIFY(!hub.page(u"two"_s));
+}
+
+void TestAppHub::saysWhyADownloadFailed_data()
+{
+    QTest::addColumn<DownloadProblem>("problem");
+    QTest::addColumn<QString>("text");
+    QTest::newRow("unknown") << DownloadProblem::Unknown << u"The download of a.txt failed."_s;
+    QTest::newRow("connection") << DownloadProblem::ConnectionLost << u"The download of a.txt failed. The connection was lost."_s;
+    QTest::newRow("disk") << DownloadProblem::DiskFull << u"The download of a.txt failed. The disk is full."_s;
+    QTest::newRow("folder") << DownloadProblem::NotWritable << u"The download of a.txt failed. The folder cannot be written to."_s;
+}
+
+void TestAppHub::saysWhyADownloadFailed()
+{
+    QFETCH(DownloadProblem, problem);
+    QFETCH(QString, text);
+    Fixture hub;
+    const QString path = hub.app->downloadPath(*hub.page(u"one"_s), u"a.txt"_s);
+    QVERIFY(!path.isEmpty());
+    hub.app->downloadFinished(*hub.page(u"one"_s), path, false, problem);
+    QCOMPARE(hub.message(), text);
+}
+
+void TestAppHub::saysThatADownloadWasRefused()
+{
+    {
+        Fixture hub;
+        Page& page = *hub.page(u"one"_s);
+        QStringList paths;
+        for (int i = 0; i < 40; ++i)
+        {
+            if (const QString path = hub.app->downloadPath(page, u"a.txt"_s); !path.isEmpty()) { paths.append(path); }
+        }
+        QCOMPARE(paths.size(), 30);
+        QCOMPARE(hub.message(), u"A download from one was refused. Too many started at once. Try again in a moment."_s);
+        // A page that goes on says nothing new.
+        hub.app->mainWindow()->findChild<Messages*>()->dismiss();
+        QCOMPARE(hub.app->downloadPath(page, u"a.txt"_s), QString());
+        QCOMPARE(hub.message(), QString());
+    }
+#ifndef Q_OS_WIN
+    if (::geteuid() != 0) // Root may write everywhere.
+    {
+        Fixture hub;
+        const QString downloads = hub.folder.filePath(u"downloads"_s);
+        QVERIFY(QFile::setPermissions(downloads, QFile::ReadOwner | QFile::ExeOwner));
+        QCOMPARE(hub.app->downloadPath(*hub.page(u"one"_s), u"a.txt"_s), QString());
+        QCOMPARE(hub.message(), u"A download from one was refused. The folder cannot be written to."_s);
+        QVERIFY(QFile::setPermissions(downloads, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+    }
+#endif
+    // A folder that can't be made, because a file is in the way.
+    Fixture hub({}, false, false, [](HubOptions& options) { options.downloadFolder = options.dataFolder + u"/hub-config.json/downloads"_s; });
+    QCOMPARE(hub.app->downloadPath(*hub.page(u"one"_s), u"a.txt"_s), QString());
+    QCOMPARE(hub.message(), u"A download from one was refused. The folder cannot be written to."_s);
 }
 
 void TestAppHub::aPopupsDownloadOutlivesIt()

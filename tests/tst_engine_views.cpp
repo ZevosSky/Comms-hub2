@@ -187,7 +187,7 @@ public:
         downloads.append(suggestedName);
         return onDownload ? onDownload(source, suggestedName) : QString();
     }
-    void downloadFinished(WebView&, const QString& path, bool ok) override { finished.append({ path, ok }); }
+    void downloadFinished(WebView&, const QString& path, bool ok, DownloadProblem) override { finished.append({ path, ok }); }
     void closeRequested(WebView& source) override { closing.append(&source); }
     bool keyPressed(WebView&, int key, Qt::KeyboardModifiers, bool) override
     {

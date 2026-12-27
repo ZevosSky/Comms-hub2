@@ -118,7 +118,7 @@ public:
     void externalLink(WebView& source, const QUrl& url, bool userInitiated) override;
     bool allowNavigation(WebView& source, const QUrl& url, bool userInitiated) override;
     QString downloadPath(WebView& source, const QString& suggestedName) override;
-    void downloadFinished(WebView& source, const QString& path, bool ok) override;
+    void downloadFinished(WebView& source, const QString& path, bool ok, DownloadProblem problem = DownloadProblem::Unknown) override;
     void closeRequested(WebView& source) override;
     bool keyPressed(WebView& source, int qtKey, Qt::KeyboardModifiers modifiers, bool autoRepeat) override;
 
@@ -212,7 +212,7 @@ private:
     void showStatus(const QString& text, Tone tone = Tone::Info, const StatusAction& action = {});
     bool showToast(Toast toast, bool evenWhenOff = false);
     void showFoldedToasts();
-    void openLink(const QUrl& url, const QString& source, const QString& appName);
+    void openLink(const QUrl& url, const QString& source, const QString& appName, bool clicked = true);
     void refuseUnasked(const WebView& source, const Service& owner, const QUrl& url);
     void onQuestionRefused(const QString& id, const QWidget* window);
 
@@ -254,6 +254,7 @@ private:
     PopupGate m_popupGate;
     QHash<QString, Refused> m_refused;
     RateLimiter m_refusedNotices { 5, 600000 };
+    RateLimiter m_downloadNotices { 1, 60000 };
     QHash<QString, qint64> m_emptyWindowUntil; ///< The user allowed one empty window without a click, until then.
     QHash<QString, Attention> m_attention;
     QHash<QString, qint64> m_memoryByService;

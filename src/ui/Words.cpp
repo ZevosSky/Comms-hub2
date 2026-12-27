@@ -153,6 +153,18 @@ QString describe(const ServiceRow& row)
     return parts.isEmpty() ? name : name + QStringLiteral(": ") + parts.join(QStringLiteral(", "));
 }
 
+QString downloadProblem(DownloadProblem problem)
+{
+    switch (problem)
+    {
+    case DownloadProblem::ConnectionLost: return QStringLiteral("The connection was lost.");
+    case DownloadProblem::DiskFull: return QStringLiteral("The disk is full.");
+    case DownloadProblem::NotWritable: return QStringLiteral("The folder cannot be written to.");
+    case DownloadProblem::Unknown: break;
+    }
+    return {};
+}
+
 QString closing(const Settings& settings)
 {
     if (settings.closeToTray)

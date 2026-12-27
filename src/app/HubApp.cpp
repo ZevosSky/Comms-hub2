@@ -219,6 +219,8 @@ void HubApp::start()
     QCoreApplication::instance()->installEventFilter(this);
 
     if (m_options.standardProfile) { QTimer::singleShot(FirstUpdateCheckMs, m_updates.get(), &UpdateChecker::check); }
+    // The open app's page exists before the window does, see applyWindowMode().
+    m_manager->sync(m_config->config());
     applyWindowMode(m_startHidden);
     if (m_tray)
     {
@@ -474,6 +476,7 @@ void HubApp::applyWindowMode(bool hidden)
         }
         m_dock->render(snapshot());
         m_dock->setActive(true);
+        presentPage();                                      // See below.
         if (hidden) { m_dock->collapse(); }
         else { m_dock->expand(); }
         releaseMainWindow();
@@ -487,6 +490,8 @@ void HubApp::applyWindowMode(bool hidden)
             m_dock->setActive(false);
         }
         ensureMainWindow();
+        // Before the window is shown: one that gets its first web view later is taken away and made anew, for all to see.
+        presentPage();
         if (!hidden) { showMainWindow(); }
     }
     presentPage();
@@ -515,32 +520,37 @@ void HubApp::presentPage()
     PageHost* page = host();
     if (!page || m_closing) { return; }
     const QString active = m_config->config().settings.activeServiceId;
+    const ServiceState state = m_manager->state(active);
     WebView* view = m_manager->activeView();
     if (m_searched && m_searched != view)
     {
         m_searched->find({}, true);
         m_searched.clear();
     }
-    if (view)
+    if (view && !state.blank)
     {
+        m_presented = view;
         page->showPage(view->widget());
-        if (const QWidget* window = hostWindow(); window && window->isActiveWindow()) { view->focusPage(); }
+        // Who went on to something else while the page was loading stays there.
+        const QWidget* focus = QApplication::focusWidget();
+        const bool inPage = focus == view->widget() || view->widget()->isAncestorOf(focus);
+        const bool stays = std::exchange(m_awaited, {}) == active && focus && !inPage && focus != m_focusBefore;
+        if (const QWidget* window = hostWindow(); !stays && window && window->isActiveWindow()) { view->focusPage(); }
         return;
     }
 
-    page->showPage(nullptr);
+    m_presented.clear();
     const Service* selected = service(active);
     PagePlaceholder content;
     if (selected && selected->enabled)
     {
-        const ServiceState state = m_manager->state(active);
         const QString name = selected->name;
         content.service = *selected;
         content.address = format::shortHost(selected->url);
         content.busy = state.status != ServiceStatus::Error;
         if (content.busy)
         {
-            content.title = (state.status == ServiceStatus::Sleeping ? u"Waking "_s : u"Opening "_s) + name;
+            content.title = (state.woken || state.status == ServiceStatus::Sleeping ? u"Waking "_s : u"Opening "_s) + name;
             content.body = content.address;
         }
         else
@@ -551,7 +561,10 @@ void HubApp::presentPage()
             content.offer = PagePlaceholder::Offer::Retry;
         }
     }
-    page->showPlaceholder(content);
+    page->showPlaceholder(content, view ? view->widget() : nullptr);
+    if (m_awaited == active) { return; }
+    m_awaited = active;
+    m_focusBefore = QApplication::focusWidget();
 }
 
 bool HubApp::eventFilter(QObject* watched, QEvent* event)
@@ -636,7 +649,7 @@ void HubApp::onServiceState(const QString& id)
     {
         showStatus(words::fellAsleep(*owner));
     }
-    if (id == m_config->config().settings.activeServiceId && !m_manager->activeView()) { presentPage(); }
+    if (id == m_config->config().settings.activeServiceId && (!m_presented || m_presented != m_manager->activeView())) { presentPage(); }
     scheduleRender();
 }
 

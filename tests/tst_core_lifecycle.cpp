@@ -206,6 +206,7 @@ private slots:
     void backgroundFollowsSelection();
     void activeViewIsAnnouncedOnlyWhenItChanges();
     void theSelectedAppIsShownBeforeOthersStart();
+    void aPageIsBlankUntilItsFirstDocument();
     void syncIsIdempotent();
     void historyReachesTheState();
 
@@ -1435,6 +1436,45 @@ void LifecycleTest::theSelectedAppIsShownBeforeOthersStart()
     h.select(u"c"_s);
     QCOMPARE(createdWhenShown, QStringList { u"c"_s });
     QCOMPARE(h.created, (QStringList { u"c"_s, u"a"_s, u"b"_s }));
+}
+
+void LifecycleTest::aPageIsBlankUntilItsFirstDocument()
+{
+    Harness h({ makeService(u"a"_s), makeService(u"b"_s) });
+    const auto blank = [&] { return h.manager->state(u"a"_s).blank; };
+    QVERIFY(blank());
+    QVERIFY(!h.manager->state(u"a"_s).woken);
+    h.view(u"a"_s)->reportLoading(true);
+    QVERIFY(blank());
+    h.view(u"a"_s)->reportCommit(Home);
+    QVERIFY(!blank());
+    h.view(u"a"_s)->reportLoading(true); // On the way to another document.
+    QVERIFY(!blank());
+
+    // A page that could not be loaded is nothing to look at, also not while it is tried again.
+    h.view(u"a"_s)->reportLoading(false);
+    h.view(u"a"_s)->reportFailure(LoadFailure::Network, u"net::ERR_FAILED"_s);
+    Harness::pump();
+    QVERIFY(blank());
+    h.manager->retryFailed();
+    QCOMPARE(h.status(u"a"_s), ServiceStatus::Active);
+    QVERIFY(blank());
+    h.view(u"a"_s)->reportCommit(Home);
+    QVERIFY(!blank());
+
+    h.select(u"b"_s);
+    h.advance(10 * Minute);
+    QVERIFY(h.asleep(u"a"_s));
+    QVERIFY(!blank());
+    h.select(u"a"_s);
+    QVERIFY(blank());
+    QVERIFY(h.manager->state(u"a"_s).woken);
+
+    // The end of loading may be all there is: an address that starts a download. But not while an error can still follow.
+    h.view(u"a"_s)->reportLoading(false);
+    QVERIFY(blank());
+    Harness::pump();
+    QVERIFY(!blank());
 }
 
 void LifecycleTest::syncIsIdempotent()

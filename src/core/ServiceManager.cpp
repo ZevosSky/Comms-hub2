@@ -81,6 +81,8 @@ struct ServiceManager::Entry
 
     bool visited = false;
     bool loading = false;
+    bool blank = true;                ///< The current view has nothing to look at: no document yet, or it could not be loaded.
+    bool woken = false;               ///< The app was asleep before the current view.
     bool committed = false;           ///< The current view has shown a document, so reload() has something to reload.
     bool manuallySlept = false;
     int popups = 0;                   ///< Counts windows, not views: a popup can outlive a page that crashed.
@@ -209,6 +211,8 @@ struct ServiceManager::Private
         state.manuallySlept = entry.manuallySlept;
         state.signedOut = entry.signedOutAt && !entry.loading;
         state.hasView = entry.view != nullptr;
+        state.blank = entry.view && entry.blank;
+        state.woken = entry.woken;
         if (entry.view)
         {
             state.canGoBack = entry.view->canGoBack();
@@ -298,6 +302,7 @@ struct ServiceManager::Private
         entry.navigation = Entry::Navigation::None;
         entry.toldBackground.reset();
         entry.loading = false;
+        entry.blank = true;
         entry.committed = false;
         entry.landingOpen = false;
         entry.unanswered = false;
@@ -337,6 +342,7 @@ struct ServiceManager::Private
     void ensure(Entry& entry)
     {
         if (!entry.service.enabled || entry.serial != 0) { return; }
+        entry.woken = entry.visited && entry.failure == Entry::Failure::None;
         clearFailure(entry);
         if (!url::isWeb(entry.lastUrl)) { entry.lastUrl = entry.service.url; }
         if (!url::isWeb(entry.lastUrl))
@@ -474,6 +480,7 @@ struct ServiceManager::Private
             addressChanged(entry, address);
             // An engine's own blank or error page is no sign that the app is back, and there is nothing in it to reload.
             entry.committed = true;
+            entry.blank = false;
             entry.retryAttempt = 0;
             clearFailure(entry);
         }
@@ -493,11 +500,27 @@ struct ServiceManager::Private
     {
         const bool network = kind == LoadFailure::Network;
         fail(entry, network ? Entry::Failure::Network : Entry::Failure::Load, message);
+        entry.blank = true;
         entry.retryAt.reset();
         if (!network) { return; }
         const auto attempt = std::min<std::size_t>(static_cast<std::size_t>(entry.retryAttempt), NetworkRetryDelaysMs.size() - 1);
         entry.retryAt = clock() + NetworkRetryDelaysMs[attempt];
         entry.retryAttempt = static_cast<int>(attempt) + 1;
+    }
+
+    /**
+     * An address that only starts a download ends without a document and without an error. The page is then shown as it is.
+     * An error is reported after the end of loading, so this waits for it.
+     */
+    void endBlank(const Entry& entry)
+    {
+        QMetaObject::invokeMethod(q, [this, id = entry.service.id, serial = entry.serial]
+        {
+            Entry* const current = find(id);
+            if (shutDown || !current || current->serial != serial || current->loading || current->failure != Entry::Failure::None) { return; }
+            current->blank = false;
+            settle();
+        }, Qt::QueuedConnection);
     }
 
     void rendererGone(Entry& entry, const QString& reason)
@@ -536,10 +559,12 @@ struct ServiceManager::Private
 
     void listenTo(const Entry& entry)
     {
-        listen(entry, &WebView::loadingChanged, [](Entry& current, bool loading)
+        listen(entry, &WebView::loadingChanged, [this](Entry& current, bool loading)
         {
             current.loading = loading;
-            if (!loading) { current.zoomDue = true; }
+            if (loading) { return; }
+            current.zoomDue = true;
+            if (current.blank) { endBlank(current); }
         });
         listen(entry, &WebView::urlChanged, [this](Entry& current, const QUrl& address) { addressChanged(current, address); });
         listen(entry, &WebView::historyChanged, [](Entry&) {});

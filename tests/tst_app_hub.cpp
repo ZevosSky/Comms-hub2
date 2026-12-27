@@ -102,10 +102,12 @@ public:
     }
     void find(const QString& text, bool) override { searches.append(text); }
     void back() override { ++backs; }
+    void focusPage() override { ++focuses; widget()->setFocus(Qt::OtherFocusReason); }
     QList<qint64> processIds() const override { return { 1000 + serial }; }
 
     QStringList searches;
     int backs = 0;
+    int focuses = 0;
     int serial = 0;
 
 private:
@@ -563,6 +565,8 @@ private slots:
     void theEndOfTheSessionEndsTheApp_data();
     void theEndOfTheSessionEndsTheApp();
     void followsTheLoginItem();
+    void waitsForTheFirstDocument();
+    void anArrivingPageTakesTheFocusOnlyFromWhereItWas();
     void explainsAPageThatIsOffline();
     void saysThatSleepingCalendarsStaySilent();
     void welcomesUsersOfThePreviousApp();
@@ -1459,6 +1463,72 @@ void TestAppHub::followsTheLoginItem()
     QCOMPARE(start(false), true);       // Switched on again in the desktop's settings.
     QCOMPARE(autostart::setEnabled(false), QString());
 #endif
+}
+
+/** Words stand for a page until there is something of it to look at: an engine shows a white area until then. */
+void TestAppHub::waitsForTheFirstDocument()
+{
+    Fixture hub;
+    MainWindow* window = hub.app->mainWindow();
+    const auto says = [&] { for (const Label* label : window->findChildren<Label*>()) { if (label->isVisible() && label->text().contains(u"ing "_s)) { return label->text(); } } return QString(); };
+    Page* one = hub.page(u"one"_s);
+    QVERIFY(window->isAncestorOf(one->widget())); // At its size already, but not shown.
+    QVERIFY(!one->widget()->isVisible());
+    QCOMPARE(says(), u"Opening one"_s);
+    one->reportLoading(true);
+    QVERIFY(!one->widget()->isVisible());
+    one->reportCommit(one->url());
+    QVERIFY(one->widget()->isVisible());
+    QCOMPARE(says(), QString());
+
+    // A page that is replaced by another stays in sight.
+    one->reportLoading(true);
+    QVERIFY(one->widget()->isVisible());
+    one->reportCommit(one->url());
+
+    // An address that only starts a download: no document, no error. An error comes after the end of loading.
+    hub.app->selectService(u"two"_s);
+    Page* two = hub.page(u"two"_s);
+    two->reportLoading(true);
+    two->reportLoading(false);
+    QVERIFY(!two->widget()->isVisible());
+    QTRY_VERIFY(two->widget()->isVisible());
+    hub.app->selectService(u"three"_s);
+    Page* three = hub.page(u"three"_s);
+    three->reportLoading(true);
+    three->reportLoading(false);
+    three->reportFailure(LoadFailure::Other, u"net::ERR_FAILED"_s);
+    hub.settle();
+    QVERIFY(!three->widget()->isVisible());
+    hub.app->selectService(u"one"_s);
+    QVERIFY(one->widget()->isVisible());
+
+    // The next one was asleep, not new.
+    hub.app->sleepService(u"two"_s);
+    QTRY_VERIFY(!hub.page(u"two"_s));
+    hub.app->selectService(u"two"_s);
+    QTRY_COMPARE(says(), u"Waking two"_s);
+}
+
+void TestAppHub::anArrivingPageTakesTheFocusOnlyFromWhereItWas()
+{
+    Fixture hub;
+    MainWindow* window = hub.app->mainWindow();
+    if (!QTest::qWaitForWindowActive(window, 2000)) { QSKIP("needs an active window"); }
+    for (const QString& id : { u"one"_s, u"two"_s, u"three"_s })
+    {
+        hub.app->selectService(id);
+        Page* page = hub.page(id);
+        page->widget()->setFocusPolicy(Qt::StrongFocus);
+        const bool stays = id == u"two"_s;
+        auto* home = window->findChild<QAbstractButton*>();
+        for (QAbstractButton* button : window->findChildren<QAbstractButton*>()) { if (button->accessibleName() == u"Home"_s) { home = button; } }
+        if (stays) { home->setFocus(Qt::TabFocusReason); }
+        page->reportCommit(page->url());
+        QVERIFY(page->widget()->isVisible());
+        QCOMPARE(page->focuses, stays ? 0 : 1);
+        QCOMPARE(home->hasFocus(), stays);
+    }
 }
 
 void TestAppHub::explainsAPageThatIsOffline()
@@ -2440,6 +2510,7 @@ void TestAppHub::switchesToTheDockAndBack()
     if (QGuiApplication::platformName() != "xcb"_L1 && QGuiApplication::platformName() != "windows"_L1) { QSKIP("needs X11 or Windows"); }
     Fixture hub;
     QPointer<Page> page = hub.page(u"one"_s);
+    page->reportCommit(page->url());
     for (int round = 0; round < 3; ++round)
     {
         QPointer<MainWindow> window = hub.app->mainWindow();

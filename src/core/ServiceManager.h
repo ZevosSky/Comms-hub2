@@ -31,6 +31,8 @@ struct ServiceState
     bool canGoForward = false;
     bool manuallySlept = false;
     bool hasView = false;       ///< A page exists, whatever its status, so there is memory to free.
+    bool blank = false;         ///< The page is on its way and there is nothing of it to look at yet.
+    bool woken = false;         ///< It was asleep before this page was opened.
     bool offline = false;       ///< The error is about the connection, and the page is retried by itself.
     bool signedOut = false;     ///< It shows, or showed when it went to sleep, a sign-in page. Nothing arrives until the user opens it.
     bool operator==(const ServiceState&) const = default;

@@ -262,6 +262,9 @@ private:
     ToastThrottle m_throttle;
     QSet<QString> m_sleepAsked;             ///< Apps the user asked to put to sleep; the outcome is reported once.
     QPointer<WebView> m_searched;           ///< The page whose find highlight still has to be cleared.
+    QPointer<WebView> m_presented;          ///< The page in the window. Null: the shell's own words are there instead.
+    QString m_awaited;                      ///< The app whose page those words stand for,
+    QPointer<QWidget> m_focusBefore;        ///< and what had the focus when they came.
 
     QTimer m_renderTimer;
     QTimer m_foldTimer;

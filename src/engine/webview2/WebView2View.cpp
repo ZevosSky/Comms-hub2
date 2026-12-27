@@ -26,6 +26,7 @@
  *  Frame7                        ~137     Frames inside frames                  Unsent text in a cross-site frame inside
  *                                                                               another frame is not noticed
  *  PermissionRequestedEventArgs3 ~112     Answers not stored in the profile     Edge may remember an answer
+ *  Profile4                      ~110     Stores a notification answer          A page may ask on every load
  *  Profile8 / Profile2           ~120/104 Deleting a profile / its contents     Only its contents go / deletion fails
  *
  * DEFERRALS. Every request that waits for the app is refused in its arguments first, then wrapped in a PendingDecision,
@@ -174,8 +175,8 @@ ComPtr<ICoreWebView2ExecuteScriptCompletedHandler> ignoreResult(const CallbackSc
 // ---- Life of the controller -------------------------------------------------------------------------------------------
 
 View::View(std::shared_ptr<Runtime> runtime, QString profile, const Service& service, WebViewDelegate& delegate)
-    : m_runtime(std::move(runtime)), m_profile(std::move(profile)), m_userAgent(service.userAgent), m_delegate(delegate),
-      m_host(new Host(Host::Kind::Embedded))
+    : m_runtime(std::move(runtime)), m_profile(std::move(profile)), m_userAgent(service.userAgent), m_builtIn(service.builtIn),
+      m_delegate(delegate), m_host(new Host(Host::Kind::Embedded))
 {
     watch(m_host);
     m_creationTimer.setSingleShot(true);
@@ -234,19 +235,19 @@ void View::start()
     if (m_stage != Stage::Idle && m_stage != Stage::Failed) { return; }
     m_stage = Stage::Waiting;
     m_creationTimer.start();
-    if (m_runtime->hasEnvironment()) { createController(); }
+    if (m_heldWindow || m_runtime->hasEnvironment()) { createController(); }
     else { m_runtime->requestEnvironment(); }
 }
 
 void View::createController()
 {
     m_stage = Stage::Creating;
-    m_environment = ComPtr<ICoreWebView2Environment10>(m_runtime->environment());
+    m_browser = m_heldWindow ? m_heldWindow->browser : m_runtime->browser();
     const auto completed = makeCallback<Runtime::ControllerHandler>(
         m_scope, [this](HRESULT result, ICoreWebView2Controller* controller) { onController(result, controller); },
         // This view died while Edge was still opening the page: close it at once, or it would run with no owner.
         [](HRESULT, ICoreWebView2Controller* controller) { if (controller) { controller->Close(); } });
-    const HRESULT started = m_runtime->createController(m_profile, completed.get());
+    const HRESULT started = m_runtime->createController(*m_browser, m_profile, completed.get());
     if (FAILED(started)) { later([this, started] { onController(started, nullptr); }); }
 }
 
@@ -270,8 +271,8 @@ void View::onController(HRESULT result, ICoreWebView2Controller* controller)
         }
         // The browser process may have gone since the environment was made. Microsoft's advice is a new one, once.
         m_retried = true;
-        m_runtime->discardEnvironment(m_environment.get());
-        m_environment.reset();
+        m_browser.reset();
+        m_runtime->discardUnusedEnvironment();
         m_stage = Stage::Failed;
         start();
         return;
@@ -408,7 +409,7 @@ void View::subscribe()
 
     // Find in page needs both halves.
     const auto finder = m_page.as<ICoreWebView2_28>();
-    if (finder && m_environment.as<ICoreWebView2Environment15>() && SUCCEEDED(finder->get_Find(m_find.put())))
+    if (finder && m_browser->environment.as<ICoreWebView2Environment15>() && SUCCEEDED(finder->get_Find(m_find.put())))
     {
         m_events.add<&ICoreWebView2Find::add_MatchCountChanged, &ICoreWebView2Find::remove_MatchCountChanged>(
             m_find, m_scope, [this](ICoreWebView2Find*, IUnknown*) { onFindChanged(); });
@@ -474,7 +475,7 @@ void View::creationFailed(const QString& message)
     m_loading = false;
     // Set only when guest.js was never confirmed. A new attempt starts with a new page.
     closePage();
-    m_environment.reset();
+    m_browser.reset();
     const bool wasPopup = m_heldWindow.has_value();
     m_heldWindow.reset(); // Refuses the window, which lets the page that asked for it run on.
     if (wasPopup) { later([this] { m_delegate.closeRequested(*this); }); }
@@ -739,10 +740,42 @@ void View::onNavigationStarting(ICoreWebView2NavigationStartingEventArgs* borrow
         }
         return;
     }
+    const QPointer<View> self(this);
+    offerNotifications(target);
+    if (!self)
+    {
+        args->put_Cancel(TRUE);
+        return;
+    }
     m_navigation = id;
     m_navigationUrl = target;
     m_becameDownload = false;
     setLoading(true);
+}
+
+/**
+ * Asks before the page can: pages read Notification.permission while they load, and nag when it says "default". Edge
+ * answers that from the profile, so the app's answer has to be stored there. The app is asked again on every load.
+ */
+void View::offerNotifications(const QUrl& destination)
+{
+    const QString origin = url::originOf(destination);
+    // Without ICoreWebView2_24 pages may not show any.
+    if (origin.isEmpty() || !m_page.as<ICoreWebView2_24>()) { return; }
+    ComPtr<ICoreWebView2Profile> profile;
+    m_page->get_Profile(profile.put());
+    const auto permissions = profile.as<ICoreWebView2Profile4>();
+    if (!permissions) { return; }
+    m_delegate.permission(*this, QUrl(origin), Permission::Notifications,
+        [permissions, origin, builtIn = m_builtIn, stored = makeCallback<ICoreWebView2SetPermissionStateCompletedHandler>(
+                                                       m_scope, [](HRESULT) {})](bool allowed)
+        {
+            // A no takes back what a former address of a custom app was given. Built-in apps keep their address, and
+            // Google's share a profile: there a no to one would silence another.
+            if (!allowed && builtIn) { return; }
+            permissions->SetPermissionState(COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS, wide(origin),
+                allowed ? COREWEBVIEW2_PERMISSION_STATE_ALLOW : COREWEBVIEW2_PERMISSION_STATE_DEFAULT, stored.get());
+        });
 }
 
 /** Only without ICoreWebView2_18: keeps a frame from starting another program behind the app's back. */
@@ -763,6 +796,8 @@ void View::onExternalScheme(ICoreWebView2LaunchingExternalUriSchemeEventArgs* ar
 {
     // Never Edge's own "open this app?" box: one policy, the app's, decides about links to other programs.
     args->put_Cancel(TRUE);
+    // Those of the page itself never get here: onNavigationStarting() has taken them. A frame needs a click.
+    if (!readFlag(args, &ICoreWebView2LaunchingExternalUriSchemeEventArgs::get_IsUserInitiated)) { return; }
     const QUrl target(readText(args, &ICoreWebView2LaunchingExternalUriSchemeEventArgs::get_Uri));
     later([this, target] { m_delegate.externalLink(*this, target); });
 }
@@ -892,7 +927,7 @@ void View::onNewWindow(ICoreWebView2NewWindowRequestedEventArgs* args)
     auto decision = remember(deferDecision<ICoreWebView2NewWindowRequestedEventArgs>(
         args, [](ICoreWebView2NewWindowRequestedEventArgs*, bool) {}));
     if (!decision) { return; }
-    request->accept = [held = HeldWindow { ComPtr<ICoreWebView2NewWindowRequestedEventArgs>(args), std::move(decision) }](
+    request->accept = [held = HeldWindow { m_browser, ComPtr<ICoreWebView2NewWindowRequestedEventArgs>(args), std::move(decision) }](
                           WebView* popup)
     {
         if (auto* const view = qobject_cast<View*>(popup)) { view->becomeWindow(held); }
@@ -925,7 +960,7 @@ std::optional<QRect> View::requestedGeometry(ICoreWebView2NewWindowRequestedEven
 
 void View::onPermission(ICoreWebView2PermissionRequestedEventArgs* args)
 {
-    // Refused until someone says otherwise, never written into the profile, and never shown as Edge's own question.
+    // Refused until someone says otherwise, not written into the profile, and never shown as Edge's own question.
     args->put_State(COREWEBVIEW2_PERMISSION_STATE_DENY);
     if (const auto handled = queryAs<ICoreWebView2PermissionRequestedEventArgs2>(args)) { handled->put_Handled(TRUE); }
     if (const auto saved = queryAs<ICoreWebView2PermissionRequestedEventArgs3>(args)) { saved->put_SavesInProfile(FALSE); }
@@ -951,7 +986,14 @@ void View::onPermission(ICoreWebView2PermissionRequestedEventArgs* args)
 
     auto decision = remember(deferDecision<ICoreWebView2PermissionRequestedEventArgs>(
         args, [](ICoreWebView2PermissionRequestedEventArgs* request, bool allowed)
-        { request->put_State(allowed ? COREWEBVIEW2_PERMISSION_STATE_ALLOW : COREWEBVIEW2_PERMISSION_STATE_DENY); }));
+        {
+            request->put_State(allowed ? COREWEBVIEW2_PERMISSION_STATE_ALLOW : COREWEBVIEW2_PERMISSION_STATE_DENY);
+            // The one answer that is stored, or the page would go on reading "default". See offerNotifications().
+            const auto kind = readValue(request, &ICoreWebView2PermissionRequestedEventArgs::get_PermissionKind,
+                                        COREWEBVIEW2_PERMISSION_KIND_UNKNOWN_PERMISSION);
+            const auto saved = queryAs<ICoreWebView2PermissionRequestedEventArgs3>(request);
+            if (allowed && kind == COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS && saved) { saved->put_SavesInProfile(TRUE); }
+        }));
     if (!decision) { return; }
 
     if (*wanted == Permission::Camera || *wanted == Permission::Microphone)
@@ -1067,7 +1109,7 @@ void View::onProcessFailed(ICoreWebView2ProcessFailedEventArgs* args)
     if (!browserGone && kind != COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED) { return; }
 
     m_stage = Stage::Gone;
-    if (browserGone) { m_runtime->discardEnvironment(m_environment.get()); }
+    if (browserGone) { m_runtime->discardEnvironment(m_browser); }
 
     const auto details = queryAs<ICoreWebView2ProcessFailedEventArgs2>(args);
     QString reason;
@@ -1159,7 +1201,7 @@ void View::find(const QString& text, bool forward)
     }
 
     ComPtr<ICoreWebView2FindOptions> options;
-    const auto environment = m_environment.as<ICoreWebView2Environment15>();
+    const auto environment = m_browser->environment.as<ICoreWebView2Environment15>();
     if (!environment || FAILED(environment->CreateFindOptions(options.put())) ||
         FAILED(options->put_FindTerm(wide(wanted))) || FAILED(options->put_SuppressDefaultFindDialog(TRUE)))
     {

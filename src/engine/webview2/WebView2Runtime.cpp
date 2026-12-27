@@ -36,6 +36,8 @@ constexpr auto BrowserArguments = L"--autoplay-policy=no-user-gesture-required -
 
 /** After this long without an answer the environment may be asked for again. */
 constexpr qint64 EnvironmentAnswerMs = 30000;
+/** For the old browser process to end after its last page. Longer than an eraser takes, shorter than a new page waits. */
+constexpr int LeaveMs = 50000;
 /** How old a process snapshot may get before asking for figures starts a new one. */
 constexpr qint64 ProcessSnapshotMs = 2000;
 /** A snapshot that never arrived (the browser process died) must not block the next one for ever. */
@@ -167,19 +169,24 @@ Runtime::Runtime(LoaderApi loader, QString userDataFolder)
     // A real top-level window, not a message-only one: Edge cannot move a controller out of HWND_MESSAGE again.
     m_parking = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"STATIC", L"", WS_POPUP, 0, 0, 1, 1, nullptr,
                                 nullptr, GetModuleHandleW(nullptr), nullptr);
+    m_leaveTimeout.setSingleShot(true);
+    m_leaveTimeout.setInterval(LeaveMs);
+    connect(&m_leaveTimeout, &QTimer::timeout, this, &Runtime::finishLeaving);
 }
 
 Runtime::~Runtime()
 {
     m_scope.cancel();
     closeRetired();
-    m_environment.reset();
+    m_browser.reset();
+    m_leaving.reset();
     if (m_parking) { DestroyWindow(m_parking); }
 }
 
 void Runtime::requestEnvironment()
 {
-    if (m_environment || (m_starting && !m_startedAt.hasExpired(EnvironmentAnswerMs))) { return; }
+    // finishLeaving() asks again.
+    if (m_browser || m_leaving || (m_starting && !m_startedAt.hasExpired(EnvironmentAnswerMs))) { return; }
     m_starting = true;
     m_startedAt.start();
     const auto completed = makeCallback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
@@ -214,7 +221,25 @@ void Runtime::onEnvironment(HRESULT result, ICoreWebView2Environment* environmen
 
     m_starting = false;
     m_version = readText(environment, &ICoreWebView2Environment::get_BrowserVersionString, 64);
-    m_environment = std::move(profiles);
+    m_browser = std::make_shared<Browser>();
+    m_browser->environment = std::move(profiles);
+    // Queued, because both handlers may let go of the environment that is reporting.
+    const auto queued = [this, reporting = std::weak_ptr<Browser>(m_browser)](void (Runtime::*handler)(Browser&))
+    {
+        QMetaObject::invokeMethod(this, [this, reporting, handler]
+        {
+            // Not held during the call: the handlers look at who else holds it.
+            Browser* const browser = reporting.lock().get();
+            if (browser) { (this->*handler)(*browser); }
+        }, Qt::QueuedConnection);
+    };
+    m_browser->events.add<&ICoreWebView2Environment::add_NewBrowserVersionAvailable,
+                          &ICoreWebView2Environment::remove_NewBrowserVersionAvailable>(
+        m_browser->environment, m_scope, [queued](ICoreWebView2Environment*, IUnknown*) { queued(&Runtime::onNewVersion); });
+    m_browser->events.add<&ICoreWebView2Environment5::add_BrowserProcessExited,
+                          &ICoreWebView2Environment5::remove_BrowserProcessExited>(
+        m_browser->environment, m_scope, [queued](ICoreWebView2Environment*, ICoreWebView2BrowserProcessExitedEventArgs*)
+        { queued(&Runtime::onProcessEnded); });
     emit environmentReady();
 }
 
@@ -224,22 +249,63 @@ void Runtime::fail(const QString& message)
     emit environmentFailed(message);
 }
 
-void Runtime::discardEnvironment(const ICoreWebView2Environment10* broken)
+void Runtime::onNewVersion(Browser& browser)
 {
-    if (m_environment.get() != broken) { return; }
-    m_environment.reset();
+    browser.outdated = true;
+    if (&browser != m_browser.get()) { return; }
+    // Everything sleeps: the next page simply starts in the new version.
+    if (!browser.running) { discardUnusedEnvironment(); }
+    if (isOutdated()) { emit outdated(); }
+}
+
+void Runtime::onProcessEnded(Browser& browser)
+{
+    browser.running = false;
+    if (&browser == m_leaving.get()) { finishLeaving(); }
+    else if (&browser == m_browser.get() && browser.outdated) { discardUnusedEnvironment(); }
+}
+
+void Runtime::leaveOutdated()
+{
+    if (!isOutdated()) { return; }
+    m_leaving = m_browser;
+    forgetEnvironment();
+    if (m_leaving->running) { m_leaveTimeout.start(); }
+    else { finishLeaving(); }
+}
+
+void Runtime::finishLeaving()
+{
+    m_leaveTimeout.stop();
+    m_leaving.reset();
+    requestEnvironment();
+}
+
+void Runtime::discardEnvironment(const std::shared_ptr<Browser>& broken)
+{
+    if (m_browser == broken) { forgetEnvironment(); }
+}
+
+void Runtime::discardUnusedEnvironment()
+{
+    if (m_browser.use_count() == 1) { forgetEnvironment(); }
+}
+
+void Runtime::forgetEnvironment()
+{
+    m_browser.reset();
     m_renderers.clear();
     m_shared.clear();
     m_processesPending = false;
     m_processesAsked.invalidate();
 }
 
-HRESULT Runtime::createController(const QString& profile, ControllerHandler* completed)
+HRESULT Runtime::createController(Browser& browser, const QString& profile, ControllerHandler* completed)
 {
-    if (!m_environment || !m_parking) { return E_UNEXPECTED; }
+    if (!m_parking) { return E_UNEXPECTED; }
 
     ComPtr<ICoreWebView2ControllerOptions> options;
-    if (const HRESULT made = m_environment->CreateCoreWebView2ControllerOptions(options.put()); FAILED(made))
+    if (const HRESULT made = browser.environment->CreateCoreWebView2ControllerOptions(options.put()); FAILED(made))
     {
         return made;
     }
@@ -255,7 +321,8 @@ HRESULT Runtime::createController(const QString& profile, ControllerHandler* com
     if (!locale) { return E_NOINTERFACE; }
     locale->put_ScriptLocale(wide(QLocale::system().bcp47Name()));
 
-    return m_environment->CreateCoreWebView2ControllerWithOptions(m_parking, options.get(), completed);
+    browser.running = true;
+    return browser.environment->CreateCoreWebView2ControllerWithOptions(m_parking, options.get(), completed);
 }
 
 void Runtime::closeSoon(ComPtr<ICoreWebView2Controller> controller)
@@ -285,7 +352,7 @@ QList<qint64> Runtime::sharedProcesses()
 
 void Runtime::refreshProcesses()
 {
-    if (!m_environment) { return; }
+    if (!m_browser) { return; }
     if (m_processesAsked.isValid() &&
         !m_processesAsked.hasExpired(m_processesPending ? ProcessAnswerMs : ProcessSnapshotMs))
     {
@@ -293,7 +360,7 @@ void Runtime::refreshProcesses()
     }
     m_processesAsked.start();
 
-    if (const auto extended = m_environment.as<ICoreWebView2Environment13>())
+    if (const auto extended = m_browser->environment.as<ICoreWebView2Environment13>())
     {
         const auto completed = makeCallback<ICoreWebView2GetProcessExtendedInfosCompletedHandler>(
             m_scope, [this](HRESULT result, ICoreWebView2ProcessExtendedInfoCollection* processes)
@@ -304,7 +371,7 @@ void Runtime::refreshProcesses()
     }
 
     // Without the frame lists only the shared part is known.
-    const auto environment = m_environment.as<ICoreWebView2Environment8>();
+    const auto environment = m_browser->environment.as<ICoreWebView2Environment8>();
     ComPtr<ICoreWebView2ProcessInfoCollection> processes;
     if (!environment || FAILED(environment->GetProcessInfos(processes.put())) || !processes) { return; }
     m_shared.clear();

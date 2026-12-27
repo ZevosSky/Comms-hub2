@@ -14,6 +14,9 @@
 #include <QCryptographicHash>
 #include <QDir>
 #include <QEventLoop>
+#include <QFile>
+#include <QRegularExpression>
+#include <QSaveFile>
 #include <QTimer>
 
 #include <algorithm>
@@ -33,6 +36,7 @@ namespace
 
 /** Starting the browser process on a cold, busy PC takes seconds, not this long. */
 constexpr int EnvironmentTimeoutMs = 30000;
+constexpr qint64 MaxUnfinishedBytes = 64 * 1024;
 
 /** Edge reads WEBVIEW2_* variables itself: other binaries, another data folder, any switch, a debugger pipe. */
 void removeBrowserVariables()
@@ -85,9 +89,26 @@ QString profileNameFor(const QString& serviceId)
     return u"id."_s + QLatin1StringView(digest.first(MaxPlainLength));
 }
 
+WebView2Engine::WebView2Engine(std::shared_ptr<Runtime> runtime, const QString& profileRoot)
+    : m_runtime(std::move(runtime)), m_unfinishedFile(QDir(profileRoot).filePath(u"profiles-to-delete.txt"_s))
+{
+    connect(m_runtime.get(), &Runtime::outdated, this, &Engine::outdated);
+
+    QFile file(m_unfinishedFile);
+    if (!file.open(QIODevice::ReadOnly)) { return; }
+    // Only names profileNameFor() can have made.
+    static const QRegularExpression ours(u"^(?:app-[a-z0-9_-]{1,50}|id\\.[0-9a-f]{50})$"_s, QRegularExpression::MultilineOption);
+    for (auto it = ours.globalMatch(QString::fromLatin1(file.read(MaxUnfinishedBytes))); it.hasNext();)
+    {
+        m_unfinished.append(it.next().captured());
+    }
+    file.close();
+    for (const QString& name : QStringList(m_unfinished)) { eraseProfile(name, {}); }
+}
+
 QString WebView2Engine::description() const
 {
-    return u"Microsoft Edge WebView2 %1"_s.arg(m_version);
+    return u"Microsoft Edge WebView2 %1"_s.arg(m_runtime->version());
 }
 
 std::unique_ptr<WebView> WebView2Engine::createView(const Service& service, WebViewDelegate& delegate)
@@ -102,8 +123,35 @@ void WebView2Engine::releaseProfile(const QString&)
 
 void WebView2Engine::deleteProfileData(const QString& serviceId, std::function<void(bool)> done)
 {
+    const QString name = profileNameFor(profileOf(serviceId));
+    if (!m_unfinished.contains(name)) { m_unfinished.append(name); }
+    saveUnfinished();
+    eraseProfile(name, std::move(done));
+}
+
+void WebView2Engine::eraseProfile(const QString& name, std::function<void(bool)> done)
+{
     std::erase_if(m_erasers, [](const auto& eraser) { return eraser->isFinished(); });
-    m_erasers.push_back(std::make_unique<ProfileEraser>(m_runtime, profileNameFor(profileOf(serviceId)), std::move(done)));
+    m_erasers.push_back(std::make_unique<ProfileEraser>(m_runtime, name, [this, name, done = std::move(done)](bool ok)
+    {
+        // After a failure the name stays, for the next start.
+        if (ok)
+        {
+            m_unfinished.removeAll(name);
+            saveUnfinished();
+        }
+        // Last: it may destroy this engine.
+        if (done) { done(ok); }
+    }));
+}
+
+void WebView2Engine::saveUnfinished() const
+{
+    if (m_unfinished.isEmpty()) { QFile::remove(m_unfinishedFile); return; }
+    QSaveFile file(m_unfinishedFile);
+    if (!file.open(QIODevice::WriteOnly)) { return; }
+    file.write(m_unfinished.join(u'\n').toLatin1() + '\n');
+    file.commit();
 }
 
 QList<qint64> WebView2Engine::sharedProcessIds() const
@@ -180,7 +228,7 @@ std::unique_ptr<Engine> Engine::create(const EngineOptions& options, QString* er
     wait.exec(QEventLoop::ExcludeUserInputEvents);
     if (!runtime->hasEnvironment()) { return refuse(problem); }
 
-    return std::make_unique<WebView2Engine>(std::move(runtime));
+    return std::make_unique<WebView2Engine>(std::move(runtime), options.profileRoot);
 }
 
 } // namespace hub

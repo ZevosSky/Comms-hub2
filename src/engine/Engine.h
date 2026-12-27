@@ -57,6 +57,14 @@ public:
 
     /** Engine processes that belong to no single page (browser, GPU, network). */
     virtual QList<qint64> sharedProcessIds() const = 0;
+
+    /** The system has installed a newer engine, and the pages still run in the old one. See outdated(). */
+    virtual bool isOutdated() const { return false; }
+    /** Pages created from now on wait until every page from before is gone, and open in the newer engine. */
+    virtual void restart() {}
+
+signals:
+    void outdated();
 };
 
 } // namespace hub

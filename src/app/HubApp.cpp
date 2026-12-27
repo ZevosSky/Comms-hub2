@@ -102,6 +102,7 @@ HubApp::HubApp(HubOptions options, std::unique_ptr<Engine> engine)
         connect(m_tray.get(), &Tray::openRequested, this, &HubApp::enterFullMode);
         connect(m_tray.get(), &Tray::dockRequested, this, [this]() { if (dockMode()) { reveal(); } else { enterDockMode(); } });
         connect(m_tray.get(), &Tray::quitRequested, this, &HubApp::quit);
+        connect(m_notifier.get(), &Notifier::openRequested, this, &HubApp::reveal);
         connect(m_wake.get(), &WakeWatcher::retryWorthwhile, m_manager.get(), &ServiceManager::retryFailed);
     }
 

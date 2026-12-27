@@ -46,7 +46,8 @@ void ProfileEraser::start()
     const auto completed = makeCallback<Runtime::ControllerHandler>(
         m_scope, [this](HRESULT result, ICoreWebView2Controller* controller) { onController(result, controller); },
         [](HRESULT, ICoreWebView2Controller* controller) { if (controller) { controller->Close(); } });
-    const HRESULT started = m_runtime->createController(m_profile, completed.get());
+    m_browser = m_runtime->browser();
+    const HRESULT started = m_runtime->createController(*m_browser, m_profile, completed.get());
     if (FAILED(started)) { onController(started, nullptr); }
 }
 
@@ -102,6 +103,7 @@ void ProfileEraser::release()
     m_timeout.stop();
     m_events.clear();
     m_runtime->closeSoon(std::exchange(m_controller, {}));
+    m_browser.reset();
 }
 
 } // namespace hub::webview2

@@ -30,6 +30,7 @@
 #include <QUuid>
 
 #include <algorithm>
+#include <memory>
 #include <utility>
 
 using namespace Qt::StringLiterals;
@@ -43,6 +44,8 @@ namespace
 constexpr int TrayWaitVisibleMs = 3000;
 constexpr int FirstUpdateCheckMs = 15000;
 constexpr int PopupAnswerMs = 2000;
+constexpr int QuietChecksToRestart = 10;
+constexpr int RestartAnswerMs = 3000;
 constexpr int MaxNameLength = 80;
 
 QStringList enabledIds(const HubConfig& config)
@@ -142,6 +145,9 @@ HubApp::HubApp(HubOptions options, std::unique_ptr<Engine> engine)
         m_trayGuard.stop();
         m_main->showMinimized();
     });
+    connect(m_engine.get(), &Engine::outdated, this, &HubApp::onEngineOutdated);
+    m_quietTimer.setInterval(m_options.quietCheckMs);
+    connect(&m_quietTimer, &QTimer::timeout, this, &HubApp::restartEngineWhenQuiet);
 }
 
 HubApp::~HubApp()
@@ -151,6 +157,7 @@ HubApp::~HubApp()
     m_renderTimer.stop();
     m_foldTimer.stop();
     m_trayGuard.stop();
+    m_quietTimer.stop();
     if (QCoreApplication* app = QCoreApplication::instance()) { app->removeEventFilter(this); }
 
     // Whoever could still call back goes quiet first.
@@ -283,7 +290,69 @@ void HubApp::saveNow()
 
 void HubApp::quit()
 {
-    if (!m_closing) { emit quitRequested(); }
+    if (m_closing) { return; }
+    // Windows' own Save As box runs a loop that does not end with Qt's.
+    m_downloads->cancelDialog();
+    emit quitRequested();
+}
+
+// ---------------------------------------------------------------------------------------------------- a newer engine
+
+bool HubApp::isInUse()
+{
+    const QWidgetList windows = QApplication::topLevelWidgets();
+    return QApplication::activeModalWidget()
+        || std::any_of(windows.cbegin(), windows.cend(), [](const QWidget* window) { return window->isVisible() && window->isActiveWindow(); });
+}
+
+void HubApp::onEngineOutdated()
+{
+    if (m_closing || m_quietTimer.isActive()) { return; }
+    m_quietChecks = 0;
+    m_warnOutdatedAt = QDateTime::currentDateTimeUtc().addMSecs(m_options.outdatedWarningMs);
+    m_quietTimer.start();
+}
+
+void HubApp::restartEngineWhenQuiet()
+{
+    // Edge moves on by itself when every page happens to be asleep.
+    if (!m_engine->isOutdated()) { m_quietTimer.stop(); return; }
+    if (const QDateTime now = QDateTime::currentDateTimeUtc(); now >= m_warnOutdatedAt)
+    {
+        m_warnOutdatedAt = now.addMSecs(m_options.outdatedWarningMs);
+        showStatus(u"A security update of the browser engine is waiting. Quit Comms Hub and start it again to use it."_s, Tone::Error);
+    }
+    m_quietChecks = isInUse() ? 0 : m_quietChecks + 1;
+    if (m_quietChecks < QuietChecksToRestart) { return; }
+    m_quietChecks = 0;
+
+    // As before sleep, every page may object, and one that does not answer does. A page in error has nothing to lose.
+    QList<WebView*> pages;
+    for (const QString& id : m_manager->loadedIds())
+    {
+        if (m_manager->state(id).status != ServiceStatus::Error) { pages.append(m_manager->view(id)); }
+    }
+    if (pages.isEmpty()) { restartEngine(); return; }
+    struct Answers
+    {
+        qsizetype missing;
+        bool objection = false;
+    };
+    const auto answers = std::make_shared<Answers>(Answers { pages.size() });
+    for (WebView* page : std::as_const(pages))
+    {
+        page->queryGuestState(true, RestartAnswerMs, [self = QPointer<HubApp>(this), answers](const GuestState& guest)
+        {
+            if (!guest.answered || guest.draft || guest.captures > 0 || guest.vetoesUnload) { answers->objection = true; }
+            if (--answers->missing == 0 && !answers->objection && self && !self->m_closing) { self->restartEngine(); }
+        });
+    }
+}
+
+void HubApp::restartEngine()
+{
+    // The user may have come back while the pages answered.
+    if (!isInUse()) { m_manager->reopenPages([this]() { m_engine->restart(); }); }
 }
 
 // ----------------------------------------------------------------------------------------------------------- windows
@@ -368,7 +437,6 @@ void HubApp::releaseMainWindow()
     m_main->showPage(nullptr);
     m_main->disconnect(this);
     m_main->hide();
-    if (m_taskbar) { m_taskbar->setWindow(nullptr); }
     // The request to leave may have come from one of its own buttons.
     m_retired = m_main.release();
     m_retired->deleteLater();
@@ -509,7 +577,6 @@ bool HubApp::eventFilter(QObject* watched, QEvent* event)
         {
             // Queued: the window has not finished changing yet.
             QMetaObject::invokeMethod(this, &HubApp::updateMemorySampling, Qt::QueuedConnection);
-            if (m_taskbar && event->type() == QEvent::Show) { m_taskbar->setWindow(m_main.get()); }
         }
         break;
     default:

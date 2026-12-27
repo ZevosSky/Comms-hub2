@@ -917,6 +917,34 @@ void ServiceManager::retryFailed()
     d->settle();
 }
 
+bool ServiceManager::reopenPages(const std::function<void()>& between)
+{
+    const qint64 now = d->clock();
+    const auto busy = [now](const auto& item)
+    {
+        const Entry& entry = *item.second;
+        return entry.popups > 0 || entry.captureUntil > now || entry.mediaUntil > now || entry.question != 0
+            || (entry.view && entry.view->isAudible());
+    };
+    if (std::any_of(m_entries.cbegin(), m_entries.cend(), busy)) { return false; }
+
+    QStringList ids;
+    for (const auto& item : m_entries)
+    {
+        if (item.second->serial == 0) { continue; }
+        ids.append(item.first);
+        d->putToSleep(*item.second, false);
+    }
+    d->settle();
+    between();
+    for (const QString& id : std::as_const(ids))
+    {
+        if (Entry* const entry = d->find(id)) { d->ensure(*entry); }
+    }
+    d->settle();
+    return true;
+}
+
 void ServiceManager::protectCapture(const QString& id)
 {
     Entry* const entry = d->find(id);

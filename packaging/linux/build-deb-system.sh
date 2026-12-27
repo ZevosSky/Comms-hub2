@@ -23,6 +23,6 @@ mkdir "$source/debian"
 printf 'Source: %s\n\nPackage: %s\nArchitecture: amd64\n' "$name" "$name" > "$source/debian/control"
 depends=$(cd "$source" && dpkg-shlibdeps -O "$root/usr/bin/comms-hub" | sed -n 's/^shlibs:Depends=//p')
 [ -n "$depends" ]
-# Loaded at run time, so nothing in the program names them: the X11 and Wayland plug-ins and the SVG icons.
+# Loaded at run time, so nothing in the program names them: the X11 and Wayland plug-ins, the SVG icons and WebP pictures.
 make_deb "$root" "$out/${name}_${version}_${release_ID}${release_VERSION_ID}_amd64.deb" "$version~$release_ID$release_VERSION_ID" \
-    "$depends, qt6-qpa-plugins, qt6-wayland, qt6-svg-plugins"
+    "$depends, qt6-qpa-plugins, qt6-wayland, qt6-svg-plugins, qt6-image-formats-plugins"

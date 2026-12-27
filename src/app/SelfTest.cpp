@@ -16,6 +16,7 @@
 #include <QEventLoop>
 #include <QFile>
 #include <QHostAddress>
+#include <QImageReader>
 #include <QPushButton>
 #include <QTcpServer>
 #include <QTcpSocket>
@@ -63,6 +64,7 @@ constexpr char PageHtml[] = R"html(<!doctype html>
 "use strict";
 const app = new URLSearchParams(location.search).get("app");
 const editor = document.getElementById("editor");
+const allowed = Notification.permission; // As pages read it: once, while they load.
 const report = (key, value) => fetch("/report?" + new URLSearchParams({ app, key, value }), { cache: "no-store" });
 const session = () => document.cookie + "|" + (localStorage.getItem("hub") ?? "");
 const follow = (href, download) => {
@@ -94,6 +96,7 @@ const commands = {
         const popup = window.open("/popup?app=" + app, "_blank", "width=420,height=320");
         report("popup", popup ? "opened" : "refused");
     },
+    allowed: () => report("allowed", allowed),
     permit: async () => { report("permission", await Notification.requestPermission()); },
     notify: () => { window.sample = new Notification("Self-test", { body: "Sample" }); },
     mail: () => { location.href = "mailto:self-test@example.invalid"; },
@@ -332,6 +335,7 @@ private:
     bool processesGone(const QSet<qint64>& processes);
     void notePages();
 
+    QString readsPictures();
     QString startApp();
     QString isolatesSessions();
     QString asksThePage();
@@ -423,6 +427,18 @@ void SelfTest::check(const QString& name, Check step)
 }
 
 // ------------------------------------------------------------------------------------------------------------ checks
+
+QString SelfTest::readsPictures()
+{
+    // What the "Choose an icon" box offers. Each comes from a plug-in that a package can forget.
+    const QList<QByteArray> known = QImageReader::supportedImageFormats();
+    QStringList missing;
+    for (const char* format : { "png", "jpeg", "gif", "webp", "ico", "svg" })
+    {
+        if (!known.contains(format)) { missing.append(QLatin1StringView(format)); }
+    }
+    return missing.isEmpty() ? QString() : u"Qt's plug-ins for these are missing: "_s + missing.join(u", "_s);
+}
 
 QString SelfTest::startApp()
 {
@@ -629,7 +645,9 @@ QString SelfTest::sleepsAndWakes()
     const std::optional<QString> session = hear(m_a, u"loaded"_s);
     if (!session) { return u"the app did not wake up"_s; }
     notePages();
-    return *session == "hub=%1|%1"_L1.arg(m_a) ? QString() : u"the sign-in was lost: \"%1\""_s.arg(*session);
+    if (*session != "hub=%1|%1"_L1.arg(m_a)) { return u"the sign-in was lost: \"%1\""_s.arg(*session); }
+    const QString allowed = ask(m_a, "allowed", u"allowed"_s).value_or(u"no answer"_s);
+    return allowed == "granted"_L1 ? QString() : u"its permission to notify was lost: \"%1\""_s.arg(allowed);
 }
 
 QString SelfTest::survivesCycles()
@@ -679,8 +697,10 @@ int SelfTest::run()
 
     WindowHider hider;
     qApp->installEventFilter(&hider);
+    check(u"pictures of every offered kind can be read"_s, &SelfTest::readsPictures);
+    const int failuresBefore = m_failures;
     check(u"a page loads"_s, &SelfTest::startApp);
-    if (m_failures == 0)
+    if (m_failures == failuresBefore)
     {
         check(u"two apps at one address have separate sessions"_s, &SelfTest::isolatesSessions);
         check(u"drafts and unsaved changes are noticed"_s, &SelfTest::asksThePage);

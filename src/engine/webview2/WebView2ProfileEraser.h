@@ -35,6 +35,7 @@ private:
     void release();
 
     const std::shared_ptr<Runtime> m_runtime;
+    std::shared_ptr<Browser> m_browser; ///< Held while the hidden page is open.
     const QString m_profile;
     std::function<void(bool)> m_done;
     QTimer m_timeout;

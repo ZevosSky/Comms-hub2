@@ -100,7 +100,8 @@ QString Downloads::choosePath(QObject* page, const Source& source, const QString
         dialog->setFileMode(QFileDialog::AnyFile);
         dialog->setDirectory(target);
         dialog->selectFile(QFileInfo(free).fileName());
-        const bool accepted = dialog->exec() == QDialog::Accepted;
+        m_cancelled = false;
+        const bool accepted = dialog->exec() == QDialog::Accepted && self && !m_cancelled;
         // While the box was open the page, its window or the whole app may have gone.
         if (!dialog) { return {}; }
         const QStringList files = accepted ? dialog->selectedFiles() : QStringList();
@@ -119,6 +120,7 @@ void Downloads::finished(const QString& path)
 
 void Downloads::cancelDialog()
 {
+    m_cancelled = true;
     if (m_dialog) { m_dialog->reject(); }
 }
 

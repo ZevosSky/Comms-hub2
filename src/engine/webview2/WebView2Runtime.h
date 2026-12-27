@@ -1,7 +1,8 @@
 /**
  * @file WebView2Runtime.h
- * @brief The one browser environment of this process: finds the installed runtime, creates the environment, opens
- *        controllers in named profiles, closes them, and knows which process serves which page.
+ * @brief The browser environment of this process: finds the installed runtime, creates the environment, opens
+ *        controllers in named profiles, closes them, moves to a new version when Edge was updated, and knows which
+ *        process serves which page.
  */
 #pragma once
 
@@ -12,6 +13,7 @@
 #include <QList>
 #include <QObject>
 #include <QString>
+#include <QTimer>
 
 #include <memory>
 #include <optional>
@@ -48,6 +50,18 @@ private:
     const HRESULT m_result;
 };
 
+/**
+ * One browser environment. Everything with a page in it holds it, so an environment that only the Runtime still holds is
+ * not in use. It stays on the version of Edge it was made with.
+ */
+struct Browser
+{
+    ComPtr<ICoreWebView2Environment10> environment;
+    bool running = false;  ///< Its process may be running. The data folder is free for another version only when it is not.
+    bool outdated = false; ///< Edge has installed a newer version since.
+    Subscriptions events;
+};
+
 class Runtime final : public QObject
 {
     Q_OBJECT
@@ -62,19 +76,26 @@ public:
 
     /** Starts creating the environment unless one exists or is on its way. Answers with one of the two signals. */
     void requestEnvironment();
-    bool hasEnvironment() const noexcept { return static_cast<bool>(m_environment); }
-    ICoreWebView2Environment10* environment() const noexcept { return m_environment.get(); }
+    bool hasEnvironment() const noexcept { return static_cast<bool>(m_browser); }
+    std::shared_ptr<Browser> browser() const noexcept { return m_browser; } ///< The one for new pages, or null.
     QString version() const { return m_version; }
 
-    /** Forgets a broken environment (its browser process died, or the runtime was updated), unless it was replaced
-     *  already: every page of a dead browser process reports it, and only the first report may count. */
-    void discardEnvironment(const ICoreWebView2Environment10* broken);
+    /** Forgets an environment whose browser process died, unless it was replaced already: every page of a dead browser
+     *  process reports it, and only the first report may count. */
+    void discardEnvironment(const std::shared_ptr<Browser>& broken);
+    /** Something did not work in it. Forgets it too, unless other pages live in it: theirs clearly works. */
+    void discardUnusedEnvironment();
+
+    bool isOutdated() const noexcept { return m_browser && m_browser->outdated; }
+    /** Leaves an outdated environment. The next one comes when the old browser process has ended, not before: two
+     *  versions cannot share the data folder. Every page in the old one has to be closed. */
+    void leaveOutdated();
 
     /**
      * Opens a hidden controller in the named profile, parented to the parking window. Fails instead of falling back
      * to Edge's default profile, which every app would then share.
      */
-    HRESULT createController(const QString& profile, ControllerHandler* completed);
+    HRESULT createController(Browser& browser, const QString& profile, ControllerHandler* completed);
 
     /** A hidden window that holds controllers while they have no visible home. */
     HWND parkingWindow() const noexcept { return m_parking; }
@@ -92,9 +113,14 @@ public:
 signals:
     void environmentReady();
     void environmentFailed(const QString& message);
+    void outdated(); ///< A newer Edge is installed while pages are open in the old one.
 
 private:
     void onEnvironment(HRESULT result, ICoreWebView2Environment* environment);
+    void onNewVersion(Browser& browser);
+    void onProcessEnded(Browser& browser);
+    void finishLeaving();
+    void forgetEnvironment();
     void fail(const QString& message);
     void closeRetired();
     void refreshProcesses();
@@ -105,7 +131,9 @@ private:
     const LoaderApi m_loader;
     const QString m_userDataFolder;
     HWND m_parking = nullptr;
-    ComPtr<ICoreWebView2Environment10> m_environment;
+    std::shared_ptr<Browser> m_browser;
+    std::shared_ptr<Browser> m_leaving; ///< Outdated, and its process is still ending. Meanwhile there is no m_browser.
+    QTimer m_leaveTimeout;
     QString m_version;
     bool m_starting = false;
     QElapsedTimer m_startedAt;

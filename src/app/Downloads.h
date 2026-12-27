@@ -57,6 +57,7 @@ private:
     QString m_folder;
     QSet<QString> m_reserved; ///< Names promised to downloads that have not created their file yet.
     QPointer<QFileDialog> m_dialog;
+    bool m_cancelled = false; ///< cancelDialog() closed it, whatever the box says: Windows' own can report a yes then.
     RateLimiter m_starts { 30, 60000 };
 };
 

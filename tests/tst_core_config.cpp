@@ -758,6 +758,8 @@ private slots:
         QTest::newRow("small") << encoded(plain(20, 10, Qt::blue), "PNG") << QSize(20, 10);
         QTest::newRow("extreme shape") << encoded(plain(3000, 1, Qt::blue), "PNG") << QSize(256, 1);
         QTest::newRow("svg") << svg("<rect width='64' height='64' fill='blue'/>") << QSize(256, 256);
+        // Fails without Qt's extra module "imageformats", which the app needs as well.
+        QTest::newRow("webp") << QByteArray::fromBase64("UklGRjoAAABXRUJQVlA4TC4AAAAvD8ABADegkG0EaP6YJ/JKDIpANtkR8odt/hM3NAdBts1UxjKW+4NcIKL/aeML") << QSize(16, 8);
 
         QByteArray icon; // Two sizes, the small red one first.
         QDataStream out(&icon, QIODevice::WriteOnly);

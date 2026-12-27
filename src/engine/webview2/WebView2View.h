@@ -26,6 +26,7 @@ namespace hub::webview2
 /** A window.open() that Edge is holding until a view is ready to become the new window. */
 struct HeldWindow
 {
+    std::shared_ptr<Browser> browser; ///< The opener's. Edge accepts no page from another environment.
     ComPtr<ICoreWebView2NewWindowRequestedEventArgs> args;
     std::shared_ptr<PendingDecision> decision;
 };
@@ -112,6 +113,7 @@ private:
     void navigate(const QUrl& url);
     bool startedByApp(ICoreWebView2NavigationStartingEventArgs* args, const QUrl& target, UINT64 id);
     void onNavigationStarting(ICoreWebView2NavigationStartingEventArgs* args);
+    void offerNotifications(const QUrl& destination);
     void onFrameNavigationStarting(ICoreWebView2NavigationStartingEventArgs* args);
     void onContentLoading(ICoreWebView2ContentLoadingEventArgs* args);
     void onNavigationCompleted(ICoreWebView2NavigationCompletedEventArgs* args);
@@ -148,11 +150,12 @@ private:
     const std::shared_ptr<Runtime> m_runtime;
     const QString m_profile;
     const QString m_userAgent;
+    const bool m_builtIn;             ///< Its address never changes, and it may share its profile.
     WebViewDelegate& m_delegate;
     QPointer<Host> m_host;            ///< Owned: deleted by us, unless a window that still held it was destroyed first.
     std::unique_ptr<Host> m_fullScreen; ///< Exists only while the page shows an element in full screen.
 
-    ComPtr<ICoreWebView2Environment10> m_environment;
+    std::shared_ptr<Browser> m_browser;
     ComPtr<ICoreWebView2Controller3> m_controller;
     ComPtr<ICoreWebView2_14> m_page;  ///< Set together with m_controller.
     ComPtr<ICoreWebView2Find> m_find;

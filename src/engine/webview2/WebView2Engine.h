@@ -22,17 +22,23 @@ class WebView2Engine final : public Engine
     Q_OBJECT
 
 public:
-    explicit WebView2Engine(std::shared_ptr<Runtime> runtime) : m_runtime(std::move(runtime)), m_version(m_runtime->version()) {}
+    WebView2Engine(std::shared_ptr<Runtime> runtime, const QString& profileRoot);
 
     QString description() const override;
     std::unique_ptr<WebView> createView(const Service& service, WebViewDelegate& delegate) override;
     void releaseProfile(const QString& serviceId) override;
     void deleteProfileData(const QString& serviceId, std::function<void(bool)> done) override;
     QList<qint64> sharedProcessIds() const override;
+    bool isOutdated() const override { return m_runtime->isOutdated(); }
+    void restart() override { m_runtime->leaveOutdated(); }
 
 private:
+    void eraseProfile(const QString& name, std::function<void(bool)> done);
+    void saveUnfinished() const;
+
     const std::shared_ptr<Runtime> m_runtime; ///< Shared with the views. The last one to go closes the browser.
-    const QString m_version;
+    const QString m_unfinishedFile;
+    QStringList m_unfinished; ///< Profiles to delete until Edge confirms it. On disk too, for when the app ends before.
     std::vector<std::unique_ptr<ProfileEraser>> m_erasers;
 };
 

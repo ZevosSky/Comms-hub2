@@ -11,9 +11,11 @@ import subprocess
 import sys
 from pathlib import Path
 
+# All of them are needed. Without one the program still starts, and something small stops working without a word.
 PLUGINS = {
     "platforms": ["qwindows"], "styles": ["qmodernwindowsstyle"], "tls": ["qschannelbackend"],
-    "imageformats": ["qsvg", "qgif", "qico", "qjpeg"], "iconengines": ["qsvgicon"], "networkinformation": ["qnetworklistmanager"],
+    "imageformats": ["qsvg", "qgif", "qico", "qjpeg", "qwebp"],  # qwebp is in Qt's extra module qtimageformats.
+    "iconengines": ["qsvgicon"], "networkinformation": ["qnetworklistmanager"],
 }
 
 
@@ -30,15 +32,10 @@ def main():
     folders = [qt / "bin", *(Path(a) for a in sys.argv[6:])]
     if out.exists():
         sys.exit(f"{out} already exists")
-    out.mkdir(parents=True)
     files = {exe: "comms-hub.exe", sdk / "build/native/x64/WebView2Loader.dll": "WebView2Loader.dll"}
-    for kind, names in PLUGINS.items():
-        for name in names:
-            plugin = qt / "plugins" / kind / f"{name}.dll"
-            if plugin.exists():
-                files[plugin] = f"plugins/{kind}/{name}.dll"
-            elif kind in ("platforms", "tls", "iconengines"):
-                sys.exit(f"{plugin} is missing")
+    files |= {qt / "plugins" / kind / f"{name}.dll": f"plugins/{kind}/{name}.dll" for kind, names in PLUGINS.items() for name in names}
+    if missing := [str(f) for f in files if not f.exists()]:
+        sys.exit("Missing: " + ", ".join(missing))
     todo, seen = list(files), set()
     while todo:
         for name in imports(todo.pop()):
@@ -56,7 +53,8 @@ def main():
     (out / "THIRD-PARTY.md").write_text(
         "# Third-party software in this package\n\n"
         "| Part | License | Source |\n| --- | --- | --- |\n"
-        "| Qt 6 (Core, Gui, Widgets, Network, Svg) | LGPL-3.0-only | https://download.qt.io |\n"
+        "| Qt 6 (Core, Gui, Widgets, Network, Svg, Image Formats) | LGPL-3.0-only | https://download.qt.io |\n"
+        "| libwebp, inside qwebp.dll | BSD-3-Clause | https://chromium.googlesource.com/webm/libwebp |\n"
         "| WebView2Loader.dll | Microsoft WebView2 SDK license (BSD-style) | https://www.nuget.org/packages/Microsoft.Web.WebView2 |\n\n"
         "Qt is linked dynamically. You may replace the Qt DLLs with your own build of the same version.\n")
 

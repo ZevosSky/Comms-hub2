@@ -62,6 +62,11 @@ public:
     /** False when refused: the selected app, not loaded, or popups open without `force`. */
     bool sleep(const QString& id, bool force = false);
     void retryFailed();                             ///< Network came back, or the PC woke up.
+    /**
+     * Closes every page, runs `between`, and opens the same ones again, each where it was. False, and nothing happens,
+     * while one of them is in a call, plays sound or has a pop-out. What only the page knows has to be asked before.
+     */
+    bool reopenPages(const std::function<void()>& between);
 
     void protectCapture(const QString& id);         ///< Camera, microphone or screen was just granted.
     void popupOpened(const QString& id);

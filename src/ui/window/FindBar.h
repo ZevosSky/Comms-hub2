@@ -14,12 +14,26 @@
 namespace hub
 {
 
+/** What a theme may set, in pixels. As it stands here it is the default's. */
+struct FindBarLook
+{
+    int field = 0;                                          ///< Height of the field. 0: as every field.
+    bool ringInside = false;                                ///< The field begins at the very edge.
+    QMargins margins { 6, 0, 8, 0 };                        ///< From the grounds of the field and the signs.
+    int count = 112;                                        ///< Least width of "3 of 12", with its margins.
+    QMargins countMargins { 12, 0, 12, 0 };
+    QSize sign { 32, 32 };
+    int beforeSigns = 2;
+    int signGap = 2;
+    int beforeClose = 10;
+};
+
 class FindBar : public FindBarView
 {
     Q_OBJECT
 
 public:
-    explicit FindBar(QWidget* parent);
+    FindBar(const FindBarLook& look, QWidget* parent);
     void setAppName(const QString& name) override;
     void setResult(int active, int total) override;
     QString text() const override { return m_input->text(); }

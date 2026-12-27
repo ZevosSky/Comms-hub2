@@ -33,9 +33,9 @@ public:
     explicit Probe(const Setting& setting) : Theme(setting)
     {
         ++alive;
-        m_colours = { .frame = 0x204060, .group = 0x305070, .chosen = 0x406080, .field = 0x102030, .ink = 0xffffff, .quiet = 0xd0d8e0, .onInk = 0x102030,
-                      .key = 0x406080, .keyOver = 0x507090, .keyDown = 0x6080a0, .over = 0x355575, .off = 0x506070, .offKnob = 0xa0b0c0,
-                      .red = 0xc02020, .onRed = 0xffffff, .bad = 0xffb0b0, .closeOver = 0xc02020 };
+        m_colours = { .frame = 0x204060, .group = 0x305070, .chosen = 0x406080, .picked = 0x406080, .field = 0x102030, .ink = 0xffffff, .quiet = 0xd0d8e0, .value = 0xffffff, .onInk = 0x102030,
+                      .key = 0x406080, .keyOver = 0x507090, .keyDown = 0x6080a0, .over = 0x355575, .thumb = 0x507090, .track = 0x406080, .off = 0x506070, .offKnob = 0xa0b0c0,
+                      .red = 0xc02020, .onRed = 0xffffff, .alarm = 0xc02020, .onAlarm = 0xffffff, .bad = 0xffb0b0, .closeOver = 0xc02020 };
         m_measures.titleBar = 40;
         m_measures.rail = 64;
         m_measures.panel = 380;
@@ -140,6 +140,7 @@ private slots:
         for (const QColor& ground : { c.frame, c.group, c.chosen, c.field }) { QVERIFY2(contrast(c.quiet, ground) >= 4.5, qPrintable(ground.name())); }
         for (const QColor& ground : { c.frame, c.group, c.chosen }) { QVERIFY2(contrast(c.bad, ground) >= 4.5, qPrintable(ground.name())); }
         QVERIFY(contrast(c.onRed, c.red) >= 4.5);
+        QVERIFY(contrast(c.onAlarm, c.alarm) >= 4.5);
         QVERIFY(contrast(c.onInk, c.ink) >= 4.5);
         // What Qt draws itself follows as well.
         QCOMPARE(QApplication::palette().color(QPalette::WindowText), c.ink);

@@ -18,9 +18,11 @@ class QPainter;
 namespace hub
 {
 
-enum class Glyph { None, Back, Forward, Home, Reload, Search, Close, Up, Down, Minus, Expand, Corner, Plus, Moon, Dock,
-                   Settings, Check, Edit, External, Alert, Brand };
+/** Up and Down are angles: something goes on there. Previous and Next step by one: arrows in some themes. */
+enum class Glyph { None, Back, Forward, Home, Reload, Search, Close, Up, Down, Previous, Next, Minus, Expand, Collapse, Corner, Plus, Moon, Dock,
+                   Settings, Check, Edit, External, Hide, Show, Trash, Send, Sync, Download, Picture, Undo, Alert, Brand };
 
+/** Its lines are as wide as the theme says. */
 void drawGlyph(QPainter& painter, Glyph glyph, const QRectF& rect, const QColor& color);
 
 /** An app's icon, `size` logical pixels square, in the shape and strength the look says. */

@@ -40,13 +40,16 @@ QByteArray glyphBody(Glyph glyph)
     case Glyph::Search: return R"(<circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/>)";
     case Glyph::Close: return R"(<path d="M6 6l12 12M18 6L6 18"/>)";
     case Glyph::Up: return R"(<path d="M6 15l6-6 6 6"/>)";
+    case Glyph::Previous: return R"(<path d="M12 19.5V5M6 11l6-6 6 6"/>)";
+    case Glyph::Next: return R"(<path d="M12 4.5V19M6 13l6 6 6-6"/>)";
     case Glyph::Down: return R"(<path d="M6 9l6 6 6-6"/>)";
     case Glyph::Minus: return R"(<path d="M5 12h14"/>)";
     case Glyph::Expand: return R"(<path d="M4 9V4h5"/><path d="M20 15v5h-5"/><path d="M4 4l6 6"/><path d="M20 20l-6-6"/>)";
+    case Glyph::Collapse: return R"(<path d="M20 4l-6.5 6.5M13.5 5.5v5h5M4 20l6.5-6.5M10.5 18.5v-5h-5"/>)";
     case Glyph::Corner: return R"(<rect x="4" y="4" width="16" height="16" rx="3"/><path d="M13 17h4v-4"/>)";
     case Glyph::Plus: return R"(<path d="M12 5v14M5 12h14"/>)";
     case Glyph::Moon: return R"(<path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/>)";
-    case Glyph::Dock: return R"(<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/>)";
+    case Glyph::Dock: return R"(<rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M9.5 4.5v15"/>)";
     case Glyph::Settings:
         return R"(<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06)"
                R"(a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 )"
@@ -58,6 +61,19 @@ QByteArray glyphBody(Glyph glyph)
     case Glyph::Edit: return R"(<path d="M4 20l1-4.5L16 4.5l3.5 3.5L8.5 19z"/><path d="M13.5 7l3.5 3.5"/>)";
     case Glyph::External:
         return R"(<path d="M14 4h6v6"/><path d="M20 4l-8.5 8.5"/><path d="M18 14v4.5a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 4 18.5v-11A1.5 1.5 0 0 1 5.5 6H10"/>)";
+    case Glyph::Hide:
+        return R"(<path d="M9.9 5.4A9.6 9.6 0 0 1 12 5.2c4.6 0 8 3.6 9.3 6.8a12 12 0 0 1-2.6 3.8"/>)"
+               R"(<path d="M6.3 7.2A12.3 12.3 0 0 0 2.7 12c1.3 3.2 4.7 6.8 9.3 6.8a9.5 9.5 0 0 0 4.7-1.2"/><path d="M4 4l16 16"/>)";
+    case Glyph::Show:
+        return R"(<path d="M2.7 12C4 8.8 7.4 5.2 12 5.2s8 3.6 9.3 6.8c-1.3 3.2-4.7 6.8-9.3 6.8S4 15.2 2.7 12z"/><circle cx="12" cy="12" r="2.9"/>)";
+    case Glyph::Trash: return R"(<path d="M4.5 7h15M9.5 7V4.5h5V7M6.5 7l1 13h9l1-13"/>)";
+    case Glyph::Send: return R"(<path d="M20.5 3.5L3.5 10.3l6.7 3.5 3.5 6.7zM20.5 3.5L10.2 13.8"/>)";
+    case Glyph::Sync:
+        return R"(<path d="M4.3 10.5A8 8 0 0 1 18.7 7.7M19.7 13.5A8 8 0 0 1 5.3 16.3"/><path d="M19.2 3.7v4.3h-4.3M4.8 20.3V16h4.3"/>)";
+    case Glyph::Download: return R"(<path d="M12 4v11M7 10.5l5 5 5-5M5 20h14"/>)";
+    case Glyph::Picture:
+        return R"(<rect x="3.5" y="5" width="17" height="14" rx="2.5"/><path d="M4 16l4.5-4 4 3.5 3-2.5 4.5 4"/><circle cx="15.5" cy="9.3" r="1.2"/>)";
+    case Glyph::Undo: return R"(<path d="M9 5L4.5 9.5 9 14M4.5 9.5H14a5 5 0 0 1 0 10H9.5"/>)";
     case Glyph::Alert: return R"(<path d="M12 5v9"/><path d="M12 18.4v.1"/>)";
     case Glyph::Brand:
         return R"svg(<g transform="scale(0.375)" stroke-width="4"><path d="M20 32h10M30 12v40M30 12h8M30 25.33h8M30 38.67h8M30 52h8"/>)svg"
@@ -67,11 +83,12 @@ QByteArray glyphBody(Glyph glyph)
     return {};
 }
 
-QByteArray glyphSvg(Glyph glyph, const QColor& color)
+/** `line` is in units of the drawing, 24 to a side. */
+QByteArray glyphSvg(Glyph glyph, const QColor& color, double line)
 {
-    QByteArray svg = R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="COLOR" stroke-width="1.6" )"
+    QByteArray svg = R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="COLOR" stroke-width="WIDTH" )"
                      R"(stroke-linecap="round" stroke-linejoin="round">)" + glyphBody(glyph) + "</svg>";
-    return svg.replace("COLOR", color.name(QColor::HexRgb).toLatin1());
+    return svg.replace("COLOR", color.name(QColor::HexRgb).toLatin1()).replace("WIDTH", QByteArray::number(line, 'f', 3));
 }
 
 /** The rectangle that covers a square of `pixels` while keeping the source's proportions. */
@@ -208,13 +225,16 @@ QImage loadPicture(const QString& path, int pixels)
 void drawGlyph(QPainter& painter, Glyph glyph, const QRectF& rect, const QColor& color)
 {
     if (glyph == Glyph::None || rect.isEmpty()) { return; }
+    if (!theme::measures().arrows) { glyph = glyph == Glyph::Previous ? Glyph::Up : glyph == Glyph::Next ? Glyph::Down : glyph; }
     const qreal ratio = painter.device() ? painter.device()->devicePixelRatio() : 1.0;
     const int pixels = std::max(1, qCeil(rect.width() * ratio));
-    const QString key = QStringLiteral("hub:glyph:%1:%2:%3").arg(static_cast<int>(glyph)).arg(color.rgb()).arg(pixels);
+    const double width = theme::measures().glyphLine;
+    const double line = width > 0.0 ? width * 24.0 / rect.width() : 1.6;
+    const QString key = QStringLiteral("hub:glyph:%1:%2:%3:%4").arg(static_cast<int>(glyph)).arg(color.rgb()).arg(pixels).arg(qRound(line * 1000));
     QPixmap pixmap;
     if (!QPixmapCache::find(key, &pixmap))
     {
-        pixmap = QPixmap::fromImage(renderSvg(glyphSvg(glyph, color), pixels));
+        pixmap = QPixmap::fromImage(renderSvg(glyphSvg(glyph, color, line), pixels));
         QPixmapCache::insert(key, pixmap);
     }
     painter.save();

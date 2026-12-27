@@ -18,35 +18,34 @@ namespace
 constexpr int SearchDelayMs = 180;
 }
 
-FindBar::FindBar(QWidget* parent) : FindBarView(parent)
+FindBar::FindBar(const FindBarLook& look, QWidget* parent) : FindBarView(parent)
 {
-    m_input = new Input(this);
+    m_input = new Input(this, look.field, look.ringInside);
     m_input->setMaxLength(500);
     m_input->setMaximumWidth(theme::current().measure(280) + 2 * Input::Ring);
     m_input->setMinimumWidth(120);
     m_input->installEventFilter(this);
     m_count = new Label(Text::Body, &Colours::quiet, this, false, Label::Fit::Cut);
-    m_count->setMinimumWidth(theme::current().measure(112));
-    m_count->setContentsMargins(12, 0, 12, 0);
-    const QSize sign(32, 32);
-    m_previous = new SignButton(Glyph::Up, QStringLiteral("Previous match"), QStringLiteral("Previous (Shift+Enter)"), this, sign, 16);
-    m_next = new SignButton(Glyph::Down, QStringLiteral("Next match"), QStringLiteral("Next (Enter)"), this, sign, 16);
-    auto* close = new SignButton(Glyph::Close, QStringLiteral("Close find bar"), QStringLiteral("Close (Esc)"), this, sign, 16);
+    m_count->setMinimumWidth(theme::current().measure(look.count));
+    m_count->setContentsMargins(look.countMargins);
+    m_previous = new SignButton(Glyph::Previous, QStringLiteral("Previous match"), QStringLiteral("Previous (Shift+Enter)"), this, look.sign, 16);
+    m_next = new SignButton(Glyph::Next, QStringLiteral("Next match"), QStringLiteral("Next (Enter)"), this, look.sign, 16);
+    auto* close = new SignButton(Glyph::Close, QStringLiteral("Close find bar"), QStringLiteral("Close (Esc)"), this, look.sign, 16);
     m_previous->setEnabled(false);
     m_next->setEnabled(false);
     m_signs = { m_previous, m_next, close };
     for (SignButton* button : std::as_const(m_signs)) { button->setRingAround(); }
 
     auto* layout = new QHBoxLayout(this);
-    layout->setContentsMargins(6 - Input::Ring, 0, 8, 0);
+    layout->setContentsMargins(look.margins - QMargins(m_input->room(), 0, 0, 0));
     layout->setSpacing(0);
     layout->addWidget(m_input, 1);
     layout->addWidget(m_count);
-    layout->addSpacing(2);
+    layout->addSpacing(look.beforeSigns);
     layout->addWidget(m_previous);
-    layout->addSpacing(2);
+    layout->addSpacing(look.signGap);
     layout->addWidget(m_next);
-    layout->addSpacing(10);
+    layout->addSpacing(look.beforeClose);
     layout->addWidget(close);
     layout->addStretch(1);
     layout->setStretch(0, 100);
@@ -109,7 +108,7 @@ void FindBar::setResult(int active, int total)
 void FindBar::paintEvent(QPaintEvent*)
 {
     QPainter painter(this);
-    painter.fillRect(rect(), theme::colours().group);
+    painter.fillRect(rect(), theme::current().findsOnSheet() ? theme::colours().group : theme::colours().frame);
     for (const SignButton* button : std::as_const(m_signs)) { button->paintRing(painter); }
 }
 

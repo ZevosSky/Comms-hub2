@@ -214,8 +214,10 @@ private slots:
     void reopeningKeepsEveryPlaceAndHasAMomentWithoutPages();
     void reopeningIsRefusedWhileAPageIsBusy();
 
+    void lockedAppsOpenNothingAndStartAnew();
     void disablingAndRemovingRelease();
     void aFailingFactoryWaitsForTheUser();
+    void theStateSaysWhetherAFailedPageIsTriedAgain();
     void anInvalidAddressIsNeverLoaded();
 
     void aViewSurvivesItsOwnSignals();
@@ -1665,6 +1667,40 @@ void LifecycleTest::reopeningIsRefusedWhileAPageIsBusy()
     QCOMPARE(h.manager->loadedIds(), QStringList { u"b"_s });
 }
 
+void LifecycleTest::lockedAppsOpenNothingAndStartAnew()
+{
+    Harness h({ makeService(u"a"_s), makeService(u"b"_s, Home, true), makeService(u"c"_s), makeService(u"d"_s) });
+    h.select(u"c"_s);
+    h.select(u"a"_s);
+    h.view(u"a"_s)->reportCommit(QUrl(u"https://mail.example.com/thread/42"_s));
+    h.view(u"b"_s)->reportCrash(u"crashed"_s); // Its retry is on the way.
+    const QStringList ids { u"a"_s, u"b"_s, u"c"_s, u"gone"_s };
+    h.manager->lock(ids);
+    Harness::pump();
+    QCOMPARE(h.views.live, 0);
+    QCOMPARE(h.idleProfiles.size(), 3); // Nothing holds their profiles any more.
+
+    h.select(u"b"_s);
+    h.select(u"d"_s);
+    h.select(u"a"_s);
+    h.manager->reload(u"b"_s, false);
+    h.manager->reloadActive(true);
+    h.manager->goHome();
+    h.manager->retryFailed();
+    h.advance(20 * Minute);
+    QVERIFY(h.manager->reopenPages([] {}));
+    Harness::pump();
+    QCOMPARE(h.manager->loadedIds(), QStringList()); // "d" was not locked, and sleeps by now.
+    QCOMPARE(h.created.size(), 4);
+    QCOMPARE(h.status(u"c"_s), ServiceStatus::Unloaded);
+
+    h.manager->unlock(ids);
+    Harness::pump();
+    QCOMPARE(h.manager->loadedIds(), (QStringList { u"a"_s, u"b"_s }));
+    QCOMPARE(h.view(u"a"_s)->loads, QList<QUrl> { Home });
+    QCOMPARE(h.manager->activeView(), h.manager->view(u"a"_s));
+}
+
 void LifecycleTest::disablingAndRemovingRelease()
 {
     Harness h({ makeService(u"a"_s), makeService(u"b"_s, Home, true), makeService(u"c"_s, Home, true) });
@@ -1712,6 +1748,24 @@ void LifecycleTest::aFailingFactoryWaitsForTheUser()
     h.manager->reloadActive(false);
     QCOMPARE(h.factoryCalls, 3);
     QVERIFY(h.manager->activeView());
+}
+
+void LifecycleTest::theStateSaysWhetherAFailedPageIsTriedAgain()
+{
+    Harness h({ makeService(u"b"_s), makeService(u"a"_s, Home, true) });
+    QVERIFY(!h.manager->state(u"a"_s).givenUp);
+    h.view(u"a"_s)->reportFailure(LoadFailure::Network, u"offline"_s);
+    QVERIFY(!h.manager->state(u"a"_s).givenUp);
+    h.advance(5 * Second);
+    for (int crash = 1; crash <= 4; ++crash)
+    {
+        h.view(u"a"_s)->reportCommit(Home);
+        h.view(u"a"_s)->reportCrash(u"crashed"_s);
+        QCOMPARE(h.manager->state(u"a"_s).givenUp, crash == 4);
+        h.advance(1 * Minute);
+    }
+    h.select(u"a"_s);
+    QVERIFY(!h.manager->state(u"a"_s).givenUp);
 }
 
 void LifecycleTest::anInvalidAddressIsNeverLoaded()

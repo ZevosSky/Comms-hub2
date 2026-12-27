@@ -110,8 +110,11 @@ public:
     PopupWindow(std::unique_ptr<WebView> view, const QString& serviceName, const QIcon& icon, const QRect& bounds);
     ~PopupWindow() override;
     WebView* view() const;
+    void closeNow();                          ///< Without asking anybody.
 
 signals:
+    /** The user wants it closed. Whoever listens decides, with closeNow(); with nobody listening it just closes. */
+    void closeRequested();
     void closed();
 
 protected:

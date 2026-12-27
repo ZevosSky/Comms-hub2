@@ -28,6 +28,7 @@ private slots:
     void appsAreIndependent();
     void floodIsIgnored();
     void forgetDropsEverything();
+    void aTrayClickMeansTheLastAlertOnlyWithoutDoubt();
 };
 
 void CoreNotificationsTest::title_data()
@@ -222,6 +223,22 @@ void CoreNotificationsTest::forgetDropsEverything()
     QVERIFY(throttle.takeDueFolds(90000).isEmpty());
     QCOMPARE(throttle.offer(u"gone"_s, 1), Verdict::Show);
     throttle.forget(u"never seen"_s);
+}
+
+void CoreNotificationsTest::aTrayClickMeansTheLastAlertOnlyWithoutDoubt()
+{
+    LastAlert last;
+    QCOMPARE(last.clicked(0), std::nullopt); // Nothing was shown.
+    last.shown(u"teams"_s, 1000);
+    last.shown(u"teams"_s, 2000);
+    QCOMPARE(last.clicked(3000), u"teams"_s);
+    last.shown(u"slack"_s, 4000);
+    QCOMPARE(last.clicked(5000), std::nullopt); // It may be the one of Teams.
+    last.shown(u"teams"_s, 6000);
+    last.shown(u"teams"_s, 13000);
+    QCOMPARE(last.clicked(13500), std::nullopt); // Slack's is not old enough.
+    QCOMPARE(last.clicked(14001), u"teams"_s);
+    QCOMPARE(last.clicked(900000), u"teams"_s);
 }
 
 QTEST_GUILESS_MAIN(CoreNotificationsTest)

@@ -23,7 +23,7 @@ namespace hub::panel
 enum class Verb
 {
     None,
-    Open, Reload, Edit, OpenInBrowser, Hide, Show, Remove, Sleep, ResetPermissions,
+    Open, Reload, Edit, OpenInBrowser, Hide, Show, Remove, Sleep, ResetPermissions, ClearData,
     AppPopups, UnreadCount, StayAwake, TestAlert, Zoom, Move,
     AllPopups, IdleSleep, SleepAfter, Appearance, Theme, SystemTitleBar, DockHeight,
     KeepRunning, AtLogin, InTray, AskDownloads, CheckForUpdates, OpenUpdate

@@ -25,13 +25,16 @@
 #include <QTimer>
 
 #include <functional>
+#include <map>
 #include <memory>
+#include <optional>
 #include <vector>
 
 namespace hub
 {
 
 class ConfigStore;
+class Box;
 class DesktopMotion;
 class Downloads;
 class LinkOpener;
@@ -64,6 +67,7 @@ struct HubOptions
     QUrl updateEndpoint;                     ///< Empty: where the releases are.
     int firstUpdateCheckMs = 15000;
     int updateCheckMs = 24 * 60 * 60 * 1000; ///< Then this often, but only when somebody comes to the app or the PC wakes up.
+    int signedOutMs = 120000;                ///< Renewing a session passes through a sign-in page. Only one that stays means signed out.
 };
 
 class HubApp : public QObject, public HubActions, public WebViewDelegate
@@ -92,6 +96,7 @@ public:
     void reorderServices(const QStringList& ids) override;
     QString saveService(const ServiceDraft& draft) override;
     void removeService(const QString& id, bool deleteData) override;
+    void clearData(const QString& id) override;
     void setServiceEnabled(const QString& id, bool enabled) override;
     void setKeepAlive(const QString& id, bool keepAlive) override;
     void setServiceNotifications(const QString& id, const NotificationSettings& settings) override;
@@ -159,6 +164,36 @@ private:
         qint64 quietUntil = 0; ///< One message for a page that keeps trying.
     };
 
+    /** One page that was asked what it holds. */
+    struct Asked
+    {
+        QPointer<WebView> page; ///< Null: closed before it had answered, so it holds nothing any more.
+        QString serviceId;
+        GuestState guest {};
+    };
+
+    /** Something that is about to close, and what to ask when that would lose something. */
+    struct Leaving
+    {
+        QString key {};                  ///< An app's id, one per window, or empty for the whole program. Asked about once at a time.
+        QString question {};             ///< "Quit Comms Hub?"
+        QString button {};               ///< "Quit"
+        QStringList details {};          ///< Said before what would be lost. With one, the question comes in any case.
+        QList<WebView*> pages {};
+        qsizetype downloads = 0;         ///< That would end with it.
+        QPointer<PopupWindow> window {}; ///< Where to ask. Null: in the main window or the dock.
+        std::function<void()> then {};
+    };
+
+    /** An app that nothing arrives from. The entry goes when it works again. */
+    struct Silence
+    {
+        int failures = 0;                ///< In a row.
+        bool failed = false;             ///< The last thing heard of it.
+        bool told = false;
+        std::optional<qint64> signedOutAt {};
+    };
+
     /** What the rail badge is made of. */
     struct Attention
     {
@@ -186,6 +221,8 @@ private:
     void applyWindowMode(bool hidden);
     void ensureMainWindow();
     void showMainWindow();
+    void goToTaskbar();                      ///< A hidden window without a tray. Hidden again when that comes back.
+    void watchTray();
     void releaseMainWindow();
     void saveMainPlacement();
     void presentPage();
@@ -201,6 +238,7 @@ private:
     void onViewClosing(const QString& id, WebView* view);
     void onServiceState(const QString& id);
     void onSleepRefused(const QString& id, Protection why);
+    void watchSilence(const QString& id);
     void scheduleRender();
     void render();
     void updateAttention();
@@ -227,6 +265,20 @@ private:
     void closePopupSoon(const WebView& view);          ///< Queued: the page is still running its own code.
     void closePopups(const QString& serviceId);
     void sleepClosingPopups(const QString& id);
+
+    // Leaving, see HubAppLeaving.cpp.
+    QList<WebView*> pagesOf(const QString& serviceId) const; ///< Its own page first, then its pop-outs.
+    qsizetype downloadsOf(const QStringList& serviceIds) const;
+    qsizetype downloadsLost(const QStringList& serviceIds) const; ///< The same, where they end with the app's pages.
+    static Protection heldBy(const GuestState& guest);       ///< What a page said it would lose. None also when it said nothing.
+    void askPages(const QList<WebView*>& pages, int answerMs, std::function<void(const QList<Asked>&)> done);
+    void askIfBusy(const Leaving& leaving);
+    void askToClose(PopupWindow& window);
+    void quitNow();
+    void removeNow(const QString& id, bool deleteData);
+    void hideNow(const QString& id);
+    void clearNow(const QString& id);
+    QStringList sharingProfile(const QString& serviceId) const; ///< Every app there is that signs in together with this one.
 
     // A newer engine
     static bool isInUse();                             ///< The user is in one of our windows, or a box is open.
@@ -267,6 +319,9 @@ private:
     qint64 m_memoryShell = -1;
     ToastThrottle m_throttle;
     QSet<QString> m_sleepAsked;             ///< Apps the user asked to put to sleep; the outcome is reported once.
+    std::map<QString, QPointer<Box>> m_leaving; ///< What is being asked about, see Leaving::key. Null: its pages are.
+    QSet<QString> m_clearing;               ///< Profiles that are being deleted. Their apps stay closed until then.
+    QHash<QString, Silence> m_silence;      ///< At most one for each app.
     QPointer<WebView> m_searched;           ///< The page whose find highlight still has to be cleared.
     QPointer<WebView> m_presented;          ///< The page in the window. Null: the shell's own words are there instead.
     QString m_awaited;                      ///< The app whose page those words stand for,
@@ -274,11 +329,13 @@ private:
 
     QTimer m_renderTimer;
     QTimer m_foldTimer;
-    QTimer m_trayGuard;                     ///< Runs while the app is only reachable through the tray.
+    QTimer m_silenceTimer;                  ///< Runs while an app has just come to a sign-in page.
+    QTimer m_trayGuard;                     ///< Runs while the app is only reachable through the tray, and while it waits for one.
     QTimer m_quietTimer;                    ///< Runs while the engine is outdated.
     int m_quietChecks = 0;                  ///< How many in a row found nobody in the app.
     QDateTime m_warnOutdatedAt;
     bool m_startHidden = false;
+    bool m_waitsForTray = false;            ///< The window is in the taskbar only because the tray went away.
     bool m_remindersExplained = false;      ///< Said once per run when a calendar falls asleep by itself.
     bool m_maximizeOnShow = false;
     bool m_updateAsked = false;             ///< The user pressed the button, so the outcome is announced.

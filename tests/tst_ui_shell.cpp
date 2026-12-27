@@ -745,8 +745,8 @@ private slots:
 
         menu = open("slack");
         shell.app.calls.clear();
-        item(menu, QStringLiteral("Hide"))->trigger(); // hidden apps are not kept alive
-        QCOMPARE(shell.app.calls.join(u'|'), QStringLiteral("keepAlive slack 0|enable slack 0"));
+        item(menu, QStringLiteral("Hide"))->trigger(); // One step: the application may ask first.
+        QCOMPARE(shell.app.calls.join(u'|'), QStringLiteral("enable slack 0"));
         menu->close();
 
         menu = open("app-1");

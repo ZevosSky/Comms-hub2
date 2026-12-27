@@ -125,6 +125,7 @@ struct EngineLog
     int liveWhenDeleted = -1;
     bool engineOutlivedViews = false;
     bool reportsOrphanedDownloads = true;
+    QString refused; ///< The app whose pages cannot be created.
     std::function<void(bool)> answerDeletion;
     bool outdated = false;
     int restarts = 0;
@@ -141,6 +142,7 @@ public:
     bool reportsOrphanedDownloads() const override { return m_log.reportsOrphanedDownloads; }
     std::unique_ptr<WebView> createView(const Service& service, WebViewDelegate&) override
     {
+        if (service.id == m_log.refused) { return nullptr; }
         auto page = std::make_unique<Page>(m_log.views, service);
         page->serial = m_log.views.created;
         return page;
@@ -589,6 +591,7 @@ private slots:
     void hiddenStartKnowsAtOnceThatThereIsNoTray();
     void livesInTheTray();
     void aTrayThatGoesAwayBringsTheWindowBack();
+    void aTrayThatReturnsTakesOnlyItsOwnWindowBack();
     void aLateTrayIsUsed();
     void theTitleBarIsOnTheScreen_data();
     void theTitleBarIsOnTheScreen();
@@ -641,6 +644,17 @@ private slots:
     void asksBeforeClosingPopupsForSleep();
     void refusesSleepInACall();
     void refusesSleepWithAnUnsavedPopup();
+    void quittingAsksOnlyWhenSomethingWouldBeLost();
+    void quittingWaitsForNoPage();
+    void aQuestionAboutLeavingComesOnceAndIsSeen();
+    void aFoldedDockUnfoldsToAsk();
+    void noPageCanKeepTheQuestionAway();
+    void closingAPopupAsksForWhatItHolds();
+    void hidingAndRemovingAskForWhatIsOpen();
+    void aNewAddressWaitsForTheAnswer();
+    void clearsTheDataOfABuiltInApp();
+    void saysOnceThatAnAwakeAppWentSilent();
+    void saysNothingAboutAppsNobodyWaitsFor();
     void handlesShortcuts();
     void clearsTheSearchOfAHiddenPage();
     void refusesDockWithoutAWindowSystemForIt();
@@ -1645,6 +1659,57 @@ void TestAppHub::aTrayThatGoesAwayBringsTheWindowBack()
 #endif
 }
 
+void TestAppHub::aTrayThatReturnsTakesOnlyItsOwnWindowBack()
+{
+#ifdef COMMSHUB_DBUS
+    if (QGuiApplication::platformName() != "xcb"_L1 || !QDBusConnection::sessionBus().isConnected()) { QSKIP("needs X11 and the dbus-daemon program"); }
+    // As GNOME does it with every locked screen.
+    QProcess tray;
+    const auto appears = [&tray]() { tray.start(QCoreApplication::applicationFilePath(), { u"--tray"_s }); return tray.waitForReadyRead(10000); };
+    const auto goes = [&tray]() { tray.kill(); return tray.waitForFinished(5000); };
+    QVERIFY(appears());
+    Fixture hub([](HubConfig& config) { config.settings.closeToTray = true; }, true, true, [](HubOptions& options) { options.trayGuardMs = 200; });
+    const MainWindow* window = hub.app->mainWindow();
+    for (int round = 0; round < 2; ++round) // Watched again afterwards.
+    {
+        QVERIFY(!window->isVisible());
+        QVERIFY(goes());
+        QTRY_VERIFY(window->isVisible() && window->isMinimized());
+        QTest::qWait(500);
+        QVERIFY(window->isVisible());
+        QVERIFY(appears());
+        QTRY_VERIFY(!window->isVisible());
+    }
+    // It comes back as a window, not into the taskbar.
+    hub.app->reveal();
+    QTest::qWait(500);
+    QVERIFY(window->isVisible() && !window->isMinimized());
+    hub.app->mainWindow()->close(); // Into the tray again.
+    QTRY_VERIFY(!window->isVisible());
+
+    // Opened in between, it stays, also minimised again by hand.
+    QVERIFY(goes());
+    QTRY_VERIFY(window->isVisible() && window->isMinimized());
+    hub.app->reveal();
+    QTRY_VERIFY(!window->isMinimized());
+    hub.app->mainWindow()->showMinimized();
+    QTRY_VERIFY(window->isMinimized());
+    QVERIFY(appears());
+    QTest::qWait(600);
+    QVERIFY(window->isVisible());
+
+    // Nobody touches a window that is open.
+    hub.app->reveal();
+    QTRY_VERIFY(!window->isMinimized());
+    QTest::qWait(300);
+    QVERIFY(goes());
+    QTest::qWait(500);
+    QVERIFY(window->isVisible() && !window->isMinimized());
+#else
+    QSKIP("built without D-Bus");
+#endif
+}
+
 void TestAppHub::aLateTrayIsUsed()
 {
 #ifdef COMMSHUB_DBUS
@@ -1724,9 +1789,12 @@ void TestAppHub::theEndOfTheSessionEndsTheApp()
         config.settings.closeToTray = true;
     });
     // What Qt makes of the session manager's last word. Every window may refuse a close; this must not depend on them.
+    // Nobody is there to answer either, whatever is lost.
+    hub.page(u"one"_s)->guest = { true, true, 1, true };
     QEvent quit(QEvent::Quit);
     QCoreApplication::sendEvent(qApp, &quit);
-    QTRY_COMPARE(hub.quits, 1);
+    QCOMPARE(hub.quits, 1);
+    QCOMPARE(openQuestions().size(), 0);
 }
 
 void TestAppHub::followsTheLoginItem()
@@ -2889,6 +2957,437 @@ void TestAppHub::refusesSleepWithAnUnsavedPopup()
     QTRY_COMPARE(hub.log.views.unanswered.size(), 1);
     hub.app.reset();
     hub.log.views.unanswered.first()({ true, false, 0, false });
+}
+
+void TestAppHub::quittingAsksOnlyWhenSomethingWouldBeLost()
+{
+    Fixture hub;
+    hub.page(u"one"_s)->reportCommit(OneHome);
+    hub.app->selectService(u"two"_s);
+    QTRY_VERIFY(hub.page(u"two"_s));
+    hub.app->quit();
+    QCOMPARE(openQuestions().size(), 0);
+    QCOMPARE(hub.quits, 1);
+
+    hub.page(u"one"_s)->guest = { true, true, 0, false };
+    hub.page(u"two"_s)->guest = { true, false, 1, true };
+    Page* popup = hub.popup(u"two"_s, QUrl(u"https://two.example.com/call"_s));
+    QVERIFY(popup);
+    popup->guest = { true, false, 1, false };
+    const QString path = hub.app->downloadPath(*hub.page(u"two"_s), u"a.bin"_s);
+    QVERIFY(!path.isEmpty());
+    hub.app->quit();
+    QCOMPARE(openQuestions().size(), 1);
+    const Box* question = openQuestions().first();
+    QCOMPARE(question->text(), u"Quit Comms Hub?"_s);
+    // What cannot come back first, and nothing twice.
+    QCOMPARE(question->detail(), u"two is in a call or sharing.\none holds an unsent message.\nA download is running."_s);
+    QCOMPARE(question->defaultButton()->text(), u"Cancel"_s);
+    QVERIFY(press(u"Cancel"_s));
+    Fixture::settle();
+    QCOMPARE(hub.quits, 1);
+    QCOMPARE(hub.app->popupCount(u"two"_s), 1);
+
+    hub.page(u"one"_s)->guest = {};
+    hub.page(u"two"_s)->guest = { true, false, 0, true };
+    popup->guest = { true, false, 0, false };
+    hub.app->downloadFinished(*hub.page(u"two"_s), path, true);
+    // The window's own cross means quitting too when there is no tray.
+    hub.app->mainWindow()->close();
+    QTRY_COMPARE(openQuestions().size(), 1);
+    QCOMPARE(openQuestions().first()->detail(), u"two says it has something unsaved."_s);
+    QVERIFY(hub.app->mainWindow()->isVisible());
+    QVERIFY(press(u"Quit"_s));
+    QTRY_COMPARE(hub.quits, 2);
+}
+
+void TestAppHub::quittingWaitsForNoPage()
+{
+    Fixture hub;
+    hub.page(u"one"_s)->reply = test::FakeWebView::Reply::Later;
+    hub.app->quit();
+    hub.app->quit();
+    QCOMPARE(hub.quits, 0);
+    QCOMPARE(hub.log.views.unanswered.size(), 1); // Asked once.
+    hub.log.views.unanswered.takeFirst()({}); // What an engine says for a page that hangs.
+    QCOMPARE(hub.quits, 1);
+    QCOMPARE(openQuestions().size(), 0);
+
+    // Not a word, as from a page that is destroyed meanwhile.
+    hub.app->quit();
+    QTRY_COMPARE_WITH_TIMEOUT(hub.quits, 2, 3000);
+    hub.log.views.unanswered.takeFirst()({ true, true, 0, false }); // Far too late.
+    Fixture::settle();
+    QCOMPARE(hub.quits, 2);
+    QCOMPARE(openQuestions().size(), 0);
+
+    // The app may end before the answer.
+    hub.app->quit();
+    hub.app.reset();
+    hub.log.views.unanswered.takeFirst()({ true, true, 0, false });
+    QCOMPARE(hub.quits, 2);
+}
+
+void TestAppHub::aQuestionAboutLeavingComesOnceAndIsSeen()
+{
+    Fixture hub;
+    hub.page(u"one"_s)->guest = { true, true, 0, false };
+    // Chosen in the tray's menu, with the window hidden or minimised.
+    for (const bool minimized : { false, true })
+    {
+        if (minimized) { hub.app->mainWindow()->showMinimized(); }
+        else { hub.app->mainWindow()->hide(); }
+        Fixture::settle();
+        hub.app->quit();
+        QTRY_COMPARE(openQuestions().size(), 1);
+        Box* question = openQuestions().first();
+        QVERIFY(question->parentWidget() && question->parentWidget()->isVisible() && !question->parentWidget()->isMinimized());
+        QCOMPARE(question->parentWidget()->window(), hub.app->mainWindow());
+        hub.app->quit();
+        hub.app->quit();
+        Fixture::settle();
+        QCOMPARE(openQuestions(), QList<Box*> { question });
+        QVERIFY(press(u"Cancel"_s));
+        QTRY_COMPARE(openQuestions().size(), 0);
+    }
+    QCOMPARE(hub.quits, 0);
+}
+
+void TestAppHub::aFoldedDockUnfoldsToAsk()
+{
+    if (QGuiApplication::platformName() != "xcb"_L1 && QGuiApplication::platformName() != "windows"_L1) { QSKIP("needs X11 or Windows"); }
+    Fixture hub([](HubConfig& config) { config.settings.windowMode = WindowMode::Dock; }, true);
+    QTRY_VERIFY(hub.page(u"one"_s));
+    hub.page(u"one"_s)->guest = { true, false, 1, false };
+    hub.app->quit();
+    QTRY_COMPARE(openQuestions().size(), 1);
+    QVERIFY(openQuestions().first()->parentWidget() && openQuestions().first()->parentWidget()->isVisible());
+    QVERIFY(press(u"Quit"_s));
+    QTRY_COMPARE(hub.quits, 1);
+}
+
+void TestAppHub::noPageCanKeepTheQuestionAway()
+{
+    Fixture hub;
+    for (const QString& id : { u"one"_s, u"two"_s })
+    {
+        hub.app->selectService(id);
+        QTRY_VERIFY(hub.page(id));
+        hub.page(id)->reportCommit(hub.page(id)->service.url);
+        for (int i = 0; i < 5; ++i) { hub.ask(id, QUrl(u"https://%1.example.org/"_s.arg(i)), Permission::Camera); }
+    }
+    QCOMPARE(openQuestions().size(), 6); // There is no room for more of theirs.
+    hub.page(u"one"_s)->guest = { true, true, 0, false };
+    const auto leaving = []()
+    {
+        const QList<Box*> open = openQuestions();
+        return std::any_of(open.cbegin(), open.cend(), [](const Box* box) { return box->text() == u"Quit Comms Hub?"_s; });
+    };
+    QVERIFY(!leaving());
+    hub.app->quit();
+    QTRY_VERIFY(leaving());
+    QVERIFY(press(u"Quit"_s));
+    QTRY_COMPARE(hub.quits, 1);
+}
+
+void TestAppHub::closingAPopupAsksForWhatItHolds()
+{
+    Fixture hub;
+    hub.page(u"one"_s)->reportCommit(OneHome);
+    hub.page(u"one"_s)->guest = { true, true, 0, false }; // Stays open, so it is no reason.
+    QPointer<Page> popup = hub.popup(u"one"_s, QUrl(u"https://one.example.com/a"_s));
+    popup->widget()->window()->close();
+    QCOMPARE(openQuestions().size(), 0);
+    QTRY_VERIFY(!popup);
+
+    popup = hub.popup(u"one"_s, QUrl(u"https://one.example.com/call"_s));
+    popup->guest = { true, false, 2, false };
+    QWidget* window = popup->widget()->window();
+    window->showMinimized();
+    window->close();
+    window->close();
+    QCOMPARE(openQuestions().size(), 1);
+    QCOMPARE(openQuestions().first()->text(), u"Close this window?"_s);
+    QCOMPARE(openQuestions().first()->detail(), u"one is in a call or sharing."_s);
+    QCOMPARE(openQuestions().first()->parentWidget(), window);
+    QVERIFY(window->isVisible() && !window->isMinimized());
+    QVERIFY(press(u"Cancel"_s));
+    Fixture::settle();
+    QVERIFY(popup);
+    window->close();
+    QTRY_COMPARE(openQuestions().size(), 1);
+    QVERIFY(press(u"Close"_s));
+    QTRY_VERIFY(!popup);
+    QCOMPARE(hub.app->popupCount(u"one"_s), 0);
+
+    // The page itself may close its window, also under the question.
+    popup = hub.popup(u"one"_s, QUrl(u"https://one.example.com/call"_s));
+    popup->guest = { true, false, 2, false };
+    popup->widget()->window()->close();
+    QTRY_COMPARE(openQuestions().size(), 1);
+    hub.app->closeRequested(*popup);
+    QTRY_VERIFY(!popup);
+    QTRY_COMPARE(openQuestions().size(), 0);
+
+    // A window that does not answer closes, and one that is gone when the time is up is none any more.
+    popup = hub.popup(u"one"_s, QUrl(u"https://one.example.com/b"_s));
+    popup->reply = test::FakeWebView::Reply::Later;
+    popup->widget()->window()->close();
+    QCOMPARE(hub.log.views.unanswered.size(), 1);
+    hub.app->closeRequested(*popup);
+    QTRY_VERIFY(!popup);
+    QTest::qWait(1300);
+    QCOMPARE(openQuestions().size(), 0);
+    hub.log.views.unanswered.clear();
+    QVERIFY(hub.page(u"one"_s));
+    QCOMPARE(hub.log.views.destroyedWhileBusy, 0);
+}
+
+void TestAppHub::hidingAndRemovingAskForWhatIsOpen()
+{
+    Fixture hub;
+    hub.app->setKeepAlive(u"one"_s, true);
+    const auto one = [&]()
+    {
+        const QList<Service>& all = hub.app->config().config().services;
+        const auto found = std::find_if(all.cbegin(), all.cend(), [](const Service& service) { return service.id == u"one"_s; });
+        return found == all.cend() ? Service {} : *found;
+    };
+    hub.page(u"one"_s)->guest = { true, true, 0, false };
+    hub.app->setServiceEnabled(u"one"_s, false);
+    QCOMPARE(openQuestions().size(), 1);
+    QCOMPARE(openQuestions().first()->text(), u"Hide one?"_s);
+    QCOMPARE(openQuestions().first()->detail(), u"one holds an unsent message."_s);
+    QVERIFY(one().enabled);
+    QVERIFY(press(u"Cancel"_s));
+    Fixture::settle();
+    QVERIFY(one().enabled && one().keepAlive && hub.page(u"one"_s));
+    hub.app->setServiceEnabled(u"one"_s, false);
+    QTRY_COMPARE(openQuestions().size(), 1);
+    QVERIFY(press(u"Hide"_s));
+    QTRY_VERIFY(!one().enabled);
+    QVERIFY(!one().keepAlive);
+
+    // A download goes on without its page where the engine still tells of it, and counts only where it does not.
+    hub.app->setServiceEnabled(u"one"_s, true);
+    hub.app->selectService(u"one"_s);
+    QTRY_VERIFY(hub.page(u"one"_s));
+    QVERIFY(!hub.app->downloadPath(*hub.page(u"one"_s), u"a.bin"_s).isEmpty());
+    hub.log.reportsOrphanedDownloads = false;
+    hub.app->setServiceEnabled(u"one"_s, false);
+    QTRY_COMPARE(openQuestions().size(), 1);
+    QCOMPARE(openQuestions().first()->detail(), u"A download is running."_s);
+    QVERIFY(press(u"Cancel"_s));
+    hub.log.reportsOrphanedDownloads = true;
+    hub.app->removeService(u"one"_s, false);
+    QCOMPARE(openQuestions().size(), 0);
+    QVERIFY(one().id.isEmpty());
+
+    // With its data it takes the download along.
+    hub.app->selectService(u"two"_s);
+    QTRY_VERIFY(hub.page(u"two"_s));
+    QVERIFY(!hub.app->downloadPath(*hub.page(u"two"_s), u"b.bin"_s).isEmpty());
+    hub.app->removeService(u"two"_s, true);
+    QTRY_COMPARE(openQuestions().size(), 1);
+    QCOMPARE(openQuestions().first()->text(), u"Remove two?"_s);
+    QVERIFY(hub.log.deleted.isEmpty());
+    QVERIFY(press(u"Remove"_s));
+    QTRY_COMPARE(hub.log.deleted, QStringList { u"two"_s });
+}
+
+void TestAppHub::aNewAddressWaitsForTheAnswer()
+{
+    Fixture hub;
+    hub.page(u"one"_s)->guest = { true, true, 0, false };
+    const auto one = [&]()
+    {
+        const QList<Service>& all = hub.app->config().config().services;
+        return *std::find_if(all.cbegin(), all.cend(), [](const Service& service) { return service.id == u"one"_s; });
+    };
+    ServiceDraft draft;
+    draft.id = u"one"_s;
+    draft.name = u"Uno"_s;
+    draft.address = u"https://uno.example.com/"_s;
+    draft.enabled = true;
+    draft.keepAlive = true;
+    QCOMPARE(hub.app->saveService(draft), QString());
+    QCOMPARE(openQuestions().size(), 1);
+    QCOMPARE(openQuestions().first()->text(), u"Change the address of Uno?"_s);
+    QCOMPARE(one().name, u"Uno"_s); // Costs nothing, so it does not wait.
+    QCOMPARE(one().url, OneHome);
+    QVERIFY(press(u"Cancel"_s));
+    Fixture::settle();
+    QCOMPARE(one().url, OneHome);
+    QVERIFY(!one().keepAlive);
+
+    QCOMPARE(hub.app->saveService(draft), QString());
+    QTRY_COMPARE(openQuestions().size(), 1);
+    QVERIFY(press(u"Change it"_s));
+    QTRY_COMPARE(one().url, QUrl(draft.address));
+    QVERIFY(one().keepAlive);
+    // Hidden in the same box, and with nothing to lose: at once.
+    draft.enabled = false;
+    QCOMPARE(hub.app->saveService(draft), QString());
+    QCOMPARE(openQuestions().size(), 0);
+    QVERIFY(!one().enabled && !one().keepAlive);
+}
+
+void TestAppHub::clearsTheDataOfABuiltInApp()
+{
+    Fixture hub([&](HubConfig& config)
+    {
+        for (Service& service : config.services)
+        {
+            if (service.id == u"gmail"_s || service.id == u"calendar"_s) { service.enabled = true; }
+            if (service.id == u"calendar"_s) { service.keepAlive = true; }
+        }
+        config.settings.activeServiceId = u"gmail"_s;
+    }, false, false, [](HubOptions& options) { options.signedOutMs = 30; });
+    const Service gmail = hub.page(u"gmail"_s)->service;
+    hub.page(u"gmail"_s)->reportCommit(gmail.url);
+    hub.page(u"gmail"_s)->reportUrl(QUrl(u"https://mail.google.com/mail/u/1/#inbox"_s));
+    hub.app->config().update([&](HubConfig& config) { config.permissions[u"gmail"_s][u"https://meet.example.org"_s][u"camera"_s] = false; });
+    QTRY_VERIFY(hub.page(u"calendar"_s));
+
+    hub.app->clearData(u"one"_s); // The user's own apps are removed instead.
+    QCOMPARE(openQuestions().size(), 0);
+    hub.app->clearData(u"gmail"_s);
+    QCOMPARE(openQuestions().size(), 1); // Always, even with nothing open.
+    QCOMPARE(openQuestions().first()->text(), u"Sign out of Gmail and clear its data?"_s);
+    QVERIFY(openQuestions().first()->detail().endsWith(u"\nCalendar uses the same sign-in and is signed out as well."_s));
+    QCOMPARE(openQuestions().first()->defaultButton()->text(), u"Cancel"_s);
+    QVERIFY(press(u"Cancel"_s));
+    Fixture::settle();
+    QVERIFY(hub.log.deleted.isEmpty());
+    QVERIFY(hub.page(u"gmail"_s));
+
+    QPointer<Page> popup = hub.popup(u"calendar"_s, QUrl(u"https://calendar.google.com/calendar/event"_s));
+    QVERIFY(popup);
+    popup->guest = { true, true, 0, false };
+    hub.app->clearData(u"gmail"_s);
+    QTRY_COMPARE(openQuestions().size(), 1);
+    QVERIFY(openQuestions().first()->detail().endsWith(u"\nCalendar holds an unsent message."_s));
+    QVERIFY(press(u"Sign out and clear"_s));
+    QTRY_COMPARE(hub.log.deleted, QStringList { u"gmail"_s });
+    // Until the old sign-in is gone no page may use the profile, whatever the user does.
+    QTRY_COMPARE(hub.log.views.live, 0);
+    hub.app->clearData(u"calendar"_s);
+    hub.app->reload(false);
+    hub.app->selectService(u"calendar"_s);
+    hub.app->selectService(u"gmail"_s);
+    hub.app->goHome();
+    Fixture::settle();
+    QCOMPARE(openQuestions().size(), 0);
+    QCOMPARE(hub.log.views.live, 0);
+    QVERIFY(hub.app->config().config().permissions.isEmpty());
+
+    std::exchange(hub.log.answerDeletion, {})(true);
+    QTRY_VERIFY(hub.page(u"gmail"_s) && hub.page(u"calendar"_s));
+    QTRY_COMPARE(hub.page(u"gmail"_s)->loads, QList<QUrl> { gmail.url });
+    QTRY_COMPARE(hub.message(), u"Signed out of Gmail and cleared its data."_s);
+    // It is kept awake for its reminders, but nobody has to be told that it is signed out now.
+    hub.page(u"calendar"_s)->reportCommit(QUrl(u"https://accounts.google.com/signin"_s));
+    QTest::qWait(150);
+    QCOMPARE(hub.message(), u"Signed out of Gmail and cleared its data."_s);
+    const HubSnapshot shot = hub.app->snapshot();
+    QVERIFY(shot.find(u"gmail"_s) && shot.find(u"gmail"_s)->service.enabled);
+
+    hub.app->clearData(u"gmail"_s);
+    QTRY_COMPARE(openQuestions().size(), 1);
+    QVERIFY(press(u"Sign out and clear"_s));
+    QTRY_VERIFY(hub.log.answerDeletion);
+    std::exchange(hub.log.answerDeletion, {})(false);
+    QTRY_COMPARE(hub.message(), u"Some data of Gmail could not be deleted. Comms Hub tries again at its next start."_s);
+    QTRY_VERIFY(hub.page(u"gmail"_s));
+
+    // The app may end before the engine is done.
+    hub.app->clearData(u"gmail"_s);
+    QTRY_COMPARE(openQuestions().size(), 1);
+    QVERIFY(press(u"Sign out and clear"_s));
+    QTRY_VERIFY(hub.log.answerDeletion);
+    hub.app.reset();
+    std::exchange(hub.log.answerDeletion, {})(true);
+}
+
+void TestAppHub::saysOnceThatAnAwakeAppWentSilent()
+{
+#ifdef COMMSHUB_DBUS
+    if (!QDBusConnection::sessionBus().isConnected()) { QSKIP("needs the dbus-daemon program"); }
+    NotificationServer server(false);
+    QVERIFY(server.registered);
+    Fixture hub([](HubConfig& config) { for (Service& service : config.services) { service.keepAlive = service.id == u"two"_s; } },
+                false, true, [](HubOptions& options) { options.signedOutMs = 60; });
+    QTRY_VERIFY(hub.page(u"two"_s));
+    const QUrl home(u"https://two.example.com/"_s);
+    const QUrl signIn(u"https://accounts.google.com/signin"_s);
+
+    // A session that is renewed passes the sign-in page by.
+    hub.page(u"two"_s)->reportCommit(signIn);
+    hub.page(u"two"_s)->reportCommit(home);
+    QTest::qWait(150);
+    QCOMPARE(server.bodies, QStringList());
+
+    hub.page(u"two"_s)->reportCommit(signIn);
+    QTRY_COMPARE(server.bodies, QStringList { u"two is signed out. Messages do not arrive."_s });
+    hub.page(u"two"_s)->reportLoading(true);
+    hub.page(u"two"_s)->reportCommit(signIn);
+    QTest::qWait(150);
+    QCOMPARE(server.bodies.size(), 1);
+
+    // It worked in between, so this is news again. A failure counts once it did not pass at the third attempt.
+    hub.page(u"two"_s)->reportCommit(home);
+    for (int attempt = 1; attempt <= 5; ++attempt)
+    {
+        hub.page(u"two"_s)->reportFailure(LoadFailure::Network, u"net::ERR_TIMED_OUT"_s);
+        QTest::qWait(50);
+        QCOMPARE(server.bodies.size(), attempt < 3 ? 1 : 2);
+        hub.app->services().retryFailed();
+        hub.page(u"two"_s)->reportLoading(true);
+        hub.page(u"two"_s)->reportLoading(false);
+    }
+    QCOMPARE(server.bodies.last(), u"two didn't load. Messages do not arrive."_s);
+
+    // One that is not tried again says so at once.
+    hub.app->setServiceEnabled(u"two"_s, false);
+    hub.log.refused = u"two"_s;
+    hub.app->setServiceEnabled(u"two"_s, true);
+    QCOMPARE(server.bodies.size(), 2);
+    hub.app->setKeepAlive(u"two"_s, true);
+    QTRY_COMPARE(server.bodies.size(), 3);
+    QCOMPARE(server.bodies.last(), u"two didn't load. Messages do not arrive."_s);
+#else
+    QSKIP("built without D-Bus");
+#endif
+}
+
+void TestAppHub::saysNothingAboutAppsNobodyWaitsFor()
+{
+#ifdef COMMSHUB_DBUS
+    if (!QDBusConnection::sessionBus().isConnected()) { QSKIP("needs the dbus-daemon program"); }
+    NotificationServer server(false);
+    QVERIFY(server.registered);
+    Fixture hub([](HubConfig& config) { for (Service& service : config.services) { service.keepAlive = service.id == u"one"_s; } },
+                false, true, [](HubOptions& options) { options.signedOutMs = 30; });
+    const QUrl signIn(u"https://accounts.google.com/signin"_s);
+    hub.app->selectService(u"two"_s);
+    QTRY_VERIFY(hub.page(u"two"_s));
+    hub.app->selectService(u"one"_s);
+    QVERIFY(bringToFront(hub.app->mainWindow()));
+    hub.page(u"one"_s)->reportCommit(signIn);  // The user is looking at it.
+    hub.page(u"two"_s)->reportCommit(signIn);  // Nobody asked for its messages.
+    QTest::qWait(200);
+    QCOMPARE(server.bodies, QStringList());
+
+    // Alerts that are off stay off.
+    hub.app->selectService(u"two"_s);
+    hub.app->setServiceNotifications(u"one"_s, { false, true });
+    hub.page(u"one"_s)->reportCommit(OneHome);
+    hub.page(u"one"_s)->reportCommit(signIn);
+    QTRY_COMPARE(hub.message(), u"one is signed out. Messages do not arrive."_s);
+    QCOMPARE(server.bodies, QStringList());
+#else
+    QSKIP("built without D-Bus");
+#endif
 }
 
 void TestAppHub::handlesShortcuts()

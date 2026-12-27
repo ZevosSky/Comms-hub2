@@ -178,6 +178,7 @@ public:
         note(QStringLiteral("zoom %1 %2").arg(id).arg(factor));
     }
     void sleepService(const QString& id) override { note(QStringLiteral("sleep ") + id); }
+    void clearData(const QString& id) override { note(QStringLiteral("clearData ") + id); }
     void resetPermissions(const QString& id) override { note(QStringLiteral("resetPermissions ") + id); }
     void openInBrowser(const QString& id) override { note(QStringLiteral("browser ") + id); }
     void sendTestAlert(const QString& id) override { note(QStringLiteral("testAlert ") + id); }

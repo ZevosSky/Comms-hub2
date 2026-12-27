@@ -27,6 +27,7 @@ struct Question
     int safeButton = 0;        ///< The default button, and the answer for Esc, closing the box and losing its window.
     QString checkbox;          ///< Empty: no check box.
     bool checked = false;
+    bool byUser = false;       ///< The user has just asked for what it is about. However many a page has open, there is room for it.
 };
 
 struct Answer

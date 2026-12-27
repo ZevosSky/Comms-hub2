@@ -34,7 +34,7 @@ int Prompts::openCount() const
 QPointer<Box> Prompts::ask(QWidget* parent, const Question& question, QObject* context, std::function<void(const Answer&)> done)
 {
     m_open.removeIf([](const Open& open) { return open.box.isNull(); });
-    if (m_open.size() >= MaxOpen)
+    if (m_open.size() >= MaxOpen && !question.byUser)
     {
         done({ question.safeButton, false });
         return {};

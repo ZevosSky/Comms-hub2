@@ -45,4 +45,17 @@ private:
     QHash<QString, Pending> m_pending;
 };
 
+/** Windows' tray does not say which message was clicked. A click means the last one, unless another app had one just before. */
+class LastAlert
+{
+public:
+    void shown(const QString& group, qint64 nowMs);
+    std::optional<QString> clicked(qint64 nowMs) const; ///< Whose it was. Nullopt: it could be of more than one.
+
+private:
+    std::optional<QString> m_group;
+    qint64 m_at = 0;
+    std::optional<qint64> m_otherAt;                    ///< When the last one came that was not of m_group.
+};
+
 } // namespace hub

@@ -288,7 +288,7 @@ Section Model::settingsSection(const HubSnapshot& snapshot) const
     background.items.append(after);
     section.groups.append(background);
 
-    Group appearance { .id = u"settings.appearance"_s, .title = u"Appearance"_s };
+    Group appearance { .id = u"settings.appearance"_s, .title = u"Appearance"_s, .note = format::singleLine(snapshot.dockNote) };
     Item colours { .id = u"settings.colours"_s, .kind = Kind::Choice, .text = u"Light or dark"_s, .action = { Verb::Appearance } };
     colours.options = { { u"System"_s, int(Appearance::System) }, { u"Light"_s, int(Appearance::Light) }, { u"Dark"_s, int(Appearance::Dark) } };
     colours.chosen = indexOf(colours.options, int(settings.appearance));

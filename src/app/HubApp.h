@@ -31,8 +31,10 @@
 namespace hub
 {
 
+class Box;
 class ConfigStore;
 class DesktopMotion;
+class DockStage;
 class Downloads;
 class LinkOpener;
 class MemoryStats;
@@ -60,6 +62,9 @@ struct HubOptions
     bool desktopIntegration = true;
     bool standardProfile = false;            ///< Not a test folder: "Start at login" and the automatic update check apply.
     std::function<bool(const QUrl&)> launch; ///< Hands a link to the system. Empty: QDesktopServices.
+    /** What the desktop offers for the dock. Empty: DockStage::create() and DockStage::platformForDock(). */
+    std::function<std::unique_ptr<DockStage>(ScreenWatch&, QString*)> dockStage;
+    std::function<QByteArray()> dockPlatform;
     int quietCheckMs = 60000;                ///< How often an outdated engine looks for a quiet moment to restart.
     int outdatedWarningMs = 24 * 60 * 60 * 1000; ///< After this long without one the user is told.
 };
@@ -125,6 +130,7 @@ public:
 
 signals:
     void quitRequested();
+    void restartRequested();                 ///< The user has agreed. The settings are saved.
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
@@ -177,8 +183,14 @@ private:
     bool isDownloading(const QString& serviceId) const;
 
     // Windows
-    bool dockMode() const;
-    static QString dockProblem();                      ///< Empty when dock mode works here.
+    bool dockMode() const;                             ///< There is a dock. The settings may want one that is not possible here.
+    std::unique_ptr<DockStage> makeStage(QString* problem) const;
+    void findDockWay();
+    void askToRestartForDock();
+    void releaseDock();                                ///< After dock mode.
+    void followFullScreen(WebView& view);
+    void leaveFullScreen();                            ///< Every page of the hub.
+    void leaveStaleFullScreen();                       ///< The page of an app that has given way to another one.
     PageHost* host() const;                            ///< Shows the selected page: the main window or the dock.
     QWidget* hostWindow() const;                       ///< Its window when the user can see it, else null.
     void applyWindowMode(bool hidden);
@@ -247,11 +259,22 @@ private:
     std::unique_ptr<MemoryStats> m_memory;
     std::unique_ptr<ServiceManager> m_manager;
     std::unique_ptr<MainWindow> m_main;
+    std::unique_ptr<DockStage> m_stage;     ///< Both exist only in dock mode.
     std::unique_ptr<DockUi> m_dock;
 
     std::vector<Popup> m_popups;            ///< Open windows only.
     QList<QPointer<PopupWindow>> m_popupWindows; ///< Closed ones as well, until Qt has deleted them.
     QPointer<MainWindow> m_retired;         ///< A main window waiting to be deleted.
+    /** What this desktop has for the dock. Known from start() on. */
+    struct DockWay
+    {
+        QString problem;                    ///< Why there can be no dock. Empty when there can.
+        QString note;                       ///< What the user should know about the dock here.
+        bool needsRestart = false;          ///< It works, but not in this process.
+    };
+    DockWay m_dockWay;
+    QPointer<Box> m_restartQuestion;
+    QList<QPointer<WebView>> m_films;       ///< Pages in full screen.
     QList<Download> m_running;              ///< Downloads.
     PopupGate m_popupGate;
     QHash<QString, Refused> m_refused;

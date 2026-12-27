@@ -5,6 +5,7 @@
  * Nothing here reaches the user's desktop: the platform is "offscreen" unless one is chosen, and the D-Bus session is
  * a private one that this program starts and ends.
  */
+#include "FakeDockStage.h"
 #include "FakeWebView.h"
 
 #include "app/Autostart.h"
@@ -21,6 +22,7 @@
 #include "app/UpdateChecker.h"
 #include "boxes/Box.h"
 #include "core/ConfigStore.h"
+#include "platform/VirtualDesktop.h"
 #include "ui/Icons.h"
 #include "ui/Motion.h"
 #include "ui/ThemeHost.h"
@@ -103,12 +105,15 @@ public:
     void find(const QString& text, bool) override { searches.append(text); }
     void back() override { ++backs; }
     void focusPage() override { ++focuses; widget()->setFocus(Qt::OtherFocusReason); }
+    void leaveFullScreen() override { if (std::exchange(inFullScreen, false)) { emit fullScreenChanged(false); } }
+    void enterFullScreen() { inFullScreen = true; emit fullScreenChanged(true); }
     QList<qint64> processIds() const override { return { 1000 + serial }; }
 
     QStringList searches;
     int backs = 0;
     int focuses = 0;
     int serial = 0;
+    bool inFullScreen = false;
 
 private:
     QPointer<QWidget> m_widget;
@@ -191,6 +196,18 @@ bool press(const QString& label)
         }
     }
     return false;
+}
+
+/** A desktop with a place for the dock. `stage`: null while there is no dock. */
+void offerDock(HubOptions& options, QPointer<FakeDockStage>& stage)
+{
+    options.dockStage = [&stage](ScreenWatch& screens, QString*)
+    {
+        auto made = std::make_unique<FakeDockStage>(screens);
+        stage = made.get();
+        return made;
+    };
+    options.dockPlatform = [] { return QByteArray(); };
 }
 
 /** The app with three apps of its own ("one", "two", "three") and every built-in one hidden. */
@@ -606,7 +623,14 @@ private slots:
     void handlesShortcuts();
     void clearsTheSearchOfAHiddenPage();
     void refusesDockWithoutAWindowSystemForIt();
+    void switchesToTheDockAndBack_data();
     void switchesToTheDockAndBack();
+    void asksBeforeItRestartsForTheDock();
+    void theDockStepsAsideForAPageInFullScreen();
+    void whoAsksForTheDockGetsIt();
+    void theDockTakesNoKeyboardByItself();
+    void aNewDockWindowIsPutBackAFewTimes();
+    void aCalledWindowComesToThisDesktop();
     void keepsSettingsWithTheirOwnActions();
     void restartsAnOutdatedEngineWhenQuiet();
     void restartsNoEngineUnderSomethingUnsaved();
@@ -1425,12 +1449,13 @@ void TestAppHub::theEndOfTheSessionEndsTheApp_data()
 void TestAppHub::theEndOfTheSessionEndsTheApp()
 {
     QFETCH(bool, dock);
-    if (dock && QGuiApplication::platformName() != "xcb"_L1 && QGuiApplication::platformName() != "windows"_L1) { QSKIP("needs X11 or Windows"); }
+    QPointer<FakeDockStage> stage;
     Fixture hub([&](HubConfig& config)
     {
         config.settings.windowMode = dock ? WindowMode::Dock : WindowMode::Full;
         config.settings.closeToTray = true;
-    });
+    }, false, false, [&](HubOptions& options) { offerDock(options, stage); });
+    QCOMPARE(!stage.isNull(), dock);
     // What Qt makes of the session manager's last word. Every window may refuse a close; this must not depend on them.
     QEvent quit(QEvent::Quit);
     QCoreApplication::sendEvent(qApp, &quit);
@@ -2494,21 +2519,39 @@ void TestAppHub::clearsTheSearchOfAHiddenPage()
 
 void TestAppHub::refusesDockWithoutAWindowSystemForIt()
 {
-    if (QGuiApplication::platformName() == "xcb"_L1 || QGuiApplication::platformName() == "windows"_L1) { QSKIP("the dock works here"); }
     // Saved by a session where it did work.
-    Fixture hub([](HubConfig& config) { config.settings.windowMode = WindowMode::Dock; });
+    Fixture hub([](HubConfig& config) { config.settings.windowMode = WindowMode::Dock; }, false, false, [](HubOptions& options)
+    {
+        options.dockStage = [](ScreenWatch&, QString* problem) { *problem = u"No place for it."_s; return std::unique_ptr<DockStage>(); };
+        options.dockPlatform = [] { return QByteArray(); };
+    });
     QVERIFY(hub.app->mainWindow());
     QVERIFY(hub.app->mainWindow()->isVisible());
     QVERIFY(!hub.app->snapshot().dockSupported);
-    QVERIFY(!hub.app->snapshot().dockUnavailableReason.isEmpty());
+    QCOMPARE(hub.app->snapshot().dockUnavailableReason, u"No place for it."_s);
+    QVERIFY(hub.app->snapshot().dockNote.isEmpty());
     hub.app->enterDockMode();
-    QCOMPARE(hub.app->config().config().settings.windowMode, WindowMode::Full);
+    QVERIFY(hub.app->mainWindow());
+    QCOMPARE(hub.message(), u"No place for it."_s);
+    // And will again: tomorrow's session may be that one.
+    QCOMPARE(hub.app->config().config().settings.windowMode, WindowMode::Dock);
+    hub.app->reveal();
+    QVERIFY(hub.app->mainWindow()->isVisible());
+}
+
+void TestAppHub::switchesToTheDockAndBack_data()
+{
+    QTest::addColumn<bool>("real");
+    QTest::newRow("test desktop") << false;
+    QTest::newRow("this desktop") << true;
 }
 
 void TestAppHub::switchesToTheDockAndBack()
 {
-    if (QGuiApplication::platformName() != "xcb"_L1 && QGuiApplication::platformName() != "windows"_L1) { QSKIP("needs X11 or Windows"); }
-    Fixture hub;
+    QFETCH(bool, real);
+    if (real && QGuiApplication::platformName() != "xcb"_L1 && QGuiApplication::platformName() != "windows"_L1) { QSKIP("needs X11 or Windows"); }
+    QPointer<FakeDockStage> stage;
+    Fixture hub({}, false, false, [&](HubOptions& options) { if (!real) { offerDock(options, stage); } });
     QPointer<Page> page = hub.page(u"one"_s);
     page->reportCommit(page->url());
     for (int round = 0; round < 3; ++round)
@@ -2519,14 +2562,171 @@ void TestAppHub::switchesToTheDockAndBack()
         QTRY_VERIFY(!window); // The full window's memory is given back.
         QVERIFY(page);        // The page is the same one, still running.
         QTRY_VERIFY(page->widget()->isVisible());
+        QCOMPARE(!stage.isNull(), !real);
         hub.app->enterFullMode();
         QVERIFY(hub.app->mainWindow());
         QTRY_VERIFY(hub.app->mainWindow()->isAncestorOf(page->widget()));
+        QTRY_VERIFY(!stage);  // Nothing listens to the desktop for a dock that is not there.
     }
+    // There and back before the first one is gone.
     hub.app->enterDockMode();
+    hub.app->enterFullMode();
+    hub.app->enterDockMode();
+    Fixture::settle();
+    QCOMPARE(!stage.isNull(), !real);
+    QTRY_VERIFY(page->widget()->isVisible());
     hub.app.reset(); // From inside the dock.
     QVERIFY(!page);
     QVERIFY(hub.log.engineOutlivedViews);
+}
+
+void TestAppHub::asksBeforeItRestartsForTheDock()
+{
+    Fixture hub({}, false, false, [](HubOptions& options)
+    {
+        // GNOME: Wayland has no way for the dock, X11 has.
+        options.dockStage = [](ScreenWatch&, QString* problem) { *problem = u"No place for it."_s; return std::unique_ptr<DockStage>(); };
+        options.dockPlatform = [] { return "xcb"_ba; };
+    });
+    int restarts = 0;
+    connect(hub.app.get(), &HubApp::restartRequested, hub.app.get(), [&] { ++restarts; });
+    QVERIFY(hub.app->snapshot().dockSupported);
+    QVERIFY(hub.app->snapshot().dockNote.contains(u"X11 programs can read"_s));
+    QVERIFY(openQuestions().isEmpty());
+
+    hub.app->enterDockMode();
+    hub.app->enterDockMode();
+    QCOMPARE(openQuestions().size(), 1);
+    QVERIFY(press(u"Not now"_s));
+    Fixture::settle();
+    QCOMPARE(restarts, 0);
+    QCOMPARE(savedWindowMode(hub.folder.path()), WindowMode::Full);
+    QVERIFY(hub.app->mainWindow()->isVisible());
+
+    hub.app->enterDockMode();
+    QVERIFY(press(u"Restart"_s));
+    QTRY_COMPARE(restarts, 1);
+    QCOMPARE(savedWindowMode(hub.folder.path()), WindowMode::Dock); // On the disk before the program ends.
+    QCOMPARE(hub.quits, 0);
+    Fixture::settle();
+}
+
+void TestAppHub::theDockStepsAsideForAPageInFullScreen()
+{
+    QPointer<FakeDockStage> stage;
+    Fixture hub([](HubConfig& config) { config.settings.windowMode = WindowMode::Dock; }, false, false, [&](HubOptions& options) { offerDock(options, stage); });
+    QVERIFY(stage);
+    QVERIFY(!hub.app->mainWindow());
+    Page* page = hub.page(u"one"_s);
+    page->reportCommit(OneHome);
+    const qsizetype open = stage->last().size();
+    QVERIFY(open > 1);
+    page->enterFullScreen();
+    QVERIFY(stage->last().isEmpty());
+    page->leaveFullScreen();
+    QCOMPARE(stage->last().size(), open);
+
+    // Two at once, one of them in a window of its own.
+    Page* popup = hub.popup(u"one"_s, QUrl(u"https://one.example.com/call"_s));
+    QVERIFY(popup);
+    page->enterFullScreen();
+    popup->enterFullScreen();
+    popup->leaveFullScreen();
+    QVERIFY(stage->last().isEmpty());
+
+    // It asks something: the dock is there before the question is, or that would lie under it.
+    bool wasThere = false;
+    connect(stage, &DockStage::dialogOpens, stage, [&] { wasThere = !stage->last().isEmpty(); });
+    hub.app->externalLink(*page, QUrl(u"zoommtg://example.com/join"_s), true);
+    QCOMPARE(openQuestions().size(), 1);
+    QVERIFY(!page->inFullScreen && wasThere);
+    openQuestions().first()->reject();
+    QTRY_VERIFY(openQuestions().isEmpty());
+
+    // Another app is opened: the film of the one before must not stay in front of it.
+    page->enterFullScreen();
+    hub.app->selectService(u"two"_s);
+    QTRY_VERIFY(!page->inFullScreen);
+    QCOMPARE(stage->last().size(), open);
+
+    // A page that ends in full screen leaves no hole.
+    Page* two = hub.page(u"two"_s);
+    two->reportCommit(two->url());
+    two->enterFullScreen();
+    QVERIFY(stage->last().isEmpty());
+    hub.app->sleepService(u"two"_s);
+    hub.app->selectService(u"three"_s);
+    QTRY_COMPARE(stage->last().size(), open);
+}
+
+void TestAppHub::whoAsksForTheDockGetsIt()
+{
+    QPointer<FakeDockStage> stage;
+    Fixture hub([](HubConfig& config) { config.settings.windowMode = WindowMode::Dock; }, true, false, [&](HubOptions& options) { offerDock(options, stage); });
+    QVERIFY(stage);
+    QCOMPARE(stage->last().size(), 1);                      // Hidden means folded.
+    QVERIFY(!stage->isCalled() && stage->keysGiven.isEmpty());
+    Page* page = hub.page(u"one"_s);
+    page->reportCommit(OneHome);
+    page->enterFullScreen();
+    hub.app->reveal();                                      // "Show dock", a second start, a click on an alert.
+    QVERIFY(!page->inFullScreen);
+    QVERIFY(stage->isCalled());
+    QCOMPARE(stage->keysGiven.size(), 1);
+    QVERIFY(stage->last().size() > 1);
+}
+
+/** On a real desktop with a window manager: the one place where all parts of it come together. */
+void TestAppHub::theDockTakesNoKeyboardByItself()
+{
+    if (QGuiApplication::platformName() != "xcb"_L1 && QGuiApplication::platformName() != "windows"_L1) { QSKIP("needs X11 or Windows"); }
+    QWidget other;
+    other.setGeometry(900, 100, 300, 300);
+    other.show();
+    if (!bringToFront(&other)) { QSKIP("needs a window manager"); }
+    Fixture hub([](HubConfig& config) { config.settings.windowMode = WindowMode::Dock; });
+    QWidget* const page = hub.page(u"one"_s)->widget();
+    hub.page(u"one"_s)->reportCommit(OneHome);
+    QTRY_VERIFY(page->isVisible());
+    QTest::qWait(500);
+    QVERIFY(other.isActiveWindow());
+    QTest::mouseClick(page->window()->windowHandle(), Qt::LeftButton, {}, page->mapTo(page->window(), page->rect().center()));
+    QTRY_VERIFY(page->window()->isActiveWindow());
+    QVERIFY(bringToFront(&other));
+    hub.app->reveal();
+    QTRY_VERIFY(page->window()->isActiveWindow());
+}
+
+void TestAppHub::aNewDockWindowIsPutBackAFewTimes()
+{
+    if (QGuiApplication::platformName() != "xcb"_L1) { QSKIP("needs X11"); }
+    ScreenWatch screens;
+    const std::unique_ptr<DockStage> stage = DockStage::create(screens, nullptr);
+    QVERIFY(stage);
+    QWidget strip;
+    DockStage::dress(strip, false);
+    stage->arrange({ { .window = &strip, .spot = { {}, DockCorner::BottomRight }, .size = { 60, 200 }, .inset = {} } });
+    QVERIFY(strip.isVisible());
+    QTest::qWait(300);
+    const QRect place = strip.geometry();
+    strip.setGeometry(place.adjusted(-90, -20, 0, 0));      // As i3 does with a narrow window, at any time after showing it.
+    QTRY_COMPARE(strip.geometry(), place);
+    // One that insists has its way.
+    const auto insist = [&] { strip.setGeometry(place.translated(-50, 0)); QTest::qWait(50); return strip.geometry() != place; };
+    QTRY_VERIFY(insist());
+}
+
+void TestAppHub::aCalledWindowComesToThisDesktop()
+{
+    if (QGuiApplication::platformName() != "xcb"_L1) { QSKIP("needs X11"); }
+    Fixture hub;
+    if (!bringToFront(hub.app->mainWindow())) { QSKIP("needs a window manager"); }
+    QVERIFY(!desktops::isElsewhere(*hub.app->mainWindow()));
+    desktops::send(*hub.app->mainWindow(), 1);
+    if (!QTest::qWaitFor([&] { return desktops::isElsewhere(*hub.app->mainWindow()); }, 2000)) { QSKIP("this window manager has one desktop"); }
+    hub.app->reveal();
+    QTRY_VERIFY(!desktops::isElsewhere(*hub.app->mainWindow()));
+    QTRY_VERIFY(hub.app->mainWindow()->isActiveWindow());
 }
 
 void TestAppHub::keepsSettingsWithTheirOwnActions()

@@ -388,6 +388,11 @@ private slots:
         const panel::Item* dock = content.find(QStringLiteral("settings.dockHeight"));
         QCOMPARE(dock->kind, panel::Kind::Fact);
         QVERIFY(dock->value.contains(QStringLiteral("Not on Wayland.")) || dock->detail.contains(QStringLiteral("Not on Wayland.")));
+        QCOMPARE(content.findGroup(QStringLiteral("settings.appearance"))->note, QString());
+        HubSnapshot readable = snapshot;
+        readable.dockNote = QStringLiteral("Others can\nread it.");
+        const panel::Content said = contentOf(readable);
+        QCOMPARE(said.findGroup(QStringLiteral("settings.appearance"))->note, QStringLiteral("Others can read it."));
         const panel::Item* colours = content.find(QStringLiteral("settings.colours"));
         QCOMPARE(colours->options.at(colours->chosen).text, QStringLiteral("Dark"));
 

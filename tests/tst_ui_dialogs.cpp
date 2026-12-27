@@ -332,11 +332,11 @@ private slots:
         QCOMPARE(dock->window(), bubble);
         QCOMPARE(page.window(), bubble);
         QVERIFY(page.isVisible());
-        QVERIFY(strip->windowFlags().testFlags(Qt::WindowStaysOnTopHint | Qt::FramelessWindowHint));
+        QVERIFY(strip->windowFlags().testFlags(Qt::Tool | Qt::FramelessWindowHint));
         const QRect area = QGuiApplication::primaryScreen()->availableGeometry();
         QVERIFY(area.contains(strip->geometry()));
         QVERIFY(area.contains(bubble->geometry()));
-        QTRY_VERIFY(!strip->geometry().intersects(bubble->geometry())); // It comes out from under the strip.
+        QTRY_VERIFY(!strip->geometry().intersects(seen(bubble))); // It comes out from under the strip.
         QTRY_COMPARE(strip->findChild<DockStripView*>()->x(), 0);
         settle();
         for (const AppTile* button : strip->findChildren<AppTile*>()) // centred, and clear of the scroll bar
@@ -378,7 +378,7 @@ private slots:
         // The dock dies while its closed windows still wait to be deleted.
         {
             Application app;
-            std::unique_ptr<DockUi> brief(DockUi::create(app, nullptr));
+            std::unique_ptr<DockUi> brief(DockUi::create(app, shell.stage, nullptr));
             brief->setActive(true);
             QPointer<QWidget> waiting = topLevel(Bubble);
             brief->setActive(false);
@@ -409,7 +409,7 @@ private slots:
         click(buttonNamed(strip, QStringLiteral("Move to the next corner")));
         QCOMPARE(shell.app.snapshot.settings.dockCorner, DockCorner::BottomRight);
         QVERIFY(strip->x() > area.center().x());
-        QTRY_VERIFY(bubble->geometry().right() < strip->x());
+        QTRY_VERIFY(seen(bubble).right() < strip->x());
         shoot(strip, QStringLiteral("dock-strip-right"));
         click(buttonNamed(strip, QStringLiteral("Move to the next corner")));
         QCOMPARE(shell.app.snapshot.settings.dockCorner, DockCorner::TopRight);
@@ -455,14 +455,26 @@ private slots:
         QWidget* bubble = topLevel(Bubble);
         auto* view = strip->findChild<DockStripView*>();
         QVERIFY(view);
-        QCOMPARE(strip->x(), QGuiApplication::primaryScreen()->availableGeometry().x()); // The window stands still, what is in it comes.
-        QVERIFY(view->x() < 0 && bubble->x() < strip->x() + strip->width());
+        auto* bar = bubble->findChild<BubbleBarView*>();
+        QVERIFY(bar);
+        // The windows stand still, what is in them comes.
+        const QRect stripWindow = strip->geometry();
+        const QRect bubbleWindow = bubble->geometry();
+        QCOMPARE(strip->x(), QGuiApplication::primaryScreen()->availableGeometry().x());
+        QVERIFY(view->x() < 0 && seen(bubble).x() < strip->x() + strip->width());
+        const int barBefore = bar->x();
         QTRY_COMPARE(view->x(), 0);
-        QTRY_COMPARE(bubble->x(), strip->x() + strip->width());
+        QTRY_COMPARE(seen(bubble).x(), strip->x() + strip->width());
+        QVERIFY(bar->x() > barBefore);
+        QCOMPARE(bar->mapToGlobal(QPoint()).x(), seen(bubble).x());
+        QCOMPARE(seen(bubble).size(), QSize(560, 520));
+        QCOMPARE(strip->geometry(), stripWindow);
+        QCOMPARE(bubble->geometry(), bubbleWindow);
         // Its corners are round, but not the one that touches the strip.
-        QTRY_VERIFY(!bubble->mask().contains(QPoint(0, 0)));
-        QVERIFY(!bubble->mask().contains(bubble->rect().topRight()) && !bubble->mask().contains(bubble->rect().bottomRight()));
-        QVERIFY(bubble->mask().contains(bubble->rect().bottomLeft()));
+        const auto shows = [&](const QPoint& global) { return bubble->mask().contains(bubble->mapFromGlobal(global)); };
+        QVERIFY(!shows(seen(bubble).topLeft()));
+        QVERIFY(!shows(seen(bubble).topRight()) && !shows(seen(bubble).bottomRight()));
+        QVERIFY(shows(seen(bubble).bottomLeft()));
         // Clicks on the bar reach it: only its uppermost pixels are for pulling.
         QAbstractButton* reload = buttonNamed(bubble, QStringLiteral("Reload"));
         QCOMPARE(bubble->childAt(reload->mapTo(bubble, reload->rect().center())), reload);
@@ -472,15 +484,15 @@ private slots:
         click(buttonNamed(strip, QStringLiteral("Move to the next corner")));
         QVERIFY(view->x() > 0);
         QTRY_COMPARE(view->x(), 0);
-        QTRY_COMPARE(bubble->geometry().right() + 1, strip->x());
-        QVERIFY(bubble->mask().contains(bubble->rect().bottomRight()));
-        QVERIFY(!bubble->mask().contains(QPoint(0, 0)));
+        QTRY_COMPARE(seen(bubble).right() + 1, strip->x());
+        QVERIFY(shows(seen(bubble).bottomRight()));
+        QVERIFY(!shows(seen(bubble).topLeft()));
 
         motion::setReduced(true);
         dock->collapse();
         dock->expand();
         QCOMPARE(view->x(), 0);
-        QCOMPARE(bubble->geometry().right() + 1, strip->x());
+        QCOMPARE(seen(bubble).right() + 1, strip->x());
         motion::setReduced(false);
     }
 
@@ -493,22 +505,17 @@ private slots:
         QAbstractButton* reload = buttonNamed(strip, QStringLiteral("Reload"));
         QVERIFY(reload);
         QVERIFY(strip->testAttribute(Qt::WA_AlwaysShowToolTips)); // Its signs have no words, and it is never the active window.
+        QVERIFY(bubble->testAttribute(Qt::WA_AlwaysShowToolTips)); // Neither is this one before somebody clicks into it.
 
-        // A click makes it the active window first.
-        strip->activateWindow();
-        QTRY_VERIFY(strip->isActiveWindow());
-        QTRY_COMPARE(QApplication::focusWidget(), strip);   // No button: nobody asked for a ring.
-        click(reload);
+        QCOMPARE(QApplication::focusWidget(), nullptr);     // Opening took nothing.
+        bubble->activateWindow();
         QTRY_VERIFY(bubble->isActiveWindow());
-
-        // Somebody who goes through its buttons with Tab stays there.
-        strip->activateWindow();
-        QTRY_VERIFY(strip->isActiveWindow());
-        QTest::keyClick(strip, Qt::Key_Tab);
-        QVERIFY(qobject_cast<QAbstractButton*>(QApplication::focusWidget()) && strip->isAncestorOf(QApplication::focusWidget()));
-        QTest::keyClick(reload, Qt::Key_Space);
-        settle();
-        QVERIFY(strip->isActiveWindow());
+        QVERIFY(strip->windowHandle()->flags().testFlag(Qt::WindowDoesNotAcceptFocus));
+        shell.app.calls.clear();
+        click(reload);
+        QCOMPARE(shell.app.calls, QStringList { QStringLiteral("reload 0") });
+        QVERIFY(bubble->isActiveWindow());
+        QVERIFY(shell.stage.keysGiven.isEmpty());
     }
 
     void bubbleResizesFromItsFreeEdges()
@@ -519,7 +526,7 @@ private slots:
         DockUi* dock = shell.dock.get();
         dock->setActive(true);
         QWidget* bubble = topLevel(Bubble);
-        QTRY_COMPARE(bubble->x(), topLevel(Strip)->geometry().right() + 1);
+        QTRY_COMPARE(seen(bubble).x(), topLevel(Strip)->geometry().right() + 1);
         const QRect before = bubble->geometry();
         QSignalSpy resized(dock, &DockUi::bubbleResized);
         // Bottom left dock: the right and the top edge move, the other two stay.
@@ -531,7 +538,7 @@ private slots:
         QCOMPARE(resized.size(), 0);
         QTest::mouseRelease(bubble, Qt::LeftButton, {}, QPoint(bubble->width() - 2, edge.y()));
         QCOMPARE(resized.size(), 1);
-        QCOMPARE(resized.first().at(0).toSize(), bubble->size());
+        QCOMPARE(resized.first().at(0).toSize(), seen(bubble).size());
         QCOMPARE(bubble->geometry().bottomLeft(), before.bottomLeft());
 
         // At the top a grip lies over the bar and passes on what happens in it, the shape of the pointer included.
@@ -566,6 +573,7 @@ private slots:
         dock->showPage(&page);
         dock->setActive(true);
         QWidget* bubble = topLevel(Bubble);
+        bubble->activateWindow();
         QVERIFY(QTest::qWaitForWindowActive(bubble));
         QWidget other; // one of our own windows
         other.show();

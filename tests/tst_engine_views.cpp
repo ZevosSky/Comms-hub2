@@ -50,6 +50,7 @@
 #include <QWebEngineProfile>
 #include <QWebEngineSettings>
 #include <QWebEngineView>
+#include <QWebEngineWebAuthUxRequest>
 #endif
 
 #include <algorithm>
@@ -289,6 +290,11 @@ GuestState guestState(WebView& view, bool askUnload = false, int timeoutMs = 500
     if (!QTest::qWaitFor([&] { return answer.has_value(); }, timeoutMs + 2000)) { qWarning("queryGuestState never called back"); }
     return answer.value_or(GuestState());
 }
+
+#if __has_include(<QWebEngineView>)
+template <typename State>
+constexpr bool TellsOfWaiting = requires { State::Discovery; };
+#endif
 
 /** Waits in a loop like the app's own. */
 void runLoop(int ms)
@@ -2013,6 +2019,54 @@ private slots:
         LOAD(view, m_site->url(u"/passkey"_s, u"localhost"_s));
         EXPECT_TITLE(view, u"NotAllowedError held back"_s);
         QVERIFY(!QApplication::activeModalWidget());
+    }
+
+    void aSecurityKeyIsAskedForByAPress()
+    {
+#if __has_include(<QWebEngineView>)
+        const QByteArray request = "{ publicKey: { challenge: new Uint8Array(16), rpId: 'localhost' } }";
+        m_site->page(u"/key"_s, "<title>0</title><body style='height:90vh'><script>onmousedown = () => { document.title = 'asked';"
+                                "navigator.credentials.get(" + request + ").catch((e) => { document.title = e.name; }); }</script>" + InputProbe);
+        // In a frame made on the spot, where guest.js has not run and holds nothing back.
+        m_site->page(u"/sneaky"_s, "<title>0</title><script>onload = () => { const f = document.createElement('iframe'); document.body.append(f);"
+                                   "f.contentWindow.navigator.credentials.get(" + request + ").catch((e) => { document.title = e.name; }); }</script>");
+        m_site->page(u"/autofill"_s, "<title>0</title><input autocomplete='username webauthn' autofocus><script>onkeyup = () => { navigator.credentials.get("
+                                     "Object.assign(" + request + ", { mediation: 'conditional' })).catch((e) => {}); document.title = 'ready'; }</script>");
+        const auto box = [] { const QWidgetList all = QApplication::topLevelWidgets();
+            const auto found = std::ranges::find_if(all, [](const QWidget* one) { return one->isVisible() && one->objectName() == u"securityKeyBox"_s; });
+            return found == all.end() ? nullptr : static_cast<Box*>(*found); };
+        const Shown view(makeView(u"key"_s));
+        LOAD(view, m_site->url(u"/sneaky"_s, u"localhost"_s));
+        if (!TellsOfWaiting<QWebEngineWebAuthUxRequest::WebAuthUxState>)
+        {
+            QTest::qWait(1000);
+            QVERIFY(!box());
+            QSKIP("This Qt does not tell when a page waits for a key.");
+        }
+        EXPECT_TITLE(view, u"NotAllowedError"_s);
+        QVERIFY(!box());
+
+        LOAD(view, m_site->url(u"/key"_s, u"localhost"_s));
+        QVERIFY(acceptsInput(*view.view));
+        QTest::mouseClick(inputOf(*view.view), Qt::LeftButton, {}, QPoint(200, 200));
+        QTRY_VERIFY(box());
+        QCOMPARE(view->title(), u"asked"_s);
+        QVERIFY(box()->detail().contains(u"localhost"_s));
+        QTest::keyClick(box(), Qt::Key_Escape); // Meant for the page: too early to be an answer.
+        QVERIFY(box());
+        box()->reject();
+        EXPECT_TITLE(view, u"NotAllowedError"_s);
+        QTRY_VERIFY(!box());
+
+        // The page goes, and its box with it.
+        QTest::mouseClick(inputOf(*view.view), Qt::LeftButton, {}, QPoint(200, 200));
+        QTRY_VERIFY(box());
+        LOAD(view, m_site->url(u"/autofill"_s, u"localhost"_s));
+        QTRY_VERIFY(!box());
+        QVERIFY(acceptsInput(*view.view));
+        QTest::qWait(500);
+        QVERIFY(!box()); // Suggestions in a field are no question.
+#endif
     }
 
     // --- Input and view ----------------------------------------------------------------------------------------------

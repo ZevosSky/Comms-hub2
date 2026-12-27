@@ -192,6 +192,10 @@ The pages are treated as untrusted, even the ones you signed in to.
     the app.
 - **Boxes a page opens** name the site that opened them. On Linux a site inside another page cannot ask you to type
   something: that is refused, and the app says so.
+- **Security keys.** On Linux the box says which site asks, and it comes up only if you have just clicked or typed in that
+  app. Only keys you plug in work there, no passkeys on a phone or in a password manager. Some versions of Qt, such as 6.10,
+  do not tell when a site waits for a key: there the box comes only for a PIN, an account or a problem. On Windows the
+  system asks.
 - **Files.** A page gets the files you choose for it and no others. On Linux, choosing a whole folder asks once more, with
   Cancel as the default, because the page gets everything in it. The pickers with which a page can keep access to your
   files and folders are off there.

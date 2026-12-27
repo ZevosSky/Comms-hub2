@@ -5,17 +5,20 @@
 #include "engine/qtwebengine/QtWebView.h"
 
 #include "boxes/Box.h"
+#include "boxes/SecurityKeyBox.h"
 #include "core/UrlPolicy.h"
 #include "engine/qtwebengine/GuestQuery.h"
 #include "engine/qtwebengine/LivePage.h"
 #include "engine/qtwebengine/ProfileHost.h"
 #include "engine/qtwebengine/ScreenPicker.h"
+#include "engine/qtwebengine/SecurityKeyRequest.h"
 #include "engine/qtwebengine/SignInDialog.h"
 
 #include <QAction>
 #include <QAuthenticator>
 #include <QGuiApplication>
 #include <QStyleHints>
+#include <QTimer>
 #include <QWebEngineCertificateError>
 #include <QWebEngineClientCertificateSelection>
 #include <QWebEngineDesktopMediaRequest>
@@ -31,6 +34,7 @@
 #include <QWebEngineRegisterProtocolHandlerRequest>
 #include <QWebEngineScript>
 #include <QWebEngineSettings>
+#include <QWebEngineWebAuthUxRequest>
 
 #include <algorithm>
 
@@ -228,6 +232,7 @@ void QtWebView::connectPage()
     onPage(&Page::permissionRequested, [this](const QWebEnginePermission& permission) { handlePermission(permission); });
     onPage(&Page::desktopMediaRequested, [this](const QWebEngineDesktopMediaRequest& request) { handleScreenShare(request); });
     onPage(&Page::fullScreenRequested, [this](const QWebEngineFullScreenRequest& request) { handleFullScreen(request); });
+    onPage(&Page::webAuthUxRequested, [this](QWebEngineWebAuthUxRequest* request) { handleSecurityKey(*request); });
     onPage(&Page::certificateError, [this](const QWebEngineCertificateError& error) { handleCertificateError(error); });
     onPage(&Page::authenticationRequired, [this](const QUrl& url, QAuthenticator* answer) { handleSignIn(url, *answer, QString()); });
     onPage(&Page::proxyAuthenticationRequired, [this](const QUrl& url, QAuthenticator* answer, const QString& proxy)
@@ -484,14 +489,17 @@ void QtWebView::handleCertificateError(QWebEngineCertificateError error)
     error.rejectCertificate();
 }
 
+bool QtWebView::isOnScreen() const
+{
+    return m_live->view().isVisible() && !m_live->view().window()->isMinimized();
+}
+
 void QtWebView::handleSignIn(const QUrl& url, QAuthenticator& answer, const QString& proxyHost)
 {
     // Only for the page itself, and only while someone looks at it: a picture or frame from elsewhere must not be able to
     // ask for a password here, and an app in the background must not put a dialog in front of another one.
-    const QWidget& window = *m_live->view().window();
-    const bool onScreen = m_live->view().isVisible() && !window.isMinimized();
     const bool forPage = !proxyHost.isEmpty() || url::originOf(url) == url::originOf(m_live->page().destination());
-    if (!onScreen || !forPage || !m_signIns.take(QString(), m_clock.elapsed()))
+    if (!isOnScreen() || !forPage || !m_signIns.take(QString(), m_clock.elapsed()))
     {
         answer = QAuthenticator();
         return;
@@ -514,6 +522,20 @@ void QtWebView::handleFullScreen(QWebEngineFullScreenRequest request)
     }
     request.accept();
     m_live->setFullScreen(request.toggleOn(), request.origin());
+}
+
+/** guest.js holds back what a page asks for by itself. This is for what gets past it. */
+void QtWebView::handleSecurityKey(QWebEngineWebAuthUxRequest& request)
+{
+    constexpr int SlowServerMs = 30000; // Between the click and the request, a page asks its server what to sign.
+    constexpr int RefusalDelayMs = 500; // The same as in guest.js: some pages ask again at once.
+    if (!isOnScreen() || !m_live->view().wasUsedWithin(SlowServerMs) || SecurityKeyBox::isOpen()
+        || !m_securityKeys.take(QString(), m_clock.elapsed()))
+    {
+        QTimer::singleShot(RefusalDelayMs, &request, &QWebEngineWebAuthUxRequest::cancel);
+        return;
+    }
+    showSecurityKeyBox(request, m_live->serviceName(), m_live->container());
 }
 
 void QtWebView::ask(const QUrl& origin, Permission permission, std::function<void(bool)> settle)

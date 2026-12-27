@@ -94,6 +94,24 @@ Box::Box(const QString& title, const QString& text, const QString& detail, const
     setSafe(0);
 }
 
+void Box::setTexts(const QString& text, const QString& detail)
+{
+    m_text->setText(text);
+    m_detail->setText(detail);
+    setAccessibleName(text);
+    setAccessibleDescription(detail);
+    m_paragraph->setVisible(!detail.isEmpty());
+    m_paragraph->updateGeometry();
+    if (isVisible()) { announce(); }
+}
+
+/** Screen readers read a box aloud when it comes up, and again when it says something else. */
+void Box::announce()
+{
+    QAccessibleEvent alert(this, QAccessible::Alert);
+    QAccessible::updateAccessibility(&alert);
+}
+
 int Box::em(double count) const
 {
     return qRound(count * QFontInfo(font()).pixelSize());
@@ -146,9 +164,7 @@ void Box::accept()
 void Box::showEvent(QShowEvent* event)
 {
     Sheet::showEvent(event);
-    if (event->spontaneous()) { return; }
-    QAccessibleEvent alert(this, QAccessible::Alert);
-    QAccessible::updateAccessibility(&alert);
+    if (!event->spontaneous()) { announce(); }
 }
 
 void Box::keyPressEvent(QKeyEvent* event)

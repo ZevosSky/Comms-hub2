@@ -21,6 +21,7 @@ class QWebEngineDesktopMediaRequest;
 class QWebEngineFullScreenRequest;
 class QWebEngineLoadingInfo;
 class QWebEngineNewWindowRequest;
+class QWebEngineWebAuthUxRequest;
 
 namespace hub
 {
@@ -70,8 +71,11 @@ private:
     void handleNewWindow(QWebEngineNewWindowRequest& request);
     bool adopt(QWebEngineNewWindowRequest& request);
     void handleCertificateError(QWebEngineCertificateError error);
+    /** Someone can be looking at it: only then may the page bring up a box. */
+    bool isOnScreen() const;
     void handleSignIn(const QUrl& url, QAuthenticator& answer, const QString& proxyHost);
     void handleFullScreen(QWebEngineFullScreenRequest request);
+    void handleSecurityKey(QWebEngineWebAuthUxRequest& request);
     void handlePermission(const QWebEnginePermission& permission);
     void answerCapture(const QWebEnginePermission& permission, bool allow, bool isRule);
     void setHandingOver(bool now);
@@ -87,6 +91,7 @@ private:
     std::shared_ptr<GuestQuery::Backlog> m_backlog = std::make_shared<GuestQuery::Backlog>();
     RateLimiter m_signIns { 3, 60000 };
     RateLimiter m_screenShares { 5, 60000 };
+    RateLimiter m_securityKeys { 5, 60000 };
     QElapsedTimer m_clock;
     QList<QWebEnginePermission> m_captures;    ///< Camera and microphone: what the engine now allows without a question.
     QList<QWebEnginePermission> m_capturesOnce; ///< The same, but only as long as this document is shown.

@@ -1295,7 +1295,12 @@ void TestAppHub::aCopyThatHangsCanBeEnded()
     const auto answer = [](const QString& label)
     {
         auto* timer = new QTimer;
-        QObject::connect(timer, &QTimer::timeout, timer, [timer, label]() { if (press(label)) { timer->deleteLater(); } });
+        QObject::connect(timer, &QTimer::timeout, timer, [timer, label]()
+        {
+            if (!press(label)) { return; }
+            timer->stop(); // It is deleted later, and must not answer the next question before that.
+            timer->deleteLater();
+        });
         timer->start(20);
     };
     SingleInstance instance(folder.path());

@@ -36,6 +36,7 @@ constexpr int NewMs = 160;                                  // What was not ther
 constexpr int Travel = 60;                                  // An app that goes farther lies above the others meanwhile.
 constexpr int Slip = 16;                                    // The panel comes from so far left.
 constexpr int SectionTop = 6;                               // Above a section that begins at the panel's upper edge.
+constexpr int VeilHeight = 28;                              // The text of a row that comes into sight for the keyboard stands above it.
 constexpr int GearFoot = 6;                                 // The rail's gear stands so far above the lower edge.
 
 bool needsGround(const panel::Group& group)
@@ -82,6 +83,22 @@ private:
     ListPanel& m_panel;                                     ///< Its parent's parent.
 };
 
+/** Rows go out before the foot. Cut off right above it they would look as if they belonged to it. */
+class ListPanel::Veil : public QWidget
+{
+public:
+    explicit Veil(QWidget* parent) : QWidget(parent) { setAttribute(Qt::WA_TransparentForMouseEvents); }
+
+protected:
+    void paintEvent(QPaintEvent*) override
+    {
+        const QColor ground = theme::colours().frame;
+        QLinearGradient out(0, 0, 0, height());
+        for (const auto& [at, share] : { std::pair(0.0, 0.0), std::pair(.4, .3), std::pair(1.0, 1.0) }) { out.setColorAt(at, theme::withAlpha(ground, share)); }
+        QPainter(this).fillRect(rect(), out);
+    }
+};
+
 /** The heading of the settings while its own place is below the edge. As tall as the gear beside it, and level with it. */
 class ListPanel::Foot : public ShellButton
 {
@@ -124,12 +141,13 @@ private:
 };
 
 ListPanel::ListPanel(QWidget* parent)
-    : PanelView(parent), m_body(new Body(*this)), m_scroll(new QuietScroll(m_body, true, this)), m_foot(new Foot(m_scroll)),
+    : PanelView(parent), m_body(new Body(*this)), m_scroll(new QuietScroll(m_body, true, this)), m_veil(new Veil(m_scroll)), m_foot(new Foot(m_scroll)),
       m_slide(new Tween(this, [this](double) { place(); m_body->update(); })), m_grow(new Tween(this, [this](double) { m_body->update(); })),
       m_in(new Tween(this, [this](double value) { m_scroll->move(-qRound(Slip * (1 - value)), 0); })),
       m_way(new Tween(this, [this](double position) { scrollTo(qRound(position)); })), m_fade(new Fade(m_scroll))
 {
     for (Tween* tween : { m_slide, m_grow, m_in }) { tween->jump(1); }
+    m_veil->hide();
     m_foot->hide();
     setAccessibleName(QStringLiteral("Settings"));
     m_scroll->verticalScrollBar()->setSingleStep(theme::current().measure(theme::measures().row));
@@ -606,6 +624,8 @@ void ListPanel::placeFoot()
     const bool isBelow = settingsTop() - scrollPosition() > top + m_foot->wordRect().top();
     m_foot->setGeometry(0, top, m_body->width(), height);
     m_foot->setVisible(isBelow);
+    m_veil->setGeometry(0, top - VeilHeight, m_body->width(), VeilHeight);
+    m_veil->setVisible(isBelow);
     m_scroll->keepFree(isBelow ? height : 0);
 }
 

@@ -1,0 +1,104 @@
+/**
+ * @file Home.cpp
+ * @brief See Home.h.
+ */
+#include "core/Home.h"
+
+#include <algorithm>
+#include <utility>
+
+namespace hub
+{
+
+namespace
+{
+
+constexpr int Slack = 8;                                    // A snapped window reaches over the edge by its invisible border.
+
+const ScreenArea* below(const QRect& window, const QList<ScreenArea>& screens)
+{
+    const ScreenArea* best = nullptr;
+    qint64 most = 0;
+    for (const ScreenArea& screen : screens)
+    {
+        const QRect both = window & screen.area;
+        const qint64 shared = both.isEmpty() ? 0 : qint64(both.width()) * both.height();
+        if (shared > most) { best = &screen; most = shared; }
+    }
+    return best;
+}
+
+} // namespace
+
+Home::Home(QSize minimum, int titleBar, std::optional<WindowPlacement> saved)
+    : m_minimum(minimum), m_titleBar(titleBar), m_place(std::move(saved))
+{
+}
+
+bool Home::rested(const WindowPlacement& now, const QList<ScreenArea>& screens)
+{
+    const bool ours = std::exchange(m_moving, false);
+    const WindowPlacement before = std::exchange(m_seen, now);
+    if (before == now || ours) { return false; }
+    if (m_place && before.bounds == now.bounds)             // Only maximised or no longer: where it belongs otherwise stays as it was.
+    {
+        m_place->maximized = now.maximized;
+        return true;
+    }
+    m_place = now;
+    m_away = false;
+    const ScreenArea* const screen = below(now.bounds, screens);
+    m_screen = screen ? std::optional(*screen) : std::nullopt;
+    return true;
+}
+
+std::optional<QRect> Home::screensRested(const WindowPlacement& now, bool movable, const QList<ScreenArea>& screens)
+{
+    if (screens.isEmpty()) { m_away = m_place.has_value(); return {}; }
+    m_seen = now;                                           // Whatever moved it together with the screens was not the user.
+    m_moving = false;
+    if (m_place) { m_place->maximized = now.maximized; }    // No screen does that: it was the user, before or after.
+    const bool there = m_place && isThere(screens);
+    if (!there) { m_away = m_place.has_value(); }
+    if (!movable) { return {}; }
+
+    QRect target = now.bounds;
+    if (there && std::exchange(m_away, false)) { target = m_place->bounds; }
+    else if (!m_place) { if (!isInside(now.bounds, screens)) { target = fitted(now.bounds, screens); } }
+    // A good place that the system has found is left alone. One made smaller for a small screen gets its size back.
+    else if (!isInside(now.bounds, screens) || (!there && now.bounds.size() != m_place->bounds.size()))
+    {
+        target = there ? m_place->bounds : fitted(now.bounds, screens);
+    }
+    if (target == now.bounds) { return {}; }
+    m_moving = true;
+    return target;
+}
+
+bool Home::isThere(const QList<ScreenArea>& screens) const
+{
+    if (!m_screen) { return isInside(m_place->bounds, screens); }
+    return std::ranges::any_of(screens, [this](const ScreenArea& screen) { return screen.isSame(*m_screen); });
+}
+
+bool Home::isInside(const QRect& bounds, const QList<ScreenArea>& screens) const
+{
+    const QRect whole = bounds.adjusted(0, -m_titleBar, 0, 0);
+    return std::ranges::any_of(screens, [&](const ScreenArea& screen) { return screen.workArea.adjusted(-Slack, 0, Slack, Slack).contains(whole); });
+}
+
+/** The user's size and, as far as it goes, place, on the screen where the window is now. */
+QRect Home::fitted(const QRect& near, const QList<ScreenArea>& screens) const
+{
+    const QRect wanted = m_place ? m_place->bounds : near;
+    const ScreenArea* screen = below(near, screens);
+    if (!screen) { screen = below(wanted, screens); }
+    if (!screen) { screen = &screens.first(); }             // The main one.
+    const QRect room = screen->workArea.adjusted(0, m_titleBar, 0, 0);
+    const QSize size = wanted.size().boundedTo(room.size()).expandedTo(m_minimum);
+    // The title bar wins where the window is larger than the screen: it is what one can move it by.
+    return { QPoint(std::max(room.x(), std::min(wanted.x(), room.x() + room.width() - size.width())),
+                    std::max(room.y(), std::min(wanted.y(), room.y() + room.height() - size.height()))), size };
+}
+
+} // namespace hub

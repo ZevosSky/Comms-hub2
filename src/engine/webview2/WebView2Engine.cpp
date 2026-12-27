@@ -37,6 +37,7 @@ namespace
 /** Starting the browser process on a cold, busy PC takes seconds, not this long. */
 constexpr int EnvironmentTimeoutMs = 30000;
 constexpr qint64 MaxUnfinishedBytes = 64 * 1024;
+constexpr int EmptyingTimeoutMs = 10000;
 
 /** Edge reads WEBVIEW2_* variables itself: other binaries, another data folder, any switch, a debugger pipe. */
 void removeBrowserVariables()
@@ -72,6 +73,12 @@ bool isBrowserSwitch(const char* argument)
                                                 "--user-data-dir", "--webview2-" };
     return std::ranges::any_of(prefixes, [argument](const char* prefix)
                                { return qstrnicmp(argument, prefix, std::strlen(prefix)) == 0; });
+}
+
+/** Built-in apps cannot be removed, so their profiles are always used again. */
+bool staysInUse(const QString& profile)
+{
+    return std::ranges::any_of(builtInServices(), [&](const Service& service) { return profileNameFor(profileOf(service.id)) == profile; });
 }
 
 } // namespace
@@ -132,7 +139,10 @@ void WebView2Engine::deleteProfileData(const QString& serviceId, std::function<v
 void WebView2Engine::eraseProfile(const QString& name, std::function<void(bool)> done)
 {
     std::erase_if(m_erasers, [](const auto& eraser) { return eraser->isFinished(); });
-    m_erasers.push_back(std::make_unique<ProfileEraser>(m_runtime, name, [this, name, done = std::move(done)](bool ok)
+    const bool stays = staysInUse(name);
+    if (stays) { ++m_emptying; }
+    const auto way = stays ? ProfileEraser::Way::Empty : ProfileEraser::Way::Delete;
+    m_erasers.push_back(std::make_unique<ProfileEraser>(m_runtime, name, way, [this, name, stays, done = std::move(done)](bool ok)
     {
         // After a failure the name stays, for the next start.
         if (ok)
@@ -140,9 +150,19 @@ void WebView2Engine::eraseProfile(const QString& name, std::function<void(bool)>
             m_unfinished.removeAll(name);
             saveUnfinished();
         }
+        if (stays && --m_emptying == 0) { emit emptied(); }
         // Last: it may destroy this engine.
         if (done) { done(ok); }
     }));
+}
+
+void WebView2Engine::waitUntilEmptied()
+{
+    if (m_emptying == 0) { return; }
+    QEventLoop wait;
+    connect(this, &WebView2Engine::emptied, &wait, &QEventLoop::quit);
+    QTimer::singleShot(EmptyingTimeoutMs, &wait, &QEventLoop::quit);
+    wait.exec(QEventLoop::ExcludeUserInputEvents);
 }
 
 void WebView2Engine::saveUnfinished() const
@@ -228,7 +248,9 @@ std::unique_ptr<Engine> Engine::create(const EngineOptions& options, QString* er
     wait.exec(QEventLoop::ExcludeUserInputEvents);
     if (!runtime->hasEnvironment()) { return refuse(problem); }
 
-    return std::make_unique<WebView2Engine>(std::move(runtime), options.profileRoot);
+    auto engine = std::make_unique<WebView2Engine>(std::move(runtime), options.profileRoot);
+    engine->waitUntilEmptied();
+    return engine;
 }
 
 } // namespace hub

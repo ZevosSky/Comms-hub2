@@ -1,6 +1,6 @@
 /**
  * @file HubAppLeaving.cpp
- * @brief Quitting, closing a pop-out, hiding and removing an app: one question first when something would be lost.
+ * @brief Quitting, closing a pop-out, hiding, removing and clearing an app: one question first when something would be lost.
  *
  * Only what the user asks for comes through here. The end of the session, a signal and a page that closes its own window
  * never ask. A page that does not answer in time is no reason to ask either.
@@ -8,8 +8,11 @@
 #include "app/HubApp.h"
 
 #include "app/Downloads.h"
+#include "app/Notifier.h"
+#include "app/PermissionBroker.h"
 #include "app/Prompts.h"
 #include "core/ConfigStore.h"
+#include "ui/Format.h"
 #include "ui/Words.h"
 
 #include <algorithm>
@@ -27,6 +30,11 @@ namespace
 constexpr int LeaveAnswerMs = 600;
 constexpr int AnswerBackstopMs = 500;
 constexpr qsizetype MaxReasons = 4;
+
+QString shown(const QString& name)
+{
+    return format::singleLine(name, 80);
+}
 
 } // namespace
 
@@ -122,6 +130,7 @@ void HubApp::askIfBusy(const Leaving& leaving)
         reasons.removeDuplicates(); // An app and its window may say the same.
         if (reasons.size() > MaxReasons) { reasons = reasons.first(MaxReasons - 1) << u"More apps hold something."_s; }
         if (leaving.downloads > 0) { reasons.append(words::downloading(leaving.downloads)); }
+        reasons = leaving.details + reasons;
 
         if (reasons.isEmpty() || (inWindow && !leaving.window))
         {
@@ -187,6 +196,67 @@ void HubApp::askToClose(PopupWindow& window)
                 .downloads = lost ? std::count_if(m_running.cbegin(), m_running.cend(), fromHere) : 0, .window = wanted,
                 // Queued: the answers may come at once, inside the event that Qt lets nobody close the window in.
                 .then = [wanted]() { if (wanted) { QMetaObject::invokeMethod(wanted, &PopupWindow::closeNow, Qt::QueuedConnection); } } });
+}
+
+// ------------------------------------------------------------------------------------------------------------ clearing
+
+void HubApp::clearData(const QString& id)
+{
+    // The user's own apps have "Remove" with their data for this.
+    const Service* target = service(id);
+    if (!target || !target->builtIn || m_clearing.contains(profileOf(id))) { return; }
+    const QStringList ids = sharingProfile(id);
+    QStringList others;
+    QList<WebView*> pages;
+    for (const QString& one : ids)
+    {
+        pages.append(pagesOf(one));
+        if (one != id && service(one)->enabled) { others.append(shown(service(one)->name)); }
+    }
+    const QString name = shown(target->name);
+    QStringList details { u"Everything that "_s + name + u" keeps on this computer is deleted: the sign-in, cookies and offline data. "
+                          "Your account stays as it is."_s };
+    if (others.size() == 1) { details.append(others.first() + u" uses the same sign-in and is signed out as well."_s); }
+    else if (!others.isEmpty())
+    {
+        const QString last = others.takeLast();
+        details.append(others.join(u", "_s) + u" and "_s + last + u" use the same sign-in and are signed out as well."_s);
+    }
+    askIfBusy({ .key = id, .question = u"Sign out of "_s + name + u" and clear its data?"_s, .button = u"Sign out and clear"_s, .details = details,
+                .pages = pages, .downloads = downloadsOf(ids), .then = [this, id]() { clearNow(id); } });
+}
+
+void HubApp::clearNow(const QString& id)
+{
+    const Service* target = service(id);
+    const QString profile = profileOf(id);
+    if (!target || m_clearing.contains(profile)) { return; }
+    const QString name = target->name;
+    const QStringList ids = sharingProfile(id);
+    m_clearing.insert(profile);
+    for (const QString& one : ids)
+    {
+        closePopups(one);
+        m_permissions->forget(one);
+        m_throttle.forget(one);
+        m_sleepAsked.remove(one);
+        m_attention.remove(one);
+        m_silence[one].told = true; // Signed out, as the user wanted.
+        if (m_notifier) { m_notifier->forget(one); }
+    }
+    m_config->update([&](HubConfig& config) { for (const QString& one : ids) { config.permissions.remove(one); } });
+    // None of them may open again before the old sign-in is gone, or it would live on in the new page.
+    m_manager->lock(ids);
+    updateAttention();
+
+    m_engine->deleteProfileData(id, [self = QPointer<HubApp>(this), profile, ids, name](bool ok)
+    {
+        if (!self || self->m_closing) { return; }
+        self->m_clearing.remove(profile);
+        self->m_manager->unlock(ids);
+        if (ok) { self->showStatus(u"Signed out of %1 and cleared its data."_s.arg(shown(name))); }
+        else { self->showStatus(u"Some data of %1 could not be deleted. Comms Hub tries again at its next start."_s.arg(shown(name)), Tone::Error); }
+    });
 }
 
 } // namespace hub

@@ -93,6 +93,7 @@ public:
     void reorderServices(const QStringList& ids) override;
     QString saveService(const ServiceDraft& draft) override;
     void removeService(const QString& id, bool deleteData) override;
+    void clearData(const QString& id) override;
     void setServiceEnabled(const QString& id, bool enabled) override;
     void setKeepAlive(const QString& id, bool keepAlive) override;
     void setServiceNotifications(const QString& id, const NotificationSettings& settings) override;
@@ -174,6 +175,7 @@ private:
         QString key {};                  ///< An app's id, one per window, or empty for the whole program. Asked about once at a time.
         QString question {};             ///< "Quit Comms Hub?"
         QString button {};               ///< "Quit"
+        QStringList details {};          ///< Said before what would be lost. With one, the question comes in any case.
         QList<WebView*> pages {};
         qsizetype downloads = 0;         ///< That would end with it.
         QPointer<PopupWindow> window {}; ///< Where to ask. Null: in the main window or the dock.
@@ -270,6 +272,7 @@ private:
     void quitNow();
     void removeNow(const QString& id, bool deleteData);
     void hideNow(const QString& id);
+    void clearNow(const QString& id);
     QStringList sharingProfile(const QString& serviceId) const; ///< Every app there is that signs in together with this one.
 
     // A newer engine
@@ -311,6 +314,7 @@ private:
     ToastThrottle m_throttle;
     QSet<QString> m_sleepAsked;             ///< Apps the user asked to put to sleep; the outcome is reported once.
     std::map<QString, QPointer<Box>> m_leaving; ///< What is being asked about, see Leaving::key. Null: its pages are.
+    QSet<QString> m_clearing;               ///< Profiles that are being deleted. Their apps stay closed until then.
     QHash<QString, Silence> m_silence;      ///< At most one for each app.
     QPointer<WebView> m_searched;           ///< The page whose find highlight still has to be cleared.
     QPointer<WebView> m_presented;          ///< The page in the window. Null: the shell's own words are there instead.

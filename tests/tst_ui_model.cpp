@@ -198,7 +198,7 @@ private slots:
         QCOMPARE(groupsOf(content.sections[0]).join(u' '), QStringLiteral("app.head app.commands app.background app.page"));
         QCOMPARE(idsOf(content.findGroup(QStringLiteral("app.commands"))).join(u' '), QStringLiteral("app.reload app.edit app.browser app.away"));
         QCOMPARE(idsOf(content.findGroup(QStringLiteral("app.background"))).join(u' '), QStringLiteral("app.popups app.unread app.awake app.test"));
-        QCOMPARE(idsOf(content.findGroup(QStringLiteral("app.page"))).join(u' '), QStringLiteral("app.zoom app.place"));
+        QCOMPARE(idsOf(content.findGroup(QStringLiteral("app.page"))).join(u' '), QStringLiteral("app.zoom app.place app.clear"));
         QCOMPARE(groupsOf(content.sections[1]).join(u' '), QStringLiteral("apps.awake apps.asleep apps.unopened"));
         QCOMPARE(content.sections[1].total, QStringLiteral("794"));
         QCOMPARE(content.sections[1].unit, QStringLiteral("MB in use"));
@@ -440,6 +440,7 @@ private slots:
         QCOMPARE(act("app.zoom", reset), QStringLiteral("zoom gmail 1"));
         QCOMPARE(act("app.place", more), QStringLiteral("reorder discord,gmail,messenger,slack,teams,app-1,app-2"));
         QCOMPARE(act("app.place", less), QStringLiteral("reorder gmail,discord,messenger,slack,teams,app-1,app-2"));
+        QCOMPARE(act("app.clear", command), QStringLiteral("clearData gmail"));
         QCOMPARE(act("apps.slack", command), QStringLiteral("sleep slack"));
         QCOMPARE(act("apps.teams", itself), QStringLiteral("select teams"));
         QCOMPARE(act("apps.messenger", command), QStringLiteral("enable messenger 1"));

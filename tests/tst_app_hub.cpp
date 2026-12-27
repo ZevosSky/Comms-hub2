@@ -614,6 +614,7 @@ private slots:
     void closingAPopupAsksForWhatItHolds();
     void hidingAndRemovingAskForWhatIsOpen();
     void aNewAddressWaitsForTheAnswer();
+    void clearsTheDataOfABuiltInApp();
     void saysOnceThatAnAwakeAppWentSilent();
     void saysNothingAboutAppsNobodyWaitsFor();
     void handlesShortcuts();
@@ -2794,6 +2795,83 @@ void TestAppHub::aNewAddressWaitsForTheAnswer()
     QCOMPARE(hub.app->saveService(draft), QString());
     QCOMPARE(openQuestions().size(), 0);
     QVERIFY(!one().enabled && !one().keepAlive);
+}
+
+void TestAppHub::clearsTheDataOfABuiltInApp()
+{
+    Fixture hub([&](HubConfig& config)
+    {
+        for (Service& service : config.services)
+        {
+            if (service.id == u"gmail"_s || service.id == u"calendar"_s) { service.enabled = true; }
+            if (service.id == u"calendar"_s) { service.keepAlive = true; }
+        }
+        config.settings.activeServiceId = u"gmail"_s;
+    }, false, false, [](HubOptions& options) { options.signedOutMs = 30; });
+    const Service gmail = hub.page(u"gmail"_s)->service;
+    hub.page(u"gmail"_s)->reportCommit(gmail.url);
+    hub.page(u"gmail"_s)->reportUrl(QUrl(u"https://mail.google.com/mail/u/1/#inbox"_s));
+    hub.app->config().update([&](HubConfig& config) { config.permissions[u"gmail"_s][u"https://meet.example.org"_s][u"camera"_s] = false; });
+    QTRY_VERIFY(hub.page(u"calendar"_s));
+
+    hub.app->clearData(u"one"_s); // The user's own apps are removed instead.
+    QCOMPARE(openQuestions().size(), 0);
+    hub.app->clearData(u"gmail"_s);
+    QCOMPARE(openQuestions().size(), 1); // Always, even with nothing open.
+    QCOMPARE(openQuestions().first()->text(), u"Sign out of Gmail and clear its data?"_s);
+    QVERIFY(openQuestions().first()->detail().endsWith(u"\nCalendar uses the same sign-in and is signed out as well."_s));
+    QCOMPARE(openQuestions().first()->defaultButton()->text(), u"Cancel"_s);
+    QVERIFY(press(u"Cancel"_s));
+    Fixture::settle();
+    QVERIFY(hub.log.deleted.isEmpty());
+    QVERIFY(hub.page(u"gmail"_s));
+
+    QPointer<Page> popup = hub.popup(u"calendar"_s, QUrl(u"https://calendar.google.com/calendar/event"_s));
+    QVERIFY(popup);
+    popup->guest = { true, true, 0, false };
+    hub.app->clearData(u"gmail"_s);
+    QTRY_COMPARE(openQuestions().size(), 1);
+    QVERIFY(openQuestions().first()->detail().endsWith(u"\nCalendar holds an unsent message."_s));
+    QVERIFY(press(u"Sign out and clear"_s));
+    QTRY_COMPARE(hub.log.deleted, QStringList { u"gmail"_s });
+    // Until the old sign-in is gone no page may use the profile, whatever the user does.
+    QTRY_COMPARE(hub.log.views.live, 0);
+    hub.app->clearData(u"calendar"_s);
+    hub.app->reload(false);
+    hub.app->selectService(u"calendar"_s);
+    hub.app->selectService(u"gmail"_s);
+    hub.app->goHome();
+    Fixture::settle();
+    QCOMPARE(openQuestions().size(), 0);
+    QCOMPARE(hub.log.views.live, 0);
+    QVERIFY(hub.app->config().config().permissions.isEmpty());
+
+    std::exchange(hub.log.answerDeletion, {})(true);
+    QTRY_VERIFY(hub.page(u"gmail"_s) && hub.page(u"calendar"_s));
+    QTRY_COMPARE(hub.page(u"gmail"_s)->loads, QList<QUrl> { gmail.url });
+    QTRY_COMPARE(hub.message(), u"Signed out of Gmail and cleared its data."_s);
+    // It is kept awake for its reminders, but nobody has to be told that it is signed out now.
+    hub.page(u"calendar"_s)->reportCommit(QUrl(u"https://accounts.google.com/signin"_s));
+    QTest::qWait(150);
+    QCOMPARE(hub.message(), u"Signed out of Gmail and cleared its data."_s);
+    const HubSnapshot shot = hub.app->snapshot();
+    QVERIFY(shot.find(u"gmail"_s) && shot.find(u"gmail"_s)->service.enabled);
+
+    hub.app->clearData(u"gmail"_s);
+    QTRY_COMPARE(openQuestions().size(), 1);
+    QVERIFY(press(u"Sign out and clear"_s));
+    QTRY_VERIFY(hub.log.answerDeletion);
+    std::exchange(hub.log.answerDeletion, {})(false);
+    QTRY_COMPARE(hub.message(), u"Some data of Gmail could not be deleted. Comms Hub tries again at its next start."_s);
+    QTRY_VERIFY(hub.page(u"gmail"_s));
+
+    // The app may end before the engine is done.
+    hub.app->clearData(u"gmail"_s);
+    QTRY_COMPARE(openQuestions().size(), 1);
+    QVERIFY(press(u"Sign out and clear"_s));
+    QTRY_VERIFY(hub.log.answerDeletion);
+    hub.app.reset();
+    std::exchange(hub.log.answerDeletion, {})(true);
 }
 
 void TestAppHub::saysOnceThatAnAwakeAppWentSilent()

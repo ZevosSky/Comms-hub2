@@ -79,6 +79,7 @@ struct ServiceManager::Entry
     Navigation navigation = Navigation::None;
     std::optional<bool> toldBackground;
 
+    bool locked = false;              ///< No page may open, see lock().
     bool visited = false;
     bool loading = false;
     bool blank = true;                ///< The current view has nothing to look at: no document yet, or it could not be loaded.
@@ -342,7 +343,7 @@ struct ServiceManager::Private
 
     void ensure(Entry& entry)
     {
-        if (!entry.service.enabled || entry.serial != 0) { return; }
+        if (!entry.service.enabled || entry.serial != 0 || entry.locked) { return; }
         entry.woken = entry.visited && entry.failure == Entry::Failure::None;
         clearFailure(entry);
         if (!url::isWeb(entry.lastUrl)) { entry.lastUrl = entry.service.url; }
@@ -1014,6 +1015,40 @@ bool ServiceManager::reopenPages(const std::function<void()>& between)
     }
     d->settle();
     return true;
+}
+
+void ServiceManager::lock(const QStringList& ids)
+{
+    for (const QString& id : ids)
+    {
+        Entry* const entry = d->find(id);
+        if (!entry) { continue; }
+        d->clearFailure(*entry);
+        d->dropView(*entry);
+        entry->locked = true;
+        // As after a start. Nothing that belonged to the old sign-in is worth coming back to.
+        entry->visited = false;
+        entry->manuallySlept = false;
+        entry->lastUrl = entry->service.url;
+        entry->landing.clear();
+        entry->startedOver = false;
+        entry->signedOutAt.reset();
+        entry->retryAttempt = 0;
+        entry->crashes.clear();
+    }
+    d->settle();
+}
+
+void ServiceManager::unlock(const QStringList& ids)
+{
+    for (const QString& id : ids)
+    {
+        Entry* const entry = d->find(id);
+        if (!entry) { continue; }
+        entry->locked = false;
+        if (d->wantsLoaded(*entry)) { d->ensure(*entry); }
+    }
+    d->settle();
 }
 
 void ServiceManager::protectCapture(const QString& id)

@@ -74,6 +74,10 @@ public:
      */
     bool reopenPages(const std::function<void()>& between);
 
+    /** Closes these apps' pages, forgets where they were, and opens none until unlock(): their sign-in data is being deleted. */
+    void lock(const QStringList& ids);
+    void unlock(const QStringList& ids);            ///< The selected one and those kept awake open again, at their home address.
+
     void protectCapture(const QString& id);         ///< Camera, microphone or screen was just granted.
     void popupOpened(const QString& id);
     void popupClosed(const QString& id);

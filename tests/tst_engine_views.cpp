@@ -839,6 +839,37 @@ private slots:
         QTRY_VERIFY(!QFileInfo::exists(m_folder->filePath(u"profiles/.trash"_s)));
     }
 
+    void aClearedAppStartsAnew()
+    {
+        // "Sign out and clear data": the app stays, and opens again as soon as the engine is done.
+        m_site->page(u"/signin"_s, "<script>document.cookie = 'account=1; max-age=86400'; document.title = 'in'</script>");
+        m_site->page(u"/check"_s, "<script>document.title = 'c:' + document.cookie</script>");
+        const QString id = u"gmail"_s;
+        std::optional<bool> outcome;
+        {
+            const Shown view(makeView(id));
+            LOAD(view, m_site->url(u"/signin"_s));
+            EXPECT_TITLE(view, u"in"_s);
+            m_engine->deleteProfileData(id, [&](bool result) { outcome = result; });
+        }
+        QTRY_COMPARE(outcome, true);
+        QVERIFY(!QFileInfo::exists(folderOf(id)));
+        {
+            const Shown view(makeView(u"calendar"_s)); // The same sign-in.
+            LOAD(view, m_site->url(u"/check"_s));
+            EXPECT_TITLE(view, u"c:"_s);
+            LOAD(view, m_site->url(u"/signin"_s));
+            EXPECT_TITLE(view, u"in"_s);
+        }
+        // What was signed in to since then is not deleted by the next start.
+        m_engine->releaseProfile(id);
+        QTRY_COMPARE(liveProfiles(), 0);
+        QVERIFY(startEngine());
+        const Shown view(makeView(id));
+        LOAD(view, m_site->url(u"/check"_s));
+        EXPECT_TITLE(view, u"c:account=1"_s);
+    }
+
     // --- Drafts, unload, capture -------------------------------------------------------------------------------------
 
     void draftsAreNoticed()

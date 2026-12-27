@@ -1,5 +1,9 @@
 ; Per-user installer: no administrator rights, nothing written outside the user's own folders.
-; makensis -DVERSION=2.0.0 -DSTAGE=<folder with comms-hub.exe and its DLLs> -DOUT=<setup.exe> installer.nsi
+; stage.py makes the folder and the list of its files, which the uninstaller needs. Then, with full paths:
+; makensis -DVERSION=2.0.0 -DSTAGE=<that folder> -DFILELIST=<that list> -DOUT=<setup.exe> installer.nsi
+!ifndef VERSION | STAGE | FILELIST | OUT
+  !error "VERSION, STAGE, FILELIST and OUT are needed. See the top of installer.nsi."
+!endif
 Unicode true
 !include "MUI2.nsh"
 !define APP "Comms Hub Native"
@@ -44,7 +48,7 @@ FunctionEnd
 Section
   SetOutPath "$INSTDIR"
   Call WaitForClose
-  File /r "${STAGE}/*.*"
+  File /r "${STAGE}\*.*"
   WriteUninstaller "$INSTDIR\uninstall.exe"
   CreateShortcut "$SMPROGRAMS\Comms Hub Native.lnk" "$INSTDIR\comms-hub.exe"
   WriteRegStr HKCU "${UNINST}" "DisplayName" "${APP}"

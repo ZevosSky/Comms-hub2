@@ -95,6 +95,16 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/app/main.cpp")
     endif()
     add_executable(comms-hub WIN32 ${main_sources})
     target_link_libraries(comms-hub PRIVATE hub_app)
+    if(MSVC)
+        # The .rc file carries our manifest. The linker's own would be a second one with the same number, which is an error.
+        target_link_options(comms-hub PRIVATE /MANIFEST:NO)
+    endif()
+    if(COMMSHUB_ENGINE STREQUAL "webview2")
+        # Loaded only from the program's own folder, and at run time, so windeployqt cannot know about it.
+        set(webview2_loader "${COMMSHUB_WEBVIEW2_SDK}/build/native/x64/WebView2Loader.dll")
+        add_custom_command(TARGET comms-hub POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${webview2_loader}" "$<TARGET_FILE_DIR:comms-hub>")
+    endif()
     include(packaging/Install.cmake OPTIONAL)
 endif()
 

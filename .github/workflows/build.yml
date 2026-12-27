@@ -30,7 +30,7 @@ jobs:
         shell: bash
         run: |
           pip install aqtinstall
-          python -m aqt install-qt windows desktop "$QT_WINDOWS" win64_msvc2022_64 -O "$RUNNER_TEMP/qt"
+          python -m aqt install-qt windows desktop "$QT_WINDOWS" win64_msvc2022_64 -m qtimageformats -O "$RUNNER_TEMP/qt"
           curl -fsSLo sdk.nupkg "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/$WEBVIEW2_SDK/microsoft.web.webview2.$WEBVIEW2_SDK.nupkg"
           7z x -y -o"$RUNNER_TEMP/webview2" sdk.nupkg > /dev/null
       - name: Build
@@ -40,6 +40,11 @@ jobs:
           cmake -G Ninja -S . -B build -DCMAKE_BUILD_TYPE=Release -DCOMMSHUB_WERROR=ON "-DCMAKE_PREFIX_PATH=$qt" "-DCOMMSHUB_WEBVIEW2_SDK=$env:RUNNER_TEMP/webview2"
           cmake --build build
           "$qt/bin" | Out-File -Append $env:GITHUB_PATH
+      - name: The program carries our manifest
+        shell: pwsh
+        run: |
+          mt.exe -nologo "-inputresource:build\comms-hub.exe;#1" -out:manifest.xml
+          if (-not (Select-String -Quiet PerMonitorV2 manifest.xml)) { throw "Not our manifest" }
       - name: Unit tests
         run: ctest --test-dir build --output-on-failure --timeout 120 -E "^tst_engine_"
       - name: Stage and pack
@@ -49,15 +54,21 @@ jobs:
           $crt = Get-ChildItem "$env:VCToolsRedistDir/x64" -Directory -Filter "Microsoft.VC*.CRT" | Select-Object -First 1
           python packaging/windows/stage.py build/comms-hub.exe $qt "$env:RUNNER_TEMP/webview2" stage uninstall-files.nsh $crt.FullName
           choco install nsis -y --no-progress | Out-Null
-          & "${env:ProgramFiles(x86)}/NSIS/makensis.exe" /V2 /DVERSION=2.0.0 "/DSTAGE=$pwd/stage" "/DFILELIST=$pwd/uninstall-files.nsh" "/DOUT=$pwd/Comms-Hub-Native-Setup.exe" packaging/windows/installer.nsi
+          & "${env:ProgramFiles(x86)}/NSIS/makensis.exe" /V2 /DVERSION=2.0.0 "/DSTAGE=$pwd\stage" "/DFILELIST=$pwd\uninstall-files.nsh" "/DOUT=$pwd\Comms-Hub-Native-Setup.exe" packaging/windows/installer.nsi
           Compress-Archive stage/* Comms-Hub-Native-windows-x64.zip
       # The only place where the WebView2 half runs for real: pages, isolation, sleep and wake, no process left behind.
+      # Twice: built as the README says, and packed.
       - name: Self-test with the real WebView2 runtime
         shell: pwsh
         run: |
-          $p = Start-Process stage/comms-hub.exe --self-test -Wait -PassThru -RedirectStandardOutput self-test.txt
-          Get-Content self-test.txt
-          exit $p.ExitCode
+          windeployqt --release build/comms-hub.exe | Out-Null
+          $failed = 0
+          foreach ($folder in "build", "stage") {
+            $p = Start-Process "$folder/comms-hub.exe" --self-test -Wait -PassThru -RedirectStandardOutput self-test.txt
+            Get-Content self-test.txt
+            if ($p.ExitCode -ne 0) { $failed = 1 }
+          }
+          exit $failed
       - uses: actions/upload-artifact@v4
         with:
           name: comms-hub-native-windows
@@ -110,7 +121,7 @@ jobs:
       - name: Tools and Qt
         run: |
           apt-get update
-          apt-get install --no-install-recommends -y git ca-certificates cmake ninja-build g++ dpkg-dev qt6-base-dev qt6-svg-dev qt6-webengine-dev
+          apt-get install --no-install-recommends -y git ca-certificates cmake ninja-build g++ dpkg-dev qt6-base-dev qt6-svg-dev qt6-webengine-dev qt6-image-formats-plugins
       - uses: actions/checkout@v4
       - name: Unit tests
         run: |

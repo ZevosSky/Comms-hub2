@@ -40,8 +40,11 @@ public:
     void documentChanged() { m_messagesMuted = false; }
     /** The first navigation of a popup goes where window.open() said, and the app has already agreed to that. */
     void expectFirst(const QUrl& url) { m_expected = url; }
+    /** Ends the site and keeps only this object, for a queued call of the engine's that still uses it. */
+    void empty();
 
 protected:
+    bool event(QEvent* event) override;
     QWebEnginePage* createWindow(WebWindowType type) override;
     QStringList chooseFiles(FileSelectionMode mode, const QStringList& oldFiles, const QStringList& acceptedMimeTypes) override;
     void javaScriptAlert(const QUrl& origin, const QString& message) override;
@@ -59,6 +62,7 @@ private:
     RateLimiter m_messages { 4, 30000 };
     QElapsedTimer m_clock;
     bool m_messagesMuted = false;
+    bool m_isEmpty = false;
 };
 
 /** The widget that draws the page. Offers key presses to the app first and shows the right-click menu. */
@@ -126,6 +130,8 @@ public:
     void downloadStarted();
 
 private:
+    static void end(std::unique_ptr<LivePage> page);
+
     // Members are destroyed from the last to the first: tools, view, page, and only then the profile they use.
     std::shared_ptr<ProfileHost> m_profile;
     std::unique_ptr<GuestPage> m_page;
@@ -138,7 +144,7 @@ private:
     WebViewDelegate* m_delegate;
     QString m_serviceName;
     int m_calls = 0;
-    bool m_retired = false;
+    bool m_retired = false;   ///< Ends with the last of the calls that are on the stack.
     bool m_committed = false;
 };
 

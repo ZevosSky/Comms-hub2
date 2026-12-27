@@ -109,22 +109,22 @@ struct WindowOffer
     bool used = false;
 };
 
-/** One permission question. Dropping it unanswered is a no. */
-class Answer
+/**
+ * One permission question. Destroying it unanswered is a no. The view owns it and not whoever has to answer: the engine's
+ * request to share the screen reaches for its page when its last copy goes, so no copy may outlive the page.
+ */
+class Answer final : public QObject
 {
 public:
-    Answer(QObject* context, std::function<void(bool)> settle) : m_context(context), m_settle(std::move(settle)) {}
-    ~Answer() { give(false); }
-    Q_DISABLE_COPY_MOVE(Answer)
+    Answer(QObject& owner, std::function<void(bool)> settle) : QObject(&owner), m_settle(std::move(settle)) {}
+    ~Answer() override { give(false); }
 
     void give(bool allow)
     {
-        const std::function<void(bool)> settle = std::exchange(m_settle, nullptr);
-        if (settle && m_context) { settle(allow); }
+        if (const std::function<void(bool)> settle = std::exchange(m_settle, nullptr)) { settle(allow); }
     }
 
 private:
-    QPointer<QObject> m_context; ///< Gone once the view is: the engine has then dropped the request itself.
     std::function<void(bool)> m_settle;
 };
 
@@ -142,7 +142,8 @@ QtWebView::QtWebView(std::shared_ptr<ProfileHost> profile, const Service& servic
 
 QtWebView::~QtWebView()
 {
-    // Nothing that is still under way may call back from here on, not even while the page is being destroyed.
+    // Nothing that is still under way may call back from here on, not even while the page is being destroyed. Questions
+    // that are still open end here with a no.
     m_async.reset();
     LivePage::retire(std::move(m_live));
 }
@@ -437,11 +438,13 @@ void QtWebView::handleFullScreen(QWebEngineFullScreenRequest request)
 
 void QtWebView::ask(const QUrl& origin, Permission permission, std::function<void(bool)> settle)
 {
-    const auto answer = std::make_shared<Answer>(m_async.get(), std::move(settle));
-    m_delegate.permission(*this, origin, permission, [answer, self = QPointer<QtWebView>(this), document = m_document](bool allow)
+    const QPointer<Answer> answer(new Answer(*m_async, std::move(settle)));
+    // Goes with the last copy of the function below, so forgetting the question answers it.
+    const std::shared_ptr<void> dropped(nullptr, [answer](void*) { delete answer; });
+    m_delegate.permission(*this, origin, permission, [this, answer, dropped, document = m_document](bool allow)
     {
-        // After a navigation the yes was meant for a page that is gone.
-        answer->give(allow && self && self->m_document == document);
+        // After a navigation the yes was meant for a page that is gone. While there is an Answer, there is a view.
+        if (answer) { answer->give(allow && m_document == document); }
     });
 }
 

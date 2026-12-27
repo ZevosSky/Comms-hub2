@@ -15,6 +15,9 @@
 #include <QCoreApplication>
 #include <QDialog>
 #include <QKeyEvent>
+#include <QLabel>
+#include <QMessageBox>
+#include <QThread>
 #include <QVBoxLayout>
 #include <QWebEngineNavigationRequest>
 #include <QtWebEngineCoreVersion>
@@ -71,6 +74,19 @@ GuestPage::GuestPage(LivePage& live, QWebEngineProfile& profile) : QWebEnginePag
 {
     m_clock.start();
     connect(this, &QWebEnginePage::navigationRequested, this, &GuestPage::checkNavigation);
+}
+
+void GuestPage::empty()
+{
+    m_isEmpty = true;
+    setVisible(false); // The engine empties no page that is in view.
+    setLifecycleState(LifecycleState::Discarded);
+}
+
+bool GuestPage::event(QEvent* event)
+{
+    // The calls that are queued for the page itself, such as a question to share the screen, are about the site that is gone.
+    return (m_isEmpty && event->type() == QEvent::MetaCall) || QWebEnginePage::event(event);
 }
 
 void GuestPage::checkNavigation(QWebEngineNavigationRequest& request)
@@ -224,8 +240,12 @@ LivePage::~LivePage()
 
 LivePage::Busy::~Busy()
 {
-    // Not deleted here: the engine code that made the call still has to return through its own objects.
-    if (--m_page.m_calls == 0 && m_page.m_retired) { m_page.deleteLater(); }
+    if (--m_page.m_calls > 0 || !std::exchange(m_page.m_retired, false)) { return; } // Once: another call may still come.
+    // Not ended here: the engine code that made the call still has to return through its own objects. With deleteLater(),
+    // because that works even when the program is ending and no other queued call would arrive.
+    auto* returned = new QObject;
+    connect(returned, &QObject::destroyed, [page = &m_page] { end(std::unique_ptr<LivePage>(page)); });
+    returned->deleteLater();
 }
 
 void LivePage::retire(std::unique_ptr<LivePage> page)
@@ -237,13 +257,32 @@ void LivePage::retire(std::unique_ptr<LivePage> page)
     page->setFullScreen(false);
     page->m_container->hide();
     page->m_container->setParent(nullptr);
-    if (page->m_calls == 0) { return; } // Destroyed with the parameter.
+    if (page->m_calls == 0)
+    {
+        end(std::move(page));
+        return;
+    }
 
     page->m_retired = true;
     // An open dialog is what keeps the call from returning. All of them belong to the page's widget.
     for (QDialog* dialog : page->m_container->findChildren<QDialog*>()) { dialog->reject(); }
     // Nothing is stopped or loaded here: the engine may be in the middle of just that.
-    static_cast<void>(page.release()); // The last Busy deletes it.
+    static_cast<void>(page.release()); // The last Busy ends it.
+}
+
+/**
+ * Qt WebEngine announces a download with a queued call that uses the page without asking whether it still exists. So the
+ * page is emptied first, so that nothing new can be queued, and destroyed after such a call has arrived.
+ */
+void LivePage::end(std::unique_ptr<LivePage> page)
+{
+    // Dialogs and menus go with these, and with them the engine's requests, which need the page as it is.
+    page->m_view.reset();
+    page->m_container.reset();
+    // Without an event loop no queued call arrives any more, and the profile must not outlive the engine.
+    if (QThread::currentThread()->loopLevel() == 0) { return; }
+    page->m_page->empty();
+    page.release()->deleteLater();
 }
 
 void LivePage::setFullScreen(bool on)

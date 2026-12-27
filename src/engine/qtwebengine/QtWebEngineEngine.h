@@ -47,7 +47,7 @@ private:
     void letGo(const QString& id);
     void hostGone(const QString& id);
     void removeFolder(const QString& id);
-    void folderRemoved(const QString& grave, bool ok);
+    void folderRemoved(const QString& id, const QString& grave, bool ok);
     void emptyTrash();
 
     QString m_root;

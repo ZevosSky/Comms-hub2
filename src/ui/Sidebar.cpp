@@ -26,6 +26,7 @@ namespace
 {
 
 const QColor SectionFill(0x0b, 0x13, 0x22);
+const QColor AddressColor(0x8d, 0xa3, 0xbf);
 constexpr int WidthMaximum = 440;
 constexpr int SleepChoices[] = { 5, 10, 15, 30, 60 };
 
@@ -348,7 +349,7 @@ void Sidebar::buildThisApp(QVBoxLayout* column)
     copy->setSpacing(3);
     m_name = makeLabel(QString(), 1.4, theme::Text, m_appContent, QFont::DemiBold);
     m_name->setWordWrap(true);
-    m_address = new ElidedLabel(0.88, QColor(0x8d, 0xa3, 0xbf), m_appContent);
+    m_address = new ElidedLabel(0.88, AddressColor, m_appContent);
     copy->addStretch(1);
     copy->addWidget(m_name);
     copy->addWidget(m_address);
@@ -626,7 +627,12 @@ void Sidebar::renderThisApp()
     m_chip->setColor(toneColor(format::tone(condition)));
     m_picture->setService(service, condition == format::Condition::Asleep);
     m_name->setText(format::singleLine(service.name));
-    m_address->setText(service.url.toDisplayString());
+    // Where the page is, not where it was meant to be.
+    const bool moved = !row->pageOrigin.host().isEmpty() && row->pageOrigin.host() != service.url.host();
+    m_address->setText(row->pageIsForeign ? QStringLiteral("Now on ") + format::shortHost(row->pageOrigin, 22)
+                       : moved            ? format::shortHost(row->pageOrigin, 28)
+                                          : service.url.toDisplayString());
+    m_address->setColor(row->pageIsForeign ? theme::Warn : AddressColor);
     m_memory->setText(loaded ? format::memory(row->memoryBytes) : QStringLiteral("Not loaded"));
     const QString why = loaded
         ? QStringLiteral("This is the app you're viewing. Switch to another app first, or use Sleep in the Apps list or the rail's right-click menu.")

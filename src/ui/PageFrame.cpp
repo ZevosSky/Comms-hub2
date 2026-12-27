@@ -517,6 +517,15 @@ PageFrame::PageFrame(HubActions& actions, const QString& emptyTitle, QWidget* pa
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(0);
+    // Over the page and not in the sidebar, which may be closed: a copy of the app's sign-in page must not pass for it.
+    m_elsewhere = makeLabel(QString(), 0.9, theme::Warn, this);
+    m_elsewhere->setContentsMargins(16, 5, 16, 5);
+    m_elsewhere->setWordWrap(true);
+    QSizePolicy policy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    policy.setHeightForWidth(true);
+    m_elsewhere->setSizePolicy(policy);
+    m_elsewhere->hide();
+    layout->addWidget(m_elsewhere);
     m_area = new PageArea(actions, emptyTitle, this);
     layout->addWidget(m_area, 1);
 }
@@ -535,6 +544,15 @@ void PageFrame::render(const HubSnapshot& snapshot)
             removeFind(); // Another page is showing already, so there is no highlight of ours left to clear.
         }
     }
+    const bool elsewhere = usable && active->pageIsForeign;
+    if (elsewhere)
+    {
+        // The same host without encryption is another site as well.
+        const QString scheme = active->pageOrigin.scheme() == QLatin1String("https") ? QString() : QStringLiteral("http://");
+        m_elsewhere->setText(QStringLiteral("This page is on %1, which is not part of %2's own site.")
+                                 .arg(scheme + format::shortHost(active->pageOrigin), format::singleLine(m_activeName)));
+    }
+    m_elsewhere->setVisible(elsewhere);
     m_area->render(snapshot);
 }
 

@@ -514,7 +514,13 @@ HubSnapshot HubApp::snapshot() const
         row.service = service;
         row.state = m_manager->state(service.id);
         row.badge = badgeFor(service, &row.badgeIsAlerts);
-        row.memoryBytes = m_manager->view(service.id) ? m_memoryByService.value(service.id, -1) : -1;
+        const WebView* view = m_manager->view(service.id);
+        row.memoryBytes = view ? m_memoryByService.value(service.id, -1) : -1;
+        if (view && url::isWeb(view->url()))
+        {
+            row.pageOrigin = QUrl(url::originOf(view->url()));
+            row.pageIsForeign = !isOwnSite(view->url(), service) && !url::isSignInPage(view->url(), service);
+        }
         row.hasRememberedPermissions = !config.permissions.value(service.id).isEmpty();
         shot.services.append(row);
     }

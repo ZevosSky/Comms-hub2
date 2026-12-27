@@ -195,6 +195,12 @@ QString toolTip(const QString& text)
     return line.contains(u'<') ? QStringLiteral("<span>") + line.toHtmlEscaped() + QStringLiteral("</span>") : line;
 }
 
+QString shortHost(const QUrl& url, int limit)
+{
+    const QString host = url.host(QUrl::FullyEncoded);
+    return host.size() > limit ? QStringLiteral("…") + host.right(limit - 1) : host;
+}
+
 QStringList enabledIds(const QVector<ServiceRow>& rows)
 {
     QStringList ids;

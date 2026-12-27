@@ -510,6 +510,7 @@ private slots:
     void setsUpUploadedIcons();
     void countsOnlyOwnNotifications();
     void countsUnreadInTitles();
+    void showsWhereThePageReallyIs();
     void downloadsKeepAnAppAwake();
     void aPopupsDownloadOutlivesIt();
     void saveAsCanBeCancelled();
@@ -1612,6 +1613,36 @@ void TestAppHub::countsUnreadInTitles()
     QTRY_VERIFY(!hub.page(u"one"_s));
     QTRY_COMPARE(hub.badge(u"one"_s), 0);
     QTRY_VERIFY(hub.log.released.contains(u"one"_s));
+}
+
+void TestAppHub::showsWhereThePageReallyIs()
+{
+    Fixture hub;
+    Page* page = hub.page(u"one"_s);
+    page->reportCommit(OneHome);
+    QVERIFY(!hub.app->snapshot().find(u"one"_s)->pageIsForeign);
+    page->reportCommit(QUrl(u"https://accounts.google.com/signin"_s)); // On the way to signing in.
+    QVERIFY(!hub.app->snapshot().find(u"one"_s)->pageIsForeign);
+
+    // A link has led to a copy of the sign-in page.
+    page->reportCommit(QUrl(u"https://one-example.com.evil.example/signin"_s));
+    QCOMPARE(hub.app->snapshot().find(u"one"_s)->pageOrigin, QUrl(u"https://one-example.com.evil.example"_s));
+    QVERIFY(hub.app->snapshot().find(u"one"_s)->pageIsForeign);
+    const auto says = [&](QLatin1StringView text)
+    {
+        for (const QLabel* label : hub.app->mainWindow()->findChildren<QLabel*>())
+        {
+            if (label->isVisible() && label->text().contains(text)) { return true; }
+        }
+        return false;
+    };
+    QTRY_VERIFY(says("This page is on one-example.com.evil.example, which is not part of one's own site."_L1));
+    hub.app->selectService(u"two"_s);
+    QTRY_VERIFY(!says("This page is on"_L1));
+    hub.app->selectService(u"one"_s);
+    QTRY_VERIFY(says("This page is on"_L1));
+    page->reportCommit(OneHome);
+    QTRY_VERIFY(!says("This page is on"_L1));
 }
 
 void TestAppHub::downloadsKeepAnAppAwake()

@@ -23,6 +23,8 @@ struct ServiceRow
     bool badgeIsAlerts = false;   ///< Counted from notifications, not from the page title. Drawn in another colour.
     qint64 memoryBytes = -1;      ///< -1: unknown or not loaded.
     bool hasRememberedPermissions = false;
+    QUrl pageOrigin;              ///< Where the page really is. Empty when not loaded.
+    bool pageIsForeign = false;   ///< On neither the app's own site nor a sign-in page: what it shows is not the app.
 };
 
 struct UpdateInfo

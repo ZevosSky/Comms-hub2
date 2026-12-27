@@ -1,6 +1,7 @@
 /**
  * @file PopupWindow.cpp
- * @brief A window opened by a page: the page, the system's own frame, and a title that always starts with the real host.
+ * @brief A window opened by a page: the page, the system's own frame, and a title that starts with the real host, or says
+ *        that there is none.
  */
 #include "engine/WebView.h"
 #include "core/Geometry.h"
@@ -22,20 +23,21 @@ struct PopupWindow::Private
     QString serviceName;
     bool reported = false; ///< closed() was emitted.
 
-    /** Host first, because a title bar cuts the end; the page's own title can never pass for an address. */
+    /**
+     * The address first, because a title bar cuts the end, and a page's own title could pass for one. An empty window has
+     * none: whatever frame opened it writes its content, so our own words come first and name the app.
+     */
     QString title() const
     {
         const QUrl url = view->url();
-        QString host = url.host(QUrl::FullyEncoded); // Punycode, so look-alike letters show.
-        if (host.size() > 60) { host = QStringLiteral("…") + host.right(59); } // The end decides whose site it is.
+        const QString host = format::shortHost(url);
         const QString page = format::singleLine(view->title(), 120);
+        const QString app = format::singleLine(serviceName, 80);
         QStringList parts;
-        if (!host.isEmpty())
-        {
-            parts.append(url.scheme() == QLatin1String("https") ? host : QStringLiteral("Not secure: ") + host);
-        }
+        if (host.isEmpty()) { parts.append(QStringLiteral("No address, opened by ") + app); }
+        else { parts.append(url.scheme() == QLatin1String("https") ? host : QStringLiteral("Not secure: ") + host); }
         if (!page.isEmpty() && page != host) { parts.append(page); }
-        parts.append(format::singleLine(serviceName, 80));
+        if (!host.isEmpty()) { parts.append(app); }
         // "[*]" is Qt's place for the "modified" star and would vanish from the text.
         return parts.join(QStringLiteral(" — ")).replace(QLatin1String("[*]"), QLatin1String("[*][*]"));
     }

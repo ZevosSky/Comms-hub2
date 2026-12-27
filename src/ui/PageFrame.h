@@ -180,7 +180,8 @@ private:
     void removeFind();
 
     HubActions& m_actions;
-    PageArea* m_area;            // Child.
+    QLabel* m_elsewhere;         // Children.
+    PageArea* m_area;
     QPointer<FindBar> m_find;    ///< Child that exists only while open.
     QString m_activeId;
     QString m_activeName;

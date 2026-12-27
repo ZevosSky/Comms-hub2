@@ -91,7 +91,8 @@ QString sandboxProblem()
     if (!userNamespacesWork())
     {
         return u"This system does not let Comms Hub put web pages in a sandbox, so it will not open any. "
-               u"Unprivileged user namespaces are switched off, or AppArmor has no profile for Comms Hub."_s;
+               u"Unprivileged user namespaces are switched off, or AppArmor has no profile for the program in this "
+               u"folder. Comms Hub's README says how to add one."_s;
     }
 #endif
     return {};

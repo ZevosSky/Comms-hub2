@@ -4,6 +4,7 @@
  *
  * The app under test is a complete HubApp with two apps at the same address. The pages ask the server for their next
  * command and report over HTTP, so nothing has to be injected into them and both engines run the same test.
+ * A third app has an https address with a certificate that has to be refused.
  */
 #include "app/SelfTest.h"
 
@@ -18,6 +19,10 @@
 #include <QHostAddress>
 #include <QImageReader>
 #include <QPushButton>
+#include <QSslCertificate>
+#include <QSslConfiguration>
+#include <QSslKey>
+#include <QSslServer>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
@@ -52,6 +57,11 @@ constexpr int WatchdogMs = 88000;  ///< The process is ended from another thread
 constexpr int Cycles = 10;
 constexpr int MaxRequestBytes = 32 * 1024;
 constexpr int MaxSockets = 64;
+#ifdef Q_OS_WIN
+constexpr bool OnWindows = true;
+#else
+constexpr bool OnWindows = false;
+#endif
 
 constexpr char DownloadBytes[] = "Comms Hub self-test download\n";
 
@@ -138,6 +148,18 @@ if (window.opener) {
 }
 </script>
 )html";
+
+/** The identity of the https server below, made for this test: nobody vouches for it, so its key need not be a secret. */
+constexpr char CertificateDer[] =
+    "MIIBojCCAUegAwIBAgIUOigmH/VyhAELvWjMjP/zrEx9j1gwCgYIKoZIzj0EAwIwHjEcMBoGA1UEAwwTQ29tbXMgSHViIHNlbGYtdGVzdDAgFw"
+    "0yNjEyMjcwOTQzMzNaGA8yMTI2MTIwMzA5NDMzM1owHjEcMBoGA1UEAwwTQ29tbXMgSHViIHNlbGYtdGVzdDBZMBMGByqGSM49AgEGCCqGSM49"
+    "AwEHA0IABGW9l6FGMjy+oE1IeJiH/zhUiPOw6lpUr6DImig0d+mHJaaqUDz019oLiV2mrp6jARG1YCoxE5Tb/fsIWzFUXxGjYTBfMB0GA1UdDg"
+    "QWBBRSr+JqBtS9M4jOOc7DDNGvSG5O8TAfBgNVHSMEGDAWgBRSr+JqBtS9M4jOOc7DDNGvSG5O8TAPBgNVHREECDAGhwR/AAABMAwGA1UdEwEB"
+    "/wQCMAAwCgYIKoZIzj0EAwIDSQAwRgIhAJYgJSNn/V+pf9IaVAtlLlOF4+/7u/jh/a2rFEUU9D0EAiEAxaVgIqXwmjCGqRyINz7ctuowkfTdXe"
+    "pmqHb0WolFFdw=";
+constexpr char KeyDer[] =
+    "MHcCAQEEIA1EnlakII67TG9QXh76CncXxHd46XHs9MiEK6O6fN+woAoGCCqGSM49AwEHoUQDQgAEZb2XoUYyPL6gTUh4mIf/OFSI87DqWlSvoM"
+    "iaKDR36YclpqpQPPTX2guJXaaunqMBEbVgKjETlNv9+whbMVRfEQ==";
 
 /** Just enough HTTP for the pages above. Listens on 127.0.0.1 only, for as long as the test runs. */
 class PageServer : public QObject
@@ -255,6 +277,38 @@ private:
     QHash<QString, QPointer<QTcpSocket>> m_popups;
 };
 
+/** An https address on 127.0.0.1 with a certificate that must not be accepted. Only counts what happens to it. */
+class UntrustedServer : public QObject
+{
+public:
+    UntrustedServer()
+    {
+        QSslConfiguration identity = QSslConfiguration::defaultConfiguration();
+        identity.setLocalCertificate(QSslCertificate(QByteArray::fromBase64(CertificateDer), QSsl::Der));
+        identity.setPrivateKey(QSslKey(QByteArray::fromBase64(KeyDer), QSsl::Ec, QSsl::Der));
+        m_server.setSslConfiguration(identity);
+        connect(&m_server, &QSslServer::startedEncryptionHandshake, this, [this]() { m_visited = true; });
+        connect(&m_server, &QTcpServer::pendingConnectionAvailable, this, [this]()
+        {
+            while (QTcpSocket* socket = m_server.nextPendingConnection())
+            {
+                connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+                connect(socket, &QTcpSocket::readyRead, this, [this]() { m_trusted = true; });
+            }
+        });
+    }
+
+    bool listen() { return QSslSocket::supportsSsl() && m_server.listen(QHostAddress::LocalHost); }
+    QUrl address() const { return QUrl(u"https://127.0.0.1:%1/"_s.arg(m_server.serverPort())); }
+    bool visited() const { return m_visited; }
+    bool trusted() const { return m_trusted; } ///< Somebody sent a request in spite of the certificate.
+
+private:
+    QSslServer m_server;
+    bool m_visited = false;
+    bool m_trusted = false;
+};
+
 /** Ends the process when the test hangs, for example inside the engine. */
 class Watchdog
 {
@@ -346,15 +400,18 @@ private:
     QString savesDownload();
     QString sleepsAndWakes();
     QString survivesCycles();
+    QString refusesCertificate();
     QString closesCleanly();
 
     const QString m_a = u"selftest-a"_s;
     const QString m_b = u"selftest-b"_s;
+    const QString m_secure = u"selftest-https"_s;
     QElapsedTimer m_clock;
     QFile m_log;
     int m_failures = 0;
     std::unique_ptr<QTemporaryDir> m_folder;
     PageServer m_server;                 ///< Outlives the app: its pages talk to it until they are gone.
+    UntrustedServer m_untrusted;
     QList<QUrl> m_launched;              ///< Links the app handed to "the system".
     QSet<qint64> m_pageProcesses;        ///< Every process that ever served a page.
     std::unique_ptr<HubApp> m_hub;
@@ -443,10 +500,11 @@ QString SelfTest::readsPictures()
 QString SelfTest::startApp()
 {
     if (!m_server.listen()) { return u"no free port on 127.0.0.1"_s; }
+    if (!m_untrusted.listen()) { return u"no https server on 127.0.0.1: the TLS library of this installation does not load"_s; }
     const QString data = m_folder->filePath(u"data"_s);
     if (!QDir().mkpath(data) || !QDir().mkpath(m_folder->filePath(u"downloads"_s))) { return u"the temporary folder cannot be written"_s; }
     {
-        // Only the two test apps may load: the built-in ones would go to the internet.
+        // Only the test apps may load: the built-in ones would go to the internet.
         ConfigStore store(data, {});
         store.load();
         store.update([&](HubConfig& config)
@@ -456,12 +514,12 @@ QString SelfTest::startApp()
                 service.enabled = false;
                 service.keepAlive = false;
             }
-            for (const QString& id : { m_a, m_b })
+            for (const QString& id : { m_a, m_b, m_secure })
             {
                 Service service;
                 service.id = id;
                 service.name = id;
-                service.url = m_server.address(id);
+                service.url = id == m_secure ? m_untrusted.address() : m_server.address(id);
                 service.icon = u"builtin:globe"_s;
                 service.enabled = true;
                 config.services.append(service);
@@ -572,6 +630,12 @@ QString SelfTest::countsNotification()
 
 QString SelfTest::measuresMemory()
 {
+    // Measured only while the sidebar shows the figures, and a small screen makes a window that starts without it.
+    for (QWidget* widget : QApplication::topLevelWidgets())
+    {
+        MainWindow* window = qobject_cast<MainWindow*>(widget);
+        if (window && !window->isSidebarOpen()) { window->toggleSidebar(); }
+    }
     const auto known = [&]()
     {
         const HubSnapshot shot = m_hub->snapshot();
@@ -671,6 +735,25 @@ QString SelfTest::survivesCycles()
     return processesGone(closed) ? QString() : u"page processes are still running after their pages were closed"_s;
 }
 
+QString SelfTest::refusesCertificate()
+{
+    // NSS loads its parts when the first certificate arrives, and Chromium ends the whole program when one is missing.
+    print(u"      next: an https page. If the test ends here, a part of the NSS library is missing."_s);
+    m_hub->selectService(m_secure);
+    const auto refused = [&]()
+    {
+        const ServiceState state = m_hub->services().state(m_secure);
+        return !state.error.isEmpty() && !state.offline;
+    };
+    waitFor([&]() { return m_untrusted.trusted() || refused(); });
+    if (m_untrusted.trusted()) { return u"a certificate that nobody vouches for was accepted"_s; }
+    if (!m_untrusted.visited() || !refused()) { return u"the page was neither opened nor refused. "_s + m_hub->services().state(m_secure).error; }
+    notePages();
+    m_hub->selectService(m_a);
+    m_hub->setServiceEnabled(m_secure, false);
+    return {};
+}
+
 QString SelfTest::closesCleanly()
 {
     // With a pop-out open, which is how people quit.
@@ -711,6 +794,8 @@ int SelfTest::run()
         check(u"downloads are saved under safe, unused names"_s, &SelfTest::savesDownload);
         check(u"an app sleeps, frees its process and wakes signed in"_s, &SelfTest::sleepsAndWakes);
         check(u"ten pages come and go without leaving a process"_s, &SelfTest::survivesCycles);
+        // Windows itself checks certificates there, so no package can lack a part of that.
+        if constexpr (!OnWindows) { check(u"a page with an untrusted certificate is refused"_s, &SelfTest::refusesCertificate); }
         check(u"the app closes cleanly with a pop-out open"_s, &SelfTest::closesCleanly);
     }
     m_hub.reset();

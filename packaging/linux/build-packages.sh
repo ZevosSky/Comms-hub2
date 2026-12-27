@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Builds comms-hub with a bundled Qt WebEngine and packs it as .tar.gz, .deb and .rpm.
 #   build-packages.sh <output folder> [conda environment]
-# Needs: micromamba (or an existing environment), readelf, strip, dpkg-deb, rpmbuild.
-# The bundle carries its own Qt, so one build runs on any distribution with glibc 2.28 or later.
+# Needs: micromamba (or an existing environment that it made), python3, readelf, strip, dpkg-deb, rpmbuild. Not root.
+# The bundle carries its own Qt, so one build runs on any distribution whose C library is as new as $glibc.
 # That Qt cannot play H.264 video or AAC sound. Where the distribution's Qt is new enough, build-deb-system.sh makes the
 # better and smaller package.
 set -euo pipefail
@@ -10,37 +10,47 @@ here=$(cd "$(dirname "$0")" && pwd)
 native=$(cd "$here/../.." && pwd)
 out=$(mkdir -p "$1" && cd "$1" && pwd)
 env=${2:-$out/qt}
+glibc=2.28
 . "$here/deb.sh"
 
+need python3 readelf strip dpkg-deb rpmbuild $([ -x "$env/bin/cmake" ] || echo micromamba)
 if [ ! -x "$env/bin/cmake" ]; then
+    # The sysroot decides which C library the program needs: without it the compiler brings the newest one.
     micromamba create -y -p "$env" --override-channels -c conda-forge \
-        qt6-main=6.12.1 qt6-webengine=6.140.1 gxx_linux-64 cmake ninja patchelf
+        qt6-main=6.12.1 qt6-webengine=6.140.1 gxx_linux-64=16.2.0 sysroot_linux-64=$glibc cmake ninja patchelf
 fi
 jobs=${JOBS:-$(nproc)}
 "$env/bin/cmake" -G Ninja -S "$native" -B "$out/build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$env" \
     -DCMAKE_MAKE_PROGRAM="$env/bin/ninja" -DCMAKE_CXX_COMPILER="$env/bin/x86_64-conda-linux-gnu-g++" -DBUILD_TESTING=OFF
 "$env/bin/ninja" -C "$out/build" -j"$jobs" comms-hub
 
-root=$out/root
-rm -rf "$root" "$out/$name-$version"
+root=$(mktemp -d "$out/root.XXXXXX") # A new one each time, like every work folder here.
 mkdir -p "$root/opt" "$root/usr/bin" "$root/usr/share/applications" "$root/usr/share/icons/hicolor/scalable/apps"
 python3 "$here/bundle.py" "$out/build/comms-hub" "$env" "$root/opt/comms-hub"
-mkdir -p "$root/opt/comms-hub/licenses"
-cp "$here/THIRD-PARTY.md" "$root/opt/comms-hub/licenses/"
+newest=$(find "$root/opt/comms-hub" -type f -perm -u+x -exec readelf -VW {} + | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -1)
+if [ "$(printf 'GLIBC_%s\n' "$glibc" "${newest#GLIBC_}" | sort -V | tail -1)" != "GLIBC_$glibc" ]; then
+    echo "The bundle needs $newest, but it is meant for glibc $glibc and later." >&2
+    exit 1
+fi
 ln -s ../../opt/comms-hub/bin/comms-hub "$root/usr/bin/comms-hub"
 cp "$here/com.garyyang.commshub.native.desktop" "$root/usr/share/applications/"
 cp "$native/resources/icon.svg" "$root/usr/share/icons/hicolor/scalable/apps/com.garyyang.commshub.native.svg"
 chmod -R u=rwX,go=rX "$root"
 
-# Portable archive: just the folder, plus its launcher files.
-cp -r "$root/opt/comms-hub" "$out/$name-$version"
-cp "$here/com.garyyang.commshub.native.desktop" "$native/resources/icon.svg" "$out/$name-$version/"
-tar -C "$out" --owner=0 --group=0 -czf "$out/$name-$version-linux-x86_64.tar.gz" "$name-$version"
-rm -rf "$out/$name-$version"
+# Portable archive: just the folder, plus what the packages do when they are installed.
+archive=$(mktemp -d "$out/archive.XXXXXX")
+cp -r "$root/opt/comms-hub" "$archive/$name-$version"
+cp "$here/com.garyyang.commshub.native.desktop" "$here/install-launcher.sh" "$here/apparmor-comms-hub-native" \
+    "$here/apparmor-profile.sh" "$archive/$name-$version/"
+cp "$native/resources/icon.svg" "$archive/$name-$version/com.garyyang.commshub.native.svg"
+cp "$here/archive-readme.txt" "$archive/$name-$version/README.txt"
+tar -C "$archive" --owner=0 --group=0 -czf "$out/$name-$version-linux-x86_64.tar.gz" "$name-$version"
 
-# Debian and Ubuntu. Libraries that must match the user's desktop are dependencies (see bundle.py).
+# Debian and Ubuntu. Libraries that must match the user's desktop are dependencies (see bundle.py). The bundled engine
+# plays sound through ALSA only, which these packages connect to PipeWire or PulseAudio.
 make_deb "$root" "$out/${name}_${version}_amd64.deb" "$version" \
-    "libc6 (>= 2.28), libasound2t64 | libasound2, libdbus-1-3, libegl1, libfontconfig1, libfreetype6, libgbm1, libgl1, libglib2.0-0t64 | libglib2.0-0, libglx0, libice6, libopengl0, libsm6, libudev1, libwayland-client0, libwayland-cursor0, libwayland-egl1, libx11-6, libxcb-cursor0, libxcb-dri3-0, libxcb-glx0, libxcb-icccm4, libxcb-image0, libxcb-keysyms1, libxcb-randr0, libxcb-render-util0, libxcb-render0, libxcb-shape0, libxcb-shm0, libxcb-sync1, libxcb-xfixes0, libxcb-xkb1, libxcb1, libxcomposite1, libxdamage1, libxext6, libxfixes3, libxkbcommon-x11-0, libxkbcommon0, libxkbfile1, libxrandr2, libxtst6"
+    "libc6 (>= $glibc), libasound2t64 | libasound2, libdbus-1-3, libegl1, libfontconfig1, libfreetype6, libgbm1, libgl1, libglib2.0-0t64 | libglib2.0-0, libglx0, libice6, libopengl0, libsm6, libudev1, libwayland-client0, libwayland-cursor0, libwayland-egl1, libx11-6, libxcb-cursor0, libxcb-dri3-0, libxcb-glx0, libxcb-icccm4, libxcb-image0, libxcb-keysyms1, libxcb-randr0, libxcb-render-util0, libxcb-render0, libxcb-shape0, libxcb-shm0, libxcb-sync1, libxcb-xfixes0, libxcb-xkb1, libxcb1, libxcomposite1, libxdamage1, libxext6, libxfixes3, libxkbcommon-x11-0, libxkbcommon0, libxkbfile1, libxrandr2, libxtst6" \
+    "pipewire-alsa | pulseaudio, libasound2-plugins"
 
 # Fedora and openSUSE. rpmbuild derives the library dependencies; the bundled ones are filtered out both ways.
 bundled=$( (cd "$root/opt/comms-hub/lib" && ls) | sed 's/[.+]/\\\\&/g' | paste -sd'|')
@@ -51,6 +61,7 @@ Release: 1
 Summary: Your messaging apps in one light window
 License: LicenseRef-Comms-Hub AND LGPL-3.0-only AND BSD-3-Clause
 URL: https://github.com/ZevosSky/Comms-hub2
+Recommends: ca-certificates, xdg-desktop-portal, (pipewire-alsa or alsa-plugins-pulseaudio or alsa-plugins-pulse)
 AutoProv: no
 %global __requires_exclude ^($bundled)
 %global __os_install_post %{nil}
@@ -66,7 +77,6 @@ cp -a "$root/." "%{buildroot}/"
 /usr/share/applications/com.garyyang.commshub.native.desktop
 /usr/share/icons/hicolor/scalable/apps/com.garyyang.commshub.native.svg
 EOF
-rpmbuild -bb --quiet --define "_topdir $out/rpm" --define "_rpmdir $out" --define "_binary_payload w19.zstdio" \
+rpmbuild -bb --quiet --define "_topdir $(mktemp -d "$out/rpm.XXXXXX")" --define "_rpmdir $out" --define "_binary_payload w19.zstdio" \
     --define "_rpmfilename $name-$version-1.x86_64.rpm" "$out/$name.spec"
-rm -rf "$out/rpm"
 ls -lh "$out"/*.deb "$out"/*.rpm "$out"/*.tar.gz

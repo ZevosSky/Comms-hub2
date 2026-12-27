@@ -1,0 +1,15 @@
+Comms Hub, portable version
+
+Start it with bin/comms-hub. To have it in your desktop's menu, run ./install-launcher.sh as your own user.
+
+Ubuntu 23.10 and later: the app opens no page until AppArmor allows it to build its sandbox. install-launcher.sh shows the
+two commands for that. On Debian and Ubuntu the .deb does all of this by itself.
+
+Needs a 64-bit PC with glibc 2.28 or later and the usual libraries of a desktop (X11 or Wayland, OpenGL, fontconfig, ALSA).
+For sound with PipeWire or PulseAudio it needs their ALSA plug-in (Debian, Ubuntu: pipewire-alsa or libasound2-plugins).
+
+The engine in this version plays no H.264 video and no AAC sound, checks no spelling, cannot share a screen on Wayland and
+has no fcitx input (with fcitx, try QT_IM_MODULE=ibus). A package built for your distribution's own Qt usually does better.
+
+To remove it, delete this folder and the menu entry below ~/.local/share. Your settings and sign-ins are in
+~/.config/Comms Hub Native. The licences of the bundled software are in the folder licenses.

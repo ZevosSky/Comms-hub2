@@ -1,9 +1,13 @@
 # Third-party software in this package
 
-| Part | License | Source |
-| --- | --- | --- |
-| Qt 6 (Core, Gui, Widgets, Network, Svg, DBus, WebEngine) | LGPL-3.0-only | https://download.qt.io, https://github.com/conda-forge/qt-main-feedstock |
-| Chromium, inside Qt WebEngine | BSD-3-Clause and others, listed on the page chrome://credits | https://code.qt.io/cgit/qt/qtwebengine-chromium.git |
-| ICU, OpenSSL, libvpx, HarfBuzz, NSS and the other libraries in `lib/` | their own permissive or weak-copyleft licenses | https://conda-forge.org |
+The folder of each package below holds its licence texts, as conda-forge (https://conda-forge.org) ships them. The recipe
+names the address of the source code and holds every change made to it.
 
-Qt is linked dynamically. You may replace the Qt libraries in `lib/` with your own build of the same version.
+Qt is used under the LGPL 3.0, which adds to the GPL 3.0 (`GPL-3.0.txt`). It is linked dynamically: you may replace the Qt
+libraries in `lib/` with your own build of the same version.
+
+Qt and the Chromium inside Qt WebEngine contain code of many other projects. Qt lists them with their licences at
+https://doc.qt.io/qt-6/licenses-used-in-qt.html and https://doc.qt.io/qt-6/qtwebengine-licensing.html.
+
+| Package | Licence | Home page | Recipe | Files here |
+| --- | --- | --- | --- | --- |

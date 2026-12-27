@@ -1,17 +1,24 @@
-# Shared by the scripts that pack a .deb. Sourced, not run. Needs $here (this folder), $native (the source folder) and
+# Shared by the scripts that make packages. Sourced, not run. Needs $here (this folder), $native (the source folder) and
 # $out (the output folder).
 name=comms-hub-native
 version=$(sed -n 's/^project(CommsHub VERSION \([0-9.]*\).*/\1/p' "$native/CMakeLists.txt")
 maintainer='Gary Yang <ZevosSky@users.noreply.github.com>'
 
-# make_deb <folder with the files to install> <package file> <version> <dependencies>
+# need <tool>...: ends the script before it starts any work, with everything that is missing.
+need() {
+    local tool missing=
+    for tool; do command -v "$tool" > /dev/null || missing="$missing $tool"; done
+    [ -z "$missing" ] || { echo "Missing:$missing. README.md, \"Build on Linux\", says what to install." >&2; exit 1; }
+}
+
+# make_deb <folder with the files to install> <package file> <version> <dependencies> [more recommendations]
 make_deb() {
     local deb
     deb=$(mktemp -d "$out/deb-stage.XXXXXX") # A new one each time; it stays next to the other build output.
     cp -a "$1/." "$deb/"
     chmod 755 "$deb"
-    mkdir -p "$deb/DEBIAN" "$deb/etc/apparmor.d"
-    install -m 644 "$here/apparmor-comms-hub-native" "$deb/etc/apparmor.d/comms-hub-native"
+    install -D -m 644 "$here/apparmor-comms-hub-native" "$deb/usr/share/comms-hub-native/apparmor-profile"
+    mkdir "$deb/DEBIAN"
     cat > "$deb/DEBIAN/control" <<EOF
 Package: $name
 Version: $3
@@ -21,25 +28,35 @@ Section: net
 Priority: optional
 Installed-Size: $(du -sk "$deb" | cut -f1)
 Depends: $4
-Recommends: ca-certificates, xdg-desktop-portal
+Recommends: ca-certificates, xdg-desktop-portal${5:+, $5}
 Homepage: https://github.com/ZevosSky/Comms-hub2
 Description: Your messaging apps in one light window
  Gmail, Discord, Messenger, Slack, Teams and any other web app side by side,
  each with its own sign-in. Idle apps sleep to free memory.
 EOF
-    echo /etc/apparmor.d/comms-hub-native > "$deb/DEBIAN/conffiles"
+    # A newer release of the distribution brings a parser that knows the profile: this runs postinst again.
+    echo "interest-noawait /etc/apparmor.d/abi" > "$deb/DEBIAN/triggers"
     cat > "$deb/DEBIAN/postinst" <<'EOF'
 #!/bin/sh
 set -e
-# Load the profile only where the kernel restricts user namespaces and the parser knows the rule.
-if [ "$1" = configure ] && [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ] && command -v apparmor_parser >/dev/null; then
-    apparmor_parser -r -T -W /etc/apparmor.d/comms-hub-native || echo "comms-hub: could not load the AppArmor profile; the browser sandbox may refuse to start." >&2
+case $1 in configure | triggered) ;; *) exit 0 ;; esac
+new=/usr/share/comms-hub-native/apparmor-profile
+profile=/etc/apparmor.d/comms-hub-native
+restricted=$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0)
+# The profile is written for AppArmor 4. An older one does not need it, and would report it as broken at every start.
+if command -v apparmor_parser >/dev/null && apparmor_parser --skip-kernel-load --skip-cache "$new" >/dev/null 2>&1; then
+    install -m 644 "$new" "$profile"
+    if [ "$restricted" = 0 ] || apparmor_parser -r -T -W "$profile"; then exit 0; fi
+fi
+if [ "$restricted" != 0 ]; then
+    echo "comms-hub: could not load the AppArmor profile, so the browser sandbox may refuse to start." >&2
 fi
 EOF
     cat > "$deb/DEBIAN/postrm" <<'EOF'
 #!/bin/sh
 set -e
 if [ "$1" = purge ] || [ "$1" = remove ]; then
+    rm -f /etc/apparmor.d/comms-hub-native # The copy that postinst made.
     if [ -e /sys/kernel/security/apparmor/profiles ] && grep -q '^comms-hub-native ' /sys/kernel/security/apparmor/profiles 2>/dev/null; then
         echo -n comms-hub-native > /sys/kernel/security/apparmor/.remove 2>/dev/null || true
     fi

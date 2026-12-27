@@ -19,7 +19,7 @@ namespace hub
 {
 
 enum class Glyph { None, Back, Forward, Home, Reload, Search, Close, Up, Down, Minus, Expand, Corner, Plus, Moon, Dock,
-                   Settings, Check, Edit, External, Alert, Brand };
+                   Settings, Check, Edit, External, Brand };
 
 void drawGlyph(QPainter& painter, Glyph glyph, const QRectF& rect, const QColor& color);
 

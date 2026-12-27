@@ -430,17 +430,40 @@ private slots:
         QPointer<ServiceDialog> dialog = bubble->findChild<ServiceDialog*>();
         QVERIFY(dialog);
 
-        // "Open full window" switches the dock off from inside its own button.
+        // What acts on the page and on the window is in the bubble's bar, and only there.
         dialog->close();
         settle();
+        QVERIFY(!buttonNamed(strip, QStringLiteral("Reload")) && !buttonNamed(strip, QStringLiteral("Open full window")));
+        shell.app.calls.clear();
+        click(buttonNamed(bubble, QStringLiteral("Reload")));
+        QCOMPARE(shell.app.calls, QStringList { QStringLiteral("reload 0") });
+
+        // "Open full window" switches the dock off from inside its own button.
         shell.app.onCall = [&](const QString& call) { if (call == QLatin1String("full")) { dock->setActive(false); } };
-        click(buttonNamed(strip, QStringLiteral("Open full window")));
+        click(buttonNamed(bubble, QStringLiteral("Open full window")));
         settle();
         QVERIFY(!topLevel(Strip) && !topLevel(Bubble));
         dock->setActive(true);
-        click(buttonNamed(topLevel(Bubble), QStringLiteral("Open full window")));
-        settle();
-        QVERIFY(!topLevel(Bubble));
+        QVERIFY(topLevel(Strip) && topLevel(Bubble));
+    }
+
+    /** At the height a new installation has, no app that comes with the program is hidden behind an arrow. */
+    void theStripShowsEveryBuiltInApp()
+    {
+        Dock shell(preview::mockup());
+        QCOMPARE(shell.app.snapshot.settings.dockHeight, Settings().dockHeight);
+        shell.dock->setActive(true);
+        QWidget* strip = topLevel(Strip);
+        QVERIFY(atRest(strip));
+        QCOMPARE(railOrder(strip).size(), 7);
+        const QRect corner = buttonNamed(strip, QStringLiteral("Move to the next corner"))->geometry();
+        for (const QString& id : railOrder(strip))
+        {
+            const AppTile* one = tile(strip, id);
+            QCOMPARE(one->visibleRegion().boundingRect(), one->rect());
+            QVERIFY(one->mapTo(strip, QPoint(0, one->height())).y() < corner.top());
+        }
+        QVERIFY(!buttonNamed(strip, rail::moreApps(0)) && !buttonNamed(strip, rail::moreApps(3)));
     }
 
     void theDockIsOneShapeAndMovesIn()
@@ -490,15 +513,15 @@ private slots:
         shell.dock->setActive(true);
         QWidget* strip = topLevel(Strip);
         QWidget* bubble = topLevel(Bubble);
-        QAbstractButton* reload = buttonNamed(strip, QStringLiteral("Reload"));
-        QVERIFY(reload);
-        QVERIFY(strip->testAttribute(Qt::WA_AlwaysShowToolTips)); // Its signs have no words, and it is never the active window.
+        QAbstractButton* corner = buttonNamed(strip, QStringLiteral("Move to the next corner"));
+        QVERIFY(corner);
+        QVERIFY(strip->testAttribute(Qt::WA_AlwaysShowToolTips)); // Its sign has no words, and it is never the active window.
 
         // A click makes it the active window first.
         strip->activateWindow();
         QTRY_VERIFY(strip->isActiveWindow());
         QTRY_COMPARE(QApplication::focusWidget(), strip);   // No button: nobody asked for a ring.
-        click(reload);
+        click(corner);
         QTRY_VERIFY(bubble->isActiveWindow());
 
         // Somebody who goes through its buttons with Tab stays there.
@@ -506,7 +529,7 @@ private slots:
         QTRY_VERIFY(strip->isActiveWindow());
         QTest::keyClick(strip, Qt::Key_Tab);
         QVERIFY(qobject_cast<QAbstractButton*>(QApplication::focusWidget()) && strip->isAncestorOf(QApplication::focusWidget()));
-        QTest::keyClick(reload, Qt::Key_Space);
+        QTest::keyClick(corner, Qt::Key_Space);
         settle();
         QVERIFY(strip->isActiveWindow());
     }

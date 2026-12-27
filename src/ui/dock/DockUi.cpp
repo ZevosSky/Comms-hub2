@@ -145,7 +145,6 @@ struct Asks
 {
     std::function<void(const QString&)> select;
     std::function<void(const panel::Action&)> perform;
-    std::function<void()> dismissProblem;
     std::function<void()> toPage;                 ///< The keyboard goes back there.
     std::function<void()> collapse;
     std::function<void()> escape;
@@ -188,17 +187,10 @@ public:
         m_way->go(1, theme::current().motion().slide, theme::current().motion().out);
     }
 
-    void setProblem(const QString& text)
-    {
-        m_problem = text;
-        m_view->setProblem(text);
-    }
-
     void remake()
     {
         makeView();
         m_view->render(m_snapshot);
-        m_view->setProblem(m_problem);
         update();
     }
 
@@ -232,16 +224,6 @@ private:
             leaveKeyboard();
             m_asks.perform(action);
         });
-        connect(m_view.get(), &DockStripView::problemDismissed, this, [this]
-        {
-            leaveKeyboard();
-            m_asks.dismissProblem();
-        });
-        connect(m_view.get(), &DockStripView::reloadRequested, this, [this]
-        {
-            leaveKeyboard();
-            m_actions.reload(false);
-        });
         connect(m_view.get(), &DockStripView::nextCornerRequested, this, [this]
         {
             leaveKeyboard();
@@ -249,7 +231,6 @@ private:
             settings.dockCorner = nextCorner(settings.dockCorner);
             m_actions.changeSettings(settings);
         });
-        connect(m_view.get(), &DockStripView::fullWindowRequested, this, [this] { m_actions.enterFullMode(); });
         m_view->setGeometry(rect().translated(away(), 0));
         m_view->show();
     }
@@ -257,7 +238,6 @@ private:
     HubActions& m_actions;
     Asks m_asks;
     HubSnapshot m_snapshot;                       ///< Implicitly shared with the caller's copy.
-    QString m_problem;
     Tween* m_way;                                 ///< A child. 0: still outside the screen, 1: there.
     RoundCorners m_corners;
     std::unique_ptr<DockStripView> m_view;
@@ -643,7 +623,6 @@ public:
             m_strip.reset(new StripWindow(m_actions, asks()));
             m_strip->render(m_snapshot);
         }
-        m_strip->setProblem(m_problem);
         if (!m_bubble)
         {
             m_bubble.reset(new BubbleWindow(m_actions, asks()));
@@ -709,9 +688,8 @@ public:
 
     void showStatus(const QString& text, Tone tone, const StatusAction& action) override
     {
-        // Folded up, nothing can be read. A failure waits for the user in the strip, everything else is over by then.
-        if (m_expanded && m_bubble) { m_bubble->messages().show(text, tone, action); }
-        else if (tone == Tone::Error) { m_problem = format::singleLine(text); }
+        // Folded up, nothing can be read: the application then says a failure in an alert, see HubApp::showStatus().
+        if (m_expanded) { m_bubble->messages().show(text, tone, action); }
     }
 
     void openFind() override
@@ -739,7 +717,6 @@ private:
         return {
             .select = [self](const QString& id) { if (self) { self->select(id); } },
             .perform = [self](const panel::Action& action) { if (self) { self->perform(action); } },
-            .dismissProblem = [self] { if (self) { self->m_problem.clear(); self->m_strip->setProblem({}); } },
             .toPage = [self] { if (self && self->m_bubble) { self->m_bubble->activateWindow(); } },
             .collapse = [self] { if (self) { self->collapse(); } },
             .escape = [self] { if (self) { self->escape(); } },
@@ -834,7 +811,6 @@ private:
     WindowPointer<BubbleWindow> m_bubble;
     QPointer<QWidget> m_page;               ///< Borrowed; remembered until the bubble exists.
     std::optional<PagePlaceholder> m_placeholder;
-    QString m_problem;                      ///< A failure that nobody could read yet.
     QPointer<QScreen> m_screen;
     bool m_active = false;
     bool m_expanded = false;

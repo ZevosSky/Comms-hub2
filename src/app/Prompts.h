@@ -45,7 +45,7 @@ public:
     /**
      * Shows a question over `parent` (null: a window of its own). `done` runs once, unless this object or `context` goes
      * first. When too many questions are open already, it runs at once with the safe answer.
-     * Clicks and keys count only after the box has been in front for half a second.
+     * Clicks and keys count only after the box has been in front for half a second without any.
      * Returns the box so that the caller can withdraw the question with close(); that is the safe answer as well.
      */
     QPointer<QMessageBox> ask(QWidget* parent, const Question& question, QObject* context, std::function<void(const Answer&)> done);

@@ -1102,6 +1102,16 @@ void TestAppHub::promptsIgnoreHastyInput()
     QVERIFY(box && box->isVisible());
     QVERIFY(!box->checkBox()->isChecked());
 
+    // A page that has somebody click fast, in a game for instance, and asks in the middle of it.
+    for (int i = 0; i < 8; ++i)
+    {
+        QTest::qWait(120);
+        QVERIFY(box && box->isVisible());
+        QTest::mouseClick(allow, Qt::LeftButton);
+    }
+    Fixture::settle();
+    QCOMPARE(answers, 0);
+
     // And when it comes to the front again.
     QTest::qWait(600);
     QWidget other;

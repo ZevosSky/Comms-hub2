@@ -15,6 +15,7 @@
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFile>
+#include <QFileDialog>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListView>
@@ -1626,6 +1627,30 @@ private slots:
         QVERIFY(!asked);
     }
 
+    void framesCannotAskForPasswords()
+    {
+        // Nor once the page has set off for the frame's own site, when that answers with nothing and so the page stays.
+        m_site->protect(u"/secret"_s, "ann:secret");
+        m_site->answer(u"/nothing"_s, "HTTP/1.1 204 No Content\r\n", {});
+        m_site->page(u"/frame"_s, "<script>onmessage = async () => { const { status } = await fetch('/secret'); top.postMessage(status, '*'); }</script>");
+        m_site->page(u"/tricky"_s, "<title>0</title><iframe id=f src='http://localhost:{port}/frame'></iframe><script>let n = 0;"
+                                   "onmessage = ({ data }) => { document.title = ++n + ':' + data;"
+                                   " if (n === 1) { location.href = 'http://localhost:{port}/nothing'; setTimeout(() => f.contentWindow.postMessage(0, '*'), 600); } };"
+                                   "onload = () => f.contentWindow.postMessage(0, '*');</script>");
+        const Shown view(makeView(u"auth-4"_s));
+        bool asked = false;
+        QTimer watcher;
+        connect(&watcher, &QTimer::timeout, this, [&]
+        {
+            if (auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget())) { asked = true; dialog->reject(); }
+        });
+        watcher.start(20);
+        LOAD(view, m_site->url(u"/tricky"_s));
+        EXPECT_TITLE(view, u"2:401"_s);
+        QVERIFY(!m_site->request(u"/nothing"_s).isEmpty());
+        QVERIFY(!asked);
+    }
+
     void backgroundPagesCannotAskForPasswords()
     {
         m_site->protect(u"/private"_s, "ann:secret");
@@ -1641,6 +1666,70 @@ private slots:
         LOAD(view, m_site->url(u"/private"_s));
         EXPECT_TITLE(view, u"refused"_s);
         QVERIFY(!asked);
+    }
+
+    void foldersAreUploadedOnlyAfterAQuestion()
+    {
+        const QString folder = m_folder->filePath(u"<b>papers"_s);
+        QVERIFY(QDir().mkpath(folder));
+        for (const QString& name : { u"a.txt"_s, u"b.txt"_s })
+        {
+            QFile file(folder + u'/' + name);
+            QVERIFY(file.open(QIODevice::WriteOnly) && file.write("x") == 1);
+        }
+        m_site->page(u"/upload"_s, "<title>0</title><body style='height:90vh'><input type=file id=f webkitdirectory hidden><script>"
+                                   "f.onchange = () => { document.title = 'files: ' + f.files.length; }; f.oncancel = () => { document.title = 'none'; };"
+                                   "onclick = () => { document.title = 'asking'; f.click(); }</script>" + InputProbe);
+        const Shown view(makeView());
+        LOAD(view, m_site->url(u"/upload"_s));
+        QVERIFY(acceptsInput(*view.view));
+
+        bool agree = false;
+        bool hastyFolder = false;
+        QStringList questions;
+        QTimer person;
+        connect(&person, &QTimer::timeout, this, [&]
+        {
+            QWidget* open = QApplication::activeModalWidget();
+            if (auto* chooser = qobject_cast<QFileDialog*>(open))
+            {
+                // Somebody types, or clicks once more, just as it opens.
+                if (!std::exchange(hastyFolder, true)) { QTest::keyClick(chooser, Qt::Key_Return); }
+                if (!chooser->isVisible()) { return; }
+                chooser->setDirectory(folder);
+                chooser->findChild<QLineEdit*>()->setText(folder);
+                QMetaObject::invokeMethod(chooser, "accept");
+            }
+            else if (auto* box = qobject_cast<QMessageBox*>(open))
+            {
+                QTest::keyClick(box, Qt::Key_Y);
+                QTest::keyClick(box, Qt::Key_Return);
+                QVERIFY(box->isVisible());
+                QCOMPARE(box->defaultButton(), box->button(QMessageBox::Cancel));
+                questions.append(box->text() + u'|' + box->informativeText());
+                for (const QLabel* label : box->findChildren<QLabel*>()) { QVERIFY(label->text().isEmpty() || label->textFormat() == Qt::PlainText); }
+                box->done(agree ? QMessageBox::Yes : QMessageBox::Cancel);
+            }
+        });
+        person.start(50);
+        QTest::mouseClick(inputOf(*view.view), Qt::LeftButton, {}, QPoint(200, 200));
+        QTRY_COMPARE_WITH_TIMEOUT(questions.size(), 1, LoadMs);
+        QVERIFY2(questions.constFirst().contains(QDir::toNativeSeparators(folder)), qPrintable(questions.constFirst()));
+        EXPECT_TITLE(view, u"none"_s);
+
+        agree = true;
+        QTest::mouseClick(inputOf(*view.view), Qt::LeftButton, {}, QPoint(200, 200));
+        EXPECT_TITLE(view, u"files: 2"_s);
+        QCOMPARE(questions.size(), 2);
+    }
+
+    void fileSystemAccessIsOff()
+    {
+        // Qt WebEngine's process crashes on some of these pickers, and a page can open them after a single click.
+        m_site->page(u"/pickers"_s, "<script>document.title = [typeof showOpenFilePicker, typeof showSaveFilePicker, typeof showDirectoryPicker, typeof navigator.storage.getDirectory]</script>");
+        const Shown view(makeView());
+        LOAD(view, m_site->url(u"/pickers"_s));
+        EXPECT_TITLE(view, u"undefined,undefined,undefined,function"_s); // A site's own private storage stays.
     }
 
     void signInPromptsWaitForTheUser()

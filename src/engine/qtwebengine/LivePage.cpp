@@ -5,20 +5,23 @@
 #include "engine/qtwebengine/LivePage.h"
 
 #include "core/UrlPolicy.h"
+#include "engine/common/InputHold.h"
 #include "engine/qtwebengine/DevToolsWindow.h"
 #include "engine/qtwebengine/FullScreenWindow.h"
 #include "engine/qtwebengine/PageMenu.h"
 #include "engine/qtwebengine/ProfileHost.h"
 
+#include <QApplication>
 #include <QChildEvent>
 #include <QContextMenuEvent>
 #include <QCoreApplication>
 #include <QDialog>
+#include <QDir>
 #include <QInputDialog>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QMessageBox>
-#include <QThread>
+#include <QTimer>
 #include <QVBoxLayout>
 #include <QWebEngineNavigationRequest>
 #include <QtWebEngineCoreVersion>
@@ -77,6 +80,8 @@ GuestPage::GuestPage(LivePage& live, QWebEngineProfile& profile) : QWebEnginePag
 {
     m_clock.start();
     connect(this, &QWebEnginePage::navigationRequested, this, &GuestPage::checkNavigation);
+    // By now the page has arrived, or it never will: a server may answer with nothing or with a download.
+    connect(this, &QWebEnginePage::loadFinished, this, [this] { m_destination.clear(); });
 }
 
 void GuestPage::empty()
@@ -146,8 +151,24 @@ QWebEnginePage* GuestPage::createWindow(WebWindowType)
 QStringList GuestPage::chooseFiles(FileSelectionMode mode, const QStringList& oldFiles, const QStringList& acceptedMimeTypes)
 {
     const LivePage::Busy busy(m_live);
+    // The box is made and run in there.
+    QTimer::singleShot(0, &m_live.view(), [] { if (QWidget* box = QApplication::activeModalWidget()) { new InputHold(*box); } });
     const QStringList files = QWebEnginePage::chooseFiles(mode, oldFiles, acceptedMimeTypes);
-    return m_live.delegate() ? files : QStringList();
+    if (!m_live.delegate() || files.isEmpty()) { return {}; }
+    return mode != FileSelectUploadFolder || mayHaveFolder(files.constFirst()) ? files : QStringList();
+}
+
+/** The box for folders opens in one, often the home folder, so a single key press is enough to choose it. */
+bool GuestPage::mayHaveFolder(const QString& folder)
+{
+    QMessageBox box(QMessageBox::Warning, m_live.serviceName(), u"Upload every file in this folder?"_s,
+                    QMessageBox::Yes | QMessageBox::Cancel, &m_live.container());
+    box.setInformativeText(u"%1\n\nThe page in %2 gets all of them, also hidden ones and those in the folders inside it."_s
+        .arg(QDir::toNativeSeparators(folder), m_live.serviceName()));
+    for (QLabel* label : box.findChildren<QLabel*>()) { label->setTextFormat(Qt::PlainText); }
+    box.setDefaultButton(QMessageBox::Cancel);
+    new InputHold(box); // Its child.
+    return box.exec() == QMessageBox::Yes && m_live.delegate();
 }
 
 /**

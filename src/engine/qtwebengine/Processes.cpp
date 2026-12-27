@@ -33,8 +33,10 @@ namespace
  * The whole Chromium command line of this app. Neither flag touches the sandbox.
  *  --site-per-process: every site gets its own renderer, also on machines where Chromium would economise on that.
  *  SpareRendererForSitePerProcess off: do not keep an extra, empty renderer process waiting for the next page.
+ *  FileSystemAccessLocal off: no showOpenFilePicker() and the like. The app refuses what they ask for anyway, and when the
+ *  page goes while their file dialog is open, the engine crashes. <input type=file> and a site's private files stay.
  */
-constexpr char EngineFlags[] = "--site-per-process --disable-features=SpareRendererForSitePerProcess";
+constexpr char EngineFlags[] = "--site-per-process --disable-features=SpareRendererForSitePerProcess,FileSystemAccessLocal";
 
 /** Read by Qt WebEngine or Chromium at start; each can weaken the engine or record its secrets. */
 constexpr const char* DangerousVariables[] = {

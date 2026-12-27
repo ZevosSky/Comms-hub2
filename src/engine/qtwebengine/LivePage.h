@@ -35,7 +35,7 @@ class GuestPage final : public QWebEnginePage
 public:
     GuestPage(LivePage& live, QWebEngineProfile& profile);
 
-    /** The address the main frame shows or is on its way to. */
+    /** The address the main frame is on its way to, or else the one it shows. */
     QUrl destination() const { return m_destination.isEmpty() ? url() : m_destination; }
     /** A new document replaced the old one: message boxes may appear again, within the limit. */
     void documentChanged() { m_messagesMuted = false; }
@@ -55,6 +55,7 @@ protected:
 
 private:
     void checkNavigation(QWebEngineNavigationRequest& request);
+    bool mayHaveFolder(const QString& folder);
     bool mayShowMessage();
     bool isOwnOrigin(const QUrl& origin) const;
     QString speaker(const QUrl& origin) const;

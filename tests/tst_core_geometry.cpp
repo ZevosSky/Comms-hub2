@@ -86,7 +86,7 @@ private slots:
         const QRect primary(0, 0, 1920, 1040);
         const QRect right(1920, 0, 2560, 1400);
         const QList<QRect> both { primary, right };
-        const QRect centred(240, 40, 1440, 960);
+        const QRect centred(240, 55, 1440, 960); // With its title bar above it.
 
         QCOMPARE(restore(std::nullopt, both, primary), centred);
         const WindowPlacement onRight { QRect(2100, 100, 1200, 800), true };
@@ -94,7 +94,7 @@ private slots:
         QCOMPARE(restore(onRight, { primary }, primary), centred);
         QCOMPARE(restore(WindowPlacement { QRect(-300, 100, 1000, 700), false }, both, primary), QRect(0, 100, 1000, 700));
         QCOMPARE(restore(WindowPlacement { QRect(-5000, -5000, 1000, 700), false }, both, primary), centred);
-        QCOMPARE(restore(WindowPlacement { QRect(100, 50, 3000, 2000), false }, both, primary), QRect(0, 0, 1920, 1040));
+        QCOMPARE(restore(WindowPlacement { QRect(100, 50, 3000, 2000), false }, both, primary), QRect(0, 31, 1920, 1009));
         // Mostly on neither screen's area: a strip of 100 pixels is not "on screen".
         QCOMPARE(restore(WindowPlacement { QRect(-900, 100, 1000, 700), false }, both, primary), centred);
     }
@@ -102,17 +102,36 @@ private slots:
     void defaultFitsSmallScreens()
     {
         const QRect laptop(0, 0, 1280, 688);
-        QCOMPARE(restore(std::nullopt, { laptop }, laptop), QRect(0, 0, 1280, 688));
+        QCOMPARE(restore(std::nullopt, { laptop }, laptop), QRect(0, 31, 1280, 657));
         const QRect tiny(10, 20, 700, 500);
-        QCOMPARE(restore(std::nullopt, { tiny }, tiny), QRect(QPoint(10, 20), geometry::MainMinimum));
+        QCOMPARE(restore(std::nullopt, { tiny }, tiny), QRect(QPoint(10, 51), geometry::MainMinimum));
         QCOMPARE(restore(std::nullopt, {}, QRect()), QRect(QPoint(0, 0), geometry::MainDefault));
-        QCOMPARE(restore(std::nullopt, { QRect(), laptop }, QRect()), QRect(0, 0, 1280, 688));
+        QCOMPARE(restore(std::nullopt, { QRect(), laptop }, QRect()), QRect(0, 31, 1280, 657));
+    }
+
+    void theTitleBarStaysOnTheScreen()
+    {
+        // 1920 x 1080 at 125 %, a small laptop, and one with a panel along the top.
+        for (const QRect& area : { QRect(0, 0, 1536, 864), QRect(0, 0, 1366, 768), QRect(0, 27, 1366, 741) })
+        {
+            // The second is what a version without this rule has saved.
+            for (const std::optional<WindowPlacement>& saved : { std::optional<WindowPlacement>(), std::optional(WindowPlacement { area, false }) })
+            {
+                const QRect page = restore(saved, { area }, area);
+                QCOMPARE(page.top(), area.top() + geometry::TitleBar);
+                QVERIFY(area.contains(page));
+                QCOMPARE(restore(WindowPlacement { page, false }, { area }, area), page); // It does not wander.
+            }
+        }
+        // A window that has room for it stays exactly where it was.
+        const QRect roomy(100, 31, 1000, 700);
+        QCOMPARE(restore(WindowPlacement { roomy, false }, { QRect(0, 0, 1366, 768) }, QRect()), roomy);
     }
 
     void damagedBoundsFallBack()
     {
         const QRect primary(0, 0, 1920, 1040);
-        const QRect centred(240, 40, 1440, 960);
+        const QRect centred(240, 55, 1440, 960);
         constexpr int Max = std::numeric_limits<int>::max();
         constexpr int Min = std::numeric_limits<int>::min();
         QRect everything;

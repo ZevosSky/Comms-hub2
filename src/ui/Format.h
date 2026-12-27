@@ -17,7 +17,7 @@ namespace hub::format
 {
 
 /** Coarse state behind the rail cues and status chips. */
-enum class Condition { Hidden, Asleep, Loading, Connected, Failed };
+enum class Condition { Hidden, Asleep, Loading, Connected, SignedOut, Offline, Failed };
 enum class ChipTone { Ok, Warn, Error, Muted };
 
 inline constexpr double ZoomMinimum = 0.5;
@@ -25,7 +25,7 @@ inline constexpr double ZoomMaximum = 2.0;
 inline constexpr int DockHeightMinimum = 280;
 inline constexpr int DockHeightMaximum = 720;
 
-bool isLoaded(const ServiceState& state);       ///< A page exists, so there is memory to free.
+bool hasReminders(const Service& service);      ///< Google Calendar: more than messages is missed while it sleeps.
 Condition condition(const ServiceRow& row);
 ChipTone tone(Condition condition);
 QString stateLabel(const ServiceRow& row, const Settings& settings); ///< "Open now", "Sleeps after 10 min"...

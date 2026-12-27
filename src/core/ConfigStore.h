@@ -47,7 +47,7 @@ public:
 
     void load();
     const HubConfig& config() const { return m_config; }
-    QString loadProblem() const { return m_problem; }   ///< Set when a damaged file was moved aside.
+    QString loadProblem() const { return m_problem; }   ///< What the user should know about the last load(). Empty if all went well.
     bool importedFromElectron() const { return m_imported; }
 
     /** The only way to change anything. Normalises, emits changed() if different, saves within 250 ms. */
@@ -64,6 +64,9 @@ signals:
     void saveFailed(const QString& message);
 
 private:
+    enum class Import { Missing, Unreadable, Done };
+    Import importElectron();
+
     QString m_folder;
     QString m_electronFolder;
     QString m_problem;
@@ -71,6 +74,7 @@ private:
     QTimer m_saveTimer;
     bool m_dirty = false;
     bool m_imported = false;
+    bool m_importPending = false;                       ///< The old settings could not be read. Saved, so that every start tries again.
     bool m_keepFile = false;                            ///< A settings file exists but could not be read: never overwrite it.
 };
 

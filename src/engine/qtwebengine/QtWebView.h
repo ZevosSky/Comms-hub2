@@ -53,6 +53,7 @@ public:
     void setBackground(bool background) override;
     void queryGuestState(bool askUnload, int timeoutMs, std::function<void(GuestState)> callback) override;
     QList<qint64> processIds() const override;
+    bool isInCall() const override;
 
 private:
     template <typename Signal, typename Handler>

@@ -1,6 +1,6 @@
 /**
  * @file SingleInstance.cpp
- * @brief Lock file plus a user-only local socket that understands a single word.
+ * @brief Lock file plus a user-only local socket that understands a single command.
  */
 #include "app/SingleInstance.h"
 
@@ -8,10 +8,13 @@
 #include <QDeadlineTimer>
 #include <QDir>
 #include <QFileInfo>
+#include <QGuiApplication>
 #include <QLocalSocket>
 #include <QStandardPaths>
 #include <QThread>
 #include <QTimer>
+
+#include <algorithm>
 
 #ifdef Q_OS_WIN
 #include <windows.h>
@@ -28,15 +31,27 @@ namespace
 constexpr int MaxClients = 4;
 constexpr int ClientTimeoutMs = 1000;
 
-QByteArray showCommand()
+// The whole language: "show", or "show token=..." from a Wayland desktop, each on a line of its own.
+constexpr QByteArrayView ShowCommand = "show";
+constexpr QByteArrayView TokenPrefix = "show token=";
+constexpr qsizetype MaxTokenLength = 512;
+constexpr qsizetype MaxMessageLength = TokenPrefix.size() + MaxTokenLength + 1;
+
+bool isActivationToken(QByteArrayView text)
 {
-    return QByteArrayLiteral("show");
+    return !text.isEmpty() && text.size() <= MaxTokenLength && std::ranges::all_of(text, [](char c) { return c > 0x20 && c < 0x7f; });
 }
 
 /** Unique per data folder. The folder is inside the user's own profile, so this is per user as well. */
 QString nameFor(const QString& dataFolder)
 {
-    const QByteArray key = QCryptographicHash::hash(QDir(dataFolder).absolutePath().toUtf8(), QCryptographicHash::Sha256);
+    // One name however the folder is written, because the lock file in it is found under every spelling as well.
+    QString folder = QFileInfo(dataFolder).canonicalFilePath();
+    if (folder.isEmpty()) { folder = QDir(dataFolder).absolutePath(); }
+#ifdef Q_OS_WIN
+    folder = folder.toLower();
+#endif
+    const QByteArray key = QCryptographicHash::hash(folder.toUtf8(), QCryptographicHash::Sha256);
     const QString name = u"comms-hub-"_s + QString::fromLatin1(key.toHex().first(16));
 #ifdef Q_OS_WIN
     return name;
@@ -88,6 +103,9 @@ bool SingleInstance::notifyOwner(int timeoutMs) const
     // Only the program the user just started may hand the foreground to another one.
     ::AllowSetForegroundWindow(ASFW_ANY);
 #endif
+    // Wayland lets a program come to the front only with the token that the launcher gave to the one the user started.
+    const QByteArray token = qgetenv("XDG_ACTIVATION_TOKEN");
+    const QByteArray message = (isActivationToken(token) ? TokenPrefix.toByteArray() + token : ShowCommand.toByteArray()) + '\n';
     // The owner may still be starting, between taking the lock and listening.
     const QDeadlineTimer deadline(timeoutMs);
     do
@@ -96,7 +114,7 @@ bool SingleInstance::notifyOwner(int timeoutMs) const
         socket.connectToServer(m_name);
         if (socket.waitForConnected(static_cast<int>(qMin<qint64>(500, deadline.remainingTime()))))
         {
-            socket.write(showCommand() + '\n');
+            socket.write(message);
             socket.waitForBytesWritten(500);
             socket.disconnectFromServer();
             return true;
@@ -115,14 +133,20 @@ void SingleInstance::accept()
 
         const auto read = [this, client]()
         {
-            const QByteArray wanted = showCommand() + '\n';
-            if (client->bytesAvailable() < wanted.size() && wanted.startsWith(client->peek(wanted.size()))) { return; }
-            // Exactly the command and nothing after it. Whatever else arrived is dropped unread.
-            const bool valid = client->bytesAvailable() == wanted.size() && client->readAll() == wanted;
+            const QByteArray said = client->peek(MaxMessageLength + 1);
+            if (!said.contains('\n') && said.size() <= MaxMessageLength) { return; }
+            // Exactly the command and nothing after it. Whatever else arrived is dropped.
+            const QByteArrayView line = QByteArrayView(said).chopped(1);
+            const bool whole = said.endsWith('\n') && client->bytesAvailable() == said.size();
+            const QByteArray token = line.startsWith(TokenPrefix) ? line.sliced(TokenPrefix.size()).toByteArray() : QByteArray();
+            const bool valid = whole && (line == ShowCommand || isActivationToken(token));
             client->disconnect(this);
             client->abort();
             client->deleteLater();
-            if (valid) { emit showRequested(); }
+            if (!valid) { return; }
+            // Qt reads it from here when a window asks to be activated.
+            if (!token.isEmpty() && QGuiApplication::platformName().startsWith("wayland"_L1)) { qputenv("XDG_ACTIVATION_TOKEN", token); }
+            emit showRequested(token);
         };
         connect(client, &QLocalSocket::readyRead, this, read);
         if (client->bytesAvailable() > 0) { read(); }

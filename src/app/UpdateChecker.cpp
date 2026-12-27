@@ -46,7 +46,7 @@ bool isReleasePage(const QUrl& url)
     if (url.port() != -1 || !url.userInfo().isEmpty()) { return false; }
     // Compared undecoded: an encoded slash or dot is not a path GitHub makes, so it is refused, not interpreted.
     const QString path = url.path(QUrl::FullyEncoded);
-    static const QRegularExpression pattern(u"^/ZevosSky/Comms-hub2/releases/[A-Za-z0-9._/+-]+$"_s);
+    static const QRegularExpression pattern(u"^/(?i:ZevosSky/Comms-hub2)/releases/[A-Za-z0-9._/+-]+$"_s);
     return pattern.match(path).hasMatch() && !path.contains(".."_L1);
 }
 

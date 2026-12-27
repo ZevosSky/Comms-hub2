@@ -21,6 +21,7 @@
 #include "core/Geometry.h"
 #include "core/Shortcuts.h"
 #include "core/UrlPolicy.h"
+#include "ui/Format.h"
 
 #include <QApplication>
 #include <QKeyEvent>
@@ -40,7 +41,6 @@ namespace
 {
 
 constexpr int TrayWaitVisibleMs = 3000;
-constexpr int TrayGuardMs = 30000;
 constexpr int FirstUpdateCheckMs = 15000;
 constexpr int PopupAnswerMs = 2000;
 constexpr int MaxNameLength = 80;
@@ -133,7 +133,7 @@ HubApp::HubApp(HubOptions options, std::unique_ptr<Engine> engine)
     connect(&m_renderTimer, &QTimer::timeout, this, &HubApp::render);
     m_foldTimer.setSingleShot(true);
     connect(&m_foldTimer, &QTimer::timeout, this, &HubApp::showFoldedToasts);
-    m_trayGuard.setInterval(TrayGuardMs);
+    m_trayGuard.setInterval(m_options.trayGuardMs);
     connect(&m_trayGuard, &QTimer::timeout, this, [this]()
     {
         // The desktop's tray can go away while the app sits in it. Then the taskbar is the way back.
@@ -194,23 +194,71 @@ void HubApp::start()
     {
         m_config->update([](HubConfig& config) { config.settings.windowMode = WindowMode::Full; });
     }
-    m_startHidden = m_options.startHidden || m_config->config().settings.startMinimized;
+    followLoginItem();
+    // "Start minimized" may come from the old app's settings. The start that copies them is by hand and has news to show.
+    const bool minimized = m_config->config().settings.startMinimized && !m_config->importedFromElectron();
+    m_startHidden = m_options.startHidden || minimized;
     QCoreApplication::instance()->installEventFilter(this);
 
+    if (m_options.standardProfile) { QTimer::singleShot(FirstUpdateCheckMs, m_updates.get(), &UpdateChecker::check); }
+    applyWindowMode(m_startHidden);
     if (m_tray)
     {
         m_tray->setDockItem(!dockProblem().isEmpty() ? Tray::DockItem::Unavailable
                             : dockMode()             ? Tray::DockItem::Show
                                                      : Tray::DockItem::Enter);
+        // After the window exists: the answer may come at once, and without a tray it decides where a hidden window goes.
         m_tray->start(m_startHidden ? m_options.trayWaitMs : TrayWaitVisibleMs);
     }
-    if (m_options.standardProfile) { QTimer::singleShot(FirstUpdateCheckMs, m_updates.get(), &UpdateChecker::check); }
-    applyWindowMode(m_startHidden);
     onConfigChanged();
     m_config->removeUnusedIcons();
 
     if (!m_config->loadProblem().isEmpty()) { showStatus(m_config->loadProblem(), Tone::Error); }
-    else if (m_config->importedFromElectron()) { showStatus(u"Your apps and settings were copied from the previous Comms Hub. Sign in to each app once."_s); }
+    else if (m_config->importedFromElectron()) { welcomeFromElectron(); }
+}
+
+void HubApp::followLoginItem()
+{
+    if (!m_options.standardProfile) { return; }
+    const bool wanted = m_config->config().settings.launchAtLogin;
+    autostart::Item item = autostart::item();
+    if (item == autostart::Item::Foreign)
+    {
+        // This copy has taken the place of the one the item names.
+        if (!wanted || !autostart::setEnabled(true).isEmpty()) { return; }
+        item = autostart::Item::On;
+    }
+    m_config->update([&](HubConfig& config) { config.settings.launchAtLogin = item == autostart::Item::On; });
+}
+
+void HubApp::welcomeFromElectron()
+{
+    const QString copied = u"Your apps and settings were copied from the previous Comms Hub. Sign in to each app once."_s;
+    QStringList ids;
+    QStringList names;
+    for (const QString& id : { u"calendar"_s, u"tasks"_s })
+    {
+        const Service* added = service(id);
+        if (added && !added->enabled) { ids.append(id); names.append(added->name); }
+    }
+    if (ids.isEmpty()) { showStatus(copied); return; }
+
+    Question question;
+    question.icon = QMessageBox::Information;
+    question.title = u"Comms Hub"_s;
+    question.text = copied;
+    question.detail = (ids.size() == 1 ? u"%1 is new here. Add it now, or later under \"Hidden on this device\" in the sidebar."_s
+                                       : u"%1 are new here. Add them now, or later under \"Hidden on this device\" in the sidebar."_s).arg(names.join(u" and "_s));
+    question.buttons = { ids.size() == 1 ? u"Add it"_s : u"Add them"_s, u"Not now"_s };
+    question.safeButton = 1;
+    m_prompts->ask(hostWindow(), question, this, [this, ids](const Answer& answer)
+    {
+        if (answer.button != 0) { return; }
+        m_config->update([&](HubConfig& config)
+        {
+            for (Service& service : config.services) { service.enabled = service.enabled || ids.contains(service.id); }
+        });
+    });
 }
 
 void HubApp::reveal()
@@ -408,6 +456,11 @@ void HubApp::presentPage()
         content.busy = state.status != ServiceStatus::Error;
         content.title = (content.busy ? u"Opening %1"_s : u"Unable to load %1"_s).arg(selected->name);
         content.body = state.error;
+        if (state.offline)
+        {
+            content.title = u"Can't reach %1"_s.arg(selected->name);
+            content.body = u"You seem to be offline. Comms Hub will retry automatically."_s;
+        }
         if (!content.busy) { content.actionLabel = u"Reload now"_s; }
     }
     page->showPlaceholder(content);
@@ -417,6 +470,10 @@ bool HubApp::eventFilter(QObject* watched, QEvent* event)
 {
     switch (event->type())
     {
+    case QEvent::Quit:
+        // The session ends. Qt would ask every window to close first, and the dock's never do.
+        if (watched == QCoreApplication::instance()) { quit(); return true; }
+        break;
     case QEvent::KeyPress:
     case QEvent::MouseButtonPress:
     {
@@ -486,12 +543,23 @@ void HubApp::onServiceState(const QString& id)
         const bool vetoed = state.protection == Protection::UnloadVeto;
         const bool overtaken = state.protection == Protection::Popup || state.protection == Protection::Active
             || state.status == ServiceStatus::Disabled || state.status == ServiceStatus::Error;
-        if (state.status == ServiceStatus::Sleeping) { showStatus(u"%1 is asleep. Alerts are paused until you open it."_s.arg(name)); }
+        if (state.status == ServiceStatus::Sleeping && owner) { showStatus(asleepMessage(*owner)); }
         else if (vetoed) { showStatus(u"%1 can't sleep right now: it says it has something unsaved."_s.arg(name)); }
         if (state.status == ServiceStatus::Sleeping || vetoed || overtaken) { m_sleepAsked.remove(id); }
     }
+    else if (const Service* owner = service(id); owner && state.status == ServiceStatus::Sleeping && !state.signedOut
+             && format::hasReminders(*owner) && hostWindow() && !std::exchange(m_remindersExplained, true))
+    {
+        showStatus(asleepMessage(*owner));
+    }
     if (id == m_config->config().settings.activeServiceId && !m_manager->activeView()) { presentPage(); }
     scheduleRender();
+}
+
+QString HubApp::asleepMessage(const Service& service) const
+{
+    if (!format::hasReminders(service)) { return u"%1 is asleep. Alerts are paused until you open it."_s.arg(service.name); }
+    return u"%1 is asleep, so its reminders wait too. Right-click it and choose Keep alive to get them."_s.arg(service.name);
 }
 
 void HubApp::scheduleRender()

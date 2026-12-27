@@ -143,6 +143,7 @@ public:
         });
     }
     QList<qint64> processIds() const override { return {}; }
+    bool isInCall() const override { return m_busy > 0; }
 
 private:
     FakeWebViews& m_views;

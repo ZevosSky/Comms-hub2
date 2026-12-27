@@ -116,6 +116,7 @@ public:
     /** The WebView is going: cuts every tie to it and the delegate, then destroys the page now or as soon as possible. */
     static void retire(std::unique_ptr<LivePage> page);
 
+    bool isInCall() const { return m_calls > 0; }          ///< See Busy.
     WebView* webView() const { return m_webView; }         ///< Null once retired.
     WebViewDelegate* delegate() const { return m_delegate; } ///< Null once retired.
     const QString& serviceName() const { return m_serviceName; }

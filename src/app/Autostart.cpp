@@ -13,6 +13,8 @@
 
 #ifdef Q_OS_WIN
 #include <windows.h>
+
+#include <array>
 #endif
 
 using namespace Qt::StringLiterals;
@@ -27,6 +29,8 @@ namespace
 // The uninstaller (packaging/windows/installer.nsi) removes the same value.
 constexpr wchar_t RunKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 constexpr wchar_t RunValue[] = L"CommsHubNative";
+// Where Windows keeps the switches of its own list of startup apps, under the same value name.
+constexpr wchar_t ApprovedKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run";
 #else
 QString desktopFilePath()
 {
@@ -45,6 +49,9 @@ QString programPath()
     const QString image = qEnvironmentVariable("APPIMAGE");
     const QString mount = qEnvironmentVariable("APPDIR");
     if (!image.isEmpty() && !mount.isEmpty() && self.startsWith(QDir(mount).absolutePath() + u'/')) { return image; }
+    // Both packages have this name for it, so an item that uses it survives the change from one to the other.
+    const QString packaged = u"/usr/bin/comms-hub"_s;
+    if (QFileInfo(packaged).canonicalFilePath() == QFileInfo(self).canonicalFilePath()) { return packaged; }
 #endif
     return self;
 }
@@ -95,6 +102,7 @@ QString setEnabled(bool enabled, const QString& program)
         const std::wstring command = runCommand(program).toStdWString();
         const DWORD bytes = static_cast<DWORD>((command.size() + 1) * sizeof(wchar_t));
         status = ::RegSetKeyValueW(HKEY_CURRENT_USER, RunKey, RunValue, REG_SZ, command.c_str(), bytes);
+        if (status == ERROR_SUCCESS) { ::RegDeleteKeyValueW(HKEY_CURRENT_USER, ApprovedKey, RunValue); }
     }
     else
     {
@@ -104,9 +112,22 @@ QString setEnabled(bool enabled, const QString& program)
     return status == ERROR_SUCCESS ? QString() : u"Windows did not accept the change (error %1)."_s.arg(status);
 }
 
-bool isEnabled()
+Item item(const QString& program)
 {
-    return ::RegGetValueW(HKEY_CURRENT_USER, RunKey, RunValue, RRF_RT_REG_SZ, nullptr, nullptr, nullptr) == ERROR_SUCCESS;
+    // One more than a Run value may hold. A longer one is not ours, and RegGetValueW refuses it.
+    std::array<wchar_t, 2048> text {};
+    DWORD bytes = static_cast<DWORD>(text.size() * sizeof(wchar_t));
+    const LSTATUS found = ::RegGetValueW(HKEY_CURRENT_USER, RunKey, RunValue, RRF_RT_REG_SZ, nullptr, text.data(), &bytes);
+    if (found == ERROR_FILE_NOT_FOUND) { return Item::None; }
+
+    // An odd first byte means that the user switched the item off there.
+    std::array<BYTE, 12> approved {};
+    DWORD size = static_cast<DWORD>(approved.size());
+    const LSTATUS asked = ::RegGetValueW(HKEY_CURRENT_USER, ApprovedKey, RunValue, RRF_RT_REG_BINARY, nullptr, approved.data(), &size);
+    if (asked == ERROR_SUCCESS && size > 0 && (approved.front() & 1) != 0) { return Item::Off; }
+
+    const bool ours = found == ERROR_SUCCESS && QString::fromWCharArray(text.data()).compare(runCommand(program), Qt::CaseInsensitive) == 0;
+    return ours ? Item::On : Item::Foreign;
 }
 
 #else
@@ -129,9 +150,14 @@ QString setEnabled(bool enabled, const QString& program)
     return {};
 }
 
-bool isEnabled()
+Item item(const QString& program)
 {
-    return QFileInfo::exists(desktopFilePath());
+    QFile file(desktopFilePath());
+    if (!file.open(QIODevice::ReadOnly)) { return Item::None; }
+    const QStringList lines = QString::fromUtf8(file.read(64 * 1024)).split(u'\n');
+    // What the settings of KDE, Xfce and GNOME write when an item is switched off there.
+    if (lines.contains(u"Hidden=true"_s) || lines.contains(u"X-GNOME-Autostart-enabled=false"_s)) { return Item::Off; }
+    return lines.contains(u"Exec=%1 --hidden"_s.arg(quoteExecArgument(program))) ? Item::On : Item::Foreign;
 }
 
 #endif

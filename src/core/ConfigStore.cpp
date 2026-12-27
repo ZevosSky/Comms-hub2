@@ -50,6 +50,9 @@ constexpr int IconSide = 256;
 constexpr int MaxSvgDepth = 100;
 constexpr qint64 MaxSvgElements = 10000;              // Counted after every <use> and url(#...) is followed.
 constexpr qint64 SvgReferenceCost = 20;               // In elements: a mask or blur takes far longer than a shape.
+constexpr qint64 SvgFilterStepCost = 100;             // In elements: each step works on every pixel. A drop shadow has about seven.
+
+constexpr QLatin1StringView ImportPending = "importPending"_L1;
 
 constexpr int MaxNameLength = 80;
 constexpr int MaxUserAgentLength = 512;
@@ -747,7 +750,7 @@ QString svgProblem(const QByteArray& bytes)
                 if (element.endsWith("gradient"_L1) || element == "clippath"_L1) { plainTargets.insert(id); }
             }
             open.append(group);
-            ++groups[group].elements;
+            groups[group].elements += element.startsWith("fe"_L1) ? SvgFilterStepCost : 1;
 
             for (const QXmlStreamAttribute& attribute : attributes)
             {
@@ -961,6 +964,16 @@ QString importIcon(const Service& service, const QString& source, const QString&
     QString problem;
     const QString stored = storeIcon(bytes, iconsTo, problem);
     return stored.isEmpty() ? fallback : stored;
+}
+
+/** True when the two differ at most in what changes by merely using the program, or follows the login item at each start. */
+bool sameSetUp(HubConfig a, const HubConfig& b)
+{
+    a.mainWindow = b.mainWindow;
+    a.settings.activeServiceId = b.settings.activeServiceId;
+    a.settings.sidebarCollapsed = b.settings.sidebarCollapsed;
+    a.settings.launchAtLogin = b.settings.launchAtLogin;
+    return a == b;
 }
 
 } // namespace
@@ -1188,11 +1201,26 @@ ConfigStore::~ConfigStore()
     flush();
 }
 
+ConfigStore::Import ConfigStore::importElectron()
+{
+    if (m_electronFolder.isEmpty()) { return Import::Missing; }
+    const QDir old(m_electronFolder);
+    QByteArray bytes;
+    const ReadResult result = readCapped(old.filePath(u"comms-app-config.json"_s), MaxImportBytes, bytes);
+    if (result == ReadResult::Missing) { return Import::Missing; }
+    const auto json = result == ReadResult::Ok ? parseSettings(bytes, { "ui"_L1, "permissionDecisions"_L1 }) : std::nullopt;
+    if (!json) { return Import::Unreadable; }
+    m_config = configFromElectron(*json, old.filePath(u"icons"_s), iconsFolder());
+    m_imported = true;
+    return Import::Done;
+}
+
 void ConfigStore::load()
 {
     flush();
     m_problem.clear();
     m_imported = false;
+    m_importPending = false;
     m_config = defaultConfig();
     m_keepFile = false;
 
@@ -1205,26 +1233,24 @@ void ConfigStore::load()
         if (const auto json = parseSettings(bytes, { "settings"_L1, "permissions"_L1, "mainWindow"_L1 }))
         {
             m_config = configFromJson(*json);
+            if (!json->value(ImportPending).toBool()) { return; }
+            // Quiet from the second time on: the user was told, and a file that is damaged for good stays damaged.
+            const std::optional<WindowPlacement> place = m_config.mainWindow;
+            m_importPending = importElectron() == Import::Unreadable;
+            if (m_importPending) { return; }
+            if (place) { m_config.mainWindow = place; }
+            m_dirty = true;
+            m_saveTimer.start();
             return;
         }
     }
 
     if (result == ReadResult::Missing)
     {
-        const QDir old(m_electronFolder);
-        const ReadResult oldResult = m_electronFolder.isEmpty()
-            ? ReadResult::Missing : readCapped(old.filePath(u"comms-app-config.json"_s), MaxImportBytes, bytes);
-        const auto json = oldResult == ReadResult::Ok ? parseSettings(bytes, { "ui"_L1, "permissionDecisions"_L1 }) : std::nullopt;
-        if (json)
+        if (importElectron() == Import::Unreadable)
         {
-            m_config = configFromElectron(*json, old.filePath(u"icons"_s), iconsFolder());
-            m_imported = true;
-        }
-        else if (oldResult != ReadResult::Missing)
-        {
-            // Not saved until something changes, so the next start tries the import again.
-            m_problem = u"The settings of the previous Comms Hub could not be read, so nothing was carried over."_s;
-            return;
+            m_importPending = true;
+            m_problem = u"The settings of the previous Comms Hub could not be read, so nothing was carried over. The next start tries again."_s;
         }
     }
     else
@@ -1252,6 +1278,8 @@ void ConfigStore::update(const std::function<void(HubConfig&)>& edit)
     edit(next);
     next = normalized(next, &m_config);
     if (next == m_config) { return; }
+    // An import replaces everything, so it is off once the user has set up anything here.
+    if (m_importPending) { m_importPending = sameSetUp(next, m_config); }
     m_config = std::move(next);
     if (!m_keepFile)
     {
@@ -1269,7 +1297,9 @@ bool ConfigStore::flush()
 
     QString error;
     const QString path = QDir(m_folder).filePath(u"hub-config.json"_s);
-    if (ensurePrivateFolder(m_folder) && writePrivately(path, QJsonDocument(configToJson(m_config)).toJson(), error))
+    QJsonObject json = configToJson(m_config);
+    if (m_importPending) { json.insert(ImportPending, true); }
+    if (ensurePrivateFolder(m_folder) && writePrivately(path, QJsonDocument(json).toJson(), error))
     {
         m_dirty = false;
         m_saveTimer.setInterval(SaveDelayMs);

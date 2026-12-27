@@ -259,7 +259,7 @@ public:
             if (m_enabled) { m_side->setToolTip(format::toolTip(label + QStringLiteral(" (frees memory, pauses alerts)"))); }
         }
         if (!m_enabled) { return; }
-        const bool sleepable = format::isLoaded(row.state) && !active;
+        const bool sleepable = row.state.hasView && !active;
         if (m_side->isVisibleTo(this) != sleepable) { m_side->setVisible(sleepable); }
     }
 
@@ -622,7 +622,7 @@ void Sidebar::renderThisApp()
     if (!row) { return; }
     const Service& service = row->service;
     const format::Condition condition = format::condition(*row);
-    const bool loaded = format::isLoaded(row->state);
+    const bool loaded = row->state.hasView;
     m_chip->setText(format::stateLabel(*row, m_snapshot.settings));
     m_chip->setColor(toneColor(format::tone(condition)));
     m_picture->setService(service, condition == format::Condition::Asleep);
@@ -638,8 +638,10 @@ void Sidebar::renderThisApp()
         ? QStringLiteral("This is the app you're viewing. Switch to another app first, or use Sleep in the Apps list or the rail's right-click menu.")
         : QStringLiteral("This app isn't loaded, so there's nothing to free.");
     if (m_sleepHolder->toolTip() != why) { m_sleepHolder->setToolTip(why); }
-    m_keepAliveRow->setHint(loaded || row->state.manuallySlept ? QStringLiteral("Stays connected for live alerts.")
-                                                               : QStringLiteral("Stays connected for live alerts once opened."));
+    m_keepAliveRow->setHint(row->state.signedOut ? QStringLiteral("Signed out: no alerts until you sign in.")
+                            : format::hasReminders(service) ? QStringLiteral("Without this, reminders wait while the app sleeps.")
+                            : loaded || row->state.manuallySlept ? QStringLiteral("Stays connected for live alerts.")
+                                                                 : QStringLiteral("Stays connected for live alerts once opened."));
     setChecked(m_keepAlive, service.keepAlive);
     m_zoom->setZoom(service.zoom);
     setChecked(m_alerts, service.notifications.desktopEnabled);

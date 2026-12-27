@@ -58,6 +58,12 @@ QRect fitInside(const QRect& bounds, const QRect& area)
     return { x, y, width, height };
 }
 
+/** Where a page area may be, so that the title bar above it is on the screen too. */
+QRect belowTitleBar(const QRect& area)
+{
+    return area.isEmpty() ? area : area.adjusted(0, TitleBar, 0, 0);
+}
+
 /** The saved rectangle with at least the minimum size, or an empty one when no screen could ever hold it. */
 QRect usableSaved(const std::optional<WindowPlacement>& saved)
 {
@@ -127,7 +133,7 @@ QRect restoreMain(const std::optional<WindowPlacement>& saved, const QList<QRect
             }
         }
         // Half of the smaller of the two, so a window larger than the screen can still qualify.
-        if (bestOverlap > 0 && bestOverlap * 2 >= std::min(areaOf(wanted), areaOf(best))) { return fitInside(wanted, best); }
+        if (bestOverlap > 0 && bestOverlap * 2 >= std::min(areaOf(wanted), areaOf(best))) { return fitInside(wanted, belowTitleBar(best)); }
     }
 
     QRect home = primary;
@@ -137,6 +143,7 @@ QRect restoreMain(const std::optional<WindowPlacement>& saved, const QList<QRect
         home = area;
     }
     if (home.isEmpty()) { return { QPoint(0, 0), MainDefault }; }
+    home = belowTitleBar(home);
     const QSize size = fitInside({ home.topLeft(), MainDefault }, home).size();
     return { home.x() + std::max(0, home.width() - size.width()) / 2,
              home.y() + std::max(0, home.height() - size.height()) / 2, size.width(), size.height() };

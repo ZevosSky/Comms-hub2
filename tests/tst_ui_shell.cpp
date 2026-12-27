@@ -23,6 +23,7 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QIcon>
+#include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
 #include <QMessageBox>
@@ -35,6 +36,9 @@
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTimer>
+#include <QWindow>
+
+#include <algorithm>
 
 using namespace hub;
 using preview::Application;
@@ -261,6 +265,87 @@ private slots:
         QCOMPARE(label("slack"), QStringLiteral("Sleeps after 10 min"));
         settings.memorySaver = false;
         QCOMPARE(label("slack"), QStringLiteral("Kept loaded"));
+    }
+
+    void offlineAndSignedOutHaveTheirOwnWords()
+    {
+        const HubSnapshot snapshot = preview::sample();
+        ServiceRow wiki = *snapshot.find(QStringLiteral("app-1"));
+        QCOMPARE(format::stateLabel(wiki, snapshot.settings), QStringLiteral("Load failed"));
+        wiki.state.offline = true;
+        QCOMPARE(format::stateLabel(wiki, snapshot.settings), QStringLiteral("Offline — retrying"));
+        QCOMPARE(format::describe(wiki, false), QStringLiteral("Team wiki — offline, retrying. Click to open and retry."));
+        QCOMPARE(format::tone(format::condition(wiki)), format::ChipTone::Warn); // It heals by itself.
+
+        // Nobody may believe that alerts arrive when none can.
+        ServiceRow slack = *snapshot.find(QStringLiteral("slack"));
+        slack.service.keepAlive = true;
+        QCOMPARE(format::stateLabel(slack, snapshot.settings), QStringLiteral("Kept alive"));
+        slack.state.signedOut = true;
+        slack.badge = 0;
+        QCOMPARE(format::stateLabel(slack, snapshot.settings), QStringLiteral("Signed out"));
+        QCOMPARE(format::describe(slack, false), QStringLiteral("Slack — signed out (no alerts). Click to sign in."));
+        QCOMPARE(format::describe(slack, true), QStringLiteral("Slack — signed out (no alerts)"));
+        QCOMPARE(format::tone(format::condition(slack)), format::ChipTone::Warn);
+        slack.state.status = ServiceStatus::Sleeping;
+        QCOMPARE(format::stateLabel(slack, snapshot.settings), QStringLiteral("Signed out"));
+        QCOMPARE(format::describe(slack, false), QStringLiteral("Slack — signed out (no alerts). Click to sign in."));
+
+        Shell shell;
+        shell.app.snapshot.services[0].state.signedOut = true;
+        shell.app.draw();
+        const auto shows = [&](const QString& text)
+        {
+            return std::ranges::any_of(shell.window->findChildren<QLabel*>(), [&](const QLabel* label) { return label->isVisible() && label->text().contains(text); });
+        };
+        QVERIFY(shows(QStringLiteral("no alerts until you sign in")));
+    }
+
+    void aCalendarSaysThatItsRemindersWait()
+    {
+        ServiceRow row = preview::row(QStringLiteral("calendar"), QStringLiteral("Calendar"), QStringLiteral("https://calendar.google.com/"),
+                                      QStringLiteral("builtin:calendar"), ServiceStatus::Sleeping);
+        QCOMPARE(format::describe(row, false), QStringLiteral("Calendar — sleeping (alerts and reminders paused). Click to wake."));
+        row.service.id = QStringLiteral("app-7"); // The calendar of a second account.
+        QCOMPARE(format::describe(row, false), QStringLiteral("Calendar — sleeping (alerts and reminders paused). Click to wake."));
+
+        Shell shell;
+        const auto hint = [&](const QString& text)
+        {
+            return std::ranges::any_of(shell.window->findChildren<QLabel*>(), [&](const QLabel* label) { return label->text().contains(text); });
+        };
+        QVERIFY(!hint(QStringLiteral("reminders")));
+        row.state.status = ServiceStatus::Active;
+        shell.app.snapshot.services.append(row);
+        shell.app.snapshot.activeId = row.service.id;
+        shell.app.draw();
+        QVERIFY(hint(QStringLiteral("reminders")));
+    }
+
+    void aFailedPageCanStillBePutToSleep()
+    {
+        Shell shell;
+        ServiceRow& wiki = shell.app.snapshot.services[5];
+        QCOMPARE(wiki.service.id, QStringLiteral("app-1"));
+        wiki.memoryBytes = 17 * 1024 * 1024;
+        shell.app.draw();
+        // Not the selected app: the moon beside it works.
+        QPushButton* moon = buttonNamed<QPushButton>(shell.window.get(), QStringLiteral("Put Team wiki to sleep"));
+        QVERIFY(moon);
+        click(moon);
+        QCOMPARE(shell.app.calls.last(), QStringLiteral("sleep app-1"));
+
+        // Selected: the card shows the memory it holds.
+        shell.app.snapshot.activeId = QStringLiteral("app-1");
+        shell.app.draw();
+        const auto shows = [&](const QString& text)
+        {
+            return std::ranges::any_of(shell.window->findChildren<QLabel*>(), [&](const QLabel* label) { return label->isVisible() && label->text() == text; });
+        };
+        QVERIFY(shows(QStringLiteral("17 MB")));
+        shell.app.snapshot.services[5].state.hasView = false; // For example after a crash.
+        shell.app.draw();
+        QVERIFY(shows(QStringLiteral("Not loaded")));
     }
 
     void reorderingKeepsHiddenAppsInTheirSlots()
@@ -715,7 +800,7 @@ private slots:
 
         menu = open("app-1");
         QCOMPARE(labels(menu), QStringLiteral("Reload|Sleep now|Keep alive|Desktop alerts|Edit…|Open in browser|Reset site permissions|Remove…"));
-        QVERIFY(!item(menu, QStringLiteral("Sleep now"))->isEnabled());
+        QVERIFY(item(menu, QStringLiteral("Sleep now"))->isEnabled()); // its page failed, but still holds memory
         menu->close();
         settle();
 
@@ -1327,35 +1412,49 @@ private slots:
         QCOMPARE(resized.size(), 1);
     }
 
-    void dockCollapsesWhenTheUserLeaves()
+    void dockStaysUntilItIsPutAway()
     {
         Dock shell;
         DockUi* dock = shell.dock.get();
+        FakePage page;
+        dock->showPage(&page);
         dock->setActive(true);
         QWidget* bubble = topLevel(Bubble);
         QVERIFY(QTest::qWaitForWindowActive(bubble));
-        QWidget other; // one of our own windows: the dock stays
+        QWidget other; // one of our own windows
         other.show();
         other.activateWindow();
         QVERIFY(QTest::qWaitForWindowActive(&other));
         QTest::qWait(250);
         QVERIFY(dock->isExpanded());
-        bubble->activateWindow();
-        QVERIFY(QTest::qWaitForWindowActive(bubble));
-
-        dock->editService(QStringLiteral("app-1")); // so does a dialog, even while another program is in front
-        QTest::qWait(50);
-        emit qGuiApp->focusWindowChanged(nullptr);
-        QTest::qWait(250);
-        QVERIFY(dock->isExpanded());
-        bubble->findChild<ServiceDialog*>()->close();
-        settle();
-
-        bubble->windowHandle()->hide(); // the platform takes the focus away and gives it to nobody
         other.hide();
+
+        // Another program comes to the front: a file dialog of the browser's process, or whatever the user clicked. Then
+        // no window here has the focus, as when one that had it is destroyed.
+        {
+            QWindow stranger;
+            stranger.show();
+            stranger.requestActivate();
+            QTRY_COMPARE(QGuiApplication::focusWindow(), &stranger);
+        }
         QTRY_VERIFY(!QGuiApplication::focusWindow());
         emit qGuiApp->focusWindowChanged(nullptr);
-        QTRY_VERIFY(!dock->isExpanded());
+        QTest::qWait(400);
+        QVERIFY(dock->isExpanded());
+        QVERIFY(topLevel(Strip)->isVisible());
+
+        // Escape in the page is the page's: it closes a menu there. Anywhere else it puts the dock away.
+        bubble->activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(bubble));
+        page.setFocus();
+        QTRY_VERIFY(page.hasFocus());
+        QTest::keyClick(&page, Qt::Key_Escape);
+        QVERIFY(dock->isExpanded());
+        QAbstractButton* reload = buttonNamed(bubble, QStringLiteral("Reload"));
+        reload->setFocus();
+        QTest::keyClick(reload, Qt::Key_Escape);
+        QVERIFY(!dock->isExpanded());
+        dock->showPage(nullptr);
     }
 
     void popupOwnsItsView()

@@ -30,11 +30,13 @@
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLabel>
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QMessageBox>
 #include <QProcess>
 #include <QPushButton>
+#include <QScreen>
 #include <QSignalSpy>
 #include <QSslCertificate>
 #include <QSslConfiguration>
@@ -183,7 +185,8 @@ bool press(const QString& label)
 class Fixture
 {
 public:
-    explicit Fixture(const std::function<void(HubConfig&)>& edit = {}, bool startHidden = false, bool desktop = false)
+    explicit Fixture(const std::function<void(HubConfig&)>& edit = {}, bool startHidden = false, bool desktop = false,
+                     const std::function<void(HubOptions&)>& tune = {})
     {
         {
             ConfigStore store(folder.path(), {});
@@ -220,6 +223,7 @@ public:
         options.trayWaitMs = 200;
         options.startHidden = startHidden;
         options.launch = [this](const QUrl& url) { launched.append(url); return true; };
+        if (tune) { tune(options); }
         app = std::make_unique<HubApp>(std::move(options), std::make_unique<FakeEngine>(log));
         QObject::connect(app.get(), &HubApp::quitRequested, app.get(), [this]() { ++quits; });
         app->start();
@@ -476,6 +480,8 @@ private slots:
     void limitsPopups();
     void decidesPermissions();
     void runsOnce();
+    void findsTheRunningCopyUnderAnyName();
+    void passesTheActivationTokenOn();
     void ignoresOtherMessages();
     void survivesStaleSocket();
     void opensLinksOnlyByTheRules();
@@ -488,7 +494,17 @@ private slots:
     void loadsTheSelectedApp();
     void closingWithoutTrayQuits();
     void hiddenStartWithoutTrayStaysReachable();
+    void hiddenStartKnowsAtOnceThatThereIsNoTray();
     void livesInTheTray();
+    void aTrayThatGoesAwayBringsTheWindowBack();
+    void aLateTrayIsUsed();
+    void theTitleBarIsOnTheScreen();
+    void theEndOfTheSessionEndsTheApp_data();
+    void theEndOfTheSessionEndsTheApp();
+    void followsTheLoginItem();
+    void explainsAPageThatIsOffline();
+    void saysThatSleepingCalendarsStaySilent();
+    void welcomesUsersOfThePreviousApp();
     void selectionSurvivesRestart();
     void opensOwnPopups();
     void sendsOtherSitesToTheBrowser();
@@ -558,17 +574,30 @@ void TestAppHub::writesAutostart()
     QCOMPARE(autostart::runCommand(u"C:/Program Files/Comms Hub/comms-hub.exe"_s), u"\"C:\\Program Files\\Comms Hub\\comms-hub.exe\" --hidden"_s);
 #else
     // main() points the configuration folder at a temporary one.
-    QVERIFY(!autostart::isEnabled());
-    QCOMPARE(autostart::setEnabled(true, u"/opt/comms hub/comms-hub"_s), QString());
-    QVERIFY(autostart::isEnabled());
+    const QString program = u"/opt/comms hub/comms-hub"_s;
+    using Item = autostart::Item;
+    QCOMPARE(autostart::item(program), Item::None);
+    QCOMPARE(autostart::setEnabled(true, program), QString());
+    QCOMPARE(autostart::item(program), Item::On);
+    QCOMPARE(autostart::item(u"/opt/other/comms-hub"_s), Item::Foreign);
     QFile file(QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation) + u"/autostart/com.garyyang.commshub.native.desktop"_s);
     QVERIFY(file.open(QIODevice::ReadOnly));
     const QByteArrayList lines = file.readAll().split('\n');
     QCOMPARE(lines.first(), "[Desktop Entry]");
     QVERIFY(lines.contains("Exec=\"/opt/comms hub/comms-hub\" --hidden"));
     QVERIFY(!autostart::setEnabled(true, u"/opt/a\nb"_s).isEmpty());
+    // Switched off in the desktop's own settings, as GNOME and as KDE and Xfce do it.
+    file.close();
+    for (const QByteArray& line : { QByteArray("X-GNOME-Autostart-enabled=false"), QByteArray("Hidden=true") })
+    {
+        QByteArray entry = autostart::desktopEntry(program).toUtf8();
+        entry.replace("X-GNOME-Autostart-enabled=true", line);
+        QVERIFY(file.open(QIODevice::WriteOnly) && file.write(entry) > 0);
+        file.close();
+        QCOMPARE(autostart::item(program), Item::Off);
+    }
     QCOMPARE(autostart::setEnabled(false), QString());
-    QVERIFY(!autostart::isEnabled());
+    QCOMPARE(autostart::item(program), Item::None);
     QCOMPARE(autostart::setEnabled(false), QString());
 #endif
 }
@@ -657,6 +686,8 @@ void TestAppHub::acceptsOnlyReleasePages_data()
     QTest::addColumn<QString>("address");
     QTest::addColumn<bool>("accepted");
     QTest::newRow("tag") << u"https://github.com/ZevosSky/Comms-hub2/releases/tag/v2.1.0"_s << true;
+    QTest::newRow("other spelling") << u"https://github.com/zevossky/comms-hub2/releases/tag/v2.1.0"_s << true; // GitHub answers with its own.
+    QTest::newRow("other spelling of the rest") << u"https://github.com/ZevosSky/Comms-hub2/Releases/tag/v2.1.0"_s << false;
     QTest::newRow("http") << u"http://github.com/ZevosSky/Comms-hub2/releases/tag/v2.1.0"_s << false;
     QTest::newRow("other repository") << u"https://github.com/ZevosSky/other/releases/tag/v2"_s << false;
     QTest::newRow("climbs out") << u"https://github.com/ZevosSky/Comms-hub2/releases/../../evil"_s << false;
@@ -825,6 +856,67 @@ void TestAppHub::runsOnce()
     QTemporaryDir elsewhere;
     SingleInstance other(elsewhere.path());
     QCOMPARE(other.claim(), SingleInstance::Role::Primary);
+}
+
+void TestAppHub::findsTheRunningCopyUnderAnyName()
+{
+    // The lock is a file in the folder, so it is found however the folder is written. The socket has to be as well.
+    QTemporaryDir root;
+    const QString folder = root.filePath(u"Hub"_s);
+    QVERIFY(QDir().mkpath(folder));
+    SingleInstance first(folder);
+    QCOMPARE(first.claim(), SingleInstance::Role::Primary);
+#ifdef Q_OS_WIN
+    const QString again = folder.toUpper();
+#else
+    const QString again = root.filePath(u"link"_s);
+    QVERIFY(QFile::link(folder, again));
+#endif
+    QCOMPARE(SingleInstance(again).serverName(), first.serverName());
+}
+
+void TestAppHub::passesTheActivationTokenOn()
+{
+    // On Wayland only the program the user started may bring a window to the front, and only with this token.
+    QTemporaryDir folder;
+    SingleInstance instance(folder.path());
+    QCOMPARE(instance.claim(), SingleInstance::Role::Primary);
+    QSignalSpy shown(&instance, &SingleInstance::showRequested);
+    const auto send = [&](const QByteArray& message)
+    {
+        QLocalSocket socket;
+        socket.connectToServer(instance.serverName());
+        QTRY_COMPARE(socket.state(), QLocalSocket::ConnectedState);
+        socket.write(message);
+        QTRY_COMPARE(socket.state(), QLocalSocket::UnconnectedState);
+    };
+    send("show token=gnome-shell/app/1-2_TIME345\n");
+    QCOMPARE(shown.size(), 1);
+    QCOMPARE(shown.takeFirst().value(0).toByteArray(), "gnome-shell/app/1-2_TIME345");
+    send("show token=" + QByteArray(512, 'x') + '\n');
+    QCOMPARE(shown.size(), 1);
+    shown.clear();
+    for (const QByteArray& bad : { QByteArray("show token=\n"), QByteArray("show token=a b\n"), QByteArray("show token=a\x01\n"), QByteArray("show token=\xc3\xa4\n"),
+                                   QByteArray("show token=a\nshow\n"), "show token=" + QByteArray(513, 'x') + '\n', QByteArray("show token=never ends") })
+    {
+        send(bad);
+    }
+    QCOMPARE(shown.size(), 0);
+
+    // From one copy to the other.
+    qputenv("XDG_ACTIVATION_TOKEN", "from-the-launcher");
+    std::unique_ptr<QThread> second(QThread::create([&]() { SingleInstance(folder.path()).claim(); }));
+    second->start();
+    QTRY_VERIFY(second->isFinished());
+    QTRY_COMPARE(shown.size(), 1);
+    QCOMPARE(shown.first().value(0).toByteArray(), "from-the-launcher");
+    qputenv("XDG_ACTIVATION_TOKEN", "not a\ntoken"); // Then without it: bringing the window back still matters.
+    second.reset(QThread::create([&]() { SingleInstance(folder.path()).claim(); }));
+    second->start();
+    QTRY_VERIFY(second->isFinished());
+    QTRY_COMPARE(shown.size(), 2);
+    QCOMPARE(shown.last().value(0).toByteArray(), QByteArray());
+    qunsetenv("XDG_ACTIVATION_TOKEN");
 }
 
 void TestAppHub::ignoresOtherMessages()
@@ -1109,6 +1201,222 @@ void TestAppHub::hiddenStartWithoutTrayStaysReachable()
     QVERIFY(!hub.app->mainWindow()->isMinimized());
     hub.app->mainWindow()->close();
     QTRY_COMPARE(hub.quits, 1);
+}
+
+void TestAppHub::hiddenStartKnowsAtOnceThatThereIsNoTray()
+{
+    if (QGuiApplication::platformName() != "offscreen"_L1) { QSKIP("this desktop may have a tray"); }
+    // No waiting, as without a session bus: the answer is there before start() is over.
+    Fixture hub({}, true, true, [](HubOptions& options) { options.trayWaitMs = 0; });
+    QVERIFY(hub.app->mainWindow()->isVisible());
+    QVERIFY(hub.app->mainWindow()->isMinimized());
+}
+
+void TestAppHub::aTrayThatGoesAwayBringsTheWindowBack()
+{
+#ifdef COMMSHUB_DBUS
+    if (QGuiApplication::platformName() != "xcb"_L1 || !QDBusConnection::sessionBus().isConnected()) { QSKIP("needs X11 and the dbus-daemon program"); }
+    QProcess tray;
+    tray.start(QCoreApplication::applicationFilePath(), { u"--tray"_s });
+    QVERIFY(tray.waitForReadyRead(10000));
+    Fixture hub({}, true, true, [](HubOptions& options) { options.trayGuardMs = 200; });
+    QTest::qWait(600);
+    QVERIFY(!hub.app->mainWindow()->isVisible()); // The tray was there before the start.
+    tray.kill();
+    QVERIFY(tray.waitForFinished(5000));
+    QTRY_VERIFY(hub.app->mainWindow()->isVisible());
+    QVERIFY(hub.app->mainWindow()->isMinimized());
+#else
+    QSKIP("built without D-Bus");
+#endif
+}
+
+void TestAppHub::aLateTrayIsUsed()
+{
+#ifdef COMMSHUB_DBUS
+    if (QGuiApplication::platformName() != "xcb"_L1 || !QDBusConnection::sessionBus().isConnected()) { QSKIP("needs X11 and the dbus-daemon program"); }
+    Fixture hub([](HubConfig& config) { config.settings.closeToTray = true; }, true, true);
+    QTRY_VERIFY(hub.app->mainWindow()->isMinimized() && hub.app->mainWindow()->isVisible()); // Waited, and gave up.
+    hub.app->reveal();
+    QProcess tray;
+    tray.start(QCoreApplication::applicationFilePath(), { u"--tray"_s });
+    QVERIFY(tray.waitForReadyRead(10000));
+    QTest::qWait(300);
+    hub.app->mainWindow()->close();
+    QTRY_VERIFY(!hub.app->mainWindow()->isVisible());
+    QCOMPARE(hub.quits, 0);
+    tray.kill();
+    QVERIFY(tray.waitForFinished(5000));
+#else
+    QSKIP("built without D-Bus");
+#endif
+}
+
+void TestAppHub::theTitleBarIsOnTheScreen()
+{
+    if (QGuiApplication::platformName() != "xcb"_L1) { QSKIP("needs a window manager"); }
+    const QRect area = QGuiApplication::primaryScreen()->availableGeometry();
+    // What a version that did not know about title bars has saved.
+    Fixture hub([&](HubConfig& config) { config.mainWindow = WindowPlacement { area, false }; });
+    const auto check = [&](const MainWindow& window)
+    {
+        QTest::qWait(700); // The window manager has framed it, and its place is saved.
+        if (window.frameGeometry() == window.geometry()) { QSKIP("needs a window manager"); }
+        QVERIFY(window.frameGeometry().top() >= area.top());
+        QVERIFY(area.contains(window.geometry()));
+    };
+    check(*hub.app->mainWindow());
+    if (QTest::currentTestFailed()) { return; }
+    const QRect first = hub.app->mainWindow()->geometry();
+    QCOMPARE(hub.app->config().config().mainWindow->bounds, first);
+    hub.app.reset();
+
+    HubOptions options;
+    options.dataFolder = hub.folder.path();
+    options.desktopIntegration = false;
+    HubApp again(std::move(options), std::make_unique<FakeEngine>(hub.log));
+    again.start();
+    check(*again.mainWindow());
+    QCOMPARE(again.mainWindow()->geometry(), first); // It does not wander.
+}
+
+void TestAppHub::theEndOfTheSessionEndsTheApp_data()
+{
+    QTest::addColumn<bool>("dock");
+    QTest::newRow("window") << false;
+    QTest::newRow("dock") << true;
+}
+
+void TestAppHub::theEndOfTheSessionEndsTheApp()
+{
+    QFETCH(bool, dock);
+    if (dock && QGuiApplication::platformName() != "xcb"_L1 && QGuiApplication::platformName() != "windows"_L1) { QSKIP("needs X11 or Windows"); }
+    Fixture hub([&](HubConfig& config)
+    {
+        config.settings.windowMode = dock ? WindowMode::Dock : WindowMode::Full;
+        config.settings.closeToTray = true;
+    });
+    // What Qt makes of the session manager's last word. Every window may refuse a close; this must not depend on them.
+    QEvent quit(QEvent::Quit);
+    QCoreApplication::sendEvent(qApp, &quit);
+    QTRY_COMPARE(hub.quits, 1);
+}
+
+void TestAppHub::followsTheLoginItem()
+{
+#ifdef Q_OS_WIN
+    QSKIP("would change this user's registry");
+#else
+    using Item = autostart::Item;
+    const auto start = [](bool wanted, bool standard = true)
+    {
+        Fixture hub([&](HubConfig& config) { config.settings.launchAtLogin = wanted; }, false, false,
+                    [&](HubOptions& options) { options.standardProfile = standard; });
+        return hub.app->config().config().settings.launchAtLogin;
+    };
+    QCOMPARE(autostart::item(), Item::None);
+    QCOMPARE(start(true), false); // Someone removed the item. The switch must not claim otherwise.
+    QCOMPARE(autostart::item(), Item::None);
+
+    QCOMPARE(autostart::setEnabled(true, u"/opt/gone/bin/comms-hub"_s), QString());
+    QCOMPARE(start(true, false), true); // A test profile has no login item and touches none.
+    QCOMPARE(autostart::item(), Item::Foreign);
+    QCOMPARE(start(false), false);      // Not ours to repair.
+    QCOMPARE(autostart::item(), Item::Foreign);
+    QCOMPARE(start(true), true);        // This program replaced the one it names.
+    QCOMPARE(autostart::item(), Item::On);
+    QCOMPARE(start(false), true);       // Switched on again in the desktop's settings.
+    QCOMPARE(autostart::setEnabled(false), QString());
+#endif
+}
+
+void TestAppHub::explainsAPageThatIsOffline()
+{
+    Fixture hub;
+    const auto shows = [&](const QString& text)
+    {
+        return std::ranges::any_of(hub.app->mainWindow()->findChildren<QLabel*>(), [&](const QLabel* label) { return label->isVisible() && label->text().contains(text); });
+    };
+    hub.page(u"one"_s)->reportFailure(LoadFailure::Network, u"net::ERR_NAME_NOT_RESOLVED"_s);
+    Fixture::settle();
+    QVERIFY(shows(u"Can't reach one"_s));
+    QVERIFY(shows(u"You seem to be offline. Comms Hub will retry automatically."_s));
+    QVERIFY(!shows(u"net::"_s));
+    hub.app->reload(false);
+    hub.page(u"one"_s)->reportFailure(LoadFailure::Other, u"The site sent nothing."_s);
+    Fixture::settle();
+    QVERIFY(shows(u"Unable to load one"_s));
+    QVERIFY(shows(u"The site sent nothing."_s));
+}
+
+void TestAppHub::saysThatSleepingCalendarsStaySilent()
+{
+    Fixture hub([](HubConfig& config)
+    {
+        for (Service& service : config.services) { if (service.id == "calendar"_L1) { service.enabled = true; } }
+        config.settings.activeServiceId = u"calendar"_s;
+    });
+    hub.app->selectService(u"one"_s);
+    hub.page(u"one"_s)->reportCommit(OneHome);
+    hub.app->sleepService(u"calendar"_s);
+    Fixture::settle();
+    QVERIFY(!hub.page(u"calendar"_s));
+    const QString said = hub.app->mainWindow()->findChild<StatusPill*>()->text();
+    QVERIFY2(said.contains(u"reminders"_s) && said.contains(u"Keep alive"_s), qPrintable(said));
+}
+
+void TestAppHub::welcomesUsersOfThePreviousApp()
+{
+    // An old file with a custom calendar, or without; "start minimized" was on.
+    const auto run = [](const QByteArray& services, const std::function<void(HubApp&)>& check)
+    {
+        QTemporaryDir root;
+        const QString old = root.filePath(u"old"_s);
+        QVERIFY(QDir().mkpath(old));
+        QFile file(old + u"/comms-app-config.json"_s);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QVERIFY(file.write("{\"configVersion\":2,\"ui\":{\"startMinimized\":true},\"services\":[" + services + "]}") > 0);
+        file.close();
+        EngineLog log;
+        for (const bool first : { true, false })
+        {
+            HubOptions options;
+            options.dataFolder = root.filePath(u"new"_s);
+            options.electronFolder = old;
+            options.desktopIntegration = false;
+            HubApp app(std::move(options), std::make_unique<FakeEngine>(log));
+            app.start();
+            Fixture::settle();
+            QCOMPARE(app.mainWindow()->isVisible(), first); // The first start is by hand and has something to say.
+            if (first) { check(app); }
+            else { QCOMPARE(openQuestions().size(), 0); }
+        }
+    };
+    const QByteArray gmail = "{\"id\":\"gmail\",\"name\":\"Gmail\",\"url\":\"https://mail.google.com/\"}";
+    const auto shown = [](HubApp& app, const QString& id) { const HubSnapshot shot = app.snapshot(); return shot.find(id)->service.enabled; };
+
+    run(gmail, [&](HubApp& app)
+    {
+        QCOMPARE(openQuestions().size(), 1);
+        const QString said = openQuestions().first()->text() + openQuestions().first()->informativeText();
+        QVERIFY(said.contains(u"Sign in to each app once"_s) && said.contains(u"Calendar and Tasks"_s));
+        QVERIFY(!shown(app, u"calendar"_s));
+        QVERIFY(press(u"Not now"_s));
+        QVERIFY(!shown(app, u"calendar"_s) && !shown(app, u"tasks"_s));
+    });
+    run(gmail, [&](HubApp& app)
+    {
+        QVERIFY(press(u"Add them"_s));
+        QVERIFY(shown(app, u"calendar"_s) && shown(app, u"tasks"_s));
+    });
+    const QByteArray both = gmail + ",{\"id\":\"c1\",\"name\":\"Calendar\",\"url\":\"https://calendar.google.com/\"},"
+                                    "{\"id\":\"c2\",\"name\":\"Tasks\",\"url\":\"https://tasks.google.com/\"}";
+    run(both, [&](HubApp& app)
+    {
+        QCOMPARE(openQuestions().size(), 0); // Nothing is new to them.
+        QVERIFY(shown(app, u"calendar"_s) && shown(app, u"tasks"_s));
+        QVERIFY(app.mainWindow()->findChild<StatusPill*>()->text().contains(u"Sign in to each app once"_s));
+    });
 }
 
 void TestAppHub::livesInTheTray()

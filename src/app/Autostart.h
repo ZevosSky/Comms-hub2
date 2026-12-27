@@ -17,9 +17,12 @@ QString quoteExecArgument(const QString& argument);
 QString desktopEntry(const QString& program);      ///< The whole Linux autostart file. Empty when `program` cannot be written.
 QString runCommand(const QString& program);        ///< The Windows Run value: "C:\path\app.exe" --hidden
 
-/** Adds or removes the login item. Returns an error to show, or an empty string. Call it only when the setting changed, so
- *  an item the user switched off in the system's own settings is not switched on again. */
+/** Adds or removes the login item. Returns an error to show, or an empty string. Adding it overrules what the user chose in
+ *  the system's own settings, so look at item() first unless the user just asked for it here. */
 QString setEnabled(bool enabled, const QString& program = programPath());
-bool isEnabled();
+
+enum class Item { None, Off, Foreign, On };        ///< Foreign: it starts another program, such as an older copy of this one.
+/** What the system will really do at the next sign-in. The user can switch an item off in the desktop's own settings. */
+Item item(const QString& program = programPath());
 
 } // namespace hub::autostart

@@ -88,6 +88,7 @@ struct ServiceManager::Entry
     QUrl lastUrl;
     QUrl landing;
     bool landingOpen = false;         ///< The next document committed is where the home address landed.
+    bool startedOver = false;         ///< See mayStartOver(): that is done once per address.
     std::optional<qint64> signedOutAt; ///< Since when the page has been a sign-in page. Kept while the app sleeps.
 
     Failure failure = Failure::None;
@@ -153,6 +154,18 @@ struct ServiceManager::Private
     /** A signed-out page has no messages to wait for, so pinning it would only cost memory. */
     static bool pinned(const Entry& entry) { return entry.service.keepAlive && !entry.signedOutAt; }
 
+    /**
+     * The app shows a site its address does not explain. That is so after a first sign-in: the provider's page came
+     * first, and what follows a page is no longer the server's word. Its alerts and permission requests count as a
+     * stranger's until the address is loaded in a fresh page. So the app starts over once, even a pinned one. Only when it
+     * is idle or put to sleep: right after a sign-in the site may still be finishing it.
+     */
+    static bool mayStartOver(const Entry& entry)
+    {
+        return !entry.startedOver && entry.committed && !entry.signedOutAt && entry.landing.isEmpty()
+            && !url::isOwned(entry.lastUrl, entry.service, {});
+    }
+
     /** Selected and pinned pages are kept connected; a page the user put to sleep waits to be selected. */
     bool wantsLoaded(const Entry& entry) const
     {
@@ -163,7 +176,7 @@ struct ServiceManager::Private
     /** Only an event ends these, and that event reschedules. Drafts and captures are asked for when it matters. */
     bool held(const Entry& entry) const
     {
-        return isActive(entry) || pinned(entry) || entry.popups > 0 || entry.view->isAudible();
+        return isActive(entry) || (pinned(entry) && !mayStartOver(entry)) || entry.popups > 0 || entry.view->isAudible();
     }
 
     Protection protectionOf(const Entry& entry) const
@@ -188,6 +201,7 @@ struct ServiceManager::Private
         state.offline = entry.failure == Entry::Failure::Network;
         state.manuallySlept = entry.manuallySlept;
         state.signedOut = entry.signedOutAt && !entry.loading;
+        state.hasView = entry.view != nullptr;
         if (entry.view)
         {
             state.canGoBack = entry.view->canGoBack();
@@ -243,10 +257,13 @@ struct ServiceManager::Private
         if (!entry.answerBy) { entry.answerBy = clock() + AnswerTimeoutMs + AnswerBackstopMs; }
     }
 
+    /** Nothing but its page's own objections stands between this app and sleep. */
+    bool maySleep(const Entry& entry) const { return (saver || mayStartOver(entry)) && !held(entry); }
+
     void schedule(Entry& entry)
     {
         entry.sleepAt.reset();
-        if (!saver || !entry.view || entry.question != 0 || held(entry)) { return; }
+        if (!entry.view || entry.question != 0 || !maySleep(entry)) { return; }
         const qint64 signInOver = entry.signedOutAt ? *entry.signedOutAt + SignedOutGraceMs : 0;
         entry.sleepAt = std::max({ entry.askedAt.value_or(entry.inactiveSince) + idleMs, entry.captureUntil, entry.mediaUntil, signInOver });
     }
@@ -277,11 +294,15 @@ struct ServiceManager::Private
 
     void putToSleep(Entry& entry, bool manual)
     {
+        const bool startOver = mayStartOver(entry);
         clearFailure(entry);
         dropView(entry);
         entry.manuallySlept = manual;
         // Addresses of sign-in pages expire. The home address leads to a fresh one, or into the app.
-        if (entry.signedOutAt) { entry.lastUrl = entry.service.url; }
+        if (entry.signedOutAt || startOver) { entry.lastUrl = entry.service.url; }
+        entry.startedOver = entry.startedOver || startOver;
+        // One that is kept loaded was only closed to start over.
+        if (wantsLoaded(entry)) { ensure(entry); }
     }
 
     void ensure(Entry& entry)
@@ -355,7 +376,7 @@ struct ServiceManager::Private
         }
 
         // The app may have been pinned, or started a call or a sound, while the page was answering.
-        if (!saver || held(entry) || entry.captureUntil > now || entry.mediaUntil > now)
+        if (!maySleep(entry) || entry.captureUntil > now || entry.mediaUntil > now)
         {
             schedule(entry);
             return;
@@ -638,19 +659,19 @@ struct ServiceManager::Private
 
     /**
      * deleteLater() waits for the current event loop only. A save or permission dialog runs a nested one from inside a
-     * callback of a view, and that view must survive until the callback returns.
+     * callback of a view, and that view must survive until the callback returns. The others need not wait for it: such a
+     * dialog can stay open for days.
      */
     void reap()
     {
-        if (QThread::currentThread()->loopLevel() > 1)
-        {
-            reaper.start(NestedLoopRecheckMs);
-            return;
-        }
+        const bool nested = QThread::currentThread()->loopLevel() > 1;
         for (const QPointer<WebView>& view : std::exchange(doomed, {}))
         {
-            if (view) { view->deleteLater(); }
+            if (!view) { continue; }
+            if (nested && view->isInCall()) { doomed.push_back(view); }
+            else { view->deleteLater(); }
         }
+        if (!doomed.empty()) { reaper.start(NestedLoopRecheckMs); }
     }
 
     bool announceIdleProfile()
@@ -771,15 +792,18 @@ void ServiceManager::sync(const HubConfig& config)
         Entry& entry = *slot;
         const Service old = std::exchange(entry.service, *service);
         const bool moved = old.url != service->url;
+        // Only the first document of a fresh page tells where the server sends an address.
+        const bool replaced = moved && entry.serial != 0 && url::isWeb(service->url);
 
         if (moved || old.enabled != service->enabled) { d->clearFailure(entry); }
         if (moved)
         {
             entry.lastUrl = service->url;
             entry.landing.clear();
-            entry.landingOpen = false; // The page of the old address may still commit first.
+            entry.landingOpen = false;
+            entry.startedOver = false;
             entry.signedOutAt.reset();
-            if (entry.view && url::isWeb(service->url)) { entry.navigation = Entry::Navigation::Load; }
+            if (replaced) { d->dropView(entry); }
         }
         if (old.zoom != service->zoom) { entry.zoomDue = true; }
         if (!service->enabled) { d->dropView(entry); }
@@ -791,7 +815,7 @@ void ServiceManager::sync(const HubConfig& config)
         }
         if (id != previousActive && id == d->activeId) { d->activate(entry); }
 
-        const bool connected = id == d->activeId || (Private::pinned(entry) && !entry.manuallySlept);
+        const bool connected = id == d->activeId || (Private::pinned(entry) && !entry.manuallySlept) || replaced;
         // A failed page waits for its retry, a reload or a new address, not for the next settings change.
         if (connected && entry.failure == Entry::Failure::None) { d->ensure(entry); }
         d->schedule(entry);

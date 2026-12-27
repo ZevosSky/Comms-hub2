@@ -46,10 +46,9 @@ QStringList mergeVisibleOrder(const QVector<ServiceRow>& rows, const QStringList
 
 } // namespace
 
-bool isLoaded(const ServiceState& state)
+bool hasReminders(const Service& service)
 {
-    return state.status == ServiceStatus::Loading || state.status == ServiceStatus::Active
-        || state.status == ServiceStatus::Protected || state.status == ServiceStatus::Idle;
+    return service.id == QStringLiteral("calendar") || service.url.host() == QStringLiteral("calendar.google.com");
 }
 
 Condition condition(const ServiceRow& row)
@@ -61,12 +60,12 @@ Condition condition(const ServiceRow& row)
     case ServiceStatus::Unloaded:
     case ServiceStatus::Sleeping: return Condition::Asleep;
     case ServiceStatus::Loading: return Condition::Loading;
-    case ServiceStatus::Error: return Condition::Failed;
+    case ServiceStatus::Error: return row.state.offline ? Condition::Offline : Condition::Failed;
     case ServiceStatus::Active:
     case ServiceStatus::Protected:
     case ServiceStatus::Idle: break;
     }
-    return Condition::Connected;
+    return row.state.signedOut ? Condition::SignedOut : Condition::Connected;
 }
 
 ChipTone tone(Condition condition)
@@ -74,7 +73,9 @@ ChipTone tone(Condition condition)
     switch (condition)
     {
     case Condition::Connected: return ChipTone::Ok;
-    case Condition::Loading: return ChipTone::Warn;
+    case Condition::Loading:
+    case Condition::SignedOut:
+    case Condition::Offline: return ChipTone::Warn;
     case Condition::Failed: return ChipTone::Error;
     case Condition::Hidden:
     case Condition::Asleep: break;
@@ -88,8 +89,11 @@ QString stateLabel(const ServiceRow& row, const Settings& settings)
     {
     case Condition::Hidden: return QStringLiteral("Hidden on this device");
     case Condition::Failed: return QStringLiteral("Load failed");
+    case Condition::Offline: return QStringLiteral("Offline — retrying");
+    case Condition::SignedOut: return QStringLiteral("Signed out");
     case Condition::Loading: return QStringLiteral("Loading…");
     case Condition::Asleep:
+        if (row.state.signedOut) { return QStringLiteral("Signed out"); }
         if (row.state.manuallySlept) { return QStringLiteral("Asleep (put to sleep)"); }
         return row.state.status == ServiceStatus::Unloaded ? QStringLiteral("Not loaded yet") : QStringLiteral("Sleeping");
     case Condition::Connected: break;
@@ -116,14 +120,17 @@ QString describe(const ServiceRow& row, bool isActive)
     QString suffix;
     const QString badge = describeBadge(row);
     if (!badge.isEmpty()) { parts.append(badge); }
-    switch (condition(row))
+    // Waking a signed-out app leads to its sign-in page, so that is what the user needs to know about it.
+    const bool signedOutAsleep = condition(row) == Condition::Asleep && row.state.signedOut;
+    switch (signedOutAsleep ? Condition::SignedOut : condition(row))
     {
     case Condition::Asleep:
     {
         const bool neverLoaded = row.state.status == ServiceStatus::Unloaded && !row.state.manuallySlept;
-        parts.append(neverLoaded ? QStringLiteral("not loaded (alerts paused)")
-                     : row.state.manuallySlept ? QStringLiteral("put to sleep (alerts paused)")
-                                               : QStringLiteral("sleeping (alerts paused)"));
+        parts.append((neverLoaded ? QStringLiteral("not loaded")
+                      : row.state.manuallySlept ? QStringLiteral("put to sleep")
+                                                : QStringLiteral("sleeping"))
+                     + (hasReminders(row.service) ? QStringLiteral(" (alerts and reminders paused)") : QStringLiteral(" (alerts paused)")));
         if (!isActive) { suffix = neverLoaded ? QStringLiteral(" Click to load.") : QStringLiteral(" Click to wake."); }
         break;
     }
@@ -131,6 +138,14 @@ QString describe(const ServiceRow& row, bool isActive)
     case Condition::Failed:
         parts.append(QStringLiteral("failed to load"));
         suffix = QStringLiteral(" Click to open and retry.");
+        break;
+    case Condition::Offline:
+        parts.append(QStringLiteral("offline, retrying"));
+        suffix = QStringLiteral(" Click to open and retry.");
+        break;
+    case Condition::SignedOut:
+        parts.append(QStringLiteral("signed out (no alerts)"));
+        if (!isActive) { suffix = QStringLiteral(" Click to sign in."); }
         break;
     case Condition::Hidden:
     case Condition::Connected: break;

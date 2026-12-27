@@ -2,8 +2,9 @@
  * @file SingleInstance.h
  * @brief One copy of the app per user and data folder. A second launch asks the first one to show itself.
  *
- * The lock file decides who runs; the socket only carries the one word "show". Two copies on one browser profile would
- * damage it, so a copy that cannot get the lock never starts, even when the first one does not answer.
+ * The lock file decides who runs; the socket only carries "show", on Wayland with the launcher's activation token. Two
+ * copies on one browser profile would damage it, so a copy that cannot get the lock never starts, even when the first one
+ * does not answer.
  */
 #pragma once
 
@@ -34,7 +35,7 @@ public:
     QString serverName() const { return m_name; }
 
 signals:
-    void showRequested();
+    void showRequested(const QByteArray& activationToken); ///< The token is in place already. Empty except on Wayland.
 
 private:
     void accept();

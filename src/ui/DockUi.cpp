@@ -3,7 +3,8 @@
  * @brief The dock: a handle at the screen edge while collapsed, a strip of apps and a resizable bubble while expanded.
  *
  * Port of electron/dockController.js and the dock views. The windows exist only while the dock is active. Nothing polls:
- * geometry follows screen signals, and collapsing follows focus changes.
+ * geometry follows screen signals. An expanded dock stays until the user puts it away, whatever has the focus: many
+ * windows that take it belong to what the user is doing here, such as a file dialog in the browser's own process.
  */
 #include "core/Geometry.h"
 #include "ui/Controls.h"
@@ -25,17 +26,12 @@
 #include <algorithm>
 #include <utility>
 
-#ifdef Q_OS_WIN
-#include <qt_windows.h>
-#endif
-
 namespace hub
 {
 
 namespace
 {
 
-constexpr int CollapseDelayMs = 150; ///< Focus often passes through "no window" on its way to another of ours.
 constexpr int GripWidth = 6;         ///< The bubble's resizable border.
 constexpr Qt::WindowFlags UtilityFlags = Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::NoDropShadowWindowHint;
 
@@ -52,20 +48,6 @@ DockCorner nextCorner(DockCorner corner)
     case DockCorner::TopLeft: break;
     }
     return DockCorner::BottomLeft;
-}
-
-/** Whether the window the user works in belongs to this program. */
-bool isOurProgramInFront()
-{
-    // A dialog, native ones included, or an open menu belongs to the dock even while it is a window of its own.
-    if (QApplication::activeModalWidget() || QApplication::activePopupWidget()) { return true; }
-#ifdef Q_OS_WIN
-    // WebView2 keeps the keyboard focus in a window of its own process, which Qt cannot see; the top-level window is ours.
-    const HWND front = GetForegroundWindow();
-    DWORD process = 0;
-    if (front && GetWindowThreadProcessId(front, &process) != 0) { return process == GetCurrentProcessId(); }
-#endif
-    return QGuiApplication::focusWindow() != nullptr;
 }
 
 /** A shape flat against the screen edge and rounded towards the desktop. */
@@ -203,7 +185,7 @@ public:
     struct Callbacks
     {
         std::function<void()> collapse;
-        std::function<void()> deactivated;
+        std::function<void()> escape;
         std::function<void(const QSize&)> resized;
     };
 
@@ -310,19 +292,9 @@ public:
 protected:
     void closeEvent(QCloseEvent* event) override { event->ignore(); }
 
-#ifdef Q_OS_WIN
-    bool nativeEvent(const QByteArray& type, void* message, qintptr* result) override
-    {
-        // While the page has the keyboard, Qt sees no focus window at all and so no change when the user leaves.
-        const auto* native = static_cast<const MSG*>(message);
-        if (native->message == WM_ACTIVATE && LOWORD(native->wParam) == WA_INACTIVE) { m_callbacks.deactivated(); }
-        return QWidget::nativeEvent(type, message, result);
-    }
-#endif
-
     void keyPressEvent(QKeyEvent* event) override
     {
-        if (event->key() == Qt::Key_Escape && event->modifiers() == Qt::NoModifier) { m_callbacks.collapse(); }
+        if (event->key() == Qt::Key_Escape && event->modifiers() == Qt::NoModifier) { m_callbacks.escape(); }
         else { QWidget::keyPressEvent(event); }
     }
 
@@ -457,14 +429,6 @@ class DockUiImpl final : public DockUi
 public:
     DockUiImpl(HubActions& actions, QObject* parent) : DockUi(parent), m_actions(actions)
     {
-        m_collapseTimer.setSingleShot(true);
-        m_collapseTimer.setInterval(CollapseDelayMs);
-        connect(&m_collapseTimer, &QTimer::timeout, this, [this] { if (!isOurProgramInFront()) { collapse(); } });
-        connect(qGuiApp, &QGuiApplication::focusWindowChanged, this, [this](QWindow* window)
-        {
-            if (window) { m_collapseTimer.stop(); }
-            else { checkSoon(); }
-        });
         connect(qGuiApp, &QGuiApplication::primaryScreenChanged, this, [this] { followScreen(); });
         followScreen();
     }
@@ -487,7 +451,6 @@ public:
             return;
         }
         const bool wasExpanded = std::exchange(m_expanded, false);
-        m_collapseTimer.stop();
         // The page goes back at once, not when the window is destroyed: the full window takes it next.
         if (m_bubble) { m_bubble->frame().area().showPage(nullptr); }
         m_page.clear();
@@ -517,7 +480,7 @@ public:
         {
             // Guarded: a window waiting to be deleted may outlive the dock.
             const QPointer<DockUiImpl> self(this);
-            m_bubble.reset(new BubbleWindow(m_actions, { [self] { if (self) { self->collapse(); } }, [self] { if (self) { self->checkSoon(); } },
+            m_bubble.reset(new BubbleWindow(m_actions, { [self] { if (self) { self->collapse(); } }, [self] { if (self) { self->escape(); } },
                                                          [self](const QSize& size) { if (self) { emit self->bubbleResized(size); } } }));
             m_bubble->render(m_snapshot);
             if (m_placeholder) { m_bubble->frame().area().showPlaceholder(*m_placeholder); }
@@ -535,7 +498,6 @@ public:
     void collapse() override
     {
         if (!m_active || (!m_expanded && m_trigger)) { return; }
-        m_collapseTimer.stop();
         if (!m_trigger)
         {
             m_trigger.reset(new TriggerHandle);
@@ -599,10 +561,12 @@ public:
     }
 
 private:
-    /** Collapses in a moment unless one of our windows is in front by then. */
-    void checkSoon()
+    /** A key the page had no use for comes here too, but Escape there was meant for something in the page. */
+    void escape()
     {
-        if (m_expanded) { m_collapseTimer.start(); }
+        const QWidget* focus = QApplication::focusWidget();
+        const bool inPage = m_page && focus && (focus == m_page || m_page->isAncestorOf(focus));
+        if (!inPage) { collapse(); }
     }
 
     void select(const QString& id)
@@ -659,7 +623,6 @@ private:
     QPointer<QWidget> m_page;               ///< Borrowed; remembered until the bubble exists.
     std::optional<PagePlaceholder> m_placeholder;
     QPointer<QScreen> m_screen;
-    QTimer m_collapseTimer { this };        ///< Single shot after the focus left; idle otherwise.
     bool m_active = false;
     bool m_expanded = false;
 };

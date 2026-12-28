@@ -1958,6 +1958,7 @@ private slots:
                 return true;
             };
             QVERIFY(everySize());
+#ifndef Q_OS_WIN // There it says so itself, and takes this back.
             // As WindowFrame says it of a maximised window.
             window->setContentsMargins(7, 6, 7, 5);
             QVERIFY(everySize());
@@ -1965,6 +1966,7 @@ private slots:
             QCOMPARE(title->geometry(), QRect(7, 6, 1101 - 14, title->height()));
             QCOMPARE(window->findChild<RailView*>()->geometry().bottomLeft(), QPoint(7, 743 - 5 - 1));
             window->setContentsMargins({});
+#endif
             // With one line above the page, and with two.
             window->openFind();
             QVERIFY(atRest(window));

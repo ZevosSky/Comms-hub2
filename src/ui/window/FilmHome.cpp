@@ -50,11 +50,10 @@ std::optional<RECT> areaOf(HMONITOR monitor)
 }
 
 /** In real pixels: at 175 %, a screen of 1280 is one pixel wider than the same width in Qt's units, and the taskbar comes out. */
-void fillScreen(QWidget& film, const QScreen& screen)
+void fillMonitor(QWidget& film, HMONITOR monitor)
 {
     const HWND window = reinterpret_cast<HWND>(film.internalWinId());
-    const auto* const native = screen.nativeInterface<QNativeInterface::QWindowsScreen>();
-    const std::optional<RECT> area = native ? areaOf(native->handle()) : std::nullopt;
+    const std::optional<RECT> area = areaOf(monitor);
     if (!area) { return; }
     SetWindowPos(window, nullptr, area->left, area->top, area->right - area->left, area->bottom - area->top,
                  SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE);
@@ -65,14 +64,16 @@ void fillScreen(QWidget& film, const QScreen& screen)
     taskbar->Release();
 }
 
-#else
+#endif
 
 void fillScreen(QWidget& film, const QScreen& screen)
 {
+#ifdef Q_OS_WIN
+    // There is none in tests.
+    if (const auto* const native = screen.nativeInterface<QNativeInterface::QWindowsScreen>()) { fillMonitor(film, native->handle()); return; }
+#endif
     if (film.windowHandle()->geometry() != screen.geometry()) { film.windowHandle()->setGeometry(screen.geometry()); }
 }
-
-#endif
 
 } // namespace
 

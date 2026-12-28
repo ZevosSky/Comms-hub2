@@ -173,7 +173,7 @@ void GuestPage::checkNavigation(QWebEngineNavigationRequest& request)
         request.reject();
         return;
     }
-    m_live.goAfterPrint({});
+    m_live.noteLeaving();
     m_wasRefused = false;
     m_isLeaving = true;
     m_live.view().stopCopying();
@@ -518,6 +518,7 @@ void LivePage::print(const std::optional<QWebEngineFrame>& frame)
 {
     if (m_print) { return; }
     m_print = std::make_unique<PrintJob>(*this, frame);
+    m_isPrintOld = false; // This document may have come just now, before anyone was told.
     connect(m_print.get(), &PrintJob::finished, this, [this]
     {
         const Busy busy(*this); // The job may be all that keeps this page.
@@ -535,7 +536,13 @@ bool LivePage::isNeededForPrint() const
 void LivePage::noteCommit()
 {
     m_committed = true;
-    if (m_print) { m_print->pageReplaced(); }
+    if (m_print && m_isPrintOld) { m_print->pageReplaced(); }
+}
+
+void LivePage::noteLeaving()
+{
+    m_afterPrint.clear();
+    m_isPrintOld = m_print != nullptr;
 }
 
 void LivePage::downloadStarted()

@@ -796,8 +796,9 @@ private slots:
             QImage image((QSizeF(shell.window->size()) * scale).toSize(), QImage::Format_RGB32);
             image.setDevicePixelRatio(scale);
             shell.window->QWidget::render(&image);
-            const int middle = int(sheet.center().x() * scale);
-            const int half = int(sheet.center().y() * scale);
+            // Not in the middle: there the sheet has words.
+            const int middle = int((sheet.x() + sheet.width() / 4) * scale);
+            const int half = int((sheet.y() + sheet.height() / 4) * scale);
             int bottom = half;
             while (bottom + 1 < image.height() && image.pixel(middle, bottom + 1) == image.pixel(middle, half)) { ++bottom; }
             int left = middle;

@@ -1889,9 +1889,11 @@ private slots:
     /** The edges of a window that draws its own frame pull it larger, wherever they are now and whatever was made since. */
     void theEdgesStayWithTheWindow()
     {
+#ifdef Q_OS_WIN
+        QSKIP("Windows asks for the edges itself.");
+#endif
         Shell shell;
         MainWindow* window = shell.window.get();
-        if (QGuiApplication::platformName() == QLatin1String("windows")) { QSKIP("Windows asks for the edges itself."); }
         QVERIFY(window->windowFlags().testFlag(Qt::FramelessWindowHint));
         const auto edges = [window]
         {

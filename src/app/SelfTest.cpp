@@ -58,8 +58,8 @@ namespace hub
 namespace
 {
 
-constexpr int StepMs = 12000;      ///< The longest any single step may take.
-constexpr int StillMs = 5000;      ///< A page that says nothing for this long stands still.
+constexpr int StepMs = 30000;      ///< The longest any single step may take. A page has needed 10 s on a slow machine.
+constexpr int StillMs = 10000;     ///< A page that says nothing for this long stands still.
 constexpr int RunMs = 170000;      ///< Steps stop waiting after this. Linux needs half a minute, a busy PC with Windows two or three times that.
 constexpr int AnswerMs = 3000;     ///< How long to ask for a page's processes when there may be none.
 constexpr int WatchdogMs = 180000; ///< The process is ended from another thread after this, whatever hangs.
@@ -834,7 +834,7 @@ QString SelfTest::interceptsLinks()
     const auto refused = [&](int count) { return waitFor([&]() { return m_hub->refusedCount(m_a) == count; }); };
     // Nobody clicks here, so nothing may open by itself.
     m_server.tell(m_a, "mail");
-    if (!refused(1)) { return u"a mailto: link that nobody clicked was not refused"_s; }
+    if (!refused(1)) { return u"a mailto: link that nobody clicked was not refused (refused: %1, opened: %2)"_s.arg(m_hub->refusedCount(m_a)).arg(m_launched.size()); }
     m_server.tell(m_a, "elsewhere");
     if (!refused(2)) { return u"a window for another site that nobody clicked for was not refused"_s; }
     if (m_hub->popupCount(m_a) != 0) { return u"a link to another site opened a window of the app"_s; }

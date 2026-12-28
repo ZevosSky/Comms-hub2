@@ -18,6 +18,7 @@ namespace
 {
 
 bool desktopSaysReduced = false;
+bool systemCounts = true;
 
 /** Newer versions of Qt know it themselves. Asked for by feature, not by version number. */
 template <typename Hints>
@@ -35,6 +36,7 @@ bool qtSaysReduced(const Hints* hints)
 
 bool motion::reduced()
 {
+    if (!systemCounts) { return desktopSaysReduced; }
 #ifdef Q_OS_WIN
     BOOL animated = TRUE;
     if (SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &animated, 0) && !animated) { return true; }
@@ -45,6 +47,11 @@ bool motion::reduced()
 void motion::setReduced(bool reduced)
 {
     desktopSaysReduced = reduced;
+}
+
+void motion::ignoreSystem()
+{
+    systemCounts = false;
 }
 
 Tween::Tween(QWidget* widget, std::function<void(double)> step) : QVariantAnimation(widget), m_widget(widget), m_step(std::move(step))

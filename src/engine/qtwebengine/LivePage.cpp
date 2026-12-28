@@ -127,12 +127,21 @@ GuestPage::GuestPage(LivePage& live, QWebEngineProfile& profile)
     connect(this, &QWebEnginePage::navigationRequested, this, &GuestPage::checkNavigation);
     connect(this, &QWebEnginePage::loadStarted, this, [this] { m_wasRefused = false; });
     // By now the page has arrived, or it never will: a server may answer with nothing or with a download.
-    connect(this, &QWebEnginePage::loadFinished, this, [this] { m_destination.clear(); m_isLeaving = false; });
+    connect(this, &QWebEnginePage::loadFinished, this, [this](bool ok)
+    {
+        m_destination.clear();
+        m_isLeaving = false;
+        if (ok || m_givenUp.isEmpty()) { m_givenUp.clear(); return; }
+        // Later: the app has yet to hear that nothing came.
+        QMetaObject::invokeMethod(this, [this] { if (m_live.delegate() && !m_givenUp.isEmpty()) { load(std::exchange(m_givenUp, {})); } },
+                                  Qt::QueuedConnection);
+    });
 }
 
 void GuestPage::documentChanged()
 {
     m_messages.documentChanged();
+    m_givenUp.clear();
     m_isLeaving = false;
     m_isRepeatable = m_nextIsRepeatable;
 }
@@ -216,10 +225,13 @@ void GuestPage::checkNavigation(QWebEngineNavigationRequest& request)
     {
         // Elsewhere print() returns when the box is gone, and a script goes on to the next page right after it.
         m_live.goAfterPrint(url);
+        // After a press the engine gives up another page that is on its way for this wish. That one was meant, so it is loaded again.
+        if (m_live.isPrintOld() && m_nextIsRepeatable) { m_givenUp = m_destination; }
         request.reject();
         return;
     }
     m_live.noteLeaving();
+    m_givenUp.clear();
     m_wasRefused = false;
     m_isLeaving = true;
     m_live.view().stopCopying();

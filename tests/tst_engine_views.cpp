@@ -3392,6 +3392,28 @@ private slots:
 #endif
     }
 
+    /** After a press the engine gives the next page up for a wish of the old one. That wish waits for the print, so neither would come. */
+    void theNextPageIsNotLostToAPrint()
+    {
+#if __has_include(<QWebEngineView>)
+        m_site->page(u"/ticket"_s, "<title>0</title>One ticket<script>onclick = () => { print(); setTimeout(() => { location.href = '/second'; }, 500); }</script>"
+                                   + InputProbe);
+        m_site->page(u"/next"_s, "<title>next</title>");
+        m_site->delay(u"/next"_s, 1500);
+        const Shown view(makeView());
+        LOAD(view, m_site->url(u"/ticket"_s));
+        QVERIFY(acceptsInput(*view.view));
+        QTest::mouseClick(inputOf(*view.view), Qt::LeftButton, {}, QPoint(200, 200));
+        QTRY_COMPARE_WITH_TIMEOUT(printBoxes().size(), 1, LoadMs);
+        view->load(m_site->url(u"/next"_s));
+        QTRY_COMPARE(m_delegate.navigations.count(m_site->url(u"/second"_s)), 1);
+        EXPECT_TITLE(view, u"next"_s);
+        QTRY_VERIFY(printBoxes().isEmpty());
+        QTest::qWait(300);
+        QCOMPARE(view->title(), u"next"_s);
+#endif
+    }
+
     void aPageThatHangsOrCrashesDoesNotKeepItsPrint_data()
     {
         QTest::addColumn<bool>("crashes");

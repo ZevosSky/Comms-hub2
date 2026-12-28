@@ -1841,7 +1841,7 @@ int SelfTest::run()
         check(u"no form is sent again without a yes"_s, &SelfTest::asksBeforeAForm);
         check(u"what the program asks a page never counts as a click"_s, &SelfTest::countsNoClick);
         check(u"a page on screen can ask, and another site's frame in it cannot ask for a password"_s, &SelfTest::asksOnScreen);
-        check(u"a page from the internet does not reach this PC without a yes"_s, &SelfTest::asksForThisComputer);
+        check(u"a page from the internet needs a yes to reach this PC, if the engine has that check"_s, &SelfTest::asksForThisComputer);
         check(u"a page that nobody sees never waits for a box"_s, &SelfTest::neverWaitsForBoxes);
         check(u"a page that nobody sees goes on, though it objects to being left"_s, &SelfTest::leavesUnseen);
         check(u"what an app has stored is deleted, for one that stays and for one that goes"_s, &SelfTest::erasesData);

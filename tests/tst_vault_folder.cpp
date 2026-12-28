@@ -760,6 +760,7 @@ void tst_vault_folder::takesNoNoticeOfSignals()
     shown.end();
     QVERIFY(shown.waitForEnd(3000));
     QCOMPARE(QFileInfo(stored(u"f"_s)).size(), qint64(FileCipher::storedLength(4)));
+    if (::geteuid() == 0) { return; }                       // Nothing is closed for root.
     // A browser that is late writes nothing in the clear, not even by making all folders of the path anew.
     QVERIFY(!QDir().mkpath(path + u"/late"_s));
     QVERIFY(!write(path + u"/late"_s, "text"));
@@ -839,13 +840,15 @@ void tst_vault_folder::endsWhenItsMountIsTakenAway()
     QCOMPARE(QProcess::execute(u"fusermount3"_s, { u"-u"_s, u"-z"_s, path }), 0);
     pollfd waiting { shown.socket(), POLLIN, 0 };
     QCOMPARE(::poll(&waiting, 1, 5000), 1);
-    QVERIFY(!write(path + u"/f"_s, "text"));
+    QVERIFY(::geteuid() == 0 || !write(path + u"/f"_s, "text"));
     QCOMPARE(open.write("more"), 4);
     open.close();
     QVERIFY(shown.waitForEnd(5000));
     if (!mount(shown)) { return; }
     QVERIFY(write(path + u"/f"_s, "text"));
     QCOMPARE(read(path + u"/open"_s), "textmore");
+    shown.end();
+    QVERIFY(shown.waitForEnd(5000));                        // Nobody waits any more after the last test.
 }
 
 // ------------------------------------------------------------------------------------------------------ other programs
@@ -875,6 +878,8 @@ int main(int argc, char** argv)
             if (i % 5000 == 0) { ::usleep(1000); }
         }
     }
+    const QTemporaryDir runtime;                            // An empty folder stays there after each mount.
+    qputenv("XDG_RUNTIME_DIR", QFile::encodeName(runtime.path()));
     tst_vault_folder test;
     return QTest::qExec(&test, argc, argv);
 }

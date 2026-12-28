@@ -1641,8 +1641,10 @@ QString SelfTest::closesCleanly()
     m_hub.reset();
     if (!processesGone(m_pageProcesses)) { return u"page processes are still running after the app closed"_s; }
 #ifdef Q_OS_LINUX
+    const QString shown = m_mount.path();
     m_mount.end();
     if (!waitFor([&]() { return m_mount.waitForEnd(0); })) { return u"the helper that shows the encrypted folder is still running"_s; }
+    if (!shown.isEmpty()) { QDir().rmdir(shown); }          // The helper leaves it there, see mountAt() in helper/main.cpp.
 #endif
     // The browser process lets go of its files a moment after the last page.
     return waitFor([&]() { return QDir(m_folder->path()).removeRecursively(); }) ? QString() : u"the temporary profile is still in use: "_s + m_folder->path();

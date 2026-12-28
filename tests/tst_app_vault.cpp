@@ -408,6 +408,8 @@ int main(int argc, char** argv)
     if (!qEnvironmentVariableIsSet("QT_QPA_PLATFORM")) { qputenv("QT_QPA_PLATFORM", "offscreen"); }
     QApplication application(argc, argv);
     ThemeHost theme;
+    const QTemporaryDir runtime;                            // An empty folder stays there after each mount.
+    qputenv("XDG_RUNTIME_DIR", QFile::encodeName(runtime.path()));
     TestAppVault tests;
     return QTest::qExec(&tests, argc, argv);
 }

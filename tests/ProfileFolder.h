@@ -34,6 +34,7 @@ public:
     {
         m_mount.end();
         m_mount.waitForEnd(10000);
+        if (isMounted()) { QDir().rmdir(m_path); }          // The helper leaves it there.
     }
     static bool isMounted() { return qEnvironmentVariableIntValue("COMMSHUB_TEST_MOUNT") == 1; }
     /** Whether this system can do what was asked for. */

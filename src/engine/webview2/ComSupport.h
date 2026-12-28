@@ -354,6 +354,13 @@ public:
         for (auto removal = removals.rbegin(); removal != removals.rend(); ++removal) { (*removal)(); }
     }
 
+    /**
+     * Forgets them without a word to Edge, for an object that comes to an end by itself. To take a handler off a frame while it
+     * reports that end can stop the whole program inside Edge's library. The handlers go with the object; until then only
+     * their scope keeps them quiet, so cancel that first.
+     */
+    void abandon() noexcept { m_removals.clear(); }
+
 private:
     template <auto Remove, class Source, class Interface, class Handler, class Body>
     bool addTo(const ComPtr<Source>& source, const CallbackScope& scope,

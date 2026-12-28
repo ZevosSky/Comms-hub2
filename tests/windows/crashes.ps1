@@ -15,7 +15,7 @@ if ($Do -eq 'keep') {
 $cdb = @(Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\Debuggers\x64\cdb.exe" -ErrorAction SilentlyContinue)[0]
 if (-not $cdb) { 'There is no debugger here to read a crash.'; exit 0 }
 $symbols = "$pwd\build;srv*$folder\symbols*https://msdl.microsoft.com/download/symbols"
-$stacks = '.lines -e; .ecxr; kn 70; .echo ---- all threads; ~*kn 25; q'
+$stacks = '!sym noisy; .reload /f EmbeddedBrowserWebView.dll; !sym quiet; .lines -e; .ecxr; kn 70; .echo ---- all threads; ~*kn 25; q'
 $noise = '^(NatVis|Loading unloaded|ModLoad|\.+$|\*\*\*|\s*$)'
 # Edge's library is quicker than Windows: it catches a crash of the whole program and keeps the dump with the pages' profiles.
 $dumps = @(Get-ChildItem $folder, $env:TEMP -Recurse -Filter *.dmp -ErrorAction SilentlyContinue | Sort-Object LastWriteTime | Select-Object -Last 3)

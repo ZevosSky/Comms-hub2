@@ -115,6 +115,22 @@ const commands = {
         addEventListener("beforeunload", (event) => event.preventDefault());
         report("veto", "armed");
     },
+    frames: async () => {
+        // Frames in frames. Some go again, the others end with the page.
+        const made = [];
+        for (let count = 0; count < 3; ++count) {
+            const frame = document.createElement("iframe");
+            frame.srcdoc = "<iframe src='/frame'></iframe>";
+            await new Promise((done) => {
+                frame.onload = done;
+                document.body.append(frame);
+            });
+            made.push(frame);
+        }
+        made.pop();
+        for (const frame of made) { frame.remove(); }
+        report("frames", String(window.frames.length));
+    },
     alert: () => {
         alert("Self-test");
         report("answer", "nothing");
@@ -142,6 +158,10 @@ const commands = {
     allowed: () => report("allowed", allowed),
     permit: async () => { report("permission", await Notification.requestPermission()); },
     notify: () => { window.sample = new Notification("Self-test", { body: "Sample" }); },
+    unnotify: () => {
+        window.sample.close();
+        report("unnotify", "closed");
+    },
     mail: () => { location.href = "mailto:self-test@example.invalid"; },
     elsewhere: () => { window.open("https://example.invalid/page", "_blank"); },
     download: () => follow("/file", true)
@@ -483,6 +503,8 @@ private:
     QString wakesTwo();
     QString rebuildsPage();
     QString refusesCertificate();
+    QString survivesFrames();
+    QString erasesData();
     QString countsNoClick();
     QString asksOnScreen();
     QString neverWaitsForBoxes();
@@ -502,6 +524,7 @@ private:
     QList<QUrl> m_launched;              ///< Links the app handed to "the system".
     QSet<qint64> m_pageProcesses;        ///< Every process that ever served a page.
     std::unique_ptr<HubApp> m_hub;
+    Engine* m_engine = nullptr;          ///< The app's own.
 };
 
 void SelfTest::print(const QString& line)
@@ -725,6 +748,7 @@ QString SelfTest::startApp()
     options.downloadFolder = m_folder->filePath(u"downloads"_s);
     options.desktopIntegration = false;
     options.launch = [this](const QUrl& url) { m_launched.append(url); return true; };
+    m_engine = engine.get();
     m_hub = std::make_unique<HubApp>(std::move(options), std::move(engine));
     m_hub->start();
     if (!hear(m_a, u"loaded"_s, 2 * StepMs)) { return u"the page never reported. "_s + m_hub->services().state(m_a).error; }
@@ -805,7 +829,45 @@ QString SelfTest::countsNotification()
         const ServiceRow* row = shot.find(m_a);
         return row && row->badge == 1 && row->badgeIsAlerts;
     });
-    return counted ? QString() : u"the notification never reached the app"_s;
+    if (!counted) { return u"the notification never reached the app"_s; }
+    if (ask(m_a, "unnotify", u"unnotify"_s) != "closed"_L1 || ask(m_a, "ping", u"ping"_s) != "pong"_L1)
+    {
+        return u"the page stopped answering after it had closed its notification"_s;
+    }
+    return {};
+}
+
+QString SelfTest::survivesFrames()
+{
+    // An app that is reloaded or left ends every frame in it, and Edge tells of each.
+    for (int round = 1; round <= 3; ++round)
+    {
+        const QString frames = ask(m_a, "frames", u"frames"_s).value_or(u"no answer"_s);
+        if (frames != "2"_L1) { return u"round %1: the page should have two frames left and says \"%2\""_s.arg(round).arg(frames); }
+        if (!question(m_a).answered) { return u"round %1: no answer from the page with its frames"_s.arg(round); }
+        m_server.take(m_a, u"loaded"_s);
+        if (WebView* const view = m_hub->services().view(m_a)) { view->reload(false); }
+        if (!hear(m_a, u"loaded"_s)) { return u"round %1: the page did not reload"_s.arg(round); }
+    }
+    return {};
+}
+
+QString SelfTest::erasesData()
+{
+    const auto erase = [&](const QString& app) -> QString
+    {
+        const auto outcome = std::make_shared<std::optional<bool>>();
+        m_engine->deleteProfileData(app, [outcome](bool ok) { *outcome = ok; });
+        if (!waitFor([&]() { return outcome->has_value(); }, 2 * StepMs)) { return u"nobody said that it was done"_s; }
+        return **outcome ? QString() : u"it did not work"_s;
+    };
+    // An app that comes with the program stays, and its profile is emptied. Any other one is deleted, which Edge tells of
+    // with an event of the profile itself. The third app is hidden by now, so none of its pages is open.
+    if (const QString problem = erase(builtInServices().constFirst().id); !problem.isEmpty()) { return u"signing out: "_s + problem; }
+    m_hub->removeService(m_c, false);
+    if (!waitFor([&]() { return !m_hub->snapshot().find(m_c); })) { return u"the app was not removed"_s; }
+    if (const QString problem = erase(m_c); !problem.isEmpty()) { return u"removing: "_s + problem; }
+    return ask(m_a, "ping", u"ping"_s) == "pong"_L1 ? QString() : u"the other app stopped answering"_s;
 }
 
 QString SelfTest::measuresMemory()
@@ -1176,6 +1238,7 @@ int SelfTest::run()
     {
         check(u"two apps at one address have separate sessions"_s, &SelfTest::isolatesSessions);
         check(u"drafts and unsaved changes are noticed"_s, &SelfTest::asksThePage);
+        check(u"frames come and go with their pages"_s, &SelfTest::survivesFrames);
         check(u"a pop-out opens, is refused a permission by default, and closes"_s, &SelfTest::opensPopup);
         check(u"notifications of the app's own site arrive"_s, &SelfTest::countsNotification);
         check(u"the memory of each app is measured"_s, &SelfTest::measuresMemory);
@@ -1189,6 +1252,7 @@ int SelfTest::run()
         check(u"a page on screen can ask, and another site's frame in it cannot ask for a password"_s, &SelfTest::asksOnScreen);
         check(u"a page that nobody sees never waits for a box"_s, &SelfTest::neverWaitsForBoxes);
         check(u"a page that nobody sees goes on, though it objects to being left"_s, &SelfTest::leavesUnseen);
+        check(u"what an app has stored is deleted, for one that stays and for one that goes"_s, &SelfTest::erasesData);
         check(u"ten pages come and go without leaving a process"_s, &SelfTest::survivesCycles);
         // Windows itself checks certificates there, so no package can lack a part of that.
         if constexpr (!OnWindows) { check(u"a page with an untrusted certificate is refused"_s, &SelfTest::refusesCertificate); }

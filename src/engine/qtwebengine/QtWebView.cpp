@@ -331,7 +331,12 @@ QWidget* QtWebView::widget()
 
 void QtWebView::load(const QUrl& url)
 {
-    if (url::isWeb(url)) { m_live->page().load(url); }
+    if (!url::isWeb(url)) { return; }
+    // With a part after '#' the engine takes the same address for a jump within a page, though there may be none.
+    const bool looksLikeAJump = m_failed && url.hasFragment() && url.matches(m_live->page().url(), QUrl::RemoveFragment);
+    if (!looksLikeAJump) { m_live->page().load(url); }
+    else if (m_live->page().isRepeatable() && url == m_live->page().url()) { reload(false); }
+    else { m_live->page().load(url.adjusted(QUrl::RemoveFragment)); }
 }
 
 void QtWebView::reload(bool bypassCache)
@@ -380,6 +385,7 @@ void QtWebView::handleLoading(const QWebEngineLoadingInfo& info)
     if (info.status() == QWebEngineLoadingInfo::LoadStartedStatus)
     {
         m_loading = true;
+        m_failed = false;
         m_commitPending = true;
         m_certificateRefused = false;
         emit loadingChanged(true);
@@ -402,7 +408,13 @@ void QtWebView::handleLoading(const QWebEngineLoadingInfo& info)
     const LoadFailure kind = m_certificateRefused ? LoadFailure::Certificate : failureKind(info);
     const QString message = info.errorString();
     emit loadingChanged(false);
-    if (self) { emit loadFailed(kind, message); }
+    if (self) { fail(kind, message); }
+}
+
+void QtWebView::fail(LoadFailure kind, const QString& message)
+{
+    m_failed = true;
+    emit loadFailed(kind, message);
 }
 
 /** A server can send an error without a page. A browser then shows one of its own, but this engine an empty white one. */
@@ -413,7 +425,7 @@ void QtWebView::checkErrorPage(int status)
         [context = QPointer(m_async.get()), this, status, document = m_document](const QVariant& isEmpty)
         {
             if (!context || m_document != document || m_loading || !isEmpty.toBool()) { return; }
-            emit loadFailed(LoadFailure::Other, u"The site answered with error %1 and nothing else."_s.arg(status));
+            fail(LoadFailure::Other, u"The site answered with error %1 and nothing else."_s.arg(status));
         });
 }
 

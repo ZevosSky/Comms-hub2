@@ -6,8 +6,6 @@
 #include "core/Geometry.h"
 #include "ui_driver.h"
 
-#include <QSignalSpy>
-
 using namespace hub;
 using namespace driver;
 using namespace Qt::StringLiterals;

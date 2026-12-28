@@ -87,6 +87,12 @@ GuestPage::GuestPage(LivePage& live, QWebEngineProfile& profile) : QWebEnginePag
     connect(this, &QWebEnginePage::loadFinished, this, [this] { m_destination.clear(); });
 }
 
+void GuestPage::documentChanged()
+{
+    m_messagesMuted = false;
+    m_isRepeatable = m_nextIsRepeatable;
+}
+
 void GuestPage::empty()
 {
     m_isEmpty = true;
@@ -145,6 +151,11 @@ void GuestPage::checkNavigation(QWebEngineNavigationRequest& request)
     }
     m_wasRefused = false;
     m_destination = url;
+    // A reload and a redirect may pass a form on.
+    if (type != Request::ReloadNavigation && type != Request::RedirectNavigation)
+    {
+        m_nextIsRepeatable = type == Request::LinkClickedNavigation || type == Request::TypedNavigation;
+    }
 }
 
 QWebEnginePage* GuestPage::createWindow(WebWindowType)

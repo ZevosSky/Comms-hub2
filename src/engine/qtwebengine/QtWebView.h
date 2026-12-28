@@ -71,6 +71,7 @@ private:
     void commit();
     void commitAfterRefusal();
     void checkErrorPage(int status);
+    void fail(LoadFailure kind, const QString& message);
     void handleZoom(double factor);
     void handleNewWindow(QWebEngineNewWindowRequest& request);
     bool adopt(QWebEngineNewWindowRequest& request);
@@ -103,6 +104,7 @@ private:
     double m_zoom = 1.0;
     int m_document = 0;          ///< Counts main-frame documents, to recognise answers that come too late.
     bool m_loading = false;
+    bool m_failed = false;       ///< The last load, as loadFailed() has told.
     bool m_commitPending = false;
     bool m_certificateRefused = false;
     bool m_closeAfterPrint = false;

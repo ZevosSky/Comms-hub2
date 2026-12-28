@@ -4,7 +4,7 @@
  *
  * Qt looks where the pointer is when the pointer moves. A row that slides away from it keeps looking as if it were there, and
  * the one that came does not know. And a button whose window goes away or is stopped by a question never hears of the
- * release, and still looks pressed when the window is back.
+ * release, and still looks pressed when the window is back. Nor does every system say that the pointer has left such a window.
  */
 #pragma once
 
@@ -28,6 +28,7 @@ protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
+    static void forget(QWidget& window);
     void lookLater(QWidget* window);
     void look();
 

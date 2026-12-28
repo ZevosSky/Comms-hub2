@@ -27,6 +27,10 @@ bool PointerCare::eventFilter(QObject* watched, QEvent* event)
         if (event->isSinglePointEvent()) { m_place = static_cast<QSinglePointEvent*>(event)->globalPosition().toPoint(); }
         return false;
     }
+    if (event->type() == QEvent::Show && !event->spontaneous())
+    {
+        if (auto* const widget = qobject_cast<QWidget*>(watched); widget && widget->isWindow()) { forget(*widget); }
+    }
     switch (event->type())
     {
     case QEvent::Hide:
@@ -43,6 +47,19 @@ bool PointerCare::eventFilter(QObject* watched, QEvent* event)
     default: break;
     }
     return false;
+}
+
+/** Not every system says that the pointer has left a window that went away, and what it was on would still look so. */
+void PointerCare::forget(QWidget& window)
+{
+    QList<QWidget*> all = window.findChildren<QWidget*>();
+    all.append(&window);
+    all.removeIf([&window](const QWidget* one) { return one->window() != &window || !one->underMouse(); });
+    for (QWidget* const one : std::as_const(all))
+    {
+        QEvent leave(QEvent::Leave);
+        QCoreApplication::sendEvent(one, &leave);
+    }
 }
 
 void PointerCare::lookLater(QWidget* window)

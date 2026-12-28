@@ -1122,6 +1122,21 @@ private slots:
         QTRY_VERIFY(!two.underMouse());
         QVERIFY(!one.underMouse() && window.underMouse());
 
+        // A window that has gone has no pointer on it, and does not come back with it.
+        two.move(100, 50);
+        QTRY_VERIFY(two.underMouse());
+        window.hide();
+        QCursor::setPos(window.mapToGlobal(QPoint(400, 400)));
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        QTest::qWait(100);
+        QVERIFY(!one.underMouse() && !two.underMouse() && !window.underMouse());
+        QCursor::setPos(window.mapToGlobal(place));
+        QTest::mouseMove(window.windowHandle(), place);
+        QTRY_VERIFY(two.underMouse());
+        two.move(100, 120);
+        QTRY_VERIFY(!two.underMouse());
+
         // Where the pointer is not in the window, nothing is told anything.
         QEvent leave(QEvent::Leave);
         QCoreApplication::sendEvent(window.windowHandle(), &leave);

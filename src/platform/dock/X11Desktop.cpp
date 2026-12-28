@@ -242,7 +242,7 @@ void X11Desktop::takeKeysNow(QWidget& window, quint32 time)
     xcb_flush(m_x);
 }
 
-void X11Desktop::ask(quint32 window, Ask what)
+void X11Desktop::ask(quint32 window, Ask what, quint32 time)
 {
     const auto send = [&](quint32 type, std::initializer_list<quint32> data)
     {
@@ -267,7 +267,7 @@ void X11Desktop::ask(quint32 window, Ask what)
     case Ask::Above: send(m_atoms[WmState], { add, m_atoms[StateAbove], 0, 1 }); break;
     case Ask::NotAbove: send(m_atoms[WmState], { remove, m_atoms[StateAbove], 0, 1 }); break;
     case Ask::CalmDown: send(m_atoms[WmState], { remove, m_atoms[StateAttention], 0, 1 }); break;
-    case Ask::Keys: send(m_atoms[ActiveWindow], { 1, XCB_CURRENT_TIME, 0 }); break;
+    case Ask::Keys: send(m_atoms[ActiveWindow], { 1, time, 0 }); break;
     }
 }
 
@@ -296,9 +296,14 @@ bool X11Desktop::nativeEventFilter(const QByteArray&, void* message, qintptr*)
         else if (is({ Now }))
         {
             // Not at once: Qt has yet to see the time.
-            const auto take = [this]
+            const auto take = [this, time = notice->time]
             {
-                if (QWidget* const window = std::exchange(m_wantsKeys, nullptr)) { takeKeysNow(*window, XCB_CURRENT_TIME); }
+                QWidget* const window = std::exchange(m_wantsKeys, nullptr);
+                if (!window) { return; }
+                // Qt holds its wish back until it has seen the window on the screen. When the keyboard comes before any wish, MATE's
+                // still counts on the film and leaves it on top.
+                ask(quint32(window->winId()), Ask::Keys, time);
+                takeKeysNow(*window, XCB_CURRENT_TIME);
             };
             QMetaObject::invokeMethod(this, take, Qt::QueuedConnection);
         }

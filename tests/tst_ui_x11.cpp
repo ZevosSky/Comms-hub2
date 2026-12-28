@@ -361,8 +361,10 @@ private slots:
         QVERIFY(QTest::qWaitForWindowExposed(&dock.page));
         const quint32 film = other.film();
         QTRY_VERIFY(!dock.page.isVisible());
+        other.listen();
         dock.stage->keepKeys();
-        QTest::qWait(100);
+        QTRY_VERIFY(!other.wishes(idOf(dock.page)).isEmpty()); // Not only when Qt sees the window: else MATE leaves a film above it.
+        QVERIFY(!dock.page.isVisible());
         other.destroy(film);
         QTRY_VERIFY(dock.page.isVisible());
         QTRY_VERIFY(dock.page.isActiveWindow());

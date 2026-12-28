@@ -185,6 +185,7 @@ public:
 signals:
     void titleChanged(const QString& title);
     void urlChanged(const QUrl& url);                 ///< Includes in-page navigation.
+    void navigating(const QUrl& url);                 ///< The main frame sets out for this address. Again for each one that a server sends it on to.
     void navigationCommitted(const QUrl& url);        ///< A new main-frame document replaced the old one. Never for the engine's own error page.
     void loadingChanged(bool loading);
     void historyChanged();

@@ -818,6 +818,29 @@ private slots:
         QCOMPARE(commits.size(), 1);
     }
 
+    /** Who may count as the app's own site hangs on it: see url::isLanding(). */
+    void everyStepOfARedirectIsTold()
+    {
+        const auto step = [this](const QString& from, const QString& to)
+        {
+            m_site->answer(from, "HTTP/1.1 302 Found\r\nLocation: " + m_site->url(to).toEncoded() + "\r\n", {});
+        };
+        step(u"/first"_s, u"/second"_s);
+        step(u"/second"_s, u"/hello"_s);
+        const Shown view(makeView());
+        QSignalSpy steps(view.view.get(), &WebView::navigating);
+        QSignalSpy commits(view.view.get(), &WebView::navigationCommitted);
+        qsizetype before = -1;
+        connect(view.view.get(), &WebView::navigationCommitted, this, [&] { before = steps.size(); });
+        LOAD(view, m_site->url(u"/first"_s));
+        QCOMPARE(commits.size(), 1);
+        QCOMPARE(before, 3);
+        for (const auto& [index, page] : { std::pair(0, u"/first"_s), std::pair(1, u"/second"_s), std::pair(2, u"/hello"_s) })
+        {
+            QCOMPARE(steps.at(index).constFirst().toUrl(), m_site->url(page));
+        }
+    }
+
     void badCertificateIsRefused()
     {
         QSslConfiguration configuration = QSslConfiguration::defaultConfiguration();

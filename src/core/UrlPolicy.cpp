@@ -277,10 +277,14 @@ QList<QUrl> siteAliases(const Service& service)
     return aliases;
 }
 
-bool isLanding(const QUrl& address, const Service& service)
+bool isLanding(const QUrl& address, const Service& service, const QUrl& openStep)
 {
     if (!isWeb(address) || isSignInPage(address, service)) { return false; }
     if (service.url.scheme() == "https"_L1 && address.scheme() != "https"_L1) { return false; }
+    // From an address that is not encrypted anybody on the network can lead on to a site of his own. The step from http to https
+    // on one site is the good one: there the site has to prove its name.
+    const QUrl& open = service.url.scheme() == "http"_L1 ? service.url : openStep;
+    if (!open.isEmpty() && siteOf(address.host(QUrl::FullyEncoded)) != siteOf(open.host(QUrl::FullyEncoded))) { return false; }
     // Where a ready-made app lives is known. A company's sign-in page must not become its own site and get what that gets.
     const catalog::App* const app = service.builtIn ? nullptr : catalog::forAddress(service.url);
     return !app || catalog::isHome(address, *app);

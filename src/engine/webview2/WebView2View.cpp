@@ -852,7 +852,8 @@ void View::onNavigationStarting(ICoreWebView2NavigationStartingEventArgs* borrow
         return;
     }
     const QPointer<View> self(this);
-    offerNotifications(target);
+    emit navigating(target);
+    if (self) { offerNotifications(target); }
     if (!self)
     {
         args->put_Cancel(TRUE);

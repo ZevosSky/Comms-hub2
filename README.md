@@ -283,6 +283,9 @@ The pages are treated as untrusted, even the ones you signed in to.
   holds back passkey and security-key questions that a page asks before you have touched it. That is a courtesy, not a
   protection: a page can get around it.
   The program also asks a page whether it has drawn anything yet. The answer only decides the colour below the page.
+- **An app's own site** is the one of its address and the one that this address leads to. An address with `http://` is not
+  encrypted, so anyone on the network can lead it somewhere else: from there only the same site counts as the app's own, for
+  example the same address with `https://`.
 - **Permissions.** An app's own site may use the camera and microphone. Any other site inside it has to ask. "Always
   allow" makes a yes last; a Block always lasts. Only an app's own site can show notifications. Location, reading the
   clipboard, USB and everything else is refused without a question. A page can put something on the clipboard only in the

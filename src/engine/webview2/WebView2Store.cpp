@@ -95,6 +95,9 @@ void ControllerPage::refuseAll()
             args->put_State(COREWEBVIEW2_PERMISSION_STATE_DENY);
             if (const auto saved = queryAs<ICoreWebView2PermissionRequestedEventArgs3>(args)) { saved->put_SavesInProfile(FALSE); }
         });
+    // Edge's own boxes are off since before the page loaded anything. Without a word from us each of them is a no.
+    m_events.add<&ICoreWebView2::add_ScriptDialogOpening, &ICoreWebView2::remove_ScriptDialogOpening>(
+        m_page, m_scope, [](ICoreWebView2*, ICoreWebView2ScriptDialogOpeningEventArgs*) {});
     m_events.add<&ICoreWebView2_4::add_DownloadStarting, &ICoreWebView2_4::remove_DownloadStarting>(
         m_page, m_scope, [](ICoreWebView2*, ICoreWebView2DownloadStartingEventArgs* args)
         {

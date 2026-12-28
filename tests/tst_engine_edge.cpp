@@ -5,6 +5,7 @@
  *        A real Edge has stopped the whole program over a frame that was treated otherwise.
  */
 #ifdef _WIN32
+#include "boxes/Box.h"
 #include "engine/webview2/WebView2ProfileEraser.h"
 #include "engine/webview2/WebView2View.h"
 #endif
@@ -519,8 +520,25 @@ void TestEdge::aReloadSendsNoFormUnasked()
     QCoreApplication::processEvents();
     QCOMPARE(held.size(), 2);
 
+    // Whoever stays has ended that reload. One of the page's own, much later, is not taken for it.
+    QWidget window;
+    view.widget()->setParent(&window);
+    view.widget()->show();
+    window.show();
+    view.reload(false);
+    edge.box.gives(&ICoreWebView2ScriptDialogOpeningEventArgs::get_Kind, COREWEBVIEW2_SCRIPT_DIALOG_KIND_BEFOREUNLOAD);
+    edge.event([&] { edge.scriptDialogOpening->Invoke(edge.page.as<ICoreWebView2>(), edge.box.as<ICoreWebView2ScriptDialogOpeningEventArgs>()); });
+    QPointer<Box> stay;
+    QTRY_VERIFY(stay = view.widget()->findChild<Box*>());
+    stay->done(0);
+    QTRY_VERIFY(!stay);
+    QVERIFY(edge.mayGo(Again, true));
+    QCoreApplication::processEvents();
+    QCOMPARE(held.size(), 2);
+    view.widget()->setParent(nullptr);
+
     const QString plain = u"Page.reload {\"ignoreCache\":false}"_s;
-    QCOMPARE(reloads(), (QStringList { plain, plain, u"Page.reload {\"ignoreCache\":true}"_s, plain }));
+    QCOMPARE(reloads(), (QStringList { plain, plain, u"Page.reload {\"ignoreCache\":true}"_s, plain, plain }));
     QCOMPARE(edge.page.calls(&ICoreWebView2::Reload), 0);
     edge.unanswered.erase(edge.unanswered.begin(), edge.unanswered.end() - 1);
     edge.answer(E_FAIL);                                    // Better than nothing.

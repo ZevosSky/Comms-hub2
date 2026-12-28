@@ -1253,6 +1253,7 @@ void View::onScriptDialog(ICoreWebView2ScriptDialogOpeningEventArgs* args)
 void View::stayed()
 {
     m_appTarget.clear();
+    m_holdsForm = false;                                    // Or it would stop the page's own reload one day, and ask out of nowhere.
     if (!std::exchange(m_isLeaving, false)) { return; }
     m_navigation = 0;
     setLoading(false);

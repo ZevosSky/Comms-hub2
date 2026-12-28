@@ -1066,6 +1066,32 @@ private slots:
         QCOMPARE(take(), QStringLiteral("below"));
     }
 
+    /** The window is made anew between two clicks, and by then the tile of the app says something else about it. */
+    void anAppIsTheSameWhateverItsTileSays()
+    {
+        Shell shell;
+        const QString id = QStringLiteral("slack");
+        const QString select = QStringLiteral("select slack");
+        const QPoint place = shell.window->pos();
+        const QString said = tile(shell.window.get(), id)->accessibleName();
+        Hand hand(tile(shell.window.get(), id));
+        hand.click(1000);
+        QCOMPARE(shell.app.calls.count(select), 1);
+
+        shell.app.hosts.clear();
+        shell.window.reset(MainWindow::create(shell.app));
+        shell.window->resize(1280, 820);
+        shell.window->move(place);
+        shell.app.hosts = { shell.window.get() };
+        shell.app.snapshot.services[3].badge = 7;
+        shell.app.draw();
+        shell.window->show();
+        QVERIFY(QTest::qWaitForWindowExposed(shell.window.get()));
+        QVERIFY(tile(shell.window.get(), id)->accessibleName() != said);
+        for (int i = 0; i < 3; ++i) { hand.click(); }
+        QCOMPARE(shell.app.calls.count(select), 4);
+    }
+
     /** The window goes away or a question comes while a button is held: the release never arrives. */
     void aPressEndsWithItsWindow()
     {

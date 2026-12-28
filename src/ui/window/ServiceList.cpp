@@ -351,6 +351,7 @@ AppTile::AppTile(ServiceList& list, const rail::Tile& tile)
     m_mark->jump(1);
     setFocusPolicy(Qt::NoFocus);
     setCursor(Qt::PointingHandCursor);
+    setObjectName(tile.service.id);                         // For ClickRow: what it says changes with every message.
     setTexts(tile.description, tile.description);
 }
 

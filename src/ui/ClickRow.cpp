@@ -31,8 +31,10 @@ QWidget* controlAt(QWidget& receiver)
     return nullptr;
 }
 
+/** One that says something else from time to time, like the tile of an app, has an object name that stays. */
 QString nameOf(const QWidget& control)
 {
+    if (!control.objectName().isEmpty()) { return QLatin1StringView(control.metaObject()->className()) + u'#' + control.objectName(); }
     const auto* const button = qobject_cast<const QAbstractButton*>(&control);
     return QLatin1StringView(control.metaObject()->className()) + u'/' + control.accessibleName() + u'/' + (button ? button->text() : QString());
 }
@@ -120,7 +122,9 @@ bool ClickRow::pressed(QWidget& receiver, const QMouseEvent& event)
     m_place = place;
     m_time = event.timestamp();
     m_since.start();
-    m_isDropping = m_hasOwner && !isOwn(controlAt(receiver));
+    QWidget* const control = controlAt(receiver);
+    m_isDropping = m_hasOwner && !isOwn(control);
+    if (m_hasOwner && !m_isDropping) { m_owner = control; } // Perhaps made anew.
     return m_isDropping;
 }
 

@@ -65,7 +65,7 @@ jobs:
           if (-not (Select-String -Quiet PerMonitorV2 manifest.xml)) { throw "Not our manifest" }
       - name: Unit tests
         timeout-minutes: 15
-        run: ctest --test-dir build --output-on-failure --timeout 240 -E "^tst_engine_views"
+        run: python tests/run.py build --timeout 240 -E "^tst_engine_views"
       # Under ctest the test programs print nothing here, so those that failed run again and write a file each.
       - name: What failed
         if: failure()
@@ -197,7 +197,7 @@ jobs:
           "$env/bin/cmake" -G Ninja -S . -B asan -DCMAKE_BUILD_TYPE=Debug -DCOMMSHUB_SANITIZE=ON -DCOMMSHUB_WERROR=ON \
             -DCMAKE_PREFIX_PATH="$env" -DCMAKE_MAKE_PROGRAM="$env/bin/ninja" -DCMAKE_CXX_COMPILER="$env/bin/x86_64-conda-linux-gnu-g++"
           "$env/bin/ninja" -C asan
-          LSAN_OPTIONS="suppressions=$PWD/tests/lsan.supp" "$env/bin/ctest" --test-dir asan --output-on-failure --timeout 180 -E "^tst_engine_"
+          LSAN_OPTIONS="suppressions=$PWD/tests/lsan.supp" python3 tests/run.py --ctest "$env/bin/ctest" asan --timeout 180 -E "^tst_engine_"
       # Installs the real package, so the AppArmor profile and the dependency list are tested too. The browsers of the build
       # machine go first: they bring a copy of NSS, which would hide that the bundle lacks a part of its own.
       - name: Self-test of the installed package
@@ -252,7 +252,7 @@ jobs:
           ninja -C build
           packaging/linux/apparmor-profile.sh comms-hub-build build/comms-hub build/tst_engine_views build/tst_app_mail | sudo tee /etc/apparmor.d/comms-hub-build
           sudo apparmor_parser -r /etc/apparmor.d/comms-hub-build
-          dbus-run-session -- xvfb-run -a -s "-screen 0 1920x1080x24" bash -c 'openbox & ctest --test-dir build --output-on-failure'
+          dbus-run-session -- xvfb-run -a -s "-screen 0 1920x1080x24" bash -c 'openbox & python3 tests/run.py build'
           dbus-run-session -- xvfb-run -a build/comms-hub --self-test
       - name: Build the package
         run: |

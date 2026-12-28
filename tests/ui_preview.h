@@ -4,6 +4,7 @@
  */
 #pragma once
 
+#include "ui/Motion.h"
 #include "ui/Windows.h"
 
 #include <QStringList>
@@ -121,6 +122,8 @@ public:
     QString saveError;                           ///< What saveService answers.
     hub::ServiceDraft lastDraft;
     std::function<void(const QString&)> onCall;  ///< Runs inside the call, for tests that destroy a window there.
+
+    Application() { hub::motion::ignoreSystem(); }
 
     void draw()
     {

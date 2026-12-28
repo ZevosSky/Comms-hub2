@@ -171,7 +171,7 @@ bool WindowFrame::toggleMaximized()
 #ifdef Q_OS_WIN
     // Before 6.11.2, Qt maximises a window without a frame by moving it, and Windows does not know that it is maximised.
     const HWND window = reinterpret_cast<HWND>(m_window->internalWinId());
-    if (!m_own || !window) { return false; }
+    if (!m_own || !IsWindow(window)) { return false; }
     ShowWindow(window, IsZoomed(window) ? SW_RESTORE : SW_MAXIMIZE);
     return true;
 #else

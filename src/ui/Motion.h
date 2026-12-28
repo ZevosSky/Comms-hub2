@@ -23,6 +23,8 @@ namespace motion
 bool reduced();
 /** What the desktop says, where Qt does not know. Set by the application layer. */
 void setReduced(bool reduced);
+/** What the system says no longer counts, only setReduced() does. For tests: the computer they run on may be set either way. */
+void ignoreSystem();
 
 } // namespace motion
 

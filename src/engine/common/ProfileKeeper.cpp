@@ -8,6 +8,7 @@
 #include "engine/common/ProfileKeeper.h"
 
 #include <QFile>
+#include <QLoggingCategory>
 #include <QSaveFile>
 #include <QStringList>
 
@@ -22,6 +23,24 @@ namespace
 {
 
 using Text = std::u16string_view;
+
+/** For finding out why an app was signed out: hub.signins.debug=true. Profiles and numbers, never a cookie or an address. */
+Q_LOGGING_CATEGORY(signIns, "hub.signins", QtInfoMsg)
+
+/** One line, and no work for it while nobody wants to see it. */
+#define HUB_NOTE(name) qCDebug(signIns).noquote() << m_world.now() << (name)
+
+const char* wordFor(CookieFile file)
+{
+    switch (file)
+    {
+    case CookieFile::Free: return "free";
+    case CookieFile::Held: return "held";
+    case CookieFile::Missing: return "missing";
+    case CookieFile::Unknown: break;
+    }
+    return "unknown";
+}
 
 /** After a page that nobody used. Edge may not have opened the file yet, and must not find us at it. */
 constexpr int UnusedMs = 500;
@@ -118,6 +137,7 @@ quint64 ProfileKeeper::open(Wish wish)
 {
     const quint64 id = ++m_last;
     const QString name = wish.profile;
+    HUB_NOTE(name) << "wanted by" << id;
     m_profiles[name].wishes.push_back({ id, std::move(wish) });
     settleSoon(name);
     return id;
@@ -143,6 +163,7 @@ void ProfileKeeper::close(quint64 id, End end)
         const auto page = std::ranges::find(profile.pages, id, &Page::id);
         if (page == profile.pages.end()) { continue; }
         page->lost = page->lost || end == End::Lost;
+        HUB_NOTE(name) << "left by" << id << (end == End::Closed ? "" : end == End::Crashed ? "after a crash" : "with its browser");
         const bool isLast = std::ranges::none_of(profile.pages, [&](const Page& other)
         {
             return other.id != id && other.state == State::InUse && !other.lost && other.browser == page->browser;
@@ -282,8 +303,12 @@ bool ProfileKeeper::passesGate(const QString& name, Profile& profile, Opening& o
     const qint64 now = m_world.now();
     // A page of the browser that is being left has it open, and that one must not find us at the file either.
     const bool mayLook = now >= profile.notBefore && std::ranges::all_of(profile.pages, &Page::lost);
-    if (mayLook && m_world.look(name) != CookieFile::Held) { return true; }
-    if (opening.waitedHere >= GateMs) { return true; }
+    const CookieFile file = mayLook ? m_world.look(name) : CookieFile::Held;
+    if (file != CookieFile::Held || opening.waitedHere >= GateMs)
+    {
+        HUB_NOTE(name) << "cookie file" << wordFor(file) << "after" << opening.waitedHere << "ms, try" << opening.tries + 1;
+        return true;
+    }
     const qint64 wait = std::min(std::max(profile.notBefore - now, lookAgainMs(opening.waitedHere)), GateMs - opening.waitedHere);
     later(static_cast<int>(wait), [this, name, wait, step = nextStep(opening)]
     {
@@ -307,6 +332,7 @@ void ProfileKeeper::created(const QString& name, const void* browser, quint64 st
         opening->stage = Stage::Creating;
         step = nextStep(*opening);
     }
+    HUB_NOTE(name) << "made" << (page ? "a page" : "no page") << (opening ? "" : "for nobody");
     if (!opening)
     {
         profile.notBefore = m_world.now() + UnusedMs;
@@ -361,6 +387,7 @@ void ProfileKeeper::knocked(const QString& name, quint64 step, std::optional<boo
 {
     Opening* const opening = current(name, step);
     if (!opening) { return; }
+    HUB_NOTE(name) << "mark" << (!found ? "not told" : *found ? "found" : "missing") << (m_marks.contains(name) ? "" : "and not expected");
     if (!found.has_value())
     {
         restore(name);
@@ -385,6 +412,7 @@ void ProfileKeeper::judged(const QString& name, quint64 step, bool isOpen)
 {
     Opening* const opening = current(name, step);
     if (!opening) { return; }
+    HUB_NOTE(name) << (isOpen ? "has other lasting cookies" : "has no lasting cookies") << "after" << opening->waited << "ms at the gate";
     if (isOpen || opening->tries >= MaxTries || opening->waited >= RetryUntilMs)
     {
         mark(name);
@@ -427,6 +455,7 @@ void ProfileKeeper::restore(const QString& name)
         return;
     }
     const auto cookies = std::make_shared<const SessionCookies>(std::move(*kept));
+    HUB_NOTE(name) << "gets" << cookies->count() << "session cookies back";
     Opening& opening = *m_profiles[name].opening;
     opening.stage = Stage::Restoring;
     const quint64 step = nextStep(opening);
@@ -464,6 +493,7 @@ void ProfileKeeper::compare(const QString& name, quint64 step, const std::shared
         if (!current(name, step)) { return; }
         const std::optional<SessionCookies> now = ok ? SessionCookies::from(answer) : std::nullopt;
         const std::vector<SecretText> wrong = now ? cookies->toDelete(*now) : std::vector<SecretText> {};
+        HUB_NOTE(name) << "has" << (now ? now->count() : 0) << "of them," << wrong.size() << "wrong";
         if (wrong.empty())
         {
             ready(name);
@@ -493,6 +523,7 @@ void ProfileKeeper::ready(const QString& name)
     }
     Named first = std::move(profile.wishes.front());
     profile.wishes.pop_front();
+    HUB_NOTE(name) << "handed to" << first.id;
     profile.pages.push_back({ first.id, opened.page, opened.browser, first.wish.purpose });
     if (first.wish.purpose == Purpose::Page)
     {
@@ -545,6 +576,7 @@ void ProfileKeeper::haveRead(const QString& name, quint64 reading, bool ok, std:
     {
         if (const auto cookies = SessionCookies::from(answer)) { m_vault.put(name, *cookies); }
     }
+    HUB_NOTE(name) << (ok ? "read" : "not read") << (ok && SessionCookies::hasLasting(answer) ? "with" : "without") << "lasting cookies";
     // Somebody may have come meanwhile. Then it stays until the new page is there.
     const bool isAwaited = std::ranges::any_of(profile.wishes, [&](const Named& one) { return one.wish.browser == page->browser; });
     if (isAwaited) { page->state = State::Leaving; }

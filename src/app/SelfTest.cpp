@@ -24,6 +24,7 @@
 #include <QHostAddress>
 #include <QImageReader>
 #include <QLineEdit>
+#include <QLoggingCategory>
 #include <QMouseEvent>
 #include <QPushButton>
 #include <QSslCertificate>
@@ -66,6 +67,7 @@ constexpr int AnswerMs = 3000;     ///< How long to ask for a page's processes w
 constexpr int WatchdogMs = 180000; ///< The process is ended from another thread after this, whatever hangs.
 constexpr int Cycles = 10;
 constexpr int Wakings = 10;
+constexpr int DoubleWakings = 5;
 constexpr int MaxRequestBytes = 32 * 1024;
 constexpr int MaxSockets = 64;
 #ifdef Q_OS_WIN
@@ -511,6 +513,11 @@ private:
     QString leavesUnseen();
     QString closesCleanly();
 
+    static void keepNote(QtMsgType type, const QMessageLogContext& context, const QString& message);
+
+    static inline QStringList s_notes;
+    static inline QtMessageHandler s_handler = nullptr;
+
     const QString m_a = u"selftest-a"_s;
     const QString m_b = u"selftest-b"_s;
     const QString m_c = u"selftest-c"_s;
@@ -681,13 +688,23 @@ bool SelfTest::processesGone(const QSet<qint64>& processes)
     });
 }
 
+/** What the program notes about sign-ins, kept in case the check fails. Everything else goes where it always goes. */
+void SelfTest::keepNote(QtMsgType type, const QMessageLogContext& context, const QString& message)
+{
+    if (qstrcmp(context.category, "hub.signins") == 0) { s_notes.append(message); }
+    else { s_handler(type, context, message); }
+}
+
 void SelfTest::check(const QString& name, Check step)
 {
+    s_notes.clear();
     const qint64 start = m_clock.elapsed();
     const QString problem = (this->*step)();
     if (!problem.isEmpty()) { ++m_failures; }
     const QString seconds = QString::number(static_cast<double>(m_clock.elapsed() - start) / 1000.0, 'f', 1);
     print(problem.isEmpty() ? u"PASS  %1 (%2 s)"_s.arg(name, seconds) : u"FAIL  %1 (%2 s): %3"_s.arg(name, seconds, problem));
+    if (problem.isEmpty()) { return; }
+    for (const QString& note : std::as_const(s_notes)) { print(u"      "_s + note); }
 }
 
 // ------------------------------------------------------------------------------------------------------------ checks
@@ -998,23 +1015,27 @@ QString SelfTest::wakesTwo()
 {
     m_hub->selectService(m_c);
     if (!hear(m_c, u"loaded"_s)) { return u"the third app did not load"_s; }
-    for (const QString& app : { m_a, m_b })
-    {
-        if (!missing(app, ask(app, "signIn", u"signedIn"_s).value_or(QString())).isEmpty()) { return u"an app could not sign in"_s; }
-    }
-    for (const QString& app : { m_a, m_b }) { m_hub->sleepService(app); }
-    for (const QString& app : { m_a, m_b })
-    {
-        if (const QString problem = fallAsleep(app); !problem.isEmpty()) { return problem; }
-        m_server.forget(app);
-        m_server.take(app, u"loaded"_s);
-    }
-    m_hub->selectService(m_b);
-    m_hub->selectService(m_a);
     QStringList problems;
-    for (const QString& app : { m_a, m_b })
+    for (int round = 1; round <= DoubleWakings; ++round)
     {
-        if (const QString problem = comesBack(app); !problem.isEmpty()) { problems.append(app + u": "_s + problem); }
+        for (const QString& app : { m_a, m_b })
+        {
+            if (!missing(app, ask(app, "signIn", u"signedIn"_s).value_or(QString())).isEmpty()) { return u"round %1: an app could not sign in"_s.arg(round); }
+        }
+        m_hub->selectService(m_c);
+        for (const QString& app : { m_a, m_b }) { m_hub->sleepService(app); }
+        for (const QString& app : { m_a, m_b })
+        {
+            if (const QString problem = fallAsleep(app); !problem.isEmpty()) { return u"round %1: %2"_s.arg(round).arg(problem); }
+            m_server.forget(app);
+            m_server.take(app, u"loaded"_s);
+        }
+        m_hub->selectService(m_b);
+        m_hub->selectService(m_a);
+        for (const QString& app : { m_a, m_b })
+        {
+            if (const QString problem = comesBack(app); !problem.isEmpty()) { problems.append(u"round %1, %2: %3"_s.arg(round).arg(app, problem)); }
+        }
     }
     notePages();
     m_hub->setServiceEnabled(m_c, false);
@@ -1229,6 +1250,8 @@ int SelfTest::run()
     if (!m_log.open(QIODevice::WriteOnly | QIODevice::Truncate)) { print(u"      the log file could not be created"_s); }
     print(u"Comms Hub "_s + QStringLiteral(COMMSHUB_VERSION) + u" self-test, log: "_s + QDir::toNativeSeparators(m_log.fileName()));
 
+    QLoggingCategory::setFilterRules(u"hub.signins.debug=true"_s);
+    s_handler = qInstallMessageHandler(&SelfTest::keepNote);
     WindowHider hider;
     qApp->installEventFilter(&hider);
     check(u"pictures of every offered kind can be read"_s, &SelfTest::readsPictures);
@@ -1246,7 +1269,7 @@ int SelfTest::run()
         check(u"downloads are saved under safe, unused names"_s, &SelfTest::savesDownload);
         check(u"an app sleeps, frees its process and wakes signed in"_s, &SelfTest::sleepsAndWakes);
         check(u"an app that wakes at once is signed in, ten times over"_s, &SelfTest::wakesAtOnce);
-        check(u"two apps that wake together are signed in"_s, &SelfTest::wakesTwo);
+        check(u"two apps that wake together are signed in, five times over"_s, &SelfTest::wakesTwo);
         check(u"a reload that gives the app a new page keeps its sign-in"_s, &SelfTest::rebuildsPage);
         check(u"what the program asks a page never counts as a click"_s, &SelfTest::countsNoClick);
         check(u"a page on screen can ask, and another site's frame in it cannot ask for a password"_s, &SelfTest::asksOnScreen);

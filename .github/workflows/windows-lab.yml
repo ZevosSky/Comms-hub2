@@ -4,6 +4,11 @@ name: Windows lab
 # The questions, and how to read the lines, are at the top of tests/lab/webview2_lab.cpp.
 on:
   workflow_dispatch:
+    inputs:
+      questions:
+        description: Letters of the questions, A to I, or "all" (15 minutes). F to I take 7.
+        type: string
+        default: FGHI
 
 permissions:
   contents: read
@@ -12,31 +17,51 @@ concurrency:
   group: windows-lab
   cancel-in-progress: false
 
-env:
+env: # The same as in build.yml.
   WEBVIEW2_SDK: 1.0.4443.33
-  QT_WINDOWS: 6.10.1
+  WEBVIEW2_SDK_SHA256: a570cb0767db31c525040c4f889aa32cedbd71ff92d5fc2e0e98b85f9530d44b
+  QT_WINDOWS: 6.11.2
 
 jobs:
   lab:
     name: WebView2 lab
-    runs-on: windows-latest
+    runs-on: windows-2025
     timeout-minutes: 35
     steps:
-      - uses: actions/checkout@v4
-      - uses: ilammy/msvc-dev-cmd@v1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # A mistake in the letters may not come out only after the whole build.
+      - name: Questions
+        shell: bash
+        env:
+          QUESTIONS: ${{ inputs.questions }}
+        run: |
+          if ! [[ "$QUESTIONS" =~ ^([A-Ia-i]+|all)$ ]]; then echo "::error::Letters from A to I, or \"all\""; exit 1; fi
+      - name: Compiler
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs) { throw "No Visual C++ on this machine" }
+          cmd /c "call `"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul && set" | ForEach-Object {
+            $name, $value = $_ -split '=', 2
+            if ([Environment]::GetEnvironmentVariable($name) -cne $value) { "$name=$value" >> $env:GITHUB_ENV }
+          }
       - name: Get Qt and the WebView2 SDK
         shell: bash
+        timeout-minutes: 15
         run: |
-          pip install aqtinstall
+          pip install --disable-pip-version-check --require-hashes --only-binary=:all: -r packaging/windows/aqtinstall.txt
           python -m aqt install-qt windows desktop "$QT_WINDOWS" win64_msvc2022_64 -m qtimageformats -O "$RUNNER_TEMP/qt"
-          curl -fsSLo sdk.nupkg "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/$WEBVIEW2_SDK/microsoft.web.webview2.$WEBVIEW2_SDK.nupkg"
+          curl -fsSL --retry 3 -o sdk.nupkg "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/$WEBVIEW2_SDK/microsoft.web.webview2.$WEBVIEW2_SDK.nupkg"
+          echo "$WEBVIEW2_SDK_SHA256 *sdk.nupkg" | sha256sum -c -
           7z x -y -o"$RUNNER_TEMP/webview2" sdk.nupkg > /dev/null
       # A warning is no error here: it may not cost the whole run.
       - name: Build only the lab
         shell: pwsh
         run: |
           $qt = "$env:RUNNER_TEMP/qt/$env:QT_WINDOWS/msvc2022_64"
-          cmake -G Ninja -S . -B build -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=$qt" "-DCOMMSHUB_WEBVIEW2_SDK=$env:RUNNER_TEMP/webview2"
+          cmake -G Ninja -S . -B build -DCMAKE_CXX_COMPILER=cl -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=$qt" "-DCOMMSHUB_WEBVIEW2_SDK=$env:RUNNER_TEMP/webview2"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cmake --build build --target webview2_lab
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -45,7 +70,9 @@ jobs:
       - name: Run it
         timeout-minutes: 17
         shell: pwsh
-        run: build/webview2_lab.exe
+        env:
+          QUESTIONS: ${{ inputs.questions }}
+        run: build/webview2_lab.exe $env:QUESTIONS
       - name: Edge processes left behind
         if: ${{ !cancelled() }}
         shell: pwsh

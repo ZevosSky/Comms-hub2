@@ -18,6 +18,11 @@ constexpr size_t MaxWindows = 1000;                         // Any program can o
 
 } // namespace
 
+bool FilmWatch::Window::mayHide() const
+{
+    return full && (outputs.empty() || std::ranges::find(outputs, watch.m_where) != outputs.end());
+}
+
 FilmWatch::FilmWatch(QObject& parent, wl_display* display, wl_registry* registry, uint32_t name, const wl_output* where, std::function<void(bool)> tell)
     : QObject(&parent), m_where(where), m_tell(std::move(tell))
     , m_manager(static_cast<zwlr_foreign_toplevel_manager_v1*>(wl_registry_bind(registry, name, &zwlr_foreign_toplevel_manager_v1_interface, NeededVersion)))
@@ -60,7 +65,7 @@ void FilmWatch::lookLater()
     QMetaObject::invokeMethod(this, [this]
     {
         m_due = false;
-        const bool film = std::ranges::any_of(m_windows, [](const std::unique_ptr<Window>& one) { return one->full && one->here; });
+        const bool film = std::ranges::any_of(m_windows, [](const std::unique_ptr<Window>& one) { return one->mayHide(); });
         if (std::exchange(m_told, film) == film) { return; }
         const auto tell = m_tell;                           // It may be the end of this object.
         tell(film);
@@ -87,13 +92,12 @@ const zwlr_foreign_toplevel_handle_v1_listener FilmWatch::WindowListener = {
     .app_id = [](void*, zwlr_foreign_toplevel_handle_v1*, const char*) {},
     .output_enter = [](void* data, zwlr_foreign_toplevel_handle_v1*, wl_output* output)
     {
-        auto* const window = static_cast<Window*>(data);
-        if (output == window->watch.m_where) { window->here = true; }
+        std::vector<const wl_output*>& outputs = static_cast<Window*>(data)->outputs;
+        if (std::ranges::find(outputs, output) == outputs.end()) { outputs.push_back(output); }
     },
     .output_leave = [](void* data, zwlr_foreign_toplevel_handle_v1*, wl_output* output)
     {
-        auto* const window = static_cast<Window*>(data);
-        if (output == window->watch.m_where) { window->here = false; }
+        std::erase(static_cast<Window*>(data)->outputs, output);
     },
     .state = [](void* data, zwlr_foreign_toplevel_handle_v1*, wl_array* states)
     {

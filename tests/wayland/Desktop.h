@@ -57,7 +57,7 @@ public:
     void offerPlasma(bool yes);
     /** Tells who asks about the windows of other programs. There are two, and one of them may be a film. */
     void offerWindows(bool yes);
-    /** On that output, or none. */
+    /** On that output, or none. A name of no output is a film whose place is not told, as on Sway. */
     void film(const QByteArray& output);
     /** Closes the layer window that was put up last, as KWin does for Alt+F4. */
     void closeTopmost();

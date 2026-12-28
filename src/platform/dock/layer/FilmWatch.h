@@ -34,7 +34,8 @@ private:
         FilmWatch& watch;
         zwlr_foreign_toplevel_handle_v1* handle;
         bool full = false;
-        bool here = false;
+        std::vector<const wl_output*> outputs {};           ///< None is known for a full-screen window on Sway: it may be on ours.
+        bool mayHide() const;
     };
 
     void add(zwlr_foreign_toplevel_handle_v1* handle);

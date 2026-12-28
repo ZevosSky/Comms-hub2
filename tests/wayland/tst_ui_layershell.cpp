@@ -240,7 +240,7 @@ private slots:
         QMap<QByteArray, int> before;
         for (int i = 0; i < 12; ++i)
         {
-            desktop->film("left");
+            desktop->film(i % 2 ? "left" : "not told");
             dock.stage->call();
             QTRY_COMPARE(layers(), QList<uint32_t>({ 3, 3 }));
             QCOMPARE(asks(), 3);
@@ -255,8 +255,9 @@ private slots:
         desktop->film("right");                             // Not in the way.
         hear();
         dock.stage->call();
+        hear();
         QTRY_COMPARE(asks(), 0);
-        QCOMPARE(layers(), QList<uint32_t>({ 2, 2 }));
+        QTRY_COMPARE(layers(), QList<uint32_t>({ 2, 2 }));  // Not at once: a new screen is measured with a surface of its own.
         desktop->film("left");                              // Hours later.
         hear();
         QCOMPARE(layers(), QList<uint32_t>({ 2, 2 }));

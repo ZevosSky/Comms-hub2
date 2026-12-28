@@ -60,6 +60,10 @@
  *    it all others of the same call: it claims to be secure and came by http, which happens on localhost only.
  *  - H: a round in which the marker was there and cookies were lost all the same is one that a repair would miss.
  *  - I: "held by this program" must lose, or Edge does not mind that somebody has its file open, and the rest proves nothing.
+ *    "held for the first ... ms" is where a marker may be there and other cookies not: H's lines on the marker say how often. The
+ *    app looks in the whole list. "lock file of localStorage": read the localStorage figures; the count is of cookies only.
+ *  - C: "browser killed 6 s" and "35 s after the cookie was set": cookies and localStorage that are gone then were lost to a power
+ *    cut. The app has cookies written; for localStorage there is no such call.
  *  - J: "its frame lets it go" must never be held, or it is not the frame that holds the page. The frame hangs for 10 s, and
  *    after 5 s the page counts as held.
  *  - K: the child that stops on purpose must be stopped every time and the one that hangs must be hung, or nothing else would have
@@ -1955,6 +1959,14 @@ public:
         m_marker = lookForMarker(true);
         return m_marker.has_value();
     }
+    /** The same question, answered from the list of all cookies. */
+    bool knockInTheList()
+    {
+        const auto all = cookiesOf(*page);
+        if (!all) { remark(u"DevTools did not list the cookies"_s); return false; }
+        m_marker = std::ranges::any_of(*all, [](const QJsonValue& cookie) { return cookie["domain"_L1].toString() == "marker.invalid"_L1; });
+        return true;
+    }
     /** After knock(). Other cookies that last are no proof: some are there while every sign-in is gone. Which ones, the lab says. */
     bool storeIsOpen()
     {
@@ -2032,10 +2044,11 @@ public:
                askForCookies(L"https://flush.invalid/");
     }
     /** Ends the browser process and all below it, as a crash or a power cut would. */
-    void kill()
+    void kill() { kill(page->browser()); }
+    void kill(DWORD browser)
     {
         std::vector<std::unique_ptr<Process>> processes;
-        for (const DWORD id : treeOf(page->browser())) { processes.push_back(std::make_unique<Process>(id, SYNCHRONIZE | PROCESS_TERMINATE)); }
+        for (const DWORD id : treeOf(browser)) { processes.push_back(std::make_unique<Process>(id, SYNCHRONIZE | PROCESS_TERMINATE)); }
         for (const auto& process : processes) { if (process->get()) { TerminateProcess(process->get(), 1); } }
         for (const auto& process : processes) { process->ended(3000); }
         close();
@@ -2043,6 +2056,8 @@ public:
     }
 
     QString cookieFile() const { return m_folder + u"\\Network\\Cookies"_s; }
+    /** Whoever has it open has the profile's localStorage. */
+    QString storageLock() const { return m_folder + u"\\Local Storage\\leveldb\\LOCK"_s; }
 
     std::unique_ptr<Page> page;
     std::unique_ptr<Page> anchor;                     ///< A second page of the profile, closed at the end of the round.
@@ -2517,6 +2532,37 @@ bool heldWhileOpening(Lane& lane)
     return lane.create() && lane.knock() && lane.load();
 }
 
+/** I: somebody has a file only while the new page begins. Can the marker be there although other cookies are not? */
+template <int HeldMs, QString (Lane::*File)() const, bool (Lane::*Knock)()>
+bool heldForAMoment(Lane& lane)
+{
+    lane.close();
+    lane.waitForCookieFile();
+    lane.grip = std::make_unique<FileGrip>((lane.*File)(), HeldMs);
+    if (!lane.grip->holds()) { lane.remark(u"this program could not take the file"_s); }
+    return lane.create() && (lane.*Knock)() && lane.load();
+}
+
+/** C: the power goes this long after a sign-in. */
+template <int Ms>
+bool killedAfter(Lane& lane)
+{
+    rest(Ms);
+    lane.kill();
+    return lane.open();
+}
+
+/** C: the same, but the page had been closed properly before. The browser process lives on for a moment. */
+template <int Ms>
+bool killedAfterClose(Lane& lane)
+{
+    const DWORD browser = lane.page->browser();
+    lane.close();
+    rest(Ms);
+    lane.kill(browser);
+    return lane.open();
+}
+
 constexpr auto KnockWords = "new page at once, the marker looked up first";
 constexpr auto RepairWords = "the whole repair";
 constexpr auto NewFirstWords = "new controller made before the old one is closed, the marker looked up first";
@@ -2562,6 +2608,13 @@ std::vector<Way> sharedWays()
         { "I", "file free, then asked for all the time while the new page opens", &askedWhileOpening },
         { "I", HeldWords, &heldWhileOpening, 2 },
         { "I", "the whole repair, but the file is taken for 1.5 s after the question", &wholeRepair<1500>, 1000, true, HeldWords },
+        { "I", "file held for the first 100 ms of the new page, the marker looked up by its address",
+          &heldForAMoment<100, &Lane::cookieFile, &Lane::knock>, 4 },
+        { "I", "file held for the first 100 ms of the new page, the marker looked up in the whole list",
+          &heldForAMoment<100, &Lane::cookieFile, &Lane::knockInTheList>, 4 },
+        { "I", "file held for the first 500 ms of the new page, the marker looked up in the whole list",
+          &heldForAMoment<500, &Lane::cookieFile, &Lane::knockInTheList>, 4 },
+        { "I", "lock file of localStorage held for the first 1.5 s of the new page", &heldForAMoment<1500, &Lane::storageLock, &Lane::knock>, 4 },
     });
     return ways;
 }
@@ -2581,6 +2634,9 @@ std::vector<Way> aloneWays()
         { "C", "browser killed after flush by DevTools Storage.clearDataForOrigin", &stepThenKill<&Lane::flushByClearing>, 2 },
         { "C", "browser killed after flush by DevTools Network.deleteCookies", &stepThenKill<&Lane::flushByDevToolsDelete>, 2 },
         { "C", "browser killed after flush by CookieManager DeleteCookie", &stepThenKill<&Lane::flushByManager>, 2 },
+        { "C", "browser killed 6 s after the cookie was set", &killedAfter<6000>, 1 },
+        { "C", "browser killed 35 s after the cookie was set", &killedAfter<35000>, 1 },
+        { "C", "browser killed 300 ms after the close", &killedAfterClose<300>, 2 },
     });
     return ways;
 }

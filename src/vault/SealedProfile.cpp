@@ -24,6 +24,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <numeric>
 #include <system_error>
 #include <thread>
 
@@ -288,6 +289,13 @@ bool SealedProfile::isTaken() const
     std::vector<disk::Entry> found;
     static_cast<void>(disk::list(m_live, found));           // What cannot be listed stops putAway().
     return std::ranges::any_of(found, [this](const disk::Entry& entry) { return !entry.isFolder && disk::isTaken(m_live / entry.name); });
+}
+
+std::uint64_t SealedProfile::bytes() const
+{
+    std::vector<disk::Entry> found;
+    static_cast<void>(disk::list(m_live, found));
+    return std::accumulate(found.begin(), found.end(), std::uint64_t(0), [](std::uint64_t sum, const disk::Entry& entry) { return sum + entry.size; });
 }
 
 // ------------------------------------------------------------------------------------------------------------------ putting away

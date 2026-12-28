@@ -44,6 +44,7 @@
 #pragma once
 
 #include "vault/Disk.h"
+#include "vault/ProfileStore.h"
 #include "vault/SealedFile.h"
 
 #include <QString>
@@ -66,22 +67,8 @@ public:
         QString beside;                                     ///< "<vault>/<app-id>", without an ending. On the same disk.
     };
 
-    enum class Outcome
-    {
-        Done,
-        NotNow,                                             ///< putAway(): somebody has a file of it open, or there is no profile yet.
-        Stopped,                                            ///< putAway(): `goOn` has said so.
-        NoRoom,                                             ///< `needed` bytes have to be free.
-        Damaged,                                            ///< getBack(): the encrypted file cannot be read any more. See setAside().
-        NoKey,                                              ///< getBack(): it needs a key that we don't have, or a later version. Hands off.
-        Failed,                                             ///< `why` says more. Another try may work.
-    };
-    struct Result
-    {
-        Outcome outcome = Outcome::Done;
-        std::uint64_t needed = 0;
-        QString why;                                        ///< Of the system, in English.
-    };
+    using Result = StoreResult;
+    using Outcome = Result::Outcome;
 
     /** For the log and the lab, in milliseconds. Of several threads it is the sum. */
     struct Cost
@@ -118,11 +105,12 @@ public:
 
     /** Whether anybody has a file of it open. They are not opened for that. A tenth of a second at most. */
     bool isTaken() const;
+    std::uint64_t bytes() const;                            ///< Of the folder.
 
-    /** Everything but Done: the folder is as it was, or getBack() brings it. `goOn` is asked before every file.
-     *  False: undo it, now, and it has to stay with that. */
+    /** NotNow: somebody has a file of it open, or there is no profile yet. Everything but Done: the folder is as it was, or getBack()
+     *  brings it. `goOn` is asked before every file. False: undo it, now, and it has to stay with that. Then this is Stopped. */
     Result putAway(const std::function<bool()>& goOn = {});
-    /** Done: the browser can have the profile, also one that it has yet to make. */
+    /** Done: the browser can have the profile, also one that it has yet to make. Damaged: see setAside(). */
     Result getBack();
 
     /** SettleMs after getBack(), if the profile has turned out to be good. Then `.open` is not needed any more. */

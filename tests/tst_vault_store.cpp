@@ -1,0 +1,375 @@
+/**
+ * @file tst_vault_store.cpp
+ * @brief All the profiles that are encrypted while their apps sleep: who waits for whom, and what is left at the end. What happens to the files
+ *        of a single one is in tst_vault_sealed.cpp.
+ */
+#include "vault/SealedProfiles.h"
+
+#include <QDir>
+#include <QFile>
+#include <QSemaphore>
+#include <QSignalSpy>
+#include <QTemporaryDir>
+#include <QtTest>
+
+#include <cstring>
+#include <memory>
+
+using namespace hub;
+using namespace Qt::StringLiterals;
+using Outcome = StoreResult::Outcome;
+using Step = SealedProfile::Step;
+using Task = ProfileStore::Task;
+
+namespace
+{
+
+const QString Mail = u"app-mail"_s;
+const QString Chat = u"app-chat"_s;
+const QString Work = u"id.0123456789abcdef0123456789abcdef0123456789abcdef01"_s;
+
+bool write(const QString& path, const QByteArray& bytes)
+{
+    QFile file(path);
+    return QDir().mkpath(QFileInfo(path).path()) && file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size() && file.flush();
+}
+
+QByteArray read(const QString& path)
+{
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+}
+
+MasterKeys someKeys()
+{
+    MasterKeys keys(1);
+    keys[0].id = 1;
+    std::memset(keys[0].key.data(), 5, SecretKey::Bytes);
+    return keys;
+}
+
+} // namespace
+
+class tst_vault_store : public QObject
+{
+    Q_OBJECT
+
+private slots:
+    void init();
+
+    void putsAwayAndGetsBack();
+    void knowsWhatIsInTheClear();
+    void nobodyWaitsForAnother();
+    void stopsForWhoeverWantsIt();
+    void cleansUpAfterTheLastRun();
+    void withoutAKeyNothingIsLost();
+    void aSlowOneIsPutAwayAtTheEnd();
+    void aDamagedOneIsKept();
+    void whatIsForgottenStaysAway();
+    void goesBackOnce();
+    void anotherFolderThanExpected();
+    void theEndCanBeStopped();
+    void theEndWaitsForTheBrowser();
+
+private:
+    QString folderOf(const QString& name) const { return m_folder->filePath(u"profiles/WV2Profile_"_s + name); }
+    QString cookiesOf(const QString& name) const { return folderOf(name) + u"/Network/Cookies"_s; }
+    QString beside(const QString& name) const { return m_folder->filePath(u"vault/"_s + name); }
+    QStringList inTheVault() const { return QDir(m_folder->filePath(u"vault"_s)).entryList(QDir::AllEntries | QDir::NoDotAndDotDot, QDir::Name); }
+    bool lay(const QString& name, qsizetype bytes = 5'000) const
+    {
+        return write(cookiesOf(name), "cookies of " + name.toUtf8()) && write(folderOf(name) + u"/Cache/data"_s, QByteArray(bytes, 'x'));
+    }
+    std::unique_ptr<SealedProfiles> store(MasterKeys keys = someKeys()) const
+    {
+        return std::make_unique<SealedProfiles>(SealedProfiles::Places { m_folder->filePath(u"profiles"_s), u"WV2Profile_"_s, m_folder->filePath(u"vault"_s) },
+                                                std::move(keys));
+    }
+    /** And waits for the answer. */
+    static Outcome run(SealedProfiles& store, Task task, const QString& name)
+    {
+        std::optional<Outcome> outcome;
+        store.run(task, name, [&](const StoreResult& result) { outcome = result.outcome; });
+        if (outcome) { qFatal("an answer from inside the call"); }
+        if (!QTest::qWaitFor([&] { return outcome.has_value(); }, 20'000)) { qFatal("no answer"); }
+        return *outcome;
+    }
+    static bool end(SealedProfiles& store, std::chrono::milliseconds within = std::chrono::seconds(20))
+    {
+        bool isDone = false;
+        store.end(within, [&] { isDone = true; });
+        return !isDone && QTest::qWaitFor([&] { return isDone; }, 25'000);
+    }
+
+    std::unique_ptr<QTemporaryDir> m_folder;
+};
+
+void tst_vault_store::init()
+{
+    m_folder = std::make_unique<QTemporaryDir>();
+    QVERIFY(m_folder->isValid() && QDir().mkpath(m_folder->filePath(u"vault"_s)) && QDir().mkpath(m_folder->filePath(u"profiles"_s)));
+}
+
+void tst_vault_store::putsAwayAndGetsBack()
+{
+    QVERIFY(lay(Mail));
+    const auto all = store();
+    QCOMPARE(run(*all, Task::PutAway, Mail), Outcome::Done);
+    QVERIFY(!QFileInfo::exists(folderOf(Mail)));
+    QCOMPARE(inTheVault(), QStringList { Mail + u".sealed"_s });
+    QCOMPARE(run(*all, Task::PutAway, Mail), Outcome::Done); // There is nothing to do.
+    QCOMPARE(run(*all, Task::PutAway, Chat), Outcome::Done);
+    QCOMPARE(run(*all, Task::GetBack, Mail), Outcome::Done);
+    QCOMPARE(read(cookiesOf(Mail)), "cookies of app-mail");
+    QVERIFY(all->canGoBack(Mail));
+    QCOMPARE(run(*all, Task::Settle, Mail), Outcome::Done);
+    QVERIFY(!all->canGoBack(Mail));
+    QCOMPARE(inTheVault(), QStringList());
+    QCOMPARE(run(*all, Task::GetBack, Chat), Outcome::Done); // The browser makes it.
+    QVERIFY(!QFileInfo::exists(folderOf(Chat)));
+}
+
+void tst_vault_store::knowsWhatIsInTheClear()
+{
+    // Whatever else lies in these folders is not ours: the profile that every WebView2 has, and one of a name that no app can have.
+    QVERIFY(lay(Mail) && lay(Chat) && lay(Work) && lay(u"Strange One"_s));
+    QVERIFY(write(m_folder->filePath(u"profiles/Default/Network/Cookies"_s), "?"));
+    QVERIFY(write(m_folder->filePath(u"vault/vault.json"_s), "{}"));
+    QVERIFY(write(m_folder->filePath(u"vault/notes.sealed"_s), "?"));
+    const auto all = store();
+    QCOMPARE(all->inTheClear(), QStringList({ Chat, Mail, Work }));
+    QCOMPARE(run(*all, Task::PutAway, Mail), Outcome::Done);
+    QCOMPARE(all->inTheClear(), QStringList({ Chat, Work }));
+    QVERIFY(end(*all));
+    QCOMPARE(inTheVault(), QStringList({ Chat + u".sealed"_s, Mail + u".sealed"_s, Work + u".sealed"_s, u"notes.sealed"_s, u"vault.json"_s }));
+    QCOMPARE(QDir(m_folder->filePath(u"profiles"_s)).entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name),
+             QStringList({ u"Default"_s, u"WV2Profile_Strange One"_s }));
+}
+
+void tst_vault_store::nobodyWaitsForAnother()
+{
+    // One is being put away and takes for ever, another one has its turn after it, and a third one is woken.
+    QVERIFY(lay(Mail) && lay(Chat) && lay(Work));
+    QCOMPARE(run(*store(), Task::PutAway, Work), Outcome::Done);
+    QSemaphore begun;
+    QSemaphore mayGoOn;
+    const auto all = store();
+    all->reached = [&](Step step)
+    {
+        if (step != Step::Taken) { return; }
+        begun.release();
+        mayGoOn.acquire();
+    };
+    std::vector<Outcome> answers;
+    const auto note = [&](const StoreResult& result) { answers.push_back(result.outcome); };
+    all->run(Task::PutAway, Mail, note);
+    all->run(Task::PutAway, Chat, note);
+    QTRY_VERIFY(begun.available() > 0);
+    QCOMPARE(run(*all, Task::GetBack, Work), Outcome::Done);
+    QCOMPARE(answers.size(), 0U);
+    QVERIFY(QFileInfo::exists(cookiesOf(Chat)));
+    mayGoOn.release(2);
+    QTRY_COMPARE(answers.size(), 2U);
+    QCOMPARE(answers, std::vector<Outcome>(2, Outcome::Done));
+}
+
+void tst_vault_store::stopsForWhoeverWantsIt()
+{
+    QVERIFY(lay(Mail) && lay(Chat));
+    QSemaphore begun;
+    QSemaphore mayGoOn;
+    const auto all = store();
+    all->reached = [&](Step step)
+    {
+        if (step != Step::Taken) { return; }
+        begun.release();
+        mayGoOn.acquire();
+    };
+    std::map<QString, Outcome> answers;
+    for (const QString& name : { Mail, Chat }) { all->run(Task::PutAway, name, [&, name](const StoreResult& result) { answers[name] = result.outcome; }); }
+    QTRY_VERIFY(begun.available() > 0);
+    // The second one has not begun, and hears of it at once.
+    all->stop(Chat);
+    QCOMPARE(answers.size(), 0U);                           // But not from inside the call.
+    QTRY_COMPARE(answers.size(), 1U);
+    QCOMPARE(answers.at(Chat), Outcome::Stopped);
+    all->stop(Mail);
+    mayGoOn.release(10);
+    QTRY_COMPARE(answers.size(), 2U);
+    QCOMPARE(answers.at(Mail), Outcome::Stopped);
+    for (const QString& name : { Mail, Chat })
+    {
+        QCOMPARE(run(*all, Task::GetBack, name), Outcome::Done);
+        QCOMPARE(read(cookiesOf(name)), "cookies of " + name.toUtf8());
+    }
+    QCOMPARE(inTheVault(), QStringList());
+    // It counts for that time only.
+    QCOMPARE(run(*all, Task::PutAway, Mail), Outcome::Done);
+    QVERIFY(QFileInfo::exists(beside(Mail) + u".sealed"_s));
+}
+
+void tst_vault_store::cleansUpAfterTheLastRun()
+{
+    // It ended while it put one away, and while it got another one back.
+    QVERIFY(lay(Mail) && lay(Chat) && lay(Work));
+    QVERIFY(QDir().rename(folderOf(Mail), beside(Mail) + u".rest"_s) && write(beside(Mail) + u".new"_s, "half"));
+    QCOMPARE(run(*store(), Task::PutAway, Chat), Outcome::Done);
+    QVERIFY(write(beside(Chat) + u".coming/Network/Cookies"_s, "half"));
+    const auto all = store();
+    QCOMPARE(all->inTheClear(), QStringList({ Mail, Work }));
+    all->tidy();
+    QTRY_COMPARE(inTheVault(), QStringList { Chat + u".sealed"_s });
+    QCOMPARE(read(cookiesOf(Mail)), "cookies of app-mail");
+    // Whoever is quicker than that does not need it.
+    QVERIFY(QDir().rename(folderOf(Mail), beside(Mail) + u".rest"_s));
+    const auto next = store();
+    QCOMPARE(run(*next, Task::GetBack, Mail), Outcome::Done);
+    QCOMPARE(read(cookiesOf(Mail)), "cookies of app-mail");
+}
+
+void tst_vault_store::withoutAKeyNothingIsLost()
+{
+    QVERIFY(lay(Mail) && lay(Chat) && lay(Work));
+    QCOMPARE(run(*store(), Task::PutAway, Chat), Outcome::Done);
+    QVERIFY(QDir().rename(folderOf(Mail), beside(Mail) + u".rest"_s));
+    const auto all = store({});
+    QCOMPARE(run(*all, Task::GetBack, Mail), Outcome::Done);
+    QCOMPARE(read(cookiesOf(Mail)), "cookies of app-mail");
+    QCOMPARE(run(*all, Task::PutAway, Mail), Outcome::NoKey);
+    QCOMPARE(run(*all, Task::GetBack, Chat), Outcome::NoKey);
+    QVERIFY(QFileInfo::exists(beside(Chat) + u".sealed"_s));
+    QVERIFY(end(*all));
+    QCOMPARE(read(cookiesOf(Mail)), "cookies of app-mail");
+    QCOMPARE(read(cookiesOf(Work)), "cookies of " + Work.toUtf8());
+}
+
+void tst_vault_store::aSlowOneIsPutAwayAtTheEnd()
+{
+    QVERIFY(lay(Mail) && write(beside(Mail) + u".slow"_s, "2400"));
+    const auto all = store();
+    QSignalSpy changed(all.get(), &SealedProfiles::changed);
+    QCOMPARE(run(*all, Task::PutAway, Mail), Outcome::TooLarge);
+    QVERIFY(QFileInfo::exists(cookiesOf(Mail)));
+    QCOMPARE(changed.size(), 1);
+    QCOMPARE(all->state().onlyAtEnd, QStringList { Mail });
+    QCOMPARE(run(*all, Task::PutAway, Mail), Outcome::TooLarge);
+    QCOMPARE(changed.size(), 1);
+    QVERIFY(end(*all));
+    QVERIFY(!QFileInfo::exists(folderOf(Mail)));
+    QVERIFY(QFileInfo::exists(beside(Mail) + u".sealed"_s));
+}
+
+void tst_vault_store::aDamagedOneIsKept()
+{
+    QVERIFY(lay(Mail));
+    QCOMPARE(run(*store(), Task::PutAway, Mail), Outcome::Done);
+    const QByteArray good = read(beside(Mail) + u".sealed"_s);
+    QByteArray bad = good;
+    bad[bad.size() / 2] = char(bad[bad.size() / 2] ^ 1);
+    QVERIFY(write(beside(Mail) + u".sealed"_s, bad));
+    const auto all = store();
+    QCOMPARE(run(*all, Task::GetBack, Mail), Outcome::Damaged);
+    QCOMPARE(run(*all, Task::GetBack, Mail), Outcome::Damaged); // Nothing happens to it by itself.
+    QCOMPARE(read(beside(Mail) + u".sealed"_s), bad);
+    QVERIFY(all->setAside(Mail));
+    QCOMPARE(run(*all, Task::GetBack, Mail), Outcome::Done);
+    QVERIFY(!QFileInfo::exists(folderOf(Mail)));
+    QCOMPARE(read(beside(Mail) + u".damaged"_s), bad);
+}
+
+void tst_vault_store::whatIsForgottenStaysAway()
+{
+    QVERIFY(lay(Mail) && lay(Chat));
+    const auto all = store();
+    QCOMPARE(run(*all, Task::PutAway, Mail), Outcome::Done);
+    QCOMPARE(run(*all, Task::Forget, Mail), Outcome::Done);
+    QCOMPARE(inTheVault(), QStringList());
+    QCOMPARE(run(*all, Task::GetBack, Mail), Outcome::Done);
+    QVERIFY(!QFileInfo::exists(folderOf(Mail)));
+    // The folder of the other one is the browser's, which deletes it when it ends. Nobody is in its way.
+    QCOMPARE(run(*all, Task::Forget, Chat), Outcome::Done);
+    QVERIFY(end(*all));
+    QVERIFY(QFileInfo::exists(cookiesOf(Chat)));
+    QCOMPARE(inTheVault(), QStringList());
+}
+
+void tst_vault_store::goesBackOnce()
+{
+    QVERIFY(lay(Mail));
+    const auto all = store();
+    QCOMPARE(run(*all, Task::GoBack, Mail), Outcome::Failed); // There is nothing yet.
+    QCOMPARE(run(*all, Task::PutAway, Mail), Outcome::Done);
+    QCOMPARE(run(*all, Task::GetBack, Mail), Outcome::Done);
+    QVERIFY(write(cookiesOf(Mail), "broken"));
+    QCOMPARE(run(*all, Task::GoBack, Mail), Outcome::Done);
+    QCOMPARE(run(*all, Task::GetBack, Mail), Outcome::Done);
+    QCOMPARE(read(cookiesOf(Mail)), "cookies of app-mail");
+    QCOMPARE(run(*all, Task::GoBack, Mail), Outcome::Failed);
+}
+
+void tst_vault_store::anotherFolderThanExpected()
+{
+    QVERIFY(lay(Mail) && lay(Chat));
+    const auto all = store();
+    all->found(Mail, QDir::toNativeSeparators(folderOf(Mail)));
+    all->found(Chat, m_folder->filePath(u"profiles/Profile 7"_s));
+    QCOMPARE(run(*all, Task::PutAway, Chat), Outcome::Failed);
+    QVERIFY(end(*all));
+    QCOMPARE(inTheVault(), QStringList { Mail + u".sealed"_s });
+    QVERIFY(QFileInfo::exists(cookiesOf(Chat)));
+}
+
+void tst_vault_store::theEndCanBeStopped()
+{
+    QVERIFY(lay(Mail, 100) && lay(Chat, 2'000'000) && lay(Work, 3'000'000));
+    QSemaphore begun;
+    QSemaphore mayGoOn;
+    const auto all = store();
+    all->reached = [&](Step step)
+    {
+        if (step != Step::Taken) { return; }
+        begun.release();
+        mayGoOn.acquire();
+    };
+    bool isDone = false;
+    all->end(std::chrono::minutes(10), [&] { isDone = true; });
+    mayGoOn.release();                                      // The smallest comes first, and gets through.
+    QTRY_COMPARE(begun.available(), 2);
+    all->stopEnd();
+    mayGoOn.release(10);
+    QTRY_VERIFY(isDone);
+    QVERIFY(QFileInfo::exists(beside(Mail) + u".sealed"_s));
+    for (const QString& name : { Chat, Work }) { QCOMPARE(read(cookiesOf(name)), "cookies of " + name.toUtf8()); }
+    QCOMPARE(inTheVault(), QStringList { Mail + u".sealed"_s });
+}
+
+void tst_vault_store::theEndWaitsForTheBrowser()
+{
+#ifndef Q_OS_WIN
+    QSKIP("Here nobody can keep a file from anybody");
+#else
+    QVERIFY(lay(Mail) && lay(Chat));
+    QFile held(cookiesOf(Mail));
+    QVERIFY(held.open(QIODevice::ReadWrite));
+    QTimer::singleShot(700, &held, [&] { held.close(); });
+    QVERIFY(end(*store()));
+    QCOMPARE(inTheVault(), QStringList({ Chat + u".sealed"_s, Mail + u".sealed"_s }));
+
+    // And not for ever.
+    const auto next = store();
+    QCOMPARE(run(*next, Task::GetBack, Chat), Outcome::Done);
+    QCOMPARE(run(*next, Task::GetBack, Mail), Outcome::Done);
+    QVERIFY(held.open(QIODevice::ReadWrite));
+    QCOMPARE(run(*next, Task::PutAway, Mail), Outcome::NotNow);
+    QElapsedTimer timer;
+    timer.start();
+    QVERIFY(end(*next, std::chrono::milliseconds(1'500)));
+    QCOMPARE_LT(timer.elapsed(), 10'000);
+    QVERIFY(QFileInfo::exists(beside(Chat) + u".sealed"_s));
+    held.close();
+    QCOMPARE(read(cookiesOf(Mail)), "cookies of app-mail");
+#endif
+}
+
+QTEST_GUILESS_MAIN(tst_vault_store)
+#include "tst_vault_store.moc"

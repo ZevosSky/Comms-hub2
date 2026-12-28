@@ -276,7 +276,7 @@ SealedProfile sealedProfile(const std::wstring& folder, const std::wstring& besi
 
 std::string told(const SealedProfile::Result& result)
 {
-    static constexpr const char* Names[] { "done", "not now", "stopped", "no room", "damaged", "no key", "failed" };
+    static constexpr const char* Names[] { "done", "not now", "stopped", "no room", "damaged", "no key", "failed", "too large" };
     return Names[static_cast<int>(result.outcome)] + (result.why.isEmpty() ? "" : ", " + result.why.toStdString());
 }
 

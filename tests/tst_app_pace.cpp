@@ -502,5 +502,11 @@ private slots:
     }
 };
 
-QTEST_MAIN(PaceKeeperTest)
+int main(int argc, char** argv)
+{
+    if (!qEnvironmentVariableIsSet("QT_QPA_PLATFORM") && !qEnvironmentVariableIsSet("DISPLAY")) { qputenv("QT_QPA_PLATFORM", "offscreen"); }
+    QApplication app(argc, argv);
+    PaceKeeperTest test;
+    return QTest::qExec(&test, argc, argv);
+}
 #include "tst_app_pace.moc"

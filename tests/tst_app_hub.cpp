@@ -1158,6 +1158,7 @@ void TestAppHub::readsOwnMemory()
 
 void TestAppHub::measuresSeldomBesideAnotherWindow()
 {
+    screens::set({ { u"desk"_s, { 0, 0, 1920, 1080 } } });   // On a small screen the panel with the figures starts closed.
     Fixture hub([](HubConfig& config)
     {
         config.settings.sidebarCollapsed = false;

@@ -135,6 +135,7 @@ private:
         QString error;
         std::unique_ptr<Engine> engine = Engine::create({ m_folder->filePath(u"profiles"_s) }, &error);
         QVERIFY2(engine, qPrintable(error));
+        if (!engine->property("liveProfiles").isValid()) { QSKIP("Built without an engine."); }
         HubOptions options;
         options.dataFolder = m_folder->path();
         options.downloadFolder = m_folder->path();
@@ -177,18 +178,11 @@ private slots:
 #else
         if (geteuid() == 0) { QSKIP("The engine keeps its sandbox, so it does not run as root."); }
         if (QGuiApplication::platformName() == u"offscreen"_s) { QSKIP("Clicks need a display."); }
-        {
-            const QTemporaryDir folder;
-            QString error;
-            const std::unique_ptr<Engine> engine = Engine::create({ folder.path() }, &error);
-            QVERIFY2(engine, qPrintable(error));
-            if (!engine->property("liveProfiles").isValid()) { QSKIP("Built without an engine."); }
-        }
-
         // No site can ever have this name. So if it answers, the engine asks the stand-ins, and only then the tests may begin.
+        // This has to be the first engine at all: the switches for the stand-ins are gone with it.
         m_stand.page(u"mail.invalid/"_s, "stand-in");
         open(u"https://mail.invalid/"_s, u"mail.invalid"_s);
-        if (QTest::currentTestFailed()) { return; }
+        if (QTest::currentTestResolved()) { return; }
         QTRY_COMPARE_WITH_TIMEOUT(page()->title(), u"stand-in"_s, LoadMs);
         cleanup();
 #endif
@@ -203,6 +197,7 @@ private slots:
         m_app.reset();
         if (m_folder) { QTRY_VERIFY(m_folder->remove()); }
     }
+    void cleanupTestCase() { cleanup(); }                   // An app that is left would keep the program from ending.
 
     /** Yahoo's way: the mailbox sends whoever is signed out to another host, and that one sends them back. */
     void signsInByRedirect()

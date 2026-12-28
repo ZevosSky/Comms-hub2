@@ -47,7 +47,22 @@ jobs:
           if (-not (Select-String -Quiet PerMonitorV2 manifest.xml)) { throw "Not our manifest" }
       - name: Unit tests
         run: ctest --test-dir build --output-on-failure --timeout 120 -E "^tst_engine_"
+      # Under ctest the test programs print nothing here, so those that failed run again and write a file each.
+      - name: What failed
+        if: failure()
+        shell: pwsh
+        run: |
+          $env:QT_QPA_PLATFORM = "offscreen"
+          foreach ($line in Get-Content build/Testing/Temporary/LastTestsFailed.log) {
+            $name = $line.Split(":")[1]
+            $p = Start-Process "build/$name.exe" "-o", "$name.txt,txt" -PassThru
+            $null = $p.Handle
+            if (-not $p.WaitForExit(120000)) { $p.Kill($true) }
+            "== $name, code $($p.ExitCode)"
+            Select-String "$name.txt" -Pattern "^(FAIL!|QFATAL|QWARN|Totals)" -Context 0, 4 | ForEach-Object { $_.Line; $_.Context.PostContext }
+          }
       - name: Stage and pack
+        if: ${{ !cancelled() }}
         shell: pwsh
         run: |
           $qt = "$env:RUNNER_TEMP/qt/$env:QT_WINDOWS/msvc2022_64"
@@ -59,6 +74,7 @@ jobs:
       # The only place where the WebView2 half runs for real: pages, isolation, sleep and wake, no process left behind.
       # Twice: built as the README says, and packed.
       - name: Self-test with the real WebView2 runtime
+        if: ${{ !cancelled() }}
         shell: pwsh
         run: |
           windeployqt --release build/comms-hub.exe | Out-Null

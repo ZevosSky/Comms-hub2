@@ -4,12 +4,14 @@
  */
 #include "boxes/Box.h"
 #include "boxes/SecurityKeyBox.h"
+#include "boxes/SourceList.h"
 #include "ui/Motion.h"
 #include "ui/controls/Text.h"
 #include "ui/dialogs/ServiceDialog.h"
 #include "ui/window/Messages.h"
 #include "ui_driver.h"
 
+#include <QBoxLayout>
 #include <QClipboard>
 #include <QLineEdit>
 #include <QListWidget>
@@ -18,6 +20,7 @@
 #include <QScreen>
 #include <QScrollBar>
 #include <QSignalSpy>
+#include <QStandardItemModel>
 #include <QTemporaryDir>
 #include <QWindow>
 
@@ -265,6 +268,46 @@ private slots:
         QTest::keySequence(&box, QKeySequence::Copy);
         QVERIFY(QGuiApplication::clipboard()->text().endsWith(text));
         shoot(&box, QStringLiteral("box-long"));
+    }
+
+    /** Windows close while somebody looks for the one to share. */
+    void whatIsGoneIsNoLongerChosen()
+    {
+        Shell shell;
+        QStandardItemModel windows;
+        for (const char* name : { "Bank", "Letter", "Diary" }) { windows.appendRow(new QStandardItem(QLatin1String(name))); }
+        struct ListBox : Box { using Box::Box; using Box::body; };
+        ListBox box(QStringLiteral("Share"), QStringLiteral("Which one?"), QString(), { QStringLiteral("Cancel"), QStringLiteral("Share") }, shell.window.get());
+        auto* const list = new SourceList(&box);
+        list->setModel(&windows);
+        box.body().addWidget(list);
+        list->hide();                                       // Behind another tab, where Qt measures the rows before it has the style sheet.
+        box.open();
+        QVERIFY(QTest::qWaitForWindowExposed(&box));
+        settle();
+        list->show();
+        settle();
+        const auto chosen = [&]
+        {
+            const QModelIndexList rows = list->selectionModel()->selectedIndexes();
+            return rows.isEmpty() ? QString() : rows.constFirst().data().toString();
+        };
+        const auto pick = [&](int row) { QTest::mouseClick(list->viewport(), Qt::LeftButton, {}, list->visualRect(windows.index(row, 0)).center()); };
+        QCOMPARE(chosen(), QString());
+        QCOMPARE(list->visualRect(windows.index(1, 0)).height(), list->sizeHintForRow(1)); // As high as they are painted.
+        QCOMPARE(list->visualRect(windows.index(1, 0)).top(), list->sizeHintForRow(0));
+        pick(1);
+        QCOMPARE(chosen(), QStringLiteral("Letter"));
+        windows.removeRow(0);                               // Another one: nothing changes.
+        QCOMPARE(chosen(), QStringLiteral("Letter"));
+        windows.removeRow(0);
+        QCOMPARE(windows.rowCount(), 1);
+        QCOMPARE(chosen(), QString());                      // Not the diary.
+        QVERIFY(!list->currentIndex().isValid());
+        pick(0);
+        QCOMPARE(chosen(), QStringLiteral("Diary"));
+        windows.clear();
+        QCOMPARE(chosen(), QString());
     }
 
     void aTextBoxAsksForOneLine()

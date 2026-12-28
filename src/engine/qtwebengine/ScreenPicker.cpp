@@ -4,10 +4,11 @@
  */
 #include "engine/qtwebengine/ScreenPicker.h"
 
+#include "boxes/SourceList.h"
+
 #include <QAbstractItemModel>
 #include <QBoxLayout>
 #include <QItemSelectionModel>
-#include <QListView>
 #include <QPointer>
 #include <QPushButton>
 #include <QStackedWidget>
@@ -83,14 +84,9 @@ bool ScreenPicker::isOpenIn(const QWidget& window)
 
 void ScreenPicker::addList(const QString& name, QAbstractItemModel* model)
 {
-    auto* list = new QListView(this);
+    auto* list = new SourceList(this);
     list->setObjectName(name);
-    list->setFrameShape(QFrame::NoFrame);
     list->setModel(model);
-    list->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    list->setTextElideMode(Qt::ElideRight);
-    list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    list->setMouseTracking(true);
     list->setAccessibleName(Titles[m_lists.size()]);
     m_tabs->addTab(QString());
     m_pages->addWidget(list);

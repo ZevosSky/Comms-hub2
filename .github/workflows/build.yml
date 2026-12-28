@@ -133,11 +133,15 @@ jobs:
           path: |
             Comms-Hub-Native-Setup.exe
             Comms-Hub-Native-windows-x64.zip
+      # Not for people, so this one comes even if a test has failed: the desktop test may find something else.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
         with:
           name: desktop-test
           if-no-files-found: error
-          path: build/desktop-test.exe
+          path: |
+            build/desktop-test.exe
+            Comms-Hub-Native-windows-x64.zip
           retention-days: 5
 
   # The packed program on a desktop, driven as a user would: resolutions, scales, snap, tray, Explorer, windows of others on
@@ -145,6 +149,7 @@ jobs:
   windows-desktop:
     name: Windows desktop (one screen)
     needs: windows
+    if: ${{ !cancelled() }}
     runs-on: windows-2025
     timeout-minutes: 40
     steps:
@@ -153,7 +158,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: '{comms-hub-native-windows,desktop-test}'
+          name: desktop-test
           path: got
       - name: WebView2 runtime
         if: ${{ !cancelled() }}
@@ -164,8 +169,8 @@ jobs:
         shell: pwsh
         timeout-minutes: 25
         run: |
-          Expand-Archive got/comms-hub-native-windows/Comms-Hub-Native-windows-x64.zip app
-          got/desktop-test/desktop-test.exe app/comms-hub.exe pictures --yes --screen 1920x1080
+          Expand-Archive got/Comms-Hub-Native-windows-x64.zip app
+          got/build/desktop-test.exe app/comms-hub.exe pictures --yes --screen 1920x1080
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:

@@ -62,8 +62,8 @@ and "Window and dock":
 
 - **Light or dark.** A new installation starts dark. "System" follows the system. Pages that follow the system follow this
   choice too.
-- **Theme.** "Type" is the first: words on one ground, large names, no boxes. "Soft" sets the rows on soft grounds. Both show
-  and do the same.
+- **Theme.** "Type" is the first: words on one ground, large names, no boxes, and a clear drop for what is chosen or touched.
+  "Soft" sets the rows on soft grounds. Both show and do the same.
 - **Use the system's title bar.** The main window draws its own. If your window manager gets on badly with that, switch this
   on. The app does so itself where a window cannot be moved or resized without the system's frame.
 
@@ -73,8 +73,11 @@ to the buttons around it, because a page keeps Tab for itself.
 A change shows at once: open pages stay as they are, and so does what you have typed in a box.
 
 Text is as large as the system's, between 100 and 150 %, and rows, buttons and the panel grow with it. Nothing moves when
-the system asks for reduced motion. The app brings its own font, [Hanken
-Grotesk](https://github.com/marcologous/hanken-grotesk) under the SIL Open Font License.
+the system asks for reduced motion. The drops are drawn as glass; where Windows has its transparency effects off, in high
+contrast, in a remote session and with the battery saver on, they are plain grounds with a line around them.
+
+The app brings its own fonts, [Hanken Grotesk](https://github.com/marcologous/hanken-grotesk) and [Familjen
+Grotesk](https://github.com/Familjen-Sthlm/Familjen-Grotesk), both under the SIL Open Font License.
 
 ## Build on Windows
 

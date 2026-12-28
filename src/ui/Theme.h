@@ -26,6 +26,7 @@
 #include <QStringList>
 
 #include <array>
+#include <functional>
 #include <memory>
 
 class QPainter;
@@ -218,7 +219,7 @@ public:
     virtual QFont tabFont(bool chosen) const;
     int buttonHeight(ButtonLook look) const;
     int buttonPadding(ButtonLook look) const;                   ///< Left and right of what it says.
-    double buttonRadius(ButtonLook look) const;
+    virtual double buttonRadius(ButtonLook look) const;
     virtual QStringList fontFiles() const;                      ///< In the resources. Loaded while the theme is active.
     QColor appColour(const Service& service) const;
     virtual IconLook iconLook(bool resting) const;
@@ -238,9 +239,20 @@ public:
     virtual void paintLoading(QPainter& painter, const QRectF& icon, double run) const;
     /** One of the tabs of a dialog, with the word in it. */
     virtual void paintTab(QPainter& painter, const QRectF& rect, const QString& text, const ControlState& state) const;
-    /** One app of the rail or the dock's strip, without the plate behind it. */
-    virtual void paintTile(QPainter& painter, const QRectF& rect, const rail::Tile& tile, const ControlState& state, const TileMotion& motion) const;
+    /** One app of the rail or the dock's strip, without the plate behind it: its picture and then its marks. */
+    void paintTile(QPainter& painter, const QRectF& rect, const rail::Tile& tile, const ControlState& state, const TileMotion& motion) const;
+    virtual void paintTilePicture(QPainter& painter, const QRectF& rect, const rail::Tile& tile, const ControlState& state, const TileMotion& motion) const;
+    virtual void paintTileMarks(QPainter& painter, const QRectF& rect, const rail::Tile& tile, const ControlState& state, const TileMotion& motion) const;
     virtual void paintPlate(QPainter& painter, const QRectF& tile, const ControlState& state, const Service* service) const;
+    QRectF plateOf(const QRectF& tile) const;                   ///< Where that plate lies.
+
+    /**
+     * What marks the chosen one among several, an app in the rail or a word of a choice, is a clear drop: on its way from one
+     * to another it lies over them and shows them bent. Else it is a ground behind them that slides, or their ink alone.
+     */
+    virtual bool hasDrops() const { return false; }
+    /** That drop on the frame. `below` draws what it passes over; without it the drop is at rest, and its words or picture are drawn on it. */
+    virtual void paintDrop(QPainter&, const QRectF& /*shape*/, double /*radius*/, const std::function<void(QPainter&)>& /*below*/ = {}) const {}
 
     /** For what Qt draws itself: menus, tooltips, questions and the dialogs of the page engine. */
     virtual QPalette palette() const;

@@ -4,9 +4,12 @@
  */
 #include "boxes/Box.h"
 #include "core/Catalog.h"
+#include "ui/Glass.h"
 #include "ui/Motion.h"
+#include "ui/controls/Drop.h"
 #include "ui/controls/Rows.h"
 #include "ui/controls/Text.h"
+#include "ui/controls/WordChoice.h"
 #include "ui/dialogs/Questions.h"
 #include "ui/dialogs/ServiceDialog.h"
 #include "ui/window/Messages.h"
@@ -93,6 +96,16 @@ qint64 allocated()
 #endif
 }
 
+struct PaintCounter : QObject
+{
+    int paints = 0;
+    bool eventFilter(QObject*, QEvent* event) override
+    {
+        paints += event->type() == QEvent::Paint;
+        return false;
+    }
+};
+
 std::atomic<qint64> s_blocks = 0;                          ///< More than when they were first counted. Other threads take some, too.
 
 void countBlocks()
@@ -133,6 +146,7 @@ private slots:
     {
         m_scale = 1.0;
         motion::setReduced(false);
+        glass::setUnwanted(false);                      // Whatever this computer asks for.
         use(Appearance::Light);
     }
     void cleanup() { expectNoWindows(); }
@@ -953,7 +967,7 @@ private slots:
     }
 
     void theAppsMarksCanBeSeen_data() { pictures_data(); }
-    /** The open app has a slim mark in its own colour, on the ground of the window. */
+    /** In the panel the open app has a mark in its own colour, on the ground of the window. */
     void theAppsMarksCanBeSeen()
     {
         QFETCH(QString, theme);
@@ -985,6 +999,147 @@ private slots:
         const IconLook rest = theme::current().iconLook(true);
         QVERIFY(rest.opacity < 1);
         QVERIFY(rest.opacity >= (appearance == Appearance::Light ? .8 : .65));
+    }
+
+    void wordsOnGlassCanBeRead_data() { pictures_data(); }
+    /** Measured in the picture: against the lightest and the darkest point that lies below the words, on the frame and on a dialog. */
+    void wordsOnGlassCanBeRead()
+    {
+        QFETCH(QString, theme);
+        QFETCH(Appearance, appearance);
+        for (const bool plain : { false, true })
+        {
+            glass::setUnwanted(plain);
+            use(appearance, theme);
+            const Theme& look = theme::current();
+            const auto check = [&](const char* what, const QColor& ground, const QRectF& words, const QColor& ink, const std::function<void(QPainter&)>& paint)
+            {
+                for (const double scale : { 1.0, 1.5, 2.0 })
+                {
+                    QImage image(QSize(int(120 * scale), int(60 * scale)), QImage::Format_RGB32);
+                    image.setDevicePixelRatio(scale);
+                    image.fill(ground);
+                    QPainter painter(&image);
+                    paint(painter);
+                    painter.end();
+                    double least = 21;
+                    QPoint where;
+                    for (int y = int(words.top() * scale); y < int(words.bottom() * scale); ++y)
+                    {
+                        for (int x = int(words.left() * scale); x < int(words.right() * scale); ++x)
+                        {
+                            const double here = contrast(ink, image.pixelColor(x, y));
+                            if (here < least) { least = here; where = { x, y }; }
+                        }
+                    }
+                    QVERIFY2(least >= 4.5, qPrintable(QStringLiteral("%1 at %2: %3 in %4, %5").arg(QLatin1String(what)).arg(scale).arg(least).arg(where.x()).arg(where.y())));
+                }
+            };
+            const QRectF shape(20, 15, 80, 28);
+            const QRectF words = shape.adjusted(7, 5, -7, -5); // As far as a letter can reach.
+            if (look.hasDrops()) { check("the drop", theme::colours().frame, words, theme::colours().ink, [&](QPainter& on) { look.paintDrop(on, shape, 14); }); }
+            for (const ButtonLook button : { ButtonLook::Command, ButtonLook::Sign, ButtonLook::Large, ButtonLook::Main })
+            {
+                for (const double warmth : { 0.0, .5, 1.0, 1.5, 2.0 })
+                {
+                    const ControlState state { .over = warmth > 0, .down = warmth > 1, .warmth = warmth };
+                    for (const QColor& ground : { theme::colours().frame, theme::colours().group })
+                    {
+                        check(qPrintable(QStringLiteral("button %1 with %2").arg(int(button)).arg(warmth)), ground, words, look.buttonText(button, state), [&](QPainter& on) { look.paintButton(on, shape, button, state); });
+                    }
+                }
+            }
+        }
+    }
+
+    void aSwitchTellsItsStateWithoutColour()
+    {
+        for (const Appearance appearance : { Appearance::Light, Appearance::Dark })
+        {
+            for (const bool plain : { false, true })
+            {
+                glass::setUnwanted(plain);
+                use(appearance, QStringLiteral("type"));
+                const QSize size = theme::measures().toggle;
+                for (const QColor& ground : { theme::colours().frame, theme::colours().group })
+                {
+                    const auto draw = [&](double position)
+                    {
+                        QImage image(size * 2, QImage::Format_RGB32);
+                        image.setDevicePixelRatio(2);
+                        image.fill(ground);
+                        QPainter painter(&image);
+                        theme::current().paintSwitch(painter, QRectF(QPointF(0, 0), size), position, {});
+                        painter.end();
+                        return image;
+                    };
+                    // Beside the drop the groove is empty, with a line around it, or full; and the drop stands out from it.
+                    const QImage off = draw(0);
+                    const int beside = off.width() * 8 / 10;
+                    QCOMPARE(off.pixelColor(beside, off.height() / 2), ground);
+                    double line = 0;
+                    for (int y = 0; y < off.height() / 2; ++y) { line = std::max(line, contrast(off.pixelColor(beside, y), ground)); }
+                    QVERIFY2(line >= 3, qPrintable(QString::number(line)));
+                    const QImage on = draw(1);
+                    const QColor full = on.pixelColor(on.width() * 2 / 10, on.height() / 2);
+                    const QColor drop = on.pixelColor(on.width() * 7 / 10, on.height() / 2);
+                    QVERIFY2(contrast(full, ground) >= 3, qPrintable(full.name()));
+                    QVERIFY2(contrast(full, drop) >= 1.7, qPrintable(full.name() + drop.name()));
+                }
+            }
+        }
+    }
+
+    /** It lies over the others only while it glides, and at rest nothing runs and nothing is painted. */
+    void aDropGlidesAndComesToRest()
+    {
+        use(Appearance::Dark, QStringLiteral("type"));
+        Shell shell(true, { 1440, 900 }, preview::mockup());
+        FakePage page;
+        shell.window->showPage(&page);
+        settle();
+        const auto moving = [&] { return std::ranges::count_if(shell.window->findChildren<Drop*>(), [](const Drop* drop) { return drop->isMoving() && drop->isVisible(); }); };
+        QCOMPARE(moving(), 0);
+        QVERIFY(shell.app.snapshot.activeId != QStringLiteral("slack"));
+        shell.app.selectService(QStringLiteral("slack"));
+        QCOMPARE(moving(), 1);
+        shell.app.selectService(QStringLiteral("calendar"));    // Another way, begun where it is.
+        QCOMPARE(moving(), 1);
+        QTRY_COMPARE(moving(), 0);
+        QVERIFY(std::ranges::none_of(shell.window->findChildren<Drop*>(), [](const Drop* drop) { return drop->isVisible(); }));
+        settle();
+        PaintCounter counter;
+        qApp->installEventFilter(&counter);
+        QTest::qWait(400);
+        qApp->removeEventFilter(&counter);
+        QCOMPARE(counter.paints, 0);
+
+        motion::setReduced(true);
+        shell.app.selectService(QStringLiteral("slack"));
+        QCOMPARE(moving(), 0);
+        shell.window->showPage(nullptr);
+    }
+
+    /** From here to there in one piece: never backwards but for the last bit, never thin, never longer than a drop can be. */
+    void aGlideIsThatOfADrop()
+    {
+        const QRectF from(8, 2, 44, 44);
+        for (const QRectF& to : { QRectF(8, 50, 44, 44), QRectF(8, 290, 44, 44), QRectF(120, 2, 90, 44) })
+        {
+            QCOMPARE(glass::glide(from, to, 0), from);
+            QCOMPARE(glass::glide(from, to, 1), to);
+            const QLineF way(from.center(), to.center());
+            double before = 0;
+            for (int step = 1; step <= 100; ++step)
+            {
+                const QRectF now = glass::glide(from, to, step / 100.0);
+                const double done = QLineF(from.center(), now.center()).length() / way.length();
+                QVERIFY(done >= before - 1e-9 && done <= 1 + 1e-9);
+                before = done;
+                QVERIFY(now.width() >= 38 && now.height() >= 38);
+                QVERIFY(now.width() <= std::max(from.width(), to.width()) + 21 && now.height() <= 65);
+            }
+        }
     }
 
     void aTooltipHasAnEdge_data() { pictures_data(); }
@@ -1268,7 +1423,7 @@ private slots:
                     save(window, name);
                 }
                 // The same in the panel, on one of every kind of row.
-                for (const auto& [name, id] : std::initializer_list<std::pair<const char*, const char*>> { { "command", "app.reload" }, { "switch", "app.awake" }, { "stepper", "app.zoom" },
+                for (const auto& [name, id] : std::initializer_list<std::pair<const char*, const char*>> { { "command", "app.clear" }, { "switch", "app.awake" }, { "stepper", "app.zoom" },
                          { "app", "apps.discord" }, { "resting", "apps.tasks" }, { "choice", "settings.sleepAfter" }, { "slow", "settings.slow" }, { "colours", "settings.colours" } })
                 {
                     const QList<QAbstractButton*> buttons = row(window, QString::fromLatin1(id))->findChildren<QAbstractButton*>();

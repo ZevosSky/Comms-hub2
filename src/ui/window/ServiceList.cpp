@@ -5,6 +5,7 @@
 #include "ui/window/ServiceList.h"
 
 #include "ui/Format.h"
+#include "ui/controls/Drop.h"
 
 #include <QApplication>
 #include <QContextMenuEvent>
@@ -35,6 +36,9 @@ ServiceList::ServiceList(HubActions& actions, QWidget* parent)
 {
     setAccessibleName(QStringLiteral("Apps"));
     setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+    if (!theme::current().hasDrops()) { return; }
+    m_drop = new Drop(this, theme::measures().plateRadius, [this](QPainter& painter) { paintTiles(painter, m_drop->geometry(), false); },
+                      [this](QPainter& painter) { paintTiles(painter, m_drop->geometry(), true); });
 }
 
 int ServiceList::pitch()
@@ -157,15 +161,37 @@ void ServiceList::movePlate()
     if (at >= 0) { m_plateOf = m_tiles.at(at)->tile().service; }
     if (at == m_open) { return; }
     const Motion& motion = theme::current().motion();
+    if (m_drop && at < 0) { m_drop->stop(); }
     if (at < 0) { m_plateShown->go(0, motion.quick, QEasingCurve::Linear, [this] { m_plateOf.reset(); }); }
     else if (m_open < 0)
     {
         m_plate->jump(at);
         m_plateShown->go(1, motion.quick, QEasingCurve::Linear);
     }
+    else if (m_drop)
+    {
+        m_plate->jump(at);
+        m_drop->go(plateAt(m_open), plateAt(at));
+    }
     else { m_plate->go(at, motion.slide, motion.out); }
     m_open = at;
     update();
+}
+
+QRectF ServiceList::plateAt(double index) const
+{
+    return theme::current().plateOf(QRectF(0, index * pitch(), width(), pitch()));
+}
+
+void ServiceList::paintTiles(QPainter& painter, const QRect& area, bool marks) const
+{
+    const Theme& theme = theme::current();
+    for (const AppTile* tile : m_tiles)
+    {
+        if (!tile->geometry().intersects(area)) { continue; }
+        const auto paint = marks ? &Theme::paintTileMarks : &Theme::paintTilePicture;
+        (theme.*paint)(painter, tile->geometry(), tile->tile(), tile->tileState(), tile->tileMotion());
+    }
 }
 
 void ServiceList::runPulse()
@@ -227,7 +253,7 @@ void ServiceList::hideEvent(QHideEvent*)
 void ServiceList::paintEvent(QPaintEvent*)
 {
     QPainter painter(this);
-    if (m_plateOf)
+    if (m_plateOf && !(m_drop && (m_drop->isMoving() || m_open >= 0)))
     {
         painter.setOpacity(m_plateShown->value());
         theme::current().paintPlate(painter, QRectF(0, m_plate->value() * pitch(), width(), pitch()), { .chosen = true }, &*m_plateOf);
@@ -373,17 +399,38 @@ void AppTile::setDragged(bool dragged)
     update();
 }
 
+ControlState AppTile::tileState() const
+{
+    ControlState state = controlState();
+    state.chosen = m_tile.open;
+    return state;
+}
+
+TileMotion AppTile::tileMotion() const
+{
+    return { .run = m_list.m_run->phase(), .rest = m_rest->value(), .mark = m_mark->value() };
+}
+
 void AppTile::paintEvent(QPaintEvent*)
 {
     const Theme& theme = theme::current();
-    ControlState state = controlState();
+    const ControlState state = controlState();
     QPainter painter(this);
-    if (m_dragged) { painter.setOpacity(0.4); }
+    const double opacity = m_dragged ? .4 : 1.0;
+    painter.setOpacity(opacity);
     // The plate of the open app is the list's, because it moves; this is the one of a pointed or focused tile.
     if (!m_tile.open) { theme.paintPlate(painter, rect(), state, &m_tile.service); }
-    else if (state.focus) { theme.paintPlate(painter, rect(), { .focus = true, .warmth = 0.0 }, &m_tile.service); }
-    state.chosen = m_tile.open;
-    theme.paintTile(painter, rect(), m_tile, state, { .run = m_list.m_run->phase(), .rest = m_rest->value(), .mark = m_mark->value() });
+    theme.paintTilePicture(painter, rect(), m_tile, tileState(), tileMotion());
+    if (m_tile.open && m_list.m_drop && !m_list.m_drop->isMoving())
+    {
+        // A drop lies over the app at rest too, so nothing jumps when it arrives.
+        painter.setOpacity(opacity * m_list.m_plateShown->value());
+        theme.paintDrop(painter, theme.plateOf(rect()), theme.measures().plateRadius,
+                        [&](QPainter& below) { theme.paintTilePicture(below, rect(), m_tile, tileState(), tileMotion()); });
+        painter.setOpacity(opacity);
+    }
+    if (m_tile.open && state.focus) { theme.paintPlate(painter, rect(), { .focus = true, .warmth = 0.0 }, &m_tile.service); }
+    theme.paintTileMarks(painter, rect(), m_tile, tileState(), tileMotion());
 }
 
 void AppTile::mousePressEvent(QMouseEvent* event)

@@ -3,7 +3,7 @@
  * @brief The panel of the theme "Type": text on the ground of the frame and nothing else, held together by a few edges.
  *
  * Everything starts on one edge at the left. Figures and values end on a second one, commands begin behind it and end on
- * the third, like the dots of the switches. A slim mark in its own colour stands beside the open app.
+ * the third, like the switches. A bead in its own colour lies before the open app.
  */
 #pragma once
 

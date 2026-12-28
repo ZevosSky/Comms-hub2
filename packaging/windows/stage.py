@@ -37,7 +37,7 @@ def main():
     # Texts that have to come along with Qt and with the loader.
     ours = Path(__file__).resolve().parents[1] / "licenses"
     texts = {ours / "GPL-3.0.txt": "GPL-3.0.txt", ours / "LGPL-3.0.txt": "LGPL-3.0.txt",
-             ours / "OFL-HankenGrotesk.txt": "OFL-HankenGrotesk.txt",
+             ours / "OFL-HankenGrotesk.txt": "OFL-HankenGrotesk.txt", ours / "OFL-FamiljenGrotesk.txt": "OFL-FamiljenGrotesk.txt",
              sdk / "LICENSE.txt": "WebView2-LICENSE.txt", sdk / "NOTICE.txt": "WebView2-NOTICE.txt"}
     if missing := [str(f) for f in [*files, *texts] if not f.exists()]:
         sys.exit("Missing: " + ", ".join(missing))
@@ -61,7 +61,8 @@ def main():
         "| Part | Licence | Source |\n| --- | --- | --- |\n"
         "| Qt 6 (Core, Gui, Widgets, Network, Svg, Image Formats) | LGPL-3.0-only | https://download.qt.io |\n"
         "| libwebp, inside qwebp.dll | BSD-3-Clause | https://chromium.googlesource.com/webm/libwebp |\n"
-        "| Hanken Grotesk, the font inside comms-hub.exe | OFL-1.1 | https://github.com/marcologous/hanken-grotesk |\n"
+        "| Hanken Grotesk, a font inside comms-hub.exe | OFL-1.1 | https://github.com/marcologous/hanken-grotesk |\n"
+        "| Familjen Grotesk, a font inside comms-hub.exe | OFL-1.1 | https://github.com/Familjen-Sthlm/Familjen-Grotesk |\n"
         "| WebView2Loader.dll | Microsoft WebView2 SDK licence (BSD-style) | https://www.nuget.org/packages/Microsoft.Web.WebView2 |\n\n"
         "The texts are in the folder licenses. Qt is linked dynamically: you may replace the Qt DLLs with your own build of\n"
         "the same version. Qt contains code of other projects, which it lists with their licences at\n"

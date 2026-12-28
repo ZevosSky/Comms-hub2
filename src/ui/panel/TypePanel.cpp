@@ -23,6 +23,7 @@ namespace
 
 constexpr RowLook Look { .name = Text::Large, .answer = Text::Small, .app = 36, .resting = 32, .icon = 0, .picture = 0, .space = 8, .factSpace = 8,
                          .openGround = false, .wholeRow = false, .evenCommands = false, .countIsWord = true, .wordChoice = true, .hiddenQuiet = true, .own = &Colours::ink };
+constexpr int Bead = 7;                                    // Before the open app.
 constexpr int BesideBar = 12;                               // The scroll bar lies in the right margin.
 constexpr int LineSlide = 20;                               // The lines of a section come from so far left, each this much of the whole time.
 constexpr double LineShare = .7;
@@ -57,7 +58,7 @@ void TypePanel::render(const panel::Content& content)
 
 void TypePanel::paintShape(QPainter& painter, const Shape&, const QRectF& now, double opacity) const
 {
-    theme::fillRounded(painter, now, 2, theme::withAlpha(m_mark, opacity));
+    theme::fillRounded(painter, now, now.width() / 2, theme::withAlpha(m_mark, opacity));
 }
 
 // ------------------------------------------------------------------------------------------------------------- coming
@@ -198,7 +199,8 @@ int TypePanel::layOut()
                     if (item.open && item.service)
                     {
                         m_mark = theme.appColour(*item.service);
-                        put({ .key = QStringLiteral("open"), .to = { left - 12, y + 8, 3, high - 16 }, .alone = true });
+                        const int bead = theme.measure(Bead);
+                        put({ .key = QStringLiteral("open"), .to = { left - 8 - bead, y + (theme.measure(Look.app) - bead) / 2, bead, bead }, .alone = true }); // At the first line of a long name.
                     }
                     y += high;
                 }

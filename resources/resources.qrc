@@ -20,7 +20,8 @@
         <file>icons/gmx.svg</file>
         <file>icons/webde.svg</file>
         <file>icons/fastmail.svg</file>
-        <file>fonts/HankenGrotesk-Light.ttf</file>
+        <file>fonts/FamiljenGrotesk-Regular.ttf</file>
+        <file>fonts/FamiljenGrotesk-SemiBold.ttf</file>
         <file>fonts/HankenGrotesk-Regular.ttf</file>
         <file>fonts/HankenGrotesk-SemiBold.ttf</file>
         <file>guest.js</file>

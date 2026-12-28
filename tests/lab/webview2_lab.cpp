@@ -70,6 +70,8 @@
  *    after that name what is different. If "as in the crash" is never stopped, the lab lacks what matters, and the cases beside
  *    it say nothing about the reason. "page closed in the answer to a DevTools command" has stopped the self-test as well.
  *  - K: "the app now" takes no handler off anything, and makes no call to a page after its browser. These may never be stopped.
+ *    Such a case proves something only when the old way beside it is stopped. When both go on, the old way was no danger there.
+ *    A page whose process goes has a frame, a notification and a question open.
  *  - K: "no result" means that the event of the case never came, or that Edge gave no page in time. Neither says anything.
  *  - A newest cookie "with an earlier value" means that the file was read before the last write; the old cookie missing as
  *    well means that the file could not be opened at all.
@@ -4278,6 +4280,8 @@ public:
         {
             load(u"/stops?frames=1&does=tell"_s);
             Diary::need(wait([this] { return static_cast<bool>(m_notification.object); }, EventMs), u"no notification came"_s);
+            m_page->core->ExecuteScript(L"setTimeout(() => confirm('Lab'), 0);", nullptr);
+            Diary::need(wait([this] { return static_cast<bool>(m_question); }, EventMs), u"the page asked nothing"_s);
             const Process victim(event == ClosesAfter::RendererGone ? m_browser.rendererOf(*m_page) : m_page->browser(), PROCESS_TERMINATE);
             Diary::need(victim.get(), u"the process of the page was not found"_s);
             Diary::ready();
@@ -4400,15 +4404,17 @@ private:
         {
             Diary::attempt("ReportClosed()", [this] { return m_notification.object->ReportClosed(); });
         }
+        if (mayCall && m_question) { Diary::attempt("Complete()", [this] { return m_question->Complete(); }); }
         if (asBefore)
         {
             Diary::step("removing the page's handlers");
             m_page->events.clear();
         }
         else { leaveHandlers(); }
-        Diary::step("letting go of the frames and the notification");
+        Diary::step("letting go of the frames, the notification and the question");
         dropFrames();
         m_notification.object.reset();
+        m_question.reset();
         m_page->core.reset();
         if (mayCall)
         {
@@ -4576,9 +4582,15 @@ private:
         events.add<&ICoreWebView2::add_ScriptDialogOpening, &ICoreWebView2::remove_ScriptDialogOpening>(
             core, scope, [this](ICoreWebView2*, ICoreWebView2ScriptDialogOpeningEventArgs* args)
             {
-                Diary::write("note", "asked whether the page may go");
                 ComPtr<ICoreWebView2Deferral> deferral;
                 args->GetDeferral(deferral.put());
+                if (readValue(args, &ICoreWebView2ScriptDialogOpeningEventArgs::get_Kind, COREWEBVIEW2_SCRIPT_DIALOG_KIND_ALERT)
+                    == COREWEBVIEW2_SCRIPT_DIALOG_KIND_CONFIRM)
+                {
+                    m_question = deferral;
+                    return;
+                }
+                Diary::write("note", "asked whether the page may go");
                 later([held = ComPtr<ICoreWebView2ScriptDialogOpeningEventArgs>(args), deferral]
                 {
                     held->Accept();
@@ -4729,6 +4741,7 @@ private:
     std::unique_ptr<Page> m_page;
     std::vector<std::shared_ptr<Followed>> m_frames;
     Held<ICoreWebView2Notification> m_notification;
+    ComPtr<ICoreWebView2Deferral> m_question; ///< The page waits for the answer to its confirm().
     Held<ICoreWebView2DownloadOperation> m_download;
     Held<ICoreWebView2Profile8> m_profile;
     AtEnd m_atEnd = AtEnd::RemoveNothing;
@@ -4814,7 +4827,7 @@ std::vector<StopCase> stopCases()
     close(u"renderer process gone, page closed in that event"_s, ClosesAfter::RendererGone);
     close(u"renderer process gone, page closed on the next turn (the app now)"_s, ClosesAfter::RendererGone, Closes::AsTheApp);
     close(u"browser process gone, page closed in that event"_s, ClosesAfter::BrowserGone);
-    close(u"browser process gone, all handlers removed, page and notification closed on the next turn"_s, ClosesAfter::BrowserGone, Closes::Later);
+    close(u"browser process gone, all handlers removed, notification and question closed and the page with them on the next turn"_s, ClosesAfter::BrowserGone, Closes::Later);
     close(u"browser process gone, no more calls but Close() on the next turn (the app now)"_s, ClosesAfter::BrowserGone, Closes::AsTheApp);
     add(u"page that cannot be made, its environment released in that answer"_s, [](Trial& trial) { trial.failToOpen(true); });
     add(u"page that cannot be made, its environment released on the next turn (the app now)"_s, [](Trial& trial) { trial.failToOpen(false); });

@@ -145,7 +145,8 @@ def try_all(t, ends):
     t.end()
     t.start()
     t.say(t.until(lambda: t.runs() == "90.0.2", 20), "the next start is the new version")
-    t.say(t.is_whole() and t.state().get("before") == FIRST and t.state().get("tries") == "1", "the old one stays beside it")
+    counts = t.until(lambda: t.state().get("tries") == "1", 20) # It is there for a moment before it can count.
+    t.say(counts and t.is_whole() and t.state().get("before") == FIRST, "that is counted, and the old one stays beside it")
     t.say(t.until(lambda: "tries" not in t.state(), TRIAL + 30), "after half a minute it counts as one that works")
     t.end()
     asked = t.asked()

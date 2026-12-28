@@ -3073,14 +3073,24 @@ private slots:
         QCOMPARE(noticed([] { QTest::qWait(500); }), 0);
     }
 
-    /** The desktop shows its window again. Not even for one picture may there be anything but the page. */
+    void comesBackWithItsPicture_data()
+    {
+        QTest::addColumn<int>("way");
+        QTest::newRow("from another desktop") << 0;
+        QTest::newRow("from behind another app") << 1;
+        QTest::newRow("in a window that opens again") << 2;
+        QTest::newRow("in a window that was minimised") << 3;
+    }
+
+    /** Somebody looks at the page again. Not even for one picture may there be anything but the page. */
     void comesBackWithItsPicture()
     {
+        QFETCH(const int, way);
         m_site->page(u"/red"_s, "<title>red</title><style>@keyframes r{to{transform:rotate(1turn)}}div{width:50px;height:50px;background:#0f0;"
                                 "animation:r 1s linear infinite}</style><body style='background:#f00'><div></div>");
+        m_site->page(u"/still"_s, "<title>still</title><body style='background:#f00'>");
         for (const bool moves : { true, false })
         {
-            m_site->page(u"/still"_s, "<title>still</title><body style='background:#f00'>");
             Shown view(makeView());
             QWidget mark(&view.window);                     // Tells whether the window is on the screen.
             mark.setStyleSheet(u"background:#00f"_s);
@@ -3094,25 +3104,50 @@ private slots:
                 return QColor(view.window.screen()->grabWindow(0, place.x(), place.y(), 1, 1).toImage().pixel(0, 0));
             };
             if (!QTest::qWaitFor([&] { return look({ 20, 20 }) == QColor(0, 0, 255) && look({ 400, 300 }) == QColor(255, 0, 0); }, 5000)) { QSKIP("needs a screen that can be read"); }
-            if (!screens::goToDesktop(1)) { QSKIP("needs a window manager"); }
-            const auto back = qScopeGuard([] { screens::goToDesktop(0); });
-            if (!QTest::qWaitFor([&] { return !view.window.windowHandle()->isExposed(); }, 2000)) { QSKIP("needs a window manager with several desktops"); }
-            view->setPace(Pace::Hidden);
-            QTest::qWait(1500);
 
-            // What PaceKeeper does.
-            struct Waker : QObject
+            struct Watch : QObject
             {
                 bool eventFilter(QObject* watched, QEvent* event) override
                 {
-                    if (event->type() == QEvent::Expose && static_cast<QWindow*>(watched)->isExposed()) { view->setPace(Pace::Full); }
+                    const auto* const window = qobject_cast<QWindow*>(watched);
+                    if (window && event->type() == QEvent::Expose && window->isExposed()) { view->setPace(Pace::Full); } // As PaceKeeper does.
+                    isPainted |= event->type() == QEvent::UpdateRequest;
                     return false;
                 }
                 WebView* view = nullptr;
-            } waker;
-            waker.view = view.view.get();
-            view.window.windowHandle()->installEventFilter(&waker);
-            screens::goToDesktop(0);
+                bool isPainted = false;
+            } watch;
+            watch.view = view.view.get();
+            QWidget& page = *view.view->widget();
+            const auto back = qScopeGuard([way] { if (way == 0) { screens::goToDesktop(0); } });
+            switch (way)
+            {
+            case 0:
+                if (!screens::goToDesktop(1)) { QSKIP("needs a window manager"); }
+                if (!QTest::qWaitFor([&] { return !view.window.windowHandle()->isExposed(); }, 2000)) { QSKIP("needs a window manager with several desktops"); }
+                break;
+            case 1: page.hide(); break;
+            case 2: view.window.hide(); break;
+            default: view.window.showMinimized(); break;
+            }
+            QTest::qWait(100);
+            view->setPace(Pace::Hidden);
+            QTest::qWait(1500);
+            switch (way)
+            {
+            case 0:
+                view.window.windowHandle()->installEventFilter(&watch);
+                screens::goToDesktop(0);
+                break;
+            case 1:
+                view->setPace(Pace::Full);
+                page.show();
+                break;
+            case 2: view.window.show(); break;
+            default: view.window.showNormal(); break;
+            }
+            if (way > 1) { view->setPace(Pace::Full); }
+            view.window.installEventFilter(&watch);
             QElapsedTimer clock;
             clock.start();
             int seen = 0;
@@ -3121,10 +3156,10 @@ private slots:
             {
                 QCoreApplication::processEvents();
                 const QColor corner = look({ 20, 20 });
-                const QColor page = look({ 400, 300 });
-                if (corner != QColor(0, 0, 255)) { continue; }
+                const QColor place = look({ 400, 300 });
+                if (corner != QColor(0, 0, 255) || (way == 1 && !watch.isPainted)) { continue; }
                 ++seen;
-                if (page != QColor(255, 0, 0)) { wrong.append(u"%1 ms %2"_s.arg(clock.elapsed()).arg(page.name())); }
+                if (place != QColor(255, 0, 0)) { wrong.append(u"%1 ms %2"_s.arg(clock.elapsed()).arg(place.name())); }
             }
             QVERIFY2(seen > 10, qPrintable(QString::number(seen)));
             QVERIFY2(wrong.isEmpty(), qPrintable(wrong.join(u", "_s)));

@@ -44,7 +44,7 @@ void FrameGate::setPace(Pace pace)
     m_pace = pace;
     if (pace == Pace::Hidden)
     {
-        m_stays = m_view.isVisible();
+        if (m_view.isVisible()) { m_kept = m_view.size(); }
         QTimer::singleShot(LastMs, this, &FrameGate::take);
     }
     if (pace == Pace::Slow || !m_turn.isActive()) { return; }
@@ -52,9 +52,9 @@ void FrameGate::setPace(Pace pace)
     if (m_item) { m_item->update(); }
 }
 
-void FrameGate::repaint()
+bool FrameGate::repaint()
 {
-    if (!std::exchange(m_stays, false) || !m_canvas || !m_item) { return; }
+    if (std::exchange(m_kept, {}) != m_view.size() || !m_canvas || !m_item) { return false; }
     m_item->update();
     // A canvas that is asked to draw does so after the window. These two make it draw at once.
     if (m_canvas->quickWindow()->rendererInterface()->graphicsApi() == QSGRendererInterface::Software)
@@ -64,6 +64,7 @@ void FrameGate::repaint()
     }
     else { static_cast<void>(m_canvas->grabFramebuffer()); }
     m_canvas->update();
+    return true;
 }
 
 void FrameGate::follow()
@@ -108,7 +109,7 @@ bool FrameGate::eventFilter(QObject* watched, QEvent* event)
         case QEvent::ChildAdded:
         case QEvent::ChildRemoved: QMetaObject::invokeMethod(this, &FrameGate::follow, Qt::QueuedConnection); break;
         case QEvent::Hide:
-            m_stays = false;
+            m_kept = m_view.parentWidget() && m_view.parentWidget()->isHidden() ? QSize() : m_view.size();
             QTimer::singleShot(LastMs, this, &FrameGate::take);
             break;
         default: break;

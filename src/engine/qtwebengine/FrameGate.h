@@ -19,6 +19,7 @@
 #include <QElapsedTimer>
 #include <QObject>
 #include <QPointer>
+#include <QSize>
 #include <QTimer>
 
 class QQuickItem;
@@ -37,7 +38,8 @@ public:
 
     void setPace(Pace pace);
     Pace pace() const { return m_pace; }
-    void repaint();              ///< The page is visible again, and in a moment its window is. The picture it had has to be there by then.
+    /** The page is visible again, and in a moment its window is. The picture it had is there by then, unless this says no. */
+    bool repaint();
 
 signals:
     void held();                 ///< A picture has to wait.
@@ -56,7 +58,7 @@ private:
     QTimer m_turn;               ///< Runs while a picture waits.
     QElapsedTimer m_last;        ///< Since the last one was let through.
     Pace m_pace = Pace::Full;
-    bool m_stays = false;        ///< The page is hidden, but its widget is not. Qt draws one that is shown by itself.
+    QSize m_kept;                ///< Of the page when it went out of sight with its window. Qt keeps the picture of one that is hidden by itself.
 };
 
 } // namespace hub

@@ -64,13 +64,19 @@ public:
     /** Exactly these windows are visible from now on, the first one lowest. Costs little when little has changed. */
     void arrange(const QList<Piece>& pieces);
     /** The user has asked for the dock itself (tray, second start, a click on an alert): it gets the keyboard and shows even
-     *  above a film, until the keyboard goes to another program. After arrange(). */
+     *  above a film, until the keyboard goes to another program. Said before the arrange() that opens it, or a desktop would
+     *  put the new windows below the film first. */
     void call();
+    /** The keyboard was the dock's own a moment ago, in its own film: it goes on in the page. Nothing is put above anything. */
+    void keepKeys();
     /** A dialog of another process is open and must not be covered. For the desktop's file chooser this happens by itself. */
     void standBack(bool on);
 
     /** Whether a window can follow the mouse while its size is being pulled. Otherwise only an outline does. */
     virtual bool canPullLive() const { return true; }
+    /** Whether a window that is shown right after others have gone now and then does not come to the screen. One that must not get
+     *  lost has to stay in the list. */
+    virtual bool losesNewWindows() const { return false; }
 
 signals:
     void changed();                                         ///< Another screen, size or free area: measure and arrange() again.
@@ -97,6 +103,7 @@ protected:
     bool isCalled() const { return m_called; }
     bool isBack() const { return m_back; }
     QWidget* keysWindow() const;
+    void endCall();                                         ///< The user has gone to another program.
 
 private:
     void followScreens();
@@ -109,6 +116,7 @@ private:
     ScreenId m_home;
     QPointer<QScreen> m_screen;
     bool m_called = false;
+    bool m_keysDue = false;                                 ///< Called for, but its window was not there yet.
     bool m_back = false;
     bool m_applying = false;
     bool m_again = false;                                   ///< refresh() was called meanwhile.

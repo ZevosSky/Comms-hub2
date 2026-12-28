@@ -46,6 +46,7 @@ private:
     QTimer m_timeout;
     bool m_started = false;
     bool m_isFinished = false;
+    quint64 m_opened = 0;     ///< What the runtime calls the hidden page.
     ComPtr<ICoreWebView2Controller> m_controller;
     Subscriptions m_events;
     CallbackScope m_scope;

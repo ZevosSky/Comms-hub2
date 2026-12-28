@@ -33,7 +33,6 @@ constexpr int NewMs = 160;                                  // What was not ther
 constexpr int FocusMargin = 16;                             // Of the list that stays in sight around a row with the focus.
 constexpr int Travel = 60;                                  // An app that goes farther lies above the others meanwhile.
 constexpr int SectionTop = 6;                               // Above a section that begins at the panel's upper edge.
-constexpr int VeilHeight = 28;                              // The text of a row that comes into sight for the keyboard stands above it.
 constexpr int GearFoot = 6;                                 // The rail's gear stands so far above the lower edge.
 
 bool offers(const PanelRow* row, Verb verb) { return row && row->command() && row->item().command.action.verb == verb; }
@@ -92,22 +91,6 @@ private:
     RowPanel& m_panel;                                     ///< Its parent's parent.
 };
 
-/** Rows go out before the foot. Cut off right above it they would look as if they belonged to it. */
-class RowPanel::Veil : public QWidget
-{
-public:
-    explicit Veil(QWidget* parent) : QWidget(parent) { setAttribute(Qt::WA_TransparentForMouseEvents); }
-
-protected:
-    void paintEvent(QPaintEvent*) override
-    {
-        const QColor ground = theme::colours().frame;
-        QLinearGradient out(0, 0, 0, height());
-        for (const auto& [at, share] : { std::pair(0.0, 0.0), std::pair(.4, .3), std::pair(1.0, 1.0) }) { out.setColorAt(at, theme::withAlpha(ground, share)); }
-        QPainter(this).fillRect(rect(), out);
-    }
-};
-
 /** The heading of the settings while they are not in sight. As tall as the gear, and beside it until its own place is above. */
 class RowPanel::Foot : public ShellButton
 {
@@ -163,7 +146,7 @@ private:
 };
 
 RowPanel::RowPanel(int slip, QWidget* parent)
-    : PanelView(parent), m_slip(slip), m_body(new Body(*this)), m_scroll(new QuietScroll(m_body, true, this)), m_veil(new Veil(m_scroll)), m_foot(new Foot(m_scroll)),
+    : PanelView(parent), m_slip(slip), m_body(new Body(*this)), m_scroll(new QuietScroll(m_body, true, this)), m_veil(new Veil(&Colours::frame, false, m_scroll)), m_foot(new Foot(m_scroll)),
       m_slide(new Tween(this, [this](double) { place(); m_body->update(); })), m_grow(new Tween(this, [this](double) { m_body->update(); })),
       m_in(new Tween(this, [this](double value) { m_scroll->move(-qRound(m_slip * (1 - value)), 0); })),
       m_way(new Tween(this, [this](double position) { scrollTo(qRound(position)); })), m_fade(new Fade(m_scroll))
@@ -608,7 +591,7 @@ void RowPanel::placeFoot()
     m_foot->setGeometry(title->x() - theme::measures().margin, std::min(own, lowest), m_body->width(), height);
     m_foot->setOverHeading(!isBelow);
     m_foot->setVisible(isAhead);
-    m_veil->setGeometry(0, lowest - VeilHeight, m_body->width(), VeilHeight);
+    m_veil->setGeometry(0, lowest - Veil::Height, m_body->width(), Veil::Height);
     m_veil->setVisible(isBelow);
     m_scroll->keepFree(isBelow ? height : 0);
 }

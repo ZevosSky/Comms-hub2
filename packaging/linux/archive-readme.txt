@@ -9,8 +9,8 @@ Needs a 64-bit PC with glibc 2.28 or later and the usual libraries of a desktop 
 For sound with PipeWire or PulseAudio it needs their ALSA plug-in (Debian, Ubuntu: pipewire-alsa or libasound2-plugins).
 For printing on paper it needs CUPS (Debian, Ubuntu: libcups2). Without it there is still "Print to file (PDF)".
 
-The engine in this version plays no H.264 video and no AAC sound, checks no spelling, cannot share a screen on Wayland and
-has no fcitx input (with fcitx, try QT_IM_MODULE=ibus). A package built for your distribution's own Qt usually does better.
+The engine in this version plays no H.264 video and no AAC sound, checks no spelling and cannot share a screen on Wayland. It
+gets security fixes only with a new version of Comms Hub, so take each new one.
 
 To remove it, delete this folder and the menu entry below ~/.local/share. Your settings and sign-ins are in
 ~/.config/Comms Hub Native. The licences of the bundled software are in the folder licenses.

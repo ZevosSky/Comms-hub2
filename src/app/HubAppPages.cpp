@@ -11,6 +11,7 @@
 #include "app/LinkOpener.h"
 #include "app/MonotonicClock.h"
 #include "app/Notifier.h"
+#include "app/PaceKeeper.h"
 #include "app/PermissionBroker.h"
 #include "core/Badges.h"
 #include "core/Catalog.h"
@@ -18,6 +19,8 @@
 #include "core/Geometry.h"
 #include "core/Shortcuts.h"
 #include "core/UrlPolicy.h"
+#include "platform/UserHere.h"
+#include "ui/Format.h"
 #include "ui/Words.h"
 #include "ui/window/BringForward.h"
 #include "ui/window/WindowHome.h"
@@ -28,6 +31,7 @@
 #include <QScreen>
 
 #include <algorithm>
+#include <memory>
 #include <utility>
 
 using namespace Qt::StringLiterals;
@@ -41,11 +45,25 @@ namespace
 constexpr int MaxUnseen = 999;
 constexpr qint64 RefusedQuietMs = 15000;
 constexpr qint64 EmptyWindowMs = 60000;
+constexpr qsizetype MaxHeldDownloads = 20;
 
 /** window.open() without an address: the page that opened the window fills it in itself. */
 bool isBlank(const QUrl& url)
 {
     return url.isEmpty() || url.scheme() == "about"_L1;
+}
+
+/** Where a file comes from. What a page has made itself ("blob:") comes from the site of that page. */
+QUrl originOfFile(const QUrl& file)
+{
+    return file.scheme() == "blob"_L1 ? QUrl(file.path(QUrl::FullyEncoded)) : file;
+}
+
+/** For DownloadGate. All hosts of a site are one, or somebody could take a new one for each file. */
+QString senderOf(const QUrl& origin, bool isOwn)
+{
+    if (isOwn) { return {}; }
+    return origin.host().isEmpty() ? origin.scheme() + u':' : url::siteOf(origin.host(QUrl::FullyEncoded));
 }
 
 QRect cursorWorkArea()
@@ -106,24 +124,30 @@ bool HubApp::isDownloading(const QString& serviceId) const
 void HubApp::onViewCreated(const QString& id, WebView* view)
 {
     // Slots of a view end with it: `view` is the sender and this object the context.
-    connect(view, &WebView::titleChanged, this, [this, id, view](const QString& title)
+    connect(view, &WebView::titleChanged, this, [this, id, view](const QString& title) { readTitle(id, *view, title); });
+    // A page that signs somebody in may write its title first and take the address that belongs to it after that. While a page
+    // loads, the title can still be the last one's.
+    const auto loading = std::make_shared<bool>(true);
+    connect(view, &WebView::loadingChanged, this, [this, id, view, loading](bool now)
     {
-        const Service* owner = service(id);
-        if (!owner) { return; }
-        // A provider's rule reads that provider's titles only: not those of a company's sign-in page on the way there.
-        const catalog::App* const app = owner->builtIn ? nullptr : catalog::forAddress(owner->url);
-        const bool elsewhere = app && !catalog::isHome(view->url(), *app);
-        // A sign-in page counts nothing.
-        const std::optional<int> count = !elsewhere && !m_manager->state(id).signedOut ? badges::parseTitle(title, *owner) : std::nullopt;
-        // No count in this title (a thread, a flashing "X messaged you"): keep the last one.
-        if (!count || m_attention.value(id).unreadInTitle == *count) { return; }
-        m_attention[id].unreadInTitle = *count;
-        updateAttention();
+        *loading = now;
+        if (!now) { readTitle(id, *view, view->title()); }
     });
+    connect(view, &WebView::urlChanged, this, [this, id, view, loading] { if (!*loading) { readTitle(id, *view, view->title()); } });
     connect(view, &WebView::zoomChanged, this, [this, id](double factor) { setZoom(id, factor); });
+    connect(view, &WebView::formHeld, this, [this, view](bool bypassCache) { askToSendAgain(*view, bypassCache); });
     followFullScreen(*view);
+    m_pace->add(*view);
     connect(view, &WebView::urlChanged, this, &HubApp::scheduleRender);
-    connect(view, &WebView::navigationCommitted, this, [this, id]() { m_refused.remove(id); });
+    connect(view, &WebView::navigationCommitted, this, [this, id](const QUrl& address)
+    {
+        m_refused.remove(id);
+        dropHeldDownloads(id);
+        // Away from the mailbox, on a page about cookies or a company's sign-in, nobody knows what is unread.
+        const Service* owner = service(id);
+        const catalog::App* const app = owner ? catalog::forAddress(owner->url) : nullptr;
+        if (app && !catalog::isHome(address, *app)) { setUnread(id, 0); }
+    });
     connect(view, &WebView::findResult, this, [this, view](int active, int total)
     {
         if (view == m_manager->activeView() && host()) { host()->setFindResult(active, total); }
@@ -131,16 +155,37 @@ void HubApp::onViewCreated(const QString& id, WebView* view)
     if (const Service* owner = service(id); owner && !owner->badgeFromTitle) { m_attention[id].unreadInTitle = 0; }
 }
 
+void HubApp::readTitle(const QString& id, const WebView& view, const QString& title)
+{
+    const Service* owner = service(id);
+    // A sign-in page counts nothing.
+    if (!owner || url::isSignInPage(view.url(), *owner)) { return; }
+    // A provider's rule reads that provider's titles only: not those of a company's sign-in page on the way there.
+    const catalog::App* const app = owner->builtIn ? nullptr : catalog::forAddress(owner->url);
+    if (app && !catalog::isHome(view.url(), *app)) { return; }
+    // No count in this title (a thread, a flashing "X messaged you"): keep the last one.
+    if (const std::optional<int> count = badges::parseTitle(title, *owner)) { setUnread(id, *count); }
+}
+
+void HubApp::setUnread(const QString& id, int count)
+{
+    if (m_attention.value(id).unreadInTitle == count) { return; }
+    m_attention[id].unreadInTitle = count;
+    updateAttention();
+}
+
 void HubApp::onViewClosing(const QString& id, WebView* view)
 {
-    if (PageHost* page = host(); page && view->widget() && view->widget()->parentWidget()) { page->showPage(nullptr); }
-    // The page takes its count with it; alerts nobody has looked at stay.
-    if (const auto known = m_attention.find(id); known != m_attention.end() && known->unreadInTitle > 0)
+    if (PageHost* page = host(); page && view->widget() && view->widget()->parentWidget())
     {
-        known->unreadInTitle = 0;
-        updateAttention();
+        // One that gave way to another page a moment ago is still in the window as well, out of sight.
+        if (view == m_presented || id == m_config->config().settings.activeServiceId) { page->showPage(nullptr); }
+        else { view->widget()->setParent(nullptr); }
     }
+    // The page takes its count with it; alerts nobody has looked at stay.
+    setUnread(id, 0);
     m_refused.remove(id);
+    dropHeldDownloads(id);
     // Its pop-outs lose their opener. Queued because the manager is in the middle of its own work.
     QMetaObject::invokeMethod(this, [this, id]() { closePopups(id); }, Qt::QueuedConnection);
     presentPage();
@@ -255,13 +300,15 @@ void HubApp::addPopup(const Service& owner, NewWindowRequest& request, bool clic
         if (Popup* popup = popupFor(*page); popup && !isBlank(url)) { popup->stage = Popup::Stage::Settled; }
     });
     connect(page, &WebView::rendererGone, this, [this, page]() { closePopupSoon(*page); });
+    connect(page, &WebView::formHeld, this, [this, page](bool bypassCache) { askToSendAgain(*page, bypassCache); });
     followFullScreen(*page);
+    m_pace->add(*page);
 
     request.accept(page);
     m_manager->popupOpened(id);
     new WindowHome(*window, *m_screens, WindowPlacement { bounds, false });
-    if (clicked) { showPopup(*window); return; }
-    // The keyboard and the dock's place go only to a window that somebody clicked for.
+    // The keyboard and the dock's place go only to a window that somebody clicked for and still waits for.
+    if (clicked && isUserHere()) { showPopup(*window); return; }
     window->setAttribute(Qt::WA_ShowWithoutActivating);
     window->show();
     window->raise();
@@ -384,9 +431,26 @@ void HubApp::externalLink(WebView& source, const QUrl& url, bool userInitiated)
 
 void HubApp::permission(WebView& source, const QUrl& origin, Permission permission, std::function<void(bool)> answer)
 {
+    if (const auto request = requestOf(source, origin, permission)) { m_permissions->request(*request, std::move(answer)); }
+    else { answer(false); }
+}
+
+QString HubApp::screenAsker(WebView& source, const QUrl& origin)
+{
+    const auto request = requestOf(source, origin, Permission::ScreenCapture);
+    return request ? m_permissions->screenAsker(*request) : QString();
+}
+
+void HubApp::screenChosen(WebView& source)
+{
+    m_manager->protectCapture(serviceIdFor(source));
+}
+
+std::optional<PermissionBroker::Request> HubApp::requestOf(WebView& source, const QUrl& origin, Permission permission)
+{
     const QString id = serviceIdFor(source);
     const Service* owner = service(id);
-    if (m_closing || !owner || !owner->enabled) { answer(false); return; }
+    if (m_closing || !owner || !owner->enabled) { return std::nullopt; }
     const Popup* popup = popupFor(source);
     PermissionBroker::Request request;
     request.serviceId = id;
@@ -397,7 +461,7 @@ void HubApp::permission(WebView& source, const QUrl& origin, Permission permissi
     request.owned = isOwnSite(origin, *owner);
     request.onScreen = isOnScreen(source);
     request.permission = permission;
-    m_permissions->request(request, std::move(answer));
+    return request;
 }
 
 void HubApp::onQuestionRefused(const QString& id, const QWidget* window)
@@ -423,6 +487,7 @@ void HubApp::notification(WebView& source, WebNotification notification)
         ++m_attention[id].unseenAlerts;
         updateAttention();
     }
+    m_pace->hasNews(source);
     const ToastThrottle::Verdict verdict = m_throttle.offer(id, monotonicMs());
     if (verdict == ToastThrottle::Verdict::Ignored) { return; }
     if (verdict == ToastThrottle::Verdict::Folded)
@@ -472,10 +537,20 @@ void HubApp::showFoldedToasts()
 
 // --------------------------------------------------------------------------------------------------------- downloads
 
-QString HubApp::downloadPath(WebView& source, const QString& suggestedName)
+QString HubApp::downloadPath(WebView& source, const QString& suggestedName, const DownloadOrigin& from)
 {
     const QString id = serviceIdFor(source);
-    if (m_closing || !service(id)) { return {}; }
+    const Service* const owner = service(id);
+    if (m_closing || !owner) { return {}; }
+    const QUrl origin = originOfFile(from.url);
+    const QString site = format::shortHost(origin);
+    if (const QString sender = senderOf(origin, isOwnSite(origin, *owner)); !m_downloadGate.admit(id, sender, from.isUnasked, monotonicMs()))
+    {
+        HeldFile file { sender, site, {} };
+        if (from.again) { file.answer = [again = from.again](bool yes) { if (yes) { again(); } }; }
+        holdDownload(source, *owner, std::move(file));
+        return {};
+    }
     const QPointer<HubApp> self(this);
     const QPointer<WebView> page(&source);
     // Held like an open window: the app must not fall asleep under a Save As box or a running download.
@@ -494,9 +569,78 @@ QString HubApp::downloadPath(WebView& source, const QString& suggestedName)
         m_manager->popupClosed(id);
         return {};
     }
-    m_running.append({ path, id, page });
+    m_running.append({ path, id, page, site });
     connect(page, &QObject::destroyed, this, &HubApp::dropLostDownloads, Qt::UniqueConnection);
     return path;
+}
+
+void HubApp::moreDownloads(WebView& source, const QUrl& origin, std::function<void(bool)> answer)
+{
+    const Service* const owner = service(serviceIdFor(source));
+    if (m_closing || !owner) { answer(false); return; }
+    // Several files after one click look the same to Edge, so the app itself is not asked about.
+    const QString sender = senderOf(origin, isOwnSite(origin, *owner));
+    if (sender.isEmpty() || m_downloadGate.isAllowed(owner->id, sender)) { answer(true); return; }
+    holdDownload(source, *owner, { sender, format::shortHost(origin), std::move(answer) });
+}
+
+void HubApp::holdDownload(const WebView& source, const Service& owner, HeldFile file)
+{
+    Held& held = m_held[owner.id];
+    held.isMissed = true;                                   // Until it is said, see below.
+    const bool isOwn = file.sender.isEmpty();
+    const auto waiting = std::ranges::count_if(held.files, [isOwn](const HeldFile& one) { return one.sender.isEmpty() == isOwn; });
+    if (waiting < MaxHeldDownloads) { held.files.append(std::move(file)); }
+    else if (file.answer) { file.answer(false); }
+    // One that is not on screen says it when it is.
+    if (isOnScreen(source)) { offerHeldDownloads(owner); }
+}
+
+void HubApp::offerHeldDownloads(const Service& owner)
+{
+    const auto held = m_held.find(owner.id);
+    if (held == m_held.end()) { return; }
+    const QWidget* const window = hostWindow();
+    held->isMissed = !window || !window->isActiveWindow();
+    const qint64 now = monotonicMs();
+    QStringList offered;
+    for (const HeldFile& file : std::as_const(held->files))
+    {
+        const QString& sender = file.sender;
+        if (offered.contains(sender)) { continue; }
+        offered.append(sender);
+        if (now < std::exchange(held->quietUntil[sender], now + RefusedQuietMs)) { continue; }
+        // A stranger who has worn out our patience does not silence the app itself.
+        if (!m_refusedNotices.take(sender.isEmpty() ? owner.id + "/own"_L1 : owner.id, now)) { continue; }
+        showStatus(words::moreFiles(owner.name, file.site), Tone::Info, { u"Save"_s, [this, id = owner.id, sender]() { saveHeldDownloads(id, sender); } });
+    }
+}
+
+void HubApp::saveHeldDownloads(const QString& id, const QString& sender)
+{
+    const auto held = m_held.find(id);
+    const Service* const owner = service(id);
+    if (held == m_held.end() || !owner) { return; }         // The page has gone on meanwhile.
+    const QString name = owner->name;
+    QList<HeldFile> wanted;
+    held->files.removeIf([&](const HeldFile& file)
+    {
+        if (file.sender != sender) { return false; }
+        wanted.append(file);
+        return true;
+    });
+    if (wanted.isEmpty()) { return; }
+    m_downloadGate.allow(id, sender);
+    for (const HeldFile& file : std::as_const(wanted)) { if (file.answer) { file.answer(true); } }
+    const bool isLost = std::ranges::any_of(wanted, [](const HeldFile& file) { return !file.answer; });
+    if (isLost) { showStatus(u"%1 may save files now. Repeat what you did there."_s.arg(name)); }
+}
+
+void HubApp::dropHeldDownloads(const QString& id)
+{
+    m_downloadGate.newPage(id);
+    const Held gone = m_held.take(id);
+    for (const HeldFile& file : gone.files) { if (file.answer) { file.answer(false); } }
 }
 
 void HubApp::dropLostDownloads()
@@ -525,6 +669,7 @@ void HubApp::downloadFinished(WebView& source, const QString& path, bool ok, Dow
     const auto known = std::find_if(m_running.begin(), m_running.end(), [&](const Download& one) { return one.path == path; });
     if (known == m_running.end()) { return; }
     const QString id = known->serviceId;
+    const QString site = known->site;
     m_running.erase(known);
     if (m_closing) { return; }
     m_manager->popupClosed(id);
@@ -540,8 +685,8 @@ void HubApp::downloadFinished(WebView& source, const QString& path, bool ok, Dow
         showToast({ {}, {}, u"Download failed"_s, why.isEmpty() ? name : name + u'\n' + why, false, {}, {} }, true);
         return;
     }
-    showStatus(u"Downloaded %1."_s.arg(name));
-    showToast({ {}, {}, u"Download complete"_s, name + u"\nClick to show it in its folder."_s, false,
+    showStatus(words::downloaded(name, site));
+    showToast({ {}, {}, u"Download complete"_s, words::savedFile(name, site), false,
                 [this, path]() { revealInFolder(path, this); }, {} }, true);
 }
 

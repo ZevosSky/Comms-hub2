@@ -177,6 +177,7 @@ public:
         connect(m_engine.get(), &Engine::outdated, this, &Engine::outdated);
     }
     QString description() const override { return m_engine->description(); }
+    bool lacksFixes() const override { return m_engine->lacksFixes(); }
     std::unique_ptr<WebView> createView(const Service& service, WebViewDelegate& delegate) override
     {
         std::unique_ptr<WebView> view = m_engine->createView(service, delegate);
@@ -186,11 +187,13 @@ public:
     }
     void releaseProfile(const QString& id) override { m_engine->releaseProfile(id); }
     void deleteProfileData(const QString& id, std::function<void(bool)> done) override { m_engine->deleteProfileData(id, std::move(done)); }
+    bool canSlowPages() const override { return m_engine->canSlowPages(); }
+    void forgetSession(const QString& id) override { m_engine->forgetSession(id); }
+    void writeSignIns(std::function<void()> done) override { m_engine->writeSignIns(std::move(done)); }
     bool reportsOrphanedDownloads() const override { return m_engine->reportsOrphanedDownloads(); }
     QList<qint64> sharedProcessIds() const override { return m_engine->sharedProcessIds(); }
     bool isOutdated() const override { return m_engine->isOutdated(); }
     void restart() override { m_engine->restart(); }
-    void screensChanged() override { m_engine->screensChanged(); }
 
 private:
     std::unique_ptr<Engine> m_engine;

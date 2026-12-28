@@ -159,7 +159,7 @@ void checkWindows(const HubApp& hub, const State& state, Notes& notes)
         notes.check(state.windows.contains("strip"_L1) == state.windows.contains("bubble"_L1), "mode", u"Only one of the dock's two windows is on the screen"_s);
     }
 
-    static const QSet<QString> known { u"main"_s, u"strip"_s, u"bubble"_s, u"trigger"_s, u"edge"_s, u"dialog"_s, u"box"_s, u"menu"_s, u"pop-out"_s, u"file dialog"_s, u"full screen"_s, u"developer tools"_s };
+    static const QSet<QString> known { u"main"_s, u"strip"_s, u"bubble"_s, u"trigger"_s, u"trigger below the strip"_s, u"edge"_s, u"dialog"_s, u"box"_s, u"menu"_s, u"pop-out"_s, u"file dialog"_s, u"full screen"_s, u"developer tools"_s };
     const QScreen* const primary = QGuiApplication::primaryScreen();
     for (const QWidget* window : windowsOnScreen())
     {

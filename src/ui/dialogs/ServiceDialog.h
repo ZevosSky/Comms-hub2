@@ -15,6 +15,7 @@
 #include <QDeadlineTimer>
 
 #include <memory>
+#include <optional>
 
 namespace hub
 {
@@ -33,6 +34,7 @@ public:
     void render(const HubSnapshot& snapshot);
 
 protected:
+    bool eventFilter(QObject* watched, QEvent* event) override; ///< Of what has the keyboard just after a step.
     void mousePressEvent(QMouseEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;
 
@@ -54,6 +56,7 @@ private:
     Service m_original;                                     ///< Empty id: a new app.
     AppPicker m_picker;
     AppForm m_form;
+    std::optional<picker::Row> m_begun;                     ///< What m_form was begun with: picked again, it goes on where it was left.
     bool m_nameTouched = false;
     bool m_addressTouched = false;
     QDeadlineTimer m_settling;                              ///< Just after a step: the second click of a double click means nothing here.

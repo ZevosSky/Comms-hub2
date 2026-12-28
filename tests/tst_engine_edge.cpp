@@ -1,0 +1,574 @@
+/**
+ * @file tst_engine_edge.cpp
+ * @brief What the app still does to an object of Edge's that has come to its end: nothing in the event that says so, and to a page
+ *        that went with its browser nothing at all but to close it. Edge's part is played here, so it needs no engine and no page.
+ *        A real Edge has stopped the whole program over a frame that was treated otherwise.
+ */
+#ifdef _WIN32
+#include "boxes/Box.h"
+#include "engine/webview2/WebView2ProfileEraser.h"
+#include "engine/webview2/WebView2View.h"
+#endif
+
+#include <QTemporaryDir>
+#include <QTest>
+
+using namespace Qt::StringLiterals;
+
+#ifdef Q_OS_WIN
+
+#include <array>
+#include <cstring>
+#include <cwchar>
+#include <map>
+#include <set>
+#include <type_traits>
+
+namespace
+{
+
+using namespace hub;
+using namespace hub::webview2;
+
+/**
+ * Plays any object of Edge's. It is every interface that it is asked for, which works because those of one object only ever add
+ * to each other. A call that the test says nothing about gets `otherwise`. It counts its references, and belongs to the test.
+ */
+class Fake
+{
+public:
+    explicit Fake(HRESULT otherwise = E_NOTIMPL) : m_table(s_table.data()), m_otherwise(otherwise) {}
+    Fake(const Fake&) = delete;
+    Fake& operator=(const Fake&) = delete;
+
+    template <class Interface>
+    Interface* as() { return reinterpret_cast<Interface*>(this); }
+
+    /** `body` answers this call. */
+    template <class Interface, class... Args>
+    void on(HRESULT (STDMETHODCALLTYPE Interface::*method)(Args...), std::type_identity_t<std::function<HRESULT(Args...)>> body)
+    {
+        static_assert(sizeof...(Args) <= std::tuple_size_v<Given>);
+        m_bodies[placeOf(method)] = [body = std::move(body)](const Given& given)
+        {
+            const auto call = [&]<std::size_t... At>(std::index_sequence<At...>) { return body(read<Args>(std::get<At>(given))...); };
+            return call(std::index_sequence_for<Args...>());
+        };
+    }
+    template <class Interface, class Value>
+    void gives(HRESULT (STDMETHODCALLTYPE Interface::*getter)(Value*), std::type_identity_t<Value> value)
+    {
+        on(getter, [value](Value* out) { *out = value; return S_OK; });
+    }
+    template <class Interface, class Object>
+    void gives(HRESULT (STDMETHODCALLTYPE Interface::*getter)(Object**), Fake& object)
+    {
+        on(getter, [&object](Object** out) { ++object.m_references; *out = object.as<Object>(); return S_OK; });
+    }
+    template <class Interface>
+    void gives(HRESULT (STDMETHODCALLTYPE Interface::*getter)(LPWSTR*), const wchar_t* text)
+    {
+        on(getter, [text](LPWSTR* out)
+        {
+            const std::size_t bytes = (std::wcslen(text) + 1) * sizeof(wchar_t);
+            *out = static_cast<LPWSTR>(CoTaskMemAlloc(bytes));
+            std::memcpy(*out, text, bytes);
+            return S_OK;
+        });
+    }
+    /** `handler` is what the app wants to hear this event with. */
+    template <class Interface, class Handler>
+    void tells(HRESULT (STDMETHODCALLTYPE Interface::*add)(Handler*, EventRegistrationToken*), ComPtr<Handler>& handler)
+    {
+        on(add, [&handler](Handler* given, EventRegistrationToken*) { handler = ComPtr<Handler>(given); return S_OK; });
+    }
+
+    /** From here on every call is counted. */
+    void watch() { m_calls.clear(); }
+    int calls() const { return static_cast<int>(m_calls.size()); }
+    template <class Interface, class... Args>
+    int calls(HRESULT (STDMETHODCALLTYPE Interface::*method)(Args...)) const { return static_cast<int>(m_calls.count(placeOf(method))); }
+    bool isHeld() const { return m_references > 0; }
+
+private:
+    using Given = std::array<void*, 3>;
+    using Entry = HRESULT (STDMETHODCALLTYPE*)(Fake*, void*, void*, void*);
+
+    /** Windows passes the first arguments in registers whatever their number, and here all are as small as a pointer. */
+    template <std::size_t Place>
+    static HRESULT STDMETHODCALLTYPE entry(Fake* self, void* first, void* second, void* third)
+    {
+        return self->called(Place, { first, second, third });
+    }
+    template <std::size_t... Place>
+    static constexpr std::array<Entry, sizeof...(Place)> tableOf(std::index_sequence<Place...>) { return { &entry<Place>... }; }
+
+    template <class Value>
+    static Value read(void* given)
+    {
+        static_assert(sizeof(Value) <= sizeof(given));
+        Value value {};
+        std::memcpy(&value, &given, sizeof(value));
+        return value;
+    }
+
+    /** Where this method is in the table. Told by the call itself, since compilers differ in what such a pointer holds. */
+    template <class Interface, class... Args>
+    static std::size_t placeOf(HRESULT (STDMETHODCALLTYPE Interface::*method)(Args...))
+    {
+        Fake probe;
+        (probe.as<Interface>()->*method)(Args {}...);
+        return *probe.m_calls.cbegin();
+    }
+
+    HRESULT called(std::size_t place, const Given& given)
+    {
+        switch (place)
+        {
+        case 0: // QueryInterface()
+            ++m_references;
+            *static_cast<void**>(given.at(1)) = this;
+            return S_OK;
+        case 1: return ++m_references;
+        case 2: return --m_references;
+        default: break;
+        }
+        m_calls.insert(place);
+        const auto body = m_bodies.find(place);
+        return body == m_bodies.end() ? m_otherwise : body->second(given);
+    }
+
+    static const std::array<Entry, 200> s_table;
+
+    const void* const m_table; ///< First, where every COM object has it.
+    const HRESULT m_otherwise;
+    LONG m_references = 0;
+    std::multiset<std::size_t> m_calls;
+    std::map<std::size_t, std::function<HRESULT(const Given&)>> m_bodies;
+};
+
+const std::array<Fake::Entry, 200> Fake::s_table = Fake::tableOf(std::make_index_sequence<200>());
+
+/** Keeps the page waiting for its answers. */
+class Delegate final : public WebViewDelegate
+{
+public:
+    void newWindow(WebView&, std::shared_ptr<NewWindowRequest>) override {}
+    void permission(WebView&, const QUrl&, Permission, std::function<void(bool)> answer) override { answers.push_back(std::move(answer)); }
+    QString screenAsker(WebView&, const QUrl&) override { return {}; }
+    void screenChosen(WebView&) override {}
+    void notification(WebView&, WebNotification) override {}
+    void externalLink(WebView&, const QUrl&, bool) override {}
+    bool allowNavigation(WebView&, const QUrl&, bool) override { return true; }
+    QString downloadPath(WebView&, const QString& name, const DownloadOrigin&) override { return name; }
+    void moreDownloads(WebView&, const QUrl&, std::function<void(bool)> answer) override { answer(true); }
+    void downloadFinished(WebView&, const QString&, bool, DownloadProblem) override {}
+    void closeRequested(WebView&) override {}
+    bool keyPressed(WebView&, int, Qt::KeyboardModifiers, bool) override { return false; }
+
+    std::vector<std::function<void(bool)>> answers;
+};
+
+constexpr auto Profile = L"app-edge";
+constexpr auto Address = L"https://edge.invalid/";
+
+/** A browser with one page. That has a frame, a notification and a download, and waits for a permission and for the answer to a box. */
+struct Edge
+{
+    Edge()
+    {
+        s_edge = this;
+        environment.gives(&ICoreWebView2Environment10::CreateCoreWebView2ControllerOptions, options);
+        options.gives(&ICoreWebView2ControllerOptions::get_ProfileName, Profile);
+        environment.on(&ICoreWebView2Environment10::CreateCoreWebView2ControllerWithOptions,
+                       [this](HWND, ICoreWebView2ControllerOptions*, ICoreWebView2CreateCoreWebView2ControllerCompletedHandler* made)
+                       { return made->Invoke(S_OK, controller.as<ICoreWebView2Controller>()); });
+        controller.gives(&ICoreWebView2Controller::get_CoreWebView2, page);
+        controller.on(&ICoreWebView2Controller::Close, [this] { wasClosedInEvent = wasClosedInEvent || isInEvent; return S_OK; });
+        page.gives(&ICoreWebView2::get_Settings, settings);
+        page.gives(&ICoreWebView2_13::get_Profile, profile);
+        profile.gives(&ICoreWebView2Profile::get_ProfileName, Profile);
+        page.tells(&ICoreWebView2::add_ProcessFailed, processFailed);
+        page.tells(&ICoreWebView2::add_PermissionRequested, permissionRequested);
+        page.tells(&ICoreWebView2::add_ScriptDialogOpening, scriptDialogOpening);
+        page.tells(&ICoreWebView2_4::add_FrameCreated, frameCreated);
+        page.tells(&ICoreWebView2_4::add_DownloadStarting, downloadStarting);
+        page.tells(&ICoreWebView2_24::add_NotificationReceived, notificationReceived);
+        page.tells(&ICoreWebView2::add_NavigationStarting, navigationStarting);
+        page.on(&ICoreWebView2::CallDevToolsProtocolMethod, [this](LPCWSTR method, LPCWSTR with, ICoreWebView2CallDevToolsProtocolMethodCompletedHandler* waits)
+        {
+            sent.append(QString::fromWCharArray(method) + u' ' + QString::fromWCharArray(with));
+            unanswered.emplace_back(waits);
+            return S_OK;
+        });
+        profile.tells(&ICoreWebView2Profile8::add_Deleted, profileDeleted);
+        profile.on(&ICoreWebView2Profile8::Delete, [] { return S_OK; });
+
+        newFrame.gives(&ICoreWebView2FrameCreatedEventArgs::get_Frame, frame);
+        frame.tells(&ICoreWebView2Frame::add_Destroyed, frameDestroyed);
+        newNotification.on(&ICoreWebView2NotificationReceivedEventArgs::put_Handled, [](BOOL) { return S_OK; });
+        newNotification.gives(&ICoreWebView2NotificationReceivedEventArgs::get_Notification, notification);
+        newDownload.gives(&ICoreWebView2DownloadStartingEventArgs::get_DownloadOperation, download);
+        newDownload.gives(&ICoreWebView2DownloadStartingEventArgs::get_ResultFilePath, L"C:\\file.txt");
+        newDownload.gives(&ICoreWebView2DownloadStartingEventArgs::GetDeferral, downloadWaits);
+        newDownload.on(&ICoreWebView2DownloadStartingEventArgs::put_ResultFilePath, [](LPCWSTR) { return S_OK; });
+        download.gives(&ICoreWebView2DownloadOperation::get_State, COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS);
+        download.on(&ICoreWebView2DownloadOperation::add_StateChanged, [](auto*...) { return S_OK; });
+        question.gives(&ICoreWebView2PermissionRequestedEventArgs::get_Uri, Address);
+        question.gives(&ICoreWebView2PermissionRequestedEventArgs::get_PermissionKind, COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ);
+        question.gives(&ICoreWebView2PermissionRequestedEventArgs::GetDeferral, questionWaits);
+        box.gives(&ICoreWebView2ScriptDialogOpeningEventArgs::get_Uri, Address);
+        box.gives(&ICoreWebView2ScriptDialogOpeningEventArgs::get_Kind, COREWEBVIEW2_SCRIPT_DIALOG_KIND_CONFIRM);
+        box.gives(&ICoreWebView2ScriptDialogOpeningEventArgs::GetDeferral, boxWaits);
+    }
+
+    static LoaderApi loader()
+    {
+        LoaderApi api;
+        api.createEnvironment = [](PCWSTR, PCWSTR, ICoreWebView2EnvironmentOptions*,
+                                   ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler* made)
+        { return made->Invoke(S_OK, s_edge->environment.as<ICoreWebView2Environment>()); };
+        return api;
+    }
+
+    void pageAsks()
+    {
+        ICoreWebView2* const sender = page.as<ICoreWebView2>();
+        frameCreated->Invoke(sender, newFrame.as<ICoreWebView2FrameCreatedEventArgs>());
+        notificationReceived->Invoke(sender, newNotification.as<ICoreWebView2NotificationReceivedEventArgs>());
+        downloadStarting->Invoke(sender, newDownload.as<ICoreWebView2DownloadStartingEventArgs>());
+        permissionRequested->Invoke(sender, question.as<ICoreWebView2PermissionRequestedEventArgs>());
+        scriptDialogOpening->Invoke(sender, box.as<ICoreWebView2ScriptDialogOpeningEventArgs>());
+    }
+
+    void processEnds(COREWEBVIEW2_PROCESS_FAILED_KIND kind)
+    {
+        Fake args;
+        args.gives(&ICoreWebView2ProcessFailedEventArgs::get_ProcessFailedKind, kind);
+        event([&] { processFailed->Invoke(page.as<ICoreWebView2>(), args.as<ICoreWebView2ProcessFailedEventArgs>()); });
+    }
+
+    /** Whether the page may go there. `form`: with one that it sends. */
+    bool mayGo(COREWEBVIEW2_NAVIGATION_KIND kind, bool form)
+    {
+        Fake args;
+        Fake headers;
+        args.gives(&ICoreWebView2NavigationStartingEventArgs::get_Uri, Address);
+        args.gives(&ICoreWebView2NavigationStartingEventArgs3::get_NavigationKind, kind);
+        args.gives(&ICoreWebView2NavigationStartingEventArgs::get_RequestHeaders, headers);
+        headers.on(&ICoreWebView2HttpRequestHeaders::Contains, [form](LPCWSTR name, BOOL* found)
+        {
+            *found = form && std::wcscmp(name, L"Content-Type") == 0;
+            return S_OK;
+        });
+        event([&] { navigationStarting->Invoke(page.as<ICoreWebView2>(), args.as<ICoreWebView2NavigationStartingEventArgs>()); });
+        return args.calls(&ICoreWebView2NavigationStartingEventArgs::put_Cancel) == 0;
+    }
+
+    /** To what the app has asked over DevTools. */
+    void answer(HRESULT result)
+    {
+        for (const auto& waits : std::exchange(unanswered, {})) { event([&] { waits->Invoke(result, L"{}"); }); }
+    }
+
+    void event(const std::function<void()>& tell)
+    {
+        isInEvent = true;
+        tell();
+        isInEvent = false;
+    }
+
+    std::vector<Fake*> ofThePage()
+    {
+        return { &controller, &page, &profile, &frame, &notification, &download, &downloadWaits, &question, &questionWaits, &box, &boxWaits };
+    }
+    int calls()
+    {
+        int sum = 0;
+        for (const Fake* const one : ofThePage()) { sum += one->calls(); }
+        return sum;
+    }
+
+    static inline Edge* s_edge = nullptr;
+
+    Fake environment;
+    Fake options { S_OK };
+    Fake controller;
+    Fake page;
+    Fake settings { S_OK };
+    Fake profile;
+    Fake newFrame;
+    Fake frame;
+    Fake newNotification;
+    Fake notification;
+    Fake newDownload;
+    Fake download;
+    Fake downloadWaits;
+    Fake question;
+    Fake questionWaits;
+    Fake box;
+    Fake boxWaits;
+    ComPtr<ICoreWebView2NavigationStartingEventHandler> navigationStarting;
+    ComPtr<ICoreWebView2ProcessFailedEventHandler> processFailed;
+    ComPtr<ICoreWebView2PermissionRequestedEventHandler> permissionRequested;
+    ComPtr<ICoreWebView2ScriptDialogOpeningEventHandler> scriptDialogOpening;
+    ComPtr<ICoreWebView2FrameCreatedEventHandler> frameCreated;
+    ComPtr<ICoreWebView2FrameDestroyedEventHandler> frameDestroyed;
+    ComPtr<ICoreWebView2NotificationReceivedEventHandler> notificationReceived;
+    ComPtr<ICoreWebView2DownloadStartingEventHandler> downloadStarting;
+    ComPtr<ICoreWebView2ProfileDeletedEventHandler> profileDeleted;
+    std::vector<ComPtr<ICoreWebView2CallDevToolsProtocolMethodCompletedHandler>> unanswered;
+    QStringList sent; ///< Over DevTools.
+    bool isInEvent = false;
+    bool wasClosedInEvent = false;
+};
+
+} // namespace
+
+#endif
+
+class TestEdge : public QObject
+{
+    Q_OBJECT
+
+private slots:
+    void initTestCase();
+    void frameEnds();
+    void pageClosesItsNotification();
+    void notificationIsReportedOnce();
+    void pageEnds_data();
+    void pageEnds();
+    void aReloadSendsNoFormUnasked();
+    void profileIsDeleted();
+};
+
+void TestEdge::initTestCase()
+{
+#ifndef Q_OS_WIN
+    QSKIP("Only WebView2 has these objects.");
+#endif
+}
+
+void TestEdge::frameEnds()
+{
+#ifdef Q_OS_WIN
+    Fake ended;
+    Fake left;
+    ComPtr<ICoreWebView2FrameDestroyedEventHandler> handler;
+    ended.tells(&ICoreWebView2Frame::add_Destroyed, handler);
+    left.on(&ICoreWebView2Frame::add_Destroyed, [](auto*...) { return S_OK; });
+    GuestFrames frames;
+    frames.add(ended.as<ICoreWebView2Frame>());
+    frames.add(left.as<ICoreWebView2Frame>());
+    QVERIFY(handler && ended.isHeld() && left.isHeld());
+
+    ended.watch();
+    left.watch();
+    handler->Invoke(ended.as<ICoreWebView2Frame>(), nullptr);
+    QVERIFY(ended.isHeld());
+    QTRY_VERIFY(!ended.isHeld());
+    QVERIFY(left.isHeld());
+    frames.clear();
+    QVERIFY(!left.isHeld());
+    QCOMPARE(ended.calls() + left.calls(), 0);
+#endif
+}
+
+void TestEdge::pageClosesItsNotification()
+{
+#ifdef Q_OS_WIN
+    Fake first;
+    Fake second;
+    ComPtr<ICoreWebView2NotificationCloseRequestedEventHandler> handler;
+    first.tells(&ICoreWebView2Notification::add_CloseRequested, handler);
+    NotificationList shown;
+    const WebNotification known = shown.take(first.as<ICoreWebView2Notification>(), {});
+    QVERIFY(handler);
+
+    first.watch();
+    handler->Invoke(first.as<ICoreWebView2Notification>(), nullptr);
+    QVERIFY(first.isHeld());
+    known.click(); // The toast may still be on the screen.
+    known.close();
+    shown.take(second.as<ICoreWebView2Notification>(), {});
+    QVERIFY(!first.isHeld());
+    QCOMPARE(first.calls(), 0); // Edge knows.
+
+    second.watch();
+    shown.forget(); // The browser has gone.
+    QVERIFY(!second.isHeld());
+    QCOMPARE(second.calls(), 0);
+#endif
+}
+
+void TestEdge::notificationIsReportedOnce()
+{
+#ifdef Q_OS_WIN
+    Fake clicked;
+    Fake open;
+    {
+        NotificationList shown;
+        const WebNotification known = shown.take(clicked.as<ICoreWebView2Notification>(), {});
+        known.click();
+        known.click();
+        known.close();
+        shown.take(open.as<ICoreWebView2Notification>(), {});
+    }
+    QCOMPARE(clicked.calls(&ICoreWebView2Notification::ReportClicked), 1);
+    QCOMPARE(clicked.calls(&ICoreWebView2Notification::ReportClosed), 1);
+    QCOMPARE(open.calls(&ICoreWebView2Notification::ReportClosed), 1); // With its page.
+    QVERIFY(!clicked.isHeld() && !open.isHeld());
+#endif
+}
+
+void TestEdge::pageEnds_data()
+{
+#ifdef Q_OS_WIN
+    using Kinds = QList<COREWEBVIEW2_PROCESS_FAILED_KIND>;
+    constexpr auto Own = COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED;
+    constexpr auto Browser = COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED;
+    QTest::addColumn<Kinds>("processes");
+    QTest::addColumn<bool>("atOnce"); // The view goes before it can say anything.
+    QTest::newRow("with its view") << Kinds {} << true;
+    QTest::newRow("with its own process") << Kinds { Own } << false;
+    QTest::newRow("with its browser") << Kinds { Browser } << false;
+    QTest::newRow("with its own process and then its browser") << Kinds { Own, Browser } << false;
+    QTest::newRow("with its browser, and at once its view") << Kinds { Browser } << true;
+#endif
+}
+
+void TestEdge::pageEnds()
+{
+#ifdef Q_OS_WIN
+    QFETCH(QList<COREWEBVIEW2_PROCESS_FAILED_KIND>, processes);
+    QFETCH(bool, atOnce);
+    const bool isLost = processes.contains(COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED);
+    QTemporaryDir folder;
+    Edge edge;
+    Delegate delegate;
+    auto runtime = std::make_shared<Runtime>(Edge::loader(), folder.path());
+    Service service;
+    service.name = u"Edge"_s;
+    auto view = std::make_unique<View>(runtime, QString::fromWCharArray(Profile), service, delegate);
+    int told = 0;
+    connect(view.get(), &WebView::rendererGone, this, [&told] { ++told; });
+    view->widget()->show(); // Or its box would be answered at once.
+    view->load(QUrl(QString::fromWCharArray(Address)));
+    QTRY_COMPARE(edge.page.calls(&ICoreWebView2::Navigate), 1);
+    edge.pageAsks();
+    view->queryGuestState(true, 2000, [](const GuestState&) {});
+    QTRY_COMPARE(edge.downloadWaits.calls(&ICoreWebView2Deferral::Complete), 1);
+    QTRY_VERIFY(!delegate.answers.empty());
+    QCoreApplication::processEvents();
+    QCOMPARE(edge.questionWaits.calls() + edge.boxWaits.calls(), 0);
+    for (const Fake* const one : { &edge.controller, &edge.page, &edge.frame, &edge.notification, &edge.download, &edge.question, &edge.box })
+    {
+        QVERIFY(one->isHeld());
+    }
+
+    for (Fake* const one : edge.ofThePage()) { one->watch(); }
+    for (const auto process : std::as_const(processes)) { edge.processEnds(process); }
+    if (isLost) { edge.answer(E_FAIL); }
+    QCOMPARE(edge.calls(), 0);
+    if (!atOnce) { QTRY_COMPARE(told, 1); }
+    view.reset();
+    const int answers = isLost ? 0 : 1; // After its browser nobody waits for one.
+    QCOMPARE(edge.questionWaits.calls(&ICoreWebView2Deferral::Complete), answers);
+    QCOMPARE(edge.boxWaits.calls(&ICoreWebView2Deferral::Complete), answers);
+    QCOMPARE(edge.notification.calls(&ICoreWebView2Notification::ReportClosed), answers);
+
+    // After its own process it waits for the next page of its profile.
+    if (processes.isEmpty() || isLost) { QTRY_COMPARE((edge.answer(S_OK), edge.controller.calls(&ICoreWebView2Controller::Close)), 1); }
+    if (isLost) { QCOMPARE(edge.calls(), 1); }
+    runtime.reset();
+    QCOMPARE(edge.controller.calls(&ICoreWebView2Controller::Close), 1);
+    QVERIFY(!edge.wasClosedInEvent);
+    for (const Fake* const one : edge.ofThePage()) { QVERIFY(!one->isHeld()); }
+#endif
+}
+
+/** Edge's own Reload() is never called: it may ask with a box that a page in the background waits for. */
+void TestEdge::aReloadSendsNoFormUnasked()
+{
+#ifdef Q_OS_WIN
+    constexpr auto Again = COREWEBVIEW2_NAVIGATION_KIND_RELOAD;
+    QTemporaryDir folder;
+    Edge edge;
+    edge.page.on(&ICoreWebView2::Navigate, [](LPCWSTR) { return S_OK; });
+    Delegate delegate;
+    const auto runtime = std::make_shared<Runtime>(Edge::loader(), folder.path());
+    View view(runtime, QString::fromWCharArray(Profile), Service {}, delegate);
+    QList<bool> held;
+    connect(&view, &WebView::formHeld, this, [&held](bool bypassCache) { held.append(bypassCache); });
+    view.load(QUrl(QString::fromWCharArray(Address)));
+    QTRY_COMPARE(edge.page.calls(&ICoreWebView2::Navigate), 1);
+    const auto reloads = [&edge] { return edge.sent.filter(u"Page.reload"_s); };
+    QVERIFY(edge.mayGo(COREWEBVIEW2_NAVIGATION_KIND_NEW_DOCUMENT, true)); // The form is sent for the first time.
+
+    view.reload(false);
+    QVERIFY(!edge.mayGo(Again, true));
+    QVERIFY(held.isEmpty());                                // Edge waits while an event runs.
+    QTRY_COMPARE(held, QList<bool> { false });
+    view.reloadWithForm(false);
+    QVERIFY(edge.mayGo(Again, true));
+    view.reload(true);
+    QVERIFY(edge.mayGo(COREWEBVIEW2_NAVIGATION_KIND_NEW_DOCUMENT, true)); // The page was faster with a form of its own.
+    QVERIFY(!edge.mayGo(Again, true));
+    QTRY_COMPARE(held, (QList<bool> { false, true }));
+    QVERIFY(edge.mayGo(Again, true));                       // Not ours, but from Edge's menu or the page itself.
+    view.reload(false);
+    QVERIFY(edge.mayGo(Again, false));
+    QCoreApplication::processEvents();
+    QCOMPARE(held.size(), 2);
+
+    // Whoever stays has ended that reload. One of the page's own, much later, is not taken for it.
+    QWidget window;
+    view.widget()->setParent(&window);
+    view.widget()->show();
+    window.show();
+    view.reload(false);
+    edge.box.gives(&ICoreWebView2ScriptDialogOpeningEventArgs::get_Kind, COREWEBVIEW2_SCRIPT_DIALOG_KIND_BEFOREUNLOAD);
+    edge.event([&] { edge.scriptDialogOpening->Invoke(edge.page.as<ICoreWebView2>(), edge.box.as<ICoreWebView2ScriptDialogOpeningEventArgs>()); });
+    QPointer<Box> stay;
+    QTRY_VERIFY(stay = view.widget()->findChild<Box*>());
+    stay->done(0);
+    QTRY_VERIFY(!stay);
+    QVERIFY(edge.mayGo(Again, true));
+    QCoreApplication::processEvents();
+    QCOMPARE(held.size(), 2);
+    view.widget()->setParent(nullptr);
+
+    const QString plain = u"Page.reload {\"ignoreCache\":false}"_s;
+    QCOMPARE(reloads(), (QStringList { plain, plain, u"Page.reload {\"ignoreCache\":true}"_s, plain, plain }));
+    QCOMPARE(edge.page.calls(&ICoreWebView2::Reload), 0);
+    // Nothing has been answered yet. The keeper of the session may have asked for its cookies after this.
+    edge.unanswered = { edge.unanswered.at(static_cast<std::size_t>(edge.sent.lastIndexOf(plain))) };
+    edge.answer(E_FAIL);                                    // Better than nothing.
+    QCOMPARE(edge.page.calls(&ICoreWebView2::Reload), 1);
+#endif
+}
+
+void TestEdge::profileIsDeleted()
+{
+#ifdef Q_OS_WIN
+    QTemporaryDir folder;
+    Edge edge;
+    const auto runtime = std::make_shared<Runtime>(Edge::loader(), folder.path());
+    int done = 0;
+    const ProfileEraser eraser(runtime, QString::fromWCharArray(Profile), ProfileEraser::Way::Delete,
+                               [&done](bool ok) { done += ok ? 1 : 100; });
+    QTRY_COMPARE(edge.profile.calls(&ICoreWebView2Profile8::Delete), 1);
+
+    for (Fake* const one : edge.ofThePage()) { one->watch(); }
+    edge.event([&] { edge.profileDeleted->Invoke(edge.profile.as<ICoreWebView2Profile>(), nullptr); });
+    QVERIFY(edge.profile.isHeld() && edge.controller.isHeld());
+    QCOMPARE(edge.calls(), 0);
+    QTRY_COMPARE(done, 1);
+    QTRY_VERIFY(!edge.controller.isHeld());
+    QVERIFY(!edge.profile.isHeld());
+    QCOMPARE(edge.calls(), 1); // Its page is closed.
+#endif
+}
+
+QTEST_MAIN(TestEdge)
+#include "tst_engine_edge.moc"

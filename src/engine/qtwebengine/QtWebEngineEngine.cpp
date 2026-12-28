@@ -5,16 +5,19 @@
 #include "engine/qtwebengine/QtWebEngineEngine.h"
 
 #include "core/ConfigStore.h"
+#include "core/EngineAge.h"
 #include "engine/qtwebengine/LivePage.h"
 #include "engine/qtwebengine/Processes.h"
 #include "engine/qtwebengine/ProfileHost.h"
 #include "engine/qtwebengine/QtWebView.h"
+#include "platform/OwnMemory.h"
 
 #include <QCryptographicHash>
 #include <QDir>
 #include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
+#include <QQuickWindow>
 #include <QRegularExpression>
 #include <QThread>
 #include <QUuid>
@@ -25,6 +28,9 @@
 
 #ifdef __GLIBC__
 #include <malloc.h>
+#endif
+#ifdef Q_OS_UNIX
+#include <unistd.h>
 #endif
 
 using namespace Qt::StringLiterals;
@@ -45,6 +51,8 @@ constexpr int LateWritesMs = 500;
  */
 constexpr int LeavingMs = 100;
 constexpr int TrimMs = 3000;
+/** Nobody says when the cookies are written. It took less than 60 ms. */
+constexpr int WriteMs = 250;
 /** At the end of the program: how long a print that is under way may take. */
 constexpr int LastPrintMs = 10000;
 
@@ -56,9 +64,31 @@ QString folderName(const QString& id)
     return "id-"_L1 + QString::fromLatin1(QCryptographicHash::hash(id.toUtf8(), QCryptographicHash::Sha256).toHex());
 }
 
+bool isOurs(const QString& path)
+{
+#ifdef Q_OS_UNIX
+    return QFileInfo(path).ownerId() == ::geteuid();
+#else
+    Q_UNUSED(path)
+    return true;
+#endif
+}
+
+/** False when there is none that is ours. Some disks have no access rights: AppPaths::prepare() has told the user. */
 bool makePrivateFolder(const QString& path)
 {
-    return QDir().mkpath(path) && QFile::setPermissions(path, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+    if (!QDir().mkpath(path) || !isOurs(path)) { return false; }
+    QFile::setPermissions(path, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+    return true;
+}
+
+/** What bears the mark is deleted at the next start, if not before. */
+void markForDeletion(const QString& path)
+{
+    const QDir folder(path);
+    if (!folder.exists()) { return; }
+    QFile mark(folder.filePath(DeleteMark));
+    if (!mark.open(QIODevice::WriteOnly)) { qWarning("Comms Hub could not mark a profile for deletion."); }
 }
 
 /** For the worker thread. Chromium's own threads may write a last file just then, so once is not always enough. */
@@ -93,11 +123,11 @@ std::unique_ptr<Engine> Engine::create(const EngineOptions& options, QString* er
     {
         return fail(u"The folder for sign-in data could not be created: %1"_s.arg(root));
     }
-    return std::make_unique<QtWebEngineEngine>(root, QString::fromUtf8(script.readAll()));
+    return std::make_unique<QtWebEngineEngine>(root, QString::fromUtf8(script.readAll()), options.goesOn);
 }
 
-QtWebEngineEngine::QtWebEngineEngine(const QString& profileRoot, const QString& guestScript)
-    : m_root(profileRoot), m_guestScript(guestScript)
+QtWebEngineEngine::QtWebEngineEngine(const QString& profileRoot, const QString& guestScript, bool goesOn)
+    : m_root(profileRoot), m_guestScript(guestScript), m_goesOn(goesOn)
 {
     m_disk.setMaxThreadCount(1);
     emptyTrash(); // Left behind when the app was closed during a removal.
@@ -110,6 +140,16 @@ QtWebEngineEngine::QtWebEngineEngine(const QString& profileRoot, const QString& 
 }
 
 QtWebEngineEngine::~QtWebEngineEngine()
+{
+    clearStartEnvironment(); // When there never was a page: this process may become the next Comms Hub.
+    waitForPages();
+    m_quitting.release();
+    m_disk.waitForDone();
+    // Now and then Chromium writes the index of a cache long after its profile has gone. The next start takes it away.
+    for (const QString& id : std::as_const(m_removed)) { markForDeletion(m_root + u'/' + folderName(id)); }
+}
+
+void QtWebEngineEngine::waitForPages()
 {
     const bool inUse = std::ranges::any_of(m_slots, [](const auto& entry) { return entry.second.leaving > 0 || entry.second.host.use_count() > 1; });
     if (!inUse) { return; }
@@ -128,10 +168,16 @@ QtWebEngineEngine::~QtWebEngineEngine()
     loop.exec(QEventLoop::ExcludeUserInputEvents);
 }
 
-QString QtWebEngineEngine::description() const
+QString Engine::installed()
 {
     return u"Qt WebEngine %1 (Chromium %2, security fixes up to %3)"_s.arg(QLatin1StringView(qWebEngineVersion()),
         QLatin1StringView(qWebEngineChromiumVersion()), QLatin1StringView(qWebEngineChromiumSecurityPatchVersion()));
+}
+
+bool QtWebEngineEngine::lacksFixes() const
+{
+    return lacksSecurityFixes(QString::fromLatin1(qWebEngineChromiumSecurityPatchVersion()), QStringLiteral(COMMSHUB_ENGINE_FIXES),
+                              QDate::fromString(QStringLiteral(COMMSHUB_ENGINE_BUILT), Qt::ISODate), QDate::currentDate());
 }
 
 int QtWebEngineEngine::liveProfiles() const
@@ -139,6 +185,11 @@ int QtWebEngineEngine::liveProfiles() const
     int alive = 0;
     for (const auto& [id, slot] : m_slots) { alive += slot.host ? 1 : 0; }
     return alive;
+}
+
+QString QtWebEngineEngine::drawing() const
+{
+    return QQuickWindow::sceneGraphBackend() == "software"_L1 ? u"without a graphics card"_s : u"with OpenGL"_s;
 }
 
 std::shared_ptr<ProfileHost> QtWebEngineEngine::hostFor(const QString& id)
@@ -149,10 +200,19 @@ std::shared_ptr<ProfileHost> QtWebEngineEngine::hostFor(const QString& id)
     if (slot.host) { return slot.host; }
 
     const QString folder = m_root + u'/' + folderName(id);
-    makePrivateFolder(folder);
-    slot.host = ProfileHost::open(folderName(id), folder, m_guestScript, !m_seen.contains(id));
+    // Whoever puts his own folder in the place of ours while the program runs would get every sign-in that follows.
+    if (!isOurs(m_root) || !makePrivateFolder(folder))
+    {
+        qWarning("Comms Hub does not use a folder for sign-in data that is not its own.");
+        m_slots.erase(id);
+        return nullptr;
+    }
+    // Not everything could be deleted, and now somebody may sign in here anew.
+    QFile::remove(folder + u'/' + DeleteMark);
+    slot.host = ProfileHost::open(folderName(id), folder, m_guestScript, !m_goesOn && !m_seen.contains(id));
     if (!slot.host) { m_slots.erase(id); return nullptr; }
     m_seen.insert(id);
+    m_removed.remove(id);
     connect(slot.host.get(), &QObject::destroyed, this, [this, id] { hostGone(id); }, Qt::QueuedConnection);
     connect(slot.host.get(), &ProfileHost::downloadsFinished, this, [this, id] { letGo(id); }, Qt::QueuedConnection);
     connect(slot.host.get(), &ProfileHost::pageGone, this, [this, id] { pageGone(id); });
@@ -164,6 +224,8 @@ std::unique_ptr<WebView> QtWebEngineEngine::createView(const Service& service, W
     std::shared_ptr<ProfileHost> host = hostFor(profileOf(service.id));
     if (!host) { return nullptr; }
     host->setUserAgent(service.userAgent);
+    clearStartEnvironment(); // The first profile has started the engine, and that has read all of it by now.
+    closeMemory();           // Never before that, see there. Its sandbox stands by now, and the first page brings the first sign-in.
     return std::make_unique<QtWebView>(std::move(host), service, delegate);
 }
 
@@ -211,11 +273,7 @@ void QtWebEngineEngine::deleteProfileData(const QString& serviceId, std::functio
     const QString profile = profileOf(serviceId);
     m_removals[profile].push_back(std::move(done));
     // Pages and the profile have to go first, and the program may end before they have.
-    if (const QDir folder(m_root + u'/' + folderName(profile)); folder.exists())
-    {
-        QFile mark(folder.filePath(DeleteMark));
-        if (!mark.open(QIODevice::WriteOnly)) { qWarning("Comms Hub could not mark a profile for deletion."); }
-    }
+    markForDeletion(m_root + u'/' + folderName(profile));
     const auto it = m_slots.find(profile);
     if (it == m_slots.end())
     {
@@ -225,6 +283,19 @@ void QtWebEngineEngine::deleteProfileData(const QString& serviceId, std::functio
     }
     if (it->second.host) { it->second.host->cancelDownloads(); }
     releaseProfile(profile);
+}
+
+void QtWebEngineEngine::writeSignIns(std::function<void()> done)
+{
+    bool isWriting = false;
+    for (const auto& [id, slot] : m_slots)
+    {
+        if (!slot.host) { continue; }
+        slot.host->writeCookies();
+        isWriting = true;
+    }
+    if (isWriting) { QTimer::singleShot(WriteMs, this, std::move(done)); }
+    else { done(); }
 }
 
 void QtWebEngineEngine::removeFolder(const QString& id)
@@ -238,14 +309,15 @@ void QtWebEngineEngine::removeFolder(const QString& id)
     const bool moved = !nothingThere && makePrivateFolder(trash) && QDir().rename(folder, grave);
 
     m_seen.remove(id);
+    m_removed.insert(id);
     auto waiting = m_removals.extract(id);
     waiting.key() = grave;
     m_removing.insert(std::move(waiting));
     m_disk.start([this, id, folder, grave, nothingThere, moved]
     {
         const bool ok = nothingThere || removeCompletely(moved ? grave : folder);
-        if (!nothingThere) { QThread::msleep(LateWritesMs); }
         // `this` is alive: its destructor waits for this job, and then drops the queued call.
+        if (!nothingThere && m_quitting.tryAcquire(1, LateWritesMs)) { m_quitting.release(); }
         QMetaObject::invokeMethod(this, [this, id, grave, ok] { folderRemoved(id, grave, ok); }, Qt::QueuedConnection);
     });
 }

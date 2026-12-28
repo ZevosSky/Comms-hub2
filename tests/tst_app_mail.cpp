@@ -135,6 +135,7 @@ private:
         QString error;
         std::unique_ptr<Engine> engine = Engine::create({ m_folder->filePath(u"profiles"_s) }, &error);
         QVERIFY2(engine, qPrintable(error));
+        if (!engine->property("liveProfiles").isValid()) { QSKIP("Built without an engine."); }
         HubOptions options;
         options.dataFolder = m_folder->path();
         options.downloadFolder = m_folder->path();
@@ -177,18 +178,11 @@ private slots:
 #else
         if (geteuid() == 0) { QSKIP("The engine keeps its sandbox, so it does not run as root."); }
         if (QGuiApplication::platformName() == u"offscreen"_s) { QSKIP("Clicks need a display."); }
-        {
-            const QTemporaryDir folder;
-            QString error;
-            const std::unique_ptr<Engine> engine = Engine::create({ folder.path() }, &error);
-            QVERIFY2(engine, qPrintable(error));
-            if (!engine->property("liveProfiles").isValid()) { QSKIP("Built without an engine."); }
-        }
-
         // No site can ever have this name. So if it answers, the engine asks the stand-ins, and only then the tests may begin.
+        // This has to be the first engine at all: the switches for the stand-ins are gone with it.
         m_stand.page(u"mail.invalid/"_s, "stand-in");
         open(u"https://mail.invalid/"_s, u"mail.invalid"_s);
-        if (QTest::currentTestFailed()) { return; }
+        if (QTest::currentTestResolved()) { return; }
         QTRY_COMPARE_WITH_TIMEOUT(page()->title(), u"stand-in"_s, LoadMs);
         cleanup();
 #endif
@@ -203,6 +197,7 @@ private slots:
         m_app.reset();
         if (m_folder) { QTRY_VERIFY(m_folder->remove()); }
     }
+    void cleanupTestCase() { cleanup(); }                   // An app that is left would keep the program from ending.
 
     /** Yahoo's way: the mailbox sends whoever is signed out to another host, and that one sends them back. */
     void signsInByRedirect()
@@ -224,6 +219,62 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(unread(), 0, LoadMs);
         QCOMPARE(m_app->popupCount(u"app-1"_s), 0);
         QCOMPARE(m_launched, QList<QUrl>());
+    }
+
+    /** Fastmail signs in on its own host. Its page may write the title before it has the mailbox's address. */
+    void countsAfterASignInWithinThePage_data()
+    {
+        QTest::addColumn<QByteArray>("press");
+        QTest::newRow("title first") << QByteArray("document.title = '(3) Inbox - Fastmail'; history.pushState({}, '', '/mail/Inbox/')");
+        QTest::newRow("address first") << QByteArray("history.pushState({}, '', '/mail/Inbox/'); document.title = '(3) Inbox - Fastmail'");
+        QTest::newRow("a while between") << QByteArray("document.title = '(3) Inbox - Fastmail'; setTimeout(() => history.pushState({}, '', '/mail/Inbox/'), 700)");
+    }
+    void countsAfterASignInWithinThePage()
+    {
+        QFETCH(QByteArray, press);
+        m_stand.redirect(u"app.fastmail.com/"_s, "https://app.fastmail.com/login/");
+        m_stand.page(u"app.fastmail.com/login/"_s, "(8) Inbox - Fastmail", press);
+        open(u"https://app.fastmail.com/"_s, u"app.fastmail.com"_s);
+        QTRY_VERIFY_WITH_TIMEOUT(isSignedOut(), LoadMs);
+        QCOMPARE(unread(), 0);                              // Whatever a sign-in page is called.
+        QVERIFY(clickUntil([&] { return page()->url().path() == u"/mail/Inbox/"_s; }));
+        QTRY_COMPARE(unread(), 3);
+        QVERIFY(!isSignedOut());
+    }
+
+    /** The mailbox gives way to a page that is none. What it counted is not known any more, until it is back. */
+    void countsNothingAwayFromTheMailbox_data()
+    {
+        QTest::addColumn<QString>("home");
+        QTest::addColumn<QByteArray>("title");
+        QTest::addColumn<QByteArray>("next");
+        QTest::addColumn<bool>("isSignIn");
+        const QByteArray proton("(3) Inbox | name@example.com | Proton Mail");
+        const QByteArray yahoo("(3 unread) - name@example.com - Yahoo Mail");
+        QTest::newRow("a sign-in page") << u"https://mail.proton.me/"_s << proton << QByteArray("https://account.proton.me/login") << true;
+        QTest::newRow("its other address") << u"https://mail.proton.me/"_s << proton << QByteArray("https://account.proton.me/mail") << true;
+        QTest::newRow("the settings") << u"https://mail.proton.me/"_s << proton << QByteArray("https://account.proton.me/u/0/mail/dashboard") << false;
+        QTest::newRow("a page about cookies") << u"https://mail.yahoo.com/"_s << yahoo << QByteArray("https://consent.yahoo.com/v2/collectConsent") << false;
+        QTest::newRow("a stranger's page") << u"https://mail.yahoo.com/"_s << yahoo << QByteArray("https://stranger.example/x") << false;
+    }
+    void countsNothingAwayFromTheMailbox()
+    {
+        QFETCH(QString, home);
+        QFETCH(QByteArray, title);
+        QFETCH(QByteArray, next);
+        QFETCH(bool, isSignIn);
+        const QUrl away(QString::fromLatin1(next));
+        m_stand.page(QUrl(home).host() + u'/', title, "location = '" + next + "'");
+        m_stand.page(away.host() + away.path(), "(9 unread) - name@example.com - Yahoo Mail");
+        open(home, QUrl(home).host());
+        QTRY_COMPARE_WITH_TIMEOUT(unread(), 3, LoadMs);
+        QVERIFY(clickUntil([&] { return host() == away.host(); }));
+        QTRY_COMPARE(page()->title(), u"(9 unread) - name@example.com - Yahoo Mail"_s);
+        QTRY_COMPARE(isSignedOut(), isSignIn);
+        QTRY_COMPARE(unread(), 0); // The program hears of the new page a moment after the page itself knows.
+        page()->back();
+        QTRY_COMPARE_WITH_TIMEOUT(unread(), 3, LoadMs);
+        QVERIFY(!isSignedOut());
     }
 
     /** Proton's hosts open each other's windows; what strangers have stored there goes to the browser. */

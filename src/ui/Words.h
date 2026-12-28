@@ -29,14 +29,20 @@ QString didNotLoad(const ServiceState& state);            ///< Why there is no p
 QString wouldLose(const ServiceRow& row);
 QString refusal(Protection why);                          ///< The same as the end of a sentence: "it is in a call or sharing".
 QString holds(const QString& name, Protection why);       ///< The same as a sentence: "Slack holds an unsent message."
+QString waits(const QString& name);                        ///< "Slack is waiting for an answer." It has a box open.
 QString downloading(qsizetype count);                     ///< "A download is running."
 QString describeBadge(const ServiceRow& row);             ///< "12 unread", "1 new alert", or empty.
 QString describe(const ServiceRow& row);                  ///< Tooltip and accessible name of an app in the rail or dock.
 QString silent(const Service& service, bool signedOut);   ///< "Teams is signed out. Messages do not arrive."
 
 QString downloadProblem(DownloadProblem problem);         ///< One sentence, or empty when nobody knows.
+QString moreFiles(const QString& name, const QString& site); ///< Nobody clicked for them. `site` sends them and may be empty.
+QString downloaded(const QString& file, const QString& site);
+QString savedFile(const QString& file, const QString& site); ///< The same for a notification, below "Download complete".
 QString closing(const Settings& settings);                ///< What the X does, with the switches as they stand.
 QString update(const UpdateInfo& info);                   ///< "up to date", "1.4.0 is available"...
+QString engineLacksFixes();                               ///< "misses security fixes"
+QString engineAdvice();                                   ///< What to do about it.
 
 // Messages. Each is one whole sentence with the app's name in it.
 QString fellAsleep(const Service& service);
@@ -44,6 +50,7 @@ QString cannotSleep(const QString& name, const QString& why = {}); ///< `why` wi
 QString hid(const QString& name);
 QString isBack(const QString& name);
 QString dataLeft(const QString& name);                    ///< Its profile is to be deleted, and something of it could not be.
+QString notCleared(const QString& name);                  ///< The same for an app that stays.
 QString sentTest(const QString& name);
 QString noTest(const QString& name, bool offForAll);
 
@@ -51,7 +58,7 @@ QString noTest(const QString& name, bool offForAll);
 QString fullName(const catalog::App& app);                ///< Where one cannot see what stands beside it: "Outlook for work or school".
 /** What to know before one signs in to a ready-made app, below its address. Empty for most. */
 QString advice(const QUrl& address);
-QString alreadyThere(const QString& name);                ///< The name is taken, so this one has a number.
+QString alreadyThere(const QString& name, bool hidden);   ///< The name is taken, so this one has a number.
 QString notReadyMade();
 QString noMailbox(const QString& domain);                 ///< The part of a mail address behind the "@".
 

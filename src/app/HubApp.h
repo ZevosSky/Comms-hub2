@@ -9,6 +9,8 @@
  */
 #pragma once
 
+#include "app/DownloadGate.h"
+#include "app/PermissionBroker.h"
 #include "app/PopupGate.h"
 #include "core/NotificationPolicy.h"
 #include "core/ServiceManager.h"
@@ -40,8 +42,10 @@ class DockStage;
 class Downloads;
 class LinkOpener;
 class MemoryStats;
+class MemoryWatch;
 class Notifier;
-class PermissionBroker;
+class PaceKeeper;
+class PortalGreeting;
 class Prompts;
 class ScreenWatch;
 class TaskbarBadge;
@@ -51,11 +55,13 @@ class WakeWatcher;
 class WindowHome;
 struct MemorySample;
 struct Shortcut;
+struct SystemMemory;
 struct Toast;
 
 struct HubOptions
 {
     QString dataFolder;                      ///< AppPaths::data, already prepared.
+    QString folderWarning;                   ///< From AppPaths::prepare(). Shown once.
     QString electronFolder;                  ///< Empty: import nothing.
     QString downloadFolder;                  ///< Empty: the user's Downloads folder.
     bool startHidden = false;
@@ -67,12 +73,15 @@ struct HubOptions
     std::function<bool(const QUrl&)> launch; ///< Hands a link to the system. Empty: QDesktopServices.
     /** What the desktop offers for the dock. Empty: DockStage::create() and DockStage::platformForDock(). */
     std::function<std::unique_ptr<DockStage>(ScreenWatch&, QString*)> dockStage;
-    std::function<QByteArray()> dockPlatform;
+    std::function<QByteArray()> dockPlatform; ///< Gives nothing where the user has chosen Qt's platform.
     int quietCheckMs = 60000;                ///< How often an outdated engine looks for a quiet moment to restart.
     int outdatedWarningMs = 24 * 60 * 60 * 1000; ///< After this long without one the user is told.
     QUrl updateEndpoint;                     ///< Empty: where the releases are.
     int firstUpdateCheckMs = 15000;
     int updateCheckMs = 24 * 60 * 60 * 1000; ///< Then this often, but only when somebody comes to the app or the PC wakes up.
+    std::function<SystemMemory()> systemMemory; ///< Empty: the computer's own.
+    int memoryCheckMs = 30000;               ///< How often that is looked at while an app nobody uses is awake.
+    int spareAfterMs = 60000;                ///< Not used for this long, an app goes when the memory runs short.
     int signedOutMs = 120000;                ///< Renewing a session passes through a sign-in page. Only one that stays means signed out.
 };
 
@@ -86,7 +95,7 @@ public:
 
     void start();
     void reveal();                           ///< Brings the app back in its current mode. A second launch does this.
-    void saveNow();                          ///< Writes pending settings. The session is ending.
+    void saveNow();                          ///< Writes pending settings and sign-ins, in a second at most. The session is ending.
 
     ServiceManager& services() const { return *m_manager; }
     ConfigStore& config() const { return *m_config; }
@@ -95,6 +104,7 @@ public:
     int popupCount(const QString& serviceId) const { return m_popupGate.openCount(serviceId); }
     /** Windows and links refused because nobody clicked. */
     int refusedCount(const QString& serviceId) const { return m_refused.value(serviceId).count; }
+    bool isDownloading(const QString& serviceId) const;
     HubSnapshot snapshot() const;
 
     // HubActions
@@ -128,10 +138,13 @@ public:
     // WebViewDelegate
     void newWindow(WebView& source, std::shared_ptr<NewWindowRequest> request) override;
     void permission(WebView& source, const QUrl& origin, Permission permission, std::function<void(bool)> answer) override;
+    QString screenAsker(WebView& source, const QUrl& origin) override;
+    void screenChosen(WebView& source) override;
     void notification(WebView& source, WebNotification notification) override;
     void externalLink(WebView& source, const QUrl& url, bool userInitiated) override;
     bool allowNavigation(WebView& source, const QUrl& url, bool userInitiated) override;
-    QString downloadPath(WebView& source, const QString& suggestedName) override;
+    QString downloadPath(WebView& source, const QString& suggestedName, const DownloadOrigin& from = {}) override;
+    void moreDownloads(WebView& source, const QUrl& origin, std::function<void(bool)> answer) override;
     void downloadFinished(WebView& source, const QString& path, bool ok, DownloadProblem problem = DownloadProblem::Unknown) override;
     void closeRequested(WebView& source) override;
     bool keyPressed(WebView& source, int qtKey, Qt::KeyboardModifiers modifiers, bool autoRepeat) override;
@@ -162,6 +175,23 @@ private:
         QString path;
         QString serviceId;
         QPointer<WebView> source; ///< The app's own page once the window that started it has closed.
+        QString site;             ///< The host that sends it, for the user. Empty when nobody can tell.
+    };
+
+    /** A download that nobody clicked for. */
+    struct HeldFile
+    {
+        QString sender;           ///< As DownloadGate has it.
+        QString site;             ///< The host, for the user.
+        std::function<void(bool)> answer; ///< Empty when it cannot be started from here.
+    };
+
+    /** Those of one page. They wait for the user's yes, for each sender one, and are forgotten with the page. */
+    struct Held
+    {
+        QList<HeldFile> files;
+        QHash<QString, qint64> quietUntil; ///< By sender. One message for a page that keeps trying.
+        bool isMissed = false;    ///< The user was in another window when it came. Said again when he is back.
     };
 
     /** Windows and links refused because nobody clicked, since the app's page was loaded. */
@@ -189,6 +219,7 @@ private:
         QList<WebView*> pages {};
         qsizetype downloads = 0;         ///< That would end with it.
         QPointer<PopupWindow> window {}; ///< Where to ask. Null: in the main window or the dock.
+        bool fromAnywhere = false;       ///< Asked for in the tray, say, while the user looks at another program.
         std::function<void()> then {};
     };
 
@@ -225,7 +256,6 @@ private:
     bool isOwnSite(const QUrl& url, const Service& service) const;
     int badgeFor(const Service& service, bool* alerts) const;
     bool isViewing(const QString& serviceId) const;
-    bool isDownloading(const QString& serviceId) const;
 
     // Windows
     bool dockMode() const;                             ///< There is a dock. The settings may want one that is not possible here.
@@ -256,6 +286,8 @@ private:
     void onConfigChanged();
     void onViewCreated(const QString& id, WebView* view);
     void onViewClosing(const QString& id, WebView* view);
+    void readTitle(const QString& id, const WebView& view, const QString& title);
+    void setUnread(const QString& id, int count);    ///< What the page counts in its title.
     void onServiceState(const QString& id);
     void onSleepRefused(const QString& id, Protection why);
     void watchSilence(const QString& id);
@@ -265,6 +297,10 @@ private:
     void updateAttention();
     void updateMemorySampling();
     void dropLostDownloads();
+    void holdDownload(const WebView& source, const Service& owner, HeldFile file);
+    void offerHeldDownloads(const Service& owner); ///< One line in the title row for each sender, with a button.
+    void saveHeldDownloads(const QString& id, const QString& sender);
+    void dropHeldDownloads(const QString& id);
     void markSeen(const QString& id);
     void forgetAlerts(const QString& id);              ///< Of an app that goes: the count, what is on the desktop and what waits.
     bool runShortcut(int qtKey, Qt::KeyboardModifiers modifiers, bool autoRepeat);
@@ -278,6 +314,7 @@ private:
     void showFoldedToasts();
     void openLink(const QUrl& url, const QString& source, const QString& appName, bool clicked = true);
     void refuseUnasked(const WebView& source, const Service& owner, const QUrl& url);
+    std::optional<PermissionBroker::Request> requestOf(WebView& source, const QUrl& origin, Permission permission);
     void onQuestionRefused(const QString& id, const QWidget* window);
 
     // Popups
@@ -298,6 +335,7 @@ private:
     void askPages(const QList<WebView*>& pages, int answerMs, std::function<void(const QList<Asked>&)> done);
     void askIfBusy(const Leaving& leaving);
     void askToClose(PopupWindow& window);
+    void askToSendAgain(WebView& view, bool bypassCache);    ///< See WebView::formHeld().
     void quitNow();
     void removeNow(const QString& id, bool deleteData);
     void hideNow(const QString& id);
@@ -324,7 +362,10 @@ private:
     std::unique_ptr<UpdateChecker> m_updates;
     std::unique_ptr<WakeWatcher> m_wake;
     std::unique_ptr<DesktopMotion> m_motion;
+    std::unique_ptr<PortalGreeting> m_portal;
     std::unique_ptr<MemoryStats> m_memory;
+    std::unique_ptr<MemoryWatch> m_memoryWatch;
+    std::unique_ptr<PaceKeeper> m_pace;
     std::unique_ptr<ServiceManager> m_manager;
     std::unique_ptr<MainWindow> m_main;
     QPointer<WindowHome> m_mainHome;        ///< The main window's own.
@@ -348,6 +389,8 @@ private:
     QHash<QString, Refused> m_refused;
     RateLimiter m_refusedNotices { 5, 600000 };
     RateLimiter m_downloadNotices { 1, 60000 };
+    DownloadGate m_downloadGate;
+    QHash<QString, Held> m_held;
     QHash<QString, qint64> m_emptyWindowUntil; ///< The user allowed one empty window without a click, until then.
     QHash<QString, Attention> m_attention;
     QHash<QString, qint64> m_memoryByService;

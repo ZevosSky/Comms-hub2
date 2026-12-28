@@ -41,11 +41,14 @@ void HubApp::findDockWay()
     QString problem;
     std::unique_ptr<DockStage> stage = makeStage(&problem);
     const bool throughX11 = !(m_options.dockPlatform ? m_options.dockPlatform() : DockStage::platformForDock()).isEmpty();
-    m_dockWay.needsRestart = !stage && throughX11;
-    m_dockWay.problem = stage || throughX11 ? QString() : problem;
-    m_dockWay.note = throughX11 ? readableByOthers() : QString();
+    const bool wanted = m_config->config().settings.windowMode == WindowMode::Dock;
+    // Started for the dock, the program should run through X11 now. Where that has failed, it would fail again after a restart.
+    const bool hasFailed = !stage && throughX11 && wanted;
+    m_dockWay.needsRestart = !stage && throughX11 && !hasFailed;
+    m_dockWay.problem = hasFailed ? u"The dock needs X11 on this desktop, and X11 did not start."_s : stage || throughX11 ? QString() : problem;
+    m_dockWay.note = throughX11 && !hasFailed ? readableByOthers() : QString();
     // It listens to the desktop, so it is there only as long as there is a dock.
-    if (m_config->config().settings.windowMode == WindowMode::Dock) { m_stage = std::move(stage); }
+    if (wanted) { m_stage = std::move(stage); }
 }
 
 bool HubApp::dockMode() const

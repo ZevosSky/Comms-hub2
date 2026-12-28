@@ -53,6 +53,8 @@ public:
 
     /** Applies the config: creates, reloads, releases and reschedules as needed. Idempotent. */
     void sync(const HubConfig& config);
+    /** The first one: the open app has the computer to itself until it has loaded, then the others follow one after another. */
+    void syncAtStart(const HubConfig& config);
 
     WebView* activeView() const;                   ///< Null while the selected app shows an error. See view().
     WebView* view(const QString& id) const;        ///< Null when asleep or not loaded.
@@ -68,6 +70,12 @@ public:
      * page is asked, and a call, an unsent message or its own objection still refuses: see sleepRefused().
      */
     bool sleep(const QString& id, bool force = false);
+    /**
+     * The computer is short of memory: of the apps nobody has used for `unusedMs`, the one unused for longest is asked as if
+     * its time was up. One at a time, and only what "Put idle apps to sleep" may close at all. A page that does not say in
+     * full that nothing goes on in it is left until its time is really up.
+     */
+    void sleepOldest(qint64 unusedMs);
     void retryFailed();                             ///< Network came back, or the PC woke up.
     /**
      * Closes every page, runs `between`, and opens the same ones again, each where it was. False, and nothing happens,
@@ -96,10 +104,14 @@ signals:
     void viewCreated(const QString& id, hub::WebView* view);
     void viewClosing(const QString& id, hub::WebView* view); ///< Last chance to un-parent widget().
     void activeViewChanged(hub::WebView* view);              ///< Null: nothing to show (loading failed, disabled).
+    /** Whether there is an app awake that sleepOldest() could close, sooner or later. */
+    void spareAppsChanged(bool any);
     /** The app's last view is gone and none is coming back: asleep, disabled, removed or crashed for good. */
     void profileIdle(const QString& id);
 
 private:
+    void apply(const HubConfig& config);
+
     struct Entry;
     std::map<QString, std::unique_ptr<Entry>> m_entries;
     struct Private;

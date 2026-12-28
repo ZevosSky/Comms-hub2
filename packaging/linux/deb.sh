@@ -1,6 +1,7 @@
 # Shared by the scripts that make packages. Sourced, not run. Needs $here (this folder), $native (the source folder) and
 # $out (the output folder).
-name=comms-hub-native
+name=comms-hub-native             # With its own web engine: the one to use.
+other=comms-hub-native-system-qt  # With the engine of the distribution. A name of its own, so that no upgrade leads to it or from it.
 version=$(sed -n 's/^project(CommsHub VERSION \([0-9.]*\).*/\1/p' "$native/CMakeLists.txt")
 maintainer='Gary Yang <ZevosSky@users.noreply.github.com>'
 
@@ -11,22 +12,33 @@ need() {
     [ -z "$missing" ] || { echo "Missing:$missing. README.md, \"Build on Linux\", says what to install." >&2; exit 1; }
 }
 
-# make_deb <folder with the files to install> <package file> <version> <dependencies> [more recommendations]
+# engine_fixes <comms-hub>: up to which Chromium its web engine has the security fixes
+engine_fixes() {
+    "$1" --version | sed -n 's/.*security fixes up to \([0-9.]*\)).*/\1/p' | grep . || { echo "$1 does not say which web engine it has." >&2; return 1; }
+}
+# minimum_fixes: the same of the engine that this version was made with
+minimum_fixes() { sed -n 's/^\([0-9][0-9.]*\) .*/\1/p' "$native/packaging/engine-minimum.txt" | grep .; }
+
+# make_deb <name> <the name it cannot be installed beside> <folder with the files to install> <package file> <version> <dependencies>
+#          [more recommendations]
 make_deb() {
-    local deb
+    local deb package=$1 rival=$2
+    shift 2
     deb=$(mktemp -d "$out/deb-stage.XXXXXX") # A new one each time; it stays next to the other build output.
     cp -a "$1/." "$deb/"
     chmod 755 "$deb"
     install -D -m 644 "$here/apparmor-comms-hub-native" "$deb/usr/share/comms-hub-native/apparmor-profile"
     mkdir "$deb/DEBIAN"
     cat > "$deb/DEBIAN/control" <<EOF
-Package: $name
+Package: $package
 Version: $3
 Architecture: amd64
 Maintainer: $maintainer
 Section: net
 Priority: optional
 Installed-Size: $(du -sk "$deb" | cut -f1)
+Conflicts: $rival
+Replaces: $rival
 Depends: $4
 Recommends: ca-certificates, xdg-desktop-portal${5:+, $5}
 Homepage: https://github.com/ZevosSky/Comms-hub2
@@ -55,11 +67,12 @@ EOF
     cat > "$deb/DEBIAN/postrm" <<'EOF'
 #!/bin/sh
 set -e
-if [ "$1" = purge ] || [ "$1" = remove ]; then
+# Not when our other package has taken this one's place: then the profile is that one's.
+if { [ "$1" = purge ] || [ "$1" = remove ]; } && [ ! -e /usr/share/comms-hub-native/apparmor-profile ]; then
     rm -f /etc/apparmor.d/comms-hub-native # The copy that postinst made.
-    if [ -e /sys/kernel/security/apparmor/profiles ] && grep -q '^comms-hub-native ' /sys/kernel/security/apparmor/profiles 2>/dev/null; then
-        echo -n comms-hub-native > /sys/kernel/security/apparmor/.remove 2>/dev/null || true
-    fi
+    for profile in $(sed -n 's/^\(comms-hub-native[a-z-]*\) .*/\1/p' /sys/kernel/security/apparmor/profiles 2>/dev/null); do
+        echo -n "$profile" > /sys/kernel/security/apparmor/.remove 2>/dev/null || true
+    done
 fi
 EOF
     chmod 755 "$deb/DEBIAN/postinst" "$deb/DEBIAN/postrm"
@@ -81,7 +94,7 @@ Maintainer: $maintainer
 Section: net
 Priority: optional
 Installed-Size: $(du -sk "$deb" | cut -f1)
-Depends: $name (= $3), $4
+Depends: $other (= $3), $4
 Homepage: https://github.com/ZevosSky/Comms-hub2
 Description: Comms Hub's dock on Wayland desktops
  The dock mode of Comms Hub on KDE Plasma, Sway and other Wayland desktops with

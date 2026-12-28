@@ -46,8 +46,10 @@ struct HubSnapshot
     QString dockUnavailableReason;
     QString dockNote;              ///< What the user should know about the dock on this desktop. Mostly empty.
     bool autostartSupported = true;
+    bool canSlowPages = false;     ///< See Engine::canSlowPages().
     QString version;
     QString engine;
+    bool engineLacksFixes = false; ///< See Engine::lacksFixes().
 
     const ServiceRow* find(const QString& id) const
     {

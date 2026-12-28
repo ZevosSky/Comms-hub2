@@ -110,7 +110,9 @@ WindowPlacement mainPlace(const std::optional<WindowPlacement>& saved, const QLi
     const auto found = std::ranges::find_if(workAreas, [](const QRect& area) { return !area.isEmpty(); });
     if (found == workAreas.end()) { return { { QPoint(0, 0), MainDefault }, maximized }; }
     const QRect area = found->adjusted(0, titleBar, 0, 0);
-    const QSize size = MainDefault.boundedTo(area.size()).expandedTo(MainMinimum);
+    // KDE takes one that is as large as the free area for one that has been maximised, and later makes it smaller than it was.
+    const QSize room = titleBar > 0 ? area.size() : area.size() - QSize(1, 1);
+    const QSize size = MainDefault.boundedTo(room).expandedTo(MainMinimum);
     return { { area.x() + std::max(0, area.width() - size.width()) / 2,
                area.y() + std::max(0, area.height() - size.height()) / 2, size.width(), size.height() }, maximized };
 }
@@ -136,6 +138,14 @@ QRect clampPopup(const std::optional<QRect>& wanted, const QRect& workArea)
              std::clamp(wanted->y(), area.y(), area.y() + area.height() - height), width, height };
 }
 
+QMargins hiddenPart(const QSize& window, const QSize& pixels, double scale)
+{
+    if (!pixels.isValid() || scale <= 0) { return {}; }
+    // Rounded down: a line of the window's own colour is better than an edge of the page that nobody can see.
+    const auto units = [scale](int size) { return int(std::floor(size / scale + 0.001)); };
+    return { 0, 0, window.width() - units(pixels.width()), window.height() - units(pixels.height()) };
+}
+
 QRect beside(const QRect& workArea, const QRect& taken)
 {
     if (!workArea.intersects(taken)) { return workArea; }
@@ -156,6 +166,28 @@ QPoint sheetPosition(const QSize& size, const QRect& over, const QRect& workArea
              std::max(workArea.y(), std::min(y, workArea.y() + workArea.height() - size.height())) };
 }
 
+QRect wholePixels(const QRect& room, double scale)
+{
+    constexpr int MostStep = 4;                             // Enough for every scale that Windows offers.
+    int step = 1;
+    while (step <= MostStep && std::abs(step * scale - std::round(step * scale)) > 0.001) { ++step; }
+    if (step > MostStep) { return room; }
+    const auto up = [step](int edge) { return int(std::ceil(double(edge) / step)) * step; };
+    const auto down = [step](int edge) { return int(std::floor(double(edge) / step)) * step; };
+    const QPoint corner(up(room.x()), up(room.y()));
+    return { corner, QSize(std::max(0, down(room.x() + room.width()) - corner.x()), std::max(0, down(room.y() + room.height()) - corner.y())) };
+}
+
+QMargins overhang(const QRect& window, const QRect& seen, double scale, const QSize& size)
+{
+    const QRect inside = window.intersected(seen).translated(-window.topLeft());
+    if (inside.isEmpty()) { return {}; }
+    const auto before = [scale](int pixels) { return int(std::floor(pixels / scale)); };
+    // From the front as well: Qt has rounded the window's size, so there is no telling from the far edge.
+    const auto behind = [scale](int pixels, int all) { return std::max(0, all - int(std::ceil(pixels / scale))); };
+    return { before(inside.x()), before(inside.y()), behind(inside.x() + inside.width(), size.width()), behind(inside.y() + inside.height(), size.height()) };
+}
+
 DockCorners dockCorners(const QRect& strip, const QRect& bubble, DockCorner corner, int radius)
 {
     // Free by less than its radius, a round corner would leave a gap between the two.
@@ -163,12 +195,17 @@ DockCorners dockCorners(const QRect& strip, const QRect& bubble, DockCorner corn
     const bool stripBelow = strip.bottom() - radius >= bubble.bottom();
     const bool bubbleAbove = bubble.top() + radius <= strip.top();
     const bool bubbleBelow = bubble.bottom() - radius >= strip.bottom();
-    if (onRight(corner)) { return { { stripAbove, false, stripBelow, false }, { true, bubbleAbove, true, bubbleBelow } }; }
-    return { { false, stripAbove, false, stripBelow }, { bubbleAbove, true, bubbleBelow, true } };
+    const int from = std::max(strip.y(), bubble.y());
+    const int to = std::max(from, std::min(strip.y() + strip.height(), bubble.y() + bubble.height()));
+    const Stretch stripJoint { from - strip.y(), to - strip.y() };
+    const Stretch bubbleJoint { from - bubble.y(), to - bubble.y() };
+    if (onRight(corner)) { return { { stripAbove, false, stripBelow, false }, { true, bubbleAbove, true, bubbleBelow }, stripJoint, bubbleJoint }; }
+    return { { false, stripAbove, false, stripBelow }, { bubbleAbove, true, bubbleBelow, true }, stripJoint, bubbleJoint };
 }
 
 QRegion roundRegion(const QSize& size, int radius, const RoundCorners& corners, bool partly)
 {
+    if (size.isEmpty()) { return {}; }                      // On its way to a size, a window can have less than nothing.
     const int round = std::clamp(radius, 0, std::min(size.width(), size.height()) / 2);
     QRegion region(0, round, size.width(), size.height() - 2 * round);
     for (int row = 0; row < round; ++row)
@@ -184,6 +221,11 @@ QRegion roundRegion(const QSize& size, int radius, const RoundCorners& corners, 
         line(size.height() - 1 - row, corners.bottomLeft, corners.bottomRight);
     }
     return region;
+}
+
+bool isLargePart(const QSize& part, const QSize& whole)
+{
+    return part.width() >= whole.width() / 2 && part.height() >= whole.height() / 2;
 }
 
 } // namespace hub::geometry

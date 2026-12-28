@@ -120,7 +120,10 @@ QString WebView2Engine::description() const
 
 std::unique_ptr<WebView> WebView2Engine::createView(const Service& service, WebViewDelegate& delegate)
 {
-    return std::make_unique<View>(m_runtime, profileNameFor(profileOf(service.id)), service, delegate);
+    const QString name = profileNameFor(profileOf(service.id));
+    // Not everything could be deleted, and now somebody may sign in here anew.
+    if (m_unfinished.removeAll(name) > 0) { saveUnfinished(); }
+    return std::make_unique<View>(m_runtime, name, service, delegate);
 }
 
 void WebView2Engine::releaseProfile(const QString&)
@@ -131,9 +134,15 @@ void WebView2Engine::releaseProfile(const QString&)
 void WebView2Engine::deleteProfileData(const QString& serviceId, std::function<void(bool)> done)
 {
     const QString name = profileNameFor(profileOf(serviceId));
+    m_runtime->profiles().forget(name);
     if (!m_unfinished.contains(name)) { m_unfinished.append(name); }
     saveUnfinished();
     eraseProfile(name, std::move(done));
+}
+
+void WebView2Engine::forgetSession(const QString& serviceId)
+{
+    m_runtime->profiles().forget(profileNameFor(profileOf(serviceId)));
 }
 
 void WebView2Engine::eraseProfile(const QString& name, std::function<void(bool)> done)
@@ -195,6 +204,11 @@ void Engine::prepareProcess(int& argc, char** argv)
 
     // A page needs a native window. Without this, Qt would give one to every widget beside it as well.
     QCoreApplication::setAttribute(Qt::AA_DontCreateNativeWidgetSiblings);
+}
+
+QString Engine::installed()
+{
+    return {}; // Which one it is, Edge says only once it runs.
 }
 
 std::unique_ptr<Engine> Engine::create(const EngineOptions& options, QString* error)

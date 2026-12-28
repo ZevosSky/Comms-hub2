@@ -15,6 +15,7 @@
 #include "platform/dock/DockStage.h"
 #include "ui/ClickRow.h"
 #include "ui/Format.h"
+#include "ui/RailModel.h"
 #include "ui/ThemeHost.h"
 #include "ui/Windows.h"
 #include "ui/controls/Button.h"
@@ -32,8 +33,10 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QScreen>
+#include <QTimer>
 
 #include <algorithm>
+#include <cmath>
 #include <optional>
 #include <utility>
 
@@ -68,35 +71,80 @@ DockCorner nextCorner(DockCorner corner)
 }
 
 using geometry::RoundCorners;
+using geometry::Stretch;
 
-/** Draws a piece of the dock. `area`: where it is in its window, partly outside while it moves in. */
-void paintGround(QWidget& window, const QRectF& area, const RoundCorners& corners, const QColor& colour)
+QPainterPath roundPath(const QRectF& area, double radius, const RoundCorners& corners)
 {
-    QPainterPath shape;
-    shape.setFillRule(Qt::WindingFill);
-    shape.addRoundedRect(area, OuterRadius, OuterRadius);
-    const auto square = [&](bool round, const QPointF& corner) { if (!round) { shape.addRect(QRectF(corner, QSizeF(OuterRadius, OuterRadius))); } };
+    // Not more than Qt gives a narrow piece, or the squares would cover the beginning of its other corners.
+    const double round = std::max(0.0, std::min({ radius, area.width() / 2, area.height() / 2 }));
+    QPainterPath path;
+    path.setFillRule(Qt::WindingFill);
+    path.addRoundedRect(area, round, round);
+    const auto square = [&](bool isRound, const QPointF& corner) { if (!isRound) { path.addRect(QRectF(corner, QSizeF(round, round))); } };
     square(corners.topLeft, area.topLeft());
-    square(corners.topRight, area.topRight() - QPointF(OuterRadius, 0));
-    square(corners.bottomLeft, area.bottomLeft() - QPointF(0, OuterRadius));
-    square(corners.bottomRight, area.bottomRight() - QPointF(OuterRadius, OuterRadius));
-    QPainter painter(&window);
-    painter.setRenderHint(QPainter::Antialiasing);
-    painter.fillPath(shape, colour);
+    square(corners.topRight, area.topRight() - QPointF(round, 0));
+    square(corners.bottomLeft, area.bottomLeft() - QPointF(0, round));
+    square(corners.bottomRight, area.bottomRight() - QPointF(round, round));
+    return path;
 }
 
-/** The handle that brings the dock back. */
+/** Where the line around the dock is interrupted, at both sides of a piece: at the screen's edge and where the other piece begins. */
+struct Joints
+{
+    Stretch left;
+    Stretch right;
+};
+
+/** A piece that stands at the edge of the screen, and touches the page along `other`. */
+Joints jointsAtEdge(bool right, int height, const Stretch& other = {})
+{
+    const Stretch all { 0, height };
+    return right ? Joints { other, all } : Joints { all, other };
+}
+
+/**
+ * Draws a piece of the dock. `area`: where it is in its window, partly outside while it moves in.
+ *
+ * The windows behind it often have the same tone, and nothing else would say where one ends and the other begins. So a line
+ * runs around all of the dock, within its edge. Inside of it there is none.
+ */
+void paintGround(QWidget& window, const QRectF& area, const RoundCorners& corners, const Joints& joints, const QColor& ground)
+{
+    constexpr double LineShare = .24;                       // Of the ink. As loud as other programs' own edges.
+    // Whole pixels of the screen, and never more than the room beside the page.
+    const double scale = window.devicePixelRatioF();
+    const double line = std::max(1.0, std::floor(scale)) / scale;
+    QPainter painter(&window);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.fillPath(roundPath(area, OuterRadius, corners), theme::mix(ground, theme::colours().ink, LineShare));
+    painter.fillPath(roundPath(area.adjusted(line, line, -line, -line), OuterRadius - line, corners), ground);
+    const auto open = [&](const Stretch& joint, double x)
+    {
+        if (joint.to - joint.from > 2 * line) { painter.fillRect(QRectF(x, area.top() + joint.from + line, line, joint.to - joint.from - 2 * line), ground); }
+    };
+    open(joints.left, area.left());
+    open(joints.right, area.right() - line);
+}
+
+/** The handle that brings the dock back. A red dot on it says that something is unread. */
 class TriggerHandle : public ShellButton
 {
 public:
-    TriggerHandle() : ShellButton(nullptr), m_way(new Tween(this, [this](double) { shape(); }))
+    TriggerHandle() : ShellButton(nullptr), m_way(new Tween(this, [this](double) { update(); })), m_dot(new Tween(this, [this](double) { update(); }))
     {
         DockStage::dress(*this, false);
         setAttribute(Qt::WA_TranslucentBackground);
         setCursor(Qt::PointingHandCursor);
         setAttribute(Qt::WA_AlwaysShowToolTips);
         setWindowTitle(QStringLiteral("Comms Hub Dock Trigger"));
-        setTexts(QStringLiteral("Open Comms Hub dock"), QStringLiteral("Open Comms Hub dock"));
+        setUnread(0);
+    }
+
+    void setUnread(int unread)
+    {
+        const QString words = rail::openDock(unread);
+        setTexts(words, words);
+        m_dot->go(unread > 0 ? 1 : 0, theme::current().motion().move, theme::current().motion().out);
     }
 
     void setRight(bool right)
@@ -106,8 +154,15 @@ public:
         shape();
     }
 
-    /** Comes out of the screen's edge: leave() before it is shown, arrive() when it is. */
-    void leave() { m_way->jump(0); }
+    /** While the dock is open: there, but not to be seen. Its shape stays: GNOME now and then misses that one has changed. */
+    void setUnderStrip(bool under)
+    {
+        if (std::exchange(m_isUnderStrip, under) != under) { update(); }
+    }
+
+    /** Comes out of the screen's edge: leave() before it is shown, arrive() when it is. Only what is painted moves, so without a
+     *  compositor it is there at once. */
+    void leave() { m_way->jump(blendsWithScreen() ? 0 : 1); }
     void arrive() { m_way->go(1, theme::current().motion().move, theme::current().motion().out); }
 
 protected:
@@ -117,23 +172,39 @@ protected:
     void paintEvent(QPaintEvent*) override
     {
         const Colours& c = theme::colours();
+        if (m_isUnderStrip)
+        {
+            // Not all desktops put the strip above it. Windows lets a click through where nothing at all is painted.
+            QColor hidden = c.frame;
+            if (blendsWithScreen()) { hidden.setAlpha(1); }
+            QPainter(this).fillRect(rect(), hidden);
+            return;
+        }
         const bool lit = underMouse() || hasFocus();
-        paintGround(*this, area(), corners(), lit ? c.chosen : c.frame);
+        const QRect area = rect().translated(qRound((1.0 - m_way->value()) * (m_right ? width() : -width())), 0);
+        paintGround(*this, area, corners(), jointsAtEdge(m_right, height()), lit ? c.chosen : c.frame);
         QPainter painter(this);
-        theme::fillRounded(painter, QRectF(area().x() + (width() - 3.0) / 2.0, height() / 2.0 - 16.0, 3.0, 32.0), 1.5, lit ? c.ink : c.quiet);
+        const QPointF middle = QRectF(area).center();
+        theme::fillRounded(painter, QRectF(middle.x() - 1.5, middle.y() - 16.0, 3.0, 32.0), 1.5, lit ? c.ink : c.quiet);
+        // On the dark ground the red of a count is made for the white figure in it, and too dim for a dot.
+        const QColor red = theme::current().setting().dark ? theme::mix(c.red, c.ink, .2) : c.red;
+        const double side = 8.0 * m_dot->value();
+        const double above = std::max(6.0, middle.y() - 28.0);
+        theme::fillRounded(painter, QRectF(middle.x() - side / 2, above - side / 2, side, side), side, red);
     }
 
 private:
     RoundCorners corners() const { return { m_right, !m_right, m_right, !m_right }; }
-    QRect area() const { return rect().translated(qRound((1.0 - m_way->value()) * (m_right ? width() : -width())), 0); }
 
     void shape()
     {
-        cutCorners(*this, OuterRadius, corners(), area());
+        cutCorners(*this, OuterRadius, corners());
         update();
     }
 
-    Tween* m_way;                                 ///< A child. 0: still outside, 1: there.
+    Tween* m_way;                                 ///< Children. 0: still outside, 1: there.
+    Tween* m_dot;                                 ///< 1: something is unread.
+    bool m_isUnderStrip = false;
     bool m_right = false;
 };
 
@@ -171,9 +242,10 @@ public:
         m_view->render(m_snapshot);
     }
 
-    void setCorners(const RoundCorners& corners)
+    void setCorners(const RoundCorners& corners, const Stretch& joint)
     {
         m_corners = corners;
+        m_joint = joint;
         shape();
     }
 
@@ -191,7 +263,10 @@ public:
 protected:
     void closeEvent(QCloseEvent* event) override { event->ignore(); }
     void resizeEvent(QResizeEvent*) override { shape(); }
-    void paintEvent(QPaintEvent*) override { paintGround(*this, area(), m_corners, theme::colours().frame); }
+    void paintEvent(QPaintEvent*) override
+    {
+        paintGround(*this, area(), m_corners, jointsAtEdge(onRight(m_snapshot.settings.dockCorner), height(), m_joint), theme::colours().frame);
+    }
 
 private:
     QRect area() const { return rect().translated(qRound((1.0 - m_way->value()) * (onRight(m_snapshot.settings.dockCorner) ? DockWay : -DockWay)), 0); }
@@ -209,8 +284,7 @@ private:
         connect(m_view.get(), &DockStripView::activated, this, [this](const QString& id) { m_asks.select(id); });
         connect(m_view.get(), &DockStripView::triggered, this, [this](const panel::Action& action) { m_asks.perform(action); });
         connect(m_view.get(), &DockStripView::nextCornerRequested, this, [this] { m_asks.toNextCorner(); });
-        connect(m_view.get(), &DockStripView::fullWindowRequested, this, [this] { m_actions.enterFullMode(); });
-        // A long list of apps leaves little of the ground, so the signs below it can be pulled at as well.
+        // A long list of apps leaves little of the ground, so the sign below it can be pulled at as well.
         for (SignButton* sign : m_view->findChildren<SignButton*>()) { m_asks.pullable(*new DockPull(*sign)); }
         m_view->setGeometry(area());
         m_view->show();
@@ -221,6 +295,7 @@ private:
     HubSnapshot m_snapshot;                       ///< Implicitly shared with the caller's copy.
     Tween* m_way;                                 ///< A child. 0: still outside the screen, 1: there.
     RoundCorners m_corners;
+    Stretch m_joint;                              ///< Where the page's window begins.
     std::unique_ptr<DockStripView> m_view;
 };
 
@@ -250,21 +325,23 @@ public:
         setAttribute(Qt::WA_TranslucentBackground);
     }
 
-    void setShape(const QRect& area, const RoundCorners& corners)
+    void setShape(const QRect& area, const RoundCorners& corners, const Joints& joints)
     {
         m_area = area;
         m_corners = corners;
+        m_joints = joints;
         cutCorners(*this, OuterRadius, m_corners, m_area);
         update();
     }
 
 protected:
     void closeEvent(QCloseEvent* event) override { event->ignore(); }
-    void paintEvent(QPaintEvent*) override { paintGround(*this, m_area, m_corners, theme::colours().frame); }
+    void paintEvent(QPaintEvent*) override { paintGround(*this, m_area, m_corners, m_joints, theme::colours().frame); }
 
 private:
     QRect m_area;
     RoundCorners m_corners;
+    Joints m_joints;
 };
 
 /** The page window of the dock. */
@@ -300,9 +377,10 @@ public:
     /** The window for its smooth corners, which has to be the same size right below this one. */
     BubbleEdge& edge() { return m_edge; }
 
-    void setCorners(const RoundCorners& corners)
+    void setCorners(const RoundCorners& corners, const Stretch& joint)
     {
         m_corners = corners;
+        m_joint = joint;
         shape();
     }
 
@@ -345,6 +423,13 @@ public:
     }
 
 protected:
+    bool event(QEvent* event) override
+    {
+        if (event->type() == QEvent::DevicePixelRatioChange) { place(); }
+        else if (event->type() == QEvent::WindowBlocked) { letGo(); } // By a question.
+        return QWidget::event(event);
+    }
+
     void closeEvent(QCloseEvent* event) override { event->ignore(); }
 
     void keyPressEvent(QKeyEvent* event) override
@@ -355,8 +440,8 @@ protected:
 
     void paintEvent(QPaintEvent*) override
     {
-        if (testAttribute(Qt::WA_TranslucentBackground)) { paintGround(*this, area(), m_corners, theme::colours().frame); }
-        else { QPainter(this).fillRect(rect(), theme::colours().frame); }
+        if (!testAttribute(Qt::WA_TranslucentBackground)) { QPainter(this).fillRect(rect(), theme::colours().frame); }
+        paintGround(*this, area(), m_corners, joints(), theme::colours().frame);
     }
 
     void resizeEvent(QResizeEvent*) override { place(); }
@@ -392,12 +477,6 @@ protected:
 
     void hideEvent(QHideEvent*) override { letGo(); }
 
-    bool event(QEvent* event) override
-    {
-        if (event->type() == QEvent::WindowBlocked) { letGo(); } // By a question.
-        return QWidget::event(event);
-    }
-
 private:
     /** The release will not come any more. */
     void letGo()
@@ -405,13 +484,21 @@ private:
         if (std::exchange(m_edges, {})) { m_asks.sized(m_startSize, true); }
     }
 
+    /** From its place in the window, on its way out from under the strip. */
+    int away() const
+    {
+        const int left = DockWay - qRound(m_way->value() * DockWay);
+        return onRight(m_snapshot.settings.dockCorner) ? left : -left;
+    }
+
     /** The bubble in its window, which reaches below the strip. */
     QRect area() const
     {
         const bool right = onRight(m_snapshot.settings.dockCorner);
-        const int way = qRound(m_way->value() * DockWay);
-        return rect().adjusted(right ? 0 : DockWay, 0, right ? -DockWay : 0, 0).translated(right ? DockWay - way : way - DockWay, 0);
+        return rect().adjusted(right ? 0 : DockWay, 0, right ? -DockWay : 0, 0).translated(away(), 0);
     }
+
+    Joints joints() const { return onRight(m_snapshot.settings.dockCorner) ? Joints { {}, m_joint } : Joints { m_joint, {} }; }
 
     QSize sizeAt(const QPoint& mouse) const
     {
@@ -459,7 +546,7 @@ private:
     {
         if (testAttribute(Qt::WA_OpaquePaintEvent)) { setShape(*this, geometry::roundRegion(area().size(), OuterRadius, m_corners).translated(area().topLeft())); }
         update();                                           // All of it: beside a page that moves, Qt leaves the border as it was.
-        m_edge.setShape(area(), m_corners);
+        m_edge.setShape(area(), m_corners, joints());
     }
 
     void place()
@@ -472,7 +559,10 @@ private:
         const QRect inner = area().adjusted(right ? GripWidth : 0, 0, right ? 0 : -GripWidth, -GripWidth);
         const int bar = theme.titleBarHeight();
         m_bar->setGeometry(inner.left(), 0, inner.width(), bar);
-        m_frame->setGeometry(inner.left(), bar, inner.width(), std::max(0, inner.height() - bar));
+        // Above the strip the page would lie bare at the dock's edge: one pixel is for the line there. The size is that at rest,
+        // so that the page keeps it on the way.
+        const QRect page(inner.left() - away() + (right ? 0 : 1), bar, inner.width() - 1, std::max(0, inner.height() - bar));
+        m_frame->setGeometry(geometry::wholePixels(page, devicePixelRatioF()).translated(away(), 0));
         m_grip->setGeometry(area().left(), 0, area().width(), GripWidth);
         m_grip->setVisible(!onTop(corner));
         m_grip->raise();
@@ -534,6 +624,7 @@ private:
     Tween* m_way;                                 ///< 0: still partly under the strip, 1: there.
     BubbleEdge m_edge;
     RoundCorners m_corners;
+    Stretch m_joint;                              ///< Where the strip stands beside it.
 };
 
 /** Hides a window now and destroys it once its current event is over: the dock is often closed by its own button. */
@@ -552,6 +643,8 @@ class DockUiImpl final : public DockUi
 public:
     DockUiImpl(HubActions& actions, DockStage& stage, QObject* parent) : DockUi(parent), m_actions(actions), m_stage(stage)
     {
+        m_opening.setSingleShot(true);
+        connect(&m_opening, &QTimer::timeout, this, [this] { place(); });
         connect(&m_stage, &DockStage::changed, this, [this] { place(); });
         connect(&ThemeHost::instance(), &ThemeHost::changed, this, [this]
         {
@@ -585,6 +678,7 @@ public:
             else { collapse(); }
             return;
         }
+        m_opening.stop();
         const bool wasExpanded = std::exchange(m_expanded, false);
         m_isAway = false;
         m_target.reset();
@@ -606,20 +700,21 @@ public:
         // The page has been in full screen with the keyboard, so it keeps that in here.
         const bool hadKeys = QGuiApplication::focusWindow();
         place();
-        if (!away && m_expanded && hadKeys && !QGuiApplication::modalWindow()) { m_stage.call(); }
+        if (!away && m_expanded && hadKeys && !QGuiApplication::modalWindow()) { m_stage.keepKeys(); }
     }
 
     void call() override
     {
         if (!m_active) { return; }
-        expand();
         m_stage.call();
+        expand();
     }
 
     void expand() override
     {
         if (!m_active || m_expanded) { return; }
         m_expanded = true;
+        if (m_stage.losesNewWindows()) { makeTrigger(); }
         if (!m_strip)
         {
             m_strip.reset(new StripWindow(m_actions, asks()));
@@ -632,6 +727,8 @@ public:
             if (m_placeholder) { m_bubble->frame().area().showPlaceholder(*m_placeholder, m_page); }
             else if (m_page) { m_bubble->frame().area().showPage(m_page); }
         }
+        // The click that folded it may have brought the keyboard too late: with the page out of sight, Qt gave it to a button.
+        else { m_bubble->frame().area().setFocus(Qt::OtherFocusReason); }
         arrive();
         emit expandedChanged(true);
     }
@@ -639,12 +736,8 @@ public:
     void collapse() override
     {
         if (!m_active || (!m_expanded && m_trigger)) { return; }
-        if (!m_trigger)
-        {
-            m_trigger.reset(new TriggerHandle);
-            connect(m_trigger.get(), &QPushButton::clicked, this, [this] { expand(); });
-            letPull(*new DockPull(*m_trigger));             // Its child.
-        }
+        makeTrigger();
+        m_opening.stop();
         const bool wasExpanded = std::exchange(m_expanded, false);
         m_trigger->leave();
         place();
@@ -678,6 +771,7 @@ public:
         const bool moved = turned || now.dockHeight != before.dockHeight || now.bubbleSize != before.bubbleSize;
         const bool pulled = !m_isSizing && m_pulled;        // What the mouse has wanted is in the settings now.
         m_snapshot = snapshot;
+        if (m_trigger) { m_trigger->setUnread(rail::unread(m_snapshot)); }
         if (m_strip) { m_strip->render(m_snapshot); }
         if (m_bubble) { m_bubble->render(m_snapshot); }
         if (pulled) { m_pulled.reset(); }
@@ -713,16 +807,16 @@ public:
 private:
     Asks asks()
     {
-        // Guarded: a window waiting to be deleted may outlive the dock.
+        // Guarded: a window waiting to be deleted may outlive the dock, and a click on its way still reaches it.
         const QPointer<DockUiImpl> self(this);
         return {
-            .select = [self](const QString& id) { if (self) { self->select(id); } },
+            .select = [self](const QString& id) { if (self && self->m_bubble) { self->select(id); } },
             .perform = [self](const panel::Action& action) { if (self) { self->perform(action); } },
             .collapse = [self] { if (self) { self->collapse(); } },
             .escape = [self] { if (self) { self->escape(); } },
-            .toNextCorner = [self] { if (self) { self->toNextCorner(); } },
+            .toNextCorner = [self] { if (self && self->m_active) { self->toNextCorner(); } },
             .pullable = [self](const DockPull& pull) { if (self) { self->letPull(pull); } },
-            .sized = [self](const QSize& wanted, bool done) { if (self) { self->pullSize(wanted, done); } },
+            .sized = [self](const QSize& wanted, bool done) { if (self && self->m_active) { self->pullSize(wanted, done); } },
         };
     }
 
@@ -751,6 +845,27 @@ private:
             return;
         }
         m_actions.selectService(id);
+    }
+
+    void makeTrigger()
+    {
+        if (m_trigger) { return; }
+        m_trigger.reset(new TriggerHandle);
+        m_trigger->setUnread(rail::unread(m_snapshot));
+        connect(m_trigger.get(), &QPushButton::clicked, this, [this] { openAtHandle(); });
+        letPull(*new DockPull(*m_trigger));                 // Its child.
+    }
+
+    /**
+     * People double click on what stands at the edge of a screen. The second click comes when the desktop may not have drawn the
+     * strip yet, and then it would go to another program, with the keyboard. So the handle stays that long, not to be seen. Where
+     * the strip is there already, ClickRow keeps the click from the app that happens to be below it.
+     */
+    void openAtHandle()
+    {
+        if (!m_active || m_expanded) { return; }
+        m_opening.start(QApplication::doubleClickInterval());
+        expand();
     }
 
     // ---- Another corner
@@ -820,7 +935,8 @@ private:
     void place()
     {
         const QScreen* const screen = m_stage.screen();
-        if (!m_active || m_isAway || !screen)
+        const bool staysShown = m_active && m_trigger && m_stage.losesNewWindows();
+        if (!m_active || !screen || (m_isAway && !staysShown))
         {
             m_stage.arrange({});
             return;
@@ -836,26 +952,30 @@ private:
             return DockStage::Piece { &window, spot, place.size(), inset, takesKeys };
         };
         const DockSpot here { nullptr, corner };
+        const auto handle = [&](bool underStrip)
+        {
+            m_trigger->setUnderStrip(underStrip);
+            m_trigger->setRight(onRight(corner));
+            return piece(*m_trigger, here, geometry::triggerBounds(area, corner, settings.dockHeight), area);
+        };
         QList<DockStage::Piece> pieces;
         std::optional<DockStage::Piece> outline;
-        if (m_expanded)
+        if (m_isAway) { pieces.append(handle(true)); }
+        else if (m_expanded)
         {
             const bool follows = !m_isSizing || m_stage.canPullLive();
             const QRect bubble = geometry::bubbleBounds(area, strip, corner, m_pulled && follows ? *m_pulled : settings.bubbleSize);
             const geometry::DockCorners corners = geometry::dockCorners(strip, bubble, corner, OuterRadius);
             const QRect window = bubble.adjusted(onRight(corner) ? 0 : -DockWay, 0, onRight(corner) ? DockWay : 0, 0);
+            if (m_opening.isActive() || staysShown) { pieces.append(handle(true)); }
             if (m_bubble->testAttribute(Qt::WA_OpaquePaintEvent)) { pieces.append(piece(m_bubble->edge(), here, window, area)); } // The lowest.
             pieces.append(piece(*m_bubble, here, window, area, true));
             pieces.append(piece(*m_strip, here, strip, area));
-            m_strip->setCorners(corners.strip);
-            m_bubble->setCorners(corners.bubble);
+            m_strip->setCorners(corners.strip, corners.stripJoint);
+            m_bubble->setCorners(corners.bubble, corners.bubbleJoint);
             if (m_pulled && !follows) { outline = piece(theOutline(), here, geometry::bubbleBounds(area, strip, corner, *m_pulled), area); }
         }
-        else if (m_trigger)
-        {
-            m_trigger->setRight(onRight(corner));
-            pieces.append(piece(*m_trigger, here, geometry::triggerBounds(area, corner, settings.dockHeight), area));
-        }
+        else if (m_trigger) { pieces.append(handle(false)); }
         if (m_target && m_target->screen)
         {
             const QRect there = m_stage.freeArea(*m_target->screen);
@@ -882,6 +1002,7 @@ private:
     std::optional<PagePlaceholder> m_placeholder;
     std::optional<DockSpot> m_target;       ///< Where the dock would land that is being pulled.
     std::optional<QSize> m_pulled;          ///< The bubble as the mouse wants it, until the settings say the same.
+    QTimer m_opening;                       ///< Runs while the click that opened it may become a double click.
     bool m_isSizing = false;                ///< The button is still down.
     bool m_active = false;
     bool m_expanded = false;

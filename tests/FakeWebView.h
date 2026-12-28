@@ -60,6 +60,7 @@ public:
     bool audible = false;
     bool backAvailable = false;
     bool forwardAvailable = false;
+    bool cameFromForm = false;
     std::function<void()> onLoad;         ///< Runs inside load(), like an engine that fails at once.
     std::function<void()> onQuestion;     ///< Runs inside queryGuestState(), before the answer.
     std::function<void()> onDestroy;      ///< Runs first in the destructor.
@@ -69,15 +70,17 @@ public:
     QList<QUrl> loads;
     int reloads = 0;
     int hardReloads = 0;
+    QList<bool> formsSent;                ///< Again: one for each time, true past the cache.
     int questions = 0;
     int forgotten = 0;
     int findKeys = 0;
     QList<double> zooms;
-    QList<bool> backgrounds;
+    QList<Pace> paces;
 
     // ---- What an engine would report. The view must survive every one of these. -------------------------------
 
     void reportUrl(const QUrl& address) { during([&] { m_url = address; emit urlChanged(address); }); }
+    void reportNavigating(const QUrl& address) { during([&] { emit navigating(address); }); }
     void reportCommit(const QUrl& address)
     {
         during([&] { m_url = address; emit urlChanged(address); emit navigationCommitted(address); emit loadingChanged(false); });
@@ -113,7 +116,12 @@ public:
             if (onLoad) { onLoad(); }
         });
     }
-    void reload(bool bypassCache) override { ++(bypassCache ? hardReloads : reloads); }
+    void reload(bool bypassCache) override
+    {
+        if (!cameFromForm) { ++(bypassCache ? hardReloads : reloads); return; }
+        QMetaObject::invokeMethod(this, [this, bypassCache] { during([&] { emit formHeld(bypassCache); }); }, Qt::QueuedConnection);
+    }
+    void reloadWithForm(bool bypassCache) override { formsSent.append(bypassCache); }
     void back() override {}
     void forward() override {}
     bool canGoBack() const override { return backAvailable; }
@@ -127,7 +135,7 @@ public:
     void openDevTools() override {}
     void focusPage() override {}
     void forgetPermissions() override { ++forgotten; }
-    void setBackground(bool background) override { backgrounds.append(background); }
+    void setPace(Pace pace) override { paces.append(pace); }
     void queryGuestState(bool askUnload, int, std::function<void(GuestState)> callback) override
     {
         during([&]

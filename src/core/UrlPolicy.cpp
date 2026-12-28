@@ -86,9 +86,13 @@ bool isOneOf(const QString& text, const QLatin1StringView (&list)[Count])
     return std::ranges::any_of(list, [&](QLatin1StringView entry) { return text == entry; });
 }
 
-/** Keeps only the header fields RFC 6068 calls safe. "attach" makes some mail programs add a local file. */
+/**
+ * Keeps only the header fields RFC 6068 calls safe. "attach" makes some mail programs add a local file. There are helpers that
+ * cut the address at every '?' and '&', wherever it stands, so none may be left but those between the fields.
+ */
 void keepSafeMailFields(QUrl& url)
 {
+    url.setPath(url.path(QUrl::FullyEncoded).replace(u'&', "%26"_L1), QUrl::StrictMode);
     if (!url.hasQuery()) { return; }
     static constexpr QLatin1StringView safe[] { "to"_L1, "cc"_L1, "bcc"_L1, "subject"_L1, "body"_L1, "in-reply-to"_L1 };
     QStringList fields = url.query(QUrl::FullyEncoded).split(u'&', Qt::SkipEmptyParts);
@@ -96,7 +100,7 @@ void keepSafeMailFields(QUrl& url)
     {
         return !isOneOf(QUrl::fromPercentEncoding(field.section(u'=', 0, 0).toUtf8()).trimmed().toLower(), safe);
     });
-    url.setQuery(fields.isEmpty() ? QString() : fields.join(u'&'));
+    url.setQuery(fields.isEmpty() ? QString() : fields.join(u'&').replace(u'?', "%3F"_L1));
 }
 
 /** "ms-word:ofe|u|https://...": the document must be on the web. A file or \\server path would leak the user's logon. */
@@ -277,10 +281,14 @@ QList<QUrl> siteAliases(const Service& service)
     return aliases;
 }
 
-bool isLanding(const QUrl& address, const Service& service)
+bool isLanding(const QUrl& address, const Service& service, const QUrl& openStep)
 {
     if (!isWeb(address) || isSignInPage(address, service)) { return false; }
     if (service.url.scheme() == "https"_L1 && address.scheme() != "https"_L1) { return false; }
+    // From an address that is not encrypted anybody on the network can lead on to a site of his own. The step from http to https
+    // on one site is the good one: there the site has to prove its name.
+    const QUrl& open = service.url.scheme() == "http"_L1 ? service.url : openStep;
+    if (!open.isEmpty() && siteOf(address.host(QUrl::FullyEncoded)) != siteOf(open.host(QUrl::FullyEncoded))) { return false; }
     // Where a ready-made app lives is known. A company's sign-in page must not become its own site and get what that gets.
     const catalog::App* const app = service.builtIn ? nullptr : catalog::forAddress(service.url);
     return !app || catalog::isHome(address, *app);
@@ -288,10 +296,13 @@ bool isLanding(const QUrl& address, const Service& service)
 
 bool isOwned(const QUrl& url, const Service& service, const QUrl& landing)
 {
+    const catalog::App* const app = service.builtIn ? nullptr : catalog::forAddress(service.url);
+    // What is owned gets the camera without a question, and beside the mail there are other things on these sites: strangers'
+    // files and forms.
+    if (app && app->onlyNamed) { return catalog::isHome(url, *app); }
     if (sameSite(url, service.url)) { return true; }
-    // On "cloud.microsoft" there is more than one product, strangers' forms among them. So an app of the user's own has only
-    // the very places its row names.
-    const bool exact = !service.builtIn && catalog::forAddress(service.url);
+    // On "cloud.microsoft" there is more than one product, so beside its own site it has only the very places its row names.
+    const bool exact = app != nullptr;
     const auto isThere = [&, origin = originOf(url)](const QUrl& place)
     {
         return exact ? !origin.isEmpty() && origin == originOf(place) : sameSite(url, place);
@@ -347,7 +358,11 @@ ExternalVerdict classifyExternal(const QUrl& url)
         clean.setUserInfo(QString());
         canonicaliseWeb(clean);
     }
-    else if (scheme == "mailto"_L1) { keepSafeMailFields(clean); }
+    else if (scheme == "mailto"_L1 || scheme == "tel"_L1)
+    {
+        clean.setFragment(QString());                       // Neither has one, so it could only hide something from the next line.
+        if (scheme == "mailto"_L1) { keepSafeMailFields(clean); }
+    }
 
     // QUrl leaves the single quote alone. A scheme always starts with a letter, so the result never looks like an option.
     const QString text = clean.toString(QUrl::FullyEncoded).replace(u'\'', "%27"_L1);

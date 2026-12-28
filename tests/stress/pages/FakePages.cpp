@@ -192,6 +192,7 @@ public:
         count(bypassCache ? "hard reload" : "reload");
         goTo(m_url);
     }
+    void reloadWithForm(bool bypassCache) override { reload(bypassCache); } // It has no forms, so formHeld() is never said.
     void back() override
     {
         count("back");
@@ -224,7 +225,7 @@ public:
         leaveQuietly();
         emit fullScreenChanged(false);
     }
-    void setBackground(bool) override {}
+    void setPace(Pace) override {}
 
     void queryGuestState(bool askUnload, int timeoutMs, std::function<void(GuestState)> callback) override
     {

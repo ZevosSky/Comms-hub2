@@ -30,15 +30,21 @@ public:
     void setCornerRadius(int pixels);
     /**
      * A page asked for it, at a moment of its own choosing. Such a sheet reaches over the edge of the page, where no page
-     * can draw one that looks like it, and what is clicked or typed while it comes does not count. See InputHold.
+     * can draw one that looks like it, and what is clicked or typed while it comes does not count. See InputHold. Nor does it
+     * take the keyboard from another program; where that can't be prevented, it comes when the user is back. See QuietArrival.
      */
     void setAskedByPage();
     bool isAskedByPage() const { return m_askedByPage; }
     /** Whether the system draws a title bar around it. */
     bool isFramed() const { return !(windowFlags() & Qt::FramelessWindowHint); }
+    /** On the screen, or waiting for the user to come back. */
+    bool isOpen() const { return isVisible() || m_whenBack; }
+    void setVisible(bool visible) override;
+    void done(int result) override;
 
 signals:
     void arriving();                                        ///< In its place, but not on the screen yet.
+    void grown();                                           ///< While it is on the screen: it has got higher.
 
 protected:
     void paintEvent(QPaintEvent* event) override;
@@ -51,8 +57,10 @@ protected:
 
 private:
     void cutCorners();
+    bool isAboveDock() const;
 
     std::optional<QPoint> m_pressedAt;                      ///< On the ground, as long as it is not being moved.
+    QMetaObject::Connection m_whenBack;                     ///< While it waits for the user.
     int m_cornerRadius = 0;
     bool m_askedByPage = false;
 };

@@ -4,6 +4,7 @@
  */
 #pragma once
 
+#include "ui/Motion.h"
 #include "ui/Windows.h"
 
 #include <QStringList>
@@ -68,6 +69,7 @@ inline hub::HubSnapshot sample()
     snapshot.shellMemoryBytes = 143 * mega;
     snapshot.update.status = hub::UpdateInfo::Status::UpToDate;
     snapshot.dockSupported = true;
+    snapshot.canSlowPages = true;
     snapshot.version = QStringLiteral("2.0.0");
     snapshot.engine = QStringLiteral("Qt WebEngine 6.140 (Chromium 140)");
     return snapshot;
@@ -106,6 +108,7 @@ inline hub::HubSnapshot mockup()
     snapshot.shellMemoryBytes = 118 * mega;
     snapshot.update.status = hub::UpdateInfo::Status::UpToDate;
     snapshot.dockSupported = true;
+    snapshot.canSlowPages = true;
     snapshot.version = QStringLiteral("1.3.12");
     snapshot.engine = QStringLiteral("Chromium 140");
     return snapshot;
@@ -121,6 +124,8 @@ public:
     QString saveError;                           ///< What saveService answers.
     hub::ServiceDraft lastDraft;
     std::function<void(const QString&)> onCall;  ///< Runs inside the call, for tests that destroy a window there.
+
+    Application() { hub::motion::ignoreSystem(); }
 
     void draw()
     {

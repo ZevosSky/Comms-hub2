@@ -117,6 +117,17 @@ std::optional<ControlKind> kindOf(const QWidget& widget)
     return std::nullopt;
 }
 
+/** When the dock is opened by its handle, that stays below the strip for the time of a double click and shows nothing: all of it has one colour. */
+bool isBelowStrip(const QWidget& handle)
+{
+    const auto isStrip = [&](const QWidget* one) { return one->isVisible() && one->windowTitle() == "Comms Hub Dock"_L1 && one->geometry().contains(handle.geometry()); };
+    if (std::ranges::none_of(QApplication::topLevelWidgets(), isStrip)) { return false; }
+    const QImage image = const_cast<QWidget&>(handle).grab().toImage();
+    const QColor middle = image.pixelColor(image.rect().center());
+    for (int y = image.height() / 4; y < image.height() * 3 / 4; ++y) { if (image.pixelColor(image.width() / 2, y) != middle) { return false; } }
+    return true;
+}
+
 } // namespace
 
 QString windowKind(const QWidget* window)
@@ -130,7 +141,7 @@ QString windowKind(const QWidget* window)
     if (qobject_cast<const QMenu*>(window)) { return u"menu"_s; }
     if (qobject_cast<const QFileDialog*>(window)) { return u"file dialog"_s; }
     if (window->inherits("hub::DevToolsWindow")) { return u"developer tools"_s; } // Of one page engine only.
-    if (title == "Comms Hub Dock Trigger"_L1) { return u"trigger"_s; }
+    if (title == "Comms Hub Dock Trigger"_L1) { return isBelowStrip(*window) ? u"trigger below the strip"_s : u"trigger"_s; }
     if (title == "Comms Hub Dock"_L1) { return u"strip"_s; }
     if (window->objectName() == "bubbleEdge"_L1) { return u"edge"_s; }
     if (window->windowType() == Qt::Tool && title == "Comms Hub"_L1) { return u"bubble"_s; }
@@ -207,6 +218,7 @@ QList<Control> controlsOnScreen(bool all)
             continue;
         }
         if (window->testAttribute(Qt::WA_TransparentForMouseEvents) || (window->windowFlags() & Qt::WindowTransparentForInput)) { continue; }
+        if (windowKind(window) == "trigger below the strip"_L1) { continue; }
         QList<QWidget*> parts = window->findChildren<QWidget*>();
         if (qobject_cast<QAbstractButton*>(window)) { parts.append(window); }
         for (QWidget* part : std::as_const(parts))

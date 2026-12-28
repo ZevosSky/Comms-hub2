@@ -81,6 +81,12 @@ private slots:
         QVERIFY(says(QStringLiteral("isn't encrypted (http://)")));
         QVERIFY(save->isEnabled()); // a warning, not an error
         shoot(dialog, QStringLiteral("dialog-warning"));
+        for (const char* own : { "http://localhost:3000", "http://127.0.0.1:8096", "http://[::1]:80" }) // Never on any network.
+        {
+            address->clear();
+            QTest::keyClicks(address, QLatin1String(own));
+            QVERIFY2(save->isEnabled() && !says(QStringLiteral("isn't encrypted (http://)")), own);
+        }
         address->clear();
         QTest::keyClicks(address, QStringLiteral("nas"));
         QVERIFY(says(QStringLiteral("local network name")));
@@ -590,7 +596,7 @@ private slots:
         shoot(handle, QStringLiteral("dock-handle"));
         click(handle);
         QVERIFY(dock->isExpanded());
-        QVERIFY(!handle->isVisible());
+        QTRY_VERIFY(!handle->isVisible());                  // Not at once: the click could be the first half of a double click.
 
         // Alt+F4 on any of them does nothing.
         QVERIFY(!strip->close());
@@ -600,9 +606,23 @@ private slots:
         dock->expand();
 
         dock->setActive(false);
-        QVERIFY(!page.parentWidget()); // at once, so the full window can have it
+        QVERIFY(page.isHidden());
+        QTRY_VERIFY_WITH_TIMEOUT(!page.parentWidget(), 1500); // The engine gets rid of its last picture first.
         settle();
         QCOMPARE(tools(), before);
+
+        // A click on its way when the dock is switched off still reaches the strip, which waits to be deleted.
+        dock->setActive(true);
+        const QPointer<QWidget> gone = topLevel(Strip);
+        dock->setActive(false);
+        QVERIFY(gone);
+        shell.app.calls.clear();
+        tile(gone, QStringLiteral("discord"))->click();
+        emit gone->findChild<DockStripView*>()->nextCornerRequested();
+        QCOMPARE(shell.app.calls, QStringList());
+        QVERIFY(!dock->isExpanded());
+        settle();
+        QVERIFY(!gone);
 
         // The dock dies while its closed windows still wait to be deleted.
         {
@@ -659,23 +679,20 @@ private slots:
         QPointer<ServiceDialog> dialog = bubble->findChild<ServiceDialog*>();
         QVERIFY(dialog);
 
-        // What acts on the page is in the bubble's bar, and only there.
+        // What acts on the page is in the bubble's bar, and only there. So is the way to the full window.
         dialog->close();
         settle();
         QVERIFY(!buttonNamed(strip, QStringLiteral("Reload")));
+        QVERIFY(!buttonNamed(strip, QStringLiteral("Open full window")));
         shell.app.calls.clear();
         click(buttonNamed(bubble, QStringLiteral("Reload")));
         QCOMPARE(shell.app.calls, QStringList { QStringLiteral("reload 0") });
 
-        // "Open full window" switches the dock off from inside its own button, in either place.
+        // "Open full window" switches the dock off from inside its own button.
         shell.app.onCall = [&](const QString& call) { if (call == QLatin1String("full")) { dock->setActive(false); } };
-        click(buttonNamed(strip, QStringLiteral("Open full window")));
+        click(buttonNamed(bubble, QStringLiteral("Open full window")));
         settle();
         QVERIFY(!topLevel(Strip) && !topLevel(Bubble));
-        dock->setActive(true);
-        click(buttonNamed(topLevel(Bubble), QStringLiteral("Open full window")));
-        settle();
-        QVERIFY(!topLevel(Bubble));
     }
 
     void tabFollowsTheEyeInTheDock()
@@ -695,8 +712,8 @@ private slots:
             return names;
         };
         QWidget* strip = topLevel(Strip);
-        const QStringList down = walk(strip, buttonNamed(strip, QStringLiteral("Open full window")));
-        QCOMPARE(down, (QStringList { QStringLiteral("Gmail"), QStringLiteral("Move to the next corner"), QStringLiteral("Open full window") }));
+        const QStringList down = walk(strip, buttonNamed(strip, QStringLiteral("Move to the next corner")));
+        QCOMPARE(down, (QStringList { QStringLiteral("Gmail"), QStringLiteral("Move to the next corner") }));
 
         shell.dock->openFind();
         QWidget* bubble = topLevel(Bubble);
@@ -742,7 +759,6 @@ private slots:
         QVERIFY(atRest(strip));
         QCOMPARE(railOrder(strip).size(), 7);
         const QRect corner = buttonNamed(strip, QStringLiteral("Move to the next corner"))->geometry();
-        QVERIFY(corner.bottom() < buttonNamed(strip, QStringLiteral("Open full window"))->y()); // Which stays the last.
         for (const QString& id : railOrder(strip))
         {
             const AppTile* one = tile(strip, id);

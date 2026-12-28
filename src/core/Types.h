@@ -74,6 +74,8 @@ struct Settings
     Appearance appearance = Appearance::Dark;
     bool systemTitleBar = false; ///< The main window keeps the frame of the desktop instead of drawing its own.
     ScreenId dockScreen {};     ///< Where the user has put the dock. Kept while that screen is away.
+    bool slowUnusedPages = true; ///< See Pace::Slow.
+    bool toldOfOpenFolder = false; ///< That others may get at the data folder, see AppPaths::prepare().
     bool operator==(const Settings&) const = default;
 };
 
@@ -84,10 +86,13 @@ struct WindowPlacement
     bool operator==(const WindowPlacement&) const = default;
 };
 
-/** Web permissions the user can be asked about. Anything else is denied without a prompt. */
-enum class Permission { Camera, Microphone, CameraAndMicrophone, ScreenCapture, Notifications, ClipboardRead };
+/**
+ * Web permissions the user can be asked about. Anything else is denied without a prompt. ThisComputer and LocalNetwork: a page
+ * from the internet wants to talk to a program that runs here, or to another device at home or at work. Only Edge asks about them.
+ */
+enum class Permission { Camera, Microphone, CameraAndMicrophone, ScreenCapture, Notifications, ClipboardRead, ThisComputer, LocalNetwork };
 
-/** Remembered answers: service id -> origin -> permission name ("camera", "microphone") -> allowed. */
+/** Remembered answers: service id -> origin -> permission name, see permissionKeys() -> allowed. */
 using PermissionMemory = QHash<QString, QHash<QString, QHash<QString, bool>>>;
 
 struct HubConfig

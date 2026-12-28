@@ -11,6 +11,8 @@
 #include <QTest>
 #include <QTextDocument>
 
+#include <algorithm>
+
 using namespace hub;
 using preview::Application;
 
@@ -42,8 +44,9 @@ QStringList groupsOf(const panel::Section& section)
 
 ServiceRow& find(HubSnapshot& snapshot, const char* id)
 {
-    for (ServiceRow& row : snapshot.services) { if (row.service.id == QLatin1String(id)) { return row; } }
-    qFatal("no such app");
+    const auto found = std::ranges::find_if(snapshot.services, [id](const ServiceRow& row) { return row.service.id == QLatin1String(id); });
+    if (found == snapshot.services.end()) { qFatal("no such app"); }
+    return *found;
 }
 
 } // namespace
@@ -69,6 +72,10 @@ private slots:
         QCOMPARE(panel::stepDockHeight(720, 1), 720);
         QCOMPARE(panel::stepDockHeight(280, -1), 280);
 
+        QCOMPARE(words::savedFile(QStringLiteral("a.txt"), QStringLiteral("files.example")),
+                 QStringLiteral("a.txt\nFrom files.example. Click to show it in its folder."));
+        QCOMPARE(words::savedFile(QStringLiteral("a.txt"), {}), QStringLiteral("a.txt\nClick to show it in its folder."));
+
         // Text from a page: no line breaks, no direction tricks, no mnemonics, no markup.
         QCOMPARE(format::singleLine(QStringLiteral("  a\r\n\tb\u202Ec\u2066 ")), QStringLiteral("a bc"));
         QCOMPARE(format::singleLine(QString(1000, u'x'), 10).size(), 10);
@@ -83,6 +90,14 @@ private slots:
         QCOMPARE(accents.indexOf(QChar(0x200b)), 40);
         const QString words = QStringLiteral("several words none of which is long at all, whatever the line");
         QCOMPARE(format::toolTip(words), words);
+        // Qt takes this one for markup too, and would then turn the numbers into the character that writes backwards.
+        for (const char* text : { "&lt; &#8238;abc", "a &lt; b & c", "&lt;b" })
+        {
+            const QString tip = format::toolTip(QString::fromLatin1(text));
+            QTextDocument shown;
+            shown.setHtml(tip);
+            QCOMPARE(Qt::mightBeRichText(tip) ? shown.toPlainText() : tip, QString::fromLatin1(text));
+        }
         const QString hostile = format::toolTip(QStringLiteral("<img src=x>&"));
         QVERIFY(Qt::mightBeRichText(hostile));
         QVERIFY(hostile.contains(QStringLiteral("&lt;img src=x&gt;&amp;")));
@@ -219,7 +234,7 @@ private slots:
         QCOMPARE(sum, content.sections[1].megabytes);
         QCOMPARE(content.findGroup(QStringLiteral("apps.awake"))->aside, QStringLiteral("sleep after 10 min"));
         QCOMPARE(groupsOf(content.sections[2]).join(u' '),
-                 QStringLiteral("settings.background settings.appearance settings.window settings.starting settings.downloads settings.version"));
+                 QStringLiteral("settings.background settings.pace settings.appearance settings.window settings.starting settings.downloads settings.version"));
         QCOMPARE(idsOf(content.findGroup(QStringLiteral("settings.appearance"))).join(u' '), QStringLiteral("settings.colours settings.theme"));
         QCOMPARE(idsOf(content.findGroup(QStringLiteral("settings.window"))).join(u' '), QStringLiteral("settings.titleBar settings.dockHeight"));
         // The same things for one app and for all of them have the same heading. Which of the two is said, and the switch
@@ -428,6 +443,7 @@ private slots:
         const panel::Content content = contentOf(snapshot);
         QCOMPARE(content.find(QStringLiteral("app.popups"))->kind, panel::Kind::Fact); // A switch without effect is none.
         QVERIFY(!content.find(QStringLiteral("settings.sleepAfter"))->enabled);
+        QVERIFY(content.find(QStringLiteral("settings.slow"))->on);
         QCOMPARE(content.findGroup(QStringLiteral("apps.awake"))->aside, QString());
         QCOMPARE(content.findGroup(QStringLiteral("settings.downloads"))->note, QString());
         QCOMPARE(content.find(QStringLiteral("settings.atLogin"))->kind, panel::Kind::Fact);
@@ -435,6 +451,9 @@ private slots:
         QCOMPARE(dock->kind, panel::Kind::Fact);
         QVERIFY(dock->value.contains(QStringLiteral("Not on Wayland.")) || dock->detail.contains(QStringLiteral("Not on Wayland.")));
         QCOMPARE(content.findGroup(QStringLiteral("settings.appearance"))->note, QString());
+        HubSnapshot elsewhere = snapshot;
+        elsewhere.canSlowPages = false;
+        QVERIFY(!contentOf(elsewhere).findGroup(QStringLiteral("settings.pace")));
         HubSnapshot readable = snapshot;
         readable.dockNote = QStringLiteral("Others can\nread it.");
         const panel::Content said = contentOf(readable);
@@ -447,6 +466,15 @@ private slots:
         const panel::Content newer = contentOf(snapshot);
         QCOMPARE(newer.find(QStringLiteral("settings.version"))->detail, QStringLiteral("9.0 is available"));
         QCOMPARE(newer.find(QStringLiteral("settings.version"))->command.action.verb, panel::Verb::OpenUpdate);
+
+        // One line more, and only when there is something to say.
+        QVERIFY(!newer.find(QStringLiteral("settings.engine")));
+        snapshot.engineLacksFixes = true;
+        const panel::Content old = contentOf(snapshot);
+        const panel::Item* engine = old.find(QStringLiteral("settings.engine"));
+        QVERIFY(engine);
+        QCOMPARE(engine->text + u' ' + engine->detail, QStringLiteral("Web engine misses security fixes"));
+        QVERIFY(engine->trouble && !engine->tip.isEmpty());
     }
 
     void withoutAnOpenApp()
@@ -511,6 +539,10 @@ private slots:
         QVERIFY(!app.snapshot.settings.memorySaver); // One switch never undoes another.
         QCOMPARE(act("settings.sleepAfter", [](const panel::Item& item) { return item.choose(0); }), QStringLiteral("settings"));
         QCOMPARE(app.snapshot.settings.sleepAfterMinutes, contentOf(app.snapshot).find(QStringLiteral("settings.sleepAfter"))->options.first().value.toInt());
+        QCOMPARE(act("settings.slow", itself), QStringLiteral("settings"));
+        QVERIFY(!app.snapshot.settings.slowUnusedPages && !contentOf(app.snapshot).find(QStringLiteral("settings.slow"))->on);
+        QCOMPARE(act("settings.slow", itself), QStringLiteral("settings"));
+        QVERIFY(app.snapshot.settings.slowUnusedPages);
         QCOMPARE(act("settings.colours", [](const panel::Item& item) { return item.choose(1); }), QStringLiteral("settings"));
         QCOMPARE(app.snapshot.settings.appearance, Appearance::Light);
         QCOMPARE(act("settings.colours", [](const panel::Item& item) { return item.choose(1); }), QString()); // The same again: nothing.
@@ -561,6 +593,15 @@ private slots:
         QVERIFY(rail::menu(snapshot, QStringLiteral("gone")).isEmpty());
         QCOMPARE(rail::moreApps(0), QStringLiteral("More apps"));
         QCOMPARE(rail::moreApps(120), QStringLiteral("More apps: 99+ unread"));
+        QCOMPARE(rail::openDock(0), QStringLiteral("Open Comms Hub dock"));
+        QCOMPARE(rail::openDock(8), QStringLiteral("Open Comms Hub dock: 8 unread"));
+        const int before = rail::unread(snapshot);
+        ServiceRow more = *std::find_if(snapshot.services.cbegin(), snapshot.services.cend(), [](const ServiceRow& row) { return row.service.enabled; });
+        more.badge = 7;
+        snapshot.services.append(more);
+        QCOMPARE(rail::unread(snapshot), before + 7);
+        snapshot.services.last().service.enabled = false;   // Switched off, it is not in the rail either.
+        QCOMPARE(rail::unread(snapshot), before);
     }
 };
 

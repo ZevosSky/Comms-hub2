@@ -62,7 +62,7 @@ protected:
     {
         const Theme& theme = theme::current();
         QPainter painter(this);
-        painter.fillRect(rect(), theme.colours().frame);
+        painter.fillRect(rect().adjusted(1, 0, -1, 0), theme.colours().frame); // The dock's line may run there.
         const QSizeF count = m_text.isEmpty() ? QSizeF() : theme.countSize(m_text);
         const int side = theme.measure(14);
         double x = (width() - side - (m_text.isEmpty() ? 0 : count.width() + 2)) / 2;

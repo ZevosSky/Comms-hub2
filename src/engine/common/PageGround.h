@@ -39,6 +39,7 @@ public:
      * setVisible(false), because only what was on screen can go. Qt also reports pages as hidden that never were.
      */
     void setWindowGone();
+    void setKept();                                         ///< It is back, and the picture it had is on it.
 
 private:
     void follow();

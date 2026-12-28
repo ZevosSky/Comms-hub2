@@ -30,8 +30,30 @@ QString describe(Permission permission)
     case Permission::ScreenCapture: return u"share your screen"_s;
     case Permission::Notifications: return u"show notifications"_s;
     case Permission::ClipboardRead: return u"read the clipboard"_s;
+    case Permission::ThisComputer: return u"talk to programs on this computer"_s;
+    case Permission::LocalNetwork: return u"talk to other devices in your network"_s;
     }
     return {};
+}
+
+/** What a hostile page would look for. Even the app's own site has to ask. */
+bool isNearby(Permission permission)
+{
+    return permission == Permission::ThisComputer || permission == Permission::LocalNetwork;
+}
+
+/** Something that goes on for a while and ends when the app is put to sleep. */
+bool isCapture(Permission permission)
+{
+    return permission != Permission::Notifications && !isNearby(permission);
+}
+
+QString asker(const PermissionBroker::Request& request, const QString& origin)
+{
+    if (!request.owned) { return u"Requested by %1, which is not part of this app's own site."_s.arg(origin); }
+    // Qt WebEngine does not say which of the two it is.
+    if (request.permission == Permission::ScreenCapture) { return u"Requested by the page at %1, or by a page inside it."_s.arg(origin); }
+    return u"Requested by %1."_s.arg(origin);
 }
 
 } // namespace
@@ -43,6 +65,8 @@ QStringList permissionKeys(Permission permission)
     case Permission::Camera: return { u"camera"_s };
     case Permission::Microphone: return { u"microphone"_s };
     case Permission::CameraAndMicrophone: return { u"camera"_s, u"microphone"_s };
+    case Permission::ThisComputer: return { u"this-computer"_s };
+    case Permission::LocalNetwork: return { u"local-network"_s };
     case Permission::ScreenCapture:
     case Permission::Notifications:
     case Permission::ClipboardRead: break;
@@ -66,7 +90,7 @@ PermissionVerdict decidePermission(Permission permission, const QString& origin,
         if (!known.value()) { return PermissionVerdict::Deny; }
         ++allowed;
     }
-    return owned || allowed == keys.size() ? PermissionVerdict::Allow : PermissionVerdict::Ask;
+    return (owned && !isNearby(permission)) || allowed == keys.size() ? PermissionVerdict::Allow : PermissionVerdict::Ask;
 }
 
 PermissionBroker::PermissionBroker(ConfigStore& config, Prompts& prompts, QObject* parent)
@@ -74,15 +98,32 @@ PermissionBroker::PermissionBroker(ConfigStore& config, Prompts& prompts, QObjec
 {
 }
 
+PermissionVerdict PermissionBroker::judge(const Request& request, const QString& origin) const
+{
+    const QHash<QString, bool> remembered = m_config.config().permissions.value(request.serviceId).value(origin);
+    return decidePermission(request.permission, origin, request.owned, remembered);
+}
+
+QString PermissionBroker::screenAsker(const Request& request)
+{
+    const QString origin = url::originOf(request.origin);
+    if (judge(request, origin) != PermissionVerdict::Ask || !request.page) { return {}; }
+    if (!request.onScreen)
+    {
+        emit notAsked(request);
+        return {};
+    }
+    return m_questions.take(request.serviceId, monotonicMs()) ? asker(request, origin) : QString();
+}
+
 void PermissionBroker::request(const Request& request, std::function<void(bool)> answer)
 {
     const QString origin = url::originOf(request.origin);
-    const QHash<QString, bool> remembered = m_config.config().permissions.value(request.serviceId).value(origin);
-    const PermissionVerdict verdict = decidePermission(request.permission, origin, request.owned, remembered);
+    const PermissionVerdict verdict = judge(request, origin);
     if (verdict != PermissionVerdict::Ask || !request.page)
     {
         const bool allow = verdict == PermissionVerdict::Allow;
-        if (allow && request.permission != Permission::Notifications) { emit captureGranted(request.serviceId); }
+        if (allow && isCapture(request.permission)) { emit captureGranted(request.serviceId); }
         answer(allow);
         return;
     }
@@ -109,21 +150,20 @@ void PermissionBroker::request(const Request& request, std::function<void(bool)>
     question.fromPage = true;
     question.title = u"Permission request"_s;
     question.text = u"%1 wants to %2"_s.arg(request.serviceName, describe(request.permission));
-    question.detail = request.owned ? u"Requested by %1."_s.arg(origin)
-                                    : u"Requested by %1, which is not part of this app's own site."_s.arg(origin);
+    question.detail = asker(request, origin);
     if (screen)
     {
-        // Qt WebEngine does not say which of the two it is.
-        if (request.owned) { question.detail = u"Requested by the page at %1, or by a page inside it."_s.arg(origin); }
-        // Sharing needs a fresh yes every time, so there is nothing to remember.
-        question.buttons = { u"Don't share"_s, u"Share"_s };
+        // Only Edge gets here, and its own picker comes next. Sharing takes a fresh choice every time, so nothing is remembered.
+        question.detail += u" Next you choose which screen or window others see."_s;
+        question.buttons = { u"Don't share"_s, u"Choose…"_s };
     }
     else
     {
         question.buttons = { u"Not now"_s, u"Block"_s, u"Allow"_s };
-        // An app's own site is never asked about, so this is a stranger: a lasting yes takes a decision of its own. A
-        // Block always lasts.
+        // Nearly always this is a stranger, since an app's own site gets the camera without a question: a lasting yes takes a
+        // decision of its own. A Block always lasts.
         question.checkbox = u"Always allow"_s;
+        if (isNearby(request.permission)) { question.detail += u" A company's sign-in can need this. If in doubt, choose \"Not now\"."_s; }
     }
 
     // Registered first: a question that is refused because too many are open is answered inside ask().
@@ -166,7 +206,7 @@ void PermissionBroker::finish(const QString& id, const Request& request, bool al
         granted = granted || allow;
         one.answer(allow);
     }
-    if (granted) { emit captureGranted(request.serviceId); }
+    if (granted && isCapture(request.permission)) { emit captureGranted(request.serviceId); }
 }
 
 void PermissionBroker::forget(const QString& serviceId)

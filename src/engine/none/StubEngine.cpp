@@ -44,6 +44,7 @@ public:
     }
 
     void reload(bool) override { if (m_current >= 0) { go(m_current); } }
+    void reloadWithForm(bool bypassCache) override { reload(bypassCache); }
     void back() override { if (canGoBack()) { go(m_current - 1); } }
     void forward() override { if (canGoForward()) { go(m_current + 1); } }
     bool canGoBack() const override { return m_current > 0; }
@@ -61,7 +62,7 @@ public:
     void find(const QString&, bool) override { later([this] { emit findResult(0, 0); }); }
     void openDevTools() override {}
     void focusPage() override { m_label->setFocus(Qt::OtherFocusReason); }
-    void setBackground(bool) override {}
+    void setPace(Pace) override {}
 
     void queryGuestState(bool, int, std::function<void(GuestState)> callback) override
     {
@@ -124,6 +125,11 @@ public:
 
 void Engine::prepareProcess(int&, char**)
 {
+}
+
+QString Engine::installed()
+{
+    return {};
 }
 
 std::unique_ptr<Engine> Engine::create(const EngineOptions&, QString*)

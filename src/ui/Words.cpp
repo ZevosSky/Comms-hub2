@@ -131,6 +131,11 @@ QString holds(const QString& name, Protection why)
     return about({}, name, refusal(why).mid(It) + u'.');
 }
 
+QString waits(const QString& name)
+{
+    return about({}, name, QStringLiteral(" is waiting for an answer."));
+}
+
 QString downloading(qsizetype count)
 {
     return count == 1 ? QStringLiteral("A download is running.") : QString::number(count) + QStringLiteral(" downloads are running.");
@@ -207,6 +212,32 @@ QString update(const UpdateInfo& info)
     return QStringLiteral("not checked yet");
 }
 
+QString moreFiles(const QString& name, const QString& site)
+{
+    return about({}, name, QStringLiteral(" wants to save more files") + (site.isEmpty() ? QStringLiteral(".") : QStringLiteral(" from %1.").arg(site)));
+}
+
+QString downloaded(const QString& file, const QString& site)
+{
+    return QStringLiteral("Downloaded ") + file + (site.isEmpty() ? QString() : QStringLiteral(" from ") + site) + u'.';
+}
+
+QString savedFile(const QString& file, const QString& site)
+{
+    const QString hint = QStringLiteral("Click to show it in its folder.");
+    return file + u'\n' + (site.isEmpty() ? hint : QStringLiteral("From %1. ").arg(site) + hint);
+}
+
+QString engineLacksFixes()
+{
+    return QStringLiteral("misses security fixes");
+}
+
+QString engineAdvice()
+{
+    return QStringLiteral("A newer Comms Hub brings a newer engine. If yours uses the web engine of your system, update the system.");
+}
+
 QString fellAsleep(const Service& service)
 {
     return about({}, service.name, hasReminders(service)
@@ -222,6 +253,7 @@ QString cannotSleep(const QString& name, const QString& why)
 QString hid(const QString& name) { return about(QStringLiteral("Hid "), name, QStringLiteral(". Show it again under Apps.")); }
 QString isBack(const QString& name) { return about({}, name, QStringLiteral(" is back.")); }
 QString dataLeft(const QString& name) { return about(QStringLiteral("Some data of "), name, QStringLiteral(" could not be deleted. Comms Hub tries again at its next start.")); }
+QString notCleared(const QString& name) { return about(QStringLiteral("Some data of "), name, QStringLiteral(" could not be deleted. Try again.")); }
 QString sentTest(const QString& name) { return about(QStringLiteral("Sent a test alert for "), name, QStringLiteral(".")); }
 
 QString noTest(const QString& name, bool offForAll)
@@ -248,17 +280,19 @@ QString advice(const QUrl& address)
     if (is("fastmail")) { return QStringLiteral("Tick “Keep me logged in”, or it asks again after a sleep."); }
     if (!is("gmx") && !is("webde")) { return {}; }
     const QString silent = QStringLiteral("It gives no unread count and no alerts here.");
-    const bool other = is("gmx") && address.host() != QStringLiteral("www.gmx.com");
-    return other ? silent + QStringLiteral(" For a gmx.com mailbox, change the address to www.gmx.com.") : silent;
+    const QString host = address.host();
+    const bool maybeOther = host == QStringLiteral("gmx.net") || host.endsWith(QStringLiteral(".gmx.net")); // Where the mailboxes of most countries are.
+    return maybeOther ? silent + QStringLiteral(" For a gmx.com mailbox, change the address to www.gmx.com.") : silent;
 }
 
-QString alreadyThere(const QString& name)
+QString alreadyThere(const QString& name, bool hidden)
 {
-    return about(about(QStringLiteral("You already have "), name, QStringLiteral(". This one gets a sign-in of its own. A name like “")),
+    const QString there = hidden ? QStringLiteral(", hidden. This one gets") : QStringLiteral(". This one gets");
+    return about(about(QStringLiteral("You already have "), name, there + QStringLiteral(" a sign-in of its own. A name like “")),
                  name, QStringLiteral(" work” tells them apart."));
 }
 
-QString notReadyMade() { return QStringLiteral("Nothing ready-made by that name. Type its web address instead."); }
-QString noMailbox(const QString& domain) { return about(QStringLiteral("Nothing ready-made for "), domain, QStringLiteral(". Type the address of its web mail.")); }
+QString notReadyMade() { return QStringLiteral("Nothing ready-made by that name."); }
+QString noMailbox(const QString& domain) { return about(QStringLiteral("Not known here: "), domain, QStringLiteral(". Type the address of its web mail.")); }
 
 } // namespace hub::words

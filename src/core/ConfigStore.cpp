@@ -263,9 +263,10 @@ QHash<QString, bool> normalizedAnswers(const QHash<QString, bool>& raw)
     {
         if (answers.size() >= MaxAnswersPerOrigin) { break; }
         const bool allowed = raw.value(permission);
-        // Anything can be refused for good, but only the camera and microphone can be allowed for good.
-        const bool rememberable = !allowed || permission == "camera"_L1 || permission == "microphone"_L1;
-        if (rememberable && name.match(permission).hasMatch()) { answers.insert(permission, allowed); }
+        // Anything can be refused for good, but only what has a box with "Always allow" can be allowed for good.
+        static constexpr QLatin1StringView lasting[] { "camera"_L1, "microphone"_L1, "this-computer"_L1, "local-network"_L1 };
+        const bool isRememberable = !allowed || std::ranges::any_of(lasting, [&](QLatin1StringView one) { return permission == one; });
+        if (isRememberable && name.match(permission).hasMatch()) { answers.insert(permission, allowed); }
     }
     return answers;
 }
@@ -419,6 +420,8 @@ Settings settingsFromJson(const QJsonObject& json)
     settings.notificationsEnabled = json["notificationsEnabled"_L1].toBool(settings.notificationsEnabled);
     settings.memorySaver = json["memorySaver"_L1].toBool(settings.memorySaver);
     settings.sleepAfterMinutes = roundedWithin(json["sleepAfterMinutes"_L1].toDouble(settings.sleepAfterMinutes), 0, 1000, 0);
+    settings.slowUnusedPages = json["slowUnusedPages"_L1].toBool(settings.slowUnusedPages);
+    settings.toldOfOpenFolder = json["toldOfOpenFolder"_L1].toBool(settings.toldOfOpenFolder);
     settings.sidebarCollapsed = json["sidebarCollapsed"_L1].toBool(settings.sidebarCollapsed);
     settings.windowMode = json["windowMode"_L1].toString() == "dock"_L1 ? WindowMode::Dock : WindowMode::Full;
     const QString corner = json["dockCorner"_L1].toString();
@@ -1199,6 +1202,8 @@ QJsonObject configToJson(const HubConfig& config)
             { "notificationsEnabled"_L1, settings.notificationsEnabled },
             { "memorySaver"_L1, settings.memorySaver },
             { "sleepAfterMinutes"_L1, settings.sleepAfterMinutes },
+            { "slowUnusedPages"_L1, settings.slowUnusedPages },
+            { "toldOfOpenFolder"_L1, settings.toldOfOpenFolder },
             { "sidebarCollapsed"_L1, settings.sidebarCollapsed },
             { "windowMode"_L1, settings.windowMode == WindowMode::Dock ? "dock"_L1 : "full"_L1 },
             { "dockCorner"_L1, corner->name },

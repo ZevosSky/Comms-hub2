@@ -1,10 +1,11 @@
 /**
  * @file HubAppLeaving.cpp
  * @brief Quitting, restarting, closing a pop-out, hiding, removing and clearing an app: one question first when something
- *        would be lost.
+ *        would be lost. The same before a form is sent for the second time.
  *
  * Only what the user asks for comes through here. The end of the session, a signal and a page that closes its own window
- * never ask. A page that does not answer in time is no reason to ask either, but what some of its frames have said is.
+ * never ask. A page that does not answer in time is no reason to ask either, but what some of its frames have said is, and
+ * so is an open box of its own: it stands still behind that and can say nothing.
  */
 #include "app/HubApp.h"
 
@@ -15,6 +16,8 @@
 #include "core/ConfigStore.h"
 #include "ui/Format.h"
 #include "ui/Words.h"
+
+#include <QLoggingCategory>
 
 #include <algorithm>
 #include <memory>
@@ -28,13 +31,21 @@ namespace hub
 namespace
 {
 
-constexpr int LeaveAnswerMs = 600;
+Q_LOGGING_CATEGORY(lcLeaving, "commshub.leaving", QtWarningMsg)
+
+constexpr int LeaveAnswerMs = 600;                          ///< Of silence.
 constexpr int AnswerBackstopMs = 500;
 constexpr qsizetype MaxReasons = 4;
 
 QString shown(const QString& name)
 {
     return format::singleLine(name, 80);
+}
+
+/** For Leaving::key. The ids of apps have no spaces. */
+QString keyOf(const PopupWindow& window)
+{
+    return u"window %1"_s.arg(reinterpret_cast<quintptr>(&window));
 }
 
 } // namespace
@@ -106,7 +117,7 @@ void HubApp::askPages(const QList<WebView*>& pages, int answerMs, std::function<
         });
     }
     // A page that is closed meanwhile never answers at all.
-    QTimer::singleShot(answerMs + AnswerBackstopMs, this, finish);
+    QTimer::singleShot(std::max(answerMs, WebView::MaxAnswerMs) + AnswerBackstopMs, this, finish);
 }
 
 // ---------------------------------------------------------------------------------------------------------- the question
@@ -122,7 +133,7 @@ void HubApp::askIfBusy(const Leaving& leaving)
             // Asked for a second time: the question that is open comes forward.
             known->second.about.then = leaving.then;
             if (!box) { return; }
-            if (!leaving.window && !hostWindow()) { reveal(); }
+            if (!leaving.window && (leaving.fromAnywhere || !hostWindow())) { reveal(); }
             if (box) { box->raise(); box->activateWindow(); }
             return;
         }
@@ -153,19 +164,27 @@ void HubApp::askIfBusy(const Leaving& leaving)
                 if (one.page && owner && heldBy(one.guest) == why) { reasons.append(words::holds(owner->name, why)); }
             }
         }
+        for (const Asked& one : pages)
+        {
+            const Service* owner = service(one.serviceId);
+            const bool isWaiting = one.guest.heldByBox && !one.guest.answered && heldBy(one.guest) == Protection::None;
+            if (one.page && owner && isWaiting) { reasons.append(words::waits(owner->name)); }
+        }
         reasons.removeDuplicates(); // An app and its window may say the same.
         if (reasons.size() > MaxReasons) { reasons = reasons.first(MaxReasons - 1) << u"More apps hold something."_s; }
         if (leaving.downloads > 0) { reasons.append(words::downloading(leaving.downloads)); }
         reasons = leaving.details + reasons;
+        qCDebug(lcLeaving) << leaving.question << "after the answers of" << pages.size() << "pages. Reasons to ask:" << reasons;
 
         if (reasons.isEmpty() || (inWindow && !leaving.window))
         {
             if (const auto then = take()) { then(); }
             return;
         }
-        // The question needs a window that can be seen. There may be none: folded dock, hidden in the tray, minimised.
+        // The question needs a window that can be seen. There may be none: folded dock, hidden in the tray, minimised. Or it
+        // is there, below another program or below a film.
         if (leaving.window) { showPopup(*leaving.window); }
-        else if (!hostWindow()) { reveal(); }
+        else if (leaving.fromAnywhere || !hostWindow()) { reveal(); }
         QWidget* const parent = leaving.window ? leaving.window.get() : hostWindow();
         Question question;
         question.title = u"Comms Hub"_s;
@@ -176,6 +195,7 @@ void HubApp::askIfBusy(const Leaving& leaving)
         const QPointer<Box> box = m_prompts->ask(parent, question, this, [take](const Answer& answer)
         {
             const auto then = take();
+            qCDebug(lcLeaving) << "The answer is button" << answer.button << (then ? "" : "to a question that is over");
             if (then && answer.button == 1) { then(); }
         });
         if (const auto mine = m_leaving.find(leaving.key); mine != m_leaving.end() && mine->second.turn == turn) { mine->second.box = box; }
@@ -186,16 +206,24 @@ void HubApp::askIfBusy(const Leaving& leaving)
 
 void HubApp::quit()
 {
+    qCDebug(lcLeaving) << "Quit was asked for" << (m_closing ? "again" : "");
     if (m_closing) { return; }
-    askIfBusy({ .question = u"Quit Comms Hub?"_s, .button = u"Quit"_s, .pages = everyPage(), .downloads = m_running.size(), .then = [this]() { quitNow(); } });
+    askIfBusy({ .question = u"Quit Comms Hub?"_s, .button = u"Quit"_s, .pages = everyPage(), .downloads = m_running.size(), .fromAnywhere = true,
+                .then = [this]() { quitNow(); } });
 }
 
 void HubApp::quitNow()
 {
     if (m_closing) { return; }
+    // First of all, so that nothing that hangs from here on can cost it.
+    m_config->flush();
     // Windows' own Save As box runs a loop that does not end with Qt's.
     m_downloads->cancelDialog();
-    emit quitRequested();
+    m_engine->writeSignIns([self = QPointer<HubApp>(this)]()
+    {
+        qCDebug(lcLeaving) << "Everything is saved.";
+        if (self && !self->m_closing) { emit self->quitRequested(); }
+    });
 }
 
 void HubApp::askToClose(PopupWindow& window)
@@ -204,11 +232,30 @@ void HubApp::askToClose(PopupWindow& window)
     WebView* page = window.view();
     const auto fromHere = [page](const Download& one) { return one.source == page; };
     const bool lost = !m_engine->reportsOrphanedDownloads();
-    // Service ids have no spaces.
-    askIfBusy({ .key = u"window %1"_s.arg(reinterpret_cast<quintptr>(&window)), .question = u"Close this window?"_s, .button = u"Close"_s, .pages = { page },
+    askIfBusy({ .key = keyOf(window), .question = u"Close this window?"_s, .button = u"Close"_s, .pages = { page },
                 .downloads = lost ? std::count_if(m_running.cbegin(), m_running.cend(), fromHere) : 0, .window = wanted,
                 // Queued: the answers may come at once, inside the event that Qt lets nobody close the window in.
                 .then = [wanted]() { if (wanted) { QMetaObject::invokeMethod(wanted, &PopupWindow::closeNow, Qt::QueuedConnection); } } });
+}
+
+void HubApp::askToSendAgain(WebView& view, bool bypassCache)
+{
+    view.leaveFullScreen();                                 // The question comes up in the window behind it.
+    const QString id = serviceIdFor(view);
+    const Service* owner = service(id);
+    if (m_closing || !owner) { return; }
+    const Popup* popup = popupFor(view);
+    const QPointer<PopupWindow> window = popup ? popup->window : nullptr;
+    const QString key = window ? keyOf(*window) : id;
+    askIfBusy({ .key = key, .question = window ? u"Reload this window?"_s : u"Reload %1?"_s.arg(shown(owner->name)), .button = u"Reload"_s,
+                .details = { u"This page came from a form, and reloading sends that again. An order or a payment could then be made twice."_s },
+                .window = window, .then = [page = QPointer<WebView>(&view), bypassCache]() { if (page) { page->reloadWithForm(bypassCache); } } });
+    // A yes is meant for this page. The one that may take its place could have come from another form.
+    const auto asked = m_leaving.find(key);
+    if (asked == m_leaving.end() || !asked->second.box) { return; }
+    connect(&view, &WebView::navigationCommitted, asked->second.box, &QWidget::close);
+    connect(&view, &WebView::rendererGone, asked->second.box, &QWidget::close);
+    connect(&view, &QObject::destroyed, asked->second.box, &QWidget::close);
 }
 
 // ------------------------------------------------------------------------------------------------------------ clearing
@@ -265,7 +312,7 @@ void HubApp::clearNow(const QString& id)
         self->m_clearing.remove(profile);
         self->m_manager->unlock(ids);
         if (ok) { self->showStatus(u"Signed out of %1 and cleared its data."_s.arg(shown(name))); }
-        else { self->showStatus(words::dataLeft(name), Tone::Error); }
+        else { self->showStatus(words::notCleared(name), Tone::Error); }
     });
 }
 

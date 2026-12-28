@@ -32,10 +32,9 @@ constexpr QLatin1StringView Titles[] { "Screens"_L1, "Windows"_L1 };
 
 } // namespace
 
-ScreenPicker::ScreenPicker(const QWebEngineDesktopMediaRequest& request, const QString& serviceName, const QString& origin, QWidget& parent)
-    : Box(u"Share your screen"_s, u"Choose what to share"_s,
-          u"%1 wants to share your screen. The page at %2 asks for it, or a page inside it."_s.arg(serviceName, origin),
-          { u"Cancel"_s, u"Share"_s }, &parent, 34), m_request(request)
+ScreenPicker::ScreenPicker(const QWebEngineDesktopMediaRequest& request, const QString& serviceName, const QString& asker, QWidget& parent)
+    : Box(u"Share your screen"_s, u"%1 wants to share your screen"_s.arg(serviceName), asker + u" Choose which screen or window others see."_s,
+          { u"Don't share"_s, u"Share"_s }, &parent, 34), m_request(request)
 {
     setObjectName(u"screenPicker"_s);
     setAttribute(Qt::WA_DeleteOnClose);
@@ -79,7 +78,7 @@ ScreenPicker::~ScreenPicker()
 bool ScreenPicker::isOpenIn(const QWidget& window)
 {
     const QList<ScreenPicker*> pickers = window.findChildren<ScreenPicker*>();
-    return std::ranges::any_of(pickers, [](const ScreenPicker* picker) { return picker->isVisible(); });
+    return std::ranges::any_of(pickers, [](const ScreenPicker* picker) { return picker->isOpen(); });
 }
 
 void ScreenPicker::addList(const QString& name, QAbstractItemModel* model)

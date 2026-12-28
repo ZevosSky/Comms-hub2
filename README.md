@@ -8,7 +8,7 @@ the pages. The pages themselves run in a browser engine that fits the system:
 | | Engine | Comes from |
 | --- | --- | --- |
 | Windows 10 and 11 | WebView2 (Edge) | Windows, which also keeps it up to date |
-| Linux | Qt WebEngine (Chromium) | your distribution's Qt, or the bundled packages |
+| Linux | Qt WebEngine (Chromium) | the packages, which bring their own, or your distribution's Qt |
 
 Both are Chromium. The services need it: calls, screen sharing and sign-in pages are made for it. What goes away is the
 second browser that Electron ships, its Node.js runtime, and the browser process that drew the app's own buttons.
@@ -27,31 +27,32 @@ second browser that Electron ships, its Node.js runtime, and the browser process
 - "Start at login" starts switched off, also when the Electron version had it on, so that you do not get both. It
   follows the desktop's own list: switch the entry off or remove it there, and the switch is off at the next start.
 - Spell checking on Linux uses the dictionaries of your distribution (`hunspell-en-us` and similar packages), and only
-  works with the distribution's Qt.
+  works with the distribution's Qt, see "Packages".
 - "Add to dictionary" and the CPU figure per app are gone.
 
 ## Mail
 
 "+" offers the common mail providers ready-made. Pick one, or type a name, your mail address or any web address; the mail
-address only finds the provider and is not kept. Each is the provider's own web page in a profile of its own, so for two
-accounts add it twice. Your set-up does not change until you add one. What the app knows about a provider goes by the address,
-so an app you once added by hand is treated the same.
+address only finds the provider and is not kept. Each is the provider's own web page, and you sign in there. An app you once
+added by hand at such an address is treated the same.
 
-| | Sign-in | Unread count | Alerts |
+For a second account, pick the provider again. It gets a sign-in of its own, and what its name adds ("Yahoo work", "Gmail 2")
+stands small on its icon.
+
+| | When you sign in | Unread count | Alerts, while it is awake |
 | --- | --- | --- | --- |
 | Gmail | nothing to choose | yes | yes |
 | Outlook, also for work or school | answer Yes to "Stay signed in?" | no | may not arrive |
-| Yahoo Mail, AOL Mail | nothing to choose, about two weeks | yes | after you turn them on in its settings, under Notifications |
+| Yahoo Mail | nothing to choose | probably | turn them on in its settings, under Notifications |
 | iCloud Mail | tick "Keep me signed in" | no | may not arrive |
-| Proton Mail | tick "Keep me signed in" | yes | yes |
+| Proton Mail | tick "Keep me signed in" | probably | probably |
+| AOL Mail | nothing to choose | not known | turn them on in its settings, under Notifications |
 | GMX, WEB.DE | nothing to choose; opens at the front page after a sleep | no | no |
-| Fastmail | tick "Keep me logged in" | yes | yes |
+| Fastmail | tick "Keep me logged in" | probably | probably |
 
-- Alerts come only while the app is awake, as with every app: see "Memory".
-- Proton Mail shows no number here when "Show unread count in Favicon" is on in its own settings.
-- GMX opens at www.gmx.net. For a mailbox at gmx.com change the address to `www.gmx.com`.
-- Apart from Gmail, none of this has been seen with a real account yet. It comes from the providers' help pages and from
-  public reports, and they change their pages. Where the app is not sure, it shows no number.
+Apart from Gmail, none of this has been seen with a real account yet. It comes from the providers' help pages and from public
+reports. Where the app is not sure of a number, it shows none. Proton Mail gives none while "Show unread count in Favicon" is
+on in its settings. GMX opens at `www.gmx.net`: for a mailbox at gmx.com type that, or change the address to `www.gmx.com`.
 
 ## Look
 
@@ -75,10 +76,42 @@ Text is as large as the system's, between 100 and 150 %, and rows, buttons and t
 the system asks for reduced motion. The app brings its own font, [Hanken
 Grotesk](https://github.com/marcologous/hanken-grotesk) under the SIL Open Font License.
 
+## Packages
+
+A version tag makes GitHub build and test everything and prepare a release (`.github/workflows/release.yml`): an installer
+and a `.zip` for Windows, and for Linux a `.deb`, an `.rpm` and a `.tar.gz` with a web engine of their own. To check a file you
+have downloaded, in the folder with it and `SHA256SUMS`; the second line needs the [GitHub CLI](https://cli.github.com) and
+proves that this workflow has built the file, and from which commit. On Windows `Get-FileHash <file>` in PowerShell takes the
+place of the first.
+
+```bash
+sha256sum --check --ignore-missing SHA256SUMS
+gh attestation verify <file> --repo ZevosSky/Comms-hub2 --signer-workflow ZevosSky/Comms-hub2/.github/workflows/release.yml
+```
+
+On Linux there are two kinds. Use the one with its own engine. Neither has everything:
+
+| | With its own engine, `comms-hub-native` | With your distribution's, `comms-hub-native-system-qt` |
+| --- | --- | --- |
+| Where from | the releases, or `build-packages.sh` | only `build-deb-system.sh`, on your own PC |
+| Security fixes of the engine | those of the newest engine there was when the release was prepared; newer ones only with the next release | whenever the distribution brings them |
+| H.264 video, AAC sound | no, so some videos and streams do not play | yes |
+| Spell checking | no | yes |
+| fcitx | yes, through what it has for ibus | yes, with `fcitx5-frontend-qt6` |
+
+A web page gets at an app's session through holes that such fixes close, so an engine without them is the greater evil.
+Ubuntu 26.04 is the example: at the end of 2026 its engine still had the fixes up to Chromium 144 with which it came out,
+and that of the releases those up to 158. `build-deb-system.sh` therefore stops when the engine is older than that of the
+releases. The panel says "Web engine misses security fixes" when that is so, and also when the engine of your version is more
+than three months old. `comms-hub --version` names the engine.
+
+The two cannot be installed side by side, and no upgrade leads from one to the other: installing one takes the other away.
+Settings and sign-ins stay. The first `.deb` for Ubuntu 26.04, of version 2.0.0, still had the name of the other one: remove
+it before you install the new one.
+
 ## Build on Windows
 
-So far the Windows version has been compiled with MinGW and tested against a stand-in for WebView2, but not yet run on a
-real Windows PC.
+So far the Windows version has run on a build machine with Windows Server 2025 and one screen, not yet on anybody's PC.
 
 You need:
 
@@ -110,13 +143,13 @@ With your distribution's Qt, 6.8 or later:
 
 ```bash
 # Fedora
-sudo dnf install cmake ninja-build gcc-c++ libxcb-devel qt6-qtbase-devel qt6-qtbase-private-devel qt6-qtsvg-devel \
+sudo dnf install cmake ninja-build gcc-c++ libxcb-devel wayland-devel qt6-qtbase-devel qt6-qtbase-private-devel qt6-qtsvg-devel \
     qt6-qtwebengine-devel qt6-qtimageformats
 # Debian, Ubuntu
-sudo apt install cmake ninja-build g++ dpkg-dev libxcb1-dev qt6-base-dev qt6-base-private-dev qt6-svg-dev \
+sudo apt install cmake ninja-build g++ dpkg-dev libxcb1-dev libwayland-dev qt6-base-dev qt6-base-private-dev qt6-svg-dev \
     qt6-webengine-dev qt6-image-formats-plugins
 # Arch
-sudo pacman -S cmake ninja gcc libxcb qt6-base qt6-svg qt6-webengine qt6-imageformats
+sudo pacman -S cmake ninja gcc libxcb wayland qt6-base qt6-svg qt6-webengine qt6-imageformats
 
 cmake -G Ninja -S . -B build -DCMAKE_BUILD_TYPE=Release
 ninja -C build comms-hub
@@ -139,22 +172,27 @@ sudo apparmor_parser -r /etc/apparmor.d/comms-hub-build
 
 It holds for whatever lies at that path, so do not use it for a folder that others can write to.
 
-Two scripts make packages. Neither needs root. Both name what is missing before they start, use new work folders each time
-and delete nothing.
+Once the first page is open, a debugger can no longer attach to the program. In a debug build (`-DCMAKE_BUILD_TYPE=Debug`)
+`COMMSHUB_OPEN_MEMORY=1` in the environment leaves that out.
 
-- `packaging/linux/build-deb-system.sh <output folder>` packs that build as a `.deb` of under 1 MB for the Debian or
-  Ubuntu release it runs on. Use this one where you can. It counts as newer than the bundle below, so moving over to it is
-  a normal upgrade. A second package, `comms-hub-native-dock-wayland`, holds the module for the dock. It asks for exactly
-  the Qt it was built with: after an update of Qt, build both again.
-- `packaging/linux/build-packages.sh <output folder>` is for distributions whose Qt is older than 6.8. It builds a bundle
-  that carries its own Qt, as `.tar.gz`, `.deb` and `.rpm`, for systems with glibc 2.28 or later. It needs
-  [micromamba](https://mamba.readthedocs.io) and `sudo apt install python3 binutils dpkg rpm`, and the first run downloads
-  about 460 MB (2 GB unpacked).
+Two scripts make the packages described above. Neither needs root. Both name what is missing before they start, use new work
+folders each time and delete nothing.
 
-The bundle's Qt cannot play H.264 video or AAC sound, so some videos and streams may not play. It has no spell checker and
-no input through fcitx (try `QT_IM_MODULE=ibus`). Its sound goes through ALSA and needs the plug-in for your sound server:
-`pipewire-alsa`, or `libasound2-plugins` with PulseAudio. The `.deb` and `.rpm` recommend it. Printing on paper goes through
-CUPS, which they bring along; with the `.tar.gz` on a system without it there is only "Print to file (PDF)".
+- `packaging/linux/build-packages.sh <output folder>` builds the bundle that carries its own Qt, as `.tar.gz`, `.deb` and
+  `.rpm`, for systems with glibc 2.28 or later. It needs `sudo apt install python3 binutils dpkg rpm zstd`, and the first run
+  downloads about 460 MB (2 GB unpacked): the compiler, Qt and everything below it, each held to the hash in `conda.lock`.
+- `packaging/linux/build-deb-system.sh <output folder>` packs the build above as a `.deb` of about 1 MB for the Debian or
+  Ubuntu release it runs on. When it stops because the engine is too old, `--old-engine` builds the package all the same. A
+  second package, `comms-hub-native-dock-wayland`, holds the module for the dock. It asks for exactly the Qt it was built with:
+  after an update of Qt, build both again.
+
+The `.deb` and `.rpm` contain a `QtWebEngineProcess` of our own, in `libexec/comms-hub-native`. That root owns it and nobody
+else can read it is what keeps other programs out of the memory of the pages, so keep its rights (`0711`) if you make a
+package of your own with `cmake --install`. Without it Comms Hub takes Qt's.
+
+The bundle's sound goes through ALSA and needs the plug-in for your sound server: `pipewire-alsa`, or `libasound2-plugins` with
+PulseAudio. The `.deb` and `.rpm` recommend it. Printing on paper goes through CUPS, which they bring along; with the `.tar.gz`
+on a system without it there is only "Print to file (PDF)".
 
 The `.tar.gz` needs no installation: start `bin/comms-hub`. `./install-launcher.sh` adds it to your menu and, on Ubuntu 23.10
 and later, prints the two AppArmor commands. Run it again after you move the folder. The licence texts are in the folder
@@ -190,6 +228,8 @@ Anywhere else the button is switched off and says why.
 - **Its place.** Pull the strip, or the handle of the folded dock, to any corner of any screen. The corner button goes
   from corner to corner and on to the next screen. When its screen is unplugged the dock moves to another one, and it goes
   home when the screen returns. So do the other windows, also after a restart.
+- **Folded.** Escape, "Collapse" or a click on the open app leaves only the handle at the edge of the screen. A red dot on it
+  says that something is unread, and its tooltip how much.
 - **Films and games.** While another program fills the dock's screen, the dock is away, and comes back by itself. "Show
   dock" in the tray's menu, a second start or a click on an alert brings it above.
 - **The keyboard** stays where it is when the dock opens. The first click into the dock takes it.
@@ -198,27 +238,34 @@ Anywhere else the button is switched off and says why.
 
 Its limits:
 
-- So far no real Windows PC and no real second monitor has been tried: the desktops above ran in a lab with virtual
-  screens, Windows as Wine only. Hyprland, niri and COSMIC should work as Sway does, but have not been tried.
+- So far no real second monitor has been tried, on no system, and Windows only on a build machine with one screen: the
+  desktops above ran in a lab with virtual screens. Hyprland, niri and COSMIC should work as Sway does, but have not been tried.
 - i3 cannot show the dock above a film.
-- With Sway, labwc and Wayfire you have to click into the page again after a dialog has closed, and sometimes into a
-  dialog before you can type there. A dock that you called above a film there can stay until you fold it.
+- With GNOME, Sway, labwc and Wayfire you have to click into the page again after a dialog or the page's own full screen has
+  closed, and with the last three sometimes into a dialog before you can type there. A dock that you called above a film
+  there can stay until the film ends or you fold it.
+- After you have pulled or folded the dock on i3 you may have to click into the other program again.
 - With GNOME on Wayland, the full window goes on through XWayland after dock mode, until the next start.
 
 ## Day to day
 
 - **Quitting**, closing a pop-out, hiding or removing an app and changing its address ask first when something would be
-  lost: a call, an unsent message, something unsaved or a download. Logging out and shutting down do not ask, except perhaps
-  on KDE Plasma with Wayland, which may close the window like you would.
+  lost: a call, an unsent message, something unsaved or a download. They also ask when a page waits for an answer, because it
+  cannot say then what it holds. Logging out and shutting down do not ask, except perhaps on KDE Plasma with Wayland, which
+  may close the window like you would.
 - **A page that did not load** is tried again by itself: soon when there is no connection, otherwise every ten minutes, and
-  within seconds when the network is back or the PC wakes up. A form that led to it, such as an order, is not sent again
-  then, only when you press Reload. A page that hangs is replaced when you press Reload.
+  within seconds when the network is back or the PC wakes up. A page that hangs is replaced when you press Reload or Home.
+- **Reload** asks first when the page came from a form, such as an order or a payment, because that would be sent again. A
+  form that got no answer is not sent again by Reload, and the app never sends one again by itself. (On Windows "Refresh" in
+  the right-click menu is Edge's own.)
 - **A download** whose connection breaks goes on by itself if the connection is back within a minute.
 - **Ctrl+F** searches the page. Pressed again in the search bar, it goes to the page, for apps with a search of their own.
 - **Tray.** On GNOME a tray icon needs the AppIndicator extension, which Ubuntu includes. Without a tray the app never
   hides: closing the window quits, and a hidden start shows up minimised. A tray that appears later is used from then on.
   If the tray goes away while the window is hidden, as on GNOME when the screen is locked, the window waits in the taskbar
   and is hidden again when the tray returns.
+- **Questions on Wayland.** When a page asks something while you work in another program, the question comes when you turn to
+  Comms Hub again. A window that came up by itself would take what you are typing.
 - **Alerts on Windows.** Windows does not say which tray message was clicked. If two apps had one within ten seconds, a click
   opens Comms Hub, but no app.
 
@@ -229,10 +276,16 @@ comms-hub [--hidden] [--profile-dir <path>] [--self-test] [--version] [--help]
 ```
 
 - `--hidden` starts in the tray. "Start at login" uses it.
-- `--profile-dir <path>` keeps settings and sign-ins in another folder. Each folder can have one running copy.
+- `--profile-dir <path>` keeps settings and sign-ins in another folder. Each folder can have one running copy. It has to be
+  on a disk of this PC and must not be kept the same on two PCs: on Windows sign-ins work only on the PC they were made on,
+  and one PC would write over those of the other. Choose a folder where only you can write. On Linux Comms Hub does not start
+  when other users could put a folder of theirs in its place, and it says so once when the disk or a group may let others in. On
+  Windows a folder that it makes outside of your user folder can be opened by you and by administrators only; if you made it
+  yourself and others can open it, it says so.
+- `--version` prints the version, on Linux also that of the web engine and up to where it has the security fixes.
 - `--self-test` proves that the engine and the app work together on this PC. It runs the real app with a temporary
   profile against small web servers on 127.0.0.1 (on Linux also one whose certificate must be refused), loads nothing from
-  anywhere else, shows no window, and takes at most 90 seconds. It prints one `PASS` or `FAIL` line per check, writes the
+  anywhere else, shows no window, and takes five minutes at most. It prints one `PASS` or `FAIL` line per check, writes the
   same lines to a log file whose path is on the first line, and exits with 0 only when everything passed. A log without a
   last line means that the test hung and was ended. If it ends after "next: an https page", a part of the NSS library is
   missing.
@@ -247,17 +300,19 @@ comms-hub [--hidden] [--profile-dir <path>] [--self-test] [--version] [--help]
 | Windows | `%LOCALAPPDATA%\Comms Hub Native` |
 | Linux | `~/.config/Comms Hub Native` (or under `$XDG_CONFIG_HOME`) |
 
-- `hub-config.json`: apps, settings, window position and remembered camera and microphone answers. Beside it lies
+- `hub-config.json`: apps, settings, window position and what you have allowed or blocked. Beside it lies
   `hub-config.good.json`, what the last good start has read. It is used when the first file is damaged or gone. Apps you
   have removed since stay removed, what you blocked stays blocked, and what you had allowed is asked again.
   `hub-config.v2.json` (or a higher number) is what a newer Comms Hub had written before an older one wrote over it.
 - `icons`: pictures you chose for apps.
 - `profiles`: one browser profile per app, with its cookies and cache. **Whoever can read this folder can use your
-  accounts.** On Linux only your user can open it.
+  accounts.** On Linux only your user can open it, unless you keep it on a disk without access rights, such as many USB
+  sticks. The profiles are not encrypted there. On Windows Edge encrypts the cookies, but not what pages store.
 
 "Remove app" can delete that app's profile as well. The built-in apps have "Sign out and clear data" instead: they stay,
 but their data goes. Gmail, Calendar and Tasks share one sign-in and are signed out together. If Comms Hub ends before the
-data is deleted, it finishes at the next start. Uninstalling leaves the folder; delete it to remove everything.
+data is deleted, it finishes at the next start. If something could not be deleted it says so, and you can try again.
+Uninstalling leaves the folder; delete it to remove everything.
 
 ## Security
 
@@ -271,11 +326,17 @@ The pages are treated as untrusted, even the ones you signed in to.
   holds back passkey and security-key questions that a page asks before you have touched it. That is a courtesy, not a
   protection: a page can get around it.
   The program also asks a page whether it has drawn anything yet. The answer only decides the colour below the page.
+- **An app's own site** is the one of its address and the one that this address leads to. An address with `http://` is not
+  encrypted, so anyone on the network can lead it somewhere else: from there only the same site counts as the app's own, for
+  example the same address with `https://`.
 - **Permissions.** An app's own site may use the camera and microphone. Any other site inside it has to ask. "Always
-  allow" makes a yes last; a Block always lasts. Sharing the screen asks every time. Only an app's own site can show
-  notifications. Location, reading the clipboard, USB and everything else is refused without a question. A page can put
-  something on the clipboard only in the five seconds after you clicked or typed in it, and so can, on Linux, the sites
-  inside that page. The next page gets none of that time.
+  allow" makes a yes last; a Block always lasts. Only an app's own site can show notifications. Location, reading the
+  clipboard, USB and everything else that is not named here is refused without a question. A page can put something on the
+  clipboard only in the five seconds after you clicked or typed in it, and so can, on Linux, the sites inside that page. The
+  next page gets none of that time.
+  - Sharing the screen asks every time, and nothing is shared before you have chosen what. On Linux that is one box: it says
+    which app and site ask, and your choice of a screen or window is the yes. On Windows the choice is Edge's own box, which
+    does not know the app or these rules, so a short question comes before it.
   - On Linux a yes without "Always allow" is for one use: what has started goes on, and the next time the site asks again.
     If that site fills the whole page or pop-out, the yes lasts until the page is closed or reloaded.
   - An app can ask three times a minute, and only while you are looking at it; its pop-outs only while the app is open in
@@ -284,10 +345,18 @@ The pages are treated as untrusted, even the ones you signed in to.
     them goes on, so that a stray click does not answer it. The button on the left is always the one that changes nothing.
   - "Site permissions: Reset" in the panel, or "Reset site permissions" in the app's right-click menu, makes every other site
     ask again. One that is recording goes on until it stops or you reload the app.
+- **Servers on this PC and in your network.** On Windows a page from the internet, the app's own included, has to ask before it
+  talks to them, if Edge has that check. On Linux it cannot ask and is refused, except that a WebSocket connection still
+  reaches this PC. The package that uses the engine of your system has this protection only if that engine knows it; the one
+  of Ubuntu 26.04 does not. A company sign-in that needs a helper program on the PC, such as Okta FastPass, therefore works
+  on Windows after a yes and not with the Linux download, and neither does a page of your network that another page shows
+  inside itself. Being sent on to a sign-in page in your network works, and so does an app whose own address is on this PC
+  or in your network.
 - **Boxes a page causes**, its questions and sign-ins included, stand over the upper edge of the page, where no page can
   draw, and ignore the first clicks as well. (On Wayland the desktop decides where a box stands.)
-- **Boxes a page opens** name the site that opened them. On Linux a site inside another page cannot ask you to type
-  something: that is refused, and the app says so.
+- **Boxes a page opens** name the site that opened them. A site inside another page cannot ask you to type something: that
+  is refused, and the app says so. An app that is not in front opens no box and does not wait for one either. In front, a
+  page with unsaved changes asks "Leave this page?" before it goes, also when you press "Reload".
 - **Security keys.** On Linux the box says which site asks, and it comes up only if you have just clicked or typed in that
   app. Only keys you plug in work there, no passkeys on a phone or in a password manager. Some versions of Qt, such as 6.10,
   do not tell when a site waits for a key: there the box comes only for a PIN, an account or a problem. On Windows the
@@ -301,10 +370,10 @@ The pages are treated as untrusted, even the ones you signed in to.
 - **Where a page is.** The panel shows the site a page is really on. When that is neither the app's own site nor a
   known sign-in page, a line above the page says so.
 - **Links.** A window opened by an app stays in the app only for its own site and for known sign-in providers. Other web
-  links go to your browser, and `mailto:` and `tel:` to the program your system uses for them. A link to any other
-  program (`msteams:`) asks each time. `file:`, `javascript:` and others that can do damage are blocked, and so are
-  windows for pages that have no address of their own (`blob:`): you get a message instead. All of it is rate-limited per
-  app.
+  links go to your browser, and `mailto:` and `tel:` to the program your system uses for them. A mail link cannot attach a
+  file. A link to any other program (`msteams:`) asks each time. `file:`, `javascript:` and others that can do damage are
+  blocked, and so are windows for pages that have no address of their own (`blob:`): you get a message instead. All of it is
+  rate-limited per app. What is started this way gets none of the files Comms Hub has open.
 - **Without a click** nothing opens in your browser, in another program or as an empty window, and an app that is not on
   screen opens no window at all. The title row says once what was refused, with a button to open it; for an app in the
   background it is only counted.
@@ -313,22 +382,46 @@ The pages are treated as untrusted, even the ones you signed in to.
   five.
 - **Downloads** get a safe, unused name in the Downloads folder, without a leading dot and never in the home folder itself,
   or go where you choose. The "Save as" box names the app and opens only for the app on screen. The app never opens a file.
+  When you have not used an app lately, a page saves one file of its own by itself and one from other sites. The others wait
+  for a "Save" in the title row, and so does everything past 20 files in ten minutes from other sites. Your "Save" is for the
+  site that the line names, until the page changes. On Windows Edge decides what waits: from the second file another site
+  saves without a new click. The notification names the site that sent the file.
 - **Notifications** carry the app's name, are cleaned of markup, and are folded together when there are too many.
 - **Updates.** The app asks GitHub for the latest version number, after the start and at most once a day while you use it,
   and offers the release page. It never downloads or installs anything.
+- **The web engine.** On Windows Edge renews it. On Linux it is as new as the package it comes in, and the panel says so when it
+  misses security fixes. For that the app only compares it with the engine this version was made with, and with the date.
 - **One copy.** A second start only tells the first one to show itself, on Wayland together with the token that lets a
   window come to the front. That is the only message the local socket understands, and only your user can reach it. When
   the first one is just ending, the second waits for that and then starts. When it hangs, the second offers to end it.
 - **Engine switches** from the environment that weaken Chromium (remote debugging, no sandbox) are removed at start.
+- **Memory.** On Linux other programs of your user cannot read the memory of Comms Hub itself, which holds all cookies, once
+  its first page is open. They can read that of the page processes, unless you have installed the `.deb` or `.rpm` package. On
+  Windows they can read the memory of Edge's processes, and no program that uses Edge can prevent that.
+  - On Linux Comms Hub overwrites memory that it gives back. That leaves less of an app's sign-in behind when the app sleeps, is
+    signed out or removed, but not nothing: some pieces stay until their place is used again.
+  - On Linux it leaves no file with its memory when it crashes. If an older version has left one in Comms Hub's folder, it is
+    deleted.
+  - What your system writes of its memory to the disk, for swapping or hibernation, is not in Comms Hub's hands. Encrypt the
+    whole disk against that.
 
-What it cannot do: protect you from a service itself, or from another program that runs as your user.
+What it cannot do: protect you from a service itself, from an administrator, or from another program that runs as your user
+and is made for this. It can read the profiles, or put itself in Comms Hub's place.
 
 ## Memory
 
+Web pages need what they need. What Comms Hub saves: apps that nobody uses sleep, and sooner when memory runs short; pages
+that nobody sees draw nothing (see Pace); and where there is no graphics card, none is simulated.
+
 - An app costs nothing until you open it. Then it has a page process of its own.
+- At the start the app you had open loads first. Those that stay awake follow when it is there, or after three seconds.
 - With "Put idle apps to sleep" on, an app you have not looked at for a while is put to sleep: page, process and profile
   are gone, and it loads again when you open it. It stays awake while it plays sound, is in a call or shows a stream, has a
-  pop-out or a download, holds an unsent message, objects to being closed, or is set to "Stay awake for alerts".
+  pop-out or a download, holds an unsent message, objects to being closed, was given a file to send within the last hour,
+  or is set to "Stay awake for alerts".
+- When less than a tenth of the computer's memory is free, and less than 1 GB, apps you have not used for a minute go to
+  sleep before their time, the one unused for longest first. The same things keep them awake, and so does a silent film. A
+  page that does not say in time what it does may only be slow: it is left alone, and another one goes.
 - "Sleep" in the panel or in an app's menu does it at once, also while the app plays sound. While it is in a call or
   sharing, holds an unsent message or something unsaved, there is no "Sleep", but the reason stands in its place.
 - A sleeping app cannot send you alerts, and Calendar's reminders wait too: set it to "Stay awake for alerts" if you rely
@@ -336,20 +429,72 @@ What it cannot do: protect you from a service itself, or from another program th
   that is signed out has no alerts to send: it sleeps even with "Stay awake for alerts", and says so.
 - An app behind a separate sign-in, such as a company's, starts over once after it has been idle. Only then does Comms Hub
   know which site is the app's own; until then its alerts may be missing.
-- On Windows a site may ask you to sign in again after a sleep or a restart if you did not choose its "stay signed in". A
-  download no longer keeps an app awake once you close the pop-out that started it.
+- What a site keeps only until the browser is closed outlasts a sleep, on Windows in the memory of Comms Hub, encrypted and
+  never on disk. It ends with Comms Hub: a site may then ask you to sign in again if you did not choose its "stay signed in".
+  What it keeps for a single page (`sessionStorage`) goes with that page.
+- A new sign-in is written to the disk a few seconds after you have left a known sign-in page, and before the computer
+  sleeps. After a power cut within the first minute a site may still ask again: some keep their sign-in in a storage of their
+  own (`localStorage`), and no program can tell the browser when to write that.
+- On Windows a download no longer keeps an app awake once you close the pop-out that started it. An app may take a few
+  seconds to open again right after it was closed: Edge has to let go of its sign-in first. If another program holds it, such
+  as a backup, the app says so instead of opening signed out, and is tried again.
 - When Edge has updated itself, Comms Hub opens its pages again in the new version. It waits until nobody has used it for
   ten minutes and no page holds anything unsaved, a call, sound or a download. After a day without such a moment it asks you
   to restart it.
+- Without a graphics card (Linux), pages and windows are drawn without OpenGL, which would only be simulated and needs more
+  than 100 MB for that. `--self-test` prints which way it is. Setting `QT_QUICK_BACKEND=rhi` brings OpenGL back.
 - The dock and the full window never exist at the same time, and only the theme in use is in memory. Dialogs, the find bar
   and the update check exist while they are in use.
 - Lists that a page could fill (notifications, questions, pop-outs, waiting messages) all have a limit.
-- The figures in the panel are measured only while it is open, and one stays until it is off by more than 5 % and 8 MB.
-  On Linux they are proportional shares (PSS), so memory that processes share is counted once. On Windows they are private
-  working sets.
+- The figures in the panel are measured only while it is open, every 5 seconds, and every 30 while another window is in use
+  and no app comes or goes. One stays until it is off by more than 5 % and 8 MB.
+  On Linux they are proportional shares (PSS), so memory that processes share is counted once. The packages keep the page
+  processes closed, and there the share is an estimate. On Windows they are private working sets.
 
 Every object has one owner, which the type shows: `std::unique_ptr`, a Qt parent, or a borrowed `QPointer`. On exit
 pages go first, then their profiles, the engine and the program.
+
+## Pace
+
+How often a page draws depends on who can see it, and that saves power. The page you use, calls, streams, films, sound,
+uploads, downloads and what you type are never slowed, and messages and connections never wait for a picture.
+
+| The page | Pictures |
+| --- | --- |
+| Behind another app, in a window that is closed or minimised, or in a folded dock | none |
+| In a window of which the desktop has shown nothing for a second, such as on another virtual desktop (Linux) | none * |
+| In view, in a window or the dock, while you have used another window for three seconds (Linux) | 5 a second * |
+| Any other | as many as the screen can show |
+
+\* Not while the page is in a call, shows a stream or a film, plays sound, loads, or holds an unsent message. A page that does
+not say what it does runs at full speed.
+
+- A key, a click, the wheel or the pointer over the page brings full speed back at once. Sound does as well. A film without
+  sound that begins in a slowed page is noticed after three seconds at most.
+- When an app sends an alert or its title changes, it has full speed for a moment, so that what is new is there at once.
+- GIFs, animations and clips that are muted and start over for ever are decoration: they slow down with their page.
+- The timers of a page that nobody sees run once a second. After a minute Chromium would let them run only once a minute.
+  That is turned off on Linux: an app that looks for news with a timer would have it that late.
+- "Slow down unused pages" in the settings turns the third line off.
+- Without a graphics card a moving picture in the app you use costs a lot of processor time in a very large window: Qt
+  WebEngine hands over the whole page for every picture, however little of it has changed.
+- Turn it off if you share the window of Comms Hub in a call of another program: the others would see 5 pictures a second
+  while you work elsewhere. The same goes for a moving chart you want to watch on a second screen.
+
+## Renew what the packages are made of
+
+```bash
+python3 packaging/renew.py
+```
+
+It writes the newest Qt WebEngine and all below it to `packaging/linux/conda.lock`, the newest Qt for Windows, WebView2 SDK, NSIS
+and micromamba to `packaging/downloads.txt`, each with the hash of every file, and to `packaging/engine-minimum.txt` which engine
+counts as old from now on. It needs Linux and the program `zstd`. Qt for Windows stays below 6.13, which is said to run on
+Windows 11 only. Look at what has changed, build and test it, and commit the three files together.
+
+`.github/workflows/newer-engine.yml` looks every Monday whether this is due and keeps one issue about it. For a release, raise
+the version in `CMakeLists.txt` and `packaging/windows/comms-hub.rc` and push the tag `v<version>`; then look at the draft and
+publish it.
 
 ## Source
 
@@ -358,11 +503,11 @@ pages go first, then their profiles, the engine and the program.
 | `src/core` | Rules without windows or an engine: settings, the ready-made apps, links, badges, shortcuts, sleeping |
 | `src/boxes` | Questions and messages, wherever they come from. The style sheet of the theme gives them their look |
 | `src/platform` | What the desktop is asked about screens and windows; in `dock`, one file for each way to place the dock |
-| `src/platform/dock/layer` | The module for the dock on Wayland, with the two protocols it speaks |
+| `src/platform/dock/layer` | The module for the dock on Wayland, with the protocols it speaks |
 | `src/engine` | The interface to a browser engine, and its versions for WebView2 and Qt WebEngine |
 | `src/ui` | What is shown (the models), how it looks (`Theme`, `themes`), and the widgets by place |
 | `src/app` | The program: connects the three, and the desktop (tray, notifications, login item, updates) |
-| `tests` | Qt Test programs; `wayland` holds a small desktop for the dock, `windows` a test on a real one |
+| `tests` | Qt Test programs; `wayland` holds a small desktop for the dock, `windows` a test on a real one, `lab` questions to the real Edge and to Windows |
 
 To run the tests with memory checking (GCC or Clang):
 
@@ -372,16 +517,18 @@ ninja -C build-test && ctest --test-dir build-test --output-on-failure
 ```
 
 The engine tests need a display and a user other than root and, on Ubuntu 23.10 and later, an AppArmor profile for
-`build-test/tst_engine_views` and `build-test/tst_app_mail`, made as in "Build on Linux".
+`build-test/tst_engine_views`, `build-test/tst_engine_devtools` and `build-test/tst_app_mail`, made as in "Build on Linux".
 
-On Windows there is one more test, for a real desktop: resolutions, scales, the tray, Explorer, and windows of others on
-top. It moves the mouse, changes the resolution, restarts Explorer and takes pictures of the whole desktop, so close first
-what nobody should see:
+On Windows there is one more test, for a real desktop: resolutions, scales, the tray, Explorer, windows of others on top,
+and "Leave this page?", which needs a real click. It moves the mouse, changes the resolution, restarts Explorer and takes
+pictures of the whole desktop, so close first what nobody should see:
 
 ```bat
 cmake --build build --config Release --target desktop-test
 build\Release\desktop-test.exe build\Release\comms-hub.exe <folder for the pictures> --yes
 ```
+
+`--only maximised,film` runs a part of it; a wrong name prints the right ones.
 
 `-DCOMMSHUB_ENGINE=none` builds everything with empty pages in place of an engine, for work on the rest.
 

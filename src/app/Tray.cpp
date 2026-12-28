@@ -6,7 +6,12 @@
 
 #include <QGuiApplication>
 #include <QIcon>
+#include <QLoggingCategory>
 #include <QMenu>
+
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#endif
 
 #ifdef COMMSHUB_DBUS
 #include <QDBusConnection>
@@ -24,6 +29,9 @@ namespace hub
 namespace
 {
 
+#ifdef Q_OS_WIN
+Q_LOGGING_CATEGORY(lcTray, "commshub.tray", QtWarningMsg)
+#endif
 #ifdef COMMSHUB_DBUS
 const QString TrayService = u"org.kde.StatusNotifierWatcher"_s;
 #endif
@@ -85,11 +93,27 @@ void Tray::create()
     connect(m_icon.get(), &QSystemTrayIcon::activated, this, [this](QSystemTrayIcon::ActivationReason reason)
     {
         if (reason == QSystemTrayIcon::Trigger || reason == QSystemTrayIcon::DoubleClick) { emit openRequested(); }
+#ifdef Q_OS_WIN
+        else if (reason == QSystemTrayIcon::Context && m_menu->isVisible()) { giveKeysToMenu(); }
+#endif
     });
     rebuildMenu();
     updateToolTip();
     m_icon->show();
 }
+
+#ifdef Q_OS_WIN
+void Tray::giveKeysToMenu()
+{
+    // Qt does this only while none of its windows has the keyboard, and it does not notice when a page of Edge has lost it.
+    // Without the keyboard the menu knows neither arrows nor Esc, and stays open when the user clicks elsewhere.
+    const HWND menu = reinterpret_cast<HWND>(m_menu->winId());
+    const HWND before = GetForegroundWindow();
+    SetForegroundWindow(menu);
+    qCDebug(lcTray) << "menu open. Qt believed the keyboard to be in" << QGuiApplication::focusWindow() << "In front was" << before
+                    << "now" << GetForegroundWindow() << "the menu is" << menu;
+}
+#endif
 
 bool Tray::isActive() const
 {

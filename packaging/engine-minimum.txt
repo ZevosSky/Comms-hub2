@@ -1,0 +1,4 @@
+# The security fixes of the web engine that this version of Comms Hub was made with: up to which Chromium, and the day that
+# engine was built. The oldest that is good enough: packages with an older engine are not built, and the panel says it of a
+# running one. renew.py writes this together with linux/conda.lock.
+158.0.8127.89 2026-12-15

@@ -4,11 +4,13 @@
  */
 #pragma once
 
+#include <QElapsedTimer>
 #include <QList>
 #include <QObject>
 #include <QPointer>
 #include <QString>
 #include <QStringList>
+#include <QTimer>
 #include <QUrl>
 
 #include <memory>
@@ -45,6 +47,9 @@ public:
     /** Empty: the engine's own identity, as an ordinary Chromium. */
     void setUserAgent(const QString& userAgent);
 
+    void writeCookies();
+    void signInLeft(); ///< A page has left a sign-in page: written once, a little later.
+
     void addPage(LivePage& page) { m_pages.append(&page); }
     void removePage(LivePage& page);
     const QList<LivePage*>& pages() const { return m_pages; }
@@ -75,7 +80,9 @@ private:
     std::unique_ptr<QWebEngineProfile> m_profile;
     std::unique_ptr<QObject> m_notices; ///< Parent of the notifications a click can still reach, oldest first.
     QList<LivePage*> m_pages;           ///< Not owned. Each removes itself.
+    QTimer m_signIn;
     int m_downloads = 0;
+    QElapsedTimer m_lastDownload;       ///< Since the last one began, or tried to.
     int m_prints = 0;
 };
 

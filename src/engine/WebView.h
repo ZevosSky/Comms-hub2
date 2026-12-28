@@ -7,7 +7,9 @@
  *  - Nothing native is exposed to page script: no host objects, no web channel, no message handler. guest.js observes;
  *    its answer is PULLED with queryGuestState() and treated as untrusted (bounded, type-checked). It also holds back
  *    sign-in dialogs nobody asked for. That is for the user's peace, not for security: a page can get around it.
- *  - A page that is not on screen never opens a dialog: HTTP sign-in is refused, certificates are never offered.
+ *  - A page that is not on screen never opens a dialog: HTTP sign-in is refused, certificates are never offered, and
+ *    alert(), confirm(), prompt() and "Leave this page?" are answered at once (common/PageMessages.h).
+ *  - Nothing the program does by itself counts as a click in the page. A click opens windows, other programs and more.
  *  - Requests the page makes (window, permission, external scheme) go to the delegate; no delegate means deny.
  *
  * OWNERSHIP CONTRACT:
@@ -16,6 +18,7 @@
  */
 #pragma once
 
+#include "core/Pace.h"
 #include "core/Types.h"
 
 #include <QObject>
@@ -39,11 +42,15 @@ struct GuestState
     bool draft = false;        ///< An editor the user typed in still holds unsent text.
     int captures = 0;          ///< Live camera, microphone and screen tracks, and calls or streams the page receives.
     bool vetoesUnload = false; ///< A beforeunload handler objects. Only filled in when askUnload was true.
+    bool watching = false;     ///< Something is running that somebody may be watching, with sound or without: a film, or a connection for data.
+    bool sending = false;      ///< It was given a file within the last hour. Nobody can see from here when an upload is over.
+    bool heldByBox = false;    ///< One of the page's boxes was open meanwhile. A page that waits for the user does not hang.
 
-    bool holdsSomething() const { return draft || captures > 0 || vetoesUnload; }
+    bool holdsSomething() const { return draft || captures > 0 || sending || vetoesUnload; }
 };
 
-enum class LoadFailure { Network, Certificate, Redirects, Other };
+/** InUse: another program has the files of the app's sign-in, so there is no page yet. */
+enum class LoadFailure { Network, Certificate, Redirects, InUse, Other };
 
 /** Why a download did not get to its end. */
 enum class DownloadProblem { Unknown, ConnectionLost, DiskFull, NotWritable };
@@ -72,6 +79,14 @@ struct NewWindowRequest
     std::function<void(WebView* popup)> accept;
 };
 
+/** What is known of a download beside its name. */
+struct DownloadOrigin
+{
+    QUrl url;                    ///< Where the file comes from. "blob:" and "data:" as well.
+    bool isUnasked = false;      ///< Nobody has used the app's pages lately. Never set by Edge, see moreDownloads().
+    std::function<void()> again; ///< Starts it once more after it was refused. Empty when that cannot be done.
+};
+
 /** Policy decisions. Called on the UI thread. Implemented by the app layer, never by the page's own engine code. */
 class WebViewDelegate
 {
@@ -83,10 +98,18 @@ public:
      * Camera and microphone: a yes given before this returns is a rule and may stand for the same request later. A yes
      * given later is meant for one use: the next request is asked about again. Qt WebEngine cannot do that for the page's
      * own site, where it would end what is running, so there it lasts until the next page.
-     * Notifications are also asked about before a page loads, so that must never open a dialog. For ScreenCapture the
-     * engine lets the user pick what to share after a yes.
+     * Notifications are also asked about before a page loads, so that must never open a dialog. ScreenCapture comes only from
+     * an engine with a picker of its own, which opens after a yes. See screenAsker().
      */
     virtual void permission(WebView& source, const QUrl& origin, Permission permission, std::function<void(bool)> answer) = 0;
+    /**
+     * A page wants to share the screen, and the box in which the user chooses what is ours: that choice is the yes, and there is
+     * no other question. The rules for who may ask are those of permission(). Returns what the box says of who asks, or nothing
+     * when it may not come up.
+     */
+    virtual QString screenAsker(WebView& source, const QUrl& origin) = 0;
+    /** The user has chosen something there, and the page gets it. */
+    virtual void screenChosen(WebView& source) = 0;
     virtual void notification(WebView& source, WebNotification notification) = 0;
     /** A non-web scheme the page navigated to (mailto:, msteams:). The engine has already cancelled it. */
     virtual void externalLink(WebView& source, const QUrl& url, bool userInitiated) = 0;
@@ -96,7 +119,12 @@ public:
      */
     virtual bool allowNavigation(WebView& source, const QUrl& url, bool userInitiated) = 0;
     /** Where to save a download. Empty cancels it. suggestedName is untrusted and already reduced to a file name. */
-    virtual QString downloadPath(WebView& source, const QString& suggestedName) = 0;
+    virtual QString downloadPath(WebView& source, const QString& suggestedName, const DownloadOrigin& from = {}) = 0;
+    /**
+     * Only from Edge, which knows clicks and frames better: `origin` has saved a file and starts another without a new click. A yes
+     * holds for all it saves until the page changes. Until there is an answer they wait.
+     */
+    virtual void moreDownloads(WebView& source, const QUrl& origin, std::function<void(bool)> answer) = 0;
     virtual void downloadFinished(WebView& source, const QString& path, bool ok, DownloadProblem problem = DownloadProblem::Unknown) = 0;
     /** The page asked to close itself (window.close()). */
     virtual void closeRequested(WebView& source) = 0;
@@ -112,12 +140,21 @@ public:
     using QObject::QObject;
     ~WebView() override = default;
 
+    static constexpr int MaxAnswerMs = 3000; ///< See queryGuestState().
+
     /** The widget to place in a layout. Owned by this WebView; hosts must un-parent it, never delete it. */
     virtual QWidget* widget() = 0;
 
     /** http(s) only. Anything else is ignored. After a failure this asks the server again, but never sends a form again. */
     virtual void load(const QUrl& url) = 0;
-    virtual void reload(bool bypassCache) = 0; ///< The user's own: a form that led to the page is sent again.
+    /**
+     * Never sends a form again: when one led to the page, that stays as it is, and formHeld() says so. A page on screen may ask
+     * "Leave this page?" for this, load(), back() and forward(). One that is not leaves without a question, so ask for what it
+     * holds before.
+     */
+    virtual void reload(bool bypassCache) = 0;
+    /** After formHeld(), and only when the user has agreed: the same once more, and the form is sent again. */
+    virtual void reloadWithForm(bool bypassCache) = 0;
     virtual void back() = 0;
     virtual void forward() = 0;
     virtual bool canGoBack() const = 0;
@@ -140,10 +177,16 @@ public:
      */
     virtual void forgetPermissions() {}
 
-    /** In the background a page keeps running (messages still arrive) but the engine trims its memory. */
-    virtual void setBackground(bool background) = 0;
+    /**
+     * How fast the page may draw. Decided in core/Pace.h; an engine obeys and knows no reasons. A hidden page keeps running
+     * (messages still arrive) but the engine trims its memory. One that has not been told anything runs at full speed.
+     */
+    virtual void setPace(Pace pace) = 0;
 
-    /** Asks every frame. The callback runs once, within timeoutMs, unless this view is destroyed first. */
+    /**
+     * Asks every frame. The callback runs once, unless this view is destroyed first: after timeoutMs in which nothing was heard
+     * at the latest. An engine that needs several steps hears something with each, and then it takes up to MaxAnswerMs.
+     */
     virtual void queryGuestState(bool askUnload, int timeoutMs, std::function<void(GuestState)> callback) = 0;
 
     /** Renderer processes serving this page, for memory figures. Empty when unknown. */
@@ -155,12 +198,16 @@ public:
 signals:
     void titleChanged(const QString& title);
     void urlChanged(const QUrl& url);                 ///< Includes in-page navigation.
+    void navigating(const QUrl& url);                 ///< The main frame sets out for this address. Again for each one that a server sends it on to.
     void navigationCommitted(const QUrl& url);        ///< A new main-frame document replaced the old one. Never for the engine's own error page.
     void loadingChanged(bool loading);
     void historyChanged();
     void loadFailed(hub::LoadFailure kind, const QString& message);
+    void formHeld(bool bypassCache);                  ///< reload() has stopped: it would send a form again, perhaps an order.
     void rendererGone(const QString& reason);         ///< Crashed or killed. The view is dead; replace it.
     void audibleChanged(bool audible);
+    void used();                                      ///< Somebody points, scrolls or types in the page. A few times a second at most.
+    void pictureHeld();                               ///< The page would draw more than Pace::Slow lets it. A few times a second at most.
     void zoomChanged(double factor);                  ///< The user zoomed with Ctrl+wheel.
     void findResult(int active, int total);
     /** The page has got a window of its own for full screen, or is about to lose it. Its host may hide meanwhile. */

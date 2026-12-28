@@ -123,9 +123,13 @@ signals:
     void closed();
 
 protected:
+    bool event(QEvent* event) override;
+    bool nativeEvent(const QByteArray& type, void* message, qintptr* result) override;
     void closeEvent(QCloseEvent* event) override;
 
 private:
+    void fitPageSoon();                       ///< Into what is really inside the frame, see platform/InnerSize.h.
+
     struct Private;
     std::unique_ptr<Private> d;
 };

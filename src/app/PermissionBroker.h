@@ -30,7 +30,8 @@ QStringList permissionKeys(Permission permission);
 
 /**
  * The rule. `owned`: the asking origin is the app's own site. `remembered`: earlier answers for this app and origin.
- * A remembered Block beats everything. Screen capture always asks. Anything not named here is denied.
+ * A remembered Block beats everything. Screen capture always asks, and so does what is near the user, also for the app's own
+ * site, until a yes is remembered. Anything not named here is denied.
  */
 PermissionVerdict decidePermission(Permission permission, const QString& origin, bool owned, const QHash<QString, bool>& remembered);
 
@@ -55,6 +56,8 @@ public:
 
     /** Answers now or after a question; `answer` never runs once the page is gone. */
     void request(const Request& request, std::function<void(bool)> answer);
+    /** For WebViewDelegate::screenAsker(): the same rules, but the question is another's. */
+    QString screenAsker(const Request& request);
     void forget(const QString& serviceId);
 
 signals:
@@ -68,6 +71,7 @@ private:
         QPointer<WebView> page;
         std::function<void(bool)> answer;
     };
+    PermissionVerdict judge(const Request& request, const QString& origin) const;
     void finish(const QString& id, const Request& request, bool allow, bool remember);
 
     ConfigStore& m_config;

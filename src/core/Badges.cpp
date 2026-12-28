@@ -64,7 +64,7 @@ std::optional<int> zeroUnlessTransient(const QString& title)
 bool isInboxLabel(const QString& label)
 {
     static constexpr QStringView labels[] {
-        u"inbox", u"primary", u"posteingang", u"boîte de réception", u"recibidos", u"bandeja de entrada", u"posta in arrivo",
+        u"inbox", u"posteingang", u"boîte de réception", u"recibidos", u"bandeja de entrada", u"posta in arrivo",
         u"caixa de entrada", u"postvak in", u"inkorgen", u"indbakke", u"innboks", u"saapuneet", u"odebrane",
         u"doručená pošta", u"входящие", u"受信トレイ", u"收件箱", u"받은편지함",
     };
@@ -73,14 +73,15 @@ bool isInboxLabel(const QString& label)
 }
 
 /** "<label> (n) - <account> - Gmail", or without "(n)" when nothing is unread. A thread or another label can carry any
- *  number, so only the inbox is trusted. */
+ *  number, so only the inbox is trusted. "Primary" is what Gmail calls the first part of its own. */
 std::optional<int> parseGmail(const QString& title)
 {
+    const auto isInbox = [](const QString& text) { return isInboxLabel(text) || text.compare("primary"_L1, Qt::CaseInsensitive) == 0; };
     static const QRegularExpression counted = pattern(uR"(^(.+?)\s*\(([0-9][0-9.,\s]*)\)$)"_s);
     const QString label = title.section(u" - "_s, 0, 0).trimmed();
     const QRegularExpressionMatch match = counted.match(label);
-    if (match.hasMatch()) { return isInboxLabel(match.captured(1)) ? std::optional<int>(toCount(match.capturedView(2))) : std::nullopt; }
-    return isInboxLabel(label) ? std::optional<int>(0) : std::nullopt;
+    if (match.hasMatch()) { return isInbox(match.captured(1).trimmed()) ? std::optional<int>(toCount(match.capturedView(2))) : std::nullopt; }
+    return isInbox(label) ? std::optional<int>(0) : std::nullopt;
 }
 
 /** Discord, Messenger, Teams and WhatsApp put the count first and drop it when everything is read. */
@@ -148,12 +149,18 @@ std::optional<int> parseInboxBar(const QString& title, const QString& app)
     return parts.size() == 1 ? std::optional<int>(0) : parseCountedInbox(parts.first().trimmed());
 }
 
-/** "(3) Inbox – Fastmail", with any dash or bar, or nothing behind the folder. */
-std::optional<int> parseInboxFirst(const QString& title)
+/** "(3) Inbox – Fastmail" with any dash or bar, a mail address between the two, or nothing behind the folder. Any other words
+ *  there can be a message's, and a stranger chose those. */
+std::optional<int> parseInboxFirst(const QString& title, const QString& app)
 {
-    static const QRegularExpression first = pattern(uR"(^([^|–—]+?)(?:\s+[|–—-]\s+.*)?$)"_s);
-    const QRegularExpressionMatch match = first.match(title);
-    return match.hasMatch() ? parseCountedInbox(match.captured(1)) : std::nullopt;
+    static const QRegularExpression separator = pattern(uR"(\s+[|–—-]\s+)"_s);
+    static const QRegularExpression mailAddress = pattern(uR"(^\S+@\S+$)"_s);
+    const QStringList parts = title.split(separator);
+    const QStringList rest = parts.sliced(1);
+    const bool named = !rest.isEmpty() && rest.last().compare(app, Qt::CaseInsensitive) == 0;
+    const qsizetype between = rest.size() - (named ? 1 : 0);
+    if (between > 1 || (between == 1 && !mailAddress.match(rest.first()).hasMatch())) { return std::nullopt; }
+    return parseCountedInbox(parts.first());
 }
 
 /** Marks for the direction of writing can stand anywhere and mean nothing here. */
@@ -195,7 +202,7 @@ std::optional<int> parseTitle(const QString& title, const Service& service)
     case catalog::Title::Gmail: return parseGmail(text);
     case catalog::Title::Unread: return parseUnread(withoutMarks(text), app->name);
     case catalog::Title::InboxBar: return parseInboxBar(withoutMarks(text), app->name);
-    case catalog::Title::InboxFirst: return parseInboxFirst(withoutMarks(text));
+    case catalog::Title::InboxFirst: return parseInboxFirst(withoutMarks(text), app->name);
     case catalog::Title::None: return std::nullopt;
     case catalog::Title::AsBefore: break;
     }

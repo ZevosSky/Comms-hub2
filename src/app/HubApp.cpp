@@ -10,9 +10,12 @@
 #include "app/Downloads.h"
 #include "app/LinkOpener.h"
 #include "app/MemoryStats.h"
+#include "app/MemoryWatch.h"
 #include "app/MonotonicClock.h"
 #include "app/Notifier.h"
+#include "app/PaceKeeper.h"
 #include "app/PermissionBroker.h"
+#include "app/PortalGreeting.h"
 #include "app/Prompts.h"
 #include "app/TaskbarBadge.h"
 #include "app/Tray.h"
@@ -29,11 +32,15 @@
 #include "ui/ThemeHost.h"
 #include "ui/Words.h"
 #include "ui/window/BringForward.h"
+#include "ui/window/FilmHome.h"
 #include "ui/window/WindowHome.h"
 
 #include <QApplication>
+#include <QEventLoop>
 #include <QKeyEvent>
 #include <QMouseEvent>
+#include <QPointer>
+#include <QTimer>
 #include <QUuid>
 
 #include <algorithm>
@@ -54,6 +61,7 @@ constexpr int AttemptsBeforeAlert = 3;
 constexpr int QuietChecksToRestart = 10;
 constexpr int RestartAnswerMs = 3000;
 constexpr int MaxNameLength = 80;
+constexpr int SignInsBackstopMs = 1000; ///< The engine has promised to be done by then.
 
 QStringList enabledIds(const HubConfig& config)
 {
@@ -110,6 +118,8 @@ HubApp::HubApp(HubOptions options, std::unique_ptr<Engine> engine)
     });
     m_manager = std::make_unique<ServiceManager>(
         [this](const Service& service) { return m_engine->createView(service, *this); }, [] { return monotonicMs(); });
+    m_pace = std::make_unique<PaceKeeper>([this](const WebView& view) { return m_manager->activeView() == &view || popupFor(view); }, [] { return monotonicMs(); });
+    m_memoryWatch = std::make_unique<MemoryWatch>(m_options.systemMemory ? m_options.systemMemory : systemMemory, m_options.memoryCheckMs);
     if (m_options.desktopIntegration)
     {
         m_tray = std::make_unique<Tray>();
@@ -117,6 +127,7 @@ HubApp::HubApp(HubOptions options, std::unique_ptr<Engine> engine)
         m_taskbar = std::make_unique<TaskbarBadge>();
         m_wake = std::make_unique<WakeWatcher>();
         m_motion = std::make_unique<DesktopMotion>();
+        m_portal = std::make_unique<PortalGreeting>();
         connect(m_tray.get(), &Tray::ready, this, &HubApp::onTrayReady);
         connect(m_tray.get(), &Tray::appeared, this, [this]() { if (m_waitsForTray) { watchTray(); } });
         connect(m_tray.get(), &Tray::openRequested, this, &HubApp::enterFullMode);
@@ -125,6 +136,10 @@ HubApp::HubApp(HubOptions options, std::unique_ptr<Engine> engine)
         connect(m_notifier.get(), &Notifier::openRequested, this, &HubApp::reveal);
         connect(m_wake.get(), &WakeWatcher::retryWorthwhile, m_manager.get(), &ServiceManager::retryFailed);
         connect(m_wake.get(), &WakeWatcher::retryWorthwhile, this, &HubApp::checkForUpdatesAgain);
+        connect(m_wake.get(), &WakeWatcher::goingToSleep, this, [this]()
+        {
+            m_engine->writeSignIns([wake = QPointer<WakeWatcher>(m_wake.get())]() { if (wake) { wake->letSleep(); } });
+        });
     }
 
     connect(m_config.get(), &ConfigStore::changed, this, &HubApp::onConfigChanged);
@@ -137,7 +152,12 @@ HubApp::HubApp(HubOptions options, std::unique_ptr<Engine> engine)
     connect(m_manager.get(), &ServiceManager::sleepRefused, this, &HubApp::onSleepRefused);
     connect(m_manager.get(), &ServiceManager::viewCreated, this, &HubApp::onViewCreated);
     connect(m_manager.get(), &ServiceManager::viewClosing, this, &HubApp::onViewClosing);
+    connect(m_manager.get(), &ServiceManager::viewCreated, m_memory.get(), &MemoryStats::changed);
+    connect(m_manager.get(), &ServiceManager::viewClosing, m_memory.get(), &MemoryStats::changed);
     connect(m_manager.get(), &ServiceManager::activeViewChanged, this, &HubApp::presentPage);
+    connect(m_manager.get(), &ServiceManager::activeViewChanged, m_pace.get(), qOverload<>(&PaceKeeper::review));
+    connect(m_manager.get(), &ServiceManager::spareAppsChanged, m_memoryWatch.get(), &MemoryWatch::setActive);
+    connect(m_memoryWatch.get(), &MemoryWatch::ranShort, m_manager.get(), [this]() { m_manager->sleepOldest(m_options.spareAfterMs); });
     connect(m_manager.get(), &ServiceManager::profileIdle, this, [this](const QString& id) { m_engine->releaseProfile(id); });
     connect(m_memory.get(), &MemoryStats::sampled, this, [this](const MemorySample& sample)
     {
@@ -167,7 +187,6 @@ HubApp::HubApp(HubOptions options, std::unique_ptr<Engine> engine)
     connect(&m_trayGuard, &QTimer::timeout, this, &HubApp::watchTray);
     m_silenceTimer.setSingleShot(true);
     connect(&m_silenceTimer, &QTimer::timeout, this, [this]() { for (const QString& id : m_silence.keys()) { watchSilence(id); } });
-    connect(m_screens.get(), &ScreenWatch::changed, m_engine.get(), &Engine::screensChanged);
     connect(m_engine.get(), &Engine::outdated, this, &HubApp::onEngineOutdated);
     m_quietTimer.setInterval(m_options.quietCheckMs);
     connect(&m_quietTimer, &QTimer::timeout, this, &HubApp::restartEngineWhenQuiet);
@@ -191,8 +210,11 @@ HubApp::~HubApp()
     m_prompts->discardAll();
     m_wake.reset();
     m_motion.reset();
+    m_portal.reset();
     m_updates.reset();
     m_memory.reset();
+    m_memoryWatch.reset();
+    m_pace.reset();
     m_notifier.reset();
     m_tray.reset();
 
@@ -237,7 +259,7 @@ void HubApp::start()
 
     if (m_options.standardProfile) { QTimer::singleShot(m_options.firstUpdateCheckMs, m_updates.get(), &UpdateChecker::check); }
     // The open app's page exists before the window does, see applyWindowMode().
-    m_manager->sync(m_config->config());
+    m_manager->syncAtStart(m_config->config());
     applyWindowMode(m_startHidden);
     if (m_tray)
     {
@@ -252,6 +274,13 @@ void HubApp::start()
 
     if (!m_config->loadProblem().isEmpty()) { showStatus(m_config->loadProblem(), Tone::Error); }
     else if (m_config->importedFromElectron()) { welcomeFromElectron(); }
+    // Once: whoever keeps the folder on such a disk knows it by then, and it does not get better by itself.
+    const bool isOpen = !m_options.folderWarning.isEmpty();
+    if (m_config->loadProblem().isEmpty() && isOpen != m_config->config().settings.toldOfOpenFolder)
+    {
+        if (isOpen) { showStatus(m_options.folderWarning, Tone::Error); }
+        m_config->update([&](HubConfig& config) { config.settings.toldOfOpenFolder = isOpen; });
+    }
 }
 
 void HubApp::followLoginItem()
@@ -316,6 +345,19 @@ void HubApp::saveNow()
 {
     if (m_mainHome) { m_mainHome->takeNow(); }
     m_config->flush();
+
+    // The browser may be ended together with us, before it has written the latest sign-ins.
+    QEventLoop waiting;
+    bool isWritten = false;
+    m_engine->writeSignIns([&isWritten, loop = QPointer<QEventLoop>(&waiting)]()
+    {
+        if (!loop) { return; }
+        isWritten = true;
+        loop->quit();
+    });
+    if (isWritten) { return; }
+    QTimer::singleShot(SignInsBackstopMs, &waiting, &QEventLoop::quit);
+    waiting.exec(QEventLoop::ExcludeUserInputEvents);
 }
 
 // ---------------------------------------------------------------------------------------------------- a newer engine
@@ -365,7 +407,7 @@ void HubApp::restartEngineWhenQuiet()
     {
         page->queryGuestState(true, RestartAnswerMs, [self = QPointer<HubApp>(this), answers](const GuestState& guest)
         {
-            if (!guest.answered || guest.draft || guest.captures > 0 || guest.vetoesUnload) { answers->objection = true; }
+            if (!guest.answered || guest.holdsSomething()) { answers->objection = true; }
             if (--answers->missing == 0 && !answers->objection && self && !self->m_closing) { self->restartEngine(); }
         });
     }
@@ -427,7 +469,10 @@ void HubApp::giveHome(QObject* shown)
     auto* const window = qobject_cast<QWidget*>(shown);
     if (!window || !window->isWindow() || window->testAttribute(Qt::WA_DontShowOnScreen)) { return; }
     if (window->windowType() != Qt::Window && window->windowType() != Qt::Dialog) { return; }
-    if (!window->findChild<WindowHome*>(QString(), Qt::FindDirectChildrenOnly)) { new WindowHome(*window, *m_screens); }
+    if (window->findChild<WindowHome*>(QString(), Qt::FindDirectChildrenOnly) || window->findChild<FilmHome*>(QString(), Qt::FindDirectChildrenOnly)) { return; }
+    // A page in full screen belongs to its screen, not to a place on it.
+    if (window->isFullScreen()) { new FilmHome(*window, *m_screens); }
+    else { new WindowHome(*window, *m_screens); }
 }
 
 void HubApp::releaseMainWindow()
@@ -545,6 +590,7 @@ void HubApp::presentPage()
         const bool stays = std::exchange(m_awaited, {}) == active && focus && !inPage && focus != m_focusBefore;
         // This also runs when another app has fallen asleep, and then nobody has asked for this page.
         if (const QWidget* window = hostWindow(); isNew && !stays && window && window->isActiveWindow()) { view->focusPage(); }
+        if (const Service* owner = isNew ? service(active) : nullptr) { offerHeldDownloads(*owner); }
         return;
     }
 
@@ -611,9 +657,18 @@ bool HubApp::eventFilter(QObject* watched, QEvent* event)
     case QEvent::WindowActivate:
         if (watched == m_main.get() || (m_dock && watched == m_dock->window()))
         {
-            markSeen(m_config->config().settings.activeServiceId);
+            const Service* const open = service(m_config->config().settings.activeServiceId);
+            if (open) { markSeen(open->id); }
+            if (const auto held = open ? m_held.find(open->id) : m_held.end(); held != m_held.end() && held->isMissed)
+            {
+                held->quietUntil.clear();
+                offerHeldDownloads(*open);
+            }
             checkForUpdatesAgain();
         }
+        [[fallthrough]];
+    case QEvent::WindowDeactivate:
+        if (watched == m_main.get()) { updateMemorySampling(); }
         break;
     case QEvent::Show:
         giveHome(watched);
@@ -641,6 +696,7 @@ void HubApp::onConfigChanged()
     const HubConfig& config = m_config->config();
     m_attention.removeIf([&](auto it) { return !service(it.key()); });
     if (m_tray && m_dockWay.problem.isEmpty()) { m_tray->setDockItem(dockMode() ? Tray::DockItem::Show : Tray::DockItem::Enter); }
+    m_pace->setMaySlow(config.settings.slowUnusedPages && m_engine->canSlowPages());
     m_manager->sync(config);
     updateAttention();
     updateMemorySampling();
@@ -651,11 +707,7 @@ void HubApp::onServiceState(const QString& id)
 {
     const ServiceState state = m_manager->state(id);
     // What the last page counted is not known any more. Alerts did arrive, so they stay.
-    if (const auto known = m_attention.find(id); state.signedOut && known != m_attention.end() && known->unreadInTitle > 0)
-    {
-        known->unreadInTitle = 0;
-        updateAttention();
-    }
+    if (state.signedOut) { setUnread(id, 0); }
     if (m_sleepAsked.contains(id))
     {
         // Only what can end "Sleep now" is an outcome. A refusal comes by itself, see onSleepRefused().
@@ -758,8 +810,10 @@ HubSnapshot HubApp::snapshot() const
     shot.dockSupported = m_dockWay.problem.isEmpty();
     shot.dockNote = m_dockWay.note;
     shot.autostartSupported = m_options.standardProfile;
+    shot.canSlowPages = m_engine->canSlowPages();
     shot.version = QStringLiteral(COMMSHUB_VERSION);
     shot.engine = m_engine->description();
+    shot.engineLacksFixes = m_engine->lacksFixes();
     return shot;
 }
 
@@ -800,8 +854,9 @@ void HubApp::forgetAlerts(const QString& id)
 
 void HubApp::updateMemorySampling()
 {
+    using Watched = MemoryStats::Watched;
     const bool watched = !m_closing && !dockMode() && hostWindow() && m_main->isSidebarOpen();
-    m_memory->setActive(watched);
+    m_memory->watch(!watched ? Watched::No : m_main->isActiveWindow() ? Watched::Closely : Watched::Aside);
 }
 
 bool HubApp::runShortcut(int qtKey, Qt::KeyboardModifiers modifiers, bool autoRepeat)
@@ -943,6 +998,8 @@ QString HubApp::saveService(const ServiceDraft& draft)
     // A new address and hiding close the page, so they wait for the answer. The rest is saved at once.
     const Service wanted = next;
     const bool moves = existing && existing->url != wanted.url;
+    // Another page of the same site is no reason to sign in again.
+    const bool isOtherSite = moves && url::originOf(existing->url) != url::originOf(wanted.url);
     const bool closes = existing && existing->enabled && (moves || !wanted.enabled);
     if (closes)
     {
@@ -960,10 +1017,11 @@ QString HubApp::saveService(const ServiceDraft& draft)
     });
     if (!service(next.id)) { return u"There is no room for another app. Remove one first."_s; }
     m_config->removeUnusedIcons();
-    const auto finish = [this, wanted]()
+    const auto finish = [this, wanted, isOtherSite]()
     {
         if (!service(wanted.id)) { return; }
         if (!wanted.enabled) { forgetAlerts(wanted.id); }
+        if (isOtherSite) { m_engine->forgetSession(wanted.id); }
         updateService(wanted.id, [&](Service& service)
         {
             service.url = wanted.url;
@@ -1010,7 +1068,9 @@ void HubApp::removeNow(const QString& id, bool deleteData)
     m_config->removeUnusedIcons();
     showStatus(u"Removed %1."_s.arg(name));
 
-    if (!deleteData || !sharingProfile(id).isEmpty()) { return; }
+    if (!sharingProfile(id).isEmpty()) { return; }
+    m_engine->forgetSession(id);
+    if (!deleteData) { return; }
     // The page is closing by now; the engine deletes only after it has gone.
     m_engine->deleteProfileData(id, [self = QPointer<HubApp>(this), name](bool ok)
     {
@@ -1155,7 +1215,17 @@ void HubApp::sendTestAlert(const QString& id)
 }
 
 void HubApp::reload(bool bypassCache) { m_manager->reloadActive(bypassCache); }
-void HubApp::reloadService(const QString& id) { m_manager->reload(id, false); }
+void HubApp::reloadService(const QString& id)
+{
+    const Service* target = service(id);
+    if (!target) { return; }
+    const auto reload = [this, id]() { m_manager->reload(id, false); };
+    WebView* page = m_manager->view(id);
+    // The app in front asks for itself. What another one asks nobody would see, so it is answered for the user (PageMessages).
+    if (!page || id == m_config->config().settings.activeServiceId) { reload(); return; }
+    askIfBusy({ .key = id, .question = u"Reload %1?"_s.arg(format::singleLine(target->name, MaxNameLength)), .button = u"Reload"_s,
+                .pages = { page }, .then = reload });
+}
 void HubApp::goHome() { m_manager->goHome(); }
 void HubApp::goBack() { if (WebView* view = m_manager->activeView()) { view->back(); } }
 void HubApp::goForward() { if (WebView* view = m_manager->activeView()) { view->forward(); } }

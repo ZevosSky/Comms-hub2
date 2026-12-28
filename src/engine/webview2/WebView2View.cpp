@@ -23,8 +23,8 @@
  *                                                                               Edge's own would ignore the app's rules
  *  CoreWebView2_27               ~132     Screen capture asked of the app       Only Edge's own picker asks
  *  CoreWebView2_28, Environment15 ~135    Find in page                          Find reports no matches
- *  Frame7                        ~137     Frames inside frames                  Unsent text in a cross-site frame inside
- *                                                                               another frame is not noticed
+ *  Frame7                        ~137     Tells of frames inside frames         One that could not be asked for unsent text
+ *                                                                               is not missed
  *  PermissionRequestedEventArgs3 ~112     Answers not stored in the profile     Edge may remember an answer
  *  Profile4                      ~110     Stores a notification answer          A page may ask on every load
  *  Profile8 / Profile2           ~120/104 Deleting a profile / its contents     Only its contents go / deletion fails
@@ -32,12 +32,17 @@
  * DEFERRALS. Every request that waits for the app is refused in its arguments first, then wrapped in a PendingDecision,
  * which completes the deferral exactly once: on the answer, when the app drops the request, or when this view goes.
  *
- * DESTRUCTION. ~View cancels the callback scope, settles what Edge waits for, removes every event registration, moves the
- * controller out of the host window, and hands it to Runtime::closeSoon.
+ * CLICKS. No ExecuteScript anywhere in here: to Edge that is a click in the page, and a click opens windows, other programs,
+ * the clipboard and file boxes. Scripts go by GuestFrames::run() and guest.js is asked by GuestFrames::query().
+ * pressFind() does give the page a click, and may: somebody has pressed that key.
+ *
+ * DESTRUCTION. ~View cancels the callback scope, silences every event, settles what Edge waits for, moves the controller out of
+ * the host window, and gives it back with Runtime::closeSoon. Of a page that went with its browser it only lets go: forgetPage().
  */
 #include "engine/webview2/WebView2View.h"
 
 #include "core/UrlPolicy.h"
+#include "platform/UserHere.h"
 
 #include <QFile>
 #include <QFileInfo>
@@ -170,24 +175,19 @@ QString readGuestScript()
     return file.open(QIODevice::ReadOnly) ? QString::fromUtf8(file.readAll()) : QString();
 }
 
-/** A callback for calls whose outcome does not matter. */
-ComPtr<ICoreWebView2ExecuteScriptCompletedHandler> ignoreResult(const CallbackScope& scope)
-{
-    return makeCallback<ICoreWebView2ExecuteScriptCompletedHandler>(scope, [](HRESULT, LPCWSTR) {});
-}
-
 } // namespace
 
 // ---- Life of the controller -------------------------------------------------------------------------------------------
 
 View::View(std::shared_ptr<Runtime> runtime, QString profile, const Service& service, WebViewDelegate& delegate)
     : m_runtime(std::move(runtime)), m_profile(std::move(profile)), m_userAgent(service.userAgent), m_builtIn(service.builtIn),
-      m_delegate(delegate), m_host(new Host(Host::Kind::Embedded)), m_ground(makeGround())
+      m_delegate(delegate), m_host(new Host(Host::Kind::Embedded)), m_signIn(service),
+      m_messages(messagePage(service.name), [] { return static_cast<qint64>(GetTickCount64()); }), m_ground(makeGround())
 {
     watch(m_host);
     m_creationTimer.setSingleShot(true);
     m_creationTimer.setInterval(CreationTimeoutMs);
-    // A controller that still arrives after this is closed by onController().
+    // A controller that still arrives after this is closed by ProfileKeeper.
     connect(&m_creationTimer, &QTimer::timeout, this,
             [this] { creationFailed(u"The Microsoft Edge WebView2 Runtime did not open the page in time."_s); });
     m_mediaTimer.setSingleShot(true);
@@ -203,7 +203,6 @@ View::View(std::shared_ptr<Runtime> runtime, QString profile, const Service& ser
     {
         if (m_stage == Stage::Waiting) { creationFailed(message); }
     });
-    connect(m_runtime.get(), &Runtime::screensChanged, this, &View::fitFullScreen);
     connect(QGuiApplication::styleHints(), &QStyleHints::colorSchemeChanged, this, &View::followColourScheme);
     // Later, so that whoever creates the view can connect to it before anything is reported.
     later([this] { start(); });
@@ -212,6 +211,9 @@ View::View(std::shared_ptr<Runtime> runtime, QString profile, const Service& ser
 View::~View()
 {
     m_scope.cancel();
+    m_events.clear();
+    if (m_end == ProfileKeeper::End::Lost) { forgetPage(); }
+    m_messages.withdraw();
     m_heldWindow.reset();
     m_mediaRequests.clear();
     for (const auto& waiting : std::exchange(m_decisions, {}))
@@ -220,7 +222,6 @@ View::~View()
     }
     m_notifications.closeAll();
     m_downloads.releaseAll();
-    m_frames.clear();
     closePage();
     m_fullScreen.reset();
     delete m_host;
@@ -229,13 +230,27 @@ View::~View()
 void View::closePage()
 {
     m_events.clear();
+    m_frames.clear();
     m_find.reset();
     m_page.reset();
-    if (!m_controller) { return; }
-    // Out of the host window first: Windows destroys child windows with their parent, and Edge's must not be one.
-    park();
-    m_runtime->closeSoon(ComPtr<ICoreWebView2Controller>(m_controller.get()));
+    // Out of the host window first: Windows destroys child windows with their parent, and Edge's must not be one. Not a page
+    // that Edge has closed by itself, which takes no calls any more.
+    if (m_end != ProfileKeeper::End::Lost) { park(); }
     m_controller.reset();
+    if (m_signIn.hasLeft()) { m_runtime->profiles().signInLeft(m_profile); }
+    m_runtime->closeSoon(std::exchange(m_opened, 0), m_end);
+}
+
+/** It has gone with its browser, and all that was in it too. Microsoft's own controls make no more calls to such a page either. */
+void View::forgetPage()
+{
+    for (const auto& waiting : std::exchange(m_decisions, {}))
+    {
+        if (const auto decision = waiting.lock()) { decision->drop(); }
+    }
+    m_notifications.forget();
+    m_downloads.forget();
+    closePage();
 }
 
 void View::start()
@@ -251,30 +266,20 @@ void View::createController()
 {
     m_stage = Stage::Creating;
     m_browser = m_heldWindow ? m_heldWindow->browser : m_runtime->browser();
-    const auto completed = makeCallback<Runtime::ControllerHandler>(
-        m_scope, [this](HRESULT result, ICoreWebView2Controller* controller) { onController(result, controller); },
-        // This view died while Edge was still opening the page: close it at once, or it would run with no owner.
-        [](HRESULT, ICoreWebView2Controller* controller) { if (controller) { controller->Close(); } });
-    const HRESULT started = m_runtime->createController(*m_browser, m_profile, completed.get());
-    if (FAILED(started)) { later([this, started] { onController(started, nullptr); }); }
+    m_opened = m_runtime->open(m_browser, m_profile, ProfileKeeper::Purpose::Page,
+                               [this](HRESULT result, ICoreWebView2Controller* controller) { onController(result, controller); });
 }
 
 void View::onController(HRESULT result, ICoreWebView2Controller* controller)
 {
-    // Can only be a second answer to one request. Never drop a controller without closing it.
-    if (m_stage != Stage::Creating || m_controller)
-    {
-        if (controller) { controller->Close(); }
-        return;
-    }
-
     if (FAILED(result) || !controller)
     {
-        const bool hopeless = result == HRESULT_FROM_WIN32(ERROR_DELETE_PENDING) ||
+        const bool isInUse = result == ProfileKeeper::InUse;
+        const bool hopeless = isInUse || result == HRESULT_FROM_WIN32(ERROR_DELETE_PENDING) ||
                               result == HRESULT_FROM_WIN32(ERROR_INVALID_STATE) || result == E_ABORT;
         if (m_retried || hopeless)
         {
-            creationFailed(describeError(FAILED(result) ? result : E_FAIL));
+            creationFailed(describeError(FAILED(result) ? result : E_FAIL), isInUse ? LoadFailure::InUse : LoadFailure::Other);
             return;
         }
         // The browser process may have gone since the environment was made. Microsoft's advice is a new one, once.
@@ -292,7 +297,6 @@ void View::onController(HRESULT result, ICoreWebView2Controller* controller)
     if (SUCCEEDED(opened->get_CoreWebView2(page.put()))) { m_page = page.as<ICoreWebView2_14>(); }
     if (!m_controller || !m_page || !lockDown())
     {
-        opened->Close();
         m_controller.reset();
         m_page.reset();
         creationFailed(u"The Microsoft Edge WebView2 Runtime on this PC is too old to show pages safely. Update it from "
@@ -304,6 +308,7 @@ void View::onController(HRESULT result, ICoreWebView2Controller* controller)
     m_controller->put_ShouldDetectMonitorScaleChanges(FALSE);
     m_controller->put_BoundsMode(COREWEBVIEW2_BOUNDS_MODE_USE_RAW_PIXELS);
     m_ground->apply();
+    m_frames.setPage(m_page);
     subscribe();
     followColourScheme();
 
@@ -328,6 +333,9 @@ bool View::lockDown() const
     {
         return false;
     }
+    // Edge's boxes for alert() and the like cannot be seen while the page is hidden or its window minimised, and the page would
+    // stand still for ever. See onScriptDialog().
+    if (FAILED(settings->put_AreDefaultScriptDialogsEnabled(FALSE))) { return false; }
     settings->put_IsStatusBarEnabled(FALSE);
     settings->put_AreDevToolsEnabled(TRUE);
     // SmartScreen (ICoreWebView2Settings8) is on by default and stays that way.
@@ -362,91 +370,80 @@ void View::followColourScheme()
 void View::subscribe()
 {
     // Page
-    m_events.add<&ICoreWebView2::add_NavigationStarting, &ICoreWebView2::remove_NavigationStarting>(
-        m_page, m_scope, [this](ICoreWebView2*, auto* args) { onNavigationStarting(args); });
-    m_events.add<&ICoreWebView2::add_ContentLoading, &ICoreWebView2::remove_ContentLoading>(
-        m_page, m_scope, [this](ICoreWebView2*, auto* args) { onContentLoading(args); });
-    m_events.add<&ICoreWebView2::add_NavigationCompleted, &ICoreWebView2::remove_NavigationCompleted>(
-        m_page, m_scope, [this](ICoreWebView2*, auto* args) { onNavigationCompleted(args); });
-    m_events.add<&ICoreWebView2::add_SourceChanged, &ICoreWebView2::remove_SourceChanged>(
-        m_page, m_scope, [this](ICoreWebView2*, auto*) { updateUrl(); });
-    m_events.add<&ICoreWebView2::add_HistoryChanged, &ICoreWebView2::remove_HistoryChanged>(
-        m_page, m_scope, [this](ICoreWebView2*, IUnknown*) { updateHistory(); });
-    m_events.add<&ICoreWebView2::add_DocumentTitleChanged, &ICoreWebView2::remove_DocumentTitleChanged>(
-        m_page, m_scope, [this](ICoreWebView2*, IUnknown*)
-        {
-            const QString title = readText(m_page.get(), &ICoreWebView2::get_DocumentTitle, MaxTitleLength);
-            if (title == m_title) { return; }
-            m_title = title;
-            emit titleChanged(title);
-        });
-    m_events.add<&ICoreWebView2::add_NewWindowRequested, &ICoreWebView2::remove_NewWindowRequested>(
-        m_page, m_scope, [this](ICoreWebView2*, auto* args) { onNewWindow(args); });
-    m_events.add<&ICoreWebView2::add_PermissionRequested, &ICoreWebView2::remove_PermissionRequested>(
-        m_page, m_scope, [this](ICoreWebView2*, auto* args) { onPermission(args); });
-    m_events.add<&ICoreWebView2::add_ProcessFailed, &ICoreWebView2::remove_ProcessFailed>(
-        m_page, m_scope, [this](ICoreWebView2*, auto* args) { onProcessFailed(args); });
-    m_events.add<&ICoreWebView2::add_WindowCloseRequested, &ICoreWebView2::remove_WindowCloseRequested>(
-        m_page, m_scope, [this](ICoreWebView2*, IUnknown*) { later([this] { m_delegate.closeRequested(*this); }); });
-    m_events.add<&ICoreWebView2::add_ContainsFullScreenElementChanged, &ICoreWebView2::remove_ContainsFullScreenElementChanged>(
-        m_page, m_scope, [this](ICoreWebView2*, IUnknown*) { onFullScreenChanged(); });
-    m_events.add<&ICoreWebView2_4::add_FrameCreated, &ICoreWebView2_4::remove_FrameCreated>(
-        m_page, m_scope, [this](ICoreWebView2*, ICoreWebView2FrameCreatedEventArgs* args)
-        {
-            ComPtr<ICoreWebView2Frame> frame;
-            if (SUCCEEDED(args->get_Frame(frame.put()))) { m_frames.add(frame.get()); }
-        });
-    m_events.add<&ICoreWebView2_4::add_DownloadStarting, &ICoreWebView2_4::remove_DownloadStarting>(
-        m_page, m_scope, [this](ICoreWebView2*, auto* args) { onDownload(args); });
-    m_events.add<&ICoreWebView2_8::add_IsDocumentPlayingAudioChanged, &ICoreWebView2_8::remove_IsDocumentPlayingAudioChanged>(
-        m_page, m_scope, [this](ICoreWebView2*, IUnknown*)
-        {
-            const bool audible = readFlag(m_page.get(), &ICoreWebView2_8::get_IsDocumentPlayingAudio);
-            if (audible == m_audible) { return; }
-            m_audible = audible;
-            emit audibleChanged(audible);
-        });
+    m_events.add(m_page, &ICoreWebView2::add_NavigationStarting,
+        [this](ICoreWebView2*, auto* args) { onNavigationStarting(args); });
+    m_events.add(m_page, &ICoreWebView2::add_ContentLoading, [this](ICoreWebView2*, auto* args) { onContentLoading(args); });
+    m_events.add(m_page, &ICoreWebView2::add_NavigationCompleted,
+        [this](ICoreWebView2*, auto* args) { onNavigationCompleted(args); });
+    m_events.add(m_page, &ICoreWebView2::add_SourceChanged, [this](ICoreWebView2*, auto*) { updateUrl(); });
+    m_events.add(m_page, &ICoreWebView2::add_HistoryChanged, [this](ICoreWebView2*, IUnknown*) { updateHistory(); });
+    m_events.add(m_page, &ICoreWebView2::add_DocumentTitleChanged, [this](ICoreWebView2*, IUnknown*)
+    {
+        const QString title = readText(m_page.get(), &ICoreWebView2::get_DocumentTitle, MaxTitleLength);
+        if (title == m_title) { return; }
+        m_title = title;
+        emit titleChanged(title);
+    });
+    m_events.add(m_page, &ICoreWebView2::add_NewWindowRequested, [this](ICoreWebView2*, auto* args) { onNewWindow(args); });
+    m_events.add(m_page, &ICoreWebView2::add_PermissionRequested, [this](ICoreWebView2*, auto* args) { onPermission(args); });
+    m_events.add(m_page, &ICoreWebView2::add_ScriptDialogOpening, [this](ICoreWebView2*, auto* args) { onScriptDialog(args); });
+    m_events.add(m_page, &ICoreWebView2::add_ProcessFailed, [this](ICoreWebView2*, auto* args) { onProcessFailed(args); });
+    m_events.add(m_page, &ICoreWebView2::add_WindowCloseRequested,
+        [this](ICoreWebView2*, IUnknown*) { later([this] { m_delegate.closeRequested(*this); }); });
+    m_events.add(m_page, &ICoreWebView2::add_ContainsFullScreenElementChanged,
+        [this](ICoreWebView2*, IUnknown*) { onFullScreenChanged(); });
+    m_events.add(m_page, &ICoreWebView2_4::add_FrameCreated, [this](ICoreWebView2*, ICoreWebView2FrameCreatedEventArgs* args)
+    {
+        ComPtr<ICoreWebView2Frame> frame;
+        if (SUCCEEDED(args->get_Frame(frame.put()))) { m_frames.add(frame.get()); }
+    });
+    m_events.add(m_page, &ICoreWebView2_4::add_DownloadStarting, [this](ICoreWebView2*, auto* args) { onDownload(args); });
+    m_events.add(m_page, &ICoreWebView2_8::add_IsDocumentPlayingAudioChanged, [this](ICoreWebView2*, IUnknown*)
+    {
+        const bool audible = readFlag(m_page.get(), &ICoreWebView2_8::get_IsDocumentPlayingAudio);
+        if (audible == m_audible) { return; }
+        m_audible = audible;
+        emit audibleChanged(audible);
+    });
     // A password dialog a page can raise at will is a phishing tool, and none of these apps signs in that way.
-    m_events.add<&ICoreWebView2_10::add_BasicAuthenticationRequested, &ICoreWebView2_10::remove_BasicAuthenticationRequested>(
-        m_page, m_scope, [](ICoreWebView2*, auto* args) { args->put_Cancel(TRUE); });
+    m_events.add(m_page, &ICoreWebView2_10::add_BasicAuthenticationRequested,
+        [](ICoreWebView2*, auto* args) { args->put_Cancel(TRUE); });
     // Edge would show its own picker. A certificate names the user, so none is ever sent: the site gets "none".
-    m_events.add<&ICoreWebView2_5::add_ClientCertificateRequested, &ICoreWebView2_5::remove_ClientCertificateRequested>(
-        m_page, m_scope, [](ICoreWebView2*, auto* args) { args->put_Handled(TRUE); });
+    m_events.add(m_page, &ICoreWebView2_5::add_ClientCertificateRequested,
+        [](ICoreWebView2*, auto* args) { args->put_Handled(TRUE); });
     // No "continue anyway": a broken certificate ends the request.
-    m_events.add<&ICoreWebView2_14::add_ServerCertificateErrorDetected, &ICoreWebView2_14::remove_ServerCertificateErrorDetected>(
-        m_page, m_scope,
+    m_events.add(m_page, &ICoreWebView2_14::add_ServerCertificateErrorDetected,
         [](ICoreWebView2*, auto* args) { args->put_Action(COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION_CANCEL); });
 
-    if (!m_events.add<&ICoreWebView2_18::add_LaunchingExternalUriScheme, &ICoreWebView2_18::remove_LaunchingExternalUriScheme>(
-            m_page.as<ICoreWebView2_18>(), m_scope, [this](ICoreWebView2*, auto* args) { onExternalScheme(args); }))
+    if (!m_events.add(m_page.as<ICoreWebView2_18>(), &ICoreWebView2_18::add_LaunchingExternalUriScheme,
+                      [this](ICoreWebView2*, auto* args) { onExternalScheme(args); }))
     {
-        m_events.add<&ICoreWebView2::add_FrameNavigationStarting, &ICoreWebView2::remove_FrameNavigationStarting>(
-            m_page, m_scope, [this](ICoreWebView2*, auto* args) { onFrameNavigationStarting(args); });
+        m_events.add(m_page, &ICoreWebView2::add_FrameNavigationStarting,
+            [this](ICoreWebView2*, auto* args) { onFrameNavigationStarting(args); });
     }
-    m_events.add<&ICoreWebView2_24::add_NotificationReceived, &ICoreWebView2_24::remove_NotificationReceived>(
-        m_page.as<ICoreWebView2_24>(), m_scope, [this](ICoreWebView2*, auto* args) { onNotification(args); });
-    m_events.add<&ICoreWebView2_27::add_ScreenCaptureStarting, &ICoreWebView2_27::remove_ScreenCaptureStarting>(
-        m_page.as<ICoreWebView2_27>(), m_scope, [this](ICoreWebView2*, auto* args) { onScreenCapture(args); });
+    m_events.add(m_page.as<ICoreWebView2_24>(), &ICoreWebView2_24::add_NotificationReceived,
+        [this](ICoreWebView2*, auto* args) { onNotification(args); });
+    m_events.add(m_page.as<ICoreWebView2_27>(), &ICoreWebView2_27::add_ScreenCaptureStarting,
+        [this](ICoreWebView2*, auto* args) { onScreenCapture(args); });
 
     // Find in page needs both halves.
     const auto finder = m_page.as<ICoreWebView2_28>();
     if (finder && m_browser->environment.as<ICoreWebView2Environment15>() && SUCCEEDED(finder->get_Find(m_find.put())))
     {
-        m_events.add<&ICoreWebView2Find::add_MatchCountChanged, &ICoreWebView2Find::remove_MatchCountChanged>(
-            m_find, m_scope, [this](ICoreWebView2Find*, IUnknown*) { onFindChanged(); });
-        m_events.add<&ICoreWebView2Find::add_ActiveMatchIndexChanged, &ICoreWebView2Find::remove_ActiveMatchIndexChanged>(
-            m_find, m_scope, [this](ICoreWebView2Find*, IUnknown*) { onFindChanged(); });
+        m_events.add(m_find, &ICoreWebView2Find::add_MatchCountChanged, [this](ICoreWebView2Find*, IUnknown*) { onFindChanged(); });
+        m_events.add(m_find, &ICoreWebView2Find::add_ActiveMatchIndexChanged,
+            [this](ICoreWebView2Find*, IUnknown*) { onFindChanged(); });
     }
 
     // Controller
-    m_events.add<&ICoreWebView2Controller::add_ZoomFactorChanged, &ICoreWebView2Controller::remove_ZoomFactorChanged>(
-        m_controller, m_scope, [this](ICoreWebView2Controller*, IUnknown*) { onZoomChanged(); });
-    m_events.add<&ICoreWebView2Controller::add_AcceleratorKeyPressed, &ICoreWebView2Controller::remove_AcceleratorKeyPressed>(
-        m_controller, m_scope, [this](ICoreWebView2Controller*, auto* args) { onKey(args); });
-    m_events.add<&ICoreWebView2Controller::add_GotFocus, &ICoreWebView2Controller::remove_GotFocus>(
-        m_controller, m_scope, [this](ICoreWebView2Controller*, IUnknown*) { onGotFocus(); });
-    m_events.add<&ICoreWebView2Controller::add_MoveFocusRequested, &ICoreWebView2Controller::remove_MoveFocusRequested>(
-        m_controller, m_scope, [this](ICoreWebView2Controller*, ICoreWebView2MoveFocusRequestedEventArgs* args)
+    m_events.add(m_controller, &ICoreWebView2Controller::add_ZoomFactorChanged,
+        [this](ICoreWebView2Controller*, IUnknown*) { onZoomChanged(); });
+    m_events.add(m_controller, &ICoreWebView2Controller::add_AcceleratorKeyPressed,
+        [this](ICoreWebView2Controller*, auto* args) { onKey(args); });
+    m_events.add(m_controller, &ICoreWebView2Controller::add_GotFocus,
+        [this](ICoreWebView2Controller*, IUnknown*) { onGotFocus(); });
+    m_events.add(m_controller, &ICoreWebView2Controller::add_MoveFocusRequested,
+        [this](ICoreWebView2Controller*, ICoreWebView2MoveFocusRequestedEventArgs* args)
         {
             const auto reason = readValue(args, &ICoreWebView2MoveFocusRequestedEventArgs::get_Reason,
                                           COREWEBVIEW2_MOVE_FOCUS_REASON_NEXT);
@@ -462,7 +459,7 @@ void View::onReady()
     m_retried = false;
     m_creationTimer.stop();
     if (m_zoom) { m_controller->put_ZoomFactor(*m_zoom); }
-    applyBackground();
+    applyPace();
     attach();
     if (m_heldWindow) { openHeldWindow(); }
     if (!m_pendingUrl.isEmpty()) { navigate(std::exchange(m_pendingUrl, {})); }
@@ -502,19 +499,17 @@ PageGround* View::makeGround()
     };
     page.ask = [this](const QString& script, std::function<void(int)> answer)
     {
-        const auto completed = makeCallback<ICoreWebView2ExecuteScriptCompletedHandler>(
-            m_scope, [answer](HRESULT, LPCWSTR json) { answer(json ? QStringView(json).toInt() : 0); });
-        if (!m_page || FAILED(m_page->ExecuteScript(wide(script), completed.get()))) { answer(0); }
+        m_frames.run(script, [answer = std::move(answer)](const QJsonValue& value) { answer(value.toInt()); });
     };
     return new PageGround(std::move(page), this);
 }
 
-void View::creationFailed(const QString& message)
+void View::creationFailed(const QString& message, LoadFailure kind)
 {
     m_stage = Stage::Failed;
     m_creationTimer.stop();
     m_loading = false;
-    // Set only when guest.js was never confirmed. A new attempt starts with a new page.
+    // A new attempt starts with a new page.
     closePage();
     m_browser.reset();
     const bool wasPopup = m_heldWindow.has_value();
@@ -523,7 +518,7 @@ void View::creationFailed(const QString& message)
 
     const QPointer<View> self(this);
     emit loadingChanged(false);
-    if (self) { emit loadFailed(LoadFailure::Other, message); }
+    if (self) { emit loadFailed(kind, message); }
 }
 
 // ---- Host window -------------------------------------------------------------------------------------------------------
@@ -602,13 +597,6 @@ void View::updateBounds()
     m_controller->put_Bounds(RECT { 0, 0, area.width(), area.height() });
 }
 
-void View::fitFullScreen()
-{
-    // Qt asks for the size of the screen once. Its window has another screen by now if its own has gone.
-    QWindow* const window = m_fullScreen ? m_fullScreen->windowHandle() : nullptr;
-    if (window && window->screen()) { window->setGeometry(window->screen()->geometry()); }
-}
-
 void View::updateVisibility()
 {
     if (!m_controller) { return; }
@@ -619,6 +607,11 @@ void View::updateVisibility()
     m_controller->put_IsVisible(visible ? TRUE : FALSE);
     m_ground->setVisible(visible);
     if (visible && host->hasFocus()) { enterPage(Qt::OtherFocusReason); }
+}
+
+bool View::isInFront() const
+{
+    return m_host && hub::isInFront(*m_host, m_fullScreen.get());
 }
 
 void View::enterPage(Qt::FocusReason reason)
@@ -658,7 +651,7 @@ void View::onFullScreenChanged()
         return;
     }
     if (m_fullScreen) { return; }
-    if (!m_host || !m_host->isShown())
+    if (!m_host || !m_host->isShown() || !isUserHere())     // Nor may it take the screen from another program.
     {
         leaveFullScreen();
         return;
@@ -702,7 +695,7 @@ void View::leaveFullScreen()
 {
     if (m_page && readFlag(m_page.get(), &ICoreWebView2::get_ContainsFullScreenElement))
     {
-        m_page->ExecuteScript(L"document.exitFullscreen()", ignoreResult(m_scope).get());
+        m_frames.run(u"void document.exitFullscreen().catch(() => {})"_s, [](const QJsonValue&) {});
     }
     closeFullScreen();
 }
@@ -737,6 +730,7 @@ void View::load(const QUrl& url)
 void View::navigate(const QUrl& url)
 {
     m_appTarget = withRootPath(url);
+    m_messages.appNavigates();
     const HRESULT started = m_page->Navigate(wide(url.toString(QUrl::FullyEncoded)));
     if (SUCCEEDED(started)) { return; }
     m_appTarget.clear();
@@ -753,27 +747,52 @@ void View::reload(bool bypassCache)
         navigate(std::exchange(m_failedUrl, {}));
         return;
     }
-    if (!bypassCache)
-    {
-        m_page->Reload();
-        return;
-    }
+    startReload(bypassCache, false);
+}
+
+void View::reloadWithForm(bool bypassCache)
+{
+    if (m_stage == Stage::Ready) { startReload(bypassCache, true); }
+}
+
+/** Over DevTools: before a form is sent again, Reload() may ask with a box of Edge's own, and a page in the background would wait for it. */
+void View::startReload(bool bypassCache, bool withForm)
+{
+    m_messages.appNavigates(withForm);
+    m_holdsForm = !withForm;
+    m_bypassesCache = bypassCache;
     const auto completed = makeCallback<ICoreWebView2CallDevToolsProtocolMethodCompletedHandler>(
         m_scope, [this](HRESULT result, LPCWSTR) { if (FAILED(result) && m_page) { m_page->Reload(); } });
-    if (FAILED(m_page->CallDevToolsProtocolMethod(L"Page.reload", L"{\"ignoreCache\":true}", completed.get())))
-    {
-        m_page->Reload();
-    }
+    const wchar_t* const how = bypassCache ? L"{\"ignoreCache\":true}" : L"{\"ignoreCache\":false}";
+    if (FAILED(m_page->CallDevToolsProtocolMethod(L"Page.reload", how, completed.get()))) { m_page->Reload(); }
+}
+
+/** Whether this is a reload of ours that would send a form again. Only a request that sends something names its type. */
+bool View::holdsForm(ICoreWebView2NavigationStartingEventArgs* args)
+{
+    if (!m_holdsForm) { return false; }
+    const auto details = queryAs<ICoreWebView2NavigationStartingEventArgs3>(args);
+    if (details && readValue(details.get(), &ICoreWebView2NavigationStartingEventArgs3::get_NavigationKind,
+                             COREWEBVIEW2_NAVIGATION_KIND_NEW_DOCUMENT) != COREWEBVIEW2_NAVIGATION_KIND_RELOAD) { return false; }
+    m_holdsForm = false;
+    ComPtr<ICoreWebView2HttpRequestHeaders> headers;
+    args->get_RequestHeaders(headers.put());
+    BOOL sends = FALSE;
+    return headers && SUCCEEDED(headers->Contains(L"Content-Type", &sends)) && sends;
 }
 
 void View::back()
 {
-    if (m_stage == Stage::Ready) { m_page->GoBack(); }
+    if (m_stage != Stage::Ready) { return; }
+    m_messages.appNavigates();
+    m_page->GoBack();
 }
 
 void View::forward()
 {
-    if (m_stage == Stage::Ready) { m_page->GoForward(); }
+    if (m_stage != Stage::Ready) { return; }
+    m_messages.appNavigates();
+    m_page->GoForward();
 }
 
 bool View::startedByApp(ICoreWebView2NavigationStartingEventArgs* args, const QUrl& target, UINT64 id)
@@ -801,6 +820,13 @@ void View::onNavigationStarting(ICoreWebView2NavigationStartingEventArgs* borrow
     const UINT64 id = readValue(args.get(), &ICoreWebView2NavigationStartingEventArgs::get_NavigationId, UINT64 { 0 });
     const bool clicked = readFlag(args.get(), &ICoreWebView2NavigationStartingEventArgs::get_IsUserInitiated);
 
+    if (holdsForm(args.get()))
+    {
+        args->put_Cancel(TRUE);
+        later([this, bypassCache = m_bypassesCache] { emit formHeld(bypassCache); });
+        return;
+    }
+
     bool allowed = isPageAddress(address);
     if (!allowed) { later([this, target, clicked] { m_delegate.externalLink(*this, target, clicked); }); }
     else if (address.startsWith("http"_L1, Qt::CaseInsensitive) && !startedByApp(args.get(), target, id))
@@ -826,7 +852,8 @@ void View::onNavigationStarting(ICoreWebView2NavigationStartingEventArgs* borrow
         return;
     }
     const QPointer<View> self(this);
-    offerNotifications(target);
+    emit navigating(target);
+    if (self) { offerNotifications(target); }
     if (!self)
     {
         args->put_Cancel(TRUE);
@@ -836,6 +863,7 @@ void View::onNavigationStarting(ICoreWebView2NavigationStartingEventArgs* borrow
     m_navigationUrl = target;
     m_becameDownload = false;
     m_isErrorPage = false;
+    m_isLeaving = true;
     setLoading(true);
 }
 
@@ -892,7 +920,10 @@ void View::onContentLoading(ICoreWebView2ContentLoadingEventArgs* args)
 {
     m_documentAge.start();
     m_findText.clear();
+    m_isLeaving = false;
     m_frames.documentReplaced();
+    m_messages.withdraw();      // Of the old document: Edge says so before the new one runs its first script.
+    m_messages.documentChanged();
     m_isErrorPage = readFlag(args, &ICoreWebView2ContentLoadingEventArgs::get_IsErrorPage);
     if (m_isErrorPage) { return; }
     m_failedUrl.clear();
@@ -906,6 +937,7 @@ void View::onNavigationCompleted(ICoreWebView2NavigationCompletedEventArgs* args
 {
     if (readValue(args, &ICoreWebView2NavigationCompletedEventArgs::get_NavigationId, UINT64 { 0 }) != m_navigation) { return; }
     m_navigation = 0;
+    m_isLeaving = false;
     m_appTarget.clear();
     const std::optional<Failure> failure = m_becameDownload ? std::nullopt : failureOf(args);
     if (failure) { m_failedUrl = m_navigationUrl; }
@@ -970,6 +1002,7 @@ void View::updateUrl()
     const QUrl current(readText(m_page.get(), &ICoreWebView2::get_Source));
     if (current == m_url) { return; }
     m_url = current;
+    if (m_signIn.hasLeft(current)) { m_runtime->profiles().signInLeft(m_profile); }
     emit urlChanged(current);
 }
 
@@ -1057,23 +1090,28 @@ void View::onPermission(ICoreWebView2PermissionRequestedEventArgs* args)
     if (const auto saved = queryAs<ICoreWebView2PermissionRequestedEventArgs3>(args)) { saved->put_SavesInProfile(FALSE); }
 
     std::optional<Permission> wanted;
+    bool areMoreDownloads = false;
     switch (readValue(args, &ICoreWebView2PermissionRequestedEventArgs::get_PermissionKind,
                       COREWEBVIEW2_PERMISSION_KIND_UNKNOWN_PERMISSION))
     {
     case COREWEBVIEW2_PERMISSION_KIND_CAMERA: wanted = Permission::Camera; break;
     case COREWEBVIEW2_PERMISSION_KIND_MICROPHONE: wanted = Permission::Microphone; break;
     case COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ: wanted = Permission::ClipboardRead; break;
+    case COREWEBVIEW2_PERMISSION_KIND_LOOPBACK_NETWORK: wanted = Permission::ThisComputer; break;
+    case COREWEBVIEW2_PERMISSION_KIND_LOCAL_NETWORK: wanted = Permission::LocalNetwork; break;
     case COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS:
         if (m_page.as<ICoreWebView2_24>()) { wanted = Permission::Notifications; }
         break;
-    case COREWEBVIEW2_PERMISSION_KIND_AUTOPLAY:                     // Calls have to ring.
-    case COREWEBVIEW2_PERMISSION_KIND_MULTIPLE_AUTOMATIC_DOWNLOADS: // Each one goes through downloadPath() anyway.
+    case COREWEBVIEW2_PERMISSION_KIND_AUTOPLAY:                    // Calls have to ring.
         args->put_State(COREWEBVIEW2_PERMISSION_STATE_ALLOW);
         return;
+    case COREWEBVIEW2_PERMISSION_KIND_MULTIPLE_AUTOMATIC_DOWNLOADS: // From the second one of a site without a click in between.
+        areMoreDownloads = true;
+        break;
     default: break;
     }
     const QUrl origin = originUrl(readText(args, &ICoreWebView2PermissionRequestedEventArgs::get_Uri));
-    if (!wanted || origin.isEmpty()) { return; }
+    if ((!wanted && !areMoreDownloads) || origin.isEmpty()) { return; }
 
     auto decision = remember(deferDecision<ICoreWebView2PermissionRequestedEventArgs>(
         args, [](ICoreWebView2PermissionRequestedEventArgs* request, bool allowed)
@@ -1087,6 +1125,12 @@ void View::onPermission(ICoreWebView2PermissionRequestedEventArgs* args)
         }));
     if (!decision) { return; }
 
+    if (areMoreDownloads)
+    {
+        later([this, origin, decision = std::move(decision)]
+              { m_delegate.moreDownloads(*this, origin, [decision](bool allowed) { decision->answer(allowed); }); });
+        return;
+    }
     if (*wanted == Permission::Camera || *wanted == Permission::Microphone)
     {
         m_mediaRequests.push_back({ origin, *wanted, std::move(decision) });
@@ -1163,7 +1207,8 @@ void View::onDownload(ICoreWebView2DownloadStartingEventArgs* args)
 
     ComPtr<ICoreWebView2DownloadOperation> operation;
     if (FAILED(args->get_DownloadOperation(operation.put())) || !operation) { return; }
-    if (QUrl(readText(operation.get(), &ICoreWebView2DownloadOperation::get_Uri)) == m_navigationUrl) { m_becameDownload = true; }
+    const QUrl address(readText(operation.get(), &ICoreWebView2DownloadOperation::get_Uri));
+    if (address == m_navigationUrl) { m_becameDownload = true; }
     const QString proposed = readText(args, &ICoreWebView2DownloadStartingEventArgs::get_ResultFilePath);
     const QString name = url::safeFileName(QFileInfo(QDir::fromNativeSeparators(proposed)).fileName());
 
@@ -1171,11 +1216,11 @@ void View::onDownload(ICoreWebView2DownloadStartingEventArgs* args)
         args, [](ICoreWebView2DownloadStartingEventArgs* request, bool allowed)
         { request->put_Cancel(allowed ? FALSE : TRUE); }));
     if (!decision) { return; }
-    later([this, held = ComPtr<ICoreWebView2DownloadStartingEventArgs>(args), operation, name, decision = std::move(decision)]
+    later([this, held = ComPtr<ICoreWebView2DownloadStartingEventArgs>(args), operation, name, address, decision = std::move(decision)]
     {
         // May show a "Save as" box and return much later.
         const QPointer<View> self(this);
-        const QString path = m_delegate.downloadPath(*this, name);
+        const QString path = m_delegate.downloadPath(*this, name, { .url = address, .isUnasked = false, .again = {} });
         if (!self || path.isEmpty() || !decision->isOpen() ||
             FAILED(held->put_ResultFilePath(wide(QDir::toNativeSeparators(path)))))
         {
@@ -1187,11 +1232,58 @@ void View::onDownload(ICoreWebView2DownloadStartingEventArgs* args)
     });
 }
 
+/** The page stands still until this is answered, so it always is: see PageMessages. */
+void View::onScriptDialog(ICoreWebView2ScriptDialogOpeningEventArgs* args)
+{
+    PageMessages::Message message;
+    message.origin = QUrl(readText(args, &ICoreWebView2ScriptDialogOpeningEventArgs::get_Uri));
+    message.text = readText(args, &ICoreWebView2ScriptDialogOpeningEventArgs::get_Message, PageMessages::MaxLength);
+    message.suggestion = readText(args, &ICoreWebView2ScriptDialogOpeningEventArgs::get_DefaultText, PageMessages::MaxLength);
+    switch (readValue(args, &ICoreWebView2ScriptDialogOpeningEventArgs::get_Kind, COREWEBVIEW2_SCRIPT_DIALOG_KIND_ALERT))
+    {
+    case COREWEBVIEW2_SCRIPT_DIALOG_KIND_CONFIRM: message.kind = PageMessages::Kind::Confirm; break;
+    case COREWEBVIEW2_SCRIPT_DIALOG_KIND_PROMPT: message.kind = PageMessages::Kind::Prompt; break;
+    case COREWEBVIEW2_SCRIPT_DIALOG_KIND_BEFOREUNLOAD: message.kind = PageMessages::Kind::Leave; break;
+    default: break;
+    }
+
+    // Without the word "accept" it is a no.
+    auto decision = remember(deferDecision<ICoreWebView2ScriptDialogOpeningEventArgs>(
+        args, [](ICoreWebView2ScriptDialogOpeningEventArgs* request, bool yes) { if (yes) { request->Accept(); } }));
+    if (!decision) { return; }
+    later([this, message, held = ComPtr<ICoreWebView2ScriptDialogOpeningEventArgs>(args), decision = std::move(decision)]
+    {
+        m_messages.ask(message, [this, held, decision, alive = m_scope.token(), kind = message.kind](const PageMessages::Answer& answer)
+        {
+            if (answer.yes && kind == PageMessages::Kind::Prompt) { held->put_ResultText(wide(answer.text)); }
+            decision->answer(answer.yes);
+            // This view may be going, which is why its box has gone.
+            if (*alive && kind == PageMessages::Kind::Leave && !answer.yes) { stayed(); }
+        });
+    });
+}
+
+/** What was to come does not. Edge need not say so, since nothing has failed. */
+void View::stayed()
+{
+    m_appTarget.clear();
+    m_holdsForm = false;                                    // Or it would stop the page's own reload one day, and ask out of nowhere.
+    if (!std::exchange(m_isLeaving, false)) { return; }
+    m_navigation = 0;
+    setLoading(false);
+}
+
+PageMessages::Page View::messagePage(const QString& name)
+{
+    return { .name = name, .url = [this] { return QUrl(readText(m_page.get(), &ICoreWebView2::get_Source)); },
+             .isInFront = [this] { return isInFront(); }, .widget = [this] { return m_host.data(); },
+             .leaveFullScreen = [this] { leaveFullScreen(); } };
+}
+
 // ---- The rest ----------------------------------------------------------------------------------------------------------
 
 void View::onProcessFailed(ICoreWebView2ProcessFailedEventArgs* args)
 {
-    if (m_stage == Stage::Gone) { return; }
     const auto kind = readValue(args, &ICoreWebView2ProcessFailedEventArgs::get_ProcessFailedKind,
                                 COREWEBVIEW2_PROCESS_FAILED_KIND_UNKNOWN_PROCESS_EXITED);
     const bool browserGone = kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED;
@@ -1199,8 +1291,15 @@ void View::onProcessFailed(ICoreWebView2ProcessFailedEventArgs* args)
     // queryGuestState() times out, which is how the app notices.
     if (!browserGone && kind != COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED) { return; }
 
+    if (browserGone && m_end != ProfileKeeper::End::Lost)
+    {
+        m_end = ProfileKeeper::End::Lost;
+        m_runtime->discardEnvironment(m_browser);
+        m_frames.dropQuestions(); // Their answers may still come, all of them errors, and each asks the page for more.
+    }
+    if (m_stage == Stage::Gone) { return; } // The page's own process was the first to go.
     m_stage = Stage::Gone;
-    if (browserGone) { m_runtime->discardEnvironment(m_browser); }
+    if (!browserGone) { m_end = ProfileKeeper::End::Crashed; }
 
     const auto details = queryAs<ICoreWebView2ProcessFailedEventArgs2>(args);
     QString reason;
@@ -1215,7 +1314,14 @@ void View::onProcessFailed(ICoreWebView2ProcessFailedEventArgs* args)
     case COREWEBVIEW2_PROCESS_FAILED_REASON_INTEGRITY_FAILURE: reason = u"blocked by Windows security"_s; break;
     default: break;
     }
-    emit rendererGone(reason);
+
+    // After this event, since the app puts the page away at once, and Edge goes on with it when we return.
+    later([this, reason]
+    {
+        if (m_end == ProfileKeeper::End::Lost) { forgetPage(); }
+        m_messages.withdraw();
+        emit rendererGone(reason);
+    });
 }
 
 void View::onKey(ICoreWebView2AcceleratorKeyPressedEventArgs* borrowed)
@@ -1329,25 +1435,33 @@ void View::openDevTools()
     if (m_stage == Stage::Ready) { m_page->OpenDevToolsWindow(); }
 }
 
-void View::setBackground(bool background)
+void View::setPace(Pace pace)
 {
-    m_background = background;
-    if (m_stage == Stage::Ready) { applyBackground(); }
+    if (std::exchange(m_pace, pace) != pace && m_stage == Stage::Ready) { applyPace(); }
 }
 
-void View::applyBackground()
+/** Edge has nothing for a slow page. One that is hidden trims its memory; that it stops drawing comes with its window, see updateVisibility(). */
+void View::applyPace()
 {
     if (const auto memory = m_page.as<ICoreWebView2_19>())
     {
-        memory->put_MemoryUsageTargetLevel(m_background ? COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
-                                                        : COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL);
+        memory->put_MemoryUsageTargetLevel(m_pace == Pace::Hidden ? COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+                                                                : COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL);
     }
 }
 
 void View::queryGuestState(bool askUnload, int timeoutMs, std::function<void(GuestState)> callback)
 {
-    const bool canAsk = m_stage == Stage::Ready;
-    m_frames.query(canAsk ? m_page : ComPtr<ICoreWebView2_14> {}, askUnload, timeoutMs, std::move(callback));
+    if (m_stage != Stage::Ready)
+    {
+        later([callback = std::move(callback)] { callback({}); });
+        return;
+    }
+    m_frames.query(askUnload, timeoutMs, [this, mark = m_messages.mark(), callback = std::move(callback)](GuestState state)
+    {
+        state.heldByBox = m_messages.wasOpenSince(mark);
+        callback(state);
+    });
 }
 
 QList<qint64> View::processIds() const

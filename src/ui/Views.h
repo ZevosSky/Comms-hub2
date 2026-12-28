@@ -179,7 +179,6 @@ signals:
     void activated(const QString& id);
     void triggered(const hub::panel::Action& action);
     void nextCornerRequested();
-    void fullWindowRequested();
 };
 
 struct BubbleBarState

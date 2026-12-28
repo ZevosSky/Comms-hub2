@@ -23,6 +23,8 @@ public:
     {
         connect(&m_desktop, &WindowsDesktop::changed, this, &WindowsStage::refresh);
         connect(&m_desktop, &WindowsDesktop::taskbarCreated, this, &WindowsStage::changed);
+        // While the keyboard is inside a page, it belongs to a window of Edge, and Qt does not hear that it goes on from there.
+        connect(&m_desktop, &WindowsDesktop::left, this, &WindowsStage::endCall);
     }
 
     QRect freeArea(const QScreen& screen) const override { return screen.availableGeometry(); }
@@ -39,7 +41,7 @@ protected:
             const bool stays = !away && std::ranges::any_of(wanted, [window](const Piece& piece) { return piece.window == window; });
             if (!stays && window->isVisible()) { window->hide(); }
         }
-        if (away) { return; }
+        if (away) { showDialogs(false); return; }
         bool isLater = false;
         for (const Piece& piece : wanted)
         {
@@ -50,6 +52,7 @@ protected:
             // never in answer to a rival: two programs doing that would never stop.
             WindowsDesktop::keepOnTop(reinterpret_cast<HWND>(piece.window->winId()));
         }
+        showDialogs(true);
         // One that was open before is below what has just been shown and still holds it: nobody would see why nothing works.
         if (isLater) { for (QWidget* const dialog : openDialogs()) { dialog->raise(); } }
     }
@@ -58,6 +61,17 @@ protected:
     void forget(const QWidget* window) override { m_ours.removeIf([window](const QWidget* one) { return one == window; }); }
 
 private:
+    /** A question of the page goes and comes with it. Windows does it behind Qt's back, for a dialog that is hidden would give its
+     *  answer. */
+    void showDialogs(bool on)
+    {
+        for (const QWidget* const one : openDialogs())
+        {
+            const HWND window = reinterpret_cast<HWND>(one->winId());
+            if (bool(IsWindowVisible(window)) != on) { ShowWindow(window, on ? SW_SHOWNA : SW_HIDE); }
+        }
+    }
+
     void place(const Piece& piece)
     {
         QWidget& window = *piece.window;

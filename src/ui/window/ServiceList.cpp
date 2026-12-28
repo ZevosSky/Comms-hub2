@@ -27,18 +27,14 @@ constexpr int DragLeaveSlack = 60; // Letting go this far beside the list cancel
 
 ServiceList::ServiceList(HubActions& actions, QWidget* parent)
     : QWidget(parent), m_actions(actions), m_slide(new Tween(this, [this](double) { placeTiles(); })), m_plate(new Tween(this, [this](double) { update(); })),
-      m_plateShown(new Tween(this, [this](double) { update(); })), m_run(new QVariantAnimation(this))
+      m_plateShown(new Tween(this, [this](double) { update(); })),
+      m_run(new Beat(this, theme::current().motion().wait, theme::current().motion().waitStep, [this]
+      {
+          for (AppTile* tile : std::as_const(m_tiles)) { if (tile->tile().loading) { tile->update(); } }
+      }))
 {
     setAccessibleName(QStringLiteral("Apps"));
     setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
-    m_run->setStartValue(0.0);
-    m_run->setEndValue(1.0);
-    m_run->setDuration(theme::current().motion().wait);
-    m_run->setLoopCount(-1);
-    connect(m_run, &QVariantAnimation::valueChanged, this, [this]
-    {
-        for (AppTile* tile : std::as_const(m_tiles)) { if (tile->tile().loading) { tile->update(); } }
-    });
 }
 
 int ServiceList::pitch()
@@ -174,10 +170,8 @@ void ServiceList::movePlate()
 
 void ServiceList::runPulse()
 {
-    const bool loading = isVisible() && !window()->isMinimized() && !motion::reduced() && std::ranges::any_of(m_tiles, [](const AppTile* tile) { return tile->tile().loading; });
-    if (loading == (m_run->state() == QAbstractAnimation::Running)) { return; }
-    if (loading) { m_run->start(); }
-    else { m_run->stop(); }
+    const bool seen = isVisible() && !window()->isMinimized();
+    m_run->run(seen ? static_cast<int>(std::ranges::count_if(m_tiles, [](const AppTile* tile) { return tile->tile().loading; })) : 0);
 }
 
 void ServiceList::setTabStop()
@@ -390,8 +384,7 @@ void AppTile::paintEvent(QPaintEvent*)
     if (!m_tile.open) { theme.paintPlate(painter, rect(), state, &m_tile.service); }
     else if (state.focus) { theme.paintPlate(painter, rect(), { .focus = true, .warmth = 0.0 }, &m_tile.service); }
     state.chosen = m_tile.open;
-    const bool runs = m_list.m_run->state() == QAbstractAnimation::Running;
-    theme.paintTile(painter, rect(), m_tile, state, { .run = runs ? m_list.m_run->currentValue().toDouble() : -1.0, .rest = m_rest->value(), .mark = m_mark->value() });
+    theme.paintTile(painter, rect(), m_tile, state, { .run = m_list.m_run->phase(), .rest = m_rest->value(), .mark = m_mark->value() });
 }
 
 void AppTile::mousePressEvent(QMouseEvent* event)

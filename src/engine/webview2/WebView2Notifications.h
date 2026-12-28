@@ -24,17 +24,18 @@ public:
     /** Copies the texts and returns closures that stay harmless when they run late or after the page is gone. */
     WebNotification take(ICoreWebView2Notification* notification, const QUrl& origin);
     void closeAll();
+    void forget() { m_shown.clear(); } ///< The page has gone with its browser, and there is nobody to tell.
 
 private:
     struct Shown
     {
-        ComPtr<ICoreWebView2Notification> object; ///< Null once it ended.
+        ComPtr<ICoreWebView2Notification> object;
         Subscriptions events;
-        void end(bool clicked, bool report);
+        bool isOver = false;
+        void end(bool clicked);
     };
 
     std::vector<std::shared_ptr<Shown>> m_shown;
-    CallbackScope m_scope;
 };
 
 } // namespace hub::webview2

@@ -20,17 +20,9 @@ const QString OpenInBrowser = QStringLiteral("Open in browser");
 }
 
 ProgressLine::ProgressLine(const PageStateLook& look, QWidget* parent)
-    : QWidget(parent), m_line(look.line), m_bar(look.bar), m_run(new QVariantAnimation(this)), m_colour(theme::colours().ink)
+    : QWidget(parent), m_line(look.line), m_bar(look.bar), m_run(new Beat(this, 1100, 33, [this] { update(); })), m_colour(theme::colours().ink)
 {
     setFixedSize(QSizeF(m_line.width(), look.beforeLine + m_line.height()).toSize()); // With the distance to the text above.
-    m_run->setStartValue(-m_bar);
-    m_run->setEndValue(1.0);
-    m_run->setDuration(1100);
-    m_run->setLoopCount(-1);
-    QEasingCurve curve(QEasingCurve::BezierSpline);
-    curve.addCubicBezierSegment({ .4, 0.0 }, { .4, 1.0 }, { 1.0, 1.0 });
-    m_run->setEasingCurve(curve);
-    connect(m_run, &QVariantAnimation::valueChanged, this, [this] { update(); });
 }
 
 void ProgressLine::setColour(const QColor& colour)
@@ -42,12 +34,12 @@ void ProgressLine::setColour(const QColor& colour)
 
 void ProgressLine::showEvent(QShowEvent*)
 {
-    if (!motion::reduced()) { m_run->start(); }             // Otherwise a line that stands still, in the middle.
+    m_run->run(1);
 }
 
 void ProgressLine::hideEvent(QHideEvent*)
 {
-    m_run->stop();
+    m_run->run(0);
 }
 
 void ProgressLine::paintEvent(QPaintEvent*)
@@ -55,7 +47,10 @@ void ProgressLine::paintEvent(QPaintEvent*)
     QPainter painter(this);
     const QRectF line(QPointF(0, height() - m_line.height()), m_line);
     theme::fillRounded(painter, line, 2, theme::colours().track);
-    const double at = m_run->state() == QAbstractAnimation::Running ? m_run->currentValue().toDouble() : 0.3;
+    QEasingCurve way(QEasingCurve::BezierSpline);
+    way.addCubicBezierSegment({ .4, 0.0 }, { .4, 1.0 }, { 1.0, 1.0 });
+    const double phase = m_run->phase();
+    const double at = phase < 0.0 ? 0.3 : (1.0 + m_bar) * way.valueForProgress(phase) - m_bar; // Standing still it lies in the middle.
     const QRectF bar = QRectF(at * width(), line.top(), m_bar * width(), line.height()) & line;
     theme::fillRounded(painter, bar, 2, m_colour);
 }

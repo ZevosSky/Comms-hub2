@@ -9,6 +9,7 @@
 
 #include <QStringList>
 
+#include <functional>
 #include <memory>
 
 namespace hub
@@ -17,6 +18,7 @@ namespace hub
 struct EngineOptions
 {
     QString profileRoot; ///< Folder that holds one profile per service id. Created 0700 on Linux.
+    bool goesOn = false; ///< The program has only started itself again: what is meant for one session of a browser has not ended.
 };
 
 class Engine : public QObject
@@ -37,7 +39,13 @@ public:
     /** Null with `error` set when the engine is unavailable (for example, no WebView2 runtime). */
     static std::unique_ptr<Engine> create(const EngineOptions& options, QString* error);
 
+    /** The engine that create() would start, in the words of description(). Empty where only a running one can tell. */
+    static QString installed();
+
     virtual QString description() const = 0; ///< "Qt WebEngine 6.140 (Chromium 140)", for About and the self-test.
+
+    /** It lacks fixes that this version of Comms Hub knows of, see core/EngineAge.h. Never true of an engine that renews itself. */
+    virtual bool lacksFixes() const { return false; }
 
     /** A page in the app's profile, profileOf(service.id). The delegate must outlive the view. */
     virtual std::unique_ptr<WebView> createView(const Service& service, WebViewDelegate& delegate) = 0;
@@ -52,9 +60,22 @@ public:
     /**
      * Deletes sign-in data, cache and service workers of an app: everything in its profile. The caller makes sure that no
      * page uses it, and opens none in it before `done(ok)`. That runs once, or never if the engine goes first. The next
-     * start then finishes what is left before any page opens.
+     * start then finishes what is left before any page opens, and also after a failure, unless the app was opened again
+     * meanwhile: what is in there then may be new.
      */
     virtual void deleteProfileData(const QString& serviceId, std::function<void(bool)> done) = 0;
+
+    /** Whether Pace::Slow is more than a word here. */
+    virtual bool canSlowPages() const { return false; }
+
+    /** The app is removed or gets another address: what was kept in memory for its next page is dropped. Files stay. */
+    virtual void forgetSession(const QString& serviceId) { Q_UNUSED(serviceId) }
+
+    /**
+     * Has fresh sign-ins written to disk now. An engine may take half a minute over that, and the computer may be off by
+     * then. `done` runs once, after a second at the latest, maybe before this returns, and not if the engine goes first.
+     */
+    virtual void writeSignIns(std::function<void()> done) { done(); }
 
     /** The end of a download is reported through another page of the app when the one that started it has gone. */
     virtual bool reportsOrphanedDownloads() const { return false; }
@@ -66,9 +87,6 @@ public:
     virtual bool isOutdated() const { return false; }
     /** Pages created from now on wait until every page from before is gone, and open in the newer engine. */
     virtual void restart() {}
-
-    /** Screens came, went or changed. For an engine whose pages fill the screen in windows that nobody else makes fit again. */
-    virtual void screensChanged() {}
 
 signals:
     void outdated();

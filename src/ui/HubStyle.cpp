@@ -27,6 +27,7 @@
 #include <QToolTip>
 
 #include <algorithm>
+#include <optional>
 
 namespace hub
 {
@@ -150,16 +151,24 @@ constexpr int TabGap = 4;
 constexpr int SheetOverlap = 10;                            // Of a sheet that a page asked for over the bar above the page. Its signs stay whole.
 
 /** Where a sheet stands is the theme's business: in the middle of its window, or at the page it is about. */
-void putInPlace(Sheet& sheet)
+std::optional<QPoint> placeOf(const Sheet& sheet)
 {
     const QWidget* over = sheet.parentWidget() ? sheet.parentWidget()->window() : nullptr;
-    if (!over || !over->isVisible() || sheet.isFramed()) { return; }
+    if (!over || !over->isVisible() || sheet.isFramed()) { return std::nullopt; }
     const auto* page = over->findChild<const PageFrame*>();
     const QRect area = page ? QRect(page->mapToGlobal(QPoint(0, 0)), page->size()) : over->geometry();
     const QRect screen = over->screen()->availableGeometry();
     QPoint place = theme::current().sheetPosition(sheet.size(), over->geometry(), area, screen);
     if (sheet.isAskedByPage() && page) { place.setY(std::max(screen.top(), std::min(place.y(), area.top() - SheetOverlap))); }
-    sheet.move(place);
+    return place;
+}
+
+/** One that has got higher does not hang out of its window: it goes up as far as it would have opened now. */
+void keepInPlace(Sheet& sheet)
+{
+    const std::optional<QPoint> place = placeOf(sheet);
+    const bool isMoved = !place || sheet.x() != place->x(); // The user has put it somewhere else.
+    if (!isMoved && sheet.y() > place->y() && sheet.geometry().bottom() > sheet.parentWidget()->window()->geometry().bottom()) { sheet.move(*place); }
 }
 
 const Warmth* warmthOf(const QWidget* button)
@@ -197,13 +206,14 @@ void HubStyle::polish(QWidget* widget)
     }
     else if (auto* sheet = qobject_cast<Sheet*>(widget))
     {
-        disconnect(sheet, &Sheet::arriving, this, nullptr);
+        disconnect(sheet, nullptr, this, nullptr); // After a change of the look it comes here again.
         connect(sheet, &Sheet::arriving, this, [sheet]
         {
             const Motion& motion = theme::current().motion();
-            putInPlace(*sheet);
+            if (const std::optional<QPoint> place = placeOf(*sheet)) { sheet->move(*place); }
             arrive(*sheet, motion.move, sheet->isFramed() ? QPoint() : motion.sheet);
         });
+        connect(sheet, &Sheet::grown, this, [sheet] { keepInPlace(*sheet); });
     }
     else if (auto* button = qobject_cast<QPushButton*>(widget); button && !qobject_cast<ShellButton*>(widget))
     {

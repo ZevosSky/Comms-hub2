@@ -460,6 +460,7 @@ void CoreUrlTest::readyMadeApps()
     const Service gmx = service(u"app-4"_s, u"https://www.gmx.net/"_s);
     const Service teams = service(u"app-5"_s, u"https://teams.microsoft.com/v2/"_s);
     const Service custom = service(u"app-6"_s, u"https://example.com/"_s);
+    const Service gmail = service(u"app-7"_s, u"https://mail.google.com/mail/u/1/"_s);
     const QUrl moved = web(u"https://outlook.cloud.microsoft/mail/"_s);
     const QUrl company = web(u"https://login.company.example/adfs/ls/"_s);
 
@@ -474,8 +475,22 @@ void CoreUrlTest::readyMadeApps()
         { work, "https://outlook.cloud.microsoft:8443/", {}, false },
         { work, "http://outlook.cloud.microsoft/", {}, false },
         { work, "about:blank", web(u"about:blank"_s), false },
-        { proton, "https://mail.protonmail.com/", {}, false },
+        // Mail alone, and no other thing of the same company: strangers' files, forms and greeting cards among them.
+        { work, "https://forms.office.com/r/1", {}, false },
+        { work, "https://sway.office.com/x", {}, false },
+        { proton, "https://mail.proton.me/u/0/inbox", {}, true },
+        { proton, "https://mail.protonmail.com/", {}, true },
+        { proton, "https://drive.proton.me/urls/1", {}, false },
+        { proton, "https://docs.proton.me/doc", {}, false },
+        { proton, "https://mail.proton.me:8443/", {}, false },
+        { proton, "http://mail.proton.me/", {}, false },
+        { yahoo, "https://mail.yahoo.com/d/folders/1", {}, true },
+        { yahoo, "https://groups.yahoo.com/", {}, false },
         { yahoo, "https://mail.yahoo.co.jp/", {}, false },
+        { gmx, "https://bap.navigator.gmx.net/mail?sid=1", {}, true },
+        { gmx, "https://c.gmx.net/@1/x", {}, false },
+        // Those that were there before keep their whole site, whoever typed them.
+        { gmail, "https://meet.google.com/abc", {}, true },
         { teams, "https://teams.live.com/v2/", {}, true },
         { teams, "https://outlook.live.com/", {}, false },
         { custom, "https://teams.live.com/v2/", {}, false },
@@ -501,7 +516,35 @@ void CoreUrlTest::readyMadeApps()
         { custom, "https://accounts.google.com/", false },
         { custom, "about:blank", false },
     };
-    for (const Landing& one : landings) { QVERIFY2(url::isLanding(QUrl(QString::fromLatin1(one.address)), one.app) == one.taken, one.address); }
+    for (const Landing& one : landings) { QVERIFY2(url::isLanding(QUrl(QString::fromLatin1(one.address)), one.app, {}) == one.taken, one.address); }
+
+    // Behind an address that is not encrypted only its own site is taken: anybody on the network could have led on from there.
+    const Service open = service(u"app-9"_s, u"http://chat.example.com/"_s);
+    const Service router = service(u"app-10"_s, u"http://192.168.1.5:8000/"_s);
+    const Service nas = service(u"app-11"_s, u"http://nas/"_s);
+    struct OpenLanding { const Service& app; const char* openStep; const char* address; bool taken; };
+    const OpenLanding behind[] {
+        { open, "", "https://evil.example/", false },
+        { open, "", "http://evil.example/", false },
+        { open, "", "https://chat.example.com/", true },
+        { open, "", "https://www.example.com/chat", true },
+        { open, "", "http://chat.example.com/login", true },
+        { open, "", "https://example.com.evil.example/", false },
+        { router, "", "https://192.168.1.5:8443/", true },
+        { router, "", "https://192.168.1.6/", false },
+        { nas, "", "https://nas:5001/", true },
+        { nas, "", "https://evil.example/", false },
+        // The home address is encrypted, but the way from there was not.
+        { custom, "http://www.example.com/", "https://evil.example/", false },
+        { custom, "http://www.example.com/", "https://www.example.com/", true },
+        { custom, "http://app.other.example/", "https://app.other.example/", true },
+        { custom, "http://app.other.example/", "https://evil.example/", false },
+        { custom, "http://app.other.example/", "http://app.other.example/", false },
+    };
+    for (const OpenLanding& one : behind)
+    {
+        QVERIFY2(url::isLanding(QUrl(QString::fromLatin1(one.address)), one.app, QUrl(QString::fromLatin1(one.openStep))) == one.taken, one.address);
+    }
     // Even a landing from elsewhere gets nothing at a company's sign-in page.
     QVERIFY(!url::isOwned(company, work, moved));
     QVERIFY(!url::isOwned(company, work, web(u"https://www.company.example/"_s)));
@@ -535,7 +578,11 @@ void CoreUrlTest::readyMadeSignIn()
         { "https://mail.proton.me/", "https://account.proton.me/login", true },
         { "https://mail.proton.me/", "https://account.proton.me/login/x", true },
         { "https://mail.proton.me/", "https://account.proton.me/login-help", false },
-        { "https://mail.proton.me/", "https://account.proton.me/mail", false },
+        { "https://mail.proton.me/", "https://account.proton.me/mail", true },
+        { "https://mail.proton.me/", "https://account.proton.me/mail/", true },
+        { "https://mail.proton.me/", "https://account.proton.me/mail?x=1#y", true },
+        { "https://mail.proton.me/", "https://account.proton.me/mail/appearance", false }, // The settings.
+        { "https://mail.proton.me/", "https://account.proton.me/", false },
         { "https://mail.proton.me/", "https://account.proton.me/u/0/mail/security", false },
         { "https://app.fastmail.com/", "https://app.fastmail.com/login/", true },
         { "https://app.fastmail.com/", "https://app.fastmail.com/mail/Inbox/", false },
@@ -787,6 +834,12 @@ void CoreUrlTest::externalResult_data()
     QTest::newRow("mail") << u"mailto:a@example.org?subject=It's \"on\"&body=x"_s << u"mailto:a@example.org?subject=It%27s%20%22on%22&body=x"_s;
     QTest::newRow("mail attachment") << u"mailto:a@example.org?attach=/etc/passwd&subject=x&ATTACHMENT=y"_s << u"mailto:a@example.org?subject=x"_s;
     QTest::newRow("encoded mail attachment") << u"mailto:?%61ttach=~/.ssh/id_rsa"_s << u"mailto:"_s;
+    QTest::newRow("mail attachment behind a second ?") << u"mailto:a@example.org?subject=x?attach=/etc/passwd&body=y?"_s
+                                                       << u"mailto:a@example.org?subject=x%3Fattach=/etc/passwd&body=y%3F"_s;
+    QTest::newRow("mail attachment behind a #") << u"mailto:a@example.org?subject=hi#?attach=/etc/passwd"_s << u"mailto:a@example.org?subject=hi"_s;
+    QTest::newRow("mail attachment without a ?") << u"mailto:a@example.org#&attach=/etc/passwd"_s << u"mailto:a@example.org"_s;
+    QTest::newRow("mail attachment in the name") << u"mailto:a@example.org&attach=/etc/passwd"_s << u"mailto:a@example.org%26attach=/etc/passwd"_s;
+    QTest::newRow("telephone") << u"tel:+491234#?x=y"_s << u"tel:+491234"_s;
     QTest::newRow("app link") << u"zoommtg://zoom.us/join?a='b'"_s << u"zoommtg://zoom.us/join?a=%27b%27"_s;
 }
 

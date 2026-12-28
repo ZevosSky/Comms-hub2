@@ -20,49 +20,75 @@ constexpr Place GoogleSignIn[] { { "workspace.google.com"_L1 } }; // Signed-out 
 
 constexpr Place GmailAt[] { { "mail.google.com"_L1 } };
 constexpr QLatin1StringView GmailSisters[] { "https://mail.google.com"_L1 };
-constexpr QStringView GmailWords[] { u"google mail", u"gmail.com", u"googlemail.com" };
+constexpr QStringView GmailWords[] { u"google mail", u"googlemail" };
+constexpr Mailbox GmailMailboxes[] { { "gmail.com"_L1 }, { "googlemail.com"_L1 } };
+constexpr QStringView GoogleWords[] { u"google" };
+constexpr QStringView MicrosoftWords[] { u"microsoft", u"ms" };
+constexpr QStringView FacebookWords[] { u"facebook" };
 
 constexpr Place OutlookAt[] { { "outlook.live.com"_L1 } };
 constexpr Place OutlookSignIn[] { { "login.microsoft.com"_L1 }, { "www.microsoft.com"_L1, "/*/microsoft-365/outlook"_L1 } };
 constexpr QLatin1StringView OutlookWindows[] { "https://login.microsoft.com"_L1 };
-constexpr QStringView OutlookWords[] { u"hotmail", u"live", u"msn", u"outlook.com", u"hotmail.com", u"live.com", u"msn.com" };
+constexpr QStringView OutlookWords[] { u"hotmail", u"live", u"msn", u"microsoft", u"ms" };
+// Of the countries only those that are known to exist: a host that merely begins like one can be anybody's.
+constexpr Mailbox OutlookMailboxes[] {
+    { "outlook.com"_L1 }, { "hotmail.com"_L1 }, { "live.com"_L1 }, { "msn.com"_L1 }, { "passport.com"_L1 },
+    { "outlook.at"_L1 }, { "outlook.be"_L1 }, { "outlook.cl"_L1 }, { "outlook.com.ar"_L1 }, { "outlook.com.au"_L1 },
+    { "outlook.de"_L1 }, { "outlook.dk"_L1 }, { "outlook.es"_L1 }, { "outlook.fr"_L1 }, { "outlook.it"_L1 }, { "outlook.pt"_L1 },
+    { "hotmail.ca"_L1 }, { "hotmail.co.uk"_L1 }, { "hotmail.de"_L1 }, { "hotmail.es"_L1 }, { "hotmail.fr"_L1 }, { "hotmail.it"_L1 },
+    { "live.ca"_L1 }, { "live.co.uk"_L1 }, { "live.de"_L1 }, { "live.fr"_L1 }, { "live.it"_L1 }, { "live.nl"_L1 },
+};
 
 constexpr Place OutlookWorkAt[] { { "outlook.office.com"_L1 }, { "outlook.cloud.microsoft"_L1 }, { "outlook.office365.com"_L1 } };
 constexpr QLatin1StringView OutlookWorkSisters[] { "https://outlook.office.com"_L1, "https://outlook.cloud.microsoft"_L1,
                                                    "https://outlook.office365.com"_L1 };
 constexpr Place OutlookWorkSignIn[] { { "login.microsoft.com"_L1 } };
-constexpr QStringView OutlookWorkWords[] { u"office", u"microsoft 365", u"exchange", u"school" };
+constexpr QStringView OutlookWorkWords[] { u"office", u"microsoft", u"microsoft 365", u"ms", u"exchange", u"school" };
 
 constexpr Place YahooAt[] { { "mail.yahoo.com"_L1 } };
 constexpr Place YahooSignIn[] { { "login.yahoo.com"_L1, "/"_L1 }, { "login.yahoo.com"_L1, "/config/login"_L1 },
                                 { "login.yahoo.com"_L1, "/account/challenge"_L1 } };
-constexpr QStringView YahooWords[] { u"yahoo.com", u"ymail.com", u"rocketmail.com" };
+constexpr QStringView YahooWords[] { u"ymail", u"rocketmail" };
+// Never "yahoo.co.jp": that is another company.
+constexpr Mailbox YahooMailboxes[] {
+    { "yahoo.com"_L1 }, { "ymail.com"_L1 }, { "rocketmail.com"_L1 }, { "myyahoo.com"_L1 }, { "yahoo.ca"_L1 }, { "yahoo.co.in"_L1 },
+    { "yahoo.co.nz"_L1 }, { "yahoo.co.uk"_L1 }, { "yahoo.com.au"_L1 }, { "yahoo.com.br"_L1 }, { "yahoo.de"_L1 }, { "yahoo.es"_L1 },
+    { "yahoo.fr"_L1 }, { "yahoo.ie"_L1 }, { "yahoo.in"_L1 }, { "yahoo.it"_L1 },
+};
 
 // It signs in inside a frame, so its address does not tell whether anybody is.
 constexpr Place ICloudAt[] { { "www.icloud.com"_L1, "/mail"_L1 } };
-constexpr QStringView ICloudWords[] { u"apple", u"icloud.com", u"me.com", u"mac.com" };
+constexpr QStringView ICloudWords[] { u"apple" };
+constexpr Mailbox ICloudMailboxes[] { { "icloud.com"_L1 }, { "me.com"_L1 }, { "mac.com"_L1 } };
 
 constexpr Place ProtonAt[] { { "mail.proton.me"_L1 }, { "mail.protonmail.com"_L1 } };
-constexpr Place ProtonSignIn[] { { "account.proton.me"_L1, "/login"_L1 } }; // The settings are on this host, too.
+// The settings are on this host, too. Signed out one lands on "/mail" itself, and below it they begin.
+constexpr Place ProtonSignIn[] { { "account.proton.me"_L1, "/login"_L1 }, { "account.proton.me"_L1, "=/mail"_L1 } };
 constexpr QLatin1StringView ProtonWindows[] { "https://account.proton.me"_L1, "https://calendar.proton.me"_L1 };
-constexpr QStringView ProtonWords[] { u"protonmail", u"proton.me", u"protonmail.com", u"pm.me" };
+constexpr QStringView ProtonWords[] { u"protonmail" };
+constexpr Mailbox ProtonMailboxes[] { { "proton.me"_L1 }, { "protonmail.com"_L1 }, { "pm.me"_L1 }, { "protonmail.ch"_L1 } };
 
 constexpr Place AolAt[] { { "mail.aol.com"_L1 } };
 constexpr Place AolSignIn[] { { "login.aol.com"_L1, "/"_L1 }, { "login.aol.com"_L1, "/config/login"_L1 },
                               { "login.aol.com"_L1, "/account/challenge"_L1 } };
-constexpr QStringView AolWords[] { u"aol.com" };
+constexpr Mailbox AolMailboxes[] { { "aol.com"_L1 }, { "aim.com"_L1 }, { "aol.co.uk"_L1 }, { "aol.de"_L1 }, { "aol.fr"_L1 } };
 
 // The front page leads into the mailbox, whose own address carries the number of a session.
 constexpr Place GmxAt[] { { "www.gmx.net"_L1 }, { "gmx.net"_L1 }, { "www.gmx.com"_L1 }, { "www.gmx.at"_L1 }, { "www.gmx.ch"_L1 },
-                          { "navigator.gmx.net"_L1 } };
-constexpr QStringView GmxWords[] { u"gmx.net", u"gmx.de", u"gmx.at", u"gmx.ch", u"gmx.com" };
+                          { "navigator.gmx.net"_L1 }, { "bap.navigator.gmx.net"_L1 } };
+constexpr Mailbox GmxMailboxes[] {
+    { "gmx.net"_L1 }, { "gmx.de"_L1 }, { "gmx.at"_L1, "https://www.gmx.at/"_L1 }, { "gmx.ch"_L1, "https://www.gmx.ch/"_L1 },
+    { "gmx.com"_L1, "https://www.gmx.com/"_L1 }, { "gmx.co.uk"_L1, "https://www.gmx.com/"_L1 },
+    { "gmx.us"_L1, "https://www.gmx.com/"_L1 }, { "gmx.fr"_L1, "https://www.gmx.com/"_L1 },
+};
 
-constexpr Place WebdeAt[] { { "web.de"_L1 }, { "www.web.de"_L1 }, { "navigator.web.de"_L1 } };
-constexpr QStringView WebdeWords[] { u"web", u"web.de" };
+constexpr Place WebdeAt[] { { "web.de"_L1 }, { "www.web.de"_L1 }, { "navigator.web.de"_L1 }, { "bap.navigator.web.de"_L1 } };
+constexpr QStringView WebdeWords[] { u"webde" };
+constexpr Mailbox WebdeMailboxes[] { { "web.de"_L1 } };
 
 constexpr Place FastmailAt[] { { "app.fastmail.com"_L1 } };
 constexpr Place FastmailSignIn[] { { "app.fastmail.com"_L1, "/login"_L1 } };
-constexpr QStringView FastmailWords[] { u"fastmail.com", u"fastmail.fm" };
+constexpr Mailbox FastmailMailboxes[] { { "fastmail.com"_L1 }, { "fastmail.fm"_L1 } };
 
 constexpr Place CalendarAt[] { { "calendar.google.com"_L1 } };
 constexpr QLatin1StringView CalendarSisters[] { "https://calendar.google.com"_L1 };
@@ -95,6 +121,7 @@ constexpr QLatin1StringView TeamsSisters[] { "https://teams.microsoft.com"_L1, "
 bool covers(QLatin1StringView place, QStringView path)
 {
     if (place.isEmpty()) { return true; }
+    if (place.startsWith(u'=')) { return path == place.sliced(1) || (path.endsWith(u'/') && path.chopped(1) == place.sliced(1)); }
     if (place == "/"_L1) { return path.isEmpty() || path == "/"_L1; }
     if (place.startsWith("/*/"_L1))
     {
@@ -120,39 +147,41 @@ std::span<const App> all()
 {
     static const App apps[] {
         { .key = "gmail"_L1, .name = u"Gmail"_s, .address = QUrl(u"https://mail.google.com/mail/"_s), .at = GmailAt, .sisters = GmailSisters,
-          .signIn = GoogleSignIn, .words = GmailWords, .title = Title::Gmail, .offered = true },
+          .signIn = GoogleSignIn, .words = GmailWords, .mailboxes = GmailMailboxes, .title = Title::Gmail, .offered = true },
         { .key = "outlook"_L1, .name = u"Outlook"_s, .address = QUrl(u"https://outlook.live.com/mail/0/"_s), .at = OutlookAt,
-          .windows = OutlookWindows, .signIn = OutlookSignIn, .words = OutlookWords, .title = Title::None, .offered = true },
+          .windows = OutlookWindows, .signIn = OutlookSignIn, .words = OutlookWords, .mailboxes = OutlookMailboxes, .title = Title::None,
+          .onlyNamed = true, .offered = true },
         { .key = "outlook-work"_L1, .name = u"Outlook for work"_s, .address = QUrl(u"https://outlook.office.com/mail/"_s), .at = OutlookWorkAt,
           .sisters = OutlookWorkSisters, .windows = OutlookWindows, .signIn = OutlookWorkSignIn, .words = OutlookWorkWords,
-          .title = Title::None, .offered = true },
+          .title = Title::None, .onlyNamed = true, .offered = true },
         { .key = "yahoo"_L1, .name = u"Yahoo Mail"_s, .address = QUrl(u"https://mail.yahoo.com/"_s), .at = YahooAt, .signIn = YahooSignIn,
-          .words = YahooWords, .title = Title::Unread, .offered = true },
+          .words = YahooWords, .mailboxes = YahooMailboxes, .title = Title::Unread, .onlyNamed = true, .offered = true },
         { .key = "icloud"_L1, .name = u"iCloud Mail"_s, .address = QUrl(u"https://www.icloud.com/mail/"_s), .at = ICloudAt,
-          .words = ICloudWords, .title = Title::None, .offered = true },
+          .words = ICloudWords, .mailboxes = ICloudMailboxes, .title = Title::None, .onlyNamed = true, .offered = true },
         { .key = "proton"_L1, .name = u"Proton Mail"_s, .address = QUrl(u"https://mail.proton.me/"_s), .at = ProtonAt, .windows = ProtonWindows,
-          .signIn = ProtonSignIn, .words = ProtonWords, .title = Title::InboxBar, .offered = true },
+          .signIn = ProtonSignIn, .words = ProtonWords, .mailboxes = ProtonMailboxes, .title = Title::InboxBar, .onlyNamed = true, .offered = true },
         { .key = "aol"_L1, .name = u"AOL Mail"_s, .address = QUrl(u"https://mail.aol.com/"_s), .at = AolAt, .signIn = AolSignIn,
-          .words = AolWords, .title = Title::Unread, .offered = true },
-        { .key = "gmx"_L1, .name = u"GMX"_s, .address = QUrl(u"https://www.gmx.net/"_s), .at = GmxAt, .words = GmxWords,
-          .title = Title::None, .wakesAtHome = true, .offered = true },
+          .mailboxes = AolMailboxes, .title = Title::Unread, .onlyNamed = true, .offered = true },
+        { .key = "gmx"_L1, .name = u"GMX"_s, .address = QUrl(u"https://www.gmx.net/"_s), .at = GmxAt, .mailboxes = GmxMailboxes,
+          .title = Title::None, .onlyNamed = true, .wakesAtHome = true, .offered = true },
         { .key = "webde"_L1, .name = u"WEB.DE"_s, .address = QUrl(u"https://web.de/"_s), .at = WebdeAt, .words = WebdeWords,
-          .title = Title::None, .wakesAtHome = true, .offered = true },
+          .mailboxes = WebdeMailboxes, .title = Title::None, .onlyNamed = true, .wakesAtHome = true, .offered = true },
         { .key = "fastmail"_L1, .name = u"Fastmail"_s, .address = QUrl(u"https://app.fastmail.com/"_s), .at = FastmailAt,
-          .signIn = FastmailSignIn, .words = FastmailWords, .title = Title::InboxFirst, .offered = true },
+          .signIn = FastmailSignIn, .mailboxes = FastmailMailboxes, .title = Title::InboxFirst, .onlyNamed = true, .offered = true },
 
         { .key = "calendar"_L1, .name = u"Calendar"_s, .address = QUrl(u"https://calendar.google.com/calendar/u/0/r"_s), .at = CalendarAt,
-          .sisters = CalendarSisters, .signIn = GoogleSignIn },
+          .sisters = CalendarSisters, .signIn = GoogleSignIn, .words = GoogleWords },
         { .key = "tasks"_L1, .name = u"Tasks"_s, .address = QUrl(u"https://tasks.google.com/"_s), .at = TasksAt, .sisters = TasksSisters,
-          .signIn = GoogleSignIn },
+          .signIn = GoogleSignIn, .words = GoogleWords },
         { .key = "discord"_L1, .name = u"Discord"_s, .address = QUrl(u"https://discord.com/app"_s), .at = DiscordAt, .sisters = DiscordSisters,
           .signIn = DiscordSignIn },
         { .key = "messenger"_L1, .name = u"Messenger"_s, .address = QUrl(u"https://www.facebook.com/messages/"_s), .at = MessengerAt,
-          .sisters = MessengerSisters, .signIn = MessengerSignIn },
+          .sisters = MessengerSisters, .signIn = MessengerSignIn, .words = FacebookWords },
         { .key = "slack"_L1, .name = u"Slack"_s, .address = QUrl(u"https://app.slack.com/client"_s), .at = SlackAt, .sisters = SlackSisters,
           .signIn = SlackSignIn },
         // Signs in at login.microsoftonline.com, which every app knows.
-        { .key = "teams"_L1, .name = u"Teams"_s, .address = QUrl(u"https://teams.microsoft.com/v2/"_s), .at = TeamsAt, .sisters = TeamsSisters },
+        { .key = "teams"_L1, .name = u"Teams"_s, .address = QUrl(u"https://teams.microsoft.com/v2/"_s), .at = TeamsAt, .sisters = TeamsSisters,
+          .words = MicrosoftWords },
     };
     return apps;
 }
@@ -180,7 +209,7 @@ QUrl homeOf(const QUrl& typed)
 {
     const App* app = forAddress(typed);
     if (!app || !app->wakesAtHome) { return typed; }
-    if (typed.host().startsWith("navigator."_L1)) { return app->address; } // The mailbox itself, behind the front page.
+    if (typed.host().contains("navigator."_L1)) { return app->address; } // The mailbox itself, behind the front page.
     QUrl front = typed;                                     // Of the country that was typed.
     front.setPath(u"/"_s);
     front.setQuery(QString());

@@ -105,7 +105,7 @@ void showPageMenu(LivePage& live, const QPoint& globalPosition)
         const QWebEngineHistory* history = live.page().history();
         add(u"Back"_s, Page::Back, history->canGoBack());
         add(u"Forward"_s, Page::Forward, history->canGoForward());
-        add(u"Reload"_s, Page::Reload);
+        if (WebView* const view = live.webView()) { menu->addAction(u"Reload"_s, view, [view] { view->reload(false); }); }
         menu->addSeparator();
         addLink(*menu, live, u"Open page in browser"_s, live.currentUrl());
         menu->addSeparator();

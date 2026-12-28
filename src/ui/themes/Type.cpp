@@ -58,10 +58,15 @@ public:
         m_motion.move = 160;
         m_motion.slide = 200;
         m_motion.wait = 1100;
+        m_motion.waitStep = 50;
         m_motion.come = { -8, 0 };
         m_motion.sheet = { -8, 0 };
         m_appColours = { .gmail = 0xffe8791c, .calendar = 0xff2d70dc, .tasks = 0xff1d9489, .discord = 0xff5865f2, .messenger = 0xff1e96e8, .slack = 0xffa8488a, .teams = 0xff7b76e4,
                          .others = { 0xffc9a227, 0xff76a340, 0xff9a7558, 0xff6f92ad, 0xffc77d9f, 0xff4d8a63 } };
+        if (setting.dark) { return; }
+        m_appColours.gmail = 0xffcf5f12;                    // These would be too bright for a slim mark on the light frame.
+        m_appColours.messenger = 0xff1a86d4;
+        m_appColours.others = { 0xffa07a14, 0xff5f8a30, 0xff8a6a52, 0xff5f7f98, 0xffb05f85, 0xff4d7a5f };
     }
 
     // The bar and the panel grow less than the text: its lines have room to break.
@@ -95,7 +100,12 @@ public:
 
     QFont buttonFont(ButtonLook look) const override { return look == ButtonLook::Command ? font(Text::Small, false) : Theme::buttonFont(look); }
     QFont tabFont(bool chosen) const override { return font(Text::Large, chosen); }
-    IconLook iconLook(bool resting) const override { return resting ? IconLook { .opacity = setting().dark ? .75 : .55 } : IconLook {}; }
+    /** On a light ground paler would soon be too pale, so there it is the colour that goes. */
+    IconLook iconLook(bool resting) const override
+    {
+        if (!resting) { return {}; }
+        return setting().dark ? IconLook { .opacity = .75 } : IconLook { .saturation = .6, .opacity = .85 };
+    }
 
     void paintButton(QPainter& painter, const QRectF& rect, ButtonLook look, const ControlState& state) const override
     {

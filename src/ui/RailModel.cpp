@@ -7,6 +7,8 @@
 #include "core/Badges.h"
 #include "ui/Words.h"
 
+#include <algorithm>
+
 namespace hub::rail
 {
 
@@ -56,6 +58,18 @@ QVector<MenuEntry> menu(const HubSnapshot& snapshot, const QString& id)
 QString moreApps(int unread)
 {
     return unread > 0 ? u"More apps: "_s + badges::format(unread) + u" unread"_s : u"More apps"_s;
+}
+
+QString openDock(int unread)
+{
+    return unread > 0 ? u"Open Comms Hub dock: "_s + badges::format(unread) + u" unread"_s : u"Open Comms Hub dock"_s;
+}
+
+int unread(const HubSnapshot& snapshot)
+{
+    int sum = 0;
+    for (const ServiceRow& row : snapshot.services) { sum += row.service.enabled ? std::max(0, row.badge) : 0; }
+    return sum;
 }
 
 } // namespace hub::rail

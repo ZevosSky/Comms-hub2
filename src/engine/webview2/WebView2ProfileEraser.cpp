@@ -43,12 +43,9 @@ void ProfileEraser::start()
 {
     if (m_started || !m_done) { return; }
     m_started = true;
-    const auto completed = makeCallback<Runtime::ControllerHandler>(
-        m_scope, [this](HRESULT result, ICoreWebView2Controller* controller) { onController(result, controller); },
-        [](HRESULT, ICoreWebView2Controller* controller) { if (controller) { controller->Close(); } });
     m_browser = m_runtime->browser();
-    const HRESULT started = m_runtime->createController(*m_browser, m_profile, completed.get());
-    if (FAILED(started)) { onController(started, nullptr); }
+    m_opened = m_runtime->open(m_browser, m_profile, ProfileKeeper::Purpose::Erasing,
+                               [this](HRESULT result, ICoreWebView2Controller* controller) { onController(result, controller); });
 }
 
 void ProfileEraser::onController(HRESULT result, ICoreWebView2Controller* controller)
@@ -80,8 +77,8 @@ void ProfileEraser::onController(HRESULT result, ICoreWebView2Controller* contro
         return;
     }
     const auto deletable = profile.as<ICoreWebView2Profile8>();
-    const bool reported = m_events.add<&ICoreWebView2Profile8::add_Deleted, &ICoreWebView2Profile8::remove_Deleted>(
-        deletable, m_scope, [this](ICoreWebView2Profile*, IUnknown*) { finish(true); });
+    const bool reported = m_events.add(deletable, &ICoreWebView2Profile8::add_Deleted,
+        [this](ICoreWebView2Profile*, IUnknown*) { finish(true); });
     if (!reported || FAILED(deletable->Delete())) { clearContents(profile.get()); }
 }
 
@@ -97,10 +94,13 @@ void ProfileEraser::finish(bool ok)
 {
     const auto done = std::exchange(m_done, nullptr);
     if (!done) { return; }
+    if (ok) { m_runtime->profiles().emptied(m_profile); }
     release();
-    // Later, and last: `done` belongs to the app and may destroy the engine, and this object with it.
+    // Later, and last: `done` belongs to the app and may destroy the engine, and this object with it. The profile as well may
+    // go only now, because it is often the one that is calling, to tell of its own end.
     QMetaObject::invokeMethod(this, [this, done, ok]
     {
+        m_events.clear();
         m_isFinished = true;
         done(ok);
     }, Qt::QueuedConnection);
@@ -110,8 +110,8 @@ void ProfileEraser::release()
 {
     m_scope.cancel();
     m_timeout.stop();
-    m_events.clear();
-    m_runtime->closeSoon(std::exchange(m_controller, {}));
+    m_controller.reset();
+    m_runtime->closeSoon(std::exchange(m_opened, 0));
     m_browser.reset();
 }
 

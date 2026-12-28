@@ -6,6 +6,8 @@
  */
 #pragma once
 
+#include "engine/common/BrowserLife.h"
+#include "engine/common/ProfileKeeper.h"
 #include "engine/webview2/ComSupport.h"
 
 #include <QElapsedTimer>
@@ -15,8 +17,10 @@
 #include <QString>
 #include <QTimer>
 
+#include <functional>
 #include <memory>
 #include <optional>
+#include <utility>
 #include <vector>
 
 namespace hub::webview2
@@ -50,6 +54,8 @@ private:
     const HRESULT m_result;
 };
 
+class Closing;
+
 /**
  * One browser environment. Everything with a page in it holds it, so an environment that only the Runtime still holds is
  * not in use. It stays on the version of Edge it was made with.
@@ -57,7 +63,8 @@ private:
 struct Browser
 {
     ComPtr<ICoreWebView2Environment10> environment;
-    bool running = false;  ///< Its process may be running. The data folder is free for another version only when it is not.
+    BrowserLife life;      ///< Of its process. The data folder is free for another version only when that has ended.
+    UINT32 ended = 0;      ///< The last one that has.
     bool outdated = false; ///< Edge has installed a newer version since.
     Subscriptions events;
 };
@@ -67,7 +74,7 @@ class Runtime final : public QObject
     Q_OBJECT
 
 public:
-    using ControllerHandler = ICoreWebView2CreateCoreWebView2ControllerCompletedHandler;
+    using Opened = std::function<void(HRESULT result, ICoreWebView2Controller* controller)>;
 
     Runtime(LoaderApi loader, QString userDataFolder);
     ~Runtime() override;
@@ -87,24 +94,28 @@ public:
     void discardUnusedEnvironment();
 
     bool isOutdated() const noexcept { return m_browser && m_browser->outdated; }
-    /** Leaves an outdated environment. The next one comes when the old browser process has ended, not before: two
-     *  versions cannot share the data folder. Every page in the old one has to be closed. */
-    void leaveOutdated();
+    /** Leaves the environment for the newest version of Edge. The next one comes when the old browser process has ended, not
+     *  before: two versions cannot share the data folder. Every page in the old one has to be closed. */
+    void leaveBrowser();
 
     /**
-     * Opens a hidden controller in the named profile, parented to the parking window. Fails instead of falling back
-     * to Edge's default profile, which every app would then share.
+     * Opens a hidden controller in the named profile, parented to the parking window, once that is safe for the sign-ins
+     * in it: see ProfileKeeper. `opened` runs once, later, unless closeSoon() comes first. The number names the request
+     * and then the controller.
      */
-    HRESULT createController(Browser& browser, const QString& profile, ControllerHandler* completed);
+    quint64 open(const std::shared_ptr<Browser>& browser, const QString& profile, ProfileKeeper::Purpose purpose, Opened opened);
 
     /** A hidden window that holds controllers while they have no visible home. */
     HWND parkingWindow() const noexcept { return m_parking; }
 
     /**
-     * Closes a controller on the next turn of the event loop. Not at once, because a view is often destroyed inside
-     * one of its own events, where Edge waits for us and refuses calls that must leave the process.
+     * Nobody uses it from now on. The controller is closed on the next turn of the event loop at the earliest. Not at once,
+     * because a view is often destroyed inside one of its own events, where Edge waits for us and refuses calls that must
+     * leave the process. 0 is nothing.
      */
-    void closeSoon(ComPtr<ICoreWebView2Controller> controller);
+    void closeSoon(quint64 opened, ProfileKeeper::End end = ProfileKeeper::End::Closed);
+
+    ProfileKeeper& profiles() noexcept { return *m_profiles; }
 
     /** Processes from the last snapshot. Asking starts a new one when it is old; nothing ever waits for it. */
     QList<qint64> rendererProcesses(quint32 mainFrameId);
@@ -114,9 +125,10 @@ signals:
     void environmentReady();
     void environmentFailed(const QString& message);
     void outdated(); ///< A newer Edge is installed while pages are open in the old one.
-    void screensChanged(); ///< See Engine.
 
 private:
+    /** Fails instead of falling back to Edge's default profile, which every app would then share. */
+    HRESULT createController(Browser& browser, const QString& profile, ICoreWebView2CreateCoreWebView2ControllerCompletedHandler* completed);
     void onEnvironment(HRESULT result, ICoreWebView2Environment* environment);
     void onNewVersion(Browser& browser);
     void onProcessEnded(Browser& browser);
@@ -124,6 +136,7 @@ private:
     void forgetEnvironment();
     void fail(const QString& message);
     void closeRetired();
+    CookieFile look(const QString& profile) const;
     void refreshProcesses();
     void onProcesses(HRESULT result, ICoreWebView2ProcessExtendedInfoCollection* processes);
 
@@ -133,12 +146,15 @@ private:
     const QString m_userDataFolder;
     HWND m_parking = nullptr;
     std::shared_ptr<Browser> m_browser;
-    std::shared_ptr<Browser> m_leaving; ///< Outdated, and its process is still ending. Meanwhile there is no m_browser.
+    std::shared_ptr<Browser> m_leaving; ///< Its process is still ending. Meanwhile there is no m_browser.
     QTimer m_leaveTimeout;
     QString m_version;
     bool m_starting = false;
     QElapsedTimer m_startedAt;
-    std::vector<ComPtr<ICoreWebView2Controller>> m_retired;
+    std::unique_ptr<Closing> m_closing;        ///< Outlives the pages of m_profiles.
+    std::unique_ptr<ProfileKeeper> m_profiles;
+    std::vector<std::pair<quint64, ProfileKeeper::End>> m_retired;
+    QHash<QString, QString> m_folders;         ///< Of the profiles, as Edge names them. Those that were open in this run.
 
     QHash<quint32, QList<qint64>> m_renderers; ///< Main frame id -> processes. Replaced as a whole.
     QList<qint64> m_shared;

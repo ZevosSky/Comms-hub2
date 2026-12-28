@@ -68,6 +68,7 @@ public:
     QWidget* widget() override { return m_widget.get(); }
     void load(const QUrl& url) override { m_url = url; emit urlChanged(url); }
     void reload(bool) override {}
+    void reloadWithForm(bool) override {}
     void back() override {}
     void forward() override {}
     bool canGoBack() const override { return false; }
@@ -79,7 +80,7 @@ public:
     void find(const QString&, bool) override {}
     void openDevTools() override {}
     void focusPage() override {}
-    void setBackground(bool) override {}
+    void setPace(Pace) override {}
     void queryGuestState(bool, int, std::function<void(GuestState)>) override {}
     QList<qint64> processIds() const override { return {}; }
     void setTitle(const QString& title) { m_title = title; emit titleChanged(title); }
@@ -265,6 +266,15 @@ inline const QString Bubble = QStringLiteral("Comms Hub");
 
 /** What one sees of the bubble. Its window reaches below the strip, where a shape cuts it off. */
 inline QRect seen(const QWidget* bubble) { return bubble->mask().boundingRect().translated(bubble->pos()); }
+
+/** All four edges of a page lie on whole pixels of the screen: then an engine lays it out for exactly the pixels that it has. */
+inline bool isOnWholePixels(const QWidget* page)
+{
+    const QRect place(page->mapTo(page->window(), QPoint(0, 0)), page->size());
+    const double scale = page->devicePixelRatioF();
+    const auto whole = [scale](int edge) { return edge * scale == std::floor(edge * scale); };
+    return !place.isEmpty() && whole(place.x()) && whole(place.y()) && whole(place.width()) && whole(place.height());
+}
 
 inline void shoot(QWidget* widget, const QString& name)
 {

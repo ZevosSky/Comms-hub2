@@ -9,7 +9,10 @@
 #include "ui/Format.h"
 #include "ui/Words.h"
 
+#include <QRegularExpression>
+
 #include <algorithm>
+#include <optional>
 
 namespace hub::picker
 {
@@ -21,60 +24,72 @@ namespace
 
 constexpr int NameLimit = 80;
 
-/** How well a name or a word answers what was typed, from nothing to all of it. */
-enum class Fit { None, Inside, Front, Whole };
+/** How well a ready-made app answers what was typed, from nothing to all of it. */
+enum class Fit { None, Kind, Inside, Front, Whole };
 
-/** Both folded. A part counts from where a word of the name begins: "mail" finds "Proton Mail", "ton" does not. */
-Fit fitOf(QStringView name, QStringView typed)
+/** Folded: "WEB.DE" is "web" and "de". */
+QStringList wordsOf(const QString& text)
 {
-    if (name == typed) { return Fit::Whole; }
-    if (name.startsWith(typed)) { return Fit::Front; }
-    for (qsizetype space = name.indexOf(u' '); space >= 0; space = name.indexOf(u' ', space + 1))
+    static const QRegularExpression between(u"[^\\p{L}\\p{N}]+"_s);
+    return text.toCaseFolded().split(between, Qt::SkipEmptyParts);
+}
+
+/** Each typed word begins one of these: "mail" and "pro" find "Proton Mail", "ton" does not. */
+bool begins(const QStringList& words, const QStringList& typed)
+{
+    return !typed.isEmpty() && std::ranges::all_of(typed, [&](const QString& one)
     {
-        if (name.sliced(space + 1).startsWith(typed)) { return Fit::Inside; }
-    }
-    return Fit::None;
+        return std::ranges::any_of(words, [&](const QString& word) { return word.startsWith(one); });
+    });
 }
 
-Fit fitOf(const catalog::App& app, QStringView typed)
+/** `typed`: folded, single spaces. */
+Fit fitOf(const QString& name, const QString& typed)
 {
-    Fit best = fitOf(app.name.toCaseFolded(), typed);
-    for (const QStringView word : app.words)
+    const QString whole = name.toCaseFolded();
+    if (whole == typed) { return Fit::Whole; }
+    if (whole.startsWith(typed)) { return Fit::Front; }
+    return begins(wordsOf(name), wordsOf(typed)) ? Fit::Inside : Fit::None;
+}
+
+Fit fitOf(const catalog::App& app, const QString& typed)
+{
+    const Fit byName = fitOf(app.name, typed);
+    if (byName >= Fit::Front) { return byName; }
+    if (std::ranges::any_of(app.words, [&](QStringView word) { return word == typed; })) { return Fit::Whole; }
+    // Half an address: "proton.m".
+    if (typed.contains(u'.') && std::ranges::any_of(app.mailboxes, [&](const catalog::Mailbox& mailbox) { return mailbox.domain.startsWith(typed); })) { return Fit::Front; }
+    QStringList all = wordsOf(app.name);
+    for (const QStringView word : app.words) { all += wordsOf(word.toString()); }
+    if (begins(all, wordsOf(typed))) { return Fit::Inside; }
+    if (!app.offered || typed.size() < 3) { return Fit::None; }
+    all += { u"mail"_s, u"email"_s };                       // What all of them are.
+    return begins(all, wordsOf(typed)) ? Fit::Kind : Fit::None;
+}
+
+/** Where the mail with this ending is read. `partly`: it is still being typed. */
+std::optional<QUrl> mailboxAt(const catalog::App& app, const QString& domain, bool partly)
+{
+    const auto found = std::ranges::find_if(app.mailboxes, [&](const catalog::Mailbox& mailbox)
     {
-        // A name one sees goes before a word one does not see.
-        const Fit fit = fitOf(word, typed);
-        best = std::max(best, fit == Fit::Front ? Fit::Inside : fit);
-    }
-    return best;
+        return partly ? mailbox.domain.startsWith(domain) : mailbox.domain == domain;
+    });
+    if (found == app.mailboxes.end()) { return std::nullopt; }
+    return found->front.isEmpty() || partly ? app.address : QUrl(QString(found->front));
 }
 
-/** Whether this can be the part of a mail address behind the "@", as far as it is typed. */
-bool hasMailbox(const catalog::App& app, QStringView domain)
-{
-    return std::ranges::any_of(app.words, [&](QStringView word) { return word.contains(u'.') && word.startsWith(domain); });
-}
-
+/** Always one more: an app that is there already can only be shown again by its own row. */
 Row offer(const catalog::App& app, const HubSnapshot& snapshot, const QUrl& address)
 {
     Row row { .name = app.name, .spoken = words::fullName(app), .address = address };
     row.picture.icon = u"builtin:"_s + app.key;
-    const Service* hidden = nullptr;
     for (const ServiceRow& other : snapshot.services)
     {
         if (catalog::rowOf(other.service) != &app) { continue; }
-        if (other.service.enabled)
-        {
-            row.note = u"added"_s;
-            row.spoken += u", added"_s;
-            return row;
-        }
-        if (!hidden) { hidden = &other.service; }
+        row.note = other.service.enabled ? u"added"_s : u"one more"_s;
+        if (other.service.enabled) { break; }
     }
-    if (!hidden) { return row; }
-    row.kind = Row::Kind::Hidden;
-    row.app = hidden->id;
-    row.note = u"hidden"_s;
-    row.spoken += u", hidden, shows it again"_s;
+    if (!row.note.isEmpty()) { row.spoken += u", "_s + row.note; }
     return row;
 }
 
@@ -122,69 +137,135 @@ Group hiddenApps(const HubSnapshot& snapshot)
     return group;
 }
 
+/** The hidden ones of a ready-made app, then what adds another. */
+void append(QVector<Row>& rows, const HubSnapshot& snapshot, const catalog::App& app, const QUrl& address, bool hiddenFirst = true)
+{
+    if (!hiddenFirst) { rows.append(offer(app, snapshot, address)); }
+    for (const ServiceRow& other : snapshot.services)
+    {
+        if (!other.service.enabled && catalog::rowOf(other.service) == &app) { rows.append(hiddenApp(other.service, u"hidden"_s)); }
+    }
+    if (hiddenFirst) { rows.append(offer(app, snapshot, address)); }
+}
+
+/** By the part of a mail address behind the "@", as far as it is typed. */
 QVector<Row> withMailbox(const HubSnapshot& snapshot, const QString& domain)
 {
     QVector<Row> rows;
     if (domain.isEmpty()) { return rows; }
-    for (const catalog::App& app : catalog::all()) { if (hasMailbox(app, domain)) { rows.append(offer(app, snapshot, app.address)); } }
+    for (const bool partly : { false, true })
+    {
+        for (const catalog::App& app : catalog::all()) { if (const auto front = mailboxAt(app, domain, partly)) { append(rows, snapshot, app, *front); } }
+        if (!rows.isEmpty()) { break; }
+    }
     return rows;
 }
 
-QVector<Row> withName(const HubSnapshot& snapshot, const QString& name)
+QVector<Row> withName(const HubSnapshot& snapshot, const QString& name, Fit least)
 {
-    QVector<std::pair<Fit, Row>> matches;
+    struct Match { Fit fit; bool isNew; Row row; };
+    QVector<Match> matches;
+    // First those that are hidden: whoever looks for one of them by its name most likely wants it back.
+    for (const ServiceRow& other : snapshot.services)
+    {
+        if (other.service.enabled) { continue; }
+        const catalog::App* const app = catalog::rowOf(other.service);
+        const Fit fit = std::max(fitOf(format::singleLine(other.service.name, NameLimit), name), app ? fitOf(*app, name) : Fit::None);
+        if (fit >= least) { matches.append({ fit, true, hiddenApp(other.service, u"hidden"_s) }); }
+    }
     for (const catalog::App& app : catalog::all())
     {
-        if (const Fit fit = fitOf(app, name); fit != Fit::None) { matches.append({ fit, offer(app, snapshot, app.address) }); }
+        const Fit fit = fitOf(app, name);
+        if (fit < least) { continue; }
+        Row row = offer(app, snapshot, app.address);
+        const bool isNew = row.note.isEmpty();
+        matches.append({ fit, isNew, std::move(row) });
     }
-    for (const ServiceRow& row : snapshot.services)
-    {
-        const Fit fit = row.service.enabled ? Fit::None : fitOf(format::singleLine(row.service.name, NameLimit).toCaseFolded(), name);
-        const bool there = std::ranges::any_of(matches, [&](const auto& match) { return match.second.app == row.service.id; });
-        if (fit != Fit::None && !there) { matches.append({ fit, hiddenApp(row.service, u"hidden"_s) }); }
-    }
-    std::ranges::stable_sort(matches, std::ranges::greater(), &std::pair<Fit, Row>::first);
+    std::ranges::stable_sort(matches, [](const Match& a, const Match& b) { return a.fit != b.fit ? a.fit > b.fit : a.isNew && !b.isNew; });
     QVector<Row> rows;
-    for (std::pair<Fit, Row>& match : matches) { rows.append(std::move(match.second)); }
+    for (Match& match : matches) { rows.append(std::move(match.row)); }
     return rows;
+}
+
+/** What the address of a page says: the ready-made app that lives there, or whose mail addresses end like it. */
+QVector<Row> withAddress(const HubSnapshot& snapshot, const QUrl& address)
+{
+    QVector<Row> rows;
+    if (const catalog::App* const app = catalog::forAddress(address))
+    {
+        // One particular place can only be meant for a new one.
+        append(rows, snapshot, *app, catalog::homeOf(address), address.path().size() < 2 && !address.hasQuery() && !address.hasFragment());
+        return rows;
+    }
+    // "http://mail.yahoo.com", and "yahoo.com" for one's mail there.
+    QUrl safe = address;
+    safe.setScheme(u"https"_s);
+    const catalog::App* const there = catalog::forAddress(safe);
+    if (there) { append(rows, snapshot, *there, catalog::homeOf(safe)); }
+    const QString host = address.host(QUrl::FullyEncoded).toLower();
+    const bool isStart = address.port() < 0 && address.path().size() < 2 && !address.hasQuery();
+    for (const catalog::App& app : catalog::all())
+    {
+        const auto front = isStart ? mailboxAt(app, host.startsWith("www."_L1) ? host.sliced(4) : host, false) : std::nullopt;
+        if (front && &app != there) { append(rows, snapshot, app, *front); }
+    }
+    rows.append(anyApp(address));
+    return rows;
+}
+
+Row named(const QString& name)
+{
+    Row row { .kind = Row::Kind::Named, .name = format::singleLine(name, NameLimit), .note = u"its web address comes next"_s };
+    row.spoken = row.name + u", "_s + row.note;
+    row.picture.name = row.name;
+    row.picture.icon = u"builtin:globe"_s;
+    return row;
 }
 
 void search(Content& content, const HubSnapshot& snapshot, const QString& text)
 {
-    const QString folded = text.simplified().toCaseFolded();
+    const QString plain = text.simplified();
+    const QString folded = plain.toCaseFolded();
     if (text.contains(u'@') && !text.contains(u'/') && !text.contains(u':'))
     {
-        const QString domain = folded.sliced(folded.lastIndexOf(u'@') + 1);
+        // It can stand within something: "Name <name@example.com>".
+        static const QRegularExpression ending(u"^[\\p{L}\\p{N}.-]*"_s);
+        const QString domain = ending.match(folded.sliced(folded.lastIndexOf(u'@') + 1)).captured();
         content.found = withMailbox(snapshot, domain);
         // As long as it can still become one, there is nothing to say.
         const qsizetype dot = domain.lastIndexOf(u'.');
         if (content.found.isEmpty() && dot > 0 && dot < domain.size() - 1) { content.answer = words::noMailbox(domain); }
         return;
     }
-    content.found = withName(snapshot, folded);
-    const bool written = text.contains(u'.') || text.contains(u':') || text.contains(u'/') || folded == "localhost"_L1;
-    const bool word = std::ranges::none_of(text, [](QChar letter) { return letter.isSpace(); });
-    const url::NormalizedAddress address = url::normalizeServiceAddress(text);
-    if (address.error.isEmpty() && (written || (word && content.found.isEmpty())))
+    // No address has a space in it, but "St. Mary" is a name.
+    const bool isWritten = plain.contains(u' ') ? plain.contains("://"_L1) : plain.contains(u'.') || plain.contains(u':') || plain.contains(u'/') || folded == "localhost"_L1;
+    if (!isWritten)
     {
-        if (!written) { content.hint = words::notReadyMade(); } // Perhaps a name on the local network, more likely a name we do not know.
-        if (const catalog::App* app = catalog::forAddress(address.url))
-        {
-            const Row row = offer(*app, snapshot, catalog::homeOf(address.url));
-            content.found.removeIf([&](const Row& other) { return other.picture == row.picture || (!row.app.isEmpty() && other.app == row.app); });
-            content.found.prepend(row);
-        }
-        else { content.found.append(anyApp(address.url)); }
+        content.found = withName(snapshot, folded, Fit::Kind);
+        if (!content.found.isEmpty()) { return; }
+        // Never taken for the address of a computer in the house: "whatsapp" would open nothing.
+        content.found.append(named(plain));
+        content.hint = words::notReadyMade();
+        return;
     }
-    else if (content.found.isEmpty()) { content.answer = written ? address.error : words::notReadyMade(); }
+    const url::NormalizedAddress address = url::normalizeServiceAddress(text);
+    if (!address.error.isEmpty()) { content.answer = address.error; return; }
+    content.found = withAddress(snapshot, address.url);
+    // Half an address of a provider's: "proton.m".
+    if (content.found.size() == 1 && content.found.front().kind == Row::Kind::Address) { content.found = withName(snapshot, folded, Fit::Front) + content.found; }
+    if (content.found.front().kind == Row::Kind::Address) { content.hint = u"Opens this address as an app of its own."_s; }
 }
 
 QString heardOf(const Content& content)
 {
+    if (!content.answer.isEmpty()) { return content.answer; }
+    if (content.found.isEmpty()) { return u"No match yet"_s; }
+    const Row& first = content.found.front();
+    // Neither repeats what was typed: it would be said again at every letter.
+    if (first.kind == Row::Kind::Address) { return u"Taken as a web address"_s; }
+    if (first.kind == Row::Kind::Named) { return words::notReadyMade() + u" Enter takes it as a name, and the web address comes next."_s; }
     const qsizetype count = content.found.size();
-    if (count == 0) { return content.answer; }
-    if (count > 1) { return QString::number(count) + u" matches"_s; }
-    return content.found.front().kind == Row::Kind::Address ? u"Taken as a web address"_s : u"1 match"_s;
+    return first.spoken + (count == 1 ? u", 1 match"_s : u", "_s + QString::number(count) + u" matches"_s);
 }
 
 } // namespace
@@ -211,13 +292,14 @@ Content content(const HubSnapshot& snapshot, const QString& typed)
     search(content, snapshot, text);
     if (!content.answer.isEmpty()) { content.hint.clear(); }
     content.heard = heardOf(content);
+    content.description = content.heard;
     return content;
 }
 
 Start start(const Row& row, const HubSnapshot& snapshot)
 {
     const catalog::App* app = catalog::forAddress(row.address);
-    const QString name = app ? app->name : nameFrom(row.address);
+    const QString name = app ? app->name : row.address.isEmpty() ? row.name : nameFrom(row.address);
     const auto taken = [&](const QString& wanted)
     {
         return std::ranges::any_of(snapshot.services, [&](const ServiceRow& other) { return other.service.name.compare(wanted, Qt::CaseInsensitive) == 0; });
@@ -228,7 +310,9 @@ Start start(const Row& row, const HubSnapshot& snapshot)
     start.draft.name = free;
     start.draft.address = row.address.toString(QUrl::FullyEncoded); // A look-alike shows itself here, too.
     start.draft.icon = app ? catalog::iconOf(*app) : u"builtin:globe"_s;
-    if (free != name) { start.nameHint = words::alreadyThere(name); }
+    if (free == name) { return start; }
+    const auto inSight = [&](const ServiceRow& other) { return other.service.enabled && other.service.name.compare(name, Qt::CaseInsensitive) == 0; };
+    start.nameHint = words::alreadyThere(name, std::ranges::none_of(snapshot.services, inSight));
     return start;
 }
 

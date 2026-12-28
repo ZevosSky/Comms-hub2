@@ -8,7 +8,9 @@
 #include "engine/webview2/WebView2ProfileEraser.h"
 #include "engine/webview2/WebView2Runtime.h"
 
+#include <functional>
 #include <memory>
+#include <utility>
 #include <vector>
 
 namespace hub::webview2
@@ -28,10 +30,11 @@ public:
     std::unique_ptr<WebView> createView(const Service& service, WebViewDelegate& delegate) override;
     void releaseProfile(const QString& serviceId) override;
     void deleteProfileData(const QString& serviceId, std::function<void(bool)> done) override;
+    void forgetSession(const QString& serviceId) override;
+    void writeSignIns(std::function<void()> done) override { m_runtime->profiles().writeAll(std::move(done)); }
     QList<qint64> sharedProcessIds() const override;
     bool isOutdated() const override { return m_runtime->isOutdated(); }
-    void restart() override { m_runtime->leaveOutdated(); }
-    void screensChanged() override { emit m_runtime->screensChanged(); }
+    void restart() override { m_runtime->leaveBrowser(); }
 
     /** An app that was being signed out when the program ended must not open with the old sign-in. Bounded. */
     void waitUntilEmptied();

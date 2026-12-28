@@ -4,8 +4,6 @@
  */
 #include "ui/controls/Scroll.h"
 
-#include "ui/Theme.h"
-
 #include <QPainter>
 #include <QStyleOptionSlider>
 
@@ -58,6 +56,20 @@ void QuietScroll::reveal(const QRect& area, int margin)
     QScrollBar* bar = verticalScrollBar();
     if (wanted.bottom() > bar->value() + viewport()->height()) { bar->setValue(wanted.bottom() - viewport()->height()); }
     if (wanted.top() < bar->value()) { bar->setValue(wanted.top()); }
+}
+
+Veil::Veil(QColor Colours::* ground, bool above, QWidget* parent) : QWidget(parent), m_ground(ground), m_above(above)
+{
+    setAttribute(Qt::WA_TransparentForMouseEvents);
+    hide();
+}
+
+void Veil::paintEvent(QPaintEvent*)
+{
+    const QColor ground = theme::colours().*m_ground;
+    QLinearGradient out(0, m_above ? height() : 0, 0, m_above ? 0 : height());
+    for (const auto& [at, share] : { std::pair(0.0, 0.0), std::pair(.4, .3), std::pair(1.0, 1.0) }) { out.setColorAt(at, theme::withAlpha(ground, share)); }
+    QPainter(this).fillRect(rect(), out);
 }
 
 } // namespace hub

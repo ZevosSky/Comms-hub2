@@ -2559,7 +2559,7 @@ void TestAppHub::windowsOfTheDockAreVisible()
     const Messages* const messages = dock->findChild<Messages*>();
     if (width == 500 || folds)
     {
-        QVERIFY(!dock->isVisible() || !dock->frameGeometry().intersects(window->frameGeometry()));
+        QTRY_VERIFY(!dock->isVisible() || !dock->frameGeometry().intersects(window->frameGeometry()));
         QCOMPARE(messages->text(), QString());
         if (clicked) { QTRY_VERIFY(window->isActiveWindow()); }
         return;

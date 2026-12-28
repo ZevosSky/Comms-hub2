@@ -97,7 +97,7 @@ private slots:
         // A piece may stand on another screen than the dock: the preview while it is dragged.
         DockStage::Piece preview { .window = dock.strip.get(), .spot = { screens::named(Right.name), DockCorner::TopLeft }, .size = { 56, 200 }, .inset = {} };
         dock.stage.arrange({ preview });
-        QCOMPARE(dock.strip->pos(), QPoint(1920, 30));
+        QTRY_COMPARE(dock.strip->pos(), QPoint(1920, 30));  // Before Qt 6.11 a widget learns a little later where it stands.
     }
 
     void theDockGoesHomeWhenItsScreenReturns()

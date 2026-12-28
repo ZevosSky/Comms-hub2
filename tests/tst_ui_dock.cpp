@@ -205,8 +205,8 @@ private slots:
         desk.app.draw();
         desk.dock->setActive(true);
         QWidget* strip = topLevel(Strip);
+        QTRY_VERIFY(Right.area.contains(strip->geometry())); // Before Qt 6.11 a widget learns a little later where it stands.
         const QRect home = strip->geometry();
-        QVERIFY(Right.area.contains(home));
         screens::set({ Left });
         QTRY_VERIFY(Left.area.contains(strip->geometry()));
         QVERIFY(Left.area.contains(seen(topLevel(Bubble))));
@@ -244,7 +244,7 @@ private slots:
             pull.to({ 1700, 120 });                         // Still the same corner.
             QCOMPARE(desk.stage.applied, asked);
             pull.to({ 3100, 600 });
-            QVERIFY(Right.area.contains(outline()->geometry()) && outline()->x() > 2560 && outline()->y() > 0);
+            QTRY_VERIFY(Right.area.contains(outline()->geometry()) && outline()->x() > 2560 && outline()->y() > 0);
             QCOMPARE(grip->geometry(), before);             // The dock itself waits.
             QVERIFY(!desk.app.calls.contains(u"settings"_s));
             pull.drop();
@@ -253,7 +253,7 @@ private slots:
         QCOMPARE(desk.app.snapshot.settings.dockCorner, DockCorner::BottomRight);
         QCOMPARE(desk.app.snapshot.settings.dockScreen, idOf(Right));
         QCOMPARE(desk.app.calls.count(u"settings"_s), 1);
-        QVERIFY(Right.area.contains(grip->geometry()));
+        QTRY_VERIFY(Right.area.contains(grip->geometry()));
         QCOMPARE(desk.dock->isExpanded(), open);            // It was not a click.
         if (!open)
         {
@@ -295,6 +295,26 @@ private slots:
         QVERIFY(!outline());
         desk.dock->setAway(false);
         pull.drop();
+        QVERIFY(!outline());
+        QVERIFY(!desk.app.calls.contains(u"settings"_s));
+    }
+
+    void theDockMayGoInTheMiddleOfAPull_data()
+    {
+        QTest::addColumn<bool>("open");
+        QTest::newRow("strip") << true;
+        QTest::newRow("handle") << false;
+    }
+
+    void theDockMayGoInTheMiddleOfAPull()
+    {
+        QFETCH(bool, open);
+        Dock desk;
+        desk.dock->setActive(true, open);
+        Pull pull(topLevel(open ? Strip : Handle));
+        pull.to({ 1800, 100 });
+        QVERIFY(outline());
+        desk.dock.reset();
         QVERIFY(!outline());
         QVERIFY(!desk.app.calls.contains(u"settings"_s));
     }

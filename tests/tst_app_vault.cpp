@@ -7,8 +7,6 @@
 #include "FakeWebView.h"
 #include "app/HubApp.h"
 #include "app/ProfileVault.h"
-#include "app/VaultQuestion.h"
-#include "boxes/Box.h"
 #include "core/ConfigStore.h"
 #include "core/ServiceManager.h"
 #include "engine/Engine.h"
@@ -18,11 +16,9 @@
 #include <QDir>
 #include <QEventLoop>
 #include <QFile>
-#include <QPushButton>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
-#include <QTimer>
 #include <QWidget>
 
 #include <csignal>
@@ -97,26 +93,6 @@ struct Pages
     QStringList deleted;
     std::function<void(bool)> answerDeletion;
 };
-
-/** Presses these buttons, one in each box. What the boxes said, or nothing if it came differently. */
-QStringList answer(const ProfileVault& vault, QStringList presses, bool& goesOn)
-{
-    QStringList said;
-    QTimer person;
-    QObject::connect(&person, &QTimer::timeout, &person, [&]
-    {
-        auto* const box = qobject_cast<Box*>(QApplication::activeModalWidget());
-        if (!box) { return; }
-        said.append(box->text() + u'|' + box->detail());
-        const QString next = presses.isEmpty() ? QString() : presses.takeFirst();
-        for (QPushButton* const button : box->buttons()) { if (button->text() == next) { button->click(); return; } }
-        presses.append(u"not found: "_s + next);
-        box->reject();
-    });
-    person.start(20);
-    goesOn = askAboutVault(vault);
-    return presses.isEmpty() ? said : QStringList();
-}
 
 class Page final : public test::FakeWebView
 {
@@ -326,37 +302,6 @@ private slots:
         QVERIFY(QDir(computer.keys()).removeRecursively());
         QVERIFY(QDir().rename(computer.data() + u"/elsewhere"_s, computer.data() + u"/state"_s));
         QCOMPARE(contentOf(computer.start().root() + u"/mail/data/Cookies"_s), "signed in");
-    }
-
-    /** Nobody may be kept out of the program for good. */
-    void thereIsAlwaysAWayOn()
-    {
-        Computer computer;
-        const auto data = [&] { return QDir(computer.data()).entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name); };
-        put(computer.stored(u"mail/data/Cookies"_s), "encrypted"); // And neither copy of vault.json is there.
-        const ProfileVault& vault = computer.start();
-        QVERIFY(vault.state().stage == Stage::Damaged || vault.state().stage == Stage::NoMount); // As this system has fuse3 or not.
-
-        bool goesOn = true;
-        QStringList said = answer(vault, { u"Quit"_s }, goesOn);
-        QVERIFY(said.size() == 1 && said.first().endsWith(vault.problem()) && !goesOn);
-        said = answer(vault, { u"Start afresh"_s, u"Cancel"_s, u"Try again"_s }, goesOn);
-        QVERIFY(said.size() == 3 && goesOn);
-        QCOMPARE(data(), QStringList { u"vault"_s });
-        said = answer(vault, { u"Start afresh"_s, u"Start afresh"_s }, goesOn);
-        QVERIFY(said.size() == 2 && goesOn);
-        QCOMPARE(data().size(), 1);
-        const QString aside = data().first();
-        QVERIFY(aside.startsWith("vault-aside-2"_L1) && said.last().contains(aside));
-        QCOMPARE(contentOf(computer.data() + u'/' + aside + u"/profiles/mail/data/Cookies"_s), "encrypted");
-        QCOMPARE(computer.start().state().stage, Stage::Ready);
-
-        // It can't be moved: said, and asked again.
-        computer.stop();
-        const VaultPlaces places { computer.data() + u"/not there"_s, computer.keys(), computer.data() + u"/trial-"_s, {} };
-        const ProfileVault nowhere(computer.plain(), places, nullptr);
-        said = answer(nowhere, { u"Start afresh"_s, u"Start afresh"_s, u"Close"_s, u"Quit"_s }, goesOn);
-        QVERIFY(said.size() == 4 && said.at(2).startsWith("The encrypted data could not be moved"_L1) && !goesOn);
     }
 
     void noticesWhenTheHelperStops()

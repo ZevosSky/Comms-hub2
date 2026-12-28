@@ -226,7 +226,8 @@ void compareWithNew(const HubApp& hub, PaintReport& report)
     else { fresh->showPage(&page); }
     if (fresh->isSidebarOpen() != window->isSidebarOpen()) { fresh->toggleSidebar(); }
     // For a message other parts of the title row may have made room.
-    if (const auto message = window->findChild<Messages*>()->current()) { fresh->showStatus(message->text, message->tone, { message->action, [] {} }); }
+    const auto message = window->findChild<Messages*>()->current();
+    if (message) { fresh->showStatus(message->text, message->tone, { message->action, [] {} }); }
     fresh->grab();                                          // Everything finds its place, and only then can it be scrolled.
     if (auto* const other = fresh->findChild<PanelView*>(); other && panel) { other->setScrollPosition(panel->scrollPosition()); }
     fresh->findChild<RailView*>()->setScrollPosition(rail->scrollPosition());
@@ -236,6 +237,9 @@ void compareWithNew(const HubApp& hub, PaintReport& report)
     // The new one is neither maximised nor searching, and it cannot be the active one or lose that.
     for (const auto* button : title->findChildren<QAbstractButton*>()) { if (button->accessibleName() == "Restore"_L1 || button->accessibleName() == "Find in page"_L1) { mask += placeIn(*window, *button).adjusted(-1, -1, 1, 1); } }
     if (!window->isActiveWindow()) { mask += placeIn(*window, *title); }
+    // Nor can it have the keyboard: what has it stays where others go for a message, and moves what comes after it.
+    const auto signs = title->findChildren<QAbstractButton*>();
+    if (message && std::ranges::any_of(signs, &QWidget::hasFocus)) { mask += placeIn(*window, *title); }
 
     const QImage now = window->grab().toImage();
     const QImage then = fresh->grab().toImage();

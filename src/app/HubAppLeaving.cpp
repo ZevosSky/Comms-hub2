@@ -182,6 +182,7 @@ void HubApp::askIfBusy(const Leaving& leaving)
         const QPointer<Box> box = m_prompts->ask(parent, question, this, [take](const Answer& answer)
         {
             const auto then = take();
+            qCDebug(lcLeaving) << "The answer is button" << answer.button << (then ? "" : "to a question that is over");
             if (then && answer.button == 1) { then(); }
         });
         if (const auto mine = m_leaving.find(leaving.key); mine != m_leaving.end() && mine->second.turn == turn) { mine->second.box = box; }

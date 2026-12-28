@@ -2056,7 +2056,10 @@ private:
             const HWND shown = w ? pageIn(w->handle) : nullptr;
             const RECT inside = shown ? placeOf(shown) : RECT {}, all = primary().rcMonitor;
             const Said said = m_pages.last("main");
-            check(w && same(w->frame, all) && same(inside, all) && said.width == widthOf(all) && said.height == heightOf(all), "film: fills the screen " + when,
+            // At 175 % no whole number of the page's own pixels is as wide as the screen, and Edge rounds up. A film cannot give way.
+            const long slack = std::abs(said.ratio - std::round(said.ratio)) > 0.01 ? 2 : 0;
+            const auto fits = [slack](long its, long screen) { return its >= screen && its - screen <= slack; };
+            check(w && same(w->frame, all) && same(inside, all) && fits(said.width, widthOf(all)) && fits(said.height, heightOf(all)), "film: fills the screen " + when,
                   w ? "the window is " + print(w->frame) + ", the page " + print(inside) + print(", it thinks it is %dx%d", said.width, said.height) + ", and the screen " + print(all) : "it is gone");
             // As large as the screen is not enough: Explorer decides by itself whether its bar goes behind.
             const HWND bar = m_wine ? nullptr : FindWindowW(L"Shell_TrayWnd", nullptr);
@@ -2201,10 +2204,13 @@ private:
                 {
                     m_report.note("    no button called \"Quit\" in the question, so by the keys. " + m_fingers.names(question));
                     press({ VK_TAB });
-                    press({ VK_RETURN });
+                    press({ VK_SPACE });                    // Enter is "Cancel" there, wherever the focus is.
                 }
-                comes("quit: \"Quit\" in the question is heard", [&] { return !m_program->window(Kind::Question); });
-                waitForEnd("quit, after the question");
+                comes("quit: the question is answered", [&] { return !m_program->window(Kind::Question); });
+                // Told apart from an end that never comes.
+                until([&] { return !m_program->alive() || m_program->words().saidSinceMark("The answer is button"); }, 2000);
+                if (m_program->words().saidSinceMark("The answer is button 0")) { check(false, "quit: the answer is \"Quit\"", "the program has heard \"Cancel\" and stays"); }
+                else { waitForEnd("quit, after the question"); }
             }
         }
         if (m_program) { endSession(); }
@@ -2235,7 +2241,10 @@ private:
         const auto question = [&] { const auto w = m_program->window(Kind::Question); return w ? w->handle : nullptr; };
         if (!comes(step + ": the question comes", [&] { return question() != nullptr || !m_program->alive(); })) { return nullptr; }
         if (!check(question() != nullptr, step + ": the program asks before it ends")) { return nullptr; }
-        comes(step + ": the question is in front of everything", [&] { return GetForegroundWindow() == question() && inFront(question(), other); }, &inFrontIs);
+        // Wine's list of the windows differs now and then from what its screen shows.
+        const auto isAbove = [&] { return m_wine || inFront(question(), other); };
+        comes(step + ": the question is in front of everything", [&] { return GetForegroundWindow() == question() && isAbove(); },
+              [&] { return inFrontIs() + (isAbove() ? "" : ", and the other program's window lies above the question"); });
         return question();
     }
 

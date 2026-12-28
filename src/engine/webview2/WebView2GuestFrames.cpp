@@ -22,7 +22,7 @@ namespace
 
 /** A page can create frames for ever. Each one followed costs two registrations in the browser. */
 constexpr std::size_t MaxFrames = 400;
-/** The honest answer is about 50 characters, plus quoting. */
+/** The honest answer is about 80 characters, plus quoting. */
 constexpr std::size_t MaxAnswerLength = 512;
 constexpr int MaxCaptures = 1000;
 constexpr int MaxTimeoutMs = 60000;
@@ -42,14 +42,16 @@ std::optional<GuestState> parseAnswer(const QByteArray& json)
     const QJsonValue draft = inner["draft"_L1];
     const QJsonValue captures = inner["captures"_L1];
     const QJsonValue watching = inner["watching"_L1];
+    const QJsonValue sending = inner["sending"_L1];
     const QJsonValue veto = inner["veto"_L1];
-    if (!draft.isBool() || !captures.isDouble() || !watching.isBool() || !veto.isBool()) { return std::nullopt; }
+    if (!draft.isBool() || !captures.isDouble() || !watching.isBool() || !sending.isBool() || !veto.isBool()) { return std::nullopt; }
 
     GuestState state;
     state.answered = true;
     state.draft = draft.toBool();
     state.captures = static_cast<int>(std::clamp(captures.toDouble(), 0.0, static_cast<double>(MaxCaptures)));
     state.watching = watching.toBool();
+    state.sending = sending.toBool();
     state.vetoesUnload = veto.toBool();
     return state;
 }
@@ -159,6 +161,7 @@ void GuestFrames::answer(const std::shared_ptr<Query>& query, const ICoreWebView
         query->state.draft |= guest->draft;
         query->state.captures = std::min(MaxCaptures, query->state.captures + guest->captures);
         query->state.watching |= guest->watching;
+        query->state.sending |= guest->sending;
         query->state.vetoesUnload |= guest->vetoesUnload;
     }
     else

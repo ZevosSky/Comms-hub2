@@ -158,6 +158,7 @@ private slots:
 
     void whenMemoryRunsShortTheOldestGoesFirst();
     void aShortageClosesNothingThatIsHeld();
+    void aShortageTakesNoSilenceForConsent();
     void itIsKnownWhetherAShortageCouldCloseAnything();
 
     void draftProtectsUntilItIsGone();
@@ -178,6 +179,8 @@ private slots:
 
     void hungPageIsAskedTwiceThenClosed();
     void aPageThatRecoversIsNotClosed();
+    void whatAPartOfThePageSaidCounts();
+    void anAppThatWasGivenAFileStaysAwake();
     void aViewThatNeverCallsBackCannotStay();
     void aPageThatNeverAnswersCannotReloadItselfAwake();
 
@@ -518,6 +521,9 @@ void LifecycleTest::aShortageClosesNothingThatIsHeld()
     QCOMPARE(after([](Background& h) { h.a()->guest = GuestState(); }), Result(1, false)); // It said nothing.
     QCOMPARE(after([](Background& h) { h.a()->reportUrl(QUrl(u"https://accounts.google.com/signin"_s)); }), Result(0, false)); // A session is renewed.
 
+    QCOMPARE(after([](Background& h) { h.a()->guest.watching = true; }), Result(1, false)); // A film without sound.
+    QCOMPARE(after([](Background& h) { h.a()->guest.sending = true; }), Result(1, false));
+
     // A page that objects is left alone for another minute, however short the memory is.
     Background h;
     h.a()->guest.draft = true;
@@ -527,6 +533,30 @@ void LifecycleTest::aShortageClosesNothingThatIsHeld()
     h.a()->guest.draft = false;
     h.manager->sleepOldest(Minute);
     Harness::pump();
+    QVERIFY(h.asleep(u"a"_s));
+}
+
+/** A page may only be slow because the computer is short of memory, and nobody knows what it holds. */
+void LifecycleTest::aShortageTakesNoSilenceForConsent()
+{
+    Harness h({ makeService(u"a"_s), makeService(u"b"_s), makeService(u"c"_s) });
+    h.select(u"b"_s);
+    h.select(u"c"_s);
+    h.view(u"a"_s)->guest = GuestState();
+    h.time += Minute;
+    for (int i = 0; i < 9 * 12; ++i)
+    {
+        h.manager->sleepOldest(Minute);
+        Harness::pump();
+        h.time += 5 * Second;
+    }
+    QVERIFY(h.manager->view(u"a"_s));
+    QCOMPARE(h.view(u"a"_s)->questions, 9);                 // Once a minute.
+    QCOMPARE(h.closing, QStringList { u"b"_s });            // It has not kept the next one from going.
+
+    // The same for one that has something to watch. Its time comes all the same, as if nobody had asked before.
+    h.view(u"a"_s)->guest = GuestState { true, false, 0, false, true };
+    h.advance(Minute);
     QVERIFY(h.asleep(u"a"_s));
 }
 
@@ -777,6 +807,47 @@ void LifecycleTest::changesWhileThePageIsAskedAreRespected()
 }
 
 // ---- Hung pages -----------------------------------------------------------------------------------------------
+
+/** One of its frames hangs. The others have answered, and what they hold would be lost. */
+void LifecycleTest::whatAPartOfThePageSaidCounts()
+{
+    for (const auto& [guest, why] : { std::pair(GuestState { false, true, 0, false }, Protection::Draft), std::pair(GuestState { false, false, 1, false }, Protection::Capture),
+                                      std::pair(GuestState { false, false, 0, true }, Protection::UnloadVeto) })
+    {
+        Background h;
+        h.a()->guest = guest;
+        h.time += Minute;
+        for (int i = 0; i < 5; ++i) { h.manager->sleepOldest(Minute); h.time += Minute; }
+        QVERIFY(h.manager->view(u"a"_s));
+        h.advance(60 * Minute);
+        h.advance(60 * Minute);
+        QVERIFY(h.manager->view(u"a"_s));
+        QCOMPARE(h.protection(u"a"_s), why);
+        QVERIFY(h.manager->sleep(u"a"_s));
+        Harness::pump();
+        QCOMPARE(h.refusals, QList<Protection> { why });
+        QVERIFY(h.manager->view(u"a"_s));
+    }
+}
+
+/** The page would take its upload with it. */
+void LifecycleTest::anAppThatWasGivenAFileStaysAwake()
+{
+    Background h;
+    h.a()->guest.sending = true;
+    for (int i = 0; i < 6; ++i) { h.advance(10 * Minute); }
+    QCOMPARE(h.a()->questions, 6);
+    QCOMPARE(h.protection(u"a"_s), Protection::None);       // Nothing that the panel would have to explain.
+    h.a()->guest.sending = false;
+    h.advance(10 * Minute);
+    QVERIFY(h.asleep(u"a"_s));
+
+    h.select(u"a"_s);
+    h.select(u"b"_s);
+    h.a()->guest.sending = true;
+    QVERIFY(h.manager->sleep(u"a"_s));                      // Who says "Sleep" means it.
+    QVERIFY(h.asleep(u"a"_s));
+}
 
 // ---- Signed out -----------------------------------------------------------------------------------------------
 

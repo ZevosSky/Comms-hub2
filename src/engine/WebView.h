@@ -40,7 +40,8 @@ struct GuestState
     bool draft = false;        ///< An editor the user typed in still holds unsent text.
     int captures = 0;          ///< Live camera, microphone and screen tracks, and calls or streams the page receives.
     bool vetoesUnload = false; ///< A beforeunload handler objects. Only filled in when askUnload was true.
-    bool watching = false;     ///< A film is running that somebody may be watching, with sound or without.
+    bool watching = false;     ///< Something is running that somebody may be watching, with sound or without: a film, or a connection for data.
+    bool sending = false;      ///< It was given a file within the last hour. Nobody can see from here when an upload is over.
 };
 
 enum class LoadFailure { Network, Certificate, Redirects, Other };

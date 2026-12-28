@@ -72,7 +72,8 @@ public:
     bool sleep(const QString& id, bool force = false);
     /**
      * The computer is short of memory: of the apps nobody has used for `unusedMs`, the one unused for longest is asked as if
-     * its time was up. One at a time, and only what "Put idle apps to sleep" may close at all.
+     * its time was up. One at a time, and only what "Put idle apps to sleep" may close at all. A page that does not say in
+     * full that nothing goes on in it is left until its time is really up.
      */
     void sleepOldest(qint64 unusedMs);
     void retryFailed();                             ///< Network came back, or the PC woke up.

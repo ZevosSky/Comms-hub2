@@ -308,9 +308,11 @@ What it cannot do: protect you from a service itself, or from another program th
 - At the start the app you had open loads first. Those that stay awake follow when it is there, or after three seconds.
 - With "Put idle apps to sleep" on, an app you have not looked at for a while is put to sleep: page, process and profile
   are gone, and it loads again when you open it. It stays awake while it plays sound, is in a call or shows a stream, has a
-  pop-out or a download, holds an unsent message, objects to being closed, or is set to "Stay awake for alerts".
+  pop-out or a download, holds an unsent message, objects to being closed, was given a file to send within the last hour,
+  or is set to "Stay awake for alerts".
 - When less than a tenth of the computer's memory is free, and less than 1 GB, apps you have not used for a minute go to
-  sleep before their time, the one unused for longest first. The same things keep them awake.
+  sleep before their time, the one unused for longest first. The same things keep them awake, and so does a silent film. A
+  page that does not say in time what it does may only be slow: it is left alone, and another one goes.
 - "Sleep" in the panel or in an app's menu does it at once, also while the app plays sound. While it is in a call or
   sharing, holds an unsent message or something unsaved, there is no "Sleep", but the reason stands in its place.
 - A sleeping app cannot send you alerts, and Calendar's reminders wait too: set it to "Stay awake for alerts" if you rely

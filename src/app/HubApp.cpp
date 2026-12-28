@@ -361,7 +361,7 @@ void HubApp::restartEngineWhenQuiet()
     {
         page->queryGuestState(true, RestartAnswerMs, [self = QPointer<HubApp>(this), answers](const GuestState& guest)
         {
-            if (!guest.answered || guest.draft || guest.captures > 0 || guest.vetoesUnload) { answers->objection = true; }
+            if (!guest.answered || guest.draft || guest.captures > 0 || guest.vetoesUnload || guest.sending) { answers->objection = true; }
             if (--answers->missing == 0 && !answers->objection && self && !self->m_closing) { self->restartEngine(); }
         });
     }

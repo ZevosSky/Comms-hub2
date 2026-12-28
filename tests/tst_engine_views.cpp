@@ -1336,6 +1336,7 @@ private slots:
         server->load(m_site->url(u"/server#data"_s));
         EXPECT_TITLE(viewer, u"data"_s);
         QCOMPARE(guestState(*viewer.view).captures, 0); // Chat apps keep such a connection open all day.
+        QVERIFY(guestState(*viewer.view).watching);         // Some meetings send their pictures that way.
 
         server->load(m_site->url(u"/server#picture"_s));
         EXPECT_TITLE(viewer, u"watching"_s);
@@ -2438,6 +2439,69 @@ private slots:
         QCOMPARE(questions.size(), 2);
     }
 
+    void aPageThatWasGivenAFileMayBeSendingIt_data()
+    {
+        QTest::addColumn<QByteArray>("field");
+        QTest::newRow("in the document") << QByteArray("const f = document.createElement('input'); document.body.append(f);");
+        QTest::newRow("outside of it") << QByteArray("const f = document.createElement('input');");
+    }
+    void aPageThatWasGivenAFileMayBeSendingIt()
+    {
+        QFETCH(const QByteArray, field);
+        const QString path = m_folder->filePath(u"report.txt"_s);
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly) && file.write("x") == 1);
+        file.close();
+        m_site->page(u"/upload"_s, "<title>0</title><body style='height:90vh'><script>" + field + "f.type = 'file'; f.hidden = true;"
+                                   "f.addEventListener('change', () => { document.title = 'files: ' + f.files.length; }); f.oncancel = () => { document.title = 'none'; };"
+                                   "onclick = (e) => { if (e.target !== f) { f.click(); } }</script>" + InputProbe);
+        const Shown view(makeView());
+        LOAD(view, m_site->url(u"/upload"_s));
+        QVERIFY(acceptsInput(*view.view));
+        bool agree = false;
+        QTimer person;
+        connect(&person, &QTimer::timeout, this, [&]
+        {
+            auto* const chooser = qobject_cast<QFileDialog*>(QApplication::activeModalWidget());
+            if (!chooser || !chooser->isVisible()) { return; }
+            chooser->setDirectory(m_folder->path());
+            chooser->findChild<QLineEdit*>()->setText(path);
+            QMetaObject::invokeMethod(chooser, agree ? "accept" : "reject");
+        });
+        person.start(50);
+        QTest::mouseClick(inputOf(*view.view), Qt::LeftButton, {}, QPoint(200, 200));
+        EXPECT_TITLE(view, u"none"_s);
+        QVERIFY(guestState(*view.view).answered);
+        QVERIFY(!guestState(*view.view).sending);
+        agree = true;
+        QTest::mouseClick(inputOf(*view.view), Qt::LeftButton, {}, QPoint(200, 200));
+        EXPECT_TITLE(view, u"files: 1"_s);
+        QVERIFY(guestState(*view.view).sending);
+        LOAD(view, m_site->url(u"/hello"_s));               // The upload has gone with the page.
+        QVERIFY(!guestState(*view.view).sending);
+    }
+
+    void aPastedPictureMayBeOnItsWay()
+    {
+        m_site->page(u"/chat"_s, "<title>0</title><textarea id=t autofocus></textarea><script>t.focus();"
+                                 "addEventListener('paste', (e) => { document.title = 'pasted ' + e.clipboardData.files.length; })</script>" + InputProbe);
+        const Shown view(makeView());
+        LOAD(view, m_site->url(u"/chat"_s));
+        QVERIFY(acceptsInput(*view.view));
+        QImage picture(8, 8, QImage::Format_RGB32);
+        picture.fill(Qt::red);
+        const auto paste = [&] { QTest::keyClick(inputOf(*view.view), Qt::Key_V, Qt::ControlModifier); };
+        QGuiApplication::clipboard()->setText(u"words"_s);
+        paste();
+        EXPECT_TITLE(view, u"pasted 0"_s);
+        QVERIFY(!guestState(*view.view).sending);
+        QGuiApplication::clipboard()->setImage(picture);
+        paste();
+        EXPECT_TITLE(view, u"pasted 1"_s);
+        QVERIFY(guestState(*view.view).sending);
+        QGuiApplication::clipboard()->clear();
+    }
+
     void fileSystemAccessIsOff()
     {
         // Qt WebEngine's process crashes on some of these pickers, and a page can open them after a single click.
@@ -3298,6 +3362,12 @@ private slots:
         QTest::newRow("muted, for ever") << "<video muted loop></video>" + play + "play(document.querySelector('video'))</script>" << false;
         QTest::newRow("in a shadow tree") << "<p></p>" + play + "const root = document.querySelector('p').attachShadow({ mode: 'open' });"
                                              "root.innerHTML = '<div><video muted></video></div>'; play(root.querySelector('video'))</script>" << true;
+        QTest::newRow("in a closed shadow tree") << "<p></p>" + play + "const root = document.querySelector('p').attachShadow({ mode: 'closed' });"
+                                                    "root.innerHTML = '<div><video muted></video></div>'; play(root.querySelector('video'))</script>" << true;
+        const QByteArray outside = play + "const video = document.createElement('video'); video.muted = true;";
+        QTest::newRow("painted by the page") << outside + "play(video)</script>" << true;
+        QTest::newRow("painted, for ever") << outside + "video.loop = true; play(video)</script>" << false;
+        QTest::newRow("painted, over") << outside + "play(video).then(() => video.pause())</script>" << false;
     }
 
     void aFilmIsToldOf()

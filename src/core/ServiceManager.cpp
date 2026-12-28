@@ -59,6 +59,8 @@ constexpr qint64 AnswerBackstopMs = 2'000;
 constexpr int HangMs = 2'000;
 
 constexpr qint64 DefaultIdleMs = 10 * 60'000;
+/** While the memory is short: until a page that was left alone for doubt is asked again. */
+constexpr qint64 EarlyAgainMs = 60'000;
 /** At the start: how long the others wait for the open app at most, and how far apart they follow. */
 constexpr qint64 StartWaitMs = 3'000;
 constexpr qint64 StartStepMs = 200;
@@ -120,10 +122,12 @@ struct ServiceManager::Entry
     quint64 question = 0;
     bool questionManual = false;
     bool questionForced = false;
+    bool questionEarly = false;       ///< Its time is not up, but the memory is short.
     quint64 check = 0;                ///< Names the one of a reload. 0: none is on its way, or a new document was faster.
 
     qint64 inactiveSince = 0;
     std::optional<qint64> askedAt;    ///< The page had a reason to stay awake then; it gets another idle period.
+    qint64 earlyFrom = 0;             ///< sleepOldest() does not ask the page again before this.
     qint64 captureUntil = 0;
     qint64 mediaUntil = 0;
 
@@ -278,6 +282,7 @@ struct ServiceManager::Private
     void cancelQuestion(Entry& entry)
     {
         entry.question = 0;
+        entry.questionEarly = false;
         entry.askDue = false;
         entry.answerBy.reset();
         entry.refusal.reset();
@@ -447,13 +452,14 @@ struct ServiceManager::Private
         const qint64 now = clock();
         const bool manual = entry.questionManual;
         const bool forced = entry.questionForced;
+        const bool isEarly = entry.questionEarly;
         cancelQuestion(entry);
 
         if (manual)
         {
-            // What would be lost stops "Sleep now", and so does a window opened meanwhile. A hung page cannot object.
-            forgetAnswers(entry);
-            if (guest.answered) { believe(entry, guest); }
+            // What would be lost stops "Sleep now", and so does a window opened meanwhile. A hung page cannot object, but what
+            // one of its frames has said before the time was up counts.
+            believe(entry, guest);
             const Protection lost = holds(entry);
             const Protection why = lost != Protection::None ? lost : entry.popups > 0 && !forced ? Protection::Popup : Protection::None;
             if (why == Protection::None) { putToSleep(entry, true); return; }
@@ -463,19 +469,27 @@ struct ServiceManager::Private
             return;
         }
 
+        const bool objects = guest.draft || guest.captures > 0 || guest.vetoesUnload || guest.sending;
         // The app may have been pinned, or started a call or a sound, while the page was answering.
         const bool onlyToKnow = !maySleep(entry);
         if (onlyToKnow || entry.captureUntil > now || entry.mediaUntil > now)
         {
             if (onlyToKnow && entry.askedAt)
             {
-                if (guest.answered) { believe(entry, guest); }
+                if (guest.answered || objects) { believe(entry, guest); }
                 entry.askedAt = now;
             }
             schedule(entry);
             return;
         }
-        if (!guest.answered)
+        if (isEarly && !objects && (!guest.answered || guest.watching))
+        {
+            // With too little memory a page that is well may take long to answer. Another one goes instead.
+            entry.earlyFrom = now + EarlyAgainMs;
+            schedule(entry);
+            return;
+        }
+        if (!guest.answered && !objects)
         {
             if (entry.unanswered) { putToSleep(entry, false); return; }
             entry.unanswered = true;
@@ -488,7 +502,7 @@ struct ServiceManager::Private
         entry.unanswered = false;
         entry.askedAt.reset();
         believe(entry, guest);
-        if (entry.draft || entry.captures > 0 || entry.vetoed)
+        if (objects)
         {
             entry.askedAt = now;
             schedule(entry);
@@ -1078,11 +1092,12 @@ void ServiceManager::sleepOldest(qint64 unusedMs)
     {
         Entry& entry = *item.second;
         if (entry.question != 0) { return; }
-        if (!d->isSpare(entry) || Private::dueAt(entry, unusedMs) > now) { continue; }
+        if (!d->isSpare(entry) || std::max(Private::dueAt(entry, unusedMs), entry.earlyFrom) > now) { continue; }
         if (!oldest || entry.inactiveSince < oldest->inactiveSince) { oldest = &entry; }
     }
     if (!oldest) { return; }
     d->ask(*oldest, false, false);
+    oldest->questionEarly = true;
     d->settle();
 }
 

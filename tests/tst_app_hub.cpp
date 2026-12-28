@@ -2283,6 +2283,10 @@ void TestAppHub::whatWasKeptOfASessionGoesWithTheAddressAndTheApp()
     hub.app->setServiceEnabled(u"two"_s, false);
     QTRY_VERIFY(!hub.page(u"two"_s));
     QCOMPARE(hub.log.forgotten, QStringList());
+    draft.address = u"https://one.example.com/inbox"_s;     // The same site.
+    QCOMPARE(hub.app->saveService(draft), QString());
+    QTRY_COMPARE(hub.app->snapshot().find(u"one"_s)->service.url, QUrl(draft.address));
+    QCOMPARE(hub.log.forgotten, QStringList());
     draft.address = u"https://uno.example.com/"_s;
     QCOMPARE(hub.app->saveService(draft), QString());
     QTRY_COMPARE(hub.log.forgotten, QStringList { u"one"_s });
@@ -2619,6 +2623,8 @@ void TestAppHub::saysWhyAPageDidNotLoad_data()
                                  << u"The connection is not private. Check the computer's clock, or sign in to this network first."_s;
     QTest::newRow("redirects") << LoadFailure::Redirects << u"net::ERR_TOO_MANY_REDIRECTS"_s
                                << u"The site keeps sending the page in circles. Signing in again often helps."_s;
+    QTest::newRow("in use") << LoadFailure::InUse << u"Another program is using this app's sign-in data."_s
+                            << u"Another program is using this app's sign-in data."_s;
     QTest::newRow("in words") << LoadFailure::Other << u"The site refused the request."_s << u"The site refused the request."_s;
     QTest::newRow("a code") << LoadFailure::Other << u"net::ERR_INVALID_RESPONSE"_s << u"Comms Hub keeps trying."_s;
 }
@@ -4344,7 +4350,7 @@ void TestAppHub::clearsTheDataOfABuiltInApp()
     QVERIFY(press(u"Sign out and clear"_s));
     QTRY_VERIFY(hub.log.answerDeletion);
     std::exchange(hub.log.answerDeletion, {})(false);
-    QTRY_COMPARE(hub.message(), u"Some data of Gmail could not be deleted. Comms Hub tries again at its next start."_s);
+    QTRY_COMPARE(hub.message(), u"Some data of Gmail could not be deleted. Try again."_s);
     QTRY_VERIFY(hub.page(u"gmail"_s));
 
     // The app may end before the engine is done.

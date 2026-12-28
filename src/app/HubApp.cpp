@@ -957,6 +957,8 @@ QString HubApp::saveService(const ServiceDraft& draft)
     // A new address and hiding close the page, so they wait for the answer. The rest is saved at once.
     const Service wanted = next;
     const bool moves = existing && existing->url != wanted.url;
+    // Another page of the same site is no reason to sign in again.
+    const bool isOtherSite = moves && url::originOf(existing->url) != url::originOf(wanted.url);
     const bool closes = existing && existing->enabled && (moves || !wanted.enabled);
     if (closes)
     {
@@ -974,11 +976,11 @@ QString HubApp::saveService(const ServiceDraft& draft)
     });
     if (!service(next.id)) { return u"There is no room for another app. Remove one first."_s; }
     m_config->removeUnusedIcons();
-    const auto finish = [this, wanted, moves]()
+    const auto finish = [this, wanted, isOtherSite]()
     {
         if (!service(wanted.id)) { return; }
         if (!wanted.enabled) { forgetAlerts(wanted.id); }
-        if (moves) { m_engine->forgetSession(wanted.id); }
+        if (isOtherSite) { m_engine->forgetSession(wanted.id); }
         updateService(wanted.id, [&](Service& service)
         {
             service.url = wanted.url;

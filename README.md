@@ -234,7 +234,9 @@ comms-hub [--hidden] [--profile-dir <path>] [--self-test] [--version] [--help]
 ```
 
 - `--hidden` starts in the tray. "Start at login" uses it.
-- `--profile-dir <path>` keeps settings and sign-ins in another folder. Each folder can have one running copy.
+- `--profile-dir <path>` keeps settings and sign-ins in another folder. Each folder can have one running copy. It has to be
+  on a disk of this PC and must not be kept the same on two PCs: on Windows sign-ins work only on the PC they were made on,
+  and one PC would write over those of the other.
 - `--self-test` proves that the engine and the app work together on this PC. It runs the real app with a temporary
   profile against small web servers on 127.0.0.1 (on Linux also one whose certificate must be refused), loads nothing from
   anywhere else, shows no window, and takes three minutes at most. It prints one `PASS` or `FAIL` line per check, writes the
@@ -262,7 +264,8 @@ comms-hub [--hidden] [--profile-dir <path>] [--self-test] [--version] [--help]
 
 "Remove app" can delete that app's profile as well. The built-in apps have "Sign out and clear data" instead: they stay,
 but their data goes. Gmail, Calendar and Tasks share one sign-in and are signed out together. If Comms Hub ends before the
-data is deleted, it finishes at the next start. Uninstalling leaves the folder; delete it to remove everything.
+data is deleted, it finishes at the next start. If something could not be deleted it says so, and you can try again.
+Uninstalling leaves the folder; delete it to remove everything.
 
 ## Security
 
@@ -352,8 +355,13 @@ that nobody sees draw nothing (see Pace); and where there is no graphics card, n
   know which site is the app's own; until then its alerts may be missing.
 - What a site keeps only until the browser is closed outlasts a sleep, on Windows in the memory of Comms Hub, encrypted and
   never on disk. It ends with Comms Hub: a site may then ask you to sign in again if you did not choose its "stay signed in".
+  What it keeps for a single page (`sessionStorage`) goes with that page.
+- A new sign-in is written to the disk a few seconds after you have left a known sign-in page, and before the computer
+  sleeps. After a power cut within the first minute a site may still ask again: some keep their sign-in in a storage of their
+  own (`localStorage`), and no program can tell the browser when to write that.
 - On Windows a download no longer keeps an app awake once you close the pop-out that started it. An app may take a few
-  seconds to open again right after it was closed: Edge has to let go of its sign-in first.
+  seconds to open again right after it was closed: Edge has to let go of its sign-in first. If another program holds it, such
+  as a backup, the app says so instead of opening signed out, and is tried again.
 - When Edge has updated itself, Comms Hub opens its pages again in the new version. It waits until nobody has used it for
   ten minutes and no page holds anything unsaved, a call, sound or a download. After a day without such a moment it asks you
   to restart it.

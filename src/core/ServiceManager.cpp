@@ -106,6 +106,7 @@ struct ServiceManager::Entry
     bool landingOpen = false;         ///< The next document committed is where the home address landed.
     bool startedOver = false;         ///< See mayStartOver(): that is done once per address.
     std::optional<qint64> signedOutAt; ///< Since when the page has been a sign-in page. Kept while the app sleeps.
+    bool signingIn = false;           ///< It is on another site since a sign-in page, perhaps on the sign-in page of a company.
 
     Failure failure = Failure::None;
     LoadFailure reason = LoadFailure::Other; ///< Of a page that could not be loaded.
@@ -361,7 +362,7 @@ struct ServiceManager::Private
         clearFailure(entry);
         dropView(entry);
         // Addresses of sign-in pages expire. The home address leads to a fresh one, or into the app.
-        if (entry.signedOutAt) { entry.lastUrl = entry.service.url; }
+        if (entry.signedOutAt || entry.signingIn) { entry.lastUrl = entry.service.url; }
     }
 
     void putToSleep(Entry& entry, bool manual)
@@ -537,6 +538,9 @@ struct ServiceManager::Private
         entry.lastUrl = address;
         if (!url::isSignInPage(address, entry.service)) { entry.signedOutAt.reset(); }
         else if (!entry.signedOutAt) { entry.signedOutAt = clock(); }
+        // Only where the app itself is known can another site be told from it.
+        const bool isElsewhere = !entry.landing.isEmpty() && !url::isOwned(address, entry.service, entry.landing);
+        entry.signingIn = isElsewhere && (entry.signedOutAt || entry.signingIn);
         schedule(entry);
     }
 

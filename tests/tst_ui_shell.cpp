@@ -1037,6 +1037,71 @@ private slots:
         QCOMPARE(take(), QStringLiteral("below"));
     }
 
+    /** The window goes away or a question comes while a button is held: the release never arrives. */
+    void aPressEndsWithItsWindow()
+    {
+        QWidget window;
+        window.resize(300, 200);
+        QPushButton button(QStringLiteral("Button"), &window);
+        button.setGeometry(100, 50, 100, 60);
+        QSignalSpy clicks(&button, &QPushButton::clicked);
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        QTest::mousePress(&button, Qt::LeftButton);
+        QVERIFY(button.isDown());
+        window.hide();
+        QVERIFY(!button.isDown());
+        QTest::mouseRelease(&button, Qt::LeftButton);
+        button.setDown(true);                               // As by a second press that was already on its way.
+        window.show();
+        QVERIFY(!button.isDown());
+
+        QTest::mousePress(&button, Qt::LeftButton);
+        QDialog question(&window);
+        question.setModal(true);
+        question.show();
+        QVERIFY(!button.isDown());
+        question.close();
+        QTest::mouseRelease(&button, Qt::LeftButton);
+        QCOMPARE(clicks.size(), 0);
+        QTest::mouseClick(&button, Qt::LeftButton);
+        QCOMPARE(clicks.size(), 1);
+    }
+
+    /** The rows of the panel move under a pointer that rests. */
+    void whatMovesKnowsWhereThePointerIs()
+    {
+        QWidget window;
+        window.resize(300, 300);
+        QPushButton one(QStringLiteral("One"), &window);
+        QPushButton two(QStringLiteral("Two"), &window);
+        one.setGeometry(100, 50, 100, 60);
+        two.setGeometry(100, 150, 100, 60);
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        const QPoint place = one.mapTo(&window, one.rect().center());
+        QCursor::setPos(window.mapToGlobal(place));
+        QTest::mouseMove(window.windowHandle(), place);
+        QTRY_VERIFY(one.underMouse());
+        QVERIFY(!two.underMouse());
+
+        one.move(100, 200);
+        two.move(100, 50);
+        QTRY_VERIFY(two.underMouse());
+        QVERIFY(!one.underMouse());
+        two.move(100, 120);
+        QTRY_VERIFY(!two.underMouse());
+        QVERIFY(!one.underMouse() && window.underMouse());
+
+        // Where the pointer is not in the window, nothing is told anything.
+        QEvent leave(QEvent::Leave);
+        QCoreApplication::sendEvent(window.windowHandle(), &leave);
+        QTRY_VERIFY(!window.underMouse());
+        one.move(100, 50);
+        settle();
+        QVERIFY(!one.underMouse());
+    }
+
     /** The next message comes to the place of the one that was answered, on the same button. */
     void aDoubleClickAnswersOneMessage()
     {
@@ -1352,6 +1417,20 @@ private slots:
         drag(QStringLiteral("teams"), QPoint(300, -110)); // let go beside the rail
         drag(QStringLiteral("teams"), QPoint(0, 20));     // let go on its own place
         QCOMPARE(shell.app.calls, QStringList());         // neither a move nor a click
+
+        // A question comes meanwhile, and the release goes nowhere. The next move is without a button.
+        AppTile* gmail = tile(window, QStringLiteral("gmail"));
+        QTest::mousePress(gmail, Qt::LeftButton, {}, QPoint(28, 28));
+        QTest::mouseMove(gmail, QPoint(28, 100));
+        QTest::mouseMove(gmail, QPoint(28, 150));
+        {
+            QDialog question(window);
+            question.setModal(true);
+            question.show();
+            settle();
+        }
+        QTest::mouseRelease(gmail, Qt::LeftButton, {}, QPoint(28, 150));
+        QCOMPARE(shell.app.calls, QStringList());
 
         // The app being dragged disappears under the mouse.
         AppTile* teams = tile(window, QStringLiteral("teams"));

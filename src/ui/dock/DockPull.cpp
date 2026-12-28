@@ -57,6 +57,7 @@ bool DockPull::eventFilter(QObject* watched, QEvent* event)
         emit ended(true);
         return true;                                        // Not a click: the button must not see it.
     case QEvent::Hide:
+    case QEvent::WindowBlocked:                             // By a question. The release will not come any more.
         m_from.reset();
         if (std::exchange(m_isPulling, false)) { emit ended(false); }
         break;

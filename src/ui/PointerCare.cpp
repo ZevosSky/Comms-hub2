@@ -1,0 +1,76 @@
+/**
+ * @file PointerCare.cpp
+ * @brief See PointerCare.h.
+ */
+#include "ui/PointerCare.h"
+
+#include <QAbstractButton>
+#include <QApplication>
+#include <QMouseEvent>
+#include <QWindow>
+
+#include <algorithm>
+#include <utility>
+
+namespace hub
+{
+
+PointerCare::PointerCare(QObject* parent) : QObject(parent)
+{
+    qApp->installEventFilter(this);
+}
+
+bool PointerCare::eventFilter(QObject* watched, QEvent* event)
+{
+    if (watched->isWindowType())
+    {
+        if (event->isSinglePointEvent()) { m_place = static_cast<QSinglePointEvent*>(event)->globalPosition().toPoint(); }
+        return false;
+    }
+    switch (event->type())
+    {
+    case QEvent::Hide:
+    case QEvent::Show:                                      // What was pressed quickly after it had gone.
+    case QEvent::WindowBlocked:
+        if (auto* const button = qobject_cast<QAbstractButton*>(watched)) { button->setDown(false); }
+        break;
+    case QEvent::Move:
+    case QEvent::Resize:
+    case QEvent::ZOrderChange:
+    case QEvent::MouseButtonRelease:                        // While a button is held nothing else is entered.
+        if (auto* const widget = qobject_cast<QWidget*>(watched)) { lookLater(widget->window()); }
+        break;
+    default: break;
+    }
+    return false;
+}
+
+void PointerCare::lookLater(QWidget* window)
+{
+    if (!window->underMouse() || window == m_window) { return; }
+    // Once all have moved that move together.
+    if (!m_window) { QMetaObject::invokeMethod(this, &PointerCare::look, Qt::QueuedConnection); }
+    m_window = window;
+}
+
+void PointerCare::look()
+{
+    const QPointer<QWidget> window = std::exchange(m_window, nullptr);
+    if (!window || !window->isVisible() || !window->underMouse() || !window->windowHandle()) { return; }
+    if (QApplication::mouseButtons() != Qt::NoButton || QApplication::activePopupWidget()) { return; }
+    if (const QWidget* const question = QApplication::activeModalWidget(); question && question != window) { return; }
+    const QPoint place = window->mapFromGlobal(m_place);
+    if (!window->rect().contains(place)) { return; }        // It is just leaving.
+    const QWidget* const there = window->childAt(place);
+    const QList<QWidget*> all = window->findChildren<QWidget*>();
+    const bool isRight = std::ranges::all_of(all, [&](const QWidget* one)
+    {
+        return one->window() != window || one->underMouse() == (there && (one == there || one->isAncestorOf(there)));
+    });
+    if (isRight) { return; }
+    // As if it had moved by nothing. Qt then sends every widget what it has missed.
+    QMouseEvent move(QEvent::MouseMove, place, place, m_place, Qt::NoButton, Qt::NoButton, QApplication::keyboardModifiers());
+    QCoreApplication::sendEvent(window->windowHandle(), &move);
+}
+
+} // namespace hub

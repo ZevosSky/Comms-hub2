@@ -6,6 +6,8 @@
 #include "core/Geometry.h"
 #include "ui_driver.h"
 
+#include <QDialog>
+
 using namespace hub;
 using namespace driver;
 using namespace Qt::StringLiterals;
@@ -328,6 +330,37 @@ private slots:
         pull.drop();
         QVERIFY(!outline());
         QVERIFY(!desk.app.calls.contains(u"settings"_s));
+    }
+
+    void aPullEndsWithAQuestion()
+    {
+        Dock desk;
+        desk.dock->setActive(true);
+        QStringList sizes;
+        QObject::connect(desk.dock.get(), &DockUi::bubbleResized, desk.dock.get(), [&](const QSize& size) { sizes.append(QStringLiteral("%1x%2").arg(size.width()).arg(size.height())); });
+        const auto ask = [] { QDialog question; question.setModal(true); question.show(); settle(); };
+        Pull pull(topLevel(Strip));
+        pull.to({ 1800, 100 });
+        QVERIFY(outline());
+        ask();
+        QVERIFY(!outline());
+        pull.drop();
+        QVERIFY(!desk.app.calls.contains(u"settings"_s));
+
+        QWidget* const bubble = topLevel(Bubble);
+        QTRY_VERIFY(!bubble->visibleRegion().isEmpty());
+        const QSize before = seen(bubble).size();
+        const bool atTheLeft = seen(bubble).center().x() < 960;
+        const QPoint edge(atTheLeft ? bubble->width() - 2 : 2, bubble->height() / 2);
+        QTest::mousePress(bubble, Qt::LeftButton, {}, edge);
+        QTest::mouseMove(bubble, edge + QPoint(atTheLeft ? 60 : -60, 0));
+        ask();
+        QTRY_COMPARE(seen(bubble).size(), before);
+        sizes.clear();
+        QTest::mouseMove(bubble, edge + QPoint(atTheLeft ? 90 : -90, 0)); // Nobody holds it any more.
+        QTest::mouseRelease(bubble, Qt::LeftButton, {}, edge);
+        QCOMPARE(sizes, QStringList());
+        QCOMPARE(seen(bubble).size(), before);
     }
 
     void theDockMayGoInTheMiddleOfAPull_data()

@@ -390,12 +390,21 @@ protected:
         if (!m_edges) { unsetCursor(); }
     }
 
-    void hideEvent(QHideEvent*) override
+    void hideEvent(QHideEvent*) override { letGo(); }
+
+    bool event(QEvent* event) override
+    {
+        if (event->type() == QEvent::WindowBlocked) { letGo(); } // By a question.
+        return QWidget::event(event);
+    }
+
+private:
+    /** The release will not come any more. */
+    void letGo()
     {
         if (std::exchange(m_edges, {})) { m_asks.sized(m_startSize, true); }
     }
 
-private:
     /** The bubble in its window, which reaches below the strip. */
     QRect area() const
     {

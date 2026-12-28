@@ -221,6 +221,7 @@ void ServiceList::showEvent(QShowEvent*)
 bool ServiceList::eventFilter(QObject* watched, QEvent* event)
 {
     if (event->type() == QEvent::WindowStateChange) { runPulse(); }
+    if (event->type() == QEvent::WindowBlocked) { cancelDrag(); } // By a question. The release will not come any more.
     return QWidget::eventFilter(watched, event);
 }
 

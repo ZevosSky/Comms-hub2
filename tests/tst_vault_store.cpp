@@ -64,6 +64,7 @@ private slots:
     void cleansUpAfterTheLastRun();
     void withoutAKeyNothingIsLost();
     void aSlowOneIsPutAwayAtTheEnd();
+    void whatCannotBePutAwayIsSaid();
     void aDamagedOneIsKept();
     void whatIsForgottenStaysAway();
     void goesBackOnce();
@@ -257,6 +258,25 @@ void tst_vault_store::aSlowOneIsPutAwayAtTheEnd()
     QVERIFY(end(*all));
     QVERIFY(!QFileInfo::exists(folderOf(Mail)));
     QVERIFY(QFileInfo::exists(beside(Mail) + u".sealed"_s));
+}
+
+/** It stays in the clear, and that must not go unsaid. */
+void tst_vault_store::whatCannotBePutAwayIsSaid()
+{
+    QVERIFY(lay(Mail));
+    // Edge has it in another folder than we think.
+    const auto all = store();
+    QSignalSpy changed(all.get(), &SealedProfiles::changed);
+    all->found(Mail, u"C:\\somewhere\\Profile 7"_s);
+    QCOMPARE(run(*all, Task::PutAway, Mail), Outcome::Failed);
+    QCOMPARE(all->state().failed, QStringList { Mail });
+    QCOMPARE(run(*all, Task::PutAway, Mail), Outcome::Failed);
+    QCOMPARE(changed.size(), 1);
+    QCOMPARE(read(cookiesOf(Mail)), "cookies of app-mail");
+    // Once it is gone there is nothing to say any more.
+    QCOMPARE(run(*all, Task::Forget, Mail), Outcome::Done);
+    QCOMPARE(all->state().failed, QStringList());
+    QCOMPARE(changed.size(), 2);
 }
 
 void tst_vault_store::aDamagedOneIsKept()

@@ -11,7 +11,7 @@
  * | `.sealed`    | the profile, encrypted                                                                                |
  * | `.rest`      | the folder on its way into the file                                                                   |
  * | `.new`       | the file, half written                                                                                |
- * | `.coming`    | the folder, half written                                                                              |
+ * | `.coming`    | the folder, half written. Beside the profile if the profiles are on another disk by now               |
  * | `.open`      | the file that the folder was made of, until the folder has proved good and is surely on the disk      |
  * | `.code`      | compiled scripts and the like, never encrypted: see the list at the top of SealedProfile.cpp          |
  * | `.over`      | what the browser wrote where the folder had been                                                      |
@@ -27,6 +27,9 @@
  *  3. `.rest`, if it has the file of the cookies, which is the first one to be deleted, and only once `.sealed` is there.
  *  4. `.open`.
  * "The encrypted file counts if it is there" would throw away a sign-in made with an older Comms Hub in between.
+ *
+ * LINKS are never followed, neither by what is deleted nor by what is written: another program may have put them there. A profile that is
+ * one, or has one in it, is used as it is and never encrypted.
  *
  * NOT EVERYTHING IS ON THE DISK when the folder gets its name, or an app would take seconds to wake: the caches consist of hundreds of
  * files, and waiting for the disk with each of them is what takes the time. To do it later is no way out. Whoever writes a file of the
@@ -173,12 +176,15 @@ private:
     using EachPart = std::function<bool(const Item& item, const SealedReader::Part& part, bool isFirst, bool isLast)>;
 
     bool counts() const { return disk::exists(m_live / Proof); }
-    bool restCounts() const { return disk::exists(m_rest / Proof); }
+    bool restCounts() const { return !isLinked(m_rest) && disk::exists(m_rest / Proof); }
+    /** Its cookies are somebody else's. */
+    static bool isLinked(const Path& folder) { return disk::isLink(folder) || disk::isLink((folder / Proof).parent_path()); }
 
     Result write(const std::function<bool()>& goOn);
     bool compare(const Index& written, const std::function<bool()>& goOn);
     static bool isSame(disk::File& file, const SealedReader::Part& part, bool isLast, ClearBytes& there);
-    bool unpack(SealedReader& reader);
+    Result getBackOver(const Path& coming);
+    bool unpack(SealedReader& reader, const Path& into);
     void noteTime();
     void check();
     void repair(const Doubts& doubts);
@@ -210,6 +216,7 @@ private:
     const Path m_failed;
     const Path m_damaged;
     const Path m_slow;
+    const Path m_beside;                                    ///< Instead of `.coming`, where the profiles are on another disk.
 
     bool m_isKnown = false;                                 ///< The folder is whole: made or checked since the program began.
     bool m_hasSlept = false;                                ///< putAway() was. What takes long at a start says nothing about waking.

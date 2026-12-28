@@ -223,6 +223,7 @@ bool TakeOver::throwAway(const Path& root, const Path& folder)
 {
     std::error_code error;
     const fs::path trash = root / Trash;
+    if (fs::is_symlink(trash, error)) { fs::remove(trash, error); } // Not ours, and the profile would be readable where it leads.
     fs::create_directory(trash, error);
     fs::rename(folder, trash / QUuid::createUuid().toString(QUuid::WithoutBraces).toStdString(), error);
     if (error) { return fail(folder, error.value()); }

@@ -23,35 +23,45 @@ struct Entry
 {
     Path name;                                              ///< Below the folder that was asked for.
     bool isFolder = false;
+    bool isLink = false;                                    ///< Or neither file nor folder. Then `isFolder` only tells remove() what it is for the system.
     std::uint64_t size = 0;
     Time changed = 0;
 };
 
 /** Everything below, a folder before what is in it. An error: something could not be read, or is a link or neither file nor folder.
- *  Then `found` holds the rest. `where` becomes what it was. */
+ *  `where` becomes what it was. No link is followed, but that of `folder` itself. */
 [[nodiscard]] int list(const Path& folder, std::vector<Entry>& found, Path* where = nullptr);
 
 bool exists(const Path& path);
+/** It leads to another place: a link, or a junction on Windows. What a cloud folder keeps elsewhere, or Windows compressed, is none. */
+bool isLink(const Path& path);
+std::uint64_t size(const Path& path);                       ///< 0 if nobody knows.
 /** In one step, and over a file that is there. A folder is refused on Windows as long as anybody has one of its files open. */
 [[nodiscard]] int move(const Path& from, const Path& to);
 /** Virus scanners and backups hold files for a moment, so this tries for up to a second. Afterwards it is on the disk, and with it all the
- *  renaming and deleting before it. */
-[[nodiscard]] int moveSurely(const Path& from, const Path& to);
-[[nodiscard]] int makeFolder(const Path& path);
+ *  renaming and deleting before it. `longestPause`: the last of them, in milliseconds. In all it is twice that. */
+[[nodiscard]] int moveSurely(const Path& from, const Path& to, int longestPause = 320);
+[[nodiscard]] int makeFolder(const Path& path);             ///< One that is there already is an error.
 [[nodiscard]] int setTime(const Path& path, Time changed);
-int remove(const Path& path, bool isFolder);                ///< Not there: fine.
+int remove(const Path& path, bool isFolder);                ///< Not there: fine. Of a link, only the link.
+int removeLink(const Path& path);                           ///< For one that isLink().
 std::uint64_t freeBytes(const Path& path);                  ///< The largest number if nobody knows.
 
 // Two of our own that say it best with a number of the system.
 #ifdef _WIN32
 inline constexpr int NotTheSame = 23;                       ///< ERROR_CRC
 inline constexpr int NoSuchName = 123;                      ///< ERROR_INVALID_NAME
+inline constexpr int OnlyALink = 1920;                      ///< ERROR_CANT_ACCESS_FILE
+inline constexpr int OtherDisk = 17;                        ///< ERROR_NOT_SAME_DEVICE
 #else
 inline constexpr int NotTheSame = 5;                        ///< EIO
 inline constexpr int NoSuchName = 84;                       ///< EILSEQ
+inline constexpr int OnlyALink = 40;                        ///< ELOOP
+inline constexpr int OtherDisk = 18;                        ///< EXDEV
 #endif
 bool isFull(int error);                                     ///< No room, or not as much for this user.
 bool isInUse(int error);                                    ///< Somebody else has it.
+bool isBroken(int error);                                   ///< The disk does not give it any more, and will not later.
 std::string words(int error);
 
 /** Whether anybody else has the file open. It is not opened for that, which could be in a browser's way. Linux does not say: false. */

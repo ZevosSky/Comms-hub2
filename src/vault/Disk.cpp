@@ -62,6 +62,11 @@ HANDLE openFolder(const Path& path, DWORD access)
                        FILE_FLAG_BACKUP_SEMANTICS, nullptr);
 }
 
+bool leadsAway(const WIN32_FIND_DATAW& entry)
+{
+    return (entry.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 && IsReparseTagNameSurrogate(entry.dwReserved0);
+}
+
 /** What the list of the folder above says can be an old one: Windows writes it there later. */
 FILETIME folderTime(const Path& path, FILETIME listed)
 {
@@ -110,9 +115,14 @@ int listBelow(const Path& folder, const Path& below, std::vector<Entry>& found, 
         const std::wstring_view name = entry.cFileName;
         if (name == L"." || name == L"..") { continue; }
         const bool isFolder = (entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
-        if (entry.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) { complain(below / name, ERROR_CANT_ACCESS_FILE); continue; }
+        if (leadsAway(entry))
+        {
+            found.push_back({ below / name, isFolder, true });
+            complain(below / name, OnlyALink);
+            continue;
+        }
         const FILETIME changed = isFolder ? folderTime(folder / below / name, entry.ftLastWriteTime) : entry.ftLastWriteTime;
-        found.push_back({ below / name, isFolder, (std::uint64_t(entry.nFileSizeHigh) << 32) | entry.nFileSizeLow, timeOf(changed) });
+        found.push_back({ below / name, isFolder, false, (std::uint64_t(entry.nFileSizeHigh) << 32) | entry.nFileSizeLow, timeOf(changed) });
         if (!isFolder) { continue; }
         Path deeper;
         if (const int error = listBelow(folder, below / name, found, &deeper)) { complain(deeper, error); }
@@ -128,8 +138,13 @@ int listBelow(const Path& folder, const Path& below, std::vector<Entry>& found, 
         const Path name = below / entry->path().filename();
         struct stat now {};
         if (::lstat(entry->path().c_str(), &now) != 0) { complain(name, lastError()); continue; }
-        if (!S_ISDIR(now.st_mode) && !S_ISREG(now.st_mode)) { complain(name, ELOOP); continue; }
-        found.push_back({ name, S_ISDIR(now.st_mode), std::uint64_t(now.st_size), timeOf(now.st_mtim) });
+        if (!S_ISDIR(now.st_mode) && !S_ISREG(now.st_mode))
+        {
+            found.push_back({ name, false, true });
+            complain(name, OnlyALink);
+            continue;
+        }
+        found.push_back({ name, S_ISDIR(now.st_mode), false, std::uint64_t(now.st_size), timeOf(now.st_mtim) });
         if (!S_ISDIR(now.st_mode)) { continue; }
         Path deeper;
         if (const int below2 = listBelow(folder, name, found, &deeper)) { complain(deeper, below2); }
@@ -160,21 +175,14 @@ int list(const Path& folder, std::vector<Entry>& found, Path* where)
 
 int move(const Path& from, const Path& to) { return moveWith(from, to, false); }
 
-int moveSurely(const Path& from, const Path& to)
+int moveSurely(const Path& from, const Path& to, int longestPause)
 {
     for (int pause = 10;; pause *= 2)
     {
         const int error = moveWith(from, to, true);
-        if (!isInUse(error) || pause > 320) { return error; }
+        if (!isInUse(error) || pause > longestPause) { return error; }
         std::this_thread::sleep_for(std::chrono::milliseconds(pause));
     }
-}
-
-std::uint64_t freeBytes(const Path& path)
-{
-    std::error_code error;
-    const auto space = std::filesystem::space(path, error);
-    return error ? std::numeric_limits<std::uint64_t>::max() : std::uint64_t(space.available);
 }
 
 std::string words(int error) { return std::system_category().message(error) + " (" + std::to_string(error) + ")"; }
@@ -183,10 +191,29 @@ std::string words(int error) { return std::system_category().message(error) + " 
 
 bool exists(const Path& path) { return GetFileAttributesW(whole(path).c_str()) != INVALID_FILE_ATTRIBUTES; }
 
-int makeFolder(const Path& path)
+bool isLink(const Path& path)
 {
-    return CreateDirectoryW(whole(path).c_str(), nullptr) || lastError() == ERROR_ALREADY_EXISTS ? 0 : lastError();
+    WIN32_FIND_DATAW entry;
+    const HANDLE search = FindFirstFileW(whole(path).c_str(), &entry);
+    if (search == INVALID_HANDLE_VALUE) { return false; }
+    FindClose(search);
+    return leadsAway(entry);
 }
+
+std::uint64_t size(const Path& path)
+{
+    WIN32_FILE_ATTRIBUTE_DATA now {};
+    if (!GetFileAttributesExW(whole(path).c_str(), GetFileExInfoStandard, &now)) { return 0; }
+    return (std::uint64_t(now.nFileSizeHigh) << 32) | now.nFileSizeLow;
+}
+
+std::uint64_t freeBytes(const Path& path)
+{
+    ULARGE_INTEGER bytes {};
+    return GetDiskFreeSpaceExW(whole(path).c_str(), &bytes, nullptr, nullptr) ? bytes.QuadPart : std::numeric_limits<std::uint64_t>::max();
+}
+
+int makeFolder(const Path& path) { return CreateDirectoryW(whole(path).c_str(), nullptr) ? 0 : lastError(); }
 
 int setTime(const Path& path, Time changed)
 {
@@ -209,11 +236,22 @@ int remove(const Path& path, bool isFolder)
     return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND ? 0 : error;
 }
 
+int removeLink(const Path& path)
+{
+    const DWORD now = GetFileAttributesW(whole(path).c_str());
+    return remove(path, now != INVALID_FILE_ATTRIBUTES && (now & FILE_ATTRIBUTE_DIRECTORY) != 0);
+}
+
 bool isFull(int error) { return error == ERROR_DISK_FULL || error == ERROR_HANDLE_DISK_FULL || error == ERROR_DISK_QUOTA_EXCEEDED; }
 
 bool isInUse(int error)
 {
     return error == ERROR_SHARING_VIOLATION || error == ERROR_LOCK_VIOLATION || error == ERROR_ACCESS_DENIED || error == ERROR_USER_MAPPED_FILE;
+}
+
+bool isBroken(int error)
+{
+    return error == ERROR_CRC || error == ERROR_SECTOR_NOT_FOUND || error == ERROR_FILE_CORRUPT || error == ERROR_DISK_CORRUPT;
 }
 
 bool isTaken(const Path& path)
@@ -241,9 +279,14 @@ File::File(const Path& path, For what)
     // Whoever reads lets others read, but nobody write.
     const DWORD share = what == For::Reading ? FILE_SHARE_READ | FILE_SHARE_DELETE : what == For::Making ? 0
                                                                                         : FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
-    m_handle = CreateFileW(whole(path).c_str(), access, share, nullptr, what == For::Making ? CREATE_NEW : OPEN_EXISTING,
-                           what == For::Reading ? FILE_FLAG_SEQUENTIAL_SCAN : FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (m_handle == None) { fail(); }
+    const auto open = [&]
+    {
+        m_handle = CreateFileW(whole(path).c_str(), access, share, nullptr, what == For::Making ? CREATE_NEW : OPEN_EXISTING,
+                               what == For::Reading ? FILE_FLAG_SEQUENTIAL_SCAN : FILE_ATTRIBUTE_NORMAL, nullptr);
+        return m_handle != None || fail();
+    };
+    // Windows flushes only what may be written, and somebody has marked it as read-only.
+    if (!open() && m_error == ERROR_ACCESS_DENIED && what == For::Flushing && SetFileAttributesW(whole(path).c_str(), FILE_ATTRIBUTE_NORMAL)) { open(); }
 }
 
 bool File::fail()
@@ -312,7 +355,26 @@ bool exists(const Path& path)
     return ::lstat(path.c_str(), &now) == 0;
 }
 
-int makeFolder(const Path& path) { return ::mkdir(path.c_str(), 0700) == 0 || errno == EEXIST ? 0 : lastError(); }
+bool isLink(const Path& path)
+{
+    struct stat now {};
+    return ::lstat(path.c_str(), &now) == 0 && S_ISLNK(now.st_mode);
+}
+
+std::uint64_t size(const Path& path)
+{
+    struct stat now {};
+    return ::stat(path.c_str(), &now) == 0 ? std::uint64_t(now.st_size) : 0;
+}
+
+std::uint64_t freeBytes(const Path& path)
+{
+    std::error_code error;
+    const auto space = std::filesystem::space(path, error);
+    return error ? std::numeric_limits<std::uint64_t>::max() : std::uint64_t(space.available);
+}
+
+int makeFolder(const Path& path) { return ::mkdir(path.c_str(), 0700) == 0 ? 0 : lastError(); }
 
 int setTime(const Path& path, Time changed) { return ::utimensat(AT_FDCWD, path.c_str(), Times(changed).both, 0) == 0 ? 0 : lastError(); }
 
@@ -321,14 +383,18 @@ int remove(const Path& path, bool isFolder)
     return (isFolder ? ::rmdir(path.c_str()) : ::unlink(path.c_str())) == 0 || errno == ENOENT ? 0 : lastError();
 }
 
+int removeLink(const Path& path) { return remove(path, false); }
+
 bool isFull(int error) { return error == ENOSPC || error == EDQUOT; }
 
 bool isInUse(int error) { return error == EBUSY || error == ETXTBSY; }
 
+bool isBroken(int error) { return error == EIO; }
+
 bool isTaken(const Path&) { return false; }
 
 File::File(const Path& path, For what)
-    : m_handle(::open(path.c_str(), (what == For::Reading ? O_RDONLY : what == For::Making ? O_WRONLY | O_CREAT | O_EXCL : O_WRONLY) | O_CLOEXEC, 0600))
+    : m_handle(::open(path.c_str(), (what == For::Reading ? O_RDONLY : what == For::Making ? O_WRONLY | O_CREAT | O_EXCL : O_RDONLY) | O_CLOEXEC, 0600))
 {
     if (m_handle == None) { fail(); }
 }

@@ -46,6 +46,7 @@ namespace
 constexpr std::size_t ReadBytes = 256 * 1024;
 /** What the threads have not written yet may take this much memory. */
 constexpr std::size_t MostWaiting = 16 * 1024 * 1024;
+constexpr int LongestPauseMs = 2560;                        ///< See disk::moveSurely().
 
 /** As it stands in the encrypted file. */
 std::u16string nameOf(const Path& path)
@@ -247,7 +248,8 @@ SealedProfile::SealedProfile(const Places& places, MasterKeys keys)
     : m_keys(std::move(keys)), m_live(pathOf(places.folder.toStdU16String())), m_sealed(with(places.beside, ".sealed")),
       m_rest(with(places.beside, ".rest")), m_new(with(places.beside, ".new")), m_coming(with(places.beside, ".coming")),
       m_open(with(places.beside, ".open")), m_code(with(places.beside, ".code")), m_over(with(places.beside, ".over")),
-      m_failed(with(places.beside, ".failed")), m_damaged(with(places.beside, ".damaged")), m_slow(with(places.beside, ".slow"))
+      m_failed(with(places.beside, ".failed")), m_damaged(with(places.beside, ".damaged")), m_slow(with(places.beside, ".slow")),
+      m_beside(with(places.folder, ".coming"))
 {
 }
 
@@ -271,7 +273,10 @@ SealedProfile::Result SealedProfile::failed(const SealedReader& reader, const Pa
     case SealedReader::Problem::None:                       // Then it was the disk that it should go to, or it holds what we never write.
         if (m_error == 0) { return { Outcome::Damaged, 0, {} }; }
         break;
-    case SealedReader::Problem::Disk: fail(what, reader.error()); break;
+    case SealedReader::Problem::Disk:
+        fail(what, reader.error());
+        if (disk::isBroken(m_error)) { return { Outcome::Damaged, 0, {} }; } // To try again for ever is no way on.
+        break;
     case SealedReader::Problem::Damaged: return { Outcome::Damaged, 0, {} };
     case SealedReader::Problem::NoKey: return { Outcome::NoKey, 0, {} };
     }
@@ -288,7 +293,7 @@ bool SealedProfile::isTaken() const
 {
     std::vector<disk::Entry> found;
     static_cast<void>(disk::list(m_live, found));           // What cannot be listed stops putAway().
-    return std::ranges::any_of(found, [this](const disk::Entry& entry) { return !entry.isFolder && disk::isTaken(m_live / entry.name); });
+    return std::ranges::any_of(found, [this](const disk::Entry& entry) { return !entry.isFolder && !entry.isLink && disk::isTaken(m_live / entry.name); });
 }
 
 std::uint64_t SealedProfile::bytes() const
@@ -306,6 +311,8 @@ SealedProfile::Result SealedProfile::putAway(const std::function<bool()>& goOn)
 {
     if (m_keys.empty()) { return { Outcome::NoKey, 0, {} }; }
     if (!counts()) { return { Outcome::NotNow, 0, {} }; }
+    // Somebody keeps this profile elsewhere. Only the link could be moved and deleted, and all the files would stay readable.
+    if (disk::isLink(m_live)) { fail(m_live, disk::OnlyALink); return failed(); }
     check();
     if (wipeFolder(m_rest) > 0) { return { Outcome::NotNow, 0, {} }; }
     step(Step::Emptied);
@@ -439,8 +446,6 @@ bool SealedProfile::isSame(File& file, const SealedReader::Part& part, bool isLa
 
 SealedProfile::Result SealedProfile::getBack()
 {
-    const auto from = Clock::now();
-    m_cost = {};
     m_error = 0;
     if (!counts() && !disk::exists(m_sealed) && restCounts() && !takeBack()) { return failed(); }
     if (counts())
@@ -453,28 +458,38 @@ SealedProfile::Result SealedProfile::getBack()
         if (!disk::exists(m_open)) { return {}; }           // An app that was never opened.
         if (const int error = disk::moveSurely(m_open, m_sealed)) { fail(m_open, error); return failed(); }
     }
-    std::error_code ignored;
-    m_needed = std::uint64_t(std::filesystem::file_size(m_sealed, ignored)) + SpareBytes;
+    const Result result = getBackOver(m_coming);
+    // Somebody has moved the profiles to another disk meanwhile, and left a link there.
+    return result.outcome == Outcome::Failed && m_error == disk::OtherDisk ? getBackOver(m_beside) : result;
+}
+
+SealedProfile::Result SealedProfile::getBackOver(const Path& coming)
+{
+    const auto from = Clock::now();
+    m_cost = {};
+    m_error = 0;
+    m_needed = disk::size(m_sealed) + SpareBytes;
     if (!makeWay()) { return failed(); }                    // Before all the work.
-    wipeFolder(m_coming);
+    wipeFolder(coming);
     step(Step::Begun);
     {
         SealedReader reader(m_sealed, m_keys);
-        if (!unpack(reader))
+        if (!unpack(reader, coming))
         {
             const Result result = failed(reader, m_sealed);
-            wipeFolder(m_coming);
+            wipeFolder(coming);
             return result;
         }
     }
     step(Step::HandedOver);
     const auto renaming = Clock::now();
-    moveCode(m_code, m_coming);
-    const int error = makeWay() ? disk::moveSurely(m_coming, m_live) : m_error; // THE DECISION.
+    moveCode(m_code, coming);
+    // THE DECISION. With more patience than elsewhere: whoever tries again writes all the files again, and a virus scanner reads all of them again.
+    const int error = makeWay() ? disk::moveSurely(coming, m_live, LongestPauseMs) : m_error;
     if (error)
     {
         fail(m_live, error);
-        wipeFolder(m_coming);
+        wipeFolder(coming);
         return failed();
     }
     step(Step::Renamed);
@@ -488,16 +503,17 @@ SealedProfile::Result SealedProfile::getBack()
     return {};
 }
 
-bool SealedProfile::unpack(SealedReader& reader)
+bool SealedProfile::unpack(SealedReader& reader, const Path& into)
 {
     Tally tally;
     Index index;
     const auto from = Clock::now();
     if (!readIndex(reader, index)) { return false; }
-    if (const int error = disk::makeFolder(m_coming)) { return fail(m_coming, error); }
+    // Each of them is made here: in one that was there already, a link could lead the files out of it.
+    if (const int error = disk::makeFolder(into)) { return fail(into, error); }
     for (const Item& item : index)
     {
-        const Path path = m_coming / pathOf(item.name);
+        const Path path = into / pathOf(item.name);
         const int error = item.isFolder ? timed(tally.opening, [&] { return disk::makeFolder(path); }) : 0;
         if (error) { return fail(path, error); }
     }
@@ -508,7 +524,7 @@ bool SealedProfile::unpack(SealedReader& reader)
     const bool isRead = readContents(reader, index, [&](const Item& item, const SealedReader::Part& part, bool isFirst, bool isLast)
     {
         const auto begin = Clock::now();
-        const Path path = m_coming / pathOf(item.name);
+        const Path path = into / pathOf(item.name);
         const bool isToDisk = way.flush == Flush::Everything || (way.flush == Flush::Lasting && !isWrittenOnce(path));
         Job job { path, item.changed, isToDisk };
         bool isOk = true;
@@ -538,12 +554,12 @@ bool SealedProfile::unpack(SealedReader& reader)
     {
         m_cost.files += item.isFolder ? 0 : 1;
         m_cost.bytes += item.size;
-        if (item.isFolder) { timed(tally.closing, [&] { return disk::setTime(m_coming / pathOf(item.name), item.changed); }); }
+        if (item.isFolder) { timed(tally.closing, [&] { return disk::setTime(into / pathOf(item.name), item.changed); }); }
     }
     if (way.flush != Flush::Nothing)
     {
         // One for all: the disk now writes what every one of the files has handed over.
-        File last(m_coming / Proof, For::Flushing);
+        File last(into / Proof, For::Flushing);
         if (!last || !timed(tally.handingOver, [&] { return last.sync() && last.close(); })) { return fail(Proof, last.error()); }
     }
     m_cost.opening = msOf(tally.opening);
@@ -682,8 +698,7 @@ bool SealedProfile::setAside()
 void SealedProfile::tidy()
 {
     disk::remove(m_new, false);
-    wipeFolder(m_coming);
-    wipeFolder(m_over);
+    for (const Path* folder : { &m_coming, &m_beside, &m_over }) { wipeFolder(*folder); }
     if (!disk::exists(m_open)) { wipeFolder(m_failed); }
     if (!counts() && !disk::exists(m_sealed))
     {
@@ -702,10 +717,11 @@ int SealedProfile::clearAway(const std::function<bool()>& goOn) { return counts(
 bool SealedProfile::forget()
 {
     // The encrypted ones last: as long as one of them is there, whoever is interrupted here finds something to go on with.
-    for (const Path* folder : { &m_rest, &m_coming, &m_over, &m_code, &m_failed }) { wipeFolder(*folder); }
+    for (const Path* folder : { &m_rest, &m_coming, &m_beside, &m_over, &m_code, &m_failed }) { wipeFolder(*folder); }
     const std::initializer_list<const Path*> files { &m_new, &m_damaged, &m_slow, &m_open, &m_sealed };
     for (const Path* file : files) { disk::remove(*file, false); }
-    const std::initializer_list<const Path*> all { &m_rest, &m_coming, &m_over, &m_code, &m_failed, &m_new, &m_damaged, &m_slow, &m_open, &m_sealed };
+    const std::initializer_list<const Path*> all { &m_rest, &m_coming, &m_beside, &m_over, &m_code, &m_failed,
+                                                   &m_new, &m_damaged, &m_slow, &m_open, &m_sealed };
     return std::ranges::none_of(all, [](const Path* path) { return disk::exists(*path); });
 }
 
@@ -714,6 +730,7 @@ bool SealedProfile::isCode(const Path& name) { return std::ranges::find(Code, *n
 /** What `to` has of that is the newer one. */
 void SealedProfile::moveCode(const Path& from, const Path& to)
 {
+    if (disk::isLink(m_code)) { return; }                   // Not ours, whatever is in there.
     for (const Path& name : Code)
     {
         if (!disk::exists(from / name) || disk::exists(to / name)) { continue; }
@@ -728,7 +745,8 @@ bool SealedProfile::makeWay()
 {
     if (!disk::exists(m_live)) { return true; }
     wipeFolder(m_over);
-    const int error = disk::moveSurely(m_live, m_over);
+    int error = disk::moveSurely(m_live, m_over);
+    if (error == disk::OtherDisk && wipeFolder(m_live) == 0) { error = 0; }
     step(Step::Cleared);
     return error == 0 || fail(m_live, error);
 }
@@ -741,13 +759,15 @@ bool SealedProfile::takeBack()
     return error == 0 || fail(m_live, error);
 }
 
-/** How much of it is still there. The cookies go first, so half a folder never counts as a whole one. */
+/** How much of it is still there. The cookies go first, so half a folder never counts as a whole one. Whoever has put a link into it, or in
+ *  its place, loses the link and nothing else. */
 int SealedProfile::wipeFolder(const Path& folder, const std::function<bool()>& goOn)
 {
     std::vector<disk::Entry> found;
     if (!disk::exists(folder)) { return 0; }
+    if (disk::isLink(folder)) { return disk::removeLink(folder) == 0 ? 0 : 1; }
     static_cast<void>(disk::list(folder, found));
-    if (disk::remove(folder / Proof, false) != 0) { return int(found.size()); }
+    if (!isLinked(folder) && disk::remove(folder / Proof, false) != 0) { return int(found.size()); }
     int stayed = 0;
     for (auto entry = found.rbegin(); entry != found.rend(); ++entry)
     {

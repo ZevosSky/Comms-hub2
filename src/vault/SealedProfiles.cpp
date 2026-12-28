@@ -254,8 +254,14 @@ void SealedProfiles::note(const QString& profile, Task task, const StoreResult& 
 
     const State before = m_state;
     m_state.onlyAtEnd.removeAll(profile);
+    m_state.failed.removeAll(profile);
     m_needed.remove(profile);
     if (result.outcome == Outcome::TooLarge) { m_state.onlyAtEnd.append(profile); }
+    if (task == Task::PutAway && result.outcome == Outcome::Failed)
+    {
+        m_state.failed.append(profile);
+        qCWarning(signIns).noquote() << profile << "is not encrypted:" << result.why;
+    }
     if (result.outcome == Outcome::NoRoom) { m_needed.insert(profile, result.needed); }
     m_state.noRoom = m_needed.keys();
     m_state.noRoom.sort();

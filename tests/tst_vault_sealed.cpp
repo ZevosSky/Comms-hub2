@@ -17,6 +17,7 @@
 #include <atomic>
 #include <cstdio>
 #include <cstring>
+#include <thread>
 
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
@@ -159,6 +160,20 @@ MasterKeys keysOf(int byte, std::uint32_t id = 1)
 bool isWine() { return GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "wine_get_version") != nullptr; }
 #endif
 
+/** Anybody may make one of a folder, on Windows as a junction. False: not here, Wine has none. */
+bool link(const QString& place, const QString& target)
+{
+#ifdef Q_OS_WIN
+    if (isWine()) { return false; }
+    QProcess shell;
+    shell.setNativeArguments(u"/c mklink /J \"%1\" \"%2\""_s.arg(QDir::toNativeSeparators(place), QDir::toNativeSeparators(target)));
+    shell.start(u"cmd.exe"_s);
+    return shell.waitForFinished() && shell.exitCode() == 0;
+#else
+    return QFile::link(target, place);
+#endif
+}
+
 SealedProfile::Places placesIn(const QString& folder) { return { folder + u"/profiles/mail"_s, folder + u"/vault/mail"_s }; }
 
 } // namespace
@@ -190,6 +205,14 @@ private slots:
     void neverTouchesWhatNeedsAnotherKey();
     void noRoom();
     void whatCannotBeKeptStays();
+    void linksLeadNowhere_data();
+    void linksLeadNowhere();
+    void neverWritesThroughALink();
+    void aProfileElsewhereStaysThere();
+    void theProfilesAreOnAnotherDisk();
+    void aBrokenDiskIsNoReasonToWait();
+    void aFileThatMayNotBeWritten();
+    void waitsForAVirusScanner();
     void goesBackToTheOneBefore();
     void remembersWhatTakesLong();
     void forgetsEverything();
@@ -887,6 +910,200 @@ void tst_vault_sealed::whatCannotBeKeptStays()
     QCOMPARE(now.keys(), before.keys());
     QCOMPARE(one.putAway().outcome, Outcome::Done);
     startAgain(now);
+#endif
+}
+
+/** Another program has put a link where ours deletes. What it leads to is somebody else's. */
+void tst_vault_sealed::linksLeadNowhere_data()
+{
+    QTest::addColumn<QString>("place");
+    QTest::addColumn<QString>("target");
+    for (const char* const ending : { ".rest", ".coming", ".over", ".failed", ".code" })
+    {
+        QTest::addRow("%s", ending) << u"vault/mail"_s + QLatin1StringView(ending) << QString();
+        QTest::addRow("Network in %s", ending) << u"vault/mail%1/Network"_s.arg(QLatin1StringView(ending)) << u"/Network"_s;
+        QTest::addRow("deep in %s", ending) << u"vault/mail%1/Cache/Cache_Data"_s.arg(QLatin1StringView(ending)) << QString();
+    }
+    QTest::addRow("beside the profile") << u"profiles/mail.coming"_s << QString();
+}
+
+void tst_vault_sealed::linksLeadNowhere()
+{
+    QFETCH(const QString, place);
+    QFETCH(const QString, target);
+    const QString outside = m_folder->filePath(u"outside"_s);
+    QVERIFY(lay(outside, "somebody else", true));
+    const Tree others = treeOf(outside);
+    const auto plant = [&]
+    {
+        const QString path = m_folder->filePath(place);
+        return QDir().mkpath(QFileInfo(path).path()) && link(path, outside + target);
+    };
+    const auto isGone = [&] { return !disk::exists(pathOf(m_folder->filePath(place))); };
+    if (!plant()) { QSKIP("There are no links here."); }
+
+    // An app that was never opened does not get somebody else's sign-in.
+    {
+        SealedProfile none = profile();
+        none.tidy();
+        QCOMPARE(none.getBack().outcome, Outcome::Done);
+        QVERIFY(!disk::exists(pathOf(live())));
+        QCOMPARE(treeOf(outside), others);
+    }
+    // At the start, with nothing but a profile in the clear.
+    if (isGone()) { QVERIFY(plant()); }
+    QVERIFY(lay(live(), "mail", true));
+    QVERIFY(QDir(live(u"Code Cache"_s)).removeRecursively()); // Or that of the others would not be wanted anyway.
+    const Tree before = lasting(treeOf(live()));
+    profile().tidy();
+    QVERIFY(isGone());
+    QCOMPARE(namesBeside(), QStringList());
+    QCOMPARE(treeOf(outside), others);
+    // While it is put away, while it comes back, and once it has settled.
+    SealedProfile one = profile();
+    QVERIFY(plant());
+    QCOMPARE(one.putAway().outcome, Outcome::Done);
+    QCOMPARE(treeOf(outside), others);
+    if (isGone()) { QVERIFY(plant()); }
+    QCOMPARE(one.getBack().outcome, Outcome::Done);
+    QCOMPARE(lasting(treeOf(live())), before);
+    QCOMPARE(treeOf(outside), others);
+    if (isGone()) { QVERIFY(plant()); }
+    one.settle();
+    QCOMPARE(treeOf(outside), others);
+    QVERIFY(one.forget());
+    QVERIFY(isGone());
+    QCOMPARE(treeOf(outside), others);
+    QCOMPARE(lasting(treeOf(live())), before);
+}
+
+/** It was put there after ours had cleaned up. */
+void tst_vault_sealed::neverWritesThroughALink()
+{
+    QVERIFY(lay(live(), "mail", true));
+    const Tree before = lasting(treeOf(live()));
+    SealedProfile one = profile();
+    QCOMPARE(one.putAway().outcome, Outcome::Done);
+    const QString outside = m_folder->filePath(u"outside"_s);
+    QVERIFY(QDir().mkpath(outside));
+    bool isPlanted = false;
+    one.reached = [&](Step step) { if (step == Step::Begun) { isPlanted = link(beside(".coming"), outside); } };
+    const Outcome outcome = one.getBack().outcome;
+    if (!isPlanted) { QSKIP("There are no links here."); }
+    QCOMPARE(outcome, Outcome::Failed);
+    QVERIFY(treeOf(outside).isEmpty());
+    startAgain(before);
+}
+
+/** Somebody has moved it to a larger disk. If only the link were put away, all of it would stay readable there. */
+void tst_vault_sealed::aProfileElsewhereStaysThere()
+{
+    const QString outside = m_folder->filePath(u"larger"_s);
+    QVERIFY(lay(outside, "mail", true));
+    const Tree before = treeOf(outside);
+    if (!link(live(), outside)) { QSKIP("There are no links here."); }
+    SealedProfile one = profile();
+    one.tidy();
+    QCOMPARE(one.putAway().outcome, Outcome::Failed);
+    QVERIFY(one.isInTheClear() && !one.needsGettingBack());
+    QCOMPARE(namesBeside(), QStringList());
+    QCOMPARE(treeOf(outside), before);
+    QCOMPARE(one.getBack().outcome, Outcome::Done);
+    QCOMPARE(treeOf(live()), before);
+}
+
+/** Moved there while the app slept. Nothing can be renamed from one disk to the other, and still the app has to wake. */
+void tst_vault_sealed::theProfilesAreOnAnotherDisk()
+{
+#ifdef Q_OS_WIN
+    QSKIP("Not every PC has a second disk.");
+#else
+    const QTemporaryDir other(u"/dev/shm/tst_vault_sealed-XXXXXX"_s);
+    struct stat here {};
+    struct stat there {};
+    if (!other.isValid() || ::stat(QFile::encodeName(m_folder->path()).constData(), &here) != 0
+        || ::stat(QFile::encodeName(other.path()).constData(), &there) != 0 || here.st_dev == there.st_dev)
+    {
+        QSKIP("There is no second disk here.");
+    }
+    QVERIFY(lay(live(), "mail", true));
+    const Tree before = lasting(treeOf(live()));
+    SealedProfile one = profile();
+    QCOMPARE(one.putAway().outcome, Outcome::Done);
+    QVERIFY(QDir().rmdir(m_folder->filePath(u"profiles"_s)) && QFile::link(other.path(), m_folder->filePath(u"profiles"_s)));
+    QVERIFY(write(live(u"History-journal"_s), "rest"));     // Of the browser, after the end.
+    QVERIFY(write(other.filePath(u"mail.coming/Network/Cookies"_s), "half")); // Of a program that was ended.
+    one.tidy();
+    QCOMPARE(one.getBack().outcome, Outcome::Done);
+    QCOMPARE(lasting(treeOf(live())), before);
+    QCOMPARE(QDir(other.path()).entryList(QDir::AllEntries | QDir::NoDotAndDotDot), QStringList { u"mail"_s });
+    // From now on it can't be put away any more, and is used as it is.
+    QCOMPARE(one.putAway().outcome, Outcome::Failed);
+    QVERIFY(one.isInTheClear());
+    QCOMPARE(lasting(treeOf(live())), before);
+    one.settle();
+    startAgain(before);
+#endif
+}
+
+/** A sector that can't be read any more will not come back, and the user has to get on. */
+void tst_vault_sealed::aBrokenDiskIsNoReasonToWait()
+{
+#ifdef Q_OS_WIN
+    QSKIP("There is no such file on Windows.");
+#else
+    const QString broken = u"/proc/self/mem"_s;             // Nothing is at its beginning: EIO, as from a disk.
+    QVERIFY(QFile::link(broken, beside(".sealed")));
+    SealedProfile one = profile();
+    QCOMPARE(one.getBack().outcome, Outcome::Damaged);
+    QVERIFY(one.setAside());
+    QCOMPARE(one.getBack().outcome, Outcome::Done);
+    QCOMPARE(namesBeside(), QStringList { u"mail.damaged"_s });
+#endif
+}
+
+/** Marked by somebody, or by the program that has brought it back from a backup. */
+void tst_vault_sealed::aFileThatMayNotBeWritten()
+{
+    QVERIFY(lay(live(), "mail", true));
+    SealedProfile one = profile();
+    const auto forbid = [](const QString& path) { return QFile::setPermissions(path, QFile::ReadOwner | QFile::ReadUser); };
+    for (const QString& name : { Cookies, u"Preferences"_s, Cached + u'1' }) { QVERIFY(forbid(live(name))); }
+    const Tree before = lasting(treeOf(live()));
+    QCOMPARE(one.putAway().outcome, Outcome::Done);
+    QVERIFY(namesBeside().contains(u"mail.sealed"_s) && !namesBeside().contains(u"mail.rest"_s));
+    QVERIFY(forbid(beside(".sealed")));
+    QCOMPARE(one.getBack().outcome, Outcome::Done);
+    QCOMPARE(lasting(treeOf(live())), before);
+    one.settle();
+    QCOMPARE(namesBeside(), QStringList());
+}
+
+/** It reads each file that is new. Whoever gave up at once would write all of them again, and it would read all of them again. */
+void tst_vault_sealed::waitsForAVirusScanner()
+{
+#ifdef Q_OS_WIN
+    if (isWine()) { QSKIP("Wine renames folders of open files."); }
+    QVERIFY(lay(live(), "mail", true));
+    const Tree before = lasting(treeOf(live()));
+    SealedProfile one = profile();
+    QCOMPARE(one.putAway().outcome, Outcome::Done);
+    std::thread scanner;
+    one.reached = [&](Step step)
+    {
+        if (step != Step::Unpacked) { return; }
+        const disk::Path path = pathOf(beside(".coming")) / pathOf(Cookies);
+        const HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+        if (file == INVALID_HANDLE_VALUE) { return; }
+        scanner = std::thread([file] { Sleep(1500); CloseHandle(file); });
+    };
+    const Outcome outcome = one.getBack().outcome;
+    QVERIFY(scanner.joinable());
+    scanner.join();
+    QCOMPARE(outcome, Outcome::Done);
+    startAgain(before);
+#else
+    QSKIP("Only Windows refuses to rename the folder of an open file.");
 #endif
 }
 

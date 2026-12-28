@@ -6,6 +6,7 @@
  * a private one that this program starts and ends.
  */
 #include "FakeWebView.h"
+#include "Screens.h"
 
 #include "app/Autostart.h"
 #include "app/DesktopMotion.h"
@@ -26,6 +27,7 @@
 #include "ui/ThemeHost.h"
 #include "ui/controls/Text.h"
 #include "ui/window/Messages.h"
+#include "ui/window/WindowHome.h"
 
 #include <QApplication>
 #include <QCheckBox>
@@ -52,6 +54,7 @@
 #include <QTest>
 #include <QThread>
 #include <QTimer>
+#include <QWindow>
 
 #ifdef COMMSHUB_DBUS
 #include <QDBusConnection>
@@ -333,6 +336,11 @@ private:
 
 const QUrl OneHome(u"https://one.example.com/"_s);
 
+WindowHome* homeOf(const QWidget* window)
+{
+    return window->findChild<WindowHome*>(QString(), Qt::FindDirectChildrenOnly);
+}
+
 #ifdef COMMSHUB_DBUS
 /** org.freedesktop.Notifications as a desktop offers it, on a connection of its own. */
 class NotificationServer : public QObject
@@ -562,6 +570,10 @@ private slots:
     void aLateTrayIsUsed();
     void theTitleBarIsOnTheScreen_data();
     void theTitleBarIsOnTheScreen();
+    void aPlaceOnAMissingScreenIsNotForgotten();
+    void startsMaximisedAndCanBeRestored();
+    void aMoveJustBeforeTheEndIsSaved();
+    void noWindowStaysBehindAScreenThatGoes();
     void theEndOfTheSessionEndsTheApp_data();
     void theEndOfTheSessionEndsTheApp();
     void followsTheLoginItem();
@@ -1403,7 +1415,8 @@ void TestAppHub::theTitleBarIsOnTheScreen()
     check(*hub.app->mainWindow());
     if (QTest::currentTestFailed()) { return; }
     const QRect first = hub.app->mainWindow()->geometry();
-    QCOMPARE(hub.app->config().config().mainWindow->bounds, first);
+    if (!system) { QCOMPARE(first, area); }
+    QCOMPARE(hub.app->config().config().mainWindow->bounds, area); // Only the user gives it another one.
     hub.app.reset();
 
     HubOptions options;
@@ -1413,6 +1426,93 @@ void TestAppHub::theTitleBarIsOnTheScreen()
     again.start();
     check(*again.mainWindow());
     QCOMPARE(again.mainWindow()->geometry(), first); // It does not wander.
+}
+
+void TestAppHub::aPlaceOnAMissingScreenIsNotForgotten()
+{
+    const QRect area = QGuiApplication::primaryScreen()->availableGeometry();
+    if (area.width() < 1000) { QSKIP("needs a larger screen"); }
+    const WindowPlacement saved { QRect(5000, 100, 900, 600), false };
+    Fixture hub([&](HubConfig& config) { config.mainWindow = saved; });
+    QTest::qWait(700);
+    QVERIFY(area.contains(hub.app->mainWindow()->geometry()));
+    QCOMPARE(hub.app->mainWindow()->size(), saved.bounds.size());
+    hub.app->saveNow();
+    QCOMPARE(hub.app->config().config().mainWindow, std::optional(saved));
+    hub.app.reset();
+
+    ConfigStore store(hub.folder.path(), {});
+    store.load();
+    QCOMPARE(store.config().mainWindow, std::optional(saved));
+}
+
+void TestAppHub::startsMaximisedAndCanBeRestored()
+{
+    const QRect area = QGuiApplication::primaryScreen()->availableGeometry();
+    if (area.width() < 1200) { QSKIP("needs a larger screen"); }
+    const WindowPlacement saved { QRect(100, 80, 1000, 640), true };
+    Fixture hub([&](HubConfig& config) { config.mainWindow = saved; });
+    MainWindow* const window = hub.app->mainWindow();
+    QTRY_VERIFY(window->isMaximized() && window->width() > saved.bounds.width());
+    QTest::qWait(700);
+    QCOMPARE(hub.app->config().config().mainWindow, std::optional(saved));
+    const auto press = [window](const QString& name)
+    {
+        for (QAbstractButton* button : window->findChildren<QAbstractButton*>())
+        {
+            if (button->accessibleName() == name) { button->click(); return true; }
+        }
+        return false;
+    };
+    QVERIFY(press(u"Restore"_s));
+    QTRY_COMPARE(window->geometry(), saved.bounds);
+    QTRY_VERIFY(!hub.app->config().config().mainWindow->maximized);
+    QVERIFY(press(u"Maximise"_s));
+    QTRY_VERIFY(window->isMaximized() && window->width() > saved.bounds.width());
+    QTRY_COMPARE(hub.app->config().config().mainWindow, std::optional(saved));
+}
+
+void TestAppHub::aMoveJustBeforeTheEndIsSaved()
+{
+    Fixture hub([](HubConfig& config) { config.mainWindow = WindowPlacement { QRect(100, 80, 900, 600), false }; });
+    QTest::qWait(700);
+    hub.app->mainWindow()->setGeometry(160, 120, 920, 610);
+    QTRY_COMPARE(hub.app->mainWindow()->windowHandle()->geometry(), QRect(160, 120, 920, 610));
+    hub.app->saveNow();
+    QCOMPARE(hub.app->config().config().mainWindow, std::optional(WindowPlacement { QRect(160, 120, 920, 610), false }));
+}
+
+void TestAppHub::noWindowStaysBehindAScreenThatGoes()
+{
+    const screens::Screen desk { u"desk"_s, { 0, 0, 1920, 1080 } };
+    const bool canUnplug = screens::set({ desk, { u"side"_s, { 1920, 0, 1920, 1080 } } });
+    Fixture hub;
+    hub.page(u"one"_s)->reportCommit(OneHome);
+    QVERIFY(homeOf(hub.app->mainWindow()));
+    Page* popup = hub.popup(u"one"_s, QUrl(u"https://one.example.com/call"_s));
+    QVERIFY(popup);
+    QVERIFY(homeOf(popup->widget()->window()));
+    // Over a window, and on its own: nobody knows how long a question stays up.
+    hub.ask(u"one"_s, QUrl(u"https://meet.example.org/"_s), Permission::Camera);
+    QTRY_COMPARE(openQuestions().size(), 1);
+    QVERIFY(homeOf(openQuestions().first()));
+    QVERIFY(press(u"Not now"_s));
+    QTRY_COMPARE(openQuestions().size(), 0);
+    hub.app->mainWindow()->hide();
+    hub.app->externalLink(*hub.page(u"one"_s), QUrl(u"zoommtg://zoom.us/join"_s), true);
+    QTRY_COMPARE(openQuestions().size(), 1);
+    QVERIFY(!openQuestions().first()->parentWidget());
+    QPointer<Box> box = openQuestions().first();
+    QVERIFY(homeOf(box));
+    if (canUnplug)
+    {
+        box->move(2500, 300);
+        QTest::qWait(700);
+        screens::set({ desk });
+        QTRY_VERIFY(desk.area.contains(box->windowHandle()->geometry()));
+    }
+    QVERIFY(press(u"Cancel"_s));
+    QTRY_VERIFY(!box);
 }
 
 void TestAppHub::theEndOfTheSessionEndsTheApp_data()

@@ -37,10 +37,10 @@ QRect dockBounds(const QRect& workArea, DockCorner corner, int height, int width
 QRect bubbleBounds(const QRect& workArea, const QRect& dock, DockCorner corner, QSize wanted);
 /** The 18 x 112 handle shown while the dock is collapsed, centred on where a dock of `dockHeight` stands. */
 QRect triggerBounds(const QRect& workArea, DockCorner corner, int dockHeight);
-/** Saved bounds if they mostly lie on a current screen, fitted inside it; else the default, centred on `primary`.
- *  Bounds are those of the area inside the frame, as QWidget::setGeometry() takes them. `titleBar` is what the system draws
- *  above that, 0 when the window draws its own; it fits on the screen too. */
-QRect restoreMain(const std::optional<WindowPlacement>& saved, const QList<QRect>& workAreas, const QRect& primary, int titleBar = TitleBar);
+/** Where the main window belongs: the saved place if a window can have it at all, else the usual size in the middle of the first
+ *  screen. The saved one may lie on a screen that is not there: Home sees to that. Bounds are those of the area inside the
+ *  frame. `titleBar` is what the system draws above that, 0 when the window draws its own. */
+WindowPlacement mainPlace(const std::optional<WindowPlacement>& saved, const QList<QRect>& workAreas, int titleBar = TitleBar);
 /** (0, 0) means the page asked for a size but no place: the window is centred. A side of 0 or less was not asked for. */
 QRect clampPopup(const std::optional<QRect>& wanted, const QRect& workArea);
 /** Where a window of its own above `over` stands: in the middle, a little below the top, and wholly on the screen if it fits. */

@@ -44,6 +44,7 @@ public:
     std::optional<QRect> screensRested(const WindowPlacement& now, bool movable, const QList<ScreenArea>& screens);
 
     const std::optional<WindowPlacement>& place() const { return m_place; }
+    void setTitleBar(int titleBar) { m_titleBar = titleBar; } ///< The user can change who draws it.
 
 private:
     bool isThere(const QList<ScreenArea>& screens) const;

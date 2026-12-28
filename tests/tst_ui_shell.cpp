@@ -1143,12 +1143,6 @@ private slots:
         QVERIFY(!shell.window->close());
         QCOMPARE(closes.size(), 1);
         QVERIFY(shell.window->isVisible());
-
-        QSignalSpy places(shell.window.get(), &MainWindow::placementChanged);
-        for (int step = 0; step < 20; ++step) { shell.window->resize(1000 + step, 700); }
-        QTRY_COMPARE(places.size(), 1); // once, after the last change
-        QCOMPARE(places.first().at(0).toRect().size(), QSize(1019, 700));
-        QCOMPARE(places.first().at(1).toBool(), false);
     }
 
     void aButtonMayDestroyItsWindow()

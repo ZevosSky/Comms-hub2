@@ -72,7 +72,6 @@ public:
 signals:
     void sidebarToggled(bool open);
     void closeRequested();                    ///< The window ignores the close; the app decides to hide or quit.
-    void placementChanged(const QRect& normalGeometry, bool maximized); ///< Debounced.
 
 protected:
     using QWidget::QWidget;

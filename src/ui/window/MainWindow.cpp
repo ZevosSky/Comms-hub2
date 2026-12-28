@@ -19,7 +19,6 @@
 #include <QCloseEvent>
 #include <QMouseEvent>
 #include <QPainter>
-#include <QTimer>
 
 #include <utility>
 
@@ -29,7 +28,6 @@ namespace hub
 namespace
 {
 
-constexpr int PlacementDelayMs = 400;
 constexpr int NarrowWidth = 1000;                           // Below it, at a text size of 100 %, the panel starts closed and its state is not saved.
 
 QVector<panel::Option> themeOptions()
@@ -64,17 +62,6 @@ public:
         {
             m_frameRefused = true;
             QMetaObject::invokeMethod(this, [this] { useOwnFrame(); }, Qt::QueuedConnection);
-        });
-
-        m_placementTimer.setSingleShot(true);
-        m_placementTimer.setInterval(PlacementDelayMs);
-        connect(&m_placementTimer, &QTimer::timeout, this, [this]
-        {
-            // Minimised and full-screen bounds are not what the user wants back next launch.
-            if (isVisible() && !isMinimized() && !isFullScreen())
-            {
-                emit placementChanged(isMaximized() ? normalGeometry() : geometry(), isMaximized());
-            }
         });
     }
 
@@ -168,23 +155,12 @@ protected:
         syncPanel();
         place();
         m_frame->place();                                   // Its grips lie along the edges, which have moved.
-        m_placementTimer.start();
-    }
-
-    void moveEvent(QMoveEvent* event) override
-    {
-        MainWindow::moveEvent(event);
-        m_placementTimer.start();
     }
 
     void changeEvent(QEvent* event) override
     {
         MainWindow::changeEvent(event);
-        if (event->type() == QEvent::WindowStateChange)
-        {
-            m_placementTimer.start();
-            m_frame->place();
-        }
+        if (event->type() == QEvent::WindowStateChange) { m_frame->place(); }
         if (event->type() == QEvent::WindowStateChange || event->type() == QEvent::ActivationChange) { renderTitle(); }
     }
 
@@ -413,7 +389,6 @@ private:
 
     HubActions& m_actions;
     HubSnapshot m_snapshot;                                 ///< Implicitly shared with the caller's copy.
-    QTimer m_placementTimer { this };                       ///< Runs only after the window moved, was resized or changed state.
     std::unique_ptr<TitleBarView> m_title;                  ///< The theme's views.
     std::unique_ptr<RailView> m_rail;
     std::unique_ptr<PanelView> m_panel;                     ///< Exists while the panel is open or on its way out.

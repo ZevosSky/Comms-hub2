@@ -811,6 +811,7 @@ private slots:
     void switchesToTheDockAndBack_data();
     void switchesToTheDockAndBack();
     void asksBeforeItRestartsForTheDock();
+    void doesNotAskTwiceForARestartThatDidNotHelp();
     void theDockStepsAsideForAPageInFullScreen();
     void whoAsksForTheDockGetsIt();
     void theDockTakesNoKeyboardByItself();
@@ -4152,6 +4153,27 @@ void TestAppHub::asksBeforeItRestartsForTheDock()
     QCOMPARE(savedWindowMode(hub.folder.path()), WindowMode::Dock); // On the disk before the program ends.
     QCOMPARE(hub.quits, 0);
     Fixture::settle();
+}
+
+/** Without Qt's part for X11, or with an X server that does not work, the restart ends on Wayland again. */
+void TestAppHub::doesNotAskTwiceForARestartThatDidNotHelp()
+{
+    Fixture hub([](HubConfig& config) { config.settings.windowMode = WindowMode::Dock; }, false, false, [](HubOptions& options)
+    {
+        options.dockStage = [](ScreenWatch&, QString* problem) { *problem = u"No place for it."_s; return std::unique_ptr<DockStage>(); };
+        options.dockPlatform = [] { return "xcb"_ba; };
+    });
+    int restarts = 0;
+    connect(hub.app.get(), &HubApp::restartRequested, hub.app.get(), [&] { ++restarts; });
+    QVERIFY(hub.app->mainWindow() && hub.app->mainWindow()->isVisible());
+    QVERIFY(!hub.app->snapshot().dockSupported);
+    QVERIFY(hub.app->snapshot().dockUnavailableReason.contains(u"X11 did not start"_s));
+    QVERIFY(hub.app->snapshot().dockNote.isEmpty());
+    hub.app->enterDockMode();
+    Fixture::settle();
+    QVERIFY(openQuestions().isEmpty());
+    QCOMPARE(restarts, 0);
+    QCOMPARE(hub.message(), hub.app->snapshot().dockUnavailableReason);
 }
 
 void TestAppHub::theDockStepsAsideForAPageInFullScreen()

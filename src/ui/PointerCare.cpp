@@ -40,6 +40,11 @@ bool PointerCare::eventFilter(QObject* watched, QEvent* event)
     }
     switch (event->type())
     {
+    case QEvent::Enter:
+    case QEvent::Leave:
+        // Qt has it painted anew with an event of its own for this, which does not come while a menu is open.
+        if (auto* const widget = qobject_cast<QWidget*>(watched); widget && widget->testAttribute(Qt::WA_Hover)) { widget->update(); }
+        break;
     case QEvent::Hide:
     case QEvent::Show:                                      // What was pressed quickly after it had gone.
     case QEvent::WindowBlocked:

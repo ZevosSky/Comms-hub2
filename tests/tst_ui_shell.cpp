@@ -3,6 +3,7 @@
  * @brief The main window, driven with the mouse and the keyboard against a fake application.
  */
 #include "ui/Format.h"
+#include "ui/controls/Scroll.h"
 #include "ui/controls/Text.h"
 #include "ui/controls/WordChoice.h"
 #include "ui/dialogs/ServiceDialog.h"
@@ -1199,6 +1200,40 @@ private slots:
         one.move(100, 50);
         settle();
         QVERIFY(!one.underMouse());
+    }
+
+    /** The thin bar of a list is there while the pointer is in the list. It goes to a menu that has just opened. */
+    void whatIsLeftForAMenuIsPaintedAnew()
+    {
+        QWidget window;
+        window.resize(300, 300);
+        auto* content = new QWidget;
+        content->setMinimumHeight(900);
+        QuietScroll list(content, true, &window);
+        list.setGeometry(0, 0, 200, 300);
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        QCursor::setPos(window.mapToGlobal(QPoint(100, 100)));
+        QTest::mouseMove(window.windowHandle(), QPoint(100, 100));
+        QTRY_VERIFY(list.underMouse());
+        settle();
+
+        struct Painted : QObject
+        {
+            int times = 0;
+            bool eventFilter(QObject*, QEvent* event) override
+            {
+                if (event->type() == QEvent::Paint) { ++times; }
+                return false;
+            }
+        } bar;
+        list.verticalScrollBar()->installEventFilter(&bar);
+        QMenu menu;
+        menu.addAction(QStringLiteral("One"));
+        menu.popup(window.mapToGlobal(QPoint(220, 100)));
+        QTRY_VERIFY(!list.underMouse());
+        QTRY_VERIFY(bar.times > 0);
+        QVERIFY(menu.isVisible());
     }
 
     /** The next message comes to the place of the one that was answered, on the same button. */

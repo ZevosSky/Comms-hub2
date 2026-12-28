@@ -5,6 +5,7 @@
  * Qt looks where the pointer is when the pointer moves. A row that slides away from it keeps looking as if it were there, and
  * the one that came does not know. And a button whose window goes away or is stopped by a question never hears of the
  * release, and still looks pressed when the window is back. Nor does every system say that the pointer has left such a window.
+ * And what the pointer leaves for an open menu is not painted anew.
  */
 #pragma once
 

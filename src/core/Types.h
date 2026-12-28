@@ -78,6 +78,9 @@ struct Settings
     bool toldOfOpenFolder = false; ///< That others may get at the data folder, see AppPaths::prepare().
     bool installUpdates = true;   ///< By themselves, where this copy can do that.
     QString lastVersion {};       ///< Of the program, when it ran last. Another one means that there is something to tell.
+    QString readyUpdate {};       ///< The last version of which the user has heard that it is ready.
+    QString triedUpdate {};       ///< See UpdateTroubles in Updater.h, for these two.
+    QString alteredUpdate {};
     bool operator==(const Settings&) const = default;
 };
 

@@ -47,6 +47,22 @@ void HubApp::startUpdates()
     parts.mayFetch = [this](std::function<void()> then) { whenNobodyShares(std::move(then)); };
     m_updates = std::make_unique<Updater>(std::move(parts));
     connect(m_updates.get(), &Updater::changed, this, &HubApp::onUpdateChanged);
+    connect(m_updates.get(), &Updater::troubled, this, [this](const UpdateTroubles& troubles)
+    {
+        m_config->update([&](HubConfig& config)
+        {
+            config.settings.triedUpdate = troubles.tried;
+            config.settings.alteredUpdate = troubles.altered;
+        });
+    });
+}
+
+void HubApp::recallUpdates()
+{
+    const Settings& settings = m_config->config().settings;
+    m_updates->setTroubles({ settings.triedUpdate, settings.alteredUpdate });
+    m_updates->setByItself(settings.installUpdates);
+    m_alteredTold = settings.alteredUpdate;
 }
 
 void HubApp::whenNobodyShares(std::function<void()> then)
@@ -72,9 +88,11 @@ void HubApp::onUpdateChanged()
     const QString ready = m_updates->ready();
     if (m_tray) { m_tray->setReadyVersion(ready); }
     const bool isBusy = info.status == UpdateInfo::Status::Fetching || info.status == UpdateInfo::Status::Installing;
-    if (!ready.isEmpty() && std::exchange(m_readyTold, ready) != ready)
+    if (!ready.isEmpty() && (m_installAsked || m_config->config().settings.readyUpdate != ready))
     {
         m_updateAsked = m_installAsked = false;             // This is the answer.
+        // Also not once more in the next start. That one takes it, unless another copy runs, and then a restart would not help.
+        m_config->update([&](HubConfig& config) { config.settings.readyUpdate = ready; });
         tellReady();
     }
     else if (!isBusy && std::exchange(m_installAsked, false))
@@ -169,13 +187,17 @@ void HubApp::installUpdate()
 
 void HubApp::restartForUpdate()
 {
-    const QString ready = m_updates->ready();
-    if (m_closing || ready.isEmpty()) { return; }
+    if (m_closing || m_updates->ready().isEmpty()) { return; }
     m_news.reset();
-    // Asked first: the question may bring the window back, and that is not how the user had left it.
-    const bool isHidden = dockMode() ? !m_dock : !m_main || !m_main->isVisible();
-    askIfBusy({ .question = u"Restart Comms Hub?"_s, .button = u"Restart"_s, .pages = everyPage(), .downloads = m_running.size(), .fromAnywhere = true,
-                .then = [this, isHidden]() { m_updates->finish([this, isHidden]() { leaveNow([this, isHidden]() { emit restartRequested(isHidden); }); }); } });
+    // A package first, since the password and the package manager can take minutes. What the user writes meanwhile is asked for as well.
+    m_updates->finish([this]()
+    {
+        if (m_closing) { return; }
+        // Before the question: that may bring the window back, and then it is not as the user had left it.
+        const bool isHidden = dockMode() ? !m_dock : !m_main || !m_main->isVisible();
+        askIfBusy({ .question = u"Restart Comms Hub?"_s, .button = u"Restart"_s, .pages = everyPage(), .downloads = m_running.size(), .fromAnywhere = true,
+                    .then = [this, isHidden]() { leaveNow([this, isHidden]() { emit restartRequested(isHidden); }); } });
+    });
 }
 
 } // namespace hub

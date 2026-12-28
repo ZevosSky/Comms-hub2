@@ -131,7 +131,9 @@ public:
         QString finishProblem;
         bool cancels = false;
         bool byItself = true;
+        bool isOnTrial = false;
         std::atomic_bool waits = false;                     ///< prepare() goes on until it is told to stop.
+        std::atomic_bool isStopped = false;
     };
     explicit FakeWay(std::shared_ptr<Log> log) : m_log(std::move(log)) {}
 
@@ -139,6 +141,7 @@ public:
     qint64 maxBytes() const override { return 1024 * 1024; }
     bool isByItself() const override { return m_log->byItself; }
     bool refuses(const QString& version) const override { return version == m_log->refused; }
+    bool isOnTrial() const override { return m_log->isOnTrial; }
     QString prepared() const override { return m_log->prepared; }
     QString open(const QString& version, const QByteArray& proof) override
     {
@@ -152,7 +155,7 @@ public:
     QString prepare(const QString& version, const QByteArray& sha, const std::atomic_bool& stop, bool& isWrong) override
     {
         while (m_log->waits && !stop) { QThread::msleep(5); }
-        if (stop) { return u"stopped"_s; }
+        if (stop) { m_log->isStopped = true; return u"stopped"_s; }
         m_log->written = m_buffer.data();
         isWrong = sha256(m_buffer.data()) != sha;
         if (isWrong) { return u"wrong"_s; }
@@ -161,7 +164,12 @@ public:
     }
     void close() override { m_buffer.close(); }
     void drop() override { m_log->calls.append(u"drop"_s); m_log->prepared.clear(); }
-    QString finish(const std::atomic_bool&, bool& isCancelled) override { isCancelled = m_log->cancels; return m_log->finishProblem; }
+    QString finish(const std::atomic_bool&, bool& isCancelled) override
+    {
+        m_log->calls.append(u"finish"_s);
+        isCancelled = m_log->cancels;
+        return m_log->finishProblem;
+    }
 
 private:
     std::shared_ptr<Log> m_log;
@@ -179,6 +187,7 @@ struct Bench
     QDateTime now = QDateTime::currentDateTimeUtc();
     update::Proof proof;
     bool isQuiet = true;
+    UpdateTroubles troubles;                                ///< As the settings keep them from one start to the next.
     std::unique_ptr<Updater> updater;
 
     Bench()
@@ -222,7 +231,10 @@ struct Bench
             return bundle == "the proof of " + wanted.toLatin1() ? proof : update::Proof();
         };
         parts.mayFetch = [this](const std::function<void()>& then) { if (isQuiet) { then(); } };
+        parts.trialPauseMs = 20;
         updater = std::make_unique<Updater>(std::move(parts));
+        updater->setTroubles(troubles);
+        QObject::connect(updater.get(), &Updater::troubled, updater.get(), [this](const UpdateTroubles& found) { troubles = found; });
         updater->setByItself(byItself);
     }
 
@@ -581,11 +593,33 @@ private slots:
         bench.start();
         bench.updater->check();
         QTRY_COMPARE(bench.status(), Status::Installing);
+        // An installer that is under way goes on alone, so it is waited for. Otherwise the version would come after all.
+        bench.updater->setByItself(false);
+        QTest::qWait(50);
+        QVERIFY(!bench.log->isStopped);
+        bench.log->waits = false;
+        QTRY_COMPARE(bench.status(), Status::Available);
+        QVERIFY(bench.log->calls.contains(u"drop"_s) && bench.log->prepared.isEmpty());
+
+        bench.log->waits = true;                            // And on again before it was done.
+        bench.updater->setByItself(true);
+        QTRY_COMPARE(bench.status(), Status::Installing);
+        bench.updater->setByItself(false);
+        bench.updater->setByItself(true);
+        bench.log->waits = false;
+        QTRY_COMPARE(bench.status(), Status::Ready);
+    }
+
+    void switchedOffWhileItComes()
+    {
+        Bench bench;
+        bench.server.answers[u"/download/v9.1.0/proof.json"_s].fault = Server::Answer::Fault::Silent;
+        bench.start();
+        bench.updater->check();
+        QTRY_COMPARE(bench.status(), Status::Fetching);
         bench.updater->setByItself(false);
         QCOMPARE(bench.status(), Status::Available);
-        QTest::qWait(100);
-        QCOMPARE(bench.status(), Status::Available);
-        QVERIFY(bench.log->prepared.isEmpty());
+        QVERIFY(bench.updater->info().canInstall);
     }
 
     void notInTheMiddleOfACall()
@@ -607,6 +641,60 @@ private slots:
         bench.publish(u"1.0.0"_s, bench.now.addDays(-9));   // "Latest" is the one before again.
         QCOMPARE(bench.check(), Status::UpToDate);
         QVERIFY(bench.log->calls.contains(u"drop"_s) && bench.updater->ready().isEmpty());
+    }
+
+    void aReleaseThatIsTakenBackForOneInBetween()
+    {
+        Bench bench;
+        bench.publish(u"9.2.0"_s, bench.now.addDays(-2));
+        bench.start();
+        QCOMPARE(bench.check(), Status::Ready);
+        bench.publish(u"9.1.0"_s, bench.now);               // Too young to come by itself.
+        QCOMPARE(bench.check(), Status::Available);
+        QVERIFY(bench.log->prepared.isEmpty());             // The next start would have brought 9.2.0 all the same.
+        QCOMPARE(bench.updater->info().latestVersion, u"9.1.0"_s);
+        QCOMPARE(bench.install(), Status::Ready);
+        QCOMPARE(bench.updater->ready(), u"9.1.0"_s);
+    }
+
+    void aReleaseThatIsTakenBackWhileItIsPrepared()
+    {
+        Bench bench;
+        bench.log->waits = true;
+        bench.start();
+        bench.updater->check();
+        QTRY_COMPARE(bench.status(), Status::Installing);
+        bench.publish(u"1.0.0"_s, bench.now.addDays(-9));
+        bench.updater->check();
+        QTRY_COMPARE(bench.server.requests.last(), u"/latest"_s);
+        QTest::qWait(50);
+        bench.log->waits = false;
+        QTRY_COMPARE(bench.status(), Status::UpToDate);
+        QVERIFY(bench.log->prepared.isEmpty() && bench.updater->ready().isEmpty());
+    }
+
+    void saysThatItCouldNotAsk()
+    {
+        Bench bench;
+        bench.publish(QString::fromLatin1(version()), bench.now.addDays(-9));
+        bench.start();
+        QCOMPARE(bench.check(), Status::UpToDate);
+        bench.server.answers.remove(u"/latest"_s);
+        QCOMPARE(bench.check(), Status::Failed);            // Not "up to date" from yesterday.
+        QVERIFY(!bench.updater->info().message.isEmpty());
+        bench.answerLatest();
+        QCOMPARE(bench.check(), Status::UpToDate);
+    }
+
+    void notWhileThisOneIsNewItself()
+    {
+        Bench bench;
+        bench.log->isOnTrial = true;
+        bench.start();
+        QCOMPARE(bench.check(), Status::Available);
+        QCOMPARE(bench.fetched(), 0);                       // open() would clear away the only way back.
+        bench.log->isOnTrial = false;
+        QTRY_COMPARE(bench.status(), Status::Ready);        // Without another check.
     }
 
     void aNewerOneTakesItsPlace()
@@ -644,6 +732,34 @@ private slots:
         QCOMPARE(bench.check(), Status::InstallFailed);
         QCOMPARE(bench.fetched(), sofar);
         QVERIFY(!bench.updater->releasePage().isEmpty());
+
+        bench.start();                                      // Nor after the next start of the program, but on a click.
+        QCOMPARE(bench.check(), Status::Available);
+        QCOMPARE(bench.fetched(), sofar);
+        QVERIFY(bench.updater->info().canInstall);
+        bench.log->prepareProblem.clear();
+        QCOMPARE(bench.install(), Status::Ready);
+
+        bench.log->prepared.clear();
+        bench.publish(u"9.2.0"_s, bench.now.addDays(-2));
+        bench.start();
+        QCOMPARE(bench.check(), Status::Ready);
+    }
+
+    void whatIsAlteredStaysAltered()
+    {
+        Bench bench;
+        bench.server.answers[u"/download/v9.1.0/"_s + update::fileName(update::Package::Archive, u"9.1.0"_s)].body = "something else";
+        bench.start();
+        QCOMPARE(bench.check(), Status::Altered);
+        const qsizetype sofar = bench.fetched();
+        bench.start();
+        QCOMPARE(bench.check(), Status::Altered);
+        QVERIFY(!bench.updater->info().canInstall);
+        QCOMPARE(bench.install(), Status::Altered);
+        QCOMPARE(bench.fetched(), sofar);
+        bench.publish(u"9.2.0"_s, bench.now.addDays(-2));
+        QCOMPARE(bench.check(), Status::Ready);
     }
 
     void aPackageIsOnlyInstalledOnAClick()
@@ -669,8 +785,16 @@ private slots:
         QCOMPARE(finish(), Status::Ready);
         QVERIFY(!isGoingOn);
         bench.log->cancels = false;
+        QCOMPARE(finish(), Status::Ready);
+        QVERIFY(isGoingOn && bench.updater->info().isInstalled);
+
+        // The user has something to finish before the restart. That one asks for no password any more, and no check gets in its way.
+        const qsizetype asked = bench.log->calls.count(u"finish"_s);
+        QCOMPARE(bench.check(), Status::Ready);
+        isGoingOn = false;
         bench.updater->finish([&]() { isGoingOn = true; });
-        QTRY_VERIFY(isGoingOn);
+        QVERIFY(isGoingOn);
+        QCOMPARE(bench.log->calls.count(u"finish"_s), asked);
     }
 
     void aPackageThatIsRefused()
@@ -750,6 +874,10 @@ private slots:
         QCOMPARE(way.prepared(), u"9.1.0"_s);
         const update::State state = update::readState(copy().hidden);
         QCOMPARE(state, (update::State { "9.1.0", version(), {}, {}, {}, 0 }));
+        update::changeState(copy().root, [](update::State& now) { now.failed = "9.1.0"; return true; });
+        QCOMPARE(way.prepared(), QString());                // The next start would not take it.
+        std::filesystem::remove(copy().root / update::StateFile);
+        std::filesystem::remove(copy().root / "state.lock");
         QVERIFY(!update::hasForeignFiles(copy().hidden));
         QCOMPARE(QDir(m_folder->path()).entryList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot),
                  (QStringList { u".comms-hub-native.update"_s, u"comms-hub-native"_s }));
@@ -797,8 +925,48 @@ private slots:
         QFETCH(const QByteArray, program);
         ArchiveWay way(copy());
         QVERIFY(!run(way, archive(program)).isEmpty());
-        QVERIFY(way.prepared().isEmpty() && update::readState(copy().hidden).current.empty());
+        QVERIFY(way.prepared().isEmpty());
+        QVERIFY(!std::filesystem::exists(copy().hidden));   // Three hundred megabytes, maybe on a disk that is full.
         QCOMPARE(run(way, archive()), QString());
+    }
+
+    void endedInTheMiddleOfTheList()
+    {
+        // It is the first file of an archive, and by it the rest is cleared away.
+        ArchiveWay way(copy());
+        QCOMPARE(run(way, archive()), QString());
+        const QString hidden = QString::fromStdString(copy().hidden.string());
+        const QByteArray whole = read(hidden + u"/files.txt"_s);
+        for (const qsizetype length : { qsizetype(0), qsizetype(70), whole.indexOf('\n') + 1 })
+        {
+            QVERIFY(QDir(hidden).removeRecursively());
+            write(hidden + u"/files.txt"_s, whole.first(length));
+            QFile::setPermissions(hidden, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+            QCOMPARE(run(way, archive()), QString());
+        }
+        way.drop();
+        write(hidden + u"/files.txt"_s, "a list");           // Somebody else's, and there is more.
+        write(hidden + u"/mine.txt"_s, "the user's");
+        QFile::setPermissions(hidden, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+        QVERIFY(!run(way, archive()).isEmpty());
+        QCOMPARE(read(hidden + u"/files.txt"_s), QByteArray("a list"));
+    }
+
+    void keepsTheWayBack()
+    {
+        ArchiveWay way(copy());
+        QCOMPARE(run(way, archive()), QString());
+        update::replaceText(copy().hidden / update::StateFile, "current 1.9.0\n");
+        update::replaceText(copy().root / update::StateFile, "current 2.0.0\nbefore 1.9.0\ntries 1\n");
+        QVERIFY(way.isOnTrial());
+        QVERIFY(!way.open(u"9.1.0"_s, {}).isEmpty());
+        way.tidy();
+        way.drop();
+        QCOMPARE(update::readState(copy().hidden).current, std::string("1.9.0"));
+        QVERIFY(std::filesystem::exists(copy().hidden / "bin/comms-hub"));
+        update::replaceText(copy().root / update::StateFile, "current 2.0.0\nbefore 1.9.0\n");
+        way.tidy();
+        QVERIFY(!std::filesystem::exists(copy().hidden));
     }
 
     void aDamagedArchive()

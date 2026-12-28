@@ -27,6 +27,7 @@ public:
     update::Package package() const override { return update::Package::Archive; }
     qint64 maxBytes() const override { return 500LL * 1024 * 1024; }
     bool refuses(const QString& version) const override;
+    bool isOnTrial() const override;
     QString prepared() const override;
     QString open(const QString& version, const QByteArray& proof) override;
     QIODevice* file() override { return &m_file; }
@@ -38,6 +39,7 @@ public:
 
 private:
     bool clear() const;
+    QString unpack(const QString& version, const QByteArray& sha256, const std::atomic_bool& stop, bool& isWrong);
 
     update::Copy m_copy;
     QFile m_file;                                           ///< Has no name, so nobody can open it.

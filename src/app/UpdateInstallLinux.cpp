@@ -110,12 +110,17 @@ bool ArchiveWay::refuses(const QString& version) const
     return update::readState(m_copy.root).refuses(version.toStdString());
 }
 
+bool ArchiveWay::isOnTrial() const
+{
+    return update::readState(m_copy.root).isOnTrial();
+}
+
 QString ArchiveWay::prepared() const
 {
     if (!update::isPrivateFolder(m_copy.hidden)) { return {}; }
     const update::State state = update::readState(m_copy.hidden);
     const bool isPrepared = state.tries == 0 && state.before == version() && update::isVersion(state.current)
-        && update::compareNumbers(state.current, version()) > 0;
+        && update::compareNumbers(state.current, version()) > 0 && !update::readState(m_copy.root).refuses(state.current);
     return isPrepared ? QString::fromStdString(state.current) : QString();
 }
 
@@ -126,12 +131,19 @@ bool ArchiveWay::clear() const
     if (!std::filesystem::exists(std::filesystem::symlink_status(m_copy.hidden, error))) { return true; }
     if (!update::isPrivateFolder(m_copy.hidden)) { return false; }
     std::filesystem::remove(m_copy.hidden / update::StateFile, error); // From here on it does not count.
-    return update::removeVersion(m_copy.hidden, programName()) || ::rmdir(m_copy.hidden.c_str()) == 0;
+    if (update::removeVersion(m_copy.hidden, programName())) { return true; }
+    // The list is the first file of an archive. Ended in the middle of that one, there is nothing else yet.
+    const update::Path list = m_copy.hidden / update::ListFile;
+    const bool isAlone = !std::filesystem::is_symlink(list, error)
+        && std::distance(std::filesystem::directory_iterator(m_copy.hidden, error), std::filesystem::directory_iterator()) == 1;
+    if (isAlone && !update::readList(list)) { std::filesystem::remove(list, error); }
+    return ::rmdir(m_copy.hidden.c_str()) == 0;
 }
 
 QString ArchiveWay::open(const QString&, const QByteArray&)
 {
     if (!isPossible(m_copy)) { return u"The folder of the program is not one that it can replace."_s; }
+    if (isOnTrial()) { return u"This version has only just come. Try again in a minute."_s; }
     if (!clear() || ::mkdir(m_copy.hidden.c_str(), 0700) != 0) { return u"The folder beside the program's cannot be written."_s; }
     // Not every disk can exchange two folders, and only the next start would find out.
     const update::Path other = m_copy.hidden.string() + ".try";
@@ -143,6 +155,15 @@ QString ArchiveWay::open(const QString&, const QByteArray&)
 }
 
 QString ArchiveWay::prepare(const QString& version, const QByteArray& sha256, const std::atomic_bool& stop, bool& isWrong)
+{
+    const QString problem = unpack(version, sha256, stop, isWrong);
+    if (problem.isEmpty() || stop) { return problem; }      // The program is ending, and tidy() comes later.
+    m_file.close();
+    clear();                                                // The disk may be full because of it.
+    return problem;
+}
+
+QString ArchiveWay::unpack(const QString& version, const QByteArray& sha256, const std::atomic_bool& stop, bool& isWrong)
 {
     const QString notUnpacked = u"It could not be unpacked."_s;
     if (!m_file.flush() || !m_file.seek(0)) { return notUnpacked; }
@@ -189,7 +210,7 @@ void ArchiveWay::drop()
 
 void ArchiveWay::tidy()
 {
-    if (prepared().isEmpty() && isPossible(m_copy)) { clear(); }
+    if (prepared().isEmpty() && !isOnTrial() && isPossible(m_copy)) { clear(); }
 }
 
 // ------------------------------------------------------------------------------------------------------ the packages

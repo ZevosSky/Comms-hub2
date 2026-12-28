@@ -199,6 +199,9 @@ private slots:
         config.settings.toldOfOpenFolder = true;
         config.settings.installUpdates = false;
         config.settings.lastVersion = u"2.0.0"_s;
+        config.settings.readyUpdate = u"2.0.5"_s;
+        config.settings.triedUpdate = u"2.1.0"_s;
+        config.settings.alteredUpdate = u"2.2.0"_s;
         config.permissions[u"gmail"_s][u"https://meet.google.com"_s] = { { u"camera"_s, true }, { u"microphone"_s, false } };
 
         const QJsonObject json = configToJson(config);

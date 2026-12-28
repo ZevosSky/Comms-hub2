@@ -93,7 +93,8 @@ void Updater::checkIfDue(qint64 everyMs)
 
 bool Updater::canInstall(const QString& version) const
 {
-    return m_parts.way && !version.isEmpty() && !m_givenUp.contains(version) && !m_parts.way->refuses(version);
+    return m_parts.way && !version.isEmpty() && !m_givenUp.contains(version) && !isAltered(version)
+        && !m_parts.way->refuses(version);
 }
 
 void Updater::show(UpdateInfo::Status status, const QString& message)
@@ -102,46 +103,63 @@ void Updater::show(UpdateInfo::Status status, const QString& message)
     m_info.message = message;
     m_info.canInstall = canInstall(m_release.installable);
     m_info.isByItself = canByItself();
+    m_info.isInstalled = m_isInstalled;
     emit changed();
+}
+
+bool Updater::throwAway()
+{
+    if (m_step == Step::Prepare)
+    {
+        // An installer that is under way cannot be stopped half way: it would go on alone, and the version would come after all.
+        m_isUnwanted = true;
+        return false;
+    }
+    m_fetch.cancel();
+    m_step = Step::None;
+    if (m_parts.way) { m_parts.way->close(); m_parts.way->drop(); }
+    return true;
 }
 
 void Updater::checked()
 {
     const ReleaseAnswer& answer = m_checker.answer();
     const UpdateInfo::Status status = answer.info.status;
-    const bool isBusy = m_step != Step::None;
+    const QString& latest = answer.info.latestVersion;
     if (status == UpdateInfo::Status::Checking || status == UpdateInfo::Status::Failed)
     {
         // What is known to be out stays known, and another look must not hide it.
-        if (!isBusy && m_info.latestVersion.isEmpty()) { show(status, answer.info.message); }
+        const bool knowsNewer = compareVersions(m_info.latestVersion, QString::fromLatin1(version())) > 0;
+        if (m_step == Step::None && !knowsNewer) { show(status, answer.info.message); }
         else if (status == UpdateInfo::Status::Failed) { emit changed(); }
         return;
     }
     m_page = answer.page;
-    if (status == UpdateInfo::Status::UpToDate)
+    // The release has been taken back, maybe for one in between. What has not run yet is not going to.
+    const bool isTakenBack = status == UpdateInfo::Status::UpToDate || compareVersions(m_info.latestVersion, latest) > 0;
+    if (isTakenBack && m_step != Step::Finish && !m_isInstalled && throwAway())
     {
-        // The release has been taken back. What has not run yet is not going to.
-        if (m_step == Step::Finish) { return; }
-        m_fetch.cancel();
-        joinAside();
-        m_step = Step::None;
-        if (m_parts.way) { m_parts.way->close(); m_parts.way->drop(); }
+        m_info = {};
         m_release = {};
-        m_info = answer.info;
+    }
+    if (m_step != Step::None) { emit changed(); return; }
+    if (status == UpdateInfo::Status::UpToDate && !m_isInstalled)
+    {
+        m_info.latestVersion = latest;
         show(status);
         return;
     }
-    if (isBusy) { emit changed(); return; }
-    const bool isSame = m_info.latestVersion == answer.info.latestVersion;
+    if (m_isInstalled && compareVersions(latest, m_info.latestVersion) <= 0) { emit changed(); return; }
+    const bool isSame = m_info.latestVersion == latest;
     m_release = answer;
-    // Ready, altered or given up: the same as before the check.
-    const bool isSettled = m_info.status == UpdateInfo::Status::Ready || m_info.status == UpdateInfo::Status::Altered
-        || m_info.status == UpdateInfo::Status::InstallFailed;
+    // Ready or given up: the same as before the check.
+    const bool isSettled = m_info.status == UpdateInfo::Status::Ready || m_info.status == UpdateInfo::Status::InstallFailed;
     if (isSame && isSettled) { show(m_info.status, m_info.message); }
     else
     {
-        m_info.latestVersion = answer.info.latestVersion;
-        show(UpdateInfo::Status::Available);
+        m_isInstalled = false;
+        m_info.latestVersion = latest;
+        show(isAltered(m_release.installable) ? UpdateInfo::Status::Altered : UpdateInfo::Status::Available);
     }
     consider();
 }
@@ -150,7 +168,12 @@ void Updater::consider()
 {
     const QString version = m_release.installable;
     if (m_step != Step::None || m_info.status != UpdateInfo::Status::Available || !m_byItself || !canByItself() || !canInstall(version)) { return; }
-    if (m_tried.contains(version) || costsMoney()) { return; }
+    if (version == m_troubles.tried || costsMoney()) { return; }
+    if (m_parts.way->isOnTrial())
+    {
+        QTimer::singleShot(m_parts.trialPauseMs, this, &Updater::consider);
+        return;
+    }
     // By GitHub's clock on both sides. The proof has a later time in it, and that one counts in the end.
     if (!m_release.askedAt.isValid() || m_release.publishedAt.msecsTo(m_release.askedAt) < m_parts.restMs) { return; }
     const auto now = [this, version]()
@@ -171,18 +194,22 @@ void Updater::install()
     begin();
 }
 
+void Updater::setTroubles(const UpdateTroubles& troubles)
+{
+    m_troubles = troubles;
+}
+
 void Updater::setByItself(bool on)
 {
     if (std::exchange(m_byItself, on) == on) { return; }
-    if (on) { consider(); return; }
-    if (m_isWanted || !canByItself() || m_step == Step::Finish) { return; }
-    m_fetch.cancel();
-    joinAside();
-    m_step = Step::None;
-    m_parts.way->close();
-    m_parts.way->drop();
-    const bool wasOnItsWay = m_info.status == UpdateInfo::Status::Fetching || m_info.status == UpdateInfo::Status::Installing
-        || m_info.status == UpdateInfo::Status::Ready;
+    if (on)
+    {
+        m_isUnwanted = false;
+        consider();
+        return;
+    }
+    if (m_isWanted || !canByItself() || !throwAway()) { return; }
+    const bool wasOnItsWay = m_info.status == UpdateInfo::Status::Fetching || m_info.status == UpdateInfo::Status::Ready;
     if (wasOnItsWay) { show(UpdateInfo::Status::Available); }
 }
 
@@ -190,6 +217,7 @@ void Updater::begin()
 {
     m_version = m_release.installable;
     m_step = Step::Proof;
+    m_isUnwanted = false;
     m_proof.clear();
     m_proofBuffer.close();
     m_proofBuffer.setBuffer(&m_proof);
@@ -206,6 +234,13 @@ void Updater::stop(UpdateInfo::Status status, const QString& message)
     show(status, message);
 }
 
+void Updater::giveUp(const QString& message)
+{
+    m_troubles.altered = m_version;
+    emit troubled(m_troubles);
+    stop(UpdateInfo::Status::Altered, message);
+}
+
 void Updater::proofFetched(UpdateFetch::End end)
 {
     m_proofBuffer.close();
@@ -217,12 +252,7 @@ void Updater::proofFetched(UpdateFetch::End end)
     const update::Proof proof = end == UpdateFetch::End::Done ? m_parts.readProof(m_proof, m_version) : update::Proof();
     const QString file = update::fileName(m_parts.way->package(), m_version);
     m_sha256 = proof.files.value(file);
-    if (proof.doubt == update::Doubt::Wrong)
-    {
-        m_givenUp.insert(m_version);
-        stop(UpdateInfo::Status::Altered, proof.reason);
-        return;
-    }
+    if (proof.doubt == update::Doubt::Wrong) { giveUp(proof.reason); return; }
     if (proof.doubt != update::Doubt::None || !proof.covers(file, m_sha256))
     {
         // Maybe this program is only too old for how the new one is signed.
@@ -233,13 +263,9 @@ void Updater::proofFetched(UpdateFetch::End end)
     const QDateTime since = std::max(proof.signedAt, m_release.publishedAt);
     if (!m_isWanted && since.msecsTo(m_release.askedAt) < m_parts.restMs) { stop(UpdateInfo::Status::Available); return; }
 
+    joinAside();                                            // An old version may just be on its way out.
     const QString problem = m_parts.way->open(m_version, m_proof);
-    if (!problem.isEmpty())
-    {
-        m_tried.insert(m_version);
-        stop(UpdateInfo::Status::InstallFailed, problem);
-        return;
-    }
+    if (!problem.isEmpty()) { stop(UpdateInfo::Status::InstallFailed, problem); return; }
     m_step = Step::File;
     UpdateWay& way = *m_parts.way;
     m_fetch.start(update::addressOf(file, m_version, m_parts.source), way.maxBytes(), *way.file(), m_parts.source, way.folder());
@@ -253,10 +279,7 @@ void Updater::fileFetched(UpdateFetch::End end)
     case UpdateFetch::End::Unreachable:
         stop(UpdateInfo::Status::Available, m_isWanted ? u"The connection was lost. Try again later."_s : QString());
         return;
-    case UpdateFetch::End::NoRoom:
-        m_tried.insert(m_version);
-        stop(UpdateInfo::Status::InstallFailed, u"There is not enough room on the disk."_s);
-        return;
+    case UpdateFetch::End::NoRoom: stop(UpdateInfo::Status::InstallFailed, u"There is not enough room on the disk."_s); return;
     case UpdateFetch::End::Missing: case UpdateFetch::End::Refused:
         m_givenUp.insert(m_version);
         stop(UpdateInfo::Status::InstallFailed, u"The release has no file that fits this PC."_s);
@@ -268,12 +291,19 @@ void Updater::fileFetched(UpdateFetch::End end)
     show(UpdateInfo::Status::Installing);
     runAside([this, outcome]() { outcome->problem = m_parts.way->prepare(m_version, m_sha256, m_stop, outcome->isWrong); }, [this, outcome]()
     {
-        if (m_step != Step::Prepare) { return; }            // Stopped meanwhile.
-        if (outcome->isWrong) { m_givenUp.insert(m_version); }
-        else if (!outcome->problem.isEmpty()) { m_tried.insert(m_version); }
+        if (std::exchange(m_isUnwanted, false))
+        {
+            stop(UpdateInfo::Status::Available);
+            m_parts.way->drop();
+            checked();                                      // Maybe that is why.
+            return;
+        }
+        if (outcome->isWrong) { giveUp(outcome->problem); return; }
         if (!outcome->problem.isEmpty())
         {
-            stop(outcome->isWrong ? UpdateInfo::Status::Altered : UpdateInfo::Status::InstallFailed, outcome->problem);
+            m_troubles.tried = m_version;
+            emit troubled(m_troubles);
+            stop(UpdateInfo::Status::InstallFailed, outcome->problem);
             return;
         }
         m_step = Step::None;
@@ -286,7 +316,7 @@ void Updater::fileFetched(UpdateFetch::End end)
 void Updater::finish(std::function<void()> then)
 {
     if (ready().isEmpty() || !m_parts.way || m_step != Step::None) { return; }
-    if (m_parts.way->isByItself()) { then(); return; }
+    if (m_parts.way->isByItself() || m_isInstalled) { then(); return; }
     struct Outcome { QString problem; bool isCancelled = false; };
     const auto outcome = std::make_shared<Outcome>();
     m_step = Step::Finish;
@@ -296,6 +326,8 @@ void Updater::finish(std::function<void()> then)
         m_step = Step::None;
         if (outcome->isCancelled) { show(UpdateInfo::Status::Ready); return; }
         if (!outcome->problem.isEmpty()) { stop(UpdateInfo::Status::InstallFailed, outcome->problem); return; }
+        m_isInstalled = true;
+        stop(UpdateInfo::Status::Ready);
         then();
     });
 }

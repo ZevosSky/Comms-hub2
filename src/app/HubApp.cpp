@@ -232,7 +232,7 @@ void HubApp::start()
     m_startHidden = m_options.startHidden || minimized;
     QCoreApplication::instance()->installEventFilter(this);
 
-    m_updates->setByItself(m_config->config().settings.installUpdates);
+    recallUpdates();
     if (m_options.standardProfile)
     {
         QTimer::singleShot(m_options.firstUpdateCheckMs, m_updates.get(), &Updater::check);

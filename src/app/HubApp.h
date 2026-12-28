@@ -287,6 +287,7 @@ private:
     // HubAppUpdates.cpp
     struct News { QString text; Tone tone = Tone::Info; StatusAction action; };
     void startUpdates();
+    void recallUpdates();
     void whenNobodyShares(std::function<void()> then); ///< Once no page uses the camera, the microphone or the screen. Else never.
     void onUpdateChanged();
     void tellReady();
@@ -433,9 +434,8 @@ private:
     bool m_updateAsked = false;             ///< The user pressed the button, so the outcome is announced.
     bool m_installAsked = false;            ///< The same for "Install".
     std::optional<News> m_news;             ///< Waits for the user to be back.
-    QString m_readyTold;                    ///< The version that has been announced,
-    QDateTime m_readyToldAt;                ///< and when.
-    QString m_alteredTold;
+    QDateTime m_readyToldAt;                ///< When this start has announced the one in Settings::readyUpdate.
+    QString m_alteredTold;                  ///< The version that is not what was built, once the user knows.
     bool m_closing = false;
 };
 

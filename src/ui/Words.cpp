@@ -239,7 +239,7 @@ QString updateNews(const UpdateInfo& info)
 QString restartLabel(const UpdateInfo& info)
 {
     // A package asks for the system's password first, so the button must not sound as if a restart were all.
-    return info.isByItself ? QStringLiteral("Restart now") : QStringLiteral("Install now");
+    return info.isByItself || info.isInstalled ? QStringLiteral("Restart now") : QStringLiteral("Install now");
 }
 
 QString wentBack(const QString& failed, const QString& current)

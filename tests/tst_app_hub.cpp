@@ -1003,6 +1003,7 @@ private slots:
     void saysOnceThatAnUpdateIsReady();
     void saysItOnlyWhenNobodyIsDisturbed();
     void restartsForAnUpdateTheWayItWas();
+    void asksOnceAPackageIsInstalled();
     void theTrayOffersTheRestart();
     void saysOnceWhichVersionRunsNow();
     void doesNotAskTwiceForARestartThatDidNotHelp();
@@ -5336,7 +5337,22 @@ namespace
 class PreparedWay : public UpdateWay
 {
 public:
-    update::Package package() const override { return update::Package::Archive; }
+    /** What the system's package manager does with one that needs a password. */
+    struct Package
+    {
+        std::atomic_int installed = 0;
+        std::atomic_bool waits = true;
+    };
+    explicit PreparedWay(std::shared_ptr<Package> asPackage = {}) : m_package(std::move(asPackage)) {}
+
+    update::Package package() const override { return m_package ? update::Package::Deb : update::Package::Archive; }
+    bool isByItself() const override { return !m_package; }
+    QString finish(const std::atomic_bool& stop, bool&) override
+    {
+        while (m_package->waits && !stop) { QThread::msleep(5); }
+        ++m_package->installed;
+        return {};
+    }
     qint64 maxBytes() const override { return 0; }
     bool refuses(const QString&) const override { return false; }
     QString prepared() const override { return m_prepared; }
@@ -5348,6 +5364,7 @@ public:
     void drop() override { m_prepared.clear(); }
 
 private:
+    std::shared_ptr<Package> m_package;
     QString m_prepared = u"9.1.0"_s;
 };
 
@@ -5378,6 +5395,12 @@ void TestAppHub::saysOnceThatAnUpdateIsReady()
     comeBack(hub);
     Fixture::settle();
     QCOMPARE(hub.message(), u"Something else."_s);
+
+    // Nor in the next start, which could not take it: another copy runs. Everything else still offers it.
+    Fixture next([](HubConfig& config) { config.settings.readyUpdate = u"9.1.0"_s; }, false, false, offerUpdate);
+    Fixture::settle();
+    QCOMPARE(next.message(), QString());
+    QCOMPARE(next.app->snapshot().update.status, UpdateInfo::Status::Ready);
 
     // With the setting off, what is prepared does not come.
     Settings settings = hub.app->snapshot().settings;
@@ -5435,6 +5458,40 @@ void TestAppHub::restartsForAnUpdateTheWayItWas()
     connect(hidden.app.get(), &HubApp::restartRequested, hidden.app.get(), [&](bool isHidden) { restarts.append(isHidden); });
     hidden.app->restartForUpdate();
     QTRY_COMPARE(restarts, QList<bool> { true });
+}
+
+void TestAppHub::asksOnceAPackageIsInstalled()
+{
+    const auto package = std::make_shared<PreparedWay::Package>();
+    Fixture hub({}, false, false, [&](HubOptions& options)
+    {
+        options.updateParts = [package]()
+        {
+            Updater::Parts parts;
+            parts.way = std::make_unique<PreparedWay>(package);
+            return parts;
+        };
+    });
+    int restarts = 0;
+    connect(hub.app.get(), &HubApp::restartRequested, hub.app.get(), [&]() { ++restarts; });
+    QTRY_COMPARE(hub.message(), u"Comms Hub 9.1.0 is ready."_s);
+    QVERIFY(hub.pressInMessage(u"Install now"_s));
+    QCOMPARE(hub.app->snapshot().update.status, UpdateInfo::Status::Installing);
+    Fixture::settle();
+    QVERIFY(openQuestions().isEmpty());
+    hub.page(u"one"_s)->guest = { true, true, 0, false };   // Written while the package manager was at work.
+    package->waits = false;
+    QTRY_COMPARE(openQuestions().size(), 1);
+    QVERIFY(press(u"Cancel"_s));
+    Fixture::settle();
+    QCOMPARE(restarts, 0);
+    QVERIFY(hub.app->snapshot().update.isInstalled);
+    QCOMPARE(hub.app->snapshot().update.status, UpdateInfo::Status::Ready);
+
+    hub.page(u"one"_s)->guest = { true, false, 0, false };
+    hub.app->restartForUpdate();
+    QTRY_COMPARE(restarts, 1);
+    QCOMPARE(package->installed.load(), 1);                 // No second password.
 }
 
 void TestAppHub::theTrayOffersTheRestart()

@@ -47,6 +47,7 @@ struct UpdateInfo
     QString message;               ///< What went wrong, in one sentence.
     bool canInstall = false;       ///< This copy could install it. Otherwise there is only the release page.
     bool isByItself = false;       ///< This copy can install new versions without a click, see Settings::installUpdates.
+    bool isInstalled = false;      ///< With a password, as a package. The one that is ready only needs the restart.
 };
 
 struct HubSnapshot

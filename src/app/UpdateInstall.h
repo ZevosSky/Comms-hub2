@@ -27,6 +27,8 @@ public:
     virtual bool isByItself() const { return true; }
     /** The version did not start on this PC, or the user has gone back from it. */
     virtual bool refuses(const QString& version) const = 0;
+    /** The running version is new itself, and what open() clears away is the only way back from it. So not yet. */
+    virtual bool isOnTrial() const { return false; }
     /** The version that is prepared and runs from the next start on, or empty. */
     virtual QString prepared() const = 0;
 

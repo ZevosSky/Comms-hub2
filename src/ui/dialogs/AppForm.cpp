@@ -34,15 +34,15 @@ QString builtin(const IconChoice& choice)
 class AppFormSheet::Picture : public QRadioButton
 {
 public:
-    Picture(const QString& icon, const QString& file, const QString& label, const Service& app, QWidget* parent)
-        : QRadioButton(parent), m_icon(icon), m_file(file), m_app(app)
+    Picture(const AppFormLook& look, const QString& icon, const QString& file, const QString& label, const Service& app, QWidget* parent)
+        : QRadioButton(parent), m_look(look), m_icon(icon), m_file(file), m_app(app)
     {
         m_app.icon = icon;
         setAccessibleName(label);
         setToolTip(label);
         setCursor(Qt::PointingHandCursor);
         setAttribute(Qt::WA_Hover);
-        setFixedSize(44, 44);
+        setFixedSize(look.picture, look.picture);
     }
 
     const QString& icon() const { return m_icon; }
@@ -55,39 +55,42 @@ protected:
     {
         const Theme& theme = theme::current();
         QPainter painter(this);
-        if (isChecked()) { theme::fillRounded(painter, rect(), 13, theme.colours().chosen); }
-        else if (underMouse()) { theme::fillRounded(painter, rect(), 13, theme.colours().over); }
-        const QRectF place(6, 6, 32, 32);
+        const double radius = m_look.pictureRadius;
+        if (isChecked()) { theme::fillRounded(painter, rect(), radius, theme.colours().picked); }
+        else if (underMouse()) { theme::fillRounded(painter, rect(), radius, theme.colours().over); }
+        const double rim = (m_look.picture - m_look.icon) / 2.0;
+        const QRectF place(rim, rim, m_look.icon, m_look.icon);
         if (m_file.isEmpty()) { paintServiceIcon(painter, place, m_app, theme.iconLook(false)); }
         else
         {
-            const int pixels = qRound(32 * devicePixelRatioF());
+            const int pixels = qRound(m_look.icon * devicePixelRatioF());
             if (m_picture.width() != pixels) { m_picture = loadPicture(m_file, pixels); }
             painter.setRenderHint(QPainter::SmoothPixmapTransform);
             painter.drawImage(place, m_picture);
         }
-        if (hasFocus()) { theme.paintFocus(painter, rect(), 13); }
+        if (hasFocus()) { theme.paintFocus(painter, rect(), radius); }
     }
 
 private:
+    const AppFormLook& m_look;                              ///< The form's, which owns this.
     QString m_icon;
     QString m_file;
     Service m_app;
     QImage m_picture;
 };
 
-AppFormSheet::AppFormSheet(QWidget* parent) : AppFormView(parent)
+AppFormSheet::AppFormSheet(const AppFormLook& look, QWidget* parent) : AppFormView(parent), m_look(look)
 {
     const Theme& theme = theme::current();
-    setFixedWidth(theme.measure(520));
+    setFixedWidth(theme.measure(look.width));
     auto* outer = new QVBoxLayout(this);
-    outer->setContentsMargins(16, 16, 16, 20);              // Less than the texts: a switch's row and the closing sign reach further out.
+    outer->setContentsMargins(look.margins);
     outer->setSpacing(0);
 
     auto* head = new QHBoxLayout;
     head->setContentsMargins(8, 0, 0, 14 - Input::Ring);
     m_title = new Label(Text::Title, &Colours::ink, this, true);
-    m_title->setContentsMargins(0, 4, 0, 0);
+    m_title->setContentsMargins(0, look.title, 0, 0);
     auto* close = new SignButton(Glyph::Close, QStringLiteral("Close"), QStringLiteral("Close (Esc)"), this);
     head->addWidget(m_title, 1, Qt::AlignTop);
     head->addWidget(close, 0, Qt::AlignTop);
@@ -97,7 +100,7 @@ AppFormSheet::AppFormSheet(QWidget* parent) : AppFormView(parent)
     auto* grid = new QGridLayout;
     grid->setContentsMargins(8, 0, 8 - Input::Ring, 0);
     grid->setSpacing(0);
-    grid->setColumnMinimumWidth(0, theme.measure(98));
+    grid->setColumnMinimumWidth(0, theme.measure(look.labels));
     grid->setColumnStretch(1, 1);
     int row = 0;
     const auto field = [&](const QString& name, const QString& placeholder, int limit, Input*& input, Label*& message)
@@ -113,7 +116,7 @@ AppFormSheet::AppFormSheet(QWidget* parent) : AppFormView(parent)
         message->setContentsMargins(Input::Ring, 5 - Input::Ring, 0, Input::Ring);
         message->hide();
         auto* column = new QVBoxLayout;
-        column->setContentsMargins(6 - Input::Ring, 0, 0, 12 - 2 * Input::Ring);
+        column->setContentsMargins(6 - Input::Ring, 0, 0, look.fieldGap - 2 * Input::Ring);
         column->setSpacing(0);
         column->addWidget(input);
         column->addWidget(message);
@@ -128,7 +131,7 @@ AppFormSheet::AppFormSheet(QWidget* parent) : AppFormView(parent)
 
     auto* caption = new Label(Text::Body, &Colours::ink, this);
     caption->setPlain(QStringLiteral("Icon"));
-    caption->setContentsMargins(0, 12 + Input::Ring, 0, 0);
+    caption->setContentsMargins(0, (look.picture - theme.line(Text::Body)) / 2 + Input::Ring, 0, 0);
     grid->addWidget(caption, row, 0, Qt::AlignTop);
     auto* pictures = new QVBoxLayout;
     pictures->setContentsMargins(0, Input::Ring, 0, 0);
@@ -138,12 +141,13 @@ AppFormSheet::AppFormSheet(QWidget* parent) : AppFormView(parent)
     m_pictureGrid->setSpacing(0);
     m_pictureGrid->setColumnStretch(Columns, 1);
     pictures->addLayout(m_pictureGrid);
-    auto* own = new TextButton(QStringLiteral("Choose a picture…"), ButtonLook::Command, this);
+    auto* own = new TextButton(QStringLiteral("Choose a picture…"), ButtonLook::Command, this, Glyph::Picture);
     own->setTexts({}, QStringLiteral("PNG, JPEG, GIF, WebP, ICO or SVG, up to 2 MB"));
     m_pictureProblem = new Label(Text::Small, &Colours::bad, this);
-    m_pictureProblem->setContentsMargins(0, 5, 0, 0);
+    m_pictureProblem->setContentsMargins(theme.measure(theme.measures().commandReach), 5, 0, 0);
     auto* below = new QVBoxLayout;
-    below->setContentsMargins(6, 8, Input::Ring, 0);
+    const int reach = theme.measure(theme.measures().commandReach); // The words of a command stand on the edge of the fields.
+    below->setContentsMargins(6 - reach, look.own, Input::Ring, 0);
     below->setSpacing(0);
     below->addWidget(own, 0, Qt::AlignLeft);
     below->addWidget(m_pictureProblem);
@@ -151,7 +155,7 @@ AppFormSheet::AppFormSheet(QWidget* parent) : AppFormView(parent)
     grid->addLayout(pictures, row, 1);
     outer->addLayout(grid);
 
-    outer->addSpacing(14);
+    outer->addSpacing(look.enabled);
     m_enabled = new SwitchRow(QStringLiteral("Show on this device"), false, this);
     outer->addWidget(m_enabled);
     m_builtIn = new Label(Text::Small, &Colours::quiet, this);
@@ -163,11 +167,11 @@ AppFormSheet::AppFormSheet(QWidget* parent) : AppFormView(parent)
     outer->addWidget(m_problem);
 
     auto* foot = new QHBoxLayout;
-    foot->setContentsMargins(8, 22, 8, 0);
-    foot->setSpacing(8);
-    m_remove = new TextButton(QStringLiteral("Remove app"), ButtonLook::Large, this);
-    auto* cancel = new TextButton(QStringLiteral("Cancel"), ButtonLook::Large, this);
-    for (TextButton* button : { m_remove, cancel }) { button->setMinimumWidth(button->sizeHint().width() + 2 * theme::current().measure(2)); } // As wide as in a box.
+    foot->setContentsMargins(8 - reach, look.foot, 8, 0);
+    foot->setSpacing(look.buttonGap);
+    m_remove = new TextButton(QStringLiteral("Remove app"), look.buttons, this, Glyph::Trash);
+    auto* cancel = new TextButton(QStringLiteral("Cancel"), look.buttons, this, Glyph::Close);
+    if (look.buttons == ButtonLook::Large) { for (TextButton* button : { m_remove, cancel }) { button->setMinimumWidth(button->sizeHint().width() + 2 * theme.measure(2)); } } // As wide as in a box.
     m_save = new TextButton({}, ButtonLook::Main, this);
     m_save->setDefault(true);
     foot->addWidget(m_remove);
@@ -204,7 +208,7 @@ void AppFormSheet::showPictures()
     const auto add = [&](const QString& icon, const QString& file, const QString& label)
     {
         const int index = int(m_pictures->buttons().size());
-        auto* picture = new Picture(icon, file, label, app, this);
+        auto* picture = new Picture(m_look, icon, file, label, app, this);
         m_pictures->addButton(picture, index);
         m_pictureGrid->addWidget(picture, index / Columns, index % Columns);
         picture->show();

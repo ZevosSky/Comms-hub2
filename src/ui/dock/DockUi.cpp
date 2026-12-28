@@ -299,6 +299,7 @@ public:
         setWindowTitle(QStringLiteral("Comms Hub"));
         m_frame = new PageFrame(actions, QStringLiteral("Choose an app from the dock"), this);
         m_frame->setCursor(Qt::ArrowCursor);
+        m_frame->setFindInset(12);
         m_frame->area().setFocus(); // Not the first button: a focus ring nobody asked for looks like a fault.
         makeBar();
         connect(&m_frame->area(), &PageArea::addRequested, this, [this] { editService(QString()); });

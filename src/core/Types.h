@@ -70,8 +70,8 @@ struct Settings
     bool launchAtLogin = false;
     bool startMinimized = false;
     bool askWhereToSave = false;
-    QString theme = QStringLiteral("soft"); ///< An id of the interface's table of themes. One it does not know means the default.
-    Appearance appearance = Appearance::System;
+    QString theme = QStringLiteral("type"); ///< An id of the interface's table of themes. One it does not know means the default.
+    Appearance appearance = Appearance::Dark;
     bool systemTitleBar = false; ///< The main window keeps the frame of the desktop instead of drawing its own.
     ScreenId dockScreen {};     ///< Where the user has put the dock. Kept while that screen is away.
     bool operator==(const Settings&) const = default;

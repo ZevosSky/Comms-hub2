@@ -80,7 +80,7 @@ private:
     bool m_down = false;
 };
 
-TitleBar::TitleBar(QWidget* parent) : TitleBarView(parent)
+TitleBar::TitleBar(const TitleBarLook& look, QWidget* parent) : TitleBarView(parent), m_look(look)
 {
     sign(Glyph::Back, QStringLiteral("Back"), QStringLiteral("Back (Alt+Left)"), TitleCommand::Back);
     sign(Glyph::Forward, QStringLiteral("Forward"), QStringLiteral("Forward (Alt+Right)"), TitleCommand::Forward);
@@ -90,9 +90,9 @@ TitleBar::TitleBar(QWidget* parent) : TitleBarView(parent)
     m_name = new Label(Text::Body, &Colours::ink, this, true, Label::Fit::Cut);
     m_name->setAttribute(Qt::WA_TransparentForMouseEvents);
     m_name->hide();
-    m_nameShown = new Fade(m_name);
+    m_nameShown = new Fade(m_name, look.nameFrom);
     m_message = new MessageStrip(this);
-    m_dock = new TextButton(QStringLiteral("Dock mode"), ButtonLook::Command, this);
+    m_dock = new TextButton(QStringLiteral("Dock mode"), ButtonLook::Command, this, Glyph::Dock);
     m_dock->setRingAround();
     m_minimize = new Caption(Caption::Sign::Minimize, this);
     m_maximize = new Caption(Caption::Sign::Maximize, this);
@@ -177,25 +177,27 @@ void TitleBar::place()
         }
     }
     const QSize dock = m_dock->sizeHint();
-    m_dock->setGeometry(right - 12 - dock.width(), middle - dock.height() / 2, dock.width(), dock.height());
-    const int last = m_dock->x() - 12;
+    m_dock->setGeometry(right - m_look.dock - dock.width(), middle - dock.height() / 2, dock.width(), dock.height());
+    const int last = m_dock->x() - m_look.dock;
     int x = m_state.ownFrame ? theme.measure(theme.measures().rail) : 0;
     if (m_state.hasApp)
     {
-        x += 13;
+        x += m_look.signs;
         for (SignButton* button : std::as_const(m_signs))
         {
-            button->setGeometry(x, middle - 16, 32, 32);
-            x += 32;
+            const QSize size = button->sizeHint();
+            button->setGeometry(x, middle - size.height() / 2, size.width(), size.height());
+            x += size.width() + m_look.signGap;
         }
+        x += m_look.name - m_look.signGap;
     }
-    x += 12;
+    else { x += m_look.alone; }
     if (!m_name->isHidden())
     {
         const QSize name = m_name->sizeHint();
         const int wide = std::clamp(std::min(width() * 26 / 100 - 24, last - x), 0, name.width());
         m_name->setGeometry(x, middle - name.height() / 2, wide, name.height());
-        x += wide + 11;                                     // A label is one pixel wider than its text.
+        x += wide - 1 + m_look.message;                     // A label is one pixel wider than its text.
     }
     x = std::max(x, m_textStart);
     m_message->setGeometry(x, 0, std::max(0, last - x), height());

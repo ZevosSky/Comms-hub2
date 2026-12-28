@@ -64,21 +64,24 @@ protected:
     void keyPressEvent(QKeyEvent* event) override;
 
 private:
-    QRect ring() const { return geometry().adjusted(-RingRoom, -RingRoom, RingRoom, RingRoom); }
+    int ringRoom() const;                               ///< RingRoom, or less where the parent has less.
+    QRect ring() const { const int room = ringRoom(); return geometry().adjusted(-room, -room, room, room); }
 
     Warmth m_warmth { this };
     bool m_once = false;
     bool m_ringAround = false;
 };
 
-/** A word: a command, or the main button of a dialog. */
+/** A word: a command, or the main button of a dialog. Where the theme puts signs before commands, `glyph` is that of this one. */
 class TextButton : public ShellButton
 {
     Q_OBJECT
 
 public:
-    TextButton(const QString& text, ButtonLook look, QWidget* parent);
+    TextButton(const QString& text, ButtonLook look, QWidget* parent, Glyph glyph = Glyph::None);
     void setWord(const QString& text);                  ///< Plain text: an "&" stays one.
+    void setGlyph(Glyph glyph);
+    void setSignOnly(bool signOnly);                    ///< Where there is no room for the word. It needs a tooltip then.
     const QString& word() const { return m_word; }
 
     QSize sizeHint() const override;
@@ -89,27 +92,33 @@ protected:
     void paintEvent(QPaintEvent* event) override;
 
 private:
+    int signSide() const;                               ///< 0: the theme shows words alone.
+
     QString m_word;
     ButtonLook m_look;
+    Glyph m_glyph;
+    bool m_signOnly = false;
 };
 
-/** A sign without a word: it always has a name and a tooltip instead. */
+/** A sign without a word: it always has a name and a tooltip instead. Its size is the theme's, unless one is given. */
 class SignButton : public ShellButton
 {
     Q_OBJECT
 
 public:
-    SignButton(Glyph glyph, const QString& accessibleName, const QString& toolTip, QWidget* parent, QSize size = { 32, 32 }, int glyphSide = 18);
+    SignButton(Glyph glyph, const QString& accessibleName, const QString& toolTip, QWidget* parent, QSize size = {}, int glyphSide = 0);
     void setChosen(bool chosen);
 
     QSize sizeHint() const override { return m_size; }
     QSize minimumSizeHint() const override { return m_size; }
 
 protected:
-    ButtonLook look() const override { return ButtonLook::Sign; }
+    ButtonLook look() const override { return m_look; }
+    void setLook(ButtonLook look) { m_look = look; }
     void paintEvent(QPaintEvent* event) override;
 
 private:
+    ButtonLook m_look = ButtonLook::Sign;
     Glyph m_glyph;
     QSize m_size;
     int m_glyphSide;

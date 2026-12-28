@@ -4,6 +4,7 @@
  */
 #include "boxes/Box.h"
 #include "ui/Motion.h"
+#include "ui/controls/Rows.h"
 #include "ui/controls/Text.h"
 #include "ui/dialogs/Questions.h"
 #include "ui/dialogs/ServiceDialog.h"
@@ -11,13 +12,20 @@
 #include "ui_driver.h"
 
 #include <QAbstractAnimation>
+#include <QAccessible>
 #include <QContextMenuEvent>
+#include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
 #include <QPixmapCache>
 #include <QScrollBar>
+#include <QTimer>
 
 #include <cmath>
+
+#ifdef __SANITIZE_ADDRESS__
+extern "C" std::size_t __sanitizer_get_current_allocated_bytes(); // Its header does not come with every compiler.
+#endif
 
 using namespace driver;
 
@@ -33,9 +41,9 @@ public:
     explicit Probe(const Setting& setting) : Theme(setting)
     {
         ++alive;
-        m_colours = { .frame = 0x204060, .group = 0x305070, .chosen = 0x406080, .field = 0x102030, .ink = 0xffffff, .quiet = 0xd0d8e0, .onInk = 0x102030,
-                      .key = 0x406080, .keyOver = 0x507090, .keyDown = 0x6080a0, .over = 0x355575, .off = 0x506070, .offKnob = 0xa0b0c0,
-                      .red = 0xc02020, .onRed = 0xffffff, .bad = 0xffb0b0, .closeOver = 0xc02020 };
+        m_colours = { .frame = 0x204060, .group = 0x305070, .chosen = 0x406080, .picked = 0x406080, .field = 0x102030, .ink = 0xffffff, .quiet = 0xd0d8e0, .value = 0xffffff, .onInk = 0x102030,
+                      .key = 0x406080, .keyOver = 0x507090, .keyDown = 0x6080a0, .over = 0x355575, .thumb = 0x507090, .track = 0x406080, .off = 0x506070, .offKnob = 0xa0b0c0,
+                      .red = 0xc02020, .onRed = 0xffffff, .alarm = 0xc02020, .onAlarm = 0xffffff, .bad = 0xffb0b0, .closeOver = 0xc02020 };
         m_measures.titleBar = 40;
         m_measures.rail = 64;
         m_measures.panel = 380;
@@ -60,6 +68,23 @@ public:
 
 std::unique_ptr<Theme> createProbe(const Theme::Setting& setting) { return std::make_unique<Probe>(setting); }
 
+struct Count
+{
+    qsizetype objects = 0;
+    qsizetype widgets = 0;
+    qint64 bytes = 0;
+};
+
+/** On the heap at this moment, as far as this build can tell. */
+qint64 allocated()
+{
+#ifdef __SANITIZE_ADDRESS__
+    return qint64(__sanitizer_get_current_allocated_bytes());
+#else
+    return 0;
+#endif
+}
+
 double luminance(const QColor& colour)
 {
     const auto part = [](double value) { return value <= 0.03928 ? value / 12.92 : std::pow((value + 0.055) / 1.055, 2.4); };
@@ -83,7 +108,7 @@ private:
     std::unique_ptr<ThemeHost> m_host;
     double m_scale = 1.0;
 
-    void use(Appearance appearance, const QString& theme = QStringLiteral("soft"))
+    void use(Appearance appearance, const QString& theme = ThemeHost::table().front().id)
     {
         Settings settings;
         settings.appearance = appearance;
@@ -140,6 +165,7 @@ private slots:
         for (const QColor& ground : { c.frame, c.group, c.chosen, c.field }) { QVERIFY2(contrast(c.quiet, ground) >= 4.5, qPrintable(ground.name())); }
         for (const QColor& ground : { c.frame, c.group, c.chosen }) { QVERIFY2(contrast(c.bad, ground) >= 4.5, qPrintable(ground.name())); }
         QVERIFY(contrast(c.onRed, c.red) >= 4.5);
+        QVERIFY(contrast(c.onAlarm, c.alarm) >= 4.5);
         QVERIFY(contrast(c.onInk, c.ink) >= 4.5);
         // What Qt draws itself follows as well.
         QCOMPARE(QApplication::palette().color(QPalette::WindowText), c.ink);
@@ -216,6 +242,238 @@ private slots:
         window->showPage(nullptr);
     }
 
+    /**
+     * What can be read, chosen and pressed in the panel does not depend on the theme: the same names for a screen reader,
+     * in the same order, and a press on each does the same.
+     */
+    void everyItemInEveryTheme_data()
+    {
+        QTest::addColumn<HubSnapshot>("snapshot");
+        QTest::newRow("all states") << preview::sample();
+        HubSnapshot quiet = preview::mockup();
+        quiet.settings.memorySaver = false;
+        quiet.settings.notificationsEnabled = false;
+        quiet.services[0].service.zoom = 1.5;
+        quiet.services[0].service.builtIn = false;
+        QTest::newRow("another app") << quiet;
+        HubSnapshot none = preview::mockup();
+        for (ServiceRow& entry : none.services) { entry.service.enabled = false; }
+        none.activeId.clear();
+        QTest::newRow("no app") << none;
+    }
+    void everyItemInEveryTheme()
+    {
+        QFETCH(HubSnapshot, snapshot);
+        QStringList first;
+        for (const ThemeEntry& entry : ThemeHost::table())
+        {
+            use(Appearance::Dark, entry.id);
+            Shell shell(true, { 1280, 820 }, snapshot);
+            MainWindow* window = shell.window.get();
+            // The theme that is chosen is the one thing that differs.
+            const auto begin = [&]
+            {
+                shell.app.snapshot = snapshot;
+                shell.app.snapshot.settings.theme = QStringLiteral("probe");
+                shell.app.draw();
+                shell.app.calls.clear();
+            };
+            begin();
+            QVector<panel::Option> themes;
+            for (const ThemeEntry& one : ThemeHost::table()) { themes.append({ one.name, one.id }); }
+            panel::Model model(themes);
+            model.update(shell.app.snapshot);
+            // A list of values has to be opened first; a line of words shows them all.
+            const auto controls = [&](const QString& id)
+            {
+                PanelRow* one = row(window, id);
+                const bool choice = one->item().kind == panel::Kind::Choice;
+                auto* list = choice ? one->findChild<ChoiceRow*>() : nullptr;
+                if (list && !list->findChild<QRadioButton*>()->isVisibleTo(one)) { QTest::keyClick(list->findChild<ShellButton*>(), Qt::Key_Space); }
+                QList<QAbstractButton*> found;
+                for (QAbstractButton* button : one->findChildren<QAbstractButton*>())
+                {
+                    if (button->isVisibleTo(one) && (!choice || qobject_cast<QRadioButton*>(button))) { found.append(button); }
+                }
+                return found;
+            };
+            const auto nameOf = [](const QAccessibleInterface* one) { return one->text(QAccessible::Name); };
+            QStringList said;
+            for (const panel::Section& section : model.content().sections)
+            {
+                for (const panel::Group& group : section.groups)
+                {
+                    for (const panel::Item& item : group.items)
+                    {
+                        QVERIFY2(row(window, item.id), qPrintable(item.id));
+                        begin();
+                        const QList<QAbstractButton*> there = controls(item.id);
+                        const auto count = there.size();
+                        if (item.kind == panel::Kind::Choice && !item.enabled) // Closed, or in sight and pale.
+                        {
+                            for (const QAbstractButton* button : there) { QVERIFY(!button->isEnabled()); }
+                            said.append(item.id + QStringLiteral(": not now"));
+                            continue;
+                        }
+                        said.append(QStringLiteral("%1: %2, %3 controls").arg(item.id, nameOf(QAccessible::queryAccessibleInterface(row(window, item.id)))).arg(count));
+                        for (qsizetype index = 0; index < count; ++index)
+                        {
+                            begin();
+                            QAbstractButton* button = controls(item.id).at(index);
+                            const QAccessibleInterface* one = QAccessible::queryAccessibleInterface(button);
+                            const QAccessible::State state = one->state();
+                            QString line = QStringLiteral("    %1, role %2").arg(nameOf(one)).arg(int(one->role()));
+                            if (state.checkable) { line += state.checked ? QStringLiteral(", on") : QStringLiteral(", off"); }
+                            if (state.disabled) { line += QStringLiteral(", not now"); }
+                            else
+                            {
+                                button->setFocus(Qt::TabFocusReason);
+                                QTest::keyClick(button, Qt::Key_Space);
+                                line += QStringLiteral(" -> ") + shell.app.calls.join(QStringLiteral(" | "));
+                                const Settings& now = shell.app.snapshot.settings;
+                                line += QStringLiteral(" %1 %2 %3 %4").arg(now.theme).arg(int(now.appearance)).arg(now.sleepAfterMinutes).arg(now.dockHeight);
+                                for (QDialog* dialog : window->findChildren<QDialog*>())
+                                {
+                                    line += QStringLiteral(" opens ") + dialog->windowTitle();
+                                    dialog->reject();
+                                }
+                                settle();
+                            }
+                            said.append(line);
+                        }
+                    }
+                }
+            }
+            begin();
+            settle();
+            QStringList texts;                              // Headings, facts and notes: each theme makes them in its own order.
+            for (const QLabel* label : window->findChild<PanelView*>()->findChildren<QLabel*>())
+            {
+                if (label->isVisible()) { texts.append(QStringLiteral("text: ") + nameOf(QAccessible::queryAccessibleInterface(const_cast<QLabel*>(label)))); }
+            }
+            texts.sort();
+            said.append(texts);
+            if (first.isEmpty()) { first = said; continue; }
+            for (qsizetype line = 0; line < std::min(first.size(), said.size()); ++line) { QCOMPARE(said.at(line), first.at(line)); }
+            QCOMPARE(said.size(), first.size());
+        }
+        if (qEnvironmentVariableIsSet("COMMSHUB_SAY")) { for (const QString& line : first) { qInfo().noquote() << line; } }
+    }
+
+    /** Back and forth between all themes, light and dark, with everything open and something always moving. */
+    void twoHundredSwitches()
+    {
+        /** Counts what it notices of a switch. */
+        class Watched : public FakePage
+        {
+        public:
+            int moved = 0;
+            int hidden = 0;
+
+        protected:
+            bool event(QEvent* event) override
+            {
+                if (event->type() == QEvent::ParentChange || event->type() == QEvent::WindowChangeInternal) { ++moved; }
+                return FakePage::event(event);
+            }
+            void hideEvent(QHideEvent* event) override { ++hidden; FakePage::hideEvent(event); }
+        };
+        Watched page;
+        Watched docked;
+        {
+            Shell shell(true, { 1280, 820 });
+            MainWindow* window = shell.window.get();
+            window->showPage(&page);
+            window->openFind();
+            QTest::keyClicks(window->focusWidget(), QStringLiteral("swap"));
+            window->editService(QStringLiteral("app-1"));
+            QPointer dialog = window->findChild<ServiceDialog*>();
+            QLineEdit* name = dialog->findChildren<QLineEdit*>().at(0);
+            name->selectAll();
+            QTest::keyClicks(name, QStringLiteral("Our wiki"));
+            Dock dock;
+            dock.dock->showPage(&docked);
+            dock.dock->setActive(true);
+            QTest::qWait(300);
+            const int moved = page.moved + docked.moved;
+            const int hidden = page.hidden + docked.hidden;
+
+            int lists = 0;
+            const auto change = [&](int turn)
+            {
+                const std::vector<ThemeEntry>& themes = ThemeHost::table();
+                use(turn / int(themes.size()) % 2 ? Appearance::Light : Appearance::Dark, themes.at(turn % themes.size()).id);
+                QCoreApplication::processEvents();
+                // Under way at the next switch: an app that travels, the panel that comes back, a list of values that opens.
+                shell.app.snapshot.services.move(0, 1);
+                shell.app.draw();
+                dock.app.snapshot.services.move(0, 1);
+                dock.app.draw();
+                if (turn % 5 == 0) { window->toggleSidebar(); QTest::qWait(5); window->toggleSidebar(); }
+                PanelRow* colours = row(window, QStringLiteral("settings.colours"));
+                if (auto* list = colours ? colours->findChild<ChoiceRow*>() : nullptr)
+                {
+                    QTest::mouseClick(list->findChild<ShellButton*>(), Qt::LeftButton);
+                    ++lists;
+                }
+                QTest::qWait(1);
+            };
+            const auto count = [&]
+            {
+                use(Appearance::Dark);
+                settle();
+                QTest::qWait(1200);                         // What moves arrives, and is gone then.
+                settle();
+                Count now;
+                now.widgets = QApplication::allWidgets().size();
+                for (const QWidget* top : QApplication::topLevelWidgets()) { now.objects += top->findChildren<QObject*>().size(); }
+                now.objects += qApp->findChildren<QObject*>().size();
+                now.bytes = allocated();
+                return now;
+            };
+            for (int turn = 0; turn < 12; ++turn) { change(turn); }
+            const Count before = count();
+            for (int turn = 0; turn < 200; ++turn) { change(turn); }
+            const Count after = count();
+            QCOMPARE(after.objects, before.objects);
+            QCOMPARE(after.widgets, before.widgets);
+            QVERIFY(lists >= 90);
+            QCOMPARE(Probe::alive, 0);
+            qInfo("200 switches: %lld bytes more", qlonglong(after.bytes - before.bytes));
+            QVERIFY2(after.bytes - before.bytes < 64 * 1024, qPrintable(QString::number(after.bytes - before.bytes)));
+
+            // The pages noticed nothing but new sizes.
+            QCOMPARE(page.moved + docked.moved, moved);
+            QCOMPARE(page.hidden + docked.hidden, hidden);
+            QVERIFY(page.isVisible() && page.window() == window && docked.isVisible());
+            QVERIFY(dialog && dialog->isVisible());
+            QCOMPARE(dialog->findChildren<QLineEdit*>().at(0)->text(), QStringLiteral("Our wiki"));
+            QCOMPARE(window->findChild<FindBarView*>()->text(), QStringLiteral("swap"));
+
+            // No timer without a movement: once the app that loads has loaded, nothing ticks.
+            dialog->reject();
+            for (preview::Application* app : { &shell.app, &dock.app })
+            {
+                for (ServiceRow& entry : app->snapshot.services) { if (entry.state.status == ServiceStatus::Loading) { entry.state.status = ServiceStatus::Idle; } }
+                app->draw();
+            }
+            window->setFocus();                             // A text cursor blinks.
+            QTest::qWait(600);
+            QList<QObject*> all = qApp->findChildren<QObject*>();
+            for (const QWidget* top : QApplication::topLevelWidgets()) { all.append(top->findChildren<QObject*>()); }
+            for (const QObject* one : std::as_const(all))
+            {
+                const auto* timer = qobject_cast<const QTimer*>(one);
+                const auto* movement = qobject_cast<const QAbstractAnimation*>(one);
+                QVERIFY2(!timer || !timer->isActive(), qPrintable(QLatin1String(one->parent()->metaObject()->className())));
+                QVERIFY2(!movement || movement->state() != QAbstractAnimation::Running, qPrintable(QLatin1String(one->parent()->metaObject()->className())));
+            }
+            window->showPage(nullptr);
+            dock.dock->showPage(nullptr);
+        }
+        QVERIFY(!page.parentWidget() && !docked.parentWidget());
+    }
+
     void switchingLeavesNothingBehind()
     {
         Shell shell;
@@ -234,7 +492,7 @@ private slots:
         round();
         const qsizetype objects = shell.window->findChildren<QObject*>().size();
         const qsizetype widgets = QApplication::allWidgets().size();
-        for (int index = 0; index < 10; ++index) { round(); }
+        for (int index = 0; index < 3; ++index) { round(); } // twoHundredSwitches() is the long run.
         QCOMPARE(shell.window->findChildren<QObject*>().size(), objects);
         QCOMPARE(QApplication::allWidgets().size(), widgets);
         QCOMPARE(Probe::alive, 0);
@@ -262,6 +520,7 @@ private slots:
         };
         choose("settings.colours", "Dark");
         QTRY_VERIFY(m_host->theme().setting().dark);
+        QTest::qWait(600);                                  // A new panel takes no click at first.
         choose("settings.theme", "Probe");
         QTRY_COMPARE(m_host->themeId(), QStringLiteral("probe"));
         settle();
@@ -363,6 +622,15 @@ private slots:
         }
     }
 
+    /** The apps of the designed pictures, with the settings that go with the look. */
+    static HubSnapshot mockup(const QString& theme, Appearance appearance)
+    {
+        HubSnapshot snapshot = preview::mockup();
+        snapshot.settings.theme = theme;
+        snapshot.settings.appearance = appearance;
+        return snapshot;
+    }
+
     /** The same views as the designed pictures, under the same names. */
     void pictures()
     {
@@ -375,14 +643,25 @@ private slots:
         const auto save = [&](QWidget* widget, const char* name) { shoot(widget, folder + u'/' + QString::fromLatin1(name)); };
         FakePage page;
         {
-            Shell shell(true, { 1440, 900 }, preview::mockup());
-            shell.app.snapshot.settings.appearance = appearance;
-            shell.app.draw();
+            Shell shell(true, { 1440, 900 }, mockup(theme, appearance));
             MainWindow* window = shell.window.get();
             window->showPage(&page);
             save(window, "01-main");
             for (QScrollArea* area : window->findChildren<QScrollArea*>()) { area->verticalScrollBar()->setValue(100000); }
             save(window, "03-settings-bottom");
+            for (ServiceRow& entry : shell.app.snapshot.services)
+            {
+                if (entry.service.id != QLatin1String("slack")) { continue; }
+                entry.state.status = ServiceStatus::Error;
+                entry.badge = 0;
+                entry.memoryBytes = 0;
+            }
+            shell.app.snapshot.services[4].service.enabled = false;
+            shell.app.selectService(QStringLiteral("slack"));
+            for (QScrollArea* area : window->findChildren<QScrollArea*>()) { area->verticalScrollBar()->setValue(0); }
+            save(window, "07-failed-panel");
+            shell.app.snapshot.services = preview::mockup().services;
+            shell.app.selectService(QStringLiteral("gmail"));
             window->toggleSidebar();
             save(window, "02-collapsed");
             window->openFind();
@@ -444,7 +723,7 @@ private slots:
             shell.app.draw();
             save(window, "10-empty");
         }
-        HubSnapshot docked = preview::mockup();
+        HubSnapshot docked = mockup(theme, appearance);
         docked.settings.dockHeight = 520;
         Dock dock(docked);
         dock.dock->showPage(&page);
@@ -455,6 +734,9 @@ private slots:
         shootScreen({ *edge, topLevel(Strip), topLevel(Bubble) }, folder + QStringLiteral("/11-dock"));
         save(topLevel(Strip), "11-strip");
         save(topLevel(Bubble), "12-bubble");
+        dock.dock->showStatus(QStringLiteral("The file couldn't be saved: the disk is full."), Tone::Error);
+        save(topLevel(Bubble), "12-bubble-message");
+        shoot(topLevel(Strip), folder + QStringLiteral("/11-strip-message"));
         dock.dock->collapse();
         save(topLevel(Handle), "13-trigger");
         dock.dock->showPage(nullptr);
@@ -487,7 +769,7 @@ private slots:
             use(appearance, theme);
             for (const bool panel : { true, false })
             {
-                const std::unique_ptr<Shell> one = shell(panel, { 1440, 900 }, preview::mockup());
+                const std::unique_ptr<Shell> one = shell(panel, { 1440, 900 }, mockup(theme, appearance));
                 MainWindow* window = one->window.get();
                 if (scale > 1.0)
                 {
@@ -542,11 +824,24 @@ private slots:
                     widget->setFocus(Qt::TabFocusReason);
                     save(window, name);
                 }
+                // The same in the panel, on one of every kind of row.
+                for (const auto& [name, id] : std::initializer_list<std::pair<const char*, const char*>> { { "command", "app.reload" }, { "switch", "app.awake" }, { "stepper", "app.zoom" },
+                         { "app", "apps.discord" }, { "resting", "apps.tasks" }, { "choice", "settings.sleepAfter" }, { "colours", "settings.colours" } })
+                {
+                    const QList<QAbstractButton*> buttons = row(window, QString::fromLatin1(id))->findChildren<QAbstractButton*>();
+                    QAbstractButton* control = *std::ranges::find_if(buttons, [](const QAbstractButton* button) { return button->isVisible() && button->isEnabled(); });
+                    window->findChild<PanelView*>()->findChild<QScrollArea*>()->ensureWidgetVisible(control, 0, 200);
+                    point(control);
+                    save(window, qPrintable(QStringLiteral("panel-hover-") + QLatin1String(name)));
+                    away(window);
+                    control->setFocus(Qt::TabFocusReason);
+                    save(window, qPrintable(QStringLiteral("panel-focus-") + QLatin1String(name)));
+                }
                 window->showMaximized();
                 save(window, "maximized");
             }
             if (scale > 1.0) { continue; }
-            HubSnapshot many = preview::mockup();
+            HubSnapshot many = mockup(theme, appearance);
             const int counts[] = { 7, 0, 0, 0, 128, 0, 0, 0, 41, 0, 0, 0, 3, 0, 0, 0, 12, 0 };
             for (int index = 0; index < int(std::size(counts)); ++index)
             {
@@ -566,7 +861,7 @@ private slots:
                 QTest::mouseClick(down, Qt::LeftButton);
                 save(window, height > 600 ? "many-mid" : "many-low-mid");
             }
-            const std::unique_ptr<Shell> narrow = shell(true, { 900, 700 }, preview::mockup());
+            const std::unique_ptr<Shell> narrow = shell(true, { 900, 700 }, mockup(theme, appearance));
             save(narrow->window.get(), "narrow");
             narrow->window->showStatus(full, Tone::Error);
             save(narrow->window.get(), "narrow-msg");

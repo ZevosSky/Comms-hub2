@@ -75,7 +75,7 @@ private:
     Tween* m_plateShown;                                    ///< Its opacity: with no app open there is no plate.
     std::optional<Service> m_plateOf;                       ///< The app it belongs or, on its way out, belonged to.
     int m_open = -1;
-    QVariantAnimation* m_pulse;                             ///< Runs only while a visible tile loads.
+    QVariantAnimation* m_run;                               ///< Runs only while a visible tile loads.
 };
 
 /** One app in the list. */

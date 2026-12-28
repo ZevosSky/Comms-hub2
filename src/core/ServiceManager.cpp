@@ -377,13 +377,13 @@ struct ServiceManager::Private
         entry.createDue = true;
     }
 
-    /** A page that hangs keeps the reload from getting anywhere, so the app gets another one. */
+    /** A page that hangs lets nobody go, be it for a reload or for home, so the app gets another one. */
     void checked(Entry& entry, const GuestState& guest, qint64 waited)
     {
         entry.check = 0;
         // One without our script, such as a PDF, has nothing to say either, but says so at once.
         if (guest.answered || waited < HangMs / 2) { return; }
-        // It waits for the user, perhaps with "Leave this page?" because of this very reload.
+        // It waits for the user, perhaps with "Leave this page?" because of this very call.
         if (guest.heldByBox) { return; }
         closePage(entry);
         ensure(entry);
@@ -1012,8 +1012,12 @@ void ServiceManager::goHome()
     if (!entry || !url::isWeb(entry->service.url)) { return; }
     d->clearFailure(*entry);
     entry->lastUrl = Private::homeOf(*entry);
-    if (entry->view) { entry->navigation = Entry::Navigation::Load; }
-    else { d->ensure(*entry); }
+    if (!entry->view) { d->ensure(*entry); }
+    else
+    {
+        entry->navigation = Entry::Navigation::Load;
+        entry->checkDue = entry->committed && entry->check == 0;
+    }
     d->settle();
 }
 

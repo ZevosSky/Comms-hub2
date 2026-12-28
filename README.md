@@ -78,8 +78,7 @@ Grotesk](https://github.com/marcologous/hanken-grotesk) under the SIL Open Font 
 
 ## Build on Windows
 
-So far the Windows version has been compiled with MinGW and tested against a stand-in for WebView2, but not yet run on a
-real Windows PC.
+So far the Windows version has run on a build machine with Windows Server 2025 and one screen, not yet on anybody's PC.
 
 You need:
 
@@ -199,8 +198,8 @@ Anywhere else the button is switched off and says why.
 
 Its limits:
 
-- So far no real Windows PC and no real second monitor has been tried: the desktops above ran in a lab with virtual
-  screens, Windows as Wine only. Hyprland, niri and COSMIC should work as Sway does, but have not been tried.
+- So far no real second monitor has been tried, on no system, and Windows only on a build machine with one screen: the
+  desktops above ran in a lab with virtual screens. Hyprland, niri and COSMIC should work as Sway does, but have not been tried.
 - i3 cannot show the dock above a film.
 - With GNOME, Sway, labwc and Wayfire you have to click into the page again after a dialog or the page's own full screen has
   closed, and with the last three sometimes into a dialog before you can type there. A dock that you called above a film

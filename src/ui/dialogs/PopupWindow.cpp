@@ -115,7 +115,10 @@ bool PopupWindow::nativeEvent([[maybe_unused]] const QByteArray& type, [[maybe_u
     return false;
 }
 
-/** Later, when Qt has made up its mind about the size, too. */
+/**
+ * Later, when Qt has made up its mind about the size, too. Not in geometry::wholePixels() as in the main window: nothing hides
+ * the strip here that this would leave beside the page, and it is wider than what is cut off without it.
+ */
 void PopupWindow::fitPageSoon()
 {
     QMetaObject::invokeMethod(this, [this] { setContentsMargins(geometry::hiddenPart(size(), inner::pixels(*this), devicePixelRatioF())); },

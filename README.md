@@ -392,6 +392,8 @@ cmake --build build --config Release --target desktop-test
 build\Release\desktop-test.exe build\Release\comms-hub.exe <folder for the pictures> --yes
 ```
 
+`--only maximised,film` runs a part of it; a wrong name prints the right ones.
+
 `-DCOMMSHUB_ENGINE=none` builds everything with empty pages in place of an engine, for work on the rest.
 
 The tests draw the interface into pictures, in every theme, light and dark:

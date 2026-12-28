@@ -9,6 +9,7 @@
 #include "boxes/Box.h"
 #include "core/ConfigStore.h"
 #include "engine/Engine.h"
+#include "platform/SureEnd.h"
 #include "platform/dock/DockStage.h"
 #include "ui/ThemeHost.h"
 
@@ -56,6 +57,9 @@ constexpr char HelpText[] =
     "  -h, --help            Print this help and exit.\n";
 
 #ifdef Q_OS_WIN
+/** From "everything is saved" to the end of the process. It usually takes a fraction of a second. */
+constexpr std::chrono::seconds LongestEnd(8);
+
 /** A Windows GUI program has no console. When it was started from one, this lets it print there. */
 void attachConsole()
 {
@@ -258,7 +262,14 @@ int runHub(QApplication& app, const Wishes& wishes, bool& again)
     hub::HubApp hub(std::move(options), std::move(engine));
     QObject::connect(&instance, &hub::SingleInstance::showRequested, &hub, &hub::HubApp::reveal);
     // exit() and not quit(): quit() asks every window to close first, and closing the main window means "to the tray".
-    QObject::connect(&hub, &hub::HubApp::quitRequested, &app, []() { QCoreApplication::exit(0); });
+    QObject::connect(&hub, &hub::HubApp::quitRequested, &app, []()
+    {
+#ifdef Q_OS_WIN
+        // Everything is saved. What is left are calls into Edge and Explorer, and each of them can hang.
+        hub::endSurelyWithin(LongestEnd);
+#endif
+        QCoreApplication::exit(0);
+    });
     QObject::connect(&hub, &hub::HubApp::restartRequested, &app, [&again]() { again = true; QCoreApplication::exit(0); });
     QObject::connect(&app, &QGuiApplication::commitDataRequest, &hub, [&hub](QSessionManager& session)
     {
@@ -320,7 +331,8 @@ int main(int argc, char** argv)
     QCoreApplication::setApplicationName(u"Comms Hub Native"_s); // Names the folder of the settings as well.
     bool again = false;
 #ifdef Q_OS_WIN
-    return run(argc, argv, namesPlatform(started), again);
+    // Every object of ours is gone by now.
+    hub::endNow(run(argc, argv, namesPlatform(started), again));
 #else
     const QByteArray program = QFile::encodeName(QFile::symLinkTarget(u"/proc/self/exe"_s));
     QList<QByteArray> arguments(argv, argv + argc);

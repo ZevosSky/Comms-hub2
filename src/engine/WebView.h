@@ -113,8 +113,9 @@ public:
     /** The widget to place in a layout. Owned by this WebView; hosts must un-parent it, never delete it. */
     virtual QWidget* widget() = 0;
 
-    virtual void load(const QUrl& url) = 0; ///< http(s) only. Anything else is ignored.
-    virtual void reload(bool bypassCache) = 0;
+    /** http(s) only. Anything else is ignored. After a failure this asks the server again, but never sends a form again. */
+    virtual void load(const QUrl& url) = 0;
+    virtual void reload(bool bypassCache) = 0; ///< The user's own: a form that led to the page is sent again.
     virtual void back() = 0;
     virtual void forward() = 0;
     virtual bool canGoBack() const = 0;

@@ -124,6 +124,8 @@ public:
     void delay(const QString& path, int ms) { m_delays.insert(path, ms); }
     /** Announces more than it sends, so that the line seems to be cut in the middle. */
     void cut(const QString& path) { m_cut.insert(path); }
+    /** Hangs up without an answer when asked for `path`, and only then. */
+    void drop(const QString& path) { m_dropped = path; }
     QByteArray request(const QString& path) const { return m_requests.value(path); }
     std::function<void(const QString& path)> onRequest;
 
@@ -145,6 +147,7 @@ private:
         const QString path = QString::fromUtf8(request.split(' ').value(1));
         m_requests.insert(path, request);
         if (onRequest) { onRequest(path); }
+        if (path == m_dropped) { socket.disconnectFromHost(); return; }
         Answer answer = m_answers.value(path, { "HTTP/1.1 404 Not Found\r\nContent-Type: text/html\r\n", "<title>missing</title>" });
         if (const QByteArray secret = m_secrets.value(path); !secret.isEmpty() && !request.contains(secret))
         {
@@ -163,6 +166,7 @@ private:
     QHash<QString, QByteArray> m_requests;
     QHash<QString, int> m_delays;
     QSet<QString> m_cut;
+    QString m_dropped;
 };
 
 /** Records what a page asked for. Answers nothing by itself, which must mean no. */
@@ -1778,6 +1782,71 @@ private slots:
     }
 
     // --- Downloads ---------------------------------------------------------------------------------------------------
+
+    /** How a page that failed is tried again by itself: the server is asked once more, but no order is placed twice. */
+    void loadingAgainSendsNoForm()
+    {
+#if __has_include(<QWebEngineView>)
+        m_site->answer(u"/order"_s, "HTTP/1.1 500 Internal Server Error\r\nContent-Type: text/html\r\n", "");
+        m_site->page(u"/basket"_s, "<title>basket</title><form id=f method=post action='/order#part'><input name=n value=1></form>");
+        QStringList asked;
+        m_site->onRequest = [&](const QString& path) { if (path == u"/order"_s) { asked.append(QString::fromLatin1(m_site->request(path).split(' ').first())); } };
+        const Shown view(makeView());
+        QSignalSpy failed(view.operator->(), &WebView::loadFailed);
+        LOAD(view, m_site->url(u"/basket"_s));
+        view.window.findChild<QWebEngineView*>()->page()->runJavaScript(u"f.submit()"_s);
+        QTRY_COMPARE_WITH_TIMEOUT(failed.size(), 1, LoadMs);
+        QCOMPARE(asked, QStringList { u"POST"_s });
+        QCOMPARE(view->url(), m_site->url(u"/order#part"_s));
+        view->load(view->url());
+        QTRY_COMPARE_WITH_TIMEOUT(failed.size(), 2, LoadMs);
+        QCOMPARE(asked, (QStringList { u"POST"_s, u"GET"_s }));
+#endif
+    }
+
+    void loadingAgainKeepsThePlace_data()
+    {
+        QTest::addColumn<bool>("shownBefore");
+        QTest::addColumn<bool>("answers");
+        QTest::newRow("never there") << false << false;
+        QTest::newRow("there, and then the line is gone") << true << false;
+        QTest::newRow("never there, an empty error") << false << true;
+        QTest::newRow("there, and then an empty error") << true << true;
+    }
+
+    /** An address with a part after '#' is one to the engine that it need not load when it is there already. */
+    void loadingAgainKeepsThePlace()
+    {
+        QFETCH(bool, shownBefore);
+        QFETCH(bool, answers);
+        const QUrl mail = m_site->url(u"/mail#inbox"_s);
+        m_site->page(u"/mail"_s, "<title>mail</title>mail");
+        const Shown view(makeView());
+        QSignalSpy failed(view.operator->(), &WebView::loadFailed);
+        if (shownBefore) { LOAD(view, mail); }
+        if (answers) { m_site->answer(u"/mail"_s, "HTTP/1.1 503 Service Unavailable\r\nContent-Type: text/html\r\n", ""); }
+        else { m_site->drop(u"/mail"_s); }
+        if (shownBefore) { view->reload(false); }
+        else { view->load(mail); }
+        for (int time = 1; time <= 2; ++time)
+        {
+            QTRY_COMPARE_WITH_TIMEOUT(failed.size(), time, LoadMs);
+            view->load(mail);
+        }
+        QTRY_COMPARE_WITH_TIMEOUT(failed.size(), 3, LoadMs);
+        m_site->page(u"/mail"_s, "<title>mail again</title>mail");
+        m_site->drop({});
+        view->load(mail);
+        EXPECT_TITLE(view, u"mail again"_s);
+        QCOMPARE(view->url(), mail);
+        // Then it is a jump again, and the page stays as it is.
+        int asked = 0;
+        m_site->onRequest = [&](const QString&) { ++asked; };
+        view->load(m_site->url(u"/mail#sent"_s));
+        QTRY_COMPARE(view->url(), m_site->url(u"/mail#sent"_s));
+        QTest::qWait(200);
+        QCOMPARE(asked, 0);
+    }
 
     void downloads()
     {

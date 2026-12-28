@@ -44,8 +44,10 @@ public:
     bool wasRefused() const { return m_wasRefused; }
     /** Still loading, but already the page on screen. */
     bool hasArrived() const { return !m_destination.isEmpty() && m_destination == url(); }
+    /** The document came of a link or an address, so that a reload sends no form. */
+    bool isRepeatable() const { return m_isRepeatable; }
     /** A new document replaced the old one: message boxes may appear again, within the limit. */
-    void documentChanged() { m_messagesMuted = false; }
+    void documentChanged();
     /** The first navigation of a popup goes where window.open() said, and the app has already agreed to that. */
     void expectFirst(const QUrl& url) { m_expected = url; }
     /** Ends the site and keeps only this object, for a queued call of the engine's that still uses it. */
@@ -73,6 +75,8 @@ private:
     RateLimiter m_messages { 4, 30000 };
     QElapsedTimer m_clock;
     bool m_wasRefused = false;
+    bool m_isRepeatable = false;
+    bool m_nextIsRepeatable = false; ///< For the document that is on its way.
     bool m_messagesMuted = false;
     bool m_isEmpty = false;
 };

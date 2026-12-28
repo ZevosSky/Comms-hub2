@@ -74,6 +74,9 @@ public:
 
     /** Whether a window can follow the mouse while its size is being pulled. Otherwise only an outline does. */
     virtual bool canPullLive() const { return true; }
+    /** Whether a window that is shown right after others have gone now and then does not come to the screen. One that must not get
+     *  lost has to stay in the list. */
+    virtual bool losesNewWindows() const { return false; }
 
 signals:
     void changed();                                         ///< Another screen, size or free area: measure and arrange() again.

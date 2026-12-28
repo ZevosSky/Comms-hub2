@@ -182,6 +182,49 @@ private slots:
         QVERIFY(!topLevel(Strip)->findChild<DockStripView*>()->testAttribute(Qt::WA_TransparentForMouseEvents));
     }
 
+    /** GNOME loses a window now and then that is shown right after others have gone. So the handle never goes there. */
+    void theHandleStaysWhereWindowsGetLost()
+    {
+        struct Hides : QObject
+        {
+            int count = 0;
+            bool eventFilter(QObject*, QEvent* event) override { count += event->type() == QEvent::Hide; return false; }
+        } hides;
+        Dock desk;
+        desk.stage.loses = true;
+        desk.dock->setActive(true);
+        QWidget* const handle = topLevel(Handle);
+        QVERIFY(handle);
+        handle->installEventFilter(&hides);
+        const auto shows = [&]
+        {
+            QImage image(handle->size(), QImage::Format_ARGB32_Premultiplied);
+            image.fill(Qt::transparent);
+            handle->render(&image, handle->mask().boundingRect().topLeft(), {}, QWidget::DrawChildren);
+            return image.pixelColor(image.width() / 2, image.height() / 2).alpha() > 1;
+        };
+        for (int fold = 0; fold < 3; ++fold)
+        {
+            QCOMPARE(desk.stage.last().size(), 4);
+            QCOMPARE(desk.stage.last().first().window, handle);
+            QVERIFY(handle->isVisible() && !shows());
+            desk.dock->setAway(true);                       // For the page's own film.
+            QCOMPARE(windowsOf(desk.stage.last()), QList<QWidget*> { handle });
+            QVERIFY(!shows());
+            desk.dock->setAway(false);
+            QCOMPARE(desk.stage.last().size(), 4);
+            desk.dock->collapse();
+            QCOMPARE(windowsOf(desk.stage.last()), QList<QWidget*> { handle });
+            QTRY_VERIFY(shows());
+            click(handle);
+            QVERIFY(!shows());
+            if (fold == 1) { QTest::qWait(QApplication::doubleClickInterval() + 100); } // Once the click is over, and twice before.
+        }
+        QCOMPARE(hides.count, 0);
+        desk.dock->setActive(false);
+        QVERIFY(desk.stage.last().isEmpty());
+    }
+
     /** People double click on icons. A click on the open app puts the dock away, but not the second half of the click that opened it. */
     void aDoubleClickOnAnAppOpensIt()
     {

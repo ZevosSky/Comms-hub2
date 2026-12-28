@@ -153,7 +153,7 @@ public:
         shape();
     }
 
-    /** While the dock is open: there, but not to be seen. */
+    /** While the dock is open: there, but not to be seen. Its shape stays: GNOME now and then misses that one has changed. */
     void setUnderStrip(bool under)
     {
         if (std::exchange(m_isUnderStrip, under) != under) { update(); }
@@ -704,6 +704,7 @@ public:
     {
         if (!m_active || m_expanded) { return; }
         m_expanded = true;
+        if (m_stage.losesNewWindows()) { makeTrigger(); }
         if (!m_strip)
         {
             m_strip.reset(new StripWindow(m_actions, asks()));
@@ -931,7 +932,8 @@ private:
     void place()
     {
         const QScreen* const screen = m_stage.screen();
-        if (!m_active || m_isAway || !screen)
+        const bool staysShown = m_active && m_trigger && m_stage.losesNewWindows();
+        if (!m_active || !screen || (m_isAway && !staysShown))
         {
             m_stage.arrange({});
             return;
@@ -955,13 +957,14 @@ private:
         };
         QList<DockStage::Piece> pieces;
         std::optional<DockStage::Piece> outline;
-        if (m_expanded)
+        if (m_isAway) { pieces.append(handle(true)); }
+        else if (m_expanded)
         {
             const bool follows = !m_isSizing || m_stage.canPullLive();
             const QRect bubble = geometry::bubbleBounds(area, strip, corner, m_pulled && follows ? *m_pulled : settings.bubbleSize);
             const geometry::DockCorners corners = geometry::dockCorners(strip, bubble, corner, OuterRadius);
             const QRect window = bubble.adjusted(onRight(corner) ? 0 : -DockWay, 0, onRight(corner) ? DockWay : 0, 0);
-            if (m_opening.isActive()) { pieces.append(handle(true)); }
+            if (m_opening.isActive() || staysShown) { pieces.append(handle(true)); }
             if (m_bubble->testAttribute(Qt::WA_OpaquePaintEvent)) { pieces.append(piece(m_bubble->edge(), here, window, area)); } // The lowest.
             pieces.append(piece(*m_bubble, here, window, area, true));
             pieces.append(piece(*m_strip, here, strip, area));

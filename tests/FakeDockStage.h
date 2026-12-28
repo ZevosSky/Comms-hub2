@@ -15,9 +15,11 @@ public:
 
     QRect freeArea(const QScreen& screen) const override { return screen.geometry().marginsRemoved(panels); }
     bool canPullLive() const override { return live; }
+    bool losesNewWindows() const override { return loses; }
 
     QMargins panels;                                        ///< On every screen. Emit changed() after a change, as a desktop would.
     bool live = true;
+    bool loses = false;                                     ///< As GNOME does.
 
     QList<QList<Piece>> arranged;                           ///< Each list of windows that differed from the one before.
     int applied = 0;                                        ///< How often the desktop was asked, with or without a difference.

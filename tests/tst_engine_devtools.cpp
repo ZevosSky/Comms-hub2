@@ -218,6 +218,7 @@ private slots:
         m_wire.reset();
         m_view.reset();
         m_site.reset();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete); // Qt Quick, which draws the page, ends some of its own later.
     }
 
     /** One of every kind, each with a power of two. Clicks and drafts are looked for in all of them. */

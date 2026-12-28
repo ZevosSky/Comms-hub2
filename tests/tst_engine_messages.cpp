@@ -238,20 +238,17 @@ private slots:
     void nobodyWaitsForAPageOutOfSight()
     {
         QFETCH(const QString, how);
-        Desk desk;
-        const auto goAway = [&]
-        {
-            if (how == "away"_L1) { desk.page.setParent(nullptr); }
-            else if (how == "hidden"_L1) { desk.window.hide(); }
-            else { desk.window.showMinimized(); }
-        };
         // While a box is open: it goes with the page, and the page goes on.
         for (const Kind kind : { Kind::Alert, Kind::Confirm, Kind::Prompt, Kind::Leave })
         {
+            Desk desk;                                      // For each, or a late word about the last window still counts for this one.
+            QVERIFY(QTest::qWaitForWindowExposed(&desk.window));
             desk.ask(kind);
             const QPointer<Box> box = desk.box();
             QVERIFY(box);
-            goAway();
+            if (how == "away"_L1) { desk.page.setParent(nullptr); }
+            else if (how == "hidden"_L1) { desk.window.hide(); }
+            else { desk.window.showMinimized(); }
             QTRY_COMPARE(desk.answers, QStringList { u"no"_s });
             desk.take();
             QTRY_VERIFY(!box);
@@ -259,10 +256,6 @@ private slots:
             for (const Kind next : { Kind::Alert, Kind::Confirm, Kind::Prompt, Kind::Leave }) { desk.ask(next); }
             QVERIFY(!desk.box());
             QCOMPARE(desk.take(), QStringList({ u"no"_s, u"no"_s, u"no"_s, u"no"_s }));
-            desk.page.setParent(&desk.place);
-            desk.page.show();
-            desk.window.showNormal();
-            desk.messages->documentChanged();
         }
     }
 

@@ -2267,7 +2267,6 @@ private:
             question = quitAndSee("quit, hidden in the tray", other.handle(), false);
             if (question)
             {
-                settle();                                   // Nobody clicks a box that is still coming.
                 newStep();
                 if (!m_fingers.click(question, L"Quit"))
                 {
@@ -2314,6 +2313,7 @@ private:
         const auto isAbove = [&] { return m_wine || inFront(question(), other); };
         comes(step + ": the question is in front of everything", [&] { return GetForegroundWindow() == question() && isAbove(); },
               [&] { return inFrontIs() + (isAbove() ? "" : ", and the other program's window lies above the question"); });
+        pause(1000);                                        // What is clicked or typed while such a box comes does not count.
         return question();
     }
 

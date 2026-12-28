@@ -14,6 +14,7 @@
 
 #include "ui/HubUi.h"
 #include "ui/PanelModel.h"
+#include "ui/PickerModel.h"
 #include "ui/RailModel.h"
 #include "ui/Windows.h"
 
@@ -207,20 +208,53 @@ signals:
     void messageDismissed();
 };
 
+/** Everything the first step of adding an app shows and holds. It outlives the view that draws it. */
+struct AppPicker
+{
+    picker::Content content {};
+    QString typed {};
+    int cursor = 0;                                         ///< In the field.
+    int row = -1;                                           ///< The one with the keyboard. -1: the field has it.
+    int room = QWIDGETSIZE_MAX;                             ///< Not higher than this. Then the rows scroll, and nothing else.
+    bool operator==(const AppPicker&) const = default;
+};
+
+/** The first step of adding an app: one field to search or to type an address in, and below it what there is. */
+class AppPickerView : public QWidget
+{
+    Q_OBJECT
+
+public:
+    using QWidget::QWidget;
+    using QWidget::render;
+    virtual void render(const AppPicker& picker) = 0;       ///< The typed text only the first time: after that it is the user's.
+    /** The typed text, focus and cursor as they are now, on top of what was rendered last. */
+    virtual AppPicker picker() const = 0;
+
+signals:
+    void typed(const QString& text);
+    void picked(int row);                                   ///< Counted as in Content::rows(). -1: Enter, and there is none.
+    void cancelRequested();
+};
+
 /** Everything the dialog for adding or editing an app shows and holds. It outlives the view that draws it. */
 struct AppForm
 {
     bool isNew = true;
     bool builtIn = false;
+    bool canGoBack = false;                                 ///< To the first step. Stands where a new app has no "Remove".
     ServiceDraft draft {};
+    QUrl address {};                                        ///< The last typed one that is valid: it decides the picture of an app without one.
+    QString pictureName {};                                 ///< Of that picture, when it is a ready-made app's.
     QString pictureProblem {};
     QString nameProblem {};
+    QString nameHint {};
     QString addressProblem {};
     QString addressHint {};                                 ///< Valid, but perhaps not what was meant.
     bool canSave = false;
     QString problem {};                                     ///< Anything else: saving failed.
     QString focus {};                                       ///< "name", "address", or empty.
-    int cursor = -1;                                        ///< In that field.
+    int cursor = -1;                                        ///< In that field. -1 in the name of a new app: all of it is chosen.
     bool operator==(const AppForm&) const = default;
 };
 
@@ -239,6 +273,7 @@ signals:
     void edited();                                          ///< Something was changed, or a field was left.
     void pictureRequested();
     void saveRequested();                                   ///< Also from Enter while the button is off: say why.
+    void backRequested();
     void cancelRequested();
     void removeRequested();
 };

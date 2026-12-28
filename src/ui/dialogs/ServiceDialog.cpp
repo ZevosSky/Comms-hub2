@@ -4,17 +4,22 @@
  */
 #include "ui/dialogs/ServiceDialog.h"
 
+#include "core/Catalog.h"
 #include "core/UrlPolicy.h"
 #include "ui/Format.h"
 #include "ui/Icons.h"
 #include "ui/ThemeHost.h"
+#include "ui/Words.h"
 #include "ui/dialogs/Questions.h"
 
+#include <QApplication>
 #include <QBoxLayout>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QKeyEvent>
 #include <QPointer>
 #include <QStandardPaths>
+#include <QTimer>
 
 namespace hub
 {
@@ -33,38 +38,147 @@ bool looksLocal(const QUrl& url)
 
 } // namespace
 
-ServiceDialog::ServiceDialog(HubActions& actions, const ServiceRow* existing, QWidget* parent) : Sheet(parent), m_actions(actions)
+ServiceDialog::ServiceDialog(HubActions& actions, const HubSnapshot& snapshot, const QString& id, int room, QWidget* parent) : Sheet(parent), m_actions(actions)
 {
     setAttribute(Qt::WA_DeleteOnClose);
     setObjectName(QStringLiteral("serviceDialog"));
-    if (existing) { m_original = existing->service; }
-    else { m_original.icon = QStringLiteral("builtin:globe"); }
-    m_form.isNew = m_original.id.isEmpty();
-    m_form.builtIn = m_original.builtIn;
-    m_form.draft = { .id = m_original.id, .name = m_original.name, .address = m_original.url.toString(), .icon = m_original.icon, .iconFile = {},
-                     .enabled = m_original.enabled, .keepAlive = m_original.keepAlive };
-    m_form.focus = QStringLiteral("name");
-    setWindowTitle(m_form.isNew ? QStringLiteral("Add an app") : QStringLiteral("Edit ") + format::singleLine(m_original.name, 80));
-
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSizeConstraint(QLayout::SetFixedSize);
-    validate();
-    makeView();
+
+    if (const ServiceRow* existing = snapshot.find(id))
+    {
+        m_original = existing->service;
+        m_form.isNew = false;
+        m_form.builtIn = m_original.builtIn;
+        m_form.address = m_original.url;
+        m_form.draft = { .id = m_original.id, .name = m_original.name, .address = m_original.url.toString(), .icon = m_original.icon, .iconFile = {},
+                         .enabled = m_original.enabled, .keepAlive = m_original.keepAlive };
+        m_form.focus = QStringLiteral("name");
+        setWindowTitle(QStringLiteral("Edit ") + format::singleLine(m_original.name, 80));
+        validate();
+        makeForm();
+    }
+    else
+    {
+        m_snapshot = snapshot;
+        m_picker.room = room;
+        m_picker.content = picker::content(snapshot, {});
+        setWindowTitle(QStringLiteral("Add an app"));
+        makePicker();
+    }
     connect(&ThemeHost::instance(), &ThemeHost::changed, this, [this]
     {
+        if (isPicking())
+        {
+            m_picker = m_pickerView->picker();
+            makePicker();
+            return;
+        }
         m_form = m_view->form();
-        makeView();
+        makeForm();
     });
 }
 
-void ServiceDialog::makeView()
+// ---------------------------------------------------------------------------------------------------------- which app
+
+void ServiceDialog::makePicker()
+{
+    m_pickerView = theme::current().createAppPicker(this);  // Destroys the old one.
+    layout()->addWidget(m_pickerView.get());
+    connect(m_pickerView.get(), &AppPickerView::typed, this, &ServiceDialog::look);
+    connect(m_pickerView.get(), &AppPickerView::picked, this, &ServiceDialog::pick);
+    connect(m_pickerView.get(), &AppPickerView::cancelRequested, this, &QDialog::reject);
+    m_pickerView->render(m_picker);
+    m_pickerView->show();
+}
+
+void ServiceDialog::look()
+{
+    const QString before = m_picker.content.heard;
+    m_picker = m_pickerView->picker();
+    m_picker.content = picker::content(m_snapshot, m_picker.typed);
+    m_pickerView->render(m_picker);
+    if (m_picker.content.heard != before) { theme::announce(m_pickerView.get(), m_picker.content.heard, false); }
+}
+
+void ServiceDialog::pick(int index)
+{
+    m_picker = m_pickerView->picker();
+    const QVector<const picker::Row*> rows = m_picker.content.rows();
+    if (index < 0 || index >= rows.size())
+    {
+        theme::announce(m_pickerView.get(), m_picker.content.answer, true);
+        return;
+    }
+    const picker::Row row = *rows.at(index);
+    if (row.kind == picker::Row::Kind::Hidden)
+    {
+        // Closed first, because what follows gives the keyboard to the page. It may also destroy this.
+        HubActions& actions = m_actions;
+        accept();
+        actions.setServiceEnabled(row.app, true);
+        actions.selectService(row.app);
+        return;
+    }
+    picker::Start start = picker::start(row, m_snapshot);
+    m_form = { .canGoBack = true, .draft = std::move(start.draft), .nameHint = std::move(start.nameHint), .focus = QStringLiteral("name") };
+    m_nameTouched = false;
+    m_addressTouched = false;
+    validate();
+    change(true);
+    theme::announce(m_view.get(), QStringLiteral("Add ") + m_form.draft.name, false);
+}
+
+void ServiceDialog::change(bool toForm)
+{
+    // It was asked for by a click in the old view, which is not over yet.
+    const auto putAway = [this](auto& view)
+    {
+        view->disconnect(this);
+        view->hide();
+        layout()->removeWidget(view.get());
+        view.release()->deleteLater();
+    };
+    if (toForm)
+    {
+        putAway(m_pickerView);
+        makeForm();
+    }
+    else
+    {
+        putAway(m_view);
+        makePicker();
+    }
+    layout()->activate();                                   // At once, or the new view is seen in the old size.
+    m_settling.setRemainingTime(QApplication::doubleClickInterval());
+    QWidget* view = toForm ? static_cast<QWidget*>(m_view.get()) : m_pickerView.get();
+    view->setAttribute(Qt::WA_TransparentForMouseEvents);
+    QTimer::singleShot(QApplication::doubleClickInterval(), view, [view] { view->setAttribute(Qt::WA_TransparentForMouseEvents, false); });
+}
+
+void ServiceDialog::mousePressEvent(QMouseEvent* event)
+{
+    if (m_settling.hasExpired()) { Sheet::mousePressEvent(event); }
+}
+
+void ServiceDialog::keyPressEvent(QKeyEvent* event)
+{
+    // The Enter that picked an app, still held, does not also add it.
+    const bool enter = event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter;
+    if (!enter || !event->isAutoRepeat()) { Sheet::keyPressEvent(event); }
+}
+
+// ----------------------------------------------------------------------------------------------------------- the form
+
+void ServiceDialog::makeForm()
 {
     m_view = theme::current().createAppForm(this);          // Destroys the old one.
     layout()->addWidget(m_view.get());
     connect(m_view.get(), &AppFormView::edited, this, &ServiceDialog::takeOver);
     connect(m_view.get(), &AppFormView::pictureRequested, this, &ServiceDialog::pickPicture);
     connect(m_view.get(), &AppFormView::saveRequested, this, &ServiceDialog::submit);
+    connect(m_view.get(), &AppFormView::backRequested, this, [this] { change(false); });
     connect(m_view.get(), &AppFormView::cancelRequested, this, &QDialog::reject);
     connect(m_view.get(), &AppFormView::removeRequested, this, [this] { askToRemove(this, m_actions, m_original); });
     m_view->render(m_form);
@@ -91,7 +205,11 @@ void ServiceDialog::validate()
     m_form.addressProblem = m_addressTouched ? address.error : QString();
     m_form.addressHint.clear();
     if (!address.error.isEmpty()) { return; }
-    QStringList hints;
+    m_form.address = address.url;
+    const catalog::App* app = m_form.builtIn ? nullptr : catalog::forAddress(address.url);
+    m_form.pictureName = app && !catalog::isChoice(*app) ? app->name : QString();
+    QStringList hints { words::advice(address.url) };
+    hints.removeAll(QString());
     if (looksLocal(address.url)) { hints.append(QStringLiteral("This looks like a local network name. Make sure the address is right.")); }
     if (address.insecure) { hints.append(QStringLiteral("This address isn't encrypted (http://). Use https:// if the app supports it.")); }
     m_form.addressHint = hints.join(u' ');
@@ -160,7 +278,15 @@ void ServiceDialog::submit()
 
 void ServiceDialog::render(const HubSnapshot& snapshot)
 {
-    if (m_original.id.isEmpty()) { return; }
+    if (m_original.id.isEmpty())
+    {
+        m_snapshot = snapshot;
+        if (!isPicking()) { return; }
+        m_picker = m_pickerView->picker();
+        m_picker.content = picker::content(snapshot, m_picker.typed);
+        m_pickerView->render(m_picker);
+        return;
+    }
     const ServiceRow* row = snapshot.find(m_original.id);
     if (!row)
     {

@@ -9,6 +9,7 @@
 #include "ui/themes/Themes.h"
 
 #include "ui/dialogs/AppForm.h"
+#include "ui/dialogs/AppPicker.h"
 #include "ui/dock/BubbleBar.h"
 #include "ui/dock/DockStrip.h"
 #include "ui/panel/TypePanel.h"
@@ -192,6 +193,11 @@ public:
     std::unique_ptr<BubbleBarView> createBubbleBar(QWidget* parent) const override
     {
         return std::make_unique<BubbleBar>(BubbleBarLook { .picture = 24, .left = 12, .right = 12, .signGap = 2, .zoom = 130, .message = 10, .words = true }, parent);
+    }
+
+    std::unique_ptr<AppPickerView> createAppPicker(QWidget* parent) const override
+    {
+        return std::make_unique<AppPickerSheet>(AppPickerLook { .width = 496, .margins = { 16, 14, 16, 24 }, .title = 6, .name = Text::Large, .row = 36 }, parent);
     }
 
     std::unique_ptr<AppFormView> createAppForm(QWidget* parent) const override

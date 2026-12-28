@@ -88,19 +88,6 @@ qint64 allocated()
 #endif
 }
 
-double luminance(const QColor& colour)
-{
-    const auto part = [](double value) { return value <= 0.03928 ? value / 12.92 : std::pow((value + 0.055) / 1.055, 2.4); };
-    return 0.2126 * part(colour.redF()) + 0.7152 * part(colour.greenF()) + 0.0722 * part(colour.blueF());
-}
-
-double contrast(const QColor& a, const QColor& b)
-{
-    const double one = luminance(a) + 0.05;
-    const double two = luminance(b) + 0.05;
-    return std::max(one, two) / std::min(one, two);
-}
-
 } // namespace
 
 class TestUiLook : public QObject
@@ -933,7 +920,7 @@ private slots:
             window->showPlaceholder({ .title = QStringLiteral("Waking Gmail"), .body = QStringLiteral("mail.google.com"), .busy = true, .service = gmail });
             save(window, "15-waking");
             window->editService(QString());
-            save(window->findChild<ServiceDialog*>(), "05-add-app");
+            save(window->findChild<ServiceDialog*>(), "05-add-app"); // Its other states are in tst_ui_picker.cpp.
             window->findChild<ServiceDialog*>()->reject();
             settle();
             window->editService(QStringLiteral("gmail"));

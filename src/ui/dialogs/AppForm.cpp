@@ -6,8 +6,8 @@
 
 #include "core/ConfigStore.h"
 #include "ui/Format.h"
+#include "ui/dialogs/SheetHead.h"
 
-#include <QBoxLayout>
 #include <QButtonGroup>
 #include <QGridLayout>
 #include <QPainter>
@@ -38,8 +38,7 @@ public:
         : QRadioButton(parent), m_look(look), m_icon(icon), m_file(file), m_app(app)
     {
         m_app.icon = icon;
-        setAccessibleName(label);
-        setToolTip(label);
+        name(label);
         setCursor(Qt::PointingHandCursor);
         setAttribute(Qt::WA_Hover);
         setFixedSize(look.picture, look.picture);
@@ -47,6 +46,22 @@ public:
 
     const QString& icon() const { return m_icon; }
     const QString& file() const { return m_file; }
+
+    void name(const QString& label)
+    {
+        if (accessibleName() == label) { return; }
+        setAccessibleName(label);
+        setToolTip(label);
+    }
+
+    /** Name and address decide what is shown where there is no picture. */
+    void setApp(Service app)
+    {
+        app.icon = m_icon;
+        if (m_app == app) { return; }
+        m_app = std::move(app);
+        update();
+    }
 
 protected:
     bool hitButton(const QPoint& position) const override { return rect().contains(position); }
@@ -87,14 +102,10 @@ AppFormSheet::AppFormSheet(const AppFormLook& look, QWidget* parent) : AppFormVi
     outer->setContentsMargins(look.margins);
     outer->setSpacing(0);
 
-    auto* head = new QHBoxLayout;
-    head->setContentsMargins(8, 0, 0, 14 - Input::Ring);
-    m_title = new Label(Text::Title, &Colours::ink, this, true);
-    m_title->setContentsMargins(0, look.title, 0, 0);
-    auto* close = new SignButton(Glyph::Close, QStringLiteral("Close"), QStringLiteral("Close (Esc)"), this);
-    head->addWidget(m_title, 1, Qt::AlignTop);
-    head->addWidget(close, 0, Qt::AlignTop);
-    outer->addLayout(head);
+    const SheetHead head(look.title, this);
+    head.row->setContentsMargins(8, 0, 0, SheetHead::Below - Input::Ring);
+    m_title = head.title;
+    outer->addLayout(head.row);
 
     // The pictures stand 6 px further left than the fields, so that what is seen of them begins on the same line.
     auto* grid = new QGridLayout;
@@ -126,7 +137,7 @@ AppFormSheet::AppFormSheet(const AppFormLook& look, QWidget* parent) : AppFormVi
         grid->addLayout(column, row, 1);
         ++row;
     };
-    field(QStringLiteral("Name"), QStringLiteral("For example Outlook"), NameMaximum, m_name, m_nameProblem);
+    field(QStringLiteral("Name"), QStringLiteral("For example Outlook"), NameMaximum, m_name, m_nameMessage);
     field(QStringLiteral("Web address"), QStringLiteral("For example outlook.office.com"), AddressMaximum, m_address, m_addressMessage);
 
     auto* caption = new Label(Text::Body, &Colours::ink, this);
@@ -169,11 +180,13 @@ AppFormSheet::AppFormSheet(const AppFormLook& look, QWidget* parent) : AppFormVi
     auto* foot = new QHBoxLayout;
     foot->setContentsMargins(8 - reach, look.foot, 8, 0);
     foot->setSpacing(look.buttonGap);
+    m_back = new TextButton(QStringLiteral("Back"), look.buttons, this, Glyph::Back);
     m_remove = new TextButton(QStringLiteral("Remove app"), look.buttons, this, Glyph::Trash);
     auto* cancel = new TextButton(QStringLiteral("Cancel"), look.buttons, this, Glyph::Close);
-    if (look.buttons == ButtonLook::Large) { for (TextButton* button : { m_remove, cancel }) { button->setMinimumWidth(button->sizeHint().width() + 2 * theme.measure(2)); } } // As wide as in a box.
+    if (look.buttons == ButtonLook::Large) { for (TextButton* button : { m_back, m_remove, cancel }) { button->setMinimumWidth(button->sizeHint().width() + 2 * theme.measure(2)); } } // As wide as in a box.
     m_save = new TextButton({}, ButtonLook::Main, this);
     m_save->setDefault(true);
+    foot->addWidget(m_back);
     foot->addWidget(m_remove);
     foot->addStretch(1);
     foot->addWidget(cancel);
@@ -181,7 +194,7 @@ AppFormSheet::AppFormSheet(const AppFormLook& look, QWidget* parent) : AppFormVi
     outer->addLayout(foot);
 
     // The way with Tab: fields first, the sign at the top last.
-    QWidget::setTabOrder(m_save, close);
+    QWidget::setTabOrder(m_save, head.close);
 
     const auto changed = [this] { if (!m_rendering) { emit edited(); } };
     for (Input* input : { m_name, m_address })
@@ -193,9 +206,10 @@ AppFormSheet::AppFormSheet(const AppFormLook& look, QWidget* parent) : AppFormVi
     connect(m_enabled, &QCheckBox::toggled, this, changed);
     connect(m_pictures, &QButtonGroup::idClicked, this, changed);
     connect(own, &QPushButton::clicked, this, &AppFormView::pictureRequested);
+    connect(m_back, &QPushButton::clicked, this, &AppFormView::backRequested);
     connect(m_remove, &QPushButton::clicked, this, &AppFormView::removeRequested);
     connect(cancel, &QPushButton::clicked, this, &AppFormView::cancelRequested);
-    connect(close, &QPushButton::clicked, this, &AppFormView::cancelRequested);
+    connect(head.close, &QPushButton::clicked, this, &AppFormView::cancelRequested);
     connect(m_save, &QPushButton::clicked, this, &AppFormView::saveRequested);
 }
 
@@ -205,7 +219,7 @@ void AppFormSheet::showPictures()
     Service app;                                            // For the letter that stands in for a missing picture.
     app.id = draft.id;
     app.name = draft.name;
-    app.url = QUrl(draft.address);
+    app.url = m_form.address;
     app.builtIn = m_form.builtIn;
     const auto add = [&](const QString& icon, const QString& file, const QString& label)
     {
@@ -231,9 +245,13 @@ void AppFormSheet::showPictures()
     }
     for (QAbstractButton* button : m_pictures->buttons())
     {
-        const auto* picture = static_cast<Picture*>(button);
+        auto* picture = static_cast<Picture*>(button);
         if (picture->icon() == draft.icon && picture->file() == draft.iconFile) { button->setChecked(true); }
+        picture->setApp(app);
     }
+    // The last of the library stands for "none of its own": there it shows what the app gets instead.
+    const IconChoice& none = iconLibrary().back();
+    static_cast<Picture*>(m_pictures->button(int(iconLibrary().size()) - 1))->name(m_form.pictureName.isEmpty() ? none.label : m_form.pictureName);
 }
 
 void AppFormSheet::render(const AppForm& form)
@@ -246,6 +264,7 @@ void AppFormSheet::render(const AppForm& form)
     {
         m_title->setPlain(form.isNew ? QStringLiteral("Add an app") : QStringLiteral("Edit ") + format::singleLine(draft.name, NameMaximum));
         m_save->setWord(form.isNew ? QStringLiteral("Add app") : QStringLiteral("Save"));
+        m_back->setVisible(form.canGoBack);
         m_remove->setVisible(!form.isNew && !form.builtIn);
         m_builtIn->setVisible(form.builtIn);
         m_name->setText(draft.name);
@@ -255,6 +274,7 @@ void AppFormSheet::render(const AppForm& form)
         {
             input->setFocus(Qt::OtherFocusReason);
             if (form.cursor >= 0) { input->setCursorPosition(form.cursor); }
+            else if (form.isNew && input == m_name) { input->selectAll(); }
         }
     }
     const auto say = [](Label* label, const QString& text)
@@ -262,9 +282,11 @@ void AppFormSheet::render(const AppForm& form)
         label->setPlain(text);
         label->setVisible(!text.isEmpty());
     };
-    say(m_nameProblem, form.nameProblem);
-    m_name->setProblem(!form.nameProblem.isEmpty());
-    m_name->setAccessibleDescription(form.nameProblem);
+    const bool nameless = !form.nameProblem.isEmpty();
+    m_nameMessage->setColour(nameless ? &Colours::bad : &Colours::quiet);
+    say(m_nameMessage, nameless ? form.nameProblem : form.nameHint);
+    m_name->setProblem(nameless);
+    m_name->setAccessibleDescription(m_nameMessage->text());
     const bool wrong = !form.addressProblem.isEmpty();
     m_addressMessage->setColour(wrong ? &Colours::bad : &Colours::quiet);
     say(m_addressMessage, wrong ? form.addressProblem : form.addressHint);
@@ -291,7 +313,8 @@ AppForm AppFormSheet::form() const
     }
     const QWidget* focus = window()->focusWidget();
     now.focus = focus == m_name ? QStringLiteral("name") : focus == m_address ? QStringLiteral("address") : QString();
-    now.cursor = focus == m_name ? m_name->cursorPosition() : focus == m_address ? m_address->cursorPosition() : -1;
+    const bool whole = m_name->hasSelectedText() && m_name->selectedText().size() == m_name->text().size();
+    now.cursor = focus == m_name ? (whole ? -1 : m_name->cursorPosition()) : focus == m_address ? m_address->cursorPosition() : -1;
     return now;
 }
 

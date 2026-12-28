@@ -48,15 +48,23 @@ private slots:
         auto* dialog = shell.window->findChild<ServiceDialog*>();
         QVERIFY(dialog);
         QVERIFY(QTest::qWaitForWindowExposed(dialog));
+        // First which app, see tst_ui_picker.cpp. Then the form, filled in.
+        QTest::keyClicks(dialog->findChild<QLineEdit*>(), QStringLiteral("start.example.com"));
+        QTest::keyClick(dialog->findChild<QLineEdit*>(), Qt::Key_Return);
+        settle();
         const QList<QLineEdit*> fields = dialog->findChildren<QLineEdit*>();
         QCOMPARE(fields.size(), 2);
         QLineEdit* name = fields.at(0);
         QLineEdit* address = fields.at(1);
+        QCOMPARE(address->text(), QStringLiteral("https://start.example.com/"));
         auto* save = buttonNamed<QPushButton>(dialog, QStringLiteral("Add app"));
         const auto says = [&](const QString& text)
         {
             return shows<Label>(dialog, text);
         };
+        QVERIFY(save->isEnabled());
+        QTest::keyClick(name, Qt::Key_Delete);              // The name is chosen whole, so that one can type one's own.
+        address->clear();
         QVERIFY(!save->isEnabled());
         QVERIFY(!says(QStringLiteral("Give the app a name."))); // no complaints before the user did anything
         QTest::keyClick(name, Qt::Key_Return);
@@ -77,6 +85,7 @@ private slots:
         address->clear();
         QTest::keyClicks(address, QStringLiteral("wiki.example.com"));
 
+        QTRY_COMPARE(hitAt(save), save);                    // The mouse counts again once a double click would be over.
         click(buttonNamed(dialog, QStringLiteral("Slack")));
         shell.app.saveError = QStringLiteral("There is no room for <b>another</b> app.");
         click(save);

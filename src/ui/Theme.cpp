@@ -9,6 +9,7 @@
 #include "ui/Icons.h"
 #include "ui/RailModel.h"
 #include "ui/dialogs/AppForm.h"
+#include "ui/dialogs/AppPicker.h"
 #include "ui/dock/BubbleBar.h"
 #include "ui/dock/DockStrip.h"
 #include "ui/panel/ListPanel.h"
@@ -498,6 +499,7 @@ std::unique_ptr<FindBarView> Theme::createFindBar(QWidget* parent) const { retur
 std::unique_ptr<PageStateView> Theme::createPageState(QWidget* parent) const { return std::make_unique<PageState>(PageStateLook(), parent); }
 std::unique_ptr<DockStripView> Theme::createDockStrip(HubActions& actions, QWidget* parent) const { return std::make_unique<DockStrip>(actions, parent); }
 std::unique_ptr<BubbleBarView> Theme::createBubbleBar(QWidget* parent) const { return std::make_unique<BubbleBar>(BubbleBarLook(), parent); }
+std::unique_ptr<AppPickerView> Theme::createAppPicker(QWidget* parent) const { return std::make_unique<AppPickerSheet>(AppPickerLook(), parent); }
 std::unique_ptr<AppFormView> Theme::createAppForm(QWidget* parent) const { return std::make_unique<AppFormSheet>(AppFormLook(), parent); }
 
 } // namespace hub

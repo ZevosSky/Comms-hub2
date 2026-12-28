@@ -53,7 +53,7 @@ private:
     QString m_ownPicture;                                   ///< What the last, extra picture shows. Empty: there is none.
     Label* m_title;                                         // Children, owned by Qt's parent link.
     Input* m_name;
-    Label* m_nameProblem;
+    Label* m_nameMessage;
     Input* m_address;
     Label* m_addressMessage;
     QButtonGroup* m_pictures;
@@ -62,6 +62,7 @@ private:
     SwitchRow* m_enabled;
     Label* m_builtIn;
     Label* m_problem;
+    TextButton* m_back;                                     ///< In the place of m_remove, for a new app.
     TextButton* m_remove;
     TextButton* m_save;
 };

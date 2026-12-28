@@ -20,6 +20,7 @@
 #include "ui/controls/Rows.h"
 #include "ui/panel/PanelRows.h"
 #include "ui/window/MessageStrip.h"
+#include "ui/window/Messages.h"
 #include "ui/window/PageFrame.h"
 
 #include <QAbstractAnimation>
@@ -224,6 +225,8 @@ void compareWithNew(const HubApp& hub, PaintReport& report)
     if (frame->area().showsState()) { fresh->showPlaceholder({ .title = u"Not compared"_s }, nullptr); }
     else { fresh->showPage(&page); }
     if (fresh->isSidebarOpen() != window->isSidebarOpen()) { fresh->toggleSidebar(); }
+    // For a message other parts of the title row may have made room.
+    if (const auto message = window->findChild<Messages*>()->current()) { fresh->showStatus(message->text, message->tone, { message->action, [] {} }); }
     fresh->grab();                                          // Everything finds its place, and only then can it be scrolled.
     if (auto* const other = fresh->findChild<PanelView*>(); other && panel) { other->setScrollPosition(panel->scrollPosition()); }
     fresh->findChild<RailView*>()->setScrollPosition(rail->scrollPosition());

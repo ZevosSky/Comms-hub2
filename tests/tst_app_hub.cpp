@@ -15,6 +15,7 @@
 #include "app/HubApp.h"
 #include "app/LinkOpener.h"
 #include "app/MemoryStats.h"
+#include "app/MemoryWatch.h"
 #include "app/Notifier.h"
 #include "app/PermissionBroker.h"
 #include "app/PopupGate.h"
@@ -24,6 +25,7 @@
 #include "app/WakeWatcher.h"
 #include "boxes/Box.h"
 #include "core/ConfigStore.h"
+#include "platform/SureEnd.h"
 #include "platform/VirtualDesktop.h"
 #include "ui/Icons.h"
 #include "ui/Motion.h"
@@ -41,7 +43,6 @@
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
-#include <QLibrary>
 #include <QLineEdit>
 #include <QLocalServer>
 #include <QLocalSocket>
@@ -77,9 +78,9 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <csignal>
 #include <cstdio>
-#include <cstdlib>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -87,6 +88,7 @@
 #include <vector>
 
 #ifndef Q_OS_WIN
+#include <fcntl.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
@@ -145,6 +147,7 @@ struct EngineLog
     int liveWhenDeleted = -1;
     bool engineOutlivedViews = false;
     bool reportsOrphanedDownloads = true;
+    bool canSlowPages = true;
     QString refused; ///< The app whose pages cannot be created.
     std::function<void(bool)> answerDeletion;
     QStringList forgotten;
@@ -153,6 +156,7 @@ struct EngineLog
     std::function<void()> answerWrite;
     bool outdated = false;
     int restarts = 0;
+    int measured = 0; ///< How often the memory was to be measured.
     QStringList loadedAtRestart; ///< Must be empty: the old engine ends only when all its pages are gone.
 };
 
@@ -164,6 +168,7 @@ public:
 
     QString description() const override { return u"Test engine"_s; }
     bool reportsOrphanedDownloads() const override { return m_log.reportsOrphanedDownloads; }
+    bool canSlowPages() const override { return m_log.canSlowPages; }
     std::unique_ptr<WebView> createView(const Service& service, WebViewDelegate&) override
     {
         if (service.id == m_log.refused) { return nullptr; }
@@ -184,7 +189,7 @@ public:
         if (m_log.holdsWrites) { m_log.answerWrite = std::move(done); }
         else { done(); }
     }
-    QList<qint64> sharedProcessIds() const override { return {}; }
+    QList<qint64> sharedProcessIds() const override { ++m_log.measured; return {}; }
     bool isOutdated() const override { return m_log.outdated; }
     void restart() override { ++m_log.restarts; m_log.outdated = false; if (onRestart) { onRestart(); } }
 
@@ -387,36 +392,6 @@ WindowHome* homeOf(const QWidget* window)
     return window->findChild<WindowHome*>(QString(), Qt::FindDirectChildrenOnly);
 }
 
-#ifndef Q_OS_WIN
-/** Goes to another virtual desktop as a pager does: one message to the window manager. False: there is no way to ask. */
-bool goToDesktop(quint32 number)
-{
-    const auto* const x11 = qGuiApp->nativeInterface<QNativeInterface::QX11Application>();
-    if (!x11 || !x11->connection()) { return false; }
-    struct Cookie { unsigned int sequence; };
-    struct Screens { const quint32* first; int more; int index; }; // A screen begins with its root window.
-    struct Atom { quint8 type, pad; quint16 sequence; quint32 length, atom; };
-    struct Message { quint8 type, format; quint16 sequence; quint32 window, atom, data[5]; };
-    QLibrary xcb(u"xcb"_s, 1);                              // Loaded already, by Qt.
-    const auto intern = reinterpret_cast<Cookie (*)(xcb_connection_t*, quint8, quint16, const char*)>(xcb.resolve("xcb_intern_atom"));
-    const auto internReply = reinterpret_cast<Atom* (*)(xcb_connection_t*, Cookie, void*)>(xcb.resolve("xcb_intern_atom_reply"));
-    const auto setup = reinterpret_cast<const void* (*)(xcb_connection_t*)>(xcb.resolve("xcb_get_setup"));
-    const auto roots = reinterpret_cast<Screens (*)(const void*)>(xcb.resolve("xcb_setup_roots_iterator"));
-    const auto send = reinterpret_cast<Cookie (*)(xcb_connection_t*, quint8, quint32, quint32, const char*)>(xcb.resolve("xcb_send_event"));
-    const auto flush = reinterpret_cast<int (*)(xcb_connection_t*)>(xcb.resolve("xcb_flush"));
-    if (!intern || !internReply || !setup || !roots || !send || !flush) { return false; }
-    constexpr QByteArrayView name("_NET_CURRENT_DESKTOP");
-    const std::unique_ptr<Atom, decltype(&std::free)> atom(internReply(x11->connection(), intern(x11->connection(), 1, quint16(name.size()), name.data()), nullptr), &std::free);
-    if (!atom || !atom->atom) { return false; }
-    const quint32 root = *roots(setup(x11->connection())).first;
-    const Message message { 33, 32, 0, root, atom->atom, { number, 0, 0, 0, 0 } };
-    constexpr quint32 toTheManager = 0x180000;              // SubstructureNotify and SubstructureRedirect.
-    send(x11->connection(), 0, root, toTheManager, reinterpret_cast<const char*>(&message));
-    flush(x11->connection());
-    return true;
-}
-#endif
-
 #ifdef COMMSHUB_DBUS
 /** org.freedesktop.Notifications as a desktop offers it, on a connection of its own. */
 class NotificationServer : public QObject
@@ -547,6 +522,16 @@ int runOtherCopy(int argc, char** argv)
     QThread::msleep(QByteArrayView(argv[3]).toULong());
     QTimer::singleShot(LongMs, &app, &QCoreApplication::quit);
     return QCoreApplication::exec();
+}
+
+constexpr int HangMs = 300;
+
+/** For theEndIsSure(): everything is saved, and then something never returns. */
+int runHang()
+{
+    endSurelyWithin(std::chrono::milliseconds(HangMs));
+    QThread::sleep(60);
+    return 1;
 }
 
 /**
@@ -708,6 +693,9 @@ private slots:
     void looksForUpdatesOnceADay();
     void measuresMemory();
     void readsOwnMemory();
+    void measuresSeldomBesideAnotherWindow();
+    void knowsWhenMemoryIsShort();
+    void unusedAppsGoWhenMemoryRunsShort();
     void limitsPopups();
     void decidesPermissions();
     void runsOnce();
@@ -751,6 +739,7 @@ private slots:
     void signInsAreWrittenBeforeTheEnd();
     void whatWasKeptOfASessionGoesWithTheAddressAndTheApp();
     void noWindowStaysBehindAScreenThatGoes();
+    void aPageInFullScreenFollowsItsScreen();
     void comesToTheDesktopInUse();
     void theEndOfTheSessionEndsTheApp_data();
     void theEndOfTheSessionEndsTheApp();
@@ -796,6 +785,7 @@ private slots:
     void signingOutClearsTheUnreadNumber();
     void aProvidersTitlesAreReadAtHomeOnly();
     void showsWhereThePageReallyIs();
+    void aPageThatGaveWayClosesUnseen();
     void downloadsKeepAnAppAwake();
     void saysWhyADownloadFailed_data();
     void saysWhyADownloadFailed();
@@ -814,6 +804,9 @@ private slots:
     void quittingAsksWhenAPageWaitsForAnAnswer();
     void quittingWaitsForNoPage();
     void aQuestionAboutLeavingComesOnceAndIsSeen();
+    void theQuestionComesInFrontOfWhatCoversIt();
+    void quittingSavesFirst();
+    void theEndIsSure();
     void aFoldedDockUnfoldsToAsk();
     void noPageCanKeepTheQuestionAway();
     void closingAPopupAsksForWhatItHolds();
@@ -830,12 +823,20 @@ private slots:
     void switchesToTheDockAndBack_data();
     void switchesToTheDockAndBack();
     void asksBeforeItRestartsForTheDock();
+    void doesNotAskTwiceForARestartThatDidNotHelp();
     void theDockStepsAsideForAPageInFullScreen();
     void whoAsksForTheDockGetsIt();
     void theDockTakesNoKeyboardByItself();
     void theDockIsAwayWhileAFilmFillsItsScreen();
     void aNewDockWindowIsPutBackAFewTimes();
     void aCalledWindowComesToThisDesktop();
+    void theOpenAppIsTheOneThatIsSeen();
+    void aPageBesideOtherWorkIsSlowed_data();
+    void aPageBesideOtherWorkIsSlowed();
+    void aPopOutIsSlowedOnItsOwn();
+#ifdef Q_OS_LINUX
+    void whatOpensALinkGetsNoneOfOurFiles();
+#endif
     void keepsSettingsWithTheirOwnActions();
     void restartsAnOutdatedEngineWhenQuiet();
     void restartsNoEngineUnderSomethingUnsaved();
@@ -1153,6 +1154,83 @@ void TestAppHub::readsOwnMemory()
 {
     QCOMPARE_GT(processMemory(QCoreApplication::applicationPid()), 1024 * 1024);
     QCOMPARE(processMemory(-1), -1);
+}
+
+void TestAppHub::measuresSeldomBesideAnotherWindow()
+{
+    Fixture hub([](HubConfig& config)
+    {
+        config.settings.sidebarCollapsed = false;
+        for (Service& service : config.services) { service.keepAlive = false; }
+    });
+    QWidget* const window = hub.app->mainWindow();
+    window->activateWindow();
+    QTRY_VERIFY(window->isActiveWindow() && hub.log.measured > 0);
+    Fixture::settle();
+    hub.log.measured = 0;
+    QTRY_COMPARE_WITH_TIMEOUT(hub.log.measured, 1, 6000);
+
+    QWidget other;
+    other.show();
+    other.activateWindow();
+    QTRY_VERIFY(!window->isActiveWindow());
+    QTest::qWait(5500);                                     // The look that was due still comes.
+    hub.log.measured = 0;
+    QTest::qWait(5500);
+    QCOMPARE(hub.log.measured, 0);
+    hub.app->selectService(u"two"_s);
+    QVERIFY(hub.page(u"two"_s) && !window->isActiveWindow());
+    QTRY_COMPARE_WITH_TIMEOUT(hub.log.measured, 1, 6000);   // An app that starts has its figure soon.
+    window->activateWindow();
+    QTRY_COMPARE(hub.log.measured, 2);                      // Whoever comes back sees no old figures.
+}
+
+void TestAppHub::knowsWhenMemoryIsShort()
+{
+    const SystemMemory here = systemMemory();
+    QCOMPARE_GT(here.available, 1024 * 1024);
+    QCOMPARE_GT(here.total, here.available);
+
+    constexpr qint64 Gigabyte = 1024 * 1024 * 1024;
+    QVERIFY(!isShort({}));                                  // Nothing is known.
+    QVERIFY(!isShort({ 4 * Gigabyte, Gigabyte / 2 }));
+    QVERIFY(isShort({ 4 * Gigabyte, Gigabyte / 3 }));
+    QVERIFY(!isShort({ 64 * Gigabyte, Gigabyte }));
+    QVERIFY(isShort({ 64 * Gigabyte, Gigabyte - 1 }));
+}
+
+void TestAppHub::unusedAppsGoWhenMemoryRunsShort()
+{
+    constexpr qint64 Gigabyte = 1024 * 1024 * 1024;
+    SystemMemory memory { 8 * Gigabyte, 4 * Gigabyte };
+    int looks = 0;
+    Fixture hub({}, false, false, [&](HubOptions& options)
+    {
+        options.systemMemory = [&]() { ++looks; return memory; };
+        options.memoryCheckMs = 10;
+        options.spareAfterMs = 50;
+    });
+    const auto loaded = [&]() { return hub.app->services().loadedIds().size(); };
+    QTest::qWait(60);
+    QCOMPARE(looks, 0);                                     // The open app stays whatever happens, so nothing is looked at.
+
+    hub.app->selectService(u"two"_s);
+    hub.app->selectService(u"three"_s);
+    QTRY_COMPARE_GT(looks, 8);
+    QCOMPARE(loaded(), 3);
+    memory.available = Gigabyte / 2;
+    QTRY_COMPARE(hub.app->services().loadedIds(), QStringList { u"three"_s });
+    Fixture::settle();
+    looks = 0;
+    QTest::qWait(60);
+    QCOMPARE(looks, 0);
+
+    memory.available = Gigabyte;
+    hub.app->selectService(u"one"_s);
+    QTRY_COMPARE_GT(looks, 8);
+    QCOMPARE(loaded(), 2);
+    memory.available = Gigabyte / 2;
+    QTRY_COMPARE(hub.app->services().loadedIds(), QStringList { u"one"_s });
 }
 
 void TestAppHub::limitsPopups()
@@ -2170,6 +2248,26 @@ void TestAppHub::noWindowStaysBehindAScreenThatGoes()
     QTRY_VERIFY(!box);
 }
 
+/** As the engine for Windows shows it: a window of its own that nobody has told this program about. */
+void TestAppHub::aPageInFullScreenFollowsItsScreen()
+{
+    const screens::Screen desk { u"desk"_s, { 0, 0, 1920, 1080 } };
+    if (!screens::set({ desk })) { QSKIP("needs screens that change"); }
+    Fixture hub;
+    QWidget film(nullptr, Qt::Window | Qt::FramelessWindowHint);
+    film.setGeometry(desk.area);
+    film.showFullScreen();
+    QTest::qWait(700);
+    for (const QSize& mode : { QSize(640, 480), QSize(1920, 1080) })
+    {
+        screens::ordinary(*film.windowHandle(), { 0, 0, 640, 432 });
+        screens::set({ { desk.name, { QPoint(0, 0), mode } } });
+        QTRY_COMPARE_WITH_TIMEOUT(film.windowHandle()->geometry(), QRect(QPoint(0, 0), mode), 300);
+        QTest::qWait(2300);                                 // The screens are at rest, and then the window.
+        QCOMPARE(film.windowHandle()->geometry(), QRect(QPoint(0, 0), mode));
+    }
+}
+
 void TestAppHub::comesToTheDesktopInUse()
 {
 #ifdef Q_OS_WIN
@@ -2181,7 +2279,7 @@ void TestAppHub::comesToTheDesktopInUse()
     QTRY_VERIFY(window->windowHandle()->isExposed());
     QTest::qWait(700);
     const QRect place = window->geometry();
-    if (!goToDesktop(1)) { QSKIP("needs a window manager"); }
+    if (!screens::goToDesktop(1)) { QSKIP("needs a window manager"); }
     if (!QTest::qWaitFor([&]() { return !window->windowHandle()->isExposed(); }, 2000)) { QSKIP("needs a window manager with several desktops"); }
     QVERIFY(window->isVisible());
     QTRY_VERIFY(!window->isActiveWindow());                 // Qt waits a moment for the next window with the keyboard.
@@ -2189,7 +2287,7 @@ void TestAppHub::comesToTheDesktopInUse()
     QTRY_VERIFY(window->windowHandle()->isExposed());
     QTRY_VERIFY(window->isActiveWindow());
     QTRY_COMPARE(window->geometry(), place);
-    goToDesktop(0);
+    screens::goToDesktop(0);
     QTRY_VERIFY(!window->windowHandle()->isExposed());      // It is on that desktop only.
 #endif
 }
@@ -2609,11 +2707,13 @@ void TestAppHub::windowsOfTheDockAreVisible_data()
     QTest::addColumn<bool>("clicked");
     QTest::addColumn<bool>("onTheLeft");
     QTest::addColumn<bool>("folds");
-    QTest::newRow("small, clicked") << 500 << true << false << false;
-    QTest::newRow("small, clicked, dock on the left") << 500 << true << true << false;
-    QTest::newRow("small, by itself") << 500 << false << false << false;
-    QTest::newRow("wide, clicked") << 1200 << true << false << true;
-    QTest::newRow("wide, by itself") << 1200 << false << false << false;
+    QTest::addColumn<bool>("isHere");
+    QTest::newRow("small, clicked") << 500 << true << false << false << true;
+    QTest::newRow("small, clicked, dock on the left") << 500 << true << true << false << true;
+    QTest::newRow("small, by itself") << 500 << false << false << false << true;
+    QTest::newRow("wide, clicked") << 1200 << true << false << true << true;
+    QTest::newRow("wide, by itself") << 1200 << false << false << false << true;
+    QTest::newRow("wide, clicked, and the user has gone to another program") << 1200 << true << false << false << false;
 }
 
 void TestAppHub::windowsOfTheDockAreVisible()
@@ -2624,6 +2724,7 @@ void TestAppHub::windowsOfTheDockAreVisible()
     QFETCH(bool, clicked);
     QFETCH(bool, onTheLeft);
     QFETCH(bool, folds);
+    QFETCH(bool, isHere);
     Fixture hub([&](HubConfig& config)
     {
         config.settings.windowMode = WindowMode::Dock;
@@ -2633,6 +2734,8 @@ void TestAppHub::windowsOfTheDockAreVisible()
     const QWidget* const dock = hub.page(u"one"_s)->widget()->window();
     const QRect screen = QGuiApplication::primaryScreen()->availableGeometry();
     QTRY_VERIFY(dock->isVisible() && screen.bottom() - dock->geometry().bottom() < 40); // X11 says "in the corner" at first.
+    if (isHere) { hub.app->reveal(); }
+    QTRY_COMPARE(QGuiApplication::focusWindow() != nullptr, isHere);
 
     Page* popup = hub.popup(u"one"_s, QUrl(u"https://one.example.com/call"_s), nullptr, clicked, QRect(0, 0, width, 500));
     QVERIFY(popup);
@@ -2650,8 +2753,9 @@ void TestAppHub::windowsOfTheDockAreVisible()
         if (clicked) { QTRY_VERIFY(window->isActiveWindow()); }
         return;
     }
-    // It is behind the dock, which stays: nobody asked for the window. But it says so.
+    // It is behind the dock, which stays: nobody waits for the window. But it says so.
     QCOMPARE(messages->text(), u"one opened a window."_s);
+    if (!isHere) { QTest::qWait(200); QVERIFY(!QGuiApplication::focusWindow()); }
     for (QPushButton* button : dock->findChildren<QPushButton*>()) { if (button->text() == "Show"_L1 && button->isVisible()) { button->click(); break; } }
     QTRY_VERIFY(!dock->isVisible());
     QVERIFY(window->isVisible());
@@ -2664,6 +2768,8 @@ void TestAppHub::aWindowMayAskWhileTheDockIsFolded()
     Fixture hub([](HubConfig& config) { config.settings.windowMode = WindowMode::Dock; });
     hub.page(u"one"_s)->reportCommit(OneHome);
     const QUrl call(u"https://one.example.com/call"_s);
+    hub.app->reveal();
+    QTRY_VERIFY(QGuiApplication::focusWindow());
     Page* popup = hub.popup(u"one"_s, call, nullptr, true, QRect(0, 0, 4000, 700)); // Wider than any screen: the dock folds.
     QVERIFY(popup);
     QVERIFY(!hub.page(u"one"_s)->widget()->isVisible());
@@ -3291,6 +3397,37 @@ void TestAppHub::showsWhereThePageReallyIs()
     QTRY_VERIFY(!says("This page is on"_L1));
 }
 
+/** For a moment it is still in the window, below the page that is on show now. That one must not even blink. */
+void TestAppHub::aPageThatGaveWayClosesUnseen()
+{
+    struct Blinks : QObject
+    {
+        bool eventFilter(QObject*, QEvent* event) override { count += event->type() == QEvent::Hide; return false; }
+        int count = 0;
+    } blinks;
+    Fixture hub;
+    for (const QString& id : { u"one"_s, u"two"_s })
+    {
+        hub.app->selectService(id);
+        QTRY_VERIFY(hub.page(id));
+        hub.page(id)->reportCommit(hub.page(id)->url());
+        QTRY_VERIFY(hub.page(id)->widget()->isVisible());
+    }
+    QWidget* const shown = hub.page(u"two"_s)->widget();
+    shown->installEventFilter(&blinks);
+    QVERIFY(hub.app->mainWindow()->isAncestorOf(hub.page(u"one"_s)->widget()));
+    hub.app->sleepService(u"one"_s);
+    QTRY_VERIFY(!hub.page(u"one"_s));
+    Fixture::settle();
+    QVERIFY(shown->isVisible());
+    QCOMPARE(blinks.count, 0);
+
+    // The one on show does leave the window when it closes.
+    hub.app->setServiceEnabled(u"two"_s, false);
+    QTRY_VERIFY(!hub.page(u"two"_s));
+    QCOMPARE(blinks.count, 1);
+}
+
 void TestAppHub::downloadsKeepAnAppAwake()
 {
     Fixture hub;
@@ -3740,6 +3877,61 @@ void TestAppHub::aQuestionAboutLeavingComesOnceAndIsSeen()
         QTRY_COMPARE(openQuestions().size(), 0);
     }
     QCOMPARE(hub.quits, 0);
+}
+
+/** Quit in the tray's menu, while the main window is there but behind another one, or behind its own page in full screen. */
+void TestAppHub::theQuestionComesInFrontOfWhatCoversIt()
+{
+    Fixture hub;
+    Page* const page = hub.page(u"one"_s);
+    page->guest = { true, true, 0, false };
+    page->enterFullScreen();
+    QWidget other;
+    other.setGeometry(hub.app->mainWindow()->geometry());
+    other.show();
+    QVERIFY(bringToFront(&other));
+    hub.app->quit();
+    QTRY_COMPARE(openQuestions().size(), 1);
+    QVERIFY(!page->inFullScreen);
+    QTRY_VERIFY(!other.isActiveWindow());
+    QVERIFY(hub.app->mainWindow()->isActiveWindow() || openQuestions().first()->isActiveWindow());
+
+    // The same when it is asked a second time.
+    QVERIFY(bringToFront(&other));
+    hub.app->quit();
+    QTRY_VERIFY(!other.isActiveWindow());
+    QCOMPARE(openQuestions().size(), 1);
+    QVERIFY(press(u"Cancel"_s));
+    QCOMPARE(hub.quits, 0);
+}
+
+/** An engine that hangs from here on costs no settings. */
+void TestAppHub::quittingSavesFirst()
+{
+    Fixture hub;
+    hub.log.holdsWrites = true;
+    hub.app->selectService(u"two"_s);
+    hub.app->quit();
+    QTRY_COMPARE(hub.log.writes, 1);
+    QCOMPARE(hub.quits, 0);
+    QFile saved(hub.folder.filePath(u"hub-config.json"_s));
+    QVERIFY(saved.open(QIODevice::ReadOnly));
+    QCOMPARE(QJsonDocument::fromJson(saved.readAll())["settings"_L1]["activeServiceId"_L1].toString(), u"two"_s);
+    hub.log.answerWrite();
+    QCOMPARE(hub.quits, 1);
+}
+
+/** A program that hangs on its way out ends all the same. One that does not is gone before. */
+void TestAppHub::theEndIsSure()
+{
+    QProcess hanging;
+    QElapsedTimer waited;
+    waited.start();
+    hanging.start(QCoreApplication::applicationFilePath(), { u"--hang"_s });
+    QVERIFY(hanging.waitForFinished(30000));
+    QVERIFY(waited.elapsed() >= HangMs);
+    QCOMPARE(hanging.exitStatus(), QProcess::NormalExit);
+    QCOMPARE(hanging.exitCode(), 0);
 }
 
 void TestAppHub::aFoldedDockUnfoldsToAsk()
@@ -4332,6 +4524,27 @@ void TestAppHub::asksBeforeItRestartsForTheDock()
     Fixture::settle();
 }
 
+/** Without Qt's part for X11, or with an X server that does not work, the restart ends on Wayland again. */
+void TestAppHub::doesNotAskTwiceForARestartThatDidNotHelp()
+{
+    Fixture hub([](HubConfig& config) { config.settings.windowMode = WindowMode::Dock; }, false, false, [](HubOptions& options)
+    {
+        options.dockStage = [](ScreenWatch&, QString* problem) { *problem = u"No place for it."_s; return std::unique_ptr<DockStage>(); };
+        options.dockPlatform = [] { return "xcb"_ba; };
+    });
+    int restarts = 0;
+    connect(hub.app.get(), &HubApp::restartRequested, hub.app.get(), [&] { ++restarts; });
+    QVERIFY(hub.app->mainWindow() && hub.app->mainWindow()->isVisible());
+    QVERIFY(!hub.app->snapshot().dockSupported);
+    QVERIFY(hub.app->snapshot().dockUnavailableReason.contains(u"X11 did not start"_s));
+    QVERIFY(hub.app->snapshot().dockNote.isEmpty());
+    hub.app->enterDockMode();
+    Fixture::settle();
+    QVERIFY(openQuestions().isEmpty());
+    QCOMPARE(restarts, 0);
+    QCOMPARE(hub.message(), hub.app->snapshot().dockUnavailableReason);
+}
+
 void TestAppHub::theDockStepsAsideForAPageInFullScreen()
 {
     QPointer<FakeDockStage> stage;
@@ -4481,6 +4694,150 @@ void TestAppHub::aCalledWindowComesToThisDesktop()
     QTRY_VERIFY(!desktops::isElsewhere(*hub.app->mainWindow()));
     QTRY_VERIFY(hub.app->mainWindow()->isActiveWindow());
 }
+
+void TestAppHub::theOpenAppIsTheOneThatIsSeen()
+{
+    Fixture hub([](HubConfig& config) { for (Service& service : config.services) { service.keepAlive = service.id == u"two"_s; } });
+    Page* const one = hub.page(u"one"_s);
+    QTRY_VERIFY(hub.page(u"two"_s));                        // It waits for the open one.
+    Page* const two = hub.page(u"two"_s);
+    QCOMPARE(one->paces, QList<Pace> { Pace::Full });
+    QCOMPARE(two->paces, QList<Pace> { Pace::Hidden });
+    hub.app->selectService(u"two"_s);
+    Fixture::settle();
+    QCOMPARE(one->paces, (QList<Pace> { Pace::Full, Pace::Hidden }));
+    QCOMPARE(two->paces, (QList<Pace> { Pace::Hidden, Pace::Full }));
+
+    // Home is no app, and covers the page.
+    hub.app->selectService(QString());
+    Fixture::settle();
+    for (const auto& page : hub.log.views.all) { QCOMPARE(page->paces.last() != Pace::Hidden, page == hub.app->services().activeView()); }
+}
+
+void TestAppHub::aPageBesideOtherWorkIsSlowed_data()
+{
+    QTest::addColumn<bool>("dock");
+    QTest::newRow("window") << false;
+    QTest::newRow("dock") << true;
+}
+
+/** The whole way: the desktop, the windows, the switch and the page. The rules themselves are tested in tst_core_pace and tst_app_pace. */
+void TestAppHub::aPageBesideOtherWorkIsSlowed()
+{
+    QFETCH(bool, dock);
+    constexpr int Soon = int(UseGraceMs) + 3000;
+    QPointer<FakeDockStage> stage;
+    Fixture hub([&](HubConfig& config)
+    {
+        config.settings.windowMode = dock ? WindowMode::Dock : WindowMode::Full;
+    }, false, false, [&](HubOptions& options) { offerDock(options, stage); });
+    Page* const page = hub.page(u"one"_s);
+    page->reportCommit(OneHome);
+    QTRY_VERIFY(page->widget()->isVisible());
+    QWidget other;
+    other.setGeometry(20, 20, 200, 200);
+    other.show();
+    if (!bringToFront(&other)) { QSKIP("needs an active window"); }
+    QTRY_COMPARE_WITH_TIMEOUT(page->paces.last(), Pace::Slow, Soon);
+    QVERIFY(page->widget()->isVisible());
+
+    const auto change = [&](bool slow)
+    {
+        Settings settings = hub.app->config().config().settings;
+        settings.slowUnusedPages = slow;
+        hub.app->changeSettings(settings);
+    };
+    change(false);
+    QCOMPARE(page->paces.last(), Pace::Full);
+    change(true);
+    QTRY_COMPARE(page->paces.last(), Pace::Slow);
+
+    // An alert of its own is news in the page as well.
+    hub.notify(u"one"_s, OneHome);
+    QCOMPARE(page->paces.last(), Pace::Full);
+    QTRY_COMPARE_WITH_TIMEOUT(page->paces.last(), Pace::Slow, Soon);
+
+    // Its film stays smooth on this screen while the work goes on beside it. The dock steps aside for it.
+    page->enterFullScreen();
+    QCOMPARE(page->paces.last(), Pace::Full);
+    QTest::qWait(300);
+    QCOMPARE(page->widget()->isVisible(), !dock);           // This page has no window of its own for that.
+    QCOMPARE(page->paces.last(), Pace::Full);
+    page->leaveFullScreen();
+    QTRY_VERIFY(page->widget()->isVisible());
+
+    // Folded up, or minimised.
+    if (dock)
+    {
+        QAbstractButton* fold = nullptr;
+        for (const DockStage::Piece& piece : stage->last())
+        {
+            for (QAbstractButton* button : piece.window->findChildren<QAbstractButton*>()) { if (button->accessibleName().startsWith(u"Collapse"_s)) { fold = button; } }
+        }
+        QVERIFY(fold);
+        fold->click();
+    }
+    else { hub.app->mainWindow()->showMinimized(); }
+    QTRY_COMPARE(page->paces.last(), Pace::Hidden);
+    hub.app->reveal();
+    QTRY_VERIFY(page->widget()->isVisible());
+    QTRY_COMPARE(page->paces.last(), Pace::Full);
+}
+
+void TestAppHub::aPopOutIsSlowedOnItsOwn()
+{
+    constexpr int Soon = int(UseGraceMs) + 3000;
+    Fixture hub;
+    Page* const one = hub.page(u"one"_s);
+    one->reportCommit(OneHome);
+    Page* const popup = hub.popup(u"one"_s, QUrl(u"https://one.example.com/thread"_s));
+    QVERIFY(popup);
+    popup->reportCommit(QUrl(u"https://one.example.com/thread"_s));
+    if (!bringToFront(popup->widget()->window())) { QSKIP("needs an active window"); }
+    QTRY_COMPARE_WITH_TIMEOUT(one->paces.last(), Pace::Slow, Soon);
+    QCOMPARE(popup->paces.last(), Pace::Full);
+    if (!bringToFront(hub.app->mainWindow())) { QSKIP("needs a window manager"); }
+    QTRY_COMPARE(one->paces.last(), Pace::Full);
+    QTRY_COMPARE_WITH_TIMEOUT(popup->paces.last(), Pace::Slow, Soon);
+
+    // It can be seen whatever app is open in the window.
+    hub.app->selectService(u"two"_s);
+    QTRY_COMPARE(one->paces.last(), Pace::Hidden);
+    QCOMPARE(popup->paces.last(), Pace::Slow);
+
+    // An engine that can't do it is not asked to.
+    hub.log.canSlowPages = false;
+    QVERIFY(!hub.app->snapshot().canSlowPages);
+}
+
+#ifdef Q_OS_LINUX
+/** The engine has the files of the profiles open in a way that lets every program we start have them. */
+void TestAppHub::whatOpensALinkGetsNoneOfOurFiles()
+{
+    if (QGuiApplication::platformName() != "xcb"_L1) { QSKIP("needs a desktop that opens links"); }
+    QTemporaryDir folder;
+    const QString heard = folder.filePath(u"heard"_s);
+    QFile program(folder.filePath(u"xdg-open"_s));
+    QVERIFY(program.open(QIODevice::WriteOnly));
+    program.write("#!/bin/sh\nls -l /proc/$$/fd > '" + heard.toLocal8Bit() + ".new'\nmv '" + heard.toLocal8Bit() + ".new' '" + heard.toLocal8Bit() + "'\n");
+    program.close();
+    QVERIFY(program.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+    const auto restore = qScopeGuard([before = qgetenv("PATH")] { qputenv("PATH", before); });
+    qputenv("PATH", folder.path().toLocal8Bit() + ':' + qgetenv("PATH"));
+    const int secret = ::open(folder.filePath(u"secret"_s).toLocal8Bit().constData(), O_RDWR | O_CREAT, 0600);
+    QVERIFY(secret > STDERR_FILENO);
+    const auto close = qScopeGuard([secret] { ::close(secret); });
+
+    QVERIFY(openOutside(QUrl(u"https://example.com/"_s)));
+    QTRY_VERIFY(QFile::exists(heard));
+    QFile list(heard);
+    QVERIFY(list.open(QIODevice::ReadOnly));
+    const QByteArray files = list.readAll();
+    QVERIFY(files.contains("xdg-open"));                    // The program itself, as the shell reads it.
+    QVERIFY2(!files.contains("secret"), files);
+    QCOMPARE(::write(secret, "x", 1), 1);                   // It is still ours.
+}
+#endif
 
 void TestAppHub::keepsSettingsWithTheirOwnActions()
 {
@@ -4653,6 +5010,7 @@ int main(int argc, char** argv)
     if (argc == 2 && qstrcmp(argv[1], "--tray") == 0) { return runTrayHost(argc, argv); }
 #endif
     if (argc >= 4 && qstrcmp(argv[1], "--copy") == 0) { return runOtherCopy(argc, argv); }
+    if (argc == 2 && qstrcmp(argv[1], "--hang") == 0) { return runHang(); }
     if (argc == 2 && qstrcmp(argv[1], "--popups") == 0) { return runPopups(argc, argv); }
     if (!qEnvironmentVariableIsSet("QT_QPA_PLATFORM") && !qEnvironmentVariableIsSet("DISPLAY")) { qputenv("QT_QPA_PLATFORM", "offscreen"); }
 #ifdef Q_OS_LINUX

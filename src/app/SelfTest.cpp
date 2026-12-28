@@ -51,6 +51,10 @@
 
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
+// After it, which it needs.
+#include <tlhelp32.h>
+#else
+#include <csignal>
 #endif
 
 using namespace Qt::StringLiterals;
@@ -452,6 +456,28 @@ bool isRunning(qint64 pid)
 #endif
 }
 
+/** With Windows the browser that this page belongs to, and so every page. Elsewhere that is this program, so only the page's own process. */
+void endBrowserOf(qint64 page)
+{
+#ifdef Q_OS_WIN
+    const HANDLE all = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (all == INVALID_HANDLE_VALUE) { return; }
+    PROCESSENTRY32W one {};
+    one.dwSize = sizeof(one);
+    BOOL more = Process32FirstW(all, &one);
+    while (more && one.th32ProcessID != static_cast<DWORD>(page)) { more = Process32NextW(all, &one); }
+    CloseHandle(all);
+    if (!more || one.th32ParentProcessID == GetCurrentProcessId()) { return; }
+    if (const HANDLE browser = OpenProcess(PROCESS_TERMINATE, FALSE, one.th32ParentProcessID))
+    {
+        TerminateProcess(browser, 1);
+        CloseHandle(browser);
+    }
+#else
+    kill(static_cast<pid_t>(page), SIGKILL);
+#endif
+}
+
 /** Keeps the app's windows off the screen while pages and widgets see them as open, which some web features wait for. */
 class WindowHider : public QObject
 {
@@ -485,6 +511,7 @@ private:
     QString fallAsleep(const QString& app);
     QString comesBack(const QString& app);
     bool click(const QString& app);
+    bool isAlerting(const QString& app) const;
     void replacePage(const QString& app);
     GuestState question(const QString& app, bool askUnload = true);
     bool processesGone(const QSet<qint64>& processes);
@@ -502,6 +529,7 @@ private:
     QString savesDownload();
     QString sleepsAndWakes();
     QString survivesCycles();
+    QString survivesCrash();
     QString wakesAtOnce();
     QString judgeNotes();
     QString wakesTwo();
@@ -636,6 +664,13 @@ bool SelfTest::click([[maybe_unused]] const QString& app)
     }
 }
 
+bool SelfTest::isAlerting(const QString& app) const
+{
+    const HubSnapshot shot = m_hub->snapshot();
+    const ServiceRow* const row = shot.find(app);
+    return row && row->badge == 1 && row->badgeIsAlerts;
+}
+
 /** For a page that stands still, or every check after this one would fail with it. */
 void SelfTest::replacePage(const QString& app)
 {
@@ -761,6 +796,7 @@ QString SelfTest::startApp()
     std::unique_ptr<Engine> engine = Engine::create({ data + u"/profiles"_s }, &error);
     if (!engine) { return error; }
     print(u"      engine: "_s + engine->description());
+    if (const QString drawing = engine->property("drawing").toString(); !drawing.isEmpty()) { print(u"      drawing: "_s + drawing); }
 
     HubOptions options;
     options.dataFolder = data;
@@ -842,13 +878,7 @@ QString SelfTest::countsNotification()
     // In the background its rail badge has to show the alert.
     m_hub->selectService(m_b);
     m_server.tell(m_a, "notify");
-    const bool counted = waitFor([&]()
-    {
-        const HubSnapshot shot = m_hub->snapshot();
-        const ServiceRow* row = shot.find(m_a);
-        return row && row->badge == 1 && row->badgeIsAlerts;
-    });
-    if (!counted) { return u"the notification never reached the app"_s; }
+    if (!waitFor([&]() { return isAlerting(m_a); })) { return u"the notification never reached the app"_s; }
     if (ask(m_a, "unnotify", u"unnotify"_s) != "closed"_L1 || ask(m_a, "ping", u"ping"_s) != "pong"_L1)
     {
         return u"the page stopped answering after it had closed its notification"_s;
@@ -1102,6 +1132,50 @@ QString SelfTest::survivesCycles()
     return processesGone(closed) ? QString() : u"page processes are still running after their pages were closed"_s;
 }
 
+QString SelfTest::survivesCrash()
+{
+    // The pages go in the middle of what they have open: frames, a notification and a question.
+    m_server.take(m_b, u"loaded"_s);
+    m_hub->setServiceEnabled(m_b, true);
+    m_hub->selectService(m_b);
+    if (!hear(m_b, u"loaded"_s)) { return u"the second app did not load"_s; }
+    m_server.tell(m_a, "notify");
+    if (!waitFor([&]() { return isAlerting(m_a); })) { return u"the notification never reached the app"_s; }
+    QSet<qint64> pages;
+    for (const QString& app : { m_a, m_b })
+    {
+        for (const qint64 pid : processesOf(app)) { pages.insert(pid); }
+        if (WebView* const view = m_hub->services().view(app)) { view->queryGuestState(true, AnswerMs, [](const GuestState&) {}); }
+    }
+    if (pages.isEmpty()) { return u"the pages had no processes"_s; }
+    // The app on screen is back with a new page a moment later, which must neither hide the end of the old one nor go unheard.
+    const QPointer<WebView> behind = m_hub->services().view(m_a);
+    const QPointer<WebView> shown = m_hub->services().view(m_b);
+    for (const QString& app : { m_a, m_b })
+    {
+        m_server.forget(app);
+        m_server.take(app, u"loaded"_s);
+    }
+    for (const qint64 pid : std::as_const(pages)) { endBrowserOf(pid); }
+    if (!processesGone(pages)) { return u"the pages could not be ended"_s; }
+    if (!waitFor([&]() { return !behind && !shown; })) { return u"the program did not notice"_s; }
+
+    // The one on screen comes back by itself, the other one when somebody wants it. Whether they are signed in depends on
+    // what the browser had written down by then.
+    for (const QString& app : { m_b, m_a })
+    {
+        m_hub->selectService(app);
+        if (app == m_a && !m_hub->services().view(app)) { m_hub->reload(false); }
+        if (!hear(app, u"loaded"_s) || ask(app, "ping", u"ping"_s) != "pong"_L1)
+        {
+            return u"the app %1 did not come back: "_s.arg(app == m_b ? u"on screen"_s : u"in the background"_s) + m_hub->services().state(app).error;
+        }
+    }
+    notePages();
+    m_hub->setServiceEnabled(m_b, false);
+    return {};
+}
+
 QString SelfTest::refusesCertificate()
 {
     // NSS loads its parts when the first certificate arrives, and Chromium ends the whole program when one is missing.
@@ -1300,6 +1374,7 @@ int SelfTest::run()
         check(u"a page that nobody sees goes on, though it objects to being left"_s, &SelfTest::leavesUnseen);
         check(u"what an app has stored is deleted, for one that stays and for one that goes"_s, &SelfTest::erasesData);
         check(u"ten pages come and go without leaving a process"_s, &SelfTest::survivesCycles);
+        check(u"apps come back after their processes were ended by force"_s, &SelfTest::survivesCrash);
         // Windows itself checks certificates there, so no package can lack a part of that.
         if constexpr (!OnWindows) { check(u"a page with an untrusted certificate is refused"_s, &SelfTest::refusesCertificate); }
         check(u"the app closes cleanly with a pop-out open"_s, &SelfTest::closesCleanly);

@@ -58,6 +58,7 @@ public:
         m_motion.move = 160;
         m_motion.slide = 200;
         m_motion.wait = 1100;
+        m_motion.waitStep = 50;
         m_motion.come = { -8, 0 };
         m_motion.sheet = { -8, 0 };
         m_appColours = { .gmail = 0xffe8791c, .calendar = 0xff2d70dc, .tasks = 0xff1d9489, .discord = 0xff5865f2, .messenger = 0xff1e96e8, .slack = 0xffa8488a, .teams = 0xff7b76e4,

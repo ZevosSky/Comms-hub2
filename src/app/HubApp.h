@@ -40,7 +40,9 @@ class DockStage;
 class Downloads;
 class LinkOpener;
 class MemoryStats;
+class MemoryWatch;
 class Notifier;
+class PaceKeeper;
 class PermissionBroker;
 class Prompts;
 class ScreenWatch;
@@ -51,6 +53,7 @@ class WakeWatcher;
 class WindowHome;
 struct MemorySample;
 struct Shortcut;
+struct SystemMemory;
 struct Toast;
 
 struct HubOptions
@@ -67,12 +70,15 @@ struct HubOptions
     std::function<bool(const QUrl&)> launch; ///< Hands a link to the system. Empty: QDesktopServices.
     /** What the desktop offers for the dock. Empty: DockStage::create() and DockStage::platformForDock(). */
     std::function<std::unique_ptr<DockStage>(ScreenWatch&, QString*)> dockStage;
-    std::function<QByteArray()> dockPlatform;
+    std::function<QByteArray()> dockPlatform; ///< Gives nothing where the user has chosen Qt's platform.
     int quietCheckMs = 60000;                ///< How often an outdated engine looks for a quiet moment to restart.
     int outdatedWarningMs = 24 * 60 * 60 * 1000; ///< After this long without one the user is told.
     QUrl updateEndpoint;                     ///< Empty: where the releases are.
     int firstUpdateCheckMs = 15000;
     int updateCheckMs = 24 * 60 * 60 * 1000; ///< Then this often, but only when somebody comes to the app or the PC wakes up.
+    std::function<SystemMemory()> systemMemory; ///< Empty: the computer's own.
+    int memoryCheckMs = 30000;               ///< How often that is looked at while an app nobody uses is awake.
+    int spareAfterMs = 60000;                ///< Not used for this long, an app goes when the memory runs short.
     int signedOutMs = 120000;                ///< Renewing a session passes through a sign-in page. Only one that stays means signed out.
 };
 
@@ -190,6 +196,7 @@ private:
         QList<WebView*> pages {};
         qsizetype downloads = 0;         ///< That would end with it.
         QPointer<PopupWindow> window {}; ///< Where to ask. Null: in the main window or the dock.
+        bool fromAnywhere = false;       ///< Asked for in the tray, say, while the user looks at another program.
         std::function<void()> then {};
     };
 
@@ -326,6 +333,8 @@ private:
     std::unique_ptr<WakeWatcher> m_wake;
     std::unique_ptr<DesktopMotion> m_motion;
     std::unique_ptr<MemoryStats> m_memory;
+    std::unique_ptr<MemoryWatch> m_memoryWatch;
+    std::unique_ptr<PaceKeeper> m_pace;
     std::unique_ptr<ServiceManager> m_manager;
     std::unique_ptr<MainWindow> m_main;
     QPointer<WindowHome> m_mainHome;        ///< The main window's own.

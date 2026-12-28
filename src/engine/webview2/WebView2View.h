@@ -59,7 +59,7 @@ public:
     void openDevTools() override;
     void focusPage() override;
     void leaveFullScreen() override;
-    void setBackground(bool background) override;
+    void setPace(Pace pace) override;
     void queryGuestState(bool askUnload, int timeoutMs, std::function<void(GuestState)> callback) override;
     QList<qint64> processIds() const override;
 
@@ -101,6 +101,7 @@ private:
     void openHeldWindow();
     void creationFailed(const QString& message);
     void closePage();
+    void forgetPage();
 
     // Host window
     void watch(Host* host);
@@ -108,7 +109,6 @@ private:
     void attach();
     void park();
     void updateBounds();
-    void fitFullScreen();
     void updateVisibility();
     bool isInFront() const;
     void enterPage(Qt::FocusReason reason);
@@ -147,7 +147,7 @@ private:
     void onKey(ICoreWebView2AcceleratorKeyPressedEventArgs* args);
     void onZoomChanged();
     void onFindChanged();
-    void applyBackground();
+    void applyPace();
     PageGround* makeGround();
     PageMessages::Page messagePage(const QString& name);
 
@@ -181,7 +181,7 @@ private:
     QUrl m_pendingUrl;                ///< Latest address asked for before the page was ready.
     std::optional<HeldWindow> m_heldWindow;
     bool m_visible = false;
-    bool m_background = false;
+    Pace m_pace = Pace::Full;
     std::optional<double> m_zoom;     ///< What the app asked for. Unset: the browser's own zoom is left alone.
 
     QUrl m_url;

@@ -18,6 +18,7 @@
  */
 #pragma once
 
+#include "core/Pace.h"
 #include "core/Types.h"
 
 #include <QObject>
@@ -41,9 +42,11 @@ struct GuestState
     bool draft = false;        ///< An editor the user typed in still holds unsent text.
     int captures = 0;          ///< Live camera, microphone and screen tracks, and calls or streams the page receives.
     bool vetoesUnload = false; ///< A beforeunload handler objects. Only filled in when askUnload was true.
+    bool watching = false;     ///< Something is running that somebody may be watching, with sound or without: a film, or a connection for data.
+    bool sending = false;      ///< It was given a file within the last hour. Nobody can see from here when an upload is over.
     bool heldByBox = false;    ///< One of the page's boxes was open meanwhile. A page that waits for the user does not hang.
 
-    bool holdsSomething() const { return draft || captures > 0 || vetoesUnload; }
+    bool holdsSomething() const { return draft || captures > 0 || sending || vetoesUnload; }
 };
 
 enum class LoadFailure { Network, Certificate, Redirects, Other };
@@ -149,8 +152,11 @@ public:
      */
     virtual void forgetPermissions() {}
 
-    /** In the background a page keeps running (messages still arrive) but the engine trims its memory. */
-    virtual void setBackground(bool background) = 0;
+    /**
+     * How fast the page may draw. Decided in core/Pace.h; an engine obeys and knows no reasons. A hidden page keeps running
+     * (messages still arrive) but the engine trims its memory. One that has not been told anything runs at full speed.
+     */
+    virtual void setPace(Pace pace) = 0;
 
     /**
      * Asks every frame. The callback runs once, unless this view is destroyed first: after timeoutMs in which nothing was heard
@@ -173,6 +179,8 @@ signals:
     void loadFailed(hub::LoadFailure kind, const QString& message);
     void rendererGone(const QString& reason);         ///< Crashed or killed. The view is dead; replace it.
     void audibleChanged(bool audible);
+    void used();                                      ///< Somebody points, scrolls or types in the page. A few times a second at most.
+    void pictureHeld();                               ///< The page would draw more than Pace::Slow lets it. A few times a second at most.
     void zoomChanged(double factor);                  ///< The user zoomed with Ctrl+wheel.
     void findResult(int active, int total);
     /** The page has got a window of its own for full screen, or is about to lose it. Its host may hide meanwhile. */

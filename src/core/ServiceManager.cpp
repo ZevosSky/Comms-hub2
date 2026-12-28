@@ -60,6 +60,11 @@ constexpr qint64 AnswerBackstopMs = 2'000;
 constexpr int HangMs = 2'000;
 
 constexpr qint64 DefaultIdleMs = 10 * 60'000;
+/** While the memory is short: until a page that was left alone for doubt is asked again. */
+constexpr qint64 EarlyAgainMs = 60'000;
+/** At the start: how long the others wait for the open app at most, and how far apart they follow. */
+constexpr qint64 StartWaitMs = 3'000;
+constexpr qint64 StartStepMs = 200;
 constexpr int NestedLoopRecheckMs = 250;
 constexpr int MaxCaptures = 1'000;
 
@@ -81,11 +86,11 @@ struct ServiceManager::Entry
 
     // Outstanding calls, made by settle().
     bool createDue = false;
+    qint64 createAt = 0;              ///< Not before this, unless the app is open. Only the start sets it.
     bool zoomDue = false;
     bool askDue = false;
     bool checkDue = false;            ///< Before a reload: whether the page still answers.
     Navigation navigation = Navigation::None;
-    std::optional<bool> toldBackground;
 
     bool locked = false;              ///< No page may open, see lock().
     bool visited = false;
@@ -118,10 +123,12 @@ struct ServiceManager::Entry
     quint64 question = 0;
     bool questionManual = false;
     bool questionForced = false;
+    bool questionEarly = false;       ///< Its time is not up, but the memory is short.
     quint64 check = 0;                ///< Names the one of a reload. 0: none is on its way, or a new document was faster.
 
     qint64 inactiveSince = 0;
     std::optional<qint64> askedAt;    ///< The page had a reason to stay awake then; it gets another idle period.
+    qint64 earlyFrom = 0;             ///< sleepOldest() does not ask the page again before this.
     qint64 captureUntil = 0;
     qint64 mediaUntil = 0;
 
@@ -279,6 +286,7 @@ struct ServiceManager::Private
     void cancelQuestion(Entry& entry)
     {
         entry.question = 0;
+        entry.questionEarly = false;
         entry.askDue = false;
         entry.answerBy.reset();
         entry.refusal.reset();
@@ -298,6 +306,16 @@ struct ServiceManager::Private
     /** Nothing but its page's own objections stands between this app and sleep. */
     bool maySleep(const Entry& entry) const { return (saver || mayStartOver(entry)) && !held(entry); }
 
+    /** Loaded, but neither in use nor meant to stay awake: what the computer can have back when it is short of memory. */
+    bool isSpare(const Entry& entry) const { return saver && entry.view && !pinned(entry) && !held(entry); }
+
+    /** When a page that has been unused for `unusedMs` by then may be asked. */
+    static qint64 dueAt(const Entry& entry, qint64 unusedMs)
+    {
+        const qint64 signInOver = entry.signedOutAt ? *entry.signedOutAt + SignedOutGraceMs : 0;
+        return std::max({ entry.askedAt.value_or(entry.inactiveSince) + unusedMs, entry.captureUntil, entry.mediaUntil, signInOver });
+    }
+
     void schedule(Entry& entry)
     {
         entry.sleepAt.reset();
@@ -308,8 +326,7 @@ struct ServiceManager::Private
             if (entry.askedAt && holds(entry) != Protection::None) { entry.sleepAt = *entry.askedAt + idleMs; }
             return;
         }
-        const qint64 signInOver = entry.signedOutAt ? *entry.signedOutAt + SignedOutGraceMs : 0;
-        entry.sleepAt = std::max({ entry.askedAt.value_or(entry.inactiveSince) + idleMs, entry.captureUntil, entry.mediaUntil, signInOver });
+        entry.sleepAt = dueAt(entry, idleMs);
     }
 
     /** Takes the view away from its entry. settle() announces it and has it destroyed. */
@@ -321,7 +338,6 @@ struct ServiceManager::Private
         entry.checkDue = false;
         entry.check = 0;
         entry.navigation = Entry::Navigation::None;
-        entry.toldBackground.reset();
         entry.loading = false;
         entry.blank = true;
         entry.committed = false;
@@ -375,6 +391,16 @@ struct ServiceManager::Private
         }
         entry.serial = ++lastSerial;
         entry.createDue = true;
+    }
+
+    /** Whoever still waits for the open app now waits only for its turn. */
+    void endWait()
+    {
+        const qint64 now = clock();
+        const auto waits = [now](const Entry& entry) { return entry.createDue && entry.createAt > now; };
+        qint64 first = std::numeric_limits<qint64>::max();
+        for (const auto& item : q->m_entries) { if (waits(*item.second)) { first = std::min(first, item.second->createAt); } }
+        for (const auto& item : q->m_entries) { if (waits(*item.second)) { item.second->createAt -= first - now; } }
     }
 
     /** A page that hangs lets nobody go, be it for a reload or for home, so the app gets another one. */
@@ -434,6 +460,7 @@ struct ServiceManager::Private
         const qint64 now = clock();
         const bool manual = entry.questionManual;
         const bool forced = entry.questionForced;
+        const bool isEarly = entry.questionEarly;
         cancelQuestion(entry);
         // One frame may hang, such as an advertisement, while the one beside it holds a mail.
         const bool heard = guest.answered || guest.holdsSomething();
@@ -464,6 +491,13 @@ struct ServiceManager::Private
             schedule(entry);
             return;
         }
+        if (isEarly && !guest.holdsSomething() && (!guest.answered || guest.watching))
+        {
+            // With too little memory a page that is well may take long to answer. Another one goes instead.
+            entry.earlyFrom = now + EarlyAgainMs;
+            schedule(entry);
+            return;
+        }
         if (!heard)
         {
             // What it said last still holds, however long it has been silent. Reload is the way out.
@@ -478,7 +512,7 @@ struct ServiceManager::Private
         entry.unanswered = false;
         entry.askedAt.reset();
         believe(entry, guest);
-        if (entry.draft || entry.captures > 0 || entry.vetoed)
+        if (guest.holdsSomething())
         {
             entry.askedAt = now;
             schedule(entry);
@@ -602,6 +636,7 @@ struct ServiceManager::Private
             if (loading) { return; }
             current.zoomDue = true;
             if (current.blank) { endBlank(current); }
+            if (isActive(current)) { endWait(); }
         });
         listen(entry, &WebView::urlChanged, [this](Entry& current, const QUrl& address) { addressChanged(current, address); });
         listen(entry, &WebView::historyChanged, [](Entry&) {});
@@ -661,12 +696,19 @@ struct ServiceManager::Private
             emit q->sleepRefused(id, *why);
             return true;
         }
+        const bool spare = std::ranges::any_of(q->m_entries, [this](const auto& item) { return isSpare(*item.second); });
+        if (spare != announcedSpare)
+        {
+            announcedSpare = spare;
+            emit q->spareAppsChanged(spare);
+            return true;
+        }
         return announceIdleProfile();
     }
 
     bool act(Entry& entry)
     {
-        if (entry.createDue)
+        if (entry.createDue && (isActive(entry) || entry.createAt <= clock()))
         {
             entry.createDue = false;
             create(entry);
@@ -675,15 +717,8 @@ struct ServiceManager::Private
         if (!entry.view) { return false; }
 
         WebView& view = *entry.view;
-        const bool background = !isActive(entry);
-        if (entry.toldBackground != background)
-        {
-            entry.toldBackground = background;
-            view.setBackground(background);
-            return true;
-        }
         // Popups and pages of one app share the zoom of a site, so only the page on screen may set it.
-        if (entry.zoomDue && !background)
+        if (entry.zoomDue && isActive(entry))
         {
             entry.zoomDue = false;
             view.setZoom(safeZoom(entry.service.zoom));
@@ -822,6 +857,7 @@ struct ServiceManager::Private
         for (const auto& item : q->m_entries)
         {
             const Entry& entry = *item.second;
+            if (entry.createDue) { consider(entry.createAt); }
             consider(entry.sleepAt);
             consider(entry.retryAt);
             consider(entry.answerBy);
@@ -848,6 +884,7 @@ struct ServiceManager::Private
     qint64 idleMs = DefaultIdleMs;
     quint64 lastSerial = 0;           ///< Never reused, unlike addresses, so it also names views in comparisons.
     quint64 announcedActive = 0;
+    bool announcedSpare = false;
     bool shutDown = false;
 
     std::deque<Closing> closing;      ///< Taken from their entries, not announced yet.
@@ -881,6 +918,28 @@ ServiceManager::~ServiceManager()
 }
 
 void ServiceManager::sync(const HubConfig& config)
+{
+    apply(config);
+    d->settle();
+}
+
+void ServiceManager::syncAtStart(const HubConfig& config)
+{
+    apply(config);
+    // Without a page to wait for they only wait for one another.
+    const Entry* const open = d->find(d->activeId);
+    qint64 turn = d->clock() + (open && open->createDue ? StartWaitMs : 0);
+    for (const Service& service : config.services)
+    {
+        Entry* const entry = d->find(service.id);
+        if (!entry || entry == open || !entry->createDue) { continue; }
+        entry->createAt = turn;
+        turn += StartStepMs;
+    }
+    d->settle();
+}
+
+void ServiceManager::apply(const HubConfig& config)
 {
     std::map<QString, const Service*> wanted;
     for (const Service& service : config.services)
@@ -943,7 +1002,6 @@ void ServiceManager::sync(const HubConfig& config)
         if (connected && entry.failure == Entry::Failure::None) { d->ensure(entry); }
         d->schedule(entry);
     }
-    d->settle();
 }
 
 WebView* ServiceManager::activeView() const
@@ -1035,6 +1093,23 @@ bool ServiceManager::sleep(const QString& id, bool force)
     d->ask(*entry, true, force);
     d->settle();
     return true;
+}
+
+void ServiceManager::sleepOldest(qint64 unusedMs)
+{
+    const qint64 now = d->clock();
+    Entry* oldest = nullptr;
+    for (const auto& item : m_entries)
+    {
+        Entry& entry = *item.second;
+        if (entry.question != 0) { return; }
+        if (!d->isSpare(entry) || std::max(Private::dueAt(entry, unusedMs), entry.earlyFrom) > now) { continue; }
+        if (!oldest || entry.inactiveSince < oldest->inactiveSince) { oldest = &entry; }
+    }
+    if (!oldest) { return; }
+    d->ask(*oldest, false, false);
+    oldest->questionEarly = true;
+    d->settle();
 }
 
 void ServiceManager::retryFailed()

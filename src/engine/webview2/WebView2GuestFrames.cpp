@@ -53,16 +53,15 @@ void GuestFrames::add(ICoreWebView2Frame* frame)
 
     auto followed = std::make_unique<Frame>();
     followed->object = ComPtr<ICoreWebView2Frame>(frame);
-    const bool ends = followed->events.add<&ICoreWebView2Frame::add_Destroyed, &ICoreWebView2Frame::remove_Destroyed>(
-        followed->object, followed->scope, [this, frame](ICoreWebView2Frame*, IUnknown*) { ended(frame); });
+    const bool ends = followed->events.add(followed->object, &ICoreWebView2Frame::add_Destroyed,
+        [this, frame](ICoreWebView2Frame*, IUnknown*) { ended(frame); });
     if (!ends)
     {
         // Without its end it could never be forgotten again.
         m_tooMany = true;
         return;
     }
-    followed->events.add<&ICoreWebView2Frame7::add_FrameCreated, &ICoreWebView2Frame7::remove_FrameCreated>(
-        followed->object.as<ICoreWebView2Frame7>(), followed->scope,
+    followed->events.add(followed->object.as<ICoreWebView2Frame7>(), &ICoreWebView2Frame7::add_FrameCreated,
         [this](ICoreWebView2Frame*, ICoreWebView2FrameCreatedEventArgs* args)
         {
             ComPtr<ICoreWebView2Frame> child;
@@ -130,9 +129,8 @@ void GuestFrames::listenTo(LPCWSTR event, Hear hear)
 {
     ComPtr<ICoreWebView2DevToolsProtocolEventReceiver> receiver;
     if (FAILED(m_page->GetDevToolsProtocolEventReceiver(event, receiver.put()))) { return; }
-    m_events.add<&ICoreWebView2DevToolsProtocolEventReceiver::add_DevToolsProtocolEventReceived,
-                 &ICoreWebView2DevToolsProtocolEventReceiver::remove_DevToolsProtocolEventReceived>(
-        receiver, m_scope, [hear](ICoreWebView2*, ICoreWebView2DevToolsProtocolEventReceivedEventArgs* args)
+    m_events.add(receiver, &ICoreWebView2DevToolsProtocolEventReceiver::add_DevToolsProtocolEventReceived,
+        [hear](ICoreWebView2*, ICoreWebView2DevToolsProtocolEventReceivedEventArgs* args)
         { hear(readObject(readText(args, &ICoreWebView2DevToolsProtocolEventReceivedEventArgs::get_ParameterObjectAsJson))); });
 }
 

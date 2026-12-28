@@ -73,7 +73,7 @@ public:
     int forgotten = 0;
     int findKeys = 0;
     QList<double> zooms;
-    QList<bool> backgrounds;
+    QList<Pace> paces;
 
     // ---- What an engine would report. The view must survive every one of these. -------------------------------
 
@@ -127,7 +127,7 @@ public:
     void openDevTools() override {}
     void focusPage() override {}
     void forgetPermissions() override { ++forgotten; }
-    void setBackground(bool background) override { backgrounds.append(background); }
+    void setPace(Pace pace) override { paces.append(pace); }
     void queryGuestState(bool askUnload, int, std::function<void(GuestState)> callback) override
     {
         during([&]

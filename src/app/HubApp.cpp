@@ -10,8 +10,10 @@
 #include "app/Downloads.h"
 #include "app/LinkOpener.h"
 #include "app/MemoryStats.h"
+#include "app/MemoryWatch.h"
 #include "app/MonotonicClock.h"
 #include "app/Notifier.h"
+#include "app/PaceKeeper.h"
 #include "app/PermissionBroker.h"
 #include "app/Prompts.h"
 #include "app/TaskbarBadge.h"
@@ -29,6 +31,7 @@
 #include "ui/ThemeHost.h"
 #include "ui/Words.h"
 #include "ui/window/BringForward.h"
+#include "ui/window/FilmHome.h"
 #include "ui/window/WindowHome.h"
 
 #include <QApplication>
@@ -99,6 +102,8 @@ HubApp::HubApp(HubOptions options, std::unique_ptr<Engine> engine)
     });
     m_manager = std::make_unique<ServiceManager>(
         [this](const Service& service) { return m_engine->createView(service, *this); }, [] { return monotonicMs(); });
+    m_pace = std::make_unique<PaceKeeper>([this](const WebView& view) { return m_manager->activeView() == &view || popupFor(view); }, [] { return monotonicMs(); });
+    m_memoryWatch = std::make_unique<MemoryWatch>(m_options.systemMemory ? m_options.systemMemory : systemMemory, m_options.memoryCheckMs);
     if (m_options.desktopIntegration)
     {
         m_tray = std::make_unique<Tray>();
@@ -127,7 +132,12 @@ HubApp::HubApp(HubOptions options, std::unique_ptr<Engine> engine)
     connect(m_manager.get(), &ServiceManager::sleepRefused, this, &HubApp::onSleepRefused);
     connect(m_manager.get(), &ServiceManager::viewCreated, this, &HubApp::onViewCreated);
     connect(m_manager.get(), &ServiceManager::viewClosing, this, &HubApp::onViewClosing);
+    connect(m_manager.get(), &ServiceManager::viewCreated, m_memory.get(), &MemoryStats::changed);
+    connect(m_manager.get(), &ServiceManager::viewClosing, m_memory.get(), &MemoryStats::changed);
     connect(m_manager.get(), &ServiceManager::activeViewChanged, this, &HubApp::presentPage);
+    connect(m_manager.get(), &ServiceManager::activeViewChanged, m_pace.get(), qOverload<>(&PaceKeeper::review));
+    connect(m_manager.get(), &ServiceManager::spareAppsChanged, m_memoryWatch.get(), &MemoryWatch::setActive);
+    connect(m_memoryWatch.get(), &MemoryWatch::ranShort, m_manager.get(), [this]() { m_manager->sleepOldest(m_options.spareAfterMs); });
     connect(m_manager.get(), &ServiceManager::profileIdle, this, [this](const QString& id) { m_engine->releaseProfile(id); });
     connect(m_memory.get(), &MemoryStats::sampled, this, [this](const MemorySample& sample)
     {
@@ -157,7 +167,6 @@ HubApp::HubApp(HubOptions options, std::unique_ptr<Engine> engine)
     connect(&m_trayGuard, &QTimer::timeout, this, &HubApp::watchTray);
     m_silenceTimer.setSingleShot(true);
     connect(&m_silenceTimer, &QTimer::timeout, this, [this]() { for (const QString& id : m_silence.keys()) { watchSilence(id); } });
-    connect(m_screens.get(), &ScreenWatch::changed, m_engine.get(), &Engine::screensChanged);
     connect(m_engine.get(), &Engine::outdated, this, &HubApp::onEngineOutdated);
     m_quietTimer.setInterval(m_options.quietCheckMs);
     connect(&m_quietTimer, &QTimer::timeout, this, &HubApp::restartEngineWhenQuiet);
@@ -183,6 +192,8 @@ HubApp::~HubApp()
     m_motion.reset();
     m_updates.reset();
     m_memory.reset();
+    m_memoryWatch.reset();
+    m_pace.reset();
     m_notifier.reset();
     m_tray.reset();
 
@@ -227,7 +238,7 @@ void HubApp::start()
 
     if (m_options.standardProfile) { QTimer::singleShot(m_options.firstUpdateCheckMs, m_updates.get(), &UpdateChecker::check); }
     // The open app's page exists before the window does, see applyWindowMode().
-    m_manager->sync(m_config->config());
+    m_manager->syncAtStart(m_config->config());
     applyWindowMode(m_startHidden);
     if (m_tray)
     {
@@ -368,7 +379,7 @@ void HubApp::restartEngineWhenQuiet()
     {
         page->queryGuestState(true, RestartAnswerMs, [self = QPointer<HubApp>(this), answers](const GuestState& guest)
         {
-            if (!guest.answered || guest.draft || guest.captures > 0 || guest.vetoesUnload) { answers->objection = true; }
+            if (!guest.answered || guest.holdsSomething()) { answers->objection = true; }
             if (--answers->missing == 0 && !answers->objection && self && !self->m_closing) { self->restartEngine(); }
         });
     }
@@ -430,7 +441,10 @@ void HubApp::giveHome(QObject* shown)
     auto* const window = qobject_cast<QWidget*>(shown);
     if (!window || !window->isWindow() || window->testAttribute(Qt::WA_DontShowOnScreen)) { return; }
     if (window->windowType() != Qt::Window && window->windowType() != Qt::Dialog) { return; }
-    if (!window->findChild<WindowHome*>(QString(), Qt::FindDirectChildrenOnly)) { new WindowHome(*window, *m_screens); }
+    if (window->findChild<WindowHome*>(QString(), Qt::FindDirectChildrenOnly) || window->findChild<FilmHome*>(QString(), Qt::FindDirectChildrenOnly)) { return; }
+    // A page in full screen belongs to its screen, not to a place on it.
+    if (window->isFullScreen()) { new FilmHome(*window, *m_screens); }
+    else { new WindowHome(*window, *m_screens); }
 }
 
 void HubApp::releaseMainWindow()
@@ -616,6 +630,9 @@ bool HubApp::eventFilter(QObject* watched, QEvent* event)
             markSeen(m_config->config().settings.activeServiceId);
             checkForUpdatesAgain();
         }
+        [[fallthrough]];
+    case QEvent::WindowDeactivate:
+        if (watched == m_main.get()) { updateMemorySampling(); }
         break;
     case QEvent::Show:
         giveHome(watched);
@@ -643,6 +660,7 @@ void HubApp::onConfigChanged()
     const HubConfig& config = m_config->config();
     m_attention.removeIf([&](auto it) { return !service(it.key()); });
     if (m_tray && m_dockWay.problem.isEmpty()) { m_tray->setDockItem(dockMode() ? Tray::DockItem::Show : Tray::DockItem::Enter); }
+    m_pace->setMaySlow(config.settings.slowUnusedPages && m_engine->canSlowPages());
     m_manager->sync(config);
     updateAttention();
     updateMemorySampling();
@@ -749,6 +767,7 @@ HubSnapshot HubApp::snapshot() const
     shot.dockSupported = m_dockWay.problem.isEmpty();
     shot.dockNote = m_dockWay.note;
     shot.autostartSupported = m_options.standardProfile;
+    shot.canSlowPages = m_engine->canSlowPages();
     shot.version = QStringLiteral(COMMSHUB_VERSION);
     shot.engine = m_engine->description();
     return shot;
@@ -791,8 +810,9 @@ void HubApp::forgetAlerts(const QString& id)
 
 void HubApp::updateMemorySampling()
 {
+    using Watched = MemoryStats::Watched;
     const bool watched = !m_closing && !dockMode() && hostWindow() && m_main->isSidebarOpen();
-    m_memory->setActive(watched);
+    m_memory->watch(!watched ? Watched::No : m_main->isActiveWindow() ? Watched::Closely : Watched::Aside);
 }
 
 bool HubApp::runShortcut(int qtKey, Qt::KeyboardModifiers modifiers, bool autoRepeat)

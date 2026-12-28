@@ -14,6 +14,7 @@
 #include "engine/qtwebengine/ScreenPicker.h"
 #include "engine/qtwebengine/SecurityKeyRequest.h"
 #include "engine/qtwebengine/SignInDialog.h"
+#include "platform/UserHere.h"
 
 #include <QAction>
 #include <QAuthenticator>
@@ -236,9 +237,11 @@ PageGround* QtWebView::makeGround()
     ground->setVisible(m_live->page().isVisible());
     connect(&m_live->page(), &QWebEnginePage::visibleChanged, ground, [ground, live = m_live.get()](bool visible)
     {
-        // Hidden without having been hidden itself. The engine keeps the picture of a page that gave way to another one.
-        if (!visible && !live->container().isHidden()) { ground->setWindowGone(); }
+        // Hidden without having been hidden itself, and not by us. Qt keeps the picture of a page that gave way to
+        // another one, or whose window is there but can't be seen.
+        if (!visible && !live->container().isHidden() && live->view().gate().pace() != Pace::Hidden) { ground->setWindowGone(); }
         ground->setVisible(visible);
+        if (visible && live->view().gate().repaint()) { ground->setKept(); }
     });
     return ground;
 }
@@ -448,6 +451,8 @@ void QtWebView::commit()
     m_commitPending = false;
     ++m_document;
     m_live->noteCommit();
+    // No signal tells it of a page that a site has opened in a window already on screen: the engine makes that one visible itself.
+    m_ground->setVisible(m_live->page().isVisible());
     m_ground->setCommitted();
     m_live->page().documentChanged();
     m_live->setFullScreen(false);
@@ -504,10 +509,15 @@ void QtWebView::leaveFullScreen()
     m_live->leaveFullScreen();
 }
 
-void QtWebView::setBackground(bool background)
+void QtWebView::setPace(Pace pace)
 {
-    // Hidden, not frozen: timers slow down, drawing and its memory go, but sockets and notifications keep working.
-    m_live->page().setVisible(!background);
+    // Who looks into a page with the developer tools has the keyboard there, and wants to see it as it is.
+    m_live->view().gate().setPace(pace == Pace::Slow && m_live->isInspected() ? Pace::Full : pace);
+    // Hidden, not frozen: timers slow down, drawing and its memory go, but sockets and notifications keep working. Qt does
+    // the same when the widget is hidden, and nothing else here may undo that.
+    if (pace == Pace::Hidden) { m_live->page().setVisible(false); }
+    else if (m_pace == Pace::Hidden) { m_live->page().setVisible(true); }
+    m_pace = pace;
 }
 
 void QtWebView::queryGuestState(bool askUnload, int timeoutMs, std::function<void(GuestState)> callback)
@@ -592,10 +602,13 @@ void QtWebView::handleSignIn(const QUrl& url, QAuthenticator& answer, const QStr
 
 void QtWebView::handleFullScreen(QWebEngineFullScreenRequest request)
 {
-    // A page nobody is looking at has no business covering the screen.
-    if (request.toggleOn() && !m_live->view().isVisible())
+    // A page nobody is looking at has no business covering the screen, and none may take it from another program.
+    if (request.toggleOn() && (!m_live->view().isVisible() || !isUserHere()))
     {
-        request.reject();
+        // reject() does not tell the page, and it would wait for ever, also after the next click. So it is let in and sent out
+        // again, and all of that in its own place.
+        request.accept();
+        m_live->page().triggerAction(QWebEnginePage::ExitFullScreen);
         return;
     }
     request.accept();

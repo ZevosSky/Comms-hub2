@@ -2,7 +2,8 @@
  * @file guest.js
  * @brief Runs first in every frame of every page, in both engines. Remembers which editors the user wrote in and which
  *        camera, microphone and screen tracks and which calls are live, so the memory saver never drops unsent text, a
- *        call or a stream someone is watching.
+ *        call, a stream someone is watching or a file on its way. Also says whether a film is running: such a page is
+ *        never slowed.
  *
  * It also holds back sign-in dialogs (passkey, security key, "Sign in with ...") that a page opens before anyone has
  * touched it. That is a courtesy, not a protection: a page that wants to can still reach the browser's own function, for
@@ -10,8 +11,9 @@
  *
  * Apart from that it only observes. Nothing is sent anywhere: the native side PULLS an answer by calling
  * window.__commsHubState(askUnload), which returns the string
- *     {"draft":boolean,"captures":number,"veto":boolean}
- * The page can lie or break it. That is accepted: the answer is untrusted and only ever delays sleeping.
+ *     {"draft":boolean,"captures":number,"watching":boolean,"sending":boolean,"veto":boolean}
+ * The page can lie or break it. That is accepted: the answer is untrusted, and all it can do is delay sleeping and keep the
+ * page at full speed.
  */
 (() => {
     "use strict";
@@ -133,6 +135,7 @@
         const view = inner?.defaultView;
         if (!view) { return; }
         // Repeated on purpose: document.open() removes the listeners, and adding a present one does nothing.
+        for (const type of ["input", "drop", "paste"]) { listen(view, type, onFile); }
         watchEditors(view);
         listen(view, "blur", onFocusMoved);
         listen(inner, "load", onFrameLoaded);
@@ -157,6 +160,7 @@
     }
 
     const attach = () => {
+        for (const type of ["input", "drop", "paste"]) { listen(window, type, onFile); }
         watchEditors(window);
         listen(window, "blur", onFocusMoved);
         listen(document, "load", onFrameLoaded);
@@ -208,6 +212,26 @@
         try { window.Navigator.prototype[name] = observed; } catch {}
     }
 
+    // --- Files -----------------------------------------------------------------------------------------------------
+    // A page that goes takes its uploads with it. Nobody can see from here when one is over, so a page that was given a file
+    // counts as sending it for an hour.
+    const sendingFor = 60 * 60 * 1000;
+    const now = performance.now.bind(performance);
+    let givenAt = -Infinity;
+    const onFile = (event) => {
+        try {
+            const giver = event.dataTransfer ?? event.clipboardData ?? event.composedPath()[0];
+            if (event.isTrusted && giver?.files?.length > 0) { givenAt = now(); }
+        } catch {}
+    };
+    // Many pages open the file dialog of a field that is not in the document. Its events do not reach the window.
+    const awaitFile = (element, result) => {
+        try { if (element.type === "file") { listen(element, "input", onFile); } } catch {}
+        return result;
+    };
+    observe(window.HTMLElement?.prototype, "click", awaitFile);
+    observe(window.HTMLInputElement?.prototype, "showPicker", awaitFile);
+
     // --- Calls and streams -----------------------------------------------------------------------------------------
     // Who only listens in or watches a stream captures nothing, and a silent stream is not heard either.
     const connections = weakList((connection) => connection.signalingState !== "closed");
@@ -219,6 +243,26 @@
         ["connecting", "connected", "disconnected"].includes(connection.connectionState) && // Not "new" and not "failed".
         connection.getTransceivers().some(({ currentDirection }) =>
             ["sendrecv", "sendonly", "recvonly"].includes(currentDirection)); // Else it only moves data.
+    // Some meetings send their pictures that way and paint them. Chat apps keep such a connection open all day, so it only
+    // brings full speed and keeps no app awake.
+    const carriesData = (connection) => connection.connectionState === "connected" && connection.sctp?.state === "connected";
+
+    // --- Films -----------------------------------------------------------------------------------------------------
+    // The engine knows what is heard, but not of a film without sound. A clip that is muted and starts over for ever is
+    // decoration. Players also live in shadow trees, which only a look at every element finds, and in closed ones or outside
+    // the document, painted on a canvas: those are known from the page's call to play().
+    const played = weakList(() => true);
+    observe(window.HTMLMediaElement?.prototype, "play", (media, promise) => {
+        try { if (media.localName === "video") { played.add(media); } } catch {}
+        return promise;
+    });
+    const isWatched = (video) => !video.paused && !video.ended && !(video.loop && (video.muted || video.volume === 0));
+    const showsFilm = (tree) => {
+        for (const element of tree.querySelectorAll("*")) {
+            if (element.localName === "video" ? isWatched(element) : element.shadowRoot && showsFilm(element.shadowRoot)) { return true; }
+        }
+        return false;
+    };
 
     // --- The answer ------------------------------------------------------------------------------------------------
     const vetoesUnload = () => {
@@ -259,9 +303,13 @@
         const draft = ask(() => edited.live().some((editor) => ask(() => hasContent(editor))));
         const captures = Number(ask(() => tracks.live().length))
             + Number(ask(() => connections.live().filter((connection) => ask(() => carriesMedia(connection))).length));
+        const watching = [() => played.live().some(isWatched), () => connections.live().some(carriesData),
+            () => showsFilm(document)].some((look) => ask(look) === true);
+        const sending = now() - givenAt < sendingFor;
         const veto = askUnload === true && ask(vetoesUnload);
         // Spelled out rather than JSON.stringify, which a page's toJSON or a patched JSON object would change.
-        return `{"draft":${draft === true},"captures":${captures},"veto":${veto === true}}`;
+        return `{"draft":${draft === true},"captures":${captures},"watching":${watching},"sending":${sending},`
+            + `"veto":${veto === true}}`;
     };
 
     Object.defineProperty(window, "__commsHubState", { value: state, enumerable: false, writable: false, configurable: false });

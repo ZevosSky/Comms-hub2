@@ -222,7 +222,7 @@ private slots:
         QCOMPARE(sum, content.sections[1].megabytes);
         QCOMPARE(content.findGroup(QStringLiteral("apps.awake"))->aside, QStringLiteral("sleep after 10 min"));
         QCOMPARE(groupsOf(content.sections[2]).join(u' '),
-                 QStringLiteral("settings.background settings.appearance settings.window settings.starting settings.downloads settings.version"));
+                 QStringLiteral("settings.background settings.pace settings.appearance settings.window settings.starting settings.downloads settings.version"));
         QCOMPARE(idsOf(content.findGroup(QStringLiteral("settings.appearance"))).join(u' '), QStringLiteral("settings.colours settings.theme"));
         QCOMPARE(idsOf(content.findGroup(QStringLiteral("settings.window"))).join(u' '), QStringLiteral("settings.titleBar settings.dockHeight"));
         // The same things for one app and for all of them have the same heading. Which of the two is said, and the switch
@@ -431,6 +431,7 @@ private slots:
         const panel::Content content = contentOf(snapshot);
         QCOMPARE(content.find(QStringLiteral("app.popups"))->kind, panel::Kind::Fact); // A switch without effect is none.
         QVERIFY(!content.find(QStringLiteral("settings.sleepAfter"))->enabled);
+        QVERIFY(content.find(QStringLiteral("settings.slow"))->on);
         QCOMPARE(content.findGroup(QStringLiteral("apps.awake"))->aside, QString());
         QCOMPARE(content.findGroup(QStringLiteral("settings.downloads"))->note, QString());
         QCOMPARE(content.find(QStringLiteral("settings.atLogin"))->kind, panel::Kind::Fact);
@@ -438,6 +439,9 @@ private slots:
         QCOMPARE(dock->kind, panel::Kind::Fact);
         QVERIFY(dock->value.contains(QStringLiteral("Not on Wayland.")) || dock->detail.contains(QStringLiteral("Not on Wayland.")));
         QCOMPARE(content.findGroup(QStringLiteral("settings.appearance"))->note, QString());
+        HubSnapshot elsewhere = snapshot;
+        elsewhere.canSlowPages = false;
+        QVERIFY(!contentOf(elsewhere).findGroup(QStringLiteral("settings.pace")));
         HubSnapshot readable = snapshot;
         readable.dockNote = QStringLiteral("Others can\nread it.");
         const panel::Content said = contentOf(readable);
@@ -514,6 +518,10 @@ private slots:
         QVERIFY(!app.snapshot.settings.memorySaver); // One switch never undoes another.
         QCOMPARE(act("settings.sleepAfter", [](const panel::Item& item) { return item.choose(0); }), QStringLiteral("settings"));
         QCOMPARE(app.snapshot.settings.sleepAfterMinutes, contentOf(app.snapshot).find(QStringLiteral("settings.sleepAfter"))->options.first().value.toInt());
+        QCOMPARE(act("settings.slow", itself), QStringLiteral("settings"));
+        QVERIFY(!app.snapshot.settings.slowUnusedPages && !contentOf(app.snapshot).find(QStringLiteral("settings.slow"))->on);
+        QCOMPARE(act("settings.slow", itself), QStringLiteral("settings"));
+        QVERIFY(app.snapshot.settings.slowUnusedPages);
         QCOMPARE(act("settings.colours", [](const panel::Item& item) { return item.choose(1); }), QStringLiteral("settings"));
         QCOMPARE(app.snapshot.settings.appearance, Appearance::Light);
         QCOMPARE(act("settings.colours", [](const panel::Item& item) { return item.choose(1); }), QString()); // The same again: nothing.

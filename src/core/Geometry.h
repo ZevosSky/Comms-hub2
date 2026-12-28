@@ -7,6 +7,7 @@
 #include "core/Types.h"
 
 #include <QList>
+#include <QMargins>
 #include <QPoint>
 #include <QRect>
 #include <QRegion>
@@ -43,10 +44,22 @@ QRect triggerBounds(const QRect& workArea, DockCorner corner, int dockHeight);
 WindowPlacement mainPlace(const std::optional<WindowPlacement>& saved, const QList<QRect>& workAreas, int titleBar = TitleBar);
 /** (0, 0) means the page asked for a size but no place: the window is centred. A side of 0 or less was not asked for. */
 QRect clampPopup(const std::optional<QRect>& wanted, const QRect& workArea);
+/** What lies between a window's own idea of its size and the real pixels inside its frame, to the right and below. Less than nothing
+ *  where the window is larger than it believes. What is laid out without this margin would be cut off, or leave a gap. */
+QMargins hiddenPart(const QSize& window, const QSize& pixels, double scale);
 /** What is free of a work area on the wider side of something that stands at its edge, or all of it when that is elsewhere. */
 QRect beside(const QRect& workArea, const QRect& taken);
 /** Where a window of its own above `over` stands: in the middle, a little below the top, and wholly on the screen if it fits. */
 QPoint sheetPosition(const QSize& size, const QRect& over, const QRect& workArea);
+
+/** The largest part of `room` with all four edges on whole pixels of the screen. An engine counts a page in whole pixels of
+ *  its own and rounds up: at 125 % one that is 1043 pixels wide is laid out for 1044, and its last column is cut off. All of
+ *  `room` at a scale where more than three would be lost, 110 % for one. */
+QRect wholePixels(const QRect& room, double scale);
+/** Windows lays a maximised window over the edges of its screen. How much of `window`, on each side, is outside of `seen`, both
+ *  in pixels of the screen; the answer is in the window's own, of which it has `size`. No pixel in sight is ever left out: a
+ *  button in the corner has to get the click there. */
+QMargins overhang(const QRect& window, const QRect& seen, double scale, const QSize& size);
 
 struct RoundCorners
 {
@@ -67,5 +80,9 @@ DockCorners dockCorners(const QRect& strip, const QRect& bubble, DockCorner corn
 /** A window's mask with round corners. `partly`: with the pixels that are covered only in part, for a window that draws
  *  them half see-through itself. */
 QRegion roundRegion(const QSize& size, int radius, const RoundCorners& corners = {}, bool partly = false);
+
+/** At least half as wide and half as high. What a desktop or a panel says about free areas is wrong now and then: nothing that
+ *  leaves less of a screen is believed. */
+bool isLargePart(const QSize& part, const QSize& whole);
 
 } // namespace hub::geometry

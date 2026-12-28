@@ -61,6 +61,14 @@ void PageGround::setWindowGone()
     apply();
 }
 
+void PageGround::setKept()
+{
+    if (!m_drawnBefore || !m_undrawn) { return; }
+    m_undrawn = false;
+    apply();
+    follow();
+}
+
 void PageGround::follow()
 {
     if (!m_undrawn || !m_committed || !m_visible) { m_timer.stop(); }

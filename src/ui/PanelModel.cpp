@@ -307,6 +307,12 @@ Section Model::settingsSection(const HubSnapshot& snapshot) const
     after.chosen = indexOf(after.options, settings.sleepAfterMinutes);
     background.items.append(after);
     section.groups.append(background);
+    if (snapshot.canSlowPages)
+    {
+        section.groups.append({ .id = u"settings.pace"_s,
+            .note = u"5 pictures a second beside other work, GIFs too. Never slowed: calls, films, sound, messages."_s,
+            .items = { switchItem(u"settings.slow"_s, u"Slow down unused pages"_s, settings.slowUnusedPages, Verb::SlowPages) } });
+    }
 
     Group appearance { .id = u"settings.appearance"_s, .title = u"Appearance"_s, .note = format::singleLine(snapshot.dockNote) };
     Item colours { .id = u"settings.colours"_s, .kind = Kind::Choice, .text = u"Light or dark"_s, .action = { Verb::Appearance } };
@@ -416,6 +422,7 @@ bool perform(const Action& action, const HubSnapshot& snapshot, HubActions& acti
     case Verb::AllPopups: change([&](Settings& settings) { settings.notificationsEnabled = on; }); break;
     case Verb::IdleSleep: change([&](Settings& settings) { settings.memorySaver = on; }); break;
     case Verb::SleepAfter: change([&](Settings& settings) { settings.sleepAfterMinutes = action.value.toInt(); }); break;
+    case Verb::SlowPages: change([&](Settings& settings) { settings.slowUnusedPages = on; }); break;
     case Verb::Appearance: change([&](Settings& settings) { settings.appearance = static_cast<Appearance>(action.value.toInt()); }); break;
     case Verb::Theme: change([&](Settings& settings) { settings.theme = action.value.toString(); }); break;
     case Verb::SystemTitleBar: change([&](Settings& settings) { settings.systemTitleBar = on; }); break;

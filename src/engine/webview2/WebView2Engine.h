@@ -35,7 +35,6 @@ public:
     QList<qint64> sharedProcessIds() const override;
     bool isOutdated() const override { return m_runtime->isOutdated(); }
     void restart() override { m_runtime->leaveOutdated(); }
-    void screensChanged() override { emit m_runtime->screensChanged(); }
 
     /** An app that was being signed out when the program ended must not open with the old sign-in. Bounded. */
     void waitUntilEmptied();

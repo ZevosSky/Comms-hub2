@@ -1,9 +1,11 @@
 The module for the dock on Wayland (libdocklayer.so) contains code that wayland-scanner made from these protocols.
 
-wlr-layer-shell-unstable-v1, https://gitlab.freedesktop.org/wlroots/wlr-protocols
----------------------------------------------------------------------------------
+wlr-layer-shell-unstable-v1 and wlr-foreign-toplevel-management-unstable-v1,
+https://gitlab.freedesktop.org/wlroots/wlr-protocols
+----------------------------------------------------------------------------
 
-Copyright © 2017 Drew DeVault
+Copyright © 2017 Drew DeVault (the first)
+Copyright © 2018 Ilia Bozhinov (the second)
 
 Permission to use, copy, modify, distribute, and sell this
 software and its documentation for any purpose is hereby granted

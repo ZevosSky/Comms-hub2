@@ -78,8 +78,7 @@ Grotesk](https://github.com/marcologous/hanken-grotesk) under the SIL Open Font 
 
 ## Build on Windows
 
-So far the Windows version has been compiled with MinGW and tested against a stand-in for WebView2, but not yet run on a
-real Windows PC.
+So far the Windows version has run on a build machine with Windows Server 2025 and one screen, not yet on anybody's PC.
 
 You need:
 
@@ -199,11 +198,13 @@ Anywhere else the button is switched off and says why.
 
 Its limits:
 
-- So far no real Windows PC and no real second monitor has been tried: the desktops above ran in a lab with virtual
-  screens, Windows as Wine only. Hyprland, niri and COSMIC should work as Sway does, but have not been tried.
+- So far no real second monitor has been tried, on no system, and Windows only on a build machine with one screen: the
+  desktops above ran in a lab with virtual screens. Hyprland, niri and COSMIC should work as Sway does, but have not been tried.
 - i3 cannot show the dock above a film.
-- With Sway, labwc and Wayfire you have to click into the page again after a dialog has closed, and sometimes into a
-  dialog before you can type there. A dock that you called above a film there can stay until you fold it.
+- With GNOME, Sway, labwc and Wayfire you have to click into the page again after a dialog or the page's own full screen has
+  closed, and with the last three sometimes into a dialog before you can type there. A dock that you called above a film
+  there can stay until the film ends or you fold it.
+- After you have pulled or folded the dock on i3 you may have to click into the other program again.
 - With GNOME on Wayland, the full window goes on through XWayland after dock mode, until the next start.
 
 ## Day to day
@@ -221,6 +222,8 @@ Its limits:
   hides: closing the window quits, and a hidden start shows up minimised. A tray that appears later is used from then on.
   If the tray goes away while the window is hidden, as on GNOME when the screen is locked, the window waits in the taskbar
   and is hidden again when the tray returns.
+- **Questions on Wayland.** When a page asks something while you work in another program, the question comes when you turn to
+  Comms Hub again. A window that came up by itself would take what you are typing.
 - **Alerts on Windows.** Windows does not say which tray message was clicked. If two apps had one within ten seconds, a click
   opens Comms Hub, but no app.
 
@@ -307,7 +310,7 @@ The pages are treated as untrusted, even the ones you signed in to.
   links go to your browser, and `mailto:` and `tel:` to the program your system uses for them. A link to any other
   program (`msteams:`) asks each time. `file:`, `javascript:` and others that can do damage are blocked, and so are
   windows for pages that have no address of their own (`blob:`): you get a message instead. All of it is rate-limited per
-  app.
+  app. What is started this way gets none of the files Comms Hub has open.
 - **Without a click** nothing opens in your browser, in another program or as an empty window, and an app that is not on
   screen opens no window at all. The title row says once what was refused, with a button to open it; for an app in the
   background it is only counted.
@@ -328,10 +331,18 @@ What it cannot do: protect you from a service itself, or from another program th
 
 ## Memory
 
+Web pages need what they need. What Comms Hub saves: apps that nobody uses sleep, and sooner when memory runs short; pages
+that nobody sees draw nothing (see Pace); and where there is no graphics card, none is simulated.
+
 - An app costs nothing until you open it. Then it has a page process of its own.
+- At the start the app you had open loads first. Those that stay awake follow when it is there, or after three seconds.
 - With "Put idle apps to sleep" on, an app you have not looked at for a while is put to sleep: page, process and profile
   are gone, and it loads again when you open it. It stays awake while it plays sound, is in a call or shows a stream, has a
-  pop-out or a download, holds an unsent message, objects to being closed, or is set to "Stay awake for alerts".
+  pop-out or a download, holds an unsent message, objects to being closed, was given a file to send within the last hour,
+  or is set to "Stay awake for alerts".
+- When less than a tenth of the computer's memory is free, and less than 1 GB, apps you have not used for a minute go to
+  sleep before their time, the one unused for longest first. The same things keep them awake, and so does a silent film. A
+  page that does not say in time what it does may only be slow: it is left alone, and another one goes.
 - "Sleep" in the panel or in an app's menu does it at once, also while the app plays sound. While it is in a call or
   sharing, holds an unsent message or something unsaved, there is no "Sleep", but the reason stands in its place.
 - A sleeping app cannot send you alerts, and Calendar's reminders wait too: set it to "Stay awake for alerts" if you rely
@@ -346,15 +357,45 @@ What it cannot do: protect you from a service itself, or from another program th
 - When Edge has updated itself, Comms Hub opens its pages again in the new version. It waits until nobody has used it for
   ten minutes and no page holds anything unsaved, a call, sound or a download. After a day without such a moment it asks you
   to restart it.
+- Without a graphics card (Linux), pages and windows are drawn without OpenGL, which would only be simulated and needs more
+  than 100 MB for that. `--self-test` prints which way it is. Setting `QT_QUICK_BACKEND=rhi` brings OpenGL back.
 - The dock and the full window never exist at the same time, and only the theme in use is in memory. Dialogs, the find bar
   and the update check exist while they are in use.
 - Lists that a page could fill (notifications, questions, pop-outs, waiting messages) all have a limit.
-- The figures in the panel are measured only while it is open, and one stays until it is off by more than 5 % and 8 MB.
+- The figures in the panel are measured only while it is open, every 5 seconds, and every 30 while another window is in use
+  and no app comes or goes. One stays until it is off by more than 5 % and 8 MB.
   On Linux they are proportional shares (PSS), so memory that processes share is counted once. On Windows they are private
   working sets.
 
 Every object has one owner, which the type shows: `std::unique_ptr`, a Qt parent, or a borrowed `QPointer`. On exit
 pages go first, then their profiles, the engine and the program.
+
+## Pace
+
+How often a page draws depends on who can see it, and that saves power. The page you use, calls, streams, films, sound,
+uploads, downloads and what you type are never slowed, and messages and connections never wait for a picture.
+
+| The page | Pictures |
+| --- | --- |
+| Behind another app, in a window that is closed or minimised, or in a folded dock | none |
+| In a window of which the desktop has shown nothing for a second, such as on another virtual desktop (Linux) | none * |
+| In view, in a window or the dock, while you have used another window for three seconds (Linux) | 5 a second * |
+| Any other | as many as the screen can show |
+
+\* Not while the page is in a call, shows a stream or a film, plays sound, loads, or holds an unsent message. A page that does
+not say what it does runs at full speed.
+
+- A key, a click, the wheel or the pointer over the page brings full speed back at once. Sound does as well. A film without
+  sound that begins in a slowed page is noticed after three seconds at most.
+- When an app sends an alert or its title changes, it has full speed for a moment, so that what is new is there at once.
+- GIFs, animations and clips that are muted and start over for ever are decoration: they slow down with their page.
+- The timers of a page that nobody sees run once a second. After a minute Chromium would let them run only once a minute.
+  That is turned off on Linux: an app that looks for news with a timer would have it that late.
+- "Slow down unused pages" in the settings turns the third line off.
+- Without a graphics card a moving picture in the app you use costs a lot of processor time in a very large window: Qt
+  WebEngine hands over the whole page for every picture, however little of it has changed.
+- Turn it off if you share the window of Comms Hub in a call of another program: the others would see 5 pictures a second
+  while you work elsewhere. The same goes for a moving chart you want to watch on a second screen.
 
 ## Source
 
@@ -363,7 +404,7 @@ pages go first, then their profiles, the engine and the program.
 | `src/core` | Rules without windows or an engine: settings, the ready-made apps, links, badges, shortcuts, sleeping |
 | `src/boxes` | Questions and messages, wherever they come from. The style sheet of the theme gives them their look |
 | `src/platform` | What the desktop is asked about screens and windows; in `dock`, one file for each way to place the dock |
-| `src/platform/dock/layer` | The module for the dock on Wayland, with the two protocols it speaks |
+| `src/platform/dock/layer` | The module for the dock on Wayland, with the protocols it speaks |
 | `src/engine` | The interface to a browser engine, and its versions for WebView2 and Qt WebEngine |
 | `src/ui` | What is shown (the models), how it looks (`Theme`, `themes`), and the widgets by place |
 | `src/app` | The program: connects the three, and the desktop (tray, notifications, login item, updates) |
@@ -387,6 +428,8 @@ pictures of the whole desktop, so close first what nobody should see:
 cmake --build build --config Release --target desktop-test
 build\Release\desktop-test.exe build\Release\comms-hub.exe <folder for the pictures> --yes
 ```
+
+`--only maximised,film` runs a part of it; a wrong name prints the right ones.
 
 `-DCOMMSHUB_ENGINE=none` builds everything with empty pages in place of an engine, for work on the rest.
 

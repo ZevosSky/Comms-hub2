@@ -5,6 +5,7 @@
  * Needs the real engine with its sandbox, so not root. Pages come from a server on 127.0.0.1; nothing leaves the machine.
  * Pages report through their title, because by design the app cannot run scripts in them.
  */
+#include "Screens.h"
 #include "boxes/Box.h"
 #include "core/ServiceManager.h"
 #include "engine/Engine.h"
@@ -14,6 +15,7 @@
 #include <QApplication>
 #include <QClipboard>
 #include <QComboBox>
+#include <QDateTime>
 #include <QDialog>
 #include <QDir>
 #include <QElapsedTimer>
@@ -47,8 +49,10 @@
 #include <QVBoxLayout>
 #if __has_include(<QWebEngineView>)
 #include "engine/qtwebengine/FullScreenWindow.h"
+#include "engine/qtwebengine/Processes.h"
 #include "engine/qtwebengine/ProfileHost.h"
 
+#include <QQuickWindow>
 #include <QWebEnginePage>
 #include <QWebEngineProfile>
 #include <QWebEngineSettings>
@@ -535,9 +539,77 @@ private slots:
         QVERIFY(!qEnvironmentVariableIsSet("SSLKEYLOGFILE"));
         const QByteArray flags = qgetenv("QTWEBENGINE_CHROMIUM_FLAGS");
         QVERIFY(!flags.isEmpty()); // Empty would let the command line speak again.
-        QVERIFY(!flags.contains("sandbox"));
+        QVERIFY(!QByteArray(flags).replace("--no-unsandboxed-zygote", "").contains("sandbox")); // That one leaves fewer outside it.
         QVERIFY(!flags.contains("debugging"));
     }
+
+#if __has_include(<QWebEngineView>) && defined(Q_OS_LINUX)
+    void drawsWithoutOpenGlWhereThereIsNoGraphicsCard()
+    {
+        const QStringList variables { u"QT_QUICK_BACKEND"_s, u"QMLSCENE_DEVICE"_s, u"QSG_RHI_BACKEND"_s, u"QT_XCB_GL_INTEGRATION"_s };
+        const auto restore = qScopeGuard([before = QProcessEnvironment::systemEnvironment(), variables]
+        {
+            for (const QString& name : variables)
+            {
+                if (before.contains(name)) { qputenv(name.toLatin1(), before.value(name).toLocal8Bit()); }
+                else { qunsetenv(name.toLatin1()); }
+            }
+        });
+        for (const QString& name : variables) { qunsetenv(name.toLatin1()); }
+
+        const auto isDrawnBySoftware = [](const QString& device)
+        {
+            const QTemporaryDir devices;
+            const QFileInfo file(devices.filePath(device));
+            return QDir().mkpath(file.path()) && QFile(file.filePath()).open(QIODevice::WriteOnly) && usesSoftwareDrawing(devices.path());
+        };
+        QVERIFY(isDrawnBySoftware(u"null"_s));
+        QVERIFY(isDrawnBySoftware(u"dri/card0"_s));         // A screen, but nothing that draws.
+        for (const QString& device : { u"dri/renderD128"_s, u"nvidiactl"_s, u"dxg"_s, u"mali0"_s, u"kgsl-3d0"_s }) { QVERIFY2(!isDrawnBySoftware(device), qPrintable(device)); }
+        for (const QString& name : variables)
+        {
+            qputenv(name.toLatin1(), "egl");                // The user's own choice.
+            QVERIFY2(!isDrawnBySoftware(u"null"_s), qPrintable(name));
+            qunsetenv(name.toLatin1());
+        }
+    }
+
+    /** In whichever way this machine draws. */
+    void pageIsDrawnAndItsStartLeavesNoTrace()
+    {
+        m_site->page(u"/red"_s, "<title>red</title><body style='background:#f00'>");
+        const Shown view(makeView());
+        LOAD(view, m_site->url(u"/red"_s));
+        QTRY_COMPARE(view->widget()->grab().toImage().pixelColor(200, 200), QColor(255, 0, 0));
+        QProcess child;
+        child.start(u"env"_s, QStringList());
+        QVERIFY(child.waitForFinished());
+        const QByteArray inherited = '\n' + child.readAllStandardOutput();
+        QVERIFY(inherited.contains("\nPATH="));
+        QVERIFY(!inherited.contains("\nQT_XCB_GL_INTEGRATION="));
+        QVERIFY(!inherited.contains("\nMALLOC_ARENA_MAX="));
+        QVERIFY(!inherited.contains("\nQTWEBENGINE_CHROMIUM_FLAGS="));
+    }
+
+    void noHelperWaitsOutsideTheSandbox()
+    {
+        const Shown view(makeView());
+        LOAD(view, m_site->url(u"/hello"_s));
+        const auto commandLine = [](qint64 pid)
+        {
+            QFile file(u"/proc/%1/cmdline"_s.arg(pid));
+            return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+        };
+        int waiting = 0;
+        for (const qint64 pid : m_engine->sharedProcessIds())
+        {
+            const QByteArray line = commandLine(pid);
+            QVERIFY2(!line.contains("--no-zygote-sandbox"), line);
+            waiting += line.contains("--type=zygote");
+        }
+        QVERIFY(waiting > 0);                               // The one that pages come from is still there.
+    }
+#endif
 
     void profileFolderIsPrivate()
     {
@@ -1372,6 +1444,7 @@ private slots:
         server->load(m_site->url(u"/server#data"_s));
         EXPECT_TITLE(viewer, u"data"_s);
         QCOMPARE(guestState(*viewer.view).captures, 0); // Chat apps keep such a connection open all day.
+        QVERIFY(guestState(*viewer.view).watching);         // Some meetings send their pictures that way.
 
         server->load(m_site->url(u"/server#picture"_s));
         EXPECT_TITLE(viewer, u"watching"_s);
@@ -2261,7 +2334,7 @@ private slots:
         const std::unique_ptr<Shown> view = typedInto(u"alpha"_s);
         QVERIFY(view);
         view->view->widget()->setParent(nullptr);           // Another app comes to the front.
-        view->view->setBackground(true);
+        view->view->setPace(Pace::Hidden);
         QTRY_COMPARE_WITH_TIMEOUT(view->view->title(), u"leaves"_s, LoadMs);
         QTest::qWait(700);
         QCOMPARE(view->view->title(), u"leaves"_s);         // It wanted to, and it stays, and no box asked.
@@ -2561,6 +2634,69 @@ private slots:
         QCOMPARE(questions.size(), 2);
     }
 
+    void aPageThatWasGivenAFileMayBeSendingIt_data()
+    {
+        QTest::addColumn<QByteArray>("field");
+        QTest::newRow("in the document") << QByteArray("const f = document.createElement('input'); document.body.append(f);");
+        QTest::newRow("outside of it") << QByteArray("const f = document.createElement('input');");
+    }
+    void aPageThatWasGivenAFileMayBeSendingIt()
+    {
+        QFETCH(const QByteArray, field);
+        const QString path = m_folder->filePath(u"report.txt"_s);
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly) && file.write("x") == 1);
+        file.close();
+        m_site->page(u"/upload"_s, "<title>0</title><body style='height:90vh'><script>" + field + "f.type = 'file'; f.hidden = true;"
+                                   "f.addEventListener('change', () => { document.title = 'files: ' + f.files.length; }); f.oncancel = () => { document.title = 'none'; };"
+                                   "onclick = (e) => { if (e.target !== f) { f.click(); } }</script>" + InputProbe);
+        const Shown view(makeView());
+        LOAD(view, m_site->url(u"/upload"_s));
+        QVERIFY(acceptsInput(*view.view));
+        bool agree = false;
+        QTimer person;
+        connect(&person, &QTimer::timeout, this, [&]
+        {
+            auto* const chooser = qobject_cast<QFileDialog*>(QApplication::activeModalWidget());
+            if (!chooser || !chooser->isVisible()) { return; }
+            chooser->setDirectory(m_folder->path());
+            chooser->findChild<QLineEdit*>()->setText(path);
+            QMetaObject::invokeMethod(chooser, agree ? "accept" : "reject");
+        });
+        person.start(50);
+        QTest::mouseClick(inputOf(*view.view), Qt::LeftButton, {}, QPoint(200, 200));
+        EXPECT_TITLE(view, u"none"_s);
+        QVERIFY(guestState(*view.view).answered);
+        QVERIFY(!guestState(*view.view).sending);
+        agree = true;
+        QTest::mouseClick(inputOf(*view.view), Qt::LeftButton, {}, QPoint(200, 200));
+        EXPECT_TITLE(view, u"files: 1"_s);
+        QVERIFY(guestState(*view.view).sending);
+        LOAD(view, m_site->url(u"/hello"_s));               // The upload has gone with the page.
+        QVERIFY(!guestState(*view.view).sending);
+    }
+
+    void aPastedPictureMayBeOnItsWay()
+    {
+        m_site->page(u"/chat"_s, "<title>0</title><textarea id=t autofocus></textarea><script>t.focus();"
+                                 "addEventListener('paste', (e) => { document.title = 'pasted ' + e.clipboardData.files.length; })</script>" + InputProbe);
+        const Shown view(makeView());
+        LOAD(view, m_site->url(u"/chat"_s));
+        QVERIFY(acceptsInput(*view.view));
+        QImage picture(8, 8, QImage::Format_RGB32);
+        picture.fill(Qt::red);
+        const auto paste = [&] { QTest::keyClick(inputOf(*view.view), Qt::Key_V, Qt::ControlModifier); };
+        QGuiApplication::clipboard()->setText(u"words"_s);
+        paste();
+        EXPECT_TITLE(view, u"pasted 0"_s);
+        QVERIFY(!guestState(*view.view).sending);
+        QGuiApplication::clipboard()->setImage(picture);
+        paste();
+        EXPECT_TITLE(view, u"pasted 1"_s);
+        QVERIFY(guestState(*view.view).sending);
+        QGuiApplication::clipboard()->clear();
+    }
+
     void fileSystemAccessIsOff()
     {
         // Qt WebEngine's process crashes on some of these pickers, and a page can open them after a single click.
@@ -2770,6 +2906,18 @@ private slots:
         EXPECT_TITLE(view, u"hello"_s);
         QTRY_VERIFY(printBoxes().isEmpty());
         QTest::qWait(300);
+        QCOMPARE(view->title(), u"hello"_s);
+
+        // The next one is there already, but the old page is still at work and only then wants to go on. That must not win.
+        m_site->page(u"/busy"_s, "<title>busy</title>One tea<script>onload = () => { print(); setTimeout(() => {"
+                                 "for (const end = Date.now() + 1500; Date.now() < end;) {} location.href = '/second'; }, 300); }</script>");
+        view->load(m_site->url(u"/busy"_s));
+        QTRY_COMPARE_WITH_TIMEOUT(printBoxes().size(), 1, LoadMs);
+        QTest::qWait(500);
+        view->load(m_site->url(u"/hello"_s));
+        EXPECT_TITLE(view, u"hello"_s);
+        QTRY_VERIFY(printBoxes().isEmpty());
+        QTest::qWait(500);
         QCOMPARE(view->title(), u"hello"_s);
 #endif
     }
@@ -3150,12 +3298,303 @@ private slots:
         m_site->page(u"/tick"_s, "<title>0</title><script>setInterval(() => { document.title = document.visibilityState + Date.now(); }, 200)</script>");
         const Shown view(makeView());
         LOAD(view, m_site->url(u"/tick"_s));
-        view->setBackground(true);
+        view->setPace(Pace::Hidden);
         QTRY_VERIFY(view->title().startsWith(u"hidden"_s));
         const QString before = view->title();
         QTRY_VERIFY_WITH_TIMEOUT(view->title() != before, 5000);
-        view->setBackground(false);
+        view->setPace(Pace::Full);
         QTRY_VERIFY(view->title().startsWith(u"visible"_s));
+    }
+
+#ifdef Q_OS_LINUX
+    /** The engine looks for the last picture of a hidden page 60 times a second until somebody has taken it. */
+    void hiddenPageLeavesNothingTicking()
+    {
+        m_site->page(u"/draws"_s, "<title>draws</title><style>@keyframes r{to{transform:rotate(1turn)}}div{width:50px;height:50px;background:red;"
+                                  "animation:r 1s linear infinite}</style><div></div>");
+        const auto wakeUps = []
+        {
+            constexpr QByteArrayView Name = "\nvoluntary_ctxt_switches:";
+            qint64 sum = 0;
+            for (const QString& thread : QDir(u"/proc/self/task"_s).entryList(QDir::Dirs | QDir::NoDotAndDotDot))
+            {
+                QFile status(u"/proc/self/task/%1/status"_s.arg(thread));
+                if (!status.open(QIODevice::ReadOnly)) { continue; }
+                const QByteArray text = status.readAll();
+                if (!text.startsWith("Name:\tVizCompositorTh")) { continue; }
+                sum += text.mid(text.indexOf(Name) + Name.size(), 20).simplified().split(' ').first().toLongLong();
+            }
+            return sum;
+        };
+        const auto during = [&](int ms) { const qint64 before = wakeUps(); QTest::qWait(ms); return wakeUps() - before; };
+        for (int round = 0; round < 6; ++round)
+        {
+            const Shown view(makeView());
+            LOAD(view, m_site->url(u"/draws"_s));
+            if (round == 4) { view->setPace(Pace::Slow); }
+            if (round == 3)                                 // Another site is another process, with a canvas of its own.
+            {
+                QUrl other = m_site->url(u"/draws"_s);
+                other.setHost(other.host() == u"localhost"_s ? u"127.0.0.1"_s : u"localhost"_s);
+                LOAD(view, other);
+            }
+            QTest::qWait(700 + round * 37);
+            const qint64 seen = during(1000);
+            QVERIFY2(seen > 5, qPrintable(QString::number(seen))); // Or this looks at the wrong thread.
+            if (round == 5) { view->setPace(Pace::Hidden); } // Its window is there, but can't be seen.
+            else { view->widget()->hide(); }
+            QTest::qWait(800);
+            const qint64 hidden = during(1000);
+            QVERIFY2(hidden < 15, qPrintable(QString::number(hidden)));
+        }
+    }
+
+    /** As every app that is loaded behind the open one at the start. */
+    void aPageThatNeverHadASizeIsLeftAlone()
+    {
+        QTest::failOnWarning(QRegularExpression(u"QPainter"_s));
+        const auto view = makeView();
+        view->setPace(Pace::Hidden);
+        LOAD(view, m_site->url(u"/hello"_s));
+        QTest::qWait(500);
+        view->setPace(Pace::Hidden);
+        QTest::qWait(200);
+    }
+
+    /** Animations and animation frames slow down. Timers, and so everything a page waits for, do not. */
+    void slowedPageDrawsLessAndMissesNothing()
+    {
+        m_site->page(u"/draws"_s, "<title>0</title><style>@keyframes r{to{transform:rotate(1turn)}}div{width:50px;height:50px;background:red;"
+                                  "animation:r 1s linear infinite}</style><div></div><script>let frames = 0, ticks = 0;"
+                                  "const draw = () => { ++frames; requestAnimationFrame(draw); }; draw();"
+                                  "setInterval(() => { document.title = `${frames} ${++ticks}`; }, 100)</script>");
+        const Shown view(makeView());
+        LOAD(view, m_site->url(u"/draws"_s));
+        const auto counts = [&] { const QStringList parts = view->title().split(u' '); return std::pair(parts.value(0).toInt(), parts.value(1).toInt()); };
+        const auto during = [&](int ms) { const auto before = counts(); QTest::qWait(ms); const auto after = counts(); return std::pair(after.first - before.first, after.second - before.second); };
+        const auto isSlow = [&]
+        {
+            const auto [frames, ticks] = during(3000);
+            const QByteArray both = QByteArray::number(frames) + " frames, " + QByteArray::number(ticks) + " ticks";
+            QVERIFY2(frames >= 6 && frames <= 20 && ticks >= 25, both); // Five a second.
+        };
+        QTRY_VERIFY(counts().second > 3);
+        QSignalSpy held(view.view.get(), &WebView::pictureHeld);
+        const int before = during(2000).first;
+        QCOMPARE(held.size(), 0);
+        view->setPace(Pace::Slow);
+        QTest::qWait(1000);
+        isSlow();
+        QVERIFY(held.size() > 0 && held.size() < 40);
+        view->setPace(Pace::Full);
+        QTest::qWait(300);
+        const int after = during(2000).first;
+        QVERIFY2(after > 20 && 3 * after > before, qPrintable(u"%1, then %2"_s.arg(before).arg(after)));
+
+        // The engine puts another canvas in for another site. The pace holds there too, without being told again.
+        view->setPace(Pace::Slow);
+        QUrl other = m_site->url(u"/draws"_s);
+        other.setHost(other.host() == u"localhost"_s ? u"127.0.0.1"_s : u"localhost"_s);
+        LOAD(view, other);
+        QTRY_VERIFY(counts().second > 8);
+        isSlow();
+    }
+
+    /** Only pictures wait, not what a page has to say. */
+    void alertsWaitForNoPicture()
+    {
+        m_site->page(u"/alerts"_s, "<title>0</title><style>@keyframes r{to{transform:rotate(1turn)}}div{width:50px;height:50px;background:red;"
+                                   "animation:r 1s linear infinite}</style><div></div><script>"
+                                   "setInterval(() => { new Notification(Date.now(), { body: 'now' }); }, 1000)</script>");
+        m_delegate.notificationsCount = true;
+        m_delegate.onPermission = [](WebView&, Permission, const std::function<void(bool)>& answer) { answer(true); };
+        const Shown view(makeView());
+        LOAD(view, m_site->url(u"/alerts"_s));
+        for (const Pace pace : { Pace::Slow, Pace::Hidden })
+        {
+            view->setPace(pace);
+            QTest::qWait(500);
+            for (int alert = 0; alert < 4; ++alert)
+            {
+                const size_t before = m_delegate.notifications.size();
+                QVERIFY(QTest::qWaitFor([&] { return m_delegate.notifications.size() > before; }, 5000));
+                const qint64 late = QDateTime::currentMSecsSinceEpoch() - m_delegate.notifications.back().title.toLongLong();
+                QVERIFY2(late < 500, qPrintable(QString::number(late)));
+            }
+        }
+    }
+
+    /** From a slowed page as from any other, and before the page gets it. */
+    void whoUsesAPageIsNoticed()
+    {
+        const Shown view(makeView());
+        LOAD(view, m_site->url(u"/hello"_s));
+        view->setPace(Pace::Slow);
+        QWidget* const input = inputOf(*view.view);
+        const QPointF middle(100, 100);
+        const auto noticed = [&](const std::function<void()>& action)
+        {
+            QTest::qWait(300);                              // They are not all told of.
+            QSignalSpy used(view.view.get(), &WebView::used);
+            action();
+            return used.size();
+        };
+        const auto move = [&](const QPointF& to)
+        {
+            QMouseEvent moved(QEvent::MouseMove, to, input->mapToGlobal(to), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+            QCoreApplication::sendEvent(input, &moved);
+        };
+        QCOMPARE(noticed([&] { move(middle); }), 1);
+        QCOMPARE(noticed([&] { QTest::keyClick(input, Qt::Key_A); }), 1);
+        QCOMPARE(noticed([&] { QTest::mouseClick(input, Qt::LeftButton, {}, middle.toPoint()); }), 1);
+        QCOMPARE(noticed([&]
+        {
+            QWheelEvent wheel(middle, input->mapToGlobal(middle), {}, { 0, 120 }, Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+            QCoreApplication::sendEvent(input, &wheel);
+        }), 1);
+        QCOMPARE(noticed([&]
+        {
+            QInputMethodEvent composing(u"a"_s, {});
+            QCoreApplication::sendEvent(input, &composing);
+        }), 1);
+        QCOMPARE(noticed([&] { for (int step = 0; step < 50; ++step) { move(middle + QPointF(step, 0)); } }), 1);
+        QCOMPARE(noticed([] { QTest::qWait(500); }), 0);
+    }
+
+    void comesBackWithItsPicture_data()
+    {
+        QTest::addColumn<int>("way");
+        QTest::newRow("from another desktop") << 0;
+        QTest::newRow("from behind another app") << 1;
+        QTest::newRow("in a window that opens again") << 2;
+        QTest::newRow("in a window that was minimised") << 3;
+    }
+
+    /** Somebody looks at the page again. Not even for one picture may there be anything but the page. */
+    void comesBackWithItsPicture()
+    {
+        QFETCH(const int, way);
+        m_site->page(u"/red"_s, "<title>red</title><style>@keyframes r{to{transform:rotate(1turn)}}div{width:50px;height:50px;background:#0f0;"
+                                "animation:r 1s linear infinite}</style><body style='background:#f00'><div></div>");
+        m_site->page(u"/still"_s, "<title>still</title><body style='background:#f00'>");
+        for (const bool moves : { true, false })
+        {
+            Shown view(makeView());
+            QWidget mark(&view.window);                     // Tells whether the window is on the screen.
+            mark.setStyleSheet(u"background:#00f"_s);
+            mark.setGeometry(0, 0, 40, 40);
+            mark.show();
+            mark.raise();
+            LOAD(view, m_site->url(moves ? u"/red"_s : u"/still"_s));
+            const auto look = [&](QPoint at)
+            {
+                const QPoint place = view.window.mapToGlobal(at);
+                return QColor(view.window.screen()->grabWindow(0, place.x(), place.y(), 1, 1).toImage().pixel(0, 0));
+            };
+            if (!QTest::qWaitFor([&] { return look({ 20, 20 }) == QColor(0, 0, 255) && look({ 400, 300 }) == QColor(255, 0, 0); }, 5000)) { QSKIP("needs a screen that can be read"); }
+
+            struct Watch : QObject
+            {
+                bool eventFilter(QObject* watched, QEvent* event) override
+                {
+                    const auto* const window = qobject_cast<QWindow*>(watched);
+                    if (window && event->type() == QEvent::Expose && window->isExposed()) { view->setPace(Pace::Full); } // As PaceKeeper does.
+                    isPainted |= event->type() == QEvent::UpdateRequest;
+                    return false;
+                }
+                WebView* view = nullptr;
+                bool isPainted = false;
+            } watch;
+            watch.view = view.view.get();
+            QWidget& page = *view.view->widget();
+            const auto back = qScopeGuard([way] { if (way == 0) { screens::goToDesktop(0); } });
+            switch (way)
+            {
+            case 0:
+                if (!screens::goToDesktop(1)) { QSKIP("needs a window manager"); }
+                if (!QTest::qWaitFor([&] { return !view.window.windowHandle()->isExposed(); }, 2000)) { QSKIP("needs a window manager with several desktops"); }
+                break;
+            case 1: page.hide(); break;
+            case 2: view.window.hide(); break;
+            default: view.window.showMinimized(); break;
+            }
+            QTest::qWait(100);
+            view->setPace(Pace::Hidden);
+            QTest::qWait(1500);
+            switch (way)
+            {
+            case 0:
+                view.window.windowHandle()->installEventFilter(&watch);
+                screens::goToDesktop(0);
+                break;
+            case 1:
+                view->setPace(Pace::Full);
+                page.show();
+                break;
+            case 2: view.window.show(); break;
+            default: view.window.showNormal(); break;
+            }
+            if (way > 1) { view->setPace(Pace::Full); }
+            view.window.installEventFilter(&watch);
+            QElapsedTimer clock;
+            clock.start();
+            int seen = 0;
+            QStringList wrong;
+            while (clock.elapsed() < 1000)
+            {
+                QCoreApplication::processEvents();
+                const QColor corner = look({ 20, 20 });
+                const QColor place = look({ 400, 300 });
+                if (corner != QColor(0, 0, 255) || (way == 1 && !watch.isPainted)) { continue; }
+                ++seen;
+                if (place != QColor(255, 0, 0)) { wrong.append(u"%1 ms %2"_s.arg(clock.elapsed()).arg(place.name())); }
+            }
+            QVERIFY2(seen > 10, qPrintable(QString::number(seen)));
+            QVERIFY2(wrong.isEmpty(), qPrintable(wrong.join(u", "_s)));
+        }
+    }
+#endif
+
+    void aFilmIsToldOf_data()
+    {
+        QTest::addColumn<QByteArray>("body");
+        QTest::addColumn<bool>("watched");
+        // A canvas is a film without a file.
+        const QByteArray play = "<script>const canvas = document.createElement('canvas'); const pen = canvas.getContext('2d');"
+                                "setInterval(() => { pen.fillStyle = `hsl(${Date.now() % 360} 90% 50%)`; pen.fillRect(0, 0, 300, 150); }, 50);"
+                                "const play = async (video) => { video.srcObject = canvas.captureStream(); await video.play(); document.title = 'plays'; };";
+        QTest::newRow("none") << QByteArray("<script>document.title = 'plays'</script>") << false;
+        QTest::newRow("paused") << QByteArray("<video></video><script>document.title = 'plays'</script>") << false;
+        QTest::newRow("muted") << "<video muted></video>" + play + "play(document.querySelector('video'))</script>" << true;
+        QTest::newRow("muted, for ever") << "<video muted loop></video>" + play + "play(document.querySelector('video'))</script>" << false;
+        QTest::newRow("in a shadow tree") << "<p></p>" + play + "const root = document.querySelector('p').attachShadow({ mode: 'open' });"
+                                             "root.innerHTML = '<div><video muted></video></div>'; play(root.querySelector('video'))</script>" << true;
+        QTest::newRow("in a closed shadow tree") << "<p></p>" + play + "const root = document.querySelector('p').attachShadow({ mode: 'closed' });"
+                                                    "root.innerHTML = '<div><video muted></video></div>'; play(root.querySelector('video'))</script>" << true;
+        const QByteArray outside = play + "const video = document.createElement('video'); video.muted = true;";
+        QTest::newRow("painted by the page") << outside + "play(video)</script>" << true;
+        QTest::newRow("painted, for ever") << outside + "video.loop = true; play(video)</script>" << false;
+        QTest::newRow("painted, over") << outside + "play(video).then(() => video.pause())</script>" << false;
+    }
+
+    void aFilmIsToldOf()
+    {
+        QFETCH(const QByteArray, body);
+        QFETCH(const bool, watched);
+        m_site->page(u"/film"_s, "<title>0</title>" + body);
+        const Shown view(makeView());
+        LOAD(view, m_site->url(u"/film"_s));
+        EXPECT_TITLE(view, u"plays"_s);
+        const GuestState state = guestState(*view.view);
+        QVERIFY(state.answered);
+        QCOMPARE(state.watching, watched);
+
+        // In a frame of another site as well.
+        QByteArray host = m_site->url({}).host() == u"localhost"_s ? "127.0.0.1" : "localhost";
+        m_site->page(u"/frame"_s, "<title>frame</title><iframe src='http://" + host + ":{port}/film'></iframe>");
+        LOAD(view, m_site->url(u"/frame"_s));
+        if (watched) { QTRY_VERIFY(guestState(*view.view).watching); }
+        else { QTest::qWait(500); QVERIFY(!guestState(*view.view).watching); }
     }
 
     void fullScreenIsAnnouncedAndLeft()
@@ -3178,6 +3617,31 @@ private slots:
         EXPECT_TITLE(view, u"normal"_s);
         QTRY_VERIFY(!fullWindow());
         QVERIFY(view.view->widget()->isVisible());
+    }
+
+    /** A click counts for some seconds. By then the user may be typing into another program. */
+    void aPageCannotTakeTheScreenFromAnotherProgram()
+    {
+        m_site->page(u"/full"_s, "<title>0</title><body style='height:90vh'><script>let late = 500; onclick = () => { setTimeout(() => document.documentElement"
+                                 ".requestFullscreen(), late); late = 0; };"
+                                 "document.onfullscreenchange = () => { document.title = document.fullscreenElement ? 'full' : 'normal'; }</script>" + InputProbe);
+        Shown view(makeView());
+        LOAD(view, m_site->url(u"/full"_s));
+        QVERIFY(acceptsInput(*view.view));
+        const QSignalSpy filled(view.view.get(), &WebView::fullScreenChanged);
+        QTest::mouseClick(inputOf(*view.view), Qt::LeftButton, {}, QPoint(200, 200));
+        QTest::qWait(150);
+        screens::keyboardElsewhere();
+        if (QGuiApplication::focusWindow()) { QSKIP("This Qt cannot take the keyboard away."); }
+        EXPECT_TITLE(view, u"normal"_s);                    // It hears that it may not.
+        QVERIFY(filled.isEmpty() && !QGuiApplication::focusWindow());
+        QVERIFY(view.view->widget()->isVisible());
+
+        view.window.activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(&view.window));
+        QTest::mouseClick(inputOf(*view.view), Qt::LeftButton, {}, QPoint(200, 200));
+        EXPECT_TITLE(view, u"full"_s);                      // Now the user wants it.
+        QCOMPARE(filled.count(), 1);
     }
 
     void questionsEndFullScreen()
@@ -3484,7 +3948,8 @@ private slots:
         constexpr int BlockSize = 1000;
         QList<void*> blocks;
         for (int i = 0; i < Blocks; ++i) { blocks.append(std::memset(std::malloc(BlockSize), 1, BlockSize)); }
-        const auto last = qScopeGuard([block = std::malloc(BlockSize)] { std::free(block); });
+        void* volatile keep = std::malloc(BlockSize);       // Volatile, or the compiler sees that nobody needs it.
+        const auto last = qScopeGuard([&keep] { std::free(keep); });
         for (void* block : std::as_const(blocks)) { std::free(block); }
         const auto used = [] { return processLines(getpid(), "RssAnon:").value(1).toInt(); }; // In KB.
         const int before = used();
@@ -3546,7 +4011,7 @@ private slots:
         QVERIFY(m_engine->findChildren<QObject*>().size() < 10);
         const auto alive = [&] { return std::ranges::count_if(renderers, isRunning); };
         QTRY_COMPARE_WITH_TIMEOUT(alive(), 0, LoadMs);
-        // What stays are the engine's own three helpers, not the frames' renderers. One more comes with the first sound.
+        // What stays are the engine's own two helpers, not the frames' renderers. One more comes with the first sound.
         const auto helpers = [this]
         {
             return std::ranges::count_if(m_engine->sharedProcessIds(), [](qint64 pid)
@@ -3555,7 +4020,7 @@ private slots:
                 return !command.open(QIODevice::ReadOnly) || !command.readAll().contains("AudioService");
             });
         };
-        QTRY_VERIFY2_WITH_TIMEOUT(helpers() <= 3, qPrintable(QString::number(helpers())), LoadMs);
+        QTRY_VERIFY2_WITH_TIMEOUT(helpers() <= 2, qPrintable(QString::number(helpers())), LoadMs);
         QTRY_COMPARE_WITH_TIMEOUT(openFilesIn(folderOf(id)), 0, LoadMs);
     }
 

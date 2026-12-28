@@ -42,6 +42,8 @@ std::optional<GuestState> readGuestAnswer(const QString& text, bool askUnload)
     state.answered = true;
     state.draft = draft.toBool();
     state.captures = static_cast<int>(std::clamp(captures.toDouble(), 0.0, double(MaxGuestCaptures)));
+    state.watching = answer.value("watching"_L1).toBool(false);
+    state.sending = answer.value("sending"_L1).toBool(false);
     state.vetoesUnload = askUnload && veto.toBool();
     return state;
 }
@@ -50,6 +52,8 @@ void addGuestAnswer(GuestState& all, const GuestState& frame)
 {
     all.draft = all.draft || frame.draft;
     all.captures = std::min(MaxGuestCaptures, all.captures + frame.captures);
+    all.watching = all.watching || frame.watching;
+    all.sending = all.sending || frame.sending;
     all.vetoesUnload = all.vetoesUnload || frame.vetoesUnload;
 }
 

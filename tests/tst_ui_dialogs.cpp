@@ -478,7 +478,8 @@ private slots:
         dock->expand();
 
         dock->setActive(false);
-        QVERIFY(!page.parentWidget()); // at once, so the full window can have it
+        QVERIFY(page.isHidden());
+        QTRY_VERIFY_WITH_TIMEOUT(!page.parentWidget(), 1500); // The engine gets rid of its last picture first.
         settle();
         QCOMPARE(tools(), before);
 

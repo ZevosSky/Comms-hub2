@@ -2,10 +2,12 @@
  * @file tst_ui_shell.cpp
  * @brief The main window, driven with the mouse and the keyboard against a fake application.
  */
+#include "Screens.h"
 #include "ui/controls/Text.h"
 #include "ui/controls/WordChoice.h"
 #include "ui/dialogs/ServiceDialog.h"
 #include "ui/window/Messages.h"
+#include "ui/window/PageFrame.h"
 #include "ui_driver.h"
 
 #include <QAbstractAnimation>
@@ -24,6 +26,12 @@
 #endif
 
 using namespace driver;
+
+/** How many of the signs that something loads are moving. */
+qsizetype signsUnderWay(const QWidget& window)
+{
+    return std::ranges::count_if(window.findChildren<Beat*>(), [](const Beat* sign) { return sign->phase() >= 0.0; });
+}
 
 class TestUiShell : public QObject
 {
@@ -152,7 +160,7 @@ private slots:
             dock->collapse();
             dock->setActive(false);
             settle();
-            QTest::qWait(300); // Everything that slides away has gone.
+            QTest::qWait(700); // Everything that slides away has gone, and the page with its last picture.
             settle();
         };
         round();
@@ -184,7 +192,7 @@ private slots:
             return names;
         };
         // An app that loads has a pulse, so this waits for the one in the sample to be done.
-        QVERIFY(running().contains(QStringLiteral("animation in hub::ServiceList")));
+        QTRY_VERIFY(running().contains(QStringLiteral("hub::Beat")));
         shell.app.snapshot.services.last().state.status = ServiceStatus::Idle;
         shell.app.draw();
         QTRY_COMPARE_WITH_TIMEOUT(running(), QStringList(), 2000); // the placement delay after showing runs out
@@ -1321,15 +1329,17 @@ private slots:
 
         shell.window->showPage(nullptr);
         QVERIFY(guard);
-        QVERIFY(!page->parentWidget());
         QVERIFY(!page->isVisible());
+        QTRY_VERIFY_WITH_TIMEOUT(!page->parentWidget(), 1500); // The engine gets rid of its last picture first.
 
-        // The host dies with the page still in it.
+        // The host dies with the page still in it, and with another that has just left.
+        FakePage other;
+        shell.window->showPage(&other);
         shell.window->showPage(page.get());
         shell.app.hosts.clear();
         shell.window.reset();
         QVERIFY(guard);
-        QVERIFY(!page->parentWidget());
+        QVERIFY(!page->parentWidget() && !other.parentWidget());
 
         // Another window has taken the page: the first host must leave it there.
         Application app;
@@ -1341,6 +1351,26 @@ private slots:
         QCOMPARE(page->window(), second.get());
         first.reset();
         QCOMPARE(page->window(), second.get());
+
+        // On its way out it can come back, or go to another window at once, and stays there.
+        first.reset(MainWindow::create(app));
+        first->show();
+        second->show();
+        first->showPage(&other);
+        for (int i = 0; i < 3; ++i)
+        {
+            second->showPage(nullptr);
+            second->showPage(page.get());
+        }
+        second->showPage(nullptr);
+        first->showPage(page.get());
+        second->showPage(&other);
+        QTest::qWait(1000);
+        QCOMPARE(page->window(), first.get());
+        QCOMPARE(other.window(), second.get());
+        QVERIFY(page->isVisibleTo(first.get()) && other.isVisibleTo(second.get()));
+        second->showPage(page.get());
+        QVERIFY(other.isHidden());
 
         // The page dies first, as after a crash.
         page.reset();
@@ -1553,16 +1583,54 @@ private slots:
     {
         Shell shell(false);
         MainWindow* window = shell.window.get();
-        const auto runs = [&]
-        {
-            return std::ranges::any_of(window->findChildren<QVariantAnimation*>(), [](const QVariantAnimation* one) { return one->loopCount() < 0 && one->state() == QAbstractAnimation::Running; });
-        };
-        QVERIFY(runs());                                    // The calendar in the sample is loading.
+        QTRY_COMPARE(signsUnderWay(*window), 1);            // The calendar in the sample is loading.
         window->showMinimized();
         QTRY_VERIFY(window->isMinimized());
-        QTRY_VERIFY(!runs());
+        QTRY_COMPARE(signsUnderWay(*window), 0);
         window->showNormal();
-        QTRY_VERIFY(runs());
+        window->activateWindow();
+        QTRY_COMPARE(signsUnderWay(*window), 1);
+    }
+
+    /** Nor while another program is in use, nor for ever. */
+    void signsOfLoadingRest()
+    {
+        const auto restore = qScopeGuard([before = Beat::longestMs] { Beat::longestMs = before; });
+        Shell shell(false);
+        MainWindow* window = shell.window.get();
+        window->showPlaceholder({ .title = QStringLiteral("Opening Gmail"), .busy = true });
+        QTRY_COMPARE(signsUnderWay(*window), 2);
+        const auto goElsewhere = []
+        {
+            {
+                QWindow stranger;
+                stranger.show();
+                stranger.requestActivate();
+                QTRY_COMPARE(QGuiApplication::focusWindow(), &stranger);
+            }
+            QTRY_VERIFY(!QGuiApplication::focusWindow());
+            emit qGuiApp->focusWindowChanged(nullptr);
+        };
+        goElsewhere();
+        QCOMPARE(signsUnderWay(*window), 0);
+        QVERIFY(atRest(window));
+        const QImage still = window->grab().toImage();
+        QTest::qWait(250);
+        QCOMPARE(window->grab().toImage(), still);
+
+        Beat::longestMs = 400;
+        window->activateWindow();
+        QTRY_COMPARE(signsUnderWay(*window), 2);
+        QTRY_COMPARE_WITH_TIMEOUT(signsUnderWay(*window), 0, 2000);
+        shell.app.draw();                                   // Whatever else changes, they rest,
+        QCOMPARE(signsUnderWay(*window), 0);
+        shell.app.snapshot.services.first().state.status = ServiceStatus::Loading;
+        shell.app.draw();                                   // until one more app loads.
+        QCOMPARE(signsUnderWay(*window), 1);
+        QTRY_COMPARE_WITH_TIMEOUT(signsUnderWay(*window), 0, 2000);
+        goElsewhere();
+        window->activateWindow();                           // Somebody else may be looking now.
+        QTRY_COMPARE(signsUnderWay(*window), 2);
     }
 
     /** Apps that change places and the plate of the open one travel, and then stand on whole rows. */
@@ -1925,6 +1993,61 @@ private slots:
         window->showMaximized();
         QTRY_VERIFY(window->isMaximized());
         QTRY_VERIFY(!window->childAt(0, window->height() / 2) || window->childAt(0, window->height() / 2)->cursor().shape() == Qt::ArrowCursor);
+    }
+
+    void thePageLiesOnWholePixels()
+    {
+        const screens::Screen before { QGuiApplication::primaryScreen()->name(), QGuiApplication::primaryScreen()->geometry() };
+        FakePage page;
+        Shell shell(true, { 1101, 743 });
+        MainWindow* const window = shell.window.get();
+        window->showPage(&page);
+        QVERIFY(atRest(window));
+        const auto rest = [&] { return QRect(QPoint(0, 0), window->size()).marginsRemoved(window->contentsMargins()).bottomRight() - page.mapTo(window, page.rect().bottomRight()); };
+        const int inset = theme::measures().inset;
+        for (const int dpi : { 120, 144, 168, 192, 96 })
+        {
+            // The window keeps its size, so nothing else tells its parts about the new scale.
+            if (!screens::set({ { before.name, { 0, 0, 3840, 2400 }, dpi } })) { QSKIP("This Qt cannot change a screen."); }
+            settle();
+            QCOMPARE(window->devicePixelRatioF(), dpi / 96.0);
+            QCOMPARE(window->size(), QSize(1101, 743));
+            QVERIFY(isOnWholePixels(&page));
+            const auto everySize = [&]
+            {
+                for (int more = 0; more < 4; ++more)
+                {
+                    window->resize(1101 + more, 743 + more);
+                    if (!isOnWholePixels(&page) || rest().x() < inset || rest().x() > inset + 3 || rest().y() < inset || rest().y() > inset + 3) { return false; }
+                }
+                window->resize(1101, 743);
+                return true;
+            };
+            QVERIFY(everySize());
+#ifndef Q_OS_WIN // There it says so itself, and takes this back.
+            // As WindowFrame says it of a maximised window.
+            window->setContentsMargins(7, 6, 7, 5);
+            QVERIFY(everySize());
+            const QWidget* const title = window->findChild<TitleBarView*>();
+            QCOMPARE(title->geometry(), QRect(7, 6, 1101 - 14, title->height()));
+            QCOMPARE(window->findChild<RailView*>()->geometry().bottomLeft(), QPoint(7, 743 - 5 - 1));
+            window->setContentsMargins({});
+#endif
+            // With one line above the page, and with two.
+            window->openFind();
+            QVERIFY(atRest(window));
+            QVERIFY(everySize());
+            shell.app.snapshot.services[0].pageOrigin = QUrl(QStringLiteral("https://sign-in.example/"));
+            shell.app.snapshot.services[0].pageIsForeign = true;
+            shell.app.draw();
+            QVERIFY(everySize());
+            shell.app.snapshot.services[0].pageIsForeign = false;
+            shell.app.draw();
+            window->findChild<PageFrame*>()->closeFind();
+            QVERIFY(atRest(window));
+        }
+        window->showPage(nullptr);
+        screens::set({ before });
     }
 
     void thePageMovesOncePerPanel()

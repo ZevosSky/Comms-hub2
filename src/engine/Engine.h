@@ -57,6 +57,9 @@ public:
      */
     virtual void deleteProfileData(const QString& serviceId, std::function<void(bool)> done) = 0;
 
+    /** Whether Pace::Slow is more than a word here. */
+    virtual bool canSlowPages() const { return false; }
+
     /** The app is removed or gets another address: what was kept in memory for its next page is dropped. Files stay. */
     virtual void forgetSession(const QString& serviceId) { Q_UNUSED(serviceId) }
 
@@ -76,9 +79,6 @@ public:
     virtual bool isOutdated() const { return false; }
     /** Pages created from now on wait until every page from before is gone, and open in the newer engine. */
     virtual void restart() {}
-
-    /** Screens came, went or changed. For an engine whose pages fill the screen in windows that nobody else makes fit again. */
-    virtual void screensChanged() {}
 
 signals:
     void outdated();

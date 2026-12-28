@@ -37,6 +37,7 @@ public:
 signals:
     void changed();                                         ///< A program has gone into full screen, or the last one has left it.
     void taskbarCreated();                                  ///< Explorer has started again, or the main screen has another scale.
+    void left();                                            ///< The user has gone to another program. Comes a little later.
 
 private:
     static LRESULT CALLBACK handle(HWND window, UINT message, WPARAM wparam, LPARAM lparam);

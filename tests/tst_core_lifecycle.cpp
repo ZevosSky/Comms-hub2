@@ -8,6 +8,7 @@
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QRandomGenerator>
+#include <QSignalSpy>
 #include <QTest>
 
 #include <algorithm>
@@ -146,6 +147,7 @@ class LifecycleTest : public QObject
     Q_OBJECT
 
 private slots:
+    void theOpenAppStartsFirst();
     void sameSiteAppsHaveTheirOwnViews();
     void duplicateAndEmptyIdsAreIgnored();
     void idleAppSleepsOnTimeAndWakesWhereItWas();
@@ -153,6 +155,11 @@ private slots:
     void idlePeriodFollowsTheSetting();
     void pinnedAppsStayAndSaverOffKeepsVisitedOnes();
     void busyAppsAreAskedOnlyWhenAboutToSleep();
+
+    void whenMemoryRunsShortTheOldestGoesFirst();
+    void aShortageClosesNothingThatIsHeld();
+    void aShortageTakesNoSilenceForConsent();
+    void itIsKnownWhetherAShortageCouldCloseAnything();
 
     void draftProtectsUntilItIsGone();
     void unloadVetoProtectsUntilItIsGone();
@@ -173,6 +180,8 @@ private slots:
     void hungPageIsAskedTwiceThenClosed();
     void whatIsHeardBesideAHungFrameCounts();
     void aPageThatRecoversIsNotClosed();
+    void whatAPartOfThePageSaidCounts();
+    void anAppThatWasGivenAFileStaysAwake();
     void aViewThatNeverCallsBackCannotStay();
     void aPageThatNeverAnswersCannotReloadItselfAwake();
 
@@ -209,7 +218,6 @@ private slots:
     void aNewAddressTellsWhereItLeads();
     void theLandingBehindASignInIsFound();
     void zoomIsAppliedToTheSelectedPageOnly();
-    void backgroundFollowsSelection();
     void activeViewIsAnnouncedOnlyWhenItChanges();
     void theSelectedAppIsShownBeforeOthersStart();
     void aPageIsBlankUntilItsFirstDocument();
@@ -243,6 +251,83 @@ private slots:
 };
 
 // ---- Idle sleep -----------------------------------------------------------------------------------------------
+
+void LifecycleTest::theOpenAppStartsFirst()
+{
+    // In the order of the list, which is not that of the names.
+    const auto started = [](const QString& open)
+    {
+        auto h = std::make_unique<Harness>(QList<Service>());
+        for (const QString& id : { u"e"_s, u"b"_s, u"c"_s, u"d"_s, u"a"_s })
+        {
+            h->config.services.append(makeService(id));
+            h->config.services.last().keepAlive = true;
+        }
+        h->config.settings.activeServiceId = open;
+        h->manager->syncAtStart(h->config);
+        Harness::pump();
+        return h;
+    };
+    {
+        const auto h = started(u"c"_s);
+        QCOMPARE(h->created, QStringList { u"c"_s });
+        QCOMPARE(h->status(u"e"_s), ServiceStatus::Loading); // It is on its way as far as anybody can tell.
+        h->sync();                                          // A window that is placed saves the config. That changes nothing.
+        h->advance(Second);
+        h->sync();
+        QCOMPARE(h->created, QStringList { u"c"_s });
+        h->view(u"c"_s)->reportCommit(Home);
+        Harness::pump();
+        QCOMPARE(h->created, (QStringList { u"c"_s, u"e"_s }));
+        h->advance(199);
+        QCOMPARE(h->created.size(), 2);
+        h->advance(1);
+        QCOMPARE(h->created, (QStringList { u"c"_s, u"e"_s, u"b"_s }));
+        h->select(u"a"_s);                                  // One that is asked for does not wait.
+        QCOMPARE(h->created.last(), u"a"_s);
+        h->advance(200);
+        QCOMPARE(h->created, (QStringList { u"c"_s, u"e"_s, u"b"_s, u"a"_s, u"d"_s }));
+        h->advance(Minute);
+        QCOMPARE(h->created.size(), 5);
+        QCOMPARE(h->views.live, 5);
+    }
+    {
+        // The open app never finishes loading.
+        const auto h = started(u"e"_s);
+        h->advance(2999);
+        QCOMPARE(h->created.size(), 1);
+        h->sync();
+        h->advance(1);
+        QCOMPARE(h->created, (QStringList { u"e"_s, u"b"_s }));
+        h->config.services.removeAt(2);                     // c goes before its turn, and d is switched off and on.
+        h->config.services[2].enabled = false;
+        h->sync();
+        h->config.services[2].enabled = true;
+        h->sync();
+        h->advance(400);
+        QCOMPARE(h->created, (QStringList { u"e"_s, u"b"_s, u"d"_s }));
+        h->advance(200);
+        QCOMPARE(h->created, (QStringList { u"e"_s, u"b"_s, u"d"_s, u"a"_s }));
+        QCOMPARE(h->views.live, 4);
+    }
+    {
+        // Nothing is open, so nothing is waited for.
+        const auto h = started({});
+        QCOMPARE(h->created, QStringList { u"e"_s });
+        h->advance(200);
+        QCOMPARE(h->created, (QStringList { u"e"_s, u"b"_s }));
+    }
+    {
+        // Nor for one that cannot be loaded.
+        Harness h({});
+        h.config.services = { makeService(u"a"_s, QUrl(u"file:///etc/passwd"_s)), makeService(u"b"_s) };
+        h.config.services.last().keepAlive = true;
+        h.config.settings.activeServiceId = u"a"_s;
+        h.manager->syncAtStart(h.config);
+        Harness::pump();
+        QCOMPARE(h.created, QStringList { u"b"_s });
+    }
+}
 
 void LifecycleTest::sameSiteAppsHaveTheirOwnViews()
 {
@@ -370,6 +455,143 @@ void LifecycleTest::busyAppsAreAskedOnlyWhenAboutToSleep()
 }
 
 // ---- Protections ----------------------------------------------------------------------------------------------
+
+void LifecycleTest::whenMemoryRunsShortTheOldestGoesFirst()
+{
+    Harness h({ makeService(u"a"_s), makeService(u"b"_s), makeService(u"c"_s), makeService(u"d"_s) });
+    const auto isShort = [&] { h.manager->sleepOldest(Minute); Harness::pump(); };
+    for (const QString& id : { u"c"_s, u"b"_s, u"d"_s }) { h.advance(10 * Second); h.select(id); }
+    for (const QString& id : h.manager->loadedIds()) { h.view(id)->reportCommit(Home.resolved(QUrl(id))); }
+
+    // Unused for: a 20 s, c 10 s, b no time at all.
+    h.advance(39 * Second);
+    isShort();
+    QCOMPARE(h.views.live, 4);
+    h.view(u"a"_s)->reply = FakeWebView::Reply::Later;
+    h.advance(20 * Second);
+    isShort();
+    QCOMPARE(h.view(u"a"_s)->questions, 1);
+    isShort();
+    QCOMPARE(h.view(u"a"_s)->questions, 1);
+    QCOMPARE(h.view(u"c"_s)->questions + h.view(u"b"_s)->questions, 0); // One at a time.
+    h.views.unanswered.takeFirst()(GuestState { true, false, 0, false });
+    Harness::pump();
+    QCOMPARE(h.closing, QStringList { u"a"_s });
+    isShort();
+    QCOMPARE(h.closing, (QStringList { u"a"_s, u"c"_s }));
+    isShort();
+    QCOMPARE(h.closing.size(), 2);                          // The last one has been unused for 59 s.
+    h.advance(Second);
+    isShort();
+    QCOMPARE(h.closing, (QStringList { u"a"_s, u"c"_s, u"b"_s }));
+    h.advance(5 * Minute);
+    isShort();
+    QCOMPARE(h.manager->loadedIds(), QStringList { u"d"_s }); // The open one never.
+
+    h.select(u"a"_s);
+    QVERIFY(h.manager->state(u"a"_s).woken);
+    QCOMPARE(h.view(u"a"_s)->loads, QList<QUrl> { Home.resolved(QUrl(u"a"_s)) });
+}
+
+void LifecycleTest::aShortageClosesNothingThatIsHeld()
+{
+    // How many questions it takes, and whether the app is gone after that.
+    const auto after = [](const std::function<void(Background&)>& prepare, qint64 unused = 2 * Minute)
+    {
+        Background h;
+        FakeWebView* const page = h.a();
+        page->reportCommit(Home);
+        h.time += unused;
+        prepare(h);
+        const int before = page->questions;
+        const QPointer<WebView> alive(page);
+        h.manager->sleepOldest(Minute);
+        const int asked = alive ? page->questions - before : -1;
+        Harness::pump();
+        return std::pair(asked, !h.manager->view(u"a"_s));
+    };
+    using Result = std::pair<int, bool>;
+    QCOMPARE(after([](Background&) {}), Result(1, true));
+    QCOMPARE(after([](Background&) {}, 59 * Second), Result(0, false));
+    QCOMPARE(after([](Background& h) { h.config.settings.memorySaver = false; h.sync(); }), Result(0, false));
+    QCOMPARE(after([](Background& h) { h.service(u"a"_s).keepAlive = true; h.sync(); }), Result(0, false));
+    QCOMPARE(after([](Background& h) { h.manager->popupOpened(u"a"_s); }), Result(0, false));
+    QCOMPARE(after([](Background& h) { h.manager->protectCapture(u"a"_s); }), Result(0, false));
+    QCOMPARE(after([](Background& h) { h.a()->reportAudible(true); }), Result(0, false));
+    QCOMPARE(after([](Background& h) { h.a()->reportAudible(true); h.a()->reportAudible(false); }), Result(0, false)); // A quiet passage.
+    QCOMPARE(after([](Background& h) { h.a()->guest.draft = true; }), Result(1, false));
+    QCOMPARE(after([](Background& h) { h.a()->guest.captures = 1; }), Result(1, false));
+    QCOMPARE(after([](Background& h) { h.a()->guest.vetoesUnload = true; }), Result(1, false));
+    QCOMPARE(after([](Background& h) { h.a()->guest = GuestState(); }), Result(1, false)); // It said nothing.
+    QCOMPARE(after([](Background& h) { h.a()->reportUrl(QUrl(u"https://accounts.google.com/signin"_s)); }), Result(0, false)); // A session is renewed.
+
+    QCOMPARE(after([](Background& h) { h.a()->guest.watching = true; }), Result(1, false)); // A film without sound.
+    QCOMPARE(after([](Background& h) { h.a()->guest.sending = true; }), Result(1, false));
+
+    // A page that objects is left alone for another minute, however short the memory is.
+    Background h;
+    h.a()->guest.draft = true;
+    h.time += Minute;
+    for (int i = 0; i < 24; ++i) { h.manager->sleepOldest(Minute); h.time += 5 * Second; }
+    QCOMPARE(h.a()->questions, 2);
+    h.a()->guest.draft = false;
+    h.manager->sleepOldest(Minute);
+    Harness::pump();
+    QVERIFY(h.asleep(u"a"_s));
+}
+
+/** A page may only be slow because the computer is short of memory, and nobody knows what it holds. */
+void LifecycleTest::aShortageTakesNoSilenceForConsent()
+{
+    Harness h({ makeService(u"a"_s), makeService(u"b"_s), makeService(u"c"_s) });
+    h.select(u"b"_s);
+    h.select(u"c"_s);
+    h.view(u"a"_s)->guest = GuestState();
+    h.time += Minute;
+    for (int i = 0; i < 9 * 12; ++i)
+    {
+        h.manager->sleepOldest(Minute);
+        Harness::pump();
+        h.time += 5 * Second;
+    }
+    QVERIFY(h.manager->view(u"a"_s));
+    QCOMPARE(h.view(u"a"_s)->questions, 9);                 // Once a minute.
+    QCOMPARE(h.closing, QStringList { u"b"_s });            // It has not kept the next one from going.
+
+    // The same for one that has something to watch. Its time comes all the same, as if nobody had asked before.
+    h.view(u"a"_s)->guest = GuestState { true, false, 0, false, true };
+    h.advance(Minute);
+    QVERIFY(h.asleep(u"a"_s));
+}
+
+void LifecycleTest::itIsKnownWhetherAShortageCouldCloseAnything()
+{
+    Harness h({ makeService(u"a"_s), makeService(u"b"_s) });
+    QSignalSpy spare(h.manager.get(), &ServiceManager::spareAppsChanged);
+    const auto told = [&] { QList<bool> all; for (const auto& one : std::exchange(static_cast<QList<QVariantList>&>(spare), {})) { all.append(one.first().toBool()); } return all; };
+    h.sync();
+    QCOMPARE(told(), QList<bool>());
+    h.select(u"b"_s);
+    QCOMPARE(told(), QList<bool> { true });
+    h.service(u"a"_s).keepAlive = true;
+    h.sync();
+    QCOMPARE(told(), QList<bool> { false });
+    h.service(u"a"_s).keepAlive = false;
+    h.sync();
+    QCOMPARE(told(), QList<bool> { true });
+    h.view(u"a"_s)->reportAudible(true);
+    QCOMPARE(told(), QList<bool> { false });
+    h.view(u"a"_s)->reportAudible(false);
+    QCOMPARE(told(), QList<bool> { true });
+    h.config.settings.memorySaver = false;
+    h.sync();
+    QCOMPARE(told(), QList<bool> { false });
+    h.config.settings.memorySaver = true;
+    h.sync();
+    QVERIFY(h.manager->sleep(u"a"_s));
+    Harness::pump();
+    QCOMPARE(told(), (QList<bool> { true, false }));
+}
 
 void LifecycleTest::draftProtectsUntilItIsGone()
 {
@@ -589,6 +811,47 @@ void LifecycleTest::changesWhileThePageIsAskedAreRespected()
 }
 
 // ---- Hung pages -----------------------------------------------------------------------------------------------
+
+/** One of its frames hangs. The others have answered, and what they hold would be lost. */
+void LifecycleTest::whatAPartOfThePageSaidCounts()
+{
+    for (const auto& [guest, why] : { std::pair(GuestState { false, true, 0, false }, Protection::Draft), std::pair(GuestState { false, false, 1, false }, Protection::Capture),
+                                      std::pair(GuestState { false, false, 0, true }, Protection::UnloadVeto) })
+    {
+        Background h;
+        h.a()->guest = guest;
+        h.time += Minute;
+        for (int i = 0; i < 5; ++i) { h.manager->sleepOldest(Minute); h.time += Minute; }
+        QVERIFY(h.manager->view(u"a"_s));
+        h.advance(60 * Minute);
+        h.advance(60 * Minute);
+        QVERIFY(h.manager->view(u"a"_s));
+        QCOMPARE(h.protection(u"a"_s), why);
+        QVERIFY(h.manager->sleep(u"a"_s));
+        Harness::pump();
+        QCOMPARE(h.refusals, QList<Protection> { why });
+        QVERIFY(h.manager->view(u"a"_s));
+    }
+}
+
+/** The page would take its upload with it. */
+void LifecycleTest::anAppThatWasGivenAFileStaysAwake()
+{
+    Background h;
+    h.a()->guest.sending = true;
+    for (int i = 0; i < 6; ++i) { h.advance(10 * Minute); }
+    QCOMPARE(h.a()->questions, 6);
+    QCOMPARE(h.protection(u"a"_s), Protection::None);       // Nothing that the panel would have to explain.
+    h.a()->guest.sending = false;
+    h.advance(10 * Minute);
+    QVERIFY(h.asleep(u"a"_s));
+
+    h.select(u"a"_s);
+    h.select(u"b"_s);
+    h.a()->guest.sending = true;
+    QVERIFY(h.manager->sleep(u"a"_s));                      // Who says "Sleep" means it.
+    QVERIFY(h.asleep(u"a"_s));
+}
 
 // ---- Signed out -----------------------------------------------------------------------------------------------
 
@@ -1579,7 +1842,6 @@ void LifecycleTest::aNewAddressTellsWhereItLeads()
     h.sync();
     QVERIFY(h.view(u"a"_s));
     QCOMPARE(h.view(u"a"_s)->loads, QList<QUrl> { next });
-    QCOMPARE(h.view(u"a"_s)->backgrounds, QList<bool> { true });
     QCOMPARE(h.idleProfiles, QStringList()); // The session was in use all the time.
     QCOMPARE(h.views.live, 2);
 }
@@ -1666,17 +1928,6 @@ void LifecycleTest::zoomIsAppliedToTheSelectedPageOnly()
     h.service(u"b"_s).zoom = std::numeric_limits<double>::infinity();
     h.sync();
     QCOMPARE(h.view(u"b"_s)->zooms.last(), 1.0);
-}
-
-void LifecycleTest::backgroundFollowsSelection()
-{
-    Harness h({ makeService(u"a"_s), makeService(u"b"_s, Home, true) });
-    QCOMPARE(h.view(u"a"_s)->backgrounds, QList<bool> { false });
-    QCOMPARE(h.view(u"b"_s)->backgrounds, QList<bool> { true });
-    h.select(u"b"_s);
-    h.sync();
-    QCOMPARE(h.view(u"a"_s)->backgrounds, (QList<bool> { false, true }));
-    QCOMPARE(h.view(u"b"_s)->backgrounds, (QList<bool> { true, false }));
 }
 
 void LifecycleTest::activeViewIsAnnouncedOnlyWhenItChanges()
@@ -1786,7 +2037,6 @@ void LifecycleTest::syncIsIdempotent()
     QCOMPARE(h.shown.size(), 1);
     QCOMPARE(h.view(u"a"_s)->loads.size(), 1);
     QCOMPARE(h.view(u"a"_s)->zooms.size(), zooms);
-    QCOMPARE(h.view(u"b"_s)->backgrounds.size(), 1);
 
     // Nor does it push the deadline of an idle app back.
     h.select(u"c"_s);
@@ -2489,7 +2739,6 @@ void LifecycleTest::randomOperationsMatchTheModel()
         for (const auto& [name, app] : model.apps)
         {
             QCOMPARE(h.manager->state(name).manuallySlept, app.manual);
-            if (app.loaded) { QCOMPARE(h.view(name)->backgrounds.last(), name != model.active); }
         }
     }
     QVERIFY(h.views.created > 50); // The sequence really did load and release a lot.

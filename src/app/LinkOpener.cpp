@@ -9,6 +9,12 @@
 #include "core/UrlPolicy.h"
 
 #include <QDesktopServices>
+#include <QDir>
+
+#ifdef Q_OS_LINUX
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 using namespace Qt::StringLiterals;
 
@@ -22,10 +28,22 @@ QString tooMany() { return u"Too many links at once. Try again in a moment."_s; 
 
 } // namespace
 
+bool openOutside(const QUrl& url)
+{
+#ifdef Q_OS_LINUX
+    // The engine opens the files of the profiles in a way that lets every program we start have them, some even for writing.
+    for (const QString& open : QDir(u"/proc/self/fd"_s).entryList(QDir::Files | QDir::System))
+    {
+        if (const int number = open.toInt(); number > STDERR_FILENO) { ::fcntl(number, F_SETFD, FD_CLOEXEC); }
+    }
+#endif
+    return QDesktopServices::openUrl(url);
+}
+
 LinkOpener::LinkOpener(Prompts& prompts, Launch launch, QObject* parent)
     : QObject(parent), m_prompts(prompts), m_launch(std::move(launch))
 {
-    if (!m_launch) { m_launch = [](const QUrl& url) { return QDesktopServices::openUrl(url); }; }
+    if (!m_launch) { m_launch = openOutside; }
 }
 
 LinkOpener::Outcome LinkOpener::drop(const QString& message)

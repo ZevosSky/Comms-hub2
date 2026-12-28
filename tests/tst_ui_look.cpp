@@ -23,10 +23,13 @@
 #include <QStyleHints>
 #include <QTimer>
 
+#include <atomic>
 #include <cmath>
 
 #ifdef __SANITIZE_ADDRESS__
-extern "C" std::size_t __sanitizer_get_current_allocated_bytes(); // Its header does not come with every compiler.
+// Their header does not come with every compiler.
+extern "C" std::size_t __sanitizer_get_current_allocated_bytes();
+extern "C" int __sanitizer_install_malloc_and_free_hooks(void (*made)(const volatile void*, std::size_t), void (*freed)(const volatile void*));
 #endif
 
 using namespace driver;
@@ -75,6 +78,7 @@ struct Count
 {
     qsizetype objects = 0;
     qsizetype widgets = 0;
+    qint64 blocks = 0;
     qint64 bytes = 0;
 };
 
@@ -85,6 +89,17 @@ qint64 allocated()
     return qint64(__sanitizer_get_current_allocated_bytes());
 #else
     return 0;
+#endif
+}
+
+std::atomic<qint64> s_blocks = 0;                          ///< More than when they were first counted. Other threads take some, too.
+
+void countBlocks()
+{
+#ifdef __SANITIZE_ADDRESS__
+    static const int s_counting = __sanitizer_install_malloc_and_free_hooks([](const volatile void*, std::size_t) { ++s_blocks; },
+                                                                            [](const volatile void* block) { if (block) { --s_blocks; } });
+    QVERIFY(s_counting > 0);
 #endif
 }
 
@@ -419,11 +434,13 @@ private slots:
                 now.widgets = QApplication::allWidgets().size();
                 for (const QWidget* top : QApplication::topLevelWidgets()) { now.objects += top->findChildren<QObject*>().size(); }
                 now.objects += qApp->findChildren<QObject*>().size();
+                now.blocks = s_blocks;
                 now.bytes = allocated();
                 return now;
             };
             // What is kept once and for all, such as glyphs and lists that found their size, comes with the first ones.
             for (int turn = 0; turn < 100; ++turn) { change(turn); }
+            countBlocks();
             const Count before = count();
             for (int turn = 0; turn < 200; ++turn) { change(turn); }
             const Count after = count();
@@ -431,9 +448,12 @@ private slots:
             QCOMPARE(after.widgets, before.widgets);
             QVERIFY(lists >= 90);
             QCOMPARE(Probe::alive, 0);
-            qInfo("200 switches: %lld bytes more", qlonglong(after.bytes - before.bytes));
-            // One connection that is made again at each switch, and never taken back, makes 45 KB.
-            QVERIFY2(after.bytes - before.bytes < 24 * 1024, qPrintable(QString::number(after.bytes - before.bytes)));
+            const qint64 blocks = after.blocks - before.blocks;
+            const qint64 bytes = after.bytes - before.bytes;
+            qInfo("200 switches: %lld blocks and %lld bytes more", qlonglong(blocks), qlonglong(bytes));
+            // Whatever is lost at each switch makes 200 blocks at least. Qt's tables take a few larger ones as they please.
+            QVERIFY2(blocks < 100, qPrintable(QString::number(blocks)));
+            QVERIFY2(bytes < 96 * 1024, qPrintable(QString::number(bytes)));
 
             // The pages noticed nothing but new sizes.
             QCOMPARE(page.moved + docked.moved, moved);
@@ -809,6 +829,26 @@ private slots:
         shell.window->showPage(nullptr);
     }
 
+    void aTooltipHasAnEdge_data() { pictures_data(); }
+    /** It has the colour of the text, so on a page of the other brightness nothing else says where it ends. */
+    void aTooltipHasAnEdge()
+    {
+        QFETCH(QString, theme);
+        QFETCH(Appearance, appearance);
+        use(appearance, theme);
+        Shell shell;
+        QWidget* const tip = showTip(tile(shell.window.get(), shell.app.snapshot.services.constFirst().service.id));
+        QVERIFY(tip);
+        const QImage image = tip->grab().toImage();
+        const QColor edge = image.pixelColor(0, image.height() / 2);
+        QCOMPARE(image.pixelColor(3, image.height() / 2), theme::colours().ink);
+        QCOMPARE(image.pixelColor(image.width() - 1, image.height() / 2), edge);
+        QCOMPARE(image.pixelColor(image.width() / 2, 0), edge);
+        QVERIFY(contrast(edge, theme::colours().ink) >= 4.5);
+        QCOMPARE(image.height(), theme::current().measure(32));
+        QToolTip::hideText();
+    }
+
     /** One word that is wider than a tooltip gets. */
     void aLongWordIsWholeInItsTooltip()
     {
@@ -1071,7 +1111,7 @@ private slots:
                 }
                 // The same in the panel, on one of every kind of row.
                 for (const auto& [name, id] : std::initializer_list<std::pair<const char*, const char*>> { { "command", "app.reload" }, { "switch", "app.awake" }, { "stepper", "app.zoom" },
-                         { "app", "apps.discord" }, { "resting", "apps.tasks" }, { "choice", "settings.sleepAfter" }, { "colours", "settings.colours" } })
+                         { "app", "apps.discord" }, { "resting", "apps.tasks" }, { "choice", "settings.sleepAfter" }, { "slow", "settings.slow" }, { "colours", "settings.colours" } })
                 {
                     const QList<QAbstractButton*> buttons = row(window, QString::fromLatin1(id))->findChildren<QAbstractButton*>();
                     QAbstractButton* control = *std::ranges::find_if(buttons, [](const QAbstractButton* button) { return button->isVisible() && button->isEnabled(); });

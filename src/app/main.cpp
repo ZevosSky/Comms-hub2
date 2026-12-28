@@ -9,6 +9,7 @@
 #include "boxes/Box.h"
 #include "core/ConfigStore.h"
 #include "engine/Engine.h"
+#include "platform/SureEnd.h"
 #include "platform/dock/DockStage.h"
 #include "ui/ThemeHost.h"
 
@@ -56,6 +57,9 @@ constexpr char HelpText[] =
     "  -h, --help            Print this help and exit.\n";
 
 #ifdef Q_OS_WIN
+/** From "everything is saved" to the end of the process. It usually takes a fraction of a second. */
+constexpr std::chrono::seconds LongestEnd(8);
+
 /** A Windows GUI program has no console. When it was started from one, this lets it print there. */
 void attachConsole()
 {
@@ -141,6 +145,7 @@ struct Wishes
     QString folder;                                         ///< Empty: the usual one.
     bool hidden = false;
     bool selfTest = false;
+    bool namesPlatform = false;                             ///< One of Qt's, for example -platform wayland.
 };
 
 Wishes readCommandLine(const QStringList& arguments)
@@ -168,6 +173,12 @@ hub::AppPaths pathsFor(const QString& folder)
     return folder.isEmpty() ? hub::AppPaths::standard() : hub::AppPaths::custom(folder);
 }
 
+/** The user has decided for the dock as well. */
+bool namesPlatform(const QList<QByteArray>& arguments)
+{
+    return arguments.contains("-platform") || arguments.contains("--platform");
+}
+
 #ifndef Q_OS_WIN
 /**
  * On some Wayland desktops the dock works only through X11, and Qt has to know that before it starts. As an argument, because
@@ -175,7 +186,6 @@ hub::AppPaths pathsFor(const QString& folder)
  */
 void choosePlatform(QList<QByteArray>& arguments)
 {
-    if (arguments.contains("-platform") || arguments.contains("--platform")) { return; } // The user has decided.
     QStringList readable;
     for (const QByteArray& argument : std::as_const(arguments)) { readable.append(QString::fromLocal8Bit(argument)); }
     const Wishes wishes = readCommandLine(readable);
@@ -220,10 +230,10 @@ int failToStart(const QString& message)
 }
 
 /** `again`: becomes true when the user wants the program to end and start anew. */
-int runHub(QApplication& app, const QString& profileFolder, bool hidden, bool& again)
+int runHub(QApplication& app, const Wishes& wishes, bool& again)
 {
-    const bool standard = profileFolder.isEmpty();
-    const hub::AppPaths paths = pathsFor(profileFolder);
+    const bool standard = wishes.folder.isEmpty();
+    const hub::AppPaths paths = pathsFor(wishes.folder);
     if (const QString problem = paths.prepare(); !problem.isEmpty()) { return failToStart(problem); }
 
     // Before the engine touches the profiles: two browsers on one profile damage it.
@@ -245,13 +255,21 @@ int runHub(QApplication& app, const QString& profileFolder, bool hidden, bool& a
     hub::HubOptions options;
     options.dataFolder = paths.data;
     options.electronFolder = paths.electron;
-    options.startHidden = hidden;
+    options.startHidden = wishes.hidden;
     options.standardProfile = standard;
+    if (wishes.namesPlatform) { options.dockPlatform = [] { return QByteArray(); }; } // Started again, it would name the same one.
     // Declared after everything it needs, so it is gone before any of that, and before QApplication.
     hub::HubApp hub(std::move(options), std::move(engine));
     QObject::connect(&instance, &hub::SingleInstance::showRequested, &hub, &hub::HubApp::reveal);
     // exit() and not quit(): quit() asks every window to close first, and closing the main window means "to the tray".
-    QObject::connect(&hub, &hub::HubApp::quitRequested, &app, []() { QCoreApplication::exit(0); });
+    QObject::connect(&hub, &hub::HubApp::quitRequested, &app, []()
+    {
+#ifdef Q_OS_WIN
+        // Everything is saved. What is left are calls into Edge and Explorer, and each of them can hang.
+        hub::endSurelyWithin(LongestEnd);
+#endif
+        QCoreApplication::exit(0);
+    });
     QObject::connect(&hub, &hub::HubApp::restartRequested, &app, [&again]() { again = true; QCoreApplication::exit(0); });
     QObject::connect(&app, &QGuiApplication::commitDataRequest, &hub, [&hub](QSessionManager& session)
     {
@@ -269,7 +287,7 @@ int runHub(QApplication& app, const QString& profileFolder, bool hidden, bool& a
     return QCoreApplication::exec();
 }
 
-int run(int& argc, char** argv, bool& again)
+int run(int& argc, char** argv, bool platformIsNamed, bool& again)
 {
 #ifndef Q_OS_WIN
     const bool themeChosen = choosePlatformTheme();
@@ -286,14 +304,15 @@ int run(int& argc, char** argv, bool& again)
     QApplication::setWindowIcon(QIcon(u":/icon.png"_s));
     const hub::ThemeHost look; // Outlives every window: they are gone when runHub() returns.
 
-    const Wishes wishes = readCommandLine(QCoreApplication::arguments());
+    Wishes wishes = readCommandLine(QCoreApplication::arguments());
+    wishes.namesPlatform = platformIsNamed;                 // Qt has taken it out.
     if (!wishes.problem.isEmpty())
     {
         std::fprintf(stderr, "Comms Hub: %s\n\n%s", qUtf8Printable(wishes.problem), HelpText);
         return 2;
     }
     if (wishes.selfTest) { return hub::runSelfTest(); }
-    return runHub(app, wishes.folder, wishes.hidden, again);
+    return runHub(app, wishes, again);
 }
 
 } // namespace
@@ -307,21 +326,23 @@ int main(int argc, char** argv)
 #endif
     if (answeredOnConsole(argc, argv)) { return 0; }
 
-    [[maybe_unused]] const QList<QByteArray> started(argv, argv + argc); // Both the engine and Qt take out what is theirs.
+    const QList<QByteArray> started(argv, argv + argc);     // Both the engine and Qt take out what is theirs.
     hub::Engine::prepareProcess(argc, argv);
     QCoreApplication::setApplicationName(u"Comms Hub Native"_s); // Names the folder of the settings as well.
     bool again = false;
 #ifdef Q_OS_WIN
-    return run(argc, argv, again);
+    const int result = run(argc, argv, namesPlatform(started), again);
+    hub::endNow(result);                                    // Every object of ours is gone by now.
+    return result;
 #else
     const QByteArray program = QFile::encodeName(QFile::symLinkTarget(u"/proc/self/exe"_s));
     QList<QByteArray> arguments(argv, argv + argc);
-    choosePlatform(arguments);
+    if (!namesPlatform(started)) { choosePlatform(arguments); }
     std::vector<char*> pointers;
     for (QByteArray& argument : arguments) { pointers.push_back(argument.data()); }
     int count = int(pointers.size());
     pointers.push_back(nullptr);
-    const int result = run(count, pointers.data(), again);
+    const int result = run(count, pointers.data(), namesPlatform(started), again);
     return again ? startAgain(program, started) : result;
 #endif
 }

@@ -67,7 +67,7 @@ private:
     Label* m_addressName;
 };
 
-/** Something runs, nobody knows how long. Its timer runs only while it is on screen. */
+/** Something runs, nobody knows how long. Its timer runs only while it is on screen and Comms Hub is in use. */
 class ProgressLine : public QWidget
 {
     Q_OBJECT
@@ -84,7 +84,7 @@ protected:
 private:
     QSizeF m_line;
     double m_bar;
-    QVariantAnimation* m_run;                               // A child.
+    Beat* m_run;                                            // A child.
     QColor m_colour;
 };
 

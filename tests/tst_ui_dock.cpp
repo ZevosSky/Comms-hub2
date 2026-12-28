@@ -105,6 +105,7 @@ private slots:
         desk.dock->collapse();
         click(topLevel(Handle));
         QVERIFY(desk.dock->isExpanded());
+        QVERIFY(!desk.stage.openedByCall);
         click(tile(topLevel(Strip), u"discord"_s));
         click(buttonNamed(topLevel(Strip), u"Move to the next corner"_s));
         QTest::qWait(50);
@@ -114,8 +115,40 @@ private slots:
         desk.dock->call();                                  // "Show dock", a second start, or a click on an alert.
         QVERIFY(desk.dock->isExpanded());
         QVERIFY(desk.stage.isCalled());
+        QVERIFY(desk.stage.openedByCall);                   // Else GNOME would put it below the film first.
         QCOMPARE(desk.stage.keysGiven.size(), 1);
         QCOMPARE(desk.stage.keysGiven.first().first, topLevel(Bubble));
+        desk.dock->call();                                  // The same again while it is open.
+        QCOMPARE(desk.stage.keysGiven.size(), 2);
+        QVERIFY(desk.dock->isExpanded() && desk.stage.isCalled());
+
+        // The user goes to another program before the dock has opened. Later it opens as always.
+        desk.dock->collapse();
+        screens::keyboardElsewhere();
+        click(topLevel(Handle));
+        QVERIFY(!desk.stage.isCalled() && !desk.stage.openedByCall);
+        QCOMPARE(desk.stage.keysGiven.size(), 2);
+    }
+
+    /** The click that folds it brings the keyboard as well, but only when the page is out of sight. */
+    void aCallAfterFoldingTypesIntoThePage()
+    {
+        Dock desk;
+        QWidget page;
+        page.setFocusPolicy(Qt::StrongFocus);
+        desk.dock->showPage(&page);
+        desk.dock->setActive(true);
+        QWidget* const bubble = topLevel(Bubble);
+        click(buttonNamed(bubble, u"Collapse"_s));
+        QVERIFY(!bubble->isVisible());
+        screens::keyboardTo(bubble->windowHandle());
+        screens::keyboardElsewhere();
+        QVERIFY(qobject_cast<QAbstractButton*>(bubble->focusWidget())); // Then Space would press it.
+
+        desk.dock->call();
+        bubble->activateWindow();
+        QTRY_COMPARE(QApplication::focusWidget(), &page);
+        desk.dock->showPage(nullptr);
     }
 
     void ourOwnFilmHidesIt_data()
@@ -155,6 +188,7 @@ private slots:
         QCOMPARE(windowsOf(desk.stage.last()), before);
         QCOMPARE(desk.stage.last().last().spot.corner, DockCorner::TopRight);
         QCOMPARE(desk.stage.keysGiven.size(), open ? 1 : 0); // The film had the keyboard, so its page keeps it.
+        QVERIFY(!desk.stage.isCalled());                    // And that is all: it does not stay above the next film of somebody else.
     }
 
     void aFilmOnAnotherScreenGivesNoKeyboard()
@@ -341,6 +375,38 @@ private slots:
         QVERIFY(!outline());
         QCOMPARE(bubble->geometry(), before.adjusted(0, 0, 100, 0));
         QCOMPARE(desk.app.snapshot.settings.bubbleSize, QSize(660, 520));
+    }
+
+    void thePageLiesOnWholePixels()
+    {
+        FakePage page;
+        Dock desk;
+        desk.dock->setActive(true);
+        desk.dock->showPage(&page);
+        for (const DockCorner corner : { DockCorner::BottomRight, DockCorner::TopLeft })
+        {
+            desk.app.snapshot.settings.dockCorner = corner;
+            for (const int dpi : { 120, 144, 168, 96 })
+            {
+                QVERIFY(screens::set({ { Left.name, Left.area, dpi }, Right }));
+                for (int more = 0; more < 4; ++more)
+                {
+                    desk.app.snapshot.settings.bubbleSize = QSize(700 + more, 540 + more);
+                    desk.app.draw();
+                    QWidget* const bubble = topLevel(Bubble);
+                    QVERIFY(atRest(bubble));
+                    QTRY_COMPARE(seen(bubble).size(), desk.app.snapshot.settings.bubbleSize);
+                    QTRY_COMPARE(page.devicePixelRatioF(), dpi / 96.0);
+                    QVERIFY(isOnWholePixels(&page));
+                    // Six pixels beside the page are there to pull at, and there it may leave up to three more free.
+                    const QRect window = seen(bubble).translated(-bubble->pos());
+                    const QRect inside(page.mapTo(bubble, QPoint(0, 0)), page.size());
+                    QVERIFY(window.contains(inside));
+                    QCOMPARE_LE(window.width() - inside.width(), 6 + 2 * 3);
+                }
+            }
+        }
+        desk.dock->showPage(nullptr);
     }
 
     void theFreeAreaDecides()

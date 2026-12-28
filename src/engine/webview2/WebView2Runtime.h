@@ -125,7 +125,6 @@ signals:
     void environmentReady();
     void environmentFailed(const QString& message);
     void outdated(); ///< A newer Edge is installed while pages are open in the old one.
-    void screensChanged(); ///< See Engine.
 
 private:
     /** Fails instead of falling back to Edge's default profile, which every app would then share. */

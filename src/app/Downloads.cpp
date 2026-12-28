@@ -4,11 +4,11 @@
  */
 #include "app/Downloads.h"
 
+#include "app/LinkOpener.h"
 #include "app/MonotonicClock.h"
 #include "core/UrlPolicy.h"
 #include "ui/Words.h"
 
-#include <QDesktopServices>
 #include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -156,7 +156,7 @@ void revealInFolder(const QString& path, QObject* context)
         auto* watcher = new QDBusPendingCallWatcher(bus.asyncCall(call, 5000), context);
         QObject::connect(watcher, &QDBusPendingCallWatcher::finished, watcher, [watcher, folder = info.absolutePath()]()
         {
-            if (watcher->isError()) { QDesktopServices::openUrl(QUrl::fromLocalFile(folder)); }
+            if (watcher->isError()) { openOutside(QUrl::fromLocalFile(folder)); }
             watcher->deleteLater();
         });
         return;
@@ -164,7 +164,7 @@ void revealInFolder(const QString& path, QObject* context)
 #else
     Q_UNUSED(context)
 #endif
-    QDesktopServices::openUrl(QUrl::fromLocalFile(info.absolutePath()));
+    openOutside(QUrl::fromLocalFile(info.absolutePath()));
 #endif
 }
 

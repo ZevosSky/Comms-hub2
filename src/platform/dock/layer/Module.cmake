@@ -56,7 +56,7 @@ endif()
 set(layer_generated ${CMAKE_CURRENT_BINARY_DIR}/layer)
 file(MAKE_DIRECTORY ${layer_generated})
 set(layer_protocols)
-foreach(protocol wlr-layer-shell-unstable-v1 xdg-shell)
+foreach(protocol wlr-layer-shell-unstable-v1 wlr-foreign-toplevel-management-unstable-v1 xdg-shell)
     set(xml ${layer_folder}/${protocol}.xml)
     set(out ${layer_generated}/${protocol})
     add_custom_command(OUTPUT ${out}-client.h ${out}-code.h DEPENDS ${xml} VERBATIM
@@ -65,7 +65,7 @@ foreach(protocol wlr-layer-shell-unstable-v1 xdg-shell)
     list(APPEND layer_protocols ${out}-client.h ${out}-code.h)
 endforeach()
 
-add_library(docklayer MODULE ${layer_folder}/LayerShell.cpp ${layer_folder}/LayerShell.h ${layer_folder}/Protocols.cpp
+add_library(docklayer MODULE ${layer_folder}/LayerShell.cpp ${layer_folder}/LayerShell.h ${layer_folder}/FilmWatch.cpp ${layer_folder}/FilmWatch.h ${layer_folder}/Protocols.cpp
     ${layer_folder}/Protocols.h ${layer_protocols})
 set_target_properties(docklayer PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
 set_source_files_properties(${layer_protocols} PROPERTIES SKIP_AUTOMOC ON)
@@ -79,7 +79,7 @@ find_path(COMMSHUB_WAYLAND_SERVER wayland-server.h HINTS ${Qt6WaylandClient_INCL
 find_library(COMMSHUB_WAYLAND_SERVER_LIBRARY wayland-server)
 mark_as_advanced(COMMSHUB_WAYLAND_SERVER COMMSHUB_WAYLAND_SERVER_LIBRARY)
 if(layer_tests AND COMMSHUB_WAYLAND_SERVER AND COMMSHUB_WAYLAND_SERVER_LIBRARY)
-    foreach(protocol wlr-layer-shell-unstable-v1 xdg-shell)
+    foreach(protocol wlr-layer-shell-unstable-v1 wlr-foreign-toplevel-management-unstable-v1 xdg-shell)
         add_custom_command(OUTPUT ${layer_generated}/${protocol}-server.h DEPENDS ${layer_folder}/${protocol}.xml VERBATIM
             COMMAND ${COMMSHUB_WAYLAND_SCANNER} server-header ${layer_folder}/${protocol}.xml ${layer_generated}/${protocol}-server.h)
         list(APPEND layer_protocols ${layer_generated}/${protocol}-server.h)

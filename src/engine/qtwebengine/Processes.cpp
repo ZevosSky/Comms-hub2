@@ -10,15 +10,22 @@
 #include <QDir>
 #include <QFile>
 #include <QHash>
+#include <QQuickWindow>
 #include <QtWebEngineCore/qtwebenginecoreglobal.h>
 
+#include <algorithm>
 #include <cstring>
+#include <iterator>
+#include <utility>
 
 #ifdef Q_OS_LINUX
 #include <cerrno>
 #include <sched.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#endif
+#ifdef __GLIBC__
+#include <malloc.h>
 #endif
 
 using namespace Qt::StringLiterals;
@@ -30,13 +37,18 @@ namespace
 {
 
 /**
- * The whole Chromium command line of this app. Neither flag touches the sandbox.
+ * The whole Chromium command line of this app. None of it weakens the sandbox.
  *  --site-per-process: every site gets its own renderer, also on machines where Chromium would economise on that.
  *  SpareRendererForSitePerProcess off: do not keep an extra, empty renderer process waiting for the next page.
+ *  IntensiveWakeUpThrottling off: else the timers of a page that nobody has seen for a minute run once a minute. One that
+ *   looks for news with a timer would have it that late. They run once a second.
  *  FileSystemAccessLocal off: no showOpenFilePicker() and the like. The app refuses what they ask for anyway, and when the
  *  page goes while their file dialog is open, the engine crashes. <input type=file> and a site's private files stay.
+ *  --no-unsandboxed-zygote: no helper outside the sandbox that waits to start others outside it. The few processes that would
+ *   come from it are started directly. The helper that all page processes come from stays, and that one is in the sandbox.
  */
-constexpr char EngineFlags[] = "--site-per-process --disable-features=SpareRendererForSitePerProcess,FileSystemAccessLocal";
+constexpr char EngineFlags[] = "--site-per-process --disable-features=SpareRendererForSitePerProcess,FileSystemAccessLocal,IntensiveWakeUpThrottling"
+                                " --no-unsandboxed-zygote";
 
 /** Read by Qt WebEngine or Chromium at start; each can weaken the engine or record its secrets. */
 constexpr const char* DangerousVariables[] = {
@@ -54,6 +66,11 @@ constexpr const char* EngineSwitches[] = {
     "--js-flags", "--user-data-dir", "--load-extension", "--proxy-", "--no-proxy", "--host-r", "--ssl-", "--log-net-log",
     "--net-log", "--test-type", "--type=", "--auto-", "--use-", "--force-", "--webview-", "--headless",
 };
+
+/** Whoever has set one of these wants to decide how Qt draws. */
+constexpr const char* DrawingVariables[] = { "QT_QUICK_BACKEND", "QMLSCENE_DEVICE", "QSG_RHI_BACKEND", "QT_XCB_GL_INTEGRATION" };
+
+QList<const char*> startVariables; ///< See clearStartEnvironment().
 
 bool isEngineSwitch(const char* argument)
 {
@@ -98,6 +115,21 @@ QString sandboxProblem()
     }
 #endif
     return {};
+}
+
+bool usesSoftwareDrawing(const QString& devices)
+{
+    if (std::ranges::any_of(DrawingVariables, [](const char* name) { return qEnvironmentVariableIsSet(name); })) { return false; }
+    // What a graphics card is drawn with: Mesa, Nvidia's own driver, Windows' Linux, and two kinds of ARM chips.
+    const QDir folder(devices);
+    const auto exists = [&](const QString& name) { return folder.exists(name); };
+    return !std::ranges::any_of(QStringList { u"nvidiactl"_s, u"dxg"_s, u"mali0"_s, u"kgsl-3d0"_s }, exists)
+        && QDir(folder.filePath(u"dri"_s)).entryList({ u"renderD*"_s }, QDir::Files | QDir::System).isEmpty();
+}
+
+void clearStartEnvironment()
+{
+    for (const char* name : std::exchange(startVariables, {})) { qunsetenv(name); }
 }
 
 QList<qint64> engineProcessIds()
@@ -152,7 +184,26 @@ void Engine::prepareProcess(int& argc, char** argv)
     // process starts does not need the engine's help.
     for (const char* name : DangerousVariables) { qunsetenv(name); }
     // While this variable is set, Qt WebEngine takes no switches from the program's own command line.
-    qputenv("QTWEBENGINE_CHROMIUM_FLAGS", EngineFlags);
+    startVariables.append("QTWEBENGINE_CHROMIUM_FLAGS");
+    qputenv(startVariables.constLast(), EngineFlags);
+#ifdef Q_OS_LINUX
+    if (usesSoftwareDrawing(u"/dev"_s))
+    {
+        QQuickWindow::setSceneGraphBackend(u"software"_s);  // The engine goes by this and leaves OpenGL alone as well.
+        startVariables.append("QT_XCB_GL_INTEGRATION");
+        qputenv(startVariables.constLast(), "none");
+    }
+#endif
+#ifdef __GLIBC__
+    // The C library gives every busy thread a heap of its own, and what is free in one is of no use to the others. Page
+    // processes take the setting from the helper they come from, this one takes it here.
+    if (!qEnvironmentVariableIsSet("MALLOC_ARENA_MAX"))
+    {
+        startVariables.append("MALLOC_ARENA_MAX");
+        qputenv(startVariables.constLast(), "1");
+        mallopt(M_ARENA_MAX, 2);
+    }
+#endif
 
     int kept = argc > 0 ? 1 : 0;
     for (int i = 1; i < argc; ++i)

@@ -15,6 +15,7 @@
 #include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
+#include <QQuickWindow>
 #include <QRegularExpression>
 #include <QThread>
 #include <QUuid>
@@ -120,6 +121,7 @@ QtWebEngineEngine::QtWebEngineEngine(const QString& profileRoot, const QString& 
 
 QtWebEngineEngine::~QtWebEngineEngine()
 {
+    clearStartEnvironment(); // When there never was a page: this process may become the next Comms Hub.
     waitForPages();
     m_quitting.release();
     m_disk.waitForDone();
@@ -159,6 +161,11 @@ int QtWebEngineEngine::liveProfiles() const
     return alive;
 }
 
+QString QtWebEngineEngine::drawing() const
+{
+    return QQuickWindow::sceneGraphBackend() == "software"_L1 ? u"without a graphics card"_s : u"with OpenGL"_s;
+}
+
 std::shared_ptr<ProfileHost> QtWebEngineEngine::hostFor(const QString& id)
 {
     Slot& slot = m_slots[id];
@@ -183,6 +190,7 @@ std::unique_ptr<WebView> QtWebEngineEngine::createView(const Service& service, W
     std::shared_ptr<ProfileHost> host = hostFor(profileOf(service.id));
     if (!host) { return nullptr; }
     host->setUserAgent(service.userAgent);
+    clearStartEnvironment(); // The first profile has started the engine, and that has read all of it by now.
     return std::make_unique<QtWebView>(std::move(host), service, delegate);
 }
 

@@ -11,6 +11,7 @@
 #include "app/LinkOpener.h"
 #include "app/MonotonicClock.h"
 #include "app/Notifier.h"
+#include "app/PaceKeeper.h"
 #include "app/PermissionBroker.h"
 #include "core/Badges.h"
 #include "core/Catalog.h"
@@ -18,6 +19,7 @@
 #include "core/Geometry.h"
 #include "core/Shortcuts.h"
 #include "core/UrlPolicy.h"
+#include "platform/UserHere.h"
 #include "ui/Words.h"
 #include "ui/window/BringForward.h"
 #include "ui/window/WindowHome.h"
@@ -119,6 +121,7 @@ void HubApp::onViewCreated(const QString& id, WebView* view)
     connect(view, &WebView::urlChanged, this, [this, id, view, loading] { if (!*loading) { readTitle(id, *view, view->title()); } });
     connect(view, &WebView::zoomChanged, this, [this, id](double factor) { setZoom(id, factor); });
     followFullScreen(*view);
+    m_pace->add(*view);
     connect(view, &WebView::urlChanged, this, &HubApp::scheduleRender);
     connect(view, &WebView::navigationCommitted, this, [this, id](const QUrl& address)
     {
@@ -156,7 +159,12 @@ void HubApp::setUnread(const QString& id, int count)
 
 void HubApp::onViewClosing(const QString& id, WebView* view)
 {
-    if (PageHost* page = host(); page && view->widget() && view->widget()->parentWidget()) { page->showPage(nullptr); }
+    if (PageHost* page = host(); page && view->widget() && view->widget()->parentWidget())
+    {
+        // One that gave way to another page a moment ago is still in the window as well, out of sight.
+        if (view == m_presented || id == m_config->config().settings.activeServiceId) { page->showPage(nullptr); }
+        else { view->widget()->setParent(nullptr); }
+    }
     // The page takes its count with it; alerts nobody has looked at stay.
     setUnread(id, 0);
     m_refused.remove(id);
@@ -275,12 +283,13 @@ void HubApp::addPopup(const Service& owner, NewWindowRequest& request, bool clic
     });
     connect(page, &WebView::rendererGone, this, [this, page]() { closePopupSoon(*page); });
     followFullScreen(*page);
+    m_pace->add(*page);
 
     request.accept(page);
     m_manager->popupOpened(id);
     new WindowHome(*window, *m_screens, WindowPlacement { bounds, false });
-    if (clicked) { showPopup(*window); return; }
-    // The keyboard and the dock's place go only to a window that somebody clicked for.
+    // The keyboard and the dock's place go only to a window that somebody clicked for and still waits for.
+    if (clicked && isUserHere()) { showPopup(*window); return; }
     window->setAttribute(Qt::WA_ShowWithoutActivating);
     window->show();
     window->raise();
@@ -442,6 +451,7 @@ void HubApp::notification(WebView& source, WebNotification notification)
         ++m_attention[id].unseenAlerts;
         updateAttention();
     }
+    m_pace->hasNews(source);
     const ToastThrottle::Verdict verdict = m_throttle.offer(id, monotonicMs());
     if (verdict == ToastThrottle::Verdict::Ignored) { return; }
     if (verdict == ToastThrottle::Verdict::Folded)

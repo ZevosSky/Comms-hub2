@@ -48,6 +48,12 @@ struct FakeShell : layer::Shell
     void release(QWindow& window) override { released.append(&window); }
     void askRoom(QScreen& screen, std::function<void(QSize)> answer) override { asked.append({ screen.name(), std::move(answer) }); }
 
+    bool watchFilm(QScreen* screen, std::function<void(bool)> tell) override
+    {
+        film = screen && knowsFilms ? std::move(tell) : nullptr;
+        return bool(film);
+    }
+
     /** What the desktop says to every question so far. */
     void answer(QSize room)
     {
@@ -66,6 +72,8 @@ struct FakeShell : layer::Shell
     }
 
     bool atOnce = false;                                    ///< Like KWin.
+    bool knowsFilms = false;                                ///< Like Sway.
+    std::function<void(bool)> film;                         ///< Whoever wants to know.
     QList<Told> told;
     QList<QPair<const QWindow*, QSize>> resized;
     QList<const QWindow*> again;
@@ -388,6 +396,52 @@ private slots:
         dock.stage->call();
         dock.stage->arrange({ dock.pieces().last() });      // Folded: only a small piece is left.
         QCOMPARE(dock.shell->last(*dock.strip).layer, Layer::Top);
+    }
+
+    /** A click on an alert shows the dock while nothing is in its way, and hours later a film starts. */
+    void aCallIsForTheFilmThatIsThere()
+    {
+        Dock dock;
+        dock.shell->knowsFilms = true;
+        QVERIFY(dock.open());
+        const auto layer = [&] { return dock.shell->last(*dock.page).layer; };
+        const auto say = [&](bool film) { const auto tell = dock.shell->film; tell(film); };
+        QVERIFY(!dock.shell->film);
+        dock.stage->call();
+        QCOMPARE(layer(), Layer::Top);                      // Not known yet.
+        say(false);
+        QCOMPARE(layer(), Layer::Top);
+        QVERIFY(!dock.shell->film);
+        dock.stage->call();
+        say(true);
+        QCOMPARE(layer(), Layer::Overlay);
+        QCOMPARE(dock.shell->last(*dock.strip).layer, Layer::Overlay);
+        say(false);
+        QCOMPARE(layer(), Layer::Top);
+        QVERIFY(!dock.shell->film);
+        dock.stage->call();
+        say(true);
+        dock.stage->arrange({ dock.pieces().last() });
+        QCOMPARE(dock.shell->last(*dock.strip).layer, Layer::Top);
+        QVERIFY(!dock.shell->film);
+        dock.show();
+        QCOMPARE(layer(), Layer::Top);
+    }
+
+    void aPanelCannotPushTheDockAway()
+    {
+        Dock dock;
+        const auto place = [&](const QWidget& window) { return dock.shell->last(window); };
+        dock.show();
+        dock.shell->answer({ 1920, 20 });                   // One that says it needs nearly all of the screen.
+        QCOMPARE(dock.stage->freeArea(*dock.stage->screen()), Left.area);
+        QVERIFY(!place(*dock.page).besidePanels && !place(*dock.strip).besidePanels);
+        Sheet sheet(dock.page.get());
+        sheet.open();
+        QVERIFY(!place(sheet).besidePanels);
+        dock.shell->answer({ 1920, 1040 });
+        QVERIFY(place(*dock.page).besidePanels && place(*dock.strip).besidePanels && place(sheet).besidePanels);
+        QCOMPARE(dock.stage->freeArea(*dock.stage->screen()).height(), 1040);
     }
 
     void aDialogStandsAboveThePage()

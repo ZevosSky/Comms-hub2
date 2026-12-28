@@ -56,7 +56,7 @@ public:
     void focusPage() override;
     void leaveFullScreen() override;
     void forgetPermissions() override;
-    void setBackground(bool background) override;
+    void setPace(Pace pace) override;
     void queryGuestState(bool askUnload, int timeoutMs, std::function<void(GuestState)> callback) override;
     QList<qint64> processIds() const override;
     bool isInCall() const override;
@@ -98,6 +98,7 @@ private:
     RateLimiter m_screenShares { 5, 60000 };
     RateLimiter m_prints { 3, 60000 };
     RateLimiter m_securityKeys { 5, 60000 };
+    Pace m_pace = Pace::Hidden;       ///< As long as nobody has told it anything, Qt decides alone.
     QElapsedTimer m_clock;
     QList<QWebEnginePermission> m_captures;    ///< Camera and microphone: what the engine now allows without a question.
     QList<QWebEnginePermission> m_capturesOnce; ///< The same, but only as long as this document is shown.

@@ -1,17 +1,25 @@
 /**
  * @file FrameGate.h
- * @brief Stands between the engine and Qt Quick, where a finished picture is handed over, and sees to it that it is taken.
+ * @brief Stands between the engine and Qt Quick, where a finished picture is handed over, and decides when it is taken.
  *
  * The engine draws no new picture before Qt has taken the last one. It asks for that with a queued call to update() of the
- * Qt Quick item that shows the page. But Qt never draws a hidden widget. So the last picture of a page that is hidden while
- * something moves in it would never be taken, and the engine's compositor would look for that 60 times a second for as long
- * as the page lives. It is taken here instead.
- * If a new engine draws some other way, the gate does nothing. A test counts how often the compositor wakes up.
+ * Qt Quick item that shows the page. So:
+ *  - A slow page: the call waits for its turn. Whatever hangs on pictures slows down with it, which is animations, animation
+ *    frame callbacks and drawing. Timers, sockets and scripts do not notice.
+ *  - A hidden page: Qt never draws a widget that is hidden or can't be seen. So the last picture of a page that is hidden
+ *    while something moves in it would never be taken, and the engine's compositor would look for that 60 times a second for
+ *    as long as the page lives. It is taken here instead.
+ * If a new engine draws some other way, the gate does nothing, and pages run at full speed. Tests count the pictures and how
+ * often the compositor wakes up.
  */
 #pragma once
 
+#include "core/Pace.h"
+
+#include <QElapsedTimer>
 #include <QObject>
 #include <QPointer>
+#include <QTimer>
 
 class QQuickItem;
 class QQuickWidget;
@@ -22,19 +30,33 @@ namespace hub
 
 class FrameGate final : public QObject
 {
+    Q_OBJECT
+
 public:
     explicit FrameGate(QWidget& view);
+
+    void setPace(Pace pace);
+    Pace pace() const { return m_pace; }
+    void repaint();              ///< The page is visible again, and in a moment its window is. The picture it had has to be there by then.
+
+signals:
+    void held();                 ///< A picture has to wait.
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
     void follow();
+    bool isDrawn() const;
     void take();
 
     QWidget& m_view;
     QPointer<QQuickWidget> m_canvas;
     QPointer<QQuickItem> m_item; ///< The engine replaces it when the page moves to another process.
+    QTimer m_turn;               ///< Runs while a picture waits.
+    QElapsedTimer m_last;        ///< Since the last one was let through.
+    Pace m_pace = Pace::Full;
+    bool m_stays = false;        ///< The page is hidden, but its widget is not. Qt draws one that is shown by itself.
 };
 
 } // namespace hub

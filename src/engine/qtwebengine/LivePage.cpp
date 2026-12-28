@@ -73,6 +73,30 @@ bool isMeantForPage(const QEvent& event)
     return event.type() == QEvent::MouseButtonPress || event.type() == QEvent::MouseButtonRelease || event.type() == QEvent::TouchEnd;
 }
 
+/** Somebody is at the page, or it changes its size before somebody's eyes. */
+bool isUse(QEvent::Type type)
+{
+    switch (type)
+    {
+    case QEvent::KeyPress:
+    case QEvent::InputMethod:
+    case QEvent::Enter:
+    case QEvent::MouseMove:
+    case QEvent::MouseButtonPress:
+    case QEvent::MouseButtonRelease:
+    case QEvent::Wheel:
+    case QEvent::NativeGesture:
+    case QEvent::TouchBegin:
+    case QEvent::TouchUpdate:
+    case QEvent::TouchEnd:
+    case QEvent::DragEnter:
+    case QEvent::DragMove:
+    case QEvent::Drop:
+    case QEvent::Resize: return true;
+    default: return false;
+    }
+}
+
 /**
  * Asks for the function and not for the version: Qt WebEngine 6.10 writes its own number as 0x0601002, which is larger than
  * that of 6.12. A template, because only there may the missing function be named.
@@ -291,6 +315,8 @@ PageView::PageView(LivePage& live) : m_live(live)
     m_copying.setInterval(JustUsedMs);
     connect(&m_copying, &QTimer::timeout, this, [this] { allowCopying(false); });
     connect(&live.page(), &QWebEnginePage::visibleChanged, this, [this](bool visible) { if (!visible) { stopCopying(); } });
+    // Later, because it comes from the middle of the engine's own work.
+    connect(&m_gate, &FrameGate::held, this, [this] { if (m_live.webView()) { emit m_live.webView()->pictureHeld(); } }, Qt::QueuedConnection);
 }
 
 void PageView::childEvent(QChildEvent* event)
@@ -318,6 +344,15 @@ void PageView::noteInput()
     if (m_live.page().isLeaving()) { return; }
     if (!m_copying.isActive()) { allowCopying(true); }
     m_copying.start();
+}
+
+/** More than isMeantForPage(): a pointer that moves over the page is somebody who looks at it. */
+void PageView::noteUse()
+{
+    constexpr int OftenMs = 200;
+    if ((m_lastUse.isValid() && m_lastUse.elapsed() < OftenMs) || !m_live.webView()) { return; }
+    m_lastUse.start();
+    emit m_live.webView()->used();
 }
 
 void PageView::stopCopying()
@@ -356,6 +391,7 @@ bool PageView::eventFilter(QObject* watched, QEvent* event)
     }
     // Not a key that the app has just kept for itself, and there may be no page any more.
     if (m_live.delegate() && isMeantForPage(*event)) { noteInput(); }
+    if (isUse(event->type())) { noteUse(); }                // Before the page gets it, so that its answer is quick already.
     return QWebEngineView::eventFilter(watched, event);
 }
 

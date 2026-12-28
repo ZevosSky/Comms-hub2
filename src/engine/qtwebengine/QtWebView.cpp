@@ -236,8 +236,9 @@ PageGround* QtWebView::makeGround()
     ground->setVisible(m_live->page().isVisible());
     connect(&m_live->page(), &QWebEnginePage::visibleChanged, ground, [ground, live = m_live.get()](bool visible)
     {
-        // Hidden without having been hidden itself. The engine keeps the picture of a page that gave way to another one.
-        if (!visible && !live->container().isHidden()) { ground->setWindowGone(); }
+        // Hidden without having been hidden itself, and not by us. The engine keeps the picture of a page that gave way to
+        // another one, or whose window is there but can't be seen.
+        if (!visible && !live->container().isHidden() && live->view().gate().pace() != Pace::Hidden) { ground->setWindowGone(); }
         ground->setVisible(visible);
     });
     return ground;
@@ -502,10 +503,19 @@ void QtWebView::leaveFullScreen()
     m_live->leaveFullScreen();
 }
 
-void QtWebView::setBackground(bool background)
+void QtWebView::setPace(Pace pace)
 {
-    // Hidden, not frozen: timers slow down, drawing and its memory go, but sockets and notifications keep working.
-    m_live->page().setVisible(!background);
+    // Who looks into a page with the developer tools has the keyboard there, and wants to see it as it is.
+    m_live->view().gate().setPace(pace == Pace::Slow && m_live->isInspected() ? Pace::Full : pace);
+    // Hidden, not frozen: timers slow down, drawing and its memory go, but sockets and notifications keep working. Qt does
+    // the same when the widget is hidden, and nothing else here may undo that.
+    if (pace == Pace::Hidden) { m_live->page().setVisible(false); }
+    else if (m_pace == Pace::Hidden)
+    {
+        m_live->page().setVisible(true);
+        m_live->view().gate().repaint();
+    }
+    m_pace = pace;
 }
 
 void QtWebView::queryGuestState(bool askUnload, int timeoutMs, std::function<void(GuestState)> callback)

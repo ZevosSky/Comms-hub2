@@ -61,7 +61,7 @@ public:
     void find(const QString&, bool) override { later([this] { emit findResult(0, 0); }); }
     void openDevTools() override {}
     void focusPage() override { m_label->setFocus(Qt::OtherFocusReason); }
-    void setBackground(bool) override {}
+    void setPace(Pace) override {}
 
     void queryGuestState(bool, int, std::function<void(GuestState)> callback) override
     {

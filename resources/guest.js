@@ -2,7 +2,7 @@
  * @file guest.js
  * @brief Runs first in every frame of every page, in both engines. Remembers which editors the user typed in and which
  *        camera, microphone and screen tracks and which calls are live, so the memory saver never drops unsent text, a
- *        call or a stream someone is watching.
+ *        call or a stream someone is watching. Also says whether a film is running: such a page is never slowed.
  *
  * It also holds back sign-in dialogs (passkey, security key, "Sign in with ...") that a page opens before anyone has
  * touched it. That is a courtesy, not a protection: a page that wants to can still reach the browser's own function, for
@@ -10,8 +10,9 @@
  *
  * Apart from that it only observes. Nothing is sent anywhere: the native side PULLS an answer by calling
  * window.__commsHubState(askUnload), which returns the string
- *     {"draft":boolean,"captures":number,"veto":boolean}
- * The page can lie or break it. That is accepted: the answer is untrusted and only ever delays sleeping.
+ *     {"draft":boolean,"captures":number,"watching":boolean,"veto":boolean}
+ * The page can lie or break it. That is accepted: the answer is untrusted, and all it can do is delay sleeping and keep the
+ * page at full speed.
  */
 (() => {
     "use strict";
@@ -209,6 +210,17 @@
         connection.getTransceivers().some(({ currentDirection }) =>
             ["sendrecv", "sendonly", "recvonly"].includes(currentDirection)); // Else it only moves data.
 
+    // --- Films -----------------------------------------------------------------------------------------------------
+    // The engine knows what is heard, but not of a film without sound. A clip that is muted and starts over for ever is
+    // decoration. Players also live in shadow trees, which only a look at every element finds.
+    const isWatched = (video) => !video.paused && !video.ended && !(video.loop && (video.muted || video.volume === 0));
+    const showsFilm = (tree) => {
+        for (const element of tree.querySelectorAll("*")) {
+            if (element.localName === "video" ? isWatched(element) : element.shadowRoot && showsFilm(element.shadowRoot)) { return true; }
+        }
+        return false;
+    };
+
     // --- The answer ------------------------------------------------------------------------------------------------
     const vetoesUnload = () => {
         // Only a real BeforeUnloadEvent makes the browser honour what an onbeforeunload handler returns.
@@ -248,9 +260,10 @@
         const draft = ask(() => edited.live().some((editor) => ask(() => hasContent(editor))));
         const captures = Number(ask(() => tracks.live().length))
             + Number(ask(() => connections.live().filter((connection) => ask(() => carriesMedia(connection))).length));
+        const watching = ask(() => showsFilm(document));
         const veto = askUnload === true && ask(vetoesUnload);
         // Spelled out rather than JSON.stringify, which a page's toJSON or a patched JSON object would change.
-        return `{"draft":${draft === true},"captures":${captures},"veto":${veto === true}}`;
+        return `{"draft":${draft === true},"captures":${captures},"watching":${watching === true},"veto":${veto === true}}`;
     };
 
     Object.defineProperty(window, "__commsHubState", { value: state, enumerable: false, writable: false, configurable: false });

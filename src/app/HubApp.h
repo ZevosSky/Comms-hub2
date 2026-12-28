@@ -42,6 +42,7 @@ class LinkOpener;
 class MemoryStats;
 class MemoryWatch;
 class Notifier;
+class PaceKeeper;
 class PermissionBroker;
 class Prompts;
 class ScreenWatch;
@@ -330,6 +331,7 @@ private:
     std::unique_ptr<DesktopMotion> m_motion;
     std::unique_ptr<MemoryStats> m_memory;
     std::unique_ptr<MemoryWatch> m_memoryWatch;
+    std::unique_ptr<PaceKeeper> m_pace;
     std::unique_ptr<ServiceManager> m_manager;
     std::unique_ptr<MainWindow> m_main;
     QPointer<WindowHome> m_mainHome;        ///< The main window's own.

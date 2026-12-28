@@ -92,6 +92,7 @@ GuestState GuestQuery::parse(const QString& text, bool askUnload)
     const QJsonObject answer = QJsonDocument::fromJson(text.toUtf8()).object();
     state.draft = answer.value("draft"_L1).toBool(false);
     state.captures = static_cast<int>(std::clamp(answer.value("captures"_L1).toDouble(0), 0.0, double(MaxCaptures)));
+    state.watching = answer.value("watching"_L1).toBool(false);
     state.vetoesUnload = askUnload && answer.value("veto"_L1).toBool(false);
     return state;
 }
@@ -103,6 +104,7 @@ void GuestQuery::add(const QString& text, int weight)
     const GuestState frame = parse(text, m_askUnload);
     m_state.draft = m_state.draft || frame.draft;
     m_state.captures = std::min(MaxCaptures, m_state.captures + frame.captures);
+    m_state.watching = m_state.watching || frame.watching;
     m_state.vetoesUnload = m_state.vetoesUnload || frame.vetoesUnload;
     m_waiting -= weight;
     if (m_waiting == 0) { finish(true); }

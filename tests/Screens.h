@@ -8,6 +8,7 @@
 #include <QGuiApplication>
 #include <QJsonArray>
 #include <QJsonObject>
+#include <QLibrary>
 #include <QList>
 #include <QRect>
 #include <QScreen>
@@ -21,6 +22,8 @@
 #endif
 
 #include <algorithm>
+#include <cstdlib>
+#include <memory>
 
 namespace screens
 {
@@ -76,6 +79,38 @@ inline QScreen* named(const QString& name)
     const QList<QScreen*> all = QGuiApplication::screens();
     const auto found = std::ranges::find(all, name, &QScreen::name);
     return found == all.end() ? nullptr : *found;
+}
+
+/** Goes to another virtual desktop as a pager does: one message to the window manager. False: there is no way to ask. */
+inline bool goToDesktop([[maybe_unused]] quint32 number)
+{
+#ifdef Q_OS_WIN
+    return false;
+#else
+    const auto* const x11 = qGuiApp->nativeInterface<QNativeInterface::QX11Application>();
+    if (!x11 || !x11->connection()) { return false; }
+    struct Cookie { unsigned int sequence; };
+    struct Screens { const quint32* first; int more; int index; }; // A screen begins with its root window.
+    struct Atom { quint8 type, pad; quint16 sequence; quint32 length, atom; };
+    struct Message { quint8 type, format; quint16 sequence; quint32 window, atom, data[5]; };
+    QLibrary xcb(QStringLiteral("xcb"), 1);                 // Loaded already, by Qt.
+    const auto intern = reinterpret_cast<Cookie (*)(xcb_connection_t*, quint8, quint16, const char*)>(xcb.resolve("xcb_intern_atom"));
+    const auto internReply = reinterpret_cast<Atom* (*)(xcb_connection_t*, Cookie, void*)>(xcb.resolve("xcb_intern_atom_reply"));
+    const auto setup = reinterpret_cast<const void* (*)(xcb_connection_t*)>(xcb.resolve("xcb_get_setup"));
+    const auto roots = reinterpret_cast<Screens (*)(const void*)>(xcb.resolve("xcb_setup_roots_iterator"));
+    const auto send = reinterpret_cast<Cookie (*)(xcb_connection_t*, quint8, quint32, quint32, const char*)>(xcb.resolve("xcb_send_event"));
+    const auto flush = reinterpret_cast<int (*)(xcb_connection_t*)>(xcb.resolve("xcb_flush"));
+    if (!intern || !internReply || !setup || !roots || !send || !flush) { return false; }
+    constexpr QByteArrayView name("_NET_CURRENT_DESKTOP");
+    const std::unique_ptr<Atom, decltype(&std::free)> atom(internReply(x11->connection(), intern(x11->connection(), 1, quint16(name.size()), name.data()), nullptr), &std::free);
+    if (!atom || !atom->atom) { return false; }
+    const quint32 root = *roots(setup(x11->connection())).first;
+    const Message message { 33, 32, 0, root, atom->atom, { number, 0, 0, 0, 0 } };
+    constexpr quint32 toTheManager = 0x180000;              // SubstructureNotify and SubstructureRedirect.
+    send(x11->connection(), 0, root, toTheManager, reinterpret_cast<const char*>(&message));
+    flush(x11->connection());
+    return true;
+#endif
 }
 
 } // namespace screens

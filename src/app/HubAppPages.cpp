@@ -11,6 +11,7 @@
 #include "app/LinkOpener.h"
 #include "app/MonotonicClock.h"
 #include "app/Notifier.h"
+#include "app/PaceKeeper.h"
 #include "app/PermissionBroker.h"
 #include "core/Badges.h"
 #include "core/ConfigStore.h"
@@ -117,6 +118,7 @@ void HubApp::onViewCreated(const QString& id, WebView* view)
     });
     connect(view, &WebView::zoomChanged, this, [this, id](double factor) { setZoom(id, factor); });
     followFullScreen(*view);
+    m_pace->add(*view);
     connect(view, &WebView::urlChanged, this, &HubApp::scheduleRender);
     connect(view, &WebView::navigationCommitted, this, [this, id]() { m_refused.remove(id); });
     connect(view, &WebView::findResult, this, [this, view](int active, int total)
@@ -256,6 +258,7 @@ void HubApp::addPopup(const Service& owner, NewWindowRequest& request, bool clic
     });
     connect(page, &WebView::rendererGone, this, [this, page]() { closePopupSoon(*page); });
     followFullScreen(*page);
+    m_pace->add(*page);
 
     request.accept(page);
     m_manager->popupOpened(id);

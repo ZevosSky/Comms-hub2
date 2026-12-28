@@ -41,13 +41,15 @@ std::optional<GuestState> parseAnswer(const QByteArray& json)
     if (!inner.isObject()) { return std::nullopt; }
     const QJsonValue draft = inner["draft"_L1];
     const QJsonValue captures = inner["captures"_L1];
+    const QJsonValue watching = inner["watching"_L1];
     const QJsonValue veto = inner["veto"_L1];
-    if (!draft.isBool() || !captures.isDouble() || !veto.isBool()) { return std::nullopt; }
+    if (!draft.isBool() || !captures.isDouble() || !watching.isBool() || !veto.isBool()) { return std::nullopt; }
 
     GuestState state;
     state.answered = true;
     state.draft = draft.toBool();
     state.captures = static_cast<int>(std::clamp(captures.toDouble(), 0.0, static_cast<double>(MaxCaptures)));
+    state.watching = watching.toBool();
     state.vetoesUnload = veto.toBool();
     return state;
 }
@@ -156,6 +158,7 @@ void GuestFrames::answer(const std::shared_ptr<Query>& query, const ICoreWebView
     {
         query->state.draft |= guest->draft;
         query->state.captures = std::min(MaxCaptures, query->state.captures + guest->captures);
+        query->state.watching |= guest->watching;
         query->state.vetoesUnload |= guest->vetoesUnload;
     }
     else

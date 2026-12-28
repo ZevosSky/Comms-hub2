@@ -41,7 +41,6 @@
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
-#include <QLibrary>
 #include <QLineEdit>
 #include <QLocalServer>
 #include <QLocalSocket>
@@ -79,7 +78,6 @@
 #include <atomic>
 #include <csignal>
 #include <cstdio>
-#include <cstdlib>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -376,36 +374,6 @@ WindowHome* homeOf(const QWidget* window)
 {
     return window->findChild<WindowHome*>(QString(), Qt::FindDirectChildrenOnly);
 }
-
-#ifndef Q_OS_WIN
-/** Goes to another virtual desktop as a pager does: one message to the window manager. False: there is no way to ask. */
-bool goToDesktop(quint32 number)
-{
-    const auto* const x11 = qGuiApp->nativeInterface<QNativeInterface::QX11Application>();
-    if (!x11 || !x11->connection()) { return false; }
-    struct Cookie { unsigned int sequence; };
-    struct Screens { const quint32* first; int more; int index; }; // A screen begins with its root window.
-    struct Atom { quint8 type, pad; quint16 sequence; quint32 length, atom; };
-    struct Message { quint8 type, format; quint16 sequence; quint32 window, atom, data[5]; };
-    QLibrary xcb(u"xcb"_s, 1);                              // Loaded already, by Qt.
-    const auto intern = reinterpret_cast<Cookie (*)(xcb_connection_t*, quint8, quint16, const char*)>(xcb.resolve("xcb_intern_atom"));
-    const auto internReply = reinterpret_cast<Atom* (*)(xcb_connection_t*, Cookie, void*)>(xcb.resolve("xcb_intern_atom_reply"));
-    const auto setup = reinterpret_cast<const void* (*)(xcb_connection_t*)>(xcb.resolve("xcb_get_setup"));
-    const auto roots = reinterpret_cast<Screens (*)(const void*)>(xcb.resolve("xcb_setup_roots_iterator"));
-    const auto send = reinterpret_cast<Cookie (*)(xcb_connection_t*, quint8, quint32, quint32, const char*)>(xcb.resolve("xcb_send_event"));
-    const auto flush = reinterpret_cast<int (*)(xcb_connection_t*)>(xcb.resolve("xcb_flush"));
-    if (!intern || !internReply || !setup || !roots || !send || !flush) { return false; }
-    constexpr QByteArrayView name("_NET_CURRENT_DESKTOP");
-    const std::unique_ptr<Atom, decltype(&std::free)> atom(internReply(x11->connection(), intern(x11->connection(), 1, quint16(name.size()), name.data()), nullptr), &std::free);
-    if (!atom || !atom->atom) { return false; }
-    const quint32 root = *roots(setup(x11->connection())).first;
-    const Message message { 33, 32, 0, root, atom->atom, { number, 0, 0, 0, 0 } };
-    constexpr quint32 toTheManager = 0x180000;              // SubstructureNotify and SubstructureRedirect.
-    send(x11->connection(), 0, root, toTheManager, reinterpret_cast<const char*>(&message));
-    flush(x11->connection());
-    return true;
-}
-#endif
 
 #ifdef COMMSHUB_DBUS
 /** org.freedesktop.Notifications as a desktop offers it, on a connection of its own. */
@@ -823,6 +791,10 @@ private slots:
     void theDockIsAwayWhileAFilmFillsItsScreen();
     void aNewDockWindowIsPutBackAFewTimes();
     void aCalledWindowComesToThisDesktop();
+    void theOpenAppIsTheOneThatIsSeen();
+    void aPageBesideOtherWorkIsSlowed_data();
+    void aPageBesideOtherWorkIsSlowed();
+    void aPopOutIsSlowedOnItsOwn();
     void keepsSettingsWithTheirOwnActions();
     void restartsAnOutdatedEngineWhenQuiet();
     void restartsNoEngineUnderSomethingUnsaved();
@@ -2178,7 +2150,7 @@ void TestAppHub::comesToTheDesktopInUse()
     QTRY_VERIFY(window->windowHandle()->isExposed());
     QTest::qWait(700);
     const QRect place = window->geometry();
-    if (!goToDesktop(1)) { QSKIP("needs a window manager"); }
+    if (!screens::goToDesktop(1)) { QSKIP("needs a window manager"); }
     if (!QTest::qWaitFor([&]() { return !window->windowHandle()->isExposed(); }, 2000)) { QSKIP("needs a window manager with several desktops"); }
     QVERIFY(window->isVisible());
     QTRY_VERIFY(!window->isActiveWindow());                 // Qt waits a moment for the next window with the keyboard.
@@ -2186,7 +2158,7 @@ void TestAppHub::comesToTheDesktopInUse()
     QTRY_VERIFY(window->windowHandle()->isExposed());
     QTRY_VERIFY(window->isActiveWindow());
     QTRY_COMPARE(window->geometry(), place);
-    goToDesktop(0);
+    screens::goToDesktop(0);
     QTRY_VERIFY(!window->windowHandle()->isExposed());      // It is on that desktop only.
 #endif
 }
@@ -4403,6 +4375,101 @@ void TestAppHub::aCalledWindowComesToThisDesktop()
     hub.app->reveal();
     QTRY_VERIFY(!desktops::isElsewhere(*hub.app->mainWindow()));
     QTRY_VERIFY(hub.app->mainWindow()->isActiveWindow());
+}
+
+void TestAppHub::theOpenAppIsTheOneThatIsSeen()
+{
+    Fixture hub([](HubConfig& config) { for (Service& service : config.services) { service.keepAlive = service.id == u"two"_s; } });
+    Page* const one = hub.page(u"one"_s);
+    QTRY_VERIFY(hub.page(u"two"_s));                        // It waits for the open one.
+    Page* const two = hub.page(u"two"_s);
+    QCOMPARE(one->paces, QList<Pace> { Pace::Full });
+    QCOMPARE(two->paces, QList<Pace> { Pace::Hidden });
+    hub.app->selectService(u"two"_s);
+    Fixture::settle();
+    QCOMPARE(one->paces, (QList<Pace> { Pace::Full, Pace::Hidden }));
+    QCOMPARE(two->paces, (QList<Pace> { Pace::Hidden, Pace::Full }));
+
+    // Home is no app, and covers the page.
+    hub.app->selectService(QString());
+    Fixture::settle();
+    for (const auto& page : hub.log.views.all) { QCOMPARE(page->paces.last() != Pace::Hidden, page == hub.app->services().activeView()); }
+}
+
+void TestAppHub::aPageBesideOtherWorkIsSlowed_data()
+{
+    QTest::addColumn<bool>("dock");
+    QTest::newRow("window") << false;
+    QTest::newRow("dock") << true;
+}
+
+/** The whole way: the desktop, the windows, the switch and the page. The rules themselves are tested in tst_core_pace and tst_app_pace. */
+void TestAppHub::aPageBesideOtherWorkIsSlowed()
+{
+    QFETCH(bool, dock);
+    constexpr int Soon = int(UseGraceMs) + 3000;
+    QPointer<FakeDockStage> stage;
+    Fixture hub([&](HubConfig& config)
+    {
+        config.settings.windowMode = dock ? WindowMode::Dock : WindowMode::Full;
+    }, false, false, [&](HubOptions& options) { offerDock(options, stage); });
+    Page* const page = hub.page(u"one"_s);
+    page->reportCommit(OneHome);
+    QTRY_VERIFY(page->widget()->isVisible());
+    QWidget other;
+    other.setGeometry(20, 20, 200, 200);
+    other.show();
+    if (!bringToFront(&other)) { QSKIP("needs an active window"); }
+    QTRY_COMPARE_WITH_TIMEOUT(page->paces.last(), Pace::Slow, Soon);
+    QVERIFY(page->widget()->isVisible());
+
+    // Its film stays smooth on this screen while the work goes on beside it. The dock steps aside for it.
+    page->enterFullScreen();
+    QCOMPARE(page->paces.last(), Pace::Full);
+    QTest::qWait(300);
+    QCOMPARE(page->widget()->isVisible(), !dock);           // This page has no window of its own for that.
+    QCOMPARE(page->paces.last(), Pace::Full);
+    page->leaveFullScreen();
+    QTRY_VERIFY(page->widget()->isVisible());
+
+    // Folded up, or minimised.
+    if (dock)
+    {
+        QAbstractButton* fold = nullptr;
+        for (const DockStage::Piece& piece : stage->last())
+        {
+            for (QAbstractButton* button : piece.window->findChildren<QAbstractButton*>()) { if (button->accessibleName().startsWith(u"Collapse"_s)) { fold = button; } }
+        }
+        QVERIFY(fold);
+        fold->click();
+    }
+    else { hub.app->mainWindow()->showMinimized(); }
+    QTRY_COMPARE(page->paces.last(), Pace::Hidden);
+    hub.app->reveal();
+    QTRY_VERIFY(page->widget()->isVisible());
+    QTRY_COMPARE(page->paces.last(), Pace::Full);
+}
+
+void TestAppHub::aPopOutIsSlowedOnItsOwn()
+{
+    constexpr int Soon = int(UseGraceMs) + 3000;
+    Fixture hub;
+    Page* const one = hub.page(u"one"_s);
+    one->reportCommit(OneHome);
+    Page* const popup = hub.popup(u"one"_s, QUrl(u"https://one.example.com/thread"_s));
+    QVERIFY(popup);
+    popup->reportCommit(QUrl(u"https://one.example.com/thread"_s));
+    if (!bringToFront(popup->widget()->window())) { QSKIP("needs an active window"); }
+    QTRY_COMPARE_WITH_TIMEOUT(one->paces.last(), Pace::Slow, Soon);
+    QCOMPARE(popup->paces.last(), Pace::Full);
+    if (!bringToFront(hub.app->mainWindow())) { QSKIP("needs a window manager"); }
+    QTRY_COMPARE(one->paces.last(), Pace::Full);
+    QTRY_COMPARE_WITH_TIMEOUT(popup->paces.last(), Pace::Slow, Soon);
+
+    // It can be seen whatever app is open in the window.
+    hub.app->selectService(u"two"_s);
+    QTRY_COMPARE(one->paces.last(), Pace::Hidden);
+    QCOMPARE(popup->paces.last(), Pace::Slow);
 }
 
 void TestAppHub::keepsSettingsWithTheirOwnActions()

@@ -88,7 +88,6 @@ struct ServiceManager::Entry
     bool askDue = false;
     bool checkDue = false;            ///< Before a reload: whether the page still answers.
     Navigation navigation = Navigation::None;
-    std::optional<bool> toldBackground;
 
     bool locked = false;              ///< No page may open, see lock().
     bool visited = false;
@@ -330,7 +329,6 @@ struct ServiceManager::Private
         entry.checkDue = false;
         entry.check = 0;
         entry.navigation = Entry::Navigation::None;
-        entry.toldBackground.reset();
         entry.loading = false;
         entry.blank = true;
         entry.committed = false;
@@ -698,15 +696,8 @@ struct ServiceManager::Private
         if (!entry.view) { return false; }
 
         WebView& view = *entry.view;
-        const bool background = !isActive(entry);
-        if (entry.toldBackground != background)
-        {
-            entry.toldBackground = background;
-            view.setBackground(background);
-            return true;
-        }
         // Popups and pages of one app share the zoom of a site, so only the page on screen may set it.
-        if (entry.zoomDue && !background)
+        if (entry.zoomDue && isActive(entry))
         {
             entry.zoomDue = false;
             view.setZoom(safeZoom(entry.service.zoom));

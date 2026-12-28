@@ -211,7 +211,6 @@ private slots:
     void aNewAddressTellsWhereItLeads();
     void theLandingBehindASignInIsFound();
     void zoomIsAppliedToTheSelectedPageOnly();
-    void backgroundFollowsSelection();
     void activeViewIsAnnouncedOnlyWhenItChanges();
     void theSelectedAppIsShownBeforeOthersStart();
     void aPageIsBlankUntilItsFirstDocument();
@@ -1624,7 +1623,6 @@ void LifecycleTest::aNewAddressTellsWhereItLeads()
     h.sync();
     QVERIFY(h.view(u"a"_s));
     QCOMPARE(h.view(u"a"_s)->loads, QList<QUrl> { next });
-    QCOMPARE(h.view(u"a"_s)->backgrounds, QList<bool> { true });
     QCOMPARE(h.idleProfiles, QStringList()); // The session was in use all the time.
     QCOMPARE(h.views.live, 2);
 }
@@ -1711,17 +1709,6 @@ void LifecycleTest::zoomIsAppliedToTheSelectedPageOnly()
     h.service(u"b"_s).zoom = std::numeric_limits<double>::infinity();
     h.sync();
     QCOMPARE(h.view(u"b"_s)->zooms.last(), 1.0);
-}
-
-void LifecycleTest::backgroundFollowsSelection()
-{
-    Harness h({ makeService(u"a"_s), makeService(u"b"_s, Home, true) });
-    QCOMPARE(h.view(u"a"_s)->backgrounds, QList<bool> { false });
-    QCOMPARE(h.view(u"b"_s)->backgrounds, QList<bool> { true });
-    h.select(u"b"_s);
-    h.sync();
-    QCOMPARE(h.view(u"a"_s)->backgrounds, (QList<bool> { false, true }));
-    QCOMPARE(h.view(u"b"_s)->backgrounds, (QList<bool> { true, false }));
 }
 
 void LifecycleTest::activeViewIsAnnouncedOnlyWhenItChanges()
@@ -1831,7 +1818,6 @@ void LifecycleTest::syncIsIdempotent()
     QCOMPARE(h.shown.size(), 1);
     QCOMPARE(h.view(u"a"_s)->loads.size(), 1);
     QCOMPARE(h.view(u"a"_s)->zooms.size(), zooms);
-    QCOMPARE(h.view(u"b"_s)->backgrounds.size(), 1);
 
     // Nor does it push the deadline of an idle app back.
     h.select(u"c"_s);
@@ -2534,7 +2520,6 @@ void LifecycleTest::randomOperationsMatchTheModel()
         for (const auto& [name, app] : model.apps)
         {
             QCOMPARE(h.manager->state(name).manuallySlept, app.manual);
-            if (app.loaded) { QCOMPARE(h.view(name)->backgrounds.last(), name != model.active); }
         }
     }
     QVERIFY(h.views.created > 50); // The sequence really did load and release a lot.

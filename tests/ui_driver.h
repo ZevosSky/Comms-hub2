@@ -78,7 +78,7 @@ public:
     void find(const QString&, bool) override {}
     void openDevTools() override {}
     void focusPage() override {}
-    void setBackground(bool) override {}
+    void setPace(Pace) override {}
     void queryGuestState(bool, int, std::function<void(GuestState)>) override {}
     QList<qint64> processIds() const override { return {}; }
     void setTitle(const QString& title) { m_title = title; emit titleChanged(title); }

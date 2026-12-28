@@ -5,6 +5,7 @@
  * Needs the real engine with its sandbox, so not root. Pages come from a server on 127.0.0.1; nothing leaves the machine.
  * Pages report through their title, because by design the app cannot run scripts in them.
  */
+#include "Screens.h"
 #include "boxes/Box.h"
 #include "core/ServiceManager.h"
 #include "engine/Engine.h"
@@ -14,6 +15,7 @@
 #include <QApplication>
 #include <QClipboard>
 #include <QComboBox>
+#include <QDateTime>
 #include <QDialog>
 #include <QDir>
 #include <QElapsedTimer>
@@ -2920,11 +2922,11 @@ private slots:
         m_site->page(u"/tick"_s, "<title>0</title><script>setInterval(() => { document.title = document.visibilityState + Date.now(); }, 200)</script>");
         const Shown view(makeView());
         LOAD(view, m_site->url(u"/tick"_s));
-        view->setBackground(true);
+        view->setPace(Pace::Hidden);
         QTRY_VERIFY(view->title().startsWith(u"hidden"_s));
         const QString before = view->title();
         QTRY_VERIFY_WITH_TIMEOUT(view->title() != before, 5000);
-        view->setBackground(false);
+        view->setPace(Pace::Full);
         QTRY_VERIFY(view->title().startsWith(u"visible"_s));
     }
 
@@ -2949,10 +2951,11 @@ private slots:
             return sum;
         };
         const auto during = [&](int ms) { const qint64 before = wakeUps(); QTest::qWait(ms); return wakeUps() - before; };
-        for (int round = 0; round < 4; ++round)
+        for (int round = 0; round < 6; ++round)
         {
             const Shown view(makeView());
             LOAD(view, m_site->url(u"/draws"_s));
+            if (round == 4) { view->setPace(Pace::Slow); }
             if (round == 3)                                 // Another site is another process, with a canvas of its own.
             {
                 QUrl other = m_site->url(u"/draws"_s);
@@ -2962,13 +2965,208 @@ private slots:
             QTest::qWait(700 + round * 37);
             const qint64 seen = during(1000);
             QVERIFY2(seen > 5, qPrintable(QString::number(seen))); // Or this looks at the wrong thread.
-            view->widget()->hide();
+            if (round == 5) { view->setPace(Pace::Hidden); } // Its window is there, but can't be seen.
+            else { view->widget()->hide(); }
             QTest::qWait(800);
             const qint64 hidden = during(1000);
             QVERIFY2(hidden < 15, qPrintable(QString::number(hidden)));
         }
     }
+
+    /** Animations and animation frames slow down. Timers, and so everything a page waits for, do not. */
+    void slowedPageDrawsLessAndMissesNothing()
+    {
+        m_site->page(u"/draws"_s, "<title>0</title><style>@keyframes r{to{transform:rotate(1turn)}}div{width:50px;height:50px;background:red;"
+                                  "animation:r 1s linear infinite}</style><div></div><script>let frames = 0, ticks = 0;"
+                                  "const draw = () => { ++frames; requestAnimationFrame(draw); }; draw();"
+                                  "setInterval(() => { document.title = `${frames} ${++ticks}`; }, 100)</script>");
+        const Shown view(makeView());
+        LOAD(view, m_site->url(u"/draws"_s));
+        const auto counts = [&] { const QStringList parts = view->title().split(u' '); return std::pair(parts.value(0).toInt(), parts.value(1).toInt()); };
+        const auto during = [&](int ms) { const auto before = counts(); QTest::qWait(ms); const auto after = counts(); return std::pair(after.first - before.first, after.second - before.second); };
+        const auto isSlow = [&]
+        {
+            const auto [frames, ticks] = during(3000);
+            const QByteArray both = QByteArray::number(frames) + " frames, " + QByteArray::number(ticks) + " ticks";
+            QVERIFY2(frames >= 6 && frames <= 20 && ticks >= 25, both); // Five a second.
+        };
+        QTRY_VERIFY(counts().second > 3);
+        QSignalSpy held(view.view.get(), &WebView::pictureHeld);
+        const int before = during(2000).first;
+        QCOMPARE(held.size(), 0);
+        view->setPace(Pace::Slow);
+        QTest::qWait(1000);
+        isSlow();
+        QVERIFY(held.size() > 0 && held.size() < 40);
+        view->setPace(Pace::Full);
+        QTest::qWait(300);
+        const int after = during(2000).first;
+        QVERIFY2(after > 20 && 3 * after > before, qPrintable(u"%1, then %2"_s.arg(before).arg(after)));
+
+        // The engine puts another canvas in for another site. The pace holds there too, without being told again.
+        view->setPace(Pace::Slow);
+        QUrl other = m_site->url(u"/draws"_s);
+        other.setHost(other.host() == u"localhost"_s ? u"127.0.0.1"_s : u"localhost"_s);
+        LOAD(view, other);
+        QTRY_VERIFY(counts().second > 8);
+        isSlow();
+    }
+
+    /** Only pictures wait, not what a page has to say. */
+    void alertsWaitForNoPicture()
+    {
+        m_site->page(u"/alerts"_s, "<title>0</title><style>@keyframes r{to{transform:rotate(1turn)}}div{width:50px;height:50px;background:red;"
+                                   "animation:r 1s linear infinite}</style><div></div><script>"
+                                   "setInterval(() => { new Notification(Date.now(), { body: 'now' }); }, 1000)</script>");
+        m_delegate.notificationsCount = true;
+        m_delegate.onPermission = [](WebView&, Permission, const std::function<void(bool)>& answer) { answer(true); };
+        const Shown view(makeView());
+        LOAD(view, m_site->url(u"/alerts"_s));
+        for (const Pace pace : { Pace::Slow, Pace::Hidden })
+        {
+            view->setPace(pace);
+            QTest::qWait(500);
+            for (int alert = 0; alert < 4; ++alert)
+            {
+                const size_t before = m_delegate.notifications.size();
+                QVERIFY(QTest::qWaitFor([&] { return m_delegate.notifications.size() > before; }, 5000));
+                const qint64 late = QDateTime::currentMSecsSinceEpoch() - m_delegate.notifications.back().title.toLongLong();
+                QVERIFY2(late < 500, qPrintable(QString::number(late)));
+            }
+        }
+    }
+
+    /** From a slowed page as from any other, and before the page gets it. */
+    void whoUsesAPageIsNoticed()
+    {
+        const Shown view(makeView());
+        LOAD(view, m_site->url(u"/hello"_s));
+        view->setPace(Pace::Slow);
+        QWidget* const input = inputOf(*view.view);
+        const QPointF middle(100, 100);
+        const auto noticed = [&](const std::function<void()>& action)
+        {
+            QTest::qWait(300);                              // They are not all told of.
+            QSignalSpy used(view.view.get(), &WebView::used);
+            action();
+            return used.size();
+        };
+        const auto move = [&](const QPointF& to)
+        {
+            QMouseEvent moved(QEvent::MouseMove, to, input->mapToGlobal(to), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+            QCoreApplication::sendEvent(input, &moved);
+        };
+        QCOMPARE(noticed([&] { move(middle); }), 1);
+        QCOMPARE(noticed([&] { QTest::keyClick(input, Qt::Key_A); }), 1);
+        QCOMPARE(noticed([&] { QTest::mouseClick(input, Qt::LeftButton, {}, middle.toPoint()); }), 1);
+        QCOMPARE(noticed([&]
+        {
+            QWheelEvent wheel(middle, input->mapToGlobal(middle), {}, { 0, 120 }, Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+            QCoreApplication::sendEvent(input, &wheel);
+        }), 1);
+        QCOMPARE(noticed([&]
+        {
+            QInputMethodEvent composing(u"a"_s, {});
+            QCoreApplication::sendEvent(input, &composing);
+        }), 1);
+        QCOMPARE(noticed([&] { for (int step = 0; step < 50; ++step) { move(middle + QPointF(step, 0)); } }), 1);
+        QCOMPARE(noticed([] { QTest::qWait(500); }), 0);
+    }
+
+    /** The desktop shows its window again. Not even for one picture may there be anything but the page. */
+    void comesBackWithItsPicture()
+    {
+        m_site->page(u"/red"_s, "<title>red</title><style>@keyframes r{to{transform:rotate(1turn)}}div{width:50px;height:50px;background:#0f0;"
+                                "animation:r 1s linear infinite}</style><body style='background:#f00'><div></div>");
+        for (const bool moves : { true, false })
+        {
+            m_site->page(u"/still"_s, "<title>still</title><body style='background:#f00'>");
+            Shown view(makeView());
+            QWidget mark(&view.window);                     // Tells whether the window is on the screen.
+            mark.setStyleSheet(u"background:#00f"_s);
+            mark.setGeometry(0, 0, 40, 40);
+            mark.show();
+            mark.raise();
+            LOAD(view, m_site->url(moves ? u"/red"_s : u"/still"_s));
+            const auto look = [&](QPoint at)
+            {
+                const QPoint place = view.window.mapToGlobal(at);
+                return QColor(view.window.screen()->grabWindow(0, place.x(), place.y(), 1, 1).toImage().pixel(0, 0));
+            };
+            if (!QTest::qWaitFor([&] { return look({ 20, 20 }) == QColor(0, 0, 255) && look({ 400, 300 }) == QColor(255, 0, 0); }, 5000)) { QSKIP("needs a screen that can be read"); }
+            if (!screens::goToDesktop(1)) { QSKIP("needs a window manager"); }
+            const auto back = qScopeGuard([] { screens::goToDesktop(0); });
+            if (!QTest::qWaitFor([&] { return !view.window.windowHandle()->isExposed(); }, 2000)) { QSKIP("needs a window manager with several desktops"); }
+            view->setPace(Pace::Hidden);
+            QTest::qWait(1500);
+
+            // What PaceKeeper does.
+            struct Waker : QObject
+            {
+                bool eventFilter(QObject* watched, QEvent* event) override
+                {
+                    if (event->type() == QEvent::Expose && static_cast<QWindow*>(watched)->isExposed()) { view->setPace(Pace::Full); }
+                    return false;
+                }
+                WebView* view = nullptr;
+            } waker;
+            waker.view = view.view.get();
+            view.window.windowHandle()->installEventFilter(&waker);
+            screens::goToDesktop(0);
+            QElapsedTimer clock;
+            clock.start();
+            int seen = 0;
+            QStringList wrong;
+            while (clock.elapsed() < 1000)
+            {
+                QCoreApplication::processEvents();
+                const QColor corner = look({ 20, 20 });
+                const QColor page = look({ 400, 300 });
+                if (corner != QColor(0, 0, 255)) { continue; }
+                ++seen;
+                if (page != QColor(255, 0, 0)) { wrong.append(u"%1 ms %2"_s.arg(clock.elapsed()).arg(page.name())); }
+            }
+            QVERIFY2(seen > 10, qPrintable(QString::number(seen)));
+            QVERIFY2(wrong.isEmpty(), qPrintable(wrong.join(u", "_s)));
+        }
+    }
 #endif
+
+    void aFilmIsToldOf_data()
+    {
+        QTest::addColumn<QByteArray>("body");
+        QTest::addColumn<bool>("watched");
+        // A canvas is a film without a file.
+        const QByteArray play = "<script>const canvas = document.createElement('canvas'); const pen = canvas.getContext('2d');"
+                                "setInterval(() => { pen.fillStyle = `hsl(${Date.now() % 360} 90% 50%)`; pen.fillRect(0, 0, 300, 150); }, 50);"
+                                "const play = async (video) => { video.srcObject = canvas.captureStream(); await video.play(); document.title = 'plays'; };";
+        QTest::newRow("none") << QByteArray("<script>document.title = 'plays'</script>") << false;
+        QTest::newRow("paused") << QByteArray("<video></video><script>document.title = 'plays'</script>") << false;
+        QTest::newRow("muted") << "<video muted></video>" + play + "play(document.querySelector('video'))</script>" << true;
+        QTest::newRow("muted, for ever") << "<video muted loop></video>" + play + "play(document.querySelector('video'))</script>" << false;
+        QTest::newRow("in a shadow tree") << "<p></p>" + play + "const root = document.querySelector('p').attachShadow({ mode: 'open' });"
+                                             "root.innerHTML = '<div><video muted></video></div>'; play(root.querySelector('video'))</script>" << true;
+    }
+
+    void aFilmIsToldOf()
+    {
+        QFETCH(const QByteArray, body);
+        QFETCH(const bool, watched);
+        m_site->page(u"/film"_s, "<title>0</title>" + body);
+        const Shown view(makeView());
+        LOAD(view, m_site->url(u"/film"_s));
+        EXPECT_TITLE(view, u"plays"_s);
+        const GuestState state = guestState(*view.view);
+        QVERIFY(state.answered);
+        QCOMPARE(state.watching, watched);
+
+        // In a frame of another site as well.
+        QByteArray host = m_site->url({}).host() == u"localhost"_s ? "127.0.0.1" : "localhost";
+        m_site->page(u"/frame"_s, "<title>frame</title><iframe src='http://" + host + ":{port}/film'></iframe>");
+        LOAD(view, m_site->url(u"/frame"_s));
+        if (watched) { QTRY_VERIFY(guestState(*view.view).watching); }
+        else { QTest::qWait(500); QVERIFY(!guestState(*view.view).watching); }
+    }
 
     void fullScreenIsAnnouncedAndLeft()
     {

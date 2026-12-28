@@ -462,7 +462,7 @@ void View::onReady()
     m_retried = false;
     m_creationTimer.stop();
     if (m_zoom) { m_controller->put_ZoomFactor(*m_zoom); }
-    applyBackground();
+    applyPace();
     attach();
     if (m_heldWindow) { openHeldWindow(); }
     if (!m_pendingUrl.isEmpty()) { navigate(std::exchange(m_pendingUrl, {})); }
@@ -1329,18 +1329,18 @@ void View::openDevTools()
     if (m_stage == Stage::Ready) { m_page->OpenDevToolsWindow(); }
 }
 
-void View::setBackground(bool background)
+void View::setPace(Pace pace)
 {
-    m_background = background;
-    if (m_stage == Stage::Ready) { applyBackground(); }
+    if (std::exchange(m_pace, pace) != pace && m_stage == Stage::Ready) { applyPace(); }
 }
 
-void View::applyBackground()
+/** Edge has nothing for a slow page. One that is hidden trims its memory; that it stops drawing comes with its window, see updateVisibility(). */
+void View::applyPace()
 {
     if (const auto memory = m_page.as<ICoreWebView2_19>())
     {
-        memory->put_MemoryUsageTargetLevel(m_background ? COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
-                                                        : COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL);
+        memory->put_MemoryUsageTargetLevel(m_pace == Pace::Hidden ? COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+                                                                : COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL);
     }
 }
 

@@ -27,16 +27,19 @@ ProfileEraser::ProfileEraser(std::shared_ptr<Runtime> runtime, QString profile, 
     connect(m_runtime.get(), &Runtime::environmentFailed, this, [this] { if (!m_started) { finish(false); } });
     m_timeout.start();
     // Later: closing the app's last page is itself put off to the next turn, and must come first.
-    QMetaObject::invokeMethod(this, [this]
-    {
-        if (m_runtime->hasEnvironment()) { start(); }
-        else { m_runtime->requestEnvironment(); }
-    }, Qt::QueuedConnection);
+    QMetaObject::invokeMethod(this, &ProfileEraser::begin, Qt::QueuedConnection);
 }
 
 ProfileEraser::~ProfileEraser()
 {
     release();
+}
+
+void ProfileEraser::begin()
+{
+    if (!m_done) { return; }
+    if (m_runtime->hasEnvironment()) { start(); }
+    else { m_runtime->requestEnvironment(); }
 }
 
 void ProfileEraser::start()
@@ -50,6 +53,15 @@ void ProfileEraser::start()
 
 void ProfileEraser::onController(HRESULT result, ICoreWebView2Controller* controller)
 {
+    if (isFolderTaken(result))
+    {
+        // As a page does it, for as long as this may take at all.
+        m_started = false;
+        m_browser.reset();
+        m_runtime->discardUnusedEnvironment();
+        QTimer::singleShot(FolderAgainMs, this, &ProfileEraser::begin);
+        return;
+    }
     if (FAILED(result) || !controller)
     {
         // Already on its way out, from an earlier removal: Edge deletes the files when its last process ends.

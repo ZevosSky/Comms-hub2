@@ -46,6 +46,7 @@ const IID& iidOf();
     }
 
 HUB_WEBVIEW2_IID(ICoreWebView2EnvironmentOptions)
+HUB_WEBVIEW2_IID(ICoreWebView2EnvironmentOptions2)
 HUB_WEBVIEW2_IID(ICoreWebView2Environment8)
 HUB_WEBVIEW2_IID(ICoreWebView2Environment10)
 HUB_WEBVIEW2_IID(ICoreWebView2Environment13)

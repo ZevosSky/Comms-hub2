@@ -182,7 +182,16 @@ struct Edge
         options.gives(&ICoreWebView2ControllerOptions::get_ProfileName, Profile);
         environment.on(&ICoreWebView2Environment10::CreateCoreWebView2ControllerWithOptions,
                        [this](HWND, ICoreWebView2ControllerOptions*, ICoreWebView2CreateCoreWebView2ControllerCompletedHandler* made)
-                       { return made->Invoke(S_OK, controller.as<ICoreWebView2Controller>()); });
+                       {
+                           if (pageRefusals > 0)
+                           {
+                               --pageRefusals;
+                               // Not from inside the question, as Edge does it. It matters here: whoever asks holds the environment.
+                               QTimer::singleShot(0, qApp, [code = refusal, held = ComPtr(made)] { held->Invoke(code, nullptr); });
+                               return S_OK;
+                           }
+                           return made->Invoke(S_OK, controller.as<ICoreWebView2Controller>());
+                       });
         controller.gives(&ICoreWebView2Controller::get_CoreWebView2, page);
         controller.on(&ICoreWebView2Controller::Close, [this] { wasClosedInEvent = wasClosedInEvent || isInEvent; return S_OK; });
         page.gives(&ICoreWebView2::get_Settings, settings);
@@ -225,9 +234,15 @@ struct Edge
     static LoaderApi loader()
     {
         LoaderApi api;
-        api.createEnvironment = [](PCWSTR, PCWSTR, ICoreWebView2EnvironmentOptions*,
+        api.createEnvironment = [](PCWSTR, PCWSTR, ICoreWebView2EnvironmentOptions* options,
                                    ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler* made)
-        { return made->Invoke(S_OK, s_edge->environment.as<ICoreWebView2Environment>()); };
+        {
+            ++s_edge->environments;
+            s_edge->isForUsAlone = readFlag(queryAs<ICoreWebView2EnvironmentOptions2>(options).get(),
+                                            &ICoreWebView2EnvironmentOptions2::get_ExclusiveUserDataFolderAccess);
+            if (s_edge->environmentRefusals > 0) { --s_edge->environmentRefusals; return made->Invoke(s_edge->refusal, nullptr); }
+            return made->Invoke(S_OK, s_edge->environment.as<ICoreWebView2Environment>());
+        };
         return api;
     }
 
@@ -319,6 +334,11 @@ struct Edge
     ComPtr<ICoreWebView2ProfileDeletedEventHandler> profileDeleted;
     std::vector<ComPtr<ICoreWebView2CallDevToolsProtocolMethodCompletedHandler>> unanswered;
     QStringList sent; ///< Over DevTools.
+    int environments = 0; ///< That were asked for, and how for the last one.
+    bool isForUsAlone = false;
+    int environmentRefusals = 0; ///< So many are still to come.
+    int pageRefusals = 0;
+    HRESULT refusal = E_UNEXPECTED;
     bool isInEvent = false;
     bool wasClosedInEvent = false;
 };
@@ -340,6 +360,11 @@ private slots:
     void pageEnds();
     void aReloadSendsNoFormUnasked();
     void profileIsDeleted();
+    void theFolderIsForUsAlone();
+    void aTakenFolderIsWaitedFor_data();
+    void aTakenFolderIsWaitedFor();
+    void nobodyDeletesInATakenFolder();
+    void aFolderThatStaysTakenIsNoReasonToGiveUp();
 };
 
 void TestEdge::initTestCase()
@@ -566,6 +591,96 @@ void TestEdge::profileIsDeleted()
     QTRY_VERIFY(!edge.controller.isHeld());
     QVERIFY(!edge.profile.isHeld());
     QCOMPARE(edge.calls(), 1); // Its page is closed.
+#endif
+}
+
+void TestEdge::theFolderIsForUsAlone()
+{
+#ifdef Q_OS_WIN
+    QTemporaryDir folder;
+    Edge edge;
+    for (const Guest guest : { Guest::No, Guest::Yes })
+    {
+        Runtime runtime(Edge::loader(), folder.path(), guest);
+        runtime.requestEnvironment();
+        QVERIFY(runtime.hasEnvironment());
+        QCOMPARE(edge.isForUsAlone, guest == Guest::No);
+    }
+#endif
+}
+
+void TestEdge::aTakenFolderIsWaitedFor_data()
+{
+#ifdef Q_OS_WIN
+    QTest::addColumn<int>("environments");
+    QTest::addColumn<int>("pages");
+    QTest::addColumn<HRESULT>("refusal");
+    QTest::newRow("by a browser that has it for itself") << 0 << 3 << HRESULT(E_UNEXPECTED);
+    QTest::newRow("by one with other switches") << 0 << 3 << HRESULT_FROM_WIN32(ERROR_INVALID_STATE);
+    QTest::newRow("said before there is any page") << 3 << 0 << HRESULT(E_UNEXPECTED);
+#endif
+}
+
+/** The Edge of a program that has crashed ends a moment later, and until then it has the folder. */
+void TestEdge::aTakenFolderIsWaitedFor()
+{
+#ifdef Q_OS_WIN
+    QFETCH(int, environments);
+    QFETCH(int, pages);
+    QTemporaryDir folder;
+    Edge edge;
+    edge.environmentRefusals = environments;
+    edge.pageRefusals = pages;
+    QFETCH(const HRESULT, refusal);
+    edge.refusal = refusal;
+    edge.page.on(&ICoreWebView2::Navigate, [](LPCWSTR) { return S_OK; });
+    Delegate delegate;
+    const auto runtime = std::make_shared<Runtime>(Edge::loader(), folder.path());
+    View view(runtime, QString::fromWCharArray(Profile), Service {}, delegate);
+    int failures = 0;
+    connect(&view, &WebView::loadFailed, this, [&failures] { ++failures; });
+    view.load(QUrl(QString::fromWCharArray(Address)));
+    QTRY_COMPARE(edge.page.calls(&ICoreWebView2::Navigate), 1);
+    QCOMPARE(failures, 0);
+    QCOMPARE(edge.environments, 4);                         // A new one each time: the old one belongs to a browser that is going.
+#endif
+}
+
+void TestEdge::nobodyDeletesInATakenFolder()
+{
+#ifdef Q_OS_WIN
+    QTemporaryDir folder;
+    Edge edge;
+    edge.pageRefusals = 2;
+    const auto runtime = std::make_shared<Runtime>(Edge::loader(), folder.path());
+    int done = 0;
+    const ProfileEraser eraser(runtime, QString::fromWCharArray(Profile), ProfileEraser::Way::Delete, [&done](bool ok) { done += ok ? 1 : 100; });
+    QTRY_COMPARE(edge.profile.calls(&ICoreWebView2Profile8::Delete), 1);
+    QCOMPARE(done, 0);
+    edge.event([&] { edge.profileDeleted->Invoke(edge.profile.as<ICoreWebView2Profile>(), nullptr); });
+    QTRY_COMPARE(done, 1);
+#endif
+}
+
+/** The app is told that somebody has its data, and tries again soon. One without patience shows it, so that this takes no quarter of a minute. */
+void TestEdge::aFolderThatStaysTakenIsNoReasonToGiveUp()
+{
+#ifdef Q_OS_WIN
+    for (const bool isSaidAtOnce : { false, true })
+    {
+        QTemporaryDir folder;
+        Edge edge;
+        (isSaidAtOnce ? edge.environmentRefusals : edge.pageRefusals) = 1;
+        Delegate delegate;
+        const auto runtime = std::make_shared<Runtime>(Edge::loader(), folder.path(), Guest::Yes);
+        View view(runtime, QString::fromWCharArray(Profile), Service {}, delegate);
+        QList<LoadFailure> failures;
+        connect(&view, &WebView::loadFailed, this, [&failures](LoadFailure kind, const QString&) { failures.append(kind); });
+        view.load(QUrl(QString::fromWCharArray(Address)));
+        QTRY_COMPARE(failures, QList<LoadFailure> { LoadFailure::InUse });
+        view.load(QUrl(QString::fromWCharArray(Address)));
+        QTRY_COMPARE(edge.page.calls(&ICoreWebView2::Navigate), 1);
+    }
 #endif
 }
 

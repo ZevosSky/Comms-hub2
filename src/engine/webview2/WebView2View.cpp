@@ -199,9 +199,9 @@ View::View(std::shared_ptr<Runtime> runtime, QString profile, const Service& ser
     {
         if (m_stage == Stage::Waiting) { createController(); }
     });
-    connect(m_runtime.get(), &Runtime::environmentFailed, this, [this](const QString& message)
+    connect(m_runtime.get(), &Runtime::environmentFailed, this, [this](const QString& message, bool isFolderTaken)
     {
-        if (m_stage == Stage::Waiting) { creationFailed(message); }
+        if (m_stage == Stage::Waiting) { creationFailed(message, isFolderTaken ? LoadFailure::InUse : LoadFailure::Other); }
     });
     connect(QGuiApplication::styleHints(), &QStyleHints::colorSchemeChanged, this, &View::followColourScheme);
     // Later, so that whoever creates the view can connect to it before anything is reported.
@@ -274,9 +274,9 @@ void View::onController(HRESULT result, ICoreWebView2Controller* controller)
 {
     if (FAILED(result) || !controller)
     {
-        const bool isInUse = result == ProfileKeeper::InUse;
-        const bool hopeless = isInUse || result == HRESULT_FROM_WIN32(ERROR_DELETE_PENDING) ||
-                              result == HRESULT_FROM_WIN32(ERROR_INVALID_STATE) || result == E_ABORT;
+        if (isFolderTaken(result) && waitsForFolder()) { return; }
+        const bool isInUse = result == ProfileKeeper::InUse || isFolderTaken(result);
+        const bool hopeless = isInUse || result == HRESULT_FROM_WIN32(ERROR_DELETE_PENDING) || result == E_ABORT;
         if (m_retried || hopeless)
         {
             creationFailed(describeError(FAILED(result) ? result : E_FAIL), isInUse ? LoadFailure::InUse : LoadFailure::Other);
@@ -322,6 +322,18 @@ void View::onController(HRESULT result, ICoreWebView2Controller* controller)
     const HRESULT adding = m_page->AddScriptToExecuteOnDocumentCreated(wide(readGuestScript()), registered.get());
     // Without the script a page never answers queryGuestState(), so it is only kept awake. That is no reason to fail.
     if (FAILED(adding)) { later([this] { onReady(); }); }
+}
+
+/** Starts anew in a moment, with a new environment. False: that has gone on for long enough. */
+bool View::waitsForFolder()
+{
+    if (!m_folderAsked.isValid()) { m_folderAsked.start(); }
+    if (m_folderAsked.elapsed() >= m_runtime->folderPatienceMs()) { return false; }
+    m_browser.reset();
+    m_runtime->discardUnusedEnvironment();
+    m_stage = Stage::Failed;
+    QTimer::singleShot(FolderAgainMs, this, &View::start);
+    return true;
 }
 
 /** Closes everything this app does not use. False: a protection that must hold does not, so the page may not open. */
@@ -457,6 +469,7 @@ void View::onReady()
     if (m_stage != Stage::Creating || !m_page) { return; }
     m_stage = Stage::Ready;
     m_retried = false;
+    m_folderAsked.invalidate();
     m_creationTimer.stop();
     if (m_zoom) { m_controller->put_ZoomFactor(*m_zoom); }
     applyPace();
@@ -508,6 +521,7 @@ void View::creationFailed(const QString& message, LoadFailure kind)
 {
     m_stage = Stage::Failed;
     m_creationTimer.stop();
+    m_folderAsked.invalidate();
     m_loading = false;
     // A new attempt starts with a new page.
     closePage();

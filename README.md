@@ -310,7 +310,8 @@ comms-hub [--hidden] [--profile-dir <path>] [--self-test] [--version] [--help]
 - `icons`: pictures you chose for apps.
 - `profiles`: one browser profile per app, with its cookies and cache. **Whoever can read this folder can use your
   accounts.** On Linux only your user can open it, unless you keep it on a disk without access rights, such as many USB
-  sticks. The profiles are not encrypted there. On Windows Edge encrypts the cookies, but not what pages store.
+  sticks. The profiles are not encrypted there. On Windows Edge encrypts the cookies, but not what pages store, and while
+  Comms Hub runs it opens the folder for no other program.
 
 "Remove app" can delete that app's profile as well. The built-in apps have "Sign out and clear data" instead: they stay,
 but their data goes. Gmail, Calendar and Tasks share one sign-in and are signed out together. If Comms Hub ends before the

@@ -95,6 +95,7 @@ private:
     void start();
     void createController();
     void onController(HRESULT result, ICoreWebView2Controller* controller);
+    bool waitsForFolder();
     bool lockDown() const;
     void followColourScheme();
     void subscribe();
@@ -180,6 +181,7 @@ private:
 
     Stage m_stage = Stage::Idle;
     bool m_retried = false;
+    QElapsedTimer m_folderAsked;      ///< Since somebody else was found to have the data folder.
     QTimer m_creationTimer;           ///< Edge normally answers or fails. If it does neither, the app must hear of it.
     QUrl m_pendingUrl;                ///< Latest address asked for before the page was ready.
     std::optional<HeldWindow> m_heldWindow;

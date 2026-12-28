@@ -34,7 +34,7 @@ namespace webview2
 namespace
 {
 
-/** Starting the browser process on a cold, busy PC takes seconds, not this long. */
+/** Starting the browser process on a cold, busy PC takes seconds, not this long. Longer than Runtime::folderPatienceMs(). */
 constexpr int EnvironmentTimeoutMs = 30000;
 constexpr qint64 MaxUnfinishedBytes = 64 * 1024;
 constexpr int EmptyingTimeoutMs = 10000;
@@ -230,8 +230,8 @@ std::unique_ptr<Engine> Engine::create(const EngineOptions& options, QString* er
             QDir::toNativeSeparators(options.profileRoot)));
     }
 
-    auto runtime = std::make_shared<Runtime>(*loader, options.profileRoot);
-    if (FAILED(runtime->apartmentResult()) || !runtime->parkingWindow()) { return refuse(describeError(E_UNEXPECTED)); }
+    auto runtime = std::make_shared<Runtime>(*loader, options.profileRoot, options.isGuest ? Guest::Yes : Guest::No);
+    if (FAILED(runtime->apartmentResult()) || !runtime->parkingWindow()) { return refuse(describeError(E_HANDLE)); }
 
     // Asked first, because creating the environment reports a missing runtime only with a bare error code.
     LPWSTR installed = nullptr;

@@ -2772,6 +2772,18 @@ private slots:
         QTRY_VERIFY(printBoxes().isEmpty());
         QTest::qWait(300);
         QCOMPARE(view->title(), u"hello"_s);
+
+        // The next one is there already, but the old page is still at work and only then wants to go on. That must not win.
+        m_site->page(u"/busy"_s, "<title>busy</title>One tea<script>onload = () => { print(); setTimeout(() => {"
+                                 "for (const end = Date.now() + 1500; Date.now() < end;) {} location.href = '/second'; }, 300); }</script>");
+        view->load(m_site->url(u"/busy"_s));
+        QTRY_COMPARE_WITH_TIMEOUT(printBoxes().size(), 1, LoadMs);
+        QTest::qWait(500);
+        view->load(m_site->url(u"/hello"_s));
+        EXPECT_TITLE(view, u"hello"_s);
+        QTRY_VERIFY(printBoxes().isEmpty());
+        QTest::qWait(500);
+        QCOMPARE(view->title(), u"hello"_s);
 #endif
     }
 

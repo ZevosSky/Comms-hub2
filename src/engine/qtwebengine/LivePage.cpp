@@ -504,7 +504,9 @@ bool LivePage::isNeededForPrint() const
 void LivePage::noteCommit()
 {
     m_committed = true;
-    if (m_print && m_isPrintOld) { m_print->pageReplaced(); }
+    if (!m_print || !m_isPrintOld) { return; }
+    m_afterPrint.clear();                                   // The old page may have wanted to go on up to now.
+    m_print->pageReplaced();
 }
 
 void LivePage::noteLeaving()

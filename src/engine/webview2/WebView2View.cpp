@@ -38,6 +38,7 @@
 #include "engine/webview2/WebView2View.h"
 
 #include "core/UrlPolicy.h"
+#include "platform/UserHere.h"
 
 #include <QFile>
 #include <QFileInfo>
@@ -658,7 +659,7 @@ void View::onFullScreenChanged()
         return;
     }
     if (m_fullScreen) { return; }
-    if (!m_host || !m_host->isShown())
+    if (!m_host || !m_host->isShown() || !isUserHere())     // Nor may it take the screen from another program.
     {
         leaveFullScreen();
         return;

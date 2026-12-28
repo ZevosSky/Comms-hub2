@@ -46,6 +46,7 @@
 #include <QTimer>
 #include <QVBoxLayout>
 #if __has_include(<QWebEngineView>)
+#include "Screens.h"
 #include "engine/qtwebengine/FullScreenWindow.h"
 #include "engine/qtwebengine/ProfileHost.h"
 
@@ -2984,6 +2985,31 @@ private slots:
         EXPECT_TITLE(view, u"normal"_s);
         QTRY_VERIFY(!fullWindow());
         QVERIFY(view.view->widget()->isVisible());
+    }
+
+    /** A click counts for some seconds. By then the user may be typing into another program. */
+    void aPageCannotTakeTheScreenFromAnotherProgram()
+    {
+        m_site->page(u"/full"_s, "<title>0</title><body style='height:90vh'><script>let late = 500; onclick = () => { setTimeout(() => document.documentElement"
+                                 ".requestFullscreen(), late); late = 0; };"
+                                 "document.onfullscreenchange = () => { document.title = document.fullscreenElement ? 'full' : 'normal'; }</script>" + InputProbe);
+        Shown view(makeView());
+        LOAD(view, m_site->url(u"/full"_s));
+        QVERIFY(acceptsInput(*view.view));
+        const QSignalSpy filled(view.view.get(), &WebView::fullScreenChanged);
+        QTest::mouseClick(inputOf(*view.view), Qt::LeftButton, {}, QPoint(200, 200));
+        QTest::qWait(150);
+        screens::keyboardElsewhere();
+        if (QGuiApplication::focusWindow()) { QSKIP("This Qt cannot take the keyboard away."); }
+        EXPECT_TITLE(view, u"normal"_s);                    // It hears that it may not.
+        QVERIFY(filled.isEmpty() && !QGuiApplication::focusWindow());
+        QVERIFY(view.view->widget()->isVisible());
+
+        view.window.activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(&view.window));
+        QTest::mouseClick(inputOf(*view.view), Qt::LeftButton, {}, QPoint(200, 200));
+        EXPECT_TITLE(view, u"full"_s);                      // Now the user wants it.
+        QCOMPARE(filled.count(), 1);
     }
 
     void questionsEndFullScreen()

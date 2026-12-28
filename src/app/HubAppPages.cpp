@@ -17,6 +17,7 @@
 #include "core/Geometry.h"
 #include "core/Shortcuts.h"
 #include "core/UrlPolicy.h"
+#include "platform/UserHere.h"
 #include "ui/Words.h"
 #include "ui/window/BringForward.h"
 #include "ui/window/WindowHome.h"
@@ -255,8 +256,8 @@ void HubApp::addPopup(const Service& owner, NewWindowRequest& request, bool clic
     request.accept(page);
     m_manager->popupOpened(id);
     new WindowHome(*window, *m_screens, WindowPlacement { bounds, false });
-    if (clicked) { showPopup(*window); return; }
-    // The keyboard and the dock's place go only to a window that somebody clicked for.
+    // The keyboard and the dock's place go only to a window that somebody clicked for and still waits for.
+    if (clicked && isUserHere()) { showPopup(*window); return; }
     window->setAttribute(Qt::WA_ShowWithoutActivating);
     window->show();
     window->raise();

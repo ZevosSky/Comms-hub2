@@ -639,7 +639,7 @@ void TestEdge::theFolderIsForUsAlone()
     Edge edge;
     for (const Guest guest : { Guest::No, Guest::Yes })
     {
-        Runtime runtime(Edge::loader(), folder.path(), guest);
+        Runtime runtime(Edge::loader(), folder.path(), nullptr, guest);
         runtime.requestEnvironment();
         QVERIFY(runtime.hasEnvironment());
         QCOMPARE(edge.isForUsAlone, guest == Guest::No);
@@ -711,7 +711,7 @@ void TestEdge::aFolderThatStaysTakenIsNoReasonToGiveUp()
         Edge edge;
         (isSaidAtOnce ? edge.environmentRefusals : edge.pageRefusals) = 1;
         Delegate delegate;
-        const auto runtime = std::make_shared<Runtime>(Edge::loader(), folder.path(), Guest::Yes);
+        const auto runtime = std::make_shared<Runtime>(Edge::loader(), folder.path(), nullptr, Guest::Yes);
         View view(runtime, QString::fromWCharArray(Profile), Service {}, delegate);
         QList<LoadFailure> failures;
         connect(&view, &WebView::loadFailed, this, [&failures](LoadFailure kind, const QString&) { failures.append(kind); });

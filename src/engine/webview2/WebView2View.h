@@ -46,6 +46,7 @@ public:
     QWidget* widget() override { return m_host; }
     void load(const QUrl& url) override;
     void reload(bool bypassCache) override;
+    void reloadWithForm(bool bypassCache) override;
     void back() override;
     void forward() override;
     bool canGoBack() const override { return m_canGoBack; }
@@ -118,6 +119,8 @@ private:
 
     // Navigation
     void navigate(const QUrl& url);
+    void startReload(bool bypassCache, bool withForm);
+    bool holdsForm(ICoreWebView2NavigationStartingEventArgs* args);
     bool startedByApp(ICoreWebView2NavigationStartingEventArgs* args, const QUrl& target, UINT64 id);
     void onNavigationStarting(ICoreWebView2NavigationStartingEventArgs* args);
     void offerNotifications(const QUrl& destination);
@@ -200,6 +203,8 @@ private:
     UINT64 m_appNavigation = 0;       ///< The last navigation the app itself asked for.
     QUrl m_appTarget;                 ///< Its address, until Edge announces it.
     QUrl m_failedUrl;
+    bool m_holdsForm = false;         ///< The next reload is ours, and may not send a form again.
+    bool m_bypassesCache = false;     ///< That reload.
     QElapsedTimer m_documentAge;
 
     QString m_findText;

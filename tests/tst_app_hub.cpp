@@ -812,6 +812,8 @@ private slots:
     void closingAPopupAsksForWhatItHolds();
     void hidingAndRemovingAskForWhatIsOpen();
     void reloadingABackgroundAppAsksForWhatIsOpen();
+    void aFormIsSentAgainOnlyWithAYes();
+    void aFormInAWindowIsAskedAboutThere();
     void aNewAddressWaitsForTheAnswer();
     void theLastWishForAnAppCounts();
     void clearsTheDataOfABuiltInApp();
@@ -4104,6 +4106,97 @@ void TestAppHub::reloadingABackgroundAppAsksForWhatIsOpen()
     hub.app->reloadService(u"one"_s);
     QTRY_COMPARE(reloads(), before + 2);
     QCOMPARE(openQuestions().size(), 0);
+}
+
+void TestAppHub::aFormIsSentAgainOnlyWithAYes()
+{
+    Fixture hub;
+    Page* const page = hub.page(u"one"_s);
+    page->reportCommit(OneHome);
+    page->cameFromForm = true;
+    const int before = page->reloads;
+
+    // The button, the shortcut and the row in the panel, always with the safe answer first.
+    const auto ways = std::to_array<std::function<void()>>({ [&] { hub.app->reload(false); }, [&] { hub.app->reloadService(u"one"_s); },
+                                                             [&] { hub.app->keyPressed(*page, Qt::Key_F5, Qt::NoModifier, false); } });
+    for (const auto& way : ways)
+    {
+        way();
+        QTRY_COMPARE(openQuestions().size(), 1);
+        const Box* const box = openQuestions().first();
+        QCOMPARE(box->text(), u"Reload one?"_s);
+        QVERIFY(box->detail().contains(u"form"_s));
+        QCOMPARE(box->defaultButton()->text(), u"Cancel"_s);
+        QCOMPARE(box->buttons().constLast()->text(), u"Reload"_s);
+        way();                                              // Pressing it again asks nothing new.
+        Fixture::settle();
+        QCOMPARE(openQuestions().size(), 1);
+        QVERIFY(press(u"Cancel"_s));
+        Fixture::settle();
+        QCOMPARE(openQuestions().size(), 0);
+    }
+    QCOMPARE(page->formsSent, QList<bool>());
+    hub.app->reload(true);
+    QTRY_COMPARE(openQuestions().size(), 1);
+    QVERIFY(press(u"Reload"_s));
+    QTRY_COMPARE(page->formsSent, QList<bool> { true });
+    QCOMPARE(page->reloads, before);
+    Fixture::settle();
+    QCOMPARE(openQuestions().size(), 0);
+
+    // A film would lie over the question.
+    page->enterFullScreen();
+    hub.app->reload(false);
+    QTRY_COMPARE(openQuestions().size(), 1);
+    QVERIFY(!page->inFullScreen);
+
+    // The question is about this page. Nobody says yes to it and gets the form of the next one sent.
+    const QPointer<Box> open = openQuestions().first();
+    page->reportCommit(OneHome);
+    QTRY_VERIFY(!open || !open->isVisible());
+    QCOMPARE(page->formsSent.size(), 1);
+
+    // It may lie behind another app, whose reload was asked for in the panel. That app stays in front.
+    hub.app->setKeepAlive(u"one"_s, true);
+    hub.app->selectService(u"two"_s);
+    QTRY_VERIFY(hub.page(u"two"_s));
+    hub.app->reloadService(u"one"_s);
+    QTRY_COMPARE(openQuestions().size(), 1);
+    QCOMPARE(openQuestions().first()->text(), u"Reload one?"_s);
+    QVERIFY(press(u"Reload"_s));
+    QTRY_COMPARE(page->formsSent, (QList<bool> { true, false }));
+    hub.app->reloadService(u"one"_s);
+    QTRY_COMPARE(openQuestions().size(), 1);
+    hub.app->setServiceEnabled(u"one"_s, false);            // With its page goes the question.
+    QTRY_VERIFY(!hub.page(u"one"_s));
+    QTRY_COMPARE(openQuestions().size(), 0);
+}
+
+void TestAppHub::aFormInAWindowIsAskedAboutThere()
+{
+    Fixture hub;
+    hub.page(u"one"_s)->reportCommit(OneHome);
+    Page* const popup = hub.popup(u"one"_s, QUrl(u"https://one.example.com/pay"_s));
+    QVERIFY(popup);
+    popup->reportCommit(QUrl(u"https://one.example.com/pay"_s));
+    popup->cameFromForm = true;
+    const auto ask = [&]
+    {
+        hub.app->keyPressed(*popup, Qt::Key_F5, Qt::NoModifier, false);
+        QTRY_COMPARE(openQuestions().size(), 1);
+        QCOMPARE(openQuestions().first()->text(), u"Reload this window?"_s);
+        QVERIFY(qobject_cast<PopupWindow*>(openQuestions().first()->parentWidget()->window()));
+    };
+    ask();
+    QVERIFY(press(u"Cancel"_s));
+    Fixture::settle();
+    QCOMPARE(popup->formsSent, QList<bool>());
+    ask();
+    QVERIFY(press(u"Reload"_s));
+    QTRY_COMPARE(popup->formsSent, QList<bool> { false });
+    ask();
+    popup->reportCrash(u"gone"_s);
+    QTRY_COMPARE(openQuestions().size(), 0);
 }
 
 void TestAppHub::aNewAddressWaitsForTheAnswer()

@@ -2010,6 +2010,186 @@ private slots:
 #endif
     }
 
+#if __has_include(<QWebEngineView>)
+    /** Serves /start with a form in it, and notes how often `path` was asked for and by which method. */
+    void serveForm(const QByteArray& form, const QString& path, QStringList& asked)
+    {
+        m_site->page(u"/start"_s, "<title>start</title><form id=f " + form + "><input name=n value=1></form>");
+        m_site->onRequest = [this, path, &asked](const QString& wanted)
+        { if (wanted == path) { asked.append(QString::fromLatin1(m_site->request(wanted).split(' ').first())); } };
+    }
+    static void run(const Shown& view, const QString& script) { view.window.findChild<QWebEngineView*>()->page()->runJavaScript(script); }
+#endif
+
+    void aReloadSendsNoFormUnasked_data()
+    {
+        QTest::addColumn<bool>("bypassCache");
+        QTest::newRow("reload") << false;
+        QTest::newRow("reload without the cache") << true;
+    }
+
+    void aReloadSendsNoFormUnasked()
+    {
+#if __has_include(<QWebEngineView>)
+        QFETCH(bool, bypassCache);
+        QStringList asked;
+        serveForm("method=post action='/order'", u"/order"_s, asked);
+        m_site->page(u"/order"_s, "<title>order</title>ordered");
+        const Shown view(makeView());
+        QSignalSpy held(view.operator->(), &WebView::formHeld);
+        LOAD(view, m_site->url(u"/start"_s));
+        run(view, u"f.submit()"_s);
+        EXPECT_TITLE(view, u"order"_s);
+        QSignalSpy committed(view.operator->(), &WebView::navigationCommitted);
+
+        run(view, u"document.title = 'as it was'"_s);
+        EXPECT_TITLE(view, u"as it was"_s);
+        for (int time = 1; time <= 2; ++time)
+        {
+            view->reload(bypassCache);
+            QTRY_COMPARE_WITH_TIMEOUT(held.size(), time, LoadMs);
+            QCOMPARE(held.constLast().constFirst().toBool(), bypassCache);
+        }
+        QTest::qWait(300);
+        QCOMPARE(asked, QStringList { u"POST"_s });
+        QCOMPARE(view->title(), u"as it was"_s);
+        QCOMPARE(committed.size(), 0);
+
+        // The page still works, and a yes is good for one time.
+        view->reloadWithForm(bypassCache);
+        EXPECT_TITLE(view, u"order"_s);
+        QCOMPARE(asked, (QStringList { u"POST"_s, u"POST"_s }));
+        QCOMPARE(held.size(), 2);
+        view->reload(bypassCache);
+        QTRY_COMPARE_WITH_TIMEOUT(held.size(), 3, LoadMs);
+        // Nor does anything of it stay behind.
+        LOAD(view, m_site->url(u"/hello"_s));
+        view->reload(bypassCache);
+        QTRY_COMPARE_WITH_TIMEOUT(committed.size(), 3, LoadMs);
+        QCOMPARE(held.size(), 3);
+        QCOMPARE(asked.size(), 2);
+#endif
+    }
+
+    void aReloadWithoutAFormAsksNothing_data()
+    {
+        QTest::addColumn<QByteArray>("form");
+        QTest::addColumn<QByteArray>("head");
+        QTest::addColumn<QString>("last"); // What the page on screen came of.
+        QTest::newRow("a search") << QByteArray("method=get action='/find'") << QByteArray() << u"/find?n=1"_s;
+        QTest::newRow("sent on after an order, as most do") << QByteArray("method=post action='/order'")
+                                                          << QByteArray("HTTP/1.1 303 See Other\r\nLocation: /done\r\n") << u"/done"_s;
+        QTest::newRow("sent on the old way") << QByteArray("method=post action='/order'") << QByteArray("HTTP/1.1 302 Found\r\nLocation: /done\r\n")
+                                             << u"/done"_s;
+    }
+
+    void aReloadWithoutAFormAsksNothing()
+    {
+#if __has_include(<QWebEngineView>)
+        QFETCH(QByteArray, form);
+        QFETCH(QByteArray, head);
+        QFETCH(QString, last);
+        QStringList asked;
+        serveForm(form, last, asked);
+        m_site->page(last, "<title>there</title>there");
+        if (!head.isEmpty()) { m_site->answer(u"/order"_s, head, ""); }
+        const Shown view(makeView());
+        QSignalSpy held(view.operator->(), &WebView::formHeld);
+        LOAD(view, m_site->url(u"/start"_s));
+        run(view, u"f.submit()"_s);
+        EXPECT_TITLE(view, u"there"_s);
+        view->reload(false);
+        QTRY_COMPARE_WITH_TIMEOUT(asked, (QStringList { u"GET"_s, u"GET"_s }), LoadMs);
+        QCOMPARE(held.size(), 0);
+#endif
+    }
+
+    /** A server that passes the form itself on, a form in a window of its own, and one that is answered with an empty error. */
+    void everyFormIsHeld()
+    {
+#if __has_include(<QWebEngineView>)
+        QStringList asked;
+        serveForm("method=post action='/passed'", u"/order"_s, asked);
+        m_site->answer(u"/passed"_s, "HTTP/1.1 307 Temporary Redirect\r\nLocation: /order\r\n", "");
+        m_site->page(u"/order"_s, "<title>order</title>ordered");
+        const Shown view(makeView());
+        QSignalSpy held(view.operator->(), &WebView::formHeld);
+        LOAD(view, m_site->url(u"/start"_s));
+        run(view, u"f.submit()"_s);
+        EXPECT_TITLE(view, u"order"_s);
+        view->reload(false);
+        QTRY_COMPARE_WITH_TIMEOUT(held.size(), 1, LoadMs);
+
+        std::unique_ptr<Shown> window;
+        m_delegate.onNewWindow = [&](WebView&, const std::shared_ptr<NewWindowRequest>& request)
+        {
+            window = std::make_unique<Shown>(makeView());
+            request->accept(window->view.get());
+        };
+        LOAD(view, m_site->url(u"/start"_s));
+        run(view, u"f.target = '_blank'; f.submit()"_s);
+        QTRY_VERIFY(window);
+        EXPECT_TITLE(window->view, u"order"_s);
+        QSignalSpy heldThere(window->view.get(), &WebView::formHeld);
+        window->view->reload(false);
+        QTRY_COMPARE_WITH_TIMEOUT(heldThere.size(), 1, LoadMs);
+        window.reset();
+        QCOMPARE(asked, (QStringList { u"POST"_s, u"POST"_s }));
+
+        // It says again what was wrong, or an empty page would stand there once the user has said no.
+        m_site->answer(u"/order"_s, "HTTP/1.1 500 Internal Server Error\r\nContent-Type: text/html\r\n", "");
+        QSignalSpy failed(view.operator->(), &WebView::loadFailed);
+        LOAD(view, m_site->url(u"/start"_s));
+        run(view, u"f.submit()"_s);
+        QTRY_COMPARE_WITH_TIMEOUT(failed.size(), 1, LoadMs);
+        asked.clear();
+        view->reload(false);
+        QTRY_COMPARE_WITH_TIMEOUT(held.size(), 2, LoadMs);
+        QTRY_COMPARE_WITH_TIMEOUT(failed.size(), 2, LoadMs);
+        QCOMPARE(failed.at(1), failed.at(0));
+        QCOMPARE(asked, QStringList());
+        m_site->page(u"/order"_s, "<title>order</title>ordered");
+        view->reloadWithForm(false);
+        EXPECT_TITLE(view, u"order"_s);
+        QCOMPARE(asked, QStringList { u"POST"_s });
+#endif
+    }
+
+    /** "Leave this page?" comes before the engine tells of the form. Who has said yes to both is not asked a third time. */
+    void aFormIsNotAskedAboutTwice()
+    {
+#if __has_include(<QWebEngineView>)
+        QStringList asked;
+        serveForm("method=post action='/order'", u"/order"_s, asked);
+        m_site->page(u"/order"_s, "<title>0</title><input id=i autofocus><script>onbeforeunload = (e) => { e.preventDefault(); };"
+                                  "i.oninput = () => { document.title = 'typed'; }</script>" + InputProbe);
+        const Shown view(makeView());
+        QSignalSpy held(view.operator->(), &WebView::formHeld);
+        LOAD(view, m_site->url(u"/start"_s));
+        run(view, u"f.submit()"_s);
+        EXPECT_TITLE(view, u"0"_s);
+        QVERIFY(acceptsInput(*view.view));
+        QTest::keyClicks(inputOf(*view.view), u"x"_s);
+        EXPECT_TITLE(view, u"typed"_s);
+        QStringList boxes;
+        QTimer person;
+        connect(&person, &QTimer::timeout, this, [&]
+        {
+            auto* const box = qobject_cast<Box*>(QApplication::activeModalWidget());
+            if (box) { boxes.append(box->text()); box->done(1); }
+        });
+        person.start(20);
+        view->reload(false);
+        QTRY_COMPARE_WITH_TIMEOUT(held.size(), 1, LoadMs);
+        QCOMPARE(boxes, QStringList { u"Leave this page?"_s });
+        QCOMPARE(view->title(), u"typed"_s);
+        view->reloadWithForm(false);
+        EXPECT_TITLE(view, u"0"_s);
+        QCOMPARE(boxes.size(), 1);
+        QCOMPARE(asked, (QStringList { u"POST"_s, u"POST"_s }));
+#endif
+    }
+
     void loadingAgainKeepsThePlace_data()
     {
         QTest::addColumn<bool>("shownBefore");

@@ -31,6 +31,7 @@
 
 #include <algorithm>
 #include <optional>
+#include <utility>
 
 using namespace Qt::StringLiterals;
 
@@ -136,6 +137,12 @@ void GuestPage::documentChanged()
     m_isRepeatable = m_nextIsRepeatable;
 }
 
+void GuestPage::appReloads(bool withForm)
+{
+    m_messages.appNavigates(withForm);
+    m_holdsForm = !withForm;
+}
+
 void GuestPage::empty()
 {
     m_isEmpty = true;
@@ -187,6 +194,14 @@ void GuestPage::checkNavigation(QWebEngineNavigationRequest& request)
     // Our own load(), back, forward and reload are not the page's. A redirect may be: location.replace() and a page's own
     // refresh count as one, like a server's.
     const Request::NavigationType type = request.navigationType();
+    // Only here the engine tells for sure. When a form is sent, one that only searches looks like one that orders something,
+    // and one that a server answers with another address like one that it answers itself.
+    if (type == Request::ReloadNavigation && std::exchange(m_holdsForm, false) && request.hasFormData())
+    {
+        request.reject();
+        emit formHeld();
+        return;
+    }
     const bool startedByPage = type == Request::LinkClickedNavigation || type == Request::FormSubmittedNavigation
                             || type == Request::RedirectNavigation || type == Request::OtherNavigation;
     const bool agreedBefore = !m_expected.isEmpty() && url == m_expected;

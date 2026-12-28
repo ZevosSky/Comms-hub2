@@ -75,8 +75,11 @@ public:
     bool wasOpenSince(int mark) const { return m_box || m_changes != mark; }
     /** Another document, so boxes may appear again. One that is open stays: Qt WebEngine tells so late that it can be the new one's. */
     void documentChanged();
-    /** The app itself makes the page load something, or load again, or go back or forward. */
-    void appNavigates();
+    /**
+     * The app itself makes the page load something, or load again, or go back or forward. `again`: for the second time, because
+     * the first had to wait for another answer of the user's. Whoever has agreed to leave then is not asked about it once more.
+     */
+    void appNavigates(bool again = false);
 
     static constexpr int MaxLength = 2000;                  ///< Of any text of the page's.
 
@@ -104,6 +107,8 @@ private:
     Asker m_strangers;                                      ///< All together, for one site can have many names.
     RateLimiter m_leaves { 4, WindowMs };                   ///< Of the app itself. On its own: neither may use up the other's.
     std::optional<qint64> m_appNavigates;                   ///< Since when.
+    bool m_hasAgreed = false;                               ///< To leave, for what the app wanted last.
+    bool m_isAgain = false;                                 ///< See appNavigates().
     int m_changes = 0;                                      ///< Counts every box that opens, and that goes.
     QPointer<Box> m_box;
     std::function<void(const Answer&)> m_reply;             ///< Set while a box is open.

@@ -120,6 +120,7 @@ void HubApp::onViewCreated(const QString& id, WebView* view)
     });
     connect(view, &WebView::urlChanged, this, [this, id, view, loading] { if (!*loading) { readTitle(id, *view, view->title()); } });
     connect(view, &WebView::zoomChanged, this, [this, id](double factor) { setZoom(id, factor); });
+    connect(view, &WebView::formHeld, this, [this, view](bool bypassCache) { askToSendAgain(*view, bypassCache); });
     followFullScreen(*view);
     m_pace->add(*view);
     connect(view, &WebView::urlChanged, this, &HubApp::scheduleRender);
@@ -282,6 +283,7 @@ void HubApp::addPopup(const Service& owner, NewWindowRequest& request, bool clic
         if (Popup* popup = popupFor(*page); popup && !isBlank(url)) { popup->stage = Popup::Stage::Settled; }
     });
     connect(page, &WebView::rendererGone, this, [this, page]() { closePopupSoon(*page); });
+    connect(page, &WebView::formHeld, this, [this, page](bool bypassCache) { askToSendAgain(*page, bypassCache); });
     followFullScreen(*page);
     m_pace->add(*page);
 

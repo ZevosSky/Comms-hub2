@@ -153,6 +153,13 @@ const commands = {
         document.body.append(frame);
     }),
     leave: () => { location.reload(); },
+    order: () => {
+        const form = document.createElement("form");
+        form.method = "post";
+        form.innerHTML = "<input name='order' value='1'>";
+        document.body.append(form);
+        form.submit();
+    },
     hang: () => {
         report("hang", "now"); // Not awaited: whoever hears it may count on a page that hangs already.
         for (;;) {}
@@ -278,6 +285,7 @@ public:
     }
 
     void forget(const QString& app) { m_commands.remove(app); }
+    int orders() const { return m_orders; }
     void releasePopup(const QString& app)
     {
         if (const QPointer<QTcpSocket> socket = m_popups.take(app)) { reply(*socket, "text/plain", "close"); }
@@ -290,8 +298,11 @@ private:
         connect(socket, &QTcpSocket::readyRead, this, [this, socket]()
         {
             if (socket->bytesAvailable() > MaxRequestBytes) { socket->abort(); return; }
-            // The whole head has to be there; none of these requests has a body.
-            if (!socket->peek(MaxRequestBytes).contains("\r\n\r\n")) { return; }
+            // The whole head has to be there. Only an order has a body, and that comes last.
+            const QByteArray request = socket->peek(MaxRequestBytes);
+            const bool isOrder = request.startsWith("POST ");
+            if (!(isOrder ? request.endsWith("\r\n\r\norder=1") : request.contains("\r\n\r\n"))) { return; }
+            if (isOrder) { ++m_orders; }
             const QList<QByteArray> line = socket->readLine().split(' ');
             QByteArray cookies;
             while (socket->canReadLine())
@@ -300,7 +311,7 @@ private:
                 if (header.toLower().startsWith("cookie:")) { cookies = header.mid(7).trimmed(); }
             }
             socket->readAll();
-            if (line.size() == 3 && line.at(0) == "GET") { answer(*socket, QUrl::fromEncoded(line.at(1)), QString::fromLatin1(cookies)); }
+            if (line.size() == 3 && (isOrder || line.at(0) == "GET")) { answer(*socket, QUrl::fromEncoded(line.at(1)), QString::fromLatin1(cookies)); }
             else { socket->abort(); }
         });
     }
@@ -372,6 +383,7 @@ private:
     QHash<QString, QList<QByteArray>> m_commands;
     QHash<QString, QPointer<QTcpSocket>> m_waiting;
     QHash<QString, QPointer<QTcpSocket>> m_popups;
+    int m_orders = 0;                              ///< How often a form was sent.
 };
 
 /** An https address on 127.0.0.1 with a certificate that must not be accepted. Only counts what happens to it. */
@@ -534,6 +546,7 @@ private:
     QString judgeNotes();
     QString wakesTwo();
     QString rebuildsPage();
+    QString asksBeforeAForm();
     QString refusesCertificate();
     QString survivesFrames();
     QString erasesData();
@@ -1111,6 +1124,37 @@ QString SelfTest::rebuildsPage()
     return old ? u"the page that hangs is still there"_s : QString();
 }
 
+QString SelfTest::asksBeforeAForm()
+{
+    m_hub->selectService(m_a);
+    const int before = m_server.orders();
+    if (!ask(m_a, "order", u"loaded"_s) || m_server.orders() != before + 1) { return u"the form did not get through"_s; }
+    const auto question = []() -> Box*
+    {
+        for (QWidget* const window : QApplication::topLevelWidgets())
+        {
+            if (auto* const box = qobject_cast<Box*>(window); box && box->isVisible()) { return box; }
+        }
+        return nullptr;
+    };
+    for (const bool agrees : { false, true })
+    {
+        m_hub->reload(false);
+        waitFor([&]() { return question() || m_server.orders() > before + 1; });
+        if (m_server.orders() > before + 1) { return u"the form was sent again without a question"_s; }
+        Box* const box = question();
+        if (!box) { return u"the page was not reloaded, and nobody was asked"_s; }
+        (agrees ? box->buttons().constLast() : box->buttons().constFirst())->click();
+        if (!agrees && !ask(m_a, "ping", u"ping"_s)) { return u"the page stands still after a no"_s; }
+        if (agrees && !hear(m_a, u"loaded"_s)) { return u"the page did not reload after a yes"_s; }
+        if (const int sent = m_server.orders() - before - 1; sent != int(agrees)) { return u"after a %1 the form was sent %2 times more"_s.arg(agrees ? u"yes"_s : u"no"_s).arg(sent); }
+    }
+    // The checks that follow reload this app, and would be asked as well.
+    m_server.take(m_a, u"loaded"_s);
+    m_hub->services().view(m_a)->load(m_server.address(m_a));
+    return hear(m_a, u"loaded"_s) ? QString() : u"the page did not load again"_s;
+}
+
 QString SelfTest::survivesCycles()
 {
     QSet<qint64> closed;
@@ -1368,6 +1412,7 @@ int SelfTest::run()
         check(u"an app that wakes at once is signed in, ten times over"_s, &SelfTest::wakesAtOnce);
         check(u"two apps that wake together are signed in, five times over"_s, &SelfTest::wakesTwo);
         check(u"a reload that gives the app a new page keeps its sign-in"_s, &SelfTest::rebuildsPage);
+        check(u"a reload sends no form again without a yes"_s, &SelfTest::asksBeforeAForm);
         check(u"what the program asks a page never counts as a click"_s, &SelfTest::countsNoClick);
         check(u"a page on screen can ask, and another site's frame in it cannot ask for a password"_s, &SelfTest::asksOnScreen);
         check(u"a page that nobody sees never waits for a box"_s, &SelfTest::neverWaitsForBoxes);

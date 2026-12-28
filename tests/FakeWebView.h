@@ -60,6 +60,7 @@ public:
     bool audible = false;
     bool backAvailable = false;
     bool forwardAvailable = false;
+    bool cameFromForm = false;
     std::function<void()> onLoad;         ///< Runs inside load(), like an engine that fails at once.
     std::function<void()> onQuestion;     ///< Runs inside queryGuestState(), before the answer.
     std::function<void()> onDestroy;      ///< Runs first in the destructor.
@@ -69,6 +70,7 @@ public:
     QList<QUrl> loads;
     int reloads = 0;
     int hardReloads = 0;
+    QList<bool> formsSent;                ///< Again: one for each time, true past the cache.
     int questions = 0;
     int forgotten = 0;
     int findKeys = 0;
@@ -113,7 +115,12 @@ public:
             if (onLoad) { onLoad(); }
         });
     }
-    void reload(bool bypassCache) override { ++(bypassCache ? hardReloads : reloads); }
+    void reload(bool bypassCache) override
+    {
+        if (!cameFromForm) { ++(bypassCache ? hardReloads : reloads); return; }
+        QMetaObject::invokeMethod(this, [this, bypassCache] { during([&] { emit formHeld(bypassCache); }); }, Qt::QueuedConnection);
+    }
+    void reloadWithForm(bool bypassCache) override { formsSent.append(bypassCache); }
     void back() override {}
     void forward() override {}
     bool canGoBack() const override { return backAvailable; }

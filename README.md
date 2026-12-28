@@ -214,8 +214,10 @@ Its limits:
   cannot say then what it holds. Logging out and shutting down do not ask, except perhaps on KDE Plasma with Wayland, which
   may close the window like you would.
 - **A page that did not load** is tried again by itself: soon when there is no connection, otherwise every ten minutes, and
-  within seconds when the network is back or the PC wakes up. A form that led to it, such as an order, is not sent again
-  then, only when you press Reload. A page that hangs is replaced when you press Reload or Home.
+  within seconds when the network is back or the PC wakes up. A page that hangs is replaced when you press Reload or Home.
+- **Reload** asks first when the page came from a form, such as an order or a payment, because that would be sent again. A
+  form that got no answer is not sent again by Reload, and the app never sends one again by itself. (On Windows "Refresh" in
+  the right-click menu is Edge's own.)
 - **A download** whose connection breaks goes on by itself if the connection is back within a minute.
 - **Ctrl+F** searches the page. Pressed again in the search bar, it goes to the page, for apps with a search of their own.
 - **Tray.** On GNOME a tray icon needs the AppIndicator extension, which Ubuntu includes. Without a tray the app never

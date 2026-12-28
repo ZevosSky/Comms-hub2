@@ -501,6 +501,36 @@ private slots:
         QVERIFY(desk.box());
     }
 
+    void whoeverAgreedToLeaveIsNotAskedAgain()
+    {
+        Desk desk;
+        const auto leave = [&](int button)
+        {
+            desk.ask(Kind::Leave);
+            if (Box* const box = desk.box()) { box->done(button); return true; }
+            return false;
+        };
+        desk.messages->appNavigates();
+        QVERIFY(leave(1));
+        desk.now += 60000;                                  // The app's own question took its time.
+        desk.messages->appNavigates(true);
+        QVERIFY(!leave(0));
+        QCOMPARE(desk.take(), (QStringList { u"yes"_s, u"yes"_s }));
+
+        // Only the same step once more, only after a yes, and only while it is the same page.
+        desk.messages->appNavigates();
+        QVERIFY(leave(0));
+        desk.messages->appNavigates(true);
+        QVERIFY(leave(1));
+        desk.ask(Kind::Leave);                              // The page's own wish.
+        QVERIFY(desk.box());
+        desk.box()->done(1);
+        desk.messages->documentChanged();
+        desk.messages->appNavigates(true);
+        QVERIFY(leave(0));
+        QCOMPARE(desk.take(), (QStringList { u"no"_s, u"yes"_s, u"yes"_s, u"no"_s }));
+    }
+
     // ---- Answers of guest.js
 
     void readsOnlyRealAnswers()

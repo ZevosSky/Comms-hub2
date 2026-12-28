@@ -126,10 +126,13 @@ public:
     /** http(s) only. Anything else is ignored. After a failure this asks the server again, but never sends a form again. */
     virtual void load(const QUrl& url) = 0;
     /**
-     * The user's own: a form that led to the page is sent again. A page on screen may ask "Leave this page?" for this, load(),
-     * back() and forward(). One that is not leaves without a question, so ask for what it holds before.
+     * Never sends a form again: when one led to the page, that stays as it is, and formHeld() says so. A page on screen may ask
+     * "Leave this page?" for this, load(), back() and forward(). One that is not leaves without a question, so ask for what it
+     * holds before.
      */
     virtual void reload(bool bypassCache) = 0;
+    /** After formHeld(), and only when the user has agreed: the same once more, and the form is sent again. */
+    virtual void reloadWithForm(bool bypassCache) = 0;
     virtual void back() = 0;
     virtual void forward() = 0;
     virtual bool canGoBack() const = 0;
@@ -177,6 +180,7 @@ signals:
     void loadingChanged(bool loading);
     void historyChanged();
     void loadFailed(hub::LoadFailure kind, const QString& message);
+    void formHeld(bool bypassCache);                  ///< reload() has stopped: it would send a form again, perhaps an order.
     void rendererGone(const QString& reason);         ///< Crashed or killed. The view is dead; replace it.
     void audibleChanged(bool audible);
     void used();                                      ///< Somebody points, scrolls or types in the page. A few times a second at most.

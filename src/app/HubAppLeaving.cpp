@@ -1,7 +1,7 @@
 /**
  * @file HubAppLeaving.cpp
  * @brief Quitting, restarting, closing a pop-out, hiding, removing and clearing an app: one question first when something
- *        would be lost.
+ *        would be lost. The same before a form is sent for the second time.
  *
  * Only what the user asks for comes through here. The end of the session, a signal and a page that closes its own window
  * never ask. A page that does not answer in time is no reason to ask either, but what some of its frames have said is, and
@@ -40,6 +40,12 @@ constexpr qsizetype MaxReasons = 4;
 QString shown(const QString& name)
 {
     return format::singleLine(name, 80);
+}
+
+/** For Leaving::key. The ids of apps have no spaces. */
+QString keyOf(const PopupWindow& window)
+{
+    return u"window %1"_s.arg(reinterpret_cast<quintptr>(&window));
 }
 
 } // namespace
@@ -226,11 +232,30 @@ void HubApp::askToClose(PopupWindow& window)
     WebView* page = window.view();
     const auto fromHere = [page](const Download& one) { return one.source == page; };
     const bool lost = !m_engine->reportsOrphanedDownloads();
-    // Service ids have no spaces.
-    askIfBusy({ .key = u"window %1"_s.arg(reinterpret_cast<quintptr>(&window)), .question = u"Close this window?"_s, .button = u"Close"_s, .pages = { page },
+    askIfBusy({ .key = keyOf(window), .question = u"Close this window?"_s, .button = u"Close"_s, .pages = { page },
                 .downloads = lost ? std::count_if(m_running.cbegin(), m_running.cend(), fromHere) : 0, .window = wanted,
                 // Queued: the answers may come at once, inside the event that Qt lets nobody close the window in.
                 .then = [wanted]() { if (wanted) { QMetaObject::invokeMethod(wanted, &PopupWindow::closeNow, Qt::QueuedConnection); } } });
+}
+
+void HubApp::askToSendAgain(WebView& view, bool bypassCache)
+{
+    view.leaveFullScreen();                                 // The question comes up in the window behind it.
+    const QString id = serviceIdFor(view);
+    const Service* owner = service(id);
+    if (m_closing || !owner) { return; }
+    const Popup* popup = popupFor(view);
+    const QPointer<PopupWindow> window = popup ? popup->window : nullptr;
+    const QString key = window ? keyOf(*window) : id;
+    askIfBusy({ .key = key, .question = window ? u"Reload this window?"_s : u"Reload %1?"_s.arg(shown(owner->name)), .button = u"Reload"_s,
+                .details = { u"This page came from a form, and reloading sends that again. An order or a payment could then be made twice."_s },
+                .window = window, .then = [page = QPointer<WebView>(&view), bypassCache]() { if (page) { page->reloadWithForm(bypassCache); } } });
+    // A yes is meant for this page. The one that may take its place could have come from another form.
+    const auto asked = m_leaving.find(key);
+    if (asked == m_leaving.end() || !asked->second.box) { return; }
+    connect(&view, &WebView::navigationCommitted, asked->second.box, &QWidget::close);
+    connect(&view, &WebView::rendererGone, asked->second.box, &QWidget::close);
+    connect(&view, &QObject::destroyed, asked->second.box, &QWidget::close);
 }
 
 // ------------------------------------------------------------------------------------------------------------ clearing

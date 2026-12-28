@@ -306,6 +306,7 @@ private:
     void askPages(const QList<WebView*>& pages, int answerMs, std::function<void(const QList<Asked>&)> done);
     void askIfBusy(const Leaving& leaving);
     void askToClose(PopupWindow& window);
+    void askToSendAgain(WebView& view, bool bypassCache);    ///< See WebView::formHeld().
     void quitNow();
     void removeNow(const QString& id, bool deleteData);
     void hideNow(const QString& id);

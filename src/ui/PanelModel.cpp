@@ -306,7 +306,7 @@ Section Model::settingsSection(const HubSnapshot& snapshot) const
     if (snapshot.canSlowPages)
     {
         section.groups.append({ .id = u"settings.pace"_s,
-            .note = u"5 pictures a second while you use another window. Messages, calls, sound and films are not slowed."_s,
+            .note = u"5 pictures a second beside other work, GIFs too. Never slowed: calls, films, sound, messages."_s,
             .items = { switchItem(u"settings.slow"_s, u"Slow down unused pages"_s, settings.slowUnusedPages, Verb::SlowPages) } });
     }
 

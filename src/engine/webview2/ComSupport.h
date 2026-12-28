@@ -16,9 +16,9 @@
 
 #include <QString>
 
-#include <WebView2.h>
 #include <windows.h>
-#include <objbase.h>
+#include <objbase.h> // Before WebView2.h, which needs its "interface": a lean windows.h leaves that out.
+#include <WebView2.h>
 
 #include <atomic>
 #include <functional>

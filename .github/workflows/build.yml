@@ -38,7 +38,7 @@ jobs:
         run: |
           $qt = "$env:RUNNER_TEMP/qt/$env:QT_WINDOWS/msvc2022_64"
           cmake -G Ninja -S . -B build -DCMAKE_BUILD_TYPE=Release -DCOMMSHUB_WERROR=ON "-DCMAKE_PREFIX_PATH=$qt" "-DCOMMSHUB_WEBVIEW2_SDK=$env:RUNNER_TEMP/webview2"
-          cmake --build build
+          cmake --build build -- -k 0 # Goes on after an error, so that one run shows all of them.
           "$qt/bin" | Out-File -Append $env:GITHUB_PATH
       - name: The program carries our manifest
         shell: pwsh
@@ -105,6 +105,15 @@ jobs:
           sudo apt-get purge -y libnss3
           sudo apt-get install --no-install-recommends -y ./out/*.deb
           dbus-run-session -- xvfb-run -a comms-hub --self-test
+      - name: What stood in the sandbox's way
+        if: failure()
+        run: |
+          sysctl kernel.apparmor_restrict_unprivileged_userns kernel.apparmor_restrict_unprivileged_unconfined user.max_user_namespaces || true
+          ls -ld /opt /opt/comms-hub /usr/bin/comms-hub && readlink -f /usr/bin/comms-hub && findmnt -T /opt/comms-hub || true
+          ls -l /etc/apparmor.d/comms-hub-native || true
+          sudo grep comms-hub /sys/kernel/security/apparmor/profiles || echo "The kernel has no profile of ours"
+          sudo apparmor_parser -r -T /etc/apparmor.d/comms-hub-native && aa-exec -p comms-hub-native -- unshare -Un true && echo "The profile works by name" || true
+          sudo dmesg | grep -i apparmor | tail -n 15 || true
       # As README and the archive's own README.txt say, for a folder that no package made.
       - name: Self-test of the unpacked archive
         run: |

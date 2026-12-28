@@ -24,7 +24,7 @@ deb() {
     [ -z "${2:-}" ] || echo "Depends: $2" >> "$root/DEBIAN/control"
     cat > "$root/DEBIAN/postinst" <<'END'
 #!/bin/sh
-{ umask; env; } > /tmp/comms-hub-update-test.env
+env > /tmp/comms-hub-update-test.env
 [ ! -e /tmp/comms-hub-update-test.slow ] || sleep 4
 END
     chmod 755 "$root/DEBIAN/postinst"
@@ -64,6 +64,7 @@ now=90.0.1
 expect "a changed package" 2 $now < <(ask 90.0.2 "$work/90.0.2.json" "$work/changed.deb")
 expect "the package of another version" 2 $now < <(ask 90.0.2 "$work/90.0.2.json" "$work/comms-hub-native_90.0.3_amd64.deb")
 expect "a newer version than the proof says" 2 $now < <(ask 90.0.3 "$work/90.0.2.json" "$two")
+grep -q "another version" "$work/said" || { echo "WRONG it has read the package without a proof"; wrong=$((wrong + 1)); }
 expect "a genuine older version" 3 $now < <(ask 90.0.0 "$work/90.0.0.json" "$work/comms-hub-native_90.0.0_amd64.deb")
 expect "the same version" 3 $now < <(ask 90.0.1 "$work/90.0.1.json" "$work/comms-hub-native_90.0.1_amd64.deb")
 expect "a version that is none" 2 $now < <(ask "90.0.2/../x" "$work/90.0.2.json" "$two")
@@ -77,12 +78,16 @@ expect "a package that does not end" 1 $now < <({ ask 90.0.2 "$work/90.0.2.json"
 expect "a package that apt-get does not want" 4 $now < <(ask 90.0.4 "$work/90.0.4.json" "$work/comms-hub-native_90.0.4_amd64.deb")
 grep -q a-package-that-is-nowhere "$work/said" || { echo "WRONG it does not say why"; wrong=$((wrong + 1)); }
 
+# Its words reach nobody any more: it has to clean up all the same.
+"$helper" < <(ask 90.0.2 "$work/90.0.2.json" "$work/changed.deb") 2>&1 | :
+[ ! -e /var/cache/comms-hub-native-update ] || { echo "WRONG nobody listens: it leaves its folder"; wrong=$((wrong + 1)); }
+
 echo "changed by the user" > "/etc/$name.conf"
-mkdir -m 700 /var/cache/comms-hub-native-update && echo old > /var/cache/comms-hub-native-update/package.deb # As a run that was ended leaves it.
+mkdir -m 700 /var/cache/comms-hub-native-update # As a run that was ended leaves it.
+for left in package package.deb package.rpm log; do echo old > /var/cache/comms-hub-native-update/$left; done
 LD_BIND_NOW=1 APT_CONFIG=/nowhere FROM_THE_CALLER=1 expect "a newer version" 0 90.0.2 < <(ask 90.0.2 "$work/90.0.2.json" "$two")
 grep -q "changed by the user" "/etc/$name.conf" || { echo "WRONG the user's settings file is gone"; wrong=$((wrong + 1)); }
 if grep -E 'FROM_THE_CALLER|APT_CONFIG|LD_BIND_NOW' /tmp/$name.env; then echo "WRONG that came from the caller"; wrong=$((wrong + 1)); fi
-grep -qx 0022 /tmp/$name.env || { echo "WRONG umask $(head -n 1 /tmp/$name.env)"; wrong=$((wrong + 1)); }
 
 # The caller goes away in the middle, and a second one comes meanwhile.
 touch /tmp/$name.slow
@@ -98,11 +103,11 @@ if [ "$(dpkg-query -W -f '${db:Status-Abbrev}${Version}' $name)" = "ii 90.0.3" ]
 else echo "WRONG the caller goes away: $(dpkg-query -W -f '${db:Status-Abbrev}${Version}' $name)"; wrong=$((wrong + 1)); fi
 
 if [ ! -e /usr/bin/dnf ]; then
-    printf '#!/bin/sh\necho "$@" > /tmp/%s.dnf\ncat "$3" > /tmp/%s.rpm\n' $name $name > /usr/bin/dnf
+    printf '#!/bin/sh\necho "$(umask) $@" > /tmp/%s.dnf\ncat "$3" > /tmp/%s.rpm\n' $name $name > /usr/bin/dnf
     chmod 755 /usr/bin/dnf
 expect "an rpm" 0 90.0.3 < <(ask 90.0.5 "$work/90.0.5.json" "$work/comms-hub-native-90.0.5-1.x86_64.rpm")
     rm /usr/bin/dnf
-    [ "$(cat /tmp/$name.dnf)" = "-y install /var/cache/comms-hub-native-update/package.rpm" ] && cmp "$work/comms-hub-native-90.0.5-1.x86_64.rpm" /tmp/$name.rpm \
+    [ "$(cat /tmp/$name.dnf)" = "0022 -y install /var/cache/comms-hub-native-update/package.rpm" ] && cmp "$work/comms-hub-native-90.0.5-1.x86_64.rpm" /tmp/$name.rpm \
         || { echo "WRONG dnf was asked for $(cat /tmp/$name.dnf)"; wrong=$((wrong + 1)); }
 fi
 code=0; "$helper" --help < /dev/null 2> /dev/null || code=$?

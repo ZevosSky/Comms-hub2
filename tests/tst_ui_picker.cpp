@@ -1093,9 +1093,11 @@ private slots:
                     Shell shell(true, { 1100, 760 }, more);
                     save(shell.window.get(), "13-rail-with-four-more");
                 }
-                Shell shell(false, { 960, 640 }, more);
-                save(shell.window.get(), "17-afterwards");
+                Adding adding(more, { 960, 700 });
+                save(adding.dialog, "17-with-four-more");
+                adding.dialog->reject();
             }
+            settle();
             {
                 Adding adding(snapshot, { 800, 560 });
                 save(adding.dialog, "14-narrow-window");

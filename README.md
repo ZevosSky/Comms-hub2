@@ -109,6 +109,35 @@ The two cannot be installed side by side, and no upgrade leads from one to the o
 Settings and sign-ins stay. The first `.deb` for Ubuntu 26.04, of version 2.0.0, still had the name of the other one: remove
 it before you install the new one.
 
+## Updates
+
+Comms Hub looks for a new version after the start and at most once a day while you use it. What it does then depends on how you
+installed it:
+
+| | A new version |
+| --- | --- |
+| Windows, with the installer | comes by itself |
+| Linux, `.tar.gz` | comes by itself, where its folder and the one above belong to you alone and hold nothing of yours |
+| Linux, `.deb` and `.rpm` of the releases | on a click on "Install". The system asks for your password |
+| Windows `.zip`, a package of a distribution, your own build | is only announced. "Open release page" is the way |
+
+- **By itself** means: it is fetched in the background, checked and laid beside the old one, and one line says that it is ready.
+  "Restart now" takes you there. Without that click it comes at your next start; nothing ends in the middle of your work. "Install
+  updates by themselves" at the end of the settings turns it off: then it is as with a package.
+- **A day's wait.** A new version that is less than a day old is announced, and comes by itself only after that. A bad release can
+  be taken back until then. "Install" does not wait.
+- **When it does not start.** The old version stays until the new one has run for half a minute. If that does not happen in two
+  starts, the old one comes back, says so, and leaves that version alone. After half a minute there is no way back but the
+  installer or the archive of the older version.
+- **What it cannot do.** With a `.deb` or an `.rpm` there is no old version beside the new one. The `.tar.gz` cannot renew what lies
+  outside of its folder, the menu entry and the AppArmor profile. Losing the power in the middle of an update has not been
+  tried; ending the program at any moment is a test, see `tests/update/archive.py` and `tests/windows/update.ps1`.
+
+There is no release yet, and `RepositoryId` in `src/update/Source.cpp` is still empty ("-"). Until the owner has filled that in,
+every copy only announces a new version, however it was installed.
+
+"What counts as a genuine release", under "Security", says what is checked before anything is unpacked or started.
+
 ## Build on Windows
 
 So far the Windows version has run on a build machine with Windows Server 2025 and one screen, not yet on anybody's PC.
@@ -130,12 +159,13 @@ In a "x64 Native Tools Command Prompt", from this folder:
 ```bat
 cmake -S . -B build -DCMAKE_PREFIX_PATH=C:\Qt\6.8.3\msvc2022_64 -DCOMMSHUB_WEBVIEW2_SDK=C:\path\to\microsoft.web.webview2
 cmake --build build --config Release --target comms-hub
-C:\Qt\6.8.3\msvc2022_64\bin\windeployqt --release build\Release\comms-hub.exe
+C:\Qt\6.8.3\msvc2022_64\bin\windeployqt --release build\Release\comms-hub.dll
 build\Release\comms-hub.exe --self-test | more
 ```
 
-The build puts `WebView2Loader.dll` next to the program, and `windeployqt` adds the Qt libraries. `packaging/windows` holds
-the installer script; its first lines say how to run it.
+The program is `comms-hub.dll`, and `comms-hub.exe` only starts it, so that an update never changes the file that shortcuts and
+the taskbar point to. The build puts `WebView2Loader.dll` next to them, and `windeployqt` adds the Qt libraries.
+`packaging/windows` holds the installer script; its first lines say how to run it.
 
 ## Build on Linux
 
@@ -388,7 +418,10 @@ The pages are treated as untrusted, even the ones you signed in to.
   saves without a new click. The notification names the site that sent the file.
 - **Notifications** carry the app's name, are cleaned of markup, and are folded together when there are too many.
 - **Updates.** The app asks GitHub for the latest version number, after the start and at most once a day while you use it,
-  and offers the release page. It never downloads or installs anything.
+  and fetches a new one only from there, see "Updates". Before a file is unpacked or started it has to be the one that the proof
+  names, and from then until it runs nobody can exchange it without being the same user. A version that is not newer is refused.
+- **On Windows** an update needs no administrator, and so nothing protects the program from other programs of the same user: not
+  before and not after this.
 - **What counts as a genuine release.** The code in `src/update` believes neither https nor the release page nor `SHA256SUMS`: who
   can exchange a file there can exchange those as well. It asks for `proof.json`, in which GitHub has signed the name and the hash
   of each file, with a certificate that says who was asking: `release.yml` of this very repository, started from the tag of just
@@ -538,7 +571,8 @@ installed already ask for just these.
 | `src/engine` | The interface to a browser engine, and its versions for WebView2 and Qt WebEngine |
 | `src/ui` | What is shown (the models), how it looks (`Theme`, `themes`), and the widgets by place |
 | `src/app` | The program: connects the three, and the desktop (tray, notifications, login item, updates) |
-| `src/update` | Whether a file of a release is genuine; in `root`, the program that installs one as root; in `tools`, the check for `release.yml` |
+| `src/update` | Which version starts and which one was the one before; whether a file of a release is genuine; in `root`, the program that installs one as root; in `tools`, the check for `release.yml` |
+| `src/starter` | `comms-hub.exe` for Windows: starts the newest version that works |
 | `tests` | Qt Test programs; `wayland` holds a small desktop for the dock, `windows` a test on a real one, `lab` questions to the real Edge and to Windows |
 
 To run the tests with memory checking (GCC or Clang):
@@ -549,7 +583,9 @@ ninja -C build-test && ctest --test-dir build-test --output-on-failure
 ```
 
 `tests/update/make_proof.py` makes proofs with a key of their own, for the tests. Only a build with `-DCOMMSHUB_UPDATE_TEST=<folder>`
-trusts such a key, see `src/update/Module.cmake`: never give one to anybody. `COMMSHUB_NOISE=100000 build-test/tst_update_proof noise`
+trusts such a key, see `src/update/Module.cmake`: never give one to anybody. With it, `tests/update/archive.py` lets the `.tar.gz` update
+itself from a server on this PC, again and again, also from false and broken files. For the installer `tests/windows/update.ps1` does
+that, on GitHub's Windows: `.github/workflows/windows-lab.yml` with "update". `COMMSHUB_NOISE=100000 build-test/tst_update_proof noise`
 changes the good proof so many times by chance and looks for one that still counts.
 
 The engine tests need a display and a user other than root and, on Ubuntu 23.10 and later, an AppArmor profile for

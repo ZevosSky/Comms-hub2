@@ -256,7 +256,7 @@ void ProfileKeeper::serve(const QString& name)
     const Wish& wish = profile.wishes.front().wish;
     if (!profile.opening)
     {
-        profile.opening.emplace();
+        profile.opening = Opening();                        // Clang takes no emplace() here.
         profile.opening->since = profile.opening->gateSince = m_world.now();
     }
     Opening& opening = *profile.opening;

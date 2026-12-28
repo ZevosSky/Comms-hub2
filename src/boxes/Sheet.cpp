@@ -8,7 +8,7 @@
 #include "boxes/InputHold.h"
 #include "core/Geometry.h"
 
-#include <QGuiApplication>
+#include <QApplication>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QScreen>
@@ -64,8 +64,29 @@ void Sheet::resizeEvent(QResizeEvent* event)
 
 void Sheet::mousePressEvent(QMouseEvent* event)
 {
-    if (event->button() == Qt::LeftButton && !isFramed() && windowHandle()) { windowHandle()->startSystemMove(); }
+    if (event->button() == Qt::LeftButton && !isFramed()) { m_pressedAt = event->position().toPoint(); }
     else { QDialog::mousePressEvent(event); }
+}
+
+void Sheet::mouseMoveEvent(QMouseEvent* event)
+{
+    if (!m_pressedAt || !(event->buttons() & Qt::LeftButton)) { return QDialog::mouseMoveEvent(event); }
+    // Not at the press: a desktop that is asked to move a window whose button is up again already may keep the pointer. GNOME
+    // did, after a few quick clicks, and nothing on the whole screen could be clicked any more.
+    if ((event->position().toPoint() - *m_pressedAt).manhattanLength() < QApplication::startDragDistance()) { return; }
+    m_pressedAt.reset();
+    moveWithPointer();
+}
+
+void Sheet::mouseReleaseEvent(QMouseEvent* event)
+{
+    if (event->button() == Qt::LeftButton) { m_pressedAt.reset(); }
+    QDialog::mouseReleaseEvent(event);
+}
+
+void Sheet::moveWithPointer()
+{
+    if (windowHandle()) { windowHandle()->startSystemMove(); }
 }
 
 void Sheet::paintEvent(QPaintEvent*)

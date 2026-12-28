@@ -243,6 +243,40 @@ private slots:
         delete box;
     }
 
+    /** A click on the ground of a dialog asks the desktop for nothing. Pulling does, once. */
+    void theGroundMovesTheDialogOnlyWhenPulled()
+    {
+        class Watched : public Sheet
+        {
+        public:
+            using Sheet::Sheet;
+            int moves = 0;
+        protected:
+            void moveWithPointer() override { ++moves; }
+        };
+        Watched sheet(nullptr);
+        QLabel text(QStringLiteral("Text"), &sheet);        // It passes on what it has no use for.
+        text.setGeometry(20, 20, 200, 40);
+        sheet.resize(300, 200);
+        sheet.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&sheet));
+        QWindow* const window = sheet.windowHandle();
+        for (const QPoint& at : { QPoint(100, 120), QPoint(60, 40) })
+        {
+            sheet.moves = 0;
+            for (int i = 0; i < 3; ++i) { QTest::mouseClick(window, Qt::LeftButton, {}, at); }
+            QTest::mouseMove(window, at + QPoint(60, 0));   // Without a button.
+            QCOMPARE(sheet.moves, 0);
+            const auto pull = [&](const QPoint& to) { qt_handleMouseEvent(window, to, sheet.mapToGlobal(to), Qt::LeftButton, Qt::NoButton, QEvent::MouseMove, {}, ++QTest::lastMouseTimestamp); QCoreApplication::processEvents(); };
+            QTest::mousePress(window, Qt::LeftButton, {}, at);
+            pull(at + QPoint(2, 0));
+            QCOMPARE(sheet.moves, 0);
+            for (int way = 20; way < 60; way += 10) { pull(at + QPoint(way, 0)); }
+            QCOMPARE(sheet.moves, 1);
+            QTest::mouseRelease(window, Qt::LeftButton, {}, at + QPoint(60, 0));
+        }
+    }
+
     void aLongTextLeavesTheButtonsOnTheScreen()
     {
         Shell shell;

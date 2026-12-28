@@ -315,6 +315,64 @@ private slots:
         QVERIFY(QTest::qWaitForWindowActive(&next));
     }
 
+    /** Behind the full window there is no stage to see to it. */
+    void norDoesOneOfTheFullWindowTakeTheKeyboard()
+    {
+        Stranger other;
+        const quint32 work = other.create({ 900, 100, 600, 400 });
+        QWidget window;
+        window.setGeometry(100, 100, 700, 500);
+        window.show();
+        QVERIFY(QTest::qWaitForWindowActive(&window));
+        const auto ask = [&](Sheet& question)
+        {
+            question.setAskedByPage();
+            question.resize(300, 200);
+            question.open();
+            return QTest::qWaitForWindowExposed(&question);
+        };
+        {
+            Sheet question(&window);
+            QVERIFY(ask(question));
+            QVERIFY(QTest::qWaitForWindowActive(&question)); // The user is here.
+        }
+        other.show(work);
+        QTRY_VERIFY(other.isActive(work));
+        QTRY_VERIFY(!qGuiApp->focusWindow());
+        const quint32 keys = other.keysAt();
+        Sheet question(&window);
+        QVERIFY(ask(question));
+        QTest::qWait(300);
+        QVERIFY(other.isActive(work));
+        QCOMPARE(other.keysAt(), keys);
+        QVERIFY(other.isAbove(idOf(question), idOf(window)));
+        // From now on it is like any other window, also for Alt+Tab.
+        QTRY_VERIFY(other.read(idOf(question), "WM_HINTS").value(1) == 1);
+        window.activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(&question));
+    }
+
+    /** Before the window manager has dealt with it, or with one that never says so: then a click is for us to see to. */
+    void aClickIntoItAlwaysCounts()
+    {
+        Stranger other;
+        const quint32 work = other.create({ 900, 100, 600, 400 });
+        QWidget window;
+        window.setGeometry(100, 100, 700, 500);
+        window.show();
+        QVERIFY(QTest::qWaitForWindowActive(&window));
+        other.show(work);
+        QTRY_VERIFY(!qGuiApp->focusWindow() && other.isActive(work));
+        Sheet question(&window);
+        question.setAskedByPage();
+        question.resize(300, 200);
+        question.open();
+        while (!other.isMapped(idOf(question))) { QThread::msleep(5); } // We have not heard of it yet.
+        QTest::mouseClick(question.windowHandle(), Qt::LeftButton, {}, QPoint(10, 10));
+        QVERIFY(QTest::qWaitForWindowActive(&question));
+        QTRY_COMPARE(other.keysAt(), idOf(question));
+    }
+
     /** For instance a click on "Edit" in the strip, which never has the keyboard. */
     void whatTheUserHasAskedForGetsTheKeyboard()
     {

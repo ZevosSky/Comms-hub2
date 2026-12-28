@@ -7,7 +7,10 @@
  */
 #pragma once
 
+#include "boxes/X11Keys.h"
+
 #include <QAbstractNativeEventFilter>
+#include <QByteArray>
 #include <QElapsedTimer>
 #include <QHash>
 #include <QList>
@@ -20,8 +23,6 @@
 #include <QWidget>
 
 #include <memory>
-
-struct xcb_connection_t;
 
 namespace hub
 {
@@ -66,7 +67,7 @@ public:
     bool isNew(const QWidget& window) const;
 
     /** A window that is shown without the keyboard goes below all others that float. */
-    bool putsNewWindowsLowest() const { return m_isI3; }
+    bool putsNewWindowsLowest() const { return m_managerName == x11::I3; }
 
     /** The screens are others now: look again soon. */
     void screensChanged() { lookSoon(); }
@@ -80,9 +81,9 @@ protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
-    enum Atom { ActiveWindow, ClientsStacking, Workarea, CurrentDesktop, WmCheck, WmName, WmState, WmDesktop, WindowType, Strut, StrutPartial,
+    enum Atom { ActiveWindow, ClientsStacking, Workarea, CurrentDesktop, WmCheck, WmState, WmDesktop, WindowType, Strut, StrutPartial,
                 StateSticky, StateAbove, StateSkipTaskbar, StateSkipPager, StateFullscreen, StateHidden, StateMaxHorz, StateMaxVert,
-                StateAttention, TypeDesktop, TypeDock, Protocols, TakeFocus, UserTime, AtomCount };
+                StateAttention, TypeDesktop, TypeDock, UserTime, AtomCount };
     enum class Manager { Arrived, Listing, Known };         ///< How far a window manager is that has just taken over.
     enum class Ask { Everything, Above, NotAbove, CalmDown };
     struct Panel
@@ -118,7 +119,6 @@ private:
     void prepare(quint32 window);
     void ask(quint32 window, Ask what);
     void watch(QList<quint32> windows);
-    QList<quint32> property(quint32 window, quint32 atom) const;
     static QRect nativeRect(const QScreen& screen);
 
     xcb_connection_t* m_x;                                  ///< Qt's.
@@ -129,7 +129,7 @@ private:
     QSet<quint32> m_unproven;                               ///< Own windows whose state is checked once after they were shown.
     QList<quint32> m_watched;                               ///< Windows of other programs whose properties we hear about.
     Manager m_manager = Manager::Arrived;
-    bool m_isI3 = false;
+    QByteArray m_managerName;
     bool m_isMutter = false;
     bool m_lifted = false;
     QList<Panel> m_panels;

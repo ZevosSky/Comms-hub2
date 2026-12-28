@@ -4,6 +4,7 @@
  */
 #include "platform/dock/X11Desktop.h"
 
+#include "boxes/X11Keys.h"
 #include "core/Geometry.h"
 
 #include <QEvent>
@@ -42,30 +43,20 @@ QList<quint32> words(const Property& reply)
     return QList<quint32>(first, first + reply->value_len);
 }
 
-QByteArray text(const Property& reply)
-{
-    if (!reply || reply->format != 8) { return {}; }
-    return { static_cast<const char*>(xcb_get_property_value(reply.get())), xcb_get_property_value_length(reply.get()) };
-}
-
-xcb_connection_t* connection()
-{
-    const auto* const x11 = qGuiApp->nativeInterface<QNativeInterface::QX11Application>();
-    return x11 ? x11->connection() : nullptr;
-}
-
 } // namespace
 
 std::unique_ptr<X11Desktop> X11Desktop::create()
 {
-    return connection() ? std::unique_ptr<X11Desktop>(new X11Desktop(connection(), true)) : nullptr;
+    xcb_connection_t* const x = x11::connection();
+    return x ? std::unique_ptr<X11Desktop>(new X11Desktop(x, true)) : nullptr;
 }
 
 QHash<const QScreen*, QRect> X11Desktop::freeAreas()
 {
     QHash<const QScreen*, QRect> areas;
-    if (!connection()) { return areas; }
-    const X11Desktop desktop(connection(), false);
+    xcb_connection_t* const x = x11::connection();
+    if (!x) { return areas; }
+    const X11Desktop desktop(x, false);
     for (const QScreen* const screen : QGuiApplication::screens()) { areas.insert(screen, desktop.freeArea(*screen)); }
     return areas;
 }
@@ -74,11 +65,11 @@ X11Desktop::X11Desktop(xcb_connection_t* connection, bool listens) : m_x(connect
 {
     m_root = xcb_setup_roots_iterator(xcb_get_setup(m_x)).data->root;
     static constexpr const char* names[] = {
-        "_NET_ACTIVE_WINDOW", "_NET_CLIENT_LIST_STACKING", "_NET_WORKAREA", "_NET_CURRENT_DESKTOP", "_NET_SUPPORTING_WM_CHECK", "_NET_WM_NAME",
+        "_NET_ACTIVE_WINDOW", "_NET_CLIENT_LIST_STACKING", "_NET_WORKAREA", "_NET_CURRENT_DESKTOP", "_NET_SUPPORTING_WM_CHECK",
         "_NET_WM_STATE", "_NET_WM_DESKTOP", "_NET_WM_WINDOW_TYPE", "_NET_WM_STRUT", "_NET_WM_STRUT_PARTIAL",
         "_NET_WM_STATE_STICKY", "_NET_WM_STATE_ABOVE", "_NET_WM_STATE_SKIP_TASKBAR", "_NET_WM_STATE_SKIP_PAGER",
         "_NET_WM_STATE_FULLSCREEN", "_NET_WM_STATE_HIDDEN", "_NET_WM_STATE_MAXIMIZED_HORZ", "_NET_WM_STATE_MAXIMIZED_VERT",
-        "_NET_WM_STATE_DEMANDS_ATTENTION", "_NET_WM_WINDOW_TYPE_DESKTOP", "_NET_WM_WINDOW_TYPE_DOCK", "WM_PROTOCOLS", "WM_TAKE_FOCUS",
+        "_NET_WM_STATE_DEMANDS_ATTENTION", "_NET_WM_WINDOW_TYPE_DESKTOP", "_NET_WM_WINDOW_TYPE_DOCK",
         "_NET_WM_USER_TIME" };
     static_assert(std::size(names) == AtomCount);
     xcb_intern_atom_cookie_t asked[AtomCount];
@@ -129,7 +120,7 @@ void X11Desktop::takeAway(QWidget& dialog)
 {
     if (m_away.contains(&dialog)) { return; }
     const quint32 window = quint32(dialog.winId());
-    QList<quint32> states = property(window, m_atoms[WmState]); // The window manager takes them away. One says that it is modal.
+    QList<quint32> states = x11::property(m_x, window, m_atoms[WmState]); // The window manager takes them away. One says that it is modal.
     states.removeAll(m_atoms[StateHidden]);
     states.removeAll(m_atoms[StateAttention]);
     m_away.insert(&dialog, states);
@@ -200,30 +191,9 @@ void X11Desktop::liftAboveFilms(bool on)
 
 void X11Desktop::acceptKeys(QWidget& widget, bool accept)
 {
-    // ICCCM 4.1.2.4: flags, input, initial_state, icon_pixmap, icon_window, icon_x, icon_y, icon_mask, window_group.
     const quint32 window = quint32(widget.winId());
     if (accept) { m_quiet.remove(window); }
-    QList<quint32> hints = property(window, XCB_ATOM_WM_HINTS);
-    hints.resize(9);
-    constexpr quint32 inputHint = 1;
-    if (!(hints[0] & inputHint) || (hints[1] != 0) != accept)
-    {
-        hints[0] |= inputHint;
-        hints[1] = accept ? 1 : 0;
-        xcb_change_property(m_x, XCB_PROP_MODE_REPLACE, window, XCB_ATOM_WM_HINTS, XCB_ATOM_WM_HINTS, 32, 9, hints.constData());
-    }
-    // Qt also offers to take the keyboard by itself (WM_TAKE_FOCUS), and hands it on to an open dialog when it is asked, but does
-    // nothing for a window that said no: with the offer, a window manager chooses such a window and nobody gets the keys.
-    // i3 is the exception: it gives them to every window it chooses, unless the offer is there.
-    const bool offer = accept || m_isI3;
-    QList<quint32> protocols = property(window, m_atoms[Protocols]);
-    if (protocols.contains(m_atoms[TakeFocus]) != offer)
-    {
-        if (offer) { protocols.append(m_atoms[TakeFocus]); }
-        else { protocols.removeAll(m_atoms[TakeFocus]); }
-        xcb_change_property(m_x, XCB_PROP_MODE_REPLACE, window, m_atoms[Protocols], XCB_ATOM_ATOM, 32, quint32(protocols.size()), protocols.constData());
-    }
-    xcb_flush(m_x);
+    x11::acceptKeys(m_x, window, accept, m_managerName);
 }
 
 void X11Desktop::comeQuietly(QWidget& window)
@@ -343,11 +313,6 @@ void X11Desktop::watch(QList<quint32> windows)
     m_watched = windows;
 }
 
-QList<quint32> X11Desktop::property(quint32 window, quint32 atom) const
-{
-    return words(Property(xcb_get_property_reply(m_x, xcb_get_property(m_x, false, window, atom, XCB_ATOM_ANY, 0, MaxWords), nullptr)));
-}
-
 QRect X11Desktop::nativeRect(const QScreen& screen)
 {
     // Qt keeps the corner and scales the size.
@@ -366,7 +331,7 @@ void X11Desktop::look()
     m_soon.stop();
     const QList<quint32> own = ownWindows();
     const QList<Client> all = clients();
-    const quint32 desktop = property(m_root, m_atoms[CurrentDesktop]).value(0);
+    const quint32 desktop = x11::property(m_x, m_root, m_atoms[CurrentDesktop]).value(0);
     if (m_manager != Manager::Known) { meetManager(); }
 
     QList<quint32> listen;
@@ -378,7 +343,7 @@ void X11Desktop::look()
         if (!one.strut.isEmpty()) { listen.append(one.id); }
     }
     // The active window may become a full-screen one without anything else changing.
-    const quint32 active = property(m_root, m_atoms[ActiveWindow]).value(0);
+    const quint32 active = x11::property(m_x, m_root, m_atoms[ActiveWindow]).value(0);
     if (active && !own.contains(active) && !listen.contains(active)) { listen.append(active); }
     watch(listen);
 
@@ -407,7 +372,7 @@ QList<X11Desktop::Client> X11Desktop::clients() const
         xcb_get_geometry_cookie_t size;
         xcb_translate_coordinates_cookie_t place;
     };
-    QList<quint32> ids = property(m_root, m_atoms[ClientsStacking]);
+    QList<quint32> ids = x11::property(m_x, m_root, m_atoms[ClientsStacking]);
     if (ids.size() > MaxClients) { ids = ids.last(MaxClients); }
     const xcb_get_geometry_cookie_t rootAsked = xcb_get_geometry(m_x, m_root);
     QList<Asked> asked;
@@ -447,11 +412,9 @@ QList<X11Desktop::Client> X11Desktop::clients() const
 
 void X11Desktop::meetManager()
 {
-    const quint32 wm = property(m_root, m_atoms[WmCheck]).value(0);
-    if (!wm) { return; }
-    // Asked from the window manager itself. Cinnamon's says "Mutter (Muffin)" and behaves like the others.
-    const QByteArray name = text(Property(xcb_get_property_reply(m_x, xcb_get_property(m_x, false, wm, m_atoms[WmName], XCB_ATOM_ANY, 0, 16), nullptr)));
-    m_isI3 = name == "i3";
+    const QByteArray name = x11::managerName(m_x);          // Cinnamon's says "Mutter (Muffin)" and behaves like the others.
+    if (name.isEmpty()) { return; }
+    m_managerName = name;
     m_isMutter = name.startsWith("GNOME Shell") || (name.startsWith("Mutter") && !name.contains("Muffin"));
 }
 
@@ -503,7 +466,7 @@ QList<QRect> X11Desktop::areasOf(quint32 desktop) const
     const QByteArray name = "_GTK_WORKAREAS_D" + QByteArray::number(desktop);
     const Reply<xcb_intern_atom_reply_t> atom(xcb_intern_atom_reply(m_x, xcb_intern_atom(m_x, true, quint16(name.size()), name.constData()), nullptr));
     if (!atom || !atom->atom) { return {}; }
-    const QList<quint32> values = property(m_root, atom->atom);
+    const QList<quint32> values = x11::property(m_x, m_root, atom->atom);
     QList<QRect> areas;
     for (qsizetype i = 0; i + 3 < values.size(); i += 4) { areas.append(QRect(int(values[i]), int(values[i + 1]), int(values[i + 2]), int(values[i + 3]))); }
     return areas;

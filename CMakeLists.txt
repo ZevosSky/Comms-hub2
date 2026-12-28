@@ -66,6 +66,9 @@ endif()
 
 # The dialog windows that the engine, the shell and the application share.
 file(GLOB box_sources CONFIGURE_DEPENDS src/boxes/*.cpp src/boxes/*.h)
+if(WIN32)
+    list(FILTER box_sources EXCLUDE REGEX "/X11[^/]*$")
+endif()
 add_library(hub_boxes STATIC ${box_sources})
 set_target_properties(hub_boxes PROPERTIES LINKER_LANGUAGE CXX)
 target_link_libraries(hub_boxes PUBLIC hub_core Qt6::Widgets PRIVATE hub_xcb)

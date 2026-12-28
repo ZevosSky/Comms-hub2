@@ -4,11 +4,14 @@
  */
 #include "app/ProfileVault.h"
 
+#include "core/ConfigStore.h"
+
 #ifdef Q_OS_LINUX
 #include "vault/TakeOver.h"
 #endif
 
 #include <QDir>
+#include <QEventLoop>
 #include <QFileInfo>
 #include <QLoggingCategory>
 #include <QSocketNotifier>
@@ -42,6 +45,15 @@ QString nameOf(KeyPlace place)
 }
 
 } // namespace
+
+QString ProfileVault::folderOf(const QString& serviceId)
+{
+#ifdef Q_OS_WIN
+    return profileNameFor(profileOf(serviceId));
+#else
+    return profileFolderOf(serviceId);
+#endif
+}
 
 ProfileVault::ProfileVault(const QString& plain, VaultPlaces places, VaultMount* mount, QObject* parent)
     : QObject(parent), m_plain(plain), m_places(std::move(places)), m_mount(mount), m_vault(m_places)
@@ -107,6 +119,7 @@ void ProfileVault::finish(VaultState::Stage stage, VaultState::InClear inClear)
     if (stage != VaultState::Stage::Ready) { qCWarning(lcVault).noquote() << problem(); }
     else if (inClear == InClear::No) { qCInfo(lcVault).noquote() << "The profiles are encrypted. The key is in" << nameOf(m_state.key.place) + u'.'; }
     else if (inClear == InClear::NoMount) { qCInfo(lcVault).noquote() << "The profiles are not encrypted:" << reason(m_state.mountProblem, m_state.mountDetail) + u'.'; }
+    else if (inClear == InClear::WhileAwake) { qCInfo(lcVault) << "The profiles are encrypted while their apps sleep."; }
     else if (inClear == InClear::NoKeyPlace) { qCInfo(lcVault) << "The profiles are not encrypted: there is no place for a key."; }
     // Never from inside open(): the caller may not wait for it yet.
     QMetaObject::invokeMethod(this, &ProfileVault::opened, Qt::QueuedConnection);
@@ -132,7 +145,12 @@ void ProfileVault::keyCame()
     switch (m_vault.answer().state)
     {
     case VaultAnswer::State::Open: break;
-    case VaultAnswer::State::NotYet: finish(VaultState::Stage::Ready, VaultState::InClear::NoKeyPlace); return;
+    case VaultAnswer::State::NotYet:
+#ifdef Q_OS_WIN
+        makeStore({});                                      // One that was on its way when the program ended needs no key to get back.
+#endif
+        finish(VaultState::Stage::Ready, VaultState::InClear::NoKeyPlace);
+        return;
     case VaultAnswer::State::NeedsPassphrase: finish(VaultState::Stage::NeedsPassphrase, VaultState::InClear::No); return;
     case VaultAnswer::State::NoKey: finish(VaultState::Stage::NoKey, VaultState::InClear::No); return;
     case VaultAnswer::State::Damaged: finish(VaultState::Stage::Damaged, VaultState::InClear::No); return;
@@ -149,8 +167,29 @@ void ProfileVault::keyCame()
             else { withoutMount(result); }
         }, Qt::QueuedConnection);
     });
-    m_vault.forgetKeys();
+#elif defined(Q_OS_WIN)
+    makeStore(m_vault.answer().keys);
+    finish(VaultState::Stage::Ready, VaultState::InClear::WhileAwake);
 #endif
+    m_vault.forgetKeys();
+}
+
+void ProfileVault::setAside(const QString& folder)
+{
+    if (m_store) { m_store->setAside(folder); }
+}
+
+void ProfileVault::end(std::chrono::milliseconds within)
+{
+    if (!m_store) { return; }
+    QEventLoop waiting;
+    m_store->end(within, [&waiting] { waiting.quit(); });
+    waiting.exec();
+}
+
+void ProfileVault::stopEnd()
+{
+    if (m_store) { m_store->stopEnd(); }
 }
 
 #ifdef Q_OS_LINUX
@@ -263,7 +302,32 @@ qint64 ProfileVault::helperProcess() const
 
 #else
 
+#ifdef Q_OS_WIN
+void ProfileVault::open(const SecretText& passphrase)
+{
+    m_state = {};
+    m_vault.open(passphrase);
+}
+
+/** Edge names the folder of a profile like this. The lab has asked, and should it ever change, SealedProfiles::found() hears of it. */
+void ProfileVault::makeStore(MasterKeys keys)
+{
+    m_store = std::make_unique<SealedProfiles>(SealedProfiles::Places { m_plain + "/EBWebView"_L1, u"WV2Profile_"_s, m_places.folder },
+                                               std::move(keys), m_times);
+    m_store->reached = m_reached;
+    connect(m_store.get(), &SealedProfiles::changed, this, [this]
+    {
+        const SealedProfiles::State& now = m_store->state();
+        m_state.leftInClear = now.noRoom;
+        m_state.neededBytes = qint64(now.needed);
+        m_state.onlyAtEnd = now.onlyAtEnd;
+        emit changed();
+    });
+    m_store->tidy();
+}
+#else
 void ProfileVault::open(const SecretText&) { finish(VaultState::Stage::Ready, VaultState::InClear::NotHere); }
+#endif
 void ProfileVault::takeOver(const QStringList&) {}
 void ProfileVault::takeNext(const QString&) {}
 void ProfileVault::forget(const QString&, std::function<void()> then) { then(); }

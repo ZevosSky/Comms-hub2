@@ -189,6 +189,7 @@ public:
     void sendTestAlert(const QString& id) override { note(QStringLiteral("testAlert ") + id); }
     void reload(bool bypassCache) override { note(QStringLiteral("reload %1").arg(bypassCache)); }
     void reloadService(const QString& id) override { note(QStringLiteral("reload ") + id); }
+    void startAfresh(const QString& id) override { note(QStringLiteral("start afresh ") + id); }
     void goBack() override { note(QStringLiteral("back")); }
     void goForward() override { note(QStringLiteral("forward")); }
     void goHome() override { note(QStringLiteral("home")); }

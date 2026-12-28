@@ -273,8 +273,8 @@ void HubApp::startPages()
         ids.removeIf([this](const QString& id) { return m_clearing.contains(profileOf(id)); }); // Until the engine is done as well.
         m_manager->unlock(ids);
     });
-    QStringList first { profileFolderOf(m_config->config().settings.activeServiceId) };
-    for (const Service& service : m_config->config().services) { if (service.enabled && service.keepAlive) { first.append(profileFolderOf(service.id)); } }
+    QStringList first { ProfileVault::folderOf(m_config->config().settings.activeServiceId) };
+    for (const Service& service : m_config->config().services) { if (service.enabled && service.keepAlive) { first.append(ProfileVault::folderOf(service.id)); } }
     vault->takeOver(first);
 }
 
@@ -282,7 +282,7 @@ void HubApp::startPages()
 QStringList HubApp::appsIn(const QStringList& folders) const
 {
     QStringList ids;
-    for (const Service& service : m_config->config().services) { if (folders.contains(profileFolderOf(service.id))) { ids.append(service.id); } }
+    for (const Service& service : m_config->config().services) { if (folders.contains(ProfileVault::folderOf(service.id))) { ids.append(service.id); } }
     return ids;
 }
 
@@ -290,7 +290,7 @@ QStringList HubApp::appsIn(const QStringList& folders) const
 void HubApp::eraseProfile(const QString& id, std::function<void(bool)> done)
 {
     if (!m_options.vault) { m_engine->deleteProfileData(id, std::move(done)); return; }
-    m_options.vault->forget(profileFolderOf(id), [self = QPointer<HubApp>(this), id, done = std::move(done)]
+    m_options.vault->forget(ProfileVault::folderOf(id), [self = QPointer<HubApp>(this), id, done = std::move(done)]
     {
         if (self) { self->m_engine->deleteProfileData(id, done); }
     });
@@ -623,10 +623,10 @@ void HubApp::presentPage()
         else
         {
             content.title = state.offline ? u"Can't reach "_s + name : name + u" didn't load"_s;
-            content.body = words::didNotLoad(state);
-            // While offline, "net::ERR_…" says no more than the heading does.
-            if (!state.offline && content.body != state.error) { content.error = state.error; }
-            content.offer = PagePlaceholder::Offer::Retry;
+            content.body = words::didNotLoad(state, name);
+            // While offline, "net::ERR_…" says no more than the heading does. And what needs room is in the sentence.
+            if (!state.offline && state.reason != LoadFailure::NoRoom && content.body != state.error) { content.error = state.error; }
+            content.offer = state.reason == LoadFailure::Damaged ? PagePlaceholder::Offer::StartAfresh : PagePlaceholder::Offer::Retry;
         }
     }
     page->showPlaceholder(content, view ? view->widget() : nullptr);
@@ -943,7 +943,7 @@ void HubApp::activate(const QString& id)
     const Service* wanted = service(id);
     if (!wanted || !wanted->enabled) { return; }
     m_config->update([&](HubConfig& config) { config.settings.activeServiceId = id; });
-    if (m_options.vault) { m_options.vault->takeNext(profileFolderOf(id)); }
+    if (m_options.vault) { m_options.vault->takeNext(ProfileVault::folderOf(id)); }
     markSeen(id);
 }
 
@@ -1223,6 +1223,13 @@ void HubApp::reloadService(const QString& id)
     if (!page || id == m_config->config().settings.activeServiceId) { reload(); return; }
     askIfBusy({ .key = id, .question = u"Reload %1?"_s.arg(format::singleLine(target->name, MaxNameLength)), .button = u"Reload"_s,
                 .pages = { page }, .then = reload });
+}
+void HubApp::startAfresh(const QString& id)
+{
+    // Anybody may have got it to work meanwhile.
+    if (m_manager->state(id).reason != LoadFailure::Damaged) { return; }
+    if (m_options.vault) { m_options.vault->setAside(ProfileVault::folderOf(id)); }
+    m_manager->reload(id, false);
 }
 void HubApp::goHome() { m_manager->goHome(); }
 void HubApp::goBack() { if (WebView* view = m_manager->activeView()) { view->back(); } }

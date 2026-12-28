@@ -90,6 +90,7 @@ public:
 
     virtual void reload(bool bypassCache) = 0;                 ///< The selected app.
     virtual void reloadService(const QString& id) = 0;         ///< Any app that is loaded.
+    virtual void startAfresh(const QString& id) = 0;           ///< One whose data is damaged: opens it signed out. The data is kept.
     virtual void goBack() = 0;
     virtual void goForward() = 0;
     virtual void goHome() = 0;

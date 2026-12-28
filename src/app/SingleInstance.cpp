@@ -42,6 +42,8 @@ constexpr int MaxClients = 4;
 constexpr int ClientTimeoutMs = 1000;
 constexpr int PoliteEndMs = 1500;
 constexpr int EndMs = 5000;
+/** For a copy that is ending and has said so. It may have to undo something first, or Edge keeps it. */
+constexpr int NextMs = 20'000;
 
 // The whole language: "show", or "show token=..." from a Wayland desktop, each on a line of its own.
 constexpr QByteArrayView ShowCommand = "show";
@@ -49,6 +51,7 @@ constexpr QByteArrayView TokenPrefix = "show token=";
 constexpr qsizetype MaxTokenLength = 512;
 constexpr qsizetype MaxMessageLength = TokenPrefix.size() + MaxTokenLength + 1;
 constexpr QByteArrayView OkAnswer = "ok\n";
+constexpr QByteArrayView WaitAnswer = "wait\n";
 
 bool isActivationToken(QByteArrayView text)
 {
@@ -116,7 +119,8 @@ SingleInstance::SingleInstance(const QString& dataFolder, QObject* parent)
     m_server.setSocketOptions(QLocalServer::UserAccessOption);
     m_server.setMaxPendingConnections(MaxClients);
     connect(&m_server, &QLocalServer::newConnection, this, &SingleInstance::accept);
-    connect(qApp, &QCoreApplication::aboutToQuit, this, &SingleInstance::stopAnswering);
+    // A copy that is ending cannot show itself any more.
+    connect(qApp, &QCoreApplication::aboutToQuit, this, [this] { m_isEnding = true; });
 }
 
 SingleInstance::~SingleInstance() = default;
@@ -130,8 +134,17 @@ SingleInstance::Role SingleInstance::claim(int timeoutMs)
     while (!m_lock.tryLock(0))
     {
         if (m_lock.error() != QLockFile::LockFailedError) { return Role::Failed; }
+        if (const QString now = lockText(); answer == Answer::Wait && now != owner)
+        {
+            owner = now;                                    // It has gone, and another copy that waited was faster.
+            answer = Answer::None;
+        }
         // One that hung up has read the message, or is ending. It is not asked twice, only waited for.
-        if (answer != Answer::HungUp) { answer = notifyOwner(deadline); }
+        if (answer == Answer::None)
+        {
+            answer = notifyOwner(deadline);
+            if (answer == Answer::Wait) { deadline.setRemainingTime(std::max(timeoutMs, NextMs)); }
+        }
         if (answer == Answer::Ok) { return Role::Secondary; }
         if (deadline.hasExpired())
         {
@@ -237,12 +250,12 @@ SingleInstance::Answer SingleInstance::notifyOwner(const QDeadlineTimer& deadlin
     if (!m_asked->waitForConnected(left(500))) { m_asked.reset(); return Answer::None; }
     m_asked->write(message);
     // The system takes the message for a copy that hangs as well, so only the answer counts.
-    while (m_asked->bytesAvailable() < OkAnswer.size() && m_asked->waitForReadyRead(left(EndMs))) {}
-    const bool answered = m_asked->peek(OkAnswer.size()) == OkAnswer;
-    if (answered || m_asked->state() != QLocalSocket::ConnectedState)
+    while (!m_asked->peek(WaitAnswer.size()).contains('\n') && m_asked->waitForReadyRead(left(EndMs))) {}
+    const QByteArray said = m_asked->peek(WaitAnswer.size());
+    if (said.contains('\n') || m_asked->state() != QLocalSocket::ConnectedState)
     {
         m_asked.reset();
-        return answered ? Answer::Ok : Answer::HungUp;
+        return said == OkAnswer ? Answer::Ok : said == WaitAnswer ? Answer::Wait : Answer::HungUp;
     }
     connect(m_asked.get(), &QLocalSocket::readyRead, this, &SingleInstance::ownerMoved);
     connect(m_asked.get(), &QLocalSocket::disconnected, this, &SingleInstance::ownerMoved);
@@ -274,8 +287,13 @@ void SingleInstance::accept()
                 return;
             }
             // The other side hangs up once it has read this. On Windows, doing it here could take the answer back.
-            client->write(OkAnswer.toByteArray());
+            client->write((m_isEnding ? WaitAnswer : OkAnswer).toByteArray());
             client->flush();
+            if (m_isEnding)
+            {
+                emit nextWaits();
+                return;
+            }
             // Qt reads it from here when a window asks to be activated.
             if (!token.isEmpty() && QGuiApplication::platformName().startsWith("wayland"_L1)) { qputenv("XDG_ACTIVATION_TOKEN", token); }
             emit showRequested(token);
@@ -283,13 +301,6 @@ void SingleInstance::accept()
         connect(client, &QLocalSocket::readyRead, this, read);
         if (client->bytesAvailable() > 0) { read(); }
     }
-}
-
-/** A copy that is ending cannot show itself any more. The next one waits, and its connection tells it when this one has gone. */
-void SingleInstance::stopAnswering()
-{
-    disconnect(&m_server, nullptr, this, nullptr);
-    for (QLocalSocket* client : m_server.findChildren<QLocalSocket*>()) { client->disconnect(this); }
 }
 
 SingleInstance::Role claimOrAsk(SingleInstance& instance)

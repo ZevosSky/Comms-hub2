@@ -59,8 +59,20 @@ constexpr char HelpText[] =
     "  -h, --help            Print this help and exit.\n";
 
 #ifdef Q_OS_WIN
-/** From "everything is saved" to the end of the process. It usually takes a fraction of a second. */
+/** From "everything is saved" to the end of the last page. It usually takes a fraction of a second. */
 constexpr std::chrono::seconds LongestEnd(8);
+/** Then the profiles are encrypted, which takes a second or two. What is not done by then is done after the next start. */
+constexpr std::chrono::seconds LongestEncrypting(60);
+
+/** Not while Windows itself ends, which waits for nobody. After the next start they are encrypted as well. */
+void encryptAll(hub::ProfileVault& vault, const hub::SingleInstance& instance)
+{
+    if (GetSystemMetrics(SM_SHUTTINGDOWN) != 0) { return; }
+    hub::endSurelyWithin(LongestEncrypting + LongestEnd);
+    // Who has started the program again is not to wait for this.
+    QObject::connect(&instance, &hub::SingleInstance::nextWaits, &vault, &hub::ProfileVault::stopEnd);
+    vault.end(LongestEncrypting);
+}
 
 /** A Windows GUI program has no console. When it was started from one, this lets it print there. */
 void attachConsole()
@@ -283,7 +295,7 @@ int runHub(QApplication& app, const Wishes& wishes, hub::VaultMount* mount, Agai
 
     QString error;
     const auto rootOf = [&vault](const QString& folder) { return vault.rootOf(folder); };
-    std::unique_ptr<hub::Engine> engine = hub::Engine::create({ vault.root(), wishes.goesOn, rootOf }, &error);
+    std::unique_ptr<hub::Engine> engine = hub::Engine::create({ vault.root(), wishes.goesOn, rootOf, vault.store() }, &error);
     if (!engine) { return failToStart(error); }
 
     hub::HubOptions options;
@@ -294,7 +306,8 @@ int runHub(QApplication& app, const Wishes& wishes, hub::VaultMount* mount, Agai
     options.standardProfile = standard;
     if (wishes.namesPlatform) { options.dockPlatform = [] { return QByteArray(); }; } // Started again, it would name the same one.
     // Declared after everything it needs, so it is gone before any of that, and before QApplication.
-    hub::HubApp hub(std::move(options), std::move(engine));
+    auto owned = std::make_unique<hub::HubApp>(std::move(options), std::move(engine));
+    hub::HubApp& hub = *owned;
     QObject::connect(&instance, &hub::SingleInstance::showRequested, &hub, &hub::HubApp::reveal);
     // exit() and not quit(): quit() asks every window to close first, and closing the main window means "to the tray".
     QObject::connect(&hub, &hub::HubApp::quitRequested, &app, []()
@@ -332,7 +345,12 @@ int runHub(QApplication& app, const Wishes& wishes, hub::VaultMount* mount, Agai
     exitOnSignals(&hub);
 #endif
     hub.start();
-    return QCoreApplication::exec();
+    const int result = QCoreApplication::exec();
+    owned.reset();
+#ifdef Q_OS_WIN
+    if (!again.isWanted) { encryptAll(vault, instance); }
+#endif
+    return result;
 }
 
 int run(int& argc, char** argv, bool platformIsNamed, hub::VaultMount* mount, Again& again)

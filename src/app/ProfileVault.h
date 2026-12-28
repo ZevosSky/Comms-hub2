@@ -10,10 +10,18 @@
  * NEVER WITHOUT WHAT IS THERE. Once something is encrypted and can't be opened, the program does not start with empty profiles, whose
  * first sign-in would make a second truth. As long as nothing is, whatever is missing only means: go on in the clear, as before.
  *
- * Encrypted so far only on Linux. Elsewhere this says at once that all is ready.
+ * ON WINDOWS nobody can show Edge an encrypted folder. There each profile is encrypted while its app sleeps and when the program has ended,
+ * and lies in the clear while the app is awake. store() does that:
+ *
+ *     Engine::create({ vault.root(), …, vault.store() })
+ *     hub.reset();                             // At "Quit": the engine has to go first.
+ *     vault.end(…);
+ *
+ * Elsewhere nothing is encrypted, and this says at once that all is ready.
  */
 #pragma once
 
+#include "vault/SealedProfiles.h"
 #include "vault/Vault.h"
 #include "vault/VaultMount.h"
 
@@ -24,7 +32,9 @@
 #include <QThreadPool>
 
 #include <atomic>
+#include <chrono>
 #include <functional>
+#include <memory>
 
 namespace hub
 {
@@ -50,6 +60,7 @@ struct VaultState
         NotHere,                                            ///< Not on this system.
         NoMount,
         NoKeyPlace,
+        WhileAwake,                                         ///< Windows: only those of the apps that are awake, and those named below.
     };
 
     Stage stage = Stage::Opening;
@@ -59,10 +70,13 @@ struct VaultState
     VaultAnswer key;                                        ///< Everything but the keys themselves.
 
     QStringList waiting;                                    ///< Folders of profiles from before, still to be taken over. Their apps wait.
-    QStringList leftInClear;                                ///< Those that could not be. They are used as before, and the next start tries again.
+    /** Those that could not be. They are used as before, and the next start tries again. On Windows: once the app sleeps again. */
+    QStringList leftInClear;
     qint64 neededBytes = 0;                                 ///< Not 0: so much has to be free for one of them.
     /** When the last thing that lay in the clear was deleted. Its traces can still be in free parts of the disk. */
     QDateTime clearedAt;
+    /** Windows: too large. To wake them would take too long, so they are encrypted only when the program ends. */
+    QStringList onlyAtEnd;
 };
 
 class ProfileVault final : public QObject
@@ -71,10 +85,19 @@ class ProfileVault final : public QObject
 
 public:
     /** `plain`: where the profiles are in the clear. `mount` has to outlive QApplication, because the browser writes until then.
-     *  Null: nothing is encrypted. */
+     *  Null on Linux: nothing is encrypted. */
     ProfileVault(const QString& plain, VaultPlaces places, VaultMount* mount, QObject* parent = nullptr);
     ~ProfileVault() override;
 
+    /** How the profile of this app is called in all these lists. */
+    static QString folderOf(const QString& serviceId);
+
+    /** For the self-test, and before open(). `reached`: see SealedProfiles. */
+    void tryWith(const SealedProfiles::Times& times, std::function<void(SealedProfile::Step)> reached = {})
+    {
+        m_times = times;
+        m_reached = std::move(reached);
+    }
     void open(const SecretText& passphrase = {});
     const VaultState& state() const { return m_state; }
     /** Why there can be no engine, in a sentence for whoever sits in front of it. */
@@ -98,6 +121,14 @@ public:
     /** Belongs to no app. 0: there is none. */
     qint64 helperProcess() const;
 
+    /** For the engine. Null: it has nothing to do with the encryption, or there is none. */
+    ProfileStore* store() const { return m_store.get(); }
+    /** The user goes on without what is damaged. It is kept. */
+    void setAside(const QString& folder);
+    /** At "Quit", once the engine has gone. Waits, with an event loop, until everything is encrypted that can be, or until stopEnd(). */
+    void end(std::chrono::milliseconds within);
+    void stopEnd();
+
 signals:
     void opened();
     void ready(const QString& folder);                      ///< This profile may be used now, see rootOf().
@@ -108,6 +139,7 @@ signals:
 private:
     void finish(VaultState::Stage stage, VaultState::InClear inClear);
     void keyCame();
+    void makeStore(MasterKeys keys);
     void withoutMount(const VaultMount::Result& result);
     void mounted(const QStringList& waiting);
     void startNext();
@@ -118,6 +150,9 @@ private:
     VaultMount* const m_mount;
     VaultState m_state;
     Vault m_vault;
+    SealedProfiles::Times m_times;
+    std::function<void(SealedProfile::Step)> m_reached;
+    std::unique_ptr<SealedProfiles> m_store;
     QString m_next;
     QString m_running;                                      ///< Being taken over right now.
     std::atomic<bool> m_stop = false;                       ///< The program ends.

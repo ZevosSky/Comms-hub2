@@ -122,6 +122,7 @@ public:
     void sendTestAlert(const QString& id) override;
     void reload(bool bypassCache) override;
     void reloadService(const QString& id) override;
+    void startAfresh(const QString& id) override;
     void goBack() override;
     void goForward() override;
     void goHome() override;

@@ -188,6 +188,7 @@ void PageArea::refresh()
         connect(m_state.get(), &PageStateView::offerTaken, this, [this]
         {
             if (m_shown.offer == PagePlaceholder::Offer::Add) { emit addRequested(); }
+            else if (m_shown.offer == PagePlaceholder::Offer::StartAfresh && m_shown.service) { m_actions.startAfresh(m_shown.service->id); }
             else { m_actions.reload(false); }
         });
         connect(m_state.get(), &PageStateView::browserRequested, this, [this]

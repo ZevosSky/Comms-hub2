@@ -26,7 +26,7 @@ class WebView;
 /** What stands where a page would be. */
 struct PagePlaceholder
 {
-    enum class Offer { None, Retry, Add };
+    enum class Offer { None, Retry, Add, StartAfresh };
 
     QString title {};
     QString body {};

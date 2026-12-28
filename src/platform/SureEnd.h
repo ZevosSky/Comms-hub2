@@ -15,7 +15,8 @@ namespace hub
 void endNow(int code);
 
 /** From now on the program has this long to come to its end by itself. Then it ends as with endNow(), whatever it hangs in: a
- *  call into the browser's process or into the desktop's shell may never return. Only for when everything has been saved. */
+ *  call into the browser's process or into the desktop's shell may never return. Only for when everything has been saved. Said again,
+ *  it counts from then on. */
 void endSurelyWithin(std::chrono::milliseconds patience);
 
 } // namespace hub

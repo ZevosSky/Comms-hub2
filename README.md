@@ -349,7 +349,7 @@ ninja -C build-test && ctest --test-dir build-test --output-on-failure
 ```
 
 The engine tests need a display and a user other than root and, on Ubuntu 23.10 and later, an AppArmor profile for
-`build-test/tst_engine_views`, made as in "Build on Linux".
+`build-test/tst_engine_views` and `build-test/tst_app_mail`, made as in "Build on Linux".
 
 On Windows there is one more test, for a real desktop: resolutions, scales, the tray, Explorer, and windows of others on
 top. It moves the mouse, changes the resolution, restarts Explorer and takes pictures of the whole desktop, so close first

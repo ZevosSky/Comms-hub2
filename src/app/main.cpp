@@ -108,7 +108,8 @@ bool answeredOnConsole(int argc, char** argv)
         if (std::strcmp(argv[i], "--profile-dir") == 0) { ++i; continue; }
         if (std::strcmp(argv[i], "--version") == 0 || std::strcmp(argv[i], "-v") == 0)
         {
-            std::printf("Comms Hub %s%s\n", hub::version(), hub::update::Source::ours().isTest ? " TEST UPDATES" : "");
+            const QByteArray mark(hub::update::Source::ours().mark); // Not the words themselves: they may be in no other build.
+            std::puts(("Comms Hub " + QByteArray(hub::version()) + (mark.isEmpty() ? "" : " ") + mark).constData());
             // The scripts that make packages read this line as well.
             if (const QString engine = hub::Engine::installed(); !engine.isEmpty()) { std::puts(qUtf8Printable(engine)); }
             return true;

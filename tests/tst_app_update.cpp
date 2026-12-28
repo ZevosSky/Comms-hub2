@@ -699,6 +699,17 @@ private slots:
         QCOMPARE(bench.fetched(), 0);
     }
 
+    /** release.yml refuses every file with these words in it, so they may be in no other build. */
+    void onlyABuildForTestsSaysSo()
+    {
+        QVERIFY(update::Source::ours().mark.isEmpty());
+        for (const QString& name : { u"comms-hub"_s, u"comms-hub.exe"_s, u"comms-hub.dll"_s, u"comms-hub/comms-hub"_s })
+        {
+            QFile program(QCoreApplication::applicationDirPath() + u'/' + name);
+            if (QFileInfo(program).isFile() && program.open(QIODevice::ReadOnly)) { QVERIFY2(!program.readAll().contains("TEST UPDATES"), qPrintable(name)); }
+        }
+    }
+
     void endsWhileItWorks()
     {
         Bench bench;

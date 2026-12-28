@@ -111,6 +111,7 @@ jobs:
           $crt = Get-ChildItem "$env:VCToolsRedistDir/x64" -Directory -Filter "Microsoft.VC*.CRT" | Select-Object -First 1
           python packaging/windows/stage.py build/comms-hub.exe $qt "$env:RUNNER_TEMP/webview2" stage $crt.FullName
           python packaging/check-protections.py stage/comms-hub.exe stage/comms-hub.dll --others stage
+          if (Get-ChildItem stage -Recurse -File | Select-String -SimpleMatch "TEST UPDATES" -List) { throw "These are files of a build for tests" }
           python packaging/fetch.py nsis "$env:RUNNER_TEMP/nsis"
           $version = (Select-String CMakeLists.txt -Pattern "^project\(CommsHub VERSION ([0-9.]+)").Matches[0].Groups[1].Value
           & "$env:RUNNER_TEMP/nsis/NSIS/makensis.exe" /V2 "/DVERSION=$version" "/DSTAGE=$pwd\stage" "/DOUT=$pwd\Comms-Hub-Native-Setup.exe" packaging/windows/installer.nsi
@@ -237,6 +238,13 @@ jobs:
           "$env/bin/ninja" -C asan
           LSAN_OPTIONS="suppressions=$PWD/tests/lsan.supp" python3 tests/run.py --ctest "$env/bin/ctest" asan --timeout 180 -E "^tst_engine_"
       # What the root program of the packages installs and what it refuses, with a key that was made for this test.
+      # release.yml looks for these words as well. Here, so that it is not the first release that finds them.
+      - name: Nothing of a build for tests is in the packages
+        run: |
+          mkdir looked
+          tar -xzf out/*.tar.gz -C looked
+          dpkg-deb -x out/*.deb looked/deb
+          if grep -rlF "TEST UPDATES" looked; then echo "::error::These are files of a build for tests"; exit 1; fi
       - name: The program that installs an update as root
         if: ${{ !inputs.release }}
         run: |

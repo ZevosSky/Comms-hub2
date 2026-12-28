@@ -28,7 +28,7 @@ struct Source
     QByteArray environment;        ///< Its signing job runs in this one, and that waits for the owner's approval.
     QList<QByteArray> authorities; ///< Who may sign the certificate of a release, as DER.
     bool isTest = false;
-    QLatin1StringView mark;        ///< "TEST UPDATES" in a test build, for --version. release.yml looks for it in the finished files.
+    QLatin1StringView mark;        ///< "TEST UPDATES" in a test build, for --version. No file of a release has these words, see release.yml.
 
     /** That of the real releases. A test build has another, which only CMake can put in (COMMSHUB_UPDATE_TEST). */
     static const Source& ours();

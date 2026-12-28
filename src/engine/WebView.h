@@ -89,10 +89,18 @@ public:
      * Camera and microphone: a yes given before this returns is a rule and may stand for the same request later. A yes
      * given later is meant for one use: the next request is asked about again. Qt WebEngine cannot do that for the page's
      * own site, where it would end what is running, so there it lasts until the next page.
-     * Notifications are also asked about before a page loads, so that must never open a dialog. For ScreenCapture the
-     * engine lets the user pick what to share after a yes.
+     * Notifications are also asked about before a page loads, so that must never open a dialog. ScreenCapture comes only from
+     * an engine with a picker of its own, which opens after a yes. See screenAsker().
      */
     virtual void permission(WebView& source, const QUrl& origin, Permission permission, std::function<void(bool)> answer) = 0;
+    /**
+     * A page wants to share the screen, and the box in which the user chooses what is ours: that choice is the yes, and there is
+     * no other question. The rules for who may ask are those of permission(). Returns what the box says of who asks, or nothing
+     * when it may not come up.
+     */
+    virtual QString screenAsker(WebView& source, const QUrl& origin) = 0;
+    /** The user has chosen something there, and the page gets it. */
+    virtual void screenChosen(WebView& source) = 0;
     virtual void notification(WebView& source, WebNotification notification) = 0;
     /** A non-web scheme the page navigated to (mailto:, msteams:). The engine has already cancelled it. */
     virtual void externalLink(WebView& source, const QUrl& url, bool userInitiated) = 0;

@@ -154,6 +154,8 @@ class Delegate final : public WebViewDelegate
 public:
     void newWindow(WebView&, std::shared_ptr<NewWindowRequest>) override {}
     void permission(WebView&, const QUrl&, Permission, std::function<void(bool)> answer) override { answers.push_back(std::move(answer)); }
+    QString screenAsker(WebView&, const QUrl&) override { return {}; }
+    void screenChosen(WebView&) override {}
     void notification(WebView&, WebNotification) override {}
     void externalLink(WebView&, const QUrl&, bool) override {}
     bool allowNavigation(WebView&, const QUrl&, bool) override { return true; }

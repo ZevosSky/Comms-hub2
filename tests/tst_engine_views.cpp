@@ -197,6 +197,12 @@ public:
         origins.append(origin);
         if (onPermission) { onPermission(source, permission, std::move(answer)); }
     }
+    QString screenAsker(WebView&, const QUrl& origin) override
+    {
+        screenOrigins.append(origin);
+        return asker;
+    }
+    void screenChosen(WebView&) override { ++screensChosen; }
     void notification(WebView&, WebNotification notification) override { notifications.push_back(std::move(notification)); }
     void externalLink(WebView&, const QUrl& url, bool userInitiated) override
     {
@@ -231,7 +237,10 @@ public:
     std::function<QString(WebView&, const QString&)> onDownload;
     bool notificationsCount = false; ///< The engine also offers this one by itself before a page loads.
     int swallow = 0;
+    QString asker; ///< What the picker is to say. Empty: no picker.
 
+    QList<QUrl> screenOrigins;
+    int screensChosen = 0;
     QList<QUrl> windows;
     QList<Permission> asked;
     QList<QUrl> origins;
@@ -1475,7 +1484,7 @@ private slots:
         m_site->page(u"/share"_s, "<title>0</title><body style='height:90vh'><script>onclick = () => navigator.mediaDevices.getDisplayMedia({ video: true })"
                                   ".then((s) => { window.s = s; document.title = 'sharing'; }, (e) => { document.title = e.name; })</script>" + InputProbe);
         const Shown view(makeView());
-        const auto picker = [&] { return view.window.findChild<QDialog*>(u"screenPicker"_s); };
+        const auto picker = [&] { return view.window.findChild<Box*>(u"screenPicker"_s); };
         const auto shareButton = [&] { return picker()->findChild<QPushButton*>(u"share"_s); };
         const auto screenList = [&] { return picker()->findChild<QListView*>(u"screens"_s); };
         const auto ask = [&]
@@ -1485,16 +1494,20 @@ private slots:
             QTest::mouseClick(inputOf(*view.view), Qt::LeftButton, {}, QPoint(200, 200));
         };
 
-        // Nobody answers: no picker, no capture.
+        // The app says no: no picker, no capture.
         ask();
         QTRY_VERIFY(view->title().endsWith(u"Error"_s));
-        QCOMPARE(m_delegate.asked, QList<Permission> { Permission::ScreenCapture });
+        QCOMPARE(m_delegate.screenOrigins, QList<QUrl> { m_site->url(u"/share"_s) });
         QVERIFY(!picker());
 
-        // Allowed: the picker shows, with nothing chosen, and cancelling it refuses.
-        m_delegate.onPermission = [](WebView&, Permission, const std::function<void(bool)>& answer) { answer(true); };
+        // Or it says who asks: the picker is the only question, with nothing chosen, and cancelling it refuses.
+        m_delegate.asker = u"Requested by somebody."_s;
         ask();
         QTRY_VERIFY(picker());
+        QVERIFY(m_delegate.asked.isEmpty());
+        QCOMPARE(picker()->text(), u"alpha wants to share your screen"_s);
+        QVERIFY(picker()->detail().startsWith(m_delegate.asker));
+        QCOMPARE(picker()->defaultButton()->text(), u"Don't share"_s);
         QTest::qWait(500); // Time for the sources to arrive.
         QVERIFY(!shareButton()->isEnabled());
         const bool hasScreen = screenList()->model()->rowCount() > 0;
@@ -1517,9 +1530,11 @@ private slots:
         screens->setCurrentIndex(screens->model()->index(0, 0));
         auto* share = shareButton();
         QVERIFY(share->isEnabled());
+        QCOMPARE(m_delegate.screensChosen, 0);
         share->click();
         EXPECT_TITLE(view, u"sharing"_s);
         QCOMPARE(guestState(*view.view).captures, 1);
+        QCOMPARE(m_delegate.screensChosen, 1);
     }
 
     void screenShareSaysWhatIsMissing()
@@ -1541,7 +1556,7 @@ private slots:
         QTRY_VERIFY2(view->title().endsWith(u"Error#1"_s), qPrintable(view->title()));
         QCOMPARE(boxes().size(), 1);
         QVERIFY(boxes().first()->detail().contains(u"PipeWire"_s));
-        QVERIFY(m_delegate.asked.isEmpty()); // A yes would be of no use.
+        QVERIFY(m_delegate.screenOrigins.isEmpty()); // A yes would be of no use.
         QVERIFY(!view.window.findChild<QDialog*>(u"screenPicker"_s));
         view->load(m_site->url(u"/share#2"_s)); // The page cannot pile them up.
         QTRY_VERIFY2(view->title().endsWith(u"Error#2"_s), qPrintable(view->title()));
@@ -4027,17 +4042,21 @@ private slots:
         m_site->page(u"/ask"_s, "<title>0</title><script>navigator.mediaDevices." + call + ".catch(() => {})</script>");
         std::function<void(bool)> kept;
         m_delegate.onPermission = [&](WebView&, Permission, std::function<void(bool)> answer) { kept = std::move(answer); };
+        m_delegate.asker = u"Requested by somebody."_s;
         auto view = std::make_unique<Shown>(makeView(u"open-question"_s));
         LOAD(*view, m_site->url(u"/ask"_s));
-        QTRY_VERIFY(kept);
+        QPointer<Box> picker;                               // It holds the engine's own question.
+        QTRY_VERIFY(kept || (picker = view->window.findChild<Box*>(u"screenPicker"_s)));
+        QCOMPARE(bool(picker), call.contains("Display"));
         view.reset();
+        QVERIFY(!picker);
         if (withEngine)
         {
             m_engine->releaseProfile(u"open-question"_s);
             QTRY_COMPARE(liveProfiles(), 0);
             m_engine.reset();
         }
-        kept(true); // The app may answer late,
+        if (kept) { kept(true); } // The app may answer late,
         kept = nullptr; // and it lets go of the question only now. The engine crashes here when anything of it is still in there.
         QTest::qWait(100);
         if (withEngine) { QVERIFY(startEngine()); }
@@ -4169,7 +4188,7 @@ private slots:
             interrupter.act = nullptr;
         }
         QVERIFY(interrupter.hits > 0);
-        QVERIFY(m_delegate.asked.isEmpty());
+        QVERIFY(m_delegate.screenOrigins.isEmpty());
     }
 
     void nothingIsLeftBehind()

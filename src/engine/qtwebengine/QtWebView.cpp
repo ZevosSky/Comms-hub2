@@ -763,7 +763,7 @@ void QtWebView::handleScreenShare(const QWebEngineDesktopMediaRequest& request)
     // The engine does not say which frame asks. A foreign frame can only ask when the page has handed it this right, so
     // the page's own address is the one to name.
     const QUrl origin = url();
-    if (!url::isWeb(origin) || !m_screenShares.take(QString(), m_clock.elapsed()))
+    if (!url::isWeb(origin) || ScreenPicker::isOpenIn(*m_live->container().window()) || !m_screenShares.take(QString(), m_clock.elapsed()))
     {
         request.cancel();
         return;
@@ -774,19 +774,22 @@ void QtWebView::handleScreenShare(const QWebEngineDesktopMediaRequest& request)
         if (m_live->isOnScreen()) { explainMissingPipeWire(m_live->container(), m_live->serviceName()); }
         return;
     }
-    ask(origin, Permission::ScreenCapture, [this, request, origin](bool allow)
+    const QString asker = m_delegate.screenAsker(*this, origin);
+    if (asker.isEmpty())
     {
-        if (!allow || ScreenPicker::isOpenIn(*m_live->container().window()))
-        {
-            request.cancel();
-            return;
-        }
-        auto* picker = new ScreenPicker(request, m_live->serviceName(), url::originOf(origin), m_live->container()); // Deletes itself.
-        connect(picker, &ScreenPicker::handingOver, m_async.get(), [this](bool now) { setHandingOver(now); });
-        connect(this, &WebView::navigationCommitted, picker, &QDialog::reject);
-        connect(this, &WebView::rendererGone, picker, &QDialog::reject);
-        picker->show();
+        request.cancel();
+        return;
+    }
+    m_live->leaveFullScreen();                              // The box belongs to the window behind it.
+    auto* picker = new ScreenPicker(request, m_live->serviceName(), asker, m_live->container()); // Deletes itself.
+    connect(picker, &ScreenPicker::handingOver, m_async.get(), [this](bool now)
+    {
+        setHandingOver(now);
+        if (!now) { m_delegate.screenChosen(*this); }
     });
+    connect(this, &WebView::navigationCommitted, picker, &QDialog::reject);
+    connect(this, &WebView::rendererGone, picker, &QDialog::reject);
+    picker->show();
 }
 
 } // namespace hub

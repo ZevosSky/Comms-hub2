@@ -9,6 +9,7 @@
  */
 #pragma once
 
+#include "app/PermissionBroker.h"
 #include "app/PopupGate.h"
 #include "core/NotificationPolicy.h"
 #include "core/ServiceManager.h"
@@ -43,7 +44,6 @@ class MemoryStats;
 class MemoryWatch;
 class Notifier;
 class PaceKeeper;
-class PermissionBroker;
 class Prompts;
 class ScreenWatch;
 class TaskbarBadge;
@@ -135,6 +135,8 @@ public:
     // WebViewDelegate
     void newWindow(WebView& source, std::shared_ptr<NewWindowRequest> request) override;
     void permission(WebView& source, const QUrl& origin, Permission permission, std::function<void(bool)> answer) override;
+    QString screenAsker(WebView& source, const QUrl& origin) override;
+    void screenChosen(WebView& source) override;
     void notification(WebView& source, WebNotification notification) override;
     void externalLink(WebView& source, const QUrl& url, bool userInitiated) override;
     bool allowNavigation(WebView& source, const QUrl& url, bool userInitiated) override;
@@ -286,6 +288,7 @@ private:
     void showFoldedToasts();
     void openLink(const QUrl& url, const QString& source, const QString& appName, bool clicked = true);
     void refuseUnasked(const WebView& source, const Service& owner, const QUrl& url);
+    std::optional<PermissionBroker::Request> requestOf(WebView& source, const QUrl& origin, Permission permission);
     void onQuestionRefused(const QString& id, const QWidget* window);
 
     // Popups

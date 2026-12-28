@@ -414,9 +414,26 @@ void HubApp::externalLink(WebView& source, const QUrl& url, bool userInitiated)
 
 void HubApp::permission(WebView& source, const QUrl& origin, Permission permission, std::function<void(bool)> answer)
 {
+    if (const auto request = requestOf(source, origin, permission)) { m_permissions->request(*request, std::move(answer)); }
+    else { answer(false); }
+}
+
+QString HubApp::screenAsker(WebView& source, const QUrl& origin)
+{
+    const auto request = requestOf(source, origin, Permission::ScreenCapture);
+    return request ? m_permissions->screenAsker(*request) : QString();
+}
+
+void HubApp::screenChosen(WebView& source)
+{
+    m_manager->protectCapture(serviceIdFor(source));
+}
+
+std::optional<PermissionBroker::Request> HubApp::requestOf(WebView& source, const QUrl& origin, Permission permission)
+{
     const QString id = serviceIdFor(source);
     const Service* owner = service(id);
-    if (m_closing || !owner || !owner->enabled) { answer(false); return; }
+    if (m_closing || !owner || !owner->enabled) { return std::nullopt; }
     const Popup* popup = popupFor(source);
     PermissionBroker::Request request;
     request.serviceId = id;
@@ -427,7 +444,7 @@ void HubApp::permission(WebView& source, const QUrl& origin, Permission permissi
     request.owned = isOwnSite(origin, *owner);
     request.onScreen = isOnScreen(source);
     request.permission = permission;
-    m_permissions->request(request, std::move(answer));
+    return request;
 }
 
 void HubApp::onQuestionRefused(const QString& id, const QWidget* window)

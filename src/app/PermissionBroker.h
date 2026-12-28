@@ -55,6 +55,8 @@ public:
 
     /** Answers now or after a question; `answer` never runs once the page is gone. */
     void request(const Request& request, std::function<void(bool)> answer);
+    /** For WebViewDelegate::screenAsker(): the same rules, but the question is another's. */
+    QString screenAsker(const Request& request);
     void forget(const QString& serviceId);
 
 signals:
@@ -68,6 +70,7 @@ private:
         QPointer<WebView> page;
         std::function<void(bool)> answer;
     };
+    PermissionVerdict judge(const Request& request, const QString& origin) const;
     void finish(const QString& id, const Request& request, bool allow, bool remember);
 
     ConfigStore& m_config;

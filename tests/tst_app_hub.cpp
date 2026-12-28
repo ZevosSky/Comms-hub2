@@ -775,6 +775,7 @@ private slots:
     void remembersABlock();
     void withdrawsQuestionsOnNavigation();
     void alwaysAsksForTheScreen();
+    void theScreenPickerKeepsTheRules();
     void backgroundAppsCannotAsk();
     void popupsAskOnlyWithTheirApp();
     void setsUpUploadedIcons();
@@ -3140,11 +3141,42 @@ void TestAppHub::alwaysAsksForTheScreen()
         QTRY_COMPARE(openQuestions().size(), 1);
         QVERIFY(!openQuestions().first()->checkBox());
         QVERIFY(openQuestions().first()->detail().contains("or by a page inside it"_L1));
+        QVERIFY(openQuestions().first()->detail().contains("Next you choose"_L1)); // In Edge's own picker.
         QCOMPARE(openQuestions().first()->defaultButton()->text(), u"Don't share"_s);
-        QVERIFY(press(u"Share"_s));
+        QVERIFY(press(u"Choose…"_s));
         QCOMPARE(hub.lastAnswer(), std::optional(true));
         QTRY_COMPARE(openQuestions().size(), 0);
     }
+}
+
+/** Where our own picker asks, it comes up by the same rules, and nothing else asks besides. */
+void TestAppHub::theScreenPickerKeepsTheRules()
+{
+    Fixture hub;
+    const QUrl other(u"https://meet.example.org/call"_s);
+    // An old answer, from a file that somebody has edited, changes nothing.
+    hub.app->config().update([&](HubConfig& config) { config.permissions[u"one"_s][u"https://meet.example.org"_s] = { { u"screen"_s, true }, { u"camera"_s, true } }; });
+    const auto asker = [&](const QString& id, const QUrl& origin) { return hub.app->screenAsker(*hub.page(id), origin); };
+    QVERIFY(asker(u"one"_s, OneHome).startsWith(u"Requested by the page at https://one.example.com, or by a page inside it."_s));
+    QCOMPARE(asker(u"one"_s, other), u"Requested by https://meet.example.org, which is not part of this app's own site."_s);
+    QVERIFY(asker(u"one"_s, QUrl(u"data:text/html,x"_s)).isEmpty());
+    QCOMPARE(openQuestions().size(), 0);
+    QVERIFY(!asker(u"one"_s, OneHome).isEmpty());
+    QVERIFY(asker(u"one"_s, OneHome).isEmpty());            // Three within a minute, and no more.
+    // Only for whoever looks at the app, and a refusal for that does not count.
+    const QUrl twoHome(u"https://two.example.com/"_s);
+    hub.app->selectService(u"two"_s);
+    QTRY_VERIFY(hub.page(u"two"_s));
+    hub.app->selectService(u"one"_s);
+    for (int time = 0; time < 4; ++time) { QVERIFY(asker(u"two"_s, twoHome).isEmpty()); }
+    hub.app->selectService(u"two"_s);
+    for (int time = 0; time < 3; ++time) { QVERIFY(!asker(u"two"_s, twoHome).isEmpty()); }
+
+    // An app that shares stays awake, and one that has only asked does not.
+    const auto heldBy = [&hub] { return hub.app->services().state(u"one"_s).protection; };
+    QCOMPARE(heldBy(), Protection::None);
+    hub.app->screenChosen(*hub.page(u"one"_s));
+    QCOMPARE(heldBy(), Protection::Capture);
 }
 
 void TestAppHub::backgroundAppsCannotAsk()

@@ -21,6 +21,7 @@
 #include "app/Prompts.h"
 #include "app/SingleInstance.h"
 #include "app/UpdateChecker.h"
+#include "app/WakeWatcher.h"
 #include "boxes/Box.h"
 #include "core/ConfigStore.h"
 #include "platform/VirtualDesktop.h"
@@ -44,6 +45,7 @@
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QMenu>
+#include <QNetworkInformation>
 #include <QProcess>
 #include <QPushButton>
 #include <QScopeGuard>
@@ -72,6 +74,8 @@
 #endif
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
@@ -79,6 +83,7 @@
 #include <memory>
 #include <optional>
 #include <utility>
+#include <vector>
 
 #ifndef Q_OS_WIN
 #include <sys/socket.h>
@@ -699,8 +704,10 @@ private slots:
     void ignoresOtherMessages();
     void survivesStaleSocket();
     void waitsForACopyThatIsEnding();
+    void waitsUntilTheNetworkHasSettled();
     void aLockFromElsewhereStopsNobody_data();
     void aLockFromElsewhereStopsNobody();
+    void severalStartsOnALeftLockFindEachOther();
     void aCopyThatHangsIsNoRunningCopy();
     void aCopyThatHangsCanBeEnded_data();
     void aCopyThatHangsCanBeEnded();
@@ -1332,6 +1339,24 @@ void TestAppHub::waitsForACopyThatIsEnding()
     QCOMPARE(other.claim(300), SingleInstance::Role::Primary);
 }
 
+void TestAppHub::waitsUntilTheNetworkHasSettled()
+{
+    WakeWatcher watcher;
+    QSignalSpy worthwhile(&watcher, &WakeWatcher::retryWorthwhile);
+    QNetworkInformation* const network = QNetworkInformation::instance();
+    if (!network) { QSKIP("This system says nothing about its network."); }
+    for (int i = 0; i < 20; ++i)
+    {
+        emit network->reachabilityChanged(QNetworkInformation::Reachability::Disconnected);
+        emit network->reachabilityChanged(QNetworkInformation::Reachability::Online);
+        QTest::qWait(10);
+    }
+    QCOMPARE(worthwhile.size(), 0);
+    QTRY_COMPARE_WITH_TIMEOUT(worthwhile.size(), 1, 10000);
+    QTest::qWait(100);
+    QCOMPARE(worthwhile.size(), 1);
+}
+
 namespace
 {
 
@@ -1391,6 +1416,37 @@ void TestAppHub::aLockFromElsewhereStopsNobody()
     QCOMPARE(second->objectName(), u"silent"_s);
     QVERIFY(QFile::exists(lockIn(folder)));
 #endif
+}
+
+void TestAppHub::severalStartsOnALeftLockFindEachOther()
+{
+    // As after a power cut, when the login starts the app and the session brings it back. All wait for whoever left the lock,
+    // and the one that takes it first is no copy that hangs.
+    using Role = SingleInstance::Role;
+    constexpr int Starts = 4;
+    for (int round = 0; round < 3; ++round)
+    {
+        QTemporaryDir folder;
+        QVERIFY(writeLock(lockIn(folder), {}));
+        std::array<std::atomic<int>, Starts> roles;
+        for (std::atomic<int>& role : roles) { role = -1; }
+        std::vector<std::unique_ptr<QThread>> starts;
+        for (std::atomic<int>& role : roles)
+        {
+            starts.emplace_back(QThread::create([&]()
+            {
+                SingleInstance instance(folder.path());
+                role = static_cast<int>(instance.claim(500));
+                if (role == static_cast<int>(Role::Primary)) { QEventLoop().exec(); } // Until quit() below.
+            }));
+        }
+        for (const auto& start : starts) { start->start(); }
+        const bool allKnow = QTest::qWaitFor([&]() { return std::ranges::none_of(roles, [](const auto& role) { return role == -1; }); }, 20000);
+        for (const auto& start : starts) { start->quit(); QVERIFY(start->wait(20000)); }
+        QVERIFY(allKnow);
+        QCOMPARE(std::ranges::count_if(roles, [](const auto& role) { return role == static_cast<int>(Role::Primary); }), 1);
+        QCOMPARE(std::ranges::count_if(roles, [](const auto& role) { return role == static_cast<int>(Role::Secondary); }), Starts - 1);
+    }
 }
 
 void TestAppHub::aCopyThatHangsIsNoRunningCopy()

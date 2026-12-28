@@ -55,6 +55,7 @@ private:
     void stopAnswering();
     Answer notifyOwner(const QDeadlineTimer& deadline); ///< One attempt.
     QLockFile::LockError takeLeftLock();
+    QString lockText() const;                           ///< Who the lock file says it belongs to, to notice a change.
     qint64 ownerId() const;                             ///< Its process, or 0 when it can't be ended from here.
 
     QString m_name;

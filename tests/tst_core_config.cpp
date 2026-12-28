@@ -853,6 +853,96 @@ private slots:
         QCOMPARE(store.config(), before);
     }
 
+    void whatWasTakenBackDoesNotReturn_data()
+    {
+        QTest::addColumn<bool>("gone");
+        QTest::newRow("damaged") << false;
+        QTest::newRow("gone") << true;
+    }
+
+    void whatWasTakenBackDoesNotReturn()
+    {
+        QFETCH(bool, gone);
+        QTemporaryDir folder;
+        const QString path = folder.filePath(u"hub-config.json"_s);
+        const QString goodPath = folder.filePath(u"hub-config.good.json"_s);
+        QVERIFY(writeAll(folder.filePath(u"x.png"_s), encoded(plain(8, 8, Qt::red), "PNG")));
+        const QString meet = u"https://meet.example"_s;
+        const QString chat = u"https://chat.example"_s;
+        QString icon;
+        const auto start = [&] { auto store = std::make_unique<ConfigStore>(folder.path(), QString()); store->load(); return store; };
+        const auto spoil = [&] { return gone ? QFile::remove(path) : writeAll(path, "{bad"); };
+        {
+            const auto store = start();
+            icon = store->adoptIcon(folder.filePath(u"x.png"_s), nullptr);
+            store->update([&](HubConfig& config)
+            {
+                config.services.append(customService(u"c1"_s));
+                config.services.append(customService(u"secret"_s));
+                config.services.last().icon = icon;
+                for (const QString& app : { u"c1"_s, u"secret"_s, u"slack"_s })
+                {
+                    config.permissions[app][meet] = { { u"camera"_s, true }, { u"microphone"_s, true } };
+                    config.permissions[app][chat] = { { u"camera"_s, false } };
+                }
+            });
+        }
+        // A good start. Then the user removes an app, resets what one may do, and blocks a site in another.
+        {
+            const auto store = start();
+            QCOMPARE(store->loadProblem(), QString());
+            QVERIFY(readAll(goodPath).contains("secret"));
+            store->update([&](HubConfig& config) { config.settings.closeToTray = true; });
+            QVERIFY(store->flush());
+            QVERIFY(!readAll(goodPath).contains("\"closeToTray\": true")); // For anything else it stays what a start has read.
+            store->update([&](HubConfig& config)
+            {
+                config.services.removeIf([](const Service& service) { return service.id == u"secret"_s; });
+                config.permissions.remove(u"secret"_s);
+            });
+            store->removeUnusedIcons();
+            QVERIFY(!readAll(goodPath).contains("secret"));
+            QVERIFY(!QFile::exists(store->iconsFolder() + u'/' + icon)); // Nothing refers to its picture any more.
+            store->update([&](HubConfig& config) { config.permissions.remove(u"c1"_s); });
+            QVERIFY(store->flush());
+            store->update([&](HubConfig& config) { config.permissions[u"slack"_s][meet][u"microphone"_s] = false; });
+        }
+        QVERIFY(spoil());
+        {
+            const auto store = start();
+            QVERIFY2(store->loadProblem().contains(u"last good start"_s), qPrintable(store->loadProblem()));
+            QVERIFY(find(store->config(), u"c1"_s));
+            QVERIFY(!find(store->config(), u"secret"_s));
+            // A yes is asked for again. A no is a no.
+            const PermissionMemory expected { { u"slack"_s, { { meet, { { u"microphone"_s, false } } }, { chat, { { u"camera"_s, false } } } } } };
+            QCOMPARE(store->config().permissions, expected);
+        }
+
+        // The same when the copy could not be renewed: what it still allows does not count.
+        const QByteArray old = QJsonDocument(QJsonObject { { u"services"_s, QJsonArray { customEntry(u"c1"_s) } },
+            { u"permissions"_s, QJsonObject { { u"c1"_s, QJsonObject { { meet, QJsonObject { { u"camera"_s, u"allow"_s } } }, { chat, QJsonObject { { u"camera"_s, u"block"_s } } } } } } } }).toJson();
+        QVERIFY(writeAll(goodPath, old));
+        QVERIFY(spoil());
+        const auto store = start();
+        QCOMPARE(store->config().permissions, (PermissionMemory { { u"c1"_s, { { chat, { { u"camera"_s, false } } } } } }));
+    }
+
+    void anInterruptedWriteLeavesNothing()
+    {
+        QTemporaryDir folder;
+        { ConfigStore store(folder.path(), QString()); store.load(); }
+        const QStringList left { u"hub-config.json.CRDWXg"_s, u"hub-config.good.json.aBcdef"_s, u"hub-config.v12.json.xyzABC"_s };
+        const QStringList kept { u"hub-config.json.backup"_s, u"hub-config.json.Backup"_s, u"hub-config.json.BACKUP"_s, u"hub-config.json.CRDWXg2"_s,
+                                 u"my-hub-config.json.CRDWXg"_s, u"hub-config.corrupt-20260101-000000-000.json"_s };
+        for (const QString& name : left + kept) { QVERIFY(writeAll(folder.filePath(name), "{}")); }
+        ConfigStore store(folder.path(), QString());
+        store.load();
+        QCOMPARE(store.loadProblem(), QString());
+        for (const QString& name : left) { QVERIFY2(!QFile::exists(folder.filePath(name)), qPrintable(name)); }
+        for (const QString& name : kept) { QVERIFY2(QFile::exists(folder.filePath(name)), qPrintable(name)); }
+        QVERIFY(QFile::exists(folder.filePath(u"hub-config.json"_s)) && QFile::exists(folder.filePath(u"hub-config.good.json"_s)));
+    }
+
     void aDamagedGoodCopyIsNotTheEnd()
     {
         QTemporaryDir folder;

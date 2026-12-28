@@ -73,6 +73,7 @@ private:
     Import importElectron();
     void adopt(const QJsonObject& json);
     void saveSoon();
+    void noteGoodIcons();
 
     QString m_folder;
     QString m_electronFolder;
@@ -81,6 +82,7 @@ private:
     QSet<QString> m_goodIcons;                          ///< Pictures the good copy refers to. They stay until the next start.
     QTimer m_saveTimer;
     bool m_dirty = false;
+    bool m_goodIsOld = false;                           ///< The good copy still has something that the user has taken back.
     bool m_imported = false;
     bool m_importPending = false;                       ///< The old settings could not be read. Saved, so that every start tries again.
     bool m_keepFile = false;                            ///< A settings file exists but could not be read: never overwrite it.

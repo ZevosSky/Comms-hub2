@@ -38,6 +38,8 @@ namespace
 constexpr std::array<qint64, 7> NetworkRetryDelaysMs { 5'000, 15'000, 30'000, 60'000, 120'000, 300'000, 600'000 };
 /** The same for any other reason: a wrong clock, a network that wants a sign-in, a server that starts over. */
 constexpr qint64 OtherRetryDelayMs = 600'000;
+/** Between two rounds of retryFailed(), for a network that comes and goes. */
+constexpr qint64 RetryAgainMs = 30'000;
 /** Delay before each automatic restart of a crashed page. Further crashes inside the window need a manual reload. */
 constexpr std::array<qint64, 3> CrashRecoveryDelaysMs { 2'000, 15'000, 60'000 };
 constexpr qint64 CrashWindowMs = 30 * 60'000;
@@ -126,6 +128,7 @@ struct ServiceManager::Entry
 
     std::optional<qint64> sleepAt;    ///< When the page is asked whether it may sleep.
     std::optional<qint64> retryAt;
+    qint64 hurryFrom = 0;             ///< retryFailed() does not try the page again before this.
     std::optional<qint64> answerBy;
 
     ServiceState announced;
@@ -386,7 +389,8 @@ struct ServiceManager::Private
         if (entry.view)
         {
             clearFailure(entry);
-            entry.navigation = entry.committed ? Entry::Navigation::Reload : Entry::Navigation::Load;
+            // Never a reload: that would send a form again, such as a payment, and nobody has asked for it.
+            entry.navigation = Entry::Navigation::Load;
         }
         else if (wantsLoaded(entry))
         {
@@ -1023,12 +1027,20 @@ bool ServiceManager::sleep(const QString& id, bool force)
 
 void ServiceManager::retryFailed()
 {
+    const qint64 now = d->clock();
     for (const auto& item : m_entries)
     {
+        Entry& entry = *item.second;
         // Only pages that could not be loaded. One that keeps crashing has none, and waits for the user.
-        if (item.second->failure == Entry::Failure::None || !item.second->view) { continue; }
-        item.second->retryAttempt = 0;
-        d->retry(*item.second);
+        if (entry.failure == Entry::Failure::None || !entry.view) { continue; }
+        if (now >= entry.hurryFrom)
+        {
+            entry.retryAttempt = 0;
+            d->retry(entry);
+        }
+        else if (!entry.retryAt || *entry.retryAt > entry.hurryFrom) { entry.retryAt = entry.hurryFrom; }
+        else { continue; } // It is tried again soon enough.
+        entry.hurryFrom = std::max(now, entry.hurryFrom) + RetryAgainMs;
     }
     d->settle();
 }

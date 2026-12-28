@@ -50,7 +50,14 @@ public:
     const QList<LivePage*>& pages() const { return m_pages; }
 
     bool isDownloading() const { return m_downloads > 0; }
+    /** How long a download whose line was cut may stand still. Wi-Fi takes its time after the lid was opened. Shorter in tests. */
+    static inline int downloadPatienceMs = 60000;
     void cancelDownloads();
+
+    /** A page that is being printed keeps this profile until that is done, also when its window has closed. */
+    bool isPrinting() const { return m_prints > 0; }
+    void printStarted() { ++m_prints; }
+    void printEnded() { --m_prints; }
 
 signals:
     void downloadsFinished(); ///< The last running download ended.
@@ -69,6 +76,7 @@ private:
     std::unique_ptr<QObject> m_notices; ///< Parent of the notifications a click can still reach, oldest first.
     QList<LivePage*> m_pages;           ///< Not owned. Each removes itself.
     int m_downloads = 0;
+    int m_prints = 0;
 };
 
 } // namespace hub

@@ -36,6 +36,8 @@ namespace
 
 /** Delay before each automatic reload of a page that failed for network reasons. The last one repeats. */
 constexpr std::array<qint64, 7> NetworkRetryDelaysMs { 5'000, 15'000, 30'000, 60'000, 120'000, 300'000, 600'000 };
+/** The same for any other reason: a wrong clock, a network that wants a sign-in, a server that starts over. */
+constexpr qint64 OtherRetryDelayMs = 600'000;
 /** Delay before each automatic restart of a crashed page. Further crashes inside the window need a manual reload. */
 constexpr std::array<qint64, 3> CrashRecoveryDelaysMs { 2'000, 15'000, 60'000 };
 constexpr qint64 CrashWindowMs = 30 * 60'000;
@@ -51,6 +53,8 @@ constexpr qint64 SignedOutGraceMs = 2 * 60'000;
 constexpr int AnswerTimeoutMs = 3'000;
 /** Backstop on top of the view's own timeout: even a view that breaks its promise to call back cannot stay for ever. */
 constexpr qint64 AnswerBackstopMs = 2'000;
+/** A page that says nothing for this long after "Reload" hangs. It would never let go of itself, so it is replaced. */
+constexpr int HangMs = 2'000;
 
 constexpr qint64 DefaultIdleMs = 10 * 60'000;
 constexpr int NestedLoopRecheckMs = 250;
@@ -76,9 +80,11 @@ struct ServiceManager::Entry
     bool createDue = false;
     bool zoomDue = false;
     bool askDue = false;
+    bool checkDue = false;            ///< Before a reload: whether the page still answers.
     Navigation navigation = Navigation::None;
     std::optional<bool> toldBackground;
 
+    bool locked = false;              ///< No page may open, see lock().
     bool visited = false;
     bool loading = false;
     bool blank = true;                ///< The current view has nothing to look at: no document yet, or it could not be loaded.
@@ -94,6 +100,7 @@ struct ServiceManager::Entry
     std::optional<qint64> signedOutAt; ///< Since when the page has been a sign-in page. Kept while the app sleeps.
 
     Failure failure = Failure::None;
+    LoadFailure reason = LoadFailure::Other; ///< Of a page that could not be loaded.
     QString error;
     int retryAttempt = 0;
     QList<qint64> crashes;
@@ -108,6 +115,7 @@ struct ServiceManager::Entry
     quint64 question = 0;
     bool questionManual = false;
     bool questionForced = false;
+    quint64 check = 0;                ///< Names the one of a reload. 0: none is on its way, or a new document was faster.
 
     qint64 inactiveSince = 0;
     std::optional<qint64> askedAt;    ///< The page had a reason to stay awake then; it gets another idle period.
@@ -208,6 +216,8 @@ struct ServiceManager::Private
         state.protection = protectionOf(entry);
         state.error = entry.error;
         state.offline = entry.failure == Entry::Failure::Network;
+        state.reason = entry.reason;
+        state.givenUp = entry.failure != Entry::Failure::None && !entry.retryAt;
         state.manuallySlept = entry.manuallySlept;
         state.signedOut = entry.signedOutAt && !entry.loading;
         state.hasView = entry.view != nullptr;
@@ -233,6 +243,7 @@ struct ServiceManager::Private
     void clearFailure(Entry& entry)
     {
         entry.failure = Entry::Failure::None;
+        entry.reason = LoadFailure::Other;
         entry.error.clear();
         entry.retryAt.reset();
     }
@@ -240,6 +251,7 @@ struct ServiceManager::Private
     void fail(Entry& entry, Entry::Failure kind, const QString& message)
     {
         entry.failure = kind;
+        entry.reason = LoadFailure::Other;
         entry.error = message.isEmpty() ? u"The page could not be loaded."_s : message;
     }
 
@@ -299,6 +311,8 @@ struct ServiceManager::Private
         entry.serial = 0;
         entry.createDue = false;
         entry.zoomDue = false;
+        entry.checkDue = false;
+        entry.check = 0;
         entry.navigation = Entry::Navigation::None;
         entry.toldBackground.reset();
         entry.loading = false;
@@ -341,7 +355,7 @@ struct ServiceManager::Private
 
     void ensure(Entry& entry)
     {
-        if (!entry.service.enabled || entry.serial != 0) { return; }
+        if (!entry.service.enabled || entry.serial != 0 || entry.locked) { return; }
         entry.woken = entry.visited && entry.failure == Entry::Failure::None;
         clearFailure(entry);
         if (!url::isWeb(entry.lastUrl)) { entry.lastUrl = entry.service.url; }
@@ -352,6 +366,17 @@ struct ServiceManager::Private
         }
         entry.serial = ++lastSerial;
         entry.createDue = true;
+    }
+
+    /** A page that hangs keeps the reload from getting anywhere, so the app gets another one. */
+    void checked(Entry& entry, const GuestState& guest, qint64 waited)
+    {
+        entry.check = 0;
+        // One without our script, such as a PDF, has nothing to say either, but says so at once.
+        if (guest.answered || waited < HangMs / 2) { return; }
+        closePage(entry);
+        ensure(entry);
+        entry.woken = false; // Not that the user would know of.
     }
 
     void retry(Entry& entry)
@@ -380,7 +405,6 @@ struct ServiceManager::Private
         forgetAnswers(entry);
         cancelQuestion(entry);
         if (entry.failure == Entry::Failure::None) { return; }
-        if (entry.view && entry.failure != Entry::Failure::Network) { return; }
         entry.retryAttempt = 0;
         entry.crashes.clear();
         retry(entry);
@@ -485,6 +509,7 @@ struct ServiceManager::Private
             clearFailure(entry);
         }
         entry.zoomDue = true;
+        entry.check = 0;
 
         // A page that never answers cannot start over by reloading itself.
         if (!entry.unanswered) { entry.askedAt.reset(); }
@@ -500,9 +525,9 @@ struct ServiceManager::Private
     {
         const bool network = kind == LoadFailure::Network;
         fail(entry, network ? Entry::Failure::Network : Entry::Failure::Load, message);
+        entry.reason = kind;
         entry.blank = true;
-        entry.retryAt.reset();
-        if (!network) { return; }
+        if (!network) { entry.retryAt = clock() + OtherRetryDelayMs; return; }
         const auto attempt = std::min<std::size_t>(static_cast<std::size_t>(entry.retryAttempt), NetworkRetryDelaysMs.size() - 1);
         entry.retryAt = clock() + NetworkRetryDelaysMs[attempt];
         entry.retryAttempt = static_cast<int>(attempt) + 1;
@@ -650,6 +675,22 @@ struct ServiceManager::Private
         {
             entry.zoomDue = false;
             view.setZoom(safeZoom(entry.service.zoom));
+            return true;
+        }
+        if (entry.checkDue)
+        {
+            // Asked first: a page that is well answers at once, however long its server then takes.
+            entry.checkDue = false;
+            entry.check = ++lastSerial;
+            view.queryGuestState(false, HangMs,
+                [manager = QPointer<ServiceManager>(q), id = entry.service.id, check = entry.check, asked = clock()](const GuestState& guest)
+                {
+                    if (!manager || manager->d->shutDown) { return; }
+                    Entry* const current = manager->d->find(id);
+                    if (!current || current->check != check) { return; }
+                    manager->d->checked(*current, guest, manager->d->clock() - asked);
+                    manager->d->settle();
+                });
             return true;
         }
         const QUrl target = entry.lastUrl;
@@ -945,7 +986,11 @@ void ServiceManager::reload(const QString& id, bool bypassCache)
     entry->crashes.clear();
     if (!entry->view) { d->ensure(*entry); }
     else if (!entry->committed) { entry->navigation = Entry::Navigation::Load; }
-    else { entry->navigation = bypassCache ? Entry::Navigation::HardReload : Entry::Navigation::Reload; }
+    else
+    {
+        entry->navigation = bypassCache ? Entry::Navigation::HardReload : Entry::Navigation::Reload;
+        entry->checkDue = entry->check == 0; // Pressing it again and again must not buy a page that hangs more time.
+    }
     d->settle();
 }
 
@@ -980,7 +1025,8 @@ void ServiceManager::retryFailed()
 {
     for (const auto& item : m_entries)
     {
-        if (item.second->failure != Entry::Failure::Network) { continue; }
+        // Only pages that could not be loaded. One that keeps crashing has none, and waits for the user.
+        if (item.second->failure == Entry::Failure::None || !item.second->view) { continue; }
         item.second->retryAttempt = 0;
         d->retry(*item.second);
     }
@@ -1013,6 +1059,40 @@ bool ServiceManager::reopenPages(const std::function<void()>& between)
     }
     d->settle();
     return true;
+}
+
+void ServiceManager::lock(const QStringList& ids)
+{
+    for (const QString& id : ids)
+    {
+        Entry* const entry = d->find(id);
+        if (!entry) { continue; }
+        d->clearFailure(*entry);
+        d->dropView(*entry);
+        entry->locked = true;
+        // As after a start. Nothing that belonged to the old sign-in is worth coming back to.
+        entry->visited = false;
+        entry->manuallySlept = false;
+        entry->lastUrl = entry->service.url;
+        entry->landing.clear();
+        entry->startedOver = false;
+        entry->signedOutAt.reset();
+        entry->retryAttempt = 0;
+        entry->crashes.clear();
+    }
+    d->settle();
+}
+
+void ServiceManager::unlock(const QStringList& ids)
+{
+    for (const QString& id : ids)
+    {
+        Entry* const entry = d->find(id);
+        if (!entry) { continue; }
+        entry->locked = false;
+        if (d->wantsLoaded(*entry)) { d->ensure(*entry); }
+    }
+    d->settle();
 }
 
 void ServiceManager::protectCapture(const QString& id)

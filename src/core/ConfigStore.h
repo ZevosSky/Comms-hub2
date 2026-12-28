@@ -10,6 +10,7 @@
 
 #include <QJsonObject>
 #include <QObject>
+#include <QSet>
 #include <QTimer>
 
 #include <functional>
@@ -45,7 +46,7 @@ class ConfigStore : public QObject
     Q_OBJECT
 
 public:
-    /** `folder` holds hub-config.json and icons/. `electronFolder` may be empty; it is only ever read. */
+    /** `folder` holds hub-config.json, copies of it and icons/. `electronFolder` may be empty; it is only ever read. */
     ConfigStore(QString folder, QString electronFolder, QObject* parent = nullptr);
     ~ConfigStore() override;                            ///< Flushes.
 
@@ -70,11 +71,14 @@ signals:
 private:
     enum class Import { Missing, Unreadable, Done };
     Import importElectron();
+    void adopt(const QJsonObject& json);
+    void saveSoon();
 
     QString m_folder;
     QString m_electronFolder;
     QString m_problem;
     HubConfig m_config;
+    QSet<QString> m_goodIcons;                          ///< Pictures the good copy refers to. They stay until the next start.
     QTimer m_saveTimer;
     bool m_dirty = false;
     bool m_imported = false;

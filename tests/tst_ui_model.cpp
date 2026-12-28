@@ -198,7 +198,7 @@ private slots:
         QCOMPARE(groupsOf(content.sections[0]).join(u' '), QStringLiteral("app.head app.commands app.background app.page"));
         QCOMPARE(idsOf(content.findGroup(QStringLiteral("app.commands"))).join(u' '), QStringLiteral("app.reload app.edit app.browser app.away"));
         QCOMPARE(idsOf(content.findGroup(QStringLiteral("app.background"))).join(u' '), QStringLiteral("app.popups app.unread app.awake app.test"));
-        QCOMPARE(idsOf(content.findGroup(QStringLiteral("app.page"))).join(u' '), QStringLiteral("app.zoom app.place"));
+        QCOMPARE(idsOf(content.findGroup(QStringLiteral("app.page"))).join(u' '), QStringLiteral("app.zoom app.place app.clear"));
         QCOMPARE(groupsOf(content.sections[1]).join(u' '), QStringLiteral("apps.awake apps.asleep apps.unopened"));
         QCOMPARE(content.sections[1].total, QStringLiteral("794"));
         QCOMPARE(content.sections[1].unit, QStringLiteral("MB in use"));
@@ -445,6 +445,7 @@ private slots:
         QCOMPARE(act("app.zoom", reset), QStringLiteral("zoom gmail 1"));
         QCOMPARE(act("app.place", more), QStringLiteral("reorder discord,gmail,messenger,slack,teams,app-1,app-2"));
         QCOMPARE(act("app.place", less), QStringLiteral("reorder gmail,discord,messenger,slack,teams,app-1,app-2"));
+        QCOMPARE(act("app.clear", command), QStringLiteral("clearData gmail"));
         QCOMPARE(act("apps.slack", command), QStringLiteral("sleep slack"));
         QCOMPARE(act("apps.teams", itself), QStringLiteral("select teams"));
         QCOMPARE(act("apps.messenger", command), QStringLiteral("enable messenger 1"));
@@ -467,11 +468,11 @@ private slots:
         QCOMPARE(act("settings.titleBar", itself), QStringLiteral("settings"));
         QVERIFY(app.snapshot.settings.systemTitleBar);
 
-        // Hidden apps are not kept awake.
+        // One step, because the application may ask first: whoever says no keeps the app as it is, awake included.
         app.setKeepAlive(QStringLiteral("slack"), true);
         app.calls.clear();
         QVERIFY(panel::perform({ panel::Verb::Hide, QStringLiteral("slack") }, app.snapshot, app));
-        QCOMPARE(app.calls.join(u'|'), QStringLiteral("keepAlive slack 0|enable slack 0"));
+        QCOMPARE(app.calls.join(u'|'), QStringLiteral("enable slack 0"));
         // An app that is gone by now.
         app.calls.clear();
         panel::perform({ panel::Verb::Zoom, QStringLiteral("gone"), 1 }, app.snapshot, app);

@@ -194,7 +194,7 @@ View::View(std::shared_ptr<Runtime> runtime, QString profile, const Service& ser
     m_mediaTimer.setInterval(MediaRequestsMs);
     connect(&m_mediaTimer, &QTimer::timeout, this, &View::askMediaRequests);
     connect(&m_downloads, &DownloadList::finished, this,
-            [this](const QString& path, bool ok) { m_delegate.downloadFinished(*this, path, ok); });
+            [this](const QString& path, bool ok, DownloadProblem problem) { m_delegate.downloadFinished(*this, path, ok, problem); });
     connect(m_runtime.get(), &Runtime::environmentReady, this, [this]
     {
         if (m_stage == Stage::Waiting) { createController(); }
@@ -835,6 +835,7 @@ void View::onNavigationStarting(ICoreWebView2NavigationStartingEventArgs* borrow
     m_navigation = id;
     m_navigationUrl = target;
     m_becameDownload = false;
+    m_isErrorPage = false;
     setLoading(true);
 }
 
@@ -892,7 +893,8 @@ void View::onContentLoading(ICoreWebView2ContentLoadingEventArgs* args)
     m_documentAge.start();
     m_findText.clear();
     m_frames.documentReplaced();
-    if (readFlag(args, &ICoreWebView2ContentLoadingEventArgs::get_IsErrorPage)) { return; }
+    m_isErrorPage = readFlag(args, &ICoreWebView2ContentLoadingEventArgs::get_IsErrorPage);
+    if (m_isErrorPage) { return; }
     m_failedUrl.clear();
     m_ground->setCommitted();
     const QPointer<View> self(this);
@@ -913,14 +915,16 @@ void View::onNavigationCompleted(ICoreWebView2NavigationCompletedEventArgs* args
     if (self && failure) { emit loadFailed(failure->kind, failure->message); }
 }
 
-std::optional<View::Failure> View::failureOf(ICoreWebView2NavigationCompletedEventArgs* args)
+std::optional<View::Failure> View::failureOf(ICoreWebView2NavigationCompletedEventArgs* args) const
 {
     if (readFlag(args, &ICoreWebView2NavigationCompletedEventArgs::get_IsSuccess)) { return std::nullopt; }
-    // The server answered, if only with its own error page. That page is on screen, so nothing failed to load.
+    // The server answered, if only with its own error page. That page is on screen, so nothing failed to load. Without one it
+    // sent only the number.
     const auto details = queryAs<ICoreWebView2NavigationCompletedEventArgs2>(args);
     const int http = readValue(details.get(), &ICoreWebView2NavigationCompletedEventArgs2::get_HttpStatusCode, 0);
     const auto status = readValue(args, &ICoreWebView2NavigationCompletedEventArgs::get_WebErrorStatus,
                                   COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN);
+    if (http >= 400 && m_isErrorPage) { return Failure { LoadFailure::Other, u"The site answered with error %1 and nothing else."_s.arg(http) }; }
     if (http >= 400 || (http > 0 && status == COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN)) { return std::nullopt; }
     switch (status)
     {
@@ -955,9 +959,9 @@ std::optional<View::Failure> View::failureOf(ICoreWebView2NavigationCompletedEve
     case COREWEBVIEW2_WEB_ERROR_STATUS_VALID_AUTHENTICATION_CREDENTIALS_REQUIRED:
         return Failure { LoadFailure::Other, u"The site asks for a browser password, which Comms Hub does not send."_s };
     case COREWEBVIEW2_WEB_ERROR_STATUS_REDIRECT_FAILED:
-        return Failure { LoadFailure::Other, u"The site redirected too often."_s };
-    default:
-        return Failure { LoadFailure::Other, u"The page could not be loaded."_s };
+        return Failure { LoadFailure::Redirects, u"The site redirected too often."_s };
+    default: // Edge has no name for it. What is left is nearly always a connection that broke off.
+        return Failure { LoadFailure::Network, u"The page could not be loaded."_s };
     }
 }
 
@@ -1300,6 +1304,16 @@ void View::find(const QString& text, bool forward)
     m_findText = wanted;
     const auto started = makeCallback<ICoreWebView2FindStartCompletedHandler>(m_scope, [this](HRESULT) { onFindChanged(); });
     m_find->Start(options.get(), started.get());
+}
+
+void View::pressFind()
+{
+    if (m_stage != Stage::Ready) { return; }
+    // Not a key of the keyboard, so it does not come by onKey().
+    constexpr LPCWSTR Down = L"{\"type\":\"rawKeyDown\",\"modifiers\":2,\"windowsVirtualKeyCode\":70,\"code\":\"KeyF\",\"key\":\"f\"}";
+    constexpr LPCWSTR Up = L"{\"type\":\"keyUp\",\"modifiers\":2,\"windowsVirtualKeyCode\":70,\"code\":\"KeyF\",\"key\":\"f\"}";
+    m_page->CallDevToolsProtocolMethod(L"Input.dispatchKeyEvent", Down, nullptr);
+    m_page->CallDevToolsProtocolMethod(L"Input.dispatchKeyEvent", Up, nullptr);
 }
 
 void View::onFindChanged()

@@ -117,7 +117,8 @@ and delete nothing.
 
 The bundle's Qt cannot play H.264 video or AAC sound, so some videos and streams may not play. It has no spell checker and
 no input through fcitx (try `QT_IM_MODULE=ibus`). Its sound goes through ALSA and needs the plug-in for your sound server:
-`pipewire-alsa`, or `libasound2-plugins` with PulseAudio. The `.deb` and `.rpm` recommend it.
+`pipewire-alsa`, or `libasound2-plugins` with PulseAudio. The `.deb` and `.rpm` recommend it. Printing on paper goes through
+CUPS, which they bring along; with the `.tar.gz` on a system without it there is only "Print to file (PDF)".
 
 The `.tar.gz` needs no installation: start `bin/comms-hub`. `./install-launcher.sh` adds it to your menu and, on Ubuntu 23.10
 and later, prints the two AppArmor commands. Run it again after you move the folder. The licence texts are in the folder
@@ -136,8 +137,21 @@ Chromium's sandbox stays on and there is no switch to turn it off, so do not run
 AppArmor profile it needs (`packaging/linux/apparmor-comms-hub-native`) where AppArmor understands it, version 4 and later.
 For a program in any other folder see "Build on Linux".
 
-A tray icon on GNOME needs the AppIndicator extension, which Ubuntu includes. Without a tray the app never hides: closing
-the window quits, and a hidden start shows up minimised. A tray that appears later is used from then on.
+## Day to day
+
+- **Quitting**, closing a pop-out, hiding or removing an app and changing its address ask first when something would be
+  lost: a call, an unsent message, something unsaved or a download. Logging out and shutting down do not ask, except perhaps
+  on KDE Plasma with Wayland, which may close the window like you would.
+- **A page that did not load** is tried again by itself: soon when there is no connection, otherwise every ten minutes, and
+  at once when the network changes or the PC wakes up. A page that hangs is replaced when you press Reload.
+- **A download** whose connection breaks goes on by itself if the connection is back within a minute.
+- **Ctrl+F** searches the page. Pressed again in the search bar, it goes to the page, for apps with a search of their own.
+- **Tray.** On GNOME a tray icon needs the AppIndicator extension, which Ubuntu includes. Without a tray the app never
+  hides: closing the window quits, and a hidden start shows up minimised. A tray that appears later is used from then on.
+  If the tray goes away while the window is hidden, as on GNOME when the screen is locked, the window waits in the taskbar
+  and is hidden again when the tray returns.
+- **Alerts on Windows.** Windows does not say which tray message was clicked. If two apps had one within ten seconds, a click
+  opens Comms Hub, but no app.
 
 ## Options
 
@@ -164,13 +178,16 @@ comms-hub [--hidden] [--profile-dir <path>] [--self-test] [--version] [--help]
 | Windows | `%LOCALAPPDATA%\Comms Hub Native` |
 | Linux | `~/.config/Comms Hub Native` (or under `$XDG_CONFIG_HOME`) |
 
-- `hub-config.json`: apps, settings, window position and remembered camera and microphone answers.
+- `hub-config.json`: apps, settings, window position and remembered camera and microphone answers. Beside it lies
+  `hub-config.good.json`, what the last good start has read. It is used when the first file is damaged or gone.
+  `hub-config.v2.json` (or a higher number) is what a newer Comms Hub had written before an older one wrote over it.
 - `icons`: pictures you chose for apps.
 - `profiles`: one browser profile per app, with its cookies and cache. **Whoever can read this folder can use your
   accounts.** On Linux only your user can open it.
 
-"Remove app" can delete that app's profile as well. If Comms Hub ends before that is done, it finishes at the next start.
-Uninstalling leaves the folder; delete it to remove everything.
+"Remove app" can delete that app's profile as well. The built-in apps have "Sign out and clear data" instead: they stay,
+but their data goes. Gmail, Calendar and Tasks share one sign-in and are signed out together. If Comms Hub ends before the
+data is deleted, it finishes at the next start. Uninstalling leaves the folder; delete it to remove everything.
 
 ## Security
 
@@ -180,12 +197,14 @@ The pages are treated as untrusted, even the ones you signed in to.
   exception is Google: the built-in Gmail, Calendar and Tasks share one, so that you sign in once.
 - **No way into the app.** Pages get no bridge to the program. One small script (`resources/guest.js`) watches for
   unsent text, running calls and streams you watch. The program asks it and treats the answer as a hint that can keep
-  the app from sleeping, nothing more: hiding the app always ends its page. It also holds back passkey and security-key
-  questions that a page asks before you have touched it. That is a courtesy, not a protection: a page can get around it.
+  the app from sleeping, or bring up a question before you close it, nothing more: no page can keep itself open. It also
+  holds back passkey and security-key questions that a page asks before you have touched it. That is a courtesy, not a
+  protection: a page can get around it.
   The program also asks a page whether it has drawn anything yet. The answer only decides the colour below the page.
 - **Permissions.** An app's own site may use the camera and microphone. Any other site inside it has to ask. "Always
   allow" makes a yes last; a Block always lasts. Sharing the screen asks every time. Only an app's own site can show
-  notifications. Location, reading the clipboard, USB and everything else is refused without a question.
+  notifications. Location, reading the clipboard, USB and everything else is refused without a question. A page can put
+  something on the clipboard only in the five seconds after you clicked or typed in it.
   - On Linux a yes without "Always allow" is for one use: what has started goes on, and the next time the site asks again.
     If that site fills the whole page or pop-out, the yes lasts until the page is closed or reloaded.
   - An app can ask three times a minute, and only while you are looking at it; its pop-outs only while the app is open in
@@ -196,6 +215,11 @@ The pages are treated as untrusted, even the ones you signed in to.
     the app.
 - **Boxes a page opens** name the site that opened them. On Linux a site inside another page cannot ask you to type
   something: that is refused, and the app says so.
+- **Security keys.** On Linux the box says which site asks, and it comes up only if you have just clicked or typed in that
+  app. Only keys you plug in work there, no passkeys on a phone or in a password manager. Some versions of Qt, such as 6.10,
+  do not tell when a site waits for a key: there the box comes only for a PIN, an account or a problem. On Windows the
+  system asks.
+- **Printing.** On Linux only the page in front can ask to print, one at a time.
 - **Files.** A page gets the files you choose for it and no others. On Linux, choosing a whole folder asks once more, with
   Cancel as the default, because the page gets everything in it. The pickers with which a page can keep access to your
   files and folders are off there.
@@ -216,11 +240,11 @@ The pages are treated as untrusted, even the ones you signed in to.
 - **Downloads** get a safe, unused name in the Downloads folder, without a leading dot and never in the home folder itself,
   or go where you choose. The "Save as" box names the app and opens only for the app on screen. The app never opens a file.
 - **Notifications** carry the app's name, are cleaned of markup, and are folded together when there are too many.
-- **Updates.** The app asks GitHub for the latest version number and offers the release page. It never downloads or
-  installs anything.
+- **Updates.** The app asks GitHub for the latest version number, after the start and at most once a day while you use it,
+  and offers the release page. It never downloads or installs anything.
 - **One copy.** A second start only tells the first one to show itself, on Wayland together with the token that lets a
   window come to the front. That is the only message the local socket understands, and only your user can reach it. When
-  the first one is just ending, the second waits for that and then starts.
+  the first one is just ending, the second waits for that and then starts. When it hangs, the second offers to end it.
 - **Engine switches** from the environment that weaken Chromium (remote debugging, no sandbox) are removed at start.
 
 What it cannot do: protect you from a service itself, or from another program that runs as your user.
@@ -234,7 +258,8 @@ What it cannot do: protect you from a service itself, or from another program th
 - "Sleep" in the panel or in an app's menu does it at once, also while the app plays sound. While it is in a call or
   sharing, holds an unsent message or something unsaved, there is no "Sleep", but the reason stands in its place.
 - A sleeping app cannot send you alerts, and Calendar's reminders wait too: set it to "Stay awake for alerts" if you rely
-  on them. An app that is signed out has none to send: it sleeps even with "Stay awake for alerts", and says so.
+  on them. Such an app tells you once when it has been signed out for two minutes or did not load three times in a row. One
+  that is signed out has no alerts to send: it sleeps even with "Stay awake for alerts", and says so.
 - An app behind a separate sign-in, such as a company's, starts over once after it has been idle. Only then does Comms Hub
   know which site is the app's own; until then its alerts may be missing.
 - On Windows a site may ask you to sign in again after a sleep or a restart if you did not choose its "stay signed in". A

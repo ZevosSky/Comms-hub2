@@ -11,6 +11,7 @@
 #include <QBoxLayout>
 #include <QCloseEvent>
 #include <QIcon>
+#include <QMetaMethod>
 
 #include <utility>
 
@@ -21,6 +22,7 @@ struct PopupWindow::Private
 {
     std::unique_ptr<WebView> view;
     QString serviceName;
+    bool decided = false;  ///< Nobody has to be asked any more.
     bool reported = false; ///< closed() was emitted.
 
     /**
@@ -63,7 +65,7 @@ PopupWindow::PopupWindow(std::unique_ptr<WebView> view, const QString& serviceNa
     connect(d->view.get(), &WebView::titleChanged, this, refreshTitle);
     connect(d->view.get(), &WebView::urlChanged, this, refreshTitle);
     // A dead renderer cannot come back in a popup. Queued: the view is still inside its own signal here.
-    connect(d->view.get(), &WebView::rendererGone, this, &QWidget::close, Qt::QueuedConnection);
+    connect(d->view.get(), &WebView::rendererGone, this, &PopupWindow::closeNow, Qt::QueuedConnection);
     refreshTitle();
 }
 
@@ -88,8 +90,21 @@ WebView* PopupWindow::view() const
     return d->view.get();
 }
 
+void PopupWindow::closeNow()
+{
+    d->decided = true;
+    close();
+}
+
 void PopupWindow::closeEvent(QCloseEvent* event)
 {
+    static const QMetaMethod request = QMetaMethod::fromSignal(&PopupWindow::closeRequested);
+    if (!d->decided && isSignalConnected(request))
+    {
+        event->ignore();
+        emit closeRequested();
+        return;
+    }
     event->accept();
     if (!std::exchange(d->reported, true)) { emit closed(); }
 }

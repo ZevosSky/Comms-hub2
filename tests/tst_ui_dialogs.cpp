@@ -3,6 +3,7 @@
  * @brief Dialogs, questions, the dock and pop-out windows, driven with the mouse and the keyboard against a fake application.
  */
 #include "boxes/Box.h"
+#include "boxes/SecurityKeyBox.h"
 #include "ui/Motion.h"
 #include "ui/controls/Text.h"
 #include "ui/dialogs/ServiceDialog.h"
@@ -11,6 +12,7 @@
 
 #include <QClipboard>
 #include <QLineEdit>
+#include <QListWidget>
 #include <QPixmapCache>
 #include <QPushButton>
 #include <QScreen>
@@ -272,6 +274,96 @@ private slots:
         QSignalSpy finished(&box, &Box::finished);
         QTest::keyClick(field, Qt::Key_Return);
         QCOMPARE(finished.at(0).at(0).toInt(), 1);
+    }
+
+    void aSecurityKeyBoxSaysWhatToDo()
+    {
+        using Step = SecurityKeyBox::Step;
+        Shell shell;
+        SecurityKeyBox box(QStringLiteral("Bank"), QStringLiteral("bank.example"), shell.window.get());
+        QPushButton* const cancel = box.buttons().at(0);
+        QPushButton* const go = box.buttons().at(1);
+        QSignalSpy finished(&box, &Box::finished);
+        QSignalSpy pins(&box, &SecurityKeyBox::pinEntered);
+        QSignalSpy accounts(&box, &SecurityKeyBox::accountChosen);
+        QSignalSpy retries(&box, &SecurityKeyBox::retried);
+        QVERIFY(!SecurityKeyBox::isOpen());
+        box.show();
+        QVERIFY(QTest::qWaitForWindowActive(&box));
+        QVERIFY(SecurityKeyBox::isOpen());
+        const auto fields = [&]
+        {
+            QList<QLineEdit*> shown = box.findChildren<QLineEdit*>();
+            shown.removeIf([](const QLineEdit* field) { return !field->isVisible(); });
+            return shown;
+        };
+
+        // A key that types its line and presses Enter must not cancel.
+        QCOMPARE(box.text(), QStringLiteral("Touch your security key"));
+        QVERIFY(box.detail().contains(QStringLiteral("bank.example")));
+        QVERIFY(!go->isVisible());
+        QTest::keyClicks(box.focusWidget() ? box.focusWidget() : &box, QStringLiteral("ccccccbchvth\r"));
+        QCOMPARE(finished.size(), 0);
+        QVERIFY(fields().isEmpty());
+        shoot(&box, QStringLiteral("key-touch"));
+        box.findChild<QTimer*>()->start(0); // As if a while had gone by.
+        QTRY_COMPARE(box.text(), QStringLiteral("No security key has answered yet"));
+        QVERIFY(box.detail().contains(QStringLiteral("bank.example")) && box.detail().contains(QStringLiteral("another way")));
+        shoot(&box, QStringLiteral("key-late"));
+
+        box.setState({ .step = Step::Pin, .problem = QStringLiteral("That was not the right PIN."), .attempts = 2 });
+        QCOMPARE(fields().size(), 1);
+        QVERIFY(box.detail().contains(QStringLiteral("not the right PIN")) && box.detail().contains(QStringLiteral("2 tries")));
+        QVERIFY(box.detail().contains(QStringLiteral("bank.example")));
+        QVERIFY(!go->isEnabled());
+        QTRY_VERIFY(fields().at(0)->hasFocus());
+        QCOMPARE(fields().at(0)->echoMode(), QLineEdit::Password);
+        shoot(&box, QStringLiteral("key-pin"));
+        QTest::keyClicks(fields().at(0), QStringLiteral("1234\r"));
+        QCOMPARE(pins.size(), 1);
+        QCOMPARE(pins.at(0).at(0).toString(), QStringLiteral("1234"));
+        QVERIFY(fields().at(0)->text().isEmpty());
+        QTest::keyClick(&box, Qt::Key_Return); // Once is enough: the key counts every try.
+        QVERIFY(!go->isEnabled());
+        QCOMPARE(pins.size(), 1);
+
+        box.setState({ .step = Step::NewPin, .minimumLength = 4 });
+        QCOMPARE(fields().size(), 2);
+        QTest::keyClicks(fields().at(0), QStringLiteral("123"));
+        QTest::keyClicks(fields().at(1), QStringLiteral("123"));
+        QVERIFY(!go->isEnabled()); // Too short.
+        QTest::keyClicks(fields().at(0), QStringLiteral("45"));
+        QTest::keyClicks(fields().at(1), QStringLiteral("54"));
+        QVERIFY(!go->isEnabled()); // Not the same.
+        fields().at(1)->clear();
+        QTest::keyClicks(fields().at(1), QStringLiteral("12345"));
+        shoot(&box, QStringLiteral("key-new-pin"));
+        click(go);
+        QCOMPARE(pins.size(), 2);
+
+        box.setState({ .step = Step::Account, .accounts = { QStringLiteral("ann@bank.example"), QStringLiteral("<b>bob</b>\nsecond line") } });
+        QVERIFY(!go->isEnabled());
+        auto* list = box.findChild<QListWidget*>();
+        QVERIFY(list->isVisible());
+        QCOMPARE(list->item(1)->text(), QStringLiteral("<b>bob</b> second line"));
+        list->setCurrentRow(1);
+        shoot(&box, QStringLiteral("key-account"));
+        click(go);
+        QCOMPARE(accounts.size(), 1);
+        QCOMPARE(accounts.at(0).at(0).toInt(), 1);
+
+        box.setState({ .step = Step::Failed, .problem = QStringLiteral("Too many wrong PINs"), .advice = QStringLiteral("Try later."), .canRetry = true });
+        QCOMPARE(box.text(), QStringLiteral("Too many wrong PINs"));
+        QVERIFY(!list->isVisible() && fields().isEmpty());
+        click(go);
+        QCOMPARE(retries.size(), 1);
+        box.setState({ .step = Step::Failed, .problem = QStringLiteral("No security key answered"), .advice = QStringLiteral("Try another way.") });
+        QVERIFY(!go->isVisible());
+        shoot(&box, QStringLiteral("key-failed"));
+        QCOMPARE(finished.size(), 0); // Nothing so far has ended it.
+        click(cancel);
+        QCOMPARE(finished.size(), 1);
+        QCOMPARE(finished.at(0).at(0).toInt(), 0);
     }
 
     void menusAndTipsFollowTheTheme()
@@ -690,6 +782,26 @@ private slots:
             QVERIFY2(color.isValid() && color.alpha() == 255 && color != QColor(Qt::magenta), qPrintable(bad));
         }
         QVERIFY(centre(QStringLiteral("builtin:gmail")).isValid());
+
+        // Own apps without a picture: a letter from the name, a colour from the address. The globe is for the choice in the form.
+        const auto drawn = [&](const QString& name, const QString& address, bool builtIn = false)
+        {
+            Service app;
+            app.name = name;
+            app.url = QUrl(address);
+            app.icon = QStringLiteral("builtin:globe");
+            app.builtIn = builtIn;
+            return serviceIcon(app, icons).pixmap(QSize(32, 32), 1.0).toImage();
+        };
+        const QImage wiki = drawn(QStringLiteral("Wiki"), QStringLiteral("https://wiki.example/"));
+        const QImage board = drawn(QStringLiteral("Board"), QStringLiteral("https://wiki.example/"));
+        const QImage other = drawn(QStringLiteral("Wiki"), QStringLiteral("https://other.example/"));
+        const QImage globe = drawn(QStringLiteral("Wiki"), QString());
+        QVERIFY(wiki != board);
+        QCOMPARE(wiki.pixelColor(5, 16), board.pixelColor(5, 16)); // A new name keeps the colour.
+        QVERIFY(wiki.pixelColor(5, 16) != other.pixelColor(5, 16));
+        QVERIFY(globe != wiki && globe != other);
+        QCOMPARE(drawn(QStringLiteral("Board"), QStringLiteral("https://wiki.example/"), true), globe);
 
         // Not a picture, whatever it is called.
         QFile fake(icons + QStringLiteral("/fake.png"));

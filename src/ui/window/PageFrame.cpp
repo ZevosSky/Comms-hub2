@@ -300,9 +300,14 @@ void PageFrame::makeFind()
     m_find->show();
 }
 
-void PageFrame::openFind()
+bool PageFrame::openFind()
 {
-    if (m_activeId.isEmpty()) { return; }
+    if (m_activeId.isEmpty()) { return true; }
+    if (m_findOpen && m_find->hasFocusInside())
+    {
+        closeFind();
+        return false;
+    }
     if (!m_findOpen)
     {
         m_find.reset();                                     // One that is still leaving.
@@ -314,6 +319,7 @@ void PageFrame::openFind()
         emit findToggled(true);
     }
     m_find->focusText();
+    return true;
 }
 
 void PageFrame::closeFind()

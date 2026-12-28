@@ -82,6 +82,21 @@ QString reason(const ServiceRow& row, bool isOpen)
     return row.state.protection == Protection::Popup ? QStringLiteral("has a window open") : QString();
 }
 
+QString didNotLoad(const ServiceState& state)
+{
+    if (state.offline) { return QStringLiteral("You seem to be offline. Comms Hub keeps trying."); }
+    if (state.reason == LoadFailure::Certificate)
+    {
+        return QStringLiteral("The connection is not private. Check the computer's clock, or sign in to this network first.");
+    }
+    if (state.reason == LoadFailure::Redirects)
+    {
+        return QStringLiteral("The site keeps sending the page in circles. Signing in again often helps.");
+    }
+    // An engine that has no words for it gives its own name of the error, such as "net::ERR_INVALID_RESPONSE".
+    return state.error.contains(QStringLiteral("ERR_")) ? QStringLiteral("Comms Hub keeps trying.") : state.error;
+}
+
 QString wouldLose(const ServiceRow& row)
 {
     switch (row.state.protection)
@@ -107,6 +122,17 @@ QString refusal(Protection why)
     case Protection::Media: break;
     }
     return {};
+}
+
+QString holds(const QString& name, Protection why)
+{
+    constexpr qsizetype It = 2;                             // Every refusal() begins with that word.
+    return about({}, name, refusal(why).mid(It) + u'.');
+}
+
+QString downloading(qsizetype count)
+{
+    return count == 1 ? QStringLiteral("A download is running.") : QString::number(count) + QStringLiteral(" downloads are running.");
 }
 
 QString describeBadge(const ServiceRow& row)
@@ -136,6 +162,24 @@ QString describe(const ServiceRow& row)
     }
     const QString name = format::singleLine(row.service.name);
     return parts.isEmpty() ? name : name + QStringLiteral(": ") + parts.join(QStringLiteral(", "));
+}
+
+QString downloadProblem(DownloadProblem problem)
+{
+    switch (problem)
+    {
+    case DownloadProblem::ConnectionLost: return QStringLiteral("The connection was lost.");
+    case DownloadProblem::DiskFull: return QStringLiteral("The disk is full.");
+    case DownloadProblem::NotWritable: return QStringLiteral("The folder cannot be written to.");
+    case DownloadProblem::Unknown: break;
+    }
+    return {};
+}
+
+QString silent(const Service& service, bool signedOut)
+{
+    return about({}, service.name, (signedOut ? QStringLiteral(" is signed out. ") : QStringLiteral(" didn't load. "))
+        + (hasReminders(service) ? QStringLiteral("Reminders") : QStringLiteral("Messages")) + QStringLiteral(" do not arrive."));
 }
 
 QString closing(const Settings& settings)
@@ -176,6 +220,7 @@ QString cannotSleep(const QString& name, const QString& why)
 
 QString hid(const QString& name) { return about(QStringLiteral("Hid "), name, QStringLiteral(". Show it again under Apps.")); }
 QString isBack(const QString& name) { return about({}, name, QStringLiteral(" is back.")); }
+QString dataLeft(const QString& name) { return about(QStringLiteral("Some data of "), name, QStringLiteral(" could not be deleted. Comms Hub tries again at its next start.")); }
 QString sentTest(const QString& name) { return about(QStringLiteral("Sent a test alert for "), name, QStringLiteral(".")); }
 
 QString noTest(const QString& name, bool offForAll)

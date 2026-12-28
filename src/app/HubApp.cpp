@@ -1,6 +1,7 @@
 /**
  * @file HubApp.cpp
- * @brief Construction and shutdown, windows, and what the widgets ask for. The pages' side is in HubAppPages.cpp.
+ * @brief Construction and shutdown, windows, and what the widgets ask for. The pages' side is in HubAppPages.cpp, the
+ *        questions before something is closed for good are in HubAppLeaving.cpp.
  */
 #include "app/HubApp.h"
 
@@ -48,8 +49,8 @@ namespace
 {
 
 constexpr int TrayWaitVisibleMs = 3000;
-constexpr int FirstUpdateCheckMs = 15000;
 constexpr int PopupAnswerMs = 2000;
+constexpr int AttemptsBeforeAlert = 3;
 constexpr int QuietChecksToRestart = 10;
 constexpr int RestartAnswerMs = 3000;
 constexpr int MaxNameLength = 80;
@@ -79,7 +80,7 @@ HubApp::HubApp(HubOptions options, std::unique_ptr<Engine> engine)
     m_permissions = std::make_unique<PermissionBroker>(*m_config, *m_prompts);
     m_downloads = std::make_unique<Downloads>();
     m_downloads->setFolder(m_options.downloadFolder);
-    m_updates = std::make_unique<UpdateChecker>();
+    m_updates = std::make_unique<UpdateChecker>(nullptr, m_options.updateEndpoint);
     m_memory = std::make_unique<MemoryStats>([this]()
     {
         MemoryRequest request;
@@ -102,10 +103,13 @@ HubApp::HubApp(HubOptions options, std::unique_ptr<Engine> engine)
         m_wake = std::make_unique<WakeWatcher>();
         m_motion = std::make_unique<DesktopMotion>();
         connect(m_tray.get(), &Tray::ready, this, &HubApp::onTrayReady);
+        connect(m_tray.get(), &Tray::appeared, this, [this]() { if (m_waitsForTray) { watchTray(); } });
         connect(m_tray.get(), &Tray::openRequested, this, &HubApp::enterFullMode);
         connect(m_tray.get(), &Tray::dockRequested, this, [this]() { if (dockMode()) { reveal(); } else { enterDockMode(); } });
         connect(m_tray.get(), &Tray::quitRequested, this, &HubApp::quit);
+        connect(m_notifier.get(), &Notifier::openRequested, this, &HubApp::reveal);
         connect(m_wake.get(), &WakeWatcher::retryWorthwhile, m_manager.get(), &ServiceManager::retryFailed);
+        connect(m_wake.get(), &WakeWatcher::retryWorthwhile, this, &HubApp::checkForUpdatesAgain);
     }
 
     connect(m_config.get(), &ConfigStore::changed, this, &HubApp::onConfigChanged);
@@ -145,14 +149,9 @@ HubApp::HubApp(HubOptions options, std::unique_ptr<Engine> engine)
     m_foldTimer.setSingleShot(true);
     connect(&m_foldTimer, &QTimer::timeout, this, &HubApp::showFoldedToasts);
     m_trayGuard.setInterval(m_options.trayGuardMs);
-    connect(&m_trayGuard, &QTimer::timeout, this, [this]()
-    {
-        // The desktop's tray can go away while the app sits in it. Then the taskbar is the way back.
-        if (dockMode() || !m_main || m_main->isVisible()) { m_trayGuard.stop(); return; }
-        if (m_tray && m_tray->isActive()) { return; }
-        m_trayGuard.stop();
-        m_main->showMinimized();
-    });
+    connect(&m_trayGuard, &QTimer::timeout, this, &HubApp::watchTray);
+    m_silenceTimer.setSingleShot(true);
+    connect(&m_silenceTimer, &QTimer::timeout, this, [this]() { for (const QString& id : m_silence.keys()) { watchSilence(id); } });
     connect(m_screens.get(), &ScreenWatch::changed, m_engine.get(), &Engine::screensChanged);
     connect(m_engine.get(), &Engine::outdated, this, &HubApp::onEngineOutdated);
     m_quietTimer.setInterval(m_options.quietCheckMs);
@@ -165,6 +164,7 @@ HubApp::~HubApp()
     m_config->flush(); // Now, so that nothing that goes wrong while pages end can cost settings.
     m_renderTimer.stop();
     m_foldTimer.stop();
+    m_silenceTimer.stop();
     m_trayGuard.stop();
     m_quietTimer.stop();
     if (QCoreApplication* app = QCoreApplication::instance()) { app->removeEventFilter(this); }
@@ -220,7 +220,7 @@ void HubApp::start()
     m_startHidden = m_options.startHidden || minimized;
     QCoreApplication::instance()->installEventFilter(this);
 
-    if (m_options.standardProfile) { QTimer::singleShot(FirstUpdateCheckMs, m_updates.get(), &UpdateChecker::check); }
+    if (m_options.standardProfile) { QTimer::singleShot(m_options.firstUpdateCheckMs, m_updates.get(), &UpdateChecker::check); }
     // The open app's page exists before the window does, see applyWindowMode().
     m_manager->sync(m_config->config());
     applyWindowMode(m_startHidden);
@@ -302,14 +302,6 @@ void HubApp::saveNow()
 {
     if (m_mainHome) { m_mainHome->takeNow(); }
     m_config->flush();
-}
-
-void HubApp::quit()
-{
-    if (m_closing) { return; }
-    // Windows' own Save As box runs a loop that does not end with Qt's.
-    m_downloads->cancelDialog();
-    emit quitRequested();
 }
 
 // ---------------------------------------------------------------------------------------------------- a newer engine
@@ -411,6 +403,7 @@ void HubApp::ensureMainWindow()
 void HubApp::showMainWindow()
 {
     m_trayGuard.stop();
+    m_waitsForTray = false;
     bringForward(*m_main);
 }
 
@@ -483,7 +476,27 @@ void HubApp::onTrayReady(bool available)
     if (dockMode() || !m_main || m_main->isVisible() || !std::exchange(m_startHidden, false)) { return; }
     // Hidden was only possible as long as there is a way back.
     if (available) { m_trayGuard.start(); }
-    else { m_main->showMinimized(); }
+    else { goToTaskbar(); }
+}
+
+void HubApp::goToTaskbar()
+{
+    m_main->showMinimized();
+    m_waitsForTray = true;
+}
+
+void HubApp::watchTray()
+{
+    // The desktop's tray can go away while the app sits in it, on GNOME with every locked screen. Then the taskbar is the
+    // way back, until the tray returns. A window that somebody has opened since stays where it is.
+    const bool waits = m_waitsForTray && m_main && m_main->isMinimized();
+    if (dockMode() || !m_main || (m_main->isVisible() && !waits)) { m_trayGuard.stop(); return; }
+    const bool available = m_tray && m_tray->isActive();
+    if (!waits && !available) { goToTaskbar(); }
+    if (!waits || !available) { return; }
+    m_waitsForTray = false;
+    m_main->hide();
+    m_trayGuard.start();
 }
 
 void HubApp::onMainCloseRequested()
@@ -536,8 +549,9 @@ void HubApp::presentPage()
         else
         {
             content.title = state.offline ? u"Can't reach "_s + name : name + u" didn't load"_s;
-            content.body = state.offline ? u"You seem to be offline. Comms Hub keeps trying."_s : u"Check your connection, then try again."_s;
-            if (!state.offline) { content.error = state.error; } // "net::ERR_…" says no more than the heading does.
+            content.body = words::didNotLoad(state);
+            // While offline, "net::ERR_…" says no more than the heading does.
+            if (!state.offline && content.body != state.error) { content.error = state.error; }
             content.offer = PagePlaceholder::Offer::Retry;
         }
     }
@@ -552,8 +566,8 @@ bool HubApp::eventFilter(QObject* watched, QEvent* event)
     switch (event->type())
     {
     case QEvent::Quit:
-        // The session ends. Qt would ask every window to close first, and the dock's never do.
-        if (watched == QCoreApplication::instance()) { quit(); return true; }
+        // The session ends. Qt would ask every window to close first, and the dock's never do. Nobody is there to answer.
+        if (watched == QCoreApplication::instance()) { quitNow(); return true; }
         break;
     case QEvent::KeyPress:
     case QEvent::MouseButtonPress:
@@ -581,6 +595,7 @@ bool HubApp::eventFilter(QObject* watched, QEvent* event)
         if (watched == m_main.get() || (m_dock && watched == m_dock->window()))
         {
             markSeen(m_config->config().settings.activeServiceId);
+            checkForUpdatesAgain();
         }
         break;
     case QEvent::Show:
@@ -590,6 +605,7 @@ bool HubApp::eventFilter(QObject* watched, QEvent* event)
     case QEvent::WindowStateChange:
         if (watched == m_main.get())
         {
+            m_waitsForTray = m_waitsForTray && m_main->isMinimized();
             // Queued: the window has not finished changing yet.
             QMetaObject::invokeMethod(this, &HubApp::updateMemorySampling, Qt::QueuedConnection);
         }
@@ -617,6 +633,12 @@ void HubApp::onConfigChanged()
 void HubApp::onServiceState(const QString& id)
 {
     const ServiceState state = m_manager->state(id);
+    // What the last page counted is not known any more. Alerts did arrive, so they stay.
+    if (const auto known = m_attention.find(id); state.signedOut && known != m_attention.end() && known->unreadInTitle > 0)
+    {
+        known->unreadInTitle = 0;
+        updateAttention();
+    }
     if (m_sleepAsked.contains(id))
     {
         // Only what can end "Sleep now" is an outcome. A refusal comes by itself, see onSleepRefused().
@@ -632,7 +654,36 @@ void HubApp::onServiceState(const QString& id)
         showStatus(words::fellAsleep(*owner));
     }
     if (id == m_config->config().settings.activeServiceId && (!m_presented || m_presented != m_manager->activeView())) { presentPage(); }
+    watchSilence(id);
     scheduleRender();
+}
+
+void HubApp::watchSilence(const QString& id)
+{
+    const Service* owner = service(id);
+    const ServiceState state = m_manager->state(id);
+    const bool failed = state.status == ServiceStatus::Error;
+    const bool works = state.hasView && !state.blank && !state.signedOut && !failed && state.status != ServiceStatus::Loading;
+    if (!owner || !owner->enabled || works) { m_silence.remove(id); return; }
+
+    Silence& silence = m_silence[id];
+    if (!std::exchange(silence.failed, failed) && failed) { ++silence.failures; }
+    const qint64 now = monotonicMs();
+    if (!state.signedOut) { silence.signedOutAt.reset(); }
+    else if (!silence.signedOutAt) { silence.signedOutAt = now; }
+    if (silence.told || !owner->keepAlive) { return; }
+
+    // A page that is tried again by itself gets two more attempts, a sign-in page the time to pass by.
+    const qint64 left = silence.signedOutAt ? *silence.signedOutAt + m_options.signedOutMs - now : 0;
+    if (left > 0 && (!m_silenceTimer.isActive() || m_silenceTimer.remainingTime() > left)) { m_silenceTimer.start(static_cast<int>(left)); }
+    const bool gone = silence.signedOutAt && left <= 0;
+    if (!gone && !(failed && (state.givenUp || silence.failures >= AttemptsBeforeAlert))) { return; }
+    silence.told = true;
+    if (isViewing(id)) { return; } // The page says it itself.
+    const QString text = words::silent(*owner, gone);
+    const bool shown = owner->notifications.desktopEnabled
+        && showToast({ id, u"silent"_s, u"Comms Hub"_s, text, true, [this, id]() { activate(id); reveal(); }, {} });
+    if (!shown) { showStatus(text); }
 }
 
 void HubApp::onSleepRefused(const QString& id, Protection why)
@@ -716,6 +767,13 @@ void HubApp::markSeen(const QString& id)
     updateAttention();
 }
 
+void HubApp::forgetAlerts(const QString& id)
+{
+    markSeen(id);
+    m_throttle.forget(id);
+    if (m_notifier) { m_notifier->forget(id); }
+}
+
 void HubApp::updateMemorySampling()
 {
     const bool watched = !m_closing && !dockMode() && hostWindow() && m_main->isSidebarOpen();
@@ -758,7 +816,8 @@ void HubApp::runShortcutAction(const Shortcut& shortcut)
     case Shortcut::Action::ZoomReset: setZoom(active, 1.0); break;
     case Shortcut::Action::Find:
         if (!hostWindow() || !m_films.isEmpty()) { reveal(); }
-        if (PageHost* page = host(); page && m_manager->activeView()) { page->openFind(); }
+        if (m_renderTimer.isActive()) { render(); }         // Else the bar is still the last app's, and goes with it.
+        if (PageHost* page = host(); page && m_manager->activeView() && !page->openFind()) { m_manager->activeView()->pressFind(); }
         break;
     case Shortcut::Action::Back: goBack(); break;
     case Shortcut::Action::Forward: goForward(); break;
@@ -857,6 +916,17 @@ QString HubApp::saveService(const ServiceDraft& draft)
     next.keepAlive = draft.keepAlive && draft.enabled;
     if (isNew) { next.id = u"app-"_s + QUuid::createUuid().toString(QUuid::Id128); }
 
+    // A new address and hiding close the page, so they wait for the answer. The rest is saved at once.
+    const Service wanted = next;
+    const bool moves = existing && existing->url != wanted.url;
+    const bool closes = existing && existing->enabled && (moves || !wanted.enabled);
+    if (closes)
+    {
+        next.url = existing->url;
+        next.enabled = true;
+        next.keepAlive = existing->keepAlive;
+    }
+
     m_config->update([&](HubConfig& config)
     {
         if (isNew) { config.services.append(next); }
@@ -866,7 +936,25 @@ QString HubApp::saveService(const ServiceDraft& draft)
     });
     if (!service(next.id)) { return u"There is no room for another app. Remove one first."_s; }
     m_config->removeUnusedIcons();
-    showStatus((isNew ? u"Added %1."_s : u"Saved %1."_s).arg(next.name));
+    const auto finish = [this, wanted]()
+    {
+        if (!service(wanted.id)) { return; }
+        if (!wanted.enabled) { forgetAlerts(wanted.id); }
+        updateService(wanted.id, [&](Service& service)
+        {
+            service.url = wanted.url;
+            service.enabled = wanted.enabled;
+            service.keepAlive = wanted.keepAlive;
+        });
+        showStatus(u"Saved %1."_s.arg(wanted.name));
+    };
+    if (isNew) { showStatus(u"Added %1."_s.arg(next.name)); }
+    else if (!closes) { finish(); }
+    else
+    {
+        askIfBusy({ .key = wanted.id, .question = (wanted.enabled ? u"Change the address of %1?"_s : u"Hide %1?"_s).arg(format::singleLine(wanted.name, MaxNameLength)),
+                    .button = wanted.enabled ? u"Change it"_s : u"Hide"_s, .pages = pagesOf(wanted.id), .downloads = downloadsLost({ wanted.id }), .then = finish });
+    }
     return {};
 }
 
@@ -875,13 +963,20 @@ void HubApp::removeService(const QString& id, bool deleteData)
     const Service* target = service(id);
     if (!target) { return; }
     if (target->builtIn) { setServiceEnabled(id, false); return; }
+    askIfBusy({ .key = id, .question = u"Remove %1?"_s.arg(format::singleLine(target->name, MaxNameLength)), .button = u"Remove"_s, .pages = pagesOf(id),
+                .downloads = deleteData ? downloadsOf({ id }) : downloadsLost({ id }), .then = [this, id, deleteData]() { removeNow(id, deleteData); } });
+}
+
+void HubApp::removeNow(const QString& id, bool deleteData)
+{
+    const Service* target = service(id);
+    if (!target) { return; }
     const QString name = target->name;
 
     closePopups(id);
+    forgetAlerts(id);
     m_permissions->forget(id);
-    m_throttle.forget(id);
     m_sleepAsked.remove(id);
-    if (m_notifier) { m_notifier->forget(id); }
     m_config->update([&](HubConfig& config)
     {
         config.services.removeIf([&](const Service& service) { return service.id == id; });
@@ -891,13 +986,11 @@ void HubApp::removeService(const QString& id, bool deleteData)
     m_config->removeUnusedIcons();
     showStatus(u"Removed %1."_s.arg(name));
 
-    const QString profile = profileOf(id);
-    const auto sharesIt = [&](const Service& other) { return profileOf(other.id) == profile; };
-    if (!deleteData || std::any_of(m_config->config().services.cbegin(), m_config->config().services.cend(), sharesIt)) { return; }
+    if (!deleteData || !sharingProfile(id).isEmpty()) { return; }
     // The page is closing by now; the engine deletes only after it has gone.
     m_engine->deleteProfileData(id, [self = QPointer<HubApp>(this), name](bool ok)
     {
-        if (self && !ok) { self->showStatus(u"Some sign-in data of %1 could not be deleted."_s.arg(name), Tone::Error); }
+        if (self && !ok) { self->showStatus(words::dataLeft(name), Tone::Error); }
     });
 }
 
@@ -906,13 +999,29 @@ void HubApp::setServiceEnabled(const QString& id, bool enabled)
     const Service* target = service(id);
     if (!target || target->enabled == enabled) { return; }
     const QString name = target->name;
-    if (!enabled) { closePopups(id); }
-    updateService(id, [&](Service& service)
+    if (!enabled)
     {
-        service.enabled = enabled;
-        if (!enabled) { service.keepAlive = false; }
+        askIfBusy({ .key = id, .question = u"Hide %1?"_s.arg(format::singleLine(name, MaxNameLength)), .button = u"Hide"_s, .pages = pagesOf(id),
+                    .downloads = downloadsLost({ id }), .then = [this, id]() { hideNow(id); } });
+        return;
+    }
+    updateService(id, [](Service& service) { service.enabled = true; });
+    showStatus(words::isBack(name));
+}
+
+void HubApp::hideNow(const QString& id)
+{
+    const Service* target = service(id);
+    if (!target || !target->enabled) { return; }
+    const QString name = target->name;
+    closePopups(id);
+    forgetAlerts(id);
+    updateService(id, [](Service& service)
+    {
+        service.enabled = false;
+        service.keepAlive = false;
     });
-    showStatus(enabled ? words::isBack(name) : words::hid(name));
+    showStatus(words::hid(name));
 }
 
 void HubApp::setKeepAlive(const QString& id, bool keepAlive)
@@ -962,55 +1071,31 @@ void HubApp::sleepService(const QString& id)
 
 void HubApp::sleepClosingPopups(const QString& id)
 {
-    struct Poll
+    // The app's own page too, or its windows would be closed for nothing.
+    const QPointer<WebView> own = m_manager->view(id);
+    askPages(pagesOf(id), PopupAnswerMs, [this, id, own](const QList<Asked>& pages)
     {
-        int waiting = 0;
-        QString refusal {};                                 ///< Of the page itself or of one of its windows.
-        bool done = false;
-    };
-    const auto poll = std::make_shared<Poll>();
-    const auto finish = [this, id, poll]()
-    {
-        if (m_closing || std::exchange(poll->done, true)) { return; }
         const Service* target = service(id);
         if (!target) { return; }
-        if (!poll->refusal.isEmpty())
+        QString refusal;                                    // Of the page itself or of one of its windows.
+        for (const Asked& one : pages)
         {
-            showStatus(words::cannotSleep(target->name, poll->refusal));
+            if (!one.page || !refusal.isEmpty()) { continue; }
+            const Protection why = heldBy(one.guest);
+            if (one.page == own) { refusal = words::refusal(why); }
+            else if (why == Protection::Capture) { refusal = u"one of its windows is in a call or sharing"_s; }
+            // A window that is too busy to answer may hold anything.
+            else if (why != Protection::None || !one.guest.answered) { refusal = u"one of its windows holds something unsaved"_s; }
+        }
+        if (!refusal.isEmpty())
+        {
+            showStatus(words::cannotSleep(target->name, refusal));
             return;
         }
         closePopups(id);
         m_sleepAsked.insert(id);
         if (!m_manager->sleep(id, true)) { m_sleepAsked.remove(id); }
-    };
-
-    // The app's own page too, or its windows would be closed for nothing.
-    const QPointer<WebView> own = m_manager->view(id);
-    QList<QPointer<WebView>> pages;
-    if (own) { pages.append(own); }
-    for (const Popup& popup : m_popups) { if (popup.serviceId == id && popup.view) { pages.append(popup.view); } }
-    poll->waiting = static_cast<int>(pages.size());
-    for (const QPointer<WebView>& page : std::as_const(pages))
-    {
-        if (!page) { continue; }
-        page->queryGuestState(true, PopupAnswerMs, [self = QPointer<HubApp>(this), poll, finish, isOwn = page == own](const GuestState& state)
-        {
-            if (!self) { return; }
-            if (isOwn)
-            {
-                const Protection why = state.captures > 0 ? Protection::Capture : state.draft ? Protection::Draft
-                    : state.vetoesUnload ? Protection::UnloadVeto : Protection::None;
-                if (state.answered && why != Protection::None) { poll->refusal = words::refusal(why); }
-            }
-            // A window that is too busy to answer may hold anything.
-            else if (state.answered && state.captures > 0) { poll->refusal = u"one of its windows is in a call or sharing"_s; }
-            else if (!state.answered || state.vetoesUnload || state.draft) { poll->refusal = u"one of its windows holds something unsaved"_s; }
-            if (--poll->waiting == 0) { finish(); }
-        });
-    }
-    if (poll->waiting == 0) { finish(); return; }
-    // A window the user closes meanwhile never answers at all, and holds nothing any more.
-    QTimer::singleShot(PopupAnswerMs + 500, this, finish);
+    });
 }
 
 void HubApp::resetPermissions(const QString& id)
@@ -1095,6 +1180,11 @@ void HubApp::checkForUpdates()
 {
     m_updateAsked = true;
     m_updates->check();
+}
+
+void HubApp::checkForUpdatesAgain()
+{
+    if (m_options.standardProfile) { m_updates->checkIfDue(m_options.updateCheckMs); }
 }
 
 void HubApp::openUpdatePage()

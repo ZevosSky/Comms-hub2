@@ -41,7 +41,10 @@ struct GuestState
     bool vetoesUnload = false; ///< A beforeunload handler objects. Only filled in when askUnload was true.
 };
 
-enum class LoadFailure { Network, Certificate, Other };
+enum class LoadFailure { Network, Certificate, Redirects, Other };
+
+/** Why a download did not get to its end. */
+enum class DownloadProblem { Unknown, ConnectionLost, DiskFull, NotWritable };
 
 struct WebNotification
 {
@@ -92,7 +95,7 @@ public:
     virtual bool allowNavigation(WebView& source, const QUrl& url, bool userInitiated) = 0;
     /** Where to save a download. Empty cancels it. suggestedName is untrusted and already reduced to a file name. */
     virtual QString downloadPath(WebView& source, const QString& suggestedName) = 0;
-    virtual void downloadFinished(WebView& source, const QString& path, bool ok) = 0;
+    virtual void downloadFinished(WebView& source, const QString& path, bool ok, DownloadProblem problem = DownloadProblem::Unknown) = 0;
     /** The page asked to close itself (window.close()). */
     virtual void closeRequested(WebView& source) = 0;
     /** A key press inside the page. True: the app handled it and the page must not see it. */
@@ -122,6 +125,7 @@ public:
 
     virtual void setZoom(double factor) = 0;
     virtual void find(const QString& text, bool forward) = 0; ///< Empty text clears the highlight.
+    virtual void pressFind() {} ///< Gives the page a Ctrl+F of its own. Many apps have a search that finds more than the page shows.
     virtual void openDevTools() = 0;
     virtual void focusPage() = 0;
     /** Ends full screen, if the page is in it. The page is back in its host when this returns. */

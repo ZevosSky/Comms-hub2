@@ -40,6 +40,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLibrary>
+#include <QLineEdit>
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QProcess>
@@ -51,6 +52,7 @@
 #include <QSslKey>
 #include <QSslServer>
 #include <QStandardPaths>
+#include <QSysInfo>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
@@ -66,6 +68,7 @@
 #endif
 
 #include <algorithm>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
@@ -132,6 +135,7 @@ struct EngineLog
     int liveWhenDeleted = -1;
     bool engineOutlivedViews = false;
     bool reportsOrphanedDownloads = true;
+    QString refused; ///< The app whose pages cannot be created.
     std::function<void(bool)> answerDeletion;
     bool outdated = false;
     int restarts = 0;
@@ -148,6 +152,7 @@ public:
     bool reportsOrphanedDownloads() const override { return m_log.reportsOrphanedDownloads; }
     std::unique_ptr<WebView> createView(const Service& service, WebViewDelegate&) override
     {
+        if (service.id == m_log.refused) { return nullptr; }
         auto page = std::make_unique<Page>(m_log.views, service);
         page->serial = m_log.views.created;
         return page;
@@ -505,6 +510,24 @@ int runTrayHost(int argc, char** argv)
 }
 #endif
 
+constexpr int LongMs = 120000; // Then a copy that nobody has ended does so itself.
+
+/** The copy that runs, in a process of its own. It hangs for `ms`; a stubborn one does not end when asked to. */
+int runOtherCopy(int argc, char** argv)
+{
+    QCoreApplication app(argc, argv);
+    SingleInstance instance(QString::fromLocal8Bit(argv[2]));
+    if (instance.claim() != SingleInstance::Role::Primary) { return 1; }
+#ifndef Q_OS_WIN
+    if (argc > 4) { std::signal(SIGTERM, SIG_IGN); }
+#endif
+    std::puts("ready");
+    std::fflush(stdout);
+    QThread::msleep(QByteArrayView(argv[3]).toULong());
+    QTimer::singleShot(LongMs, &app, &QCoreApplication::quit);
+    return QCoreApplication::exec();
+}
+
 /** Serves scripted answers over TLS on 127.0.0.1 with a certificate made for this run. */
 class TlsServer
 {
@@ -593,6 +616,7 @@ private slots:
     void readsReleases();
     void updateNeedsHttpsAndTrust();
     void updateFollowsOnlySafeRedirects();
+    void looksForUpdatesOnceADay();
     void measuresMemory();
     void readsOwnMemory();
     void limitsPopups();
@@ -603,7 +627,15 @@ private slots:
     void ignoresOtherMessages();
     void survivesStaleSocket();
     void waitsForACopyThatIsEnding();
+    void aLockFromElsewhereStopsNobody_data();
+    void aLockFromElsewhereStopsNobody();
+    void aCopyThatHangsIsNoRunningCopy();
+    void aCopyThatHangsCanBeEnded_data();
+    void aCopyThatHangsCanBeEnded();
+    void endsNothingButItsOwnKind();
+    void aSlowCopyClosesTheQuestion();
     void opensLinksOnlyByTheRules();
+    void clickedLinksGetMoreRoom();
     void answersPromptsOnce();
     void promptsIgnoreHastyInput();
     void notifiesOverDBus();
@@ -617,6 +649,7 @@ private slots:
     void hiddenStartKnowsAtOnceThatThereIsNoTray();
     void livesInTheTray();
     void aTrayThatGoesAwayBringsTheWindowBack();
+    void aTrayThatReturnsTakesOnlyItsOwnWindowBack();
     void aLateTrayIsUsed();
     void theTitleBarIsOnTheScreen_data();
     void theTitleBarIsOnTheScreen();
@@ -631,6 +664,8 @@ private slots:
     void waitsForTheFirstDocument();
     void anArrivingPageTakesTheFocusOnlyFromWhereItWas();
     void explainsAPageThatIsOffline();
+    void saysWhyAPageDidNotLoad_data();
+    void saysWhyAPageDidNotLoad();
     void saysThatSleepingCalendarsStaySilent();
     void welcomesUsersOfThePreviousApp();
     void selectionSurvivesRestart();
@@ -657,9 +692,15 @@ private slots:
     void popupsAskOnlyWithTheirApp();
     void setsUpUploadedIcons();
     void countsOnlyOwnNotifications();
+    void countsWhatIsHeldBack();
+    void aHiddenAppTakesItsAlertsAlong();
     void countsUnreadInTitles();
+    void signingOutClearsTheUnreadNumber();
     void showsWhereThePageReallyIs();
     void downloadsKeepAnAppAwake();
+    void saysWhyADownloadFailed_data();
+    void saysWhyADownloadFailed();
+    void saysThatADownloadWasRefused();
     void aPopupsDownloadOutlivesIt();
     void saveAsCanBeCancelled();
     void saveAsNamesTheAppAndNeedsItOnScreen();
@@ -669,6 +710,17 @@ private slots:
     void asksBeforeClosingPopupsForSleep();
     void refusesSleepInACall();
     void refusesSleepWithAnUnsavedPopup();
+    void quittingAsksOnlyWhenSomethingWouldBeLost();
+    void quittingWaitsForNoPage();
+    void aQuestionAboutLeavingComesOnceAndIsSeen();
+    void aFoldedDockUnfoldsToAsk();
+    void noPageCanKeepTheQuestionAway();
+    void closingAPopupAsksForWhatItHolds();
+    void hidingAndRemovingAskForWhatIsOpen();
+    void aNewAddressWaitsForTheAnswer();
+    void clearsTheDataOfABuiltInApp();
+    void saysOnceThatAnAwakeAppWentSilent();
+    void saysNothingAboutAppsNobodyWaitsFor();
     void handlesShortcuts();
     void clearsTheSearchOfAHiddenPage();
     void refusesDockWithoutAWindowSystemForIt();
@@ -926,6 +978,61 @@ void TestAppHub::updateFollowsOnlySafeRedirects()
     QCOMPARE(outcome(u"/huge"_s), UpdateInfo::Status::Failed);
 }
 
+void TestAppHub::looksForUpdatesOnceADay()
+{
+    TlsServer server;
+    if (!server.start()) { QSKIP("needs the openssl program"); }
+    const QSslConfiguration before = QSslConfiguration::defaultConfiguration();
+    server.trust();
+    const auto restore = qScopeGuard([&]() { QSslConfiguration::setDefaultConfiguration(before); });
+    server.answers.insert(u"/latest"_s, TlsServer::ok(R"({"tag_name":"v0.0.1"})"));
+    constexpr qint64 Day = 24 * 60 * 60 * 1000;
+
+    UpdateChecker checker(nullptr, server.url(u"/latest"_s));
+    const auto idle = [&]() { return checker.info().status != UpdateInfo::Status::Checking; };
+    checker.checkIfDue(0);
+    QCOMPARE(checker.info().status, UpdateInfo::Status::NotChecked); // The first one has its own time, after the start.
+    checker.check();
+    QTRY_VERIFY(idle());
+    QCOMPARE(checker.info().status, UpdateInfo::Status::UpToDate);
+    checker.checkIfDue(Day);
+    QVERIFY(idle());
+    checker.checkIfDue(0);
+    QVERIFY(!idle());
+    QTRY_VERIFY(idle());
+    QCOMPARE(server.requests.size(), 2);
+    // An update that was found stays found.
+    server.answers.insert(u"/latest"_s, TlsServer::ok(R"({"tag_name":"v99.0.0"})"));
+    checker.check();
+    QTRY_VERIFY(idle());
+    checker.checkIfDue(0);
+    QCOMPARE(checker.info().status, UpdateInfo::Status::Available);
+
+    // In the app nothing runs for it at rest: coming back to the window is what asks.
+    server.answers.clear();
+    for (const bool asks : { false, true })
+    {
+        const int everyMs = asks ? 0 : static_cast<int>(Day);
+        server.requests.clear();
+        Fixture hub({}, false, false, [&](HubOptions& options)
+        {
+            options.standardProfile = true;
+            options.updateEndpoint = server.url(u"/latest"_s);
+            options.firstUpdateCheckMs = 1;
+            options.updateCheckMs = everyMs;
+        });
+        const auto comeBack = [&]() { QEvent event(QEvent::WindowActivate); QCoreApplication::sendEvent(hub.app->mainWindow(), &event); };
+        QTRY_VERIFY(!server.requests.isEmpty());
+        QTRY_COMPARE(hub.app->snapshot().update.status, UpdateInfo::Status::Failed);
+        QTest::qWait(100);
+        const qsizetype sofar = server.requests.size();
+        comeBack();
+        QCOMPARE(hub.app->snapshot().update.status == UpdateInfo::Status::Checking, asks);
+        QTRY_COMPARE(server.requests.size(), sofar + (asks ? 1 : 0));
+        QTRY_COMPARE(hub.app->snapshot().update.status, UpdateInfo::Status::Failed);
+    }
+}
+
 void TestAppHub::measuresMemory()
 {
     const QHash<qint64, qint64> sizes { { 1, 10 }, { 2, 100 }, { 3, 1000 }, { 4, 10000 } };
@@ -1134,6 +1241,223 @@ void TestAppHub::waitsForACopyThatIsEnding()
     first.reset();
     QTRY_VERIFY(second->isFinished());
     QCOMPARE(second->objectName(), u"primary"_s);
+
+    // The end takes longer when something is still being printed. The question that comes then goes by itself.
+    first = std::make_unique<SingleInstance>(folder.path());
+    QCOMPARE(first->claim(), SingleInstance::Role::Primary);
+    QVERIFY(QMetaObject::invokeMethod(qApp, "aboutToQuit"));
+    SingleInstance other(folder.path());
+    QCOMPARE(other.claim(300), SingleInstance::Role::Silent);
+    QSignalSpy moved(&other, &SingleInstance::ownerMoved);
+    QTest::qWait(100); // Here it hears of the connection, and must not answer.
+    QCOMPARE(moved.size(), 0);
+    first.reset();
+    QTRY_VERIFY(!moved.isEmpty());
+    QCOMPARE(other.claim(300), SingleInstance::Role::Primary);
+}
+
+namespace
+{
+
+QString lockIn(const QTemporaryDir& folder) { return folder.filePath(u"instance.lock"_s); }
+
+bool writeLock(const QString& path, const QByteArray& text)
+{
+    QFile file(path);
+    return file.open(QIODevice::WriteOnly) && file.write(text) == text.size();
+}
+
+QByteArray lockText(qint64 id, const QString& program, const QString& computer)
+{
+    const bool here = computer == QSysInfo::machineHostName();
+    return QByteArray::number(id) + '\n' + program.toUtf8() + '\n' + computer.toUtf8() + '\n' + (here ? QSysInfo::machineUniqueId() : QByteArray(32, '0')) + '\n'
+        + (here ? QSysInfo::bootUniqueId() : QByteArray("00000000-0000-0000-0000-000000000000")) + '\n';
+}
+
+/** Starts one that hangs for `ms`. */
+bool startOtherCopy(QProcess& process, const QTemporaryDir& folder, int ms, bool stubborn = false)
+{
+    QStringList arguments { u"--copy"_s, folder.path(), QString::number(ms) };
+    if (stubborn) { arguments.append(u"stubborn"_s); }
+    process.start(QCoreApplication::applicationFilePath(), arguments);
+    return process.waitForReadyRead(20000) && process.readAllStandardOutput().startsWith("ready");
+}
+
+} // namespace
+
+void TestAppHub::aLockFromElsewhereStopsNobody_data()
+{
+    QTest::addColumn<QByteArray>("text");
+    QTest::newRow("another computer") << lockText(QCoreApplication::applicationPid(), u"comms-hub"_s, u"the-old-pc"_s);
+    QTest::newRow("another computer, a number that is free here") << lockText(4999999, u"comms-hub"_s, u"the-old-pc"_s);
+    QTest::newRow("emptied by a full disk") << QByteArray();
+    QTest::newRow("garbage") << QByteArray(3000, '\0');
+}
+
+void TestAppHub::aLockFromElsewhereStopsNobody()
+{
+    QFETCH(QByteArray, text);
+    QTemporaryDir folder;
+    QVERIFY(writeLock(lockIn(folder), text));
+    SingleInstance instance(folder.path());
+    QCOMPARE(instance.claim(300), SingleInstance::Role::Primary);
+    QCOMPARE(QDir(folder.path()).entryList(QDir::Files), QStringList { u"instance.lock"_s });
+#ifndef Q_OS_WIN
+    // The same words over a lock that a living copy holds: they do not matter, and nothing starts.
+    QVERIFY(writeLock(lockIn(folder), text));
+    std::unique_ptr<QThread> second(QThread::create([&]()
+    {
+        SingleInstance other(folder.path());
+        if (other.claim(300) == SingleInstance::Role::Silent) { QThread::currentThread()->setObjectName(u"silent"_s); }
+    }));
+    second->start();
+    QVERIFY(second->wait(20000)); // Without an event loop here, so nobody answers.
+    QCOMPARE(second->objectName(), u"silent"_s);
+    QVERIFY(QFile::exists(lockIn(folder)));
+#endif
+}
+
+void TestAppHub::aCopyThatHangsIsNoRunningCopy()
+{
+    // The system accepts the connection and the message for a program that hangs.
+    QTemporaryDir folder;
+    QLockFile lock(lockIn(folder));
+    QVERIFY(lock.tryLock(0));
+    SingleInstance instance(folder.path());
+    QLocalServer server;
+    QVERIFY(server.listen(instance.serverName()));
+    QSignalSpy moved(&instance, &SingleInstance::ownerMoved);
+    QCOMPARE(instance.claim(200), SingleInstance::Role::Silent);
+    QVERIFY(!instance.canEndOwner()); // It is this very process.
+    QVERIFY(!instance.endOwner());
+
+    // When it comes to itself, that is heard.
+    QTRY_VERIFY(server.hasPendingConnections());
+    QCOMPARE(moved.size(), 0);
+    QLocalSocket* late = server.nextPendingConnection();
+    late->write("ok\n");
+    QTRY_VERIFY(!moved.isEmpty());
+
+    // An older Comms Hub reads and hangs up without a word. It is running.
+    std::unique_ptr<QThread> second(QThread::create([&]()
+    {
+        SingleInstance other(folder.path());
+        if (other.claim(500) == SingleInstance::Role::Secondary) { QThread::currentThread()->setObjectName(u"secondary"_s); }
+    }));
+    connect(&server, &QLocalServer::newConnection, &server, [&]()
+    {
+        while (QLocalSocket* client = server.nextPendingConnection()) { connect(client, &QLocalSocket::readyRead, client, &QLocalSocket::abort); }
+    });
+    second->start();
+    QTRY_VERIFY(second->isFinished());
+    QCOMPARE(second->objectName(), u"secondary"_s);
+}
+
+void TestAppHub::aCopyThatHangsCanBeEnded_data()
+{
+    QTest::addColumn<bool>("stubborn");
+    QTest::newRow("ends when asked to") << false;
+    QTest::newRow("has to be stopped") << true;
+}
+
+void TestAppHub::aCopyThatHangsCanBeEnded()
+{
+    QFETCH(bool, stubborn);
+    QTemporaryDir folder;
+    QProcess hanging;
+    QVERIFY(startOtherCopy(hanging, folder, LongMs, stubborn));
+    const auto answer = [](const QString& label)
+    {
+        auto* timer = new QTimer;
+        QObject::connect(timer, &QTimer::timeout, timer, [timer, label]()
+        {
+            if (!press(label)) { return; }
+            timer->stop(); // It is deleted later, and must not answer the next question before that.
+            timer->deleteLater();
+        });
+        timer->start(20);
+    };
+    SingleInstance instance(folder.path());
+    answer(u"Cancel"_s);
+    QCOMPARE(claimOrAsk(instance), SingleInstance::Role::Secondary);
+    QCOMPARE(hanging.state(), QProcess::Running);
+    answer(u"End it and start again"_s);
+    QCOMPARE(claimOrAsk(instance), SingleInstance::Role::Primary);
+    QVERIFY(hanging.waitForFinished(10000));
+    QVERIFY(hanging.exitStatus() == QProcess::CrashExit || hanging.exitCode() == 1); // The latter on Windows.
+}
+
+void TestAppHub::endsNothingButItsOwnKind()
+{
+#ifdef Q_OS_WIN
+    QSKIP("A lock that is held can't be written over there");
+#else
+    QTemporaryDir folder;
+    QProcess other;
+    QVERIFY(startOtherCopy(other, folder, LongMs));
+    const QString program = QFileInfo(QCoreApplication::applicationFilePath()).fileName();
+    const QString here = QSysInfo::machineHostName();
+    SingleInstance instance(folder.path());
+    QProcess foreign; // It has the number that the file names, whatever name stands beside it.
+    foreign.start(u"sleep"_s, { u"120"_s });
+    QVERIFY(foreign.waitForStarted());
+    const auto stop = qScopeGuard([&]() { foreign.kill(); foreign.waitForFinished(10000); });
+    for (const QByteArray& text : { lockText(foreign.processId(), program, here), lockText(foreign.processId(), u"sleep"_s, here),
+                                    lockText(other.processId(), program, u"the-old-pc"_s), lockText(-1, program, here), lockText(0, program, here), QByteArray() })
+    {
+        QVERIFY(writeLock(lockIn(folder), text));
+        QVERIFY(!instance.canEndOwner());
+        QVERIFY(!instance.endOwner());
+        QVERIFY(!foreign.waitForFinished(30));
+        QCOMPARE(other.state(), QProcess::Running);
+    }
+    QVERIFY(writeLock(lockIn(folder), lockText(other.processId(), program, here)));
+    QVERIFY(instance.canEndOwner());
+    QVERIFY(instance.endOwner());
+    QVERIFY(other.waitForFinished(10000));
+#endif
+}
+
+void TestAppHub::aSlowCopyClosesTheQuestion()
+{
+    QTemporaryDir folder;
+    QProcess slow;
+    QVERIFY(startOtherCopy(slow, folder, 5000));
+    SingleInstance instance(folder.path());
+    bool asked = false;
+    QTimer watch;
+    connect(&watch, &QTimer::timeout, &watch, [&]() { asked = asked || !openQuestions().isEmpty(); });
+    watch.start(20);
+    QCOMPARE(claimOrAsk(instance), SingleInstance::Role::Secondary);
+    QVERIFY(asked);
+    QCOMPARE(slow.state(), QProcess::Running);
+    slow.kill();
+    QVERIFY(slow.waitForFinished(10000));
+}
+
+void TestAppHub::clickedLinksGetMoreRoom()
+{
+    Prompts prompts;
+    int launched = 0;
+    LinkOpener opener(prompts, [&](const QUrl&) { ++launched; return true; });
+    QSignalSpy refused(&opener, &LinkOpener::refused);
+    LinkOpener::Context clicked { u"one"_s, u"One"_s, {}, true };
+    const QUrl link(u"https://example.com/"_s);
+    for (int i = 0; i < 10; ++i) { QCOMPARE(opener.open(link, clicked), LinkOpener::Outcome::Opened); }
+    QCOMPARE(refused.size(), 0);
+    for (int i = 0; i < 5; ++i) { QCOMPARE(opener.open(link, clicked), LinkOpener::Outcome::Dropped); }
+    QCOMPARE(launched, 10);
+    QCOMPARE(refused.size(), 1); // Said once.
+    QCOMPARE(refused.first().first().toString(), u"Too many links at once. Try again in a moment."_s);
+
+    // The same in the app: five quick clicks are five pages in the browser.
+    Fixture hub;
+    for (int i = 0; i < 5; ++i) { hub.app->externalLink(*hub.page(u"one"_s), link, true); }
+    QCOMPARE(hub.launched.size(), 5);
+    QCOMPARE(hub.message(), QString());
+    for (int i = 0; i < 6; ++i) { hub.app->externalLink(*hub.page(u"one"_s), link, true); }
+    QCOMPARE(hub.launched.size(), 10);
+    QCOMPARE(hub.message(), u"Too many links at once. Try again in a moment."_s);
 }
 
 void TestAppHub::opensLinksOnlyByTheRules()
@@ -1427,6 +1751,57 @@ void TestAppHub::aTrayThatGoesAwayBringsTheWindowBack()
 #endif
 }
 
+void TestAppHub::aTrayThatReturnsTakesOnlyItsOwnWindowBack()
+{
+#ifdef COMMSHUB_DBUS
+    if (QGuiApplication::platformName() != "xcb"_L1 || !QDBusConnection::sessionBus().isConnected()) { QSKIP("needs X11 and the dbus-daemon program"); }
+    // As GNOME does it with every locked screen.
+    QProcess tray;
+    const auto appears = [&tray]() { tray.start(QCoreApplication::applicationFilePath(), { u"--tray"_s }); return tray.waitForReadyRead(10000); };
+    const auto goes = [&tray]() { tray.kill(); return tray.waitForFinished(5000); };
+    QVERIFY(appears());
+    Fixture hub([](HubConfig& config) { config.settings.closeToTray = true; }, true, true, [](HubOptions& options) { options.trayGuardMs = 200; });
+    const MainWindow* window = hub.app->mainWindow();
+    for (int round = 0; round < 2; ++round) // Watched again afterwards.
+    {
+        QVERIFY(!window->isVisible());
+        QVERIFY(goes());
+        QTRY_VERIFY(window->isVisible() && window->isMinimized());
+        QTest::qWait(500);
+        QVERIFY(window->isVisible());
+        QVERIFY(appears());
+        QTRY_VERIFY(!window->isVisible());
+    }
+    // It comes back as a window, not into the taskbar.
+    hub.app->reveal();
+    QTest::qWait(500);
+    QVERIFY(window->isVisible() && !window->isMinimized());
+    hub.app->mainWindow()->close(); // Into the tray again.
+    QTRY_VERIFY(!window->isVisible());
+
+    // Opened in between, it stays, also minimised again by hand.
+    QVERIFY(goes());
+    QTRY_VERIFY(window->isVisible() && window->isMinimized());
+    hub.app->reveal();
+    QTRY_VERIFY(!window->isMinimized());
+    hub.app->mainWindow()->showMinimized();
+    QTRY_VERIFY(window->isMinimized());
+    QVERIFY(appears());
+    QTest::qWait(600);
+    QVERIFY(window->isVisible());
+
+    // Nobody touches a window that is open.
+    hub.app->reveal();
+    QTRY_VERIFY(!window->isMinimized());
+    QTest::qWait(300);
+    QVERIFY(goes());
+    QTest::qWait(500);
+    QVERIFY(window->isVisible() && !window->isMinimized());
+#else
+    QSKIP("built without D-Bus");
+#endif
+}
+
 void TestAppHub::aLateTrayIsUsed()
 {
 #ifdef COMMSHUB_DBUS
@@ -1619,9 +1994,12 @@ void TestAppHub::theEndOfTheSessionEndsTheApp()
     }, false, false, [&](HubOptions& options) { offerDock(options, stage); });
     QCOMPARE(!stage.isNull(), dock);
     // What Qt makes of the session manager's last word. Every window may refuse a close; this must not depend on them.
+    // Nobody is there to answer either, whatever is lost.
+    hub.page(u"one"_s)->guest = { true, true, 1, true };
     QEvent quit(QEvent::Quit);
     QCoreApplication::sendEvent(qApp, &quit);
-    QTRY_COMPARE(hub.quits, 1);
+    QCOMPARE(hub.quits, 1);
+    QCOMPARE(openQuestions().size(), 0);
 }
 
 void TestAppHub::followsTheLoginItem()
@@ -1735,6 +2113,37 @@ void TestAppHub::explainsAPageThatIsOffline()
     Fixture::settle();
     QVERIFY(shows(u"one didn't load"_s));
     QVERIFY(shows(u"The site sent nothing."_s));
+}
+
+void TestAppHub::saysWhyAPageDidNotLoad_data()
+{
+    QTest::addColumn<LoadFailure>("kind");
+    QTest::addColumn<QString>("error");
+    QTest::addColumn<QString>("text");
+    QTest::newRow("certificate") << LoadFailure::Certificate << u"net::ERR_CERT_DATE_INVALID"_s
+                                 << u"The connection is not private. Check the computer's clock, or sign in to this network first."_s;
+    QTest::newRow("redirects") << LoadFailure::Redirects << u"net::ERR_TOO_MANY_REDIRECTS"_s
+                               << u"The site keeps sending the page in circles. Signing in again often helps."_s;
+    QTest::newRow("in words") << LoadFailure::Other << u"The site refused the request."_s << u"The site refused the request."_s;
+    QTest::newRow("a code") << LoadFailure::Other << u"net::ERR_INVALID_RESPONSE"_s << u"Comms Hub keeps trying."_s;
+}
+
+void TestAppHub::saysWhyAPageDidNotLoad()
+{
+    QFETCH(LoadFailure, kind);
+    QFETCH(QString, error);
+    QFETCH(QString, text);
+    Fixture hub;
+    hub.page(u"one"_s)->reportFailure(kind, error);
+    Fixture::settle();
+    const auto shown = [&](const QString& part)
+    {
+        return std::ranges::count_if(hub.app->mainWindow()->findChildren<Label*>(), [&](const Label* label) { return label->isVisible() && label->text().contains(part); });
+    };
+    QCOMPARE(shown(u"one didn't load"_s), 1);
+    QCOMPARE(shown(text), 1);
+    QCOMPARE(shown(error), 1); // The engine's own reason, once.
+    QCOMPARE(shown(u"Check your connection"_s), 0);
 }
 
 void TestAppHub::saysThatSleepingCalendarsStaySilent()
@@ -2193,7 +2602,9 @@ void TestAppHub::limitsPopupsOfAnApp()
     for (int i = 0; i < 12; ++i) { opened += hub.popup(u"one"_s, QUrl(u"https://one.example.com/%1"_s.arg(i))) ? 1 : 0; }
     QCOMPARE(opened, 5);
     QCOMPARE_LE(hub.launched.size(), 3); // The rest falls back to the browser, which has a limit too.
+    QCOMPARE(hub.message(), u"Too many links at once. Try again in a moment."_s);
     QVERIFY(!hub.popup(u"one"_s, QUrl(u"about:blank"_s)));
+    QCOMPARE(hub.message(), u"one has too many windows open. Close a window first."_s);
 }
 
 void TestAppHub::letsOwnSiteUseTheCamera()
@@ -2405,6 +2816,68 @@ void TestAppHub::countsOnlyOwnNotifications()
     QCOMPARE(hub.badge(u"one"_s), 0);
 }
 
+void TestAppHub::countsWhatIsHeldBack()
+{
+    // Past the limits on what pops up, the number is the only thing that tells.
+    Fixture hub;
+    hub.app->selectService(u"two"_s);
+    QTRY_VERIFY(hub.page(u"two"_s));
+    for (int i = 1; i <= 100; ++i) { hub.notify(u"one"_s, OneHome); QCOMPARE(hub.badge(u"one"_s), i); }
+}
+
+void TestAppHub::aHiddenAppTakesItsAlertsAlong()
+{
+    const auto hides = [](Fixture& hub)
+    {
+        hub.app->selectService(u"two"_s);
+        QTRY_VERIFY(hub.page(u"two"_s));
+        for (int i = 0; i < 8; ++i) { hub.notify(u"one"_s, OneHome); }
+        QCOMPARE(hub.badge(u"one"_s), 8);
+    };
+    for (const bool inForm : { false, true })
+    {
+        Fixture hub;
+        hides(hub);
+        ServiceDraft draft;
+        draft.id = u"one"_s;
+        draft.name = u"one"_s;
+        draft.address = OneHome.toString();
+        draft.enabled = false;
+        if (inForm) { QCOMPARE(hub.app->saveService(draft), QString()); }
+        else { hub.app->setServiceEnabled(u"one"_s, false); }
+        QCOMPARE(hub.badge(u"one"_s), 0);
+        hub.app->setServiceEnabled(u"one"_s, true);
+        QCOMPARE(hub.badge(u"one"_s), 0);
+    }
+#ifdef COMMSHUB_DBUS
+    if (!QDBusConnection::sessionBus().isConnected()) { QSKIP("needs the dbus-daemon program"); }
+    NotificationServer server(false);
+    Fixture hub({}, false, true);
+    hides(hub);
+    QTRY_VERIFY(server.lastId >= 5);
+    const uint last = server.lastId;
+    QTest::qWait(50); // The answers with the numbers are on their way.
+    hub.app->setServiceEnabled(u"one"_s, false);
+    for (uint id = 1; id <= last; ++id) { QTRY_VERIFY2(server.withdrawn.contains(id), qPrintable(QString::number(id))); }
+#endif
+}
+
+void TestAppHub::signingOutClearsTheUnreadNumber()
+{
+    Fixture hub;
+    Page* page = hub.page(u"one"_s);
+    page->reportCommit(OneHome);
+    page->reportTitle(u"Inbox (3)"_s);
+    QCOMPARE(hub.badge(u"one"_s), 3);
+    page->reportCommit(QUrl(u"https://accounts.google.com/v3/signin/identifier"_s));
+    QCOMPARE(hub.badge(u"one"_s), 0);
+    page->reportTitle(u"(1) Sign in"_s);
+    QCOMPARE(hub.badge(u"one"_s), 0);
+    page->reportCommit(OneHome);
+    page->reportTitle(u"Inbox (4)"_s);
+    QCOMPARE(hub.badge(u"one"_s), 4);
+}
+
 void TestAppHub::countsUnreadInTitles()
 {
     Fixture hub;
@@ -2485,6 +2958,61 @@ void TestAppHub::downloadsKeepAnAppAwake()
     hub.app->selectService(u"three"_s);
     hub.app->sleepService(u"two"_s);
     QTRY_VERIFY(!hub.page(u"two"_s));
+}
+
+void TestAppHub::saysWhyADownloadFailed_data()
+{
+    QTest::addColumn<DownloadProblem>("problem");
+    QTest::addColumn<QString>("text");
+    QTest::newRow("unknown") << DownloadProblem::Unknown << u"The download of a.txt failed."_s;
+    QTest::newRow("connection") << DownloadProblem::ConnectionLost << u"The download of a.txt failed. The connection was lost."_s;
+    QTest::newRow("disk") << DownloadProblem::DiskFull << u"The download of a.txt failed. The disk is full."_s;
+    QTest::newRow("folder") << DownloadProblem::NotWritable << u"The download of a.txt failed. The folder cannot be written to."_s;
+}
+
+void TestAppHub::saysWhyADownloadFailed()
+{
+    QFETCH(DownloadProblem, problem);
+    QFETCH(QString, text);
+    Fixture hub;
+    const QString path = hub.app->downloadPath(*hub.page(u"one"_s), u"a.txt"_s);
+    QVERIFY(!path.isEmpty());
+    hub.app->downloadFinished(*hub.page(u"one"_s), path, false, problem);
+    QCOMPARE(hub.message(), text);
+}
+
+void TestAppHub::saysThatADownloadWasRefused()
+{
+    {
+        Fixture hub;
+        Page& page = *hub.page(u"one"_s);
+        QStringList paths;
+        for (int i = 0; i < 40; ++i)
+        {
+            if (const QString path = hub.app->downloadPath(page, u"a.txt"_s); !path.isEmpty()) { paths.append(path); }
+        }
+        QCOMPARE(paths.size(), 30);
+        QCOMPARE(hub.message(), u"A download from one was refused. Too many started at once. Try again in a moment."_s);
+        // A page that goes on says nothing new.
+        hub.app->mainWindow()->findChild<Messages*>()->dismiss();
+        QCOMPARE(hub.app->downloadPath(page, u"a.txt"_s), QString());
+        QCOMPARE(hub.message(), QString());
+    }
+#ifndef Q_OS_WIN
+    if (::geteuid() != 0) // Root may write everywhere.
+    {
+        Fixture hub;
+        const QString downloads = hub.folder.filePath(u"downloads"_s);
+        QVERIFY(QFile::setPermissions(downloads, QFile::ReadOwner | QFile::ExeOwner));
+        QCOMPARE(hub.app->downloadPath(*hub.page(u"one"_s), u"a.txt"_s), QString());
+        QCOMPARE(hub.message(), u"A download from one was refused. The folder cannot be written to."_s);
+        QVERIFY(QFile::setPermissions(downloads, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+    }
+#endif
+    // A folder that can't be made, because a file is in the way.
+    Fixture hub({}, false, false, [](HubOptions& options) { options.downloadFolder = options.dataFolder + u"/hub-config.json/downloads"_s; });
+    QCOMPARE(hub.app->downloadPath(*hub.page(u"one"_s), u"a.txt"_s), QString());
+    QCOMPARE(hub.message(), u"A download from one was refused. The folder cannot be written to."_s);
 }
 
 void TestAppHub::aPopupsDownloadOutlivesIt()
@@ -2722,6 +3250,437 @@ void TestAppHub::refusesSleepWithAnUnsavedPopup()
     hub.log.views.unanswered.first()({ true, false, 0, false });
 }
 
+void TestAppHub::quittingAsksOnlyWhenSomethingWouldBeLost()
+{
+    Fixture hub;
+    hub.page(u"one"_s)->reportCommit(OneHome);
+    hub.app->selectService(u"two"_s);
+    QTRY_VERIFY(hub.page(u"two"_s));
+    hub.app->quit();
+    QCOMPARE(openQuestions().size(), 0);
+    QCOMPARE(hub.quits, 1);
+
+    hub.page(u"one"_s)->guest = { true, true, 0, false };
+    hub.page(u"two"_s)->guest = { true, false, 1, true };
+    Page* popup = hub.popup(u"two"_s, QUrl(u"https://two.example.com/call"_s));
+    QVERIFY(popup);
+    popup->guest = { true, false, 1, false };
+    const QString path = hub.app->downloadPath(*hub.page(u"two"_s), u"a.bin"_s);
+    QVERIFY(!path.isEmpty());
+    hub.app->quit();
+    QCOMPARE(openQuestions().size(), 1);
+    const Box* question = openQuestions().first();
+    QCOMPARE(question->text(), u"Quit Comms Hub?"_s);
+    // What cannot come back first, and nothing twice.
+    QCOMPARE(question->detail(), u"two is in a call or sharing.\none holds an unsent message.\nA download is running."_s);
+    QCOMPARE(question->defaultButton()->text(), u"Cancel"_s);
+    QVERIFY(press(u"Cancel"_s));
+    Fixture::settle();
+    QCOMPARE(hub.quits, 1);
+    QCOMPARE(hub.app->popupCount(u"two"_s), 1);
+
+    hub.page(u"one"_s)->guest = {};
+    hub.page(u"two"_s)->guest = { true, false, 0, true };
+    popup->guest = { true, false, 0, false };
+    hub.app->downloadFinished(*hub.page(u"two"_s), path, true);
+    // The window's own cross means quitting too when there is no tray.
+    hub.app->mainWindow()->close();
+    QTRY_COMPARE(openQuestions().size(), 1);
+    QCOMPARE(openQuestions().first()->detail(), u"two says it has something unsaved."_s);
+    QVERIFY(hub.app->mainWindow()->isVisible());
+    QVERIFY(press(u"Quit"_s));
+    QTRY_COMPARE(hub.quits, 2);
+}
+
+void TestAppHub::quittingWaitsForNoPage()
+{
+    Fixture hub;
+    hub.page(u"one"_s)->reply = test::FakeWebView::Reply::Later;
+    hub.app->quit();
+    hub.app->quit();
+    QCOMPARE(hub.quits, 0);
+    QCOMPARE(hub.log.views.unanswered.size(), 1); // Asked once.
+    hub.log.views.unanswered.takeFirst()({}); // What an engine says for a page that hangs.
+    QCOMPARE(hub.quits, 1);
+    QCOMPARE(openQuestions().size(), 0);
+
+    // Not a word, as from a page that is destroyed meanwhile.
+    hub.app->quit();
+    QTRY_COMPARE_WITH_TIMEOUT(hub.quits, 2, 3000);
+    hub.log.views.unanswered.takeFirst()({ true, true, 0, false }); // Far too late.
+    Fixture::settle();
+    QCOMPARE(hub.quits, 2);
+    QCOMPARE(openQuestions().size(), 0);
+
+    // The app may end before the answer.
+    hub.app->quit();
+    hub.app.reset();
+    hub.log.views.unanswered.takeFirst()({ true, true, 0, false });
+    QCOMPARE(hub.quits, 2);
+}
+
+void TestAppHub::aQuestionAboutLeavingComesOnceAndIsSeen()
+{
+    Fixture hub;
+    hub.page(u"one"_s)->guest = { true, true, 0, false };
+    // Chosen in the tray's menu, with the window hidden or minimised.
+    for (const bool minimized : { false, true })
+    {
+        if (minimized) { hub.app->mainWindow()->showMinimized(); }
+        else { hub.app->mainWindow()->hide(); }
+        Fixture::settle();
+        hub.app->quit();
+        QTRY_COMPARE(openQuestions().size(), 1);
+        Box* question = openQuestions().first();
+        QVERIFY(question->parentWidget() && question->parentWidget()->isVisible() && !question->parentWidget()->isMinimized());
+        QCOMPARE(question->parentWidget()->window(), hub.app->mainWindow());
+        hub.app->quit();
+        hub.app->quit();
+        Fixture::settle();
+        QCOMPARE(openQuestions(), QList<Box*> { question });
+        QVERIFY(press(u"Cancel"_s));
+        QTRY_COMPARE(openQuestions().size(), 0);
+    }
+    QCOMPARE(hub.quits, 0);
+}
+
+void TestAppHub::aFoldedDockUnfoldsToAsk()
+{
+    if (QGuiApplication::platformName() != "xcb"_L1 && QGuiApplication::platformName() != "windows"_L1) { QSKIP("needs X11 or Windows"); }
+    Fixture hub([](HubConfig& config) { config.settings.windowMode = WindowMode::Dock; }, true);
+    QTRY_VERIFY(hub.page(u"one"_s));
+    hub.page(u"one"_s)->guest = { true, false, 1, false };
+    hub.app->quit();
+    QTRY_COMPARE(openQuestions().size(), 1);
+    QVERIFY(openQuestions().first()->parentWidget() && openQuestions().first()->parentWidget()->isVisible());
+    QVERIFY(press(u"Quit"_s));
+    QTRY_COMPARE(hub.quits, 1);
+}
+
+void TestAppHub::noPageCanKeepTheQuestionAway()
+{
+    Fixture hub;
+    for (const QString& id : { u"one"_s, u"two"_s })
+    {
+        hub.app->selectService(id);
+        QTRY_VERIFY(hub.page(id));
+        hub.page(id)->reportCommit(hub.page(id)->service.url);
+        for (int i = 0; i < 5; ++i) { hub.ask(id, QUrl(u"https://%1.example.org/"_s.arg(i)), Permission::Camera); }
+    }
+    QCOMPARE(openQuestions().size(), 6); // There is no room for more of theirs.
+    hub.page(u"one"_s)->guest = { true, true, 0, false };
+    const auto leaving = []()
+    {
+        const QList<Box*> open = openQuestions();
+        return std::any_of(open.cbegin(), open.cend(), [](const Box* box) { return box->text() == u"Quit Comms Hub?"_s; });
+    };
+    QVERIFY(!leaving());
+    hub.app->quit();
+    QTRY_VERIFY(leaving());
+    QVERIFY(press(u"Quit"_s));
+    QTRY_COMPARE(hub.quits, 1);
+}
+
+void TestAppHub::closingAPopupAsksForWhatItHolds()
+{
+    Fixture hub;
+    hub.page(u"one"_s)->reportCommit(OneHome);
+    hub.page(u"one"_s)->guest = { true, true, 0, false }; // Stays open, so it is no reason.
+    QPointer<Page> popup = hub.popup(u"one"_s, QUrl(u"https://one.example.com/a"_s));
+    popup->widget()->window()->close();
+    QCOMPARE(openQuestions().size(), 0);
+    QTRY_VERIFY(!popup);
+
+    popup = hub.popup(u"one"_s, QUrl(u"https://one.example.com/call"_s));
+    popup->guest = { true, false, 2, false };
+    QWidget* window = popup->widget()->window();
+    window->showMinimized();
+    window->close();
+    window->close();
+    QCOMPARE(openQuestions().size(), 1);
+    QCOMPARE(openQuestions().first()->text(), u"Close this window?"_s);
+    QCOMPARE(openQuestions().first()->detail(), u"one is in a call or sharing."_s);
+    QCOMPARE(openQuestions().first()->parentWidget(), window);
+    QVERIFY(window->isVisible() && !window->isMinimized());
+    QVERIFY(press(u"Cancel"_s));
+    Fixture::settle();
+    QVERIFY(popup);
+    window->close();
+    QTRY_COMPARE(openQuestions().size(), 1);
+    QVERIFY(press(u"Close"_s));
+    QTRY_VERIFY(!popup);
+    QCOMPARE(hub.app->popupCount(u"one"_s), 0);
+
+    // The page itself may close its window, also under the question.
+    popup = hub.popup(u"one"_s, QUrl(u"https://one.example.com/call"_s));
+    popup->guest = { true, false, 2, false };
+    popup->widget()->window()->close();
+    QTRY_COMPARE(openQuestions().size(), 1);
+    hub.app->closeRequested(*popup);
+    QTRY_VERIFY(!popup);
+    QTRY_COMPARE(openQuestions().size(), 0);
+
+    // A window that does not answer closes, and one that is gone when the time is up is none any more.
+    popup = hub.popup(u"one"_s, QUrl(u"https://one.example.com/b"_s));
+    popup->reply = test::FakeWebView::Reply::Later;
+    popup->widget()->window()->close();
+    QCOMPARE(hub.log.views.unanswered.size(), 1);
+    hub.app->closeRequested(*popup);
+    QTRY_VERIFY(!popup);
+    QTest::qWait(1300);
+    QCOMPARE(openQuestions().size(), 0);
+    hub.log.views.unanswered.clear();
+    QVERIFY(hub.page(u"one"_s));
+    QCOMPARE(hub.log.views.destroyedWhileBusy, 0);
+}
+
+void TestAppHub::hidingAndRemovingAskForWhatIsOpen()
+{
+    Fixture hub;
+    hub.app->setKeepAlive(u"one"_s, true);
+    const auto one = [&]()
+    {
+        const QList<Service>& all = hub.app->config().config().services;
+        const auto found = std::find_if(all.cbegin(), all.cend(), [](const Service& service) { return service.id == u"one"_s; });
+        return found == all.cend() ? Service {} : *found;
+    };
+    hub.page(u"one"_s)->guest = { true, true, 0, false };
+    hub.app->setServiceEnabled(u"one"_s, false);
+    QCOMPARE(openQuestions().size(), 1);
+    QCOMPARE(openQuestions().first()->text(), u"Hide one?"_s);
+    QCOMPARE(openQuestions().first()->detail(), u"one holds an unsent message."_s);
+    QVERIFY(one().enabled);
+    QVERIFY(press(u"Cancel"_s));
+    Fixture::settle();
+    QVERIFY(one().enabled && one().keepAlive && hub.page(u"one"_s));
+    hub.app->setServiceEnabled(u"one"_s, false);
+    QTRY_COMPARE(openQuestions().size(), 1);
+    QVERIFY(press(u"Hide"_s));
+    QTRY_VERIFY(!one().enabled);
+    QVERIFY(!one().keepAlive);
+
+    // A download goes on without its page where the engine still tells of it, and counts only where it does not.
+    hub.app->setServiceEnabled(u"one"_s, true);
+    hub.app->selectService(u"one"_s);
+    QTRY_VERIFY(hub.page(u"one"_s));
+    QVERIFY(!hub.app->downloadPath(*hub.page(u"one"_s), u"a.bin"_s).isEmpty());
+    hub.log.reportsOrphanedDownloads = false;
+    hub.app->setServiceEnabled(u"one"_s, false);
+    QTRY_COMPARE(openQuestions().size(), 1);
+    QCOMPARE(openQuestions().first()->detail(), u"A download is running."_s);
+    QVERIFY(press(u"Cancel"_s));
+    hub.log.reportsOrphanedDownloads = true;
+    hub.app->removeService(u"one"_s, false);
+    QCOMPARE(openQuestions().size(), 0);
+    QVERIFY(one().id.isEmpty());
+
+    // With its data it takes the download along.
+    hub.app->selectService(u"two"_s);
+    QTRY_VERIFY(hub.page(u"two"_s));
+    QVERIFY(!hub.app->downloadPath(*hub.page(u"two"_s), u"b.bin"_s).isEmpty());
+    hub.app->removeService(u"two"_s, true);
+    QTRY_COMPARE(openQuestions().size(), 1);
+    QCOMPARE(openQuestions().first()->text(), u"Remove two?"_s);
+    QVERIFY(hub.log.deleted.isEmpty());
+    QVERIFY(press(u"Remove"_s));
+    QTRY_COMPARE(hub.log.deleted, QStringList { u"two"_s });
+}
+
+void TestAppHub::aNewAddressWaitsForTheAnswer()
+{
+    Fixture hub;
+    hub.page(u"one"_s)->guest = { true, true, 0, false };
+    const auto one = [&]()
+    {
+        const QList<Service>& all = hub.app->config().config().services;
+        return *std::find_if(all.cbegin(), all.cend(), [](const Service& service) { return service.id == u"one"_s; });
+    };
+    ServiceDraft draft;
+    draft.id = u"one"_s;
+    draft.name = u"Uno"_s;
+    draft.address = u"https://uno.example.com/"_s;
+    draft.enabled = true;
+    draft.keepAlive = true;
+    QCOMPARE(hub.app->saveService(draft), QString());
+    QCOMPARE(openQuestions().size(), 1);
+    QCOMPARE(openQuestions().first()->text(), u"Change the address of Uno?"_s);
+    QCOMPARE(one().name, u"Uno"_s); // Costs nothing, so it does not wait.
+    QCOMPARE(one().url, OneHome);
+    QVERIFY(press(u"Cancel"_s));
+    Fixture::settle();
+    QCOMPARE(one().url, OneHome);
+    QVERIFY(!one().keepAlive);
+
+    QCOMPARE(hub.app->saveService(draft), QString());
+    QTRY_COMPARE(openQuestions().size(), 1);
+    QVERIFY(press(u"Change it"_s));
+    QTRY_COMPARE(one().url, QUrl(draft.address));
+    QVERIFY(one().keepAlive);
+    // Hidden in the same box, and with nothing to lose: at once.
+    draft.enabled = false;
+    QCOMPARE(hub.app->saveService(draft), QString());
+    QCOMPARE(openQuestions().size(), 0);
+    QVERIFY(!one().enabled && !one().keepAlive);
+}
+
+void TestAppHub::clearsTheDataOfABuiltInApp()
+{
+    Fixture hub([&](HubConfig& config)
+    {
+        for (Service& service : config.services)
+        {
+            if (service.id == u"gmail"_s || service.id == u"calendar"_s) { service.enabled = true; }
+            if (service.id == u"calendar"_s) { service.keepAlive = true; }
+        }
+        config.settings.activeServiceId = u"gmail"_s;
+    }, false, false, [](HubOptions& options) { options.signedOutMs = 30; });
+    const Service gmail = hub.page(u"gmail"_s)->service;
+    hub.page(u"gmail"_s)->reportCommit(gmail.url);
+    hub.page(u"gmail"_s)->reportUrl(QUrl(u"https://mail.google.com/mail/u/1/#inbox"_s));
+    hub.app->config().update([&](HubConfig& config) { config.permissions[u"gmail"_s][u"https://meet.example.org"_s][u"camera"_s] = false; });
+    QTRY_VERIFY(hub.page(u"calendar"_s));
+
+    hub.app->clearData(u"one"_s); // The user's own apps are removed instead.
+    QCOMPARE(openQuestions().size(), 0);
+    hub.app->clearData(u"gmail"_s);
+    QCOMPARE(openQuestions().size(), 1); // Always, even with nothing open.
+    QCOMPARE(openQuestions().first()->text(), u"Sign out of Gmail and clear its data?"_s);
+    QVERIFY(openQuestions().first()->detail().endsWith(u"\nCalendar uses the same sign-in and is signed out as well."_s));
+    QCOMPARE(openQuestions().first()->defaultButton()->text(), u"Cancel"_s);
+    QVERIFY(press(u"Cancel"_s));
+    Fixture::settle();
+    QVERIFY(hub.log.deleted.isEmpty());
+    QVERIFY(hub.page(u"gmail"_s));
+
+    QPointer<Page> popup = hub.popup(u"calendar"_s, QUrl(u"https://calendar.google.com/calendar/event"_s));
+    QVERIFY(popup);
+    popup->guest = { true, true, 0, false };
+    hub.app->clearData(u"gmail"_s);
+    QTRY_COMPARE(openQuestions().size(), 1);
+    QVERIFY(openQuestions().first()->detail().endsWith(u"\nCalendar holds an unsent message."_s));
+    QVERIFY(press(u"Sign out and clear"_s));
+    QTRY_COMPARE(hub.log.deleted, QStringList { u"gmail"_s });
+    // Until the old sign-in is gone no page may use the profile, whatever the user does.
+    QTRY_COMPARE(hub.log.views.live, 0);
+    hub.app->clearData(u"calendar"_s);
+    hub.app->reload(false);
+    hub.app->selectService(u"calendar"_s);
+    hub.app->selectService(u"gmail"_s);
+    hub.app->goHome();
+    Fixture::settle();
+    QCOMPARE(openQuestions().size(), 0);
+    QCOMPARE(hub.log.views.live, 0);
+    QVERIFY(hub.app->config().config().permissions.isEmpty());
+
+    std::exchange(hub.log.answerDeletion, {})(true);
+    QTRY_VERIFY(hub.page(u"gmail"_s) && hub.page(u"calendar"_s));
+    QTRY_COMPARE(hub.page(u"gmail"_s)->loads, QList<QUrl> { gmail.url });
+    QTRY_COMPARE(hub.message(), u"Signed out of Gmail and cleared its data."_s);
+    // It is kept awake for its reminders, but nobody has to be told that it is signed out now.
+    hub.page(u"calendar"_s)->reportCommit(QUrl(u"https://accounts.google.com/signin"_s));
+    QTest::qWait(150);
+    QCOMPARE(hub.message(), u"Signed out of Gmail and cleared its data."_s);
+    const HubSnapshot shot = hub.app->snapshot();
+    QVERIFY(shot.find(u"gmail"_s) && shot.find(u"gmail"_s)->service.enabled);
+
+    hub.app->clearData(u"gmail"_s);
+    QTRY_COMPARE(openQuestions().size(), 1);
+    QVERIFY(press(u"Sign out and clear"_s));
+    QTRY_VERIFY(hub.log.answerDeletion);
+    std::exchange(hub.log.answerDeletion, {})(false);
+    QTRY_COMPARE(hub.message(), u"Some data of Gmail could not be deleted. Comms Hub tries again at its next start."_s);
+    QTRY_VERIFY(hub.page(u"gmail"_s));
+
+    // The app may end before the engine is done.
+    hub.app->clearData(u"gmail"_s);
+    QTRY_COMPARE(openQuestions().size(), 1);
+    QVERIFY(press(u"Sign out and clear"_s));
+    QTRY_VERIFY(hub.log.answerDeletion);
+    hub.app.reset();
+    std::exchange(hub.log.answerDeletion, {})(true);
+}
+
+void TestAppHub::saysOnceThatAnAwakeAppWentSilent()
+{
+#ifdef COMMSHUB_DBUS
+    if (!QDBusConnection::sessionBus().isConnected()) { QSKIP("needs the dbus-daemon program"); }
+    NotificationServer server(false);
+    QVERIFY(server.registered);
+    Fixture hub([](HubConfig& config) { for (Service& service : config.services) { service.keepAlive = service.id == u"two"_s; } },
+                false, true, [](HubOptions& options) { options.signedOutMs = 60; });
+    QTRY_VERIFY(hub.page(u"two"_s));
+    const QUrl home(u"https://two.example.com/"_s);
+    const QUrl signIn(u"https://accounts.google.com/signin"_s);
+
+    // A session that is renewed passes the sign-in page by.
+    hub.page(u"two"_s)->reportCommit(signIn);
+    hub.page(u"two"_s)->reportCommit(home);
+    QTest::qWait(150);
+    QCOMPARE(server.bodies, QStringList());
+
+    hub.page(u"two"_s)->reportCommit(signIn);
+    QTRY_COMPARE(server.bodies, QStringList { u"two is signed out. Messages do not arrive."_s });
+    hub.page(u"two"_s)->reportLoading(true);
+    hub.page(u"two"_s)->reportCommit(signIn);
+    QTest::qWait(150);
+    QCOMPARE(server.bodies.size(), 1);
+
+    // It worked in between, so this is news again. A failure counts once it did not pass at the third attempt.
+    hub.page(u"two"_s)->reportCommit(home);
+    for (int attempt = 1; attempt <= 5; ++attempt)
+    {
+        hub.page(u"two"_s)->reportFailure(LoadFailure::Network, u"net::ERR_TIMED_OUT"_s);
+        QTest::qWait(50);
+        QCOMPARE(server.bodies.size(), attempt < 3 ? 1 : 2);
+        hub.app->services().retryFailed();
+        hub.page(u"two"_s)->reportLoading(true);
+        hub.page(u"two"_s)->reportLoading(false);
+    }
+    QCOMPARE(server.bodies.last(), u"two didn't load. Messages do not arrive."_s);
+
+    // One that is not tried again says so at once.
+    hub.app->setServiceEnabled(u"two"_s, false);
+    hub.log.refused = u"two"_s;
+    hub.app->setServiceEnabled(u"two"_s, true);
+    QCOMPARE(server.bodies.size(), 2);
+    hub.app->setKeepAlive(u"two"_s, true);
+    QTRY_COMPARE(server.bodies.size(), 3);
+    QCOMPARE(server.bodies.last(), u"two didn't load. Messages do not arrive."_s);
+#else
+    QSKIP("built without D-Bus");
+#endif
+}
+
+void TestAppHub::saysNothingAboutAppsNobodyWaitsFor()
+{
+#ifdef COMMSHUB_DBUS
+    if (!QDBusConnection::sessionBus().isConnected()) { QSKIP("needs the dbus-daemon program"); }
+    NotificationServer server(false);
+    QVERIFY(server.registered);
+    Fixture hub([](HubConfig& config) { for (Service& service : config.services) { service.keepAlive = service.id == u"one"_s; } },
+                false, true, [](HubOptions& options) { options.signedOutMs = 30; });
+    const QUrl signIn(u"https://accounts.google.com/signin"_s);
+    hub.app->selectService(u"two"_s);
+    QTRY_VERIFY(hub.page(u"two"_s));
+    hub.app->selectService(u"one"_s);
+    QVERIFY(bringToFront(hub.app->mainWindow()));
+    hub.page(u"one"_s)->reportCommit(signIn);  // The user is looking at it.
+    hub.page(u"two"_s)->reportCommit(signIn);  // Nobody asked for its messages.
+    QTest::qWait(200);
+    QCOMPARE(server.bodies, QStringList());
+
+    // Alerts that are off stay off.
+    hub.app->selectService(u"two"_s);
+    hub.app->setServiceNotifications(u"one"_s, { false, true });
+    hub.page(u"one"_s)->reportCommit(OneHome);
+    hub.page(u"one"_s)->reportCommit(signIn);
+    QTRY_COMPARE(hub.message(), u"one is signed out. Messages do not arrive."_s);
+    QCOMPARE(server.bodies, QStringList());
+#else
+    QSKIP("built without D-Bus");
+#endif
+}
+
 void TestAppHub::handlesShortcuts()
 {
     Fixture hub;
@@ -2739,8 +3698,34 @@ void TestAppHub::handlesShortcuts()
     QTest::keyClick(hub.app->mainWindow(), Qt::Key_1, Qt::ControlModifier);
     QTRY_COMPARE(hub.app->config().config().settings.activeServiceId, u"one"_s);
 
-    // In a pop-out they concern the pop-out.
+    // Ctrl+F opens our bar, and pressed there once more it goes to the page, which may have a search of its own.
+    const auto typesInBar = [&] { return qobject_cast<QLineEdit*>(hub.app->mainWindow()->focusWidget()) != nullptr; };
     page->reportCommit(OneHome);
+    QTRY_COMPARE(hub.app->mainWindow()->focusWidget(), page->widget());
+    QVERIFY(hub.app->keyPressed(*page, Qt::Key_F, Qt::ControlModifier, false));
+    QTRY_VERIFY(typesInBar());
+    QCOMPARE(page->findKeys, 0);
+    QTest::keyClick(hub.app->mainWindow()->focusWidget(), Qt::Key_F, Qt::ControlModifier);
+    QTRY_COMPARE(page->findKeys, 1);
+    QVERIFY(!typesInBar());
+    QVERIFY(hub.app->keyPressed(*page, Qt::Key_F, Qt::ControlModifier, false));
+    QTRY_VERIFY(typesInBar());
+    page->widget()->setFocus(); // From the page it leads back to the bar.
+    QVERIFY(hub.app->keyPressed(*page, Qt::Key_F, Qt::ControlModifier, false));
+    QTRY_VERIFY(typesInBar());
+    QCOMPARE(page->findKeys, 1);
+
+    // Right after the change to another app it is that one's bar, and stays.
+    page->widget()->setFocus();
+    QTest::keyClick(hub.app->mainWindow(), Qt::Key_2, Qt::ControlModifier);
+    QTest::keyClick(hub.app->mainWindow(), Qt::Key_F, Qt::ControlModifier);
+    QTRY_VERIFY(typesInBar());
+    QTest::qWait(200);
+    QVERIFY(typesInBar());
+    QTest::keyClick(hub.app->mainWindow(), Qt::Key_1, Qt::ControlModifier);
+    QTRY_COMPARE(hub.app->config().config().settings.activeServiceId, u"one"_s);
+
+    // In a pop-out they concern the pop-out.
     Page* popup = hub.popup(u"one"_s, QUrl(u"https://one.example.com/call"_s));
     QVERIFY(!hub.app->keyPressed(*popup, Qt::Key_2, Qt::ControlModifier, false));
     QVERIFY(hub.app->keyPressed(*popup, Qt::Key_Left, Qt::AltModifier, false));
@@ -2835,17 +3820,21 @@ void TestAppHub::asksBeforeItRestartsForTheDock()
     QVERIFY(hub.app->snapshot().dockNote.contains(u"X11 programs can read"_s));
     QVERIFY(openQuestions().isEmpty());
 
+    hub.page(u"one"_s)->guest = { true, false, 1, false };  // In a call.
     hub.app->enterDockMode();
     hub.app->enterDockMode();
-    QCOMPARE(openQuestions().size(), 1);
-    QVERIFY(press(u"Not now"_s));
+    QTRY_COMPARE(openQuestions().size(), 1);
+    QCOMPARE(openQuestions().first()->defaultButton()->text(), u"Cancel"_s);
+    QVERIFY(openQuestions().first()->detail().contains(u"X11 programs can read"_s));
+    QVERIFY(openQuestions().first()->detail().contains(u"One"_s));
+    QVERIFY(press(u"Cancel"_s));
     Fixture::settle();
     QCOMPARE(restarts, 0);
     QCOMPARE(savedWindowMode(hub.folder.path()), WindowMode::Full);
     QVERIFY(hub.app->mainWindow()->isVisible());
 
     hub.app->enterDockMode();
-    QVERIFY(press(u"Restart"_s));
+    QTRY_VERIFY(press(u"Restart"_s));
     QTRY_COMPARE(restarts, 1);
     QCOMPARE(savedWindowMode(hub.folder.path()), WindowMode::Dock); // On the disk before the program ends.
     QCOMPARE(hub.quits, 0);
@@ -3171,6 +4160,7 @@ int main(int argc, char** argv)
 #ifdef COMMSHUB_DBUS
     if (argc == 2 && qstrcmp(argv[1], "--tray") == 0) { return runTrayHost(argc, argv); }
 #endif
+    if (argc >= 4 && qstrcmp(argv[1], "--copy") == 0) { return runOtherCopy(argc, argv); }
     if (!qEnvironmentVariableIsSet("QT_QPA_PLATFORM") && !qEnvironmentVariableIsSet("DISPLAY")) { qputenv("QT_QPA_PLATFORM", "offscreen"); }
     // Nothing may touch the user's own settings or desktop.
     QTemporaryDir settings;

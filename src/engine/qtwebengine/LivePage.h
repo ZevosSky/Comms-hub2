@@ -11,12 +11,15 @@
 #include <QObject>
 #include <QPointer>
 #include <QString>
+#include <QTimer>
 #include <QUrl>
+#include <QWebEngineFrame>
 #include <QWebEnginePage>
 #include <QWebEngineView>
 #include <QWidget>
 
 #include <memory>
+#include <optional>
 
 namespace hub
 {
@@ -24,6 +27,7 @@ namespace hub
 class DevToolsWindow;
 class FullScreenWindow;
 class LivePage;
+class PrintJob;
 class ProfileHost;
 
 /** The page. Holds the rules that apply whether or not anyone still listens to it. */
@@ -36,6 +40,10 @@ public:
 
     /** The address the main frame is on its way to, or else the one it shows. */
     QUrl destination() const { return m_destination.isEmpty() ? url() : m_destination; }
+    /** The main frame wanted to go somewhere last and was not allowed to, so no new document comes of it. */
+    bool wasRefused() const { return m_wasRefused; }
+    /** Still loading, but already the page on screen. */
+    bool hasArrived() const { return !m_destination.isEmpty() && m_destination == url(); }
     /** A new document replaced the old one: message boxes may appear again, within the limit. */
     void documentChanged() { m_messagesMuted = false; }
     /** The first navigation of a popup goes where window.open() said, and the app has already agreed to that. */
@@ -64,6 +72,7 @@ private:
     QUrl m_expected;
     RateLimiter m_messages { 4, 30000 };
     QElapsedTimer m_clock;
+    bool m_wasRefused = false;
     bool m_messagesMuted = false;
     bool m_isEmpty = false;
 };
@@ -78,6 +87,8 @@ public:
 
     /** For engines that do not tell whether a click started a navigation. The browser's own rule for windows is the same. */
     bool wasJustUsed() const;
+    bool wasUsedWithin(int ms) const;
+    void pressFind();
 
 protected:
     void childEvent(QChildEvent* event) override;
@@ -85,8 +96,13 @@ protected:
     void contextMenuEvent(QContextMenuEvent* event) override;
 
 private:
+    void noteInput();
+    void allowCopying(bool allow);
+
     LivePage& m_live;
     QElapsedTimer m_lastInput;
+    bool m_forPageOnly = false; ///< A key on its way that the app has already had.
+    QTimer m_copying; ///< Runs while the page may write to the clipboard.
 };
 
 class LivePage final : public QObject
@@ -134,10 +150,15 @@ public:
     void leaveFullScreen();                                ///< Tells the page as well.
     bool isFullScreen() const { return m_fullScreen != nullptr; }
     void openDevTools();
+    void print(const std::optional<QWebEngineFrame>& frame = {}); ///< Null: the whole page.
+    bool isPrinting() const { return m_print != nullptr; }
 
     void noteCommit() { m_committed = true; }
     /** A window that only ever started a download shows nothing: asks the app to close it. */
     void downloadStarted();
+
+signals:
+    void printed(); ///< The print is over, or it was cancelled.
 
 private:
     static void end(std::unique_ptr<LivePage> page);
@@ -149,6 +170,7 @@ private:
     std::unique_ptr<PageView> m_view;
     std::unique_ptr<FullScreenWindow> m_fullScreen;
     std::unique_ptr<DevToolsWindow> m_devTools;
+    std::unique_ptr<PrintJob> m_print;
 
     WebView* m_webView;
     WebViewDelegate* m_delegate;

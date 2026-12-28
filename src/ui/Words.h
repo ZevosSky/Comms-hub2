@@ -22,12 +22,17 @@ bool hasReminders(const Service& service);                ///< Google Calendar: 
 
 QString trouble(const ServiceRow& row);                   ///< "offline, trying again", or empty when all is normal.
 QString reason(const ServiceRow& row, bool isOpen);       ///< Why it is awake or silent: only the first reason, often none.
+QString didNotLoad(const ServiceState& state);            ///< Why there is no page and what to do, below "Teams didn't load".
 /** What sleeping would lose: "in a call or sharing", "unsent message", "unsaved changes", or empty. Stands in place of "Sleep". */
 QString wouldLose(const ServiceRow& row);
 QString refusal(Protection why);                          ///< The same as the end of a sentence: "it is in a call or sharing".
+QString holds(const QString& name, Protection why);       ///< The same as a sentence: "Slack holds an unsent message."
+QString downloading(qsizetype count);                     ///< "A download is running."
 QString describeBadge(const ServiceRow& row);             ///< "12 unread", "1 new alert", or empty.
 QString describe(const ServiceRow& row);                  ///< Tooltip and accessible name of an app in the rail or dock.
+QString silent(const Service& service, bool signedOut);   ///< "Teams is signed out. Messages do not arrive."
 
+QString downloadProblem(DownloadProblem problem);         ///< One sentence, or empty when nobody knows.
 QString closing(const Settings& settings);                ///< What the X does, with the switches as they stand.
 QString update(const UpdateInfo& info);                   ///< "up to date", "1.4.0 is available"...
 
@@ -36,6 +41,7 @@ QString fellAsleep(const Service& service);
 QString cannotSleep(const QString& name, const QString& why = {}); ///< `why` without a full stop.
 QString hid(const QString& name);
 QString isBack(const QString& name);
+QString dataLeft(const QString& name);                    ///< Its profile is to be deleted, and something of it could not be.
 QString sentTest(const QString& name);
 QString noTest(const QString& name, bool offForAll);
 

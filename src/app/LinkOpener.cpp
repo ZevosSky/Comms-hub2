@@ -15,10 +15,23 @@ using namespace Qt::StringLiterals;
 namespace hub
 {
 
+namespace
+{
+
+QString tooMany() { return u"Too many links at once. Try again in a moment."_s; }
+
+} // namespace
+
 LinkOpener::LinkOpener(Prompts& prompts, Launch launch, QObject* parent)
     : QObject(parent), m_prompts(prompts), m_launch(std::move(launch))
 {
     if (!m_launch) { m_launch = [](const QUrl& url) { return QDesktopServices::openUrl(url); }; }
+}
+
+LinkOpener::Outcome LinkOpener::drop(const QString& message)
+{
+    if (m_notices.take(u"dropped"_s, monotonicMs())) { emit refused(message); }
+    return Outcome::Dropped;
 }
 
 LinkOpener::Outcome LinkOpener::open(const QUrl& url, const Context& context)
@@ -39,11 +52,12 @@ LinkOpener::Outcome LinkOpener::open(const QUrl& url, const Context& context)
     }
     if (verdict.action == url::ExternalAction::Open)
     {
-        if (!m_opens.take(context.source, now)) { return Outcome::Dropped; }
+        if (!(context.clicked ? m_clicks : m_opens).take(context.source, now)) { return drop(tooMany()); }
         return m_launch(verdict.url) ? Outcome::Opened : Outcome::Failed;
     }
 
-    if (m_asking || !m_questions.take(context.source, now)) { return Outcome::Dropped; }
+    if (m_asking) { return drop(u"Another link is waiting for your answer. Answer that question first."_s); }
+    if (!m_questions.take(context.source, now)) { return drop(tooMany()); }
     m_asking = true;
     Question question;
     question.warning = verdict.appName.isEmpty();

@@ -73,7 +73,7 @@ public:
     /** Of the bar for searching from both sides, where it lies on the frame and the page reaches from edge to edge. */
     void setFindInset(int pixels) { m_findInset = pixels; }
     void render(const HubSnapshot& snapshot);
-    void openFind();
+    bool openFind();                                        ///< See PageHost.
     void closeFind();
     bool isFindOpen() const { return m_findOpen; }
     void setFindResult(int active, int total);

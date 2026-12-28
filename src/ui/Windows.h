@@ -52,7 +52,8 @@ public:
     virtual void render(const HubSnapshot& snapshot) = 0;
     /** Announced to screen readers, goes by itself. One with a button stays longer. */
     virtual void showStatus(const QString& text, Tone tone, const StatusAction& action = {}) = 0;
-    virtual void openFind() = 0;
+    /** False: it was open and had the keyboard. Then it closes, and the key is meant for the page. */
+    virtual bool openFind() = 0;
     virtual void setFindResult(int active, int total) = 0;
     virtual void editService(const QString& id) = 0;                  ///< Empty id: add a new app.
 };
@@ -114,8 +115,11 @@ public:
     PopupWindow(std::unique_ptr<WebView> view, const QString& serviceName, const QIcon& icon, const QRect& bounds);
     ~PopupWindow() override;
     WebView* view() const;
+    void closeNow();                          ///< Without asking anybody.
 
 signals:
+    /** The user wants it closed. Whoever listens decides, with closeNow(); with nobody listening it just closes. */
+    void closeRequested();
     void closed();
 
 protected:

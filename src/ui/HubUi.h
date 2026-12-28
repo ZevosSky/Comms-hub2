@@ -82,6 +82,7 @@ public:
     virtual void setServiceNotifications(const QString& id, const NotificationSettings& settings) = 0;
     virtual void setZoom(const QString& id, double factor) = 0;
     virtual void sleepService(const QString& id) = 0;
+    virtual void clearData(const QString& id) = 0;            ///< Of a built-in app. Asks first; the app stays and is signed out.
     virtual void resetPermissions(const QString& id) = 0;
     virtual void openInBrowser(const QString& id) = 0;
     virtual void sendTestAlert(const QString& id) = 0;

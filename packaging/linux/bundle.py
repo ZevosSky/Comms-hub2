@@ -31,6 +31,7 @@ PLUGINS = {
     "iconengines": None,
     "platformthemes": None,
     "platforminputcontexts": None,
+    "printsupport": None, # Only this knows printers. Without it, or without the system's CUPS, there is still "Print to file".
     "networkinformation": {"libqglib.so", "libqnetworkmanager.so"},
     "wayland-shell-integration": {"libxdg-shell.so"},
     "wayland-decoration-client": None,
@@ -111,6 +112,8 @@ def main():
     placed = {binary: out / "bin/comms-hub", module: out / "bin/libdocklayer.so", lib / "qt6/QtWebEngineProcess": out / "libexec/QtWebEngineProcess"}
     for kind, names in PLUGINS.items():
         source = lib / "qt6/plugins" / kind
+        if kind == "printsupport" and not source.is_dir():
+            sys.exit(f"{source} is missing, and with it every printer")
         if source.is_dir():
             (out / "plugins" / kind).mkdir()
             for item in source.iterdir():

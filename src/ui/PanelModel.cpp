@@ -178,6 +178,12 @@ Section Model::appSection(const HubSnapshot& snapshot) const
         .value = u"%1 of %2"_s.arg(place + 1).arg(order.size()),
         .less = { u"Move up"_s, { Verb::Move, id, -1 }, place > 0, u"Move up (Alt+Up)"_s },
         .more = { u"Move down"_s, { Verb::Move, id, 1 }, place >= 0 && place + 1 < order.size(), u"Move down (Alt+Down)"_s } });
+    // The user's own apps lose their data when they are removed.
+    if (service.builtIn)
+    {
+        page.items.append({ .id = u"app.clear"_s, .kind = Kind::Fact, .text = u"Sign out and clear data"_s,
+            .command = { .text = u"Clear…"_s, .action = { Verb::ClearData, id }, .accessibleName = u"Sign out of %1 and clear its data"_s.arg(name) } });
+    }
     section.groups.append(page);
     return section;
 }
@@ -371,17 +377,11 @@ bool perform(const Action& action, const HubSnapshot& snapshot, HubActions& acti
         else { actions.reloadService(id); }
         break;
     case Verb::OpenInBrowser: actions.openInBrowser(id); break;
-    case Verb::Hide:
-    {
-        // A hidden app is not kept awake either.
-        const ServiceRow* row = snapshot.find(id);
-        if (row && row->service.keepAlive) { actions.setKeepAlive(id, false); }
-        actions.setServiceEnabled(id, false);
-        break;
-    }
+    case Verb::Hide: actions.setServiceEnabled(id, false); break;
     case Verb::Show: actions.setServiceEnabled(id, true); break;
     case Verb::Sleep: actions.sleepService(id); break;
     case Verb::ResetPermissions: actions.resetPermissions(id); break;
+    case Verb::ClearData: actions.clearData(id); break;
     case Verb::AppPopups: alerts([&](NotificationSettings& settings) { settings.desktopEnabled = on; }); break;
     case Verb::UnreadCount: alerts([&](NotificationSettings& settings) { settings.badgeEnabled = on; }); break;
     case Verb::StayAwake: actions.setKeepAlive(id, on); break;

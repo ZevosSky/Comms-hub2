@@ -4,6 +4,7 @@
  */
 #include "app/Notifier.h"
 
+#include "app/MonotonicClock.h"
 #include "app/Tray.h"
 
 #include <QGuiApplication>
@@ -50,7 +51,9 @@ Notifier::Notifier(Tray* tray, QObject* parent)
     {
         connect(m_tray, &Tray::messageClicked, this, [this]()
         {
-            if (const auto clicked = std::exchange(m_trayClick, nullptr)) { clicked(); }
+            const auto clicked = m_trayAlert.clicked(monotonicMs()) ? std::exchange(m_trayClick, nullptr) : nullptr;
+            if (clicked) { clicked(); }
+            else { emit openRequested(); }
         });
     }
 #ifdef COMMSHUB_DBUS
@@ -103,7 +106,9 @@ void Notifier::show(Toast toast)
 
 void Notifier::showInTray(const Toast& toast)
 {
-    if (m_tray && m_tray->showMessage(toast.title, toast.body)) { m_trayClick = toast.clicked; }
+    if (!m_tray || !m_tray->showMessage(toast.title, toast.body)) { return; }
+    m_trayClick = toast.clicked;
+    m_trayAlert.shown(toast.group, monotonicMs());
 }
 
 std::optional<Notifier::Shown> Notifier::take(uint id)

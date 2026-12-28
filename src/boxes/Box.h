@@ -47,6 +47,8 @@ public:
     void reject() override { done(m_safe); }
 
 protected:
+    /** For a box that goes on to a next question. */
+    void setTexts(const QString& text, const QString& detail);
     /** Between the texts and the buttons. Reaches further out than they do on both sides, for rows with a ground of their own. */
     QBoxLayout& body() { return *m_body; }
     static constexpr int Reach = 8;
@@ -57,6 +59,7 @@ protected:
 
 private:
     class Paragraph;
+    void announce();
 
     PlainText* m_text;                                      // Children, owned by Qt's parent link.
     PlainText* m_detail;

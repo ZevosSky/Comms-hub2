@@ -53,6 +53,7 @@ public:
     bool isAudible() const override { return m_audible; }
     void setZoom(double factor) override;
     void find(const QString& text, bool forward) override;
+    void pressFind() override;
     void openDevTools() override;
     void focusPage() override;
     void leaveFullScreen() override;
@@ -120,7 +121,7 @@ private:
     void onFrameNavigationStarting(ICoreWebView2NavigationStartingEventArgs* args);
     void onContentLoading(ICoreWebView2ContentLoadingEventArgs* args);
     void onNavigationCompleted(ICoreWebView2NavigationCompletedEventArgs* args);
-    static std::optional<Failure> failureOf(ICoreWebView2NavigationCompletedEventArgs* args);
+    std::optional<Failure> failureOf(ICoreWebView2NavigationCompletedEventArgs* args) const;
     void onExternalScheme(ICoreWebView2LaunchingExternalUriSchemeEventArgs* args);
     void updateUrl();
     void updateHistory();
@@ -185,6 +186,7 @@ private:
     UINT64 m_navigation = 0;          ///< The main-frame navigation under way, or 0.
     QUrl m_navigationUrl;
     bool m_becameDownload = false;    ///< It ended as a download, which Edge reports as a failed navigation.
+    bool m_isErrorPage = false;       ///< What it shows is Edge's own page, not one of the server's.
     UINT64 m_appNavigation = 0;       ///< The last navigation the app itself asked for.
     QUrl m_appTarget;                 ///< Its address, until Edge announces it.
     QUrl m_failedUrl;

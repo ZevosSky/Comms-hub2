@@ -6,6 +6,7 @@
 
 #include "app/MonotonicClock.h"
 #include "core/UrlPolicy.h"
+#include "ui/Words.h"
 
 #include <QDesktopServices>
 #include <QDir>
@@ -72,12 +73,15 @@ QString Downloads::folder() const
     return standard.isEmpty() || QDir(standard) == QDir::home() ? QDir::home().filePath(u"Downloads"_s) : standard;
 }
 
-QString Downloads::choosePath(QObject* page, const Source& source, const QString& suggestedName, bool ask, QWidget* parent)
+QString Downloads::choosePath(QObject* page, const Source& source, const QString& suggestedName, bool ask, QWidget* parent, QString* problem)
 {
-    if (!page || !m_starts.take(source.serviceId, monotonicMs())) { return {}; }
+    const auto refuse = [problem](const QString& why) { if (problem) { *problem = why; } return QString(); };
+    if (!page) { return {}; }
+    if (!m_starts.take(source.serviceId, monotonicMs())) { return refuse(u"Too many started at once. Try again in a moment."_s); }
 
     const QString target = folder();
-    if (!QDir().mkpath(target)) { return {}; }
+    const QString notWritable = words::downloadProblem(DownloadProblem::NotWritable);
+    if (!QDir().mkpath(target)) { return refuse(notWritable); }
     // The engine has done this already. It is repeated because a path from a page must never depend on one check.
     const QString name = url::safeFileName(suggestedName);
     // A symlink counts as taken even when it points nowhere: writing through it would leave the folder.
@@ -86,7 +90,7 @@ QString Downloads::choosePath(QObject* page, const Source& source, const QString
         const QFileInfo info(path);
         return m_reserved.contains(fold(path)) || info.exists() || info.isSymLink();
     });
-    if (free.isEmpty()) { return {}; }
+    if (free.isEmpty()) { return refuse(u"The folder has too many files of that name."_s); }
 
     QString chosen = free;
     // One box at a time. A download that starts meanwhile goes to the folder, and its notification says where it is.
@@ -109,6 +113,9 @@ QString Downloads::choosePath(QObject* page, const Source& source, const QString
         if (!self || !stillThere || files.isEmpty()) { return {}; }
         chosen = files.constFirst();
     }
+#ifndef Q_OS_WIN // On folders of Windows "read-only" only says that they have a picture of their own.
+    if (!QFileInfo(QFileInfo(chosen).path()).isWritable()) { return refuse(notWritable); }
+#endif
     m_reserved.insert(fold(chosen));
     return chosen;
 }

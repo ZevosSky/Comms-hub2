@@ -8,7 +8,6 @@
 #include "app/HubApp.h"
 
 #include "app/Downloads.h"
-#include "app/Prompts.h"
 #include "core/ConfigStore.h"
 #include "platform/ScreenWatch.h"
 #include "platform/dock/DockStage.h"
@@ -68,26 +67,14 @@ void HubApp::enterDockMode()
 /** Qt cannot change from Wayland to X11 while the program runs. */
 void HubApp::askToRestartForDock()
 {
-    if (m_restartQuestion)
+    askIfBusy({ .key = u"dock mode"_s, .question = u"Restart Comms Hub for dock mode?"_s, .button = u"Restart"_s, .details = { m_dockWay.note },
+                .pages = everyPage(), .downloads = m_running.size(), .then = [this]()
     {
-        m_restartQuestion->raise();
-        m_restartQuestion->activateWindow();
-        return;
-    }
-    Question question;
-    question.title = u"Dock mode"_s;
-    question.text = u"Dock mode needs a restart of Comms Hub"_s;
-    question.detail = u"Calls end and unsent text is lost.\n\n"_s + m_dockWay.note;
-    question.buttons = { u"Restart"_s, u"Not now"_s };
-    question.safeButton = 1;
-    m_restartQuestion = m_prompts->ask(hostWindow(), question, this, [this](const Answer& answer)
-    {
-        if (answer.button != 0 || m_closing) { return; }
         m_config->update([](HubConfig& config) { config.settings.windowMode = WindowMode::Dock; });
         m_config->flush();
-        m_downloads->cancelDialog();                        // As in quit().
+        m_downloads->cancelDialog();                        // As in quitNow().
         emit restartRequested();
-    });
+    } });
 }
 
 /** Later, because the user may have pressed a button of the dock. Its windows are gone by then. */

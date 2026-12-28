@@ -6,11 +6,14 @@
  * Pages report through their title, because by design the app cannot run scripts in them.
  */
 #include "boxes/Box.h"
+#include "core/ServiceManager.h"
 #include "engine/Engine.h"
 #include "engine/WebView.h"
 
 #include <QAbstractItemModel>
 #include <QApplication>
+#include <QClipboard>
+#include <QComboBox>
 #include <QDialog>
 #include <QDir>
 #include <QElapsedTimer>
@@ -26,6 +29,7 @@
 #include <QProcess>
 #include <QPushButton>
 #include <QScopeGuard>
+#include <QScopedValueRollback>
 #include <QSet>
 #include <QSignalSpy>
 #include <QSslCertificate>
@@ -48,6 +52,7 @@
 #include <QWebEngineProfile>
 #include <QWebEngineSettings>
 #include <QWebEngineView>
+#include <QWebEngineWebAuthUxRequest>
 #endif
 
 #include <algorithm>
@@ -69,6 +74,7 @@ namespace
 constexpr int LoadMs = 15000;
 /** Makes this program end the engine in the middle of downloads, instead of running the tests. */
 const QString EndSwitch = u"--end-during-downloads"_s;
+const QString EndPrintingSwitch = u"--end-while-printing"_s;
 
 /** A camera and a microphone that Chromium plays itself: the tests ask for them, and most machines have neither. */
 constexpr char FakeDevices[] = " --use-fake-device-for-media-stream";
@@ -117,6 +123,8 @@ public:
     }
     void useTls() { m_scheme = u"https"_s; }
     void delay(const QString& path, int ms) { m_delays.insert(path, ms); }
+    /** Announces more than it sends, so that the line seems to be cut in the middle. */
+    void cut(const QString& path) { m_cut.insert(path); }
     QByteArray request(const QString& path) const { return m_requests.value(path); }
     std::function<void(const QString& path)> onRequest;
 
@@ -144,7 +152,8 @@ private:
             answer = { "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"x\"\r\nContent-Type: text/html\r\n", "<title>refused</title>" };
         }
         answer.body.replace("{port}", QByteArray::number(m_server->serverPort()));
-        const QByteArray reply = answer.head + "Connection: close\r\nContent-Length: " + QByteArray::number(answer.body.size()) + "\r\n\r\n" + answer.body;
+        const qsizetype length = answer.body.size() + (m_cut.contains(path) ? 1000 : 0);
+        const QByteArray reply = answer.head + "Connection: close\r\nContent-Length: " + QByteArray::number(length) + "\r\n\r\n" + answer.body;
         QTimer::singleShot(m_delays.value(path), &socket, [&socket, reply] { socket.write(reply); socket.disconnectFromHost(); });
     }
 
@@ -154,6 +163,7 @@ private:
     QHash<QString, QByteArray> m_secrets;
     QHash<QString, QByteArray> m_requests;
     QHash<QString, int> m_delays;
+    QSet<QString> m_cut;
 };
 
 /** Records what a page asked for. Answers nothing by itself, which must mean no. */
@@ -188,7 +198,11 @@ public:
         downloads.append(suggestedName);
         return onDownload ? onDownload(source, suggestedName) : QString();
     }
-    void downloadFinished(WebView&, const QString& path, bool ok) override { finished.append({ path, ok }); }
+    void downloadFinished(WebView&, const QString& path, bool ok, DownloadProblem problem) override
+    {
+        finished.append({ path, ok });
+        problems.append(problem);
+    }
     void closeRequested(WebView& source) override { closing.append(&source); }
     bool keyPressed(WebView&, int key, Qt::KeyboardModifiers, bool) override
     {
@@ -212,6 +226,7 @@ public:
     QList<QUrl> navigations;
     QStringList downloads;
     QList<std::pair<QString, bool>> finished;
+    QList<DownloadProblem> problems; ///< One for each of those.
     QList<WebView*> closing;
     QList<int> keys;
 };
@@ -278,6 +293,39 @@ GuestState guestState(WebView& view, bool askUnload = false, int timeoutMs = 500
     if (!QTest::qWaitFor([&] { return answer.has_value(); }, timeoutMs + 2000)) { qWarning("queryGuestState never called back"); }
     return answer.value_or(GuestState());
 }
+
+#if __has_include(<QWebEngineView>)
+/** Told by name: the tests have no other use for Qt's printing. */
+QList<QDialog*> printBoxes()
+{
+    QList<QDialog*> boxes;
+    for (QWidget* window : QApplication::topLevelWidgets())
+    {
+        if (window->isVisible() && window->inherits("QPrintDialog")) { boxes.append(static_cast<QDialog*>(window)); }
+    }
+    return boxes;
+}
+
+/** This machine may have printers. The last entry is always "Print to File (PDF)". */
+void printTo(const QString& path, const std::function<void()>& justBefore = {})
+{
+    QVERIFY(!printBoxes().isEmpty());
+    QDialog* const box = printBoxes().first();
+    auto* printers = box->findChild<QComboBox*>(u"printers"_s);
+    QVERIFY(printers);
+    printers->setCurrentIndex(printers->count() - 1);
+    auto* name = box->findChild<QLineEdit*>(u"filename"_s);
+    QVERIFY(name && name->isEnabled());
+    name->setText(path);
+    box->accept();
+    if (justBefore) { justBefore(); }
+}
+#endif
+
+#if __has_include(<QWebEngineView>)
+template <typename State>
+constexpr bool TellsOfWaiting = requires { State::Discovery; };
+#endif
 
 /** Waits in a loop like the app's own. */
 void runLoop(int ms)
@@ -578,6 +626,23 @@ private slots:
         QVERIFY(!m_engine->sharedProcessIds().contains(QCoreApplication::applicationPid()));
     }
 
+    /** Nothing of ours: the engine marks its pages for that. This is here to notice if it ever stops. */
+    void pagesGoFirstWhenMemoryRunsOut()
+    {
+        if (!QFile::exists(u"/proc/self/oom_score_adj"_s)) { QSKIP("Linux only."); }
+        const auto score = [](qint64 pid)
+        {
+            QFile file(u"/proc/%1/oom_score_adj"_s.arg(pid));
+            return file.open(QIODevice::ReadOnly) ? file.readAll().trimmed().toInt() : -1;
+        };
+        const Shown view(makeView());
+        LOAD(view, m_site->url(u"/hello"_s));
+        QTRY_COMPARE(view->processIds().size(), 1);
+        const int own = score(QCoreApplication::applicationPid());
+        if (own >= 300) { QSKIP("Whoever started this has marked it already."); }
+        QTRY_VERIFY(score(view->processIds().constFirst()) > own);
+    }
+
     void looksLikeAnOrdinaryBrowser()
     {
         const Shown view(makeView());
@@ -614,10 +679,26 @@ private slots:
         QCOMPARE(failed.size(), 1);
         QCOMPARE(failed.constFirst().constFirst().value<LoadFailure>(), LoadFailure::Network);
         QCOMPARE(commits.size(), 0);
+        // A server that is just starting over hangs up without an answer. That passes as well.
+        QTcpServer restarting;
+        connect(&restarting, &QTcpServer::newConnection, &restarting, [&restarting]
+        {
+            QTcpSocket* socket = restarting.nextPendingConnection();
+            connect(socket, &QTcpSocket::readyRead, socket, [socket] { socket->readAll(); socket->disconnectFromHost(); });
+        });
+        QVERIFY(restarting.listen(QHostAddress::LocalHost));
+        LOAD(view, QUrl(u"http://127.0.0.1:%1/"_s.arg(restarting.serverPort())));
+        QCOMPARE(failed.size(), 2);
+        QCOMPARE(failed.constLast().constFirst().value<LoadFailure>(), LoadFailure::Network);
+        m_site->answer(u"/circle"_s, "HTTP/1.1 302 Found\r\nLocation: /circle\r\n", {});
+        LOAD(view, m_site->url(u"/circle"_s));
+        QCOMPARE(failed.size(), 3);
+        QCOMPARE(failed.constLast().constFirst().value<LoadFailure>(), LoadFailure::Redirects);
+        QCOMPARE(commits.size(), 0);
         // A server's own "not found" page is a page.
         LOAD(view, m_site->url(u"/nowhere"_s));
         EXPECT_TITLE(view, u"missing"_s);
-        QCOMPARE(failed.size(), 1);
+        QCOMPARE(failed.size(), 3);
         QCOMPARE(commits.size(), 1);
     }
 
@@ -711,6 +792,68 @@ private slots:
         QTest::mouseClick(inputOf(*view.view), Qt::LeftButton, {}, QPoint(200, 200));
         QTRY_COMPARE(m_delegate.external.size(), 2);
         QCOMPARE(m_delegate.externalByUser, (QList<bool> { false, true }));
+    }
+
+    void aRefusedNavigationIsNoNewDocument()
+    {
+#if __has_include(<QWebEngineView>)
+        m_site->page(u"/stay"_s, "<title>0</title><script>const go = (to, title) => { location.href = to;"
+                                 " setTimeout(() => { document.title = title; }, 200); };"
+                                 " setTimeout(() => go('mailto:a@b.example', '1'), 100); setTimeout(() => go('/second', '2'), 600);</script>");
+        m_site->page(u"/third"_s, "<title>third</title>");
+        m_delegate.onNavigation = [](WebView&, const QUrl& url) { return url.path() != "/second"_L1; };
+        const Shown view(makeView());
+        LOAD(view, m_site->url(u"/stay"_s));
+        int commits = 0;
+        QObject::connect(view.view.get(), &WebView::navigationCommitted, view.view.get(), [&]() { ++commits; });
+        // On a busy computer the engine tells of progress when it has already been told no.
+        QWebEnginePage* page = view->widget()->findChild<QWebEngineView*>()->page();
+        int refusals = 0;
+        const auto late = connect(page, &QWebEnginePage::navigationRequested, page, [&]() { ++refusals; emit page->loadProgress(10); });
+        EXPECT_TITLE(view, u"1"_s);
+        QCOMPARE(refusals, 1);
+        QCOMPARE(commits, 0);
+        EXPECT_TITLE(view, u"2"_s);
+        QCOMPARE(refusals, 2);
+        QCOMPARE(commits, 0);
+        disconnect(late);
+        LOAD(view, m_site->url(u"/third"_s));
+        QCOMPARE(commits, 1);
+#else
+        QSKIP("The other engine says when there is a new document.");
+#endif
+    }
+
+    void aPageThatIsRefusedWhileItLoadsIsNew_data()
+    {
+        QTest::addColumn<QByteArray>("script");
+        QTest::newRow("at once") << QByteArray("location.href = 'mailto:a@b.example';");
+        QTest::newRow("when loaded") << QByteArray("onload = () => { location.href = 'mailto:a@b.example'; };");
+        QTest::newRow("a refused site") << QByteArray("location.href = '/second';");
+    }
+
+    void aPageThatIsRefusedWhileItLoadsIsNew()
+    {
+        QFETCH(QByteArray, script);
+        m_site->page(u"/first"_s, "<title>first</title>");
+        m_site->page(u"/launcher"_s, "<title>launcher</title><script>" + script + "</script>");
+        m_delegate.onNavigation = [](WebView&, const QUrl& url) { return url.path() != "/second"_L1; };
+        const Shown view(makeView());
+        LOAD(view, m_site->url(u"/first"_s));
+        QList<QUrl> commits;
+        QObject::connect(view.view.get(), &WebView::navigationCommitted, view.view.get(), [&](const QUrl& url) { commits.append(url); });
+        LOAD(view, m_site->url(u"/launcher"_s));
+        EXPECT_TITLE(view, u"launcher"_s);
+        QTRY_COMPARE(commits, QList<QUrl> { m_site->url(u"/launcher"_s) });
+        QTest::qWait(200);
+        QCOMPARE(commits.size(), 1);
+
+        // The app may close the page there and then.
+        auto going = std::make_unique<Shown>(makeView());
+        connect(going->view.get(), &WebView::navigationCommitted, this, [&]() { going.reset(); });
+        going->view->load(m_site->url(u"/launcher"_s));
+        QTRY_VERIFY_WITH_TIMEOUT(!going, LoadMs);
+        QTest::qWait(200);
     }
 
     void delegateCanStopANavigation()
@@ -838,6 +981,37 @@ private slots:
         QVERIFY(!QFileInfo::exists(folderOf(id)));
         QVERIFY(QFileInfo::exists(folderOf(u"untouched"_s)));
         QTRY_VERIFY(!QFileInfo::exists(m_folder->filePath(u"profiles/.trash"_s)));
+    }
+
+    void aClearedAppStartsAnew()
+    {
+        // "Sign out and clear data": the app stays, and opens again as soon as the engine is done.
+        m_site->page(u"/signin"_s, "<script>document.cookie = 'account=1; max-age=86400'; document.title = 'in'</script>");
+        m_site->page(u"/check"_s, "<script>document.title = 'c:' + document.cookie</script>");
+        const QString id = u"gmail"_s;
+        std::optional<bool> outcome;
+        {
+            const Shown view(makeView(id));
+            LOAD(view, m_site->url(u"/signin"_s));
+            EXPECT_TITLE(view, u"in"_s);
+            m_engine->deleteProfileData(id, [&](bool result) { outcome = result; });
+        }
+        QTRY_COMPARE(outcome, true);
+        QVERIFY(!QFileInfo::exists(folderOf(id)));
+        {
+            const Shown view(makeView(u"calendar"_s)); // The same sign-in.
+            LOAD(view, m_site->url(u"/check"_s));
+            EXPECT_TITLE(view, u"c:"_s);
+            LOAD(view, m_site->url(u"/signin"_s));
+            EXPECT_TITLE(view, u"in"_s);
+        }
+        // What was signed in to since then is not deleted by the next start.
+        m_engine->releaseProfile(id);
+        QTRY_COMPARE(liveProfiles(), 0);
+        QVERIFY(startEngine());
+        const Shown view(makeView(id));
+        LOAD(view, m_site->url(u"/check"_s));
+        EXPECT_TITLE(view, u"c:account=1"_s);
     }
 
     // --- Drafts, unload, capture -------------------------------------------------------------------------------------
@@ -1533,6 +1707,77 @@ private slots:
         EXPECT_TITLE(popup, u"alone"_s);
     }
 
+    void reloadReplacesAPageThatHangs()
+    {
+        m_site->page(u"/hang"_s, "<title>hangs</title><script>setTimeout(() => { for (;;); }, 300)</script>");
+        QWidget window;
+        window.resize(400, 300);
+        auto* layout = new QVBoxLayout(&window);
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        QElapsedTimer clock;
+        clock.start();
+        Service app = service(u"hanging"_s);
+        app.url = m_site->url(u"/hang"_s);
+        m_used.insert(app.id);
+        HubConfig config;
+        config.services = { app };
+        config.settings.activeServiceId = app.id;
+        ServiceManager manager([this](const Service& wanted) { return m_engine->createView(wanted, m_delegate); }, [&] { return clock.elapsed(); });
+        int created = 0;
+        connect(&manager, &ServiceManager::viewCreated, &window, [&](const QString&, WebView* view) { ++created; layout->addWidget(view->widget()); });
+        connect(&manager, &ServiceManager::viewClosing, &window, [](const QString&, WebView* view) { view->widget()->setParent(nullptr); });
+        manager.sync(config);
+        QTRY_VERIFY(manager.view(app.id) && manager.view(app.id)->title() == u"hangs"_s);
+        QTest::qWait(500);
+        const qint64 pid = manager.view(app.id)->processIds().value(0);
+        QVERIFY(isRunning(pid));
+
+        m_site->page(u"/hang"_s, "<title>well</title>");
+        manager.reload(app.id, false);
+        QTRY_VERIFY_WITH_TIMEOUT(manager.view(app.id) && manager.view(app.id)->title() == u"well"_s, LoadMs);
+        QCOMPARE(created, 2);
+        QVERIFY(manager.view(app.id)->processIds().value(0) != pid);
+        QTRY_VERIFY_WITH_TIMEOUT(!isRunning(pid), LoadMs); // It would keep a processor busy for good.
+
+        // One that is well is only reloaded.
+        m_site->page(u"/hang"_s, "<title>well again</title>");
+        manager.reload(app.id, false);
+        QTRY_VERIFY(manager.view(app.id)->title() == u"well again"_s);
+        QTest::qWait(2300);
+        QCOMPARE(created, 2);
+    }
+
+    void anEmptyErrorIsAFailure()
+    {
+        const auto error = [this](const QString& path, const QByteArray& type, const QByteArray& body)
+        { m_site->answer(path, "HTTP/1.1 503 Service Unavailable\r\nContent-Type: " + type + "\r\n", body); };
+        error(u"/nothing"_s, "text/html", {});
+        error(u"/no-text"_s, "text/plain", "\n");
+        error(u"/sorry"_s, "text/html", "<title>sorry</title>Back soon");
+        error(u"/picture"_s, "text/html", "<img src=/x.png alt=''>");
+        m_site->answer(u"/empty"_s, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n", {});
+        const Shown view(makeView());
+        QSignalSpy failed(view.view.get(), &WebView::loadFailed);
+        // The server's own words are the better explanation, and a page may be empty for a reason.
+        for (const QString& path : { u"/sorry"_s, u"/picture"_s, u"/empty"_s }) { LOAD(view, m_site->url(path)); QTest::qWait(300); }
+        QCOMPARE(failed.size(), 0);
+        for (const QString& path : { u"/nothing"_s, u"/no-text"_s })
+        {
+            failed.clear();
+            view->load(m_site->url(path));
+            QTRY_COMPARE(failed.size(), 1);
+            QCOMPARE(failed.constFirst().at(0).value<LoadFailure>(), LoadFailure::Other);
+            QVERIFY(failed.constFirst().at(1).toString().contains(u"503"_s));
+        }
+        // An answer that comes late is not about the next page.
+        LOAD(view, m_site->url(u"/nothing"_s));
+        LOAD(view, m_site->url(u"/sorry"_s));
+        failed.clear();
+        QTest::qWait(300);
+        QCOMPARE(failed.size(), 0);
+    }
+
     // --- Downloads ---------------------------------------------------------------------------------------------------
 
     void downloads()
@@ -1559,6 +1804,89 @@ private slots:
         QVERIFY2(name.endsWith(u".txt"_s) && !name.contains(u'/') && !name.contains(u".."_s) && !name.contains(u':'), qPrintable(name));
         QCOMPARE(view->title(), u"get"_s); // The page stays.
         QCOMPARE(failed.size(), 0);
+    }
+
+    void aFailedDownloadSaysWhy_data()
+    {
+        QTest::addColumn<bool>("cut");
+        QTest::addColumn<DownloadProblem>("problem");
+        QTest::newRow("the line was cut") << true << DownloadProblem::ConnectionLost;
+        QTest::newRow("the folder is locked") << false << DownloadProblem::NotWritable;
+    }
+
+    void aFailedDownloadSaysWhy()
+    {
+        QFETCH(const bool, cut);
+        QFETCH(const DownloadProblem, problem);
+#ifdef Q_OS_UNIX
+        if (!cut && geteuid() == 0) { QSKIP("No folder is locked for this user."); }
+#endif
+#if __has_include(<QWebEngineView>)
+        const QScopedValueRollback quicker(ProfileHost::downloadPatienceMs, cut ? 1200 : 60000); // The disk is not waited for.
+#endif
+        const QString path = u"/file-%1"_s.arg(cut);
+        m_site->answer(path, "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"a.bin\"\r\n", QByteArray(5000, 'x'));
+        if (cut) { m_site->cut(path); }
+        m_site->page(u"/get-one"_s, "<title>get</title><script>setTimeout(() => { location.href = '" + path.toLatin1() + "'; }, 50)</script>");
+        QTemporaryDir folder;
+        if (!cut) { QVERIFY(QFile::setPermissions(folder.path(), QFile::ReadOwner | QFile::ExeOwner)); }
+        m_delegate.onDownload = [&](WebView&, const QString& name) { return folder.filePath(name); };
+        const Shown view(makeView());
+        LOAD(view, m_site->url(u"/get-one"_s));
+        QTRY_COMPARE(m_delegate.finished.size(), 1);
+        QVERIFY(!m_delegate.finished.constFirst().second);
+        QCOMPARE(m_delegate.problems.constFirst(), problem);
+        QFile::setPermissions(folder.path(), QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+        QTRY_COMPARE(QDir(folder.path()).entryList(QDir::Files).size(), 0); // Nothing half done stays behind.
+    }
+
+    void aDownloadOutlastsALossOfTheLine()
+    {
+#if __has_include(<QWebEngineView>)
+        QCOMPARE(ProfileHost::downloadPatienceMs, 60000);
+        const QScopedValueRollback quicker(ProfileHost::downloadPatienceMs, 6000);
+#endif
+        // Sends half of a file and is gone, like the network when the lid is closed. Later it is back and has the rest.
+        const QByteArray content = QByteArray(3000, 'a') + QByteArray(3000, 'b');
+        const QByteArray head = "Content-Type: application/octet-stream\r\nETag: \"x\"\r\nAccept-Ranges: bytes\r\nConnection: close\r\n";
+        QTcpServer server;
+        int requests = 0;
+        connect(&server, &QTcpServer::newConnection, &server, [&]
+        {
+            QTcpSocket* const socket = server.nextPendingConnection();
+            connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+            connect(socket, &QTcpSocket::readyRead, socket, [&, socket]
+            {
+                const QByteArray request = socket->readAll();
+                if (++requests == 1)
+                {
+                    socket->write("HTTP/1.1 200 OK\r\n" + head + "Content-Length: 6000\r\n\r\n" + content.first(3000));
+                    server.close();
+                }
+                else if (request.contains("Range: bytes=3000-"))
+                {
+                    socket->write("HTTP/1.1 206 Partial Content\r\n" + head + "Content-Range: bytes 3000-5999/6000\r\nContent-Length: 3000\r\n\r\n" + content.sliced(3000));
+                }
+                else { socket->write("HTTP/1.1 200 OK\r\n" + head + "Content-Length: 6000\r\n\r\n" + content); }
+                socket->disconnectFromHost();
+            });
+        });
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        const quint16 port = server.serverPort();
+        m_site->page(u"/get-half"_s, "<title>get</title><script>setTimeout(() => { location.href = 'http://127.0.0.1:" + QByteArray::number(port) + "/big.bin'; }, 50)</script>");
+        const QString target = m_folder->filePath(u"big.bin"_s);
+        m_delegate.onDownload = [&](WebView&, const QString&) { return target; };
+        const Shown view(makeView());
+        LOAD(view, m_site->url(u"/get-half"_s));
+        QTRY_VERIFY(!server.isListening());
+        QTest::qWait(1700); // Long enough for tries that fail.
+        QCOMPARE(m_delegate.finished.size(), 0);
+        QVERIFY(server.listen(QHostAddress::LocalHost, port));
+        QTRY_COMPARE_WITH_TIMEOUT(m_delegate.finished.size(), 1, LoadMs);
+        QVERIFY(m_delegate.finished.constFirst().second);
+        QFile file(target);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(file.readAll(), content);
     }
 
     void windowOpenedOnlyForADownloadIsClosed()
@@ -1850,6 +2178,155 @@ private slots:
         QVERIFY(!QApplication::activeModalWidget());
     }
 
+    void aSecurityKeyIsAskedForByAPress()
+    {
+#if __has_include(<QWebEngineView>)
+        const QByteArray request = "{ publicKey: { challenge: new Uint8Array(16), rpId: 'localhost' } }";
+        m_site->page(u"/key"_s, "<title>0</title><body style='height:90vh'><script>onmousedown = () => { document.title = 'asked';"
+                                "navigator.credentials.get(" + request + ").catch((e) => { document.title = e.name; }); }</script>" + InputProbe);
+        // In a frame made on the spot, where guest.js has not run and holds nothing back.
+        m_site->page(u"/sneaky"_s, "<title>0</title><script>onload = () => { const f = document.createElement('iframe'); document.body.append(f);"
+                                   "f.contentWindow.navigator.credentials.get(" + request + ").catch((e) => { document.title = e.name; }); }</script>");
+        m_site->page(u"/autofill"_s, "<title>0</title><input autocomplete='username webauthn' autofocus><script>onkeyup = () => { navigator.credentials.get("
+                                     "Object.assign(" + request + ", { mediation: 'conditional' })).catch((e) => {}); document.title = 'ready'; }</script>");
+        const auto box = [] { const QWidgetList all = QApplication::topLevelWidgets();
+            const auto found = std::ranges::find_if(all, [](const QWidget* one) { return one->isVisible() && one->objectName() == u"securityKeyBox"_s; });
+            return found == all.end() ? nullptr : static_cast<Box*>(*found); };
+        const Shown view(makeView(u"key"_s));
+        LOAD(view, m_site->url(u"/sneaky"_s, u"localhost"_s));
+        if (!TellsOfWaiting<QWebEngineWebAuthUxRequest::WebAuthUxState>)
+        {
+            QTest::qWait(1000);
+            QVERIFY(!box());
+            QSKIP("This Qt does not tell when a page waits for a key.");
+        }
+        EXPECT_TITLE(view, u"NotAllowedError"_s);
+        QVERIFY(!box());
+
+        LOAD(view, m_site->url(u"/key"_s, u"localhost"_s));
+        QVERIFY(acceptsInput(*view.view));
+        QTest::mouseClick(inputOf(*view.view), Qt::LeftButton, {}, QPoint(200, 200));
+        QTRY_VERIFY(box());
+        QCOMPARE(view->title(), u"asked"_s);
+        QVERIFY(box()->detail().contains(u"localhost"_s));
+        QTest::keyClick(box(), Qt::Key_Escape); // Meant for the page: too early to be an answer.
+        QVERIFY(box());
+        box()->reject();
+        EXPECT_TITLE(view, u"NotAllowedError"_s);
+        QTRY_VERIFY(!box());
+
+        // The page goes, and its box with it.
+        QTest::mouseClick(inputOf(*view.view), Qt::LeftButton, {}, QPoint(200, 200));
+        QTRY_VERIFY(box());
+        LOAD(view, m_site->url(u"/autofill"_s, u"localhost"_s));
+        QTRY_VERIFY(!box());
+        QVERIFY(acceptsInput(*view.view));
+        QTest::qWait(500);
+        QVERIFY(!box()); // Suggestions in a field are no question.
+#endif
+    }
+
+    // --- Printing ----------------------------------------------------------------------------------------------------
+
+    void printingAsksWhereTo()
+    {
+#if __has_include(<QWebEngineView>)
+        m_site->page(u"/paper"_s, "<title>A <b>/ title</title><body style='height:90vh'>Words on paper<script>onmousedown = () => { for (let i = 0; i < 10; ++i) { print(); } }</script>"
+                                  "<script>addEventListener('keyup', () => { document.title = 'ready'; setTimeout(() => { document.title = 'A <b>/ title'; }, 100); }, { once: true })</script>");
+        m_site->page(u"/nagging"_s, "<title>nagging</title><script>setInterval(print, 100)</script>");
+        std::optional<Shown> view(makeView(u"paper"_s));
+        LOAD(*view, m_site->url(u"/paper"_s));
+        QVERIFY(acceptsInput(*view->view));
+        QTRY_VERIFY((*view)->title().startsWith(u"A "_s));
+        QTest::mouseClick(inputOf(*view->view), Qt::LeftButton, {}, QPoint(200, 200));
+        QTRY_COMPARE(printBoxes().size(), 1);
+        QTest::keyClick(printBoxes().first(), Qt::Key_Escape); // Meant for the page: too early to be an answer.
+        QTest::qWait(500);
+        QCOMPARE(printBoxes().size(), 1);
+        QCOMPARE(QApplication::activeModalWidget(), printBoxes().first());
+
+        // Another page gets none meanwhile, and one that nobody sees gets none ever.
+        const Shown other(makeView(u"nagging"_s));
+        LOAD(other, m_site->url(u"/nagging"_s));
+        QTest::qWait(500);
+        QCOMPARE(printBoxes().size(), 1);
+
+        // The page goes as soon as the printing has begun. The file is whole all the same.
+        other.view->widget()->hide();
+        const QString target = m_folder->filePath(u"paper.pdf"_s);
+        printTo(target);
+        view.reset();
+        QTRY_VERIFY_WITH_TIMEOUT(QFileInfo(target).size() > 0, LoadMs);
+        QTRY_VERIFY(printBoxes().isEmpty());
+        QFile file(target);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const QByteArray written = file.readAll();
+        QVERIFY(written.startsWith("%PDF") && written.trimmed().endsWith("%%EOF"));
+        QTest::qWait(500);
+        QCOMPARE(printBoxes().size(), 0);
+
+        // A page that asks by itself gets its box, but not for ever.
+        other.view->widget()->show();
+        for (int round = 0; round < 3; ++round)
+        {
+            QTRY_COMPARE(printBoxes().size(), 1);
+            printBoxes().first()->reject();
+        }
+        QTest::qWait(1000);
+        QCOMPARE(printBoxes().size(), 0);
+#endif
+    }
+
+    void aWindowOpenedToPrintStaysForIt()
+    {
+#if __has_include(<QWebEngineView>)
+        m_site->page(u"/ticket"_s, "<title>ticket</title>Seat 12<script>setTimeout(() => { print(); close(); }, 300)</script>");
+        const Shown view(makeView());
+        view->load(m_site->url(u"/ticket"_s));
+        QTRY_COMPARE_WITH_TIMEOUT(printBoxes().size(), 1, LoadMs);
+        QTest::qWait(300);
+        QVERIFY(m_delegate.closing.isEmpty());
+        const QString target = m_folder->filePath(u"ticket.pdf"_s);
+        printTo(target);
+        QTRY_COMPARE_WITH_TIMEOUT(m_delegate.closing.size(), 1, LoadMs);
+        QVERIFY(QFileInfo(target).size() > 0);
+#endif
+    }
+
+    void aFramePrintsToAFile()
+    {
+#if __has_include(<QWebEngineView>)
+        // Pages like to put what is to be printed in a frame of its own.
+        m_site->page(u"/receipt"_s, "<title>receipt</title><p>One coffee</p>");
+        m_site->page(u"/shop"_s, "<title>shop</title><iframe id=f src='/receipt'></iframe><script>onload = () => { f.contentWindow.print(); }</script>");
+        const Shown view(makeView());
+        view->load(m_site->url(u"/shop"_s));
+        QTRY_COMPARE_WITH_TIMEOUT(printBoxes().size(), 1, LoadMs);
+        const QString target = m_folder->filePath(u"receipt.pdf"_s);
+        printTo(target);
+        QTRY_VERIFY_WITH_TIMEOUT(QFileInfo(target).size() > 0, LoadMs);
+        QTRY_VERIFY(printBoxes().isEmpty());
+        QVERIFY(view.window.findChildren<Box*>().isEmpty());
+#endif
+    }
+
+    void aPrintThatFailsSaysSo()
+    {
+#if __has_include(<QWebEngineView>)
+        m_site->page(u"/ticket"_s, "<title>ticket</title>Seat 12<script>onload = () => { print(); }</script>");
+        const Shown view(makeView());
+        view->load(m_site->url(u"/ticket"_s));
+        QTRY_COMPARE_WITH_TIMEOUT(printBoxes().size(), 1, LoadMs);
+        QTemporaryDir folder;
+        printTo(folder.filePath(u"ticket.pdf"_s), [&] { folder.remove(); });
+        QTRY_COMPARE_WITH_TIMEOUT(view.window.findChildren<Box*>().size(), 1, LoadMs);
+        Box* const told = view.window.findChild<Box*>();
+        QTRY_VERIFY(told->isVisible());
+        QCOMPARE(told->text(), u"This page could not be printed"_s);
+        told->accept();
+#endif
+    }
+
     // --- Input and view ----------------------------------------------------------------------------------------------
 
     void appSeesKeysFirst()
@@ -1863,6 +2340,86 @@ private slots:
         QTest::keyClicks(inputOf(*view.view), u"abc"_s);
         EXPECT_TITLE(view, u"readyac"_s);
         QCOMPARE(m_delegate.keys, (QList<int> { Qt::Key_A, Qt::Key_B, Qt::Key_C }));
+    }
+
+    void pagesCopyOnlyAfterAPress()
+    {
+        // Four times a second each tries both ways, and one to read, which must never work. Out of sight that is once a second.
+        for (const QByteArray name : { "a", "b" })
+        {
+            m_site->page(u'/' + QString::fromLatin1(name), "<title>0</title><textarea id=t>old way</textarea><script>const tell = (what) => fetch('/" + name + "-' + what);"
+                "addEventListener('keydown', () => { navigator.clipboard.writeText('by key').then(() => tell('key-wrote'), () => tell('key-refused')); });"
+                "addEventListener('mousedown', () => { document.title = 'pressed'; });"
+                "setInterval(async () => { t.select(); document.execCommand('copy');"
+                "try { await navigator.clipboard.writeText('new way'); tell('wrote'); } catch { tell('refused'); }"
+                "try { await navigator.clipboard.readText(); tell('read'); } catch {} }, 250)</script>");
+        }
+        QStringList seen;
+        QStringList never; // Any reading, and the writing of a page that nobody touched.
+        m_site->onRequest = [&](const QString& path) { (path.endsWith(u"-read"_s) || path == u"/a-wrote"_s ? never : seen).append(path); };
+        QClipboard& clipboard = *QGuiApplication::clipboard();
+        const Shown a(makeView());
+        LOAD(a, m_site->url(u"/a"_s));
+        a.view->widget()->hide();
+        const Shown b(makeView()); // One more of the same app: a press counts for the page it was in.
+        LOAD(b, m_site->url(u"/b"_s));
+        clipboard.setText(u"mine"_s);
+        seen.clear();
+        QTRY_VERIFY(seen.count(u"/a-refused"_s) >= 2 && seen.count(u"/b-refused"_s) >= 2);
+        QCOMPARE(clipboard.text(), u"mine"_s);
+
+        // The very press that turns it on counts, as when Enter is pressed on a "Copy" button.
+        const auto keys = [&] { return seen.filter(u"/b-key-"_s); };
+        QVERIFY(QTest::qWaitFor([&] { QTest::keyClick(inputOf(*b.view), Qt::Key_Return); QTest::qWait(100); return !keys().isEmpty(); }, LoadMs));
+        QCOMPARE(keys().first(), u"/b-key-wrote"_s);
+        QTRY_VERIFY(seen.contains(u"/b-wrote"_s));
+        QTRY_COMPARE(clipboard.text(), u"new way"_s);
+
+        // Five seconds later it is over, in sight and out of it.
+        b.view->widget()->hide();
+        QTest::qWait(5500);
+        clipboard.setText(u"mine again"_s);
+        seen.clear();
+        QTRY_VERIFY(seen.count(u"/b-refused"_s) >= 2);
+        b.view->widget()->show();
+        b.view->focusPage();
+        QTRY_VERIFY(seen.count(u"/b-refused"_s) >= 5);
+        QVERIFY(!seen.contains(u"/b-wrote"_s));
+        QCOMPARE(clipboard.text(), u"mine again"_s);
+
+        QVERIFY(QTest::qWaitFor([&] { QTest::mousePress(inputOf(*b.view), Qt::LeftButton, {}, QPoint(300, 300)); QTest::qWait(50); return b->title() == u"pressed"_s; }, LoadMs));
+        QTest::mouseRelease(inputOf(*b.view), Qt::LeftButton, {}, QPoint(300, 300));
+        QTRY_VERIFY(seen.contains(u"/b-wrote"_s));
+        QTRY_COMPARE(clipboard.text(), u"new way"_s);
+        QCOMPARE(never, QStringList());
+    }
+
+    void ctrlFCanBeMeantForThePage()
+    {
+        struct Around : QObject
+        {
+            int keys = 0;
+            bool eventFilter(QObject*, QEvent* event) override { keys += event->type() == QEvent::KeyPress ? 1 : 0; return false; }
+        } around;
+        m_site->page(u"/search"_s, "<title>0</title><script>onkeydown = (e) => { if (e.key !== 'Shift' && e.key !== 'Control') { document.title = [e.key, e.code, e.ctrlKey, e.isTrusted].join(); } }</script>" + InputProbe);
+        Shown view(makeView());
+        LOAD(view, m_site->url(u"/search"_s));
+        QVERIFY(acceptsInput(*view.view));
+        m_delegate.keys.clear();
+        m_delegate.swallow = Qt::Key_F;
+        QTest::keyClick(inputOf(*view.view), Qt::Key_F, Qt::ControlModifier);
+        QTest::qWait(200);
+        QCOMPARE(view->title(), u"ready"_s);
+        QCOMPARE(m_delegate.keys.count(Qt::Key_F), 1);
+        view.window.installEventFilter(&around);
+        view->pressFind();
+        QTRY_VERIFY(view->title() != u"ready"_s);
+#if __has_include(<QWebEngineView>)
+        QCOMPARE(view->title(), u"f,KeyF,true,true"_s);
+#endif
+        QCOMPARE(m_delegate.keys.count(Qt::Key_F), 1); // The app has had it already.
+        QTest::qWait(200);
+        QCOMPARE(around.keys, 0); // Nor does it hear of a key that the page has no use for.
     }
 
     void focusReachesThePage()
@@ -2331,6 +2888,18 @@ private slots:
         QCOMPARE(app.exitCode(), 0);
     }
 
+    void appThatEndsFinishesItsPrint()
+    {
+#if __has_include(<QWebEngineView>)
+        QProcess app;
+        app.setProcessChannelMode(QProcess::ForwardedChannels);
+        app.start(QCoreApplication::applicationFilePath(), { EndPrintingSwitch });
+        QTRY_COMPARE_WITH_TIMEOUT(app.state(), QProcess::NotRunning, 60000);
+        QCOMPARE(app.exitStatus(), QProcess::NormalExit);
+        QCOMPARE(app.exitCode(), 0);
+#endif
+    }
+
     void memoryGoesBackAfterTheLastPage()
     {
 #if defined(__GLIBC__) && !defined(__SANITIZE_ADDRESS__)
@@ -2437,6 +3006,29 @@ int endWithDownloads()
     return 0;
 }
 
+int endWhilePrinting()
+{
+#if __has_include(<QWebEngineView>)
+    const QTemporaryDir folder;
+    const QString target = folder.filePath(u"long.pdf"_s);
+    Site site;
+    site.page(u"/long"_s, "<title>long</title><script>for (let i = 0; i < 3000; ++i) { document.write('<p>Line ' + i); } onload = () => { print(); }</script>");
+    QString error;
+    std::unique_ptr<Engine> engine = Engine::create({ folder.filePath(u"profiles"_s) }, &error);
+    if (!engine) { qWarning("%s", qPrintable(error)); return 1; }
+    Delegate delegate;
+    auto view = std::make_unique<Shown>(engine->createView(service(u"leaving"_s), delegate));
+    view->view->load(site.url(u"/long"_s));
+    if (!QTest::qWaitFor([] { return !printBoxes().isEmpty(); }, LoadMs)) { qWarning("No print box."); return 1; }
+    printTo(target);
+    view.reset();
+    engine.reset();
+    QFile file(target);
+    if (!file.open(QIODevice::ReadOnly) || !file.readAll().trimmed().endsWith("%%EOF")) { qWarning("The file is not whole."); return 1; }
+#endif
+    return 0;
+}
+
 /** Read by AddressSanitizer. The engine is built without it: only overwritten memory shows that the engine still uses some that is freed. */
 extern "C" const char* __asan_default_options() { return "max_free_fill_size=65536:free_fill_byte=221"; }
 
@@ -2449,6 +3041,7 @@ int main(int argc, char** argv)
     QApplication app(argc, argv);
     QApplication::setQuitOnLastWindowClosed(false);
     if (QCoreApplication::arguments().contains(EndSwitch)) { return endWithDownloads(); }
+    if (QCoreApplication::arguments().contains(EndPrintingSwitch)) { return endWhilePrinting(); }
     EngineViews tests;
     // Inside the event loop, as in the app: a page is taken down in another way once there is none.
     int result = 1;

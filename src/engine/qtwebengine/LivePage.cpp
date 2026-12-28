@@ -10,6 +10,7 @@
 #include "engine/qtwebengine/DevToolsWindow.h"
 #include "engine/qtwebengine/FullScreenWindow.h"
 #include "engine/qtwebengine/PageMenu.h"
+#include "engine/qtwebengine/PrintJob.h"
 #include "engine/qtwebengine/ProfileHost.h"
 
 #include <QApplication>
@@ -19,9 +20,12 @@
 #include <QDialog>
 #include <QDir>
 #include <QKeyEvent>
+#include <QPointer>
+#include <QScopedValueRollback>
 #include <QTimer>
 #include <QVBoxLayout>
 #include <QWebEngineNavigationRequest>
+#include <QWebEngineSettings>
 #include <QtWebEngineCoreVersion>
 
 #include <algorithm>
@@ -78,6 +82,7 @@ GuestPage::GuestPage(LivePage& live, QWebEngineProfile& profile) : QWebEnginePag
 {
     m_clock.start();
     connect(this, &QWebEnginePage::navigationRequested, this, &GuestPage::checkNavigation);
+    connect(this, &QWebEnginePage::loadStarted, this, [this] { m_wasRefused = false; });
     // By now the page has arrived, or it never will: a server may answer with nothing or with a download.
     connect(this, &QWebEnginePage::loadFinished, this, [this] { m_destination.clear(); });
 }
@@ -104,6 +109,7 @@ void GuestPage::checkNavigation(QWebEngineNavigationRequest& request)
     const bool mainFrame = request.isMainFrame();
     const std::optional<bool> known = isUserInitiated(request);
     const bool userInitiated = known.value_or(m_live.view().wasJustUsed());
+    if (mainFrame) { m_wasRefused = true; } // Until the end of this function says otherwise.
 
     if (!mayLoad(url, mainFrame))
     {
@@ -137,6 +143,7 @@ void GuestPage::checkNavigation(QWebEngineNavigationRequest& request)
         request.reject();
         return;
     }
+    m_wasRefused = false;
     m_destination = url;
 }
 
@@ -243,6 +250,9 @@ void GuestPage::javaScriptConsoleMessage(JavaScriptConsoleMessageLevel, const QS
 PageView::PageView(LivePage& live) : m_live(live)
 {
     setPage(&live.page());
+    m_copying.setSingleShot(true);
+    m_copying.setInterval(JustUsedMs);
+    connect(&m_copying, &QTimer::timeout, this, [this] { allowCopying(false); });
 }
 
 void PageView::childEvent(QChildEvent* event)
@@ -252,22 +262,48 @@ void PageView::childEvent(QChildEvent* event)
     QWebEngineView::childEvent(event);
 }
 
+bool PageView::wasUsedWithin(int ms) const
+{
+    return m_lastInput.isValid() && m_lastInput.elapsed() < ms;
+}
+
 bool PageView::wasJustUsed() const
 {
-    return m_lastInput.isValid() && m_lastInput.elapsed() < JustUsedMs;
+    return wasUsedWithin(JustUsedMs);
+}
+
+void PageView::noteInput()
+{
+    m_lastInput.start();
+    // "Copy link" and the like. The engine does not ask for a click itself, so a page gets this only for as long as a browser
+    // would let it. Not set again while it is on: each time the engine sends all settings to the page.
+    if (!m_copying.isActive()) { allowCopying(true); }
+    m_copying.start();
+}
+
+void PageView::allowCopying(bool allow)
+{
+    m_live.page().settings()->setAttribute(QWebEngineSettings::JavascriptCanAccessClipboard, allow);
 }
 
 bool PageView::eventFilter(QObject* watched, QEvent* event)
 {
+    if (watched == &m_live.container())
+    {
+        // The engine passes on what the page has no use for. The app has had this one before the page, see pressFind().
+        const bool returned = event->type() == QEvent::KeyPress && static_cast<QKeyEvent*>(event)->keyCombination() == (Qt::CTRL | Qt::Key_F);
+        if (returned) { event->accept(); }
+        return returned;
+    }
     switch (event->type())
     {
     case QEvent::KeyPress:
     case QEvent::MouseButtonPress:
     case QEvent::MouseButtonRelease:
-    case QEvent::TouchEnd: m_lastInput.start(); break;
+    case QEvent::TouchEnd: noteInput(); break;
     default: break;
     }
-    if (event->type() == QEvent::KeyPress && m_live.delegate())
+    if (event->type() == QEvent::KeyPress && m_live.delegate() && !m_forPageOnly)
     {
         const LivePage::Busy busy(m_live);
         const auto* press = static_cast<QKeyEvent*>(event);
@@ -281,6 +317,18 @@ bool PageView::eventFilter(QObject* watched, QEvent* event)
         }
     }
     return QWebEngineView::eventFilter(watched, event);
+}
+
+void PageView::pressFind()
+{
+    constexpr quint32 PlaceOnKeyboard = 41; // What X11 and Wayland call the key marked F. Some pages go by it.
+    const QPointer<QWidget> target(focusProxy());
+    const QScopedValueRollback forPageOnly(m_forPageOnly, true);
+    for (const QEvent::Type type : { QEvent::KeyPress, QEvent::KeyRelease })
+    {
+        QKeyEvent key(type, Qt::Key_F, Qt::ControlModifier, PlaceOnKeyboard, 0, 0, u"\x06"_s);
+        if (target) { QCoreApplication::sendEvent(target, &key); }
+    }
 }
 
 void PageView::contextMenuEvent(QContextMenuEvent* event)
@@ -300,6 +348,7 @@ LivePage::LivePage(std::shared_ptr<ProfileHost> profile, WebView& webView, WebVi
       m_delegate(&delegate),
       m_serviceName(serviceName)
 {
+    m_container->installEventFilter(m_view.get());
     auto* layout = new QVBoxLayout(m_container.get());
     layout->setContentsMargins(0, 0, 0, 0);
     layout->addWidget(m_view.get());
@@ -330,6 +379,7 @@ void LivePage::retire(std::unique_ptr<LivePage> page)
     page->m_delegate = nullptr;
     page->m_profile->removePage(*page);
     page->m_devTools.reset();
+    if (page->m_print && !page->m_print->isRunning()) { page->m_print.reset(); }
     page->setFullScreen(false);
     page->m_container->hide();
     page->m_container->setParent(nullptr);
@@ -398,6 +448,18 @@ void LivePage::openDevTools()
     m_devTools->show();
     m_devTools->raise();
     m_devTools->activateWindow();
+}
+
+void LivePage::print(const std::optional<QWebEngineFrame>& frame)
+{
+    if (m_print) { return; }
+    m_print = std::make_unique<PrintJob>(*this, frame);
+    connect(m_print.get(), &PrintJob::finished, this, [this]
+    {
+        const Busy busy(*this); // The job may be all that keeps this page.
+        m_print.reset();
+        emit printed();
+    }, Qt::QueuedConnection);
 }
 
 void LivePage::downloadStarted()

@@ -46,8 +46,9 @@ public:
      * Path for a new download of `page`, or empty to refuse it. With `ask` a Save As box opens and this call returns
      * only when it closes; the page may be gone by then, and the path is empty in that case.
      * The name stays promised until finished(), also when the page goes first: the engine may still be writing.
+     * `problem` gets a sentence for the user when it is refused, but not when the user closed the box.
      */
-    QString choosePath(QObject* page, const Source& source, const QString& suggestedName, bool ask, QWidget* parent);
+    QString choosePath(QObject* page, const Source& source, const QString& suggestedName, bool ask, QWidget* parent, QString* problem = nullptr);
     void finished(const QString& path);
     void cancelDialog(); ///< Closes an open Save As box; choosePath() then returns an empty path.
 

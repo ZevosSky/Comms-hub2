@@ -205,6 +205,8 @@ void AppFormSheet::showPictures()
     Service app;                                            // For the letter that stands in for a missing picture.
     app.id = draft.id;
     app.name = draft.name;
+    app.url = QUrl(draft.address);
+    app.builtIn = m_form.builtIn;
     const auto add = [&](const QString& icon, const QString& file, const QString& label)
     {
         const int index = int(m_pictures->buttons().size());

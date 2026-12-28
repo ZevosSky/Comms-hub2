@@ -13,6 +13,7 @@
 #include "pages/Pages.h"
 
 #include "app/HubApp.h"
+#include "boxes/InputTime.h"
 #include "boxes/Sheet.h"
 #include "core/ConfigStore.h"
 #include "core/ServiceManager.h"
@@ -297,12 +298,17 @@ bool Presses::watchQuestions(const QObject* receiver, const QEvent* event)
     const auto* const widget = qobject_cast<const QWidget*>(receiver);
     const auto* const sheet = widget ? qobject_cast<const Sheet*>(widget->window()) : nullptr;
     if (!sheet || qobject_cast<const ServiceDialog*>(sheet)) { return false; }
-    const qint64 now = m_clock.elapsed();
+    const qint64 now = InputTime::now();
     switch (event->type())
     {
     case QEvent::Show:
+        if (widget == sheet) { m_unseen.insert(sheet); }
+        [[fallthrough]];
     case QEvent::WindowActivate:
         if (widget == sheet) { m_quietSince.insert(sheet, now); }
+        return false;
+    case QEvent::Paint:
+        if (widget == sheet && m_unseen.remove(sheet)) { m_quietSince.insert(sheet, now); }
         return false;
     case QEvent::MouseButtonPress:
     case QEvent::MouseButtonRelease:
@@ -310,9 +316,14 @@ bool Presses::watchQuestions(const QObject* receiver, const QEvent* event)
     case QEvent::KeyPress:
     case QEvent::KeyRelease:
     case QEvent::Shortcut:
-        if (now - m_quietSince.value(sheet, -100000) >= QuestionRestMs) { return false; }
-        m_quietSince.insert(sheet, now);
+    {
+        // What counts is when it was made.
+        const qint64 made = InputTime::madeAt(*event);
+        const qint64 since = m_quietSince.value(sheet, made - QuestionRestMs);
+        if (made - since >= QuestionRestMs) { return false; }
+        m_quietSince.insert(sheet, std::max(since, made));
         return true;
+    }
     default: return false;
     }
 }

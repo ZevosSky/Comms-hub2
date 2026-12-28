@@ -4,6 +4,7 @@
  */
 #include "ui/ThemeHost.h"
 
+#include "boxes/InputTime.h"
 #include "ui/ClickRow.h"
 #include "ui/HubStyle.h"
 #include "ui/themes/Themes.h"
@@ -71,6 +72,7 @@ ThemeHost::ThemeHost(std::function<double()> textScale, std::vector<ThemeEntry> 
     connect(QGuiApplication::styleHints(), &QStyleHints::colorSchemeChanged, this, &ThemeHost::refresh);
     qApp->installEventFilter(this);
     new ClickRow(this);
+    InputTime::watch();                                     // Long before the first question.
 }
 
 ThemeHost::~ThemeHost()

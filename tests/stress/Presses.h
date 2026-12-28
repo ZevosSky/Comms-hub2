@@ -19,6 +19,7 @@
 #include <QList>
 #include <QMap>
 #include <QPointer>
+#include <QSet>
 #include <QString>
 #include <QWidget>
 
@@ -122,6 +123,7 @@ private:
         bool isElsewhere = false;                           ///< The last press hit something else.
     };
     Series m_series;
+    QSet<const QObject*> m_unseen;                          ///< Questions that were shown and not painted yet.
     std::optional<Facts> m_since;                           ///< As the last press has left everything.
     QString m_sinceWhat;                                    ///< The button of that press.
     quint64 m_turn = 0;                                     ///< Counts looked-at events, to notice one inside another.

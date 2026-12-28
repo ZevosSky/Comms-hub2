@@ -35,6 +35,7 @@
 #include <QApplication>
 #include <QCheckBox>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -733,6 +734,7 @@ private slots:
     void clickedLinksGetMoreRoom();
     void answersPromptsOnce();
     void promptsIgnoreHastyInput();
+    void aClickThatHadToWaitIsNotOlder();
     void notifiesOverDBus();
     void nothingMovesWhereTheDesktopSaysSo();
     void notifierStaysBounded();
@@ -1748,6 +1750,48 @@ void TestAppHub::promptsIgnoreHastyInput()
     QTest::mouseClick(allow, Qt::LeftButton);
     QCOMPARE(answers, 1);
     QCOMPARE(last.button, 1);
+    QTRY_VERIFY(!box);
+}
+
+/** The program is busy while a question comes, and gets round to a click long after it was made. */
+void TestAppHub::aClickThatHadToWaitIsNotOlder()
+{
+    QWidget window;
+    window.resize(600, 400);
+    window.show();
+    Prompts prompts;
+    int answers = 0;
+    Question question;
+    question.text = u"Allow?"_s;
+    question.buttons = { u"Not now"_s, u"Allow"_s };
+    const QPointer<Box> box = prompts.ask(&window, question, nullptr, [&](const Answer&) { ++answers; });
+    QVERIFY(bringToFront(box));
+    QElapsedTimer clock;                                    // The desktop's.
+    clock.start();
+    const int before = QTest::lastMouseTimestamp + 100000;
+    const auto stamp = [&] { return before + int(clock.elapsed()); };
+    const auto pass = [&](QEvent::Type type, int when)
+    {
+        const QPoint at = box->buttons().last()->mapTo(box.data(), box->buttons().last()->rect().center());
+        const bool down = type == QEvent::MouseButtonPress;
+        qt_handleMouseEvent(box->windowHandle(), at, box->mapToGlobal(at), down ? Qt::LeftButton : Qt::NoButton, type == QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton, type, {}, when);
+    };
+    const auto click = [&](int when) { for (const auto type : { QEvent::MouseButtonPress, QEvent::MouseButtonRelease }) { if (box) { pass(type, when); } } };
+    const auto restore = qScopeGuard([&] { QTest::lastMouseTimestamp = stamp() + 1000; });
+
+    pass(QEvent::MouseMove, stamp());                       // One that comes at once.
+    const int made = stamp() + 200;
+    QThread::msleep(1500);
+    click(made);
+    Fixture::settle();
+    QCOMPARE(answers, 0);
+    QVERIFY(box && box->isVisible());
+
+    // Half a second later it has been read.
+    QTest::qWait(800);
+    pass(QEvent::MouseMove, stamp());
+    click(stamp());
+    QCOMPARE(answers, 1);
     QTRY_VERIFY(!box);
 }
 

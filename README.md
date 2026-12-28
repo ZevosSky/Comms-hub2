@@ -304,6 +304,9 @@ What it cannot do: protect you from a service itself, or from another program th
 
 ## Memory
 
+Web pages need what they need. What Comms Hub saves: apps that nobody uses sleep, and sooner when memory runs short; pages
+that nobody sees draw nothing (see Pace); and where there is no graphics card, none is simulated.
+
 - An app costs nothing until you open it. Then it has a page process of its own.
 - At the start the app you had open loads first. Those that stay awake follow when it is there, or after three seconds.
 - With "Put idle apps to sleep" on, an app you have not looked at for a while is put to sleep: page, process and profile
@@ -360,6 +363,8 @@ not say what it does runs at full speed.
 - The timers of a page that nobody sees run once a second. After a minute Chromium would let them run only once a minute.
   That is turned off on Linux: an app that looks for news with a timer would have it that late.
 - "Slow down unused pages" in the settings turns the third line off.
+- Without a graphics card a moving picture in the app you use costs a lot of processor time in a very large window: Qt
+  WebEngine hands over the whole page for every picture, however little of it has changed.
 - Turn it off if you share the window of Comms Hub in a call of another program: the others would see 5 pictures a second
   while you work elsewhere. The same goes for a moving chart you want to watch on a second screen.
 

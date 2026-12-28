@@ -55,9 +55,9 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           $qt = "$env:RUNNER_TEMP/qt/$env:QT_WINDOWS/msvc2022_64"
+          "$qt/bin" >> $env:GITHUB_PATH # First: a test that does not build is no reason to leave out the self-test.
           cmake -G Ninja -S . -B build -DCMAKE_CXX_COMPILER=cl -DCMAKE_BUILD_TYPE=Release -DCOMMSHUB_WERROR=ON "-DCMAKE_PREFIX_PATH=$qt" "-DCOMMSHUB_WEBVIEW2_SDK=$env:RUNNER_TEMP/webview2"
           cmake --build build --target all desktop-test -- -k 0 # Goes on after an error, so that one run shows all of them.
-          "$qt/bin" >> $env:GITHUB_PATH
       - name: The program carries our manifest
         shell: pwsh
         run: |

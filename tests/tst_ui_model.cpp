@@ -11,6 +11,8 @@
 #include <QTest>
 #include <QTextDocument>
 
+#include <algorithm>
+
 using namespace hub;
 using preview::Application;
 
@@ -42,8 +44,9 @@ QStringList groupsOf(const panel::Section& section)
 
 ServiceRow& find(HubSnapshot& snapshot, const char* id)
 {
-    for (ServiceRow& row : snapshot.services) { if (row.service.id == QLatin1String(id)) { return row; } }
-    qFatal("no such app");
+    const auto found = std::ranges::find_if(snapshot.services, [id](const ServiceRow& row) { return row.service.id == QLatin1String(id); });
+    if (found == snapshot.services.end()) { qFatal("no such app"); }
+    return *found;
 }
 
 } // namespace

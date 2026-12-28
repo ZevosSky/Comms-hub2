@@ -1481,7 +1481,7 @@ private:
         const Mode big { 1920, 1080 };
         if (m_wine || !FindWindowW(L"Shell_TrayWnd", nullptr)) { m_report.skip("states: snapping needs Windows' own shell"); return; }
         if (offeredModes().count(big) && !(was == big)) { switchTo(big, 0); }
-        for (const auto& [key, name] : { std::pair<WORD, const char*> { VK_LEFT, "left" }, std::pair<WORD, const char*> { VK_RIGHT, "right" } })
+        for (const auto& [key, name] : { std::pair { WORD(VK_LEFT), "left" }, std::pair { WORD(VK_RIGHT), "right" } })
         {
             ShowWindow(main, SW_RESTORE);
             settle(program);

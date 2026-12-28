@@ -741,7 +741,7 @@ private slots:
         const auto above = [&](Box& box)
         {
             box.open();
-            settle();
+            QTest::qWait(300);                              // Some themes let it rise into its place.
             const int over = page.mapToGlobal(QPoint(0, 0)).y() - box.y();
             box.reject();
             return over;

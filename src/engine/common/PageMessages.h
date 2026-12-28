@@ -8,6 +8,9 @@
  * Leaving is decided by two things: nothing that was typed is lost, and nobody is held. Out of sight a page stays when it
  * wants to go by itself, and goes when the app sends it away, because the app has asked before (HubApp::reloadService). In
  * front of somebody the box asks.
+ *
+ * Frames of other sites, often adverts, are counted apart from the app: none of them can use up its boxes. One that goes on
+ * and on is no longer asked whether it wants to be left either.
  */
 #pragma once
 
@@ -78,20 +81,28 @@ public:
     static constexpr int MaxLength = 2000;                  ///< Of any text of the page's.
 
 private:
-    std::optional<bool> decide(Kind kind);                  ///< Empty: somebody has to be asked.
+    static constexpr int WindowMs = 30000;
+    static constexpr int AppNavigationMs = 10000;           ///< The question about it comes at once, unless the page is busy.
+
+    struct Asker
+    {
+        bool mayShow(qint64 now);
+
+        RateLimiter shown { 4, WindowMs };
+        bool muted = false;
+    };
+
+    std::optional<bool> decide(const Message& message);     ///< Empty: somebody has to be asked.
     Box* makeBox(const Message& message) const;
     bool isOwnOrigin(const QUrl& origin) const;
     QString speaker(const QUrl& origin) const;
     void settle(const Answer& answer);
 
-    static constexpr int WindowMs = 30000;
-    static constexpr int AppNavigationMs = 10000;           ///< The question about it comes at once, unless the page is busy.
-
     Page m_page;
     std::function<qint64()> m_clock;
-    RateLimiter m_messages { 4, WindowMs };
-    RateLimiter m_leaves { 4, WindowMs };                   ///< On its own: neither may use up the other's.
-    bool m_muted = false;
+    Asker m_own;
+    Asker m_strangers;                                      ///< All together, for one site can have many names.
+    RateLimiter m_leaves { 4, WindowMs };                   ///< Of the app itself. On its own: neither may use up the other's.
     std::optional<qint64> m_appNavigates;                   ///< Since when.
     int m_changes = 0;                                      ///< Counts every box that opens, and that goes.
     QPointer<Box> m_box;

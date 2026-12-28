@@ -381,7 +381,71 @@ private slots:
         QVERIFY(desk.box());
     }
 
+    /** "Send without the attachment?" must not fail because of an advert. */
+    void aStrangerDoesNotSilenceTheApp()
+    {
+        Desk desk;
+        for (int shown = 0; shown < 4; ++shown)
+        {
+            desk.ask(Kind::Alert, QUrl(u"https://ads%1.example/"_s.arg(shown))); // Of many names.
+            QVERIFY(desk.box());
+            desk.box()->accept();
+        }
+        desk.ask(Kind::Alert, Stranger);
+        QVERIFY(!desk.box());
+        desk.take();
+        for (const Kind kind : { Kind::Confirm, Kind::Leave })
+        {
+            desk.ask(kind);
+            QVERIFY(desk.box());
+            desk.box()->done(1);
+            QCOMPARE(desk.take(), QStringList { u"yes"_s });
+        }
+        // Nor does the app silence a stranger.
+        desk.messages->documentChanged();
+        desk.now += 60000;
+        for (int asked = 0; asked < 5; ++asked) { desk.ask(Kind::Alert); if (desk.box()) { desk.box()->accept(); } }
+        desk.ask(Kind::Confirm, Stranger);
+        QVERIFY(desk.box());
+    }
+
     // ---- Leaving
+
+    void aStrangerAsksAboutLeavingInItsOwnName()
+    {
+        Desk desk;
+        desk.ask(Kind::Leave);
+        QCOMPARE(desk.box()->detail(), u"Mail says that you have changes there that may not be saved."_s);
+        desk.box()->reject();
+        desk.ask(Kind::Leave, Stranger);
+        QCOMPARE(desk.box()->detail(), u"https://ads.example, a page inside Mail, says that you have changes there that may not be saved."_s);
+        desk.box()->reject();
+        QCOMPARE(desk.take(), QStringList({ u"no"_s, u"no"_s }));
+
+        // It has no more boxes for this than for anything else, and in the end it holds nobody.
+        for (int shown = 1; shown < 4; ++shown) { desk.ask(Kind::Alert, Stranger); QVERIFY(desk.box()); desk.box()->accept(); }
+        desk.take();
+        for (int asked = 0; asked < 3; ++asked)
+        {
+            desk.ask(Kind::Leave, Stranger);
+            QVERIFY(!desk.box());
+            desk.now += 60000;
+        }
+        QCOMPARE(desk.take(), QStringList({ u"yes"_s, u"yes"_s, u"yes"_s }));
+    }
+
+    /** Qt WebEngine tells "Leave this page?" by its words, and a stranger may say them at any time. */
+    void aStrangerDoesNotTakeTheAnswerOfTheApp()
+    {
+        Desk desk;
+        desk.window.hide();
+        desk.messages->appNavigates();
+        desk.ask(Kind::Leave, Stranger);
+        desk.ask(Kind::Leave);
+        QCOMPARE(desk.take(), QStringList({ u"yes"_s, u"yes"_s }));
+        desk.ask(Kind::Leave, Stranger);
+        QCOMPARE(desk.take(), QStringList { u"no"_s });
+    }
 
     /** The rule is: nothing that was typed is lost, and nobody is held. */
     void aPageOutOfSightKeepsWhatWasTyped()

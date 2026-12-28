@@ -101,6 +101,12 @@ if(COMMSHUB_ENGINE STREQUAL "qtwebengine")
     if(COMMSHUB_SANITIZE) # The engine's own classes carry no type information, which this one check needs.
         set_source_files_properties(src/engine/qtwebengine/FrameGate.cpp PROPERTIES COMPILE_OPTIONS -fno-sanitize=vptr)
     endif()
+    file(STRINGS packaging/engine-minimum.txt minimum REGEX "^[0-9]")
+    string(REPLACE " " ";" minimum "${minimum}")
+    list(GET minimum 0 engine_fixes)
+    list(GET minimum 1 engine_built)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS packaging/engine-minimum.txt)
+    target_compile_definitions(hub_engine PRIVATE COMMSHUB_ENGINE_FIXES="${engine_fixes}" COMMSHUB_ENGINE_BUILT="${engine_built}")
     # Most builds of the engine come without it, and those cannot share a screen on Wayland. The engine itself does not say so.
     get_target_property(engine_lacks Qt6::WebEngineCore QT_DISABLED_PRIVATE_FEATURES)
     if("webengine_webrtc_pipewire" IN_LIST engine_lacks)

@@ -5,6 +5,7 @@
 #include "engine/qtwebengine/QtWebEngineEngine.h"
 
 #include "core/ConfigStore.h"
+#include "core/EngineAge.h"
 #include "engine/qtwebengine/LivePage.h"
 #include "engine/qtwebengine/Processes.h"
 #include "engine/qtwebengine/ProfileHost.h"
@@ -150,10 +151,16 @@ void QtWebEngineEngine::waitForPages()
     loop.exec(QEventLoop::ExcludeUserInputEvents);
 }
 
-QString QtWebEngineEngine::description() const
+QString Engine::installed()
 {
     return u"Qt WebEngine %1 (Chromium %2, security fixes up to %3)"_s.arg(QLatin1StringView(qWebEngineVersion()),
         QLatin1StringView(qWebEngineChromiumVersion()), QLatin1StringView(qWebEngineChromiumSecurityPatchVersion()));
+}
+
+bool QtWebEngineEngine::lacksFixes() const
+{
+    return lacksSecurityFixes(QString::fromLatin1(qWebEngineChromiumSecurityPatchVersion()), QStringLiteral(COMMSHUB_ENGINE_FIXES),
+                              QDate::fromString(QStringLiteral(COMMSHUB_ENGINE_BUILT), Qt::ISODate), QDate::currentDate());
 }
 
 int QtWebEngineEngine::liveProfiles() const

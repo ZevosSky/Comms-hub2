@@ -212,6 +212,16 @@ QString update(const UpdateInfo& info)
     return QStringLiteral("not checked yet");
 }
 
+QString engineLacksFixes()
+{
+    return QStringLiteral("misses security fixes");
+}
+
+QString engineAdvice()
+{
+    return QStringLiteral("Install the newest Comms Hub. If yours uses the web engine of your system, update the system as well.");
+}
+
 QString fellAsleep(const Service& service)
 {
     return about({}, service.name, hasReminders(service)

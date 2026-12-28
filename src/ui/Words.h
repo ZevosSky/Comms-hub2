@@ -38,6 +38,8 @@ QString silent(const Service& service, bool signedOut);   ///< "Teams is signed 
 QString downloadProblem(DownloadProblem problem);         ///< One sentence, or empty when nobody knows.
 QString closing(const Settings& settings);                ///< What the X does, with the switches as they stand.
 QString update(const UpdateInfo& info);                   ///< "up to date", "1.4.0 is available"...
+QString engineLacksFixes();                               ///< "misses security fixes"
+QString engineAdvice();                                   ///< What to do about it.
 
 // Messages. Each is one whole sentence with the app's name in it.
 QString fellAsleep(const Service& service);

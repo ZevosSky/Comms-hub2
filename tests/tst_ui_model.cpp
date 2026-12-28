@@ -454,6 +454,15 @@ private slots:
         const panel::Content newer = contentOf(snapshot);
         QCOMPARE(newer.find(QStringLiteral("settings.version"))->detail, QStringLiteral("9.0 is available"));
         QCOMPARE(newer.find(QStringLiteral("settings.version"))->command.action.verb, panel::Verb::OpenUpdate);
+
+        // One line more, and only when there is something to say.
+        QVERIFY(!newer.find(QStringLiteral("settings.engine")));
+        snapshot.engineLacksFixes = true;
+        const panel::Content old = contentOf(snapshot);
+        const panel::Item* engine = old.find(QStringLiteral("settings.engine"));
+        QVERIFY(engine);
+        QCOMPARE(engine->text + u' ' + engine->detail, QStringLiteral("Web engine misses security fixes"));
+        QVERIFY(engine->trouble && !engine->tip.isEmpty());
     }
 
     void withoutAnOpenApp()

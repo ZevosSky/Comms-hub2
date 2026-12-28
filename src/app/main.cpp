@@ -53,7 +53,7 @@ constexpr char HelpText[] =
     "  --hidden              Start in the notification area.\n"
     "  --profile-dir <path>  Keep settings and sign-ins in this folder instead of the usual one.\n"
     "  --self-test           Check the browser engine and the app on this PC, print the results and exit.\n"
-    "  -v, --version         Print the version and exit.\n"
+    "  -v, --version         Print the version, on Linux also that of the web engine, and exit.\n"
     "  -h, --help            Print this help and exit.\n";
 
 #ifdef Q_OS_WIN
@@ -82,6 +82,8 @@ bool answeredOnConsole(int argc, char** argv)
         if (std::strcmp(argv[i], "--version") == 0 || std::strcmp(argv[i], "-v") == 0)
         {
             std::puts("Comms Hub " COMMSHUB_VERSION);
+            // The scripts that make packages read this line as well.
+            if (const QString engine = hub::Engine::installed(); !engine.isEmpty()) { std::puts(qUtf8Printable(engine)); }
             return true;
         }
         if (std::strcmp(argv[i], "--help") == 0 || std::strcmp(argv[i], "-h") == 0)

@@ -422,7 +422,7 @@ not say what it does runs at full speed.
 | `src/platform/dock/layer` | The module for the dock on Wayland, with the protocols it speaks |
 | `src/engine` | The interface to a browser engine, and its versions for WebView2 and Qt WebEngine |
 | `src/ui` | What is shown (the models), how it looks (`Theme`, `themes`), and the widgets by place |
-| `src/vault` | The key for encrypted profiles, the places where it is kept, and on Linux the encryption of files. The program does not use it yet |
+| `src/vault` | The key for encrypted profiles, the places where it is kept, on Linux the encryption of files, and on Windows that of whole profiles while their apps sleep. The program does not use it yet |
 | `src/app` | The program: connects the three, and the desktop (tray, notifications, login item, updates) |
 | `tests` | Qt Test programs; `wayland` holds a small desktop for the dock, `windows` a test on a real one, `lab` questions to the real Edge and to Windows |
 

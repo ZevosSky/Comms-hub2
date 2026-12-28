@@ -1,0 +1,794 @@
+/**
+ * @file SealedProfile.cpp
+ * @brief See SealedProfile.h.
+ *
+ * WHICH FOLDERS HAVE THE MANY FILES, and what becomes of them (read in Chromium's sources in December 2026):
+ *  - `Cache\Cache_Data`, the network cache: `index` and `data_0` to `data_3`, which change all the time, and one `f_000123` for everything
+ *    over 16 KB. It fills up to its limit of 64 MB, which is up to a thousand files. It holds answers of the services, so it is encrypted.
+ *    Without it the app loads all of its scripts again and compiles them again, because a compiled script counts only together with its entry
+ *    here. One missing `f_` is an error on the page, and one full of zeros is taken for the answer: nobody checks them.
+ *  - `Service Worker\CacheStorage` and `ScriptCache`: one `0123456789abcdef_0` for each entry, with a check sum. Encrypted as well. An app
+ *    believes that what it has put there is there. A worker without its script is thrown out, and with it goes its permission to push.
+ *  - `Code Cache`, compiled scripts: many files, but no answers and no sign-ins. It lies beside, under another name.
+ */
+#include "vault/SealedProfile.h"
+
+#include <QFile>
+
+#include <algorithm>
+#include <chrono>
+#include <condition_variable>
+#include <cstring>
+#include <deque>
+#include <initializer_list>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <system_error>
+#include <thread>
+
+namespace hub
+{
+
+using disk::File;
+using disk::Path;
+using For = disk::File::For;
+
+/** Nobody has signed in where there is none, and Edge makes it with the profile. */
+const Path SealedProfile::Proof { "Network/Cookies" };
+/** Not encrypted but only renamed: compiled scripts and shaders, and the addresses of the scripts. Edge makes them anew if they are gone. */
+const std::vector<Path> SealedProfile::Code { "Code Cache", "GPUCache", "DawnGraphiteCache", "DawnWebGPUCache", "ShaderCache" };
+
+namespace
+{
+
+constexpr std::size_t ReadBytes = 256 * 1024;
+/** What the threads have not written yet may take this much memory. */
+constexpr std::size_t MostWaiting = 16 * 1024 * 1024;
+
+/** As it stands in the encrypted file. */
+std::u16string nameOf(const Path& path)
+{
+#ifdef _WIN32
+    std::u16string name(path.native().begin(), path.native().end()); // Windows takes any 16 bits for a letter, so nothing is converted.
+    std::ranges::replace(name, u'\\', u'/');
+    return name;
+#else
+    return QFile::decodeName(path.c_str()).toStdU16String();
+#endif
+}
+
+Path pathOf(const std::u16string& name)
+{
+#ifdef _WIN32
+    return Path(std::wstring(name.begin(), name.end()));
+#else
+    return Path(QFile::encodeName(QString::fromStdU16String(name)).toStdString());
+#endif
+}
+
+Path with(const QString& beside, const char* ending) { return pathOf(beside.toStdU16String()) += ending; }
+
+/** We have written them ourselves. Still, nothing may ever land anywhere else. */
+bool isBelow(const std::u16string& name)
+{
+    const std::u16string padded = u'/' + name + u'/';
+    return padded.find(u"//") == padded.npos && padded.find(u"/../") == padded.npos && name.find(u'\\') == name.npos && name.find(u':') == name.npos;
+}
+
+std::u16string folderOf(const std::u16string& name)
+{
+    const auto end = name.rfind(u'/');
+    return end == name.npos ? std::u16string() : name.substr(0, end);
+}
+
+using Clock = std::chrono::steady_clock;
+
+/** Of all threads together, in nanoseconds. */
+struct Tally
+{
+    std::atomic<std::int64_t> reading = 0;
+    std::atomic<std::int64_t> opening = 0;
+    std::atomic<std::int64_t> writing = 0;
+    std::atomic<std::int64_t> handingOver = 0;
+    std::atomic<std::int64_t> closing = 0;
+    std::atomic<std::int64_t> renaming = 0;
+};
+
+template <class Work>
+auto timed(std::atomic<std::int64_t>& into, const Work& work)
+{
+    const auto from = Clock::now();
+    auto result = work();
+    into += std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - from).count();
+    return result;
+}
+
+double msOf(std::int64_t nanoseconds) { return double(nanoseconds) / 1e6; }
+
+double msSince(Clock::time_point from) { return std::chrono::duration<double, std::milli>(Clock::now() - from).count(); }
+
+/** A file to be written. Of a large one only its end is left. */
+struct Job
+{
+    Path to;
+    disk::Time changed = 0;
+    bool isToDisk = false;
+    SealedReader::Part part {};
+    std::unique_ptr<File> open {};
+};
+
+/**
+ * Files are written side by side. Each takes a millisecond or two on a Windows with a virus scanner, however small it is, and next to
+ * nothing of that is work of ours.
+ */
+class Crew
+{
+public:
+    Crew(int threads, Tally& tally, std::function<void()> written) : m_tally(tally), m_written(std::move(written))
+    {
+        for (int n = 1; n < threads; ++n)
+        {
+            try { m_threads.emplace_back([this] { work(); }); }
+            catch (const std::system_error&) { break; }     // Then it takes longer.
+        }
+    }
+    ~Crew() { finish(); }
+    Crew(const Crew&) = delete;
+    Crew& operator=(const Crew&) = delete;
+
+    /** False: one of them did not work, and no more is needed. Waits while there is too much to do. */
+    bool give(Job job)
+    {
+        if (m_threads.empty()) { return isGood() && run(job); }
+        std::unique_lock lock(m_mutex);
+        m_changed.wait(lock, [this] { return m_waiting < MostWaiting || m_error; });
+        if (m_error) { return false; }
+        m_waiting += job.part.bytes;
+        m_jobs.push_back(std::move(job));
+        lock.unlock();
+        m_changed.notify_all();
+        return true;
+    }
+    /** All are written and closed, or nobody has any of them open any more. */
+    bool finish()
+    {
+        {
+            const std::lock_guard lock(m_mutex);
+            m_isOver = true;
+        }
+        m_changed.notify_all();
+        for (std::thread& one : m_threads) { one.join(); }
+        m_threads.clear();
+        return isGood();
+    }
+    bool fail(const Path& where, int error)
+    {
+        const std::lock_guard lock(m_mutex);
+        if (!m_error) { m_error = error; m_where = where; }
+        return false;
+    }
+    int error() const { return m_error; }                   ///< After finish(), like where().
+    const Path& where() const { return m_where; }
+
+private:
+    bool isGood()
+    {
+        const std::lock_guard lock(m_mutex);
+        return !m_error;
+    }
+    void work()
+    {
+        for (std::unique_lock lock(m_mutex);;)
+        {
+            m_changed.wait(lock, [this] { return !m_jobs.empty() || m_isOver; });
+            if (m_jobs.empty()) { return; }
+            Job job = std::move(m_jobs.front());
+            m_jobs.pop_front();
+            const bool isNeeded = !m_error;
+            lock.unlock();
+            const std::size_t bytes = job.part.bytes;
+            if (isNeeded) { run(job); }
+            job.part = {};
+            job.open.reset();
+            lock.lock();
+            m_waiting -= bytes;
+            m_changed.notify_all();
+        }
+    }
+    bool run(Job& job)
+    {
+        std::unique_ptr<File> file = std::move(job.open);
+        if (!file)
+        {
+            file = timed(m_tally.opening, [&] { return std::make_unique<File>(job.to, For::Making); });
+            if (!*file || !timed(m_tally.writing, [&] { return file->write(job.part.data, job.part.bytes); })) { return fail(job.to, file->error()); }
+        }
+        const bool isWhole = timed(m_tally.writing, [&] { return file->setTime(job.changed); })
+                          && (!job.isToDisk || timed(m_tally.handingOver, [&] { return file->handOver(); }))
+                          && timed(m_tally.closing, [&] { return file->close(); });
+        if (!isWhole) { return fail(job.to, file->error()); }
+        m_written();
+        return true;
+    }
+
+    Tally& m_tally;
+    const std::function<void()> m_written;
+    std::vector<std::thread> m_threads;
+    std::mutex m_mutex;
+    std::condition_variable m_changed;
+    std::deque<Job> m_jobs;
+    std::size_t m_waiting = 0;
+    bool m_isOver = false;
+    int m_error = 0;
+    Path m_where;
+};
+
+template <class T>
+bool add(SealedWriter& writer, T number) { return writer.add(&number, sizeof number); }
+
+} // namespace
+
+bool SealedProfile::isWrittenOnce(const Path& name)
+{
+    const std::u16string whole = nameOf(name);
+    const std::u16string_view file = std::u16string_view(whole).substr(whole.rfind(u'/') + 1);
+    const auto isNumber = [](std::u16string_view text)
+    {
+        return std::ranges::all_of(text, [](char16_t c) { return (c >= u'0' && c <= u'9') || (c >= u'a' && c <= u'f'); });
+    };
+    // Of the network cache. Then one for each entry of the other caches: "_s" is written bit by bit.
+    if (file.starts_with(u"f_")) { return file.size() >= 8 && isNumber(file.substr(2)); }
+    return file.size() == 18 && file[16] == u'_' && (file[17] == u'0' || file[17] == u'1') && isNumber(file.substr(0, 16));
+}
+
+SealedProfile::SealedProfile(const Places& places, MasterKeys keys)
+    : m_keys(std::move(keys)), m_live(pathOf(places.folder.toStdU16String())), m_sealed(with(places.beside, ".sealed")),
+      m_rest(with(places.beside, ".rest")), m_new(with(places.beside, ".new")), m_coming(with(places.beside, ".coming")),
+      m_open(with(places.beside, ".open")), m_code(with(places.beside, ".code")), m_over(with(places.beside, ".over")),
+      m_failed(with(places.beside, ".failed")), m_damaged(with(places.beside, ".damaged")), m_slow(with(places.beside, ".slow"))
+{
+}
+
+bool SealedProfile::fail(const Path& what, int error)
+{
+    m_error = error;
+    m_why = QString::fromStdU16String(nameOf(what.filename())).toStdString() + ": " + disk::words(error);
+    return false;
+}
+
+SealedProfile::Result SealedProfile::failed(Outcome outcome) const
+{
+    if (disk::isFull(m_error)) { return { Outcome::NoRoom, m_needed, QString::fromStdString(m_why) }; }
+    return { outcome, 0, QString::fromStdString(m_why) };
+}
+
+SealedProfile::Result SealedProfile::failed(const SealedReader& reader, const Path& what)
+{
+    switch (reader.problem())
+    {
+    case SealedReader::Problem::None:                       // Then it was the disk that it should go to, or it holds what we never write.
+        if (m_error == 0) { return { Outcome::Damaged, 0, {} }; }
+        break;
+    case SealedReader::Problem::Disk: fail(what, reader.error()); break;
+    case SealedReader::Problem::Damaged: return { Outcome::Damaged, 0, {} };
+    case SealedReader::Problem::NoKey: return { Outcome::NoKey, 0, {} };
+    }
+    return failed();
+}
+
+bool SealedProfile::needsGettingBack() const
+{
+    if (counts()) { return !m_isKnown && (disk::exists(m_open) || disk::exists(m_sealed)); }
+    return disk::exists(m_sealed) || restCounts() || disk::exists(m_open);
+}
+
+bool SealedProfile::isTaken() const
+{
+    std::vector<disk::Entry> found;
+    static_cast<void>(disk::list(m_live, found));           // What cannot be listed stops putAway().
+    return std::ranges::any_of(found, [this](const disk::Entry& entry) { return !entry.isFolder && disk::isTaken(m_live / entry.name); });
+}
+
+// ------------------------------------------------------------------------------------------------------------------ putting away
+
+/** The renaming comes first: Windows refuses it as long as anybody has one of the files open, and afterwards nobody finds them any more.
+ *  So nothing can change while it is read. */
+SealedProfile::Result SealedProfile::putAway(const std::function<bool()>& goOn)
+{
+    if (m_keys.empty()) { return { Outcome::NoKey, 0, {} }; }
+    if (!counts()) { return { Outcome::NotNow, 0, {} }; }
+    check();
+    if (wipeFolder(m_rest) > 0) { return { Outcome::NotNow, 0, {} }; }
+    step(Step::Emptied);
+    // An old one may not win over the folder that is renamed next.
+    if (const int error = disk::exists(m_sealed) ? disk::move(m_sealed, m_open) : 0) { fail(m_sealed, error); return failed(); }
+    step(Step::PutAside);
+    if (const int error = disk::moveSurely(m_live, m_rest)) // A virus scanner may be in it for a moment.
+    {
+        fail(m_live, error);
+        return failed(disk::isInUse(error) ? Outcome::NotNow : Outcome::Failed);
+    }
+    step(Step::Taken);
+    wipeFolder(m_code);
+    moveCode(m_rest, m_code);
+    step(Step::CodeMoved);
+
+    Result result = write(goOn);
+    if (const int error = result.outcome == Outcome::Done ? disk::moveSurely(m_new, m_sealed) : 0) // THE DECISION.
+    {
+        fail(m_sealed, error);
+        result = failed();
+    }
+    if (result.outcome != Outcome::Done)
+    {
+        if (result.outcome == Outcome::Failed && disk::isInUse(m_error)) { result.outcome = Outcome::NotNow; }
+        disk::remove(m_new, false);
+        takeBack();                                         // If somebody is in its way, it counts all the same, and getBack() tries again.
+        return result;
+    }
+    step(Step::Sealed);
+    m_hasSlept = true;
+    m_isKnown = false;
+    disk::remove(m_open, false);
+    wipeFolder(m_failed);
+    step(Step::OldDeleted);
+    clearAway(goOn);
+    return result;
+}
+
+SealedProfile::Result SealedProfile::write(const std::function<bool()>& goOn)
+{
+    std::vector<disk::Entry> found;
+    Path where;
+    if (const int error = disk::list(m_rest, found, &where)) { fail(where, error); return failed(); }
+    Index index;
+    std::uint64_t bytes = SpareBytes;
+    for (const disk::Entry& entry : found)
+    {
+        if (isCode(entry.name)) { continue; }               // It could not be moved. Edge makes it anew.
+        index.push_back({ nameOf(entry.name), entry.isFolder, entry.size, entry.changed });
+        // On Linux a name can be something that is no text.
+        if (pathOf(index.back().name) != entry.name || index.back().name.size() > 0xffff)
+        {
+            fail(entry.name, disk::NoSuchName);
+            return failed();
+        }
+        bytes += entry.size;
+    }
+    m_needed = bytes;
+    if (disk::freeBytes(m_rest) < bytes) { return { Outcome::NoRoom, bytes, {} }; }
+
+    disk::remove(m_new, false);
+    SealedWriter writer(m_new, m_keys.back());              // Checked at the end, whatever goes wrong until then.
+    add(writer, std::uint32_t(index.size()));
+    for (const Item& item : index)
+    {
+        add(writer, std::uint8_t(item.isFolder));
+        add(writer, std::uint16_t(item.name.size()));
+        writer.add(item.name.data(), item.name.size() * sizeof(char16_t));
+        add(writer, item.size);
+        add(writer, item.changed);
+    }
+    ClearBytes part(ReadBytes);
+    for (const Item& item : index)
+    {
+        if (item.isFolder) { continue; }
+        if (goOn && !goOn()) { return { Outcome::Stopped, 0, {} }; }
+        File file(m_rest / pathOf(item.name), For::Reading);
+        if (!file) { fail(pathOf(item.name), file.error()); return failed(); }
+        if (item.size <= SealedFile::PieceBytes) { writer.keepTogether(std::size_t(item.size)); }
+        std::uint64_t all = 0;
+        for (std::size_t got = part.size(); got == part.size(); all += got)
+        {
+            if (!file.read(part.data(), part.size(), got)) { fail(pathOf(item.name), file.error()); return failed(); }
+            writer.add(part.data(), got);
+        }
+        if (all != item.size) { fail(pathOf(item.name), disk::NotTheSame); return failed(); }
+        step(Step::FileRead);
+    }
+    if (!writer.finish()) { fail(m_new, writer.error()); return failed(); }
+    step(Step::Written);
+
+    // What is deleted next cannot be asked again.
+    if (!compare(index, goOn))
+    {
+        if (goOn && !goOn()) { return { Outcome::Stopped, 0, {} }; }
+        fail(m_new, disk::NotTheSame);
+        return failed();
+    }
+    step(Step::Compared);
+    if (goOn && !goOn()) { return { Outcome::Stopped, 0, {} }; }
+    return {};
+}
+
+/** Whether `.new` holds what `.rest` does. */
+bool SealedProfile::compare(const Index& written, const std::function<bool()>& goOn)
+{
+    SealedReader reader(m_new, m_keys);
+    Index index;
+    if (!readIndex(reader, index) || index != written) { return false; }
+    std::unique_ptr<File> file;
+    ClearBytes there(SealedFile::PieceBytes);
+    return readContents(reader, index, [&](const Item& item, const SealedReader::Part& part, bool isFirst, bool isLast)
+    {
+        if (isFirst && goOn && !goOn()) { return false; }
+        if (isFirst) { file = std::make_unique<File>(m_rest / pathOf(item.name), For::Reading); }
+        return isSame(*file, part, isLast, there);
+    });
+}
+
+/** Of the next part of a file. */
+bool SealedProfile::isSame(File& file, const SealedReader::Part& part, bool isLast, ClearBytes& there)
+{
+    std::size_t got = 0;
+    if (!file || !file.read(there.data(), part.bytes, got) || got != part.bytes) { return false; }
+    if (part.bytes > 0 && std::memcmp(there.data(), part.data, part.bytes) != 0) { return false; }
+    return !isLast || (file.read(there.data(), 1, got) && got == 0);
+}
+
+// ------------------------------------------------------------------------------------------------------------------ getting back
+
+SealedProfile::Result SealedProfile::getBack()
+{
+    const auto from = Clock::now();
+    m_cost = {};
+    m_error = 0;
+    if (!counts() && !disk::exists(m_sealed) && restCounts() && !takeBack()) { return failed(); }
+    if (counts())
+    {
+        check();
+        return {};
+    }
+    if (!disk::exists(m_sealed))
+    {
+        if (!disk::exists(m_open)) { return {}; }           // An app that was never opened.
+        if (const int error = disk::moveSurely(m_open, m_sealed)) { fail(m_open, error); return failed(); }
+    }
+    std::error_code ignored;
+    m_needed = std::uint64_t(std::filesystem::file_size(m_sealed, ignored)) + SpareBytes;
+    if (!makeWay()) { return failed(); }                    // Before all the work.
+    wipeFolder(m_coming);
+    step(Step::Begun);
+    {
+        SealedReader reader(m_sealed, m_keys);
+        if (!unpack(reader))
+        {
+            const Result result = failed(reader, m_sealed);
+            wipeFolder(m_coming);
+            return result;
+        }
+    }
+    step(Step::HandedOver);
+    const auto renaming = Clock::now();
+    moveCode(m_code, m_coming);
+    const int error = makeWay() ? disk::moveSurely(m_coming, m_live) : m_error; // THE DECISION.
+    if (error)
+    {
+        fail(m_live, error);
+        wipeFolder(m_coming);
+        return failed();
+    }
+    step(Step::Renamed);
+    m_isKnown = true;
+    static_cast<void>(disk::moveSurely(m_sealed, m_open));  // If that fails, the folder counts all the same.
+    m_cost.renaming = msSince(renaming);
+    m_cost.all = msSince(from);
+    step(Step::Kept);
+    noteTime();
+    wipeFolder(m_over);
+    return {};
+}
+
+bool SealedProfile::unpack(SealedReader& reader)
+{
+    Tally tally;
+    Index index;
+    const auto from = Clock::now();
+    if (!readIndex(reader, index)) { return false; }
+    if (const int error = disk::makeFolder(m_coming)) { return fail(m_coming, error); }
+    for (const Item& item : index)
+    {
+        const Path path = m_coming / pathOf(item.name);
+        const int error = item.isFolder ? timed(tally.opening, [&] { return disk::makeFolder(path); }) : 0;
+        if (error) { return fail(path, error); }
+    }
+
+    Crew crew(way.threads, tally, [this] { step(Step::FileWritten); });
+    std::unique_ptr<File> large;
+    std::int64_t given = 0;
+    const bool isRead = readContents(reader, index, [&](const Item& item, const SealedReader::Part& part, bool isFirst, bool isLast)
+    {
+        const auto begin = Clock::now();
+        const Path path = m_coming / pathOf(item.name);
+        const bool isToDisk = way.flush == Flush::Everything || (way.flush == Flush::Lasting && !isWrittenOnce(path));
+        Job job { path, item.changed, isToDisk };
+        bool isOk = true;
+        if (isFirst && isLast) { job.part = part; }
+        else
+        {
+            if (isFirst)
+            {
+                large = timed(tally.opening, [&] { return std::make_unique<File>(path, For::Making); });
+                if (*large) { large->expect(item.size); }
+            }
+            isOk = (*large && timed(tally.writing, [&] { return large->write(part.data, part.bytes); })) || crew.fail(path, large->error());
+            if (isLast) { job.open = std::move(large); }
+        }
+        isOk = isOk && (!isLast || crew.give(std::move(job)));
+        given += std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - begin).count();
+        return isOk;
+    });
+    m_cost.reading = msSince(from) - msOf(given);
+    large.reset();
+    if (!crew.finish()) { return fail(crew.where(), crew.error()); }
+    if (!isRead) { return false; }
+    step(Step::Unpacked);
+
+    // Chromium believes its lists of what is in a cache only if the folder is not newer than they are.
+    for (const Item& item : index)
+    {
+        m_cost.files += item.isFolder ? 0 : 1;
+        m_cost.bytes += item.size;
+        if (item.isFolder) { timed(tally.closing, [&] { return disk::setTime(m_coming / pathOf(item.name), item.changed); }); }
+    }
+    if (way.flush != Flush::Nothing)
+    {
+        // One for all: the disk now writes what every one of the files has handed over.
+        File last(m_coming / Proof, For::Flushing);
+        if (!last || !timed(tally.handingOver, [&] { return last.sync() && last.close(); })) { return fail(Proof, last.error()); }
+    }
+    m_cost.opening = msOf(tally.opening);
+    m_cost.writing = msOf(tally.writing);
+    m_cost.handingOver = msOf(tally.handingOver);
+    m_cost.closing = msOf(tally.closing);
+    return true;
+}
+
+/** One that takes long right after the start says nothing about waking: the PC is busy and has nothing in its memory yet. A quick one does. */
+void SealedProfile::noteTime()
+{
+    if (m_cost.all <= SlowMs) { disk::remove(m_slow, false); }
+    if (m_cost.all <= SlowMs || !m_hasSlept) { return; }
+    disk::remove(m_slow, false);
+    const std::string text = std::to_string(int(m_cost.all)) + " ms\n";
+    File file(m_slow, For::Making);
+    if (file) { static_cast<void>(file.write(text.data(), text.size())); }
+}
+
+// ------------------------------------------------------------------------------------------------- after the PC may have gone off
+
+/** See NOT EVERYTHING IS ON THE DISK. Only files of the caches are ever written again, never one with a sign-in in it: when Windows went
+ *  down, the time of a file that the browser has open may still have been the old one. */
+void SealedProfile::check()
+{
+    if (m_isKnown) { return; }
+    m_isKnown = true;
+    // Ended right after the renaming, or an older Comms Hub was here in between.
+    if (disk::exists(m_sealed) && disk::moveSurely(m_sealed, m_open) != 0) { return; }
+    if (!disk::exists(m_open)) { return; }
+    Index index;
+    {
+        SealedReader reader(m_open, m_keys);
+        if (!readIndex(reader, index)) { return; }          // Then it is no help, and the folder is what there is.
+    }
+    std::vector<disk::Entry> found;
+    static_cast<void>(disk::list(m_live, found));
+    std::map<std::u16string, disk::Time> live;
+    for (const disk::Entry& entry : found) { if (!isCode(entry.name)) { live.emplace(nameOf(entry.name), entry.changed); } }
+    const auto isSameTime = [&live](const Item& item)
+    {
+        const auto now = live.find(item.name);
+        return now != live.end() && now->second == item.changed;
+    };
+    Doubts doubts;
+    for (const Item& item : index) { if (item.isFolder && isSameTime(item)) { doubts.untouched.emplace(item.name, item.changed); } }
+    for (const Item& item : index)
+    {
+        if (item.isFolder || !isWrittenOnce(pathOf(item.name))) { continue; }
+        // One that is missing was deleted by the browser, unless nobody has touched its folder.
+        const bool isLost = !live.contains(item.name) && doubts.untouched.contains(folderOf(item.name));
+        if (isLost || isSameTime(item)) { doubts.files.insert(item.name); }
+    }
+    repair(doubts);
+}
+
+/** Of these files, those that are not what they were. */
+void SealedProfile::repair(const Doubts& doubts)
+{
+    std::set<std::u16string> wrong;
+    std::unique_ptr<File> file;
+    ClearBytes there(SealedFile::PieceBytes);
+    bool isGood = true;
+    const auto readOpen = [this](const std::set<std::u16string>& which, const EachPart& each)
+    {
+        SealedReader reader(m_open, m_keys);
+        Index index;
+        if (which.empty() || !readIndex(reader, index)) { return; }
+        readContents(reader, index, [&](const Item& item, const SealedReader::Part& part, bool isFirst, bool isLast)
+        {
+            return !which.contains(item.name) || each(item, part, isFirst, isLast);
+        });
+    };
+    readOpen(doubts.files, [&](const Item& item, const SealedReader::Part& part, bool isFirst, bool isLast)
+    {
+        const Path place = m_live / pathOf(item.name);
+        if (isFirst) { file = std::make_unique<File>(place, For::Reading); }
+        isGood = (isFirst || isGood) && isSame(*file, part, isLast, there);
+        // One that somebody holds is not known to be wrong.
+        if (isLast && !isGood && (*file || !disk::exists(place))) { wrong.insert(item.name); }
+        if (isLast) { file.reset(); }
+        return true;
+    });
+    // Each of them beside its place first, so that a half one never gets there.
+    readOpen(wrong, [&](const Item& item, const SealedReader::Part& part, bool isFirst, bool isLast)
+    {
+        if (isFirst)
+        {
+            disk::remove(m_new, false);
+            file = std::make_unique<File>(m_new, For::Making);
+        }
+        isGood = (isFirst ? bool(*file) : isGood) && file->write(part.data, part.bytes);
+        if (!isLast) { return true; }
+        isGood = isGood && file->setTime(item.changed) && file->sync() && file->close();
+        file.reset();
+        const Path place = m_live / pathOf(item.name);
+        // An entry of a cache that is missing is better than a wrong one.
+        if (!isGood || disk::moveSurely(m_new, place) != 0) { disk::remove(place, false); }
+        const auto folder = doubts.untouched.find(folderOf(item.name));
+        if (folder != doubts.untouched.end()) { static_cast<void>(disk::setTime(place.parent_path(), folder->second)); }
+        ++m_cost.repaired;
+        step(Step::Repaired);
+        return true;
+    });
+    disk::remove(m_new, false);
+}
+
+// ------------------------------------------------------------------------------------------------------------ later, and the rest
+
+void SealedProfile::settle()
+{
+    if (!m_isKnown || isSettled()) { return; }
+    if (disk::exists(m_sealed) && disk::moveSurely(m_sealed, m_open) != 0) { return; }
+    {
+        // What the system has given to the disk so far goes with it.
+        File file(m_open, For::Flushing);
+        if (!file || !file.sync()) { return; }
+    }
+    disk::remove(m_open, false);
+    wipeFolder(m_failed);
+}
+
+bool SealedProfile::goBack()
+{
+    if (!counts() || isSettled() || disk::exists(m_failed) || disk::moveSurely(m_live, m_failed) != 0) { return false; }
+    m_isKnown = false;
+    return true;                                            // Now there is nothing left but `.open`, so that one counts.
+}
+
+bool SealedProfile::setAside()
+{
+    return disk::moveSurely(m_sealed, m_damaged) == 0;
+}
+
+void SealedProfile::tidy()
+{
+    disk::remove(m_new, false);
+    wipeFolder(m_coming);
+    wipeFolder(m_over);
+    if (!disk::exists(m_open)) { wipeFolder(m_failed); }
+    if (!counts() && !disk::exists(m_sealed))
+    {
+        if (restCounts()) { takeBack(); }                   // Ended before it was decided.
+    }
+    else { wipeFolder(m_rest); }
+    if (counts())
+    {
+        moveCode(m_code, m_live);
+        wipeFolder(m_code);
+    }
+}
+
+int SealedProfile::clearAway(const std::function<bool()>& goOn) { return counts() || disk::exists(m_sealed) ? wipeFolder(m_rest, goOn) : 0; }
+
+bool SealedProfile::forget()
+{
+    // The encrypted ones last: as long as one of them is there, whoever is interrupted here finds something to go on with.
+    for (const Path* folder : { &m_rest, &m_coming, &m_over, &m_code, &m_failed }) { wipeFolder(*folder); }
+    const std::initializer_list<const Path*> files { &m_new, &m_damaged, &m_slow, &m_open, &m_sealed };
+    for (const Path* file : files) { disk::remove(*file, false); }
+    const std::initializer_list<const Path*> all { &m_rest, &m_coming, &m_over, &m_code, &m_failed, &m_new, &m_damaged, &m_slow, &m_open, &m_sealed };
+    return std::ranges::none_of(all, [](const Path* path) { return disk::exists(*path); });
+}
+
+bool SealedProfile::isCode(const Path& name) { return std::ranges::find(Code, *name.begin()) != Code.end(); }
+
+/** What `to` has of that is the newer one. */
+void SealedProfile::moveCode(const Path& from, const Path& to)
+{
+    for (const Path& name : Code)
+    {
+        if (!disk::exists(from / name) || disk::exists(to / name)) { continue; }
+        if (to == m_code) { static_cast<void>(disk::makeFolder(to)); }
+        static_cast<void>(disk::move(from / name, to / name)); // Edge makes it anew.
+    }
+    if (from == m_code) { disk::remove(m_code, true); }     // Only when it is empty.
+}
+
+/** What Edge has written after the end is in the way. There is no sign-in in it. */
+bool SealedProfile::makeWay()
+{
+    if (!disk::exists(m_live)) { return true; }
+    wipeFolder(m_over);
+    const int error = disk::moveSurely(m_live, m_over);
+    step(Step::Cleared);
+    return error == 0 || fail(m_live, error);
+}
+
+bool SealedProfile::takeBack()
+{
+    if (!makeWay()) { return false; }
+    moveCode(m_code, m_rest);
+    const int error = disk::moveSurely(m_rest, m_live);
+    return error == 0 || fail(m_live, error);
+}
+
+/** How much of it is still there. The cookies go first, so half a folder never counts as a whole one. */
+int SealedProfile::wipeFolder(const Path& folder, const std::function<bool()>& goOn)
+{
+    std::vector<disk::Entry> found;
+    if (!disk::exists(folder)) { return 0; }
+    static_cast<void>(disk::list(folder, found));
+    if (disk::remove(folder / Proof, false) != 0) { return int(found.size()); }
+    int stayed = 0;
+    for (auto entry = found.rbegin(); entry != found.rend(); ++entry)
+    {
+        if (goOn && !goOn()) { return int(found.rend() - entry) + stayed; }
+        stayed += disk::remove(folder / entry->name, entry->isFolder) == 0 ? 0 : 1;
+        step(Step::FileDeleted);
+    }
+    return disk::remove(folder, true) == 0 ? 0 : std::max(stayed, 1);
+}
+
+bool SealedProfile::readIndex(SealedReader& reader, Index& index)
+{
+    std::uint32_t count = 0;
+    if (!reader.take(&count, sizeof count)) { return false; }
+    for (; count > 0; --count)
+    {
+        Item item;
+        std::uint8_t kind = 0;
+        std::uint16_t length = 0;
+        if (!reader.take(&kind, sizeof kind) || !reader.take(&length, sizeof length)) { return false; }
+        item.isFolder = kind != 0;
+        item.name.resize(length);
+        if (!reader.take(item.name.data(), length * sizeof(char16_t)) || !reader.take(&item.size, sizeof item.size)
+            || !reader.take(&item.changed, sizeof item.changed) || !isBelow(item.name))
+        {
+            return false;
+        }
+        index.push_back(std::move(item));
+    }
+    return true;
+}
+
+bool SealedProfile::readContents(SealedReader& reader, const Index& index, const EachPart& each)
+{
+    for (const Item& item : index)
+    {
+        if (item.isFolder) { continue; }
+        SealedReader::Part part;
+        if (item.size <= SealedFile::PieceBytes)
+        {
+            if (!reader.takeTogether(std::size_t(item.size), part) || !each(item, part, true, true)) { return false; }
+            continue;
+        }
+        for (std::uint64_t still = item.size; still > 0; still -= part.bytes)
+        {
+            if (!reader.takeSome(still, part) || !each(item, part, still == item.size, part.bytes == still)) { return false; }
+        }
+    }
+    return reader.isAtEnd();
+}
+
+} // namespace hub

@@ -460,7 +460,10 @@ void ProfileKeeper::knocked(const QString& name, quint64 knock, std::optional<bo
     {
         // Without it the file was not opened. Other lasting cookies prove nothing: Edge listed some while every sign-in was gone.
         const bool isLastTry = opening->tries >= MaxTries || opening->waited >= RetryUntilMs;
-        if (!isLastTry || opening->file == CookieFile::Held)
+        // A page that Edge still makes from before may have kept a profile without the file all the time.
+        const std::map<quint64, Asked>& asked = m_profiles[name].asked;
+        const bool mayBeOld = std::ranges::any_of(asked, [&opening](const auto& one) { return one.second.browser == opening->browser; });
+        if (!isLastTry || opening->file == CookieFile::Held || mayBeOld)
         {
             if (isLastTry) { refuse(name); }
             else { beginAgain(name, TryPausesMs.at(static_cast<std::size_t>(opening->tries++))); }
@@ -505,8 +508,9 @@ void ProfileKeeper::mark(const QString& name)
 void ProfileKeeper::restore(const QString& name)
 {
     const Profile& profile = m_profiles[name];
-    const bool isPage = !profile.wishes.empty() && profile.wishes.front().wish.purpose == Purpose::Page;
-    std::optional<SessionCookies> kept = isPage ? m_vault.get(name) : std::nullopt;
+    const Wish* const wish = profile.wishes.empty() ? nullptr : &profile.wishes.front().wish;
+    const bool isForPage = wish && wish->purpose == Purpose::Page && wish->browser == profile.opening->browser;
+    std::optional<SessionCookies> kept = isForPage ? m_vault.get(name) : std::nullopt;
     if (!kept || kept->isEmpty())
     {
         ready(name);
@@ -650,6 +654,8 @@ void ProfileKeeper::haveRead(const QString& name, quint64 reading, bool ok, std:
     const bool isAwaited = std::ranges::any_of(profile.wishes, [&](const Named& one) { return one.wish.browser == page->browser; });
     if (isAwaited) { page->state = State::Leaving; }
     else { closeFirst(profile, isThis); }
+    // The next page, in another browser, may be getting older ones at this moment.
+    if (ok && profile.opening && profile.opening->stage == Stage::Restoring) { restore(name); }
     settle(name);
 }
 
@@ -688,15 +694,19 @@ void ProfileKeeper::copyAgain(const QString& name, quint64 id)
 
 void ProfileKeeper::write(const QString& name, std::function<void()> done)
 {
-    const Profile& profile = m_profiles[name];
-    const auto page = std::ranges::find(profile.pages, false, &Page::lost);
-    if (page == profile.pages.end())
+    // One page for each browser: while Edge is exchanged there may be two of them.
+    std::map<const void*, std::shared_ptr<KeptPage>> writers;
+    for (const Page& page : m_profiles[name].pages) { if (!page.lost) { writers.emplace(page.browser, page.page); } }
+    if (writers.empty())
     {
         done();
         return;
     }
-    const auto held = page->page;
-    held->devTools(WriteCookies, WriteParameters, [done = std::move(done)](bool, Text) { done(); });
+    const auto missing = std::make_shared<std::size_t>(writers.size());
+    for (const auto& writer : writers)
+    {
+        writer.second->devTools(WriteCookies, WriteParameters, [done, missing](bool, Text) { if (--*missing == 0) { done(); } });
+    }
 }
 
 void ProfileKeeper::writeAll(std::function<void()> done)

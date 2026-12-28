@@ -1415,6 +1415,18 @@ void TestSignIn::holdsInTheseCasesToo_data()
     add("erased, and Edge does not tell of our cookie",
         { { ScannerIsFirst, 0, 200, 0 }, { Open, 0, 0, 100 }, { Leave, 0, 0, 0 }, { PagesTake, 1, 12'000, 0 }, { Open, 0, 0, 5'000 },
           { Erase, 0, 3'000, 0 }, { AnswersAre, 2, 0, 10'000 }, { FileIsFree, 1, 4'150, 0 } });
+    add("a late page keeps a profile without the file",
+        { { Open, 0, 0, 100 }, { Leave, 0, 0, 0 }, { FileIsOpened, 1, -1, 10 }, { Open, 0, 0, 0 }, { PagesTake, 1, 25'000, 0 },
+          { ScannerReads, 0, 15'000, 10'000 }, { Crash, 0, 0, 0 }, { Open, 0, 0, 0 } });
+    add("signed in, and another browser has a page as well",
+        { { Open, 0, 0, 68 }, { AnswersTake, 1, 10'100, 0 }, { OpenElsewhere, 1, 0, 10 }, { SignIn, 0, 0, 16'233 }, { Open, 2, 0, 0 },
+          { LeaveSignIn, 0, 0, 0 }, { Leave, 0, 0, 10'000 }, { BrowserEnds, 0, 300, 0 } });
+    add("the old browser's page is read while the new one's gets the session",
+        { { OpenElsewhere, 1, 0, 0 }, { AnswersAre, 1, 0, 100 }, { AnswersAre, 0, 0, 0 }, { FileIsOpened, 1, 400, 0 }, { SignIn, 1, 0, 0 },
+          { LeaveSignIn, 1, 0, 5'000 }, { Open, 0, 0, 86 }, { ChangeSession, 0, 1, 9'984 }, { Leave, 1, 0, 0 } });
+    add("a page that a slow Edge makes for the old browser",
+        { { FileIsBarred, 1, 0, 0 }, { Open, 0, 0, 100 }, { SignIn, 0, 0, 0 }, { MoveToNewEdge, 0, 0, 1'000 }, { Open, 0, 0, 0 },
+          { AnswersTake, 1, 9'900, 100 }, { MoveToNewEdge, 0, 0, 0 }, { Open, 0, 0, 53'493 } });
 }
 
 void TestSignIn::holdsInTheseCasesToo()

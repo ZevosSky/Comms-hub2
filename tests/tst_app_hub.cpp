@@ -73,6 +73,7 @@
 #include <QDBusConnection>
 #include <QDBusConnectionInterface>
 #include <QDBusMessage>
+#include <QDBusUnixFileDescriptor>
 #endif
 
 #include <algorithm>
@@ -479,6 +480,57 @@ private:
 #endif
 
 #ifdef COMMSHUB_DBUS
+/** The part of Linux that puts the computer to sleep. It waits until nobody has what Inhibit() has given out. */
+class SleepManager : public QObject
+{
+    Q_OBJECT
+    Q_CLASSINFO("D-Bus Interface", "org.freedesktop.login1.Manager")
+
+public:
+    SleepManager() : m_bus(QDBusConnection::connectToBus(QDBusConnection::SessionBus, u"login"_s))
+    {
+        m_bus.registerObject(u"/org/freedesktop/login1"_s, this, QDBusConnection::ExportAllSlots | QDBusConnection::ExportAllSignals);
+        registered = m_bus.registerService(u"org.freedesktop.login1"_s);
+    }
+    ~SleepManager() override
+    {
+        if (m_reads >= 0) { ::close(m_reads); }
+        m_bus.unregisterService(u"org.freedesktop.login1"_s);
+        m_bus.unregisterObject(u"/org/freedesktop/login1"_s);
+        m_bus = QDBusConnection(QString());
+        QDBusConnection::disconnectFromBus(u"login"_s);
+    }
+
+    bool isAskedToWait() const
+    {
+        char byte = 0;
+        return m_reads >= 0 && ::read(m_reads, &byte, 1) < 0;   // Nothing to read yet, but somebody still has the other end.
+    }
+
+    bool registered = false;
+    QStringList asked;
+
+public slots:
+    QDBusUnixFileDescriptor Inhibit(const QString& what, const QString&, const QString&, const QString& mode)
+    {
+        asked = { what, mode };
+        if (m_reads >= 0) { ::close(m_reads); }
+        int ends[2] = { -1, -1 };
+        if (::pipe2(ends, O_NONBLOCK | O_CLOEXEC) != 0) { return {}; }
+        m_reads = ends[0];
+        QDBusUnixFileDescriptor given;
+        given.giveFileDescriptor(ends[1]);
+        return given;
+    }
+
+signals:
+    void PrepareForSleep(bool sleeps);
+
+private:
+    QDBusConnection m_bus;
+    int m_reads = -1;
+};
+
 /** The part of a desktop that offers a tray. Runs in a process of its own. */
 class TrayHost : public QObject
 {
@@ -705,6 +757,7 @@ private slots:
     void survivesStaleSocket();
     void waitsForACopyThatIsEnding();
     void waitsUntilTheNetworkHasSettled();
+    void linuxWaitsForTheSignInsBeforeItSleeps();
     void saysOnceThatThePcGoesToSleep();
     void aLockFromElsewhereStopsNobody_data();
     void aLockFromElsewhereStopsNobody();
@@ -1453,6 +1506,29 @@ void TestAppHub::waitsUntilTheNetworkHasSettled()
     QTRY_COMPARE_WITH_TIMEOUT(worthwhile.size(), 1, 10000);
     QTest::qWait(100);
     QCOMPARE(worthwhile.size(), 1);
+}
+
+void TestAppHub::linuxWaitsForTheSignInsBeforeItSleeps()
+{
+#ifdef COMMSHUB_DBUS
+    if (!QDBusConnection::systemBus().isConnected()) { QSKIP("needs the dbus-daemon program"); }
+    SleepManager system;
+    QVERIFY(system.registered);
+    WakeWatcher watcher;
+    QSignalSpy sleeps(&watcher, &WakeWatcher::goingToSleep);
+    for (int night = 1; night <= 2; ++night)
+    {
+        QTRY_VERIFY(system.isAskedToWait());
+        QCOMPARE(system.asked, (QStringList { u"sleep"_s, u"delay"_s }));
+        emit system.PrepareForSleep(true);
+        QTRY_COMPARE(sleeps.size(), night);
+        QTest::qWait(50);
+        QVERIFY(system.isAskedToWait());
+        watcher.letSleep();
+        QTRY_VERIFY(!system.isAskedToWait());
+        emit system.PrepareForSleep(false);
+    }
+#endif
 }
 
 void TestAppHub::saysOnceThatThePcGoesToSleep()
@@ -5023,8 +5099,9 @@ int main(int argc, char** argv)
     QProcess bus;
 #ifdef COMMSHUB_DBUS
     bus.start(u"dbus-daemon"_s, { u"--session"_s, u"--nofork"_s, u"--print-address"_s });
-    if (bus.waitForReadyRead(5000)) { qputenv("DBUS_SESSION_BUS_ADDRESS", bus.readLine().trimmed()); }
-    else { qputenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent"); }
+    const QByteArray address = bus.waitForReadyRead(5000) ? bus.readLine().trimmed() : "unix:path=/nonexistent"_ba;
+    qputenv("DBUS_SESSION_BUS_ADDRESS", address);
+    qputenv("DBUS_SYSTEM_BUS_ADDRESS", address);
 #endif
     int result = 0;
     {

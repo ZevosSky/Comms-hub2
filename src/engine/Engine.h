@@ -18,6 +18,7 @@ namespace hub
 struct EngineOptions
 {
     QString profileRoot; ///< Folder that holds one profile per service id. Created 0700 on Linux.
+    bool goesOn = false; ///< The program has only started itself again: what is meant for one session of a browser has not ended.
 };
 
 class Engine : public QObject
@@ -53,7 +54,8 @@ public:
     /**
      * Deletes sign-in data, cache and service workers of an app: everything in its profile. The caller makes sure that no
      * page uses it, and opens none in it before `done(ok)`. That runs once, or never if the engine goes first. The next
-     * start then finishes what is left before any page opens.
+     * start then finishes what is left before any page opens, and also after a failure, unless the app was opened again
+     * meanwhile: what is in there then may be new.
      */
     virtual void deleteProfileData(const QString& serviceId, std::function<void(bool)> done) = 0;
 

@@ -81,6 +81,8 @@ constexpr int LoadMs = 15000;
 /** Makes this program end the engine in the middle of downloads, instead of running the tests. */
 const QString EndSwitch = u"--end-during-downloads"_s;
 const QString EndPrintingSwitch = u"--end-while-printing"_s;
+/** With a folder and an address: signs in there and is killed. */
+const QString KilledSwitch = u"--signed-in-and-killed"_s;
 
 /** A camera and a microphone that Chromium plays itself: the tests ask for them, and most machines have neither. */
 constexpr char FakeDevices[] = " --use-fake-device-for-media-stream";
@@ -463,10 +465,10 @@ private:
     std::unique_ptr<WebView> makeView(const QString& id = u"alpha"_s) { return makeView(service(id)); }
     int liveProfiles() const { return m_engine->property("liveProfiles").toInt(); }
     QString folderOf(const QString& id) const { return m_folder->filePath(u"profiles/"_s + id); }
-    bool startEngine()
+    bool startEngine(bool goesOn = false)
     {
         QString error;
-        m_engine = Engine::create({ m_folder->filePath(u"profiles"_s) }, &error);
+        m_engine = Engine::create({ m_folder->filePath(u"profiles"_s), goesOn }, &error);
         if (!m_engine) { qWarning("%s", qPrintable(error)); }
         return m_engine != nullptr;
     }
@@ -1031,13 +1033,36 @@ private slots:
             LOAD(view, m_site->url(u"/check"_s));
             EXPECT_TITLE(view, u"c:session=1"_s);
         }
-        // The next start of Comms Hub ends the session, as closing a browser would.
-        m_engine->releaseProfile(id);
-        QTRY_COMPARE(liveProfiles(), 0); // The next one could not use the folder yet.
-        QVERIFY(startEngine());
-        const Shown view(makeView(id));
+        // The next start of Comms Hub ends the session, as closing a browser would. Not one that is its own work, for the dock.
+        for (const bool goesOn : { true, false })
+        {
+            m_engine->releaseProfile(id);
+            QTRY_COMPARE(liveProfiles(), 0); // The next one could not use the folder yet.
+            QVERIFY(startEngine(goesOn));
+            const Shown view(makeView(id));
+            LOAD(view, m_site->url(u"/check"_s));
+            EXPECT_TITLE(view, goesOn ? u"c:session=1"_s : u"c:"_s);
+        }
+    }
+
+    void signInOutlastsAKill()
+    {
+        m_site->page(u"/signin"_s, "<script>document.cookie = 'account=1; max-age=86400'; document.title = 'in'</script>");
+        m_site->page(u"/check"_s, "<script>document.title = 'c:' + document.cookie</script>");
+        // The program is killed as soon as it is told that everything is written.
+        const QString folder = m_folder->filePath(u"killed"_s);
+        QProcess app;
+        app.setProcessChannelMode(QProcess::ForwardedChannels);
+        app.start(QCoreApplication::applicationFilePath(), { KilledSwitch, folder, m_site->url(u"/signin"_s).toString() });
+        QTRY_COMPARE_WITH_TIMEOUT(app.state(), QProcess::NotRunning, 60000);
+        QCOMPARE(app.exitStatus(), QProcess::CrashExit);
+
+        QString error;
+        const std::unique_ptr<Engine> next = Engine::create({ folder }, &error);
+        QVERIFY2(next, qPrintable(error));
+        const Shown view(next->createView(service(u"killed"_s), m_delegate));
         LOAD(view, m_site->url(u"/check"_s));
-        EXPECT_TITLE(view, u"c:"_s);
+        EXPECT_TITLE(view, u"c:account=1"_s);
     }
 
     void removalDeletesEverythingOnce()
@@ -1142,6 +1167,29 @@ private slots:
             EXPECT_TITLE(view, u"in"_s);
         }
         // What was signed in to since then is not deleted by the next start.
+        m_engine->releaseProfile(id);
+        QTRY_COMPARE(liveProfiles(), 0);
+        QVERIFY(startEngine());
+        const Shown view(makeView(id));
+        LOAD(view, m_site->url(u"/check"_s));
+        EXPECT_TITLE(view, u"c:account=1"_s);
+    }
+
+    void aSignInAfterAFailedDeletionStays()
+    {
+        m_site->page(u"/signin"_s, "<script>document.cookie = 'account=1; max-age=86400'; document.title = 'in'</script>");
+        m_site->page(u"/check"_s, "<script>document.title = 'c:' + document.cookie</script>");
+        const QString id = u"half-deleted"_s;
+        // What the engine leaves behind to go on with it at the next start.
+        QVERIFY(QDir().mkpath(folderOf(id)));
+        QFile mark(folderOf(id) + u"/delete-me"_s);
+        QVERIFY(mark.open(QIODevice::WriteOnly));
+        mark.close();
+        {
+            const Shown view(makeView(id));
+            LOAD(view, m_site->url(u"/signin"_s));
+            EXPECT_TITLE(view, u"in"_s);
+        }
         m_engine->releaseProfile(id);
         QTRY_COMPARE(liveProfiles(), 0);
         QVERIFY(startEngine());
@@ -4045,6 +4093,22 @@ int endWithDownloads()
     return 0;
 }
 
+/** Never returns when all is well. */
+int endByAKill(const QString& folder, const QUrl& address)
+{
+    QString error;
+    const std::unique_ptr<Engine> engine = Engine::create({ folder }, &error);
+    if (!engine) { qWarning("%s", qPrintable(error)); return 1; }
+    Delegate delegate;
+    const Shown view(engine->createView(service(u"killed"_s), delegate));
+    view.view->load(address);
+    if (!QTest::qWaitFor([&] { return view.view->title() == u"in"_s; }, LoadMs)) { qWarning("Not signed in."); return 1; }
+    engine->writeSignIns([] { ::kill(::getpid(), SIGKILL); });
+    runLoop(5000);
+    qWarning("Nobody said that it is written.");
+    return 1;
+}
+
 int endWhilePrinting()
 {
 #if __has_include(<QWebEngineView>)
@@ -4081,6 +4145,10 @@ int main(int argc, char** argv)
     QApplication::setQuitOnLastWindowClosed(false);
     if (QCoreApplication::arguments().contains(EndSwitch)) { return endWithDownloads(); }
     if (QCoreApplication::arguments().contains(EndPrintingSwitch)) { return endWhilePrinting(); }
+    if (const qsizetype at = QCoreApplication::arguments().indexOf(KilledSwitch); at > 0)
+    {
+        return endByAKill(QCoreApplication::arguments().value(at + 1), QUrl(QCoreApplication::arguments().value(at + 2)));
+    }
     EngineViews tests;
     // Inside the event loop, as in the app: a page is taken down in another way once there is none.
     int result = 1;

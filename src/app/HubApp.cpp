@@ -119,7 +119,10 @@ HubApp::HubApp(HubOptions options, std::unique_ptr<Engine> engine)
         connect(m_notifier.get(), &Notifier::openRequested, this, &HubApp::reveal);
         connect(m_wake.get(), &WakeWatcher::retryWorthwhile, m_manager.get(), &ServiceManager::retryFailed);
         connect(m_wake.get(), &WakeWatcher::retryWorthwhile, this, &HubApp::checkForUpdatesAgain);
-        connect(m_wake.get(), &WakeWatcher::goingToSleep, this, [this]() { m_engine->writeSignIns([] {}); });
+        connect(m_wake.get(), &WakeWatcher::goingToSleep, this, [this]()
+        {
+            m_engine->writeSignIns([wake = QPointer<WakeWatcher>(m_wake.get())]() { if (wake) { wake->letSleep(); } });
+        });
     }
 
     connect(m_config.get(), &ConfigStore::changed, this, &HubApp::onConfigChanged);

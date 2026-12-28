@@ -195,7 +195,7 @@ protected:
 QtWebView::QtWebView(std::shared_ptr<ProfileHost> profile, const Service& service, WebViewDelegate& delegate)
     : m_delegate(delegate),
       m_live(std::make_unique<LivePage>(std::move(profile), *this, delegate, service.name)),
-      m_async(std::make_unique<QObject>()), m_ground(makeGround())
+      m_async(std::make_unique<QObject>()), m_ground(makeGround()), m_signInWatch(service)
 {
     m_clock.start();
     connectPage();
@@ -207,6 +207,7 @@ QtWebView::~QtWebView()
     // Nothing that is still under way may call back from here on, not even while the page is being destroyed. Questions
     // that are still open end here with a no.
     m_async.reset();
+    if (m_signInWatch.hasLeft()) { m_live->profile().signInLeft(); }
     LivePage::retire(std::move(m_live));
 }
 
@@ -253,6 +254,7 @@ void QtWebView::connectPage()
     onPage(&Page::titleChanged, [this](const QString& title) { emit titleChanged(title.left(MaxTitleLength)); });
     onPage(&Page::urlChanged, [this](const QUrl& url)
     {
+        if (m_signInWatch.hasLeft(url)) { m_live->profile().signInLeft(); }
         const QPointer<QtWebView> self(this);
         emit urlChanged(url);
         if (self) { commitAfterRefusal(); }

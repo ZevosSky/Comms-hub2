@@ -26,7 +26,7 @@ class QtWebEngineEngine final : public Engine
     Q_PROPERTY(QString drawing READ drawing)
 
 public:
-    QtWebEngineEngine(const QString& profileRoot, const QString& guestScript);
+    QtWebEngineEngine(const QString& profileRoot, const QString& guestScript, bool goesOn);
     ~QtWebEngineEngine() override;
 
     QString description() const override;
@@ -35,6 +35,7 @@ public:
     std::unique_ptr<WebView> createView(const Service& service, WebViewDelegate& delegate) override;
     void releaseProfile(const QString& serviceId) override;
     void deleteProfileData(const QString& serviceId, std::function<void(bool)> done) override;
+    void writeSignIns(std::function<void()> done) override;
     QList<qint64> sharedProcessIds() const override;
 
     int liveProfiles() const;
@@ -60,6 +61,7 @@ private:
 
     QString m_root;
     QString m_guestScript;
+    const bool m_goesOn;                          ///< See EngineOptions.
     std::map<QString, Slot> m_slots;              ///< Only profiles that are alive or being released.
     QSet<QString> m_seen;                         ///< Ids used since the start. Bounded by the number of apps.
     std::map<QString, std::vector<Done>> m_removals; ///< By id: data to delete once the profile is gone.

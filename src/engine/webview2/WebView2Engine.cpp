@@ -120,7 +120,10 @@ QString WebView2Engine::description() const
 
 std::unique_ptr<WebView> WebView2Engine::createView(const Service& service, WebViewDelegate& delegate)
 {
-    return std::make_unique<View>(m_runtime, profileNameFor(profileOf(service.id)), service, delegate);
+    const QString name = profileNameFor(profileOf(service.id));
+    // Not everything could be deleted, and now somebody may sign in here anew.
+    if (m_unfinished.removeAll(name) > 0) { saveUnfinished(); }
+    return std::make_unique<View>(m_runtime, name, service, delegate);
 }
 
 void WebView2Engine::releaseProfile(const QString&)

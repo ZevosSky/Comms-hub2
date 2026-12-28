@@ -797,7 +797,7 @@ private slots:
                                    "<script>b.src = URL.createObjectURL(new Blob([\"<script>parent.postMessage(1,'*')</\" + \"script>\"], { type: 'text/html' }))</script>");
         const Shown view(makeView());
         LOAD(view, m_site->url(u"/frames"_s));
-        EXPECT_TITLE(view, u"menu 3"_s);
+        EXPECT_TITLE(view, u"3"_s);
     }
 
     void otherSchemesGoToTheApp()

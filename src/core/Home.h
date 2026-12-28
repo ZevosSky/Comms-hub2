@@ -39,7 +39,7 @@ public:
     /**
      * The screens have changed and come to rest, or a window that missed that is seen again. `movable` is false for a
      * window that is hidden, minimised or maximised: the system places those. Returns where to put the window, if anywhere;
-     * rested() has to be called once after that move.
+     * rested() has to be called once after that move, also when the system has refused it.
      */
     std::optional<QRect> screensRested(const WindowPlacement& now, bool movable, const QList<ScreenArea>& screens);
 
@@ -57,7 +57,8 @@ private:
     std::optional<ScreenArea> m_screen;                     ///< The one that was below it then. Not known for a saved place.
     WindowPlacement m_seen;                                 ///< At the last call.
     bool m_away = false;                                    ///< Its screen was gone at some time since the user placed it.
-    bool m_moving = false;                                  ///< The next thing that is seen is our own move.
+    bool m_moving = false;                                  ///< The next thing that is seen is our own move, whatever became of it.
+    QRect m_asked;                                          ///< Seen there later, it is still that move. Null once it has moved.
 };
 
 } // namespace hub

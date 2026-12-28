@@ -37,9 +37,10 @@ Home::Home(QSize minimum, int titleBar, std::optional<WindowPlacement> saved)
 
 bool Home::rested(const WindowPlacement& now, const QList<ScreenArea>& screens)
 {
-    const bool ours = std::exchange(m_moving, false);
+    const bool moving = std::exchange(m_moving, false);
     const WindowPlacement before = std::exchange(m_seen, now);
-    if (before == now || ours) { return false; }
+    if (before == now) { return false; }
+    if (std::exchange(m_asked, {}) == now.bounds || moving) { return false; }
     if (m_place && before.bounds == now.bounds)             // Only maximised or no longer: where it belongs otherwise stays as it was.
     {
         m_place->maximized = now.maximized;
@@ -57,6 +58,7 @@ std::optional<QRect> Home::screensRested(const WindowPlacement& now, bool movabl
     if (screens.isEmpty()) { m_away = m_place.has_value(); return {}; }
     m_seen = now;                                           // Whatever moved it together with the screens was not the user.
     m_moving = false;
+    m_asked = {};
     if (m_place) { m_place->maximized = now.maximized; }    // No screen does that: it was the user, before or after.
     const bool there = m_place && isThere(screens);
     if (!there) { m_away = m_place.has_value(); }
@@ -72,6 +74,7 @@ std::optional<QRect> Home::screensRested(const WindowPlacement& now, bool movabl
     }
     if (target == now.bounds) { return {}; }
     m_moving = true;
+    m_asked = target;
     return target;
 }
 

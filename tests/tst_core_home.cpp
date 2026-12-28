@@ -239,6 +239,22 @@ private slots:
         QCOMPARE(home.place()->bounds, QRect(5, 5, 900, 700));
     }
 
+    /** Xfce does, silently. What the user does next is still the user's. */
+    void managerRefusesTheMove()
+    {
+        const WindowPlacement here { { 100, 700, 1400, 700 }, false };
+        for (const bool late : { false, true })
+        {
+            Home home(Minimum, 0, here);
+            const std::optional<QRect> to = home.screensRested(here, true, Laptop);
+            QVERIFY(to && *to != here.bounds);
+            QVERIFY(!home.rested(here, Laptop));
+            if (late) { QVERIFY(!home.rested({ *to, false }, Laptop)); } // Only slow, not refused.
+            QVERIFY(home.rested({ { 5, 5, 1400, 700 }, false }, Laptop));
+            QCOMPARE(home.place()->bounds, QRect(5, 5, 1400, 700));
+        }
+    }
+
     void noScreens()
     {
         Window w = opened({ 2600, 100, 1400, 1100 }, Two);

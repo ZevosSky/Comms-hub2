@@ -56,27 +56,50 @@ qint64 processMemory(qint64 processId)
 
 #else
 
+namespace
+{
+
+/** All in bytes. */
+struct Rollup
+{
+    qint64 resident = 0;
+    qint64 proportional = -1;                               ///< Shared memory counts by the number of processes that have it.
+    qint64 alone = 0;                                       ///< In no other process.
+};
+
+Rollup rollupOf(const QString& process)
+{
+    Rollup result;
+    QFile file(u"/proc/%1/smaps_rollup"_s.arg(process));
+    if (!file.open(QIODevice::ReadOnly)) { return result; }
+    // About twenty short lines. Files in /proc report no size, so the limit is what keeps this bounded.
+    for (const QByteArray& line : file.read(8192).split('\n'))
+    {
+        const auto bytes = [&line] { return line.sliced(line.indexOf(':') + 1).simplified().split(' ').constFirst().toLongLong() * 1024; };
+        if (line.startsWith("Rss:")) { result.resident = bytes(); }
+        else if (line.startsWith("Pss:")) { result.proportional = bytes(); }
+        else if (line.startsWith("Private_Clean:") || line.startsWith("Private_Dirty:")) { result.alone += bytes(); }
+    }
+    return result;
+}
+
+} // namespace
+
 qint64 processMemory(qint64 processId)
 {
-    const QString folder = u"/proc/%1/"_s.arg(processId);
-    if (QFile rollup(folder + u"smaps_rollup"_s); rollup.open(QIODevice::ReadOnly))
-    {
-        // About twenty short lines. Files in /proc report no size, so the limit is what keeps this bounded.
-        for (const QByteArray& line : rollup.read(8192).split('\n'))
-        {
-            if (line.startsWith("Pss:")) { return line.sliced(4).simplified().split(' ').constFirst().toLongLong() * 1024; }
-        }
-    }
-    // Sandboxed renderers may close smaps to other processes. statm stays readable: size, resident, shared, ... in pages.
-    if (QFile pages(folder + u"statm"_s); pages.open(QIODevice::ReadOnly))
-    {
-        const QList<QByteArray> fields = pages.read(256).split(' ');
-        if (fields.size() >= 3)
-        {
-            return qMax<qint64>(0, fields.at(1).toLongLong() - fields.at(2).toLongLong()) * ::sysconf(_SC_PAGESIZE);
-        }
-    }
-    return -1;
+    if (const qint64 bytes = rollupOf(QString::number(processId)).proportional; bytes >= 0) { return bytes; }
+    // Page processes may be closed to others. statm stays readable: size, resident, shared, ... in pages.
+    QFile file(u"/proc/%1/statm"_s.arg(processId));
+    if (!file.open(QIODevice::ReadOnly)) { return -1; }
+    const QList<QByteArray> fields = file.read(256).split(' ');
+    if (fields.size() < 3) { return -1; }
+    const qint64 page = ::sysconf(_SC_PAGESIZE);
+    const qint64 shared = fields.at(2).toLongLong() * page;
+    const qint64 alone = qMax<qint64>(0, fields.at(1).toLongLong() * page - shared);
+    // Most of what is shared is the engine, and this process has it, too. So it knows how many share it.
+    const Rollup own = rollupOf(u"self"_s);
+    const double part = own.resident > own.alone ? double(own.proportional - own.alone) / double(own.resident - own.alone) : 1;
+    return alone + qint64(double(shared) * qBound(0.0, part, 1.0));
 }
 
 #endif

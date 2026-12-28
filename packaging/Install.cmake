@@ -7,6 +7,12 @@ if(UNIX AND NOT APPLE)
         RENAME com.garyyang.commshub.native.svg)
     # The font inside the program asks for its licence to come along.
     install(FILES packaging/licenses/OFL-HankenGrotesk.txt DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/comms-hub-native)
+    # Nobody but its owner, root, may read this one: that is what it is there for.
+    if(TARGET page_process)
+        cmake_path(SET helper_place NORMALIZE "${CMAKE_INSTALL_BINDIR}/${helper_folder}")
+        install(TARGETS page_process RUNTIME DESTINATION ${helper_place}
+            PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_EXECUTE WORLD_EXECUTE)
+    endif()
     # The dock on Wayland fits one version of Qt. A component of its own can become a package of its own.
     if(TARGET docklayer)
         cmake_path(SET module_folder NORMALIZE "${CMAKE_INSTALL_BINDIR}/${COMMSHUB_DOCK_MODULE_DIR}")

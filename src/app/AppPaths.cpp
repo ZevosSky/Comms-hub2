@@ -25,6 +25,8 @@
 #include <vector>
 #endif
 
+using namespace Qt::StringLiterals;
+
 namespace hub
 {
 
@@ -144,6 +146,16 @@ bool isBelowHome(const QString& path)
 
 #endif
 
+/** What Linux writes when a program crashes, and no other file that happens to have such a name. */
+bool isCoreFile(const QString& path)
+{
+    constexpr int KindAt = 16;
+    constexpr char Core = 4;
+    QFile file(path);
+    const QByteArray start = file.open(QIODevice::ReadOnly) ? file.read(KindAt + 2) : QByteArray();
+    return start.startsWith("\x7f""ELF") && start.size() == KindAt + 2 && start.at(KindAt) == Core && start.at(KindAt + 1) == 0;
+}
+
 } // namespace
 
 AppPaths AppPaths::standard()
@@ -202,6 +214,18 @@ QString AppPaths::prepare(QString* warning) const
         *warning = QStringLiteral("Other users of this computer may be able to open %1, where your sign-ins are kept.").arg(shown);
     }
     return {};
+}
+
+void AppPaths::discardDumps() const
+{
+    QDir reports(profiles() + u"/EBWebView/Crashpad/reports"_s); // Edge's own, and it makes them when the user has never been asked.
+    for (const QString& name : reports.entryList({ u"*.dmp"_s }, QDir::Files | QDir::Hidden)) { reports.remove(name); }
+    if (isPicked) { return; }
+    QDir folder(data);
+    for (const QString& name : folder.entryList({ u"core"_s, u"core.*"_s }, QDir::Files | QDir::Hidden))
+    {
+        if (isCoreFile(folder.filePath(name))) { folder.remove(name); }
+    }
 }
 
 } // namespace hub

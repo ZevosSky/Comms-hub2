@@ -9,7 +9,9 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QHash>
+#include <QLibrary>
 #include <QQuickWindow>
 #include <QtWebEngineCore/qtwebenginecoreglobal.h>
 
@@ -104,6 +106,21 @@ bool userNamespacesWork()
     }
     return WIFEXITED(status) && WEXITSTATUS(status) == 0;
 }
+
+/**
+ * The packages' own program for page processes, see helper/main.cpp. Empty when it would be of no use: it closes a page only as
+ * long as the user can't read the file. It calls into the engine past its headers, and a later Qt may have changed those places.
+ */
+QByteArray ownHelper()
+{
+    const QFileInfo helper(QFileInfo(QFile::symLinkTarget(u"/proc/self/exe"_s)).path() + u"/" COMMSHUB_HELPER ""_s);
+    if (!helper.isFile() || !helper.isExecutable() || helper.isReadable()) { return {}; }
+    QLibrary engine(u"Qt6WebEngineCore"_s, 6);
+    const auto isThere = [&engine](const char* symbol) { return engine.resolve(symbol) != nullptr; };
+    const bool fits = isThere("_ZN15QtWebEngineCore11processMainEiPPKc") && isThere("_ZN7sandbox18localtime_overrideEPKl")
+        && isThere("_ZN7sandbox20localtime_r_overrideEPKlP2tm");
+    return fits ? QFile::encodeName(helper.canonicalFilePath()) : QByteArray();
+}
 #endif
 
 } // namespace
@@ -192,6 +209,11 @@ void Engine::prepareProcess(int& argc, char** argv)
     startVariables.append("QTWEBENGINE_CHROMIUM_FLAGS");
     qputenv(startVariables.constLast(), EngineFlags);
 #ifdef Q_OS_LINUX
+    if (const QByteArray helper = ownHelper(); !helper.isEmpty() && !qEnvironmentVariableIsSet("QTWEBENGINEPROCESS_PATH"))
+    {
+        startVariables.append("QTWEBENGINEPROCESS_PATH");
+        qputenv(startVariables.constLast(), helper);
+    }
     if (usesSoftwareDrawing(u"/dev"_s))
     {
         QQuickWindow::setSceneGraphBackend(u"software"_s);  // The engine goes by this and leaves OpenGL alone as well.

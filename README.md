@@ -139,6 +139,9 @@ sudo apparmor_parser -r /etc/apparmor.d/comms-hub-build
 
 It holds for whatever lies at that path, so do not use it for a folder that others can write to.
 
+Once the first page is open, a debugger can no longer attach to the program. In a debug build (`-DCMAKE_BUILD_TYPE=Debug`)
+`COMMSHUB_OPEN_MEMORY=1` in the environment leaves that out.
+
 Two scripts make packages. Neither needs root. Both name what is missing before they start, use new work folders each time
 and delete nothing.
 
@@ -150,6 +153,10 @@ and delete nothing.
   that carries its own Qt, as `.tar.gz`, `.deb` and `.rpm`, for systems with glibc 2.28 or later. It needs
   [micromamba](https://mamba.readthedocs.io) and `sudo apt install python3 binutils dpkg rpm`, and the first run downloads
   about 460 MB (2 GB unpacked).
+
+The `.deb` and `.rpm` contain a `QtWebEngineProcess` of our own, in `libexec/comms-hub-native`. That root owns it and nobody
+else can read it is what keeps other programs out of the memory of the pages, so keep its rights (`0711`) if you make a
+package of your own with `cmake --install`. Without it Comms Hub takes Qt's.
 
 The bundle's Qt cannot play H.264 video or AAC sound, so some videos and streams may not play. It has no spell checker and
 no input through fcitx (try `QT_IM_MODULE=ibus`). Its sound goes through ALSA and needs the plug-in for your sound server:
@@ -268,7 +275,7 @@ comms-hub [--hidden] [--profile-dir <path>] [--self-test] [--version] [--help]
 - `icons`: pictures you chose for apps.
 - `profiles`: one browser profile per app, with its cookies and cache. **Whoever can read this folder can use your
   accounts.** On Linux only your user can open it, unless you keep it on a disk without access rights, such as many USB
-  sticks.
+  sticks. The profiles are not encrypted there. On Windows Edge encrypts the cookies, but not what pages store.
 
 "Remove app" can delete that app's profile as well. The built-in apps have "Sign out and clear data" instead: they stay,
 but their data goes. Gmail, Calendar and Tasks share one sign-in and are signed out together. If Comms Hub ends before the
@@ -351,8 +358,18 @@ The pages are treated as untrusted, even the ones you signed in to.
   window come to the front. That is the only message the local socket understands, and only your user can reach it. When
   the first one is just ending, the second waits for that and then starts. When it hangs, the second offers to end it.
 - **Engine switches** from the environment that weaken Chromium (remote debugging, no sandbox) are removed at start.
+- **Memory.** On Linux other programs of your user cannot read the memory of Comms Hub itself, which holds all cookies, once
+  its first page is open. They can read that of the page processes, unless you have installed the `.deb` or `.rpm` package. On
+  Windows they can read the memory of Edge's processes, and no program that uses Edge can prevent that.
+  - On Linux Comms Hub overwrites memory that it gives back. That leaves less of an app's sign-in behind when the app sleeps, is
+    signed out or removed, but not nothing: some pieces stay until their place is used again.
+  - On Linux it leaves no file with its memory when it crashes. If an older version has left one in Comms Hub's folder, it is
+    deleted.
+  - What your system writes of its memory to the disk, for swapping or hibernation, is not in Comms Hub's hands. Encrypt the
+    whole disk against that.
 
-What it cannot do: protect you from a service itself, or from another program that runs as your user.
+What it cannot do: protect you from a service itself, from an administrator, or from another program that runs as your user
+and is made for this. It can read the profiles, or put itself in Comms Hub's place.
 
 ## Memory
 
@@ -394,8 +411,8 @@ that nobody sees draw nothing (see Pace); and where there is no graphics card, n
 - Lists that a page could fill (notifications, questions, pop-outs, waiting messages) all have a limit.
 - The figures in the panel are measured only while it is open, every 5 seconds, and every 30 while another window is in use
   and no app comes or goes. One stays until it is off by more than 5 % and 8 MB.
-  On Linux they are proportional shares (PSS), so memory that processes share is counted once. On Windows they are private
-  working sets.
+  On Linux they are proportional shares (PSS), so memory that processes share is counted once. The packages keep the page
+  processes closed, and there the share is an estimate. On Windows they are private working sets.
 
 Every object has one owner, which the type shows: `std::unique_ptr`, a Qt parent, or a borrowed `QPointer`. On exit
 pages go first, then their profiles, the engine and the program.

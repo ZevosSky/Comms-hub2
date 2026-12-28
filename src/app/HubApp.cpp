@@ -15,6 +15,7 @@
 #include "app/Notifier.h"
 #include "app/PaceKeeper.h"
 #include "app/PermissionBroker.h"
+#include "app/PortalGreeting.h"
 #include "app/Prompts.h"
 #include "app/TaskbarBadge.h"
 #include "app/Tray.h"
@@ -111,6 +112,7 @@ HubApp::HubApp(HubOptions options, std::unique_ptr<Engine> engine)
         m_taskbar = std::make_unique<TaskbarBadge>();
         m_wake = std::make_unique<WakeWatcher>();
         m_motion = std::make_unique<DesktopMotion>();
+        m_portal = std::make_unique<PortalGreeting>();
         connect(m_tray.get(), &Tray::ready, this, &HubApp::onTrayReady);
         connect(m_tray.get(), &Tray::appeared, this, [this]() { if (m_waitsForTray) { watchTray(); } });
         connect(m_tray.get(), &Tray::openRequested, this, &HubApp::enterFullMode);
@@ -193,6 +195,7 @@ HubApp::~HubApp()
     m_prompts->discardAll();
     m_wake.reset();
     m_motion.reset();
+    m_portal.reset();
     m_updates.reset();
     m_memory.reset();
     m_memoryWatch.reset();

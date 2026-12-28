@@ -45,6 +45,7 @@ class MemoryStats;
 class MemoryWatch;
 class Notifier;
 class PaceKeeper;
+class PortalGreeting;
 class Prompts;
 class ScreenWatch;
 class TaskbarBadge;
@@ -352,6 +353,7 @@ private:
     std::unique_ptr<UpdateChecker> m_updates;
     std::unique_ptr<WakeWatcher> m_wake;
     std::unique_ptr<DesktopMotion> m_motion;
+    std::unique_ptr<PortalGreeting> m_portal;
     std::unique_ptr<MemoryStats> m_memory;
     std::unique_ptr<MemoryWatch> m_memoryWatch;
     std::unique_ptr<PaceKeeper> m_pace;

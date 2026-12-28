@@ -16,12 +16,14 @@
 #include "app/HubApp.h"
 #include "boxes/Box.h"
 #include "core/ConfigStore.h"
+#include "platform/OwnMemory.h"
 
 #include <QApplication>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFile>
+#include <QFileInfo>
 #include <QHostAddress>
 #include <QImageReader>
 #include <QLineEdit>
@@ -596,6 +598,7 @@ private:
 
     QString readsPictures();
     QString startApp();
+    QString keepsProcessesApart();
     QString openHub();
     QString isolatesSessions();
     QString asksThePage();
@@ -1054,6 +1057,50 @@ QString SelfTest::erasesData()
     if (!waitFor([&]() { return !m_hub->snapshot().find(m_c); })) { return u"the app was not removed"_s; }
     if (const QString problem = erase(m_c); !problem.isEmpty()) { return u"removing: "_s + problem; }
     return ask(m_a, "ping", u"ping"_s) == "pong"_L1 ? QString() : u"the other app stopped answering"_s;
+}
+
+/**
+ * When something is wrong with the start of the engine, for example because this program has closed its memory too early, pages
+ * work as always and only a part of their sandbox is missing. Nobody would ever notice.
+ */
+QString SelfTest::keepsProcessesApart()
+{
+    const QList<qint64> pages = processesOf(m_a);
+    if (pages.isEmpty()) { return u"the page has no process"_s; }
+    for (const qint64 page : pages)
+    {
+        QFile status(u"/proc/%1/status"_s.arg(page));
+        if (!status.open(QIODevice::ReadOnly)) { return u"nothing is known of the page's process"_s; }
+        QHash<QByteArray, QList<QByteArray>> lines;
+        for (const QByteArray& line : status.readAll().split('\n'))
+        {
+            const qsizetype colon = line.indexOf(':');
+            lines.insert(line.left(colon), line.mid(colon + 1).simplified().split(' '));
+        }
+        QStringList lacks;
+        if (lines.value("NSpid").size() < 2) { lacks.append(u"does not have a list of processes of its own"_s); } // Then it has a second number.
+        if (lines.value("Seccomp").value(0) != "2") { lacks.append(u"may call the whole system"_s); }
+        if (lines.value("NoNewPrivs").value(0) != "1") { lacks.append(u"may gain rights"_s); }
+        if (lines.value("CapEff").value(0).toULongLong(nullptr, 16) != 0) { lacks.append(u"has special rights"_s); }
+        QFile limits(u"/proc/%1/limits"_s.arg(page));       // They come from this program: main() sets them before all else.
+        const bool isLimited = limits.open(QIODevice::ReadOnly) && limits.readAll().simplified().contains("Max core file size 0 ");
+        if (!isLimited) { lacks.append(u"leaves a file with its memory when it crashes"_s); }
+        if (!lacks.isEmpty()) { return u"something went wrong at the start: a page "_s + lacks.join(u" and "_s); }
+    }
+    if (isOpenToOthers(QCoreApplication::applicationPid())) { return u"other programs can read the memory of this one"_s; }
+
+    const bool areOpen = std::ranges::any_of(pages, isOpenToOthers);
+#ifdef COMMSHUB_HELPER
+    // In a package, where root owns this file and the user can't read it, the pages have to be closed.
+    const QFileInfo helper(QCoreApplication::applicationDirPath() + u"/" COMMSHUB_HELPER ""_s);
+    if (areOpen && helper.isExecutable() && !helper.isReadable())
+    {
+        return u"other programs can read the memory of the pages, in spite of "_s + helper.filePath();
+    }
+#endif
+    print(areOpen ? u"      other programs of this user can read the memory of the pages, but not that of Comms Hub"_s
+                  : u"      other programs can read neither the memory of the pages nor that of Comms Hub"_s);
+    return {};
 }
 
 QString SelfTest::measuresMemory()
@@ -1731,6 +1778,7 @@ int SelfTest::run()
     check(u"a page loads"_s, &SelfTest::startApp);
     if (m_failures == failuresBefore)
     {
+        if constexpr (!OnWindows) { check(u"pages are in their whole sandbox, and other programs are kept out"_s, &SelfTest::keepsProcessesApart); }
         check(u"two apps at one address have separate sessions"_s, &SelfTest::isolatesSessions);
         check(u"drafts and unsaved changes are noticed"_s, &SelfTest::asksThePage);
         check(u"frames come and go with their pages"_s, &SelfTest::survivesFrames);

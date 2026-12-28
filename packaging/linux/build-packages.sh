@@ -40,11 +40,15 @@ chmod -R u=rwX,go=rX "$root"
 # Portable archive: just the folder, plus what the packages do when they are installed.
 archive=$(mktemp -d "$out/archive.XXXXXX")
 cp -r "$root/opt/comms-hub" "$archive/$name-$version"
+rm -r "$archive/$name-$version/libexec/$name" # It does nothing for files that belong to the user.
 cp "$here/com.garyyang.commshub.native.desktop" "$here/install-launcher.sh" "$here/apparmor-comms-hub-native" \
     "$here/apparmor-profile.sh" "$archive/$name-$version/"
 cp "$native/resources/icon.svg" "$archive/$name-$version/com.garyyang.commshub.native.svg"
 cp "$here/archive-readme.txt" "$archive/$name-$version/README.txt"
 tar -C "$archive" --owner=0 --group=0 -czf "$out/$name-$version-linux-x86_64.tar.gz" "$name-$version"
+
+# From here on root owns the files. Other programs of the user are kept out of the pages only if the user can't read this one.
+chmod 711 "$root/opt/comms-hub/libexec/$name/QtWebEngineProcess"
 
 # Debian and Ubuntu. Libraries that must match the user's desktop are dependencies (see bundle.py). The bundled engine
 # plays sound through ALSA only, which these packages connect to PipeWire or PulseAudio.

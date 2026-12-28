@@ -9,6 +9,7 @@
 #include "engine/qtwebengine/Processes.h"
 #include "engine/qtwebengine/ProfileHost.h"
 #include "engine/qtwebengine/QtWebView.h"
+#include "platform/OwnMemory.h"
 
 #include <QCryptographicHash>
 #include <QDir>
@@ -217,6 +218,7 @@ std::unique_ptr<WebView> QtWebEngineEngine::createView(const Service& service, W
     if (!host) { return nullptr; }
     host->setUserAgent(service.userAgent);
     clearStartEnvironment(); // The first profile has started the engine, and that has read all of it by now.
+    closeMemory();           // Never before that, see there. Its sandbox stands by now, and the first page brings the first sign-in.
     return std::make_unique<QtWebView>(std::move(host), service, delegate);
 }
 

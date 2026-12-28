@@ -27,6 +27,11 @@ struct AppPaths
      * other users may still get at what is in it.
      */
     QString prepare(QString* warning = nullptr) const;
+    /**
+     * Deletes what crashes of ours have left in the data folder, because there is a piece of our memory in it. Only while no other
+     * copy uses it. In a folder that the user has picked only Edge's reports go: it may have had other things in it before.
+     */
+    void discardDumps() const;
 };
 
 } // namespace hub

@@ -21,13 +21,15 @@ ninja -C "$out/build" -j"${JOBS:-$(nproc)}" comms-hub
 root=$(mktemp -d "$out/root.XXXXXX")
 DESTDIR=$root cmake --install "$out/build" --strip --component Unspecified
 chmod -R u=rwX,go=rX "$root"
+helper=$root/usr/libexec/$name/QtWebEngineProcess
+chmod 711 "$helper" # Other programs of the user are kept out of the pages only if the user can't read this one.
 
 # Reads the exact library packages out of the program. It insists on a source package around it.
 source=$(mktemp -d "$out/shlibs.XXXXXX")
 mkdir "$source/debian"
 printf 'Source: %s\n\nPackage: %s\nArchitecture: amd64\n' "$name" "$name" > "$source/debian/control"
-libraries() { (cd "$source" && dpkg-shlibdeps -O "$1" | sed -n 's/^shlibs:Depends=//p'); }
-depends=$(libraries "$root/usr/bin/comms-hub")
+libraries() { (cd "$source" && dpkg-shlibdeps -O "$@" | sed -n 's/^shlibs:Depends=//p'); }
+depends=$(libraries "$root/usr/bin/comms-hub" "$helper")
 [ -n "$depends" ]
 
 if [ -e "$out/build/libdocklayer.so" ]; then

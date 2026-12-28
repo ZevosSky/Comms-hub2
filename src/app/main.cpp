@@ -331,8 +331,9 @@ int main(int argc, char** argv)
     QCoreApplication::setApplicationName(u"Comms Hub Native"_s); // Names the folder of the settings as well.
     bool again = false;
 #ifdef Q_OS_WIN
-    // Every object of ours is gone by now.
-    hub::endNow(run(argc, argv, namesPlatform(started), again));
+    const int result = run(argc, argv, namesPlatform(started), again);
+    hub::endNow(result);                                    // Every object of ours is gone by now.
+    return result;
 #else
     const QByteArray program = QFile::encodeName(QFile::symLinkTarget(u"/proc/self/exe"_s));
     QList<QByteArray> arguments(argv, argv + argc);

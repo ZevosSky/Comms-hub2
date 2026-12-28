@@ -350,7 +350,7 @@ The pages are treated as untrusted, even the ones you signed in to.
   - "Site permissions: Reset" in the panel, or "Reset site permissions" in the app's right-click menu, makes every other site
     ask again. One that is recording goes on until it stops or you reload the app.
 - **Servers on this PC and in your network.** On Windows a page from the internet, the app's own included, has to ask before it
-  talks to them, if Edge has that check. On Linux it cannot ask and is refused, except that a WebSocket connection still
+  talks to them, if Edge knows that check. On Linux it cannot ask and is refused, except that a WebSocket connection still
   reaches this PC. The package that uses the engine of your system has this protection only if that engine knows it; the one
   of Ubuntu 26.04 does not. A company sign-in that needs a helper program on the PC, such as Okta FastPass, therefore works
   on Windows after a yes and not with the Linux download, and neither does a page of your network that another page shows

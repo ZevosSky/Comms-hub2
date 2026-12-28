@@ -1859,9 +1859,15 @@ QString SelfTest::asksForThisComputer()
     if (!result) { return u"nobody knows what came of it"_s; }
     if (result == "reached"_L1)
     {
-        // An older engine has no such check.
-        if (boxes.isEmpty()) { print(u"      this engine lets every page reach servers on this PC"_s); }
-        return {};
+        if (!boxes.isEmpty()) { return {}; }
+        // Edge renews itself, and may give the switch for this another name one day. Nobody would notice.
+        if constexpr (OnWindows) { return u"nobody was asked, and it got through"_s; }
+        else
+        {
+            // An older engine has no such check.
+            print(u"      this engine lets every page reach servers on this PC"_s);
+            return {};
+        }
     }
     if (!boxes.isEmpty()) { return u"refused after a yes to: "_s + boxes.join(u", "_s); }
     return OnWindows ? u"refused without a question"_s : QString();

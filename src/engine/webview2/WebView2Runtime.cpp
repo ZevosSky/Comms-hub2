@@ -35,10 +35,14 @@ constexpr auto OldestRuntime = L"110.0.1587.40";
  * The list of servers that may have the account of Windows for the asking (NTLM, Negotiate) has one name on it, which nobody can
  * have. Without a list that is every server that Windows counts to the company's network, and a stranger on the same Wi-Fi may be
  * one. Such a server now has to ask, see View::onPasswordRequest().
+ * LocalNetworkAccess...: a page from the internet, or a frame or worker in one, has to ask before it talks to a server on this
+ * computer or in the home network. Edge has that check, but it is off. The part behind the colon makes it more than a warning.
  * Nothing here may touch the sandbox, site isolation, SmartScreen or debugging.
  */
 constexpr auto BrowserArguments =
-    L"--autoplay-policy=no-user-gesture-required --disk-cache-size=67108864 --auth-server-allowlist=comms-hub.invalid";
+    L"--autoplay-policy=no-user-gesture-required --disk-cache-size=67108864 --auth-server-allowlist=comms-hub.invalid"
+    L" --enable-features=LocalNetworkAccessChecks:LocalNetworkAccessChecksWarn/false,LocalNetworkAccessChecksWebSockets,"
+    L"LocalNetworkAccessForNavigations,LocalNetworkAccessForSubframeNavigations,LocalNetworkAccessForWorkers";
 
 /** After this long without an answer the environment may be asked for again. */
 constexpr qint64 EnvironmentAnswerMs = 30000;

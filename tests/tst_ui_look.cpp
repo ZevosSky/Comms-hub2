@@ -441,9 +441,17 @@ private slots:
             // What is kept once and for all, such as glyphs and lists that found their size, comes with the first ones.
             for (int turn = 0; turn < 100; ++turn) { change(turn); }
             countBlocks();
-            const Count before = count();
+            Count before = count();
             for (int turn = 0; turn < 200; ++turn) { change(turn); }
-            const Count after = count();
+            Count after = count();
+            if (after.blocks - before.blocks >= 100)
+            {
+                // Now and then something that is kept once and for all comes late. A leak comes with every round.
+                qInfo("200 switches: %lld blocks more, so once again", qlonglong(after.blocks - before.blocks));
+                before = after;
+                for (int turn = 0; turn < 200; ++turn) { change(turn); }
+                after = count();
+            }
             QCOMPARE(after.objects, before.objects);
             QCOMPARE(after.widgets, before.widgets);
             QVERIFY(lists >= 90);

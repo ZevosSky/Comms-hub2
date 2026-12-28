@@ -466,6 +466,21 @@ private slots:
         QCOMPARE(desk.pace(), Pace::Hidden);
     }
 
+    /** Some desktops say of a window in plain sight that nothing of it is shown. */
+    void whoeverClicksInAnUnseenWindowSeesIt()
+    {
+        Desk desk;
+        if (!canBeSeen(desk.window, false)) { QSKIP(OneDesktop); }
+        desk.after(UnseenGraceMs);
+        QCOMPARE(desk.pace(), Pace::Hidden);
+        emit desk.page->used();
+        QCOMPARE(desk.pace(), Pace::Full);                  // At once: the engine drops a click on a hidden page.
+        desk.after(UnseenGraceMs - 1);
+        QCOMPARE(desk.pace(), Pace::Full);
+        desk.after(1);
+        QCOMPARE(desk.pace(), Pace::Hidden);
+    }
+
     void followsThePageIntoAnotherWindow()
     {
         Desk desk;

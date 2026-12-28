@@ -3891,19 +3891,19 @@ void TestAppHub::quittingAsksWhenAPageWaitsForAnAnswer()
 {
     Fixture hub;
     hub.page(u"one"_s)->reportCommit(OneHome);
-    hub.page(u"one"_s)->guest = { false, false, 0, false, true };
+    hub.page(u"one"_s)->guest = { .heldByBox = true };
     hub.app->quit();
     QCOMPARE(hub.quits, 0);
     QCOMPARE(openQuestions().size(), 1);
     QCOMPARE(openQuestions().first()->detail(), u"one is waiting for an answer."_s);
     QVERIFY(press(u"Cancel"_s));
 
-    hub.page(u"one"_s)->guest = { false, true, 0, false, true };
+    hub.page(u"one"_s)->guest = { .draft = true, .heldByBox = true };
     hub.app->quit();
     QCOMPARE(openQuestions().first()->detail(), u"one holds an unsent message."_s);
     QVERIFY(press(u"Cancel"_s));
 
-    hub.page(u"one"_s)->guest = { true, false, 0, false, true }; // It has gone on since.
+    hub.page(u"one"_s)->guest = { .answered = true, .heldByBox = true }; // It has gone on since.
     hub.app->quit();
     QCOMPARE(openQuestions().size(), 0);
     QCOMPARE(hub.quits, 1);

@@ -62,7 +62,7 @@ QByteArray DockStage::platformForDock()
 #ifndef Q_OS_WIN
     if (qEnvironmentVariableIsSet("QT_QPA_PLATFORM")) { return {}; } // The user has decided.
     const std::optional<QList<QByteArray>> offers = waylandOffers();
-    if (offers && !offers->contains("zwlr_layer_shell_v1") && hasXServer()) { return "xcb"_ba; }
+    if (offers && !offers->contains(LayerShellInterface) && hasXServer()) { return "xcb"_ba; }
 #endif
     return {};
 }

@@ -4,6 +4,7 @@
  */
 #include "platform/dock/DockStage.h"
 #ifndef Q_OS_WIN
+#include "platform/dock/LayerStage.h"
 #include "platform/dock/WaylandOffers.h"
 #endif
 
@@ -155,6 +156,23 @@ private slots:
         init();
         qputenv("WAYLAND_SOCKET", "3");
         QVERIFY(!waylandOffers(300));
+    }
+
+    /** Whoever reads that a part is missing looks for it. That must be worth the while. */
+    void aMissingModuleIsTheReasonOnlyWhereItWouldHelp()
+    {
+        const auto reason = [this](const QByteArray& extra)
+        {
+            QString said;
+            {
+                Desktop desktop(path(), { offer(1, "wl_compositor") + extra + TheEnd }, false);
+                said = moduleIsMissing();
+            }
+            QFile::remove(path());
+            return said;
+        };
+        QCOMPARE(reason({}), u"This desktop does not let programs place their windows."_s);
+        QVERIFY(reason(offer(2, "zwlr_layer_shell_v1")).contains("is missing"_L1));
     }
 
     /** X11 is chosen only where the dock needs it and something answers there. */

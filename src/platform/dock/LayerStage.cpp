@@ -11,6 +11,7 @@
 
 #include "core/Geometry.h"
 #include "platform/dock/Stages.h"
+#include "platform/dock/WaylandOffers.h"
 
 #include <QCoreApplication>
 #include <QEvent>
@@ -23,6 +24,7 @@
 #include <QWindow>
 
 #include <algorithm>
+#include <optional>
 #include <utility>
 
 using namespace Qt::StringLiterals;
@@ -410,12 +412,19 @@ std::unique_ptr<DockStage> makeLayerStage(ScreenWatch& screens, std::unique_ptr<
     return std::make_unique<LayerStage>(screens, std::move(shell));
 }
 
+QString moduleIsMissing()
+{
+    const std::optional<QList<QByteArray>> offers = waylandOffers();
+    if (offers && !offers->contains(LayerShellInterface)) { return desktopHasNoWay(); }
+    return u"The dock's part for this desktop is missing or was made for another version of Qt."_s;
+}
+
 std::unique_ptr<DockStage> createLayerStage(ScreenWatch& screens, QString& problem)
 {
     // The full path, so that no search path and no variable has a say in what is loaded.
     std::unique_ptr<layer::Shell> shell = loadLayerShell(QCoreApplication::applicationDirPath() + u"/" COMMSHUB_DOCK_MODULE_DIR "/libdocklayer.so"_s);
     if (shell && shell->available()) { return makeLayerStage(screens, std::move(shell)); }
-    problem = shell ? desktopHasNoWay() : u"The dock's part for this desktop is missing or was made for another version of Qt."_s;
+    problem = shell ? desktopHasNoWay() : moduleIsMissing();
     return nullptr;
 }
 

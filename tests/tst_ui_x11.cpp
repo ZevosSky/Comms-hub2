@@ -349,6 +349,27 @@ private slots:
         QVERIFY2(times.last() >= click, qPrintable(u"%1 < %2"_s.arg(times.last()).arg(click)));
     }
 
+    /** A page has left its full screen: the dock is on its way back when it is to get the keyboard. */
+    void aDockThatComesBackGetsTheKeyboard()
+    {
+        Stranger other;
+        const quint32 work = other.create({ 1000, 100, 600, 400 });
+        other.show(work);
+        QTRY_VERIFY(other.isActive(work));
+        Dock dock;
+        dock.open();
+        QVERIFY(QTest::qWaitForWindowExposed(&dock.page));
+        const quint32 film = other.film();
+        QTRY_VERIFY(!dock.page.isVisible());
+        dock.stage->keepKeys();
+        QTest::qWait(100);
+        other.destroy(film);
+        QTRY_VERIFY(dock.page.isVisible());
+        QTRY_VERIFY(dock.page.isActiveWindow());
+        QTest::qWait(300);
+        QVERIFY(dock.page.isActiveWindow());
+    }
+
     void aPagesQuestionWaitsForAClick()
     {
         Stranger other;

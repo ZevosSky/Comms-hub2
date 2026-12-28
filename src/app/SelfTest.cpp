@@ -6,7 +6,8 @@
  * command and report over HTTP, so nothing has to be injected into them and both engines run the same test.
  * A third app is there so that the other two can sleep at once, and a fourth has an https address with a certificate that
  * has to be refused. On Windows another program takes the cookies of a fifth. Gmail and Calendar are sent to the same server,
- * because they share a profile.
+ * because they share a profile. Another program that would like to have what is in the folder is this one once more: see
+ * SelfTestGuest.h.
  *
  * A sign-in counts as kept only when the cookies come with the page's very first request. A server that misses them there
  * answers with its sign-in page, even if the engine finds them a moment later.
@@ -29,6 +30,7 @@
 #include <QLineEdit>
 #include <QLoggingCategory>
 #include <QMouseEvent>
+#include <QProcess>
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QSslCertificate>
@@ -171,6 +173,7 @@ const commands = {
         document.body.append(frame);
     }),
     leave: () => { location.reload(); },
+    private: () => { location.href = "/private?app=" + app; },
     order: () => {
         const form = document.createElement("form");
         form.method = "post";
@@ -241,6 +244,17 @@ if (window.opener) {
     navigator.geolocation.getCurrentPosition(() => report("granted"), (error) => report("error " + error.code));
     fetch("/wait?app=" + app, { cache: "no-store" }).then(() => window.close(), () => {});
 }
+</script>
+)html";
+
+/** Only for who has typed a name and a password into the box that its server makes the program show. */
+constexpr char PrivateHtml[] = R"html(<!doctype html>
+<meta charset="utf-8">
+<title>Self-test private</title>
+<script>
+"use strict";
+const app = new URLSearchParams(location.search).get("app");
+fetch("/report?" + new URLSearchParams({ app, key: "private", value: "in" }), { cache: "no-store" }).finally(() => location.replace("/app?app=" + app));
 </script>
 )html";
 
@@ -366,18 +380,20 @@ private:
             if (isOrder) { ++m_orders; }
             const QList<QByteArray> line = socket->readLine().split(' ');
             QByteArray cookies;
+            bool isSignedIn = false;
             while (socket->canReadLine())
             {
                 const QByteArray header = socket->readLine();
                 if (header.toLower().startsWith("cookie:")) { cookies = header.mid(7).trimmed(); }
+                if (header.toLower().startsWith("authorization:")) { isSignedIn = header.mid(14).trimmed() == "Basic " + QByteArray("ann:secret").toBase64(); }
             }
             socket->readAll();
-            if (line.size() == 3 && (isOrder || line.at(0) == "GET")) { answer(*socket, QUrl::fromEncoded(line.at(1)), QString::fromLatin1(cookies)); }
+            if (line.size() == 3 && (isOrder || line.at(0) == "GET")) { answer(*socket, QUrl::fromEncoded(line.at(1)), QString::fromLatin1(cookies), isSignedIn); }
             else { socket->abort(); }
         });
     }
 
-    void answer(QTcpSocket& socket, const QUrl& target, const QString& cookies)
+    void answer(QTcpSocket& socket, const QUrl& target, const QString& cookies, bool isSignedIn)
     {
         const QUrlQuery query(target);
         const QString app = query.queryItemValue(u"app"_s);
@@ -391,6 +407,11 @@ private:
         else if (path == "/stranger"_L1) { reply(socket, "text/html", StrangerHtml); }
         else if (path == "/drop"_L1) { reply(socket, "text/html", DropHtml); }
         else if (path == "/public"_L1) { reply(socket, "text/html", PublicHtml, "Content-Security-Policy: treat-as-public-address\r\n"); }
+        else if (path == "/private"_L1)
+        {
+            if (isSignedIn) { reply(socket, "text/html", PrivateHtml); }
+            else { reply(socket, "text/html", "no", "WWW-Authenticate: Basic realm=\"self-test\"\r\n", "401 Unauthorized"); }
+        }
         else if (path == "/sign-in"_L1)
         {
             // Without an end, as many a server does it: such a cookie is gone when the browser ends, and not a moment before.
@@ -607,6 +628,10 @@ private:
     QString readsPictures();
     QString startApp();
     QString keepsProcessesApart();
+    std::unique_ptr<QProcess> startGuest(const QStringList& words);
+    bool hasEnded(const QProcess& guest);
+    QString keepsOthersOut();
+    QString keepsTheFolder();
     QString openHub();
     QString isolatesSessions();
     QString asksThePage();
@@ -637,6 +662,7 @@ private:
     QString erasesData();
     QString countsNoClick();
     QString asksOnScreen();
+    QString asksForAPassword();
     QString asksForThisComputer();
     QString neverWaitsForBoxes();
     QString leavesUnseen();
@@ -1134,6 +1160,81 @@ QString SelfTest::keepsProcessesApart()
     print(areOpen ? u"      other programs of this user can read the memory of the pages, but not that of Comms Hub"_s
                   : u"      other programs can read neither the memory of the pages nor that of Comms Hub"_s);
     return {};
+}
+
+/** Another program of this user, as far as Windows can tell. See SelfTestGuest.h. */
+std::unique_ptr<QProcess> SelfTest::startGuest(const QStringList& words)
+{
+    auto guest = std::make_unique<QProcess>();
+    guest->setProcessChannelMode(QProcess::ForwardedErrorChannel);
+    guest->start(QCoreApplication::applicationFilePath(), QStringList(u"--self-test-guest"_s) + words, QIODevice::ReadOnly);
+    return guest;
+}
+
+bool SelfTest::hasEnded(const QProcess& guest)
+{
+    return waitFor([&]() { return guest.state() == QProcess::NotRunning; });
+}
+
+QString SelfTest::keepsOthersOut()
+{
+    const QList<qint64> pages = processesOf(m_a);
+    const MainWindow* const window = m_hub->mainWindow();
+    if (pages.isEmpty() || !window) { return u"there is no page or no window"_s; }
+    const QString own = QString::number(QCoreApplication::applicationPid());
+    QStringList words { u"look"_s, QString::number(window->winId()), own };
+    for (const qint64 process : pages + m_engine->sharedProcessIds()) { words.append(QString::number(process)); }
+    const std::unique_ptr<QProcess> guest = startGuest(words);
+    if (!hasEnded(*guest)) { return u"the other program did not come to an end"_s; }
+    const QStringList said = QString::fromUtf8(guest->readAllStandardOutput()).simplified().split(u' ');
+    const auto answerOn = [&said](const QString& what, int which = 1) { return said.value(said.indexOf(what) + which); };
+    if (!said.contains(own)) { return u"the other program could not be asked: "_s + guest->errorString(); }
+    if (answerOn(own) != "closed"_L1) { return u"other programs can open the memory of this one"_s; }
+    if (answerOn(own, 2) != "ends"_L1) { return u"a second start could not end this program, should it hang"_s; }
+
+    const auto others = words.sliced(3);
+    const auto open = std::ranges::count_if(others, [&](const QString& process) { return answerOn(process) == "open"_L1; });
+    print(u"      other programs of this user can open the memory of %1 of %2 processes of Edge, but not that of Comms Hub"_s.arg(open).arg(others.size()));
+    print(u"      by one of its windows, as screen readers may, that of Comms Hub is %1"_s.arg(answerOn(u"window"_s)));
+    print(u"      a screen reader finds %1 names in its window"_s.arg(answerOn(u"names"_s)));
+    return {};
+}
+
+/** Whoever opens the folder of the profiles with an Edge of his own would be given the cookies. */
+QString SelfTest::keepsTheFolder()
+{
+    const QString visitor = u"guest"_s;
+    const QString address = m_server.address(visitor).toString();
+    const auto open = [&](const QString& way, const QString& folder, const QString& app) -> std::pair<std::optional<QString>, QString>
+    {
+        m_server.take(visitor, u"loaded"_s);
+        const std::unique_ptr<QProcess> guest = startGuest({ way, folder, app, address });
+        std::optional<QString> page;
+        waitFor([&]() { page = m_server.take(visitor, u"loaded"_s); return page || guest->state() == QProcess::NotRunning; });
+        guest->kill(); // As a crash would end it, and its Edge hears nothing of that.
+        hasEnded(*guest);
+        m_server.forget(visitor);
+        return { page, QString::fromUtf8(guest->readAllStandardOutput()).simplified() };
+    };
+    for (const bool isAgain : { false, true })
+    {
+        const qint64 start = m_clock.elapsed();
+        const auto [page, words] = open(u"open"_s, m_folder->filePath(u"guest"_s), visitor);
+        if (!page) { return (isAgain ? u"a program that was ended by force can't open its folder again: "_s : u"another program can't open a folder of its own: "_s) + words; }
+        if (isAgain) { print(u"      ended by force and started again, a program has its first page after %1 ms"_s.arg(m_clock.elapsed() - start)); }
+    }
+    // It sleeps, so that Edge is all that stands between its sign-in and the other program.
+    m_hub->selectService(m_a);
+    if (const QString problem = fallAsleep(m_b); !problem.isEmpty()) { return problem; }
+    const auto [page, words] = open(u"share"_s, m_folder->filePath(u"data/profiles"_s), m_b);
+    if (page) { return u"another program can open the folder too, and gets %1"_s.arg(namesIn(*page)); }
+    if (!words.startsWith("refused"_L1)) { return u"the other program was not refused, it said \"%1\""_s.arg(words); }
+    print(u"      the other program was "_s + words);
+    expect({ m_b });
+    m_hub->selectService(m_b);
+    const QString problem = comesBack(m_b);
+    notePages();
+    return problem.isEmpty() ? QString() : u"the app itself after that: "_s + problem;
 }
 
 QString SelfTest::measuresMemory()
@@ -1703,6 +1804,39 @@ QString SelfTest::asksOnScreen()
     return foreign == "null"_L1 ? QString() : u"the frame of another site got \"%1\""_s.arg(*foreign);
 }
 
+QString SelfTest::asksForAPassword()
+{
+    QStringList boxes;
+    QTimer person;
+    QObject::connect(&person, &QTimer::timeout, &person, [&boxes]()
+    {
+        for (QWidget* const window : QApplication::topLevelWidgets())
+        {
+            Box* const box = qobject_cast<Box*>(window);
+            if (!box || !box->isVisible()) { continue; }
+            boxes.append(box->text());
+            for (QLineEdit* const field : box->findChildren<QLineEdit*>())
+            {
+                field->setText(field->echoMode() == QLineEdit::Password ? u"secret"_s : u"ann"_s);
+            }
+            box->buttons().constLast()->click();
+            return;
+        }
+    });
+    person.start(50);
+    m_hub->selectService(m_a);
+    expect({ m_a });
+    const std::optional<QString> result = ask(m_a, "private", u"private"_s);
+    const QString asked = boxes.join(u", "_s);
+    if (!result || !hear(m_a, u"loaded"_s))
+    {
+        replacePage(m_a);
+        return u"the page was not let in, after these questions: \"%1\""_s.arg(asked);
+    }
+    if (boxes.size() != 1) { return u"%1 questions instead of one: %2"_s.arg(boxes.size()).arg(asked); }
+    return asked.contains(m_server.address(m_a).authority()) ? QString() : u"the box does not say who asks: "_s + asked;
+}
+
 QString SelfTest::asksForThisComputer()
 {
     QStringList boxes;
@@ -1823,6 +1957,11 @@ int SelfTest::run()
     {
         if constexpr (!OnWindows) { check(u"pages are in their whole sandbox, and other programs are kept out"_s, &SelfTest::keepsProcessesApart); }
         check(u"two apps at one address have separate sessions"_s, &SelfTest::isolatesSessions);
+        if constexpr (OnWindows)
+        {
+            check(u"other programs are kept out of the memory"_s, &SelfTest::keepsOthersOut);
+            check(u"other programs are kept out of the folder with the sign-ins"_s, &SelfTest::keepsTheFolder);
+        }
         check(u"drafts and unsaved changes are noticed"_s, &SelfTest::asksThePage);
         check(u"frames come and go with their pages"_s, &SelfTest::survivesFrames);
         check(u"a pop-out opens, is refused a permission by default, and closes"_s, &SelfTest::opensPopup);
@@ -1840,6 +1979,7 @@ int SelfTest::run()
         check(u"no form is sent again without a yes"_s, &SelfTest::asksBeforeAForm);
         check(u"what the program asks a page never counts as a click"_s, &SelfTest::countsNoClick);
         check(u"a page on screen can ask, and another site's frame in it cannot ask for a password"_s, &SelfTest::asksOnScreen);
+        check(u"a server gets a name and a password that are typed, and the box says who asks"_s, &SelfTest::asksForAPassword);
         check(u"a page from the internet does not reach this PC without a yes"_s, &SelfTest::asksForThisComputer);
         check(u"a page that nobody sees never waits for a box"_s, &SelfTest::neverWaitsForBoxes);
         check(u"a page that nobody sees goes on, though it objects to being left"_s, &SelfTest::leavesUnseen);

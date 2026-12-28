@@ -5,6 +5,7 @@
 #include "app/AppPaths.h"
 #include "app/HubApp.h"
 #include "app/SelfTest.h"
+#include "app/SelfTestGuest.h"
 #include "app/SingleInstance.h"
 #include "boxes/Box.h"
 #include "core/ConfigStore.h"
@@ -154,6 +155,7 @@ struct Wishes
     QString folder;                                         ///< Empty: the usual one.
     bool hidden = false;
     bool selfTest = false;
+    std::optional<QStringList> guest;                       ///< See SelfTestGuest.h. Not in the help, for nobody has a use for it.
     bool namesPlatform = false;                             ///< One of Qt's, for example -platform wayland.
     bool goesOn = false;                                    ///< See startAgain(). Not from the command line.
 };
@@ -164,12 +166,14 @@ Wishes readCommandLine(const QStringList& arguments)
     const QCommandLineOption hidden(u"hidden"_s);
     const QCommandLineOption selfTest(u"self-test"_s);
     const QCommandLineOption profile(u"profile-dir"_s, {}, u"path"_s);
-    parser.addOptions({ hidden, selfTest, profile });
+    const QCommandLineOption guest(u"self-test-guest"_s);
+    parser.addOptions({ hidden, selfTest, guest, profile });
     Wishes wishes;
     if (!parser.parse(arguments)) { wishes.problem = parser.errorText(); }
     wishes.folder = parser.value(profile);
     wishes.hidden = parser.isSet(hidden);
     wishes.selfTest = parser.isSet(selfTest);
+    if (parser.isSet(guest)) { wishes.guest = parser.positionalArguments(); }
     // A forgotten path would make the next option the name of a folder.
     if (wishes.problem.isEmpty() && parser.isSet(profile) && (wishes.folder.isEmpty() || wishes.folder.startsWith(u'-')))
     {
@@ -335,6 +339,7 @@ int run(int& argc, char** argv, bool platformIsNamed, bool& again)
         return 2;
     }
     if (wishes.selfTest) { return hub::runSelfTest(); }
+    if (wishes.guest) { return hub::runSelfTestGuest(*wishes.guest); }
     return runHub(app, wishes, again);
 }
 

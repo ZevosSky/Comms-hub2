@@ -98,6 +98,7 @@ private:
     void watchPress(QAbstractButton& button, QEvent* event, bool isTooEarly, const std::function<bool()>& send, bool* result);
     void watchClick(QAbstractButton& button, QEvent* event, const std::function<bool()>& send, bool* result);
     void watchRows(const QObject* receiver, const QEvent* event);
+    void noteRows(const QWidget& window);
     /** Notes for each press of the left button whether it goes on with a row of clicks that began on something else. */
     void watchSeries(const QWidget& receiver, const QMouseEvent& press);
     /** Whether the event is for a question that takes nothing yet. */
@@ -107,7 +108,9 @@ private:
     std::function<hub::HubApp*()> m_hub;
     const Pages& m_pages;
     QElapsedTimer m_clock;
-    qint64 m_rowsMovedAt = -100000;                         ///< In the panel: a row came to another place, or the panel is new.
+    qint64 m_rowsMovedAt = -100000;                         ///< In the panel: a row came to another place.
+    qint64 m_panelNewAt = -100000;
+    QHash<QString, QRect> m_rowPlaces;                      ///< In the window, when the last press came.
     qint64 m_rowTakenAt = -100000;                          ///< A command was pressed that takes its own row away.
     qint64 m_settingsLedAt = -100000;                       ///< "Go to the settings" was pressed, and the rows slide.
     qint64 m_focusLedAt = -100000;                          ///< The keyboard is on another row than before.

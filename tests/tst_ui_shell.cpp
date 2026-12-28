@@ -909,6 +909,30 @@ private slots:
         QCOMPARE(shell.app.calls, QStringList { QStringLiteral("sleep app-1") });
     }
 
+    /** Light or dark makes the whole panel anew. What lies where it lay before is pressed as before; what does not takes nothing at first. */
+    void aNewPanelTakesPressesWhereNothingMoved()
+    {
+        QFETCH_GLOBAL(const QString, theme);
+        Shell shell;
+        MainWindow* window = shell.window.get();
+        const auto press = [&]
+        {
+            shell.app.calls.clear();
+            click(row(window, QStringLiteral("app.popups"))->findChild<QCheckBox*>());
+            return shell.app.calls.size();
+        };
+        QTest::qWait(600);
+        const QPointer<PanelView> before = window->findChild<PanelView*>();
+        wear(theme, Appearance::Light);
+        QVERIFY(!before);
+        QCOMPARE(press(), 1);
+
+        wear(theme == QLatin1String("soft") ? QStringLiteral("type") : QStringLiteral("soft"), Appearance::Light);
+        QCOMPARE(press(), 0);
+        QTest::qWait(600);
+        QCOMPARE(press(), 1);
+    }
+
     /** After a press something else may be where the hand still is, or where the keyboard goes. */
     void aSecondPressHitsNothing()
     {

@@ -265,7 +265,9 @@ QString Presses::excuseForClick(const QAbstractButton& button, const Facts& want
     if (row)
     {
         const auto before = [&](qint64 since) { return now - since < RowRestMs; };
-        if (before(m_rowsMovedAt) || before(m_rowTakenAt)) { return u"rows have just moved"_s; }
+        // In a new panel, after another look, a row takes presses at once if it is where it was in the old one.
+        const bool isElsewhere = m_rowPlaces.value(row->item().id) != QRect(row->mapTo(row->window(), QPoint(0, 0)), row->size());
+        if (before(m_rowsMovedAt) || before(m_rowTakenAt) || (before(m_panelNewAt) && isElsewhere)) { return u"rows have just moved"_s; }
         // The panel holds presses back from the moment it knows the new order. The rows themselves begin to move with the next
         // picture. In between only the panel's own animation tells it; those of a switch belong to its row and do not count.
         for (const QWidget* one = row; one; one = one->parentWidget())
@@ -284,12 +286,19 @@ QString Presses::excuseForClick(const QAbstractButton& button, const Facts& want
 
 void Presses::watchRows(const QObject* receiver, const QEvent* event)
 {
-    if (event->type() == QEvent::Move) { if (qobject_cast<const PanelRow*>(receiver)) { m_rowsMovedAt = m_clock.elapsed(); } }
-    else if (event->type() == QEvent::Show) { if (qobject_cast<const PanelView*>(receiver)) { m_rowsMovedAt = m_clock.elapsed(); } }
+    if (event->type() == QEvent::Move) { if (const auto* row = qobject_cast<const PanelRow*>(receiver); row && row->isVisible()) { m_rowsMovedAt = m_clock.elapsed(); } }
+    else if (event->type() == QEvent::Show) { if (qobject_cast<const PanelView*>(receiver)) { m_panelNewAt = m_clock.elapsed(); } }
     else if (event->type() == QEvent::FocusIn)
     {
         if (const auto* widget = qobject_cast<const QWidget*>(receiver); widget && rowAround(*widget)) { m_focusLedAt = m_clock.elapsed(); }
     }
+}
+
+void Presses::noteRows(const QWidget& window)
+{
+    if (m_clock.elapsed() - m_panelNewAt < RowRestMs) { return; } // What it takes the place of is noted already.
+    m_rowPlaces.clear();
+    for (const PanelRow* row : window.findChildren<PanelRow*>()) { if (row->isVisible()) { m_rowPlaces.insert(row->item().id, QRect(row->mapTo(&window, QPoint(0, 0)), row->size())); } }
 }
 
 /** boxes/InputHold.h: a question takes something only after it has been there for a while without anything coming. */
@@ -438,6 +447,7 @@ bool Presses::deliver(QObject* receiver, QEvent* event, const std::function<bool
         forgetSince();
     }
     if (!isPress && !isEnd) { return send(); }
+    if (isPress && receiver->isWidgetType()) { noteRows(*static_cast<const QWidget*>(receiver)->window()); }
     if (isPress && receiver->isWidgetType() && static_cast<const QMouseEvent*>(event)->button() == Qt::LeftButton) { watchSeries(*static_cast<const QWidget*>(receiver), *static_cast<const QMouseEvent*>(event)); }
     // The system's second press of a double click is a press as well; Qt adds an event of its own to it.
     if (type == QEvent::MouseButtonPress && receiver->isWindowType() && event->spontaneous() && static_cast<QMouseEvent*>(event)->button() == Qt::LeftButton) { ++m_tally.arrived; }

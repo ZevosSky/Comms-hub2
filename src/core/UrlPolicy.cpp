@@ -100,7 +100,7 @@ void keepSafeMailFields(QUrl& url)
     {
         return !isOneOf(QUrl::fromPercentEncoding(field.section(u'=', 0, 0).toUtf8()).trimmed().toLower(), safe);
     });
-    url.setQuery(fields.isEmpty() ? QString() : fields.join(u'&'));
+    url.setQuery(fields.isEmpty() ? QString() : fields.join(u'&').replace(u'?', "%3F"_L1));
 }
 
 /** "ms-word:ofe|u|https://...": the document must be on the web. A file or \\server path would leak the user's logon. */

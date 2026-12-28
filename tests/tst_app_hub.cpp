@@ -3931,7 +3931,9 @@ void TestAppHub::saysOnceThatAnAwakeAppWentSilent()
         hub.page(u"two"_s)->reportFailure(LoadFailure::Network, u"net::ERR_TIMED_OUT"_s);
         QTest::qWait(50);
         QCOMPARE(server.bodies.size(), attempt < 3 ? 1 : 2);
-        hub.app->services().reload(u"two"_s, false);         // For the next attempt, which would be a while off.
+        // The next attempt, without the wait before it: somebody has a short look.
+        hub.app->selectService(u"two"_s);
+        hub.app->selectService(u"one"_s);
         hub.page(u"two"_s)->reportLoading(true);
         hub.page(u"two"_s)->reportLoading(false);
     }

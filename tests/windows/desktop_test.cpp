@@ -580,7 +580,7 @@ public:
                 // Its questions are called the same, but they belong to a window.
                 w.kind = GetWindowLongPtrW(handle, GWL_EXSTYLE) & WS_EX_TOOLWINDOW ? Kind::Bubble : GetWindow(handle, GW_OWNER) ? Kind::Question : Kind::Main;
             }
-            else if (w.title == L"Page main") { w.kind = Kind::Question; } // What the page asks is called after its app.
+            else if (starts(L"Page main")) { w.kind = Kind::Question; } // What the page asks is called after its app.
             else if (w.title.find(L"Page popup") != std::wstring::npos) { w.kind = Kind::Popup; }
             else if (starts(L"http://127.0.0.1")) { w.kind = Kind::Film; } // Called after the site.
             else if (starts(L"Add an app")) { w.kind = Kind::Dialog; }
@@ -1198,7 +1198,13 @@ private:
             const double scale = GetDpiForWindow(w.handle) / 96.0;
             const POINT now = { std::lround((w.frame.left - work.left) / scale), std::lround((work.bottom - w.frame.bottom) / scale) };
             const auto [kept, fresh] = m_corners.try_emplace(w.kind, now);
-            if (!fresh && (std::abs(kept->second.x - now.x) > 1 || std::abs(kept->second.y - now.y) > 1))
+            // On a low screen the dock is lower as well, and what it folds up to is always in its middle.
+            const bool isLow = w.kind == Kind::Trigger && heightOf(work) / scale < 456;
+            if (isLow && std::abs(w.frame.top + w.frame.bottom - work.top - work.bottom) > 2)
+            {
+                wrong.push_back(print("the folded dock %s is not in the middle of the work area %s", print(w.frame).c_str(), print(work).c_str()));
+            }
+            if (!isLow && !fresh && (std::abs(kept->second.x - now.x) > 1 || std::abs(kept->second.y - now.y) > 1))
             {
                 wrong.push_back(print("the %s is %ld,%ld from its corner and was %ld,%ld", nameOf(w.kind), now.x, now.y, kept->second.x, kept->second.y));
             }
@@ -1247,6 +1253,17 @@ private:
         }
     }
 
+    /**
+     * How large Edge makes a page that gets so many pixels. It multiplies by the inverse of the scale in single precision and
+     * rounds up, so at 175 % some pages get one of their own pixels too many, though the size goes in without a rest. The last
+     * row or column is cut off then. That stays: a strip beside the page would be seen, and the missing pixel is not.
+     */
+    static long sizeInEdge(long pixels, double scale)
+    {
+        const float own = static_cast<float>(pixels) * (1.0F / static_cast<float>(scale));
+        return std::lround(std::ceil(own) * scale);
+    }
+
     void checkPage(const Window& w, const Expect& expect, const Picture& picture, Seen& result)
     {
         std::vector<std::string>& wrong = result.wrong;
@@ -1269,11 +1286,12 @@ private:
         }
         const Said said = m_pages.last(w.kind == Kind::Popup ? "popup" : "main");
         if (!same(r, frame)) { wrong.push_back(print("the page is %s and its frame %s", print(r).c_str(), print(frame).c_str())); }
-        if (said.width != widthOf(r) || said.height != heightOf(r))
+        const double scale = GetDpiForWindow(w.handle) / 96.0 * textScale();
+        const long wide = sizeInEdge(widthOf(r), scale), high = sizeInEdge(heightOf(r), scale);
+        if ((said.width != widthOf(r) && said.width != wide) || (said.height != heightOf(r) && said.height != high))
         {
             wrong.push_back(print("the page thinks it is %dx%d and is %s", said.width, said.height, print(r).c_str()));
         }
-        const double scale = GetDpiForWindow(w.handle) / 96.0 * textScale();
         if (std::abs(said.ratio - scale) > 0.01) { wrong.push_back(print("the page's scale is %.2f and the window's %.2f", said.ratio, scale)); }
         // The frame has to follow the window: the strips to the right of the page and below it keep their width. At 125, 150 and
         // 175 % our own frames give up to three more to them, so that the page ends with a whole pixel.
@@ -1292,6 +1310,7 @@ private:
             for (const POINT p : { POINT { x, r.top }, POINT { x, r.bottom - 1 }, POINT { r.left, y }, POINT { r.right - 1, y } })
             {
                 if (GetAncestor(WindowFromPoint(p), GA_ROOT) != w.handle) { continue; } // Covered, or off the screen.
+                if ((p.x == r.right - 1 && wide > widthOf(r)) || (p.y == r.bottom - 1 && high > heightOf(r))) { continue; }
                 const auto colour = picture.at(p.x, p.y);
                 if (!colour) { continue; }
                 ++seen;

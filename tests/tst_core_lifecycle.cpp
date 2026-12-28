@@ -559,7 +559,7 @@ void LifecycleTest::aShortageTakesNoSilenceForConsent()
     QCOMPARE(h.closing, QStringList { u"b"_s });            // It has not kept the next one from going.
 
     // The same for one that has something to watch. Its time comes all the same, as if nobody had asked before.
-    h.view(u"a"_s)->guest = GuestState { true, false, 0, false, true };
+    h.view(u"a"_s)->guest = { .answered = true, .watching = true };
     h.advance(Minute);
     QVERIFY(h.asleep(u"a"_s));
 }

@@ -98,7 +98,12 @@ void PaceKeeper::add(WebView& view)
     connect(&view, &WebView::audibleChanged, this, [page, changed](bool on) { page->now.audible = on; changed(); });
     connect(&view, &WebView::fullScreenChanged, this, [page, changed](bool on) { page->now.fullScreen = on; changed(); });
     connect(&view, &WebView::titleChanged, this, [this, page] { hurry(*page); });
-    connect(&view, &WebView::used, this, [this, page, changed] { page->usedAt = m_clock(); changed(); });
+    connect(&view, &WebView::used, this, [this, page, changed]
+    {
+        page->usedAt = m_clock();
+        page->unseenAt.reset();                             // Whoever types or clicks there sees it, whatever the desktop says.
+        changed();
+    });
     connect(&view, &WebView::pictureHeld, this, [page, changed] { page->drew = true; changed(); });
     connect(&view, &QObject::destroyed, this, [this, page] { std::erase_if(m_pages, [page](const auto& one) { return one.get() == page; }); });
     if (page->widget) { page->widget->installEventFilter(this); }

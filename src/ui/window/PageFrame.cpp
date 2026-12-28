@@ -23,8 +23,9 @@ namespace hub
 constexpr int LeavingMs = 600; ///< More than enough for the last picture of a page.
 
 PageArea::PageArea(HubActions& actions, const QString& emptyTitle, QWidget* parent)
-    : QWidget(parent), m_actions(actions), m_emptyTitle(emptyTitle)
+    : QWidget(parent), m_actions(actions), m_emptyTitle(emptyTitle), m_wings(new QWidget(this))
 {
+    m_wings->hide();
     setFocusPolicy(Qt::ClickFocus);                         // Not a Tab stop, but the place the focus rests while there is no page.
     m_letGo.setSingleShot(true);
     connect(&m_letGo, &QTimer::timeout, this, &PageArea::letGo);
@@ -76,7 +77,7 @@ void PageArea::releasePage()
         if (m_page && isVisible() && !m_page->testAttribute(Qt::WA_NativeWindow))
         {
             // The engine still has to get rid of the last picture, and Qt can take one only from a widget in a window.
-            m_leaving.append(m_page);
+            m_page->setParent(m_wings);
             m_letGo.start(LeavingMs);
         }
         else if (m_page) { m_page->setParent(nullptr); }
@@ -86,8 +87,7 @@ void PageArea::releasePage()
 
 void PageArea::letGo()
 {
-    // One that is back, or that another window has taken, stays where it is.
-    for (const QPointer<QWidget>& page : std::exchange(m_leaving, {})) { if (page && page != m_page && page->parentWidget() == this) { page->setParent(nullptr); } }
+    for (QWidget* page : m_wings->findChildren<QWidget*>(Qt::FindDirectChildrenOnly)) { page->setParent(nullptr); }
 }
 
 void PageArea::hidePage()

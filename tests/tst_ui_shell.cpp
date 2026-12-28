@@ -1330,7 +1330,12 @@ private slots:
         shell.window->showPage(nullptr);
         QVERIFY(guard);
         QVERIFY(!page->isVisible());
-        QTRY_VERIFY_WITH_TIMEOUT(!page->parentWidget(), 1500); // The engine gets rid of its last picture first.
+        QVERIFY(page->parentWidget());                      // The engine gets rid of its last picture first.
+        QVERIFY(!page->parentWidget()->isVisible());        // By this isInFront() knows that no box of it may open here now.
+        QTRY_VERIFY_WITH_TIMEOUT(!page->parentWidget(), 1500);
+        shell.window->showPlaceholder({ .title = QStringLiteral("Loading") }, page.get());
+        QVERIFY(!page->isVisible() && page->parentWidget()->isVisible()); // Behind words, but it is the open app.
+        shell.window->showPage(nullptr);
 
         // The host dies with the page still in it, and with another that has just left.
         FakePage other;

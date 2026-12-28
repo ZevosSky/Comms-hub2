@@ -59,7 +59,7 @@ private:
     QString m_emptyTitle;
     QPointer<QWidget> m_page;                               ///< Borrowed. Ours only while its parent is this widget.
     std::optional<PagePlaceholder> m_placeholder;
-    QList<QPointer<QWidget>> m_leaving;                     ///< Pages that were on show and are still children, out of sight.
+    QWidget* m_wings;                                       ///< Never seen. Holds pages that were on show for a moment longer.
     QTimer m_letGo;
     std::unique_ptr<PageStateView> m_state;                 ///< Exists only while it is shown.
     std::unique_ptr<Parting> m_parting;                     ///< Its picture, while the page appears.

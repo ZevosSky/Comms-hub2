@@ -81,6 +81,7 @@ public:
     int popupCount(const QString& serviceId) const { return m_popupGate.openCount(serviceId); }
     /** Windows and links refused because nobody clicked. */
     int refusedCount(const QString& serviceId) const { return m_refused.value(serviceId).count; }
+    bool isDownloading(const QString& serviceId) const;
     HubSnapshot snapshot() const;
 
     // HubActions
@@ -172,7 +173,6 @@ private:
     bool isOwnSite(const QUrl& url, const Service& service) const;
     int badgeFor(const Service& service, bool* alerts) const;
     bool isViewing(const QString& serviceId) const;
-    bool isDownloading(const QString& serviceId) const;
 
     // Windows
     bool dockMode() const;

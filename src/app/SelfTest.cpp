@@ -727,8 +727,17 @@ QString SelfTest::sleepsAndWakes()
     m_hub->selectService(m_b);
     if (before.isEmpty() || !isRunning(before.first())) { return u"the page's process cannot be seen"_s; }
 
+    // An app with a download stays awake, and Windows looks at a new file before it lets the download end.
+    if (const qint64 since = m_clock.elapsed(); !waitFor([&]() { return !m_hub->isDownloading(m_a); })) { return u"a download that is complete still counts as running"_s; }
+    else if (const qint64 took = m_clock.elapsed() - since; took > 500) { print(u"      the download from before ended %1 s after its file was complete"_s.arg(took / 1000.0, 0, 'f', 1)); }
+
     m_hub->sleepService(m_a);
-    if (!waitFor([&]() { return m_hub->services().state(m_a).status == ServiceStatus::Sleeping && !m_hub->services().view(m_a); })) { return u"the app did not fall asleep"_s; }
+    if (!waitFor([&]() { return m_hub->services().state(m_a).status == ServiceStatus::Sleeping && !m_hub->services().view(m_a); }))
+    {
+        const ServiceState state = m_hub->services().state(m_a);
+        return u"the app did not fall asleep (status %1, kept awake by %2, popups %3)"_s.arg(static_cast<int>(state.status))
+            .arg(static_cast<int>(state.protection)).arg(m_hub->popupCount(m_a));
+    }
     if (!processesGone(QSet<qint64>(before.cbegin(), before.cend()))) { return u"its process is still running"_s; }
 
     m_server.forget(m_a);

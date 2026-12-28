@@ -38,6 +38,7 @@ void DownloadList::follow(ComPtr<ICoreWebView2DownloadOperation> operation, cons
     item->events.add<&ICoreWebView2DownloadOperation::add_StateChanged, &ICoreWebView2DownloadOperation::remove_StateChanged>(
         item->operation, m_scope, [reviewLater](ICoreWebView2DownloadOperation*, IUnknown*) { reviewLater(); });
     m_items.push_back(std::move(item));
+    reviewLater(); // A small file can be complete by now, and then no event would ever say so.
 }
 
 void DownloadList::releaseAll()

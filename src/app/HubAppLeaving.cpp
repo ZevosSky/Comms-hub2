@@ -4,7 +4,8 @@
  *        would be lost.
  *
  * Only what the user asks for comes through here. The end of the session, a signal and a page that closes its own window
- * never ask. A page that does not answer in time is no reason to ask either, but what some of its frames have said is.
+ * never ask. A page that does not answer in time is no reason to ask either, but what some of its frames have said is, and
+ * so is an open box of its own: it stands still behind that and can say nothing.
  */
 #include "app/HubApp.h"
 
@@ -28,7 +29,7 @@ namespace hub
 namespace
 {
 
-constexpr int LeaveAnswerMs = 600;
+constexpr int LeaveAnswerMs = 600;                          ///< Of silence.
 constexpr int AnswerBackstopMs = 500;
 constexpr qsizetype MaxReasons = 4;
 
@@ -106,7 +107,7 @@ void HubApp::askPages(const QList<WebView*>& pages, int answerMs, std::function<
         });
     }
     // A page that is closed meanwhile never answers at all.
-    QTimer::singleShot(answerMs + AnswerBackstopMs, this, finish);
+    QTimer::singleShot(std::max(answerMs, WebView::MaxAnswerMs) + AnswerBackstopMs, this, finish);
 }
 
 // ---------------------------------------------------------------------------------------------------------- the question
@@ -152,6 +153,12 @@ void HubApp::askIfBusy(const Leaving& leaving)
                 const Service* owner = service(one.serviceId);
                 if (one.page && owner && heldBy(one.guest) == why) { reasons.append(words::holds(owner->name, why)); }
             }
+        }
+        for (const Asked& one : pages)
+        {
+            const Service* owner = service(one.serviceId);
+            const bool isWaiting = one.guest.heldByBox && !one.guest.answered && heldBy(one.guest) == Protection::None;
+            if (one.page && owner && isWaiting) { reasons.append(words::waits(owner->name)); }
         }
         reasons.removeDuplicates(); // An app and its window may say the same.
         if (reasons.size() > MaxReasons) { reasons = reasons.first(MaxReasons - 1) << u"More apps hold something."_s; }

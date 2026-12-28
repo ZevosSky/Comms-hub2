@@ -811,6 +811,7 @@ private slots:
     void refusesSleepWithAnUnsavedPopup();
     void quittingAsksOnlyWhenSomethingWouldBeLost();
     void aHungFrameHidesNothingWhenQuitting();
+    void quittingAsksWhenAPageWaitsForAnAnswer();
     void quittingWaitsForNoPage();
     void aQuestionAboutLeavingComesOnceAndIsSeen();
     void aFoldedDockUnfoldsToAsk();
@@ -3666,6 +3667,29 @@ void TestAppHub::aHungFrameHidesNothingWhenQuitting()
     QCOMPARE(hub.quits, 1);
 }
 
+/** It stands still behind its box, perhaps "Leave this page?", and cannot say what it holds. */
+void TestAppHub::quittingAsksWhenAPageWaitsForAnAnswer()
+{
+    Fixture hub;
+    hub.page(u"one"_s)->reportCommit(OneHome);
+    hub.page(u"one"_s)->guest = { false, false, 0, false, true };
+    hub.app->quit();
+    QCOMPARE(hub.quits, 0);
+    QCOMPARE(openQuestions().size(), 1);
+    QCOMPARE(openQuestions().first()->detail(), u"one is waiting for an answer."_s);
+    QVERIFY(press(u"Cancel"_s));
+
+    hub.page(u"one"_s)->guest = { false, true, 0, false, true };
+    hub.app->quit();
+    QCOMPARE(openQuestions().first()->detail(), u"one holds an unsent message."_s);
+    QVERIFY(press(u"Cancel"_s));
+
+    hub.page(u"one"_s)->guest = { true, false, 0, false, true }; // It has gone on since.
+    hub.app->quit();
+    QCOMPARE(openQuestions().size(), 0);
+    QCOMPARE(hub.quits, 1);
+}
+
 void TestAppHub::quittingWaitsForNoPage()
 {
     Fixture hub;
@@ -3680,7 +3704,7 @@ void TestAppHub::quittingWaitsForNoPage()
 
     // Not a word, as from a page that is destroyed meanwhile.
     hub.app->quit();
-    QTRY_COMPARE_WITH_TIMEOUT(hub.quits, 2, 3000);
+    QTRY_COMPARE_WITH_TIMEOUT(hub.quits, 2, 6000);
     hub.log.views.unanswered.takeFirst()({ true, true, 0, false }); // Far too late.
     Fixture::settle();
     QCOMPARE(hub.quits, 2);

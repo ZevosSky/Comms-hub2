@@ -802,6 +802,7 @@ private slots:
     void noPageCanKeepTheQuestionAway();
     void closingAPopupAsksForWhatItHolds();
     void hidingAndRemovingAskForWhatIsOpen();
+    void reloadingABackgroundAppAsksForWhatIsOpen();
     void aNewAddressWaitsForTheAnswer();
     void theLastWishForAnAppCounts();
     void clearsTheDataOfABuiltInApp();
@@ -3780,6 +3781,36 @@ void TestAppHub::hidingAndRemovingAskForWhatIsOpen()
     QVERIFY(hub.log.deleted.isEmpty());
     QVERIFY(press(u"Remove"_s));
     QTRY_COMPARE(hub.log.deleted, QStringList { u"two"_s });
+}
+
+void TestAppHub::reloadingABackgroundAppAsksForWhatIsOpen()
+{
+    Fixture hub;
+    hub.app->setKeepAlive(u"one"_s, true);
+    hub.page(u"one"_s)->reportCommit(OneHome);
+    hub.app->selectService(u"two"_s);
+    QTRY_VERIFY(hub.page(u"two"_s));
+    const auto reloads = [&] { return hub.page(u"one"_s)->reloads; };
+    const auto before = reloads();
+
+    hub.page(u"one"_s)->guest = { true, true, 0, false };
+    hub.app->reloadService(u"one"_s);
+    QTRY_COMPARE(openQuestions().size(), 1);
+    QCOMPARE(openQuestions().first()->text(), u"Reload one?"_s);
+    QCOMPARE(openQuestions().first()->detail(), u"one holds an unsent message."_s);
+    QVERIFY(press(u"Cancel"_s));
+    Fixture::settle();
+    QCOMPARE(reloads(), before);
+    hub.app->reloadService(u"one"_s);
+    QTRY_COMPARE(openQuestions().size(), 1);
+    QVERIFY(press(u"Reload"_s));
+    QTRY_COMPARE(reloads(), before + 1);
+
+    // With nothing to lose there is nothing to ask. The app in front asks for itself.
+    hub.page(u"one"_s)->guest = { true, false, 0, false };
+    hub.app->reloadService(u"one"_s);
+    QTRY_COMPARE(reloads(), before + 2);
+    QCOMPARE(openQuestions().size(), 0);
 }
 
 void TestAppHub::aNewAddressWaitsForTheAnswer()

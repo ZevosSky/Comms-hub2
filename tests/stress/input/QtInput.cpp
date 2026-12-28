@@ -18,6 +18,7 @@
 #include <QWidget>
 #include <QWindow>
 
+#include <algorithm>
 #include <functional>
 #include <utility>
 
@@ -88,6 +89,7 @@ public:
     void move(QPoint to)
     {
         m_at = to;
+        lookAgain();                                        // Qt says nothing when one window lies on another, or waits for a dialog.
         if (m_firstMove == 0) { m_firstMove = now(); }
         QCursor::setPos(to);
         // While a button is down, the window that was pressed gets every move, as if it held the pointer.
@@ -151,7 +153,9 @@ private:
         if (m_buttons != Qt::NoButton) { return; }
         for (const QWidget* const widget : QApplication::topLevelWidgets())
         {
-            if (!widget->underMouse() || !widget->windowHandle() || widget->geometry().contains(QCursor::pos())) { continue; }
+            if (!widget->windowHandle() || widget->geometry().contains(m_at)) { continue; }
+            const auto parts = widget->findChildren<QWidget*>();
+            if (!widget->underMouse() && std::ranges::none_of(parts, &QWidget::underMouse)) { continue; }
             QEvent leave(QEvent::Leave);
             QCoreApplication::sendEvent(widget->windowHandle(), &leave);
         }

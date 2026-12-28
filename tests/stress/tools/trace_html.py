@@ -85,7 +85,7 @@ def main():
                     + picture(folder, line.get("picture", "")) + "".join(picture(folder, note) for note in line.get("notes") or [] if note.endswith("-difference.png"))
                     + f"<details><summary>as it is in the trace</summary><pre>{html.escape(json.dumps(line['do'], ensure_ascii=False, indent=1))}</pre></details></div></article>")
     target = pathlib.Path(sys.argv[2]) if len(sys.argv) == 3 else folder / "trace.html"
-    target.write_text("\n".join(page) + "</html>\n", encoding="utf-8")
+    target.write_text("\n".join(page) + "</html>\n", encoding="utf-8", errors="backslashreplace") # Half a character can have been typed.
     print(target)
 
 

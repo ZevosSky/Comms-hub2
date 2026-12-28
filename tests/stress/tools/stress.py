@@ -154,7 +154,7 @@ def command_shrink(arguments, options):
         for _ in range(arguments.again):
             tries += 1
             trace = out / "try.jsonl"
-            trace.write_text("\n".join(json.dumps(line, ensure_ascii=False) for line in [head] + [{"step": one["step"], "do": one["do"]} for one in chosen + last]) + "\n", encoding="utf-8")
+            trace.write_text("\n".join(json.dumps(line) for line in [head] + [{"step": one["step"], "do": one["do"]} for one in chosen + last]) + "\n", encoding="utf-8")
             if any(one[1] == rule for one in run(arguments.program, out / "try", ["--replay", str(trace), "--pictures", "0", *options], arguments.limit)):
                 return True
         return False
@@ -184,7 +184,7 @@ def command_shrink(arguments, options):
             pieces = min(pieces * 2, len(steps))
     print(f"{len(steps) + len(last)} steps after {tries} tries: {out / 'small.jsonl'}")
     for one in steps + last:
-        print("    " + json.dumps(one["do"], ensure_ascii=False)[:300])
+        print("    " + json.dumps(one["do"])[:300])
     return False
 
 

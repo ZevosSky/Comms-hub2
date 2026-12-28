@@ -258,8 +258,14 @@ void HubApp::start()
     m_config->removeUnusedIcons();
 
     if (!m_config->loadProblem().isEmpty()) { showStatus(m_config->loadProblem(), Tone::Error); }
-    else if (!m_options.folderWarning.isEmpty()) { showStatus(m_options.folderWarning, Tone::Error); }
     else if (m_config->importedFromElectron()) { welcomeFromElectron(); }
+    // Once: whoever keeps the folder on such a disk knows it by then, and it does not get better by itself.
+    const bool isOpen = !m_options.folderWarning.isEmpty();
+    if (m_config->loadProblem().isEmpty() && isOpen != m_config->config().settings.toldOfOpenFolder)
+    {
+        if (isOpen) { showStatus(m_options.folderWarning, Tone::Error); }
+        m_config->update([&](HubConfig& config) { config.settings.toldOfOpenFolder = isOpen; });
+    }
 }
 
 void HubApp::followLoginItem()

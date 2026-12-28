@@ -12,6 +12,7 @@
 #include <grp.h>
 #include <pwd.h>
 #include <sys/stat.h>
+#include <sys/xattr.h>
 #include <unistd.h>
 #include <algorithm>
 #include <cstring>
@@ -33,9 +34,6 @@ namespace hub
 namespace
 {
 
-/** How far other users of this computer get at a folder. */
-enum class Reach { None, Perhaps, Certain };
-
 #ifdef Q_OS_UNIX
 
 /** The group that many systems make for each user, with nobody else in it. There a new folder is open to its group. */
@@ -51,15 +49,23 @@ Reach reachInto(const QString& path)
 {
     constexpr uid_t Unknown = 65534;                        // In a container also the system's own folders look like nobody's.
     struct stat info {};
-    if (::stat(QFile::encodeName(path).constData(), &info) != 0) { return Reach::Perhaps; }
+    const QByteArray name = QFile::encodeName(path);
+    if (::stat(name.constData(), &info) != 0) { return Reach::Perhaps; }
     if (info.st_uid != 0 && info.st_uid != Unknown && info.st_uid != ::geteuid()) { return Reach::Certain; }
     if (info.st_mode & S_ISVTX) { return Reach::None; }     // As in /tmp: everybody can only rename what is his.
     if (info.st_mode & S_IWOTH) { return Reach::Certain; }
-    return (info.st_mode & S_IWGRP) && info.st_gid != 0 && !isPrivateGroup(info.st_gid) ? Reach::Perhaps : Reach::None;
+    if (!(info.st_mode & S_IWGRP)) { return Reach::None; }
+    // Where a folder has a list of who may do what, these bits stand for everybody in the list and not for the group.
+    const bool hasList = ::getxattr(name.constData(), "system.posix_acl_access", nullptr, 0) > 0;
+    return hasList || (info.st_gid != 0 && !isPrivateGroup(info.st_gid)) ? Reach::Perhaps : Reach::None;
 }
 
-Reach reachAbove(const QString& folder)
+} // namespace
+
+Reach reachAbove(const QString& folder, bool knowsNoRights)
 {
+    struct stat own {};
+    const bool hasDisk = knowsNoRights && ::stat(QFile::encodeName(folder).constData(), &own) == 0;
     Reach most = Reach::None;
     // A link on the way there can be put elsewhere as well, so both ways count.
     for (const QString& way : { folder, QFileInfo(folder).canonicalFilePath() })
@@ -67,11 +73,16 @@ Reach reachAbove(const QString& folder)
         for (QString path = way; !path.isEmpty() && path != QStringLiteral("/");)
         {
             path = QFileInfo(path).path();
-            most = std::max(most, reachInto(path));
+            struct stat info {};
+            const bool isSaidForAll = hasDisk && ::stat(QFile::encodeName(path).constData(), &info) == 0 && info.st_dev == own.st_dev;
+            most = std::max(most, std::min(reachInto(path), isSaidForAll ? Reach::Perhaps : Reach::Certain));
         }
     }
     return most;
 }
+
+namespace
+{
 
 #endif
 #ifdef Q_OS_WIN
@@ -195,16 +206,16 @@ QString AppPaths::prepare(QString* warning) const
 #ifdef Q_OS_UNIX
     // Cookies live below: another account must not own the folder, nor be able to look inside it.
     if (folder.ownerId() != ::geteuid()) { return QStringLiteral("The folder %1 belongs to another user.").arg(shown); }
-    const Reach reach = isPicked ? reachAbove(data) : Reach::None;
-    if (reach == Reach::Certain)
-    {
-        return QStringLiteral("Other users can put a folder of their own in the place of %1. Choose one where only you can write.").arg(shown);
-    }
     const bool isPrivate = QFile::setPermissions(data, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
     // USB sticks and some network drives know no rights, and a few of them say yes all the same.
     struct stat info {};
     const bool isOpen = ::stat(QFile::encodeName(data).constData(), &info) != 0 || (info.st_mode & (S_IRWXG | S_IRWXO)) != 0;
     if (!isPrivate && !isPicked) { return QStringLiteral("Comms Hub could not make its folder %1 private.").arg(shown); }
+    const Reach reach = isPicked ? reachAbove(data, isOpen) : Reach::None;
+    if (reach == Reach::Certain)
+    {
+        return QStringLiteral("Other users can put a folder of their own in the place of %1. Choose one where only you can write.").arg(shown);
+    }
     const bool isShared = reach == Reach::Perhaps || isOpen;
 #else
     const bool isShared = isPicked && !isBelowHome(data) && isOpenToOthers(data);

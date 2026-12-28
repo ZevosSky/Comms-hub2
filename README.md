@@ -279,7 +279,7 @@ comms-hub [--hidden] [--profile-dir <path>] [--self-test] [--version] [--help]
 - `--profile-dir <path>` keeps settings and sign-ins in another folder. Each folder can have one running copy. It has to be
   on a disk of this PC and must not be kept the same on two PCs: on Windows sign-ins work only on the PC they were made on,
   and one PC would write over those of the other. Choose a folder where only you can write. On Linux Comms Hub does not start
-  when other users could put a folder of theirs in its place, and it says so when the disk or a group may let others in. On
+  when other users could put a folder of theirs in its place, and it says so once when the disk or a group may let others in. On
   Windows a folder that it makes outside of your user folder can be opened by you and by administrators only; if you made it
   yourself and others can open it, it says so.
 - `--version` prints the version, on Linux also that of the web engine and up to where it has the security fixes.

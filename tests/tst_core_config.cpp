@@ -196,6 +196,7 @@ private slots:
         config.mainWindow = WindowPlacement { QRect(-1200, 30, 1000, 700), true };
         config.settings.dockScreen = { u"DP-1"_s, u"Dell Inc./DELL  \u00DC2720Q/ABC\t123"_s };
         config.settings.slowUnusedPages = false;
+        config.settings.toldOfOpenFolder = true;
         config.permissions[u"gmail"_s][u"https://meet.google.com"_s] = { { u"camera"_s, true }, { u"microphone"_s, false } };
 
         const QJsonObject json = configToJson(config);

@@ -100,6 +100,7 @@
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/xattr.h>
 #include <sys/un.h>
 #include <unistd.h>
 #endif
@@ -851,9 +852,12 @@ private slots:
     void pickedFoldersArePrivate_data();
     void pickedFoldersArePrivate();
     void sharedGroupsGetAWarning();
+    void foldersWithAListGetAWarning();
+    void disksWithoutRightsAreNotRefused();
 #else
     void foldersOutsideTheUsersOwnArePrivate();
 #endif
+    void saysOnceThatTheFolderIsOpen();
     void runsOnce();
     void findsTheRunningCopyUnderAnyName();
     void passesTheActivationTokenOn();
@@ -1573,10 +1577,43 @@ void TestAppHub::sharedGroupsGetAWarning()
     QString warning;
     QCOMPARE(AppPaths::custom(above + u"/hub"_s).prepare(&warning), QString());
     QVERIFY2(warning.startsWith(u"Other users of this computer may be able to open "_s), qPrintable(warning));
+}
 
-    // The window says it once.
-    Fixture hub({}, false, false, [&](HubOptions& options) { options.folderWarning = warning; });
-    QCOMPARE(hub.message(), warning);
+/** "setfacl -m u:somebody:rwx" on the folder above. */
+void TestAppHub::foldersWithAListGetAWarning()
+{
+    QTemporaryDir root;
+    const QString above = root.filePath(u"listed"_s);
+    QVERIFY(QDir().mkpath(above));
+    QCOMPARE(::chmod(QFile::encodeName(above).constData(), 0770), 0);
+    struct Entry { quint16 tag; quint16 rights; quint32 id; };
+    constexpr quint32 Nobody = ~0u;
+    const struct { quint32 version; Entry entries[5]; } list { 2, { { 0x01, 7, Nobody }, { 0x02, 7, 12345 }, { 0x04, 0, Nobody }, { 0x10, 7, Nobody },
+                                                                    { 0x20, 0, Nobody } } };
+    if (::setxattr(QFile::encodeName(above).constData(), "system.posix_acl_access", &list, sizeof(list), 0) != 0) { QSKIP("No such lists here."); }
+    QString warning;
+    QCOMPARE(AppPaths::custom(above + u"/hub"_s).prepare(&warning), QString());
+    QVERIFY2(warning.startsWith(u"Other users of this computer may be able to open "_s), qPrintable(warning));
+}
+
+/** A disk mounted for everybody says 0777 for each folder on it. That is worth a word and no reason not to start. */
+void TestAppHub::disksWithoutRightsAreNotRefused()
+{
+    QTemporaryDir root;
+    const QString above = root.filePath(u"disk"_s);
+    QVERIFY(QDir().mkpath(above + u"/hub"_s));
+    QCOMPARE(::chmod(QFile::encodeName(above).constData(), 0777), 0);
+    QCOMPARE(reachAbove(above + u"/hub"_s, false), Reach::Certain);
+    QCOMPARE(reachAbove(above + u"/hub"_s, true), Reach::Perhaps);
+    // A link to it from another disk is a folder like any other there.
+    struct stat here {};
+    struct stat there {};
+    QTemporaryDir other(u"/dev/shm/comms-hub-test-XXXXXX"_s);
+    if (!other.isValid() || ::stat(QFile::encodeName(root.path()).constData(), &here) != 0
+        || ::stat(QFile::encodeName(other.path()).constData(), &there) != 0 || here.st_dev == there.st_dev) { QSKIP("There is no second disk."); }
+    QVERIFY(QFile::link(above, other.filePath(u"link"_s)));
+    QCOMPARE(::chmod(QFile::encodeName(other.path()).constData(), 0777), 0);
+    QCOMPARE(reachAbove(other.filePath(u"link/hub"_s), true), Reach::Certain);
 }
 #else
 /** Below the drive itself, where a new folder is open to everybody who signs in on the PC. */
@@ -1599,6 +1636,23 @@ void TestAppHub::foldersOutsideTheUsersOwnArePrivate()
     QVERIFY(QDir(made + u"/inner"_s).mkpath(u"profiles"_s));
 }
 #endif
+
+void TestAppHub::saysOnceThatTheFolderIsOpen()
+{
+    const QString warning = u"Others may look in here."_s;
+    const auto warn = [&](HubOptions& options) { options.folderWarning = warning; };
+    const auto told = [](HubConfig& config) { config.settings.toldOfOpenFolder = true; };
+    const Fixture first({}, false, false, warn);
+    QCOMPARE(first.message(), warning);
+    QVERIFY(first.app->snapshot().settings.toldOfOpenFolder);
+    const Fixture later(told, false, false, warn);
+    QCOMPARE(later.message(), QString());
+    QVERIFY(later.app->snapshot().settings.toldOfOpenFolder);
+    // It was closed meanwhile, so the next time is news again.
+    const Fixture closed(told);
+    QCOMPARE(closed.message(), QString());
+    QVERIFY(!closed.app->snapshot().settings.toldOfOpenFolder);
+}
 
 void TestAppHub::runsOnce()
 {

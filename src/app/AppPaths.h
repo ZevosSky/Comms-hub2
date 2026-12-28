@@ -9,6 +9,17 @@
 namespace hub
 {
 
+/** How far other users of this computer get at a folder. */
+enum class Reach { None, Perhaps, Certain };
+
+#ifdef Q_OS_UNIX
+/**
+ * Whether others could put a folder of their own in the place of `folder` or of one above it. `knowsNoRights`: its disk gives every
+ * file the same rights, whatever the owner wants. They are how the disk was put in then, and no reason to refuse the folder.
+ */
+Reach reachAbove(const QString& folder, bool knowsNoRights);
+#endif
+
 struct AppPaths
 {
     QString data;     ///< Holds hub-config.json, icons/ and profiles/. Private to the user.

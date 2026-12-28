@@ -75,6 +75,7 @@ struct Settings
     bool systemTitleBar = false; ///< The main window keeps the frame of the desktop instead of drawing its own.
     ScreenId dockScreen {};     ///< Where the user has put the dock. Kept while that screen is away.
     bool slowUnusedPages = true; ///< See Pace::Slow.
+    bool toldOfOpenFolder = false; ///< That others may get at the data folder, see AppPaths::prepare().
     bool operator==(const Settings&) const = default;
 };
 

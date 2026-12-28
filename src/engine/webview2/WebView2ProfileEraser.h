@@ -28,7 +28,8 @@ public:
     ProfileEraser(std::shared_ptr<Runtime> runtime, QString profile, Way way, std::function<void(bool)> done);
     ~ProfileEraser() override;
 
-    bool isFinished() const noexcept { return !m_done; }
+    /** `done` has been called, or is about to be: this object is no longer needed. */
+    bool isFinished() const noexcept { return m_isFinished; }
 
 private:
     void start();
@@ -44,6 +45,7 @@ private:
     std::function<void(bool)> m_done;
     QTimer m_timeout;
     bool m_started = false;
+    bool m_isFinished = false;
     ComPtr<ICoreWebView2Controller> m_controller;
     Subscriptions m_events;
     CallbackScope m_scope;

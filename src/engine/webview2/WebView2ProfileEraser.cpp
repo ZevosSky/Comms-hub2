@@ -99,7 +99,11 @@ void ProfileEraser::finish(bool ok)
     if (!done) { return; }
     release();
     // Later, and last: `done` belongs to the app and may destroy the engine, and this object with it.
-    QMetaObject::invokeMethod(this, [done, ok] { done(ok); }, Qt::QueuedConnection);
+    QMetaObject::invokeMethod(this, [this, done, ok]
+    {
+        m_isFinished = true;
+        done(ok);
+    }, Qt::QueuedConnection);
 }
 
 void ProfileEraser::release()

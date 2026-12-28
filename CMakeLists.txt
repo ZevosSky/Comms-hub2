@@ -195,17 +195,20 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/app/main.cpp")
     include(packaging/Install.cmake OPTIONAL)
 endif()
 
-# Asks the real Edge what its documentation leaves open; see .github/workflows/windows-lab.yml. Neither part of the app nor a
-# test, so it is built only by name: cmake --build build --target webview2_lab
+# These ask the real Edge and the real Windows what no documentation says; see .github/workflows/windows-lab.yml. Neither part of
+# the app nor tests, so they are built only by name: cmake --build build --target webview2_lab
 if(WIN32 AND COMMSHUB_ENGINE STREQUAL "webview2")
-    add_executable(webview2_lab EXCLUDE_FROM_ALL tests/lab/webview2_lab.cpp)
-    target_link_libraries(webview2_lab PRIVATE hub_options Qt6::Core Qt6::Gui Qt6::Network ole32 user32 gdi32 psapi winmm)
-    target_include_directories(webview2_lab SYSTEM PRIVATE "${COMMSHUB_WEBVIEW2_SDK}/build/native/include")
-    if(MINGW)
-        target_include_directories(webview2_lab SYSTEM PRIVATE cmake/mingw)
-    endif()
-    add_custom_command(TARGET webview2_lab POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${COMMSHUB_WEBVIEW2_SDK}/build/native/x64/WebView2Loader.dll" "$<TARGET_FILE_DIR:webview2_lab>")
+    foreach(lab webview2_lab disk_lab access_lab hardening_lab)
+        add_executable(${lab} EXCLUDE_FROM_ALL tests/lab/${lab}.cpp)
+        target_link_libraries(${lab} PRIVATE hub_options Qt6::Core Qt6::Gui Qt6::Network ole32 user32 gdi32 psapi winmm
+            advapi32 bcrypt crypt32 shell32 urlmon ws2_32)
+        target_include_directories(${lab} SYSTEM PRIVATE "${COMMSHUB_WEBVIEW2_SDK}/build/native/include")
+        if(MINGW)
+            target_include_directories(${lab} SYSTEM PRIVATE cmake/mingw)
+        endif()
+        add_custom_command(TARGET ${lab} POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${COMMSHUB_WEBVIEW2_SDK}/build/native/x64/WebView2Loader.dll" "$<TARGET_FILE_DIR:${lab}>")
+    endforeach()
 endif()
 
 include(CTest)

@@ -78,6 +78,7 @@ constexpr int Wakings = 10;
 constexpr int DoubleWakings = 5;
 constexpr int SharedWakings = 2;
 constexpr int Restarts = 3;
+constexpr int BackMs = 3000;       ///< For session cookies that Edge drops while a page is open. The program notices, but a second later.
 constexpr int CopyMs = 500;        ///< For Edge to hand out the cookies of a profile.
 constexpr int MaxRequestBytes = 32 * 1024;
 constexpr int MaxSockets = 64;
@@ -86,6 +87,7 @@ constexpr bool OnWindows = true;
 #else
 constexpr bool OnWindows = false;
 #endif
+constexpr int Rebuildings = OnWindows ? 6 : 1; ///< With a pop-out open. Edge once dropped the session cookies in one of two.
 
 constexpr char DownloadBytes[] = "Comms Hub self-test download\n";
 
@@ -397,7 +399,11 @@ private:
                                               "Set-Cookie: __Host-visit=" + value + "; Path=/; SameSite=None; Secure; HttpOnly\r\n"
                                               "Set-Cookie: __Host-part=" + value + "; Path=/; SameSite=None; Secure; HttpOnly; Partitioned\r\n");
         }
-        else if (path == "/popup"_L1) { reply(socket, "text/html", PopupHtml); }
+        else if (path == "/popup"_L1)
+        {
+            m_reports.insert(app + u".popupHad"_s, cookies);
+            reply(socket, "text/html", PopupHtml);
+        }
         else if (path == "/report"_L1)
         {
             // URLSearchParams writes a space as "+".
@@ -585,6 +591,8 @@ private:
     QString signIn(const QString& app);
     /** What of its last sign-in an app has not got, in words. Empty when all is there. */
     QStringList missing(const QString& app, const QString& found, bool isNewSession = false) const;
+    static QString namesIn(const QString& found);
+    QString keepsSession(const QString& app);
     QString fallAsleep(const QString& app);
     QString comesBack(const QString& app, bool isNewSession = false);
     void expect(const QStringList& apps);
@@ -727,6 +735,29 @@ QStringList SelfTest::missing(const QString& app, const QString& found, bool isN
     return words;
 }
 
+/** The names of the cookies and nothing else, for the log. */
+QString SelfTest::namesIn(const QString& found)
+{
+    QStringList names;
+    for (const QString& cookie : found.section(u'|', 0, 0).split(u"; "_s, Qt::SkipEmptyParts)) { names.append(cookie.section(u'=', 0, 0)); }
+    return u"%1 cookies (%2)"_s.arg(names.size()).arg(names.join(u' '));
+}
+
+/** An app whose page is still the same has its sign-in, or gets it back at once. */
+QString SelfTest::keepsSession(const QString& app)
+{
+    QString found;
+    int asked = 0;
+    const bool hasAll = waitFor([&]()
+    {
+        ++asked;
+        found = ask(app, "session", u"session"_s, StillMs).value_or(QString());
+        return missing(app, found).isEmpty();
+    }, BackMs);
+    if (hasAll && asked > 1) { print(u"      %1 had lost part of its sign-in, and got it back"_s.arg(app)); }
+    return hasAll ? QString() : missing(app, found).join(u" and "_s) + u" missing"_s;
+}
+
 /** New pages of these are on their way. What the old ones said or were to do counts no more. */
 void SelfTest::expect(const QStringList& apps)
 {
@@ -866,8 +897,8 @@ void SelfTest::check(const QString& name, Check step)
     if (!problem.isEmpty()) { ++m_failures; }
     const QString seconds = QString::number(static_cast<double>(m_clock.elapsed() - start) / 1000.0, 'f', 1);
     print(problem.isEmpty() ? u"PASS  %1 (%2 s)"_s.arg(name, seconds) : u"FAIL  %1 (%2 s): %3"_s.arg(name, seconds, problem));
-    if (problem.isEmpty()) { return; }
-    for (const QString& note : std::as_const(s_notes)) { print(u"      "_s + note); }
+    // This one always: it is seldom, and nobody else would ever hear that the program had to help.
+    for (const QString& note : std::as_const(s_notes)) { if (!problem.isEmpty() || note.contains("Edge has dropped"_L1)) { print(u"      "_s + note); } }
 }
 
 // ------------------------------------------------------------------------------------------------------------ checks
@@ -1000,7 +1031,9 @@ QString SelfTest::opensPopup()
     const QString location = hear(m_a, u"location"_s).value_or(u"no answer"_s);
     if (location != "error 1"_L1) { return u"asking for the location gave \"%1\" instead of a denial"_s.arg(location); }
     m_server.releasePopup(m_a);
-    return waitFor([&]() { return m_hub->popupCount(m_a) == 0; }) ? QString() : u"window.close() did not close the pop-out"_s;
+    if (!waitFor([&]() { return m_hub->popupCount(m_a) == 0; })) { return u"window.close() did not close the pop-out"_s; }
+    const QString problem = keepsSession(m_a);
+    return problem.isEmpty() ? QString() : u"after the pop-out had closed: "_s + problem;
 }
 
 QString SelfTest::countsNotification()
@@ -1391,9 +1424,11 @@ QString SelfTest::rebuildsPage()
 {
     // A page that hangs gets no further by loading again, so "Reload" closes it and opens another in the same breath.
     m_hub->selectService(m_a);
-    for (const bool hasPopup : { false, true })
+    for (int round = 0; round <= Rebuildings; ++round)
     {
+        const bool hasPopup = round > 0;
         if (const QString problem = signIn(m_a); !problem.isEmpty()) { return problem; }
+        m_server.take(m_a, u"popupHad"_s);
         if (hasPopup && ask(m_a, "popup", u"popup"_s) != "opened"_L1) { return u"the pop-out did not open"_s; }
         const QPointer<WebView> old = m_hub->services().view(m_a);
         if (!ask(m_a, "hang", u"hang"_s)) { return u"the page stopped answering"_s; }
@@ -1401,7 +1436,15 @@ QString SelfTest::rebuildsPage()
         m_hub->reload(false);
         const QString problem = comesBack(m_a);
         notePages();
-        if (!problem.isEmpty()) { return problem + (hasPopup ? u", with a pop-out"_s : QString()); }
+        if (!problem.isEmpty())
+        {
+            const std::optional<QString> popup = m_server.take(m_a, u"popupHad"_s);
+            const QString later = keepsSession(m_a);
+            print(u"      the old page had %1, its pop-out %2. The new page has them %3."_s
+                      .arg(namesIn(m_signedIn.value(m_a)), popup ? namesIn(*popup) : hasPopup ? u"did not load"_s : u"was not open"_s,
+                           later.isEmpty() ? u"by now"_s : u"not even after %1 s: "_s.arg(BackMs / 1000) + later));
+            return problem + (hasPopup ? u", in round %1 with a pop-out"_s.arg(round) : QString());
+        }
         if (old) { return u"the page that hangs is still there"_s; }
         if (m_hub->popupCount(m_a) != 0) { return u"the pop-out of the page that hangs is still there"_s; }
     }

@@ -45,6 +45,10 @@ QJsonObject cookie(const QString& name, const QJsonObject& other = {})
     return made;
 }
 
+/** The session cookie of ProfileKeeper. */
+const QString OurAddress = u"https://here.comms-hub.invalid/"_s;
+const QJsonObject Ours = cookie(u"here"_s, { { u"domain"_s, u"here.comms-hub.invalid"_s } });
+
 QString answerWith(const QJsonArray& cookies)
 {
     return QString::fromUtf8(QJsonDocument(QJsonObject { { u"cookies"_s, cookies } }).toJson(QJsonDocument::Compact));
@@ -85,6 +89,7 @@ struct Edge
         bool isMarked = false;                              ///< So is our cookie.
         bool isOpen = false;                                ///< Whether the living pages have the file.
         QJsonArray session;                                 ///< In the memory of the living pages.
+        bool hasOurs = false;                               ///< The session cookie of ProfileKeeper.
         std::set<FakePage*> pages;
         int onTheirWay = 0;
     };
@@ -108,9 +113,11 @@ struct Edge
     bool isAlwaysShut = false;                              ///< Never gets at the file.
     std::optional<CookieFile> sees;                         ///< Instead of what is.
     int writes = 0;
+    int dropsAfterMs = -1;                                  ///< The session, after a page has closed beside others. -1: as it should be.
     QString refused;                                        ///< The name of a cookie that it won't set.
     QString bent;                                           ///< And of one that it sets differently.
     int reads = 0;
+    int looksAtOurs = 0;
     QJsonArray elsewhere;                                   ///< In the default profile, which is nobody's here.
     int marksSet = 0;
 
@@ -231,7 +238,16 @@ void FakePage::devTools(const char16_t* method, const SecretText& parameters, An
             // Seen on Windows: with the file not opened, every sign-in is gone, and still some cookie is there that lasts.
             QJsonArray all = store.isOpen ? store.lasting : QJsonArray { cookie(u"stray"_s, { { u"session"_s, false }, { u"expires"_s, 1.9e9 } }) };
             for (const QJsonValue& one : std::as_const(store.session)) { all.append(one); }
+            if (store.hasOurs) { all.append(Ours); }
             const QString answer = answerWith(all);
+            then(true, toSecret(answer));
+            return;
+        }
+        if (what == u"Network.getCookies"_s)
+        {
+            ++edge.looksAtOurs;
+            if (asked.value(u"urls"_s).toArray() != QJsonArray { OurAddress }) { QFAIL("no other cookie is anybody's business here"); }
+            const QString answer = answerWith(store.hasOurs ? QJsonArray { Ours } : QJsonArray());
             then(true, toSecret(answer));
             return;
         }
@@ -241,12 +257,16 @@ void FakePage::devTools(const char16_t* method, const SecretText& parameters, An
             then(true, u"{}");
             return;
         }
-        if (what == u"Network.deleteCookies"_s)
+        const auto remove = [&store](const QJsonObject& gone)
         {
             for (qsizetype i = store.session.size() - 1; i >= 0; --i)
             {
-                if (isSame(store.session.at(i).toObject(), asked, { u"name"_s, u"domain"_s, u"path"_s, u"partitionKey"_s })) { store.session.removeAt(i); }
+                if (isSame(store.session.at(i).toObject(), gone, { u"name"_s, u"domain"_s, u"path"_s, u"partitionKey"_s })) { store.session.removeAt(i); }
             }
+        };
+        if (what == u"Network.deleteCookies"_s)
+        {
+            remove(asked);
             then(true, u"{}");
             return;
         }
@@ -263,6 +283,11 @@ void FakePage::devTools(const char16_t* method, const SecretText& parameters, An
         {
             if (!isFine) { break; }
             QJsonObject set = one.toObject();
+            if (set.value(u"url"_s) == OurAddress)
+            {
+                store.hasOurs = true;
+                continue;
+            }
             if (set.contains(u"url"_s))
             {
                 if (set.contains(u"domain"_s)) { QFAIL("either an address or a domain"); }
@@ -272,6 +297,7 @@ void FakePage::devTools(const char16_t* method, const SecretText& parameters, An
             set.insert(u"size"_s, 12);
             set.insert(u"session"_s, true);
             if (set.value(u"name"_s) == edge.bent) { set.insert(u"sameSite"_s, u"Lax"_s); }
+            remove(set);
             store.session.append(set);
         }
         then(isFine, isFine ? u"{}" : u"");
@@ -284,8 +310,16 @@ void FakePage::close()
     Edge::Store& store = edge.stores[profile];
     store.pages.erase(this);
     edge.log.append(u"close %1"_s.arg(number));
-    if (!store.pages.empty()) { return; }
+    if (!store.pages.empty())
+    {
+        if (edge.dropsAfterMs < 0) { return; }
+        const auto drop = [&store] { store.session = {}; store.hasOurs = false; };
+        if (edge.dropsAfterMs == 0) { drop(); }
+        else { edge.later.emplace(edge.now + edge.dropsAfterMs, drop); }
+        return;
+    }
     store.session = {};
+    store.hasOurs = false;
     store.isOpen = false;
     store.heldUntil = std::max(store.heldUntil, edge.now + edge.closeMs);
 }
@@ -388,7 +422,7 @@ private slots:
 
     void theNewPageComesBeforeTheOldOneGoes();
     void aCrashedPageWaitsForItsSuccessorButNotForEver();
-    void windowsOfAnAppGoAtOnce();
+    void aWindowOfAnAppIsReadBeforeItGoes();
     void aLostBrowserLeavesNothingBehind();
     void sessionsOutlastALostBrowser_data();
     void sessionsOutlastALostBrowser();
@@ -402,6 +436,12 @@ private slots:
     void onlyTheLastReadingCounts_data();
     void onlyTheLastReadingCounts();
     void anErasingPageIsAlone();
+
+    void aDroppedSessionComesBack_data();
+    void aDroppedSessionComesBack();
+    void whatASiteHasDeletedStaysDeleted();
+    void whatWasForgottenIsNotPutBack();
+    void knowsWhatIsMissing();
 
     void writesTakeASecondAtMost();
     void aSignInIsWrittenSoonAndOnce();
@@ -922,17 +962,20 @@ void TestSignIn::aCrashedPageWaitsForItsSuccessorButNotForEver()
     QCOMPARE(test.edge.log.constLast(), u"close 3"_s);
 }
 
-void TestSignIn::windowsOfAnAppGoAtOnce()
+void TestSignIn::aWindowOfAnAppIsReadBeforeItGoes()
 {
     Fixture test;
-    const quint64 app = test.awake();
+    test.awake();
     const quint64 window = test.open();
-    test.edge.run(1000);
+    test.edge.run(2 * ProfileKeeper::LookAgainMs);
     const int reads = test.edge.reads;
+    const int looks = test.edge.looksAtOurs;
     test.keeper->close(window, End::Closed);
+    QVERIFY(test.pages.at(window)->refuses);
+    test.edge.run(ProfileKeeper::LookAgainMs + 100);
     QCOMPARE(test.edge.log, (QStringList { u"create 2"_s, u"opened 2"_s, u"close 2"_s }));
-    QCOMPARE(test.edge.reads, reads);
-    Q_UNUSED(app)
+    QCOMPARE(test.edge.reads, reads + 1);
+    QCOMPARE(test.edge.looksAtOurs, looks + 3);             // At once, soon and later, and without seeing any other.
 }
 
 void TestSignIn::aLostBrowserLeavesNothingBehind()
@@ -1176,7 +1219,117 @@ void TestSignIn::anErasingPageIsAlone()
     QCOMPARE(test.edge.badLooks, 0);
 }
 
-// ----------------------------------------------------------------------------------------------------- written in good time
+// ---------------------------------------------------------------------------------------------------------- the second look
+
+/** Seen on Windows once: an app that hung, and had a window open, was given a new page. That one had lasting cookies only. */
+void TestSignIn::aDroppedSessionComesBack_data()
+{
+    QTest::addColumn<QString>("what");
+    QTest::addColumn<int>("dropsAfterMs");
+    for (const QString& what : { u"a new page for an app with a window"_s, u"its window closes"_s, u"it closes before its window"_s, u"it sleeps"_s })
+    {
+        for (const int ms : { 0, 30, 500 }) { QTest::addRow("%s, %d ms", qPrintable(what), ms) << what << ms; }
+    }
+}
+
+void TestSignIn::aDroppedSessionComesBack()
+{
+    QFETCH(QString, what);
+    QFETCH(int, dropsAfterMs);
+    Fixture test;
+    const quint64 app = test.awake();
+    const quint64 window = test.open();
+    test.edge.run(1000);
+    Edge::Store& store = test.edge.stores[Fixture::Name];
+    store.session = { cookie(u"key"_s), cookie(u"key"_s, { { u"partitionKey"_s, QJsonObject { { u"topLevelSite"_s, u"https://example.com"_s } } } }) };
+    test.edge.dropsAfterMs = dropsAfterMs;
+    test.edge.log.clear();
+    const QStringList all { u"key"_s, u"key"_s };
+
+    if (what == u"a new page for an app with a window"_s)
+    {
+        test.open();
+        test.keeper->close(app, End::Closed);
+        test.edge.run(10);
+        test.keeper->close(window, End::Closed);
+        test.edge.run(200);
+        QCOMPARE(test.edge.log, (QStringList { u"create 3"_s, u"close 1"_s, u"close 2"_s, u"opened 3"_s }));
+        if (dropsAfterMs == 0) { QCOMPARE(test.session(), all); }
+    }
+    else if (what == u"its window closes"_s) { test.keeper->close(window, End::Closed); }
+    else if (what == u"it closes before its window"_s) { test.keeper->close(app, End::Closed); }
+    else
+    {
+        test.keeper->close(app, End::Closed);
+        test.edge.run(10);
+        test.keeper->close(window, End::Closed);
+        test.edge.run(10'000);
+        QCOMPARE(test.edge.log, (QStringList { u"close 1"_s, u"close 2"_s }));
+        test.open();
+    }
+    test.edge.run(dropsAfterMs < ProfileKeeper::LookSoonMs ? 150 : 1500);
+    QCOMPARE(test.session(), all);
+    QCOMPARE(store.session.at(1).toObject().value(u"partitionKey"_s).toObject().value(u"topLevelSite"_s), u"https://example.com"_s);
+    QVERIFY(store.hasOurs);
+}
+
+void TestSignIn::whatASiteHasDeletedStaysDeleted()
+{
+    for (const int dropsAfterMs : { -1, 100 })
+    {
+        Fixture test;
+        test.awake();
+        const quint64 window = test.open();
+        test.edge.run(1000);
+        QJsonArray& session = test.edge.stores[Fixture::Name].session;
+        session = { cookie(u"key"_s), cookie(u"other"_s) };
+        test.edge.dropsAfterMs = dropsAfterMs;
+        session.removeFirst();                              // It signs out, and its window closes.
+        test.keeper->close(window, End::Closed);
+        test.edge.run(50);
+        if (dropsAfterMs < 0) { session.removeFirst(); }    // Everything has gone right after it was read, but not by Edge.
+        test.edge.run(2000);
+        QCOMPARE(test.session(), dropsAfterMs < 0 ? QStringList() : QStringList { u"other"_s });
+    }
+}
+
+void TestSignIn::whatWasForgottenIsNotPutBack()
+{
+    Fixture test;
+    test.awake();
+    const quint64 window = test.open();
+    test.edge.run(1000);
+    test.edge.stores[Fixture::Name].session = { cookie(u"key"_s) };
+    test.edge.dropsAfterMs = 100;
+    test.keeper->close(window, End::Closed);
+    test.edge.run(50);
+    test.keeper->forget(Fixture::Name);
+    test.edge.run(5000);
+    QCOMPARE(test.session(), QStringList());
+}
+
+void TestSignIn::knowsWhatIsMissing()
+{
+    const QJsonObject frame { { u"partitionKey"_s, QJsonObject { { u"topLevelSite"_s, u"https://example.com"_s } } } };
+    const auto from = [](const QJsonArray& cookies) { return *SessionCookies::from(toSecret(answerWith(cookies))); };
+    const SessionCookies before = from({ cookie(u"a"_s), cookie(u"a"_s, frame), cookie(u"b"_s), Ours });
+    QCOMPARE(before.count(), std::size_t(3));
+    QVERIFY(before.hasOurs());
+    QVERIFY2(SessionCookies::from(before.answer())->hasOurs(), "the vault keeps it as such an answer");
+    const QJsonArray set = QJsonDocument::fromJson(toQt(before.toSet()).toUtf8()).object().value(u"cookies"_s).toArray();
+    QCOMPARE(set.size(), 4);
+    QVERIFY2(set.last().toObject().value(u"url"_s) == OurAddress, "when it is there, so are the others");
+    // One that has got another value meanwhile is not missing.
+    SessionCookies now = from({ cookie(u"a"_s, { { u"value"_s, u"new"_s } }) });
+    QVERIFY(!now.hasOurs());
+    const SessionCookies missing = before.missingIn(now);
+    QCOMPARE(missing.answer(), from({ cookie(u"a"_s, frame), cookie(u"b"_s) }).answer());
+    now.add(missing);
+    QCOMPARE(now.count(), std::size_t(3));
+    QVERIFY(before.missingIn(now).isEmpty());
+}
+
+// ------------------------------------------------------------------------------------------------------- written in good time
 
 void TestSignIn::writesTakeASecondAtMost()
 {
@@ -1368,6 +1521,7 @@ void TestSignIn::holdsWhateverHappens()
     QCOMPARE_GT(sum.served, 3 * count);
     QCOMPARE_GT(sum.restored, count / 10);
     QCOMPARE_GT(sum.missed, count / 10);
+    QCOMPARE_GT(sum.dropped, count / 40);
     QCOMPARE_LT(sum.helpless, sum.served / 20);
 }
 
@@ -1427,6 +1581,38 @@ void TestSignIn::holdsInTheseCasesToo_data()
     add("a page that a slow Edge makes for the old browser",
         { { FileIsBarred, 1, 0, 0 }, { Open, 0, 0, 100 }, { SignIn, 0, 0, 0 }, { MoveToNewEdge, 0, 0, 1'000 }, { Open, 0, 0, 0 },
           { AnswersTake, 1, 9'900, 100 }, { MoveToNewEdge, 0, 0, 0 }, { Open, 0, 0, 53'493 } });
+
+    add("Edge drops the session as one of two pages closes",
+        { { Open, 0, 0, 0 }, { SharedPagesDrop, 1, 0, 0 }, { Open, 1, 0, 152 }, { SignIn, 1, 0, 0 }, { Leave, 0, 0, 0 } });
+    add("a little after a second page was made", { { Open, 0, 0, 100 }, { SignIn, 0, 0, 0 }, { SharedPagesDrop, 2, 300, 1 }, { Open, 1, 0, 0 } });
+    add("as a page goes that nobody wanted any more",
+        { { Open, 0, 0, 100 }, { SignIn, 0, 0, 0 }, { SharedPagesDrop, 1, 0, 0 }, { Open, 1, 0, 0 }, { Leave, 1, 0, 0 } });
+    add("before the last page has crashed, and nobody was there to notice",
+        { { SharedPagesDrop, 1, 30, 0 }, { Open, 0, 0, 100 }, { SignIn, 0, 0, 0 }, { Crash, 0, 0, 0 }, { Open, 0, 0, 0 }, { Crash, 0, 0, 5'000 },
+          { Open, 0, 0, 0 } });
+    add("before there was anything in it",
+        { { SharedPagesDrop, 1, 30, 0 }, { Open, 0, 0, 100 }, { Leave, 0, 0, 0 }, { Open, 0, 0, 100 }, { SignIn, 0, 0, 0 }, { Crash, 0, 0, 1'000 },
+          { Open, 0, 0, 0 } });
+    add("as the next page is made for one that has crashed",
+        { { SharedPagesDrop, 2, 0, 0 }, { Open, 0, 0, 100 }, { SignIn, 0, 0, 0 }, { Crash, 0, 0, 1 }, { Open, 0, 0, 0 } });
+    add("a slow Edge has not taken ours when the page goes, and its site still does something",
+        { { AnswersTake, 1, 9'900, 0 }, { OpenElsewhere, 3, 0, 100 }, { AnswersTake, 1, 5, 0 }, { ChangeSession, 1, 2, 0 }, { Leave, 3, 0, 5 },
+          { ChangeSession, 1, 2, 0 } });
+    add("signed in, and nobody has the page that comes in the place of the old one",
+        { { Open, 0, 0, 100 }, { AnswersTake, 0, 2'900, 0 }, { SignIn, 0, 0, 0 }, { LeaveSignIn, 0, 0, 0 }, { Leave, 0, 0, 0 }, { Open, 0, 0, 7'742 },
+          { BrowserEnds, 0, 300, 0 } });
+    add("found missing by two at once, and its site has signed in again",
+        { { Open, 1, 0, 0 }, { SharedPagesDrop, 1, 900, 0 }, { Open, 0, 0, 100 }, { SignIn, 1, 0, 100 }, { Leave, 1, 0, 492 },
+          { AnswersTake, 0, 150, 521 }, { Open, 1, 0, 400 }, { SignIn, 1, 0, 0 } });
+    add("nobody wants the page any more that waits for a slow Edge, and another browser does",
+        { { Open, 0, 0, 100 }, { SignIn, 0, 0, 0 }, { AnswersTake, 1, 9'900, 0 }, { Leave, 0, 0, 0 }, { Open, 0, 0, 100 }, { Leave, 0, 0, 0 },
+          { OpenElsewhere, 0, 0, 116'795 } });
+    add("the last page goes as the next one is made, and Edge drops the session a little later",
+        { { ComingPagesHold, 1, 0, 0 }, { SharedPagesDrop, 1, 300, 0 }, { Open, 0, 0, 100 }, { SignIn, 0, 0, 10 }, { Leave, 0, 0, 0 }, { Open, 0, 0, 0 },
+          { Leave, 0, 0, 10 }, { Open, 0, 0, 0 } });
+    add("dropped again while they are given back",
+        { { Open, 1, 0, 0 }, { Open, 0, 0, 288 }, { SignIn, 0, 0, 0 }, { Open, 2, 0, 0 }, { SharedPagesDrop, 1, 0, 100 }, { Leave, 2, 0, 7 },
+          { Leave, 1, 0, 0 } });
 }
 
 void TestSignIn::holdsInTheseCasesToo()

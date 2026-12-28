@@ -1,16 +1,19 @@
 name: Windows lab
 
-# By hand only, for what nobody can find out without a real Windows. One of three things:
+# By hand only, for what nobody can find out without a real Windows. One of four things:
 # The real Edge is asked what its documentation leaves open. That checks nothing, and its log is the result. The questions, and
 # how to read the lines, are at the top of tests/lab/webview2_lab.cpp.
 # With "self-test" the program is built instead, and only its self-test runs: ten minutes in place of half an hour.
 # Or some groups of the desktop test run with the program of this branch, in about a quarter of an hour. Their names are in
 # Test::groups() in tests/windows/desktop_test.cpp, how to read the lines is at its top, and small pictures are in the log.
+# Or Windows and Edge are asked how safe the sign-ins are, on the disk ("disk") and from other programs ("access"), and which protections
+# the finished program gets ("hardening"). That checks nothing either. The questions are at the top of tests/lab/disk_lab.cpp and its
+# neighbours, how to read the lines at the top of tests/lab/Lab.h. It fails only if a question could not be asked.
 on:
   workflow_dispatch:
     inputs:
       questions:
-        description: Letters of the questions, A to K, or "all" (19 minutes). F to J take 7, K takes 4. Or "self-test"
+        description: Letters of the questions, A to L, or "all" (19 minutes). F to J take 7, K takes 4, L takes 5 and is best asked alone. Or "self-test"
         type: string
         default: FGHIJ
       desktop:
@@ -21,6 +24,11 @@ on:
         description: Build with /CETCOMPAT (COMMSHUB_CET), which has to be tried here before it is shipped
         type: boolean
         default: false
+      security:
+        description: Instead of both, the security questions. "disk" takes about 15 minutes, "access" 10, "hardening" 10, "all" up to 35
+        type: choice
+        options: ["no", disk, access, hardening, all]
+        default: "no"
 
 permissions:
   contents: read
@@ -31,9 +39,12 @@ concurrency:
 
 jobs:
   lab:
-    name: ${{ inputs.desktop && 'Desktop test' || 'WebView2 lab' }}
+    name: ${{ inputs.security != 'no' && 'Security lab' || inputs.desktop && 'Desktop test' || 'WebView2 lab' }}
     runs-on: windows-2025
     timeout-minutes: 40
+    env:
+      WHAT: ${{ inputs.security != 'no' && 'security' || inputs.desktop && 'desktop' || inputs.questions == 'self-test' && 'self-test' || 'lab' }}
+      NEEDS_STAGE: ${{ inputs.security == 'no' && inputs.desktop != '' || inputs.security == 'hardening' || inputs.security == 'all' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -45,8 +56,12 @@ jobs:
           QUESTIONS: ${{ inputs.questions }}
           DESKTOP: ${{ inputs.desktop }}
         run: |
+          if [ "$WHAT" = security ]; then
+            if [ -n "$DESKTOP" ]; then echo "::error::Either the desktop test or the security questions"; exit 1; fi
+            exit 0
+          fi
           if [ -z "$DESKTOP" ]; then
-            if ! [[ "$QUESTIONS" =~ ^([A-Ka-k]+|all|self-test)$ ]]; then echo "::error::Letters from A to K, \"all\" or \"self-test\""; exit 1; fi
+            if ! [[ "$QUESTIONS" =~ ^([A-La-l]+|all|self-test)$ ]]; then echo "::error::Letters from A to L, \"all\" or \"self-test\""; exit 1; fi
             exit 0
           fi
           known=$(grep -oE '\{ "[a-z-]+", &Test::' tests/windows/desktop_test.cpp | cut -d'"' -f2)
@@ -73,8 +88,11 @@ jobs:
       - name: Build only what is asked for
         shell: pwsh
         env:
-          TARGETS: ${{ inputs.desktop && 'comms-hub desktop-test tst_ui_window_home' || inputs.questions == 'self-test' && 'comms-hub' || 'webview2_lab' }}
-          CET: ${{ inputs.cet && 'ON' || 'OFF' }}
+          TARGETS: ${{ inputs.security == 'all' && 'disk_lab access_lab hardening_lab comms-hub' || inputs.security == 'hardening' && 'hardening_lab comms-hub'
+            || inputs.security != 'no' && format('{0}_lab', inputs.security) || inputs.desktop && 'comms-hub desktop-test tst_ui_window_home'
+            || inputs.questions == 'self-test' && 'comms-hub' || 'webview2_lab' }}
+          # The app is not built with this yet. Whether it can be is one of the questions of "hardening".
+          CET: ${{ (inputs.cet || inputs.security == 'hardening' || inputs.security == 'all') && 'ON' || 'OFF' }}
         run: |
           $qt = $env:QT_FOLDER
           cmake -G Ninja -S . -B build -DCMAKE_CXX_COMPILER=cl -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=$qt" "-DCOMMSHUB_WEBVIEW2_SDK=$env:RUNNER_TEMP/webview2" "-DCOMMSHUB_CET=$env:CET"
@@ -84,7 +102,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           "$qt/bin" | Out-File -Append $env:GITHUB_PATH
       - name: Self-test
-        if: ${{ !inputs.desktop && inputs.questions == 'self-test' }}
+        if: env.WHAT == 'self-test'
         timeout-minutes: 18
         shell: pwsh
         run: |
@@ -101,21 +119,15 @@ jobs:
           if (-not $ended -or $p.ExitCode -ne 0) { exit 1 }
       # It ends by itself after 19 minutes at the latest. Exit code 2: something hung, but everything else was measured.
       - name: Run the lab
-        if: ${{ !inputs.desktop && inputs.questions != 'self-test' }}
+        if: env.WHAT == 'lab'
         timeout-minutes: 21
         shell: pwsh
         env:
           QUESTIONS: ${{ inputs.questions }}
         run: build/webview2_lab.exe $env:QUESTIONS
-      - name: Edge processes left behind
-        if: ${{ !cancelled() && !inputs.desktop }}
-        shell: pwsh
-        run: |
-          $left = @(Get-CimInstance Win32_Process -Filter "Name = 'msedgewebview2.exe'" | Where-Object CommandLine -like "*webview2-lab-*")
-          "$($left.Count) left"
       # As users get it: the same files, and the runtime that they have.
       - name: Stage the program, and the WebView2 runtime
-        if: ${{ inputs.desktop }}
+        if: env.NEEDS_STAGE == 'true'
         shell: pwsh
         timeout-minutes: 10
         run: |
@@ -123,8 +135,42 @@ jobs:
           $crt = Get-ChildItem "$env:VCToolsRedistDir/x64" -Directory -Filter "Microsoft.VC*.CRT" | Select-Object -First 1
           python packaging/windows/stage.py build/comms-hub.exe $env:QT_FOLDER "$env:RUNNER_TEMP/webview2" stage uninstall-files.nsh $crt.FullName
           packaging/windows/webview2-runtime.ps1
+      # One after the other, because they share a folder. They end by themselves after 12, 8 and 5 minutes at the latest.
+      # The machine comes with its virus scanner switched off. On the PCs of users it is on, and most of what files cost is its work.
+      - name: Ask the security questions
+        if: env.WHAT == 'security'
+        timeout-minutes: 28
+        shell: pwsh
+        env:
+          SECURITY: ${{ inputs.security }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          packaging/windows/webview2-runtime.ps1
+          try {
+            Set-MpPreference -DisableRealtimeMonitoring $false
+            Remove-MpPreference -ExclusionPath 'C:\', 'D:\'
+            Start-Sleep 5
+            "Virus scanner on: $((Get-MpComputerStatus).RealTimeProtectionEnabled), leaves out: $((Get-MpPreference).ExclusionPath -join ' ')"
+          } catch { "Virus scanner: not known, $_" }
+          $failed = 0
+          foreach ($one in $(if ($env:SECURITY -eq 'all') { 'disk', 'access', 'hardening' } else { $env:SECURITY })) {
+            $folder = 'build'
+            if ($one -eq 'hardening') { Copy-Item build/hardening_lab.exe stage; $folder = 'stage' } # It looks at the program beside it.
+            "======== $one"
+            $global:LASTEXITCODE = 1
+            try { & "$folder/${one}_lab.exe" } catch { "$_" }
+            "code $LASTEXITCODE"
+            if ($LASTEXITCODE) { $failed++ }
+          }
+          exit $failed
+      - name: Edge processes left behind
+        if: ${{ !cancelled() && env.WHAT != 'desktop' }}
+        shell: pwsh
+        run: |
+          $left = @(Get-CimInstance Win32_Process -Filter "Name = 'msedgewebview2.exe'" | Where-Object CommandLine -like "*webview2-lab-*")
+          "$($left.Count) left"
       - name: Run the desktop test
-        if: ${{ inputs.desktop }}
+        if: env.WHAT == 'desktop'
         timeout-minutes: 18
         shell: pwsh
         env:
@@ -135,7 +181,7 @@ jobs:
           build/desktop-test.exe stage/comms-hub.exe pictures --yes --screen 1920x1080 --pictures-in-log @only
       # ctest runs the test programs without a desktop. This one knows more with one: what only Windows does to a window.
       - name: Windows and their places, on the desktop
-        if: ${{ !cancelled() && inputs.desktop }}
+        if: ${{ !cancelled() && env.WHAT == 'desktop' }}
         timeout-minutes: 5
         shell: pwsh
         run: |
@@ -146,7 +192,7 @@ jobs:
           Get-Content window-home.txt
           if (-not $ended -or $p.ExitCode -ne 0) { exit 1 }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() && inputs.desktop }}
+        if: ${{ !cancelled() && env.WHAT == 'desktop' }}
         with:
           name: desktop-pictures
           path: pictures

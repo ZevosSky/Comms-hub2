@@ -57,6 +57,7 @@ constexpr qint64 MaxMarksBytes = 64 * 1024;
  * default profile of the browser, and say nothing about it: the list is empty, and what is set ends up there.
  */
 constexpr auto ReadCookies = u"Network.getAllCookies";
+constexpr auto FindCookies = u"Network.getCookies";
 constexpr auto SetCookies = u"Network.setCookies";
 constexpr auto DeleteCookies = u"Network.deleteCookies";
 /** Edge writes all cookies out after it has deleted some, also when there were none to delete. No address ends in "invalid". */
@@ -167,13 +168,13 @@ void ProfileKeeper::close(quint64 id, End end)
         {
             return other.id != id && other.state == State::InUse && !other.lost && other.browser == page->browser;
         });
-        if (page->lost || !isLast || page->purpose == Purpose::Erasing)
+        if (page->lost || page->purpose == Purpose::Erasing)
         {
             closeFirst(profile, [id](const Page& one) { return one.id == id; });
         }
         else
         {
-            const bool waits = end == End::Crashed && !page->isForgotten;
+            const bool waits = end == End::Crashed && isLast && !page->isForgotten;
             page->state = waits ? State::Crashed : State::Leaving;
             const auto held = page->page;
             held->refuseAll();
@@ -193,7 +194,7 @@ void ProfileKeeper::close(quint64 id, End end)
 
 void ProfileKeeper::forget(const QString& profile)
 {
-    m_vault.drop(profile);
+    drop(profile);
     Profile& known = m_profiles[profile];
     for (Page& page : known.pages) { page.isForgotten = true; }
     // Also when the page is gone that it was asked for beside: Edge may have kept the profile for it.
@@ -208,7 +209,7 @@ void ProfileKeeper::forget(const QString& profile)
 void ProfileKeeper::emptied(const QString& profile)
 {
     m_marks.remove(profile);
-    m_vault.drop(profile);
+    drop(profile);
 }
 
 void ProfileKeeper::lost(const void* browser)
@@ -248,6 +249,15 @@ void ProfileKeeper::letCrashedGo()
 bool ProfileKeeper::hasPage(const QString& name, const void* browser) const
 {
     return std::ranges::any_of(m_profiles.at(name).pages, [browser](const Page& page) { return !page.lost && page.browser == browser; });
+}
+
+const ProfileKeeper::Page* ProfileKeeper::oldPage(const Profile& profile, const void* browser)
+{
+    const auto found = std::ranges::find_if(profile.pages, [browser](const Page& page)
+    {
+        return page.state != State::InUse && !page.lost && page.browser == browser;
+    });
+    return found == profile.pages.end() ? nullptr : &*found;
 }
 
 bool ProfileKeeper::closeFirst(Profile& profile, const std::function<bool(const Page& page)>& which)
@@ -312,6 +322,9 @@ void ProfileKeeper::serve(const QString& name)
     profile.asked[step] = { opening.browser, opening.askedAt,
                             std::ranges::any_of(profile.pages, isForgotten) || std::ranges::any_of(profile.asked, hasForgotten) };
     const auto create = wish.create;
+    // Should Edge drop them while it makes the page.
+    const auto other = wish.purpose == Purpose::Page ? anyPage(name, wish.browser) : nullptr;
+    if (other) { read(name, other.get(), [](bool) {}); }
     create([this, alive = std::weak_ptr<int>(m_alive), name, browser = opening.browser, step](long result, const std::shared_ptr<KeptPage>& page)
     {
         if (!alive.expired()) { created(name, browser, step, result, page); }
@@ -365,7 +378,8 @@ void ProfileKeeper::created(const QString& name, const void* browser, quint64 st
     if (!opening)
     {
         profile.notBefore = m_world.now() + UnusedMs;
-        if (page) { page->close(); }
+        if (page && hasPage(name, browser)) { closeUnused(name, page, browser, !asked.empty() && asked.mapped().isForgotten); }
+        else if (page) { page->close(); }
         return;
     }
     if (result < 0 || !page)
@@ -381,12 +395,8 @@ void ProfileKeeper::created(const QString& name, const void* browser, quint64 st
     const bool isShared = hasPage(name, opening->browser); // Now, not when it was asked for: the other one may have gone since.
     opening->isShared = isShared;
     opening->isForgotten = !asked.empty() && asked.mapped().isForgotten;
-    // New before old. Also those that are being read: the new one shares what they had.
-    const auto isWaitingForThis = [browser = opening->browser](const Page& old) { return old.state != State::InUse && old.browser == browser; };
-    const bool isWanted = !profile.wishes.empty() && profile.wishes.front().wish.browser == opening->browser;
-    while (isWanted && closeFirst(profile, isWaitingForThis)) {}
-    if (!current(name, step)) { return; }
-    if (isShared || !isWanted) { ready(name); }
+    if (isShared) { change(name); }
+    else if (profile.wishes.empty() || profile.wishes.front().wish.browser != opening->browser) { ready(name); }
     else if (m_marks.contains(name)) { knock(name); }
     else
     {
@@ -523,26 +533,7 @@ void ProfileKeeper::restore(const QString& name)
     const quint64 step = nextStep(opening);
     later(RestoreMs, [this, name, step] { if (current(name, step)) { ready(name); } });
     const auto page = opening.page;
-    page->devTools(SetCookies, cookies->toSet(), [this, name, step, cookies](bool ok, Text)
-    {
-        // Edge refuses all of them because of one.
-        if (ok) { compare(name, step, cookies); }
-        else { restoreEach(name, step, cookies); }
-    });
-}
-
-/** All at once, for waiting for each answer could take longer than there is time. */
-void ProfileKeeper::restoreEach(const QString& name, quint64 step, const std::shared_ptr<const SessionCookies>& cookies)
-{
-    const Opening* const opening = current(name, step);
-    if (!opening) { return; }
-    const auto page = opening->page;
-    const auto missing = std::make_shared<std::size_t>(cookies->count());
-    for (std::size_t index = 0; index < cookies->count(); ++index)
-    {
-        page->devTools(SetCookies, cookies->toSet(index),
-                       [this, name, step, cookies, missing](bool, Text) { if (--*missing == 0) { compare(name, step, cookies); } });
-    }
+    give(page.get(), cookies, [this, name, step] { return current(name, step) != nullptr; }, [this, name, step, cookies] { compare(name, step, cookies); });
 }
 
 void ProfileKeeper::compare(const QString& name, quint64 step, const std::shared_ptr<const SessionCookies>& cookies)
@@ -570,6 +561,66 @@ void ProfileKeeper::compare(const QString& name, quint64 step, const std::shared
     });
 }
 
+/**
+ * New before old: the page is there, so those can go that nobody has any more. Also those that are being read, for the new one shares
+ * what they had. They are read once more, for they have run until now.
+ */
+void ProfileKeeper::change(const QString& name)
+{
+    Profile& profile = m_profiles[name];
+    Opening& opening = *profile.opening;
+    opening.stage = Stage::Changing;
+    const quint64 step = nextStep(opening);
+    const Wish* const wish = profile.wishes.empty() ? nullptr : &profile.wishes.front().wish;
+    if (!wish || wish->browser != opening.browser)
+    {
+        ready(name);
+        return;
+    }
+    const Page* const old = oldPage(profile, opening.browser);
+    if (!old || wish->purpose == Purpose::Erasing || opening.isForgotten)
+    {
+        changed(name);
+        return;
+    }
+    const auto goOn = [this, name, step] { if (current(name, step)) { changed(name); } };
+    later(ChangeMs, goOn);
+    // One whose process has crashed may not answer.
+    const auto page = old->state == State::Crashed ? opening.page : old->page;
+    // From inside an answer, Edge would close them only after THE SECOND LOOK.
+    read(name, page.get(), [this, goOn](bool) { later(0, goOn); });
+}
+
+void ProfileKeeper::changed(const QString& name)
+{
+    Profile& profile = m_profiles[name];
+    const quint64 step = nextStep(*profile.opening);
+    const void* const browser = profile.opening->browser;
+    while (closeFirst(profile, [browser](const Page& old) { return old.state != State::InUse && old.browser == browser; })) {}
+    if (!current(name, step)) { return; }
+    const std::deque<Named>& wishes = profile.wishes;
+    if (profile.opening->isForgotten || wishes.empty() || wishes.front().wish.purpose == Purpose::Erasing)
+    {
+        ready(name);
+        return;
+    }
+    lookAgain(name, browser);
+    const auto goOn = [this, name, step] { if (current(name, step)) { ready(name); } };
+    later(ChangeMs, goOn);
+    const auto page = profile.opening->page;
+    lookAfter(name, page.get(), goOn);
+}
+
+/** Like any other page that closes beside others. They may even have gone meanwhile, and then what they had is in here alone. */
+void ProfileKeeper::closeUnused(const QString& name, const std::shared_ptr<KeptPage>& page, const void* browser, bool isForgotten)
+{
+    Page unused { .id = ++m_last, .page = page, .browser = browser, .state = State::Leaving, .madeAt = m_world.now() };
+    unused.isForgotten = isForgotten;
+    m_profiles[name].pages.push_back(std::move(unused));
+    page->refuseAll();
+    settleSoon(name);
+}
+
 /** The page is as it should be. */
 void ProfileKeeper::ready(const QString& name)
 {
@@ -577,6 +628,11 @@ void ProfileKeeper::ready(const QString& name)
     Opening& opening = *profile.opening;
     const bool isWanted = !profile.wishes.empty() && profile.wishes.front().wish.browser == opening.browser;
     const bool isShared = hasPage(name, opening.browser);
+    if (isWanted && oldPage(profile, opening.browser))
+    {
+        change(name);                                       // Somebody has left one meanwhile.
+        return;
+    }
     if (isWanted && opening.isForgotten && !isShared && opening.renewals < MaxRenewals && opening.waited < RetryUntilMs)
     {
         ++opening.renewals;
@@ -587,7 +643,8 @@ void ProfileKeeper::ready(const QString& name)
     if (!isWanted)
     {
         profile.notBefore = m_world.now() + UnusedMs;
-        opened.page->close();
+        if (opened.isShared) { closeUnused(name, opened.page, opened.browser, opened.isForgotten); }
+        else { opened.page->close(); }
         settle(name);
         return;
     }
@@ -599,7 +656,18 @@ void ProfileKeeper::ready(const QString& name)
     profile.pages.push_back(std::move(page));
     if (first.wish.purpose == Purpose::Page)
     {
-        if (!opened.isShared) { m_vault.drop(name); }       // It has them now.
+        if (!opened.isShared)
+        {
+            // It has them now. They stay in here for a moment, should Edge still drop them for a page that went as this one was made.
+            if (profile.keptAt)
+            {
+                profile.keptAt = m_world.now();
+                profile.keptFrom = opened.browser;
+                later(FreshMs, [this, name, at = profile.keptAt] { if (m_profiles[name].keptAt == at) { drop(name); } });
+            }
+            opened.page->devTools(SetCookies, SessionCookies::ours().toSet(), [](bool, Text) {});
+            lookAgain(name, opened.browser);
+        }
         copyAgain(name, first.id);
     }
     first.wish.create = nullptr;
@@ -619,44 +687,71 @@ void ProfileKeeper::settleSoon(const QString& name)
 void ProfileKeeper::settle(const QString& name)
 {
     Profile& profile = m_profiles[name];
+    const std::optional<Opening>& opening = profile.opening;
+    const bool isWanted = opening && !profile.wishes.empty() && profile.wishes.front().wish.browser == opening->browser;
+    if (opening && opening->stage == Stage::Changing && !isWanted)
+    {
+        ready(name);                                        // Its answers are for nobody now.
+        return;
+    }
     const auto mayGo = [&profile](const Page& page)
     {
         return page.state == State::Leaving
-            && std::ranges::none_of(profile.wishes, [&page](const Named& one) { return one.wish.browser == page.browser; });
+            && std::ranges::none_of(profile.wishes, [&page](const Named& one) { return one.wish.browser == page.browser; })
+            && std::ranges::none_of(profile.pages, [&page](const Page& one) { return one.state == State::Reading && one.browser == page.browser; });
     };
     // Also when somebody waits: the next one is not to go on with it.
-    while (closeFirst(profile, [](const Page& page) { return page.state != State::InUse && page.isForgotten; })) { m_vault.drop(name); }
+    while (closeFirst(profile, [](const Page& page) { return page.state != State::InUse && page.isForgotten; })) { drop(name); }
     serve(name);
     const auto last = std::ranges::find_if(profile.pages, mayGo);
     if (last == profile.pages.end()) { return; }
 
     last->state = State::Reading;
     last->reading = ++m_last;
-    m_vault.drop(name); // The page may have been read before, and has run since.
+    if (!isFresh(name, last->browser)) { drop(name); }      // The page may have been read before, and has run since.
     const auto page = last->page;
     const quint64 reading = last->reading;
-    later(ReadMs, [this, name, reading] { haveRead(name, reading, false, {}); });
-    page->devTools(ReadCookies, NoParameters, [this, name, reading](bool ok, Text answer) { haveRead(name, reading, ok, answer); });
+    later(ReadMs, [this, name, reading] { haveRead(name, reading, false, true); });
+    read(name, page.get(), [this, name, reading](bool ok) { haveRead(name, reading, ok, false); });
 }
 
-void ProfileKeeper::haveRead(const QString& name, quint64 reading, bool ok, std::u16string_view answer)
+void ProfileKeeper::haveRead(const QString& name, quint64 reading, bool ok, bool isLate)
 {
     Profile& profile = m_profiles[name];
     const auto isThis = [reading](const Page& page) { return page.reading == reading && page.state == State::Reading; };
     const auto page = std::ranges::find_if(profile.pages, isThis);
     if (page == profile.pages.end()) { return; }
-    if (ok)
-    {
-        if (const auto cookies = SessionCookies::from(answer)) { m_vault.put(name, *cookies); }
-    }
-    HUB_NOTE(name) << (ok ? "read" : "not read");
-    // Somebody may have come meanwhile. Then it stays until the new page is there.
-    const bool isAwaited = std::ranges::any_of(profile.wishes, [&](const Named& one) { return one.wish.browser == page->browser; });
-    if (isAwaited) { page->state = State::Leaving; }
-    else { closeFirst(profile, isThis); }
+    page->reading = 0;                                      // Only once.
+    const quint64 id = page->id;
+    HUB_NOTE(name) << (ok ? "read" : "not read") << id;
+    const bool isLast = std::ranges::none_of(profile.pages, [&page](const Page& one) { return one.state == State::InUse && one.browser == page->browser; });
+    if (!ok && (isLast || !isFresh(name, page->browser))) { drop(name); }
     // The next page, in another browser, may be getting older ones at this moment.
     if (ok && profile.opening && profile.opening->stage == Stage::Restoring) { restore(name); }
-    settle(name);
+    // From inside an answer, Edge would close it only after THE SECOND LOOK.
+    later(0, [this, name, id, isForAll = ok || isLate]
+    {
+        Profile& known = m_profiles[name];
+        const auto isRead = [id](const Page& one) { return one.id == id && one.state == State::Reading; };
+        const auto done = std::ranges::find_if(known.pages, isRead);
+        if (done == known.pages.end()) { return; }
+        const void* const browser = done->browser;
+        // Somebody may have come meanwhile. Then it stays until the new page is there.
+        const bool isAwaited = std::ranges::any_of(known.wishes, [browser](const Named& one) { return one.wish.browser == browser; });
+        if (isAwaited) { done->state = State::Leaving; }
+        else
+        {
+            // What one has, all have. And when Edge does not answer one of them, it does not answer the next one either.
+            const auto isDone = [&](const Page& one)
+            {
+                return isRead(one) || (isForAll && one.browser == browser && (one.state == State::Leaving || one.state == State::Reading));
+            };
+            while (closeFirst(known, isDone)) {}
+            lookAfterOthers(name, browser);
+            lookAgain(name, browser);
+        }
+        settle(name);
+    });
 }
 
 /** For the next page, should the browser end before this one closes. */
@@ -670,13 +765,7 @@ void ProfileKeeper::copy(const QString& name)
     const auto page = std::ranges::find_if(pages, isOpen);
     if (page == pages.end()) { return; }
     const auto held = page->page;
-    held->devTools(ReadCookies, NoParameters, [this, name, isOpen, id = page->id](bool ok, Text answer)
-    {
-        // Once it closes, only the reading for that counts.
-        const bool isStillOpen = std::ranges::any_of(m_profiles[name].pages, [&](const Page& one) { return one.id == id && isOpen(one); });
-        if (!ok || !isStillOpen) { return; }
-        if (const auto cookies = SessionCookies::from(answer)) { m_vault.put(name, *cookies); }
-    });
+    read(name, held.get(), [](bool) {});
 }
 
 void ProfileKeeper::copyAgain(const QString& name, quint64 id)
@@ -690,13 +779,142 @@ void ProfileKeeper::copyAgain(const QString& name, quint64 id)
     });
 }
 
+// ---------------------------------------------------------------------------------------------------------- the second look
+
+/** Gives them to the page, all at once. */
+void ProfileKeeper::give(KeptPage* page, const std::shared_ptr<const SessionCookies>& cookies, const std::function<bool()>& mayGoOn,
+                         const std::function<void()>& then)
+{
+    page->devTools(SetCookies, cookies->toSet(), [page, cookies, mayGoOn, then](bool ok, Text)
+    {
+        if (ok || cookies->isEmpty() || !mayGoOn())
+        {
+            then();
+            return;
+        }
+        // Edge refuses all of them because of one. Waiting for each answer could take longer than there is time.
+        const auto missing = std::make_shared<std::size_t>(cookies->count() + (cookies->hasOurs() ? 1 : 0));
+        const auto done = [missing, then](bool, Text) { if (--*missing == 0) { then(); } };
+        for (std::size_t index = 0; index < cookies->count(); ++index) { page->devTools(SetCookies, cookies->toSet(index), done); }
+        if (cookies->hasOurs()) { page->devTools(SetCookies, SessionCookies::ours().toSet(), done); }
+    });
+}
+
+bool ProfileKeeper::isFresh(const QString& name, const void* browser) const
+{
+    const Profile& profile = m_profiles.at(name);
+    return profile.keptAt && profile.keptFrom == browser && m_world.now() - *profile.keptAt <= FreshMs;
+}
+
+void ProfileKeeper::drop(const QString& name)
+{
+    m_vault.drop(name);
+    m_profiles[name].keptAt.reset();
+}
+
+/** In which browser this page is, if what it has is for the next one. */
+std::optional<const void*> ProfileKeeper::browserOf(const QString& name, const KeptPage* page) const
+{
+    const Profile& profile = m_profiles.at(name);
+    if (const auto& opening = profile.opening; opening && opening->page.get() == page)
+    {
+        return opening->isForgotten ? std::nullopt : std::optional(opening->browser);
+    }
+    const auto found = std::ranges::find_if(profile.pages, [page](const Page& one) { return one.page.get() == page; });
+    return found == profile.pages.end() || found->isForgotten || found->lost ? std::nullopt : std::optional(found->browser);
+}
+
+void ProfileKeeper::keep(const QString& name, const void* browser, const SessionCookies& cookies)
+{
+    m_vault.put(name, cookies);
+    m_profiles[name].keptFrom = browser;
+    m_profiles[name].keptAt = m_world.now();
+}
+
+/** Into the vault. */
+void ProfileKeeper::read(const QString& name, KeptPage* page, const std::function<void(bool ok)>& then, bool isAgain)
+{
+    page->devTools(ReadCookies, NoParameters, [this, name, page, then, isAgain, askedAt = m_world.now()](bool ok, Text answer)
+    {
+        const auto cookies = ok ? SessionCookies::from(answer) : std::nullopt;
+        const auto browser = browserOf(name, page);
+        if (!cookies || !browser) { then(false); }
+        else if (cookies->hasOurs())
+        {
+            HUB_NOTE(name) << cookies->count() << "session cookies are there";
+            keep(name, *browser, *cookies);
+            then(true);
+        }
+        else if (isAgain) { then(true); }                   // What is in the vault is as good as it gets.
+        // They were being put back already. Twice could be over what a site has set in between.
+        else if (m_profiles[name].gaveAt >= askedAt) { read(name, page, then); }
+        // Edge has just dropped them, or has never had ours. The page may close after this, and its site has gone on meanwhile.
+        else { giveBack(name, page, *browser, *cookies, [this, name, page, then] { read(name, page, then, true); }); }
+    });
+}
+
+/** Shows no cookie but ours, so it costs next to nothing. */
+void ProfileKeeper::lookAfter(const QString& name, KeptPage* page, const std::function<void()>& then)
+{
+    page->devTools(FindCookies, SessionCookies::toFindOurs(), [this, name, page, then](bool ok, Text answer)
+    {
+        const auto found = ok ? SessionCookies::from(answer) : std::nullopt;
+        if (!found || found->hasOurs()) { then(); }
+        else { read(name, page, [then](bool) { then(); }); }
+    });
+}
+
+/** Only what is missing. Whatever is there `now` is newer, so there is nothing to compare either. */
+void ProfileKeeper::giveBack(const QString& name, KeptPage* page, const void* browser, const SessionCookies& now, const std::function<void()>& then)
+{
+    const auto before = isFresh(name, browser) ? m_vault.get(name) : std::nullopt;
+    // Ours in one breath with them: were it set later, Edge could drop them in between, and nobody would notice.
+    const auto missing = std::make_shared<SessionCookies>(before ? before->missingIn(now) : SessionCookies());
+    missing->add(SessionCookies::ours());
+    m_profiles[name].gaveAt = m_world.now();
+    HUB_NOTE(name) << "Edge has dropped the session cookies," << now.count() << "are there," << missing->count() << "go back";
+    SessionCookies all = now;
+    all.add(*missing);
+    keep(name, browser, all);
+    give(page, missing, [this, name, page] { return browserOf(name, page).has_value(); }, then);
+}
+
+/** One that answers for all of them. Rather not one that is going, and least of all one whose process has crashed. */
+std::shared_ptr<KeptPage> ProfileKeeper::anyPage(const QString& name, const void* browser) const
+{
+    std::shared_ptr<KeptPage> best;
+    for (const State state : { State::Crashed, State::Reading, State::Leaving, State::InUse })
+    {
+        for (const Page& page : m_profiles.at(name).pages)
+        {
+            const bool isOne = page.state == state && page.purpose == Purpose::Page && page.browser == browser;
+            if (isOne && !page.lost && !page.isForgotten) { best = page.page; }
+        }
+    }
+    return best;
+}
+
+void ProfileKeeper::lookAfterOthers(const QString& name, const void* browser)
+{
+    if (const auto page = anyPage(name, browser)) { lookAfter(name, page.get(), [] {}); }
+}
+
+/** Should Edge take its time to drop them. */
+void ProfileKeeper::lookAgain(const QString& name, const void* browser)
+{
+    for (const int ms : { LookSoonMs, LookAgainMs }) { later(ms, [this, name, browser] { lookAfterOthers(name, browser); }); }
+}
+
 // ------------------------------------------------------------------------------------------------------- written in good time
 
 void ProfileKeeper::write(const QString& name, std::function<void()> done)
 {
     // One page for each browser: while Edge is exchanged there may be two of them.
     std::map<const void*, std::shared_ptr<KeptPage>> writers;
-    for (const Page& page : m_profiles[name].pages) { if (!page.lost) { writers.emplace(page.browser, page.page); } }
+    const Profile& profile = m_profiles[name];
+    for (const Page& page : profile.pages) { if (!page.lost) { writers.emplace(page.browser, page.page); } }
+    // The old ones may have gone already.
+    if (const auto& opening = profile.opening; opening && opening->stage == Stage::Changing) { writers.emplace(opening->browser, opening->page); }
     if (writers.empty())
     {
         done();

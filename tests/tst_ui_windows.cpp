@@ -12,6 +12,7 @@
 #include "platform/dock/DockStage.h"
 #include "platform/dock/WindowsDesktop.h"
 
+#include <QDialog>
 #include <QProcess>
 #include <QScreen>
 #include <QSignalSpy>
@@ -43,7 +44,13 @@ public:
     {
         m_program.start(QCoreApplication::applicationFilePath(), { kind });
         m_isThere = m_program.waitForReadyRead(20000)
-            && QTest::qWaitFor([this] { DWORD process = 0; GetWindowThreadProcessId(GetForegroundWindow(), &process); return process == m_program.processId(); });
+            && QTest::qWaitFor([this]
+            {
+                DWORD process = 0;
+                m_window = GetForegroundWindow();
+                GetWindowThreadProcessId(m_window, &process);
+                return process == m_program.processId();
+            });
     }
     ~Film()
     {
@@ -51,8 +58,10 @@ public:
         m_program.waitForFinished();
     }
     bool isThere() const { return m_isThere; }
+    HWND window() const { return m_window; }
 
 private:
+    HWND m_window = nullptr;
     QProcess m_program;
     bool m_isThere = false;
 };
@@ -161,20 +170,54 @@ private slots:
 
         const HWND listener = FindWindowExW(nullptr, nullptr, L"CommsHubDesktop", nullptr);
         QVERIFY(listener);
+        QDialog question(&page);                            // It goes and comes with the page, and nobody has answered it meanwhile.
+        question.resize(100, 60);
+        question.open();
+        QVERIFY(QTest::qWaitForWindowExposed(&question));
+        const auto isShown = [&] { return IsWindowVisible(handleOf(question)) != 0; };
         {
             const Film film(u"--film"_s);
             QVERIFY(film.isThere());
             taskbarSays(listener, true);
-            QVERIFY(!page.isVisible());
+            QVERIFY(!page.isVisible() && !isShown());
             stage->arrange({ piece });
-            QVERIFY(!page.isVisible());
+            QVERIFY(!page.isVisible() && !isShown());
+            QVERIFY(question.isVisible());
             stage->call();
-            QVERIFY(page.isVisible());
+            QVERIFY(page.isVisible() && isShown());
         }
         taskbarSays(listener, false);
         QVERIFY(page.isVisible());
         stage->arrange({});
         QVERIFY(!page.isVisible());
+    }
+
+    /** The keyboard is in a window of Edge inside the page then, and Qt does not hear that it leaves. */
+    void leavingAPageEndsTheCall()
+    {
+        ScreenWatch screens;
+        const std::unique_ptr<DockStage> stage = DockStage::create(screens, nullptr);
+        QVERIFY(stage);
+        QWidget page;
+        DockStage::dress(page, true);
+        QWidget host(&page);                                // As the page's view has one.
+        host.setAttribute(Qt::WA_NativeWindow);
+        stage->arrange({ { .window = &page, .spot = { {}, DockCorner::BottomRight }, .size = { 300, 200 }, .inset = { 10, 20 }, .takesKeys = true } });
+        const HWND inside = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE, 0, 0, 50, 50, handleOf(host), nullptr, nullptr, nullptr);
+        QVERIFY(inside);
+        const Film film(u"--film"_s);
+        QVERIFY(film.isThere());
+        taskbarSays(FindWindowExW(nullptr, nullptr, L"CommsHubDesktop", nullptr), true);
+        QVERIFY(!page.isVisible());
+        QTest::qWait(200);                                  // What Qt still has to say about the film's arrival is not about later.
+        stage->call();
+        if (!QTest::qWaitFor([&] { return GetForegroundWindow() == handleOf(page); }, 2000)) { QSKIP("Windows does not let the test come forward."); }
+        SetFocus(inside);
+        QTest::qWait(200);
+        QCOMPARE(QGuiApplication::focusWindow(), host.windowHandle());
+        QVERIFY(page.isVisible());
+        SetForegroundWindow(film.window());
+        QTRY_VERIFY(!page.isVisible());
     }
 };
 

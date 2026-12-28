@@ -233,7 +233,7 @@ comms-hub [--hidden] [--profile-dir <path>] [--self-test] [--version] [--help]
 - `--profile-dir <path>` keeps settings and sign-ins in another folder. Each folder can have one running copy.
 - `--self-test` proves that the engine and the app work together on this PC. It runs the real app with a temporary
   profile against small web servers on 127.0.0.1 (on Linux also one whose certificate must be refused), loads nothing from
-  anywhere else, shows no window, and takes at most 90 seconds. It prints one `PASS` or `FAIL` line per check, writes the
+  anywhere else, shows no window, and takes three minutes at most. It prints one `PASS` or `FAIL` line per check, writes the
   same lines to a log file whose path is on the first line, and exits with 0 only when everything passed. A log without a
   last line means that the test hung and was ended. If it ends after "next: an https page", a part of the NSS library is
   missing.
@@ -287,8 +287,9 @@ The pages are treated as untrusted, even the ones you signed in to.
     ask again. One that is recording goes on until it stops or you reload the app.
 - **Boxes a page causes**, its questions and sign-ins included, stand over the upper edge of the page, where no page can
   draw, and ignore the first clicks as well. (On Wayland the desktop decides where a box stands.)
-- **Boxes a page opens** name the site that opened them. On Linux a site inside another page cannot ask you to type
-  something: that is refused, and the app says so.
+- **Boxes a page opens** name the site that opened them. A site inside another page cannot ask you to type something: that
+  is refused, and the app says so. An app that is not in front opens no box and does not wait for one either. In front, a
+  page with unsaved changes asks "Leave this page?" before it goes, also when you press "Reload".
 - **Security keys.** On Linux the box says which site asks, and it comes up only if you have just clicked or typed in that
   app. Only keys you plug in work there, no passkeys on a phone or in a password manager. Some versions of Qt, such as 6.10,
   do not tell when a site waits for a key: there the box comes only for a PIN, an account or a problem. On Windows the
@@ -365,7 +366,7 @@ pages go first, then their profiles, the engine and the program.
 | `src/engine` | The interface to a browser engine, and its versions for WebView2 and Qt WebEngine |
 | `src/ui` | What is shown (the models), how it looks (`Theme`, `themes`), and the widgets by place |
 | `src/app` | The program: connects the three, and the desktop (tray, notifications, login item, updates) |
-| `tests` | Qt Test programs; `wayland` holds a small desktop for the dock, `windows` a test on a real one |
+| `tests` | Qt Test programs; `wayland` holds a small desktop for the dock, `windows` a test on a real one, `lab` questions to the real Edge |
 
 To run the tests with memory checking (GCC or Clang):
 
@@ -375,7 +376,7 @@ ninja -C build-test && ctest --test-dir build-test --output-on-failure
 ```
 
 The engine tests need a display and a user other than root and, on Ubuntu 23.10 and later, an AppArmor profile for
-`build-test/tst_engine_views` and `build-test/tst_app_mail`, made as in "Build on Linux".
+`build-test/tst_engine_views`, `build-test/tst_engine_devtools` and `build-test/tst_app_mail`, made as in "Build on Linux".
 
 On Windows there is one more test, for a real desktop: resolutions, scales, the tray, Explorer, and windows of others on
 top. It moves the mouse, changes the resolution, restarts Explorer and takes pictures of the whole desktop, so close first

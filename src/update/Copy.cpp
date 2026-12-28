@@ -5,18 +5,23 @@
 #include "update/Copy.h"
 
 #include <algorithm>
+#include <chrono>
 #include <system_error>
+#include <thread>
 #include <utility>
 
 #ifdef _WIN32
 #include <windows.h>
 #include <shlobj.h>
 #else
+#include <csignal>
 #include <fcntl.h>
 #include <linux/fs.h>
+#include <spawn.h>
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #endif
 
@@ -70,6 +75,10 @@ Copy findCopy()
 
 /** Open as long as the program runs, with a lock that others may share. So one who would exchange the folder sees that it is in use. */
 int programFile = -1;
+
+/** Fifteen seconds for a program that only says its version, from a slow disk. */
+constexpr int AnswerPauses = 1500;
+constexpr std::chrono::milliseconds AnswerPause(10);
 
 #endif
 
@@ -162,13 +171,88 @@ bool isPrivateFolder(const Path& path)
     return isOwn && (!(info.st_mode & S_IWGRP) || info.st_gid == ::getegid()); // Ubuntu gives each user a group of his own.
 }
 
+namespace
+{
+
+/**
+ * Whether the program there starts at all. It did when it was prepared, but since then the system may have lost a library, and one
+ * that ends before its main() can neither count its tries nor go back.
+ */
+bool answers(const Path& program)
+{
+    posix_spawn_file_actions_t files;
+    if (::posix_spawn_file_actions_init(&files) != 0) { return false; }
+    for (const int one : { STDIN_FILENO, STDOUT_FILENO, STDERR_FILENO }) { ::posix_spawn_file_actions_addopen(&files, one, "/dev/null", O_RDWR, 0); }
+    std::string name = program.string();
+    char question[] = "--version";
+    char* arguments[] = { name.data(), question, nullptr };
+    pid_t child = 0;
+    const bool isStarted = ::posix_spawn(&child, name.c_str(), &files, nullptr, arguments, environ) == 0;
+    ::posix_spawn_file_actions_destroy(&files);
+    if (!isStarted) { return false; }
+    int state = 0;
+    for (int waited = 0; ::waitpid(child, &state, WNOHANG) == 0; ++waited)
+    {
+        if (waited == AnswerPauses)                         // Only slow: what cannot be loaded ends at once.
+        {
+            ::kill(child, SIGKILL);
+            ::waitpid(child, &state, 0);
+            return true;
+        }
+        std::this_thread::sleep_for(AnswerPause);
+    }
+    return WIFEXITED(state) && WEXITSTATUS(state) == 0;
+}
+
+/** So it is not prepared once more, and the user hears of it. */
+void refuse(const Path& root, const std::string& version)
+{
+    changeState(root, [&](State& state) { state.failed = version; return true; });
+}
+
+/** Whether the folder beside this one takes its place now: a prepared version, or the one from before because this one has failed. */
+bool isOtherDue(const Copy& copy, const Path& otherProgram, const char* ownVersion)
+{
+    // Only believed when it is the user's: in /tmp, say, anybody could make a folder of that name.
+    const bool hasOther = isPrivateFolder(copy.hidden) && ::access(otherProgram.c_str(), X_OK) == 0;
+    const State other = hasOther ? readState(copy.hidden) : State();
+    const State state = readState(copy.root);
+    if (state.isOnTrial())
+    {
+        // Back only to the version from before. Any other one there may never have been finished.
+        const bool hasSpare = !state.before.empty() && other.current == state.before;
+        const State next = nextStart(state, false);
+        if (next.isOnTrial())
+        {
+            isCounted = changeState(copy.root, [&](State& now) { now = next; return true; });
+            return !isCounted && hasSpare;                  // The disk is full, say. What is not counted could go wrong for ever.
+        }
+        if (hasSpare) { refuse(copy.hidden, next.failed); }
+        return hasSpare;
+    }
+    const bool isPrepared = isVersion(other.current) && other.before == ownVersion && other.tries == 0 && !state.refuses(other.current)
+        && compareNumbers(other.current, ownVersion) > 0;
+    if (!isPrepared || hasForeignFiles(copy.root)) { return false; }
+    if (!answers(otherProgram))
+    {
+        refuse(copy.root, other.current);
+        return false;
+    }
+    // This one says who it is, for the way back.
+    return changeState(copy.root, [&](State& now) { now.current = ownVersion; return true; });
+}
+
+} // namespace
+
 void startWhatCounts(char** arguments, const char* ownVersion)
 {
     std::error_code error;
-    const Path program = std::filesystem::read_symlink("/proc/self/exe", error);
+    const auto ownProgram = [&error]() { return std::filesystem::read_symlink("/proc/self/exe", error); };
+    const Path program = ownProgram();
     const Copy copy = copyAt(program);
     if (error || copy.kind != Copy::Kind::Archive) { return; }
-    const auto start = [&](const Path& root) { ::execv((root / "bin" / program.filename()).c_str(), arguments); };
+    const auto programIn = [&](const Path& root) { return root / "bin" / program.filename(); };
+    const auto start = [&](const Path& root) { if (isPrivateFolder(root)) { ::execv(programIn(root).c_str(), arguments); } };
 
     // Two were started at once, and the other one has exchanged the folders under this one.
     const std::string name = copy.root.filename().string();
@@ -182,27 +266,26 @@ void startWhatCounts(char** arguments, const char* ownVersion)
     programFile = ::open(program.c_str(), O_RDONLY | O_CLOEXEC);
     if (programFile < 0) { return; }
     const bool isAlone = ::flock(programFile, LOCK_EX | LOCK_NB) == 0;
-    // The folder beside this one is only believed when it is the user's: in /tmp, say, anybody could make one of that name.
-    if (isAlone && std::filesystem::read_symlink("/proc/self/exe", error) == program && !error)
+    // Or it is about to, and has the lock until then.
+    for (int waited = 0; !isAlone && ::flock(programFile, LOCK_SH | LOCK_NB) != 0 && waited < AnswerPauses; ++waited)
     {
-        const State state = readState(copy.root);
-        const bool hasOther = isPrivateFolder(copy.hidden) && ::access((copy.hidden / "bin" / program.filename()).c_str(), X_OK) == 0;
-        const State other = hasOther ? readState(copy.hidden) : State();
-        const bool isPrepared = isVersion(other.current) && other.before == ownVersion && other.tries == 0 && !state.refuses(other.current)
-            && compareNumbers(other.current, ownVersion) > 0;
-        const State next = nextStart(state, false);
-        bool changes = false;
-        if (state.isOnTrial() && !next.isOnTrial())
-        {
-            changes = hasOther && changeState(copy.hidden, [&](State& old) { old.failed = next.failed; return true; });
-        }
-        else if (state.isOnTrial()) { isCounted = changeState(copy.root, [&](State& now) { now = next; return true; }); }
-        else { changes = isPrepared && !hasForeignFiles(copy.root); }
-        if (changes && exchange(copy.root, copy.hidden))
+        std::this_thread::sleep_for(AnswerPause);
+    }
+    if (ownProgram() != program || error)
+    {
+        start(copy.root);
+        return;
+    }
+    if (isAlone && isOtherDue(copy, programIn(copy.hidden), ownVersion))
+    {
+        const std::string version = readState(copy.hidden).current;
+        const bool isExchanged = exchange(copy.root, copy.hidden);
+        if (isExchanged)
         {
             start(copy.root);
-            exchange(copy.root, copy.hidden);               // It cannot even be started.
+            exchange(copy.root, copy.hidden);
         }
+        if (compareNumbers(version, ownVersion) > 0) { refuse(copy.root, version); } // Tomorrow it would not go any better.
     }
     ::flock(programFile, LOCK_SH | LOCK_NB);
 }

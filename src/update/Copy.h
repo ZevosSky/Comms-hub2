@@ -53,7 +53,8 @@ bool exchange(const Path& one, const Path& other);
 bool isPrivateFolder(const Path& path);
 /**
  * First thing in main(), before any file is opened. Puts a prepared version in the place of this one, or the old one back if this one
- * has failed too often, and starts it: then this does not return. Counts the try otherwise.
+ * has failed too often, and starts it: then this does not return. Counts the try otherwise. A prepared version that does not even
+ * say its number is marked as failed, and this one goes on.
  */
 void startWhatCounts(char** arguments, const char* ownVersion);
 #endif

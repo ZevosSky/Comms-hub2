@@ -393,10 +393,15 @@ int run(int& argc, char** argv, bool platformIsNamed, Then& then)
     wishes.hasFailed = goesOn == AfterFailure;
     if (!wishes.problem.isEmpty())
     {
+        hub::update::saidNothing();
         std::fprintf(stderr, "Comms Hub: %s\n\n%s", qUtf8Printable(wishes.problem), HelpText);
         return 2;
     }
-    if (wishes.selfTest) { return hub::runSelfTest(); }
+    if (wishes.selfTest)
+    {
+        hub::update::saidNothing();                         // It has made up accounts, so it is no try of a new version.
+        return hub::runSelfTest();
+    }
     return runHub(app, wishes, then);
 }
 

@@ -239,8 +239,10 @@ Main choose(const Path& root, bool mayCount, int& counted)
     const bool isAlone = mayCount && !othersRun(root);
     if (isAlone && state.isOnTrial())
     {
-        changeState(root, [&](State& now) { now = nextStart(now, false); state = now; return true; });
-        counted = state.isOnTrial() ? 1 : 0;
+        const bool isWritten = changeState(root, [&](State& now) { now = nextStart(now, false); state = now; return true; });
+        // The disk is full, say. A try that is not counted could go wrong for ever.
+        if (!isWritten && !state.before.empty()) { if (const Main run = load(root / state.before)) { return run; } }
+        counted = isWritten && state.isOnTrial() ? 1 : 0;
     }
     if (const Main run = load(root / state.current)) { return run; }
     counted = 0;

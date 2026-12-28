@@ -226,6 +226,58 @@ private slots:
         for (int i = 0; i < 4; ++i) { QCOMPARE(start(), u"new"_s); }
     }
 
+    void leavesOneThatNoLongerStarts()
+    {
+        // It did when it was prepared. Now it could not count its own tries, so nobody would ever bring the old one back.
+        make(m_root, "archive\n");
+        prepare("current 9.1.0\nbefore 9.0.0\ntries 0\n");
+        write(m_hidden / "bin/tst_core_update", "#!/no/such/loader\n");
+        QCOMPARE(start(), u"old"_s);
+        QCOMPARE(readText(m_root / "name"), std::string("old"));
+        QCOMPARE(readState(m_root).failed, std::string("9.1.0"));
+        QVERIFY(readState(m_root).told.empty());            // The user hears of it, once.
+        QCOMPARE(start(), u"old"_s);
+    }
+
+    void goesBackOnlyToTheVersionBefore()
+    {
+        make(m_root, "archive\n");
+        prepare("current 9.1.0\nbefore 9.0.0\ntries 0\n");
+        QCOMPARE(start(), u"new 1"_s);
+        for (const char* other : { "", "current 9.2.0\nbefore 9.1.0\ntries 0\n" }) // Half unpacked, and one more that is prepared.
+        {
+            write(m_hidden / StateFile, other);
+            for (int i = 0; i < 4; ++i) { QCOMPARE(start(), u"new 2"_s); }
+        }
+        write(m_hidden / StateFile, "current 9.0.0\n");
+        QCOMPARE(start(), u"old"_s);
+    }
+
+    void triesNothingThatItCannotCount()
+    {
+        if (::geteuid() == 0) { QSKIP("root may write everywhere"); }
+        make(m_root, "archive\n");
+        prepare("current 9.1.0\nbefore 9.0.0\ntries 0\n");
+        QCOMPARE(start(), u"new 1"_s);
+        // As with a full disk: one that crashes each time would be started for ever.
+        std::filesystem::permissions(m_root, std::filesystem::perms::owner_read | std::filesystem::perms::owner_exec);
+        QCOMPARE(start(), u"old"_s);
+        QCOMPARE(start(), u"old"_s);
+        std::filesystem::permissions(m_hidden, std::filesystem::perms::owner_all);
+    }
+
+    void startsTheRealOneFromTheOtherFolder()
+    {
+        // Of two starts at once, the slower one finds itself in the folder that the other has just put aside.
+        make(m_root, "archive\n");
+        prepare("current 9.1.0\nbefore 9.0.0\ntries 0\n");
+        QCOMPARE(start(), u"new 1"_s);
+        QProcess late;
+        late.start(QString::fromStdString((m_hidden / "bin/tst_core_update").string()), QStringList());
+        QVERIFY(late.waitForFinished());
+        QCOMPARE(late.readAllStandardOutput().trimmed(), QByteArray("new 2"));
+    }
+
     void goesBackAtOnce()
     {
         make(m_root, "archive\n");
@@ -367,6 +419,7 @@ namespace
 /** The program in the folder of an archive. It says which one it is, and how many tries are counted. */
 int playProgram(int argc, char** argv, const Path& root)
 {
+    if (argc > 1 && std::string_view(argv[1]) == "--version") { return 0; }
     const std::string name = readText(root / "name").value_or("");
     startWhatCounts(argv, name == "new" ? "9.1.0" : "9.0.0");
     const State now = readState(root);

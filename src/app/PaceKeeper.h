@@ -34,6 +34,7 @@ public:
     void add(WebView& view);                                ///< Until it is destroyed. Before it loads anything.
     void setMaySlow(bool may);                              ///< The user's switch.
     void review();                                          ///< Another app was chosen.
+    void hasNews(const WebView& view);                      ///< An alert, say. For a moment it is drawn at full speed.
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
@@ -42,6 +43,7 @@ private:
     struct Page;
     void review(Page& page);
     void reviewSoon();
+    void hurry(Page& page);
     void look(Page& page) const;
     void ask(Page& page);
     void answered(const WebView* view, int question, bool busy);

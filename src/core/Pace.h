@@ -11,8 +11,9 @@
  *     behind another program's full screen                                             Hidden
  *     it loads, plays sound, has a call, stream, film or typed text, or doesn't answer Full
  *     the desktop has shown nothing of its window for a second                         Hidden
- *     the keyboard is in another window, and nobody has touched the page for 3 s:
- *     a window or the dock's bubble beside other work, on this screen or another one   Slow
+ *     the keyboard is in another window, nobody has touched the page for 3 s, and
+ *     no news has just come to it: a window or the dock's bubble beside other work, on
+ *     this screen or another one                                                       Slow
  *     everything else                                                                  Full
  */
 #pragma once
@@ -42,7 +43,7 @@ struct PageSituation
     Word word = Word::Unknown;
     qint64 unseenMs = 0;       ///< For how long the desktop has said that nothing of the window can be seen. 0: something can.
     bool windowActive = true;  ///< The keyboard is in its window.
-    qint64 restMs = 0;         ///< Since somebody pointed, scrolled or typed in it, or it came into view.
+    qint64 restMs = 0;         ///< Since somebody pointed, scrolled or typed in it, or it came into view. News makes it shorter.
     bool maySlow = true;       ///< The user's switch.
 };
 

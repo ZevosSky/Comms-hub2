@@ -28,6 +28,8 @@ using Word = PageSituation::Word;
 constexpr int AnswerMs = 2000;
 constexpr qint64 AskAgainMs = 3000;                         ///< While a slowed page goes on drawing: a film may have begun.
 constexpr qint64 BusyAgainMs = 10000;                       ///< While only its own word keeps a page at full speed.
+constexpr qint64 NewsMs = 400;                              ///< Some pages show a message only two or three pictures after it came.
+constexpr qint64 NewsAgainMs = 1000;                        ///< Titles blink, all day if nobody comes.
 
 /** The keyboard is in this window, or in a dialog or menu that belongs to it. */
 bool isInUse(const QWindow& window)
@@ -51,6 +53,7 @@ struct PaceKeeper::Page
     PageSituation now;
     std::optional<Pace> told;
     qint64 usedAt = 0;
+    qint64 newsAt = -NewsAgainMs;                           ///< In the future when there was news only a moment ago.
     std::optional<qint64> unseenAt;
     std::optional<qint64> askedAt;
     int question = 0;                                       ///< An answer counts only for the last one, and none for a document that has gone.
@@ -94,6 +97,7 @@ void PaceKeeper::add(WebView& view)
     });
     connect(&view, &WebView::audibleChanged, this, [page, changed](bool on) { page->now.audible = on; changed(); });
     connect(&view, &WebView::fullScreenChanged, this, [page, changed](bool on) { page->now.fullScreen = on; changed(); });
+    connect(&view, &WebView::titleChanged, this, [this, page] { hurry(*page); });
     connect(&view, &WebView::used, this, [this, page, changed] { page->usedAt = m_clock(); changed(); });
     connect(&view, &WebView::pictureHeld, this, [page, changed] { page->drew = true; changed(); });
     connect(&view, &QObject::destroyed, this, [this, page] { std::erase_if(m_pages, [page](const auto& one) { return one.get() == page; }); });
@@ -104,6 +108,21 @@ void PaceKeeper::add(WebView& view)
 void PaceKeeper::setMaySlow(bool may)
 {
     if (std::exchange(m_maySlow, may) != may) { review(); }
+}
+
+void PaceKeeper::hasNews(const WebView& view)
+{
+    const auto page = std::ranges::find_if(m_pages, [&](const auto& one) { return one->view == &view; });
+    if (page != m_pages.end()) { hurry(**page); }
+}
+
+void PaceKeeper::hurry(Page& page)
+{
+    const qint64 clock = m_clock();
+    if (page.newsAt > clock) { return; }                    // What comes meanwhile is seen together with it.
+    page.newsAt = std::max(clock, page.newsAt + NewsAgainMs);
+    review(page);
+    arm();
 }
 
 bool PaceKeeper::eventFilter(QObject* watched, QEvent* event)
@@ -164,6 +183,7 @@ void PaceKeeper::review(Page& page)
         page.window = window;
         page.unseenAt.reset();
     }
+    if (page.newsAt <= m_clock()) { page.usedAt = std::max(page.usedAt, page.newsAt + NewsMs - UseGraceMs); }
     look(page);
     PageSituation& now = page.now;
     if (page.told == Pace::Hidden && paceOf(now) != Pace::Hidden)
@@ -221,6 +241,7 @@ void PaceKeeper::arm()
         const PageSituation& now = page->now;
         if (!now.selected || !now.windowOpen) { continue; }
         if (page->unseenAt && now.unseenMs < UnseenGraceMs) { next = std::min(next, *page->unseenAt + UnseenGraceMs); }
+        if (page->newsAt > m_clock()) { next = std::min(next, page->newsAt); }
         if (now.maySlow && !now.windowActive && now.restMs < UseGraceMs) { next = std::min(next, page->usedAt + UseGraceMs); }
         if (!page->askedAt || page->isAsking) { continue; }
         if (now.word == Word::Busy) { next = std::min(next, *page->askedAt + BusyAgainMs); }

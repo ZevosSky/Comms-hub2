@@ -427,6 +427,7 @@ void HubApp::notification(WebView& source, WebNotification notification)
         ++m_attention[id].unseenAlerts;
         updateAttention();
     }
+    m_pace->hasNews(source);
     const ToastThrottle::Verdict verdict = m_throttle.offer(id, monotonicMs());
     if (verdict == ToastThrottle::Verdict::Ignored) { return; }
     if (verdict == ToastThrottle::Verdict::Folded)

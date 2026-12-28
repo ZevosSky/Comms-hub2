@@ -4471,6 +4471,11 @@ void TestAppHub::aPageBesideOtherWorkIsSlowed()
     change(true);
     QTRY_COMPARE(page->paces.last(), Pace::Slow);
 
+    // An alert of its own is news in the page as well.
+    hub.notify(u"one"_s, OneHome);
+    QCOMPARE(page->paces.last(), Pace::Full);
+    QTRY_COMPARE_WITH_TIMEOUT(page->paces.last(), Pace::Slow, Soon);
+
     // Its film stays smooth on this screen while the work goes on beside it. The dock steps aside for it.
     page->enterFullScreen();
     QCOMPARE(page->paces.last(), Pace::Full);

@@ -266,6 +266,51 @@ private slots:
         QCOMPARE(desk.pace(), Pace::Full);
     }
 
+    /** Pages show a message some pictures after it came. At five a second somebody would wait for it. */
+    void newsIsDrawnQuickly()
+    {
+        Desk desk;
+        desk.use(desk.other);
+        desk.after(0);
+        for (const bool isAlert : { false, true })
+        {
+            QCOMPARE(desk.pace(), Pace::Slow);
+            const auto tell = [&] { if (isAlert) { desk.keeper.hasNews(*desk.page); } else { desk.page->reportTitle(u"(1) a"_s); } };
+            tell();
+            QCOMPARE(desk.pace(), Pace::Full);
+            desk.after(399);
+            QCOMPARE(desk.pace(), Pace::Full);
+            desk.after(1);
+            QCOMPARE(desk.pace(), Pace::Slow);
+            // A title may blink all day. What is new then comes soon enough, and most of the time the page rests.
+            for (int i = 0; i < 5; ++i)
+            {
+                tell();
+                tell();
+                desk.after(599);
+                QCOMPARE(desk.pace(), Pace::Slow);
+                desk.after(1);
+                QCOMPARE(desk.pace(), Pace::Full);
+                desk.after(400);
+                QCOMPARE(desk.pace(), Pace::Slow);
+            }
+            desk.after(60000);
+        }
+        emit desk.page->used();
+        desk.after(1000);
+        desk.keeper.hasNews(*desk.page);                    // Who has just used it gets no less than usual.
+        desk.after(UseGraceMs - 1001);
+        QCOMPARE(desk.pace(), Pace::Full);
+        desk.after(1);
+        QCOMPARE(desk.pace(), Pace::Slow);
+
+        desk.after(60000);
+        desk.selected = nullptr;
+        desk.after(0);
+        desk.page->reportTitle(u"(3) a"_s);
+        QCOMPARE(desk.pace(), Pace::Hidden);                // Nobody sees it.
+    }
+
     void aLateAnswerDoesNoHarm()
     {
         Desk desk;

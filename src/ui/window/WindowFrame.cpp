@@ -138,6 +138,14 @@ void WindowFrame::setOwn(bool own)
 {
     own = own && isPossible();
     if (m_own == own) { return; }
+#ifdef Q_OS_WIN
+    // Qt gives the window a style that does not say "maximised" (6.11.2, WindowCreationData::applyWindowFlags). It would stay as
+    // large as it is, over the edges of the screen, and take that for its normal size.
+    const HWND window = reinterpret_cast<HWND>(m_window->internalWinId());
+    WINDOWPLACEMENT before {};
+    before.length = sizeof before;
+    const bool isKept = window && IsWindowVisible(window) && GetWindowPlacement(window, &before) && before.showCmd != SW_SHOWNORMAL;
+#endif
     m_own = own;
     // Not QWidget::setWindowFlags(): it would hide the window and make it and every native page in it again. The
     // platforms change the frame of a living window themselves.
@@ -145,9 +153,12 @@ void WindowFrame::setOwn(bool own)
     if (QWindow* handle = m_window->windowHandle()) { handle->setFlags(m_window->windowFlags()); }
 #ifdef Q_OS_WIN
     // Nobody else tells Windows to ask once more how much of the window is ours, and the system's title bar would have no room.
-    if (const HWND window = reinterpret_cast<HWND>(m_window->internalWinId()); window && !own) { SetWindowPos(window, nullptr, 0, 0, 0, 0, FrameChanged); }
+    if (window && !own) { SetWindowPos(window, nullptr, 0, 0, 0, 0, FrameChanged); }
 #endif
     place();
+#ifdef Q_OS_WIN
+    if (isKept) { SetWindowPlacement(window, &before); }
+#endif
 }
 
 void WindowFrame::place()

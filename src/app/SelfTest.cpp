@@ -1147,16 +1147,22 @@ QString SelfTest::survivesCrash()
         if (WebView* const view = m_hub->services().view(app)) { view->queryGuestState(true, AnswerMs, [](const GuestState&) {}); }
     }
     if (pages.isEmpty()) { return u"the pages had no processes"_s; }
+    // The app on screen is back with a new page a moment later, which must neither hide the end of the old one nor go unheard.
+    const QPointer<WebView> behind = m_hub->services().view(m_a);
+    const QPointer<WebView> shown = m_hub->services().view(m_b);
+    for (const QString& app : { m_a, m_b })
+    {
+        m_server.forget(app);
+        m_server.take(app, u"loaded"_s);
+    }
     for (const qint64 pid : std::as_const(pages)) { endBrowserOf(pid); }
     if (!processesGone(pages)) { return u"the pages could not be ended"_s; }
-    if (!waitFor([&]() { return !m_hub->services().view(m_a) && !m_hub->services().view(m_b); })) { return u"the program did not notice"_s; }
+    if (!waitFor([&]() { return !behind && !shown; })) { return u"the program did not notice"_s; }
 
     // The one on screen comes back by itself, the other one when somebody wants it. Whether they are signed in depends on
     // what the browser had written down by then.
     for (const QString& app : { m_b, m_a })
     {
-        m_server.forget(app);
-        m_server.take(app, u"loaded"_s);
         m_hub->selectService(app);
         if (app == m_a && !m_hub->services().view(app)) { m_hub->reload(false); }
         if (!hear(app, u"loaded"_s) || ask(app, "ping", u"ping"_s) != "pong"_L1)

@@ -16,6 +16,9 @@
 namespace hub
 {
 
+/** Hands an address or a folder to the program that the desktop has for it. That program gets none of the files we have open. */
+bool openOutside(const QUrl& url);
+
 class Prompts;
 
 class LinkOpener : public QObject
@@ -33,7 +36,7 @@ public:
     };
     using Launch = std::function<bool(const QUrl&)>;
 
-    /** `launch` hands an address to the system. Tests replace it; empty means QDesktopServices. */
+    /** `launch` hands an address to the system. Tests replace it; empty means openOutside(). */
     LinkOpener(Prompts& prompts, Launch launch, QObject* parent = nullptr);
 
     /** At most 3 links per source in 5 s, or 10 with a click; 3 questions per source in a minute, and one at a time. */

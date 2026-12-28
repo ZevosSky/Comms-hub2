@@ -85,6 +85,7 @@
 #include <vector>
 
 #ifndef Q_OS_WIN
+#include <fcntl.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
@@ -798,6 +799,9 @@ private slots:
     void aPageBesideOtherWorkIsSlowed_data();
     void aPageBesideOtherWorkIsSlowed();
     void aPopOutIsSlowedOnItsOwn();
+#ifdef Q_OS_LINUX
+    void whatOpensALinkGetsNoneOfOurFiles();
+#endif
     void keepsSettingsWithTheirOwnActions();
     void restartsAnOutdatedEngineWhenQuiet();
     void restartsNoEngineUnderSomethingUnsaved();
@@ -4528,6 +4532,35 @@ void TestAppHub::aPopOutIsSlowedOnItsOwn()
     hub.log.canSlowPages = false;
     QVERIFY(!hub.app->snapshot().canSlowPages);
 }
+
+#ifdef Q_OS_LINUX
+/** The engine has the files of the profiles open in a way that lets every program we start have them. */
+void TestAppHub::whatOpensALinkGetsNoneOfOurFiles()
+{
+    if (QGuiApplication::platformName() != "xcb"_L1) { QSKIP("needs a desktop that opens links"); }
+    QTemporaryDir folder;
+    const QString heard = folder.filePath(u"heard"_s);
+    QFile program(folder.filePath(u"xdg-open"_s));
+    QVERIFY(program.open(QIODevice::WriteOnly));
+    program.write("#!/bin/sh\nls -l /proc/$$/fd > '" + heard.toLocal8Bit() + ".new'\nmv '" + heard.toLocal8Bit() + ".new' '" + heard.toLocal8Bit() + "'\n");
+    program.close();
+    QVERIFY(program.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+    const auto restore = qScopeGuard([before = qgetenv("PATH")] { qputenv("PATH", before); });
+    qputenv("PATH", folder.path().toLocal8Bit() + ':' + qgetenv("PATH"));
+    const int secret = ::open(folder.filePath(u"secret"_s).toLocal8Bit().constData(), O_RDWR | O_CREAT, 0600);
+    QVERIFY(secret > STDERR_FILENO);
+    const auto close = qScopeGuard([secret] { ::close(secret); });
+
+    QVERIFY(openOutside(QUrl(u"https://example.com/"_s)));
+    QTRY_VERIFY(QFile::exists(heard));
+    QFile list(heard);
+    QVERIFY(list.open(QIODevice::ReadOnly));
+    const QByteArray files = list.readAll();
+    QVERIFY(files.contains("xdg-open"));                    // The program itself, as the shell reads it.
+    QVERIFY2(!files.contains("secret"), files);
+    QCOMPARE(::write(secret, "x", 1), 1);                   // It is still ours.
+}
+#endif
 
 void TestAppHub::keepsSettingsWithTheirOwnActions()
 {

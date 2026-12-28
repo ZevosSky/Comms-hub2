@@ -588,6 +588,7 @@ private slots:
         QVERIFY(inherited.contains("\nPATH="));
         QVERIFY(!inherited.contains("\nQT_XCB_GL_INTEGRATION="));
         QVERIFY(!inherited.contains("\nMALLOC_ARENA_MAX="));
+        QVERIFY(!inherited.contains("\nQTWEBENGINE_CHROMIUM_FLAGS="));
     }
 
     void noHelperWaitsOutsideTheSandbox()

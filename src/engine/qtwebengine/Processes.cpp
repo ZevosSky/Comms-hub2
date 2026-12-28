@@ -181,7 +181,8 @@ void Engine::prepareProcess(int& argc, char** argv)
     // process starts does not need the engine's help.
     for (const char* name : DangerousVariables) { qunsetenv(name); }
     // While this variable is set, Qt WebEngine takes no switches from the program's own command line.
-    qputenv("QTWEBENGINE_CHROMIUM_FLAGS", EngineFlags);
+    startVariables.append("QTWEBENGINE_CHROMIUM_FLAGS");
+    qputenv(startVariables.constLast(), EngineFlags);
 #ifdef Q_OS_LINUX
     if (usesSoftwareDrawing(u"/dev"_s))
     {

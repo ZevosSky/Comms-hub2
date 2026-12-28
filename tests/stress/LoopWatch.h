@@ -26,7 +26,12 @@ public:
     LoopWatch(int hangMs, std::function<void(int)> hangs);
     ~LoopWatch() override;
 
-    int takeLongest();                                      ///< Milliseconds, since the last call.
+    struct Wait
+    {
+        int ms = 0;
+        int atWork = 0;                                     ///< Of these the program was computing. The rest it waited, for a file or for another process. Linux only.
+    };
+    Wait takeLongest();                                     ///< Since the last call.
 
     /** The driver looks around: this is not the program's time. */
     class OwnWork
@@ -54,7 +59,8 @@ private:
     qint64 m_ownWork = 0;                                   ///< Microseconds in all.
     qint64 m_ownWorkBefore = 0;                             ///< The same at the last answer.
     qint64 m_othersBefore = 0;
-    int m_longest = 0;
+    qint64 m_ranBefore = 0;
+    Wait m_longest;
     std::thread m_thread;
 };
 

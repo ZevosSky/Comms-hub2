@@ -171,8 +171,8 @@ HubSnapshot withOwnFigures(HubSnapshot snapshot, const MainWindow& window, qint6
 
 /**
  * The names of apps that rest stand in two columns, and on purpose the second one only ever moves out, so that it does not
- * jump back and forth as names come and go. When it stands further out than in a new window, the lines from there on are not
- * compared.
+ * jump back and forth as names come and go. When it stands further out than in a new window, or so far out that a name went to
+ * the next line, the lines from there on are not compared.
  */
 QRegion namesFurtherOut(const QWidget& window, const QWidget& fresh)
 {
@@ -185,9 +185,9 @@ QRegion namesFurtherOut(const QWidget& window, const QWidget& fresh)
     const QHash<QString, QPoint> there = places(fresh);
     int top = window.height();
     const QHash<QString, QPoint> here = places(window);
-    for (auto one = here.cbegin(); one != here.cend(); ++one) { if (there.contains(one.key()) && one->x() > there.value(one.key()).x()) { top = std::min(top, one->y()); } }
+    for (auto one = here.cbegin(); one != here.cend(); ++one) { if (there.contains(one.key()) && one->x() != there.value(one.key()).x()) { top = std::min(top, one->y()); } }
     const auto* const panel = window.findChild<PanelView*>();
-    return top < window.height() && panel ? QRegion(placeIn(window, *panel) & QRect(0, top, window.width(), window.height())) : QRegion();
+    return top < window.height() && panel ? QRegion(placeIn(window, *panel) & QRect(0, top, window.width(), window.height() - top)) : QRegion();
 }
 
 /** What a figure has just begun, for example to fade in for the first time, arrives now. */

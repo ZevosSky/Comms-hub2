@@ -391,7 +391,15 @@ Step Actions::draw(int number)
     else if (step.action == "hold"_L1) { step.hold = m_dice.in(500, 1800); }
     else if (step.action == "wheel"_L1)
     {
-        step.first = anyTarget();
+        // On the ground of a desktop the wheel may go to another one, and the program with its windows is gone.
+        if (const Target other = anyTarget(); QApplication::topLevelAt(other.point)) { step.first = other; }
+        else if (control) { step.first = onControl(*control); }
+        else
+        {
+            step.action = u"rest"_s;
+            step.first = {};
+            return step;
+        }
         step.count = m_dice.in(1, 40);
         step.every = m_dice.in(0, 40);
         step.value = m_dice.chance(50) ? 1 : -1;

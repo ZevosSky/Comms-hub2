@@ -81,7 +81,7 @@ private:
     Task untilRest(Findings& findings);
     Task check(Findings& findings);
     Task goHome(Findings& findings);
-    Task countAtHome(Findings& findings);
+    Task countAtHome(Findings& findings, bool isHome);
     Task quit();
 
     void spamEnds(const Step& step, const QString& hit, std::optional<bool> before, Findings& findings);

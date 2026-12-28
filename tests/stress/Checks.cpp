@@ -230,9 +230,11 @@ void checkTexts(const QWidget& window, Notes& notes)
         const QRect parent = label->parentWidget()->rect();
         notes.check(label->x() >= parent.left() && label->geometry().right() <= parent.right() + 1, "cut-text", u"%1 in %2 sticks out at the side: %3 and its place is %4 wide"_s.arg(text, nameOf(label->parentWidget()), placeOf(label->geometry())).arg(parent.width()));
         const auto* own = qobject_cast<const Label*>(label);
+        // The name of an app that cannot be opened is painted by its row, over as many lines as it needs. The label only tells it.
+        if (!own && qobject_cast<const PanelRow*>(label->parentWidget())) { continue; }
         const bool wraps = own ? own->hasHeightForWidth() : label->wordWrap();
         if (wraps) { notes.check(label->height() >= label->heightForWidth(label->width()), "cut-text", u"%1 needs %2 pixels of height and has %3"_s.arg(text).arg(label->heightForWidth(label->width())).arg(label->height())); }
-        else if (label->sizeHint().width() > label->width()) { notes.check(!label->toolTip().isEmpty(), "cut-text", u"%1 is cut and the whole text is nowhere"_s.arg(text)); }
+        else if (label->sizeHint().width() > label->width()) { notes.check(!label->toolTip().isEmpty(), "cut-text", u"%1 in %2 is cut and the whole text is nowhere"_s.arg(text, nameOf(label->parentWidget()))); }
     }
     for (const auto* button : window.findChildren<TextButton*>())
     {

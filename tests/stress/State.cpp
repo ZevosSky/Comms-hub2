@@ -117,7 +117,8 @@ Census census(const HubApp* hub)
         {
             ++result.widgets;
             ++result.kinds[QString::fromLatin1(widget->metaObject()->className())];
-            ++result.names[nameOf(widget)];
+            const auto* const words = qobject_cast<const QLabel*>(widget);
+            ++result.names[nameOf(widget) + (words ? u" \""_s + words->text().left(40) + u'"' : QString())];
         }
         if (const auto* animation = qobject_cast<const QAbstractAnimation*>(object); animation && animation->state() == QAbstractAnimation::Running) { ++result.moving; }
         for (const auto& timer : loop->timersForObject(const_cast<QObject*>(object)))

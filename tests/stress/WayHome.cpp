@@ -62,7 +62,12 @@ std::optional<Step> pressOn(const QString& name)
     if (QGuiApplication::platformName() != "offscreen"_L1 && top && top != control->widget->window()) { return std::nullopt; }
     // Too far out to be pressed: the window is fetched back first.
     const QPoint middle = control->seen.center();
-    if (!QGuiApplication::screenAt(middle)) { return byTheDesktop(u"to the middle"_s); }
+    if (!QGuiApplication::screenAt(middle))
+    {
+        // There already, and larger than the screen: then it takes a key.
+        const bool isThere = (control->widget->window()->pos() - QPoint(20, 20)).manhattanLength() < 60;
+        return isThere ? std::nullopt : std::optional(byTheDesktop(u"to the middle"_s));
+    }
     Step step { .action = u"click"_s };
     step.first = { .control = name, .point = middle };
     step.hold = 20;
@@ -89,8 +94,9 @@ std::optional<Step> nextStepHome(const HubApp& hub, const State& state)
         for (const Control& control : controlsOnScreen(true)) { if (control.name.startsWith("dialog/"_L1) && control.name.endsWith("/Cancel"_L1)) { return pressOn(control.name); } }
         return keys(u"Esc"_s);
     }
-    if (state.windows.contains("full screen"_L1)) { return keys(u"Esc"_s, 100); }
+    // First the pop-out: it may have the keyboard, and then the page in full screen does not hear Escape.
     if (state.windows.contains("pop-out"_L1)) { return byTheDesktop(u"close pop-out"_s); }
+    if (state.windows.contains("full screen"_L1)) { return keys(u"Esc"_s, 100); }
 
     const Settings& settings = hub.config().config().settings;
     if (settings.windowMode == WindowMode::Dock)

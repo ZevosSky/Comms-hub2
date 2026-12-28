@@ -30,6 +30,7 @@
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPointer>
+#include <QTimer>
 #include <QWindow>
 
 #include <algorithm>
@@ -421,6 +422,7 @@ void Presses::watchTyping(QWidget* field)
     QObject::disconnect(m_typing);
     m_typesInto = field;
     m_typesIn = field ? field->window() : nullptr;
+    m_typesName = nameOf(field);
     if (!field) { return; }
     m_typing = QObject::connect(qApp, &QApplication::focusChanged, qApp, [this](QWidget*, const QWidget* now)
     {
@@ -432,7 +434,14 @@ void Presses::watchTyping(QWidget* field)
         const HubApp* const hub = m_hub();
         const QString kind = windowKind(from->window());
         if (!hub || from->window() != m_typesIn || (kind == "bubble"_L1 && hub->config().config().settings.windowMode == WindowMode::Full) || (kind == "main"_L1 && hub->config().config().settings.windowMode == WindowMode::Dock)) { return; }
-        complain(u"focus-jumped"_s, u"While somebody typed into %1 the keyboard went to %2"_s.arg(nameOf(from), now ? nameOf(now) : u"nobody"_s));
+        // With another look a window is made anew, and the new field has the keyboard before the next key comes.
+        QTimer::singleShot(0, qApp, [this, field = QPointer<const QWidget>(from), name = m_typesName, to = now ? nameOf(now) : u"nobody"_s]
+        {
+            if (!m_typesIn || name != m_typesName) { return; }
+            QWidget* const has = QApplication::focusWidget();
+            if (nameOf(has) == name) { m_typesInto = has; }
+            else { complain(u"focus-jumped"_s, u"While somebody typed into %1 the keyboard went to %2"_s.arg(name, to)); }
+        });
         m_typesInto.clear();
     });
 }

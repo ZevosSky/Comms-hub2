@@ -75,6 +75,9 @@ used (`leftOut` in the trace) and takes no other excuse. They are in `Presses.cp
 - ten links in five seconds are enough,
 - starting at login is for the standard profile only.
 
+On X11 a window manager itself loses one press in some hundred when they come less than 15 ms apart; a plain program misses
+them too. Up to one in twenty is only noted in the trace, more is a complaint.
+
 ## Which file does what
 
 `Run` leads through the steps, `Actions` thinks of them, `Tour` goes from control to control, `input/` is the hand, `World`

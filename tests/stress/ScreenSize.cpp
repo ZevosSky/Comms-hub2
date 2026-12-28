@@ -9,6 +9,8 @@
 #include <QProcess>
 #include <QSet>
 
+#include <optional>
+
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
 #endif
@@ -46,6 +48,7 @@ namespace
 {
 
 QSize s_first;
+QString s_firstMode;                                        ///< As xrandr calls it.
 
 bool askXrandr(QSize size)
 {
@@ -58,9 +61,14 @@ bool askXrandr(QSize size)
         QProcess xrandr;
         xrandr.setStandardErrorFile(QProcess::nullDevice());
         xrandr.start(u"xrandr"_s, arguments);
-        return xrandr.waitForFinished(3000) && xrandr.exitCode() == 0;
+        return xrandr.waitForFinished(3000) && xrandr.exitCode() == 0 ? std::optional(QString::fromLocal8Bit(xrandr.readAllStandardOutput())) : std::nullopt;
     };
-    if (size == s_first) { return run({ u"--output"_s, output, u"--preferred"_s }) || run({ u"--output"_s, output, u"--auto"_s }); }
+    if (s_firstMode.isEmpty())
+    {
+        // "   1920x1080     60.00*+"
+        for (const QString& line : run({ u"--query"_s }).value_or(QString()).split(u'\n')) { if (line.contains(u'*')) { s_firstMode = line.simplified().section(u' ', 0, 0); } }
+    }
+    if (s_firstMode == u"%1x%2"_s.arg(size.width()).arg(size.height())) { return run({ u"--output"_s, output, u"--mode"_s, s_firstMode }).has_value(); }
     if (!described.contains(mode))
     {
         const auto number = [](int value) { return QString::number(value); };
@@ -69,7 +77,7 @@ bool askXrandr(QSize size)
         run({ u"--addmode"_s, output, mode });
         described.insert(mode);
     }
-    return run({ u"--output"_s, output, u"--mode"_s, mode });
+    return run({ u"--output"_s, output, u"--mode"_s, mode }).has_value();
 }
 
 } // namespace

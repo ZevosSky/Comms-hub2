@@ -115,6 +115,7 @@ private:
     QList<qint64> m_linksAt;                                ///< When.
     bool m_closeAsked = false;
     QPointer<QWidget> m_typesInto;
+    QString m_typesName;                                    ///< What that field is called.
     QPointer<QWidget> m_typesIn;                            ///< The window of that field when it began.
     QMetaObject::Connection m_typing;
     Tally m_tally;

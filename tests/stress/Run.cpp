@@ -29,6 +29,7 @@
 #include <QJsonArray>
 #include <QPixmapCache>
 #include <QPushButton>
+#include <QThread>
 
 #include <algorithm>
 #include <cstdio>
@@ -47,8 +48,20 @@ constexpr int RestMs = 6000;                                ///< So long may it 
 constexpr int SettleMs = 2500;                              ///< So long may something be wrong before it counts.
 constexpr int PressesHome = 25;
 constexpr int QuitMs = 15000;
+constexpr int LateMs = 600;                                ///< When no press has come for so long, no more will come.
+constexpr int FastestSeenMs = 15;                           ///< Presses closer than this do not all get through a window manager of X11.
 constexpr qint64 HeapMayGrow = 3 * 1024 * 1024;
 constexpr QSize HomeSize(1280, 800);
+
+/** Helps to judge whatever has to do with time. */
+QString howBusy()
+{
+#ifdef Q_OS_LINUX
+    double busy = 0;
+    if (getloadavg(&busy, 1) == 1) { return u". The computer has %1 things to do at once and %2 processors"_s.arg(busy, 0, 'f', 1).arg(QThread::idealThreadCount()); }
+#endif
+    return {};
+}
 
 QJsonArray toJson(const QList<Complaint>& complaints)
 {
@@ -254,13 +267,31 @@ Task Run::play(Step step, Findings& findings)
     if (step.action == "spam"_L1)
     {
         co_await Pause { 80 };                              // Until it is drawn.
+        // On a busy computer the last ones are still on their way.
+        QElapsedTimer quiet;
+        quiet.start();
+        for (int seen = 0; hub() && !m_life->isEnding() && m_presses->tally().arrived < step.count && quiet.elapsed() < LateMs;)
+        {
+            if (const int now = m_presses->tally().arrived; now != seen)
+            {
+                seen = now;
+                quiet.restart();
+            }
+            co_await Pause { 10 };
+        }
         const QWidget* window = QApplication::topLevelAt(step.first.point);
         const int arrived = m_presses->tally().arrived;
         const QWidget* modal = QApplication::activeModalWidget();
         // Only while the windows stayed as they were: a press beside them, or on one behind a question, goes to nobody.
         if (window && (!modal || modal == window) && window->geometry() == windowBefore && m_presses->tally().windowsChanged == 0 && step.button == 1 && step.event.isEmpty() && arrived < step.count && hub() && !m_life->isEnding() && nameAt(step.first.point) == hit)
         {
-            findings.complaints.append({ u"press-not-arrived"_s, u"%1 of %2 presses on %3 came to no window"_s.arg(step.count - arrived).arg(step.count).arg(hit) });
+            const int lost = step.count - arrived;
+            const QString text = u"%1 of %2 presses on %3 came to no window"_s.arg(lost).arg(step.count).arg(hit);
+            // An X11 window manager looks at every press first, and of a hundred a second it loses one now and then: a plain
+            // program such as xev misses them as well, and without a window manager none is missing.
+            const bool isByDesktop = QGuiApplication::platformName() == "xcb"_L1 && step.every < FastestSeenMs && lost * 20 <= step.count;
+            if (isByDesktop) { findings.notes.append(u"the desktop lost presses: "_s + text); }
+            else { findings.complaints.append({ u"press-not-arrived"_s, text + howBusy() }); }
         }
         spamEnds(step, hit, switchBefore, findings);
     }
@@ -273,8 +304,11 @@ void Run::spamEnds(const Step& step, const QString& hit, std::optional<bool> bef
     const auto* row = control ? qobject_cast<const SwitchRow*>(control->widget.data()) : nullptr;
     const Presses::Tally& tally = m_presses->tally();
     if (!row || tally.jobsOf.value(hit) != tally.jobs) { return; }
-    const bool wanted = *before != (tally.jobs % 2 == 1);
-    if (row->isChecked() != wanted) { findings.complaints.append({ u"switch-parity"_s, u"%1 was switched %2 times and is now %3"_s.arg(hit).arg(tally.jobs).arg(row->isChecked() ? u"on"_s : u"off"_s) }); }
+    // In a dialog nothing is saved yet, so there each click counts.
+    const bool isForetold = tally.jobs + tally.same > 0 || !tally.leftOut.isEmpty();
+    const int turns = isForetold ? tally.jobs : tally.clicks;
+    const bool wanted = *before != (turns % 2 == 1);
+    if (row->isChecked() != wanted) { findings.complaints.append({ u"switch-parity"_s, u"%1 was switched %2 times and is now %3"_s.arg(hit).arg(turns).arg(row->isChecked() ? u"on"_s : u"off"_s) }); }
 }
 
 void Run::happen(const Step& step)
@@ -401,13 +435,20 @@ Task Run::goHome(Findings& findings)
     }
     if (!hub() || m_life->isEnding()) { co_return; }
     if (!isHome) { findings.complaints.append({ u"no-way-back"_s, u"After %1 presses (%2) still not at home: %3"_s.arg(PressesHome).arg(findings.notes.last(3).join(u", "_s), last) }); }
+    if (!isHome)
+    {
+        // By force, so that the next steps begin from something sensible. There is nothing to count then.
+        hub()->enterFullMode();
+        co_await Pause { SettleMs };
+        co_await untilRest(findings);
+    }
     if (const QString grabbed = m_player->input().grabbed(); isHome && !grabbed.isEmpty()) { findings.complaints.append({ u"grab-left"_s, u"At home and at rest, and some program still holds "_s + grabbed }); }
     co_await check(findings);
-    co_await countAtHome(findings);
+    co_await countAtHome(findings, isHome);
 }
 
 /** Brings every setting back as well, so that the counts are of the same thing each time. */
-Task Run::countAtHome(Findings& findings)
+Task Run::countAtHome(Findings& findings, bool isHome)
 {
     if (!hub() || m_life->isEnding()) { co_return; }
     const HubConfig start = m_life->startSettings();
@@ -418,7 +459,7 @@ Task Run::countAtHome(Findings& findings)
     for (Service& service : alone.services) { service.enabled = service.id == start.settings.activeServiceId; }
     hub()->config().update([&](HubConfig& config) { config = alone; });
     hub()->config().update([&](HubConfig& config) { config = start; });
-    hub()->reloadService(start.settings.activeServiceId);
+    hub()->goHome();                                        // Its page may be somewhere else by now, and says so.
     if (MainWindow* window = hub()->mainWindow())
     {
         window->showNormal();
@@ -449,6 +490,7 @@ Task Run::countAtHome(Findings& findings)
         co_await Pause { 250 };
         if (!hub() || m_life->isEnding()) { co_return; }
     }
+    if (!isHome) { co_return; }
     // Timers for something that is over soon, such as a message, may need a moment.
     QList<Complaint> more;
     for (int i = 0; i < 24; ++i)
@@ -530,9 +572,9 @@ void Run::keep(Findings& findings, const QImage& evidence)
 void Run::write(const Step& step, Findings& findings)
 {
     const LoopWatch::OwnWork own(*m_watch);
-    const int longest = m_watch->takeLongest();
+    const auto [longest, atWork] = m_watch->takeLongest();
     findings.complaints += m_presses->takeComplaints();
-    if (m_options.blockedMs > 0 && longest > m_options.blockedMs) { findings.complaints.append({ u"blocked"_s, u"The program did not listen for %1 ms"_s.arg(longest) }); }
+    if (m_options.blockedMs > 0 && longest > m_options.blockedMs) { findings.complaints.append({ u"blocked"_s, u"The program did not listen for %1 ms, %2 of them at work"_s.arg(longest).arg(atWork) + howBusy() }); }
     findings.complaints.removeIf([this](const Complaint& one)
     {
         const QString key = one.rule + one.text;

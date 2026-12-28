@@ -12,7 +12,10 @@
 #include <QGuiApplication>
 #include <QPointer>
 #include <QTest>
+#include <QTimer>
 #include <QWindow>
+
+#include <functional>
 
 using namespace Qt::StringLiterals;
 
@@ -51,6 +54,13 @@ class Desk : public QObject
 public:
     Desk() { m_clock.start(); }
 
+    /** One movement of the hand. While a window is becoming the active one, the rest of the hand waits. */
+    void take(std::function<void()> work)
+    {
+        m_coming.append(std::move(work));
+        while (!m_waits && !m_coming.isEmpty()) { m_coming.takeFirst()(); }
+    }
+
     void move(QPoint to)
     {
         m_at = to;
@@ -70,7 +80,19 @@ public:
             // A click brings a window to the front, unless a dialog stands before it.
             const QWindow* const modal = QGuiApplication::modalWindow();
             const bool takesKeys = !(window->flags() & Qt::WindowDoesNotAcceptFocus) && window->type() != Qt::Popup && window->type() != Qt::ToolTip;
-            if (takesKeys && QGuiApplication::focusWindow() != window && (!modal || modal == window)) { window->requestActivate(); }
+            if (takesKeys && QGuiApplication::focusWindow() != window && (!modal || modal == window))
+            {
+                // On a desktop it is the active one before it gets the press.
+                window->requestActivate();
+                m_waits = true;
+                QTimer::singleShot(2, this, [this, one]
+                {
+                    m_waits = false;
+                    if (m_pressed) { mouse(*m_pressed, one, QEvent::MouseButtonPress); }
+                    while (!m_waits && !m_coming.isEmpty()) { m_coming.takeFirst()(); }
+                });
+                return;
+            }
         }
         if (window) { mouse(*window, one, down ? QEvent::MouseButtonPress : QEvent::MouseButtonRelease); }
         if (m_buttons == Qt::NoButton) { m_pressed = nullptr; }
@@ -127,6 +149,8 @@ private:
     }
 
     QElapsedTimer m_clock;
+    QList<std::function<void()>> m_coming;
+    bool m_waits = false;
     QPoint m_at;
     Qt::MouseButtons m_buttons;
     Qt::KeyboardModifiers m_held;
@@ -148,7 +172,7 @@ public:
 private:
     template <typename Work> void later(Work work)
     {
-        QMetaObject::invokeMethod(m_desk, [desk = m_desk, work] { work(*desk); }, Qt::QueuedConnection);
+        QMetaObject::invokeMethod(m_desk, [desk = m_desk, work] { desk->take([desk, work] { work(*desk); }); }, Qt::QueuedConnection);
     }
 
     Desk* m_desk;                                           ///< Belongs to this. Made and deleted in the thread of the windows.

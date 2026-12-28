@@ -868,6 +868,8 @@ private:
         Profile& profile = m_profiles.at(static_cast<std::size_t>(life.profile));
         profile.lasting = life.lasting;
         profile.isMarked = life.isMarked;
+        // A broken one that never had our cookie looks as good as any with it, also when that page goes before it is confirmed.
+        if (profile.isBroken && !profile.isMarkKnown && life.isMarked) { profile.left = profile.lasting; }
         if (!life.isUsed) { return; }                       // Nobody has signed in or out there.
         profile.left = life.lasting;
         profile.isBroken = profile.mayBeEmpty = false;

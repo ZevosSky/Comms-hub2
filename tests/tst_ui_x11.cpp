@@ -120,9 +120,22 @@ public:
     /** From now on wishes() knows who has asked the window manager for the keyboard. */
     void listen()
     {
-        const quint32 mask = XCB_EVENT_MASK_SUBSTRUCTURE_NOTIFY;
+        const quint32 mask = XCB_EVENT_MASK_SUBSTRUCTURE_NOTIFY | XCB_EVENT_MASK_STRUCTURE_NOTIFY; // Ours, and Qt's.
         xcb_change_window_attributes(m_x, m_root, XCB_CW_EVENT_MASK, &mask);
         xcb_flush(m_x);
+    }
+    /** By the X server's clock. */
+    quint32 now()
+    {
+        const quint32 window = create({ 0, 0, 1, 1 });
+        const quint32 mask = XCB_EVENT_MASK_PROPERTY_CHANGE;
+        xcb_change_window_attributes(m_x, window, XCB_CW_EVENT_MASK, &mask);
+        write(window, "TEST", XCB_ATOM_CARDINAL, { 1 });
+        while (const auto event = own(xcb_wait_for_event(m_x)))
+        {
+            if ((event->response_type & 0x7F) == XCB_PROPERTY_NOTIFY) { return reinterpret_cast<const xcb_property_notify_event_t*>(event.get())->time; }
+        }
+        return 0;
     }
     /** The times they gave, for that window. */
     QList<quint32> wishes(quint32 window)
@@ -316,6 +329,24 @@ private slots:
         xcb_connection_t* const ours = qGuiApp->nativeInterface<QNativeInterface::QX11Application>()->connection();
         const auto listens = own(xcb_get_window_attributes_reply(ours, xcb_get_window_attributes(ours, panel), nullptr));
         QVERIFY(listens && (listens->your_event_mask & XCB_EVENT_MASK_PROPERTY_CHANGE));
+    }
+
+    /** MATE's window manager does not hear one that is older, and leaves a film above the dock. */
+    void aCallIsNotOlderThanTheLastClick()
+    {
+        Stranger other;
+        Dock dock;
+        dock.open();
+        QVERIFY(QTest::qWaitForWindowExposed(&dock.page));
+        QTest::qWait(300);
+        QThread::msleep(20);
+        const quint32 click = other.now();                  // Qt has no way to hear of it.
+        other.listen();
+        dock.stage->call();
+        QTRY_VERIFY(!other.wishes(idOf(dock.page)).isEmpty());
+        QTRY_VERIFY(dock.page.isActiveWindow());
+        const QList<quint32> times = other.wishes(idOf(dock.page));
+        QVERIFY2(times.last() >= click, qPrintable(u"%1 < %2"_s.arg(times.last()).arg(click)));
     }
 
     void aPagesQuestionWaitsForAClick()

@@ -70,7 +70,7 @@ X11Desktop::X11Desktop(xcb_connection_t* connection, bool listens) : m_x(connect
         "_NET_WM_STATE_STICKY", "_NET_WM_STATE_ABOVE", "_NET_WM_STATE_SKIP_TASKBAR", "_NET_WM_STATE_SKIP_PAGER",
         "_NET_WM_STATE_FULLSCREEN", "_NET_WM_STATE_HIDDEN", "_NET_WM_STATE_MAXIMIZED_HORZ", "_NET_WM_STATE_MAXIMIZED_VERT",
         "_NET_WM_STATE_DEMANDS_ATTENTION", "_NET_WM_WINDOW_TYPE_DESKTOP", "_NET_WM_WINDOW_TYPE_DOCK",
-        "_NET_WM_USER_TIME" };
+        "_NET_WM_USER_TIME", "_COMMS_HUB_NOW" };
     static_assert(std::size(names) == AtomCount);
     xcb_intern_atom_cookie_t asked[AtomCount];
     for (int i = 0; i < AtomCount; ++i) { asked[i] = xcb_intern_atom(m_x, false, quint16(qstrlen(names[i])), names[i]); }
@@ -219,6 +219,20 @@ void X11Desktop::takeKeys(QWidget& window, quint32 time)
         xcb_flush(m_x);
         return;
     }
+    if (time == XCB_CURRENT_TIME)
+    {
+        // Others want to hear a time, and not one before the last click either: MATE's would leave a film above the window that
+        // has the keyboard. Only the server knows what time it is, and says so with each notice of a change, if only of nothing.
+        m_wantsKeys = &window;
+        xcb_change_property(m_x, XCB_PROP_MODE_APPEND, quint32(window.winId()), m_atoms[Now], XCB_ATOM_CARDINAL, 32, 0, nullptr);
+        xcb_flush(m_x);
+        return;
+    }
+    takeKeysNow(window, time);
+}
+
+void X11Desktop::takeKeysNow(QWidget& window, quint32 time)
+{
     window.activateWindow();
     // A window that is passed over takes the keyboard itself when the user clicks into it (ICCCM 4.1.7, "globally active"). Asking the
     // window manager is not enough: Xfce's ignores a program's wish when the focus follows the mouse, i3's when it was asked before.
@@ -278,6 +292,16 @@ bool X11Desktop::nativeEventFilter(const QByteArray&, void* message, qintptr*)
             if (is({ ActiveWindow, ClientsStacking, Workarea, CurrentDesktop, WmCheck })) { lookSoon(); }
         }
         else if (is({ WmState, WmDesktop, Strut, StrutPartial })) { lookSoon(); }
+        else if (is({ Now }))
+        {
+            // Not at once: Qt has yet to see the time.
+            const auto take = [this]
+            {
+                QWidget* const window = std::exchange(m_wantsKeys, nullptr);
+                if (window && window->isVisible()) { takeKeysNow(*window, XCB_CURRENT_TIME); }
+            };
+            QMetaObject::invokeMethod(this, take, Qt::QueuedConnection);
+        }
     }
     else if (type == XCB_CONFIGURE_NOTIFY)
     {

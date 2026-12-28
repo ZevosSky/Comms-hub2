@@ -23,6 +23,11 @@ struct AppPaths
 
     /** Creates the data folder for this user only. Returns an error to show, or an empty string. */
     QString prepare() const;
+    /**
+     * Deletes what crashes of ours have left in the data folder, because there is a piece of our memory in it. Only while no other
+     * copy uses it. `isOurs`: false for a folder that the user has named, which may have had other things in it before.
+     */
+    void discardDumps(bool isOurs) const;
 };
 
 } // namespace hub

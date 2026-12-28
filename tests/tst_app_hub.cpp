@@ -10,6 +10,7 @@
 #include "Helper.h"
 #include "Screens.h"
 
+#include "app/AppPaths.h"
 #include "app/Autostart.h"
 #include "app/DesktopMotion.h"
 #include "app/Downloads.h"
@@ -835,6 +836,7 @@ private slots:
     void estimatesWhatIsClosed();
     void leavesNothingInFreedMemory();
     void theDesktopSeesWhoAsks();
+    void deletesOldDumps();
     void measuresSeldomBesideAnotherWindow();
     void knowsWhenMemoryIsShort();
     void unusedAppsGoWhenMemoryRunsShort();
@@ -1341,6 +1343,31 @@ void TestAppHub::theDesktopSeesWhoAsks()
 #else
     QSKIP("built without D-Bus");
 #endif
+}
+
+void TestAppHub::deletesOldDumps()
+{
+    QTemporaryDir folder;
+    const AppPaths paths = AppPaths::custom(folder.path());
+    const QDir data(paths.data);
+    const auto write = [&](const QString& name, const QByteArray& bytes)
+    {
+        QFile file(data.filePath(name));
+        return QDir().mkpath(QFileInfo(file).path()) && file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size();
+    };
+    const QByteArray dump = "\x7f""ELF"_ba.leftJustified(16, '\0') + QByteArray("\4\0rest", 6);
+    const QByteArray program = "\x7f""ELF"_ba.leftJustified(16, '\0') + QByteArray("\3\0rest", 6);
+    const QString reports = u"profiles/EBWebView/Crashpad/reports/"_s;
+    const QStringList kept { u"core.txt"_s, u"core.7"_s, u"score"_s, u"hub-config.json"_s, u"core.d/core"_s, reports + u"metadata"_s };
+    QVERIFY(write(u"core"_s, dump) && write(u"core.1234"_s, dump) && write(reports + u"a.dmp"_s, "MDMP"));
+    for (const QString& name : kept) { QVERIFY(write(name, name == "core.7"_L1 ? program : name == "core.txt"_L1 ? "my notes"_ba : dump)); }
+
+    paths.discardDumps(false);
+    QVERIFY(!data.exists(reports + u"a.dmp"_s));
+    QVERIFY(data.exists(u"core"_s) && data.exists(u"core.1234"_s));
+    paths.discardDumps(true);
+    QVERIFY(!data.exists(u"core"_s) && !data.exists(u"core.1234"_s));
+    for (const QString& name : kept) { QVERIFY2(data.exists(name), qPrintable(name)); }
 }
 
 void TestAppHub::measuresSeldomBesideAnotherWindow()

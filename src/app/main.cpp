@@ -254,6 +254,7 @@ int runHub(QApplication& app, const Wishes& wishes, bool& again)
     case hub::SingleInstance::Role::Failed:
         return failToStart(u"The folder %1 cannot be written."_s.arg(QDir::toNativeSeparators(paths.data)));
     }
+    paths.discardDumps(standard);
 
     QString error;
     std::unique_ptr<hub::Engine> engine = hub::Engine::create({ paths.profiles(), wishes.goesOn }, &error);

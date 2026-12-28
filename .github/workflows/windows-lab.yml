@@ -1,0 +1,54 @@
+name: Windows lab
+
+# Asks the real Edge what its documentation leaves open. By hand only: it checks nothing, and its log is the result.
+# The questions, and how to read the lines, are at the top of tests/lab/webview2_lab.cpp.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-lab
+  cancel-in-progress: false
+
+env:
+  WEBVIEW2_SDK: 1.0.4443.33
+  QT_WINDOWS: 6.10.1
+
+jobs:
+  lab:
+    name: WebView2 lab
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Get Qt and the WebView2 SDK
+        shell: bash
+        run: |
+          pip install aqtinstall
+          python -m aqt install-qt windows desktop "$QT_WINDOWS" win64_msvc2022_64 -m qtimageformats -O "$RUNNER_TEMP/qt"
+          curl -fsSLo sdk.nupkg "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/$WEBVIEW2_SDK/microsoft.web.webview2.$WEBVIEW2_SDK.nupkg"
+          7z x -y -o"$RUNNER_TEMP/webview2" sdk.nupkg > /dev/null
+      # A warning is no error here: it may not cost the whole run.
+      - name: Build only the lab
+        shell: pwsh
+        run: |
+          $qt = "$env:RUNNER_TEMP/qt/$env:QT_WINDOWS/msvc2022_64"
+          cmake -G Ninja -S . -B build -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=$qt" "-DCOMMSHUB_WEBVIEW2_SDK=$env:RUNNER_TEMP/webview2"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake --build build --target webview2_lab
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "$qt/bin" | Out-File -Append $env:GITHUB_PATH
+      # It ends by itself after 15 minutes at the latest. Exit code 2: something hung, but everything else was measured.
+      - name: Run it
+        timeout-minutes: 17
+        shell: pwsh
+        run: build/webview2_lab.exe
+      - name: Edge processes left behind
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          $left = @(Get-CimInstance Win32_Process -Filter "Name = 'msedgewebview2.exe'" | Where-Object CommandLine -like "*webview2-lab-*")
+          "$($left.Count) left"

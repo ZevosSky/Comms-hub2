@@ -113,6 +113,19 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/app/main.cpp")
     include(packaging/Install.cmake OPTIONAL)
 endif()
 
+# Asks the real Edge what its documentation leaves open; see .github/workflows/windows-lab.yml. Neither part of the app nor a
+# test, so it is built only by name: cmake --build build --target webview2_lab
+if(WIN32 AND COMMSHUB_ENGINE STREQUAL "webview2")
+    add_executable(webview2_lab EXCLUDE_FROM_ALL tests/lab/webview2_lab.cpp)
+    target_link_libraries(webview2_lab PRIVATE hub_options Qt6::Core Qt6::Gui Qt6::Network ole32 user32 gdi32 psapi winmm)
+    target_include_directories(webview2_lab SYSTEM PRIVATE "${COMMSHUB_WEBVIEW2_SDK}/build/native/include")
+    if(MINGW)
+        target_include_directories(webview2_lab SYSTEM PRIVATE cmake/mingw)
+    endif()
+    add_custom_command(TARGET webview2_lab POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${COMMSHUB_WEBVIEW2_SDK}/build/native/x64/WebView2Loader.dll" "$<TARGET_FILE_DIR:webview2_lab>")
+endif()
+
 include(CTest)
 if(BUILD_TESTING AND TARGET Qt6::Test)
     file(GLOB test_sources CONFIGURE_DEPENDS tests/tst_*.cpp)

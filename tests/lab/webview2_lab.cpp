@@ -1,0 +1,2811 @@
+/**
+ * @file webview2_lab.cpp
+ * @brief Measures how the installed Edge WebView2 behaves where its documentation is silent. It talks to Edge directly, not
+ *        through the app, and nothing in it can pass or fail: the log is the result.
+ *
+ * QUESTIONS
+ *  A. A profile's last page is closed and a new one opened. How often is a cookie, localStorage or IndexedDB entry lost, and
+ *     how does that depend on the time in between, on the age of the entry and on other pages in the same browser process?
+ *  B. Which way of closing and opening prevents it, and what does it cost?
+ *  C. How long after the close does Edge still write to the profile's files and hold them? Which call writes cookies at once?
+ *  D. alert, confirm, prompt and an objecting beforeunload in a page that is visible, hidden or minimised: does it stand still?
+ *  E. Under which name does Edge start a second download of the same file?
+ *
+ * THE LOG
+ *  "CASE <letter> <words> : <count> of <rounds> | details", once per case, all together at the end (and once before that, in
+ *  case the program does not get there). The count is
+ *    A, B, C  rounds in which the new page had lost a cookie that was meant to last (session cookies count separately);
+ *    D        pages that stood still;
+ *    E        downloads that did not start;
+ *    any      where the words of a case make a statement ("the profile died", "does not count"), rounds in which it was true.
+ *  "TIME" lines count from the close and give median, smallest and largest; "seen in" says how often it happened at all.
+ *  "COST" lines give memory and processes, "LOSS" lines describe the first few losses of each case as they happen.
+ *  "stuck" rounds count as none: Edge gave no page, or did not even take the cookie.
+ *
+ * WHAT A NUMBER PROVES
+ *  - "control: the same page loaded again" must lose nothing. If it does, the lab is wrong and so is all the rest.
+ *  - "browser killed right after the cookie was set" must lose the younger cookies. If it does not, Edge writes at once, and
+ *    a flush can prove nothing.
+ *  - A remedy (B) that loses nothing proves something only if "new page at once" loses a lot in the same setting. The
+ *    SUMMARY works that out: "KEPT ALL" is proof, "NO PROOF" could be luck. "kept all" in small letters has no control.
+ *  - "old profile still in use": the session cookie was there again, so the old profile had never ended. Such a round says
+ *    nothing about profiles that end and start again. It is the aim of the ways that keep the profile, and of no other. The
+ *    sign itself is worthless if "browser killed after flush" shows it too: then Edge brings session cookies back.
+ *  - A newest cookie "with an earlier value" means that the file was read before the last write; the old cookie missing as
+ *    well means that the file could not be opened at all.
+ *
+ * HOW IT WORKS
+ *  Every lane is a thread with its own apartment, message loop and profile, so a lane that hangs stops no other. Lanes with
+ *  the same data folder share one browser process, as the apps of Comms Hub do. A lane goes through all its cases in turn and
+ *  then starts over, and each lane starts at another case. So a slow minute of the PC spoils no single case, and when time
+ *  runs out every case has about the same number of rounds. A round stores new values, so it cannot find those of the last one.
+ *  The lanes are plain threads and create no QObject: Qt never hears of them, and COM and their message loop are their own.
+ *  Each wait has a limit. If a thread still hangs at the end, a job object ends this program and every Edge process it started.
+ */
+#include "engine/webview2/ComSupport.h"
+
+#include <psapi.h>
+#include <timeapi.h>
+#include <tlhelp32.h>
+
+#include <QBuffer>
+#include <QCoreApplication>
+#include <QDir>
+#include <QElapsedTimer>
+#include <QEventLoop>
+#include <QFileInfo>
+#include <QHostAddress>
+#include <QImage>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QLocale>
+#include <QMap>
+#include <QRegularExpression>
+#include <QStringList>
+#include <QSysInfo>
+#include <QTcpServer>
+#include <QTcpSocket>
+#include <QTemporaryDir>
+#include <QThread>
+#include <QUrl>
+#include <QUrlQuery>
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <cwchar>
+#include <deque>
+#include <exception>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <future>
+#include <iterator>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <thread>
+#include <utility>
+#include <vector>
+
+using namespace Qt::StringLiterals;
+
+namespace hub::webview2
+{
+
+// Interfaces that the app itself does not use.
+#define LAB_IID(Interface) \
+    template <> \
+    inline const IID& iidOf<Interface>() \
+    { \
+        return IID_##Interface; \
+    }
+
+LAB_IID(ICoreWebView2_2)
+LAB_IID(ICoreWebView2_3)
+LAB_IID(ICoreWebView2GetCookiesCompletedHandler)
+LAB_IID(ICoreWebView2TrySuspendCompletedHandler)
+LAB_IID(ICoreWebView2WebMessageReceivedEventHandler)
+LAB_IID(ICoreWebView2ScriptDialogOpeningEventHandler)
+LAB_IID(ICoreWebView2DevToolsProtocolEventReceivedEventHandler)
+
+#undef LAB_IID
+
+namespace
+{
+
+// ------------------------------------------------------------------------------------------------------------- the plan
+
+/** The same two values as in WebView2Runtime.cpp. */
+constexpr auto OldestRuntime = L"110.0.1587.40";
+constexpr auto AppSwitches = L"--autoplay-policy=no-user-gesture-required --disk-cache-size=67108864";
+/** Chromium then keeps a profile loaded until the browser process ends. Undocumented: an experiment, not advice. */
+constexpr auto KeepProfilesSwitch = L" --disable-features=DestroyProfileOnBrowserClose";
+
+constexpr int SharedLanes = 8;
+constexpr int LongLanes = 2;
+constexpr int SwitchLanes = 2;
+constexpr int AloneLanes = 5;
+constexpr int CostProfiles = 5;
+
+constexpr int StartMs = 60000;    ///< For an environment or a controller; the first one starts the browser process.
+constexpr int LoadMs = 15000;
+constexpr int AnswerMs = 8000;
+constexpr int StillMs = 3000;     ///< A page that is silent for this long stands still.
+constexpr int HoldLimitMs = 5000; ///< The longest wait for the cookie file.
+constexpr int WatchMs = 8000;     ///< How long files are watched after a close.
+constexpr int MaxPictures = 12;
+constexpr int MaxPictureBytes = 60 * 1024;
+constexpr qint64 OthersMs = 60000; ///< How long after their end the lanes that share a browser process are waited for.
+constexpr int MaxLossesTold = 4;  ///< Rounds with a loss that are described, per case.
+constexpr int MaxStuck = 3;       ///< A case that got stuck this often is not tried again: it would eat the time of the others.
+
+/** Times of the whole run, in milliseconds since its start, and the number of rounds. */
+struct Plan
+{
+    int settle = 2000;            ///< Between the cookie "seconds before" and the close.
+    int longSettle = 12000;       ///< The same for the lanes that repeat what the app's self-test did when it lost a cookie.
+    int oldAge = 33000;           ///< Chromium writes new cookies to disk after 30 s at the latest.
+    int sharedRotations = 5;
+    int pairRotations = 40;
+    int longRotations = 40;
+    int switchRotations = 10;
+    int aloneRotations = 6;
+    int watches = 2;
+    int boxRounds = 2;
+    qint64 sharedEnd = 420000;    ///< No lane that shares a browser process starts a round after this.
+    qint64 boxEnd = 560000;
+    qint64 aloneEnd = 770000;
+    qint64 limit = 860000;        ///< Everything ends here, whatever hangs.
+};
+
+constexpr Plan FullPlan {};
+/** For trying out the program itself: one turn of everything. */
+constexpr Plan QuickPlan { .settle = 300, .longSettle = 1000, .oldAge = 1500, .sharedRotations = 1, .pairRotations = 2, .longRotations = 1,
+                           .switchRotations = 1, .aloneRotations = 1, .watches = 1, .boxRounds = 1, .sharedEnd = 90000, .boxEnd = 90000,
+                           .aloneEnd = 150000, .limit = 180000 };
+
+// ------------------------------------------------------------------------------------------------------- pages and server
+
+/** Reports through Edge's message channel, so that neither a script call nor a server stands between a page and its lane. */
+constexpr char PageHtml[] = R"html(<!doctype html>
+<meta charset="utf-8">
+<title>Lab</title>
+<body style="font: 24px sans-serif; background: #bfe3ff">Lab page
+<script>
+"use strict";
+const ages = ["now", "two", "old"];
+const bridge = window.chrome.webview;
+const say = (kind, more) => bridge.postMessage({ kind, active: navigator.userActivation.hasBeenActive, ...more });
+const settled = (request) => new Promise((resolve, reject) => {
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+});
+// A database that never answers may not keep the page from saying what became of the cookies.
+const inTime = (work) => Promise.race([work, new Promise((resolve, reject) => setTimeout(() => reject("no answer in 4 s"), 4000))]);
+const opening = (() => {
+    const request = indexedDB.open("lab", 1);
+    request.onupgradeneeded = () => request.result.createObjectStore("marks");
+    return settled(request);
+})();
+const state = async (sent) => {
+    const local = {}, base = {};
+    try {
+        for (const age of ages) { local[age] = localStorage.getItem(age) ?? ""; }
+    } catch (error) { local.error = String(error); }
+    try {
+        const database = await inTime(opening);
+        for (const age of ages) { base[age] = (await inTime(settled(database.transaction("marks").objectStore("marks").get(age)))) ?? ""; }
+    } catch (error) { base.error = String(error); }
+    return { sent, own: document.cookie, local, base };
+};
+const orders = {
+    mark: async ({ age, value }) => {
+        let problem = "";
+        try {
+            const change = (await inTime(opening)).transaction("marks", "readwrite");
+            change.objectStore("marks").put(value, age);
+            await inTime(new Promise((resolve, reject) => { change.oncomplete = resolve; change.onerror = () => reject(change.error); }));
+        } catch (error) { problem = "IndexedDB did not store: " + error; }
+        await fetch("/mark?name=server-" + age + "&value=" + value, { cache: "no-store" });
+        localStorage.setItem(age, value);
+        document.cookie = "page-" + age + "=" + value + "; Max-Age=86400; Path=/; SameSite=Lax";
+        if (age === "two") { document.cookie = "session=" + value + "; Path=/; SameSite=Lax"; }
+        // What Edge does not send back now it never had, and that is no loss.
+        const sent = (await (await fetch("/cookies", { cache: "no-store" })).text()).split("; ");
+        say("marked", { problem, stored: sent.includes("page-" + age + "=" + value) && sent.includes("server-" + age + "=" + value) });
+    },
+    cookie: ({ name }) => {
+        document.cookie = name + "=1; Max-Age=86400; Path=/; SameSite=Lax";
+        say("marked", { stored: document.cookie.includes(name + "=1") });
+    },
+    read: async () => { say("marks", await state(await (await fetch("/cookies", { cache: "no-store" })).text())); },
+    ping: ({ id }) => say("pong", { id }),
+    arm: () => {
+        addEventListener("beforeunload", (event) => event.preventDefault());
+        say("armed");
+    },
+    alert: () => { alert("Lab"); say("answer", { value: "nothing, as always" }); },
+    confirm: () => say("answer", { value: String(confirm("Lab")) }),
+    prompt: () => say("answer", { value: String(prompt("Lab", "suggested")) }),
+    leave: () => { location.href = "mailto:?subject=Lab"; },
+    download: ({ name }) => {
+        const link = document.createElement("a");
+        link.href = "/file?name=" + name;
+        link.download = "";
+        document.body.append(link);
+        link.click();
+        link.remove();
+    }
+};
+bridge.addEventListener("message", (event) => orders[event.data.order](event.data));
+state(atob("%COOKIES%")).then((now) => say("loaded", now));
+</script>
+)html";
+
+/** A few fixed answers on 127.0.0.1. Keeps nothing: a page learns from its own request which cookies Edge sent. */
+class Server
+{
+public:
+    /** Returns the port, or 0. */
+    int start()
+    {
+        std::promise<int> listening;
+        std::future<int> port = listening.get_future();
+        m_thread.reset(QThread::create([this, &listening]
+        {
+            QTcpServer server;
+            QObject::connect(&server, &QTcpServer::newConnection, &server, [&server]
+            {
+                while (QTcpSocket* socket = server.nextPendingConnection()) { serve(socket); }
+            });
+            QEventLoop loop;
+            m_loop = &loop;
+            listening.set_value(server.listen(QHostAddress::LocalHost) ? server.serverPort() : 0);
+            loop.exec();
+        }));
+        m_thread->start();
+        return port.get();
+    }
+
+    ~Server()
+    {
+        if (!m_thread) { return; }
+        QMetaObject::invokeMethod(m_loop, &QEventLoop::quit, Qt::QueuedConnection);
+        m_thread->wait();
+    }
+
+private:
+    static void serve(QTcpSocket* socket)
+    {
+        constexpr qint64 MaxHead = 64 * 1024;
+        QObject::connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+        QObject::connect(socket, &QTcpSocket::readyRead, socket, [socket]
+        {
+            const QByteArray head = socket->peek(MaxHead);
+            if (!head.contains("\r\n\r\n") && head.size() < MaxHead) { return; }
+            socket->readAll();
+            const QList<QByteArray> lines = head.split('\n');
+            const QList<QByteArray> request = lines.first().split(' ');
+            QByteArray cookies;
+            for (const QByteArray& line : lines)
+            {
+                if (line.toLower().startsWith("cookie:")) { cookies = line.mid(7).trimmed(); }
+            }
+            if (request.size() == 3) { answer(*socket, QUrl::fromEncoded(request.at(1)), cookies); }
+            else { socket->abort(); }
+        });
+    }
+
+    static void answer(QTcpSocket& socket, const QUrl& target, const QByteArray& cookies)
+    {
+        const QUrlQuery query(target);
+        const QByteArray name = query.queryItemValue(u"name"_s).toLatin1();
+        const QString path = target.path();
+        if (path == "/page"_L1) { reply(socket, "text/html", QByteArray(PageHtml).replace("%COOKIES%", cookies.toBase64())); }
+        else if (path == "/cookies"_L1) { reply(socket, "text/plain", cookies); }
+        else if (path == "/mark"_L1)
+        {
+            reply(socket, "text/plain", "ok", "Set-Cookie: " + name + "=" + query.queryItemValue(u"value"_s).toLatin1()
+                  + "; Max-Age=86400; Path=/; SameSite=Lax; HttpOnly\r\n");
+        }
+        else if (path == "/file"_L1)
+        {
+            const QByteArray proposed = name == "climbing" ? "../../self-test.txt" : "self-test.txt";
+            reply(socket, "application/octet-stream", "Lab\n", "Content-Disposition: attachment; filename=\"" + proposed + "\"\r\n");
+        }
+        else { reply(socket, "text/plain", {}, {}, "404 Not Found"); }
+    }
+
+    static void reply(QTcpSocket& socket, const QByteArray& type, const QByteArray& body, const QByteArray& headers = {},
+                      const QByteArray& status = "200 OK")
+    {
+        socket.write("HTTP/1.1 " + status + "\r\nContent-Type: " + type + "\r\nContent-Length: " + QByteArray::number(body.size())
+                     + "\r\nCache-Control: no-store\r\nConnection: close\r\n" + headers + "\r\n" + body);
+        socket.disconnectFromHost();
+    }
+
+    std::unique_ptr<QThread> m_thread;
+    QEventLoop* m_loop = nullptr;
+};
+
+// -------------------------------------------------------------------------------------------------------------- results
+
+enum Store : std::size_t { PageCookie, ServerCookie, LocalStorage, IndexedDb, StoreCount };
+enum Age : std::size_t { Now, Two, Old, AgeCount };
+constexpr std::array<const char*, StoreCount> StoreWords { "cookie by page", "cookie by server", "localStorage", "IndexedDB" };
+constexpr std::array<const char*, AgeCount> AgeWords { "just before", "seconds before", "old" };
+constexpr std::array<const char*, AgeCount> AgeKeys { "now", "two", "old" };
+
+/** What a new page did not find again. `stale`: it found the value of an earlier round, so something had read too early. */
+struct Missing
+{
+    std::array<std::array<bool, AgeCount>, StoreCount> gone {};
+    std::array<std::array<bool, AgeCount>, StoreCount> stale {};
+    bool session = false;
+
+    bool any(Store store) const { return std::ranges::any_of(gone.at(store), [](bool one) { return one; }); }
+    bool cookies() const { return any(PageCookie) || any(ServerCookie); }
+    bool oldCookie() const { return gone.at(PageCookie).at(Old) || gone.at(ServerCookie).at(Old); }
+    bool oldMark() const { return oldCookie() || gone.at(LocalStorage).at(Old) || gone.at(IndexedDb).at(Old); }
+    bool everythingElse() const { return any(LocalStorage) || any(IndexedDb); }
+};
+
+QString spread(std::vector<int> values)
+{
+    if (values.empty()) { return u"no figure"_s; }
+    std::ranges::sort(values);
+    return u"median %1, %2 to %3"_s.arg(values.at(values.size() / 2)).arg(values.front()).arg(values.back());
+}
+
+/** One case. Belongs to the Lab, which locks it. */
+struct Case
+{
+    QString letter;
+    QString words;
+    int rounds = 0;
+    int count = 0;
+    int stuck = 0;
+    QMap<QString, int> outcomes;   ///< In words, for whatever the numbers do not say.
+    // For A, B and C only.
+    std::array<std::array<int, AgeCount>, StoreCount> gone {};
+    std::array<std::array<int, AgeCount>, StoreCount> stale {};
+    QString control;               ///< The words of the case that this one must beat. Empty: it is compared with none.
+    int told = 0;                  ///< Losses described so far.
+    int withOld = 0;               ///< Rounds in which even the old cookie was missing: the store had not been opened.
+    int tooEarly = 0;              ///< Rounds in which the newest cookie had an earlier value: the file had been read too early.
+    int sessions = 0;              ///< Rounds without the session cookie. It ends with the profile, so the others met the old one alive.
+    int unheld = 0;                ///< New pages whose cookie file nobody had open.
+    int unheldAndLost = 0;
+    int unheldLater = 0;           ///< The same a second later, after a loss. The old profile may be what still held it before.
+    int healed = 0;
+    int repairs = 0;
+    int repaired = 0;
+    std::vector<int> openMs;
+    std::vector<int> waitMs;
+
+    QString line() const
+    {
+        QStringList parts { u"CASE %1 %2 : %3 of %4"_s.arg(letter, words).arg(count).arg(rounds) };
+        if (stuck > 0) { parts.append(u"stuck %1, which count as no round%2"_s.arg(stuck).arg(stuck < MaxStuck ? QString() : u" (given up)"_s)); }
+        if (!openMs.empty())
+        {
+            for (std::size_t store = 0; store < StoreCount; ++store)
+            {
+                QStringList ages;
+                for (std::size_t age = 0; age < AgeCount; ++age)
+                {
+                    const int old = stale.at(store).at(age);
+                    ages.append(QLatin1StringView(AgeWords.at(age)) + u' ' + QString::number(gone.at(store).at(age))
+                                + (old > 0 ? u" (%1 with an earlier value)"_s.arg(old) : QString()));
+                }
+                parts.append(QLatin1StringView(StoreWords.at(store)) + u": "_s + ages.join(u", "_s));
+            }
+            parts.append(u"session cookie gone %1, so the old profile was still in use %2"_s.arg(sessions).arg(rounds - sessions));
+            parts.append(u"nobody had the cookie file open when the new page had loaded %1, of these lost %2"_s.arg(unheld).arg(unheldAndLost));
+            if (repairs > 0)
+            {
+                parts.append(u"nobody had it open 1 s after a loss %1 of %2"_s.arg(unheldLater).arg(repairs));
+                parts.append(u"all cookies back by themselves after 1 s %1 of %2, after a clean reopening %3 of %2"_s.arg(healed)
+                                 .arg(repairs).arg(repaired));
+            }
+            parts.append(u"ms from the close to the loaded page: "_s + spread(openMs));
+            if (!waitMs.empty()) { parts.append(u"ms waited for the file: "_s + spread(waitMs)); }
+        }
+        for (auto outcome = outcomes.cbegin(); outcome != outcomes.cend(); ++outcome)
+        {
+            parts.append(u"%1x %2"_s.arg(outcome.value()).arg(outcome.key()));
+        }
+        return parts.join(u" | "_s);
+    }
+};
+
+/** Edge processes below a browser process, itself included. */
+std::vector<DWORD> treeOf(DWORD root)
+{
+    std::vector<DWORD> tree;
+    if (root == 0) { return tree; }
+    tree.push_back(root);
+    const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snapshot == INVALID_HANDLE_VALUE) { return tree; }
+    std::vector<std::pair<DWORD, DWORD>> all;
+    PROCESSENTRY32W entry {};
+    entry.dwSize = sizeof(entry);
+    for (BOOL more = Process32FirstW(snapshot, &entry); more; more = Process32NextW(snapshot, &entry))
+    {
+        // By name as well, because Windows reuses process numbers.
+        if (_wcsicmp(entry.szExeFile, L"msedgewebview2.exe") == 0) { all.emplace_back(entry.th32ProcessID, entry.th32ParentProcessID); }
+    }
+    CloseHandle(snapshot);
+    for (std::size_t next = 0; next < tree.size(); ++next)
+    {
+        const DWORD parent = tree.at(next);
+        for (const auto& [process, above] : all)
+        {
+            if (above == parent && std::ranges::find(tree, process) == tree.end()) { tree.push_back(process); }
+        }
+    }
+    return tree;
+}
+
+/** Closes what OpenProcess() gave. */
+class Process
+{
+public:
+    explicit Process(DWORD id, DWORD access = SYNCHRONIZE) : m_handle(id ? OpenProcess(access, FALSE, id) : nullptr) {}
+    ~Process() { if (m_handle) { CloseHandle(m_handle); } }
+    Process(const Process&) = delete;
+    Process& operator=(const Process&) = delete;
+    HANDLE get() const { return m_handle; }
+    bool ended(DWORD waitMs = 0) const { return !m_handle || WaitForSingleObject(m_handle, waitMs) != WAIT_TIMEOUT; }
+
+private:
+    HANDLE m_handle;
+};
+
+/** Everything the lanes share. All of it may be used from any thread. */
+class Lab
+{
+public:
+    explicit Lab(const Plan& plan) : m_plan(plan) { m_clock.start(); }
+
+    const Plan& plan() const { return m_plan; }
+    qint64 now() const { return m_clock.elapsed(); }
+
+    void print(const QString& line)
+    {
+        const QByteArray text = line.toUtf8() + '\n';
+        const std::lock_guard lock(m_output);
+        std::fwrite(text.constData(), 1, static_cast<std::size_t>(text.size()), stdout);
+        std::fflush(stdout);
+    }
+    void note(const QString& who, const QString& text)
+    {
+        print(u"[%1 s] %2: %3"_s.arg(static_cast<double>(now()) / 1000.0, 6, 'f', 1).arg(who, text));
+    }
+
+    bool start(QString* problem)
+    {
+        if (!m_folder.isValid()) { *problem = u"no temporary folder"_s; return false; }
+        m_port = m_server.start();
+        if (m_port == 0) { *problem = u"no free port on 127.0.0.1"_s; return false; }
+        const HMODULE module = LoadLibraryExW(L"WebView2Loader.dll", nullptr, LOAD_LIBRARY_SEARCH_APPLICATION_DIR);
+        if (module)
+        {
+            m_create = reinterpret_cast<decltype(m_create)>(
+                reinterpret_cast<void*>(GetProcAddress(module, "CreateCoreWebView2EnvironmentWithOptions")));
+        }
+        if (!m_create) { *problem = u"WebView2Loader.dll is missing beside this program"_s; return false; }
+        return true;
+    }
+
+    HRESULT createEnvironment(const QString& folder, ICoreWebView2EnvironmentOptions* options,
+                              ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler* completed) const
+    {
+        return m_create(nullptr, wide(folder), options, completed);
+    }
+    QString address(const QString& path) const { return u"http://127.0.0.1:%1%2"_s.arg(m_port).arg(path); }
+    QString folder(const QString& name) const { return QDir::toNativeSeparators(m_folder.filePath(name)); }
+    bool removeFolder() { return m_folder.remove(); }
+
+    /** The case with these words, made on first use. It stays where it is; change it only through change(). */
+    Case& at(const QString& letter, const QString& words)
+    {
+        const std::lock_guard lock(m_results);
+        for (Case& known : m_cases) { if (known.letter == letter && known.words == words) { return known; } }
+        Case& made = m_cases.emplace_back();
+        made.letter = letter;
+        made.words = words;
+        return made;
+    }
+    template <class Change>
+    void change(Case& result, Change change)
+    {
+        const std::lock_guard lock(m_results);
+        change(result);
+    }
+    void count(const QString& letter, const QString& words, bool counted, const QString& outcome = {})
+    {
+        change(at(letter, words), [&](Case& result)
+        {
+            ++result.rounds;
+            if (counted) { ++result.count; }
+            if (!outcome.isEmpty()) { ++result.outcomes[outcome]; }
+        });
+    }
+    /** `ms` below 0: it never happened while somebody was looking. */
+    void time(const QString& what, int ms)
+    {
+        const std::lock_guard lock(m_results);
+        auto known = std::ranges::find_if(m_times, [&](const auto& entry) { return entry.first == what; });
+        if (known == m_times.end()) { known = m_times.insert(m_times.end(), { what, {} }); }
+        known->second.push_back(ms);
+    }
+    void cost(const QString& line)
+    {
+        print(line);
+        const std::lock_guard lock(m_results);
+        m_costs.append(line);
+    }
+    /** Whether to describe this loss. The first few of each case are enough. */
+    bool mayTell(Case& result)
+    {
+        const std::lock_guard lock(m_results);
+        return ++result.told <= MaxLossesTold;
+    }
+    bool hopeless(const Case& result)
+    {
+        const std::lock_guard lock(m_results);
+        return result.stuck >= MaxStuck;
+    }
+
+    void remember(DWORD browser)
+    {
+        const std::lock_guard lock(m_results);
+        if (std::ranges::find(m_browsers, browser) == m_browsers.end()) { m_browsers.push_back(browser); }
+    }
+    std::vector<DWORD> browsers()
+    {
+        const std::lock_guard lock(m_results);
+        return m_browsers;
+    }
+
+    void takePicture(const QString& what);
+    void printPictures();
+    void printResults(const QString& heading);
+
+    std::atomic<int> sharedLeft { 0 }; ///< Lanes that share a browser process and still have work.
+
+private:
+    /** What a case has shown, in capitals, and why. Called with the results locked. */
+    std::pair<QString, QString> verdict(const Case& one, int others) const;
+
+    const Plan m_plan;
+    QElapsedTimer m_clock;
+    QTemporaryDir m_folder { QDir::tempPath() + u"/webview2-lab-XXXXXX"_s };
+    Server m_server;
+    int m_port = 0;
+    decltype(&CreateCoreWebView2EnvironmentWithOptions) m_create = nullptr;
+
+    std::mutex m_output;
+    std::mutex m_results;
+    std::deque<Case> m_cases;
+    std::vector<std::pair<QString, std::vector<int>>> m_times;
+    QStringList m_costs;
+    std::vector<DWORD> m_browsers;
+
+    std::mutex m_camera; ///< Of its own, since a picture takes long and the lanes may not wait for it.
+    std::vector<std::pair<QString, QImage>> m_pictures;
+};
+
+void Lab::takePicture(const QString& what)
+{
+    const std::lock_guard lock(m_camera);
+    if (m_pictures.size() >= MaxPictures) { return; }
+    const int width = GetSystemMetrics(SM_CXSCREEN);
+    const int height = GetSystemMetrics(SM_CYSCREEN);
+    const HDC screen = GetDC(nullptr);
+    const HDC canvas = CreateCompatibleDC(screen);
+    const HBITMAP bitmap = CreateCompatibleBitmap(screen, width, height);
+    const HGDIOBJ before = SelectObject(canvas, bitmap);
+    const BOOL copied = BitBlt(canvas, 0, 0, width, height, screen, 0, 0, SRCCOPY | CAPTUREBLT);
+    SelectObject(canvas, before);
+    const QImage picture = copied ? QImage::fromHBITMAP(bitmap) : QImage();
+    DeleteObject(bitmap);
+    DeleteDC(canvas);
+    ReleaseDC(nullptr, screen);
+
+    m_pictures.emplace_back(what, picture.width() > 1024 ? picture.scaledToWidth(1024, Qt::SmoothTransformation) : picture);
+}
+
+/** Empty when it cannot be made small enough. */
+QByteArray asJpeg(const QImage& picture)
+{
+    for (int quality = 60; quality > 0 && !picture.isNull(); quality -= 15)
+    {
+        QByteArray bytes;
+        QBuffer buffer(&bytes);
+        buffer.open(QIODevice::WriteOnly);
+        if (picture.save(&buffer, "jpg", quality) && bytes.size() <= MaxPictureBytes) { return bytes; }
+    }
+    return {};
+}
+
+void Lab::printPictures()
+{
+    constexpr qsizetype LineLength = 1000;
+    const std::lock_guard lock(m_camera);
+    int number = 0;
+    for (const auto& [what, picture] : std::exchange(m_pictures, {}))
+    {
+        ++number;
+        const QByteArray bytes = asJpeg(picture);
+        if (bytes.isEmpty()) { print(u"No picture of: "_s + what); continue; }
+        print(u"BEGIN PICTURE %1 (JPEG, base64, %2 bytes) %3"_s.arg(number).arg(bytes.size()).arg(what));
+        const QByteArray text = bytes.toBase64();
+        for (qsizetype start = 0; start < text.size(); start += LineLength) { print(QString::fromLatin1(text.mid(start, LineLength))); }
+        print(u"END PICTURE %1"_s.arg(number));
+    }
+}
+
+std::pair<QString, QString> Lab::verdict(const Case& one, int others) const
+{
+    if (one.count > 0 || others > 0) { return { u"LOSES"_s, {} }; }
+    if (one.stuck >= MaxStuck) { return { u"GETS STUCK"_s, {} }; }
+    // With 95 % certainty; for 30 rounds that is about 10 %.
+    const QString most = u". 0 of %1 still allows a loss in up to %2 % of all times"_s.arg(one.rounds)
+                             .arg(100.0 * (1.0 - std::pow(0.05, 1.0 / one.rounds)), 0, 'f', 0);
+    if (one.control.isEmpty()) { return { u"kept all"_s, most }; }
+    const auto control = std::ranges::find_if(m_cases, [&](const Case& other) { return other.words == one.control; });
+    if (control == m_cases.end() || control->rounds == 0) { return { u"NO PROOF"_s, most + u". Its control was not measured"_s }; }
+    // How likely it would have kept everything by luck, had it changed nothing.
+    const double luck = 100.0 * std::pow(1.0 - static_cast<double>(control->count) / control->rounds, one.rounds);
+    return { luck < 5.0 ? u"KEPT ALL"_s : u"NO PROOF"_s,
+             most + u". Its control lost %1 of %2, so by luck alone it would look like this in %3 % of all runs"_s.arg(control->count)
+                        .arg(control->rounds).arg(luck, 0, 'f', 1) };
+}
+
+void Lab::printResults(const QString& heading)
+{
+    const std::lock_guard lock(m_results);
+    print(u"\n== %1 after %2 s"_s.arg(heading).arg(now() / 1000));
+    std::vector<const Case*> sorted;
+    for (const Case& one : m_cases) { sorted.push_back(&one); }
+    // The threads of D take turns, so their cases are put in order by name; those of the others are in order already.
+    std::ranges::stable_sort(sorted, {}, [](const Case* one) { return std::pair(one->letter, one->letter == "D"_L1 ? one->words : QString()); });
+    for (const Case* one : sorted) { print(one->line()); }
+    for (const auto& [what, values] : m_times)
+    {
+        std::vector<int> seen;
+        std::ranges::copy_if(values, std::back_inserter(seen), [](int ms) { return ms >= 0; });
+        print(u"TIME C %1 : ms %2 | seen in %3 of %4"_s.arg(what, spread(seen)).arg(seen.size()).arg(values.size()));
+    }
+    for (const QString& line : std::as_const(m_costs)) { print(line); }
+
+    print(u"\n== SUMMARY"_s);
+    int losses = 0;
+    int withOld = 0;
+    int tooEarly = 0;
+    int unheld = 0;
+    int unheldAndLost = 0;
+    int unheldLater = 0;
+    int healed = 0;
+    int repairs = 0;
+    int repaired = 0;
+    for (const Case* one : sorted)
+    {
+        if (one->openMs.empty()) { continue; }
+        const bool browserKilled = one->letter == "C"_L1;
+        const int others = std::max({ one->gone.at(LocalStorage).at(Now), one->gone.at(LocalStorage).at(Two), one->gone.at(LocalStorage).at(Old),
+                                      one->gone.at(IndexedDb).at(Now), one->gone.at(IndexedDb).at(Two), one->gone.at(IndexedDb).at(Old) });
+        // The calls that C tries write out cookies and nothing else.
+        const auto [word, reason] = verdict(*one, browserKilled ? 0 : others);
+        print(u"  %1  %2 %3: cookies lost in %4 of %5 rounds, other storage in up to %6, old profile still in use in %7%8%9"_s
+                  .arg(word, one->letter, one->words).arg(one->count).arg(one->rounds).arg(others).arg(one->rounds - one->sessions)
+                  .arg(one->stuck > 0 ? u", stuck %1"_s.arg(one->stuck) : QString(), reason));
+        if (browserKilled) { continue; }
+        losses += one->count;
+        withOld += one->withOld;
+        tooEarly += one->tooEarly;
+        unheld += one->unheld;
+        unheldAndLost += one->unheldAndLost;
+        unheldLater += one->unheldLater;
+        healed += one->healed;
+        repairs += one->repairs;
+        repaired += one->repaired;
+    }
+    print(u"  Of %1 rounds with a lost cookie, %2 lacked the old one as well (the store was not opened at all), and in %3 the newest one "
+          u"had an earlier value (the file was read too early)."_s.arg(losses).arg(withOld).arg(tooEarly));
+    print(u"  New pages whose cookie file nobody had open once they had loaded: %1, and %2 of these had lost cookies. Of all pages "
+          u"with lost cookies, %3 of %4 were like that 1 s later."_s.arg(unheld).arg(unheldAndLost).arg(unheldLater).arg(repairs));
+    print(u"  After a loss the cookies came back by themselves %1 times and after a clean reopening %2 times, of %3."_s.arg(healed)
+              .arg(repaired).arg(repairs));
+}
+
+// ------------------------------------------------------------------------------------------------- one thread's view of Edge
+
+/** Runs this thread's messages until `done` says so or the time is up. Never nested: event handlers here only take notes. */
+bool pump(const std::function<bool()>& done, int ms)
+{
+    QElapsedTimer clock;
+    clock.start();
+    for (;;)
+    {
+        MSG message;
+        while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE))
+        {
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
+            if (done()) { return true; }
+        }
+        if (done()) { return true; }
+        const qint64 left = ms - clock.elapsed();
+        if (left <= 0) { return false; }
+        MsgWaitForMultipleObjectsEx(0, nullptr, static_cast<DWORD>(std::min<qint64>(left, 5)), QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+    }
+}
+
+void rest(int ms)
+{
+    pump([] { return false; }, ms);
+}
+
+/** Starts a call that answers through a handler, and runs messages until it has. `body` gets the answer. */
+template <class Handler, class Start, class Body>
+bool answered(int ms, Start start, Body body, typename Callback<Handler>::Late late = nullptr)
+{
+    const CallbackScope scope;
+    bool done = false;
+    const auto handler = makeCallback<Handler>(scope, [&done, &body](auto... args) { body(args...); done = true; }, late);
+    return SUCCEEDED(start(handler.get())) && pump([&done] { return done; }, ms);
+}
+
+QString code(HRESULT result)
+{
+    return u"0x%1"_s.arg(static_cast<quint32>(result), 8, 16, u'0');
+}
+
+QString json(const QJsonObject& object)
+{
+    return QString::fromUtf8(QJsonDocument(object).toJson(QJsonDocument::Compact));
+}
+
+/** The options the app gives Edge, plus the switches of an experiment. */
+class Options final : public ComObject<ICoreWebView2EnvironmentOptions>
+{
+public:
+    explicit Options(QString switches) : m_switches(std::move(switches)) {}
+
+    HRESULT STDMETHODCALLTYPE get_AdditionalBrowserArguments(LPWSTR* value) override { return give(wide(m_switches), value); }
+    HRESULT STDMETHODCALLTYPE put_AdditionalBrowserArguments(LPCWSTR) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE get_Language(LPWSTR* value) override { return give(nullptr, value); }
+    HRESULT STDMETHODCALLTYPE put_Language(LPCWSTR) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE get_TargetCompatibleBrowserVersion(LPWSTR* value) override { return give(OldestRuntime, value); }
+    HRESULT STDMETHODCALLTYPE put_TargetCompatibleBrowserVersion(LPCWSTR) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE get_AllowSingleSignOnUsingOSPrimaryAccount(BOOL* allow) override
+    {
+        if (!allow) { return E_POINTER; }
+        *allow = FALSE;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE put_AllowSingleSignOnUsingOSPrimaryAccount(BOOL) override { return E_NOTIMPL; }
+
+private:
+    ~Options() override = default;
+
+    static HRESULT give(const wchar_t* text, LPWSTR* out)
+    {
+        if (!out) { return E_POINTER; }
+        *out = nullptr;
+        if (!text) { return S_OK; }
+        const std::size_t bytes = (std::wcslen(text) + 1) * sizeof(wchar_t);
+        *out = static_cast<LPWSTR>(CoTaskMemAlloc(bytes));
+        if (!*out) { return E_OUTOFMEMORY; }
+        std::memcpy(*out, text, bytes);
+        return S_OK;
+    }
+
+    const QString m_switches;
+};
+
+/** A controller in a named profile, hidden until somebody shows it, and what its page has said. */
+class Page
+{
+public:
+    Page(ComPtr<ICoreWebView2Controller> own, ComPtr<ICoreWebView2_13> ownCore)
+        : controller(std::move(own)), core(std::move(ownCore))
+    {
+        events.add<&ICoreWebView2::add_WebMessageReceived, &ICoreWebView2::remove_WebMessageReceived>(
+            core, scope, [this](ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs* args)
+            {
+                const QString text = readText(args, &ICoreWebView2WebMessageReceivedEventArgs::get_WebMessageAsJson);
+                m_said.push_back(QJsonDocument::fromJson(text.toUtf8()).object());
+            });
+    }
+    ~Page() { close(); }
+    Page(const Page&) = delete;
+    Page& operator=(const Page&) = delete;
+
+    void close()
+    {
+        if (!controller) { return; }
+        events.clear();
+        scope.cancel();
+        core.reset();
+        const ComPtr<ICoreWebView2Controller> closing = std::exchange(controller, {});
+        closing->Close();
+    }
+
+    /** Sends an order to the page, which must have loaded. */
+    void tell(const QJsonObject& order) { if (core) { core->PostWebMessageAsJson(wide(json(order))); } }
+
+    /** Takes the first message of this kind out of what the page has said so far. */
+    std::optional<QJsonObject> take(const QString& kind)
+    {
+        const auto found = std::ranges::find_if(m_said, [&](const QJsonObject& message) { return message.value("kind"_L1).toString() == kind; });
+        if (found == m_said.end()) { return std::nullopt; }
+        const QJsonObject message = *found;
+        m_said.erase(found);
+        return message;
+    }
+    /** Waits for one. Nothing when the page stays silent. */
+    std::optional<QJsonObject> hear(const QString& kind, int ms)
+    {
+        std::optional<QJsonObject> message;
+        pump([&] { message = take(kind); return message.has_value(); }, ms);
+        return message;
+    }
+    void forget() { m_said.clear(); }
+
+    std::optional<QJsonObject> load(const QString& address, int ms = LoadMs)
+    {
+        forget();
+        if (!core || FAILED(core->Navigate(wide(address)))) { return std::nullopt; }
+        return hear(u"loaded"_s, ms);
+    }
+
+    /** Calls a DevTools method and returns its answer. */
+    std::optional<QJsonObject> devTools(const wchar_t* method, const QJsonObject& parameters, int ms = AnswerMs)
+    {
+        std::optional<QJsonObject> answer;
+        if (!core) { return answer; }
+        answered<ICoreWebView2CallDevToolsProtocolMethodCompletedHandler>(ms,
+            [&](auto* handler) { return core->CallDevToolsProtocolMethod(method, wide(json(parameters)), handler); },
+            [&](HRESULT result, LPCWSTR text)
+            {
+                if (SUCCEEDED(result)) { answer = QJsonDocument::fromJson(QString::fromWCharArray(text ? text : L"{}").toUtf8()).object(); }
+            });
+        return answer;
+    }
+
+    ComPtr<ICoreWebView2Profile> profile() const
+    {
+        ComPtr<ICoreWebView2Profile> found;
+        if (core) { core->get_Profile(found.put()); }
+        return found;
+    }
+    ComPtr<ICoreWebView2CookieManager> cookies() const
+    {
+        ComPtr<ICoreWebView2CookieManager> found;
+        if (const auto second = core.as<ICoreWebView2_2>()) { second->get_CookieManager(found.put()); }
+        return found;
+    }
+    DWORD browser() const
+    {
+        UINT32 id = 0;
+        if (core) { core->get_BrowserProcessId(&id); }
+        return id;
+    }
+
+    ComPtr<ICoreWebView2Controller> controller;
+    ComPtr<ICoreWebView2_13> core;
+    CallbackScope scope;
+    Subscriptions events; ///< After the scope and the core, so it goes before them.
+
+private:
+    std::vector<QJsonObject> m_said;
+};
+
+/** One environment on one thread. Environments with the same folder and switches share a browser process. */
+class Browser
+{
+public:
+    Browser(Lab& lab, const QString& folder, const wchar_t* extraSwitches = L"")
+        : m_lab(lab), m_folder(lab.folder(folder)), m_switches(QString::fromWCharArray(AppSwitches) + QString::fromWCharArray(extraSwitches))
+    {
+        // As in WebView2Runtime.cpp: a real window, because Edge cannot move a page out of a message-only one.
+        parking = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"STATIC", L"", WS_POPUP, 0, 0, 1, 1, nullptr, nullptr,
+                                  GetModuleHandleW(nullptr), nullptr);
+    }
+    ~Browser()
+    {
+        m_environment.reset();
+        if (parking) { DestroyWindow(parking); }
+    }
+    Browser(const Browser&) = delete;
+    Browser& operator=(const Browser&) = delete;
+
+    /** A hidden page in this profile that has not been anywhere yet. Tries again once, with a new environment, as the app does. */
+    std::unique_ptr<Page> open(const QString& profile, bool defaultBoxes = true)
+    {
+        for (int attempt = 0; attempt < 2; ++attempt)
+        {
+            if (!m_environment && !start()) { continue; }
+            HRESULT result = E_FAIL;
+            ComPtr<ICoreWebView2Controller> controller;
+            const bool came = answered<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(StartMs,
+                [&](auto* handler) { return result = create(profile, handler); },
+                [&](HRESULT outcome, ICoreWebView2Controller* made)
+                {
+                    result = outcome;
+                    controller = ComPtr<ICoreWebView2Controller>(made);
+                },
+                [](HRESULT, ICoreWebView2Controller* late) { if (late) { late->Close(); } });
+            if (came && SUCCEEDED(result) && controller)
+            {
+                if (auto page = prepare(controller, defaultBoxes)) { return page; }
+                controller->Close();
+                result = E_NOINTERFACE;
+            }
+            problems.append(came || FAILED(result) ? u"no controller: "_s + code(result) : u"no controller after 60 s"_s);
+            m_environment.reset();
+        }
+        return nullptr;
+    }
+
+    /** The next page gets a new environment. */
+    void forget() { m_environment.reset(); }
+    QString version() const
+    {
+        return m_environment ? readText(m_environment.get(), &ICoreWebView2Environment::get_BrowserVersionString) : QString();
+    }
+
+    /** The process that draws this page, or 0. */
+    DWORD rendererOf(const Page& page) const
+    {
+        const auto numbered = page.core.as<ICoreWebView2_20>();
+        const auto extended = m_environment.as<ICoreWebView2Environment13>();
+        if (!numbered || !extended) { return 0; }
+        const UINT32 wanted = readValue(numbered.get(), &ICoreWebView2_20::get_FrameId, UINT32 { 0 });
+        DWORD found = 0;
+        answered<ICoreWebView2GetProcessExtendedInfosCompletedHandler>(AnswerMs,
+            [&](auto* handler) { return extended->GetProcessExtendedInfos(handler); },
+            [&](HRESULT, ICoreWebView2ProcessExtendedInfoCollection* all) { found = serving(all, wanted); });
+        return found;
+    }
+
+    HWND parking = nullptr;
+    QStringList problems; ///< Since somebody last cleared it.
+
+private:
+    bool start()
+    {
+        HRESULT result = E_FAIL;
+        const auto options = ComPtr<ICoreWebView2EnvironmentOptions>::adopt(new Options(m_switches));
+        const bool came = answered<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(StartMs,
+            [&](auto* handler) { return result = m_lab.createEnvironment(m_folder, options.get(), handler); },
+            [&](HRESULT outcome, ICoreWebView2Environment* made)
+            {
+                result = outcome;
+                m_environment = queryAs<ICoreWebView2Environment10>(made);
+            });
+        if (!m_environment) { problems.append(came || FAILED(result) ? u"no environment: "_s + code(result) : u"no environment after 60 s"_s); }
+        return static_cast<bool>(m_environment);
+    }
+
+    HRESULT create(const QString& profile, ICoreWebView2CreateCoreWebView2ControllerCompletedHandler* completed) const
+    {
+        ComPtr<ICoreWebView2ControllerOptions> options;
+        if (const HRESULT made = m_environment->CreateCoreWebView2ControllerOptions(options.put()); FAILED(made)) { return made; }
+        if (const HRESULT named = options->put_ProfileName(wide(profile)); FAILED(named)) { return named; }
+        options->put_IsInPrivateModeEnabled(FALSE);
+        if (const auto locale = options.as<ICoreWebView2ControllerOptions2>()) { locale->put_ScriptLocale(wide(QLocale::system().bcp47Name())); }
+        return m_environment->CreateCoreWebView2ControllerWithOptions(parking, options.get(), completed);
+    }
+
+    std::unique_ptr<Page> prepare(const ComPtr<ICoreWebView2Controller>& controller, bool defaultBoxes)
+    {
+        ComPtr<ICoreWebView2> first;
+        controller->get_CoreWebView2(first.put());
+        const auto core = first.as<ICoreWebView2_13>();
+        ComPtr<ICoreWebView2Settings> settings;
+        if (!core || FAILED(core->get_Settings(settings.put())) || !settings) { return nullptr; }
+        controller->put_IsVisible(FALSE);
+        controller->put_Bounds(RECT { 0, 0, 480, 320 });
+        // As the app sets them, except for the message channel, which the lab's pages need.
+        settings->put_AreHostObjectsAllowed(FALSE);
+        settings->put_IsStatusBarEnabled(FALSE);
+        settings->put_AreDefaultScriptDialogsEnabled(defaultBoxes ? TRUE : FALSE);
+        if (const auto keys = settings.as<ICoreWebView2Settings3>()) { keys->put_AreBrowserAcceleratorKeysEnabled(FALSE); }
+        if (const auto autofill = settings.as<ICoreWebView2Settings4>())
+        {
+            autofill->put_IsPasswordAutosaveEnabled(FALSE);
+            autofill->put_IsGeneralAutofillEnabled(FALSE);
+        }
+        auto page = std::make_unique<Page>(controller, core);
+        m_lab.remember(page->browser());
+        return page;
+    }
+
+    static DWORD serving(ICoreWebView2ProcessExtendedInfoCollection* all, UINT32 frameId)
+    {
+        const UINT32 count = readValue(all, &ICoreWebView2ProcessExtendedInfoCollection::get_Count, UINT32 { 0 });
+        for (UINT32 index = 0; index < count; ++index)
+        {
+            ComPtr<ICoreWebView2ProcessExtendedInfo> entry;
+            ComPtr<ICoreWebView2ProcessInfo> process;
+            ComPtr<ICoreWebView2FrameInfoCollection> frames;
+            ComPtr<ICoreWebView2FrameInfoCollectionIterator> iterator;
+            if (FAILED(all->GetValueAtIndex(index, entry.put())) || !entry || FAILED(entry->get_ProcessInfo(process.put())) || !process ||
+                FAILED(entry->get_AssociatedFrameInfos(frames.put())) || !frames || FAILED(frames->GetIterator(iterator.put())) || !iterator)
+            {
+                continue;
+            }
+            while (readFlag(iterator.get(), &ICoreWebView2FrameInfoCollectionIterator::get_HasCurrent))
+            {
+                ComPtr<ICoreWebView2FrameInfo> frame;
+                iterator->GetCurrent(frame.put());
+                const auto details = frame.as<ICoreWebView2FrameInfo2>();
+                if (details && readValue(details.get(), &ICoreWebView2FrameInfo2::get_FrameId, UINT32 { 0 }) == frameId)
+                {
+                    return static_cast<DWORD>(readValue(process.get(), &ICoreWebView2ProcessInfo::get_ProcessId, INT32 { 0 }));
+                }
+                BOOL more = FALSE;
+                if (FAILED(iterator->MoveNext(&more)) || !more) { break; }
+            }
+        }
+        return 0;
+    }
+
+    Lab& m_lab;
+    const QString m_folder;
+    const QString m_switches;
+    ComPtr<ICoreWebView2Environment10> m_environment;
+};
+
+// --------------------------------------------------------------------------------------------------------- files of a profile
+
+enum class Hold { Missing, Exclusive, Shared, Free };
+
+/**
+ * Who has a file open. Opens it for a moment itself, so never call it while Edge may be about to open that file: Edge
+ * would then be the one that is refused.
+ */
+Hold holdOf(const QString& path)
+{
+    const auto open = [&](DWORD share)
+    {
+        const HANDLE file = CreateFileW(wide(path), GENERIC_READ, share, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        const DWORD error = file == INVALID_HANDLE_VALUE ? GetLastError() : ERROR_SUCCESS;
+        if (file != INVALID_HANDLE_VALUE) { CloseHandle(file); }
+        return error;
+    };
+    const DWORD polite = open(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE);
+    if (polite == ERROR_FILE_NOT_FOUND || polite == ERROR_PATH_NOT_FOUND) { return Hold::Missing; }
+    if (polite != ERROR_SUCCESS) { return Hold::Exclusive; }
+    return open(0) == ERROR_SUCCESS ? Hold::Free : Hold::Shared;
+}
+
+QString words(Hold hold)
+{
+    switch (hold)
+    {
+    case Hold::Missing: return u"is not there"_s;
+    case Hold::Exclusive: return u"is open and nobody else may read it"_s;
+    case Hold::Shared: return u"is open, and others may read it"_s;
+    case Hold::Free: break;
+    }
+    return u"is not open anywhere"_s;
+}
+
+/** Size and time of the last change. Asks by name and opens nothing for reading, so it disturbs nobody. */
+std::pair<qint64, quint64> stampOf(const QString& path)
+{
+    WIN32_FILE_ATTRIBUTE_DATA data {};
+    if (!GetFileAttributesExW(wide(path), GetFileExInfoStandard, &data)) { return { -1, 0 }; }
+    return { (static_cast<qint64>(data.nFileSizeHigh) << 32) | data.nFileSizeLow,
+             (static_cast<quint64>(data.ftLastWriteTime.dwHighDateTime) << 32) | data.ftLastWriteTime.dwLowDateTime };
+}
+
+/** Looks at a profile's files from a thread of its own, because Close() may keep its caller busy. */
+class Watch
+{
+public:
+    Watch(QString folder, DWORD renderer, DWORD browser)
+        : m_folder(std::move(folder)), m_renderer(renderer), m_browser(browser), m_thread([this] { run(); })
+    {
+    }
+    ~Watch() { stop(); }
+    Watch(const Watch&) = delete;
+    Watch& operator=(const Watch&) = delete;
+
+    /** The moment that all times count from. */
+    void begin() { m_begin = m_clock.elapsed(); }
+    void stop()
+    {
+        m_stop = true;
+        if (m_thread.joinable()) { m_thread.join(); }
+    }
+
+    // In ms after begin(), -1 for never. Valid after stop().
+    int cookiesChanged = -1;
+    int journalChanged = -1;
+    int cookiesFree = -1;
+    int storageFree = -1;
+    int anythingChanged = -1;
+    int rendererEnded = -1;
+    int browserEnded = -1;
+    QString lastChange; ///< The file that changed last.
+
+private:
+    using Listing = std::map<std::wstring, std::pair<std::uintmax_t, std::filesystem::file_time_type>>;
+
+    Listing list() const
+    {
+        // What the folder says about a file that is still open can be a little old. Its last word comes when the file is closed.
+        Listing found;
+        std::error_code error;
+        const std::filesystem::path root(m_folder.toStdWString());
+        for (std::filesystem::recursive_directory_iterator entry(root, std::filesystem::directory_options::skip_permission_denied, error), end;
+             !error && entry != end; entry.increment(error))
+        {
+            std::error_code ignored;
+            if (!entry->is_regular_file(ignored)) { continue; }
+            const auto size = entry->file_size(ignored);
+            const auto changed = entry->last_write_time(ignored);
+            found.emplace(entry->path().lexically_relative(root).wstring(), std::pair { size, changed });
+        }
+        return found;
+    }
+
+    void run()
+    {
+        constexpr int TickMs = 5;
+        constexpr int TicksPerListing = 20;
+        const QString cookies = m_folder + u"\\Network\\Cookies"_s;
+        const QString journal = cookies + u"-journal"_s;
+        const QString storage = m_folder + u"\\Local Storage\\leveldb\\LOCK"_s;
+        auto cookiesStamp = stampOf(cookies);
+        auto journalStamp = stampOf(journal);
+        Listing listing = list();
+        qint64 cookiesHeld = -1;
+        qint64 storageHeld = -1;
+        for (int tick = 1; !m_stop; ++tick)
+        {
+            Sleep(TickMs);
+            if (m_begin < 0) { continue; }
+            const int now = static_cast<int>(m_clock.elapsed() - m_begin);
+            if (const auto stamp = stampOf(cookies); stamp != cookiesStamp) { cookiesStamp = stamp; cookiesChanged = now; }
+            if (const auto stamp = stampOf(journal); stamp != journalStamp) { journalStamp = stamp; journalChanged = now; }
+            const auto follow = [now](Hold hold, qint64& held, int& freed)
+            {
+                if (hold == Hold::Exclusive || hold == Hold::Shared) { held = now; freed = -1; }
+                else if (held >= 0 && freed < 0) { freed = now; }
+            };
+            follow(holdOf(cookies), cookiesHeld, cookiesFree);
+            follow(holdOf(storage), storageHeld, storageFree);
+            if (rendererEnded < 0 && m_renderer.get() && m_renderer.ended()) { rendererEnded = now; }
+            if (browserEnded < 0 && m_browser.get() && m_browser.ended()) { browserEnded = now; }
+            if (tick % TicksPerListing != 0) { continue; }
+            Listing next = list();
+            for (const auto& [name, stamp] : next)
+            {
+                const auto known = listing.find(name);
+                if (known == listing.end() || known->second != stamp) { anythingChanged = now; lastChange = QString::fromStdWString(name); }
+            }
+            for (const auto& entry : listing)
+            {
+                if (!next.contains(entry.first)) { anythingChanged = now; lastChange = QString::fromStdWString(entry.first) + u" (removed)"_s; }
+            }
+            listing = std::move(next);
+        }
+    }
+
+    const QString m_folder;
+    const Process m_renderer;
+    const Process m_browser;
+    QElapsedTimer m_clock = [] { QElapsedTimer clock; clock.start(); return clock; }();
+    std::atomic<qint64> m_begin { -1 };
+    std::atomic<bool> m_stop { false };
+    std::thread m_thread; ///< Last: it uses the members above.
+};
+
+// ------------------------------------------------------------------------------------------------- A, B and C: closing, opening
+
+class Lane;
+
+constexpr auto ControlWords = "control: the same page loaded again without a close";
+constexpr auto AtOnceWords = "new page at once";
+constexpr auto KilledWords = "browser killed right after the cookie was set";
+
+/** One way from the old page to the new one. */
+struct Way
+{
+    const char* letter;
+    const char* words;
+    bool (*pass)(Lane&);  ///< False when no new page came.
+    int rotations = 1000; ///< Rounds per lane, for a case that needs fewer than the others.
+};
+
+constexpr auto SharedSetting = "other pages open"_L1;
+
+struct LaneJob
+{
+    QString name;
+    QString folder;
+    const wchar_t* switches = L"";
+    QString setting;             ///< The first words of its cases.
+    QString baseline;            ///< Another setting that its cases are compared with, each with the one of the same words.
+    bool keeper = false;         ///< Keeps a page of another profile open.
+    bool alone = false;          ///< Its page is the only one of its browser process.
+    std::vector<Way> ways;
+    int first = 0;
+    int rotations = 0;
+    qint64 end = 0;
+    int watches = 0;
+    int settle = 0;
+};
+
+/** One profile that is closed and opened again and again. */
+class Lane
+{
+public:
+    Lane(Lab& lab, LaneJob job)
+        : m_lab(lab), m_job(std::move(job)), m_profile(u"app-"_s + m_job.name), m_browser(lab, m_job.folder, m_job.switches)
+    {
+        for (const Way& way : m_job.ways)
+        {
+            const QString control = controlOf(way);
+            m_lab.change(m_lab.at(QLatin1StringView(way.letter), title(way)), [&](Case& made) { made.control = control; });
+        }
+    }
+    ~Lane()
+    {
+        letGo();
+        close();
+        m_keeper.reset();
+    }
+    Lane(const Lane&) = delete;
+    Lane& operator=(const Lane&) = delete;
+
+    void run()
+    {
+        if (!prepare()) { m_lab.note(m_job.name, u"gave up at the start. "_s + m_browser.problems.join(u", "_s)); return; }
+        if (m_job.alone)
+        {
+            close();
+            while (m_lab.sharedLeft > 0 && m_lab.now() < m_lab.plan().sharedEnd + OthersMs) { rest(100); }
+            if (!open() && !recover()) { return; }
+        }
+        for (int watch = 0; watch < m_job.watches; ++watch) { if (!watchClose() && !recover()) { return; } }
+        const std::size_t count = m_job.ways.size();
+        for (int rotation = 0; rotation < m_job.rotations; ++rotation)
+        {
+            for (std::size_t step = 0; step < count; ++step)
+            {
+                if (m_lab.now() > m_job.end) { m_lab.note(m_job.name, u"out of time in rotation %1"_s.arg(rotation + 1)); return; }
+                const Way& way = m_job.ways.at((step + static_cast<std::size_t>(m_job.first)) % count);
+                if (rotation >= way.rotations || m_lab.hopeless(m_lab.at(QLatin1StringView(way.letter), title(way)))) { continue; }
+                if (!round(way) && !recover()) { m_lab.note(m_job.name, u"gave up"_s); return; }
+            }
+        }
+        m_lab.note(m_job.name, u"finished"_s);
+    }
+
+    // ---- Steps for the ways
+
+    void close()
+    {
+        m_closing.start();
+        page.reset();
+        m_closeMs = static_cast<int>(m_closing.elapsed());
+    }
+    bool open()
+    {
+        page = m_browser.open(m_profile);
+        return page && load();
+    }
+    /** Goes to the test page and keeps what it finds. */
+    bool load()
+    {
+        const std::optional<QJsonObject> found = page->load(m_lab.address(u"/page"_s));
+        if (!found) { m_browser.problems.append(u"the page did not load"_s); return false; }
+        m_found = *found;
+        m_openMs = static_cast<int>(m_closing.elapsed());
+        return true;
+    }
+    bool loadAgain()
+    {
+        m_closing.start();
+        return load();
+    }
+    std::unique_ptr<Page> another() { return m_browser.open(m_profile); }
+    DWORD renderer() const { return page ? m_browser.rendererOf(*page) : 0; }
+    /** For a round that counts but was not quite what its words say. */
+    void remark(const QString& text) { m_browser.problems.append(text); }
+
+    void waitForCookieFile()
+    {
+        QElapsedTimer clock;
+        clock.start();
+        Hold hold = Hold::Missing;
+        const bool free = pump([&]
+        {
+            hold = holdOf(cookieFile());
+            return hold == Hold::Free || hold == Hold::Missing;
+        }, HoldLimitMs);
+        m_waitMs = static_cast<int>(clock.elapsed());
+        if (!free) { remark(u"the cookie file was still open after 5 s"_s); }
+        else if (hold == Hold::Missing) { remark(u"there was no cookie file to wait for"_s); }
+    }
+
+    bool askForCookies(const wchar_t* address = L"")
+    {
+        const auto manager = page->cookies();
+        return manager && answered<ICoreWebView2GetCookiesCompletedHandler>(AnswerMs,
+            [&](auto* handler) { return manager->GetCookies(address, handler); }, [](HRESULT, ICoreWebView2CookieList*) {});
+    }
+    /** Chromium's storage service writes the cookies out after any deletion of cookies, even one that matches nothing. */
+    bool flushByClearing()
+    {
+        return page->devTools(L"Storage.clearDataForOrigin", { { u"origin"_s, u"https://flush.invalid"_s }, { u"storageTypes"_s, u"cookies"_s } })
+            .has_value();
+    }
+    bool flushByDevToolsDelete()
+    {
+        return page->devTools(L"Network.setCookie", { { u"name"_s, u"flush"_s }, { u"value"_s, u"1"_s }, { u"url"_s, u"https://flush.invalid/"_s } }) &&
+               page->devTools(L"Network.deleteCookies", { { u"name"_s, u"flush"_s }, { u"url"_s, u"https://flush.invalid/"_s } });
+    }
+    /** The same with documented calls only. DeleteCookie() does not answer, so the question after it has to. */
+    bool flushByManager()
+    {
+        const auto manager = page->cookies();
+        ComPtr<ICoreWebView2Cookie> cookie;
+        return manager && SUCCEEDED(manager->CreateCookie(L"flush", L"1", L"flush.invalid", L"/", cookie.put())) &&
+               SUCCEEDED(manager->AddOrUpdateCookie(cookie.get())) && SUCCEEDED(manager->DeleteCookie(cookie.get())) &&
+               askForCookies(L"https://flush.invalid/");
+    }
+    /** Ends the browser process and all below it, as a crash or a power cut would. */
+    void kill()
+    {
+        std::vector<std::unique_ptr<Process>> processes;
+        for (const DWORD id : treeOf(page->browser())) { processes.push_back(std::make_unique<Process>(id, SYNCHRONIZE | PROCESS_TERMINATE)); }
+        for (const auto& process : processes) { if (process->get()) { TerminateProcess(process->get(), 1); } }
+        for (const auto& process : processes) { process->ended(3000); }
+        close();
+        m_browser.forget();
+    }
+
+    std::unique_ptr<Page> page;
+    std::unique_ptr<Page> anchor;                     ///< A second page of the profile, closed at the end of the round.
+    ComPtr<ICoreWebView2Profile> heldProfile;         ///< Let go at the end of the round, like the next one.
+    ComPtr<ICoreWebView2CookieManager> heldCookies;
+
+private:
+    QString title(const Way& way) const { return m_job.setting + u", "_s + QLatin1StringView(way.words); }
+    /** The case that shows what happens without what this way does. */
+    QString controlOf(const Way& way) const
+    {
+        // The same steps where only the switch is missing.
+        if (!m_job.baseline.isEmpty()) { return m_job.baseline + u", "_s + QLatin1StringView(way.words); }
+        const QLatin1StringView without(way.letter[0] == 'B' ? AtOnceWords : way.letter[0] == 'C' ? KilledWords : "");
+        if (without.isEmpty() || without == QLatin1StringView(way.words)) { return {}; }
+        return m_job.setting + u", "_s + without;
+    }
+    QString cookieFile() const { return m_folder + u"\\Network\\Cookies"_s; }
+
+    bool mark(Age age, const QString& value)
+    {
+        page->forget();
+        page->tell({ { u"order"_s, u"mark"_s }, { u"age"_s, QLatin1StringView(AgeKeys.at(age)) }, { u"value"_s, value } });
+        const auto marked = page->hear(u"marked"_s, AnswerMs);
+        if (!marked) { m_browser.problems.append(u"the page did not store anything"_s); return false; }
+        if (const QString problem = marked->value("problem"_L1).toString(); !problem.isEmpty()) { m_browser.problems.append(problem); }
+        if (!marked->value("stored"_L1).toBool(true)) { m_browser.problems.append(u"Edge did not take a cookie"_s); return false; }
+        m_expected.at(age) = value;
+        return true;
+    }
+
+    /** Compares what the page found with what was stored. The cookies are those that Edge sent with the page's own request. */
+    Missing compare() const
+    {
+        Missing missing;
+        QMap<QString, QString> sent;
+        for (const QString& pair : m_found.value("sent"_L1).toString().split(u';'))
+        {
+            sent.insert(pair.section(u'=', 0, 0).trimmed(), pair.section(u'=', 1).trimmed());
+        }
+        for (std::size_t age = 0; age < AgeCount; ++age)
+        {
+            const QString key = QLatin1StringView(AgeKeys.at(age));
+            const std::array<QString, StoreCount> values { sent.value(u"page-"_s + key), sent.value(u"server-"_s + key),
+                                                           m_found.value("local"_L1).toObject().value(key).toString(),
+                                                           m_found.value("base"_L1).toObject().value(key).toString() };
+            for (std::size_t store = 0; store < StoreCount; ++store)
+            {
+                missing.gone.at(store).at(age) = values.at(store) != m_expected.at(age);
+                missing.stale.at(store).at(age) = missing.gone.at(store).at(age) && !values.at(store).isEmpty();
+            }
+        }
+        missing.session = sent.value(u"session"_s) != m_expected.at(Two);
+        return missing;
+    }
+
+    /** The first life of the profile: stores the old marks and lives long enough for Edge to write them out by itself. */
+    bool prepare()
+    {
+        // Without the other page every round would measure something else than its words say.
+        if (!keepOther()) { return false; }
+        bool opened = open();
+        for (int attempt = 0; attempt < 2 && !opened; ++attempt)
+        {
+            m_browser.forget();
+            rest(3000);
+            opened = open();
+        }
+        if (!opened || !mark(Old, u"1"_s) || !mark(Two, u"2"_s) || !mark(Now, u"2"_s)) { return false; }
+        if (const auto profile = page->profile()) { m_folder = readText(profile.get(), &ICoreWebView2Profile::get_ProfilePath); }
+        if (m_folder.isEmpty()) { m_browser.problems.append(u"Edge does not say where the profile is"_s); return false; }
+        if (m_job.first == 0) { m_lab.note(m_job.name, u"Edge %1, profile started"_s.arg(m_browser.version())); }
+        rest(m_lab.plan().oldAge);
+        if (m_job.first == 0)
+        {
+            QStringList files;
+            for (const QFileInfo& file : QDir(m_folder + u"\\Network"_s).entryInfoList(QDir::Files | QDir::Hidden, QDir::Name))
+            {
+                files.append(u"%1 (%2)"_s.arg(file.fileName()).arg(file.size()));
+            }
+            m_lab.note(m_job.name, u"files in the profile's folder Network, with sizes: "_s + files.join(u", "_s));
+        }
+        return reopen(u"at the start"_s);
+    }
+
+    /** Opens the page of the other profile, if this lane keeps one and it is not there. */
+    bool keepOther()
+    {
+        if (!m_job.keeper || (m_keeper && !Process(m_keeper->browser()).ended())) { return true; }
+        m_keeper = m_browser.open(u"app-keeper"_s);
+        if (m_keeper && m_keeper->load(m_lab.address(u"/page"_s))) { return true; }
+        m_browser.problems.append(u"the other page did not load"_s);
+        return false;
+    }
+
+    /** Closes, waits long enough for everything to settle, and opens again. The old marks are there afterwards. */
+    bool reopen(const QString& when)
+    {
+        constexpr int CleanMs = 4000;
+        close();
+        rest(CleanMs);
+        if (!open()) { return false; }
+        const Missing missing = compare();
+        if (!missing.oldMark()) { return true; }
+        m_lab.note(m_job.name, u"old marks were missing %1 and are stored again: %2"_s.arg(when, describe(missing)));
+        if (!mark(Old, u"1"_s)) { return false; }
+        close();
+        rest(CleanMs);
+        return open();
+    }
+
+    /** After a round that got stuck. */
+    bool recover()
+    {
+        for (int attempt = 0; attempt < 3; ++attempt)
+        {
+            letGo();
+            close();
+            m_browser.forget();
+            rest(2000);
+            if (keepOther() && open() && reopen(u"after a stuck round"_s)) { return true; }
+        }
+        return false;
+    }
+
+    void letGo()
+    {
+        anchor.reset();
+        heldProfile.reset();
+        heldCookies.reset();
+    }
+
+    QString describe(const Missing& missing) const
+    {
+        QStringList parts;
+        for (std::size_t store = 0; store < StoreCount; ++store)
+        {
+            QStringList ages;
+            for (std::size_t age = 0; age < AgeCount; ++age)
+            {
+                if (!missing.gone.at(store).at(age)) { continue; }
+                ages.append(QLatin1StringView(AgeWords.at(age)) + (missing.stale.at(store).at(age) ? u" (earlier value)"_s : QString()));
+            }
+            if (!ages.isEmpty()) { parts.append(QLatin1StringView(StoreWords.at(store)) + u": "_s + ages.join(u" + "_s)); }
+        }
+        for (const auto place : { "local"_L1, "base"_L1 })
+        {
+            if (const QString error = m_found.value(place).toObject().value("error"_L1).toString(); !error.isEmpty()) { parts.append(error); }
+        }
+        return parts.join(u"; "_s);
+    }
+
+    /** False when the lane has to recover. */
+    bool round(const Way& way)
+    {
+        Case& result = m_lab.at(QLatin1StringView(way.letter), title(way));
+        const auto stuck = [&]
+        {
+            if (m_browser.problems.isEmpty()) { m_browser.problems.append(u"Edge refused the call that belongs to it"_s); }
+            m_lab.note(m_job.name, u"stuck in \"%1\": %2"_s.arg(title(way), m_browser.problems.join(u", "_s)));
+            m_lab.change(result, [](Case& changed) { ++changed.stuck; });
+            return false;
+        };
+        m_browser.problems.clear();
+        m_waitMs = -1;
+        const QString value = QString::number(++m_value);
+        if (!mark(Two, value)) { return stuck(); }
+        rest(m_job.settle);
+        if (!mark(Now, value) || !way.pass(*this)) { return stuck(); }
+
+        // The new page has loaded, so its cookie store has been opened by now, if it could be. The old profile may still have the file.
+        const Hold hold = holdOf(cookieFile());
+        const Missing missing = compare();
+        const bool lost = missing.cookies();
+        const QStringList problems = std::exchange(m_browser.problems, {});
+        m_lab.change(result, [&](Case& changed)
+        {
+            ++changed.rounds;
+            if (lost) { ++changed.count; }
+            for (std::size_t store = 0; store < StoreCount; ++store)
+            {
+                for (std::size_t age = 0; age < AgeCount; ++age)
+                {
+                    if (missing.gone.at(store).at(age)) { ++changed.gone.at(store).at(age); }
+                    if (missing.stale.at(store).at(age)) { ++changed.stale.at(store).at(age); }
+                }
+            }
+            if (missing.oldCookie()) { ++changed.withOld; }
+            if (missing.stale.at(PageCookie).at(Now) || missing.stale.at(ServerCookie).at(Now)) { ++changed.tooEarly; }
+            if (missing.session) { ++changed.sessions; }
+            if (hold == Hold::Free || hold == Hold::Missing)
+            {
+                ++changed.unheld;
+                if (lost) { ++changed.unheldAndLost; }
+            }
+            changed.openMs.push_back(m_openMs);
+            if (m_waitMs >= 0) { changed.waitMs.push_back(m_waitMs); }
+            for (const QString& problem : problems) { ++changed.outcomes[u"on the way: "_s + problem]; }
+        });
+        letGo();
+        if (!lost && !missing.everythingElse()) { return true; }
+
+        const bool tell = m_lab.mayTell(result);
+        if (tell)
+        {
+            m_lab.print(u"LOSS %1 %2 (%3): missing %4. The page itself sees \"%5\". The cookie file %6. Close() took %7 ms, the new page had loaded after %8 ms."_s
+                            .arg(QLatin1StringView(way.letter), title(way), m_job.name, describe(missing), m_found.value("own"_L1).toString(),
+                                 words(hold)).arg(m_closeMs).arg(m_openMs));
+        }
+        // After a killed browser there is nothing to repair, and the next round stores the younger marks anyway.
+        if (way.letter[0] == 'C') { return !missing.oldMark() || reopen(u"after a killed browser"_s); }
+
+        rest(1000);
+        const Hold later = holdOf(cookieFile());
+        page->tell({ { u"order"_s, u"read"_s } });
+        if (const auto again = page->hear(u"marks"_s, AnswerMs)) { m_found = *again; }
+        const bool healed = !compare().cookies();
+        close();
+        rest(3000);
+        if (!open()) { return false; }
+        const Missing left = compare();
+        const bool repaired = !left.cookies();
+        if (lost)
+        {
+            m_lab.change(result, [&](Case& changed)
+            {
+                ++changed.repairs;
+                if (later == Hold::Free || later == Hold::Missing) { ++changed.unheldLater; }
+                if (healed) { ++changed.healed; }
+                if (repaired) { ++changed.repaired; }
+            });
+        }
+        const QString still = describe(left);
+        if (tell)
+        {
+            m_lab.print(u"     1 s later (%1) the cookie file %2. After a clean reopening %3"_s
+                            .arg(m_job.name, words(later), still.isEmpty() ? u"everything is back"_s : u"still missing: "_s + still));
+        }
+        return !left.oldMark() || reopen(u"after a loss"_s);
+    }
+
+    /** C: closes the page and leaves the profile alone while somebody looks at its files. */
+    bool watchClose()
+    {
+        const QString setting = m_job.setting + u", "_s;
+        if (!mark(Two, QString::number(++m_value))) { return false; }
+        rest(m_job.settle);
+        const Hold held = holdOf(cookieFile());
+        m_lab.count(u"C"_s, setting + u"cookie file of an open page: others may open it"_s, held != Hold::Exclusive, words(held));
+
+        const DWORD renderer = m_browser.rendererOf(*page);
+        const QByteArray name = "probe-" + QByteArray::number(++m_value) + "-end";
+        Watch watch(m_folder, renderer, page->browser());
+        rest(200);
+        page->forget();
+        page->tell({ { u"order"_s, u"cookie"_s }, { u"name"_s, QString::fromLatin1(name) } });
+        const auto marked = page->hear(u"marked"_s, AnswerMs);
+        if (!marked || !marked->value("stored"_L1).toBool(true)) { return false; }
+        watch.begin();
+        close();
+        m_lab.time(setting + u"Close() itself"_s, m_closeMs);
+        rest(WatchMs);
+        watch.stop();
+        m_lab.time(setting + u"renderer process ended"_s, watch.rendererEnded);
+        m_lab.time(setting + u"cookie file changed for the last time"_s, watch.cookiesChanged);
+        m_lab.time(setting + u"its journal changed for the last time"_s, watch.journalChanged);
+        m_lab.time(setting + u"cookie file no longer open"_s, watch.cookiesFree);
+        m_lab.time(setting + u"lock file of localStorage no longer open"_s, watch.storageFree);
+        m_lab.time(setting + u"any file of the profile changed for the last time"_s, watch.anythingChanged);
+        if (m_job.alone) { m_lab.time(setting + u"browser process ended"_s, watch.browserEnded); }
+
+        // The names of cookies are plain text in that file; only the values are encrypted.
+        const auto contains = [&name](const QString& path, bool* readable)
+        {
+            std::ifstream file(std::filesystem::path(path.toStdWString()), std::ios::binary);
+            *readable = file.is_open();
+            const std::string content { std::istreambuf_iterator<char>(file), {} };
+            return content.find(name.constData()) != std::string::npos;
+        };
+        bool readable = false;
+        bool hasLog = false; // SQLite's write-ahead log, should Edge use one.
+        const bool there = contains(cookieFile(), &readable) || contains(cookieFile() + u"-wal"_s, &hasLog);
+        const QString last = watch.lastChange.isEmpty() ? QString() : u"last changed: "_s + watch.lastChange;
+        m_lab.count(u"C"_s, setting + u"cookie set just before the close is not in the file %1 s later"_s.arg(WatchMs / 1000), !there,
+                    readable ? last : u"the file could not be read"_s);
+        return open();
+    }
+
+    Lab& m_lab;
+    const LaneJob m_job;
+    const QString m_profile;
+    QString m_folder;                              ///< Of the profile, as Edge names it.
+    Browser m_browser;
+    std::unique_ptr<Page> m_keeper;
+    std::array<QString, AgeCount> m_expected;
+    QJsonObject m_found;
+    int m_value = 10;
+    QElapsedTimer m_closing;                       ///< Since the last close.
+    int m_openMs = 0;                              ///< From there to the loaded page, waiting included.
+    int m_closeMs = 0;                             ///< Close() itself.
+    int m_waitMs = -1;
+};
+
+/** No close at all. Must lose nothing, or the lab itself is wrong. */
+bool sameAgain(Lane& lane)
+{
+    return lane.loadAgain();
+}
+
+bool atOnce(Lane& lane)
+{
+    lane.close();
+    return lane.open();
+}
+
+template <int Ms>
+bool after(Lane& lane)
+{
+    lane.close();
+    rest(Ms);
+    return lane.open();
+}
+
+bool afterRenderer(Lane& lane)
+{
+    const Process renderer(lane.renderer());
+    if (!renderer.get()) { lane.remark(u"its renderer process is unknown, so this was \"at once\""_s); }
+    lane.close();
+    if (!pump([&] { return renderer.ended(); }, HoldLimitMs)) { lane.remark(u"the renderer process still ran after 5 s"_s); }
+    return lane.open();
+}
+
+bool afterCookieFile(Lane& lane)
+{
+    lane.close();
+    lane.waitForCookieFile();
+    return lane.open();
+}
+
+bool newPageFirst(Lane& lane)
+{
+    auto next = lane.another();
+    lane.close();
+    lane.page = std::move(next);
+    return lane.page && lane.load();
+}
+
+bool withAnchor(Lane& lane)
+{
+    lane.anchor = lane.another();
+    return lane.anchor && atOnce(lane);
+}
+
+template <bool (Lane::*Step)()>
+bool stepThenAtOnce(Lane& lane)
+{
+    return (lane.*Step)() && atOnce(lane);
+}
+
+template <bool (Lane::*Step)()>
+bool stepThenKill(Lane& lane)
+{
+    if (!(lane.*Step)()) { return false; }
+    lane.kill();
+    return lane.open();
+}
+
+bool cookiesAsked(Lane& lane)
+{
+    return lane.askForCookies() && atOnce(lane);
+}
+
+const std::vector<Way>& closingWays()
+{
+    static const std::vector<Way> ways
+    {
+        { "A", AtOnceWords, &atOnce },
+        { "A", "new page when the renderer process has ended", &afterRenderer },
+        { "A", "new page after 100 ms", &after<100> },
+        { "A", "new page after 300 ms", &after<300> },
+        { "A", "new page after 1000 ms", &after<1000> },
+        { "A", "new page after 3000 ms", &after<3000> },
+    };
+    return ways;
+}
+
+std::vector<Way> sharedWays()
+{
+    std::vector<Way> ways = closingWays();
+    // Fewer rounds for those of which nothing is expected, so that the others get more.
+    ways.insert(ways.end(),
+    {
+        { "A", ControlWords, &sameAgain, 2 },
+        { "B", "new controller made before the old one is closed", &newPageFirst },
+        { "B", "GetCookies() before the close, new page at once", &cookiesAsked, 3 },
+        { "B", "ICoreWebView2Profile held over the close, new page at once",
+          [](Lane& lane) { lane.heldProfile = lane.page->profile(); return lane.heldProfile && atOnce(lane); }, 3 },
+        { "B", "ICoreWebView2CookieManager held over the close, new page at once",
+          [](Lane& lane) { lane.heldCookies = lane.page->cookies(); return lane.heldCookies && atOnce(lane); }, 3 },
+        { "B", "hidden second controller keeps the profile, new page at once", &withAnchor },
+        { "B", "flush by DevTools Storage.clearDataForOrigin, new page at once", &stepThenAtOnce<&Lane::flushByClearing> },
+        { "B", "flush by CookieManager DeleteCookie, new page at once", &stepThenAtOnce<&Lane::flushByManager> },
+        { "B", "new page when nobody has the cookie file open", &afterCookieFile },
+    });
+    return ways;
+}
+
+std::vector<Way> aloneWays()
+{
+    std::vector<Way> ways = closingWays();
+    ways.insert(ways.end(),
+    {
+        { "B", "new page when nobody has the cookie file open", &afterCookieFile },
+        { "C", KilledWords, [](Lane& lane) { lane.kill(); return lane.open(); }, 2 },
+        { "C", "browser killed after GetCookies()", [](Lane& lane) { lane.askForCookies(); lane.kill(); return lane.open(); }, 2 },
+        { "C", "browser killed after flush by DevTools Storage.clearDataForOrigin", &stepThenKill<&Lane::flushByClearing>, 2 },
+        { "C", "browser killed after flush by DevTools Network.deleteCookies", &stepThenKill<&Lane::flushByDevToolsDelete>, 2 },
+        { "C", "browser killed after flush by CookieManager DeleteCookie", &stepThenKill<&Lane::flushByManager>, 2 },
+    });
+    return ways;
+}
+
+// ----------------------------------------------------------------------------------------------- B: what a kept profile costs
+
+struct Usage
+{
+    double privateMb = 0;    ///< Committed.
+    double workingMb = 0;    ///< Private working set, the figure of the app's sidebar. 0 where Windows does not tell.
+    int processes = 0;
+};
+
+Usage usageOf(DWORD browser)
+{
+    // PROCESS_MEMORY_COUNTERS_EX2, spelled out as in MemoryStats.cpp, because older SDKs do not have it.
+    struct Counters
+    {
+        PROCESS_MEMORY_COUNTERS_EX base;
+        SIZE_T privateWorkingSet;
+        ULONG64 sharedCommit;
+    };
+    constexpr double Mb = 1000000.0;
+    Usage usage;
+    for (const DWORD id : treeOf(browser))
+    {
+        const Process process(id, PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ);
+        Counters counters {};
+        counters.base.cb = sizeof(counters);
+        auto* const basic = reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&counters);
+        if (!process.get() || (!GetProcessMemoryInfo(process.get(), basic, sizeof(counters)) &&
+                               !GetProcessMemoryInfo(process.get(), basic, sizeof(counters.base))))
+        {
+            continue;
+        }
+        ++usage.processes;
+        usage.privateMb += static_cast<double>(counters.base.PrivateUsage) / Mb;
+        usage.workingMb += static_cast<double>(counters.privateWorkingSet) / Mb;
+    }
+    return usage;
+}
+
+/** Opens a page in each of a few profiles, closes them, and says after every step what the browser process and its children use. */
+void measureCost(Lab& lab, const QString& name, const wchar_t* switches, bool anchors)
+{
+    constexpr int CalmMs = 5000;
+    Browser browser(lab, name, switches);
+    const auto keeper = browser.open(u"app-keeper"_s);
+    if (!keeper || !keeper->load(lab.address(u"/page"_s))) { lab.note(name, u"no page. "_s + browser.problems.join(u", "_s)); return; }
+    rest(CalmMs);
+    const DWORD process = keeper->browser();
+    const Usage start = usageOf(process);
+    const auto report = [&](const QString& state)
+    {
+        rest(CalmMs);
+        const Usage now = usageOf(process);
+        lab.cost(u"COST B %1, %2 profiles %3 : %4 MB private and %5 MB private working set more than before, %6 processes more"_s
+                     .arg(name).arg(CostProfiles).arg(state).arg(now.privateMb - start.privateMb, 0, 'f', 1)
+                     .arg(now.workingMb - start.workingMb, 0, 'f', 1).arg(now.processes - start.processes));
+    };
+    lab.cost(u"COST B %1, one page open : %2 MB private, %3 MB private working set, %4 processes"_s.arg(name)
+                 .arg(start.privateMb, 0, 'f', 1).arg(start.workingMb, 0, 'f', 1).arg(start.processes));
+
+    const auto profile = [](int number) { return u"app-cost-%1"_s.arg(number); };
+    const QJsonObject mark { { u"order"_s, u"mark"_s }, { u"age"_s, u"two"_s }, { u"value"_s, u"7"_s } };
+    std::vector<std::unique_ptr<Page>> pages;
+    for (int number = 0; number < CostProfiles; ++number)
+    {
+        pages.push_back(browser.open(profile(number)));
+        if (!pages.back() || !pages.back()->load(lab.address(u"/page"_s))) { lab.note(name, u"a page did not load"_s); return; }
+        pages.back()->tell(mark);
+        pages.back()->hear(u"marked"_s, AnswerMs);
+    }
+    report(u"with a small page open"_s);
+
+    std::vector<std::unique_ptr<Page>> kept;
+    if (anchors)
+    {
+        for (int number = 0; number < CostProfiles; ++number)
+        {
+            kept.push_back(browser.open(profile(number)));
+            if (!kept.back()) { lab.note(name, u"no second controller. "_s + browser.problems.join(u", "_s)); return; }
+        }
+        pages.clear();
+        report(u"kept by an empty hidden controller"_s);
+        for (const auto& page : kept)
+        {
+            if (const auto memory = page->core.as<ICoreWebView2_19>()) { memory->put_MemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW); }
+            const auto third = page->core.as<ICoreWebView2_3>();
+            bool suspended = false;
+            const bool came = third && answered<ICoreWebView2TrySuspendCompletedHandler>(AnswerMs,
+                [&](auto* handler) { return third->TrySuspend(handler); }, [&](HRESULT, BOOL done) { suspended = done != FALSE; });
+            lab.count(u"B"_s, u"empty hidden controller could not be suspended"_s, !came || !suspended);
+        }
+        report(u"kept by an empty hidden controller, suspended, low memory"_s);
+
+        // Without its renderer process a controller costs little. Does it still keep the profile?
+        int ended = 0;
+        for (const auto& page : kept)
+        {
+            const DWORD id = browser.rendererOf(*page);
+            const Process renderer(id, SYNCHRONIZE | PROCESS_TERMINATE);
+            if (id && renderer.get() && TerminateProcess(renderer.get(), 1)) { ++ended; }
+        }
+        report(u"kept by an empty hidden controller whose renderer was ended (%1 had one)"_s.arg(ended));
+    }
+    else
+    {
+        pages.clear();
+        report(u"closed"_s);
+    }
+
+    // Session cookies live exactly as long as the profile does.
+    pages.clear();
+    for (int number = 0; number < CostProfiles; ++number)
+    {
+        pages.push_back(browser.open(profile(number)));
+        const auto found = pages.back() ? pages.back()->load(lab.address(u"/page"_s)) : std::nullopt;
+        const bool alive = found && found->value("sent"_L1).toString().contains("session=7"_L1);
+        lab.count(u"B"_s, name + (anchors ? u", the profile died although a controller without a renderer kept it"_s
+                                          : u", the profile died after its last page was closed for 5 s"_s),
+                  !alive, found ? QString() : u"no page. "_s + browser.problems.join(u", "_s));
+    }
+    kept.clear();
+    pages.clear();
+    report(u"closed, with no controller left"_s);
+}
+
+// ------------------------------------------------------------------------------------------------- D: boxes that a page opens
+
+enum class Shown { Visible, Hidden, Minimised, MinimisedAndHidden };
+enum class Gesture { None, Script, Click };
+
+struct BoxState
+{
+    Shown shown;
+    const char* name;
+    const char* words;
+};
+
+struct BoxMode
+{
+    const char* words;
+    bool edgeBoxes;
+    bool listens;
+    bool later;      ///< Takes a deferral and answers a second later.
+    bool accepts;
+};
+
+struct BoxTrigger
+{
+    const char* words;
+    const char* order; ///< Null: the program reloads the page.
+    bool unload;
+    Gesture gesture;
+};
+
+/** One top-level window of its own, in which pages are visible, hidden or minimised while they open boxes. */
+class Boxes
+{
+public:
+    Boxes(Lab& lab, const BoxState& state) : m_lab(lab), m_state(state), m_browser(lab, QLatin1StringView(state.name))
+    {
+        const int number = static_cast<int>(state.shown);
+        m_window = CreateWindowExW(0, L"STATIC", wide(u"Lab: "_s + QLatin1StringView(state.words)), WS_OVERLAPPEDWINDOW,
+                                   20 + (number % 2) * 500, 20 + (number / 2) * 360, 480, 340, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    }
+    ~Boxes()
+    {
+        m_page.reset();
+        m_keeper.reset();
+        if (m_window) { DestroyWindow(m_window); }
+    }
+    Boxes(const Boxes&) = delete;
+    Boxes& operator=(const Boxes&) = delete;
+
+    void run()
+    {
+        static constexpr std::array<BoxMode, 6> modes
+        {{
+            { "own boxes off and nobody listens", false, false, false, false },
+            { "event not accepted", false, true, false, false },
+            { "event accepted at once", false, true, false, true },
+            { "event deferred, accepted after 1 s", false, true, true, true },
+            { "event deferred, not accepted after 1 s", false, true, true, false },
+            // Last, because a box of Edge's that nobody can close may hang this whole thread.
+            { "Edge's own boxes", true, false, false, false },
+        }};
+        static constexpr std::array<BoxTrigger, 9> triggers
+        {{
+            { "alert", "alert", false, Gesture::None },
+            { "confirm", "confirm", false, Gesture::None },
+            { "prompt", "prompt", false, Gesture::None },
+            { "beforeunload, page goes to mailto:, no gesture", "leave", true, Gesture::None },
+            { "beforeunload, page goes to mailto:, after ExecuteScript", "leave", true, Gesture::Script },
+            { "beforeunload, page goes to mailto:, after a click", "leave", true, Gesture::Click },
+            { "beforeunload, Reload(), no gesture", nullptr, true, Gesture::None },
+            { "beforeunload, Reload(), after ExecuteScript", nullptr, true, Gesture::Script },
+            { "beforeunload, Reload(), after a click", nullptr, true, Gesture::Click },
+        }};
+        keepBrowser();
+        for (int round = 0; round < m_lab.plan().boxRounds; ++round)
+        {
+            for (const BoxMode& mode : modes)
+            {
+                for (const BoxTrigger& trigger : triggers)
+                {
+                    if (m_lab.now() > m_lab.plan().boxEnd) { m_lab.note(name(), u"out of time in round %1"_s.arg(round + 1)); return; }
+                    one(mode, trigger, round);
+                }
+            }
+        }
+        m_lab.note(name(), u"finished"_s);
+    }
+
+private:
+    QString name() const { return QLatin1StringView(m_state.name); }
+
+    /** A page of another profile keeps the browser process, so that every case starts quickly. */
+    void keepBrowser() { m_keeper = m_browser.open(u"app-keeper"_s); }
+
+    /** Chromium shows such boxes one after the other, so one that is left over could hold back those of the next cases. */
+    void startAfresh()
+    {
+        const DWORD id = m_page ? m_page->browser() : 0;
+        const Process browser(id);
+        m_page.reset();
+        m_keeper.reset();
+        if (!pump([&] { return browser.ended(); }, 5000))
+        {
+            for (const DWORD one : treeOf(id))
+            {
+                const Process process(one, SYNCHRONIZE | PROCESS_TERMINATE);
+                if (process.get()) { TerminateProcess(process.get(), 1); }
+            }
+            browser.ended(3000);
+        }
+        m_browser.forget();
+        keepBrowser();
+    }
+
+    struct Seen
+    {
+        HWND window;
+        QString text;
+        bool visible;
+    };
+
+    /** Top-level windows of this browser process and of this thread. */
+    std::vector<Seen> windows() const
+    {
+        struct Search
+        {
+            DWORD browser;
+            std::vector<Seen> found;
+        };
+        Search search { m_page ? m_page->browser() : 0, {} };
+        EnumWindows([](HWND window, LPARAM data) -> BOOL
+        {
+            auto& into = *reinterpret_cast<Search*>(data);
+            DWORD process = 0;
+            const DWORD thread = GetWindowThreadProcessId(window, &process);
+            if (process != into.browser && thread != GetCurrentThreadId()) { return TRUE; }
+            const QRegularExpression port(u"127\\.0\\.0\\.1:\\d+"_s);
+            std::array<wchar_t, 200> title {};
+            std::array<wchar_t, 100> kind {};
+            GetWindowTextW(window, title.data(), static_cast<int>(title.size()));
+            GetClassNameW(window, kind.data(), static_cast<int>(kind.size()));
+            RECT area {};
+            GetWindowRect(window, &area);
+            const bool visible = IsWindowVisible(window) != FALSE;
+            into.found.push_back({ window, u"\"%1\" (%2, %3 x %4)"_s.arg(QString::fromWCharArray(title.data()).replace(port, u"the page"_s),
+                                                                        QString::fromWCharArray(kind.data()))
+                                               .arg(area.right - area.left).arg(area.bottom - area.top), visible });
+            return TRUE;
+        }, reinterpret_cast<LPARAM>(&search));
+        return search.found;
+    }
+
+    /** Visible windows that were not there before. */
+    std::vector<Seen> boxes() const
+    {
+        std::vector<Seen> found;
+        for (const Seen& now : windows())
+        {
+            const bool known = std::ranges::any_of(m_before, [&](const Seen& before) { return before.window == now.window && before.visible; });
+            if (now.visible && !known) { found.push_back(now); }
+        }
+        return found;
+    }
+
+    void bringToSight()
+    {
+        ShowWindow(m_window, SW_RESTORE);
+        SetForegroundWindow(m_window);
+        RECT inside {};
+        GetClientRect(m_window, &inside);
+        m_page->controller->put_ParentWindow(m_window);
+        m_page->controller->put_Bounds(inside);
+        m_page->controller->put_IsVisible(TRUE);
+    }
+
+    void place()
+    {
+        if (m_state.shown == Shown::Hidden)
+        {
+            // As the app keeps its background pages.
+            ShowWindow(m_window, SW_HIDE);
+            m_page->controller->put_IsVisible(FALSE);
+            m_page->controller->put_ParentWindow(m_browser.parking);
+            return;
+        }
+        bringToSight();
+        if (m_state.shown == Shown::Visible) { return; }
+        rest(200);
+        ShowWindow(m_window, SW_MINIMIZE);
+        if (m_state.shown == Shown::MinimisedAndHidden) { m_page->controller->put_IsVisible(FALSE); }
+    }
+
+    void listen(const BoxMode& mode)
+    {
+        m_dialogs.clear();
+        m_reached = false;
+        // The app takes every link to another program away from Edge, so no box of Edge's about those may disturb.
+        m_page->events.add<&ICoreWebView2::add_NavigationStarting, &ICoreWebView2::remove_NavigationStarting>(
+            m_page->core, m_page->scope, [this](ICoreWebView2*, ICoreWebView2NavigationStartingEventArgs* args)
+            {
+                if (readText(args, &ICoreWebView2NavigationStartingEventArgs::get_Uri).startsWith("http"_L1)) { return; }
+                args->put_Cancel(TRUE);
+                m_reached = true;
+            });
+        m_page->events.add<&ICoreWebView2_18::add_LaunchingExternalUriScheme, &ICoreWebView2_18::remove_LaunchingExternalUriScheme>(
+            m_page->core.as<ICoreWebView2_18>(), m_page->scope, [this](ICoreWebView2*, ICoreWebView2LaunchingExternalUriSchemeEventArgs* args)
+            {
+                args->put_Cancel(TRUE);
+                m_reached = true;
+            });
+        if (!mode.listens) { return; }
+        m_page->events.add<&ICoreWebView2::add_ScriptDialogOpening, &ICoreWebView2::remove_ScriptDialogOpening>(
+            m_page->core, m_page->scope, [this, mode](ICoreWebView2*, ICoreWebView2ScriptDialogOpeningEventArgs* args)
+            {
+                static constexpr std::array<const char*, 4> kinds { "alert", "confirm", "prompt", "beforeunload" };
+                const auto kind = static_cast<std::size_t>(readValue(args, &ICoreWebView2ScriptDialogOpeningEventArgs::get_Kind,
+                                                                     COREWEBVIEW2_SCRIPT_DIALOG_KIND_ALERT));
+                m_dialogs.append(QLatin1StringView(kind < kinds.size() ? kinds.at(kind) : "unknown"));
+                if (mode.accepts) { args->put_ResultText(L"typed"); }
+                if (!mode.later)
+                {
+                    if (mode.accepts) { args->Accept(); }
+                    return;
+                }
+                if (FAILED(args->GetDeferral(m_deferral.put()))) { m_dialogs.append(u"no deferral"_s); return; }
+                m_waiting = ComPtr<ICoreWebView2ScriptDialogOpeningEventArgs>(args);
+                m_accept = mode.accepts;
+                m_due = m_lab.now() + 1000;
+            });
+    }
+
+    /** Answers a deferred box when its second is over, or at once. */
+    void answerBox(bool atOnce = false)
+    {
+        if (!m_deferral || (!atOnce && m_lab.now() < m_due)) { return; }
+        if (m_accept) { m_waiting->Accept(); }
+        m_waiting.reset();
+        const auto deferral = std::exchange(m_deferral, {});
+        deferral->Complete();
+    }
+
+    /**
+     * How the page went on, in words; empty when it stood still. A page that wants to leave does so a moment after it was
+     * told, so only an answer to a question asked `patience` later counts.
+     */
+    QString goesOn(bool unload, int patience, int ms)
+    {
+        const qint64 asked = m_lab.now() + patience;
+        const int id = ++m_ping;
+        bool sent = false;
+        QString how;
+        pump([&]
+        {
+            answerBox();
+            if (unload && !sent && m_lab.now() >= asked)
+            {
+                m_page->tell({ { u"order"_s, u"ping"_s }, { u"id"_s, id } });
+                sent = true;
+            }
+            if (const auto answer = m_page->take(u"answer"_s)) { how = u"goes on, got "_s + answer->value("value"_L1).toString(); }
+            else if (m_page->take(u"loaded"_s)) { how = u"was reloaded"_s; }
+            else if (const auto pong = m_page->take(u"pong"_s); pong && pong->value("id"_L1).toInt() == id) { how = u"stayed and goes on"_s; }
+            return !how.isEmpty();
+        }, ms);
+        return how;
+    }
+
+    /** Whether the page counts as touched by a person afterwards, and by what. */
+    QString touch(Gesture gesture)
+    {
+        const auto active = [this]
+        {
+            m_page->forget();
+            m_page->tell({ { u"order"_s, u"ping"_s }, { u"id"_s, -1 } });
+            const auto pong = m_page->hear(u"pong"_s, 1000);
+            return pong && pong->value("active"_L1).toBool();
+        };
+        if (gesture == Gesture::None) { return active() ? u"page counts as touched without any gesture"_s : QString(); }
+        if (gesture == Gesture::Script)
+        {
+            answered<ICoreWebView2ExecuteScriptCompletedHandler>(AnswerMs,
+                [&](auto* handler) { return m_page->core->ExecuteScript(L"document.title", handler); }, [](HRESULT, LPCWSTR) {});
+            const bool counts = active();
+            m_lab.count(u"D"_s, u"page %1, ExecuteScript does not count as a gesture"_s.arg(QLatin1StringView(m_state.words)), !counts);
+            return counts ? u"ExecuteScript counted as a gesture"_s : QString();
+        }
+        if (m_state.shown == Shown::Visible)
+        {
+            RECT area {};
+            GetWindowRect(m_window, &area);
+            SetForegroundWindow(m_window);
+            SetCursorPos((area.left + area.right) / 2, (area.top + area.bottom) / 2);
+            std::array<INPUT, 2> click {};
+            for (INPUT& half : click) { half.type = INPUT_MOUSE; }
+            click[0].mi.dwFlags = MOUSEEVENTF_LEFTDOWN;
+            click[1].mi.dwFlags = MOUSEEVENTF_LEFTUP;
+            SendInput(static_cast<UINT>(click.size()), click.data(), sizeof(INPUT));
+            rest(200);
+            if (active()) { return u"touched by a real click"_s; }
+        }
+        for (const QString& type : { u"mousePressed"_s, u"mouseReleased"_s })
+        {
+            m_page->devTools(L"Input.dispatchMouseEvent", { { u"type"_s, type }, { u"x"_s, 60 }, { u"y"_s, 60 }, { u"button"_s, u"left"_s },
+                                                            { u"clickCount"_s, 1 } }, 1000);
+        }
+        if (active()) { return u"touched by a DevTools click"_s; }
+        m_page->devTools(L"Runtime.evaluate", { { u"expression"_s, u"1"_s }, { u"userGesture"_s, true } }, 1000);
+        return active() ? u"touched by a DevTools gesture"_s : u"no gesture worked"_s;
+    }
+
+    /** Blink says in the console when it leaves a box out. In the second round only, so that the first runs without DevTools. */
+    void readConsole()
+    {
+        ComPtr<ICoreWebView2DevToolsProtocolEventReceiver> receiver;
+        if (FAILED(m_page->core->GetDevToolsProtocolEventReceiver(L"Log.entryAdded", receiver.put()))) { return; }
+        m_page->events.add<&ICoreWebView2DevToolsProtocolEventReceiver::add_DevToolsProtocolEventReceived,
+                           &ICoreWebView2DevToolsProtocolEventReceiver::remove_DevToolsProtocolEventReceived>(
+            receiver, m_page->scope, [this](ICoreWebView2*, ICoreWebView2DevToolsProtocolEventReceivedEventArgs* args)
+            {
+                const QString text = readText(args, &ICoreWebView2DevToolsProtocolEventReceivedEventArgs::get_ParameterObjectAsJson);
+                const QString line = QJsonDocument::fromJson(text.toUtf8()).object().value("entry"_L1).toObject().value("text"_L1).toString();
+                if (line.contains("beforeunload"_L1) || line.contains("dialog"_L1)) { m_console = line.left(120); }
+            });
+        m_page->devTools(L"Log.enable", {}, 1000);
+    }
+
+    void one(const BoxMode& mode, const BoxTrigger& trigger, int round)
+    {
+        const QString title = u"%1, page %2, %3"_s.arg(QLatin1StringView(mode.words), QLatin1StringView(m_state.words), QLatin1StringView(trigger.words));
+        Case& result = m_lab.at(u"D"_s, title);
+        const auto stuck = [&](const QString& why)
+        {
+            m_lab.note(name(), u"skipped \"%1\": %2"_s.arg(title, why));
+            m_lab.change(result, [&](Case& changed) { ++changed.stuck; ++changed.outcomes[why]; });
+            m_page.reset();
+        };
+        m_browser.problems.clear();
+        m_console.clear();
+        m_page = m_browser.open(u"app-boxes"_s, mode.edgeBoxes);
+        if (!m_page) { stuck(m_browser.problems.join(u", "_s)); return; }
+        listen(mode);
+        place();
+        if (!m_page->load(m_lab.address(u"/page"_s))) { stuck(u"the page did not load"_s); return; }
+        if (round > 0 && trigger.unload) { readConsole(); }
+        const QString touched = trigger.unload ? touch(trigger.gesture) : QString();
+        if (trigger.unload)
+        {
+            m_page->tell({ { u"order"_s, u"arm"_s } });
+            if (!m_page->hear(u"armed"_s, AnswerMs)) { stuck(u"the page did not arm itself"_s); return; }
+        }
+
+        m_page->forget();
+        m_before = windows();
+        if (trigger.order) { m_page->tell({ { u"order"_s, QLatin1StringView(trigger.order) } }); }
+        else { m_page->core->Reload(); }
+
+        QStringList story;
+        QString how = goesOn(trigger.unload, mode.later ? 2000 : 1000, mode.later ? StillMs + 1000 : StillMs);
+        const bool stood = how.isEmpty();
+        std::vector<Seen> open = boxes();
+        const bool picture = mode.edgeBoxes && round == 0 && trigger.order &&
+                             (QLatin1StringView(trigger.order) == "alert"_L1 || trigger.gesture == Gesture::Click);
+        if (stood)
+        {
+            story.append(u"stood still"_s);
+            story.append(open.empty() ? u"no box on the desktop"_s : u"box "_s + open.front().text);
+            if (picture && m_state.shown != Shown::MinimisedAndHidden) { m_lab.takePicture(title + u": standing still"_s); }
+            if (m_state.shown != Shown::Visible)
+            {
+                bringToSight();
+                how = goesOn(trigger.unload, 0, 2000);
+                open = boxes();
+                std::erase_if(open, [this](const Seen& one) { return one.window == m_window; });
+                story.append(how.isEmpty() ? u"still so after it was shown"_s : u"after it was shown it "_s + how);
+                story.append(open.empty() ? u"no box then"_s : u"box then "_s + open.front().text);
+                if (picture) { m_lab.takePicture(title + u": after it was shown"_s); }
+            }
+            if (how.isEmpty() && !open.empty())
+            {
+                for (const Seen& box : open) { PostMessageW(box.window, WM_CLOSE, 0, 0); }
+                how = goesOn(trigger.unload, 500, 2000);
+                story.append(how.isEmpty() ? u"still so after the box was closed"_s : u"after the box was closed it "_s + how);
+            }
+        }
+        else
+        {
+            story.append(how);
+            if (!open.empty())
+            {
+                story.append(u"box "_s + open.front().text);
+                if (picture) { m_lab.takePicture(title + u": the page went on"_s); }
+            }
+        }
+        if (mode.listens) { story.append(m_dialogs.isEmpty() ? u"no event"_s : u"event "_s + m_dialogs.join(u" + "_s)); }
+        if (m_reached) { story.append(u"the mailto: link reached the program"_s); }
+        if (!touched.isEmpty()) { story.append(touched); }
+        if (!m_console.isEmpty()) { story.append(u"console: "_s + m_console); }
+        m_lab.count(u"D"_s, title, stood, story.join(u"; "_s));
+        answerBox(true);
+        if (mode.edgeBoxes && how.isEmpty()) { startAfresh(); }
+        m_page.reset();
+    }
+
+    Lab& m_lab;
+    const BoxState m_state;
+    Browser m_browser;
+    HWND m_window = nullptr;
+    std::unique_ptr<Page> m_keeper;
+    std::unique_ptr<Page> m_page;
+    std::vector<Seen> m_before;
+    QStringList m_dialogs;                                     ///< Events, by kind.
+    bool m_reached = false;
+    QString m_console;
+    int m_ping = 0;
+    ComPtr<ICoreWebView2ScriptDialogOpeningEventArgs> m_waiting; ///< A deferred box, with the next three.
+    ComPtr<ICoreWebView2Deferral> m_deferral;
+    bool m_accept = false;
+    qint64 m_due = 0;
+};
+
+// ----------------------------------------------------------------------------------------------------------- E: downloads
+
+/** Three downloads of one file, in every combination of who names it and who answers "download multiple files?". */
+void measureDownloads(Lab& lab)
+{
+    constexpr int StartedMs = 6000;
+    const QString name = u"downloads"_s;
+    Browser browser(lab, name);
+    const auto keeper = browser.open(u"app-keeper"_s);
+    int number = 0;
+    for (const bool allowed : { true, false })
+    {
+        for (const bool ownName : { false, true })
+        {
+            for (const QString& file : { u"climbing"_s, u"plain"_s })
+            {
+                const QString title = u"filename=\"%1\", %2, several downloads %3"_s.arg(
+                    file == "climbing"_L1 ? u"../../self-test.txt"_s : u"self-test.txt"_s,
+                    ownName ? u"deferred and named by the program"_s : u"with the name Edge proposes"_s,
+                    allowed ? u"allowed"_s : u"left to Edge"_s);
+                const QString folder = lab.folder(u"downloads-%1"_s.arg(++number));
+                QDir().mkpath(folder);
+                const auto page = browser.open(u"app-download-%1"_s.arg(number));
+                if (!page || !page->load(lab.address(u"/page"_s))) { lab.note(name, u"no page. "_s + browser.problems.join(u", "_s)); continue; }
+                if (const auto profile = page->profile()) { profile->put_DefaultDownloadFolderPath(wide(folder)); }
+
+                struct Pending
+                {
+                    ComPtr<ICoreWebView2DownloadStartingEventArgs> args;
+                    ComPtr<ICoreWebView2Deferral> deferral;
+                    ComPtr<ICoreWebView2DownloadOperation> operation;
+                    QString proposal;
+                };
+                std::optional<Pending> pending;
+                int questions = 0;
+                page->events.add<&ICoreWebView2_4::add_DownloadStarting, &ICoreWebView2_4::remove_DownloadStarting>(
+                    page->core, page->scope, [&pending, ownName](ICoreWebView2*, ICoreWebView2DownloadStartingEventArgs* args)
+                    {
+                        Pending now;
+                        args->put_Handled(TRUE);
+                        now.args = ComPtr<ICoreWebView2DownloadStartingEventArgs>(args);
+                        args->get_DownloadOperation(now.operation.put());
+                        now.proposal = readText(args, &ICoreWebView2DownloadStartingEventArgs::get_ResultFilePath);
+                        if (ownName)
+                        {
+                            args->put_Cancel(TRUE);
+                            args->GetDeferral(now.deferral.put());
+                        }
+                        pending = std::move(now);
+                    });
+                page->events.add<&ICoreWebView2::add_PermissionRequested, &ICoreWebView2::remove_PermissionRequested>(
+                    page->core, page->scope, [&questions, allowed](ICoreWebView2*, ICoreWebView2PermissionRequestedEventArgs* args)
+                    {
+                        const auto kind = readValue(args, &ICoreWebView2PermissionRequestedEventArgs::get_PermissionKind,
+                                                    COREWEBVIEW2_PERMISSION_KIND_UNKNOWN_PERMISSION);
+                        if (kind != COREWEBVIEW2_PERMISSION_KIND_MULTIPLE_AUTOMATIC_DOWNLOADS) { return; }
+                        ++questions;
+                        if (allowed) { args->put_State(COREWEBVIEW2_PERMISSION_STATE_ALLOW); }
+                    });
+
+                for (int turn = 1; turn <= 3; ++turn)
+                {
+                    pending.reset();
+                    page->tell({ { u"order"_s, u"download"_s }, { u"name"_s, file } });
+                    if (!pump([&] { return pending.has_value(); }, StartedMs))
+                    {
+                        lab.count(u"E"_s, title, true, u"download %1 did not start (Edge asked about several downloads: %2)"_s.arg(turn).arg(questions));
+                        continue;
+                    }
+                    if (pending->deferral)
+                    {
+                        rest(100);
+                        pending->args->put_ResultFilePath(wide(folder + u"\\own-%1.txt"_s.arg(turn)));
+                        pending->args->put_Cancel(FALSE);
+                        pending->deferral->Complete();
+                    }
+                    const auto state = [&] { return readValue(pending->operation.get(), &ICoreWebView2DownloadOperation::get_State, COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS); };
+                    pump([&] { return state() != COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS; }, StartedMs);
+                    const QString path = readText(pending->operation.get(), &ICoreWebView2DownloadOperation::get_ResultFilePath);
+                    const QString end = state() == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED ? u"completed"_s
+                                        : state() == COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED ? u"interrupted"_s : u"unfinished"_s;
+                    lab.count(u"E"_s, title, false, u"download %1: proposed \"%2\", %3 as \"%4\""_s.arg(turn)
+                                  .arg(QFileInfo(QDir::fromNativeSeparators(pending->proposal)).fileName(), end,
+                                       QFileInfo(QDir::fromNativeSeparators(path)).fileName()));
+                }
+                lab.note(name, u"%1: in the folder: %2; questions about several downloads: %3"_s.arg(title,
+                    QDir(folder).entryList(QDir::Files, QDir::Name).join(u", "_s)).arg(questions));
+                page->close(); // Before what its handlers write to goes away.
+            }
+        }
+    }
+}
+
+// --------------------------------------------------------------------------------------------------------------- the run
+
+/** A single-threaded apartment for as long as it lives. */
+class Apartment
+{
+public:
+    Apartment() : m_result(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE)) {}
+    ~Apartment() { if (SUCCEEDED(m_result)) { CoUninitialize(); } }
+    Apartment(const Apartment&) = delete;
+    Apartment& operator=(const Apartment&) = delete;
+
+private:
+    const HRESULT m_result;
+};
+
+/** Ends every process that this one has started when it ends, however that happens. */
+class Leash
+{
+public:
+    Leash() : m_job(CreateJobObjectW(nullptr, nullptr))
+    {
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits {};
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        m_holds = m_job && SetInformationJobObject(m_job, JobObjectExtendedLimitInformation, &limits, sizeof(limits)) &&
+                  AssignProcessToJobObject(m_job, GetCurrentProcess());
+    }
+    // The handle stays open on purpose. Windows closes it when this process is gone, and that ends the others.
+    Leash(const Leash&) = delete;
+    Leash& operator=(const Leash&) = delete;
+
+    bool holds() const { return m_holds; }
+
+private:
+    HANDLE m_job;
+    bool m_holds = false;
+};
+
+/**
+ * A crash inside Edge's part of this process may not take the results along. The thread that crashed says so and stands
+ * still for good, which counts as hung; the others go on. Nothing here may use memory management: it could be what broke.
+ */
+class CrashGuard
+{
+public:
+    CrashGuard()
+    {
+        s_mainThread = GetCurrentThreadId();
+        SetUnhandledExceptionFilter(&onCrash);
+    }
+
+private:
+    static LONG WINAPI onCrash(EXCEPTION_POINTERS* crash)
+    {
+        const DWORD thread = GetCurrentThreadId();
+        const void* const address = crash->ExceptionRecord->ExceptionAddress;
+        HMODULE module = nullptr;
+        std::array<char, MAX_PATH> path {};
+        if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                               static_cast<LPCWSTR>(address), &module))
+        {
+            GetModuleFileNameA(module, path.data(), static_cast<DWORD>(path.size() - 1));
+        }
+        const char* const folder = std::strrchr(path.data(), '\\');
+        std::array<char, 400> line {};
+        const int length = std::snprintf(line.data(), line.size(), "CRASH: code 0x%08lx in %s + 0x%llx, thread %lu%s\n",
+                                         static_cast<unsigned long>(crash->ExceptionRecord->ExceptionCode), folder ? folder + 1 : "no module",
+                                         static_cast<unsigned long long>(reinterpret_cast<ULONG_PTR>(address) - reinterpret_cast<ULONG_PTR>(module)),
+                                         static_cast<unsigned long>(thread), thread == s_mainThread ? ", the main one" : "");
+        DWORD written = 0;
+        if (length > 0) { WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), line.data(), static_cast<DWORD>(length), &written, nullptr); }
+        if (thread == s_mainThread) { return EXCEPTION_EXECUTE_HANDLER; }
+        Sleep(INFINITE);
+        return EXCEPTION_EXECUTE_HANDLER;
+    }
+
+    static inline DWORD s_mainThread = 0;
+};
+
+/** Ends this process without the farewells of its libraries. One of them may wait for a thread that no longer runs. */
+void endNow(int exitCode)
+{
+    TerminateProcess(GetCurrentProcess(), static_cast<UINT>(exitCode));
+}
+
+/** How busy the PC was since the last question. Times measured on a busy one are too long. */
+class Load
+{
+public:
+    int percent()
+    {
+        FILETIME idle {};
+        FILETIME kernel {}; // Includes the idle time.
+        FILETIME user {};
+        GetSystemTimes(&idle, &kernel, &user);
+        const quint64 total = number(kernel) + number(user);
+        const quint64 calm = number(idle);
+        const quint64 passed = total - std::exchange(m_total, total);
+        const quint64 rested = calm - std::exchange(m_calm, calm);
+        return passed == 0 ? 0 : static_cast<int>(100 - 100 * rested / passed);
+    }
+
+private:
+    static quint64 number(const FILETIME& time) { return (static_cast<quint64>(time.dwHighDateTime) << 32) | time.dwLowDateTime; }
+
+    quint64 m_total = 0;
+    quint64 m_calm = 0;
+};
+
+struct Worker
+{
+    QString name;
+    std::atomic<DWORD> thread { 0 };
+    std::atomic<bool> done { false };
+    std::thread body;
+};
+
+class Run
+{
+public:
+    explicit Run(const Plan& plan) : m_lab(plan) {}
+
+    int go()
+    {
+        QString problem;
+        if (!m_lab.start(&problem)) { m_lab.print(u"The lab cannot start: "_s + problem); return 1; }
+        MEMORYSTATUSEX memory {};
+        memory.dwLength = sizeof(memory);
+        GlobalMemoryStatusEx(&memory);
+        m_lab.print(u"WebView2 lab on %1, %2 processors, %3 GB, screen %4 x %5, switches \"%6\"%7"_s.arg(QSysInfo::prettyProductName())
+                        .arg(QThread::idealThreadCount()).arg(memory.ullTotalPhys / 1000000000).arg(GetSystemMetrics(SM_CXSCREEN))
+                        .arg(GetSystemMetrics(SM_CYSCREEN)).arg(QString::fromWCharArray(AppSwitches),
+                                                                m_leash.holds() ? QString() : u" (no job object: leftovers are ended by hand)"_s));
+        startLanes();
+        startOthers();
+        waitForAll();
+        m_lab.printPictures();
+        m_lab.printResults(u"RESULTS"_s);
+        if (std::ranges::any_of(m_workers, [](const Worker& worker) { return !worker.done; }))
+        {
+            endLeftovers(0);
+            endNow(2);
+        }
+        for (Worker& worker : m_workers) { worker.body.join(); }
+        endLeftovers(15000);
+        QElapsedTimer clock;
+        clock.start();
+        while (!m_lab.removeFolder() && clock.elapsed() < 10000) { Sleep(250); }
+        return 0;
+    }
+
+private:
+    void work(const QString& name, int delayMs, std::function<void()> job)
+    {
+        Worker& worker = m_workers.emplace_back();
+        worker.name = name;
+        worker.body = std::thread([this, &worker, delayMs, run = std::move(job)]
+        {
+            {
+                const Apartment apartment;
+                worker.thread = GetCurrentThreadId();
+                rest(delayMs);
+                try { run(); }
+                catch (const std::exception& error) { m_lab.note(worker.name, u"ended by an exception: "_s + QString::fromUtf8(error.what())); }
+                catch (...) { m_lab.note(worker.name, u"ended by an exception"_s); }
+            }
+            worker.done = true;
+        });
+    }
+
+    /** The lanes that need a quiet PC wait until the others have counted down. */
+    void lane(const LaneJob& job, int delayMs)
+    {
+        if (!job.alone) { ++m_lab.sharedLeft; }
+        work(job.name, delayMs, [this, job]
+        {
+            Lane one(m_lab, job);
+            one.run();
+            if (job.alone) { return; }
+            // Its pages stay open until all are done, or the last ones would be alone in their browser process.
+            --m_lab.sharedLeft;
+            const qint64 left = m_lab.plan().sharedEnd + OthersMs - m_lab.now();
+            pump([this] { return m_lab.sharedLeft == 0; }, static_cast<int>(std::max<qint64>(0, left)));
+        });
+    }
+
+    void startLanes()
+    {
+        const Plan& plan = m_lab.plan();
+        // Each group has a browser process of its own. The first lane starts it, and the others find it running.
+        const auto start = [this](LaneJob job, int number, int delayMs)
+        {
+            job.name += u'-' + QString::number(number + 1);
+            lane(job, delayMs);
+        };
+        for (int number = 0; number < SharedLanes; ++number)
+        {
+            LaneJob job;
+            job.name = job.folder = u"shared"_s;
+            job.setting = SharedSetting;
+            job.keeper = number == 0;
+            job.ways = sharedWays();
+            job.first = number * 2;
+            job.rotations = plan.sharedRotations;
+            job.end = plan.sharedEnd;
+            job.watches = plan.watches;
+            job.settle = plan.settle;
+            start(job, number, number == 0 ? 0 : 10000 + number * 200);
+        }
+        {
+            // What a person has: two apps in one browser process, one of which sleeps and wakes.
+            LaneJob job;
+            job.name = job.folder = u"pair"_s;
+            job.setting = u"one other page open and quiet"_s;
+            job.keeper = true;
+            job.ways = { closingWays().at(0), closingWays().at(1), { "A", ControlWords, &sameAgain, 5 } };
+            job.rotations = plan.pairRotations;
+            job.end = plan.sharedEnd;
+            job.settle = plan.settle;
+            start(job, 0, 2000);
+        }
+        for (int number = 0; number < LongLanes; ++number)
+        {
+            // As close as possible to the round in which the app's self-test lost its cookie, 13 s after it had been set.
+            LaneJob job;
+            job.name = u"long"_s;
+            job.folder = u"long-%1"_s.arg(number + 1);
+            job.setting = u"one other page open and quiet, closed after %1 s"_s.arg(plan.longSettle / 1000);
+            job.keeper = true;
+            job.ways = { closingWays().at(1) };
+            job.rotations = plan.longRotations;
+            job.end = plan.sharedEnd;
+            job.watches = plan.watches;
+            job.settle = plan.longSettle;
+            start(job, number, 6000 + number * 6000);
+        }
+        for (int number = 0; number < SwitchLanes; ++number)
+        {
+            LaneJob job;
+            job.name = job.folder = u"switch"_s;
+            job.switches = KeepProfilesSwitch;
+            job.setting = u"profiles kept by a switch"_s;
+            job.baseline = SharedSetting;
+            job.keeper = number == 0;
+            job.ways = { { "B", AtOnceWords, &atOnce }, { "B", "new page when the renderer process has ended", &afterRenderer },
+                         { "B", "new page after 1000 ms", &after<1000> } };
+            job.first = number;
+            job.rotations = plan.switchRotations;
+            job.end = plan.sharedEnd;
+            job.settle = plan.settle;
+            start(job, number, 4000 + number * 10000);
+        }
+        for (int number = 0; number < AloneLanes; ++number)
+        {
+            LaneJob job;
+            job.name = u"alone"_s;
+            job.folder = u"alone-%1"_s.arg(number + 1);
+            job.setting = u"no other page open"_s;
+            job.alone = true;
+            job.ways = aloneWays();
+            job.first = number * 2;
+            job.rotations = plan.aloneRotations;
+            job.end = plan.aloneEnd;
+            job.watches = plan.watches;
+            job.settle = plan.settle;
+            start(job, number, 20000 + number * 2000);
+        }
+    }
+
+    void startOthers()
+    {
+        static constexpr std::array<BoxState, 4> states
+        {{
+            { Shown::Visible, "boxes-visible", "visible" },
+            { Shown::Hidden, "boxes-hidden", "hidden and parked" },
+            { Shown::Minimised, "boxes-minimised", "in a minimised window" },
+            { Shown::MinimisedAndHidden, "boxes-minimised-hidden", "in a minimised window with IsVisible off" },
+        }};
+        int delay = 8000;
+        for (const BoxState& state : states)
+        {
+            work(QLatin1StringView(state.name), delay, [this, state] { Boxes(m_lab, state).run(); });
+            delay += 1500;
+        }
+        work(u"cost"_s, 16000, [this] { measureCost(m_lab, u"normal"_s, L"", true); });
+        work(u"cost-switch"_s, 18000, [this] { measureCost(m_lab, u"kept-by-switch"_s, KeepProfilesSwitch, false); });
+        work(u"downloads"_s, 22000, [this] { measureDownloads(m_lab); });
+    }
+
+    void waitForAll()
+    {
+        constexpr qint64 LastOneMs = 60000;
+        qint64 lanesDone = -1;
+        qint64 told = 0;
+        bool shown = false;
+        Load load;
+        for (;;)
+        {
+            Sleep(100);
+            QStringList left;
+            bool lanes = false;
+            for (const Worker& worker : m_workers)
+            {
+                if (worker.done) { continue; }
+                left.append(u"%1 (thread %2)"_s.arg(worker.name).arg(worker.thread.load()));
+                lanes = lanes || worker.name.startsWith("shared"_L1) || worker.name.startsWith("alone"_L1);
+            }
+            if (left.isEmpty()) { return; }
+            const qint64 now = m_lab.now();
+            if (lanes) { lanesDone = -1; }
+            else if (lanesDone < 0) { lanesDone = now; }
+            if (now - told > 60000) { told = now; m_lab.note(u"lab"_s, u"processors %1 % busy; still at work: %2"_s.arg(load.percent()).arg(left.join(u", "_s))); }
+            // Most of what matters is known by now, and a crash later on may not take it away.
+            if (!shown && (m_lab.sharedLeft == 0 || now > m_lab.plan().sharedEnd + OthersMs)) { shown = true; m_lab.printResults(u"INTERIM RESULTS, repeated at the end"_s); }
+            // One that hangs in a call to Edge may not keep the rest waiting until the very end.
+            if (now > m_lab.plan().limit || (lanesDone >= 0 && now - lanesDone > LastOneMs && now > m_lab.plan().boxEnd + LastOneMs))
+            {
+                m_lab.note(u"lab"_s, u"HUNG and left behind: "_s + left.join(u", "_s));
+                return;
+            }
+        }
+    }
+
+    /** A browser process normally ends a moment after its last page. Those that need more than `ms` in all are ended. */
+    void endLeftovers(int ms)
+    {
+        QElapsedTimer clock;
+        clock.start();
+        int ended = 0;
+        for (const DWORD browser : m_lab.browsers())
+        {
+            for (const DWORD id : treeOf(browser))
+            {
+                const Process process(id, SYNCHRONIZE | PROCESS_TERMINATE);
+                if (!process.get() || !isEdge(id) || process.ended(static_cast<DWORD>(std::max<qint64>(0, ms - clock.elapsed())))) { continue; }
+                TerminateProcess(process.get(), 1);
+                ++ended;
+            }
+        }
+        m_lab.print(u"  Edge processes that had to be ended: %1. Finished after %2 s."_s.arg(ended).arg(m_lab.now() / 1000));
+    }
+
+    static bool isEdge(DWORD id)
+    {
+        const Process process(id, PROCESS_QUERY_LIMITED_INFORMATION);
+        std::array<wchar_t, 1024> path {};
+        DWORD size = static_cast<DWORD>(path.size());
+        return process.get() && QueryFullProcessImageNameW(process.get(), 0, path.data(), &size) &&
+               QString::fromWCharArray(path.data()).endsWith("msedgewebview2.exe"_L1, Qt::CaseInsensitive);
+    }
+
+    const Leash m_leash;
+    Lab m_lab;
+    std::deque<Worker> m_workers; ///< A deque, because threads keep the address of theirs.
+};
+
+} // namespace
+
+} // namespace hub::webview2
+
+int main(int argc, char** argv)
+{
+    using namespace hub::webview2;
+    QCoreApplication app(argc, argv);
+    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX); // Nobody is there to close a box about a crash.
+    const CrashGuard guard;
+    timeBeginPeriod(1); // Or every short wait takes 16 ms.
+    const int result = Run(app.arguments().contains(u"--quick"_s) ? QuickPlan : FullPlan).go();
+    timeEndPeriod(1);
+    endNow(result);
+    return result;
+}

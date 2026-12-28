@@ -690,20 +690,28 @@ QString SelfTest::interceptsLinks()
 
 QString SelfTest::savesDownload()
 {
+    // The server proposes "../../self-test.txt". Chromium makes "self-test.txt" of it on Linux and "_.._self-test.txt" on Windows.
     const QDir folder(m_folder->filePath(u"downloads"_s));
-    const auto saved = [&](const QString& name)
+    const auto found = [&]() { return folder.entryList({ u"*self-test*.txt"_s }, QDir::Files | QDir::Hidden, QDir::Name); };
+    const auto saved = [&](qsizetype count)
     {
         return waitFor([&]()
         {
-            QFile file(folder.filePath(name));
-            return file.open(QIODevice::ReadOnly) && file.readAll() == DownloadBytes;
+            const QStringList names = found();
+            return names.size() == count && std::ranges::all_of(names, [&](const QString& name)
+            {
+                QFile file(folder.filePath(name));
+                return file.open(QIODevice::ReadOnly) && file.readAll() == DownloadBytes;
+            });
         });
     };
     m_server.tell(m_a, "download");
-    if (!saved(u"self-test.txt"_s)) { return u"the file did not arrive. Found: "_s + folder.entryList(QDir::Files).join(u", "_s); }
+    if (!saved(1)) { return u"the file did not arrive. Found: "_s + found().join(u", "_s); }
+    const QString first = found().constFirst();
     // The second one must not replace the first.
     m_server.tell(m_a, "download");
-    if (!saved(u"self-test (1).txt"_s)) { return u"a second download did not get a name of its own. Found: "_s + folder.entryList(QDir::Files).join(u", "_s); }
+    if (!saved(2)) { return u"a second download did not get a name of its own. Found: "_s + found().join(u", "_s); }
+    if (!found().contains(QString(first).replace(u".txt"_s, u" (1).txt"_s))) { return u"the second download has an odd name: "_s + found().join(u", "_s); }
     return QFile::exists(m_folder->filePath(u"self-test.txt"_s)) ? u"the file name escaped from the folder"_s : QString();
 }
 

@@ -9,6 +9,7 @@
 #endif
 
 #include <QElapsedTimer>
+#include <QScopeGuard>
 #include <QTemporaryDir>
 #include <QTest>
 
@@ -173,6 +174,40 @@ private slots:
         };
         QCOMPARE(reason({}), u"This desktop does not let programs place their windows."_s);
         QVERIFY(reason(offer(2, "zwlr_layer_shell_v1")).contains("is missing"_L1));
+    }
+
+    void anXServerAnswersOrIsNone_data()
+    {
+        QTest::addColumn<QList<QByteArray>>("says");
+        QTest::addColumn<bool>("hangsUp");
+        QTest::addColumn<bool>("isThere");
+        QTest::newRow("lets us in") << QList<QByteArray> { "\1" } << false << true;
+        QTest::newRow("silence") << QList<QByteArray> {} << false << false;
+        QTest::newRow("hangs up at once") << QList<QByteArray> {} << true << false;
+    }
+
+    /** Asked at every start on a desktop where the dock needs one. */
+    void anXServerAnswersOrIsNone()
+    {
+        QFETCH(QList<QByteArray>, says);
+        QFETCH(bool, hangsUp);
+        QFETCH(bool, isThere);
+        const QByteArray display = qgetenv("DISPLAY");
+        const auto back = qScopeGuard([&] { if (display.isEmpty()) { qunsetenv("DISPLAY"); } else { qputenv("DISPLAY", display); } });
+        qputenv("DISPLAY", path().toLocal8Bit());
+        QElapsedTimer clock;
+        clock.start();
+        {
+            Desktop server(path(), says, hangsUp);
+            QCOMPARE(hasXServer(300), isThere);
+        }
+        QFile::remove(path());
+        QVERIFY2(clock.elapsed() < 2000, "It must not hold up the start of the program.");
+        for (const char* const nowhere : { "", ":", ":x", "elsewhere:0", "/", "nonsense" })
+        {
+            qputenv("DISPLAY", nowhere);
+            QVERIFY(!hasXServer(300));
+        }
     }
 
     /** X11 is chosen only where the dock needs it and something answers there. */

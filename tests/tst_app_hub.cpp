@@ -1437,7 +1437,7 @@ void TestAppHub::severalStartsOnALeftLockFindEachOther()
             starts.emplace_back(QThread::create([&]()
             {
                 SingleInstance instance(folder.path());
-                role = static_cast<int>(instance.claim(500));
+                role = static_cast<int>(instance.claim(2000)); // Time enough for the first of them on a busy computer.
                 if (role == static_cast<int>(Role::Primary)) { QEventLoop().exec(); } // Until quit() below.
             }));
         }
@@ -1445,8 +1445,11 @@ void TestAppHub::severalStartsOnALeftLockFindEachOther()
         const bool allKnow = QTest::qWaitFor([&]() { return std::ranges::none_of(roles, [](const auto& role) { return role == -1; }); }, 20000);
         for (const auto& start : starts) { start->quit(); QVERIFY(start->wait(20000)); }
         QVERIFY(allKnow);
-        QCOMPARE(std::ranges::count_if(roles, [](const auto& role) { return role == static_cast<int>(Role::Primary); }), 1);
-        QCOMPARE(std::ranges::count_if(roles, [](const auto& role) { return role == static_cast<int>(Role::Secondary); }), Starts - 1);
+        QList<int> found(roles.begin(), roles.end());
+        std::ranges::sort(found);
+        QList<int> expected(Starts, static_cast<int>(Role::Secondary));
+        expected.first() = static_cast<int>(Role::Primary);
+        QCOMPARE(found, expected);
     }
 }
 

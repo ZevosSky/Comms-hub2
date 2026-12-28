@@ -20,10 +20,12 @@
  *     the question about the file does to Edge if it comes at the very moment in which Edge opens it.
  *  J. A frame of another site that hangs when its page is to go elsewhere. Edge lets such a page go after a moment. Does it
  *     still do so once the program has asked the page something over DevTools? And does a new page help?
+ *  K. What stops the program. Edge's library ends the whole program when one of its own checks fails. Which calls hit one? Does
+ *     it matter how the page was treated before? And does what the app does now stay clear of them?
  *
  * WHICH OF THEM
  *  webview2_lab.exe [letters] [--quick]. Without letters F to J. A case that another one is compared with runs as well,
- *  whatever its letter. "all" takes 15 minutes, F to J take 7.
+ *  whatever its letter. "all" takes 19 minutes, F to J take 7. K takes 4 of its own, when all others are done.
  *
  * THE LOG
  *  "CASE <letter> <words> : <count> of <rounds> | details", once per case, all together at the end (and once before that, in
@@ -34,6 +36,8 @@
  *    G        rounds in which a session cookie did not come back exactly as it had been;
  *    H, I     as A, B and C, but a missing session cookie is a loss wherever the way is meant to keep it;
  *    J        rounds in which the page was still there when nobody waited any longer;
+ *    K        rounds in which the program was stopped. "stopped" comes with the exit code and the call or event it was in, "hung"
+ *             with what it was doing. "0x..." behind the name of a call is what that call returned;
  *    any      where the words of a case make a statement ("the profile died", "counts as clicked"), rounds in which it was true.
  *  "TIME" lines count from the close and give median, smallest and largest; "seen in" says how often it happened at all.
  *  "COST" lines give memory and processes, "LOSS" lines describe the first few losses of each case as they happen.
@@ -58,6 +62,14 @@
  *  - I: "held by this program" must lose, or Edge does not mind that somebody has its file open, and the rest proves nothing.
  *  - J: "its frame lets it go" must never be held, or it is not the frame that holds the page. The frame hangs for 10 s, and
  *    after 5 s the page counts as held.
+ *  - K: the child that stops on purpose must be stopped every time and the one that hangs must be hung, or nothing else would have
+ *    been noticed either. "as in the crash" is what the app's self-test did when it was stopped: a page that was put away, was
+ *    asked everything over DevTools, objects to being left, may not open Edge's own boxes, and gets a Reload(). "as before the
+ *    crash" is what an earlier one did, which took both handlers off its frame just the same and went on: a page on screen,
+ *    asked by ExecuteScript, as its frame was, without an objection, with Edge's own boxes, and with DevTools' Page.reload. The
+ *    words after that name what is different. If "as in the crash" is never stopped, the lab lacks what matters, and the cases
+ *    beside it say nothing about the reason.
+ *  - K: "no result" means that the event of the case never came, or that Edge gave no page in time. Neither says anything.
  *  - A newest cookie "with an earlier value" means that the file was read before the last write; the old cookie missing as
  *    well means that the file could not be opened at all.
  *
@@ -68,6 +80,8 @@
  *  runs out every case has about the same number of rounds. A round stores new values, so it cannot find those of the last one.
  *  The lanes are plain threads and create no QObject: Qt never hears of them, and COM and their message loop are their own.
  *  Each wait has a limit. If a thread still hangs at the end, a job object ends this program and every Edge process it started.
+ *  K starts this program again for each round, with a folder and so a browser process of its own, four at a time. Such a child
+ *  writes down each step before it takes it. When it has ended, or its time is up, its parent reads how far it came.
  */
 #include "engine/webview2/ComSupport.h"
 
@@ -194,20 +208,22 @@ struct Plan
     int touchRounds = 3;
     int jarRounds = 4;
     int heldRounds = 3;
+    int stopRounds = 3;
     qint64 sharedEnd = 420000;    ///< No lane that shares a browser process starts a round after this.
     qint64 boxEnd = 560000;
     qint64 aloneEnd = 770000;
-    qint64 limit = 860000;        ///< Everything ends here, whatever hangs.
+    qint64 limit = 860000;        ///< Everything but K ends here, whatever hangs.
+    qint64 stopTime = 210000;     ///< Counted from the start of K. No child begins after this.
 };
 
 constexpr Plan FullPlan {};
-/** For F to J alone. Old and new cookies have always been lost together, so there is no need to let them grow old. */
+/** For F to K alone. Old and new cookies have always been lost together, so there is no need to let them grow old. */
 constexpr Plan ShortPlan { .settle = 300, .oldAge = 2000, .sharedRotations = 100, .aloneRotations = 100, .watches = 0, .sharedEnd = 280000,
                            .boxEnd = 280000, .aloneEnd = 375000, .limit = 450000 };
 /** For trying out the program itself: one turn of everything. */
 constexpr Plan QuickPlan { .settle = 300, .longSettle = 1000, .oldAge = 1500, .sharedRotations = 1, .pairRotations = 2, .longRotations = 1,
                            .switchRotations = 1, .aloneRotations = 1, .watches = 1, .boxRounds = 1, .touchRounds = 1, .jarRounds = 1,
-                           .heldRounds = 1, .sharedEnd = 90000, .boxEnd = 90000, .aloneEnd = 150000, .limit = 180000 };
+                           .heldRounds = 1, .stopRounds = 1, .sharedEnd = 90000, .boxEnd = 90000, .aloneEnd = 150000, .limit = 180000 };
 
 // ------------------------------------------------------------------------------------------------------- pages and server
 
@@ -398,6 +414,33 @@ if (query.get("role") === "frame") {
     }
     bridge.postMessage({ kind: "loaded" });
 }
+</script>
+)html";
+
+/** K: a page with frames, or one that does a single thing by itself, a moment after it has loaded. */
+constexpr char StopsHtml[] = R"html(<!doctype html>
+<meta charset="utf-8">
+<title>Lab: stops</title>
+<body>Lab page
+%FRAMES%
+<script>
+"use strict";
+const query = new URLSearchParams(location.search);
+const deeds = {
+    notify: async () => {
+        await Notification.requestPermission();
+        const shown = new Notification("Lab");
+        setTimeout(() => shown.close(), 500);
+    },
+    download: () => {
+        const link = Object.assign(document.createElement("a"), { href: "/file?name=plain", download: "" });
+        document.body.append(link);
+        link.click();
+    },
+    close: () => window.close()
+};
+if (query.has("objects")) { addEventListener("beforeunload", (event) => event.preventDefault()); }
+if (query.has("does")) { addEventListener("load", () => setTimeout(deeds[query.get("does")], 300)); }
 </script>
 )html";
 
@@ -601,6 +644,12 @@ private:
         else if (path == "/jar"_L1) { reply(socket, "text/html", QByteArray(JarHtml).replace("%COOKIES%", request.cookies.toBase64())); }
         else if (path == "/touch"_L1) { reply(socket, "text/html", TouchHtml); }
         else if (path == "/held"_L1) { reply(socket, "text/html", HeldHtml); }
+        else if (path == "/stops"_L1)
+        {
+            QByteArray frames = QByteArray("<iframe src='/blank'></iframe>").repeated(query.queryItemValue(u"frames"_s).toInt());
+            if (query.hasQueryItem(u"deep"_s)) { frames += "<iframe src='/stops?frames=1'></iframe>"; }
+            reply(socket, "text/html", QByteArray(StopsHtml).replace("%FRAMES%", frames));
+        }
         else if (path == "/blank"_L1) { reply(socket, "text/html", "<!doctype html><title>Lab</title>"); }
         else if (path == "/cookies"_L1 || path == "/deep/cookies"_L1) { reply(socket, "text/plain", request.cookies, open); }
         else if (path == "/say"_L1)
@@ -795,7 +844,11 @@ private:
 class Lab
 {
 public:
-    Lab(const Plan& plan, QString groups) : m_plan(plan), m_groups(std::move(groups)) { m_clock.start(); }
+    Lab(const Plan& plan, QString groups, const QString& parentFolder = QDir::tempPath())
+        : m_plan(plan), m_groups(std::move(groups)), m_folder(parentFolder + u"/webview2-lab-XXXXXX"_s)
+    {
+        m_clock.start();
+    }
 
     /** Whether this question is part of the run. */
     bool asks(char letter) const { return m_groups.contains(QLatin1Char(letter)); }
@@ -928,7 +981,7 @@ private:
     const Plan m_plan;
     const QString m_groups;
     QElapsedTimer m_clock;
-    QTemporaryDir m_folder { QDir::tempPath() + u"/webview2-lab-XXXXXX"_s };
+    QTemporaryDir m_folder;
     Server m_server { board };
     Server::Ports m_ports;
     decltype(&CreateCoreWebView2EnvironmentWithOptions) m_create = nullptr;
@@ -3887,7 +3940,7 @@ private:
     int m_number = 0;
 };
 
-// --------------------------------------------------------------------------------------------------------------- the run
+// ---------------------------------------------------------------------------------------------- apartments, jobs and crashes
 
 /** A single-threaded apartment for as long as it lives. */
 class Apartment
@@ -3924,6 +3977,21 @@ private:
     bool m_holds = false;
 };
 
+/** Names an address by its module. Uses no memory management: that could be what broke. */
+int writePlace(char* out, std::size_t size, const void* address)
+{
+    HMODULE module = nullptr;
+    std::array<char, MAX_PATH> path {};
+    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           static_cast<LPCWSTR>(address), &module))
+    {
+        GetModuleFileNameA(module, path.data(), static_cast<DWORD>(path.size() - 1));
+    }
+    const char* const folder = std::strrchr(path.data(), '\\');
+    return std::snprintf(out, size, "%s + 0x%llx", folder ? folder + 1 : "no module",
+                         static_cast<unsigned long long>(reinterpret_cast<ULONG_PTR>(address) - reinterpret_cast<ULONG_PTR>(module)));
+}
+
 /**
  * A crash inside Edge's part of this process may not take the results along. The thread that crashed says so and stands
  * still for good, which counts as hung; the others go on. Nothing here may use memory management: it could be what broke.
@@ -3941,19 +4009,11 @@ private:
     static LONG WINAPI onCrash(EXCEPTION_POINTERS* crash)
     {
         const DWORD thread = GetCurrentThreadId();
-        const void* const address = crash->ExceptionRecord->ExceptionAddress;
-        HMODULE module = nullptr;
-        std::array<char, MAX_PATH> path {};
-        if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                               static_cast<LPCWSTR>(address), &module))
-        {
-            GetModuleFileNameA(module, path.data(), static_cast<DWORD>(path.size() - 1));
-        }
-        const char* const folder = std::strrchr(path.data(), '\\');
+        std::array<char, 300> place {};
+        writePlace(place.data(), place.size(), crash->ExceptionRecord->ExceptionAddress);
         std::array<char, 400> line {};
-        const int length = std::snprintf(line.data(), line.size(), "CRASH: code 0x%08lx in %s + 0x%llx, thread %lu%s\n",
-                                         static_cast<unsigned long>(crash->ExceptionRecord->ExceptionCode), folder ? folder + 1 : "no module",
-                                         static_cast<unsigned long long>(reinterpret_cast<ULONG_PTR>(address) - reinterpret_cast<ULONG_PTR>(module)),
+        const int length = std::snprintf(line.data(), line.size(), "CRASH: code 0x%08lx in %s, thread %lu%s\n",
+                                         static_cast<unsigned long>(crash->ExceptionRecord->ExceptionCode), place.data(),
                                          static_cast<unsigned long>(thread), thread == s_mainThread ? ", the main one" : "");
         DWORD written = 0;
         if (length > 0) { WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), line.data(), static_cast<DWORD>(length), &written, nullptr); }
@@ -3970,6 +4030,832 @@ void endNow(int exitCode)
 {
     TerminateProcess(GetCurrentProcess(), static_cast<UINT>(exitCode));
 }
+
+// ------------------------------------------------------------------------------------------------- K: what stops the program
+
+constexpr auto ChildSwitch = "--stops"_L1;
+
+/**
+ * K, in the child: what it writes down as it goes, for its parent to read however the child has ended. In a file, since the
+ * processes of Edge would inherit a pipe and keep it open.
+ */
+class Diary
+{
+public:
+    static QString pathIn(const QString& folder) { return folder + u"\\diary.txt"_s; }
+
+    static bool open(const QString& folder)
+    {
+        s_file = CreateFileW(wide(pathIn(folder)), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        AddVectoredExceptionHandler(1, &onException);
+        // Or a debugger might hold the child until its time is up. Edge's library puts one of its own in place of this.
+        SetUnhandledExceptionFilter(&onCrash);
+        return s_file != INVALID_HANDLE_VALUE;
+    }
+
+    static void write(const char* kind, const char* words = "")
+    {
+        std::array<char, 700> line {};
+        const int length = std::snprintf(line.data(), line.size(), "%s %s\n", kind, words);
+        DWORD written = 0;
+        // snprintf() says how long it would have been.
+        const std::size_t bytes = length > 0 ? std::min(static_cast<std::size_t>(length), line.size() - 1) : 0;
+        WriteFile(s_file, line.data(), static_cast<DWORD>(bytes), &written, nullptr);
+    }
+    /** What comes next. The last one is where the child ended. */
+    static void step(const char* words) { write("step", words); }
+    /** From here on, silence is a result. Before, the PC may only be slow. */
+    static void ready() { write("ready"); }
+
+    /** A call that may be the last one. */
+    template <class Call>
+    static void attempt(const char* name, Call call)
+    {
+        step(name);
+        const HRESULT result = call();
+        write("note", qUtf8Printable(QLatin1StringView(name) + u' ' + code(result)));
+    }
+
+    /** The round says nothing about Edge. */
+    static void need(bool given, const QString& otherwise)
+    {
+        if (given) { return; }
+        write("none", qUtf8Printable(otherwise));
+        endNow(3);
+    }
+
+private:
+    /** Only takes notes, since somebody may still handle it. Uses no memory management. */
+    static LONG CALLBACK onException(EXCEPTION_POINTERS* raised)
+    {
+        const DWORD kind = raised->ExceptionRecord->ExceptionCode;
+        // A failed check ends in a breakpoint. C++ exceptions and words to a debugger come through here as well.
+        if (kind != EXCEPTION_BREAKPOINT && (kind >> 28) != 0xC) { return EXCEPTION_CONTINUE_SEARCH; }
+        const void* const address = raised->ExceptionRecord->ExceptionAddress;
+        std::array<char, 600> words {};
+        int length = writePlace(words.data(), words.size(), address);
+        // All checks of a library may end at one address, so who called says more.
+        constexpr int Callers = 3;
+        std::array<void*, 60> stack {};
+        const int depth = RtlCaptureStackBackTrace(0, static_cast<DWORD>(stack.size()), stack.data(), nullptr);
+        const int top = static_cast<int>(std::find(stack.begin(), stack.begin() + depth, address) - stack.begin());
+        for (int caller = top + 1; caller < std::min(depth, top + 1 + Callers) && length > 0 && length < 400; ++caller)
+        {
+            length += std::snprintf(words.data() + length, words.size() - static_cast<std::size_t>(length), " < ");
+            length += writePlace(words.data() + length, words.size() - static_cast<std::size_t>(length), stack.at(static_cast<std::size_t>(caller)));
+        }
+        write("crash", words.data());
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+
+    static LONG WINAPI onCrash(EXCEPTION_POINTERS* crash)
+    {
+        TerminateProcess(GetCurrentProcess(), crash->ExceptionRecord->ExceptionCode);
+        return EXCEPTION_EXECUTE_HANDLER;
+    }
+
+    static inline HANDLE s_file = INVALID_HANDLE_VALUE;
+};
+
+/** What a page is asked before its frame ends. */
+enum class Asked { Never, ByScripts, Evaluate, Attach, Everything };
+/** What the program does in the event with which a frame ends. All but the last two let go of the frame in there. */
+enum class AtEnd { RemoveBoth, RemoveDestroyedFirst, OnlyFrameCreated, OnlyDestroyed, RemoveNothing, RemoveLater, ReleaseLater };
+/** When the handler of any other object goes that tells of its own end. */
+enum class Removal { InEvent, Later, Never };
+/** After what a page is closed. */
+enum class ClosesAfter { None, WindowCloseRequested, NavigationCompleted, RendererGone, BrowserGone };
+
+/** What may matter about a page whose frame ends. */
+struct Setting
+{
+    bool shown = false;
+    Asked asked = Asked::Everything;
+    bool objects = true;     ///< Has a beforeunload handler.
+    bool byDevTools = false; ///< DevTools' Page.reload in place of Reload().
+    bool edgeBoxes = false;  ///< alert() and the like open boxes of Edge's own.
+};
+constexpr Setting InTheCrash {};
+constexpr Setting BeforeIt { .shown = true, .asked = Asked::ByScripts, .objects = false, .byDevTools = true, .edgeBoxes = true };
+
+/** K, in the child: one page, set up as the app does it, one event, and what is done in it. */
+class Trial
+{
+public:
+    Trial(Lab& lab, int place) : m_lab(lab), m_browser(lab, u"data"_s)
+    {
+        // Side by side with those of the other children: Edge counts a page behind another window as hidden.
+        m_window = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"STATIC", L"Lab", WS_POPUP, 20 + (place % 2) * 500,
+                                   20 + (place / 2) * 360, 480, 320, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    }
+    ~Trial()
+    {
+        m_frames.clear();
+        m_page.reset();
+        if (m_window) { DestroyWindow(m_window); }
+    }
+    Trial(const Trial&) = delete;
+    Trial& operator=(const Trial&) = delete;
+
+    /** The page is loaded again, and its frame ends with the old document. */
+    void endFrame(const Setting& setting, AtEnd atEnd)
+    {
+        m_atEnd = atEnd;
+        openWithFrames(setting, u"/stops?frames=1"_s, 1);
+        const int before = m_completed;
+        reload(setting.byDevTools);
+        Diary::need(wait([this] { return m_heard > 0; }, EventMs), u"the end of the frame was never reported"_s);
+        Diary::step("the new document loads");
+        if (!wait([&] { return m_completed > before; }, EventMs)) { Diary::write("note", "the page never came back"); }
+    }
+
+    void endNotification(Removal removal)
+    {
+        m_removal = removal;
+        act(u"notify"_s);
+    }
+
+    void endDownload(Removal removal)
+    {
+        m_removal = removal;
+        act(u"download"_s);
+    }
+
+    void endProfile(Removal removal)
+    {
+        m_removal = removal;
+        open(false);
+        m_profile.object = m_page->profile().as<ICoreWebView2Profile8>();
+        const auto deleted = makeCallback<ICoreWebView2ProfileDeletedEventHandler>(m_scope, [this](ICoreWebView2Profile*, IUnknown*)
+        {
+            leave(m_profile, &ICoreWebView2Profile8::remove_Deleted, "remove_Deleted");
+            later([this] { Diary::step("Close() after the event"); m_page->close(); });
+        });
+        Diary::need(m_profile.object && SUCCEEDED(m_profile.object->add_Deleted(deleted.get(), &m_profile.token)),
+                    u"no profile that can be deleted"_s);
+        Diary::ready();
+        Diary::attempt("Delete()", [profile = m_profile.object] { return profile->Delete(); });
+        hearIt();
+    }
+
+    /** `atOnce`: with nothing put off, so that Edge hears of it in its own event. Otherwise as the app does it. */
+    void closeAfter(ClosesAfter event, bool atOnce)
+    {
+        m_closesAfter = event;
+        m_closesAtOnce = atOnce;
+        m_atEnd = AtEnd::ReleaseLater;
+        if (event == ClosesAfter::WindowCloseRequested) { act(u"close"_s); return; }
+        open(false);
+        if (event == ClosesAfter::NavigationCompleted)
+        {
+            Diary::ready();
+            m_page->core->Navigate(wide(m_lab.address(u"/stops"_s)));
+        }
+        else
+        {
+            load(u"/stops?frames=1"_s);
+            const Process victim(event == ClosesAfter::RendererGone ? m_browser.rendererOf(*m_page) : m_page->browser(), PROCESS_TERMINATE);
+            Diary::need(victim.get(), u"the process of the page was not found"_s);
+            Diary::ready();
+            TerminateProcess(victim.get(), 1);
+        }
+        hearIt();
+    }
+
+    void closeWhileFramesEnd(bool afterTheFirst)
+    {
+        m_atEnd = AtEnd::ReleaseLater;
+        openWithFrames(InTheCrash, u"/stops?frames=2&deep=1"_s, 4);
+        reload(false);
+        if (afterTheFirst) { hearIt(); }
+        closeAsTheApp();
+    }
+
+    void removeAfterClose(bool ofTheFrame)
+    {
+        m_atEnd = AtEnd::ReleaseLater;
+        openWithFrames(InTheCrash, u"/stops?frames=1"_s, 1);
+        const std::shared_ptr<Followed> frame = m_frames.front();
+        const auto closing = std::exchange(m_page->controller, {});
+        Diary::attempt("Close()", [&] { return closing->Close(); });
+        if (ofTheFrame)
+        {
+            m_page->events.abandon();
+            removeFrameCreated(*frame);
+            removeDestroyed(*frame);
+            return;
+        }
+        Diary::step("removing the page's handlers after Close()");
+        m_page->events.clear();
+    }
+
+    /** What an event has done may show only later. Then everything is given back, as when the program ends. */
+    void finish()
+    {
+        wait([] { return false; }, AfterMs);
+        Diary::step("a while later");
+        wait([] { return false; }, AfterMs);
+        Diary::step("closing the page at the end");
+        dropFrames();
+        if (m_page) { m_page->close(); }
+        wait([] { return false; }, AfterMs);
+        Diary::step("the end");
+    }
+
+private:
+    static constexpr int EventMs = 8000;
+    static constexpr int AfterMs = 300;
+
+    template <class Object>
+    struct Held
+    {
+        ComPtr<Object> object;
+        EventRegistrationToken token {};
+    };
+    struct Followed
+    {
+        ComPtr<ICoreWebView2Frame> object;
+        ComPtr<ICoreWebView2Frame7> nesting;
+        EventRegistrationToken destroyed {};
+        EventRegistrationToken frameCreated {};
+    };
+
+    /** For the next turn of the message loop, as a queued call in the app: no event of Edge's is on the stack then. */
+    void later(std::function<void()> call) { m_later.push_back(std::move(call)); }
+    bool wait(const std::function<bool()>& done, int ms)
+    {
+        return pump([&]
+        {
+            for (const auto& call : std::exchange(m_later, {})) { call(); }
+            return done();
+        }, ms);
+    }
+
+    /** As View::closePage() and Runtime::closeSoon() do it. */
+    void closeAsTheApp()
+    {
+        Diary::step("removing the page's handlers");
+        m_page->events.clear();
+        Diary::step("letting go of the frames");
+        dropFrames();
+        m_page->core.reset();
+        Diary::step("parking the page");
+        m_page->controller->put_IsVisible(FALSE);
+        m_page->controller->put_ParentWindow(m_browser.parking);
+        later([this] { Diary::step("Close()"); m_page->close(); });
+    }
+
+    void hearIt()
+    {
+        Diary::step("waiting for the event");
+        Diary::need(wait([this] { return m_heard > 0; }, EventMs), u"the event never came"_s);
+    }
+
+    /** Lets the page do this by itself. */
+    void act(const QString& deed)
+    {
+        open(false);
+        load(u"/stops?does="_s + deed);
+        Diary::ready();
+        hearIt();
+    }
+
+    void open(bool edgeBoxes)
+    {
+        QString problem;
+        Diary::need(m_lab.start(&problem), problem);
+        Diary::step("opening the page");
+        m_page = m_browser.open(u"app-stops"_s, edgeBoxes);
+        Diary::need(m_page != nullptr, u"no page: "_s + m_browser.problems.join(u", "_s));
+        ComPtr<ICoreWebView2Settings> settings;
+        m_page->core->get_Settings(settings.put());
+        settings->put_IsWebMessageEnabled(FALSE); // As in the app: the channel would give each frame more to end.
+        subscribe();
+        answered<ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler>(AnswerMs,
+            [this](auto* handler) { return m_page->core->AddScriptToExecuteOnDocumentCreated(L"window.lab = () => null;", handler); },
+            [](HRESULT, LPCWSTR) {});
+        SetWindowPos(m_window, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        m_page->controller->put_ParentWindow(m_window);
+        m_page->controller->put_IsVisible(TRUE);
+    }
+
+    void load(const QString& path)
+    {
+        Diary::step("loading the page");
+        const int before = m_completed;
+        const bool goes = SUCCEEDED(m_page->core->Navigate(wide(m_lab.address(path))));
+        Diary::need(goes && wait([&] { return m_completed > before; }, LoadMs), u"the page did not load"_s);
+    }
+
+    void openWithFrames(const Setting& setting, const QString& path, std::size_t frames)
+    {
+        open(setting.edgeBoxes);
+        load(path + (setting.objects ? u"&objects=1"_s : QString()));
+        const bool came = wait([&] { return m_frames.size() == frames; }, EventMs);
+        Diary::need(came, u"%1 frames were reported and not %2"_s.arg(m_frames.size()).arg(frames));
+        if (!setting.shown)
+        {
+            // As the app puts a page away.
+            Diary::step("hiding the page");
+            m_page->controller->put_IsVisible(FALSE);
+            m_page->controller->put_ParentWindow(m_browser.parking);
+            const auto memory = m_page->core.as<ICoreWebView2_19>();
+            if (memory) { memory->put_MemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW); }
+        }
+        wait([] { return false; }, AfterMs);
+        ask(setting.asked);
+        Diary::ready();
+    }
+
+    /** ExecuteScript in the page and in each frame, as the app did it before. */
+    void askByScripts()
+    {
+        const auto run = [](auto* target)
+        {
+            bool came = false;
+            answered<ICoreWebView2ExecuteScriptCompletedHandler>(AnswerMs,
+                [target](auto* handler) { return target->ExecuteScript(L"document.title", handler); },
+                [&came](HRESULT result, LPCWSTR) { came = SUCCEEDED(result); });
+            Diary::need(came, u"no answer to a script"_s);
+        };
+        Diary::step("asking by ExecuteScript");
+        run(m_page->core.get());
+        for (const auto& frame : std::vector(m_frames)) { run(frame->object.as<ICoreWebView2Frame2>().get()); }
+    }
+
+    /** Over DevTools as src/engine/common/DevToolsInquiry.cpp does it, which does not wait for the last two answers either. */
+    void ask(Asked asked)
+    {
+        if (asked == Asked::Never) { return; }
+        if (asked == Asked::ByScripts) { askByScripts(); return; }
+        Diary::step("asking over DevTools");
+        const auto call = [this](const wchar_t* method, const QJsonObject& parameters, int ms = AnswerMs)
+        { return m_page->devTools(method, parameters, ms).value_or(QJsonObject()); };
+        const auto attach = [&](bool on, int ms)
+        {
+            QJsonObject parameters { { u"autoAttach"_s, on }, { u"waitForDebuggerOnStart"_s, false }, { u"flatten"_s, true } };
+            if (on) { parameters.insert(u"filter"_s, QJsonArray { QJsonObject { { u"type"_s, u"iframe"_s }, { u"exclude"_s, false } } }); }
+            call(L"Target.setAutoAttach", parameters, ms);
+        };
+        const bool everything = asked == Asked::Everything;
+        if (everything) { listenTo(L"Target.attachedToTarget"); listenTo(L"Target.detachedFromTarget"); }
+        if (asked != Asked::Evaluate) { attach(true, AnswerMs); }
+        const QJsonObject answer = call(L"Runtime.evaluate", { { u"expression"_s, u"document.title"_s }, { u"returnByValue"_s, true },
+                                                               { u"userGesture"_s, false }, { u"silent"_s, true } });
+        Diary::need(!answer.isEmpty(), u"no answer over DevTools"_s);
+        if (everything)
+        {
+            const QJsonArray frames = call(L"Page.getFrameTree", {})["frameTree"_L1]["childFrames"_L1].toArray();
+            for (const QJsonValue& frame : frames)
+            {
+                const QJsonValue owner = call(L"DOM.getFrameOwner", { { u"frameId"_s, frame["frame"_L1]["id"_L1] } })["backendNodeId"_L1];
+                const QJsonValue element = call(L"DOM.describeNode", { { u"backendNodeId"_s, owner } })["node"_L1];
+                const QJsonValue document = element["contentDocument"_L1]["backendNodeId"_L1];
+                const QJsonValue object = call(L"DOM.resolveNode", { { u"backendNodeId"_s, document }, { u"objectGroup"_s, u"hub"_s } })["object"_L1];
+                const QJsonObject title = call(L"Runtime.callFunctionOn", { { u"objectId"_s, object["objectId"_L1] }, { u"returnByValue"_s, true },
+                    { u"functionDeclaration"_s, u"function() { return document.title; }"_s }, { u"userGesture"_s, false }, { u"silent"_s, true } });
+                Diary::need(!title.isEmpty(), u"no answer over DevTools from the frame"_s);
+            }
+        }
+        if (asked != Asked::Evaluate) { attach(false, 0); }
+        if (everything) { call(L"Runtime.releaseObjectGroup", { { u"objectGroup"_s, u"hub"_s } }, 0); }
+    }
+
+    void listenTo(const wchar_t* event)
+    {
+        ComPtr<ICoreWebView2DevToolsProtocolEventReceiver> receiver;
+        m_page->core->GetDevToolsProtocolEventReceiver(event, receiver.put());
+        m_page->events.add<&ICoreWebView2DevToolsProtocolEventReceiver::add_DevToolsProtocolEventReceived,
+                           &ICoreWebView2DevToolsProtocolEventReceiver::remove_DevToolsProtocolEventReceived>(
+            receiver, m_page->scope, [](auto*...) {});
+    }
+
+    void reload(bool byDevTools)
+    {
+        Diary::step("loading the page again");
+        if (byDevTools) { m_page->devTools(L"Page.reload", { { u"ignoreCache"_s, true } }, 0); }
+        else { m_page->core->Reload(); }
+        Diary::step("waiting for the end of the frame");
+    }
+
+    /** The handlers the app has on a page, most of them with nothing to do. */
+    void subscribe()
+    {
+        const auto& core = m_page->core;
+        const auto& controller = m_page->controller;
+        const CallbackScope& scope = m_page->scope;
+        Subscriptions& events = m_page->events;
+        const auto quiet = [](auto*...) {};
+        events.add<&ICoreWebView2::add_NavigationStarting, &ICoreWebView2::remove_NavigationStarting>(core, scope, quiet);
+        events.add<&ICoreWebView2::add_ContentLoading, &ICoreWebView2::remove_ContentLoading>(core, scope, quiet);
+        events.add<&ICoreWebView2::add_NavigationCompleted, &ICoreWebView2::remove_NavigationCompleted>(core, scope, [this](auto*...)
+        {
+            ++m_completed;
+            onEvent(ClosesAfter::NavigationCompleted);
+        });
+        events.add<&ICoreWebView2::add_SourceChanged, &ICoreWebView2::remove_SourceChanged>(core, scope, quiet);
+        events.add<&ICoreWebView2::add_HistoryChanged, &ICoreWebView2::remove_HistoryChanged>(core, scope, quiet);
+        events.add<&ICoreWebView2::add_DocumentTitleChanged, &ICoreWebView2::remove_DocumentTitleChanged>(core, scope, quiet);
+        events.add<&ICoreWebView2::add_NewWindowRequested, &ICoreWebView2::remove_NewWindowRequested>(core, scope, quiet);
+        events.add<&ICoreWebView2::add_PermissionRequested, &ICoreWebView2::remove_PermissionRequested>(
+            core, scope, [](ICoreWebView2*, auto* args) { args->put_State(COREWEBVIEW2_PERMISSION_STATE_ALLOW); });
+        events.add<&ICoreWebView2::add_ScriptDialogOpening, &ICoreWebView2::remove_ScriptDialogOpening>(
+            core, scope, [this](ICoreWebView2*, ICoreWebView2ScriptDialogOpeningEventArgs* args)
+            {
+                Diary::write("note", "asked whether the page may go");
+                ComPtr<ICoreWebView2Deferral> deferral;
+                args->GetDeferral(deferral.put());
+                later([held = ComPtr<ICoreWebView2ScriptDialogOpeningEventArgs>(args), deferral]
+                {
+                    held->Accept();
+                    if (deferral) { deferral->Complete(); }
+                });
+            });
+        events.add<&ICoreWebView2::add_ProcessFailed, &ICoreWebView2::remove_ProcessFailed>(
+            core, scope, [this](ICoreWebView2*, ICoreWebView2ProcessFailedEventArgs* args)
+            {
+                const auto kind = readValue(args, &ICoreWebView2ProcessFailedEventArgs::get_ProcessFailedKind,
+                                            COREWEBVIEW2_PROCESS_FAILED_KIND_UNKNOWN_PROCESS_EXITED);
+                if (kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED) { onEvent(ClosesAfter::RendererGone); }
+                if (kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED) { onEvent(ClosesAfter::BrowserGone); }
+            });
+        events.add<&ICoreWebView2::add_WindowCloseRequested, &ICoreWebView2::remove_WindowCloseRequested>(
+            core, scope, [this](auto*...) { onEvent(ClosesAfter::WindowCloseRequested); });
+        events.add<&ICoreWebView2_4::add_FrameCreated, &ICoreWebView2_4::remove_FrameCreated>(
+            core, scope, [this](ICoreWebView2*, ICoreWebView2FrameCreatedEventArgs* args) { follow(args); });
+        events.add<&ICoreWebView2_4::add_DownloadStarting, &ICoreWebView2_4::remove_DownloadStarting>(
+            core, scope, [this](ICoreWebView2*, ICoreWebView2DownloadStartingEventArgs* args) { onDownload(args); });
+        events.add<&ICoreWebView2_24::add_NotificationReceived, &ICoreWebView2_24::remove_NotificationReceived>(core.as<ICoreWebView2_24>(), scope,
+            [this](ICoreWebView2*, ICoreWebView2NotificationReceivedEventArgs* args) { onNotification(args); });
+        events.add<&ICoreWebView2Controller::add_ZoomFactorChanged, &ICoreWebView2Controller::remove_ZoomFactorChanged>(controller, scope, quiet);
+        events.add<&ICoreWebView2Controller::add_AcceleratorKeyPressed, &ICoreWebView2Controller::remove_AcceleratorKeyPressed>(
+            controller, scope, quiet);
+        events.add<&ICoreWebView2Controller::add_MoveFocusRequested, &ICoreWebView2Controller::remove_MoveFocusRequested>(controller, scope, quiet);
+    }
+
+    void follow(ICoreWebView2FrameCreatedEventArgs* args)
+    {
+        const auto followed = std::make_shared<Followed>();
+        if (FAILED(args->get_Frame(followed->object.put())) || !followed->object) { return; }
+        ICoreWebView2Frame* const frame = followed->object.get();
+        const auto destroyed = makeCallback<ICoreWebView2FrameDestroyedEventHandler>(m_scope, [this, frame](auto*...) { onFrameEnd(frame); });
+        if (FAILED(frame->add_Destroyed(destroyed.get(), &followed->destroyed))) { return; }
+        followed->nesting = followed->object.as<ICoreWebView2Frame7>();
+        const auto created = makeCallback<ICoreWebView2FrameChildFrameCreatedEventHandler>(
+            m_scope, [this](ICoreWebView2Frame*, ICoreWebView2FrameCreatedEventArgs* child) { follow(child); });
+        Diary::need(followed->nesting && SUCCEEDED(followed->nesting->add_FrameCreated(created.get(), &followed->frameCreated)),
+                    u"this Edge is too old to tell of frames in frames"_s);
+        m_frames.push_back(followed);
+    }
+
+    static void removeFrameCreated(const Followed& frame)
+    { Diary::attempt("remove_FrameCreated", [&] { return frame.nesting->remove_FrameCreated(frame.frameCreated); }); }
+    static void removeDestroyed(const Followed& frame)
+    { Diary::attempt("remove_Destroyed", [&] { return frame.object->remove_Destroyed(frame.destroyed); }); }
+
+    void onFrameEnd(const ICoreWebView2Frame* frame)
+    {
+        const auto found = std::ranges::find_if(m_frames, [frame](const auto& known) { return known->object.get() == frame; });
+        if (found == m_frames.end()) { return; }
+        ++m_heard;
+        const std::shared_ptr<Followed> gone = std::move(*found);
+        m_frames.erase(found);
+        switch (m_atEnd)
+        {
+        case AtEnd::RemoveBoth: // Newest first, as Subscriptions::clear() does.
+            removeFrameCreated(*gone);
+            removeDestroyed(*gone);
+            break;
+        case AtEnd::RemoveDestroyedFirst:
+            removeDestroyed(*gone);
+            removeFrameCreated(*gone);
+            break;
+        case AtEnd::OnlyFrameCreated: removeFrameCreated(*gone); break;
+        case AtEnd::OnlyDestroyed: removeDestroyed(*gone); break;
+        case AtEnd::RemoveNothing: break;
+        case AtEnd::RemoveLater:
+            later([gone] { removeFrameCreated(*gone); removeDestroyed(*gone); });
+            return;
+        case AtEnd::ReleaseLater:
+            later([gone] { Diary::step("releasing the frame on the next turn"); gone->nesting.reset(); gone->object.reset(); });
+            return;
+        }
+        Diary::step("releasing the frame in its event");
+        gone->nesting.reset();
+        gone->object.reset();
+        Diary::step("in Edge, after the frame's event");
+    }
+
+    void onNotification(ICoreWebView2NotificationReceivedEventArgs* args)
+    {
+        args->put_Handled(TRUE);
+        if (FAILED(args->get_Notification(m_notification.object.put())) || !m_notification.object) { return; }
+        const auto closed = makeCallback<ICoreWebView2NotificationCloseRequestedEventHandler>(m_scope, [this](auto*...)
+        { leave(m_notification, &ICoreWebView2Notification::remove_CloseRequested, "remove_CloseRequested"); });
+        m_notification.object->add_CloseRequested(closed.get(), &m_notification.token);
+        m_notification.object->ReportShown();
+    }
+
+    void onDownload(ICoreWebView2DownloadStartingEventArgs* args)
+    {
+        args->put_Handled(TRUE);
+        args->put_ResultFilePath(wide(m_lab.folder(u"download.txt"_s)));
+        if (FAILED(args->get_DownloadOperation(m_download.object.put())) || !m_download.object) { return; }
+        const auto changed = makeCallback<ICoreWebView2StateChangedEventHandler>(m_scope, [this](auto*...)
+        {
+            const auto state = readValue(m_download.object.get(), &ICoreWebView2DownloadOperation::get_State, COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS);
+            if (state != COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED) { return; }
+            leave(m_download, &ICoreWebView2DownloadOperation::remove_StateChanged, "remove_StateChanged");
+        });
+        m_download.object->add_StateChanged(changed.get(), &m_download.token);
+    }
+
+    /** In the event of an object that ends. */
+    template <class Object>
+    void leave(Held<Object>& held, HRESULT (STDMETHODCALLTYPE Object::*remove)(EventRegistrationToken), const char* name)
+    {
+        ++m_heard;
+        Held<Object> own = std::exchange(held, {});
+        const auto removeIt = [own, remove, name] { Diary::attempt(name, [&] { return (own.object.get()->*remove)(own.token); }); };
+        if (m_removal == Removal::Later) { later(removeIt); return; }
+        if (m_removal == Removal::InEvent) { removeIt(); }
+        Diary::step("in Edge, after the event of the object");
+    }
+
+    void onEvent(ClosesAfter event)
+    {
+        if (m_closesAfter != event) { return; }
+        ++m_heard;
+        if (!m_closesAtOnce) { later([this] { closeAsTheApp(); }); return; }
+        Diary::step("removing the page's handlers in the event");
+        m_page->events.clear();
+        Diary::step("Close() in the event");
+        m_page->close();
+        Diary::step("in Edge, after the event with the Close()");
+    }
+
+    /** As the app leaves them now: no handler is taken off, but none is heard any more. */
+    void dropFrames()
+    {
+        m_scope.cancel();
+        m_frames.clear();
+    }
+
+    Lab& m_lab;
+    Browser m_browser;
+    HWND m_window = nullptr;
+    std::unique_ptr<Page> m_page;
+    std::vector<std::shared_ptr<Followed>> m_frames;
+    Held<ICoreWebView2Notification> m_notification;
+    Held<ICoreWebView2DownloadOperation> m_download;
+    Held<ICoreWebView2Profile8> m_profile;
+    AtEnd m_atEnd = AtEnd::RemoveNothing;
+    Removal m_removal = Removal::Never;
+    ClosesAfter m_closesAfter = ClosesAfter::None;
+    bool m_closesAtOnce = false;
+    int m_heard = 0;     ///< Events that the case is about.
+    int m_completed = 0; ///< Navigations.
+    std::vector<std::function<void()>> m_later;
+    CallbackScope m_scope; ///< Of everything but the page's own handlers.
+};
+
+/** One case of K. Parent and child know it by its number in the list. */
+struct StopCase
+{
+    QString words;
+    std::function<void(Trial&)> body;
+    int limitMs = 20000;
+};
+
+std::vector<StopCase> stopCases()
+{
+    std::vector<StopCase> cases
+    {
+        { u"control: a child that stops on purpose"_s, [](Trial&) { Diary::ready(); Diary::step("stopping on purpose"); __debugbreak(); } },
+        { u"control: a child that hangs"_s, [](Trial&) { Diary::ready(); Diary::step("hanging on purpose"); for (;;) { Sleep(1000); } }, 3000 },
+        { u"control: a child that does nothing"_s, [](Trial&) {} },
+    };
+    const auto add = [&cases](const QString& words, std::function<void(Trial&)> body) { cases.push_back({ words, std::move(body) }); };
+    const auto frame = [&add](const QString& words, const Setting& setting, AtEnd atEnd = AtEnd::RemoveBoth)
+    { add(u"frame, "_s + words, [setting, atEnd](Trial& trial) { trial.endFrame(setting, atEnd); }); };
+    const auto with = [](Setting setting, auto member, auto value) { setting.*member = value; return setting; };
+
+    const QString crash = u"as in the crash"_s;
+    frame(crash, InTheCrash);
+    frame(crash + u", but shown"_s, with(InTheCrash, &Setting::shown, true));
+    frame(crash + u", but never asked over DevTools"_s, with(InTheCrash, &Setting::asked, Asked::Never));
+    frame(crash + u", but asked by ExecuteScript in the page and in the frame"_s, with(InTheCrash, &Setting::asked, Asked::ByScripts));
+    frame(crash + u", but asked with Runtime.evaluate only"_s, with(InTheCrash, &Setting::asked, Asked::Evaluate));
+    frame(crash + u", but asked with Target.setAutoAttach and Runtime.evaluate only"_s, with(InTheCrash, &Setting::asked, Asked::Attach));
+    frame(crash + u", but without beforeunload"_s, with(InTheCrash, &Setting::objects, false));
+    frame(crash + u", but by DevTools' Page.reload"_s, with(InTheCrash, &Setting::byDevTools, true));
+    frame(crash + u", but with Edge's own boxes"_s, with(InTheCrash, &Setting::edgeBoxes, true));
+
+    const QString before = u"as before the crash"_s;
+    frame(before, BeforeIt);
+    frame(before + u", but hidden"_s, with(BeforeIt, &Setting::shown, false));
+    frame(before + u", but never asked"_s, with(BeforeIt, &Setting::asked, Asked::Never));
+    frame(before + u", but asked with Runtime.evaluate only"_s, with(BeforeIt, &Setting::asked, Asked::Evaluate));
+    frame(before + u", but asked everything over DevTools"_s, with(BeforeIt, &Setting::asked, Asked::Everything));
+    // To Edge a script is a click, and after one its own box would hold the page until somebody answers.
+    frame(before + u", but with beforeunload and without Edge's own boxes"_s,
+          with(with(BeforeIt, &Setting::objects, true), &Setting::edgeBoxes, false));
+    frame(before + u", but by Reload()"_s, with(BeforeIt, &Setting::byDevTools, false));
+    frame(before + u", but without Edge's own boxes"_s, with(BeforeIt, &Setting::edgeBoxes, false));
+
+    frame(crash + u", but remove_FrameCreated only"_s, InTheCrash, AtEnd::OnlyFrameCreated);
+    frame(crash + u", but remove_Destroyed only"_s, InTheCrash, AtEnd::OnlyDestroyed);
+    frame(crash + u", but remove_Destroyed before remove_FrameCreated"_s, InTheCrash, AtEnd::RemoveDestroyedFirst);
+    frame(crash + u", but both removed on the next turn"_s, InTheCrash, AtEnd::RemoveLater);
+    frame(crash + u", but nothing removed and the frame released in its event"_s, InTheCrash, AtEnd::RemoveNothing);
+    frame(crash + u", but nothing removed and the frame released on the next turn (the app now)"_s, InTheCrash, AtEnd::ReleaseLater);
+
+    add(u"notification closed by its page, handler removed in that event"_s, [](Trial& trial) { trial.endNotification(Removal::InEvent); });
+    add(u"notification closed by its page, no handler removed (the app now)"_s, [](Trial& trial) { trial.endNotification(Removal::Never); });
+    add(u"profile deleted, handler removed in that event"_s, [](Trial& trial) { trial.endProfile(Removal::InEvent); });
+    add(u"profile deleted, no handler removed (the app now)"_s, [](Trial& trial) { trial.endProfile(Removal::Never); });
+    add(u"download completed, handler removed in that event"_s, [](Trial& trial) { trial.endDownload(Removal::InEvent); });
+    add(u"download completed, handler removed on the next turn (the app now)"_s, [](Trial& trial) { trial.endDownload(Removal::Later); });
+
+    const auto close = [&add](const QString& words, ClosesAfter event, bool atOnce = true)
+    { add(words, [event, atOnce](Trial& trial) { trial.closeAfter(event, atOnce); }); };
+    close(u"page closed in its WindowCloseRequested"_s, ClosesAfter::WindowCloseRequested);
+    close(u"page closed in its NavigationCompleted"_s, ClosesAfter::NavigationCompleted);
+    close(u"renderer process gone, page closed in that event"_s, ClosesAfter::RendererGone);
+    close(u"renderer process gone, page closed on the next turn (the app now)"_s, ClosesAfter::RendererGone, false);
+    close(u"browser process gone, page closed in that event"_s, ClosesAfter::BrowserGone);
+    close(u"browser process gone, page closed on the next turn (the app now)"_s, ClosesAfter::BrowserGone, false);
+    add(u"page closed right after its Reload() (the app now)"_s, [](Trial& trial) { trial.closeWhileFramesEnd(false); });
+    add(u"page closed when the first of its frames has ended (the app now)"_s, [](Trial& trial) { trial.closeWhileFramesEnd(true); });
+    add(u"handlers of a page removed after its Close()"_s, [](Trial& trial) { trial.removeAfterClose(false); });
+    add(u"handlers of a frame removed after the Close() of its page"_s, [](Trial& trial) { trial.removeAfterClose(true); });
+    return cases;
+}
+
+/** K, in the child: a single round of a single case. `words`: its number, a folder, and a place on the screen. */
+int answerAsChild(const QStringList& words)
+{
+    const std::vector<StopCase> cases = stopCases();
+    const std::size_t number = words.value(0).toUInt();
+    if (words.size() != 3 || number >= cases.size() || !Diary::open(words.at(1))) { return 1; }
+    Lab lab(QuickPlan, u"K"_s, words.at(1));
+    {
+        const Apartment apartment;
+        Trial trial(lab, words.at(2).toInt());
+        cases.at(number).body(trial);
+        trial.finish();
+    }
+    Diary::write("done");
+    endNow(0);
+    return 0;
+}
+
+/** K, in the parent: a child at work. */
+class Child
+{
+public:
+    Child(std::size_t number, const StopCase& work, const QString& folder, int place)
+        : m_words(work.words), m_folder(folder), m_limitMs(work.limitMs), m_job(CreateJobObjectW(nullptr, nullptr))
+    {
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits {};
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        SetInformationJobObject(m_job, JobObjectExtendedLimitInformation, &limits, sizeof(limits));
+        QDir().mkpath(folder);
+        const QString program = QDir::toNativeSeparators(QCoreApplication::applicationFilePath());
+        std::wstring line = (u"\""_s + program + u"\" "_s + ChildSwitch + u' ' + QString::number(number) + u" \""_s + folder + u"\" "_s
+                             + QString::number(place)).toStdWString();
+        STARTUPINFOW start {};
+        start.cb = sizeof(start);
+        PROCESS_INFORMATION made {};
+        m_clock.start();
+        // Not a step before it is in its job, or what it starts would not be.
+        if (!CreateProcessW(wide(program), line.data(), nullptr, nullptr, FALSE, CREATE_SUSPENDED | CREATE_NO_WINDOW, nullptr, nullptr, &start, &made))
+        {
+            return;
+        }
+        m_process = made.hProcess;
+        AssignProcessToJobObject(m_job, m_process);
+        ResumeThread(made.hThread);
+        CloseHandle(made.hThread);
+    }
+    ~Child()
+    {
+        if (m_process) { CloseHandle(m_process); }
+        CloseHandle(m_job);
+    }
+    Child(const Child&) = delete;
+    Child& operator=(const Child&) = delete;
+
+    bool isOver() const { return hasEnded() || m_clock.hasExpired(m_limitMs); }
+
+    /** Ends what is left of it, and says what became of it. */
+    void settle(Lab& lab)
+    {
+        const bool ended = hasEnded();
+        DWORD exitCode = 0;
+        if (ended && m_process) { GetExitCodeProcess(m_process, &exitCode); }
+        const qint64 ms = m_clock.elapsed();
+        const int left = endAll();
+
+        QString step = u"the start"_s;
+        QString place;
+        QString nothing;
+        QStringList notes;
+        bool ready = false;
+        bool done = false;
+        QFile diary(Diary::pathIn(m_folder));
+        if (diary.open(QIODevice::ReadOnly))
+        {
+            for (const QString& line : QString::fromUtf8(diary.readAll()).split(u'\n', Qt::SkipEmptyParts))
+            {
+                const QString kind = line.section(u' ', 0, 0);
+                const QString words = line.section(u' ', 1);
+                if (kind == "step"_L1) { step = words; }
+                else if (kind == "crash"_L1) { place = words; }
+                else if (kind == "none"_L1) { nothing = words; }
+                else if (kind == "note"_L1 && !notes.contains(words)) { notes.append(words); }
+                ready = ready || kind == "ready"_L1;
+                done = done || kind == "done"_L1;
+            }
+            diary.close();
+        }
+        QDir(m_folder).removeRecursively(); // Some 20 MB each.
+
+        if (!m_process) { nothing = u"no child was started"_s; }
+        else if (!ended && !ready) { nothing = u"not ready in time, at: "_s + step; }
+        const bool stopped = nothing.isEmpty() && ended && !done;
+        QString outcome = ended && !stopped ? u"went on"_s
+                                            : (ended ? u"stopped, "_s + code(static_cast<HRESULT>(exitCode)) : u"hung"_s) + u", at: "_s + step
+                                                  + (place.isEmpty() ? QString() : u", in "_s + place);
+        if (!notes.isEmpty()) { outcome += u" ("_s + notes.join(u", "_s) + u')'; }
+        if (left > 0) { outcome += u", and %1 processes would not end"_s.arg(left); }
+        if (!nothing.isEmpty())
+        {
+            lab.change(lab.at(u"K"_s, m_words), [&](Case& result) { ++result.stuck; ++result.outcomes[u"no result: "_s + nothing]; });
+        }
+        else { lab.count(u"K"_s, m_words, stopped, outcome); }
+        lab.note(u"stops"_s, u"%1: %2 [%3 ms]"_s.arg(m_words, nothing.isEmpty() ? outcome : u"no result: "_s + nothing).arg(ms));
+    }
+
+private:
+    bool hasEnded() const { return !m_process || WaitForSingleObject(m_process, 0) == WAIT_OBJECT_0; }
+
+    /** Returns how many are still there after a while. Those would hold the files. */
+    int endAll()
+    {
+        TerminateJobObject(m_job, 1);
+        if (m_process) { TerminateProcess(m_process, 1); } // Should it not have got into its job.
+        JOBOBJECT_BASIC_ACCOUNTING_INFORMATION count {};
+        for (int waited = 0; waited < 3000; waited += 10)
+        {
+            const BOOL known = QueryInformationJobObject(m_job, JobObjectBasicAccountingInformation, &count, sizeof(count), nullptr);
+            if (!known || count.ActiveProcesses == 0) { return 0; }
+            Sleep(10);
+        }
+        return static_cast<int>(count.ActiveProcesses);
+    }
+
+    const QString m_words;
+    const QString m_folder;
+    const int m_limitMs;
+    const HANDLE m_job;
+    HANDLE m_process = nullptr;
+    QElapsedTimer m_clock;
+};
+
+/** All cases once, then all of them again: when the time is up, each has about the same number of rounds. */
+void measureStops(Lab& lab)
+{
+    constexpr int MostChildren = 4;
+    const std::vector<StopCase> cases = stopCases();
+    for (const StopCase& one : cases) { lab.at(u"K"_s, one.words); } // Listed in this order, even without a round.
+    const std::size_t all = cases.size() * static_cast<std::size_t>(lab.plan().stopRounds);
+    std::vector<std::unique_ptr<Child>> children(static_cast<std::size_t>(std::clamp(QThread::idealThreadCount(), 2, MostChildren)));
+    QElapsedTimer clock;
+    clock.start();
+    std::size_t next = 0;
+    for (bool busy = true; busy;)
+    {
+        busy = false;
+        for (std::size_t place = 0; place < children.size(); ++place)
+        {
+            std::unique_ptr<Child>& child = children.at(place);
+            if (child && child->isOver()) { child->settle(lab); child.reset(); }
+            if (!child && next < all && !clock.hasExpired(lab.plan().stopTime))
+            {
+                const std::size_t number = next % cases.size();
+                child = std::make_unique<Child>(number, cases.at(number), lab.folder(u"stops-%1"_s.arg(next)), static_cast<int>(place));
+                ++next;
+            }
+            busy = busy || child;
+        }
+        Sleep(20);
+    }
+    lab.note(u"stops"_s, next < all ? u"out of time after %1 of %2 rounds"_s.arg(next).arg(all)
+                                    : u"finished after %1 s"_s.arg(clock.elapsed() / 1000));
+}
+
+// --------------------------------------------------------------------------------------------------------------- the run
 
 /** How busy the PC was since the last question. Times measured on a busy one are too long. */
 class Load
@@ -4023,6 +4909,11 @@ public:
         startLanes();
         startOthers();
         waitForAll();
+        if (m_lab.asks('K'))
+        {
+            if (!m_workers.empty()) { m_lab.printResults(u"INTERIM RESULTS without K, repeated at the end"_s); }
+            measureStops(m_lab);
+        }
         m_lab.printPictures();
         m_lab.printResults(u"RESULTS"_s);
         if (std::ranges::any_of(m_workers, [](const Worker& worker) { return !worker.done; }))
@@ -4273,8 +5164,11 @@ int main(int argc, char** argv)
 {
     using namespace hub::webview2;
     QCoreApplication app(argc, argv);
-    constexpr auto Known = "ABCDEFGHIJ"_L1;
+    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX); // Nobody is there to close a box about a crash.
+    if (app.arguments().value(1) == ChildSwitch) { return answerAsChild(app.arguments().sliced(2)); }
+    constexpr auto Known = "ABCDEFGHIJK"_L1;
     constexpr auto Usual = "FGHIJ"_L1;
+    constexpr auto Short = "FGHIJK"_L1;
     QString groups;
     bool quick = false;
     for (const QString& word : app.arguments().sliced(1))
@@ -4286,18 +5180,17 @@ int main(int argc, char** argv)
             if (Known.contains(letter)) { groups += letter; }
             else if (letter.isLetterOrNumber() || letter == u'-')
             {
-                std::printf("Usage: webview2_lab [letters of the questions, A to J, or all] [--quick]\n");
+                std::printf("Usage: webview2_lab [letters of the questions, A to K, or all] [--quick]\n");
                 return 1;
             }
         }
     }
     if (groups.isEmpty()) { groups = Usual; }
-    const bool onlyUsual = std::ranges::all_of(groups, [&](QChar letter) { return Usual.contains(letter); });
+    const bool isShort = std::ranges::all_of(groups, [&](QChar letter) { return Short.contains(letter); });
 
-    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX); // Nobody is there to close a box about a crash.
     const CrashGuard guard;
     timeBeginPeriod(1); // Or every short wait takes 16 ms.
-    const int result = Run(quick ? QuickPlan : onlyUsual ? ShortPlan : FullPlan, groups).go();
+    const int result = Run(quick ? QuickPlan : isShort ? ShortPlan : FullPlan, groups).go();
     timeEndPeriod(1);
     endNow(result);
     return result;

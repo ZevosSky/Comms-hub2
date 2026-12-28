@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       questions:
-        description: Letters of the questions, A to J, or "all" (15 minutes). F to J take 7. Or "self-test"
+        description: Letters of the questions, A to K, or "all" (19 minutes). F to J take 7, K takes 4. Or "self-test"
         type: string
         default: FGHIJ
 
@@ -27,7 +27,7 @@ jobs:
   lab:
     name: WebView2 lab
     runs-on: windows-2025
-    timeout-minutes: 35
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -38,7 +38,7 @@ jobs:
         env:
           QUESTIONS: ${{ inputs.questions }}
         run: |
-          if ! [[ "$QUESTIONS" =~ ^([A-Ja-j]+|all|self-test)$ ]]; then echo "::error::Letters from A to J, \"all\" or \"self-test\""; exit 1; fi
+          if ! [[ "$QUESTIONS" =~ ^([A-Ka-k]+|all|self-test)$ ]]; then echo "::error::Letters from A to K, \"all\" or \"self-test\""; exit 1; fi
       - name: Compiler
         shell: pwsh
         run: |
@@ -69,7 +69,7 @@ jobs:
           cmake --build build --target $env:TARGET
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           "$qt/bin" | Out-File -Append $env:GITHUB_PATH
-      # It ends by itself after 15 minutes at the latest. Exit code 2: something hung, but everything else was measured.
+      # It ends by itself after 19 minutes at the latest. Exit code 2: something hung, but everything else was measured.
       - name: Self-test
         if: ${{ inputs.questions == 'self-test' }}
         timeout-minutes: 18
@@ -88,7 +88,7 @@ jobs:
           if (-not $ended -or $p.ExitCode -ne 0) { exit 1 }
       - name: Run it
         if: ${{ inputs.questions != 'self-test' }}
-        timeout-minutes: 17
+        timeout-minutes: 21
         shell: pwsh
         env:
           QUESTIONS: ${{ inputs.questions }}

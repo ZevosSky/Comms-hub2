@@ -50,7 +50,10 @@ private:
     std::vector<SecretText> m_cookies;                       ///< Each as Edge wrote it.
 };
 
-/** Those of the apps that sleep. Never on disk, and scrambled, so that neither a memory dump nor the page file has them. */
+/**
+ * Those of the apps that sleep. Never written to disk, and scrambled, so that a memory dump or the page file does not have what
+ * is kept in here. That goes for our copies: the text in which Edge hands the cookies over is Edge's, and nobody overwrites it.
+ */
 class SessionVault
 {
 public:

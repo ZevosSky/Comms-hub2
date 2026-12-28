@@ -193,6 +193,7 @@ private slots:
     void onlyConnectionProblemsCountAsOffline();
     void reloadWakesNobody();
     void reloadReplacesAPageThatHangs();
+    void homeLeavesAPageThatHangs();
     void aFailedPageSleepsAndStopsRetrying();
 
     void crashesRestartActiveAndPinnedAppsThreeTimes();
@@ -1367,6 +1368,42 @@ void LifecycleTest::anAbandonedCrashRecoveryReleasesTheProfile()
 }
 
 // ---- Addresses, zoom and what is shown ------------------------------------------------------------------------
+
+/** On Windows, an advert that hangs can keep the page from being left for as long as it hangs. */
+void LifecycleTest::homeLeavesAPageThatHangs()
+{
+    const QUrl deep(u"https://mail.example.com/inbox"_s);
+    Harness h({ makeService(u"a"_s) });
+    FakeWebView* const page = h.view(u"a"_s);
+    page->reportCommit(deep);
+    page->reply = FakeWebView::Reply::Later;
+
+    h.manager->goHome();
+    QCOMPARE(page->loads, (QList<QUrl> { Home, Home }));
+    page->reportCommit(Home);                               // It went.
+    h.advance(2 * Second);
+    QCOMPARE(h.views.unanswered.size(), 1);
+    h.views.unanswered.takeFirst()(GuestState {});
+    Harness::pump();
+    QCOMPARE(h.views.created, 1);
+
+    page->reportCommit(deep);
+    h.manager->goHome();
+    h.advance(1 * Second);
+    h.manager->goHome();                                    // Asked once.
+    QCOMPARE(h.views.unanswered.size(), 1);
+    h.advance(1 * Second);
+    h.views.unanswered.takeFirst()(GuestState {});
+    Harness::pump();
+    QCOMPARE(h.views.created, 2);
+    QCOMPARE(h.views.live, 1);
+    QCOMPARE(h.views.last()->loads, QList<QUrl> { Home }); // And not where the old one was.
+
+    // Nothing hangs in a page that has not been anywhere yet.
+    h.views.last()->reply = FakeWebView::Reply::Later;
+    h.manager->goHome();
+    QCOMPARE(h.views.unanswered.size(), 0);
+}
 
 void LifecycleTest::goHomeAndAddressChanges()
 {

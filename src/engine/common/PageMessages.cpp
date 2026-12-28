@@ -68,7 +68,8 @@ PageMessages::~PageMessages()
 
 void PageMessages::documentChanged()
 {
-    m_muted = false;
+    m_own.muted = false;
+    m_strangers.muted = false;
     m_appNavigates.reset();
 }
 
@@ -77,31 +78,40 @@ void PageMessages::appNavigates()
     m_appNavigates = m_clock();
 }
 
+/** A few boxes in a row are fine. Whoever goes on gets silence until the page has loaded something else. */
+bool PageMessages::Asker::mayShow(qint64 now)
+{
+    muted = muted || !shown.take(QString(), now);
+    return !muted;
+}
+
 /**
- * A page may show a few boxes in a row. One that goes on gets silence until it has loaded something else. A page nobody looks
- * at gets none: its box would lie over another app and look like that app's. One box at a time: other frames may ask as well.
+ * A page nobody looks at gets no box: it would lie over another app and look like that app's. One box at a time: other frames
+ * may ask as well.
  */
-std::optional<bool> PageMessages::decide(Kind kind)
+std::optional<bool> PageMessages::decide(const Message& message)
 {
     const bool canAsk = !m_box && m_page.isInFront();
-    if (kind == Kind::Leave)
+    const bool isOwn = isOwnOrigin(message.origin);
+    Asker& asker = isOwn ? m_own : m_strangers;
+    if (message.kind != Kind::Leave)
     {
-        const std::optional<qint64> since = std::exchange(m_appNavigates, std::nullopt);
-        const bool byApp = since && m_clock() - *since < AppNavigationMs;
-        if (!canAsk) { return byApp; }
-        // Never silent for good, or the next click on a link would do nothing for ever. The app's own way out always asks.
-        if (!byApp && !m_leaves.take(QString(), m_clock())) { return false; }
+        if (!canAsk || !asker.mayShow(m_clock())) { return false; }
         return std::nullopt;
     }
-    if (m_muted || !canAsk) { return false; }
-    m_muted = !m_messages.take(QString(), m_clock());
-    if (m_muted) { return false; }
+    const bool byApp = m_appNavigates && m_clock() - *m_appNavigates < AppNavigationMs;
+    if (isOwn) { m_appNavigates.reset(); }                  // A stranger leaves it to the page that it was meant for.
+    if (!canAsk) { return byApp; }
+    // Let go, for "stay" would hold the app: a link in it does nothing as long as a frame objects.
+    if (!isOwn && !asker.mayShow(m_clock())) { return true; }
+    // Never silent for good, or the next click on a link would do nothing for ever. The app's own way out always asks.
+    if (isOwn && !byApp && !m_leaves.take(QString(), m_clock())) { return false; }
     return std::nullopt;
 }
 
 void PageMessages::ask(const Message& message, std::function<void(const Answer&)> reply)
 {
-    if (const std::optional<bool> decided = decide(message.kind))
+    if (const std::optional<bool> decided = decide(message))
     {
         reply({ *decided, {} });
         return;
@@ -189,7 +199,8 @@ Box* PageMessages::makeBox(const Message& message) const
     }
     case Kind::Leave:
         // The words are ours, as in every browser. Enter stays: what was typed is the thing that cannot be had back.
-        return new Box(m_page.name, u"Leave this page?"_s, u"%1 says that you have changes there that may not be saved."_s.arg(m_page.name),
+        return new Box(m_page.name, u"Leave this page?"_s,
+                       u"%1 says that you have changes there that may not be saved."_s.arg(isOwnOrigin(message.origin) ? m_page.name : speaker(message.origin)),
                        { u"Stay"_s, u"Leave"_s }, parent);
     }
     return new Box(m_page.name, u"%1 says:"_s.arg(speaker(message.origin)), text, { u"OK"_s }, parent);

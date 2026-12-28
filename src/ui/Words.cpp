@@ -131,6 +131,11 @@ QString holds(const QString& name, Protection why)
     return about({}, name, refusal(why).mid(It) + u'.');
 }
 
+QString waits(const QString& name)
+{
+    return about({}, name, QStringLiteral(" is waiting for an answer."));
+}
+
 QString downloading(qsizetype count)
 {
     return count == 1 ? QStringLiteral("A download is running.") : QString::number(count) + QStringLiteral(" downloads are running.");

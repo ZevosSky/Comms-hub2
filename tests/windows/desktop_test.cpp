@@ -1,6 +1,6 @@
 /**
  * @file desktop_test.cpp
- * @brief Drives the packed program on a real Windows desktop: resolutions, scales, snap, tray, Explorer, other windows on top.
+ * @brief Drives the packed program on a real Windows desktop: resolutions, scales, snap, tray, Explorer, other windows on top, "Leave this page?".
  *
  *     desktop-test <comms-hub.exe> <folder for pictures and report> --yes [--screen 1920x1080] [--only <part>,<part>]
  *     desktop-test <comms-hub.exe> <folder for pictures and report> --yes --displays      (only what needs two monitors)
@@ -161,6 +161,9 @@ struct Said
     double ratio = 0;
     bool visible = false, focus = false;
     ULONGLONG when = 0;
+    double born = 0;              ///< Another number for every page that is loaded.
+    bool holds = false;           ///< It objects to being left, as with a form that is half filled in.
+    bool clicked = false;         ///< Somebody clicked in it, or typed. Without that Edge lets it go however it objects.
 };
 
 /** One request per connection, only on this computer. */
@@ -213,12 +216,19 @@ new ResizeObserver(seen => {
   pen.fillStyle = "#ffffff"; pen.font = 16 * devicePixelRatio + "px sans-serif"; pen.textAlign = "center";
   pen.fillText(document.title + "  " + width + " x " + height, width / 2, height / 2);
 }).observe(canvas, { box: "device-pixel-content-box" });
-addEventListener("click", () => { if (!document.fullscreenElement) { document.documentElement.requestFullscreen(); } });
+let holds = false;
+addEventListener("beforeunload", event => { if (holds) { event.preventDefault(); } });
+addEventListener("click", () => { if (!holds && !document.fullscreenElement) { document.documentElement.requestFullscreen(); } });
 const tick = async () => {
   try {
     const answer = await fetch("/say?" + new URLSearchParams({ n: name, w: width, h: height, ratio: devicePixelRatio,
-      visible: document.visibilityState === "visible" ? 1 : 0, focus: document.hasFocus() ? 1 : 0 }), { cache: "no-store" });
-    if (await answer.text() === "popup") { window.open("/page?n=popup", "_blank", "width=500,height=400"); }
+      visible: document.visibilityState === "visible" ? 1 : 0, focus: document.hasFocus() ? 1 : 0, born: performance.timeOrigin,
+      holds: holds ? 1 : 0, clicked: navigator.userActivation.hasBeenActive ? 1 : 0 }), { cache: "no-store" });
+    const order = await answer.text();
+    if (order === "popup") { window.open("/page?n=popup", "_blank", "width=500,height=400"); }
+    if (order === "hold") { holds = true; }
+    if (order === "let go") { holds = false; }
+    if (order === "leave") { location.reload(); }
   } catch { }
   setTimeout(tick, 200);
 };
@@ -267,7 +277,8 @@ tick();
         const std::string name = value(query, "n");
         const std::lock_guard lock(m_mutex);
         m_said[name] = { std::atoi(value(query, "w").c_str()), std::atoi(value(query, "h").c_str()), std::atof(value(query, "ratio").c_str()),
-                         value(query, "visible") == "1", value(query, "focus") == "1", GetTickCount64() };
+                         value(query, "visible") == "1", value(query, "focus") == "1", GetTickCount64(),
+                         std::atof(value(query, "born").c_str()), value(query, "holds") == "1", value(query, "clicked") == "1" };
         return std::exchange(m_orders[name], {});
     }
 
@@ -1406,6 +1417,7 @@ private:
         }
         scales(program, "full", plain);
         film(program, main);
+        leaving(program, main);
         extraWindows(program, main);
         toTray(program, main, plain);
         explorer(program, "full", plain);
@@ -1568,6 +1580,72 @@ private:
         }
         press({ VK_ESCAPE });
         m_report.check(until([&] { return !program.window(Kind::Film); }), "film: Escape ends it");
+        settle(program);
+    }
+
+    /**
+     * A page that objects to being left. Edge listens to that only after a real click, which the program's self-test cannot
+     * make, so the whole way of "Leave this page?" is walked here.
+     */
+    void leaving(Program& program, HWND main)
+    {
+        if (!wanted("windows")) { return; }
+        const auto said = [this] { return m_pages.last("main"); };
+        const auto box = [&]() -> HWND
+        {
+            for (const Window& w : program.windows()) { if (w.handle != main && m_fingers.find(w.handle, L"Stay")) { return w.handle; } }
+            return nullptr;
+        };
+        const auto hold = [&](const std::string& step)
+        {
+            m_pages.order("main", "hold");
+            const bool holds = until([&] { return said().holds; });
+            RECT r {};
+            if (const HWND page = pageIn(main)) { GetWindowRect(page, &r); }
+            front(main);
+            click((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+            return m_report.check(holds && until([&] { return said().clicked; }, 3000), step + ": the page objects, and somebody has clicked in it");
+        };
+        const auto reload = [&](const std::string& step)
+        {
+            front(main);
+            press({ VK_CONTROL, 'R' });
+            HWND found = nullptr;
+            const bool asks = until([&] { return (found = box()) != nullptr; });
+            snap(step);
+            m_report.check(asks, step + ": Ctrl+R brings up \"Leave this page?\"");
+            pause(1000); // What is clicked while such a box comes does not count.
+            return found;
+        };
+
+        if (!hold("leaving")) { return; }
+        const double first = said().born;
+        if (const HWND asks = reload("leaving-stay"))
+        {
+            pause(3000); // The program gives a page that hangs 2 s. This one only waits for an answer.
+            m_report.check(box() == asks && m_fingers.click(asks, L"Stay") && until([&] { return !box(); }), "leaving: the box waits, and Stay closes it");
+            const ULONGLONG now = GetTickCount64();
+            m_report.check(until([&] { return said().when > now + 1000; }) && said().born == first && said().holds, "leaving: after Stay the page is as it was and goes on");
+        }
+        if (const HWND asks = reload("leaving-leave"))
+        {
+            m_report.check(m_fingers.click(asks, L"Leave") && until([&] { return said().born != first; }), "leaving: after Leave the page is a new one");
+        }
+
+        // Where nobody sees the page there is no box, and the page keeps what it holds and goes on.
+        if (said().born != first && hold("leaving-unseen"))
+        {
+            const double second = said().born;
+            ShowWindow(main, SW_MINIMIZE);
+            until([&] { return !said().visible; }, 5000);
+            const ULONGLONG now = GetTickCount64();
+            m_pages.order("main", "leave");
+            const bool goesOn = until([&] { return said().when > now + 3000; });
+            m_report.check(!box() && goesOn && said().born == second, "leaving-unseen: a minimised page stays, goes on and shows no box");
+            ShowWindow(main, SW_RESTORE);
+        }
+        m_pages.order("main", "let go"); // Or the program would ask before it quits.
+        m_report.check(until([&] { return !said().holds; }), "leaving: the page has let go");
         settle(program);
     }
 

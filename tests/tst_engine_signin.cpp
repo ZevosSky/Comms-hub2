@@ -2,6 +2,7 @@
  * @file tst_engine_signin.cpp
  * @brief Whether sign-ins survive the closing and opening of pages, with an Edge that behaves as the real one was measured to.
  */
+#include "engine/common/BrowserLife.h"
 #include "engine/common/ProfileKeeper.h"
 #include "engine/common/SessionCookies.h"
 #include "engine/common/SignInWatch.h"
@@ -161,6 +162,13 @@ struct Edge
             known.pages.insert(page.get());
             created(0, page);
         });
+    }
+
+    /** The computer sleeps, and Edge with it. The clock goes on. */
+    void standby(qint64 ms)
+    {
+        for (auto& [name, store] : stores) { if (store.heldUntil > now) { store.heldUntil += ms; } }
+        now += ms;
     }
 
     /** Lets time pass, one event after the other. */
@@ -332,13 +340,19 @@ private slots:
     void doesNotWaitWithoutReason_data();
     void doesNotWaitWithoutReason();
     void looksMoreSeldomAndNotForEver();
+    void waitsOnWhenTheComputerHasSlept_data();
+    void waitsOnWhenTheComputerHasSlept();
     void neverLooksWhileEdgeMayOpenTheFile();
     void twoWishesForOneProfileShareIt();
     void whoeverCancelsGetsNothing();
     void aPageNobodyWantsAnyMoreGoesToTheNext();
     void aPageThatNeverComesHoldsNobodyUp();
+    void aPageThatComesLateIsTaken();
     void aFailureIsReported();
+    void aFailureIsOnlyForWhoeverAskedForThePage_data();
+    void aFailureIsOnlyForWhoeverAskedForThePage();
     void anotherBrowserProcessWaitsForThePagesOfTheOld();
+    void knowsWhetherABrowserIsRunning();
 
     void aProfileFromBeforeIsMarkedWithoutARetry();
     void aStoreThatWasNotOpenedIsOpenedAgain();
@@ -355,9 +369,12 @@ private slots:
 
     void sessionCookiesOutlastTheSleep();
     void sessionCookiesComeBackExactlyOrNotAtAll();
+    void oneRefusedCookieCostsNoOtherOne();
     void forgottenSessionsStayForgotten();
     void aPageThatDoesNotAnswerCanSleep();
     void whoComesBackWhileItIsReadLosesNothing();
+    void onlyTheLastReadingCounts_data();
+    void onlyTheLastReadingCounts();
     void anErasingPageIsAlone();
 
     void writesTakeASecondAtMost();
@@ -426,6 +443,30 @@ void TestSignIn::looksMoreSeldomAndNotForEver()
     QVERIFY(test.edge.lookedAt.constLast() - test.edge.lookedAt.at(test.edge.lookedAt.size() - 2) >= 200);
     test.edge.run(200);
     QCOMPARE(test.edge.log, (QStringList { u"create 1"_s, u"opened 1"_s }));
+}
+
+void TestSignIn::waitsOnWhenTheComputerHasSlept_data()
+{
+    QTest::addColumn<qint64>("ms");
+    QTest::newRow("a moment") << qint64(5'000);
+    QTest::newRow("longer than the gate") << qint64(15'000);
+    QTest::newRow("longer than all tries") << qint64(25'000);
+    QTest::newRow("overnight") << qint64(36'000'000);
+}
+
+void TestSignIn::waitsOnWhenTheComputerHasSlept()
+{
+    QFETCH(qint64, ms);
+    Fixture test;
+    const quint64 first = test.awake();
+    test.keeper->close(first, End::Closed);
+    test.edge.run(200);
+    test.open();
+    test.edge.run(300);
+    test.edge.standby(ms);
+    test.edge.run(5000);
+    QCOMPARE(test.edge.log, (QStringList { u"close 1"_s, u"create 2"_s, u"opened 2"_s }));
+    QVERIFY(test.isSignedIn());
 }
 
 void TestSignIn::neverLooksWhileEdgeMayOpenTheFile()
@@ -518,6 +559,21 @@ void TestSignIn::aPageThatNeverComesHoldsNobodyUp()
     QCOMPARE(test.edge.log, (QStringList { u"create 1"_s, u"create 2"_s, u"opened 2"_s }));
 }
 
+void TestSignIn::aPageThatComesLateIsTaken()
+{
+    Fixture test;
+    test.edge.createMs = ProfileKeeper::GiveUpMs + 1000;
+    const quint64 first = test.open();
+    test.edge.run(100);
+    test.keeper->cancel(first);
+    test.edge.run(ProfileKeeper::GiveUpMs + 400);
+    test.open();
+    test.edge.run(30'000);
+    QCOMPARE(test.edge.log, (QStringList { u"create 1"_s, u"create 2"_s, u"opened 1"_s, u"close 2"_s }));
+    QVERIFY2(test.isSignedIn(), "the second page would have got a store that the first one was giving up");
+    QCOMPARE(test.edge.badLooks, 0);
+}
+
 void TestSignIn::aFailureIsReported()
 {
     Fixture test;
@@ -529,6 +585,65 @@ void TestSignIn::aFailureIsReported()
     test.open();
     test.edge.run(2000);
     QCOMPARE(test.edge.log.mid(2), (QStringList { u"create 2"_s, u"opened 2"_s }));
+}
+
+void TestSignIn::aFailureIsOnlyForWhoeverAskedForThePage_data()
+{
+    QTest::addColumn<bool>("isErasing");
+    QTest::newRow("another app of the profile") << false;
+    QTest::newRow("signing out") << true;
+}
+
+void TestSignIn::aFailureIsOnlyForWhoeverAskedForThePage()
+{
+    QFETCH(bool, isErasing);
+    Fixture test;
+    test.edge.createResult = -5;
+    const quint64 first = test.open();
+    test.edge.run(50);
+    test.keeper->forget(Fixture::Name);
+    test.keeper->cancel(first);
+    test.open(Fixture::Name, &Fixture::First, isErasing ? Purpose::Erasing : Purpose::Page);
+    test.edge.run(100);
+    test.edge.createResult = 0;
+    test.edge.run(5000);
+    QCOMPARE(test.edge.log, (QStringList { u"create 1"_s, u"create 2"_s, u"opened 2"_s }));
+    QCOMPARE(test.edge.badLooks, 0);
+}
+
+void TestSignIn::knowsWhetherABrowserIsRunning()
+{
+    BrowserLife life;
+    QVERIFY(!life.isRunning());
+    life.asked();
+    QVERIFY(life.isRunning());
+    life.made(100);
+    QVERIFY(life.isRunning());
+
+    // All pages have gone and the process is ending. The next page is made in another one before that is reported.
+    life.asked();
+    QVERIFY(life.ended(100));
+    QVERIFY2(life.isRunning(), "another page is being made");
+    life.made(101);
+    QVERIFY(life.isRunning());
+    QVERIFY(life.ended(101));
+    QVERIFY(!life.isRunning());
+
+    life.asked();
+    life.made(102);
+    life.asked();
+    life.made(103);
+    QVERIFY2(!life.ended(102), "its pages have not gone with it");
+    QVERIFY(life.isRunning());
+    life.asked();
+    life.failed();
+    QVERIFY(life.isRunning());
+    QVERIFY(life.ended(103));
+    QVERIFY(!life.isRunning());
+
+    life.asked();
+    life.failed();
+    QVERIFY(!life.isRunning());
 }
 
 void TestSignIn::anotherBrowserProcessWaitsForThePagesOfTheOld()
@@ -799,6 +914,23 @@ void TestSignIn::sessionCookiesComeBackExactlyOrNotAtAll()
     QCOMPARE(test.edge.log.constLast(), u"opened 2"_s);
 }
 
+void TestSignIn::oneRefusedCookieCostsNoOtherOne()
+{
+    Fixture test;
+    const quint64 id = test.awake();
+    QStringList names;
+    for (int i = 0; i < 150; ++i) { names.append(QString::number(i)); }
+    for (const QString& name : std::as_const(names)) { test.edge.stores[Fixture::Name].session.append(cookie(name)); }
+    test.keeper->close(id, End::Closed);
+    test.edge.run(5000);
+    test.edge.refused = names.takeAt(20);
+    test.edge.answerMs = 200; // A slow computer. Each in turn would take half a minute.
+    test.open();
+    test.edge.run(ProfileKeeper::RestoreMs);
+    QCOMPARE(test.edge.log.constLast(), u"opened 2"_s);
+    QCOMPARE(test.session(), names); // In the same order.
+}
+
 void TestSignIn::forgottenSessionsStayForgotten()
 {
     const auto sessionAfter = [](const std::function<void(Fixture&, quint64)>& closeAndForget)
@@ -846,6 +978,41 @@ void TestSignIn::whoComesBackWhileItIsReadLosesNothing()
     test.edge.run(5000);
     QCOMPARE(test.edge.log, (QStringList { u"create 2"_s, u"close 1"_s, u"opened 2"_s }));
     QCOMPARE(test.session(), QStringList { u"key"_s });
+}
+
+void TestSignIn::onlyTheLastReadingCounts_data()
+{
+    QTest::addColumn<bool>("isMute");
+    QTest::newRow("the first one's time runs out") << false;
+    QTest::newRow("no answer to the last one") << true;
+}
+
+/** The page signs out between the two. What it had before must not come back. */
+void TestSignIn::onlyTheLastReadingCounts()
+{
+    QFETCH(bool, isMute);
+    Fixture test;
+    const quint64 id = test.awake();
+    test.edge.stores[Fixture::Name].session = { cookie(u"key"_s) };
+    test.edge.answerMs = 300;
+    test.edge.createMs = 60'000;
+    test.keeper->close(id, End::Closed);
+    test.edge.run(100);
+    const quint64 next = test.open();
+    test.edge.run(ProfileKeeper::ReadMs - 200);
+    test.edge.stores[Fixture::Name].session = {};
+    test.edge.isMute = isMute;
+    test.keeper->cancel(next);
+    test.edge.run(100'000);
+    QVERIFY(test.edge.log.contains(u"close 1"_s));
+
+    test.edge.isMute = false;
+    test.edge.answerMs = 5;
+    test.edge.createMs = 120;
+    test.open();
+    test.edge.run(5000);
+    QVERIFY(test.edge.log.constLast().startsWith(u"opened"_s));
+    QCOMPARE(test.session(), QStringList());
 }
 
 void TestSignIn::anErasingPageIsAlone()

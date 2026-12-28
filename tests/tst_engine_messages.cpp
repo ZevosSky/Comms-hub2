@@ -8,6 +8,7 @@
 #include "engine/common/PageMessages.h"
 
 #include <QApplication>
+#include <QElapsedTimer>
 #include <QJsonArray>
 #include <QLineEdit>
 #include <QMap>
@@ -112,7 +113,7 @@ struct Browser
         if (refuses == method) { return false; }
         // Chromium refuses to end it with one, and leaves the sessions open.
         if (method == "Target.setAutoAttach"_L1 && !parameters["autoAttach"_L1].toBool() && !parameters.contains("filter"_L1)) { attached = false; }
-        QTimer::singleShot(0, &context, [this, session, method, parameters, reply = std::move(reply)]
+        QTimer::singleShot(stepMs, &context, [this, session, method, parameters, reply = std::move(reply)]
         {
             if (silent == session + u' ' + method) { return; }
             const auto here = sessions.constFind(session);
@@ -146,13 +147,13 @@ struct Browser
 
     void close(const QString& session) { inquiry->sessionClosed({ { u"sessionId"_s, session } }); }
 
-    /** The one answer, or nothing within a second. */
+    /** The one answer, or nothing. */
     std::optional<GuestState> ask(bool askUnload = true, int timeoutMs = 5000)
     {
         QList<GuestState> answers;
         inquiry->query(askUnload, timeoutMs, [&answers](GuestState state) { answers.append(state); });
         const bool atOnce = !answers.isEmpty();
-        if (atOnce || !QTest::qWaitFor([&] { return !answers.isEmpty(); }, 1000)) { inquiry->clear(); return std::nullopt; }
+        if (atOnce || !QTest::qWaitFor([&] { return !answers.isEmpty(); }, 5000)) { inquiry->clear(); return std::nullopt; }
         QTest::qWait(20);
         return answers.size() == 1 ? std::optional(answers.first()) : std::nullopt;
     }
@@ -162,6 +163,7 @@ struct Browser
     QStringList log;
     bool gestures = false;
     bool attached = false;                                  ///< Sessions are announced once.
+    int stepMs = 0;                                         ///< For each answer.
     bool moved = false;                                     ///< The frames have left for another process in between.
     QString refuses;                                        ///< This method cannot even be sent.
     QString fails;                                          ///< This one is answered with an error.
@@ -381,7 +383,71 @@ private slots:
         QVERIFY(desk.box());
     }
 
+    /** "Send without the attachment?" must not fail because of an advert. */
+    void aStrangerDoesNotSilenceTheApp()
+    {
+        Desk desk;
+        for (int shown = 0; shown < 4; ++shown)
+        {
+            desk.ask(Kind::Alert, QUrl(u"https://ads%1.example/"_s.arg(shown))); // Of many names.
+            QVERIFY(desk.box());
+            desk.box()->accept();
+        }
+        desk.ask(Kind::Alert, Stranger);
+        QVERIFY(!desk.box());
+        desk.take();
+        for (const Kind kind : { Kind::Confirm, Kind::Leave })
+        {
+            desk.ask(kind);
+            QVERIFY(desk.box());
+            desk.box()->done(1);
+            QCOMPARE(desk.take(), QStringList { u"yes"_s });
+        }
+        // Nor does the app silence a stranger.
+        desk.messages->documentChanged();
+        desk.now += 60000;
+        for (int asked = 0; asked < 5; ++asked) { desk.ask(Kind::Alert); if (desk.box()) { desk.box()->accept(); } }
+        desk.ask(Kind::Confirm, Stranger);
+        QVERIFY(desk.box());
+    }
+
     // ---- Leaving
+
+    void aStrangerAsksAboutLeavingInItsOwnName()
+    {
+        Desk desk;
+        desk.ask(Kind::Leave);
+        QCOMPARE(desk.box()->detail(), u"Mail says that you have changes there that may not be saved."_s);
+        desk.box()->reject();
+        desk.ask(Kind::Leave, Stranger);
+        QCOMPARE(desk.box()->detail(), u"https://ads.example, a page inside Mail, says that you have changes there that may not be saved."_s);
+        desk.box()->reject();
+        QCOMPARE(desk.take(), QStringList({ u"no"_s, u"no"_s }));
+
+        // It has no more boxes for this than for anything else, and in the end it holds nobody.
+        for (int shown = 1; shown < 4; ++shown) { desk.ask(Kind::Alert, Stranger); QVERIFY(desk.box()); desk.box()->accept(); }
+        desk.take();
+        for (int asked = 0; asked < 3; ++asked)
+        {
+            desk.ask(Kind::Leave, Stranger);
+            QVERIFY(!desk.box());
+            desk.now += 60000;
+        }
+        QCOMPARE(desk.take(), QStringList({ u"yes"_s, u"yes"_s, u"yes"_s }));
+    }
+
+    /** Qt WebEngine tells "Leave this page?" by its words, and a stranger may say them at any time. */
+    void aStrangerDoesNotTakeTheAnswerOfTheApp()
+    {
+        Desk desk;
+        desk.window.hide();
+        desk.messages->appNavigates();
+        desk.ask(Kind::Leave, Stranger);
+        desk.ask(Kind::Leave);
+        QCOMPARE(desk.take(), QStringList({ u"yes"_s, u"yes"_s }));
+        desk.ask(Kind::Leave, Stranger);
+        QCOMPARE(desk.take(), QStringList { u"no"_s });
+    }
 
     /** The rule is: nothing that was typed is lost, and nobody is held. */
     void aPageOutOfSightKeepsWhatWasTyped()
@@ -546,6 +612,26 @@ private slots:
         browser.inquiry->query(true, 5000, [&](GuestState) { ran = true; browser.inquiry.reset(); });
         QTRY_VERIFY(ran);
         QTest::qWait(50);
+    }
+
+    /** The way to a frame of the same site has five steps. A page that is busy takes its time over each. */
+    void aBusyPageMayTakeItsTimeOverEachStep()
+    {
+        Browser browser;
+        browser.known = 1;
+        browser.sessions = { { QString(), { guest(false), { { u"a"_s, guest(true) } }, {} } } };
+        browser.stepMs = 150;
+        const auto state = browser.ask(true, 400);
+        QVERIFY(state && state->answered && state->draft);
+
+        // Not for ever: each of these sessions opens the next one.
+        for (int i = 0; i < 100; ++i) { browser.sessions[i == 0 ? QString() : u"S%1"_s.arg(i)] = { guest(false), {}, { u"S%1"_s.arg(i + 1) } }; }
+        browser.known = 0;
+        QElapsedTimer clock;
+        clock.start();
+        const auto endless = browser.ask(true, 400);
+        QVERIFY(endless && !endless->answered);
+        QVERIFY2(clock.elapsed() >= WebView::MaxAnswerMs - 50 && clock.elapsed() < WebView::MaxAnswerMs + 1000, qPrintable(QString::number(clock.elapsed())));
     }
 
     void twoQuestionsAtOnce()

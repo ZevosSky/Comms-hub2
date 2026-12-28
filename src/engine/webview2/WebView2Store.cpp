@@ -45,7 +45,11 @@ ControllerPage::ControllerPage(std::shared_ptr<Browser> browser, ICoreWebView2Co
     m_page = page.as<ICoreWebView2_14>();
     if (!m_page) { return; }
     m_page->get_CookieManager(m_cookies.put());
-    m_page->get_BrowserProcessId(&m_browser->process);
+}
+
+quint32 ControllerPage::process() const
+{
+    return readValue(m_page.get(), &ICoreWebView2::get_BrowserProcessId, UINT32 { 0 });
 }
 
 void ControllerPage::findMark(std::function<void(std::optional<bool> found)> answer)

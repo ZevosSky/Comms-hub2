@@ -211,11 +211,12 @@ Its limits:
 ## Day to day
 
 - **Quitting**, closing a pop-out, hiding or removing an app and changing its address ask first when something would be
-  lost: a call, an unsent message, something unsaved or a download. Logging out and shutting down do not ask, except perhaps
-  on KDE Plasma with Wayland, which may close the window like you would.
+  lost: a call, an unsent message, something unsaved or a download. They also ask when a page waits for an answer, because it
+  cannot say then what it holds. Logging out and shutting down do not ask, except perhaps on KDE Plasma with Wayland, which
+  may close the window like you would.
 - **A page that did not load** is tried again by itself: soon when there is no connection, otherwise every ten minutes, and
   within seconds when the network is back or the PC wakes up. A form that led to it, such as an order, is not sent again
-  then, only when you press Reload. A page that hangs is replaced when you press Reload.
+  then, only when you press Reload. A page that hangs is replaced when you press Reload or Home.
 - **A download** whose connection breaks goes on by itself if the connection is back within a minute.
 - **Ctrl+F** searches the page. Pressed again in the search bar, it goes to the page, for apps with a search of their own.
 - **Tray.** On GNOME a tray icon needs the AppIndicator extension, which Ubuntu includes. Without a tray the app never
@@ -380,9 +381,9 @@ ninja -C build-test && ctest --test-dir build-test --output-on-failure
 The engine tests need a display and a user other than root and, on Ubuntu 23.10 and later, an AppArmor profile for
 `build-test/tst_engine_views`, `build-test/tst_engine_devtools` and `build-test/tst_app_mail`, made as in "Build on Linux".
 
-On Windows there is one more test, for a real desktop: resolutions, scales, the tray, Explorer, and windows of others on
-top. It moves the mouse, changes the resolution, restarts Explorer and takes pictures of the whole desktop, so close first
-what nobody should see:
+On Windows there is one more test, for a real desktop: resolutions, scales, the tray, Explorer, windows of others on top,
+and "Leave this page?", which needs a real click. It moves the mouse, changes the resolution, restarts Explorer and takes
+pictures of the whole desktop, so close first what nobody should see:
 
 ```bat
 cmake --build build --config Release --target desktop-test

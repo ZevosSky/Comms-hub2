@@ -29,6 +29,7 @@ QString didNotLoad(const ServiceState& state);            ///< Why there is no p
 QString wouldLose(const ServiceRow& row);
 QString refusal(Protection why);                          ///< The same as the end of a sentence: "it is in a call or sharing".
 QString holds(const QString& name, Protection why);       ///< The same as a sentence: "Slack holds an unsent message."
+QString waits(const QString& name);                        ///< "Slack is waiting for an answer." It has a box open.
 QString downloading(qsizetype count);                     ///< "A download is running."
 QString describeBadge(const ServiceRow& row);             ///< "12 unread", "1 new alert", or empty.
 QString describe(const ServiceRow& row);                  ///< Tooltip and accessible name of an app in the rail or dock.

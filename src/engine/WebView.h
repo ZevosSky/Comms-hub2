@@ -115,6 +115,8 @@ public:
     using QObject::QObject;
     ~WebView() override = default;
 
+    static constexpr int MaxAnswerMs = 3000; ///< See queryGuestState().
+
     /** The widget to place in a layout. Owned by this WebView; hosts must un-parent it, never delete it. */
     virtual QWidget* widget() = 0;
 
@@ -150,7 +152,10 @@ public:
     /** In the background a page keeps running (messages still arrive) but the engine trims its memory. */
     virtual void setBackground(bool background) = 0;
 
-    /** Asks every frame. The callback runs once, within timeoutMs, unless this view is destroyed first. */
+    /**
+     * Asks every frame. The callback runs once, unless this view is destroyed first: after timeoutMs in which nothing was heard
+     * at the latest. An engine that needs several steps hears something with each, and then it takes up to MaxAnswerMs.
+     */
     virtual void queryGuestState(bool askUnload, int timeoutMs, std::function<void(GuestState)> callback) = 0;
 
     /** Renderer processes serving this page, for memory figures. Empty when unknown. */

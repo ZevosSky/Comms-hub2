@@ -37,7 +37,7 @@ constexpr auto WriteCookies = u"Storage.clearDataForOrigin";
 const SecretText WriteParameters(u"{\"origin\":\"https://nothing.comms-hub.invalid\",\"storageTypes\":\"cookies\"}");
 const SecretText NoParameters(u"{}");
 
-int lookAgainMs(qint64 waited)
+qint64 lookAgainMs(qint64 waited)
 {
     return waited < 1'000 ? 30 : waited < 3'000 ? 100 : 250;
 }
@@ -195,10 +195,9 @@ void ProfileKeeper::lost(const void* browser)
             // One that is still being made gets its answer from Edge.
             if (known.opening && known.opening->browser == browser && known.opening->page)
             {
-                const auto page = known.opening->page;
-                known.opening.reset();
-                page->close();
-                fail(name, -1);
+                const Opening gone = *std::exchange(known.opening, std::nullopt);
+                gone.page->close();
+                fail(name, gone.askedFor, -1);
                 return;
             }
             settle(name);
@@ -238,13 +237,15 @@ quint64 ProfileKeeper::nextStep(Opening& opening)
 void ProfileKeeper::serve(const QString& name)
 {
     Profile& profile = m_profiles[name];
+    bool mayStillCome = false;
     if (profile.opening && profile.opening->stage != Stage::Gate)
     {
         // A page that Edge still makes is for the next one, but not one that never comes.
         const Opening& known = *profile.opening;
         const bool isGivenUp = known.stage == Stage::Creating && m_world.now() - known.askedAt >= GiveUpMs
             && std::ranges::find(profile.wishes, known.askedFor, &Named::id) == profile.wishes.end();
-        if (!isGivenUp) { return; }
+        if (!isGivenUp || profile.wishes.empty()) { return; }
+        mayStillCome = profile.wishes.front().wish.browser == known.browser;
         profile.opening.reset();
     }
     const bool isErased = std::ranges::any_of(profile.pages, [](const Page& page) { return page.purpose == Purpose::Erasing && !page.lost; });
@@ -254,23 +255,20 @@ void ProfileKeeper::serve(const QString& name)
         return;
     }
     const Wish& wish = profile.wishes.front().wish;
-    if (!profile.opening)
-    {
-        profile.opening.emplace();
-        profile.opening->since = profile.opening->gateSince = m_world.now();
-    }
+    if (!profile.opening) { profile.opening = Opening(); }  // Clang takes no emplace() here.
     Opening& opening = *profile.opening;
     opening.browser = wish.browser;
-    if (!hasPage(name, wish.browser) && !passesGate(name, profile, opening)) { return; }
+    // Edge may still open the file for one that was given up. The two share the profile, so there is nothing to wait for.
+    if (!mayStillCome && !hasPage(name, wish.browser) && !passesGate(name, profile, opening)) { return; }
 
     opening.stage = Stage::Creating;
     opening.askedFor = profile.wishes.front().id;
     opening.askedAt = m_world.now();
     const quint64 step = nextStep(opening);
     const auto create = wish.create;
-    create([this, alive = std::weak_ptr<int>(m_alive), name, step](long result, const std::shared_ptr<KeptPage>& page)
+    create([this, alive = std::weak_ptr<int>(m_alive), name, browser = opening.browser, step](long result, const std::shared_ptr<KeptPage>& page)
     {
-        if (!alive.expired()) { created(name, step, result, page); }
+        if (!alive.expired()) { created(name, browser, step, result, page); }
         else if (page) { page->close(); }
     });
 }
@@ -278,30 +276,45 @@ void ProfileKeeper::serve(const QString& name)
 bool ProfileKeeper::passesGate(const QString& name, Profile& profile, Opening& opening)
 {
     const qint64 now = m_world.now();
-    const qint64 waited = now - opening.gateSince;
-    if (waited >= GateMs) { return true; }
     // A page of the browser that is being left has it open, and that one must not find us at the file either.
     const bool mayLook = now >= profile.notBefore && std::ranges::all_of(profile.pages, &Page::lost);
     if (mayLook && m_world.look(name) != CookieFile::Held) { return true; }
-    const qint64 wait = std::max<qint64>(profile.notBefore - now, lookAgainMs(waited));
-    later(static_cast<int>(std::min(wait, GateMs - waited)), [this, name, step = nextStep(opening)] { if (current(name, step)) { serve(name); } });
+    if (opening.waitedHere >= GateMs) { return true; }
+    const qint64 wait = std::min(std::max(profile.notBefore - now, lookAgainMs(opening.waitedHere)), GateMs - opening.waitedHere);
+    later(static_cast<int>(wait), [this, name, wait, step = nextStep(opening)]
+    {
+        Opening* const waiting = current(name, step);
+        if (!waiting) { return; }
+        waiting->waitedHere += wait;
+        waiting->waited += wait;
+        serve(name);
+    });
     return false;
 }
 
-void ProfileKeeper::created(const QString& name, quint64 step, long result, const std::shared_ptr<KeptPage>& page)
+void ProfileKeeper::created(const QString& name, const void* browser, quint64 step, long result, const std::shared_ptr<KeptPage>& page)
 {
-    Opening* const opening = current(name, step);
+    Profile& profile = m_profiles[name];
+    Opening* opening = current(name, step);
+    if (!opening && page && profile.opening && profile.opening->browser == browser && !profile.opening->page)
+    {
+        // It was given up and comes after all. Whichever comes first is the one, and the other one goes when it comes.
+        opening = &*profile.opening;
+        opening->stage = Stage::Creating;
+        step = nextStep(*opening);
+    }
     if (!opening)
     {
+        profile.notBefore = m_world.now() + UnusedMs;
         if (page) { page->close(); }
         return;
     }
-    Profile& profile = m_profiles[name];
     if (result < 0 || !page)
     {
+        const quint64 askedFor = opening->askedFor;
         profile.opening.reset();
         profile.notBefore = m_world.now() + UnusedMs;
-        fail(name, result < 0 ? result : -1);
+        fail(name, askedFor, result < 0 ? result : -1);
         return;
     }
     opening->page = page;
@@ -315,10 +328,11 @@ void ProfileKeeper::created(const QString& name, quint64 step, long result, cons
     else { knock(name); }
 }
 
-void ProfileKeeper::fail(const QString& name, long result)
+/** Whoever has gone meanwhile hears nothing, and the next one was not refused anything yet. */
+void ProfileKeeper::fail(const QString& name, quint64 askedFor, long result)
 {
     std::deque<Named>& wishes = m_profiles[name].wishes;
-    if (!wishes.empty())
+    if (!wishes.empty() && wishes.front().id == askedFor)
     {
         Named first = std::move(wishes.front());
         wishes.pop_front();
@@ -367,17 +381,16 @@ void ProfileKeeper::judged(const QString& name, quint64 step, bool isOpen)
 {
     Opening* const opening = current(name, step);
     if (!opening) { return; }
-    const qint64 now = m_world.now();
-    if (isOpen || opening->tries >= MaxTries || now - opening->since >= RetryUntilMs)
+    if (isOpen || opening->tries >= MaxTries || opening->waited >= RetryUntilMs)
     {
         mark(name);
         restore(name);
         return;
     }
-    m_profiles[name].notBefore = now + TryPausesMs.at(static_cast<std::size_t>(opening->tries));
+    m_profiles[name].notBefore = m_world.now() + TryPausesMs.at(static_cast<std::size_t>(opening->tries));
     ++opening->tries;
     opening->stage = Stage::Gate;
-    opening->gateSince = now;
+    opening->waitedHere = 0;
     nextStep(*opening);
     std::exchange(opening->page, nullptr)->close();
     serve(name);
@@ -419,22 +432,22 @@ void ProfileKeeper::restore(const QString& name)
     {
         // Edge refuses all of them because of one.
         if (ok) { compare(name, step, cookies); }
-        else { restoreOneByOne(name, step, cookies, 0); }
+        else { restoreEach(name, step, cookies); }
     });
 }
 
-void ProfileKeeper::restoreOneByOne(const QString& name, quint64 step, const std::shared_ptr<const SessionCookies>& cookies, std::size_t index)
+/** All at once, for waiting for each answer could take longer than there is time. */
+void ProfileKeeper::restoreEach(const QString& name, quint64 step, const std::shared_ptr<const SessionCookies>& cookies)
 {
     const Opening* const opening = current(name, step);
     if (!opening) { return; }
-    if (index >= cookies->count())
-    {
-        compare(name, step, cookies);
-        return;
-    }
     const auto page = opening->page;
-    page->devTools(SetCookies, cookies->toSet(index),
-                   [this, name, step, cookies, index](bool, Text) { restoreOneByOne(name, step, cookies, index + 1); });
+    const auto missing = std::make_shared<std::size_t>(cookies->count());
+    for (std::size_t index = 0; index < cookies->count(); ++index)
+    {
+        page->devTools(SetCookies, cookies->toSet(index),
+                       [this, name, step, cookies, missing](bool, Text) { if (--*missing == 0) { compare(name, step, cookies); } });
+    }
 }
 
 void ProfileKeeper::compare(const QString& name, quint64 step, const std::shared_ptr<const SessionCookies>& cookies)
@@ -510,16 +523,18 @@ void ProfileKeeper::settle(const QString& name)
     if (last == profile.pages.end()) { return; }
 
     last->state = State::Reading;
+    last->reading = ++m_last;
+    m_vault.drop(name); // The page may have been read before, and has run since.
     const auto page = last->page;
-    const quint64 id = last->id;
-    later(ReadMs, [this, name, id] { haveRead(name, id, false, {}); });
-    page->devTools(ReadCookies, NoParameters, [this, name, id](bool ok, Text answer) { haveRead(name, id, ok, answer); });
+    const quint64 reading = last->reading;
+    later(ReadMs, [this, name, reading] { haveRead(name, reading, false, {}); });
+    page->devTools(ReadCookies, NoParameters, [this, name, reading](bool ok, Text answer) { haveRead(name, reading, ok, answer); });
 }
 
-void ProfileKeeper::haveRead(const QString& name, quint64 id, bool ok, std::u16string_view answer)
+void ProfileKeeper::haveRead(const QString& name, quint64 reading, bool ok, std::u16string_view answer)
 {
     Profile& profile = m_profiles[name];
-    const auto isThis = [id](const Page& page) { return page.id == id && page.state == State::Reading; };
+    const auto isThis = [reading](const Page& page) { return page.reading == reading && page.state == State::Reading; };
     const auto page = std::ranges::find_if(profile.pages, isThis);
     if (page == profile.pages.end()) { return; }
     if (ok)

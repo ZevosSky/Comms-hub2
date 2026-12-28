@@ -50,6 +50,8 @@ protected:
             // never in answer to a rival: two programs doing that would never stop.
             WindowsDesktop::keepOnTop(reinterpret_cast<HWND>(piece.window->winId()));
         }
+        // One that was open before is below what has just been shown and still holds it: nobody would see why nothing works.
+        if (isLater) { for (QWidget* const dialog : openDialogs()) { dialog->raise(); } }
     }
 
     void giveKeys(QWidget& window, quint32) override { window.activateWindow(); }

@@ -105,6 +105,18 @@ void X11Desktop::adopt(QWidget& window)
     window.setAttribute(Qt::WA_X11NetWmWindowTypeUtility);
 }
 
+void X11Desktop::raise(QWidget& window)
+{
+    if (const QWindow* const owner = window.windowHandle()->transientParent(); owner && owner->handle())
+    {
+        // KWin forgets whose dialog it is when the owner is hidden, and leaves it in the layer below the dock. Said again, it listens.
+        const quint32 id = quint32(owner->winId());
+        xcb_change_property(m_x, XCB_PROP_MODE_REPLACE, quint32(window.winId()), XCB_ATOM_WM_TRANSIENT_FOR, XCB_ATOM_WINDOW, 32, 1, &id);
+    }
+    window.raise();
+    xcb_flush(m_x);                                         // Qt leaves that to the next event.
+}
+
 void X11Desktop::proveAgain(QWidget& window)
 {
     if (!window.isVisible()) { return; }
@@ -309,8 +321,10 @@ void X11Desktop::look()
     m_covered = covered;
 
     const bool dealtWith = prove(all);
+    const bool isMixedUp = isOutOfOrder(all);
     xcb_flush(m_x);
     if (dealtWith) { emit windowDealtWith(); }
+    if (isMixedUp) { emit outOfOrder(); }
     if (moved) { emit changed(); }
 }
 
@@ -391,6 +405,22 @@ bool X11Desktop::prove(const QList<Client>& clients)
         found = true;
     }
     return found;
+}
+
+/** GNOME's window manager puts the page below its own edge when a window that was opened from it closes. */
+bool X11Desktop::isOutOfOrder(const QList<Client>& clients)
+{
+    qsizetype last = -1;
+    bool wrong = false;
+    for (const Client& one : clients)
+    {
+        const auto found = std::ranges::find_if(m_windows, [&](const QPointer<QWidget>& window) { return window && window->windowHandle() && window->winId() == one.id; });
+        const qsizetype place = found == m_windows.end() ? -1 : m_order.indexOf(found->get());
+        if (place < 0) { continue; }
+        wrong = wrong || place < last;
+        last = place;
+    }
+    return !std::exchange(m_wasOutOfOrder, wrong) && wrong;
 }
 
 QList<X11Desktop::Panel> X11Desktop::panelsOf(const QList<Client>& clients) const

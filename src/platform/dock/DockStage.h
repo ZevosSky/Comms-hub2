@@ -93,6 +93,7 @@ protected:
 
     QList<Piece> pieces() const { return m_pieces; }        ///< A copy: it can change while apply() goes through it.
     QRect placeOf(const Piece& piece) const;                ///< In Qt's coordinates.
+    QList<QWidget*> openDialogs() const;                    ///< Those above the dock that this program draws, the topmost last.
     bool isCalled() const { return m_called; }
     bool isBack() const { return m_back; }
     QWidget* keysWindow() const;
@@ -104,6 +105,7 @@ private:
     std::unique_ptr<QObject> m_dialogWatch;                 ///< Finds the dialogs above the dock.
     QList<Piece> m_pieces;
     QList<const QWidget*> m_known;                          ///< Every window that was in a list and still exists.
+    QList<QPointer<QWidget>> m_dialogsShown;                ///< And closed ones, until the next one opens.
     ScreenId m_home;
     QPointer<QScreen> m_screen;
     bool m_called = false;

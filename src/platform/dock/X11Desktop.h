@@ -37,6 +37,9 @@ public:
     void adopt(QWidget& window);
     /** Looks once more whether a shown window still is what adopt() promised. */
     void proveAgain(QWidget& window);
+    /** The windows as they belong on top of each other, the lowest first. See outOfOrder(). */
+    void setOrder(const QList<QWidget*>& lowestFirst) { m_order = lowestFirst; }
+    void raise(QWidget& window);                            ///< One of the dock's, or a dialog above it.
     /** GNOME's window manager keeps docks above windows and below films by itself. There this lifts the dock above a film;
      *  elsewhere isCovered() tells when to hide. */
     void liftAboveFilms(bool on);
@@ -59,6 +62,9 @@ signals:
     void changed();                                         ///< A free area or a full-screen window.
     /** The window manager has dealt with a window that was just shown. Some move or widen it: put it in its place again. */
     void windowDealtWith();
+    /** The window manager has put a window of the dock below one that it belongs in front of. Said once until they were in order
+     *  again: with a window manager that insists nobody would ever stop. */
+    void outOfOrder();
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
@@ -94,6 +100,7 @@ private:
     QList<Client> clients() const;                          ///< Every window the window manager lists, the lowest first.
     void meetManager();
     bool prove(const QList<Client>& clients);               ///< True if a window that was just shown is among them.
+    bool isOutOfOrder(const QList<Client>& clients);        ///< True once, see outOfOrder().
     QList<Panel> panelsOf(const QList<Client>& clients) const;
     QList<QRect> areasOf(quint32 desktop) const;
     QList<QRect> coveredBy(const QList<Client>& clients, quint32 desktop) const;
@@ -108,6 +115,8 @@ private:
     quint32 m_root = 0;
     quint32 m_atoms[AtomCount] {};
     QList<QPointer<QWidget>> m_windows;
+    QList<QWidget*> m_order;                                ///< Only compared with those in m_windows: one may be gone.
+    bool m_wasOutOfOrder = false;
     QSet<quint32> m_unproven;                               ///< Own windows whose state is checked once after they were shown.
     QList<quint32> m_watched;                               ///< Windows of other programs whose properties we hear about.
     Manager m_manager = Manager::Arrived;

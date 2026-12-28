@@ -835,6 +835,8 @@ private slots:
     void theDockIsAwayWhileAFilmFillsItsScreen();
     void aNewDockWindowIsPutBackAFewTimes();
     void theDockIsNotMinimisedWithAnotherWindow();
+    void aQuestionStaysInFrontOfTheDock();
+    void thePageStaysInFrontOfItsEdge();
     void aCalledWindowComesToThisDesktop();
     void keepsSettingsWithTheirOwnActions();
     void restartsAnOutdatedEngineWhenQuiet();
@@ -4350,6 +4352,21 @@ void TestAppHub::aNewDockWindowIsPutBackAFewTimes()
     QTRY_VERIFY(insist());
 }
 
+/** What the user sees of a real desktop in the middle of `window`. */
+static QColor onTheScreen(const QWidget& window)
+{
+    const QPoint at = window.geometry().center();
+    return window.screen()->grabWindow(0, at.x(), at.y(), 1, 1).toImage().pixelColor(0, 0);
+}
+
+static void fill(QWidget& window, Qt::GlobalColor colour)
+{
+    QPalette palette = window.palette();
+    palette.setColor(QPalette::Window, colour);
+    window.setPalette(palette);
+    window.setAutoFillBackground(true);
+}
+
 void TestAppHub::theDockIsNotMinimisedWithAnotherWindow()
 {
     if (QGuiApplication::platformName() != "xcb"_L1) { QSKIP("needs X11"); }
@@ -4380,6 +4397,73 @@ void TestAppHub::theDockIsNotMinimisedWithAnotherWindow()
     stage->call();
     QTRY_VERIFY(!page.isMinimized());
     QTRY_VERIFY(page.windowHandle()->isExposed());
+}
+
+void TestAppHub::aQuestionStaysInFrontOfTheDock()
+{
+    if (QGuiApplication::platformName() != "xcb"_L1) { QSKIP("needs X11"); }
+    ScreenWatch screens;
+    const std::unique_ptr<DockStage> stage = DockStage::create(screens, nullptr);
+    QVERIFY(stage);
+    QWidget page;
+    QWidget strip;
+    QWidget handle;
+    DockStage::dress(page, true);
+    DockStage::dress(strip, false);
+    DockStage::dress(handle, false);
+    fill(page, Qt::blue);
+    fill(strip, Qt::green);
+    const DockSpot spot { {}, DockCorner::BottomRight };
+    const QList<DockStage::Piece> open { { .window = &page, .spot = spot, .size = { 600, 500 }, .inset = {}, .takesKeys = true },
+                                         { .window = &strip, .spot = spot, .size = { 500, 400 }, .inset = {} } }; // As if they met.
+    const QList<DockStage::Piece> folded { { .window = &handle, .spot = spot, .size = { 20, 100 }, .inset = {} } };
+    stage->arrange(open);
+    QTest::qWait(300);
+    QDialog question(&page);
+    question.setWindowFlag(Qt::FramelessWindowHint);
+    fill(question, Qt::red);
+    question.resize(300, 200);
+    question.open();
+    question.move(page.geometry().center() - question.rect().center());
+    QTRY_COMPARE(onTheScreen(question), QColor(Qt::red));
+    QDialog above(&question);
+    above.setWindowFlag(Qt::FramelessWindowHint);
+    fill(above, Qt::yellow);
+    above.resize(100, 100);
+    above.open();
+    above.move(question.geometry().center() - above.rect().center());
+    QTRY_COMPARE(onTheScreen(above), QColor(Qt::yellow));
+
+    stage->arrange(folded);
+    QTest::qWait(300);
+    stage->arrange(open);
+    QTest::qWait(500);
+    QCOMPARE(onTheScreen(above), QColor(Qt::yellow));
+    above.close();
+    QTRY_COMPARE(onTheScreen(question), QColor(Qt::red));
+}
+
+void TestAppHub::thePageStaysInFrontOfItsEdge()
+{
+    if (QGuiApplication::platformName() != "xcb"_L1) { QSKIP("needs X11"); }
+    ScreenWatch screens;
+    const std::unique_ptr<DockStage> stage = DockStage::create(screens, nullptr);
+    QVERIFY(stage);
+    QWidget edge;
+    QWidget page;
+    DockStage::dress(edge, false);
+    DockStage::dress(page, true);
+    fill(edge, Qt::green);
+    fill(page, Qt::blue);
+    const DockSpot spot { {}, DockCorner::BottomRight };
+    stage->arrange({ { .window = &edge, .spot = spot, .size = { 400, 300 }, .inset = {} },
+                     { .window = &page, .spot = spot, .size = { 400, 300 }, .inset = {}, .takesKeys = true } });
+    QTRY_COMPARE(onTheScreen(page), QColor(Qt::blue));
+    QTest::qWait(300);
+    edge.raise();                                           // As GNOME's window manager does when a window of the program closes.
+    onTheScreen(edge);                                      // Qt sends it with the next question.
+    QTest::qWait(300);
+    QCOMPARE(onTheScreen(page), QColor(Qt::blue));
 }
 
 void TestAppHub::aCalledWindowComesToThisDesktop()

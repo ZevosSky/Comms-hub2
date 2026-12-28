@@ -2504,7 +2504,10 @@ private slots:
         m_delegate.onDownload = [&](WebView&, const QString& name) { return m_folder->filePath(u"again "_s + name); };
         from.again();
         QTRY_COMPARE(m_delegate.finished.size(), 1);
-        QCOMPARE(saved(u"again a.txt"_s), "contents");
+        // The link and the server each have a name for it. Which one counts depends on the age of the engine.
+        const QString fetched = QFileInfo(m_delegate.finished.constFirst().first).fileName();
+        QCOMPARE(saved(fetched), "contents");
+        QVERIFY(QFile::remove(m_folder->filePath(fetched)));
 
         LOAD(view, m_site->url(u"/own"_s));
         QVERIFY(acceptsInput(*view.view));

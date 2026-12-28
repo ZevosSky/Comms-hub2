@@ -3135,14 +3135,16 @@ void TestAppHub::aProvidersTitlesAreReadAtHomeOnly()
     page->reportCommit(home);
     page->reportTitle(three);
     QCOMPARE(hub.badge(u"one"_s), 3);
-    // Pages on the way: another part of the company, a company's own sign-in, a copy.
+    // Pages on the way: another part of the company, a company's own sign-in, a copy. What is unread nobody knows there.
     for (const QString& address : { u"https://login.yahoo.com/account/security"_s, u"https://login.company.example/"_s, u"https://mail.yahoo.com.evil.example/"_s })
     {
         page->reportCommit(QUrl(address));
+        QCOMPARE(hub.badge(u"one"_s), 0);
         page->reportTitle(nine);
-        QCOMPARE(hub.badge(u"one"_s), 3);
+        QCOMPARE(hub.badge(u"one"_s), 0);
         page->reportCommit(home);
         page->reportTitle(three);
+        QCOMPARE(hub.badge(u"one"_s), 3);
     }
     page->reportTitle(u"name@example.com - Yahoo Mail"_s);
     QCOMPARE(hub.badge(u"one"_s), 0);

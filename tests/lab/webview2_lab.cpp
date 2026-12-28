@@ -65,10 +65,11 @@
  *  - K: the child that stops on purpose must be stopped every time and the one that hangs must be hung, or nothing else would have
  *    been noticed either. "as in the crash" is what the app's self-test did when it was stopped: a page that was put away, was
  *    asked everything over DevTools, objects to being left, may not open Edge's own boxes, and gets a Reload(). "as before the
- *    crash" is what an earlier one did, which took both handlers off its frame just the same and went on: a page on screen,
- *    asked by ExecuteScript, as its frame was, without an objection, with Edge's own boxes, and with DevTools' Page.reload. The
- *    words after that name what is different. If "as in the crash" is never stopped, the lab lacks what matters, and the cases
- *    beside it say nothing about the reason.
+ *    crash" is how the app had treated a page until then, though no self-test had ever had a frame in one: on screen, asked by
+ *    ExecuteScript, as its frame was, without an objection, with Edge's own boxes, and with DevTools' Page.reload. The words
+ *    after that name what is different. If "as in the crash" is never stopped, the lab lacks what matters, and the cases beside
+ *    it say nothing about the reason. "page closed in the answer to a DevTools command" has stopped the self-test as well.
+ *  - K: "the app now" takes no handler off anything, and makes no call to a page after its browser. These may never be stopped.
  *  - K: "no result" means that the event of the case never came, or that Edge gave no page in time. Neither says anything.
  *  - A newest cookie "with an earlier value" means that the file was read before the last write; the old cookie missing as
  *    well means that the file could not be opened at all.
@@ -431,6 +432,10 @@ const deeds = {
         await Notification.requestPermission();
         const shown = new Notification("Lab");
         setTimeout(() => shown.close(), 500);
+    },
+    tell: async () => {
+        await Notification.requestPermission();
+        window.shown = new Notification("Lab");
     },
     download: () => {
         const link = Object.assign(document.createElement("a"), { href: "/file?name=plain", download: "" });
@@ -1214,6 +1219,45 @@ private:
     const QString m_switches;
 };
 
+/** Event registrations that can be taken off again, newest first. The app has no such thing any more: K is to say why. */
+class Registrations
+{
+public:
+    Registrations() = default;
+    ~Registrations() { clear(); }
+    Registrations(const Registrations&) = delete;
+    Registrations& operator=(const Registrations&) = delete;
+
+    /** Usage: add<&ICoreWebView2::add_SourceChanged, &ICoreWebView2::remove_SourceChanged>(core, scope, body). */
+    template <auto Add, auto Remove, class Source, class Body>
+    bool add(const ComPtr<Source>& source, const CallbackScope& scope, Body body)
+    {
+        return addTo<Remove>(source, scope, Add, std::move(body));
+    }
+    void clear()
+    {
+        const std::vector<std::function<void()>> removals = std::exchange(m_removals, {});
+        for (auto removal = removals.rbegin(); removal != removals.rend(); ++removal) { (*removal)(); }
+    }
+    /** Leaves them on. Only their scope keeps them quiet then. */
+    void abandon() { m_removals.clear(); }
+
+private:
+    template <auto Remove, class Source, class Interface, class Handler, class Body>
+    bool addTo(const ComPtr<Source>& source, const CallbackScope& scope,
+               HRESULT (STDMETHODCALLTYPE Interface::*subscribe)(Handler*, EventRegistrationToken*), Body body)
+    {
+        if (!source) { return false; }
+        EventRegistrationToken token {};
+        const ComPtr<Handler> handler = makeCallback<Handler>(scope, std::move(body));
+        if (FAILED((source.get()->*subscribe)(handler.get(), &token))) { return false; }
+        m_removals.push_back([source, token] { (source.get()->*Remove)(token); });
+        return true;
+    }
+
+    std::vector<std::function<void()>> m_removals;
+};
+
 /** A controller in a named profile, hidden until somebody shows it, and what its page has said. */
 class Page
 {
@@ -1311,7 +1355,7 @@ public:
     ComPtr<ICoreWebView2Controller> controller;
     ComPtr<ICoreWebView2_13> core;
     CallbackScope scope;
-    Subscriptions events; ///< After the scope and the core, so it goes before them.
+    Registrations events; ///< After the scope and the core, so it goes before them.
 
 private:
     std::vector<QJsonObject> m_said;
@@ -1366,6 +1410,9 @@ public:
 
     /** The next page gets a new environment. */
     void forget() { m_environment.reset(); }
+    /** Only asks for a page. Whatever comes, comes to the handler. */
+    HRESULT ask(const QString& profile, ICoreWebView2CreateCoreWebView2ControllerCompletedHandler* completed) const
+    { return m_environment ? create(profile, completed) : E_ABORT; }
     QString version() const
     {
         return m_environment ? readText(m_environment.get(), &ICoreWebView2Environment::get_BrowserVersionString) : QString();
@@ -4121,10 +4168,12 @@ private:
 enum class Asked { Never, ByScripts, Evaluate, Attach, Everything };
 /** What the program does in the event with which a frame ends. All but the last two let go of the frame in there. */
 enum class AtEnd { RemoveBoth, RemoveDestroyedFirst, OnlyFrameCreated, OnlyDestroyed, RemoveNothing, RemoveLater, ReleaseLater };
-/** When the handler of any other object goes that tells of its own end. */
-enum class Removal { InEvent, Later, Never };
+/** When the handler of any other object goes that tells of its own end. Never: the object is let go of in the event all the same. */
+enum class Removal { InEvent, Later, Never, ReleaseLater };
 /** After what a page is closed. */
-enum class ClosesAfter { None, WindowCloseRequested, NavigationCompleted, RendererGone, BrowserGone };
+enum class ClosesAfter { None, WindowCloseRequested, NavigationCompleted, DevToolsAnswer, RendererGone, BrowserGone };
+/** How. The first two in the middle of it. The last two on the next turn: with all handlers taken off first, or as the app does it. */
+enum class Closes { InEvent, InEventHandlersOn, Later, AsTheApp };
 
 /** What may matter about a page whose frame ends. */
 struct Setting
@@ -4188,8 +4237,8 @@ public:
         m_profile.object = m_page->profile().as<ICoreWebView2Profile8>();
         const auto deleted = makeCallback<ICoreWebView2ProfileDeletedEventHandler>(m_scope, [this](ICoreWebView2Profile*, IUnknown*)
         {
+            later([this] { Diary::step("Close() after the event"); leaveHandlers(); m_page->close(); });
             leave(m_profile, &ICoreWebView2Profile8::remove_Deleted, "remove_Deleted");
-            later([this] { Diary::step("Close() after the event"); m_page->close(); });
         });
         Diary::need(m_profile.object && SUCCEEDED(m_profile.object->add_Deleted(deleted.get(), &m_profile.token)),
                     u"no profile that can be deleted"_s);
@@ -4198,11 +4247,10 @@ public:
         hearIt();
     }
 
-    /** `atOnce`: with nothing put off, so that Edge hears of it in its own event. Otherwise as the app does it. */
-    void closeAfter(ClosesAfter event, bool atOnce)
+    void closeAfter(ClosesAfter event, Closes how)
     {
         m_closesAfter = event;
-        m_closesAtOnce = atOnce;
+        m_closes = how;
         m_atEnd = AtEnd::ReleaseLater;
         if (event == ClosesAfter::WindowCloseRequested) { act(u"close"_s); return; }
         open(false);
@@ -4211,9 +4259,19 @@ public:
             Diary::ready();
             m_page->core->Navigate(wide(m_lab.address(u"/stops"_s)));
         }
+        else if (event == ClosesAfter::DevToolsAnswer)
+        {
+            // As the app reads the cookies of an app that goes to sleep.
+            load(u"/stops"_s);
+            Diary::ready();
+            const auto answer = makeCallback<ICoreWebView2CallDevToolsProtocolMethodCompletedHandler>(
+                m_scope, [this](HRESULT, LPCWSTR) { onEvent(ClosesAfter::DevToolsAnswer); });
+            m_page->core->CallDevToolsProtocolMethod(L"Network.getAllCookies", L"{}", answer.get());
+        }
         else
         {
-            load(u"/stops?frames=1"_s);
+            load(u"/stops?frames=1&does=tell"_s);
+            Diary::need(wait([this] { return static_cast<bool>(m_notification.object); }, EventMs), u"no notification came"_s);
             const Process victim(event == ClosesAfter::RendererGone ? m_browser.rendererOf(*m_page) : m_page->browser(), PROCESS_TERMINATE);
             Diary::need(victim.get(), u"the process of the page was not found"_s);
             Diary::ready();
@@ -4229,6 +4287,35 @@ public:
         reload(false);
         if (afterTheFirst) { hearIt(); }
         closeAsTheApp();
+    }
+
+    /** A page that cannot be made, because its profile is being deleted. The answer to that is about the last there is of an environment. */
+    void failToOpen(bool atOnce)
+    {
+        endProfile(Removal::ReleaseLater);
+        // At once: when its browser process has ended as well, the profile can be made anew.
+        wait([this] { return !m_page->controller; }, AfterMs);
+        HRESULT result = S_OK;
+        bool answered = false;
+        const auto completed = makeCallback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
+            m_scope, [&, atOnce](HRESULT outcome, ICoreWebView2Controller*)
+            {
+                answered = true;
+                result = outcome;
+                if (SUCCEEDED(outcome)) { return; }
+                if (!atOnce) { later([this] { Diary::step("releasing the environment on the next turn"); m_browser.forget(); }); return; }
+                Diary::step("releasing the environment in the answer");
+                m_browser.forget();
+                Diary::step("in Edge, after the answer");
+            });
+        Diary::step("asking for a page in a deleted profile");
+        const HRESULT asked = m_browser.ask(u"app-stops"_s, completed.get());
+        const bool came = SUCCEEDED(asked) && wait([&] { return answered; }, EventMs);
+        Diary::need(came, u"no answer, "_s + code(asked));
+        Diary::need(FAILED(result), u"the page was made"_s);
+        Diary::write("note", qUtf8Printable(code(result)));
+        wait([] { return false; }, AfterMs);
+        m_scope.cancel(); // What the handler refers to ends here.
     }
 
     void removeAfterClose(bool ofTheFrame)
@@ -4257,7 +4344,7 @@ public:
         wait([] { return false; }, AfterMs);
         Diary::step("closing the page at the end");
         dropFrames();
-        if (m_page) { m_page->close(); }
+        if (m_page) { leaveHandlers(); m_page->close(); }
         wait([] { return false; }, AfterMs);
         Diary::step("the end");
     }
@@ -4291,17 +4378,38 @@ private:
         }, ms);
     }
 
-    /** As View::closePage() and Runtime::closeSoon() do it. */
-    void closeAsTheApp()
+    /** No handler is taken off, but none is heard any more. */
+    void leaveHandlers()
     {
-        Diary::step("removing the page's handlers");
-        m_page->events.clear();
-        Diary::step("letting go of the frames");
+        m_page->scope.cancel();
+        m_page->events.abandon();
+    }
+
+    /** As View::closePage() and Runtime::closeSoon() do it. `asBefore`: as they did it before the crash. */
+    void closeAsTheApp(bool asBefore = false)
+    {
+        // What has gone with its browser gets no more calls.
+        const bool mayCall = asBefore || m_closesAfter != ClosesAfter::BrowserGone;
+        if (mayCall && m_notification.object)
+        {
+            Diary::attempt("ReportClosed()", [this] { return m_notification.object->ReportClosed(); });
+        }
+        if (asBefore)
+        {
+            Diary::step("removing the page's handlers");
+            m_page->events.clear();
+        }
+        else { leaveHandlers(); }
+        Diary::step("letting go of the frames and the notification");
         dropFrames();
+        m_notification.object.reset();
         m_page->core.reset();
-        Diary::step("parking the page");
-        m_page->controller->put_IsVisible(FALSE);
-        m_page->controller->put_ParentWindow(m_browser.parking);
+        if (mayCall)
+        {
+            Diary::step("parking the page");
+            m_page->controller->put_IsVisible(FALSE);
+            m_page->controller->put_ParentWindow(m_browser.parking);
+        }
         later([this] { Diary::step("Close()"); m_page->close(); });
     }
 
@@ -4444,7 +4552,7 @@ private:
         const auto& core = m_page->core;
         const auto& controller = m_page->controller;
         const CallbackScope& scope = m_page->scope;
-        Subscriptions& events = m_page->events;
+        Registrations& events = m_page->events;
         const auto quiet = [](auto*...) {};
         events.add<&ICoreWebView2::add_NavigationStarting, &ICoreWebView2::remove_NavigationStarting>(core, scope, quiet);
         events.add<&ICoreWebView2::add_ContentLoading, &ICoreWebView2::remove_ContentLoading>(core, scope, quiet);
@@ -4522,7 +4630,7 @@ private:
         m_frames.erase(found);
         switch (m_atEnd)
         {
-        case AtEnd::RemoveBoth: // Newest first, as Subscriptions::clear() does.
+        case AtEnd::RemoveBoth: // Newest first, as the app did.
             removeFrameCreated(*gone);
             removeDestroyed(*gone);
             break;
@@ -4578,6 +4686,7 @@ private:
         Held<Object> own = std::exchange(held, {});
         const auto removeIt = [own, remove, name] { Diary::attempt(name, [&] { return (own.object.get()->*remove)(own.token); }); };
         if (m_removal == Removal::Later) { later(removeIt); return; }
+        if (m_removal == Removal::ReleaseLater) { later([own] { Diary::step("releasing the object on the next turn"); }); return; }
         if (m_removal == Removal::InEvent) { removeIt(); }
         Diary::step("in Edge, after the event of the object");
     }
@@ -4586,15 +4695,22 @@ private:
     {
         if (m_closesAfter != event) { return; }
         ++m_heard;
-        if (!m_closesAtOnce) { later([this] { closeAsTheApp(); }); return; }
-        Diary::step("removing the page's handlers in the event");
-        m_page->events.clear();
+        if (m_closes == Closes::AsTheApp || m_closes == Closes::Later)
+        {
+            later([this] { closeAsTheApp(m_closes == Closes::Later); });
+            return;
+        }
+        if (m_closes == Closes::InEvent)
+        {
+            Diary::step("removing the page's handlers in the event");
+            m_page->events.clear();
+        }
+        else { leaveHandlers(); }
         Diary::step("Close() in the event");
         m_page->close();
         Diary::step("in Edge, after the event with the Close()");
     }
 
-    /** As the app leaves them now: no handler is taken off, but none is heard any more. */
     void dropFrames()
     {
         m_scope.cancel();
@@ -4612,7 +4728,7 @@ private:
     AtEnd m_atEnd = AtEnd::RemoveNothing;
     Removal m_removal = Removal::Never;
     ClosesAfter m_closesAfter = ClosesAfter::None;
-    bool m_closesAtOnce = false;
+    Closes m_closes = Closes::AsTheApp;
     int m_heard = 0;     ///< Events that the case is about.
     int m_completed = 0; ///< Navigations.
     std::vector<std::function<void()>> m_later;
@@ -4670,21 +4786,32 @@ std::vector<StopCase> stopCases()
     frame(crash + u", but nothing removed and the frame released in its event"_s, InTheCrash, AtEnd::RemoveNothing);
     frame(crash + u", but nothing removed and the frame released on the next turn (the app now)"_s, InTheCrash, AtEnd::ReleaseLater);
 
-    add(u"notification closed by its page, handler removed in that event"_s, [](Trial& trial) { trial.endNotification(Removal::InEvent); });
-    add(u"notification closed by its page, no handler removed (the app now)"_s, [](Trial& trial) { trial.endNotification(Removal::Never); });
-    add(u"profile deleted, handler removed in that event"_s, [](Trial& trial) { trial.endProfile(Removal::InEvent); });
-    add(u"profile deleted, no handler removed (the app now)"_s, [](Trial& trial) { trial.endProfile(Removal::Never); });
-    add(u"download completed, handler removed in that event"_s, [](Trial& trial) { trial.endDownload(Removal::InEvent); });
-    add(u"download completed, handler removed on the next turn (the app now)"_s, [](Trial& trial) { trial.endDownload(Removal::Later); });
+    const auto ends = [&add](const QString& words, void (Trial::*end)(Removal))
+    {
+        const auto one = [&](const QString& how, Removal removal) { add(words + how, [end, removal](Trial& trial) { (trial.*end)(removal); }); };
+        one(u", handler removed in that event"_s, Removal::InEvent);
+        one(u", handler removed on the next turn"_s, Removal::Later);
+        one(u", nothing removed and the object released in that event"_s, Removal::Never);
+        one(u", nothing removed and the object released on the next turn (the app now)"_s, Removal::ReleaseLater);
+    };
+    ends(u"notification closed by its page"_s, &Trial::endNotification);
+    ends(u"profile deleted"_s, &Trial::endProfile);
+    ends(u"download completed"_s, &Trial::endDownload);
 
-    const auto close = [&add](const QString& words, ClosesAfter event, bool atOnce = true)
-    { add(words, [event, atOnce](Trial& trial) { trial.closeAfter(event, atOnce); }); };
+    const auto close = [&add](const QString& words, ClosesAfter event, Closes how = Closes::InEvent)
+    { add(words, [event, how](Trial& trial) { trial.closeAfter(event, how); }); };
     close(u"page closed in its WindowCloseRequested"_s, ClosesAfter::WindowCloseRequested);
     close(u"page closed in its NavigationCompleted"_s, ClosesAfter::NavigationCompleted);
+    close(u"page closed in the answer to a DevTools command"_s, ClosesAfter::DevToolsAnswer);
+    close(u"page closed in the answer to a DevTools command, its handlers left on"_s, ClosesAfter::DevToolsAnswer, Closes::InEventHandlersOn);
+    close(u"page closed on the next turn after the answer to a DevTools command (the app now)"_s, ClosesAfter::DevToolsAnswer, Closes::AsTheApp);
     close(u"renderer process gone, page closed in that event"_s, ClosesAfter::RendererGone);
-    close(u"renderer process gone, page closed on the next turn (the app now)"_s, ClosesAfter::RendererGone, false);
+    close(u"renderer process gone, page closed on the next turn (the app now)"_s, ClosesAfter::RendererGone, Closes::AsTheApp);
     close(u"browser process gone, page closed in that event"_s, ClosesAfter::BrowserGone);
-    close(u"browser process gone, page closed on the next turn (the app now)"_s, ClosesAfter::BrowserGone, false);
+    close(u"browser process gone, all handlers removed, page and notification closed on the next turn"_s, ClosesAfter::BrowserGone, Closes::Later);
+    close(u"browser process gone, no more calls but Close() on the next turn (the app now)"_s, ClosesAfter::BrowserGone, Closes::AsTheApp);
+    add(u"page that cannot be made, its environment released in that answer"_s, [](Trial& trial) { trial.failToOpen(true); });
+    add(u"page that cannot be made, its environment released on the next turn (the app now)"_s, [](Trial& trial) { trial.failToOpen(false); });
     add(u"page closed right after its Reload() (the app now)"_s, [](Trial& trial) { trial.closeWhileFramesEnd(false); });
     add(u"page closed when the first of its frames has ended (the app now)"_s, [](Trial& trial) { trial.closeWhileFramesEnd(true); });
     add(u"handlers of a page removed after its Close()"_s, [](Trial& trial) { trial.removeAfterClose(false); });

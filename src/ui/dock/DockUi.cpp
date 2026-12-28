@@ -556,6 +556,9 @@ public:
 
     ~DockUiImpl() override
     {
+        // Put away while they are whole: a pull ends with its window and asks for all the places once more.
+        m_active = false;
+        place();
         // No event loop may run after this, so the windows are destroyed here and not later.
         delete m_outline.release();
         delete m_trigger.release();

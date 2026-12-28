@@ -62,6 +62,17 @@ bool mayLoad(const QUrl& url, bool mainFrame)
     return !mainFrame && (scheme == "blob"_L1 || scheme == "data"_L1);
 }
 
+/** What a page may act upon as the user's wish. The Ctrl of one of the app's shortcuts comes first, by itself, and is none. */
+bool isMeantForPage(const QEvent& event)
+{
+    if (event.type() == QEvent::KeyPress)
+    {
+        static constexpr int none[] = { Qt::Key_Control, Qt::Key_Shift, Qt::Key_Alt, Qt::Key_AltGr, Qt::Key_Meta };
+        return std::ranges::find(none, static_cast<const QKeyEvent&>(event).key()) == std::ranges::end(none);
+    }
+    return event.type() == QEvent::MouseButtonPress || event.type() == QEvent::MouseButtonRelease || event.type() == QEvent::TouchEnd;
+}
+
 /**
  * Asks for the function and not for the version: Qt WebEngine 6.10 writes its own number as 0x0601002, which is larger than
  * that of 6.12. A template, because only there may the missing function be named.
@@ -84,12 +95,13 @@ GuestPage::GuestPage(LivePage& live, QWebEngineProfile& profile) : QWebEnginePag
     connect(this, &QWebEnginePage::navigationRequested, this, &GuestPage::checkNavigation);
     connect(this, &QWebEnginePage::loadStarted, this, [this] { m_wasRefused = false; });
     // By now the page has arrived, or it never will: a server may answer with nothing or with a download.
-    connect(this, &QWebEnginePage::loadFinished, this, [this] { m_destination.clear(); });
+    connect(this, &QWebEnginePage::loadFinished, this, [this] { m_destination.clear(); m_isLeaving = false; });
 }
 
 void GuestPage::documentChanged()
 {
     m_messagesMuted = false;
+    m_isLeaving = false;
     m_isRepeatable = m_nextIsRepeatable;
 }
 
@@ -115,7 +127,12 @@ void GuestPage::checkNavigation(QWebEngineNavigationRequest& request)
     const bool mainFrame = request.isMainFrame();
     const std::optional<bool> known = isUserInitiated(request);
     const bool userInitiated = known.value_or(m_live.view().wasJustUsed());
-    if (mainFrame) { m_wasRefused = true; } // Until the end of this function says otherwise.
+    if (mainFrame)
+    {
+        // Until the end of this function says otherwise.
+        m_wasRefused = true;
+        m_isLeaving = false;
+    }
 
     if (!mayLoad(url, mainFrame))
     {
@@ -150,6 +167,8 @@ void GuestPage::checkNavigation(QWebEngineNavigationRequest& request)
         return;
     }
     m_wasRefused = false;
+    m_isLeaving = true;
+    m_live.view().stopCopying();
     m_destination = url;
     // A reload and a redirect may pass a form on.
     if (type != Request::ReloadNavigation && type != Request::RedirectNavigation)
@@ -271,6 +290,7 @@ PageView::PageView(LivePage& live) : m_live(live)
     m_copying.setSingleShot(true);
     m_copying.setInterval(JustUsedMs);
     connect(&m_copying, &QTimer::timeout, this, [this] { allowCopying(false); });
+    connect(&live.page(), &QWebEnginePage::visibleChanged, this, [this](bool visible) { if (!visible) { stopCopying(); } });
 }
 
 void PageView::childEvent(QChildEvent* event)
@@ -295,8 +315,16 @@ void PageView::noteInput()
     m_lastInput.start();
     // "Copy link" and the like. The engine does not ask for a click itself, so a page gets this only for as long as a browser
     // would let it. Not set again while it is on: each time the engine sends all settings to the page.
+    if (m_live.page().isLeaving()) { return; }
     if (!m_copying.isActive()) { allowCopying(true); }
     m_copying.start();
+}
+
+void PageView::stopCopying()
+{
+    if (!m_copying.isActive()) { return; }
+    m_copying.stop();
+    allowCopying(false);
 }
 
 void PageView::allowCopying(bool allow)
@@ -313,14 +341,6 @@ bool PageView::eventFilter(QObject* watched, QEvent* event)
         if (returned) { event->accept(); }
         return returned;
     }
-    switch (event->type())
-    {
-    case QEvent::KeyPress:
-    case QEvent::MouseButtonPress:
-    case QEvent::MouseButtonRelease:
-    case QEvent::TouchEnd: noteInput(); break;
-    default: break;
-    }
     if (event->type() == QEvent::KeyPress && m_live.delegate() && !m_forPageOnly)
     {
         const LivePage::Busy busy(m_live);
@@ -334,6 +354,8 @@ bool PageView::eventFilter(QObject* watched, QEvent* event)
             return true;
         }
     }
+    // Not a key that the app has just kept for itself, and there may be no page any more.
+    if (m_live.delegate() && isMeantForPage(*event)) { noteInput(); }
     return QWebEngineView::eventFilter(watched, event);
 }
 

@@ -80,6 +80,7 @@ bool Host::event(QEvent* event)
         emit positionChanged();
         break;
     case QEvent::DevicePixelRatioChange:
+        followParents();                                    // The same size in Qt's measure is another one in pixels.
         emit boundsChanged();
         break;
     default:
@@ -116,6 +117,12 @@ bool Host::nativeEvent(const QByteArray& eventType, void* message, qintptr* resu
     case WM_MOVE:
         emit positionChanged();
         break;
+    case WM_DPICHANGED_AFTERPARENT:
+        // Qt would multiply the pixels that this window has now by the change of scale. That adds its rounding to the one from
+        // before, 1252 where 1251 is right, and is wrong altogether when our parents have placed us for the new scale already.
+        QMetaObject::invokeMethod(this, &Host::followParents, Qt::QueuedConnection);
+        *result = 0;
+        return true;
     default:
         break;
     }
@@ -180,7 +187,7 @@ void Host::watchWindows()
 void Host::followParents()
 {
     // Qt moves a native window with its own widget, but not when a widget above it, which has no window, moves
-    // without a change of size (seen with Qt 6.11.2 and 6.12.1). The page would stay where it was.
+    // without a change of size (seen with Qt 6.11.2 and 6.12.1), nor when only the scale changes. The page would stay as it was.
     QWindow* const own = windowHandle();
     const QWidget* const owner = nativeParentWidget();
     if (!own || !owner || isWindow() || !isVisible()) { return; }

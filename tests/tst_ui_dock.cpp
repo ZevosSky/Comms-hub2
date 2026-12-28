@@ -356,6 +356,38 @@ private slots:
         QCOMPARE(desk.app.snapshot.settings.bubbleSize, QSize(660, 520));
     }
 
+    void thePageLiesOnWholePixels()
+    {
+        FakePage page;
+        Dock desk;
+        desk.dock->setActive(true);
+        desk.dock->showPage(&page);
+        for (const DockCorner corner : { DockCorner::BottomRight, DockCorner::TopLeft })
+        {
+            desk.app.snapshot.settings.dockCorner = corner;
+            for (const int dpi : { 120, 144, 168, 96 })
+            {
+                QVERIFY(screens::set({ { Left.name, Left.area, dpi }, Right }));
+                for (int more = 0; more < 4; ++more)
+                {
+                    desk.app.snapshot.settings.bubbleSize = QSize(700 + more, 540 + more);
+                    desk.app.draw();
+                    QWidget* const bubble = topLevel(Bubble);
+                    QVERIFY(atRest(bubble));
+                    QTRY_COMPARE(seen(bubble).size(), desk.app.snapshot.settings.bubbleSize);
+                    QTRY_COMPARE(page.devicePixelRatioF(), dpi / 96.0);
+                    QVERIFY(isOnWholePixels(&page));
+                    // Six pixels beside the page are there to pull at, and there it may leave up to three more free.
+                    const QRect window = seen(bubble).translated(-bubble->pos());
+                    const QRect inside(page.mapTo(bubble, QPoint(0, 0)), page.size());
+                    QVERIFY(window.contains(inside));
+                    QCOMPARE_LE(window.width() - inside.width(), 6 + 2 * 3);
+                }
+            }
+        }
+        desk.dock->showPage(nullptr);
+    }
+
     void theFreeAreaDecides()
     {
         Dock desk;

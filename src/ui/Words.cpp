@@ -235,7 +235,7 @@ QString engineLacksFixes()
 
 QString engineAdvice()
 {
-    return QStringLiteral("Install the newest Comms Hub. If yours uses the web engine of your system, update the system as well.");
+    return QStringLiteral("A newer Comms Hub brings a newer engine. If yours uses the web engine of your system, update the system.");
 }
 
 QString fellAsleep(const Service& service)

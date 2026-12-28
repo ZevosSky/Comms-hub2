@@ -1003,6 +1003,7 @@ private slots:
     void saysOnceThatAnUpdateIsReady();
     void saysItOnlyWhenNobodyIsDisturbed();
     void restartsForAnUpdateTheWayItWas();
+    void theTrayOffersTheRestart();
     void saysOnceWhichVersionRunsNow();
     void doesNotAskTwiceForARestartThatDidNotHelp();
     void theDockStepsAsideForAPageInFullScreen();
@@ -5434,6 +5435,39 @@ void TestAppHub::restartsForAnUpdateTheWayItWas()
     connect(hidden.app.get(), &HubApp::restartRequested, hidden.app.get(), [&](bool isHidden) { restarts.append(isHidden); });
     hidden.app->restartForUpdate();
     QTRY_COMPARE(restarts, QList<bool> { true });
+}
+
+void TestAppHub::theTrayOffersTheRestart()
+{
+#ifdef COMMSHUB_DBUS
+    if (QGuiApplication::platformName() != "xcb"_L1 || !QDBusConnection::sessionBus().isConnected()) { QSKIP("needs X11 and the dbus-daemon program"); }
+    QProcess tray;
+    startSelf(tray, { u"--tray"_s });
+    QVERIFY(tray.waitForReadyRead(10000));
+    const auto entry = []() -> QAction*
+    {
+        for (const QWidget* widget : QApplication::topLevelWidgets())
+        {
+            for (QAction* action : widget->actions()) { if (action->text().startsWith(u"Restart for"_s)) { return action; } }
+        }
+        return nullptr;
+    };
+    Fixture hub({}, true, true, offerUpdate);
+    QList<bool> restarts;
+    connect(hub.app.get(), &HubApp::restartRequested, hub.app.get(), [&](bool hidden) { restarts.append(hidden); });
+    QTRY_VERIFY(entry());
+    QCOMPARE(entry()->text(), u"Restart for 9.1.0"_s);
+    entry()->trigger();
+    QTRY_COMPARE(restarts, QList<bool> { true });
+
+    // With the setting off there is nothing to restart for.
+    Settings settings = hub.app->snapshot().settings;
+    settings.installUpdates = false;
+    hub.app->changeSettings(settings);
+    QTRY_VERIFY(!entry());
+#else
+    QSKIP("built without D-Bus");
+#endif
 }
 
 void TestAppHub::saysOnceWhichVersionRunsNow()

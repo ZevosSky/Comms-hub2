@@ -6,6 +6,8 @@
 #include "core/Geometry.h"
 #include "ui_driver.h"
 
+#include <algorithm>
+
 using namespace hub;
 using namespace driver;
 using namespace Qt::StringLiterals;
@@ -106,6 +108,7 @@ private slots:
         click(topLevel(Handle));
         QVERIFY(desk.dock->isExpanded());
         QVERIFY(!desk.stage.openedByCall);
+        QTRY_VERIFY(!topLevel(Handle)->isVisible());        // As long as this could become a double click, the strip does not listen.
         click(tile(topLevel(Strip), u"discord"_s));
         click(buttonNamed(topLevel(Strip), u"Move to the next corner"_s));
         QTest::qWait(50);
@@ -128,6 +131,156 @@ private slots:
         click(topLevel(Handle));
         QVERIFY(!desk.stage.isCalled() && !desk.stage.openedByCall);
         QCOMPARE(desk.stage.keysGiven.size(), 2);
+    }
+
+    /**
+     * The second click of a double click on the handle comes when the strip may stand there already, or may not yet be drawn. It
+     * must not reach another program behind, and must not open the app that is by chance under the mouse.
+     */
+    void aDoubleClickOnTheHandleOnlyOpens()
+    {
+        Dock desk;
+        desk.dock->setActive(true, false);
+        QWidget* const handle = topLevel(Handle);
+        const QPoint mouse = handle->mapToGlobal(handle->rect().center());
+        const auto hit = [&]                                // What the desktop does: whichever of our windows is the uppermost there.
+        {
+            const QList<QWidget*> windows = windowsOf(desk.stage.last());
+            const auto at = std::find_if(windows.crbegin(), windows.crend(), [&](const QWidget* one) { return one->geometry().contains(mouse); });
+            QVERIFY(at != windows.crend());
+            QTest::mouseClick((*at)->windowHandle(), Qt::LeftButton, {}, (*at)->mapFromGlobal(mouse));
+        };
+        click(handle);
+        QVERIFY(desk.dock->isExpanded());
+        QCOMPARE(desk.stage.last().first().window, handle); // Below all of the dock, until the click cannot become a double click.
+        QCOMPARE(desk.stage.last().size(), 4);
+        QCOMPARE(desk.stage.placeOf(desk.stage.last().first()).center().y(), mouse.y());
+        desk.app.calls.clear();
+        for (int more = 0; more < 3; ++more) { hit(); }
+        QCOMPARE(desk.app.calls, QStringList());
+        QVERIFY(desk.dock->isExpanded());
+
+        // Then the handle goes, and the strip listens.
+        QTRY_VERIFY(!handle->isVisible());
+        QCOMPARE(desk.stage.last().size(), 3);
+        const AppTile* const one = tile(topLevel(Strip), u"slack"_s);
+        QTest::mouseClick(topLevel(Strip)->windowHandle(), Qt::LeftButton, {}, one->mapTo(topLevel(Strip), one->rect().center()));
+        QCOMPARE(desk.app.calls, QStringList { u"select slack"_s });
+
+        // Folded again at once, there is nothing left of it.
+        desk.dock->collapse();
+        click(handle);
+        desk.dock->collapse();
+        QCOMPARE(windowsOf(desk.stage.last()), QList<QWidget*> { handle });
+        QVERIFY(handle->isVisible());
+        QTest::qWait(QApplication::doubleClickInterval() + 100);
+        QCOMPARE(windowsOf(desk.stage.last()), QList<QWidget*> { handle });
+
+        // Opened in another way it is there at once.
+        desk.dock->expand();
+        QCOMPARE(desk.stage.last().size(), 3);
+        QVERIFY(!topLevel(Strip)->findChild<DockStripView*>()->testAttribute(Qt::WA_TransparentForMouseEvents));
+    }
+
+    /** GNOME loses a window now and then that is shown right after others have gone. So the handle never goes there. */
+    void theHandleStaysWhereWindowsGetLost()
+    {
+        struct Hides : QObject
+        {
+            int count = 0;
+            bool eventFilter(QObject*, QEvent* event) override { count += event->type() == QEvent::Hide; return false; }
+        } hides;
+        Dock desk;
+        desk.stage.loses = true;
+        desk.dock->setActive(true);
+        QWidget* const handle = topLevel(Handle);
+        QVERIFY(handle);
+        handle->installEventFilter(&hides);
+        const auto shows = [&]
+        {
+            QImage image(handle->size(), QImage::Format_ARGB32_Premultiplied);
+            image.fill(Qt::transparent);
+            handle->render(&image, handle->mask().boundingRect().topLeft(), {}, QWidget::DrawChildren);
+            return image.pixelColor(image.width() / 2, image.height() / 2).alpha() > 1;
+        };
+        for (int fold = 0; fold < 3; ++fold)
+        {
+            QCOMPARE(desk.stage.last().size(), 4);
+            QCOMPARE(desk.stage.last().first().window, handle);
+            QVERIFY(handle->isVisible() && !shows());
+            desk.dock->setAway(true);                       // For the page's own film.
+            QCOMPARE(windowsOf(desk.stage.last()), QList<QWidget*> { handle });
+            QVERIFY(!shows());
+            desk.dock->setAway(false);
+            QCOMPARE(desk.stage.last().size(), 4);
+            desk.dock->collapse();
+            QCOMPARE(windowsOf(desk.stage.last()), QList<QWidget*> { handle });
+            QTRY_VERIFY(shows());
+            click(handle);
+            QVERIFY(!shows());
+            if (fold == 1) { QTest::qWait(QApplication::doubleClickInterval() + 100); } // Once the click is over, and twice before.
+        }
+        QCOMPARE(hides.count, 0);
+        desk.dock->setActive(false);
+        QVERIFY(desk.stage.last().isEmpty());
+    }
+
+    /** People double click on icons. A click on the open app puts the dock away, but not the second half of the click that opened it. */
+    void aDoubleClickOnAnAppOpensIt()
+    {
+        Dock desk;
+        desk.dock->setActive(true);
+        AppTile* const slack = tile(topLevel(Strip), u"slack"_s);
+        desk.app.calls.clear();
+        click(slack);
+        QTest::mouseDClick(slack, Qt::LeftButton);
+        QCOMPARE(desk.app.calls, QStringList { u"select slack"_s });
+        QVERIFY(desk.dock->isExpanded());
+        click(slack);
+        QVERIFY(!desk.dock->isExpanded());
+    }
+
+    /** Folded, a dot says that there is something new, and the text how much. */
+    void theHandleTellsOfNews()
+    {
+        for (const Appearance appearance : { Appearance::Dark, Appearance::Light })
+        {
+            QFETCH_GLOBAL(const QString, theme);
+            wear(theme, appearance);
+            Dock desk;
+            for (ServiceRow& row : desk.app.snapshot.services) { row.badge = 0; }
+            desk.app.draw();
+            desk.dock->setActive(true, false);
+            QWidget* const handle = topLevel(Handle);
+            const auto words = [&] { return handle->accessibleName(); };
+            const auto dot = [&]
+            {
+                handle->setAttribute(Qt::WA_UnderMouse, false); // The tests' mouse rests in this corner.
+                handle->clearFocus();
+                const QImage image = handle->grab().toImage().convertToFormat(QImage::Format_RGB32);
+                const double scale = image.devicePixelRatio();
+                return QColor(image.pixel(qRound(9 * scale), qRound((handle->height() / 2 - 28) * scale)));
+            };
+            const QColor ground = theme::colours().frame;
+            QTRY_COMPARE(dot(), ground);
+            QCOMPARE(words(), u"Open Comms Hub dock"_s);
+
+            for (ServiceRow& row : desk.app.snapshot.services) { row.badge = row.service.id == "gmail"_L1 ? 5 : row.service.id == "slack"_L1 ? 3 : 0; }
+            desk.app.draw();
+            QCOMPARE(words(), u"Open Comms Hub dock: 8 unread"_s);
+            QCOMPARE(handle->toolTip(), words());
+            QTRY_VERIFY2(contrast(dot(), ground) >= 3.0, qPrintable(dot().name()));
+            QVERIFY(dot().hslSaturation() > 80);
+            shoot(handle, u"dock-handle-news-%1-%2"_s.arg(theme, appearance == Appearance::Dark ? u"dark"_s : u"light"_s));
+
+            // Opened and folded again it is still there, and it goes when everything is read.
+            desk.dock->expand();
+            desk.dock->collapse();
+            QTRY_VERIFY(contrast(dot(), ground) >= 3.0);
+            for (ServiceRow& row : desk.app.snapshot.services) { row.badge = 0; }
+            desk.app.draw();
+            QTRY_COMPARE(dot(), ground);
+        }
     }
 
     /** The click that folds it brings the keyboard as well, but only when the page is out of sight. */
@@ -302,20 +455,21 @@ private slots:
         desk.app.snapshot.settings.dockCorner = DockCorner::BottomLeft;
         desk.app.draw();
         desk.dock->setActive(true);
-        QAbstractButton* const full = buttonNamed(topLevel(Strip), u"Open full window"_s);
-        QVERIFY(full);
+        QAbstractButton* const next = buttonNamed(topLevel(Strip), u"Move to the next corner"_s);
+        QVERIFY(next);
         desk.app.calls.clear();
         {
-            Pull pull(full);
+            Pull pull(next);
             pull.to({ 100, 100 });
             QVERIFY(outline());
-            QVERIFY(!full->isDown());
+            QVERIFY(!next->isDown());
             pull.drop();
         }
-        QCOMPARE(desk.app.calls, QStringList { u"settings"_s }); // Not what the button stands for.
-        QCOMPARE(desk.app.snapshot.settings.dockCorner, DockCorner::TopLeft);
-        click(full);
-        QCOMPARE(desk.app.calls, (QStringList { u"settings"_s, u"full"_s }));
+        QCOMPARE(desk.app.calls, QStringList { u"settings"_s });
+        QCOMPARE(desk.app.snapshot.settings.dockCorner, DockCorner::TopLeft); // Where it was let go, and not one further.
+        click(next);
+        QCOMPARE(desk.app.calls, (QStringList { u"settings"_s, u"settings"_s }));
+        QVERIFY(desk.app.snapshot.settings.dockCorner != DockCorner::TopLeft);
     }
 
     void aPullEndsWithTheWindow()
@@ -398,11 +552,11 @@ private slots:
                     QTRY_COMPARE(seen(bubble).size(), desk.app.snapshot.settings.bubbleSize);
                     QTRY_COMPARE(page.devicePixelRatioF(), dpi / 96.0);
                     QVERIFY(isOnWholePixels(&page));
-                    // Six pixels beside the page are there to pull at, and there it may leave up to three more free.
+                    // Beside the page six pixels are there to pull at and one for the dock's line. It may leave up to three more free.
                     const QRect window = seen(bubble).translated(-bubble->pos());
                     const QRect inside(page.mapTo(bubble, QPoint(0, 0)), page.size());
                     QVERIFY(window.contains(inside));
-                    QCOMPARE_LE(window.width() - inside.width(), 6 + 2 * 3);
+                    QCOMPARE_LE(window.width() - inside.width(), 6 + 1 + 2 * 3);
                 }
             }
         }

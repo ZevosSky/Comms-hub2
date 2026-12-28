@@ -572,6 +572,15 @@ private slots:
         QVERIFY(rail::menu(snapshot, QStringLiteral("gone")).isEmpty());
         QCOMPARE(rail::moreApps(0), QStringLiteral("More apps"));
         QCOMPARE(rail::moreApps(120), QStringLiteral("More apps: 99+ unread"));
+        QCOMPARE(rail::openDock(0), QStringLiteral("Open Comms Hub dock"));
+        QCOMPARE(rail::openDock(8), QStringLiteral("Open Comms Hub dock: 8 unread"));
+        const int before = rail::unread(snapshot);
+        ServiceRow more = *std::find_if(snapshot.services.cbegin(), snapshot.services.cend(), [](const ServiceRow& row) { return row.service.enabled; });
+        more.badge = 7;
+        snapshot.services.append(more);
+        QCOMPARE(rail::unread(snapshot), before + 7);
+        snapshot.services.last().service.enabled = false;   // Switched off, it is not in the rail either.
+        QCOMPARE(rail::unread(snapshot), before);
     }
 };
 

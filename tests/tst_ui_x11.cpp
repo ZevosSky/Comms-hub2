@@ -13,6 +13,7 @@
 #include "platform/dock/DockStage.h"
 #include "platform/dock/X11Desktop.h"
 #include "ui/ThemeHost.h"
+#include "ui_driver.h"
 
 #include <QFile>
 #include <QSignalSpy>
@@ -73,6 +74,12 @@ public:
         // WM_NORMAL_HINTS: the place is the user's.
         write(window, "WM_NORMAL_HINTS", atom("WM_SIZE_HINTS"), QList<quint32> { 3, quint32(place.x()), quint32(place.y()) } + QList<quint32>(15, 0));
         return window;
+    }
+    void raise(quint32 window)
+    {
+        const quint32 mode = XCB_STACK_MODE_ABOVE;
+        xcb_configure_window(m_x, window, XCB_CONFIG_WINDOW_STACK_MODE, &mode);
+        xcb_flush(m_x);
     }
     void show(quint32 window)
     {
@@ -205,6 +212,24 @@ private slots:
         QTRY_VERIFY(!dock.page.isVisible() && !dock.strip.isVisible());
         other.destroy(film);
         QTRY_VERIFY(dock.page.isVisible() && dock.strip.isVisible());
+    }
+
+    /** GNOME now and then misses that a window has got another shape, and then clicks go through the handle. */
+    void theHandleKeepsItsShape()
+    {
+        driver::Dock desk;
+        desk.stage.loses = true;
+        desk.dock->setActive(true);
+        const QWidget* const handle = driver::topLevel(driver::Handle);
+        QVERIFY(handle && handle->isVisible());
+        const QRegion shape = handle->mask();
+        QCOMPARE(shape.boundingRect(), handle->rect());
+        desk.dock->collapse();
+        QCOMPARE(handle->mask(), shape);
+        QTest::qWait(50);                                   // While it comes out of the edge.
+        QCOMPARE(handle->mask(), shape);
+        driver::click(driver::topLevel(driver::Handle));
+        QCOMPARE(handle->mask(), shape);
     }
 
     /** Subtitles, a clock, the volume: one still sees the film around it. */
@@ -580,6 +605,24 @@ private slots:
             QTRY_VERIFY(!other.wishes(idOf(dock.page)).isEmpty());
             QTest::qWait(200);
             QCOMPARE(other.wishes(idOf(dock.page)), QList<quint32>({ XCB_CURRENT_TIME }));
+        }
+        {
+            // One that has stayed is the lowest, wherever the window manager puts the new ones.
+            Dock dock;
+            QWidget handle;
+            DockStage::dress(handle, false);
+            const DockStage::Piece lowest { .window = &handle, .spot = {}, .size = { 18, 112 }, .inset = { 0, 112 } };
+            dock.stage->arrange({ lowest });
+            QVERIFY(QTest::qWaitForWindowExposed(&handle));
+            dock.stage->arrange({ lowest,
+                                  { .window = &dock.page, .spot = {}, .size = { 700, 500 }, .inset = { 56, 18 }, .takesKeys = true },
+                                  { .window = &dock.strip, .spot = {}, .size = { 56, 300 }, .inset = { 0, 18 } } });
+            QThread::msleep(100);
+            other.raise(idOf(handle));
+            QThread::msleep(100);
+            QVERIFY(other.isAbove(idOf(handle), idOf(dock.strip)));
+            QTRY_VERIFY(other.isAbove(idOf(dock.strip), idOf(handle)) && other.isAbove(idOf(dock.page), idOf(handle)));
+            QVERIFY(handle.isVisible());
         }
         other.write(other.root(), "_NET_SUPPORTING_WM_CHECK", XCB_ATOM_WINDOW, before);
     }

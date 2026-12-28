@@ -178,13 +178,20 @@ private:
         QString site;             ///< The host that sends it, for the user. Empty when nobody can tell.
     };
 
-    /** Downloads that nobody clicked for. They wait for the user's yes and are forgotten with the page. */
+    /** A download that nobody clicked for. */
+    struct HeldFile
+    {
+        QString sender;           ///< As DownloadGate has it.
+        QString site;             ///< The host, for the user.
+        std::function<void(bool)> answer; ///< Empty when it cannot be started from here.
+    };
+
+    /** Those of one page. They wait for the user's yes, for each sender one, and are forgotten with the page. */
     struct Held
     {
-        QList<std::function<void(bool)>> answers;
-        QString site;             ///< Of the last one.
-        bool isLost = false;      ///< One among them cannot be started from here.
-        qint64 quietUntil = 0;    ///< One message for a page that keeps trying.
+        QList<HeldFile> files;
+        QHash<QString, qint64> quietUntil; ///< By sender. One message for a page that keeps trying.
+        bool isMissed = false;    ///< The user was in another window when it came. Said again when he is back.
     };
 
     /** Windows and links refused because nobody clicked, since the app's page was loaded. */
@@ -289,8 +296,9 @@ private:
     void updateAttention();
     void updateMemorySampling();
     void dropLostDownloads();
-    void holdDownload(const WebView& source, const Service& owner, const QString& site, std::function<void(bool)> answer);
-    void offerHeldDownloads(const Service& owner); ///< One line in the title row, with a button.
+    void holdDownload(const WebView& source, const Service& owner, HeldFile file);
+    void offerHeldDownloads(const Service& owner); ///< One line in the title row for each sender, with a button.
+    void saveHeldDownloads(const QString& id, const QString& sender);
     void dropHeldDownloads(const QString& id);
     void markSeen(const QString& id);
     void forgetAlerts(const QString& id);              ///< Of an app that goes: the count, what is on the desktop and what waits.

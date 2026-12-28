@@ -380,9 +380,10 @@ The pages are treated as untrusted, even the ones you signed in to.
   five.
 - **Downloads** get a safe, unused name in the Downloads folder, without a leading dot and never in the home folder itself,
   or go where you choose. The "Save as" box names the app and opens only for the app on screen. The app never opens a file.
-  When you have not used an app lately, a page saves one file by itself. The others wait for a "Save" in the title row, and
-  so does everything past 20 files in ten minutes from other sites. On Windows Edge decides what waits: from the second file
-  another site saves without a new click. The notification names the site that sent the file.
+  When you have not used an app lately, a page saves one file of its own by itself and one from other sites. The others wait
+  for a "Save" in the title row, and so does everything past 20 files in ten minutes from other sites. Your "Save" is for the
+  site that the line names, until the page changes. On Windows Edge decides what waits: from the second file another site
+  saves without a new click. The notification names the site that sent the file.
 - **Notifications** carry the app's name, are cleaned of markup, and are folded together when there are too many.
 - **Updates.** The app asks GitHub for the latest version number, after the start and at most once a day while you use it,
   and offers the release page. It never downloads or installs anything.

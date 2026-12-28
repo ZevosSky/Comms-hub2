@@ -2525,6 +2525,31 @@ private slots:
 #endif
     }
 
+    /** Some servers pack a file for longer than a click counts. The next one that comes without a click is nobody's wish. */
+    void aLateDownloadBelongsToItsClick()
+    {
+#if __has_include(<QWebEngineView>)
+        m_site->page(u"/own"_s, "<title>own</title><body><script>let clicks = 0; const save = () => { const link = document.createElement('a');"
+                                " link.href = URL.createObjectURL(new Blob(['made here'])); link.download = 'made.txt'; link.click(); };"
+                                " onmouseup = () => { if (++clicks === 1) { save(); } else { setTimeout(save, 16000); setTimeout(save, 17000); } };</script>"
+                                + InputProbe);
+        const Shown view(makeView());
+        LOAD(view, m_site->url(u"/own"_s));
+        QVERIFY(acceptsInput(*view.view));
+        for (int click = 0; click < 2; ++click)
+        {
+            QTest::mouseClick(inputOf(*view.view), Qt::LeftButton, {}, QPoint(200, 200));
+            QTRY_COMPARE(m_delegate.downloadOrigins.size(), 1);
+        }
+        QTRY_COMPARE_WITH_TIMEOUT(m_delegate.downloadOrigins.size(), 3, 25000);
+        QVERIFY(!m_delegate.downloadOrigins.at(0).isUnasked);
+        QVERIFY(!m_delegate.downloadOrigins.at(1).isUnasked);
+        QVERIFY(m_delegate.downloadOrigins.at(2).isUnasked);
+#else
+        QSKIP("Edge asks about them itself.");
+#endif
+    }
+
     void aFailedDownloadSaysWhy_data()
     {
         QTest::addColumn<bool>("cut");

@@ -54,9 +54,16 @@ bool isBlank(const QUrl& url)
 }
 
 /** Where a file comes from. What a page has made itself ("blob:") comes from the site of that page. */
-QUrl senderOf(const QUrl& file)
+QUrl originOfFile(const QUrl& file)
 {
     return file.scheme() == "blob"_L1 ? QUrl(file.path(QUrl::FullyEncoded)) : file;
+}
+
+/** For DownloadGate. All hosts of a site are one, or somebody could take a new one for each file. */
+QString senderOf(const QUrl& origin, bool isOwn)
+{
+    if (isOwn) { return {}; }
+    return origin.host().isEmpty() ? origin.scheme() + u':' : url::siteOf(origin.host(QUrl::FullyEncoded));
 }
 
 QRect cursorWorkArea()
@@ -535,12 +542,13 @@ QString HubApp::downloadPath(WebView& source, const QString& suggestedName, cons
     const QString id = serviceIdFor(source);
     const Service* const owner = service(id);
     if (m_closing || !owner) { return {}; }
-    const QUrl sender = senderOf(from.url);
-    const QString site = format::shortHost(sender);
-    if (!m_downloadGate.admit(id, isOwnSite(sender, *owner), from.isUnasked, monotonicMs()))
+    const QUrl origin = originOfFile(from.url);
+    const QString site = format::shortHost(origin);
+    if (const QString sender = senderOf(origin, isOwnSite(origin, *owner)); !m_downloadGate.admit(id, sender, from.isUnasked, monotonicMs()))
     {
-        if (!from.again) { m_held[id].isLost = true; }
-        holdDownload(source, *owner, site, [again = from.again](bool yes) { if (yes && again) { again(); } });
+        HeldFile file { sender, site, {} };
+        if (from.again) { file.answer = [again = from.again](bool yes) { if (yes) { again(); } }; }
+        holdDownload(source, *owner, std::move(file));
         return {};
     }
     const QPointer<HubApp> self(this);
@@ -571,16 +579,19 @@ void HubApp::moreDownloads(WebView& source, const QUrl& origin, std::function<vo
     const Service* const owner = service(serviceIdFor(source));
     if (m_closing || !owner) { answer(false); return; }
     // Several files after one click look the same to Edge, so the app itself is not asked about.
-    if (isOwnSite(origin, *owner)) { answer(true); return; }
-    holdDownload(source, *owner, format::shortHost(origin), std::move(answer));
+    const QString sender = senderOf(origin, isOwnSite(origin, *owner));
+    if (sender.isEmpty() || m_downloadGate.isAllowed(owner->id, sender)) { answer(true); return; }
+    holdDownload(source, *owner, { sender, format::shortHost(origin), std::move(answer) });
 }
 
-void HubApp::holdDownload(const WebView& source, const Service& owner, const QString& site, std::function<void(bool)> answer)
+void HubApp::holdDownload(const WebView& source, const Service& owner, HeldFile file)
 {
     Held& held = m_held[owner.id];
-    held.site = site;
-    if (held.answers.size() < MaxHeldDownloads) { held.answers.append(std::move(answer)); }
-    else { answer(false); }
+    held.isMissed = true;                                   // Until it is said, see below.
+    const bool isOwn = file.sender.isEmpty();
+    const auto waiting = std::ranges::count_if(held.files, [isOwn](const HeldFile& one) { return one.sender.isEmpty() == isOwn; });
+    if (waiting < MaxHeldDownloads) { held.files.append(std::move(file)); }
+    else if (file.answer) { file.answer(false); }
     // One that is not on screen says it when it is.
     if (isOnScreen(source)) { offerHeldDownloads(owner); }
 }
@@ -588,25 +599,48 @@ void HubApp::holdDownload(const WebView& source, const Service& owner, const QSt
 void HubApp::offerHeldDownloads(const Service& owner)
 {
     const auto held = m_held.find(owner.id);
+    if (held == m_held.end()) { return; }
+    const QWidget* const window = hostWindow();
+    held->isMissed = !window || !window->isActiveWindow();
     const qint64 now = monotonicMs();
-    if (held == m_held.end() || now < std::exchange(held->quietUntil, now + RefusedQuietMs) || !m_refusedNotices.take(owner.id, now)) { return; }
-    const QString id = owner.id;
-    const QString name = owner.name;
-    showStatus(words::moreFiles(name, held->site), Tone::Info, { u"Save"_s, [this, id, name]()
+    QStringList offered;
+    for (const HeldFile& file : std::as_const(held->files))
     {
-        const Held taken = m_held.take(id);
-        if (taken.answers.isEmpty()) { return; }            // The page has gone on meanwhile.
-        m_downloadGate.allow(id, monotonicMs());
-        for (const auto& answer : taken.answers) { answer(true); }
-        if (taken.isLost) { showStatus(u"%1 may save files now. Repeat what you did there."_s.arg(name)); }
-    } });
+        const QString& sender = file.sender;
+        if (offered.contains(sender)) { continue; }
+        offered.append(sender);
+        if (now < std::exchange(held->quietUntil[sender], now + RefusedQuietMs)) { continue; }
+        // A stranger who has worn out our patience does not silence the app itself.
+        if (!m_refusedNotices.take(sender.isEmpty() ? owner.id + "/own"_L1 : owner.id, now)) { continue; }
+        showStatus(words::moreFiles(owner.name, file.site), Tone::Info, { u"Save"_s, [this, id = owner.id, sender]() { saveHeldDownloads(id, sender); } });
+    }
+}
+
+void HubApp::saveHeldDownloads(const QString& id, const QString& sender)
+{
+    const auto held = m_held.find(id);
+    const Service* const owner = service(id);
+    if (held == m_held.end() || !owner) { return; }         // The page has gone on meanwhile.
+    const QString name = owner->name;
+    QList<HeldFile> wanted;
+    held->files.removeIf([&](const HeldFile& file)
+    {
+        if (file.sender != sender) { return false; }
+        wanted.append(file);
+        return true;
+    });
+    if (wanted.isEmpty()) { return; }
+    m_downloadGate.allow(id, sender);
+    for (const HeldFile& file : std::as_const(wanted)) { if (file.answer) { file.answer(true); } }
+    const bool isLost = std::ranges::any_of(wanted, [](const HeldFile& file) { return !file.answer; });
+    if (isLost) { showStatus(u"%1 may save files now. Repeat what you did there."_s.arg(name)); }
 }
 
 void HubApp::dropHeldDownloads(const QString& id)
 {
     m_downloadGate.newPage(id);
     const Held gone = m_held.take(id);
-    for (const auto& answer : gone.answers) { answer(false); }
+    for (const HeldFile& file : gone.files) { if (file.answer) { file.answer(false); } }
 }
 
 void HubApp::dropLostDownloads()

@@ -635,7 +635,13 @@ bool HubApp::eventFilter(QObject* watched, QEvent* event)
     case QEvent::WindowActivate:
         if (watched == m_main.get() || (m_dock && watched == m_dock->window()))
         {
-            markSeen(m_config->config().settings.activeServiceId);
+            const Service* const open = service(m_config->config().settings.activeServiceId);
+            if (open) { markSeen(open->id); }
+            if (const auto held = open ? m_held.find(open->id) : m_held.end(); held != m_held.end() && held->isMissed)
+            {
+                held->quietUntil.clear();
+                offerHeldDownloads(*open);
+            }
             checkForUpdatesAgain();
         }
         [[fallthrough]];

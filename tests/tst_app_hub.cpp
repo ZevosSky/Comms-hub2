@@ -13,6 +13,7 @@
 #include "app/AppPaths.h"
 #include "app/Autostart.h"
 #include "app/DesktopMotion.h"
+#include "app/DownloadGate.h"
 #include "app/Downloads.h"
 #include "app/HubApp.h"
 #include "app/LinkOpener.h"
@@ -949,6 +950,8 @@ private slots:
     void saysWhyADownloadFailed();
     void saysThatADownloadWasRefused();
     void aPageSavesOneFileWithoutAClick();
+    void aYesIsForTheSiteInTheLine();
+    void waitingFilesAreOfferedAgain();
     void filesAfterAClickAreSaved();
     void edgeAsksAboutMoreFiles();
     void savedFilesNameTheirSender();
@@ -3966,10 +3969,15 @@ void TestAppHub::aPageSavesOneFileWithoutAClick()
     for (int i = 0; i < 3; ++i) { QVERIFY(!save(unasked)); }
     QCOMPARE(hub.message(), u"one wants to save more files from ads.example."_s);
     QCOMPARE(started, 0);
-    // One yes is for those that wait and for what follows right after.
+    // One yes is for those that wait and for what follows from there, however much it is.
     QVERIFY(hub.pressInMessage(u"Save"_s));
     QCOMPARE(started, 3);
     for (int i = 0; i < 25; ++i) { QVERIFY(save(unasked)); }
+
+    // Nor does it run out: a page may need an hour for all its files.
+    DownloadGate gate;
+    gate.allow(u"a"_s, u"ads.example"_s);
+    for (int i = 0; i < 25; ++i) { QVERIFY(gate.admit(u"a"_s, u"ads.example"_s, true, i * 3600000)); }
 
     // It was for that page.
     page->reportCommit(OneHome);
@@ -3980,6 +3988,70 @@ void TestAppHub::aPageSavesOneFileWithoutAClick()
     QCOMPARE(started, 3);
     QVERIFY(save(unasked));
     QVERIFY(!save(unasked));
+}
+
+/** The line names one site, so the yes is for no other. */
+void TestAppHub::aYesIsForTheSiteInTheLine()
+{
+    Fixture hub;
+    Page* const page = hub.page(u"one"_s);
+    page->reportCommit(OneHome);
+    QStringList started;
+    const auto save = [&](const QString& address)
+    {
+        return !hub.app->downloadPath(*page, u"a.bin"_s, { QUrl(address), true, [&started, address]() { started.append(address); } }).isEmpty();
+    };
+    // A stranger does not use up what the app itself may save.
+    const QString ads = u"https://ads.example/a"_s;
+    const QString own = u"https://files.one.example.com/a"_s;
+    QVERIFY(save(ads) && save(own));
+    QVERIFY(!save(ads));
+    QCOMPARE(hub.message(), u"one wants to save more files from ads.example."_s);
+    QVERIFY(!save(own));
+    QCOMPARE(hub.message(), u"one wants to save more files from files.one.example.com."_s);
+    QVERIFY(!save(u"https://cdn.ads.example/b"_s) && !save(u"https://third.example/c"_s));
+    QCOMPARE(hub.message(), u"one wants to save more files from third.example."_s);
+    QVERIFY(started.isEmpty());
+
+    QVERIFY(hub.pressInMessage(u"Save"_s));
+    QCOMPARE(started, QStringList(u"https://third.example/c"_s));
+    QVERIFY(hub.pressInMessage(u"Save"_s));
+    QCOMPARE(started.mid(1), QStringList(own));
+    QVERIFY(save(own) && !save(ads));
+    // All hosts of a site are one.
+    QVERIFY(hub.pressInMessage(u"Save"_s));
+    QCOMPARE(started.mid(2), QStringList({ ads, u"https://cdn.ads.example/b"_s, ads }));
+    QVERIFY(save(u"https://more.ads.example/d"_s));
+}
+
+/** The line goes by itself after a while. Whoever was elsewhere then finds it when he comes back. */
+void TestAppHub::waitingFilesAreOfferedAgain()
+{
+    Fixture hub;
+    Page* const page = hub.page(u"one"_s);
+    page->reportCommit(OneHome);
+    QWidget* const window = hub.app->mainWindow();
+    auto* const messages = window->findChild<Messages*>();
+    const auto save = [&]() { return !hub.app->downloadPath(*page, u"a.bin"_s, { QUrl(u"https://ads.example/a"_s), true, {} }).isEmpty(); };
+    const QString line = u"one wants to save more files from ads.example."_s;
+    QWidget other;
+    other.show();
+    if (QGuiApplication::platformName() == "offscreen"_L1) { other.activateWindow(); }
+    QTRY_VERIFY(other.isActiveWindow() || (other.activateWindow(), false));
+    QVERIFY(save() && !save());
+    QCOMPARE(hub.message(), line);
+    messages->dismiss();
+    QCOMPARE(hub.message(), QString());
+    window->activateWindow();
+    QTRY_COMPARE(hub.message(), line);
+    // Once seen it is not said again at each change of windows.
+    messages->dismiss();
+    other.activateWindow();
+    QTRY_VERIFY(!window->isActiveWindow());
+    window->activateWindow();
+    QTRY_VERIFY(window->isActiveWindow());
+    Fixture::settle();
+    QCOMPARE(hub.message(), QString());
 }
 
 void TestAppHub::filesAfterAClickAreSaved()
@@ -4028,6 +4100,12 @@ void TestAppHub::edgeAsksAboutMoreFiles()
     QCOMPARE(hub.message(), u"one wants to save more files from ads.example."_s);
     page->reportCommit(OneHome);
     QCOMPARE(answers, (QList<bool> { true, false }));
+    // A yes is good for the next time Edge asks.
+    ask(u"https://third.example"_s);
+    QCOMPARE(answers.size(), 2);
+    QVERIFY(hub.pressInMessage(u"Save"_s));
+    ask(u"https://third.example"_s);
+    QCOMPARE(answers, (QList<bool> { true, false, true, true }));
 }
 
 void TestAppHub::savedFilesNameTheirSender()

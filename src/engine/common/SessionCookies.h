@@ -10,6 +10,10 @@
  * one host is set by an address, a cookie of a whole domain by its name with the dot in front.
  *
  * EXACTLY, OR NOT AT ALL. What was put back is read again, and a cookie that is not the same in every letter is deleted.
+ *
+ * OUR OWN ONE. Edge also drops them while other pages of the profile stay open. Nothing says so, and a cookie that is missing may
+ * as well have been deleted by its site, which is what a sign-out does. So there is one of ours among them, at an address that
+ * nobody has: if that has gone, too, it was Edge. It is never counted.
  */
 #pragma once
 
@@ -35,17 +39,26 @@ public:
     /** From an answer to Network.getAllCookies. Leaves out what could not come back unchanged. Not set: it is no such answer. */
     static std::optional<SessionCookies> from(std::u16string_view answer);
 
+    static SessionCookies ours();                            ///< It alone.
+    static SecretText toFindOurs();                          ///< For Network.getCookies, which then shows no other one.
+    bool hasOurs() const noexcept { return m_hasOurs; }
+
     bool isEmpty() const noexcept { return m_cookies.empty(); }
     std::size_t count() const noexcept { return m_cookies.size(); }
 
     SecretText answer() const;                               ///< As from() reads it.
-    SecretText toSet() const;                                ///< For Network.setCookies. The oldest first, as pages get them.
+    /** For Network.setCookies. The oldest first, as pages get them, and ours last. */
+    SecretText toSet() const;
     SecretText toSet(std::size_t index) const;
     /** For Network.deleteCookies: what is there `now` in the place of one of these and is not the same. */
     std::vector<SecretText> toDelete(const SessionCookies& now) const;
+    /** Those of these that are not there `now`, not even with another value. */
+    SessionCookies missingIn(const SessionCookies& now) const;
+    void add(const SessionCookies& others);
 
 private:
     std::vector<SecretText> m_cookies;                       ///< Each as Edge wrote it.
+    bool m_hasOurs = false;
 };
 
 /**

@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       questions:
-        description: Letters of the questions, A to K, or "all" (19 minutes). F to J take 7, K takes 4. Or "self-test"
+        description: Letters of the questions, A to L, or "all" (19 minutes). F to J take 7, K takes 4, L takes 5 and is best asked alone. Or "self-test"
         type: string
         default: FGHIJ
       desktop:
@@ -47,7 +47,7 @@ jobs:
           DESKTOP: ${{ inputs.desktop }}
         run: |
           if [ -z "$DESKTOP" ]; then
-            if ! [[ "$QUESTIONS" =~ ^([A-Ka-k]+|all|self-test)$ ]]; then echo "::error::Letters from A to K, \"all\" or \"self-test\""; exit 1; fi
+            if ! [[ "$QUESTIONS" =~ ^([A-La-l]+|all|self-test)$ ]]; then echo "::error::Letters from A to L, \"all\" or \"self-test\""; exit 1; fi
             exit 0
           fi
           known=$(grep -oE '\{ "[a-z-]+", &Test::' tests/windows/desktop_test.cpp | cut -d'"' -f2)

@@ -17,6 +17,8 @@ using Text = std::u16string_view;
 constexpr std::size_t None = Text::npos;
 /** A browser takes 4096 characters for name and value, and any of them may be written as six. */
 constexpr std::size_t MaxCookieCharacters = 32 * 1024;
+/** "invalid" is reserved: no such host can exist, so none ever gets our cookie. */
+constexpr Text OurHost = u"here.comms-hub.invalid";
 
 std::size_t skipSpace(Text json, std::size_t at)
 {
@@ -125,6 +127,12 @@ bool canComeBack(Text cookie)
         && part(cookie, u"name").starts_with(u'"') && part(cookie, u"value").starts_with(u'"') && part(cookie, u"path").starts_with(u'"');
 }
 
+bool isSamePlace(Text one, Text other)
+{
+    return part(one, u"name") == part(other, u"name") && part(one, u"path") == part(other, u"path")
+        && withoutDot(plainDomain(one)) == withoutDot(plainDomain(other));
+}
+
 void append(SecretText& to, Text key, Text value)
 {
     if (value.empty()) { return; }
@@ -160,6 +168,11 @@ std::optional<SessionCookies> SessionCookies::from(std::u16string_view answer)
     const bool isList = forEachPart(part(answer, u"cookies"), [&](Text, Text cookie)
     {
         if (part(cookie, u"session") != u"true" || !canComeBack(cookie)) { return; }
+        if (plainDomain(cookie) == OurHost)
+        {
+            found.m_hasOurs = true;
+            return;
+        }
         if (found.m_cookies.size() >= MaxCount || characters + cookie.size() > MaxCharacters) { return; }
         characters += cookie.size();
         found.m_cookies.emplace_back(cookie);
@@ -168,9 +181,25 @@ std::optional<SessionCookies> SessionCookies::from(std::u16string_view answer)
     return found;
 }
 
+SessionCookies SessionCookies::ours()
+{
+    SessionCookies alone;
+    alone.m_hasOurs = true;
+    return alone;
+}
+
+SecretText SessionCookies::toFindOurs()
+{
+    return SecretText(u"{\"urls\":[\"https://").append(OurHost).append(u"/\"]}");
+}
+
 SecretText SessionCookies::answer() const
 {
     SecretText text(u"{\"cookies\":[");
+    if (m_hasOurs)
+    {
+        text.append(u"{\"name\":\"here\",\"value\":\"1\",\"domain\":\"").append(OurHost).append(u"\",\"path\":\"/\",\"session\":true}");
+    }
     for (const SecretText& cookie : m_cookies)
     {
         if (text.back() != u'[') { text += u','; }
@@ -188,6 +217,12 @@ SecretText SessionCookies::toSet() const
         if (text.back() != u'[') { text += u','; }
         appendToSet(text, cookie);
     }
+    if (m_hasOurs)
+    {
+        if (text.back() != u'[') { text += u','; }
+        text.append(u"{\"name\":\"here\",\"value\":\"1\",\"url\":\"https://").append(OurHost)
+            .append(u"/\",\"path\":\"/\",\"secure\":true,\"httpOnly\":true}");
+    }
     text += u"]}";
     return text;
 }
@@ -202,22 +237,38 @@ SecretText SessionCookies::toSet(std::size_t index) const
 
 std::vector<SecretText> SessionCookies::toDelete(const SessionCookies& now) const
 {
-    const auto isInPlaceOf = [](Text one, Text other)
-    {
-        return part(one, u"name") == part(other, u"name") && part(one, u"path") == part(other, u"path")
-            && withoutDot(plainDomain(one)) == withoutDot(plainDomain(other));
-    };
     std::vector<SecretText> wrong;
     for (const SecretText& cookie : now.m_cookies)
     {
         if (std::ranges::find(m_cookies, cookie) != m_cookies.end()) { continue; }
-        if (std::ranges::none_of(m_cookies, [&](const SecretText& ours) { return isInPlaceOf(cookie, ours); })) { continue; }
+        if (std::ranges::none_of(m_cookies, [&](const SecretText& ours) { return isSamePlace(cookie, ours); })) { continue; }
         SecretText text(u"{");
         for (const Text key : { Text(u"name"), Text(u"domain"), Text(u"path"), Text(u"partitionKey") }) { append(text, key, part(cookie, key)); }
         text += u'}';
         wrong.push_back(std::move(text));
     }
     return wrong;
+}
+
+SessionCookies SessionCookies::missingIn(const SessionCookies& now) const
+{
+    SessionCookies missing;
+    for (const SecretText& cookie : m_cookies)
+    {
+        const auto isThis = [&cookie](const SecretText& one)
+        {
+            // One of a frame lies beside that of the page, with the same name.
+            return isSamePlace(one, cookie) && part(one, u"partitionKey") == part(cookie, u"partitionKey");
+        };
+        if (std::ranges::none_of(now.m_cookies, isThis)) { missing.m_cookies.push_back(cookie); }
+    }
+    return missing;
+}
+
+void SessionCookies::add(const SessionCookies& others)
+{
+    m_cookies.insert(m_cookies.end(), others.m_cookies.cbegin(), others.m_cookies.cend());
+    m_hasOurs = m_hasOurs || others.m_hasOurs;
 }
 
 // ---------------------------------------------------------------------------------------------------------------- the vault

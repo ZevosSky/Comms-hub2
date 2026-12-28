@@ -22,10 +22,14 @@
  *     still do so once the program has asked the page something over DevTools? And does a new page help?
  *  K. What stops the program. Edge's library ends the whole program when one of its own checks fails. Which calls hit one? Does
  *     it matter how the page was treated before? And does what the app does now stay clear of them?
+ *  L. Session cookies while the pages of a profile change. An app that hung, and had a window open, was closed and opened again
+ *     in the same moment, and its new page had lost all of them. Which step drops them: the close of the page, that of its
+ *     window, or the making of the new page? Does it take the window, the hanging, or that the page itself opened the window?
  *
  * WHICH OF THEM
  *  webview2_lab.exe [letters] [--quick]. Without letters F to J. A case that another one is compared with runs as well,
- *  whatever its letter. "all" takes 19 minutes, F to J take 7. K takes 4 of its own, when all others are done.
+ *  whatever its letter. "all" takes 19 minutes, F to J take 7. K takes 4 of its own, when all others are done. L alone takes 5,
+ *  and should run alone, or the times between its steps are those of a busy PC.
  *
  * THE LOG
  *  "CASE <letter> <words> : <count> of <rounds> | details", once per case, all together at the end (and once before that, in
@@ -38,6 +42,9 @@
  *    J        rounds in which the page was still there when nobody waited any longer;
  *    K        rounds in which the program was stopped. "stopped" comes with the exit code and the call or event it was in, "hung"
  *             with what it was doing. "0x..." behind the name of a call is what that call returned;
+ *    L        rounds in which a session cookie was gone at the end that the first page had. Then come, in words, the step after
+ *             which it was missed first, and what else was gone. "the lasting one still there": Edge has only ended the session,
+ *             and the profile lived on. "gone as well": the profile itself went, and the next page got a new one;
  *    any      where the words of a case make a statement ("the profile died", "counts as clicked"), rounds in which it was true.
  *  "TIME" lines count from the close and give median, smallest and largest; "seen in" says how often it happened at all.
  *  "COST" lines give memory and processes, "LOSS" lines describe the first few losses of each case as they happen.
@@ -77,6 +84,13 @@
  *    Such a case proves something only when the old way beside it is stopped. When both go on, the old way was no danger there.
  *    A page whose process goes has a frame, a notification and a question open.
  *  - K: "no result" means that the event of the case never came, or that Edge gave no page in time. Neither says anything.
+ *  - L: "nothing is closed" must never lose them, and "everything is closed" always must, or the lab cannot see what it is to
+ *    see. "as the app did it" is what was seen on Windows once. If that one loses none in 30 rounds and more, the moment is so
+ *    short that this lab does not hit it, and L says nothing about the reason. The LOSS lines and the first words behind the
+ *    count name the step. The lines "L SAYS" at the end put the cases side by side and draw the conclusions.
+ *  - L: "nobody looks before the end" is the same without the questions in between, should these make a difference.
+ *  - L: "our cookie" is the session cookie by which the app notices that Edge has dropped the others. If it is ever there while
+ *    they are gone, or gone while they are there, the app's repair does not work, and "L SAYS" tells so.
  *  - A newest cookie "with an earlier value" means that the file was read before the last write; the old cookie missing as
  *    well means that the file could not be opened at all.
  *
@@ -185,6 +199,7 @@ constexpr int LongLanes = 2;
 constexpr int SwitchLanes = 2;
 constexpr int AloneLanes = 5;
 constexpr int CostProfiles = 5;
+constexpr int ChangeLanes = 3;
 
 constexpr int StartMs = 60000;    ///< For an environment or a controller; the first one starts the browser process.
 constexpr int LoadMs = 15000;
@@ -216,21 +231,24 @@ struct Plan
     int jarRounds = 4;
     int heldRounds = 3;
     int stopRounds = 3;
+    int changeRounds = 1000;
     qint64 sharedEnd = 420000;    ///< No lane that shares a browser process starts a round after this.
     qint64 boxEnd = 560000;
     qint64 aloneEnd = 770000;
+    qint64 changeEnd = 270000;    ///< L begins no round after this.
     qint64 limit = 860000;        ///< Everything but K ends here, whatever hangs.
     qint64 stopTime = 210000;     ///< Counted from the start of K. No child begins after this.
 };
 
 constexpr Plan FullPlan {};
-/** For F to K alone. Old and new cookies have always been lost together, so there is no need to let them grow old. */
+/** For F to L alone. Old and new cookies have always been lost together, so there is no need to let them grow old. */
 constexpr Plan ShortPlan { .settle = 300, .oldAge = 2000, .sharedRotations = 100, .aloneRotations = 100, .watches = 0, .sharedEnd = 280000,
                            .boxEnd = 280000, .aloneEnd = 375000, .limit = 450000 };
 /** For trying out the program itself: one turn of everything. */
 constexpr Plan QuickPlan { .settle = 300, .longSettle = 1000, .oldAge = 1500, .sharedRotations = 1, .pairRotations = 2, .longRotations = 1,
                            .switchRotations = 1, .aloneRotations = 1, .watches = 1, .boxRounds = 1, .touchRounds = 1, .jarRounds = 1,
-                           .heldRounds = 1, .stopRounds = 1, .sharedEnd = 90000, .boxEnd = 90000, .aloneEnd = 150000, .limit = 180000 };
+                           .heldRounds = 1, .stopRounds = 1, .changeRounds = 1, .sharedEnd = 90000, .boxEnd = 90000, .aloneEnd = 150000,
+                           .changeEnd = 90000, .limit = 180000 };
 
 // ------------------------------------------------------------------------------------------------------- pages and server
 
@@ -421,6 +439,31 @@ if (query.get("role") === "frame") {
     }
     bridge.postMessage({ kind: "loaded" });
 }
+</script>
+)html";
+
+/** L: opens a window when it is told to, and hangs when it is told to, but not for ever: its process may outlive it. */
+constexpr char ChangeHtml[] = R"html(<!doctype html>
+<meta charset="utf-8">
+<title>Lab: change</title>
+<body>Lab page
+<script>
+"use strict";
+const bridge = window.chrome.webview;
+const round = new URLSearchParams(location.search).get("round");
+if (round) {
+    document.cookie = "by-page=" + round + "; Path=/; SameSite=Lax";
+    localStorage.setItem("round", round);
+}
+bridge.addEventListener("message", (event) => {
+    if (event.data.order === "window") { window.open(event.data.address, "_blank", "width=420,height=320"); }
+    if (event.data.order !== "hang") { return; }
+    bridge.postMessage({ kind: "hanging" });
+    const next = new MessageChannel(); // No timer: those of a page that nobody sees are late.
+    next.port1.onmessage = () => { for (const end = Date.now() + 20000; Date.now() < end;) { } };
+    next.port2.postMessage("");
+});
+bridge.postMessage({ kind: "loaded", sent: atob("%COOKIES%"), local: localStorage.getItem("round") ?? "" });
 </script>
 )html";
 
@@ -655,6 +698,18 @@ private:
         else if (path == "/jar"_L1) { reply(socket, "text/html", QByteArray(JarHtml).replace("%COOKIES%", request.cookies.toBase64())); }
         else if (path == "/touch"_L1) { reply(socket, "text/html", TouchHtml); }
         else if (path == "/held"_L1) { reply(socket, "text/html", HeldHtml); }
+        else if (path == "/change"_L1)
+        {
+            // The same kinds as in the app's self-test, and one that lasts.
+            const QByteArray round = query.queryItemValue(u"round"_s).toLatin1();
+            QByteArray headers;
+            for (const char* const rest : { "visit=%1; Path=/; HttpOnly; SameSite=Lax", "__Host-visit=%1; Path=/; Secure; HttpOnly; SameSite=None",
+                                            "__Host-part=%1; Path=/; Secure; HttpOnly; SameSite=None; Partitioned", "lasting=%1; Path=/; Max-Age=86400" })
+            {
+                if (!round.isEmpty()) { headers += "Set-Cookie: " + QByteArray(rest).replace("%1", round) + "\r\n"; }
+            }
+            reply(socket, "text/html", QByteArray(ChangeHtml).replace("%COOKIES%", request.cookies.toBase64()), headers);
+        }
         else if (path == "/stops"_L1)
         {
             QByteArray frames = QByteArray("<iframe src='/blank'></iframe>").repeated(query.queryItemValue(u"frames"_s).toInt());
@@ -1386,8 +1441,11 @@ public:
     Browser(const Browser&) = delete;
     Browser& operator=(const Browser&) = delete;
 
-    /** A hidden page in this profile that has not been anywhere yet. Tries again once, with a new environment, as the app does. */
-    std::unique_ptr<Page> open(const QString& profile, bool defaultBoxes = true)
+    /**
+     * A hidden page in this profile that has not been anywhere yet. Tries again once, with a new environment, as the app does.
+     * `meanwhile` runs once, when Edge has been asked for the page.
+     */
+    std::unique_ptr<Page> open(const QString& profile, bool defaultBoxes = true, std::function<void()> meanwhile = {})
     {
         for (int attempt = 0; attempt < 2; ++attempt)
         {
@@ -1395,7 +1453,12 @@ public:
             HRESULT result = E_FAIL;
             ComPtr<ICoreWebView2Controller> controller;
             const bool came = answered<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(StartMs,
-                [&](auto* handler) { return result = create(profile, handler); },
+                [&](auto* handler)
+                {
+                    const HRESULT asked = result = create(profile, handler);
+                    if (const auto work = SUCCEEDED(asked) ? std::exchange(meanwhile, nullptr) : nullptr) { work(); }
+                    return asked;
+                },
                 [&](HRESULT outcome, ICoreWebView2Controller* made)
                 {
                     result = outcome;
@@ -3707,6 +3770,434 @@ void measureHeld(Lab& lab)
     lab.note(name, u"finished"_s);
 }
 
+// ------------------------------------------------------------------------- L: session cookies while the pages of a profile change
+
+/** What becomes of the session cookies when the page, its window and the next page come and go in this order. */
+class Changes
+{
+public:
+    enum class Window { None, ByPage, ByUs };
+    /** What happens, in this order. */
+    enum class Act { Ask, AskAndCloseOpener, AskAndCloseWindow, CloseOpener, CloseWindow, Rest };
+
+    struct Course
+    {
+        const char* words;
+        Window window;
+        bool hangs;
+        std::vector<Act> acts;
+        bool isQuiet = false;                               ///< Nobody looks before the end.
+        int times = 1;                                      ///< In each turn.
+    };
+
+    Changes(Lab& lab, int number) : m_lab(lab), m_name(u"change-%1"_s.arg(number + 1)), m_first(number * 4), m_browser(lab, m_name) {}
+
+    static constexpr auto Nothing = "control: nothing is closed, and the page is asked again";
+    static constexpr auto Everything = "control: everything is closed, then a new page";
+    static constexpr auto AsSeen = "as the app did it: hanging page closed while the new one is made, then its window";
+    static constexpr auto AsSeenQuiet = "as the app did it, nobody looks before the end";
+    static constexpr auto NotHanging = "as the app did it, but nothing hangs";
+    static constexpr auto OurWindow = "as the app did it, but the window is a page that we made by ourselves";
+    static constexpr auto NoWindow = "without a window: hanging page closed when the new one is there";
+    static constexpr auto AppNow = "the app now: hanging page and its window closed when the new page is there";
+    static constexpr auto WindowFirst = "the same, the window first";
+    static constexpr auto WindowWhile = "the window closed while the new page is made, then the hanging page";
+    static constexpr auto OpenerOnly = "the hanging page closed, its window stays, no new page";
+    static constexpr auto OpenerOnlyCalm = "the page closed, its window stays, nothing hangs, no new page";
+    static constexpr auto OpenerOnlyOurs = "the page closed, a page that we made by ourselves stays, no new page";
+    static constexpr auto WindowOnly = "the window closed, its page stays, nothing hangs, no new page";
+    static constexpr auto WindowOnlyHanging = "the window closed, its hanging page stays, no new page";
+    static constexpr auto LaterAsked = "the hanging page closed, 300 ms, then a new page, then the window closed";
+
+    static const std::vector<Course>& courses()
+    {
+        using enum Act;
+        static const std::vector<Course> all
+        {
+            { AsSeen, Window::ByPage, true, { AskAndCloseOpener, CloseWindow }, false, 2 },
+            { Nothing, Window::ByPage, false, {} },
+            { AppNow, Window::ByPage, true, { Ask, CloseOpener, CloseWindow }, false, 2 },
+            { OpenerOnly, Window::ByPage, true, { CloseOpener } },
+            { AsSeenQuiet, Window::ByPage, true, { AskAndCloseOpener, CloseWindow }, true, 2 },
+            { NoWindow, Window::None, true, { Ask, CloseOpener } },
+            { WindowOnly, Window::ByPage, false, { CloseWindow } },
+            { NotHanging, Window::ByPage, false, { AskAndCloseOpener, CloseWindow } },
+            { Everything, Window::ByPage, false, { CloseOpener, CloseWindow, Ask } },
+            { OpenerOnlyCalm, Window::ByPage, false, { CloseOpener } },
+            { OurWindow, Window::ByUs, true, { AskAndCloseOpener, CloseWindow } },
+            { WindowFirst, Window::ByPage, true, { Ask, CloseWindow, CloseOpener } },
+            { OpenerOnlyOurs, Window::ByUs, false, { CloseOpener } },
+            { WindowWhile, Window::ByPage, true, { AskAndCloseWindow, CloseOpener } },
+            { WindowOnlyHanging, Window::ByPage, true, { CloseWindow } },
+            { LaterAsked, Window::ByPage, true, { CloseOpener, Rest, Ask, CloseWindow } },
+        };
+        return all;
+    }
+
+    void run()
+    {
+        // As in the app, another profile keeps the browser process.
+        const std::unique_ptr<Page> keeper = m_browser.open(u"app-keeper"_s);
+        const std::vector<Course>& all = courses();
+        for (int turn = 0; turn < m_lab.plan().changeRounds; ++turn)
+        {
+            for (std::size_t step = 0; step < all.size(); ++step)
+            {
+                const Course& course = all.at((step + static_cast<std::size_t>(m_first)) % all.size());
+                for (int time = 0; time < course.times; ++time)
+                {
+                    if (m_lab.now() > m_lab.plan().changeEnd) { m_lab.note(m_name, u"out of time in turn %1"_s.arg(turn + 1)); return; }
+                    if (m_lab.hopeless(m_lab.at(u"L"_s, QLatin1StringView(course.words)))) { continue; }
+                    m_browser.problems.clear();
+                    if (one(course)) { continue; }
+                    const QString why = m_browser.problems.join(u", "_s);
+                    m_lab.note(m_name, u"stuck in \"%1\": %2"_s.arg(QLatin1StringView(course.words), why));
+                    m_lab.change(m_lab.at(u"L"_s, QLatin1StringView(course.words)), [&](Case& changed) { ++changed.stuck; ++changed.outcomes[why]; });
+                    m_opener.reset();
+                    m_window.reset();
+                    m_next.reset();
+                    m_browser.forget();
+                }
+            }
+        }
+        m_lab.note(m_name, u"finished"_s);
+    }
+
+    static void explain(Lab& lab);
+
+private:
+    /** What a page's profile has at a moment. */
+    struct Seen
+    {
+        QSet<QString> session;                              ///< Those of this round, without ours.
+        bool hasLasting = false;
+        bool hasOurs = false;
+    };
+
+    static constexpr auto OurAddress = "https://here.comms-hub.invalid/"_L1; ///< As in src/engine/common/SessionCookies.cpp.
+
+    bool failed(const QString& why)
+    {
+        m_browser.problems.append(why);
+        return false;
+    }
+
+    std::optional<Seen> look(Page& page)
+    {
+        const auto cookies = cookiesOf(page);
+        if (!cookies) { return std::nullopt; }
+        Seen seen;
+        for (const QJsonValue& cookie : *cookies)
+        {
+            const QString name = cookie["name"_L1].toString();
+            if (cookie["domain"_L1].toString() == QUrl(OurAddress).host()) { seen.hasOurs = true; }
+            else if (cookie["value"_L1].toString() != m_round) { continue; }
+            else if (cookie["session"_L1].toBool()) { seen.session.insert(name); }
+            else if (name == "lasting"_L1) { seen.hasLasting = true; }
+        }
+        return seen;
+    }
+    /** What a look costs is only known on Windows, also of a page that hangs. */
+    std::optional<Seen> timedLook(Page& page, const QString& which)
+    {
+        QElapsedTimer clock;
+        clock.start();
+        const auto seen = look(page);
+        m_lab.time(u"L"_s, u"reading the cookies through "_s + which, seen ? static_cast<int>(clock.elapsed()) : -1);
+        return seen;
+    }
+
+    /** The question that the app asks most: it must show our cookie and none of the others. */
+    void askForOurs(Page& page)
+    {
+        QElapsedTimer clock;
+        clock.start();
+        const auto answer = page.devTools(L"Network.getCookies", { { u"urls"_s, QJsonArray { QString(OurAddress) } } });
+        const QJsonArray found = answer ? answer->value("cookies"_L1).toArray() : QJsonArray();
+        m_lab.time(u"L"_s, u"asking a page that hangs for our cookie alone"_s, answer ? static_cast<int>(clock.elapsed()) : -1);
+        m_lab.count(u"L"_s, u"asked for our cookie alone, Edge shows just that one"_s, found.size() == 1 && found.first()["name"_L1] == "here"_L1);
+    }
+
+    /** Through one page, or whichever is there. The first moment at which something is missing is the one that counts. */
+    void watch(const QString& moment, const Course& course)
+    {
+        if (course.isQuiet || m_lost) { return; }
+        Page* const page = m_next ? m_next.get() : m_window ? m_window.get() : m_opener.get();
+        if (page) { compare(*page, moment + (m_next ? u", through the new page"_s : m_window ? u", through the window"_s : u", through the page"_s)); }
+    }
+    void compare(Page& page, const QString& moment)
+    {
+        const auto seen = look(page);
+        if (!seen) { m_browser.problems.append(moment + u": no answer"_s); return; }
+        m_last = *seen;
+        const QSet<QString> gone = QSet<QString>(m_before.session).subtract(seen->session);
+        if (!gone.isEmpty() && !m_lost)
+        {
+            m_lost = moment;
+            m_gone = gone;
+        }
+        // Any moment will do for this one: the two have to go together.
+        if (seen->hasOurs == !gone.isEmpty()) { m_isOursWrong = true; }
+    }
+
+    /** As the page asked for it: its window.open() goes on with a page of ours in the same profile. */
+    bool openWindow(const Course& course)
+    {
+        const QString address = m_lab.address(u"/change?role=window"_s);
+        if (course.window == Window::ByUs)
+        {
+            m_window = m_browser.open(m_profile);
+            return m_window && m_window->load(address) ? true : failed(u"the window did not load"_s);
+        }
+        m_asked.reset();
+        m_opener->events.add<&ICoreWebView2::add_NewWindowRequested, &ICoreWebView2::remove_NewWindowRequested>(m_opener->core, m_opener->scope,
+            [this](ICoreWebView2*, ICoreWebView2NewWindowRequestedEventArgs* args)
+            {
+                args->put_Handled(TRUE);
+                if (!m_asked && SUCCEEDED(args->GetDeferral(m_deferral.put()))) { m_asked = ComPtr<ICoreWebView2NewWindowRequestedEventArgs>(args); }
+            });
+        m_opener->tell({ { u"order"_s, u"window"_s }, { u"address"_s, address } });
+        if (!pump([this] { return static_cast<bool>(m_asked); }, AnswerMs)) { return failed(u"the page opened no window"_s); }
+        m_window = m_browser.open(m_profile);
+        const HRESULT given = m_window ? m_asked->put_NewWindow(m_window->core.get()) : E_FAIL;
+        m_deferral->Complete();
+        m_asked.reset();
+        m_deferral.reset();
+        if (FAILED(given)) { return failed(u"Edge did not take our page for the window: "_s + code(given)); }
+        return m_window->hear(u"loaded"_s, LoadMs) ? true : failed(u"the window did not load"_s);
+    }
+
+    void closeOpener()
+    {
+        QElapsedTimer clock;
+        clock.start();
+        m_opener.reset();
+        m_lab.time(u"L"_s, m_isHanging ? u"closing a page that hangs"_s : u"closing a page"_s, static_cast<int>(clock.elapsed()));
+    }
+
+    /** `meanwhile` comes 8 ms after the question, as in the app. */
+    bool askForNext(const std::function<void()>& meanwhile)
+    {
+        m_next = m_browser.open(m_profile, true, [&] { if (meanwhile) { rest(8); meanwhile(); } });
+        return m_next ? true : failed(u"no new page"_s);
+    }
+
+    bool act(Act what, const Course& course)
+    {
+        switch (what)
+        {
+        case Act::Ask:
+            if (!askForNext({})) { return false; }
+            watch(u"the new page was there"_s, course);
+            return true;
+        case Act::AskAndCloseOpener:
+            if (!askForNext([&] { closeOpener(); watch(u"the page had closed"_s, course); })) { return false; }
+            watch(u"the new page was there"_s, course);
+            return true;
+        case Act::AskAndCloseWindow:
+            if (!askForNext([&] { m_window.reset(); watch(u"the window had closed"_s, course); })) { return false; }
+            watch(u"the new page was there"_s, course);
+            return true;
+        case Act::CloseOpener:
+            closeOpener();
+            watch(u"the page had closed"_s, course);
+            return true;
+        case Act::CloseWindow:
+            m_window.reset();
+            watch(u"the window had closed"_s, course);
+            return true;
+        case Act::Rest:
+            rest(300);
+            watch(u"300 ms more"_s, course);
+            return true;
+        }
+        return true;
+    }
+
+    bool one(const Course& course)
+    {
+        const QString words = QLatin1StringView(course.words);
+        // Each of these profiles has been closed for a while when its turn comes again.
+        m_profile = u"app-%1-%2"_s.arg(m_name).arg(m_rounds % 6);
+        m_round = u"%1-%2"_s.arg(m_name).arg(++m_rounds);
+        m_before = m_last = Seen();
+        m_lost.reset();
+        m_gone.clear();
+        m_isOursWrong = false;
+        m_isHanging = false;
+
+        m_opener = m_browser.open(m_profile);
+        if (!m_opener || !m_opener->load(m_lab.address(u"/change?round="_s + m_round))) { return failed(u"the first page did not load"_s); }
+        const QJsonObject ours { { u"name"_s, u"here"_s }, { u"value"_s, u"1"_s }, { u"url"_s, QString(OurAddress) }, { u"path"_s, u"/"_s },
+                                 { u"secure"_s, true }, { u"httpOnly"_s, true } };
+        const bool isOursSet = m_opener->devTools(L"Network.setCookies", { { u"cookies"_s, QJsonArray { ours } } }).has_value();
+        if (course.window != Window::None && !openWindow(course)) { return false; }
+        const auto before = look(*m_opener);
+        if (!before || before->session.size() != 4) { return failed(u"%1 session cookies in place of 4"_s.arg(before ? before->session.size() : -1)); }
+        m_before = *before;
+        m_lab.count(u"L"_s, u"our cookie was set and is seen"_s, isOursSet && before->hasOurs);
+        const DWORD browser = m_opener->browser();
+        const DWORD drawnBy = m_browser.rendererOf(*m_opener);
+        if (course.window != Window::None)
+        {
+            const DWORD windowBy = m_browser.rendererOf(*m_window);
+            const QString whose = course.window == Window::ByPage ? u"the window that it opened"_s : u"one that we made by ourselves"_s;
+            m_lab.count(u"L"_s, u"a page and %1 are drawn by one process"_s.arg(whose), drawnBy != 0 && drawnBy == windowBy);
+        }
+        if (course.hangs)
+        {
+            m_opener->tell({ { u"order"_s, u"hang"_s } });
+            if (!m_opener->hear(u"hanging"_s, AnswerMs)) { return failed(u"the page did not hang"_s); }
+            m_isHanging = true;
+            rest(100);
+            if (!course.isQuiet)
+            {
+                m_lab.count(u"L"_s, u"a page that hangs answers no script for 200 ms"_s,
+                            !m_opener->devTools(L"Runtime.evaluate", { { u"expression"_s, u"1"_s } }, 200).has_value());
+                if (!timedLook(*m_opener, u"a page that hangs"_s)) { m_browser.problems.append(u"the page that hangs has no cookies to tell of"_s); }
+                askForOurs(*m_opener);
+            }
+        }
+        else if (!course.isQuiet) { timedLook(*m_opener, u"a page"_s); }
+        const Process renderer(drawnBy);
+
+        for (const Act what : course.acts) { if (!act(what, course)) { return false; } }
+
+        Page* const last = m_next ? m_next.get() : m_window ? m_window.get() : m_opener.get();
+        const QString who = m_next ? u"the new page"_s : m_window ? u"the window"_s : u"the page"_s;
+        // What the server gets is what counts for a sign-in. A window that shares the process of a page that hangs does not load.
+        const bool loads = m_next || (!m_isHanging && last);
+        QString local;
+        if (loads)
+        {
+            const auto loaded = last->load(m_lab.address(u"/change"_s), AnswerMs);
+            if (!loaded) { m_browser.problems.append(who + u" did not load"_s); }
+            else
+            {
+                local = loaded->value("local"_L1).toString();
+                const QStringList sent = loaded->value("sent"_L1).toString().split(u"; "_s);
+                const bool isComplete = std::ranges::all_of(m_before.session, [&](const QString& name) { return sent.contains(name + u'=' + m_round); });
+                if (!isComplete && !m_lost) { m_lost = u"it was all over, in the first request of "_s + who; }
+            }
+        }
+        // Edge may take its time to drop them.
+        for (const int ms : { 0, 30, 100, 300, 600 })
+        {
+            rest(ms);
+            const bool wasLost = m_lost.has_value();
+            compare(*last, u"it was all over, "_s + who + u" had %1"_s.arg(ms == 0 ? u"loaded"_s : u"waited"_s));
+            if (!wasLost && m_lost) { m_lab.time(u"L"_s, u"from the end of a round's steps until something is missing"_s, ms); }
+        }
+        if (course.hangs && !m_opener) { m_lab.time(u"L"_s, u"the process of the page that hung is gone 1 s later (0: yes)"_s, renderer.ended() ? 0 : -1); }
+
+        const bool isLost = m_lost.has_value();
+        QStringList outcomes;
+        if (isLost)
+        {
+            outcomes.append(u"first missed when "_s + *m_lost);
+            outcomes.append(m_last.session.isEmpty() ? u"all four gone"_s : u"some of the four gone"_s);
+            outcomes.append(m_last.hasLasting ? u"the lasting one still there"_s : u"the lasting one gone as well"_s);
+            if (last->browser() != browser) { outcomes.append(u"in another browser process"_s); }
+        }
+        m_lab.change(m_lab.at(u"L"_s, words), [&](Case& changed)
+        {
+            ++changed.rounds;
+            if (isLost)
+            {
+                ++changed.count;
+                ++changed.outcomes[outcomes.join(u", "_s)];
+            }
+            for (const QString& problem : std::as_const(m_browser.problems)) { ++changed.outcomes[problem]; }
+        });
+        m_lab.count(u"L"_s, u"our cookie went and stayed together with the others"_s, !m_isOursWrong);
+        if (isLost && m_lab.mayTell(m_lab.at(u"L"_s, words)))
+        {
+            QStringList gone = m_gone.values();
+            gone.sort();
+            const QString names = gone.isEmpty() ? u"not in the list of cookies, only in the request"_s : gone.join(u' ');
+            const QString stored = !loads ? u"not asked"_s : local.isEmpty() ? u"empty"_s : local == m_round ? u"as it was"_s : u"of an earlier round"_s;
+            m_lab.print(u"LOSS L %1 | %2 | gone: %3 | our cookie %4 | localStorage %5 | drawn by process %6 | browser %7, now %8"_s
+                            .arg(words, outcomes.join(u", "_s), names, m_last.hasOurs ? u"there"_s : u"gone"_s, stored)
+                            .arg(drawnBy).arg(browser).arg(last->browser()));
+        }
+        m_opener.reset();
+        m_window.reset();
+        m_next.reset();
+        return true;
+    }
+
+    Lab& m_lab;
+    const QString m_name;
+    const int m_first;
+    Browser m_browser;
+    QString m_profile;
+    QString m_round;
+    int m_rounds = 0;
+    Seen m_before;
+    Seen m_last;
+    std::optional<QString> m_lost;                          ///< When it was first missed.
+    QSet<QString> m_gone;
+    bool m_isOursWrong = false;
+    bool m_isHanging = false;
+    ComPtr<ICoreWebView2NewWindowRequestedEventArgs> m_asked; ///< By the page, for a window.
+    ComPtr<ICoreWebView2Deferral> m_deferral;
+    std::unique_ptr<Page> m_opener;                         ///< After the browser, so they go before it.
+    std::unique_ptr<Page> m_window;
+    std::unique_ptr<Page> m_next;
+};
+
+/** Puts the cases side by side. The conclusions are only as good as the controls. */
+void Changes::explain(Lab& lab)
+{
+    const auto share = [&lab](const char* words)
+    {
+        int rounds = 0;
+        int count = 0;
+        lab.change(lab.at(u"L"_s, QLatin1StringView(words)), [&](const Case& known) { rounds = known.rounds; count = known.count; });
+        return std::pair(count, rounds);
+    };
+    const auto text = [&share](const char* words)
+    {
+        const auto [count, rounds] = share(words);
+        return u"%1 of %2"_s.arg(count).arg(rounds);
+    };
+    const auto loses = [&share](const char* words) { return share(words).first > 0; };
+    const auto say = [&lab](const QString& line) { lab.print(u"L SAYS: "_s + line); };
+
+    lab.print(u"\n== L, put side by side"_s);
+    const auto [kept, keptOf] = share(Nothing);
+    const auto [all, allOf] = share(Everything);
+    const bool isSound = keptOf > 0 && allOf > 0 && kept == 0 && all == allOf;
+    say(isSound ? u"the controls are as they should be: nothing closed loses nothing, everything closed loses them every time."_s
+                : u"THE CONTROLS ARE WRONG (nothing closed: %1, everything closed: %2). Nothing below proves anything."_s.arg(text(Nothing), text(Everything)));
+    const bool isSeen = loses(AsSeen) || loses(AsSeenQuiet);
+    say(u"what the app did lost them in %1, and in %2 with nobody looking. %3"_s.arg(text(AsSeen), text(AsSeenQuiet),
+        isSeen ? u"So it is Edge, and not the self-test."_s : u"IT WAS NOT SEEN HERE, so the cases below only show what is harmless."_s));
+    say(u"the page closed while its window stays, no new page: %1 hanging, %2 not hanging. %3"_s.arg(text(OpenerOnly), text(OpenerOnlyCalm),
+        loses(OpenerOnly) || loses(OpenerOnlyCalm) ? u"So a window does not keep the session for the page that opened it, new page or not."_s
+                                                   : u"So the window keeps the session, and the close of the page alone is not it."_s));
+    say(u"the same with a page that we made by ourselves in place of the window: %1. %2"_s.arg(text(OpenerOnlyOurs),
+        loses(OpenerOnlyOurs) ? u"So any page beside others takes the session with it."_s
+                              : u"If the line before says that they are lost, it is because the page opened the window."_s));
+    say(u"the window closed while its page stays: %1 not hanging, %2 hanging. %3"_s.arg(text(WindowOnly), text(WindowOnlyHanging),
+        loses(WindowOnly) || loses(WindowOnlyHanging) ? u"SO EVERY WINDOW THAT CLOSES COSTS A SIGN-IN that lives in a session cookie."_s
+                                                      : u"So a window may close by itself."_s));
+    say(u"without hanging: %1, with our own page as the window: %2, without a window: %3. Where it is 0, that is what it takes."_s
+            .arg(text(NotHanging), text(OurWindow), text(NoWindow)));
+    say(u"both closed only when the new page is there: %1, the window first: %2. %3"_s.arg(text(AppNow), text(WindowFirst),
+        loses(AppNow) || loses(WindowFirst) ? u"SO THE NEW ORDER ALONE IS NOT ENOUGH, and the app has to put them back, which it does."_s
+                                            : u"So the new order of the app would do, and putting them back is for what nobody has seen."_s));
+    say(u"the window closed first, while the new page is made: %1. The new page asked for 300 ms after the page had closed: %2."_s
+            .arg(text(WindowWhile), text(LaterAsked)));
+    int wrong = 0;
+    int unset = 0;
+    lab.change(lab.at(u"L"_s, u"our cookie went and stayed together with the others"_s), [&](const Case& known) { wrong = known.rounds - known.count; });
+    lab.change(lab.at(u"L"_s, u"our cookie was set and is seen"_s), [&](const Case& known) { unset = known.rounds - known.count; });
+    say(wrong == 0 && unset == 0 ? u"our cookie was always there, and went whenever the others went. The app can go by it."_s
+                                 : u"OUR COOKIE IS NO GOOD SIGN: not there %1 times, and %2 times it said something else than the others. "
+                                   u"The app's repair needs another one."_s.arg(unset).arg(wrong));
+}
+
 // ----------------------------------------------------------------------------------- G: session cookies over a closed profile
 
 /** How they are read before the close and written back afterwards. */
@@ -5118,6 +5609,7 @@ public:
         }
         m_lab.printPictures();
         m_lab.printResults(u"RESULTS"_s);
+        if (m_lab.asks('L')) { Changes::explain(m_lab); }
         if (std::ranges::any_of(m_workers, [](const Worker& worker) { return !worker.done; }))
         {
             endLeftovers(0);
@@ -5277,6 +5769,10 @@ private:
         }
         if (m_lab.asks('E')) { work(u"downloads"_s, 22000, [this] { measureDownloads(m_lab); }); }
         if (m_lab.asks('F')) { work(u"touches"_s, 4000, [this] { Touches(m_lab).run(); }); }
+        for (int number = 0; number < ChangeLanes && m_lab.asks('L'); ++number)
+        {
+            work(u"change-%1"_s.arg(number + 1), number * 1500, [this, number] { Changes(m_lab, number).run(); });
+        }
         if (m_lab.asks('J')) { work(u"held"_s, 12000, [this] { measureHeld(m_lab); }); }
         if (!m_lab.asks('G')) { return; }
         work(u"jar-http"_s, 6000, [this] { Jars(m_lab, u"jar-http"_s, false, {}).run(); });
@@ -5368,9 +5864,9 @@ int main(int argc, char** argv)
     QCoreApplication app(argc, argv);
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX); // Nobody is there to close a box about a crash.
     if (app.arguments().value(1) == ChildSwitch) { return answerAsChild(app.arguments().sliced(2)); }
-    constexpr auto Known = "ABCDEFGHIJK"_L1;
+    constexpr auto Known = "ABCDEFGHIJKL"_L1;
     constexpr auto Usual = "FGHIJ"_L1;
-    constexpr auto Short = "FGHIJK"_L1;
+    constexpr auto Short = "FGHIJKL"_L1;
     QString groups;
     bool quick = false;
     for (const QString& word : app.arguments().sliced(1))
@@ -5382,7 +5878,7 @@ int main(int argc, char** argv)
             if (Known.contains(letter)) { groups += letter; }
             else if (letter.isLetterOrNumber() || letter == u'-')
             {
-                std::printf("Usage: webview2_lab [letters of the questions, A to K, or all] [--quick]\n");
+                std::printf("Usage: webview2_lab [letters of the questions, A to L, or all] [--quick]\n");
                 return 1;
             }
         }

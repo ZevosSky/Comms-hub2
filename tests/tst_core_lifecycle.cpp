@@ -202,6 +202,7 @@ private slots:
     void goHomeAndAddressChanges();
     void landingUrlIsRecordedOncePerFreshHomeLoad();
     void landingUrlIgnoresUnsafeAndRestoredPages();
+    void aReadyMadeAppLandsAtHomeOnly();
     void aNewAddressTellsWhereItLeads();
     void theLandingBehindASignInIsFound();
     void zoomIsAppliedToTheSelectedPageOnly();
@@ -1378,6 +1379,26 @@ void LifecycleTest::landingUrlIsRecordedOncePerFreshHomeLoad()
     h.sync();
     QVERIFY(h.manager->landingUrl(u"a"_s).isEmpty());
     QVERIFY(h.manager->landingUrl(u"missing"_s).isEmpty());
+}
+
+void LifecycleTest::aReadyMadeAppLandsAtHomeOnly()
+{
+    const QUrl work(u"https://outlook.office.com/mail/"_s);
+    const QUrl moved(u"https://outlook.cloud.microsoft/mail/"_s);
+    const QUrl company(u"https://login.company.example/adfs/ls/"_s);
+    Harness direct({ makeService(u"a"_s, work) });
+    direct.view(u"a"_s)->reportCommit(moved);
+    QCOMPARE(direct.manager->landingUrl(u"a"_s), moved);
+
+    // By way of the company's sign-in page, which gets nothing for being there first.
+    Harness h({ makeService(u"a"_s, work) });
+    h.view(u"a"_s)->reportCommit(company);
+    QCOMPARE(h.manager->landingUrl(u"a"_s), QUrl());
+
+    // An app nobody knows about has only its landing to go by.
+    Harness stranger({ makeService(u"a"_s) });
+    stranger.view(u"a"_s)->reportCommit(company);
+    QCOMPARE(stranger.manager->landingUrl(u"a"_s), company);
 }
 
 void LifecycleTest::landingUrlIgnoresUnsafeAndRestoredPages()

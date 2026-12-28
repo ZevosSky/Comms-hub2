@@ -4,6 +4,8 @@
  */
 #include "core/UrlPolicy.h"
 
+#include "core/Catalog.h"
+
 #include <QNetworkCookie>
 #include <QNetworkCookieJar>
 #include <QRegularExpression>
@@ -266,27 +268,35 @@ bool sameSite(const QUrl& a, const QUrl& b)
 
 QList<QUrl> siteAliases(const Service& service)
 {
-    // A custom app never borrows a built-in's sites, whatever id it was given.
-    if (!service.builtIn) { return {}; }
-    // The default address comes first, so the app keeps its own site when the user changed the address.
-    const auto web = [](const QString& address) { return QUrl(address, QUrl::StrictMode); };
-    if (service.id == "gmail"_L1) { return { web(u"https://mail.google.com/"_s) }; }
-    if (service.id == "calendar"_L1) { return { web(u"https://calendar.google.com/"_s) }; }
-    if (service.id == "tasks"_L1) { return { web(u"https://tasks.google.com/"_s) }; }
-    if (service.id == "discord"_L1) { return { web(u"https://discord.com/"_s) }; }
-    if (service.id == "messenger"_L1) { return { web(u"https://www.facebook.com/"_s), web(u"https://www.messenger.com/"_s) }; }
-    if (service.id == "slack"_L1) { return { web(u"https://app.slack.com/"_s) }; }
-    if (service.id == "teams"_L1)
+    // A built-in app's default address is among them, so it keeps its own site when the user has changed the address.
+    QList<QUrl> aliases;
+    if (const catalog::App* const app = catalog::rowOf(service))
     {
-        return { web(u"https://teams.microsoft.com/"_s), web(u"https://teams.cloud.microsoft/"_s), web(u"https://teams.live.com/"_s) };
+        for (const QLatin1StringView origin : app->sisters) { aliases.append(QUrl(origin + u'/', QUrl::StrictMode)); }
     }
-    return {};
+    return aliases;
+}
+
+bool isLanding(const QUrl& address, const Service& service)
+{
+    if (!isWeb(address) || isSignInPage(address, service)) { return false; }
+    if (service.url.scheme() == "https"_L1 && address.scheme() != "https"_L1) { return false; }
+    // Where a ready-made app lives is known. A company's sign-in page must not become its own site and get what that gets.
+    const catalog::App* const app = service.builtIn ? nullptr : catalog::forAddress(service.url);
+    return !app || catalog::isHome(address, *app);
 }
 
 bool isOwned(const QUrl& url, const Service& service, const QUrl& landing)
 {
-    if (sameSite(url, service.url) || sameSite(url, landing)) { return true; }
-    return std::ranges::any_of(siteAliases(service), [&](const QUrl& alias) { return sameSite(url, alias); });
+    if (sameSite(url, service.url)) { return true; }
+    // On "cloud.microsoft" there is more than one product, strangers' forms among them. So an app of the user's own has only
+    // the very places its row names.
+    const bool exact = !service.builtIn && catalog::forAddress(service.url);
+    const auto isThere = [&, origin = originOf(url)](const QUrl& place)
+    {
+        return exact ? !origin.isEmpty() && origin == originOf(place) : sameSite(url, place);
+    };
+    return isThere(landing) || std::ranges::any_of(siteAliases(service), isThere);
 }
 
 bool isIdentityProvider(const QUrl& url)
@@ -301,34 +311,8 @@ bool isSignInPage(const QUrl& url, const Service& service)
     if (!isWeb(url) || url.scheme() != "https"_L1) { return false; }
     // An app that is itself on a provider's address (a custom app for the account page) is at home there.
     if (isIdentityProvider(url)) { return originOf(url) != originOf(service.url); }
-    if (!service.builtIn) { return false; }
-
-    const QString host = url.host().toLower();
-    const QString path = url.path();
-    // Whole path segments: a channel or a person may well be called "login-help".
-    const auto under = [&](QLatin1StringView folder)
-    {
-        return path == folder || (path.startsWith(folder) && path.at(folder.size()) == u'/');
-    };
-    if (service.id == "gmail"_L1 || service.id == "calendar"_L1 || service.id == "tasks"_L1)
-    {
-        return host == "workspace.google.com"_L1; // Google sends signed-out visitors to the product's own pages.
-    }
-    if (service.id == "discord"_L1)
-    {
-        return host == "discord.com"_L1 && (under("/login"_L1) || under("/register"_L1));
-    }
-    if (service.id == "messenger"_L1)
-    {
-        const bool facebook = host == "www.facebook.com"_L1 || host == "facebook.com"_L1 || host == "www.messenger.com"_L1;
-        return facebook && (under("/login"_L1) || under("/login.php"_L1) || under("/checkpoint"_L1));
-    }
-    if (service.id == "slack"_L1)
-    {
-        const bool slack = host == "slack.com"_L1 || host == "app.slack.com"_L1;
-        return slack && (under("/signin"_L1) || under("/workspace-signin"_L1) || under("/get-started"_L1));
-    }
-    return false; // Teams signs in at login.microsoftonline.com.
+    const catalog::App* const app = catalog::rowOf(service);
+    return app && catalog::isAt(url, app->signIn);
 }
 
 WindowDecision decideNewWindow(const QUrl& target, const QUrl& opener, const Service& service)
@@ -336,7 +320,9 @@ WindowDecision decideNewWindow(const QUrl& target, const QUrl& opener, const Ser
     // window.open() with no address: the opener fills the window in itself (Gmail's pop-out compose).
     if (target.isEmpty() || target == QUrl(u"about:blank"_s)) { return WindowDecision::Popup; }
     const QString origin = originOf(target);
-    if (!origin.isEmpty() && (origin == originOf(service.url) || origin == originOf(opener) || isIdentityProvider(target)))
+    const catalog::App* const app = catalog::rowOf(service);
+    const bool isListed = app && std::ranges::any_of(app->windows, [&](QLatin1StringView window) { return origin == window; });
+    if (!origin.isEmpty() && (origin == originOf(service.url) || origin == originOf(opener) || isIdentityProvider(target) || isListed))
     {
         return WindowDecision::Popup;
     }

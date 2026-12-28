@@ -500,10 +500,7 @@ struct ServiceManager::Private
         if (url::isWeb(address))
         {
             // Nothing had run in this view before, so only the server can have redirected the home address.
-            const bool downgraded = entry.service.url.scheme() == u"https"_s && address.scheme() != u"https"_s;
-            // A sign-in provider is not the app's own site just because nobody is signed in.
-            const bool foreign = url::isSignInPage(address, entry.service);
-            if (entry.landingOpen && !downgraded && !foreign) { entry.landing = address; }
+            if (entry.landingOpen && url::isLanding(address, entry.service)) { entry.landing = address; }
             entry.landingOpen = false;
             addressChanged(entry, address);
             // An engine's own blank or error page is no sign that the app is back, and there is nothing in it to reload.

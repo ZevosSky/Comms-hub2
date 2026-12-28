@@ -5,6 +5,7 @@
 #include "ui/Words.h"
 
 #include "core/Badges.h"
+#include "core/Catalog.h"
 #include "ui/Format.h"
 
 namespace hub::words
@@ -228,5 +229,36 @@ QString noTest(const QString& name, bool offForAll)
     return offForAll ? QStringLiteral("No test alert: pop-up alerts are off for all apps.")
                      : about(QStringLiteral("No test alert: pop-up alerts are off for "), name, QStringLiteral("."));
 }
+
+QString fullName(const catalog::App& app)
+{
+    return app.key == QLatin1StringView("outlook-work") ? app.name + QStringLiteral(" or school") : app.name;
+}
+
+QString advice(const QUrl& address)
+{
+    const catalog::App* app = catalog::forAddress(address);
+    if (!app) { return {}; }
+    const auto is = [app](const char* key) { return app->key == QLatin1StringView(key); };
+    if (is("outlook")) { return QStringLiteral("Answer Yes to “Stay signed in?”. Outlook gives no unread count here, and its alerts may not arrive."); }
+    if (is("outlook-work")) { return QStringLiteral("Answer Yes to “Stay signed in?”. It gives no unread count here, and its alerts may not arrive."); }
+    if (is("yahoo") || is("aol")) { return QStringLiteral("For alerts, turn them on in its own settings, under Notifications."); }
+    if (is("icloud")) { return QStringLiteral("Tick “Keep me signed in”, or it soon asks again. It gives no unread count here, and its alerts may not arrive."); }
+    if (is("proton")) { return QStringLiteral("Tick “Keep me signed in”, or it asks again after a sleep."); }
+    if (is("fastmail")) { return QStringLiteral("Tick “Keep me logged in”, or it asks again after a sleep."); }
+    if (!is("gmx") && !is("webde")) { return {}; }
+    const QString silent = QStringLiteral("It gives no unread count and no alerts here.");
+    const bool other = is("gmx") && address.host() != QStringLiteral("www.gmx.com");
+    return other ? silent + QStringLiteral(" For a gmx.com mailbox, change the address to www.gmx.com.") : silent;
+}
+
+QString alreadyThere(const QString& name)
+{
+    return about(about(QStringLiteral("You already have "), name, QStringLiteral(". This one gets a sign-in of its own. A name like “")),
+                 name, QStringLiteral(" work” tells them apart."));
+}
+
+QString notReadyMade() { return QStringLiteral("Nothing ready-made by that name. Type its web address instead."); }
+QString noMailbox(const QString& domain) { return about(QStringLiteral("Nothing ready-made for "), domain, QStringLiteral(". Type the address of its web mail.")); }
 
 } // namespace hub::words

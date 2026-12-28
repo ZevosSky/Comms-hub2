@@ -9,6 +9,8 @@
 
 #include "ui/HubUi.h"
 
+namespace hub::catalog { struct App; }
+
 namespace hub::words
 {
 
@@ -44,5 +46,13 @@ QString isBack(const QString& name);
 QString dataLeft(const QString& name);                    ///< Its profile is to be deleted, and something of it could not be.
 QString sentTest(const QString& name);
 QString noTest(const QString& name, bool offForAll);
+
+// About adding an app.
+QString fullName(const catalog::App& app);                ///< Where one cannot see what stands beside it: "Outlook for work or school".
+/** What to know before one signs in to a ready-made app, below its address. Empty for most. */
+QString advice(const QUrl& address);
+QString alreadyThere(const QString& name);                ///< The name is taken, so this one has a number.
+QString notReadyMade();
+QString noMailbox(const QString& domain);                 ///< The part of a mail address behind the "@".
 
 } // namespace hub::words

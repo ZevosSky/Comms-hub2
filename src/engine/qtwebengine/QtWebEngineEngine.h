@@ -26,7 +26,7 @@ class QtWebEngineEngine final : public Engine
     Q_PROPERTY(QString drawing READ drawing)
 
 public:
-    QtWebEngineEngine(const QString& profileRoot, const QString& guestScript, bool goesOn);
+    QtWebEngineEngine(EngineOptions options, const QString& guestScript);
     ~QtWebEngineEngine() override;
 
     QString description() const override;
@@ -50,6 +50,7 @@ private:
     };
     using Done = std::function<void(bool)>;
 
+    QString folderOf(const QString& id) const;
     std::shared_ptr<ProfileHost> hostFor(const QString& id);
     void letGo(const QString& id);
     void pageGone(const QString& id);
@@ -59,9 +60,8 @@ private:
     void emptyTrash();
     void waitForPages();
 
-    QString m_root;
+    const EngineOptions m_options;                ///< Its profileRoot is an absolute path.
     QString m_guestScript;
-    const bool m_goesOn;                          ///< See EngineOptions.
     std::map<QString, Slot> m_slots;              ///< Only profiles that are alive or being released.
     QSet<QString> m_seen;                         ///< Ids used since the start. Bounded by the number of apps.
     std::map<QString, std::vector<Done>> m_removals; ///< By id: data to delete once the profile is gone.

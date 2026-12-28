@@ -244,7 +244,7 @@ jobs:
       - name: Tools and Qt
         run: |
           sudo apt-get update
-          sudo apt-get install --no-install-recommends -y cmake ninja-build g++ dpkg-dev libxcb1-dev qt6-base-dev qt6-base-private-dev \
+          sudo apt-get install --no-install-recommends -y cmake ninja-build g++ dpkg-dev libxcb1-dev libwayland-dev qt6-base-dev qt6-base-private-dev \
             qt6-svg-dev qt6-webengine-dev qt6-qpa-plugins qt6-svg-plugins qt6-image-formats-plugins xvfb xauth dbus-x11 openbox
       - name: Tests, with the real engine
         run: |

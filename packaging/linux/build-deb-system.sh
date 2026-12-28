@@ -4,7 +4,7 @@
 # The better choice where it works: the engine comes with H.264 and AAC, which video calls and streams use, and gets its
 # security fixes from the distribution. The package itself is under 1 MB.
 # Needs: cmake ninja-build g++ dpkg-dev qt6-base-dev qt6-svg-dev qt6-webengine-dev. Not root.
-# With qt6-base-private-dev it makes a second, small package: the dock on Wayland desktops. That one fits only the version of
+# With qt6-base-private-dev and libwayland-dev it makes a second, small package: the dock on Wayland desktops. That one fits only the version of
 # Qt it was built with. In the same package it would hold back every update of Qt, or go with the whole program.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -41,7 +41,7 @@ if [ -e "$out/build/libdocklayer.so" ]; then
     esac
     make_dock_deb "$dock" "$out/$name-dock-wayland_${version}_${release}_amd64.deb" "$version+$release" "$dock_depends"
 else
-    echo "No package for the dock on Wayland: that needs qt6-base-private-dev and wayland-scanner." >&2
+    echo "No package for the dock on Wayland: that needs qt6-base-private-dev and libwayland-dev." >&2
 fi
 
 # Loaded at run time, so nothing in the program names them: the X11 and Wayland plug-ins, the SVG icons and WebP pictures.

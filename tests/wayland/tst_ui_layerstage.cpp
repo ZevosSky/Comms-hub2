@@ -485,6 +485,30 @@ private slots:
         QCOMPARE(dock.shell->last(tall).inset.bottom(), 1040 - tall.height());
     }
 
+    void nobodyElseMovesADialog()
+    {
+        // Qt's side of a dialog that comes up on the second screen says that it is in the corner there.
+        QVERIFY(screens::set({ Left, { u"second"_s, Right.area } }));
+        Dock dock;
+        dock.stage->setHome(ScreenWatch::idOf(*screens::named(u"second"_s)));
+        QVERIFY(dock.open());
+        QTRY_VERIFY(Right.area.contains(dock.page->geometry()));
+        Sheet sheet(dock.page.get());
+        sheet.resize(200, 100);
+        connect(&sheet, &Sheet::arriving, &sheet, [&] { sheet.move(dock.page->pos() + QPoint(24, 30)); });
+        sheet.open();
+        QTest::qWait(50);
+        const Place place = dock.shell->last(sheet);
+        QCOMPARE(place.inset.left(), dock.page->x() + 24 - 1920);
+        QCOMPARE(place.inset.top(), dock.page->y() + 30);
+        screens::movedTo(*sheet.windowHandle(), Right.area.topLeft());
+        QTest::qWait(50);
+        QCOMPARE(dock.shell->last(sheet).inset, place.inset);
+        QCOMPARE(sheet.pos(), dock.page->pos() + QPoint(24, 30)); // Its menus open beside it.
+        sheet.move(dock.page->pos() + QPoint(24, 10));      // The dialog itself, because it has grown.
+        QTRY_COMPARE(dock.shell->last(sheet).inset.top(), dock.page->y() + 10);
+    }
+
     void aDialogFollowsThePageWithoutAnAnswer()
     {
         // A dialog that is hidden gives its answer, and a page's question waits for it in exec().
@@ -579,6 +603,36 @@ private slots:
         QVERIFY(dock.shell->keysOf(*dock.page).count(Keys::OnClick) == 0);
         QCOMPARE(dock.shell->keysOf(sheet).last(), Keys::OnClick);
         QVERIFY(dock.shell->keysOf(sheet).contains(Keys::Never)); // KWin listens only to a change.
+    }
+
+    void aQuestionComesBackInFrontOfAPressedPage()
+    {
+        // KWin and Wayfire have put the page in front of it by then.
+        Dock dock(true);
+        QVERIFY(dock.open());
+        QVERIFY(dock.shell->pressed);
+        dock.shell->pressed(dock.page->windowHandle());     // Without a question a press is none of the stage's business.
+        Sheet sheet(dock.page.get());
+        sheet.open();
+        QTest::qWait(50);
+        QVERIFY(dock.shell->again.isEmpty());
+        dock.shell->told.clear();
+        dock.shell->pressed(sheet.windowHandle());
+        dock.shell->pressed(dock.strip->windowHandle());
+        QTest::qWait(50);
+        QVERIFY(dock.shell->again.isEmpty());
+        dock.shell->pressed(dock.page->windowHandle());
+        QTRY_COMPARE(dock.shell->again, QList<const QWindow*> { sheet.windowHandle() });
+        QCOMPARE(dock.shell->keysOf(sheet).last(), Keys::OnClick); // The user is here.
+        QVERIFY(dock.shell->keysOf(*dock.page).isEmpty());
+        QVERIFY(sheet.isVisible());
+
+        sheet.hide();
+        QDialog tool(dock.page.get());                      // One that lets the page be used may be behind it.
+        tool.show();
+        dock.shell->pressed(dock.page->windowHandle());
+        QTest::qWait(50);
+        QCOMPARE(dock.shell->again.size(), 1);
     }
 
     void nothingIsPaintedBeforeTheDesktopAgrees()

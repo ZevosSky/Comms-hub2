@@ -450,6 +450,7 @@ void RowPanel::arrange(bool slides)
     }
     else if (moves) { scrollTo(scrolled + anchor(before)); }
     const int shift = scrollPosition() - scrolled;
+    const Colours& colours = theme::colours();
 
     for (auto place = m_places.begin(); place != m_places.end(); ++place)
     {
@@ -460,8 +461,10 @@ void RowPanel::arrange(bool slides)
         if (!moves) { continue; }
         // From where it is now, which may be in the middle of a movement.
         place->off = old->to.topLeft() + (QPointF(old->off) * rest).toPoint() + QPoint(0, shift) - place->to.topLeft();
-        const bool travels = place->ground && place->group != old->group && std::abs(place->off.y()) > Travel;
-        place->groundBefore = travels ? old->ground : nullptr;
+        const bool travels = place->ground && old->ground && place->group != old->group && std::abs(place->off.y()) > Travel;
+        // One that is on its way already goes on from the colour it has by now, or it would keep that.
+        if (old->groundBefore.isValid()) { place->groundBefore = theme::mix(old->groundBefore, colours.*(old->ground), 1 - rest); }
+        else { place->groundBefore = travels ? colours.*(old->ground) : QColor(); }
         if (travels) { place.key()->raise(); }
     }
     for (Shape& shape : m_shapes)
@@ -497,9 +500,9 @@ void RowPanel::place()
     for (auto entry = m_places.begin(); entry != m_places.end(); ++entry)
     {
         entry.key()->setGeometry(entry->to.translated((QPointF(entry->off) * (1 - share)).toPoint() + onTheWay(entry.key())));
-        if (!entry->groundBefore) { continue; }
-        static_cast<PanelRow*>(entry.key())->setGround(share < 1 ? theme::mix(colours.*(entry->groundBefore), colours.*(entry->ground), share) : QColor());
-        if (share >= 1) { entry->groundBefore = nullptr; }
+        if (!entry->groundBefore.isValid()) { continue; }
+        static_cast<PanelRow*>(entry.key())->setGround(share < 1 ? theme::mix(entry->groundBefore, colours.*(entry->ground), share) : QColor());
+        if (share >= 1) { entry->groundBefore = QColor(); }
     }
     watchName();
 }

@@ -46,6 +46,7 @@ public:
         : DockStage(screens), m_shell(std::move(shell)), m_keysAtOnce(m_shell->givesKeysAtOnce())
     {
         m_shell->dismissed = [this](const QWindow* window) { dismissed(window); };
+        m_shell->pressed = [this](const QWindow* window) { questionsFirst(window); };
         // Before Qt moves them to another screen, which this kind of window cannot do while it is shown.
         connect(&screens, &ScreenWatch::leaving, this, [this](const QScreen* gone)
         {
@@ -151,7 +152,7 @@ protected:
         QWidget* const over = window.parentWidget() ? window.parentWidget()->window() : nullptr;
         if (!m_shown.contains(keysWindow()) || !(m_shown.contains(over) || dialogOf(over))) { return; } // One of the full window.
         m_dialogs.removeIf([&](const Dialog& one) { return !one.window || one.window == &window; });
-        m_dialogs.append({ .window = &window, .fromPage = {}, .keys = firstKeys() });
+        m_dialogs.append({ .window = &window, .fromPage = window.pos() - keysWindow()->pos(), .keys = firstKeys() });
         window.windowHandle()->installEventFilter(this);
         m_unasked = false;                                  // When it closes, the desktop may choose the page by itself.
         placeDialog(m_dialogs.last());
@@ -216,6 +217,9 @@ protected:
             break;
         case QEvent::Resize:
         case QEvent::Move:
+            // Its own doing. What comes from Qt's side of the window is a guess: a dialog on another screen than the first one
+            // is said to be in the corner there (seen with Qt 6.10.2), and nothing but the program can move it.
+            if (window && dialog && !event->spontaneous() && keys) { dialog->fromPage = window->pos() - keys->pos(); }
             // A dialog that grows would grow upwards from the dock's corner, and the page may move only now, see apply().
             if (window && (dialog || m_shown.contains(window))) { QMetaObject::invokeMethod(this, &LayerStage::refresh, Qt::QueuedConnection); }
             break;
@@ -314,14 +318,15 @@ private:
     {
         const auto over = m_shown.constFind(keysWindow());
         if (over == m_shown.constEnd() || !dialog.window->windowHandle()) { return; }
-        dialog.fromPage = dialog.window->pos() - over.key()->pos();
+        const QPoint wanted = over.key()->pos() + dialog.fromPage; // Where in the page is the theme's choice.
         const QRect area = freeArea(*over->screen);
         // Qt knows the whole screen only, so it may have put it under a panel.
         const QSize size = dialog.window->size();
         const QPoint last(area.x() + area.width() - size.width(), area.y() + area.height() - size.height());
-        const QPoint at(std::max(area.x(), std::min(dialog.window->x(), last.x())), std::max(area.y(), std::min(dialog.window->y(), last.y())));
+        const QPoint at(std::max(area.x(), std::min(wanted.x(), last.x())), std::max(area.y(), std::min(wanted.y(), last.y())));
         const QMargins inset(at.x() - area.x(), at.y() - area.y(), last.x() - at.x(), last.y() - at.y());
         m_shell->place(*dialog.window->windowHandle(), { .screen = over->place.screen, .corner = over->place.corner, .inset = inset, .keys = dialog.keys, .layer = over->place.layer });
+        if (dialog.window->pos() != wanted) { dialog.window->move(wanted); } // Qt measures menus from there.
     }
 
     /** The page was put up anew, perhaps on another screen, and is above its dialog now. */
@@ -332,7 +337,6 @@ private:
         if (over == m_shown.constEnd() || !window.windowHandle()) { return; }
         dialog.lost = false;
         dialog.keys = firstKeys();
-        window.move(over.key()->pos() + dialog.fromPage);   // Where in the page is the theme's choice, or the user's.
         placeDialog(dialog);
         m_shell->putUpAgain(*window.windowHandle());
     }
@@ -349,6 +353,25 @@ private:
         // Not every desktop gives the keyboard back to the page. Only if the user was here at all.
         if (!handle || qGuiApp->focusWindow() != handle) { return; }
         QTimer::singleShot(0, this, [this] { if (QWidget* page = keysWindow()) { giveKeys(*page, 0); } });
+    }
+
+    /** KWin and Wayfire put a window that is clicked in front of the others, also the page while a question above it waits for
+     *  an answer. Nobody would see then why nothing works any more. */
+    void questionsFirst(const QWindow* pressed)
+    {
+        const auto isBehind = [this, pressed]
+        {
+            const QWidget* const page = keysWindow();
+            return page && page->windowHandle() == pressed && m_shown.contains(const_cast<QWidget*>(page)) && !m_dialogs.isEmpty() && qGuiApp->modalWindow();
+        };
+        if (!isBehind()) { return; }
+        // Later: this is in the middle of the event.
+        QMetaObject::invokeMethod(this, [this, isBehind]
+        {
+            if (!isBehind()) { return; }
+            for (const Dialog& each : QList(m_dialogs)) { if (Dialog* const one = each.window ? dialogOf(each.window) : nullptr) { raiseDialog(*one); } }
+            if (QWidget* const page = keysWindow()) { giveKeys(*page, 0); } // The topmost question gets them.
+        }, Qt::QueuedConnection);
     }
 
     void dismissed(const QWindow* window)

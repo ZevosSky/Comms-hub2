@@ -2191,7 +2191,7 @@ private slots:
     void backgroundPageShowsNoMessageBox()
     {
         QFETCH(const int, how);
-        m_site->page(u"/later"_s, "<title>0</title><script>setTimeout(() => { alert('hello'); document.title = 'c:' + confirm('sure?'); }, 300)</script>");
+        m_site->page(u"/later"_s, "<title>0</title><script>setTimeout(() => { alert('hello'); document.title = 'c:' + confirm('sure?'); }, 800)</script>");
         Shown view(makeView());
         LOAD(view, m_site->url(u"/later"_s));
         if (how == 0) { view->widget()->setParent(nullptr); }  // As the app does it.
@@ -2200,9 +2200,17 @@ private slots:
         EXPECT_TITLE(view, u"c:false"_s); // Blocks here if a box opens: nobody would close it.
     }
 
+    void viewCanGoWhileItsMessageBoxIsOpen_data()
+    {
+        QTest::addColumn<QByteArray>("script");
+        QTest::newRow("while it loads") << QByteArray("alert('hello');");
+        QTest::newRow("later") << QByteArray("onload = () => setTimeout(() => { alert('hello'); }, 200);");
+    }
+
     void viewCanGoWhileItsMessageBoxIsOpen()
     {
-        m_site->page(u"/alert"_s, "<title>0</title><script>setTimeout(() => { alert('hello'); }, 50)</script>");
+        QFETCH(const QByteArray, script);
+        m_site->page(u"/alert"_s, "<title>0</title><script>" + script + "</script>");
         auto view = std::make_unique<Shown>(makeView());
         bool gone = false;
         QTimer killer;
@@ -2211,8 +2219,8 @@ private slots:
             if (view && QApplication::activeModalWidget()) { view.reset(); gone = true; }
         });
         killer.start(20);
-        LOAD(*view, m_site->url(u"/alert"_s));
-        QTRY_VERIFY(gone);
+        (*view)->load(m_site->url(u"/alert"_s));             // Nothing says "loaded" any more when the view goes first.
+        QTRY_VERIFY_WITH_TIMEOUT(gone, LoadMs);
         QTRY_VERIFY(!QApplication::activeModalWidget());
     }
 
@@ -2759,7 +2767,8 @@ private slots:
         const QByteArray tries = "<p id=t>taken</p><script>let n = 0; setInterval(() => { getSelection().selectAllChildren(t); document.execCommand('copy'); if (++n % 10 === 0 || document.hidden) { fetch('/tried'); } }, 20)</script>";
         m_site->page(u"/frame"_s, tries);
         const QByteArray frame = "<iframe style='height:50px' src='http://localhost:{port}/frame'></iframe>";
-        m_site->page(u"/first"_s, "<title>first</title><a id=here href='#here'>x</a><a id=on href='/next'>x</a>" + frame + InputProbe);
+        m_site->answer(u"/file"_s, "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=a.bin\r\n", "contents");
+        m_site->page(u"/first"_s, "<title>first</title><a id=here href='#here'>x</a><a id=file href='/file'>x</a><a id=on href='/next'>x</a>" + frame + InputProbe);
         m_site->page(u"/next"_s, "<title>next</title>" + frame + tries);
         m_site->delay(u"/next"_s, 1000);
         int tried = 0;
@@ -2795,6 +2804,13 @@ private slots:
         QWebEnginePage* const page = view.window.findChild<QWebEngineView*>()->page();
         page->runJavaScript(u"here.click()"_s);
         QTRY_COMPARE(view->url().fragment(), u"here"_s);
+        press();
+        QVERIFY(isTaken());
+
+        // Nor is a file.
+        page->runJavaScript(u"file.click()"_s);
+        QTRY_COMPARE(m_delegate.downloads.size(), 1);
+        QTest::qWait(300);
         press();
         QVERIFY(isTaken());
 
@@ -3284,13 +3300,17 @@ private slots:
         LOAD(stays, m_site->url(u"/hello"_s));
         qApp->installEventFilter(&interrupter);
         std::unique_ptr<Shown> view;
-        m_site->onRequest = [&](const QString& path) { if (path == u"/file"_s) { interrupter.act = [&] { view.reset(); }; } };
+        bool asked = false;
+        m_site->onRequest = [&](const QString& path) { if (path == u"/file"_s) { asked = true; interrupter.act = [&] { view.reset(); }; } };
         for (int round = 0; round < 24; ++round)
         {
+            asked = false;
             view = std::make_unique<Shown>(makeView(u"download-gap"_s));
             interrupter.left = round % 8;
             view->view->load(m_site->url(u"/file"_s));
-            runLoop(150); // qWait() would not do: it destroys objects that wait for that ahead of the calls before them.
+            // qWait() would not do: it destroys objects that wait for that ahead of the calls before them.
+            for (int wait = 0; !asked && wait < 100; ++wait) { runLoop(20); } // On a busy computer.
+            runLoop(150);
             interrupter.act = nullptr;
             view.reset();
         }

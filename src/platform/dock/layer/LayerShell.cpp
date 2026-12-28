@@ -18,6 +18,7 @@
 #include <QGuiApplication>
 #include <QHash>
 #include <QPlatformSurfaceEvent>
+#include <qpa/qwindowsysteminterface_p.h>
 
 #include <algorithm>
 #include <any>
@@ -176,10 +177,36 @@ const zwlr_layer_surface_v1_listener RoomQuestion::Listener = {
     .closed = [](void* data, zwlr_layer_surface_v1*) { static_cast<RoomQuestion*>(data)->done({}); },
 };
 
+/** Sees what comes from the desktop before Qt looks for somebody who may have it. */
+class PressWatch final : public QWindowSystemEventHandler
+{
+public:
+    explicit PressWatch(const Shell& shell) : m_shell(shell) { QWindowSystemInterfacePrivate::installWindowSystemEventHandler(this); }
+
+    bool sendEvent(QWindowSystemInterfacePrivate::WindowSystemEvent* event) override
+    {
+        if (event->type == QWindowSystemInterfacePrivate::Mouse || event->type == QWindowSystemInterfacePrivate::Touch)
+        {
+            const auto* const user = static_cast<QWindowSystemInterfacePrivate::UserEvent*>(event);
+            const bool isPress = event->type == QWindowSystemInterfacePrivate::Mouse
+                ? static_cast<QWindowSystemInterfacePrivate::MouseEvent*>(event)->buttonType == QEvent::MouseButtonPress
+                : static_cast<QWindowSystemInterfacePrivate::TouchEvent*>(event)->touchType == QEvent::TouchBegin;
+            if (isPress && user->window && m_shell.pressed) { m_shell.pressed(user->window); }
+        }
+        return QWindowSystemEventHandler::sendEvent(event);
+    }
+
+private:
+    const Shell& m_shell;
+};
+
 class ShellImpl final : public QWaylandClientExtension, public QtWaylandClient::QWaylandShellIntegration, public Shell
 {
 public:
-    ShellImpl() : QWaylandClientExtension(KnownVersion) { QWaylandClientExtension::initialize(); }
+    ShellImpl() : QWaylandClientExtension(KnownVersion)
+    {
+        QWaylandClientExtension::initialize();
+    }
     ~ShellImpl() override
     {
         // Qt asks a window's shell whenever the window is shown, so none may keep this one.
@@ -285,6 +312,7 @@ private:
 
     zwlr_layer_shell_v1* m_object = nullptr;
     QHash<QWindow*, Place> m_places;                        ///< Of every window that place() was called for.
+    const PressWatch m_presses{ *this };
 };
 
 LayerSurface::LayerSurface(ShellImpl& shell, zwlr_layer_shell_v1* object, QWaylandWindow* window, const Place& place)

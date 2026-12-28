@@ -176,8 +176,10 @@ Its limits:
 - So far no real Windows PC and no real second monitor has been tried: the desktops above ran in a lab with virtual
   screens, Windows as Wine only. Hyprland, niri and COSMIC should work as Sway does, but have not been tried.
 - i3 cannot show the dock above a film.
-- With Sway, labwc and Wayfire you have to click into the page again after a dialog has closed, and sometimes into a
-  dialog before you can type there. A dock that you called above a film there can stay until you fold it.
+- With GNOME, Sway, labwc and Wayfire you have to click into the page again after a dialog or the page's own full screen has
+  closed, and with the last three sometimes into a dialog before you can type there. A dock that you called above a film
+  there can stay until the film ends or you fold it.
+- After you have pulled or folded the dock on i3 you may have to click into the other program again.
 - With GNOME on Wayland, the full window goes on through XWayland after dock mode, until the next start.
 
 ## Day to day
@@ -333,7 +335,7 @@ pages go first, then their profiles, the engine and the program.
 | `src/core` | Rules without windows or an engine: settings, links, badges, shortcuts, sleeping |
 | `src/boxes` | Questions and messages, wherever they come from. The style sheet of the theme gives them their look |
 | `src/platform` | What the desktop is asked about screens and windows; in `dock`, one file for each way to place the dock |
-| `src/platform/dock/layer` | The module for the dock on Wayland, with the two protocols it speaks |
+| `src/platform/dock/layer` | The module for the dock on Wayland, with the protocols it speaks |
 | `src/engine` | The interface to a browser engine, and its versions for WebView2 and Qt WebEngine |
 | `src/ui` | What is shown (the models), how it looks (`Theme`, `themes`), and the widgets by place |
 | `src/app` | The program: connects the three, and the desktop (tray, notifications, login item, updates) |

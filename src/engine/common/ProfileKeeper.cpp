@@ -577,7 +577,7 @@ void ProfileKeeper::ready(const QString& name)
     Opening& opening = *profile.opening;
     const bool isWanted = !profile.wishes.empty() && profile.wishes.front().wish.browser == opening.browser;
     const bool isShared = hasPage(name, opening.browser);
-    if (isWanted && opening.isForgotten && !isShared && opening.renewals < MaxTries && opening.waited < RetryUntilMs)
+    if (isWanted && opening.isForgotten && !isShared && opening.renewals < MaxRenewals && opening.waited < RetryUntilMs)
     {
         ++opening.renewals;
         beginAgain(name, UnusedMs);

@@ -612,7 +612,9 @@ private:
             if (life.hasFile)
             {
                 write(life);
-                profile.erased = m_serial;
+                // A browser that still makes a page from before may write what it has once more. Nobody can take that page back.
+                const bool isAlone = std::ranges::all_of(profile.requests, [&life](const auto& one) { return !one->life || one->life.get() == &life; });
+                if (isAlone) { profile.erased = m_serial; }
             }
             profile.isMarkKnown = false;
             m_keeper->emptied(profile.name);
@@ -772,7 +774,8 @@ private:
         const bool isAskedBefore = std::ranges::any_of(profile.requests, [&](const auto& one) { return one->browser == app.browser; });
         const bool isInUse = isHeld(profile, m_now) || std::ranges::any_of(profile.lives, [this](const auto& life) { return hasPage(*life); });
         const bool mayAsk = profile.gate >= ProfileKeeper::GateMs - GateSlackMs || profile.waited >= ProfileKeeper::RetryUntilMs - GateSlackMs;
-        profile.mayBeRefused = isInUse || !profile.requests.empty();
+        const bool isUnheard = std::ranges::any_of(m_ended, [this](int browser) { return !m_heardOf.contains(browser); });
+        profile.mayBeRefused = isInUse || isUnheard || !profile.requests.empty() || profile.scannerIsFirst >= 0;
         if (!isShared && !isAskedBefore && !m_ended.contains(app.browser) && !m_isBarred && isInUse && !mayAsk)
         {
             fault(u"a page is asked for while somebody has the file"_s, u"after %1 ms"_s.arg(profile.gate));
@@ -839,7 +842,11 @@ private:
         }
         if (life != asked || !request->holds) { ++life->pages; }
         // One that comes late, or in the place of a late one, is one more try without the pause before it.
-        if (request->isReplaced || m_awake - request->askedAt >= ProfileKeeper::GiveUpMs) { profile.missedSince -= TriesTakeMs; }
+        if (request->isReplaced || m_awake - request->askedAt >= ProfileKeeper::GiveUpMs)
+        {
+            profile.missedSince -= TriesTakeMs;
+            life->mayBeUnmarked = true;                     // Whoever gets it did not look at the file for it.
+        }
         const auto page = std::make_shared<Page>(*this, life);
         page->isMarkKnown = profile.isMarkKnown;
         life->isMarkKnown = life->isMarkKnown || profile.isMarkKnown;
@@ -1191,16 +1198,16 @@ private:
         if (isEraser) { return; }
         if (!life.isHelpless && !life.isUsed && !page.wasMarked && !life.isMarked) { fault(u"our cookie is not set"_s); }
         if (life.hasFile && life.lasting > 0 && life.lasting <= profile.erased) { fault(u"an erased sign-in comes back"_s); }
-        if (profile.wasLate) { profile.forgotten = 0; }     // Edge may also give it back only after this.
         const bool hasForgotten = std::ranges::any_of(life.session, [&profile](const auto& one) { return one.second <= profile.forgotten; });
         if (hasForgotten)
         {
             // Another app may have gone on with it all the time, or a page that is still being made. Nobody can take that one back.
             const bool isKept = std::ranges::any_of(profile.requests, [&life](const auto& one) { return one->holds && one->life.get() == &life; });
-            if (!hasApp(life, page) && !isKept) { fault(u"a forgotten session goes on"_s); }
+            if (!hasApp(life, page) && !isKept && !profile.wasLate) { fault(u"a forgotten session goes on"_s); }
             profile.forgotten = 0;
             return;
         }
+        if (profile.wasLate) { profile.forgotten = 0; }     // Edge may also give it back only after this.
         const bool isMixed = std::ranges::any_of(profile.lives, [&](const auto& other) { return other.get() != &life && !other->isOver; });
         // Two browsers had a session of their own each. That stays so for as long as the pages of one of them go on.
         const bool goesOn = life.isUsed && profile.isMixed;

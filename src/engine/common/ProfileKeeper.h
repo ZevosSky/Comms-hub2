@@ -111,6 +111,7 @@ public:
     static constexpr qint64 GateMs = 10'000;                ///< Somebody else may keep the file for hours. The knock then decides.
     static constexpr int KnockMs = 10'000;                  ///< Edge has read the whole file before it answers. A slow computer took three seconds.
     static constexpr int MaxTries = 3;                      ///< After the first.
+    static constexpr int MaxRenewals = 5;                   ///< Of a page that has a session nobody may go on with.
     static constexpr qint64 RetryUntilMs = 20'000;          ///< At the gate and for the knock, in all. No new try after that.
     static constexpr int GiveUpMs = 10'000;                 ///< For a page that Edge does not make, once whoever asked for it has gone.
     static constexpr int RestoreMs = 5'000;

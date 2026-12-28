@@ -33,6 +33,8 @@ include(CheckPIESupported)
 check_pie_supported()
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
+include(src/update/Module.cmake OPTIONAL)
+
 add_library(hub_options INTERFACE)
 target_include_directories(hub_options INTERFACE src)
 target_compile_definitions(hub_options INTERFACE
@@ -227,7 +229,7 @@ if(BUILD_TESTING AND TARGET Qt6::Test)
         if(COMMSHUB_QPA_HEADERS)
             target_include_directories(${name} SYSTEM PRIVATE ${COMMSHUB_QPA_HEADERS})
         endif()
-        # tst_core_* needs only hub_core, tst_ui_* the widgets, tst_app_* everything.
+        # tst_core_* needs only hub_core, tst_update_* hub_update, tst_ui_* the widgets, tst_app_* everything.
         if(name MATCHES "^tst_app_")
             target_link_libraries(${name} PRIVATE hub_app Qt6::Test)
         elseif(name MATCHES "^tst_engine_")
@@ -240,6 +242,8 @@ if(BUILD_TESTING AND TARGET Qt6::Test)
             endif()
         elseif(name MATCHES "^tst_ui_")
             target_link_libraries(${name} PRIVATE hub_ui hub_xcb Qt6::Test)
+        elseif(name MATCHES "^tst_update_")
+            target_link_libraries(${name} PRIVATE hub_update Qt6::Test)
         else()
             target_link_libraries(${name} PRIVATE hub_core Qt6::Test)
         endif()

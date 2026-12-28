@@ -92,6 +92,14 @@ private:
     ~EnvironmentOptions() override = default;
 };
 
+/** Since the start of Windows, without standby. */
+qint64 awakeMs()
+{
+    ULONGLONG ticks = 0;
+    QueryUnbiasedInterruptTime(&ticks);
+    return static_cast<qint64>(ticks / 10'000);
+}
+
 template <class Function>
 Function entryPoint(HMODULE module, const char* name)
 {
@@ -159,6 +167,10 @@ QString describeError(HRESULT result)
         return u"The Microsoft Edge WebView2 Runtime was removed or updated while Comms Hub was running. Restart "
                "Comms Hub."_s;
     }
+    if (result == HRESULT_FROM_WIN32(ERROR_SHARING_VIOLATION))
+    {
+        return u"Another program is using this app's sign-in data, such as a backup or a virus scanner. Comms Hub keeps trying."_s;
+    }
     if (result == HRESULT_FROM_WIN32(ERROR_DISK_FULL)) { return u"The disk is full."_s; }
     if (result == E_ACCESSDENIED) { return u"Windows denied access to the folder that holds the browser data."_s; }
     return u"The Microsoft Edge WebView2 Runtime could not start (error 0x%1)."_s.arg(
@@ -174,10 +186,9 @@ Runtime::Runtime(LoaderApi loader, QString userDataFolder)
     m_leaveTimeout.setSingleShot(true);
     m_leaveTimeout.setInterval(LeaveMs);
     connect(&m_leaveTimeout, &QTimer::timeout, this, &Runtime::finishLeaving);
-    m_clock.start();
     m_closing = std::make_unique<Closing>();
     m_profiles = std::make_unique<ProfileKeeper>(ProfileKeeper::World {
-        .now = [this] { return m_clock.elapsed(); },
+        .now = awakeMs,
         .after = [this](int ms, std::function<void()> then) { QTimer::singleShot(ms, this, std::move(then)); },
         .look = [this](const QString& profile) { return look(profile); },
         .cipher = memoryCipher(),
@@ -280,9 +291,9 @@ void Runtime::onProcessEnded(Browser& browser)
     else if (&browser == m_browser.get() && browser.outdated) { discardUnusedEnvironment(); }
 }
 
-void Runtime::leaveOutdated()
+void Runtime::leaveBrowser()
 {
-    if (!isOutdated()) { return; }
+    if (!m_browser) { return; }
     m_leaving = m_browser;
     m_profiles->letCrashedGo(); // They would keep its process.
     forgetEnvironment();
@@ -400,14 +411,14 @@ void Runtime::closeRetired()
 
 CookieFile Runtime::look(const QString& profile) const
 {
-    if (const auto known = m_folders.constFind(profile); known != m_folders.cend()) { return lookAtCookies(*known); }
+    if (const auto known = m_folders.constFind(profile); known != m_folders.cend()) { return lookAtSignIns(*known); }
     // The program before this one may still be ending. Edge puts words of its own before the name, so any folder that ends
     // like this may be the one, and it is better to wait for one too many.
     const QDir folders(m_userDataFolder + u"\\EBWebView"_s);
     CookieFile found = CookieFile::Missing;
     for (const QString& name : folders.entryList({ u'*' + profile }, QDir::Dirs | QDir::NoDotAndDotDot))
     {
-        const CookieFile one = lookAtCookies(QDir::toNativeSeparators(folders.filePath(name)));
+        const CookieFile one = lookAtSignIns(QDir::toNativeSeparators(folders.filePath(name)));
         if (one == CookieFile::Held) { return one; }
         if (one != CookieFile::Missing) { found = one; }
     }

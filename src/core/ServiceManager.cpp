@@ -573,7 +573,7 @@ struct ServiceManager::Private
         fail(entry, network ? Entry::Failure::Network : Entry::Failure::Load, message);
         entry.reason = kind;
         entry.blank = true;
-        if (!network) { entry.retryAt = clock() + OtherRetryDelayMs; return; }
+        if (!network && kind != LoadFailure::InUse) { entry.retryAt = clock() + OtherRetryDelayMs; return; }
         const auto attempt = std::min<std::size_t>(static_cast<std::size_t>(entry.retryAttempt), NetworkRetryDelaysMs.size() - 1);
         entry.retryAt = clock() + NetworkRetryDelaysMs[attempt];
         entry.retryAttempt = static_cast<int>(attempt) + 1;

@@ -99,7 +99,7 @@ private:
     void subscribe();
     void onReady();
     void openHeldWindow();
-    void creationFailed(const QString& message);
+    void creationFailed(const QString& message, LoadFailure kind = LoadFailure::Other);
     void closePage();
     void forgetPage();
 

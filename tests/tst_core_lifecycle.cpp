@@ -196,6 +196,7 @@ private slots:
 
     void networkFailuresBackOff();
     void noRetryIsAReload();
+    void aProfileInUseIsTriedAgainSoon();
     void otherFailuresAreRetriedEveryTenMinutes();
     void retryFailedTriesEveryFailedPage();
     void aNetworkThatComesAndGoesDoesNotHurryPages();
@@ -1329,6 +1330,24 @@ void LifecycleTest::noRetryIsAReload()
     h.select(u"a"_s);
     QCOMPARE(page->loads, (QList<QUrl> { Home, Home, order, order, order }));
     QCOMPARE(page->reloads + page->hardReloads, 0);
+}
+
+void LifecycleTest::aProfileInUseIsTriedAgainSoon()
+{
+    // A backup or a virus scanner is done with it after a moment. It is not the network that is missing.
+    Harness h({ makeService(u"a"_s) });
+    FakeWebView* const page = h.view(u"a"_s);
+    int loads = 1;
+    for (const qint64 delay : { 5, 15, 30 })
+    {
+        page->reportFailure(LoadFailure::InUse, u"In use"_s);
+        QCOMPARE(h.manager->state(u"a"_s).error, u"In use"_s);
+        QVERIFY(!h.manager->state(u"a"_s).offline);
+        h.advance(delay * Second - 1);
+        QCOMPARE(page->loads.size(), loads);
+        h.advance(1);
+        QCOMPARE(page->loads.size(), ++loads);
+    }
 }
 
 void LifecycleTest::otherFailuresAreRetriedEveryTenMinutes()

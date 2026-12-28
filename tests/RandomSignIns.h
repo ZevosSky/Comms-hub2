@@ -9,16 +9,21 @@
  *  - Whoever is handed a page gets the lasting cookies. It cannot be helped only when somebody took the file between our look
  *    and Edge, and
  *      = Edge has not confirmed our cookie in this profile yet, or not again since every try failed,
- *      = or it does not say within KnockMs whether the cookie is there,
- *      = or it did not get at the file MaxTries + 1 times in a row and for 3 s, or for RetryUntilMs.
+ *      = or it does not say within KnockMs whether the cookie is there, nor before somebody has the page,
+ *      = or it did not get at the file MaxTries + 1 times in a row and for 3 s, or for RetryUntilMs, and nobody else has it now.
+ *    If somebody else does have it, there is no page at all.
  *  - And the session cookies as they were when the last page closed. Fewer only when Edge took longer than ReadMs to hand them
- *    out or than RestoreMs to take them back, or refused to, and none after the end of the browser or of the program. As long
- *    as two browsers have one profile, which only happens when GateMs are over, no page is the last one and nobody can tell.
- *  - No page is asked for while somebody has the file, before GateMs are over. Nobody looks at the file while Edge may open it.
- *  - Every wish is answered once, or cancelled. It waits RetryUntilMs + GateMs for the file, KnockMs for every try and
- *    RestoreMs for answers and IdleMs for pauses at most. How long Edge takes to make a page is up to Edge.
+ *    out or than RestoreMs to take them back, or refused to. After the end of the browser it is those of the last copy, and
+ *    after the end of the program none. As long as two browsers have one profile, which only happens when GateMs are over, no
+ *    page is the last one and nobody can tell.
+ *  - No page is asked for while somebody has the file, before GateMs or RetryUntilMs are over. Nobody looks at the file while
+ *    Edge may open it.
+ *  - Every wish is answered once, or cancelled. It waits RetryUntilMs and a pause for the file and for answers, KnockMs and
+ *    RestoreMs for the last ones, and IdleMs for nothing at most. How long Edge takes to make a page is up to Edge.
+ *  - What Edge is given time for does not run out while the computer sleeps.
  *  - No page is closed that an app has, none goes before its successor is there, and none stays open that nobody has.
- *  - Nothing comes back that was erased or forgotten.
+ *  - Nothing comes back that was erased or forgotten. Only a forgotten session, when RetryUntilMs are over: then it is more
+ *    important that a page opens at all.
  *  - What was signed in SignedInMs ago outlasts the end of the browser.
  */
 #pragma once
@@ -50,26 +55,6 @@ namespace play
 
 using namespace Qt::StringLiterals;
 using namespace hub;
-
-/** What ProfileKeeper does not do yet. Whoever repairs it sets it to true, sees that the test still passes, and takes it out here. */
-struct Repaired
-{
-    /** Nobody gets what a page of a forgotten profile had: not who waits when it goes, and not who comes after a page that outlived forget(). */
-    bool forgottenSessionsEnd = false;
-    /** What Edge is given time for does not run out while the computer sleeps. */
-    bool standbyIsNoTime = false;
-    /** After a page that took longer than GiveUpMs, the one that was asked for in its place is still on its way. */
-    bool latePagesAreRemembered = false;
-    /**
-     * Nobody looks at the file right after a page that an app has had for less than half a second. It matters only when nothing
-     * takes time before that page closes: after forget(), or when Edge refuses at once to hand out the session cookies.
-     */
-    bool shortVisitsAreWaitedFor = false;
-    /** The answer that our cookie is missing counts as long as nobody has the page, also after KnockMs. */
-    bool lateAnswersCount = false;
-    /** RetryUntilMs is the end, also for a gate that somebody came to shortly before. Now it may take another GateMs. */
-    bool retryingEndsInTime = false;
-};
 
 /** `who` is an app, except where a profile or a browser is named. `ms` is what the step is about. */
 enum class Does
@@ -208,9 +193,9 @@ private:
         int app = 0;
         int turn = 0;
         int browser = 0;
-        qint64 askedAt = 0;                                 ///< By clock().
+        qint64 askedAt = 0;                                 ///< Without the time in standby, as everywhere here.
         bool holds = false;                                 ///< Its life goes on until it is there.
-        qint64 leftAt = -1;                                 ///< Since when nobody waits for it any more, without the time in standby,
+        qint64 leftAt = -1;                                 ///< Since when nobody waits for it any more,
         bool isGivenUp = false;                             ///< and so does ProfileKeeper. It may still come.
         bool isReplaced = false;                            ///< An earlier one has come after all.
         std::shared_ptr<Life> life;
@@ -236,18 +221,20 @@ private:
         int misses = 0;                                     ///< Pages in a row without it,
         qint64 missedSince = 0;                             ///< and the first of them.
         Session kept;
+        Session signedInSince;                              ///< After it was forgotten, in a page that went on. It may be kept, too.
         bool mayHaveNone = false;                           ///< Edge did not hand them out in time.
         bool isMixed = false;                               ///< Two browsers had it at once, so no page was the last one.
-        bool isForgotten = false;                           ///< Since the last page that an app got.
-        int forgotten = 0;                                  ///< Every session cookie up to this one,
-        bool wasOpen = false;                               ///< which some page may have had.
+        int forgotten = 0;                                  ///< Every session cookie up to this one.
         int erased = 0;                                     ///< Every sign-in up to this one.
+        bool isSeenHeld = false;                            ///< At the last look.
+        bool mayBeRefused = false;                          ///< Somebody had the file when Edge was last asked for a page.
         // How long somebody has waited since the last one was served, by reason.
         qint64 gate = 0;                                    ///< Since Edge was last asked.
-        qint64 waited = 0;                                  ///< At the gate in all, also by somebody who has gone.
+        qint64 waited = 0;                                  ///< At the gate and for answers in all, also by somebody who has gone.
         qint64 held = 0;
         qint64 asking = 0;
         qint64 idle = 0;
+        bool wasLate = false;                               ///< There was no time left for another try when somebody was last served.
     };
 
     /** Of a profile in one browser process, from its first page to its last. */
@@ -268,11 +255,14 @@ private:
         qint64 readAt = -1;                                 ///< When its cookies were asked for, by a page that nobody has.
         int readings = 0;
         bool wasRead = false;
-        Session read;
-        bool isErased = false;                              ///< Its first page was for that.
+        std::optional<Session> known;                       ///< The last ones that were handed out, also while an app has a page.
+        bool isForgotten = false;
+        bool isSeenHeld = false;                            ///< Somebody had the file right before Edge was asked,
+        bool mayBeUnmarked = false;                         ///< or nobody could tell.
+        bool isErased = false;                              ///< Its first page was for that,
+        bool isErasedOnly = false;                          ///< and so was every other one.
         bool isMarkKnown = false;                           ///< Edge has confirmed it, now or in an earlier life.
         bool isUnreadable = false;                          ///< Edge had nothing to say.
-        bool isSleptOver = false;                           ///< Before it had tried to open the file.
         qint64 usedAt = -1;                                 ///< Since when an app has a page of it.
         bool maySayNo = false;                              ///< Edge was too slow or refused something, so the mark may be unknown.
         qint64 leftAt = -1;                                 ///< When a page of it has left the sign-in page,
@@ -353,7 +343,7 @@ private:
         m_browser = ++m_browsers;
         m_otherBrowser = ++m_browsers;
         m_keeper = std::make_unique<ProfileKeeper>(ProfileKeeper::World {
-            .now = [this] { return m_now; },
+            .now = [this] { return m_awake; },
             .after = [this](int ms, std::function<void()> then) { m_timers.emplace(m_now + ms, std::move(then)); },
             .look = [this](const QString& name) { return look(name); },
             .cipher = { [](void*, std::size_t) { return true; }, [](void*, std::size_t) { return true; } },
@@ -385,7 +375,6 @@ private:
             }
             profile.kept.clear();
             profile.mayHaveNone = false;
-            profile.isForgotten = false;
             profile.misses = 0;
             served(profile);
         }
@@ -513,7 +502,11 @@ private:
 
     void leave(App& app, ProfileKeeper::End end)
     {
-        if (app.state == App::State::Idle) { return; }
+        if (app.state == App::State::Idle)
+        {
+            ++app.turn;                                     // It does not try again either.
+            return;
+        }
         const bool isWaiting = app.state == App::State::Waiting;
         Profile& profile = profileOf(app);
         app.state = App::State::Idle;
@@ -530,6 +523,7 @@ private:
         }
         Page* const page = std::exchange(app.page, nullptr);
         page->app = -1;
+        if (page->life->isOver) { profile.mayHaveNone = true; } // It is asked once more, and the browser has nothing to say.
         if (m_keeper->cancel(app.id)) { fault(u"a wish waits after it was answered"_s); }
         m_keeper->close(app.id, m_heardOf.contains(app.browser) ? ProfileKeeper::End::Lost : end);
     }
@@ -547,7 +541,18 @@ private:
         served(profile);
         if (result < 0 || !page)
         {
-            profile.misses = 0;
+            const bool wasMissed = std::exchange(profile.misses, 0) > 0;
+            if (result == ProfileKeeper::InUse)
+            {
+                if (!wasMissed && !m_wereMissed) { fault(u"refused without a try"_s); }
+                if (!profile.mayBeRefused) { fault(u"refused, and nobody has the file"_s); }
+                profile.isMarkKnown = true;                 // It is still expected.
+                // Everybody who waits hears it at once.
+                m_wereMissed = true;
+                m_timers.emplace(m_now, [this] { m_wereMissed = false; });
+                m_timers.emplace(m_now + RefusedMs, [this, &app, turn] { if (app.turn == turn) { open(app, m_browser); } });
+                return;
+            }
             if (!app.hasAsked && !m_ended.contains(app.browser)) { fault(u"somebody hears of the failure of another one"_s); }
             // As the app does it: once more, with a new browser if there is one.
             if (!app.isEraser && !app.isSecondTry) { open(app, m_browser, true); }
@@ -565,7 +570,7 @@ private:
         if (!std::exchange(page->life->isUsed, true))
         {
             page->life->usedAt = m_awake;
-            page->life->isErased = app.isEraser;
+            page->life->isErased = page->life->isErasedOnly = app.isEraser;
         }
         profile.misses = 0;
         if (app.isEraser)
@@ -573,9 +578,9 @@ private:
             m_edge.emplace(m_now + app.eraseMs, [this, &app, page = page->weak_from_this(), current = app.turn] { erase(app, current, page.lock()); });
             return;
         }
+        page->life->isErasedOnly = false;
         profile.kept.clear();
         profile.mayHaveNone = false;
-        profile.isForgotten = false;
     }
 
     void forget(int side)
@@ -583,9 +588,8 @@ private:
         Profile& profile = m_profiles.at(static_cast<std::size_t>(side));
         profile.kept.clear();
         profile.mayHaveNone = false;
-        profile.isForgotten = true;
         profile.forgotten = m_serial;
-        profile.wasOpen = std::ranges::any_of(profile.lives, [](const auto& life) { return !life->isOver; });
+        for (const auto& life : profile.lives) { life->isForgotten = life->isForgotten || life->isUsed || !life->session.empty(); }
         m_keeper->forget(profile.name);
     }
 
@@ -621,7 +625,17 @@ private:
         const int number = ++m_writes;
         m_writesPending.insert(number);
         m_keeper->writeAll([this, number] { if (m_writesPending.erase(number) == 0) { fault(u"writeAll() ends twice"_s); } });
-        m_timers.emplace(m_now + ProfileKeeper::WriteMs + 1, [this, number] { if (m_writesPending.contains(number)) { fault(u"writeAll() takes too long"_s); } });
+        checkWrite(number, m_awake + ProfileKeeper::WriteMs);
+    }
+
+    void checkWrite(int number, qint64 until)
+    {
+        m_timers.emplace(m_now + until - m_awake + 1, [this, number, until]
+        {
+            if (!m_writesPending.contains(number)) { return; }
+            if (m_awake <= until) { checkWrite(number, until); }
+            else { fault(u"writeAll() takes too long"_s); }
+        });
     }
 
     // ------------------------------------------------------------------------------------------------------------- Edge
@@ -640,15 +654,15 @@ private:
         Profile& profile = name == m_profiles.at(0).name ? m_profiles.at(0) : m_profiles.at(1);
         for (const auto& life : profile.lives)
         {
-            if (life->isOver && life->isUsed && !m_repaired.shortVisitsAreWaitedFor) { continue; }
-            if (life->isOver ? !life->hasTried && !life->isSleptOver : hasPage(*life)) { fault(u"a look at the file while Edge may open it"_s); }
+            if (life->isOver ? !life->hasTried : hasPage(*life)) { fault(u"a look at the file while Edge may open it"_s); }
         }
         for (const auto& request : profile.requests)
         {
             request->isGivenUp = true;
-            if (request->isReplaced && !m_repaired.latePagesAreRemembered) { continue; }
-            if (clock() - request->askedAt < ProfileKeeper::GiveUpMs) { fault(u"a look at the file while Edge may open it"_s, u"a page is on its way"_s); }
+            if (m_ended.contains(request->browser)) { continue; }
+            if (m_awake - request->askedAt < ProfileKeeper::GiveUpMs) { fault(u"a look at the file while Edge may open it"_s, u"a page is on its way"_s); }
         }
+        profile.isSeenHeld = !m_isBarred && profile.exists && isHeld(profile, m_now);
         if (m_isBarred) { return CookieFile::Unknown; }
         return !profile.exists ? CookieFile::Missing : isHeld(profile, m_now) ? CookieFile::Held : CookieFile::Free;
     }
@@ -722,12 +736,14 @@ private:
         write(*life);
         end(life, m_fileIsFree);
         if (!life->isUsed) { return; }
-        if (life->hasFile && !life->maySayNo && !life->isErased && m_awake - life->usedAt > MarkedMs && !life->isMarkKnown)
+        const bool mayBeMarked = life->hasFile && !life->maySayNo && !life->isErased && !life->mayBeUnmarked;
+        if (mayBeMarked && m_awake - life->usedAt > MarkedMs && !life->isMarkKnown)
         {
             fault(u"our cookie is not kept"_s);
         }
-        const bool wasSlow = !life->wasRead && life->readAt >= 0 && (life->isUnreadable || clock() - life->readAt >= ProfileKeeper::ReadMs);
-        profile.kept = profile.isForgotten ? Session() : life->session;
+        const bool wasSlow = !life->wasRead && life->readAt >= 0 && (life->isUnreadable || m_awake - life->readAt >= ProfileKeeper::ReadMs);
+        profile.kept = life->isForgotten || life->isErasedOnly ? Session() : life->session;
+        profile.signedInSince = life->isForgotten ? life->session : Session();
         profile.mayHaveNone = wasSlow;
     }
 
@@ -751,12 +767,13 @@ private:
         for (const auto& other : profile.requests)
         {
             other->isGivenUp = true;
-            if (other->isReplaced && !m_repaired.latePagesAreRemembered) { continue; }
-            if (!isShared && clock() - other->askedAt < ProfileKeeper::GiveUpMs) { fault(u"two pages of a profile are on their way"_s); }
+            if (!m_ended.contains(other->browser) && !isShared && m_awake - other->askedAt < ProfileKeeper::GiveUpMs) { fault(u"two pages of a profile are on their way"_s); }
         }
         const bool isAskedBefore = std::ranges::any_of(profile.requests, [&](const auto& one) { return one->browser == app.browser; });
         const bool isInUse = isHeld(profile, m_now) || std::ranges::any_of(profile.lives, [this](const auto& life) { return hasPage(*life); });
-        if (!isShared && !isAskedBefore && !m_ended.contains(app.browser) && !m_isBarred && isInUse && profile.gate < ProfileKeeper::GateMs - GateSlackMs)
+        const bool mayAsk = profile.gate >= ProfileKeeper::GateMs - GateSlackMs || profile.waited >= ProfileKeeper::RetryUntilMs - GateSlackMs;
+        profile.mayBeRefused = isInUse || !profile.requests.empty();
+        if (!isShared && !isAskedBefore && !m_ended.contains(app.browser) && !m_isBarred && isInUse && !mayAsk)
         {
             fault(u"a page is asked for while somebody has the file"_s, u"after %1 ms"_s.arg(profile.gate));
         }
@@ -765,7 +782,7 @@ private:
         request->app = app.index;
         request->turn = turn;
         request->browser = app.browser;
-        request->askedAt = clock();
+        request->askedAt = m_awake;
         request->created = created;
         profile.requests.push_back(request);
         profile.gate = 0;
@@ -779,6 +796,11 @@ private:
         if (!m_ended.contains(app.browser))
         {
             request->life = isShared ? living : begin(app.profile, app.browser, m_fileIsOpened < 0 ? m_now + 1 : m_now + m_pagesTake + m_fileIsOpened);
+            if (!isShared)
+            {
+                request->life->isSeenHeld = profile.isSeenHeld && !isAskedBefore;
+                request->life->mayBeUnmarked = profile.mayBeRefused;
+            }
             request->holds = !isShared || m_comingPagesHold;
             if (request->holds) { ++request->life->pages; }
         }
@@ -807,15 +829,17 @@ private:
         }
         std::for_each(next, profile.requests.end(), [&](const auto& later)
         {
-            if (later->browser != request->browser) { return; }
-            later->isReplaced = true;
-            later->isGivenUp = later->isGivenUp || !m_repaired.latePagesAreRemembered;
+            if (later->browser == request->browser) { later->isReplaced = true; }
         });
         if (life->isOver) { life = livingIn(profile, request->browser); }
-        if (!life) { life = begin(side, request->browser, m_now + std::max(m_fileIsOpened, 0)); }
+        if (!life)
+        {
+            life = begin(side, request->browser, m_now + std::max(m_fileIsOpened, 0));
+            life->mayBeUnmarked = true;                     // Nobody has looked right before.
+        }
         if (life != asked || !request->holds) { ++life->pages; }
         // One that comes late, or in the place of a late one, is one more try without the pause before it.
-        if (request->isReplaced || clock() - request->askedAt >= ProfileKeeper::GiveUpMs) { profile.missedSince -= TriesTakeMs; }
+        if (request->isReplaced || m_awake - request->askedAt >= ProfileKeeper::GiveUpMs) { profile.missedSince -= TriesTakeMs; }
         const auto page = std::make_shared<Page>(*this, life);
         page->isMarkKnown = profile.isMarkKnown;
         life->isMarkKnown = life->isMarkKnown || profile.isMarkKnown;
@@ -839,8 +863,9 @@ private:
                 end(life, 30);
                 if (!life->isUsed) { continue; }
                 // Those of a page that was closing anyway may be known already.
-                if (life->wasRead && !profile.isForgotten) { profile.kept = life->read; }
-                profile.mayHaveNone = true;
+                const bool isInUse = std::ranges::any_of(m_pages, [&life](const Page* page) { return page->life == life && page->app >= 0; });
+                profile.kept = life->isForgotten || life->isErasedOnly ? Session() : life->known.value_or(Session());
+                profile.mayHaveNone = !isInUse;
             }
         }
         return true;
@@ -891,7 +916,7 @@ private:
         const bool isKnock = page.knockedAt < 0;
         if (isKnock)
         {
-            page.knockedAt = clock();
+            page.knockedAt = m_awake;
             page.isNeverTold = m_answersTake < 0;
         }
         ask(page, [this, &page, isKnock, answer = std::move(answer)]
@@ -902,11 +927,11 @@ private:
             {
                 Profile& profile = m_profiles.at(static_cast<std::size_t>(page.life->profile));
                 page.wasTold = found.has_value();
-                page.isUntold = !found.has_value() || (!m_repaired.lateAnswersCount && clock() - page.knockedAt >= ProfileKeeper::KnockMs);
+                page.isUntold = !found.has_value();
                 if (found == false && ++profile.misses == 1) { profile.missedSince = m_now; }
                 const bool wasEnough = profile.misses > ProfileKeeper::MaxTries && m_now - profile.missedSince >= TriesTakeMs;
                 page.isLastTry = found == false && (wasEnough || profile.waited >= ProfileKeeper::RetryUntilMs - GateSlackMs);
-                if (page.isLastTry)
+                if (page.isLastTry && !page.life->isSeenHeld)
                 {
                     // It is not expected again before it is confirmed, unless nobody took this page.
                     profile.isMarkKnown = page.life->isMarkKnown = false;
@@ -928,16 +953,19 @@ private:
             if (isLast)
             {
                 ++life->readings;
-                life->readAt = clock();
+                life->readAt = m_awake;
                 life->wasRead = false;
                 life->isUnreadable = false;
+                life->known.reset();
             }
-            ask(page, [this, life, reading = isLast ? life->readings : -1, answer = std::move(answer)]
+            const bool isCopy = page.app >= 0;
+            ask(page, [this, &page, life, isCopy, reading = isLast ? life->readings : -1, answer = std::move(answer)]
             {
+                if (isCopy && page.app >= 0 && m_refuses == Failure::None && !life->isOver) { life->known = life->session; }
                 if (life->readings == reading)              // An answer to an earlier one may be too old.
                 {
                     (m_refuses != Failure::None ? life->isUnreadable : life->wasRead) = true;
-                    life->read = life->session;
+                    if (life->wasRead) { life->known = life->session; }
                 }
                 answer(m_refuses == Failure::None, m_refuses == Failure::None ? cookiesOf(*life) : std::u16string());
             });
@@ -967,7 +995,7 @@ private:
             });
             return;
         }
-        if (method == u"Network.setCookies" && page.restoredAt < 0) { page.restoredAt = clock(); }
+        if (method == u"Network.setCookies" && page.restoredAt < 0) { page.restoredAt = m_awake; }
         const bool isSet = method == u"Network.setCookies";
         if (!isSet && method != u"Network.deleteCookies") { fault(u"Edge knows no "_s + QString::fromUtf16(method.data(), qsizetype(method.size()))); }
         ask(page, [this, &page, life, isSet, what = std::u16string(parameters), answer = std::move(answer)]
@@ -1015,9 +1043,6 @@ private:
         int& m_depth;
     };
 
-    /** For what Edge is given time for. */
-    qint64 clock() const { return m_repaired.standbyIsNoTime ? m_awake : m_now; }
-
     /** One event after the other. */
     void pass(qint64 ms)
     {
@@ -1062,8 +1087,6 @@ private:
             // The pause that it slept over counts.
             profile.gate += std::min(ms, LongestPauseMs);
             profile.waited += std::min(ms, LongestPauseMs);
-            if (m_repaired.standbyIsNoTime) { continue; }
-            for (const auto& life : profile.lives) { life->isSleptOver = !life->hasTried; }
         }
     }
 
@@ -1077,7 +1100,7 @@ private:
     static void served(Profile& profile)
     {
         profile.gate = 0;
-        profile.waited = 0;
+        profile.wasLate = std::exchange(profile.waited, 0) >= ProfileKeeper::RetryUntilMs - GateSlackMs;
         profile.held = 0;
         profile.asking = 0;
         profile.idle = 0;
@@ -1088,13 +1111,13 @@ private:
     {
         const int side = profile.name == m_profiles.at(0).name ? 0 : 1;
         const bool isWaiting = std::ranges::any_of(m_apps, [side](const App& app) { return app.profile == side && app.state == App::State::Waiting; });
-        const bool isMaking = !std::ranges::all_of(profile.requests, &Request::isGivenUp);
+        const bool isMaking = std::ranges::any_of(profile.requests, [](const auto& one) { return !one->isGivenUp && !one->isReplaced; });
         const bool isAsking = std::ranges::any_of(m_pages, [side](const Page* page) { return page->life->profile == side && !page->isClosed && !page->wasUsed; });
         const App& eraser = m_apps.at(static_cast<std::size_t>(Apps + side));
         if (!isWaiting || (eraser.page && !eraser.page->life->isOver))
         {
             // A page that is on its way is for whoever comes next, and has waited before.
-            const qint64 waited = !isWaiting && (isMaking || isAsking) ? profile.waited : 0;
+            const qint64 waited = !isWaiting && (isMaking || isAsking) ? profile.waited + (isMaking ? 0 : to - m_now) : 0;
             if (!isWaiting && !isMaking && !isAsking) { profile.misses = 0; }
             served(profile);
             profile.waited = waited;
@@ -1110,16 +1133,20 @@ private:
                 if (request->leftAt < 0) { request->leftAt = m_awake; }
                 request->isGivenUp = m_awake - request->leftAt >= ProfileKeeper::GiveUpMs;
                 // It may be given up by now.
-                if (clock() - request->askedAt >= ProfileKeeper::GiveUpMs) { profile.gate = profile.waited += ms; }
+                if (m_awake - request->askedAt >= ProfileKeeper::GiveUpMs) { profile.gate = profile.waited += ms; }
             }
         }
         else if (isAsking)
         {
             profile.gate = 0;
+            profile.waited += ms;
             profile.asking += ms;
         }
         else
         {
+            // It was asked for in the place of a late one that somebody has got since.
+            const bool isComing = std::ranges::any_of(profile.requests, [this](const auto& one) { return m_awake - one->askedAt < ProfileKeeper::GiveUpMs; });
+            if (isComing) { return; }
             profile.gate += ms;
             profile.waited += ms;
             const qint64 freeAt = profile.holder || !profile.lives.empty() ? to : std::clamp(profile.heldUntil, m_now, to);
@@ -1131,10 +1158,10 @@ private:
             return u"%1 ms for the file, %2 ms for answers, %3 ms for nothing"_s
                        .arg(profile.held).arg(profile.asking).arg(profile.idle);
         };
-        const qint64 file = ProfileKeeper::RetryUntilMs + (m_repaired.retryingEndsInTime ? 0 : ProfileKeeper::GateMs);
-        const qint64 answers = (ProfileKeeper::MaxTries + 1) * ProfileKeeper::KnockMs
-                             + (m_repaired.lateAnswersCount ? ProfileKeeper::MaxTries + 1 : 1) * ProfileKeeper::RestoreMs;
-        if (profile.held > file + GateSlackMs || profile.asking > answers + GateSlackMs || profile.idle > IdleMs)
+        const qint64 file = ProfileKeeper::RetryUntilMs + LongestPauseMs + GateSlackMs;
+        const bool isTooLong = profile.held > file || profile.idle > IdleMs
+                            || profile.held + profile.asking > file + ProfileKeeper::KnockMs + ProfileKeeper::RestoreMs;
+        if (isTooLong)
         {
             fault(u"an app waits too long"_s, details());
         }
@@ -1151,28 +1178,32 @@ private:
         }
         if (!life.isUsed)
         {
-            const bool isLate = page.isNeverTold || (!page.wasTold && page.knockedAt >= 0 && clock() - page.knockedAt >= ProfileKeeper::KnockMs);
+            const bool isLate = page.isNeverTold || (!page.wasTold && page.knockedAt >= 0 && m_awake - page.knockedAt >= ProfileKeeper::KnockMs);
             life.isHelpless = !page.isMarkKnown || isLate || page.isUntold || page.isLastTry;
             life.misses = profile.misses;
             if (life.hasTried && !life.hasFile) { missed(life); }
+            if (page.isLastTry && life.isSeenHeld) { fault(u"a page is handed out that is known to be signed out"_s); }
         }
         m_tally.served += life.isUsed ? 0 : 1;
         m_tally.restored += life.isUsed || life.session.empty() ? 0 : 1;
         if (isEraser) { return; }
         if (!life.isHelpless && !life.isUsed && !page.wasMarked && !life.isMarked) { fault(u"our cookie is not set"_s); }
         if (life.hasFile && life.lasting > 0 && life.lasting <= profile.erased) { fault(u"an erased sign-in comes back"_s); }
+        if (profile.wasLate) { profile.forgotten = 0; }     // Edge may also give it back only after this.
         const bool hasForgotten = std::ranges::any_of(life.session, [&profile](const auto& one) { return one.second <= profile.forgotten; });
         if (hasForgotten)
         {
-            // Another app may have gone on with it all the time.
-            if (!hasApp(life, page) && (m_repaired.forgottenSessionsEnd || !profile.wasOpen)) { fault(u"a forgotten session goes on"_s); }
+            // Another app may have gone on with it all the time, or a page that is still being made. Nobody can take that one back.
+            const bool isKept = std::ranges::any_of(profile.requests, [&life](const auto& one) { return one->holds && one->life.get() == &life; });
+            if (!hasApp(life, page) && !isKept) { fault(u"a forgotten session goes on"_s); }
             profile.forgotten = 0;
             return;
         }
         const bool isMixed = std::ranges::any_of(profile.lives, [&](const auto& other) { return other.get() != &life && !other->isOver; });
         if (std::exchange(profile.isMixed, isMixed) || life.isUsed || isMixed || life.session == profile.kept || (profile.mayHaveNone && life.session.empty())) { return; }
+        if (life.session == profile.signedInSince) { return; }
         const bool isLess = std::ranges::includes(profile.kept, life.session);
-        const bool wasSlow = page.restoredAt >= 0 && (page.isRefused || clock() - page.restoredAt >= ProfileKeeper::RestoreMs);
+        const bool wasSlow = page.restoredAt >= 0 && (page.isRefused || m_awake - page.restoredAt >= ProfileKeeper::RestoreMs);
         if (isLess && wasSlow) { return; }
         const auto text = [](const Session& session)
         {
@@ -1198,11 +1229,12 @@ private:
         }
         if (!first || first->browser != life.browser) { return; }
         const bool isExpected = page.isMarkKnown || m_profiles.at(static_cast<std::size_t>(life.profile)).mayBeExpected;
-        if (!page.wasUsed && life.hasFile && page.wasTold && !isExpected)
+        const bool mayBeForgotten = life.isForgotten || page.restoredAt >= 0;
+        if (!page.wasUsed && life.hasFile && page.wasTold && !isExpected && !mayBeForgotten)
         {
             fault(u"a good page is thrown away for a cookie that nobody expects"_s);
         }
-        if (page.wasUsed && !page.hasErased && !hasPage(life)) { fault(u"the old page goes before the new one is there"_s); }
+        if (page.wasUsed && !page.hasErased && !life.isForgotten && !hasPage(life)) { fault(u"the old page goes before the new one is there"_s); }
     }
 
     /** An app has a page without the lasting cookies. */
@@ -1234,6 +1266,8 @@ private:
             const auto& requests = profileOf(app).requests;
             const bool isHopeless = std::ranges::any_of(requests, [this](const auto& one) { return isWanted(*one); });
             if (app.state == App::State::Waiting && isHopeless) { leave(app, ProfileKeeper::End::Closed); }
+            // Nor do two browsers want the same profile for ever.
+            if (app.browser != m_browser) { leave(app, ProfileKeeper::End::Closed); }
         }
         pass(90'000);
         if (std::ranges::any_of(m_apps, [](const App& app) { return app.state == App::State::Waiting; })) { fault(u"a wish is never answered"_s); }
@@ -1251,8 +1285,8 @@ private:
     static constexpr qint64 TriesTakeMs = 3'000;            ///< With pauses, so that whoever has the file can finish.
     static constexpr int MarkedMs = 2'000;                  ///< Until our cookie is confirmed.
     static constexpr int WriteSlackMs = 500;
+    static constexpr int RefusedMs = 30'000;                ///< Until an app tries again by itself.
 
-    const Repaired m_repaired;
     const QString m_marksFile;
     qint64 m_now = 0;
     qint64 m_awake = 0;                                     ///< Without the time in standby.
@@ -1267,6 +1301,7 @@ private:
     bool m_insideOpen = false;
     bool m_isEnding = false;
     bool m_isConfirming = false;                            ///< Whether our cookie has just been shown.
+    bool m_wereMissed = false;                              ///< Somebody has just been refused.
     int m_writes = 0;
     std::set<int> m_writesPending;
 
@@ -1326,7 +1361,7 @@ inline std::vector<Step> sequence(quint32 seed)
         case Does::BrowserEnds: step.ms = oneOf({ 0, 20, 300 }); break;
         case Does::Standby: step.ms = oneOf({ 2'000, 15'000, 25'000, 3'600'000 }); break;
         case Does::PagesTake: step.ms = oneOf({ 30, 60, 170, 900, 1'400, 4'000, 9'900, 10'010, 12'000, 25'000, -1 }); break;
-        case Does::AnswersTake: step.ms = oneOf({ 1, 5, 150, 1'200, 2'900, 3'100, 5'500, 11'000, -1 }); break;
+        case Does::AnswersTake: step.ms = oneOf({ 1, 5, 150, 1'200, 2'900, 5'500, 9'900, 10'100, 15'500, -1 }); break;
         case Does::FileIsFree: step.ms = oneOf({ 90, 140, 700, 1'900, 4'150 }); break;
         case Does::FileIsOpened: step.ms = oneOf({ -1, 0, 30, 150, 400 }); break;
         case Does::ScannerReads: step.ms = oneOf({ 20, 300, 1'500, 4'000, 15'000, 45'000 }); break;

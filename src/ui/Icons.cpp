@@ -15,6 +15,7 @@
 #include <QImageReader>
 #include <QPainter>
 #include <QPixmapCache>
+#include <QRegularExpression>
 #include <QSvgRenderer>
 #include <QVariant>
 
@@ -28,6 +29,7 @@ namespace
 
 constexpr qint64 MaximumPictureBytes = 4 * 1024 * 1024;
 constexpr int MaximumPictureSide = 8192;
+constexpr int PlateMinimum = 18;                            // In a smaller picture no letter could be read.
 
 QByteArray glyphBody(Glyph glyph)
 {
@@ -170,6 +172,49 @@ QString pictureOf(const Service& service)
     return app && !catalog::isChoice(*app) ? QStringLiteral("builtin:") + app->key : QString();
 }
 
+/**
+ * What tells a second account from the first, which has the same picture: of what its name adds to the provider's, the
+ * first letter or the number. "Yahoo Mail 2" has "2", "Yahoo work" has "W", and "Yahoo" has nothing.
+ */
+QString markOf(const Service& service, const QString& shown)
+{
+    const catalog::App* const app = service.builtIn ? nullptr : catalog::forAddress(service.url);
+    if (!app || shown != QStringLiteral("builtin:") + app->key) { return {}; }
+    static const QRegularExpression between(QStringLiteral("[^\\p{L}\\p{N}]+"));
+    const auto split = [](const QString& text) { return text.toCaseFolded().split(between, Qt::SkipEmptyParts); };
+    QStringList known { QStringLiteral("mail"), QStringLiteral("email"), QStringLiteral("e"), QStringLiteral("www") };
+    known += split(app->name) + split(service.url.host());
+    for (const QStringView word : app->words) { known += split(word.toString()); }
+    for (const QString& word : split(format::singleLine(service.name)))
+    {
+        if (known.contains(word)) { continue; }
+        if (word.front().isDigit()) { return word.left(2); }
+        return word.left(word.front().isHighSurrogate() ? 2 : 1).toUpper().left(2);
+    }
+    return {};
+}
+
+/** At the lower left: a count stands at the upper right, and a failure below it. A gap parts it from the picture. */
+void plate(QImage& image, const QString& mark)
+{
+    const double side = image.width() * 0.46;
+    const double gap = std::max(1.0, image.width() / 20.0);
+    const QRectF place(0, image.height() - side, side, side);
+    QPainter painter(&image);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setPen(Qt::NoPen);
+    painter.setCompositionMode(QPainter::CompositionMode_Clear);
+    painter.drawRoundedRect(place.adjusted(-gap, -gap, gap, gap), side * .34 + gap, side * .34 + gap);
+    painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
+    painter.setBrush(QColor(0x3a, 0x3d, 0x45));
+    painter.drawRoundedRect(place, side * .34, side * .34);
+    QFont font = theme::current().font(Text::Body, true);
+    font.setPixelSize(std::max(5, qRound(side * (mark.size() > 1 ? .62 : .78))));
+    painter.setFont(font);
+    painter.setPen(Qt::white);
+    painter.drawText(place, Qt::AlignCenter, mark);
+}
+
 /** 0 to 359, from the address, so that a new name keeps the colour. */
 int tileHue(const Service& service)
 {
@@ -277,6 +322,7 @@ QPixmap servicePixmap(const Service& service, const QString& folder, int size, q
         QImage image = loadServicePicture(shown, folder, pixels);
         if (image.isNull()) { image = letterTile(service.name, hue, pixels); }
         image = rounded(image, look.radius);
+        if (const QString mark = pixels >= PlateMinimum ? markOf(service, shown) : QString(); !mark.isEmpty()) { plate(image, mark); }
         if (look.saturation < 1.0) { fade(image, look.saturation); }
         pixmap = QPixmap::fromImage(std::move(image));
         QPixmapCache::insert(key, pixmap);

@@ -357,6 +357,8 @@ not say what it does runs at full speed.
   sound that begins in a slowed page is noticed after three seconds at most.
 - When an app sends an alert or its title changes, it has full speed for a moment, so that what is new is there at once.
 - GIFs, animations and clips that are muted and start over for ever are decoration: they slow down with their page.
+- The timers of a page that nobody sees run once a second. After a minute Chromium would let them run only once a minute.
+  That is turned off on Linux: an app that looks for news with a timer would have it that late.
 - "Slow down unused pages" in the settings turns the third line off.
 - Turn it off if you share the window of Comms Hub in a call of another program: the others would see 5 pictures a second
   while you work elsewhere. The same goes for a moving chart you want to watch on a second screen.

@@ -40,12 +40,15 @@ namespace
  * The whole Chromium command line of this app. None of it weakens the sandbox.
  *  --site-per-process: every site gets its own renderer, also on machines where Chromium would economise on that.
  *  SpareRendererForSitePerProcess off: do not keep an extra, empty renderer process waiting for the next page.
+ *  IntensiveWakeUpThrottling off: else the timers of a page that nobody has seen for a minute run once a minute. One that
+ *   looks for news with a timer would have it that late. They run once a second.
  *  FileSystemAccessLocal off: no showOpenFilePicker() and the like. The app refuses what they ask for anyway, and when the
  *  page goes while their file dialog is open, the engine crashes. <input type=file> and a site's private files stay.
  *  --no-unsandboxed-zygote: no helper outside the sandbox that waits to start others outside it. The few processes that would
  *   come from it are started directly. The helper that all page processes come from stays, and that one is in the sandbox.
  */
-constexpr char EngineFlags[] = "--site-per-process --disable-features=SpareRendererForSitePerProcess,FileSystemAccessLocal --no-unsandboxed-zygote";
+constexpr char EngineFlags[] = "--site-per-process --disable-features=SpareRendererForSitePerProcess,FileSystemAccessLocal,IntensiveWakeUpThrottling"
+                                " --no-unsandboxed-zygote";
 
 /** Read by Qt WebEngine or Chromium at start; each can weaken the engine or record its secrets. */
 constexpr const char* DangerousVariables[] = {

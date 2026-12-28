@@ -42,10 +42,12 @@ void FileHeader::write(std::uint8_t (&out)[Bytes]) const noexcept
 FileHeader::Reading FileHeader::read(const std::uint8_t (&bytes)[UsedBytes], FileHeader& out) noexcept
 {
     if (std::memcmp(bytes, Name, sizeof Name) != 0) { return Reading::Lost; }
-    if (bytes[VersionAt] + 256u * bytes[VersionAt + 1] != Version) { return Reading::Newer; }
+    const unsigned version = bytes[VersionAt] + 256u * bytes[VersionAt + 1];
+    if (version > Version) { return Reading::Newer; }
     out.key = 0;
     for (std::size_t i = 0; i < sizeof out.key; ++i) { out.key |= std::uint32_t(bytes[KeyAt + i]) << (8 * i); }
     std::memcpy(out.salt.data(), bytes + SaltAt, out.salt.size());
+    if (version == 0 || out.key == 0) { return Reading::Lost; } // The file was cut off within these bytes.
     return Reading::Ours;
 }
 

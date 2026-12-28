@@ -6,7 +6,7 @@
  * for themselves, so a power cut does to this file what it does to a plain one and no more. BlockBytes of zeros are a hole.
  *
  * ITS LENGTH says how long the contents are, so there is no field that would have to be written as well. The contents take up whole
- * blocks. If the last one is not full, as many zeros follow as it has bytes: 16(k + 1) + r for 16k + r.
+ * blocks. If the last one is not full, as many bytes follow as it has: 16(k + 1) + r for 16k + r. What they are does not matter.
  *
  * Nothing here tells whether somebody has changed the contents. Whoever can write there could change a plain profile, too.
  */
@@ -31,7 +31,7 @@ struct FileHeader
     {
         Ours,
         /** Zeros, or anything else that we never write: this block has not reached the disk, and nobody can read the rest any more.
-         *  Shown as an empty file with a new header, the browser gets over it. One that cannot be opened it does not. */
+         *  Shown as zeros, the browser gets over it. A file that cannot be opened it does not get over. */
         Lost,
         /** Of a later version of Comms Hub. Hands off. */
         Newer,

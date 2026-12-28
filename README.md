@@ -80,13 +80,13 @@ Grotesk](https://github.com/marcologous/hanken-grotesk) under the SIL Open Font 
 
 A version tag makes GitHub build and test everything and prepare a release (`.github/workflows/release.yml`): an installer
 and a `.zip` for Windows, and for Linux a `.deb`, an `.rpm` and a `.tar.gz` with a web engine of their own. To check a file you
-have downloaded, in the folder with it and `SHA256SUMS`; the second line needs the [GitHub CLI](https://cli.github.com) and
-proves that this workflow has built the file, and from which commit. On Windows `Get-FileHash <file>` in PowerShell takes the
+have downloaded, in the folder with it, `SHA256SUMS` and `proof.json`; the second line needs the [GitHub CLI](https://cli.github.com)
+and proves that this workflow has built the file, and from which commit. On Windows `Get-FileHash <file>` in PowerShell takes the
 place of the first.
 
 ```bash
 sha256sum --check --ignore-missing SHA256SUMS
-gh attestation verify <file> --repo ZevosSky/Comms-hub2 --signer-workflow ZevosSky/Comms-hub2/.github/workflows/release.yml
+gh attestation verify <file> --bundle proof.json --repo ZevosSky/Comms-hub2 --signer-workflow ZevosSky/Comms-hub2/.github/workflows/release.yml
 ```
 
 On Linux there are two kinds. Use the one with its own engine. Neither has everything:
@@ -389,6 +389,11 @@ The pages are treated as untrusted, even the ones you signed in to.
 - **Notifications** carry the app's name, are cleaned of markup, and are folded together when there are too many.
 - **Updates.** The app asks GitHub for the latest version number, after the start and at most once a day while you use it,
   and offers the release page. It never downloads or installs anything.
+- **What counts as a genuine release.** The code in `src/update` believes neither https nor the release page nor `SHA256SUMS`: who
+  can exchange a file there can exchange those as well. It asks for `proof.json`, in which GitHub has signed the name and the hash
+  of each file, with a certificate that says who was asking: `release.yml` of this very repository, started from the tag of just
+  this version, on a machine of GitHub, and after the owner's approval. Who may sign such a certificate is part of the program, and
+  no setting or variable can change it. Without a proof that is right in all of this, a file is not genuine.
 - **The web engine.** On Windows Edge renews it. On Linux it is as new as the package it comes in, and the panel says so when it
   misses security fixes. For that the app only compares it with the engine this version was made with, and with the date.
 - **One copy.** A second start only tells the first one to show itself, on Wayland together with the token that lets a
@@ -490,11 +495,37 @@ python3 packaging/renew.py
 It writes the newest Qt WebEngine and all below it to `packaging/linux/conda.lock`, the newest Qt for Windows, WebView2 SDK, NSIS
 and micromamba to `packaging/downloads.txt`, each with the hash of every file, and to `packaging/engine-minimum.txt` which engine
 counts as old from now on. It needs Linux and the program `zstd`. Qt for Windows stays below 6.13, which is said to run on
-Windows 11 only. Look at what has changed, build and test it, and commit the three files together.
+Windows 11 only. Look at what has changed, build and test it, and commit the files together.
 
-`.github/workflows/newer-engine.yml` looks every Monday whether this is due and keeps one issue about it. For a release, raise
-the version in `CMakeLists.txt` and `packaging/windows/comms-hub.rc` and push the tag `v<version>`; then look at the draft and
-publish it.
+`.github/workflows/newer-engine.yml` looks every Monday whether this is due and keeps one issue about it.
+
+`renew.py` also renews `src/update/authorities.inc`: who may sign the certificate of a release. That is Sigstore, which GitHub uses, and
+its present authority ends on 5 October 2031. A new one is taken up only when Sigstore's packages for Python and for JavaScript
+both name it. `renew.py --authorities` does this part alone. A release that knows the new one has to be out before GitHub signs with
+it, or else older programs can only point to the release page.
+
+## Make a release
+
+Once, in the settings of the repository on GitHub:
+
+- **Environments**, a new one with the name `release`: yourself as required reviewer, "Prevent self-review" off, and under
+  "Deployment branches and tags" only tags `v*`. Its name is a part of every proof, so nothing that you have not approved can ever
+  pass for a release. Without a reviewer `release.yml` stops at once.
+- **Rules**, one for the tags `v*`: only you create them, and nobody moves or deletes them. And switch on immutable releases.
+- Whoever has your account, or a token that may do everything in your name, can approve as you do. `gh auth login` stores such a
+  token on your PC, and a classic one with the scope `repo` is one, too. So protect the account with a passkey and keep no token
+  that you do not need.
+
+Then for each release:
+
+1. Raise the version in `CMakeLists.txt` and `packaging/windows/comms-hub.rc`, commit, and push the tag `v<version>`.
+2. GitHub builds and tests everything and then waits for you: approve it in the run of the workflow.
+3. It signs, and then asks the code of the new program on Linux and Windows whether it would take these files. If not, there is no
+   release.
+4. Look at the draft and publish it.
+
+Do not rename the repository, its owner, `release.yml` or the environment, and keep the repository public: programs that are
+installed already ask for just these.
 
 ## Source
 
@@ -507,6 +538,7 @@ publish it.
 | `src/engine` | The interface to a browser engine, and its versions for WebView2 and Qt WebEngine |
 | `src/ui` | What is shown (the models), how it looks (`Theme`, `themes`), and the widgets by place |
 | `src/app` | The program: connects the three, and the desktop (tray, notifications, login item, updates) |
+| `src/update` | Whether a file of a release is genuine; in `root`, the program that installs one as root; in `tools`, the check for `release.yml` |
 | `tests` | Qt Test programs; `wayland` holds a small desktop for the dock, `windows` a test on a real one, `lab` questions to the real Edge and to Windows |
 
 To run the tests with memory checking (GCC or Clang):
@@ -515,6 +547,10 @@ To run the tests with memory checking (GCC or Clang):
 cmake -G Ninja -S . -B build-test -DCMAKE_BUILD_TYPE=Debug -DCOMMSHUB_SANITIZE=ON
 ninja -C build-test && ctest --test-dir build-test --output-on-failure
 ```
+
+`tests/update/make_proof.py` makes proofs with a key of their own, for the tests. Only a build with `-DCOMMSHUB_UPDATE_TEST=<folder>`
+trusts such a key, see `src/update/Module.cmake`: never give one to anybody. `COMMSHUB_NOISE=100000 build-test/tst_update_proof noise`
+changes the good proof so many times by chance and looks for one that still counts.
 
 The engine tests need a display and a user other than root and, on Ubuntu 23.10 and later, an AppArmor profile for
 `build-test/tst_engine_views`, `build-test/tst_engine_devtools` and `build-test/tst_app_mail`, made as in "Build on Linux".

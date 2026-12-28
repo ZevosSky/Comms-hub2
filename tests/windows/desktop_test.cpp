@@ -1864,6 +1864,93 @@ private:
         return {};
     }
 
+    /** Where the program has written down that its main window belongs, in real pixels. */
+    std::optional<RECT> savedPlace() const
+    {
+        FILE* const file = _wfopen((m_profile + L"\\hub-config.json").c_str(), L"rb");
+        if (!file) { return {}; }
+        std::string text(1 << 20, '\0');
+        text.resize(fread(text.data(), 1, text.size(), file));
+        fclose(file);
+        const size_t start = text.find("\"mainWindow\"");
+        const double scale = GetDpiForWindow(mainWindow()) / 96.0;
+        const auto number = [&](const std::string& name) -> std::optional<long>
+        {
+            const std::string key = '"' + name + "\":";
+            const size_t at = start == std::string::npos ? start : text.find(key, start);
+            if (at == std::string::npos) { return {}; }
+            return std::lround(std::strtol(text.c_str() + at + key.size(), nullptr, 10) * scale);
+        };
+        const auto x = number("x"), y = number("y"), width = number("width"), height = number("height");
+        if (!x || !y || !width || !height) { return {}; }
+        return RECT { *x, *y, *x + *width, *y + *height };
+    }
+
+    /**
+     * The screen has changed under the maximised window, and then the user pulls it off or snaps it. Before, that was taken for
+     * something that Windows had done: the window went back, or its new place was forgotten.
+     */
+    void takenOff()
+    {
+        const HWND main = mainWindow();
+        const RECT before = placeOf(main);
+        const std::vector<Mode> list = someModes();
+        if (list.size() < 2) { m_report.skip("taken-off: the screen has only one mode"); return; }
+        const auto maximisedThroughAChange = [&]
+        {
+            ShowWindow(main, SW_MAXIMIZE);
+            until([&] { return IsZoomed(main); }, 5000);
+            settle();
+            switchTo(list.front() == m_native ? list.back() : list.front(), 0);
+            settle();
+            switchBack();
+            settle();
+            front(main);
+        };
+        const auto stays = [&](const std::string& what)
+        {
+            if (!comes("taken-off: " + what + " ends the maximised state", [&] { return !IsZoomed(main); })) { return; }
+            pause(100);                                     // Shorter than the program's own rest.
+            const RECT dropped = placeOf(main);
+            pause(ScreenCalmMs);
+            settle();
+            check(same(dropped, placeOf(main), 1), "taken-off: " + what + " is the last word", "it was " + print(dropped) + " and is " + print(placeOf(main)));
+            comes("taken-off: " + what + " is kept for the next start", [&] { const auto kept = savedPlace(); return kept && same(*kept, placeOf(main), 2); },
+                  [&] { const auto kept = savedPlace(); return "it is " + print(placeOf(main)) + ", and written down is " + (kept ? print(*kept) : std::string("nothing")); });
+        };
+
+        maximisedThroughAChange();
+        const RECT work = monitorOf(placeOf(main)).rcWork;
+        if (m_wine)                                         // It does not let anybody pull a maximised window. These are the messages of it.
+        {
+            SendMessageW(main, WM_ENTERSIZEMOVE, 0, 0);
+            ShowWindow(main, SW_RESTORE);
+            SetWindowPos(main, nullptr, before.left + 200, before.top + 90, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+            SendMessageW(main, WM_EXITSIZEMOVE, 0, 0);
+            stays("a drag");
+        }
+        else if (const auto caption = captionOf(main))
+        {
+            drag(*caption, { caption->x, work.top + heightOf(work) / 5 });
+            stays("a drag");
+            snap("taken-off-by-drag");
+            maximisedThroughAChange();
+            press({ VK_LWIN, VK_LEFT });
+            stays("Win+Left");
+            using Function = BOOL(WINAPI*)(HWND);
+            const auto isArranged = reinterpret_cast<Function>(reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"user32.dll"), "IsWindowArranged")));
+            m_report.decides("IsWindowArranged says " + std::string(!isArranged ? "nothing here" : isArranged(main) ? "yes" : "NO")
+                             + " of the window after Win+Left at " + print(placeOf(main)) + ". WindowHome believes a snap only with a yes: with anything else 'Win+Left is the last word' fails");
+            press({ VK_ESCAPE });                           // Closes Windows' offer of what to put in the other half.
+            snap("taken-off-by-keys");
+        }
+        else { m_report.skip("taken-off: no empty place in the title bar to pull at"); }
+        ShowWindow(main, SW_RESTORE);
+        SetWindowPos(main, nullptr, before.left, before.top, widthOf(before), heightOf(before), SWP_NOZORDER | SWP_NOACTIVATE);
+        settle();
+        front(main);
+    }
+
     /** Where Windows puts a maximised window with a frame of its own, beside where ours has come to be. */
     void compareMaximised(const std::string& when)
     {
@@ -1915,6 +2002,7 @@ private:
         restore();
         look("maximised-restored", plain());
         check(same(before, frameOf(main), 1), "maximised: the window is where it was before", print(frameOf(main)) + " instead of " + print(before));
+        takenOff();
 
         // The title bar is our own, so it is used as a user uses it.
         if (pressButton(main, L"Maximise", "maximised-by-button"))
@@ -2049,12 +2137,16 @@ private:
     void film()
     {
         if (!session(Full)) { return; }
-        const HWND main = mainWindow(), page = pageIn(main);
-        if (!check(page != nullptr, "film: there is a page")) { return; }
+        const HWND main = mainWindow();
+        if (!check(pageIn(main) != nullptr, "film: there is a page")) { return; }
         const std::map<HWND, RECT> before = placesOf(*m_program);
-        const RECT r = placeOf(page);
-        click((r.left + r.right) / 2, (r.top + r.bottom) / 2);
-        if (!comes("film: a page can go to full screen", [&] { return m_program->window(Kind::Film).has_value(); })) { return; }
+        const auto opens = [&](const std::string& what)
+        {
+            const RECT r = placeOf(pageIn(main));
+            click((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+            return comes("film: " + what, [&] { return m_program->window(Kind::Film).has_value(); });
+        };
+        if (!opens("a page can go to full screen")) { return; }
         const auto fills = [&](const std::string& when)
         {
             settle();
@@ -2093,16 +2185,35 @@ private:
             switchBack();
             fills("after the way back");
         }
-        for (const auto& [percent, step] : offeredScales("film"))
+        const std::vector<std::pair<int, int>> offered = offeredScales("film");
+        for (const auto& [percent, step] : offered)
         {
             if (percent != 100 && scaleTo(percent, step, "film")) { fills(print("at %d percent", percent)); }
         }
         scaleBack();
         fills("at the old scale");
-        if (const auto w = m_program->window(Kind::Film)) { front(w->handle); }
-        press({ VK_ESCAPE });
-        comes("film: Escape ends it", [&] { return !m_program->window(Kind::Film); });
+        const auto ends = [&]
+        {
+            if (const auto w = m_program->window(Kind::Film)) { front(w->handle); }
+            press({ VK_ESCAPE });
+            comes("film: Escape ends it", [&] { return !m_program->window(Kind::Film); });
+        };
+        ends();
         look("film-over", plain());
+        // At a scale that does not go into the screen, Qt itself opens it a pixel off.
+        const auto uneven = std::ranges::find_if(offered, [](const auto& one) { return one.first == 175 || one.first == 150; });
+        if (uneven != offered.end() && scaleTo(uneven->first, uneven->second, "film"))
+        {
+            settle();
+            front(main);
+            if (opens(print("opens at %d percent", uneven->first)))
+            {
+                fills(print("opened at %d percent", uneven->first));
+                ends();
+            }
+            scaleBack();
+            look("film-over-again", plain());
+        }
         checkHome(before, "film: the main window is where it was before the film");
     }
 

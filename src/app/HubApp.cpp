@@ -1149,7 +1149,17 @@ void HubApp::sendTestAlert(const QString& id)
 }
 
 void HubApp::reload(bool bypassCache) { m_manager->reloadActive(bypassCache); }
-void HubApp::reloadService(const QString& id) { m_manager->reload(id, false); }
+void HubApp::reloadService(const QString& id)
+{
+    const Service* target = service(id);
+    if (!target) { return; }
+    const auto reload = [this, id]() { m_manager->reload(id, false); };
+    WebView* page = m_manager->view(id);
+    // The app in front asks for itself. What another one asks nobody would see, so it is answered for the user (PageMessages).
+    if (!page || id == m_config->config().settings.activeServiceId) { reload(); return; }
+    askIfBusy({ .key = id, .question = u"Reload %1?"_s.arg(format::singleLine(target->name, MaxNameLength)), .button = u"Reload"_s,
+                .pages = { page }, .then = reload });
+}
 void HubApp::goHome() { m_manager->goHome(); }
 void HubApp::goBack() { if (WebView* view = m_manager->activeView()) { view->back(); } }
 void HubApp::goForward() { if (WebView* view = m_manager->activeView()) { view->forward(); } }

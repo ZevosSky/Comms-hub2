@@ -250,7 +250,7 @@ jobs:
         run: |
           cmake -G Ninja -S . -B build -DCMAKE_BUILD_TYPE=Release -DCOMMSHUB_WERROR=ON
           ninja -C build
-          packaging/linux/apparmor-profile.sh comms-hub-build build/comms-hub build/tst_engine_views build/tst_app_mail | sudo tee /etc/apparmor.d/comms-hub-build
+          packaging/linux/apparmor-profile.sh comms-hub-build build/comms-hub build/tst_engine_views build/tst_engine_devtools build/tst_app_mail | sudo tee /etc/apparmor.d/comms-hub-build
           sudo apparmor_parser -r /etc/apparmor.d/comms-hub-build
           dbus-run-session -- xvfb-run -a -s "-screen 0 1920x1080x24" bash -c 'openbox & ctest --test-dir build --output-on-failure'
           dbus-run-session -- xvfb-run -a build/comms-hub --self-test

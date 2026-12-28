@@ -111,8 +111,6 @@ LAB_IID(ICoreWebView2_3)
 LAB_IID(ICoreWebView2GetCookiesCompletedHandler)
 LAB_IID(ICoreWebView2TrySuspendCompletedHandler)
 LAB_IID(ICoreWebView2WebMessageReceivedEventHandler)
-LAB_IID(ICoreWebView2ScriptDialogOpeningEventHandler)
-LAB_IID(ICoreWebView2DevToolsProtocolEventReceivedEventHandler)
 
 #undef LAB_IID
 

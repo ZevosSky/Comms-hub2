@@ -2235,6 +2235,69 @@ private slots:
         EXPECT_TITLE(view, u"c:false"_s); // Blocks here if a box opens: nobody would close it.
     }
 
+    /** A page that was typed into and objects to leaving. "go" makes it leave by itself. */
+    std::unique_ptr<Shown> typedInto(const QString& id)
+    {
+        m_site->page(u"/typed"_s, "<title>0</title><textarea autofocus style='width:300px;height:200px'></textarea><script>"
+                                  "onbeforeunload = () => 'unsaved'; onkeyup = (e) => { document.title = e.key === 'a' ? 'typed' : 'ready'; };"
+                                  "onmessage = ({ data }) => { location.href = data; };"
+                                  "document.onvisibilitychange = () => { document.title = document.visibilityState; };"
+                                  "setInterval(() => { if (document.title === 'hidden') { document.title = 'leaves'; location.href = '/second'; } }, 100);</script>");
+        m_site->page(u"/second"_s, "<title>second</title>");
+        auto shown = std::make_unique<Shown>(makeView(id));
+        shown->view->load(m_site->url(u"/typed"_s));
+        const bool typed = QTest::qWaitFor([&] { return shown->view->title() == u"0"_s; }, LoadMs) && acceptsInput(*shown->view)
+            && QTest::qWaitFor([&]
+            {
+                QTest::mouseClick(inputOf(*shown->view), Qt::LeftButton, {}, QPoint(50, 50));
+                QTest::keyClick(inputOf(*shown->view), Qt::Key_A);
+                return QTest::qWaitFor([&] { return shown->view->title() == u"typed"_s; }, 200);
+            }, LoadMs);
+        return typed ? std::move(shown) : nullptr;
+    }
+
+    void aHiddenPageThatLeavesKeepsWhatWasTyped()
+    {
+        const std::unique_ptr<Shown> view = typedInto(u"alpha"_s);
+        QVERIFY(view);
+        view->view->widget()->setParent(nullptr);           // Another app comes to the front.
+        view->view->setBackground(true);
+        QTRY_COMPARE_WITH_TIMEOUT(view->view->title(), u"leaves"_s, LoadMs);
+        QTest::qWait(700);
+        QCOMPARE(view->view->title(), u"leaves"_s);         // It wanted to, and it stays, and no box asked.
+        QCOMPARE(view->view->url(), m_site->url(u"/typed"_s));
+        QVERIFY(!QApplication::activeModalWidget());
+        // The app sends it away only after somebody has agreed.
+        view->view->load(m_site->url(u"/second"_s));
+        QTRY_COMPARE_WITH_TIMEOUT(view->view->title(), u"second"_s, LoadMs);
+        QVERIFY(!QApplication::activeModalWidget());
+    }
+
+    void aVisiblePageAsksBeforeItLeaves()
+    {
+        const std::unique_ptr<Shown> view = typedInto(u"alpha"_s);
+        QVERIFY(view);
+        QStringList asked;
+        int answer = 0;
+        QTimer person;
+        connect(&person, &QTimer::timeout, this, [&]
+        {
+            auto* const box = qobject_cast<Box*>(QApplication::activeModalWidget());
+            if (!box) { return; }
+            asked.append(box->text() + u" "_s + box->buttons().constLast()->text());
+            box->done(answer);
+        });
+        person.start(20);
+        view->view->load(m_site->url(u"/second"_s));
+        QTRY_COMPARE(asked, QStringList { u"Leave this page? Leave"_s });
+        QTest::qWait(500);
+        QCOMPARE(view->view->title(), u"typed"_s);          // Still there.
+        answer = 1;
+        view->view->reload(false);
+        QTRY_COMPARE_WITH_TIMEOUT(view->view->title(), u"0"_s, LoadMs);
+        QCOMPARE(asked.size(), 2);
+    }
+
     void viewCanGoWhileItsMessageBoxIsOpen_data()
     {
         QTest::addColumn<QByteArray>("script");

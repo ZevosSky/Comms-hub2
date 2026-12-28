@@ -7,7 +7,9 @@
  *  - Nothing native is exposed to page script: no host objects, no web channel, no message handler. guest.js observes;
  *    its answer is PULLED with queryGuestState() and treated as untrusted (bounded, type-checked). It also holds back
  *    sign-in dialogs nobody asked for. That is for the user's peace, not for security: a page can get around it.
- *  - A page that is not on screen never opens a dialog: HTTP sign-in is refused, certificates are never offered.
+ *  - A page that is not on screen never opens a dialog: HTTP sign-in is refused, certificates are never offered, and
+ *    alert(), confirm(), prompt() and "Leave this page?" are answered at once (common/PageMessages.h).
+ *  - Nothing the program does by itself counts as a click in the page. A click opens windows, other programs and more.
  *  - Requests the page makes (window, permission, external scheme) go to the delegate; no delegate means deny.
  *
  * OWNERSHIP CONTRACT:
@@ -117,7 +119,11 @@ public:
 
     /** http(s) only. Anything else is ignored. After a failure this asks the server again, but never sends a form again. */
     virtual void load(const QUrl& url) = 0;
-    virtual void reload(bool bypassCache) = 0; ///< The user's own: a form that led to the page is sent again.
+    /**
+     * The user's own: a form that led to the page is sent again. A page on screen may ask "Leave this page?" for this, load(),
+     * back() and forward(). One that is not leaves without a question, so ask for what it holds before.
+     */
+    virtual void reload(bool bypassCache) = 0;
     virtual void back() = 0;
     virtual void forward() = 0;
     virtual bool canGoBack() const = 0;

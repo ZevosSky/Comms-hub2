@@ -659,6 +659,7 @@ private slots:
     void closingAPopupAsksForWhatItHolds();
     void hidingAndRemovingAskForWhatIsOpen();
     void aNewAddressWaitsForTheAnswer();
+    void theLastWishForAnAppCounts();
     void clearsTheDataOfABuiltInApp();
     void saysOnceThatAnAwakeAppWentSilent();
     void saysNothingAboutAppsNobodyWaitsFor();
@@ -3311,6 +3312,66 @@ void TestAppHub::aNewAddressWaitsForTheAnswer()
     QCOMPARE(hub.app->saveService(draft), QString());
     QCOMPARE(openQuestions().size(), 0);
     QVERIFY(!one().enabled && !one().keepAlive);
+}
+
+void TestAppHub::theLastWishForAnAppCounts()
+{
+    Fixture hub;
+    const GuestState writing { true, true, 0, false };
+    hub.page(u"one"_s)->guest = writing;
+    const auto one = [&]()
+    {
+        const QList<Service>& all = hub.app->config().config().services;
+        const auto found = std::find_if(all.cbegin(), all.cend(), [](const Service& service) { return service.id == u"one"_s; });
+        return found == all.cend() ? Service {} : *found;
+    };
+    ServiceDraft draft;
+    draft.id = u"one"_s;
+    draft.name = u"one"_s;
+    draft.address = u"https://uno.example.com/"_s;
+    draft.enabled = true;
+
+    // While "Hide" is asked about, the address is changed: the new question takes its place, and its answer is not the old one's.
+    hub.app->setServiceEnabled(u"one"_s, false);
+    QTRY_COMPARE(openQuestions().size(), 1);
+    QCOMPARE(openQuestions().first()->text(), u"Hide one?"_s);
+    QCOMPARE(hub.app->saveService(draft), QString());
+    QTRY_COMPARE(openQuestions().size(), 1);
+    QCOMPARE(openQuestions().first()->text(), u"Change the address of one?"_s);
+    QVERIFY(press(u"Change it"_s));
+    QTRY_COMPARE(one().url, QUrl(draft.address));
+    QVERIFY(one().enabled);
+    QCOMPARE(openQuestions().size(), 0);
+
+    // The same question with another address: the later one.
+    QTRY_VERIFY(hub.page(u"one"_s));
+    hub.page(u"one"_s)->guest = writing;
+    draft.address = u"https://first.example.com/"_s;
+    QCOMPARE(hub.app->saveService(draft), QString());
+    QTRY_COMPARE(openQuestions().size(), 1);
+    const Box* const question = openQuestions().first();
+    draft.address = u"https://second.example.com/"_s;
+    QCOMPARE(hub.app->saveService(draft), QString());
+    Fixture::settle();
+    QCOMPARE(openQuestions(), QList<Box*> { const_cast<Box*>(question) });
+    QVERIFY(press(u"Change it"_s));
+    QTRY_COMPARE(one().url, QUrl(draft.address));
+
+    // Also while the page is still being asked. Its late answer belongs to a question that nobody waits for.
+    QTRY_VERIFY(hub.page(u"one"_s));
+    hub.page(u"one"_s)->reply = test::FakeWebView::Reply::Later;
+    hub.app->setServiceEnabled(u"one"_s, false);
+    QCOMPARE(hub.log.views.unanswered.size(), 1);
+    hub.app->removeService(u"one"_s, false);
+    QCOMPARE(hub.log.views.unanswered.size(), 2);
+    for (const auto& answer : std::exchange(hub.log.views.unanswered, {})) { answer(writing); }
+    QTRY_COMPARE(openQuestions().size(), 1);
+    QCOMPARE(openQuestions().first()->text(), u"Remove one?"_s);
+    QVERIFY(one().enabled);
+    QVERIFY(press(u"Remove"_s));
+    QTRY_VERIFY(one().id.isEmpty());
+    QTest::qWait(1300);
+    QCOMPARE(openQuestions().size(), 0);
 }
 
 void TestAppHub::clearsTheDataOfABuiltInApp()

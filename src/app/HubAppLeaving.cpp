@@ -108,16 +108,35 @@ void HubApp::askIfBusy(const Leaving& leaving)
 {
     if (const auto known = m_leaving.find(leaving.key); known != m_leaving.end())
     {
-        // Asked for a second time: the question that is open comes forward.
-        const QPointer<Box> box = known->second;
-        if (!box) { return; }
-        if (!leaving.window && !hostWindow()) { reveal(); }
-        if (box) { box->raise(); box->activateWindow(); }
-        return;
+        const Leaving& old = known->second.about;
+        const QPointer<Box> box = known->second.box;
+        if (old.question == leaving.question && old.details == leaving.details && old.downloads == leaving.downloads)
+        {
+            // Asked for a second time: the question that is open comes forward.
+            known->second.about.then = leaving.then;
+            if (!box) { return; }
+            if (!leaving.window && !hostWindow()) { reveal(); }
+            if (box) { box->raise(); box->activateWindow(); }
+            return;
+        }
+        // "Change the address" after "Hide", say. An answer to the first would be none to this.
+        m_leaving.erase(known);
+        if (box) { box->close(); }
     }
-    m_leaving.try_emplace(leaving.key);
-    askPages(leaving.pages, LeaveAnswerMs, [this, leaving, inWindow = !leaving.window.isNull()](const QList<Asked>& pages)
+    const quint64 turn = ++m_leavingTurn;
+    m_leaving.insert_or_assign(leaving.key, Asking { leaving, turn });
+    /** Ends the asking. Empty when another question has taken its place. */
+    const auto take = [this, key = leaving.key, turn]() -> std::function<void()>
     {
+        const auto mine = m_leaving.find(key);
+        if (mine == m_leaving.end() || mine->second.turn != turn) { return {}; }
+        std::function<void()> then = std::move(mine->second.about.then);
+        m_leaving.erase(mine);
+        return then;
+    };
+    askPages(leaving.pages, LeaveAnswerMs, [this, leaving, turn, take, inWindow = !leaving.window.isNull()](const QList<Asked>& pages)
+    {
+        if (const auto mine = m_leaving.find(leaving.key); mine == m_leaving.end() || mine->second.turn != turn) { return; }
         QStringList reasons;
         for (const Protection why : { Protection::Capture, Protection::Draft, Protection::UnloadVeto })
         {
@@ -134,8 +153,7 @@ void HubApp::askIfBusy(const Leaving& leaving)
 
         if (reasons.isEmpty() || (inWindow && !leaving.window))
         {
-            m_leaving.erase(leaving.key);
-            leaving.then();
+            if (const auto then = take()) { then(); }
             return;
         }
         // The question needs a window that can be seen. There may be none: folded dock, hidden in the tray, minimised.
@@ -158,12 +176,12 @@ void HubApp::askIfBusy(const Leaving& leaving)
         question.buttons = { leaving.button, u"Cancel"_s };
         question.safeButton = 1;
         question.byUser = true;
-        const QPointer<Box> box = m_prompts->ask(parent, question, this, [this, leaving](const Answer& answer)
+        const QPointer<Box> box = m_prompts->ask(parent, question, this, [take](const Answer& answer)
         {
-            m_leaving.erase(leaving.key);
-            if (answer.button == 0) { leaving.then(); }
+            const auto then = take();
+            if (then && answer.button == 0) { then(); }
         });
-        if (box) { m_leaving[leaving.key] = box; }
+        if (const auto mine = m_leaving.find(leaving.key); mine != m_leaving.end() && mine->second.turn == turn) { mine->second.box = box; }
     });
 }
 

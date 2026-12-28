@@ -175,7 +175,7 @@ private:
     /** Something that is about to close, and what to ask when that would lose something. */
     struct Leaving
     {
-        QString key {};                  ///< An app's id, one per window, or empty for the whole program. Asked about once at a time.
+        QString key {};                  ///< An app's id, one per window, or empty for the whole program. The last wish counts.
         QString question {};             ///< "Quit Comms Hub?"
         QString button {};               ///< "Quit"
         QStringList details {};          ///< Said before what would be lost. With one, the question comes in any case.
@@ -183,6 +183,13 @@ private:
         qsizetype downloads = 0;         ///< That would end with it.
         QPointer<PopupWindow> window {}; ///< Where to ask. Null: in the main window or the dock.
         std::function<void()> then {};
+    };
+
+    struct Asking
+    {
+        Leaving about;
+        quint64 turn = 0;                ///< Tells its answers from those to a question that it took the place of.
+        QPointer<Box> box {};            ///< Null: its pages are being asked.
     };
 
     /** An app that nothing arrives from. The entry goes when it works again. */
@@ -319,7 +326,8 @@ private:
     qint64 m_memoryShell = -1;
     ToastThrottle m_throttle;
     QSet<QString> m_sleepAsked;             ///< Apps the user asked to put to sleep; the outcome is reported once.
-    std::map<QString, QPointer<Box>> m_leaving; ///< What is being asked about, see Leaving::key. Null: its pages are.
+    std::map<QString, Asking> m_leaving;    ///< At most one for each Leaving::key.
+    quint64 m_leavingTurn = 0;
     QSet<QString> m_clearing;               ///< Profiles that are being deleted. Their apps stay closed until then.
     QHash<QString, Silence> m_silence;      ///< At most one for each app.
     QPointer<WebView> m_searched;           ///< The page whose find highlight still has to be cleared.

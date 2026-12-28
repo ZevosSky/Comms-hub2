@@ -1,9 +1,11 @@
 name: Build
 
-# Builds, tests and packs the app. Artifacts only: it never publishes a release.
-# No job has a secret or may write to the repository. Every action is pinned to a commit. The WebView2 SDK and the tool that
-# fetches Qt for Windows are checked against a hash. Qt for Windows, NSIS and micromamba are fixed by their version only, and what
-# comes from conda-forge, Ubuntu and Microsoft's own WebView2 installer is what they offer on that day.
+# Builds, tests and packs the app. Artifacts only: release.yml calls this one and makes the release.
+# No job has a secret or may write to the repository. Every action is pinned to a commit. What the packages are made of is held
+# to a hash: everything from conda-forge by packaging/linux/conda.lock, and Qt for Windows, the WebView2 SDK, NSIS and micromamba
+# by packaging/downloads.txt. packaging/renew.py renews both. A "-" there means that nobody has written the hash down yet: then the
+# log says it, and a release stops. Not held to anything: the tools and libraries of the build machines, what comes from Ubuntu,
+# and Microsoft's WebView2 installer, which is not shipped.
 on:
   push:
     branches: [main]
@@ -11,6 +13,12 @@ on:
     paths-ignore: [.github/workflows/windows-lab.yml, tests/lab/**, tests/windows/crashes.ps1]
   pull_request:
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      release:
+        description: Stop when something that goes into the packages has no hash
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -20,9 +28,9 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  WEBVIEW2_SDK: 1.0.4443.33
-  WEBVIEW2_SDK_SHA256: a570cb0767db31c525040c4f889aa32cedbd71ff92d5fc2e0e98b85f9530d44b
-  QT_WINDOWS: 6.11.2 # The one the Windows package is built and shipped with. Named here only.
+  COMMSHUB_RELEASE: ${{ inputs.release && '1' || '' }}
+  # What a pull request has built must not be taken for ours.
+  STRANGER: ${{ github.event_name == 'pull_request' && '-from-a-pull-request' || '' }}
 
 jobs:
   windows:
@@ -47,16 +55,14 @@ jobs:
         timeout-minutes: 15
         run: |
           pip install --disable-pip-version-check --require-hashes --only-binary=:all: -r packaging/windows/aqtinstall.txt
-          python packaging/windows/get-qt.py "$QT_WINDOWS" "$RUNNER_TEMP/qt"
-          curl -fsSL --retry 3 -o sdk.nupkg "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/$WEBVIEW2_SDK/microsoft.web.webview2.$WEBVIEW2_SDK.nupkg"
-          echo "$WEBVIEW2_SDK_SHA256 *sdk.nupkg" | sha256sum -c -
-          7z x -y -o"$RUNNER_TEMP/webview2" sdk.nupkg > /dev/null
+          python packaging/windows/get-qt.py "$RUNNER_TEMP/qt" # Tells the later steps QT_FOLDER.
+          python packaging/fetch.py webview2 "$RUNNER_TEMP/webview2"
       - name: Build
         shell: pwsh
         timeout-minutes: 20
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          $qt = "$env:RUNNER_TEMP/qt/$env:QT_WINDOWS/msvc2022_64"
+          $qt = $env:QT_FOLDER
           "$qt/bin" >> $env:GITHUB_PATH # First: a test that does not build is no reason to leave out the self-test.
           cmake -G Ninja -S . -B build -DCMAKE_CXX_COMPILER=cl -DCMAKE_BUILD_TYPE=Release -DCOMMSHUB_WERROR=ON "-DCMAKE_PREFIX_PATH=$qt" "-DCOMMSHUB_WEBVIEW2_SDK=$env:RUNNER_TEMP/webview2"
           cmake --build build --target all desktop-test -- -k 0 # Goes on after an error, so that one run shows all of them.
@@ -101,12 +107,13 @@ jobs:
         timeout-minutes: 10
         run: |
           $PSNativeCommandUseErrorActionPreference = $true # Each line has to work, not only the last one.
-          $qt = "$env:RUNNER_TEMP/qt/$env:QT_WINDOWS/msvc2022_64"
+          $qt = $env:QT_FOLDER
           $crt = Get-ChildItem "$env:VCToolsRedistDir/x64" -Directory -Filter "Microsoft.VC*.CRT" | Select-Object -First 1
           python packaging/windows/stage.py build/comms-hub.exe $qt "$env:RUNNER_TEMP/webview2" stage uninstall-files.nsh $crt.FullName
-          $nsis = "${env:ProgramFiles(x86)}/NSIS/makensis.exe"
-          if (-not (Test-Path $nsis)) { choco install nsis.install --version 3.11.0 -y --no-progress }
-          & $nsis /V2 /DVERSION=2.0.0 "/DSTAGE=$pwd\stage" "/DFILELIST=$pwd\uninstall-files.nsh" "/DOUT=$pwd\Comms-Hub-Native-Setup.exe" packaging/windows/installer.nsi
+          python packaging/check-protections.py stage/comms-hub.exe --others stage
+          python packaging/fetch.py nsis "$env:RUNNER_TEMP/nsis"
+          $version = (Select-String CMakeLists.txt -Pattern "^project\(CommsHub VERSION ([0-9.]+)").Matches[0].Groups[1].Value
+          & "$env:RUNNER_TEMP/nsis/NSIS/makensis.exe" /V2 "/DVERSION=$version" "/DSTAGE=$pwd\stage" "/DFILELIST=$pwd\uninstall-files.nsh" "/DOUT=$pwd\Comms-Hub-Native-Setup.exe" packaging/windows/installer.nsi
           Compress-Archive stage/* Comms-Hub-Native-windows-x64.zip
       - name: WebView2 runtime
         if: ${{ !cancelled() }}
@@ -149,7 +156,7 @@ jobs:
           retention-days: 14
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: comms-hub-native-windows
+          name: comms-hub-native-windows${{ env.STRANGER }}
           if-no-files-found: error
           path: |
             Comms-Hub-Native-Setup.exe
@@ -207,14 +214,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: mamba-org/setup-micromamba@f457c30a868e4760d3a6fcea5f25dc655b8edf39 # v3.2.1
-        with:
-          init-shell: none
-          micromamba-version: 2.10.0-1
       - name: Desktop libraries
         run: |
           sudo apt-get update
-          sudo apt-get install --no-install-recommends -y rpm xvfb xauth dbus-x11
+          sudo apt-get install --no-install-recommends -y rpm zstd xvfb xauth dbus-x11
       - name: Build packages
         run: packaging/linux/build-packages.sh "$PWD/out"
       - name: Unit tests with AddressSanitizer and LeakSanitizer
@@ -251,7 +254,7 @@ jobs:
           dbus-run-session -- xvfb-run -a portable/bin/comms-hub --self-test
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: comms-hub-native-linux
+          name: comms-hub-native-linux${{ env.STRANGER }}
           path: |
             out/*.deb
             out/*.rpm

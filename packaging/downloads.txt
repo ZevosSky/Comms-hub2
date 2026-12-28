@@ -1,0 +1,8 @@
+# What the builds download besides the packages of linux/conda.lock: name, version, SHA-256, address.
+# fetch.py and windows/get-qt.py take what is here and nothing else. renew.py renews this file together with the lock.
+# Qt for Windows has a line for each archive. "-" says that nobody has written down its hashes yet: a release is not built then,
+# and any other build prints the lines that belong here.
+micromamba 2.10.0-1 ac4e93e4e20c41525042e7c789efc6a3a615a954dfed52afebe83ddafe4199ad https://conda.anaconda.org/conda-forge/linux-64/micromamba-2.10.0-1.tar.bz2
+nsis 3.12 684368e0fb956c5541c53cebffd32d5456fe28dba6466f6826b2d80a40d4b582 https://conda.anaconda.org/conda-forge/win-64/nsis-3.12-h2be35fd_0.conda
+webview2 1.0.4443.33 a570cb0767db31c525040c4f889aa32cedbd71ff92d5fc2e0e98b85f9530d44b https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/1.0.4443.33/microsoft.web.webview2.1.0.4443.33.nupkg
+qt-windows 6.12.1 - https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_6121/qt6_6121_msvc2022_64/

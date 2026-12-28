@@ -2,28 +2,33 @@
 # Builds comms-hub with a web engine of its own and packs it as .tar.gz, .deb and .rpm. These are the packages for users: their
 # engine is as new as the release. What it lacks is in README.md, "Packages".
 #   build-packages.sh <output folder> [conda environment]
-# Needs: micromamba (or an existing environment that it made), python3, readelf, strip, dpkg-deb, rpmbuild. Not root.
-# The bundle carries its own Qt, so one build runs on any distribution whose C library is as new as $glibc.
-# That Qt cannot play H.264 video or AAC sound. Where the distribution's Qt is new enough, build-deb-system.sh makes the
-# better and smaller package.
+# Needs: python3, readelf, strip, dpkg-deb, rpmbuild. Not root.
+# The bundle carries its own Qt, so one build runs on any distribution whose C library is as new as $glibc. All of that Qt and the
+# compiler are named in conda.lock, each package with its hash. ../renew.py renews that file.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 native=$(cd "$here/../.." && pwd)
 out=$(mkdir -p "$1" && cd "$1" && pwd)
 env=${2:-$out/qt}
-glibc=2.28
+glibc=2.28 # As in ../renew.py.
 . "$here/deb.sh"
 
-need python3 readelf strip dpkg-deb rpmbuild $([ -x "$env/bin/cmake" ] || echo micromamba)
+need python3 readelf strip dpkg-deb rpmbuild
 if [ ! -x "$env/bin/cmake" ]; then
-    # The sysroot decides which C library the program needs: without it the compiler brings the newest one.
-    micromamba create -y -p "$env" --override-channels -c conda-forge \
-        qt6-main=6.12.1 qt6-webengine=6.140.1 gxx_linux-64=16.2.0 sysroot_linux-64=$glibc cmake ninja patchelf
+    # Not one that may be installed here: it is micromamba that compares the hashes.
+    [ -x "$out/micromamba/bin/micromamba" ] || python3 "$here/../fetch.py" micromamba "$out/micromamba"
+    "$out/micromamba/bin/micromamba" create -y --no-rc -r "$out/conda" -p "$env" --override-channels -f "$here/conda.lock"
 fi
 jobs=${JOBS:-$(nproc)}
 "$env/bin/cmake" -G Ninja -S "$native" -B "$out/build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$env" \
     -DCMAKE_MAKE_PROGRAM="$env/bin/ninja" -DCMAKE_CXX_COMPILER="$env/bin/x86_64-conda-linux-gnu-g++" -DBUILD_TESTING=OFF
 "$env/bin/ninja" -C "$out/build" -j"$jobs" comms-hub
+fixes=$(engine_fixes "$out/build/comms-hub")
+if [ "$fixes" != "$(minimum_fixes)" ]; then
+    echo "The engine has the security fixes up to Chromium $fixes, and ../engine-minimum.txt says $(minimum_fixes)." >&2
+    echo "That file and conda.lock belong together: run packaging/renew.py." >&2
+    exit 1
+fi
 
 root=$(mktemp -d "$out/root.XXXXXX") # A new one each time, like every work folder here.
 mkdir -p "$root/opt" "$root/usr/bin" "$root/usr/share/applications" "$root/usr/share/icons/hicolor/scalable/apps"
@@ -33,6 +38,7 @@ if [ "$(printf 'GLIBC_%s\n' "$glibc" "${newest#GLIBC_}" | sort -V | tail -1)" !=
     echo "The bundle needs $newest, but it is meant for glibc $glibc and later." >&2
     exit 1
 fi
+python3 "$here/../check-protections.py" "$root"/opt/comms-hub/bin/comms-hub "$root"/opt/comms-hub/bin/*.so --others "$root/opt/comms-hub"
 ln -s ../../opt/comms-hub/bin/comms-hub "$root/usr/bin/comms-hub"
 cp "$here/com.garyyang.commshub.native.desktop" "$root/usr/share/applications/"
 cp "$native/resources/icon.svg" "$root/usr/share/icons/hicolor/scalable/apps/com.garyyang.commshub.native.svg"

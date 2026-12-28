@@ -28,6 +28,7 @@ fi
 root=$(mktemp -d "$out/root.XXXXXX")
 DESTDIR=$root cmake --install "$out/build" --strip --component Unspecified
 chmod -R u=rwX,go=rX "$root"
+python3 "$here/../check-protections.py" "$root/usr/bin/comms-hub"
 
 # Reads the exact library packages out of the program. It insists on a source package around it.
 source=$(mktemp -d "$out/shlibs.XXXXXX")
@@ -41,6 +42,7 @@ if [ -e "$out/build/libdocklayer.so" ]; then
     dock=$(mktemp -d "$out/dock.XXXXXX")
     DESTDIR=$dock cmake --install "$out/build" --strip --component dock-wayland
     chmod -R u=rwX,go=rX "$dock"
+    python3 "$here/../check-protections.py" "$dock/usr/lib/$name/libdocklayer.so"
     dock_depends=$(libraries "$dock/usr/lib/$name/libdocklayer.so")
     case $dock_depends in
         *qt6-base-private-abi*) ;;

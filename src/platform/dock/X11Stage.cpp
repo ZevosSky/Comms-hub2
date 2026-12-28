@@ -2,14 +2,18 @@
  * @file X11Stage.cpp
  * @brief The dock on an X server: a real one, or XWayland on a Wayland desktop without a layer shell.
  */
+#include "boxes/Sheet.h"
 #include "platform/dock/Stages.h"
 #include "platform/dock/X11Desktop.h"
 
+#include <QDeadlineTimer>
 #include <QGuiApplication>
 #include <QHash>
+#include <QInputEvent>
 #include <QWindow>
 
 #include <algorithm>
+#include <chrono>
 #include <utility>
 
 namespace hub
@@ -19,6 +23,7 @@ namespace
 {
 
 constexpr int MaxCorrections = 3;
+constexpr auto WayBack = std::chrono::seconds(1);           // For the dock to be on the screen again.
 
 class X11Stage final : public DockStage
 {
@@ -30,7 +35,11 @@ public:
             refresh();                                      // A film: at once, without measuring anything.
             emit changed();
         });
-        connect(m_desktop.get(), &X11Desktop::windowDealtWith, this, &X11Stage::refresh);
+        connect(m_desktop.get(), &X11Desktop::windowDealtWith, this, [this]
+        {
+            refresh();
+            if (std::exchange(m_askAgain, false) && !qGuiApp->focusWindow() && !m_askUntil.hasExpired()) { keepKeys(); }
+        });
         connect(qGuiApp, &QGuiApplication::focusWindowChanged, this, &X11Stage::followFocus);
     }
 
@@ -49,6 +58,8 @@ protected:
         }
         m_desktop->liftAboveFilms(isCalled());
         const bool away = !screen() || (m_desktop->isCovered(*screen()) && !isCalled());
+        // A question of the page goes and comes with it.
+        if (away) { for (const Dialog& one : QList(m_dialogs)) { if (one.window) { m_desktop->takeAway(*one.window); } } }
         // First out, then in: so the keyboard goes back to the program that had it before.
         for (QWidget* const window : QList<QWidget*>(m_adopted))
         {
@@ -65,45 +76,103 @@ protected:
         {
             if (!piece.window->isVisible())
             {
-                m_corrections.insert(piece.window, MaxCorrections);
+                m_stands[piece.window].corrections = MaxCorrections;
                 piece.window->show();
                 isLater = !newIsLowest;
             }
             else if (isLater) { piece.window->raise(); }    // Among our own only: a lower one has just been shown on top.
         }
+        for (const Dialog& one : QList(m_dialogs)) { if (one.window) { m_desktop->bringBack(*one.window); } }
     }
 
-    void giveKeys(QWidget& window, quint32 time) override { m_desktop->takeKeys(window, time); }
-
-    void openSheet(QWidget& sheet) override
+    void giveKeys(QWidget& window, quint32 time) override
     {
-        // The window managers of MATE and Cinnamon take a window under a dialog from "all desktops" to one.
+        // While a question waits for its answer, nothing below it can be typed into.
+        QWidget* const top = m_dialogs.isEmpty() ? nullptr : m_dialogs.last().window.get();
+        QWidget& wants = top && qGuiApp->modalWindow() ? *top : window;
+        if (time == 0 && !wants.isVisible())
+        {
+            // On its way back after a full screen of the page. One that comes back later, after another program's film, finds the
+            // user somewhere else.
+            m_askAgain = true;
+            m_askUntil.setRemainingTime(WayBack);
+            return;
+        }
+        m_askUntil = QDeadlineTimer(QDeadlineTimer::Forever);
+        // GNOME's window manager does not hear a wish for a window it has not dealt with, nor one while it still deals with a
+        // dialog that closes.
+        m_askAgain = time == 0 && m_desktop->isNew(window);
+        // It takes them away again as well, which would look as if the user had left.
+        if (m_askAgain && !m_desktop->hearsNewWindows()) { return; }
+        m_desktop->takeKeys(wants, time);
+    }
+
+    void openSheet(QWidget& dialog) override
+    {
         QWidget* const over = keysWindow();
-        if (!over || !sheet.parentWidget() || sheet.parentWidget()->window() != over) { return; }
-        m_sheet = &sheet;
-        m_desktop->proveAgain(*over);
+        if (!over || !over->isVisible()) { return; }
+        m_dialogs.removeIf([&](const Dialog& one) { return !one.window || one.window == &dialog; });
+        m_dialogs.append({ &dialog });
+        dialog.windowHandle()->installEventFilter(this);    // Presses reach only the window.
+        m_desktop->adoptDialog(dialog);
+        // A page can ask at any time, and what the user types into another program at that moment must not go to it: it takes a
+        // click first. What the user has asked for, for instance in the strip, may have the keyboard at once.
+        const auto* const sheet = qobject_cast<const Sheet*>(&dialog);
+        if (!qGuiApp->focusWindow() && (!sheet || sheet->isAskedByPage())) { m_desktop->comeQuietly(dialog); }
+        // The window managers of MATE and Cinnamon take a window under a dialog from "all desktops" to one.
+        if (dialog.parentWidget() && dialog.parentWidget()->window() == over) { m_desktop->proveAgain(*over); }
     }
 
     void screensChanged() override
     {
         if (m_desktop) { m_desktop->screensChanged(); }     // Not yet while the base is being made.
+        for (Stand& stand : m_stands) { stand.isShownAnew = false; } // The window manager moves windows as well then.
     }
 
     void forget(const QWidget* window) override
     {
         m_adopted.removeIf([window](const QWidget* one) { return one == window; });
         m_scales.remove(window);
-        m_corrections.remove(window);
+        m_stands.remove(window);
     }
 
     bool eventFilter(QObject* watched, QEvent* event) override
     {
-        if (event->type() == QEvent::Hide && watched == m_sheet && !event->spontaneous()) { sheetCloses(); }
-        if (event->type() == QEvent::Move || event->type() == QEvent::Resize) { correct(watched); }
+        switch (event->type())
+        {
+        case QEvent::Hide:
+            if (!event->spontaneous()) { dialogCloses(watched); }
+            break;
+        case QEvent::MouseButtonPress:
+        case QEvent::TouchBegin:
+            for (const Dialog& one : std::as_const(m_dialogs))
+            {
+                if (!one.window || watched != one.window->windowHandle() || qGuiApp->focusWindow() == watched) { continue; }
+                m_desktop->takeKeys(*one.window, quint32(static_cast<const QInputEvent*>(event)->timestamp()));
+                break;
+            }
+            break;
+        case QEvent::Move:
+        case QEvent::Resize: correct(watched); break;
+        default: break;
+        }
         return DockStage::eventFilter(watched, event);
     }
 
 private:
+    struct Dialog
+    {
+        QPointer<QWidget> window;
+        bool hasKeys = false;                               ///< When the keyboard last moved.
+    };
+
+    struct Stand
+    {
+        int corrections = 0;                                ///< How often it may still be put back since it was shown.
+        QRect wanted;
+        bool isShownAnew = false;                           ///< To get to that place.
+    };
+
     void place(const Piece& piece)
     {
         QWidget& window = *piece.window;
@@ -112,6 +181,8 @@ private:
         // otherwise (seen with Qt 6.10.2).
         if (window.screen() != target) { window.setScreen(target); }
         const QRect wanted = placeOf(piece);
+        Stand& stand = m_stands[piece.window];
+        if (std::exchange(stand.wanted, wanted) != wanted) { stand.isShownAnew = false; }
         // When the screen gets another scale, the size is the same in Qt's eyes and half of it on the screen, and Qt does not pass
         // on what is the same (seen with Qt 6.10.2 in GNOME 50).
         const double scale = target->devicePixelRatio();
@@ -120,39 +191,60 @@ private:
     }
 
     /** i3 gives a new window a place and a size of its own first, now and then after it has listed the window. Asked again only
-     *  a few times: a window manager that insists has its way. */
+     *  a few times: a window manager that insists has its way. Xfce's insists that a window which moves keeps away from the edge,
+     *  but not one that is shown: so the window is shown anew, once each time it gets another place or the screens change. */
     void correct(const QObject* moved)
     {
         for (const Piece& piece : pieces())
         {
-            if (piece.window != moved || !piece.window->isVisible() || piece.window->geometry() == placeOf(piece)) { continue; }
-            if (int& left = m_corrections[piece.window]; left > 0) { --left; QMetaObject::invokeMethod(this, &X11Stage::refresh, Qt::QueuedConnection); }
+            const QRect wanted = placeOf(piece);
+            if (piece.window != moved || !piece.window->isVisible() || piece.window->geometry() == wanted) { continue; }
+            Stand& stand = m_stands[piece.window];
+            if (stand.corrections > 0) { --stand.corrections; }
+            else if (!stand.isShownAnew && !piece.window->isActiveWindow())
+            {
+                stand.isShownAnew = true;
+                QMetaObject::invokeMethod(piece.window, &QWidget::hide, Qt::QueuedConnection);
+            }
+            else { continue; }
+            QMetaObject::invokeMethod(this, &X11Stage::refresh, Qt::QueuedConnection);
         }
     }
 
     void followFocus(const QWindow* now)
     {
-        if (m_sheet && m_sheet->isVisible()) { m_sheetHadKeys = now == m_sheet->windowHandle(); }
-        // While nobody of ours has the keyboard, no window manager may hand it to the page by itself.
+        // While nobody of ours has the keyboard, no window manager may hand it to the page or its question by itself.
+        for (Dialog& one : m_dialogs)
+        {
+            if (!one.window || !one.window->isVisible()) { continue; }
+            one.hasKeys = now && now == one.window->windowHandle();
+            m_desktop->acceptKeys(*one.window, now != nullptr);
+        }
         if (QWidget* const window = keysWindow(); window && window->isVisible()) { m_desktop->acceptKeys(*window, now != nullptr); }
     }
 
-    void sheetCloses()
+    void dialogCloses(const QObject* dialog)
     {
-        m_sheet = nullptr;
+        const auto found = std::ranges::find_if(m_dialogs, [dialog](const Dialog& one) { return one.window == dialog; });
+        if (found == m_dialogs.end()) { return; }
+        const bool hadKeys = found->hasKeys;
+        if (QWindow* const handle = found->window->windowHandle()) { handle->removeEventFilter(this); }
+        m_desktop->forgetDialog(*found->window);
+        m_dialogs.erase(found);
         QWidget* const over = keysWindow();
         if (!over || !over->isVisible()) { return; }
         m_desktop->proveAgain(*over);
         // i3 would give the keyboard to the strip, which does not want it, and then nobody has it.
-        if (m_sheetHadKeys) { giveKeys(*over, 0); }
+        if (hadKeys) { giveKeys(*over, 0); }
     }
 
     std::unique_ptr<X11Desktop> m_desktop;
     QList<QWidget*> m_adopted;
     QHash<const QWidget*, double> m_scales;                 ///< The one each window was last placed with.
-    QHash<const QWidget*, int> m_corrections;               ///< How often each may still be put back since it was shown.
-    QPointer<QWidget> m_sheet;
-    bool m_sheetHadKeys = false;                            ///< When the keyboard last moved.
+    QHash<const QWidget*, Stand> m_stands;
+    QList<Dialog> m_dialogs;                                ///< Those above the page, the topmost last.
+    bool m_askAgain = false;                                ///< For the keyboard, once the window manager has dealt with the page.
+    QDeadlineTimer m_askUntil { QDeadlineTimer::Forever };
 };
 
 } // namespace

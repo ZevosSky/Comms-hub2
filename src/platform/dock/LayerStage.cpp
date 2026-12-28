@@ -69,7 +69,7 @@ public:
         // others Qt is wrong by the panel about the mouse and right about everything inside the windows.
         const QRect all = screen.geometry();
         const QSize room = m_rooms.value(&screen);
-        return { all.topLeft(), room.isEmpty() ? all.size() : room.boundedTo(all.size()) };
+        return { all.topLeft(), room.isEmpty() || !leavesRoom(screen) ? all.size() : room.boundedTo(all.size()) };
     }
     // The desktop answers each new size late, and the corner would tremble.
     bool canPullLive() const override { return false; }
@@ -78,6 +78,7 @@ protected:
     void apply() override
     {
         const QList<Piece> wanted = pieces();
+        watchFilm();
         for (QWidget* window : m_shown.keys())
         {
             if (!screen() || std::ranges::find(wanted, window, &Piece::window) == wanted.end()) { away(*window); }
@@ -256,12 +257,36 @@ private:
         const Qt::Edges corner = (geometry::onRight(piece.spot.corner) ? Qt::RightEdge : Qt::LeftEdge) | (geometry::onTop(piece.spot.corner) ? Qt::TopEdge : Qt::BottomEdge);
         return { &target, target.devicePixelRatio(), { .screen = &target, .corner = corner,
                  .inset = { piece.inset.x(), piece.inset.y(), piece.inset.x(), piece.inset.y() },
-                 .keys = piece.takesKeys ? m_keys : Keys::Never, .layer = layerNow() }, piece.size };
+                 .keys = piece.takesKeys ? m_keys : Keys::Never, .layer = layerNow(), .besidePanels = leavesRoom(target) }, piece.size };
     }
 
-    /** "Top" is above windows and below another program's film. Where the keyboard waits for a click, nobody hears that the user
-     *  has left a dock that was called over a film and never clicked: it goes back when it is folded at the latest. */
-    layer::Layer layerNow() const { return isBack() ? layer::Layer::Bottom : isCalled() && keysWindow() ? layer::Layer::Overlay : layer::Layer::Top; }
+    /** Any program can say that it is a panel, and that it needs all of the screen. */
+    bool leavesRoom(const QScreen& screen) const
+    {
+        const QSize room = m_rooms.value(&screen);
+        return room.isEmpty() || geometry::isLargePart(room, screen.geometry().size());
+    }
+
+    /** "Top" is above windows and below another program's film. */
+    layer::Layer layerNow() const
+    {
+        return isBack() ? layer::Layer::Bottom : isCalled() && keysWindow() && m_film ? layer::Layer::Overlay : layer::Layer::Top;
+    }
+
+    /** Where the keyboard waits for a click, nobody hears that the user has left a dock that was called and never clicked. So a
+     *  call ends with the film it was for, and at once without one. Where the desktop does not say, it lasts until the dock is
+     *  folded. */
+    void watchFilm()
+    {
+        QScreen* const where = isCalled() && keysWindow() ? screen() : nullptr;
+        if (std::exchange(m_watched, where) == where) { return; }
+        m_film = !m_shell->watchFilm(where, [this](bool film)
+        {
+            m_film = film;
+            if (film) { refresh(); }
+            else { endCall(); }
+        });
+    }
 
     void measureRoom(QScreen& target)
     {
@@ -325,7 +350,8 @@ private:
         const QPoint last(area.x() + area.width() - size.width(), area.y() + area.height() - size.height());
         const QPoint at(std::max(area.x(), std::min(wanted.x(), last.x())), std::max(area.y(), std::min(wanted.y(), last.y())));
         const QMargins inset(at.x() - area.x(), at.y() - area.y(), last.x() - at.x(), last.y() - at.y());
-        m_shell->place(*dialog.window->windowHandle(), { .screen = over->place.screen, .corner = over->place.corner, .inset = inset, .keys = dialog.keys, .layer = over->place.layer });
+        m_shell->place(*dialog.window->windowHandle(), { .screen = over->place.screen, .corner = over->place.corner, .inset = inset, .keys = dialog.keys,
+                         .layer = over->place.layer, .besidePanels = over->place.besidePanels });
         if (dialog.window->pos() != wanted) { dialog.window->move(wanted); } // Qt measures menus from there.
     }
 
@@ -416,6 +442,8 @@ private:
     QList<Dialog> m_dialogs;                                ///< The topmost last.
     QHash<const QScreen*, QSize> m_rooms;                   ///< What panels leave free; empty where the desktop did not say.
     QSet<const QScreen*> m_asked;                           ///< About its room, without an answer yet.
+    const QScreen* m_watched = nullptr;                     ///< Whether a film is there is told now. An address only.
+    bool m_film = true;                                     ///< There may be one.
 };
 
 } // namespace

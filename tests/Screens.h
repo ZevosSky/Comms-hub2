@@ -55,13 +55,16 @@ inline bool set([[maybe_unused]] const QList<Screen>& wanted)
 #endif
 }
 
-/** The user goes to another program. */
-inline void keyboardElsewhere()
+/** The desktop gives the keyboard to this window. */
+inline void keyboardTo([[maybe_unused]] QWindow* window)
 {
 #ifdef COMMSHUB_TEST_SCREENS
-    QWindowSystemInterface::handleFocusWindowChanged<QWindowSystemInterface::SynchronousDelivery>(nullptr);
+    QWindowSystemInterface::handleFocusWindowChanged<QWindowSystemInterface::SynchronousDelivery>(window);
 #endif
 }
+
+/** The user goes to another program. */
+inline void keyboardElsewhere() { keyboardTo(nullptr); }
 
 /** The mouse comes to this window, or the window to the mouse. */
 inline void mouseOver([[maybe_unused]] QWindow& window)
@@ -76,6 +79,14 @@ inline void movedTo([[maybe_unused]] QWindow& window, [[maybe_unused]] const QPo
 {
 #ifdef COMMSHUB_TEST_SCREENS
     QWindowSystemInterface::handleGeometryChange<QWindowSystemInterface::SynchronousDelivery>(&window, QRect(corner, window.size()));
+#endif
+}
+
+/** It is maximised, but not because the program has asked for it. */
+inline void maximisedByTheDesktop([[maybe_unused]] QWindow& window)
+{
+#ifdef COMMSHUB_TEST_SCREENS
+    QWindowSystemInterface::handleWindowStateChanged<QWindowSystemInterface::SynchronousDelivery>(&window, Qt::WindowMaximized);
 #endif
 }
 

@@ -6,6 +6,7 @@
 
 #include "boxes/Corners.h"
 #include "boxes/InputHold.h"
+#include "boxes/QuietArrival.h"
 #include "core/Geometry.h"
 
 #include <QGuiApplication>
@@ -44,12 +45,43 @@ void Sheet::cutCorners()
     if (!isFramed()) { hub::cutCorners(*this, m_cornerRadius); }
 }
 
+/** Its windows are tools, and it sees to the keyboard itself. */
+bool Sheet::isAboveDock() const
+{
+    for (const QWidget* below = parentWidget(); below; below = below->parentWidget())
+    {
+        below = below->window();
+        if (below->windowType() == Qt::Tool) { return true; }
+    }
+    return false;
+}
+
+void Sheet::setVisible(bool visible)
+{
+    disconnect(m_whenBack);
+    if (visible && !isVisible() && m_askedByPage && !isAboveDock() && mustWaitForUser())
+    {
+        const auto look = [this](const QWindow* now) { if (now) { setVisible(true); } };
+        m_whenBack = connect(qGuiApp, &QGuiApplication::focusWindowChanged, this, look, Qt::QueuedConnection);
+        return;
+    }
+    QDialog::setVisible(visible);
+}
+
+void Sheet::done(int result)
+{
+    // Not on the screen yet: exec() ends with the window going away, and there is none to go.
+    if (disconnect(m_whenBack)) { QDialog::setVisible(false); }
+    QDialog::done(result);
+}
+
 void Sheet::showEvent(QShowEvent* event)
 {
     QDialog::showEvent(event);
     if (event->spontaneous()) { return; }
     const QWidget* over = parentWidget() ? parentWidget()->window() : nullptr;
     if (over && over->isVisible() && !isFramed()) { move(geometry::sheetPosition(size(), over->geometry(), over->screen()->availableGeometry())); }
+    if (m_askedByPage && !isAboveDock()) { arriveQuietly(*this); }
     emit arriving();
 }
 

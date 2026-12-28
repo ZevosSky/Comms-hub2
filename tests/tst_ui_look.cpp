@@ -809,6 +809,26 @@ private slots:
         shell.window->showPage(nullptr);
     }
 
+    void aTooltipHasAnEdge_data() { pictures_data(); }
+    /** It has the colour of the text, so on a page of the other brightness nothing else says where it ends. */
+    void aTooltipHasAnEdge()
+    {
+        QFETCH(QString, theme);
+        QFETCH(Appearance, appearance);
+        use(appearance, theme);
+        Shell shell;
+        QWidget* const tip = showTip(tile(shell.window.get(), shell.app.snapshot.services.constFirst().service.id));
+        QVERIFY(tip);
+        const QImage image = tip->grab().toImage();
+        const QColor edge = image.pixelColor(0, image.height() / 2);
+        QCOMPARE(image.pixelColor(3, image.height() / 2), theme::colours().ink);
+        QCOMPARE(image.pixelColor(image.width() - 1, image.height() / 2), edge);
+        QCOMPARE(image.pixelColor(image.width() / 2, 0), edge);
+        QVERIFY(contrast(edge, theme::colours().ink) >= 4.5);
+        QCOMPARE(image.height(), theme::current().measure(32));
+        QToolTip::hideText();
+    }
+
     /** One word that is wider than a tooltip gets. */
     void aLongWordIsWholeInItsTooltip()
     {

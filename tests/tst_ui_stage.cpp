@@ -178,6 +178,37 @@ private slots:
         QVERIFY(!dock.stage.isCalled());
     }
 
+    void aFoldedDockIsCalledBeforeItOpens()
+    {
+        Dock dock;
+        const QList<DockStage::Piece> folded { dock.open().last() };
+        dock.stage.arrange(folded);
+        dock.stage.call();
+        QVERIFY(dock.stage.isCalled() && dock.stage.keysGiven.isEmpty());
+        dock.stage.arrange(dock.open());
+        QVERIFY(dock.stage.openedByCall);
+        QCOMPARE(dock.stage.keysGiven.size(), 1);
+        QCOMPARE(dock.stage.keysGiven.first().first, dock.page.get());
+        dock.stage.arrange(dock.open(DockCorner::TopRight));
+        QCOMPARE(dock.stage.keysGiven.size(), 1);           // Once.
+        dock.stage.arrange(folded);
+        QVERIFY(!dock.stage.isCalled());                    // Folded again, it is an ordinary dock.
+        dock.stage.arrange(dock.open());
+        QVERIFY(!dock.stage.openedByCall);
+        QCOMPARE(dock.stage.keysGiven.size(), 1);
+    }
+
+    void theKeyboardComesBackWithoutACall()
+    {
+        Dock dock;
+        dock.stage.keepKeys();
+        dock.stage.arrange(dock.open());
+        QVERIFY(dock.stage.keysGiven.isEmpty());            // There was nothing that could have had it.
+        dock.stage.keepKeys();
+        QCOMPARE(dock.stage.keysGiven.size(), 1);
+        QVERIFY(!dock.stage.isCalled());
+    }
+
     void standingBackIsAskedOnce()
     {
         Dock dock;

@@ -5,6 +5,7 @@
  * Needs the real engine with its sandbox, so not root. Pages come from a server on 127.0.0.1; nothing leaves the machine.
  * Pages report through their title, because by design the app cannot run scripts in them.
  */
+#include "Screens.h"
 #include "boxes/Box.h"
 #include "core/ServiceManager.h"
 #include "engine/Engine.h"
@@ -2771,6 +2772,18 @@ private slots:
         QTRY_VERIFY(printBoxes().isEmpty());
         QTest::qWait(300);
         QCOMPARE(view->title(), u"hello"_s);
+
+        // The next one is there already, but the old page is still at work and only then wants to go on. That must not win.
+        m_site->page(u"/busy"_s, "<title>busy</title>One tea<script>onload = () => { print(); setTimeout(() => {"
+                                 "for (const end = Date.now() + 1500; Date.now() < end;) {} location.href = '/second'; }, 300); }</script>");
+        view->load(m_site->url(u"/busy"_s));
+        QTRY_COMPARE_WITH_TIMEOUT(printBoxes().size(), 1, LoadMs);
+        QTest::qWait(500);
+        view->load(m_site->url(u"/hello"_s));
+        EXPECT_TITLE(view, u"hello"_s);
+        QTRY_VERIFY(printBoxes().isEmpty());
+        QTest::qWait(500);
+        QCOMPARE(view->title(), u"hello"_s);
 #endif
     }
 
@@ -3178,6 +3191,31 @@ private slots:
         EXPECT_TITLE(view, u"normal"_s);
         QTRY_VERIFY(!fullWindow());
         QVERIFY(view.view->widget()->isVisible());
+    }
+
+    /** A click counts for some seconds. By then the user may be typing into another program. */
+    void aPageCannotTakeTheScreenFromAnotherProgram()
+    {
+        m_site->page(u"/full"_s, "<title>0</title><body style='height:90vh'><script>let late = 500; onclick = () => { setTimeout(() => document.documentElement"
+                                 ".requestFullscreen(), late); late = 0; };"
+                                 "document.onfullscreenchange = () => { document.title = document.fullscreenElement ? 'full' : 'normal'; }</script>" + InputProbe);
+        Shown view(makeView());
+        LOAD(view, m_site->url(u"/full"_s));
+        QVERIFY(acceptsInput(*view.view));
+        const QSignalSpy filled(view.view.get(), &WebView::fullScreenChanged);
+        QTest::mouseClick(inputOf(*view.view), Qt::LeftButton, {}, QPoint(200, 200));
+        QTest::qWait(150);
+        screens::keyboardElsewhere();
+        if (QGuiApplication::focusWindow()) { QSKIP("This Qt cannot take the keyboard away."); }
+        EXPECT_TITLE(view, u"normal"_s);                    // It hears that it may not.
+        QVERIFY(filled.isEmpty() && !QGuiApplication::focusWindow());
+        QVERIFY(view.view->widget()->isVisible());
+
+        view.window.activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(&view.window));
+        QTest::mouseClick(inputOf(*view.view), Qt::LeftButton, {}, QPoint(200, 200));
+        EXPECT_TITLE(view, u"full"_s);                      // Now the user wants it.
+        QCOMPARE(filled.count(), 1);
     }
 
     void questionsEndFullScreen()

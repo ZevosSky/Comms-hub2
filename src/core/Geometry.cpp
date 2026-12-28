@@ -110,7 +110,9 @@ WindowPlacement mainPlace(const std::optional<WindowPlacement>& saved, const QLi
     const auto found = std::ranges::find_if(workAreas, [](const QRect& area) { return !area.isEmpty(); });
     if (found == workAreas.end()) { return { { QPoint(0, 0), MainDefault }, maximized }; }
     const QRect area = found->adjusted(0, titleBar, 0, 0);
-    const QSize size = MainDefault.boundedTo(area.size()).expandedTo(MainMinimum);
+    // KDE takes one that is as large as the free area for one that has been maximised, and later makes it smaller than it was.
+    const QSize room = titleBar > 0 ? area.size() : area.size() - QSize(1, 1);
+    const QSize size = MainDefault.boundedTo(room).expandedTo(MainMinimum);
     return { { area.x() + std::max(0, area.width() - size.width()) / 2,
                area.y() + std::max(0, area.height() - size.height()) / 2, size.width(), size.height() }, maximized };
 }
@@ -169,6 +171,7 @@ DockCorners dockCorners(const QRect& strip, const QRect& bubble, DockCorner corn
 
 QRegion roundRegion(const QSize& size, int radius, const RoundCorners& corners, bool partly)
 {
+    if (size.isEmpty()) { return {}; }                      // On its way to a size, a window can have less than nothing.
     const int round = std::clamp(radius, 0, std::min(size.width(), size.height()) / 2);
     QRegion region(0, round, size.width(), size.height() - 2 * round);
     for (int row = 0; row < round; ++row)
@@ -184,6 +187,11 @@ QRegion roundRegion(const QSize& size, int radius, const RoundCorners& corners, 
         line(size.height() - 1 - row, corners.bottomLeft, corners.bottomRight);
     }
     return region;
+}
+
+bool isLargePart(const QSize& part, const QSize& whole)
+{
+    return part.width() >= whole.width() / 2 && part.height() >= whole.height() / 2;
 }
 
 } // namespace hub::geometry

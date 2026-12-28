@@ -48,12 +48,13 @@ private:
     bool isSeen() const;
     bool isFilling() const;                                 ///< Maximised or full screen: the system places it.
     int titleBar() const;
-    WindowPlacement now() const;
+    WindowPlacement now();
 
     QWidget& m_window;                                      ///< The parent.
     QPointer<ScreenWatch> m_screens;
     Home m_home;
-    QTimer m_rest;                                          ///< Runs only after the window has changed.
+    QRect m_normal;                                         ///< Its bounds when it was last at rest, maximised or not.
+    QTimer m_rest;                                          ///< Runs only after the window has changed or should have.
     bool m_due = true;                                      ///< The screens changed, and the window could not be moved since.
 };
 

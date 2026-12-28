@@ -67,6 +67,9 @@ endif()
 
 # The dialog windows that the engine, the shell and the application share.
 file(GLOB box_sources CONFIGURE_DEPENDS src/boxes/*.cpp src/boxes/*.h)
+if(WIN32)
+    list(FILTER box_sources EXCLUDE REGEX "/X11[^/]*$")
+endif()
 add_library(hub_boxes STATIC ${box_sources})
 set_target_properties(hub_boxes PROPERTIES LINKER_LANGUAGE CXX)
 target_link_libraries(hub_boxes PUBLIC hub_core Qt6::Widgets PRIVATE hub_xcb)
@@ -192,7 +195,7 @@ if(BUILD_TESTING AND TARGET Qt6::Test)
                 target_link_libraries(${name} PRIVATE Qt6::WebEngineWidgets)
             endif()
         elseif(name MATCHES "^tst_ui_")
-            target_link_libraries(${name} PRIVATE hub_ui Qt6::Test)
+            target_link_libraries(${name} PRIVATE hub_ui hub_xcb Qt6::Test)
         else()
             target_link_libraries(${name} PRIVATE hub_core Qt6::Test)
         endif()
@@ -201,6 +204,8 @@ if(BUILD_TESTING AND TARGET Qt6::Test)
         if(name MATCHES "^tst_engine_|^tst_app_")
             # These need a display for everything they can test, a user other than root, and Chromium's own one-time
             # allocations left out of the leak report.
+            set_tests_properties(${name} PROPERTIES ENVIRONMENT "LSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/tests/lsan.supp")
+        elseif(name STREQUAL "tst_ui_x11")                  # Takes the X server that is there, or skips itself.
             set_tests_properties(${name} PROPERTIES ENVIRONMENT "LSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/tests/lsan.supp")
         else()
             set_tests_properties(${name} PROPERTIES ENVIRONMENT

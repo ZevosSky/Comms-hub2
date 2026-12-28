@@ -30,8 +30,12 @@ struct ScreenArea
 class Home
 {
 public:
-    /** `titleBar` is what the system draws above the window's bounds, 0 for a window that draws its own. */
-    Home(QSize minimum, int titleBar, std::optional<WindowPlacement> saved = {});
+    /**
+     * `titleBar` is what the system draws above the window's bounds, 0 for a window that draws its own. `knowsPlace` is false on
+     * Wayland: where such a window is stays the desktop's secret, and its size is the desktop's word. It is touched only when it
+     * is larger than every screen, and once more when there is room again.
+     */
+    Home(QSize minimum, int titleBar, std::optional<WindowPlacement> saved = {}, bool knowsPlace = true);
 
     /** The window has come to rest while the screens stayed as they are. True: the user gave it this place, save it. */
     bool rested(const WindowPlacement& now, const QList<ScreenArea>& screens);
@@ -39,7 +43,7 @@ public:
     /**
      * The screens have changed and come to rest, or a window that missed that is seen again. `movable` is false for a
      * window that is hidden, minimised or maximised: the system places those. Returns where to put the window, if anywhere;
-     * rested() has to be called once after that move.
+     * rested() has to be called once after that move, also when the system has refused it.
      */
     std::optional<QRect> screensRested(const WindowPlacement& now, bool movable, const QList<ScreenArea>& screens);
 
@@ -53,11 +57,14 @@ private:
 
     QSize m_minimum;
     int m_titleBar;
+    bool m_knowsPlace;
     std::optional<WindowPlacement> m_place;                 ///< The user's.
     std::optional<ScreenArea> m_screen;                     ///< The one that was below it then. Not known for a saved place.
+    QSize m_shrunk;                                         ///< What it was given last, where only the size is known.
     WindowPlacement m_seen;                                 ///< At the last call.
     bool m_away = false;                                    ///< Its screen was gone at some time since the user placed it.
-    bool m_moving = false;                                  ///< The next thing that is seen is our own move.
+    bool m_moving = false;                                  ///< The next thing that is seen is our own move, whatever became of it.
+    QRect m_asked;                                          ///< Seen there later, it is still that move. Null once it has moved.
 };
 
 } // namespace hub

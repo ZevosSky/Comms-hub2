@@ -38,12 +38,17 @@ public:
         connect(m_desktop.get(), &X11Desktop::windowDealtWith, this, [this]
         {
             refresh();
+            // GNOME puts a new window right below the one with the keyboard. When that is the desktop itself, it is below one of ours
+            // that has stayed, too.
+            const QList<Piece> now = pieces();
+            if (losesNewWindows() && now.size() > 1 && now.first().window->isVisible()) { now.first().window->lower(); }
             if (std::exchange(m_askAgain, false) && !qGuiApp->focusWindow() && !m_askUntil.hasExpired()) { keepKeys(); }
         });
         connect(qGuiApp, &QGuiApplication::focusWindowChanged, this, &X11Stage::followFocus);
     }
 
     QRect freeArea(const QScreen& screen) const override { return m_desktop->freeArea(screen); }
+    bool losesNewWindows() const override { return m_desktop->losesNewWindows(); }
 
 protected:
     void apply() override

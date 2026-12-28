@@ -3,6 +3,7 @@
  * @brief Themes: the table, light and dark, switching while everything is open, and pictures of every window.
  */
 #include "boxes/Box.h"
+#include "core/Catalog.h"
 #include "ui/Motion.h"
 #include "ui/controls/Rows.h"
 #include "ui/controls/Text.h"
@@ -835,6 +836,155 @@ private slots:
             for (int y = bottom; y > bottom - 2; --y) { QVERIFY2(image.pixel(left, y) == frame, qPrintable(QStringLiteral("%1 %2").arg(scale).arg(y))); }
         }
         shell.window->showPage(nullptr);
+    }
+
+    void theDockHasAnEdge_data() { pictures_data(); }
+    /**
+     * What lies behind the dock is often of the same tone. So a line runs around all of it, page included, wherever it does not end
+     * at the edge of the screen, and nowhere between its two windows.
+     */
+    void theDockHasAnEdge()
+    {
+        QFETCH(QString, theme);
+        QFETCH(Appearance, appearance);
+        use(appearance, theme);
+        Dock shell(preview::mockup());
+        FakePage page;
+        page.setStyleSheet(QStringLiteral("background: #00ff00"));
+        shell.dock->showPage(&page);
+        shell.dock->setActive(true);
+        const QColor frame = theme::colours().frame;
+        const auto isLine = [&](const QColor& one) { return contrast(one, frame) >= 1.4 && one.hsvSaturation() < 60; };
+        QVERIFY(contrast(theme::mix(frame, theme::colours().ink, .24), frame) < 2.5); // Quiet.
+        for (const DockCorner corner : { DockCorner::TopLeft, DockCorner::TopRight, DockCorner::BottomLeft, DockCorner::BottomRight })
+        {
+            for (const int height : { 280, 420, 720 })      // Lower than the page, and higher.
+            {
+                shell.app.snapshot.settings.dockCorner = corner;
+                shell.app.snapshot.settings.dockHeight = height;
+                shell.app.snapshot.settings.bubbleSize = QSize(640, 560);
+                shell.app.draw();
+                QWidget* const strip = topLevel(Strip);
+                QWidget* const bubble = topLevel(Bubble);
+                QTRY_COMPARE(strip->findChild<DockStripView*>()->x(), 0);
+                QTRY_VERIFY(!strip->geometry().intersects(seen(bubble)));
+                const bool right = strip->x() > bubble->x();
+                const QRect both = strip->geometry().united(seen(bubble));
+                for (const double scale : { 1.0, 1.25, 1.5, 1.75, 2.0 })
+                {
+                    const auto note = [&](const char* what, int at)
+                    {
+                        return QStringLiteral("%1, corner %2, height %3, scale %4, at %5").arg(QLatin1String(what)).arg(int(corner)).arg(height).arg(scale).arg(at).toLatin1();
+                    };
+                    const auto pictureOf = [&](QWidget& window)
+                    {
+                        QImage image((QSizeF(window.size()) * scale).toSize(), QImage::Format_RGB32);
+                        image.setDevicePixelRatio(scale);
+                        image.fill(Qt::magenta);
+                        window.render(&image, window.mask().boundingRect().topLeft()); // Qt begins at what the shape leaves.
+                        return image;
+                    };
+                    const QImage ofStrip = pictureOf(*strip);
+                    const QImage ofBubble = pictureOf(*bubble);
+                    // The colour on the screen at the edge of a place: its first whole pixel, or with -1 its last one.
+                    const auto shown = [&](const QPoint& global, const QPoint& side)
+                    {
+                        const bool onStrip = strip->geometry().contains(global);
+                        const QWidget& window = onStrip ? *strip : *bubble;
+                        const QImage& image = onStrip ? ofStrip : ofBubble;
+                        const QPoint local = window.mapFromGlobal(global);
+                        const auto pixel = [&](int at, int last, int size) { return last < 0 ? int(std::floor((at + 1) * scale)) - 1 : std::min(int(std::ceil(at * scale)), size - 1); };
+                        return image.pixelColor(pixel(local.x(), side.x(), image.width()), pixel(local.y(), side.y(), image.height()));
+                    };
+                    // Every row from the side, every column from above and from below. The corners themselves are round.
+                    constexpr int Round = 14;
+                    for (int y = both.top() + Round; y <= both.bottom() - Round; y += 7)
+                    {
+                        const bool atPage = y >= seen(bubble).top() && y <= seen(bubble).bottom();
+                        const bool atStrip = y >= strip->y() && y <= strip->geometry().bottom();
+                        const QRect outer = atPage ? seen(bubble) : strip->geometry();
+                        if (std::abs(y - outer.top()) < Round || std::abs(y - outer.bottom()) < Round) { continue; }
+                        QVERIFY2(isLine(shown({ right ? outer.left() : outer.right(), y }, { right ? 0 : -1, 0 })), note("free side", y).constData());
+                        const bool nearStripsEnd = std::min(std::abs(y - strip->y()), std::abs(y - strip->geometry().bottom())) < Round;
+                        if (atPage && !nearStripsEnd)
+                        {
+                            const QColor side = shown({ right ? seen(bubble).right() : seen(bubble).left(), y }, { right ? -1 : 0, 0 });
+                            QVERIFY2(atStrip ? !isLine(side) : isLine(side), note("beside the strip", y).constData());
+                        }
+                        if (atStrip && !nearStripsEnd) { QCOMPARE(shown({ right ? strip->geometry().right() : strip->x(), y }, { right ? -1 : 0, 0 }), frame); }
+                    }
+                    for (const QRect& piece : { strip->geometry(), seen(bubble) })
+                    {
+                        for (int x = piece.left() + Round; x <= piece.right() - Round; x += 5)
+                        {
+                            QVERIFY2(isLine(shown({ x, piece.top() }, { 0, 0 })), note("above", x).constData());
+                            QVERIFY2(isLine(shown({ x, piece.bottom() }, { 0, -1 })), note("below", x).constData());
+                        }
+                    }
+                }
+            }
+        }
+        shoot(topLevel(Strip), QStringLiteral("dock-edge-strip-%1-%2").arg(theme, appearance == Appearance::Dark ? u"dark" : u"light"));
+        shell.dock->showPage(nullptr);
+
+        // The handle has it too, and its corners bend without a step.
+        shell.dock->collapse();
+        QWidget* const handle = topLevel(Handle);
+        const auto side = [&] { return handle->grab().toImage().pixelColor(0, handle->height() / 2); };
+        QTRY_COMPARE(side().alpha(), 255);                  // It has come out of the screen's edge.
+        QVERIFY(isLine(side()));
+        for (const double scale : { 1.0, 1.25, 1.5, 1.75, 2.0 })
+        {
+            QImage image((QSizeF(handle->size()) * scale).toSize(), QImage::Format_ARGB32_Premultiplied);
+            image.setDevicePixelRatio(scale);
+            image.fill(Qt::transparent);
+            handle->render(&image, {}, {}, QWidget::DrawChildren);
+            const auto starts = [&](int y)
+            {
+                int x = 0;
+                while (x < image.width() && image.pixelColor(x, y).alpha() < 128) { ++x; }
+                return x;
+            };
+            for (int y = 1; y < image.height() / 2; ++y) { QVERIFY2(starts(y) <= starts(y - 1), qPrintable(QString::number(y))); }
+            const int radius = handle->width() / 2;
+            QVERIFY(starts(0) > 0);
+            QCOMPARE(starts(qRound((radius + 2) * scale)), 0);
+        }
+    }
+
+    void theAppsMarksCanBeSeen_data() { pictures_data(); }
+    /** The open app has a slim mark in its own colour, on the ground of the window. */
+    void theAppsMarksCanBeSeen()
+    {
+        QFETCH(QString, theme);
+        QFETCH(Appearance, appearance);
+        use(appearance, theme);
+        Service service;
+        const auto check = [&]
+        {
+            const QColor mark = theme::current().appColour(service);
+            const double difference = contrast(mark, theme::colours().frame);
+            QVERIFY2(difference >= (theme == QLatin1String("type") ? 3.0 : 2.8), qPrintable(service.icon + service.id + QStringLiteral(" %1").arg(difference)));
+        };
+        for (const catalog::App& app : catalog::all())
+        {
+            service.id = app.key;
+            service.name = app.name;
+            service.url = app.address;
+            service.icon = catalog::iconOf(app);
+            check();
+        }
+        service.icon.clear();
+        service.url = QUrl(QStringLiteral("https://example.org/"));
+        for (int other = 0; other < 40; ++other)
+        {
+            service.id = QStringLiteral("app-%1").arg(other);
+            check();
+        }
+        // The icon of an app that rests is paler, and still to be recognised: this is what the owner of a light desktop reads the rail by.
+        const IconLook rest = theme::current().iconLook(true);
+        QVERIFY(rest.opacity < 1);
+        QVERIFY(rest.opacity >= (appearance == Appearance::Light ? .8 : .65));
     }
 
     void aTooltipHasAnEdge_data() { pictures_data(); }

@@ -66,6 +66,10 @@ public:
     /** Whether the window manager has yet to deal with a window that was shown. It may not hear a wish before that. */
     bool isNew(const QWidget& window) const;
     bool hearsNewWindows() const { return !m_isMutter; }
+    /** GNOME hears of a window from XWayland in two ways. While it is busy, for instance with windows that have just gone, the
+     *  picture can overtake the message that says whose it is, and then the window stays invisible for as long as it is open. In
+     *  the lab that was the handle of the dock, 1 time in 40 (GNOME 50). */
+    bool losesNewWindows() const { return m_isMutter; }
 
     /** A window that is shown without the keyboard goes below all others that float. */
     bool putsNewWindowsLowest() const { return m_managerName == x11::I3; }

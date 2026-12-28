@@ -55,6 +55,19 @@ add_library(hub_core STATIC ${core_sources} src/engine/WebView.h)
 target_link_libraries(hub_core PUBLIC hub_options Qt6::Core Qt6::Gui Qt6::Network Qt6::Svg)
 set_target_properties(hub_core PROPERTIES LINKER_LANGUAGE CXX)
 
+# The key to the encrypted profiles. hub_crypto does without Qt, because the helper on Linux does.
+add_library(hub_crypto STATIC src/vault/SecretKey.h src/vault/Crypto.h)
+set_target_properties(hub_crypto PROPERTIES LINKER_LANGUAGE CXX AUTOMOC OFF)
+target_link_libraries(hub_crypto PUBLIC hub_options)
+if(WIN32)
+    target_sources(hub_crypto PRIVATE src/vault/CryptoCng.cpp)
+    target_link_libraries(hub_crypto PRIVATE bcrypt)
+else()
+    find_package(OpenSSL 3.2 REQUIRED COMPONENTS Crypto)    # The one that Qt uses for the network. 3.2 brought Argon2.
+    target_sources(hub_crypto PRIVATE src/vault/CryptoOpenSsl.cpp src/vault/FileCipher.cpp src/vault/FileCipher.h)
+    target_link_libraries(hub_crypto PRIVATE OpenSSL::Crypto)
+endif()
+
 # What X11 has and Qt does not offer is asked on Qt's own connection to the X server, and once before Qt starts.
 add_library(hub_xcb INTERFACE)
 if(NOT WIN32)

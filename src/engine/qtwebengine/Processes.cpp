@@ -44,10 +44,15 @@ namespace
  *   looks for news with a timer would have it that late. They run once a second.
  *  FileSystemAccessLocal off: no showOpenFilePicker() and the like. The app refuses what they ask for anyway, and when the
  *  page goes while their file dialog is open, the engine crashes. <input type=file> and a site's private files stay.
+ *  LocalNetworkAccess...: a page from the internet, or a frame in one, gets no answer from a server on this computer or in the
+ *   home network. Browsers ask the user, but Qt has no such question, so it is a no. An app whose own address is there goes on
+ *   working. The part behind the colon makes it more than a warning. Older engines, such as Qt 6.10's, don't know these names.
  *  --no-unsandboxed-zygote: no helper outside the sandbox that waits to start others outside it. The few processes that would
  *   come from it are started directly. The helper that all page processes come from stays, and that one is in the sandbox.
  */
 constexpr char EngineFlags[] = "--site-per-process --disable-features=SpareRendererForSitePerProcess,FileSystemAccessLocal,IntensiveWakeUpThrottling"
+                                " --enable-features=LocalNetworkAccessChecks:LocalNetworkAccessChecksWarn/false,LocalNetworkAccessForNavigations,"
+                                "LocalNetworkAccessForSubframeNavigations,LocalNetworkAccessForWorkers"
                                 " --no-unsandboxed-zygote";
 
 /** Read by Qt WebEngine or Chromium at start; each can weaken the engine or record its secrets. */

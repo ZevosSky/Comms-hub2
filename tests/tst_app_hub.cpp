@@ -842,6 +842,7 @@ private slots:
     void limitsPopupsOfAnApp();
     void letsOwnSiteUseTheCamera();
     void asksForOtherSites();
+    void asksBeforeAPageTalksToThisComputer();
     void remembersABlock();
     void withdrawsQuestionsOnNavigation();
     void alwaysAsksForTheScreen();
@@ -1340,6 +1341,16 @@ void TestAppHub::decidesPermissions()
     QCOMPARE(decidePermission(Permission::Notifications, own, false, {}), Deny);
     QCOMPARE(decidePermission(Permission::ClipboardRead, own, true, {}), Deny);
     QCOMPARE(decidePermission(Permission::Camera, {}, true, {}), Deny);
+    // Servers on this computer and at home: not even the app's own site may just go there.
+    for (const auto& [permission, key] : { std::pair(Permission::ThisComputer, u"this-computer"_s), std::pair(Permission::LocalNetwork, u"local-network"_s) })
+    {
+        QCOMPARE(permissionKeys(permission), QStringList { key });
+        QCOMPARE(decidePermission(permission, own, true, {}), Ask);
+        QCOMPARE(decidePermission(permission, own, false, {}), Ask);
+        QCOMPARE(decidePermission(permission, own, false, { { u"camera"_s, true } }), Ask);
+        QCOMPARE(decidePermission(permission, own, false, { { key, true } }), Allow);
+        QCOMPARE(decidePermission(permission, own, true, { { key, false } }), Deny);
+    }
 }
 
 void TestAppHub::runsOnce()
@@ -3180,6 +3191,38 @@ void TestAppHub::asksForOtherSites()
     // Three questions in a minute are enough.
     QCOMPARE(hub.ask(u"one"_s, QUrl(u"https://fourth.example/"_s), Permission::Camera), std::optional(false));
     QTRY_COMPARE(openQuestions().size(), 0);
+}
+
+void TestAppHub::asksBeforeAPageTalksToThisComputer()
+{
+    Fixture hub;
+    const QUrl company(u"https://company.okta.example/"_s);
+    hub.page(u"one"_s)->reportCommit(OneHome);
+    QVERIFY(!hub.ask(u"one"_s, OneHome, Permission::LocalNetwork).has_value());
+    QTRY_COMPARE(openQuestions().size(), 1);
+    QCOMPARE(openQuestions().first()->text(), u"one wants to talk to other devices in your network"_s);
+    QVERIFY(press(u"Not now"_s));
+    QCOMPARE(hub.lastAnswer(), std::optional(false));
+
+    QVERIFY(!hub.ask(u"one"_s, company, Permission::ThisComputer).has_value());
+    QCOMPARE(openQuestions().first()->text(), u"one wants to talk to programs on this computer"_s);
+    QVERIFY(openQuestions().first()->detail().contains("https://company.okta.example"_L1));
+    openQuestions().first()->checkBox()->setChecked(true);
+    QVERIFY(press(u"Allow"_s));
+    QCOMPARE(hub.lastAnswer(), std::optional(true));
+    QCOMPARE(hub.ask(u"one"_s, company, Permission::ThisComputer), std::optional(true)); // Remembered, for this alone.
+    QVERIFY(!hub.ask(u"one"_s, company, Permission::LocalNetwork).has_value());
+    QVERIFY(press(u"Not now"_s));
+    QTRY_COMPARE(openQuestions().size(), 0);
+    // It is no call: the app may sleep.
+    hub.app->selectService(u"two"_s);
+    hub.app->sleepService(u"one"_s);
+    QTRY_VERIFY(!hub.page(u"one"_s));
+    // It is still there after a restart.
+    ConfigStore store(hub.folder.path(), {});
+    hub.app->saveNow();
+    store.load();
+    QCOMPARE(store.config().permissions.value(u"one"_s).value(u"https://company.okta.example"_s), (QHash<QString, bool> { { u"this-computer"_s, true } }));
 }
 
 void TestAppHub::remembersABlock()

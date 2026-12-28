@@ -818,6 +818,40 @@ private slots:
         QCOMPARE(commits.size(), 1);
     }
 
+    void aPageFromTheInternetCannotReachThisComputer_data()
+    {
+        QTest::addColumn<bool>("isPublic");
+        QTest::newRow("from the internet") << true;
+        QTest::newRow("an app on this computer") << false;
+    }
+
+    /** All servers here are on this computer. A page can ask to be treated as one from the internet, though. */
+    void aPageFromTheInternetCannotReachThisComputer()
+    {
+#if __has_include(<QWebEngineView>)
+        if (QByteArray(qWebEngineChromiumVersion()).split('.').value(0).toInt() < 140) { QSKIP("This engine cannot refuse it."); }
+#endif
+        QFETCH(const bool, isPublic);
+        Site router;
+        router.answer(u"/secret"_s, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nAccess-Control-Allow-Origin: *\r\n", "marker");
+        router.answer(u"/picture"_s, "HTTP/1.1 200 OK\r\nContent-Type: image/svg+xml\r\n", "<svg xmlns='http://www.w3.org/2000/svg' width='1' height='1'/>");
+        router.page(u"/frame"_s, "inside");
+        const QByteArray there = router.url(u""_s, u"localhost"_s).toEncoded();
+        m_site->page(u"/visitor"_s, "<body><script>(async () => {"
+                     "const read = await fetch('" + there + "/secret').then(reply => reply.text(), () => 'no');"
+                     "const seen = await new Promise(done => { const picture = new Image; picture.onload = () => done('picture');"
+                     " picture.onerror = () => done('no'); picture.src = '" + there + "/picture'; });"
+                     "const frame = document.createElement('iframe'); frame.src = '" + there + "/frame'; document.body.append(frame);"
+                     "setTimeout(() => { document.title = read + ' ' + seen; }, 500); })();</script>",
+                     isPublic ? "Content-Security-Policy: treat-as-public-address\r\n" : "");
+        const Shown view(makeView());
+        LOAD(view, m_site->url(u"/visitor"_s));
+        EXPECT_TITLE(view, isPublic ? u"no no"_s : u"marker picture"_s);
+        QCOMPARE(router.request(u"/secret"_s).isEmpty(), isPublic);
+        QCOMPARE(router.request(u"/picture"_s).isEmpty(), isPublic);
+        QCOMPARE(router.request(u"/frame"_s).isEmpty(), isPublic);
+    }
+
     /** Who may count as the app's own site hangs on it: see url::isLanding(). */
     void everyStepOfARedirectIsTold()
     {

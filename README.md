@@ -258,7 +258,7 @@ comms-hub [--hidden] [--profile-dir <path>] [--self-test] [--version] [--help]
 | Windows | `%LOCALAPPDATA%\Comms Hub Native` |
 | Linux | `~/.config/Comms Hub Native` (or under `$XDG_CONFIG_HOME`) |
 
-- `hub-config.json`: apps, settings, window position and remembered camera and microphone answers. Beside it lies
+- `hub-config.json`: apps, settings, window position and what you have allowed or blocked. Beside it lies
   `hub-config.good.json`, what the last good start has read. It is used when the first file is damaged or gone. Apps you
   have removed since stay removed, what you blocked stays blocked, and what you had allowed is asked again.
   `hub-config.v2.json` (or a higher number) is what a newer Comms Hub had written before an older one wrote over it.
@@ -288,9 +288,9 @@ The pages are treated as untrusted, even the ones you signed in to.
   example the same address with `https://`.
 - **Permissions.** An app's own site may use the camera and microphone. Any other site inside it has to ask. "Always
   allow" makes a yes last; a Block always lasts. Only an app's own site can show notifications. Location, reading the
-  clipboard, USB and everything else is refused without a question. A page can put something on the clipboard only in the
-  five seconds after you clicked or typed in it, and so can, on Linux, the sites inside that page. The next page gets none
-  of that time.
+  clipboard, USB and everything else that is not named here is refused without a question. A page can put something on the
+  clipboard only in the five seconds after you clicked or typed in it, and so can, on Linux, the sites inside that page. The
+  next page gets none of that time.
   - Sharing the screen asks every time, and nothing is shared before you have chosen what. On Linux that is one box: it says
     which app and site ask, and your choice of a screen or window is the yes. On Windows the choice is Edge's own box, which
     does not know the app or these rules, so a short question comes before it.
@@ -302,6 +302,11 @@ The pages are treated as untrusted, even the ones you signed in to.
     them goes on, so that a stray click does not answer it. The button on the left is always the one that changes nothing.
   - "Site permissions: Reset" in the panel, or "Reset site permissions" in the app's right-click menu, makes every other site
     ask again. One that is recording goes on until it stops or you reload the app.
+- **Servers on this PC and in your network.** On Windows a page from the internet, the app's own included, has to ask before it
+  talks to them, if Edge has that check. On Linux it cannot ask and is refused, except that a WebSocket connection still
+  reaches this PC. The Ubuntu package uses an older engine without this protection. A company sign-in that needs a helper
+  program on the PC, such as Okta FastPass, therefore works on Windows after a yes and not with the Linux download. An app
+  whose own address is on this PC or in your network goes on working.
 - **Boxes a page causes**, its questions and sign-ins included, stand over the upper edge of the page, where no page can
   draw, and ignore the first clicks as well. (On Wayland the desktop decides where a box stands.)
 - **Boxes a page opens** name the site that opened them. A site inside another page cannot ask you to type something: that

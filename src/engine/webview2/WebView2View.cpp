@@ -1096,6 +1096,8 @@ void View::onPermission(ICoreWebView2PermissionRequestedEventArgs* args)
     case COREWEBVIEW2_PERMISSION_KIND_CAMERA: wanted = Permission::Camera; break;
     case COREWEBVIEW2_PERMISSION_KIND_MICROPHONE: wanted = Permission::Microphone; break;
     case COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ: wanted = Permission::ClipboardRead; break;
+    case COREWEBVIEW2_PERMISSION_KIND_LOOPBACK_NETWORK: wanted = Permission::ThisComputer; break;
+    case COREWEBVIEW2_PERMISSION_KIND_LOCAL_NETWORK: wanted = Permission::LocalNetwork; break;
     case COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS:
         if (m_page.as<ICoreWebView2_24>()) { wanted = Permission::Notifications; }
         break;

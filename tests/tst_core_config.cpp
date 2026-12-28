@@ -529,11 +529,13 @@ private slots:
         const HubConfig config = configFromJson(parse(R"({"services":[{"id":"s1","url":"https:\/\/s.example"}],"permissions":{
             "s1":{"https:\/\/meet.example":{"camera":"allow","microphone":"block","bogus":"maybe","display-capture":"block","BAD NAME":"allow"},
                   "https:\/\/other.example":{"display-capture":"allow","clipboard-read":"allow"},
+                  "https:\/\/sso.example":{"this-computer":"allow","local-network":"allow"},
                   "https:\/\/meet.example/path":{"camera":"allow"},"https:\/\/meet.example:443":{"camera":"allow"},
                   "file:\/\/x":{"camera":"allow"},"null":{"camera":"allow"},"*":{"camera":"allow"}},
             "s2":"nope","unknown":{"https:\/\/meet.example":{"camera":"allow"}}}})"));
         PermissionMemory expected;
-        // A grant is only ever remembered for the camera and microphone; a refusal for anything.
+        // A grant is only ever remembered for what has a box with "Always allow"; a refusal for anything.
+        expected[u"s1"_s][u"https://sso.example"_s] = { { u"this-computer"_s, true }, { u"local-network"_s, true } };
         expected[u"s1"_s][u"https://meet.example"_s] = { { u"camera"_s, true }, { u"microphone"_s, false }, { u"display-capture"_s, false } };
         QCOMPARE(config.permissions, expected);
     }

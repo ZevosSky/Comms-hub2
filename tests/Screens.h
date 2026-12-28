@@ -71,6 +71,14 @@ inline void mouseOver([[maybe_unused]] QWindow& window)
 #endif
 }
 
+/** The desktop, or Qt's own part for it, says that the window is somewhere else. */
+inline void movedTo([[maybe_unused]] QWindow& window, [[maybe_unused]] const QPoint& corner)
+{
+#ifdef COMMSHUB_TEST_SCREENS
+    QWindowSystemInterface::handleGeometryChange<QWindowSystemInterface::SynchronousDelivery>(&window, QRect(corner, window.size()));
+#endif
+}
+
 inline QScreen* named(const QString& name)
 {
     const QList<QScreen*> all = QGuiApplication::screens();

@@ -485,6 +485,30 @@ private slots:
         QCOMPARE(dock.shell->last(tall).inset.bottom(), 1040 - tall.height());
     }
 
+    void nobodyElseMovesADialog()
+    {
+        // Qt's side of a dialog that comes up on the second screen says that it is in the corner there.
+        QVERIFY(screens::set({ Left, { u"second"_s, Right.area } }));
+        Dock dock;
+        dock.stage->setHome(ScreenWatch::idOf(*screens::named(u"second"_s)));
+        QVERIFY(dock.open());
+        QTRY_VERIFY(Right.area.contains(dock.page->geometry()));
+        Sheet sheet(dock.page.get());
+        sheet.resize(200, 100);
+        connect(&sheet, &Sheet::arriving, &sheet, [&] { sheet.move(dock.page->pos() + QPoint(24, 30)); });
+        sheet.open();
+        QTest::qWait(50);
+        const Place place = dock.shell->last(sheet);
+        QCOMPARE(place.inset.left(), dock.page->x() + 24 - 1920);
+        QCOMPARE(place.inset.top(), dock.page->y() + 30);
+        screens::movedTo(*sheet.windowHandle(), Right.area.topLeft());
+        QTest::qWait(50);
+        QCOMPARE(dock.shell->last(sheet).inset, place.inset);
+        QCOMPARE(sheet.pos(), dock.page->pos() + QPoint(24, 30)); // Its menus open beside it.
+        sheet.move(dock.page->pos() + QPoint(24, 10));      // The dialog itself, because it has grown.
+        QTRY_COMPARE(dock.shell->last(sheet).inset.top(), dock.page->y() + 10);
+    }
+
     void aDialogFollowsThePageWithoutAnAnswer()
     {
         // A dialog that is hidden gives its answer, and a page's question waits for it in exec().

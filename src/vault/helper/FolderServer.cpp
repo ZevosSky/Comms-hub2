@@ -219,7 +219,8 @@ void FolderServer::serve()
 bool FolderServer::mayAsk(const Request& request) const
 {
     // Signal 0 is none and only asks whether there is such a thread in that process. It works without /proc, which can be hidden.
-    return request.head.uid == m_user && ::syscall(SYS_tgkill, m_owner, pid_t(request.head.pid), 0) == 0;
+    // The helper itself opens the top, once.
+    return request.head.uid == m_user && (::syscall(SYS_tgkill, m_owner, pid_t(request.head.pid), 0) == 0 || pid_t(request.head.pid) == ::getpid());
 }
 
 void FolderServer::handle(const Request& request, Answer& answer)
@@ -495,6 +496,7 @@ int FolderServer::open(const Request& request, Answer& answer)
         if (const int error = StoredFile::open(m_folder, pathOf(*node).c_str(), m_keys, node->file); error != 0) { return error; }
     }
     ++node->opens;
+    ++m_open;
     answer.say<fuse_open_out>().open_flags = FOPEN_KEEP_CACHE; // Nobody else has changed it.
     return 0;
 }
@@ -522,6 +524,7 @@ int FolderServer::create(const Request& request, Answer& answer)
     if (const int error = enter(folder, name, &both.entry, &node); error != 0) { return error; }
     if (!node->file) { node->file = std::move(file); }
     ++node->opens;
+    ++m_open;
     both.open.open_flags = FOPEN_KEEP_CACHE;
     return 0;
 }
@@ -529,7 +532,9 @@ int FolderServer::create(const Request& request, Answer& answer)
 int FolderServer::release(const Request& request)
 {
     const NodePtr node = find(request.head.nodeid);
-    if (node && node->opens > 0 && --node->opens == 0) { node->file.reset(); }
+    if (!node || node->opens == 0) { return 0; }
+    if (--node->opens == 0) { node->file.reset(); }
+    --m_open;
     return 0;
 }
 

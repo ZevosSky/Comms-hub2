@@ -53,6 +53,8 @@ public:
     void serve();
     /** Changes with every message. For any thread. */
     unsigned answered() const { return m_answered; }
+    /** For any thread. */
+    bool hasOpenFiles() const { return m_open > 0; }
 
 private:
     struct Node;
@@ -113,6 +115,7 @@ private:
     std::queue<Sync> m_syncs;
     bool m_isOver = false;
     std::atomic<unsigned> m_answered = 0;
+    std::atomic<int> m_open = 0;
 };
 
 } // namespace hub

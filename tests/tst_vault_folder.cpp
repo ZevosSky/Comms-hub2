@@ -136,6 +136,7 @@ private slots:
     void letsUsInWithClosedMemory();
     void keepsAWriteWithoutTheHelper();
     void goesOnWithWhatIsOpen();
+    void takesTheRestOfWhatIsNeverClosed();
     void showsALostFileAsEmpty();
     void takesNoNoticeOfSignals();
     void waitsForTheOneBefore();
@@ -718,6 +719,22 @@ void tst_vault_folder::goesOnWithWhatIsOpen()
     for (int i = 0; i < 20; ++i) { expected += "more"; }
     QCOMPARE(read(second.path() + u"/f"_s), expected + " end");
     QVERIFY(first.waitForEnd(1000));
+}
+
+/** A browser hangs, or leaves a file open and Comms Hub waits for the helper. What the kernel still keeps of it may not go with the helper. */
+void tst_vault_folder::takesTheRestOfWhatIsNeverClosed()
+{
+    VaultMount first;
+    if (!mount(first)) { return; }
+    QFile file(first.path() + u"/f"_s);
+    QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Unbuffered));
+    const QByteArray bytes(300'000, 'x');
+    QCOMPARE(file.write(bytes), qint64(bytes.size()));
+    first.end();
+    QVERIFY(first.waitForEnd(9000));                        // Sooner than the next one gives up.
+    VaultMount second;
+    if (!mount(second)) { return; }
+    QCOMPARE(read(second.path() + u"/f"_s), bytes);
 }
 
 /** The kernel has to hear the same length, whether it has opened the file or not. */

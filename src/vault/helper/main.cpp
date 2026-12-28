@@ -11,15 +11,14 @@
 
 #include <openssl/crypto.h>
 
+#include <atomic>
 #include <cerrno>
 #include <chrono>
-#include <condition_variable>
 #include <csignal>
 #include <cstdio>
 #include <cstring>
 #include <iterator>
 #include <memory>
-#include <mutex>
 #include <string>
 #include <thread>
 
@@ -45,6 +44,7 @@ using std::chrono_literals::operator""ms;
 constexpr auto LockWait = 10'000ms;
 /** Nobody has asked for anything for that long, and nobody can come any more. Shorter than LockWait. */
 constexpr auto QuietEnd = 5'000ms;
+constexpr auto QuietAfterwards = 1'000ms;
 
 void closeUp()
 {
@@ -163,6 +163,25 @@ void waitForTheEnd(const char* place)
     }
 }
 
+/** False: it was not to be, and nobody has asked for anything for as long as `quiet`. */
+bool waitUntil(const FolderServer& server, std::chrono::milliseconds quiet, const auto& isSo)
+{
+    unsigned answered = server.answered();
+    auto last = std::chrono::steady_clock::now();
+    while (!isSo())
+    {
+        const auto now = std::chrono::steady_clock::now();
+        if (const unsigned all = server.answered(); all != answered)
+        {
+            answered = all;
+            last = now;
+        }
+        if (now - last > quiet) { return false; }
+        std::this_thread::sleep_for(5ms);
+    }
+    return true;
+}
+
 } // namespace
 
 int main(int count, char* arguments[])
@@ -209,32 +228,26 @@ int main(int count, char* arguments[])
         report(Outcome::OldKernel, 0, {});
         return 1;
     }
-    std::mutex mutex;
-    std::condition_variable ended;
-    bool isServing = true;
+    std::atomic<bool> isServing = true;
     const std::jthread serving([&]
     {
         server->serve();
-        const std::lock_guard lock(mutex);
         isServing = false;
-        ended.notify_one();
         ::shutdown(mount::SocketNumber, SHUT_RDWR);         // For the thread that waits for the end.
     });
+    const int top = ::open(arguments[place], O_RDONLY | O_DIRECTORY | O_CLOEXEC); // For later: then nobody can open anything any more.
     report(Outcome::Serving, std::size_t(place - 3), {});
 
     waitForTheEnd(arguments[place]);
     ::shutdown(mount::SocketNumber, SHUT_RDWR);             // If Comms Hub is still there, it has to learn of it.
     fusermount::takeAway(arguments[place]);
-    // Usually the last file is closed a moment later. But another program may have made itself a copy of all mounts, and then
-    // the kernel never tells us that it is over.
-    std::unique_lock lock(mutex);
-    for (unsigned last = server->answered() + 1; last != server->answered();)
-    {
-        last = server->answered();
-        if (ended.wait_for(lock, QuietEnd, [&] { return !isServing; })) { break; }
-    }
-    if (isServing) { ::_exit(0); }
-    lock.unlock();
+    // Usually the last file is closed a moment later. But a browser can hang, or Comms Hub itself wait for us with a file open. What
+    // the kernel still keeps of such a file would be lost with us.
+    waitUntil(*server, QuietEnd, [&] { return !isServing || !server->hasOpenFiles(); });
+    ::syncfs(top);
+    ::close(top);
+    // If another program has made itself a copy of all mounts, the kernel never tells us that it is over.
+    if (!waitUntil(*server, QuietAfterwards, [&] { return !isServing; })) { ::_exit(0); }
     ::prctl(PR_SET_DUMPABLE, 1);                            // For the sanitizers, which look for leaks now. The key goes first.
     return 0;
 }

@@ -33,7 +33,10 @@ public:
 
     /** Changes the look at once: every view of the old theme is gone when this returns. Not from inside a view. */
     void apply(const Settings& settings);
-    /** The same as soon as the event loop runs again. Safe from a click on the thing that is about to go. */
+    /**
+     * The same as soon as the event loop runs again. Safe from a click on the thing that is about to go. The pages hear of
+     * light and dark first: they take longer than the windows, and one after the other can be seen.
+     */
     void applyLater(const Settings& settings);
 
     const std::vector<ThemeEntry>& themes() const { return m_themes; } ///< To choose from.
@@ -48,6 +51,7 @@ protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
+    void follow(const Settings& settings);                      ///< Notes what is wanted, and tells Qt whether that is light or dark.
     void refresh();                                             ///< Makes a new theme if what it was made for has changed.
     void install(const Theme& theme);                           ///< Application palette, font and style sheet.
 
@@ -59,6 +63,8 @@ private:
     Appearance m_appearance = Appearance::System;
     QHash<QString, int> m_fonts;                                ///< Loaded font files and Qt's number for each.
     bool m_busy = false;
+    bool m_missed = false;                                      ///< Something changed meanwhile.
+    bool m_waits = false;                                       ///< applyLater() has told the pages, and the windows follow.
 };
 
 } // namespace hub

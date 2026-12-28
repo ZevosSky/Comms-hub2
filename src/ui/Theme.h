@@ -51,7 +51,7 @@ struct Colours
     QColor frame;       ///< The one ground of title bar, rail and panel.
     QColor group;       ///< What runs or can be switched; also dialogs and page states.
     QColor chosen;      ///< The open app, an active sign.
-    QColor picked;      ///< The same on a group: a chosen picture, tab or menu entry.
+    QColor picked;      ///< The same on a group: a chosen picture, tab or menu entry. Carries `ink` only.
     QColor field;       ///< A text field on a group.
     QColor ink;
     QColor quiet;       ///< Secondary text and signs.

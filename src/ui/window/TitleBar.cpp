@@ -210,7 +210,7 @@ void TitleBar::paintEvent(QPaintEvent*)
     m_dock->paintRing(painter);
     if (!m_state.ownFrame) { return; }
     const Theme& theme = theme::current();
-    QRectF mark(0, 0, 20, 20);
+    QRectF mark(0, 0, theme.measure(20), theme.measure(20));
     mark.moveCenter(QPointF(theme.measure(theme.measures().rail) / 2.0, height() / 2.0));
     drawGlyph(painter, Glyph::Brand, mark, m_state.windowActive ? theme.colours().ink : theme.colours().quiet);
 }

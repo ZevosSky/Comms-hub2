@@ -24,7 +24,7 @@ constexpr QSize SignSize { 44, 32 };
 class DockStrip::Problem : public SignButton
 {
 public:
-    Problem(int mark, QWidget* parent) : SignButton(Glyph::Alert, QStringLiteral("Dismiss message"), QStringLiteral("Dismiss message"), parent, SignSize), m_mark(mark) {}
+    Problem(int mark, QWidget* parent) : SignButton(Glyph::Alert, QStringLiteral("Dismiss message"), QStringLiteral("Dismiss message"), parent, SignSize), m_mark(theme::current().measure(mark)) {}
 
 protected:
     void paintEvent(QPaintEvent* event) override
@@ -84,8 +84,9 @@ void DockStrip::place()
     {
         SignButton* button = m_signs.at(i);
         if (button->isHidden()) { continue; }
-        button->setGeometry(QRect({ (width() - SignSize.width()) / 2, bottom - SignSize.height() }, SignSize));
-        bottom -= Step;
+        const QSize size = button->sizeHint();
+        button->setGeometry(QRect({ (width() - size.width()) / 2, bottom - size.height() }, size));
+        bottom -= theme::current().measure(Step);
     }
     m_apps->setGeometry(0, Edge, width(), m_apps->heightWithin(std::max(ServiceList::pitch(), bottom - 8 - Edge)));
 }

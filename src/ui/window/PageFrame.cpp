@@ -223,11 +223,14 @@ public:
 protected:
     void paintEvent(QPaintEvent*) override
     {
+        const bool right = m_which & 1;
+        const bool bottom = m_which & 2;
         const double side = width();
         QPainterPath path;
-        path.addRect(rect());
+        // Outwards a little more than there is: on a screen at 125 % an edge can lie within a pixel, which would be half painted.
+        path.addRect(QRectF(rect()).adjusted(right ? 0 : -1, bottom ? 0 : -1, right ? 1 : 0, bottom ? 1 : 0));
         QPainterPath circle;
-        circle.addEllipse(QPointF(m_which & 1 ? 0 : side, m_which & 2 ? 0 : side), side, side);
+        circle.addEllipse(QPointF(right ? 0 : side, bottom ? 0 : side), side, side);
         QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing);
         painter.fillPath(path.subtracted(circle), theme::colours().frame);

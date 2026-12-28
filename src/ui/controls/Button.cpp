@@ -135,16 +135,21 @@ void TextButton::setSignOnly(bool signOnly)
 
 int TextButton::signSide() const
 {
-    return m_glyph == Glyph::None || m_look == ButtonLook::Main ? 0 : theme::measures().commandGlyph;
+    return m_glyph == Glyph::None || m_look == ButtonLook::Main ? 0 : theme::current().measure(theme::measures().commandGlyph);
+}
+
+int TextButton::widthOf(bool withWord) const
+{
+    const Theme& theme = theme::current();
+    const int sign = signSide();
+    const int rest = 2 * theme.buttonPadding(m_look) + sign;
+    if (!withWord && sign > 0) { return rest; }
+    return rest + int(std::lround(QFontMetricsF(theme.buttonFont(m_look)).horizontalAdvance(m_word))) + (sign > 0 ? SignGap : 0);
 }
 
 QSize TextButton::sizeHint() const
 {
-    const Theme& theme = theme::current();
-    const int sign = signSide();
-    int width = 2 * theme.buttonPadding(m_look) + sign;
-    if (!m_signOnly || sign == 0) { width += int(std::lround(QFontMetricsF(theme.buttonFont(m_look)).horizontalAdvance(m_word))) + (sign > 0 ? SignGap : 0); }
-    return { width, theme.buttonHeight(m_look) };
+    return { widthOf(!m_signOnly), theme::current().buttonHeight(m_look) };
 }
 
 void TextButton::paintEvent(QPaintEvent*)
@@ -168,8 +173,11 @@ void TextButton::paintEvent(QPaintEvent*)
 }
 
 SignButton::SignButton(Glyph glyph, const QString& accessibleName, const QString& toolTip, QWidget* parent, QSize size, int glyphSide)
-    : ShellButton(parent), m_glyph(glyph), m_size(size.isEmpty() ? theme::measures().sign : size), m_glyphSide(glyphSide > 0 ? glyphSide : theme::measures().signGlyph)
+    : ShellButton(parent), m_glyph(glyph), m_glyphSide(theme::current().measure(glyphSide > 0 ? glyphSide : theme::measures().signGlyph))
 {
+    const Theme& theme = theme::current();
+    const QSize usual = size.isEmpty() ? theme.measures().sign : size;
+    m_size = { theme.measure(usual.width()), theme.measure(usual.height()) };
     setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     setTexts(accessibleName, toolTip);
 }

@@ -174,6 +174,26 @@ private slots:
         QCOMPARE(*w.home.place(), (WindowPlacement { { 2600, 100, 1400, 1100 }, false })); // Not maximised at the next start.
     }
 
+    void takenOffByTheUser()
+    {
+        const WindowPlacement large { { 2600, 100, 1400, 1100 }, true };
+        Home home(Minimum, 0, large);
+        const WindowPlacement half { { 0, 0, 960, 1152 }, false }, back { { 2600, 131, 1400, 1100 }, false };
+        QVERIFY(!home.wasMaximized() && !home.isTakenOff(half, Two)); // Nobody has seen it yet.
+        QVERIFY(!home.screensRested(large, false, Two));
+        QVERIFY(home.wasMaximized() && home.isTakenOff(half, Two));
+        QVERIFY(!home.isTakenOff(back, Two));               // The window manager counts its title bar.
+        QVERIFY(!home.isTakenOff({ half.bounds, true }, Two)); // And this is only what lies below the maximised one.
+        QVERIFY(!home.isTakenOff({ { 520, 52, 1400, 1100 }, false }, Laptop)); // Its old place is gone, so the system had to find one.
+        QVERIFY(home.rested(half, Two));
+        QCOMPARE(*home.place(), half);
+        QVERIFY(!home.isTakenOff(back, Two));               // From here on it is a window as any other.
+
+        Home wayland(Minimum, 0, large, false);
+        QVERIFY(!wayland.screensRested(large, false, Two));
+        QVERIFY(!wayland.isTakenOff(half, Two));            // There this is the desktop's word.
+    }
+
     void maximisedByTheUserWhileAway()
     {
         Window w = opened({ 1700, 300, 850, 1000 }, Desk);

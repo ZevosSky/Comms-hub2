@@ -2,6 +2,8 @@
  * @file tst_ui_window_home.cpp
  * @brief WindowHome with real widgets: the first place, what is saved and when, screens that go and come back, and the end in
  *        any order. The decisions themselves are in tst_core_home. FilmHome: a full screen that stays one.
+ *
+ * With "-platform windows" on a Windows desktop it also does what only Windows does; ctest runs it offscreen.
  */
 #include "FakeWebView.h"
 #include "Screens.h"
@@ -11,6 +13,7 @@
 #include "platform/ScreenWatch.h"
 #include "ui/Windows.h"
 #include "ui/window/FilmHome.h"
+#include "ui/window/WindowFrame.h"
 #include "ui/window/WindowHome.h"
 
 #include <QSignalSpy>
@@ -68,6 +71,33 @@ private:
         return true;
     }
 };
+
+/** A window that can draw its own title bar, as the main one. */
+class Framed : public QWidget
+{
+public:
+    WindowFrame* const frame = new WindowFrame(this, { [](QPoint) { return WindowFrame::Hit::Content; }, [](bool, bool) {}, [] {} });
+
+private:
+    void resizeEvent(QResizeEvent* event) override { QWidget::resizeEvent(event); frame->place(); }
+    void changeEvent(QEvent* event) override { QWidget::changeEvent(event); if (event->type() == QEvent::WindowStateChange) { frame->place(); } }
+    bool nativeEvent(const QByteArray& type, void* message, qintptr* result) override { return frame->nativeEvent(message, result) || QWidget::nativeEvent(type, message, result); }
+};
+
+/** With everything that Windows counts as the window. */
+QRect frameOf(HWND window)
+{
+    RECT all {};
+    GetWindowRect(window, &all);
+    return { QPoint(all.left, all.top), QPoint(all.right - 1, all.bottom - 1) };
+}
+
+/** What a program hears when the screens change. */
+void announce(HWND window, QSignalSpy& changed)
+{
+    SendMessageW(window, WM_DISPLAYCHANGE, 32, MAKELPARAM(800, 600));
+    QVERIFY(changed.wait(1000));
+}
 
 /** A page that is seen. */
 class Page : public test::FakeWebView
@@ -323,6 +353,42 @@ private slots:
         QCOMPARE(moved.count(), 0);
     }
 
+    void pulledOffAfterItWasMaximised_data()
+    {
+        QTest::addColumn<QList<QSize>>("modes");
+        QTest::addColumn<QRect>("to");
+        QTest::addColumn<bool>("isUsers");
+        const QList<QSize> none, game { { 1280, 720 }, Desk.area.size() }, smaller { { 1366, 768 } };
+        QTest::newRow("after a maximised start") << none << QRect(700, 300, 900, 650) << true;
+        QTest::newRow("after a game") << game << QRect(700, 300, 800, 600) << true;
+        QTest::newRow("snapped on another screen") << smaller << QRect(0, 0, 683, 768) << true;
+        QTest::newRow("a window manager that counts its title bar") << smaller << QRect(100, 131, 800, 600) << false;
+    }
+    /** Nobody can move it for as long as it is maximised. What comes first afterwards is the user's all the same. */
+    void pulledOffAfterItWasMaximised()
+    {
+        QFETCH(const QList<QSize>, modes);
+        QFETCH(const QRect, to);
+        QFETCH(const bool, isUsers);
+        if (!screens::set({ Desk })) { QSKIP("needs screens that change"); }
+        const WindowPlacement saved { { 100, 100, 800, 600 }, true };
+        Window window(saved);
+        QSignalSpy settled(&window.watch, &ScreenWatch::settled);
+        window.widget.show();
+        QTest::qWait(RestedMs);
+        for (const QSize& mode : modes)
+        {
+            screens::set({ { Desk.name, { QPoint(0, 0), mode } } });
+            QVERIFY(settled.wait(3000));
+        }
+        QCOMPARE(*window.home->place(), saved);
+        window.widget.showNormal();
+        window.widget.windowHandle()->setGeometry(to);
+        QTest::qWait(2 * RestedMs);
+        QCOMPARE(window.here(), to);
+        QCOMPARE(*window.home->place(), (WindowPlacement { isUsers ? to : saved.bounds, false }));
+    }
+
     /** Windows first shrinks the window of a film like any other, and Qt then says that it is an ordinary one. */
     void aFilmFillsItsScreenWhateverItIs()
     {
@@ -332,14 +398,16 @@ private slots:
         QWidget film(nullptr, Qt::FramelessWindowHint);
         film.setGeometry(Desk.area);
         film.showFullScreen();
+        screens::ordinary(*film.windowHandle(), { 0, 0, 1919, 1080 }); // Qt's own rounding at some scales.
         new FilmHome(film, watch);
         const auto here = [&film] { return film.windowHandle()->geometry(); };
-        QTest::qWait(RestedMs);
+        QTRY_COMPARE_WITH_TIMEOUT(here(), Desk.area, 300);
         for (const QSize& mode : { QSize(640, 480), QSize(1920, 1080), QSize(1280, 1024) })
         {
             screens::ordinary(*film.windowHandle(), { 0, 0, 640, 432 });
             screens::set({ { Desk.name, { QPoint(0, 0), mode } } });
             QTRY_COMPARE_WITH_TIMEOUT(here(), QRect(QPoint(0, 0), mode), 300); // At once.
+            screens::ordinary(*film.windowHandle(), { 0, 0, 640, 432 }); // And once more, while the screens come to rest.
             QVERIFY(settled.wait(3000));
             QTest::qWait(RestedMs);
             QCOMPARE(here(), QRect(QPoint(0, 0), mode));
@@ -428,6 +496,125 @@ private slots:
         QCOMPARE(inner::pixels(*popup), pixels({ 500, 400 }));
         QTRY_COMPARE(page->size(), QSize(500, 400));
         delete popup;
+#endif
+    }
+
+    /** With the messages that Windows sends while the mouse button is down on a title bar. */
+    void aWindowInTheUsersHand()
+    {
+#ifndef Q_OS_WIN
+        QSKIP("no other system says so");
+#else
+        if (QGuiApplication::platformName() != QLatin1String("windows")) { QSKIP("needs the desktop"); }
+        constexpr UINT Only = SWP_NOZORDER | SWP_NOACTIVATE;
+        const WindowPlacement saved { { 100, 100, 500, 400 }, false };
+        Window window(saved);
+        QSignalSpy changed(&window.watch, &ScreenWatch::changed), settled(&window.watch, &ScreenWatch::settled);
+        window.widget.show();
+        QTest::qWait(RestedMs);
+        const HWND handle = reinterpret_cast<HWND>(window.widget.winId());
+        // The screens come to rest while the user is at it, and have the last word only afterwards.
+        SendMessageW(handle, WM_ENTERSIZEMOVE, 0, 0);
+        SetWindowPos(handle, nullptr, -3000, 100, 0, 0, Only | SWP_NOSIZE);
+        announce(handle, changed);
+        QVERIFY(settled.wait(3000));
+        QCOMPARE(frameOf(handle).x(), -3000);
+        SetWindowPos(handle, nullptr, 300, 200, 0, 0, Only | SWP_NOSIZE);
+        SendMessageW(handle, WM_EXITSIZEMOVE, 0, 0);
+        QTRY_COMPARE(window.home->place()->bounds, window.here());
+        QCOMPARE(frameOf(handle).x(), 300);
+        // Dropped before they come to rest.
+        announce(handle, changed);
+        SendMessageW(handle, WM_ENTERSIZEMOVE, 0, 0);
+        SetWindowPos(handle, nullptr, 250, 150, 0, 0, Only | SWP_NOSIZE);
+        SendMessageW(handle, WM_EXITSIZEMOVE, 0, 0);
+        QVERIFY(settled.wait(3000));
+        QCOMPARE(frameOf(handle).x(), 250);
+        QCOMPARE(window.home->place()->bounds, window.here());
+        // A click on the title bar is no move.
+        announce(handle, changed);
+        SetWindowPos(handle, nullptr, 260, 155, 0, 0, Only | SWP_NOSIZE);
+        SendMessageW(handle, WM_ENTERSIZEMOVE, 0, 0);
+        SendMessageW(handle, WM_EXITSIZEMOVE, 0, 0);
+        const QRect before = window.home->place()->bounds;
+        QVERIFY(settled.wait(3000));
+        QTest::qWait(RestedMs);
+        QCOMPARE(window.home->place()->bounds, before);
+#endif
+    }
+
+    void whatWindowsDoesBelowAMaximisedWindow()
+    {
+#ifndef Q_OS_WIN
+        QSKIP("no other system does that");
+#else
+        if (QGuiApplication::platformName() != QLatin1String("windows")) { QSKIP("needs the desktop"); }
+        const WindowPlacement saved { { 100, 100, 500, 400 }, true };
+        Window window(saved);
+        QSignalSpy changed(&window.watch, &ScreenWatch::changed), settled(&window.watch, &ScreenWatch::settled);
+        window.widget.show();
+        QTest::qWait(RestedMs);
+        const HWND handle = reinterpret_cast<HWND>(window.widget.winId());
+        QVERIFY(IsZoomed(handle));
+        // The screens change, and with them the place that the window goes back to.
+        WINDOWPLACEMENT below {};
+        below.length = sizeof below;
+        QVERIFY(GetWindowPlacement(handle, &below));
+        OffsetRect(&below.rcNormalPosition, 90, 60);
+        QVERIFY(SetWindowPlacement(handle, &below));
+        announce(handle, changed);
+        QVERIFY(settled.wait(3000));
+        ShowWindow(handle, SW_RESTORE);
+        QTest::qWait(2 * RestedMs);
+        QCOMPARE(*window.home->place(), (WindowPlacement { saved.bounds, false }));
+        // Pulled off the upper edge by the user, it stays where it is dropped.
+        ShowWindow(handle, SW_MAXIMIZE);
+        announce(handle, changed);
+        QVERIFY(settled.wait(3000));
+        SendMessageW(handle, WM_ENTERSIZEMOVE, 0, 0);
+        ShowWindow(handle, SW_RESTORE);
+        SetWindowPos(handle, nullptr, 250, 150, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        SendMessageW(handle, WM_EXITSIZEMOVE, 0, 0);
+        QTest::qWait(2 * RestedMs);
+        QCOMPARE(frameOf(handle).x(), 250);
+        QCOMPARE(window.home->place()->bounds, window.here());
+#endif
+    }
+
+    void anotherTitleBarWhileMaximised_data()
+    {
+        QTest::addColumn<bool>("own");
+        QTest::newRow("our own") << true;
+        QTest::newRow("the system's") << false;
+    }
+    void anotherTitleBarWhileMaximised()
+    {
+#ifndef Q_OS_WIN
+        QSKIP("the window manager keeps it maximised");
+#else
+        if (QGuiApplication::platformName() != QLatin1String("windows")) { QSKIP("needs the desktop"); }
+        QFETCH(const bool, own);
+        Framed window;
+        window.frame->setOwn(!own);
+        window.setGeometry(100, 100, 500, 400);
+        window.show();
+        const HWND handle = reinterpret_cast<HWND>(window.winId());
+        QTest::qWait(RestedMs);
+        const QRect normal = frameOf(handle);
+        ShowWindow(handle, SW_MAXIMIZE);
+        QTRY_VERIFY(window.isMaximized());
+        window.frame->setOwn(own);
+        QTest::qWait(RestedMs);
+        QVERIFY(IsZoomed(handle) && window.isMaximized());
+        QCOMPARE(window.contentsMargins().isNull(), !own);  // What is over the edges is ours to keep free only if there is no frame there.
+        const QRect large = frameOf(handle);
+        ShowWindow(handle, SW_RESTORE);
+        QTRY_VERIFY(!window.isMaximized());
+        QCOMPARE(frameOf(handle), normal);
+        QVERIFY(window.contentsMargins().isNull());
+        ShowWindow(handle, SW_MAXIMIZE);
+        QTRY_VERIFY(window.isMaximized());
+        QCOMPARE(frameOf(handle), large);                   // It was as large as with this title bar from the start.
 #endif
     }
 

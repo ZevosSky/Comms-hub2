@@ -6,6 +6,10 @@
  * Only the user gives a window its place. What the system or this program does to it because the screens changed is never
  * learned, so nothing has to be put away before a game starts and nothing is lost when it crashes. Nor does anything add up:
  * whatever screens and scales come in between, every place is worked out from the user's own.
+ *
+ * Two limits. On another screen than the place's own, a good place that the system has found is left alone, so there the window
+ * may wander a little with every change. And a saved place does not say which screen was its own: it is the first that has room
+ * for it when everything is at rest after the start.
  */
 #pragma once
 
@@ -40,6 +44,15 @@ public:
 
     /** The window has come to rest while the screens stayed as they are. True: the user gave it this place, save it. */
     bool rested(const WindowPlacement& now, const QList<ScreenArea>& screens);
+
+    /** The last time it was seen, it was maximised. */
+    bool wasMaximized() const { return m_seen.maximized; }
+
+    /**
+     * It is maximised no longer, and not where that alone would have brought it either: the user has pulled it off or snapped it.
+     * Only for systems that leave the place below a maximised window alone when the screens change. Windows does not.
+     */
+    bool isTakenOff(const WindowPlacement& now, const QList<ScreenArea>& screens) const;
 
     /** The screens are changing, and may be the old ones again before they come to rest: the system has moved the window all the same. */
     void screensChange(const QList<ScreenArea>& screens);

@@ -4,6 +4,8 @@
  */
 #include "core/Home.h"
 
+#include "core/Geometry.h"
+
 #include <algorithm>
 #include <cstdlib>
 #include <utility>
@@ -15,6 +17,13 @@ namespace
 {
 
 constexpr int Slack = 8;                                    // A snapped window reaches over the edge by its invisible border.
+
+/** A window manager may count its title bar differently when it gives a window its old place back. */
+bool isAbout(const QRect& a, const QRect& b)
+{
+    const auto isNear = [](int one, int other) { return std::abs(one - other) <= geometry::TitleBar; };
+    return isNear(a.x(), b.x()) && isNear(a.y(), b.y()) && isNear(a.width(), b.width()) && isNear(a.height(), b.height());
+}
 
 const ScreenArea* below(const QRect& window, const QList<ScreenArea>& screens)
 {
@@ -57,6 +66,12 @@ bool Home::rested(const WindowPlacement& now, const QList<ScreenArea>& screens)
     const ScreenArea* const screen = below(now.bounds, screens);
     m_screen = screen ? std::optional(*screen) : std::nullopt;
     return true;
+}
+
+bool Home::isTakenOff(const WindowPlacement& now, const QList<ScreenArea>& screens) const
+{
+    // Where there is no room for its old place, the window manager has to find it another one. On Wayland it chooses the size, too.
+    return m_knowsPlace && m_seen.maximized && !now.maximized && !isAbout(now.bounds, m_seen.bounds) && isInside(m_seen.bounds, screens);
 }
 
 void Home::screensChange(const QList<ScreenArea>& screens)

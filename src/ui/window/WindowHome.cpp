@@ -15,6 +15,10 @@
 
 #include <utility>
 
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#endif
+
 namespace hub
 {
 
@@ -26,6 +30,16 @@ constexpr int RestMs = 400;
 Q_LOGGING_CATEGORY(lcPlaces, "commshub.places", QtWarningMsg)
 
 bool knowsPlace() { return !QGuiApplication::platformName().startsWith(QLatin1String("wayland")); }
+
+#ifdef Q_OS_WIN
+/** In a half or a quarter of the screen. Since Windows 10 1903; no import library has it. */
+bool isSnapped(const QWidget& window)
+{
+    using Function = BOOL(WINAPI*)(HWND);
+    static const auto isArranged = reinterpret_cast<Function>(reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"user32.dll"), "IsWindowArranged")));
+    return isArranged && isArranged(reinterpret_cast<HWND>(window.internalWinId()));
+}
+#endif
 
 } // namespace
 
@@ -42,9 +56,19 @@ WindowHome::WindowHome(QWidget& window, ScreenWatch& screens, const std::optiona
     m_rest.setSingleShot(true);
     m_rest.setInterval(RestMs);
     connect(&m_rest, &QTimer::timeout, this, &WindowHome::rest);
-    connect(&screens, &ScreenWatch::changed, this, [this] { m_home.screensChange(ScreenWatch::screens()); });
-    connect(&screens, &ScreenWatch::settled, this, [this] { m_due = true; check(); });
+    connect(&screens, &ScreenWatch::changed, this, [this] { m_isDragged = false; m_home.screensChange(ScreenWatch::screens()); });
+    connect(&screens, &ScreenWatch::settled, this, [this] { m_due = true; decide(); });
     window.installEventFilter(this);
+#ifdef Q_OS_WIN
+    qApp->installNativeEventFilter(this);
+#endif
+}
+
+WindowHome::~WindowHome()
+{
+#ifdef Q_OS_WIN
+    if (qApp) { qApp->removeNativeEventFilter(this); }
+#endif
 }
 
 void WindowHome::takeNow()
@@ -73,10 +97,32 @@ bool WindowHome::eventFilter(QObject* watched, QEvent* event)
     return QObject::eventFilter(watched, event);
 }
 
+bool WindowHome::nativeEventFilter([[maybe_unused]] const QByteArray& type, [[maybe_unused]] void* message, qintptr*)
+{
+#ifdef Q_OS_WIN
+    const auto* const msg = static_cast<const MSG*>(message);
+    if ((msg->message != WM_ENTERSIZEMOVE && msg->message != WM_EXITSIZEMOVE) || msg->hwnd != reinterpret_cast<HWND>(m_window.internalWinId())) { return false; }
+    const QRect here = m_window.windowHandle()->geometry();
+    if (msg->message == WM_ENTERSIZEMOVE) { m_heldAt = here; }
+    else if (const std::optional<QRect> before = std::exchange(m_heldAt, {}))
+    {
+        m_isDragged = m_isDragged || *before != here;
+        m_rest.start();
+    }
+#endif
+    return false;
+}
+
 void WindowHome::rest()
 {
-    if (!m_screens || !m_screens->isSettled()) { return; }  // check() comes then.
-    if (m_due) { check(); return; }
+    if (m_screens && m_screens->isSettled()) { decide(); }  // Otherwise settled() comes.
+}
+
+void WindowHome::decide()
+{
+    if (m_heldAt) { return; }                               // Nobody pulls it out of the user's hand. This comes again when it is dropped.
+    if (m_due && !isPlacedByUser()) { check(); return; }
+    m_due = m_isDragged = false;
     if (isSeen() && m_home.rested(now(), ScreenWatch::screens())) { emit moved(*m_home.place()); }
 }
 
@@ -96,6 +142,16 @@ void WindowHome::check()
     }
     if (movable) { m_due = false; }
     if (m_home.place() && m_home.place() != before) { emit moved(*m_home.place()); }
+}
+
+bool WindowHome::isPlacedByUser()
+{
+    if (!isSeen() || isFilling()) { return false; }
+    if (m_isDragged) { return true; }
+#ifdef Q_OS_WIN
+    if (QGuiApplication::platformName() == QLatin1String("windows")) { return m_home.wasMaximized() && isSnapped(m_window); }
+#endif
+    return m_home.isTakenOff(now(), ScreenWatch::screens());
 }
 
 bool WindowHome::isSeen() const

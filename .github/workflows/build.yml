@@ -45,14 +45,7 @@ jobs:
         timeout-minutes: 15
         run: |
           pip install --disable-pip-version-check --require-hashes --only-binary=:all: -r packaging/windows/aqtinstall.txt
-          # Never another version instead: what is tested has to be what is shipped.
-          offered=$(python -m aqt list-qt windows desktop --arch "$QT_WINDOWS" 2>&1) || true
-          if ! grep -qw win64_msvc2022_64 <<< "$offered"; then
-            echo "$offered"
-            echo "::error file=.github/workflows/build.yml,title=No Qt $QT_WINDOWS::aqt finds no Qt $QT_WINDOWS for Visual C++ 2022. Its answer is above. Either Qt's server did not answer, or aqt does not know this version: then renew packaging/windows/aqtinstall.txt or change QT_WINDOWS."
-            exit 1
-          fi
-          python -m aqt install-qt windows desktop "$QT_WINDOWS" win64_msvc2022_64 -m qtimageformats -O "$RUNNER_TEMP/qt"
+          python packaging/windows/get-qt.py "$QT_WINDOWS" "$RUNNER_TEMP/qt"
           curl -fsSL --retry 3 -o sdk.nupkg "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/$WEBVIEW2_SDK/microsoft.web.webview2.$WEBVIEW2_SDK.nupkg"
           echo "$WEBVIEW2_SDK_SHA256 *sdk.nupkg" | sha256sum -c -
           7z x -y -o"$RUNNER_TEMP/webview2" sdk.nupkg > /dev/null

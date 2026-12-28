@@ -206,7 +206,7 @@ void HubStyle::polish(QWidget* widget)
     }
     else if (auto* sheet = qobject_cast<Sheet*>(widget))
     {
-        disconnect(sheet, &Sheet::arriving, this, nullptr);
+        disconnect(sheet, nullptr, this, nullptr); // After a change of the look it comes here again.
         connect(sheet, &Sheet::arriving, this, [sheet]
         {
             const Motion& motion = theme::current().motion();

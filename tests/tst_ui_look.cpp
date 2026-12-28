@@ -422,7 +422,8 @@ private slots:
                 now.bytes = allocated();
                 return now;
             };
-            for (int turn = 0; turn < 12; ++turn) { change(turn); }
+            // What is kept once and for all, such as glyphs and lists that found their size, comes with the first ones.
+            for (int turn = 0; turn < 100; ++turn) { change(turn); }
             const Count before = count();
             for (int turn = 0; turn < 200; ++turn) { change(turn); }
             const Count after = count();
@@ -431,7 +432,8 @@ private slots:
             QVERIFY(lists >= 90);
             QCOMPARE(Probe::alive, 0);
             qInfo("200 switches: %lld bytes more", qlonglong(after.bytes - before.bytes));
-            QVERIFY2(after.bytes - before.bytes < 64 * 1024, qPrintable(QString::number(after.bytes - before.bytes)));
+            // One connection that is made again at each switch, and never taken back, makes 45 KB.
+            QVERIFY2(after.bytes - before.bytes < 24 * 1024, qPrintable(QString::number(after.bytes - before.bytes)));
 
             // The pages noticed nothing but new sizes.
             QCOMPARE(page.moved + docked.moved, moved);

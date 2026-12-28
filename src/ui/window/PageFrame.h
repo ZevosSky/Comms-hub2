@@ -76,6 +76,7 @@ public:
     void openFind();
     void closeFind();
     bool isFindOpen() const { return m_findOpen; }
+    const QWidget* findBar() const { return m_find.get(); } ///< Null while there is none.
     void setFindResult(int active, int total);
     void remake();                                          ///< After a change of the look.
 

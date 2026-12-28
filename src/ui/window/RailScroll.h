@@ -29,17 +29,20 @@ signals:
 
 protected:
     void resizeEvent(QResizeEvent* event) override;
+    void showEvent(QShowEvent* event) override;
 
 private:
     class More;
     void showArrows();
     void turn(int direction);                               ///< On by what was in sight, to whole rows.
     void reveal(const QRect& area);
+    void fit();                                             ///< The scroll area learns of a longer list from an event; here it has to know at once.
 
     ServiceList* m_list;                                    // Children, owned by Qt's parent link.
     QuietScroll* m_scroll;
     More* m_up;
     More* m_down;
+    QRect m_wanted;                                         ///< What to show first.
     Tween* m_glide;                                         ///< The scroll position after a click on an arrow.
 };
 

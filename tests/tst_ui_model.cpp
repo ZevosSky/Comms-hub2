@@ -74,6 +74,15 @@ private slots:
         QCOMPARE(format::singleLine(QString(1000, u'x'), 10).size(), 10);
         QCOMPARE(format::menuText(QStringLiteral("R&D")), QStringLiteral("R&&D"));
         QCOMPARE(format::toolTip(QStringLiteral("A & B")), QStringLiteral("A & B"));
+        // A word longer than the tooltip is wide can be broken, but not between a letter and its accent.
+        const QString word(50, u'n');
+        const QString broken = format::toolTip(word);
+        QCOMPARE(broken.count(QChar(0x200b)), 2);
+        QCOMPARE(QString(broken).remove(QChar(0x200b)), word);
+        const QString accents = format::toolTip(QStringLiteral("e\u0301").repeated(30));
+        QCOMPARE(accents.indexOf(QChar(0x200b)), 40);
+        const QString words = QStringLiteral("several words none of which is long at all, whatever the line");
+        QCOMPARE(format::toolTip(words), words);
         const QString hostile = format::toolTip(QStringLiteral("<img src=x>&"));
         QVERIFY(Qt::mightBeRichText(hostile));
         QVERIFY(hostile.contains(QStringLiteral("&lt;img src=x&gt;&amp;")));
@@ -349,6 +358,37 @@ private slots:
         QVERIFY(model.update(snapshot));
         QCOMPARE(value("apps.itself"), QStringLiteral("78"));
         QCOMPARE(total(), QString::number(241 + 193 + 300 + 99 + 78));
+    }
+
+    /** Pages are measured one after the other: a first total without most of them would grow tenfold in a moment. */
+    void theTotalWaitsForEveryPage()
+    {
+        HubSnapshot snapshot = preview::mockup();
+        QVector<qint64> known;
+        for (ServiceRow& row : snapshot.services) { known.append(std::exchange(row.memoryBytes, -1)); }
+        panel::Model model({});
+        const auto total = [&] { return model.content().sections[1].total; };
+        const auto measure = [&](qsizetype i)
+        {
+            snapshot.services[i].memoryBytes = known.at(i);
+            snapshot.totalMemoryBytes = snapshot.shellMemoryBytes;
+            for (const ServiceRow& row : snapshot.services) { snapshot.totalMemoryBytes += std::max<qint64>(0, row.memoryBytes); }
+            model.update(snapshot);
+        };
+        snapshot.totalMemoryBytes = snapshot.shellMemoryBytes;
+        model.update(snapshot);
+        QVERIFY(total().isEmpty());
+        for (qsizetype i = 0; i < known.size(); ++i)
+        {
+            QVERIFY(total().isEmpty() || i > 5);            // Slack, the sixth, is the last one with a page.
+            measure(i);
+        }
+        QCOMPARE(total(), QStringLiteral("794"));
+        // From then on there is always one: an app that is opened later adds its figure when it is known.
+        find(snapshot, "teams").state.hasView = true;
+        find(snapshot, "teams").state.status = ServiceStatus::Loading;
+        model.update(snapshot);
+        QCOMPARE(total(), QStringLiteral("794"));
     }
 
     void theOrderRestsWhileThePanelIsOpen()

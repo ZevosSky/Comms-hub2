@@ -73,7 +73,7 @@ void TypePanel::enter()
     }
     for (const QVector<const QWidget*>& section : std::as_const(lines))
     {
-        for (qsizetype i = 0; i < section.size(); ++i) { m_order.insert(section.at(i), double(i) / std::max<qsizetype>(1, section.size() - 1)); }
+        for (qsizetype i = 0; i < section.size(); ++i) { m_order.insert(section.at(i), double(i) / double(std::max<qsizetype>(1, section.size() - 1))); }
     }
     m_lines->jump(0);
     m_lines->go(1, theme::current().motion().slide, QEasingCurve::Linear);
@@ -132,7 +132,7 @@ int TypePanel::layOut()
     const int width = right - left;
     const int column = widestCommand(theme.measure(59));
     const int figures = right - column - rows::gap();       // Where they end.
-    const int names = firstColumn();
+    m_names = std::max(m_names, firstColumn());             // Names come and go; the second column may move out for a longer one, but not back.
     m_sections.clear();
 
     int y = 6;
@@ -177,7 +177,7 @@ int TypePanel::layOut()
                 }
                 y += high + 4;
             }
-            if (!group.items.isEmpty() && isName(group.items.front())) { y = layOutWords(group, y, names); }
+            if (!group.items.isEmpty() && isName(group.items.front())) { y = layOutWords(group, y, m_names); }
             else
             {
                 for (qsizetype i = 0; i < group.items.size(); ++i)

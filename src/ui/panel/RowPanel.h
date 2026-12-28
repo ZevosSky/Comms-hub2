@@ -37,6 +37,7 @@ public:
     void setScrollPosition(int position) override;
     QString focusedItem() const override;
     void focusItem(const QString& id) override;
+    QList<QWidget*> tabStops() const override;
     bool isNameInSight() const override { return m_nameInSight; }
     void arrive() override;
     void leave() override;
@@ -116,8 +117,8 @@ private:
     bool isHeld() const { return !m_held.id.isEmpty() && m_held.scrolled == scrollPosition() && (QCursor::pos() - m_held.pointer).manhattanLength() <= HeldSlack; }
     void showList(PanelRow* row);
     void scrollTo(int position);
-    void keepFocus(PanelRow* before, bool wasCommand, const QStringList& commands);
-    void setTabOrder();
+    void keepFocus(PanelRow* before, panel::Verb verb, const QStringList& commands);
+    static bool focusIn(PanelRow* row);                     ///< On the first control in it that can have the focus.
     void act(PanelRow* row, const panel::Action& action);
     void watchName();
 
@@ -142,6 +143,7 @@ private:
     QString m_order;                                        ///< Of the rows that can move.
     Held m_held;
     bool m_holds = false;
+    bool m_rendering = false;
     bool m_nameInSight = false;
 };
 

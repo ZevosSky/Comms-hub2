@@ -36,7 +36,8 @@ public:
     virtual int scrollPosition() const = 0;
     virtual void setScrollPosition(int position) = 0;
     virtual QString focusedItem() const = 0;                ///< An item's id, or empty.
-    virtual void focusItem(const QString& id) = 0;          ///< Unknown or empty: the first control.
+    virtual void focusItem(const QString& id) = 0;          ///< Unknown or empty: the first control in sight.
+    virtual QList<QWidget*> tabStops() const = 0;           ///< In the order in which they are read.
     virtual bool isNameInSight() const = 0;                 ///< The name of the open app; if not, the title bar shows it.
     /** The panel is being opened or closed, while the page moves over it. The window deletes it when the page has arrived. */
     virtual void arrive() {}
@@ -59,7 +60,7 @@ public:
     virtual void setPanelOpen(bool open) = 0;
     virtual int scrollPosition() const = 0;
     virtual void setScrollPosition(int position) = 0;
-    virtual void focusOpenApp() = 0;                        ///< For F6 and the like: the one Tab stop of the list.
+    virtual void focusOpenApp() = 0;                        ///< The one Tab stop of the list.
 
 signals:
     void activated(const QString& id);

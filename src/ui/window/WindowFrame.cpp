@@ -28,6 +28,8 @@ constexpr int GripWidth = 5;                                // Less than the pag
 constexpr int GripCorner = 14;
 
 #ifdef Q_OS_WIN
+constexpr UINT FrameChanged = SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE;
+
 bool hasHiddenTaskbar(UINT edge, const RECT& monitor)
 {
     APPBARDATA bar {};
@@ -119,6 +121,10 @@ void WindowFrame::setOwn(bool own)
     // platforms change the frame of a living window themselves.
     m_window->overrideWindowFlags(m_window->windowFlags().setFlag(Qt::FramelessWindowHint, own));
     if (QWindow* handle = m_window->windowHandle()) { handle->setFlags(m_window->windowFlags()); }
+#ifdef Q_OS_WIN
+    // Nobody else tells Windows to ask once more how much of the window is ours, and the system's title bar would have no room.
+    if (const HWND window = reinterpret_cast<HWND>(m_window->internalWinId()); window && !own) { SetWindowPos(window, nullptr, 0, 0, 0, 0, FrameChanged); }
+#endif
     place();
 }
 
@@ -156,7 +162,7 @@ void WindowFrame::prepare()
     SetWindowLongPtrW(window, GWL_STYLE, wanted);
     const MARGINS shadow { 0, 0, 1, 0 };
     DwmExtendFrameIntoClientArea(window, &shadow);
-    SetWindowPos(window, nullptr, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE);
+    SetWindowPos(window, nullptr, 0, 0, 0, 0, FrameChanged);
 #endif
 }
 
@@ -166,6 +172,7 @@ bool WindowFrame::pressed(QMouseEvent* event)
 {
     m_pressed = m_own && event->button() == Qt::LeftButton && m_buttons.hit(event->position().toPoint()) == Hit::Handle;
     m_pressedAt = event->position().toPoint();
+    if (m_pressed) { m_pressedWhen = event->timestamp(); }
     return m_pressed;
 }
 
@@ -181,6 +188,8 @@ bool WindowFrame::moved(QMouseEvent* event)
 
 bool WindowFrame::doubleClicked(QMouseEvent* event)
 {
+    // The first of the two may have hit a button that is gone since then, as "Dismiss" is.
+    if (event->timestamp() - m_pressedWhen > quint64(QApplication::doubleClickInterval())) { return pressed(event); }
     if (!m_own || event->button() != Qt::LeftButton || m_buttons.hit(event->position().toPoint()) != Hit::Handle) { return false; }
     m_pressed = false;
     m_buttons.toggleMaximized();
@@ -266,6 +275,14 @@ bool WindowFrame::nativeEvent(void* message, qintptr* result)
         return false;
     case WM_NCLBUTTONDOWN:
     case WM_NCLBUTTONDBLCLK:
+        if (msg->wParam == HTCAPTION)
+        {
+            // As in doubleClicked(): Windows does not know either that the first click was for a button.
+            const bool alone = msg->message == WM_NCLBUTTONDBLCLK && msg->time - DWORD(m_pressedWhen) > GetDoubleClickTime();
+            m_pressedWhen = msg->time;
+            if (alone) { *result = 0; }
+            return alone;
+        }
         if (msg->wParam != HTMAXBUTTON) { return false; }
         m_maximizeDown = true;
         m_buttons.paintMaximize(true, true);

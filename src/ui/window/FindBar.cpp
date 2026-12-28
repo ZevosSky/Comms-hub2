@@ -99,7 +99,9 @@ void FindBar::setResult(int active, int total)
 {
     const bool answered = total >= 0 && !m_input->text().isEmpty();
     const bool none = answered && total == 0;
-    m_count->setPlain(!answered ? QString() : none ? QStringLiteral("No matches") : QStringLiteral("%1 of %2").arg(active).arg(total));
+    // An engine may know how many there are and not at which one it stands.
+    m_count->setPlain(!answered ? QString() : none ? QStringLiteral("No matches") : active > 0 ? QStringLiteral("%1 of %2").arg(active).arg(total)
+                                : total == 1 ? QStringLiteral("1 match") : QStringLiteral("%1 matches").arg(total));
     if (none && (m_previous->hasFocus() || m_next->hasFocus())) { m_input->setFocus(Qt::OtherFocusReason); } // They go off now.
     for (SignButton* step : { m_previous, m_next }) { step->setEnabled(!m_input->text().isEmpty() && !none); }
     if (none) { theme::announce(m_count, m_count->text(), false); }

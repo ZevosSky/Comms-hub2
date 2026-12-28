@@ -60,6 +60,7 @@ private:
     Buttons m_buttons;
     QVector<Grip*> m_grips;                                 ///< Children of the window, only while they are needed.
     QPoint m_pressedAt;
+    quint64 m_pressedWhen = 0;                              ///< The last time on the title bar itself, in the system's milliseconds.
     bool m_pressed = false;
     bool m_own = false;
     bool m_maximizeDown = false;

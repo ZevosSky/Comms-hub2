@@ -197,7 +197,7 @@ public:
     {
         m_command->setRingAround();
         m_rest->jump(item.kind == Kind::RestingApp ? 1 : 0);
-        connect(m_command, &QPushButton::clicked, this, [this] { emit triggered(this->item().command.action); });
+        connect(m_command, &QPushButton::clicked, this, [this] { if (this->item().command.enabled) { emit triggered(this->item().command.action); } });
         fill(item);
     }
 
@@ -235,7 +235,11 @@ protected:
             m_open->lower();
             connect(m_open, &QPushButton::clicked, this, [this] { emit triggered(this->item().action); });
         }
-        if (!opens && !m_text) { m_text = new Still(this); }
+        if (!opens && !m_text)
+        {
+            m_text = new Still(this);
+            m_text->lower();                                // Below the command, or it takes the clicks meant for that.
+        }
         if (m_open) { m_open->setVisible(opens); m_open->setTexts(spoken(item), item.tip); m_open->update(); }
         if (m_text)
         {
@@ -251,7 +255,8 @@ protected:
             m_command->setGlyph(glyphOf(command.action.verb));
             m_command->setTexts(command.accessibleName.isEmpty() ? command.text : command.accessibleName, command.tip);
             m_command->setOnce(m_isApp);
-            m_command->setEnabled(command.enabled);
+            // Where the keyboard is it stays: from a button that goes off Qt hands the focus on, perhaps to a switch.
+            m_command->setEnabled(command.enabled || window()->focusWidget() == m_command);
         }
         m_command->setVisible(!command.text.isEmpty());
         place();

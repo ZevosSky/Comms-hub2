@@ -57,16 +57,18 @@ Action Item::choose(int option) const
     return { action.verb, action.app, options.at(option).value };
 }
 
+QVector<const Item*> Content::items() const
+{
+    QVector<const Item*> all;
+    for (const Section& section : sections) { for (const Group& group : section.groups) { for (const Item& item : group.items) { all.append(&item); } } }
+    return all;
+}
+
 const Item* Content::find(const QString& id) const
 {
-    for (const Section& section : sections)
-    {
-        for (const Group& group : section.groups)
-        {
-            for (const Item& item : group.items) { if (item.id == id) { return &item; } }
-        }
-    }
-    return nullptr;
+    const QVector<const Item*> all = items();
+    const auto found = std::ranges::find(all, id, &Item::id);
+    return found == all.end() ? nullptr : *found;
 }
 
 const Group* Content::findGroup(const QString& id) const
@@ -260,11 +262,19 @@ Section Model::appsSection(const HubSnapshot& snapshot)
                       snapshot.settings.memorySaver && !awake.isEmpty() ? u"sleep after %1 min"_s.arg(snapshot.settings.sleepAfterMinutes) : QString(), awake, appItem);
     if (const int itself = m_figures.value({}, -1); itself >= 0)
     {
-        const int total = shown + itself;
         lit.items.append({ .id = u"apps.itself"_s, .kind = Kind::App, .text = u"Comms Hub itself"_s, .value = format::count(itself), .megabytes = itself });
-        section.total = format::count(total);
-        section.unit = u"MB in use"_s;
-        section.megabytes = total;
+        // The first sum waits until every page has been measured: a small one that grows tenfold in a moment looks like a leak.
+        m_summed = m_summed || std::ranges::none_of(snapshot.services, [this](const ServiceRow& row)
+        {
+            return row.state.hasView && row.state.status != ServiceStatus::Error && figure(row) < 0;
+        });
+        if (m_summed)
+        {
+            const int total = shown + itself;
+            section.total = format::count(total);
+            section.unit = u"MB in use"_s;
+            section.megabytes = total;
+        }
     }
     if (!lit.items.isEmpty()) { section.groups.append(lit); }
     if (!asleep.isEmpty()) { section.groups.append(group(u"asleep"_s, u"Asleep"_s, u"no alerts"_s, asleep, restingItem)); }

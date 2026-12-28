@@ -10,6 +10,7 @@
 #include "ui/Format.h"
 #include "ui/ThemeHost.h"
 #include "ui/Windows.h"
+#include "ui/controls/TabStops.h"
 #include "ui/dialogs/Questions.h"
 #include "ui/dialogs/ServiceDialog.h"
 #include "ui/window/Messages.h"
@@ -137,16 +138,8 @@ public:
 
     void toggleSidebar() override
     {
-        if (m_narrow)
-        {
-            // Too little room to keep it open for good: this choice lasts for the session and is not saved.
-            m_sessionOpen = !m_sessionOpen;
-            syncPanel();
-            return;
-        }
-        Settings settings = m_snapshot.settings;
-        settings.sidebarCollapsed = !settings.sidebarCollapsed;
-        m_actions.changeSettings(settings);
+        m_byKeyboard = !m_model;                            // From inside the page the keyboard has no other way out.
+        togglePanel();
     }
 
 protected:
@@ -201,6 +194,11 @@ protected:
     {
         if (!m_frame->doubleClicked(event)) { MainWindow::mouseDoubleClickEvent(event); }
     }
+    bool focusNextPrevChild(bool next) override
+    {
+        orderTabStops(stopsOf(m_title.get()) + stopsOf(m_rail.get()) + (m_panel ? m_panel->tabStops() : QList<QWidget*>()) + stopsOf(m_pages->findBar()));
+        return MainWindow::focusNextPrevChild(next);
+    }
     bool nativeEvent(const QByteArray& type, void* message, qintptr* result) override
     {
         return m_frame->nativeEvent(message, result) || MainWindow::nativeEvent(type, message, result);
@@ -224,7 +222,7 @@ private:
         m_rail = theme.createRail(m_actions, this);
         connect(m_rail.get(), &RailView::activated, this, [this](const QString& id) { m_actions.selectService(id); });
         connect(m_rail.get(), &RailView::addRequested, this, [this] { editService(QString()); });
-        connect(m_rail.get(), &RailView::settingsRequested, this, [this] { toggleSidebar(); });
+        connect(m_rail.get(), &RailView::settingsRequested, this, [this] { togglePanel(); });
         connect(m_rail.get(), &RailView::triggered, this, [this](const panel::Action& action) { perform(action); });
         m_title->show();
         m_rail->show();
@@ -340,6 +338,20 @@ private:
         m_title->setTextStart(m_narrow ? 0 : rail + panel);
     }
 
+    void togglePanel()
+    {
+        if (m_narrow)
+        {
+            // Too little room to keep it open for good: this choice lasts for the session and is not saved.
+            m_sessionOpen = !m_sessionOpen;
+            syncPanel();
+            return;
+        }
+        Settings settings = m_snapshot.settings;
+        settings.sidebarCollapsed = !settings.sidebarCollapsed;
+        m_actions.changeSettings(settings);
+    }
+
     /** Wide windows follow the saved preference. Narrow ones start with the panel closed, and a change of the
      *  preference (Ctrl+, in another place) counts as a toggle there. */
     void syncPanel()
@@ -372,6 +384,7 @@ private:
                 m_panel->render(m_model->content());
             }
             m_panel->arrive();
+            if (std::exchange(m_byKeyboard, false)) { m_panel->focusItem({}); }
         }
         else
         {
@@ -428,6 +441,7 @@ private:
     bool m_narrow = false;
     bool m_savedOpen = false;
     bool m_sessionOpen = false;
+    bool m_byKeyboard = false;                              ///< The panel was asked for with a key, so the focus goes there.
     bool m_ownFrameWanted = false;
     bool m_frameRefused = false;
 };

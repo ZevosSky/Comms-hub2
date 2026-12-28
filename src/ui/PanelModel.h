@@ -123,6 +123,7 @@ struct Section
 struct Content
 {
     QVector<Section> sections;
+    QVector<const Item*> items() const;                     ///< All of them, in their order.
     const Item* find(const QString& id) const;
     const Group* findGroup(const QString& id) const;
     bool operator==(const Content&) const = default;
@@ -156,6 +157,7 @@ private:
     QString m_membership;                       ///< Which app stands in which group. The order is made anew when it changes.
     QHash<QString, int> m_rank;
     QHash<QString, int> m_figures;              ///< MB as they are shown, by app; the program itself under an empty id.
+    bool m_summed = false;                      ///< There has been a total. From then on there always is one.
     Content m_content;
 };
 

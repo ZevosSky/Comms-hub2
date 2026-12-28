@@ -217,7 +217,7 @@ QColor Theme::appColour(const Service& service) const
 
 IconLook Theme::iconLook(bool resting) const
 {
-    return resting ? IconLook { .saturation = .35, .opacity = m_setting.dark ? .68 : .5 } : IconLook {};
+    return resting ? IconLook { .saturation = .35, .opacity = m_setting.dark ? .68 : .8 } : IconLook {};
 }
 
 // ------------------------------------------------------------------------------------------------------- small shapes

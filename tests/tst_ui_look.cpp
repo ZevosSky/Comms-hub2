@@ -3,6 +3,7 @@
  * @brief Themes: the table, light and dark, switching while everything is open, and pictures of every window.
  */
 #include "boxes/Box.h"
+#include "core/Catalog.h"
 #include "ui/Motion.h"
 #include "ui/controls/Rows.h"
 #include "ui/controls/Text.h"
@@ -921,6 +922,41 @@ private slots:
             QVERIFY(starts(0) > 0);
             QCOMPARE(starts(qRound((radius + 2) * scale)), 0);
         }
+    }
+
+    void theAppsMarksCanBeSeen_data() { pictures_data(); }
+    /** The open app has a slim mark in its own colour, on the ground of the window. */
+    void theAppsMarksCanBeSeen()
+    {
+        QFETCH(QString, theme);
+        QFETCH(Appearance, appearance);
+        use(appearance, theme);
+        Service service;
+        const auto check = [&]
+        {
+            const QColor mark = theme::current().appColour(service);
+            const double difference = contrast(mark, theme::colours().frame);
+            QVERIFY2(difference >= (theme == QLatin1String("type") ? 3.0 : 2.8), qPrintable(service.icon + service.id + QStringLiteral(" %1").arg(difference)));
+        };
+        for (const catalog::App& app : catalog::all())
+        {
+            service.id = app.key;
+            service.name = app.name;
+            service.url = app.address;
+            service.icon = catalog::iconOf(app);
+            check();
+        }
+        service.icon.clear();
+        service.url = QUrl(QStringLiteral("https://example.org/"));
+        for (int other = 0; other < 40; ++other)
+        {
+            service.id = QStringLiteral("app-%1").arg(other);
+            check();
+        }
+        // The icon of an app that rests is paler, and still to be recognised: this is what the owner of a light desktop reads the rail by.
+        const IconLook rest = theme::current().iconLook(true);
+        QVERIFY(rest.opacity < 1);
+        QVERIFY(rest.opacity >= (appearance == Appearance::Light ? .8 : .65));
     }
 
     void aTooltipHasAnEdge_data() { pictures_data(); }

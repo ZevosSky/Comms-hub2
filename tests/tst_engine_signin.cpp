@@ -107,6 +107,7 @@ struct Edge
     QString refused;                                        ///< The name of a cookie that it won't set.
     QString bent;                                           ///< And of one that it sets differently.
     int reads = 0;
+    QJsonArray elsewhere;                                   ///< In the default profile, which is nobody's here.
     int marksSet = 0;
 
     ProfileKeeper::World world(const QString& marks)
@@ -212,7 +213,14 @@ void FakePage::devTools(const char16_t* method, const SecretText& parameters, An
         const auto held = self.lock();
         if (!held || isClosed) { return; }
         Edge::Store& store = edge.stores[profile];
+        // A page's Storage.getCookies and Storage.setCookies mean the default profile, whichever its own is.
         if (what == u"Storage.getCookies"_s)
+        {
+            const QString answer = answerWith(edge.elsewhere);
+            then(true, toSecret(answer));
+            return;
+        }
+        if (what == u"Network.getAllCookies"_s)
         {
             ++edge.reads;
             QJsonArray all = store.isOpen ? store.lasting : QJsonArray();
@@ -237,6 +245,13 @@ void FakePage::devTools(const char16_t* method, const SecretText& parameters, An
             return;
         }
         const QJsonArray cookies = asked.value(u"cookies"_s).toArray();
+        if (what == u"Storage.setCookies"_s)
+        {
+            for (const QJsonValue& one : cookies) { edge.elsewhere.append(one); }
+            then(true, u"{}");
+            return;
+        }
+        if (what != u"Network.setCookies"_s) { QFAIL(qPrintable(u"Edge knows no "_s + what)); }
         const bool isFine = std::ranges::none_of(cookies, [this](const QJsonValue& one) { return one.toObject().value(u"name"_s) == edge.refused; });
         for (const QJsonValue& one : cookies)
         {

@@ -29,8 +29,12 @@ constexpr int UnusedMs = 500;
 constexpr std::array<int, ProfileKeeper::MaxTries> TryPausesMs { 250, 1'000, 2'000 };
 constexpr qint64 MaxMarksBytes = 64 * 1024;
 
-constexpr auto ReadCookies = u"Storage.getCookies";
-constexpr auto SetCookies = u"Storage.setCookies";
+/**
+ * Those of the page's own profile. Storage.getCookies and Storage.setCookies look alike, but from a page they always mean the
+ * default profile of the browser, and say nothing about it: the list is empty, and what is set ends up there.
+ */
+constexpr auto ReadCookies = u"Network.getAllCookies";
+constexpr auto SetCookies = u"Network.setCookies";
 constexpr auto DeleteCookies = u"Network.deleteCookies";
 /** Edge writes all cookies out after it has deleted some, also when there were none to delete. No address ends in "invalid". */
 constexpr auto WriteCookies = u"Storage.clearDataForOrigin";

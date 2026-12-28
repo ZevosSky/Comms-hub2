@@ -5,7 +5,7 @@
  * Edge drops them with the last page of a profile, and some sites keep the key to a sign-in in one (Outlook, Teams).
  *
  * WHY DEVTOOLS. WebView2's CookieManager can't tell that a cookie is partitioned, nor that its SameSite was never given,
- * which is not the same as any value it has. DevTools (Storage.getCookies, Storage.setCookies) tells both, and also the
+ * which is not the same as any value it has. DevTools (Network.getAllCookies, Network.setCookies) tells both, and also the
  * scheme and the port a cookie came from. So its text goes back as it came. Only the domain takes a thought: a cookie of
  * one host is set by an address, a cookie of a whole domain by its name with the dot in front.
  *
@@ -32,7 +32,7 @@ public:
     static constexpr std::size_t MaxCount = 400;             ///< Per profile. A browser keeps 180 for a site.
     static constexpr std::size_t MaxCharacters = 512 * 1024; ///< All of them together.
 
-    /** From an answer to Storage.getCookies. Leaves out what could not come back unchanged. Not set: it is no such answer. */
+    /** From an answer to Network.getAllCookies. Leaves out what could not come back unchanged. Not set: it is no such answer. */
     static std::optional<SessionCookies> from(std::u16string_view answer);
     /** Whether that answer has a cookie that is meant to last. Then the file they are kept in has been opened. */
     static bool hasLasting(std::u16string_view answer);
@@ -41,7 +41,7 @@ public:
     std::size_t count() const noexcept { return m_cookies.size(); }
 
     SecretText answer() const;                               ///< As from() reads it.
-    SecretText toSet() const;                                ///< For Storage.setCookies. The oldest first, as pages get them.
+    SecretText toSet() const;                                ///< For Network.setCookies. The oldest first, as pages get them.
     SecretText toSet(std::size_t index) const;
     /** For Network.deleteCookies: what is there `now` in the place of one of these and is not the same. */
     std::vector<SecretText> toDelete(const SessionCookies& now) const;

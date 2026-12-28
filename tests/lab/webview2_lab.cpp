@@ -1563,10 +1563,10 @@ std::optional<bool> seesMarker(Page& page)
     return sees;
 }
 
-/** Every cookie of the profile, as DevTools lists them. */
+/** Every cookie of the page's profile, as DevTools lists them. Storage.getCookies would list those of the default profile. */
 std::optional<QJsonArray> cookiesOf(Page& page)
 {
-    const auto answer = page.devTools(L"Storage.getCookies", {});
+    const auto answer = page.devTools(L"Network.getAllCookies", {});
     if (!answer || !answer->value("cookies"_L1).isArray()) { return std::nullopt; }
     return answer->value("cookies"_L1).toArray();
 }
@@ -1579,7 +1579,7 @@ QJsonArray sessionOnly(const QJsonArray& cookies)
 }
 
 /**
- * What Storage.setCookies takes, made from what Storage.getCookies gave. A cookie of one host can be named by its domain
+ * What Network.setCookies takes, made from what Network.getAllCookies gave. A cookie of one host can be named by its domain
  * without a dot, or by an address; the address also has a say in whether the cookie is secure.
  */
 QJsonObject toSet(const QJsonObject& cookie, bool byAddress)
@@ -1602,11 +1602,11 @@ QStringList setCookies(Page& page, const QJsonArray& cookies, bool byAddress)
 {
     QJsonArray all;
     for (const QJsonValue& cookie : cookies) { all.append(toSet(cookie.toObject(), byAddress)); }
-    if (all.isEmpty() || page.devTools(L"Storage.setCookies", { { u"cookies"_s, all } })) { return {}; }
+    if (all.isEmpty() || page.devTools(L"Network.setCookies", { { u"cookies"_s, all } })) { return {}; }
     QStringList refused;
     for (const QJsonValue& cookie : std::as_const(all))
     {
-        if (!page.devTools(L"Storage.setCookies", { { u"cookies"_s, QJsonArray { cookie } } })) { refused.append(cookie["name"_L1].toString()); }
+        if (!page.devTools(L"Network.setCookies", { { u"cookies"_s, QJsonArray { cookie } } })) { refused.append(cookie["name"_L1].toString()); }
     }
     return refused;
 }
@@ -3448,7 +3448,7 @@ void Touches::run()
         { "DevTools Runtime.evaluate in the frame of another site", [](Touches& one, const QString&) { return one.evaluateElsewhere(); } },
         { "DevTools Runtime.callFunctionOn in the frame of the same site", [](Touches& one, const QString&) { return one.callInFrame(); } },
         { "DevTools Runtime.enable", [](Touches& one, const QString&) { return one.m_page->devTools(L"Runtime.enable", {}).has_value(); } },
-        { "DevTools Storage.getCookies", [](Touches& one, const QString&) { return cookiesOf(*one.m_page).has_value(); } },
+        { "DevTools Network.getAllCookies", [](Touches& one, const QString&) { return cookiesOf(*one.m_page).has_value(); } },
     }};
     // The keyboard and the foreground belong to one of them at a time.
     while (m_lab.boxesLeft > 0 && m_lab.now() < m_lab.plan().boxEnd) { rest(100); }
@@ -3591,6 +3591,7 @@ public:
             }
         }
         if (m_browser.problems.isEmpty()) { tryBadOne(); }
+        if (m_browser.problems.isEmpty()) { tryBothDomains(); }
         m_lab.note(m_name, u"finished"_s);
     }
 
@@ -3843,11 +3844,37 @@ private:
         // This name promises that there is no domain.
         const QJsonObject bad { { u"name"_s, u"__Host-bad"_s }, { u"value"_s, u"1"_s }, { u"domain"_s, u".lab.invalid"_s }, { u"path"_s, u"/"_s },
                                 { u"secure"_s, true } };
-        const bool taken = m_page->devTools(L"Storage.setCookies", { { u"cookies"_s, QJsonArray { bad, good } } }).has_value();
+        const bool taken = m_page->devTools(L"Network.setCookies", { { u"cookies"_s, QJsonArray { bad, good } } }).has_value();
         const auto listed = cookiesOf(*m_page);
         if (!listed) { return; }
         const bool there = std::ranges::any_of(*listed, [](const QJsonValue& cookie) { return cookie["name"_L1].toString() == "good"_L1; });
         m_lab.count(u"G"_s, u"one bad cookie takes the others of the same call along"_s, !there, taken ? u"the call succeeded"_s : u"the call failed"_s);
+        m_page.reset();
+    }
+
+    /** DevTools has two commands to list all cookies and two to set some. From a page, only one of each means its own profile. */
+    void tryBothDomains()
+    {
+        m_page = m_browser.open(u"app-jar-domains"_s);
+        if (!m_page) { return; }
+        const auto set = [this](const wchar_t* method, const QString& name)
+        {
+            const QJsonObject cookie { { u"name"_s, name }, { u"value"_s, u"1"_s }, { u"url"_s, u"https://lab.invalid/"_s } };
+            return m_page->devTools(method, { { u"cookies"_s, QJsonArray { cookie } } }).has_value();
+        };
+        const auto lists = [this](const wchar_t* method, const QString& name)
+        {
+            const auto answer = m_page->devTools(method, {});
+            const QJsonArray all = answer ? answer->value("cookies"_L1).toArray() : QJsonArray();
+            return std::ranges::any_of(all, [&name](const QJsonValue& cookie) { return cookie["name"_L1].toString() == name; });
+        };
+        const bool hasNetwork = set(L"Network.setCookies", u"by-network"_s);
+        const bool hasStorage = set(L"Storage.setCookies", u"by-storage"_s);
+        m_lab.count(u"G"_s, u"Network.setCookies means the page's own profile"_s, lists(L"Network.getAllCookies", u"by-network"_s),
+                    hasNetwork ? u"the call succeeded"_s : u"the call failed"_s);
+        m_lab.count(u"G"_s, u"Storage.setCookies means the page's own profile"_s, lists(L"Network.getAllCookies", u"by-storage"_s),
+                    hasStorage ? u"the call succeeded"_s : u"the call failed"_s);
+        m_lab.count(u"G"_s, u"Storage.getCookies means the page's own profile"_s, lists(L"Storage.getCookies", u"by-network"_s), {});
         m_page.reset();
     }
 

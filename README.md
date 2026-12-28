@@ -356,6 +356,9 @@ The pages are treated as untrusted, even the ones you signed in to.
   on Windows after a yes and not with the Linux download, and neither does a page of your network that another page shows
   inside itself. Being sent on to a sign-in page in your network works, and so does an app whose own address is on this PC
   or in your network.
+- **Your Windows password.** A server in the same network can ask who is signed in to the PC, and Edge would answer by itself
+  with something made from your password, also when that server is a stranger's. In Comms Hub a box asks you for a name and a
+  password instead, and says which address wants them.
 - **Boxes a page causes**, its questions and sign-ins included, stand over the upper edge of the page, where no page can
   draw, and ignore the first clicks as well. (On Wayland the desktop decides where a box stands.)
 - **Boxes a page opens** name the site that opened them. A site inside another page cannot ask you to type something: that

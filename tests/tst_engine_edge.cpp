@@ -6,6 +6,7 @@
  */
 #ifdef _WIN32
 #include "boxes/Box.h"
+#include "engine/common/SignInDialog.h"
 #include "engine/webview2/WebView2ProfileEraser.h"
 #include "engine/webview2/WebView2View.h"
 #endif
@@ -204,6 +205,7 @@ struct Edge
         page.tells(&ICoreWebView2_4::add_DownloadStarting, downloadStarting);
         page.tells(&ICoreWebView2_24::add_NotificationReceived, notificationReceived);
         page.tells(&ICoreWebView2::add_NavigationStarting, navigationStarting);
+        page.tells(&ICoreWebView2_10::add_BasicAuthenticationRequested, passwordRequested);
         page.on(&ICoreWebView2::CallDevToolsProtocolMethod, [this](LPCWSTR method, LPCWSTR with, ICoreWebView2CallDevToolsProtocolMethodCompletedHandler* waits)
         {
             sent.append(QString::fromWCharArray(method) + u' ' + QString::fromWCharArray(with));
@@ -238,6 +240,7 @@ struct Edge
                                    ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler* made)
         {
             ++s_edge->environments;
+            s_edge->switches = readText(options, &ICoreWebView2EnvironmentOptions::get_AdditionalBrowserArguments);
             s_edge->isForUsAlone = readFlag(queryAs<ICoreWebView2EnvironmentOptions2>(options).get(),
                                             &ICoreWebView2EnvironmentOptions2::get_ExclusiveUserDataFolderAccess);
             if (s_edge->environmentRefusals > 0) { --s_edge->environmentRefusals; return made->Invoke(s_edge->refusal, nullptr); }
@@ -270,6 +273,7 @@ struct Edge
         Fake headers;
         args.gives(&ICoreWebView2NavigationStartingEventArgs::get_Uri, Address);
         args.gives(&ICoreWebView2NavigationStartingEventArgs3::get_NavigationKind, kind);
+        args.gives(&ICoreWebView2NavigationStartingEventArgs::get_NavigationId, ++navigations);
         args.gives(&ICoreWebView2NavigationStartingEventArgs::get_RequestHeaders, headers);
         headers.on(&ICoreWebView2HttpRequestHeaders::Contains, [form](LPCWSTR name, BOOL* found)
         {
@@ -324,6 +328,7 @@ struct Edge
     Fake box;
     Fake boxWaits;
     ComPtr<ICoreWebView2NavigationStartingEventHandler> navigationStarting;
+    ComPtr<ICoreWebView2BasicAuthenticationRequestedEventHandler> passwordRequested;
     ComPtr<ICoreWebView2ProcessFailedEventHandler> processFailed;
     ComPtr<ICoreWebView2PermissionRequestedEventHandler> permissionRequested;
     ComPtr<ICoreWebView2ScriptDialogOpeningEventHandler> scriptDialogOpening;
@@ -334,13 +339,43 @@ struct Edge
     ComPtr<ICoreWebView2ProfileDeletedEventHandler> profileDeleted;
     std::vector<ComPtr<ICoreWebView2CallDevToolsProtocolMethodCompletedHandler>> unanswered;
     QStringList sent; ///< Over DevTools.
+    UINT64 navigations = 0;
     int environments = 0; ///< That were asked for, and how for the last one.
+    QString switches;
     bool isForUsAlone = false;
     int environmentRefusals = 0; ///< So many are still to come.
     int pageRefusals = 0;
     HRESULT refusal = E_UNEXPECTED;
     bool isInEvent = false;
     bool wasClosedInEvent = false;
+};
+
+/** A server that wants a name and a password. */
+struct Asking
+{
+    Asking(Edge& edge, const wchar_t* address, const wchar_t* challenge)
+    {
+        using Args = ICoreWebView2BasicAuthenticationRequestedEventArgs;
+        args.gives(&Args::get_Uri, address);
+        args.gives(&Args::get_Challenge, challenge);
+        args.gives(&Args::GetDeferral, waits);
+        args.gives(&Args::get_Response, response);
+        args.on(&Args::put_Cancel, [this](BOOL cancel) { isCancelled = cancel != FALSE; return S_OK; });
+        response.on(&ICoreWebView2BasicAuthenticationResponse::put_UserName, [this](LPCWSTR text) { given = QString::fromWCharArray(text) + u':'; return S_OK; });
+        response.on(&ICoreWebView2BasicAuthenticationResponse::put_Password, [this](LPCWSTR text) { given += QString::fromWCharArray(text); return S_OK; });
+        edge.event([&] { edge.passwordRequested->Invoke(edge.page.as<ICoreWebView2>(), args.as<Args>()); });
+    }
+    /** Refused, and nobody waits any more. */
+    bool isRefused() const
+    {
+        return isCancelled == true && waits.calls(&ICoreWebView2Deferral::Complete) == args.calls(&ICoreWebView2BasicAuthenticationRequestedEventArgs::GetDeferral);
+    }
+
+    Fake args;
+    Fake waits;
+    Fake response;
+    std::optional<bool> isCancelled;
+    QString given;
 };
 
 } // namespace
@@ -365,6 +400,8 @@ private slots:
     void aTakenFolderIsWaitedFor();
     void nobodyDeletesInATakenFolder();
     void aFolderThatStaysTakenIsNoReasonToGiveUp();
+    void aTypedPasswordIsSent();
+    void aPasswordIsNotAskedForAnybody();
 };
 
 void TestEdge::initTestCase()
@@ -605,6 +642,7 @@ void TestEdge::theFolderIsForUsAlone()
         runtime.requestEnvironment();
         QVERIFY(runtime.hasEnvironment());
         QCOMPARE(edge.isForUsAlone, guest == Guest::No);
+        QVERIFY(edge.switches.contains(u"--auth-server-allowlist=comms-hub.invalid"_s)); // Nobody gets the account of Windows unasked.
     }
 #endif
 }
@@ -681,6 +719,100 @@ void TestEdge::aFolderThatStaysTakenIsNoReasonToGiveUp()
         view.load(QUrl(QString::fromWCharArray(Address)));
         QTRY_COMPARE(edge.page.calls(&ICoreWebView2::Navigate), 1);
     }
+#endif
+}
+
+void TestEdge::aTypedPasswordIsSent()
+{
+#ifdef Q_OS_WIN
+    QTemporaryDir folder;
+    Edge edge;
+    edge.page.on(&ICoreWebView2::Navigate, [](LPCWSTR) { return S_OK; });
+    Delegate delegate;
+    const auto runtime = std::make_shared<Runtime>(Edge::loader(), folder.path());
+    Service service;
+    service.name = u"Office"_s;
+    View view(runtime, QString::fromWCharArray(Profile), service, delegate);
+    view.widget()->show();
+    view.load(QUrl(QString::fromWCharArray(Address)));
+    QTRY_COMPARE(edge.page.calls(&ICoreWebView2::Navigate), 1);
+    QVERIFY(edge.mayGo(COREWEBVIEW2_NAVIGATION_KIND_NEW_DOCUMENT, false));
+    const auto box = [&view] { return view.widget()->findChild<SignInDialog*>(); };
+    const auto type = [](SignInDialog* into, const QString& user, const QString& password)
+    {
+        for (QLineEdit* const field : into->findChildren<QLineEdit*>()) { field->setText(field->echoMode() == QLineEdit::Password ? password : user); }
+    };
+    {
+        Asking first(edge, L"https://edge.invalid/mail", L"NTLM");
+        Asking second(edge, L"https://edge.invalid/picture", L"NTLM");
+        QVERIFY(!box());                                    // Edge waits while an event runs.
+        QTRY_VERIFY(box());
+        QVERIFY2(box()->text().contains(u"https://edge.invalid"_s), qPrintable(box()->text()));
+        QVERIFY2(box()->detail().contains(u"Office"_s) && box()->detail().contains(u"password of Windows"_s), qPrintable(box()->detail()));
+        QVERIFY(!box()->detail().contains(u"not encrypted"_s));
+        QVERIFY(!first.isCancelled && !second.isCancelled);
+        type(box(), u"office\\ann"_s, u"secret"_s);
+        QCOMPARE(view.widget()->findChildren<SignInDialog*>().size(), 1);
+        box()->accept();
+        QTRY_COMPARE(second.waits.calls(&ICoreWebView2Deferral::Complete), 1);
+        for (const Asking* const one : { &first, &second })
+        {
+            QCOMPARE(one->isCancelled, false);
+            QCOMPARE(one->given, u"office\\ann:secret"_s);
+            QCOMPARE(one->waits.calls(&ICoreWebView2Deferral::Complete), 1);
+        }
+        QTRY_VERIFY(!box());
+    }
+    {
+        // Nothing typed: Edge would ask with a box of its own.
+        Asking again(edge, L"https://edge.invalid/mail", L"Basic realm=\"mail\"");
+        QTRY_VERIFY(box());
+        QVERIFY(!box()->detail().contains(u"Windows"_s));
+        box()->accept();
+        QTRY_VERIFY(again.isRefused());
+        QTRY_VERIFY(!box());
+    }
+    Asking last(edge, L"https://edge.invalid/mail", L"Basic realm=\"mail\"");
+    QTRY_VERIFY(box());
+    box()->reject();
+    QTRY_VERIFY(last.isRefused());
+    QTRY_VERIFY(!box());
+    Asking tooMany(edge, L"https://edge.invalid/mail", L"Basic realm=\"mail\"");
+    QTRY_VERIFY(tooMany.isRefused());
+    QVERIFY(!box());
+#endif
+}
+
+void TestEdge::aPasswordIsNotAskedForAnybody()
+{
+#ifdef Q_OS_WIN
+    QTemporaryDir folder;
+    Edge edge;
+    edge.page.on(&ICoreWebView2::Navigate, [](LPCWSTR) { return S_OK; });
+    Delegate delegate;
+    const auto runtime = std::make_shared<Runtime>(Edge::loader(), folder.path());
+    View view(runtime, QString::fromWCharArray(Profile), Service {}, delegate);
+    view.load(QUrl(QString::fromWCharArray(Address)));
+    QTRY_COMPARE(edge.page.calls(&ICoreWebView2::Navigate), 1);
+    QVERIFY(edge.mayGo(COREWEBVIEW2_NAVIGATION_KIND_NEW_DOCUMENT, false));
+    const auto box = [&view] { return view.widget()->findChild<SignInDialog*>(); };
+
+    const Asking unseen(edge, Address, L"NTLM");
+    QVERIFY(unseen.isRefused());
+    view.widget()->show();
+    const Asking stranger(edge, L"https://other.invalid/picture", L"NTLM");
+    QVERIFY(stranger.isRefused());
+    const Asking nobody(edge, L"", L"NTLM");
+    QVERIFY(nobody.isRefused());
+    QCoreApplication::processEvents();
+    QVERIFY(!box());
+
+    // The page goes while its box is open.
+    const Asking open(edge, Address, L"NTLM");
+    QTRY_VERIFY(box());
+    edge.processEnds(COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED);
+    QTRY_VERIFY(!box());
+    QVERIFY(open.isRefused());
 #endif
 }
 

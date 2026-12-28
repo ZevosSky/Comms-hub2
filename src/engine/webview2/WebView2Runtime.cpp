@@ -32,9 +32,13 @@ constexpr auto OldestRuntime = L"110.0.1587.40";
 /**
  * The complete list of switches the browser process gets from us. Chat apps ring for a call without a click, which
  * Edge's autoplay rule would silence. The cache limit is per profile (64 MB); without it Edge takes a share of the disk.
+ * The list of servers that may have the account of Windows for the asking (NTLM, Negotiate) has one name on it, which nobody can
+ * have. Without a list that is every server that Windows counts to the company's network, and a stranger on the same Wi-Fi may be
+ * one. Such a server now has to ask, see View::onPasswordRequest().
  * Nothing here may touch the sandbox, site isolation, SmartScreen or debugging.
  */
-constexpr auto BrowserArguments = L"--autoplay-policy=no-user-gesture-required --disk-cache-size=67108864";
+constexpr auto BrowserArguments =
+    L"--autoplay-policy=no-user-gesture-required --disk-cache-size=67108864 --auth-server-allowlist=comms-hub.invalid";
 
 /** After this long without an answer the environment may be asked for again. */
 constexpr qint64 EnvironmentAnswerMs = 30000;

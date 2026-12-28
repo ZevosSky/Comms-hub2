@@ -4,9 +4,11 @@
  */
 #pragma once
 
+#include "core/RateLimiter.h"
 #include "engine/WebView.h"
 #include "engine/common/PageGround.h"
 #include "engine/common/PageMessages.h"
+#include "engine/common/SignInDialog.h"
 #include "engine/common/SignInWatch.h"
 #include "engine/webview2/WebView2Downloads.h"
 #include "engine/webview2/WebView2GuestFrames.h"
@@ -144,6 +146,15 @@ private:
     void onDownload(ICoreWebView2DownloadStartingEventArgs* args);
     void onScriptDialog(ICoreWebView2ScriptDialogOpeningEventArgs* args);
     void stayed();
+    struct PasswordRequest
+    {
+        ComPtr<ICoreWebView2BasicAuthenticationRequestedEventArgs> args;
+        std::shared_ptr<PendingDecision> decision;
+    };
+    void onPasswordRequest(ICoreWebView2BasicAuthenticationRequestedEventArgs* args);
+    void askForPassword(const SignInDialog::Question& question, PasswordRequest request);
+    void givePassword(const QString& user, const QString& password);
+    void withdrawPasswordBox();
     std::shared_ptr<PendingDecision> remember(std::shared_ptr<PendingDecision> decision);
 
     // The rest
@@ -164,6 +175,7 @@ private:
 
     const std::shared_ptr<Runtime> m_runtime;
     const QString m_profile;
+    const QString m_name;             ///< Of the app, for boxes.
     const QString m_userAgent;
     const bool m_builtIn;             ///< Its address never changes, and it may share its profile.
     WebViewDelegate& m_delegate;
@@ -213,6 +225,10 @@ private:
     std::vector<MediaRequest> m_mediaRequests;
     QTimer m_mediaTimer;
     std::vector<std::weak_ptr<PendingDecision>> m_decisions;
+    QPointer<SignInDialog> m_passwordBox;
+    QString m_passwordHost;           ///< Who asks in it,
+    std::vector<PasswordRequest> m_passwordRequests; ///< and what waits for the answer.
+    RateLimiter m_passwords { 3, 60000 };
 
     DownloadList m_downloads;
     GuestFrames m_frames;

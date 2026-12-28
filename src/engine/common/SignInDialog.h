@@ -24,11 +24,15 @@ public:
         QString host;           ///< Who gets the password. Always shown.
         bool isProxy = false;
         bool isEncrypted = true;
+        bool isForWindows = false; ///< It wants an account of Windows (NTLM or Negotiate), as servers of a company do.
     };
 
     SignInDialog(const Question& question, QWidget* parent);
 
-    /** Runs the dialog and fills in the answer, or clears it, which cancels the sign-in. Nothing is ever remembered. */
+    QString user() const { return m_user.text(); }
+    QString password() const { return m_password.text(); }
+
+    /** For an engine that waits for the answer inside its question. Runs the dialog and fills in the answer, or clears it, which cancels the sign-in. Nothing is ever remembered. */
     static void ask(const Question& question, QAuthenticator& answer, QWidget& parent);
 
 private:

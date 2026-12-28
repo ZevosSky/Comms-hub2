@@ -73,6 +73,9 @@ constexpr int WatchdogMs = 180000; ///< The process is ended from another thread
 constexpr int Cycles = 10;
 constexpr int Wakings = 10;
 constexpr int DoubleWakings = 5;
+constexpr int SharedWakings = 2;
+constexpr int Restarts = 3;
+constexpr int CopyMs = 500;        ///< For Edge to hand out the cookies of a profile.
 constexpr int MaxRequestBytes = 32 * 1024;
 constexpr int MaxSockets = 64;
 #ifdef Q_OS_WIN
@@ -96,6 +99,9 @@ const editor = document.getElementById("editor");
 const allowed = Notification.permission; // As pages read it: once, while they load.
 const report = (key, value) => fetch("/report?" + new URLSearchParams({ app, key, value }), { cache: "no-store" });
 const stored = () => localStorage.getItem("hub") ?? ""; // The server adds the cookies: it sees more of them than a page.
+// Another host, and so another site, as the one that signs somebody in often is.
+const beside = (path, more) => fetch(location.origin.replace("127.0.0.1", "localhost") + path + "?" + new URLSearchParams({ app, value: stored(), ...more }),
+                                     { mode: "no-cors", credentials: "include", cache: "no-store" });
 const follow = (href, download) => {
     const link = document.createElement("a");
     link.href = href;
@@ -108,11 +114,18 @@ const commands = {
     ping: () => report("ping", "pong"),
     session: () => report("session", stored()),
     signIn: async () => {
-        document.cookie = "hub=" + app + "; Max-Age=3600; Path=/; SameSite=Lax";
-        await fetch("/sign-in?app=" + app, { cache: "no-store" });
-        localStorage.setItem("hub", app);
+        // Another one each time: what is left of an earlier one must not pass for it.
+        const value = app + "." + Math.random().toString(36).slice(2);
+        document.cookie = "hub=" + value + "; Max-Age=3600; Path=/; SameSite=Lax";
+        await fetch("/sign-in?" + new URLSearchParams({ app, value }), { cache: "no-store" });
+        localStorage.setItem("hub", value);
         report("signedIn", stored());
     },
+    signInBeside: async () => {
+        await beside("/sign-in", {});
+        beside("/report", { key: "beside" });
+    },
+    seeBeside: () => beside("/report", { key: "beside" }),
     draft: () => {
         editor.focus();
         report("draft", String(document.execCommand("insertText", false, "An unsent message")));
@@ -277,7 +290,11 @@ public:
         deliver(app);
     }
 
-    void forget(const QString& app) { m_commands.remove(app); }
+    void forget(const QString& app)                 ///< Its page is gone, or is going.
+    {
+        m_commands.remove(app);
+        m_waiting.remove(app);
+    }
     void releasePopup(const QString& app)
     {
         if (const QPointer<QTcpSocket> socket = m_popups.take(app)) { reply(*socket, "text/plain", "close"); }
@@ -320,7 +337,10 @@ private:
         else if (path == "/sign-in"_L1)
         {
             // Without an end, as many a server does it: such a cookie is gone when the browser ends, and not a moment before.
-            reply(socket, "text/plain", "ok", "Set-Cookie: visit=" + app.toLatin1() + "; Path=/; SameSite=Lax; HttpOnly\r\n");
+            const QByteArray value = query.queryItemValue(u"value"_s).toLatin1();
+            reply(socket, "text/plain", "ok", "Set-Cookie: visit=" + value + "; Path=/; SameSite=Lax; HttpOnly\r\n"
+                                              "Set-Cookie: __Host-visit=" + value + "; Path=/; SameSite=None; Secure; HttpOnly\r\n"
+                                              "Set-Cookie: __Host-part=" + value + "; Path=/; SameSite=None; Secure; HttpOnly; Partitioned\r\n");
         }
         else if (path == "/popup"_L1) { reply(socket, "text/html", PopupHtml); }
         else if (path == "/report"_L1)
@@ -331,7 +351,7 @@ private:
             QString value = QUrl::fromPercentEncoding(text.toUtf8());
             // These are about the sign-in. The first one says what the page itself was asked for with, not this report.
             if (key == "loaded"_L1) { value.prepend(m_firstCookies.value(app) + u'|'); }
-            else if (key == "session"_L1 || key == "signedIn"_L1) { value.prepend(cookies + u'|'); }
+            else if (key == "session"_L1 || key == "signedIn"_L1 || key == "beside"_L1) { value.prepend(cookies + u'|'); }
             m_reports.insert(app + u'.' + key, value);
             reply(socket, "text/plain", "ok");
         }
@@ -506,10 +526,12 @@ private:
     bool waitFor(const std::function<bool()>& done, int timeoutMs = StepMs);
     std::optional<QString> hear(const QString& app, const QString& key, int timeoutMs = StepMs);
     std::optional<QString> ask(const QString& app, const QByteArray& command, const QString& key, int timeoutMs = StepMs);
-    /** What of its sign-in an app has not got, in words. Empty when all is there. */
-    static QStringList missing(const QString& app, const QString& found);
+    QString signIn(const QString& app);
+    /** What of its last sign-in an app has not got, in words. Empty when all is there. */
+    QStringList missing(const QString& app, const QString& found, bool isNewSession = false) const;
     QString fallAsleep(const QString& app);
-    QString comesBack(const QString& app);
+    QString comesBack(const QString& app, bool isNewSession = false);
+    void expect(const QStringList& apps);
     bool click(const QString& app);
     bool isAlerting(const QString& app) const;
     void replacePage(const QString& app);
@@ -520,6 +542,7 @@ private:
 
     QString readsPictures();
     QString startApp();
+    QString openHub();
     QString isolatesSessions();
     QString asksThePage();
     QString opensPopup();
@@ -533,6 +556,11 @@ private:
     QString wakesAtOnce();
     QString judgeNotes();
     QString wakesTwo();
+    QString sharesOneSignIn();
+    QString takesTheFile();
+    QString saysWhoHasTheFile();
+    QString changesTheEngine();
+    QString startsAgain();
     QString rebuildsPage();
     QString refusesCertificate();
     QString survivesFrames();
@@ -552,6 +580,9 @@ private:
     const QString m_b = u"selftest-b"_s;
     const QString m_c = u"selftest-c"_s;
     const QString m_secure = u"selftest-https"_s;
+    const QString m_held = u"selftest-held"_s;
+    const QString m_mail = u"gmail"_s;             ///< These two come with the program and share one profile.
+    const QString m_calendar = u"calendar"_s;
     QElapsedTimer m_clock;
     QFile m_log;
     int m_failures = 0;
@@ -560,6 +591,8 @@ private:
     UntrustedServer m_untrusted;
     QList<QUrl> m_launched;              ///< Links the app handed to "the system".
     QSet<qint64> m_pageProcesses;        ///< Every process that ever served a page.
+    QHash<QString, QString> m_signedIn;  ///< What each app had after it signed in last: cookies|localStorage.
+    bool m_isToldOfTheFile = false;
     std::unique_ptr<HubApp> m_hub;
     Engine* m_engine = nullptr;          ///< The app's own.
 };
@@ -602,14 +635,43 @@ std::optional<QString> SelfTest::ask(const QString& app, const QByteArray& comma
     return hear(app, key, timeoutMs);
 }
 
-QStringList SelfTest::missing(const QString& app, const QString& found)
+/** Says what went wrong. */
+QString SelfTest::signIn(const QString& app)
 {
+    const QString found = ask(app, "signIn", u"signedIn"_s).value_or(QString());
+    const QString cookies = found.section(u'|', 0, 0);
+    const QString value = found.section(u'|', 1);
+    if (value.isEmpty() || !cookies.contains(u"hub="_s + value) || !cookies.contains(u"visit="_s + value))
+    {
+        return u"%1 could not store its session: \"%2\""_s.arg(app, found);
+    }
+    m_signedIn.insert(app, found);
+    return {};
+}
+
+QStringList SelfTest::missing(const QString& app, const QString& found, bool isNewSession) const
+{
+    const QString before = m_signedIn.value(app);
     const QStringList cookies = found.section(u'|', 0, 0).split(u"; "_s);
     QStringList words;
-    if (!cookies.contains(u"hub="_s + app)) { words.append(u"the lasting cookie"_s); }
-    if (!cookies.contains(u"visit="_s + app)) { words.append(u"the session cookie"_s); }
-    if (found.section(u'|', 1) != app) { words.append(u"localStorage"_s); }
+    for (const QString& cookie : before.section(u'|', 0, 0).split(u"; "_s))
+    {
+        const bool isLasting = cookie.startsWith("hub="_L1);
+        if (cookies.contains(cookie) || (isNewSession && !isLasting)) { continue; }
+        words.append(isLasting ? u"the lasting cookie"_s : u"the session cookie "_s + cookie.section(u'=', 0, 0));
+    }
+    if (found.section(u'|', 1) != before.section(u'|', 1)) { words.append(u"localStorage"_s); }
     return words;
+}
+
+/** New pages of these are on their way. What the old ones said or were to do counts no more. */
+void SelfTest::expect(const QStringList& apps)
+{
+    for (const QString& app : apps)
+    {
+        m_server.forget(app);
+        m_server.take(app, u"loaded"_s);
+    }
 }
 
 /** Another app must be selected. */
@@ -623,7 +685,7 @@ QString SelfTest::fallAsleep(const QString& app)
 }
 
 /** Waits for a page that is on its way, and says what is wrong with it. */
-QString SelfTest::comesBack(const QString& app)
+QString SelfTest::comesBack(const QString& app, bool isNewSession)
 {
     const std::optional<QString> found = hear(app, u"loaded"_s);
     if (!found)
@@ -632,7 +694,7 @@ QString SelfTest::comesBack(const QString& app)
         return u"no page (status %1, %2) %3"_s.arg(static_cast<int>(state.status))
             .arg(m_hub->services().view(app) ? u"which was opened but says nothing"_s : u"which was not opened"_s, state.error);
     }
-    const QStringList words = missing(app, *found);
+    const QStringList words = missing(app, *found, isNewSession);
     return words.isEmpty() ? QString() : words.join(u" and "_s) + u" missing"_s;
 }
 
@@ -712,7 +774,8 @@ void SelfTest::notePages()
 {
     for (const QString& id : m_hub->services().loadedIds())
     {
-        // Not for long: a page that was refused may have no process.
+        // Not for long: a page that was refused may have no process. That one is not even there yet.
+        if (id == m_held) { continue; }
         for (const qint64 pid : processesOf(id, AnswerMs)) { m_pageProcesses.insert(pid); }
     }
 }
@@ -774,8 +837,9 @@ QString SelfTest::startApp()
             {
                 service.enabled = false;
                 service.keepAlive = false;
+                if (service.id == m_mail || service.id == m_calendar) { service.url = m_server.address(service.id); }
             }
-            for (const QString& id : { m_a, m_b, m_c, m_secure })
+            for (const QString& id : { m_a, m_b, m_c, m_secure, m_held })
             {
                 Service service;
                 service.id = id;
@@ -791,12 +855,21 @@ QString SelfTest::startApp()
         });
         store.flush();
     }
+    if (const QString problem = openHub(); !problem.isEmpty()) { return problem; }
+    if (!hear(m_a, u"loaded"_s, 2 * StepMs)) { return u"the page never reported. "_s + m_hub->services().state(m_a).error; }
+    print(u"      engine: "_s + m_engine->description());
+    if (const QString drawing = m_engine->property("drawing").toString(); !drawing.isEmpty()) { print(u"      drawing: "_s + drawing); }
+    notePages();
+    return m_pageProcesses.isEmpty() ? u"the engine does not say which process serves the page"_s : QString();
+}
 
+/** As the program does it at its start. */
+QString SelfTest::openHub()
+{
+    const QString data = m_folder->filePath(u"data"_s);
     QString error;
     std::unique_ptr<Engine> engine = Engine::create({ data + u"/profiles"_s }, &error);
     if (!engine) { return error; }
-    print(u"      engine: "_s + engine->description());
-    if (const QString drawing = engine->property("drawing").toString(); !drawing.isEmpty()) { print(u"      drawing: "_s + drawing); }
 
     HubOptions options;
     options.dataFolder = data;
@@ -806,23 +879,20 @@ QString SelfTest::startApp()
     m_engine = engine.get();
     m_hub = std::make_unique<HubApp>(std::move(options), std::move(engine));
     m_hub->start();
-    if (!hear(m_a, u"loaded"_s, 2 * StepMs)) { return u"the page never reported. "_s + m_hub->services().state(m_a).error; }
-    notePages();
-    return m_pageProcesses.isEmpty() ? u"the engine does not say which process serves the page"_s : QString();
+    return {};
 }
 
 QString SelfTest::isolatesSessions()
 {
-    const QString signedIn = ask(m_a, "signIn", u"signedIn"_s).value_or(QString());
-    if (!missing(m_a, signedIn).isEmpty()) { return u"the first app could not store its session: \"%1\""_s.arg(signedIn); }
+    if (const QString problem = signIn(m_a); !problem.isEmpty()) { return problem; }
     m_hub->selectService(m_b);
     const std::optional<QString> first = hear(m_b, u"loaded"_s);
     if (!first) { return u"the second app did not load"_s; }
     notePages();
     if (*first != "|"_L1) { return u"the second app sees a session of the first: \"%1\""_s.arg(*first); }
-    if (!missing(m_b, ask(m_b, "signIn", u"signedIn"_s).value_or(QString())).isEmpty()) { return u"the second app could not store its session"_s; }
+    if (const QString problem = signIn(m_b); !problem.isEmpty()) { return problem; }
     const QString after = ask(m_a, "session", u"session"_s).value_or(QString());
-    return after == signedIn ? QString() : u"the first app's session changed to \"%1\""_s.arg(after);
+    return missing(m_a, after).isEmpty() ? QString() : u"the first app's session changed to \"%1\""_s.arg(after);
 }
 
 QString SelfTest::asksThePage()
@@ -861,7 +931,7 @@ QString SelfTest::opensPopup()
     const std::optional<QString> message = hear(m_a, u"message"_s);
     if (!message) { return u"the pop-out could not reach the page that opened it"_s; }
     // The other cookie is none of a page's business.
-    if (*message != "pop-out hub=%1"_L1.arg(m_a)) { return u"the pop-out has another session: \"%1\""_s.arg(*message); }
+    if (*message != "pop-out hub=%1"_L1.arg(m_signedIn.value(m_a).section(u'|', 1))) { return u"the pop-out has another session: \"%1\""_s.arg(*message); }
     if (m_hub->popupCount(m_a) != 1) { return u"%1 pop-outs are open instead of 1"_s.arg(m_hub->popupCount(m_a)); }
     // Nothing in the app names this permission, so it has to be refused without a question.
     const QString location = hear(m_a, u"location"_s).value_or(u"no answer"_s);
@@ -912,7 +982,14 @@ QString SelfTest::erasesData()
     };
     // An app that comes with the program stays, and its profile is emptied. Any other one is deleted, which Edge tells of
     // with an event of the profile itself. The third app is hidden by now, so none of its pages is open.
-    if (const QString problem = erase(builtInServices().constFirst().id); !problem.isEmpty()) { return u"signing out: "_s + problem; }
+    if (const QString problem = erase(m_mail); !problem.isEmpty()) { return u"signing out: "_s + problem; }
+    expect({ m_mail });
+    m_hub->setServiceEnabled(m_mail, true);
+    m_hub->selectService(m_mail);
+    const QString left = hear(m_mail, u"loaded"_s).value_or(u"no page"_s);
+    m_hub->selectService(m_a);
+    m_hub->setServiceEnabled(m_mail, false);
+    if (left != "|"_L1) { return u"after signing out there is still \"%1\""_s.arg(left); }
     m_hub->removeService(m_c, false);
     if (!waitFor([&]() { return !m_hub->snapshot().find(m_c); })) { return u"the app was not removed"_s; }
     if (const QString problem = erase(m_c); !problem.isEmpty()) { return u"removing: "_s + problem; }
@@ -997,6 +1074,7 @@ QString SelfTest::sleepsAndWakes()
     const QList<qint64> before = processesOf(m_a);
     m_hub->selectService(m_b);
     if (before.isEmpty() || !isRunning(before.first())) { return u"the page's process cannot be seen"_s; }
+    const QString besides = ask(m_a, "signInBeside", u"beside"_s).value_or(QString());
 
     // An app with a download stays awake, and Windows looks at a new file before it lets the download end.
     if (const qint64 since = m_clock.elapsed(); !waitFor([&]() { return !m_hub->isDownloading(m_a); })) { return u"a download that is complete still counts as running"_s; }
@@ -1010,6 +1088,11 @@ QString SelfTest::sleepsAndWakes()
     const QString problem = comesBack(m_a);
     notePages();
     if (!problem.isEmpty()) { return u"it woke up with "_s + problem; }
+    if (const QString now = ask(m_a, "seeBeside", u"beside"_s).value_or(u"no answer"_s); now != besides)
+    {
+        return u"its sign-in at another site was \"%1\" and is \"%2\" now"_s.arg(besides, now);
+    }
+    if (!besides.contains(u'=')) { print(u"      the engine keeps nothing for a site inside another one, so a sign-in there was not tried"_s); }
     const QString allowed = ask(m_a, "allowed", u"allowed"_s).value_or(u"no answer"_s);
     return allowed == "granted"_L1 ? QString() : u"its permission to notify was lost: \"%1\""_s.arg(allowed);
 }
@@ -1022,12 +1105,10 @@ QString SelfTest::wakesAtOnce()
     for (int round = 1; round <= Wakings; ++round)
     {
         // Anew each time, so that a round tells of itself and not of the one before.
-        const std::optional<QString> signedIn = ask(m_a, "signIn", u"signedIn"_s);
-        if (!signedIn || !missing(m_a, *signedIn).isEmpty()) { return u"round %1: the app could not sign in"_s.arg(round); }
+        if (const QString problem = signIn(m_a); !problem.isEmpty()) { return u"round %1: %2"_s.arg(round).arg(problem); }
         m_hub->selectService(m_b);
         if (const QString problem = fallAsleep(m_a); !problem.isEmpty()) { return u"round %1: %2"_s.arg(round).arg(problem); }
-        m_server.forget(m_a);
-        m_server.take(m_a, u"loaded"_s);
+        expect({ m_a });
         m_hub->selectService(m_a);
         const QString problem = comesBack(m_a);
         if (!problem.isEmpty()) { ++lost[problem]; }
@@ -1054,7 +1135,7 @@ QString SelfTest::judgeNotes()
     for (const QString& note : std::as_const(s_notes))
     {
         const QRegularExpressionMatch found = look.match(note);
-        if (!found.hasMatch()) { continue; }
+        if (!found.hasMatch() || note.contains(m_held)) { continue; }
         const bool isNew = note.contains(m_c); // The third app has never been open before.
         if (found.captured(1) == "missing"_L1 && !isNew) { return u"the program does not find the app's cookie file"_s; }
         ++(found.captured(3) == "1"_L1 ? openings : again);
@@ -1073,16 +1154,15 @@ QString SelfTest::wakesTwo()
     {
         for (const QString& app : { m_a, m_b })
         {
-            if (!missing(app, ask(app, "signIn", u"signedIn"_s).value_or(QString())).isEmpty()) { return u"round %1: an app could not sign in"_s.arg(round); }
+            if (const QString problem = signIn(app); !problem.isEmpty()) { return u"round %1: %2"_s.arg(round).arg(problem); }
         }
         m_hub->selectService(m_c);
         for (const QString& app : { m_a, m_b }) { m_hub->sleepService(app); }
         for (const QString& app : { m_a, m_b })
         {
             if (const QString problem = fallAsleep(app); !problem.isEmpty()) { return u"round %1: %2"_s.arg(round).arg(problem); }
-            m_server.forget(app);
-            m_server.take(app, u"loaded"_s);
         }
+        expect({ m_a, m_b });
         m_hub->selectService(m_b);
         m_hub->selectService(m_a);
         for (const QString& app : { m_a, m_b })
@@ -1095,20 +1175,158 @@ QString SelfTest::wakesTwo()
     return problems.isEmpty() ? judgeNotes() : problems.join(u"; "_s);
 }
 
+QString SelfTest::sharesOneSignIn()
+{
+    for (const QString& app : { m_mail, m_calendar })
+    {
+        m_hub->setServiceEnabled(app, true);
+        m_hub->selectService(app);
+        if (!hear(app, u"loaded"_s)) { return app + u" did not load"_s; }
+    }
+    s_notes.clear();                                        // This profile was new.
+    QStringList problems;
+    for (int round = 1; round <= SharedWakings; ++round)
+    {
+        if (const QString problem = signIn(m_mail); !problem.isEmpty()) { return u"round %1: %2"_s.arg(round).arg(problem); }
+        m_signedIn.insert(m_calendar, m_signedIn.value(m_mail));
+        // One sleeps while the other one is awake, and then both.
+        for (const QStringList& sleepers : { QStringList { m_calendar }, QStringList { m_mail }, QStringList { m_mail, m_calendar } })
+        {
+            m_hub->selectService(m_b);
+            for (const QString& app : sleepers)
+            {
+                if (const QString problem = fallAsleep(app); !problem.isEmpty()) { return u"round %1, %2: %3"_s.arg(round).arg(app, problem); }
+            }
+            expect(sleepers);
+            for (const QString& app : sleepers) { m_hub->selectService(app); }
+            for (const QString& app : sleepers)
+            {
+                if (const QString problem = comesBack(app); !problem.isEmpty()) { problems.append(u"round %1, %2 after %3: %4"_s.arg(round).arg(app, sleepers.join(u" and "_s), problem)); }
+            }
+        }
+    }
+    notePages();
+    for (const QString& app : { m_mail, m_calendar }) { m_hub->setServiceEnabled(app, false); }
+    return problems.isEmpty() ? judgeNotes() : problems.join(u"; "_s);
+}
+
+/** As a backup does it, just when the app wakes up. It takes a while until the program gives up, and other checks run meanwhile. */
+QString SelfTest::takesTheFile()
+{
+#ifdef Q_OS_WIN
+    m_hub->selectService(m_held);
+    if (!hear(m_held, u"loaded"_s)) { return u"the app did not load"_s; }
+    if (const QString problem = signIn(m_held); !problem.isEmpty()) { return problem; }
+    m_hub->selectService(m_a);
+    if (const QString problem = fallAsleep(m_held); !problem.isEmpty()) { return problem; }
+    const QDir profiles(m_folder->filePath(u"data/profiles/EBWebView"_s));
+    const QStringList folders = profiles.entryList({ u'*' + m_held }, QDir::Dirs);
+    if (folders.size() != 1) { return u"%1 folders have the name of its profile"_s.arg(folders.size()); }
+    const QString path = QDir::toNativeSeparators(profiles.filePath(folders.constFirst() + u"/Network/Cookies"_s));
+    HANDLE file = INVALID_HANDLE_VALUE;
+    const auto take = [&]()
+    {
+        file = CreateFileW(reinterpret_cast<const wchar_t*>(path.utf16()), GENERIC_READ, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        return file != INVALID_HANDLE_VALUE;
+    };
+    if (!waitFor(take)) { return u"the file of its cookies was not to be had"_s; }
+    // Given back as soon as somebody is told, and so before the next try.
+    ServiceManager& services = m_hub->services();
+    QObject::connect(&services, &ServiceManager::stateChanged, &services, [this, file](const QString& id)
+    {
+        if (id != m_held || m_isToldOfTheFile || m_hub->services().state(id).reason != LoadFailure::InUse) { return; }
+        m_isToldOfTheFile = true;
+        CloseHandle(file);
+    });
+    expect({ m_held });
+    m_hub->selectService(m_held);
+    m_hub->selectService(m_a);
+#endif
+    return {};
+}
+
+QString SelfTest::saysWhoHasTheFile()
+{
+    if (!waitFor([&]() { return m_isToldOfTheFile; }))
+    {
+        return m_server.take(m_held, u"loaded"_s) ? u"the app was opened without its sign-in"_s : u"nobody was told"_s;
+    }
+    const QString problem = comesBack(m_held);
+    m_hub->setServiceEnabled(m_held, false);
+    return problem.isEmpty() ? QString() : u"after the file was free again: "_s + problem;
+}
+
 QString SelfTest::rebuildsPage()
 {
     // A page that hangs gets no further by loading again, so "Reload" closes it and opens another in the same breath.
     m_hub->selectService(m_a);
-    if (!missing(m_a, ask(m_a, "signIn", u"signedIn"_s).value_or(QString())).isEmpty()) { return u"the app could not sign in"_s; }
-    const QPointer<WebView> old = m_hub->services().view(m_a);
-    if (!ask(m_a, "hang", u"hang"_s)) { return u"the page stopped answering"_s; }
-    m_server.forget(m_a);
-    m_server.take(m_a, u"loaded"_s);
-    m_hub->reload(false);
-    const QString problem = comesBack(m_a);
+    for (const bool hasPopup : { false, true })
+    {
+        if (const QString problem = signIn(m_a); !problem.isEmpty()) { return problem; }
+        if (hasPopup && ask(m_a, "popup", u"popup"_s) != "opened"_L1) { return u"the pop-out did not open"_s; }
+        const QPointer<WebView> old = m_hub->services().view(m_a);
+        if (!ask(m_a, "hang", u"hang"_s)) { return u"the page stopped answering"_s; }
+        expect({ m_a });
+        m_hub->reload(false);
+        const QString problem = comesBack(m_a);
+        notePages();
+        if (!problem.isEmpty()) { return problem + (hasPopup ? u", with a pop-out"_s : QString()); }
+        if (old) { return u"the page that hangs is still there"_s; }
+        if (m_hub->popupCount(m_a) != 0) { return u"the pop-out of the page that hangs is still there"_s; }
+    }
+    return {};
+}
+
+/** As after an update of Edge: every page goes, and the next ones come in another browser process. */
+QString SelfTest::changesTheEngine()
+{
+    m_server.take(m_b, u"loaded"_s);
+    m_hub->setServiceEnabled(m_b, true);
+    m_hub->selectService(m_b);
+    if (!hear(m_b, u"loaded"_s)) { return u"the second app did not load"_s; }
+    for (const QString& app : { m_a, m_b })
+    {
+        if (const QString problem = signIn(app); !problem.isEmpty()) { return problem; }
+    }
+    expect({ m_a, m_b });
+    if (!m_hub->services().reopenPages([this]() { m_engine->restart(); })) { return u"the pages did not want to close"_s; }
+    QStringList problems;
+    for (const QString& app : { m_a, m_b })
+    {
+        if (const QString problem = comesBack(app); !problem.isEmpty()) { problems.append(app + u": "_s + problem); }
+    }
     notePages();
-    if (!problem.isEmpty()) { return problem; }
-    return old ? u"the page that hangs is still there"_s : QString();
+    return problems.isEmpty() ? judgeNotes() : problems.join(u"; "_s);
+}
+
+QString SelfTest::startsAgain()
+{
+    for (int round = 1; round <= Restarts; ++round)
+    {
+        for (const QString& app : { m_a, m_b })
+        {
+            if (const QString problem = signIn(app); !problem.isEmpty()) { return u"round %1: %2"_s.arg(round).arg(problem); }
+        }
+        bool ends = false;
+        QObject::connect(m_hub.get(), &HubApp::quitRequested, m_hub.get(), [&ends]() { ends = true; });
+        m_hub->quit();
+        if (!waitFor([&]() { return ends; })) { return u"round %1: the program did not end"_s.arg(round); }
+        m_hub.reset();
+        expect({ m_a, m_b });
+        if (const QString problem = openHub(); !problem.isEmpty()) { return u"round %1: %2"_s.arg(round).arg(problem); }
+        QStringList problems;
+        for (const QString& app : { m_b, m_a })
+        {
+            m_hub->selectService(app);
+            // What was only for this session of the browser is meant to be gone.
+            if (const QString problem = comesBack(app, true); !problem.isEmpty()) { problems.append(app + u": "_s + problem); }
+        }
+        notePages();
+        if (!problems.isEmpty()) { return u"round %1: %2"_s.arg(round).arg(problems.join(u"; "_s)); }
+    }
+    m_hub->selectService(m_a);
+    m_hub->setServiceEnabled(m_b, false);
+    return judgeNotes();
 }
 
 QString SelfTest::survivesCycles()
@@ -1139,6 +1357,13 @@ QString SelfTest::survivesCrash()
     m_hub->setServiceEnabled(m_b, true);
     m_hub->selectService(m_b);
     if (!hear(m_b, u"loaded"_s)) { return u"the second app did not load"_s; }
+    // As before standby, which a computer with an empty battery does not wake up from.
+    for (const QString& app : { m_a, m_b })
+    {
+        if (const QString problem = signIn(app); !problem.isEmpty()) { return problem; }
+    }
+    m_hub->saveNow();
+    waitFor([]() { return false; }, CopyMs);
     m_server.tell(m_a, "notify");
     if (!waitFor([&]() { return isAlerting(m_a); })) { return u"the notification never reached the app"_s; }
     QSet<qint64> pages;
@@ -1151,29 +1376,30 @@ QString SelfTest::survivesCrash()
     // The app on screen is back with a new page a moment later, which must neither hide the end of the old one nor go unheard.
     const QPointer<WebView> behind = m_hub->services().view(m_a);
     const QPointer<WebView> shown = m_hub->services().view(m_b);
-    for (const QString& app : { m_a, m_b })
-    {
-        m_server.forget(app);
-        m_server.take(app, u"loaded"_s);
-    }
+    expect({ m_a, m_b });
     for (const qint64 pid : std::as_const(pages)) { endBrowserOf(pid); }
     if (!processesGone(pages)) { return u"the pages could not be ended"_s; }
     if (!waitFor([&]() { return !behind && !shown; })) { return u"the program did not notice"_s; }
 
-    // The one on screen comes back by itself, the other one when somebody wants it. Whether they are signed in depends on
-    // what the browser had written down by then.
+    // The one on screen comes back by itself, the other one when somebody wants it.
+    QStringList problems;
     for (const QString& app : { m_b, m_a })
     {
         m_hub->selectService(app);
         if (app == m_a && !m_hub->services().view(app)) { m_hub->reload(false); }
-        if (!hear(app, u"loaded"_s) || ask(app, "ping", u"ping"_s) != "pong"_L1)
+        const std::optional<QString> found = hear(app, u"loaded"_s);
+        if (!found || ask(app, "ping", u"ping"_s) != "pong"_L1)
         {
             return u"the app %1 did not come back: "_s.arg(app == m_b ? u"on screen"_s : u"in the background"_s) + m_hub->services().state(app).error;
         }
+        QStringList words = missing(app, *found);
+        // Nobody can have Edge write that. It does so by itself, within a minute or when the page closes.
+        if (OnWindows && words.removeAll(u"localStorage"_s) > 0) { print(u"      %1 has lost its latest localStorage"_s.arg(app)); }
+        if (!words.isEmpty()) { problems.append(u"%1 has lost %2"_s.arg(app, words.join(u" and "_s))); }
     }
     notePages();
     m_hub->setServiceEnabled(m_b, false);
-    return {};
+    return problems.join(u"; "_s);
 }
 
 QString SelfTest::refusesCertificate()
@@ -1365,8 +1591,10 @@ int SelfTest::run()
         check(u"links leave the app, and only when somebody wants them to"_s, &SelfTest::interceptsLinks);
         check(u"downloads are saved under safe, unused names"_s, &SelfTest::savesDownload);
         check(u"an app sleeps, frees its process and wakes signed in"_s, &SelfTest::sleepsAndWakes);
+        if constexpr (OnWindows) { check(u"another program takes the file of an app's sign-in"_s, &SelfTest::takesTheFile); }
         check(u"an app that wakes at once is signed in, ten times over"_s, &SelfTest::wakesAtOnce);
         check(u"two apps that wake together are signed in, five times over"_s, &SelfTest::wakesTwo);
+        check(u"two apps with one sign-in sleep and wake at different moments"_s, &SelfTest::sharesOneSignIn);
         check(u"a reload that gives the app a new page keeps its sign-in"_s, &SelfTest::rebuildsPage);
         check(u"what the program asks a page never counts as a click"_s, &SelfTest::countsNoClick);
         check(u"a page on screen can ask, and another site's frame in it cannot ask for a password"_s, &SelfTest::asksOnScreen);
@@ -1374,7 +1602,10 @@ int SelfTest::run()
         check(u"a page that nobody sees goes on, though it objects to being left"_s, &SelfTest::leavesUnseen);
         check(u"what an app has stored is deleted, for one that stays and for one that goes"_s, &SelfTest::erasesData);
         check(u"ten pages come and go without leaving a process"_s, &SelfTest::survivesCycles);
-        check(u"apps come back after their processes were ended by force"_s, &SelfTest::survivesCrash);
+        if constexpr (OnWindows) { check(u"the app says so, and is signed in once the file is free"_s, &SelfTest::saysWhoHasTheFile); }
+        check(u"apps stay signed in when the engine is exchanged"_s, &SelfTest::changesTheEngine);
+        check(u"ended and started again at once, the apps are signed in, three times over"_s, &SelfTest::startsAgain);
+        check(u"apps come back signed in after their processes were ended by force"_s, &SelfTest::survivesCrash);
         // Windows itself checks certificates there, so no package can lack a part of that.
         if constexpr (!OnWindows) { check(u"a page with an untrusted certificate is refused"_s, &SelfTest::refusesCertificate); }
         check(u"the app closes cleanly with a pop-out open"_s, &SelfTest::closesCleanly);

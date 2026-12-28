@@ -1149,10 +1149,13 @@ QString SelfTest::asksBeforeAForm()
         if (agrees && !hear(m_a, u"loaded"_s)) { return u"the page did not reload after a yes"_s; }
         if (const int sent = m_server.orders() - before - 1; sent != int(agrees)) { return u"after a %1 the form was sent %2 times more"_s.arg(agrees ? u"yes"_s : u"no"_s).arg(sent); }
     }
-    // The checks that follow reload this app, and would be asked as well.
-    m_server.take(m_a, u"loaded"_s);
-    m_hub->services().view(m_a)->load(m_server.address(m_a));
-    return hear(m_a, u"loaded"_s) ? QString() : u"the page did not load again"_s;
+    // An app that wakes up has no yes either. The checks that follow reload this page, so they need it without the form.
+    m_hub->selectService(m_b);
+    if (const QString problem = fallAsleep(m_a); !problem.isEmpty()) { return problem; }
+    m_server.forget(m_a);
+    m_hub->selectService(m_a);
+    if (!hear(m_a, u"loaded"_s)) { return u"the app did not wake up"_s; }
+    return m_server.orders() == before + 2 ? QString() : u"the form was sent again when the app woke up"_s;
 }
 
 QString SelfTest::survivesCycles()
@@ -1412,7 +1415,7 @@ int SelfTest::run()
         check(u"an app that wakes at once is signed in, ten times over"_s, &SelfTest::wakesAtOnce);
         check(u"two apps that wake together are signed in, five times over"_s, &SelfTest::wakesTwo);
         check(u"a reload that gives the app a new page keeps its sign-in"_s, &SelfTest::rebuildsPage);
-        check(u"a reload sends no form again without a yes"_s, &SelfTest::asksBeforeAForm);
+        check(u"no form is sent again without a yes"_s, &SelfTest::asksBeforeAForm);
         check(u"what the program asks a page never counts as a click"_s, &SelfTest::countsNoClick);
         check(u"a page on screen can ask, and another site's frame in it cannot ask for a password"_s, &SelfTest::asksOnScreen);
         check(u"a page that nobody sees never waits for a box"_s, &SelfTest::neverWaitsForBoxes);

@@ -118,7 +118,7 @@ add_library(hub_ui STATIC ${ui_sources})
 set_target_properties(hub_ui PROPERTIES LINKER_LANGUAGE CXX)
 target_link_libraries(hub_ui PUBLIC hub_platform Qt6::Svg)
 if(WIN32)
-    target_link_libraries(hub_ui PUBLIC user32 shell32 dwmapi)
+    target_link_libraries(hub_ui PUBLIC user32 dwmapi)
 endif()
 
 file(GLOB app_sources CONFIGURE_DEPENDS src/app/*.cpp src/app/*.h)

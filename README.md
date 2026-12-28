@@ -378,9 +378,9 @@ ninja -C build-test && ctest --test-dir build-test --output-on-failure
 The engine tests need a display and a user other than root and, on Ubuntu 23.10 and later, an AppArmor profile for
 `build-test/tst_engine_views`, `build-test/tst_engine_devtools` and `build-test/tst_app_mail`, made as in "Build on Linux".
 
-On Windows there is one more test, for a real desktop: resolutions, scales, the tray, Explorer, and windows of others on
-top. It moves the mouse, changes the resolution, restarts Explorer and takes pictures of the whole desktop, so close first
-what nobody should see:
+On Windows there is one more test, for a real desktop: resolutions, scales, the tray, Explorer, windows of others on top,
+and "Leave this page?", which needs a real click. It moves the mouse, changes the resolution, restarts Explorer and takes
+pictures of the whole desktop, so close first what nobody should see:
 
 ```bat
 cmake --build build --config Release --target desktop-test

@@ -1134,9 +1134,13 @@ QString SelfTest::leavesUnseen()
     if (const QString problem = objects(); !problem.isEmpty()) { return problem; }
     m_server.take(m_a, u"loaded"_s);
     if (WebView* const view = m_hub->services().view(m_a)) { view->reload(false); }
-    if (hear(m_a, u"loaded"_s, StillMs)) { return {}; }
-    replacePage(m_a);
-    return u"the page stands still when it is reloaded"_s;
+    if (!hear(m_a, u"loaded"_s, StillMs))
+    {
+        replacePage(m_a);
+        return u"the page stands still when it is reloaded"_s;
+    }
+    if constexpr (OnWindows) { print(u"      nobody clicked, so Edge never asked \"Leave this page?\"; only the desktop test tries that"_s); }
+    return {};
 }
 
 QString SelfTest::closesCleanly()

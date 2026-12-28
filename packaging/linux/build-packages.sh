@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Builds comms-hub with a bundled Qt WebEngine and packs it as .tar.gz, .deb and .rpm.
+# Builds comms-hub with a web engine of its own and packs it as .tar.gz, .deb and .rpm. These are the packages for users: their
+# engine is as new as the release. What it lacks is in README.md, "Packages".
 #   build-packages.sh <output folder> [conda environment]
 # Needs: micromamba (or an existing environment that it made), python3, readelf, strip, dpkg-deb, rpmbuild. Not root.
 # The bundle carries its own Qt, so one build runs on any distribution whose C library is as new as $glibc.
@@ -48,7 +49,7 @@ tar -C "$archive" --owner=0 --group=0 -czf "$out/$name-$version-linux-x86_64.tar
 
 # Debian and Ubuntu. Libraries that must match the user's desktop are dependencies (see bundle.py). The bundled engine
 # plays sound through ALSA only, which these packages connect to PipeWire or PulseAudio.
-make_deb "$root" "$out/${name}_${version}_amd64.deb" "$version" \
+make_deb "$name" "$other" "$root" "$out/${name}_${version}_amd64.deb" "$version" \
     "libc6 (>= $glibc), libasound2t64 | libasound2, libcups2t64 | libcups2, libdbus-1-3, libegl1, libfontconfig1, libfreetype6, libgbm1, libgl1, libglib2.0-0t64 | libglib2.0-0, libglx0, libice6, libopengl0, libsm6, libudev1, libwayland-client0, libwayland-cursor0, libwayland-egl1, libx11-6, libxcb-cursor0, libxcb-dri3-0, libxcb-glx0, libxcb-icccm4, libxcb-image0, libxcb-keysyms1, libxcb-randr0, libxcb-render-util0, libxcb-render0, libxcb-shape0, libxcb-shm0, libxcb-sync1, libxcb-xfixes0, libxcb-xkb1, libxcb1, libxcomposite1, libxdamage1, libxext6, libxfixes3, libxkbcommon-x11-0, libxkbcommon0, libxkbfile1, libxrandr2, libxtst6" \
     "pipewire-alsa | pulseaudio, libasound2-plugins"
 

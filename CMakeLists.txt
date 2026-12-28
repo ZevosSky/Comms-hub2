@@ -224,6 +224,7 @@ if(WIN32 AND COMMSHUB_ENGINE STREQUAL "webview2")
         add_custom_command(TARGET ${lab} POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "${COMMSHUB_WEBVIEW2_SDK}/build/native/x64/WebView2Loader.dll" "$<TARGET_FILE_DIR:${lab}>")
     endforeach()
+    target_link_libraries(disk_lab PRIVATE hub_vault)
 endif()
 
 include(CTest)

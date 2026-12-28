@@ -5,7 +5,8 @@
  *
  * Who asks, for how long, how to read the lines, and why this program can look at nothing but what it has made itself: see Lab.h.
  *
- * QUESTIONS (disk_lab.exe [letters]; without letters all of them, in about eight minutes)
+ * QUESTIONS (disk_lab.exe [letters]; without letters all of them, in about ten minutes). What puts away and gets back here is the program's
+ * own class, src/vault/SealedProfile.h, with a key that the lab has made up.
  *  W  What lies where. Which stores of a page can be read as text in the files, while it is open and after it was closed? Which key does
  *     Edge use for cookies: the one that every program of the user can use ("encrypted_key", v10), or one for Edge alone
  *     ("app_bound_encrypted_key", v20)? And what is in "Code Cache", which the app would leave unencrypted?
@@ -16,9 +17,14 @@
  *  S  Put away. The profile becomes one encrypted file, the folder is gone, and all comes back before the next page. With the browser ended,
  *     and with one that goes on for another app.
  *     Decides everything. "goes on" fails, "browser ended" does not: put away only when Comms Hub quits. Both fail: never.
- *  T  What that costs, by the size and the number of the files, with files flushed by eight threads, by one, and by nobody. Whether the virus
- *     scanner was on while it was measured is in the log of the workflow.
- *     Decides when to flush: within the limits before the folder is used, else afterwards in the background.
+ *     And when the PC goes off before Windows has written the files that nobody waited for: what Edge would find then is made by hand, zeros
+ *     instead of the contents. The next start has to repair that, and may not take what Edge itself has done for such a file.
+ *  T  What getting back costs, by the size and the number of the files, with 1, 4, 8 and 16 threads, and with nothing, what lasts, or
+ *     everything taken to the disk before the folder is used. What the app does is asked three times: "back within". The parts of the time are
+ *     of all threads together. Whether the virus scanner was on is in the log of the workflow.
+ *     Decides SealedProfile::Way, and whether waking stays below a second. What does not is put away at "Quit" only.
+ *  P  When does Windows write by itself what nobody has flushed? And can a file be handed to the disk without waiting for the disk?
+ *     Decides SealedProfile::SettleMs, which has to be far longer. No to the second: every file waits, and T shows what for.
  *  X  What a crash does to it. This program is ended at every single step of putting away and of getting back. And what a file does that
  *     somebody else has open, and an encrypted file that somebody has changed.
  *  Y  What the order has to stand: an older Comms Hub was used in between, Edge writes once more, Edge makes the folder anew.
@@ -31,24 +37,36 @@
  *
  * WHAT A CONTROL MEANS
  *  - W: the search has to find a plain file and a wide one, and the names of cookies, which are never encrypted. Else "nothing" means nothing.
- *  - S: with nothing put back everything must be lost, or Edge had kept it somewhere else.
+ *  - S: with nothing put back everything must be lost, or Edge had kept it somewhere else. And with nothing repaired something must be.
+ *  - P: what nobody has flushed has to wait in the memory of Windows at first, or it was asked for the wrong number.
  *  - X: the wrong order ("deleted before it was decided") must lose something, or the lab would not notice a loss.
  */
 #include "Lab.h"
-#include "SealedFolder.h"
 
+#include "vault/Dpapi.h"
+#include "vault/SealedProfile.h"
+
+#include <bcrypt.h>
+#include <wincrypt.h>
+
+#include <QJsonDocument>
+#include <QJsonObject>
+
+#include <atomic>
 #include <charconv>
 
 using namespace lab;
+using hub::SealedProfile;
+using Outcome = SealedProfile::Outcome;
+using Step = SealedProfile::Step;
+using Flush = SealedProfile::Flush;
 
 namespace
 {
 
 constexpr double FreeMs = 20'000;    ///< The longest wait until Edge lets go of a profile.
-constexpr double BackMs = 1'000;     ///< Getting back 1500 files of 50 MB.
-constexpr double Back50Ms = 500;     ///< The same in 200 files.
-constexpr double Back200Ms = 2'000;  ///< 200 MB.
-constexpr double CostMs = 150'000;   ///< No new measurement after this.
+constexpr double CostMs = 200'000;   ///< No new measurement after this.
+constexpr double WrittenMs = 60'000; ///< Until Windows has written what nobody has flushed.
 
 // ------------------------------------------------------------------------------------------------------------ looking at files
 
@@ -112,32 +130,13 @@ bool isTakenByOpening(const std::wstring& path)
     return !file && file.error() == ERROR_SHARING_VIOLATION;
 }
 
-/**
- * Who has it open, asked of the file system (FileProcessIdsUsingFileInformation, documented for drivers). Only the attributes are
- * opened for that, which stands in nobody's way. Not set: this system does not say.
- */
-std::optional<bool> isTakenByAsking(const std::wstring& path)
-{
-    using Query = LONG (NTAPI*)(HANDLE, void*, void*, ULONG, int);
-    static const auto query = function<Query>(GetModuleHandleW(L"ntdll.dll"), "NtQueryInformationFile");
-    const File file(path, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, OPEN_EXISTING);
-    struct Users { ULONG count; ULONG_PTR processes[512]; } users {};
-    ULONG_PTR status[2] {};
-    constexpr int ProcessIdsUsingFile = 47;
-    if (!file || !query || query(file.get(), status, &users, sizeof users, ProcessIdsUsingFile) != 0) { return std::nullopt; }
-    for (ULONG n = 0; n < users.count && n < 512; ++n) { if (users.processes[n] != GetCurrentProcessId()) { return true; } }
-    return false;
-}
-
 /** The files of a folder that somebody has open. */
 std::vector<std::string> held(const std::wstring& folder)
 {
     std::vector<std::string> names;
     for (const std::wstring& name : filesIn(folder))
     {
-        const std::wstring path = folder + L"\\" + name;
-        const auto isTaken = isTakenByAsking(path);
-        if (isTaken ? *isTaken : isTakenByOpening(path)) { names.push_back(narrow(name)); }
+        if (hub::disk::isTaken(folder + L"\\" + name)) { names.push_back(narrow(name)); }
     }
     return names;
 }
@@ -244,13 +243,13 @@ void whoHasItOpen()
             for (const std::wstring& name : filesIn(profile))
             {
                 const std::wstring path = profile + L"\\" + name;
-                if (isTakenByAsking(path)) { ++asking; }
+                asking += hub::disk::isTaken(path) ? 1 : 0;
                 // Edge goes on working and may open or close one between the two questions. Then they agree the next time.
-                const bool agrees = waitFor([&] { return isTakenByAsking(path).value_or(isTakenByOpening(path)) == isTakenByOpening(path); }, 1'000);
+                const bool agrees = waitFor([&] { return hub::disk::isTaken(path) == isTakenByOpening(path); }, 1'000);
                 differ += agrees ? 0 : 1;
             }
             decides("who has a file open can be asked without opening it", asking > 0 && differ == 0,
-                    std::format("asked for {} files, the opening says something else for {}", asking, differ));
+                    std::format("{} files are open, and opening them says something else for {}", asking, differ));
         }
         page->close();
         std::string last;
@@ -266,16 +265,68 @@ void whoHasItOpen()
     decides("and Edge does not come back to it", takenAgain == 0, std::format("{} files taken again after three seconds", takenAgain));
 }
 
+/** What the app puts away, with a key that the lab has made up. */
+SealedProfile sealedProfile(const std::wstring& folder, const std::wstring& beside)
+{
+    hub::MasterKeys keys(1);
+    keys[0].id = 1;
+    std::memset(keys[0].key.data(), 7, hub::SecretKey::Bytes);
+    return SealedProfile({ QString::fromStdWString(folder), QString::fromStdWString(beside) }, std::move(keys));
+}
+
+std::string told(const SealedProfile::Result& result)
+{
+    static constexpr const char* Names[] { "done", "not now", "stopped", "no room", "damaged", "no key", "failed" };
+    return Names[static_cast<int>(result.outcome)] + (result.why.isEmpty() ? "" : ", " + result.why.toStdString());
+}
+
+/** Windows writes the time of a folder into the list of the folder above only later. Chromium looks at it, so an old one may not be put back. */
+std::string oldTimes(const std::wstring& folder)
+{
+    std::map<std::wstring, hub::disk::Time> exact;
+    std::vector<hub::disk::Entry> found;
+    const int error = hub::disk::list(folder, found);
+    for (const hub::disk::Entry& entry : found) { exact[entry.name.native()] = entry.changed; }
+    int folders = 0;
+    int old = 0;
+    for (const Entry& entry : list(folder))
+    {
+        const auto listed = static_cast<hub::disk::Time>((std::uint64_t { entry.changed.dwHighDateTime } << 32) | entry.changed.dwLowDateTime);
+        folders += entry.isFolder ? 1 : 0;
+        old += entry.isFolder && exact[entry.name] != listed ? 1 : 0;
+    }
+    return std::format("{} of {}, error {}", old, folders, error);
+}
+
+/** As a PC leaves them that went off before Windows had written them: names, times and lengths are there, and the rest is zeros. */
+int zeroWhatNobodyFlushed(const std::wstring& folder)
+{
+    int hurt = 0;
+    for (const Entry& entry : list(folder))
+    {
+        if (entry.isFolder || SealedProfile::isCode(entry.name) || !SealedProfile::isWrittenOnce(entry.name)) { continue; }
+        const std::wstring path = folder + L"\\" + entry.name;
+        const auto size = readAll(path).value_or("").size();
+        writeAll(path, std::string(size, '\0'));
+        SetFileTime(File(path, FILE_WRITE_ATTRIBUTES, 0, OPEN_EXISTING).get(), nullptr, nullptr, &entry.changed);
+        ++hurt;
+    }
+    return hurt;
+}
+
 void putAway()
 {
     const Server server;
-    struct Way { const char* words; bool goesOn; bool restores; bool changes; };
-    const Way ways[] = {
-        { "browser ended", false, true, false },
-        { "browser goes on with another app", true, true, false },
-        { "browser goes on with another app, once more", true, true, false },
-        { "nothing is put back", true, false, false },
-        { "one byte was changed", true, true, true },
+    enum class Then { Restore, Nothing, Change, PowerOff, PowerOffUnnoticed };
+    struct Way { const char* words; bool goesOn; Then then; };
+    static constexpr Way ways[] {
+        { "browser ended", false, Then::Restore },
+        { "browser goes on with another app", true, Then::Restore },
+        { "browser goes on with another app, once more", true, Then::Restore },
+        { "nothing is put back", true, Then::Nothing },
+        { "one byte was changed", true, Then::Change },
+        { "the PC goes off before Windows has written all of it", false, Then::PowerOff },
+        { "the same, and nobody notices", false, Then::PowerOffUnnoticed },
     };
     for (const Way& way : ways)
     {
@@ -296,68 +347,105 @@ void putAway()
         if (!way.goesOn) { browser.reset(); }
         const auto free = waitUntilFree(profile);
         const bool wasThere = !scan(profile, marker).found.empty();
+        if (way.then == Then::Restore) { answer(std::format("{}: folders that are listed with an old time", way.words), oldTimes(profile)); }
 
-        sealing::Folder store { .live = profile, .box = folder + L"\\app.sealed" };
+        SealedProfile store = sealedProfile(profile, folder + L"\\app");
+        const std::wstring box = folder + L"\\app.sealed";
         double from = now();
-        const bool isAway = store.seal();
-        const double away = now() - from;
-        for (int round = 0; round < 50 && store.empty() > 0; ++round) { pause(100); }
+        const auto away = store.putAway();
+        const double awayMs = now() - from;
+        const int left = store.clearAway();
+        for (int round = 0; round < 50 && store.clearAway() > 0; ++round) { pause(100); }
+        const bool isAway = away.outcome == Outcome::Done;
         const Scan hidden = scan(folder, marker);
-        const auto trouble = [&] { return store.trouble.empty() ? "" : ", trouble: " + narrow(store.trouble); };
-        const std::string details = std::format("free after {}, put away in {:.0f} ms, {} files deleted later{}, readable then: {}", took(free), away,
-                                                store.left, trouble(), hidden.words());
+        const bool isPlain = way.then == Then::Restore || way.then == Then::Nothing;
         control(std::format("{}: there was something to find before", way.words), wasThere);
-        if (way.restores && !way.changes)
+        if (way.then == Then::Restore)
         {
-            decides(std::format("{}: put away, and nothing can be found any more", way.words), isAway && hidden.found.empty(), details);
+            decides(std::format("{}: put away, and nothing can be found any more", way.words), isAway && hidden.found.empty(),
+                    std::format("free after {}, {} in {:.0f} ms, {} files deleted later, readable then: {}", took(free), told(away), awayMs, left,
+                                hidden.words()));
         }
-        if (way.goesOn && !way.changes)
+        if (way.goesOn && isPlain)
         {
             pause(12'000);
             const auto anew = filesIn(profile);
-            decides(std::format("{}: Edge makes no cookie file anew while the profile is away", way.words), !store.counts(),
+            decides(std::format("{}: Edge makes no cookie file anew while the profile is away", way.words), store.isSealed(),
                     anew.empty() ? "nothing" : std::format("{} files, such as {}", anew.size(), narrow(anew.front())));
         }
-        if (way.changes)
+        if (way.then == Then::Change)
         {
-            std::string text = readAll(store.box).value_or("?");
+            std::string text = readAll(box).value_or("?");
             text[text.size() / 2] ^= 1;
-            writeAll(store.box, text);
-            const bool isRefused = !store.unseal();
-            control("a changed file is refused, and leaves nothing half written", isAway && isRefused && scan(folder, marker).found.empty());
+            writeAll(box, text);
+            const auto refused = store.getBack();
+            control("a changed file is refused, and leaves nothing half written",
+                    isAway && refused.outcome == Outcome::Damaged && scan(folder, marker).found.empty(), told(refused));
             continue;
         }
-        from = now();
-        const bool isBack = way.restores && store.unseal();
-        const double opening = now() - from;
+        const auto back = way.then == Then::Nothing ? SealedProfile::Result {} : store.getBack();
+        const auto cost = store.cost();
+        std::string seen = std::format("{} in {:.0f} ms, {} files", told(back), cost.all, cost.files);
+        bool isRepaired = true;
+        if (way.then == Then::PowerOff || way.then == Then::PowerOffUnnoticed)
+        {
+            const int hurt = zeroWhatNobodyFlushed(profile);
+            if (way.then == Then::PowerOffUnnoticed) { store.settle(); }
+            SealedProfile next = sealedProfile(profile, folder + L"\\app"); // Of the next start.
+            next.tidy();
+            from = now();
+            isRepaired = next.getBack().outcome == Outcome::Done && next.cost().repaired == hurt && hurt > 0;
+            seen += std::format(", {} files without contents, {} repaired in {:.0f} ms", hurt, next.cost().repaired, now() - from);
+        }
         if (!browser) { browser = std::make_unique<Browser>(folder); }
         from = now();
         page = browser->open(L"app");
         const double opened = now() - from;
-        const Back back(page->visit(server.address("/look")), marker);
-        if (way.restores)
-        {
-            decides(std::format("{}: every store that lasts is back", way.words), isBack && back.hasAll(LastingStores),
-                    std::format("got back in {:.0f} ms, page after {:.0f} ms, {}{}", opening, opened, back.words, trouble()));
-        }
-        else { control("with nothing put back everything is lost", back.found.empty(), back.words); }
+        const Back found(page->visit(server.address("/look")), marker);
+        seen += std::format(", page after {:.0f} ms, {}", opened, found.words);
         page->close();
+        switch (way.then)
+        {
+        case Then::Nothing: control("with nothing put back everything is lost", found.found.empty(), found.words); break;
+        case Then::PowerOffUnnoticed: control("files without contents lose something", !found.hasAll(LastingStores), seen); break;
+        default: decides(std::format("{}: every store that lasts is back", way.words), back.outcome == Outcome::Done && isRepaired
+                         && found.hasAll(LastingStores), seen);
+        }
+        if (way.then == Then::Restore)
+        {
+            // The app was ended before settle(). Is what Edge has done taken for files that Windows had not written?
+            waitUntilFree(profile);
+            SealedProfile next = sealedProfile(profile, folder + L"\\app");
+            const bool isAsked = next.needsGettingBack();
+            const auto again = next.getBack();
+            page = browser->open(L"app");
+            const Back still(page->visit(server.address("/look")), marker);
+            page->close();
+            decides(std::format("{}: what Edge has changed since is left alone at the next start", way.words),
+                    isAsked && again.outcome == Outcome::Done && next.cost().repaired == 0 && still.hasAll(LastingStores),
+                    std::format("{}, {} files written again, {}", told(again), next.cost().repaired, still.words));
+        }
         other.reset();
     }
 }
 
-// ------------------------------------------------------------------------------------------------- T, X and Y: without Edge
+// ---------------------------------------------------------------------------------------------- T, P, X and Y: without Edge
 
+/** A profile of random files with the names that Edge gives them. At most eighty are not written once: a full cache has few beside it. */
 void fill(const std::wstring& folder, int files, std::size_t bytes)
 {
-    CreateDirectoryW(longPath(folder).c_str(), nullptr);
     std::string data(bytes, '\0');
     for (int n = 0; n < files; ++n)
     {
-        const std::wstring below = folder + L"\\" + std::to_wstring(n / 20);
-        CreateDirectoryW(longPath(below).c_str(), nullptr);
+        std::wstring below = L"Cache\\Cache_Data\\f_" + widen(std::format("{:06x}", n));
+        if (n < files / 2 && n < 80) { below = n == 0 ? L"Network\\Cookies" : L"IndexedDB\\" + std::to_wstring(n) + L".ldb"; }
+        else if (n % 4 == 0) { below = L"Service Worker\\CacheStorage\\" + std::to_wstring(n / 80) + L"\\" + widen(std::format("{:016x}_0", n)); }
+        for (auto at = below.find(L'\\'); at != below.npos; at = below.find(L'\\', at + 1))
+        {
+            CreateDirectoryW(longPath(folder + L"\\" + below.substr(0, at)).c_str(), nullptr);
+        }
         BCryptGenRandom(nullptr, reinterpret_cast<PUCHAR>(data.data()), static_cast<ULONG>(data.size()), BCRYPT_USE_SYSTEM_PREFERRED_RNG);
-        writeAll(below + L"\\" + std::to_wstring(n) + L".ldb", std::string_view(data).substr(0, n % 7 == 0 ? bytes / 3 : bytes));
+        writeAll(folder + L"\\" + below, std::string_view(data).substr(0, n % 7 == 0 ? bytes / 3 : bytes));
     }
 }
 
@@ -382,50 +470,167 @@ std::string sum(const std::wstring& folder)
     return result;
 }
 
-/** A folder of random files. The first of them stands for the cookies. */
-sealing::Folder pretended(const std::wstring& name) { return { .live = fresh(name), .box = home() + L"\\" + name + L".sealed", .proof = L"0\\0.ldb" }; }
+/** A folder of the lab as a profile, and what lies beside it. */
+struct Pretended
+{
+    explicit Pretended(const std::wstring& name) : live(fresh(name)), beside(home() + L"\\" + name + L"-vault") { profile().forget(); }
+    SealedProfile profile() const { return sealedProfile(live, beside); }
+
+    const std::wstring live;
+    const std::wstring beside;
+};
+
+std::string told(const SealedProfile::Way& way)
+{
+    static constexpr const char* What[] { "nothing flushed", "flushed what lasts", "everything flushed" };
+    return std::format("{} thread{}, {}", way.threads, way.threads == 1 ? "" : "s", What[static_cast<int>(way.flush)]);
+}
+
+struct Measured
+{
+    std::vector<SealedProfile::Cost> rounds; ///< The quickest first.
+    bool isSame = true;
+
+    const SealedProfile::Cost& middle() const { return rounds[rounds.size() / 2]; }
+    std::string words() const
+    {
+        const auto& one = middle();
+        return std::format("got back in {:.0f} ms ({:.0f} to {:.0f}), of that decrypting {:.0f} and renaming {:.0f}; all threads together: opening "
+                           "{:.0f}, writing {:.0f}, flushing {:.0f}, closing {:.0f}", one.all, rounds.front().all, rounds.back().all, one.reading,
+                           one.renaming, one.opening, one.writing, one.handingOver, one.closing);
+    }
+};
+
+/** Gets the same encrypted file back again and again. */
+Measured getBackOften(const Pretended& where, const SealedProfile::Way& way, int times, const std::string& before, bool isCold = false)
+{
+    Measured measured;
+    for (int round = 0; round < times; ++round)
+    {
+        // Opened like that, Windows drops what it has of a file in its memory.
+        if (isCold) { File(where.beside + L".sealed", GENERIC_READ, 0, OPEN_EXISTING, FILE_FLAG_NO_BUFFERING); }
+        SealedProfile store = where.profile();
+        store.way = way;
+        const bool isBack = store.getBack().outcome == Outcome::Done;
+        measured.rounds.push_back(store.cost());
+        measured.isSame = measured.isSame && isBack && (round > 0 || before.empty() || sum(where.live) == before);
+        removeAll(where.live);
+        MoveFileExW((where.beside + L".open").c_str(), (where.beside + L".sealed").c_str(), 0);
+    }
+    std::ranges::sort(measured.rounds, {}, &SealedProfile::Cost::all);
+    return measured;
+}
 
 void whatItCosts()
 {
-    struct Case { int megabytes; int files; int flushers; double limit; }; // Without a limit it is only to see.
-    static constexpr Case cases[] { // What decides something comes first, in case the time is up.
-        { 50, 200, 8, Back50Ms }, { 50, 1500, 8, BackMs }, { 200, 400, 8, Back200Ms },
-        { 50, 200, 0, Back50Ms }, { 50, 1500, 0, BackMs }, { 200, 400, 0, Back200Ms },
-        { 5, 60, 8, 0 }, { 50, 1500, 1, 0 }, { 50, 5000, 8, 0 },
+    struct Load { int megabytes; int files; double limit; std::vector<SealedProfile::Way> others; }; // Without a limit it is only to see.
+    std::vector<SealedProfile::Way> all;
+    for (const Flush flush : { Flush::Lasting, Flush::Nothing, Flush::Everything })
+    {
+        for (const int threads : { 8, 16, 4, 1 }) { all.push_back({ threads, flush }); }
+    }
+    const std::vector<SealedProfile::Way> few { { 8, Flush::Nothing }, { 16, Flush::Lasting }, { 16, Flush::Nothing }, { 4, Flush::Lasting } };
+    const Load loads[] { // What decides something comes first, in case the time is up.
+        { 50, 1500, 1'000, all }, { 50, 200, 500, all }, { 200, 400, 2'000, few }, { 5, 60, 0, all }, { 50, 5000, 0, few },
     };
     const double begin = now();
-    for (const Case& one : cases)
+    for (const Load& load : loads)
     {
-        std::vector<double> in;
-        std::vector<double> out;
-        bool isSame = true;
-        for (int round = 0; round < (one.limit > 0 ? 3 : 1) && now() - begin < CostMs; ++round)
+        const std::string what = std::format("{} MB in {} files", load.megabytes, load.files);
+        if (now() - begin > CostMs) { answer(what, "no time left"); continue; }
+        const Pretended where(L"cost");
+        fill(where.live, load.files, static_cast<std::size_t>(load.megabytes) * 1'100'000 / static_cast<std::size_t>(load.files));
+        const std::string before = sum(where.live);
+        const double from = now();
+        const auto away = where.profile().putAway();
+        answer(what + ": put away", std::format("{} in {:.0f} ms", told(away), now() - from));
+
+        const SealedProfile::Way usual;
+        const Measured first = getBackOften(where, usual, load.limit > 0 ? 3 : 1, before);
+        const std::string name = std::format("{}, {}", what, told(usual));
+        if (load.limit > 0) { decides(std::format("{}: back within {:.0f} ms", name, load.limit), first.middle().all <= load.limit, first.words()); }
+        else { answer(name, first.words()); }
+        answer(name + ", and the encrypted file comes from the disk", getBackOften(where, usual, 1, {}, true).words());
+        bool isSame = away.outcome == Outcome::Done && first.isSame;
+        for (const SealedProfile::Way& way : load.others)
         {
-            sealing::Folder store = pretended(L"cost");
-            store.flushers = one.flushers;
-            fill(store.live, one.files, static_cast<std::size_t>(one.megabytes) * 1'100'000 / static_cast<std::size_t>(one.files));
-            const std::string before = sum(store.live);
-            double from = now();
-            const bool isAway = store.seal();
-            in.push_back(now() - from);
-            from = now();
-            const bool isBack = store.unseal();
-            out.push_back(now() - from);
-            isSame = isSame && isAway && isBack && sum(store.live) == before;
-            store.forget();
+            if ((way.threads == usual.threads && way.flush == usual.flush) || now() - begin > CostMs) { continue; }
+            const Measured one = getBackOften(where, way, 1, load.files > 2'000 ? "" : before);
+            answer(std::format("{}, {}", what, told(way)), one.words());
+            isSame = isSame && one.isSame;
         }
-        const std::string words = std::format("{} MB in {} files, {}", one.megabytes, one.files,
-                                              one.flushers == 0 ? "nobody flushes" : one.flushers == 1 ? "one thread flushes" : "eight threads flush");
-        if (in.empty()) { answer(words, "no time left"); continue; }
-        std::ranges::sort(in);
-        std::ranges::sort(out);
-        const double middle = out[out.size() / 2];
-        const std::string seen = std::format("got back in {:.0f} ms ({:.0f} to {:.0f}), put away in {:.0f} ms", middle, out.front(), out.back(),
-                                             in[in.size() / 2]);
-        if (one.limit > 0) { decides(std::format("{}: back within {:.0f} ms", words, one.limit), middle <= one.limit, seen); }
-        else { answer(words, seen); }
-        control(words + ": every byte is back", isSame);
+        control(what + ": every byte is back", isSame);
+        where.profile().forget();
+        removeAll(where.live);
     }
+}
+
+/** What waits in the memory of Windows for the disk, of all programs, in megabytes: "Dirty Pages" of the performance counters. Asked where
+ *  those have it from, because an ordinary user may not read all of them. That is not documented, so a control looks whether it can be true. */
+double waitingForTheDisk()
+{
+    using Query = LONG (NTAPI*)(ULONG, void*, ULONG, ULONG*);
+    static const auto query = function<Query>(GetModuleHandleW(L"ntdll.dll"), "NtQuerySystemInformation");
+    constexpr ULONG SystemPerformance = 2;
+    constexpr std::size_t DirtyPagesAt = 312;
+    alignas(8) std::uint8_t all[1024] {};
+    std::uint64_t pages = 0;
+    if (query) { query(SystemPerformance, all, sizeof all, nullptr); }
+    std::memcpy(&pages, all + DirtyPagesAt, sizeof pages);
+    return static_cast<double>(pages) * 4096 / 1e6;
+}
+
+void whenWindowsWrites()
+{
+    const Pretended where(L"later");
+    // To hand a file over: the call of its own, because the app's class waits for the disk if it does not work.
+    using FlushEx = LONG (NTAPI*)(HANDLE, ULONG, void*, ULONG, void*);
+    const auto flush = function<FlushEx>(GetModuleHandleW(L"ntdll.dll"), "NtFlushBuffersFileEx");
+    constexpr ULONG WithoutSync = 2;
+    constexpr int Files = 50;
+    double handing = 0;
+    double waiting = 0;
+    LONG status = flush ? 0 : -1;
+    for (int n = 0; n < 2 * Files; ++n)
+    {
+        const std::wstring path = where.live + L"\\" + std::to_wstring(n);
+        const File file(path, GENERIC_WRITE, 0, CREATE_ALWAYS);
+        const std::string text(20'000, static_cast<char>('a' + n % 26));
+        file.write(text.data(), text.size());
+        ULONG_PTR about[2] {};
+        const double from = now();
+        if (n % 2 == 0 && status == 0) { status = flush(file.get(), WithoutSync, nullptr, 0, about); }
+        if (n % 2 == 1) { FlushFileBuffers(file.get()); }
+        (n % 2 == 0 ? handing : waiting) += now() - from;
+    }
+    decides("a file can be handed to the disk without waiting for the disk", status == 0,
+            std::format("status {}, {} files of 20 KB: {:.0f} ms, with waiting {:.0f} ms", hex(status), Files, handing, waiting));
+
+    removeAll(where.live);
+    CreateDirectoryW(where.live.c_str(), nullptr);
+    fill(where.live, 800, 70'000);
+    where.profile().putAway();
+    pause(5'000);
+    const double usual = waitingForTheDisk();
+    SealedProfile store = where.profile();
+    store.way.flush = Flush::Nothing;
+    const auto back = store.getBack();
+    const double from = now();
+    const double most = waitingForTheDisk();
+    std::string story = std::format("before {:.1f} MB, then after 0 s {:.1f} MB", usual, most);
+    double done = -1;
+    double next = 1'000;
+    while (now() - from < WrittenMs && done < 0)
+    {
+        pause(250);
+        const double still = waitingForTheDisk();
+        if (still <= usual + (most - usual) / 20) { done = now() - from; }
+        if (done < 0 && now() - from < next) { continue; }
+        story += std::format(", {:.0f} s {:.1f} MB", (now() - from) / 1000, still);
+        next *= 2;
+    }
+    control("the files wait in its memory at first", back.outcome == Outcome::Done && most > usual + 20, story);
+    decides(std::format("Windows has written by itself what nobody has flushed within {:.0f} s", WrittenMs / 1000), done >= 0, story);
 }
 
 /** In the program that is ended: puts away or gets back, and ends itself at the given step. 0: it got through. */
@@ -433,10 +638,16 @@ int dieAt(const std::vector<std::string>& words)
 {
     int last = 0;
     if (words.size() != 2 || std::from_chars(words[1].data(), words[1].data() + words[1].size(), last).ec != std::errc()) { return NoSuchRole; }
-    int count = 0;
-    sealing::Folder store { .live = home() + L"\\crash", .box = home() + L"\\crash.sealed", .proof = L"0\\0.ldb",
-                            .step = [&] { if (++count == last) { TerminateProcess(GetCurrentProcess(), 77); } } };
-    return (words[0] == "back" ? store.unseal() : store.seal(words[0] != "careless")) ? 0 : 1;
+    std::atomic<int> count = 0;
+    SealedProfile store = sealedProfile(home() + L"\\crash", home() + L"\\crash-vault");
+    const auto step = [&] { if (++count == last) { TerminateProcess(GetCurrentProcess(), 77); } };
+    store.reached = [&](Step at)
+    {
+        step();
+        // The wrong order: the folder is deleted before the encrypted file counts.
+        if (words[0] == "careless" && at == Step::Written) { removeAll(home() + L"\\crash-vault.rest", step); }
+    };
+    return (words[0] == "back" ? store.getBack() : store.putAway()).outcome == Outcome::Done ? 0 : 1;
 }
 
 void whatACrashDoes()
@@ -451,141 +662,153 @@ void whatACrashDoes()
         bool isThrough = false;
         for (int step = 1; step < 200; ++step)
         {
-            sealing::Folder store = pretended(L"crash");
-            store.forget();
-            fill(store.live, 9, 700'000);
-            const std::string before = sum(store.live);
-            if (way.role == "back" && !store.seal()) { ++stuck; }
+            const Pretended where(L"crash");
+            fill(where.live, 9, 700'000);
+            const std::string before = sum(where.live);
+            if (way.role == "back" && where.profile().putAway().outcome != Outcome::Done) { ++stuck; }
             const auto code = another(std::format("die {} {}", way.role, step));
-            isThrough = code == 0;
-            if (isThrough) { break; }
+            isThrough = code != 77;
+            if (isThrough) { stuck += code == 0 || way.role == "careless" ? 0 : 1; break; }
             ++steps;
             // As the next start of the program would.
-            store.tidy();
-            if (code != 77 || !store.unseal()) { ++stuck; }
-            if (sum(store.live) != before) { ++lost; }
+            SealedProfile next = where.profile();
+            next.tidy();
+            stuck += next.getBack().outcome == Outcome::Done ? 0 : 1;
+            lost += sum(where.live) == before ? 0 : 1;
         }
         const std::string seen = std::format("{} steps, {} times something was lost, {} times something did not work", steps, lost, stuck);
         if (way.role == "careless") { control(way.words + ": that must lose something", lost > 0, seen); }
         else { decides(way.words + ": nothing is lost", isThrough && steps > 5 && lost == 0 && stuck == 0, seen); }
     }
 
-    sealing::Folder store = pretended(L"crash");
-    store.forget();
-    fill(store.live, 9, 400'000);
-    writeAll(store.live + L"\\0\\large.ldb", std::string(4 * sealing::Pieces::PieceBytes, 'x') + "end"); // Some pieces hold nothing but this.
-    const std::string before = sum(store.live);
+    const Pretended where(L"crash");
+    const std::wstring box = where.beside + L".sealed";
+    const std::wstring taken = where.live + L"\\IndexedDB\\1.ldb";
+    fill(where.live, 9, 400'000);
+    writeAll(where.live + L"\\IndexedDB\\large.ldb", std::string(4 * hub::SealedFile::PieceBytes, 'x') + "end"); // Some pieces hold nothing but this.
+    const std::string before = sum(where.live);
+    SealedProfile store = where.profile();
     {
-        const File one(store.live + L"\\0\\3.ldb", GENERIC_READ, 0, OPEN_EXISTING);
-        const bool isRefused = !store.seal();
-        decides("while somebody has a file open for himself nothing is put away", isRefused && !store.isSealed(), narrow(store.trouble));
+        const File one(taken, GENERIC_READ, 0, OPEN_EXISTING);
+        const auto result = store.putAway();
+        decides("while somebody has a file open for himself nothing is put away", result.outcome == Outcome::NotNow && !store.isSealed(),
+                told(result));
     }
-    decides("and nothing was touched", sum(store.live) == before, "compared");
+    decides("and nothing was touched", sum(where.live) == before, "compared");
     {
         // As a virus scanner or a backup may do it.
-        const File one(store.live + L"\\0\\3.ldb", GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING);
-        const bool isAway = store.seal();
-        answer("while somebody only reads a file", std::format("put away: {}, files that could not be deleted: {}", yes(isAway), store.left));
+        const File one(taken, GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING);
+        answer("while somebody only reads a file", told(store.putAway()));
     }
-    store.empty();
-    if (!store.isSealed()) { store.seal(); }
+    store.clearAway();
+    if (!store.isSealed()) { store.putAway(); }
 
     // Somebody changes the encrypted file, or a disk does.
-    const std::string whole = readAll(store.box).value_or("");
+    const std::string whole = readAll(box).value_or("");
     int accepted = 0;
     int tries = 0;
     const auto refuses = [&](const std::string& changed)
     {
-        writeAll(store.box, changed);
+        writeAll(box, changed);
         ++tries;
-        if (store.unseal() || exists(store.live)) { ++accepted; }
+        if (store.getBack().outcome == Outcome::Done || exists(where.live)) { ++accepted; }
     };
-    const std::size_t piece = sealing::Pieces::PieceBytes + 4 + sealing::Pieces::TagBytes;
+    const std::size_t piece = 4 + hub::SealedFile::PieceBytes + hub::crypto::TagBytes;
     const bool isEnough = whole.size() > 6 * piece;
     for (std::size_t n = 0; n < 60 && isEnough; ++n)
     {
         std::string changed = whole;
-        changed[n < 30 ? n * 7 : (whole.size() - 1) / 29 * (n - 30)] ^= 1; // The first ones in the header, the others everywhere.
+        changed[n < 30 ? n * 2 : (whole.size() - 1) / 29 * (n - 30)] ^= 1; // The first ones in the header, the others everywhere.
         refuses(changed);
     }
     for (std::size_t n = 0; n < 20 && isEnough; ++n) { refuses(whole.substr(0, whole.size() / 20 * n)); }
     refuses(whole + "x");
     // Two pieces have changed places.
-    std::uint32_t header = 0;
-    if (isEnough) { std::memcpy(&header, whole.data() + 8, sizeof header); }
-    for (std::size_t at = 12 + header; isEnough && at + 2 * piece < whole.size(); at += piece)
+    for (std::size_t at = hub::SealedFile::HeaderBytes; isEnough && at + 2 * piece < whole.size(); at += piece)
     {
         refuses(whole.substr(0, at) + whole.substr(at + piece, piece) + whole.substr(at, piece) + whole.substr(at + 2 * piece));
     }
     decides("an encrypted file that was changed, cut off or put in another order is refused", isEnough && accepted == 0,
             std::format("{} of {} accepted", accepted, tries));
-    writeAll(store.box, whole);
-    const bool isBack = store.unseal();
-    control("the unchanged one gives everything back", isBack && sum(store.live) == before, narrow(store.trouble));
+    writeAll(box, whole);
+    const auto back = store.getBack();
+    control("the unchanged one gives everything back", back.outcome == Outcome::Done && sum(where.live) == before, told(back));
 }
 
 void whatTheOrderStands()
 {
     constexpr auto First = "the first sign-in";
     constexpr auto Newer = "a newer sign-in";
-    const auto anew = [&](sealing::Folder& store, const char* signIn)
+    const auto token = [](const std::wstring& folder) { return folder + L"\\IndexedDB\\token.log"; };
+    const auto anew = [&](const Pretended& where, const char* signIn)
     {
-        fill(store.live, 9, 200'000);
-        writeAll(store.live + L"\\0\\token.log", signIn);
+        CreateDirectoryW(where.live.c_str(), nullptr);
+        fill(where.live, 9, 200'000);
+        writeAll(token(where.live), signIn);
     };
-    const auto written = [](const sealing::Folder& store) { return readAll(store.live + L"\\0\\token.log").value_or("nothing"); };
-    const auto leftover = [](const sealing::Folder& store) // What Edge may write after the end.
+    const auto written = [&](const Pretended& where) { return readAll(token(where.live)).value_or("nothing"); };
+    const auto leftover = [](const Pretended& where) // What Edge may write after the end.
     {
-        CreateDirectoryW(store.live.c_str(), nullptr);
-        writeAll(store.live + L"\\History-journal", "rest");
+        CreateDirectoryW(where.live.c_str(), nullptr);
+        writeAll(where.live + L"\\History-journal", "rest");
+    };
+    const auto startsAgain = [](const Pretended& where)
+    {
+        SealedProfile next = where.profile();
+        next.tidy();
+        return next.getBack().outcome == Outcome::Done;
     };
     {
         // An older version knows nothing of the encrypted file. It makes the profile anew, and the user signs in there.
-        sealing::Folder store = pretended(L"older");
-        anew(store, First);
-        const bool isAway = store.seal() && !exists(store.live);
-        anew(store, Newer);
-        store.tidy();
-        const bool isBack = store.unseal();
-        decides("a sign-in made with an older Comms Hub in between is kept", isAway && isBack && written(store) == Newer, written(store));
+        const Pretended where(L"older");
+        anew(where, First);
+        const bool isAway = where.profile().putAway().outcome == Outcome::Done && !exists(where.live);
+        anew(where, Newer);
+        const bool isBack = startsAgain(where);
+        decides("a sign-in made with an older Comms Hub in between is kept", isAway && isBack && written(where) == Newer, written(where));
     }
     {
         // He may be refused, but may not believe that it was written.
-        sealing::Folder store = pretended(L"late");
-        anew(store, First);
+        const Pretended where(L"late");
+        anew(where, First);
         bool isLate = false;
-        store.meanwhile = [&] { isLate = static_cast<bool>(File(store.live + L"\\0\\token.log", GENERIC_WRITE, FILE_SHARE_READ, OPEN_EXISTING)); };
-        const bool isAway = store.seal();
-        const bool isBack = store.unseal();
-        decides("nobody can write to a folder that is being put away", isAway && !isLate && isBack && written(store) == First, written(store));
+        SealedProfile store = where.profile();
+        store.reached = [&](Step step)
+        {
+            if (step == Step::Taken) { isLate = static_cast<bool>(File(token(where.live), GENERIC_WRITE, FILE_SHARE_READ, OPEN_EXISTING)); }
+        };
+        const auto away = store.putAway();
+        const bool isBack = startsAgain(where);
+        decides("nobody can write to a folder that is being put away", away.outcome == Outcome::Done && !isLate && isBack && written(where) == First,
+                told(away) + ", " + written(where));
     }
     {
         // As on a full disk: it cannot be finished, here because somebody holds a file. And Edge has made the folder anew.
-        sealing::Folder store = pretended(L"stuck");
-        anew(store, First);
+        const Pretended where(L"stuck");
+        anew(where, First);
         std::unique_ptr<File> scanner;
-        store.meanwhile = [&]
+        SealedProfile store = where.profile();
+        store.reached = [&](Step step)
         {
-            scanner = std::make_unique<File>(store.rest() + L"\\0\\3.ldb", GENERIC_READ, 0, OPEN_EXISTING);
-            leftover(store);
+            if (step != Step::Taken) { return; }
+            scanner = std::make_unique<File>(where.beside + L".rest\\IndexedDB\\1.ldb", GENERIC_READ, 0, OPEN_EXISTING);
+            leftover(where);
         };
-        const bool isAway = store.seal();
-        const bool isThere = store.counts();
+        const auto away = store.putAway();
+        const bool isThere = store.isInTheClear();
         scanner.reset();
-        store.tidy();
-        const bool isBack = store.unseal();
-        decides("what could not be put away is still there", !isAway && isBack && written(store) == First,
-                std::format("{}, at once: {}", written(store), yes(isThere)));
+        const bool isBack = startsAgain(where);
+        decides("what could not be put away is still there", away.outcome != Outcome::Done && isBack && written(where) == First,
+                std::format("{}, {}, at once: {}", told(away), written(where), yes(isThere)));
     }
     {
-        sealing::Folder store = pretended(L"anew");
-        anew(store, First);
-        const bool isAway = store.seal() && !exists(store.live);
-        leftover(store);
-        store.tidy();
-        const bool isBack = store.unseal();
-        decides("a folder that Edge made anew, without cookies, does not hide the encrypted file", isAway && isBack && written(store) == First,
-                written(store));
+        const Pretended where(L"anew");
+        anew(where, First);
+        const bool isAway = where.profile().putAway().outcome == Outcome::Done && !exists(where.live);
+        leftover(where);
+        const bool isBack = startsAgain(where);
+        decides("a folder that Edge made anew, without cookies, does not hide the encrypted file", isAway && isBack && written(where) == First,
+                written(where));
     }
 }
 
@@ -677,27 +900,47 @@ void whoMayRead()
     decides("Edge works in a folder for this user and the system only, and so does the next start", error == 0 && back.hasAll(LastingStores), back.words);
 }
 
-const sealing::Bytes Secret(32, 7); ///< What the lab wraps: no key of anything.
+/** What the lab wraps: no key of anything. */
+hub::SecretKey madeUpKey()
+{
+    hub::SecretKey key;
+    std::memset(key.data(), 7, hub::SecretKey::Bytes);
+    return key;
+}
+
+bool isUnwrapped(const QJsonObject& wrapped)
+{
+    hub::SecretKey found;
+    const auto fits = [](const hub::SecretKey& key) { return key == madeUpKey(); };
+    return hub::Dpapi().fetch({}, wrapped, fits, found) == hub::KeyAnswer::Here;
+}
 
 /** In the other program. */
 int unwrapIt(const std::vector<std::string>&)
 {
-    const std::string text = readAll(home() + L"\\key.bin").value_or("");
-    return sealing::unwrap(sealing::Bytes(text.begin(), text.end()), sealing::Purpose) == Secret ? 0 : 1;
+    return isUnwrapped(QJsonDocument::fromJson(QByteArray::fromStdString(readAll(home() + L"\\key.json").value_or(""))).object()) ? 0 : 1;
 }
 
 void whoHasTheKey()
 {
     onlyAsOrdinaryUser();
+    QJsonObject wrapped;
+    hub::SecretKey key = madeUpKey();
     const double from = now();
-    auto wrapped = sealing::wrap(Secret, sealing::Purpose);
+    const bool isWrapped = hub::Dpapi().keep({}, key, wrapped);
     const double wrapping = now() - from;
-    if (!wrapped) { control("CryptProtectData works", false, std::format("error {}", GetLastError())); return; }
-    writeAll(home() + L"\\key.bin", { reinterpret_cast<const char*>(wrapped->data()), wrapped->size() });
+    control("CryptProtectData works", isWrapped, std::format("error {}", isWrapped ? 0 : GetLastError()));
+    if (!isWrapped) { return; }
+    writeAll(home() + L"\\key.json", QJsonDocument(wrapped).toJson().toStdString());
     answer("another program of this user can unwrap it", std::format("{}, wrapped in {:.1f} ms", yes(another("unwrap") == 0), wrapping));
-    control("not with another purpose", !sealing::unwrap(*wrapped, "something else"));
-    (*wrapped)[wrapped->size() - 30] ^= 1;
-    control("not when it was changed", !sealing::unwrap(*wrapped, sealing::Purpose));
+
+    QByteArray bytes = QByteArray::fromBase64(wrapped["protected"].toString().toLatin1());
+    DATA_BLOB in { static_cast<DWORD>(bytes.size()), reinterpret_cast<BYTE*>(bytes.data()) };
+    DATA_BLOB out {};
+    control("not without saying what it is for", !CryptUnprotectData(&in, nullptr, nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &out));
+    bytes[bytes.size() - 30] = static_cast<char>(bytes[bytes.size() - 30] ^ 1);
+    wrapped["protected"] = QString::fromLatin1(bytes.toBase64());
+    control("not when it was changed", !isUnwrapped(wrapped));
 }
 
 /** In a program that shows a page, as the app does, and then crashes. */
@@ -757,11 +1000,12 @@ void whatADumpHolds()
 
 int main(int count, char** values)
 {
-    return run(count, values, 12,
+    return run(count, values, 15,
                { { 'W', 90, true, whatLiesWhere },
                  { 'O', 120, true, whoHasItOpen },
                  { 'S', 300, true, putAway },
-                 { 'T', 240, false, whatItCosts },
+                 { 'T', 300, false, whatItCosts },
+                 { 'P', 120, false, whenWindowsWrites },
                  { 'X', 120, false, whatACrashDoes },
                  { 'Y', 30, false, whatTheOrderStands },
                  { 'R', 90, true, whoMayRead },

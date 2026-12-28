@@ -128,7 +128,8 @@ installed it:
   be taken back until then. "Install" does not wait.
 - **When it does not start.** The old version stays until the new one has run for half a minute. If that does not happen in two
   starts, the old one comes back, says so, and leaves that version alone. After half a minute there is no way back but the
-  installer or the archive of the older version.
+  installer or the archive of the older version. An older web engine throws away cookies that a newer one has stored in a new
+  way, so for that time the `.tar.gz` keeps a copy of them. It does not do that for what sites store in other ways.
 - **What it cannot do.** With a `.deb` or an `.rpm` there is no old version beside the new one. The `.tar.gz` cannot renew what lies
   outside of its folder, the menu entry and the AppArmor profile. Losing the power in the middle of an update has not been
   tried; ending the program at any moment is a test, see `tests/update/archive.py` and `tests/windows/update.ps1`.
@@ -420,8 +421,8 @@ The pages are treated as untrusted, even the ones you signed in to.
 - **Updates.** The app asks GitHub for the latest version number, after the start and at most once a day while you use it,
   and fetches a new one only from there, see "Updates". Before a file is unpacked or started it has to be the one that the proof
   names, and from then until it runs nobody can exchange it without being the same user. A version that is not newer is refused.
-- **On Windows** an update needs no administrator, and so nothing protects the program from other programs of the same user: not
-  before and not after this.
+- **Other programs of the same user** can change the program itself on Windows and with the `.tar.gz`, where no administrator is
+  asked: during an update, before it and after it. The `.deb` and the `.rpm` belong to the system, and there they cannot.
 - **What counts as a genuine release.** The code in `src/update` believes neither https nor the release page nor `SHA256SUMS`: who
   can exchange a file there can exchange those as well. It asks for `proof.json`, in which GitHub has signed the name and the hash
   of each file, with a certificate that says who was asking: `release.yml` of this very repository, started from the tag of just

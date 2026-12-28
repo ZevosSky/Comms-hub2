@@ -4,6 +4,7 @@
  *
  * What a proof is worth has a test of its own (tst_update_proof.cpp). Here one is only a yes or a no.
  */
+#include "app/SpareSignIns.h"
 #include "app/Updater.h"
 #include "core/Version.h"
 
@@ -832,6 +833,60 @@ private slots:
             QFile program(QCoreApplication::applicationDirPath() + u'/' + name);
             if (QFileInfo(program).isFile() && program.open(QIODevice::ReadOnly)) { QVERIFY2(!program.readAll().contains("TEST UPDATES"), qPrintable(name)); }
         }
+    }
+
+    // ---------------------------------------------------------------------------------------------- the way back
+
+    void bringsTheSignInsBack_data()
+    {
+        QTest::addColumn<QByteArray>("after");              // What the failed version has left of the file.
+        QTest::addColumn<QByteArray>("expected");
+        const QByteArray before = "SQLite format 3..last_compatible_version24..";
+        const QByteArray used = "SQLite format 3..last_compatible_version24.. and a new cookie";
+        const QByteArray changed = "SQLite format 3..last_compatible_version24..last_compatible_version25..";
+        QTest::newRow("a format of its own") << changed << before;
+        QTest::newRow("gone") << QByteArray() << before;
+        QTest::newRow("the same format") << used << used;
+    }
+
+    void bringsTheSignInsBack()
+    {
+        QFETCH(const QByteArray, after);
+        QFETCH(const QByteArray, expected);
+        const QTemporaryDir folder;
+        const QString data = folder.path() + u"/gmail/data"_s;
+        QVERIFY(QDir().mkpath(data) && QDir().mkpath(folder.path() + u"/empty/data"_s));
+        const auto put = [&](const QString& name, const QByteArray& text)
+        {
+            QFile file(data + u'/' + name);
+            QVERIFY(file.open(QIODevice::WriteOnly) && file.write(text) == text.size());
+        };
+        const auto look = [&](const QString& name)
+        {
+            QFile file(data + u'/' + name);
+            return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+        };
+        put(u"Cookies"_s, "SQLite format 3..last_compatible_version24..");
+        put(u"Cookies-journal"_s, "a power cut");
+        spare::keep(folder.path(), u"2.0.3"_s);
+        QCOMPARE(QFile::permissions(data + u"/Cookies.2.0.3"_s), QFile::permissions(data + u"/Cookies"_s));
+        QFile::remove(data + u"/Cookies"_s);
+        if (!after.isEmpty()) { put(u"Cookies"_s, after); }
+        put(u"Cookies-journal"_s, "of the new one");
+        spare::keep(folder.path(), u"2.0.3"_s);             // The second try.
+        spare::settle(folder.path(), u"2.0.3"_s);
+        QCOMPARE(look(u"Cookies"_s), expected);
+        QCOMPARE(look(u"Cookies-journal"_s), expected == after ? QByteArray("of the new one") : QByteArray("a power cut"));
+        QCOMPARE(QDir(data).entryList(QDir::Files | QDir::Hidden), (QStringList { u"Cookies"_s, u"Cookies-journal"_s }));
+
+        // The new one runs well. Then its file is the right one, however much it has changed.
+        spare::keep(folder.path(), u"2.0.3"_s);
+        put(u"Cookies"_s, "last_compatible_version30");
+        spare::settle(folder.path(), u"2.1.0"_s);
+        QCOMPARE(look(u"Cookies"_s), QByteArray("last_compatible_version30"));
+        QCOMPARE(QDir(data).entryList(QDir::Files | QDir::Hidden), (QStringList { u"Cookies"_s, u"Cookies-journal"_s }));
+        spare::keep(folder.path(), u"../../x"_s);
+        QCOMPARE(QDir(data).entryList(QDir::Files | QDir::Hidden).size(), 2);
     }
 
     void endsWhileItWorks()

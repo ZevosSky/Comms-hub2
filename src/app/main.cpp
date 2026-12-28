@@ -6,6 +6,7 @@
 #include "app/HubApp.h"
 #include "app/SelfTest.h"
 #include "app/SingleInstance.h"
+#include "app/SpareSignIns.h"
 #include "boxes/Box.h"
 #include "core/ConfigStore.h"
 #include "core/Version.h"
@@ -308,6 +309,14 @@ int runHub(QApplication& app, const Wishes& wishes, Then& then)
     }
     paths.discardDumps();
     tooEarly.dismiss();
+#ifndef Q_OS_WIN
+    if (hub::update::isOnTrial())
+    {
+        const hub::update::State state = hub::update::readState(hub::update::ownCopy().root);
+        hub::spare::keep(paths.profiles(), QString::fromStdString(state.before));
+    }
+    else { hub::spare::settle(paths.profiles(), QString::fromLatin1(hub::version())); }
+#endif
 
     QString error;
     std::unique_ptr<hub::Engine> engine = hub::Engine::create({ paths.profiles(), wishes.goesOn }, &error);

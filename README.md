@@ -33,25 +33,26 @@ second browser that Electron ships, its Node.js runtime, and the browser process
 ## Mail
 
 "+" offers the common mail providers ready-made. Pick one, or type a name, your mail address or any web address; the mail
-address only finds the provider and is not kept. Each is the provider's own web page in a profile of its own, so for two
-accounts add it twice. Your set-up does not change until you add one. What the app knows about a provider goes by the address,
-so an app you once added by hand is treated the same.
+address only finds the provider and is not kept. Each is the provider's own web page, and you sign in there. An app you once
+added by hand at such an address is treated the same.
 
-| | Sign-in | Unread count | Alerts |
+For a second account, pick the provider again. It gets a sign-in of its own, and what its name adds ("Yahoo work", "Gmail 2")
+stands small on its icon.
+
+| | When you sign in | Unread count | Alerts, while it is awake |
 | --- | --- | --- | --- |
 | Gmail | nothing to choose | yes | yes |
 | Outlook, also for work or school | answer Yes to "Stay signed in?" | no | may not arrive |
-| Yahoo Mail, AOL Mail | nothing to choose, about two weeks | yes | after you turn them on in its settings, under Notifications |
+| Yahoo Mail | nothing to choose | probably | turn them on in its settings, under Notifications |
 | iCloud Mail | tick "Keep me signed in" | no | may not arrive |
-| Proton Mail | tick "Keep me signed in" | yes | yes |
+| Proton Mail | tick "Keep me signed in" | probably | probably |
+| AOL Mail | nothing to choose | not known | turn them on in its settings, under Notifications |
 | GMX, WEB.DE | nothing to choose; opens at the front page after a sleep | no | no |
-| Fastmail | tick "Keep me logged in" | yes | yes |
+| Fastmail | tick "Keep me logged in" | probably | probably |
 
-- Alerts come only while the app is awake, as with every app: see "Memory".
-- Proton Mail shows no number here when "Show unread count in Favicon" is on in its own settings.
-- GMX opens at www.gmx.net. For a mailbox at gmx.com change the address to `www.gmx.com`.
-- Apart from Gmail, none of this has been seen with a real account yet. It comes from the providers' help pages and from
-  public reports, and they change their pages. Where the app is not sure, it shows no number.
+Apart from Gmail, none of this has been seen with a real account yet. It comes from the providers' help pages and from public
+reports. Where the app is not sure of a number, it shows none. Proton Mail gives none while "Show unread count in Favicon" is
+on in its settings. GMX opens at `www.gmx.net`: for a mailbox at gmx.com type that, or change the address to `www.gmx.com`.
 
 ## Look
 

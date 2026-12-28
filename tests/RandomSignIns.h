@@ -22,16 +22,24 @@
  *  - No page is asked for while somebody has the file, before GateMs or RetryUntilMs are over. Nobody looks at the file while
  *    Edge may open it.
  *  - Every wish is answered once, or cancelled. It waits RetryUntilMs and a pause for the file and for answers, KnockMs and
- *    RestoreMs for the last ones, and IdleMs for nothing at most. How long Edge takes to make a page is up to Edge.
+ *    RestoreMs for the last ones, and IdleMs for nothing at most. How long Edge takes to make a page is up to Edge. What the profile
+ *    was made of gets one more try, and so another pause and KnockMs.
  *  - What Edge is given time for does not run out while the computer sleeps.
  *  - No page is closed that an app has, none goes before its successor is there, and none stays open that nobody has.
  *  - Nothing comes back that was erased or forgotten. Only a forgotten session, when RetryUntilMs are over: then it is more
  *    important that a page opens at all.
  *  - What was signed in SignedInMs ago outlasts the end of the browser.
+ *  - With a store that encrypts the profiles, whatever comes to an end in the middle:
+ *      = a page finds the sign-in that the last one has left. It cannot be helped only when the files have broken since, and there is
+ *        nothing any more that they were made of, or Edge has not said that our cookie is gone.
+ *      = The store and Edge never have a profile at the same time, and whoever waits for one that is being put away gets it at once.
+ *      = What a profile was made of goes only when Edge has shown our cookie in it, and never takes the place of one that was good.
+ *      = In the end every profile that nobody uses is encrypted.
  */
 #pragma once
 
 #include "engine/common/ProfileKeeper.h"
+#include "vault/ProfileStore.h"
 
 #include <QFile>
 #include <QRandomGenerator>
@@ -74,7 +82,7 @@ enum class Does
     Erase,          ///< Of a profile. Takes Edge `ms`.
     WriteAll,
     MoveToNewEdge,  ///< Edge was updated: every page closes, and the next ones open in another browser.
-    Restart,        ///< Of the program.
+    Restart,        ///< Of the program. `who`: 1 if every profile is encrypted before it ends.
     Kill,           ///< Of the program, and Edge with it.
     // Edge, Windows and whatever else runs there.
     BrowserEnds,    ///< `who`: 0 is the browser of the day. We hear of it after `ms`.
@@ -93,6 +101,10 @@ enum class Does
     MarkIsLost,     ///< Of a profile.
     FileIsBarred,   ///< `who`: 1 if we have no rights to the file and cannot see whether it is free.
     SharedPagesDrop, ///< The session, `ms` after a page beside others has closed (`who`: 1) or was made (2), or never (0).
+    // The store. There is one if any of these is among the steps.
+    StoreTakes,     ///< For everything that it is asked for.
+    StoreIs,        ///< `who`: 0 as it should be, 1 without room, 2 kept from the files by somebody, 3 failing, 4 slow with large profiles.
+    ProfileBreaks,  ///< Of a profile that nobody has. Its files are there, and Edge finds nothing in them.
     Count
 };
 
@@ -117,7 +129,8 @@ inline QString nameOf(Does does)
     static constexpr std::array Names {
         "Open", "OpenElsewhere", "Leave", "Crash", "SignIn", "LeaveSignIn", "ChangeSession", "Forget", "Erase", "WriteAll", "MoveToNewEdge",
         "Restart", "Kill", "BrowserEnds", "Standby", "PagesTake", "NextPageFails", "AnswersTake", "AnswersAre", "FileIsFree", "FileIsOpened",
-        "ComingPagesHold", "StoresHeal", "ScannerReads", "ScannerIsFirst", "MarksAreRefused", "MarkIsLost", "FileIsBarred", "SharedPagesDrop" };
+        "ComingPagesHold", "StoresHeal", "ScannerReads", "ScannerIsFirst", "MarksAreRefused", "MarkIsLost", "FileIsBarred", "SharedPagesDrop",
+        "StoreTakes", "StoreIs", "ProfileBreaks" };
     static_assert(Names.size() == static_cast<std::size_t>(Does::Count));
     return QString::fromLatin1(Names.at(static_cast<std::size_t>(does)));
 }
@@ -133,14 +146,14 @@ inline QString describe(const std::vector<Step>& steps)
 class Play
 {
 public:
-    explicit Play(const QString& marksFile) : m_marksFile(marksFile)
+    Play(const QString& marksFile, bool hasStore) : m_marksFile(marksFile), m_hasStore(hasStore)
     {
         QFile::remove(m_marksFile);
         m_profiles.at(0).name = u"mail"_s;
         m_profiles.at(1).name = u"chat"_s;
         // One is signed in since before there were marks, the other one is new.
         m_profiles.at(0).exists = true;
-        m_profiles.at(0).lasting = ++m_serial;
+        m_profiles.at(0).lasting = m_profiles.at(0).left = ++m_serial;
         for (std::size_t i = 0; i < m_apps.size(); ++i)
         {
             m_apps.at(i).index = static_cast<int>(i);
@@ -181,12 +194,17 @@ public:
         int missed = 0;                                     ///< Pages that Edge made without the file, and that nobody got.
         int helpless = 0;                                   ///< Those that somebody got, because it could not be helped.
         int dropped = 0;                                    ///< Sessions that Edge dropped while a page went on, without those that nobody could keep.
+        int encrypted = 0;                                  ///< Profiles.
+        int gotBack = 0;                                    ///< Those of them that somebody woke.
+        int wentBack = 0;                                   ///< To what they were made of.
     };
     const Tally& tally() const { return m_tally; }
 
     static constexpr int Apps = 5;
 
 private:
+    using Task = ProfileStore::Task;
+    using Outcome = StoreResult::Outcome;
     enum class Failure { None, Late, AtOnce };
     enum class Drops { Never, WhenOneCloses, WhenOneIsMade };
     using Session = std::map<char, int>;                    ///< Names and values. Every value is given only once.
@@ -209,6 +227,22 @@ private:
         ProfileKeeper::Created created;
     };
 
+    /** What the store is doing with a profile. */
+    struct Job
+    {
+        Task task = Task::GetBack;
+        ProfileStore::Answer answer;
+        bool moves = false;                                 ///< The folder.
+        bool isDecided = false;                             ///< It only has to answer.
+        bool isStopped = false;
+        bool isOver = false;
+    };
+    struct Files
+    {
+        int lasting = 0;
+        bool isMarked = false;
+    };
+
     struct Profile
     {
         QString name;
@@ -216,6 +250,24 @@ private:
         bool exists = false;
         int lasting = 0;                                    ///< The last sign-in.
         bool isMarked = false;
+        bool isBroken = false;
+        std::optional<Files> sealed;                        ///< Encrypted.
+        std::optional<Files> madeOf;                        ///< What the folder was made of.
+        bool hasGoneBack = false;                           ///< One that did not work is kept, and that happens only once.
+        bool isDoubtful = false;                            ///< It has gone back, and Edge has never shown our cookie in it since.
+        // With the store.
+        std::shared_ptr<Job> job;
+        int left = 0;                                       ///< The sign-in that the next page has to find.
+        bool mayBeEmpty = false;                            ///< The user wanted that, and it may not have worked.
+        bool isProven = false;                              ///< Edge has shown our cookie since it came back,
+        bool isConfirmed = false;                           ///< or a new one,
+        bool isBelieved = false;                            ///< which may be in its memory only.
+        bool isGivenUp = false;                             ///< Every try was without it since it came back.
+        bool isRefused = false;                             ///< The store could not do what somebody waited for,
+        bool isKeptBusy = false;                            ///< because somebody had a file of a broken one.
+        bool staysClear = false;                            ///< It could not be put away, and nobody has used it since.
+        qint64 unstopped = 0;                               ///< How long somebody has waited while it was being put away,
+        qint64 goingBack = 0;                               ///< and between two tries to go back.
         const Life* holder = nullptr;                       ///< Who has the file.
         qint64 heldUntil = 0;                               ///< By nobody we know.
         int scannerIsFirst = -1;
@@ -278,6 +330,7 @@ private:
         bool isErased = false;                              ///< Its first page was for that,
         bool isErasedOnly = false;                          ///< and so was every other one.
         bool isMarkKnown = false;                           ///< Edge has confirmed it, now or in an earlier life.
+        bool isLess = false;                                ///< There was not the sign-in that the last page has left.
         bool isUnreadable = false;                          ///< Edge had nothing to say.
         qint64 usedAt = -1;                                 ///< Since when an app has a page of it.
         bool maySayNo = false;                              ///< Edge was too slow or refused something, so the mark may be unknown.
@@ -330,8 +383,32 @@ private:
         bool wasTold = false;
         bool isUntold = false;                              ///< Edge had nothing to say about it, or not in time.
         bool isLastTry = false;                             ///< It has none, and nor had the ones before.
+        bool mayGoBack = false;                             ///< There is something that the profile was made of.
         qint64 restoredAt = -1;
         bool isRefused = false;                             ///< What it was given back.
+    };
+
+    struct Store final : ProfileStore
+    {
+        explicit Store(Play& in) : play(in) {}
+        void run(Task task, const QString& profile, Answer answer) override { play.store(task, profile, std::move(answer)); }
+        void stop(const QString& profile) override { play.stopStore(profile); }
+        bool canGoBack(const QString& profile) const override
+        {
+            const Profile& known = play.named(profile);
+            return known.exists && known.madeOf;
+        }
+        QStringList inTheClear() const override
+        {
+            QStringList names;
+            for (const Profile& profile : play.m_profiles) { if (profile.exists) { names.append(profile.name); } }
+            return names;
+        }
+        void found(const QString&, const QString&) override {}
+        int putAwayAfterMs() const override { return PutAwayMs; }
+        int settleAfterMs() const override { return SettleMs; }
+
+        Play& play;
     };
 
     struct App
@@ -363,12 +440,14 @@ private:
             .after = [this](int ms, std::function<void()> then) { m_timers.emplace(m_now + ms, std::move(then)); },
             .look = [this](const QString& name) { return look(name); },
             .cipher = { [](void*, std::size_t) { return true; }, [](void*, std::size_t) { return true; } },
-            .marksFile = m_marksFile });
+            .marksFile = m_marksFile,
+            .store = m_hasStore ? &m_store : nullptr });
     }
 
-    void restart()
+    void restart(bool encrypts)
     {
         m_isEnding = true;
+        ++m_programs;
         for (App& app : m_apps)
         {
             app.state = App::State::Idle;
@@ -393,6 +472,11 @@ private:
             profile.mayHaveNone = false;
             profile.misses = 0;
             served(profile);
+            profile.job.reset();
+            profile.isProven = profile.isConfirmed = profile.isBelieved = profile.isGivenUp = profile.staysClear = false;
+            if (!encrypts || !m_hasStore || !profile.exists) { continue; }
+            profile.heldUntil = m_now;                      // It waits for that.
+            putAway(profile);
         }
         start();
     }
@@ -443,6 +527,7 @@ private:
         {
             App& eraser = m_apps.at(static_cast<std::size_t>(Apps + side));
             if (eraser.state != App::State::Idle) { break; }
+            profile.mayBeEmpty = true;
             forget(side);
             for (App& one : m_apps) { if (one.profile == side && !one.isEraser) { leave(one, ProfileKeeper::End::Closed); } }
             eraser.eraseMs = step.ms;
@@ -455,10 +540,10 @@ private:
             m_keeper->letCrashedGo();
             m_browser = ++m_browsers;
             break;
-        case Does::Restart: restart(); break;
+        case Does::Restart: restart(step.who % 2 == 1); break;
         case Does::Kill:
             for (int browser = 0; browser <= m_browsers; ++browser) { endBrowser(browser); }
-            restart();
+            restart(false);
             break;
         case Does::BrowserEnds:
         {
@@ -494,6 +579,17 @@ private:
         case Does::SharedPagesDrop:
             m_drops = std::array { Drops::Never, Drops::WhenOneCloses, Drops::WhenOneIsMade }.at(static_cast<std::size_t>(step.who) % 3);
             m_dropsAfter = step.ms;
+            break;
+        case Does::StoreTakes: m_storeTakes = step.ms; break;
+        case Does::StoreIs:
+            m_storeIs = std::array { Outcome::Done, Outcome::NoRoom, Outcome::NotNow, Outcome::Failed, Outcome::TooLarge }.at(static_cast<std::size_t>(step.who) % 5);
+            break;
+        case Does::ProfileBreaks:
+            if (!profile.exists || profile.holder || !profile.lives.empty() || profile.job) { break; }
+            profile.lasting = 0;
+            profile.isMarked = false;
+            profile.isBroken = true;
+            if (!profile.madeOf) { profile.left = 0; }      // Nobody can help that.
             break;
         case Does::Count: break;
         }
@@ -559,13 +655,19 @@ private:
         Profile& profile = profileOf(app);
         app.state = App::State::Idle;
         served(profile);
+        if (result == ProfileKeeper::NotBack)
+        {
+            if (!profile.isRefused) { fault(u"refused, and the store has done what it was asked for"_s); }
+            if (!app.isEraser) { m_timers.emplace(m_now + RefusedMs, [this, &app, turn] { if (app.turn == turn) { open(app, m_browser); } }); }
+            return;
+        }
         if (result < 0 || !page)
         {
             const bool wasMissed = std::exchange(profile.misses, 0) > 0;
             if (result == ProfileKeeper::InUse)
             {
-                if (!wasMissed && !m_wereMissed) { fault(u"refused without a try"_s); }
-                if (!profile.mayBeRefused) { fault(u"refused, and nobody has the file"_s); }
+                if (!wasMissed && !m_wereMissed && !profile.isKeptBusy) { fault(u"refused without a try"_s); }
+                if (!profile.mayBeRefused && !profile.isKeptBusy) { fault(u"refused, and nobody has the file"_s); }
                 profile.isMarkKnown = true;                 // It is still expected.
                 // Everybody who waits hears it at once.
                 m_wereMissed = true;
@@ -600,6 +702,7 @@ private:
             m_edge.emplace(m_now + app.eraseMs, [this, &app, page = page->weak_from_this(), current = app.turn] { erase(app, current, page.lock()); });
             return;
         }
+        profile.staysClear = false;
         page->life->isErasedOnly = false;
         // Nobody has told yet that its browser has ended.
         if (isShared && page->life->isOver) { return; }
@@ -683,9 +786,11 @@ private:
 
     static bool isHeld(const Profile& profile, qint64 now) { return profile.holder || now < profile.heldUntil; }
 
+    Profile& named(const QString& name) { return name == m_profiles.at(0).name ? m_profiles.at(0) : m_profiles.at(1); }
+
     CookieFile look(const QString& name)
     {
-        Profile& profile = name == m_profiles.at(0).name ? m_profiles.at(0) : m_profiles.at(1);
+        Profile& profile = named(name);
         for (const auto& life : profile.lives)
         {
             if (life->isOver ? !life->hasTried : hasPage(*life)) { fault(u"a look at the file while Edge may open it"_s); }
@@ -742,6 +847,9 @@ private:
             if (m_storesHeal && !isLate) { m_edge.emplace(std::max(profile.heldUntil, m_now) + 1'000, [this, life] { openFile(life); }); }
             return;
         }
+        if (profile.job && profile.job->moves) { fault(u"Edge opens a profile that is with the store"_s); }
+        life->isLess = profile.lasting != profile.left;
+        if (life->isLess && isFirst && life->isUsed) { less(*life); }
         profile.exists = true;
         if (isLate)
         {
@@ -760,6 +868,9 @@ private:
         Profile& profile = m_profiles.at(static_cast<std::size_t>(life.profile));
         profile.lasting = life.lasting;
         profile.isMarked = life.isMarked;
+        if (!life.isUsed) { return; }                       // Nobody has signed in or out there.
+        profile.left = life.lasting;
+        profile.isBroken = profile.mayBeEmpty = false;
     }
 
     /** A site sets one, or deletes it. */
@@ -897,6 +1008,7 @@ private:
         request->created = created;
         profile.requests.push_back(request);
         profile.gate = 0;
+        profile.isKeptBusy = false;
         const Failure failure = std::exchange(m_nextPageFails, Failure::None);
         if (failure == Failure::AtOnce || m_heardOf.contains(app.browser))
         {
@@ -1058,6 +1170,9 @@ private:
                 if (found == false && ++profile.misses == 1) { profile.missedSince = m_now; }
                 const bool wasEnough = profile.misses > ProfileKeeper::MaxTries && m_now - profile.missedSince >= TriesTakeMs;
                 page.isLastTry = found == false && (wasEnough || profile.waited >= ProfileKeeper::RetryUntilMs - GateSlackMs);
+                profile.isGivenUp = profile.isGivenUp || page.isLastTry;
+                page.mayGoBack = m_hasStore && profile.exists && profile.madeOf && !profile.hasGoneBack && !profile.isDoubtful && !profile.isProven && !profile.isConfirmed
+                    && !profile.isBelieved;
                 if (page.isLastTry && !page.life->isSeenHeld)
                 {
                     // It is not expected again before it is confirmed, unless nobody took this page.
@@ -1066,6 +1181,13 @@ private:
                 }
                 // Then it may be known all the time, and nobody has to confirm it again.
                 if (found == true && profile.mayBeExpected) { page.life->maySayNo = true; }
+            }
+            if (found == true)
+            {
+                Profile& profile = m_profiles.at(static_cast<std::size_t>(page.life->profile));
+                profile.isDoubtful = false;
+                if (!page.life->hasFile) { profile.isBelieved = true; }
+                else if (!page.wasMarked && !page.wasUsed) { profile.isProven = true; } // Later nobody listens any more.
             }
             const bool wasConfirming = std::exchange(m_isConfirming, found == true);
             answer(found);
@@ -1120,7 +1242,10 @@ private:
                 if (confirms)
                 {
                     Profile& profile = m_profiles.at(static_cast<std::size_t>(life->profile));
+                    // Without it nobody could notice, and now it looks as good as any.
+                    if (profile.isBroken && !profile.isMarkKnown && life->hasFile) { profile.left = profile.lasting; }
                     profile.isMarkKnown = life->isMarkKnown = true;
+                    profile.isConfirmed = profile.isConfirmed || life->hasFile;
                     profile.mayBeExpected = false;
                 }
                 answer(true, u"{}");
@@ -1181,6 +1306,135 @@ private:
 
     static constexpr std::u16string_view Ours =
         u"{\"name\":\"here\",\"value\":\"1\",\"domain\":\"here.comms-hub.invalid\",\"path\":\"/\",\"secure\":true,\"session\":true}";
+
+    // --------------------------------------------------------------------------------------------------------- the store
+
+    /** Whether Edge has it, or may still open it. */
+    bool isWithEdge(const Profile& profile) const
+    {
+        return std::ranges::any_of(profile.lives, [this](const auto& life) { return life->isOver ? !life->hasTried : hasPage(*life); })
+            || std::ranges::any_of(profile.requests, [this](const auto& one) { return !m_ended.contains(one->browser) && one->life; });
+    }
+
+    void store(Task task, const QString& name, ProfileStore::Answer answer)
+    {
+        Profile& profile = named(name);
+        if (profile.job) { fault(u"the store is asked for two things at once"_s); }
+        const bool moves = task == Task::PutAway || task == Task::GoBack || (task == Task::GetBack && !profile.exists && (profile.sealed || profile.madeOf));
+        if (moves && isWithEdge(profile)) { fault(u"the store gets a profile that Edge has"_s); }
+        const auto job = std::make_shared<Job>();
+        job->task = task;
+        job->answer = std::move(answer);
+        job->moves = moves;
+        profile.job = job;
+        // Between the two it can be killed.
+        const int takes = task == Task::Settle ? std::min(m_storeTakes, 600) : m_storeTakes;
+        m_edge.emplace(m_now + takes * 3 / 4, [this, takes, &profile, job, program = m_programs]
+        {
+            if (program != m_programs || job->isOver) { return; }
+            job->isDecided = true;
+            const Outcome outcome = decide(profile, job->task);
+            m_edge.emplace(m_now + takes / 4, [this, &profile, job, program, outcome]
+            {
+                if (program == m_programs) { answerFrom(profile, *job, outcome); }
+            });
+        });
+    }
+
+    void stopStore(const QString& name)
+    {
+        Profile& profile = named(name);
+        const auto job = profile.job;
+        if (!job || job->task != Task::PutAway || std::exchange(job->isStopped, true) || job->isDecided) { return; }
+        job->isOver = true;
+        m_edge.emplace(m_now + std::min(m_storeTakes, 20), [this, &profile, job, program = m_programs]
+        {
+            if (program == m_programs) { answerFrom(profile, *job, Outcome::Stopped); }
+        });
+    }
+
+    void answerFrom(Profile& profile, const Job& job, Outcome outcome)
+    {
+        profile.job.reset();
+        const bool isDone = outcome == Outcome::Done;
+        profile.isRefused = !isDone && (job.task == Task::GetBack || job.task == Task::Forget);
+        // Edge deletes what is left of an erased one when it ends.
+        profile.staysClear = job.task == Task::PutAway ? !isDone && outcome != Outcome::NotNow && outcome != Outcome::Stopped
+                           : profile.staysClear || (job.task == Task::Forget && isDone);
+        if (job.task == Task::GoBack) { profile.isKeptBusy = outcome == Outcome::NotNow; }
+        if (job.task == Task::GetBack && outcome == Outcome::Done) { profile.isGivenUp = false; }
+        const Inside inside(m_insideEdge);
+        job.answer({ outcome });
+    }
+
+    Outcome decide(Profile& profile, Task task)
+    {
+        const bool isBarred = m_storeIs == Outcome::NotNow;
+        switch (task)
+        {
+        case Task::GetBack:
+            if (profile.exists)
+            {
+                if (profile.sealed) { profile.madeOf = std::exchange(profile.sealed, std::nullopt); }
+                return Outcome::Done;
+            }
+            if (!profile.sealed && !profile.madeOf) { return Outcome::Done; } // A new one.
+            if (m_storeIs == Outcome::NoRoom || m_storeIs == Outcome::Failed || isBarred) { return isBarred ? Outcome::Failed : m_storeIs; }
+            if (profile.sealed) { profile.madeOf = std::exchange(profile.sealed, std::nullopt); }
+            profile.exists = true;
+            profile.lasting = profile.madeOf->lasting;
+            profile.isMarked = profile.madeOf->isMarked;
+            profile.isProven = profile.isConfirmed = profile.isBelieved = false;
+            ++m_tally.gotBack;
+            return Outcome::Done;
+        case Task::PutAway:
+            if (!profile.exists) { return Outcome::Done; }
+            if (isBarred || isHeld(profile, m_now)) { return Outcome::NotNow; }
+            if (m_storeIs != Outcome::Done) { return m_storeIs; }
+            putAway(profile);
+            return Outcome::Done;
+        case Task::Settle:
+            if (!profile.isProven && !profile.isBelieved) { fault(u"what a profile was made of goes before that has proved good"_s); }
+            profile.madeOf.reset();
+            profile.hasGoneBack = false;
+            return Outcome::Done;
+        case Task::GoBack:
+            if (profile.isProven || profile.isConfirmed || !profile.isGivenUp) { fault(u"it goes back, though the profile is good"_s); }
+            if (isBarred || isHeld(profile, m_now)) { return Outcome::NotNow; }
+            if (!profile.madeOf || profile.hasGoneBack || m_storeIs == Outcome::Failed) { return Outcome::Failed; }
+            profile.exists = profile.isMarked = profile.isBroken = false;
+            profile.lasting = 0;
+            profile.left = profile.madeOf->lasting;
+            profile.hasGoneBack = profile.isDoubtful = true;
+            ++profile.goingBack;
+            ++m_tally.wentBack;
+            return Outcome::Done;
+        case Task::Forget:
+            if (m_storeIs == Outcome::Failed && (profile.sealed || profile.madeOf)) { return Outcome::Failed; }
+            if (!profile.exists && profile.sealed)
+            {
+                profile.left = 0;
+                profile.erased = m_serial;
+            }
+            profile.sealed.reset();
+            profile.madeOf.reset();
+            profile.hasGoneBack = false;
+            return Outcome::Done;
+        }
+        return Outcome::Failed;
+    }
+
+    void putAway(Profile& profile)
+    {
+        profile.sealed = Files { profile.lasting, profile.isMarked };
+        profile.isDoubtful = profile.isDoubtful && !profile.isConfirmed;
+        profile.left = profile.lasting;                     // If it was broken, that is so now.
+        profile.madeOf.reset();
+        profile.exists = profile.isMarked = profile.isBroken = profile.hasGoneBack = false;
+        profile.isProven = profile.isConfirmed = profile.isBelieved = false;
+        profile.lasting = 0;
+        ++m_tally.encrypted;
+    }
 
     // --------------------------------------------------------------------------------------------------------- the clock
 
@@ -1254,6 +1508,8 @@ private:
         profile.held = 0;
         profile.asking = 0;
         profile.idle = 0;
+        profile.unstopped = 0;
+        profile.goingBack = 0;
     }
 
     /** Whom somebody in this profile waits for. */
@@ -1277,6 +1533,15 @@ private:
             return;
         }
         const qint64 ms = to - m_now;
+        if (m_hasStore && m_keeper->isWithStore(profile.name))
+        {
+            // How long the store takes is up to the store.
+            if (!profile.job) { profile.goingBack += ms; }
+            else if (profile.job->task == Task::PutAway && !profile.job->isStopped) { profile.unstopped += ms; }
+            if (profile.goingBack > ProfileKeeper::GoBackMs + LongestPauseMs) { fault(u"an app waits too long for what the profile was made of"_s); }
+            if (profile.unstopped > StopMs) { fault(u"an app waits while its profile is being put away"_s); }
+            return;
+        }
         if (isMaking)
         {
             profile.gate = 0;
@@ -1311,9 +1576,11 @@ private:
             return u"%1 ms for the file, %2 ms for answers, %3 ms for nothing"_s
                        .arg(profile.held).arg(profile.asking).arg(profile.idle);
         };
-        const qint64 file = ProfileKeeper::RetryUntilMs + LongestPauseMs + GateSlackMs;
-        const bool isTooLong = profile.held > file || profile.idle > IdleMs
-                            || profile.held + profile.asking > file + ProfileKeeper::KnockMs + ProfileKeeper::RestoreMs;
+        // Every try pauses once more after going back, and a pause that somebody interrupts is not counted.
+        const bool isAgain = profile.goingBack > 0;
+        const qint64 file = ProfileKeeper::RetryUntilMs + (isAgain ? 2 : 1) * LongestPauseMs + GateSlackMs;
+        const bool isTooLong = profile.held > file || profile.idle > IdleMs + (isAgain ? TriesTakeMs : 0)
+                            || profile.held + profile.asking > file + (isAgain ? 2 : 1) * ProfileKeeper::KnockMs + ProfileKeeper::RestoreMs;
         if (isTooLong)
         {
             fault(u"an app waits too long"_s, details());
@@ -1335,6 +1602,8 @@ private:
             life.isHelpless = !page.isMarkKnown || isLate || page.isUntold || page.isLastTry;
             life.misses = profile.misses;
             if (life.hasTried && !life.hasFile) { missed(life); }
+            if (life.isLess && !isEraser) { less(life); }
+            if (page.isLastTry && page.mayGoBack && life.hasFile && life.isLess) { fault(u"a profile is broken, and nobody takes what it was made of"_s); }
             if (page.isLastTry && life.isSeenHeld) { fault(u"a page is handed out that is known to be signed out"_s); }
         }
         m_tally.served += life.isUsed ? 0 : 1;
@@ -1399,6 +1668,18 @@ private:
         else { fault(u"the lasting cookies are not there"_s, u"%1 pages in a row were without our cookie"_s.arg(life.misses)); }
     }
 
+    /** It has the file, and not what the last page has left there. */
+    void less(const Life& life)
+    {
+        Profile& profile = m_profiles.at(static_cast<std::size_t>(life.profile));
+        if ((profile.isBroken && (life.isHelpless || profile.isGivenUp)) || (profile.mayBeEmpty && profile.lasting == 0))
+        {
+            ++m_tally.helpless;
+            profile.left = profile.lasting;                 // Nor can anybody notice it later.
+        }
+        else { fault(u"a page does not find the last sign-in"_s, u"%1 instead of %2"_s.arg(profile.lasting).arg(profile.left)); }
+    }
+
     void checkPages()
     {
         for (const Page* page : m_pages)
@@ -1414,6 +1695,8 @@ private:
         m_answersTake = 5;
         m_refuses = Failure::None;
         m_nextPageFails = Failure::None;
+        m_storeTakes = 60;
+        m_storeIs = Outcome::Done;
         pass(90'000);
         for (App& app : m_apps)
         {
@@ -1424,13 +1707,19 @@ private:
             // Nor do two browsers want the same profile for ever.
             if (app.browser != m_browser) { leave(app, ProfileKeeper::End::Closed); }
         }
-        pass(90'000);
+        pass(m_hasStore ? 180'000 : 90'000);                // With a profile that is broken, and Edge slow in giving up its file.
         if (std::ranges::any_of(m_apps, [](const App& app) { return app.state == App::State::Waiting; })) { fault(u"a wish is never answered"_s); }
         for (App& app : m_apps) { leave(app, ProfileKeeper::End::Closed); }
         pass(ProfileKeeper::CrashedMs + 2 * ProfileKeeper::ReadMs);
         if (!m_fault && std::ranges::any_of(m_pages, [](const Page* page) { return !page->isClosed; })) { fault(u"a page stays open that nobody has"_s); }
+        if (m_hasStore)
+        {
+            for (Profile& profile : m_profiles) { profile.heldUntil = std::min(profile.heldUntil, m_now); }
+            pass(PutAwayMs + 60'000 + ProfileKeeper::PutAwayAgainMs);
+            if (std::ranges::any_of(m_profiles, [](const Profile& one) { return one.exists && !one.staysClear && one.requests.empty(); })) { fault(u"a profile is not encrypted"_s); }
+        }
         for (const int app : { 0, Apps - 1 }) { open(m_apps.at(static_cast<std::size_t>(app)), m_browser); }
-        pass(60'000);
+        pass(m_hasStore ? 120'000 : 60'000);
         if (std::ranges::any_of(m_apps, [](const App& app) { return app.state == App::State::Waiting; })) { fault(u"a wish is never answered"_s); }
     }
 
@@ -1443,8 +1732,12 @@ private:
     static constexpr int SlowMs = 150;                      ///< Slower than that, ProfileKeeper may give up.
     static constexpr int DroppedMs = 2'000;                 ///< For the answers until a session is back that Edge has dropped.
     static constexpr int RefusedMs = 30'000;                ///< Until an app tries again by itself.
+    static constexpr int PutAwayMs = 3'000;                 ///< Really it is minutes, and so is the next one.
+    static constexpr int SettleMs = 2'000;
+    static constexpr qint64 StopMs = 100;
 
     const QString m_marksFile;
+    const bool m_hasStore;
     qint64 m_now = 0;
     qint64 m_awake = 0;                                     ///< Without the time in standby.
     int m_eventsNow = 0;                                    ///< One after the other, and no time went by.
@@ -1481,6 +1774,11 @@ private:
     Drops m_drops = Drops::Never;
     int m_dropsAfter = 0;
 
+    Store m_store { *this };
+    int m_storeTakes = 60;
+    Outcome m_storeIs = Outcome::Done;
+    int m_programs = 0;                                     ///< What an earlier one was doing never comes to its end.
+
     std::unique_ptr<ProfileKeeper> m_keeper;
     std::optional<Fault> m_fault;
     Tally m_tally;
@@ -1499,14 +1797,17 @@ inline std::vector<Step> sequence(quint32 seed)
         // With a new start the file of marks has to be on the disk, and that takes longer than all the rest.
         // And of sessions that Edge drops only few matter: somebody has to be signed in, and somebody else has to be there.
         const int oneIn = does == Does::Restart || does == Does::Kill ? 16 : does == Does::SharedPagesDrop ? 2 : 4;
-        if (random.bounded(oneIn) == 0) { may.push_back(does); }
+        if (does < Does::StoreTakes && random.bounded(oneIn) == 0) { may.push_back(does); }
     }
+    // Half of them have a store.
+    const bool hasStore = random.bounded(2) == 0;
+    if (hasStore) { for (const Does does : { Does::StoreTakes, Does::StoreIs, Does::ProfileBreaks }) { if (random.bounded(2) == 0) { may.push_back(does); } } }
     const int apps = oneOf({ 1, 2, Play::Apps });
     std::vector<Step> steps(static_cast<std::size_t>(6 + random.bounded(30)));
     int pagesTake = 60;
     for (Step& step : steps)
     {
-        step.does = may.at(static_cast<std::size_t>(random.bounded(static_cast<int>(may.size()))));
+        step.does = hasStore && &step == &steps.front() ? Does::StoreTakes : may.at(static_cast<std::size_t>(random.bounded(static_cast<int>(may.size()))));
         step.who = random.bounded(2);
         switch (step.does)
         {
@@ -1531,6 +1832,8 @@ inline std::vector<Step> sequence(quint32 seed)
             step.ms = oneOf({ 0, 0, 0, 30, 300, 900 });
             break;
         case Does::ScannerIsFirst: step.ms = oneOf({ 5, 200, 800, 1'500, 4'000 }); break;
+        case Does::StoreTakes: step.ms = oneOf({ 0, 60, 60, 600, 3'000, 30'000 }); break;
+        case Does::StoreIs: step.who = oneOf({ 0, 0, 1, 2, 3, 4 }); break;
         default: break;
         }
         if (step.does == Does::PagesTake) { pagesTake = step.ms; }
@@ -1547,7 +1850,8 @@ inline std::optional<Fault> run(const std::vector<Step>& steps, const QString& m
 {
     // Only the next start of the program reads it.
     const bool isReadAgain = std::ranges::any_of(steps, [](const Step& step) { return step.does == Does::Restart || step.does == Does::Kill; });
-    Play play(isReadAgain ? marksFile : marksFile + u"/none"_s);
+    const bool hasStore = std::ranges::any_of(steps, [](const Step& step) { return step.does >= Does::StoreTakes; });
+    Play play(isReadAgain ? marksFile : marksFile + u"/none"_s, hasStore);
     const auto fault = play.run(steps);
     if (sum)
     {
@@ -1556,6 +1860,9 @@ inline std::optional<Fault> run(const std::vector<Step>& steps, const QString& m
         sum->missed += play.tally().missed;
         sum->helpless += play.tally().helpless;
         sum->dropped += play.tally().dropped;
+        sum->encrypted += play.tally().encrypted;
+        sum->gotBack += play.tally().gotBack;
+        sum->wentBack += play.tally().wentBack;
     }
     return fault;
 }

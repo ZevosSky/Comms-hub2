@@ -33,11 +33,20 @@
  * THE BROWSER ENDS by itself, and every page with it. Nobody can ask it any more, so a copy of the session cookies is taken
  * now and then while a page is open.
  *
+ * NOBODY HAS THE PROFILE, and for a while nobody has wanted it: then World::store encrypts it, if there is one.
+ *  - Nothing opens in a profile before the store has said that it is there. Whoever wants one that is being put away gets it back at once.
+ *    That time counts for no other limit in here.
+ *  - One that does not come back is refused, and never opened empty: the first sign-in there would be a second truth.
+ *  - The knock tells the store as well. Found: what the profile was made of may go in a while. Missing to the last since it came back, and
+ *    nobody else has the file: then the profile itself is broken, and what it was made of takes its place, once.
+ *  - To delete a profile is to delete what the store has first, or it would come back.
+ *
  * No Windows in here: clock, file and pages come from outside, so that the tests can play Edge.
  */
 #pragma once
 
 #include "engine/common/SessionCookies.h"
+#include "vault/ProfileStore.h"
 
 #include <QSet>
 #include <QString>
@@ -95,6 +104,7 @@ public:
         std::function<CookieFile(const QString& profile)> look; ///< Opens it for a moment. See THE GATE.
         SessionVault::Cipher cipher;
         QString marksFile;
+        ProfileStore* store = nullptr;                      ///< Null: the profiles stay as they are.
     };
 
     enum class Purpose { Page, Erasing };                   ///< Erasing: to delete what is in the profile. Nothing opens beside it.
@@ -103,6 +113,8 @@ public:
 
     /** Somebody else has the file of the sign-ins. Windows calls it ERROR_SHARING_VIOLATION. */
     static constexpr long InUse = -2'147'024'864;
+    /** The store could not get the profile back, see trouble(). Windows calls it ERROR_FILE_CORRUPT. */
+    static constexpr long NotBack = -2'147'023'504;
 
     struct Wish
     {
@@ -130,6 +142,10 @@ public:
     static constexpr int CopyMs = 300'000;
     static constexpr int WriteMs = 900;
     static constexpr int WriteAgainMs = 60'000;             ///< A browser that was too slow is not waited for a second time.
+    static constexpr int PutAwayAgainMs = 60'000;           ///< When somebody had one of its files open.
+    static constexpr int GoBackMs = 10'000;                 ///< For the browser to let go of a profile that is broken.
+    static constexpr int GoBackAgainMs = 250;
+    static constexpr int MaxGoBacks = 3;
 
     explicit ProfileKeeper(World world);
     ~ProfileKeeper();                                       ///< Closes every page at once.
@@ -150,7 +166,12 @@ public:
     void writeAll(std::function<void()> done);
     void signInLeft(const QString& profile);                ///< A page has left a sign-in page: written and copied once, a little later.
 
+    /** Whoever wants a page there waits for the store and not for the browser. A large profile can take longer than any page. */
+    bool isWithStore(const QString& profile) const;
+    StoreResult trouble(const QString& profile) const;      ///< Of the last time that it was to come back.
+
 private:
+    using Task = ProfileStore::Task;
     enum class Stage { Gate, Creating, Knocking, Restoring, Changing };
     enum class State { InUse, Crashed, Leaving, Reading };
 
@@ -189,6 +210,7 @@ private:
         qint64 knockedAt = 0;
         bool isShared = false;                              ///< It goes on with what the profile had in memory,
         bool isForgotten = false;                           ///< and that was to be forgotten.
+        bool isBesideLate = false;                          ///< A page came meanwhile that nobody wanted any more. What Edge says then may be of that one.
         int renewals = 0;                                   ///< How many had such a session before this one.
     };
     /** Edge makes it, and nobody can take that back. */
@@ -209,6 +231,22 @@ private:
         const void* keptFrom = nullptr;                     ///< and in which browser.
         std::optional<qint64> gaveAt;                       ///< When session cookies were last put back beside other pages.
         quint64 signIn = 0;
+
+        // What the store does with it. Nothing, without one:
+        std::optional<Task> task;
+        bool isHere = false;                                ///< It has come back, and was not put away since.
+        bool isInTheClear = false;                          ///< It is worth putting away.
+        std::optional<qint64> putAwayAt;                    ///< While nobody has it.
+        bool isResting = false;                             ///< Somebody will look at that.
+        quint64 away = 0;                                   ///< How often it was put away. For the next three, which are about the folder since.
+        bool isProved = false;                              ///< Our cookie was still there when it had come back.
+        bool isMarked = false;                              ///< It has got one, so it has what is new.
+        bool willSettle = false;
+        int goBacks = 0;                                    ///< Once is enough, and a few tries for that.
+        qint64 waited = 0;                                  ///< What the one before it has cost whoever waits.
+        bool isToForget = false;                            ///< That did not work, and it may not come back.
+        quint64 forgotten = 0;                              ///< Wishes up to this one were made before it was forgotten.
+        StoreResult trouble;
     };
 
     void later(int ms, std::function<void()> then) const;
@@ -224,6 +262,7 @@ private:
     void created(const QString& name, const void* browser, quint64 step, long result, const std::shared_ptr<KeptPage>& page);
     void fail(const QString& name, quint64 askedFor, long result);
     void refuse(const QString& name);
+    void refuseAll(const QString& name, long result);
     void knock(const QString& name);
     void knocked(const QString& name, quint64 knock, std::optional<bool> found);
     void beginAgain(const QString& name, int pauseMs);
@@ -247,6 +286,13 @@ private:
     std::optional<const void*> browserOf(const QString& name, const KeptPage* page) const;
     void keep(const QString& name, const void* browser, const SessionCookies& cookies);
     void drop(const QString& name);
+
+    bool isBack(const QString& name);
+    void start(const QString& name, Task task);
+    void done(const QString& name, Task task, const StoreResult& result);
+    void proved(const QString& name);
+    void goBack(const QString& name, qint64 until);
+    void rest(const QString& name);
 
     void settle(const QString& name);
     void settleSoon(const QString& name);

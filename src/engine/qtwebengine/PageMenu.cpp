@@ -6,8 +6,8 @@
 
 #include "engine/qtwebengine/LivePage.h"
 
+#include <QApplication>
 #include <QClipboard>
-#include <QGuiApplication>
 #include <QMenu>
 #include <QWebEngineContextMenuRequest>
 #include <QWebEngineHistory>
@@ -41,6 +41,11 @@ void showPageMenu(LivePage& live, const QPoint& globalPosition)
 
     const Request* request = live.view().lastContextMenuRequest();
     if (!request) { return; }
+
+    // A busy page answers late, and then to every right click. There is one menu, the last. If it is another one that has
+    // been opened since, the user is busy with that.
+    for (QMenu* earlier : live.view().findChildren<QMenu*>(QString(), Qt::FindDirectChildrenOnly)) { earlier->close(); }
+    if (QApplication::activePopupWidget()) { return; }
 
     auto* menu = new QMenu(&live.view());
     menu->setAttribute(Qt::WA_DeleteOnClose);

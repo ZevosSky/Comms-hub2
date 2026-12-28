@@ -797,7 +797,7 @@ private slots:
                                    "<script>b.src = URL.createObjectURL(new Blob([\"<script>parent.postMessage(1,'*')</\" + \"script>\"], { type: 'text/html' }))</script>");
         const Shown view(makeView());
         LOAD(view, m_site->url(u"/frames"_s));
-        EXPECT_TITLE(view, u"3"_s);
+        EXPECT_TITLE(view, u"menu 3"_s);
     }
 
     void otherSchemesGoToTheApp()
@@ -2907,6 +2907,39 @@ private slots:
         QCOMPARE(labels(), (QStringList { u"Back"_s, u"Forward"_s, u"Reload"_s, u"Open page in browser"_s, u"Inspect"_s }));
         view.reset(); // The page goes while its menu is open.
         QTRY_VERIFY(!menu());
+    }
+
+    void aBusyPageOpensOneMenu()
+    {
+        m_site->page(u"/busy"_s, "<title>0</title><body>x<script>addEventListener('mousedown', () => { const since = Date.now(); while (Date.now() - since < 300) {} });"
+                                 "let menus = 0; addEventListener('contextmenu', () => { document.title = 'menu ' + ++menus; })</script>" + InputProbe);
+        const Shown view(makeView());
+        LOAD(view, m_site->url(u"/busy"_s));
+        QVERIFY(acceptsInput(*view.view));
+        const auto menus = [&]
+        {
+            QList<QMenu*> found = view.view->widget()->findChildren<QMenu*>();
+            found.removeIf([](const QMenu* one) { return !one->isVisible(); });
+            return found;
+        };
+        for (int i = 0; i < 2; ++i) { QTest::mouseClick(inputOf(*view.view), Qt::RightButton, {}, QPoint(200, 200)); }
+        EXPECT_TITLE(view, u"menu 2"_s);                    // It has answered both.
+        QTRY_COMPARE(menus().size(), 1);
+        QTest::qWait(300);
+        QCOMPARE(menus().size(), 1);
+        QCOMPARE(QApplication::activePopupWidget(), menus().constFirst());
+        menus().constFirst()->close();
+        QVERIFY(!QApplication::activePopupWidget());
+
+        // The user did not wait and has opened another one meanwhile, the menu of an app say.
+        QMenu other;
+        other.addAction(u"Other"_s);
+        QTest::mouseClick(inputOf(*view.view), Qt::RightButton, {}, QPoint(200, 200));
+        other.popup(QPoint(10, 10));
+        EXPECT_TITLE(view, u"menu 3"_s);
+        QTest::qWait(300);
+        QVERIFY(other.isVisible());
+        QCOMPARE(menus().size(), 0);
     }
 
     void zoomStaysAcrossSites()

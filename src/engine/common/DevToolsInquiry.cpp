@@ -90,6 +90,7 @@ void DevToolsInquiry::query(bool askUnload, int timeoutMs, std::function<void(Gu
     round->state.answered = true;
     round->callback = std::move(callback);
     round->known = m_frameCount();
+    round->begun.start();
     m_rounds.push_back(round);
     askTarget(round, {});
     // Another question may have opened these.
@@ -98,10 +99,26 @@ void DevToolsInquiry::query(bool askUnload, int timeoutMs, std::function<void(Gu
         count(*round, session);
         askTarget(round, session);
     }
-    QTimer::singleShot(std::clamp(timeoutMs, 1, MaxTimeoutMs), this, [this, open = std::weak_ptr<Round>(round)]
+    const int silenceMs = std::clamp(timeoutMs, 1, MaxTimeoutMs);
+    watch(round, silenceMs, silenceMs);
+}
+
+/**
+ * Ends the question when nothing was heard for so long. The way to a frame has several steps, and a page that is only busy
+ * takes its time over each of them.
+ */
+void DevToolsInquiry::watch(const RoundPtr& round, int silenceMs, qint64 ms)
+{
+    QTimer::singleShot(static_cast<int>(ms), this, [this, silenceMs, open = std::weak_ptr<Round>(round)]
     {
         const RoundPtr late = open.lock();
         if (!late) { return; }
+        const qint64 end = std::min<qint64>(late->heardAt + silenceMs, std::max(silenceMs, WebView::MaxAnswerMs));
+        if (const qint64 left = end - late->begun.elapsed(); left > 0)
+        {
+            watch(late, silenceMs, left);
+            return;
+        }
         late->state.answered = false;
         finish(late);
     });
@@ -156,7 +173,9 @@ void DevToolsInquiry::step(const RoundPtr& round, int task, const QString& metho
     const auto reply = [open = std::weak_ptr<Round>(round), task, next = std::move(next)](const QJsonObject* result)
     {
         const RoundPtr current = open.lock();
-        if (current && current->tasks.contains(task)) { next(current, result); }
+        if (!current || !current->tasks.contains(task)) { return; }
+        current->heardAt = current->begun.elapsed();
+        next(current, result);
     };
     if (!m_send(round->tasks.value(task), method, parameters, reply))
     {

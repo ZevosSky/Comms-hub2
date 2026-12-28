@@ -17,6 +17,7 @@
 
 #include "engine/WebView.h"
 
+#include <QElapsedTimer>
 #include <QHash>
 #include <QJsonObject>
 #include <QJsonValue>
@@ -45,7 +46,7 @@ public:
     /** `frameCount`: how many frames the engine itself knows of, without the main one. Fewer found means some were not asked. */
     DevToolsInquiry(Send send, std::function<int()> frameCount, QObject* parent = nullptr);
 
-    /** `callback` runs once, never from inside this call, unless this object goes first. */
+    /** As WebView::queryGuestState(). `callback` never runs from inside this call. */
     void query(bool askUnload, int timeoutMs, std::function<void(GuestState)> callback);
     /** Runs a script in the main frame. `answer` gets its value, or nothing. It may never run, as when the page hangs. */
     void evaluate(const QString& script, std::function<void(const QJsonValue& value)> answer);
@@ -69,11 +70,14 @@ private:
         int lastTask = 0;
         QHash<QString, int> frames;                         ///< How many were found in each session, without the main one.
         int known = 0;                                      ///< To the engine, when the question began.
+        QElapsedTimer begun;
+        qint64 heardAt = 0;                                 ///< When the last reply came, whatever it said.
     };
     using RoundPtr = std::shared_ptr<Round>;
     using Next = std::function<void(const RoundPtr& round, const QJsonObject* result)>;
 
     static bool count(Round& round, const QString& session);
+    void watch(const RoundPtr& round, int silenceMs, qint64 ms);
     int begin(Round& round, const QString& session);
     void step(const RoundPtr& round, int task, const QString& method, const QJsonObject& parameters, Next next);
     void end(const RoundPtr& round, int task, bool answered);

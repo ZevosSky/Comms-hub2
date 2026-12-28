@@ -963,19 +963,22 @@ void TestSignIn::aLostBrowserLeavesNothingBehind()
 
 void TestSignIn::sessionsOutlastALostBrowser_data()
 {
-    QTest::addColumn<bool>("isNew");
-    QTest::newRow("a sign-in") << true;
-    QTest::newRow("a change") << false;
+    QTest::addColumn<std::function<void(ProfileKeeper&)>>("act");
+    QTest::addColumn<int>("ms");
+    QTest::newRow("a sign-in") << std::function([](ProfileKeeper& keeper) { keeper.signInLeft(Fixture::Name); }) << ProfileKeeper::SignedInMs;
+    QTest::newRow("before standby") << std::function([](ProfileKeeper& keeper) { keeper.writeAll([] {}); }) << 0;
+    QTest::newRow("in between") << std::function([](ProfileKeeper&) {}) << ProfileKeeper::CopyMs;
 }
 
 void TestSignIn::sessionsOutlastALostBrowser()
 {
-    QFETCH(bool, isNew);
+    QFETCH(std::function<void(ProfileKeeper&)>, act);
+    QFETCH(int, ms);
     Fixture test;
     const quint64 id = test.awake();
     test.edge.stores[Fixture::Name].session = { cookie(u"host"_s) };
-    if (isNew) { test.keeper->signInLeft(Fixture::Name); }
-    test.edge.run(isNew ? ProfileKeeper::SignedInMs + 100 : ProfileKeeper::CopyMs + 100);
+    act(*test.keeper);
+    test.edge.run(ms + 100);
     test.keeper->lost(&Fixture::First);
     test.keeper->close(id, End::Lost);
     test.edge.run(5000);
@@ -1406,6 +1409,12 @@ void TestSignIn::holdsInTheseCasesToo_data()
     add("a page is made in the place of a late one",
         { { Open, 1, 0, 100 }, { PagesTake, 1, -1, 0 }, { Open, 0, 0, 0 }, { Erase, 0, 3'000, 0 }, { Open, 0, 0, 4'160 },
           { PagesTake, 0, 170, 16'357 }, { Open, 2, 0, 0 }, { Leave, 0, 0, 0 } });
+    add("a forgotten page never comes",
+        { { PagesTake, 0, -1, 0 }, { Open, 0, 0, 0 }, { Open, 1, 0, 0 }, { PagesTake, 0, 170, 0 }, { Forget, 0, 0, 0 }, { Leave, 0, 0, 0 },
+          { Open, 0, 0, 18'736 }, { Leave, 1, 0, 0 }, { Open, 1, 0, 0 }, { Leave, 0, 0, 0 } });
+    add("erased, and Edge does not tell of our cookie",
+        { { ScannerIsFirst, 0, 200, 0 }, { Open, 0, 0, 100 }, { Leave, 0, 0, 0 }, { PagesTake, 1, 12'000, 0 }, { Open, 0, 0, 5'000 },
+          { Erase, 0, 3'000, 0 }, { AnswersAre, 2, 0, 10'000 }, { FileIsFree, 1, 4'150, 0 } });
 }
 
 void TestSignIn::holdsInTheseCasesToo()

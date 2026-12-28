@@ -937,6 +937,8 @@ private:
                     profile.isMarkKnown = page.life->isMarkKnown = false;
                     profile.mayBeExpected = true;
                 }
+                // Then it may be known all the time, and nobody has to confirm it again.
+                if (found == true && profile.mayBeExpected) { page.life->maySayNo = true; }
             }
             const bool wasConfirming = std::exchange(m_isConfirming, found == true);
             answer(found);

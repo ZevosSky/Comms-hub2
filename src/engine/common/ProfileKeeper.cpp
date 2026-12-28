@@ -196,7 +196,8 @@ void ProfileKeeper::forget(const QString& profile)
     m_vault.drop(profile);
     Profile& known = m_profiles[profile];
     for (Page& page : known.pages) { page.isForgotten = true; }
-    for (auto& [step, asked] : known.asked) { asked.isForgotten = asked.isForgotten || hasPage(profile, asked.browser); }
+    // Also when the page is gone that it was asked for beside: Edge may have kept the profile for it.
+    for (auto& [step, asked] : known.asked) { asked.isForgotten = true; }
     if (std::optional<Opening>& opening = known.opening; opening && opening->page)
     {
         opening->isForgotten = opening->isForgotten || opening->isShared || opening->stage == Stage::Restoring;
@@ -446,11 +447,12 @@ void ProfileKeeper::knocked(const QString& name, quint64 knock, std::optional<bo
     std::optional<Opening>& opening = m_profiles[name].opening;
     if (!opening || opening->knock != knock) { return; }
     const bool isInTime = opening->stage == Stage::Knocking;
+    if (!found && !isInTime) { return; }
     HUB_NOTE(name) << "mark" << (!found ? "not told" : *found ? "found" : "missing") << (isInTime ? "" : "after all");
     opening->waited += m_world.now() - std::exchange(opening->knockedAt, m_world.now());
-    if (!found.has_value())
+    if (!found)
     {
-        if (isInTime) { restore(name); }
+        restore(name);
         return;
     }
     opening->knock = 0;
@@ -477,6 +479,7 @@ void ProfileKeeper::beginAgain(const QString& name, int pauseMs)
     profile.notBefore = m_world.now() + pauseMs;
     opening.stage = Stage::Gate;
     opening.waitedHere = 0;
+    opening.knock = 0;
     nextStep(opening);
     std::exchange(opening.page, nullptr)->close();
     serve(name);
@@ -588,7 +591,7 @@ void ProfileKeeper::ready(const QString& name)
     profile.wishes.pop_front();
     HUB_NOTE(name) << "handed to" << first.id;
     Page page { .id = first.id, .page = opened.page, .browser = opened.browser, .purpose = first.wish.purpose, .madeAt = opened.madeAt };
-    page.isForgotten = opened.isForgotten && isShared;
+    page.isForgotten = opened.isForgotten && std::ranges::any_of(profile.pages, [&](const Page& one) { return one.isForgotten && one.browser == opened.browser; });
     profile.pages.push_back(std::move(page));
     if (first.wish.purpose == Purpose::Page)
     {
@@ -714,6 +717,7 @@ void ProfileKeeper::writeAll(std::function<void()> done)
     {
         ++round->missing;
         write(name, oneLess);
+        copy(name);                                         // The browser may not outlast the standby.
     }
     const qint64 now = m_world.now();
     const bool isTooSlow = m_slowSince && now - *m_slowSince < WriteAgainMs;

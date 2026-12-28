@@ -136,7 +136,7 @@ public:
     void lost(const void* browser);                         ///< Its process has ended, and every page with it.
     void letCrashedGo();                                    ///< They no longer wait for a successor.
 
-    /** Edge takes up to half a minute to write new cookies. This has every open profile write now. `done` runs once. */
+    /** Edge takes up to half a minute to write new cookies. This has every open profile write now, and copies. `done` runs once. */
     void writeAll(std::function<void()> done);
     void signInLeft(const QString& profile);                ///< A page has left a sign-in page: written and copied once, a little later.
 

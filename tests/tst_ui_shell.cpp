@@ -1174,6 +1174,24 @@ private slots:
         one.move(100, 200);
         QTRY_VERIFY(!one.underMouse());
 
+        // It goes to a window that lies over this one, and what it was on goes away because of that. What is behind has never had it.
+        two.move(100, 50);
+        QTRY_VERIFY(two.underMouse());
+        struct Arrow : QPushButton
+        {
+            using QPushButton::QPushButton;
+            void leaveEvent(QEvent*) override { hide(); }
+        } arrow(&window);
+        arrow.setGeometry(100, 50, 100, 60);
+        arrow.show();
+        QTRY_VERIFY(arrow.underMouse());
+        QEvent gone(QEvent::Leave);
+        QCoreApplication::sendEvent(window.windowHandle(), &gone);
+        QVERIFY(arrow.isHidden());
+        QTRY_VERIFY(!two.underMouse() && !window.underMouse());
+        QTest::mouseMove(window.windowHandle(), place + QPoint(1, 0));
+        two.move(100, 150);
+
         // Where the pointer is not in the window, nothing is told anything.
         QEvent leave(QEvent::Leave);
         QCoreApplication::sendEvent(window.windowHandle(), &leave);

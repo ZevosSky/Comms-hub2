@@ -67,7 +67,13 @@ public:
     bool eventFilter(QObject* watched, QEvent* event) override
     {
         if (!watched->isWindowType()) { return false; }
-        if (event->type() == QEvent::MouseButtonPress) { m_holds = true; }
+        if (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::MouseButtonRelease || event->type() == QEvent::MouseMove)
+        {
+            // By what arrives, in its order. A release may have been lost with its window; then the next movement says so.
+            const bool holds = static_cast<QMouseEvent*>(event)->buttons() != Qt::NoButton;
+            if (holds) { m_holds = true; }
+            else if (m_holds) { QMetaObject::invokeMethod(this, &Desk::letGo, Qt::QueuedConnection); }
+        }
         if (m_holds && (event->type() == QEvent::Enter || event->type() == QEvent::Leave)) { return m_hasMissed = true; }
         if (event->type() == QEvent::MouseMove && !m_agrees && static_cast<QMouseEvent*>(event)->source() == Qt::MouseEventSynthesizedByQt)
         {
@@ -125,9 +131,7 @@ public:
             }
         }
         if (window) { mouse(*window, one, down ? QEvent::MouseButtonPress : QEvent::MouseButtonRelease); }
-        if (m_buttons != Qt::NoButton) { return; }
-        m_pressed = nullptr;
-        QTimer::singleShot(0, this, &Desk::letGo);          // After the release, which waits in Qt's queue.
+        if (m_buttons == Qt::NoButton) { m_pressed = nullptr; }
     }
 
     void wheel(int notches, bool sideways)

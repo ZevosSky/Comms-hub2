@@ -26,9 +26,17 @@ bool PointerCare::eventFilter(QObject* watched, QEvent* event)
         if (event->isSinglePointEvent()) { m_place = static_cast<QSinglePointEvent*>(event)->globalPosition().toPoint(); }
         return false;
     }
-    if (event->type() == QEvent::Show && !event->spontaneous())
+    if ((event->type() == QEvent::Show && !event->spontaneous()) || event->type() == QEvent::Leave)
     {
-        if (auto* const widget = qobject_cast<QWidget*>(watched); widget && widget->isWindow()) { forget(*widget); }
+        if (auto* const widget = qobject_cast<QWidget*>(watched); widget && widget->isWindow())
+        {
+            forget(*widget);
+            if (event->type() == QEvent::Show && widget->underMouse())
+            {
+                QEvent leave(QEvent::Leave);
+                QCoreApplication::sendEvent(widget, &leave);
+            }
+        }
     }
     switch (event->type())
     {
@@ -48,14 +56,17 @@ bool PointerCare::eventFilter(QObject* watched, QEvent* event)
     return false;
 }
 
-/** Not every system says that the pointer has left a window that went away, and what it was on would still look so. */
+/**
+ * What is in a window that the pointer has left still looks as if it were there in two cases. Not every system says so when the
+ * window went away. And what hides because the pointer leaves it makes Qt look for what is behind it, which gets the pointer then.
+ */
 void PointerCare::forget(QWidget& window)
 {
-    QList<QWidget*> all = window.findChildren<QWidget*>();
-    all.append(&window);
-    all.removeIf([&window](const QWidget* one) { return one->window() != &window || !one->underMouse(); });
-    for (QWidget* const one : std::as_const(all))
+    QList<QPointer<QWidget>> all;
+    for (QWidget* const one : window.findChildren<QWidget*>()) { if (one->window() == &window && one->underMouse()) { all.append(one); } }
+    for (const QPointer<QWidget>& one : std::as_const(all))
     {
+        if (!one) { continue; }
         QEvent leave(QEvent::Leave);
         QCoreApplication::sendEvent(one, &leave);
     }

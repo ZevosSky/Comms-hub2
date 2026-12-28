@@ -228,6 +228,14 @@ try {
     Start-Hub
     Say (Wait-Prepared '90.0.4') 'it is there, because it does answer'
     Stop-Hub
+    # Nobody can replace the state now, as with a full disk. A try that is not counted could go wrong for ever.
+    $inUse = [IO.File]::Open("$root\state.txt", 'Open', 'Read', 'Read')
+    try {
+        Start-Hub
+        Say (Wait-Until { (Get-Running) -eq '90.0.3' } 30) 'a start that cannot be counted is the old version'
+        Stop-Hub
+    } finally { $inUse.Dispose() }
+    Say (Test-State 'tries 0') 'and does not count'
     foreach ($attempt in 1, 2) {
         $p = Start-Process "$root\comms-hub.exe" -PassThru
         $null = $p.Handle

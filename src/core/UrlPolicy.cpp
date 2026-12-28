@@ -288,10 +288,13 @@ bool isLanding(const QUrl& address, const Service& service)
 
 bool isOwned(const QUrl& url, const Service& service, const QUrl& landing)
 {
+    const catalog::App* const app = service.builtIn ? nullptr : catalog::forAddress(service.url);
+    // What is owned gets the camera without a question, and beside the mail there are other things on these sites: strangers'
+    // files and forms.
+    if (app && app->onlyNamed) { return catalog::isHome(url, *app); }
     if (sameSite(url, service.url)) { return true; }
-    // On "cloud.microsoft" there is more than one product, strangers' forms among them. So an app of the user's own has only
-    // the very places its row names.
-    const bool exact = !service.builtIn && catalog::forAddress(service.url);
+    // On "cloud.microsoft" there is more than one product, so beside its own site it has only the very places its row names.
+    const bool exact = app != nullptr;
     const auto isThere = [&, origin = originOf(url)](const QUrl& place)
     {
         return exact ? !origin.isEmpty() && origin == originOf(place) : sameSite(url, place);

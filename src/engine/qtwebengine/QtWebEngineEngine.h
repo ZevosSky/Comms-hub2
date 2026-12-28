@@ -59,6 +59,7 @@ private:
     QSet<QString> m_seen;                         ///< Ids used since the start. Bounded by the number of apps.
     std::map<QString, std::vector<Done>> m_removals; ///< By id: data to delete once the profile is gone.
     std::map<QString, std::vector<Done>> m_removing; ///< By folder: being deleted right now.
+    QSet<QString> m_removed;                      ///< Ids whose data has been deleted since the start, and that nobody has used again.
     QTimer m_trim;                                ///< Runs for a moment after a page has gone.
     QThreadPool m_disk;                           ///< Deletes folders. Its destructor waits for the running job.
 };

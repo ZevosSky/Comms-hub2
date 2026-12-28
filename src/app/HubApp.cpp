@@ -635,11 +635,7 @@ void HubApp::onServiceState(const QString& id)
 {
     const ServiceState state = m_manager->state(id);
     // What the last page counted is not known any more. Alerts did arrive, so they stay.
-    if (const auto known = m_attention.find(id); state.signedOut && known != m_attention.end() && known->unreadInTitle > 0)
-    {
-        known->unreadInTitle = 0;
-        updateAttention();
-    }
+    if (state.signedOut) { setUnread(id, 0); }
     if (m_sleepAsked.contains(id))
     {
         // Only what can end "Sleep now" is an outcome. A refusal comes by itself, see onSleepRefused().

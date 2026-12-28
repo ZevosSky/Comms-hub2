@@ -19,11 +19,19 @@ namespace hub::catalog
 {
 
 /** A place on the web. `path`: empty = any, "/" = the start page only, else whole segments from the front ("/login"
- *  covers "/login/x", not "/login-help"). A first segment "*" stands for any one, such as a language ("en-us"). */
+ *  covers "/login/x", not "/login-help"). A first segment "*" stands for any one, such as a language ("en-us"). With "="
+ *  in front it is this path and nothing below it. */
 struct Place
 {
     QLatin1StringView host {};
     QLatin1StringView path {};
+};
+
+/** What stands behind the "@" of the provider's mail addresses. Only the search asks. */
+struct Mailbox
+{
+    QLatin1StringView domain {};
+    QLatin1StringView front {};            ///< Where those begin. Empty: at the app's address.
 };
 
 /** How an app's title says what is unread. See Badges.cpp for each. */
@@ -46,8 +54,10 @@ struct App
     std::span<const QLatin1StringView> sisters {}; ///< Exact https origins that are the same product.
     std::span<const QLatin1StringView> windows {}; ///< Exact https origins whose new windows stay in the program.
     std::span<const Place> signIn {};      ///< Shown when nobody is signed in.
-    std::span<const QStringView> words {}; ///< The search finds these too: "hotmail", and mail domains "hotmail.com".
+    std::span<const QStringView> words {}; ///< The search finds these too, such as an older name: "hotmail".
+    std::span<const Mailbox> mailboxes {};
     Title title = Title::AsBefore;
+    bool onlyNamed = false;                ///< Its site holds other things, too: only the hosts named here are its own.
     bool wakesAtHome = false;              ///< Inner addresses expire: a new page opens at the app's own address.
     bool offered = false;                  ///< In the resting list. The table's order is the list's order.
 };
@@ -62,7 +72,7 @@ bool isChoice(const App& app);             ///< Whether its picture is one of th
  *  decides which is shown. So no name gets into the settings that an older version drops. */
 QString iconOf(const App& app);
 
-/** Where an app begins that is added with this address: there, or at the front page where inner addresses expire. */
+/** Where an app with this address begins: there, or at the front page where inner addresses expire. */
 QUrl homeOf(const QUrl& typed);
 
 /** https, the usual port, no user name, and one of `places`. */

@@ -90,7 +90,33 @@ private slots:
                     QVERIFY(origin.startsWith("https://"_L1));
                 }
             }
-            for (const QStringView word : app.words) { QCOMPARE(word.toString(), word.toString().trimmed().toLower()); }
+            for (const QStringView word : app.words) { QCOMPARE(word.toString(), word.toString().trimmed().toLower()); QVERIFY(!word.contains(u'.')); }
+        }
+    }
+
+    /** Each belongs to one provider, and what it leads to is that provider's page. */
+    void mailboxesLeadHome()
+    {
+        QStringList domains;
+        for (const catalog::App& app : catalog::all())
+        {
+            for (const catalog::Mailbox& mailbox : app.mailboxes)
+            {
+                QVERIFY2(app.offered && mailbox.domain.contains(u'.') && !domains.contains(mailbox.domain), mailbox.domain.data());
+                QCOMPARE(QUrl("https://"_L1 + mailbox.domain).host(QUrl::FullyEncoded), QString(mailbox.domain));
+                QVERIFY(mailbox.front.isEmpty() || catalog::forAddress(QUrl(QString(mailbox.front))) == &app);
+                domains.append(mailbox.domain);
+            }
+        }
+        QVERIFY(!domains.contains(u"yahoo.co.jp"_s));       // Another company's.
+    }
+
+    /** Beside each of these there are other things on the same site. */
+    void theNewOnesOwnOnlyWhatTheyName()
+    {
+        for (const catalog::App& app : catalog::all())
+        {
+            QCOMPARE(app.onlyNamed, app.offered && !catalog::isChoice(app));
         }
     }
 
@@ -142,6 +168,9 @@ private slots:
         row("https://gmx.net", "gmx");
         row("https://www.gmx.com/", "gmx");
         row("https://web.de/", "webde");
+        row("https://bap.navigator.gmx.net/mail?sid=1", "gmx");
+        row("https://bap.navigator.web.de/mail?sid=1", "webde");
+        row("https://x.navigator.gmx.net/", "none");
         row("https://app.fastmail.com/mail/Inbox/?u=1", "fastmail");
         row("https://www.facebook.com/messages/t/1", "messenger");
         row("https://teams.live.com/v2/", "teams");
@@ -188,6 +217,7 @@ private slots:
     {
         const catalog::Place start[] { { "a.example"_L1, "/"_L1 } };
         const catalog::Place folder[] { { "a.example"_L1, "/login"_L1 } };
+        const catalog::Place exact[] { { "a.example"_L1, "=/mail"_L1 } };
         const catalog::Place language[] { { "a.example"_L1, "/*/mail/plans"_L1 } };
         struct Case { std::span<const catalog::Place> places; const char* address; bool there; };
         const Case cases[] {
@@ -196,6 +226,9 @@ private slots:
             { folder, "https://a.example/login", true }, { folder, "https://a.example/login/", true }, { folder, "https://a.example/login/x?y", true },
             { folder, "https://a.example/login-help", false }, { folder, "https://a.example/LOGIN", false }, { folder, "https://a.example/x/login", false },
             { folder, "https://a.example/", false }, { folder, "https://b.example/login", false }, { folder, "https://a.example/?/login", false },
+            { exact, "https://a.example/mail", true }, { exact, "https://a.example/mail/", true }, { exact, "https://a.example/mail?x", true },
+            { exact, "https://a.example/mail/x", false }, { exact, "https://a.example/mail//", false }, { exact, "https://a.example/mails", false },
+            { exact, "https://a.example/", false }, { exact, "https://a.example/u/0/mail", false },
             { language, "https://a.example/en-us/mail/plans", true }, { language, "https://a.example/de/mail/plans/x", true },
             { language, "https://a.example/mail/plans", false }, { language, "https://a.example//mail/plans", false },
             { language, "https://a.example/en-us/x/mail/plans", false }, { language, "https://a.example/en-us/mail/plans-old", false },

@@ -28,6 +28,7 @@
 #include <QScreen>
 
 #include <algorithm>
+#include <memory>
 #include <utility>
 
 using namespace Qt::StringLiterals;
@@ -106,24 +107,27 @@ bool HubApp::isDownloading(const QString& serviceId) const
 void HubApp::onViewCreated(const QString& id, WebView* view)
 {
     // Slots of a view end with it: `view` is the sender and this object the context.
-    connect(view, &WebView::titleChanged, this, [this, id, view](const QString& title)
+    connect(view, &WebView::titleChanged, this, [this, id, view](const QString& title) { readTitle(id, *view, title); });
+    // A page that signs somebody in may write its title first and take the address that belongs to it after that. While a page
+    // loads, the title can still be the last one's.
+    const auto loading = std::make_shared<bool>(true);
+    connect(view, &WebView::loadingChanged, this, [this, id, view, loading](bool now)
     {
-        const Service* owner = service(id);
-        if (!owner) { return; }
-        // A provider's rule reads that provider's titles only: not those of a company's sign-in page on the way there.
-        const catalog::App* const app = owner->builtIn ? nullptr : catalog::forAddress(owner->url);
-        const bool elsewhere = app && !catalog::isHome(view->url(), *app);
-        // A sign-in page counts nothing.
-        const std::optional<int> count = !elsewhere && !m_manager->state(id).signedOut ? badges::parseTitle(title, *owner) : std::nullopt;
-        // No count in this title (a thread, a flashing "X messaged you"): keep the last one.
-        if (!count || m_attention.value(id).unreadInTitle == *count) { return; }
-        m_attention[id].unreadInTitle = *count;
-        updateAttention();
+        *loading = now;
+        if (!now) { readTitle(id, *view, view->title()); }
     });
+    connect(view, &WebView::urlChanged, this, [this, id, view, loading] { if (!*loading) { readTitle(id, *view, view->title()); } });
     connect(view, &WebView::zoomChanged, this, [this, id](double factor) { setZoom(id, factor); });
     followFullScreen(*view);
     connect(view, &WebView::urlChanged, this, &HubApp::scheduleRender);
-    connect(view, &WebView::navigationCommitted, this, [this, id]() { m_refused.remove(id); });
+    connect(view, &WebView::navigationCommitted, this, [this, id](const QUrl& address)
+    {
+        m_refused.remove(id);
+        // Away from the mailbox, on a page about cookies or a company's sign-in, nobody knows what is unread.
+        const Service* owner = service(id);
+        const catalog::App* const app = owner ? catalog::forAddress(owner->url) : nullptr;
+        if (app && !catalog::isHome(address, *app)) { setUnread(id, 0); }
+    });
     connect(view, &WebView::findResult, this, [this, view](int active, int total)
     {
         if (view == m_manager->activeView() && host()) { host()->setFindResult(active, total); }
@@ -131,15 +135,30 @@ void HubApp::onViewCreated(const QString& id, WebView* view)
     if (const Service* owner = service(id); owner && !owner->badgeFromTitle) { m_attention[id].unreadInTitle = 0; }
 }
 
+void HubApp::readTitle(const QString& id, const WebView& view, const QString& title)
+{
+    const Service* owner = service(id);
+    // A sign-in page counts nothing.
+    if (!owner || url::isSignInPage(view.url(), *owner)) { return; }
+    // A provider's rule reads that provider's titles only: not those of a company's sign-in page on the way there.
+    const catalog::App* const app = owner->builtIn ? nullptr : catalog::forAddress(owner->url);
+    if (app && !catalog::isHome(view.url(), *app)) { return; }
+    // No count in this title (a thread, a flashing "X messaged you"): keep the last one.
+    if (const std::optional<int> count = badges::parseTitle(title, *owner)) { setUnread(id, *count); }
+}
+
+void HubApp::setUnread(const QString& id, int count)
+{
+    if (m_attention.value(id).unreadInTitle == count) { return; }
+    m_attention[id].unreadInTitle = count;
+    updateAttention();
+}
+
 void HubApp::onViewClosing(const QString& id, WebView* view)
 {
     if (PageHost* page = host(); page && view->widget() && view->widget()->parentWidget()) { page->showPage(nullptr); }
     // The page takes its count with it; alerts nobody has looked at stay.
-    if (const auto known = m_attention.find(id); known != m_attention.end() && known->unreadInTitle > 0)
-    {
-        known->unreadInTitle = 0;
-        updateAttention();
-    }
+    setUnread(id, 0);
     m_refused.remove(id);
     // Its pop-outs lose their opener. Queued because the manager is in the middle of its own work.
     QMetaObject::invokeMethod(this, [this, id]() { closePopups(id); }, Qt::QueuedConnection);

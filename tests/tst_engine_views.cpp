@@ -1012,6 +1012,31 @@ private slots:
         QTRY_VERIFY(!QFileInfo::exists(m_folder->filePath(u"profiles/.trash"_s)));
     }
 
+    void whatIsWrittenLongAfterwardsGoesToo()
+    {
+        // As Chromium's cache does now and then: seconds after the data has been deleted, the folder is there again.
+        const QString id = u"doomed-late-write"_s;
+        const QString used = u"gmail"_s;
+        for (const QString& each : { id, used })
+        {
+            bool done = false;
+            {
+                const Shown view(makeView(each));
+                LOAD(view, m_site->url(u"/hello"_s));
+                m_engine->deleteProfileData(each, [&](bool) { done = true; });
+            }
+            QTRY_VERIFY(done);
+        }
+        QVERIFY(QDir().mkpath(folderOf(id) + u"/cache/index-dir"_s));
+        QVERIFY(makeView(used));                            // Somebody has signed in there again.
+        m_engine->releaseProfile(used);
+        QTRY_COMPARE(liveProfiles(), 0);
+        m_engine.reset();
+        QVERIFY(startEngine());
+        QVERIFY(!QFileInfo::exists(folderOf(id)));
+        QVERIFY(QFileInfo::exists(folderOf(used)));
+    }
+
     void aClearedAppStartsAnew()
     {
         // "Sign out and clear data": the app stays, and opens again as soon as the engine is done.

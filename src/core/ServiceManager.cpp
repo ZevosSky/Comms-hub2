@@ -167,6 +167,9 @@ struct ServiceManager::Private
         return entry && entry->view && entry->failure == Entry::Failure::None ? entry : nullptr;
     }
 
+    /** Not always the address in the settings: somebody may have saved one from inside such a session. */
+    static QUrl homeOf(const Entry& entry) { return catalog::homeOf(entry.service.url); }
+
     /** A signed-out page has no messages to wait for, so pinning it would only cost memory. */
     static bool pinned(const Entry& entry) { return entry.service.keepAlive && !entry.signedOutAt; }
 
@@ -364,7 +367,7 @@ struct ServiceManager::Private
         clearFailure(entry);
         // The addresses inside some apps hold the number of a session that may be over by now.
         const catalog::App* const app = catalog::rowOf(entry.service);
-        if (!url::isWeb(entry.lastUrl) || (app && app->wakesAtHome)) { entry.lastUrl = entry.service.url; }
+        if (!url::isWeb(entry.lastUrl) || (app && app->wakesAtHome)) { entry.lastUrl = homeOf(entry); }
         if (!url::isWeb(entry.lastUrl))
         {
             fail(entry, Entry::Failure::Load, u"The address must start with https:// or http://."_s);
@@ -436,7 +439,7 @@ struct ServiceManager::Private
         if (manual)
         {
             // What would be lost stops "Sleep now", and so does a window opened meanwhile. A hung page cannot object.
-            forgetAnswers(entry);
+            // One that has gone silent since it spoke of a draft holds it still.
             if (heard) { believe(entry, guest); }
             const Protection lost = holds(entry);
             const Protection why = lost != Protection::None ? lost : entry.popups > 0 && !forced ? Protection::Popup : Protection::None;
@@ -461,7 +464,8 @@ struct ServiceManager::Private
         }
         if (!heard)
         {
-            if (entry.unanswered) { putToSleep(entry, false); return; }
+            // What it said last still holds, however long it has been silent. Reload is the way out.
+            if (entry.unanswered && holds(entry) == Protection::None) { putToSleep(entry, false); return; }
             entry.unanswered = true;
             entry.askedAt = now;
             schedule(entry);
@@ -748,7 +752,7 @@ struct ServiceManager::Private
         entry->inactiveSince = clock();
         entry->zoomDue = true;
         entry->navigation = Entry::Navigation::Load;
-        entry->landingOpen = entry->lastUrl == entry->service.url;
+        entry->landingOpen = entry->lastUrl == homeOf(*entry);
         listenTo(*entry);
         schedule(*entry);
         emit q->viewCreated(service.id, entry->view.get());
@@ -1005,7 +1009,7 @@ void ServiceManager::goHome()
     Entry* const entry = d->find(d->activeId);
     if (!entry || !url::isWeb(entry->service.url)) { return; }
     d->clearFailure(*entry);
-    entry->lastUrl = entry->service.url;
+    entry->lastUrl = Private::homeOf(*entry);
     if (entry->view) { entry->navigation = Entry::Navigation::Load; }
     else { d->ensure(*entry); }
     d->settle();

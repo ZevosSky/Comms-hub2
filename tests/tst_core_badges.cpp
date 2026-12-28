@@ -207,6 +207,7 @@ void CoreBadgesTest::mailProviders_data()
         { u"(9) Inbox | a | b | Proton Mail"_s, Nothing },                 // Nobody knows such a title.
         { u"(3) Inbox | name@example.com | Proton Mail Bridge"_s, Nothing },
         { u"(3) Inbox"_s, Nothing },
+        { u"(9) Primary | name@example.com | Proton Mail"_s, Nothing },    // Gmail's word.
     });
     rows("https://app.fastmail.com/mail/Inbox/", {
         { u"(3) Inbox – Fastmail"_s, 3 },
@@ -215,6 +216,14 @@ void CoreBadgesTest::mailProviders_data()
         { u"Inbox — Fastmail"_s, 0 },
         { u"(9) Archive – Fastmail"_s, Nothing },
         { u"(3) Inbox zero tips – Fastmail"_s, Nothing },
+        { u"(3) Inbox – name@example.com – Fastmail"_s, 3 },
+        { u"(5) Inbox – zero tips"_s, Nothing },                          // Subjects.
+        { u"(5) Inbox – zero tips – Fastmail"_s, Nothing },
+        { u"(5) Inbox - about Fastmail"_s, Nothing },
+        { u"(2026) Inbox - annual report"_s, Nothing },
+        { u"(5) Primary - why it matters"_s, Nothing },
+        { u"(9) Primary"_s, Nothing },
+        { u"(5) Inbox – a – b – Fastmail"_s, Nothing },
         { u"Fastmail"_s, Nothing },
     });
     for (const char* quiet : { "https://outlook.live.com/mail/0/", "https://outlook.office.com/mail/", "https://outlook.cloud.microsoft/mail/",
@@ -222,7 +231,7 @@ void CoreBadgesTest::mailProviders_data()
     {
         rows(quiet, { { u"(3) anything"_s, Nothing }, { u"Mail - Name - Outlook"_s, Nothing }, { u"Inbox (3) | Mail"_s, Nothing } });
     }
-    rows("https://mail.google.com/mail/", { { u"Inbox (3) - name@example.com - Gmail"_s, 3 } });
+    rows("https://mail.google.com/mail/", { { u"Inbox (3) - name@example.com - Gmail"_s, 3 }, { u"Primary (4) - name@example.com - Gmail"_s, 4 } });
     // Look-alikes are any other site.
     rows("https://mail.yahoo.com.evil.example/", { { u"(16 unread) - name@example.com - Yahoo Mail"_s, 0 } });
 }

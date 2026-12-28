@@ -733,10 +733,21 @@ void LifecycleTest::whatIsHeardBesideAHungFrameCounts()
         QVERIFY(h.a());
         QCOMPARE(h.refusals, QList<Protection> { why });
 
-        // Once nothing is said to be held, it is a hung page like any other: asked twice, then closed.
+        // The frame that holds it hangs as well: what it said last still counts, also for "Sleep now".
         h.a()->guest = GuestState {};
-        h.advance(10 * Minute);
+        for (int round = 1; round <= 10; ++round)
+        {
+            h.advance(10 * Minute);
+            QVERIFY(h.a());
+            QCOMPARE(h.protection(u"a"_s), why);
+        }
+        QVERIFY(h.manager->sleep(u"a"_s));
         QVERIFY(h.a());
+        QCOMPARE(h.refusals, (QList<Protection> { why, why }));
+
+        // Another document holds nothing yet. It is a hung page like any other: asked twice, then closed.
+        h.a()->reportCommit(QUrl(u"https://mail.example.com/next"_s));
+        h.advance(10 * Minute);
         h.advance(10 * Minute);
         QVERIFY(h.asleep(u"a"_s));
     }
@@ -747,11 +758,13 @@ void LifecycleTest::aPageThatRecoversIsNotClosed()
     Background h;
     h.a()->guest = GuestState {};
     h.advance(10 * Minute);
-    h.a()->guest = GuestState { true, true, 0, false };
+    h.a()->guest = GuestState { true, false, 1, false };
     h.advance(10 * Minute);
-    QCOMPARE(h.protection(u"a"_s), Protection::Draft);
+    QCOMPARE(h.protection(u"a"_s), Protection::Capture);
+    h.a()->guest = GuestState { true, false, 0, false };    // The call is over, and a moment later the page is asked again.
+    h.advance(10 * Minute);
     h.a()->guest = GuestState {};
-    h.advance(10 * Minute);
+    h.advance(1 * Minute);
     QVERIFY(h.manager->view(u"a"_s)); // Counting starts again after a real answer.
     h.advance(10 * Minute);
     QVERIFY(h.asleep(u"a"_s));
@@ -1451,6 +1464,21 @@ void LifecycleTest::someAppsWakeAtTheirOwnAddress()
         QVERIFY(h.asleep(u"a"_s));
         h.select(u"a"_s);
         QCOMPARE(h.view(u"a"_s)->loads, QList<QUrl> { wakesAtHome ? home : deep });
+    }
+
+    // One that somebody saved with the number of a session in it. The settings keep it.
+    for (const QString& saved : { u"https://navigator.gmx.net/mail?sid=old"_s, u"https://bap.navigator.gmx.net/mail?sid=old"_s })
+    {
+        Harness h({ makeService(u"a"_s, QUrl(saved)), makeService(u"b"_s) });
+        QCOMPARE(h.view(u"a"_s)->loads, QList<QUrl> { gmx });
+        h.view(u"a"_s)->reportCommit(gmx);
+        QCOMPARE(h.manager->landingUrl(u"a"_s), gmx);
+        h.manager->goHome();
+        QCOMPARE(h.view(u"a"_s)->loads.last(), gmx);
+        h.select(u"b"_s);
+        h.advance(10 * Minute);
+        h.select(u"a"_s);
+        QCOMPARE(h.view(u"a"_s)->loads, QList<QUrl> { gmx });
     }
 }
 
@@ -2538,6 +2566,7 @@ void LifecycleTest::misbehavingPagesNeverLeak()
         page->reportAudible(false);
         page->guest = GuestState {};
         page->reply = FakeWebView::Reply::Later;
+        page->reportCommit(Home);                           // Nothing it said before counts any more.
     }
     for (int minute = 0; minute < 40; ++minute) { h.advance(1 * Minute); }
     QCOMPARE(h.views.live, 0);

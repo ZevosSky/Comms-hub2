@@ -256,6 +256,8 @@ private:
     void onConfigChanged();
     void onViewCreated(const QString& id, WebView* view);
     void onViewClosing(const QString& id, WebView* view);
+    void readTitle(const QString& id, const WebView& view, const QString& title);
+    void setUnread(const QString& id, int count);    ///< What the page counts in its title.
     void onServiceState(const QString& id);
     void onSleepRefused(const QString& id, Protection why);
     void watchSilence(const QString& id);

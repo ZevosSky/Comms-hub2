@@ -163,6 +163,9 @@ private slots:
         QCOMPARE(geometry::roundRegion(size, 0), QRegion(QRect(QPoint(0, 0), size)));
         QVERIFY(!geometry::roundRegion({ 10, 4 }, 12).isEmpty());
         QVERIFY(geometry::roundRegion({}, 12).isEmpty());
+        // A window that has less room than its border.
+        QVERIFY(geometry::roundRegion({ -4, 200 }, 12).isEmpty());
+        QVERIFY(geometry::roundRegion({ 200, -30 }, 12, { .topLeft = true, .topRight = false, .bottomLeft = true, .bottomRight = false }, true).isEmpty());
     }
 
     void dialogsStandAboveTheirWindow()

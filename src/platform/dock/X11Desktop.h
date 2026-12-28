@@ -8,6 +8,8 @@
 #pragma once
 
 #include <QAbstractNativeEventFilter>
+#include <QElapsedTimer>
+#include <QHash>
 #include <QList>
 #include <QObject>
 #include <QPointer>
@@ -37,6 +39,13 @@ public:
     void adopt(QWidget& window);
     /** Looks once more whether a shown window still is what adopt() promised. */
     void proveAgain(QWidget& window);
+    /** Of a dialog that is about to be shown: with GNOME it has to be a dock's window as well, or it could lie above a film. */
+    void adoptDialog(QWidget& dialog);
+    /** Takes a dialog from the screen and brings it back, as it was and without the keyboard. Qt does not notice: a dialog that
+     *  is hidden would give its answer. */
+    void takeAway(QWidget& dialog);
+    void bringBack(QWidget& dialog);
+    void forgetDialog(QWidget& dialog);                     ///< It has closed.
     /** GNOME's window manager keeps docks above windows and below films by itself. There this lifts the dock above a film;
      *  elsewhere isCovered() tells when to hide. */
     void liftAboveFilms(bool on);
@@ -46,14 +55,18 @@ public:
     /** Whether the window may have the keyboard. Window managers hand it on by themselves, for instance when the last other
      *  window of a virtual desktop closes; a window that says no is passed over. */
     void acceptKeys(QWidget& window, bool accept);
+    /** Before a window is shown: no window manager gives it the keyboard for being new. */
+    void comeQuietly(QWidget& window);
     /** The user wants to type there: a click into it (with the time of that event), or a call for the dock (0). */
     void takeKeys(QWidget& window, quint32 time);
+    /** Whether the window manager has yet to deal with a window that was shown. It may not hear a wish before that. */
+    bool isNew(const QWidget& window) const;
 
     /** A window that is shown without the keyboard goes below all others that float. */
     bool putsNewWindowsLowest() const { return m_isI3; }
 
     /** The screens are others now: look again soon. */
-    void screensChanged() { m_soon.start(); }
+    void screensChanged() { lookSoon(); }
 
 signals:
     void changed();                                         ///< A free area or a full-screen window.
@@ -66,7 +79,7 @@ protected:
 private:
     enum Atom { ActiveWindow, ClientsStacking, Workarea, CurrentDesktop, WmCheck, WmName, WmState, WmDesktop, WindowType, Strut, StrutPartial,
                 StateSticky, StateAbove, StateSkipTaskbar, StateSkipPager, StateFullscreen, StateHidden, StateMaxHorz, StateMaxVert,
-                StateAttention, TypeDesktop, TypeDock, Protocols, TakeFocus, AtomCount };
+                StateAttention, TypeDesktop, TypeDock, Protocols, TakeFocus, UserTime, AtomCount };
     enum class Manager { Arrived, Listing, Known };         ///< How far a window manager is that has just taken over.
     enum class Ask { Everything, Above, NotAbove, CalmDown };
     struct Panel
@@ -89,6 +102,7 @@ private:
     explicit X11Desktop(xcb_connection_t* connection);
     bool nativeEventFilter(const QByteArray& type, void* message, qintptr* result) override;
 
+    void lookSoon();
     void look();
     QList<quint32> ownWindows() const;
     QList<Client> clients() const;                          ///< Every window the window manager lists, the lowest first.
@@ -117,7 +131,10 @@ private:
     QList<Panel> m_panels;
     QList<QRect> m_areas;                                   ///< The free area of each screen, where the window manager says so.
     QList<QRect> m_covered;                                 ///< Native rectangles of the screens a full-screen window covers.
+    QSet<quint32> m_quiet;                                  ///< Own windows that came quietly and still wait for their click.
+    QHash<const QWidget*, QList<quint32>> m_away;           ///< The states of the dialogs that takeAway() took. Addresses only.
     QTimer m_soon;                                          ///< One look for a burst of notices.
+    QElapsedTimer m_waiting;                                ///< Since the first of them.
 };
 
 } // namespace hub

@@ -4,6 +4,8 @@
  */
 #include "platform/dock/X11Desktop.h"
 
+#include "core/Geometry.h"
+
 #include <QEvent>
 #include <QGuiApplication>
 #include <QWindow>
@@ -13,6 +15,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <cstring>
 #include <initializer_list>
 #include <utility>
 
@@ -24,6 +27,7 @@ namespace
 
 constexpr quint32 AllDesktops = 0xFFFFFFFF;
 constexpr int GatherMs = 30;
+constexpr int LongestGatherMs = 300;
 constexpr quint32 MaxWords = 4096;                          // Of a property. Any program can write to one.
 constexpr qsizetype MaxClients = 1000;                      // The topmost ones; panels are among them.
 
@@ -44,11 +48,6 @@ QByteArray text(const Property& reply)
     return { static_cast<const char*>(xcb_get_property_value(reply.get())), xcb_get_property_value_length(reply.get()) };
 }
 
-/** Free areas of desktops with several screens are wrong now and then: nothing that leaves less than half a screen is believed. */
-bool isUsable(const QRect& free, const QRect& whole)
-{
-    return free.width() >= whole.width() / 2 && free.height() >= whole.height() / 2;
-}
 
 } // namespace
 
@@ -67,7 +66,8 @@ X11Desktop::X11Desktop(xcb_connection_t* connection) : m_x(connection)
         "_NET_WM_STATE", "_NET_WM_DESKTOP", "_NET_WM_WINDOW_TYPE", "_NET_WM_STRUT", "_NET_WM_STRUT_PARTIAL",
         "_NET_WM_STATE_STICKY", "_NET_WM_STATE_ABOVE", "_NET_WM_STATE_SKIP_TASKBAR", "_NET_WM_STATE_SKIP_PAGER",
         "_NET_WM_STATE_FULLSCREEN", "_NET_WM_STATE_HIDDEN", "_NET_WM_STATE_MAXIMIZED_HORZ", "_NET_WM_STATE_MAXIMIZED_VERT",
-        "_NET_WM_STATE_DEMANDS_ATTENTION", "_NET_WM_WINDOW_TYPE_DESKTOP", "_NET_WM_WINDOW_TYPE_DOCK", "WM_PROTOCOLS", "WM_TAKE_FOCUS" };
+        "_NET_WM_STATE_DEMANDS_ATTENTION", "_NET_WM_WINDOW_TYPE_DESKTOP", "_NET_WM_WINDOW_TYPE_DOCK", "WM_PROTOCOLS", "WM_TAKE_FOCUS",
+        "_NET_WM_USER_TIME" };
     static_assert(std::size(names) == AtomCount);
     xcb_intern_atom_cookie_t asked[AtomCount];
     for (int i = 0; i < AtomCount; ++i) { asked[i] = xcb_intern_atom(m_x, false, quint16(qstrlen(names[i])), names[i]); }
@@ -103,7 +103,48 @@ void X11Desktop::proveAgain(QWidget& window)
 {
     if (!window.isVisible()) { return; }
     m_unproven.insert(quint32(window.winId()));
-    m_soon.start();
+    lookSoon();
+}
+
+void X11Desktop::adoptDialog(QWidget& dialog)
+{
+    if (!m_isMutter) { return; }
+    if (!m_windows.contains(&dialog)) { adopt(dialog); }
+    prepare(quint32(dialog.winId()));
+}
+
+void X11Desktop::takeAway(QWidget& dialog)
+{
+    if (m_away.contains(&dialog)) { return; }
+    const quint32 window = quint32(dialog.winId());
+    QList<quint32> states = property(window, m_atoms[WmState]); // The window manager takes them away. One says that it is modal.
+    states.removeAll(m_atoms[StateHidden]);
+    states.removeAll(m_atoms[StateAttention]);
+    m_away.insert(&dialog, states);
+    // ICCCM 4.1.4: the second one is for a window manager that has missed the first.
+    xcb_unmap_window(m_x, window);
+    xcb_unmap_notify_event_t notice {};
+    notice.response_type = XCB_UNMAP_NOTIFY;
+    notice.event = m_root;
+    notice.window = window;
+    char padded[32] {};
+    std::memcpy(padded, &notice, sizeof notice);
+    xcb_send_event(m_x, false, m_root, XCB_EVENT_MASK_SUBSTRUCTURE_NOTIFY | XCB_EVENT_MASK_SUBSTRUCTURE_REDIRECT, padded);
+    xcb_flush(m_x);
+}
+
+void X11Desktop::bringBack(QWidget& dialog)
+{
+    const auto states = m_away.constFind(&dialog);
+    if (states == m_away.cend()) { return; }
+    const quint32 window = quint32(dialog.winId());
+    xcb_change_property(m_x, XCB_PROP_MODE_REPLACE, window, m_atoms[WmState], XCB_ATOM_ATOM, 32, quint32(states->size()), states->constData());
+    m_away.erase(states);
+    acceptKeys(dialog, false);
+    constexpr quint32 never = 0;
+    xcb_change_property(m_x, XCB_PROP_MODE_REPLACE, window, m_atoms[UserTime], XCB_ATOM_CARDINAL, 32, 1, &never);
+    xcb_map_window(m_x, window);
+    xcb_flush(m_x);
 }
 
 bool X11Desktop::eventFilter(QObject* watched, QEvent* event)
@@ -128,6 +169,13 @@ void X11Desktop::prepare(quint32 window)
     m_unproven.insert(window);
 }
 
+void X11Desktop::forgetDialog(QWidget& dialog)
+{
+    m_away.remove(&dialog);
+    m_quiet.remove(quint32(dialog.internalWinId()));
+    if (m_windows.removeAll(&dialog) > 0) { dialog.removeEventFilter(this); }
+}
+
 void X11Desktop::liftAboveFilms(bool on)
 {
     if (!m_isMutter || std::exchange(m_lifted, on) == on) { return; }
@@ -142,6 +190,7 @@ void X11Desktop::acceptKeys(QWidget& widget, bool accept)
 {
     // ICCCM 4.1.2.4: flags, input, initial_state, icon_pixmap, icon_window, icon_x, icon_y, icon_mask, window_group.
     const quint32 window = quint32(widget.winId());
+    if (accept) { m_quiet.remove(window); }
     QList<quint32> hints = property(window, XCB_ATOM_WM_HINTS);
     hints.resize(9);
     constexpr quint32 inputHint = 1;
@@ -163,6 +212,18 @@ void X11Desktop::acceptKeys(QWidget& widget, bool accept)
         xcb_change_property(m_x, XCB_PROP_MODE_REPLACE, window, m_atoms[Protocols], XCB_ATOM_ATOM, 32, quint32(protocols.size()), protocols.constData());
     }
     xcb_flush(m_x);
+}
+
+void X11Desktop::comeQuietly(QWidget& window)
+{
+    acceptKeys(window, false);
+    window.windowHandle()->setProperty("_q_showWithoutActivating", true); // As Qt itself does for the attribute, but too early for a dialog.
+    m_quiet.insert(quint32(window.winId()));
+}
+
+bool X11Desktop::isNew(const QWidget& window) const
+{
+    return m_unproven.contains(quint32(window.internalWinId()));
 }
 
 void X11Desktop::takeKeys(QWidget& window, quint32 time)
@@ -223,17 +284,34 @@ bool X11Desktop::nativeEventFilter(const QByteArray&, void* message, qintptr*)
             // our windows once it lists them.
             if (is({ WmCheck })) { m_manager = Manager::Arrived; }
             else if (m_manager == Manager::Arrived && is({ ClientsStacking })) { m_manager = Manager::Listing; }
-            if (is({ ActiveWindow, ClientsStacking, Workarea, CurrentDesktop, WmCheck })) { m_soon.start(); }
+            if (is({ ActiveWindow, ClientsStacking, Workarea, CurrentDesktop, WmCheck })) { lookSoon(); }
         }
-        else if (is({ WmState, WmDesktop, Strut, StrutPartial })) { m_soon.start(); }
+        else if (is({ WmState, WmDesktop, Strut, StrutPartial })) { lookSoon(); }
     }
     else if (type == XCB_CONFIGURE_NOTIFY)
     {
-        // A game may fill the screen by its size alone. While a window is dragged the timer starts anew each time and does not end.
-        if (m_watched.contains(reinterpret_cast<const xcb_configure_notify_event_t*>(event)->window)) { m_soon.start(); }
+        // A game may fill the screen by its size alone.
+        if (m_watched.contains(reinterpret_cast<const xcb_configure_notify_event_t*>(event)->window)) { lookSoon(); }
+    }
+    else if (type == XCB_CLIENT_MESSAGE)
+    {
+        // Qt asks the window manager for the keyboard for every modal dialog, sees its own question and takes it for a yes
+        // (seen with Qt 6.10 to 6.12). For a dialog that came quietly it is a no.
+        const auto* const said = reinterpret_cast<const xcb_client_message_event_t*>(event);
+        return said->type == m_atoms[ActiveWindow] && m_quiet.contains(said->window);
     }
     return false;
 }
+
+void X11Desktop::lookSoon()
+{
+    // Each notice starts the wait anew: a window that is dragged sends hundreds. But not for ever, or a panel that never rests
+    // would hide a film from us.
+    if (!m_soon.isActive()) { m_waiting.start(); }
+    else if (m_waiting.hasExpired(LongestGatherMs)) { return; }
+    m_soon.start();
+}
+
 
 void X11Desktop::watch(QList<quint32> windows)
 {
@@ -419,7 +497,8 @@ QList<QRect> X11Desktop::areasOf(quint32 desktop) const
     return areas;
 }
 
-/** What one sees on each screen: the first window from the top that is neither a panel nor kept above others. */
+/** What one sees on each screen: the first window from the top that is neither a panel nor kept above others, nor so small that
+ *  one still sees the film around it. */
 QList<QRect> X11Desktop::coveredBy(const QList<Client>& clients, quint32 desktop) const
 {
     const auto fills = [&](const QRect& area)
@@ -432,8 +511,11 @@ QList<QRect> X11Desktop::coveredBy(const QList<Client>& clients, quint32 desktop
             if (type && (type == m_atoms[TypeDock] || type == m_atoms[TypeDesktop])) { continue; }
             // A game may fill the screen by its size alone; a maximised window without a frame does so, too, and is none.
             const bool full = has(StateFullscreen) || (one->place.contains(area) && !has(StateMaxHorz) && !has(StateMaxVert));
-            if (!one->place.intersects(area) || (!full && has(StateAbove))) { continue; }
-            return full && one->place.contains(area.center());
+            if (full && one->place.contains(area.center())) { return true; }
+            // A question of the page goes with the dock, whatever its size.
+            const QWidget* const own = QWidget::find(one->id);
+            if (has(StateAbove) || (own && own->windowType() == Qt::Dialog)) { continue; }
+            if (geometry::isLargePart((one->place & area).size(), area.size())) { return false; }
         }
         return false;
     };
@@ -453,7 +535,7 @@ QRect X11Desktop::freeArea(const QScreen& screen) const
     QRect free = whole;
     const auto told = std::ranges::find_if(m_areas, [&](const QRect& area) { return whole.contains(area.center()); });
     if (told != m_areas.end()) { free = *told & whole; }
-    if (!isUsable(free, whole)) { free = whole; }
+    if (!geometry::isLargePart(free.size(), whole.size())) { free = whole; }
     for (const Panel& panel : m_panels)
     {
         if (!whole.contains(panel.home)) { continue; }
@@ -465,7 +547,7 @@ QRect X11Desktop::freeArea(const QScreen& screen) const
         case Qt::BottomEdge: free.setBottom(std::min(free.bottom(), panel.bar.top() - 1)); break;
         }
     }
-    if (!isUsable(free, whole)) { free = whole; }
+    if (!geometry::isLargePart(free.size(), whole.size())) { free = whole; } // Any program can say it is a panel.
     const double scale = screen.devicePixelRatio();
     const QPoint offset = free.topLeft() - whole.topLeft();
     return { whole.topLeft() + QPoint(qCeil(offset.x() / scale), qCeil(offset.y() / scale)),

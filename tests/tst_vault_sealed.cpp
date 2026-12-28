@@ -160,11 +160,19 @@ MasterKeys keysOf(int byte, std::uint32_t id = 1)
 bool isWine() { return GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "wine_get_version") != nullptr; }
 #endif
 
-/** Anybody may make one of a folder, on Windows as a junction. False: not here, Wine has none. */
+bool hasLinks()
+{
+#ifdef Q_OS_WIN
+    return !isWine();
+#else
+    return true;
+#endif
+}
+
+/** Anybody may make one of a folder, on Windows as a junction. */
 bool link(const QString& place, const QString& target)
 {
 #ifdef Q_OS_WIN
-    if (isWine()) { return false; }
     QProcess shell;
     shell.setNativeArguments(u"/c mklink /J \"%1\" \"%2\""_s.arg(QDir::toNativeSeparators(place), QDir::toNativeSeparators(target)));
     shell.start(u"cmd.exe"_s);
@@ -929,6 +937,7 @@ void tst_vault_sealed::linksLeadNowhere_data()
 
 void tst_vault_sealed::linksLeadNowhere()
 {
+    if (!hasLinks()) { QSKIP("Wine makes none."); }
     QFETCH(const QString, place);
     QFETCH(const QString, target);
     const QString outside = m_folder->filePath(u"outside"_s);
@@ -940,9 +949,9 @@ void tst_vault_sealed::linksLeadNowhere()
         return QDir().mkpath(QFileInfo(path).path()) && link(path, outside + target);
     };
     const auto isGone = [&] { return !disk::exists(pathOf(m_folder->filePath(place))); };
-    if (!plant()) { QSKIP("There are no links here."); }
 
     // An app that was never opened does not get somebody else's sign-in.
+    QVERIFY(plant());
     {
         SealedProfile none = profile();
         none.tidy();
@@ -980,6 +989,7 @@ void tst_vault_sealed::linksLeadNowhere()
 /** It was put there after ours had cleaned up. */
 void tst_vault_sealed::neverWritesThroughALink()
 {
+    if (!hasLinks()) { QSKIP("Wine makes none."); }
     QVERIFY(lay(live(), "mail", true));
     const Tree before = lasting(treeOf(live()));
     SealedProfile one = profile();
@@ -989,7 +999,7 @@ void tst_vault_sealed::neverWritesThroughALink()
     bool isPlanted = false;
     one.reached = [&](Step step) { if (step == Step::Begun) { isPlanted = link(beside(".coming"), outside); } };
     const Outcome outcome = one.getBack().outcome;
-    if (!isPlanted) { QSKIP("There are no links here."); }
+    QVERIFY(isPlanted);
     QCOMPARE(outcome, Outcome::Failed);
     QVERIFY(treeOf(outside).isEmpty());
     startAgain(before);
@@ -998,10 +1008,11 @@ void tst_vault_sealed::neverWritesThroughALink()
 /** Somebody has moved it to a larger disk. If only the link were put away, all of it would stay readable there. */
 void tst_vault_sealed::aProfileElsewhereStaysThere()
 {
+    if (!hasLinks()) { QSKIP("Wine makes none."); }
     const QString outside = m_folder->filePath(u"larger"_s);
     QVERIFY(lay(outside, "mail", true));
     const Tree before = treeOf(outside);
-    if (!link(live(), outside)) { QSKIP("There are no links here."); }
+    QVERIFY(link(live(), outside));
     SealedProfile one = profile();
     one.tidy();
     QCOMPARE(one.putAway().outcome, Outcome::Failed);
@@ -1091,7 +1102,7 @@ void tst_vault_sealed::waitsForAVirusScanner()
     std::thread scanner;
     one.reached = [&](Step step)
     {
-        if (step != Step::Unpacked) { return; }
+        if (step != Step::HandedOver) { return; }
         const disk::Path path = pathOf(beside(".coming")) / pathOf(Cookies);
         const HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
         if (file == INVALID_HANDLE_VALUE) { return; }

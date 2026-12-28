@@ -1,0 +1,193 @@
+/**
+ * @file Catalog.cpp
+ * @brief The table of ready-made apps, and how an address finds its row.
+ */
+#include "core/Catalog.h"
+
+#include <algorithm>
+
+namespace hub::catalog
+{
+
+using namespace Qt::StringLiterals;
+
+namespace
+{
+
+constexpr Place GoogleSignIn[] { { "workspace.google.com"_L1 } }; // Signed-out visitors get the product's own page.
+
+constexpr Place GmailAt[] { { "mail.google.com"_L1 } };
+constexpr QLatin1StringView GmailSisters[] { "https://mail.google.com"_L1 };
+constexpr QStringView GmailWords[] { u"google mail", u"gmail.com", u"googlemail.com" };
+
+constexpr Place OutlookAt[] { { "outlook.live.com"_L1 } };
+constexpr Place OutlookSignIn[] { { "login.microsoft.com"_L1 }, { "www.microsoft.com"_L1, "/*/microsoft-365/outlook"_L1 } };
+constexpr QLatin1StringView OutlookWindows[] { "https://login.microsoft.com"_L1 };
+constexpr QStringView OutlookWords[] { u"hotmail", u"live", u"msn", u"outlook.com", u"hotmail.com", u"live.com", u"msn.com" };
+
+constexpr Place OutlookWorkAt[] { { "outlook.office.com"_L1 }, { "outlook.cloud.microsoft"_L1 }, { "outlook.office365.com"_L1 } };
+constexpr QLatin1StringView OutlookWorkSisters[] { "https://outlook.office.com"_L1, "https://outlook.cloud.microsoft"_L1,
+                                                   "https://outlook.office365.com"_L1 };
+constexpr Place OutlookWorkSignIn[] { { "login.microsoft.com"_L1 } };
+constexpr QStringView OutlookWorkWords[] { u"office", u"microsoft 365", u"exchange", u"school" };
+
+constexpr Place YahooAt[] { { "mail.yahoo.com"_L1 } };
+constexpr Place YahooSignIn[] { { "login.yahoo.com"_L1, "/"_L1 }, { "login.yahoo.com"_L1, "/config/login"_L1 },
+                                { "login.yahoo.com"_L1, "/account/challenge"_L1 } };
+constexpr QStringView YahooWords[] { u"yahoo.com", u"ymail.com", u"rocketmail.com" };
+
+// It signs in inside a frame, so its address does not tell whether anybody is.
+constexpr Place ICloudAt[] { { "www.icloud.com"_L1, "/mail"_L1 } };
+constexpr QStringView ICloudWords[] { u"apple", u"icloud.com", u"me.com", u"mac.com" };
+
+constexpr Place ProtonAt[] { { "mail.proton.me"_L1 }, { "mail.protonmail.com"_L1 } };
+constexpr Place ProtonSignIn[] { { "account.proton.me"_L1, "/login"_L1 } }; // The settings are on this host, too.
+constexpr QLatin1StringView ProtonWindows[] { "https://account.proton.me"_L1, "https://calendar.proton.me"_L1 };
+constexpr QStringView ProtonWords[] { u"protonmail", u"proton.me", u"protonmail.com", u"pm.me" };
+
+constexpr Place AolAt[] { { "mail.aol.com"_L1 } };
+constexpr Place AolSignIn[] { { "login.aol.com"_L1, "/"_L1 }, { "login.aol.com"_L1, "/config/login"_L1 },
+                              { "login.aol.com"_L1, "/account/challenge"_L1 } };
+constexpr QStringView AolWords[] { u"aol.com" };
+
+// The front page leads into the mailbox, whose own address carries the number of a session.
+constexpr Place GmxAt[] { { "www.gmx.net"_L1 }, { "gmx.net"_L1 }, { "www.gmx.com"_L1 }, { "www.gmx.at"_L1 }, { "www.gmx.ch"_L1 },
+                          { "navigator.gmx.net"_L1 } };
+constexpr QStringView GmxWords[] { u"gmx.net", u"gmx.de", u"gmx.at", u"gmx.ch", u"gmx.com" };
+
+constexpr Place WebdeAt[] { { "web.de"_L1 }, { "www.web.de"_L1 }, { "navigator.web.de"_L1 } };
+constexpr QStringView WebdeWords[] { u"web", u"web.de" };
+
+constexpr Place FastmailAt[] { { "app.fastmail.com"_L1 } };
+constexpr Place FastmailSignIn[] { { "app.fastmail.com"_L1, "/login"_L1 } };
+constexpr QStringView FastmailWords[] { u"fastmail.com", u"fastmail.fm" };
+
+constexpr Place CalendarAt[] { { "calendar.google.com"_L1 } };
+constexpr QLatin1StringView CalendarSisters[] { "https://calendar.google.com"_L1 };
+
+constexpr Place TasksAt[] { { "tasks.google.com"_L1 } };
+constexpr QLatin1StringView TasksSisters[] { "https://tasks.google.com"_L1 };
+
+constexpr Place DiscordAt[] { { "discord.com"_L1 } };
+constexpr QLatin1StringView DiscordSisters[] { "https://discord.com"_L1 };
+constexpr Place DiscordSignIn[] { { "discord.com"_L1, "/login"_L1 }, { "discord.com"_L1, "/register"_L1 } };
+
+constexpr Place MessengerAt[] { { "www.messenger.com"_L1 }, { "www.facebook.com"_L1, "/messages"_L1 } };
+constexpr QLatin1StringView MessengerSisters[] { "https://www.facebook.com"_L1, "https://www.messenger.com"_L1 };
+constexpr Place MessengerSignIn[] {
+    { "www.facebook.com"_L1, "/login"_L1 }, { "www.facebook.com"_L1, "/login.php"_L1 }, { "www.facebook.com"_L1, "/checkpoint"_L1 },
+    { "facebook.com"_L1, "/login"_L1 }, { "facebook.com"_L1, "/login.php"_L1 }, { "facebook.com"_L1, "/checkpoint"_L1 },
+    { "www.messenger.com"_L1, "/login"_L1 }, { "www.messenger.com"_L1, "/login.php"_L1 }, { "www.messenger.com"_L1, "/checkpoint"_L1 },
+};
+
+constexpr Place SlackAt[] { { "app.slack.com"_L1 } };
+constexpr QLatin1StringView SlackSisters[] { "https://app.slack.com"_L1 };
+constexpr Place SlackSignIn[] {
+    { "slack.com"_L1, "/signin"_L1 }, { "slack.com"_L1, "/workspace-signin"_L1 }, { "slack.com"_L1, "/get-started"_L1 },
+    { "app.slack.com"_L1, "/signin"_L1 }, { "app.slack.com"_L1, "/workspace-signin"_L1 }, { "app.slack.com"_L1, "/get-started"_L1 },
+};
+
+constexpr Place TeamsAt[] { { "teams.microsoft.com"_L1 }, { "teams.cloud.microsoft"_L1 }, { "teams.live.com"_L1 } };
+constexpr QLatin1StringView TeamsSisters[] { "https://teams.microsoft.com"_L1, "https://teams.cloud.microsoft"_L1, "https://teams.live.com"_L1 };
+
+bool covers(QLatin1StringView place, QStringView path)
+{
+    if (place.isEmpty()) { return true; }
+    if (place == "/"_L1) { return path.isEmpty() || path == "/"_L1; }
+    if (place.startsWith("/*/"_L1))
+    {
+        const qsizetype second = path.indexOf(u'/', 1);
+        if (second < 2) { return false; }
+        place = place.sliced(2);
+        path = path.sliced(second);
+    }
+    return path.startsWith(place) && (path.size() == place.size() || path.at(place.size()) == u'/');
+}
+
+/** Lower case and in Punycode, as the engines report it. Empty for an address no row can be about. */
+QString hostOf(const QUrl& url)
+{
+    const bool plain = url.isValid() && url.scheme() == "https"_L1 && (url.port() == -1 || url.port() == 443)
+        && url.userInfo(QUrl::FullyEncoded).isEmpty();
+    return plain ? url.host(QUrl::FullyEncoded).toLower() : QString();
+}
+
+} // namespace
+
+std::span<const App> all()
+{
+    static const App apps[] {
+        { .key = "gmail"_L1, .name = u"Gmail"_s, .address = QUrl(u"https://mail.google.com/mail/"_s), .at = GmailAt, .sisters = GmailSisters,
+          .signIn = GoogleSignIn, .words = GmailWords, .title = Title::Gmail, .offered = true },
+        { .key = "outlook"_L1, .name = u"Outlook"_s, .address = QUrl(u"https://outlook.live.com/mail/0/"_s), .at = OutlookAt,
+          .windows = OutlookWindows, .signIn = OutlookSignIn, .words = OutlookWords, .title = Title::None, .offered = true },
+        { .key = "outlook-work"_L1, .name = u"Outlook for work"_s, .address = QUrl(u"https://outlook.office.com/mail/"_s), .at = OutlookWorkAt,
+          .sisters = OutlookWorkSisters, .windows = OutlookWindows, .signIn = OutlookWorkSignIn, .words = OutlookWorkWords,
+          .title = Title::None, .offered = true },
+        { .key = "yahoo"_L1, .name = u"Yahoo Mail"_s, .address = QUrl(u"https://mail.yahoo.com/"_s), .at = YahooAt, .signIn = YahooSignIn,
+          .words = YahooWords, .title = Title::Unread, .offered = true },
+        { .key = "icloud"_L1, .name = u"iCloud Mail"_s, .address = QUrl(u"https://www.icloud.com/mail/"_s), .at = ICloudAt,
+          .words = ICloudWords, .title = Title::None, .offered = true },
+        { .key = "proton"_L1, .name = u"Proton Mail"_s, .address = QUrl(u"https://mail.proton.me/"_s), .at = ProtonAt, .windows = ProtonWindows,
+          .signIn = ProtonSignIn, .words = ProtonWords, .title = Title::InboxBar, .offered = true },
+        { .key = "aol"_L1, .name = u"AOL Mail"_s, .address = QUrl(u"https://mail.aol.com/"_s), .at = AolAt, .signIn = AolSignIn,
+          .words = AolWords, .title = Title::Unread, .offered = true },
+        { .key = "gmx"_L1, .name = u"GMX"_s, .address = QUrl(u"https://www.gmx.net/"_s), .at = GmxAt, .words = GmxWords,
+          .title = Title::None, .wakesAtHome = true, .offered = true },
+        { .key = "webde"_L1, .name = u"WEB.DE"_s, .address = QUrl(u"https://web.de/"_s), .at = WebdeAt, .words = WebdeWords,
+          .title = Title::None, .wakesAtHome = true, .offered = true },
+        { .key = "fastmail"_L1, .name = u"Fastmail"_s, .address = QUrl(u"https://app.fastmail.com/"_s), .at = FastmailAt,
+          .signIn = FastmailSignIn, .words = FastmailWords, .title = Title::InboxFirst, .offered = true },
+
+        { .key = "calendar"_L1, .name = u"Calendar"_s, .address = QUrl(u"https://calendar.google.com/calendar/u/0/r"_s), .at = CalendarAt,
+          .sisters = CalendarSisters, .signIn = GoogleSignIn },
+        { .key = "tasks"_L1, .name = u"Tasks"_s, .address = QUrl(u"https://tasks.google.com/"_s), .at = TasksAt, .sisters = TasksSisters,
+          .signIn = GoogleSignIn },
+        { .key = "discord"_L1, .name = u"Discord"_s, .address = QUrl(u"https://discord.com/app"_s), .at = DiscordAt, .sisters = DiscordSisters,
+          .signIn = DiscordSignIn },
+        { .key = "messenger"_L1, .name = u"Messenger"_s, .address = QUrl(u"https://www.facebook.com/messages/"_s), .at = MessengerAt,
+          .sisters = MessengerSisters, .signIn = MessengerSignIn },
+        { .key = "slack"_L1, .name = u"Slack"_s, .address = QUrl(u"https://app.slack.com/client"_s), .at = SlackAt, .sisters = SlackSisters,
+          .signIn = SlackSignIn },
+        // Signs in at login.microsoftonline.com, which every app knows.
+        { .key = "teams"_L1, .name = u"Teams"_s, .address = QUrl(u"https://teams.microsoft.com/v2/"_s), .at = TeamsAt, .sisters = TeamsSisters },
+    };
+    return apps;
+}
+
+const App* forAddress(const QUrl& typed)
+{
+    const std::span<const App> apps = all();
+    const auto found = std::ranges::find_if(apps, [&](const App& app) { return isAt(typed, app.at); });
+    return found == apps.end() ? nullptr : &*found;
+}
+
+const App* byKey(QStringView key)
+{
+    const std::span<const App> apps = all();
+    const auto found = std::ranges::find_if(apps, [&](const App& app) { return key == app.key; });
+    return found == apps.end() ? nullptr : &*found;
+}
+
+const App* rowOf(const Service& service)
+{
+    return service.builtIn ? byKey(service.id) : forAddress(service.url);
+}
+
+bool isAt(const QUrl& url, std::span<const Place> places)
+{
+    const QString host = hostOf(url);
+    if (host.isEmpty()) { return false; }
+    const QString path = url.path(QUrl::FullyEncoded);
+    return std::ranges::any_of(places, [&](const Place& place) { return host == place.host && covers(place.path, path); });
+}
+
+bool isHome(const QUrl& url, const App& app)
+{
+    const QString host = hostOf(url);
+    if (host.isEmpty()) { return false; }
+    return std::ranges::any_of(app.at, [&](const Place& place) { return host == place.host; })
+        || std::ranges::any_of(app.sisters, [origin = "https://"_L1 + host](QLatin1StringView sister) { return origin == sister; });
+}
+
+} // namespace hub::catalog

@@ -23,7 +23,6 @@
 #include "core/Shortcuts.h"
 #include "core/UrlPolicy.h"
 #include "platform/ScreenWatch.h"
-#include "platform/VirtualDesktop.h"
 #include "platform/dock/DockStage.h"
 #include "ui/Format.h"
 #include "ui/ThemeHost.h"
@@ -296,7 +295,6 @@ void HubApp::reveal()
         return;
     }
     ensureMainWindow();
-    desktops::bringHere(*m_main);
     showMainWindow();
 }
 

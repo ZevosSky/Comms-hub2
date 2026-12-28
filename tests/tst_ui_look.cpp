@@ -770,6 +770,39 @@ private slots:
         }
     }
 
+    /** A dialog is made anew as well. Whatever had the keyboard has it again, and never nobody. */
+    void theKeyboardStaysInADialog()
+    {
+        for (const QString& app : { QString(), QStringLiteral("app-1") })
+        {
+            m_scale = 1.0;
+            use(Appearance::Dark);
+            Shell shell(false);
+            shell.window->editService(app);
+            auto* const dialog = shell.window->findChild<ServiceDialog*>();
+            QVERIFY(QTest::qWaitForWindowExposed(dialog));
+            const auto name = [&] { const QWidget* const one = dialog->focusWidget(); return one ? one->accessibleName() + u'|' + (qobject_cast<const QAbstractButton*>(one) ? static_cast<const QAbstractButton*>(one)->text() : QString()) : QStringLiteral("nobody"); };
+            const auto stops = [&]
+            {
+                int count = 0;
+                for (const QWidget* one : dialog->findChildren<QWidget*>()) { count += one->isVisible() && one->isEnabled() && one->focusPolicy() & Qt::TabFocus; }
+                return count;
+            };
+            QVERIFY(stops() > 2);
+            for (int stop = 0; stop < stops(); ++stop)
+            {
+                const QString before = name();
+                m_scale = m_scale == 1.0 ? 1.25 : 1.0;
+                use(Appearance::Dark);
+                settle();
+                QVERIFY2(dialog->focusWidget() && dialog->focusWidget()->isVisible(), qPrintable(before));
+                if (!app.isEmpty()) { QCOMPARE(name(), before); } // In the list of apps the field stands for "Cancel".
+                QTest::keyClick(dialog->focusWidget(), Qt::Key_Tab);
+            }
+            dialog->reject();
+        }
+    }
+
     /** In the smallest window with the largest text a message still has room to be read, and leaves everything as it was. */
     void aMessageHasRoom_data() { pictures_data(); }
     void aMessageHasRoom()

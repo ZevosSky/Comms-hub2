@@ -258,7 +258,7 @@ struct AppForm
     QString addressHint {};                                 ///< Valid, but perhaps not what was meant.
     bool canSave = false;
     QString problem {};                                     ///< Anything else: saving failed.
-    QString focus {};                                       ///< "name", "address", or empty.
+    QString focus {};                                       ///< "name", "address", what a button is called, or empty.
     int cursor = -1;                                        ///< In that field. -1 in the name of a new app: all of it is chosen.
     bool operator==(const AppForm&) const = default;
 };

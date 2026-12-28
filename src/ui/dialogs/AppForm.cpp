@@ -28,6 +28,12 @@ QString builtin(const IconChoice& choice)
     return QStringLiteral("builtin:") + choice.key;
 }
 
+/** What a screen reader calls it. */
+QString nameOf(const QAbstractButton& button)
+{
+    return button.accessibleName().isEmpty() ? button.text() : button.accessibleName();
+}
+
 } // namespace
 
 /** One picture to choose. A radio button underneath, so the arrow keys and screen readers work. */
@@ -270,12 +276,6 @@ void AppFormSheet::render(const AppForm& form)
         m_name->setText(draft.name);
         m_address->setText(draft.address);
         m_address->setCursorPosition(0);
-        if (Input* input = form.focus == QLatin1String("address") ? m_address : form.focus == QLatin1String("name") ? m_name : nullptr)
-        {
-            input->setFocus(Qt::OtherFocusReason);
-            if (form.cursor >= 0) { input->setCursorPosition(form.cursor); }
-            else if (form.isNew && input == m_name) { input->selectAll(); }
-        }
     }
     const auto say = [](Label* label, const QString& text)
     {
@@ -297,7 +297,24 @@ void AppFormSheet::render(const AppForm& form)
     m_enabled->setOn(draft.enabled);
     say(m_problem, form.problem);
     m_save->setEnabled(form.canSave);
+    if (first) { takeFocus(); }                             // By now the pictures are there.
     m_rendering = false;
+}
+
+void AppFormSheet::takeFocus()
+{
+    // Another text size makes the whole form anew. Whoever was on a button is on it again, and nobody is nowhere.
+    const auto buttons = findChildren<QAbstractButton*>();
+    const auto same = std::ranges::find_if(buttons, [this](const QAbstractButton* one) { return !m_form.focus.isEmpty() && nameOf(*one) == m_form.focus && one->isEnabled() && !one->isHidden(); });
+    if (same != buttons.end())
+    {
+        (*same)->setFocus(Qt::OtherFocusReason);
+        return;
+    }
+    Input* const input = m_form.focus == QLatin1String("address") ? m_address : m_name;
+    input->setFocus(Qt::OtherFocusReason);
+    if (m_form.cursor >= 0) { input->setCursorPosition(m_form.cursor); }
+    else if (m_form.isNew && input == m_name) { input->selectAll(); }
 }
 
 AppForm AppFormSheet::form() const
@@ -312,7 +329,8 @@ AppForm AppFormSheet::form() const
         now.draft.iconFile = picture->file();
     }
     const QWidget* focus = window()->focusWidget();
-    now.focus = focus == m_name ? QStringLiteral("name") : focus == m_address ? QStringLiteral("address") : QString();
+    const auto* const button = qobject_cast<const QAbstractButton*>(focus);
+    now.focus = focus == m_name ? QStringLiteral("name") : focus == m_address ? QStringLiteral("address") : button && isAncestorOf(button) ? nameOf(*button) : QString();
     const bool whole = m_name->hasSelectedText() && m_name->selectedText().size() == m_name->text().size();
     now.cursor = focus == m_name ? (whole ? -1 : m_name->cursorPosition()) : focus == m_address ? m_address->cursorPosition() : -1;
     return now;

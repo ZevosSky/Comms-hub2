@@ -49,6 +49,7 @@
 #include <QDir>
 #include <QGuiApplication>
 #include <QLabel>
+#include <QLocale>
 #include <QScreen>
 #include <QStyleHints>
 #include <QWindow>
@@ -188,8 +189,11 @@ View::View(std::shared_ptr<Runtime> runtime, QString profile, const Service& ser
     m_creationTimer.setSingleShot(true);
     m_creationTimer.setInterval(CreationTimeoutMs);
     // A controller that still arrives after this is closed by ProfileKeeper.
-    connect(&m_creationTimer, &QTimer::timeout, this,
-            [this] { creationFailed(u"The Microsoft Edge WebView2 Runtime did not open the page in time."_s); });
+    connect(&m_creationTimer, &QTimer::timeout, this, [this]
+    {
+        if (m_runtime->profiles().isWithStore(m_profile)) { m_creationTimer.start(); } // It is not Edge that takes so long.
+        else { creationFailed(u"The Microsoft Edge WebView2 Runtime did not open the page in time."_s); }
+    });
     m_mediaTimer.setSingleShot(true);
     m_mediaTimer.setInterval(MediaRequestsMs);
     connect(&m_mediaTimer, &QTimer::timeout, this, &View::askMediaRequests);
@@ -274,6 +278,11 @@ void View::onController(HRESULT result, ICoreWebView2Controller* controller)
 {
     if (FAILED(result) || !controller)
     {
+        if (result == ProfileKeeper::NotBack)
+        {
+            creationFailed(m_runtime->profiles().trouble(m_profile));
+            return;
+        }
         const bool isInUse = result == ProfileKeeper::InUse;
         const bool hopeless = isInUse || result == HRESULT_FROM_WIN32(ERROR_DELETE_PENDING) ||
                               result == HRESULT_FROM_WIN32(ERROR_INVALID_STATE) || result == E_ABORT;
@@ -502,6 +511,20 @@ PageGround* View::makeGround()
         m_frames.run(script, [answer = std::move(answer)](const QJsonValue& value) { answer(value.toInt()); });
     };
     return new PageGround(std::move(page), this);
+}
+
+/** The profile did not come back from where it is kept encrypted. */
+void View::creationFailed(const StoreResult& trouble)
+{
+    using Outcome = StoreResult::Outcome;
+    switch (trouble.outcome)
+    {
+    case Outcome::NoRoom: creationFailed(QLocale().formattedDataSize(static_cast<qint64>(trouble.needed), 1, QLocale::DataSizeTraditionalFormat), LoadFailure::NoRoom); break;
+    case Outcome::Damaged: creationFailed({}, LoadFailure::Damaged); break;
+    case Outcome::NoKey: creationFailed(u"What it has stored needs a key that Comms Hub does not have. Nothing was changed."_s); break;
+    // Tried again soon, because most of it passes by itself: a virus scanner, a backup.
+    default: creationFailed(u"What it has stored cannot be opened (%1). Comms Hub keeps trying."_s.arg(trouble.why), LoadFailure::InUse); break;
+    }
 }
 
 void View::creationFailed(const QString& message, LoadFailure kind)

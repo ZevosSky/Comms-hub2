@@ -101,6 +101,7 @@ private:
     void onReady();
     void openHeldWindow();
     void creationFailed(const QString& message, LoadFailure kind = LoadFailure::Other);
+    void creationFailed(const StoreResult& trouble);
     void closePage();
     void forgetPage();
 

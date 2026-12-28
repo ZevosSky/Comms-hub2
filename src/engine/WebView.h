@@ -49,8 +49,9 @@ struct GuestState
     bool holdsSomething() const { return draft || captures > 0 || sending || vetoesUnload; }
 };
 
-/** InUse: another program has the files of the app's sign-in, so there is no page yet. */
-enum class LoadFailure { Network, Certificate, Redirects, InUse, Other };
+/** InUse: another program has the files of the app's sign-in, so there is no page yet. NoRoom and Damaged: the profile is kept encrypted and
+ *  does not come back. With NoRoom the message is what it needs, such as "1.2 GB", with Damaged there is none. */
+enum class LoadFailure { Network, Certificate, Redirects, InUse, NoRoom, Damaged, Other };
 
 /** Why a download did not get to its end. */
 enum class DownloadProblem { Unknown, ConnectionLost, DiskFull, NotWritable };

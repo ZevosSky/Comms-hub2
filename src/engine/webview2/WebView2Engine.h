@@ -16,9 +16,6 @@
 namespace hub::webview2
 {
 
-/** The profile that belongs to a service id. Different ids never share one, also not when only their case differs. */
-QString profileNameFor(const QString& serviceId);
-
 class WebView2Engine final : public Engine
 {
     Q_OBJECT

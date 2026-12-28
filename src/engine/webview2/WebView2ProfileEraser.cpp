@@ -22,7 +22,11 @@ ProfileEraser::ProfileEraser(std::shared_ptr<Runtime> runtime, QString profile, 
 {
     m_timeout.setSingleShot(true);
     m_timeout.setInterval(EraseTimeoutMs);
-    connect(&m_timeout, &QTimer::timeout, this, [this] { finish(false); });
+    connect(&m_timeout, &QTimer::timeout, this, [this]
+    {
+        if (m_runtime->profiles().isWithStore(m_profile)) { m_timeout.start(); } // It is not Edge that takes so long.
+        else { finish(false); }
+    });
     connect(m_runtime.get(), &Runtime::environmentReady, this, &ProfileEraser::start);
     connect(m_runtime.get(), &Runtime::environmentFailed, this, [this] { if (!m_started) { finish(false); } });
     m_timeout.start();

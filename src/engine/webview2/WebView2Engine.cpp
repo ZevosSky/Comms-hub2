@@ -11,7 +11,6 @@
 #include "engine/webview2/WebView2View.h"
 
 #include <QCoreApplication>
-#include <QCryptographicHash>
 #include <QDir>
 #include <QEventLoop>
 #include <QFile>
@@ -82,19 +81,6 @@ bool staysInUse(const QString& profile)
 }
 
 } // namespace
-
-QString profileNameFor(const QString& serviceId)
-{
-    // Edge compares names without case and allows few characters, so anything unusual goes through a digest.
-    constexpr qsizetype MaxPlainLength = 50;
-    const bool plain = !serviceId.isEmpty() && serviceId.size() <= MaxPlainLength &&
-                       std::ranges::all_of(serviceId, [](QChar c)
-                       { return (c >= u'a' && c <= u'z') || (c >= u'0' && c <= u'9') || c == u'-' || c == u'_'; });
-    if (plain) { return u"app-"_s + serviceId; }
-    const QByteArray digest = QCryptographicHash::hash(serviceId.toUtf8(), QCryptographicHash::Sha256).toHex();
-    // 56 bits short of the full digest, to stay under Edge's limit of 64 characters. "id." cannot start a plain name.
-    return u"id."_s + QLatin1StringView(digest.first(MaxPlainLength));
-}
 
 WebView2Engine::WebView2Engine(std::shared_ptr<Runtime> runtime, const QString& profileRoot)
     : m_runtime(std::move(runtime)), m_unfinishedFile(QDir(profileRoot).filePath(u"profiles-to-delete.txt"_s))
@@ -225,7 +211,7 @@ std::unique_ptr<Engine> Engine::create(const EngineOptions& options, QString* er
             QDir::toNativeSeparators(options.profileRoot)));
     }
 
-    auto runtime = std::make_shared<Runtime>(*loader, options.profileRoot);
+    auto runtime = std::make_shared<Runtime>(*loader, options.profileRoot, options.store);
     if (FAILED(runtime->apartmentResult()) || !runtime->parkingWindow()) { return refuse(describeError(E_UNEXPECTED)); }
 
     // Asked first, because creating the environment reports a missing runtime only with a bare error code.

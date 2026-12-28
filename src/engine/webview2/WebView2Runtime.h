@@ -76,7 +76,7 @@ class Runtime final : public QObject
 public:
     using Opened = std::function<void(HRESULT result, ICoreWebView2Controller* controller)>;
 
-    Runtime(LoaderApi loader, QString userDataFolder);
+    Runtime(LoaderApi loader, QString userDataFolder, ProfileStore* store = nullptr);
     ~Runtime() override;
 
     HRESULT apartmentResult() const noexcept { return m_apartment.result(); }
@@ -144,6 +144,7 @@ private:
     const ComApartment m_apartment;
     const LoaderApi m_loader;
     const QString m_userDataFolder;
+    ProfileStore* const m_store;               ///< Null: the profiles stay as they are.
     HWND m_parking = nullptr;
     std::shared_ptr<Browser> m_browser;
     std::shared_ptr<Browser> m_leaving; ///< Its process is still ending. Meanwhile there is no m_browser.

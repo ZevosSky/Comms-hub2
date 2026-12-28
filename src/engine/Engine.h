@@ -15,12 +15,15 @@
 namespace hub
 {
 
+class ProfileStore;
+
 struct EngineOptions
 {
     QString profileRoot; ///< Folder that holds one profile per service id. Created 0700 on Linux.
     bool goesOn = false; ///< The program has only started itself again: what is meant for one session of a browser has not ended.
     /** Another place for one profile, by the name of its folder, see profileFolderOf(). Empty: they are all in profileRoot. */
     std::function<QString(const QString& folder)> rootOf = {};
+    ProfileStore* store = nullptr; ///< Only on Windows: keeps the profiles encrypted while no page has them. Has to outlive the engine.
 };
 
 class Engine : public QObject

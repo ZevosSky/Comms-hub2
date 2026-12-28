@@ -1143,6 +1143,19 @@ QString profileFolderOf(const QString& serviceId)
     return "id-"_L1 + QString::fromLatin1(QCryptographicHash::hash(id.toUtf8(), QCryptographicHash::Sha256).toHex());
 }
 
+QString profileNameFor(const QString& serviceId)
+{
+    // Edge compares names without case and allows few characters, so anything unusual goes through a digest.
+    constexpr qsizetype MaxPlainLength = 50;
+    const bool plain = !serviceId.isEmpty() && serviceId.size() <= MaxPlainLength &&
+                       std::ranges::all_of(serviceId, [](QChar c)
+                       { return (c >= u'a' && c <= u'z') || (c >= u'0' && c <= u'9') || c == u'-' || c == u'_'; });
+    if (plain) { return u"app-"_s + serviceId; }
+    const QByteArray digest = QCryptographicHash::hash(serviceId.toUtf8(), QCryptographicHash::Sha256).toHex();
+    // 56 bits short of the full digest, to stay under Edge's limit of 64 characters. "id." cannot start a plain name.
+    return u"id."_s + QLatin1StringView(digest.first(MaxPlainLength));
+}
+
 const QList<IconChoice>& iconLibrary()
 {
     static const QList<IconChoice> icons {

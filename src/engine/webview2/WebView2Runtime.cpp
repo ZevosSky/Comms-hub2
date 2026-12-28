@@ -177,8 +177,8 @@ QString describeError(HRESULT result)
         static_cast<quint32>(result), 8, 16, u'0');
 }
 
-Runtime::Runtime(LoaderApi loader, QString userDataFolder)
-    : m_loader(loader), m_userDataFolder(QDir::toNativeSeparators(std::move(userDataFolder)))
+Runtime::Runtime(LoaderApi loader, QString userDataFolder, ProfileStore* store)
+    : m_loader(loader), m_userDataFolder(QDir::toNativeSeparators(std::move(userDataFolder))), m_store(store)
 {
     // A real top-level window, not a message-only one: Edge cannot move a controller out of HWND_MESSAGE again.
     m_parking = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"STATIC", L"", WS_POPUP, 0, 0, 1, 1, nullptr,
@@ -192,7 +192,8 @@ Runtime::Runtime(LoaderApi loader, QString userDataFolder)
         .after = [this](int ms, std::function<void()> then) { QTimer::singleShot(ms, this, std::move(then)); },
         .look = [this](const QString& profile) { return look(profile); },
         .cipher = memoryCipher(),
-        .marksFile = QDir(m_userDataFolder).filePath(u"profiles-opened.txt"_s) });
+        .marksFile = QDir(m_userDataFolder).filePath(u"profiles-opened.txt"_s),
+        .store = m_store });
 }
 
 Runtime::~Runtime()
@@ -341,7 +342,11 @@ quint64 Runtime::open(const std::shared_ptr<Browser>& browser, const QString& pr
                 {
                     const auto page = std::make_shared<ControllerPage>(home, controller, m_closing.get());
                     home->life.made(page->process());
-                    if (const QString folder = page->folder(); !folder.isEmpty()) { m_folders.insert(profile, folder); }
+                    if (const QString folder = page->folder(); !folder.isEmpty())
+                    {
+                        m_folders.insert(profile, folder);
+                        if (m_store) { m_store->found(profile, folder); }
+                    }
                     home.reset();
                     created(S_OK, page);
                     return;

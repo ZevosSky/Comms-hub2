@@ -80,6 +80,7 @@ private:
 
     LivePage& m_live;
     QUrl m_destination;
+    QUrl m_givenUp; ///< On its way when a page that is being printed wanted to go on. Empty: nothing to load again.
     QUrl m_expected;
     QElapsedTimer m_clock;
     PageMessages m_messages;
@@ -181,6 +182,7 @@ public:
     void print(const std::optional<QWebEngineFrame>& frame = {}); ///< Null: the whole page.
     bool isPrinting() const { return m_print != nullptr; }
     bool isNeededForPrint() const; ///< Another document would be printed, or none.
+    bool isPrintOld() const { return m_print && m_isPrintOld; } ///< The page is about to go, and its print box with it.
 
     void noteLeaving(); ///< Another document is on its way.
     void noteCommit();

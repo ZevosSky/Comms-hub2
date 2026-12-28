@@ -80,9 +80,9 @@ jobs:
         shell: pwsh
         timeout-minutes: 8
         run: |
-          $env:QT_QPA_PLATFORM = "offscreen"
           foreach ($line in Get-Content build/Testing/Temporary/LastTestsFailed.log) {
             $name = $line.Split(":")[1]
+            $env:QT_QPA_PLATFORM = if ($name -match "^tst_(app|engine)_") { "" } else { "offscreen" } # As under ctest.
             $p = Start-Process "build/$name.exe" "-o", "$name.txt,txt" -PassThru
             $null = $p.Handle
             if (-not $p.WaitForExit(120000)) { $p.Kill($true) }

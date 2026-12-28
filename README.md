@@ -240,7 +240,10 @@ comms-hub [--hidden] [--profile-dir <path>] [--self-test] [--version] [--help]
 - `--hidden` starts in the tray. "Start at login" uses it.
 - `--profile-dir <path>` keeps settings and sign-ins in another folder. Each folder can have one running copy. It has to be
   on a disk of this PC and must not be kept the same on two PCs: on Windows sign-ins work only on the PC they were made on,
-  and one PC would write over those of the other.
+  and one PC would write over those of the other. Choose a folder where only you can write. On Linux Comms Hub does not start
+  when other users could put a folder of theirs in its place, and it says so when the disk or a group may let others in. On
+  Windows a folder that it makes outside of your user folder can be opened by you and by administrators only; if you made it
+  yourself and others can open it, it says so.
 - `--self-test` proves that the engine and the app work together on this PC. It runs the real app with a temporary
   profile against small web servers on 127.0.0.1 (on Linux also one whose certificate must be refused), loads nothing from
   anywhere else, shows no window, and takes five minutes at most. It prints one `PASS` or `FAIL` line per check, writes the
@@ -264,7 +267,8 @@ comms-hub [--hidden] [--profile-dir <path>] [--self-test] [--version] [--help]
   `hub-config.v2.json` (or a higher number) is what a newer Comms Hub had written before an older one wrote over it.
 - `icons`: pictures you chose for apps.
 - `profiles`: one browser profile per app, with its cookies and cache. **Whoever can read this folder can use your
-  accounts.** On Linux only your user can open it.
+  accounts.** On Linux only your user can open it, unless you keep it on a disk without access rights, such as many USB
+  sticks.
 
 "Remove app" can delete that app's profile as well. The built-in apps have "Sign out and clear data" instead: they stay,
 but their data goes. Gmail, Calendar and Tasks share one sign-in and are signed out together. If Comms Hub ends before the

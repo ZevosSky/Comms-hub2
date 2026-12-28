@@ -52,6 +52,7 @@ constexpr char HelpText[] =
     "\n"
     "  --hidden              Start in the notification area.\n"
     "  --profile-dir <path>  Keep settings and sign-ins in this folder instead of the usual one.\n"
+    "                        Choose one where only you can write.\n"
     "  --self-test           Check the browser engine and the app on this PC, print the results and exit.\n"
     "  -v, --version         Print the version and exit.\n"
     "  -h, --help            Print this help and exit.\n";
@@ -239,7 +240,9 @@ int runHub(QApplication& app, const Wishes& wishes, bool& again)
 {
     const bool standard = wishes.folder.isEmpty();
     const hub::AppPaths paths = pathsFor(wishes.folder);
-    if (const QString problem = paths.prepare(); !problem.isEmpty()) { return failToStart(problem); }
+    QString warning;
+    if (const QString problem = paths.prepare(&warning); !problem.isEmpty()) { return failToStart(problem); }
+    if (!warning.isEmpty()) { std::fprintf(stderr, "Comms Hub: %s\n", qUtf8Printable(warning)); }
 
     // Before the engine touches the profiles: two browsers on one profile damage it.
     hub::SingleInstance instance(paths.data);
@@ -259,6 +262,7 @@ int runHub(QApplication& app, const Wishes& wishes, bool& again)
 
     hub::HubOptions options;
     options.dataFolder = paths.data;
+    options.folderWarning = warning;
     options.electronFolder = paths.electron;
     options.startHidden = wishes.hidden;
     options.standardProfile = standard;

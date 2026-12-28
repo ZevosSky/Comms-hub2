@@ -10,6 +10,7 @@
 #include "Helper.h"
 #include "Screens.h"
 
+#include "app/AppPaths.h"
 #include "app/Autostart.h"
 #include "app/DesktopMotion.h"
 #include "app/Downloads.h"
@@ -92,6 +93,7 @@
 #ifndef Q_OS_WIN
 #include <fcntl.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
 #endif
@@ -767,6 +769,13 @@ private slots:
     void unusedAppsGoWhenMemoryRunsShort();
     void limitsPopups();
     void decidesPermissions();
+#ifndef Q_OS_WIN
+    void pickedFoldersArePrivate_data();
+    void pickedFoldersArePrivate();
+    void sharedGroupsGetAWarning();
+#else
+    void foldersOutsideTheUsersOwnArePrivate();
+#endif
     void runsOnce();
     void findsTheRunningCopyUnderAnyName();
     void passesTheActivationTokenOn();
@@ -1352,6 +1361,93 @@ void TestAppHub::decidesPermissions()
         QCOMPARE(decidePermission(permission, own, true, { { key, false } }), Deny);
     }
 }
+
+#ifndef Q_OS_WIN
+void TestAppHub::pickedFoldersArePrivate_data()
+{
+    QTest::addColumn<uint>("mode");
+    QTest::addColumn<bool>("starts");
+    QTest::newRow("only mine") << 0700u << true;
+    QTest::newRow("others may look") << 0755u << true;
+    QTest::newRow("everybody may write") << 0777u << false;
+    QTest::newRow("others may write") << 0757u << false;
+    QTest::newRow("everybody, but each his own, as in /tmp") << 01777u << true;
+}
+
+/** Whoever may write in the folder above can put a folder of his own in the place of ours, and gets every sign-in after that. */
+void TestAppHub::pickedFoldersArePrivate()
+{
+    QFETCH(const uint, mode);
+    QFETCH(const bool, starts);
+    QTemporaryDir root;
+    const QString above = root.filePath(u"above"_s);
+    QVERIFY(QDir().mkpath(above + u"/between"_s));
+    QCOMPARE(::chmod(QFile::encodeName(above).constData(), static_cast<mode_t>(mode)), 0);
+    const auto shut = qScopeGuard([&] { ::chmod(QFile::encodeName(above).constData(), 0700); });
+    const QString data = above + u"/between/hub"_s;
+    QString warning;
+    const QString problem = AppPaths::custom(data).prepare(&warning);
+    QCOMPARE(problem.isEmpty(), starts);
+    QVERIFY(starts || problem.contains(data));
+    QCOMPARE(warning, QString());
+    if (starts) { QCOMPARE(QFile::permissions(data) & (QFile::ReadGroup | QFile::ReadOther | QFile::ExeOther), QFile::Permissions()); }
+
+    // A link that leads there, or one that lies there, is no way round it.
+    const QString link = root.filePath(u"link"_s);
+    QVERIFY(QFile::link(above + u"/between"_s, link));
+    QCOMPARE(AppPaths::custom(link + u"/hub"_s).prepare().isEmpty(), starts);
+    const QString safe = root.filePath(u"safe"_s);
+    QVERIFY(QDir().mkpath(safe));
+    QVERIFY(QFile::link(safe, above + u"/way"_s));
+    QCOMPARE(AppPaths::custom(above + u"/way/hub"_s).prepare().isEmpty(), starts);
+
+    // The usual place needs none of this.
+    AppPaths usual;
+    usual.data = above + u"/usual"_s;
+    QCOMPARE(usual.prepare(&warning), QString());
+    QCOMPARE(warning, QString());
+}
+
+void TestAppHub::sharedGroupsGetAWarning()
+{
+    gid_t groups[64];
+    const int count = ::getgroups(64, groups);
+    const gid_t* const other = std::find_if(groups, groups + std::max(count, 0), [](gid_t one) { return one != ::getegid() && one != 0; });
+    if (count <= 0 || other == groups + count) { QSKIP("This user is in no other group."); }
+    QTemporaryDir root;
+    const QString above = root.filePath(u"team"_s);
+    QVERIFY(QDir().mkpath(above));
+    QCOMPARE(::chown(QFile::encodeName(above).constData(), ::geteuid(), *other), 0);
+    QCOMPARE(::chmod(QFile::encodeName(above).constData(), 0770), 0);
+    QString warning;
+    QCOMPARE(AppPaths::custom(above + u"/hub"_s).prepare(&warning), QString());
+    QVERIFY2(warning.startsWith(u"Other users of this computer may be able to open "_s), qPrintable(warning));
+
+    // The window says it once.
+    Fixture hub({}, false, false, [&](HubOptions& options) { options.folderWarning = warning; });
+    QCOMPARE(hub.message(), warning);
+}
+#else
+/** Below the drive itself, where a new folder is open to everybody who signs in on the PC. */
+void TestAppHub::foldersOutsideTheUsersOwnArePrivate()
+{
+    const QString drive = QDir::rootPath();
+    const QString made = drive + u"comms-hub-test-%1"_s.arg(QCoreApplication::applicationPid());
+    if (!QDir().mkdir(made)) { QSKIP("This user may not make a folder there."); }
+    const auto tidy = qScopeGuard([&] { QDir(made).removeRecursively(); });
+    QString warning;
+    QCOMPARE(AppPaths::custom(made).prepare(&warning), QString());
+    QVERIFY2(warning.startsWith(u"Other users of this computer may be able to open "_s), "a folder that the user made is let through without a word");
+    // One that the program makes says nothing, neither then nor at the next start.
+    for (int time = 0; time < 2; ++time)
+    {
+        warning.clear();
+        QCOMPARE(AppPaths::custom(made + u"/inner"_s).prepare(&warning), QString());
+        QCOMPARE(warning, QString());
+    }
+    QVERIFY(QDir(made + u"/inner"_s).mkpath(u"profiles"_s));
+}
+#endif
 
 void TestAppHub::runsOnce()
 {

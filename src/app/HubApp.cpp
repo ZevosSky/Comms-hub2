@@ -255,6 +255,7 @@ void HubApp::start()
     m_config->removeUnusedIcons();
 
     if (!m_config->loadProblem().isEmpty()) { showStatus(m_config->loadProblem(), Tone::Error); }
+    else if (!m_options.folderWarning.isEmpty()) { showStatus(m_options.folderWarning, Tone::Error); }
     else if (m_config->importedFromElectron()) { welcomeFromElectron(); }
 }
 

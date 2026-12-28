@@ -59,6 +59,7 @@ struct Toast;
 struct HubOptions
 {
     QString dataFolder;                      ///< AppPaths::data, already prepared.
+    QString folderWarning;                   ///< From AppPaths::prepare(). Shown once.
     QString electronFolder;                  ///< Empty: import nothing.
     QString downloadFolder;                  ///< Empty: the user's Downloads folder.
     bool startHidden = false;

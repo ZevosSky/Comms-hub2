@@ -27,6 +27,9 @@
 #ifdef __GLIBC__
 #include <malloc.h>
 #endif
+#ifdef Q_OS_UNIX
+#include <unistd.h>
+#endif
 
 using namespace Qt::StringLiterals;
 
@@ -59,9 +62,22 @@ QString folderName(const QString& id)
     return "id-"_L1 + QString::fromLatin1(QCryptographicHash::hash(id.toUtf8(), QCryptographicHash::Sha256).toHex());
 }
 
+bool isOurs(const QString& path)
+{
+#ifdef Q_OS_UNIX
+    return QFileInfo(path).ownerId() == ::geteuid();
+#else
+    Q_UNUSED(path)
+    return true;
+#endif
+}
+
+/** False when there is none that is ours. Some disks have no access rights: AppPaths::prepare() has told the user. */
 bool makePrivateFolder(const QString& path)
 {
-    return QDir().mkpath(path) && QFile::setPermissions(path, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+    if (!QDir().mkpath(path) || !isOurs(path)) { return false; }
+    QFile::setPermissions(path, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+    return true;
 }
 
 /** What bears the mark is deleted at the next start, if not before. */
@@ -176,7 +192,13 @@ std::shared_ptr<ProfileHost> QtWebEngineEngine::hostFor(const QString& id)
     if (slot.host) { return slot.host; }
 
     const QString folder = m_root + u'/' + folderName(id);
-    makePrivateFolder(folder);
+    // Whoever puts his own folder in the place of ours while the program runs would get every sign-in that follows.
+    if (!isOurs(m_root) || !makePrivateFolder(folder))
+    {
+        qWarning("Comms Hub does not use a folder for sign-in data that is not its own.");
+        m_slots.erase(id);
+        return nullptr;
+    }
     // Not everything could be deleted, and now somebody may sign in here anew.
     QFile::remove(folder + u'/' + DeleteMark);
     slot.host = ProfileHost::open(folderName(id), folder, m_guestScript, !m_goesOn && !m_seen.contains(id));

@@ -759,6 +759,26 @@ private slots:
         QTRY_VERIFY(score(view->processIds().constFirst()) > own);
     }
 
+    /** Somebody has put a folder of his own where an app's sign-ins go. */
+    void onlyOurOwnFoldersAreUsed()
+    {
+#if defined(Q_OS_UNIX) && __has_include(<QWebEngineView>)
+        if (geteuid() == 0) { QSKIP("Everything belongs to this user."); }
+        const QString profiles = m_folder->filePath(u"profiles"_s);
+        QVERIFY(QFile::link(u"/usr"_s, profiles + u"/swapped"_s));
+        QTest::ignoreMessage(QtWarningMsg, "Comms Hub does not use a folder for sign-in data that is not its own.");
+        QVERIFY(!makeView(u"swapped"_s));
+        // One's own may be on another disk.
+        QVERIFY(QDir().mkpath(m_folder->filePath(u"elsewhere"_s)));
+        QVERIFY(QFile::link(m_folder->filePath(u"elsewhere"_s), profiles + u"/moved"_s));
+        const Shown view(makeView(u"moved"_s));
+        LOAD(view, m_site->url(u"/hello"_s));
+        QCOMPARE(view->url(), m_site->url(u"/hello"_s));
+#else
+        QSKIP("Linux only.");
+#endif
+    }
+
     void looksLikeAnOrdinaryBrowser()
     {
         const Shown view(makeView());

@@ -43,6 +43,18 @@ struct Service
 enum class WindowMode { Full, Dock };
 enum class DockCorner { TopLeft, TopRight, BottomLeft, BottomRight };
 
+/** A screen as the system names it. All empty: the primary one. */
+struct ScreenId
+{
+    QString name;               ///< The connector on Linux, the monitor's own name on Windows.
+    QString monitor;            ///< "maker/model/serial". Empty when the monitor says nothing.
+    bool isEmpty() const { return name.isEmpty() && monitor.isEmpty(); }
+    bool operator==(const ScreenId&) const = default;
+};
+
+/** Which of a theme's two palettes is shown. System follows the desktop. */
+enum class Appearance { System, Light, Dark };
+
 struct Settings
 {
     QString activeServiceId = QStringLiteral("gmail");
@@ -58,6 +70,10 @@ struct Settings
     bool launchAtLogin = false;
     bool startMinimized = false;
     bool askWhereToSave = false;
+    QString theme = QStringLiteral("type"); ///< An id of the interface's table of themes. One it does not know means the default.
+    Appearance appearance = Appearance::Dark;
+    bool systemTitleBar = false; ///< The main window keeps the frame of the desktop instead of drawing its own.
+    ScreenId dockScreen {};     ///< Where the user has put the dock. Kept while that screen is away.
     bool operator==(const Settings&) const = default;
 };
 

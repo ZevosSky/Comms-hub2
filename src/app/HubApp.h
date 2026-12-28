@@ -25,23 +25,30 @@
 #include <QTimer>
 
 #include <functional>
+#include <map>
 #include <memory>
+#include <optional>
 #include <vector>
 
 namespace hub
 {
 
+class Box;
 class ConfigStore;
+class DesktopMotion;
+class DockStage;
 class Downloads;
 class LinkOpener;
 class MemoryStats;
 class Notifier;
 class PermissionBroker;
 class Prompts;
+class ScreenWatch;
 class TaskbarBadge;
 class Tray;
 class UpdateChecker;
 class WakeWatcher;
+class WindowHome;
 struct MemorySample;
 struct Shortcut;
 struct Toast;
@@ -56,10 +63,17 @@ struct HubOptions
     int trayGuardMs = 30000;                 ///< How often a window hidden in the tray checks that the tray still exists.
     /** False for tests and for the self-test: no tray, notifications, taskbar badge, login item or update check. */
     bool desktopIntegration = true;
-    bool standardProfile = false;            ///< Not a test folder: "Launch at login" and the automatic update check apply.
+    bool standardProfile = false;            ///< Not a test folder: "Start at login" and the automatic update check apply.
     std::function<bool(const QUrl&)> launch; ///< Hands a link to the system. Empty: QDesktopServices.
+    /** What the desktop offers for the dock. Empty: DockStage::create() and DockStage::platformForDock(). */
+    std::function<std::unique_ptr<DockStage>(ScreenWatch&, QString*)> dockStage;
+    std::function<QByteArray()> dockPlatform;
     int quietCheckMs = 60000;                ///< How often an outdated engine looks for a quiet moment to restart.
     int outdatedWarningMs = 24 * 60 * 60 * 1000; ///< After this long without one the user is told.
+    QUrl updateEndpoint;                     ///< Empty: where the releases are.
+    int firstUpdateCheckMs = 15000;
+    int updateCheckMs = 24 * 60 * 60 * 1000; ///< Then this often, but only when somebody comes to the app or the PC wakes up.
+    int signedOutMs = 120000;                ///< Renewing a session passes through a sign-in page. Only one that stays means signed out.
 };
 
 class HubApp : public QObject, public HubActions, public WebViewDelegate
@@ -89,6 +103,7 @@ public:
     void reorderServices(const QStringList& ids) override;
     QString saveService(const ServiceDraft& draft) override;
     void removeService(const QString& id, bool deleteData) override;
+    void clearData(const QString& id) override;
     void setServiceEnabled(const QString& id, bool enabled) override;
     void setKeepAlive(const QString& id, bool keepAlive) override;
     void setServiceNotifications(const QString& id, const NotificationSettings& settings) override;
@@ -118,12 +133,13 @@ public:
     void externalLink(WebView& source, const QUrl& url, bool userInitiated) override;
     bool allowNavigation(WebView& source, const QUrl& url, bool userInitiated) override;
     QString downloadPath(WebView& source, const QString& suggestedName) override;
-    void downloadFinished(WebView& source, const QString& path, bool ok) override;
+    void downloadFinished(WebView& source, const QString& path, bool ok, DownloadProblem problem = DownloadProblem::Unknown) override;
     void closeRequested(WebView& source) override;
     bool keyPressed(WebView& source, int qtKey, Qt::KeyboardModifiers modifiers, bool autoRepeat) override;
 
 signals:
     void quitRequested();
+    void restartRequested();                 ///< The user has agreed. The settings are saved.
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
@@ -156,6 +172,43 @@ private:
         qint64 quietUntil = 0; ///< One message for a page that keeps trying.
     };
 
+    /** One page that was asked what it holds. */
+    struct Asked
+    {
+        QPointer<WebView> page; ///< Null: closed before it had answered, so it holds nothing any more.
+        QString serviceId;
+        GuestState guest {};
+    };
+
+    /** Something that is about to close, and what to ask when that would lose something. */
+    struct Leaving
+    {
+        QString key {};                  ///< An app's id, one per window, "dock mode", or empty for the whole program. The last wish counts.
+        QString question {};             ///< "Quit Comms Hub?"
+        QString button {};               ///< "Quit"
+        QStringList details {};          ///< Said before what would be lost. With one, the question comes in any case.
+        QList<WebView*> pages {};
+        qsizetype downloads = 0;         ///< That would end with it.
+        QPointer<PopupWindow> window {}; ///< Where to ask. Null: in the main window or the dock.
+        std::function<void()> then {};
+    };
+
+    struct Asking
+    {
+        Leaving about;
+        quint64 turn = 0;                ///< Tells its answers from those to a question that it took the place of.
+        QPointer<Box> box {};            ///< Null: its pages are being asked.
+    };
+
+    /** An app that nothing arrives from. The entry goes when it works again. */
+    struct Silence
+    {
+        int failures = 0;                ///< In a row.
+        bool failed = false;             ///< The last thing heard of it.
+        bool told = false;
+        std::optional<qint64> signedOutAt {};
+    };
+
     /** What the rail badge is made of. */
     struct Attention
     {
@@ -175,33 +228,46 @@ private:
     bool isViewing(const QString& serviceId) const;
 
     // Windows
-    bool dockMode() const;
-    static QString dockProblem();                      ///< Empty when dock mode works here.
+    bool dockMode() const;                             ///< There is a dock. The settings may want one that is not possible here.
+    std::unique_ptr<DockStage> makeStage(QString* problem) const;
+    void findDockWay();
+    void askToRestartForDock();
+    void releaseDock();                                ///< After dock mode.
+    void followFullScreen(WebView& view);
+    void leaveFullScreen();                            ///< Every page of the hub.
+    void leaveStaleFullScreen();                       ///< The page of an app that has given way to another one.
     PageHost* host() const;                            ///< Shows the selected page: the main window or the dock.
     QWidget* hostWindow() const;                       ///< Its window when the user can see it, else null.
     void applyWindowMode(bool hidden);
     void ensureMainWindow();
     void showMainWindow();
+    void goToTaskbar();                      ///< A hidden window without a tray. Hidden again when that comes back.
+    void watchTray();
     void releaseMainWindow();
-    void saveMainPlacement();
+    void giveHome(QObject* shown);                     ///< Any other window of ours: none may stay out of sight when its screen goes.
     void presentPage();
     void onMainCloseRequested();
     void onTrayReady(bool available);
     void followLoginItem();                  ///< The switch shows what the system will really do.
+    void checkForUpdatesAgain();             ///< The user or the PC is back. Mostly nothing: see UpdateChecker::checkIfDue().
     void welcomeFromElectron();              ///< On the one start that copied the old app's settings.
-    QString asleepMessage(const Service& service) const;
 
     // Reactions
     void onConfigChanged();
     void onViewCreated(const QString& id, WebView* view);
     void onViewClosing(const QString& id, WebView* view);
+    void readTitle(const QString& id, const WebView& view, const QString& title);
+    void setUnread(const QString& id, int count);    ///< What the page counts in its title.
     void onServiceState(const QString& id);
+    void onSleepRefused(const QString& id, Protection why);
+    void watchSilence(const QString& id);
     void scheduleRender();
     void render();
     void updateAttention();
     void updateMemorySampling();
     void dropLostDownloads();
     void markSeen(const QString& id);
+    void forgetAlerts(const QString& id);              ///< Of an app that goes: the count, what is on the desktop and what waits.
     bool runShortcut(int qtKey, Qt::KeyboardModifiers modifiers, bool autoRepeat);
     void runShortcutAction(const Shortcut& shortcut);
     void activate(const QString& id);                  ///< Selects an app without bringing a window up.
@@ -211,16 +277,33 @@ private:
     void showStatus(const QString& text, Tone tone = Tone::Info, const StatusAction& action = {});
     bool showToast(Toast toast, bool evenWhenOff = false);
     void showFoldedToasts();
-    void openLink(const QUrl& url, const QString& source, const QString& appName);
+    void openLink(const QUrl& url, const QString& source, const QString& appName, bool clicked = true);
     void refuseUnasked(const WebView& source, const Service& owner, const QUrl& url);
     void onQuestionRefused(const QString& id, const QWidget* window);
 
     // Popups
     void addPopup(const Service& owner, NewWindowRequest& request, bool clicked);
+    void showPopup(PopupWindow& window);               ///< In front, because the user asked for it.
+    bool isCoveredByDock(const QRect& window) const;
     void popupGone(const PopupWindow* window);
     void closePopupSoon(const WebView& view);          ///< Queued: the page is still running its own code.
     void closePopups(const QString& serviceId);
     void sleepClosingPopups(const QString& id);
+
+    // Leaving, see HubAppLeaving.cpp.
+    QList<WebView*> pagesOf(const QString& serviceId) const; ///< Its own page first, then its pop-outs.
+    QList<WebView*> everyPage() const;
+    qsizetype downloadsOf(const QStringList& serviceIds) const;
+    qsizetype downloadsLost(const QStringList& serviceIds) const; ///< The same, where they end with the app's pages.
+    static Protection heldBy(const GuestState& guest);       ///< What a page said it would lose. None also when it said nothing.
+    void askPages(const QList<WebView*>& pages, int answerMs, std::function<void(const QList<Asked>&)> done);
+    void askIfBusy(const Leaving& leaving);
+    void askToClose(PopupWindow& window);
+    void quitNow();
+    void removeNow(const QString& id, bool deleteData);
+    void hideNow(const QString& id);
+    void clearNow(const QString& id);
+    QStringList sharingProfile(const QString& serviceId) const; ///< Every app there is that signs in together with this one.
 
     // A newer engine
     static bool isInUse();                             ///< The user is in one of our windows, or a box is open.
@@ -229,6 +312,7 @@ private:
     void restartEngine();
 
     HubOptions m_options;
+    std::unique_ptr<ScreenWatch> m_screens; ///< Outlives every window that listens to it.
     std::unique_ptr<Engine> m_engine;
     std::unique_ptr<ConfigStore> m_config;
     std::unique_ptr<Prompts> m_prompts;
@@ -240,18 +324,31 @@ private:
     std::unique_ptr<TaskbarBadge> m_taskbar;
     std::unique_ptr<UpdateChecker> m_updates;
     std::unique_ptr<WakeWatcher> m_wake;
+    std::unique_ptr<DesktopMotion> m_motion;
     std::unique_ptr<MemoryStats> m_memory;
     std::unique_ptr<ServiceManager> m_manager;
     std::unique_ptr<MainWindow> m_main;
+    QPointer<WindowHome> m_mainHome;        ///< The main window's own.
+    std::unique_ptr<DockStage> m_stage;     ///< Both exist only in dock mode.
     std::unique_ptr<DockUi> m_dock;
 
     std::vector<Popup> m_popups;            ///< Open windows only.
     QList<QPointer<PopupWindow>> m_popupWindows; ///< Closed ones as well, until Qt has deleted them.
     QPointer<MainWindow> m_retired;         ///< A main window waiting to be deleted.
+    /** What this desktop has for the dock. Known from start() on. */
+    struct DockWay
+    {
+        QString problem;                    ///< Why there can be no dock. Empty when there can.
+        QString note;                       ///< What the user should know about the dock here.
+        bool needsRestart = false;          ///< It works, but not in this process.
+    };
+    DockWay m_dockWay;
+    QList<QPointer<WebView>> m_films;       ///< Pages in full screen.
     QList<Download> m_running;              ///< Downloads.
     PopupGate m_popupGate;
     QHash<QString, Refused> m_refused;
     RateLimiter m_refusedNotices { 5, 600000 };
+    RateLimiter m_downloadNotices { 1, 60000 };
     QHash<QString, qint64> m_emptyWindowUntil; ///< The user allowed one empty window without a click, until then.
     QHash<QString, Attention> m_attention;
     QHash<QString, qint64> m_memoryByService;
@@ -259,17 +356,25 @@ private:
     qint64 m_memoryShell = -1;
     ToastThrottle m_throttle;
     QSet<QString> m_sleepAsked;             ///< Apps the user asked to put to sleep; the outcome is reported once.
+    std::map<QString, Asking> m_leaving;    ///< At most one for each Leaving::key.
+    quint64 m_leavingTurn = 0;
+    QSet<QString> m_clearing;               ///< Profiles that are being deleted. Their apps stay closed until then.
+    QHash<QString, Silence> m_silence;      ///< At most one for each app.
     QPointer<WebView> m_searched;           ///< The page whose find highlight still has to be cleared.
+    QPointer<WebView> m_presented;          ///< The page in the window. Null: the shell's own words are there instead.
+    QString m_awaited;                      ///< The app whose page those words stand for,
+    QPointer<QWidget> m_focusBefore;        ///< and what had the focus when they came.
 
     QTimer m_renderTimer;
     QTimer m_foldTimer;
-    QTimer m_trayGuard;                     ///< Runs while the app is only reachable through the tray.
+    QTimer m_silenceTimer;                  ///< Runs while an app has just come to a sign-in page.
+    QTimer m_trayGuard;                     ///< Runs while the app is only reachable through the tray, and while it waits for one.
     QTimer m_quietTimer;                    ///< Runs while the engine is outdated.
     int m_quietChecks = 0;                  ///< How many in a row found nobody in the app.
     QDateTime m_warnOutdatedAt;
     bool m_startHidden = false;
+    bool m_waitsForTray = false;            ///< The window is in the taskbar only because the tray went away.
     bool m_remindersExplained = false;      ///< Said once per run when a calendar falls asleep by itself.
-    bool m_maximizeOnShow = false;
     bool m_updateAsked = false;             ///< The user pressed the button, so the outcome is announced.
     bool m_closing = false;
 };

@@ -15,10 +15,23 @@ using namespace Qt::StringLiterals;
 namespace hub
 {
 
+namespace
+{
+
+QString tooMany() { return u"Too many links at once. Try again in a moment."_s; }
+
+} // namespace
+
 LinkOpener::LinkOpener(Prompts& prompts, Launch launch, QObject* parent)
     : QObject(parent), m_prompts(prompts), m_launch(std::move(launch))
 {
     if (!m_launch) { m_launch = [](const QUrl& url) { return QDesktopServices::openUrl(url); }; }
+}
+
+LinkOpener::Outcome LinkOpener::drop(const QString& message)
+{
+    if (m_notices.take(u"dropped"_s, monotonicMs())) { emit refused(message); }
+    return Outcome::Dropped;
 }
 
 LinkOpener::Outcome LinkOpener::open(const QUrl& url, const Context& context)
@@ -39,24 +52,25 @@ LinkOpener::Outcome LinkOpener::open(const QUrl& url, const Context& context)
     }
     if (verdict.action == url::ExternalAction::Open)
     {
-        if (!m_opens.take(context.source, now)) { return Outcome::Dropped; }
+        if (!(context.clicked ? m_clicks : m_opens).take(context.source, now)) { return drop(tooMany()); }
         return m_launch(verdict.url) ? Outcome::Opened : Outcome::Failed;
     }
 
-    if (m_asking || !m_questions.take(context.source, now)) { return Outcome::Dropped; }
+    if (m_asking) { return drop(u"Another link is waiting for your answer. Answer that question first."_s); }
+    if (!m_questions.take(context.source, now)) { return drop(tooMany()); }
     m_asking = true;
     Question question;
-    question.icon = verdict.appName.isEmpty() ? QMessageBox::Warning : QMessageBox::Question;
+    question.warning = verdict.appName.isEmpty();
     question.title = u"Open link"_s;
-    question.text = verdict.appName.isEmpty() ? u"Open this link in another app?"_s : u"Open %1?"_s.arg(verdict.appName);
-    question.detail = u"%1 wants to open:\n%2"_s.arg(context.appName.isEmpty() ? u"Comms Hub"_s : context.appName,
-                                                     verdict.url.toString(QUrl::FullyEncoded).left(300));
-    question.buttons = { u"Open"_s, u"Cancel"_s };
-    question.safeButton = 1;
+    question.text = u"%1 wants to open %2"_s.arg(context.appName.isEmpty() ? u"Comms Hub"_s : context.appName,
+                                                verdict.appName.isEmpty() ? u"a link in another app"_s : verdict.appName);
+    question.detail = verdict.url.toString(QUrl::FullyEncoded).left(300);
+    question.buttons = { u"Cancel"_s, u"Open"_s };
+    question.fromPage = true;
     m_prompts.ask(context.parent, question, this, [this, target = verdict.url](const Answer& answer)
     {
         m_asking = false;
-        if (answer.button == 0) { m_launch(target); }
+        if (answer.button == 1) { m_launch(target); }
     });
     return Outcome::Asking;
 }

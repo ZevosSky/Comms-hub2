@@ -5,8 +5,18 @@ if(UNIX AND NOT APPLE)
     install(FILES packaging/linux/com.garyyang.commshub.native.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
     install(FILES resources/icon.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps
         RENAME com.garyyang.commshub.native.svg)
+    # The font inside the program asks for its licence to come along.
+    install(FILES packaging/licenses/OFL-HankenGrotesk.txt DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/comms-hub-native)
+    # The dock on Wayland fits one version of Qt. A component of its own can become a package of its own.
+    if(TARGET docklayer)
+        cmake_path(SET module_folder NORMALIZE "${CMAKE_INSTALL_BINDIR}/${COMMSHUB_DOCK_MODULE_DIR}")
+        install(TARGETS docklayer LIBRARY DESTINATION ${module_folder} COMPONENT dock-wayland)
+        install(FILES packaging/licenses/wayland-protocols.txt DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/comms-hub-native-dock-wayland
+            COMPONENT dock-wayland)
+    endif()
 elseif(WIN32)
     install(TARGETS comms-hub RUNTIME DESTINATION .)
+    install(FILES packaging/licenses/OFL-HankenGrotesk.txt DESTINATION licenses)
     if(webview2_loader)
         install(FILES "${webview2_loader}" DESTINATION .)
     endif()

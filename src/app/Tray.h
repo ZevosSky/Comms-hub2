@@ -41,6 +41,7 @@ public:
 
 signals:
     void ready(bool available);
+    void appeared();                         ///< The desktop offers a tray now, perhaps again. See isActive().
     void openRequested();
     void dockRequested();
     void quitRequested();

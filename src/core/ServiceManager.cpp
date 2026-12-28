@@ -11,6 +11,7 @@
  */
 #include "core/ServiceManager.h"
 
+#include "core/Catalog.h"
 #include "core/UrlPolicy.h"
 
 #include <QPointer>
@@ -36,6 +37,10 @@ namespace
 
 /** Delay before each automatic reload of a page that failed for network reasons. The last one repeats. */
 constexpr std::array<qint64, 7> NetworkRetryDelaysMs { 5'000, 15'000, 30'000, 60'000, 120'000, 300'000, 600'000 };
+/** The same for any other reason: a wrong clock, a network that wants a sign-in, a server that starts over. */
+constexpr qint64 OtherRetryDelayMs = 600'000;
+/** Between two rounds of retryFailed(), for a network that comes and goes. */
+constexpr qint64 RetryAgainMs = 30'000;
 /** Delay before each automatic restart of a crashed page. Further crashes inside the window need a manual reload. */
 constexpr std::array<qint64, 3> CrashRecoveryDelaysMs { 2'000, 15'000, 60'000 };
 constexpr qint64 CrashWindowMs = 30 * 60'000;
@@ -51,6 +56,8 @@ constexpr qint64 SignedOutGraceMs = 2 * 60'000;
 constexpr int AnswerTimeoutMs = 3'000;
 /** Backstop on top of the view's own timeout: even a view that breaks its promise to call back cannot stay for ever. */
 constexpr qint64 AnswerBackstopMs = 2'000;
+/** A page that says nothing for this long after "Reload" hangs. It would never let go of itself, so it is replaced. */
+constexpr int HangMs = 2'000;
 
 constexpr qint64 DefaultIdleMs = 10 * 60'000;
 constexpr int NestedLoopRecheckMs = 250;
@@ -76,11 +83,15 @@ struct ServiceManager::Entry
     bool createDue = false;
     bool zoomDue = false;
     bool askDue = false;
+    bool checkDue = false;            ///< Before a reload: whether the page still answers.
     Navigation navigation = Navigation::None;
     std::optional<bool> toldBackground;
 
+    bool locked = false;              ///< No page may open, see lock().
     bool visited = false;
     bool loading = false;
+    bool blank = true;                ///< The current view has nothing to look at: no document yet, or it could not be loaded.
+    bool woken = false;               ///< The app was asleep before the current view.
     bool committed = false;           ///< The current view has shown a document, so reload() has something to reload.
     bool manuallySlept = false;
     int popups = 0;                   ///< Counts windows, not views: a popup can outlive a page that crashed.
@@ -92,6 +103,7 @@ struct ServiceManager::Entry
     std::optional<qint64> signedOutAt; ///< Since when the page has been a sign-in page. Kept while the app sleeps.
 
     Failure failure = Failure::None;
+    LoadFailure reason = LoadFailure::Other; ///< Of a page that could not be loaded.
     QString error;
     int retryAttempt = 0;
     QList<qint64> crashes;
@@ -106,14 +118,18 @@ struct ServiceManager::Entry
     quint64 question = 0;
     bool questionManual = false;
     bool questionForced = false;
+    quint64 check = 0;                ///< Names the one of a reload. 0: none is on its way, or a new document was faster.
 
     qint64 inactiveSince = 0;
     std::optional<qint64> askedAt;    ///< The page had a reason to stay awake then; it gets another idle period.
     qint64 captureUntil = 0;
     qint64 mediaUntil = 0;
 
-    std::optional<qint64> sleepAt;
+    std::optional<Protection> refusal; ///< "Sleep now" was refused for this, and nobody has been told yet.
+
+    std::optional<qint64> sleepAt;    ///< When the page is asked whether it may sleep.
     std::optional<qint64> retryAt;
+    qint64 hurryFrom = 0;             ///< retryFailed() does not try the page again before this.
     std::optional<qint64> answerBy;
 
     ServiceState announced;
@@ -151,6 +167,9 @@ struct ServiceManager::Private
         return entry && entry->view && entry->failure == Entry::Failure::None ? entry : nullptr;
     }
 
+    /** Not always the address in the settings: somebody may have saved one from inside such a session. */
+    static QUrl homeOf(const Entry& entry) { return catalog::homeOf(entry.service.url); }
+
     /** A signed-out page has no messages to wait for, so pinning it would only cost memory. */
     static bool pinned(const Entry& entry) { return entry.service.keepAlive && !entry.signedOutAt; }
 
@@ -179,18 +198,23 @@ struct ServiceManager::Private
         return isActive(entry) || (pinned(entry) && !mayStartOver(entry)) || entry.popups > 0 || entry.view->isAudible();
     }
 
+    /** What the user would lose if this app slept now. It stops even "Sleep now". None: nothing that is known. */
+    Protection holds(const Entry& entry) const
+    {
+        if (entry.captures > 0 || entry.captureUntil > clock()) { return Protection::Capture; }
+        if (entry.draft) { return Protection::Draft; }
+        return entry.vetoed ? Protection::UnloadVeto : Protection::None;
+    }
+
+    /** The first reason that counts: what would be lost comes before what only keeps the app awake. */
     Protection protectionOf(const Entry& entry) const
     {
-        const qint64 now = clock();
         if (!entry.view) { return Protection::None; }
         if (isActive(entry)) { return Protection::Active; }
+        if (const Protection lost = holds(entry); lost != Protection::None) { return lost; }
         if (pinned(entry)) { return Protection::KeepAlive; }
-        if (entry.captures > 0 || entry.captureUntil > now) { return Protection::Capture; }
         if (entry.popups > 0) { return Protection::Popup; }
-        if (entry.draft) { return Protection::Draft; }
-        if (entry.view->isAudible() || entry.mediaUntil > now) { return Protection::Media; }
-        if (entry.vetoed) { return Protection::UnloadVeto; }
-        return Protection::None;
+        return entry.view->isAudible() || entry.mediaUntil > clock() ? Protection::Media : Protection::None;
     }
 
     ServiceState stateOf(const Entry& entry) const
@@ -199,9 +223,13 @@ struct ServiceManager::Private
         state.protection = protectionOf(entry);
         state.error = entry.error;
         state.offline = entry.failure == Entry::Failure::Network;
+        state.reason = entry.reason;
+        state.givenUp = entry.failure != Entry::Failure::None && !entry.retryAt;
         state.manuallySlept = entry.manuallySlept;
         state.signedOut = entry.signedOutAt && !entry.loading;
         state.hasView = entry.view != nullptr;
+        state.blank = entry.view && entry.blank;
+        state.woken = entry.woken;
         if (entry.view)
         {
             state.canGoBack = entry.view->canGoBack();
@@ -222,6 +250,7 @@ struct ServiceManager::Private
     void clearFailure(Entry& entry)
     {
         entry.failure = Entry::Failure::None;
+        entry.reason = LoadFailure::Other;
         entry.error.clear();
         entry.retryAt.reset();
     }
@@ -229,6 +258,7 @@ struct ServiceManager::Private
     void fail(Entry& entry, Entry::Failure kind, const QString& message)
     {
         entry.failure = kind;
+        entry.reason = LoadFailure::Other;
         entry.error = message.isEmpty() ? u"The page could not be loaded."_s : message;
     }
 
@@ -239,11 +269,19 @@ struct ServiceManager::Private
         entry.vetoed = false;
     }
 
+    void believe(Entry& entry, const GuestState& guest)
+    {
+        entry.draft = guest.draft;
+        entry.captures = std::clamp(guest.captures, 0, MaxCaptures);
+        entry.vetoed = guest.vetoesUnload;
+    }
+
     void cancelQuestion(Entry& entry)
     {
         entry.question = 0;
         entry.askDue = false;
         entry.answerBy.reset();
+        entry.refusal.reset();
     }
 
     void ask(Entry& entry, bool manual, bool forced)
@@ -263,7 +301,13 @@ struct ServiceManager::Private
     void schedule(Entry& entry)
     {
         entry.sleepAt.reset();
-        if (!entry.view || entry.question != 0 || !maySleep(entry)) { return; }
+        if (!entry.view || entry.question != 0) { return; }
+        if (!maySleep(entry))
+        {
+            // What it said when "Sleep now" was refused is shown to the user, so it is asked again, only to know.
+            if (entry.askedAt && holds(entry) != Protection::None) { entry.sleepAt = *entry.askedAt + idleMs; }
+            return;
+        }
         const qint64 signInOver = entry.signedOutAt ? *entry.signedOutAt + SignedOutGraceMs : 0;
         entry.sleepAt = std::max({ entry.askedAt.value_or(entry.inactiveSince) + idleMs, entry.captureUntil, entry.mediaUntil, signInOver });
     }
@@ -274,9 +318,12 @@ struct ServiceManager::Private
         entry.serial = 0;
         entry.createDue = false;
         entry.zoomDue = false;
+        entry.checkDue = false;
+        entry.check = 0;
         entry.navigation = Entry::Navigation::None;
         entry.toldBackground.reset();
         entry.loading = false;
+        entry.blank = true;
         entry.committed = false;
         entry.landingOpen = false;
         entry.unanswered = false;
@@ -315,9 +362,12 @@ struct ServiceManager::Private
 
     void ensure(Entry& entry)
     {
-        if (!entry.service.enabled || entry.serial != 0) { return; }
+        if (!entry.service.enabled || entry.serial != 0 || entry.locked) { return; }
+        entry.woken = entry.visited && entry.failure == Entry::Failure::None;
         clearFailure(entry);
-        if (!url::isWeb(entry.lastUrl)) { entry.lastUrl = entry.service.url; }
+        // The addresses inside some apps hold the number of a session that may be over by now.
+        const catalog::App* const app = catalog::rowOf(entry.service);
+        if (!url::isWeb(entry.lastUrl) || (app && app->wakesAtHome)) { entry.lastUrl = homeOf(entry); }
         if (!url::isWeb(entry.lastUrl))
         {
             fail(entry, Entry::Failure::Load, u"The address must start with https:// or http://."_s);
@@ -327,6 +377,17 @@ struct ServiceManager::Private
         entry.createDue = true;
     }
 
+    /** A page that hangs keeps the reload from getting anywhere, so the app gets another one. */
+    void checked(Entry& entry, const GuestState& guest, qint64 waited)
+    {
+        entry.check = 0;
+        // One without our script, such as a PDF, has nothing to say either, but says so at once.
+        if (guest.answered || waited < HangMs / 2) { return; }
+        closePage(entry);
+        ensure(entry);
+        entry.woken = false; // Not that the user would know of.
+    }
+
     void retry(Entry& entry)
     {
         entry.retryAt.reset();
@@ -334,7 +395,8 @@ struct ServiceManager::Private
         if (entry.view)
         {
             clearFailure(entry);
-            entry.navigation = entry.committed ? Entry::Navigation::Reload : Entry::Navigation::Load;
+            // Never a reload: that would send a form again, such as a payment, and nobody has asked for it.
+            entry.navigation = Entry::Navigation::Load;
         }
         else if (wantsLoaded(entry))
         {
@@ -353,7 +415,6 @@ struct ServiceManager::Private
         forgetAnswers(entry);
         cancelQuestion(entry);
         if (entry.failure == Entry::Failure::None) { return; }
-        if (entry.view && entry.failure != Entry::Failure::Network) { return; }
         entry.retryAttempt = 0;
         entry.crashes.clear();
         retry(entry);
@@ -372,26 +433,39 @@ struct ServiceManager::Private
         const bool manual = entry.questionManual;
         const bool forced = entry.questionForced;
         cancelQuestion(entry);
+        // One frame may hang, such as an advertisement, while the one beside it holds a mail.
+        const bool heard = guest.answered || guest.holdsSomething();
 
         if (manual)
         {
-            // Only the page's own objection or a window it opened meanwhile stops "Sleep now". A hung page cannot object.
-            entry.vetoed = guest.answered && guest.vetoesUnload;
-            if (entry.vetoed) { entry.askedAt = now; }
-            if (entry.vetoed || (entry.popups > 0 && !forced)) { schedule(entry); }
-            else { putToSleep(entry, true); }
+            // What would be lost stops "Sleep now", and so does a window opened meanwhile. A hung page cannot object.
+            // One that has gone silent since it spoke of a draft holds it still.
+            if (heard) { believe(entry, guest); }
+            const Protection lost = holds(entry);
+            const Protection why = lost != Protection::None ? lost : entry.popups > 0 && !forced ? Protection::Popup : Protection::None;
+            if (why == Protection::None) { putToSleep(entry, true); return; }
+            if (lost != Protection::None) { entry.askedAt = now; }
+            entry.refusal = why;
+            schedule(entry);
             return;
         }
 
         // The app may have been pinned, or started a call or a sound, while the page was answering.
-        if (!maySleep(entry) || entry.captureUntil > now || entry.mediaUntil > now)
+        const bool onlyToKnow = !maySleep(entry);
+        if (onlyToKnow || entry.captureUntil > now || entry.mediaUntil > now)
         {
+            if (onlyToKnow && entry.askedAt)
+            {
+                if (heard) { believe(entry, guest); }
+                entry.askedAt = now;
+            }
             schedule(entry);
             return;
         }
-        if (!guest.answered)
+        if (!heard)
         {
-            if (entry.unanswered) { putToSleep(entry, false); return; }
+            // What it said last still holds, however long it has been silent. Reload is the way out.
+            if (entry.unanswered && holds(entry) == Protection::None) { putToSleep(entry, false); return; }
             entry.unanswered = true;
             entry.askedAt = now;
             schedule(entry);
@@ -401,9 +475,7 @@ struct ServiceManager::Private
         const bool captured = entry.captures > 0;
         entry.unanswered = false;
         entry.askedAt.reset();
-        entry.draft = guest.draft;
-        entry.captures = std::clamp(guest.captures, 0, MaxCaptures);
-        entry.vetoed = guest.vetoesUnload;
+        believe(entry, guest);
         if (entry.draft || entry.captures > 0 || entry.vetoed)
         {
             entry.askedAt = now;
@@ -437,18 +509,17 @@ struct ServiceManager::Private
         if (url::isWeb(address))
         {
             // Nothing had run in this view before, so only the server can have redirected the home address.
-            const bool downgraded = entry.service.url.scheme() == u"https"_s && address.scheme() != u"https"_s;
-            // A sign-in provider is not the app's own site just because nobody is signed in.
-            const bool foreign = url::isSignInPage(address, entry.service);
-            if (entry.landingOpen && !downgraded && !foreign) { entry.landing = address; }
+            if (entry.landingOpen && url::isLanding(address, entry.service)) { entry.landing = address; }
             entry.landingOpen = false;
             addressChanged(entry, address);
             // An engine's own blank or error page is no sign that the app is back, and there is nothing in it to reload.
             entry.committed = true;
+            entry.blank = false;
             entry.retryAttempt = 0;
             clearFailure(entry);
         }
         entry.zoomDue = true;
+        entry.check = 0;
 
         // A page that never answers cannot start over by reloading itself.
         if (!entry.unanswered) { entry.askedAt.reset(); }
@@ -464,11 +535,27 @@ struct ServiceManager::Private
     {
         const bool network = kind == LoadFailure::Network;
         fail(entry, network ? Entry::Failure::Network : Entry::Failure::Load, message);
-        entry.retryAt.reset();
-        if (!network) { return; }
+        entry.reason = kind;
+        entry.blank = true;
+        if (!network) { entry.retryAt = clock() + OtherRetryDelayMs; return; }
         const auto attempt = std::min<std::size_t>(static_cast<std::size_t>(entry.retryAttempt), NetworkRetryDelaysMs.size() - 1);
         entry.retryAt = clock() + NetworkRetryDelaysMs[attempt];
         entry.retryAttempt = static_cast<int>(attempt) + 1;
+    }
+
+    /**
+     * An address that only starts a download ends without a document and without an error. The page is then shown as it is.
+     * An error is reported after the end of loading, so this waits for it.
+     */
+    void endBlank(const Entry& entry)
+    {
+        QMetaObject::invokeMethod(q, [this, id = entry.service.id, serial = entry.serial]
+        {
+            Entry* const current = find(id);
+            if (shutDown || !current || current->serial != serial || current->loading || current->failure != Entry::Failure::None) { return; }
+            current->blank = false;
+            settle();
+        }, Qt::QueuedConnection);
     }
 
     void rendererGone(Entry& entry, const QString& reason)
@@ -507,10 +594,12 @@ struct ServiceManager::Private
 
     void listenTo(const Entry& entry)
     {
-        listen(entry, &WebView::loadingChanged, [](Entry& current, bool loading)
+        listen(entry, &WebView::loadingChanged, [this](Entry& current, bool loading)
         {
             current.loading = loading;
-            if (!loading) { current.zoomDue = true; }
+            if (loading) { return; }
+            current.zoomDue = true;
+            if (current.blank) { endBlank(current); }
         });
         listen(entry, &WebView::urlChanged, [this](Entry& current, const QUrl& address) { addressChanged(current, address); });
         listen(entry, &WebView::historyChanged, [](Entry&) {});
@@ -562,6 +651,14 @@ struct ServiceManager::Private
             emit q->stateChanged(id);
             return true;
         }
+        for (const auto& item : q->m_entries)
+        {
+            const std::optional<Protection> why = std::exchange(item.second->refusal, {});
+            if (!why) { continue; }
+            const QString id = item.first;
+            emit q->sleepRefused(id, *why);
+            return true;
+        }
         return announceIdleProfile();
     }
 
@@ -588,6 +685,22 @@ struct ServiceManager::Private
         {
             entry.zoomDue = false;
             view.setZoom(safeZoom(entry.service.zoom));
+            return true;
+        }
+        if (entry.checkDue)
+        {
+            // Asked first: a page that is well answers at once, however long its server then takes.
+            entry.checkDue = false;
+            entry.check = ++lastSerial;
+            view.queryGuestState(false, HangMs,
+                [manager = QPointer<ServiceManager>(q), id = entry.service.id, check = entry.check, asked = clock()](const GuestState& guest)
+                {
+                    if (!manager || manager->d->shutDown) { return; }
+                    Entry* const current = manager->d->find(id);
+                    if (!current || current->check != check) { return; }
+                    manager->d->checked(*current, guest, manager->d->clock() - asked);
+                    manager->d->settle();
+                });
             return true;
         }
         const QUrl target = entry.lastUrl;
@@ -639,7 +752,7 @@ struct ServiceManager::Private
         entry->inactiveSince = clock();
         entry->zoomDue = true;
         entry->navigation = Entry::Navigation::Load;
-        entry->landingOpen = entry->lastUrl == entry->service.url;
+        entry->landingOpen = entry->lastUrl == homeOf(*entry);
         listenTo(*entry);
         schedule(*entry);
         emit q->viewCreated(service.id, entry->view.get());
@@ -883,7 +996,11 @@ void ServiceManager::reload(const QString& id, bool bypassCache)
     entry->crashes.clear();
     if (!entry->view) { d->ensure(*entry); }
     else if (!entry->committed) { entry->navigation = Entry::Navigation::Load; }
-    else { entry->navigation = bypassCache ? Entry::Navigation::HardReload : Entry::Navigation::Reload; }
+    else
+    {
+        entry->navigation = bypassCache ? Entry::Navigation::HardReload : Entry::Navigation::Reload;
+        entry->checkDue = entry->check == 0; // Pressing it again and again must not buy a page that hangs more time.
+    }
     d->settle();
 }
 
@@ -892,7 +1009,7 @@ void ServiceManager::goHome()
     Entry* const entry = d->find(d->activeId);
     if (!entry || !url::isWeb(entry->service.url)) { return; }
     d->clearFailure(*entry);
-    entry->lastUrl = entry->service.url;
+    entry->lastUrl = Private::homeOf(*entry);
     if (entry->view) { entry->navigation = Entry::Navigation::Load; }
     else { d->ensure(*entry); }
     d->settle();
@@ -916,11 +1033,20 @@ bool ServiceManager::sleep(const QString& id, bool force)
 
 void ServiceManager::retryFailed()
 {
+    const qint64 now = d->clock();
     for (const auto& item : m_entries)
     {
-        if (item.second->failure != Entry::Failure::Network) { continue; }
-        item.second->retryAttempt = 0;
-        d->retry(*item.second);
+        Entry& entry = *item.second;
+        // Only pages that could not be loaded. One that keeps crashing has none, and waits for the user.
+        if (entry.failure == Entry::Failure::None || !entry.view) { continue; }
+        if (now >= entry.hurryFrom)
+        {
+            entry.retryAttempt = 0;
+            d->retry(entry);
+        }
+        else if (!entry.retryAt || *entry.retryAt > entry.hurryFrom) { entry.retryAt = entry.hurryFrom; }
+        else { continue; } // It is tried again soon enough.
+        entry.hurryFrom = std::max(now, entry.hurryFrom) + RetryAgainMs;
     }
     d->settle();
 }
@@ -951,6 +1077,40 @@ bool ServiceManager::reopenPages(const std::function<void()>& between)
     }
     d->settle();
     return true;
+}
+
+void ServiceManager::lock(const QStringList& ids)
+{
+    for (const QString& id : ids)
+    {
+        Entry* const entry = d->find(id);
+        if (!entry) { continue; }
+        d->clearFailure(*entry);
+        d->dropView(*entry);
+        entry->locked = true;
+        // As after a start. Nothing that belonged to the old sign-in is worth coming back to.
+        entry->visited = false;
+        entry->manuallySlept = false;
+        entry->lastUrl = entry->service.url;
+        entry->landing.clear();
+        entry->startedOver = false;
+        entry->signedOutAt.reset();
+        entry->retryAttempt = 0;
+        entry->crashes.clear();
+    }
+    d->settle();
+}
+
+void ServiceManager::unlock(const QStringList& ids)
+{
+    for (const QString& id : ids)
+    {
+        Entry* const entry = d->find(id);
+        if (!entry) { continue; }
+        entry->locked = false;
+        if (d->wantsLoaded(*entry)) { d->ensure(*entry); }
+    }
+    d->settle();
 }
 
 void ServiceManager::protectCapture(const QString& id)

@@ -17,8 +17,8 @@ constexpr int EraseTimeoutMs = 45000;
 
 } // namespace
 
-ProfileEraser::ProfileEraser(std::shared_ptr<Runtime> runtime, QString profile, std::function<void(bool)> done)
-    : m_runtime(std::move(runtime)), m_profile(std::move(profile)), m_done(std::move(done))
+ProfileEraser::ProfileEraser(std::shared_ptr<Runtime> runtime, QString profile, Way way, std::function<void(bool)> done)
+    : m_runtime(std::move(runtime)), m_profile(std::move(profile)), m_way(way), m_done(std::move(done))
 {
     m_timeout.setSingleShot(true);
     m_timeout.setInterval(EraseTimeoutMs);
@@ -74,6 +74,11 @@ void ProfileEraser::onController(HRESULT result, ICoreWebView2Controller* contro
         return;
     }
 
+    if (m_way == Way::Empty)
+    {
+        clearContents(profile.get());
+        return;
+    }
     const auto deletable = profile.as<ICoreWebView2Profile8>();
     const bool reported = m_events.add<&ICoreWebView2Profile8::add_Deleted, &ICoreWebView2Profile8::remove_Deleted>(
         deletable, m_scope, [this](ICoreWebView2Profile*, IUnknown*) { finish(true); });
@@ -94,7 +99,11 @@ void ProfileEraser::finish(bool ok)
     if (!done) { return; }
     release();
     // Later, and last: `done` belongs to the app and may destroy the engine, and this object with it.
-    QMetaObject::invokeMethod(this, [done, ok] { done(ok); }, Qt::QueuedConnection);
+    QMetaObject::invokeMethod(this, [this, done, ok]
+    {
+        m_isFinished = true;
+        done(ok);
+    }, Qt::QueuedConnection);
 }
 
 void ProfileEraser::release()

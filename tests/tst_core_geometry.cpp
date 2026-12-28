@@ -3,6 +3,7 @@
  * @brief Window placement: ports the geometry cases of tests/window-behavior, app-lifecycle and guest-ux.
  */
 #include "core/Geometry.h"
+#include "core/Home.h"
 
 #include <QTest>
 
@@ -15,9 +16,13 @@ namespace
 
 constexpr DockCorner Corners[] = { DockCorner::TopLeft, DockCorner::TopRight, DockCorner::BottomLeft, DockCorner::BottomRight };
 
-QRect restore(const std::optional<WindowPlacement>& saved, const QList<QRect>& areas, const QRect& primary)
+/** Where the main window opens. `areas` begin with those of the main screen. */
+QRect restore(const std::optional<WindowPlacement>& saved, const QList<QRect>& areas, int titleBar = geometry::TitleBar)
 {
-    return geometry::restoreMain(saved, areas, primary);
+    const WindowPlacement place = geometry::mainPlace(saved, areas, titleBar);
+    QList<ScreenArea> screens;
+    for (const QRect& area : areas) { if (!area.isEmpty()) { screens.append({ area, area }); } }
+    return Home(geometry::MainMinimum, titleBar, place).screensRested(place, true, screens).value_or(place.bounds);
 }
 
 } // namespace
@@ -30,18 +35,19 @@ private slots:
     void dockSitsInItsCorner()
     {
         const QRect area(0, 0, 1280, 900);
-        QCOMPARE(geometry::dockBounds(area, DockCorner::BottomLeft, 420), QRect(4, 462, 72, 420));
-        QCOMPARE(geometry::dockBounds(area, DockCorner::TopLeft, 420), QRect(4, 18, 72, 420));
-        QCOMPARE(geometry::dockBounds(area, DockCorner::TopRight, 420), QRect(1204, 18, 72, 420));
-        QCOMPARE(geometry::dockBounds(area, DockCorner::BottomRight, 420), QRect(1204, 462, 72, 420));
-        QCOMPARE(geometry::dockBounds(QRect(-1920, 40, 1920, 300), DockCorner::BottomRight, 720), QRect(-76, 58, 72, 264));
+        QCOMPARE(geometry::dockBounds(area, DockCorner::BottomLeft, 420), QRect(0, 462, 56, 420));
+        QCOMPARE(geometry::dockBounds(area, DockCorner::TopLeft, 420), QRect(0, 18, 56, 420));
+        QCOMPARE(geometry::dockBounds(area, DockCorner::TopRight, 420), QRect(1224, 18, 56, 420));
+        QCOMPARE(geometry::dockBounds(area, DockCorner::BottomRight, 420), QRect(1224, 462, 56, 420));
+        QCOMPARE(geometry::dockBounds(area, DockCorner::BottomRight, 420, 60), QRect(1220, 462, 60, 420)); // Another theme, or larger text.
+        QCOMPARE(geometry::dockBounds(QRect(-1920, 40, 1920, 300), DockCorner::BottomRight, 720), QRect(-56, 58, 56, 264));
     }
 
     void bubbleOpensBesideTheDock()
     {
         const QRect area(0, 0, 1280, 900);
         const QRect dock = geometry::dockBounds(area, DockCorner::BottomLeft, 420);
-        QCOMPARE(geometry::bubbleBounds(area, dock, DockCorner::BottomLeft, QSize(980, 820)), QRect(76, 62, 980, 820));
+        QCOMPARE(geometry::bubbleBounds(area, dock, DockCorner::BottomLeft, QSize(980, 820)), QRect(56, 62, 980, 820));
 
         for (const QRect& screen : { area, QRect(-1280, 25, 1280, 700), QRect(1920, -200, 3840, 2100) })
         {
@@ -56,9 +62,46 @@ private slots:
         }
     }
 
+    void aPointHasANearestCorner()
+    {
+        const QRect screen(-1920, 40, 1920, 1080);
+        QCOMPARE(geometry::cornerAt({ -1920, 40 }, screen), DockCorner::TopLeft);
+        QCOMPARE(geometry::cornerAt({ -1, 40 }, screen), DockCorner::TopRight);
+        QCOMPARE(geometry::cornerAt({ -1920, 1119 }, screen), DockCorner::BottomLeft);
+        QCOMPARE(geometry::cornerAt({ -1, 1119 }, screen), DockCorner::BottomRight);
+        QCOMPARE(geometry::cornerAt({ -959, 579 }, screen), DockCorner::TopRight); // Just beyond the middle, just above it.
+        QCOMPARE(geometry::cornerAt({ 5000, -5000 }, screen), DockCorner::TopRight); // Beside the screen.
+        for (const DockCorner corner : Corners)
+        {
+            QCOMPARE(geometry::cornerAt(geometry::dockBounds(screen, corner, 420).center(), screen), corner);
+        }
+    }
+
+    void aScreenIsRecognised()
+    {
+        const ScreenId laptop { QStringLiteral("eDP-1"), QStringLiteral("BOE/0x0BCA/") };
+        const ScreenId office { QStringLiteral("DP-1"), QStringLiteral("Dell Inc./DELL U2720Q/ABC123") };
+        const ScreenId home { QStringLiteral("DP-1"), QStringLiteral("LG Electronics/27GL850/7") };
+        const ScreenId silent { QStringLiteral("DP-2"), QString() };
+        QCOMPARE(geometry::findScreen(office, { laptop, office }), 1);
+        QCOMPARE(geometry::findScreen(office, { laptop, { QStringLiteral("HDMI-A-1"), office.monitor } }), 1); // Another connector.
+        QCOMPARE(geometry::findScreen(office, { laptop, home }), -1);   // Another monitor at the same connector.
+        QCOMPARE(geometry::findScreen(office, { laptop, { office.name, QString() } }), -1);
+        QCOMPARE(geometry::findScreen({}, { laptop, office }), -1);     // Nothing chosen,
+        QCOMPARE(geometry::findScreen(office, {}), -1);                 // nothing there.
+        QCOMPARE(geometry::findScreen(silent, { laptop, silent }), 1);
+        QCOMPARE(geometry::findScreen(silent, { { QStringLiteral("DP-3"), QString() } }), -1); // Two that say nothing are not the same.
+        // Two equal monitors without a serial number: the connector decides, and any of them is better than none.
+        const ScreenId one { QStringLiteral("DP-1"), QStringLiteral("Dell Inc./DELL U2720Q/") };
+        const ScreenId two { QStringLiteral("DP-2"), one.monitor };
+        QCOMPARE(geometry::findScreen(two, { one, two }), 1);
+        QCOMPARE(geometry::findScreen(two, { laptop, one }), 1);
+    }
+
     void bubbleSizeHasLimits()
     {
-        QCOMPARE(geometry::clampBubble(QSize(980, 820), QRect(0, 0, 300, 250)), QSize(220, 214));
+        QCOMPARE(geometry::clampBubble(QSize(980, 820), QRect(0, 0, 300, 250)), QSize(236, 214));
+        QCOMPARE(geometry::clampBubble(QSize(980, 820), QRect(0, 0, 300, 250), 72), QSize(220, 214));
         const QRect huge(0, 0, 100000, 100000);
         QCOMPARE(geometry::clampBubble(QSize(1, 1), huge), QSize(560, 520));
         QCOMPARE(geometry::clampBubble(QSize(99999, 99999), huge), QSize(3840, 2160));
@@ -69,9 +112,9 @@ private slots:
     void triggerIsCentredOnTheDock()
     {
         const QRect area(0, 0, 1280, 900);
-        QCOMPARE(geometry::triggerBounds(area, DockCorner::BottomLeft, 420), QRect(4, 616, 18, 112));
-        QCOMPARE(geometry::triggerBounds(area, DockCorner::TopRight, 420), QRect(1258, 172, 18, 112));
-        QCOMPARE(geometry::triggerBounds(area, DockCorner::BottomLeft, 700), QRect(4, 476, 18, 112));
+        QCOMPARE(geometry::triggerBounds(area, DockCorner::BottomLeft, 420), QRect(0, 616, 18, 112));
+        QCOMPARE(geometry::triggerBounds(area, DockCorner::TopRight, 420), QRect(1262, 172, 18, 112));
+        QCOMPARE(geometry::triggerBounds(area, DockCorner::BottomLeft, 700), QRect(0, 476, 18, 112));
         for (const DockCorner corner : Corners)
         {
             const QRect low(0, 0, 200, 90);
@@ -81,32 +124,88 @@ private slots:
         }
     }
 
+    void theDockLooksLikeOneShape()
+    {
+        const auto corners = [](const geometry::RoundCorners& c) { return QList<bool> { c.topLeft, c.topRight, c.bottomLeft, c.bottomRight }; };
+        const auto of = [](const QRect& strip, const QRect& bubble, DockCorner corner) { return geometry::dockCorners(strip, bubble, corner, 12); };
+        const QRect strip(0, 300, 56, 500);
+        // As usual: the bubble is higher than the strip and stands on the same line.
+        geometry::DockCorners shape = of(strip, QRect(56, 100, 900, 700), DockCorner::BottomLeft);
+        QCOMPARE(corners(shape.strip), (QList<bool> { false, false, false, false }));
+        QCOMPARE(corners(shape.bubble), (QList<bool> { true, true, false, true }));
+        // A low bubble leaves the strip's corner free.
+        shape = of(strip, QRect(56, 500, 900, 300), DockCorner::BottomLeft);
+        QCOMPARE(corners(shape.strip), (QList<bool> { false, true, false, false }));
+        QCOMPARE(corners(shape.bubble), (QList<bool> { false, true, false, true }));
+        // Less than the radius would leave a hole between the two.
+        shape = of(strip, QRect(56, 295, 900, 505), DockCorner::BottomLeft);
+        QCOMPARE(corners(shape.strip), (QList<bool> { false, false, false, false }));
+        QCOMPARE(corners(shape.bubble), (QList<bool> { false, true, false, true }));
+        // The other two sides, hanging from the top.
+        shape = of(QRect(1224, 18, 56, 420), QRect(244, 18, 980, 820), DockCorner::TopRight);
+        QCOMPARE(corners(shape.strip), (QList<bool> { false, false, false, false }));
+        QCOMPARE(corners(shape.bubble), (QList<bool> { true, false, true, true }));
+        shape = of(QRect(1224, 18, 56, 420), QRect(244, 18, 980, 200), DockCorner::TopRight);
+        QCOMPARE(corners(shape.strip), (QList<bool> { false, false, true, false }));
+    }
+
+    void cornersAreCutFromAWindow()
+    {
+        const QSize size(60, 40);
+        const QRegion all = geometry::roundRegion(size, 12);
+        QCOMPARE(all.boundingRect(), QRect(QPoint(0, 0), size));
+        for (const QPoint& corner : { QPoint(0, 0), QPoint(59, 0), QPoint(0, 39), QPoint(59, 39) }) { QVERIFY(!all.contains(corner)); }
+        QVERIFY(all.contains(QPoint(30, 0)) && all.contains(QPoint(0, 20)) && all.contains(QPoint(59, 20)) && all.contains(QPoint(4, 4)));
+        const QRegion one = geometry::roundRegion(size, 12, { .topLeft = false, .topRight = true, .bottomLeft = false, .bottomRight = false });
+        QVERIFY(one.contains(QPoint(0, 0)) && one.contains(QPoint(0, 39)) && one.contains(QPoint(59, 39)));
+        QVERIFY(!one.contains(QPoint(59, 0)));
+        QVERIFY(geometry::roundRegion(size, 12, {}, true).contains(QPoint(3, 3))); // A pixel that is drawn half see-through.
+        QCOMPARE(geometry::roundRegion(size, 0), QRegion(QRect(QPoint(0, 0), size)));
+        QVERIFY(!geometry::roundRegion({ 10, 4 }, 12).isEmpty());
+        QVERIFY(geometry::roundRegion({}, 12).isEmpty());
+    }
+
+    void dialogsStandAboveTheirWindow()
+    {
+        const QRect screen(0, 0, 1920, 1040);
+        QCOMPARE(geometry::sheetPosition({ 520, 350 }, QRect(100, 50, 1440, 900), screen), QPoint(560, 138));
+        // As much lower than the window's top as there is room for, at last none.
+        QCOMPARE(geometry::sheetPosition({ 520, 460 }, QRect(100, 50, 800, 500), screen), QPoint(240, 90));
+        QCOMPARE(geometry::sheetPosition({ 520, 700 }, QRect(100, 50, 800, 500), screen), QPoint(240, 50));
+        // The whole of it stays on the screen, and of one that is too large the upper left corner.
+        QCOMPARE(geometry::sheetPosition({ 520, 350 }, QRect(-600, 900, 800, 600), screen), QPoint(0, 690));
+        QCOMPARE(geometry::sheetPosition({ 520, 350 }, QRect(1800, -300, 800, 600), screen), QPoint(1400, 0));
+        QCOMPARE(geometry::sheetPosition({ 2000, 1200 }, QRect(100, 50, 800, 600), screen), QPoint(0, 0));
+        QCOMPARE(geometry::sheetPosition({ 520, 350 }, QRect(100, 50, 1440, 900), QRect()), QPoint(560, 138));
+    }
+
     void savedBoundsStayOnACurrentScreen()
     {
         const QRect primary(0, 0, 1920, 1040);
         const QRect right(1920, 0, 2560, 1400);
         const QList<QRect> both { primary, right };
-        const QRect centred(240, 55, 1440, 960); // With its title bar above it.
-
-        QCOMPARE(restore(std::nullopt, both, primary), centred);
+        QCOMPARE(restore(std::nullopt, both), QRect(240, 55, 1440, 960)); // In the middle, with its title bar above it.
         const WindowPlacement onRight { QRect(2100, 100, 1200, 800), true };
-        QCOMPARE(restore(onRight, both, primary), onRight.bounds);
-        QCOMPARE(restore(onRight, { primary }, primary), centred);
-        QCOMPARE(restore(WindowPlacement { QRect(-300, 100, 1000, 700), false }, both, primary), QRect(0, 100, 1000, 700));
-        QCOMPARE(restore(WindowPlacement { QRect(-5000, -5000, 1000, 700), false }, both, primary), centred);
-        QCOMPARE(restore(WindowPlacement { QRect(100, 50, 3000, 2000), false }, both, primary), QRect(0, 31, 1920, 1009));
-        // Mostly on neither screen's area: a strip of 100 pixels is not "on screen".
-        QCOMPARE(restore(WindowPlacement { QRect(-900, 100, 1000, 700), false }, both, primary), centred);
+        QCOMPARE(restore(onRight, both), onRight.bounds);
+        QVERIFY(geometry::mainPlace(onRight, both).maximized);
+        // Without that screen it comes as near as it can and keeps its size, and the place it goes back to is not forgotten.
+        QCOMPARE(restore(onRight, { primary }), QRect(720, 100, 1200, 800));
+        QCOMPARE(geometry::mainPlace(onRight, { primary }), onRight);
+        QCOMPARE(restore(WindowPlacement { QRect(-300, 100, 1000, 700), false }, both), QRect(0, 100, 1000, 700));
+        QCOMPARE(restore(WindowPlacement { QRect(-5000, -5000, 1000, 700), false }, both), QRect(0, 31, 1000, 700));
+        QCOMPARE(restore(WindowPlacement { QRect(100, 50, 3000, 2000), false }, both), QRect(0, 31, 1920, 1009));
+        // A strip of 100 pixels is not "on screen".
+        QCOMPARE(restore(WindowPlacement { QRect(-900, 100, 1000, 700), false }, both), QRect(0, 100, 1000, 700));
     }
 
     void defaultFitsSmallScreens()
     {
         const QRect laptop(0, 0, 1280, 688);
-        QCOMPARE(restore(std::nullopt, { laptop }, laptop), QRect(0, 31, 1280, 657));
+        QCOMPARE(restore(std::nullopt, { laptop }), QRect(0, 31, 1280, 657));
         const QRect tiny(10, 20, 700, 500);
-        QCOMPARE(restore(std::nullopt, { tiny }, tiny), QRect(QPoint(10, 51), geometry::MainMinimum));
-        QCOMPARE(restore(std::nullopt, {}, QRect()), QRect(QPoint(0, 0), geometry::MainDefault));
-        QCOMPARE(restore(std::nullopt, { QRect(), laptop }, QRect()), QRect(0, 31, 1280, 657));
+        QCOMPARE(restore(std::nullopt, { tiny }), QRect(QPoint(10, 51), geometry::MainMinimum));
+        QCOMPARE(restore(std::nullopt, {}), QRect(QPoint(0, 0), geometry::MainDefault));
+        QCOMPARE(restore(std::nullopt, { QRect(), laptop }), QRect(0, 31, 1280, 657));
     }
 
     void theTitleBarStaysOnTheScreen()
@@ -117,15 +216,24 @@ private slots:
             // The second is what a version without this rule has saved.
             for (const std::optional<WindowPlacement>& saved : { std::optional<WindowPlacement>(), std::optional(WindowPlacement { area, false }) })
             {
-                const QRect page = restore(saved, { area }, area);
+                const QRect page = restore(saved, { area });
                 QCOMPARE(page.top(), area.top() + geometry::TitleBar);
                 QVERIFY(area.contains(page));
-                QCOMPARE(restore(WindowPlacement { page, false }, { area }, area), page); // It does not wander.
+                QCOMPARE(restore(WindowPlacement { page, false }, { area }), page); // It does not wander.
             }
         }
         // A window that has room for it stays exactly where it was.
         const QRect roomy(100, 31, 1000, 700);
-        QCOMPARE(restore(WindowPlacement { roomy, false }, { QRect(0, 0, 1366, 768) }, QRect()), roomy);
+        QCOMPARE(restore(WindowPlacement { roomy, false }, { QRect(0, 0, 1366, 768) }), roomy);
+    }
+
+    void aWindowWithItsOwnTitleBarMayTouchTheTop()
+    {
+        const QRect area(0, 0, 1920, 1040);
+        const WindowPlacement atTheTop { QRect(100, 0, 1000, 700), false };
+        QCOMPARE(restore(atTheTop, { area }, 0), atTheTop.bounds); // At each start again: it does not wander.
+        QCOMPARE(restore(std::nullopt, { area }, 0), QRect(240, 40, 1440, 960));
+        QCOMPARE(restore(atTheTop, { area }), QRect(100, 31, 1000, 700));
     }
 
     void damagedBoundsFallBack()
@@ -140,10 +248,24 @@ private slots:
         farAway.setCoords(Max - 900, Max - 700, Max, Max);
         for (const QRect& bounds : { QRect(), QRect(0, 0, 0, 600), everything, farAway })
         {
-            QCOMPARE(restore(WindowPlacement { bounds, false }, { primary }, primary), centred);
+            QCOMPARE(restore(WindowPlacement { bounds, false }, { primary }), centred);
         }
         // Smaller than the minimum is still a position worth keeping.
-        QCOMPARE(restore(WindowPlacement { QRect(200, 100, 300, 200), false }, { primary }, primary), QRect(200, 100, 800, 560));
+        QCOMPARE(restore(WindowPlacement { QRect(200, 100, 300, 200), false }, { primary }), QRect(200, 100, 800, 560));
+    }
+
+    void aWindowOfTheDockStandsBesideIt()
+    {
+        const QRect area(0, 0, 1920, 1040);
+        const QRect right(884, 202, 980, 820); // The page of a dock in the lower right corner; its strip is behind that.
+        QCOMPARE(geometry::beside(area, right), QRect(0, 0, 884, 1040));
+        QCOMPARE(geometry::beside(area, QRect(56, 18, 980, 820)), QRect(1036, 0, 884, 1040));
+        QCOMPARE(geometry::beside(QRect(-1280, 40, 1280, 900), QRect(-1224, 58, 600, 800)), QRect(-624, 40, 624, 900));
+        // On another screen, or nowhere.
+        QCOMPARE(geometry::beside(QRect(1920, 0, 1920, 1040), right), QRect(1920, 0, 1920, 1040));
+        QCOMPARE(geometry::beside(area, QRect()), area);
+        // As wide as the screen: nothing is free.
+        QCOMPARE(geometry::beside(area, QRect(-10, 0, 1940, 800)).width(), 0);
     }
 
     void popupsStayInsideTheWorkArea()

@@ -122,4 +122,17 @@ void ToastThrottle::forget(const QString& serviceId)
     m_pending.remove(serviceId);
 }
 
+void LastAlert::shown(const QString& group, qint64 nowMs)
+{
+    if (m_group && *m_group != group) { m_otherAt = m_at; }
+    m_group = group;
+    m_at = nowMs;
+}
+
+std::optional<QString> LastAlert::clicked(qint64 nowMs) const
+{
+    constexpr qint64 DoubtMs = 10000;
+    return m_otherAt && nowMs - *m_otherAt <= DoubtMs ? std::nullopt : m_group;
+}
+
 } // namespace hub

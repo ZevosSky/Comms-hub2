@@ -15,20 +15,66 @@ second browser that Electron ships, its Node.js runtime, and the browser process
 
 ## What is different from the Electron version
 
-- The rail, sidebar, dock and dialogs are native widgets. No web page draws them, so no page can reach them either.
+- The title bar, rail, settings panel, dock and dialogs are native widgets. No web page draws them, so no page can reach
+  them either.
 - An app that sleeps gives back its page, its process and its profile. Signing in again is not needed.
-- The dock needs a system that lets a program place its own windows: Windows, or Linux with X11. Wayland does not, so
-  there the button is switched off and says why. Sharing the screen does not work there either, see "Calls and streams".
+- The dock works on Wayland as well, see "Dock". Sharing the screen does not yet, see "Calls and streams".
 - Settings are separate, in a folder of their own. On the first start the apps and settings of the Electron version are
   copied over; its folder is only read. If they cannot be read, every start tries again until you have set something up
   here. Sign-ins are not copied: sign in to each app once.
 - Calendar and Tasks are new. After such a first start they are hidden and the app offers once to add them; later you
-  find them in the sidebar under "Hidden on this device".
-- "Launch at login" starts switched off, also when the Electron version had it on, so that you do not get both. It
+  find them in the panel under "Hidden".
+- "Start at login" starts switched off, also when the Electron version had it on, so that you do not get both. It
   follows the desktop's own list: switch the entry off or remove it there, and the switch is off at the next start.
 - Spell checking on Linux uses the dictionaries of your distribution (`hunspell-en-us` and similar packages), and only
   works with the distribution's Qt.
 - "Add to dictionary" and the CPU figure per app are gone.
+
+## Mail
+
+"+" offers the common mail providers ready-made. Pick one, or type a name, your mail address or any web address; the mail
+address only finds the provider and is not kept. Each is the provider's own web page, and you sign in there. An app you once
+added by hand at such an address is treated the same.
+
+For a second account, pick the provider again. It gets a sign-in of its own, and what its name adds ("Yahoo work", "Gmail 2")
+stands small on its icon.
+
+| | When you sign in | Unread count | Alerts, while it is awake |
+| --- | --- | --- | --- |
+| Gmail | nothing to choose | yes | yes |
+| Outlook, also for work or school | answer Yes to "Stay signed in?" | no | may not arrive |
+| Yahoo Mail | nothing to choose | probably | turn them on in its settings, under Notifications |
+| iCloud Mail | tick "Keep me signed in" | no | may not arrive |
+| Proton Mail | tick "Keep me signed in" | probably | probably |
+| AOL Mail | nothing to choose | not known | turn them on in its settings, under Notifications |
+| GMX, WEB.DE | nothing to choose; opens at the front page after a sleep | no | no |
+| Fastmail | tick "Keep me logged in" | probably | probably |
+
+Apart from Gmail, none of this has been seen with a real account yet. It comes from the providers' help pages and from public
+reports. Where the app is not sure of a number, it shows none. Proton Mail gives none while "Show unread count in Favicon" is
+on in its settings. GMX opens at `www.gmx.net`: for a mailbox at gmx.com type that, or change the address to `www.gmx.com`.
+
+## Look
+
+The gear, or Ctrl+, opens the panel: the open app first, then all apps, then the settings. Their heading stands at the
+panel's foot until you get there; a click on it goes there. With Tab it is the panel's first stop. The groups "Appearance"
+and "Window and dock":
+
+- **Light or dark.** A new installation starts dark. "System" follows the system. Pages that follow the system follow this
+  choice too.
+- **Theme.** "Type" is the first: words on one ground, large names, no boxes. "Soft" sets the rows on soft grounds. Both show
+  and do the same.
+- **Use the system's title bar.** The main window draws its own. If your window manager gets on badly with that, switch this
+  on. The app does so itself where a window cannot be moved or resized without the system's frame.
+
+Ctrl+, also moves the keyboard into the panel, and back to the page when it closes the panel. That is the way from a page
+to the buttons around it, because a page keeps Tab for itself.
+
+A change shows at once: open pages stay as they are, and so does what you have typed in a box.
+
+Text is as large as the system's, between 100 and 150 %, and rows, buttons and the panel grow with it. Nothing moves when
+the system asks for reduced motion. The app brings its own font, [Hanken
+Grotesk](https://github.com/marcologous/hanken-grotesk) under the SIL Open Font License.
 
 ## Build on Windows
 
@@ -65,16 +111,24 @@ With your distribution's Qt, 6.8 or later:
 
 ```bash
 # Fedora
-sudo dnf install cmake ninja-build gcc-c++ qt6-qtbase-devel qt6-qtsvg-devel qt6-qtwebengine-devel qt6-qtimageformats
+sudo dnf install cmake ninja-build gcc-c++ libxcb-devel qt6-qtbase-devel qt6-qtbase-private-devel qt6-qtsvg-devel \
+    qt6-qtwebengine-devel qt6-qtimageformats
 # Debian, Ubuntu
-sudo apt install cmake ninja-build g++ dpkg-dev qt6-base-dev qt6-svg-dev qt6-webengine-dev qt6-image-formats-plugins
+sudo apt install cmake ninja-build g++ dpkg-dev libxcb1-dev qt6-base-dev qt6-base-private-dev qt6-svg-dev \
+    qt6-webengine-dev qt6-image-formats-plugins
 # Arch
-sudo pacman -S cmake ninja gcc qt6-base qt6-svg qt6-webengine qt6-imageformats
+sudo pacman -S cmake ninja gcc libxcb qt6-base qt6-svg qt6-webengine qt6-imageformats
 
 cmake -G Ninja -S . -B build -DCMAKE_BUILD_TYPE=Release
 ninja -C build comms-hub
 build/comms-hub --self-test
 ```
+
+The dock on Wayland is a small module beside the program, `libdocklayer.so`. It needs Qt's private headers and
+`wayland-scanner`; without them CMake says so, and the rest works without it. It fits only the version of Qt it was built
+with, so build again after an update of Qt. `-DCOMMSHUB_DOCK_MODULE_DIR=<folder>` says where the program looks for it, as
+seen from its own folder. This has been tried with Ubuntu 26.04; the names of Fedora's and Arch's packages are from their
+lists.
 
 Ubuntu 23.10 and later let a program build a sandbox for web pages only if an AppArmor profile names the place it is in.
 Without one Comms Hub opens no page and says so. The packages below bring their profile. For your own build, make one:
@@ -89,9 +143,10 @@ It holds for whatever lies at that path, so do not use it for a folder that othe
 Two scripts make packages. Neither needs root. Both name what is missing before they start, use new work folders each time
 and delete nothing.
 
-- `packaging/linux/build-deb-system.sh <output folder>` packs that build as a `.deb` of under 1 MB for the Debian or Ubuntu
-  release it runs on. Use this one where you can. It counts as newer than the bundle below, so moving over to it is a
-  normal upgrade.
+- `packaging/linux/build-deb-system.sh <output folder>` packs that build as a `.deb` of under 1 MB for the Debian or
+  Ubuntu release it runs on. Use this one where you can. It counts as newer than the bundle below, so moving over to it is
+  a normal upgrade. A second package, `comms-hub-native-dock-wayland`, holds the module for the dock. It asks for exactly
+  the Qt it was built with: after an update of Qt, build both again.
 - `packaging/linux/build-packages.sh <output folder>` is for distributions whose Qt is older than 6.8. It builds a bundle
   that carries its own Qt, as `.tar.gz`, `.deb` and `.rpm`, for systems with glibc 2.28 or later. It needs
   [micromamba](https://mamba.readthedocs.io) and `sudo apt install python3 binutils dpkg rpm`, and the first run downloads
@@ -99,7 +154,8 @@ and delete nothing.
 
 The bundle's Qt cannot play H.264 video or AAC sound, so some videos and streams may not play. It has no spell checker and
 no input through fcitx (try `QT_IM_MODULE=ibus`). Its sound goes through ALSA and needs the plug-in for your sound server:
-`pipewire-alsa`, or `libasound2-plugins` with PulseAudio. The `.deb` and `.rpm` recommend it.
+`pipewire-alsa`, or `libasound2-plugins` with PulseAudio. The `.deb` and `.rpm` recommend it. Printing on paper goes through
+CUPS, which they bring along; with the `.tar.gz` on a system without it there is only "Print to file (PDF)".
 
 The `.tar.gz` needs no installation: start `bin/comms-hub`. `./install-launcher.sh` adds it to your menu and, on Ubuntu 23.10
 and later, prints the two AppArmor commands. Run it again after you move the folder. The licence texts are in the folder
@@ -118,8 +174,54 @@ Chromium's sandbox stays on and there is no switch to turn it off, so do not run
 AppArmor profile it needs (`packaging/linux/apparmor-comms-hub-native`) where AppArmor understands it, version 4 and later.
 For a program in any other folder see "Build on Linux".
 
-A tray icon on GNOME needs the AppIndicator extension, which Ubuntu includes. Without a tray the app never hides: closing
-the window quits, and a hidden start shows up minimised. A tray that appears later is used from then on.
+## Dock
+
+In dock mode the apps are a strip in a corner of the screen, with the page beside it, above the windows of other programs
+and on every virtual desktop. Press the button for it in the title bar, or "Enter dock mode" in the tray's menu.
+
+| Desktop | How the dock gets its place |
+| --- | --- |
+| Windows 10 and 11 | As a window that stays on top |
+| Linux with X11: KDE, Cinnamon, Xfce, MATE, LXQt, Openbox, i3 | The same, by asking the window manager |
+| Wayland: KDE Plasma, Sway, labwc, Wayfire and others with wlr-layer-shell | As a part of the desktop, like its panels |
+| Wayland: GNOME | Through XWayland. The change to dock mode restarts Comms Hub, after a question, and other X11 programs can then read what is typed into the dock. The full window starts with Wayland |
+
+Anywhere else the button is switched off and says why.
+
+- **Its place.** Pull the strip, or the handle of the folded dock, to any corner of any screen. The corner button goes
+  from corner to corner and on to the next screen. When its screen is unplugged the dock moves to another one, and it goes
+  home when the screen returns. So do the other windows, also after a restart.
+- **Films and games.** While another program fills the dock's screen, the dock is away, and comes back by itself. "Show
+  dock" in the tray's menu, a second start or a click on an alert brings it above.
+- **The keyboard** stays where it is when the dock opens. The first click into the dock takes it.
+- **Other programs that stay on top.** The dock asks to be on top once and never fights for it: the last one that asked is
+  above.
+
+Its limits:
+
+- So far no real Windows PC and no real second monitor has been tried: the desktops above ran in a lab with virtual
+  screens, Windows as Wine only. Hyprland, niri and COSMIC should work as Sway does, but have not been tried.
+- i3 cannot show the dock above a film.
+- With Sway, labwc and Wayfire you have to click into the page again after a dialog has closed, and sometimes into a
+  dialog before you can type there. A dock that you called above a film there can stay until you fold it.
+- With GNOME on Wayland, the full window goes on through XWayland after dock mode, until the next start.
+
+## Day to day
+
+- **Quitting**, closing a pop-out, hiding or removing an app and changing its address ask first when something would be
+  lost: a call, an unsent message, something unsaved or a download. Logging out and shutting down do not ask, except perhaps
+  on KDE Plasma with Wayland, which may close the window like you would.
+- **A page that did not load** is tried again by itself: soon when there is no connection, otherwise every ten minutes, and
+  within seconds when the network is back or the PC wakes up. A form that led to it, such as an order, is not sent again
+  then, only when you press Reload. A page that hangs is replaced when you press Reload.
+- **A download** whose connection breaks goes on by itself if the connection is back within a minute.
+- **Ctrl+F** searches the page. Pressed again in the search bar, it goes to the page, for apps with a search of their own.
+- **Tray.** On GNOME a tray icon needs the AppIndicator extension, which Ubuntu includes. Without a tray the app never
+  hides: closing the window quits, and a hidden start shows up minimised. A tray that appears later is used from then on.
+  If the tray goes away while the window is hidden, as on GNOME when the screen is locked, the window waits in the taskbar
+  and is hidden again when the tray returns.
+- **Alerts on Windows.** Windows does not say which tray message was clicked. If two apps had one within ten seconds, a click
+  opens Comms Hub, but no app.
 
 ## Options
 
@@ -127,7 +229,7 @@ the window quits, and a hidden start shows up minimised. A tray that appears lat
 comms-hub [--hidden] [--profile-dir <path>] [--self-test] [--version] [--help]
 ```
 
-- `--hidden` starts in the tray. "Launch at login" uses it.
+- `--hidden` starts in the tray. "Start at login" uses it.
 - `--profile-dir <path>` keeps settings and sign-ins in another folder. Each folder can have one running copy.
 - `--self-test` proves that the engine and the app work together on this PC. It runs the real app with a temporary
   profile against small web servers on 127.0.0.1 (on Linux also one whose certificate must be refused), loads nothing from
@@ -146,13 +248,17 @@ comms-hub [--hidden] [--profile-dir <path>] [--self-test] [--version] [--help]
 | Windows | `%LOCALAPPDATA%\Comms Hub Native` |
 | Linux | `~/.config/Comms Hub Native` (or under `$XDG_CONFIG_HOME`) |
 
-- `hub-config.json`: apps, settings, window position and remembered camera and microphone answers.
+- `hub-config.json`: apps, settings, window position and remembered camera and microphone answers. Beside it lies
+  `hub-config.good.json`, what the last good start has read. It is used when the first file is damaged or gone. Apps you
+  have removed since stay removed, what you blocked stays blocked, and what you had allowed is asked again.
+  `hub-config.v2.json` (or a higher number) is what a newer Comms Hub had written before an older one wrote over it.
 - `icons`: pictures you chose for apps.
 - `profiles`: one browser profile per app, with its cookies and cache. **Whoever can read this folder can use your
   accounts.** On Linux only your user can open it.
 
-"Remove app" can delete that app's profile as well. If Comms Hub ends before that is done, it finishes at the next start.
-Uninstalling leaves the folder; delete it to remove everything.
+"Remove app" can delete that app's profile as well. The built-in apps have "Sign out and clear data" instead: they stay,
+but their data goes. Gmail, Calendar and Tasks share one sign-in and are signed out together. If Comms Hub ends before the
+data is deleted, it finishes at the next start. Uninstalling leaves the folder; delete it to remove everything.
 
 ## Security
 
@@ -160,28 +266,40 @@ The pages are treated as untrusted, even the ones you signed in to.
 
 - **Separate profiles.** Each app has its own cookies, storage and cache, also when two apps use the same site. The one
   exception is Google: the built-in Gmail, Calendar and Tasks share one, so that you sign in once.
-- **No way into the app.** Pages get no bridge to the program. One small script (`resources/guest.js`) watches for unsent
-  text, running calls and streams you watch. The program asks it and treats the answer as a hint that can delay sleep,
-  nothing more. It also holds back passkey and security-key questions that a page asks before you have touched it. That
-  is a courtesy, not a protection: a page can get around it.
+- **No way into the app.** Pages get no bridge to the program. One small script (`resources/guest.js`) watches for
+  unsent text, running calls and streams you watch. The program asks it and treats the answer as a hint that can keep
+  the app from sleeping, or bring up a question before you close it, nothing more: no page can keep itself open. It also
+  holds back passkey and security-key questions that a page asks before you have touched it. That is a courtesy, not a
+  protection: a page can get around it.
+  The program also asks a page whether it has drawn anything yet. The answer only decides the colour below the page.
 - **Permissions.** An app's own site may use the camera and microphone. Any other site inside it has to ask. "Always
   allow" makes a yes last; a Block always lasts. Sharing the screen asks every time. Only an app's own site can show
-  notifications. Location, reading the clipboard, USB and everything else is refused without a question.
+  notifications. Location, reading the clipboard, USB and everything else is refused without a question. A page can put
+  something on the clipboard only in the five seconds after you clicked or typed in it, and so can, on Linux, the sites
+  inside that page. The next page gets none of that time.
   - On Linux a yes without "Always allow" is for one use: what has started goes on, and the next time the site asks again.
     If that site fills the whole page or pop-out, the yes lasts until the page is closed or reloaded.
   - An app can ask three times a minute, and only while you are looking at it; its pop-outs only while the app is open in
     the main window or the dock as well. What you have allowed goes on in the background.
-  - A question ignores clicks and keys for half a second whenever it comes to the front, and as long as a row of them goes
-    on, so that a stray click does not answer it.
-  - "Reset site permissions" makes every other site ask again. One that is recording goes on until it stops or you reload
-    the app.
+  - A question ignores clicks and keys for two thirds of a second whenever it comes to the front, and as long as a row of
+    them goes on, so that a stray click does not answer it. The button on the left is always the one that changes nothing.
+  - "Site permissions: Reset" in the panel, or "Reset site permissions" in the app's right-click menu, makes every other site
+    ask again. One that is recording goes on until it stops or you reload the app.
+- **Boxes a page causes**, its questions and sign-ins included, stand over the upper edge of the page, where no page can
+  draw, and ignore the first clicks as well. (On Wayland the desktop decides where a box stands.)
 - **Boxes a page opens** name the site that opened them. On Linux a site inside another page cannot ask you to type
   something: that is refused, and the app says so.
+- **Security keys.** On Linux the box says which site asks, and it comes up only if you have just clicked or typed in that
+  app. Only keys you plug in work there, no passkeys on a phone or in a password manager. Some versions of Qt, such as 6.10,
+  do not tell when a site waits for a key: there the box comes only for a PIN, an account or a problem. On Windows the
+  system asks.
+- **Printing.** On Linux only the page in front can ask to print, one at a time: once for each click or key, and three times
+  a minute by itself.
 - **Files.** A page gets the files you choose for it and no others. On Linux, choosing a whole folder asks once more, with
   Cancel as the default, because the page gets everything in it. The pickers with which a page can keep access to your
   files and folders are off there.
 - **Full screen** names the site that fills the screen. Esc leaves it, and it ends by itself when a question appears.
-- **Where a page is.** The sidebar shows the site a page is really on. When that is neither the app's own site nor a
+- **Where a page is.** The panel shows the site a page is really on. When that is neither the app's own site nor a
   known sign-in page, a line above the page says so.
 - **Links.** A window opened by an app stays in the app only for its own site and for known sign-in providers. Other web
   links go to your browser, and `mailto:` and `tel:` to the program your system uses for them. A link to any other
@@ -197,11 +315,11 @@ The pages are treated as untrusted, even the ones you signed in to.
 - **Downloads** get a safe, unused name in the Downloads folder, without a leading dot and never in the home folder itself,
   or go where you choose. The "Save as" box names the app and opens only for the app on screen. The app never opens a file.
 - **Notifications** carry the app's name, are cleaned of markup, and are folded together when there are too many.
-- **Updates.** The app asks GitHub for the latest version number and offers the release page. It never downloads or
-  installs anything.
+- **Updates.** The app asks GitHub for the latest version number, after the start and at most once a day while you use it,
+  and offers the release page. It never downloads or installs anything.
 - **One copy.** A second start only tells the first one to show itself, on Wayland together with the token that lets a
   window come to the front. That is the only message the local socket understands, and only your user can reach it. When
-  the first one is just ending, the second waits for that and then starts.
+  the first one is just ending, the second waits for that and then starts. When it hangs, the second offers to end it.
 - **Engine switches** from the environment that weaken Chromium (remote debugging, no sandbox) are removed at start.
 
 What it cannot do: protect you from a service itself, or from another program that runs as your user.
@@ -209,11 +327,14 @@ What it cannot do: protect you from a service itself, or from another program th
 ## Memory
 
 - An app costs nothing until you open it. Then it has a page process of its own.
-- With "Memory saver" on, an app you have not looked at for a while is put to sleep: page, process and profile are gone,
-  and it loads again when you open it. It stays awake while it plays sound, is in a call or shows a stream, has a pop-out
-  or a download, holds an unsent message, objects to being closed, or is set to "Keep alive".
-- A sleeping app cannot send you alerts, and Calendar's reminders wait too: set it to "Keep alive" if you rely on them. An
-  app that is signed out has none to send: it sleeps even with "Keep alive", and says "Signed out".
+- With "Put idle apps to sleep" on, an app you have not looked at for a while is put to sleep: page, process and profile
+  are gone, and it loads again when you open it. It stays awake while it plays sound, is in a call or shows a stream, has a
+  pop-out or a download, holds an unsent message, objects to being closed, or is set to "Stay awake for alerts".
+- "Sleep" in the panel or in an app's menu does it at once, also while the app plays sound. While it is in a call or
+  sharing, holds an unsent message or something unsaved, there is no "Sleep", but the reason stands in its place.
+- A sleeping app cannot send you alerts, and Calendar's reminders wait too: set it to "Stay awake for alerts" if you rely
+  on them. Such an app tells you once when it has been signed out for two minutes or did not load three times in a row. One
+  that is signed out has no alerts to send: it sleeps even with "Stay awake for alerts", and says so.
 - An app behind a separate sign-in, such as a company's, starts over once after it has been idle. Only then does Comms Hub
   know which site is the app's own; until then its alerts may be missing.
 - On Windows a site may ask you to sign in again after a sleep or a restart if you did not choose its "stay signed in". A
@@ -221,11 +342,12 @@ What it cannot do: protect you from a service itself, or from another program th
 - When Edge has updated itself, Comms Hub opens its pages again in the new version. It waits until nobody has used it for
   ten minutes and no page holds anything unsaved, a call, sound or a download. After a day without such a moment it asks you
   to restart it.
-- The dock and the full window never exist at the same time. Dialogs, the find bar and the update check exist while they
-  are in use.
+- The dock and the full window never exist at the same time, and only the theme in use is in memory. Dialogs, the find bar
+  and the update check exist while they are in use.
 - Lists that a page could fill (notifications, questions, pop-outs, waiting messages) all have a limit.
-- The figures in the sidebar are measured only while it is open. On Linux they are proportional shares (PSS), so memory
-  that processes share is counted once. On Windows they are private working sets.
+- The figures in the panel are measured only while it is open, and one stays until it is off by more than 5 % and 8 MB.
+  On Linux they are proportional shares (PSS), so memory that processes share is counted once. On Windows they are private
+  working sets.
 
 Every object has one owner, which the type shows: `std::unique_ptr`, a Qt parent, or a borrowed `QPointer`. On exit
 pages go first, then their profiles, the engine and the program.
@@ -234,11 +356,14 @@ pages go first, then their profiles, the engine and the program.
 
 | Folder | |
 | --- | --- |
-| `src/core` | Rules without windows or an engine: settings, links, badges, shortcuts, sleeping |
+| `src/core` | Rules without windows or an engine: settings, the ready-made apps, links, badges, shortcuts, sleeping |
+| `src/boxes` | Questions and messages, wherever they come from. The style sheet of the theme gives them their look |
+| `src/platform` | What the desktop is asked about screens and windows; in `dock`, one file for each way to place the dock |
+| `src/platform/dock/layer` | The module for the dock on Wayland, with the two protocols it speaks |
 | `src/engine` | The interface to a browser engine, and its versions for WebView2 and Qt WebEngine |
-| `src/ui` | The widgets |
+| `src/ui` | What is shown (the models), how it looks (`Theme`, `themes`), and the widgets by place |
 | `src/app` | The program: connects the three, and the desktop (tray, notifications, login item, updates) |
-| `tests` | Qt Test programs |
+| `tests` | Qt Test programs; `wayland` holds a small desktop for the dock, `windows` a test on a real one |
 
 To run the tests with memory checking (GCC or Clang):
 
@@ -248,6 +373,31 @@ ninja -C build-test && ctest --test-dir build-test --output-on-failure
 ```
 
 The engine tests need a display and a user other than root and, on Ubuntu 23.10 and later, an AppArmor profile for
-`build-test/tst_engine_views`, made as in "Build on Linux".
+`build-test/tst_engine_views` and `build-test/tst_app_mail`, made as in "Build on Linux".
+
+On Windows there is one more test, for a real desktop: resolutions, scales, the tray, Explorer, and windows of others on
+top. It moves the mouse, changes the resolution, restarts Explorer and takes pictures of the whole desktop, so close first
+what nobody should see:
+
+```bat
+cmake --build build --config Release --target desktop-test
+build\Release\desktop-test.exe build\Release\comms-hub.exe <folder for the pictures> --yes
+```
 
 `-DCOMMSHUB_ENGINE=none` builds everything with empty pages in place of an engine, for work on the rest.
+
+The tests draw the interface into pictures, in every theme, light and dark:
+
+```bash
+COMMSHUB_SHOTS=<folder> QT_QPA_PLATFORM=offscreen QT_SCALE_FACTOR=2 build-test/tst_ui_look pictures
+COMMSHUB_SHOTS=<folder> QT_QPA_PLATFORM=offscreen QT_SCALE_FACTOR=2 build-test/tst_ui_picker pictures   # "+", and all icons
+```
+
+A new ready-made app is one row in `src/core/Catalog.cpp` and a picture in `resources/icons`. The row says only what is known
+for sure to belong to that provider; `Catalog.h` says what must never be in one. The colour of its mark stands in
+`src/ui/Theme.cpp`, and what one should know before signing in, if anything, in `src/ui/Words.cpp`.
+
+A new theme is one file in `src/ui/themes`, its function in `Themes.h` there, and one line in the table in
+`src/ui/ThemeHost.cpp`; the first line of the table is the default. `src/ui/Theme.h` says what it can change. Most views take
+their measures in a struct (`TitleBarLook`, `FindBarLook` and so on), and `src/ui/panel/RowPanel.h` does everything about the
+panel but the places of its rows. The tests run every window in every theme of the table.

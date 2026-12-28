@@ -4,11 +4,13 @@
  */
 #include "engine/qtwebengine/LivePage.h"
 
+#include "boxes/Box.h"
+#include "boxes/InputHold.h"
 #include "core/UrlPolicy.h"
-#include "engine/common/InputHold.h"
 #include "engine/qtwebengine/DevToolsWindow.h"
 #include "engine/qtwebengine/FullScreenWindow.h"
 #include "engine/qtwebengine/PageMenu.h"
+#include "engine/qtwebengine/PrintJob.h"
 #include "engine/qtwebengine/ProfileHost.h"
 
 #include <QApplication>
@@ -17,13 +19,13 @@
 #include <QCoreApplication>
 #include <QDialog>
 #include <QDir>
-#include <QInputDialog>
 #include <QKeyEvent>
-#include <QLabel>
-#include <QMessageBox>
+#include <QPointer>
+#include <QScopedValueRollback>
 #include <QTimer>
 #include <QVBoxLayout>
 #include <QWebEngineNavigationRequest>
+#include <QWebEngineSettings>
 #include <QtWebEngineCoreVersion>
 
 #include <algorithm>
@@ -60,6 +62,17 @@ bool mayLoad(const QUrl& url, bool mainFrame)
     return !mainFrame && (scheme == "blob"_L1 || scheme == "data"_L1);
 }
 
+/** What a page may act upon as the user's wish. The Ctrl of one of the app's shortcuts comes first, by itself, and is none. */
+bool isMeantForPage(const QEvent& event)
+{
+    if (event.type() == QEvent::KeyPress)
+    {
+        static constexpr int none[] = { Qt::Key_Control, Qt::Key_Shift, Qt::Key_Alt, Qt::Key_AltGr, Qt::Key_Meta };
+        return std::ranges::find(none, static_cast<const QKeyEvent&>(event).key()) == std::ranges::end(none);
+    }
+    return event.type() == QEvent::MouseButtonPress || event.type() == QEvent::MouseButtonRelease || event.type() == QEvent::TouchEnd;
+}
+
 /**
  * Asks for the function and not for the version: Qt WebEngine 6.10 writes its own number as 0x0601002, which is larger than
  * that of 6.12. A template, because only there may the missing function be named.
@@ -80,8 +93,16 @@ GuestPage::GuestPage(LivePage& live, QWebEngineProfile& profile) : QWebEnginePag
 {
     m_clock.start();
     connect(this, &QWebEnginePage::navigationRequested, this, &GuestPage::checkNavigation);
+    connect(this, &QWebEnginePage::loadStarted, this, [this] { m_wasRefused = false; });
     // By now the page has arrived, or it never will: a server may answer with nothing or with a download.
-    connect(this, &QWebEnginePage::loadFinished, this, [this] { m_destination.clear(); });
+    connect(this, &QWebEnginePage::loadFinished, this, [this] { m_destination.clear(); m_isLeaving = false; });
+}
+
+void GuestPage::documentChanged()
+{
+    m_messagesMuted = false;
+    m_isLeaving = false;
+    m_isRepeatable = m_nextIsRepeatable;
 }
 
 void GuestPage::empty()
@@ -106,6 +127,12 @@ void GuestPage::checkNavigation(QWebEngineNavigationRequest& request)
     const bool mainFrame = request.isMainFrame();
     const std::optional<bool> known = isUserInitiated(request);
     const bool userInitiated = known.value_or(m_live.view().wasJustUsed());
+    if (mainFrame)
+    {
+        // Until the end of this function says otherwise.
+        m_wasRefused = true;
+        m_isLeaving = false;
+    }
 
     if (!mayLoad(url, mainFrame))
     {
@@ -139,7 +166,23 @@ void GuestPage::checkNavigation(QWebEngineNavigationRequest& request)
         request.reject();
         return;
     }
+    if (type == Request::LinkClickedNavigation && m_live.isNeededForPrint())
+    {
+        // Elsewhere print() returns when the box is gone, and a script goes on to the next page right after it.
+        m_live.goAfterPrint(url);
+        request.reject();
+        return;
+    }
+    m_live.noteLeaving();
+    m_wasRefused = false;
+    m_isLeaving = true;
+    m_live.view().stopCopying();
     m_destination = url;
+    // A reload and a redirect may pass a form on.
+    if (type != Request::ReloadNavigation && type != Request::RedirectNavigation)
+    {
+        m_nextIsRepeatable = type == Request::LinkClickedNavigation || type == Request::TypedNavigation;
+    }
 }
 
 QWebEnginePage* GuestPage::createWindow(WebWindowType)
@@ -151,6 +194,7 @@ QWebEnginePage* GuestPage::createWindow(WebWindowType)
 QStringList GuestPage::chooseFiles(FileSelectionMode mode, const QStringList& oldFiles, const QStringList& acceptedMimeTypes)
 {
     const LivePage::Busy busy(m_live);
+    m_live.leaveFullScreen();                               // The box belongs to the window behind it.
     // The box is made and run in there.
     QTimer::singleShot(0, &m_live.view(), [] { if (QWidget* box = QApplication::activeModalWidget()) { new InputHold(*box); } });
     const QStringList files = QWebEnginePage::chooseFiles(mode, oldFiles, acceptedMimeTypes);
@@ -161,14 +205,12 @@ QStringList GuestPage::chooseFiles(FileSelectionMode mode, const QStringList& ol
 /** The box for folders opens in one, often the home folder, so a single key press is enough to choose it. */
 bool GuestPage::mayHaveFolder(const QString& folder)
 {
-    QMessageBox box(QMessageBox::Warning, m_live.serviceName(), u"Upload every file in this folder?"_s,
-                    QMessageBox::Yes | QMessageBox::Cancel, &m_live.container());
-    box.setInformativeText(u"%1\n\nThe page in %2 gets all of them, also hidden ones and those in the folders inside it."_s
-        .arg(QDir::toNativeSeparators(folder), m_live.serviceName()));
-    for (QLabel* label : box.findChildren<QLabel*>()) { label->setTextFormat(Qt::PlainText); }
-    box.setDefaultButton(QMessageBox::Cancel);
-    new InputHold(box); // Its child.
-    return box.exec() == QMessageBox::Yes && m_live.delegate();
+    Box box(m_live.serviceName(), u"Upload every file in this folder?"_s,
+            u"%1\n\nThe page in %2 gets all of them, also hidden ones and those in the folders inside it."_s
+                .arg(QDir::toNativeSeparators(folder), m_live.serviceName()), { u"Cancel"_s, u"Upload"_s }, &m_live.container());
+    box.setWarning();
+    box.setAskedByPage();
+    return box.exec() == 1 && m_live.delegate();
 }
 
 /**
@@ -177,7 +219,7 @@ bool GuestPage::mayHaveFolder(const QString& folder)
  */
 bool GuestPage::mayShowMessage()
 {
-    if (m_messagesMuted || !m_live.delegate() || !m_live.view().isVisible()) { return false; }
+    if (m_messagesMuted || !m_live.delegate() || !m_live.isOnScreen()) { return false; }
     m_messagesMuted = !m_messages.take(QString(), m_clock.elapsed());
     return !m_messagesMuted;
 }
@@ -192,28 +234,29 @@ bool GuestPage::isOwnOrigin(const QUrl& origin) const
 QString GuestPage::speaker(const QUrl& origin) const
 {
     const QString site = url::originOf(origin);
-    if (isOwnOrigin(origin)) { return site; }
+    if (isOwnOrigin(origin)) { return u"%1 (%2)"_s.arg(m_live.serviceName(), site); }
     return site.isEmpty() ? u"A page inside %1"_s.arg(m_live.serviceName()) : u"%1, a page inside %2,"_s.arg(site, m_live.serviceName());
-}
-
-bool GuestPage::showMessage(const QString& heading, const QString& message, QMessageBox::StandardButtons buttons)
-{
-    QMessageBox box(QMessageBox::NoIcon, m_live.serviceName(), heading, buttons, &m_live.container());
-    box.setInformativeText(message.left(MaxMessageLength));
-    for (QLabel* label : box.findChildren<QLabel*>()) { label->setTextFormat(Qt::PlainText); }
-    return box.exec() == QMessageBox::Ok;
 }
 
 void GuestPage::javaScriptAlert(const QUrl& origin, const QString& message)
 {
     const LivePage::Busy busy(m_live);
-    if (mayShowMessage()) { showMessage(u"%1 says:"_s.arg(speaker(origin)), message, QMessageBox::Ok); }
+    if (!mayShowMessage()) { return; }
+    Box box(m_live.serviceName(), u"%1 says:"_s.arg(speaker(origin)), message.left(MaxMessageLength), { u"OK"_s }, &m_live.container());
+    box.setAskedByPage();
+    box.exec();
 }
 
 bool GuestPage::javaScriptConfirm(const QUrl& origin, const QString& message)
 {
     const LivePage::Busy busy(m_live);
-    if (mayShowMessage()) { return showMessage(u"%1 asks:"_s.arg(speaker(origin)), message, QMessageBox::Ok | QMessageBox::Cancel); }
+    if (mayShowMessage())
+    {
+        Box box(m_live.serviceName(), u"%1 asks:"_s.arg(speaker(origin)), message.left(MaxMessageLength), { u"Cancel"_s, u"OK"_s }, &m_live.container());
+        box.setDefault(1);
+        box.setAskedByPage();
+        return box.exec() == 1;
+    }
     // "Leave this page?" comes through here as well. A page that has been silenced must not hold the user there.
     static const QString leave = QCoreApplication::translate("QWebEnginePage",
         "Are you sure you want to leave this page? Changes that you made may not be saved.");
@@ -227,21 +270,18 @@ bool GuestPage::javaScriptPrompt(const QUrl& origin, const QString& message, con
     if (!isOwnOrigin(origin))
     {
         // What is typed goes to whoever asks, and "Session expired. Password:" is easily asked.
-        showMessage(u"%1 asked you to type something."_s.arg(speaker(origin)),
-            u"Comms Hub refused, because the answer might not go to %1."_s.arg(m_live.serviceName()), QMessageBox::Ok);
+        Box refusal(m_live.serviceName(), u"%1 asked you to type something."_s.arg(speaker(origin)),
+                    u"Comms Hub refused, because the answer might not go to %1."_s.arg(m_live.serviceName()), { u"OK"_s }, &m_live.container());
+        refusal.setAskedByPage();
+        refusal.exec();
         return false;
     }
-    QInputDialog box(&m_live.container());
-    box.setWindowTitle(m_live.serviceName());
-    box.setLabelText(u"%1 asks:\n\n%2"_s.arg(speaker(origin), message.left(MaxMessageLength)));
-    for (QLabel* label : box.findChildren<QLabel*>())
-    {
-        label->setTextFormat(Qt::PlainText);
-        label->setWordWrap(true);
-    }
-    box.setTextValue(defaultValue.left(MaxMessageLength));
-    if (box.exec() != QDialog::Accepted) { return false; }
-    *result = box.textValue();
+    TextBox box(m_live.serviceName(), u"%1 asks:"_s.arg(speaker(origin)), message.left(MaxMessageLength), defaultValue.left(MaxMessageLength),
+                { u"Cancel"_s, u"OK"_s }, &m_live.container());
+    box.setDefault(1);
+    box.setAskedByPage();
+    if (box.exec() != 1) { return false; }
+    *result = box.value();
     return true;
 }
 
@@ -255,6 +295,10 @@ void GuestPage::javaScriptConsoleMessage(JavaScriptConsoleMessageLevel, const QS
 PageView::PageView(LivePage& live) : m_live(live)
 {
     setPage(&live.page());
+    m_copying.setSingleShot(true);
+    m_copying.setInterval(JustUsedMs);
+    connect(&m_copying, &QTimer::timeout, this, [this] { allowCopying(false); });
+    connect(&live.page(), &QWebEnginePage::visibleChanged, this, [this](bool visible) { if (!visible) { stopCopying(); } });
 }
 
 void PageView::childEvent(QChildEvent* event)
@@ -264,22 +308,55 @@ void PageView::childEvent(QChildEvent* event)
     QWebEngineView::childEvent(event);
 }
 
+bool PageView::wasUsedWithin(int ms) const
+{
+    return m_lastInput.isValid() && m_lastInput.elapsed() < ms;
+}
+
 bool PageView::wasJustUsed() const
 {
-    return m_lastInput.isValid() && m_lastInput.elapsed() < JustUsedMs;
+    return wasUsedWithin(JustUsedMs);
+}
+
+bool PageView::takePress()
+{
+    return std::exchange(m_isPressed, false) && wasJustUsed();
+}
+
+void PageView::noteInput(const QEvent& event)
+{
+    m_lastInput.start();
+    const bool isRepeated = event.type() == QEvent::KeyPress && static_cast<const QKeyEvent&>(event).isAutoRepeat();
+    if (event.type() != QEvent::MouseButtonRelease && !isRepeated) { m_isPressed = true; }
+    // "Copy link" and the like. The engine does not ask for a click itself, so a page gets this only for as long as a browser
+    // would let it. Not set again while it is on: each time the engine sends all settings to the page.
+    if (m_live.page().isLeaving()) { return; }
+    if (!m_copying.isActive()) { allowCopying(true); }
+    m_copying.start();
+}
+
+void PageView::stopCopying()
+{
+    if (!m_copying.isActive()) { return; }
+    m_copying.stop();
+    allowCopying(false);
+}
+
+void PageView::allowCopying(bool allow)
+{
+    m_live.page().settings()->setAttribute(QWebEngineSettings::JavascriptCanAccessClipboard, allow);
 }
 
 bool PageView::eventFilter(QObject* watched, QEvent* event)
 {
-    switch (event->type())
+    if (watched == &m_live.container())
     {
-    case QEvent::KeyPress:
-    case QEvent::MouseButtonPress:
-    case QEvent::MouseButtonRelease:
-    case QEvent::TouchEnd: m_lastInput.start(); break;
-    default: break;
+        // The engine passes on what the page has no use for. The app has had this one before the page, see pressFind().
+        const bool returned = event->type() == QEvent::KeyPress && static_cast<QKeyEvent*>(event)->keyCombination() == (Qt::CTRL | Qt::Key_F);
+        if (returned) { event->accept(); }
+        return returned;
     }
-    if (event->type() == QEvent::KeyPress && m_live.delegate())
+    if (event->type() == QEvent::KeyPress && m_live.delegate() && !m_forPageOnly)
     {
         const LivePage::Busy busy(m_live);
         const auto* press = static_cast<QKeyEvent*>(event);
@@ -292,7 +369,21 @@ bool PageView::eventFilter(QObject* watched, QEvent* event)
             return true;
         }
     }
+    // Not a key that the app has just kept for itself, and there may be no page any more.
+    if (m_live.delegate() && isMeantForPage(*event)) { noteInput(*event); }
     return QWebEngineView::eventFilter(watched, event);
+}
+
+void PageView::pressFind()
+{
+    constexpr quint32 PlaceOnKeyboard = 41; // What X11 and Wayland call the key marked F. Some pages go by it.
+    const QPointer<QWidget> target(focusProxy());
+    const QScopedValueRollback forPageOnly(m_forPageOnly, true);
+    for (const QEvent::Type type : { QEvent::KeyPress, QEvent::KeyRelease })
+    {
+        QKeyEvent key(type, Qt::Key_F, Qt::ControlModifier, PlaceOnKeyboard, 0, 0, u"\x06"_s);
+        if (target) { QCoreApplication::sendEvent(target, &key); }
+    }
 }
 
 void PageView::contextMenuEvent(QContextMenuEvent* event)
@@ -312,6 +403,7 @@ LivePage::LivePage(std::shared_ptr<ProfileHost> profile, WebView& webView, WebVi
       m_delegate(&delegate),
       m_serviceName(serviceName)
 {
+    m_container->installEventFilter(m_view.get());
     auto* layout = new QVBoxLayout(m_container.get());
     layout->setContentsMargins(0, 0, 0, 0);
     layout->addWidget(m_view.get());
@@ -342,6 +434,8 @@ void LivePage::retire(std::unique_ptr<LivePage> page)
     page->m_delegate = nullptr;
     page->m_profile->removePage(*page);
     page->m_devTools.reset();
+    if (page->m_print && !page->m_print->isRunning()) { page->m_print.reset(); }
+    if (page->m_print) { page->m_print->pageClosed(); }
     page->setFullScreen(false);
     page->m_container->hide();
     page->m_container->setParent(nullptr);
@@ -372,25 +466,40 @@ void LivePage::end(std::unique_ptr<LivePage> page)
     page.release()->deleteLater();
 }
 
+bool LivePage::isOnScreen() const
+{
+    // The window an app is shown in holds its container, and lets go of it when another app comes to the front.
+    const QWidget* host = m_container->parentWidget();
+    const QWidget& place = m_fullScreen ? *m_view : host ? *host : *m_container;
+    return place.isVisible() && !place.window()->isMinimized();
+}
+
 void LivePage::setFullScreen(bool on, const QUrl& origin)
 {
     if (on == isFullScreen()) { return; }
     if (on)
     {
         m_fullScreen = std::make_unique<FullScreenWindow>(*m_view, *m_container, url::originOf(origin));
-        connect(m_fullScreen.get(), &FullScreenWindow::leaveRequested, this, [this]
-        {
-            m_page->triggerAction(QWebEnginePage::ExitFullScreen);
-            setFullScreen(false);
-        }, Qt::QueuedConnection);
+        connect(m_fullScreen.get(), &FullScreenWindow::leaveRequested, this, &LivePage::leaveFullScreen, Qt::QueuedConnection);
+        if (m_webView) { emit m_webView->fullScreenChanged(true); }
     }
     else
     {
         m_container->layout()->addWidget(m_view.get());
         m_view->show();
+        m_fullScreen->disconnect(this);
+        // While that window is still there, so that the keyboard goes from it to the page's host and not to another program.
+        if (m_webView) { emit m_webView->fullScreenChanged(false); }
         m_fullScreen.reset();
     }
     m_view->setFocus(Qt::OtherFocusReason);
+}
+
+void LivePage::leaveFullScreen()
+{
+    if (!isFullScreen()) { return; }
+    m_page->triggerAction(QWebEnginePage::ExitFullScreen);
+    setFullScreen(false);
 }
 
 void LivePage::openDevTools()
@@ -403,6 +512,37 @@ void LivePage::openDevTools()
     m_devTools->show();
     m_devTools->raise();
     m_devTools->activateWindow();
+}
+
+void LivePage::print(const std::optional<QWebEngineFrame>& frame)
+{
+    if (m_print) { return; }
+    m_print = std::make_unique<PrintJob>(*this, frame);
+    m_isPrintOld = false; // This document may have come just now, before anyone was told.
+    connect(m_print.get(), &PrintJob::finished, this, [this]
+    {
+        const Busy busy(*this); // The job may be all that keeps this page.
+        m_print.reset();
+        if (const QUrl next = std::exchange(m_afterPrint, {}); m_delegate && !next.isEmpty()) { m_page->load(next); }
+        emit printed();
+    }, Qt::QueuedConnection);
+}
+
+bool LivePage::isNeededForPrint() const
+{
+    return m_print && !m_print->isHandedOver();
+}
+
+void LivePage::noteCommit()
+{
+    m_committed = true;
+    if (m_print && m_isPrintOld) { m_print->pageReplaced(); }
+}
+
+void LivePage::noteLeaving()
+{
+    m_afterPrint.clear();
+    m_isPrintOld = m_print != nullptr;
 }
 
 void LivePage::downloadStarted()

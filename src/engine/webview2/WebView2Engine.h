@@ -31,6 +31,13 @@ public:
     QList<qint64> sharedProcessIds() const override;
     bool isOutdated() const override { return m_runtime->isOutdated(); }
     void restart() override { m_runtime->leaveOutdated(); }
+    void screensChanged() override { emit m_runtime->screensChanged(); }
+
+    /** An app that was being signed out when the program ended must not open with the old sign-in. Bounded. */
+    void waitUntilEmptied();
+
+signals:
+    void emptied(); ///< No profile of an app that stays is being emptied any more.
 
 private:
     void eraseProfile(const QString& name, std::function<void(bool)> done);
@@ -40,6 +47,7 @@ private:
     const QString m_unfinishedFile;
     QStringList m_unfinished; ///< Profiles to delete until Edge confirms it. On disk too, for when the app ends before.
     std::vector<std::unique_ptr<ProfileEraser>> m_erasers;
+    int m_emptying = 0;       ///< Erasers of profiles that stay in use.
 };
 
 } // namespace hub::webview2

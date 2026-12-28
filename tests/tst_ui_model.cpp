@@ -1,0 +1,568 @@
+/**
+ * @file tst_ui_model.cpp
+ * @brief What the interface says and in which order, without a single widget: panel, rail, menus and messages.
+ */
+#include "ui/Format.h"
+#include "ui/PanelModel.h"
+#include "ui/RailModel.h"
+#include "ui/Words.h"
+#include "ui_preview.h"
+
+#include <QTest>
+#include <QTextDocument>
+
+using namespace hub;
+using preview::Application;
+
+namespace
+{
+
+constexpr qint64 Mega = 1024 * 1024;
+
+panel::Content contentOf(const HubSnapshot& snapshot)
+{
+    panel::Model model({ { QStringLiteral("Type"), QStringLiteral("type") }, { QStringLiteral("Other"), QStringLiteral("other") } });
+    model.update(snapshot);
+    return model.content();
+}
+
+QStringList idsOf(const panel::Group* group)
+{
+    QStringList ids;
+    if (group) { for (const panel::Item& item : group->items) { ids.append(item.id); } }
+    return ids;
+}
+
+QStringList groupsOf(const panel::Section& section)
+{
+    QStringList ids;
+    for (const panel::Group& group : section.groups) { ids.append(group.id); }
+    return ids;
+}
+
+ServiceRow& find(HubSnapshot& snapshot, const char* id)
+{
+    for (ServiceRow& row : snapshot.services) { if (row.service.id == QLatin1String(id)) { return row; } }
+    qFatal("no such app");
+}
+
+} // namespace
+
+class TestUiModel : public QObject
+{
+    Q_OBJECT
+
+private slots:
+    void formatsNumbersAndNames()
+    {
+        QCOMPARE(format::megabytes(-1), -1);
+        QCOMPARE(format::megabytes(0), 0);
+        QCOMPARE(format::megabytes(210 * Mega), 210);
+        QCOMPARE(format::megabytes(1434 * Mega), 1434); // Never GB: figures compare by their length.
+        QCOMPARE(format::count(150), QStringLiteral("150"));
+        QCOMPARE(format::stepZoom(1.0, 1), 1.1);
+        QCOMPARE(format::stepZoom(2.0, 1), 2.0);
+        QCOMPARE(format::stepZoom(0.5, -1), 0.5);
+        QCOMPARE(panel::stepDockHeight(420, 1), 440);
+        QCOMPARE(panel::stepDockHeight(433, 1), 440);
+        QCOMPARE(panel::stepDockHeight(433, -1), 420);
+        QCOMPARE(panel::stepDockHeight(720, 1), 720);
+        QCOMPARE(panel::stepDockHeight(280, -1), 280);
+
+        // Text from a page: no line breaks, no direction tricks, no mnemonics, no markup.
+        QCOMPARE(format::singleLine(QStringLiteral("  a\r\n\tb\u202Ec\u2066 ")), QStringLiteral("a bc"));
+        QCOMPARE(format::singleLine(QString(1000, u'x'), 10).size(), 10);
+        QCOMPARE(format::menuText(QStringLiteral("R&D")), QStringLiteral("R&&D"));
+        QCOMPARE(format::toolTip(QStringLiteral("A & B")), QStringLiteral("A & B"));
+        // A word longer than the tooltip is wide can be broken, but not between a letter and its accent.
+        const QString word(50, u'n');
+        const QString broken = format::toolTip(word);
+        QCOMPARE(broken.count(QChar(0x200b)), 2);
+        QCOMPARE(QString(broken).remove(QChar(0x200b)), word);
+        const QString accents = format::toolTip(QStringLiteral("e\u0301").repeated(30));
+        QCOMPARE(accents.indexOf(QChar(0x200b)), 40);
+        const QString words = QStringLiteral("several words none of which is long at all, whatever the line");
+        QCOMPARE(format::toolTip(words), words);
+        const QString hostile = format::toolTip(QStringLiteral("<img src=x>&"));
+        QVERIFY(Qt::mightBeRichText(hostile));
+        QVERIFY(hostile.contains(QStringLiteral("&lt;img src=x&gt;&amp;")));
+        QVERIFY(!hostile.contains(QStringLiteral("<img")));
+
+        // The end of a long name decides whose site it is, so the front goes. Look-alike letters show.
+        QVERIFY(format::shortHost(QUrl(QStringLiteral("https://g\u043Eogle.com/signin"))).startsWith(QStringLiteral("xn--")));
+        const QString cut = format::shortHost(QUrl(QStringLiteral("https://accounts.google.com.sign-in.evil.example/")), 24);
+        QVERIFY2(cut.startsWith(u'…') && cut.endsWith(QStringLiteral("evil.example")) && cut.size() <= 25, qPrintable(cut));
+    }
+
+    void reorderingKeepsHiddenAppsInTheirSlots()
+    {
+        const HubSnapshot snapshot = preview::sample(); // messenger, third, is hidden
+        QCOMPARE(format::moveAmongVisible(snapshot.services, QStringLiteral("discord"), 1).value().join(u','),
+                 QStringLiteral("gmail,slack,messenger,discord,teams,app-1,app-2"));
+        QVERIFY(!format::moveAmongVisible(snapshot.services, QStringLiteral("gmail"), -1));
+        QVERIFY(!format::moveAmongVisible(snapshot.services, QStringLiteral("app-2"), 1));
+        QVERIFY(!format::moveAmongVisible(snapshot.services, QStringLiteral("messenger"), 1));
+        QCOMPARE(format::dropAmongVisible(snapshot.services, QStringLiteral("app-2"), 0).value().join(u','),
+                 QStringLiteral("app-2,gmail,messenger,discord,slack,teams,app-1"));
+        QVERIFY(!format::dropAmongVisible(snapshot.services, QStringLiteral("gmail"), 0));
+    }
+
+    void oneWordPerState()
+    {
+        HubSnapshot snapshot = preview::sample();
+        const auto describe = [&](const char* id) { return words::describe(find(snapshot, id)); };
+        QCOMPARE(describe("gmail"), QStringLiteral("Gmail: 7 unread"));
+        QCOMPARE(describe("discord"), QStringLiteral("Discord: 99+ unread"));
+        QCOMPARE(describe("slack"), QStringLiteral("Slack: 3 new alerts"));
+        QCOMPARE(describe("teams"), QStringLiteral("Teams: asleep, no alerts"));
+        QCOMPARE(describe("app-1"), QStringLiteral("Team wiki: didn't load"));
+        QCOMPARE(describe("app-2"), QStringLiteral("Calendar: loading…"));
+        find(snapshot, "teams").service.name = QStringLiteral("100%1");
+        QCOMPARE(describe("teams"), QStringLiteral("100%1: asleep, no alerts"));
+
+        // Only the first reason, in this order.
+        ServiceRow row = find(snapshot, "discord");
+        QCOMPARE(words::reason(row, true), QStringLiteral("open now"));
+        QCOMPARE(words::reason(row, false), QStringLiteral("in a call or sharing"));
+        const std::pair<Protection, QString> reasons[] = {
+            { Protection::Draft, QStringLiteral("unsent message") }, { Protection::UnloadVeto, QStringLiteral("unsaved changes") },
+            { Protection::Media, QStringLiteral("playing sound") }, { Protection::Popup, QStringLiteral("has a window open") }, { Protection::None, QString() } };
+        for (const auto& [why, text] : reasons)
+        {
+            row.state.protection = why;
+            QCOMPARE(words::reason(row, false), text);
+        }
+        row.service.keepAlive = true;
+        QCOMPARE(words::reason(row, false), QStringLiteral("stays awake"));
+        row.state.protection = Protection::Popup;
+        QCOMPARE(words::reason(row, false), QStringLiteral("stays awake"));
+        row.state.protection = Protection::Draft; // This is why it has no "Sleep", so it comes first.
+        QCOMPARE(words::reason(row, false), QStringLiteral("unsent message"));
+        row.state.signedOut = true; // Nobody may believe that alerts arrive when none can.
+        QCOMPARE(words::reason(row, false), QStringLiteral("signed out"));
+        QCOMPARE(words::reason(row, true), QStringLiteral("signed out"));
+
+        // Failed, offline and signed out are three things: only the first needs the user.
+        ServiceRow wiki = find(snapshot, "app-1");
+        QCOMPARE(words::trouble(wiki), QStringLiteral("didn't load"));
+        wiki.state.offline = true;
+        QCOMPARE(words::describe(wiki), QStringLiteral("Team wiki: offline, trying again"));
+        ServiceRow slack = find(snapshot, "slack");
+        slack.badge = 0;
+        slack.state.signedOut = true;
+        slack.state.status = ServiceStatus::Sleeping;
+        QCOMPARE(words::describe(slack), QStringLiteral("Slack: signed out"));
+        QVERIFY(words::isTrouble(words::condition(slack)));
+    }
+
+    void aCalendarSaysThatItsRemindersWait()
+    {
+        ServiceRow row = preview::row(QStringLiteral("calendar"), QStringLiteral("Calendar"), QStringLiteral("https://calendar.google.com/"),
+                                      QStringLiteral("builtin:calendar"), ServiceStatus::Sleeping);
+        QCOMPARE(words::describe(row), QStringLiteral("Calendar: asleep, no alerts or reminders"));
+        QVERIFY(words::fellAsleep(row.service).contains(QStringLiteral("reminders")));
+        row.service.id = QStringLiteral("app-7"); // The calendar of a second account.
+        QCOMPARE(words::describe(row), QStringLiteral("Calendar: asleep, no alerts or reminders"));
+
+        HubSnapshot snapshot = preview::sample();
+        QVERIFY(!contentOf(snapshot).find(QStringLiteral("app.awake"))->tip.contains(QStringLiteral("reminders")));
+        row.state.status = ServiceStatus::Active;
+        snapshot.services.append(row);
+        snapshot.activeId = row.service.id;
+        QVERIFY(contentOf(snapshot).find(QStringLiteral("app.awake"))->tip.contains(QStringLiteral("reminders")));
+    }
+
+    void messagesAreWholeSentences()
+    {
+        Service service;
+        service.name = QStringLiteral("Slack %1\n<b>");
+        QCOMPARE(words::fellAsleep(service), QStringLiteral("Slack %1 <b> is asleep. No alerts until you open it."));
+        QCOMPARE(words::cannotSleep(QStringLiteral("Slack"), QStringLiteral("a download is running")), QStringLiteral("Slack can't sleep right now: a download is running."));
+        QCOMPARE(words::cannotSleep(QStringLiteral("Slack")), QStringLiteral("Slack can't sleep right now."));
+        QCOMPARE(words::hid(QStringLiteral("Tasks")), QStringLiteral("Hid Tasks. Show it again under Apps."));
+        QCOMPARE(words::isBack(QStringLiteral("Tasks")), QStringLiteral("Tasks is back."));
+        QCOMPARE(words::sentTest(QStringLiteral("Gmail")), QStringLiteral("Sent a test alert for Gmail."));
+        QCOMPARE(words::noTest(QStringLiteral("Gmail"), false), QStringLiteral("No test alert: pop-up alerts are off for Gmail."));
+        QCOMPARE(words::noTest(QStringLiteral("Gmail"), true), QStringLiteral("No test alert: pop-up alerts are off for all apps."));
+
+        Settings settings;
+        QStringList closing;
+        for (const bool tray : { false, true })
+        {
+            for (const bool login : { false, true })
+            {
+                settings.closeToTray = tray;
+                settings.launchAtLogin = login;
+                closing.append(words::closing(settings));
+            }
+        }
+        QCOMPARE(closing.removeDuplicates(), 0); // Four situations, four sentences.
+    }
+
+    void sectionsGroupsAndOrder()
+    {
+        const panel::Content content = contentOf(preview::mockup());
+        QCOMPARE(content.sections.size(), 3);
+        QCOMPARE(content.sections[0].title, QStringLiteral("Gmail"));
+        QCOMPARE(groupsOf(content.sections[0]).join(u' '), QStringLiteral("app.head app.commands app.background app.page app.leaving"));
+        QCOMPARE(idsOf(content.findGroup(QStringLiteral("app.commands"))).join(u' '), QStringLiteral("app.edit app.browser app.test"));
+        QCOMPARE(idsOf(content.findGroup(QStringLiteral("app.background"))).join(u' '), QStringLiteral("app.popups app.unread app.awake"));
+        QCOMPARE(idsOf(content.findGroup(QStringLiteral("app.page"))).join(u' '), QStringLiteral("app.zoom app.place app.clear"));
+        QCOMPARE(idsOf(content.findGroup(QStringLiteral("app.leaving"))).join(u' '), QStringLiteral("app.away")); // Beside nothing else.
+        QCOMPARE(groupsOf(content.sections[1]).join(u' '), QStringLiteral("apps.awake apps.asleep apps.unopened"));
+        QCOMPARE(content.sections[1].total, QStringLiteral("794"));
+        QCOMPARE(content.sections[1].unit, QStringLiteral("MB in use"));
+        // Largest memory first, and the program itself last, so that the column adds up.
+        QCOMPARE(idsOf(content.findGroup(QStringLiteral("apps.awake"))).join(u' '), QStringLiteral("apps.discord apps.slack apps.gmail apps.calendar apps.itself"));
+        int sum = 0;
+        for (const panel::Item& item : content.findGroup(QStringLiteral("apps.awake"))->items) { sum += item.megabytes; }
+        QCOMPARE(sum, content.sections[1].megabytes);
+        QCOMPARE(content.findGroup(QStringLiteral("apps.awake"))->aside, QStringLiteral("sleep after 10 min"));
+        QCOMPARE(groupsOf(content.sections[2]).join(u' '),
+                 QStringLiteral("settings.background settings.appearance settings.window settings.starting settings.downloads settings.version"));
+        QCOMPARE(idsOf(content.findGroup(QStringLiteral("settings.appearance"))).join(u' '), QStringLiteral("settings.colours settings.theme"));
+        QCOMPARE(idsOf(content.findGroup(QStringLiteral("settings.window"))).join(u' '), QStringLiteral("settings.titleBar settings.dockHeight"));
+        // The same things for one app and for all of them have the same heading. Which of the two is said, and the switch
+        // that silences every app says it by itself.
+        QCOMPARE(content.findGroup(QStringLiteral("settings.background"))->title, content.findGroup(QStringLiteral("app.background"))->title);
+        QCOMPARE(content.findGroup(QStringLiteral("settings.background"))->aside, QStringLiteral("all apps"));
+        QCOMPARE(content.find(QStringLiteral("settings.popups"))->text, QStringLiteral("Pop-up alerts, all apps"));
+
+        QCOMPARE(content.find(QStringLiteral("app.header"))->detail, QStringLiteral("mail.google.com"));
+        QCOMPARE(content.find(QStringLiteral("app.header"))->value, QStringLiteral("151 MB"));
+        QCOMPARE(content.find(QStringLiteral("app.away"))->text, QStringLiteral("Hide"));
+        QCOMPARE(content.find(QStringLiteral("apps.gmail"))->detail, QStringLiteral("open now"));
+        QVERIFY(content.find(QStringLiteral("apps.gmail"))->command.text.isEmpty()); // The open app never sleeps.
+        QCOMPARE(content.find(QStringLiteral("apps.discord"))->command.text, QStringLiteral("Sleep"));
+        QCOMPARE(content.find(QStringLiteral("apps.discord"))->badge, QStringLiteral("12"));
+
+        // Every id once: views find their rows by them.
+        QStringList ids;
+        const panel::Content sample = contentOf(preview::sample());
+        for (const panel::Section& section : sample.sections)
+        {
+            for (const panel::Group& group : section.groups) { ids += idsOf(&group); }
+        }
+        QCOMPARE(ids.removeDuplicates(), 0);
+    }
+
+    void troubleComesFirst()
+    {
+        HubSnapshot snapshot = preview::sample();
+        ServiceRow& wiki = find(snapshot, "app-1");
+        wiki.memoryBytes = 17 * Mega;
+        const panel::Content content = contentOf(snapshot);
+        QCOMPARE(content.sections[1].groups.first().id, QStringLiteral("apps.trouble"));
+        QCOMPARE(content.sections[1].groups.last().id, QStringLiteral("apps.hidden"));
+        const panel::Item* item = content.find(QStringLiteral("apps.app-1"));
+        QCOMPARE(item->detail, QStringLiteral("didn't load"));
+        QVERIFY(item->trouble);
+        QCOMPARE(item->megabytes, 17);
+        QCOMPARE(item->command.action, (panel::Action { panel::Verb::Sleep, QStringLiteral("app-1") })); // Its page holds memory.
+        QCOMPARE(content.find(QStringLiteral("apps.messenger"))->command.text, QStringLiteral("Show"));
+        QCOMPARE(content.find(QStringLiteral("apps.messenger"))->action.verb, panel::Verb::None);
+
+        // Signed out while it is said to stay awake: the row says what that is worth.
+        find(snapshot, "gmail").state.signedOut = true;
+        const panel::Content signedOut = contentOf(snapshot);
+        QCOMPARE(signedOut.find(QStringLiteral("app.header"))->value, QStringLiteral("signed out"));
+        QVERIFY(signedOut.find(QStringLiteral("app.header"))->trouble);
+        QVERIFY(signedOut.find(QStringLiteral("app.awake"))->tip.contains(QStringLiteral("no alerts until you sign in")));
+    }
+
+    void nothingIsLostByAClickOnSleep()
+    {
+        // The reason stands in place of the command, in the list and in the menu, whatever else keeps the app awake.
+        HubSnapshot snapshot = preview::sample();
+        ServiceRow& slack = find(snapshot, "slack");
+        const auto check = [&](const QString& reason, const QString& detail)
+        {
+            const panel::Content content = contentOf(snapshot);
+            const panel::Item* item = content.find(QStringLiteral("apps.slack"));
+            QCOMPARE(item->detail, detail);
+            QVERIFY(item->command.text.isEmpty());
+            const rail::MenuEntry entry = rail::menu(snapshot, QStringLiteral("slack"))[1];
+            QCOMPARE(entry.text, QStringLiteral("Can't sleep: ") + reason);
+            QVERIFY(!entry.enabled);
+        };
+        const std::pair<Protection, QString> reasons[] = { { Protection::Capture, QStringLiteral("in a call or sharing") },
+            { Protection::Draft, QStringLiteral("unsent message") }, { Protection::UnloadVeto, QStringLiteral("unsaved changes") } };
+        for (const auto& [why, text] : reasons)
+        {
+            slack.state.protection = why;
+            for (const bool pinned : { false, true })
+            {
+                slack.service.keepAlive = pinned;
+                check(text, text);
+            }
+        }
+        slack.state.signedOut = true;
+        check(QStringLiteral("unsaved changes"), QStringLiteral("signed out, unsaved changes"));
+        slack.state.signedOut = false;
+
+        // What only keeps it awake does not forbid it.
+        for (const Protection why : { Protection::Media, Protection::Popup, Protection::KeepAlive, Protection::None })
+        {
+            slack.state.protection = why;
+            QCOMPARE(contentOf(snapshot).find(QStringLiteral("apps.slack"))->command.text, QStringLiteral("Sleep"));
+            QVERIFY(rail::menu(snapshot, QStringLiteral("slack"))[1].enabled);
+        }
+    }
+
+    void figuresStandStill()
+    {
+        constexpr qint64 mega = 1024 * 1024;
+        HubSnapshot snapshot = preview::mockup();
+        panel::Model model({});
+        const auto value = [&](const char* id) { return model.content().find(QLatin1String(id))->value; };
+        const auto total = [&] { return model.content().sections[1].total; };
+        // One measurement: the whole is what its parts add up to.
+        const auto measured = [&]
+        {
+            snapshot.totalMemoryBytes = snapshot.shellMemoryBytes;
+            for (const ServiceRow& row : snapshot.services) { snapshot.totalMemoryBytes += std::max<qint64>(0, row.memoryBytes); }
+            return model.update(snapshot);
+        };
+        QVERIFY(measured());
+        QCOMPARE(total(), QStringLiteral("794"));
+        // Small changes, up and down, one after the other: nothing to draw.
+        for (const int change : { 8, -8, 5 })
+        {
+            find(snapshot, "slack").memoryBytes = (193 + change) * mega;
+            snapshot.shellMemoryBytes = (118 + change) * mega;
+            QVERIFY(!measured());
+        }
+        // 5 % of a large one.
+        find(snapshot, "discord").memoryBytes = 244 * mega;
+        QVERIFY(!measured());
+        find(snapshot, "discord").memoryBytes = 245 * mega;
+        find(snapshot, "gmail").memoryBytes = 300 * mega;
+        QVERIFY(measured());
+        QCOMPARE(value("apps.discord"), QStringLiteral("245"));
+        QCOMPARE(value("apps.gmail"), QStringLiteral("300"));
+        QCOMPARE(value("app.header"), QStringLiteral("300 MB")); // The same app has the same figure everywhere.
+        QCOMPARE(total(), QStringLiteral("955"));
+
+        // An app that falls asleep leaves the list and the total in one step, before the next measurement.
+        find(snapshot, "discord").state.status = ServiceStatus::Sleeping;
+        find(snapshot, "discord").state.hasView = false;
+        find(snapshot, "discord").memoryBytes = -1;
+        QVERIFY(model.update(snapshot));
+        QCOMPARE(total(), QStringLiteral("710"));
+        QCOMPARE(value("apps.itself"), QStringLiteral("118"));
+        // Awake again it is new: whatever is measured then counts.
+        find(snapshot, "discord").state.status = ServiceStatus::Idle;
+        find(snapshot, "discord").state.hasView = true;
+        find(snapshot, "discord").memoryBytes = 241 * mega;
+        QVERIFY(measured());
+        QCOMPARE(value("apps.discord"), QStringLiteral("241"));
+
+        // A process that two apps share counts once in the total, and the column still adds up.
+        snapshot.shellMemoryBytes = 118 * mega;
+        QVERIFY(!measured());
+        snapshot.totalMemoryBytes -= 40 * mega;
+        QVERIFY(model.update(snapshot));
+        QCOMPARE(value("apps.itself"), QStringLiteral("78"));
+        QCOMPARE(total(), QString::number(241 + 193 + 300 + 99 + 78));
+    }
+
+    /** Pages are measured one after the other: a first total without most of them would grow tenfold in a moment. */
+    void theTotalWaitsForEveryPage()
+    {
+        HubSnapshot snapshot = preview::mockup();
+        QVector<qint64> known;
+        for (ServiceRow& row : snapshot.services) { known.append(std::exchange(row.memoryBytes, -1)); }
+        panel::Model model({});
+        const auto total = [&] { return model.content().sections[1].total; };
+        const auto measure = [&](qsizetype i)
+        {
+            snapshot.services[i].memoryBytes = known.at(i);
+            snapshot.totalMemoryBytes = snapshot.shellMemoryBytes;
+            for (const ServiceRow& row : snapshot.services) { snapshot.totalMemoryBytes += std::max<qint64>(0, row.memoryBytes); }
+            model.update(snapshot);
+        };
+        snapshot.totalMemoryBytes = snapshot.shellMemoryBytes;
+        model.update(snapshot);
+        QVERIFY(total().isEmpty());
+        for (qsizetype i = 0; i < known.size(); ++i)
+        {
+            QVERIFY(total().isEmpty() || i > 5);            // Slack, the sixth, is the last one with a page.
+            measure(i);
+        }
+        QCOMPARE(total(), QStringLiteral("794"));
+        // From then on there is always one: an app that is opened later adds its figure when it is known.
+        find(snapshot, "teams").state.hasView = true;
+        find(snapshot, "teams").state.status = ServiceStatus::Loading;
+        model.update(snapshot);
+        QCOMPARE(total(), QStringLiteral("794"));
+    }
+
+    void theOrderRestsWhileThePanelIsOpen()
+    {
+        HubSnapshot snapshot = preview::mockup();
+        panel::Model model({});
+        QVERIFY(model.update(snapshot));
+        QVERIFY(!model.update(snapshot)); // Nothing new, nothing to draw.
+        const auto order = [&] { return idsOf(model.content().findGroup(QStringLiteral("apps.awake"))).join(u' '); };
+        const QString before = order();
+        find(snapshot, "calendar").memoryBytes = 900 * Mega;
+        QVERIFY(model.update(snapshot));
+        QCOMPARE(order(), before); // A measurement moves no row away under the pointer.
+        QCOMPARE(model.content().find(QStringLiteral("apps.calendar"))->value, format::count(900));
+        find(snapshot, "slack").state.status = ServiceStatus::Sleeping; // A change of group does.
+        QVERIFY(model.update(snapshot));
+        QCOMPARE(order(), QStringLiteral("apps.calendar apps.discord apps.gmail apps.itself"));
+        QCOMPARE(idsOf(model.content().findGroup(QStringLiteral("apps.asleep"))).join(u' '), QStringLiteral("apps.tasks apps.messenger apps.slack"));
+    }
+
+    void settingsFollowTheirSwitches()
+    {
+        HubSnapshot snapshot = preview::mockup();
+        snapshot.settings.notificationsEnabled = false;
+        snapshot.settings.memorySaver = false;
+        snapshot.settings.askWhereToSave = true;
+        snapshot.autostartSupported = false;
+        snapshot.dockSupported = false;
+        snapshot.dockUnavailableReason = QStringLiteral("Not on\nWayland.");
+        snapshot.settings.appearance = Appearance::Dark;
+        const panel::Content content = contentOf(snapshot);
+        QCOMPARE(content.find(QStringLiteral("app.popups"))->kind, panel::Kind::Fact); // A switch without effect is none.
+        QVERIFY(!content.find(QStringLiteral("settings.sleepAfter"))->enabled);
+        QCOMPARE(content.findGroup(QStringLiteral("apps.awake"))->aside, QString());
+        QCOMPARE(content.findGroup(QStringLiteral("settings.downloads"))->note, QString());
+        QCOMPARE(content.find(QStringLiteral("settings.atLogin"))->kind, panel::Kind::Fact);
+        const panel::Item* dock = content.find(QStringLiteral("settings.dockHeight"));
+        QCOMPARE(dock->kind, panel::Kind::Fact);
+        QVERIFY(dock->value.contains(QStringLiteral("Not on Wayland.")) || dock->detail.contains(QStringLiteral("Not on Wayland.")));
+        QCOMPARE(content.findGroup(QStringLiteral("settings.appearance"))->note, QString());
+        HubSnapshot readable = snapshot;
+        readable.dockNote = QStringLiteral("Others can\nread it.");
+        const panel::Content said = contentOf(readable);
+        QCOMPARE(said.findGroup(QStringLiteral("settings.appearance"))->note, QStringLiteral("Others can read it."));
+        const panel::Item* colours = content.find(QStringLiteral("settings.colours"));
+        QCOMPARE(colours->options.at(colours->chosen).text, QStringLiteral("Dark"));
+
+        snapshot.update.status = UpdateInfo::Status::Available;
+        snapshot.update.latestVersion = QStringLiteral("9.0");
+        const panel::Content newer = contentOf(snapshot);
+        QCOMPARE(newer.find(QStringLiteral("settings.version"))->detail, QStringLiteral("9.0 is available"));
+        QCOMPARE(newer.find(QStringLiteral("settings.version"))->command.action.verb, panel::Verb::OpenUpdate);
+    }
+
+    void withoutAnOpenApp()
+    {
+        HubSnapshot snapshot = preview::mockup();
+        snapshot.activeId.clear();
+        QCOMPARE(contentOf(snapshot).sections[0].groups.first().items.first().kind, panel::Kind::Note);
+        for (ServiceRow& row : snapshot.services) { row.service.enabled = false; }
+        const panel::Content content = contentOf(snapshot);
+        QCOMPARE(content.sections.first().id, QStringLiteral("apps"));
+        QCOMPARE(content.findGroup(QStringLiteral("apps.hidden"))->items.size(), 7);
+        QVERIFY(content.find(QStringLiteral("apps.discord"))->badge.isEmpty()); // Nobody counts for a hidden app.
+    }
+
+    void actionsReachTheApplication()
+    {
+        Application app;
+        app.snapshot = preview::sample();
+        const auto act = [&](const char* id, auto pick)
+        {
+            const panel::Content content = contentOf(app.snapshot);
+            const panel::Item* item = content.find(QString::fromLatin1(id));
+            app.calls.clear();
+            if (!item) { return QStringLiteral("no such item"); }
+            const bool done = panel::perform(pick(*item), app.snapshot, app);
+            return done ? app.calls.join(u'|') : QStringLiteral("not here");
+        };
+        const auto itself = [](const panel::Item& item) { return item.action; };
+        const auto command = [](const panel::Item& item) { return item.command.action; };
+        const auto less = [](const panel::Item& item) { return item.less.action; };
+        const auto more = [](const panel::Item& item) { return item.more.action; };
+        const auto reset = [](const panel::Item& item) { return item.reset.action; };
+
+        QCOMPARE(act("app.reload", command), QStringLiteral("no such item")); // The title bar and the menu have it.
+        app.calls.clear();
+        QVERIFY(panel::perform({ panel::Verb::Reload, QStringLiteral("gmail") }, app.snapshot, app));
+        QCOMPARE(app.calls, QStringList { QStringLiteral("reload 0") });
+        QCOMPARE(act("app.permissions", command), QStringLiteral("no such item"));
+        app.snapshot.services[0].hasRememberedPermissions = true;
+        QCOMPARE(act("app.permissions", command), QStringLiteral("resetPermissions gmail"));
+        QCOMPARE(idsOf(contentOf(app.snapshot).findGroup(QStringLiteral("app.leaving"))).join(u' '), QStringLiteral("app.away"));
+        QCOMPARE(act("app.edit", command), QStringLiteral("not here")); // It needs a window to ask in.
+        QCOMPARE(act("app.browser", command), QStringLiteral("browser gmail"));
+        QCOMPARE(act("app.test", command), QStringLiteral("testAlert gmail"));
+        QCOMPARE(act("app.popups", itself), QStringLiteral("notifications gmail 0 1"));
+        QCOMPARE(act("app.unread", itself), QStringLiteral("notifications gmail 0 0"));
+        QCOMPARE(act("app.awake", itself), QStringLiteral("keepAlive gmail 1"));
+        QCOMPARE(act("app.zoom", more), QStringLiteral("zoom gmail 1.1"));
+        QCOMPARE(act("app.zoom", reset), QStringLiteral("zoom gmail 1"));
+        QCOMPARE(act("app.place", more), QStringLiteral("reorder discord,gmail,messenger,slack,teams,app-1,app-2"));
+        QCOMPARE(act("app.place", less), QStringLiteral("reorder gmail,discord,messenger,slack,teams,app-1,app-2"));
+        QCOMPARE(act("app.clear", command), QStringLiteral("clearData gmail"));
+        QCOMPARE(act("apps.slack", command), QStringLiteral("sleep slack"));
+        QCOMPARE(act("apps.teams", itself), QStringLiteral("select teams"));
+        QCOMPARE(act("apps.messenger", command), QStringLiteral("enable messenger 1"));
+        QCOMPARE(act("settings.version", command), QStringLiteral("checkUpdates"));
+
+        QCOMPARE(act("settings.sleep", itself), QStringLiteral("settings"));
+        QVERIFY(!app.snapshot.settings.memorySaver);
+        QCOMPARE(act("settings.keepRunning", itself), QStringLiteral("settings"));
+        QVERIFY(app.snapshot.settings.closeToTray);
+        QVERIFY(!app.snapshot.settings.memorySaver); // One switch never undoes another.
+        QCOMPARE(act("settings.sleepAfter", [](const panel::Item& item) { return item.choose(0); }), QStringLiteral("settings"));
+        QCOMPARE(app.snapshot.settings.sleepAfterMinutes, contentOf(app.snapshot).find(QStringLiteral("settings.sleepAfter"))->options.first().value.toInt());
+        QCOMPARE(act("settings.colours", [](const panel::Item& item) { return item.choose(1); }), QStringLiteral("settings"));
+        QCOMPARE(app.snapshot.settings.appearance, Appearance::Light);
+        QCOMPARE(act("settings.colours", [](const panel::Item& item) { return item.choose(1); }), QString()); // The same again: nothing.
+        QCOMPARE(act("settings.theme", [](const panel::Item& item) { return item.choose(1); }), QStringLiteral("settings"));
+        QCOMPARE(app.snapshot.settings.theme, QStringLiteral("other"));
+        QCOMPARE(act("settings.dockHeight", more), QStringLiteral("settings"));
+        QCOMPARE(app.snapshot.settings.dockHeight, 440);
+        QCOMPARE(act("settings.titleBar", itself), QStringLiteral("settings"));
+        QVERIFY(app.snapshot.settings.systemTitleBar);
+
+        // One step, because the application may ask first: whoever says no keeps the app as it is, awake included.
+        app.setKeepAlive(QStringLiteral("slack"), true);
+        app.calls.clear();
+        QVERIFY(panel::perform({ panel::Verb::Hide, QStringLiteral("slack") }, app.snapshot, app));
+        QCOMPARE(app.calls.join(u'|'), QStringLiteral("enable slack 0"));
+        // An app that is gone by now.
+        app.calls.clear();
+        panel::perform({ panel::Verb::Zoom, QStringLiteral("gone"), 1 }, app.snapshot, app);
+        panel::perform({ panel::Verb::UnreadCount, QStringLiteral("gone"), true }, app.snapshot, app);
+        panel::perform({ panel::Verb::Move, QStringLiteral("gone"), 1 }, app.snapshot, app);
+        QCOMPARE(app.calls, QStringList());
+    }
+
+    void railTilesAndMenu()
+    {
+        HubSnapshot snapshot = preview::sample();
+        find(snapshot, "app-1").hasRememberedPermissions = true;
+        const QVector<rail::Tile> tiles = rail::tiles(snapshot);
+        QCOMPARE(tiles.size(), 6); // The hidden one has no place.
+        QVERIFY(tiles[0].open);
+        QCOMPARE(tiles[1].badge, QStringLiteral("99+"));
+        QVERIFY(tiles[2].description.contains(QStringLiteral("3 new alerts")));
+        QVERIFY(tiles[3].resting && !tiles[3].trouble);
+        QVERIFY(tiles[4].trouble && !tiles[4].resting);
+        QVERIFY(tiles[5].loading);
+        QCOMPARE(tiles[1].description, words::describe(find(snapshot, "discord")));
+
+        const auto labels = [&](const char* id)
+        {
+            QStringList result;
+            for (const rail::MenuEntry& entry : rail::menu(snapshot, QString::fromLatin1(id))) { result.append(entry.text.isEmpty() ? QStringLiteral("-") : entry.text); }
+            return result.join(u'|');
+        };
+        QCOMPARE(labels("gmail"), QStringLiteral("Reload|Sleep|-|Stay awake for alerts|Pop-up alerts|-|Edit…|Open in browser|-|Hide"));
+        QCOMPARE(labels("app-1"), QStringLiteral("Reload|Sleep|-|Stay awake for alerts|Pop-up alerts|-|Edit…|Open in browser|Reset site permissions|-|Remove…"));
+        QVERIFY(!rail::menu(snapshot, QStringLiteral("gmail"))[1].enabled); // The open app never sleeps.
+        QVERIFY(rail::menu(snapshot, QStringLiteral("app-1"))[1].enabled);  // Its page failed, but still holds memory.
+        QVERIFY(rail::menu(snapshot, QStringLiteral("gone")).isEmpty());
+        QCOMPARE(rail::moreApps(0), QStringLiteral("More apps"));
+        QCOMPARE(rail::moreApps(120), QStringLiteral("More apps: 99+ unread"));
+    }
+};
+
+QTEST_GUILESS_MAIN(TestUiModel)
+#include "tst_ui_model.moc"

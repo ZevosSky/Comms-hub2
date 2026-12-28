@@ -106,6 +106,7 @@ void PermissionBroker::request(const Request& request, std::function<void(bool)>
 
     const bool screen = request.permission == Permission::ScreenCapture;
     Question question;
+    question.fromPage = true;
     question.title = u"Permission request"_s;
     question.text = u"%1 wants to %2"_s.arg(request.serviceName, describe(request.permission));
     question.detail = request.owned ? u"Requested by %1."_s.arg(origin)
@@ -115,13 +116,11 @@ void PermissionBroker::request(const Request& request, std::function<void(bool)>
         // Qt WebEngine does not say which of the two it is.
         if (request.owned) { question.detail = u"Requested by the page at %1, or by a page inside it."_s.arg(origin); }
         // Sharing needs a fresh yes every time, so there is nothing to remember.
-        question.buttons = { u"Share"_s, u"Don't share"_s };
-        question.safeButton = 1;
+        question.buttons = { u"Don't share"_s, u"Share"_s };
     }
     else
     {
-        question.buttons = { u"Allow"_s, u"Block"_s, u"Not now"_s };
-        question.safeButton = 2;
+        question.buttons = { u"Not now"_s, u"Block"_s, u"Allow"_s };
         // An app's own site is never asked about, so this is a stranger: a lasting yes takes a decision of its own. A
         // Block always lasts.
         question.checkbox = u"Always allow"_s;
@@ -129,17 +128,19 @@ void PermissionBroker::request(const Request& request, std::function<void(bool)>
 
     // Registered first: a question that is refused because too many are open is answered inside ask().
     m_pending.insert(id, { { {}, request.page, std::move(answer) } });
-    const QPointer<QMessageBox> box = m_prompts.ask(request.parent, question, this,
+    const QPointer<Box> box = m_prompts.ask(request.parent, question, this,
         [this, id, request, screen](const Answer& given)
         {
-            finish(id, request, given.button == 0, !screen && (given.button == 1 || (given.button == 0 && given.checked)));
+            const bool allow = given.button == (screen ? 1 : 2);
+            const bool block = !screen && given.button == 1;
+            finish(id, request, allow, block || (allow && given.checked));
         });
     if (!box) { return; }
     if (const auto open = m_pending.find(id); open != m_pending.end()) { open->first().box = box; }
     // The page the question is about is gone: an answer would go to whatever replaced it.
-    connect(request.page, &WebView::navigationCommitted, box, &QMessageBox::reject);
-    connect(request.page, &WebView::rendererGone, box, &QMessageBox::reject);
-    connect(request.page, &QObject::destroyed, box, &QMessageBox::reject);
+    connect(request.page, &WebView::navigationCommitted, box, &Box::reject);
+    connect(request.page, &WebView::rendererGone, box, &Box::reject);
+    connect(request.page, &QObject::destroyed, box, &Box::reject);
 }
 
 void PermissionBroker::finish(const QString& id, const Request& request, bool allow, bool remember)
@@ -171,12 +172,12 @@ void PermissionBroker::finish(const QString& id, const Request& request, bool al
 void PermissionBroker::forget(const QString& serviceId)
 {
     m_questions.forget(serviceId);
-    QList<QPointer<QMessageBox>> boxes;
+    QList<QPointer<Box>> boxes;
     for (auto it = m_pending.cbegin(); it != m_pending.cend(); ++it)
     {
         if (it.key().startsWith(serviceId + u'\n') && !it->isEmpty()) { boxes.append(it->first().box); }
     }
-    for (const QPointer<QMessageBox>& box : std::as_const(boxes)) { if (box) { box->reject(); } }
+    for (const QPointer<Box>& box : std::as_const(boxes)) { if (box) { box->reject(); } }
 }
 
 } // namespace hub

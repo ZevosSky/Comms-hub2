@@ -5,9 +5,8 @@
 #include "engine/qtwebengine/SignInDialog.h"
 
 #include <QAuthenticator>
-#include <QDialogButtonBox>
-#include <QFormLayout>
-#include <QLabel>
+#include <QBoxLayout>
+#include <QGridLayout>
 #include <QPointer>
 #include <QPushButton>
 #include <QTimer>
@@ -20,33 +19,48 @@ using namespace std::chrono_literals;
 namespace hub
 {
 
-SignInDialog::SignInDialog(const Question& question, QWidget* parent) : QDialog(parent)
+namespace
+{
+
+QString explain(const SignInDialog::Question& question)
+{
+    const QString why = u"It is needed for a page in %1."_s.arg(question.serviceName);
+    return question.isEncrypted ? why : why + u" This connection is not encrypted, so others could read your password."_s;
+}
+
+} // namespace
+
+SignInDialog::SignInDialog(const Question& question, QWidget* parent)
+    : Box(u"Sign in - %1"_s.arg(question.serviceName),
+          (question.isProxy ? u"The proxy %1 asks for a user name and password"_s : u"%1 asks for a user name and password"_s).arg(question.host),
+          explain(question), { u"Cancel"_s, u"Sign in"_s }, parent)
 {
     setObjectName(u"signInDialog"_s);
-    setWindowTitle(u"Sign in - %1"_s.arg(question.serviceName));
     setWindowModality(Qt::WindowModal);
-
-    const auto text = [this](const QString& content)
-    {
-        auto* label = new QLabel(content, this);
-        label->setTextFormat(Qt::PlainText);
-        label->setWordWrap(true);
-        return label;
-    };
-    auto* form = new QFormLayout(this);
-    form->addRow(text((question.isProxy ? u"The proxy %1 asks for a user name and password."_s
-                                        : u"%1 asks for a user name and password."_s).arg(question.host)));
-    if (!question.isEncrypted) { form->addRow(text(u"This connection is not encrypted, so others could read your password."_s)); }
+    setAskedByPage();
+    if (!question.isEncrypted) { setWarning(); }
 
     m_password.setEchoMode(QLineEdit::Password);
-    form->addRow(u"User name"_s, &m_user);
-    form->addRow(u"Password"_s, &m_password);
-
-    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, this);
-    buttons->addButton(u"Sign in"_s, QDialogButtonBox::AcceptRole)->setDefault(true);
-    connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
-    connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
-    form->addRow(buttons);
+    auto* form = new QGridLayout;
+    form->setContentsMargins(Reach, 14, Reach - Ring, 0);
+    form->setVerticalSpacing(8);
+    form->setHorizontalSpacing(12);
+    form->setColumnStretch(1, 1);
+    const auto field = [&](const QString& name, QLineEdit& edit)
+    {
+        const int row = form->rowCount();
+        edit.setAccessibleName(name);
+        form->addWidget(new PlainText(name, QPalette::WindowText, this), row, 0, Qt::AlignVCenter);
+        form->addWidget(&edit, row, 1);
+    };
+    field(u"User name"_s, m_user);
+    field(u"Password"_s, m_password);
+    form->setColumnMinimumWidth(0, em(6));
+    body().addLayout(form);
+    setTabOrder(&m_user, &m_password);
+    setTabOrder(&m_password, buttons().constFirst());
+    setDefault(1);
+    m_user.setFocus(Qt::OtherFocusReason);
 
     // The page waits for the answer, so a question nobody is there to answer must not stay for ever.
     QTimer::singleShot(2min, this, &QDialog::reject);
@@ -55,7 +69,7 @@ SignInDialog::SignInDialog(const Question& question, QWidget* parent) : QDialog(
 void SignInDialog::ask(const Question& question, QAuthenticator& answer, QWidget& parent)
 {
     const QPointer<SignInDialog> dialog(new SignInDialog(question, &parent));
-    const bool accepted = dialog->exec() == QDialog::Accepted;
+    const bool accepted = dialog->exec() == 1;
     if (!dialog || !accepted)
     {
         answer = QAuthenticator();

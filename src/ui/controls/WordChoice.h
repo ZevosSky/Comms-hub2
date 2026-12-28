@@ -1,0 +1,52 @@
+/**
+ * @file WordChoice.h
+ * @brief A choice with all its values in sight: words beside each other, the one that holds in strong ink.
+ *
+ * The other form of ChoiceRow, for themes with room for it. A radio group: Tab reaches the chosen word, the arrows choose.
+ */
+#pragma once
+
+#include "ui/controls/Button.h"
+
+#include <QRadioButton>
+
+namespace hub
+{
+
+class WordChoice : public QWidget
+{
+    Q_OBJECT
+
+public:
+    WordChoice(const QString& text, QWidget* parent);
+    /** `names` are the whole words for screen readers. `unit` stands once behind all of them. */
+    void setWords(const QStringList& words, const QStringList& names, const QString& unit);
+    void setChosen(int option);
+    void setAvailable(bool available);
+
+    bool hasHeightForWidth() const override { return true; }
+    int heightForWidth(int width) const override { return place(width, false); }
+    QSize sizeHint() const override;
+
+signals:
+    void chosen(int option);
+
+protected:
+    void resizeEvent(QResizeEvent* event) override;
+    void paintEvent(QPaintEvent* event) override;
+
+private:
+    class Word;
+    /** Beside the label if all of them fit, else below it from its left edge, in as many lines as needed. */
+    int place(int width, bool apply) const;
+    void step(int option);                              ///< With the keyboard: goes there and chooses it.
+
+    QString m_label;
+    QString m_unit;
+    QVector<Word*> m_words;                             // Children, owned by Qt's parent link.
+    int m_chosen = -1;
+    bool m_available = true;
+    mutable QPointF m_unitPlace;                        ///< Set by place().
+};
+
+} // namespace hub

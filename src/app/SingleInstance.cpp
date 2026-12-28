@@ -4,21 +4,30 @@
  */
 #include "app/SingleInstance.h"
 
+#include "boxes/Box.h"
+#include "boxes/InputHold.h"
+
 #include <QCoreApplication>
 #include <QCryptographicHash>
-#include <QDeadlineTimer>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
-#include <QLocalSocket>
+#include <QPushButton>
 #include <QStandardPaths>
+#include <QSysInfo>
 #include <QThread>
 #include <QTimer>
 
 #include <algorithm>
+#include <array>
+#include <limits>
+#include <utility>
 
 #ifdef Q_OS_WIN
 #include <windows.h>
+#else
+#include <csignal>
 #endif
 
 using namespace Qt::StringLiterals;
@@ -31,12 +40,15 @@ namespace
 
 constexpr int MaxClients = 4;
 constexpr int ClientTimeoutMs = 1000;
+constexpr int PoliteEndMs = 1500;
+constexpr int EndMs = 5000;
 
 // The whole language: "show", or "show token=..." from a Wayland desktop, each on a line of its own.
 constexpr QByteArrayView ShowCommand = "show";
 constexpr QByteArrayView TokenPrefix = "show token=";
 constexpr qsizetype MaxTokenLength = 512;
 constexpr qsizetype MaxMessageLength = TokenPrefix.size() + MaxTokenLength + 1;
+constexpr QByteArrayView OkAnswer = "ok\n";
 
 bool isActivationToken(QByteArrayView text)
 {
@@ -66,6 +78,34 @@ QString nameFor(const QString& dataFolder)
 #endif
 }
 
+/** As QLockFile writes it. */
+QString computerName()
+{
+#ifdef Q_OS_WIN
+    return qEnvironmentVariable("COMPUTERNAME");
+#else
+    return QSysInfo::machineHostName();
+#endif
+}
+
+/** The file name of the program that has this number here and now. Empty: nobody, or somebody else's. */
+QString programOf(qint64 id)
+{
+#ifdef Q_OS_WIN
+    const HANDLE process = ::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(id));
+    if (!process) { return {}; }
+    std::array<wchar_t, 1024> path {};
+    DWORD length = static_cast<DWORD>(path.size());
+    const bool known = ::QueryFullProcessImageNameW(process, 0, path.data(), &length) != 0;
+    ::CloseHandle(process);
+    return known ? QFileInfo(QString::fromWCharArray(path.data(), static_cast<qsizetype>(length))).fileName().toLower() : QString();
+#else
+    QString name = QFileInfo(QFile::symLinkTarget(u"/proc/%1/exe"_s.arg(id))).fileName();
+    if (name.endsWith(" (deleted)"_L1)) { name.chop(10); } // Updated while it ran.
+    return name;
+#endif
+}
+
 } // namespace
 
 SingleInstance::SingleInstance(const QString& dataFolder, QObject* parent)
@@ -76,8 +116,7 @@ SingleInstance::SingleInstance(const QString& dataFolder, QObject* parent)
     m_server.setSocketOptions(QLocalServer::UserAccessOption);
     m_server.setMaxPendingConnections(MaxClients);
     connect(&m_server, &QLocalServer::newConnection, this, &SingleInstance::accept);
-    // A copy that is ending cannot show itself any more. The next one then waits for the lock.
-    connect(qApp, &QCoreApplication::aboutToQuit, &m_server, &QLocalServer::close);
+    connect(qApp, &QCoreApplication::aboutToQuit, this, &SingleInstance::stopAnswering);
 }
 
 SingleInstance::~SingleInstance() = default;
@@ -85,15 +124,34 @@ SingleInstance::~SingleInstance() = default;
 SingleInstance::Role SingleInstance::claim(int timeoutMs)
 {
     // The owner may still be starting, between taking the lock and listening, or it may be on its way out.
-    const QDeadlineTimer deadline(timeoutMs);
+    QDeadlineTimer deadline(timeoutMs);
+    Answer answer = Answer::None;
+    QString owner = lockText();
     while (!m_lock.tryLock(0))
     {
         if (m_lock.error() != QLockFile::LockFailedError) { return Role::Failed; }
-        if (notifyOwner(static_cast<int>(qMin<qint64>(500, deadline.remainingTime())))) { return Role::Secondary; }
-        if (deadline.hasExpired()) { return Role::Silent; }
+        // One that hung up has read the message, or is ending. It is not asked twice, only waited for.
+        if (answer != Answer::HungUp) { answer = notifyOwner(deadline); }
+        if (answer == Answer::Ok) { return Role::Secondary; }
+        if (deadline.hasExpired())
+        {
+            const QLockFile::LockError error = takeLeftLock();
+            if (error == QLockFile::NoError) { break; }
+            if (error != QLockFile::LockFailedError) { return Role::Failed; }
+            if (const QString now = lockText(); now != owner)
+            {
+                // Another copy that was started at the same time was faster. It has not been asked yet.
+                owner = now;
+                answer = Answer::None;
+                deadline.setRemainingTime(timeoutMs);
+                continue;
+            }
+            return answer == Answer::HungUp ? Role::Secondary : Role::Silent;
+        }
         QThread::msleep(100);
     }
 
+    m_asked.reset();
     // This copy holds the lock, so a socket that still exists was left behind by a crash.
     QLocalServer::removeServer(m_name);
     if (!m_server.listen(m_name))
@@ -104,7 +162,67 @@ SingleInstance::Role SingleInstance::claim(int timeoutMs)
     return Role::Primary;
 }
 
-bool SingleInstance::notifyOwner(int timeoutMs) const
+QLockFile::LockError SingleInstance::takeLeftLock()
+{
+    // A lock from another computer (a copied or restored folder) or one that a full disk has emptied can't be judged by what
+    // it says. The system knows: it does not let go of a file that a living copy holds. One copy at a time, or the second
+    // would take away what the first has just made.
+    QLockFile turn(m_lock.fileName() + u".rmlock"_s);
+    if (!turn.tryLock(EndMs)) { return turn.error(); }
+    return m_lock.tryLock(0) || (m_lock.removeStaleLockFile() && m_lock.tryLock(0)) ? QLockFile::NoError : m_lock.error();
+}
+
+QString SingleInstance::lockText() const
+{
+    qint64 id = 0;
+    QString computer;
+    QString program;
+    return m_lock.getLockInfo(&id, &computer, &program) ? u"%1 %2"_s.arg(id).arg(computer) : QString();
+}
+
+qint64 SingleInstance::ownerId() const
+{
+    qint64 id = 0;
+    QString computer;
+    QString program; // As the file has it, which is no proof.
+    if (!m_lock.getLockInfo(&id, &computer, &program) || computer != computerName()) { return 0; }
+    // Computers can share a name, and a number gets a new owner. So what counts is the program that has it here and now.
+    const qint64 self = QCoreApplication::applicationPid();
+    const QString own = programOf(self);
+    return id > 0 && id <= std::numeric_limits<int>::max() && id != self && !own.isEmpty() && programOf(id) == own ? id : 0;
+}
+
+bool SingleInstance::canEndOwner() const
+{
+    return ownerId() != 0;
+}
+
+bool SingleInstance::endOwner()
+{
+    const auto hasEnded = [this](int waitMs)
+    {
+        if (!m_lock.tryLock(waitMs)) { return false; }
+        m_lock.unlock();
+        return true;
+    };
+    if (hasEnded(0)) { return true; }
+    const qint64 id = ownerId();
+    if (id == 0) { return false; }
+#ifdef Q_OS_WIN
+    const HANDLE process = ::OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, static_cast<DWORD>(id));
+    if (!process) { return false; }
+    ::TerminateProcess(process, 1);
+    ::WaitForSingleObject(process, EndMs);
+    ::CloseHandle(process);
+#else
+    ::kill(static_cast<pid_t>(id), SIGTERM);
+    if (hasEnded(PoliteEndMs)) { return true; }
+    if (ownerId() == id) { ::kill(static_cast<pid_t>(id), SIGKILL); }
+#endif
+    return hasEnded(EndMs);
+}
+
+SingleInstance::Answer SingleInstance::notifyOwner(const QDeadlineTimer& deadline)
 {
 #ifdef Q_OS_WIN
     // Only the program the user just started may hand the foreground to another one.
@@ -113,19 +231,29 @@ bool SingleInstance::notifyOwner(int timeoutMs) const
     // Wayland lets a program come to the front only with the token that the launcher gave to the one the user started.
     const QByteArray token = qgetenv("XDG_ACTIVATION_TOKEN");
     const QByteArray message = (isActivationToken(token) ? TokenPrefix.toByteArray() + token : ShowCommand.toByteArray()) + '\n';
-    QLocalSocket socket;
-    socket.connectToServer(m_name);
-    if (!socket.waitForConnected(timeoutMs)) { return false; }
-    socket.write(message);
-    socket.waitForBytesWritten(500);
-    socket.disconnectFromServer();
-    return true;
+    const auto left = [&deadline](qint64 limit) { return static_cast<int>(std::min(limit, deadline.remainingTime())); };
+    m_asked = std::make_unique<QLocalSocket>();
+    m_asked->connectToServer(m_name);
+    if (!m_asked->waitForConnected(left(500))) { m_asked.reset(); return Answer::None; }
+    m_asked->write(message);
+    // The system takes the message for a copy that hangs as well, so only the answer counts.
+    while (m_asked->bytesAvailable() < OkAnswer.size() && m_asked->waitForReadyRead(left(EndMs))) {}
+    const bool answered = m_asked->peek(OkAnswer.size()) == OkAnswer;
+    if (answered || m_asked->state() != QLocalSocket::ConnectedState)
+    {
+        m_asked.reset();
+        return answered ? Answer::Ok : Answer::HungUp;
+    }
+    connect(m_asked.get(), &QLocalSocket::readyRead, this, &SingleInstance::ownerMoved);
+    connect(m_asked.get(), &QLocalSocket::disconnected, this, &SingleInstance::ownerMoved);
+    return Answer::None;
 }
 
 void SingleInstance::accept()
 {
     while (QLocalSocket* client = m_server.nextPendingConnection())
     {
+        client->setReadBufferSize(MaxMessageLength + 1);
         connect(client, &QLocalSocket::disconnected, client, &QObject::deleteLater);
         QTimer::singleShot(ClientTimeoutMs, client, [client]() { client->abort(); client->deleteLater(); });
 
@@ -139,15 +267,50 @@ void SingleInstance::accept()
             const QByteArray token = line.startsWith(TokenPrefix) ? line.sliced(TokenPrefix.size()).toByteArray() : QByteArray();
             const bool valid = whole && (line == ShowCommand || isActivationToken(token));
             client->disconnect(this);
-            client->abort();
-            client->deleteLater();
-            if (!valid) { return; }
+            if (!valid)
+            {
+                client->abort();
+                client->deleteLater();
+                return;
+            }
+            // The other side hangs up once it has read this. On Windows, doing it here could take the answer back.
+            client->write(OkAnswer.toByteArray());
+            client->flush();
             // Qt reads it from here when a window asks to be activated.
             if (!token.isEmpty() && QGuiApplication::platformName().startsWith("wayland"_L1)) { qputenv("XDG_ACTIVATION_TOKEN", token); }
             emit showRequested(token);
         };
         connect(client, &QLocalSocket::readyRead, this, read);
         if (client->bytesAvailable() > 0) { read(); }
+    }
+}
+
+/** A copy that is ending cannot show itself any more. The next one waits, and its connection tells it when this one has gone. */
+void SingleInstance::stopAnswering()
+{
+    disconnect(&m_server, nullptr, this, nullptr);
+    for (QLocalSocket* client : m_server.findChildren<QLocalSocket*>()) { client->disconnect(this); }
+}
+
+SingleInstance::Role claimOrAsk(SingleInstance& instance)
+{
+    for (;;)
+    {
+        const SingleInstance::Role role = instance.claim();
+        if (role != SingleInstance::Role::Silent || !instance.canEndOwner()) { return role; }
+
+        enum : int { Leave, End, Moved };
+        Box box(u"Comms Hub"_s, u"Comms Hub does not answer"_s,
+                u"It is already running. End it and start again? A call or an unsent message in it would be lost."_s,
+                { u"Cancel"_s, u"End it and start again"_s }, nullptr);
+        box.setWarning();
+        for (QPushButton* button : box.buttons()) { button->setAutoDefault(false); }
+        new InputHold(box); // Its child.
+        // It may only have been slow. Then nobody has to answer.
+        QObject::connect(&instance, &SingleInstance::ownerMoved, &box, [&box]() { box.done(Moved); });
+        const int answer = box.exec();
+        if (answer == Leave) { return SingleInstance::Role::Secondary; }
+        if (answer == End && !instance.endOwner()) { return role; }
     }
 }
 

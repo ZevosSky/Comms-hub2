@@ -1,0 +1,237 @@
+/**
+ * @file TitleBar.cpp
+ * @brief See TitleBar.h.
+ */
+#include "ui/window/TitleBar.h"
+
+#include "ui/Format.h"
+
+#include <QPainter>
+
+#include <algorithm>
+#include <cmath>
+
+namespace hub
+{
+
+/** Minimise, maximise or restore, close. Not a Tab stop, as in every window: the keyboard has the system's own keys. */
+class TitleBar::Caption : public ShellButton
+{
+public:
+    enum class Sign { Minimize, Maximize, Restore, Close };
+    Caption(Sign sign, QWidget* parent) : ShellButton(parent), m_sign(sign) { setFocusPolicy(Qt::NoFocus); }
+
+    void setSign(Sign sign) { if (m_sign != sign) { m_sign = sign; update(); } }
+    void setForced(bool over, bool down)                    ///< While Windows keeps the mouse to itself.
+    {
+        if (m_over == over && m_down == down) { return; }
+        m_over = over;
+        m_down = down;
+        update();
+    }
+
+protected:
+    void paintEvent(QPaintEvent*) override
+    {
+        const Colours& c = theme::colours();
+        QPainter painter(this);
+        ControlState state = controlState();
+        if (m_over || m_down) { state = { .over = m_over, .down = m_down }; }
+        const bool closes = m_sign == Sign::Close;
+        const QColor none = theme::withAlpha(closes ? c.closeOver : c.key, 0);
+        painter.fillRect(rect(), closes ? theme::warmed(state, none, c.closeOver, theme::withAlpha(c.closeOver, .85)) : theme::warmed(state, none, c.key, c.keyOver));
+
+        // Lines one pixel wide, on whole pixels where they are straight.
+        const QColor line = closes && (state.over || state.down) ? QColor(Qt::white) : c.ink;
+        const QPoint middle(width() / 2, height() / 2);
+        const auto across = [&](int x, int y, int length) { painter.fillRect(QRect(middle.x() + x, middle.y() + y, length, 1), line); };
+        const auto down = [&](int x, int y, int length) { painter.fillRect(QRect(middle.x() + x, middle.y() + y, 1, length), line); };
+        switch (m_sign)
+        {
+        case Sign::Minimize: across(-5, 0, 10); break;
+        case Sign::Maximize:
+            for (const int y : { -5, 6 }) { across(-5, y, 12); }
+            for (const int x : { -5, 6 }) { down(x, -4, 10); }
+            break;
+        case Sign::Restore:
+            for (const int y : { -2, 6 }) { across(-5, y, 9); }
+            for (const int x : { -5, 3 }) { down(x, -1, 7); }
+            across(-2, -5, 9);
+            across(4, 3, 3);
+            down(-2, -4, 2);
+            down(6, -4, 7);
+            break;
+        case Sign::Close:
+        {
+            painter.setRenderHint(QPainter::Antialiasing);
+            painter.setPen(QPen(line, 1.0, Qt::SolidLine, Qt::FlatCap));
+            const QPointF centre(middle.x(), middle.y() + .5);
+            const double reach = 5.0 / std::sqrt(2.0);
+            painter.drawLine(centre - QPointF(reach, reach), centre + QPointF(reach, reach));
+            painter.drawLine(centre + QPointF(reach, -reach), centre + QPointF(-reach, reach));
+            break;
+        }
+        }
+    }
+
+private:
+    Sign m_sign;
+    bool m_over = false;
+    bool m_down = false;
+};
+
+TitleBar::TitleBar(const TitleBarLook& look, QWidget* parent) : TitleBarView(parent), m_look(look)
+{
+    sign(Glyph::Back, QStringLiteral("Back"), QStringLiteral("Back (Alt+Left)"), TitleCommand::Back);
+    sign(Glyph::Forward, QStringLiteral("Forward"), QStringLiteral("Forward (Alt+Right)"), TitleCommand::Forward);
+    sign(Glyph::Home, QStringLiteral("Home"), QStringLiteral("Home"), TitleCommand::Home);
+    sign(Glyph::Reload, QStringLiteral("Reload"), QStringLiteral("Reload (Ctrl+R)"), TitleCommand::Reload);
+    sign(Glyph::Search, QStringLiteral("Find in page"), QStringLiteral("Find in page (Ctrl+F)"), TitleCommand::Find);
+    m_name = new Label(Text::Body, &Colours::ink, this, true, Label::Fit::Cut);
+    m_name->setAttribute(Qt::WA_TransparentForMouseEvents);
+    m_name->hide();
+    m_nameShown = new Fade(m_name, look.nameFrom);
+    m_message = new MessageStrip(this);
+    m_dock = new TextButton(QStringLiteral("Dock mode"), ButtonLook::Command, this, Glyph::Dock);
+    m_dock->setRingAround();
+    m_minimize = new Caption(Caption::Sign::Minimize, this);
+    m_maximize = new Caption(Caption::Sign::Maximize, this);
+    m_close = new Caption(Caption::Sign::Close, this);
+    m_minimize->setTexts(QStringLiteral("Minimise"), {});
+    m_close->setTexts(QStringLiteral("Close"), {});
+    const auto says = [this](QPushButton* button, TitleCommand command) { connect(button, &QPushButton::clicked, this, [this, command] { emit triggered(command); }); };
+    says(m_dock, TitleCommand::DockMode);
+    says(m_minimize, TitleCommand::Minimize);
+    says(m_maximize, TitleCommand::Maximize);
+    says(m_close, TitleCommand::Close);
+    connect(m_message, &MessageStrip::accepted, this, &TitleBar::messageAccepted);
+    connect(m_message, &MessageStrip::dismissed, this, &TitleBar::messageDismissed);
+    apply({});
+}
+
+SignButton* TitleBar::sign(Glyph glyph, const QString& name, const QString& tip, TitleCommand command)
+{
+    auto* button = new SignButton(glyph, name, tip, this);
+    button->setRingAround();
+    connect(button, &QPushButton::clicked, this, [this, command] { emit triggered(command); });
+    m_signs.append(button);
+    return button;
+}
+
+void TitleBar::render(const TitleBarState& state)
+{
+    if (m_state != state) { apply(state); }
+}
+
+void TitleBar::apply(const TitleBarState& state)
+{
+    m_state = state;
+    m_signs.at(0)->setEnabled(state.canGoBack);
+    m_signs.at(1)->setEnabled(state.canGoForward);
+    m_signs.at(4)->setEnabled(state.canFind);
+    m_signs.at(4)->setChosen(state.findOpen);
+    for (SignButton* button : std::as_const(m_signs)) { button->setVisible(state.hasApp); }
+    m_name->setColour(state.windowActive ? &Colours::ink : &Colours::quiet);
+    const int quick = theme::current().motion().quick;
+    if (state.showName)
+    {
+        const QString name = state.name.isEmpty() ? QStringLiteral("Comms Hub") : format::singleLine(state.name);
+        if (m_name->isHidden() || m_name->text() != name) { m_nameShown->jump(0); }
+        m_name->setPlain(name);
+        m_name->show();
+        m_nameShown->go(1, quick, QEasingCurve::Linear);
+    }
+    else if (!m_name->isHidden()) { m_nameShown->go(0, quick, QEasingCurve::Linear, [this] { m_name->hide(); place(); }); }
+    m_dock->setEnabled(state.canDock);
+    m_dock->setTexts(QStringLiteral("Dock mode"), state.dockTip);
+    for (Caption* button : { m_minimize, m_maximize, m_close }) { button->setVisible(state.ownFrame); }
+    m_maximize->setSign(state.maximized ? Caption::Sign::Restore : Caption::Sign::Maximize);
+    m_maximize->setTexts(state.maximized ? QStringLiteral("Restore") : QStringLiteral("Maximise"), {});
+    place();
+    update();
+}
+
+void TitleBar::setTextStart(int x)
+{
+    if (m_textStart == x) { return; }
+    m_textStart = x;
+    place();
+}
+
+void TitleBar::resizeEvent(QResizeEvent*)
+{
+    place();
+}
+
+void TitleBar::place()
+{
+    const Theme& theme = theme::current();
+    const int middle = height() / 2;
+    int right = width();
+    if (m_state.ownFrame)
+    {
+        for (Caption* button : { m_close, m_maximize, m_minimize })
+        {
+            right -= 46;
+            button->setGeometry(right, 0, 46, height());
+        }
+    }
+    const QSize dock = m_dock->sizeHint();
+    m_dock->setGeometry(right - m_look.dock - dock.width(), middle - dock.height() / 2, dock.width(), dock.height());
+    const int last = m_dock->x() - m_look.dock;
+    int x = m_state.ownFrame ? theme.measure(theme.measures().rail) : 0;
+    if (m_state.hasApp)
+    {
+        x += m_look.signs;
+        for (SignButton* button : std::as_const(m_signs))
+        {
+            const QSize size = button->sizeHint();
+            button->setGeometry(x, middle - size.height() / 2, size.width(), size.height());
+            x += size.width() + m_look.signGap;
+        }
+        x += m_look.name - m_look.signGap;
+    }
+    else { x += m_look.alone; }
+    if (!m_name->isHidden())
+    {
+        const QSize name = m_name->sizeHint();
+        const int wide = std::clamp(std::min(width() * 26 / 100 - 24, last - x), 0, name.width());
+        m_name->setGeometry(x, middle - name.height() / 2, wide, name.height());
+        x += wide - 1 + m_look.message;                     // A label is one pixel wider than its text.
+    }
+    x = std::max(x, m_textStart);
+    m_message->setGeometry(x, 0, std::max(0, last - x), height());
+}
+
+void TitleBar::paintEvent(QPaintEvent*)
+{
+    QPainter painter(this);
+    for (const SignButton* button : std::as_const(m_signs)) { button->paintRing(painter); }
+    m_dock->paintRing(painter);
+    if (!m_state.ownFrame) { return; }
+    const Theme& theme = theme::current();
+    QRectF mark(0, 0, theme.measure(20), theme.measure(20));
+    mark.moveCenter(QPointF(theme.measure(theme.measures().rail) / 2.0, height() / 2.0));
+    drawGlyph(painter, Glyph::Brand, mark, m_state.windowActive ? theme.colours().ink : theme.colours().quiet);
+}
+
+bool TitleBar::isHandle(QPoint position) const
+{
+    if (!rect().contains(position)) { return false; }
+    const QWidget* child = childAt(position);
+    if (!child) { return true; }
+    if (child == m_message) { return !m_message->isButtonAt(position - m_message->pos()); }
+    return false;
+}
+
+QRect TitleBar::maximizeButton() const
+{
+    return m_state.ownFrame ? m_maximize->geometry() : QRect();
+}
+
+void TitleBar::setMaximizeState(bool over, bool down)
+{
+    m_maximize->setForced(over, down);
+}
+
+} // namespace hub

@@ -8,6 +8,7 @@
 #include "engine/qtwebengine/LivePage.h"
 
 #include <QCoreApplication>
+#include <QDeadlineTimer>
 #include <QDir>
 #include <QFileInfo>
 #include <QHash>
@@ -38,7 +39,7 @@ namespace
 constexpr int HttpCacheBytes = 64 * 1024 * 1024; // Per profile, and there is one for nearly every app.
 constexpr int MaxOpenNotices = 32;
 constexpr int MaxLanguages = 5;
-constexpr int InterruptedDownloadGraceMs = 10000;
+constexpr int DownloadAttempts = 12; // Within the patience.
 
 std::unique_ptr<QWebEngineProfile> createProfile(const QString& name, const QString& folder)
 {
@@ -55,6 +56,25 @@ std::unique_ptr<QWebEngineProfile> createProfile(const QString& name, const QStr
     profile->setCachePath(cache);
 #endif
     return profile;
+}
+
+DownloadProblem problemOf(const QWebEngineDownloadRequest& download)
+{
+    using Request = QWebEngineDownloadRequest;
+    constexpr int ShorterThanAnnounced = 38; // Chromium's download_interrupt_reason_values.h. Qt has no name for it.
+    switch (static_cast<int>(download.interruptReason()))
+    {
+    case Request::FileNoSpace: return DownloadProblem::DiskFull;
+    case Request::FileFailed:
+    case Request::FileAccessDenied: return DownloadProblem::NotWritable;
+    case Request::NetworkFailed:
+    case Request::NetworkTimeout:
+    case Request::NetworkDisconnected:
+    case Request::NetworkServerDown:
+    case Request::ServerUnreachable:
+    case ShorterThanAnnounced: return DownloadProblem::ConnectionLost;
+    default: return DownloadProblem::Unknown;
+    }
 }
 
 /** The user's languages, best first, as web pages expect them ("de-AT,de,en"). */
@@ -91,7 +111,8 @@ void configure(QWebEngineSettings& settings)
     settings.setAttribute(S::AllowRunningInsecureContent, false);
     settings.setAttribute(S::AllowGeolocationOnInsecureOrigins, false);
 
-    // The clipboard is read only after the permission question. Writing after a click needs neither of these.
+    // The clipboard is read only after the permission question. While the first is on, a page may write to it at any time, also
+    // one that nobody looks at. So it stays off here, and PageView turns it on for a page that was just clicked.
     settings.setAttribute(S::JavascriptCanAccessClipboard, false);
     settings.setAttribute(S::JavascriptCanPaste, false);
 
@@ -296,12 +317,11 @@ void ProfileHost::startDownload(QWebEngineDownloadRequest* download)
 
     ++m_downloads;
     const QPointer<LivePage> source(page);
-    auto* stalled = new QTimer(download);
-    stalled->setSingleShot(true);
-    stalled->setInterval(InterruptedDownloadGraceMs);
-    connect(stalled, &QTimer::timeout, this, [this, guard, source] { if (guard) { endDownload(guard, source, false); } });
+    auto* again = new QTimer(download);
+    again->setSingleShot(true);
+    connect(again, &QTimer::timeout, download, &QWebEngineDownloadRequest::resume);
     connect(download, &QWebEngineDownloadRequest::stateChanged, this,
-        [this, guard, source, stalled](QWebEngineDownloadRequest::DownloadState state)
+        [this, guard, source, again, reached = qint64(-1), patience = QDeadlineTimer()](QWebEngineDownloadRequest::DownloadState state) mutable
         {
             if (!guard) { return; }
             switch (state)
@@ -309,12 +329,18 @@ void ProfileHost::startDownload(QWebEngineDownloadRequest* download)
             case QWebEngineDownloadRequest::DownloadCompleted: endDownload(guard, source, true); break;
             case QWebEngineDownloadRequest::DownloadCancelled: endDownload(guard, source, false); break;
             case QWebEngineDownloadRequest::DownloadInterrupted:
-                // A dropped connection is sometimes picked up again. Nothing here offers to resume it later.
-                if (guard->isFinished()) { endDownload(guard, source, false); }
-                else { stalled->start(); }
+                // The engine leaves it at that, so what the network has broken off is asked for again. Whatever got further
+                // than before starts the waiting over. A full disk or a locked folder is not worth any.
+                if (guard->receivedBytes() > reached)
+                {
+                    reached = guard->receivedBytes();
+                    patience.setRemainingTime(downloadPatienceMs);
+                }
+                if (guard->isFinished() || patience.hasExpired() || problemOf(*guard) != DownloadProblem::ConnectionLost) { endDownload(guard, source, false); }
+                else { again->start(downloadPatienceMs / DownloadAttempts); }
                 break;
             case QWebEngineDownloadRequest::DownloadRequested:
-            case QWebEngineDownloadRequest::DownloadInProgress: stalled->stop(); break;
+            case QWebEngineDownloadRequest::DownloadInProgress: again->stop(); break;
             }
         });
     download->accept();
@@ -326,6 +352,7 @@ void ProfileHost::endDownload(QWebEngineDownloadRequest* download, const QPointe
     // Exactly once: finishing disconnects it. The engine never deletes an accepted request itself.
     download->disconnect(this);
     const QString path = QDir(download->downloadDirectory()).filePath(download->downloadFileName());
+    const DownloadProblem problem = problemOf(*download); // Before cancelling, which is a reason of its own.
     if (!ok) { download->cancel(); } // Removes the partial file.
     download->deleteLater();
     --m_downloads;
@@ -336,7 +363,7 @@ void ProfileHost::endDownload(QWebEngineDownloadRequest* download, const QPointe
     if (page && page->delegate())
     {
         const LivePage::Busy busy(*page);
-        page->delegate()->downloadFinished(*page->webView(), path, ok);
+        page->delegate()->downloadFinished(*page->webView(), path, ok, problem);
     }
     if (m_downloads == 0) { emit downloadsFinished(); }
 }

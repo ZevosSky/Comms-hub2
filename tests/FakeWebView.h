@@ -71,6 +71,7 @@ public:
     int hardReloads = 0;
     int questions = 0;
     int forgotten = 0;
+    int findKeys = 0;
     QList<double> zooms;
     QList<bool> backgrounds;
 
@@ -122,6 +123,7 @@ public:
     bool isAudible() const override { return audible; }
     void setZoom(double factor) override { zooms.append(factor); }
     void find(const QString&, bool) override {}
+    void pressFind() override { ++findKeys; }
     void openDevTools() override {}
     void focusPage() override {}
     void forgetPermissions() override { ++forgotten; }

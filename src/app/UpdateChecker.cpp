@@ -87,6 +87,7 @@ UpdateChecker::~UpdateChecker()
 void UpdateChecker::check()
 {
     if (m_reply) { return; }
+    m_checkedAt = QDateTime::currentDateTimeUtc();
     if (m_endpoint.scheme() != "https"_L1) { fail(u"The update address is not secure."_s); return; }
 
     m_network = std::make_unique<QNetworkAccessManager>();
@@ -114,6 +115,15 @@ void UpdateChecker::check()
     });
     connect(m_reply, &QNetworkReply::finished, this, &UpdateChecker::read);
     emit changed();
+}
+
+void UpdateChecker::checkIfDue(qint64 everyMs)
+{
+    // What is known to be out stays known: another look could only fail, and then hide it.
+    if (!m_checkedAt.isValid() || m_info.status == UpdateInfo::Status::Available) { return; }
+    const qint64 age = m_checkedAt.msecsTo(QDateTime::currentDateTimeUtc());
+    // A clock that was set back says nothing about the age.
+    if (age < 0 || age >= (m_info.status == UpdateInfo::Status::Failed ? everyMs / 24 : everyMs)) { check(); }
 }
 
 void UpdateChecker::read()

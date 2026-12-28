@@ -4,6 +4,8 @@
  */
 #include "core/ConfigStore.h"
 
+#include "core/Catalog.h"
+
 #include <QBuffer>
 #include <QDataStream>
 #include <QElapsedTimer>
@@ -189,8 +191,9 @@ private slots:
         config.services.prepend(custom);
         config.services[2].enabled = false;
         config.services[3].name = u"Chats"_s;
-        config.settings = { custom.id, false, false, 60, true, WindowMode::Dock, DockCorner::TopRight, 500, QSize(1000, 900), true, true, true, true };
+        config.settings = { custom.id, false, false, 60, true, WindowMode::Dock, DockCorner::TopRight, 500, QSize(1000, 900), true, true, true, true, u"soft"_s, Appearance::Light, true };
         config.mainWindow = WindowPlacement { QRect(-1200, 30, 1000, 700), true };
+        config.settings.dockScreen = { u"DP-1"_s, u"Dell Inc./DELL  \u00DC2720Q/ABC\t123"_s };
         config.permissions[u"gmail"_s][u"https://meet.google.com"_s] = { { u"camera"_s, true }, { u"microphone"_s, false } };
 
         const QJsonObject json = configToJson(config);
@@ -216,6 +219,56 @@ private slots:
         // Built-ins store only what the user changed.
         QCOMPARE(json[u"services"_s].toArray().at(0).toObject(), parse(R"({"id":"gmail","zoom":1.2})"));
         QCOMPARE(json[u"services"_s].toArray().at(1).toObject(), parse(R"({"id":"calendar"})"));
+    }
+
+    void themeAndAppearance()
+    {
+        const auto read = [](const char* json) { return configFromJson(parse(json)).settings; };
+        // A first start, and a file from before there were themes.
+        for (const char* json : { "{}", R"({"settings":{"dockHeight":500}})" })
+        {
+            QCOMPARE(read(json).theme, u"type"_s);
+            QCOMPARE(read(json).appearance, Appearance::Dark);
+        }
+        // Whoever has chosen keeps the choice.
+        QCOMPARE(read(R"({"settings":{"theme":"soft","appearance":"system"}})").theme, u"soft"_s);
+        QCOMPARE(read(R"({"settings":{"theme":"soft","appearance":"system"}})").appearance, Appearance::System);
+        QCOMPARE(read(R"({"settings":{"appearance":"light","systemTitleBar":true}})").appearance, Appearance::Light);
+        QVERIFY(read(R"({"settings":{"systemTitleBar":true}})").systemTitleBar);
+        // A theme of a newer version stays in the file: the interface shows its default for it.
+        QCOMPARE(read(R"({"settings":{"theme":"zigzag-2"}})").theme, u"zigzag-2"_s);
+        for (const char* json : { R"({"settings":{"theme":""}})", R"({"settings":{"theme":"../x"}})", R"({"settings":{"theme":"Soft
+"}})", R"({"settings":{"theme":5}})",
+                                  R"({"settings":{"theme":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}})" })
+        {
+            QCOMPARE(read(json).theme, u"type"_s);
+        }
+        for (const char* json : { R"({"settings":{"appearance":"Dark"}})", R"({"settings":{"appearance":true}})", R"({"settings":{"appearance":""}})" })
+        {
+            QCOMPARE(read(json).appearance, Appearance::Dark);
+        }
+    }
+
+    void theScreenOfTheDock()
+    {
+        const auto read = [](const char* json) { return configFromJson(parse(json)).settings.dockScreen; };
+        const ScreenId known { u"DP-1"_s, u"Dell Inc./DELL U2720Q/ABC123"_s };
+        QCOMPARE(read(R"({"settings":{"dockScreen":{"name":"DP-1","monitor":"Dell Inc./DELL U2720Q/ABC123"}}})"), known);
+        QCOMPARE(read(R"({"settings":{"dockScreen":{"name":"DP-1"}}})"), (ScreenId { u"DP-1"_s, {} }));
+        // A file from before there was a choice, and a damaged one, mean the primary screen.
+        for (const char* json : { "{}", R"({"settings":{"dockCorner":"top-left"}})", R"({"settings":{"dockScreen":"DP-1"}})", R"({"settings":{"dockScreen":[1]}})",
+                                  R"({"settings":{"dockScreen":{"name":7,"monitor":{}}}})" })
+        {
+            QVERIFY2(read(json).isEmpty(), json);
+        }
+        // Half a name would never be found again, and what is read has a limit.
+        HubConfig config = defaultConfig();
+        config.settings.dockScreen = { u"DP-1"_s, QString(200, u'x') };
+        QCOMPARE(configFromJson(configToJson(config)).settings.dockScreen, config.settings.dockScreen);
+        config.settings.dockScreen.monitor += u'x';
+        QVERIFY(configFromJson(configToJson(config)).settings.dockScreen.isEmpty());
+        config.settings.dockScreen = { QString(1000000, u'x'), known.monitor };
+        QVERIFY(configFromJson(configToJson(config)).settings.dockScreen.isEmpty());
     }
 
     void builtInsKeepTheirFixedFields()
@@ -249,6 +302,9 @@ private slots:
         QCOMPARE(config.settings.sleepAfterMinutes, 10);
         QCOMPARE(config.settings.bubbleSize, QSize(560, 2160));
         QVERIFY(!config.settings.closeToTray);
+        QCOMPARE(config.settings.theme, u"type"_s);
+        QCOMPARE(config.settings.appearance, Appearance::Dark);
+        QVERIFY(!config.settings.systemTitleBar);
 
         const auto dockHeight = [](const char* json) { return configFromJson(parse(json)).settings.dockHeight; };
         QCOMPARE(dockHeight(R"({"settings":{"dockHeight":10}})"), 280);
@@ -548,6 +604,41 @@ private slots:
         QCOMPARE(configFromJson(QJsonDocument::fromJson(readAll(path)).object()), store.config());
     }
 
+    /** Asked before the program has windows, and before the file has been looked over. */
+    void theSavedModeIsReadWithoutTouchingAnything()
+    {
+        QTemporaryDir folder;
+        const QString path = folder.filePath(u"hub-config.json"_s);
+        QCOMPARE(savedWindowMode(folder.path()), WindowMode::Full);
+        QCOMPARE(savedWindowMode(folder.filePath(u"gone"_s)), WindowMode::Full);
+        QVERIFY(QDir(folder.path()).isEmpty());
+        const auto mode = [&](const QByteArray& stored)
+        {
+            if (!writeAll(path, stored)) { qFatal("cannot write"); }
+            const WindowMode found = savedWindowMode(folder.path());
+            QTEST_ASSERT(readAll(path) == stored && QDir(folder.path()).entryList(QDir::Files | QDir::Hidden).size() == 1);
+            return found;
+        };
+        QCOMPARE(mode("\xEF\xBB\xBF{\"version\":1,\"settings\":{\"windowMode\":\"dock\"}}"), WindowMode::Dock);
+        QCOMPARE(mode("{\"settings\":{\"windowMode\":\"full\"}}"), WindowMode::Full);
+        for (const QByteArray& bad : { QByteArray(), QByteArray("{\"settings\":{\"windowMode\":\"dock\"}"), QByteArray("[\"dock\"]"),
+                                       QByteArray("{\"settings\":\"dock\"}"), QByteArray("{\"settings\":{\"windowMode\":[\"dock\"]}}"),
+                                       QByteArray("{\"settings\":{\"windowMode\":\"dock\"},\"services\":7}") })
+        {
+            QCOMPARE(mode(bad), WindowMode::Full);          // The same files the program would set aside.
+        }
+        QCOMPARE(mode("{\"settings\":{\"windowMode\":\"dock\"}}" + QByteArray(5 * 1024 * 1024, ' ')), WindowMode::Full);
+        ConfigStore store(folder.path(), QString());
+        store.load();
+        store.update([](HubConfig& config) { config.settings.windowMode = WindowMode::Dock; });
+        QVERIFY(store.flush());
+        QCOMPARE(savedWindowMode(folder.path()), WindowMode::Dock);
+        // What stands in for a damaged file at the start counts here, too.
+        QVERIFY(QFile::copy(path, folder.filePath(u"hub-config.good.json"_s)));
+        QVERIFY(writeAll(path, "{\"settings\":"));
+        QCOMPARE(savedWindowMode(folder.path()), WindowMode::Dock);
+    }
+
     void aGoodFileIsNotRewritten()
     {
         QTemporaryDir folder;
@@ -561,6 +652,40 @@ private slots:
             QCOMPARE(store.config().settings.windowMode, WindowMode::Dock);
         }
         QCOMPARE(readAll(path), stored);
+    }
+
+    /** Rules go by the address, so an app somebody typed in has them, and nothing about it is written anew. */
+    void aMailAppAddedByHandStaysAsItIs()
+    {
+        QTemporaryDir folder;
+        const QString path = folder.filePath(u"hub-config.json"_s);
+        {
+            ConfigStore store(folder.path(), QString());
+            store.load();
+            store.update([](HubConfig& config)
+            {
+                Service mail = customService(u"app-1"_s, u"https://mail.yahoo.com/d/folders/1"_s);
+                mail.name = u"Post"_s;
+                config.services.append(mail);
+            });
+        }
+        const QByteArray stored = readAll(path);
+        QVERIFY(stored.contains("mail.yahoo.com"));
+        ConfigStore store(folder.path(), QString());
+        store.load();
+        QCOMPARE(readAll(path), stored);
+        for (const bool on : { true, false })               // Saved twice, and as before again.
+        {
+            store.update([on](HubConfig& config) { config.settings.closeToTray = on; });
+            store.flush();
+            QCOMPARE(readAll(path) == stored, !on);
+        }
+        const Service mail = service(store.config(), u"app-1"_s);
+        QCOMPARE(mail.name, u"Post"_s);
+        QCOMPARE(mail.icon, u"builtin:globe"_s);
+        QCOMPARE(catalog::rowOf(mail), catalog::forAddress(QUrl(u"https://mail.yahoo.com/"_s)));
+        QVERIFY(catalog::rowOf(mail));
+        QCOMPARE(store.config().services.size(), builtInServices().size() + 1);
     }
 
     void destroyingTheStoreSaves()
@@ -697,6 +822,254 @@ private slots:
         QVERIFY(contents.contains("{bad8") && !contents.contains("{bad0"));
     }
 
+    void theLastGoodSettingsStandIn_data()
+    {
+        QTest::addColumn<QByteArray>("contents");
+        QTest::addColumn<bool>("gone");
+        QTest::newRow("not JSON") << QByteArray("{not json") << false;
+        QTest::newRow("emptied by a full disk") << QByteArray() << false;
+        QTest::newRow("zeros after a power cut") << QByteArray(4096, '\0') << false;
+        // What a crash leaves between moving the damaged file aside and writing the next one.
+        QTest::newRow("gone") << QByteArray() << true;
+    }
+
+    void theLastGoodSettingsStandIn()
+    {
+        QFETCH(QByteArray, contents);
+        QFETCH(bool, gone);
+        QTemporaryDir root;
+        const QString folder = root.filePath(u"hub"_s);
+        const QString path = folder + u"/hub-config.json"_s;
+        const QString goodPath = folder + u"/hub-config.good.json"_s;
+        // An Electron version was there once. Its settings are old by now and must not come back.
+        const QString old = root.filePath(u"old"_s);
+        QVERIFY(QDir().mkpath(old));
+        QVERIFY(writeAll(old + u"/comms-app-config.json"_s, QJsonDocument(QJsonObject { { u"services"_s, QJsonArray { customEntry(u"old"_s) } } }).toJson()));
+        {
+            ConfigStore store(folder, QString());
+            store.load();
+            store.update([](HubConfig& config) { config.services.append(customService(u"c1"_s)); config.settings.closeToTray = true; });
+        }
+        QVERIFY(!QFile::exists(goodPath)); // Nothing has been read yet.
+        HubConfig before;
+        {
+            ConfigStore store(folder, QString());
+            store.load();
+            QCOMPARE(store.loadProblem(), QString());
+            before = store.config();
+        }
+        QCOMPARE(readAll(goodPath), readAll(path));
+#ifndef Q_OS_WIN
+        QCOMPARE(QFile::permissions(goodPath) & (QFile::ReadGroup | QFile::WriteGroup | QFile::ReadOther | QFile::WriteOther), QFile::Permissions());
+#endif
+        if (gone) { QVERIFY(QFile::remove(path)); }
+        else { QVERIFY(writeAll(path, contents)); }
+
+        // Nothing is saved the first time, as if the program had crashed right after it. The second start must not know less.
+        for (int start = 0; start < 2; ++start)
+        {
+            ConfigStore store(folder, old);
+            store.load();
+            QCOMPARE(store.config(), before);
+            QVERIFY2(store.loadProblem().contains(u"last good start"_s), qPrintable(store.loadProblem()));
+            QCOMPARE(QDir(folder).entryList({ u"hub-config.corrupt-*.json"_s }).size(), gone ? 0 : 1);
+            if (start == 0)
+            {
+                QByteArray saved;
+                QVERIFY(store.flush());
+                saved = readAll(path);
+                QVERIFY(saved.contains("c1"));
+                QVERIFY(QFile::remove(path)); // Takes the save back.
+            }
+        }
+        // Then all is as before.
+        ConfigStore store(folder, old);
+        store.load();
+        QCOMPARE(store.loadProblem(), QString());
+        QCOMPARE(store.config(), before);
+    }
+
+    void whatWasTakenBackDoesNotReturn_data()
+    {
+        QTest::addColumn<bool>("gone");
+        QTest::newRow("damaged") << false;
+        QTest::newRow("gone") << true;
+    }
+
+    void whatWasTakenBackDoesNotReturn()
+    {
+        QFETCH(bool, gone);
+        QTemporaryDir folder;
+        const QString path = folder.filePath(u"hub-config.json"_s);
+        const QString goodPath = folder.filePath(u"hub-config.good.json"_s);
+        QVERIFY(writeAll(folder.filePath(u"x.png"_s), encoded(plain(8, 8, Qt::red), "PNG")));
+        const QString meet = u"https://meet.example"_s;
+        const QString chat = u"https://chat.example"_s;
+        QString icon;
+        const auto start = [&] { auto store = std::make_unique<ConfigStore>(folder.path(), QString()); store->load(); return store; };
+        const auto spoil = [&] { return gone ? QFile::remove(path) : writeAll(path, "{bad"); };
+        {
+            const auto store = start();
+            icon = store->adoptIcon(folder.filePath(u"x.png"_s), nullptr);
+            store->update([&](HubConfig& config)
+            {
+                config.services.append(customService(u"c1"_s));
+                config.services.append(customService(u"secret"_s));
+                config.services.last().icon = icon;
+                for (const QString& app : { u"c1"_s, u"secret"_s, u"slack"_s })
+                {
+                    config.permissions[app][meet] = { { u"camera"_s, true }, { u"microphone"_s, true } };
+                    config.permissions[app][chat] = { { u"camera"_s, false } };
+                }
+            });
+        }
+        // A good start. Then the user removes an app, resets what one may do, and blocks a site in another.
+        {
+            const auto store = start();
+            QCOMPARE(store->loadProblem(), QString());
+            QVERIFY(readAll(goodPath).contains("secret"));
+            store->update([&](HubConfig& config) { config.settings.closeToTray = true; });
+            QVERIFY(store->flush());
+            QVERIFY(!readAll(goodPath).contains("\"closeToTray\": true")); // For anything else it stays what a start has read.
+            store->update([&](HubConfig& config)
+            {
+                config.services.removeIf([](const Service& service) { return service.id == u"secret"_s; });
+                config.permissions.remove(u"secret"_s);
+            });
+            store->removeUnusedIcons();
+            QVERIFY(!readAll(goodPath).contains("secret"));
+            QVERIFY(!QFile::exists(store->iconsFolder() + u'/' + icon)); // Nothing refers to its picture any more.
+            store->update([&](HubConfig& config) { config.permissions.remove(u"c1"_s); });
+            QVERIFY(store->flush());
+            store->update([&](HubConfig& config) { config.permissions[u"slack"_s][meet][u"microphone"_s] = false; });
+        }
+        QVERIFY(spoil());
+        {
+            const auto store = start();
+            QVERIFY2(store->loadProblem().contains(u"last good start"_s), qPrintable(store->loadProblem()));
+            QVERIFY(find(store->config(), u"c1"_s));
+            QVERIFY(!find(store->config(), u"secret"_s));
+            // A yes is asked for again. A no is a no.
+            const PermissionMemory expected { { u"slack"_s, { { meet, { { u"microphone"_s, false } } }, { chat, { { u"camera"_s, false } } } } } };
+            QCOMPARE(store->config().permissions, expected);
+        }
+
+        // The same when the copy could not be renewed: what it still allows does not count.
+        const QByteArray old = QJsonDocument(QJsonObject { { u"services"_s, QJsonArray { customEntry(u"c1"_s) } },
+            { u"permissions"_s, QJsonObject { { u"c1"_s, QJsonObject { { meet, QJsonObject { { u"camera"_s, u"allow"_s } } }, { chat, QJsonObject { { u"camera"_s, u"block"_s } } } } } } } }).toJson();
+        QVERIFY(writeAll(goodPath, old));
+        QVERIFY(spoil());
+        const auto store = start();
+        QCOMPARE(store->config().permissions, (PermissionMemory { { u"c1"_s, { { chat, { { u"camera"_s, false } } } } } }));
+    }
+
+    void anInterruptedWriteLeavesNothing()
+    {
+        QTemporaryDir folder;
+        { ConfigStore store(folder.path(), QString()); store.load(); }
+        const QStringList left { u"hub-config.json.CRDWXg"_s, u"hub-config.good.json.aBcdef"_s, u"hub-config.v12.json.xyzABC"_s };
+        const QStringList kept { u"hub-config.json.backup"_s, u"hub-config.json.Backup"_s, u"hub-config.json.BACKUP"_s, u"hub-config.json.CRDWXg2"_s,
+                                 u"my-hub-config.json.CRDWXg"_s, u"hub-config.corrupt-20260101-000000-000.json"_s };
+        for (const QString& name : left + kept) { QVERIFY(writeAll(folder.filePath(name), "{}")); }
+        ConfigStore store(folder.path(), QString());
+        store.load();
+        QCOMPARE(store.loadProblem(), QString());
+        for (const QString& name : left) { QVERIFY2(!QFile::exists(folder.filePath(name)), qPrintable(name)); }
+        for (const QString& name : kept) { QVERIFY2(QFile::exists(folder.filePath(name)), qPrintable(name)); }
+        QVERIFY(QFile::exists(folder.filePath(u"hub-config.json"_s)) && QFile::exists(folder.filePath(u"hub-config.good.json"_s)));
+    }
+
+    void aDamagedGoodCopyIsNotTheEnd()
+    {
+        QTemporaryDir folder;
+        const QString path = folder.filePath(u"hub-config.json"_s);
+        const QString goodPath = folder.filePath(u"hub-config.good.json"_s);
+        QVERIFY(writeAll(path, "{bad"));
+        QVERIFY(writeAll(goodPath, "{bad too"));
+        {
+            ConfigStore store(folder.path(), QString());
+            store.load();
+            QCOMPARE(store.config(), defaultConfig());
+            QVERIFY(store.loadProblem().contains(u"the defaults"_s));
+        }
+        QVERIFY(QFile::exists(path));
+
+        // One that is there but can't be read may be the user's apps. Until it can, nothing is moved and nothing is written.
+        QVERIFY(QFile::remove(goodPath));
+        QVERIFY(QDir(folder.path()).mkpath(u"hub-config.good.json/keep"_s));
+        for (const bool gone : { false, true })
+        {
+            if (gone) { QVERIFY(QFile::remove(path)); }
+            else { QVERIFY(writeAll(path, "{bad again")); }
+            ConfigStore store(folder.path(), QString());
+            store.load();
+            QVERIFY(!store.loadProblem().isEmpty());
+            store.update([](HubConfig& config) { config.settings.closeToTray = true; });
+            QVERIFY(store.flush());
+            QCOMPARE(QFile::exists(path), !gone);
+            if (!gone) { QCOMPARE(readAll(path), "{bad again"); }
+        }
+    }
+
+    void aFailedCopyChangesNothing()
+    {
+        // No room for the copy, played by a folder in its place: the settings are good all the same.
+        QTemporaryDir folder;
+        const QByteArray contents = QJsonDocument(withServices({ customEntry(u"c1"_s) })).toJson();
+        QVERIFY(writeAll(folder.filePath(u"hub-config.json"_s), contents));
+        QVERIFY(QDir(folder.path()).mkpath(u"hub-config.good.json/keep"_s));
+        ConfigStore store(folder.path(), QString());
+        store.load();
+        QCOMPARE(store.loadProblem(), QString());
+        QVERIFY(find(store.config(), u"c1"_s));
+        store.update([](HubConfig& config) { config.settings.closeToTray = true; });
+        QVERIFY(store.flush());
+        QVERIFY(readAll(folder.filePath(u"hub-config.json"_s)).contains("\"closeToTray\": true"));
+    }
+
+    void settingsOfANewerVersionAreKept()
+    {
+        QTemporaryDir folder;
+        const QString path = folder.filePath(u"hub-config.json"_s);
+        const auto newer = [](const QByteArray& more)
+        {
+            QJsonObject json = withServices({ customEntry(u"c1"_s) });
+            json.insert(u"version"_s, 2);
+            json.insert(u"workspaces"_s, QString::fromLatin1(more));
+            return QJsonDocument(json).toJson();
+        };
+        QVERIFY(writeAll(path, newer("first")));
+        {
+            ConfigStore store(folder.path(), QString());
+            store.load();
+            QVERIFY(find(store.config(), u"c1"_s)); // What this version knows it uses.
+            QVERIFY2(store.loadProblem().contains(u"hub-config.v2.json"_s), qPrintable(store.loadProblem()));
+            QCOMPARE(readAll(folder.filePath(u"hub-config.v2.json"_s)), newer("first")); // Before anything is written over it.
+            store.update([](HubConfig& config) { config.settings.closeToTray = true; });
+        }
+        QVERIFY(!readAll(path).contains("workspaces"));
+        {
+            ConfigStore store(folder.path(), QString());
+            store.load();
+            QCOMPARE(store.loadProblem(), QString()); // Once.
+        }
+        QCOMPARE(readAll(folder.filePath(u"hub-config.v2.json"_s)), newer("first"));
+        QVERIFY(writeAll(path, newer("second"))); // Back and forth: the latest counts.
+        { ConfigStore store(folder.path(), QString()); store.load(); }
+        QCOMPARE(readAll(folder.filePath(u"hub-config.v2.json"_s)), newer("second"));
+
+        // Without a copy nothing is written over it.
+        QVERIFY(writeAll(path, newer("third")));
+        QVERIFY(QFile::remove(folder.filePath(u"hub-config.v2.json"_s)));
+        QVERIFY(QDir(folder.path()).mkpath(u"hub-config.v2.json/keep"_s));
+        ConfigStore store(folder.path(), QString());
+        store.load();
+        QVERIFY(find(store.config(), u"c1"_s) && !store.loadProblem().isEmpty());
+        store.update([](HubConfig& config) { config.settings.closeToTray = true; });
+        QVERIFY(store.flush());
+        QCOMPARE(readAll(path), newer("third"));
+    }
+
     void anUnreadableFileIsNeverReplaced()
     {
         // A folder in the file's place cannot be read as a file, for root either.
@@ -730,6 +1103,7 @@ private slots:
         QSignalSpy failed(&store, &ConfigStore::saveFailed);
         store.update([](HubConfig& config) { config.settings.closeToTray = true; });
         QTRY_COMPARE_WITH_TIMEOUT(failed.size(), 1, 2000);
+        QVERIFY(failed.first().first().toString().contains(QDir::toNativeSeparators(folder + u"/hub-config.json"_s))); // Says which file.
         QVERIFY(!store.flush());
         QVERIFY(!store.flush());
         QCOMPARE(failed.size(), 1);
@@ -994,6 +1368,16 @@ private slots:
         QCOMPARE(icons.entryList(QDir::Files, QDir::Name), expected);
         QVERIFY(readAll(folder.filePath(u"hub/hub-config.json"_s)).contains(used.toLatin1())); // Saved before anything went.
 
+        // The good copy still names the picture of an app that is gone since. It goes one start later.
+        {
+            ConfigStore next(folder.filePath(u"hub"_s), QString());
+            next.load();
+            next.update([](HubConfig& config) { config.services[0].icon = u"builtin:gmail"_s; });
+            next.removeUnusedIcons();
+            QVERIFY(icons.exists(used));
+            next.update([&](HubConfig& config) { config.services[0].icon = used; });
+        }
+
         // After a damaged file the icons may be all that is left of the user's apps.
         QVERIFY(writeAll(folder.filePath(u"hub/hub-config.json"_s), "{bad"));
         ConfigStore damaged(folder.filePath(u"hub"_s), QString());
@@ -1087,6 +1471,26 @@ private slots:
         for (const Service& entry : config.services) { ids.append(entry.id); }
         QCOMPARE(ids.first(6), QStringList({ u"slack"_s, u"calendar"_s, u"tasks"_s, u"c-3"_s, u"c-4"_s, u"c-5"_s }));
         QCOMPARE(configFromJson(configToJson(config)), config);
+    }
+
+    /** Mail pages of the old app stay apps of the user's own, one each. */
+    void electronMailPagesHaveTheirRules()
+    {
+        const HubConfig config = configFromElectron(parse(R"({"configVersion":2,
+            "services":[{"id":"slack"},
+                {"id":"c-1","name":"Mail","url":"https:\/\/mail.proton.me/u/0/inbox","iconKey":"globe"},
+                {"id":"c-2","name":"Mail too","url":"https:\/\/mail.proton.me/u/1/inbox"},
+                {"id":"c-3","name":"Not mail","url":"https:\/\/mail.proton.me.evil.example/"}]})"), QString(), QString());
+        for (const QString& id : { u"c-1"_s, u"c-2"_s })
+        {
+            const Service mail = service(config, id);
+            QVERIFY(!mail.builtIn);
+            QCOMPARE(mail.icon, u"builtin:globe"_s);
+            QVERIFY(catalog::rowOf(mail));
+            QCOMPARE(catalog::rowOf(mail)->name, u"Proton Mail"_s);
+        }
+        QCOMPARE(service(config, u"c-1"_s).url, QUrl(u"https://mail.proton.me/u/0/inbox"_s));
+        QVERIFY(!catalog::rowOf(service(config, u"c-3"_s)));
     }
 
     void electronWithoutGooglePagesHidesTheNewApps()

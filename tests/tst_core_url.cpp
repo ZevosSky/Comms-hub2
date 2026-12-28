@@ -60,6 +60,9 @@ private slots:
     void aliasesBelongToBuiltIns();
     void signInPages();
     void ownership();
+    void readyMadeApps();
+    void readyMadeSignIn();
+    void readyMadeWindows();
     void newWindow_data();
     void newWindow();
     void identityProviders_data();
@@ -372,8 +375,9 @@ void CoreUrlTest::aliasesBelongToBuiltIns()
         QVERIFY(!aliases.isEmpty());
         QVERIFY(std::ranges::all_of(aliases, [](const QUrl& alias) { return url::isWeb(alias) && alias.scheme() == "https"_L1; }));
     }
-    // A custom app never borrows a built-in's sites.
+    // A custom app gets a built-in's sites only by its address.
     QVERIFY(url::siteAliases(service(u"teams"_s, u"https://example.com/"_s, false)).isEmpty());
+    QCOMPARE(url::siteAliases(service(u"app-1"_s, u"https://teams.live.com/v2/"_s, false)), teams);
     QVERIFY(url::siteAliases(service(u"custom"_s, u"https://example.com/"_s, true)).isEmpty());
 }
 
@@ -445,6 +449,152 @@ void CoreUrlTest::ownership()
     const Service moved = service(u"gmail"_s, u"https://mail.acme.example/"_s, true);
     QVERIFY(url::isOwned(web(u"https://mail.google.com/"_s), moved, QUrl()));
     QVERIFY(url::isOwned(web(u"https://mail.acme.example/"_s), moved, QUrl()));
+}
+
+/** What a ready-made app counts as its own, and what a page it was led to does not become. */
+void CoreUrlTest::readyMadeApps()
+{
+    const Service work = service(u"app-1"_s, u"https://outlook.office.com/mail/"_s);
+    const Service proton = service(u"app-2"_s, u"https://mail.proton.me/"_s);
+    const Service yahoo = service(u"app-3"_s, u"https://mail.yahoo.com/"_s);
+    const Service gmx = service(u"app-4"_s, u"https://www.gmx.net/"_s);
+    const Service teams = service(u"app-5"_s, u"https://teams.microsoft.com/v2/"_s);
+    const Service custom = service(u"app-6"_s, u"https://example.com/"_s);
+    const Service gmail = service(u"app-7"_s, u"https://mail.google.com/mail/u/1/"_s);
+    const QUrl moved = web(u"https://outlook.cloud.microsoft/mail/"_s);
+    const QUrl company = web(u"https://login.company.example/adfs/ls/"_s);
+
+    struct Case { const Service& app; const char* address; QUrl landing; bool own; };
+    const Case cases[] {
+        { work, "https://outlook.cloud.microsoft/mail/inbox", {}, true },
+        { work, "https://outlook.office365.com/owa/", {}, true },
+        { work, "https://outlook.office.com/calendar/", {}, true },
+        { work, "https://forms.cloud.microsoft/r/1", {}, false },
+        { work, "https://teams.cloud.microsoft/v2/", {}, false },
+        { work, "https://forms.cloud.microsoft/r/1", moved, false },
+        { work, "https://outlook.cloud.microsoft:8443/", {}, false },
+        { work, "http://outlook.cloud.microsoft/", {}, false },
+        { work, "about:blank", web(u"about:blank"_s), false },
+        // Mail alone, and no other thing of the same company: strangers' files, forms and greeting cards among them.
+        { work, "https://forms.office.com/r/1", {}, false },
+        { work, "https://sway.office.com/x", {}, false },
+        { proton, "https://mail.proton.me/u/0/inbox", {}, true },
+        { proton, "https://mail.protonmail.com/", {}, true },
+        { proton, "https://drive.proton.me/urls/1", {}, false },
+        { proton, "https://docs.proton.me/doc", {}, false },
+        { proton, "https://mail.proton.me:8443/", {}, false },
+        { proton, "http://mail.proton.me/", {}, false },
+        { yahoo, "https://mail.yahoo.com/d/folders/1", {}, true },
+        { yahoo, "https://groups.yahoo.com/", {}, false },
+        { yahoo, "https://mail.yahoo.co.jp/", {}, false },
+        { gmx, "https://bap.navigator.gmx.net/mail?sid=1", {}, true },
+        { gmx, "https://c.gmx.net/@1/x", {}, false },
+        // Those that were there before keep their whole site, whoever typed them.
+        { gmail, "https://meet.google.com/abc", {}, true },
+        { teams, "https://teams.live.com/v2/", {}, true },
+        { teams, "https://outlook.live.com/", {}, false },
+        { custom, "https://teams.live.com/v2/", {}, false },
+    };
+    for (const Case& one : cases) { QVERIFY2(url::isOwned(web(QString::fromLatin1(one.address)), one.app, one.landing) == one.own, one.address); }
+
+    struct Landing { const Service& app; const char* address; bool taken; };
+    const Landing landings[] {
+        { work, "https://outlook.cloud.microsoft/mail/", true },
+        { work, "https://login.company.example/adfs/ls/", false },
+        { work, "https://login.microsoftonline.com/common/", false },
+        { work, "https://login.microsoft.com/common/", false },
+        { work, "https://forms.cloud.microsoft/", false },
+        { proton, "https://mail.proton.me/u/0/inbox", true },
+        { proton, "https://account.proton.me/login", false },
+        { proton, "https://account.proton.me/mail", false },
+        { gmx, "https://navigator.gmx.net/mail", true },
+        { yahoo, "https://consent.yahoo.example/", false },
+        // Anywhere else as before: nobody knows where a stranger's app lives.
+        { custom, "https://app.other.example/", true },
+        { custom, "https://mail.proton.me/u/0/inbox", true },
+        { custom, "http://example.com/", false },
+        { custom, "https://accounts.google.com/", false },
+        { custom, "about:blank", false },
+    };
+    for (const Landing& one : landings) { QVERIFY2(url::isLanding(QUrl(QString::fromLatin1(one.address)), one.app) == one.taken, one.address); }
+    // Even a landing from elsewhere gets nothing at a company's sign-in page.
+    QVERIFY(!url::isOwned(company, work, moved));
+    QVERIFY(!url::isOwned(company, work, web(u"https://www.company.example/"_s)));
+}
+
+void CoreUrlTest::readyMadeSignIn()
+{
+    const auto at = [](const QString& address) { return service(u"app-1"_s, address); };
+    struct Case { const char* app; const char* address; bool signedOut; };
+    const Case cases[] {
+        { "https://mail.google.com/mail/", "https://workspace.google.com/intl/en-US/gmail/", true },
+        { "https://outlook.live.com/mail/0/", "https://www.microsoft.com/en-us/microsoft-365/outlook/email-and-calendar", true },
+        { "https://outlook.live.com/mail/0/", "https://www.microsoft.com/en-us/microsoft-365/word", false },
+        { "https://outlook.live.com/mail/0/", "https://www.microsoft.com/", false },
+        { "https://outlook.live.com/mail/0/", "https://login.microsoft.com/consumers/fido/get", true },
+        { "https://outlook.live.com/mail/0/", "https://login.live.com/x", true },
+        { "https://outlook.office.com/mail/", "https://login.microsoft.com/common/", true },
+        { "https://outlook.office.com/mail/", "https://login.microsoftonline.com/common/", true },
+        { "https://outlook.office.com/mail/", "https://www.microsoft.com/en-us/microsoft-365/outlook/", false },
+        { "https://teams.microsoft.com/v2/", "https://login.microsoft.com/common/", false },
+        { "https://mail.yahoo.com/", "https://login.yahoo.com/", true },
+        { "https://mail.yahoo.com/", "https://login.yahoo.com/?done=https://mail.yahoo.com/", true },
+        { "https://mail.yahoo.com/", "https://login.yahoo.com/config/login?x=y", true },
+        { "https://mail.yahoo.com/", "https://login.yahoo.com/account/challenge/password", true },
+        { "https://mail.yahoo.com/", "https://login.yahoo.com/account/security", false },
+        { "https://mail.yahoo.com/", "https://login.yahoo.com/config/login-help", false },
+        { "https://mail.yahoo.com/", "https://login.yahoo.com.evil.example/", false },
+        { "https://mail.yahoo.com/", "http://login.yahoo.com/", false },
+        { "https://mail.yahoo.com/", "https://login.aol.com/", false },
+        { "https://mail.aol.com/", "https://login.aol.com/account/challenge/x", true },
+        { "https://mail.proton.me/", "https://account.proton.me/login", true },
+        { "https://mail.proton.me/", "https://account.proton.me/login/x", true },
+        { "https://mail.proton.me/", "https://account.proton.me/login-help", false },
+        { "https://mail.proton.me/", "https://account.proton.me/mail", true },
+        { "https://mail.proton.me/", "https://account.proton.me/mail/", true },
+        { "https://mail.proton.me/", "https://account.proton.me/mail?x=1#y", true },
+        { "https://mail.proton.me/", "https://account.proton.me/mail/appearance", false }, // The settings.
+        { "https://mail.proton.me/", "https://account.proton.me/", false },
+        { "https://mail.proton.me/", "https://account.proton.me/u/0/mail/security", false },
+        { "https://app.fastmail.com/", "https://app.fastmail.com/login/", true },
+        { "https://app.fastmail.com/", "https://app.fastmail.com/mail/Inbox/", false },
+        { "https://www.icloud.com/mail/", "https://www.icloud.com/", false },
+        { "https://www.gmx.net/", "https://www.gmx.net/", false },
+        { "https://example.com/", "https://account.proton.me/login", false },
+    };
+    for (const Case& one : cases)
+    {
+        const bool signedOut = url::isSignInPage(QUrl(QString::fromLatin1(one.address)), at(QString::fromLatin1(one.app)));
+        QVERIFY2(signedOut == one.signedOut, one.address);
+    }
+}
+
+void CoreUrlTest::readyMadeWindows()
+{
+    struct Case { const char* app; const char* target; bool stays; };
+    const Case cases[] {
+        { "https://mail.proton.me/", "https://account.proton.me/u/0/mail", true },
+        { "https://mail.proton.me/", "https://calendar.proton.me/", true },
+        { "https://mail.proton.me/", "https://mail.proton.me/u/0/eo/1", true },
+        { "https://mail.proton.me/", "https://drive.proton.me/urls/1", false },
+        { "https://mail.proton.me/", "https://account.proton.me.evil.example/", false },
+        { "https://mail.proton.me/", "https://account.proton.me:8443/", false },
+        { "https://mail.proton.me/", "http://account.proton.me/", false },
+        { "https://outlook.live.com/mail/0/", "https://login.microsoft.com/x", true },
+        { "https://outlook.office.com/mail/", "https://nam01.safelinks.protection.outlook.com/?url=x", false },
+        { "https://outlook.office.com/mail/", "https://forms.cloud.microsoft/r/1", false },
+        { "https://teams.microsoft.com/v2/", "https://login.microsoft.com/x", false },
+        { "https://www.gmx.net/", "https://deref-gmx.net/mail/client/x", false },
+        { "https://web.de/", "https://deref-web.de/mail/client/x", false },
+        { "https://app.fastmail.com/", "https://www.fastmailusercontent.com/x", false },
+        { "https://example.com/", "https://account.proton.me/", false },
+    };
+    for (const Case& one : cases)
+    {
+        const QUrl home(QString::fromLatin1(one.app));
+        const url::WindowDecision decision = url::decideNewWindow(QUrl(QString::fromLatin1(one.target)), home, service(u"app-1"_s, home.toString()));
+        QVERIFY2(decision == (one.stays ? url::WindowDecision::Popup : url::WindowDecision::External), one.target);
+    }
 }
 
 void CoreUrlTest::newWindow_data()

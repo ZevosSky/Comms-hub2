@@ -5,6 +5,7 @@
 #pragma once
 
 #include "engine/WebView.h"
+#include "engine/common/PageGround.h"
 #include "engine/webview2/WebView2Downloads.h"
 #include "engine/webview2/WebView2GuestFrames.h"
 #include "engine/webview2/WebView2Host.h"
@@ -52,8 +53,10 @@ public:
     bool isAudible() const override { return m_audible; }
     void setZoom(double factor) override;
     void find(const QString& text, bool forward) override;
+    void pressFind() override;
     void openDevTools() override;
     void focusPage() override;
+    void leaveFullScreen() override;
     void setBackground(bool background) override;
     void queryGuestState(bool askUnload, int timeoutMs, std::function<void(GuestState)> callback) override;
     QList<qint64> processIds() const override;
@@ -90,6 +93,7 @@ private:
     void createController();
     void onController(HRESULT result, ICoreWebView2Controller* controller);
     bool lockDown() const;
+    void followColourScheme();
     void subscribe();
     void onReady();
     void openHeldWindow();
@@ -102,11 +106,11 @@ private:
     void attach();
     void park();
     void updateBounds();
+    void fitFullScreen();
     void updateVisibility();
     void enterPage(Qt::FocusReason reason);
     void onGotFocus();
     void onFullScreenChanged();
-    void leaveFullScreen();
     void closeFullScreen();
 
     // Navigation
@@ -117,7 +121,7 @@ private:
     void onFrameNavigationStarting(ICoreWebView2NavigationStartingEventArgs* args);
     void onContentLoading(ICoreWebView2ContentLoadingEventArgs* args);
     void onNavigationCompleted(ICoreWebView2NavigationCompletedEventArgs* args);
-    static std::optional<Failure> failureOf(ICoreWebView2NavigationCompletedEventArgs* args);
+    std::optional<Failure> failureOf(ICoreWebView2NavigationCompletedEventArgs* args) const;
     void onExternalScheme(ICoreWebView2LaunchingExternalUriSchemeEventArgs* args);
     void updateUrl();
     void updateHistory();
@@ -139,6 +143,7 @@ private:
     void onZoomChanged();
     void onFindChanged();
     void applyBackground();
+    PageGround* makeGround();
 
     /** Runs `call` once Edge's event has returned: the app may open dialogs, and Edge waits while an event runs. */
     template <class Call>
@@ -154,9 +159,11 @@ private:
     WebViewDelegate& m_delegate;
     QPointer<Host> m_host;            ///< Owned: deleted by us, unless a window that still held it was destroyed first.
     std::unique_ptr<Host> m_fullScreen; ///< Exists only while the page shows an element in full screen.
+    bool m_hostSteppedAside = false;  ///< The app hid the window behind full screen because of it.
 
     std::shared_ptr<Browser> m_browser;
     ComPtr<ICoreWebView2Controller3> m_controller;
+    QRect m_toldBounds;               ///< What the page knows of its size. Empty: it is in another window now.
     ComPtr<ICoreWebView2_14> m_page;  ///< Set together with m_controller.
     ComPtr<ICoreWebView2Find> m_find;
 
@@ -179,6 +186,7 @@ private:
     UINT64 m_navigation = 0;          ///< The main-frame navigation under way, or 0.
     QUrl m_navigationUrl;
     bool m_becameDownload = false;    ///< It ended as a download, which Edge reports as a failed navigation.
+    bool m_isErrorPage = false;       ///< What it shows is Edge's own page, not one of the server's.
     UINT64 m_appNavigation = 0;       ///< The last navigation the app itself asked for.
     QUrl m_appTarget;                 ///< Its address, until Edge announces it.
     QUrl m_failedUrl;
@@ -193,6 +201,7 @@ private:
     GuestFrames m_frames;
     NotificationList m_notifications;
     Subscriptions m_events;
+    PageGround* m_ground;             ///< A child.
     CallbackScope m_scope;            ///< Last: cancelled before anything a callback touches goes away.
 };
 

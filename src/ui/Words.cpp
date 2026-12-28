@@ -1,0 +1,266 @@
+/**
+ * @file Words.cpp
+ * @brief State words and messages. Names are joined in, never passed through arg(): one that contains "%1" stays a name.
+ */
+#include "ui/Words.h"
+
+#include "core/Badges.h"
+#include "core/Catalog.h"
+#include "ui/Format.h"
+
+namespace hub::words
+{
+
+namespace
+{
+
+QString about(const QString& before, const QString& name, const QString& after)
+{
+    return before + format::singleLine(name, 80) + after;
+}
+
+} // namespace
+
+Condition condition(const ServiceRow& row)
+{
+    if (!row.service.enabled) { return Condition::Hidden; }
+    switch (row.state.status)
+    {
+    case ServiceStatus::Disabled: return Condition::Hidden;
+    case ServiceStatus::Unloaded:
+    case ServiceStatus::Sleeping:
+        // Waking a signed-out app leads to its sign-in page, so that is what one needs to know about it.
+        if (row.state.signedOut) { return Condition::SignedOut; }
+        return row.state.status == ServiceStatus::Unloaded && !row.state.manuallySlept ? Condition::NotOpened : Condition::Asleep;
+    case ServiceStatus::Loading: return Condition::Loading;
+    case ServiceStatus::Error: return row.state.offline ? Condition::Offline : Condition::Failed;
+    case ServiceStatus::Active:
+    case ServiceStatus::Protected:
+    case ServiceStatus::Idle: break;
+    }
+    return row.state.signedOut ? Condition::SignedOut : Condition::Connected;
+}
+
+bool isTrouble(Condition condition)
+{
+    return condition == Condition::Offline || condition == Condition::Failed || condition == Condition::SignedOut;
+}
+
+bool isResting(Condition condition)
+{
+    return condition == Condition::Hidden || condition == Condition::NotOpened || condition == Condition::Asleep;
+}
+
+bool hasReminders(const Service& service)
+{
+    return service.id == QStringLiteral("calendar") || service.url.host() == QStringLiteral("calendar.google.com");
+}
+
+QString trouble(const ServiceRow& row)
+{
+    switch (condition(row))
+    {
+    case Condition::Offline: return QStringLiteral("offline, trying again");
+    case Condition::Failed: return QStringLiteral("didn't load");
+    case Condition::SignedOut: return QStringLiteral("signed out");
+    default: return {};
+    }
+}
+
+QString reason(const ServiceRow& row, bool isOpen)
+{
+    const QString wrong = trouble(row);
+    if (!wrong.isEmpty()) { return wrong; }
+    const Condition now = condition(row);
+    if (now == Condition::Loading) { return QStringLiteral("loading…"); }
+    if (now != Condition::Connected) { return {}; }
+    if (isOpen) { return QStringLiteral("open now"); }
+    // What forbids "Sleep" comes before the switch: one looks here for the reason.
+    const QString lost = wouldLose(row);
+    if (!lost.isEmpty()) { return lost; }
+    if (row.service.keepAlive) { return QStringLiteral("stays awake"); }
+    if (row.state.protection == Protection::Media) { return QStringLiteral("playing sound"); }
+    return row.state.protection == Protection::Popup ? QStringLiteral("has a window open") : QString();
+}
+
+QString didNotLoad(const ServiceState& state)
+{
+    if (state.offline) { return QStringLiteral("You seem to be offline. Comms Hub keeps trying."); }
+    if (state.reason == LoadFailure::Certificate)
+    {
+        return QStringLiteral("The connection is not private. Check the computer's clock, or sign in to this network first.");
+    }
+    if (state.reason == LoadFailure::Redirects)
+    {
+        return QStringLiteral("The site keeps sending the page in circles. Signing in again often helps.");
+    }
+    // An engine that has no words for it gives its own name of the error, such as "net::ERR_INVALID_RESPONSE".
+    return state.error.contains(QStringLiteral("ERR_")) ? QStringLiteral("Comms Hub keeps trying.") : state.error;
+}
+
+QString wouldLose(const ServiceRow& row)
+{
+    switch (row.state.protection)
+    {
+    case Protection::Capture: return QStringLiteral("in a call or sharing");
+    case Protection::Draft: return QStringLiteral("unsent message");
+    case Protection::UnloadVeto: return QStringLiteral("unsaved changes");
+    default: return {};
+    }
+}
+
+QString refusal(Protection why)
+{
+    switch (why)
+    {
+    case Protection::Capture: return QStringLiteral("it is in a call or sharing");
+    case Protection::Draft: return QStringLiteral("it holds an unsent message");
+    case Protection::UnloadVeto: return QStringLiteral("it says it has something unsaved");
+    case Protection::Popup: return QStringLiteral("it has a window open");
+    case Protection::Active: return QStringLiteral("it is the open app");
+    case Protection::None:
+    case Protection::KeepAlive:
+    case Protection::Media: break;
+    }
+    return {};
+}
+
+QString holds(const QString& name, Protection why)
+{
+    constexpr qsizetype It = 2;                             // Every refusal() begins with that word.
+    return about({}, name, refusal(why).mid(It) + u'.');
+}
+
+QString downloading(qsizetype count)
+{
+    return count == 1 ? QStringLiteral("A download is running.") : QString::number(count) + QStringLiteral(" downloads are running.");
+}
+
+QString describeBadge(const ServiceRow& row)
+{
+    if (row.badge <= 0) { return {}; }
+    const QString count = badges::format(row.badge);
+    if (!row.badgeIsAlerts) { return count + QStringLiteral(" unread"); }
+    return count + (row.badge == 1 ? QStringLiteral(" new alert") : QStringLiteral(" new alerts"));
+}
+
+QString describe(const ServiceRow& row)
+{
+    QStringList parts;
+    const QString badge = describeBadge(row);
+    if (!badge.isEmpty()) { parts.append(badge); }
+    const QString silent = hasReminders(row.service) ? QStringLiteral(", no alerts or reminders") : QStringLiteral(", no alerts");
+    switch (condition(row))
+    {
+    case Condition::NotOpened: parts.append(QStringLiteral("not opened yet") + silent); break;
+    case Condition::Asleep: parts.append(QStringLiteral("asleep") + silent); break;
+    case Condition::Loading: parts.append(QStringLiteral("loading…")); break;
+    case Condition::Offline:
+    case Condition::Failed:
+    case Condition::SignedOut: parts.append(trouble(row)); break;
+    case Condition::Hidden:
+    case Condition::Connected: break;
+    }
+    const QString name = format::singleLine(row.service.name);
+    return parts.isEmpty() ? name : name + QStringLiteral(": ") + parts.join(QStringLiteral(", "));
+}
+
+QString downloadProblem(DownloadProblem problem)
+{
+    switch (problem)
+    {
+    case DownloadProblem::ConnectionLost: return QStringLiteral("The connection was lost.");
+    case DownloadProblem::DiskFull: return QStringLiteral("The disk is full.");
+    case DownloadProblem::NotWritable: return QStringLiteral("The folder cannot be written to.");
+    case DownloadProblem::Unknown: break;
+    }
+    return {};
+}
+
+QString silent(const Service& service, bool signedOut)
+{
+    return about({}, service.name, (signedOut ? QStringLiteral(" is signed out. ") : QStringLiteral(" didn't load. "))
+        + (hasReminders(service) ? QStringLiteral("Reminders") : QStringLiteral("Messages")) + QStringLiteral(" do not arrive."));
+}
+
+QString closing(const Settings& settings)
+{
+    if (settings.closeToTray)
+    {
+        return settings.launchAtLogin ? QStringLiteral("Closed or started at login, it waits in the tray.")
+                                      : QStringLiteral("Closed, it waits in the tray.");
+    }
+    return settings.launchAtLogin ? QStringLiteral("Closed, it quits. Started at login, it waits in the tray.")
+                                  : QStringLiteral("Closing the window quits Comms Hub.");
+}
+
+QString update(const UpdateInfo& info)
+{
+    switch (info.status)
+    {
+    case UpdateInfo::Status::Checking: return QStringLiteral("checking…");
+    case UpdateInfo::Status::UpToDate: return QStringLiteral("up to date");
+    case UpdateInfo::Status::Available: return format::singleLine(info.latestVersion, 40) + QStringLiteral(" is available");
+    case UpdateInfo::Status::Failed: return QStringLiteral("the check failed");
+    case UpdateInfo::Status::NotChecked: break;
+    }
+    return QStringLiteral("not checked yet");
+}
+
+QString fellAsleep(const Service& service)
+{
+    return about({}, service.name, hasReminders(service)
+        ? QStringLiteral(" is asleep, and its reminders wait too. Switch on \"Stay awake for alerts\" to get them.")
+        : QStringLiteral(" is asleep. No alerts until you open it."));
+}
+
+QString cannotSleep(const QString& name, const QString& why)
+{
+    return about({}, name, QStringLiteral(" can't sleep right now") + (why.isEmpty() ? QString() : QStringLiteral(": ") + why) + u'.');
+}
+
+QString hid(const QString& name) { return about(QStringLiteral("Hid "), name, QStringLiteral(". Show it again under Apps.")); }
+QString isBack(const QString& name) { return about({}, name, QStringLiteral(" is back.")); }
+QString dataLeft(const QString& name) { return about(QStringLiteral("Some data of "), name, QStringLiteral(" could not be deleted. Comms Hub tries again at its next start.")); }
+QString sentTest(const QString& name) { return about(QStringLiteral("Sent a test alert for "), name, QStringLiteral(".")); }
+
+QString noTest(const QString& name, bool offForAll)
+{
+    return offForAll ? QStringLiteral("No test alert: pop-up alerts are off for all apps.")
+                     : about(QStringLiteral("No test alert: pop-up alerts are off for "), name, QStringLiteral("."));
+}
+
+QString fullName(const catalog::App& app)
+{
+    return app.key == QLatin1StringView("outlook-work") ? app.name + QStringLiteral(" or school") : app.name;
+}
+
+QString advice(const QUrl& address)
+{
+    const catalog::App* app = catalog::forAddress(address);
+    if (!app) { return {}; }
+    const auto is = [app](const char* key) { return app->key == QLatin1StringView(key); };
+    if (is("outlook")) { return QStringLiteral("Answer Yes to “Stay signed in?”. Outlook gives no unread count here, and its alerts may not arrive."); }
+    if (is("outlook-work")) { return QStringLiteral("Answer Yes to “Stay signed in?”. It gives no unread count here, and its alerts may not arrive."); }
+    if (is("yahoo") || is("aol")) { return QStringLiteral("For alerts, turn them on in its own settings, under Notifications."); }
+    if (is("icloud")) { return QStringLiteral("Tick “Keep me signed in”, or it soon asks again. It gives no unread count here, and its alerts may not arrive."); }
+    if (is("proton")) { return QStringLiteral("Tick “Keep me signed in”, or it asks again after a sleep."); }
+    if (is("fastmail")) { return QStringLiteral("Tick “Keep me logged in”, or it asks again after a sleep."); }
+    if (!is("gmx") && !is("webde")) { return {}; }
+    const QString silent = QStringLiteral("It gives no unread count and no alerts here.");
+    const QString host = address.host();
+    const bool maybeOther = host == QStringLiteral("gmx.net") || host.endsWith(QStringLiteral(".gmx.net")); // Where the mailboxes of most countries are.
+    return maybeOther ? silent + QStringLiteral(" For a gmx.com mailbox, change the address to www.gmx.com.") : silent;
+}
+
+QString alreadyThere(const QString& name, bool hidden)
+{
+    const QString there = hidden ? QStringLiteral(", hidden. This one gets") : QStringLiteral(". This one gets");
+    return about(about(QStringLiteral("You already have "), name, there + QStringLiteral(" a sign-in of its own. A name like “")),
+                 name, QStringLiteral(" work” tells them apart."));
+}
+
+QString notReadyMade() { return QStringLiteral("Nothing ready-made by that name."); }
+QString noMailbox(const QString& domain) { return about(QStringLiteral("Not known here: "), domain, QStringLiteral(". Type the address of its web mail.")); }
+
+} // namespace hub::words

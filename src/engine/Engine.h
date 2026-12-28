@@ -50,8 +50,9 @@ public:
     virtual void releaseProfile(const QString& serviceId) = 0;
 
     /**
-     * Deletes sign-in data, cache and service workers of a removed app: everything in its profile. The caller makes sure
-     * that no other app uses it. `done(ok)` runs once, or never if the engine goes first.
+     * Deletes sign-in data, cache and service workers of an app: everything in its profile. The caller makes sure that no
+     * page uses it, and opens none in it before `done(ok)`. That runs once, or never if the engine goes first. The next
+     * start then finishes what is left before any page opens.
      */
     virtual void deleteProfileData(const QString& serviceId, std::function<void(bool)> done) = 0;
 
@@ -65,6 +66,9 @@ public:
     virtual bool isOutdated() const { return false; }
     /** Pages created from now on wait until every page from before is gone, and open in the newer engine. */
     virtual void restart() {}
+
+    /** Screens came, went or changed. For an engine whose pages fill the screen in windows that nobody else makes fit again. */
+    virtual void screensChanged() {}
 
 signals:
     void outdated();

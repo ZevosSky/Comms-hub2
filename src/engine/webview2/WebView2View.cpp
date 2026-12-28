@@ -45,6 +45,7 @@
 #include <QGuiApplication>
 #include <QLabel>
 #include <QScreen>
+#include <QStyleHints>
 #include <QWindow>
 
 #include <algorithm>
@@ -181,7 +182,7 @@ ComPtr<ICoreWebView2ExecuteScriptCompletedHandler> ignoreResult(const CallbackSc
 
 View::View(std::shared_ptr<Runtime> runtime, QString profile, const Service& service, WebViewDelegate& delegate)
     : m_runtime(std::move(runtime)), m_profile(std::move(profile)), m_userAgent(service.userAgent), m_builtIn(service.builtIn),
-      m_delegate(delegate), m_host(new Host(Host::Kind::Embedded))
+      m_delegate(delegate), m_host(new Host(Host::Kind::Embedded)), m_ground(makeGround())
 {
     watch(m_host);
     m_creationTimer.setSingleShot(true);
@@ -193,7 +194,7 @@ View::View(std::shared_ptr<Runtime> runtime, QString profile, const Service& ser
     m_mediaTimer.setInterval(MediaRequestsMs);
     connect(&m_mediaTimer, &QTimer::timeout, this, &View::askMediaRequests);
     connect(&m_downloads, &DownloadList::finished, this,
-            [this](const QString& path, bool ok) { m_delegate.downloadFinished(*this, path, ok); });
+            [this](const QString& path, bool ok, DownloadProblem problem) { m_delegate.downloadFinished(*this, path, ok, problem); });
     connect(m_runtime.get(), &Runtime::environmentReady, this, [this]
     {
         if (m_stage == Stage::Waiting) { createController(); }
@@ -202,6 +203,8 @@ View::View(std::shared_ptr<Runtime> runtime, QString profile, const Service& ser
     {
         if (m_stage == Stage::Waiting) { creationFailed(message); }
     });
+    connect(m_runtime.get(), &Runtime::screensChanged, this, &View::fitFullScreen);
+    connect(QGuiApplication::styleHints(), &QStyleHints::colorSchemeChanged, this, &View::followColourScheme);
     // Later, so that whoever creates the view can connect to it before anything is reported.
     later([this] { start(); });
 }
@@ -300,7 +303,9 @@ void View::onController(HRESULT result, ICoreWebView2Controller* controller)
     m_controller->put_IsVisible(FALSE);
     m_controller->put_ShouldDetectMonitorScaleChanges(FALSE);
     m_controller->put_BoundsMode(COREWEBVIEW2_BOUNDS_MODE_USE_RAW_PIXELS);
+    m_ground->apply();
     subscribe();
+    followColourScheme();
 
     // The first page may load only after Edge has confirmed the script, or its first frames would run without it.
     const auto registered = makeCallback<ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler>(
@@ -341,6 +346,17 @@ bool View::lockDown() const
     ComPtr<ICoreWebView2Profile> profile;
     return SUCCEEDED(m_page->get_Profile(profile.put())) && profile &&
            readText(profile.get(), &ICoreWebView2Profile::get_ProfileName).compare(m_profile, Qt::CaseInsensitive) == 0;
+}
+
+/** Pages that offer a light and a dark look use the one Comms Hub has, which need not be the system's. */
+void View::followColourScheme()
+{
+    ComPtr<ICoreWebView2Profile> profile;
+    if (!m_page || FAILED(m_page->get_Profile(profile.put())) || !profile) { return; }
+    const Qt::ColorScheme scheme = QGuiApplication::styleHints()->colorScheme();
+    profile->put_PreferredColorScheme(scheme == Qt::ColorScheme::Dark    ? COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK
+                                      : scheme == Qt::ColorScheme::Light ? COREWEBVIEW2_PREFERRED_COLOR_SCHEME_LIGHT
+                                                                         : COREWEBVIEW2_PREFERRED_COLOR_SCHEME_AUTO);
 }
 
 void View::subscribe()
@@ -464,6 +480,8 @@ void View::becomeWindow(HeldWindow held)
 void View::openHeldWindow()
 {
     const HeldWindow held = *std::exchange(m_heldWindow, std::nullopt);
+    const QUrl url(readText(held.args.get(), &ICoreWebView2NewWindowRequestedEventArgs::get_Uri));
+    if (url.isEmpty() || url.scheme() == u"about"_s) { m_ground->setEmpty(); }
     // The opener may have gone meanwhile, and its window.open() with it.
     if (held.decision->isOpen() && SUCCEEDED(held.args->put_NewWindow(m_page.get())))
     {
@@ -471,6 +489,24 @@ void View::openHeldWindow()
         return;
     }
     later([this] { m_delegate.closeRequested(*this); });
+}
+
+PageGround* View::makeGround()
+{
+    PageGround::Page page;
+    page.setGround = [this](const QColor& ground, bool)
+    {
+        if (!m_controller) { return; }                      // It is applied again once there is one.
+        const auto part = [](int value) { return static_cast<BYTE>(value); };
+        m_controller->put_DefaultBackgroundColor({ 255, part(ground.red()), part(ground.green()), part(ground.blue()) });
+    };
+    page.ask = [this](const QString& script, std::function<void(int)> answer)
+    {
+        const auto completed = makeCallback<ICoreWebView2ExecuteScriptCompletedHandler>(
+            m_scope, [answer](HRESULT, LPCWSTR json) { answer(json ? QStringView(json).toInt() : 0); });
+        if (!m_page || FAILED(m_page->ExecuteScript(wide(script), completed.get()))) { answer(0); }
+    };
+    return new PageGround(std::move(page), this);
 }
 
 void View::creationFailed(const QString& message)
@@ -503,8 +539,10 @@ void View::watch(Host* host)
     });
     connect(host, &Host::shownChanged, this, [this, host](bool shown)
     {
+        // Hidden without having been hidden itself. The engine keeps the picture of a page that gave way to another one.
+        if (host == m_host && !shown && !host->isHidden()) { m_ground->setWindowGone(); }
         // The app switched to another page or hid its window: full screen must not stay behind.
-        if (host == m_host && !shown) { leaveFullScreen(); }
+        if (host == m_host && !shown && !m_hostSteppedAside) { leaveFullScreen(); }
         if (host == activeHost()) { updateVisibility(); }
     });
     connect(host, &Host::keyboardEntered, this, [this, host](Qt::FocusReason reason)
@@ -531,7 +569,11 @@ void View::attach()
     }
     HWND current = nullptr;
     m_controller->get_ParentWindow(&current);
-    if (current != window) { m_controller->put_ParentWindow(window); }
+    if (current != window)
+    {
+        m_controller->put_ParentWindow(window);
+        m_toldBounds = {};
+    }
     updateBounds();
     updateVisibility();
 }
@@ -540,6 +582,7 @@ void View::park()
 {
     if (!m_controller) { return; }
     m_visible = false;
+    m_ground->setVisible(false);
     m_controller->put_IsVisible(FALSE);
     m_controller->put_ParentWindow(m_runtime->parkingWindow());
 }
@@ -553,8 +596,17 @@ void View::updateBounds()
     {
         m_controller->put_RasterizationScale(scale);
     }
+    // Windows, Qt and the shell each report one change of scale. The page lays itself out anew only for one that is one.
     const QRect area = host->physicalBounds();
+    if (area == std::exchange(m_toldBounds, area)) { return; }
     m_controller->put_Bounds(RECT { 0, 0, area.width(), area.height() });
+}
+
+void View::fitFullScreen()
+{
+    // Qt asks for the size of the screen once. Its window has another screen by now if its own has gone.
+    QWindow* const window = m_fullScreen ? m_fullScreen->windowHandle() : nullptr;
+    if (window && window->screen()) { window->setGeometry(window->screen()->geometry()); }
 }
 
 void View::updateVisibility()
@@ -565,6 +617,7 @@ void View::updateVisibility()
     if (visible == m_visible) { return; }
     m_visible = visible;
     m_controller->put_IsVisible(visible ? TRUE : FALSE);
+    m_ground->setVisible(visible);
     if (visible && host->hasFocus()) { enterPage(Qt::OtherFocusReason); }
 }
 
@@ -625,7 +678,8 @@ void View::onFullScreenChanged()
     auto* const notice = new QLabel(m_fullScreen.get(), Qt::ToolTip | Qt::WindowTransparentForInput);
     notice->setTextFormat(Qt::PlainText);
     notice->setText(u"%1 is now full screen. Press Esc to leave."_s.arg(who));
-    notice->setStyleSheet(u"background: #202124; color: #ffffff; padding: 12px 20px;"_s);
+    notice->setObjectName(u"fullScreenNotice"_s); // For the style sheet of the program.
+    notice->setAttribute(Qt::WA_TranslucentBackground);
     notice->adjustSize();
     const QRect screen = m_fullScreen->geometry();
     notice->move(screen.center().x() - notice->width() / 2, screen.top() + FullScreenNoticeMargin);
@@ -639,6 +693,9 @@ void View::onFullScreenChanged()
         if (!now || now->type() != Qt::Dialog || own->windowHandle()->isAncestorOf(now, QWindow::IncludeTransients)) { return; }
         later([this] { leaveFullScreen(); });
     });
+    m_hostSteppedAside = true;
+    emit fullScreenChanged(true);
+    m_hostSteppedAside = false;
 }
 
 void View::leaveFullScreen()
@@ -657,6 +714,7 @@ void View::closeFullScreen()
     Host* const old = m_fullScreen.release();
     old->disconnect(this);
     attach();
+    emit fullScreenChanged(false);                          // Before that window goes, so that the keyboard stays with this program.
     old->hide();
     old->deleteLater();
     focusPage();
@@ -777,6 +835,7 @@ void View::onNavigationStarting(ICoreWebView2NavigationStartingEventArgs* borrow
     m_navigation = id;
     m_navigationUrl = target;
     m_becameDownload = false;
+    m_isErrorPage = false;
     setLoading(true);
 }
 
@@ -834,8 +893,10 @@ void View::onContentLoading(ICoreWebView2ContentLoadingEventArgs* args)
     m_documentAge.start();
     m_findText.clear();
     m_frames.documentReplaced();
-    if (readFlag(args, &ICoreWebView2ContentLoadingEventArgs::get_IsErrorPage)) { return; }
+    m_isErrorPage = readFlag(args, &ICoreWebView2ContentLoadingEventArgs::get_IsErrorPage);
+    if (m_isErrorPage) { return; }
     m_failedUrl.clear();
+    m_ground->setCommitted();
     const QPointer<View> self(this);
     updateUrl();
     if (self) { emit navigationCommitted(m_url); }
@@ -848,19 +909,22 @@ void View::onNavigationCompleted(ICoreWebView2NavigationCompletedEventArgs* args
     m_appTarget.clear();
     const std::optional<Failure> failure = m_becameDownload ? std::nullopt : failureOf(args);
     if (failure) { m_failedUrl = m_navigationUrl; }
+    else { m_ground->setLoaded(); }
     const QPointer<View> self(this);
     setLoading(false);
     if (self && failure) { emit loadFailed(failure->kind, failure->message); }
 }
 
-std::optional<View::Failure> View::failureOf(ICoreWebView2NavigationCompletedEventArgs* args)
+std::optional<View::Failure> View::failureOf(ICoreWebView2NavigationCompletedEventArgs* args) const
 {
     if (readFlag(args, &ICoreWebView2NavigationCompletedEventArgs::get_IsSuccess)) { return std::nullopt; }
-    // The server answered, if only with its own error page. That page is on screen, so nothing failed to load.
+    // The server answered, if only with its own error page. That page is on screen, so nothing failed to load. Without one it
+    // sent only the number.
     const auto details = queryAs<ICoreWebView2NavigationCompletedEventArgs2>(args);
     const int http = readValue(details.get(), &ICoreWebView2NavigationCompletedEventArgs2::get_HttpStatusCode, 0);
     const auto status = readValue(args, &ICoreWebView2NavigationCompletedEventArgs::get_WebErrorStatus,
                                   COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN);
+    if (http >= 400 && m_isErrorPage) { return Failure { LoadFailure::Other, u"The site answered with error %1 and nothing else."_s.arg(http) }; }
     if (http >= 400 || (http > 0 && status == COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN)) { return std::nullopt; }
     switch (status)
     {
@@ -895,9 +959,9 @@ std::optional<View::Failure> View::failureOf(ICoreWebView2NavigationCompletedEve
     case COREWEBVIEW2_WEB_ERROR_STATUS_VALID_AUTHENTICATION_CREDENTIALS_REQUIRED:
         return Failure { LoadFailure::Other, u"The site asks for a browser password, which Comms Hub does not send."_s };
     case COREWEBVIEW2_WEB_ERROR_STATUS_REDIRECT_FAILED:
-        return Failure { LoadFailure::Other, u"The site redirected too often."_s };
-    default:
-        return Failure { LoadFailure::Other, u"The page could not be loaded."_s };
+        return Failure { LoadFailure::Redirects, u"The site redirected too often."_s };
+    default: // Edge has no name for it. What is left is nearly always a connection that broke off.
+        return Failure { LoadFailure::Network, u"The page could not be loaded."_s };
     }
 }
 
@@ -1240,6 +1304,16 @@ void View::find(const QString& text, bool forward)
     m_findText = wanted;
     const auto started = makeCallback<ICoreWebView2FindStartCompletedHandler>(m_scope, [this](HRESULT) { onFindChanged(); });
     m_find->Start(options.get(), started.get());
+}
+
+void View::pressFind()
+{
+    if (m_stage != Stage::Ready) { return; }
+    // Not a key of the keyboard, so it does not come by onKey().
+    constexpr LPCWSTR Down = L"{\"type\":\"rawKeyDown\",\"modifiers\":2,\"windowsVirtualKeyCode\":70,\"code\":\"KeyF\",\"key\":\"f\"}";
+    constexpr LPCWSTR Up = L"{\"type\":\"keyUp\",\"modifiers\":2,\"windowsVirtualKeyCode\":70,\"code\":\"KeyF\",\"key\":\"f\"}";
+    m_page->CallDevToolsProtocolMethod(L"Input.dispatchKeyEvent", Down, nullptr);
+    m_page->CallDevToolsProtocolMethod(L"Input.dispatchKeyEvent", Up, nullptr);
 }
 
 void View::onFindChanged()

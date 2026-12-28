@@ -1,6 +1,9 @@
 name: Build
 
 # Builds, tests and packs the app. Artifacts only: it never publishes a release.
+# No job has a secret or may write to the repository. Every action is pinned to a commit. The WebView2 SDK and the tool that
+# fetches Qt for Windows are checked against a hash. Qt for Windows, NSIS and micromamba are fixed by their version only, and what
+# comes from conda-forge, Ubuntu and Microsoft's own WebView2 installer is what they offer on that day.
 on:
   push:
     branches: [main]
@@ -16,41 +19,65 @@ concurrency:
 
 env:
   WEBVIEW2_SDK: 1.0.4443.33
-  QT_WINDOWS: 6.10.1
+  WEBVIEW2_SDK_SHA256: a570cb0767db31c525040c4f889aa32cedbd71ff92d5fc2e0e98b85f9530d44b
+  QT_WINDOWS: 6.11.2 # The one the Windows package is built and shipped with. Named here only.
 
 jobs:
   windows:
     name: Windows (WebView2)
-    runs-on: windows-latest
-    timeout-minutes: 40
+    runs-on: windows-2025
+    timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
-      - uses: ilammy/msvc-dev-cmd@v1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Compiler
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs) { throw "No Visual C++ on this machine" }
+          cmd /c "call `"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul && set" | ForEach-Object {
+            $name, $value = $_ -split '=', 2
+            if ([Environment]::GetEnvironmentVariable($name) -cne $value) { "$name=$value" >> $env:GITHUB_ENV }
+          }
       - name: Get Qt and the WebView2 SDK
         shell: bash
+        timeout-minutes: 15
         run: |
-          pip install aqtinstall
+          pip install --disable-pip-version-check --require-hashes --only-binary=:all: -r packaging/windows/aqtinstall.txt
+          # Never another version instead: what is tested has to be what is shipped.
+          offered=$(python -m aqt list-qt windows desktop --arch "$QT_WINDOWS" 2>&1) || true
+          if ! grep -qw win64_msvc2022_64 <<< "$offered"; then
+            echo "$offered"
+            echo "::error file=.github/workflows/build.yml,title=No Qt $QT_WINDOWS::aqt finds no Qt $QT_WINDOWS for Visual C++ 2022. Its answer is above. Either Qt's server did not answer, or aqt does not know this version: then renew packaging/windows/aqtinstall.txt or change QT_WINDOWS."
+            exit 1
+          fi
           python -m aqt install-qt windows desktop "$QT_WINDOWS" win64_msvc2022_64 -m qtimageformats -O "$RUNNER_TEMP/qt"
-          curl -fsSLo sdk.nupkg "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/$WEBVIEW2_SDK/microsoft.web.webview2.$WEBVIEW2_SDK.nupkg"
+          curl -fsSL --retry 3 -o sdk.nupkg "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/$WEBVIEW2_SDK/microsoft.web.webview2.$WEBVIEW2_SDK.nupkg"
+          echo "$WEBVIEW2_SDK_SHA256 *sdk.nupkg" | sha256sum -c -
           7z x -y -o"$RUNNER_TEMP/webview2" sdk.nupkg > /dev/null
       - name: Build
         shell: pwsh
+        timeout-minutes: 20
         run: |
+          $PSNativeCommandUseErrorActionPreference = $true
           $qt = "$env:RUNNER_TEMP/qt/$env:QT_WINDOWS/msvc2022_64"
-          cmake -G Ninja -S . -B build -DCMAKE_BUILD_TYPE=Release -DCOMMSHUB_WERROR=ON "-DCMAKE_PREFIX_PATH=$qt" "-DCOMMSHUB_WEBVIEW2_SDK=$env:RUNNER_TEMP/webview2"
-          cmake --build build -- -k 0 # Goes on after an error, so that one run shows all of them.
-          "$qt/bin" | Out-File -Append $env:GITHUB_PATH
+          cmake -G Ninja -S . -B build -DCMAKE_CXX_COMPILER=cl -DCMAKE_BUILD_TYPE=Release -DCOMMSHUB_WERROR=ON "-DCMAKE_PREFIX_PATH=$qt" "-DCOMMSHUB_WEBVIEW2_SDK=$env:RUNNER_TEMP/webview2"
+          cmake --build build --target all desktop-test -- -k 0 # Goes on after an error, so that one run shows all of them.
+          "$qt/bin" >> $env:GITHUB_PATH
       - name: The program carries our manifest
         shell: pwsh
         run: |
           mt.exe -nologo "-inputresource:build\comms-hub.exe;#1" -out:manifest.xml
           if (-not (Select-String -Quiet PerMonitorV2 manifest.xml)) { throw "Not our manifest" }
       - name: Unit tests
-        run: ctest --test-dir build --output-on-failure --timeout 120 -E "^tst_engine_"
+        timeout-minutes: 15
+        run: ctest --test-dir build --output-on-failure --timeout 240 -E "^tst_engine_views"
       # Under ctest the test programs print nothing here, so those that failed run again and write a file each.
       - name: What failed
         if: failure()
         shell: pwsh
+        timeout-minutes: 8
         run: |
           $env:QT_QPA_PLATFORM = "offscreen"
           foreach ($line in Get-Content build/Testing/Temporary/LastTestsFailed.log) {
@@ -64,64 +91,107 @@ jobs:
       - name: Stage and pack
         if: ${{ !cancelled() }}
         shell: pwsh
+        timeout-minutes: 10
         run: |
+          $PSNativeCommandUseErrorActionPreference = $true # Each line has to work, not only the last one.
           $qt = "$env:RUNNER_TEMP/qt/$env:QT_WINDOWS/msvc2022_64"
           $crt = Get-ChildItem "$env:VCToolsRedistDir/x64" -Directory -Filter "Microsoft.VC*.CRT" | Select-Object -First 1
           python packaging/windows/stage.py build/comms-hub.exe $qt "$env:RUNNER_TEMP/webview2" stage uninstall-files.nsh $crt.FullName
-          choco install nsis -y --no-progress | Out-Null
-          & "${env:ProgramFiles(x86)}/NSIS/makensis.exe" /V2 /DVERSION=2.0.0 "/DSTAGE=$pwd\stage" "/DFILELIST=$pwd\uninstall-files.nsh" "/DOUT=$pwd\Comms-Hub-Native-Setup.exe" packaging/windows/installer.nsi
+          $nsis = "${env:ProgramFiles(x86)}/NSIS/makensis.exe"
+          if (-not (Test-Path $nsis)) { choco install nsis.install --version 3.11.0 -y --no-progress }
+          & $nsis /V2 /DVERSION=2.0.0 "/DSTAGE=$pwd\stage" "/DFILELIST=$pwd\uninstall-files.nsh" "/DOUT=$pwd\Comms-Hub-Native-Setup.exe" packaging/windows/installer.nsi
           Compress-Archive stage/* Comms-Hub-Native-windows-x64.zip
+      - name: WebView2 runtime
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        timeout-minutes: 7
+        run: packaging/windows/webview2-runtime.ps1
       # The only place where the WebView2 half runs for real: pages, isolation, sleep and wake, no process left behind.
-      # Twice: built as the README says, and packed.
+      # Twice: built as the README says, and packed. Start-Process -Wait would also wait for every process that the program
+      # leaves behind, which is the very mistake to be found: hence a limit of our own.
       - name: Self-test with the real WebView2 runtime
         if: ${{ !cancelled() }}
         shell: pwsh
+        timeout-minutes: 15
         run: |
           windeployqt --release build/comms-hub.exe | Out-Null
           $failed = 0
-          # Pictures of the desktop, because a box that Edge puts up stops a page without a word in any log.
-          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-          $area = [System.Windows.Forms.SystemInformation]::VirtualScreen
-          New-Item -ItemType Directory -Force screens | Out-Null
           foreach ($folder in "build", "stage") {
-            $p = Start-Process "$folder/comms-hub.exe" --self-test -PassThru -RedirectStandardOutput self-test.txt
+            $p = Start-Process "$folder/comms-hub.exe" --self-test -PassThru -RedirectStandardOutput "self-test-$folder.txt"
             $null = $p.Handle # Without this the exit code stays empty.
-            for ($shot = 0; -not $p.WaitForExit(1500) -and $shot -lt 80; ++$shot) {
-              try {
-                $picture = New-Object System.Drawing.Bitmap $area.Width, $area.Height
-                $canvas = [System.Drawing.Graphics]::FromImage($picture)
-                $canvas.CopyFromScreen($area.Location, [System.Drawing.Point]::Empty, $area.Size)
-                $picture.Save("$pwd/screens/$folder-$("{0:d3}" -f $shot).png")
-                $canvas.Dispose(); $picture.Dispose()
-              } catch { "No picture: $_" }
-            }
-            if (-not $p.HasExited) { $p.Kill($true); $p.WaitForExit() }
-            Get-Content self-test.txt
-            if ($p.ExitCode -ne 0) { $failed = 1 }
+            $ended = $p.WaitForExit(360000)
+            if (-not $ended) { $p.Kill($true) }
+            Get-Content "self-test-$folder.txt"
+            if (-not $ended -or $p.ExitCode -ne 0) { "$folder failed, " + $(if ($ended) { "code $($p.ExitCode)" } else { "not done after 6 minutes" }); $failed = 1 }
           }
           exit $failed
-      - uses: actions/upload-artifact@v4
-        if: failure()
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
         with:
-          name: windows-self-test-screens
-          path: screens
-          retention-days: 7
-      - uses: actions/upload-artifact@v4
+          name: windows-logs
+          path: |
+            self-test-*.txt
+            build/Testing/Temporary/LastTest.log
+          retention-days: 14
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: comms-hub-native-windows
+          if-no-files-found: error
           path: |
             Comms-Hub-Native-Setup.exe
             Comms-Hub-Native-windows-x64.zip
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-test
+          if-no-files-found: error
+          path: build/desktop-test.exe
+          retention-days: 5
+
+  # The packed program on a desktop, driven as a user would: resolutions, scales, snap, tray, Explorer, windows of others on
+  # top, a full-screen window, and what it leaves behind. A job of its own, so that the installer is there in any case.
+  windows-desktop:
+    name: Windows desktop (one screen)
+    needs: windows
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: '{comms-hub-native-windows,desktop-test}'
+          path: got
+      - name: WebView2 runtime
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        timeout-minutes: 7
+        run: packaging/windows/webview2-runtime.ps1
+      - name: Desktop test
+        shell: pwsh
+        timeout-minutes: 25
+        run: |
+          Expand-Archive got/comms-hub-native-windows/Comms-Hub-Native-windows-x64.zip app
+          got/desktop-test/desktop-test.exe app/comms-hub.exe pictures --yes --screen 1920x1080
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: windows-desktop-pictures
+          path: pictures
+          retention-days: 14
 
   linux:
     name: Linux (bundled Qt WebEngine)
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
-      - uses: mamba-org/setup-micromamba@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: mamba-org/setup-micromamba@f457c30a868e4760d3a6fcea5f25dc655b8edf39 # v3.2.1
         with:
           init-shell: none
+          micromamba-version: 2.10.0-1
       - name: Desktop libraries
         run: |
           sudo apt-get update
@@ -160,7 +230,7 @@ jobs:
           portable/apparmor-profile.sh comms-hub-portable portable/bin/comms-hub portable/libexec/QtWebEngineProcess | sudo tee /etc/apparmor.d/comms-hub-portable
           sudo apparmor_parser -r /etc/apparmor.d/comms-hub-portable
           dbus-run-session -- xvfb-run -a portable/bin/comms-hub --self-test
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: comms-hub-native-linux
           path: |
@@ -175,27 +245,31 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Tools and Qt
         run: |
           sudo apt-get update
-          sudo apt-get install --no-install-recommends -y cmake ninja-build g++ dpkg-dev qt6-base-dev qt6-svg-dev qt6-webengine-dev \
-            qt6-qpa-plugins qt6-svg-plugins qt6-image-formats-plugins xvfb xauth dbus-x11 openbox
+          sudo apt-get install --no-install-recommends -y cmake ninja-build g++ dpkg-dev libxcb1-dev qt6-base-dev qt6-base-private-dev \
+            qt6-svg-dev qt6-webengine-dev qt6-qpa-plugins qt6-svg-plugins qt6-image-formats-plugins xvfb xauth dbus-x11 openbox
       - name: Tests, with the real engine
         run: |
           cmake -G Ninja -S . -B build -DCMAKE_BUILD_TYPE=Release -DCOMMSHUB_WERROR=ON
           ninja -C build
-          packaging/linux/apparmor-profile.sh comms-hub-build build/comms-hub build/tst_engine_views | sudo tee /etc/apparmor.d/comms-hub-build
+          packaging/linux/apparmor-profile.sh comms-hub-build build/comms-hub build/tst_engine_views build/tst_app_mail | sudo tee /etc/apparmor.d/comms-hub-build
           sudo apparmor_parser -r /etc/apparmor.d/comms-hub-build
           dbus-run-session -- xvfb-run -a -s "-screen 0 1920x1080x24" bash -c 'openbox & ctest --test-dir build --output-on-failure'
           dbus-run-session -- xvfb-run -a build/comms-hub --self-test
       - name: Build the package
-        run: packaging/linux/build-deb-system.sh "$PWD/out"
+        run: |
+          packaging/linux/build-deb-system.sh "$PWD/out"
+          ls out/comms-hub-native-dock-wayland_*.deb # Without its headers the script goes on without it.
       - name: Self-test of the installed package
         run: |
           sudo apt-get install --no-install-recommends -y ./out/*.deb
           dbus-run-session -- xvfb-run -a comms-hub --self-test
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: comms-hub-native-ubuntu-26.04
           path: out/*.deb

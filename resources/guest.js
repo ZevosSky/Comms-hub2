@@ -1,6 +1,6 @@
 /**
  * @file guest.js
- * @brief Runs first in every frame of every page, in both engines. Remembers which editors the user typed in and which
+ * @brief Runs first in every frame of every page, in both engines. Remembers which editors the user wrote in and which
  *        camera, microphone and screen tracks and which calls are live, so the memory saver never drops unsent text, a
  *        call or a stream someone is watching.
  *
@@ -89,7 +89,8 @@
         searchLabel.test(element.getAttribute("aria-label") ?? "") ||
         searchLabel.test(element.getAttribute("placeholder") ?? "");
     const hasContent = (element) => {
-        if (!element.isConnected) { return false; }
+        // The editor of a frame that was taken away, as after sending, stays in its own document, but nobody can get back to it.
+        if (!element.isConnected || !element.ownerDocument.defaultView) { return false; }
         const text = isTextField(element) ? element.value : element.textContent;
         // Empty rich-text editors keep zero-width characters to hold the caret.
         return String(text ?? "").replace(/[\u200B-\u200D\u2060\uFEFF]/g, "").trim() !== "";
@@ -103,6 +104,18 @@
             const editor = editorFor(event);
             if (editor && !isSearch(editor)) { edited.add(editor); }
         } catch {}
+    };
+    const onKey = (event) => {
+        try {
+            const isShortcut = (event.ctrlKey || event.metaKey) && !event.altKey; // AltGr, which writes, is Ctrl and Alt in one.
+            if (event.key.length === 1 && !isShortcut) { onEdit(event); }
+        } catch {}
+    };
+    // "input" is the browser's word that it has changed the text. Many mail editors stop it before that and write by
+    // themselves, so what the user does counts as well. Whether there is any text is looked at when the page is asked.
+    const watchEditors = (view) => {
+        for (const type of ["beforeinput", "input", "change", "paste", "drop"]) { listen(view, type, onEdit); }
+        listen(view, "keydown", onKey);
     };
 
     // --- Same-origin child frames -----------------------------------------------------------------------------------
@@ -120,8 +133,7 @@
         const view = inner?.defaultView;
         if (!view) { return; }
         // Repeated on purpose: document.open() removes the listeners, and adding a present one does nothing.
-        listen(view, "input", onEdit);
-        listen(view, "change", onEdit);
+        watchEditors(view);
         listen(view, "blur", onFocusMoved);
         listen(inner, "load", onFrameLoaded);
         let left = maxFramesPerDocument;
@@ -145,8 +157,7 @@
     }
 
     const attach = () => {
-        listen(window, "input", onEdit);
-        listen(window, "change", onEdit);
+        watchEditors(window);
         listen(window, "blur", onFocusMoved);
         listen(document, "load", onFrameLoaded);
         rewritten.observe(document, { childList: true });

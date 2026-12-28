@@ -7,7 +7,9 @@
 #include "core/Types.h"
 
 #include <QList>
+#include <QPoint>
 #include <QRect>
+#include <QRegion>
 #include <QSize>
 
 namespace hub::geometry
@@ -15,21 +17,55 @@ namespace hub::geometry
 
 inline constexpr QSize MainMinimum { 800, 560 };
 inline constexpr QSize MainDefault { 1440, 960 };
-/** Kept free above the main window's page area. Windows needs 31 at every scale, and other title bars are about as high. */
+/** Room for a title bar of the system above the main window. Windows needs 31 at every scale, others are about as high. */
 inline constexpr int TitleBar = 31;
 inline constexpr QSize PopupMinimum { 360, 320 };
 inline constexpr QSize PopupDefault { 1000, 760 };
-inline constexpr int DockWidth = 72;
+/** The usual width of the strip of apps. The theme's own is passed in where it matters. */
+inline constexpr int DockWidth = 56;
 
-QSize clampBubble(QSize wanted, const QRect& workArea);
-QRect dockBounds(const QRect& workArea, DockCorner corner, int height);
+bool onRight(DockCorner corner);
+bool onTop(DockCorner corner);
+/** The corner that is nearest to a point: where a dragged dock would land. */
+DockCorner cornerAt(const QPoint& point, const QRect& screen);
+/** Which of the screens is meant, or -1. The same monitor at another connector is still the same screen, another monitor at
+ *  the same connector is not. Of two equal monitors it is the one at the same connector. */
+int findScreen(const ScreenId& wanted, const QList<ScreenId>& screens);
+
+QSize clampBubble(QSize wanted, const QRect& workArea, int dockWidth = DockWidth);
+QRect dockBounds(const QRect& workArea, DockCorner corner, int height, int width = DockWidth);
 QRect bubbleBounds(const QRect& workArea, const QRect& dock, DockCorner corner, QSize wanted);
 /** The 18 x 112 handle shown while the dock is collapsed, centred on where a dock of `dockHeight` stands. */
 QRect triggerBounds(const QRect& workArea, DockCorner corner, int dockHeight);
-/** Saved bounds if they mostly lie on a current screen, fitted inside it; else the default, centred on `primary`.
- *  Bounds are those of the page area, as QWidget::setGeometry() takes them. The title bar above it fits on the screen too. */
-QRect restoreMain(const std::optional<WindowPlacement>& saved, const QList<QRect>& workAreas, const QRect& primary);
+/** Where the main window belongs: the saved place if a window can have it at all, else the usual size in the middle of the first
+ *  screen. The saved one may lie on a screen that is not there: Home sees to that. Bounds are those of the area inside the
+ *  frame. `titleBar` is what the system draws above that, 0 when the window draws its own. */
+WindowPlacement mainPlace(const std::optional<WindowPlacement>& saved, const QList<QRect>& workAreas, int titleBar = TitleBar);
 /** (0, 0) means the page asked for a size but no place: the window is centred. A side of 0 or less was not asked for. */
 QRect clampPopup(const std::optional<QRect>& wanted, const QRect& workArea);
+/** What is free of a work area on the wider side of something that stands at its edge, or all of it when that is elsewhere. */
+QRect beside(const QRect& workArea, const QRect& taken);
+/** Where a window of its own above `over` stands: in the middle, a little below the top, and wholly on the screen if it fits. */
+QPoint sheetPosition(const QSize& size, const QRect& over, const QRect& workArea);
+
+struct RoundCorners
+{
+    bool topLeft = true;
+    bool topRight = true;
+    bool bottomLeft = true;
+    bool bottomRight = true;
+};
+
+/** The open dock and its bubble are two windows and look like one: a corner is round only where it stands free. */
+struct DockCorners
+{
+    RoundCorners strip;
+    RoundCorners bubble;
+};
+DockCorners dockCorners(const QRect& strip, const QRect& bubble, DockCorner corner, int radius);
+
+/** A window's mask with round corners. `partly`: with the pixels that are covered only in part, for a window that draws
+ *  them half see-through itself. */
+QRegion roundRegion(const QSize& size, int radius, const RoundCorners& corners = {}, bool partly = false);
 
 } // namespace hub::geometry

@@ -6,13 +6,16 @@
 
 #include "core/RateLimiter.h"
 #include "engine/WebView.h"
+#include "engine/common/PageGround.h"
 #include "engine/qtwebengine/GuestQuery.h"
 
 #include <QElapsedTimer>
 #include <QList>
+#include <QWebEngineFrame>
 #include <QWebEnginePermission>
 
 #include <memory>
+#include <optional>
 
 class QAuthenticator;
 class QWebEngineCertificateError;
@@ -20,6 +23,7 @@ class QWebEngineDesktopMediaRequest;
 class QWebEngineFullScreenRequest;
 class QWebEngineLoadingInfo;
 class QWebEngineNewWindowRequest;
+class QWebEngineWebAuthUxRequest;
 
 namespace hub
 {
@@ -47,8 +51,10 @@ public:
     bool isAudible() const override;
     void setZoom(double factor) override;
     void find(const QString& text, bool forward) override;
+    void pressFind() override;
     void openDevTools() override;
     void focusPage() override;
+    void leaveFullScreen() override;
     void forgetPermissions() override;
     void setBackground(bool background) override;
     void queryGuestState(bool askUnload, int timeoutMs, std::function<void(GuestState)> callback) override;
@@ -59,15 +65,22 @@ private:
     template <typename Signal, typename Handler>
     void onPage(Signal signal, Handler handler);
     void connectPage();
+    PageGround* makeGround();
 
     void handleLoading(const QWebEngineLoadingInfo& info);
     void commit();
+    void commitAfterRefusal();
+    void checkErrorPage(int status);
+    void fail(LoadFailure kind, const QString& message);
     void handleZoom(double factor);
     void handleNewWindow(QWebEngineNewWindowRequest& request);
     bool adopt(QWebEngineNewWindowRequest& request);
     void handleCertificateError(QWebEngineCertificateError error);
     void handleSignIn(const QUrl& url, QAuthenticator& answer, const QString& proxyHost);
     void handleFullScreen(QWebEngineFullScreenRequest request);
+    void handlePrint(const std::optional<QWebEngineFrame>& frame = {});
+    void handleSecurityKey(QWebEngineWebAuthUxRequest& request);
+    void handleClose();
     void handlePermission(const QWebEnginePermission& permission);
     void answerCapture(const QWebEnginePermission& permission, bool allow, bool isRule);
     void setHandingOver(bool now);
@@ -79,17 +92,22 @@ private:
     WebViewDelegate& m_delegate;
     std::unique_ptr<LivePage> m_live;
     std::unique_ptr<QObject> m_async; ///< Context and parent of everything that calls back later. The first to go.
+    PageGround* m_ground;             ///< A child of m_async.
     std::shared_ptr<GuestQuery::Backlog> m_backlog = std::make_shared<GuestQuery::Backlog>();
     RateLimiter m_signIns { 3, 60000 };
     RateLimiter m_screenShares { 5, 60000 };
+    RateLimiter m_prints { 3, 60000 };
+    RateLimiter m_securityKeys { 5, 60000 };
     QElapsedTimer m_clock;
     QList<QWebEnginePermission> m_captures;    ///< Camera and microphone: what the engine now allows without a question.
     QList<QWebEnginePermission> m_capturesOnce; ///< The same, but only as long as this document is shown.
     double m_zoom = 1.0;
     int m_document = 0;          ///< Counts main-frame documents, to recognise answers that come too late.
     bool m_loading = false;
+    bool m_failed = false;       ///< The last load, as loadFailed() has told.
     bool m_commitPending = false;
     bool m_certificateRefused = false;
+    bool m_closeAfterPrint = false;
     bool m_handingOver = false; ///< The engine is being given the screen or window the user has just picked.
 };
 

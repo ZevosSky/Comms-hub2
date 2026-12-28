@@ -45,6 +45,8 @@ constexpr int LateWritesMs = 500;
  */
 constexpr int LeavingMs = 100;
 constexpr int TrimMs = 3000;
+/** At the end of the program: how long a print that is under way may take. */
+constexpr int LastPrintMs = 10000;
 
 /** The folder of a service. Its id comes from a file the user can edit, so anything unusual is replaced by a hash. */
 QString folderName(const QString& id)
@@ -57,6 +59,15 @@ QString folderName(const QString& id)
 bool makePrivateFolder(const QString& path)
 {
     return QDir().mkpath(path) && QFile::setPermissions(path, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+}
+
+/** What bears the mark is deleted at the next start, if not before. */
+void markForDeletion(const QString& path)
+{
+    const QDir folder(path);
+    if (!folder.exists()) { return; }
+    QFile mark(folder.filePath(DeleteMark));
+    if (!mark.open(QIODevice::WriteOnly)) { qWarning("Comms Hub could not mark a profile for deletion."); }
 }
 
 /** For the worker thread. Chromium's own threads may write a last file just then, so once is not always enough. */
@@ -109,12 +120,30 @@ QtWebEngineEngine::QtWebEngineEngine(const QString& profileRoot, const QString& 
 
 QtWebEngineEngine::~QtWebEngineEngine()
 {
+    waitForPages();
+    m_quitting.release();
+    m_disk.waitForDone();
+    // Now and then Chromium writes the index of a cache long after its profile has gone. The next start takes it away.
+    for (const QString& id : std::as_const(m_removed)) { markForDeletion(m_root + u'/' + folderName(id)); }
+}
+
+void QtWebEngineEngine::waitForPages()
+{
     const bool inUse = std::ranges::any_of(m_slots, [](const auto& entry) { return entry.second.leaving > 0 || entry.second.host.use_count() > 1; });
     if (!inUse) { return; }
     // The last pages went a moment ago, see LivePage::end(). They end in here, and LeavingMs holds for their profiles too.
     QEventLoop loop;
     QTimer::singleShot(LeavingMs, &loop, &QEventLoop::quit);
     loop.exec(QEventLoop::ExcludeUserInputEvents | QEventLoop::ExcludeSocketNotifiers);
+
+    // Who prints and quits still wants the paper.
+    const auto isPrinting = [this] { return std::ranges::any_of(m_slots, [](const auto& entry) { return entry.second.host && entry.second.host->isPrinting(); }); };
+    if (!isPrinting()) { return; }
+    QTimer check;
+    connect(&check, &QTimer::timeout, &loop, [&] { if (!isPrinting()) { QTimer::singleShot(LeavingMs, &loop, &QEventLoop::quit); } });
+    check.start(LeavingMs);
+    QTimer::singleShot(LastPrintMs, &loop, &QEventLoop::quit);
+    loop.exec(QEventLoop::ExcludeUserInputEvents);
 }
 
 QString QtWebEngineEngine::description() const
@@ -142,6 +171,7 @@ std::shared_ptr<ProfileHost> QtWebEngineEngine::hostFor(const QString& id)
     slot.host = ProfileHost::open(folderName(id), folder, m_guestScript, !m_seen.contains(id));
     if (!slot.host) { m_slots.erase(id); return nullptr; }
     m_seen.insert(id);
+    m_removed.remove(id);
     connect(slot.host.get(), &QObject::destroyed, this, [this, id] { hostGone(id); }, Qt::QueuedConnection);
     connect(slot.host.get(), &ProfileHost::downloadsFinished, this, [this, id] { letGo(id); }, Qt::QueuedConnection);
     connect(slot.host.get(), &ProfileHost::pageGone, this, [this, id] { pageGone(id); });
@@ -200,11 +230,7 @@ void QtWebEngineEngine::deleteProfileData(const QString& serviceId, std::functio
     const QString profile = profileOf(serviceId);
     m_removals[profile].push_back(std::move(done));
     // Pages and the profile have to go first, and the program may end before they have.
-    if (const QDir folder(m_root + u'/' + folderName(profile)); folder.exists())
-    {
-        QFile mark(folder.filePath(DeleteMark));
-        if (!mark.open(QIODevice::WriteOnly)) { qWarning("Comms Hub could not mark a profile for deletion."); }
-    }
+    markForDeletion(m_root + u'/' + folderName(profile));
     const auto it = m_slots.find(profile);
     if (it == m_slots.end())
     {
@@ -227,14 +253,15 @@ void QtWebEngineEngine::removeFolder(const QString& id)
     const bool moved = !nothingThere && makePrivateFolder(trash) && QDir().rename(folder, grave);
 
     m_seen.remove(id);
+    m_removed.insert(id);
     auto waiting = m_removals.extract(id);
     waiting.key() = grave;
     m_removing.insert(std::move(waiting));
     m_disk.start([this, id, folder, grave, nothingThere, moved]
     {
         const bool ok = nothingThere || removeCompletely(moved ? grave : folder);
-        if (!nothingThere) { QThread::msleep(LateWritesMs); }
         // `this` is alive: its destructor waits for this job, and then drops the queued call.
+        if (!nothingThere && m_quitting.tryAcquire(1, LateWritesMs)) { m_quitting.release(); }
         QMetaObject::invokeMethod(this, [this, id, grave, ok] { folderRemoved(id, grave, ok); }, Qt::QueuedConnection);
     });
 }

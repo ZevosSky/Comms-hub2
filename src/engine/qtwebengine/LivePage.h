@@ -8,16 +8,18 @@
 #include "engine/WebView.h"
 
 #include <QElapsedTimer>
-#include <QMessageBox>
 #include <QObject>
 #include <QPointer>
 #include <QString>
+#include <QTimer>
 #include <QUrl>
+#include <QWebEngineFrame>
 #include <QWebEnginePage>
 #include <QWebEngineView>
 #include <QWidget>
 
 #include <memory>
+#include <optional>
 
 namespace hub
 {
@@ -25,6 +27,7 @@ namespace hub
 class DevToolsWindow;
 class FullScreenWindow;
 class LivePage;
+class PrintJob;
 class ProfileHost;
 
 /** The page. Holds the rules that apply whether or not anyone still listens to it. */
@@ -37,8 +40,16 @@ public:
 
     /** The address the main frame is on its way to, or else the one it shows. */
     QUrl destination() const { return m_destination.isEmpty() ? url() : m_destination; }
+    /** The main frame wanted to go somewhere last and was not allowed to, so no new document comes of it. */
+    bool wasRefused() const { return m_wasRefused; }
+    /** Still loading, but already the page on screen. */
+    bool hasArrived() const { return !m_destination.isEmpty() && m_destination == url(); }
+    /** Another document is on its way. What the user does until it is there is not meant for it. */
+    bool isLeaving() const { return m_isLeaving; }
+    /** The document came of a link or an address, so that a reload sends no form. */
+    bool isRepeatable() const { return m_isRepeatable; }
     /** A new document replaced the old one: message boxes may appear again, within the limit. */
-    void documentChanged() { m_messagesMuted = false; }
+    void documentChanged();
     /** The first navigation of a popup goes where window.open() said, and the app has already agreed to that. */
     void expectFirst(const QUrl& url) { m_expected = url; }
     /** Ends the site and keeps only this object, for a queued call of the engine's that still uses it. */
@@ -59,13 +70,16 @@ private:
     bool mayShowMessage();
     bool isOwnOrigin(const QUrl& origin) const;
     QString speaker(const QUrl& origin) const;
-    bool showMessage(const QString& heading, const QString& message, QMessageBox::StandardButtons buttons);
 
     LivePage& m_live;
     QUrl m_destination;
     QUrl m_expected;
     RateLimiter m_messages { 4, 30000 };
     QElapsedTimer m_clock;
+    bool m_wasRefused = false;
+    bool m_isLeaving = false;
+    bool m_isRepeatable = false;
+    bool m_nextIsRepeatable = false; ///< For the document that is on its way.
     bool m_messagesMuted = false;
     bool m_isEmpty = false;
 };
@@ -80,6 +94,10 @@ public:
 
     /** For engines that do not tell whether a click started a navigation. The browser's own rule for windows is the same. */
     bool wasJustUsed() const;
+    bool wasUsedWithin(int ms) const;
+    bool takePress(); ///< Whether there was a press just now that has not been taken yet: one is good for one print box.
+    void pressFind();
+    void stopCopying(); ///< The page has lost its right to write to the clipboard.
 
 protected:
     void childEvent(QChildEvent* event) override;
@@ -87,8 +105,14 @@ protected:
     void contextMenuEvent(QContextMenuEvent* event) override;
 
 private:
+    void noteInput(const QEvent& event);
+    void allowCopying(bool allow);
+
     LivePage& m_live;
     QElapsedTimer m_lastInput;
+    bool m_isPressed = false;   ///< See takePress().
+    bool m_forPageOnly = false; ///< A key on its way that the app has already had.
+    QTimer m_copying; ///< Runs while the page may write to the clipboard.
 };
 
 class LivePage final : public QObject
@@ -128,17 +152,33 @@ public:
     /** What the app puts in its layout. Full screen moves the view out of it, so the app never notices. */
     QWidget& container() const { return *m_container; }
 
+    /**
+     * Somebody has this app in front of them. Not the same as a page that can be seen: until its first document has come,
+     * and with it perhaps a request to sign in, the app keeps the page hidden behind words.
+     */
+    bool isOnScreen() const;
+
     QUrl currentUrl() const { return m_page->url(); }
     bool isPage(const QWebEnginePage* page) const { return page == m_page.get(); }
 
     /** `origin`: who asked for it, which can be a frame of another site. */
     void setFullScreen(bool on, const QUrl& origin = {});
+    void leaveFullScreen();                                ///< Tells the page as well.
     bool isFullScreen() const { return m_fullScreen != nullptr; }
     void openDevTools();
+    void print(const std::optional<QWebEngineFrame>& frame = {}); ///< Null: the whole page.
+    bool isPrinting() const { return m_print != nullptr; }
+    bool isNeededForPrint() const; ///< Another document would be printed, or none.
 
-    void noteCommit() { m_committed = true; }
+    void noteLeaving(); ///< Another document is on its way.
+    void noteCommit();
+    /** A page may want to go on while it is being printed, as if print() had waited. It goes when that is over. */
+    void goAfterPrint(const QUrl& url) { m_afterPrint = url; }
     /** A window that only ever started a download shows nothing: asks the app to close it. */
     void downloadStarted();
+
+signals:
+    void printed(); ///< The print is over, or it was cancelled.
 
 private:
     static void end(std::unique_ptr<LivePage> page);
@@ -150,6 +190,9 @@ private:
     std::unique_ptr<PageView> m_view;
     std::unique_ptr<FullScreenWindow> m_fullScreen;
     std::unique_ptr<DevToolsWindow> m_devTools;
+    std::unique_ptr<PrintJob> m_print;
+    QUrl m_afterPrint;
+    bool m_isPrintOld = false; ///< It is about a document that is about to go.
 
     WebView* m_webView;
     WebViewDelegate* m_delegate;

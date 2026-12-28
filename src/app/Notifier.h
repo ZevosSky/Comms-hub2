@@ -7,6 +7,8 @@
  */
 #pragma once
 
+#include "core/NotificationPolicy.h"
+
 #include <QList>
 #include <QObject>
 #include <QPointer>
@@ -45,6 +47,9 @@ public:
     /** The body as the server wants it: markup characters escaped when the server reads markup. */
     static QString bodyFor(const QString& plain, bool serverReadsMarkup);
 
+signals:
+    void openRequested(); ///< A click on a tray message, and nobody can tell on which.
+
 private slots:
     void onActionInvoked(uint id, const QString& action);
     void onNotificationClosed(uint id, uint reason);
@@ -71,7 +76,8 @@ private:
     int m_sending = 0;
     QList<Toast> m_waiting;             ///< Until the server has said what it can do.
     QList<Shown> m_shown;               ///< Oldest first.
-    std::function<void()> m_trayClick;  ///< The tray shows one message at a time.
+    std::function<void()> m_trayClick;  ///< Of the last message. See LastAlert.
+    LastAlert m_trayAlert;
 };
 
 } // namespace hub

@@ -20,7 +20,7 @@ struct ServiceRow
     Service service;
     ServiceState state;
     int badge = 0;
-    bool badgeIsAlerts = false;   ///< Counted from notifications, not from the page title. Drawn in another colour.
+    bool badgeIsAlerts = false;   ///< Counted from notifications, not from the page title. Said in other words.
     qint64 memoryBytes = -1;      ///< -1: unknown or not loaded.
     bool hasRememberedPermissions = false;
     QUrl pageOrigin;              ///< Where the page really is. Empty when not loaded.
@@ -44,6 +44,7 @@ struct HubSnapshot
     UpdateInfo update;
     bool dockSupported = false;
     QString dockUnavailableReason;
+    QString dockNote;              ///< What the user should know about the dock on this desktop. Mostly empty.
     bool autostartSupported = true;
     QString version;
     QString engine;
@@ -81,6 +82,7 @@ public:
     virtual void setServiceNotifications(const QString& id, const NotificationSettings& settings) = 0;
     virtual void setZoom(const QString& id, double factor) = 0;
     virtual void sleepService(const QString& id) = 0;
+    virtual void clearData(const QString& id) = 0;            ///< Of a built-in app. Asks first; the app stays and is signed out.
     virtual void resetPermissions(const QString& id) = 0;
     virtual void openInBrowser(const QString& id) = 0;
     virtual void sendTestAlert(const QString& id) = 0;

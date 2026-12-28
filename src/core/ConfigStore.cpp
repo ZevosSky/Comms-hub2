@@ -55,6 +55,8 @@ constexpr qint64 SvgLetterCost = 50;                  // In elements: a letter w
 constexpr qint64 SvgDashFactor = 1000;                // One line can be thousands of dashes, however few the file spells out.
 
 constexpr QLatin1StringView ImportPending = "importPending"_L1;
+constexpr QLatin1StringView FormatVersion = "version"_L1;
+constexpr int OurFormat = 1;
 
 constexpr int MaxNameLength = 80;
 constexpr int MaxUserAgentLength = 512;
@@ -71,6 +73,7 @@ constexpr int DockHeightMax = 720;
 constexpr int SleepOptions[] = { 5, 10, 15, 30, 60 };
 constexpr int MaxWindowCoordinate = 100000;
 constexpr int MaxWindowExtent = 20000;
+constexpr int MaxScreenText = 200;                    // The longest maker in Qt's table has 79 letters.
 
 constexpr int SaveDelayMs = 250;
 constexpr int FirstRetryMs = 2000;
@@ -97,6 +100,17 @@ constexpr CornerName CornerNames[] = {
     { DockCorner::TopRight, "top-right"_L1 },
     { DockCorner::BottomLeft, "bottom-left"_L1 },
     { DockCorner::BottomRight, "bottom-right"_L1 },
+};
+
+struct AppearanceName
+{
+    Appearance appearance;
+    QLatin1StringView name;
+};
+constexpr AppearanceName AppearanceNames[] = {
+    { Appearance::System, "system"_L1 },
+    { Appearance::Light, "light"_L1 },
+    { Appearance::Dark, "dark"_L1 },
 };
 
 // ---------------------------------------------------------------------------------------------- text, ids, addresses
@@ -347,7 +361,12 @@ HubConfig normalized(const HubConfig& raw, const HubConfig* previous, QHash<QStr
     {
         settings.sleepAfterMinutes = Settings().sleepAfterMinutes;
     }
+    // Which themes there are is the interface's business. An id only has to look like one.
+    const auto idLetter = [](QChar c) { return (c >= u'a' && c <= u'z') || (c >= u'0' && c <= u'9') || c == u'-'; };
+    if (settings.theme.isEmpty() || settings.theme.size() > 32 || !std::ranges::all_of(settings.theme, idLetter)) { settings.theme = Settings().theme; }
     settings.dockHeight = std::clamp(settings.dockHeight, DockHeightMin, DockHeightMax);
+    // Compared letter by letter with what the system says, so it is kept as it is or not at all.
+    if (std::max(settings.dockScreen.name.size(), settings.dockScreen.monitor.size()) > MaxScreenText) { settings.dockScreen = {}; }
     // On a work area too large to matter, only the bubble's own limits are left.
     settings.bubbleSize = geometry::clampBubble(settings.bubbleSize, QRect(0, 0, MaxWindowCoordinate, MaxWindowCoordinate));
 
@@ -416,6 +435,15 @@ Settings settingsFromJson(const QJsonObject& json)
     settings.launchAtLogin = json["launchAtLogin"_L1].toBool(settings.launchAtLogin);
     settings.startMinimized = json["startMinimized"_L1].toBool(settings.startMinimized);
     settings.askWhereToSave = json["askWhereToSave"_L1].toBool(settings.askWhereToSave);
+    settings.theme = json["theme"_L1].toString(settings.theme);
+    const QString appearance = json["appearance"_L1].toString();
+    for (const AppearanceName& known : AppearanceNames)
+    {
+        if (appearance == known.name) { settings.appearance = known.appearance; }
+    }
+    settings.systemTitleBar = json["systemTitleBar"_L1].toBool(settings.systemTitleBar);
+    const QJsonObject screen = json["dockScreen"_L1].toObject();
+    settings.dockScreen = { screen["name"_L1].toString(), screen["monitor"_L1].toString() };
     return settings;
 }
 
@@ -545,6 +573,49 @@ bool writePrivately(const QString& path, const QByteArray& bytes, QString& error
         }
         error = file.errorString();
         return false;
+    });
+}
+
+/** A copy that is there already is not written again. */
+bool keepCopy(const QString& path, const QByteArray& bytes)
+{
+    QByteArray present;
+    QString error;
+    return (readCapped(path, MaxSettingsBytes, present) == ReadResult::Ok && present == bytes) || writePrivately(path, bytes, error);
+}
+
+/**
+ * What a write leaves behind that was ended in the middle: "hub-config.json.CRDWXg". It can hold what was removed since. No
+ * word mixes capitals and small letters like that, so a copy that the user has named "hub-config.json.backup" stays.
+ */
+void removeInterruptedWrites(QDir folder)
+{
+    static const QRegularExpression ours(QRegularExpression::anchoredPattern(
+        u"hub-config(?:\\.good|\\.v[0-9]+)?\\.json\\.(?=[A-Z]*[a-z])(?=[A-Za-z][a-z]*[A-Z])[A-Za-z]{6}"_s));
+    const QStringList names = folder.entryList({ u"hub-config.*"_s }, QDir::Files);
+    for (const QString& name : names) { if (ours.match(name).hasMatch()) { folder.remove(name); } }
+}
+
+/** The user took something back, and the good copy must not know it any longer. */
+bool takesBack(const HubConfig& before, const HubConfig& after)
+{
+    return before.permissions != after.permissions || std::ranges::any_of(before.services, [&](const Service& one)
+    {
+        return std::ranges::none_of(after.services, [&](const Service& other) { return other.id == one.id; });
+    });
+}
+
+/** Every site has to ask again. What the user has blocked stays blocked. */
+void forgetAllowed(PermissionMemory& permissions)
+{
+    permissions.removeIf([](std::pair<const QString&, PermissionMemory::mapped_type&> app)
+    {
+        app.second.removeIf([](std::pair<const QString&, QHash<QString, bool>&> site)
+        {
+            site.second.removeIf([](std::pair<const QString&, bool&> answer) { return answer.second; });
+            return site.second.isEmpty();
+        });
+        return app.second.isEmpty();
     });
 }
 
@@ -1121,7 +1192,7 @@ QJsonObject configToJson(const HubConfig& config)
     const Settings& settings = config.settings;
     const auto corner = std::ranges::find(CornerNames, settings.dockCorner, &CornerName::corner);
     QJsonObject json {
-        { "version"_L1, 1 },
+        { FormatVersion, OurFormat },
         { "services"_L1, services },
         { "settings"_L1, QJsonObject {
             { "activeServiceId"_L1, settings.activeServiceId },
@@ -1138,6 +1209,10 @@ QJsonObject configToJson(const HubConfig& config)
             { "launchAtLogin"_L1, settings.launchAtLogin },
             { "startMinimized"_L1, settings.startMinimized },
             { "askWhereToSave"_L1, settings.askWhereToSave },
+            { "theme"_L1, settings.theme },
+            { "appearance"_L1, std::ranges::find(AppearanceNames, settings.appearance, &AppearanceName::appearance)->name },
+            { "systemTitleBar"_L1, settings.systemTitleBar },
+            { "dockScreen"_L1, QJsonObject { { "name"_L1, settings.dockScreen.name }, { "monitor"_L1, settings.dockScreen.monitor } } },
         } },
         { "permissions"_L1, permissionsToJson(config.permissions) },
     };
@@ -1257,6 +1332,51 @@ ConfigStore::Import ConfigStore::importElectron()
     return Import::Done;
 }
 
+WindowMode savedWindowMode(const QString& folder)
+{
+    // The two files that load() takes them from, in its order.
+    for (const QString& name : { u"hub-config.json"_s, u"hub-config.good.json"_s })
+    {
+        QByteArray bytes;
+        if (readCapped(QDir(folder).filePath(name), MaxSettingsBytes, bytes) != ReadResult::Ok) { continue; }
+        const auto json = parseSettings(bytes, { "settings"_L1, "permissions"_L1, "mainWindow"_L1 });
+        if (json) { return (*json)["settings"_L1]["windowMode"_L1].toString() == "dock"_L1 ? WindowMode::Dock : WindowMode::Full; }
+    }
+    return WindowMode::Full;
+}
+
+void ConfigStore::saveSoon()
+{
+    if (m_keepFile) { return; }
+    m_dirty = true;
+    // Left alone while it runs: a stream of changes must not push the save back for ever.
+    if (!m_saveTimer.isActive()) { m_saveTimer.start(); }
+}
+
+void ConfigStore::adopt(const QJsonObject& json)
+{
+    m_config = configFromJson(json);
+    if (!json.value(ImportPending).toBool()) { return; }
+    // Quiet from the second time on: the user was told, and a file that is damaged for good stays damaged.
+    const std::optional<WindowPlacement> place = m_config.mainWindow;
+    m_importPending = importElectron() == Import::Unreadable;
+    if (m_importPending) { return; }
+    if (place) { m_config.mainWindow = place; }
+    saveSoon();
+}
+
+void ConfigStore::noteGoodIcons()
+{
+    m_goodIcons.clear();
+    for (const Service& service : std::as_const(m_config.services)) { m_goodIcons.insert(service.icon.toLower()); }
+}
+
+/**
+ * Three files. hub-config.json is the one in use, and every write replaces it as a whole. hub-config.good.json is what the
+ * last good start has read; it stands in when the first is damaged or gone, so a crash between any two steps here costs
+ * nothing. What the user takes back goes from it at once, see flush(). hub-config.v2.json, and so on, is what a newer Comms
+ * Hub had written before this one wrote over it.
+ */
 void ConfigStore::load()
 {
     flush();
@@ -1265,8 +1385,12 @@ void ConfigStore::load()
     m_importPending = false;
     m_config = defaultConfig();
     m_keepFile = false;
+    m_goodIsOld = false;
+    m_goodIcons.clear();
 
-    const QString path = QDir(m_folder).filePath(u"hub-config.json"_s);
+    const QDir folder(m_folder);
+    const QString path = folder.filePath(u"hub-config.json"_s);
+    const QString goodPath = folder.filePath(u"hub-config.good.json"_s);
     QByteArray bytes;
     // Without the folder, "no such file" could also mean that a network drive is away.
     const ReadResult result = ensurePrivateFolder(m_folder) ? readCapped(path, MaxSettingsBytes, bytes) : ReadResult::Failed;
@@ -1274,20 +1398,31 @@ void ConfigStore::load()
     {
         if (const auto json = parseSettings(bytes, { "settings"_L1, "permissions"_L1, "mainWindow"_L1 }))
         {
-            m_config = configFromJson(*json);
-            if (!json->value(ImportPending).toBool()) { return; }
-            // Quiet from the second time on: the user was told, and a file that is damaged for good stays damaged.
-            const std::optional<WindowPlacement> place = m_config.mainWindow;
-            m_importPending = importElectron() == Import::Unreadable;
-            if (m_importPending) { return; }
-            if (place) { m_config.mainWindow = place; }
-            m_dirty = true;
-            m_saveTimer.start();
+            // A file without apps is not one of ours, however well it reads. Without room for the copy the older one stays.
+            if (json->contains("services"_L1)) { keepCopy(goodPath, bytes); }
+            if (const int format = json->value(FormatVersion).toInt(); format > OurFormat)
+            {
+                const QString name = u"hub-config.v%1.json"_s.arg(format);
+                m_keepFile = !keepCopy(folder.filePath(name), bytes);
+                m_problem = m_keepFile
+                    ? u"The settings are from a newer Comms Hub, and no copy of them could be made. Changes will not be saved, so that nothing is lost."_s
+                    : u"The settings are from a newer Comms Hub. This version leaves out what it does not know. A copy was kept as %1."_s.arg(name);
+            }
+            adopt(*json);
+            noteGoodIcons();
+            removeInterruptedWrites(folder);
             return;
         }
     }
 
-    if (result == ReadResult::Missing)
+    QByteArray goodBytes;
+    const ReadResult goodResult = readCapped(goodPath, MaxSettingsBytes, goodBytes);
+    const auto good = goodResult == ReadResult::Ok ? parseSettings(goodBytes, { "settings"_L1, "permissions"_L1, "mainWindow"_L1 }) : std::nullopt;
+    if (result == ReadResult::Missing && good)
+    {
+        m_problem = u"The settings file was gone, so Comms Hub went back to the settings of the last good start."_s;
+    }
+    else if (result == ReadResult::Missing && goodResult != ReadResult::Failed)
     {
         if (importElectron() == Import::Unreadable)
         {
@@ -1297,18 +1432,23 @@ void ConfigStore::load()
     }
     else
     {
-        const QString kept = result == ReadResult::Failed ? QString() : moveAside(path);
-        if (kept.isEmpty())
-        {
-            m_keepFile = true;
-            m_problem = u"Comms Hub could not read its settings file. It uses the defaults for now and will not save changes "
-                        "until it can read the file at the next start."_s;
-            return;
-        }
-        m_problem = u"The settings file was damaged, so Comms Hub started with the defaults. The old file was kept as %1."_s.arg(kept);
+        // Nor is anything saved while the good copy can't be read: the next start would take what is saved now for good.
+        const bool waits = result == ReadResult::Failed || (!good && goodResult == ReadResult::Failed);
+        const QString kept = waits ? QString() : moveAside(path);
+        m_keepFile = kept.isEmpty();
+        const QString used = good ? u"the settings of the last good start"_s : u"the defaults"_s;
+        m_problem = m_keepFile
+            ? u"Comms Hub could not read its settings file. It uses %1 for now and will not save changes "
+               "until it can read the file at the next start."_s.arg(used)
+            : u"The settings file was damaged, so Comms Hub started with %1. The old file was kept as %2."_s.arg(used, kept);
     }
-    m_dirty = true;
-    m_saveTimer.start();
+    if (good)
+    {
+        adopt(*good);
+        // It may be older than a "Reset" or a "Block" that was only in the file that is lost.
+        forgetAllowed(m_config.permissions);
+    }
+    saveSoon();
 }
 
 void ConfigStore::update(const std::function<void(HubConfig&)>& edit)
@@ -1322,13 +1462,9 @@ void ConfigStore::update(const std::function<void(HubConfig&)>& edit)
     if (next == m_config) { return; }
     // An import replaces everything, so it is off once the user has set up anything here.
     if (m_importPending) { m_importPending = sameSetUp(next, m_config); }
+    m_goodIsOld = m_goodIsOld || takesBack(m_config, next);
     m_config = std::move(next);
-    if (!m_keepFile)
-    {
-        m_dirty = true;
-        // Left alone while it runs: a stream of changes must not push the save back for ever.
-        if (!m_saveTimer.isActive()) { m_saveTimer.start(); }
-    }
+    saveSoon();
     emit changed();
 }
 
@@ -1341,9 +1477,17 @@ bool ConfigStore::flush()
     const QString path = QDir(m_folder).filePath(u"hub-config.json"_s);
     QJsonObject json = configToJson(m_config);
     if (m_importPending) { json.insert(ImportPending, true); }
-    if (ensurePrivateFolder(m_folder) && writePrivately(path, QJsonDocument(json).toJson(), error))
+    const QByteArray bytes = QJsonDocument(json).toJson();
+    if (ensurePrivateFolder(m_folder) && writePrivately(path, bytes, error))
     {
         m_dirty = false;
+        // Second, so that one of the two is whole at any time.
+        const QString goodPath = QDir(m_folder).filePath(u"hub-config.good.json"_s);
+        if (m_goodIsOld && (!QFile::exists(goodPath) || keepCopy(goodPath, bytes)))
+        {
+            m_goodIsOld = false;
+            noteGoodIcons();
+        }
         m_saveTimer.setInterval(SaveDelayMs);
         return true;
     }
@@ -1351,7 +1495,7 @@ bool ConfigStore::flush()
     // Retried more and more slowly. The interval also tells whether the user has been told already.
     const bool firstFailure = m_saveTimer.interval() == SaveDelayMs;
     m_saveTimer.start(firstFailure ? FirstRetryMs : std::min(LongestRetryMs, m_saveTimer.interval() * 2));
-    if (firstFailure) { emit saveFailed(u"Comms Hub could not save its settings and will keep trying. "_s + error); }
+    if (firstFailure) { emit saveFailed(u"Comms Hub could not save %1 and will keep trying. %2"_s.arg(QDir::toNativeSeparators(path), error)); }
     return false;
 }
 
@@ -1377,7 +1521,7 @@ void ConfigStore::removeUnusedIcons()
     // While the settings on disk are not the ones in memory, a picture that looks unused may still be needed.
     if (!m_problem.isEmpty() || m_config.services.isEmpty() || !flush()) { return; }
 
-    QSet<QString> used;
+    QSet<QString> used = m_goodIcons;
     for (const Service& service : std::as_const(m_config.services)) { used.insert(service.icon.toLower()); }
     // Only names storeIcon() makes, and what an interrupted save leaves behind ("<name>.png.AbCdEf").
     static const QRegularExpression ours(QRegularExpression::anchoredPattern(u"[0-9a-f-]{36}\\.png(?:\\.[A-Za-z]{6})?"_s));

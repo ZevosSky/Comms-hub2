@@ -4,8 +4,9 @@
  */
 #pragma once
 
+#include "boxes/Box.h"
+
 #include <QList>
-#include <QMessageBox>
 #include <QObject>
 #include <QPointer>
 #include <QStringList>
@@ -18,14 +19,19 @@ namespace hub
 
 struct Question
 {
-    QMessageBox::Icon icon = QMessageBox::Question;
-    QString title;
+    bool warning = false;
+    QString title;             ///< Of the window. Not every window shows one, so nothing may depend on it.
     QString text;
     QString detail;
-    QStringList buttons;       ///< Left to right. The answer is an index into this list.
-    int safeButton = 0;        ///< The default button, and the answer for Esc, closing the box and losing its window.
+    /**
+     * Left to right, in the same order everywhere: first the safe answer, last what was asked for. The answer is an index
+     * into this list. The first is also the default button and the answer for Esc, closing the box and losing its window.
+     */
+    QStringList buttons;
     QString checkbox;          ///< Empty: no check box.
     bool checked = false;
+    bool byUser = false;       ///< The user has just asked for what it is about. However many a page has open, there is room for it.
+    bool fromPage = false;     ///< See Sheet::setAskedByPage().
 };
 
 struct Answer
@@ -48,7 +54,7 @@ public:
      * Clicks and keys count only after the box has been in front for half a second without any.
      * Returns the box so that the caller can withdraw the question with close(); that is the safe answer as well.
      */
-    QPointer<QMessageBox> ask(QWidget* parent, const Question& question, QObject* context, std::function<void(const Answer&)> done);
+    QPointer<Box> ask(QWidget* parent, const Question& question, QObject* context, std::function<void(const Answer&)> done);
 
     int openCount() const;
     void discardAll(); ///< Closes every question without running its answer. For shutdown.
@@ -57,7 +63,7 @@ private:
     using Done = std::function<void(const Answer&)>;
     struct Open
     {
-        QPointer<QMessageBox> box;
+        QPointer<Box> box;
         std::shared_ptr<Done> done; ///< Emptied by the first answer, or by discardAll().
     };
     QList<Open> m_open;

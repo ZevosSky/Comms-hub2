@@ -1,4 +1,4 @@
-# LeakSanitizer suppressions for tst_engine_views:
+# LeakSanitizer suppressions for the tests:
 #     LSAN_OPTIONS=suppressions=<this file>
 #
 # Chromium keeps some objects until the process ends, about 470 KB in all. The amount is the same after 1 page and after 25,
@@ -28,3 +28,6 @@ leak:mojo::Connector::WaitToReadMore
 # Libraries it loads.
 leak:libudev.so
 leak:libcrypto.so
+
+# Reading its own settings, once per process and always 320 bytes, however often a font is added or removed.
+leak:libfontconfig.so

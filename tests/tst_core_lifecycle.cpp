@@ -49,6 +49,7 @@ struct Harness
     QStringList idleProfiles;
     QStringList changed;
     QList<QPointer<WebView>> shown;       ///< Every activeViewChanged, null included.
+    QList<Protection> refusals;           ///< Why "Sleep now" did not.
     int liveWhenIdle = -1;
     int factoryFailures = 0;              ///< How many of the next factory calls return nothing.
     int factoryCalls = 0;
@@ -85,6 +86,7 @@ struct Harness
         });
         QObject::connect(manager.get(), &ServiceManager::stateChanged, manager.get(), [this](const QString& id) { changed.append(id); });
         QObject::connect(manager.get(), &ServiceManager::activeViewChanged, manager.get(), [this](WebView* view) { shown.append(view); });
+        QObject::connect(manager.get(), &ServiceManager::sleepRefused, manager.get(), [this](const QString&, Protection why) { refusals.append(why); });
         sync();
     }
 
@@ -169,12 +171,14 @@ private slots:
     void aSignInPageIsNotTheAppsOwnSite();
 
     void hungPageIsAskedTwiceThenClosed();
+    void whatIsHeardBesideAHungFrameCounts();
     void aPageThatRecoversIsNotClosed();
     void aViewThatNeverCallsBackCannotStay();
     void aPageThatNeverAnswersCannotReloadItselfAwake();
 
     void sleepNow();
     void sleepNowIsRefusedWhilePopupsAreOpen();
+    void sleepNowIsRefusedWhenSomethingWouldBeLost();
     void sleepNowRespectsAnUnloadVeto();
     void sleepNowClosesAHungPage();
     void sleepNowTakesOverAnIdleQuestion();
@@ -182,11 +186,13 @@ private slots:
     void selectingCancelsSleepNow();
 
     void networkFailuresBackOff();
-    void networkRetryLoadsWhenNothingWasCommitted();
-    void otherFailuresWaitForTheUser();
-    void retryFailedReloadsNetworkFailuresOnly();
+    void noRetryIsAReload();
+    void otherFailuresAreRetriedEveryTenMinutes();
+    void retryFailedTriesEveryFailedPage();
+    void aNetworkThatComesAndGoesDoesNotHurryPages();
     void onlyConnectionProblemsCountAsOffline();
     void reloadWakesNobody();
+    void reloadReplacesAPageThatHangs();
     void aFailedPageSleepsAndStopsRetrying();
 
     void crashesRestartActiveAndPinnedAppsThreeTimes();
@@ -197,20 +203,25 @@ private slots:
     void goHomeAndAddressChanges();
     void landingUrlIsRecordedOncePerFreshHomeLoad();
     void landingUrlIgnoresUnsafeAndRestoredPages();
+    void aReadyMadeAppLandsAtHomeOnly();
+    void someAppsWakeAtTheirOwnAddress();
     void aNewAddressTellsWhereItLeads();
     void theLandingBehindASignInIsFound();
     void zoomIsAppliedToTheSelectedPageOnly();
     void backgroundFollowsSelection();
     void activeViewIsAnnouncedOnlyWhenItChanges();
     void theSelectedAppIsShownBeforeOthersStart();
+    void aPageIsBlankUntilItsFirstDocument();
     void syncIsIdempotent();
     void historyReachesTheState();
 
     void reopeningKeepsEveryPlaceAndHasAMomentWithoutPages();
     void reopeningIsRefusedWhileAPageIsBusy();
 
+    void lockedAppsOpenNothingAndStartAnew();
     void disablingAndRemovingRelease();
     void aFailingFactoryWaitsForTheUser();
+    void theStateSaysWhetherAFailedPageIsTriedAgain();
     void anInvalidAddressIsNeverLoaded();
 
     void aViewSurvivesItsOwnSignals();
@@ -699,16 +710,61 @@ void LifecycleTest::hungPageIsAskedTwiceThenClosed()
     QCOMPARE(h.views.live, 1);
 }
 
+/** An advertisement hangs, and the frames beside it have answered. */
+void LifecycleTest::whatIsHeardBesideAHungFrameCounts()
+{
+    const std::pair<GuestState, Protection> cases[] {
+        { { false, true, 0, false }, Protection::Draft },
+        { { false, false, 1, false }, Protection::Capture },
+        { { false, false, 0, true }, Protection::UnloadVeto },
+    };
+    for (const auto& [guest, why] : cases)
+    {
+        Background h;
+        h.a()->guest = guest;
+        for (int round = 1; round <= 5; ++round)
+        {
+            h.advance(10 * Minute);
+            QVERIFY(h.a());
+            QCOMPARE(h.a()->questions, round);
+            QCOMPARE(h.protection(u"a"_s), why);
+        }
+        QVERIFY(h.manager->sleep(u"a"_s));
+        QVERIFY(h.a());
+        QCOMPARE(h.refusals, QList<Protection> { why });
+
+        // The frame that holds it hangs as well: what it said last still counts, also for "Sleep now".
+        h.a()->guest = GuestState {};
+        for (int round = 1; round <= 10; ++round)
+        {
+            h.advance(10 * Minute);
+            QVERIFY(h.a());
+            QCOMPARE(h.protection(u"a"_s), why);
+        }
+        QVERIFY(h.manager->sleep(u"a"_s));
+        QVERIFY(h.a());
+        QCOMPARE(h.refusals, (QList<Protection> { why, why }));
+
+        // Another document holds nothing yet. It is a hung page like any other: asked twice, then closed.
+        h.a()->reportCommit(QUrl(u"https://mail.example.com/next"_s));
+        h.advance(10 * Minute);
+        h.advance(10 * Minute);
+        QVERIFY(h.asleep(u"a"_s));
+    }
+}
+
 void LifecycleTest::aPageThatRecoversIsNotClosed()
 {
     Background h;
     h.a()->guest = GuestState {};
     h.advance(10 * Minute);
-    h.a()->guest = GuestState { true, true, 0, false };
+    h.a()->guest = GuestState { true, false, 1, false };
     h.advance(10 * Minute);
-    QCOMPARE(h.protection(u"a"_s), Protection::Draft);
+    QCOMPARE(h.protection(u"a"_s), Protection::Capture);
+    h.a()->guest = GuestState { true, false, 0, false };    // The call is over, and a moment later the page is asked again.
+    h.advance(10 * Minute);
     h.a()->guest = GuestState {};
-    h.advance(10 * Minute);
+    h.advance(1 * Minute);
     QVERIFY(h.manager->view(u"a"_s)); // Counting starts again after a real answer.
     h.advance(10 * Minute);
     QVERIFY(h.asleep(u"a"_s));
@@ -766,9 +822,7 @@ void LifecycleTest::sleepNow()
     QVERIFY(!h.manager->sleep(u"c"_s));
     QVERIFY(!h.manager->sleep(u"missing"_s));
 
-    // A draft does not stop it: the user asked.
-    h.view(u"b"_s)->guest.draft = true;
-    QVERIFY(h.manager->sleep(u"b"_s));
+    QVERIFY(h.manager->sleep(u"b"_s)); // A pinned one may sleep: the user asked.
     Harness::pump();
     QVERIFY(h.asleep(u"b"_s));
     QVERIFY(h.manager->state(u"b"_s).manuallySlept);
@@ -812,6 +866,72 @@ void LifecycleTest::sleepNowIsRefusedWhilePopupsAreOpen()
     h.views.unanswered.takeFirst()(GuestState { true, false, 0, false });
     QVERIFY(h.manager->view(u"a"_s));
     QCOMPARE(h.protection(u"a"_s), Protection::Popup);
+    QCOMPARE(h.refusals, QList<Protection> { Protection::Popup });
+}
+
+void LifecycleTest::sleepNowIsRefusedWhenSomethingWouldBeLost()
+{
+    const std::pair<GuestState, Protection> cases[] {
+        { { true, false, 1, false }, Protection::Capture },
+        { { true, true, 0, false }, Protection::Draft },
+        { { true, true, 2, true }, Protection::Capture }, // The first reason, not the last.
+    };
+    for (const auto& [guest, why] : cases)
+    {
+        for (const bool pinned : { false, true })
+        {
+            Background h;
+            h.service(u"a"_s).keepAlive = pinned;
+            h.sync();
+            h.a()->guest = guest;
+            QVERIFY(h.manager->sleep(u"a"_s));
+            QVERIFY(h.manager->view(u"a"_s));
+            QCOMPARE(h.refusals, QList<Protection> { why });
+            QCOMPARE(h.protection(u"a"_s), why); // Also for a pinned one: this is why there is no "Sleep".
+            QVERIFY(!h.manager->state(u"a"_s).manuallySlept);
+            QVERIFY(h.manager->sleep(u"a"_s));
+            QCOMPARE(h.refusals.size(), 2); // Every try is answered, not only the first.
+
+            // Nothing is asked for in the meantime, and what is shown does not outlive its reason.
+            h.a()->guest = GuestState { true, false, 0, false };
+            QCOMPARE(h.a()->questions, 2);
+            if (pinned)
+            {
+                h.advance(10 * Minute);
+                QCOMPARE(h.a()->questions, 3);
+                QCOMPARE(h.protection(u"a"_s), Protection::KeepAlive);
+                h.advance(60 * Minute);
+                QCOMPARE(h.a()->questions, 3);
+            }
+            QVERIFY(h.manager->sleep(u"a"_s));
+            QVERIFY(h.asleep(u"a"_s));
+            QCOMPARE(h.refusals.size(), 2);
+        }
+    }
+
+    // The microphone was granted a moment ago, and the page has nothing to show for it yet.
+    Background h;
+    h.manager->protectCapture(u"a"_s);
+    QVERIFY(h.manager->sleep(u"a"_s));
+    QCOMPARE(h.refusals, QList<Protection> { Protection::Capture });
+    h.advance(45 * Second);
+    QVERIFY(h.manager->sleep(u"a"_s));
+    QVERIFY(h.asleep(u"a"_s));
+
+    // Without the memory saver nothing sleeps by itself, but the reason is looked at again all the same.
+    h.select(u"a"_s);
+    h.select(u"b"_s);
+    h.config.settings.memorySaver = false;
+    h.sync();
+    h.a()->guest.captures = 1;
+    QVERIFY(h.manager->sleep(u"a"_s));
+    h.a()->guest = GuestState {}; // Too busy to answer: that proves nothing.
+    h.advance(10 * Minute);
+    QCOMPARE(h.protection(u"a"_s), Protection::Capture);
+    h.a()->guest = GuestState { true, false, 0, false };
+    h.advance(10 * Minute);
+    QCOMPARE(h.protection(u"a"_s), Protection::None);
+    QVERIFY(h.manager->view(u"a"_s));
 }
 
 void LifecycleTest::sleepNowRespectsAnUnloadVeto()
@@ -855,7 +975,10 @@ void LifecycleTest::sleepNowTakesOverAnIdleQuestion()
     QVERIFY(h.manager->sleep(u"a"_s));
     QVERIFY(h.manager->sleep(u"a"_s));
     QCOMPARE(h.a()->questions, 1);
-    h.views.unanswered.takeFirst()(GuestState { true, true, 0, false }); // Idle would have kept the draft.
+    h.views.unanswered.takeFirst()(GuestState { true, true, 0, false });
+    QCOMPARE(h.refusals, QList<Protection> { Protection::Draft }); // Idle would have said nothing.
+    QVERIFY(h.manager->sleep(u"a"_s));
+    h.views.unanswered.takeFirst()(GuestState { true, false, 0, false });
     QVERIFY(h.asleep(u"a"_s));
     QVERIFY(h.manager->state(u"a"_s).manuallySlept);
 }
@@ -895,74 +1018,156 @@ void LifecycleTest::networkFailuresBackOff()
     Harness h({ makeService(u"a"_s) });
     FakeWebView* const page = h.view(u"a"_s);
     page->reportCommit(Home);
-    int reloads = 0;
+    int loads = 1;
     for (const qint64 delay : { 5, 15, 30, 60, 120, 300, 600, 600 })
     {
         page->reportFailure(LoadFailure::Network, u"No connection"_s);
         QCOMPARE(h.status(u"a"_s), ServiceStatus::Error);
         QCOMPARE(h.manager->state(u"a"_s).error, u"No connection"_s);
         h.advance(delay * Second - 1);
-        QCOMPARE(page->reloads, reloads);
+        QCOMPARE(page->loads.size(), loads);
         h.advance(1);
-        QCOMPARE(page->reloads, ++reloads);
+        QCOMPARE(page->loads.size(), ++loads);
         QVERIFY(h.manager->state(u"a"_s).error.isEmpty());
     }
     page->reportCommit(Home); // A page that loads starts the waiting over.
     h.advance(60 * Minute);
-    QCOMPARE(page->reloads, reloads);
+    QCOMPARE(page->loads.size(), loads);
     page->reportFailure(LoadFailure::Network, QString());
     QVERIFY(!h.manager->state(u"a"_s).error.isEmpty());
     h.advance(5 * Second);
-    QCOMPARE(page->reloads, reloads + 1);
+    QCOMPARE(page->loads.size(), loads + 1);
     QCOMPARE(h.views.created, 1);
 }
 
-void LifecycleTest::networkRetryLoadsWhenNothingWasCommitted()
+void LifecycleTest::noRetryIsAReload()
 {
-    Harness h({ makeService(u"a"_s) });
+    // A reload sends the form again that led to the page, such as an order. Only the user may do that.
+    const QUrl order(u"https://mail.example.com/order"_s);
+    Harness h({ makeService(u"a"_s), makeService(u"b"_s) });
     FakeWebView* const page = h.view(u"a"_s);
     page->reportFailure(LoadFailure::Network, u"No connection"_s);
     page->reportCommit(QUrl(u"about:blank"_s)); // The engine's own error page is not a recovery.
     QCOMPARE(h.status(u"a"_s), ServiceStatus::Error);
     h.advance(5 * Second);
-    QCOMPARE(page->reloads, 0);
     QCOMPARE(page->loads, (QList<QUrl> { Home, Home }));
+
+    // Whichever way it is tried again: after a while, because the network is back, or because somebody comes to look.
+    const auto fail = [&] { page->reportCommit(order); page->reportFailure(LoadFailure::Other, u"Error 500"_s); };
+    fail();
+    h.advance(10 * Minute);
+    QCOMPARE(page->loads, (QList<QUrl> { Home, Home, order }));
+    fail();
+    h.manager->retryFailed();
+    QCOMPARE(page->loads, (QList<QUrl> { Home, Home, order, order }));
+    fail();
+    h.select(u"b"_s);
+    h.select(u"a"_s);
+    QCOMPARE(page->loads, (QList<QUrl> { Home, Home, order, order, order }));
+    QCOMPARE(page->reloads + page->hardReloads, 0);
 }
 
-void LifecycleTest::otherFailuresWaitForTheUser()
+void LifecycleTest::otherFailuresAreRetriedEveryTenMinutes()
 {
     Harness h({ makeService(u"a"_s) });
     FakeWebView* const page = h.view(u"a"_s);
     page->reportCommit(Home);
-    for (const LoadFailure kind : { LoadFailure::Certificate, LoadFailure::Other })
+    for (const LoadFailure kind : { LoadFailure::Certificate, LoadFailure::Redirects, LoadFailure::Other })
     {
         page->reloads = 0;
+        page->loads.clear();
         page->reportFailure(LoadFailure::Network, u"First"_s);
-        page->reportFailure(kind, u"Then this"_s); // Cancels the retry of the first failure.
-        h.advance(60 * Minute);
-        h.sync();
-        QCOMPARE(page->reloads, 0);
+        page->reportFailure(kind, u"Then this"_s); // Replaces the retry of the first failure.
+        QCOMPARE(h.manager->state(u"a"_s).reason, kind);
+        QVERIFY(!h.manager->state(u"a"_s).offline);
+        h.advance(10 * Minute - 1000);
+        QCOMPARE(page->loads.size(), 0);
         QCOMPARE(h.status(u"a"_s), ServiceStatus::Error);
-        h.manager->reloadActive(false);
-        QCOMPARE(page->reloads, 1);
+        h.advance(1000);
+        QCOMPARE(page->loads.size(), 1);
+        page->reportFailure(kind, u"Still"_s); // As patient the second time.
+        h.advance(10 * Minute - 1000);
+        QCOMPARE(page->loads.size(), 1);
+        h.advance(1000);
+        QCOMPARE(page->loads.size(), 2);
         QVERIFY(h.manager->state(u"a"_s).error.isEmpty());
+        page->reportCommit(Home);
+        h.advance(60 * Minute);
+        QCOMPARE(page->loads.size(), 2); // It is there now.
+        QCOMPARE(page->reloads, 0);
+
+        page->reportFailure(kind, u"Again"_s);
+        h.manager->reloadActive(false); // The user does not have to wait.
+        QCOMPARE(page->reloads, 1);
+        page->reportCommit(Home);
     }
+    page->reportFailure(LoadFailure::Certificate, u"Bad certificate"_s);
     h.manager->reloadActive(true);
     QCOMPARE(page->hardReloads, 1);
 }
 
-void LifecycleTest::retryFailedReloadsNetworkFailuresOnly()
+void LifecycleTest::retryFailedTriesEveryFailedPage()
 {
     Harness h({ makeService(u"a"_s), makeService(u"b"_s, Home, true), makeService(u"c"_s, Home, true) });
+    const auto tried = [&](const QString& id) { return h.view(id)->loads.size() - 1; };
     for (const auto& page : h.views.all) { page->reportCommit(Home); }
     h.view(u"a"_s)->reportFailure(LoadFailure::Certificate, u"Bad certificate"_s);
     h.view(u"b"_s)->reportFailure(LoadFailure::Network, u"No connection"_s);
     h.manager->retryFailed();
-    QCOMPARE(h.view(u"a"_s)->reloads, 0);
-    QCOMPARE(h.view(u"b"_s)->reloads, 1);
-    QCOMPARE(h.view(u"c"_s)->reloads, 0);
+    QCOMPARE(tried(u"a"_s), 1);
+    QCOMPARE(tried(u"b"_s), 1);
+    QCOMPARE(tried(u"c"_s), 0);
     h.advance(60 * Minute);
-    QCOMPARE(h.view(u"b"_s)->reloads, 1); // The pending retry was used up.
+    QCOMPARE(tried(u"a"_s), 1); // The pending retries were used up.
+    QCOMPARE(tried(u"b"_s), 1);
+
+    // Somebody who comes to look at it does not wait either.
+    h.select(u"b"_s);
+    h.view(u"a"_s)->reportFailure(LoadFailure::Certificate, u"Bad certificate"_s);
+    h.select(u"a"_s);
+    QCOMPARE(tried(u"a"_s), 2);
+}
+
+void LifecycleTest::aNetworkThatComesAndGoesDoesNotHurryPages()
+{
+    Harness h({ makeService(u"a"_s) });
+    FakeWebView* const page = h.view(u"a"_s);
+    page->reportCommit(Home);
+    page->loads.clear();
+    const auto comeAndGo = [&](int seconds, LoadFailure kind)
+    {
+        for (int second = 0; second < seconds; ++second)
+        {
+            if (h.manager->state(u"a"_s).error.isEmpty()) { page->reportFailure(kind, u"Error"_s); }
+            h.manager->retryFailed();
+            h.advance(1 * Second);
+        }
+    };
+    page->reportFailure(LoadFailure::Other, u"Error 503"_s);
+    h.manager->retryFailed();
+    QCOMPARE(page->loads.size(), 1); // The first time it is worth it at once.
+    comeAndGo(300, LoadFailure::Other);
+    QVERIFY2(page->loads.size() >= 10 && page->loads.size() <= 11, qPrintable(QString::number(page->loads.size())));
+
+    // The last time it came back is not forgotten, only put off.
+    h.advance(30 * Second);
+    page->reportFailure(LoadFailure::Other, u"Error 503"_s);
+    h.advance(30 * Second);
+    h.manager->retryFailed();
+    page->reportFailure(LoadFailure::Other, u"Error 503"_s);
+    h.advance(1 * Second);
+    page->loads.clear();
+    h.manager->retryFailed();
+    h.advance(28 * Second);
+    QCOMPARE(page->loads.size(), 0);
+    h.advance(1 * Second);
+    QCOMPARE(page->loads.size(), 1);
+
+    // Nor does it start the growing delays of a lost connection over each time.
+    h.advance(60 * Minute);
+    page->loads.clear();
+    comeAndGo(300, LoadFailure::Network);
+    QVERIFY2(page->loads.size() <= 14, qPrintable(QString::number(page->loads.size())));
 }
 
 void LifecycleTest::onlyConnectionProblemsCountAsOffline()
@@ -975,6 +1180,69 @@ void LifecycleTest::onlyConnectionProblemsCountAsOffline()
     h.view(u"a"_s)->reportFailure(LoadFailure::Certificate, u"Bad certificate"_s);
     QCOMPARE(h.manager->state(u"a"_s).status, ServiceStatus::Error);
     QVERIFY(!h.manager->state(u"a"_s).offline);
+}
+
+void LifecycleTest::reloadReplacesAPageThatHangs()
+{
+    const GuestState silence;
+    const GuestState well { true, false, 0, false };
+    const QUrl deep(u"https://mail.example.com/inbox"_s);
+    Harness h({ makeService(u"a"_s) });
+    FakeWebView* const page = h.view(u"a"_s);
+    page->reportCommit(deep);
+    page->reply = FakeWebView::Reply::Later;
+
+    // One that is well answers while its server is slow, and is only reloaded.
+    h.manager->reloadActive(false);
+    QCOMPARE(page->reloads, 1);
+    QCOMPARE(h.views.unanswered.size(), 1);
+    h.views.unanswered.takeFirst()(well);
+    Harness::pump();
+    QCOMPARE(h.views.created, 1);
+
+    // So is one whose new document was faster than the answer.
+    h.manager->reloadActive(true);
+    QCOMPARE(page->hardReloads, 1);
+    page->reportCommit(deep);
+    h.advance(2 * Second);
+    h.views.unanswered.takeFirst()(silence);
+    Harness::pump();
+    QCOMPARE(h.views.created, 1);
+
+    // Having nothing to say is no hang: a PDF is shown without the script that would answer.
+    h.manager->reloadActive(false);
+    h.views.unanswered.takeFirst()(silence);
+    Harness::pump();
+    QCOMPARE(h.views.created, 1);
+
+    // Two presses ask once: the second does not buy it more time.
+    h.manager->reloadActive(false);
+    h.advance(1 * Second);
+    h.manager->reloadActive(false);
+    QCOMPARE(h.views.unanswered.size(), 1);
+    h.advance(1 * Second);
+    h.views.unanswered.takeFirst()(silence);
+    Harness::pump();
+    QCOMPARE(h.views.created, 2);
+    QCOMPARE(h.views.live, 1);
+    QCOMPARE(h.closing, QStringList { u"a"_s });
+    QCOMPARE(h.views.last()->loads, QList<QUrl> { deep });
+    QCOMPARE(h.manager->activeView(), h.views.last());
+    QVERIFY(!h.manager->state(u"a"_s).woken);
+
+    // An answer about a page that is gone says nothing about the next one.
+    h.view(u"a"_s)->reportCommit(deep);
+    h.view(u"a"_s)->reply = FakeWebView::Reply::Later;
+    h.manager->reloadActive(false);
+    h.config.services[0].enabled = false;
+    h.sync();
+    h.config.services[0].enabled = true;
+    h.sync();
+    QCOMPARE(h.views.created, 3);
+    h.advance(2 * Second);
+    h.views.unanswered.takeFirst()(silence);
+    Harness::pump();
+    QCOMPARE(h.views.created, 3);
 }
 
 void LifecycleTest::reloadWakesNobody()
@@ -1158,6 +1426,60 @@ void LifecycleTest::landingUrlIsRecordedOncePerFreshHomeLoad()
     h.sync();
     QVERIFY(h.manager->landingUrl(u"a"_s).isEmpty());
     QVERIFY(h.manager->landingUrl(u"missing"_s).isEmpty());
+}
+
+void LifecycleTest::aReadyMadeAppLandsAtHomeOnly()
+{
+    const QUrl work(u"https://outlook.office.com/mail/"_s);
+    const QUrl moved(u"https://outlook.cloud.microsoft/mail/"_s);
+    const QUrl company(u"https://login.company.example/adfs/ls/"_s);
+    Harness direct({ makeService(u"a"_s, work) });
+    direct.view(u"a"_s)->reportCommit(moved);
+    QCOMPARE(direct.manager->landingUrl(u"a"_s), moved);
+
+    // By way of the company's sign-in page, which gets nothing for being there first.
+    Harness h({ makeService(u"a"_s, work) });
+    h.view(u"a"_s)->reportCommit(company);
+    QCOMPARE(h.manager->landingUrl(u"a"_s), QUrl());
+
+    // An app nobody knows about has only its landing to go by.
+    Harness stranger({ makeService(u"a"_s) });
+    stranger.view(u"a"_s)->reportCommit(company);
+    QCOMPARE(stranger.manager->landingUrl(u"a"_s), company);
+}
+
+/** GMX and WEB.DE: the mailbox's address holds the number of a session that may be over. */
+void LifecycleTest::someAppsWakeAtTheirOwnAddress()
+{
+    const QUrl gmx(u"https://www.gmx.net/"_s);
+    const QUrl inner(u"https://3c.gmx.net/mail/client/start?sid=1"_s);
+    for (const bool wakesAtHome : { true, false })
+    {
+        const QUrl home = wakesAtHome ? gmx : QUrl(u"https://mail.proton.me/"_s);
+        const QUrl deep = wakesAtHome ? inner : QUrl(u"https://mail.proton.me/u/0/inbox/1"_s);
+        Harness h({ makeService(u"a"_s, home), makeService(u"b"_s) });
+        h.view(u"a"_s)->reportCommit(deep);
+        h.select(u"b"_s);
+        h.advance(10 * Minute);
+        QVERIFY(h.asleep(u"a"_s));
+        h.select(u"a"_s);
+        QCOMPARE(h.view(u"a"_s)->loads, QList<QUrl> { wakesAtHome ? home : deep });
+    }
+
+    // One that somebody saved with the number of a session in it. The settings keep it.
+    for (const QString& saved : { u"https://navigator.gmx.net/mail?sid=old"_s, u"https://bap.navigator.gmx.net/mail?sid=old"_s })
+    {
+        Harness h({ makeService(u"a"_s, QUrl(saved)), makeService(u"b"_s) });
+        QCOMPARE(h.view(u"a"_s)->loads, QList<QUrl> { gmx });
+        h.view(u"a"_s)->reportCommit(gmx);
+        QCOMPARE(h.manager->landingUrl(u"a"_s), gmx);
+        h.manager->goHome();
+        QCOMPARE(h.view(u"a"_s)->loads.last(), gmx);
+        h.select(u"b"_s);
+        h.advance(10 * Minute);
+        h.select(u"a"_s);
+        QCOMPARE(h.view(u"a"_s)->loads, QList<QUrl> { gmx });
+    }
 }
 
 void LifecycleTest::landingUrlIgnoresUnsafeAndRestoredPages()
@@ -1367,6 +1689,45 @@ void LifecycleTest::theSelectedAppIsShownBeforeOthersStart()
     QCOMPARE(h.created, (QStringList { u"c"_s, u"a"_s, u"b"_s }));
 }
 
+void LifecycleTest::aPageIsBlankUntilItsFirstDocument()
+{
+    Harness h({ makeService(u"a"_s), makeService(u"b"_s) });
+    const auto blank = [&] { return h.manager->state(u"a"_s).blank; };
+    QVERIFY(blank());
+    QVERIFY(!h.manager->state(u"a"_s).woken);
+    h.view(u"a"_s)->reportLoading(true);
+    QVERIFY(blank());
+    h.view(u"a"_s)->reportCommit(Home);
+    QVERIFY(!blank());
+    h.view(u"a"_s)->reportLoading(true); // On the way to another document.
+    QVERIFY(!blank());
+
+    // A page that could not be loaded is nothing to look at, also not while it is tried again.
+    h.view(u"a"_s)->reportLoading(false);
+    h.view(u"a"_s)->reportFailure(LoadFailure::Network, u"net::ERR_FAILED"_s);
+    Harness::pump();
+    QVERIFY(blank());
+    h.manager->retryFailed();
+    QCOMPARE(h.status(u"a"_s), ServiceStatus::Active);
+    QVERIFY(blank());
+    h.view(u"a"_s)->reportCommit(Home);
+    QVERIFY(!blank());
+
+    h.select(u"b"_s);
+    h.advance(10 * Minute);
+    QVERIFY(h.asleep(u"a"_s));
+    QVERIFY(!blank());
+    h.select(u"a"_s);
+    QVERIFY(blank());
+    QVERIFY(h.manager->state(u"a"_s).woken);
+
+    // The end of loading may be all there is: an address that starts a download. But not while an error can still follow.
+    h.view(u"a"_s)->reportLoading(false);
+    QVERIFY(blank());
+    Harness::pump();
+    QVERIFY(!blank());
+}
+
 void LifecycleTest::syncIsIdempotent()
 {
     Harness h({ makeService(u"a"_s), makeService(u"b"_s, Home, true), makeService(u"c"_s) });
@@ -1469,6 +1830,40 @@ void LifecycleTest::reopeningIsRefusedWhileAPageIsBusy()
     QCOMPARE(h.manager->loadedIds(), QStringList { u"b"_s });
 }
 
+void LifecycleTest::lockedAppsOpenNothingAndStartAnew()
+{
+    Harness h({ makeService(u"a"_s), makeService(u"b"_s, Home, true), makeService(u"c"_s), makeService(u"d"_s) });
+    h.select(u"c"_s);
+    h.select(u"a"_s);
+    h.view(u"a"_s)->reportCommit(QUrl(u"https://mail.example.com/thread/42"_s));
+    h.view(u"b"_s)->reportCrash(u"crashed"_s); // Its retry is on the way.
+    const QStringList ids { u"a"_s, u"b"_s, u"c"_s, u"gone"_s };
+    h.manager->lock(ids);
+    Harness::pump();
+    QCOMPARE(h.views.live, 0);
+    QCOMPARE(h.idleProfiles.size(), 3); // Nothing holds their profiles any more.
+
+    h.select(u"b"_s);
+    h.select(u"d"_s);
+    h.select(u"a"_s);
+    h.manager->reload(u"b"_s, false);
+    h.manager->reloadActive(true);
+    h.manager->goHome();
+    h.manager->retryFailed();
+    h.advance(20 * Minute);
+    QVERIFY(h.manager->reopenPages([] {}));
+    Harness::pump();
+    QCOMPARE(h.manager->loadedIds(), QStringList()); // "d" was not locked, and sleeps by now.
+    QCOMPARE(h.created.size(), 4);
+    QCOMPARE(h.status(u"c"_s), ServiceStatus::Unloaded);
+
+    h.manager->unlock(ids);
+    Harness::pump();
+    QCOMPARE(h.manager->loadedIds(), (QStringList { u"a"_s, u"b"_s }));
+    QCOMPARE(h.view(u"a"_s)->loads, QList<QUrl> { Home });
+    QCOMPARE(h.manager->activeView(), h.manager->view(u"a"_s));
+}
+
 void LifecycleTest::disablingAndRemovingRelease()
 {
     Harness h({ makeService(u"a"_s), makeService(u"b"_s, Home, true), makeService(u"c"_s, Home, true) });
@@ -1516,6 +1911,24 @@ void LifecycleTest::aFailingFactoryWaitsForTheUser()
     h.manager->reloadActive(false);
     QCOMPARE(h.factoryCalls, 3);
     QVERIFY(h.manager->activeView());
+}
+
+void LifecycleTest::theStateSaysWhetherAFailedPageIsTriedAgain()
+{
+    Harness h({ makeService(u"b"_s), makeService(u"a"_s, Home, true) });
+    QVERIFY(!h.manager->state(u"a"_s).givenUp);
+    h.view(u"a"_s)->reportFailure(LoadFailure::Network, u"offline"_s);
+    QVERIFY(!h.manager->state(u"a"_s).givenUp);
+    h.advance(5 * Second);
+    for (int crash = 1; crash <= 4; ++crash)
+    {
+        h.view(u"a"_s)->reportCommit(Home);
+        h.view(u"a"_s)->reportCrash(u"crashed"_s);
+        QCOMPARE(h.manager->state(u"a"_s).givenUp, crash == 4);
+        h.advance(1 * Minute);
+    }
+    h.select(u"a"_s);
+    QVERIFY(!h.manager->state(u"a"_s).givenUp);
 }
 
 void LifecycleTest::anInvalidAddressIsNeverLoaded()
@@ -2153,6 +2566,7 @@ void LifecycleTest::misbehavingPagesNeverLeak()
         page->reportAudible(false);
         page->guest = GuestState {};
         page->reply = FakeWebView::Reply::Later;
+        page->reportCommit(Home);                           // Nothing it said before counts any more.
     }
     for (int minute = 0; minute < 40; ++minute) { h.advance(1 * Minute); }
     QCOMPARE(h.views.live, 0);

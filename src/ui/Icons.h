@@ -5,6 +5,7 @@
 #pragma once
 
 #include "core/Types.h"
+#include "ui/Theme.h"
 
 #include <QColor>
 #include <QIcon>
@@ -17,16 +18,18 @@ class QPainter;
 namespace hub
 {
 
-enum class Glyph { None, Back, Forward, Home, Reload, Search, Close, Up, Down, Minimize, Expand, Corner, Plus, Moon, Dock,
-                   Settings, Check, Brand };
+/** Up and Down are angles: something goes on there. Previous and Next step by one: arrows in some themes. */
+enum class Glyph { None, Back, Forward, Home, Reload, Search, Close, Up, Down, Previous, Next, Minus, Expand, Collapse, Corner, Plus, Moon, Dock,
+                   Settings, Check, Edit, External, Hide, Show, Trash, Send, Sync, Download, Picture, Undo, Brand };
 
+/** Its lines are as wide as the theme says. */
 void drawGlyph(QPainter& painter, Glyph glyph, const QRectF& rect, const QColor& color);
 
-/** The same drawing as an icon for buttons that also have a text. */
-QIcon glyphIcon(Glyph glyph, const QColor& color);
-
-/** An app's icon, `size` logical pixels square with rounded corners. Dimmed: faded and grey, for apps that are asleep. */
-QPixmap servicePixmap(const Service& service, const QString& folder, int size, qreal devicePixelRatio, bool dimmed);
+/** An app's icon, `size` logical pixels square, in the shape and strength the look says. */
+QPixmap servicePixmap(const Service& service, const QString& folder, int size, qreal devicePixelRatio, const IconLook& look);
+/** The same from the usual folder, painted. `opacity` of the look is applied here, so it can change without a new picture.
+ *  `size` is for an icon that grows or shrinks: the picture of that size is used on the whole way. */
+void paintServiceIcon(QPainter& painter, const QRectF& rect, const Service& service, const IconLook& look, int size = 0);
 
 /**
  * Decodes a picture to a `pixels` square, cropped to fill it. Null for anything that is not a small PNG, JPEG, GIF, WebP,

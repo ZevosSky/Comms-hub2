@@ -35,13 +35,18 @@ class WebView;
 /** What guest.js reports when asked. Untrusted: it only ever delays sleeping. */
 struct GuestState
 {
-    bool answered = false;     ///< False: the page did not reply in time (hung) or could not be asked.
+    bool answered = false;     ///< False: a frame did not reply in time (hung) or could not be asked. The others' word still counts.
     bool draft = false;        ///< An editor the user typed in still holds unsent text.
     int captures = 0;          ///< Live camera, microphone and screen tracks, and calls or streams the page receives.
     bool vetoesUnload = false; ///< A beforeunload handler objects. Only filled in when askUnload was true.
+
+    bool holdsSomething() const { return draft || captures > 0 || vetoesUnload; }
 };
 
-enum class LoadFailure { Network, Certificate, Other };
+enum class LoadFailure { Network, Certificate, Redirects, Other };
+
+/** Why a download did not get to its end. */
+enum class DownloadProblem { Unknown, ConnectionLost, DiskFull, NotWritable };
 
 struct WebNotification
 {
@@ -92,7 +97,7 @@ public:
     virtual bool allowNavigation(WebView& source, const QUrl& url, bool userInitiated) = 0;
     /** Where to save a download. Empty cancels it. suggestedName is untrusted and already reduced to a file name. */
     virtual QString downloadPath(WebView& source, const QString& suggestedName) = 0;
-    virtual void downloadFinished(WebView& source, const QString& path, bool ok) = 0;
+    virtual void downloadFinished(WebView& source, const QString& path, bool ok, DownloadProblem problem = DownloadProblem::Unknown) = 0;
     /** The page asked to close itself (window.close()). */
     virtual void closeRequested(WebView& source) = 0;
     /** A key press inside the page. True: the app handled it and the page must not see it. */
@@ -110,8 +115,9 @@ public:
     /** The widget to place in a layout. Owned by this WebView; hosts must un-parent it, never delete it. */
     virtual QWidget* widget() = 0;
 
-    virtual void load(const QUrl& url) = 0; ///< http(s) only. Anything else is ignored.
-    virtual void reload(bool bypassCache) = 0;
+    /** http(s) only. Anything else is ignored. After a failure this asks the server again, but never sends a form again. */
+    virtual void load(const QUrl& url) = 0;
+    virtual void reload(bool bypassCache) = 0; ///< The user's own: a form that led to the page is sent again.
     virtual void back() = 0;
     virtual void forward() = 0;
     virtual bool canGoBack() const = 0;
@@ -122,8 +128,11 @@ public:
 
     virtual void setZoom(double factor) = 0;
     virtual void find(const QString& text, bool forward) = 0; ///< Empty text clears the highlight.
+    virtual void pressFind() {} ///< Gives the page a Ctrl+F of its own. Many apps have a search that finds more than the page shows.
     virtual void openDevTools() = 0;
     virtual void focusPage() = 0;
+    /** Ends full screen, if the page is in it. The page is back in its host when this returns. */
+    virtual void leaveFullScreen() {}
 
     /**
      * Forgets the camera and microphone answers for the page shown now: the next request is asked about again. A capture that
@@ -154,6 +163,8 @@ signals:
     void audibleChanged(bool audible);
     void zoomChanged(double factor);                  ///< The user zoomed with Ctrl+wheel.
     void findResult(int active, int total);
+    /** The page has got a window of its own for full screen, or is about to lose it. Its host may hide meanwhile. */
+    void fullScreenChanged(bool on);
 };
 
 } // namespace hub

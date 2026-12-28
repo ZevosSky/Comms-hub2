@@ -10,6 +10,7 @@
 
 #include <QJsonObject>
 #include <QObject>
+#include <QSet>
 #include <QTimer>
 
 #include <functional>
@@ -36,12 +37,16 @@ QJsonObject configToJson(const HubConfig& config);      ///< Built-ins store onl
 /** Reads an Electron comms-app-config.json (configVersion 1 or 2). Icons inside `iconsFrom` are copied into `iconsTo`. */
 HubConfig configFromElectron(const QJsonObject& json, const QString& iconsFrom, const QString& iconsTo);
 
+/** What the settings in this folder say, for the one question that comes before there is a program to ask it in. Changes and
+ *  repairs nothing; anything that is wrong means the full window. */
+WindowMode savedWindowMode(const QString& folder);
+
 class ConfigStore : public QObject
 {
     Q_OBJECT
 
 public:
-    /** `folder` holds hub-config.json and icons/. `electronFolder` may be empty; it is only ever read. */
+    /** `folder` holds hub-config.json, copies of it and icons/. `electronFolder` may be empty; it is only ever read. */
     ConfigStore(QString folder, QString electronFolder, QObject* parent = nullptr);
     ~ConfigStore() override;                            ///< Flushes.
 
@@ -66,13 +71,18 @@ signals:
 private:
     enum class Import { Missing, Unreadable, Done };
     Import importElectron();
+    void adopt(const QJsonObject& json);
+    void saveSoon();
+    void noteGoodIcons();
 
     QString m_folder;
     QString m_electronFolder;
     QString m_problem;
     HubConfig m_config;
+    QSet<QString> m_goodIcons;                          ///< Pictures the good copy refers to. They stay until the next start.
     QTimer m_saveTimer;
     bool m_dirty = false;
+    bool m_goodIsOld = false;                           ///< The good copy still has something that the user has taken back.
     bool m_imported = false;
     bool m_importPending = false;                       ///< The old settings could not be read. Saved, so that every start tries again.
     bool m_keepFile = false;                            ///< A settings file exists but could not be read: never overwrite it.

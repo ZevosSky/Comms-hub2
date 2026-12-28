@@ -22,6 +22,7 @@ namespace
 
 constexpr int NoticeMs = 5000;
 constexpr int NoticeMargin = 24;
+constexpr int SettleMs = 500;
 
 } // namespace
 
@@ -34,7 +35,7 @@ FullScreenWindow::FullScreenWindow(QWidget& view, const QWidget& shownIn, const 
 
     m_notice.setTextFormat(Qt::PlainText);
     m_notice.setText(u"%1 is now full screen. Press Esc to leave."_s.arg(origin.isEmpty() ? u"This page"_s : origin));
-    m_notice.setStyleSheet(u"background: #202124; color: #ffffff; padding: 12px 20px; border-radius: 6px;"_s);
+    m_notice.setObjectName(u"fullScreenNotice"_s); // For the style sheet of the program.
     m_notice.setAttribute(Qt::WA_TransparentForMouseEvents);
     QTimer::singleShot(NoticeMs, &m_notice, &QWidget::hide);
 
@@ -51,6 +52,7 @@ FullScreenWindow::FullScreenWindow(QWidget& view, const QWidget& shownIn, const 
     // do nothing in here, although the notice has promised it. Pop-outs may be on another screen, so they change nothing.
     connect(qGuiApp, &QGuiApplication::focusWindowChanged, this, [this, behind = QPointer<QWindow>(shownIn.window()->windowHandle())](const QWindow* now)
     {
+        if (now && now == windowHandle()) { m_hadKeyboard = true; }
         if (!now || (now->type() != Qt::Dialog && now != behind)) { return; }
         if (!windowHandle()->isAncestorOf(now, QWindow::IncludeTransients)) { emit leaveRequested(); }
     });
@@ -65,9 +67,12 @@ void FullScreenWindow::closeEvent(QCloseEvent* event)
 
 void FullScreenWindow::changeEvent(QEvent* event)
 {
-    if (event->type() == QEvent::WindowStateChange && isVisible() && !(windowState() & (Qt::WindowFullScreen | Qt::WindowMinimized)))
+    const auto isLeft = [this] { return isVisible() && !(windowState() & (Qt::WindowFullScreen | Qt::WindowMinimized)); };
+    if (event->type() == QEvent::WindowStateChange && isLeft())
     {
-        emit leaveRequested();
+        // MATE's window manager takes the state from every new window and gives it back at once.
+        if (m_hadKeyboard) { emit leaveRequested(); }
+        else { QTimer::singleShot(SettleMs, this, [this, isLeft] { if (isLeft()) { emit leaveRequested(); } }); }
     }
     QWidget::changeEvent(event);
 }

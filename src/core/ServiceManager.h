@@ -31,7 +31,11 @@ struct ServiceState
     bool canGoForward = false;
     bool manuallySlept = false;
     bool hasView = false;       ///< A page exists, whatever its status, so there is memory to free.
-    bool offline = false;       ///< The error is about the connection, and the page is retried by itself.
+    bool blank = false;         ///< The page is on its way and there is nothing of it to look at yet.
+    bool woken = false;         ///< It was asleep before this page was opened.
+    bool offline = false;       ///< The error is about the connection.
+    LoadFailure reason = LoadFailure::Other; ///< Why a page could not be loaded, while there is an error.
+    bool givenUp = false;       ///< After this error nothing is tried any more until the user does it.
     bool signedOut = false;     ///< It shows, or showed when it went to sleep, a sign-in page. Nothing arrives until the user opens it.
     bool operator==(const ServiceState&) const = default;
 };
@@ -59,7 +63,10 @@ public:
     void reload(const QString& id, bool bypassCache); ///< The selected app is loaded if it is not; others are left asleep.
     void reloadActive(bool bypassCache);
     void goHome();
-    /** False when refused: the selected app, not loaded, or popups open without `force`. */
+    /**
+     * "Sleep now". False when refused at once: the selected app, not loaded, or popups open without `force`. Otherwise the
+     * page is asked, and a call, an unsent message or its own objection still refuses: see sleepRefused().
+     */
     bool sleep(const QString& id, bool force = false);
     void retryFailed();                             ///< Network came back, or the PC woke up.
     /**
@@ -67,6 +74,10 @@ public:
      * while one of them is in a call, plays sound or has a pop-out. What only the page knows has to be asked before.
      */
     bool reopenPages(const std::function<void()>& between);
+
+    /** Closes these apps' pages, forgets where they were, and opens none until unlock(): their sign-in data is being deleted. */
+    void lock(const QStringList& ids);
+    void unlock(const QStringList& ids);            ///< The selected one and those kept awake open again, at their home address.
 
     void protectCapture(const QString& id);         ///< Camera, microphone or screen was just granted.
     void popupOpened(const QString& id);
@@ -80,6 +91,8 @@ public:
 
 signals:
     void stateChanged(const QString& id);
+    /** The answer to sleep(): it stays awake, because of `why`. Capture, Draft, UnloadVeto, or Popup for one opened meanwhile. */
+    void sleepRefused(const QString& id, hub::Protection why);
     void viewCreated(const QString& id, hub::WebView* view);
     void viewClosing(const QString& id, hub::WebView* view); ///< Last chance to un-parent widget().
     void activeViewChanged(hub::WebView* view);              ///< Null: nothing to show (loading failed, disabled).

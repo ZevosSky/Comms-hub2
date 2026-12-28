@@ -31,6 +31,7 @@ CONDA = "https://conda.anaconda.org/conda-forge"
 NUGET = "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2"
 QT = "https://download.qt.io/online/qtsdkrepository/windows_x86/desktop"
 QT_ARCH = "msvc2022_64"
+QT_LAST = (6, 12) # Qt says that no later one supports Windows 10, and we do. So renew.py goes no further, and --check tells.
 # What the Linux bundle is built with. The sysroot decides which C library the program needs: without it the compiler brings the
 # newest one. Keep its version the same as "glibc" in linux/build-packages.sh.
 WANTED = ["qt6-webengine", "gxx_linux-64", "sysroot_linux-64=2.28", "cmake", "ninja", "patchelf"]
@@ -66,12 +67,12 @@ def webview2_newest():
     return max(versions, key=numbers)
 
 
-def qt_newest():
-    """Folders are named after the version without its dots: qt6_6121 is 6.12.1."""
+def qt_newest(last=(6, 999)):
+    """No later than `last`. Folders are named after the version without its dots: qt6_6121 is 6.12.1."""
     known = {(6, int(minor), int(patch)) for minor, patch in re.findall(r'href="qt6_6(\d+)(\d)/"', text(f"{QT}/"))}
     if not known:
         sys.exit(f"No Qt 6 at {QT}/")
-    return ".".join(map(str, max(known)))
+    return ".".join(map(str, max(version for version in known if version[:2] <= last)))
 
 
 def qt_lines(version):
@@ -104,14 +105,18 @@ def check():
         lines.append(f"- **The web engine of the Linux bundle:** ours is Qt WebEngine {locked_engine()}, conda-forge has {engine['version']}.")
     elif address not in LOCK.read_text(encoding="utf-8"):
         lines.append(f"- The web engine of the Linux bundle: conda-forge has built {engine['version']} again.")
-    for what, name, newest in (("Qt for Windows", "qt-windows", qt_newest()), ("The WebView2 SDK", "webview2", webview2_newest())):
+    for what, name, newest in (("Qt for Windows", "qt-windows", qt_newest(QT_LAST)), ("The WebView2 SDK", "webview2", webview2_newest())):
         ours = fetch.rows(name)[0][0]
         if numbers(newest) > numbers(ours):
             lines.append(f"- **{what}:** ours is {ours}, there is {newest}.")
     if lines:
-        print("\n".join(lines))
-        print("\n`python3 packaging/renew.py` renews all of it, the other libraries of the bundle included. "
-              "Users get it only with a new release.")
+        lines.append("\n`python3 packaging/renew.py` renews all of it, the other libraries of the bundle included. "
+                     "Users get it only with a new release.")
+    later = qt_newest()
+    if numbers(later)[:2] > list(QT_LAST):
+        lines.append(f"\nThere is also Qt {later} for Windows. Qt has said that no version after 6.12 supports Windows 10. If ours need "
+                     "not either, raise `QT_LAST` in `packaging/renew.py`.")
+    print("\n".join(lines).strip(), end="\n" if lines else "")
 
 
 def solve(micromamba, root):
@@ -149,7 +154,7 @@ def renew():
     (nsis, nsis_address), = conda_newest("win-64", "nsis")
     sdk = webview2_newest()
     sdk_address = f"{NUGET}/{sdk}/microsoft.web.webview2.{sdk}.nupkg"
-    qt = qt_lines(qt_newest())
+    qt = qt_lines(qt_newest(QT_LAST))
     with tempfile.TemporaryDirectory() as work:
         fetch.unpack(fetch.checked(address, micromamba["sha256"]), address, Path(work, "micromamba"))
         packages = solve(f"{work}/micromamba/bin/micromamba", f"{work}/root")

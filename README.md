@@ -207,7 +207,7 @@ The pages are treated as untrusted, even the ones you signed in to.
   allow" makes a yes last; a Block always lasts. Sharing the screen asks every time. Only an app's own site can show
   notifications. Location, reading the clipboard, USB and everything else is refused without a question. A page can put
   something on the clipboard only in the five seconds after you clicked or typed in it, and so can, on Linux, the sites
-  inside that page. Leaving the page or the app ends it at once.
+  inside that page. The next page gets none of that time.
   - On Linux a yes without "Always allow" is for one use: what has started goes on, and the next time the site asks again.
     If that site fills the whole page or pop-out, the yes lasts until the page is closed or reloaded.
   - An app can ask three times a minute, and only while you are looking at it; its pop-outs only while the app is open in

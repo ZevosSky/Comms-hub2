@@ -479,6 +479,76 @@ private slots:
         }
     }
 
+    /** In the rail, with the catalogue's icons and with letters: a sleeping app is seen, and seen to sleep. */
+    void aSleepingAppIsSeen()
+    {
+        QFETCH_GLOBAL(QString, theme);
+        QList<Service> services;
+        const auto add = [&services](const QString& name, const QUrl& url, const QString& icon)
+        {
+            Service service;
+            service.id = name;
+            service.name = name;
+            service.url = url;
+            service.icon = icon;
+            services.append(service);
+        };
+        for (const catalog::App& app : catalog::all()) { add(app.name, app.address, catalog::iconOf(app)); }
+        for (char letter = 'A'; letter <= 'Z'; ++letter)
+        {
+            const QString name = QChar::fromLatin1(letter);
+            add(name, QUrl(QStringLiteral("https://%1.example/").arg(name)), QStringLiteral("letter"));
+        }
+        for (const Appearance appearance : { Appearance::Dark, Appearance::Light })
+        {
+            wear(theme, appearance);
+            const Theme& look = theme::current();
+            const QColor ground = look.colours().frame;
+            const double side = look.measure(look.measures().tileIcon);
+            const QSize size(qRound(side) + 4, qRound(side) + 4);
+            const auto draw = [&](const Service& service, bool resting)
+            {
+                QImage image(size * 2, QImage::Format_RGB32);
+                image.setDevicePixelRatio(2);
+                image.fill(ground);
+                rail::Tile tile;
+                tile.service = service;
+                tile.resting = resting;
+                QPainter painter(&image);
+                look.paintTile(painter, QRectF(QPointF(0, 0), size), tile, {}, { .rest = resting ? 1.0 : 0.0 });
+                painter.end();
+                return image;
+            };
+            // Type is paler on its light ground.
+            const double wanted = !look.setting().dark && theme == QLatin1String("type") ? 1.7 : 3.0;
+            for (const Service& service : std::as_const(services))
+            {
+                double weights[2] {};                       // How much there is of it, by size and by colour.
+                std::vector<double> contrasts;
+                for (const bool resting : { false, true })
+                {
+                    const QImage image = draw(service, resting);
+                    contrasts.clear();
+                    for (int y = 0; y < image.height(); ++y)
+                    {
+                        for (int x = 0; x < image.width(); ++x)
+                        {
+                            const QColor pixel = image.pixelColor(x, y);
+                            contrasts.push_back(contrast(pixel, ground));
+                            weights[resting] += std::abs(pixel.red() - ground.red()) + std::abs(pixel.green() - ground.green()) + std::abs(pixel.blue() - ground.blue());
+                        }
+                    }
+                }
+                // By the strongest part that is as large as a stroke of it: the rest of a picture may be as light as the ground.
+                std::ranges::sort(contrasts, std::greater<>());
+                const double seen = contrasts[size_t(side * side * 4 * .75 * .75 * .02)];
+                const QString what = QStringLiteral("%1, %2: %3 to 1, %4 of the awake one").arg(service.name, look.setting().dark ? QStringLiteral("dark") : QStringLiteral("light")).arg(seen).arg(weights[1] / weights[0]);
+                QVERIFY2(seen >= wanted, qPrintable(what));
+                QVERIFY2(weights[1] < weights[0] * .65, qPrintable(what));
+            }
+        }
+    }
+
     // ------------------------------------------------------------------------------------------------------- the sheet
 
     void aWordAndEnterTwice()

@@ -117,7 +117,27 @@ public:
     }
     quint32 root() const { return m_root; }
 
+    /** From now on wishes() knows who has asked the window manager for the keyboard. */
+    void listen()
+    {
+        const quint32 mask = XCB_EVENT_MASK_SUBSTRUCTURE_NOTIFY;
+        xcb_change_window_attributes(m_x, m_root, XCB_CW_EVENT_MASK, &mask);
+        xcb_flush(m_x);
+    }
+    /** The times they gave, for that window. */
+    QList<quint32> wishes(quint32 window)
+    {
+        while (const auto event = own(xcb_poll_for_event(m_x)))
+        {
+            const auto* const said = reinterpret_cast<const xcb_client_message_event_t*>(event.get());
+            if ((event->response_type & 0x7F) != XCB_CLIENT_MESSAGE || said->type != atom("_NET_ACTIVE_WINDOW")) { continue; }
+            m_wishes[said->window].append(said->data.data32[1]);
+        }
+        return m_wishes.value(window);
+    }
+
 private:
+    QHash<quint32, QList<quint32>> m_wishes;
     xcb_connection_t* m_x;
     quint32 m_root = 0;
 };
@@ -466,6 +486,21 @@ private slots:
             QVERIFY(other.read(idOf(question), "_NET_WM_WINDOW_TYPE").contains(dockType) && !above(question));
             dock.stage->call();
             QTRY_VERIFY(above(dock.page) && above(question));
+        }
+        {
+            // Called while folded. A wish with a time counts as older than the click that called it, and one that comes too early is
+            // granted and taken back.
+            Dock dock;
+            dock.stage->arrange({ { .window = &dock.strip, .spot = {}, .size = { 18, 112 }, .inset = {} } });
+            QVERIFY(QTest::qWaitForWindowExposed(&dock.strip));
+            other.listen();
+            dock.stage->call();
+            dock.open();
+            QThread::msleep(100);
+            QVERIFY(other.wishes(idOf(dock.page)).isEmpty()); // The window manager has not told us of the window yet.
+            QTRY_VERIFY(!other.wishes(idOf(dock.page)).isEmpty());
+            QTest::qWait(200);
+            QCOMPARE(other.wishes(idOf(dock.page)), QList<quint32>({ XCB_CURRENT_TIME }));
         }
         other.write(other.root(), "_NET_SUPPORTING_WM_CHECK", XCB_ATOM_WINDOW, before);
     }

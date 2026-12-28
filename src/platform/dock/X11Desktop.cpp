@@ -211,6 +211,14 @@ bool X11Desktop::isNew(const QWidget& window) const
 void X11Desktop::takeKeys(QWidget& window, quint32 time)
 {
     acceptKeys(window, true);
+    if (m_isMutter && time == XCB_CURRENT_TIME)
+    {
+        // Mutter hears no wish that is older than the user's last click, and Qt puts down when it last heard something itself. No time
+        // stands for now.
+        ask(quint32(window.winId()), Ask::Keys);
+        xcb_flush(m_x);
+        return;
+    }
     window.activateWindow();
     // A window that is passed over takes the keyboard itself when the user clicks into it (ICCCM 4.1.7, "globally active"). Asking the
     // window manager is not enough: Xfce's ignores a program's wish when the focus follows the mouse, i3's when it was asked before.
@@ -244,6 +252,7 @@ void X11Desktop::ask(quint32 window, Ask what)
     case Ask::Above: send(m_atoms[WmState], { add, m_atoms[StateAbove], 0, 1 }); break;
     case Ask::NotAbove: send(m_atoms[WmState], { remove, m_atoms[StateAbove], 0, 1 }); break;
     case Ask::CalmDown: send(m_atoms[WmState], { remove, m_atoms[StateAttention], 0, 1 }); break;
+    case Ask::Keys: send(m_atoms[ActiveWindow], { 1, XCB_CURRENT_TIME, 0 }); break;
     }
 }
 

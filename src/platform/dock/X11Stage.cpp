@@ -90,6 +90,8 @@ protected:
         // GNOME's window manager does not hear a wish for a window it has not dealt with, nor one while it still deals with a
         // dialog that closes.
         m_askAgain = time == 0 && m_desktop->isNew(window);
+        // It takes them away again as well, which would look as if the user had left.
+        if (m_askAgain && !m_desktop->hearsNewWindows()) { return; }
         m_desktop->takeKeys(wants, time);
     }
 

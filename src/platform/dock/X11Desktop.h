@@ -65,6 +65,7 @@ public:
     void takeKeys(QWidget& window, quint32 time);
     /** Whether the window manager has yet to deal with a window that was shown. It may not hear a wish before that. */
     bool isNew(const QWidget& window) const;
+    bool hearsNewWindows() const { return !m_isMutter; }
 
     /** A window that is shown without the keyboard goes below all others that float. */
     bool putsNewWindowsLowest() const { return m_managerName == x11::I3; }
@@ -85,7 +86,7 @@ private:
                 StateSticky, StateAbove, StateSkipTaskbar, StateSkipPager, StateFullscreen, StateHidden, StateMaxHorz, StateMaxVert,
                 StateAttention, TypeDesktop, TypeDock, UserTime, AtomCount };
     enum class Manager { Arrived, Listing, Known };         ///< How far a window manager is that has just taken over.
-    enum class Ask { Everything, Above, NotAbove, CalmDown };
+    enum class Ask { Everything, Above, NotAbove, CalmDown, Keys };
     struct Panel
     {
         QRect bar;

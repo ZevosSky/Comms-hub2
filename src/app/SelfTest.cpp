@@ -33,6 +33,7 @@
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
+#include <QTimer>
 #include <QUrlQuery>
 
 #include <algorithm>
@@ -462,7 +463,6 @@ private:
     QString comesBack(const QString& app);
     bool click(const QString& app);
     void replacePage(const QString& app);
-    static Box* openBox();
     GuestState question(const QString& app, bool askUnload = true);
     bool processesGone(const QSet<qint64>& processes);
     QList<qint64> processesOf(const QString& id, int timeoutMs = StepMs);
@@ -1037,55 +1037,55 @@ QString SelfTest::countsNoClick()
     return shown == "false false"_L1 ? QString() : u"being shown counted as a click in the page or its frame: "_s + shown;
 }
 
-Box* SelfTest::openBox()
-{
-    for (QWidget* const window : QApplication::topLevelWidgets())
-    {
-        if (Box* const box = qobject_cast<Box*>(window); box && box->isVisible()) { return box; }
-    }
-    return nullptr;
-}
-
 QString SelfTest::asksOnScreen()
 {
+    struct Seen
+    {
+        QString text;
+        bool canType = false;
+    };
+    QList<Seen> boxes;
+    // By a timer: with Qt WebEngine an open box has an event loop of its own, and nothing below goes on before it is answered.
+    QTimer person;
+    QObject::connect(&person, &QTimer::timeout, &person, [&boxes]()
+    {
+        for (QWidget* const window : QApplication::topLevelWidgets())
+        {
+            Box* const box = qobject_cast<Box*>(window);
+            if (!box || !box->isVisible()) { continue; }
+            QLineEdit* const field = box->findChild<QLineEdit*>();
+            boxes.append({ box->text(), field != nullptr });
+            if (field) { field->setText(u"typed"_s); }
+            box->buttons().constLast()->click();
+            return;
+        }
+    });
+    person.start(50);
     m_hub->selectService(m_a);
-    Box* box = nullptr;
-    const auto opens = [&]() { box = openBox(); return box != nullptr; };
 
     // The app itself may ask for something to be typed, and gets it.
     m_server.take(m_a, u"answer"_s);
-    m_server.tell(m_a, "prompt");
-    if (!waitFor(opens, StillMs))
-    {
-        const std::optional<QString> answer = m_server.take(m_a, u"answer"_s);
-        if (!answer) { replacePage(m_a); }
-        return answer ? u"prompt() was answered with \"%1\", and nobody was asked"_s.arg(*answer) : u"prompt() brought up no box, and the page stands still"_s;
-    }
-    QLineEdit* const field = qobject_cast<TextBox*>(box) ? box->findChild<QLineEdit*>() : nullptr;
-    const QString words = box->text();
-    if (field) { field->setText(u"typed"_s); }
-    box->buttons().constLast()->click();
-    const QString typed = hear(m_a, u"answer"_s, StillMs).value_or(u"no answer"_s);
-    if (!field) { return u"the box has no line to type in: "_s + words; }
-    if (typed != "typed"_L1) { return u"what was typed into the box reached the page as \"%1\""_s.arg(typed); }
+    const std::optional<QString> own = ask(m_a, "prompt", u"answer"_s, StillMs);
+    if (!own) { replacePage(m_a); }
+    if (boxes.size() != 1 || !boxes.constFirst().canType) { return u"prompt() brought up no box to type in, and got \"%1\""_s.arg(own.value_or(u"no answer"_s)); }
+    if (own != "typed"_L1) { return u"what was typed into the box reached the page as \"%1\""_s.arg(own.value_or(u"no answer"_s)); }
 
     // A frame of another site may not: its question would look like the app's.
+    boxes.clear();
     m_server.take(m_a, u"stranger"_s);
-    m_server.tell(m_a, "stranger");
-    std::optional<QString> answer;
-    const bool heard = waitFor([&]() { answer = m_server.take(m_a, u"stranger"_s); return answer || opens(); });
-    QString problem = heard ? QString() : u"nothing came of the prompt() of another site's frame"_s;
-    if (box = openBox(); box)
+    const std::optional<QString> foreign = ask(m_a, "stranger", u"stranger"_s);
+    if (!foreign)
     {
-        if (qobject_cast<TextBox*>(box)) { problem = u"a frame of another site can ask for something to be typed: "_s + box->text(); }
-        else if (!box->text().contains("localhost"_L1)) { problem = u"the box does not name the site of the frame that asks: "_s + box->text(); }
-        box->buttons().constFirst()->click();
-        answer = hear(m_a, u"stranger"_s, StillMs);
+        replacePage(m_a);
+        return u"nothing came of the prompt() of another site's frame"_s;
     }
-    else if (answer) { print(u"      the engine itself refuses the boxes of another site's frame"_s); }
-    if (problem.isEmpty() && answer != "null"_L1) { problem = u"the frame of another site got \"%1\""_s.arg(answer.value_or(u"no answer"_s)); }
-    if (!answer) { replacePage(m_a); }
-    return problem;
+    if (boxes.isEmpty()) { print(u"      the engine itself refuses the boxes of another site's frame"_s); }
+    for (const Seen& box : std::as_const(boxes))
+    {
+        if (box.canType) { return u"a frame of another site can ask for something to be typed: "_s + box.text; }
+        if (!box.text.contains("localhost"_L1)) { return u"the box does not name the site of the frame that asks: "_s + box.text; }
+    }
+    return foreign == "null"_L1 ? QString() : u"the frame of another site got \"%1\""_s.arg(*foreign);
 }
 
 QString SelfTest::neverWaitsForBoxes()

@@ -176,7 +176,7 @@ Its limits:
 - So far no real Windows PC and no real second monitor has been tried: the desktops above ran in a lab with virtual
   screens, Windows as Wine only. Hyprland, niri and COSMIC should work as Sway does, but have not been tried.
 - i3 cannot show the dock above a film.
-- With Sway, labwc and Wayfire you have to click into the page again after a dialog has closed, and with Sway into a
+- With Sway, labwc and Wayfire you have to click into the page again after a dialog has closed, and sometimes into a
   dialog before you can type there. A dock that you called above a film there can stay until you fold it.
 - With GNOME on Wayland, the full window goes on through XWayland after dock mode, until the next start.
 

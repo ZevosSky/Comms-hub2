@@ -1246,7 +1246,9 @@ void TestAppHub::hiddenStartWithoutTrayStaysReachable()
 {
     if (QGuiApplication::platformName() != "offscreen"_L1) { QSKIP("this desktop may have a tray"); }
     Fixture hub({}, true, true);
+#ifndef Q_OS_WIN // Windows says at once that there is none. A Linux desktop may still be starting its tray.
     QVERIFY(!hub.app->mainWindow()->isVisible());
+#endif
     // No tray shows up, so the window goes to the taskbar instead of nowhere.
     QTRY_VERIFY(hub.app->mainWindow()->isVisible());
     QVERIFY(hub.app->mainWindow()->isMinimized());
@@ -2308,7 +2310,10 @@ void TestAppHub::clearsTheSearchOfAHiddenPage()
 
 void TestAppHub::refusesDockWithoutAWindowSystemForIt()
 {
-    if (QGuiApplication::platformName() == "xcb"_L1 || QGuiApplication::platformName() == "windows"_L1) { QSKIP("the dock works here"); }
+#ifdef Q_OS_WIN
+    QSKIP("the dock works here");
+#endif
+    if (QGuiApplication::platformName() == "xcb"_L1) { QSKIP("the dock works here"); }
     // Saved by a session where it did work.
     Fixture hub([](HubConfig& config) { config.settings.windowMode = WindowMode::Dock; });
     QVERIFY(hub.app->mainWindow());

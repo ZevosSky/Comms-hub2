@@ -53,6 +53,7 @@ namespace
 
 constexpr int StepMs = 12000;      ///< The longest any single step may take.
 constexpr int RunMs = 80000;       ///< Steps stop waiting after this.
+constexpr int AnswerMs = 3000;     ///< How long to ask for a page's processes when there may be none.
 constexpr int WatchdogMs = 88000;  ///< The process is ended from another thread after this, whatever hangs.
 constexpr int Cycles = 10;
 constexpr int MaxRequestBytes = 32 * 1024;
@@ -387,6 +388,7 @@ private:
     std::optional<QString> hear(const QString& app, const QString& key, int timeoutMs = StepMs);
     std::optional<QString> ask(const QString& app, const QByteArray& command, const QString& key);
     bool processesGone(const QSet<qint64>& processes);
+    QList<qint64> processesOf(const QString& id, int timeoutMs = StepMs);
     void notePages();
 
     QString readsPictures();
@@ -455,14 +457,25 @@ std::optional<QString> SelfTest::ask(const QString& app, const QByteArray& comma
     return hear(app, key);
 }
 
+QList<qint64> SelfTest::processesOf(const QString& id, int timeoutMs)
+{
+    // WebView2 answers a moment after the question, and what it said last can be about the page before this one.
+    QList<qint64> processes;
+    waitFor([&]()
+    {
+        const WebView* view = m_hub->services().view(id);
+        processes = view ? view->processIds() : QList<qint64>();
+        return !processes.isEmpty() && std::all_of(processes.cbegin(), processes.cend(), [](qint64 pid) { return isRunning(pid); });
+    }, timeoutMs);
+    return processes;
+}
+
 void SelfTest::notePages()
 {
     for (const QString& id : m_hub->services().loadedIds())
     {
-        if (const WebView* view = m_hub->services().view(id))
-        {
-            for (const qint64 pid : view->processIds()) { m_pageProcesses.insert(pid); }
-        }
+        // Not for long: a page that was refused may have no process.
+        for (const qint64 pid : processesOf(id, AnswerMs)) { m_pageProcesses.insert(pid); }
     }
 }
 
@@ -695,9 +708,8 @@ QString SelfTest::sleepsAndWakes()
     m_hub->reload(true);
     if (!hear(m_a, u"loaded"_s)) { return u"the page did not reload"_s; }
     notePages();
+    const QList<qint64> before = processesOf(m_a);
     m_hub->selectService(m_b);
-    const WebView* view = m_hub->services().view(m_a);
-    const QList<qint64> before = view ? view->processIds() : QList<qint64>();
     if (before.isEmpty() || !isRunning(before.first())) { return u"the page's process cannot be seen"_s; }
 
     m_hub->sleepService(m_a);
@@ -726,7 +738,7 @@ QString SelfTest::survivesCycles()
         m_hub->setServiceEnabled(m_b, true);
         m_hub->selectService(m_b);
         if (!hear(m_b, u"loaded"_s)) { return u"cycle %1: the page did not load"_s.arg(cycle); }
-        for (const qint64 pid : m_hub->services().view(m_b)->processIds()) { closed.insert(pid); }
+        for (const qint64 pid : processesOf(m_b)) { closed.insert(pid); }
         notePages();
         m_hub->selectService(m_a);
     }

@@ -538,6 +538,41 @@ bool isRunning(qint64 pid)
 #endif
 }
 
+/** When it began, in the system's own count, or 0. Its number may belong to another program by now: Windows is quick to give them out again. */
+quint64 startOf(qint64 pid)
+{
+#ifdef Q_OS_WIN
+    const HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(pid));
+    if (!process) { return 0; }
+    FILETIME began {}, ended {}, inside {}, outside {};
+    const bool known = GetProcessTimes(process, &began, &ended, &inside, &outside) != FALSE;
+    CloseHandle(process);
+    return known ? (static_cast<quint64>(began.dwHighDateTime) << 32) | began.dwLowDateTime : 0;
+#else
+    QFile stat(u"/proc/%1/stat"_s.arg(pid));
+    if (!stat.open(QIODevice::ReadOnly)) { return 0; }
+    const QByteArray line = stat.readAll();
+    return line.mid(line.lastIndexOf(')') + 2).split(' ').value(19).toULongLong(); // The 22nd of all.
+#endif
+}
+
+/** Its file, for a report. */
+QString programOf(qint64 pid)
+{
+#ifdef Q_OS_WIN
+    wchar_t name[MAX_PATH] {};
+    DWORD size = MAX_PATH;
+    if (const HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(pid)))
+    {
+        if (!QueryFullProcessImageNameW(process, 0, name, &size)) { size = 0; }
+        CloseHandle(process);
+    }
+    return QFileInfo(QDir::fromNativeSeparators(QString::fromWCharArray(name))).fileName();
+#else
+    return QFileInfo(QFile::symLinkTarget(u"/proc/%1/exe"_s.arg(pid))).fileName();
+#endif
+}
+
 /** With Windows the browser that this page belongs to, and so every page. Elsewhere that is this program, so only the page's own process. */
 void endBrowserOf(qint64 page)
 {
@@ -661,7 +696,7 @@ private:
     PageServer m_server;                 ///< Outlives the app: its pages talk to it until they are gone.
     UntrustedServer m_untrusted;
     QList<QUrl> m_launched;              ///< Links the app handed to "the system".
-    QSet<qint64> m_pageProcesses;        ///< Every process that ever served a page.
+    QHash<qint64, quint64> m_pageProcesses; ///< Every process that ever served a page, and when it began.
     QHash<QString, QString> m_signedIn;  ///< What each app had after it signed in last: cookies|localStorage.
     bool m_isToldOfTheFile = false;
     std::unique_ptr<HubApp> m_hub;
@@ -870,7 +905,7 @@ void SelfTest::notePages()
     {
         // Not for long: a page that was refused may have no process. That one is not even there yet.
         if (id == m_held) { continue; }
-        for (const qint64 pid : processesOf(id, AnswerMs)) { m_pageProcesses.insert(pid); }
+        for (const qint64 pid : processesOf(id, AnswerMs)) { m_pageProcesses.insert(pid, startOf(pid)); }
     }
 }
 
@@ -1794,7 +1829,17 @@ QString SelfTest::closesCleanly()
     if (ask(m_a, "popup", u"popup"_s) != "opened"_L1 || !waitFor([&]() { return m_hub->popupCount(m_a) == 1; })) { return u"the pop-out did not open"_s; }
     notePages();
     m_hub.reset();
-    if (!processesGone(m_pageProcesses)) { return u"page processes are still running after the app closed"_s; }
+    QStringList left;
+    const auto areGone = [&]()
+    {
+        left.clear();
+        for (const auto [pid, start] : m_pageProcesses.asKeyValueRange())
+        {
+            if (isRunning(pid) && (start == 0 || startOf(pid) == start)) { left.append(u"%1 %2"_s.arg(pid).arg(programOf(pid))); }
+        }
+        return left.isEmpty();
+    };
+    if (!waitFor(areGone)) { return u"page processes are still running after the app closed: "_s + left.join(u", "_s); }
     // The browser process lets go of its files a moment after the last page.
     return waitFor([&]() { return QDir(m_folder->path()).removeRecursively(); }) ? QString() : u"the temporary profile is still in use: "_s + m_folder->path();
 }

@@ -318,8 +318,9 @@ comms-hub [--hidden] [--profile-dir <path>] [--self-test] [--version] [--help]
     `$XDG_STATE_HOME`). For a copy you need both.
   - Windows: a profile is here while its app sleeps, as one file. The key is in `vault.json`, encrypted by Windows for your user
     on this PC. A copy opens nowhere else, and neither does the folder itself once Windows has lost what it encrypts with, as can
-    happen when an administrator gives you a new password. Comms Hub then says so. Without the folder it starts, and you sign in
-    to your apps again.
+    happen when an administrator gives you a new password.
+  - When the key is not to be had, Comms Hub says so, and you can start afresh: `vault` moves beside itself, and you sign in to your
+    apps again.
 - `profiles`: the same in the clear. **Whoever can read this folder can use your accounts.**
   - Windows: it has the profiles of the apps that are awake. Edge encrypts the cookies in them, but not what pages store. While
     Comms Hub runs, Edge opens the folder for no other program that uses Edge.

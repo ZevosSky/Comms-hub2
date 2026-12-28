@@ -8,6 +8,7 @@
 #include "app/SelfTest.h"
 #include "app/SelfTestGuest.h"
 #include "app/SingleInstance.h"
+#include "app/VaultQuestion.h"
 #include "boxes/Box.h"
 #include "core/ConfigStore.h"
 #include "engine/Engine.h"
@@ -299,13 +300,21 @@ int runHub(QApplication& app, const Wishes& wishes, hub::VaultMount* mount, Agai
     // Somebody may click on the icon before there is a window.
     bool isWanted = false;
     hub::ProfileVault vault(paths.profiles(), hub::VaultPlaces::standard(paths.data), mount);
-    QObject::connect(&instance, &hub::SingleInstance::showRequested, &vault, [&isWanted] { isWanted = true; });
+    QObject::connect(&instance, &hub::SingleInstance::showRequested, &vault, [&isWanted]
+    {
+        isWanted = true;
+        if (QWidget* const box = QApplication::activeModalWidget()) { box->raise(); box->activateWindow(); }
+    });
     QEventLoop opening;
     QObject::connect(&vault, &hub::ProfileVault::opened, &opening, &QEventLoop::quit);
-    vault.open();
-    opening.exec();
-    if (vault.state().stage == hub::VaultState::Stage::Opening) { return 0; } // The user logs out.
-    if (const QString problem = vault.problem(); !problem.isEmpty()) { return failToStart(problem); }
+    for (;;)
+    {
+        vault.open();
+        opening.exec();
+        if (vault.state().stage == hub::VaultState::Stage::Opening) { return 0; } // The user logs out.
+        if (vault.problem().isEmpty()) { break; }
+        if (!hub::askAboutVault(vault)) { return 1; }
+    }
 
     QString error;
     const auto rootOf = [&vault](const QString& folder) { return vault.rootOf(folder); };

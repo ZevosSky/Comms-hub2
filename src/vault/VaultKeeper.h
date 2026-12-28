@@ -113,6 +113,8 @@ private:
     bool m_hasNoPassword = false;
 };
 
+/** Where putVaultAside() would move it. */
+QString asidePlaceFor(const QString& folder);
 /** "Start afresh": moves the folder aside, with everything in it. Its key stays where it is. Returns the new place, or an empty text
  *  if it could not be moved. As quick as renaming a folder. */
 QString putVaultAside(const QString& folder);

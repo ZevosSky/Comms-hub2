@@ -100,11 +100,12 @@ public:
     }
     void open(const SecretText& passphrase = {});
     const VaultState& state() const { return m_state; }
-    /** Why there can be no engine, in a sentence for whoever sits in front of it. */
+    /** Why there can be no engine, for whoever sits in front of it, below "Comms Hub can't open your apps' data". */
     QString problem() const;
     /** Why there is no mount, as a part of a sentence. */
     static QString reason(VaultMount::Problem problem, const QString& detail);
 
+    const QString& folder() const { return m_places.folder; } ///< Of everything that is encrypted, with its key.
     QString root() const;
     /** Where this profile is. The same from ready() on until the program ends. */
     QString rootOf(const QString& folder) const;

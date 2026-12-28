@@ -315,16 +315,18 @@ bool VaultKeeper::useThisComputer(const SecretText& before)
     return crypto::random(key.data(), SecretKey::Bytes) && keepOnThisComputer(m_file.id, key, unlock) && moveTo(now.keys, key, unlock);
 }
 
-QString putVaultAside(const QString& folder)
+QString asidePlaceFor(const QString& folder)
 {
     const QString name = folder + "-aside-"_L1 + QDate::currentDate().toString(Qt::ISODate);
-    for (int number = 1; number <= 99; ++number)
-    {
-        const QString place = number == 1 ? name : name + u'-' + QString::number(number);
-        if (QFileInfo::exists(place)) { continue; }
-        return QDir().rename(folder, place) ? place : QString();
-    }
-    return {};
+    QString place = name;
+    for (int number = 2; QFileInfo::exists(place); ++number) { place = name + u'-' + QString::number(number); }
+    return place;
+}
+
+QString putVaultAside(const QString& folder)
+{
+    const QString place = asidePlaceFor(folder);
+    return QDir().rename(folder, place) ? place : QString();
 }
 
 } // namespace hub

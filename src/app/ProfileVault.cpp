@@ -99,13 +99,19 @@ QString ProfileVault::problem() const
     {
     case VaultState::Stage::Opening:
     case VaultState::Stage::Ready: break;
-    case VaultState::Stage::NeedsPassphrase: return u"Your apps' data is encrypted with a passphrase."_s;
+    case VaultState::Stage::NeedsPassphrase: return u"It is encrypted with a passphrase."_s;
     case VaultState::Stage::NoKey:
-        if (m_state.key.place == KeyPlace::KeyFile) { return u"Your apps' data can't be opened: the file with its key is missing."_s; }
-        return u"Your apps' data can't be opened: its key is in %1, which does not give it."_s.arg(nameOf(m_state.key.place));
-    case VaultState::Stage::Damaged: return u"Your apps' data can't be opened: %1 can't be read."_s.arg(QDir::toNativeSeparators(m_places.folder + "/vault.json"_L1));
+        if (m_state.key.place == KeyPlace::KeyFile) { return u"The file with its key is missing."_s; }
+        if (m_state.key.place == KeyPlace::Windows)
+        {
+            return u"Windows does not give its key. That is so on another PC or in another account, and after somebody else has set the "
+                   "password of yours."_s;
+        }
+        return u"Its key is in %1, which does not give it. If you have changed the desktop or reset the keyring, go back to the old one or "
+               "start afresh."_s.arg(nameOf(m_state.key.place));
+    case VaultState::Stage::Damaged: return u"%1 can't be read."_s.arg(QDir::toNativeSeparators(m_places.folder + "/vault.json"_L1));
     case VaultState::Stage::NoMount:
-        return u"Your apps' data can't be opened, because the system does not let Comms Hub mount the protected folder: %1. Usually the package fuse3 is missing."_s
+        return u"The system does not let Comms Hub mount the protected folder: %1. Usually the package fuse3 is missing."_s
             .arg(reason(m_state.mountProblem, m_state.mountDetail));
     }
     return {};
@@ -116,7 +122,7 @@ void ProfileVault::finish(VaultState::Stage stage, VaultState::InClear inClear)
     m_state.stage = stage;
     m_state.inClear = inClear;
     using InClear = VaultState::InClear;
-    if (stage != VaultState::Stage::Ready) { qCWarning(lcVault).noquote() << problem(); }
+    if (stage != VaultState::Stage::Ready) { qCWarning(lcVault).noquote() << "Your apps' data can't be opened." << problem(); }
     else if (inClear == InClear::No) { qCInfo(lcVault).noquote() << "The profiles are encrypted. The key is in" << nameOf(m_state.key.place) + u'.'; }
     else if (inClear == InClear::NoMount) { qCInfo(lcVault).noquote() << "The profiles are not encrypted:" << reason(m_state.mountProblem, m_state.mountDetail) + u'.'; }
     else if (inClear == InClear::WhileAwake) { qCInfo(lcVault) << "The profiles are encrypted while their apps sleep."; }
@@ -318,7 +324,7 @@ void ProfileVault::makeStore(MasterKeys keys)
     connect(m_store.get(), &SealedProfiles::changed, this, [this]
     {
         const SealedProfiles::State& now = m_store->state();
-        m_state.leftInClear = now.noRoom;
+        m_state.leftInClear = now.noRoom + now.failed;
         m_state.neededBytes = qint64(now.needed);
         m_state.onlyAtEnd = now.onlyAtEnd;
         emit changed();

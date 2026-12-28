@@ -7,6 +7,8 @@
 #include "engine/common/SessionCookies.h"
 #include "engine/common/SignInWatch.h"
 
+#include "RandomSignIns.h"
+
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -18,6 +20,7 @@
 #include <map>
 #include <memory>
 #include <set>
+#include <vector>
 
 using namespace Qt::StringLiterals;
 using namespace hub;
@@ -405,6 +408,10 @@ private slots:
     void readsNonsense();
     void theVaultHoldsNothingReadable();
     void secretsAreOverwritten();
+
+    void holdsWhateverHappens();
+    void holdsInTheseCasesToo_data();
+    void holdsInTheseCasesToo();
 };
 
 // ------------------------------------------------------------------------------------------------------------------ the gate
@@ -1248,6 +1255,79 @@ void TestSignIn::secretsAreOverwritten()
     char text[] = "secret";
     wipe(text, 3);
     QCOMPARE(QByteArray(text, 6), QByteArray("\0\0\0ret", 6));
+}
+
+// ---------------------------------------------------------------------------------------------------------- random sequences
+
+/** COMMSHUB_SEQUENCES plays more of them, from COMMSHUB_SEED on. COMMSHUB_SAY names each one first, for one that ends the program. */
+void TestSignIn::holdsWhateverHappens()
+{
+    QTemporaryDir folder;
+    const QString marks = folder.filePath(u"marks"_s);
+    const int given = qEnvironmentVariableIntValue("COMMSHUB_SEQUENCES");
+    const int count = given > 0 ? given : 2000;
+    const quint32 first = static_cast<quint32>(std::max(qEnvironmentVariableIntValue("COMMSHUB_SEED"), 1));
+    const bool says = qEnvironmentVariableIsSet("COMMSHUB_SAY");
+    play::Play::Tally sum;
+    for (quint32 seed = first; seed - first < static_cast<quint32>(count); ++seed)
+    {
+        if (says) { qInfo("seed %u", seed); }
+        const std::vector<play::Step> steps = play::sequence(seed);
+        const auto fault = play::run(steps, marks, &sum);
+        if (!fault) { continue; }
+        const std::vector<play::Step> fewer = play::cutDown(steps, fault->rule, marks);
+        QFAIL(qPrintable(u"Seed %1: %2, %3\nThe shortest that does it:\n%4"_s
+                             .arg(seed).arg(fault->rule, play::run(fewer, marks)->details, play::describe(fewer))));
+    }
+    // Or it would prove nothing.
+    if (given > 0) { return; }
+    QCOMPARE_GT(sum.served, 3 * count);
+    QCOMPARE_GT(sum.restored, count / 10);
+    QCOMPARE_GT(sum.missed, count / 10);
+    QCOMPARE_LT(sum.helpless, sum.served / 20);
+}
+
+/** What random sequences have found, cut down. */
+void TestSignIn::holdsInTheseCasesToo_data()
+{
+    using enum play::Does;
+    const play::Repaired repaired;
+    QTest::addColumn<bool>("isRepaired");
+    QTest::addColumn<std::vector<play::Step>>("steps");
+    const auto add = [](const char* name, bool isRepaired, std::vector<play::Step> steps) { QTest::newRow(name) << isRepaired << std::move(steps); };
+
+    // This one holds, but it takes many random sequences to get there.
+    add("Edge never takes the session cookies back", true,
+        { { Open, 0, 0, 100 }, { SignIn, 0, 0, 0 }, { Leave, 0, 0, 10 }, { Open, 0, 0, 0 }, { AnswersTake, 0, -1, 5'000 } });
+
+    add("forgotten, and somebody else comes as it goes", repaired.forgottenSessionsEnd,
+        { { Open, 0, 0, 100 }, { SignIn, 0, 0, 0 }, { Forget, 0, 0, 0 }, { Open, 1, 0, 0 }, { Leave, 0, 0, 0 } });
+    add("forgotten, and a page outlives it", repaired.forgottenSessionsEnd,
+        { { OpenElsewhere, 1, 0, 0 }, { Open, 0, 0, 100 }, { SignIn, 1, 0, 0 }, { Forget, 0, 0, 0 } });
+    add("standby while it is read", repaired.standbyIsNoTime, { { Open, 1, 0, 100 }, { SignIn, 1, 0, 0 }, { Leave, 1, 0, 0 }, { Standby, 0, 15'000, 0 } });
+    add("standby while Edge opens the file", repaired.standbyIsNoTime,
+        { { Open, 0, 0, 100 }, { Leave, 0, 0, 100 }, { ScannerIsFirst, 0, 4'000, 277 }, { Open, 1, 0, 390 }, { Standby, 0, 3'600'000, 0 } });
+    add("standby while a page is made", repaired.standbyIsNoTime, { { Open, 0, 0, 0 }, { Standby, 1, 15'000, 0 }, { Leave, 0, 0, 0 }, { OpenElsewhere, 0, 0, 0 } });
+    add("a page after more than ten seconds", repaired.latePagesAreRemembered,
+        { { PagesTake, 1, 12'000, 0 }, { Open, 1, 0, 847 }, { Leave, 1, 0, 9'559 }, { Open, 2, 0, 1'819 }, { Leave, 2, 0, 10 }, { Open, 0, 0, 0 } });
+    add("erased at once", repaired.shortVisitsAreWaitedFor, { { FileIsOpened, 0, 150, 0 }, { Open, 0, 0, 100 }, { Erase, 0, 30, 0 } });
+    add("left at once", repaired.shortVisitsAreWaitedFor,
+        { { AnswersAre, 2, 0, 0 }, { FileIsOpened, 0, 400, 0 }, { Open, 0, 0, 100 }, { Leave, 0, 0, 0 }, { Open, 0, 0, 0 } });
+    add("our cookie is missing, says a slow Edge", repaired.lateAnswersCount,
+        { { Open, 1, 0, 100 }, { SignIn, 1, 0, 0 }, { Leave, 1, 0, 1'000 }, { ScannerIsFirst, 0, 1'500, 0 }, { AnswersTake, 1, 3'100, 0 }, { Open, 1, 0, 5'000 } });
+    add("the file is taken again and again", repaired.retryingEndsInTime,
+        { { Open, 0, 0, 100 }, { Leave, 0, 0, 0 }, { ScannerReads, 0, 9'000, 0 }, { FileIsFree, 0, 9'000, 0 }, { ScannerIsFirst, 0, 9'900, 1'000 },
+          { Open, 0, 0, 10'000 }, { ScannerIsFirst, 0, 45'000, 0 } });
+}
+
+void TestSignIn::holdsInTheseCasesToo()
+{
+    QFETCH(bool, isRepaired);
+    QFETCH(std::vector<play::Step>, steps);
+    if (!isRepaired) { QSKIP("ProfileKeeper does not do this yet, see RandomSignIns.h."); }
+    QTemporaryDir folder;
+    const auto fault = play::run(steps, folder.filePath(u"marks"_s));
+    QVERIFY2(!fault, fault ? qPrintable(fault->rule + u", "_s + fault->details) : "");
 }
 
 QTEST_GUILESS_MAIN(TestSignIn)

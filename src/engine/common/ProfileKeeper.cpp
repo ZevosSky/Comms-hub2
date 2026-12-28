@@ -540,6 +540,7 @@ void ProfileKeeper::beginAgain(const QString& name, int pauseMs)
     nextStep(opening);
     std::exchange(opening.page, nullptr)->close();
     serve(name);
+    rest(name);                                             // Nobody may be waiting any more.
 }
 
 void ProfileKeeper::mark(const QString& name)

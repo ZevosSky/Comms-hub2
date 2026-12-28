@@ -1669,6 +1669,9 @@ void TestSignIn::holdsInTheseCasesToo_data()
     add("broken, while another Edge is still making a page in it",
         { { Open, 2, 0, 174 }, { MoveToNewEdge, 0, 0, 0 }, { PagesTake, 1, 25'000, 10 }, { ProfileBreaks, 0, 0, 5'000 }, { Open, 1, 0, 100 },
           { MoveToNewEdge, 0, 0, 0 }, { Open, 0, 0, 0 } });
+    add("left while our cookie is asked for, and it is missing",
+        { { Open, 0, 0, 1'000 }, { Leave, 0, 0, 10 }, { Open, 0, 0, 0 }, { PagesTake, 0, 4'000, 0 }, { ScannerIsFirst, 0, 800, 762 }, { Leave, 0, 0, 0 },
+          { AnswersTake, 0, 9'900, 0 }, { Open, 0, 0, 5'000 }, { ProfileBreaks, 1, 0, 0 }, { Leave, 0, 0, 0 } });
     add("Edge refuses our cookie, and the file is held for long each time",
         { { Open, 0, 0, 0 }, { StoreTakes, 0, 3'000, 166 }, { Leave, 0, 0, 10 }, { Open, 0, 0, 0 }, { FileIsFree, 1, 4'150, 0 }, { MarksAreRefused, 1, 0, 0 } });
     add("Edge refuses our cookie, and is slow to say so",

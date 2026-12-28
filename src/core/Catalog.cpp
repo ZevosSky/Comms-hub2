@@ -4,6 +4,8 @@
  */
 #include "core/Catalog.h"
 
+#include "core/ConfigStore.h"
+
 #include <algorithm>
 
 namespace hub::catalog
@@ -172,6 +174,28 @@ const App* byKey(QStringView key)
 const App* rowOf(const Service& service)
 {
     return service.builtIn ? byKey(service.id) : forAddress(service.url);
+}
+
+QUrl homeOf(const QUrl& typed)
+{
+    const App* app = forAddress(typed);
+    if (!app || !app->wakesAtHome) { return typed; }
+    if (typed.host().startsWith("navigator."_L1)) { return app->address; } // The mailbox itself, behind the front page.
+    QUrl front = typed;                                     // Of the country that was typed.
+    front.setPath(u"/"_s);
+    front.setQuery(QString());
+    front.setFragment(QString());
+    return front;
+}
+
+bool isChoice(const App& app)
+{
+    return std::ranges::any_of(iconLibrary(), [&](const IconChoice& choice) { return choice.key == app.key; });
+}
+
+QString iconOf(const App& app)
+{
+    return u"builtin:"_s + (isChoice(app) ? app.key : "globe"_L1);
 }
 
 bool isAt(const QUrl& url, std::span<const Place> places)

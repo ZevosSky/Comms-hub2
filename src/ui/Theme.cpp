@@ -4,6 +4,7 @@
  */
 #include "ui/Theme.h"
 
+#include "core/Catalog.h"
 #include "core/Geometry.h"
 #include "ui/Icons.h"
 #include "ui/RailModel.h"
@@ -79,6 +80,26 @@ void announce(QWidget* source, const QString& text, bool urgent)
 
 namespace
 {
+
+/** The mark of a mail app that came from "+". Taken from its picture, and readable on the plate of the open app. */
+struct MailColour
+{
+    QLatin1StringView key;
+    QRgb dark;
+    QRgb light;
+};
+
+constexpr MailColour MailColours[] = {
+    { QLatin1StringView("outlook"), 0xff5aa9ee, 0xff1668b8 },
+    { QLatin1StringView("outlook-work"), 0xff7cbcf2, 0xff0a4a8a },
+    { QLatin1StringView("yahoo"), 0xffa98bff, 0xff5f01d1 },
+    { QLatin1StringView("icloud"), 0xff62b5ff, 0xff1a6bbd },
+    { QLatin1StringView("proton"), 0xffa48dff, 0xff6544f0 },
+    { QLatin1StringView("aol"), 0xffd8d8d2, 0xff14171c },
+    { QLatin1StringView("gmx"), 0xff7f9fe8, 0xff1c449b },
+    { QLatin1StringView("webde"), 0xffffd500, 0xff7a6400 },
+    { QLatin1StringView("fastmail"), 0xff5fb4f5, 0xff14406b },
+};
 
 QEasingCurve bezier(QPointF first, QPointF second)
 {
@@ -177,6 +198,10 @@ QStringList Theme::fontFiles() const
 
 QColor Theme::appColour(const Service& service) const
 {
+    if (const catalog::App* app = catalog::rowOf(service))
+    {
+        for (const MailColour& mail : MailColours) { if (app->key == mail.key) { return QColor(m_setting.dark ? mail.dark : mail.light); } }
+    }
     const std::pair<QLatin1StringView, QRgb> known[] = {
         { QLatin1StringView("gmail"), m_appColours.gmail }, { QLatin1StringView("calendar"), m_appColours.calendar }, { QLatin1StringView("tasks"), m_appColours.tasks },
         { QLatin1StringView("discord"), m_appColours.discord }, { QLatin1StringView("messenger"), m_appColours.messenger }, { QLatin1StringView("slack"), m_appColours.slack },

@@ -4,6 +4,7 @@
  */
 #include "ui/Icons.h"
 
+#include "core/Catalog.h"
 #include "ui/Format.h"
 #include "ui/Windows.h"
 
@@ -156,10 +157,17 @@ QImage loadServicePicture(const QString& icon, const QString& folder, int pixels
     return loadPicture(QDir(folder).filePath(icon), pixels);
 }
 
-/** An own app that nobody gave a picture. Among the choices of the form there is no address yet, so the globe shows there. */
-bool hasNoPicture(const Service& service)
+/**
+ * The picture an app shows. An own app that nobody gave one has that of the ready-made app at its address, or none: empty,
+ * and it shows a letter. Without an address, as in the form before one is typed, the globe is a picture like any other.
+ */
+QString pictureOf(const Service& service)
 {
-    return !service.builtIn && service.icon == QLatin1String("builtin:globe") && !service.url.host().isEmpty();
+    static const QString globe = QStringLiteral("builtin:globe");
+    if (service.builtIn || service.icon != globe || service.url.host().isEmpty()) { return service.icon; }
+    const catalog::App* app = catalog::forAddress(service.url);
+    // One that can be chosen in the form was not chosen: the letter tells a second Gmail from the first.
+    return app && !catalog::isChoice(*app) ? QStringLiteral("builtin:") + app->key : QString();
 }
 
 /** 0 to 359, from the address, so that a new name keeps the colour. */
@@ -259,13 +267,14 @@ QPixmap servicePixmap(const Service& service, const QString& folder, int size, q
 {
     const int pixels = std::max(1, qRound(size * devicePixelRatio));
     const int hue = tileHue(service);
+    const QString shown = pictureOf(service);
     // Name and colour are part of the key because they decide the letter tile of an app without a picture.
     const QString key = QStringLiteral("hub:app:%1:%2:%3:").arg(pixels).arg(qRound(look.radius * 1000)).arg(qRound(look.saturation * 1000))
-        + QString::number(hue) + (hasNoPicture(service) ? QStringLiteral(":letter:") : QStringLiteral(":")) + service.icon + u'\n' + service.name;
+        + QString::number(hue) + u':' + shown + u'\n' + service.name;
     QPixmap pixmap;
     if (!QPixmapCache::find(key, &pixmap))
     {
-        QImage image = hasNoPicture(service) ? QImage() : loadServicePicture(service.icon, folder, pixels);
+        QImage image = loadServicePicture(shown, folder, pixels);
         if (image.isNull()) { image = letterTile(service.name, hue, pixels); }
         image = rounded(image, look.radius);
         if (look.saturation < 1.0) { fade(image, look.saturation); }

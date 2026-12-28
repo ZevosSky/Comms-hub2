@@ -57,6 +57,14 @@ const App* forAddress(const QUrl& typed);  ///< The only look-up from outside. N
 const App* byKey(QStringView key);         ///< For the seven built-in ids only.
 const App* rowOf(const Service& service);  ///< A built-in app keeps its row when the user has changed its address.
 
+bool isChoice(const App& app);             ///< Whether its picture is one of those to choose from in the form.
+/** What is saved as its icon: that picture, or "builtin:globe". This means no picture of one's own, and then the address
+ *  decides which is shown. So no name gets into the settings that an older version drops. */
+QString iconOf(const App& app);
+
+/** Where an app begins that is added with this address: there, or at the front page where inner addresses expire. */
+QUrl homeOf(const QUrl& typed);
+
 /** https, the usual port, no user name, and one of `places`. */
 bool isAt(const QUrl& url, std::span<const Place> places);
 /** A page of the product itself, judged by its host alone. */

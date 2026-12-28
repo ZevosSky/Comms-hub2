@@ -29,6 +29,20 @@ namespace
 constexpr int Share = 1;                                    // The second button.
 constexpr QLatin1StringView Titles[] { "Screens"_L1, "Windows"_L1 };
 
+/** When the chosen window closes, Qt chooses the one next to it, and others would see what nobody has picked. Here it chooses none. */
+class SourceList final : public QListView
+{
+public:
+    using QListView::QListView;
+
+protected:
+    void rowsAboutToBeRemoved(const QModelIndex& parent, int first, int last) override
+    {
+        if (const int row = currentIndex().row(); row >= first && row <= last) { selectionModel()->clear(); }
+        QListView::rowsAboutToBeRemoved(parent, first, last);
+    }
+};
+
 } // namespace
 
 ScreenPicker::ScreenPicker(const QWebEngineDesktopMediaRequest& request, const QString& serviceName, const QString& asker, QWidget& parent)
@@ -82,9 +96,10 @@ bool ScreenPicker::isOpenIn(const QWidget& window)
 
 void ScreenPicker::addList(const QString& name, QAbstractItemModel* model)
 {
-    auto* list = new QListView(this);
+    auto* list = new SourceList(this);
     list->setObjectName(name);
     list->setFrameShape(QFrame::NoFrame);
+    list->ensurePolished();                                 // Or rows that are there already get the places of a plainer look, one over the other.
     list->setModel(model);
     list->setEditTriggers(QAbstractItemView::NoEditTriggers);
     list->setTextElideMode(Qt::ElideRight);

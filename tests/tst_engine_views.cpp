@@ -41,6 +41,7 @@
 #include <QSslKey>
 #include <QSslServer>
 #include <QSslSocket>
+#include <QStringListModel>
 #include <QStyleHints>
 #include <QTcpServer>
 #include <QTcpSocket>
@@ -1538,6 +1539,50 @@ private slots:
         EXPECT_TITLE(view, u"sharing"_s);
         QCOMPARE(guestState(*view.view).captures, 1);
         QCOMPARE(m_delegate.screensChosen, 1);
+    }
+
+    /** Three windows, since a test machine may have none: the engine's list is exchanged while the picker is made. */
+    void onlyTheUserChoosesWhatIsShared()
+    {
+        if (QGuiApplication::platformName() == u"offscreen"_s) { QSKIP("Listing the screens needs a real display."); }
+        if (cannotShare()) { QSKIP("This engine cannot share a screen on Wayland."); }
+        class Exchange : public QObject
+        {
+        public:
+            QStringListModel windows { { u"a"_s, u"b"_s, u"c"_s } };
+            bool eventFilter(QObject* watched, QEvent* event) override
+            {
+                auto* const list = event->type() == QEvent::StyleChange ? qobject_cast<QListView*>(watched) : nullptr;
+                if (list && list->objectName() == u"windows"_s && list->model() != &windows) { list->setModel(&windows); }
+                return false;
+            }
+        } exchange;
+        qApp->installEventFilter(&exchange);
+        const auto undress = qScopeGuard([] { qApp->setStyleSheet({}); });
+        qApp->setStyleSheet(u"hub--Box QListView::item { height: 40px; }"_s); // The app's own look makes rows higher as well.
+        m_site->page(u"/share"_s, "<title>0</title><script>navigator.mediaDevices.getDisplayMedia({ video: true }).catch(() => {})</script>");
+        m_delegate.asker = u"Requested by somebody."_s;
+        const Shown view(makeView());
+        LOAD(view, m_site->url(u"/share"_s));
+        QPointer<Box> picker;
+        QTRY_VERIFY(picker = view.window.findChild<Box*>(u"screenPicker"_s));
+        auto* const list = picker->findChild<QListView*>(u"windows"_s);
+        const auto* const share = picker->findChild<QPushButton*>(u"share"_s);
+        QStringListModel& windows = exchange.windows;
+        QCOMPARE(list->model(), &windows);
+        QCOMPARE(list->visualRect(windows.index(1)).top(), 40); // No row lies over another.
+
+        QVERIFY(!share->isEnabled());
+        list->setCurrentIndex(windows.index(1));
+        QVERIFY(share->isEnabled());
+        windows.removeRow(1);                               // It closes, and no other takes its place.
+        QVERIFY(!share->isEnabled());
+        list->setCurrentIndex(windows.index(0));
+        list->clearSelection();                             // As a choice in the other list does.
+        windows.removeRow(0);
+        QVERIFY(!share->isEnabled());
+        picker->reject();
+        QTRY_VERIFY(!picker);
     }
 
     void screenShareSaysWhatIsMissing()

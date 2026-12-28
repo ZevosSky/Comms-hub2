@@ -64,10 +64,13 @@ class TestDock : public QObject
     Q_OBJECT
 
 private slots:
+    void initTestCase_data() { eachTheme(); }
     void initTestCase() { m_host = std::make_unique<ThemeHost>([] { return 1.0; }); }
     void init()
     {
         if (!screens::set({ Left, Right })) { QSKIP("This Qt cannot add screens."); }
+        QFETCH_GLOBAL(const QString, theme);
+        wear(theme);
     }
     void cleanup() { expectNoWindows(); }
     void cleanupTestCase() { m_host.reset(); }
@@ -334,6 +337,35 @@ private slots:
             QVERIFY(QRect(0, 40, 1920, 980).contains(strip->geometry()));
             QVERIFY(QRect(0, 40, 1920, 980).contains(seen(topLevel(Bubble))));
             if (press < 3) { click(buttonNamed(strip, u"Move to the next corner"_s)); }
+        }
+    }
+
+    void anotherThemeWhileItIsOpen()
+    {
+        QFETCH_GLOBAL(const QString, theme);
+        Dock desk;
+        desk.app.snapshot.settings.dockCorner = DockCorner::TopRight;
+        desk.app.draw();
+        desk.dock->setActive(true);
+        QWidget* const strip = topLevel(Strip);
+        QWidget* const bubble = topLevel(Bubble);
+        for (const ThemeEntry& entry : ThemeHost::table())
+        {
+            if (entry.id == theme) { continue; }
+            wear(entry.id);
+            QCOMPARE(topLevel(Strip), strip);               // The same windows, so nothing flickers and the page stays.
+            QCOMPARE(topLevel(Bubble), bubble);
+            const QRect place = geometry::dockBounds(Left.area, DockCorner::TopRight, desk.app.snapshot.settings.dockHeight, theme::current().measure(theme::measures().dockStrip));
+            QTRY_COMPARE(strip->geometry(), place);
+            QTRY_COMPARE(seen(bubble).right() + 1, place.left()); // When it has arrived there.
+
+            Pull pull(buttonNamed(strip, u"Move to the next corner"_s)); // One of the buttons that are new.
+            pull.to({ 100, 100 });
+            QVERIFY(outline());
+            pull.drop();
+            QCOMPARE(desk.app.snapshot.settings.dockCorner, DockCorner::TopLeft);
+            desk.app.snapshot.settings.dockCorner = DockCorner::TopRight;
+            desk.app.draw();
         }
     }
 

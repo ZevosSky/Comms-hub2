@@ -578,7 +578,7 @@ private slots:
         shell.dock->setActive(true);
         QWidget* bubble = topLevel(Bubble);
         const QWidget* strip = topLevel(Strip);
-        QTRY_COMPARE(bubble->x(), strip->x() + strip->width());
+        QTRY_COMPARE(seen(bubble).x(), strip->x() + strip->width());
         QSize told;
         connect(shell.dock.get(), &DockUi::bubbleResized, this, [&](const QSize& size) { told = size; });
         const QPoint grip(bubble->width() - 1, bubble->height() / 2);
@@ -586,13 +586,13 @@ private slots:
         QTest::mousePress(bubble->windowHandle(), Qt::LeftButton, {}, grip);
         QTest::mouseMove(bubble->windowHandle(), far);
         QTest::mouseRelease(bubble->windowHandle(), Qt::LeftButton, {}, far);
-        const QSize pulled = bubble->size();
+        const QSize pulled = seen(bubble).size();
         QVERIFY(pulled.width() > 560);
         QCOMPARE(told, pulled);
         shell.app.snapshot.settings.bubbleSize = told;
         shell.app.draw();
         QTest::qWait(50);
-        QCOMPARE(bubble->size(), pulled);                   // And doesn't jump back a little.
+        QCOMPARE(seen(bubble).size(), pulled);              // And doesn't jump back a little.
     }
 
     void theDockIsOneShapeAndMovesIn()

@@ -4008,7 +4008,7 @@ void TestAppHub::asksBeforeItRestartsForTheDock()
     QTRY_COMPARE(openQuestions().size(), 1);
     QCOMPARE(openQuestions().first()->defaultButton()->text(), u"Cancel"_s);
     QVERIFY(openQuestions().first()->detail().contains(u"X11 programs can read"_s));
-    QVERIFY(openQuestions().first()->detail().contains(u"One"_s));
+    QVERIFY(openQuestions().first()->detail().contains(u"one is in a call"_s));
     QVERIFY(press(u"Cancel"_s));
     Fixture::settle();
     QCOMPARE(restarts, 0);
@@ -4016,7 +4016,8 @@ void TestAppHub::asksBeforeItRestartsForTheDock()
     QVERIFY(hub.app->mainWindow()->isVisible());
 
     hub.app->enterDockMode();
-    QTRY_VERIFY(press(u"Restart"_s));
+    QTRY_COMPARE(openQuestions().size(), 1);
+    QVERIFY(press(u"Restart"_s));
     QTRY_COMPARE(restarts, 1);
     QCOMPARE(savedWindowMode(hub.folder.path()), WindowMode::Dock); // On the disk before the program ends.
     QCOMPARE(hub.quits, 0);
@@ -4041,6 +4042,7 @@ void TestAppHub::theDockStepsAsideForAPageInFullScreen()
     // Two at once, one of them in a window of its own.
     Page* popup = hub.popup(u"one"_s, QUrl(u"https://one.example.com/call"_s));
     QVERIFY(popup);
+    hub.app->reveal();                                      // On this small screen the pop-out has folded the dock.
     page->enterFullScreen();
     popup->enterFullScreen();
     popup->leaveFullScreen();

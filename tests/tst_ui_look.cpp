@@ -426,6 +426,7 @@ private slots:
                 settle();
                 QTest::qWait(1200);                         // What moves arrives, and is gone then.
                 settle();
+                dock.stage.arranged = { dock.stage.last() }; // The desktop of this test writes down what it is told.
                 Count now;
                 now.widgets = QApplication::allWidgets().size();
                 for (const QWidget* top : QApplication::topLevelWidgets()) { now.objects += top->findChildren<QObject*>().size(); }

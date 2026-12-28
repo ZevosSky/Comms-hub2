@@ -2376,13 +2376,13 @@ private slots:
         QCOMPARE(QApplication::activeModalWidget(), printBoxes().first());
 
         // Another page gets none meanwhile, and one that nobody sees gets none ever.
-        const Shown other(makeView(u"nagging"_s));
+        Shown other(makeView(u"nagging"_s));
         LOAD(other, m_site->url(u"/nagging"_s));
         QTest::qWait(500);
         QCOMPARE(printBoxes().size(), 1);
 
         // The page goes as soon as the printing has begun. The file is whole all the same.
-        other.view->widget()->hide();
+        other.window.hide();
         const QString target = m_folder->filePath(u"paper.pdf"_s);
         printTo(target);
         view.reset();
@@ -2396,7 +2396,7 @@ private slots:
         QCOMPARE(printBoxes().size(), 0);
 
         // A page that asks by itself gets its box, but not for ever.
-        other.view->widget()->show();
+        other.window.show();
         for (int round = 0; round < 3; ++round)
         {
             QTRY_COMPARE(printBoxes().size(), 1);

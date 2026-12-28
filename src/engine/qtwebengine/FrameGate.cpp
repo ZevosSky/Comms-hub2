@@ -95,6 +95,7 @@ void FrameGate::take()
 {
     // Only with a window can Qt draw at all: whoever hides a page leaves it in its window for a moment.
     if (isDrawn() || !m_canvas || !m_item) { return; }
+    if (m_canvas->quickWindow()->size().isEmpty()) { return; } // It never was in sight, so there is no picture either.
     m_item->update();                                       // Or Qt sees nothing new and takes nothing.
     static_cast<void>(m_canvas->grabFramebuffer());
 }

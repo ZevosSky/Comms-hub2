@@ -3155,6 +3155,18 @@ private slots:
         }
     }
 
+    /** As every app that is loaded behind the open one at the start. */
+    void aPageThatNeverHadASizeIsLeftAlone()
+    {
+        QTest::failOnWarning(QRegularExpression(u"QPainter"_s));
+        const auto view = makeView();
+        view->setPace(Pace::Hidden);
+        LOAD(view, m_site->url(u"/hello"_s));
+        QTest::qWait(500);
+        view->setPace(Pace::Hidden);
+        QTest::qWait(200);
+    }
+
     /** Animations and animation frames slow down. Timers, and so everything a page waits for, do not. */
     void slowedPageDrawsLessAndMissesNothing()
     {

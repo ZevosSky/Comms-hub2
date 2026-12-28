@@ -4,6 +4,7 @@
  */
 #include "app/AppPaths.h"
 #include "app/HubApp.h"
+#include "app/ProfileVault.h"
 #include "app/SelfTest.h"
 #include "app/SingleInstance.h"
 #include "boxes/Box.h"
@@ -16,6 +17,7 @@
 #include <QApplication>
 #include <QCommandLineParser>
 #include <QDir>
+#include <QEventLoop>
 #include <QFile>
 #include <QIcon>
 #include <QSessionManager>
@@ -94,8 +96,11 @@ bool answeredOnConsole(int argc, char** argv)
 }
 
 #ifndef Q_OS_WIN
-/** Set for the program that startAgain() starts, and taken away there at once: nobody else is to inherit it. */
+// Both are set for the program that startAgain() starts, and taken away there at once: nobody else is to inherit them.
 constexpr auto GoesOn = "COMMSHUB_GOES_ON";
+constexpr auto StoppedAt = "COMMSHUB_VAULT_STOPPED";        ///< When the folder with the profiles was lost, in seconds since the computer was started.
+
+constexpr qint64 OftenSeconds = 60;
 
 int signalSockets[2] = { -1, -1 };
 
@@ -142,6 +147,15 @@ bool choosePlatformTheme()
 }
 #endif
 
+/** The user wants the program to end and start anew, or there is no other way to go on. */
+struct Again
+{
+    bool isWanted = false;
+    bool hidden = false;                                    ///< As it was. Otherwise the user is waiting for the window.
+    qint64 stoppedAt = 0;                                   ///< See StoppedAt. 0: that was not why.
+    bool stoppedTwice = false;                              ///< Not again, then.
+};
+
 struct Wishes
 {
     QString problem;                                        ///< Why the command line makes no sense. Mostly empty.
@@ -149,7 +163,9 @@ struct Wishes
     bool hidden = false;
     bool selfTest = false;
     bool namesPlatform = false;                             ///< One of Qt's, for example -platform wayland.
-    bool goesOn = false;                                    ///< See startAgain(). Not from the command line.
+    // From startAgain(), not from the command line.
+    bool goesOn = false;
+    qint64 stoppedAt = 0;
 };
 
 Wishes readCommandLine(const QStringList& arguments)
@@ -201,23 +217,25 @@ void choosePlatform(QList<QByteArray>& arguments)
 }
 
 /**
- * The same program once more, in the same process and as it was started, but not hidden: the user is waiting for it.
- * `program` is its file. The link leads there, too, but the process would then be called "exe".
+ * The same program once more, in the same process and as it was started. `program` is its file. The link leads there, too, but the
+ * process would then be called "exe".
  */
-int startAgain(const QByteArray& program, QList<QByteArray> arguments)
+int startAgain(const QByteArray& program, QList<QByteArray> arguments, const Again& again)
 {
-    // The engine's helpers end when nobody talks to them any more. The program that starts now would never ask for them, and they
-    // would stay as dead entries of its own.
+    // The engine's helpers end when nobody talks to them any more, and the one that shows the profiles when it has written the last of
+    // them. The program that starts now would never ask for them, and they would stay as dead entries of its own.
     for (const QString& open : QDir(u"/proc/self/fd"_s).entryList(QDir::Files | QDir::System))
     {
         if (const int number = open.toInt(); number > STDERR_FILENO) { ::close(number); }
     }
     for (int i = 0; i < 100 && ::waitpid(-1, nullptr, WNOHANG) >= 0; ++i) { std::this_thread::sleep_for(std::chrono::milliseconds(20)); }
     arguments.removeAll("--hidden");
+    if (again.hidden) { arguments.insert(1, "--hidden"); }
     std::vector<char*> pointers;
     for (QByteArray& argument : arguments) { pointers.push_back(argument.data()); }
     pointers.push_back(nullptr);
     qputenv(GoesOn, "1");
+    if (again.stoppedAt != 0) { qputenv(StoppedAt, QByteArray::number(again.stoppedAt)); }
     ::execv(program.constData(), pointers.data());
     ::execv("/proc/self/exe", pointers.data());             // The file is gone: an update is under way.
     std::fprintf(stderr, "Comms Hub: could not start again: %s\n", std::strerror(errno));
@@ -225,17 +243,16 @@ int startAgain(const QByteArray& program, QList<QByteArray> arguments)
 }
 #endif
 
-int failToStart(const QString& message)
+int failToStart(const QString& message, const QString& title = u"Comms Hub could not start"_s)
 {
     std::fprintf(stderr, "Comms Hub: %s\n", qUtf8Printable(message));
-    hub::Box box(u"Comms Hub"_s, u"Comms Hub could not start"_s, message, { u"Close"_s }, nullptr);
+    hub::Box box(u"Comms Hub"_s, title, message, { u"Close"_s }, nullptr);
     box.setWarning();
     box.exec();
     return 1;
 }
 
-/** `again`: becomes true when the user wants the program to end and start anew. */
-int runHub(QApplication& app, const Wishes& wishes, bool& again)
+int runHub(QApplication& app, const Wishes& wishes, hub::VaultMount* mount, Again& again)
 {
     const bool standard = wishes.folder.isEmpty();
     const hub::AppPaths paths = pathsFor(wishes.folder);
@@ -253,14 +270,27 @@ int runHub(QApplication& app, const Wishes& wishes, bool& again)
         return failToStart(u"The folder %1 cannot be written."_s.arg(QDir::toNativeSeparators(paths.data)));
     }
 
+    // Somebody may click on the icon before there is a window.
+    bool isWanted = false;
+    hub::ProfileVault vault(paths.profiles(), hub::VaultPlaces::standard(paths.data), mount);
+    QObject::connect(&instance, &hub::SingleInstance::showRequested, &vault, [&isWanted] { isWanted = true; });
+    QEventLoop opening;
+    QObject::connect(&vault, &hub::ProfileVault::opened, &opening, &QEventLoop::quit);
+    vault.open();
+    opening.exec();
+    if (vault.state().stage == hub::VaultState::Stage::Opening) { return 0; } // The user logs out.
+    if (const QString problem = vault.problem(); !problem.isEmpty()) { return failToStart(problem); }
+
     QString error;
-    std::unique_ptr<hub::Engine> engine = hub::Engine::create({ paths.profiles(), wishes.goesOn }, &error);
+    const auto rootOf = [&vault](const QString& folder) { return vault.rootOf(folder); };
+    std::unique_ptr<hub::Engine> engine = hub::Engine::create({ vault.root(), wishes.goesOn, rootOf }, &error);
     if (!engine) { return failToStart(error); }
 
     hub::HubOptions options;
     options.dataFolder = paths.data;
     options.electronFolder = paths.electron;
-    options.startHidden = wishes.hidden;
+    options.vault = &vault;
+    options.startHidden = wishes.hidden && !isWanted;
     options.standardProfile = standard;
     if (wishes.namesPlatform) { options.dockPlatform = [] { return QByteArray(); }; } // Started again, it would name the same one.
     // Declared after everything it needs, so it is gone before any of that, and before QApplication.
@@ -275,13 +305,26 @@ int runHub(QApplication& app, const Wishes& wishes, bool& again)
 #endif
         QCoreApplication::exit(0);
     });
-    QObject::connect(&hub, &hub::HubApp::restartRequested, &app, [&again]() { again = true; QCoreApplication::exit(0); });
+    QObject::connect(&hub, &hub::HubApp::restartRequested, &app, [&again]() { again.isWanted = true; QCoreApplication::exit(0); });
     QObject::connect(&app, &QGuiApplication::commitDataRequest, &hub, [&hub](QSessionManager& session)
     {
         hub.saveNow();
         // The login item starts the app when the user wants that; the session manager must not add a second start.
         session.setRestartHint(QSessionManager::RestartNever);
     });
+#ifdef Q_OS_LINUX
+    QObject::connect(&vault, &hub::ProfileVault::stopped, &app, [&]()
+    {
+        // The browser gets an error for each of its files, and nothing that a page does now can be kept.
+        const qint64 now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        const QWidgetList windows = QApplication::topLevelWidgets();
+        again.stoppedAt = std::max<qint64>(now, 1);
+        again.stoppedTwice = wishes.stoppedAt != 0 && now - wishes.stoppedAt < OftenSeconds;
+        again.isWanted = !again.stoppedTwice;
+        again.hidden = std::ranges::none_of(windows, &QWidget::isVisible);
+        QCoreApplication::exit(0);
+    });
+#endif
 #ifdef Q_OS_WIN
     // After a crash Windows starts it again, once it has run for a minute. After a restart of the computer the login item does.
     if (standard) { RegisterApplicationRestart(L"", RESTART_NO_PATCH | RESTART_NO_REBOOT); }
@@ -292,12 +335,14 @@ int runHub(QApplication& app, const Wishes& wishes, bool& again)
     return QCoreApplication::exec();
 }
 
-int run(int& argc, char** argv, bool platformIsNamed, bool& again)
+int run(int& argc, char** argv, bool platformIsNamed, hub::VaultMount* mount, Again& again)
 {
 #ifndef Q_OS_WIN
     const bool themeChosen = choosePlatformTheme();
     const bool goesOn = qEnvironmentVariableIsSet(GoesOn);
+    const qint64 stoppedAt = qEnvironmentVariableIntegerValue(StoppedAt).value_or(0);
     qunsetenv(GoesOn);
+    qunsetenv(StoppedAt);
 #endif
     QApplication app(argc, argv);
 #ifndef Q_OS_WIN
@@ -315,6 +360,7 @@ int run(int& argc, char** argv, bool platformIsNamed, bool& again)
     wishes.namesPlatform = platformIsNamed;                 // Qt has taken it out.
 #ifndef Q_OS_WIN
     wishes.goesOn = goesOn;
+    wishes.stoppedAt = stoppedAt;
 #endif
     if (!wishes.problem.isEmpty())
     {
@@ -322,7 +368,13 @@ int run(int& argc, char** argv, bool platformIsNamed, bool& again)
         return 2;
     }
     if (wishes.selfTest) { return hub::runSelfTest(); }
-    return runHub(app, wishes, again);
+    const int result = runHub(app, wishes, mount, again);
+    if (!again.stoppedTwice) { return result; }
+#ifndef Q_OS_WIN
+    for (const int number : { SIGINT, SIGTERM, SIGHUP }) { std::signal(number, SIG_DFL); } // Nobody hears of them any more.
+#endif
+    return failToStart(u"The protected folder with your apps' data has stopped twice. Your pages were closed so that nothing is lost."_s,
+                       u"Comms Hub has ended"_s);
 }
 
 } // namespace
@@ -339,9 +391,9 @@ int main(int argc, char** argv)
     const QList<QByteArray> started(argv, argv + argc);     // Both the engine and Qt take out what is theirs.
     hub::Engine::prepareProcess(argc, argv);
     QCoreApplication::setApplicationName(u"Comms Hub Native"_s); // Names the folder of the settings as well.
-    bool again = false;
+    Again again;
 #ifdef Q_OS_WIN
-    const int result = run(argc, argv, namesPlatform(started), again);
+    const int result = run(argc, argv, namesPlatform(started), nullptr, again);
     hub::endNow(result);                                    // Every object of ours is gone by now.
     return result;
 #else
@@ -352,7 +404,13 @@ int main(int argc, char** argv)
     for (QByteArray& argument : arguments) { pointers.push_back(argument.data()); }
     int count = int(pointers.size());
     pointers.push_back(nullptr);
-    const int result = run(count, pointers.data(), namesPlatform(started), again);
-    return again ? startAgain(program, started) : result;
+#ifdef Q_OS_LINUX
+    hub::VaultMount mount;                                  // Out here, because the browser writes until QApplication has gone.
+    hub::VaultMount* const vault = &mount;
+#else
+    hub::VaultMount* const vault = nullptr;
+#endif
+    const int result = run(count, pointers.data(), namesPlatform(started), vault, again);
+    return again.isWanted ? startAgain(program, started, again) : result;
 #endif
 }

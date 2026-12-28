@@ -25,6 +25,9 @@ leak:base::internal::WorkerThread::ThreadMain
 leak:metrics::UkmRecorderFactoryImpl
 leak:mojo::Connector::WaitToReadMore
 
+# What keeps the pages' own files, once per profile. It is deleted by a thread that may have ended by then.
+leak:storage::SandboxFileSystemBackendDelegate
+
 # Libraries it loads.
 leak:libudev.so
 leak:libcrypto.so

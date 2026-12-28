@@ -272,9 +272,9 @@ struct Waiting
     explicit Waiting(std::unique_ptr<WebView> made) : view(std::move(made))
     {
         window.resize(640, 480);
-        view->widget()->setParent(&window);
-        view->widget()->setGeometry(window.rect());
         window.show();
+        view->widget()->setParent(&window);                 // Which hides it, or keeps it hidden, now that the window is there.
+        view->widget()->setGeometry(window.rect());
     }
     ~Waiting() { view->widget()->setParent(nullptr); }
 
@@ -1956,6 +1956,7 @@ private slots:
         // In its head, so before the app has shown any of it.
         m_site->page(u"/head"_s, "<script>document.title = 'c:' + confirm('sure?') + ' p:' + prompt('Name?')</script>");
         const Waiting view(makeView());
+        QVERIFY(view->widget()->isHidden());
         int asked = 0;
         QTimer typist;
         connect(&typist, &QTimer::timeout, this, [&]
@@ -2155,6 +2156,7 @@ private slots:
         }
         else { m_site->protect(path, "ann:secret"); }
         const Waiting view(makeView(u"first"_s));
+        QVERIFY(view->widget()->isHidden());
         int asked = 0;
         QTimer typist;
         connect(&typist, &QTimer::timeout, this, [&]

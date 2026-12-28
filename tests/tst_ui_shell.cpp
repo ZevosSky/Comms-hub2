@@ -19,8 +19,6 @@
 #include <QSignalSpy>
 #include <QTimer>
 
-#include <set>
-
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
 #endif
@@ -356,24 +354,25 @@ private slots:
         }
         app(snapshot, "tasks").service.name = QStringLiteral("A longer name than all");
         Shell shell(true, { 1280, 820 }, snapshot);
-        settle();
+        QVERIFY(atRest(shell.window.get()));
         const auto columns = [&]
         {
-            std::set<int> places;
+            QList<int> places;
             for (const char* id : { "tasks", "messenger", "teams", "slack", "discord" })
             {
                 const PanelRow* one = row(shell.window.get(), QStringLiteral("apps.") + QString::fromLatin1(id));
-                if (one && one->item().kind == panel::Kind::RestingApp) { places.insert(one->x()); }
+                if (one && one->item().kind == panel::Kind::RestingApp) { if (!places.contains(one->x())) { places.append(one->x()); } }
             }
+            std::ranges::sort(places);
             return places;
         };
-        const std::set<int> before = columns();
-        QCOMPARE(before.size(), size_t(2));
+        const QList<int> before = columns();
+        QCOMPARE(before.size(), 2);
         app(shell.app.snapshot, "tasks").state.status = ServiceStatus::Idle;
         app(shell.app.snapshot, "tasks").state.hasView = true;
         shell.app.draw();
-        settle();
-        QVERIFY(columns() == before);
+        QVERIFY(atRest(shell.window.get()));
+        QCOMPARE(columns(), before);
     }
 
     /** One picture of the application can take a list of values away and bring a row that was not there. */

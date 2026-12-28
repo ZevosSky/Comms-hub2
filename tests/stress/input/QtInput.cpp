@@ -4,7 +4,8 @@
  *        no other program take part, so what is found with this has to be seen once more with real events.
  *
  * On the "offscreen" platform Qt itself says where the pointer is, and which window it enters and leaves, but only when the
- * pointer moves. A window system also says so when it is the window that has moved.
+ * pointer moves. A window system also says so when it is the window that has moved, and while a button is held it says nothing of
+ * the kind: the window that was pressed has the pointer until the button is released.
  */
 #include "input/Input.h"
 
@@ -66,6 +67,8 @@ public:
     bool eventFilter(QObject* watched, QEvent* event) override
     {
         if (!watched->isWindowType()) { return false; }
+        if (event->type() == QEvent::MouseButtonPress) { m_holds = true; }
+        if (m_holds && (event->type() == QEvent::Enter || event->type() == QEvent::Leave)) { return m_hasMissed = true; }
         if (event->type() == QEvent::MouseMove && !m_agrees && static_cast<QMouseEvent*>(event)->source() == Qt::MouseEventSynthesizedByQt)
         {
             m_agrees = true;                                // The first one that Qt has made of a new place of the pointer.
@@ -122,7 +125,9 @@ public:
             }
         }
         if (window) { mouse(*window, one, down ? QEvent::MouseButtonPress : QEvent::MouseButtonRelease); }
-        if (m_buttons == Qt::NoButton) { m_pressed = nullptr; }
+        if (m_buttons != Qt::NoButton) { return; }
+        m_pressed = nullptr;
+        QTimer::singleShot(0, this, &Desk::letGo);          // After the release, which waits in Qt's queue.
     }
 
     void wheel(int notches, bool sideways)
@@ -147,6 +152,20 @@ public:
     }
 
 private:
+    void letGo()
+    {
+        if (m_buttons != Qt::NoButton) { return; }          // Pressed again meanwhile.
+        m_holds = false;
+        if (!std::exchange(m_hasMissed, false)) { return; }
+        lookAgain();
+        QWindow* const window = windowAt();
+        const auto all = QApplication::topLevelWidgets();
+        if (!window || std::ranges::any_of(all, [window](const QWidget* one) { return one->windowHandle() == window && one->underMouse(); })) { return; }
+        const QPointF place = window->mapFromGlobal(QPointF(m_at));
+        QEnterEvent enter(place, place, m_at);
+        QCoreApplication::sendEvent(window, &enter);
+    }
+
     void lookAgain()
     {
         m_looksAgain = false;
@@ -197,6 +216,8 @@ private:
     QList<std::function<void()>> m_coming;
     bool m_waits = false;
     bool m_looksAgain = false;
+    bool m_holds = false;                                   ///< The window that was pressed has the pointer.
+    bool m_hasMissed = false;                               ///< The pointer has come to another window meanwhile, or left one.
     QPoint m_at;
     Qt::MouseButtons m_buttons;
     Qt::KeyboardModifiers m_held;

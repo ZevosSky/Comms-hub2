@@ -512,7 +512,13 @@ void QtWebView::setBackground(bool background)
 
 void QtWebView::queryGuestState(bool askUnload, int timeoutMs, std::function<void(GuestState)> callback)
 {
-    new GuestQuery(m_live->page(), askUnload, timeoutMs, m_backlog, std::move(callback), m_async.get()); // Deletes itself.
+    const PageMessages& messages = m_live->page().messages();
+    const auto answer = [&messages, mark = messages.mark(), callback = std::move(callback)](GuestState state)
+    {
+        state.heldByBox = messages.wasOpenSince(mark);
+        callback(state);
+    };
+    new GuestQuery(m_live->page(), askUnload, timeoutMs, m_backlog, answer, m_async.get()); // Deletes itself.
 }
 
 QList<qint64> QtWebView::processIds() const

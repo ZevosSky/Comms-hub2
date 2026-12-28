@@ -186,7 +186,7 @@ View::View(std::shared_ptr<Runtime> runtime, QString profile, const Service& ser
     watch(m_host);
     m_creationTimer.setSingleShot(true);
     m_creationTimer.setInterval(CreationTimeoutMs);
-    // A controller that still arrives after this is closed by onController().
+    // A controller that still arrives after this is closed by ProfileKeeper.
     connect(&m_creationTimer, &QTimer::timeout, this,
             [this] { creationFailed(u"The Microsoft Edge WebView2 Runtime did not open the page in time."_s); });
     m_mediaTimer.setSingleShot(true);
@@ -1404,8 +1404,16 @@ void View::applyBackground()
 
 void View::queryGuestState(bool askUnload, int timeoutMs, std::function<void(GuestState)> callback)
 {
-    if (m_stage == Stage::Ready) { m_frames.query(askUnload, timeoutMs, std::move(callback)); }
-    else { later([callback = std::move(callback)] { callback({}); }); }
+    if (m_stage != Stage::Ready)
+    {
+        later([callback = std::move(callback)] { callback({}); });
+        return;
+    }
+    m_frames.query(askUnload, timeoutMs, [this, mark = m_messages.mark(), callback = std::move(callback)](GuestState state)
+    {
+        state.heldByBox = m_messages.wasOpenSince(mark);
+        callback(state);
+    });
 }
 
 QList<qint64> View::processIds() const

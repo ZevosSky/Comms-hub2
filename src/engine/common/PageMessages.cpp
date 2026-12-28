@@ -110,6 +110,7 @@ void PageMessages::ask(const Message& message, std::function<void(const Answer&)
     m_page.leaveFullScreen();
     Box* const box = makeBox(message);
     m_box = box;
+    ++m_changes;
     m_reply = std::move(reply);
     box->setAttribute(Qt::WA_DeleteOnClose);
     box->setAskedByPage();
@@ -140,6 +141,7 @@ void PageMessages::withdraw()
 void PageMessages::settle(const Answer& answer)
 {
     m_box.clear();
+    ++m_changes;
     // Last: whoever gets the answer may let the page go, and this object with it.
     if (const auto reply = std::exchange(m_reply, nullptr)) { reply(answer); }
 }

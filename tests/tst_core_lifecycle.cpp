@@ -1215,6 +1215,15 @@ void LifecycleTest::reloadReplacesAPageThatHangs()
     Harness::pump();
     QCOMPARE(h.views.created, 1);
 
+    // Nor is waiting for the user, who may be reading "Leave this page?": another page would lose what was typed into this one.
+    h.manager->reloadActive(false);
+    h.advance(2 * Second);
+    GuestState held = silence;
+    held.heldByBox = true;
+    h.views.unanswered.takeFirst()(held);
+    Harness::pump();
+    QCOMPARE(h.views.created, 1);
+
     // Two presses ask once: the second does not buy it more time.
     h.manager->reloadActive(false);
     h.advance(1 * Second);

@@ -278,6 +278,26 @@ private slots:
         QVERIFY(desk.answers.isEmpty());
     }
 
+    void whoeverAsksThePageLearnsOfItsBoxes()
+    {
+        Desk desk;
+        const int before = desk.messages->mark();
+        QVERIFY(!desk.messages->wasOpenSince(before));
+        desk.ask(Kind::Leave);
+        const int during = desk.messages->mark();
+        QVERIFY(desk.messages->wasOpenSince(before));
+        QVERIFY(desk.messages->wasOpenSince(during));
+        desk.box()->reject();
+        QVERIFY(desk.messages->wasOpenSince(before));       // It had less time to answer than it seems.
+        QVERIFY(desk.messages->wasOpenSince(during));
+        QVERIFY(!desk.messages->wasOpenSince(desk.messages->mark()));
+        // One that nobody sees held nobody up.
+        const int after = desk.messages->mark();
+        desk.page.setParent(nullptr);
+        desk.ask(Kind::Alert);
+        QVERIFY(!desk.messages->wasOpenSince(after));
+    }
+
     void noBoxOutlivesItsPage()
     {
         Desk desk;

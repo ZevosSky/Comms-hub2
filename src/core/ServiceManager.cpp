@@ -383,6 +383,8 @@ struct ServiceManager::Private
         entry.check = 0;
         // One without our script, such as a PDF, has nothing to say either, but says so at once.
         if (guest.answered || waited < HangMs / 2) { return; }
+        // It waits for the user, perhaps with "Leave this page?" because of this very reload.
+        if (guest.heldByBox) { return; }
         closePage(entry);
         ensure(entry);
         entry.woken = false; // Not that the user would know of.

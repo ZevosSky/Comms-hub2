@@ -41,6 +41,7 @@ struct GuestState
     bool draft = false;        ///< An editor the user typed in still holds unsent text.
     int captures = 0;          ///< Live camera, microphone and screen tracks, and calls or streams the page receives.
     bool vetoesUnload = false; ///< A beforeunload handler objects. Only filled in when askUnload was true.
+    bool heldByBox = false;    ///< One of the page's boxes was open meanwhile. A page that waits for the user does not hang.
 
     bool holdsSomething() const { return draft || captures > 0 || vetoesUnload; }
 };

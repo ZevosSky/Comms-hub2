@@ -2298,6 +2298,30 @@ private slots:
         QCOMPARE(asked.size(), 2);
     }
 
+    void aPageBehindItsBoxDoesNotCountAsHanging()
+    {
+        m_site->page(u"/waits"_s, "<title>0</title><script>setTimeout(() => { alert('hello'); document.title = 'done'; }, 200)</script>");
+        Shown view(makeView());
+        LOAD(view, m_site->url(u"/waits"_s));
+        std::optional<GuestState> behind;
+        QTimer person;
+        connect(&person, &QTimer::timeout, this, [&]
+        {
+            auto* const box = qobject_cast<Box*>(QApplication::activeModalWidget());
+            if (!box) { return; }
+            person.stop();
+            view->queryGuestState(false, 300, [&behind, box](const GuestState& state) { behind = state; box->done(0); });
+        });
+        person.start(20);
+        QTRY_VERIFY_WITH_TIMEOUT(behind.has_value(), LoadMs);
+        QVERIFY(!behind->answered);
+        QVERIFY(behind->heldByBox);
+        QTRY_COMPARE_WITH_TIMEOUT(view->title(), u"done"_s, LoadMs);
+        const GuestState later = guestState(*view.view);
+        QVERIFY(later.answered);
+        QVERIFY(!later.heldByBox);
+    }
+
     void viewCanGoWhileItsMessageBoxIsOpen_data()
     {
         QTest::addColumn<QByteArray>("script");

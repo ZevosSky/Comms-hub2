@@ -54,6 +54,7 @@ public:
     void expectFirst(const QUrl& url) { m_expected = url; }
     /** The next navigation is the app's own. Call it right before. */
     void appNavigates() { m_messages.appNavigates(); }
+    const PageMessages& messages() const { return m_messages; }
     /** Ends the site and keeps only this object, for a queued call of the engine's that still uses it. */
     void empty();
 

@@ -67,6 +67,9 @@ public:
     void ask(const Message& message, std::function<void(const Answer&)> reply);
     /** Takes an open box back, which is a no. */
     void withdraw();
+    /** Take the mark before a question to the page. Afterwards it tells whether a box has kept the page from answering. */
+    int mark() const { return m_changes; }
+    bool wasOpenSince(int mark) const { return m_box || m_changes != mark; }
     /** Another document, so boxes may appear again. One that is open stays: Qt WebEngine tells so late that it can be the new one's. */
     void documentChanged();
     /** The app itself makes the page load something, or load again, or go back or forward. */
@@ -90,6 +93,7 @@ private:
     RateLimiter m_leaves { 4, WindowMs };                   ///< On its own: neither may use up the other's.
     bool m_muted = false;
     std::optional<qint64> m_appNavigates;                   ///< Since when.
+    int m_changes = 0;                                      ///< Counts every box that opens, and that goes.
     QPointer<Box> m_box;
     std::function<void(const Answer&)> m_reply;             ///< Set while a box is open.
 };

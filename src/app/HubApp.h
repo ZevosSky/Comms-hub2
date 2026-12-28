@@ -220,6 +220,8 @@ private:
 
     // Popups
     void addPopup(const Service& owner, NewWindowRequest& request, bool clicked);
+    void showPopup(PopupWindow& window);               ///< In front, because the user asked for it.
+    bool isCoveredByDock(const QRect& window) const;
     void popupGone(const PopupWindow* window);
     void closePopupSoon(const WebView& view);          ///< Queued: the page is still running its own code.
     void closePopups(const QString& serviceId);

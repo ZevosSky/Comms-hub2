@@ -254,6 +254,19 @@ private slots:
         QCOMPARE(restore(WindowPlacement { QRect(200, 100, 300, 200), false }, { primary }), QRect(200, 100, 800, 560));
     }
 
+    void aWindowOfTheDockStandsBesideIt()
+    {
+        const QRect area(0, 0, 1920, 1040);
+        const QRect right(884, 202, 980, 820); // The page of a dock in the lower right corner; its strip is behind that.
+        QCOMPARE(geometry::beside(area, right), QRect(0, 0, 884, 1040));
+        QCOMPARE(geometry::beside(area, QRect(56, 18, 980, 820)), QRect(1036, 0, 884, 1040));
+        QCOMPARE(geometry::beside(QRect(-1280, 40, 1280, 900), QRect(-1224, 58, 600, 800)), QRect(-624, 40, 624, 900));
+        // On another screen, or nowhere.
+        QCOMPARE(geometry::beside(QRect(1920, 0, 1920, 1040), right), QRect(1920, 0, 1920, 1040));
+        QCOMPARE(geometry::beside(area, QRect()), area);
+        // As wide as the screen: nothing is free.
+        QCOMPARE(geometry::beside(area, QRect(-10, 0, 1940, 800)).width(), 0);
+    }
 
     void popupsStayInsideTheWorkArea()
     {

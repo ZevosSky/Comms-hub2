@@ -136,6 +136,15 @@ QRect clampPopup(const std::optional<QRect>& wanted, const QRect& workArea)
              std::clamp(wanted->y(), area.y(), area.y() + area.height() - height), width, height };
 }
 
+QRect beside(const QRect& workArea, const QRect& taken)
+{
+    if (!workArea.intersects(taken)) { return workArea; }
+    const int left = std::max(0, taken.x() - workArea.x());
+    const int right = std::max(0, workArea.x() + workArea.width() - taken.x() - taken.width());
+    return left > right ? QRect(workArea.x(), workArea.y(), left, workArea.height())
+                        : QRect(workArea.x() + workArea.width() - right, workArea.y(), right, workArea.height());
+}
+
 QPoint sheetPosition(const QSize& size, const QRect& over, const QRect& workArea)
 {
     constexpr int fromTop = 88;                             // Below the title bar and the first lines of the page.

@@ -37,6 +37,7 @@
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLibrary>
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QProcess>
@@ -64,6 +65,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -258,12 +260,13 @@ public:
     Page* page(const QString& id) { return static_cast<Page*>(app->services().view(id)); }
 
     /** A page of `id` calls window.open(). Returns the pop-out's page, or null when none was made. */
-    Page* popup(const QString& id, const QUrl& url, WebView* source = nullptr, bool clicked = true)
+    Page* popup(const QString& id, const QUrl& url, WebView* source = nullptr, bool clicked = true, const std::optional<QRect>& asked = {})
     {
         WebView* made = nullptr;
         auto request = std::make_shared<NewWindowRequest>();
         request->url = url;
         request->userInitiated = clicked;
+        request->requestedGeometry = asked;
         request->accept = [&made](WebView* view) { made = view; };
         app->newWindow(source ? *source : *page(id), request);
         return static_cast<Page*>(made);
@@ -340,6 +343,36 @@ WindowHome* homeOf(const QWidget* window)
 {
     return window->findChild<WindowHome*>(QString(), Qt::FindDirectChildrenOnly);
 }
+
+#ifndef Q_OS_WIN
+/** Goes to another virtual desktop as a pager does: one message to the window manager. False: there is no way to ask. */
+bool goToDesktop(quint32 number)
+{
+    const auto* const x11 = qGuiApp->nativeInterface<QNativeInterface::QX11Application>();
+    if (!x11 || !x11->connection()) { return false; }
+    struct Cookie { unsigned int sequence; };
+    struct Screens { const quint32* first; int more; int index; }; // A screen begins with its root window.
+    struct Atom { quint8 type, pad; quint16 sequence; quint32 length, atom; };
+    struct Message { quint8 type, format; quint16 sequence; quint32 window, atom, data[5]; };
+    QLibrary xcb(u"xcb"_s, 1);                              // Loaded already, by Qt.
+    const auto intern = reinterpret_cast<Cookie (*)(xcb_connection_t*, quint8, quint16, const char*)>(xcb.resolve("xcb_intern_atom"));
+    const auto internReply = reinterpret_cast<Atom* (*)(xcb_connection_t*, Cookie, void*)>(xcb.resolve("xcb_intern_atom_reply"));
+    const auto setup = reinterpret_cast<const void* (*)(xcb_connection_t*)>(xcb.resolve("xcb_get_setup"));
+    const auto roots = reinterpret_cast<Screens (*)(const void*)>(xcb.resolve("xcb_setup_roots_iterator"));
+    const auto send = reinterpret_cast<Cookie (*)(xcb_connection_t*, quint8, quint32, quint32, const char*)>(xcb.resolve("xcb_send_event"));
+    const auto flush = reinterpret_cast<int (*)(xcb_connection_t*)>(xcb.resolve("xcb_flush"));
+    if (!intern || !internReply || !setup || !roots || !send || !flush) { return false; }
+    constexpr QByteArrayView name("_NET_CURRENT_DESKTOP");
+    const std::unique_ptr<Atom, decltype(&std::free)> atom(internReply(x11->connection(), intern(x11->connection(), 1, quint16(name.size()), name.data()), nullptr), &std::free);
+    if (!atom || !atom->atom) { return false; }
+    const quint32 root = *roots(setup(x11->connection())).first;
+    const Message message { 33, 32, 0, root, atom->atom, { number, 0, 0, 0, 0 } };
+    constexpr quint32 toTheManager = 0x180000;              // SubstructureNotify and SubstructureRedirect.
+    send(x11->connection(), 0, root, toTheManager, reinterpret_cast<const char*>(&message));
+    flush(x11->connection());
+    return true;
+}
+#endif
 
 #ifdef COMMSHUB_DBUS
 /** org.freedesktop.Notifications as a desktop offers it, on a connection of its own. */
@@ -574,6 +607,7 @@ private slots:
     void startsMaximisedAndCanBeRestored();
     void aMoveJustBeforeTheEndIsSaved();
     void noWindowStaysBehindAScreenThatGoes();
+    void comesToTheDesktopInUse();
     void theEndOfTheSessionEndsTheApp_data();
     void theEndOfTheSessionEndsTheApp();
     void followsTheLoginItem();
@@ -584,6 +618,9 @@ private slots:
     void welcomesUsersOfThePreviousApp();
     void selectionSurvivesRestart();
     void opensOwnPopups();
+    void windowsOfTheDockAreVisible_data();
+    void windowsOfTheDockAreVisible();
+    void aWindowMayAskWhileTheDockIsFolded();
     void sendsOtherSitesToTheBrowser();
     void judgesTheFirstAddressOfAnEmptyPopup();
     void explainsPagesWithoutAnAddress();
@@ -1515,6 +1552,30 @@ void TestAppHub::noWindowStaysBehindAScreenThatGoes()
     QTRY_VERIFY(!box);
 }
 
+void TestAppHub::comesToTheDesktopInUse()
+{
+#ifdef Q_OS_WIN
+    QSKIP("Windows goes to the desktop of the window itself");
+#else
+    if (QGuiApplication::platformName() != "xcb"_L1) { QSKIP("needs X11"); }
+    Fixture hub;
+    MainWindow* const window = hub.app->mainWindow();
+    QTRY_VERIFY(window->windowHandle()->isExposed());
+    QTest::qWait(700);
+    const QRect place = window->geometry();
+    if (!goToDesktop(1)) { QSKIP("needs a window manager"); }
+    if (!QTest::qWaitFor([&]() { return !window->windowHandle()->isExposed(); }, 2000)) { QSKIP("needs a window manager with several desktops"); }
+    QVERIFY(window->isVisible());
+    QTRY_VERIFY(!window->isActiveWindow());                 // Qt waits a moment for the next window with the keyboard.
+    hub.app->reveal();
+    QTRY_VERIFY(window->windowHandle()->isExposed());
+    QTRY_VERIFY(window->isActiveWindow());
+    QTRY_COMPARE(window->geometry(), place);
+    goToDesktop(0);
+    QTRY_VERIFY(!window->windowHandle()->isExposed());      // It is on that desktop only.
+#endif
+}
+
 void TestAppHub::theEndOfTheSessionEndsTheApp_data()
 {
     QTest::addColumn<bool>("dock");
@@ -1784,6 +1845,85 @@ void TestAppHub::opensOwnPopups()
     QCOMPARE(hub.app->popupCount(u"one"_s), 0);
     QVERIFY(hub.page(u"one"_s));
     QCOMPARE(hub.log.views.destroyedWhileBusy, 0);
+}
+
+void TestAppHub::windowsOfTheDockAreVisible_data()
+{
+    QTest::addColumn<int>("width");
+    QTest::addColumn<bool>("clicked");
+    QTest::addColumn<bool>("onTheLeft");
+    QTest::addColumn<bool>("folds");
+    QTest::newRow("small, clicked") << 500 << true << false << false;
+    QTest::newRow("small, clicked, dock on the left") << 500 << true << true << false;
+    QTest::newRow("small, by itself") << 500 << false << false << false;
+    QTest::newRow("wide, clicked") << 1200 << true << false << true;
+    QTest::newRow("wide, by itself") << 1200 << false << false << false;
+}
+
+void TestAppHub::windowsOfTheDockAreVisible()
+{
+    if (QGuiApplication::platformName() != "xcb"_L1 && QGuiApplication::platformName() != "windows"_L1) { QSKIP("needs X11 or Windows"); }
+    if (QGuiApplication::primaryScreen()->availableGeometry().width() < 1600) { QSKIP("needs a larger screen"); }
+    QFETCH(int, width);
+    QFETCH(bool, clicked);
+    QFETCH(bool, onTheLeft);
+    QFETCH(bool, folds);
+    Fixture hub([&](HubConfig& config)
+    {
+        config.settings.windowMode = WindowMode::Dock;
+        config.settings.dockCorner = onTheLeft ? DockCorner::BottomLeft : DockCorner::BottomRight;
+    });
+    hub.page(u"one"_s)->reportCommit(OneHome);
+    const QWidget* const dock = hub.page(u"one"_s)->widget()->window();
+    QTRY_VERIFY(dock->isVisible());
+    const QRect screen = QGuiApplication::primaryScreen()->availableGeometry();
+
+    Page* popup = hub.popup(u"one"_s, QUrl(u"https://one.example.com/call"_s), nullptr, clicked, QRect(0, 0, width, 500));
+    QVERIFY(popup);
+    const QWidget* const window = popup->widget()->window();
+    QCOMPARE(dock->isVisible(), !folds);
+    QTRY_VERIFY(window->windowHandle()->isExposed());
+    QTest::qWait(700);                                      // The window manager has placed it, and its place has been looked at.
+    QCOMPARE(window->size(), QSize(width, 500));
+    QVERIFY(screen.contains(window->frameGeometry()));
+    const Messages* const messages = dock->findChild<Messages*>();
+    if (width == 500 || folds)
+    {
+        QVERIFY(!dock->isVisible() || !dock->frameGeometry().intersects(window->frameGeometry()));
+        QCOMPARE(messages->text(), QString());
+        if (clicked) { QTRY_VERIFY(window->isActiveWindow()); }
+        return;
+    }
+    // It is behind the dock, which stays: nobody asked for the window. But it says so.
+    QCOMPARE(messages->text(), u"one opened a window."_s);
+    for (QPushButton* button : dock->findChildren<QPushButton*>()) { if (button->text() == "Show"_L1 && button->isVisible()) { button->click(); break; } }
+    QTRY_VERIFY(!dock->isVisible());
+    QVERIFY(window->isVisible());
+    QTRY_VERIFY(window->isActiveWindow());
+}
+
+void TestAppHub::aWindowMayAskWhileTheDockIsFolded()
+{
+    if (QGuiApplication::platformName() != "xcb"_L1 && QGuiApplication::platformName() != "windows"_L1) { QSKIP("needs X11 or Windows"); }
+    Fixture hub([](HubConfig& config) { config.settings.windowMode = WindowMode::Dock; });
+    hub.page(u"one"_s)->reportCommit(OneHome);
+    const QUrl call(u"https://one.example.com/call"_s);
+    Page* popup = hub.popup(u"one"_s, call, nullptr, true, QRect(0, 0, 4000, 700)); // Wider than any screen: the dock folds.
+    QVERIFY(popup);
+    QVERIFY(!hub.page(u"one"_s)->widget()->isVisible());
+    std::optional<bool> answer;
+    const auto share = [&](WebView& page) { hub.app->permission(page, OneHome, Permission::ScreenCapture, [&answer](bool allowed) { answer = allowed; }); };
+    share(*popup);
+    QVERIFY(!answer.has_value());
+    QTRY_COMPARE(openQuestions().size(), 1);
+    QCOMPARE(openQuestions().first()->parentWidget(), popup->widget()->window());
+    QVERIFY(press(u"Don't share"_s));
+    QTRY_COMPARE(answer, std::optional(false));
+    // The app's own page is folded away, and nobody would know who asks.
+    answer.reset();
+    share(*hub.page(u"one"_s));
+    QCOMPARE(answer, std::optional(false));
+    QCOMPARE(openQuestions().size(), 0);
 }
 
 void TestAppHub::sendsOtherSitesToTheBrowser()

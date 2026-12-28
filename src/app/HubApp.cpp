@@ -26,6 +26,7 @@
 #include "ui/Format.h"
 #include "ui/ThemeHost.h"
 #include "ui/Words.h"
+#include "ui/window/BringForward.h"
 #include "ui/window/WindowHome.h"
 
 #include <QApplication>
@@ -427,10 +428,7 @@ void HubApp::ensureMainWindow()
 void HubApp::showMainWindow()
 {
     m_trayGuard.stop();
-    if (m_main->isMinimized()) { m_main->setWindowState(m_main->windowState() & ~Qt::WindowMinimized); }
-    m_main->show();
-    m_main->raise();
-    m_main->activateWindow();
+    bringForward(*m_main);
 }
 
 void HubApp::giveHome(QObject* shown)

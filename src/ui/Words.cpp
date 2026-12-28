@@ -207,9 +207,44 @@ QString update(const UpdateInfo& info)
     case UpdateInfo::Status::UpToDate: return QStringLiteral("up to date");
     case UpdateInfo::Status::Available: return format::singleLine(info.latestVersion, 40) + QStringLiteral(" is available");
     case UpdateInfo::Status::Failed: return QStringLiteral("the check failed");
+    case UpdateInfo::Status::Fetching: return QStringLiteral("getting ") + format::singleLine(info.latestVersion, 40) + QStringLiteral("…");
+    case UpdateInfo::Status::Ready: return format::singleLine(info.latestVersion, 40) + QStringLiteral(" is ready");
+    case UpdateInfo::Status::Installing: return QStringLiteral("installing ") + format::singleLine(info.latestVersion, 40) + QStringLiteral("…");
+    case UpdateInfo::Status::InstallFailed: return format::singleLine(info.latestVersion, 40) + QStringLiteral(" was not installed");
+    case UpdateInfo::Status::Altered: return format::singleLine(info.latestVersion, 40) + QStringLiteral(" has been altered. Do not install it.");
     case UpdateInfo::Status::NotChecked: break;
     }
     return QStringLiteral("not checked yet");
+}
+
+QString updateNews(const UpdateInfo& info)
+{
+    const QString name = QStringLiteral("Comms Hub ") + format::singleLine(info.latestVersion, 40);
+    switch (info.status)
+    {
+    case UpdateInfo::Status::Checking:
+    case UpdateInfo::Status::NotChecked: return {};
+    case UpdateInfo::Status::UpToDate: return QStringLiteral("Comms Hub is up to date.");
+    case UpdateInfo::Status::Available: return name + QStringLiteral(" is available.");
+    case UpdateInfo::Status::Failed: return info.message;
+    case UpdateInfo::Status::Fetching:
+    case UpdateInfo::Status::Installing: return name + QStringLiteral(" is on its way.");
+    case UpdateInfo::Status::Ready: return name + QStringLiteral(" is ready.");
+    case UpdateInfo::Status::InstallFailed: return name + QStringLiteral(" could not be installed. ") + info.message;
+    case UpdateInfo::Status::Altered: return name + QStringLiteral(" has been altered. Do not install it.");
+    }
+    return {};
+}
+
+QString restartLabel(const UpdateInfo& info)
+{
+    // A package asks for the system's password first, so the button must not sound as if a restart were all.
+    return info.isByItself ? QStringLiteral("Restart now") : QStringLiteral("Install now");
+}
+
+QString wentBack(const QString& failed, const QString& current)
+{
+    return QStringLiteral("Comms Hub %1 did not start. %2 is back.").arg(failed, current);
 }
 
 QString moreFiles(const QString& name, const QString& site)

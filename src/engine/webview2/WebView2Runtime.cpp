@@ -5,6 +5,7 @@
 #include "engine/webview2/WebView2Runtime.h"
 
 #include "engine/webview2/WebView2Store.h"
+#include "update/Copy.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -130,9 +131,10 @@ quint32 mainFrameOf(ComPtr<ICoreWebView2FrameInfo> frame)
 
 std::optional<LoaderApi> loadLoader(QString* error)
 {
-    // The application folder only: never the current directory, PATH or System32, where someone else could plant one.
-    // It is deliberately never unloaded, since Edge's client objects may still run code in it at exit.
-    HMODULE module = LoadLibraryExW(L"WebView2Loader.dll", nullptr, LOAD_LIBRARY_SEARCH_APPLICATION_DIR);
+    // The copy beside this code only, which is not always the folder of the .exe: never the current directory, PATH or System32, where
+    // someone else could plant one. It is deliberately never unloaded, since Edge's client objects may still run code in it at exit.
+    const std::filesystem::path loader = hub::update::ownCopy().folder / "WebView2Loader.dll";
+    HMODULE module = LoadLibraryExW(loader.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
     LoaderApi api;
     if (module)
     {

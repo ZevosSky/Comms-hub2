@@ -16,6 +16,7 @@
 #include "app/HubApp.h"
 #include "boxes/Box.h"
 #include "core/ConfigStore.h"
+#include "core/Version.h"
 #include "platform/OwnMemory.h"
 
 #include <QApplication>
@@ -1810,7 +1811,7 @@ int SelfTest::run()
     }
     m_log.setFileName(m_folder->path() + u".log"_s);
     if (!m_log.open(QIODevice::WriteOnly | QIODevice::Truncate)) { print(u"      the log file could not be created"_s); }
-    print(u"Comms Hub "_s + QStringLiteral(COMMSHUB_VERSION) + u" self-test, log: "_s + QDir::toNativeSeparators(m_log.fileName()));
+    print(u"Comms Hub "_s + QString::fromLatin1(version()) + u" self-test, log: "_s + QDir::toNativeSeparators(m_log.fileName()));
 
     QLoggingCategory::setFilterRules(u"hub.signins.debug=true"_s);
     s_handler = qInstallMessageHandler(&SelfTest::keepNote);

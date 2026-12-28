@@ -197,6 +197,8 @@ private slots:
         config.settings.dockScreen = { u"DP-1"_s, u"Dell Inc./DELL  \u00DC2720Q/ABC\t123"_s };
         config.settings.slowUnusedPages = false;
         config.settings.toldOfOpenFolder = true;
+        config.settings.installUpdates = false;
+        config.settings.lastVersion = u"2.0.0"_s;
         config.permissions[u"gmail"_s][u"https://meet.google.com"_s] = { { u"camera"_s, true }, { u"microphone"_s, false } };
 
         const QJsonObject json = configToJson(config);

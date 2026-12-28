@@ -109,11 +109,11 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true # Each line has to work, not only the last one.
           $qt = $env:QT_FOLDER
           $crt = Get-ChildItem "$env:VCToolsRedistDir/x64" -Directory -Filter "Microsoft.VC*.CRT" | Select-Object -First 1
-          python packaging/windows/stage.py build/comms-hub.exe $qt "$env:RUNNER_TEMP/webview2" stage uninstall-files.nsh $crt.FullName
-          python packaging/check-protections.py stage/comms-hub.exe --others stage
+          python packaging/windows/stage.py build/comms-hub.exe $qt "$env:RUNNER_TEMP/webview2" stage $crt.FullName
+          python packaging/check-protections.py stage/comms-hub.exe stage/comms-hub.dll --others stage
           python packaging/fetch.py nsis "$env:RUNNER_TEMP/nsis"
           $version = (Select-String CMakeLists.txt -Pattern "^project\(CommsHub VERSION ([0-9.]+)").Matches[0].Groups[1].Value
-          & "$env:RUNNER_TEMP/nsis/NSIS/makensis.exe" /V2 "/DVERSION=$version" "/DSTAGE=$pwd\stage" "/DFILELIST=$pwd\uninstall-files.nsh" "/DOUT=$pwd\Comms-Hub-Native-Setup.exe" packaging/windows/installer.nsi
+          & "$env:RUNNER_TEMP/nsis/NSIS/makensis.exe" /V2 "/DVERSION=$version" "/DSTAGE=$pwd\stage" "/DOUT=$pwd\Comms-Hub-Native-Setup.exe" packaging/windows/installer.nsi
           Compress-Archive stage/* Comms-Hub-Native-windows-x64.zip
       - name: WebView2 runtime
         if: ${{ !cancelled() }}
@@ -128,7 +128,7 @@ jobs:
         shell: pwsh
         timeout-minutes: 15
         run: |
-          windeployqt --release build/comms-hub.exe | Out-Null
+          windeployqt --release build/comms-hub.dll | Out-Null
           tests/windows/crashes.ps1 keep
           $failed = 0
           foreach ($folder in "build", "stage") {

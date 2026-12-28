@@ -29,6 +29,7 @@
 #include "app/WakeWatcher.h"
 #include "boxes/Box.h"
 #include "core/ConfigStore.h"
+#include "core/Version.h"
 #include "platform/OwnMemory.h"
 #include "platform/SureEnd.h"
 #include "platform/VirtualDesktop.h"
@@ -673,7 +674,11 @@ constexpr int HangMs = 300;
 /** For theEndIsSure(): everything is saved, and then something never returns. */
 int runHang(bool isEnding)
 {
-    if (isEnding) { endSurelyWithin(std::chrono::milliseconds(HangMs)); }
+    if (isEnding)
+    {
+        setLastAct([] { std::puts("last act"); std::fflush(stdout); QThread::msleep(300); }); // To start a program takes a while, too.
+        for (int i = 0; i < 2; ++i) { endSurelyWithin(std::chrono::milliseconds(HangMs)); }
+    }
     std::puts("ready");
     std::fflush(stdout);
     QThread::sleep(60);
@@ -995,6 +1000,10 @@ private slots:
     void switchesToTheDockAndBack_data();
     void switchesToTheDockAndBack();
     void asksBeforeItRestartsForTheDock();
+    void saysOnceThatAnUpdateIsReady();
+    void saysItOnlyWhenNobodyIsDisturbed();
+    void restartsForAnUpdateTheWayItWas();
+    void saysOnceWhichVersionRunsNow();
     void doesNotAskTwiceForARestartThatDidNotHelp();
     void theDockStepsAsideForAPageInFullScreen();
     void whoAsksForTheDockGetsIt();
@@ -1278,12 +1287,14 @@ void TestAppHub::looksForUpdatesOnceADay()
     QVERIFY(!idle());
     QTRY_VERIFY(idle());
     QCOMPARE(server.requests.size(), 2);
-    // An update that was found stays found.
+    // Also when one was found: it may be taken back, or a better one come.
     server.answers.insert(u"/latest"_s, TlsServer::ok(R"({"tag_name":"v99.0.0"})"));
     checker.check();
     QTRY_VERIFY(idle());
-    checker.checkIfDue(0);
     QCOMPARE(checker.info().status, UpdateInfo::Status::Available);
+    checker.checkIfDue(0);
+    QVERIFY(!idle());
+    QTRY_VERIFY(idle());
 
     // In the app nothing runs for it at rest: coming back to the window is what asks.
     server.answers.clear();
@@ -4608,6 +4619,8 @@ void TestAppHub::theEndIsSure()
     QVERIFY(waited.elapsed() >= HangMs);
     QCOMPARE(hanging.exitStatus(), QProcess::NormalExit);
     QCOMPARE(hanging.exitCode(), 0);
+    // Starting again after an update on Windows is such an act: also when the end is forced, and never two of them.
+    QCOMPARE(hanging.readAllStandardOutput().count("last act"), 1);
 }
 
 /** Runs that were ended from outside have left theirs behind, for days. */
@@ -5313,6 +5326,134 @@ void TestAppHub::asksBeforeItRestartsForTheDock()
     QCOMPARE(savedWindowMode(hub.folder.path()), WindowMode::Dock); // On the disk before the program ends.
     QCOMPARE(hub.quits, 0);
     Fixture::settle();
+}
+
+namespace
+{
+
+/** A version is prepared already, as after a check in the background. */
+class PreparedWay : public UpdateWay
+{
+public:
+    update::Package package() const override { return update::Package::Archive; }
+    qint64 maxBytes() const override { return 0; }
+    bool refuses(const QString&) const override { return false; }
+    QString prepared() const override { return m_prepared; }
+    QString open(const QString&, const QByteArray&) override { return u"no"_s; }
+    QIODevice* file() override { return nullptr; }
+    QString folder() const override { return {}; }
+    QString prepare(const QString&, const QByteArray&, const std::atomic_bool&, bool&) override { return u"no"_s; }
+    void close() override {}
+    void drop() override { m_prepared.clear(); }
+
+private:
+    QString m_prepared = u"9.1.0"_s;
+};
+
+void offerUpdate(HubOptions& options)
+{
+    options.updateParts = []()
+    {
+        Updater::Parts parts;
+        parts.way = std::make_unique<PreparedWay>();
+        return parts;
+    };
+}
+
+void comeBack(const Fixture& hub)
+{
+    QEvent event(QEvent::WindowActivate);
+    QCoreApplication::sendEvent(hub.app->mainWindow(), &event);
+}
+
+} // namespace
+
+void TestAppHub::saysOnceThatAnUpdateIsReady()
+{
+    Fixture hub({}, false, false, offerUpdate);
+    QTRY_COMPARE(hub.message(), u"Comms Hub 9.1.0 is ready."_s);
+    QCOMPARE(hub.app->snapshot().update.status, UpdateInfo::Status::Ready);
+    hub.app->mainWindow()->showStatus(u"Something else."_s, Tone::Info, {});
+    comeBack(hub);
+    Fixture::settle();
+    QCOMPARE(hub.message(), u"Something else."_s);
+
+    // With the setting off, what is prepared does not come.
+    Settings settings = hub.app->snapshot().settings;
+    settings.installUpdates = false;
+    hub.app->changeSettings(settings);
+    QCOMPARE(hub.app->snapshot().update.status, UpdateInfo::Status::Available);
+    int restarts = 0;
+    connect(hub.app.get(), &HubApp::restartRequested, hub.app.get(), [&] { ++restarts; });
+    hub.app->restartForUpdate();
+    Fixture::settle();
+    QCOMPARE(restarts, 0);
+}
+
+void TestAppHub::saysItOnlyWhenNobodyIsDisturbed()
+{
+    Fixture hub({}, true, false, offerUpdate);              // Hidden at the start: nobody would read it.
+    Fixture::settle();
+    hub.app->reveal();
+    hub.page(u"one"_s)->guest = { true, false, 1, false };  // In a call.
+    comeBack(hub);
+    Fixture::settle();
+    QCOMPARE(hub.message(), QString());
+    hub.page(u"one"_s)->guest = {};
+    hub.page(u"one"_s)->enterFullScreen();
+    comeBack(hub);
+    Fixture::settle();
+    QCOMPARE(hub.message(), QString());
+    hub.page(u"one"_s)->leaveFullScreen();
+    comeBack(hub);
+    QTRY_COMPARE(hub.message(), u"Comms Hub 9.1.0 is ready."_s);
+}
+
+void TestAppHub::restartsForAnUpdateTheWayItWas()
+{
+    Fixture hub({}, false, false, offerUpdate);
+    QList<bool> restarts;
+    connect(hub.app.get(), &HubApp::restartRequested, hub.app.get(), [&](bool hidden) { restarts.append(hidden); });
+    QTRY_COMPARE(hub.message(), u"Comms Hub 9.1.0 is ready."_s);
+    hub.page(u"one"_s)->guest = { true, true, 0, false };   // Unsent text.
+    QVERIFY(hub.pressInMessage(u"Restart now"_s));
+    QTRY_COMPARE(openQuestions().size(), 1);
+    QCOMPARE(openQuestions().first()->defaultButton()->text(), u"Cancel"_s);
+    QVERIFY(press(u"Cancel"_s));
+    Fixture::settle();
+    QVERIFY(restarts.isEmpty());
+    hub.app->restartForUpdate();
+    QTRY_COMPARE(openQuestions().size(), 1);
+    QVERIFY(press(u"Restart"_s));
+    QTRY_COMPARE(restarts, QList<bool> { false });
+    QCOMPARE(hub.quits, 0);
+
+    // From the tray's menu, with no window open: it stays that way.
+    Fixture hidden({}, true, false, offerUpdate);
+    restarts.clear();
+    connect(hidden.app.get(), &HubApp::restartRequested, hidden.app.get(), [&](bool isHidden) { restarts.append(isHidden); });
+    hidden.app->restartForUpdate();
+    QTRY_COMPARE(restarts, QList<bool> { true });
+}
+
+void TestAppHub::saysOnceWhichVersionRunsNow()
+{
+    const auto standard = [](HubOptions& options) { options.standardProfile = true; options.firstUpdateCheckMs = 1000000; options.launch = [](const QUrl&) { return true; }; };
+    const auto last = [](const QString& version) { return [version](HubConfig& config) { config.settings.lastVersion = version; }; };
+    const QString current = QString::fromLatin1(version());
+    Fixture updated(last(u"1.0.0"_s), false, false, standard);
+    QTRY_COMPARE(updated.message(), u"Comms Hub is now %1."_s.arg(current));
+    QCOMPARE(updated.app->snapshot().settings.lastVersion, current);
+    for (const QString& nothingNew : { current, QString(), u"99.0.0"_s })
+    {
+        Fixture hub(last(nothingNew), false, false, standard);
+        Fixture::settle();
+        QCOMPARE(hub.message(), QString());
+        QCOMPARE(hub.app->snapshot().settings.lastVersion, current);
+    }
+    // And whoever has "Start in the tray" on still gets the window back that he had before a restart.
+    Fixture hub([](HubConfig& config) { config.settings.startMinimized = true; }, false, false, [](HubOptions& options) { options.startShown = true; });
+    QVERIFY(hub.app->mainWindow()->isVisible());
 }
 
 /** Without Qt's part for X11, or with an X server that does not work, the restart ends on Wayland again. */

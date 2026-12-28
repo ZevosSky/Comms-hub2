@@ -107,7 +107,7 @@ jobs:
         shell: pwsh
         run: |
           packaging/windows/webview2-runtime.ps1
-          windeployqt --release build/comms-hub.exe | Out-Null
+          windeployqt --release build/comms-hub.dll | Out-Null
           tests/windows/crashes.ps1 keep
           $p = Start-Process build/comms-hub.exe --self-test -PassThru -RedirectStandardOutput self-test.txt
           $null = $p.Handle # Without this the exit code stays empty.
@@ -133,7 +133,7 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           $crt = Get-ChildItem "$env:VCToolsRedistDir/x64" -Directory -Filter "Microsoft.VC*.CRT" | Select-Object -First 1
-          python packaging/windows/stage.py build/comms-hub.exe $env:QT_FOLDER "$env:RUNNER_TEMP/webview2" stage uninstall-files.nsh $crt.FullName
+          python packaging/windows/stage.py build/comms-hub.exe $env:QT_FOLDER "$env:RUNNER_TEMP/webview2" stage $crt.FullName
           packaging/windows/webview2-runtime.ps1
       # One after the other, because they share a folder. They end by themselves after 12, 8 and 5 minutes at the latest.
       # The machine comes with its virus scanner switched off. On the PCs of users it is on, and most of what files cost is its work.

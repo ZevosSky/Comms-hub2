@@ -41,6 +41,9 @@ QString downloaded(const QString& file, const QString& site);
 QString savedFile(const QString& file, const QString& site); ///< The same for a notification, below "Download complete".
 QString closing(const Settings& settings);                ///< What the X does, with the switches as they stand.
 QString update(const UpdateInfo& info);                   ///< "up to date", "1.4.0 is available"...
+QString updateNews(const UpdateInfo& info);               ///< The same as a sentence.
+QString restartLabel(const UpdateInfo& info);             ///< For the button once it is ready.
+QString wentBack(const QString& failed, const QString& current);
 QString engineLacksFixes();                               ///< "misses security fixes"
 QString engineAdvice();                                   ///< What to do about it.
 

@@ -8,19 +8,25 @@
 #include "app/SingleInstance.h"
 #include "boxes/Box.h"
 #include "core/ConfigStore.h"
+#include "core/Version.h"
 #include "engine/Engine.h"
 #include "platform/InputMethod.h"
 #include "platform/OwnMemory.h"
 #include "platform/SureEnd.h"
 #include "platform/dock/DockStage.h"
 #include "ui/ThemeHost.h"
+#include "update/Copy.h"
+#include "update/Source.h"
 
 #include <QApplication>
 #include <QCommandLineParser>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QIcon>
+#include <QScopeGuard>
 #include <QSessionManager>
+#include <QTimer>
 
 #include <algorithm>
 #include <chrono>
@@ -31,8 +37,14 @@
 #include <thread>
 #include <vector>
 
+#ifdef __MINGW32__
+#include <cxxabi.h>
+#endif
+
 #ifdef Q_OS_WIN
+#include <QProcess>
 #include <qt_windows.h>
+#include <shellapi.h>
 #else
 #include <QSocketNotifier>
 #include <cerrno>
@@ -60,6 +72,17 @@ constexpr char HelpText[] =
     "  -v, --version         Print the version, on Linux also that of the web engine, and exit.\n"
     "  -h, --help            Print this help and exit.\n";
 
+/** Set for the program that this one starts in its place, and taken away there at once: nobody else is to inherit it. */
+constexpr auto GoesOn = "COMMSHUB_GOES_ON";                 // The starter for Windows knows the name as well.
+constexpr auto AfterFailure = "after a failure";
+
+/** A new version has shown that it runs well when it has lived this long, or this long until the user quits it. */
+constexpr int TrialMs = 30000;
+constexpr int ShortTrialMs = 10000;
+
+/** How this program goes on after its end. */
+enum class Then { End, StartVisible, StartHidden, StartAfterFailure };
+
 #ifdef Q_OS_WIN
 /** From "everything is saved" to the end of the process. It usually takes a fraction of a second. */
 constexpr std::chrono::seconds LongestEnd(8);
@@ -85,7 +108,7 @@ bool answeredOnConsole(int argc, char** argv)
         if (std::strcmp(argv[i], "--profile-dir") == 0) { ++i; continue; }
         if (std::strcmp(argv[i], "--version") == 0 || std::strcmp(argv[i], "-v") == 0)
         {
-            std::puts("Comms Hub " COMMSHUB_VERSION);
+            std::printf("Comms Hub %s%s\n", hub::version(), hub::update::Source::ours().isTest ? " TEST UPDATES" : "");
             // The scripts that make packages read this line as well.
             if (const QString engine = hub::Engine::installed(); !engine.isEmpty()) { std::puts(qUtf8Printable(engine)); }
             return true;
@@ -100,9 +123,6 @@ bool answeredOnConsole(int argc, char** argv)
 }
 
 #ifndef Q_OS_WIN
-/** Set for the program that startAgain() starts, and taken away there at once: nobody else is to inherit it. */
-constexpr auto GoesOn = "COMMSHUB_GOES_ON";
-
 int signalSockets[2] = { -1, -1 };
 
 /** Only write() is allowed in a signal handler. The event loop reads the other end. */
@@ -155,7 +175,8 @@ struct Wishes
     bool hidden = false;
     bool selfTest = false;
     bool namesPlatform = false;                             ///< One of Qt's, for example -platform wayland.
-    bool goesOn = false;                                    ///< See startAgain(). Not from the command line.
+    bool goesOn = false;                                    ///< Started by itself, see Then. Not from the command line.
+    bool hasFailed = false;                                 ///< Started because a new version could not go on.
 };
 
 Wishes readCommandLine(const QStringList& arguments)
@@ -207,10 +228,10 @@ void choosePlatform(QList<QByteArray>& arguments)
 }
 
 /**
- * The same program once more, in the same process and as it was started, but not hidden: the user is waiting for it.
- * `program` is its file. The link leads there, too, but the process would then be called "exe".
+ * The same program once more, in the same process and as it was started. `program` is its file. The link leads there, too, but the
+ * process would then be called "exe", and an update has put another file at that path.
  */
-int startAgain(const QByteArray& program, QList<QByteArray> arguments)
+int startAgain(const QByteArray& program, QList<QByteArray> arguments, Then then)
 {
     // The engine's helpers end when nobody talks to them any more. The program that starts now would never ask for them, and they
     // would stay as dead entries of its own.
@@ -219,16 +240,38 @@ int startAgain(const QByteArray& program, QList<QByteArray> arguments)
         if (const int number = open.toInt(); number > STDERR_FILENO) { ::close(number); }
     }
     for (int i = 0; i < 100 && ::waitpid(-1, nullptr, WNOHANG) >= 0; ++i) { std::this_thread::sleep_for(std::chrono::milliseconds(20)); }
-    arguments.removeAll("--hidden");
+    if (then != Then::StartAfterFailure) { arguments.removeAll("--hidden"); }
+    if (then == Then::StartHidden) { arguments.append("--hidden"); }
     std::vector<char*> pointers;
     for (QByteArray& argument : arguments) { pointers.push_back(argument.data()); }
     pointers.push_back(nullptr);
-    qputenv(GoesOn, "1");
+    qputenv(GoesOn, then == Then::StartAfterFailure ? AfterFailure : "1");
     hub::closeMemory();                                     // The new one is open again, but it inherits the limits.
     ::execv(program.constData(), pointers.data());
     ::execv("/proc/self/exe", pointers.data());             // The file is gone: an update is under way.
     std::fprintf(stderr, "Comms Hub: could not start again: %s\n", std::strerror(errno));
     return 1;
+}
+#else
+/** The same program once more, as it was started, and as the very last thing that this one does: the new one waits only a while for it. */
+void startAtTheEnd(Then then)
+{
+    QStringList arguments;
+    int count = 0;
+    if (LPWSTR* const given = CommandLineToArgvW(GetCommandLineW(), &count)) // Qt has taken its own out of what it says.
+    {
+        for (int i = 1; i < count; ++i) { arguments.append(QString::fromWCharArray(given[i])); }
+        LocalFree(given);
+    }
+    if (then != Then::StartAfterFailure) { arguments.removeAll(u"--hidden"_s); }
+    if (then == Then::StartHidden) { arguments.append(u"--hidden"_s); }
+    std::wstring program(32768, L'\0');                     // Not from Qt, which may be gone already.
+    program.resize(GetModuleFileNameW(nullptr, program.data(), static_cast<DWORD>(program.size())));
+    hub::setLastAct([program = QString::fromStdWString(program), arguments, then]()
+    {
+        qputenv(GoesOn, then == Then::StartAfterFailure ? AfterFailure : "1");
+        QProcess::startDetached(program, arguments);
+    });
 }
 #endif
 
@@ -241,11 +284,12 @@ int failToStart(const QString& message)
     return 1;
 }
 
-/** `again`: becomes true when the user wants the program to end and start anew. */
-int runHub(QApplication& app, const Wishes& wishes, bool& again)
+int runHub(QApplication& app, const Wishes& wishes, Then& then)
 {
     const bool standard = wishes.folder.isEmpty();
     const hub::AppPaths paths = pathsFor(wishes.folder);
+    // Whatever ends the program before the engine is asked for has nothing to do with a new version.
+    auto tooEarly = qScopeGuard([] { hub::update::saidNothing(); });
     QString warning;
     if (const QString problem = paths.prepare(&warning); !problem.isEmpty()) { return failToStart(problem); }
     if (!warning.isEmpty()) { std::fprintf(stderr, "Comms Hub: %s\n", qUtf8Printable(warning)); }
@@ -262,34 +306,47 @@ int runHub(QApplication& app, const Wishes& wishes, bool& again)
         return failToStart(u"The folder %1 cannot be written."_s.arg(QDir::toNativeSeparators(paths.data)));
     }
     paths.discardDumps();
+    tooEarly.dismiss();
 
     QString error;
     std::unique_ptr<hub::Engine> engine = hub::Engine::create({ paths.profiles(), wishes.goesOn }, &error);
-    if (!engine) { return failToStart(error); }
+    if (!engine)
+    {
+        // The version from before could do it, so nobody has to start this one three times. Once: that one may fail as well.
+        if (wishes.hasFailed || !hub::update::giveUp()) { return failToStart(error); }
+        std::fprintf(stderr, "Comms Hub: %s Going back to the version before.\n", qUtf8Printable(error));
+        then = Then::StartAfterFailure;
+        return 1;
+    }
 
     hub::HubOptions options;
     options.dataFolder = paths.data;
     options.folderWarning = warning;
     options.electronFolder = paths.electron;
     options.startHidden = wishes.hidden;
+    options.startShown = wishes.goesOn && !wishes.hidden;
     options.standardProfile = standard;
     if (wishes.namesPlatform) { options.dockPlatform = [] { return QByteArray(); }; } // Started again, it would name the same one.
     // Declared after everything it needs, so it is gone before any of that, and before QApplication.
     hub::HubApp hub(std::move(options), std::move(engine));
     QObject::connect(&instance, &hub::SingleInstance::showRequested, &hub, &hub::HubApp::reveal);
-    // exit() and not quit(): quit() asks every window to close first, and closing the main window means "to the tray".
-    QObject::connect(&hub, &hub::HubApp::quitRequested, &app, []()
+    const auto end = [&then](Then wanted)
     {
+        then = wanted;
 #ifdef Q_OS_WIN
+        if (wanted != Then::End) { startAtTheEnd(wanted); }
         // Everything is saved. What is left are calls into Edge and Explorer, and each of them can hang.
         hub::endSurelyWithin(LongestEnd);
 #endif
+        // exit() and not quit(): quit() asks every window to close first, and closing the main window means "to the tray".
         QCoreApplication::exit(0);
-    });
-    QObject::connect(&hub, &hub::HubApp::restartRequested, &app, [&again]() { again = true; QCoreApplication::exit(0); });
+    };
+    QObject::connect(&hub, &hub::HubApp::quitRequested, &app, [end]() { end(Then::End); });
+    QObject::connect(&hub, &hub::HubApp::restartRequested, &app, [end](bool hidden) { end(hidden ? Then::StartHidden : Then::StartVisible); });
     QObject::connect(&app, &QGuiApplication::commitDataRequest, &hub, [&hub](QSessionManager& session)
     {
         hub.saveNow();
+        hub::update::saidNothing();                         // The system may end this process at any moment now.
         // The login item starts the app when the user wants that; the session manager must not add a second start.
         session.setRestartHint(QSessionManager::RestartNever);
     });
@@ -300,15 +357,21 @@ int runHub(QApplication& app, const Wishes& wishes, bool& again)
     exitOnSignals(&hub);
 #endif
     hub.start();
-    return QCoreApplication::exec();
+    QElapsedTimer sinceStart;
+    sinceStart.start();
+    QTimer::singleShot(TrialMs, &hub, &hub::update::ranWell);
+    const int result = QCoreApplication::exec();
+    if (sinceStart.hasExpired(ShortTrialMs)) { hub::update::ranWell(); }
+    else { hub::update::saidNothing(); }
+    return result;
 }
 
-int run(int& argc, char** argv, bool platformIsNamed, bool& again)
+int run(int& argc, char** argv, bool platformIsNamed, Then& then)
 {
+    const QByteArray goesOn = qgetenv(GoesOn);
+    qunsetenv(GoesOn);
 #ifndef Q_OS_WIN
     const bool themeChosen = choosePlatformTheme();
-    const bool goesOn = qEnvironmentVariableIsSet(GoesOn);
-    qunsetenv(GoesOn);
     std::optional<hub::InputMethodForStart> inputMethod(std::in_place);
 #endif
     QApplication app(argc, argv);
@@ -316,7 +379,7 @@ int run(int& argc, char** argv, bool platformIsNamed, bool& again)
     inputMethod.reset();
     if (themeChosen) { qunsetenv("QT_QPA_PLATFORMTHEME"); }
 #endif
-    QCoreApplication::setApplicationVersion(QStringLiteral(COMMSHUB_VERSION));
+    QCoreApplication::setApplicationVersion(QString::fromLatin1(hub::version()));
     QGuiApplication::setApplicationDisplayName(u"Comms Hub"_s);
     QGuiApplication::setDesktopFileName(u"com.garyyang.commshub.native"_s);
     // The app lives on in the notification area and in the dock; it ends only through quitRequested.
@@ -326,36 +389,56 @@ int run(int& argc, char** argv, bool platformIsNamed, bool& again)
 
     Wishes wishes = readCommandLine(QCoreApplication::arguments());
     wishes.namesPlatform = platformIsNamed;                 // Qt has taken it out.
-#ifndef Q_OS_WIN
-    wishes.goesOn = goesOn;
-#endif
+    wishes.goesOn = !goesOn.isEmpty();
+    wishes.hasFailed = goesOn == AfterFailure;
     if (!wishes.problem.isEmpty())
     {
         std::fprintf(stderr, "Comms Hub: %s\n\n%s", qUtf8Printable(wishes.problem), HelpText);
         return 2;
     }
     if (wishes.selfTest) { return hub::runSelfTest(); }
-    return runHub(app, wishes, again);
+    return runHub(app, wishes, then);
 }
 
 } // namespace
 
+#ifdef Q_OS_WIN
+/**
+ * What the starter (src/starter/main.cpp) calls in the version it has chosen. The starter on a PC may be older than this version, so
+ * this stays as it is. `counted`: this start is one of the tries that a new version has.
+ */
+extern "C" Q_DECL_EXPORT int hubMain(int argc, char** argv, [[maybe_unused]] int starter, int counted)
+#else
 int main(int argc, char** argv)
+#endif
 {
 #ifdef Q_OS_WIN
     // No library is ever loaded from the folder the program happens to be started in.
     SetDllDirectoryW(L"");
     attachConsole();
 #endif
+#ifdef __MINGW32__
+    // What is asked for first also comes first when a thread ends. Otherwise the runtime frees what Qt still needs for its own end of one.
+    abi::__cxa_thread_atexit([](void*) {}, nullptr, nullptr);
+#endif
     if (answeredOnConsole(argc, argv)) { return 0; }
+#ifdef Q_OS_WIN
+    hub::update::setCounted(counted != 0);
+    // Qt would look beside the starter. In a build folder windeployqt puts them beside the libraries.
+    const QString libraries = QString::fromStdWString(hub::update::ownCopy().folder.wstring());
+    QCoreApplication::setLibraryPaths({ libraries + u"/plugins"_s, libraries });
+#else
+    hub::update::startWhatCounts(argv, hub::version());     // Before anything is opened.
+#endif
     hub::guardMemory();
 
     const QList<QByteArray> started(argv, argv + argc);     // Both the engine and Qt take out what is theirs.
     hub::Engine::prepareProcess(argc, argv);
     QCoreApplication::setApplicationName(u"Comms Hub Native"_s); // Names the folder of the settings as well.
-    bool again = false;
+    Then then = Then::End;
 #ifdef Q_OS_WIN
-    const int result = run(argc, argv, namesPlatform(started), again);
+    const int result = run(argc, argv, namesPlatform(started), then);
+    if (then == Then::StartAfterFailure) { startAtTheEnd(then); }
     hub::endNow(result);                                    // Every object of ours is gone by now.
     return result;
 #else
@@ -366,7 +449,7 @@ int main(int argc, char** argv)
     for (QByteArray& argument : arguments) { pointers.push_back(argument.data()); }
     int count = int(pointers.size());
     pointers.push_back(nullptr);
-    const int result = run(count, pointers.data(), namesPlatform(started), again);
-    return again ? startAgain(program, started) : result;
+    const int result = run(count, pointers.data(), namesPlatform(started), then);
+    return then == Then::End ? result : startAgain(program, started, then);
 #endif
 }

@@ -12,6 +12,7 @@
 #include "app/DownloadGate.h"
 #include "app/PermissionBroker.h"
 #include "app/PopupGate.h"
+#include "app/Updater.h"
 #include "core/NotificationPolicy.h"
 #include "core/ServiceManager.h"
 #include "engine/Engine.h"
@@ -50,7 +51,6 @@ class Prompts;
 class ScreenWatch;
 class TaskbarBadge;
 class Tray;
-class UpdateChecker;
 class WakeWatcher;
 class WindowHome;
 struct MemorySample;
@@ -65,6 +65,7 @@ struct HubOptions
     QString electronFolder;                  ///< Empty: import nothing.
     QString downloadFolder;                  ///< Empty: the user's Downloads folder.
     bool startHidden = false;
+    bool startShown = false;                 ///< The user has just had it before him, so "Start in the tray" does not count.
     int trayWaitMs = 15000;                  ///< How long a hidden start waits for a desktop that is still starting to offer a tray.
     int trayGuardMs = 30000;                 ///< How often a window hidden in the tray checks that the tray still exists.
     /** False for tests and for the self-test: no tray, notifications, taskbar badge, login item or update check. */
@@ -77,6 +78,7 @@ struct HubOptions
     int quietCheckMs = 60000;                ///< How often an outdated engine looks for a quiet moment to restart.
     int outdatedWarningMs = 24 * 60 * 60 * 1000; ///< After this long without one the user is told.
     QUrl updateEndpoint;                     ///< Empty: where the releases are.
+    std::function<Updater::Parts()> updateParts; ///< Empty: what this copy can do, but only the one with the standard profile.
     int firstUpdateCheckMs = 15000;
     int updateCheckMs = 24 * 60 * 60 * 1000; ///< Then this often, but only when somebody comes to the app or the PC wakes up.
     std::function<SystemMemory()> systemMemory; ///< Empty: the computer's own.
@@ -133,6 +135,8 @@ public:
     void enterFullMode() override;
     void checkForUpdates() override;
     void openUpdatePage() override;
+    void installUpdate() override;
+    void restartForUpdate() override;
     void quit() override;
 
     // WebViewDelegate
@@ -151,7 +155,8 @@ public:
 
 signals:
     void quitRequested();
-    void restartRequested();                 ///< The user has agreed. The settings are saved.
+    /** The user has agreed, and the settings are saved. `hidden`: nothing was to be seen of it, and so it is to stay. */
+    void restartRequested(bool hidden = false);
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
@@ -279,6 +284,14 @@ private:
     void onMainCloseRequested();
     void onTrayReady(bool available);
     void followLoginItem();                  ///< The switch shows what the system will really do.
+    // HubAppUpdates.cpp
+    struct News { QString text; Tone tone = Tone::Info; StatusAction action; };
+    void startUpdates();
+    void whenNobodyShares(std::function<void()> then); ///< Once no page uses the camera, the microphone or the screen. Else never.
+    void onUpdateChanged();
+    void tellReady();
+    void tellNews();
+    void tellWhatRuns();                     ///< After a start: a new version, or the one before it again.
     void checkForUpdatesAgain();             ///< The user or the PC is back. Mostly nothing: see UpdateChecker::checkIfDue().
     void welcomeFromElectron();              ///< On the one start that copied the old app's settings.
 
@@ -336,6 +349,7 @@ private:
     void askToClose(PopupWindow& window);
     void askToSendAgain(WebView& view, bool bypassCache);    ///< See WebView::formHeld().
     void quitNow();
+    void leaveNow(std::function<void()> then); ///< `then` ends the program. Everything is saved by then.
     void removeNow(const QString& id, bool deleteData);
     void hideNow(const QString& id);
     void clearNow(const QString& id);
@@ -358,7 +372,7 @@ private:
     std::unique_ptr<Tray> m_tray;
     std::unique_ptr<Notifier> m_notifier;
     std::unique_ptr<TaskbarBadge> m_taskbar;
-    std::unique_ptr<UpdateChecker> m_updates;
+    std::unique_ptr<Updater> m_updates;
     std::unique_ptr<WakeWatcher> m_wake;
     std::unique_ptr<DesktopMotion> m_motion;
     std::unique_ptr<PortalGreeting> m_portal;
@@ -417,6 +431,11 @@ private:
     bool m_waitsForTray = false;            ///< The window is in the taskbar only because the tray went away.
     bool m_remindersExplained = false;      ///< Said once per run when a calendar falls asleep by itself.
     bool m_updateAsked = false;             ///< The user pressed the button, so the outcome is announced.
+    bool m_installAsked = false;            ///< The same for "Install".
+    std::optional<News> m_news;             ///< Waits for the user to be back.
+    QString m_readyTold;                    ///< The version that has been announced,
+    QDateTime m_readyToldAt;                ///< and when.
+    QString m_alteredTold;
     bool m_closing = false;
 };
 

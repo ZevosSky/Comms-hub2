@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""Collects comms-hub.exe and everything it loads into one folder, and writes the uninstaller's file list.
+"""Collects comms-hub.exe, the comms-hub.dll beside it and everything that one loads into one folder.
 
-  stage.py <comms-hub.exe> <Qt prefix> <WebView2 SDK> <output folder> <uninstall list> [extra DLL folder ...]
+  stage.py <comms-hub.exe> <Qt prefix> <WebView2 SDK> <output folder> [extra DLL folder ...]
 
+The folder is what the .zip has in it, and what the installer unpacks as one version. files.txt in it names every file with its
+SHA-256: by that a version is whole or not, and by that it is removed (src/update/Disk.h).
 Works on Windows (MSVC) and for the MinGW cross-build: it follows the DLL import tables with objdump or dumpbin.
 """
+import hashlib
 import re
 import shutil
 import subprocess
@@ -28,11 +31,11 @@ def imports(path):
 
 
 def main():
-    exe, qt, sdk, out, listing = (Path(a).resolve() for a in sys.argv[1:6])
-    folders = [qt / "bin", *(Path(a) for a in sys.argv[6:])]
+    exe, qt, sdk, out = (Path(a).resolve() for a in sys.argv[1:5])
+    folders = [qt / "bin", *(Path(a) for a in sys.argv[5:])]
     if out.exists():
         sys.exit(f"{out} already exists")
-    files = {exe: "comms-hub.exe", sdk / "build/native/x64/WebView2Loader.dll": "WebView2Loader.dll"}
+    files = {exe: "comms-hub.exe", exe.with_suffix(".dll"): "comms-hub.dll", sdk / "build/native/x64/WebView2Loader.dll": "WebView2Loader.dll"}
     files |= {qt / "plugins" / kind / f"{name}.dll": f"plugins/{kind}/{name}.dll" for kind, names in PLUGINS.items() for name in names}
     # Texts that have to come along with Qt and with the loader.
     ours = Path(__file__).resolve().parents[1] / "licenses"
@@ -61,15 +64,14 @@ def main():
         "| Part | Licence | Source |\n| --- | --- | --- |\n"
         "| Qt 6 (Core, Gui, Widgets, Network, Svg, Image Formats) | LGPL-3.0-only | https://download.qt.io |\n"
         "| libwebp, inside qwebp.dll | BSD-3-Clause | https://chromium.googlesource.com/webm/libwebp |\n"
-        "| Hanken Grotesk, the font inside comms-hub.exe | OFL-1.1 | https://github.com/marcologous/hanken-grotesk |\n"
+        "| Hanken Grotesk, the font inside comms-hub.dll | OFL-1.1 | https://github.com/marcologous/hanken-grotesk |\n"
         "| WebView2Loader.dll | Microsoft WebView2 SDK licence (BSD-style) | https://www.nuget.org/packages/Microsoft.Web.WebView2 |\n\n"
         "The texts are in the folder licenses. Qt is linked dynamically: you may replace the Qt DLLs with your own build of\n"
         "the same version. Qt contains code of other projects, which it lists with their licences at\n"
         "https://doc.qt.io/qt-6/licenses-used-in-qt.html.\n")
 
-    names = sorted(str(p.relative_to(out)).replace("/", "\\") for p in out.rglob("*") if p.is_file())
-    dirs = sorted({str(p.relative_to(out)).replace("/", "\\") for p in out.rglob("*") if p.is_dir()}, key=len, reverse=True)
-    listing.write_text("".join(f'Delete "$INSTDIR\\{n}"\n' for n in names) + "".join(f'RMDir "$INSTDIR\\{d}"\n' for d in dirs))
+    names = sorted(p.relative_to(out).as_posix() for p in out.rglob("*") if p.is_file())
+    (out / "files.txt").write_bytes("".join(f"{hashlib.sha256((out / n).read_bytes()).hexdigest()} {n}\n" for n in names).encode("ascii"))
     print(f"{len(names)} files, {sum(p.stat().st_size for p in out.rglob('*') if p.is_file()) // 2**20} MB in {out}")
     unresolved = sorted(n for n in seen if re.match(r"(lib.*|qt6.*|msvcp.*|vcruntime.*)\.dll", n) and not (out / n).exists() and not any(n == t.lower() for t in map(str, names)))
     if unresolved:

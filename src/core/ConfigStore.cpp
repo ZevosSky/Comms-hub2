@@ -60,6 +60,7 @@ constexpr int OurFormat = 1;
 
 constexpr int MaxNameLength = 80;
 constexpr int MaxUserAgentLength = 512;
+constexpr int MaxVersionLength = 20;
 constexpr int MaxOriginsPerService = 100;
 constexpr int MaxOrigins = 4000;                      // Keeps the largest possible file below MaxSettingsBytes.
 constexpr int MaxOriginLength = 300;
@@ -422,6 +423,8 @@ Settings settingsFromJson(const QJsonObject& json)
     settings.sleepAfterMinutes = roundedWithin(json["sleepAfterMinutes"_L1].toDouble(settings.sleepAfterMinutes), 0, 1000, 0);
     settings.slowUnusedPages = json["slowUnusedPages"_L1].toBool(settings.slowUnusedPages);
     settings.toldOfOpenFolder = json["toldOfOpenFolder"_L1].toBool(settings.toldOfOpenFolder);
+    settings.installUpdates = json["installUpdates"_L1].toBool(settings.installUpdates);
+    settings.lastVersion = singleLine(json["lastVersion"_L1].toString(), MaxVersionLength);
     settings.sidebarCollapsed = json["sidebarCollapsed"_L1].toBool(settings.sidebarCollapsed);
     settings.windowMode = json["windowMode"_L1].toString() == "dock"_L1 ? WindowMode::Dock : WindowMode::Full;
     const QString corner = json["dockCorner"_L1].toString();
@@ -1089,6 +1092,7 @@ bool sameSetUp(HubConfig a, const HubConfig& b)
     a.settings.activeServiceId = b.settings.activeServiceId;
     a.settings.sidebarCollapsed = b.settings.sidebarCollapsed;
     a.settings.launchAtLogin = b.settings.launchAtLogin;
+    a.settings.lastVersion = b.settings.lastVersion;
     return a == b;
 }
 
@@ -1204,6 +1208,8 @@ QJsonObject configToJson(const HubConfig& config)
             { "sleepAfterMinutes"_L1, settings.sleepAfterMinutes },
             { "slowUnusedPages"_L1, settings.slowUnusedPages },
             { "toldOfOpenFolder"_L1, settings.toldOfOpenFolder },
+            { "installUpdates"_L1, settings.installUpdates },
+            { "lastVersion"_L1, settings.lastVersion },
             { "sidebarCollapsed"_L1, settings.sidebarCollapsed },
             { "windowMode"_L1, settings.windowMode == WindowMode::Dock ? "dock"_L1 : "full"_L1 },
             { "dockCorner"_L1, corner->name },

@@ -38,7 +38,6 @@ include(src/update/Module.cmake OPTIONAL)
 add_library(hub_options INTERFACE)
 target_include_directories(hub_options INTERFACE src)
 target_compile_definitions(hub_options INTERFACE
-    COMMSHUB_VERSION="${PROJECT_VERSION}"
     QT_NO_CAST_TO_ASCII QT_NO_FOREACH QT_NO_URL_CAST_FROM_STRING QT_DISABLE_DEPRECATED_UP_TO=0x060800
     $<$<BOOL:${WIN32}>:UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN>)
 if(MSVC)
@@ -71,6 +70,9 @@ endif()
 # Each folder is one static library; new .cpp files are picked up when CMake runs again.
 file(GLOB core_sources CONFIGURE_DEPENDS src/core/*.cpp src/core/*.h)
 set_source_files_properties(src/core/Version.cpp PROPERTIES COMPILE_DEFINITIONS COMMSHUB_VERSION="${PROJECT_VERSION}")
+if(TARGET install-update)
+    target_compile_definitions(install-update PRIVATE COMMSHUB_VERSION="${PROJECT_VERSION}")
+endif()
 set(update_state src/update/State.cpp src/update/State.h src/update/Disk.cpp src/update/Disk.h) # Without Qt. The starter for Windows has them as well.
 add_library(hub_core STATIC ${core_sources} ${update_state} src/update/Copy.cpp src/update/Copy.h src/engine/WebView.h)
 target_link_libraries(hub_core PUBLIC hub_options Qt6::Core Qt6::Gui Qt6::Network Qt6::Svg)
@@ -166,9 +168,14 @@ endif()
 
 file(GLOB app_sources CONFIGURE_DEPENDS src/app/*.cpp src/app/*.h)
 list(FILTER app_sources EXCLUDE REGEX "/main\\.cpp$")
+if(WIN32)
+    list(FILTER app_sources EXCLUDE REGEX "/UpdateInstallLinux[^/]*$")
+else()
+    list(FILTER app_sources EXCLUDE REGEX "/UpdateInstallWindows[^/]*$")
+endif()
 add_library(hub_app STATIC ${app_sources})
 set_target_properties(hub_app PROPERTIES LINKER_LANGUAGE CXX)
-target_link_libraries(hub_app PUBLIC hub_ui hub_engine Qt6::Network)
+target_link_libraries(hub_app PUBLIC hub_ui hub_engine hub_update Qt6::Network)
 if(TARGET Qt6::DBus AND NOT WIN32)
     target_link_libraries(hub_app PUBLIC Qt6::DBus)
     target_compile_definitions(hub_app PUBLIC COMMSHUB_DBUS)
@@ -177,30 +184,46 @@ if(WIN32)
     target_link_libraries(hub_app PUBLIC ole32 shell32 psapi dwmapi advapi32)
 endif()
 
-if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/app/main.cpp")
-    set(main_sources src/app/main.cpp resources/resources.qrc)
-    if(WIN32)
-        list(APPEND main_sources packaging/windows/comms-hub.rc)
-    endif()
-    add_executable(comms-hub WIN32 ${main_sources})
-    target_link_libraries(comms-hub PRIVATE hub_app)
-    if(TARGET page_process)
-        add_dependencies(comms-hub page_process)
-    endif()
-    if(MSVC)
-        # The .rc file carries our manifest. The linker's own would be a second one with the same number, which is an error.
-        target_link_options(comms-hub PRIVATE /MANIFEST:NO)
-        # Names for the stack of a crash, in a file of their own that is not shipped. The rest keeps the program as it was.
-        target_link_options(comms-hub PRIVATE "$<$<CONFIG:Release>:/DEBUG;/OPT:REF;/OPT:ICF;/INCREMENTAL:NO;/PDBALTPATH:%_PDB%>")
-    endif()
-    if(COMMSHUB_ENGINE STREQUAL "webview2")
-        # Loaded only from the program's own folder, and at run time, so windeployqt cannot know about it.
-        set(webview2_loader "${COMMSHUB_WEBVIEW2_SDK}/build/native/x64/WebView2Loader.dll")
-        add_custom_command(TARGET comms-hub POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${webview2_loader}" "$<TARGET_FILE_DIR:comms-hub>")
-    endif()
-    include(packaging/Install.cmake OPTIONAL)
+set(main_sources src/app/main.cpp resources/resources.qrc)
+if(WIN32)
+    # comms-hub.exe only loads the program, which is comms-hub.dll: see src/starter/main.cpp.
+    set(program comms-hub-program)
+    add_library(${program} SHARED ${main_sources} packaging/windows/comms-hub.rc)
+    set_target_properties(${program} PROPERTIES PREFIX "" OUTPUT_NAME comms-hub ARCHIVE_OUTPUT_NAME ${program})
+    target_compile_definitions(${program} PRIVATE COMMSHUB_DLL) # For the .rc file.
+    add_executable(comms-hub WIN32 src/starter/main.cpp ${update_state} packaging/windows/comms-hub.rc)
+    set_target_properties(comms-hub PROPERTIES AUTOMOC OFF AUTORCC OFF PDB_NAME comms-hub-starter)
+    target_link_libraries(comms-hub PRIVATE hub_options bcrypt)
+    add_dependencies(comms-hub ${program})
+else()
+    set(program comms-hub)
+    add_executable(comms-hub ${main_sources})
 endif()
+target_link_libraries(${program} PRIVATE hub_app)
+if(TARGET page_process)
+    add_dependencies(comms-hub page_process)
+endif()
+if(MSVC)
+    # The .rc file carries our manifest. The linker's own would be a second one with the same number, which is an error.
+    target_link_options(comms-hub PRIVATE /MANIFEST:NO)
+    # The starter lies alone in its folder, so it brings Visual C++ along. Not the C library, which is a part of Windows: Qt asks
+    # that for the command line, and has to find the starter's there.
+    set_target_properties(comms-hub PROPERTIES MSVC_RUNTIME_LIBRARY MultiThreaded)
+    target_link_options(comms-hub PRIVATE /NODEFAULTLIB:libucrt.lib /DEFAULTLIB:ucrt.lib)
+    foreach(target comms-hub ${program})
+        # Names for the stack of a crash, in a file of their own that is not shipped. The rest keeps the program as it was.
+        target_link_options(${target} PRIVATE "$<$<CONFIG:Release>:/DEBUG;/OPT:REF;/OPT:ICF;/INCREMENTAL:NO;/PDBALTPATH:%_PDB%>")
+    endforeach()
+elseif(MINGW)
+    target_link_options(comms-hub PRIVATE -static)
+endif()
+if(COMMSHUB_ENGINE STREQUAL "webview2")
+    # Loaded only from the program's own folder, and at run time, so windeployqt cannot know about it.
+    set(webview2_loader "${COMMSHUB_WEBVIEW2_SDK}/build/native/x64/WebView2Loader.dll")
+    add_custom_command(TARGET ${program} POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${webview2_loader}" "$<TARGET_FILE_DIR:${program}>")
+endif()
+include(packaging/Install.cmake OPTIONAL)
 
 # These ask the real Edge and the real Windows what no documentation says; see .github/workflows/windows-lab.yml. Neither part of
 # the app nor tests, so they are built only by name: cmake --build build --target webview2_lab

@@ -76,6 +76,8 @@ struct Settings
     ScreenId dockScreen {};     ///< Where the user has put the dock. Kept while that screen is away.
     bool slowUnusedPages = true; ///< See Pace::Slow.
     bool toldOfOpenFolder = false; ///< That others may get at the data folder, see AppPaths::prepare().
+    bool installUpdates = true;   ///< By themselves, where this copy can do that.
+    QString lastVersion {};       ///< Of the program, when it ran last. Another one means that there is something to tell.
     bool operator==(const Settings&) const = default;
 };
 

@@ -269,9 +269,13 @@ private slots:
     {
         Shell shell;
         MainWindow* window = shell.window.get();
-        for (const auto status : { UpdateInfo::Status::UpToDate, UpdateInfo::Status::Available, UpdateInfo::Status::Failed })
+        shell.app.snapshot.update.latestVersion = QStringLiteral("10.20.30");
+        shell.app.snapshot.update.isByItself = true;
+        using Status = UpdateInfo::Status;
+        for (const auto status : { Status::UpToDate, Status::Available, Status::Failed, Status::Fetching, Status::Ready, Status::Installing, Status::InstallFailed, Status::Altered })
         {
             shell.app.snapshot.update.status = status;
+            shell.app.snapshot.update.canInstall = status == Status::Available;
             shell.app.draw();
             QVERIFY(atRest(window));
             int seen = 0;

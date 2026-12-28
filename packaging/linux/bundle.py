@@ -3,8 +3,8 @@
 
   bundle.py <comms-hub binary> <Qt prefix> <output folder>
 
-libdocklayer.so, the dock's part for Wayland, has to lie beside the binary, and our own QtWebEngineProcess in the folder
-page_process there. The one of Qt comes along, too: ours is of use only in the packages, see build-packages.sh.
+libdocklayer.so, the dock's part for Wayland, and install-update have to lie beside the binary, and our own QtWebEngineProcess in
+the folder page_process there. The one of Qt comes along, too: ours is of use only in the packages, see build-packages.sh.
 
 The Qt prefix is a conda-forge environment (see build-packages.sh). Libraries that carry the build prefix inside them
 (font, keyboard, D-Bus, GL driver and sound configuration) or must match the running desktop come from the user's own
@@ -111,9 +111,10 @@ def main():
         sys.exit(f"{module} is missing: the build has not found Qt's Wayland headers or wayland-scanner")
 
     helper = binary.with_name("page_process") / "QtWebEngineProcess"
+    updater = binary.with_name("install-update") # Runs as root. Like the helper, it is of use only in the packages.
 
     placed = {binary: out / "bin/comms-hub", module: out / "bin/libdocklayer.so", lib / "qt6/QtWebEngineProcess": out / "libexec/QtWebEngineProcess",
-              helper: out / "libexec/comms-hub-native/QtWebEngineProcess"}
+              helper: out / "libexec/comms-hub-native/QtWebEngineProcess", updater: out / "libexec/comms-hub-native/install-update"}
     for kind, names in PLUGINS.items():
         source = lib / "qt6/plugins" / kind
         if kind == "printsupport" and not source.is_dir():
@@ -171,7 +172,7 @@ def main():
     for folder, up in (("bin", ".."), ("libexec", ".."), ("libexec/comms-hub-native", "../..")):
         (out / folder / "qt.conf").write_text(conf.format(up))
 
-    copy_licenses(qt, [source for source in placed if source not in (binary, module, helper)], out / "licenses")
+    copy_licenses(qt, [source for source in placed if source not in (binary, module, helper, updater)], out / "licenses")
     print("From the user's system:", " ".join(sorted(system)))
 
 

@@ -7,7 +7,7 @@
  * signed out, and a new sign-in is not kept either. Session cookies go with the last page in any case.
  *
  * A PAGE OPENS
- *  - at once beside another page of its profile. It shares what that one has.
+ *  - at once beside another page of its profile. It shares what that one has, once THE SECOND LOOK has shown that it does.
  *  - THE GATE. Else only when nobody has the cookie file open, nor what the pages store themselves. To find out, this opens
  *    the files itself for a moment, and Edge would be the one refused if it came just then. So it never looks between asking
  *    for a page and its end, and there is only one page on its way for each profile. The others wait for it.
@@ -18,12 +18,17 @@
  *  - Then it gets the session cookies back that were kept, and only then its owner gets it.
  *
  * A PAGE CLOSES
- *  - at once while its profile has another one.
  *  - NEW BEFORE OLD. Not before the next one is there, if somebody is waiting for that. So the profile lives on, with
  *    everything in it. The old page is told to close before the new one is handed out: the two never load a site together. A
- *    page whose process has crashed waits a minute for its successor. It costs nothing.
- *  - else after its session cookies have been read. That may take ReadMs, longer than one might expect: the page has left
- *    the screen, so nobody waits, and the answer comes from the browser and not from the page, also from one that hangs.
+ *    page whose process has crashed waits a minute for its successor, unless there is another one. It costs nothing.
+ *  - in any case after its session cookies have been read. That may take ReadMs, longer than one might expect: the page has
+ *    left the screen, so nobody waits, and the answer comes from the browser and not from the page, also from one that hangs.
+ *
+ * THE SECOND LOOK. The session cookies should live for as long as any page of the profile does. Once they did not: a page that
+ * hung was closed beside the window that it had opened, and the next page had lost every one of them, and no other cookie. So
+ * whenever a page has closed beside others, and whenever one was made beside others, one of the others is asked for the
+ * session cookie of ours. If that has gone, Edge has dropped them all, and those that were read right before are put back.
+ * A page that has no other one beside it is asked as well: the one before it may have gone while Edge was making it.
  *
  * THE BROWSER ENDS by itself, and every page with it. Nobody can ask it any more, so a copy of the session cookies is taken
  * now and then while a page is open.
@@ -116,6 +121,10 @@ public:
     static constexpr int GiveUpMs = 10'000;                 ///< For a page that Edge does not make, once whoever asked for it has gone.
     static constexpr int RestoreMs = 5'000;
     static constexpr int ReadMs = 10'000;
+    static constexpr int ChangeMs = 3'000;                  ///< For each of the two answers that a page beside others waits for.
+    static constexpr int LookSoonMs = 100;                  ///< After a page has closed beside others, should Edge take its time to drop them,
+    static constexpr int LookAgainMs = 1'000;               ///< and for the last time.
+    static constexpr int FreshMs = 2'000;                   ///< What was read longer ago may have been deleted by its site since.
     static constexpr int CrashedMs = 65'000;                ///< An app opens its next page a minute after a crash at the latest.
     static constexpr int SignedInMs = 5'000;
     static constexpr int CopyMs = 300'000;
@@ -142,7 +151,7 @@ public:
     void signInLeft(const QString& profile);                ///< A page has left a sign-in page: written and copied once, a little later.
 
 private:
-    enum class Stage { Gate, Creating, Knocking, Restoring };
+    enum class Stage { Gate, Creating, Knocking, Restoring, Changing };
     enum class State { InUse, Crashed, Leaving, Reading };
 
     struct Page
@@ -196,11 +205,15 @@ private:
         std::vector<Page> pages;
         std::map<quint64, Asked> asked;                     ///< The pages that have not come yet, by step.
         qint64 notBefore = 0;                               ///< Nobody looks at the file before this.
+        std::optional<qint64> keptAt;                       ///< When the session in the vault was read,
+        const void* keptFrom = nullptr;                     ///< and in which browser.
+        std::optional<qint64> gaveAt;                       ///< When session cookies were last put back beside other pages.
         quint64 signIn = 0;
     };
 
     void later(int ms, std::function<void()> then) const;
     bool hasPage(const QString& name, const void* browser) const; ///< So that another one shares the profile with it.
+    static const Page* oldPage(const Profile& profile, const void* browser); ///< One that nobody has any more.
     /** Takes the first of these pages out of the list and closes it. */
     static bool closeFirst(Profile& profile, const std::function<bool(const Page& page)>& which);
     Opening* current(const QString& name, quint64 step);
@@ -216,13 +229,28 @@ private:
     void beginAgain(const QString& name, int pauseMs);
     void mark(const QString& name);
     void restore(const QString& name);
-    void restoreEach(const QString& name, quint64 step, const std::shared_ptr<const SessionCookies>& cookies);
     void compare(const QString& name, quint64 step, const std::shared_ptr<const SessionCookies>& cookies);
+    void change(const QString& name);
+    void changed(const QString& name);
     void ready(const QString& name);
+    void closeUnused(const QString& name, const std::shared_ptr<KeptPage>& page, const void* browser, bool isForgotten);
+
+    // Nobody holds `page` for these. Closed, it answers no more, and then `then` never runs.
+    void give(KeptPage* page, const std::shared_ptr<const SessionCookies>& cookies, const std::function<bool()>& mayGoOn, const std::function<void()>& then);
+    void lookAfter(const QString& name, KeptPage* page, const std::function<void()>& then);
+    void read(const QString& name, KeptPage* page, const std::function<void(bool ok)>& then, bool isAgain = false);
+    void giveBack(const QString& name, KeptPage* page, const void* browser, const SessionCookies& now, const std::function<void()>& then);
+    void lookAfterOthers(const QString& name, const void* browser);
+    void lookAgain(const QString& name, const void* browser);
+    std::shared_ptr<KeptPage> anyPage(const QString& name, const void* browser) const;
+    bool isFresh(const QString& name, const void* browser) const;
+    std::optional<const void*> browserOf(const QString& name, const KeptPage* page) const;
+    void keep(const QString& name, const void* browser, const SessionCookies& cookies);
+    void drop(const QString& name);
 
     void settle(const QString& name);
     void settleSoon(const QString& name);
-    void haveRead(const QString& name, quint64 reading, bool ok, std::u16string_view answer);
+    void haveRead(const QString& name, quint64 reading, bool ok, bool isLate);
     void write(const QString& name, std::function<void()> done);
     void copy(const QString& name);
     void copyAgain(const QString& name, quint64 id);

@@ -43,7 +43,7 @@ constexpr Place OutlookWorkAt[] { { "outlook.office.com"_L1 }, { "outlook.cloud.
 constexpr QLatin1StringView OutlookWorkSisters[] { "https://outlook.office.com"_L1, "https://outlook.cloud.microsoft"_L1,
                                                    "https://outlook.office365.com"_L1 };
 constexpr Place OutlookWorkSignIn[] { { "login.microsoft.com"_L1 } };
-constexpr QStringView OutlookWorkWords[] { u"office", u"microsoft 365", u"ms", u"exchange", u"school" };
+constexpr QStringView OutlookWorkWords[] { u"office", u"microsoft", u"microsoft 365", u"ms", u"exchange", u"school" };
 
 constexpr Place YahooAt[] { { "mail.yahoo.com"_L1 } };
 constexpr Place YahooSignIn[] { { "login.yahoo.com"_L1, "/"_L1 }, { "login.yahoo.com"_L1, "/config/login"_L1 },

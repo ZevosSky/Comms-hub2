@@ -7,6 +7,7 @@
 #include "ui/PickerModel.h"
 #include "ui/Words.h"
 #include "ui/controls/Input.h"
+#include "ui/controls/Scroll.h"
 #include "ui/controls/Text.h"
 #include "ui/dialogs/ServiceDialog.h"
 #include "ui/window/PageFrame.h"
@@ -143,13 +144,51 @@ private slots:
         QCOMPARE(picker::content(all, QStringLiteral("  ")).groups.size(), 1);
         QVERIFY(!picker::content(all, QStringLiteral("  ")).searching);
 
-        // A ready-made app that is hidden: its row shows it again. Two of a kind, one of them in sight: "added".
+        // A ready-made app that is hidden can still be added once more. The group below shows it again.
         HubSnapshot hidden = seven();
         hidden.services[0].service.enabled = false;
-        QCOMPARE(picker::content(hidden, {}).rows().at(0)->note, QStringLiteral("hidden"));
-        QCOMPARE(picker::content(hidden, {}).rows().at(0)->app, QStringLiteral("gmail"));
+        const picker::Content both = picker::content(hidden, {});
+        QCOMPARE(both.groups.at(0).rows.at(0).kind, picker::Row::Kind::Offer);
+        QCOMPARE(both.groups.at(0).rows.at(0).note, QStringLiteral("one more"));
+        QCOMPARE(both.groups.at(1).rows.at(0).app, QStringLiteral("gmail"));
         hidden.services.append(added("app-2", QStringLiteral("Second"), "https://mail.google.com/mail/"));
         QCOMPARE(picker::content(hidden, {}).rows().at(0)->note, QStringLiteral("added"));
+    }
+
+    void aHiddenOneIsFoundFirst_data()
+    {
+        QTest::addColumn<QString>("typed");
+        QTest::addColumn<bool>("first");
+        QTest::newRow("name") << QStringLiteral("gmail") << true;
+        QTest::newRow("its own name") << QStringLiteral("priv") << true;
+        QTest::newRow("company") << QStringLiteral("google mail") << true;
+        QTest::newRow("mail address") << QStringLiteral("name@gmail.com") << true;
+        QTest::newRow("domain") << QStringLiteral("gmail.com") << true;
+        QTest::newRow("host") << QStringLiteral("mail.google.com") << true;
+        QTest::newRow("a place in it") << QStringLiteral("https://mail.google.com/mail/u/1/") << false; // Meant for a new one.
+    }
+    void aHiddenOneIsFoundFirst()
+    {
+        QFETCH(QString, typed);
+        QFETCH(bool, first);
+        HubSnapshot snapshot = seven();
+        snapshot.services[0].service.enabled = false;
+        snapshot.services[0].service.name = QStringLiteral("Private");
+        const picker::Content content = picker::content(snapshot, typed);
+        const QVector<const picker::Row*> rows = content.rows();
+        const auto kind = [&](picker::Row::Kind wanted) { return std::ranges::find_if(rows, [&](const picker::Row* row) { return row->kind == wanted; }) - rows.begin(); };
+        QCOMPARE(kind(picker::Row::Kind::Hidden), first ? 0 : 1);
+        if (typed != QStringLiteral("priv")) { QCOMPARE(kind(picker::Row::Kind::Offer), first ? 1 : 0); }
+        QCOMPARE(std::ranges::count_if(rows, [](const picker::Row* row) { return row->kind == picker::Row::Kind::Hidden; }), 1);
+        if (typed == QStringLiteral("gmail"))
+        {
+            QCOMPARE(rows.at(0)->note, QStringLiteral("hidden"));
+            QCOMPARE(rows.at(1)->note, QStringLiteral("one more"));
+            snapshot.services[0].service.name = QStringLiteral("Gmail");
+            const picker::Start start = picker::start(*rows.at(1), snapshot);
+            QCOMPARE(start.draft.name, QStringLiteral("Gmail 2"));
+            QCOMPARE(start.nameHint, QStringLiteral("You already have Gmail, hidden. This one gets a sign-in of its own. A name like “Gmail work” tells them apart."));
+        }
     }
 
     void whatAWordFinds_data()
@@ -169,11 +208,29 @@ private slots:
         finds("apple", { "iCloud Mail" });
         finds("web", { "WEB.DE" });
         finds("teams", { "Teams" });                        // Not in the list, but known.
-        finds("task", { "Tasks" });                         // Hidden: once, not twice.
-        finds("mail", { "Gmail", "Yahoo Mail", "iCloud Mail", "Proton Mail", "AOL Mail" });
-        finds("ail", { "ail" });                            // Not the beginning of a word, so perhaps a host.
+        finds("task", { "Tasks", "Tasks" });                // Hidden, and once more.
+        // Those named so first, and what one has already behind the others.
+        const QStringList all { "iCloud Mail", "Proton Mail", "AOL Mail", "Gmail", "Yahoo Mail", "Outlook", "Outlook for work", "GMX", "WEB.DE", "Fastmail" };
+        finds("mail", all);
+        finds("email", { "Outlook", "Outlook for work", "iCloud Mail", "Proton Mail", "AOL Mail", "GMX", "WEB.DE", "Fastmail", "Gmail", "Yahoo Mail" });
+        finds("pro mai", { "Proton Mail" });
+        finds("mail proton", { "Proton Mail" });
+        finds("work mail", { "Outlook for work" });
+        finds("microsoft", { "Outlook", "Outlook for work", "Teams" });
+        finds("web de", { "WEB.DE" });
+        finds("facebook", { "Messenger" });
+        // Names nobody knows. None of them is the address of a computer in the house.
+        for (const char* name : { "ail", "whatsapp", "intranet", "1", "my wiki", "St. Mary", "a/b testing", "Dr.: notes" }) { finds(name, { QString::fromUtf8(name) }); }
         // Addresses.
         finds("yahoo.com", { "Yahoo Mail", "yahoo.com" });  // The provider's name first, then what was written.
+        finds("www.yahoo.de", { "Yahoo Mail", "www.yahoo.de" });
+        finds("yahoo.com/news", { "yahoo.com" });           // A page of it, not one's mail.
+        finds("http://mail.yahoo.com", { "Yahoo Mail", "mail.yahoo.com" });
+        finds("proton.m", { "Proton Mail", "proton.m" });
+        finds("a.mail.example", { "a.mail.example" });
+        finds("www.facebook.com", { "www.facebook.com" });
+        finds("yahoo.co.jp", { "yahoo.co.jp" });            // Another company.
+        finds("gmx.com", { "GMX", "gmx.com" });
         finds("mail.yahoo.com", { "Yahoo Mail" });
         finds("mail.yahoo.com/d/folders/1", { "Yahoo Mail" });
         finds("https://mail.proton.me/u/0/inbox", { "Proton Mail" });
@@ -182,10 +239,13 @@ private slots:
         finds("example.com:8443/x", { "example.com:8443" });
         finds("192.168.0.4", { "192.168.0.4" });
         finds("localhost:3000", { "localhost:3000" });
-        finds("intranet", { "intranet" });
+        finds("intranet/", { "intranet" });
+        finds("http://intranet", { "intranet" });
         finds("mail.proton.me.evil.example", { "mail.proton.me.evil.example" });
         finds("https://mail.рroton.me/", { "mail.xn--roton-uye.me" }); // A Cyrillic letter.
-        finds("my wiki", {});
+        finds("https://my wiki", {});
+        finds("htps://example.com", {});
+        finds("example..com", {});
         finds("https://user@host.example", {});
         finds("javascript:alert(1)", {});
         finds("file:///etc/passwd", {});
@@ -194,6 +254,9 @@ private slots:
         finds("Name@Hotmail.com", { "Outlook" });
         finds("name@pm.me", { "Proton Mail" });
         finds("name@pro", { "Proton Mail" });
+        finds("Name <name@web.de>", { "WEB.DE" });
+        finds("name@aim.com", { "AOL Mail" });
+        finds("name@yahoo.co.jp", {});
         finds("name@", {});
         finds("name@example.com", {});
         finds("name@yahoo.com.example.com", {});
@@ -216,20 +279,26 @@ private slots:
     void whatItSays()
     {
         const auto say = [](const char* typed) { return picker::content(seven(), QString::fromUtf8(typed)); };
-        QCOMPARE(say("my wiki").answer, QStringLiteral("Nothing ready-made by that name. Type its web address instead."));
-        QCOMPARE(say("name@Example.com").answer, QStringLiteral("Nothing ready-made for example.com. Type the address of its web mail."));
+        QCOMPARE(say("my wiki").answer, QString());
+        QCOMPARE(say("my wiki").hint, QStringLiteral("Nothing ready-made by that name."));
+        QCOMPARE(say("my wiki").rows().front()->note, QStringLiteral("its web address comes next"));
+        QCOMPARE(say("name@Example.com").answer, QStringLiteral("Not known here: example.com. Type the address of its web mail."));
+        QVERIFY(namesOf(say("Name <name@example.com>")).isEmpty()); // A mail address is no name.
         QVERIFY(!say("name@<b>x</b>.example").answer.contains(QStringLiteral("name@")));
         QCOMPARE(say("name@exam").answer, QString());       // Half typed.
-        // One word can be a computer in the house. More likely it is an app we do not know.
-        QCOMPARE(say("intranet").hint, words::notReadyMade());
-        QCOMPARE(say("example.com").hint, QStringLiteral("Anything else: type or paste its web address above."));
+        QCOMPARE(say("example.com").hint, QStringLiteral("Opens this address as an app of its own."));
+        QCOMPARE(say("proton").hint, QStringLiteral("Anything else: type or paste its web address above."));
         QVERIFY(!say("https://user@host.example").answer.isEmpty());
         QVERIFY(say("https://user@host.example").answer != words::notReadyMade());
 
-        QCOMPARE(say("proton").heard, QStringLiteral("1 match"));
-        QCOMPARE(say("outlook").heard, QStringLiteral("2 matches"));
+        // What Enter takes. "o" and "ou" find as many, but not the same.
+        QCOMPARE(say("proton").heard, QStringLiteral("Proton Mail, 1 match"));
+        QCOMPARE(say("yahoo").heard, QStringLiteral("Yahoo Mail, added, 1 match"));
+        QCOMPARE(say("outlook").heard, QStringLiteral("Outlook, 2 matches"));
         QCOMPARE(say("example.com").heard, QStringLiteral("Taken as a web address"));
-        QCOMPARE(say("my wiki").heard, words::notReadyMade());
+        QCOMPARE(say("my wiki").heard, QStringLiteral("Nothing ready-made by that name. Enter takes it as a name, and the web address comes next."));
+        QCOMPARE(say("name@exam").heard, QStringLiteral("No match yet"));
+        QCOMPARE(say("proton").description, say("proton").heard);
         QCOMPARE(say("").heard, QString());
 
         // Whatever somebody pastes: quick, and no longer than a line.
@@ -260,7 +329,19 @@ private slots:
         QCOMPARE(begin("https://mail.proton.me/u/1/inbox").draft.address, QStringLiteral("https://mail.proton.me/u/1/inbox"));
         QCOMPARE(begin("www.example.com/start").draft.name, QStringLiteral("example.com"));
         QCOMPARE(begin("www.example.com/start").draft.address, QStringLiteral("https://www.example.com/start"));
-        QCOMPARE(begin("intranet").draft.name, QStringLiteral("intranet"));
+        QCOMPARE(begin("http://intranet").draft.name, QStringLiteral("intranet"));
+        start = begin("  Team   wiki ");
+        QCOMPARE(start.draft.name, QStringLiteral("Team wiki"));
+        QCOMPARE(start.draft.address, QString());
+        QCOMPARE(start.draft.icon, QStringLiteral("builtin:globe"));
+        QCOMPARE(begin("Gmail 2").draft.name, QStringLiteral("Gmail 2"));
+
+        // GMX has a front page for each country, and the one that is typed says which.
+        QCOMPARE(begin("name@gmx.net").draft.address, QStringLiteral("https://www.gmx.net/"));
+        QCOMPARE(begin("name@gmx.at").draft.address, QStringLiteral("https://www.gmx.at/"));
+        QCOMPARE(begin("name@gmx.com").draft.address, QStringLiteral("https://www.gmx.com/"));
+        QCOMPARE(begin("gmx.co.uk").draft.address, QStringLiteral("https://www.gmx.com/"));
+        QCOMPARE(begin("yahoo.com").draft.address, QStringLiteral("https://mail.yahoo.com/"));
         QCOMPARE(begin("mail.proton.me.evil.example").draft.icon, QStringLiteral("builtin:globe"));
         QCOMPARE(begin("https://mail.рroton.me/").draft.address, QStringLiteral("https://mail.xn--roton-uye.me/"));
 
@@ -282,7 +363,7 @@ private slots:
             QVERIFY(said.size() < 140);
         }
         QVERIFY(advice("https://www.gmx.net/").endsWith(QStringLiteral("change the address to www.gmx.com.")));
-        QVERIFY(!advice("https://www.gmx.com/").contains(QStringLiteral("www.gmx.com")));
+        for (const char* sure : { "https://www.gmx.com/", "https://www.gmx.at/", "https://www.gmx.ch/" }) { QVERIFY(!advice(sure).contains(QStringLiteral("www.gmx.com"))); }
         QVERIFY(advice("https://mail.proton.me.evil.example/").isEmpty());
     }
 
@@ -331,15 +412,47 @@ private slots:
             service.builtIn = builtIn;
             return servicePixmap(service, {}, 32, 1.0, {}).toImage();
         };
-        const QString mine = QStringLiteral("Mine");
+        const QString mine = QStringLiteral("E-mail");      // Adds nothing to the provider's name, see below.
         const QImage proton = drawn(mine, "https://mail.proton.me/u/0/", "builtin:proton");
         QCOMPARE(drawn(mine, "https://mail.proton.me/u/0/"), proton); // Also for whoever typed it by hand long ago.
         QVERIFY(drawn(mine, "https://mail.proton.me.evil.example/") != proton);
         QVERIFY(drawn(mine, "http://mail.proton.me/") != proton);
-        QCOMPARE(drawn(mine, "https://mail.proton.me/", "builtin:slack"), drawn(mine, "https://app.slack.com/", "builtin:slack")); // A chosen one stays.
+        QCOMPARE(drawn(mine, "https://mail.proton.me/", "builtin:slack"), drawn(mine, "https://example.com/", "builtin:slack")); // A chosen one stays.
         QCOMPARE(drawn(mine, "https://mail.proton.me/", "builtin:globe", true), drawn(mine, "https://example.com/", "builtin:globe", true));
         // A second Gmail without a picture keeps its letter: that one is there to choose, and somebody did not.
         QVERIFY(drawn(mine, "https://mail.google.com/mail/") != drawn(mine, "https://mail.google.com/mail/", "builtin:gmail"));
+    }
+
+    /** Several accounts of one provider have the same picture. A small sign says which is which. */
+    void accountsCanBeToldApart()
+    {
+        const auto drawn = [](const char* name, const char* address, const char* icon = "builtin:globe", bool builtIn = false, int side = 32)
+        {
+            Service service;
+            service.name = QString::fromUtf8(name);
+            service.url = QUrl(QString::fromLatin1(address));
+            service.icon = QLatin1String(icon);
+            service.builtIn = builtIn;
+            return servicePixmap(service, {}, side, 1.0, {}).toImage();
+        };
+        const auto yahoo = [&](const char* name) { return drawn(name, "https://mail.yahoo.com/"); };
+        const QImage plain = yahoo("Yahoo Mail");
+        for (const char* same : { "yahoo", "Yahoo! Mail", "Mail", "E-Mail", "mail.yahoo.com", "ymail", "", "  ", "\u2014" }) { QVERIFY2(yahoo(same) == plain, same); }
+        const QImage second = yahoo("Yahoo Mail 2");
+        QVERIFY(second != plain);
+        QCOMPARE(yahoo("2"), second);
+        QVERIFY(yahoo("Yahoo Mail 3") != second);
+        QVERIFY(yahoo("Yahoo work") != plain && yahoo("Yahoo work") != second);
+        QCOMPARE(yahoo("Yahoo Work"), yahoo("work"));
+        // At the lower left alone. A count and a failure stand at the right.
+        for (int y = 0; y < 32; ++y) { for (int x = 0; x < 32; ++x) { if (x >= 18 || y < 14) { QCOMPARE(second.pixel(x, y), plain.pixel(x, y)); } } }
+
+        QCOMPARE(drawn("Outlook for work", "https://outlook.office.com/mail/"), drawn("Outlook", "https://outlook.office.com/mail/"));
+        QVERIFY(drawn("Gmail 2", "https://mail.google.com/mail/", "builtin:gmail") != drawn("Gmail", "https://mail.google.com/mail/", "builtin:gmail"));
+        // Neither those that come with the program, nor a picture that somebody chose, nor one too small to read.
+        QCOMPARE(drawn("Post", "https://mail.google.com/mail/", "builtin:gmail", true), drawn("Gmail", "https://mail.google.com/mail/", "builtin:gmail", true));
+        QCOMPARE(drawn("Work", "https://mail.yahoo.com/", "builtin:slack"), drawn("Slack", "https://mail.yahoo.com/", "builtin:slack"));
+        QCOMPARE(drawn("Work", "https://mail.yahoo.com/", "builtin:globe", false, 16), drawn("Yahoo", "https://mail.yahoo.com/", "builtin:globe", false, 16));
     }
 
     void coloursCanBeSeen()
@@ -451,10 +564,10 @@ private slots:
         adding.press(Qt::Key_Return);                       // Nothing typed yet: it means nothing.
         settle();
         QVERIFY(adding.picker());
-        adding.type(QStringLiteral("my wiki"));
+        adding.type(QStringLiteral("name@example.com"));
         QVERIFY(adding.rows().isEmpty());
-        QVERIFY(shows<Label>(adding.dialog, words::notReadyMade()));
-        QCOMPARE(adding.field()->accessibleDescription(), words::notReadyMade());
+        QVERIFY(shows<Label>(adding.dialog, words::noMailbox(QStringLiteral("example.com"))));
+        QCOMPARE(adding.field()->accessibleDescription(), words::noMailbox(QStringLiteral("example.com")));
         for (const Qt::Key key : { Qt::Key_Return, Qt::Key_Enter, Qt::Key_Down }) { adding.press(key); }
         settle();
         QVERIFY(adding.dialog && adding.picker());
@@ -462,6 +575,96 @@ private slots:
         adding.press(Qt::Key_Escape);
         settle();
         QVERIFY(!adding.dialog);
+    }
+
+    /** As before there was a first step: the name, Tab, the address, Enter. */
+    void aNameNobodyKnows()
+    {
+        for (const Qt::Key on : { Qt::Key_Tab, Qt::Key_Return })
+        {
+            Adding adding;
+            adding.type(QStringLiteral("Team wiki"));
+            QCOMPARE(adding.rows().size(), 1);
+            QVERIFY(shows<Label>(adding.dialog, words::notReadyMade()));
+            adding.press(on);
+            QVERIFY(adding.form());
+            QTest::keyClicks(adding.dialog->focusWidget(), QStringLiteral("wiki.example.com")); // At once, without a wait.
+            settle();
+            QCOMPARE(adding.field(0)->text(), QStringLiteral("Team wiki"));
+            QCOMPARE(adding.field(1)->text(), QStringLiteral("wiki.example.com"));
+            adding.press(Qt::Key_Return);
+            settle();
+            QVERIFY(!adding.dialog);
+            QCOMPARE(adding.shell.app.lastDraft.name, QStringLiteral("Team wiki"));
+            QCOMPARE(adding.shell.app.lastDraft.address, QStringLiteral("wiki.example.com"));
+        }
+
+        // Without an address nothing is added.
+        Adding adding;
+        adding.type(QStringLiteral("whatsapp"));
+        adding.press(Qt::Key_Return);
+        adding.press(Qt::Key_Return);
+        settle();
+        QVERIFY(adding.form());
+        QCOMPARE(adding.focus(), QStringLiteral("Web address"));
+        QVERIFY(adding.shell.app.calls.isEmpty());
+        adding.dialog->reject();
+    }
+
+    void anotherSearchFromWhereverOneIs()
+    {
+        Adding adding;
+        adding.type(QStringLiteral("yahoo"));
+        adding.press(Qt::Key_Tab);
+        QTest::keyClicks(adding.dialog->focusWidget(), QStringLiteral("gmail"));
+        QCOMPARE(adding.field()->text(), QStringLiteral("gmail")); // Not "yahoogmail".
+        adding.press(Qt::Key_Tab);
+        adding.press(Qt::Key_Tab);
+        QCOMPARE(adding.focus(), QStringLiteral("Close"));
+        QTest::keyClicks(adding.dialog->focusWidget(), QStringLiteral("gmx"));
+        QCOMPARE(adding.field()->text(), QStringLiteral("gmx"));
+        // Who went to the rows with an arrow is still searching for the same.
+        adding.field()->clear();
+        adding.press(Qt::Key_O);
+        adding.press(Qt::Key_Down);
+        QTest::keyClicks(adding.dialog->focusWidget(), QStringLiteral("utl"));
+        QCOMPARE(adding.field()->text(), QStringLiteral("outl"));
+        adding.dialog->reject();
+    }
+
+    void backAndForthKeepsTheForm()
+    {
+        Adding adding;
+        adding.type(QStringLiteral("proton"));
+        adding.press(Qt::Key_Return);
+        QTest::keyClicks(adding.dialog->focusWidget(), QStringLiteral("Work"));
+        adding.clickOn("Back");
+        adding.press(Qt::Key_Return);
+        settle();
+        QCOMPARE(adding.field(0)->text(), QStringLiteral("Work"));
+        adding.clickOn("Back");
+        adding.type(QStringLiteral("gmx"));
+        adding.press(Qt::Key_Return);
+        settle();
+        QCOMPARE(adding.field(0)->text(), QStringLiteral("GMX"));
+        QCOMPARE(adding.field(1)->text(), QStringLiteral("https://www.gmx.net/"));
+        adding.dialog->reject();
+    }
+
+    /** Pressed twice, the second Space is no letter of the name. */
+    void aDoubleSpace()
+    {
+        Adding adding;
+        adding.press(Qt::Key_Down);
+        adding.press(Qt::Key_Down);
+        adding.press(Qt::Key_Space);
+        QVERIFY(adding.form());
+        adding.press(Qt::Key_Space);
+        settle();
+        QCOMPARE(adding.field(0)->text(), QStringLiteral("Outlook"));
+        QTest::keyClicks(adding.dialog->focusWidget(), QStringLiteral("My mail"));
+        QCOMPARE(adding.field(0)->text(), QStringLiteral("My mail"));
+        adding.dialog->reject();
     }
 
     void aSecondOneAndAHiddenOne()
@@ -484,6 +687,7 @@ private slots:
         for (const char* name : { "Gmail, hidden, shows it again", "Tasks, hidden, shows it again" })
         {
             Adding adding(snapshot);
+            QVERIFY(buttonNamed(adding.dialog, QStringLiteral("Gmail, one more")));
             click(buttonNamed(adding.dialog, QLatin1String(name)));
             settle();
             QVERIFY(!adding.dialog);
@@ -602,13 +806,12 @@ private slots:
     {
         Adding adding;
         adding.type(QStringLiteral("t"));
-        const qsizetype before = adding.rows().size();
         QVERIFY(buttonNamed(adding.dialog, QStringLiteral("Tasks, hidden, shows it again")));
         // Meanwhile it is shown, from another window; then it goes.
         adding.shell.app.setServiceEnabled(QStringLiteral("tasks"), true);
         QVERIFY(!buttonNamed(adding.dialog, QStringLiteral("Tasks, hidden, shows it again")));
         QVERIFY(buttonNamed(adding.dialog, QStringLiteral("Tasks, added")));
-        QCOMPARE(adding.rows().size(), before);
+        QCOMPARE(adding.rows().size(), 2);                  // It and Teams.
         QCOMPARE(adding.field()->text(), QStringLiteral("t"));
         QVERIFY(adding.field()->hasFocus() || adding.dialog->focusWidget() == adding.field());
         adding.field()->clear();
@@ -709,6 +912,63 @@ private slots:
         withText(1.0);
     }
 
+    /** The form is higher than what stood there. The sheet goes up instead of hanging out of its window. */
+    void aHigherStepStaysInTheWindow()
+    {
+        for (const double scale : { 1.0, 1.25, 1.5 })
+        {
+            withText(scale);
+            for (const bool moved : { false, true })
+            {
+                Adding adding(seven(), { 800, 560 });
+                QVERIFY(!adding.dialog->isFramed());
+                adding.shell.window->move(100, 40);
+                adding.dialog->reject();
+                settle();
+                adding.shell.window->editService(QString());
+                adding.dialog = adding.shell.window->findChild<ServiceDialog*>();
+                QTest::qWait(300);                          // It has arrived.
+                const QPoint before = adding.dialog->pos() + (moved ? QPoint(30, 0) : QPoint());
+                if (moved) { adding.dialog->move(before); }
+                const int height = adding.dialog->height();
+                adding.type(QStringLiteral("gmail"));
+                adding.press(Qt::Key_Return);
+                settle();
+                const QRect over = adding.shell.window->geometry();
+                const QRect now = adding.dialog->geometry();
+                const QString what = QStringLiteral("text %1, %2 to %3 high, from %4 to %5").arg(scale).arg(height).arg(now.height()).arg(before.y()).arg(now.y());
+                QCOMPARE(now.x(), before.x());
+                if (moved) { QVERIFY2(now.y() == before.y(), qPrintable(what)); } // Where somebody has put it.
+                else { QVERIFY2(now.y() <= before.y() && (now.bottom() <= over.bottom() || now.y() <= over.top()), qPrintable(what)); }
+                adding.dialog->reject();
+                settle();
+            }
+        }
+        withText(1.0);
+    }
+
+    /** Rows that go on are not cut off there as if they were the last ones. */
+    void whereTheRowsGoOn()
+    {
+        withText(1.5);
+        Adding adding(seven(), { 800, 560 });
+        const QList<Veil*> veils = adding.picker()->findChildren<Veil*>();
+        QCOMPARE(veils.size(), 2);
+        auto* bar = adding.picker()->findChild<QScrollArea*>()->verticalScrollBar();
+        QVERIFY(bar->maximum() > 0);
+        const auto seen = [&] { return QPair(veils.at(0)->isVisible(), veils.at(1)->isVisible()); };
+        QCOMPARE(seen(), QPair(false, true));
+        bar->setValue(bar->maximum() / 2);
+        QCOMPARE(seen(), QPair(true, true));
+        bar->setValue(bar->maximum());
+        QCOMPARE(seen(), QPair(true, false));
+        adding.type(QStringLiteral("proton"));
+        QCOMPARE(seen(), QPair(false, false));
+        QCOMPARE(hitAt(adding.rows().front()), adding.rows().front());
+        adding.dialog->reject();
+        withText(1.0);
+    }
+
     void fromTheDock()
     {
         Dock dock(seven());
@@ -804,10 +1064,11 @@ private slots:
                 adding.press(Qt::Key_Return);
                 save(adding.dialog, "08-another-address-filled-in");
                 adding.clickOn("Back");
-                adding.type(QStringLiteral("team wiki"));
+                adding.type(QStringLiteral("Team wiki"));
                 save(adding.dialog, "09-nothing-found");
-                adding.type(QStringLiteral("intranet"));
-                save(adding.dialog, "10-one-word");
+                adding.press(Qt::Key_Tab);
+                save(adding.dialog, "10-its-address-comes-next");
+                adding.clickOn("Back");
                 adding.type(QStringLiteral("name@web.de"));
                 save(adding.dialog, "11-mail-address");
                 adding.field()->clear();
@@ -822,13 +1083,18 @@ private slots:
                 more.services.append(added("app-1", QStringLiteral("Yahoo Mail"), "https://mail.yahoo.com/"));
                 more.services.append(added("app-2", QStringLiteral("Proton Mail"), "https://mail.proton.me/"));
                 more.services.append(added("app-3", QStringLiteral("iCloud Mail"), "https://www.icloud.com/mail/"));
+                more.services.append(added("app-4", QStringLiteral("Proton work"), "https://mail.proton.me/"));
                 more.services[7].badge = 4;
                 more.services[8].badge = 2;
                 more.services[8].state.status = ServiceStatus::Active;
                 more.activeId = QStringLiteral("app-2");
                 more.services[0].state.status = ServiceStatus::Idle;
-                Shell shell(true, { 1100, 760 }, more);
-                save(shell.window.get(), "13-rail-with-three-more");
+                {
+                    Shell shell(true, { 1100, 760 }, more);
+                    save(shell.window.get(), "13-rail-with-four-more");
+                }
+                Shell shell(false, { 960, 640 }, more);
+                save(shell.window.get(), "17-afterwards");
             }
             {
                 Adding adding(snapshot, { 800, 560 });

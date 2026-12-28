@@ -31,6 +31,7 @@ constexpr int NoteGap = 8;
 constexpr int EnterGap = 16;
 constexpr int Heading = 24;
 constexpr int GroupGap = 18;
+constexpr double HoverWhileSearching = 0.5;                 // The pointer that happens to lie there looks less chosen than what Enter takes.
 
 QString enterWord() { return QStringLiteral("Enter"); }
 
@@ -93,6 +94,7 @@ protected:
             theme::fillRounded(painter, rect(), theme.measures().rowRadius, theme.colours().chosen);
             state.warmth = 0;
         }
+        else if (m_sheet.m_picker.content.searching) { state.warmth *= HoverWhileSearching; }
         rows::paintHover(painter, rect(), state);
 
         const int side = theme.measure(Icon);
@@ -189,6 +191,11 @@ AppPickerSheet::AppPickerSheet(const AppPickerLook& look, QWidget* parent) : App
     m_scroll = new QuietScroll(m_list, true, this);
     outer->addWidget(m_scroll);
 
+    m_above = new Veil(&Colours::group, true, this);
+    m_below = new Veil(&Colours::group, false, this);
+    connect(m_scroll->verticalScrollBar(), &QScrollBar::valueChanged, this, &AppPickerSheet::placeVeils);
+    connect(m_scroll->verticalScrollBar(), &QScrollBar::rangeChanged, this, &AppPickerSheet::placeVeils);
+
     m_hint = new Label(Text::Small, &Colours::quiet, this);
     m_hint->setContentsMargins(rows::Padding, AboveHint, rows::Padding + Bar, 0);
     outer->addWidget(m_hint);
@@ -196,6 +203,7 @@ AppPickerSheet::AppPickerSheet(const AppPickerLook& look, QWidget* parent) : App
     QWidget::setTabOrder(m_field, m_close);
     connect(m_field, &QLineEdit::textChanged, this, [this](const QString& text) { if (!m_rendering) { emit typed(text); } });
     connect(m_close, &QPushButton::clicked, this, &AppPickerView::cancelRequested);
+    m_close->installEventFilter(this);
 }
 
 /** The rows go first: one with the keyboard still tells this when it loses it. */
@@ -277,6 +285,24 @@ void AppPickerSheet::fitRoom()
     const int heading = theme.measure(Heading);
     const int lines = std::max(2, (whole - over - heading - row / 2) / row);
     m_scroll->setFixedHeight(heading + lines * row + row / 2);
+}
+
+/** Where the rows go on. Beside the scroll bar, which lies in the margin. */
+void AppPickerSheet::placeVeils()
+{
+    const QScrollBar* bar = m_scroll->verticalScrollBar();
+    const QRect list(m_scroll->pos(), m_scroll->viewport()->size());
+    m_above->setGeometry(list.left(), list.top(), list.width(), Veil::Height);
+    m_below->setGeometry(list.left(), list.bottom() + 1 - Veil::Height, list.width(), Veil::Height);
+    m_above->setVisible(bar->value() > bar->minimum());
+    m_below->setVisible(bar->value() < bar->maximum());
+}
+
+void AppPickerSheet::resizeEvent(QResizeEvent* event)
+{
+    AppPickerView::resizeEvent(event);
+    layout()->activate();
+    placeVeils();
 }
 
 // ----------------------------------------------------------------------------------------------------------- rendering
@@ -390,9 +416,12 @@ void AppPickerSheet::focusEntry(int index)
 
 bool AppPickerSheet::eventFilter(QObject* watched, QEvent* event)
 {
-    if (watched != m_field || event->type() != QEvent::KeyPress) { return AppPickerView::eventFilter(watched, event); }
-    const auto* key = static_cast<QKeyEvent*>(event);
-    const int count = int(m_picker.content.rows().size());
+    if (watched == m_field && event->type() == QEvent::FocusIn) { m_leftByTab = false; }
+    if (event->type() != QEvent::KeyPress) { return AppPickerView::eventFilter(watched, event); }
+    auto* key = static_cast<QKeyEvent*>(event);
+    if (watched != m_field) { return typeOn(key); }
+    const QVector<const picker::Row*> rows = m_picker.content.rows();
+    const int count = int(rows.size());
     const bool searching = m_picker.content.searching;
     switch (key->key())
     {
@@ -404,6 +433,16 @@ bool AppPickerSheet::eventFilter(QObject* watched, QEvent* event)
     case Qt::Key_Down:
         if (count > 0) { focusEntry(searching && count > 1 ? 1 : 0); } // The first one is marked already.
         return true;
+    case Qt::Key_Tab:
+        // A name, Tab, the address: as in the form itself.
+        if (key->modifiers() == Qt::NoModifier && count == 1 && rows.front()->kind == picker::Row::Kind::Named)
+        {
+            if (!key->isAutoRepeat()) { emit picked(0); }
+            return true;
+        }
+        m_leftByTab = true;
+        return false;
+    case Qt::Key_Backtab: m_leftByTab = true; return false;
     default: return false;
     }
 }
@@ -448,12 +487,17 @@ bool AppPickerSheet::handleKey(const Entry* entry, QKeyEvent* event)
     case Qt::Key_Right: across(1); return true;
     case Qt::Key_Home: focusEntry(0); return true;
     case Qt::Key_End: focusEntry(count - 1); return true;
-    default: break;
+    default: return typeOn(event);
     }
-    // Whoever types is searching, wherever the keyboard is.
+}
+
+bool AppPickerSheet::typeOn(QKeyEvent* event)
+{
     const bool letter = !event->text().isEmpty() && event->text().front().isPrint() && event->key() != Qt::Key_Space;
     if (!(letter || event->key() == Qt::Key_Backspace) || (event->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier))) { return false; }
+    const bool anew = m_leftByTab;
     m_field->setFocus(Qt::OtherFocusReason);
+    if (anew) { m_field->selectAll(); }
     QApplication::sendEvent(m_field, event);
     return true;
 }

@@ -121,10 +121,21 @@ void ServiceDialog::pick(int index)
         actions.selectService(row.app);
         return;
     }
-    picker::Start start = picker::start(row, m_snapshot);
-    m_form = { .canGoBack = true, .draft = std::move(start.draft), .nameHint = std::move(start.nameHint), .focus = QStringLiteral("name") };
-    m_nameTouched = false;
-    m_addressTouched = false;
+    // Of a name nobody knows, the address is what is missing.
+    const QString focus = row.kind == picker::Row::Kind::Named ? QStringLiteral("address") : QStringLiteral("name");
+    if (m_begun == row)
+    {
+        m_form.focus = focus;
+        m_form.cursor = -1;
+    }
+    else
+    {
+        picker::Start start = picker::start(row, m_snapshot);
+        m_form = { .canGoBack = true, .draft = std::move(start.draft), .nameHint = std::move(start.nameHint), .focus = focus };
+        m_nameTouched = false;
+        m_addressTouched = false;
+        m_begun = row;
+    }
     validate();
     change(true);
     theme::announce(m_view.get(), QStringLiteral("Add ") + m_form.draft.name, false);
@@ -155,6 +166,16 @@ void ServiceDialog::change(bool toForm)
     QWidget* view = toForm ? static_cast<QWidget*>(m_view.get()) : m_pickerView.get();
     view->setAttribute(Qt::WA_TransparentForMouseEvents);
     QTimer::singleShot(QApplication::doubleClickInterval(), view, [view] { view->setAttribute(Qt::WA_TransparentForMouseEvents, false); });
+    if (QWidget* keyboard = focusWidget()) { keyboard->installEventFilter(this); }
+}
+
+/** The Space that picked a row, pressed twice, is no letter of the name. */
+bool ServiceDialog::eventFilter(QObject* watched, QEvent* event)
+{
+    if (event->type() != QEvent::KeyPress) { return Sheet::eventFilter(watched, event); }
+    if (static_cast<const QKeyEvent*>(event)->key() == Qt::Key_Space && !m_settling.hasExpired()) { return true; }
+    watched->removeEventFilter(this);                       // Whoever types is there.
+    return false;
 }
 
 void ServiceDialog::mousePressEvent(QMouseEvent* event)
@@ -178,7 +199,11 @@ void ServiceDialog::makeForm()
     connect(m_view.get(), &AppFormView::edited, this, &ServiceDialog::takeOver);
     connect(m_view.get(), &AppFormView::pictureRequested, this, &ServiceDialog::pickPicture);
     connect(m_view.get(), &AppFormView::saveRequested, this, &ServiceDialog::submit);
-    connect(m_view.get(), &AppFormView::backRequested, this, [this] { change(false); });
+    connect(m_view.get(), &AppFormView::backRequested, this, [this]
+    {
+        m_form = m_view->form();
+        change(false);
+    });
     connect(m_view.get(), &AppFormView::cancelRequested, this, &QDialog::reject);
     connect(m_view.get(), &AppFormView::removeRequested, this, [this] { askToRemove(this, m_actions, m_original); });
     m_view->render(m_form);

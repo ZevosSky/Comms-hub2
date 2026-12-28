@@ -248,17 +248,19 @@ QString advice(const QUrl& address)
     if (is("fastmail")) { return QStringLiteral("Tick “Keep me logged in”, or it asks again after a sleep."); }
     if (!is("gmx") && !is("webde")) { return {}; }
     const QString silent = QStringLiteral("It gives no unread count and no alerts here.");
-    const bool other = is("gmx") && address.host() != QStringLiteral("www.gmx.com");
-    return other ? silent + QStringLiteral(" For a gmx.com mailbox, change the address to www.gmx.com.") : silent;
+    const QString host = address.host();
+    const bool maybeOther = host == QStringLiteral("gmx.net") || host.endsWith(QStringLiteral(".gmx.net")); // Where the mailboxes of most countries are.
+    return maybeOther ? silent + QStringLiteral(" For a gmx.com mailbox, change the address to www.gmx.com.") : silent;
 }
 
-QString alreadyThere(const QString& name)
+QString alreadyThere(const QString& name, bool hidden)
 {
-    return about(about(QStringLiteral("You already have "), name, QStringLiteral(". This one gets a sign-in of its own. A name like “")),
+    const QString there = hidden ? QStringLiteral(", hidden. This one gets") : QStringLiteral(". This one gets");
+    return about(about(QStringLiteral("You already have "), name, there + QStringLiteral(" a sign-in of its own. A name like “")),
                  name, QStringLiteral(" work” tells them apart."));
 }
 
-QString notReadyMade() { return QStringLiteral("Nothing ready-made by that name. Type its web address instead."); }
-QString noMailbox(const QString& domain) { return about(QStringLiteral("Nothing ready-made for "), domain, QStringLiteral(". Type the address of its web mail.")); }
+QString notReadyMade() { return QStringLiteral("Nothing ready-made by that name."); }
+QString noMailbox(const QString& domain) { return about(QStringLiteral("Not known here: "), domain, QStringLiteral(". Type the address of its web mail.")); }
 
 } // namespace hub::words

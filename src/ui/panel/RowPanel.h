@@ -96,7 +96,6 @@ private:
     class Body;
     friend class Body;
     class Foot;
-    class Veil;
 
     /** Where a row or a label belongs, and how far from there it was when the present movement began. */
     struct Place
@@ -137,7 +136,7 @@ private:
     int m_slip;
     Body* m_body;                                           // Children, owned by Qt's parent link.
     QuietScroll* m_scroll;
-    Veil* m_veil;
+    Veil* m_veil;                                           ///< Cut off right above the foot, rows would look as if they belonged to it.
     Foot* m_foot;
     QHash<QString, PanelRow*> m_rows;                       ///< By item id.
     QHash<QString, Label*> m_labels;                        ///< Headings, notes and totals, by a key of the theme's.

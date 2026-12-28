@@ -51,7 +51,7 @@ QString noTest(const QString& name, bool offForAll);
 QString fullName(const catalog::App& app);                ///< Where one cannot see what stands beside it: "Outlook for work or school".
 /** What to know before one signs in to a ready-made app, below its address. Empty for most. */
 QString advice(const QUrl& address);
-QString alreadyThere(const QString& name);                ///< The name is taken, so this one has a number.
+QString alreadyThere(const QString& name, bool hidden);   ///< The name is taken, so this one has a number.
 QString notReadyMade();
 QString noMailbox(const QString& domain);                 ///< The part of a mail address behind the "@".
 

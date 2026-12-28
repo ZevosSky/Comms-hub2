@@ -70,9 +70,14 @@ endif()
 
 # Each folder is one static library; new .cpp files are picked up when CMake runs again.
 file(GLOB core_sources CONFIGURE_DEPENDS src/core/*.cpp src/core/*.h)
-add_library(hub_core STATIC ${core_sources} src/engine/WebView.h)
+set_source_files_properties(src/core/Version.cpp PROPERTIES COMPILE_DEFINITIONS COMMSHUB_VERSION="${PROJECT_VERSION}")
+set(update_state src/update/State.cpp src/update/State.h src/update/Disk.cpp src/update/Disk.h) # Without Qt. The starter for Windows has them as well.
+add_library(hub_core STATIC ${core_sources} ${update_state} src/update/Copy.cpp src/update/Copy.h src/engine/WebView.h)
 target_link_libraries(hub_core PUBLIC hub_options Qt6::Core Qt6::Gui Qt6::Network Qt6::Svg)
 set_target_properties(hub_core PROPERTIES LINKER_LANGUAGE CXX)
+if(WIN32)
+    target_link_libraries(hub_core PUBLIC shell32 ole32)
+endif()
 
 # What X11 has and Qt does not offer is asked on Qt's own connection to the X server, and once before Qt starts.
 add_library(hub_xcb INTERFACE)

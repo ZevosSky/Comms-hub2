@@ -100,7 +100,7 @@ private:
         QPoint off {};
         QString group {};
         QColor Colours::* ground = nullptr;
-        QColor Colours::* groundBefore = nullptr;           ///< Of an app that travels to another group, over the others.
+        QColor groundBefore {};                             ///< Of an app that travels to another group, over the others.
     };
 
     PanelRow* rowOf(const QWidget* widget) const;           ///< The row that holds it, or null.

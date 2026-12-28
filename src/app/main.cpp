@@ -9,6 +9,7 @@
 #include "boxes/Box.h"
 #include "core/ConfigStore.h"
 #include "engine/Engine.h"
+#include "platform/OwnMemory.h"
 #include "platform/SureEnd.h"
 #include "platform/dock/DockStage.h"
 #include "ui/ThemeHost.h"
@@ -218,6 +219,7 @@ int startAgain(const QByteArray& program, QList<QByteArray> arguments)
     for (QByteArray& argument : arguments) { pointers.push_back(argument.data()); }
     pointers.push_back(nullptr);
     qputenv(GoesOn, "1");
+    hub::closeMemory();                                     // The new one is open again, but it inherits the limits.
     ::execv(program.constData(), pointers.data());
     ::execv("/proc/self/exe", pointers.data());             // The file is gone: an update is under way.
     std::fprintf(stderr, "Comms Hub: could not start again: %s\n", std::strerror(errno));
@@ -335,6 +337,7 @@ int main(int argc, char** argv)
     attachConsole();
 #endif
     if (answeredOnConsole(argc, argv)) { return 0; }
+    hub::guardMemory();
 
     const QList<QByteArray> started(argv, argv + argc);     // Both the engine and Qt take out what is theirs.
     hub::Engine::prepareProcess(argc, argv);

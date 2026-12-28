@@ -20,6 +20,7 @@
 #include "app/Notifier.h"
 #include "app/PermissionBroker.h"
 #include "app/PopupGate.h"
+#include "app/PortalGreeting.h"
 #include "app/Prompts.h"
 #include "app/SingleInstance.h"
 #include "app/UpdateChecker.h"
@@ -481,6 +482,39 @@ signals:
 private:
     QDBusConnection m_bus;
 };
+
+/** Looks at whoever asks it something, as the real one does. Here that is this program. */
+class WatchfulPortal : public QObject
+{
+    Q_OBJECT
+    Q_CLASSINFO("D-Bus Interface", "org.freedesktop.portal.NetworkMonitor")
+
+public:
+    WatchfulPortal() : m_bus(QDBusConnection::connectToBus(QDBusConnection::SessionBus, u"watchful"_s))
+    {
+        m_bus.registerObject(u"/org/freedesktop/portal/desktop"_s, this, QDBusConnection::ExportAllSlots);
+        registered = m_bus.registerService(u"org.freedesktop.portal.Desktop"_s);
+    }
+    ~WatchfulPortal() override
+    {
+        m_bus.unregisterService(u"org.freedesktop.portal.Desktop"_s);
+        m_bus = QDBusConnection(QString());
+        QDBusConnection::disconnectFromBus(u"watchful"_s);
+    }
+
+    bool registered = false;
+    QList<bool> couldLook; ///< For each question.
+
+public slots:
+    bool GetAvailable()
+    {
+        couldLook.append(isOpenToOthers(QCoreApplication::applicationPid()));
+        return true;
+    }
+
+private:
+    QDBusConnection m_bus;
+};
 #endif
 
 #ifdef COMMSHUB_DBUS
@@ -800,6 +834,7 @@ private slots:
     void readsOwnMemory();
     void estimatesWhatIsClosed();
     void leavesNothingInFreedMemory();
+    void theDesktopSeesWhoAsks();
     void measuresSeldomBesideAnotherWindow();
     void knowsWhenMemoryIsShort();
     void unusedAppsGoWhenMemoryRunsShort();
@@ -1277,6 +1312,34 @@ void TestAppHub::leavesNothingInFreedMemory()
     QCOMPARE(guarded.readAllStandardOutput(), "no core file, overwritten, core files again\n");
 #else
     QSKIP("Linux only, and the sanitizers bring a heap of their own");
+#endif
+}
+
+/** The portal refuses whom it can't look into. It looks once, at the first question on each connection to the bus. */
+void TestAppHub::theDesktopSeesWhoAsks()
+{
+#ifdef COMMSHUB_DBUS
+    if (!QDBusConnection::sessionBus().isConnected()) { QSKIP("needs the dbus-daemon program"); }
+    if (::geteuid() == 0) { QSKIP("root may look into everybody"); }
+    closeMemory();
+    const auto isOpen = [] { return isOpenToOthers(QCoreApplication::applicationPid()); };
+    auto portal = std::make_unique<WatchfulPortal>();
+    QVERIFY(portal->registered);
+    const PortalGreeting greeting;
+    QTRY_VERIFY(!portal->couldLook.isEmpty());
+    QCOMPARE(portal->couldLook, QList<bool>({ true }));
+    QTRY_VERIFY(!isOpen());
+
+    portal.reset();                                         // One that starts later has seen nobody.
+    QTest::qWait(100);
+    QVERIFY(!isOpen());
+    portal = std::make_unique<WatchfulPortal>();
+    QVERIFY(portal->registered);
+    QTRY_VERIFY(!portal->couldLook.isEmpty());
+    QCOMPARE(portal->couldLook, QList<bool>({ true }));
+    QTRY_VERIFY(!isOpen());
+#else
+    QSKIP("built without D-Bus");
 #endif
 }
 

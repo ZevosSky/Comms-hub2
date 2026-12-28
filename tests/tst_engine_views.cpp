@@ -53,6 +53,7 @@
 #include "engine/qtwebengine/FullScreenWindow.h"
 #include "engine/qtwebengine/Processes.h"
 #include "engine/qtwebengine/ProfileHost.h"
+#include "platform/OwnMemory.h"
 
 #include <QQuickWindow>
 #include <QWebEnginePage>
@@ -740,6 +741,27 @@ private slots:
         QVERIFY(!m_engine->sharedProcessIds().isEmpty());
         QVERIFY(!m_engine->sharedProcessIds().contains(pid));
         QVERIFY(!m_engine->sharedProcessIds().contains(QCoreApplication::applicationPid()));
+    }
+
+    /** The sandbox of a page that is made after that is whole, as the test before shows. */
+    void nobodyLooksIntoThisProgram()
+    {
+#ifdef Q_OS_LINUX
+        const auto isOpen = [] { return isOpenToOthers(QCoreApplication::applicationPid()); };
+        const Shown view(makeView());
+        QVERIFY(!isOpen());
+        {
+            const MemoryOpening one;
+            { const MemoryOpening another; }
+            QVERIFY(isOpen());
+        }
+        QVERIFY(!isOpen());
+        LOAD(view, m_site->url(u"/hello"_s));
+        QTRY_COMPARE(view->processIds().size(), 1);
+        QVERIFY(processLines(view->processIds().constFirst(), "NSpid:").size() > 2);
+#else
+        QSKIP("Linux only.");
+#endif
     }
 
     /** Nothing of ours: the engine marks its pages for that. This is here to notice if it ever stops. */

@@ -16,6 +16,8 @@
 #include "ui/Format.h"
 #include "ui/Words.h"
 
+#include <QLoggingCategory>
+
 #include <algorithm>
 #include <memory>
 #include <utility>
@@ -27,6 +29,8 @@ namespace hub
 
 namespace
 {
+
+Q_LOGGING_CATEGORY(lcLeaving, "commshub.leaving", QtWarningMsg)
 
 constexpr int LeaveAnswerMs = 600;
 constexpr int AnswerBackstopMs = 500;
@@ -122,7 +126,7 @@ void HubApp::askIfBusy(const Leaving& leaving)
             // Asked for a second time: the question that is open comes forward.
             known->second.about.then = leaving.then;
             if (!box) { return; }
-            if (!leaving.window && !hostWindow()) { reveal(); }
+            if (!leaving.window && (leaving.fromAnywhere || !hostWindow())) { reveal(); }
             if (box) { box->raise(); box->activateWindow(); }
             return;
         }
@@ -157,15 +161,17 @@ void HubApp::askIfBusy(const Leaving& leaving)
         if (reasons.size() > MaxReasons) { reasons = reasons.first(MaxReasons - 1) << u"More apps hold something."_s; }
         if (leaving.downloads > 0) { reasons.append(words::downloading(leaving.downloads)); }
         reasons = leaving.details + reasons;
+        qCDebug(lcLeaving) << leaving.question << "after the answers of" << pages.size() << "pages. Reasons to ask:" << reasons;
 
         if (reasons.isEmpty() || (inWindow && !leaving.window))
         {
             if (const auto then = take()) { then(); }
             return;
         }
-        // The question needs a window that can be seen. There may be none: folded dock, hidden in the tray, minimised.
+        // The question needs a window that can be seen. There may be none: folded dock, hidden in the tray, minimised. Or it
+        // is there, below another program or below a film.
         if (leaving.window) { showPopup(*leaving.window); }
-        else if (!hostWindow()) { reveal(); }
+        else if (leaving.fromAnywhere || !hostWindow()) { reveal(); }
         QWidget* const parent = leaving.window ? leaving.window.get() : hostWindow();
         Question question;
         question.title = u"Comms Hub"_s;
@@ -186,16 +192,24 @@ void HubApp::askIfBusy(const Leaving& leaving)
 
 void HubApp::quit()
 {
+    qCDebug(lcLeaving) << "Quit was asked for" << (m_closing ? "again" : "");
     if (m_closing) { return; }
-    askIfBusy({ .question = u"Quit Comms Hub?"_s, .button = u"Quit"_s, .pages = everyPage(), .downloads = m_running.size(), .then = [this]() { quitNow(); } });
+    askIfBusy({ .question = u"Quit Comms Hub?"_s, .button = u"Quit"_s, .pages = everyPage(), .downloads = m_running.size(), .fromAnywhere = true,
+                .then = [this]() { quitNow(); } });
 }
 
 void HubApp::quitNow()
 {
     if (m_closing) { return; }
+    // First of all, so that nothing that hangs from here on can cost it.
+    m_config->flush();
     // Windows' own Save As box runs a loop that does not end with Qt's.
     m_downloads->cancelDialog();
-    m_engine->writeSignIns([self = QPointer<HubApp>(this)]() { if (self && !self->m_closing) { emit self->quitRequested(); } });
+    m_engine->writeSignIns([self = QPointer<HubApp>(this)]()
+    {
+        qCDebug(lcLeaving) << "Everything is saved.";
+        if (self && !self->m_closing) { emit self->quitRequested(); }
+    });
 }
 
 void HubApp::askToClose(PopupWindow& window)

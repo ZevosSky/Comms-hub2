@@ -813,6 +813,8 @@ private slots:
     void aHungFrameHidesNothingWhenQuitting();
     void quittingWaitsForNoPage();
     void aQuestionAboutLeavingComesOnceAndIsSeen();
+    void theQuestionComesInFrontOfWhatCoversIt();
+    void quittingSavesFirst();
     void aFoldedDockUnfoldsToAsk();
     void noPageCanKeepTheQuestionAway();
     void closingAPopupAsksForWhatItHolds();
@@ -3725,6 +3727,48 @@ void TestAppHub::aQuestionAboutLeavingComesOnceAndIsSeen()
         QTRY_COMPARE(openQuestions().size(), 0);
     }
     QCOMPARE(hub.quits, 0);
+}
+
+/** Quit in the tray's menu, while the main window is there but behind another one, or behind its own page in full screen. */
+void TestAppHub::theQuestionComesInFrontOfWhatCoversIt()
+{
+    Fixture hub;
+    Page* const page = hub.page(u"one"_s);
+    page->guest = { true, true, 0, false };
+    page->enterFullScreen();
+    QWidget other;
+    other.setGeometry(hub.app->mainWindow()->geometry());
+    other.show();
+    QVERIFY(bringToFront(&other));
+    hub.app->quit();
+    QTRY_COMPARE(openQuestions().size(), 1);
+    QVERIFY(!page->inFullScreen);
+    QTRY_VERIFY(!other.isActiveWindow());
+    QVERIFY(hub.app->mainWindow()->isActiveWindow() || openQuestions().first()->isActiveWindow());
+
+    // The same when it is asked a second time.
+    QVERIFY(bringToFront(&other));
+    hub.app->quit();
+    QTRY_VERIFY(!other.isActiveWindow());
+    QCOMPARE(openQuestions().size(), 1);
+    QVERIFY(press(u"Cancel"_s));
+    QCOMPARE(hub.quits, 0);
+}
+
+/** An engine that hangs from here on costs no settings. */
+void TestAppHub::quittingSavesFirst()
+{
+    Fixture hub;
+    hub.log.holdsWrites = true;
+    hub.app->selectService(u"two"_s);
+    hub.app->quit();
+    QTRY_COMPARE(hub.log.writes, 1);
+    QCOMPARE(hub.quits, 0);
+    QFile saved(hub.folder.filePath(u"hub-config.json"_s));
+    QVERIFY(saved.open(QIODevice::ReadOnly));
+    QCOMPARE(QJsonDocument::fromJson(saved.readAll())["settings"_L1]["activeServiceId"_L1].toString(), u"two"_s);
+    hub.log.answerWrite();
+    QCOMPARE(hub.quits, 1);
 }
 
 void TestAppHub::aFoldedDockUnfoldsToAsk()

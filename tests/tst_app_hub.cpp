@@ -557,7 +557,8 @@ constexpr int HangMs = 300;
 int runHang()
 {
     endSurelyWithin(std::chrono::milliseconds(HangMs));
-    for (;;) { QThread::sleep(60); }
+    QThread::sleep(60);
+    return 1;
 }
 
 /**

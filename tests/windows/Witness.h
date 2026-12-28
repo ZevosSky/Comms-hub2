@@ -182,11 +182,9 @@ public:
     Diary()
     {
         s_open = this;
-        for (const auto& [first, last] : { std::pair<DWORD, DWORD> { EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND }, { EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND },
-                                           { EVENT_OBJECT_SHOW, EVENT_OBJECT_HIDE }, { EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE } })
-        {
-            m_hooks.push_back(SetWinEventHook(first, last, nullptr, &Diary::hear, 0, 0, WINEVENT_OUTOFCONTEXT));
-        }
+        constexpr DWORD Events[][2] = { { EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND }, { EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND },
+                                        { EVENT_OBJECT_SHOW, EVENT_OBJECT_HIDE }, { EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE } };
+        for (const auto& [first, last] : Events) { m_hooks.push_back(SetWinEventHook(first, last, nullptr, &Diary::hear, 0, 0, WINEVENT_OUTOFCONTEXT)); }
     }
     ~Diary()
     {

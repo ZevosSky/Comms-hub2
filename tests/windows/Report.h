@@ -130,7 +130,7 @@ public:
     {
         int& places = why == Why::Failed ? m_leftForFailures : m_leftForChosen;
         if (places == 0 || m_known.contains(what)) { return; }
-        std::string bytes = small(picture);
+        std::string bytes = shrunk(picture);
         if (bytes.empty() || m_bytes + bytes.size() > MostBytes) { return; }
         --places;
         m_known.insert(what);
@@ -157,7 +157,7 @@ private:
     static constexpr size_t MostBytes = 800 * 1024;
 
     /** Empty when it cannot be made small enough. */
-    static std::string small(const Picture& picture)
+    static std::string shrunk(const Picture& picture)
     {
         static const CLSID Jpeg = { 0x557cf401, 0x1a04, 0x11d3, { 0x9a, 0x73, 0x00, 0x00, 0xf8, 0x1e, 0xf3, 0x2e } };
         static const GUID Quality = { 0x1d5be4b5, 0xfa4a, 0x452d, { 0x9c, 0xdd, 0x5d, 0xb3, 0x51, 0x05, 0xe7, 0xeb } };

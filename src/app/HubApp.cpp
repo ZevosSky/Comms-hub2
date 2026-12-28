@@ -603,6 +603,9 @@ bool HubApp::eventFilter(QObject* watched, QEvent* event)
             markSeen(m_config->config().settings.activeServiceId);
             checkForUpdatesAgain();
         }
+        [[fallthrough]];
+    case QEvent::WindowDeactivate:
+        if (watched == m_main.get()) { updateMemorySampling(); }
         break;
     case QEvent::Show:
         giveHome(watched);
@@ -782,8 +785,9 @@ void HubApp::forgetAlerts(const QString& id)
 
 void HubApp::updateMemorySampling()
 {
+    using Watched = MemoryStats::Watched;
     const bool watched = !m_closing && !dockMode() && hostWindow() && m_main->isSidebarOpen();
-    m_memory->setActive(watched);
+    m_memory->watch(!watched ? Watched::No : m_main->isActiveWindow() ? Watched::Closely : Watched::Aside);
 }
 
 bool HubApp::runShortcut(int qtKey, Qt::KeyboardModifiers modifiers, bool autoRepeat)

@@ -149,6 +149,7 @@ struct EngineLog
     std::function<void(bool)> answerDeletion;
     bool outdated = false;
     int restarts = 0;
+    int measured = 0; ///< How often the memory was to be measured.
     QStringList loadedAtRestart; ///< Must be empty: the old engine ends only when all its pages are gone.
 };
 
@@ -173,7 +174,7 @@ public:
         m_log.deleted.append(id);
         m_log.answerDeletion = std::move(done);
     }
-    QList<qint64> sharedProcessIds() const override { return {}; }
+    QList<qint64> sharedProcessIds() const override { ++m_log.measured; return {}; }
     bool isOutdated() const override { return m_log.outdated; }
     void restart() override { ++m_log.restarts; m_log.outdated = false; if (onRestart) { onRestart(); } }
 
@@ -697,6 +698,7 @@ private slots:
     void looksForUpdatesOnceADay();
     void measuresMemory();
     void readsOwnMemory();
+    void measuresSeldomBesideAnotherWindow();
     void knowsWhenMemoryIsShort();
     void unusedAppsGoWhenMemoryRunsShort();
     void limitsPopups();
@@ -1138,6 +1140,27 @@ void TestAppHub::readsOwnMemory()
 {
     QCOMPARE_GT(processMemory(QCoreApplication::applicationPid()), 1024 * 1024);
     QCOMPARE(processMemory(-1), -1);
+}
+
+void TestAppHub::measuresSeldomBesideAnotherWindow()
+{
+    Fixture hub([](HubConfig& config) { config.settings.sidebarCollapsed = false; });
+    QWidget* const window = hub.app->mainWindow();
+    window->activateWindow();
+    QTRY_VERIFY(window->isActiveWindow() && hub.log.measured > 0);
+    Fixture::settle();
+    hub.log.measured = 0;
+    QTRY_COMPARE_WITH_TIMEOUT(hub.log.measured, 1, 6000);
+
+    QWidget other;
+    other.show();
+    other.activateWindow();
+    QTRY_VERIFY(!window->isActiveWindow());
+    hub.log.measured = 0;
+    QTest::qWait(6000);
+    QCOMPARE(hub.log.measured, 0);
+    window->activateWindow();
+    QTRY_COMPARE(hub.log.measured, 1);                      // Whoever comes back sees no old figures.
 }
 
 void TestAppHub::knowsWhenMemoryIsShort()

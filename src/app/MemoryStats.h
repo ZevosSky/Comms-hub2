@@ -45,7 +45,9 @@ public:
     explicit MemoryStats(Source source, QObject* parent = nullptr);
     ~MemoryStats() override;
 
-    void setActive(bool active);
+    enum class Watched { No, Aside, Closely }; ///< Aside: the figures are in view while another program is in use.
+    /** How often it measures. At once when somebody begins to look, or looks more closely than before. */
+    void watch(Watched watched);
 
 signals:
     void sampled(const hub::MemorySample& sample);

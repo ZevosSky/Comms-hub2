@@ -24,6 +24,7 @@ namespace
 {
 
 constexpr int IntervalMs = 5000;
+constexpr int AsideMs = 30000;
 
 } // namespace
 
@@ -115,7 +116,6 @@ MemoryStats::MemoryStats(Source source, QObject* parent)
 {
     m_pool.setMaxThreadCount(1);
     m_pool.setExpiryTimeout(IntervalMs * 2);
-    m_timer.setInterval(IntervalMs);
     connect(&m_timer, &QTimer::timeout, this, &MemoryStats::sample);
 }
 
@@ -125,12 +125,14 @@ MemoryStats::~MemoryStats()
     m_pool.waitForDone();
 }
 
-void MemoryStats::setActive(bool active)
+void MemoryStats::watch(Watched watched)
 {
-    if (active == m_timer.isActive()) { return; }
-    if (!active) { m_timer.stop(); return; }
-    m_timer.start();
-    sample();
+    if (watched == Watched::No) { m_timer.stop(); return; }
+    const int interval = watched == Watched::Closely ? IntervalMs : AsideMs;
+    const bool sooner = !m_timer.isActive() || interval < m_timer.interval();
+    if (!sooner && interval == m_timer.interval()) { return; }
+    m_timer.start(interval);
+    if (sooner) { sample(); }
 }
 
 void MemoryStats::sample()

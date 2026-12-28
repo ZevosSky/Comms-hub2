@@ -124,8 +124,9 @@ SingleInstance::~SingleInstance() = default;
 SingleInstance::Role SingleInstance::claim(int timeoutMs)
 {
     // The owner may still be starting, between taking the lock and listening, or it may be on its way out.
-    const QDeadlineTimer deadline(timeoutMs);
+    QDeadlineTimer deadline(timeoutMs);
     Answer answer = Answer::None;
+    QString owner = lockText();
     while (!m_lock.tryLock(0))
     {
         if (m_lock.error() != QLockFile::LockFailedError) { return Role::Failed; }
@@ -137,6 +138,14 @@ SingleInstance::Role SingleInstance::claim(int timeoutMs)
             const QLockFile::LockError error = takeLeftLock();
             if (error == QLockFile::NoError) { break; }
             if (error != QLockFile::LockFailedError) { return Role::Failed; }
+            if (const QString now = lockText(); now != owner)
+            {
+                // Another copy that was started at the same time was faster. It has not been asked yet.
+                owner = now;
+                answer = Answer::None;
+                deadline.setRemainingTime(timeoutMs);
+                continue;
+            }
             return answer == Answer::HungUp ? Role::Secondary : Role::Silent;
         }
         QThread::msleep(100);
@@ -161,6 +170,14 @@ QLockFile::LockError SingleInstance::takeLeftLock()
     QLockFile turn(m_lock.fileName() + u".rmlock"_s);
     if (!turn.tryLock(EndMs)) { return turn.error(); }
     return m_lock.tryLock(0) || (m_lock.removeStaleLockFile() && m_lock.tryLock(0)) ? QLockFile::NoError : m_lock.error();
+}
+
+QString SingleInstance::lockText() const
+{
+    qint64 id = 0;
+    QString computer;
+    QString program;
+    return m_lock.getLockInfo(&id, &computer, &program) ? u"%1 %2"_s.arg(id).arg(computer) : QString();
 }
 
 qint64 SingleInstance::ownerId() const

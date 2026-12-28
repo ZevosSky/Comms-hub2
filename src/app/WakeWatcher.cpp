@@ -22,9 +22,9 @@ namespace hub
 WakeWatcher::WakeWatcher(QObject* parent)
     : QObject(parent)
 {
-    m_afterWake.setSingleShot(true);
-    m_afterWake.setInterval(5000);
-    connect(&m_afterWake, &QTimer::timeout, this, &WakeWatcher::retryWorthwhile);
+    m_settling.setSingleShot(true);
+    m_settling.setInterval(5000);
+    connect(&m_settling, &QTimer::timeout, this, &WakeWatcher::retryWorthwhile);
 
     // Without a backend the pages' own retry timers still run, only later.
     if (QNetworkInformation::loadBackendByFeatures(QNetworkInformation::Feature::Reachability))
@@ -32,7 +32,7 @@ WakeWatcher::WakeWatcher(QObject* parent)
         connect(QNetworkInformation::instance(), &QNetworkInformation::reachabilityChanged, this,
                 [this](QNetworkInformation::Reachability now)
                 {
-                    if (now == QNetworkInformation::Reachability::Online) { emit retryWorthwhile(); }
+                    if (now == QNetworkInformation::Reachability::Online) { m_settling.start(); }
                 });
     }
 #ifdef COMMSHUB_DBUS
@@ -50,7 +50,7 @@ WakeWatcher::~WakeWatcher() = default;
 
 void WakeWatcher::onPrepareForSleep(bool goingToSleep)
 {
-    if (!goingToSleep) { m_afterWake.start(); }
+    if (!goingToSleep) { m_settling.start(); }
 }
 
 bool WakeWatcher::nativeEventFilter(const QByteArray& eventType, void* message, qintptr* result)
@@ -61,7 +61,7 @@ bool WakeWatcher::nativeEventFilter(const QByteArray& eventType, void* message, 
     {
         // Every top-level window gets it; the timer turns them into one signal.
         const MSG* event = static_cast<MSG*>(message);
-        if (event->message == WM_POWERBROADCAST && event->wParam == PBT_APMRESUMEAUTOMATIC) { m_afterWake.start(); }
+        if (event->message == WM_POWERBROADCAST && event->wParam == PBT_APMRESUMEAUTOMATIC) { m_settling.start(); }
     }
 #else
     Q_UNUSED(eventType)

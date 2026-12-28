@@ -28,7 +28,7 @@ private slots:
     void onPrepareForSleep(bool goingToSleep);
 
 private:
-    QTimer m_afterWake; ///< The network usually needs a few seconds after a resume.
+    QTimer m_settling; ///< The network usually needs a few seconds after a resume, and may come and go for a while.
 };
 
 } // namespace hub

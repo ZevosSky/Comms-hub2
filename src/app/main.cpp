@@ -9,6 +9,7 @@
 #include "boxes/Box.h"
 #include "core/ConfigStore.h"
 #include "engine/Engine.h"
+#include "platform/InputMethod.h"
 #include "platform/SureEnd.h"
 #include "platform/dock/DockStage.h"
 #include "ui/ThemeHost.h"
@@ -25,6 +26,7 @@
 #include <cstdio>
 #include <cstring>
 #include <memory>
+#include <optional>
 #include <thread>
 #include <vector>
 
@@ -300,9 +302,11 @@ int run(int& argc, char** argv, bool platformIsNamed, bool& again)
     const bool themeChosen = choosePlatformTheme();
     const bool goesOn = qEnvironmentVariableIsSet(GoesOn);
     qunsetenv(GoesOn);
+    std::optional<hub::InputMethodForStart> inputMethod(std::in_place);
 #endif
     QApplication app(argc, argv);
 #ifndef Q_OS_WIN
+    inputMethod.reset();
     if (themeChosen) { qunsetenv("QT_QPA_PLATFORMTHEME"); }
 #endif
     QCoreApplication::setApplicationVersion(QStringLiteral(COMMSHUB_VERSION));

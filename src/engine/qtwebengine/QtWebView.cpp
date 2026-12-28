@@ -444,6 +444,8 @@ void QtWebView::commit()
     m_commitPending = false;
     ++m_document;
     m_live->noteCommit();
+    // No signal tells it of a page that a site has opened in a window already on screen: the engine makes that one visible itself.
+    m_ground->setVisible(m_live->page().isVisible());
     m_ground->setCommitted();
     m_live->page().documentChanged();
     m_live->setFullScreen(false);

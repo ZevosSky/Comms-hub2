@@ -104,6 +104,7 @@ private:
     void attach();
     void park();
     void updateBounds();
+    void fitFullScreen();
     void updateVisibility();
     void enterPage(Qt::FocusReason reason);
     void onGotFocus();
@@ -160,6 +161,7 @@ private:
 
     std::shared_ptr<Browser> m_browser;
     ComPtr<ICoreWebView2Controller3> m_controller;
+    QRect m_toldBounds;               ///< What the page knows of its size. Empty: it is in another window now.
     ComPtr<ICoreWebView2_14> m_page;  ///< Set together with m_controller.
     ComPtr<ICoreWebView2Find> m_find;
 

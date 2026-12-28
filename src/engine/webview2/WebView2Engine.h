@@ -31,6 +31,7 @@ public:
     QList<qint64> sharedProcessIds() const override;
     bool isOutdated() const override { return m_runtime->isOutdated(); }
     void restart() override { m_runtime->leaveOutdated(); }
+    void screensChanged() override { emit m_runtime->screensChanged(); }
 
 private:
     void eraseProfile(const QString& name, std::function<void(bool)> done);

@@ -100,6 +100,7 @@ bool Host::eventFilter(QObject* watched, QEvent* event)
         else { emit nativeWindowChanged(); }
     }
     else if (watched == m_watchedTopLevel && event->type() == QEvent::Move) { emit positionChanged(); }
+    else if (event->type() == QEvent::Move && watched->isWidgetType() && static_cast<QWidget*>(watched)->isAncestorOf(this)) { followParents(); }
     return QWidget::eventFilter(watched, event);
 }
 
@@ -125,6 +126,7 @@ void Host::showEvent(QShowEvent* event)
 {
     QWidget::showEvent(event);
     watchWindows();
+    followParents();                                        // They may have moved while we were hidden.
     setShown(true);
 }
 
@@ -171,6 +173,19 @@ void Host::watchWindows()
         m_watchedTopLevel = top == this ? nullptr : top;
         if (m_watchedTopLevel) { m_watchedTopLevel->installEventFilter(this); }
     }
+    // Installing it twice does no harm, and one that is no longer above us is ignored.
+    for (QWidget* above = parentWidget(); above && !above->isWindow(); above = above->parentWidget()) { above->installEventFilter(this); }
+}
+
+void Host::followParents()
+{
+    // Qt moves a native window with its own widget, but not when a widget above it, which has no window, moves
+    // without a change of size (seen with Qt 6.11.2 and 6.12.1). The page would stay where it was.
+    QWindow* const own = windowHandle();
+    const QWidget* const owner = nativeParentWidget();
+    if (!own || !owner || isWindow() || !isVisible()) { return; }
+    const QRect place(mapTo(owner, QPoint()), size());
+    if (own->geometry() != place) { own->setGeometry(place); }
 }
 
 void Host::setShown(bool shown)

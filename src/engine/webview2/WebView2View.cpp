@@ -203,6 +203,7 @@ View::View(std::shared_ptr<Runtime> runtime, QString profile, const Service& ser
     {
         if (m_stage == Stage::Waiting) { creationFailed(message); }
     });
+    connect(m_runtime.get(), &Runtime::screensChanged, this, &View::fitFullScreen);
     connect(QGuiApplication::styleHints(), &QStyleHints::colorSchemeChanged, this, &View::followColourScheme);
     // Later, so that whoever creates the view can connect to it before anything is reported.
     later([this] { start(); });
@@ -568,7 +569,11 @@ void View::attach()
     }
     HWND current = nullptr;
     m_controller->get_ParentWindow(&current);
-    if (current != window) { m_controller->put_ParentWindow(window); }
+    if (current != window)
+    {
+        m_controller->put_ParentWindow(window);
+        m_toldBounds = {};
+    }
     updateBounds();
     updateVisibility();
 }
@@ -591,8 +596,17 @@ void View::updateBounds()
     {
         m_controller->put_RasterizationScale(scale);
     }
+    // Windows, Qt and the shell each report one change of scale. The page lays itself out anew only for one that is one.
     const QRect area = host->physicalBounds();
+    if (area == std::exchange(m_toldBounds, area)) { return; }
     m_controller->put_Bounds(RECT { 0, 0, area.width(), area.height() });
+}
+
+void View::fitFullScreen()
+{
+    // Qt asks for the size of the screen once. Its window has another screen by now if its own has gone.
+    QWindow* const window = m_fullScreen ? m_fullScreen->windowHandle() : nullptr;
+    if (window && window->screen()) { window->setGeometry(window->screen()->geometry()); }
 }
 
 void View::updateVisibility()

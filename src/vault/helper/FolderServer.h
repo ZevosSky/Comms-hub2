@@ -32,6 +32,8 @@
 
 #include <sys/types.h>
 
+struct fuse_attr;
+
 namespace hub
 {
 
@@ -73,6 +75,7 @@ private:
     NodePtr find(std::uint64_t id) const;
     std::string pathOf(const Node& node) const;
     std::string pathOf(const Node& folder, const char* name) const;
+    int look(const char* path, const StoredFile* file, fuse_attr& shown) const;
     int enter(const NodePtr& folder, const char* name, void* entry, NodePtr* found);
     void leave(const Node& folder, const char* name);
     void forget(std::uint64_t id, std::uint64_t count);

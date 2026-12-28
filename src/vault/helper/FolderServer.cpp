@@ -39,11 +39,12 @@ constexpr mode_t FolderRights = 0700;
 
 int resultOf(int returned) { return returned == 0 ? 0 : -errno; }
 
-fuse_attr attributesOf(const struct stat& now)
+/** `length` is that of the contents, if it is a file. */
+fuse_attr attributesOf(const struct stat& now, std::uint64_t length)
 {
     fuse_attr shown {};
     shown.ino = now.st_ino;
-    shown.size = S_ISREG(now.st_mode) ? FileCipher::plainLength(std::uint64_t(now.st_size)) : std::uint64_t(now.st_size);
+    shown.size = S_ISREG(now.st_mode) ? length : std::uint64_t(now.st_size);
     shown.blocks = std::uint64_t(now.st_blocks);
     shown.atime = std::uint64_t(now.st_atim.tv_sec);
     shown.mtime = std::uint64_t(now.st_mtim.tv_sec);
@@ -293,12 +294,24 @@ std::string FolderServer::pathOf(const Node& folder, const char* name) const
     return folder.folder ? pathOf(folder) + '/' + name : std::string(name);
 }
 
+/** What the kernel is told of a file or folder. `file`: the same one, if it is open anyway. */
+int FolderServer::look(const char* path, const StoredFile* file, fuse_attr& shown) const
+{
+    struct stat now {};
+    if ((file ? ::fstat(file->number(), &now) : ::fstatat(m_folder, path, &now, AT_SYMLINK_NOFOLLOW)) != 0) { return -errno; }
+    std::uint64_t length = 0;
+    if (S_ISREG(now.st_mode)) { length = file ? std::uint64_t(std::max<std::int64_t>(file->length(), 0)) : StoredFile::lengthOf(m_folder, path, now); }
+    shown = attributesOf(now, length);
+    return 0;
+}
+
 /** Tells the kernel of what is there under this name. */
 int FolderServer::enter(const NodePtr& folder, const char* name, void* entry, NodePtr* found)
 {
-    struct stat now {};
-    if (::fstatat(m_folder, pathOf(*folder, name).c_str(), &now, AT_SYMLINK_NOFOLLOW) != 0) { return -errno; }
-    if (!S_ISREG(now.st_mode) && !S_ISDIR(now.st_mode)) { return -EACCES; } // Not from us.
+    auto& shown = *static_cast<fuse_entry_out*>(entry);
+    if (const int error = look(pathOf(*folder, name).c_str(), nullptr, shown.attr); error != 0) { return error; }
+    const mode_t kind = mode_t(shown.attr.mode);
+    if (!S_ISREG(kind) && !S_ISDIR(kind)) { return -EACCES; } // Not from us.
 
     const auto [place, isNew] = m_names.try_emplace({ folder->number, name }, m_lastNumber + 1);
     if (isNew)
@@ -311,11 +324,9 @@ int FolderServer::enter(const NodePtr& folder, const char* name, void* entry, No
     }
     const NodePtr& node = m_nodes.at(place->second);
     ++node->lookups;
-    auto& shown = *static_cast<fuse_entry_out*>(entry);
     shown.nodeid = node->number;
     shown.entry_valid = KeepSeconds;
     shown.attr_valid = KeepSeconds;
-    shown.attr = attributesOf(now);
     if (found) { *found = node; }
     return 0;
 }
@@ -411,12 +422,9 @@ int FolderServer::getAttributes(const Request& request, Answer& answer)
 {
     const NodePtr node = find(request.head.nodeid);
     if (!node || (node->isGone && !node->file)) { return -ESTALE; } // Something else may have got its name.
-    struct stat now {};
-    if ((node->file ? ::fstat(node->file->number(), &now) : ::fstatat(m_folder, pathOf(*node).c_str(), &now, AT_SYMLINK_NOFOLLOW)) != 0) { return -errno; }
     auto& shown = answer.say<fuse_attr_out>();
     shown.attr_valid = KeepSeconds;
-    shown.attr = attributesOf(now);
-    return 0;
+    return look(pathOf(*node).c_str(), node->file.get(), shown.attr);
 }
 
 int FolderServer::setAttributes(const Request& request, Answer& answer)
@@ -455,12 +463,9 @@ int FolderServer::setAttributes(const Request& request, Answer& answer)
         if ((file ? ::futimens(file->number(), times) : ::utimensat(m_folder, path.c_str(), times, AT_SYMLINK_NOFOLLOW)) != 0) { return -errno; }
     }
     // Rights stay as they are, see FileRights. That is no error.
-    struct stat now {};
-    if ((file ? ::fstat(file->number(), &now) : ::fstatat(m_folder, path.c_str(), &now, AT_SYMLINK_NOFOLLOW)) != 0) { return -errno; }
     auto& shown = answer.say<fuse_attr_out>();
     shown.attr_valid = KeepSeconds;
-    shown.attr = attributesOf(now);
-    return 0;
+    return look(path.c_str(), file, shown.attr);
 }
 
 int FolderServer::room(Answer& answer) const

@@ -4,7 +4,8 @@
  *
  * THE ORDER THAT THE FORMAT RELIES ON (FileHeader): the header is written before anything else of the file, through the same handle, and
  * a sync of the file takes both to the disk. So what a program was told is on the disk can be read again. What it was not told can
- * have lost its first block in a power cut: such a file reads as zeros, as the same block of a plain file would.
+ * have lost its first block in a power cut. Such a file is shown as an empty one: the engine makes a new database of that, but would
+ * keep every new sign-in only in its memory if it found a file full of zeros.
  *
  * A file without contents has no header either. It gets one, with a new salt, with the first bytes.
  */
@@ -17,7 +18,7 @@
 #include <optional>
 #include <vector>
 
-#include <sys/types.h>
+#include <sys/stat.h>
 
 namespace hub
 {
@@ -50,17 +51,20 @@ public:
     int setLength(std::uint64_t length);
 
     int number() const { return m_number; }
+    /** Of the contents. */
+    std::int64_t length() const;
+    /** The same without opening it for more. `now` is what the system says about it. */
+    static std::uint64_t lengthOf(int folder, const char* path, const struct stat& now);
 
 private:
     explicit StoredFile(int number, const MasterKeys& keys) : m_number(number), m_keys(keys) {}
 
-    std::int64_t storedLength() const;
-    int makeOurs(std::uint64_t length);
+    int makeOurs();
     int closeEnd(std::uint64_t length);
 
     const int m_number;
     const MasterKeys& m_keys;
-    /** Not set: there is no header, and whatever may lie there is as good as zeros. */
+    /** Not set: there is no header, and whatever may lie there can't be read any more. */
     std::optional<FileCipher> m_cipher;
 };
 

@@ -13,6 +13,7 @@
 #include <QFile>
 #include <QFileInfo>
 
+#include <algorithm>
 #include <cerrno>
 #include <csignal>
 #include <cstring>
@@ -122,6 +123,7 @@ VaultMount::Result VaultMount::foreseen()
 {
     if (helperProgram().isEmpty()) { return { Problem::NoHelper, {} }; }
     if (::access("/dev/fuse", R_OK | W_OK) != 0) { return { Problem::NoFuse, {} }; }
+    if (std::ranges::none_of(mount::Fusermounts, [](const char* place) { return ::access(place, X_OK) == 0; })) { return { Problem::NoFusermount, {} }; }
     // Then no program gets more rights than we have, fusermount3 included. Some containers and sandboxes set it.
     if (::prctl(PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0) == 1 && ::geteuid() != 0) { return { Problem::Refused, u"no new privileges"_s }; }
     return {};
@@ -130,6 +132,7 @@ VaultMount::Result VaultMount::foreseen()
 VaultMount::Result VaultMount::start(const QString& vault, const MasterKeys& keys)
 {
     end();
+    if (!waitForEnd(AnswerMs)) { return { Problem::InUse, {} }; }
     const QString program = helperProgram();
     if (program.isEmpty()) { return { Problem::NoHelper, {} }; }
     const QString folder = vault + "/profiles"_L1;
@@ -189,7 +192,7 @@ bool VaultMount::waitForEnd(int timeoutMs)
     constexpr int StepMs = 2;
     for (int waited = 0; m_helper > 0; waited += StepMs)
     {
-        const pid_t ended = ::waitpid(m_helper, nullptr, WNOHANG);
+        const pid_t ended = ::waitpid(pid_t(m_helper), nullptr, WNOHANG);
         if (ended == m_helper || (ended < 0 && errno == ECHILD)) { m_helper = 0; }
         else if (waited >= timeoutMs) { return false; }
         else { ::usleep(StepMs * 1000); }

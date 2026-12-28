@@ -4,6 +4,8 @@
  */
 #include "vault/helper/Fusermount.h"
 
+#include "vault/MountTalk.h"
+
 #include <cerrno>
 #include <cstring>
 #include <iterator>
@@ -21,10 +23,9 @@ namespace hub::fusermount
 namespace
 {
 
-/** Only where a system puts it. PATH belongs to whoever has set it. */
 const char* program()
 {
-    for (const char* const place : { "/usr/bin/fusermount3", "/bin/fusermount3", "/run/wrappers/bin/fusermount3" }) // The last one: NixOS.
+    for (const char* const place : mount::Fusermounts)
     {
         if (::access(place, X_OK) == 0) { return place; }
     }

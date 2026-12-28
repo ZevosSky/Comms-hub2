@@ -185,6 +185,7 @@ TakeOver::Result TakeOver::take(const QString& name)
     // The files are closed, so all of it has gone through the helper. Now it goes to the disk, all at once.
     const Handle stored(m_stored, O_RDONLY | O_DIRECTORY);
     if (!stored || ::syncfs(stored.number()) != 0) { fail(m_stored, errno); return giveUp(); }
+    if (!m_goOn()) { return giveUp(); }                     // That can have taken a while.
     if (!isReached(Step::Compared)) { return { Outcome::Stopped, 0, {} }; }
 
     // Without cookies nobody has signed in there. That would be a bad exchange for a profile where somebody has.

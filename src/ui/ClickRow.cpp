@@ -78,6 +78,7 @@ bool ClickRow::eventFilter(QObject* watched, QEvent* event)
     case QEvent::MouseButtonRelease:
         if (!watched->isWidgetType() || static_cast<QMouseEvent*>(event)->button() != Qt::LeftButton) { break; }
         if (m_since.isValid()) { m_since.start(); }
+        m_isDown = false;
         return std::exchange(m_isDropping, false);
     case QEvent::KeyPress:
         m_count = 1;                                        // What it presses is not part of any row.
@@ -95,13 +96,14 @@ bool ClickRow::pressed(QWidget& receiver, const QMouseEvent& event)
         m_isDropping = false;
         return false;
     }
-    if (m_since.isValid() && event.timestamp() == m_time)
+    if (m_since.isValid() && m_isDown && event.timestamp() == m_time)
     {
-        // The same press once more. Either the first receiver had no use for it and its parent gets it, or it has closed a menu
+        // The same press once more, and not the next one of a worn button that bounces: some clocks take steps of 16 ms. Either the first receiver had no use for it and its parent gets it, or it has closed a menu
         // by hitting something else, and that gets it now.
         if (!m_receiver || (&receiver != m_receiver && !receiver.isAncestorOf(m_receiver))) { begin(receiver, event); }
         return false;
     }
+    m_isDown = true;
     const QStyleHints& hints = *QGuiApplication::styleHints();
     const QPoint place = event.globalPosition().toPoint();
     const QPoint way = place - m_place;

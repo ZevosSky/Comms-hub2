@@ -46,6 +46,7 @@ private:
     QPoint m_place;                                         ///< Of the last press.
     quint64 m_time = 0;                                     ///< Of the last press, by the clock of the desktop.
     QElapsedTimer m_since;                                  ///< The last press or release, by ours. Invalid: there is no row.
+    bool m_isDown = false;                                  ///< Its release has not come yet.
     int m_count = 0;
     bool m_isDropping = false;
 };

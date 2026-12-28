@@ -1034,6 +1034,11 @@ private slots:
         QVERIFY(!below->isDown());
         hand.click(1000);
         QCOMPARE(take(), QStringLiteral("below"));
+        above->show();
+        hand.click(1000);
+        hand.click(0);                                      // Within one step of the clock.
+        hand.click(0);
+        QCOMPARE(take(), QStringLiteral("above"));
 
         above->show();
         hand.click(1000);

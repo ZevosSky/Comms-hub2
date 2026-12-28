@@ -227,7 +227,7 @@ void HubApp::start()
 
     if (m_options.standardProfile) { QTimer::singleShot(m_options.firstUpdateCheckMs, m_updates.get(), &UpdateChecker::check); }
     // The open app's page exists before the window does, see applyWindowMode().
-    m_manager->sync(m_config->config());
+    m_manager->syncAtStart(m_config->config());
     applyWindowMode(m_startHidden);
     if (m_tray)
     {

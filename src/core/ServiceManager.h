@@ -53,6 +53,8 @@ public:
 
     /** Applies the config: creates, reloads, releases and reschedules as needed. Idempotent. */
     void sync(const HubConfig& config);
+    /** The first one: the open app has the computer to itself until it has loaded, then the others follow one after another. */
+    void syncAtStart(const HubConfig& config);
 
     WebView* activeView() const;                   ///< Null while the selected app shows an error. See view().
     WebView* view(const QString& id) const;        ///< Null when asleep or not loaded.
@@ -107,6 +109,8 @@ signals:
     void profileIdle(const QString& id);
 
 private:
+    void apply(const HubConfig& config);
+
     struct Entry;
     std::map<QString, std::unique_ptr<Entry>> m_entries;
     struct Private;

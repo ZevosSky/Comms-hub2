@@ -59,6 +59,9 @@ constexpr qint64 AnswerBackstopMs = 2'000;
 constexpr int HangMs = 2'000;
 
 constexpr qint64 DefaultIdleMs = 10 * 60'000;
+/** At the start: how long the others wait for the open app at most, and how far apart they follow. */
+constexpr qint64 StartWaitMs = 3'000;
+constexpr qint64 StartStepMs = 200;
 constexpr int NestedLoopRecheckMs = 250;
 constexpr int MaxCaptures = 1'000;
 
@@ -80,6 +83,7 @@ struct ServiceManager::Entry
 
     // Outstanding calls, made by settle().
     bool createDue = false;
+    qint64 createAt = 0;              ///< Not before this, unless the app is open. Only the start sets it.
     bool zoomDue = false;
     bool askDue = false;
     bool checkDue = false;            ///< Before a reload: whether the page still answers.
@@ -380,6 +384,16 @@ struct ServiceManager::Private
         entry.createDue = true;
     }
 
+    /** Whoever still waits for the open app now waits only for its turn. */
+    void endWait()
+    {
+        const qint64 now = clock();
+        const auto waits = [now](const Entry& entry) { return entry.createDue && entry.createAt > now; };
+        qint64 first = std::numeric_limits<qint64>::max();
+        for (const auto& item : q->m_entries) { if (waits(*item.second)) { first = std::min(first, item.second->createAt); } }
+        for (const auto& item : q->m_entries) { if (waits(*item.second)) { item.second->createAt -= first - now; } }
+    }
+
     /** A page that hangs keeps the reload from getting anywhere, so the app gets another one. */
     void checked(Entry& entry, const GuestState& guest, qint64 waited)
     {
@@ -603,6 +617,7 @@ struct ServiceManager::Private
             if (loading) { return; }
             current.zoomDue = true;
             if (current.blank) { endBlank(current); }
+            if (isActive(current)) { endWait(); }
         });
         listen(entry, &WebView::urlChanged, [this](Entry& current, const QUrl& address) { addressChanged(current, address); });
         listen(entry, &WebView::historyChanged, [](Entry&) {});
@@ -674,7 +689,7 @@ struct ServiceManager::Private
 
     bool act(Entry& entry)
     {
-        if (entry.createDue)
+        if (entry.createDue && (isActive(entry) || entry.createAt <= clock()))
         {
             entry.createDue = false;
             create(entry);
@@ -830,6 +845,7 @@ struct ServiceManager::Private
         for (const auto& item : q->m_entries)
         {
             const Entry& entry = *item.second;
+            if (entry.createDue) { consider(entry.createAt); }
             consider(entry.sleepAt);
             consider(entry.retryAt);
             consider(entry.answerBy);
@@ -890,6 +906,28 @@ ServiceManager::~ServiceManager()
 }
 
 void ServiceManager::sync(const HubConfig& config)
+{
+    apply(config);
+    d->settle();
+}
+
+void ServiceManager::syncAtStart(const HubConfig& config)
+{
+    apply(config);
+    // Without a page to wait for they only wait for one another.
+    const Entry* const open = d->find(d->activeId);
+    qint64 turn = d->clock() + (open && open->createDue ? StartWaitMs : 0);
+    for (const Service& service : config.services)
+    {
+        Entry* const entry = d->find(service.id);
+        if (!entry || entry == open || !entry->createDue) { continue; }
+        entry->createAt = turn;
+        turn += StartStepMs;
+    }
+    d->settle();
+}
+
+void ServiceManager::apply(const HubConfig& config)
 {
     std::map<QString, const Service*> wanted;
     for (const Service& service : config.services)
@@ -952,7 +990,6 @@ void ServiceManager::sync(const HubConfig& config)
         if (connected && entry.failure == Entry::Failure::None) { d->ensure(entry); }
         d->schedule(entry);
     }
-    d->settle();
 }
 
 WebView* ServiceManager::activeView() const

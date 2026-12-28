@@ -300,6 +300,7 @@ What it cannot do: protect you from a service itself, or from another program th
 ## Memory
 
 - An app costs nothing until you open it. Then it has a page process of its own.
+- At the start the app you had open loads first. Those that stay awake follow when it is there, or after three seconds.
 - With "Put idle apps to sleep" on, an app you have not looked at for a while is put to sleep: page, process and profile
   are gone, and it loads again when you open it. It stays awake while it plays sound, is in a call or shows a stream, has a
   pop-out or a download, holds an unsent message, objects to being closed, or is set to "Stay awake for alerts".

@@ -147,6 +147,7 @@ class LifecycleTest : public QObject
     Q_OBJECT
 
 private slots:
+    void theOpenAppStartsFirst();
     void sameSiteAppsHaveTheirOwnViews();
     void duplicateAndEmptyIdsAreIgnored();
     void idleAppSleepsOnTimeAndWakesWhereItWas();
@@ -244,6 +245,83 @@ private slots:
 };
 
 // ---- Idle sleep -----------------------------------------------------------------------------------------------
+
+void LifecycleTest::theOpenAppStartsFirst()
+{
+    // In the order of the list, which is not that of the names.
+    const auto started = [](const QString& open)
+    {
+        auto h = std::make_unique<Harness>(QList<Service>());
+        for (const QString& id : { u"e"_s, u"b"_s, u"c"_s, u"d"_s, u"a"_s })
+        {
+            h->config.services.append(makeService(id));
+            h->config.services.last().keepAlive = true;
+        }
+        h->config.settings.activeServiceId = open;
+        h->manager->syncAtStart(h->config);
+        Harness::pump();
+        return h;
+    };
+    {
+        const auto h = started(u"c"_s);
+        QCOMPARE(h->created, QStringList { u"c"_s });
+        QCOMPARE(h->status(u"e"_s), ServiceStatus::Loading); // It is on its way as far as anybody can tell.
+        h->sync();                                          // A window that is placed saves the config. That changes nothing.
+        h->advance(Second);
+        h->sync();
+        QCOMPARE(h->created, QStringList { u"c"_s });
+        h->view(u"c"_s)->reportCommit(Home);
+        Harness::pump();
+        QCOMPARE(h->created, (QStringList { u"c"_s, u"e"_s }));
+        h->advance(199);
+        QCOMPARE(h->created.size(), 2);
+        h->advance(1);
+        QCOMPARE(h->created, (QStringList { u"c"_s, u"e"_s, u"b"_s }));
+        h->select(u"a"_s);                                  // One that is asked for does not wait.
+        QCOMPARE(h->created.last(), u"a"_s);
+        h->advance(200);
+        QCOMPARE(h->created, (QStringList { u"c"_s, u"e"_s, u"b"_s, u"a"_s, u"d"_s }));
+        h->advance(Minute);
+        QCOMPARE(h->created.size(), 5);
+        QCOMPARE(h->views.live, 5);
+    }
+    {
+        // The open app never finishes loading.
+        const auto h = started(u"e"_s);
+        h->advance(2999);
+        QCOMPARE(h->created.size(), 1);
+        h->sync();
+        h->advance(1);
+        QCOMPARE(h->created, (QStringList { u"e"_s, u"b"_s }));
+        h->config.services.removeAt(2);                     // c goes before its turn, and d is switched off and on.
+        h->config.services[2].enabled = false;
+        h->sync();
+        h->config.services[2].enabled = true;
+        h->sync();
+        h->advance(400);
+        QCOMPARE(h->created, (QStringList { u"e"_s, u"b"_s, u"d"_s }));
+        h->advance(200);
+        QCOMPARE(h->created, (QStringList { u"e"_s, u"b"_s, u"d"_s, u"a"_s }));
+        QCOMPARE(h->views.live, 4);
+    }
+    {
+        // Nothing is open, so nothing is waited for.
+        const auto h = started({});
+        QCOMPARE(h->created, QStringList { u"e"_s });
+        h->advance(200);
+        QCOMPARE(h->created, (QStringList { u"e"_s, u"b"_s }));
+    }
+    {
+        // Nor for one that cannot be loaded.
+        Harness h({});
+        h.config.services = { makeService(u"a"_s, QUrl(u"file:///etc/passwd"_s)), makeService(u"b"_s) };
+        h.config.services.last().keepAlive = true;
+        h.config.settings.activeServiceId = u"a"_s;
+        h.manager->syncAtStart(h.config);
+        Harness::pump();
+        QCOMPARE(h.created, QStringList { u"b"_s });
+    }
+}
 
 void LifecycleTest::sameSiteAppsHaveTheirOwnViews()
 {

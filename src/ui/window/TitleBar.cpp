@@ -14,6 +14,13 @@
 namespace hub
 {
 
+namespace
+{
+constexpr int HomeSign = 2;                                 // Places in the row of signs.
+constexpr int FindSign = 4;
+constexpr int MessageRoom = 260;                            // Beside less than this no sign stays that need not.
+}
+
 /** Minimise, maximise or restore, close. Not a Tab stop, as in every window: the keyboard has the system's own keys. */
 class TitleBar::Caption : public ShellButton
 {
@@ -106,6 +113,7 @@ TitleBar::TitleBar(const TitleBarLook& look, QWidget* parent) : TitleBarView(par
     says(m_close, TitleCommand::Close);
     connect(m_message, &MessageStrip::accepted, this, &TitleBar::messageAccepted);
     connect(m_message, &MessageStrip::dismissed, this, &TitleBar::messageDismissed);
+    connect(m_message, &MessageStrip::emptied, this, &TitleBar::place);
     apply({});
 }
 
@@ -128,9 +136,8 @@ void TitleBar::apply(const TitleBarState& state)
     m_state = state;
     m_signs.at(0)->setUseful(state.canGoBack);              // At the first page the next Enter must not go forward again.
     m_signs.at(1)->setUseful(state.canGoForward);
-    m_signs.at(4)->setUseful(state.canFind);
-    m_signs.at(4)->setChosen(state.findOpen);
-    for (SignButton* button : std::as_const(m_signs)) { button->setVisible(state.hasApp); }
+    m_signs.at(FindSign)->setUseful(state.canFind);
+    m_signs.at(FindSign)->setChosen(state.findOpen);
     m_name->setColour(state.windowActive ? &Colours::ink : &Colours::quiet);
     const int quick = theme::current().motion().quick;
     if (state.showName)
@@ -151,6 +158,12 @@ void TitleBar::apply(const TitleBarState& state)
     update();
 }
 
+void TitleBar::showMessage(const std::optional<Message>& message)
+{
+    m_message->setMessage(message);
+    place();
+}
+
 void TitleBar::setTextStart(int x)
 {
     if (m_textStart == x) { return; }
@@ -161,6 +174,20 @@ void TitleBar::setTextStart(int x)
 void TitleBar::resizeEvent(QResizeEvent*)
 {
     place();
+}
+
+bool TitleBar::isNeeded(const SignButton* sign) const
+{
+    return (sign != m_signs.at(HomeSign) && sign != m_signs.at(FindSign)) || sign->hasFocus();
+}
+
+int TitleBar::nameStart(bool all) const
+{
+    int x = m_state.ownFrame ? theme::current().measure(theme::measures().rail) : 0;
+    if (!m_state.hasApp) { return x + m_look.alone; }
+    x += m_look.signs + m_look.name - m_look.signGap;
+    for (const SignButton* sign : std::as_const(m_signs)) { if (all || isNeeded(sign)) { x += sign->sizeHint().width() + m_look.signGap; } }
+    return x;
 }
 
 void TitleBar::place()
@@ -176,30 +203,34 @@ void TitleBar::place()
             button->setGeometry(right, 0, 46, height());
         }
     }
+    // In a narrow window a message comes first, as in the dock: the button does without its word, two signs that have keys as
+    // well go, and then the name.
+    const int least = m_message->leastWidth();
+    m_dock->setSignOnly(least > 0 && right - 2 * m_look.dock - m_dock->widthWithWord() - nameStart(true) < least);
     const QSize dock = m_dock->sizeHint();
     m_dock->setGeometry(right - m_look.dock - dock.width(), middle - dock.height() / 2, dock.width(), dock.height());
     const int last = m_dock->x() - m_look.dock;
-    int x = m_state.ownFrame ? theme.measure(theme.measures().rail) : 0;
-    if (m_state.hasApp)
+    const bool all = least == 0 || last - nameStart(true) >= std::min(least, theme.measure(MessageRoom));
+    int x = m_look.signs + (m_state.ownFrame ? theme.measure(theme.measures().rail) : 0);
+    for (SignButton* button : std::as_const(m_signs))
     {
-        x += m_look.signs;
-        for (SignButton* button : std::as_const(m_signs))
-        {
-            const QSize size = button->sizeHint();
-            button->setGeometry(x, middle - size.height() / 2, size.width(), size.height());
-            x += size.width() + m_look.signGap;
-        }
-        x += m_look.name - m_look.signGap;
+        const bool stays = m_state.hasApp && (all || isNeeded(button));
+        button->setVisible(stays);
+        if (!stays) { continue; }
+        const QSize size = button->sizeHint();
+        button->setGeometry(x, middle - size.height() / 2, size.width(), size.height());
+        x += size.width() + m_look.signGap;
     }
-    else { x += m_look.alone; }
+    x = nameStart(all);
     if (!m_name->isHidden())
     {
         const QSize name = m_name->sizeHint();
-        const int wide = std::clamp(std::min(width() * 26 / 100 - 24, last - x), 0, name.width());
+        int wide = std::clamp(std::min(width() * 26 / 100 - 24, last - x), 0, name.width());
+        if (least > 0 && last - x - wide - m_look.message < least) { wide = 0; }
         m_name->setGeometry(x, middle - name.height() / 2, wide, name.height());
-        x += wide - 1 + m_look.message;                     // A label is one pixel wider than its text.
+        if (wide > 0) { x += wide - 1 + m_look.message; }   // A label is one pixel wider than its text.
     }
-    x = std::max(x, m_textStart);
+    x = std::max(x, std::min(m_textStart, last - least));
     m_message->setGeometry(x, 0, std::max(0, last - x), height());
 }
 

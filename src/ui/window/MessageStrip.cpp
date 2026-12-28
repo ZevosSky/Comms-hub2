@@ -18,6 +18,11 @@
 namespace hub
 {
 
+namespace
+{
+constexpr int LeastText = 260;                              // Two lines of this hold most messages.
+}
+
 MessageStrip::MessageStrip(QWidget* parent)
     : QWidget(parent), m_action(new TextButton({}, ButtonLook::Command, this)),
       m_dismiss(new SignButton(Glyph::Close, QStringLiteral("Dismiss message"), QStringLiteral("Dismiss"), this, { 28, 28 }, 14)),
@@ -36,7 +41,7 @@ void MessageStrip::setMessage(const std::optional<Message>& message)
 {
     if (m_message == message) { return; }
     const Motion& motion = theme::current().motion();
-    if (!message && isVisible()) { m_last = grab(); }
+    if (!message && isVisible() && !size().isEmpty()) { m_last = grab(); }
     m_message = message;
     for (const QWidget* button : { static_cast<QWidget*>(m_action), static_cast<QWidget*>(m_dismiss) }) { ClickRow::renewed(*button); } // The second click of a double click must not answer the next one.
     const bool offers = message && !message->action.isEmpty();
@@ -46,11 +51,21 @@ void MessageStrip::setMessage(const std::optional<Message>& message)
     if (message)
     {
         m_last = {};
+        const int whole = int(std::ceil(textblock::width(message->text, face()))) + 1;
+        m_least = markWidth() + std::min(whole, theme::current().measure(LeastText)) + buttonsWidth();
         place();
         m_shown->jump(0);
         m_shown->go(1, motion.move, QEasingCurve::Linear);
     }
-    else { m_shown->go(0, motion.quick, QEasingCurve::Linear, [this] { m_last = {}; }); }
+    else
+    {
+        m_shown->go(0, motion.quick, QEasingCurve::Linear, [this]
+        {
+            m_last = {};
+            m_least = 0;
+            emit emptied();
+        });
+    }
     update();
 }
 
@@ -74,10 +89,14 @@ QFont MessageStrip::face() const
     return theme::current().font(Text::Body, isFailure() && !theme::current().marksFailures());
 }
 
+int MessageStrip::buttonsWidth() const
+{
+    return (m_action->isHidden() ? 0 : m_action->sizeHint().width() + 8) + (m_dismiss->isHidden() ? 0 : m_dismiss->sizeHint().width() + 8);
+}
+
 QRect MessageStrip::textRect() const
 {
-    const int buttons = (m_action->isHidden() ? 0 : m_action->sizeHint().width() + 8) + (m_dismiss->isHidden() ? 0 : m_dismiss->sizeHint().width() + 8);
-    const QRect all = contentsRect().adjusted(markWidth(), 0, -buttons, 0);
+    const QRect all = contentsRect().adjusted(markWidth(), 0, -buttonsWidth(), 0);
     return { all.topLeft(), QSize(std::max(0, all.width()), all.height()) };
 }
 

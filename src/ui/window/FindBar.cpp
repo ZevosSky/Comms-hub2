@@ -16,6 +16,7 @@ namespace hub
 namespace
 {
 constexpr int SearchDelayMs = 180;
+constexpr int LeastField = 120;
 }
 
 FindBar::FindBar(const FindBarLook& look, QWidget* parent) : FindBarView(parent)
@@ -23,7 +24,7 @@ FindBar::FindBar(const FindBarLook& look, QWidget* parent) : FindBarView(parent)
     m_input = new Input(this, look.field, look.ringInside);
     m_input->setMaxLength(500);
     m_input->setMaximumWidth(theme::current().measure(280) + 2 * Input::Ring);
-    m_input->setMinimumWidth(120);
+    m_input->setMinimumWidth(LeastField);
     m_input->installEventFilter(this);
     m_count = new Label(Text::Body, &Colours::quiet, this, false, Label::Fit::Cut);
     m_count->setMinimumWidth(theme::current().measure(look.count));
@@ -105,6 +106,23 @@ void FindBar::setResult(int active, int total)
     if (none && (m_previous->hasFocus() || m_next->hasFocus())) { m_input->setFocus(Qt::OtherFocusReason); } // They go off now.
     for (SignButton* step : { m_previous, m_next }) { step->setEnabled(!m_input->text().isEmpty() && !none); }
     if (none) { theme::announce(m_count, m_count->text(), false); }
+}
+
+void FindBar::resizeEvent(QResizeEvent*)
+{
+    // Beside the open panel of a small window with large text there is not even room for a short word. What the keyboard does as
+    // well goes, before anything lies on something else: first the count, then the two steps.
+    int needed = layout()->contentsMargins().left() + layout()->contentsMargins().right() + LeastField;
+    for (int i = 0; i < layout()->count(); ++i)
+    {
+        QLayoutItem* const item = layout()->itemAt(i);
+        const QWidget* const widget = item->widget();       // Also a hidden one, whose item takes no room.
+        if (widget != m_input && widget != m_count) { needed += widget ? widget->sizeHint().width() : item->sizeHint().width(); }
+    }
+    m_count->setVisible(width() >= needed + m_count->minimumWidth());
+    const bool steps = width() >= needed;
+    if (!steps && (m_previous->hasFocus() || m_next->hasFocus())) { m_input->setFocus(Qt::OtherFocusReason); }
+    for (SignButton* step : { m_previous, m_next }) { step->setVisible(steps); }
 }
 
 void FindBar::paintEvent(QPaintEvent*)

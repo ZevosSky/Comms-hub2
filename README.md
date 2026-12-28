@@ -266,13 +266,19 @@ comms-hub [--hidden] [--profile-dir <path>] [--self-test] [--version] [--help]
   have removed since stay removed, what you blocked stays blocked, and what you had allowed is asked again.
   `hub-config.v2.json` (or a higher number) is what a newer Comms Hub had written before an older one wrote over it.
 - `icons`: pictures you chose for apps.
-- `vault` (Linux): one browser profile per app, with its cookies and cache, encrypted. While Comms Hub runs, its helper
-  `comms-hub-vault` shows them as a folder below `$XDG_RUNTIME_DIR` to Comms Hub alone. The key is in the keyring of your desktop
-  or, where none keeps it, in a file in `~/.local/state/comms-hub-native` (or under `$XDG_STATE_HOME`). For a copy you need both.
-- `profiles`: the same in the clear, on Windows and on a Linux that has no `fuse3` or does not let a program mount a folder, as in
-  most containers. **Whoever can read this folder can use your accounts.** On Linux only your user can open it. As soon as the
-  system can do it, the next start encrypts what lies here, one app after the other, and each app waits for that. An older
-  Comms Hub does not know `vault` and asks you to sign in again.
+- `vault`: one browser profile per app, with its cookies and cache, encrypted. An older Comms Hub does not know this folder and
+  asks you to sign in again.
+  - Linux: while Comms Hub runs, its helper `comms-hub-vault` shows them as a folder below `$XDG_RUNTIME_DIR` to Comms Hub alone.
+    The key is in the keyring of your desktop or, where none keeps it, in a file in `~/.local/state/comms-hub-native` (or under
+    `$XDG_STATE_HOME`). For a copy you need both.
+  - Windows: a profile is here while its app sleeps, as one file. The key is in `vault.json`, encrypted by Windows for your user
+    on this PC. A copy opens nowhere else, and neither does the folder itself once Windows has lost what it encrypts with, as can
+    happen when an administrator gives you a new password. Comms Hub then says so. Without the folder it starts, and you sign in
+    to your apps again.
+- `profiles`: the same in the clear. **Whoever can read this folder can use your accounts.** On Windows it has the profiles of the
+  apps that are awake. On Linux it is used only where there is no `fuse3` or a program may not mount a folder, as in most
+  containers, and only your user can open it. As soon as the system can do it, the next start encrypts what lies here, one app
+  after the other, and each app waits for that.
 
 "Remove app" can delete that app's profile as well. The built-in apps have "Sign out and clear data" instead: they stay,
 but their data goes. Gmail, Calendar and Tasks share one sign-in and are signed out together. If Comms Hub ends before the
@@ -285,10 +291,15 @@ The pages are treated as untrusted, even the ones you signed in to.
 
 - **Separate profiles.** Each app has its own cookies, storage and cache, also when two apps use the same site. The one
   exception is Google: the built-in Gmail, Calendar and Tasks share one, so that you sign in once.
-- **Encrypted on the disk, on Linux.** Whoever gets hold of your disk or of a backup finds no sign-ins without the key, and a
-  program that collects known folders gets nothing it can use. It is no help against a program that runs as you and is made to
-  go after Comms Hub: that one can ask for the key as well. Names of files, their sizes and the addresses in some of the names
-  stay readable. What had been in the clear before can still be in free parts of the disk.
+- **Encrypted on the disk.** Whoever gets hold of your disk or of a backup finds no sign-ins without the key, and a program that
+  collects known folders gets nothing it can use. It is no help against a program that runs as you and is made to go after Comms
+  Hub: that one can ask for the key as well. What had been in the clear before can still be in free parts of the disk. On Linux
+  the names of files, their sizes and the addresses in some of the names stay readable.
+- **On Windows only while an app sleeps.** Edge has to find its files as it writes them, so a profile is encrypted once its app
+  has slept for ten minutes, and when you quit Comms Hub. While an app is awake, after a crash, and when the PC is shut down with
+  Comms Hub open, what its pages store can be read until Comms Hub has run again. The cookies are encrypted by Edge all the time.
+  The cache of compiled scripts stays readable, with the addresses they came from. Turn on Windows' own device encryption against
+  a stolen PC.
 - **No way into the app.** Pages get no bridge to the program. One small script (`resources/guest.js`) watches for
   unsent text, running calls and streams you watch. The program asks it and treats the answer as a hint that can keep
   the app from sleeping, or bring up a question before you close it, nothing more: no page can keep itself open. It also
@@ -434,7 +445,7 @@ not say what it does runs at full speed.
 | `src/platform/dock/layer` | The module for the dock on Wayland, with the protocols it speaks |
 | `src/engine` | The interface to a browser engine, and its versions for WebView2 and Qt WebEngine |
 | `src/ui` | What is shown (the models), how it looks (`Theme`, `themes`), and the widgets by place |
-| `src/vault` | The key for encrypted profiles and the places where it is kept. For Linux also the encryption, the helper that shows the encrypted folder, and the move of older profiles into it. For Windows the encrypted file that a profile is while its app sleeps, which the program does not use yet |
+| `src/vault` | The key for encrypted profiles and the places where it is kept. For Linux also the encryption, the helper that shows the encrypted folder, and the move of older profiles into it. For Windows the encrypted file that a profile is while its app sleeps |
 | `src/app` | The program: connects the three, and the desktop (tray, notifications, login item, updates) |
 | `tests` | Qt Test programs; `wayland` holds a small desktop for the dock, `windows` a test on a real one, `lab` questions to the real Edge and to Windows |
 

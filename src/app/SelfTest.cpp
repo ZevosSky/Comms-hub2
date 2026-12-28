@@ -10,6 +10,9 @@
  *
  * A sign-in counts as kept only when the cookies come with the page's very first request. A server that misses them there
  * answers with its sign-in page, even if the engine finds them a moment later.
+ *
+ * On Windows a profile is encrypted once its app has slept for a while, which is short for the last checks. To end the program by force while
+ * it does that, this one starts itself once more: see workAndEnd().
  */
 #include "app/SelfTest.h"
 
@@ -22,6 +25,7 @@
 
 #include <QApplication>
 #include <QDir>
+#include <QDirIterator>
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFile>
@@ -30,6 +34,7 @@
 #include <QLineEdit>
 #include <QLoggingCategory>
 #include <QMouseEvent>
+#include <QProcess>
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QSslCertificate>
@@ -43,6 +48,8 @@
 #include <QUrlQuery>
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
@@ -81,6 +88,11 @@ constexpr int SharedWakings = 2;
 constexpr int Restarts = 3;
 constexpr int BackMs = 3000;       ///< For session cookies that Edge drops while a page is open. The program notices, but a second later.
 constexpr int CopyMs = 500;        ///< For Edge to hand out the cookies of a profile.
+constexpr int PutAwayMs = 500;     ///< Until an app that sleeps is encrypted, and really ten minutes.
+[[maybe_unused]] constexpr std::chrono::seconds EncryptAll(20);
+constexpr int EndedInTheMiddle = 77;
+constexpr qint64 MostPeeked = 64 * 1024 * 1024;
+constexpr char WorkVariable[] = "COMMSHUB_SELF_TEST_WORK"; ///< See workAndEnd().
 constexpr int MaxRequestBytes = 32 * 1024;
 constexpr int MaxSockets = 64;
 #ifdef Q_OS_WIN
@@ -91,6 +103,26 @@ constexpr bool OnWindows = false;
 constexpr int Rebuildings = OnWindows ? 6 : 1; ///< With a pop-out open. Edge once dropped the session cookies in one of two.
 
 constexpr char DownloadBytes[] = "Comms Hub self-test download\n";
+
+/** What is in a file, or nothing if the browser has it for itself alone. It can do with it whatever it wants meanwhile. */
+QByteArray peek(const QString& path)
+{
+#ifdef Q_OS_WIN
+    const QString whole = u"\\\\?\\"_s + QDir::toNativeSeparators(path);
+    const HANDLE file = CreateFileW(reinterpret_cast<const wchar_t*>(whole.utf16()), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                    nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) { return {}; }
+    LARGE_INTEGER size {};
+    DWORD got = 0;
+    QByteArray bytes(GetFileSizeEx(file, &size) ? qsizetype(std::min<LONGLONG>(size.QuadPart, MostPeeked)) : 0, Qt::Uninitialized);
+    if (!ReadFile(file, bytes.data(), DWORD(bytes.size()), &got, nullptr)) { got = 0; }
+    CloseHandle(file);
+    return bytes.first(got);
+#else
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? file.read(MostPeeked) : QByteArray();
+#endif
+}
 
 /** Asks for commands until the server goes away. `app` tells the two apps apart; everything else about them is equal. */
 constexpr char PageHtml[] = R"html(<!doctype html>
@@ -103,6 +135,24 @@ constexpr char PageHtml[] = R"html(<!doctype html>
 const app = new URLSearchParams(location.search).get("app");
 const editor = document.getElementById("editor");
 const allowed = Notification.permission; // As pages read it: once, while they load.
+const database = () => new Promise((done, failed) => {
+    const opening = indexedDB.open("hub", 1);
+    opening.onupgradeneeded = () => opening.result.createObjectStore("kept");
+    opening.onsuccess = () => done(opening.result);
+    opening.onerror = () => failed(opening.error);
+});
+const kept = async () => {
+    const base = await database();
+    const row = await new Promise((done) => {
+        const asked = base.transaction("kept").objectStore("kept").get("value");
+        asked.onsuccess = () => done(asked.result);
+        asked.onerror = () => done("");
+    });
+    base.close();
+    const copy = await caches.match("/kept");
+    const worker = await navigator.serviceWorker.getRegistration();
+    return [row, copy ? await copy.text() : "", worker?.active ? "worker" : ""].join("|");
+};
 const report = (key, value) => fetch("/report?" + new URLSearchParams({ app, key, value }), { cache: "no-store" });
 const stored = () => localStorage.getItem("hub") ?? ""; // The server adds the cookies: it sees more of them than a page.
 // Another host, and so another site, as the one that signs somebody in often is.
@@ -127,6 +177,20 @@ const commands = {
         localStorage.setItem("hub", value);
         report("signedIn", stored());
     },
+    store: async () => {
+        const base = await database();
+        await new Promise((done) => {
+            const change = base.transaction("kept", "readwrite");
+            change.objectStore("kept").put(stored(), "value");
+            change.oncomplete = done;
+        });
+        base.close();
+        await (await caches.open("hub")).put("/kept", new Response(stored()));
+        await navigator.serviceWorker.register("/worker.js");
+        await navigator.serviceWorker.ready;
+        report("kept", await kept());
+    },
+    kept: async () => { report("kept", await kept()); },
     signInBeside: async () => {
         await beside("/sign-in", {});
         beside("/report", { key: "beside" });
@@ -381,6 +445,7 @@ private:
             m_waiting.insert(app, &socket);
             deliver(app);
         }
+        else if (path == "/worker.js"_L1) { reply(socket, "text/javascript", "addEventListener('message', () => {});\n"); }
         else if (path == "/wait"_L1) { m_popups.insert(app, &socket); }
         else if (path == "/file"_L1)
         {
@@ -563,6 +628,11 @@ private:
     bool processesGone(const QSet<qint64>& processes);
     QList<qint64> processesOf(const QString& id, int timeoutMs = StepMs);
     void notePages();
+    QString erase(const QString& app);
+    QString endHub();
+    bool isEncrypted(const QString& app) const;
+    /** The files in which this word can be read, with one or two bytes for each letter. */
+    static QStringList filesWith(const QString& folder, const QString& word);
 
     QString readsPictures();
     QString startApp();
@@ -591,6 +661,9 @@ private:
     QString refusesCertificate();
     QString survivesFrames();
     QString erasesData();
+    QString keepsWhatIsStored();
+    QString forgetsWhatIsEncrypted();
+    QString endsInTheMiddle();
     QString countsNoClick();
     QString asksOnScreen();
     QString neverWaitsForBoxes();
@@ -610,6 +683,7 @@ private:
     const QString m_mail = u"gmail"_s;             ///< These two come with the program and share one profile.
     const QString m_calendar = u"calendar"_s;
     QElapsedTimer m_clock;
+    qint64 m_longestTurn = 0;            ///< Of the event loop, 20 ms of which are on purpose.
     QFile m_log;
     int m_failures = 0;
     std::unique_ptr<QTemporaryDir> m_folder;
@@ -623,6 +697,9 @@ private:
     VaultMount m_mount;
     MasterKeys m_keys;                   ///< Only for this test, and nowhere else.
     bool m_isInTheClear = false;
+#else
+    std::unique_ptr<ProfileVault> m_vault;
+    bool m_isHasty = false;              ///< Encrypts at once. From the next start of the program on.
 #endif
     std::unique_ptr<HubApp> m_hub;
     Engine* m_engine = nullptr;          ///< The app's own.
@@ -647,7 +724,9 @@ bool SelfTest::waitFor(const std::function<bool()>& done, int timeoutMs)
         // Never nested: this is the program's outermost loop, so deferred deletions run as they do in the app.
         QEventLoop loop;
         QTimer::singleShot(static_cast<int>(std::min<qint64>(left, 20)), &loop, &QEventLoop::quit);
+        const qint64 before = m_clock.elapsed();
         loop.exec();
+        m_longestTurn = std::max(m_longestTurn, m_clock.elapsed() - before);
     }
     return true;
 }
@@ -937,6 +1016,15 @@ QString SelfTest::profileRoot()
         m_isInTheClear = isFirst && !isOpen;
         if (!m_isInTheClear) { return isOpen ? m_mount.path() : QString(); }
     }
+#else
+    const bool isFirst = !m_vault && !m_isHasty;
+    m_vault = std::make_unique<ProfileVault>(data + u"/profiles"_s, VaultPlaces::standard(data), nullptr);
+    if (m_isHasty) { m_vault->tryWith({ .putAwayAfterMs = PutAwayMs, .settleAfterMs = 2 * PutAwayMs }); }
+    bool isOpen = false;
+    QObject::connect(m_vault.get(), &ProfileVault::opened, m_vault.get(), [&isOpen] { isOpen = true; });
+    m_vault->open();
+    if (!waitFor([&] { return isOpen; }) || m_vault->state().stage != VaultState::Stage::Ready) { return {}; }
+    if (isFirst) { print(m_vault->state().inClear == VaultState::InClear::WhileAwake ? u"      profiles: encrypted while their apps sleep"_s : u"      profiles: not encrypted"_s); }
 #endif
     return data + u"/profiles"_s;
 }
@@ -948,10 +1036,15 @@ QString SelfTest::openHub()
     const QString root = profileRoot();
     if (root.isEmpty()) { return u"the encrypted folder could not be opened"_s; }
     QString error;
-    std::unique_ptr<Engine> engine = Engine::create({ root }, &error);
+    HubOptions options;
+    EngineOptions wishes { root };
+#ifndef Q_OS_LINUX
+    options.vault = m_vault.get();
+    wishes.store = m_vault->store();
+#endif
+    std::unique_ptr<Engine> engine = Engine::create(wishes, &error);
     if (!engine) { return error; }
 
-    HubOptions options;
     options.dataFolder = data;
     options.downloadFolder = m_folder->filePath(u"downloads"_s);
     options.desktopIntegration = false;
@@ -1053,15 +1146,16 @@ QString SelfTest::survivesFrames()
     return {};
 }
 
+QString SelfTest::erase(const QString& app)
+{
+    const auto outcome = std::make_shared<std::optional<bool>>();
+    m_engine->deleteProfileData(app, [outcome](bool ok) { *outcome = ok; });
+    if (!waitFor([&]() { return outcome->has_value(); }, 2 * StepMs)) { return u"nobody said that it was done"_s; }
+    return **outcome ? QString() : u"it did not work"_s;
+}
+
 QString SelfTest::erasesData()
 {
-    const auto erase = [&](const QString& app) -> QString
-    {
-        const auto outcome = std::make_shared<std::optional<bool>>();
-        m_engine->deleteProfileData(app, [outcome](bool ok) { *outcome = ok; });
-        if (!waitFor([&]() { return outcome->has_value(); }, 2 * StepMs)) { return u"nobody said that it was done"_s; }
-        return **outcome ? QString() : u"it did not work"_s;
-    };
     // An app that comes with the program stays, and its profile is emptied. Any other one is deleted, which Edge tells of
     // with an event of the profile itself. The third app is hidden by now, so none of its pages is open.
     if (const QString problem = erase(m_mail); !problem.isEmpty()) { return u"signing out: "_s + problem; }
@@ -1391,6 +1485,17 @@ QString SelfTest::changesTheEngine()
     return problems.isEmpty() ? judgeNotes() : problems.join(u"; "_s);
 }
 
+/** As "Quit" does it. */
+QString SelfTest::endHub()
+{
+    bool ends = false;
+    QObject::connect(m_hub.get(), &HubApp::quitRequested, m_hub.get(), [&ends]() { ends = true; });
+    m_hub->quit();
+    if (!waitFor([&]() { return ends; })) { return u"the program did not end"_s; }
+    m_hub.reset();
+    return {};
+}
+
 QString SelfTest::startsAgain()
 {
     for (int round = 1; round <= Restarts; ++round)
@@ -1399,11 +1504,19 @@ QString SelfTest::startsAgain()
         {
             if (const QString problem = signIn(app); !problem.isEmpty()) { return u"round %1: %2"_s.arg(round).arg(problem); }
         }
-        bool ends = false;
-        QObject::connect(m_hub.get(), &HubApp::quitRequested, m_hub.get(), [&ends]() { ends = true; });
-        m_hub->quit();
-        if (!waitFor([&]() { return ends; })) { return u"round %1: the program did not end"_s.arg(round); }
-        m_hub.reset();
+        if (const QString problem = endHub(); !problem.isEmpty()) { return u"round %1: %2"_s.arg(round).arg(problem); }
+#ifdef Q_OS_WIN
+        // Once without it, as when somebody is in a hurry.
+        if (round > 1)
+        {
+            QElapsedTimer taken;
+            taken.start();
+            m_vault->end(EncryptAll);
+            if (!isEncrypted(m_a) || !isEncrypted(m_b)) { return u"round %1: the program has ended, and the apps are not encrypted"_s.arg(round); }
+            print(u"      all apps were encrypted %1 ms after the end"_s.arg(taken.elapsed()));
+        }
+        m_isHasty = round == Restarts;                      // For the checks that follow.
+#endif
         expect({ m_a, m_b });
         if (const QString problem = openHub(); !problem.isEmpty()) { return u"round %1: %2"_s.arg(round).arg(problem); }
         QStringList problems;
@@ -1676,6 +1789,159 @@ QString SelfTest::leavesUnseen()
     return {};
 }
 
+/** On Linux the profile always is, and it is the folder with the encrypted files that is searched. */
+bool SelfTest::isEncrypted([[maybe_unused]] const QString& app) const
+{
+#ifdef Q_OS_WIN
+    const QString profile = ProfileVault::folderOf(app);
+    const bool isThere = !QDir(m_folder->filePath(u"data/profiles/EBWebView"_s)).entryList({ u'*' + profile }, QDir::Dirs).isEmpty();
+    return !isThere && QFile::exists(m_folder->filePath(u"data/vault/%1.sealed"_s.arg(profile)));
+#else
+    return true;
+#endif
+}
+
+QStringList SelfTest::filesWith(const QString& folder, const QString& word)
+{
+    const QByteArray narrow = word.toLatin1();
+    const QByteArray wide(reinterpret_cast<const char*>(word.utf16()), word.size() * 2);
+    QStringList found;
+    for (QDirIterator files(folder, QDir::Files | QDir::Hidden | QDir::System, QDirIterator::Subdirectories); files.hasNext();)
+    {
+        const QString path = files.next();
+        const QByteArray bytes = peek(path);
+        if (bytes.contains(narrow) || bytes.contains(wide)) { found.append(QDir(folder).relativeFilePath(path)); }
+    }
+    return found;
+}
+
+/** Whatever a page can store. Asleep, nothing of it can be found on the disk, and awake the page has all of it again. */
+QString SelfTest::keepsWhatIsStored()
+{
+    if (!waitFor([&]() { return !m_hub->services().view(m_b); })) { return u"the page before this one did not close"_s; }
+    m_server.take(m_b, u"loaded"_s);
+    m_hub->setServiceEnabled(m_b, true);
+    m_hub->selectService(m_b);
+    if (!hear(m_b, u"loaded"_s)) { return u"the app did not load"_s; }
+    if (const QString problem = signIn(m_b); !problem.isEmpty()) { return problem; }
+    const QString word = m_signedIn.value(m_b).section(u'|', 1);
+    const QString all = u"%1|%1|worker"_s.arg(word);
+    if (const QString found = ask(m_b, "store", u"kept"_s).value_or(u"no answer"_s); found != all) { return u"the page could not store everything: \"%1\""_s.arg(found); }
+
+    // First where it has to be found, or the search would prove nothing.
+    const QString data = m_folder->filePath(u"data"_s);
+#ifdef Q_OS_LINUX
+    const QString open = m_isInTheClear ? data + u"/profiles"_s : m_mount.path();
+#else
+    const QString open = data + u"/profiles"_s;
+#endif
+    QStringList found;
+    for (int n = 0; n < 20 && found.isEmpty(); ++n)
+    {
+        waitFor([]() { return false; }, StillMs / 20);      // The browser writes some of it seconds later.
+        found = filesWith(open, word);
+    }
+    if (found.isEmpty()) { return u"what the page has stored is not found while it is open"_s; }
+    const qsizetype before = found.size();
+    m_hub->selectService(m_a);
+    m_longestTurn = 0;
+    if (const QString problem = fallAsleep(m_b); !problem.isEmpty()) { return problem; }
+    QElapsedTimer taken;
+    taken.start();
+    if (!waitFor([&]() { return isEncrypted(m_b); })) { return u"the app sleeps and is not encrypted"_s; }
+    if constexpr (OnWindows) { print(u"      encrypted %1 ms after its page had gone, %2 of them on purpose"_s.arg(taken.elapsed()).arg(PutAwayMs)); }
+#ifdef Q_OS_LINUX
+    if (m_isInTheClear) { print(u"      not searched, because it is not encrypted here"_s); }
+    else
+#endif
+    {
+        found = filesWith(data, word);
+        if (!found.isEmpty()) { return u"what the page has stored can be read in "_s + found.join(u" and "_s); }
+        print(u"      while the app was open, %1 files had what it stores, and then none"_s.arg(before));
+    }
+
+    expect({ m_b });
+    taken.start();
+    m_hub->selectService(m_b);
+    if (const QString problem = comesBack(m_b); !problem.isEmpty()) { return problem; }
+    print(u"      awake after %1 ms. Meanwhile and before, the windows stood still for %2 ms at most"_s.arg(taken.elapsed()).arg(m_longestTurn));
+    const QString again = ask(m_b, "kept", u"kept"_s).value_or(u"no answer"_s);
+    return again == all ? QString() : u"awake again, the page has \"%1\" instead of \"%2\""_s.arg(again, all);
+}
+
+/** Signed out while it was encrypted: that must not bring the old sign-in back. */
+QString SelfTest::forgetsWhatIsEncrypted()
+{
+    const auto shows = [&]() -> std::optional<QString>
+    {
+        expect({ m_mail });
+        m_hub->setServiceEnabled(m_mail, true);
+        m_hub->selectService(m_mail);
+        return hear(m_mail, u"loaded"_s);
+    };
+    const auto hide = [&]()
+    {
+        m_hub->selectService(m_a);
+        m_hub->setServiceEnabled(m_mail, false);
+        return waitFor([&]() { return !m_hub->services().view(m_mail); });
+    };
+    if (!shows()) { return u"the app did not load"_s; }
+    if (const QString problem = signIn(m_mail); !problem.isEmpty()) { return problem; }
+    if (!hide() || !waitFor([&]() { return isEncrypted(m_mail); })) { return u"the app was not encrypted"_s; }
+    if (const QString problem = erase(m_mail); !problem.isEmpty()) { return problem; }
+    const QStringList left = QDir(m_folder->filePath(u"data/vault"_s)).entryList({ ProfileVault::folderOf(m_mail) + u".*"_s });
+    if (!left.isEmpty()) { return u"there is still "_s + left.join(u" and "_s); }
+    const QString found = shows().value_or(u"no page"_s);
+    if (!hide()) { return u"the page did not close"_s; }
+    return found == "|"_L1 ? QString() : u"after signing out there is still \"%1\""_s.arg(found);
+}
+
+/** The program is ended by force, once at each of these moments, and its next start has to find everything. */
+QString SelfTest::endsInTheMiddle()
+{
+    using Step = SealedProfile::Step;
+    struct End
+    {
+        bool isAway;                                        ///< While it encrypts. Else while it gets an app back.
+        Step step;
+        int count;
+        const char* words;
+    };
+    constexpr std::array Ends { End { true, Step::FileRead, 20, "while it encrypts" }, End { true, Step::Sealed, 1, "as soon as an app was encrypted" },
+                                End { false, Step::FileWritten, 20, "while it gets an app back" }, End { false, Step::Renamed, 1, "as soon as an app was back" } };
+    const QString data = m_folder->filePath(u"data"_s);
+    for (const End& end : Ends)
+    {
+        const QString when = u"ended "_s + QLatin1StringView(end.words) + u": "_s;
+        for (const QString& app : { m_a, m_b }) { if (const QString problem = signIn(app); !problem.isEmpty()) { return when + problem; } }
+        if (const QString problem = endHub(); !problem.isEmpty()) { return when + problem; }
+#ifndef Q_OS_LINUX
+        if (!end.isAway) { m_vault->end(EncryptAll); }
+        m_vault.reset();
+#endif
+        QProcess other;
+        QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
+        environment.insert(QLatin1StringView(WorkVariable), u"%1|%2|%3|%4"_s.arg(static_cast<int>(end.step)).arg(end.count).arg(end.isAway ? QString() : ProfileVault::folderOf(m_b), data));
+        other.setProcessEnvironment(environment);
+        other.start(QCoreApplication::applicationFilePath(), { u"--self-test"_s });
+        if (!waitFor([&]() { return other.state() == QProcess::NotRunning; })) { return when + u"the other copy of the program did not end"_s; }
+        if (other.exitCode() != EndedInTheMiddle) { return when + u"it was over before, with the code %1"_s.arg(other.exitCode()); }
+        const QStringList left = QDir(data + u"/vault"_s).entryList({ u"app-*"_s }, QDir::AllEntries | QDir::NoDotAndDotDot, QDir::Name);
+        print(u"      %1%2"_s.arg(when, left.join(u' ')));
+        expect({ m_a, m_b });
+        if (const QString problem = openHub(); !problem.isEmpty()) { return when + problem; }
+        QStringList problems;
+        for (const QString& app : { m_b, m_a })
+        {
+            m_hub->selectService(app);
+            if (const QString problem = comesBack(app, true); !problem.isEmpty()) { problems.append(app + u": "_s + problem); }
+        }
+        notePages();
+        if (!problems.isEmpty()) { return when + problems.join(u"; "_s); }
+    }
+    return {};
+}
+
 QString SelfTest::closesCleanly()
 {
     // With a pop-out open, which is how people quit.
@@ -1686,6 +1952,8 @@ QString SelfTest::closesCleanly()
 #ifdef Q_OS_LINUX
     m_mount.end();
     if (!waitFor([&]() { return m_mount.waitForEnd(0); })) { return u"the helper that shows the encrypted folder is still running"_s; }
+#else
+    m_vault.reset();
 #endif
     // The browser process lets go of its files a moment after the last page.
     return waitFor([&]() { return QDir(m_folder->path()).removeRecursively(); }) ? QString() : u"the temporary profile is still in use: "_s + m_folder->path();
@@ -1738,6 +2006,12 @@ int SelfTest::run()
         check(u"apps stay signed in when the engine is exchanged"_s, &SelfTest::changesTheEngine);
         check(u"ended and started again at once, the apps are signed in, three times over"_s, &SelfTest::startsAgain);
         check(u"apps come back signed in after their processes were ended by force"_s, &SelfTest::survivesCrash);
+        check(u"an app that sleeps is encrypted, and wakes with everything that it has stored"_s, &SelfTest::keepsWhatIsStored);
+        if constexpr (OnWindows)
+        {
+            check(u"an app that is signed out while it is encrypted stays signed out"_s, &SelfTest::forgetsWhatIsEncrypted);
+            check(u"the program is ended by force while it encrypts and decrypts, and every app is signed in"_s, &SelfTest::endsInTheMiddle);
+        }
         // Windows itself checks certificates there, so no package can lack a part of that.
         if constexpr (!OnWindows) { check(u"a page with an untrusted certificate is refused"_s, &SelfTest::refusesCertificate); }
         check(u"the app closes cleanly with a pop-out open"_s, &SelfTest::closesCleanly);
@@ -1748,10 +2022,46 @@ int SelfTest::run()
     return m_failures == 0 ? 0 : 1;
 }
 
+#ifdef Q_OS_WIN
+/**
+ * Another copy of the program, for endsInTheMiddle(): encrypts every profile as at "Quit", or gets one back as for an app that wakes, and ends
+ * itself on the way with all of its threads, as the Task Manager would.
+ */
+int workAndEnd(const QStringList& words)
+{
+    const auto last = static_cast<SealedProfile::Step>(words.value(0).toInt());
+    const int count = words.value(1).toInt();
+    const QString profile = words.value(2);
+    const QString data = words.value(3);
+    if (count < 1 || !QDir(data + u"/vault"_s).exists()) { return 1; }
+    std::atomic<int> seen = 0;
+    ProfileVault vault(data + u"/profiles"_s, VaultPlaces::standard(data), nullptr);
+    vault.tryWith({}, [&](SealedProfile::Step step)
+    {
+        if (step == last && ++seen == count) { TerminateProcess(GetCurrentProcess(), EndedInTheMiddle); }
+    });
+    QEventLoop loop;
+    QObject::connect(&vault, &ProfileVault::opened, &loop, &QEventLoop::quit);
+    vault.open();
+    loop.exec();
+    if (!vault.store()) { return 2; }
+    if (profile.isEmpty()) { vault.end(EncryptAll); }
+    else
+    {
+        vault.store()->run(ProfileStore::Task::GetBack, profile, [&](const StoreResult&) { loop.quit(); });
+        loop.exec();
+    }
+    return 3;
+}
+#endif
+
 } // namespace
 
 int runSelfTest()
 {
+#ifdef Q_OS_WIN
+    if (const QString work = qEnvironmentVariable(WorkVariable); !work.isEmpty()) { return workAndEnd(work.split(u'|')); }
+#endif
     const Watchdog watchdog;
     return SelfTest().run();
 }

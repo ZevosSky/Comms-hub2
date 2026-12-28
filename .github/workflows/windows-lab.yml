@@ -1,6 +1,6 @@
 name: Windows lab
 
-# By hand only, for what nobody can find out without a real Windows. One of four things:
+# By hand only, for what nobody can find out without a real Windows. One of five things:
 # The real Edge is asked what its documentation leaves open. That checks nothing, and its log is the result. The questions, and
 # how to read the lines, are at the top of tests/lab/webview2_lab.cpp.
 # With "self-test" the program is built instead, and only its self-test runs: ten minutes in place of half an hour.
@@ -9,6 +9,9 @@ name: Windows lab
 # Or Windows and Edge are asked how safe the sign-ins are, on the disk ("disk") and from other programs ("access"), and which protections
 # the finished program gets ("hardening"). That checks nothing either. The questions are at the top of tests/lab/disk_lab.cpp and its
 # neighbours, how to read the lines at the top of tests/lab/Lab.h. It fails only if a question could not be asked.
+# Or, with "update", the program is installed and updates itself several times, from a server on the machine that plays GitHub and with a
+# key that was made for this: also with broken versions, false proofs and an end at every moment. In about 45 minutes. The log has a line
+# for each thing, see the top of tests/windows/update.ps1, and it fails when one of them begins with WRONG.
 on:
   workflow_dispatch:
     inputs:
@@ -30,6 +33,11 @@ on:
         options: ["no", disk, access, hardening, all]
         default: "no"
 
+      update:
+        description: Instead of all others, install the program and let it update itself. About 45 minutes
+        type: boolean
+        default: false
+
 permissions:
   contents: read
 
@@ -39,12 +47,12 @@ concurrency:
 
 jobs:
   lab:
-    name: ${{ inputs.security != 'no' && 'Security lab' || inputs.desktop && 'Desktop test' || 'WebView2 lab' }}
+    name: ${{ inputs.update && 'Updates' || inputs.security != 'no' && 'Security lab' || inputs.desktop && 'Desktop test' || 'WebView2 lab' }}
     runs-on: windows-2025
-    timeout-minutes: 40
+    timeout-minutes: ${{ inputs.update && 75 || 40 }}
     env:
-      WHAT: ${{ inputs.security != 'no' && 'security' || inputs.desktop && 'desktop' || inputs.questions == 'self-test' && 'self-test' || 'lab' }}
-      NEEDS_STAGE: ${{ inputs.security == 'no' && inputs.desktop != '' || inputs.security == 'hardening' || inputs.security == 'all' }}
+      WHAT: ${{ inputs.update && 'update' || inputs.security != 'no' && 'security' || inputs.desktop && 'desktop' || inputs.questions == 'self-test' && 'self-test' || 'lab' }}
+      NEEDS_STAGE: ${{ inputs.update || inputs.security == 'no' && inputs.desktop != '' || inputs.security == 'hardening' || inputs.security == 'all' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -55,7 +63,12 @@ jobs:
         env:
           QUESTIONS: ${{ inputs.questions }}
           DESKTOP: ${{ inputs.desktop }}
+          SECURITY: ${{ inputs.security }}
         run: |
+          if [ "$WHAT" = update ]; then
+            if [ -n "$DESKTOP" ] || [ "$SECURITY" != no ]; then echo "::error::\"update\" goes with none of the others"; exit 1; fi
+            exit 0
+          fi
           if [ "$WHAT" = security ]; then
             if [ -n "$DESKTOP" ]; then echo "::error::Either the desktop test or the security questions"; exit 1; fi
             exit 0
@@ -88,14 +101,22 @@ jobs:
       - name: Build only what is asked for
         shell: pwsh
         env:
-          TARGETS: ${{ inputs.security == 'all' && 'disk_lab access_lab hardening_lab comms-hub' || inputs.security == 'hardening' && 'hardening_lab comms-hub'
+          TARGETS: ${{ inputs.update && 'comms-hub broken_update' || inputs.security == 'all' && 'disk_lab access_lab hardening_lab comms-hub' || inputs.security == 'hardening' && 'hardening_lab comms-hub'
             || inputs.security != 'no' && format('{0}_lab', inputs.security) || inputs.desktop && 'comms-hub desktop-test tst_ui_window_home'
             || inputs.questions == 'self-test' && 'comms-hub' || 'webview2_lab' }}
           # The app is not built with this yet. Whether it can be is one of the questions of "hardening".
           CET: ${{ (inputs.cet || inputs.security == 'hardening' || inputs.security == 'all') && 'ON' || 'OFF' }}
         run: |
           $qt = $env:QT_FOLDER
-          cmake -G Ninja -S . -B build -DCMAKE_CXX_COMPILER=cl -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=$qt" "-DCOMMSHUB_WEBVIEW2_SDK=$env:RUNNER_TEMP/webview2" "-DCOMMSHUB_CET=$env:CET"
+          $more = @()
+          if ($env:WHAT -eq 'update') {
+            $env:PATH += ";$env:ProgramFiles\Git\usr\bin" # For openssl, if there is no other.
+            python tests/update/make_proof.py authority update-source
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            [IO.File]::WriteAllText("$pwd\update-source\source.txt", "90.0.1`nhttp://127.0.0.1:8123`n")
+            $more = @("-DCOMMSHUB_UPDATE_TEST=$pwd/update-source".Replace('\', '/'))
+          }
+          cmake -G Ninja -S . -B build -DCMAKE_CXX_COMPILER=cl -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=$qt" "-DCOMMSHUB_WEBVIEW2_SDK=$env:RUNNER_TEMP/webview2" "-DCOMMSHUB_CET=$env:CET" @more
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $targets = -split $env:TARGETS
           cmake --build build --target @targets
@@ -135,6 +156,24 @@ jobs:
           $crt = Get-ChildItem "$env:VCToolsRedistDir/x64" -Directory -Filter "Microsoft.VC*.CRT" | Select-Object -First 1
           python packaging/windows/stage.py build/comms-hub.exe $env:QT_FOLDER "$env:RUNNER_TEMP/webview2" stage $crt.FullName
           packaging/windows/webview2-runtime.ps1
+      - name: Whole updates
+        if: env.WHAT == 'update'
+        timeout-minutes: 45
+        shell: pwsh
+        run: |
+          python packaging/fetch.py nsis "$env:RUNNER_TEMP/nsis"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          tests/windows/crashes.ps1 keep
+          tests/windows/update.ps1 "$pwd\stage" "$pwd\build\broken_update.dll" "$pwd\update-source" "$env:RUNNER_TEMP\nsis\NSIS\makensis.exe"
+          $wrong = $LASTEXITCODE
+          if ($wrong) { tests/windows/crashes.ps1 show }
+          exit $wrong
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && env.WHAT == 'update' }}
+        with:
+          name: update-pictures
+          path: ${{ runner.temp }}/update/pictures
+          retention-days: 14
       # One after the other, because they share a folder. They end by themselves after 12, 8 and 5 minutes at the latest.
       # The machine comes with its virus scanner switched off. On the PCs of users it is on, and most of what files cost is its work.
       - name: Ask the security questions
@@ -164,7 +203,7 @@ jobs:
           }
           exit $failed
       - name: Edge processes left behind
-        if: ${{ !cancelled() && env.WHAT != 'desktop' }}
+        if: ${{ !cancelled() && env.WHAT != 'desktop' && env.WHAT != 'update' }}
         shell: pwsh
         run: |
           $left = @(Get-CimInstance Win32_Process -Filter "Name = 'msedgewebview2.exe'" | Where-Object CommandLine -like "*webview2-lab-*")

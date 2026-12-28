@@ -246,8 +246,13 @@ jobs:
           "$env/bin/cmake" -G Ninja -S . -B test-update -DCMAKE_BUILD_TYPE=Release -DCOMMSHUB_ENGINE=none -DBUILD_TESTING=OFF \
             -DCOMMSHUB_WERROR=ON -DCOMMSHUB_UPDATE_TEST="$PWD/test-source" -DCMAKE_PREFIX_PATH="$env" \
             -DCMAKE_MAKE_PROGRAM="$env/bin/ninja" -DCMAKE_CXX_COMPILER="$env/bin/x86_64-conda-linux-gnu-g++"
-          "$env/bin/ninja" -C test-update install-update
+          "$env/bin/ninja" -C test-update install-update comms-hub
           sudo tests/update/root.sh test-update/install-update test-source
+      # The same build as the program of a .tar.gz that updates itself, also with broken versions and an end at any moment.
+      - name: The archive updates itself
+        if: ${{ !inputs.release }}
+        timeout-minutes: 15
+        run: QT_QPA_PLATFORM=offscreen python3 tests/update/archive.py test-update/comms-hub test-source
       # Installs the real package, so the AppArmor profile and the dependency list are tested too. The browsers of the build
       # machine go first: they bring a copy of NSS, which would hide that the bundle lacks a part of its own.
       - name: Self-test of the installed package

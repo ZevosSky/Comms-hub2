@@ -25,7 +25,7 @@ enum class Verb
     None,
     Open, Reload, Edit, OpenInBrowser, Hide, Show, Remove, Sleep, ResetPermissions, ClearData,
     AppPopups, UnreadCount, StayAwake, TestAlert, Zoom, Move,
-    AllPopups, IdleSleep, SleepAfter, Appearance, Theme, SystemTitleBar, DockHeight,
+    AllPopups, IdleSleep, SleepAfter, SlowPages, Appearance, Theme, SystemTitleBar, DockHeight,
     KeepRunning, AtLogin, InTray, AskDownloads, CheckForUpdates, OpenUpdate
 };
 

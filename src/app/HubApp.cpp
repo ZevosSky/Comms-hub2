@@ -639,6 +639,7 @@ void HubApp::onConfigChanged()
     const HubConfig& config = m_config->config();
     m_attention.removeIf([&](auto it) { return !service(it.key()); });
     if (m_tray && m_dockWay.problem.isEmpty()) { m_tray->setDockItem(dockMode() ? Tray::DockItem::Show : Tray::DockItem::Enter); }
+    m_pace->setMaySlow(config.settings.slowUnusedPages && m_engine->canSlowPages());
     m_manager->sync(config);
     updateAttention();
     updateMemorySampling();
@@ -749,6 +750,7 @@ HubSnapshot HubApp::snapshot() const
     shot.dockSupported = m_dockWay.problem.isEmpty();
     shot.dockNote = m_dockWay.note;
     shot.autostartSupported = m_options.standardProfile;
+    shot.canSlowPages = m_engine->canSlowPages();
     shot.version = QStringLiteral(COMMSHUB_VERSION);
     shot.engine = m_engine->description();
     return shot;

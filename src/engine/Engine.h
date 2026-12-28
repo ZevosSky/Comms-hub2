@@ -56,6 +56,9 @@ public:
      */
     virtual void deleteProfileData(const QString& serviceId, std::function<void(bool)> done) = 0;
 
+    /** Whether Pace::Slow is more than a word here. */
+    virtual bool canSlowPages() const { return false; }
+
     /** The end of a download is reported through another page of the app when the one that started it has gone. */
     virtual bool reportsOrphanedDownloads() const { return false; }
 

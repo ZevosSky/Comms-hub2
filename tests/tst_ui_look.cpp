@@ -973,7 +973,7 @@ private slots:
                 }
                 // The same in the panel, on one of every kind of row.
                 for (const auto& [name, id] : std::initializer_list<std::pair<const char*, const char*>> { { "command", "app.reload" }, { "switch", "app.awake" }, { "stepper", "app.zoom" },
-                         { "app", "apps.discord" }, { "resting", "apps.tasks" }, { "choice", "settings.sleepAfter" }, { "colours", "settings.colours" } })
+                         { "app", "apps.discord" }, { "resting", "apps.tasks" }, { "choice", "settings.sleepAfter" }, { "slow", "settings.slow" }, { "colours", "settings.colours" } })
                 {
                     const QList<QAbstractButton*> buttons = row(window, QString::fromLatin1(id))->findChildren<QAbstractButton*>();
                     QAbstractButton* control = *std::ranges::find_if(buttons, [](const QAbstractButton* button) { return button->isVisible() && button->isEnabled(); });

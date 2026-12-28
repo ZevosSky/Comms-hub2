@@ -172,6 +172,7 @@ private slots:
         QCOMPARE(config.settings.bubbleSize, QSize(980, 820));
         QCOMPARE(config.settings.dockCorner, DockCorner::BottomLeft);
         QVERIFY(config.settings.memorySaver && config.settings.notificationsEnabled && !config.settings.launchAtLogin);
+        QVERIFY(config.settings.slowUnusedPages);
         QVERIFY(!config.mainWindow);
     }
 
@@ -192,6 +193,7 @@ private slots:
         config.settings = { custom.id, false, false, 60, true, WindowMode::Dock, DockCorner::TopRight, 500, QSize(1000, 900), true, true, true, true, u"soft"_s, Appearance::Light, true };
         config.mainWindow = WindowPlacement { QRect(-1200, 30, 1000, 700), true };
         config.settings.dockScreen = { u"DP-1"_s, u"Dell Inc./DELL  \u00DC2720Q/ABC\t123"_s };
+        config.settings.slowUnusedPages = false;
         config.permissions[u"gmail"_s][u"https://meet.google.com"_s] = { { u"camera"_s, true }, { u"microphone"_s, false } };
 
         const QJsonObject json = configToJson(config);

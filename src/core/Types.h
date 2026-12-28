@@ -74,6 +74,7 @@ struct Settings
     Appearance appearance = Appearance::Dark;
     bool systemTitleBar = false; ///< The main window keeps the frame of the desktop instead of drawing its own.
     ScreenId dockScreen {};     ///< Where the user has put the dock. Kept while that screen is away.
+    bool slowUnusedPages = true; ///< See Pace::Slow.
     bool operator==(const Settings&) const = default;
 };
 

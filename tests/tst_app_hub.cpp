@@ -143,6 +143,7 @@ struct EngineLog
     int liveWhenDeleted = -1;
     bool engineOutlivedViews = false;
     bool reportsOrphanedDownloads = true;
+    bool canSlowPages = true;
     QString refused; ///< The app whose pages cannot be created.
     std::function<void(bool)> answerDeletion;
     bool outdated = false;
@@ -159,6 +160,7 @@ public:
 
     QString description() const override { return u"Test engine"_s; }
     bool reportsOrphanedDownloads() const override { return m_log.reportsOrphanedDownloads; }
+    bool canSlowPages() const override { return m_log.canSlowPages; }
     std::unique_ptr<WebView> createView(const Service& service, WebViewDelegate&) override
     {
         if (service.id == m_log.refused) { return nullptr; }
@@ -4423,6 +4425,17 @@ void TestAppHub::aPageBesideOtherWorkIsSlowed()
     QTRY_COMPARE_WITH_TIMEOUT(page->paces.last(), Pace::Slow, Soon);
     QVERIFY(page->widget()->isVisible());
 
+    const auto change = [&](bool slow)
+    {
+        Settings settings = hub.app->config().config().settings;
+        settings.slowUnusedPages = slow;
+        hub.app->changeSettings(settings);
+    };
+    change(false);
+    QCOMPARE(page->paces.last(), Pace::Full);
+    change(true);
+    QTRY_COMPARE(page->paces.last(), Pace::Slow);
+
     // Its film stays smooth on this screen while the work goes on beside it. The dock steps aside for it.
     page->enterFullScreen();
     QCOMPARE(page->paces.last(), Pace::Full);
@@ -4470,6 +4483,10 @@ void TestAppHub::aPopOutIsSlowedOnItsOwn()
     hub.app->selectService(u"two"_s);
     QTRY_COMPARE(one->paces.last(), Pace::Hidden);
     QCOMPARE(popup->paces.last(), Pace::Slow);
+
+    // An engine that can't do it is not asked to.
+    hub.log.canSlowPages = false;
+    QVERIFY(!hub.app->snapshot().canSlowPages);
 }
 
 void TestAppHub::keepsSettingsWithTheirOwnActions()

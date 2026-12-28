@@ -419,6 +419,7 @@ Settings settingsFromJson(const QJsonObject& json)
     settings.notificationsEnabled = json["notificationsEnabled"_L1].toBool(settings.notificationsEnabled);
     settings.memorySaver = json["memorySaver"_L1].toBool(settings.memorySaver);
     settings.sleepAfterMinutes = roundedWithin(json["sleepAfterMinutes"_L1].toDouble(settings.sleepAfterMinutes), 0, 1000, 0);
+    settings.slowUnusedPages = json["slowUnusedPages"_L1].toBool(settings.slowUnusedPages);
     settings.sidebarCollapsed = json["sidebarCollapsed"_L1].toBool(settings.sidebarCollapsed);
     settings.windowMode = json["windowMode"_L1].toString() == "dock"_L1 ? WindowMode::Dock : WindowMode::Full;
     const QString corner = json["dockCorner"_L1].toString();
@@ -1199,6 +1200,7 @@ QJsonObject configToJson(const HubConfig& config)
             { "notificationsEnabled"_L1, settings.notificationsEnabled },
             { "memorySaver"_L1, settings.memorySaver },
             { "sleepAfterMinutes"_L1, settings.sleepAfterMinutes },
+            { "slowUnusedPages"_L1, settings.slowUnusedPages },
             { "sidebarCollapsed"_L1, settings.sidebarCollapsed },
             { "windowMode"_L1, settings.windowMode == WindowMode::Dock ? "dock"_L1 : "full"_L1 },
             { "dockCorner"_L1, corner->name },

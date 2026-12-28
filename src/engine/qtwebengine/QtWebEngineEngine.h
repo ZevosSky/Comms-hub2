@@ -29,6 +29,7 @@ public:
     ~QtWebEngineEngine() override;
 
     QString description() const override;
+    bool canSlowPages() const override { return true; }
     bool reportsOrphanedDownloads() const override { return true; }
     std::unique_ptr<WebView> createView(const Service& service, WebViewDelegate& delegate) override;
     void releaseProfile(const QString& serviceId) override;

@@ -331,6 +331,26 @@ What it cannot do: protect you from a service itself, or from another program th
 Every object has one owner, which the type shows: `std::unique_ptr`, a Qt parent, or a borrowed `QPointer`. On exit
 pages go first, then their profiles, the engine and the program.
 
+## Pace
+
+How often a page draws depends on who can see it. Messages, timers, connections, sound and downloads never wait for that.
+
+| The page | Pictures |
+| --- | --- |
+| Behind another app, in a window that is closed or minimised, or in a folded dock | none |
+| In a window of which the desktop has shown nothing for a second, such as on another virtual desktop (Linux) | none * |
+| In view, in a window or the dock, while you have used another window for three seconds (Linux) | 5 a second * |
+| Any other | as many as the screen can show |
+
+\* Not while the page is in a call, shows a stream or a film, plays sound, loads, or holds an unsent message. A page that does
+not say what it does runs at full speed.
+
+- A key, a click, the wheel or the pointer over the page brings full speed back at once. Sound does as well. A film without
+  sound that begins in a slowed page is noticed after three seconds at most.
+- "Slow down unused pages" in the settings turns the third line off.
+- Turn it off if you share the window of Comms Hub in a call of another program: the others would see 5 pictures a second
+  while you work elsewhere. The same goes for a moving chart you want to watch on a second screen.
+
 ## Source
 
 | Folder | |

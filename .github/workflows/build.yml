@@ -214,7 +214,7 @@ jobs:
       - name: Desktop libraries
         run: |
           sudo apt-get update
-          sudo apt-get install --no-install-recommends -y rpm xvfb xauth dbus-x11
+          sudo apt-get install --no-install-recommends -y rpm xvfb xauth dbus-x11 fuse3
       - name: Build packages
         run: packaging/linux/build-packages.sh "$PWD/out"
       - name: Unit tests with AddressSanitizer and LeakSanitizer
@@ -271,12 +271,12 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y cmake ninja-build g++ dpkg-dev libssl-dev libxcb1-dev libwayland-dev qt6-base-dev qt6-base-private-dev \
-            qt6-svg-dev qt6-webengine-dev qt6-qpa-plugins qt6-svg-plugins qt6-image-formats-plugins xvfb xauth dbus-x11 openbox
+            qt6-svg-dev qt6-webengine-dev qt6-qpa-plugins qt6-svg-plugins qt6-image-formats-plugins xvfb xauth dbus-x11 openbox fuse3
       - name: Tests, with the real engine
         run: |
           cmake -G Ninja -S . -B build -DCMAKE_BUILD_TYPE=Release -DCOMMSHUB_WERROR=ON
           ninja -C build
-          packaging/linux/apparmor-profile.sh comms-hub-build build/comms-hub build/tst_engine_views build/tst_engine_devtools build/tst_app_mail | sudo tee /etc/apparmor.d/comms-hub-build
+          packaging/linux/apparmor-profile.sh comms-hub-build build/comms-hub build/tst_engine_views build/tst_engine_devtools build/tst_engine_vault build/tst_app_mail | sudo tee /etc/apparmor.d/comms-hub-build
           sudo apparmor_parser -r /etc/apparmor.d/comms-hub-build
           dbus-run-session -- xvfb-run -a -s "-screen 0 1920x1080x24" bash -c 'openbox & python3 tests/run.py build'
           dbus-run-session -- xvfb-run -a build/comms-hub --self-test

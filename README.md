@@ -129,6 +129,9 @@ with, so build again after an update of Qt. `-DCOMMSHUB_DOCK_MODULE_DIR=<folder>
 seen from its own folder. This has been tried with Ubuntu 26.04; the names of Fedora's and Arch's packages are from their
 lists.
 
+`comms-hub-vault`, which encrypts the profiles, is built along with the program and has to stay beside it, or in `../libexec` or
+`../lib/comms-hub-native`. It needs `fusermount3` from the package `fuse3`, which most desktops already have.
+
 Ubuntu 23.10 and later let a program build a sandbox for web pages only if an AppArmor profile names the place it is in.
 Without one Comms Hub opens no page and says so. The packages below bring their profile. For your own build, make one:
 
@@ -263,8 +266,13 @@ comms-hub [--hidden] [--profile-dir <path>] [--self-test] [--version] [--help]
   have removed since stay removed, what you blocked stays blocked, and what you had allowed is asked again.
   `hub-config.v2.json` (or a higher number) is what a newer Comms Hub had written before an older one wrote over it.
 - `icons`: pictures you chose for apps.
-- `profiles`: one browser profile per app, with its cookies and cache. **Whoever can read this folder can use your
-  accounts.** On Linux only your user can open it.
+- `vault` (Linux): one browser profile per app, with its cookies and cache, encrypted. While Comms Hub runs, its helper
+  `comms-hub-vault` shows them as a folder below `$XDG_RUNTIME_DIR` to Comms Hub alone. The key is in the keyring of your desktop
+  or, where none keeps it, in a file in `~/.local/state/comms-hub-native` (or under `$XDG_STATE_HOME`). For a copy you need both.
+- `profiles`: the same in the clear, on Windows and on a Linux that has no `fuse3` or does not let a program mount a folder, as in
+  most containers. **Whoever can read this folder can use your accounts.** On Linux only your user can open it. As soon as the
+  system can do it, the next start encrypts what lies here, one app after the other, and each app waits for that. An older
+  Comms Hub does not know `vault` and asks you to sign in again.
 
 "Remove app" can delete that app's profile as well. The built-in apps have "Sign out and clear data" instead: they stay,
 but their data goes. Gmail, Calendar and Tasks share one sign-in and are signed out together. If Comms Hub ends before the
@@ -277,6 +285,10 @@ The pages are treated as untrusted, even the ones you signed in to.
 
 - **Separate profiles.** Each app has its own cookies, storage and cache, also when two apps use the same site. The one
   exception is Google: the built-in Gmail, Calendar and Tasks share one, so that you sign in once.
+- **Encrypted on the disk, on Linux.** Whoever gets hold of your disk or of a backup finds no sign-ins without the key, and a
+  program that collects known folders gets nothing it can use. It is no help against a program that runs as you and is made to
+  go after Comms Hub: that one can ask for the key as well. Names of files, their sizes and the addresses in some of the names
+  stay readable. What had been in the clear before can still be in free parts of the disk.
 - **No way into the app.** Pages get no bridge to the program. One small script (`resources/guest.js`) watches for
   unsent text, running calls and streams you watch. The program asks it and treats the answer as a hint that can keep
   the app from sleeping, or bring up a question before you close it, nothing more: no page can keep itself open. It also
@@ -422,7 +434,7 @@ not say what it does runs at full speed.
 | `src/platform/dock/layer` | The module for the dock on Wayland, with the protocols it speaks |
 | `src/engine` | The interface to a browser engine, and its versions for WebView2 and Qt WebEngine |
 | `src/ui` | What is shown (the models), how it looks (`Theme`, `themes`), and the widgets by place |
-| `src/vault` | The key for encrypted profiles, the places where it is kept, and on Linux the encryption of files. The program does not use it yet |
+| `src/vault` | The key for encrypted profiles and the places where it is kept. For Linux also the encryption, the helper that shows the encrypted folder, and the move of older profiles into it. On Windows nothing uses it yet |
 | `src/app` | The program: connects the three, and the desktop (tray, notifications, login item, updates) |
 | `tests` | Qt Test programs; `wayland` holds a small desktop for the dock, `windows` a test on a real one, `lab` questions to the real Edge |
 
@@ -434,7 +446,12 @@ ninja -C build-test && ctest --test-dir build-test --output-on-failure
 ```
 
 The engine tests need a display and a user other than root and, on Ubuntu 23.10 and later, an AppArmor profile for
-`build-test/tst_engine_views`, `build-test/tst_engine_devtools` and `build-test/tst_app_mail`, made as in "Build on Linux".
+`build-test/comms-hub`, `build-test/tst_engine_views`, `build-test/tst_engine_devtools`, `build-test/tst_engine_vault` and
+`build-test/tst_app_mail`, made as in "Build on Linux". Those for the encrypted folder are skipped without `fuse3`.
+
+- `COMMSHUB_TEST_MOUNT=1 build-test/tst_engine_views` runs all tests of the engine on the encrypted folder.
+- `COMMSHUB_TEST_KILLS=40 build-test/tst_engine_vault losesNothingToAKill` ends the browser, the helper and both by force while a page
+  writes, 40 times each. For before a release; the usual run does it twice.
 
 On Windows there is one more test, for a real desktop: resolutions, scales, the tray, Explorer, windows of others on top,
 and "Leave this page?", which needs a real click. It moves the mouse, changes the resolution, restarts Explorer and takes

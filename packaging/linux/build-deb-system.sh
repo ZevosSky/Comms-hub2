@@ -26,8 +26,8 @@ chmod -R u=rwX,go=rX "$root"
 source=$(mktemp -d "$out/shlibs.XXXXXX")
 mkdir "$source/debian"
 printf 'Source: %s\n\nPackage: %s\nArchitecture: amd64\n' "$name" "$name" > "$source/debian/control"
-libraries() { (cd "$source" && dpkg-shlibdeps -O "$1" | sed -n 's/^shlibs:Depends=//p'); }
-depends=$(libraries "$root/usr/bin/comms-hub")
+libraries() { (cd "$source" && dpkg-shlibdeps -O "$@" | sed -n 's/^shlibs:Depends=//p'); }
+depends=$(libraries "$root/usr/bin/comms-hub" "$root/usr/lib/$name/comms-hub-vault")
 [ -n "$depends" ]
 
 if [ -e "$out/build/libdocklayer.so" ]; then
@@ -44,7 +44,8 @@ else
     echo "No package for the dock on Wayland: that needs qt6-base-private-dev and libwayland-dev." >&2
 fi
 
-# Loaded at run time, so nothing in the program names them: the X11 and Wayland plug-ins, the SVG icons and WebP pictures.
+# Loaded at run time, so nothing in the program names them: the X11 and Wayland plug-ins, the SVG icons and WebP pictures. fuse3 has the
+# program that mounts the encrypted profiles.
 # "+" sorts above the bundled package, which has the bare version: moving from that one to this one is an upgrade.
 make_deb "$root" "$out/${name}_${version}_${release}_amd64.deb" "$version+$release" \
-    "$depends, qt6-qpa-plugins, qt6-wayland, qt6-svg-plugins, qt6-image-formats-plugins" "$name-dock-wayland, hunspell-en-us | hunspell-dictionary"
+    "$depends, fuse3, qt6-qpa-plugins, qt6-wayland, qt6-svg-plugins, qt6-image-formats-plugins" "$name-dock-wayland, hunspell-en-us | hunspell-dictionary"

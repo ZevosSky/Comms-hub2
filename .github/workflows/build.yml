@@ -83,6 +83,18 @@ jobs:
             "== $name, code $($p.ExitCode)"
             Select-String "$name.txt" -Pattern "^(FAIL!|QFATAL|QWARN|Totals)" -Context 0, 4 | ForEach-Object { $_.Line; $_.Context.PostContext }
           }
+      # ctest runs the test programs without a desktop. This one knows more with one: what only Windows does to a window.
+      - name: Windows and their places, on the desktop
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          $p = Start-Process build/tst_ui_window_home.exe "-platform", "windows", "-o", "window-home.txt,txt" -PassThru
+          $null = $p.Handle # Without this the exit code stays empty.
+          $ended = $p.WaitForExit(200000)
+          if (-not $ended) { $p.Kill($true) }
+          Get-Content window-home.txt
+          if (-not $ended -or $p.ExitCode -ne 0) { exit 1 }
       - name: Stage and pack
         if: ${{ !cancelled() }}
         shell: pwsh

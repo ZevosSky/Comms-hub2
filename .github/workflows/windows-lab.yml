@@ -76,7 +76,7 @@ jobs:
       - name: Build only what is asked for
         shell: pwsh
         env:
-          TARGETS: ${{ inputs.desktop && 'comms-hub desktop-test' || inputs.questions == 'self-test' && 'comms-hub' || 'webview2_lab' }}
+          TARGETS: ${{ inputs.desktop && 'comms-hub desktop-test tst_ui_window_home' || inputs.questions == 'self-test' && 'comms-hub' || 'webview2_lab' }}
         run: |
           $qt = "$env:RUNNER_TEMP/qt/$env:QT_WINDOWS/msvc2022_64"
           cmake -G Ninja -S . -B build -DCMAKE_CXX_COMPILER=cl -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=$qt" "-DCOMMSHUB_WEBVIEW2_SDK=$env:RUNNER_TEMP/webview2"
@@ -135,6 +135,18 @@ jobs:
           $only = @()
           if ($env:DESKTOP -ne "all") { $only = "--only", $env:DESKTOP }
           build/desktop-test.exe stage/comms-hub.exe pictures --yes --screen 1920x1080 --pictures-in-log @only
+      # ctest runs the test programs without a desktop. This one knows more with one: what only Windows does to a window.
+      - name: Windows and their places, on the desktop
+        if: ${{ !cancelled() && inputs.desktop }}
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          $p = Start-Process build/tst_ui_window_home.exe "-platform", "windows", "-o", "window-home.txt,txt" -PassThru
+          $null = $p.Handle # Without this the exit code stays empty.
+          $ended = $p.WaitForExit(200000)
+          if (-not $ended) { $p.Kill($true) }
+          Get-Content window-home.txt
+          if (-not $ended -or $p.ExitCode -ne 0) { exit 1 }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() && inputs.desktop }}
         with:

@@ -61,6 +61,7 @@
 #include <optional>
 
 #ifdef Q_OS_UNIX
+#include <signal.h>
 #include <unistd.h>
 #endif
 
@@ -2392,6 +2393,93 @@ private slots:
         QTRY_VERIFY(told->isVisible());
         QCOMPARE(told->text(), u"This page could not be printed"_s);
         told->accept();
+#endif
+    }
+
+    void aPressPaysForOnePrintBox()
+    {
+#if __has_include(<QWebEngineView>)
+        m_site->page(u"/again"_s, "<title>again</title><script>onmousedown = () => { setInterval(print, 20); }</script>" + InputProbe);
+        const Shown view(makeView());
+        LOAD(view, m_site->url(u"/again"_s));
+        QVERIFY(acceptsInput(*view.view));
+        QTest::mouseClick(inputOf(*view.view), Qt::LeftButton, {}, QPoint(200, 200));
+        // One for the press, and what any page gets.
+        int boxes = 0;
+        while (QTest::qWaitFor([] { return !printBoxes().isEmpty(); }, 1500)) { ++boxes; printBoxes().first()->reject(); QVERIFY(boxes < 10); }
+        QCOMPARE(boxes, 4);
+#endif
+    }
+
+    /** Elsewhere print() returns when its box is gone, and pages go on to the next one right after it. */
+    void aPageThatGoesOnIsPrintedFirst()
+    {
+#if __has_include(<QWebEngineView>)
+        m_site->page(u"/receipt"_s, "<title>receipt</title>One coffee<script>onload = () => { print(); setTimeout(() => { location.href = '/second'; }, 200); }</script>");
+        const Shown view(makeView());
+        view->load(m_site->url(u"/receipt"_s));
+        QTRY_COMPARE_WITH_TIMEOUT(printBoxes().size(), 1, LoadMs);
+        QTest::qWait(500);
+        QCOMPARE(printBoxes().size(), 1);
+        QCOMPARE(view->title(), u"receipt"_s);
+        const QString target = m_folder->filePath(u"coffee.pdf"_s);
+        printTo(target);
+        EXPECT_TITLE(view, u"second"_s);
+        QVERIFY(QFileInfo(target).size() > 0);
+        QCOMPARE(m_delegate.navigations.count(m_site->url(u"/second"_s)), 1);
+
+        // A page that goes for another reason takes its box along: the next one is not what was asked about.
+        view->load(m_site->url(u"/receipt"_s));
+        QTRY_COMPARE_WITH_TIMEOUT(printBoxes().size(), 1, LoadMs);
+        view->load(m_site->url(u"/hello"_s));
+        EXPECT_TITLE(view, u"hello"_s);
+        QTRY_VERIFY(printBoxes().isEmpty());
+        QTest::qWait(300);
+        QCOMPARE(view->title(), u"hello"_s);
+#endif
+    }
+
+    void aPageThatHangsOrCrashesDoesNotKeepItsPrint_data()
+    {
+        QTest::addColumn<bool>("crashes");
+        QTest::newRow("hangs") << false;
+        QTest::newRow("crashes") << true;
+    }
+
+    /** The page stays until its print is done, and with it its profile. That must not take minutes when nothing comes any more. */
+    void aPageThatHangsOrCrashesDoesNotKeepItsPrint()
+    {
+#if __has_include(<QWebEngineView>)
+        QFETCH(bool, crashes);
+        m_site->page(u"/stuck"_s, "<title>stuck</title>Words<script>onload = () => { print(); setTimeout(() => { for (;;) {} }, 200); }</script>");
+        const Shown other(makeView());
+        LOAD(other, m_site->url(u"/hello"_s));
+        std::optional<Shown> view(makeView());
+        QSignalSpy gone(view->view.get(), &WebView::rendererGone);
+        (*view)->load(m_site->url(u"/stuck"_s));
+        QTRY_COMPARE_WITH_TIMEOUT(printBoxes().size(), 1, LoadMs);
+        QTest::qWait(500);
+        const QPointer<QObject> page = view->window.findChild<QWebEngineView*>()->page();
+        const qint64 process = (*view)->processIds().value(0);
+        QVERIFY(process > 0);
+        const QString target = m_folder->filePath(u"stuck.pdf"_s);
+        printTo(target);
+        QTest::qWait(300);
+        if (crashes)
+        {
+            QCOMPARE(::kill(pid_t(process), SIGKILL), 0);
+            QTRY_COMPARE(gone.size(), 1);
+        }
+        QElapsedTimer closed;
+        closed.start();
+        view.reset();
+        QVERIFY(page); // It still gets its time.
+        QTRY_VERIFY_WITH_TIMEOUT(!page, 9000);
+        QVERIFY(crashes ? closed.elapsed() < 2000 : closed.elapsed() > 3000);
+        QTRY_VERIFY(!isRunning(process));
+        // Who has closed the window hears of it all the same. Of a crash the app tells.
+        QCOMPARE(other.window.findChildren<Box*>().size(), crashes ? 0 : 1);
+        if (Box* const told = other.window.findChild<Box*>()) { QCOMPARE(told->text(), u"This page could not be printed"_s); told->accept(); }
 #endif
     }
 

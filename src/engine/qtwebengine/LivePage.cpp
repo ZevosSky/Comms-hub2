@@ -166,6 +166,14 @@ void GuestPage::checkNavigation(QWebEngineNavigationRequest& request)
         request.reject();
         return;
     }
+    if (type == Request::LinkClickedNavigation && m_live.isNeededForPrint())
+    {
+        // Elsewhere print() returns when the box is gone, and a script goes on to the next page right after it.
+        m_live.goAfterPrint(url);
+        request.reject();
+        return;
+    }
+    m_live.goAfterPrint({});
     m_wasRefused = false;
     m_isLeaving = true;
     m_live.view().stopCopying();
@@ -302,9 +310,16 @@ bool PageView::wasJustUsed() const
     return wasUsedWithin(JustUsedMs);
 }
 
-void PageView::noteInput()
+bool PageView::takePress()
+{
+    return std::exchange(m_isPressed, false) && wasJustUsed();
+}
+
+void PageView::noteInput(const QEvent& event)
 {
     m_lastInput.start();
+    const bool isRepeated = event.type() == QEvent::KeyPress && static_cast<const QKeyEvent&>(event).isAutoRepeat();
+    if (event.type() != QEvent::MouseButtonRelease && !isRepeated) { m_isPressed = true; }
     // "Copy link" and the like. The engine does not ask for a click itself, so a page gets this only for as long as a browser
     // would let it. Not set again while it is on: each time the engine sends all settings to the page.
     if (m_live.page().isLeaving()) { return; }
@@ -347,7 +362,7 @@ bool PageView::eventFilter(QObject* watched, QEvent* event)
         }
     }
     // Not a key that the app has just kept for itself, and there may be no page any more.
-    if (m_live.delegate() && isMeantForPage(*event)) { noteInput(); }
+    if (m_live.delegate() && isMeantForPage(*event)) { noteInput(*event); }
     return QWebEngineView::eventFilter(watched, event);
 }
 
@@ -412,6 +427,7 @@ void LivePage::retire(std::unique_ptr<LivePage> page)
     page->m_profile->removePage(*page);
     page->m_devTools.reset();
     if (page->m_print && !page->m_print->isRunning()) { page->m_print.reset(); }
+    if (page->m_print) { page->m_print->pageClosed(); }
     page->setFullScreen(false);
     page->m_container->hide();
     page->m_container->setParent(nullptr);
@@ -483,8 +499,20 @@ void LivePage::print(const std::optional<QWebEngineFrame>& frame)
     {
         const Busy busy(*this); // The job may be all that keeps this page.
         m_print.reset();
+        if (const QUrl next = std::exchange(m_afterPrint, {}); m_delegate && !next.isEmpty()) { m_page->load(next); }
         emit printed();
     }, Qt::QueuedConnection);
+}
+
+bool LivePage::isNeededForPrint() const
+{
+    return m_print && !m_print->isHandedOver();
+}
+
+void LivePage::noteCommit()
+{
+    m_committed = true;
+    if (m_print) { m_print->pageReplaced(); }
 }
 
 void LivePage::downloadStarted()

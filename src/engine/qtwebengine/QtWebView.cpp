@@ -578,7 +578,7 @@ void QtWebView::handleSecurityKey(QWebEngineWebAuthUxRequest& request)
 void QtWebView::handlePrint(const std::optional<QWebEngineFrame>& frame)
 {
     if (!isOnScreen() || m_live->isPrinting() || PrintJob::isBoxOpen()) { return; }
-    if (!m_live->view().wasJustUsed() && !m_prints.take(QString(), m_clock.elapsed())) { return; }
+    if (!m_live->view().takePress() && !m_prints.take(QString(), m_clock.elapsed())) { return; }
     m_live->print(frame);
 }
 

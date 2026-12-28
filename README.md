@@ -222,7 +222,8 @@ The pages are treated as untrusted, even the ones you signed in to.
   app. Only keys you plug in work there, no passkeys on a phone or in a password manager. Some versions of Qt, such as 6.10,
   do not tell when a site waits for a key: there the box comes only for a PIN, an account or a problem. On Windows the
   system asks.
-- **Printing.** On Linux only the page in front can ask to print, one at a time.
+- **Printing.** On Linux only the page in front can ask to print, one at a time: once for each click or key, and three times
+  a minute by itself.
 - **Files.** A page gets the files you choose for it and no others. On Linux, choosing a whole folder asks once more, with
   Cancel as the default, because the page gets everything in it. The pickers with which a page can keep access to your
   files and folders are off there.

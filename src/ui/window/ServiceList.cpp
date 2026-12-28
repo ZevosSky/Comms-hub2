@@ -158,6 +158,7 @@ void ServiceList::movePlate()
 {
     const auto open = std::ranges::find_if(m_tiles, [](const AppTile* tile) { return tile->tile().open; });
     const int at = open == m_tiles.end() ? -1 : int(open - m_tiles.begin());
+    const std::optional<Service> before = m_plateOf;
     if (at >= 0) { m_plateOf = m_tiles.at(at)->tile().service; }
     if (at == m_open) { return; }
     const Motion& motion = theme::current().motion();
@@ -171,7 +172,8 @@ void ServiceList::movePlate()
     else if (m_drop)
     {
         m_plate->jump(at);
-        m_drop->go(plateAt(m_open), plateAt(at));
+        const Theme& theme = theme::current();
+        m_drop->go(plateAt(m_open), plateAt(at), before ? theme.appColour(*before) : QColor(), theme.appColour(*m_plateOf));
     }
     else { m_plate->go(at, motion.slide, motion.out); }
     m_open = at;
@@ -418,17 +420,16 @@ void AppTile::paintEvent(QPaintEvent*)
     QPainter painter(this);
     const double opacity = m_dragged ? .4 : 1.0;
     painter.setOpacity(opacity);
-    // The plate of the open app is the list's, because it moves; this is the one of a pointed or focused tile.
+    // The plate of the open app is the list's, because it slides; this is the one of a pointed or focused tile. A drop at rest
+    // goes with its app, also while another one is dragged past it.
     if (!m_tile.open) { theme.paintPlate(painter, rect(), state, &m_tile.service); }
-    theme.paintTilePicture(painter, rect(), m_tile, tileState(), tileMotion());
-    if (m_tile.open && m_list.m_drop && !m_list.m_drop->isMoving())
+    else if (m_list.m_drop && !m_list.m_drop->isMoving())
     {
-        // A drop lies over the app at rest too, so nothing jumps when it arrives.
         painter.setOpacity(opacity * m_list.m_plateShown->value());
-        theme.paintDrop(painter, theme.plateOf(rect()), theme.measures().plateRadius,
-                        [&](QPainter& below) { theme.paintTilePicture(below, rect(), m_tile, tileState(), tileMotion()); });
+        theme.paintPlate(painter, rect(), { .chosen = true }, &m_tile.service);
         painter.setOpacity(opacity);
     }
+    theme.paintTilePicture(painter, rect(), m_tile, tileState(), tileMotion());
     if (m_tile.open && state.focus) { theme.paintPlate(painter, rect(), { .focus = true, .warmth = 0.0 }, &m_tile.service); }
     theme.paintTileMarks(painter, rect(), m_tile, tileState(), tileMotion());
 }

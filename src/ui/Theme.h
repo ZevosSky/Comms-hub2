@@ -156,6 +156,13 @@ struct TileMotion
     double mark = 1.0;          ///< How far a new count or failure mark has appeared.
 };
 
+/** What is not the same for every drop, in a theme that has drops. */
+struct DropLook
+{
+    QColor trace {};            ///< The colour of the app it lies below. Invalid: none.
+    double bend = 1.0;          ///< How much of the whole. Less near both ends of its way, so that nothing jumps.
+};
+
 /** Which ground a button has. Less and More are the two halves of a stepper. */
 enum class ButtonLook { Command, Large, Main, Sign, Less, More };
 
@@ -215,6 +222,8 @@ public:
     virtual QPoint sheetPosition(const QSize& sheet, const QRect& window, const QRect& page, const QRect& screen) const;
 
     virtual QFont font(Text text, bool strong = false) const;
+    /** Of figures that stand below each other, in rows whose names have the size `text`. */
+    virtual QFont figureFont(Text text) const { return font(text); }
     virtual QFont buttonFont(ButtonLook look) const;
     virtual QFont tabFont(bool chosen) const;
     int buttonHeight(ButtonLook look) const;
@@ -247,12 +256,13 @@ public:
     QRectF plateOf(const QRectF& tile) const;                   ///< Where that plate lies.
 
     /**
-     * What marks the chosen one among several, an app in the rail or a word of a choice, is a clear drop: on its way from one
-     * to another it lies over them and shows them bent. Else it is a ground behind them that slides, or their ink alone.
+     * What marks the chosen one among several, an app in the rail or a word of a choice, is a clear drop: at rest it lies below
+     * the chosen one, and on its way to another over all of them and shows them bent. Else it is a ground behind them that
+     * slides, or their ink alone.
      */
     virtual bool hasDrops() const { return false; }
     /** That drop on the frame. `below` draws what it passes over; without it the drop is at rest, and its words or picture are drawn on it. */
-    virtual void paintDrop(QPainter&, const QRectF& /*shape*/, double /*radius*/, const std::function<void(QPainter&)>& /*below*/ = {}) const {}
+    virtual void paintDrop(QPainter&, const QRectF& /*shape*/, double /*radius*/, const DropLook& /*look*/ = {}, const std::function<void(QPainter&)>& /*below*/ = {}) const {}
 
     /** For what Qt draws itself: menus, tooltips, questions and the dialogs of the page engine. */
     virtual QPalette palette() const;

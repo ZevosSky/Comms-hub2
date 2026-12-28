@@ -181,7 +181,7 @@ protected:
         }
         const bool lit = underMouse() || hasFocus();
         const QRect area = rect().translated(qRound((1.0 - m_way->value()) * (m_right ? width() : -width())), 0);
-        paintGround(*this, area, corners(), jointsAtEdge(m_right, height()), lit ? c.chosen : c.frame);
+        paintGround(*this, area, corners(), jointsAtEdge(m_right, height()), lit ? c.picked : c.frame);
         QPainter painter(this);
         const QPointF middle = QRectF(area).center();
         theme::fillRounded(painter, QRectF(middle.x() - 1.5, middle.y() - 16.0, 3.0, 32.0), 1.5, lit ? c.ink : c.quiet);

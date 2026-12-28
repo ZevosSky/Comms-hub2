@@ -74,7 +74,7 @@ public:
         m_pad = free / 2;
         m_left = rows::Padding + before;
         m_right = width - rows::Padding - after;
-        const double value = item.value.isEmpty() ? 0 : textblock::width(item.value, theme.font(m_answer));
+        const double value = item.value.isEmpty() ? 0 : textblock::width(item.value, answerFont());
         double end = m_right;
         const textblock::Extent alone = textblock::measure(item.text, theme.font(m_name, m_strong), std::max(20.0, end - m_left));
         // A figure keeps its place beside the name; a longer answer goes below it.
@@ -102,7 +102,7 @@ public:
         {
             const double detail = textblock::width(item.detail, theme.font(Text::Small));
             // Beside the name it stands on the name's baseline, and below it there as well.
-            const int down = drop(Text::Small);
+            const int down = drop(theme.font(Text::Small), Text::Small);
             if (x + detail <= m_width)
             {
                 m_detail = QRectF(m_left + x, y - line + down, detail + 1, theme.line(Text::Small));
@@ -152,17 +152,19 @@ public:
         if (m_valueBelow) { textblock::paint(painter, m_value, m_item.value, theme.font(Text::Small), theme.line(Text::Small)); }
         else
         {
-            const QRectF place(m_left, m_pad + drop(m_answer), m_right - m_left, theme.line(m_answer));
-            textblock::paint(painter, place, m_item.value, theme.font(m_answer), theme.line(m_answer), Qt::AlignRight);
+            const QRectF place(m_left, m_pad + drop(answerFont(), m_answer), m_right - m_left, theme.line(m_answer));
+            textblock::paint(painter, place, m_item.value, answerFont(), theme.line(m_answer), Qt::AlignRight);
         }
     }
 
 private:
-    /** How much lower a line of this size begins than the name's, for both to stand on one baseline. */
-    int drop(Text text) const
+    QFont answerFont() const { return m_item.megabytes < 0 ? theme::current().font(m_answer) : theme::current().figureFont(m_answer); }
+
+    /** How much lower a line of this font begins than the name's, for both to stand on one baseline. */
+    int drop(const QFont& font, Text text) const
     {
         const Theme& theme = theme::current();
-        return textblock::baseline(theme.font(m_name), theme.line(m_name)) - textblock::baseline(theme.font(text), theme.line(text));
+        return textblock::baseline(theme.font(m_name), theme.line(m_name)) - textblock::baseline(font, theme.line(text));
     }
 
     const Item& m_item;

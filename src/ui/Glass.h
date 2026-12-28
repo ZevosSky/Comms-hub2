@@ -4,7 +4,7 @@
  *
  * It is a rounded shape whose middle is flat and whose rim is curved. What lies below is seen through it: unchanged in the
  * middle, and at the rim shifted inwards, the more the closer to the edge. On the rim lies a thin line of light where the
- * light comes from and a fainter one opposite, and around it a soft shadow.
+ * light comes from and a fainter one opposite, where also gathers what colour the glass has; and around it lies a soft shadow.
  *
  * It bends only what the caller draws into it. Without anything below, the same body is a picture that is kept; with it,
  * it is worked out for each painting, some thousand pixels. Nothing here runs by itself.
@@ -33,7 +33,8 @@ struct Body
     QColor tint = Qt::transparent; ///< Over what is seen through it.
     QColor light = Qt::transparent; ///< The line on the side of the light.
     double back = .4;           ///< The share of it on the other side.
-    double glow = .3;           ///< The share of it that gathers inside the rim there.
+    double glow = .3;           ///< The share of it that gathers inside the rim there,
+    QColor trace {};            ///< and a colour that gathers there instead. Invalid: none.
     QColor dark = Qt::transparent; ///< Inside the rim on the side of the light.
     QColor shadow = Qt::transparent;
     double fall = .75;          ///< How far the shadow is shifted down,
@@ -46,8 +47,11 @@ double room(const Body& body);
 /** `below`: what it bends. Without it the glass lies on whatever is painted there already, and is kept as a picture. */
 void paint(QPainter& painter, const QRectF& shape, double radius, const Body& body, const Below& below = {});
 
-/** Draws `area` through a picture that is kept under `key`, for what is made with some work, painted often and seldom different. */
-void paintKept(QPainter& painter, const QRectF& area, const QString& key, const Below& draw);
+/**
+ * Draws `area` on a clear picture of its own, so that `draw` can take away again what it has drawn. The picture is kept under
+ * `key`, for what is made with some work, painted often and seldom different; without a key it is for this one time.
+ */
+void paintApart(QPainter& painter, const QRectF& area, const QString& key, const Below& draw);
 
 /** Where a drop is on its way from one place to another, `way` 0 .. 1: it stretches as it goes and settles as it arrives. */
 QRectF glide(const QRectF& from, const QRectF& to, double way);

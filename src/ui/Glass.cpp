@@ -18,6 +18,10 @@
 #include <numbers>
 #include <optional>
 
+#if __has_include(<QAccessibilityHints>)
+#include <QAccessibilityHints>                              // Without it wantsContrast() below would not see that Qt has them.
+#endif
+
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
 #endif
@@ -116,6 +120,12 @@ QImage render(const QSize& size, const QRectF& shape, double radius, const Body&
         pixel.cover(body.tint, 1);
         return packed(pixel);
     };
+    QColor gathered = body.trace;
+    if (!gathered.isValid())
+    {
+        gathered = body.light;
+        gathered.setAlphaF(float(gathered.alphaF() * body.glow));
+    }
     const QRgb plain = flat(0);
     const bool tinted = body.tint.alpha() > 0;
 
@@ -185,7 +195,7 @@ QImage render(const QSize& size, const QRectF& shape, double radius, const Body&
                 const float away = std::max(-facing, 0.f);
                 // As in a drop of water: what comes in at the lit side gathers at the other one.
                 glass.cover(body.dark, curved * lit);
-                glass.cover(body.light, float(body.glow) * curved * away);
+                glass.cover(gathered, curved * away);
                 const float edge = std::max(1 - depth / line, 0.f);
                 glass.cover(body.light, std::min(1.f, edge * 1.4f) * std::min(1.f, .14f + lit * lit + float(body.back) * away * away));
                 const float rest = 1 - inside;
@@ -285,7 +295,8 @@ void paint(QPainter& painter, const QRectF& shape, double radius, const Body& bo
     const auto part = [](const QColor& colour) { return QString::number(colour.rgba(), 36); };
     const QString key = QStringLiteral("glass/%1/%2/%3/%4/").arg(wide).arg(whole.height()).arg(radius * scale).arg(scale)
                       + QStringLiteral("%1/%2/%3/%4/%5/%6").arg(body.rim).arg(body.bend).arg(body.back).arg(body.glow).arg(body.fall).arg(body.blur)
-                      + part(body.tint) + QLatin1Char('/') + part(body.light) + QLatin1Char('/') + part(body.dark) + QLatin1Char('/') + part(body.shadow);
+                      + part(body.tint) + QLatin1Char('/') + part(body.light) + QLatin1Char('/') + part(body.dark) + QLatin1Char('/') + part(body.shadow)
+                      + (body.trace.isValid() ? QLatin1Char('/') + part(body.trace) : QString());
     QPixmap kept;
     if (!QPixmapCache::find(key, &kept))
     {
@@ -308,7 +319,7 @@ void paint(QPainter& painter, const QRectF& shape, double radius, const Body& bo
     painter.drawPixmap(right, top, kept, half, 0, rest, kept.height());
 }
 
-void paintKept(QPainter& painter, const QRectF& area, const QString& key, const Below& draw)
+void paintApart(QPainter& painter, const QRectF& area, const QString& key, const Below& draw)
 {
     const QTransform screen = painter.deviceTransform();
     const QRect place = screen.mapRect(area).toAlignedRect();
@@ -316,7 +327,7 @@ void paintKept(QPainter& painter, const QRectF& area, const QString& key, const 
     const QPointF off = screen.map(area.topLeft()) - QPointF(place.topLeft());
     const QString whole = QStringLiteral("%1/%2/%3/%4/%5/%6").arg(key).arg(place.width()).arg(place.height()).arg(screen.m11()).arg(qRound(off.x() * 8)).arg(qRound(off.y() * 8));
     QPixmap kept;
-    if (!QPixmapCache::find(whole, &kept))
+    if (key.isEmpty() || !QPixmapCache::find(whole, &kept))
     {
         kept = QPixmap(place.size());
         kept.fill(Qt::transparent);
@@ -324,7 +335,7 @@ void paintKept(QPainter& painter, const QRectF& area, const QString& key, const 
         inner.setTransform(screen * QTransform::fromTranslate(-place.x(), -place.y()));
         draw(inner);
         inner.end();
-        QPixmapCache::insert(whole, kept);
+        if (!key.isEmpty()) { QPixmapCache::insert(whole, kept); }
     }
     const OnScreen pixels(painter, screen);
     painter.drawPixmap(place.topLeft(), kept);

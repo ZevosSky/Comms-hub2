@@ -71,8 +71,7 @@ protected:
         const Theme& theme = theme::current();
         QPainter painter(this);
         const double radius = m_look.pictureRadius;
-        if (isChecked() && theme.hasDrops()) { theme.paintDrop(painter, QRectF(rect()).adjusted(1, 1, -1, -1), radius); }
-        else if (isChecked()) { theme::fillRounded(painter, rect(), radius, theme.colours().picked); }
+        if (isChecked()) { theme::fillRounded(painter, rect(), radius, theme.colours().picked); }
         else if (underMouse()) { theme::fillRounded(painter, rect(), radius, theme.colours().over); }
         const double rim = (m_look.picture - m_look.icon) / 2.0;
         const QRectF place(rim, rim, m_look.icon, m_look.icon);

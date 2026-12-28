@@ -30,6 +30,29 @@ second browser that Electron ships, its Node.js runtime, and the browser process
   works with the distribution's Qt.
 - "Add to dictionary" and the CPU figure per app are gone.
 
+## Mail
+
+"+" offers the common mail providers ready-made. Pick one, or type a name, your mail address or any web address; the mail
+address only finds the provider and is not kept. Each is the provider's own web page in a profile of its own, so for two
+accounts add it twice. Your set-up does not change until you add one. What the app knows about a provider goes by the address,
+so an app you once added by hand is treated the same.
+
+| | Sign-in | Unread count | Alerts |
+| --- | --- | --- | --- |
+| Gmail | nothing to choose | yes | yes |
+| Outlook, also for work or school | answer Yes to "Stay signed in?" | no | may not arrive |
+| Yahoo Mail, AOL Mail | nothing to choose, about two weeks | yes | after you turn them on in its settings, under Notifications |
+| iCloud Mail | tick "Keep me signed in" | no | may not arrive |
+| Proton Mail | tick "Keep me signed in" | yes | yes |
+| GMX, WEB.DE | nothing to choose; opens at the front page after a sleep | no | no |
+| Fastmail | tick "Keep me logged in" | yes | yes |
+
+- Alerts come only while the app is awake, as with every app: see "Memory".
+- Proton Mail shows no number here when "Show unread count in Favicon" is on in its own settings.
+- GMX opens at www.gmx.net. For a mailbox at gmx.com change the address to `www.gmx.com`.
+- Apart from Gmail, none of this has been seen with a real account yet. It comes from the providers' help pages and from
+  public reports, and they change their pages. Where the app is not sure, it shows no number.
+
 ## Look
 
 The gear, or Ctrl+, opens the panel: the open app first, then all apps, then the settings. Their heading stands at the
@@ -366,10 +389,12 @@ The tests draw the interface into pictures, in every theme, light and dark:
 
 ```bash
 COMMSHUB_SHOTS=<folder> QT_QPA_PLATFORM=offscreen QT_SCALE_FACTOR=2 build-test/tst_ui_look pictures
+COMMSHUB_SHOTS=<folder> QT_QPA_PLATFORM=offscreen QT_SCALE_FACTOR=2 build-test/tst_ui_picker pictures   # "+", and all icons
 ```
 
 A new ready-made app is one row in `src/core/Catalog.cpp` and a picture in `resources/icons`. The row says only what is known
-for sure to belong to that provider; `Catalog.h` says what must never be in one.
+for sure to belong to that provider; `Catalog.h` says what must never be in one. The colour of its mark stands in
+`src/ui/Theme.cpp`, and what one should know before signing in, if anything, in `src/ui/Words.cpp`.
 
 A new theme is one file in `src/ui/themes`, its function in `Themes.h` there, and one line in the table in
 `src/ui/ThemeHost.cpp`; the first line of the table is the default. `src/ui/Theme.h` says what it can change. Most views take

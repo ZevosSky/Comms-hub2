@@ -296,10 +296,10 @@ The pages are treated as untrusted, even the ones you signed in to.
   Hub: that one can ask for the key as well. What had been in the clear before can still be in free parts of the disk. On Linux
   the names of files, their sizes and the addresses in some of the names stay readable.
 - **On Windows only while an app sleeps.** Edge has to find its files as it writes them, so a profile is encrypted once its app
-  has slept for ten minutes, and when you quit Comms Hub. While an app is awake, after a crash, and when the PC is shut down with
-  Comms Hub open, what its pages store can be read until Comms Hub has run again. The cookies are encrypted by Edge all the time.
-  The cache of compiled scripts stays readable, with the addresses they came from. Turn on Windows' own device encryption against
-  a stolen PC.
+  has slept for ten minutes, and when you quit Comms Hub, which then runs on for a moment without a window. While an app is awake,
+  after a crash, and when the PC is shut down with Comms Hub open, what its pages store can be read until Comms Hub has run again.
+  A profile that takes long to open is encrypted only when you quit. The cookies are encrypted by Edge all the time. The cache of
+  compiled scripts stays readable, with the addresses they came from. Turn on Windows' own device encryption against a stolen PC.
 - **No way into the app.** Pages get no bridge to the program. One small script (`resources/guest.js`) watches for
   unsent text, running calls and streams you watch. The program asks it and treats the answer as a hint that can keep
   the app from sleeping, or bring up a question before you close it, nothing more: no page can keep itself open. It also

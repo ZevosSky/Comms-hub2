@@ -6,7 +6,7 @@
 <comms-hub> is a test build that says it is 90.0.1, and <folder> the one that it was built with (COMMSHUB_UPDATE_TEST, see
 src/update/Module.cmake). Needs a display or QT_QPA_PLATFORM=offscreen, tar and openssl, and as a user other than root what the
 program itself needs. Everything happens in a new folder below TMPDIR, also the program's settings. [ends]: how often the program
-is killed on its way, 10 if left out. Then it takes about nine minutes.
+is killed on its way, 10 if left out. Then it takes about ten minutes.
 """
 import hashlib
 import json
@@ -168,19 +168,32 @@ def try_all(t, ends):
     t.say(t.asked() == asked and t.runs() == "90.0.2", "it is not fetched again")
     t.end()
 
+    print("---- one that no longer starts when its turn has come")
+    t.publish("90.0.5")
+    t.start()
+    t.say(t.until(lambda: t.is_prepared("90.0.5"), LOOK + 90), "it is prepared")
+    t.end()
+    (t.hidden / "bin/comms-hub").write_text("#!/bin/sh\nexit 127\n") # As when the system has lost a library since then.
+    t.start()
+    t.say(t.until(lambda: t.state().get("failed") == "90.0.5", 20) and t.runs() == "90.0.2" and t.is_whole(), "the old version goes on")
+    asked = t.asked()
+    time.sleep(LOOK + 10)
+    t.say(t.asked() == asked and t.runs() == "90.0.2", "and it is not fetched again")
+    t.end()
+
     print("---- what is not genuine")
-    t.publish("90.0.4", proof_of="90.0.5") # A real proof, but for another version.
+    t.publish("90.0.6", proof_of="90.0.7") # A real proof, but for another version.
     t.start()
     t.say(t.until(lambda: t.asked() == asked + 1, LOOK + 30), "only the proof is fetched")
     time.sleep(5)
-    t.say(t.asked() == asked + 1 and not t.is_prepared("90.0.4"), "and the file is not")
+    t.say(t.asked() == asked + 1 and not t.is_prepared("90.0.6"), "and the file is not")
     t.end()
-    t.publish("90.0.6", fault="other")
+    t.publish("90.0.8", fault="other")
     t.start()
     t.say(t.until(lambda: t.asked() == asked + 3, LOOK + 60), "the file is fetched")
     time.sleep(10)
     left = [p.name for p in t.hidden.iterdir()] if t.hidden.exists() else []
-    t.say(not t.is_prepared("90.0.6") and "bin" not in left, "but not one byte of it is unpacked, because it is another file")
+    t.say(not t.is_prepared("90.0.8") and "bin" not in left, "but not one byte of it is unpacked, because it is another file")
     t.end()
     t.release("90.0.1")
     t.start()
@@ -189,18 +202,18 @@ def try_all(t, ends):
     t.end()
 
     print(f"---- killed {ends} times while the update comes")
-    t.publish("90.0.7")
+    t.publish("90.0.9")
     whole = arrived = 0
     for _ in range(ends):
         t.start()
         time.sleep(LOOK + random.uniform(-0.5, 4))
         t.end(signal.SIGKILL)
         whole += t.is_whole() and t.version_in(t.root / "bin/comms-hub") == "90.0.2"
-        arrived += t.is_prepared("90.0.7")
+        arrived += t.is_prepared("90.0.9")
         (t.hidden / "state.txt").unlink(missing_ok=True) # So that the next start begins anew.
     t.say(whole == ends, f"the old version was whole after {whole} of {ends}. The new one had arrived in {arrived}")
     t.start()
-    t.say(t.until(lambda: t.is_prepared("90.0.7"), LOOK + 90), "left alone, it arrives in spite of what was left there")
+    t.say(t.until(lambda: t.is_prepared("90.0.9"), LOOK + 90), "left alone, it arrives in spite of what was left there")
     t.end()
 
     print(f"---- killed {4 * ends} times in the first moments of the start that takes it")
@@ -210,7 +223,7 @@ def try_all(t, ends):
         shutil.rmtree(t.root)
         shutil.rmtree(t.hidden)
         t.make("90.0.2", t.root)
-        t.make("90.0.7", t.hidden)
+        t.make("90.0.9", t.hidden)
         t.hidden.chmod(0o755)
         (t.root / "state.txt").write_text(before)
         (t.hidden / "state.txt").write_text(mark)
@@ -218,10 +231,10 @@ def try_all(t, ends):
         time.sleep(random.uniform(0, 0.6))
         t.end(signal.SIGKILL)
         whole += t.is_whole()
-        taken += t.version_in(t.root / "bin/comms-hub") == "90.0.7"
+        taken += t.version_in(t.root / "bin/comms-hub") == "90.0.9"
     t.say(whole == 4 * ends, f"a whole version lay there after {whole} of {4 * ends}, the new one after {taken}")
     t.start()
-    t.say(t.until(lambda: t.runs() == "90.0.7" and "tries" not in t.state(), TRIAL + 30), "and the new version runs in the end")
+    t.say(t.until(lambda: t.runs() == "90.0.9" and "tries" not in t.state(), TRIAL + 30), "and the new version runs in the end")
     t.end()
 
 

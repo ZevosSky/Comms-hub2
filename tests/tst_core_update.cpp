@@ -231,7 +231,7 @@ private slots:
         // It did when it was prepared. Now it could not count its own tries, so nobody would ever bring the old one back.
         make(m_root, "archive\n");
         prepare("current 9.1.0\nbefore 9.0.0\ntries 0\n");
-        write(m_hidden / "bin/tst_core_update", "#!/no/such/loader\n");
+        write(m_hidden / "bin/tst_core_update", "#!/bin/sh\nexit 127\n"); // As when a library is missing.
         QCOMPARE(start(), u"old"_s);
         QCOMPARE(readText(m_root / "name"), std::string("old"));
         QCOMPARE(readState(m_root).failed, std::string("9.1.0"));

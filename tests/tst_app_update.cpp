@@ -670,6 +670,7 @@ private slots:
         QTRY_COMPARE(bench.server.requests.last(), u"/latest"_s);
         QTest::qWait(50);
         bench.log->waits = false;
+        QTest::qWait(100);
         QTRY_COMPARE(bench.status(), Status::UpToDate);
         QVERIFY(bench.log->prepared.isEmpty() && bench.updater->ready().isEmpty());
     }

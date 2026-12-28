@@ -56,19 +56,17 @@ void DownloadList::follow(ComPtr<ICoreWebView2DownloadOperation> operation, cons
     // Looked at after the event has returned, because giving up cancels the very operation that is reporting.
     const auto reviewLater = [this, id]
     { QMetaObject::invokeMethod(this, [this, id] { review(id); }, Qt::QueuedConnection); };
-    item->events.add<&ICoreWebView2DownloadOperation::add_StateChanged, &ICoreWebView2DownloadOperation::remove_StateChanged>(
-        item->operation, m_scope, [reviewLater](ICoreWebView2DownloadOperation*, IUnknown*) { reviewLater(); });
+    item->events.add(item->operation, &ICoreWebView2DownloadOperation::add_StateChanged,
+        [reviewLater](ICoreWebView2DownloadOperation*, IUnknown*) { reviewLater(); });
     m_items.push_back(std::move(item));
     reviewLater(); // A small file can be complete by now, and then no event would ever say so.
 }
 
 void DownloadList::releaseAll()
 {
-    m_scope.cancel();
     const auto items = std::exchange(m_items, {});
     for (const auto& item : items)
     {
-        item->events.clear();
         if (stateOf(item->operation) == COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED) { item->operation->Cancel(); }
     }
 }
@@ -118,7 +116,6 @@ void DownloadList::finish(quint64 id, bool ok)
     // Not destroyed here: this may be the timeout of the item's own timer.
     std::shared_ptr<Item> item = std::move(*found);
     m_items.erase(found);
-    item->events.clear();
     const DownloadProblem problem = problemOf(item->operation); // Before cancelling, which is a reason of its own.
     if (!ok) { item->operation->Cancel(); } // Removes the partial file.
     const QString path = item->path;

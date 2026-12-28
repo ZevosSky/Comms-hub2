@@ -32,6 +32,8 @@ public:
     void documentReplaced() { m_tooMany = false; }
     /** Forgets the page, every frame and every open question. No callback runs after this. */
     void clear();
+    /** Forgets the open questions alone. */
+    void dropQuestions() { m_inquiry.clear(); }
 
     /** `callback` runs once, never from inside this call, unless this object goes first. */
     void query(bool askUnload, int timeoutMs, std::function<void(GuestState)> callback);
@@ -41,18 +43,8 @@ public:
 private:
     struct Frame
     {
-        Frame() = default;
-        ~Frame()
-        {
-            scope.cancel();
-            events.abandon();
-        }
-        Frame(const Frame&) = delete;
-        Frame& operator=(const Frame&) = delete;
-
         ComPtr<ICoreWebView2Frame> object;
         Subscriptions events;
-        CallbackScope scope;
     };
 
     void ended(const ICoreWebView2Frame* frame);

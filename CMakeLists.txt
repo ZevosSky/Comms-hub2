@@ -191,6 +191,9 @@ if(BUILD_TESTING AND TARGET Qt6::Test)
             if(TARGET Qt6::WebEngineWidgets) # One test changes a setting that the app has no reason to change.
                 target_link_libraries(${name} PRIVATE Qt6::WebEngineWidgets)
             endif()
+            if(COMMSHUB_ENGINE STREQUAL "webview2") # One test plays the part of Edge.
+                target_include_directories(${name} SYSTEM PRIVATE "${COMMSHUB_WEBVIEW2_SDK}/build/native/include" $<$<BOOL:${MINGW}>:${CMAKE_CURRENT_SOURCE_DIR}/cmake/mingw>)
+            endif()
         elseif(name MATCHES "^tst_ui_")
             target_link_libraries(${name} PRIVATE hub_ui Qt6::Test)
         else()

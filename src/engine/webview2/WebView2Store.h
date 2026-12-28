@@ -32,11 +32,10 @@ struct OpenPage
     ComPtr<ICoreWebView2Controller> controller;
     ComPtr<ICoreWebView2_14> page;
     ComPtr<ICoreWebView2CookieManager> cookies;
-    CallbackScope scope;              ///< Of the refusals, which hold until the page is closed.
-    Subscriptions refusals;
+    Subscriptions refusals;           ///< They hold until the page is closed.
 };
 
-/** Pages on their way out. One that is given up while Edge is calling us stays open until Edge has got its answer. */
+/** What we give up while Edge is calling us: a page, or what else may be the one that calls. It stays until Edge has its answer. */
 class Closing final : public QObject
 {
     Q_OBJECT
@@ -44,10 +43,10 @@ class Closing final : public QObject
 public:
     explicit Closing(QObject* parent = nullptr);
 
-    void add(std::unique_ptr<OpenPage> page);
+    void add(std::shared_ptr<void> object);                 ///< The last reference, or it goes with that.
 
 private:
-    std::vector<std::unique_ptr<OpenPage>> m_pages;
+    std::vector<std::shared_ptr<void>> m_waiting;
     QTimer m_timer;
 };
 

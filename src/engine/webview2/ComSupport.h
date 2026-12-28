@@ -1,15 +1,17 @@
 /**
  * @file ComSupport.h
  * @brief The small amount of COM this backend needs: a smart pointer, callbacks that die with their owner, and event
- *        registrations that remove themselves. Written by hand because MinGW ships neither WRL nor WIL.
+ *        registrations that fall silent with theirs. Written by hand because MinGW ships neither WRL nor WIL.
  *
  * REFERENCE RULES
  *  - ComPtr owns exactly one reference. A raw interface pointer in a signature is always borrowed.
  *  - Edge owns the callbacks we hand it. A callback never owns a view: it holds only the owner's CallbackScope token,
  *    and once that is cancelled the body can no longer run. So there is no cycle, and nothing to run after death.
- *  - Subscriptions owns (source, token) pairs and removes each one before it lets go of the source.
- *  - No controller is closed while Edge is calling us (InsideEdge): it goes on with that page when we return, and that has
- *    ended the whole program. Closing in WebView2Store.h takes care of it.
+ *  - Edge goes on with an object after it has told us something about it. To close or change one meanwhile that is ending has
+ *    set off checks inside its library, and those end the whole program. So:
+ *    Subscriptions never takes a handler off again.
+ *    No controller is closed while Edge is calling us (InsideEdge). Closing in WebView2Store.h takes care of it.
+ *    An object that has reported its end is let go of after that event, with no further call.
  *
  * Everything runs on the GUI thread, which is the single-threaded apartment WebView2 calls back into. Only reference
  * counts are atomic, because a COM proxy may release from another thread.
@@ -25,6 +27,7 @@
 #include <atomic>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -349,50 +352,37 @@ ComPtr<Handler> makeCallback(const CallbackScope& scope, Body body, typename Cal
     return ComPtr<Handler>::adopt(new Callback<Handler>(scope.token(), std::move(body), late));
 }
 
-/** Event registrations. Destroying or clearing it removes every one from its source, newest first. */
+/**
+ * Event registrations. There is no way to take a handler off again, because nobody can say when that is safe: on a frame that
+ * was ending it stopped the whole program. From clear() on they are only quiet. Edge lets go of them with the object, and of
+ * all those of a page when the page is closed.
+ */
 class Subscriptions
 {
 public:
-    Subscriptions() = default;
-    ~Subscriptions() { clear(); }
-    Subscriptions(const Subscriptions&) = delete;
-    Subscriptions& operator=(const Subscriptions&) = delete;
-
-    /** Usage: add<&ICoreWebView2::add_SourceChanged, &ICoreWebView2::remove_SourceChanged>(core, scope, body). */
-    template <auto Add, auto Remove, class Source, class Body>
-    bool add(const ComPtr<Source>& source, const CallbackScope& scope, Body body)
-    {
-        return addTo<Remove>(source, scope, Add, std::move(body));
-    }
-
-    void clear()
-    {
-        // Moved out first: removing can release a callback whose captures end up back here.
-        const std::vector<std::function<void()>> removals = std::exchange(m_removals, {});
-        for (auto removal = removals.rbegin(); removal != removals.rend(); ++removal) { (*removal)(); }
-    }
-
-    /**
-     * Forgets them without a word to Edge, for an object that comes to an end by itself. To take a handler off a frame while it
-     * reports that end can stop the whole program inside Edge's library. The handlers go with the object; until then only
-     * their scope keeps them quiet, so cancel that first.
-     */
-    void abandon() noexcept { m_removals.clear(); }
-
-private:
-    template <auto Remove, class Source, class Interface, class Handler, class Body>
-    bool addTo(const ComPtr<Source>& source, const CallbackScope& scope,
-               HRESULT (STDMETHODCALLTYPE Interface::*subscribe)(Handler*, EventRegistrationToken*), Body body)
+    /** Usage: add(core, &ICoreWebView2::add_SourceChanged, body). Holds the source, or it might be gone before its events. */
+    template <class Source, class Interface, class Handler, class Body>
+    bool add(const ComPtr<Source>& source, HRESULT (STDMETHODCALLTYPE Interface::*subscribe)(Handler*, EventRegistrationToken*),
+             Body body)
     {
         if (!source) { return false; }
         EventRegistrationToken token {};
-        const ComPtr<Handler> handler = makeCallback<Handler>(scope, std::move(body));
+        const ComPtr<Handler> handler = makeCallback<Handler>(*m_scope, std::move(body));
         if (FAILED((source.get()->*subscribe)(handler.get(), &token))) { return false; }
-        m_removals.push_back([source, token] { (source.get()->*Remove)(token); });
+        m_sources.emplace_back(source.get());
         return true;
     }
 
-    std::vector<std::function<void()>> m_removals;
+    /** Lets go of the sources as well. */
+    void clear()
+    {
+        m_scope.emplace();
+        m_sources.clear();
+    }
+
+private:
+    std::vector<ComPtr<IUnknown>> m_sources;
+    std::optional<CallbackScope> m_scope { std::in_place }; ///< Last: quiet before a source goes.
 };
 
 /**

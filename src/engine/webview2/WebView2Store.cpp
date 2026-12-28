@@ -41,7 +41,6 @@ static_assert(sizeof(wchar_t) == sizeof(char16_t));
 
 OpenPage::~OpenPage()
 {
-    scope.cancel();
     refusals.clear();
     cookies.reset();
     page.reset();
@@ -55,14 +54,14 @@ Closing::Closing(QObject* parent) : QObject(parent)
     {
         // Somebody runs an event loop inside a callback.
         if (InsideEdge::isTrue()) { m_timer.start(LookAgainMs); }
-        else { std::exchange(m_pages, {}).clear(); }
+        else { std::exchange(m_waiting, {}).clear(); }
     });
 }
 
-void Closing::add(std::unique_ptr<OpenPage> page)
+void Closing::add(std::shared_ptr<void> object)
 {
     if (!InsideEdge::isTrue()) { return; } // It goes here.
-    m_pages.push_back(std::move(page));
+    m_waiting.push_back(std::move(object));
     m_timer.start(0);
 }
 
@@ -125,35 +124,34 @@ void ControllerPage::refuseAll()
 {
     if (!m_open || !m_open->page) { return; }
     const ComPtr<ICoreWebView2_14>& page = m_open->page;
-    const CallbackScope& scope = m_open->scope;
-    m_open->refusals.add<&ICoreWebView2::add_NewWindowRequested, &ICoreWebView2::remove_NewWindowRequested>(
-        page, scope, [](ICoreWebView2*, ICoreWebView2NewWindowRequestedEventArgs* args) { args->put_Handled(TRUE); });
-    m_open->refusals.add<&ICoreWebView2::add_PermissionRequested, &ICoreWebView2::remove_PermissionRequested>(
-        page, scope, [](ICoreWebView2*, ICoreWebView2PermissionRequestedEventArgs* args)
+    Subscriptions& refusals = m_open->refusals;
+    refusals.add(page, &ICoreWebView2::add_NewWindowRequested,
+        [](ICoreWebView2*, ICoreWebView2NewWindowRequestedEventArgs* args) { args->put_Handled(TRUE); });
+    refusals.add(page, &ICoreWebView2::add_PermissionRequested,
+        [](ICoreWebView2*, ICoreWebView2PermissionRequestedEventArgs* args)
         {
             args->put_State(COREWEBVIEW2_PERMISSION_STATE_DENY);
             if (const auto saved = queryAs<ICoreWebView2PermissionRequestedEventArgs3>(args)) { saved->put_SavesInProfile(FALSE); }
         });
     // Edge's own boxes are off since before the page loaded anything. Without a word from us each of them is a no.
-    m_open->refusals.add<&ICoreWebView2::add_ScriptDialogOpening, &ICoreWebView2::remove_ScriptDialogOpening>(
-        page, scope, [](ICoreWebView2*, ICoreWebView2ScriptDialogOpeningEventArgs*) {});
-    m_open->refusals.add<&ICoreWebView2_4::add_DownloadStarting, &ICoreWebView2_4::remove_DownloadStarting>(
-        page, scope, [](ICoreWebView2*, ICoreWebView2DownloadStartingEventArgs* args)
+    refusals.add(page, &ICoreWebView2::add_ScriptDialogOpening,
+        [](ICoreWebView2*, ICoreWebView2ScriptDialogOpeningEventArgs*) {});
+    refusals.add(page, &ICoreWebView2_4::add_DownloadStarting,
+        [](ICoreWebView2*, ICoreWebView2DownloadStartingEventArgs* args)
         {
             args->put_Handled(TRUE);
             args->put_Cancel(TRUE);
         });
-    m_open->refusals.add<&ICoreWebView2_10::add_BasicAuthenticationRequested, &ICoreWebView2_10::remove_BasicAuthenticationRequested>(
-        page, scope, [](ICoreWebView2*, ICoreWebView2BasicAuthenticationRequestedEventArgs* args) { args->put_Cancel(TRUE); });
-    m_open->refusals.add<&ICoreWebView2_5::add_ClientCertificateRequested, &ICoreWebView2_5::remove_ClientCertificateRequested>(
-        page, scope, [](ICoreWebView2*, ICoreWebView2ClientCertificateRequestedEventArgs* args) { args->put_Handled(TRUE); });
-    m_open->refusals.add<&ICoreWebView2_18::add_LaunchingExternalUriScheme, &ICoreWebView2_18::remove_LaunchingExternalUriScheme>(
-        page.as<ICoreWebView2_18>(), scope,
+    refusals.add(page, &ICoreWebView2_10::add_BasicAuthenticationRequested,
+        [](ICoreWebView2*, ICoreWebView2BasicAuthenticationRequestedEventArgs* args) { args->put_Cancel(TRUE); });
+    refusals.add(page, &ICoreWebView2_5::add_ClientCertificateRequested,
+        [](ICoreWebView2*, ICoreWebView2ClientCertificateRequestedEventArgs* args) { args->put_Handled(TRUE); });
+    refusals.add(page.as<ICoreWebView2_18>(), &ICoreWebView2_18::add_LaunchingExternalUriScheme,
         [](ICoreWebView2*, ICoreWebView2LaunchingExternalUriSchemeEventArgs* args) { args->put_Cancel(TRUE); });
-    m_open->refusals.add<&ICoreWebView2_24::add_NotificationReceived, &ICoreWebView2_24::remove_NotificationReceived>(
-        page.as<ICoreWebView2_24>(), scope, [](ICoreWebView2*, ICoreWebView2NotificationReceivedEventArgs* args) { args->put_Handled(TRUE); });
-    m_open->refusals.add<&ICoreWebView2_27::add_ScreenCaptureStarting, &ICoreWebView2_27::remove_ScreenCaptureStarting>(
-        page.as<ICoreWebView2_27>(), scope, [](ICoreWebView2*, ICoreWebView2ScreenCaptureStartingEventArgs* args)
+    refusals.add(page.as<ICoreWebView2_24>(), &ICoreWebView2_24::add_NotificationReceived,
+        [](ICoreWebView2*, ICoreWebView2NotificationReceivedEventArgs* args) { args->put_Handled(TRUE); });
+    refusals.add(page.as<ICoreWebView2_27>(), &ICoreWebView2_27::add_ScreenCaptureStarting,
+        [](ICoreWebView2*, ICoreWebView2ScreenCaptureStartingEventArgs* args)
         {
             args->put_Handled(TRUE);
             args->put_Cancel(TRUE);

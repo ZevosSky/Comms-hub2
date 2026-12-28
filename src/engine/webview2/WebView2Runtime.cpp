@@ -235,8 +235,9 @@ void Runtime::onEnvironment(HRESULT result, ICoreWebView2Environment* environmen
     m_browser = std::make_shared<Browser>();
     m_browser->environment = std::move(profiles);
     // Queued, because both handlers may let go of the environment that is reporting.
-    const auto queued = [this, reporting = std::weak_ptr<Browser>(m_browser)](void (Runtime::*handler)(Browser&))
+    const auto queued = [this, alive = m_scope.token(), reporting = std::weak_ptr<Browser>(m_browser)](void (Runtime::*handler)(Browser&))
     {
+        if (!*alive) { return; } // Whoever still holds a window that a page wants to open holds the browser as well.
         QMetaObject::invokeMethod(this, [this, reporting, handler]
         {
             // Not held during the call: the handlers look at who else holds it.
@@ -244,12 +245,9 @@ void Runtime::onEnvironment(HRESULT result, ICoreWebView2Environment* environmen
             if (browser) { (this->*handler)(*browser); }
         }, Qt::QueuedConnection);
     };
-    m_browser->events.add<&ICoreWebView2Environment::add_NewBrowserVersionAvailable,
-                          &ICoreWebView2Environment::remove_NewBrowserVersionAvailable>(
-        m_browser->environment, m_scope, [queued](ICoreWebView2Environment*, IUnknown*) { queued(&Runtime::onNewVersion); });
-    m_browser->events.add<&ICoreWebView2Environment5::add_BrowserProcessExited,
-                          &ICoreWebView2Environment5::remove_BrowserProcessExited>(
-        m_browser->environment, m_scope,
+    m_browser->events.add(m_browser->environment, &ICoreWebView2Environment::add_NewBrowserVersionAvailable,
+        [queued](ICoreWebView2Environment*, IUnknown*) { queued(&Runtime::onNewVersion); });
+    m_browser->events.add(m_browser->environment, &ICoreWebView2Environment5::add_BrowserProcessExited,
         [queued, reporting = std::weak_ptr<Browser>(m_browser)](ICoreWebView2Environment*, ICoreWebView2BrowserProcessExitedEventArgs* args)
         {
             if (const auto browser = reporting.lock()) { args->get_BrowserProcessId(&browser->ended); }
@@ -336,7 +334,12 @@ quint64 Runtime::open(const std::shared_ptr<Browser>& browser, const QString& pr
                     created(S_OK, page);
                     return;
                 }
-                if (home) { home->life.failed(); }
+                if (home)
+                {
+                    home->life.failed();
+                    // Whoever waits for this page may now give the browser up, which is the one that is calling.
+                    m_closing->add(std::make_shared<ComPtr<ICoreWebView2Environment10>>(home->environment));
+                }
                 if (controller) { ControllerPage(home, controller, m_closing.get()).close(); }
                 home.reset();
                 created(FAILED(result) ? result : E_FAIL, nullptr);

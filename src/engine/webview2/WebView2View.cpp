@@ -211,6 +211,7 @@ View::View(std::shared_ptr<Runtime> runtime, QString profile, const Service& ser
 View::~View()
 {
     m_scope.cancel();
+    m_events.clear();
     m_messages.withdraw();
     m_heldWindow.reset();
     m_mediaRequests.clear();
@@ -231,8 +232,9 @@ void View::closePage()
     m_frames.clear();
     m_find.reset();
     m_page.reset();
-    // Out of the host window first: Windows destroys child windows with their parent, and Edge's must not be one.
-    park();
+    // Out of the host window first: Windows destroys child windows with their parent, and Edge's must not be one. Not a page
+    // that Edge has closed by itself, which takes no calls any more.
+    if (m_end != ProfileKeeper::End::Lost) { park(); }
     m_controller.reset();
     if (m_signIn.hasLeft()) { m_runtime->profiles().signInLeft(m_profile); }
     m_runtime->closeSoon(std::exchange(m_opened, 0), m_end);
@@ -354,93 +356,80 @@ void View::followColourScheme()
 void View::subscribe()
 {
     // Page
-    m_events.add<&ICoreWebView2::add_NavigationStarting, &ICoreWebView2::remove_NavigationStarting>(
-        m_page, m_scope, [this](ICoreWebView2*, auto* args) { onNavigationStarting(args); });
-    m_events.add<&ICoreWebView2::add_ContentLoading, &ICoreWebView2::remove_ContentLoading>(
-        m_page, m_scope, [this](ICoreWebView2*, auto* args) { onContentLoading(args); });
-    m_events.add<&ICoreWebView2::add_NavigationCompleted, &ICoreWebView2::remove_NavigationCompleted>(
-        m_page, m_scope, [this](ICoreWebView2*, auto* args) { onNavigationCompleted(args); });
-    m_events.add<&ICoreWebView2::add_SourceChanged, &ICoreWebView2::remove_SourceChanged>(
-        m_page, m_scope, [this](ICoreWebView2*, auto*) { updateUrl(); });
-    m_events.add<&ICoreWebView2::add_HistoryChanged, &ICoreWebView2::remove_HistoryChanged>(
-        m_page, m_scope, [this](ICoreWebView2*, IUnknown*) { updateHistory(); });
-    m_events.add<&ICoreWebView2::add_DocumentTitleChanged, &ICoreWebView2::remove_DocumentTitleChanged>(
-        m_page, m_scope, [this](ICoreWebView2*, IUnknown*)
-        {
-            const QString title = readText(m_page.get(), &ICoreWebView2::get_DocumentTitle, MaxTitleLength);
-            if (title == m_title) { return; }
-            m_title = title;
-            emit titleChanged(title);
-        });
-    m_events.add<&ICoreWebView2::add_NewWindowRequested, &ICoreWebView2::remove_NewWindowRequested>(
-        m_page, m_scope, [this](ICoreWebView2*, auto* args) { onNewWindow(args); });
-    m_events.add<&ICoreWebView2::add_PermissionRequested, &ICoreWebView2::remove_PermissionRequested>(
-        m_page, m_scope, [this](ICoreWebView2*, auto* args) { onPermission(args); });
-    m_events.add<&ICoreWebView2::add_ScriptDialogOpening, &ICoreWebView2::remove_ScriptDialogOpening>(
-        m_page, m_scope, [this](ICoreWebView2*, auto* args) { onScriptDialog(args); });
-    m_events.add<&ICoreWebView2::add_ProcessFailed, &ICoreWebView2::remove_ProcessFailed>(
-        m_page, m_scope, [this](ICoreWebView2*, auto* args) { onProcessFailed(args); });
-    m_events.add<&ICoreWebView2::add_WindowCloseRequested, &ICoreWebView2::remove_WindowCloseRequested>(
-        m_page, m_scope, [this](ICoreWebView2*, IUnknown*) { later([this] { m_delegate.closeRequested(*this); }); });
-    m_events.add<&ICoreWebView2::add_ContainsFullScreenElementChanged, &ICoreWebView2::remove_ContainsFullScreenElementChanged>(
-        m_page, m_scope, [this](ICoreWebView2*, IUnknown*) { onFullScreenChanged(); });
-    m_events.add<&ICoreWebView2_4::add_FrameCreated, &ICoreWebView2_4::remove_FrameCreated>(
-        m_page, m_scope, [this](ICoreWebView2*, ICoreWebView2FrameCreatedEventArgs* args)
-        {
-            ComPtr<ICoreWebView2Frame> frame;
-            if (SUCCEEDED(args->get_Frame(frame.put()))) { m_frames.add(frame.get()); }
-        });
-    m_events.add<&ICoreWebView2_4::add_DownloadStarting, &ICoreWebView2_4::remove_DownloadStarting>(
-        m_page, m_scope, [this](ICoreWebView2*, auto* args) { onDownload(args); });
-    m_events.add<&ICoreWebView2_8::add_IsDocumentPlayingAudioChanged, &ICoreWebView2_8::remove_IsDocumentPlayingAudioChanged>(
-        m_page, m_scope, [this](ICoreWebView2*, IUnknown*)
-        {
-            const bool audible = readFlag(m_page.get(), &ICoreWebView2_8::get_IsDocumentPlayingAudio);
-            if (audible == m_audible) { return; }
-            m_audible = audible;
-            emit audibleChanged(audible);
-        });
+    m_events.add(m_page, &ICoreWebView2::add_NavigationStarting,
+        [this](ICoreWebView2*, auto* args) { onNavigationStarting(args); });
+    m_events.add(m_page, &ICoreWebView2::add_ContentLoading, [this](ICoreWebView2*, auto* args) { onContentLoading(args); });
+    m_events.add(m_page, &ICoreWebView2::add_NavigationCompleted,
+        [this](ICoreWebView2*, auto* args) { onNavigationCompleted(args); });
+    m_events.add(m_page, &ICoreWebView2::add_SourceChanged, [this](ICoreWebView2*, auto*) { updateUrl(); });
+    m_events.add(m_page, &ICoreWebView2::add_HistoryChanged, [this](ICoreWebView2*, IUnknown*) { updateHistory(); });
+    m_events.add(m_page, &ICoreWebView2::add_DocumentTitleChanged, [this](ICoreWebView2*, IUnknown*)
+    {
+        const QString title = readText(m_page.get(), &ICoreWebView2::get_DocumentTitle, MaxTitleLength);
+        if (title == m_title) { return; }
+        m_title = title;
+        emit titleChanged(title);
+    });
+    m_events.add(m_page, &ICoreWebView2::add_NewWindowRequested, [this](ICoreWebView2*, auto* args) { onNewWindow(args); });
+    m_events.add(m_page, &ICoreWebView2::add_PermissionRequested, [this](ICoreWebView2*, auto* args) { onPermission(args); });
+    m_events.add(m_page, &ICoreWebView2::add_ScriptDialogOpening, [this](ICoreWebView2*, auto* args) { onScriptDialog(args); });
+    m_events.add(m_page, &ICoreWebView2::add_ProcessFailed, [this](ICoreWebView2*, auto* args) { onProcessFailed(args); });
+    m_events.add(m_page, &ICoreWebView2::add_WindowCloseRequested,
+        [this](ICoreWebView2*, IUnknown*) { later([this] { m_delegate.closeRequested(*this); }); });
+    m_events.add(m_page, &ICoreWebView2::add_ContainsFullScreenElementChanged,
+        [this](ICoreWebView2*, IUnknown*) { onFullScreenChanged(); });
+    m_events.add(m_page, &ICoreWebView2_4::add_FrameCreated, [this](ICoreWebView2*, ICoreWebView2FrameCreatedEventArgs* args)
+    {
+        ComPtr<ICoreWebView2Frame> frame;
+        if (SUCCEEDED(args->get_Frame(frame.put()))) { m_frames.add(frame.get()); }
+    });
+    m_events.add(m_page, &ICoreWebView2_4::add_DownloadStarting, [this](ICoreWebView2*, auto* args) { onDownload(args); });
+    m_events.add(m_page, &ICoreWebView2_8::add_IsDocumentPlayingAudioChanged, [this](ICoreWebView2*, IUnknown*)
+    {
+        const bool audible = readFlag(m_page.get(), &ICoreWebView2_8::get_IsDocumentPlayingAudio);
+        if (audible == m_audible) { return; }
+        m_audible = audible;
+        emit audibleChanged(audible);
+    });
     // A password dialog a page can raise at will is a phishing tool, and none of these apps signs in that way.
-    m_events.add<&ICoreWebView2_10::add_BasicAuthenticationRequested, &ICoreWebView2_10::remove_BasicAuthenticationRequested>(
-        m_page, m_scope, [](ICoreWebView2*, auto* args) { args->put_Cancel(TRUE); });
+    m_events.add(m_page, &ICoreWebView2_10::add_BasicAuthenticationRequested,
+        [](ICoreWebView2*, auto* args) { args->put_Cancel(TRUE); });
     // Edge would show its own picker. A certificate names the user, so none is ever sent: the site gets "none".
-    m_events.add<&ICoreWebView2_5::add_ClientCertificateRequested, &ICoreWebView2_5::remove_ClientCertificateRequested>(
-        m_page, m_scope, [](ICoreWebView2*, auto* args) { args->put_Handled(TRUE); });
+    m_events.add(m_page, &ICoreWebView2_5::add_ClientCertificateRequested,
+        [](ICoreWebView2*, auto* args) { args->put_Handled(TRUE); });
     // No "continue anyway": a broken certificate ends the request.
-    m_events.add<&ICoreWebView2_14::add_ServerCertificateErrorDetected, &ICoreWebView2_14::remove_ServerCertificateErrorDetected>(
-        m_page, m_scope,
+    m_events.add(m_page, &ICoreWebView2_14::add_ServerCertificateErrorDetected,
         [](ICoreWebView2*, auto* args) { args->put_Action(COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION_CANCEL); });
 
-    if (!m_events.add<&ICoreWebView2_18::add_LaunchingExternalUriScheme, &ICoreWebView2_18::remove_LaunchingExternalUriScheme>(
-            m_page.as<ICoreWebView2_18>(), m_scope, [this](ICoreWebView2*, auto* args) { onExternalScheme(args); }))
+    if (!m_events.add(m_page.as<ICoreWebView2_18>(), &ICoreWebView2_18::add_LaunchingExternalUriScheme,
+                      [this](ICoreWebView2*, auto* args) { onExternalScheme(args); }))
     {
-        m_events.add<&ICoreWebView2::add_FrameNavigationStarting, &ICoreWebView2::remove_FrameNavigationStarting>(
-            m_page, m_scope, [this](ICoreWebView2*, auto* args) { onFrameNavigationStarting(args); });
+        m_events.add(m_page, &ICoreWebView2::add_FrameNavigationStarting,
+            [this](ICoreWebView2*, auto* args) { onFrameNavigationStarting(args); });
     }
-    m_events.add<&ICoreWebView2_24::add_NotificationReceived, &ICoreWebView2_24::remove_NotificationReceived>(
-        m_page.as<ICoreWebView2_24>(), m_scope, [this](ICoreWebView2*, auto* args) { onNotification(args); });
-    m_events.add<&ICoreWebView2_27::add_ScreenCaptureStarting, &ICoreWebView2_27::remove_ScreenCaptureStarting>(
-        m_page.as<ICoreWebView2_27>(), m_scope, [this](ICoreWebView2*, auto* args) { onScreenCapture(args); });
+    m_events.add(m_page.as<ICoreWebView2_24>(), &ICoreWebView2_24::add_NotificationReceived,
+        [this](ICoreWebView2*, auto* args) { onNotification(args); });
+    m_events.add(m_page.as<ICoreWebView2_27>(), &ICoreWebView2_27::add_ScreenCaptureStarting,
+        [this](ICoreWebView2*, auto* args) { onScreenCapture(args); });
 
     // Find in page needs both halves.
     const auto finder = m_page.as<ICoreWebView2_28>();
     if (finder && m_browser->environment.as<ICoreWebView2Environment15>() && SUCCEEDED(finder->get_Find(m_find.put())))
     {
-        m_events.add<&ICoreWebView2Find::add_MatchCountChanged, &ICoreWebView2Find::remove_MatchCountChanged>(
-            m_find, m_scope, [this](ICoreWebView2Find*, IUnknown*) { onFindChanged(); });
-        m_events.add<&ICoreWebView2Find::add_ActiveMatchIndexChanged, &ICoreWebView2Find::remove_ActiveMatchIndexChanged>(
-            m_find, m_scope, [this](ICoreWebView2Find*, IUnknown*) { onFindChanged(); });
+        m_events.add(m_find, &ICoreWebView2Find::add_MatchCountChanged, [this](ICoreWebView2Find*, IUnknown*) { onFindChanged(); });
+        m_events.add(m_find, &ICoreWebView2Find::add_ActiveMatchIndexChanged,
+            [this](ICoreWebView2Find*, IUnknown*) { onFindChanged(); });
     }
 
     // Controller
-    m_events.add<&ICoreWebView2Controller::add_ZoomFactorChanged, &ICoreWebView2Controller::remove_ZoomFactorChanged>(
-        m_controller, m_scope, [this](ICoreWebView2Controller*, IUnknown*) { onZoomChanged(); });
-    m_events.add<&ICoreWebView2Controller::add_AcceleratorKeyPressed, &ICoreWebView2Controller::remove_AcceleratorKeyPressed>(
-        m_controller, m_scope, [this](ICoreWebView2Controller*, auto* args) { onKey(args); });
-    m_events.add<&ICoreWebView2Controller::add_GotFocus, &ICoreWebView2Controller::remove_GotFocus>(
-        m_controller, m_scope, [this](ICoreWebView2Controller*, IUnknown*) { onGotFocus(); });
-    m_events.add<&ICoreWebView2Controller::add_MoveFocusRequested, &ICoreWebView2Controller::remove_MoveFocusRequested>(
-        m_controller, m_scope, [this](ICoreWebView2Controller*, ICoreWebView2MoveFocusRequestedEventArgs* args)
+    m_events.add(m_controller, &ICoreWebView2Controller::add_ZoomFactorChanged,
+        [this](ICoreWebView2Controller*, IUnknown*) { onZoomChanged(); });
+    m_events.add(m_controller, &ICoreWebView2Controller::add_AcceleratorKeyPressed,
+        [this](ICoreWebView2Controller*, auto* args) { onKey(args); });
+    m_events.add(m_controller, &ICoreWebView2Controller::add_GotFocus,
+        [this](ICoreWebView2Controller*, IUnknown*) { onGotFocus(); });
+    m_events.add(m_controller, &ICoreWebView2Controller::add_MoveFocusRequested,
+        [this](ICoreWebView2Controller*, ICoreWebView2MoveFocusRequestedEventArgs* args)
         {
             const auto reason = readValue(args, &ICoreWebView2MoveFocusRequestedEventArgs::get_Reason,
                                           COREWEBVIEW2_MOVE_FOCUS_REASON_NEXT);
@@ -1257,7 +1246,11 @@ void View::onProcessFailed(ICoreWebView2ProcessFailedEventArgs* args)
 
     m_stage = Stage::Gone;
     m_end = browserGone ? ProfileKeeper::End::Lost : ProfileKeeper::End::Crashed;
-    if (browserGone) { m_runtime->discardEnvironment(m_browser); }
+    if (browserGone)
+    {
+        m_runtime->discardEnvironment(m_browser);
+        m_frames.dropQuestions(); // Their answers may still come, all of them errors, and each asks the page for more.
+    }
     m_messages.withdraw();
 
     const auto details = queryAs<ICoreWebView2ProcessFailedEventArgs2>(args);
@@ -1273,7 +1266,19 @@ void View::onProcessFailed(ICoreWebView2ProcessFailedEventArgs* args)
     case COREWEBVIEW2_PROCESS_FAILED_REASON_INTEGRITY_FAILURE: reason = u"blocked by Windows security"_s; break;
     default: break;
     }
-    emit rendererGone(reason);
+
+    // After this event, since the app puts the page away at once, and Edge goes on with it when we return.
+    later([this, reason]
+    {
+        // It has gone with everything in it. Microsoft's own controls make no more calls to such a page either.
+        if (m_end == ProfileKeeper::End::Lost)
+        {
+            m_notifications.forget();
+            m_downloads.forget();
+            closePage();
+        }
+        emit rendererGone(reason);
+    });
 }
 
 void View::onKey(ICoreWebView2AcceleratorKeyPressedEventArgs* borrowed)

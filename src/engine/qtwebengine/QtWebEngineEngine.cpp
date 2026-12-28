@@ -120,9 +120,15 @@ QtWebEngineEngine::QtWebEngineEngine(const QString& profileRoot, const QString& 
 
 QtWebEngineEngine::~QtWebEngineEngine()
 {
+    waitForPages();
+    m_quitting.release();
+    m_disk.waitForDone();
     // Now and then Chromium writes the index of a cache long after its profile has gone. The next start takes it away.
     for (const QString& id : std::as_const(m_removed)) { markForDeletion(m_root + u'/' + folderName(id)); }
+}
 
+void QtWebEngineEngine::waitForPages()
+{
     const bool inUse = std::ranges::any_of(m_slots, [](const auto& entry) { return entry.second.leaving > 0 || entry.second.host.use_count() > 1; });
     if (!inUse) { return; }
     // The last pages went a moment ago, see LivePage::end(). They end in here, and LeavingMs holds for their profiles too.
@@ -247,14 +253,15 @@ void QtWebEngineEngine::removeFolder(const QString& id)
     const bool moved = !nothingThere && makePrivateFolder(trash) && QDir().rename(folder, grave);
 
     m_seen.remove(id);
+    m_removed.insert(id);
     auto waiting = m_removals.extract(id);
     waiting.key() = grave;
     m_removing.insert(std::move(waiting));
     m_disk.start([this, id, folder, grave, nothingThere, moved]
     {
         const bool ok = nothingThere || removeCompletely(moved ? grave : folder);
-        if (!nothingThere) { QThread::msleep(LateWritesMs); }
         // `this` is alive: its destructor waits for this job, and then drops the queued call.
+        if (!nothingThere && m_quitting.tryAcquire(1, LateWritesMs)) { m_quitting.release(); }
         QMetaObject::invokeMethod(this, [this, id, grave, ok] { folderRemoved(id, grave, ok); }, Qt::QueuedConnection);
     });
 }
@@ -270,7 +277,6 @@ void QtWebEngineEngine::folderRemoved(const QString& id, const QString& grave, b
         removeFolder(id);
         return;
     }
-    if (ok && !m_slots.contains(id)) { m_removed.insert(id); }
     for (const Done& done : finished.mapped()) { if (done) { done(ok); } }
 }
 

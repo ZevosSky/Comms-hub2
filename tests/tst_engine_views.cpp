@@ -1028,12 +1028,22 @@ private slots:
             QTRY_VERIFY(done);
         }
         QVERIFY(QDir().mkpath(folderOf(id) + u"/cache/index-dir"_s));
+        // And one whose removal is still under way when the program ends.
+        const QString last = u"doomed-at-the-end"_s;
+        {
+            const Shown view(makeView(last));
+            LOAD(view, m_site->url(u"/hello"_s));
+            m_engine->deleteProfileData(last, {});
+        }
+        QTRY_VERIFY(!QFileInfo::exists(folderOf(last)));
+        QVERIFY(QDir().mkpath(folderOf(last) + u"/cache/index-dir"_s));
         QVERIFY(makeView(used));                            // Somebody has signed in there again.
         m_engine->releaseProfile(used);
         QTRY_COMPARE(liveProfiles(), 0);
         m_engine.reset();
         QVERIFY(startEngine());
         QVERIFY(!QFileInfo::exists(folderOf(id)));
+        QVERIFY(!QFileInfo::exists(folderOf(last)));
         QVERIFY(QFileInfo::exists(folderOf(used)));
     }
 

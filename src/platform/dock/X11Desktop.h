@@ -118,7 +118,7 @@ private:
     QList<QRect> coveredBy(const QList<Client>& clients, quint32 desktop) const;
 
     void prepare(quint32 window);
-    void ask(quint32 window, Ask what);
+    void ask(quint32 window, Ask what, quint32 time = 0);   ///< The time is for the keys. 0: now.
     void takeKeysNow(QWidget& window, quint32 time);
     void watch(QList<quint32> windows);
     static QRect nativeRect(const QScreen& screen);

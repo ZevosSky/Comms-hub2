@@ -3,6 +3,8 @@
 
   bundle.py <comms-hub binary> <Qt prefix> <output folder>
 
+libdocklayer.so, the dock's part for Wayland, has to lie beside the binary.
+
 The Qt prefix is a conda-forge environment (see build-packages.sh). Libraries that carry the build prefix inside them
 (font, keyboard, D-Bus, GL driver and sound configuration) or must match the running desktop come from the user's own
 system instead; the packages list them as dependencies.
@@ -85,6 +87,7 @@ def copy_licenses(qt, sources, out):
     ours = Path(__file__).resolve().parents[1] / "licenses"
     shutil.copyfile(ours / "GPL-3.0.txt", out / "GPL-3.0.txt")
     shutil.copyfile(ours / "OFL-HankenGrotesk.txt", out / "OFL-HankenGrotesk.txt") # For the font inside the program.
+    shutil.copyfile(ours / "wayland-protocols.txt", out / "wayland-protocols.txt") # For its module.
     notice = (Path(__file__).parent / "THIRD-PARTY.md").read_text(encoding="utf-8")
     (out / "THIRD-PARTY.md").write_text(notice + "".join(rows), encoding="utf-8")
 
@@ -100,7 +103,12 @@ def main():
     for folder in ("bin", "lib", "libexec", "plugins", "resources", "translations/qtwebengine_locales"):
         (out / folder).mkdir(parents=True)
 
-    placed = {binary: out / "bin/comms-hub", lib / "qt6/QtWebEngineProcess": out / "libexec/QtWebEngineProcess"}
+    # It uses private parts of Qt, so it has to come from the same build as the program and stay with this very Qt.
+    module = binary.with_name("libdocklayer.so")
+    if not module.exists():
+        sys.exit(f"{module} is missing: the build has not found Qt's Wayland headers or wayland-scanner")
+
+    placed = {binary: out / "bin/comms-hub", module: out / "bin/libdocklayer.so", lib / "qt6/QtWebEngineProcess": out / "libexec/QtWebEngineProcess"}
     for kind, names in PLUGINS.items():
         source = lib / "qt6/plugins" / kind
         if source.is_dir():
@@ -156,7 +164,7 @@ def main():
     (out / "bin/qt.conf").write_text(conf)
     (out / "libexec/qt.conf").write_text(conf)
 
-    copy_licenses(qt, [source for source in placed if source != binary], out / "licenses")
+    copy_licenses(qt, [source for source in placed if source not in (binary, module)], out / "licenses")
     print("From the user's system:", " ".join(sorted(system)))
 
 

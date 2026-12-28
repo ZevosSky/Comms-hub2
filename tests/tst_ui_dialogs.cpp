@@ -20,6 +20,8 @@
 #include <QScreen>
 #include <QScrollBar>
 #include <QSignalSpy>
+#include <QStringListModel>
+#include <QStackedWidget>
 #include <QStandardItemModel>
 #include <QTemporaryDir>
 #include <QWindow>
@@ -342,6 +344,49 @@ private slots:
         QCOMPARE(chosen(), QStringLiteral("Diary"));
         windows.clear();
         QCOMPARE(chosen(), QString());
+    }
+
+    /** Qt puts the rows of a list in place before it knows the style sheet, if there are rows by then. */
+    void rowsAreWhereTheyArePainted()
+    {
+        class ListBox : public Box
+        {
+        public:
+            explicit ListBox(QWidget* parent) : Box(QStringLiteral("List"), QStringLiteral("List"), {}, { QStringLiteral("Cancel"), QStringLiteral("OK") }, parent)
+            {
+                m_pages = new QStackedWidget(this);
+                m_pages->setFixedHeight(200);
+                for (QStringListModel& model : m_models)
+                {
+                    model.setStringList({ QStringLiteral("One"), QStringLiteral("Two"), QStringLiteral("Three") });
+                    auto* const list = new SourceList(this);
+                    list->setModel(&model);
+                    m_pages->addWidget(list);
+                    m_lists.append(list);
+                }
+                body().addWidget(m_pages);
+            }
+            QStringListModel m_models[2];
+            QStackedWidget* m_pages;
+            QList<SourceList*> m_lists;
+        };
+        ListBox box(nullptr);
+        box.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&box));
+        for (int page = 0; page < 2; ++page)
+        {
+            box.m_pages->setCurrentIndex(page);
+            settle();
+            const QAbstractItemModel& model = box.m_models[page];
+            const SourceList& list = *box.m_lists.at(page);
+            for (int row = 0; row < 3; ++row)
+            {
+                const QRect place = list.visualRect(model.index(row, 0));
+                QCOMPARE(place.height(), list.sizeHintForRow(row));
+                QCOMPARE(place.top(), row * place.height());
+                QCOMPARE(list.indexAt(place.center()).row(), row);
+            }
+        }
     }
 
     void aTextBoxAsksForOneLine()

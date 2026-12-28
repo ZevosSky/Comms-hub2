@@ -4,6 +4,7 @@
  */
 #include "boxes/SourceList.h"
 
+#include <QEvent>
 #include <QItemSelectionModel>
 
 namespace hub
@@ -16,6 +17,15 @@ SourceList::SourceList(QWidget* parent) : QListView(parent)
     setTextElideMode(Qt::ElideRight);
     setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     setMouseTracking(true);
+}
+
+bool SourceList::event(QEvent* event)
+{
+    const bool done = QListView::event(event);
+    // Rows that were there from the start have been put in place without the style sheet, too close together. They would be
+    // painted over each other, and a click on one would choose the next.
+    if (event->type() == QEvent::Polish) { scheduleDelayedItemsLayout(); }
+    return done;
 }
 
 void SourceList::rowsAboutToBeRemoved(const QModelIndex& parent, int start, int end)

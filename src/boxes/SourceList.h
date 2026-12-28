@@ -21,6 +21,7 @@ public:
     explicit SourceList(QWidget* parent);
 
 protected:
+    bool event(QEvent* event) override;
     void rowsAboutToBeRemoved(const QModelIndex& parent, int start, int end) override;
 };
 

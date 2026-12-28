@@ -347,9 +347,11 @@ The pages are treated as untrusted, even the ones you signed in to.
     ask again. One that is recording goes on until it stops or you reload the app.
 - **Servers on this PC and in your network.** On Windows a page from the internet, the app's own included, has to ask before it
   talks to them, if Edge has that check. On Linux it cannot ask and is refused, except that a WebSocket connection still
-  reaches this PC. The Ubuntu package uses an older engine without this protection. A company sign-in that needs a helper
-  program on the PC, such as Okta FastPass, therefore works on Windows after a yes and not with the Linux download. An app
-  whose own address is on this PC or in your network goes on working.
+  reaches this PC. The package that uses the engine of your system has this protection only if that engine knows it; the one
+  of Ubuntu 26.04 does not. A company sign-in that needs a helper program on the PC, such as Okta FastPass, therefore works
+  on Windows after a yes and not with the Linux download, and neither does a page of your network that another page shows
+  inside itself. Being sent on to a sign-in page in your network works, and so does an app whose own address is on this PC
+  or in your network.
 - **Boxes a page causes**, its questions and sign-ins included, stand over the upper edge of the page, where no page can
   draw, and ignore the first clicks as well. (On Wayland the desktop decides where a box stands.)
 - **Boxes a page opens** name the site that opened them. A site inside another page cannot ask you to type something: that

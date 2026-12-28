@@ -7,6 +7,7 @@
  */
 #include "FakeDockStage.h"
 #include "FakeWebView.h"
+#include "Helper.h"
 #include "Screens.h"
 
 #include "app/Autostart.h"
@@ -506,6 +507,20 @@ int runTrayHost(int argc, char** argv)
 }
 #endif
 
+#ifdef Q_OS_LINUX
+/** For helpersEndWithTheTest(): the test, which has started a helper and is then killed. */
+int runHolder(int argc, char** argv)
+{
+    QCoreApplication app(argc, argv);
+    QProcess helper;
+    startSelf(helper, { u"--hang"_s, u"on"_s });
+    if (!helper.waitForReadyRead(20000)) { return 1; }
+    std::printf("%lld\n", static_cast<long long>(helper.processId()));
+    std::fflush(stdout);
+    return QCoreApplication::exec();
+}
+#endif
+
 constexpr int LongMs = 120000; // Then a copy that nobody has ended does so itself.
 
 /** The copy that runs, in a process of its own. It hangs for `ms`; a stubborn one does not end when asked to. */
@@ -527,9 +542,11 @@ int runOtherCopy(int argc, char** argv)
 constexpr int HangMs = 300;
 
 /** For theEndIsSure(): everything is saved, and then something never returns. */
-int runHang()
+int runHang(bool isEnding)
 {
-    endSurelyWithin(std::chrono::milliseconds(HangMs));
+    if (isEnding) { endSurelyWithin(std::chrono::milliseconds(HangMs)); }
+    std::puts("ready");
+    std::fflush(stdout);
     QThread::sleep(60);
     return 1;
 }
@@ -808,6 +825,7 @@ private slots:
     void theQuestionComesInFrontOfWhatCoversIt();
     void quittingSavesFirst();
     void theEndIsSure();
+    void helpersEndWithTheTest();
     void aFoldedDockUnfoldsToAsk();
     void noPageCanKeepTheQuestionAway();
     void closingAPopupAsksForWhatItHolds();
@@ -1495,7 +1513,7 @@ bool startOtherCopy(QProcess& process, const QTemporaryDir& folder, int ms, bool
 {
     QStringList arguments { u"--copy"_s, folder.path(), QString::number(ms) };
     if (stubborn) { arguments.append(u"stubborn"_s); }
-    process.start(QCoreApplication::applicationFilePath(), arguments);
+    startSelf(process, arguments);
     return process.waitForReadyRead(20000) && process.readAllStandardOutput().startsWith("ready");
 }
 
@@ -1988,7 +2006,7 @@ void TestAppHub::aTrayThatGoesAwayBringsTheWindowBack()
 #ifdef COMMSHUB_DBUS
     if (QGuiApplication::platformName() != "xcb"_L1 || !QDBusConnection::sessionBus().isConnected()) { QSKIP("needs X11 and the dbus-daemon program"); }
     QProcess tray;
-    tray.start(QCoreApplication::applicationFilePath(), { u"--tray"_s });
+    startSelf(tray, { u"--tray"_s });
     QVERIFY(tray.waitForReadyRead(10000));
     Fixture hub({}, true, true, [](HubOptions& options) { options.trayGuardMs = 200; });
     QTest::qWait(600);
@@ -2008,7 +2026,7 @@ void TestAppHub::aTrayThatReturnsTakesOnlyItsOwnWindowBack()
     if (QGuiApplication::platformName() != "xcb"_L1 || !QDBusConnection::sessionBus().isConnected()) { QSKIP("needs X11 and the dbus-daemon program"); }
     // As GNOME does it with every locked screen.
     QProcess tray;
-    const auto appears = [&tray]() { tray.start(QCoreApplication::applicationFilePath(), { u"--tray"_s }); return tray.waitForReadyRead(10000); };
+    const auto appears = [&tray]() { startSelf(tray, { u"--tray"_s }); return tray.waitForReadyRead(10000); };
     const auto goes = [&tray]() { tray.kill(); return tray.waitForFinished(5000); };
     QVERIFY(appears());
     Fixture hub([](HubConfig& config) { config.settings.closeToTray = true; }, true, true, [](HubOptions& options) { options.trayGuardMs = 200; });
@@ -2061,7 +2079,7 @@ void TestAppHub::aLateTrayIsUsed()
     QTRY_VERIFY(hub.app->mainWindow()->isMinimized() && hub.app->mainWindow()->isVisible()); // Waited, and gave up.
     hub.app->reveal();
     QProcess tray;
-    tray.start(QCoreApplication::applicationFilePath(), { u"--tray"_s });
+    startSelf(tray, { u"--tray"_s });
     QVERIFY(tray.waitForReadyRead(10000));
     QTest::qWait(300);
     hub.app->mainWindow()->close();
@@ -2482,7 +2500,7 @@ void TestAppHub::popupsAreWholeOnEveryScreen()
         QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
         environment.insert(u"QT_SCREEN_SCALE_FACTORS"_s, u"1;1.5"_s);
         process.setProcessEnvironment(environment);
-        process.start(program, arguments);
+        startHelper(process, program, arguments);
         return process.waitForFinished(30000) && process.exitCode() == 0 ? process.readAllStandardOutput().trimmed() : QByteArray();
     };
     const QSize all = QGuiApplication::primaryScreen()->virtualSize();
@@ -2644,7 +2662,7 @@ void TestAppHub::livesInTheTray()
     if (QGuiApplication::platformName() != "xcb"_L1 || !QDBusConnection::sessionBus().isConnected()) { QSKIP("needs X11 and the dbus-daemon program"); }
     // A program of its own, because Qt asks the tray with calls that wait for the answer.
     QProcess tray;
-    tray.start(QCoreApplication::applicationFilePath(), { u"--tray"_s });
+    startSelf(tray, { u"--tray"_s });
     QVERIFY(tray.waitForReadyRead(10000));
     {
         Fixture hub([](HubConfig& config) { config.settings.closeToTray = true; }, true, true);
@@ -3961,11 +3979,35 @@ void TestAppHub::theEndIsSure()
     QProcess hanging;
     QElapsedTimer waited;
     waited.start();
-    hanging.start(QCoreApplication::applicationFilePath(), { u"--hang"_s });
+    startSelf(hanging, { u"--hang"_s });
     QVERIFY(hanging.waitForFinished(30000));
     QVERIFY(waited.elapsed() >= HangMs);
     QCOMPARE(hanging.exitStatus(), QProcess::NormalExit);
     QCOMPARE(hanging.exitCode(), 0);
+}
+
+/** Runs that were ended from outside have left theirs behind, for days. */
+void TestAppHub::helpersEndWithTheTest()
+{
+#ifdef Q_OS_LINUX
+    QProcess holder;
+    startSelf(holder, { u"--holder"_s });
+    QVERIFY(holder.waitForReadyRead(20000));
+    const qint64 helper = holder.readLine().trimmed().toLongLong();
+    const auto isRunning = [helper]
+    {
+        QFile file(u"/proc/%1/stat"_s.arg(helper));
+        const QByteArray stat = file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+        const char state = stat.mid(stat.lastIndexOf(')') + 2).left(1).append('X').front();
+        return state != 'X' && state != 'Z';                // Nobody may have asked how it ended.
+    };
+    QVERIFY(helper > 0 && isRunning());
+    holder.kill();
+    QVERIFY(holder.waitForFinished(5000));
+    QTRY_VERIFY(!isRunning());
+#else
+    QSKIP("Only Linux ends a program together with the one that has started it.");
+#endif
 }
 
 void TestAppHub::aFoldedDockUnfoldsToAsk()
@@ -5135,7 +5177,10 @@ int main(int argc, char** argv)
     if (argc == 2 && qstrcmp(argv[1], "--tray") == 0) { return runTrayHost(argc, argv); }
 #endif
     if (argc >= 4 && qstrcmp(argv[1], "--copy") == 0) { return runOtherCopy(argc, argv); }
-    if (argc == 2 && qstrcmp(argv[1], "--hang") == 0) { return runHang(); }
+    if (argc >= 2 && qstrcmp(argv[1], "--hang") == 0) { return runHang(argc == 2); }
+#ifdef Q_OS_LINUX
+    if (argc == 2 && qstrcmp(argv[1], "--holder") == 0) { return runHolder(argc, argv); }
+#endif
     if (argc == 2 && qstrcmp(argv[1], "--popups") == 0) { return runPopups(argc, argv); }
     if (!qEnvironmentVariableIsSet("QT_QPA_PLATFORM") && !qEnvironmentVariableIsSet("DISPLAY")) { qputenv("QT_QPA_PLATFORM", "offscreen"); }
 #ifdef Q_OS_LINUX
@@ -5147,7 +5192,7 @@ int main(int argc, char** argv)
     qunsetenv("DBUS_SESSION_BUS_ADDRESS");
     QProcess bus;
 #ifdef COMMSHUB_DBUS
-    bus.start(u"dbus-daemon"_s, { u"--session"_s, u"--nofork"_s, u"--print-address"_s });
+    startHelper(bus, u"dbus-daemon"_s, { u"--session"_s, u"--nofork"_s, u"--print-address"_s });
     if (bus.waitForReadyRead(5000)) { qputenv("DBUS_SESSION_BUS_ADDRESS", bus.readLine().trimmed()); }
     else { qputenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent"); }
 #endif

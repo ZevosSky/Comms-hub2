@@ -5,6 +5,7 @@
  * Needs the real engine with its sandbox, so not root. Pages come from a server on 127.0.0.1; nothing leaves the machine.
  * Pages report through their title, because by design the app cannot run scripts in them.
  */
+#include "Helper.h"
 #include "Screens.h"
 #include "boxes/Box.h"
 #include "core/ServiceManager.h"
@@ -62,6 +63,7 @@
 
 #include <algorithm>
 #include <csignal>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <optional>
@@ -81,6 +83,7 @@ constexpr int LoadMs = 15000;
 /** Makes this program end the engine in the middle of downloads, instead of running the tests. */
 const QString EndSwitch = u"--end-during-downloads"_s;
 const QString EndPrintingSwitch = u"--end-while-printing"_s;
+const QString StaySwitch = u"--stay-with-a-page"_s;
 
 /** A camera and a microphone that Chromium plays itself: the tests ask for them, and most machines have neither. */
 constexpr char FakeDevices[] = " --use-fake-device-for-media-stream";
@@ -4119,7 +4122,7 @@ private slots:
         // In a program of its own, because the app takes its pages down after its event loop.
         QProcess app;
         app.setProcessChannelMode(QProcess::ForwardedChannels);
-        app.start(QCoreApplication::applicationFilePath(), { EndSwitch });
+        startSelf(app, { EndSwitch });
         QTRY_COMPARE_WITH_TIMEOUT(app.state(), QProcess::NotRunning, 60000);
         QCOMPARE(app.exitStatus(), QProcess::NormalExit);
         QCOMPARE(app.exitCode(), 0);
@@ -4130,10 +4133,42 @@ private slots:
 #if __has_include(<QWebEngineView>)
         QProcess app;
         app.setProcessChannelMode(QProcess::ForwardedChannels);
-        app.start(QCoreApplication::applicationFilePath(), { EndPrintingSwitch });
+        startSelf(app, { EndPrintingSwitch });
         QTRY_COMPARE_WITH_TIMEOUT(app.state(), QProcess::NotRunning, 60000);
         QCOMPARE(app.exitStatus(), QProcess::NormalExit);
         QCOMPARE(app.exitCode(), 0);
+#endif
+    }
+
+    void nothingOutlivesTheApp_data()
+    {
+#ifdef Q_OS_LINUX
+        QTest::addColumn<int>("signal");
+        QTest::newRow("killed") << SIGKILL;
+        QTest::newRow("crashed") << SIGABRT;
+#endif
+    }
+
+    /** Helpers of the engine that stayed would hold memory, and nobody could tell whose they are. */
+    void nothingOutlivesTheApp()
+    {
+#ifdef Q_OS_LINUX
+        QFETCH(int, signal);
+        QProcess app;
+        app.setProcessChannelMode(QProcess::ForwardedErrorChannel);
+        startSelf(app, { StaySwitch });
+        QTRY_VERIFY_WITH_TIMEOUT(app.canReadLine() || app.state() == QProcess::NotRunning, 60000);
+        QList<qint64> pids;
+        for (const QByteArray& pid : app.readLine().trimmed().split(' ')) { pids.append(pid.toLongLong()); }
+        const auto alive = [&pids] { return std::ranges::count_if(pids, isRunning); };
+        QVERIFY(pids.size() >= 3);                          // Two sites and what starts them.
+        QCOMPARE(alive(), pids.size());
+        QCOMPARE(::kill(pid_t(app.processId()), signal), 0);
+        QVERIFY(app.waitForFinished(LoadMs));
+        QCOMPARE(app.exitStatus(), QProcess::CrashExit);
+        QTRY_COMPARE_WITH_TIMEOUT(alive(), 0, LoadMs);
+#else
+        QSKIP("Only on Linux a test can end a program like this and count what stays.");
 #endif
     }
 
@@ -4244,6 +4279,27 @@ int endWithDownloads()
     return 0;
 }
 
+/** Prints the processes of a page with a frame of another site, and stays. */
+int stayWithAPage()
+{
+    const QTemporaryDir folder;
+    Site site;
+    site.page(u"/hello"_s, "<title>hello</title>hello");
+    site.page(u"/frames"_s, "<title>0</title><iframe src='http://localhost:{port}/hello' onload=\"document.title = 'whole'\"></iframe>");
+    QString error;
+    std::unique_ptr<Engine> engine = Engine::create({ folder.path() }, &error);
+    if (!engine) { qWarning("%s", qPrintable(error)); return 1; }
+    Delegate delegate;
+    const Shown view(engine->createView(service(u"staying"_s), delegate));
+    view->load(site.url(u"/frames"_s));
+    if (!QTest::qWaitFor([&] { return view->title() == u"whole"_s; }, LoadMs)) { qWarning("No page."); return 1; }
+    QStringList pids;
+    for (const qint64 pid : view->processIds() + engine->sharedProcessIds()) { pids.append(QString::number(pid)); }
+    std::printf("%s\n", qPrintable(pids.join(u' ')));
+    std::fflush(stdout);
+    return QApplication::exec();
+}
+
 int endWhilePrinting()
 {
 #if __has_include(<QWebEngineView>)
@@ -4280,6 +4336,7 @@ int main(int argc, char** argv)
     QApplication::setQuitOnLastWindowClosed(false);
     if (QCoreApplication::arguments().contains(EndSwitch)) { return endWithDownloads(); }
     if (QCoreApplication::arguments().contains(EndPrintingSwitch)) { return endWhilePrinting(); }
+    if (QCoreApplication::arguments().contains(StaySwitch)) { return stayWithAPage(); }
     EngineViews tests;
     // Inside the event loop, as in the app: a page is taken down in another way once there is none.
     int result = 1;

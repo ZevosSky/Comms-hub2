@@ -23,6 +23,8 @@
 namespace hub
 {
 
+using namespace Qt::StringLiterals;
+
 #if QT_CONFIG(xcb)
 namespace
 {
@@ -93,6 +95,11 @@ private:
 
 } // namespace
 #endif
+
+bool mustWaitForUser()
+{
+    return !QGuiApplication::focusWindow() && QGuiApplication::platformName().startsWith("wayland"_L1);
+}
 
 void arriveQuietly([[maybe_unused]] QWidget& question)
 {

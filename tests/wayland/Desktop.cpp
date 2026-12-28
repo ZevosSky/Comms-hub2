@@ -98,6 +98,7 @@ void giveRole(Known& surface, Desktop::Role role, wl_resource* resource)
 void takeRole(Known* surface)
 {
     if (!surface) { return; }
+    if (surface->inner) { wl_resource_set_user_data(surface->inner, nullptr); } // It goes later when the program has died.
     const bool attached = surface->attached;
     static_cast<Desktop::Surface&>(*surface) = {};
     surface->part = surface->inner = nullptr;
@@ -155,7 +156,8 @@ const struct xdg_surface_interface XdgSurface = {
     .set_window_geometry = [](wl_client*, wl_resource*, int32_t, int32_t, int32_t, int32_t) {},
     .ack_configure = [](wl_client*, wl_resource* resource, uint32_t serial)
     {
-        if (Known* const surface = of<Known>(resource); surface && surface->serial == serial) { surface->agreed = true; }
+        // Not only that one: activate() sends others after it.
+        if (Known* const surface = of<Known>(resource); surface && surface->serial != 0 && serial >= surface->serial) { surface->agreed = true; }
     },
 };
 const struct xdg_positioner_interface Positioner = {
@@ -561,6 +563,21 @@ void Desktop::closeTopmost()
         const Known* top = nullptr;
         for (const Known* surface : std::as_const(m_books->known)) { if (surface->role == Role::Layer && (!top || surface->age > top->age)) { top = surface; } }
         if (top) { zwlr_layer_surface_v1_send_closed(top->part); }
+    });
+}
+
+void Desktop::activate(bool yes)
+{
+    onItsThread([&]
+    {
+        const auto found = std::ranges::find(m_books->known, Role::Window, &Known::role);
+        if (found == m_books->known.end() || !(*found)->inner) { return; }
+        wl_array states;
+        wl_array_init(&states);
+        if (yes) { *static_cast<uint32_t*>(wl_array_add(&states, sizeof(uint32_t))) = XDG_TOPLEVEL_STATE_ACTIVATED; }
+        xdg_toplevel_send_configure((*found)->inner, 0, 0, &states);
+        wl_array_release(&states);
+        xdg_surface_send_configure((*found)->part, m_books->serial());
     });
 }
 

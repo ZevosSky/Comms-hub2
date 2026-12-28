@@ -214,7 +214,8 @@ QString AppPaths::prepare(QString* warning) const
     const Reach reach = isPicked ? reachAbove(data, isOpen) : Reach::None;
     if (reach == Reach::Certain)
     {
-        return QStringLiteral("Other users can put a folder of their own in the place of %1. Choose one where only you can write.").arg(shown);
+        return QStringLiteral("Other users may write in a folder above %1, and could put one of their own in its place. "
+                              "Change the rights of that folder, or choose another place.").arg(shown);
     }
     const bool isShared = reach == Reach::Perhaps || isOpen;
 #else

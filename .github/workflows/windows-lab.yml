@@ -87,7 +87,7 @@ jobs:
           "$qt/bin" | Out-File -Append $env:GITHUB_PATH
       - name: Self-test
         if: ${{ !inputs.desktop && inputs.questions == 'self-test' }}
-        timeout-minutes: 12
+        timeout-minutes: 18
         shell: pwsh
         run: |
           packaging/windows/webview2-runtime.ps1
@@ -99,7 +99,7 @@ jobs:
           if (-not $ended) { $p.Kill($true) }
           Get-Content self-test.txt
           if ($ended) { "code $($p.ExitCode)" } else { "not done after 6 minutes" }
-          tests/windows/crashes.ps1 show
+          if ($ended -and $p.ExitCode -ne 0) { tests/windows/crashes.ps1 again }
           if (-not $ended -or $p.ExitCode -ne 0) { exit 1 }
       # It ends by itself after 15 minutes at the latest. Exit code 2: something hung, but everything else was measured.
       - name: Run the lab

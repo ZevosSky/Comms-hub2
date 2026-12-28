@@ -41,11 +41,14 @@ WebNotification NotificationList::take(ICoreWebView2Notification* notification, 
     const auto shown = std::make_shared<Shown>();
     shown->object = ComPtr<ICoreWebView2Notification>(notification);
     const std::weak_ptr<Shown> known = shown;
-    // The page closed it. Edge knows already.
+    // The page closed it. Edge knows already, and gets no word back during its own.
     shown->events.add<&ICoreWebView2Notification::add_CloseRequested, &ICoreWebView2Notification::remove_CloseRequested>(
         shown->object, m_scope, [known](ICoreWebView2Notification*, IUnknown*)
         {
-            if (const auto current = known.lock()) { current->end(false, false); }
+            const auto current = known.lock();
+            if (!current) { return; }
+            current->events.abandon();
+            current->end(false, false);
         });
     m_shown.push_back(shown);
     notification->ReportShown();

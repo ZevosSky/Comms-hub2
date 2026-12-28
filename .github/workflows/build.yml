@@ -7,6 +7,8 @@ name: Build
 on:
   push:
     branches: [main]
+    # Only for the lab, which is started by hand.
+    paths-ignore: [.github/workflows/windows-lab.yml, tests/lab/**, tests/windows/crashes.ps1]
   pull_request:
   workflow_dispatch:
 

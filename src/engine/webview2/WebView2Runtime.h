@@ -54,6 +54,8 @@ private:
     const HRESULT m_result;
 };
 
+class Closing;
+
 /**
  * One browser environment. Everything with a page in it holds it, so an environment that only the Runtime still holds is
  * not in use. It stays on the version of Edge it was made with.
@@ -149,6 +151,7 @@ private:
     bool m_starting = false;
     QElapsedTimer m_startedAt;
     QElapsedTimer m_clock;
+    std::unique_ptr<Closing> m_closing;        ///< Outlives the pages of m_profiles.
     std::unique_ptr<ProfileKeeper> m_profiles;
     std::vector<std::pair<quint64, ProfileKeeper::End>> m_retired;
 

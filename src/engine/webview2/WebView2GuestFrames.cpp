@@ -54,8 +54,7 @@ void GuestFrames::add(ICoreWebView2Frame* frame)
     auto followed = std::make_unique<Frame>();
     followed->object = ComPtr<ICoreWebView2Frame>(frame);
     const bool ends = followed->events.add<&ICoreWebView2Frame::add_Destroyed, &ICoreWebView2Frame::remove_Destroyed>(
-        followed->object, m_scope, [this, frame](ICoreWebView2Frame*, IUnknown*)
-        { std::erase_if(m_frames, [frame](const auto& known) { return known->object.get() == frame; }); });
+        followed->object, followed->scope, [this, frame](ICoreWebView2Frame*, IUnknown*) { ended(frame); });
     if (!ends)
     {
         // Without its end it could never be forgotten again.
@@ -63,13 +62,23 @@ void GuestFrames::add(ICoreWebView2Frame* frame)
         return;
     }
     followed->events.add<&ICoreWebView2Frame7::add_FrameCreated, &ICoreWebView2Frame7::remove_FrameCreated>(
-        followed->object.as<ICoreWebView2Frame7>(), m_scope,
+        followed->object.as<ICoreWebView2Frame7>(), followed->scope,
         [this](ICoreWebView2Frame*, ICoreWebView2FrameCreatedEventArgs* args)
         {
             ComPtr<ICoreWebView2Frame> child;
             if (SUCCEEDED(args->get_Frame(child.put()))) { add(child.get()); }
         });
     m_frames.push_back(std::move(followed));
+}
+
+void GuestFrames::ended(const ICoreWebView2Frame* frame)
+{
+    const auto found = std::ranges::find_if(m_frames, [frame](const auto& known) { return known->object.get() == frame; });
+    if (found == m_frames.end()) { return; }
+    // Let go of only after the event, in which Edge itself still uses it.
+    std::shared_ptr<Frame> gone = std::move(*found);
+    m_frames.erase(found);
+    QMetaObject::invokeMethod(this, [gone = std::move(gone)] {}, Qt::QueuedConnection);
 }
 
 void GuestFrames::clear()

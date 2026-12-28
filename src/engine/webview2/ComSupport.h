@@ -8,6 +8,8 @@
  *  - Edge owns the callbacks we hand it. A callback never owns a view: it holds only the owner's CallbackScope token,
  *    and once that is cancelled the body can no longer run. So there is no cycle, and nothing to run after death.
  *  - Subscriptions owns (source, token) pairs and removes each one before it lets go of the source.
+ *  - No controller is closed while Edge is calling us (InsideEdge): it goes on with that page when we return, and that has
+ *    ended the whole program. Closing in WebView2Store.h takes care of it.
  *
  * Everything runs on the GUI thread, which is the single-threaded apartment WebView2 calls back into. Only reference
  * counts are atomic, because a COM proxy may release from another thread.
@@ -235,6 +237,21 @@ private:
     std::shared_ptr<bool> m_alive;
 };
 
+/** Counts our callbacks that are running, on the GUI thread as everything here. */
+class InsideEdge
+{
+public:
+    InsideEdge() noexcept { ++s_depth; }
+    ~InsideEdge() { --s_depth; }
+    InsideEdge(const InsideEdge&) = delete;
+    InsideEdge& operator=(const InsideEdge&) = delete;
+
+    static bool isTrue() noexcept { return s_depth > 0; }
+
+private:
+    static inline int s_depth = 0;
+};
+
 // COM interfaces have no virtual destructor by design: the last Release() deletes, and only from the final class.
 #if defined(__GNUC__)
 #pragma GCC diagnostic push
@@ -299,6 +316,7 @@ public:
     {
         // The body may remove this very registration, and with it Edge's reference to us.
         const ComPtr<Handler> self(this);
+        const InsideEdge inside;
         try
         {
             if (*m_alive) { m_body(args...); }
@@ -353,6 +371,13 @@ public:
         const std::vector<std::function<void()>> removals = std::exchange(m_removals, {});
         for (auto removal = removals.rbegin(); removal != removals.rend(); ++removal) { (*removal)(); }
     }
+
+    /**
+     * Forgets them without a word to Edge, for an object that comes to an end by itself. To take a handler off a frame while it
+     * reports that end can stop the whole program inside Edge's library. The handlers go with the object; until then only
+     * their scope keeps them quiet, so cancel that first.
+     */
+    void abandon() noexcept { m_removals.clear(); }
 
 private:
     template <auto Remove, class Source, class Interface, class Handler, class Body>

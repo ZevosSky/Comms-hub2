@@ -175,6 +175,7 @@ Runtime::Runtime(LoaderApi loader, QString userDataFolder)
     m_leaveTimeout.setInterval(LeaveMs);
     connect(&m_leaveTimeout, &QTimer::timeout, this, &Runtime::finishLeaving);
     m_clock.start();
+    m_closing = std::make_unique<Closing>();
     m_profiles = std::make_unique<ProfileKeeper>(ProfileKeeper::World {
         .now = [this] { return m_clock.elapsed(); },
         .after = [this](int ms, std::function<void()> then) { QTimer::singleShot(ms, this, std::move(then)); },
@@ -187,6 +188,7 @@ Runtime::~Runtime()
 {
     m_scope.cancel();
     m_profiles.reset(); // Closes every page there is.
+    m_closing.reset();
     m_browser.reset();
     m_leaving.reset();
     if (m_parking) { DestroyWindow(m_parking); }
@@ -323,24 +325,27 @@ quint64 Runtime::open(const std::shared_ptr<Browser>& browser, const QString& pr
     const auto create = [this, in = std::weak_ptr<Browser>(browser), profile](const ProfileKeeper::Created& created)
     {
         const auto completed = makeCallback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
-            m_scope, [in, created](HRESULT result, ICoreWebView2Controller* controller)
+            m_scope, [this, in, created](HRESULT result, ICoreWebView2Controller* controller)
             {
                 std::shared_ptr<Browser> home = in.lock();
                 if (SUCCEEDED(result) && controller && home)
                 {
-                    const auto page = std::make_shared<ControllerPage>(home, controller);
+                    const auto page = std::make_shared<ControllerPage>(home, controller, m_closing.get());
                     home->life.made(page->process());
                     home.reset();
                     created(S_OK, page);
                     return;
                 }
                 if (home) { home->life.failed(); }
-                if (controller) { controller->Close(); }
+                if (controller) { ControllerPage(home, controller, m_closing.get()).close(); }
                 home.reset();
                 created(FAILED(result) ? result : E_FAIL, nullptr);
             },
-            // The program ends while Edge was still opening the page: close it at once, or it would run with no owner.
-            [](HRESULT, ICoreWebView2Controller* controller) { if (controller) { controller->Close(); } });
+            // The program ends while Edge was still opening the page: close it soon, or it would run with no owner.
+            [](HRESULT, ICoreWebView2Controller* controller)
+            {
+                if (controller) { QTimer::singleShot(0, qApp, [late = ComPtr<ICoreWebView2Controller>(controller)] { late->Close(); }); }
+            });
         const auto ask = [&](const std::shared_ptr<Browser>& home) { return home ? createController(*home, profile, completed.get()) : E_ABORT; };
         const HRESULT started = ask(in.lock());
         if (FAILED(started)) { created(started, nullptr); }

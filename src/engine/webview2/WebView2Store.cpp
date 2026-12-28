@@ -11,6 +11,7 @@
 #include <dpapi.h>
 
 #include <cwchar>
+#include <utility>
 
 using namespace Qt::StringLiterals;
 
@@ -32,24 +33,54 @@ constexpr auto MarkAddress = L"https://opened.comms-hub.invalid/";
 /** Chromium keeps no cookie for longer than 400 days. This one is renewed whenever the profile is opened. */
 constexpr qint64 MarkSeconds = 390LL * 24 * 60 * 60;
 
+constexpr int LookAgainMs = 20;
+
 static_assert(sizeof(wchar_t) == sizeof(char16_t));
 
 } // namespace
 
-ControllerPage::ControllerPage(std::shared_ptr<Browser> browser, ICoreWebView2Controller* controller)
-    : m_browser(std::move(browser)), m_controller(controller)
+OpenPage::~OpenPage()
 {
-    m_controller->put_IsVisible(FALSE);
+    scope.cancel();
+    refusals.clear();
+    cookies.reset();
+    page.reset();
+    if (controller) { controller->Close(); }
+}
+
+Closing::Closing(QObject* parent) : QObject(parent)
+{
+    m_timer.setSingleShot(true);
+    connect(&m_timer, &QTimer::timeout, this, [this]
+    {
+        // Somebody runs an event loop inside a callback.
+        if (InsideEdge::isTrue()) { m_timer.start(LookAgainMs); }
+        else { std::exchange(m_pages, {}).clear(); }
+    });
+}
+
+void Closing::add(std::unique_ptr<OpenPage> page)
+{
+    if (!InsideEdge::isTrue()) { return; } // It goes here.
+    m_pages.push_back(std::move(page));
+    m_timer.start(0);
+}
+
+ControllerPage::ControllerPage(std::shared_ptr<Browser> browser, ICoreWebView2Controller* controller, Closing* closing)
+    : m_open(std::make_unique<OpenPage>()), m_closing(closing)
+{
+    m_open->browser = std::move(browser);
+    m_open->controller = ComPtr<ICoreWebView2Controller>(controller);
+    controller->put_IsVisible(FALSE);
     ComPtr<ICoreWebView2> page;
-    m_controller->get_CoreWebView2(page.put());
-    m_page = page.as<ICoreWebView2_14>();
-    if (!m_page) { return; }
-    m_page->get_CookieManager(m_cookies.put());
+    controller->get_CoreWebView2(page.put());
+    m_open->page = page.as<ICoreWebView2_14>();
+    if (m_open->page) { m_open->page->get_CookieManager(m_open->cookies.put()); }
 }
 
 quint32 ControllerPage::process() const
 {
-    return readValue(m_page.get(), &ICoreWebView2::get_BrowserProcessId, UINT32 { 0 });
+    return m_open ? readValue(m_open->page.get(), &ICoreWebView2::get_BrowserProcessId, UINT32 { 0 }) : 0;
 }
 
 void ControllerPage::findMark(std::function<void(std::optional<bool> found)> answer)
@@ -60,17 +91,18 @@ void ControllerPage::findMark(std::function<void(std::optional<bool> found)> ans
         if (FAILED(result) || !cookies || FAILED(cookies->get_Count(&count))) { answer(std::nullopt); }
         else { answer(count > 0); }
     });
-    if (!m_cookies || FAILED(m_cookies->GetCookies(MarkAddress, completed.get()))) { answer(std::nullopt); }
+    if (!m_open || !m_open->cookies || FAILED(m_open->cookies->GetCookies(MarkAddress, completed.get()))) { answer(std::nullopt); }
 }
 
 void ControllerPage::setMark()
 {
     ComPtr<ICoreWebView2Cookie> cookie;
-    if (!m_cookies || FAILED(m_cookies->CreateCookie(L"opened", L"1", MarkHost, L"/", cookie.put())) || !cookie) { return; }
+    const auto cookies = m_open ? m_open->cookies : ComPtr<ICoreWebView2CookieManager>();
+    if (!cookies || FAILED(cookies->CreateCookie(L"opened", L"1", MarkHost, L"/", cookie.put())) || !cookie) { return; }
     cookie->put_IsSecure(TRUE);
     cookie->put_IsHttpOnly(TRUE);
     cookie->put_Expires(static_cast<double>(QDateTime::currentSecsSinceEpoch() + MarkSeconds));
-    m_cookies->AddOrUpdateCookie(cookie.get());
+    cookies->AddOrUpdateCookie(cookie.get());
 }
 
 void ControllerPage::devTools(const char16_t* method, const SecretText& parameters, Answer answer)
@@ -80,8 +112,9 @@ void ControllerPage::devTools(const char16_t* method, const SecretText& paramete
         const std::size_t length = json ? std::wcslen(json) : 0;
         answer(SUCCEEDED(result), { length > 0 ? reinterpret_cast<const char16_t*>(json) : u"", length });
     });
-    if (!m_page || FAILED(m_page->CallDevToolsProtocolMethod(reinterpret_cast<LPCWSTR>(method), reinterpret_cast<LPCWSTR>(parameters.c_str()),
-                                                             completed.get())))
+    const auto page = m_open ? m_open->page : ComPtr<ICoreWebView2_14>();
+    if (!page || FAILED(page->CallDevToolsProtocolMethod(reinterpret_cast<LPCWSTR>(method), reinterpret_cast<LPCWSTR>(parameters.c_str()),
+                                                         completed.get())))
     {
         answer(false, {});
     }
@@ -90,52 +123,49 @@ void ControllerPage::devTools(const char16_t* method, const SecretText& paramete
 /** Unanswered, Edge would open its own window for each of these, or its own box. */
 void ControllerPage::refuseAll()
 {
-    if (!m_page) { return; }
-    m_events.add<&ICoreWebView2::add_NewWindowRequested, &ICoreWebView2::remove_NewWindowRequested>(
-        m_page, m_scope, [](ICoreWebView2*, ICoreWebView2NewWindowRequestedEventArgs* args) { args->put_Handled(TRUE); });
-    m_events.add<&ICoreWebView2::add_PermissionRequested, &ICoreWebView2::remove_PermissionRequested>(
-        m_page, m_scope, [](ICoreWebView2*, ICoreWebView2PermissionRequestedEventArgs* args)
+    if (!m_open || !m_open->page) { return; }
+    const ComPtr<ICoreWebView2_14>& page = m_open->page;
+    const CallbackScope& scope = m_open->scope;
+    m_open->refusals.add<&ICoreWebView2::add_NewWindowRequested, &ICoreWebView2::remove_NewWindowRequested>(
+        page, scope, [](ICoreWebView2*, ICoreWebView2NewWindowRequestedEventArgs* args) { args->put_Handled(TRUE); });
+    m_open->refusals.add<&ICoreWebView2::add_PermissionRequested, &ICoreWebView2::remove_PermissionRequested>(
+        page, scope, [](ICoreWebView2*, ICoreWebView2PermissionRequestedEventArgs* args)
         {
             args->put_State(COREWEBVIEW2_PERMISSION_STATE_DENY);
             if (const auto saved = queryAs<ICoreWebView2PermissionRequestedEventArgs3>(args)) { saved->put_SavesInProfile(FALSE); }
         });
     // Edge's own boxes are off since before the page loaded anything. Without a word from us each of them is a no.
-    m_events.add<&ICoreWebView2::add_ScriptDialogOpening, &ICoreWebView2::remove_ScriptDialogOpening>(
-        m_page, m_scope, [](ICoreWebView2*, ICoreWebView2ScriptDialogOpeningEventArgs*) {});
-    m_events.add<&ICoreWebView2_4::add_DownloadStarting, &ICoreWebView2_4::remove_DownloadStarting>(
-        m_page, m_scope, [](ICoreWebView2*, ICoreWebView2DownloadStartingEventArgs* args)
+    m_open->refusals.add<&ICoreWebView2::add_ScriptDialogOpening, &ICoreWebView2::remove_ScriptDialogOpening>(
+        page, scope, [](ICoreWebView2*, ICoreWebView2ScriptDialogOpeningEventArgs*) {});
+    m_open->refusals.add<&ICoreWebView2_4::add_DownloadStarting, &ICoreWebView2_4::remove_DownloadStarting>(
+        page, scope, [](ICoreWebView2*, ICoreWebView2DownloadStartingEventArgs* args)
         {
             args->put_Handled(TRUE);
             args->put_Cancel(TRUE);
         });
-    m_events.add<&ICoreWebView2_10::add_BasicAuthenticationRequested, &ICoreWebView2_10::remove_BasicAuthenticationRequested>(
-        m_page, m_scope, [](ICoreWebView2*, ICoreWebView2BasicAuthenticationRequestedEventArgs* args) { args->put_Cancel(TRUE); });
-    m_events.add<&ICoreWebView2_5::add_ClientCertificateRequested, &ICoreWebView2_5::remove_ClientCertificateRequested>(
-        m_page, m_scope, [](ICoreWebView2*, ICoreWebView2ClientCertificateRequestedEventArgs* args) { args->put_Handled(TRUE); });
-    m_events.add<&ICoreWebView2_18::add_LaunchingExternalUriScheme, &ICoreWebView2_18::remove_LaunchingExternalUriScheme>(
-        m_page.as<ICoreWebView2_18>(), m_scope,
+    m_open->refusals.add<&ICoreWebView2_10::add_BasicAuthenticationRequested, &ICoreWebView2_10::remove_BasicAuthenticationRequested>(
+        page, scope, [](ICoreWebView2*, ICoreWebView2BasicAuthenticationRequestedEventArgs* args) { args->put_Cancel(TRUE); });
+    m_open->refusals.add<&ICoreWebView2_5::add_ClientCertificateRequested, &ICoreWebView2_5::remove_ClientCertificateRequested>(
+        page, scope, [](ICoreWebView2*, ICoreWebView2ClientCertificateRequestedEventArgs* args) { args->put_Handled(TRUE); });
+    m_open->refusals.add<&ICoreWebView2_18::add_LaunchingExternalUriScheme, &ICoreWebView2_18::remove_LaunchingExternalUriScheme>(
+        page.as<ICoreWebView2_18>(), scope,
         [](ICoreWebView2*, ICoreWebView2LaunchingExternalUriSchemeEventArgs* args) { args->put_Cancel(TRUE); });
-    m_events.add<&ICoreWebView2_24::add_NotificationReceived, &ICoreWebView2_24::remove_NotificationReceived>(
-        m_page.as<ICoreWebView2_24>(), m_scope, [](ICoreWebView2*, ICoreWebView2NotificationReceivedEventArgs* args) { args->put_Handled(TRUE); });
-    m_events.add<&ICoreWebView2_27::add_ScreenCaptureStarting, &ICoreWebView2_27::remove_ScreenCaptureStarting>(
-        m_page.as<ICoreWebView2_27>(), m_scope, [](ICoreWebView2*, ICoreWebView2ScreenCaptureStartingEventArgs* args)
+    m_open->refusals.add<&ICoreWebView2_24::add_NotificationReceived, &ICoreWebView2_24::remove_NotificationReceived>(
+        page.as<ICoreWebView2_24>(), scope, [](ICoreWebView2*, ICoreWebView2NotificationReceivedEventArgs* args) { args->put_Handled(TRUE); });
+    m_open->refusals.add<&ICoreWebView2_27::add_ScreenCaptureStarting, &ICoreWebView2_27::remove_ScreenCaptureStarting>(
+        page.as<ICoreWebView2_27>(), scope, [](ICoreWebView2*, ICoreWebView2ScreenCaptureStartingEventArgs* args)
         {
             args->put_Handled(TRUE);
             args->put_Cancel(TRUE);
         });
-    m_page->put_IsMuted(TRUE);
+    page->put_IsMuted(TRUE);
 }
 
 void ControllerPage::close()
 {
     m_scope.cancel();
-    const ComPtr<ICoreWebView2Controller> controller = std::exchange(m_controller, {});
-    if (!controller) { return; }
-    m_events.clear();
-    m_cookies.reset();
-    m_page.reset();
-    controller->Close();
-    m_browser.reset();
+    if (m_open && m_closing) { m_closing->add(std::move(m_open)); }
+    m_open.reset();
 }
 
 CookieFile lookAtCookies(const QString& userDataFolder, const QString& profile)

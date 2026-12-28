@@ -108,7 +108,7 @@ void ProfileEraser::release()
 {
     m_scope.cancel();
     m_timeout.stop();
-    m_events.clear();
+    m_events.abandon(); // Often called while the profile reports its own end.
     m_controller.reset();
     m_runtime->closeSoon(std::exchange(m_opened, 0));
     m_browser.reset();

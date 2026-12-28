@@ -41,10 +41,21 @@ public:
 private:
     struct Frame
     {
+        Frame() = default;
+        ~Frame()
+        {
+            scope.cancel();
+            events.abandon();
+        }
+        Frame(const Frame&) = delete;
+        Frame& operator=(const Frame&) = delete;
+
         ComPtr<ICoreWebView2Frame> object;
         Subscriptions events;
+        CallbackScope scope;
     };
 
+    void ended(const ICoreWebView2Frame* frame);
     bool send(const QString& session, const QString& method, const QJsonObject& parameters, DevToolsInquiry::Reply reply);
     void listen();
     template <class Hear>

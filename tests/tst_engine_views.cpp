@@ -536,7 +536,7 @@ private slots:
         QVERIFY(!qEnvironmentVariableIsSet("SSLKEYLOGFILE"));
         const QByteArray flags = qgetenv("QTWEBENGINE_CHROMIUM_FLAGS");
         QVERIFY(!flags.isEmpty()); // Empty would let the command line speak again.
-        QVERIFY(!flags.contains("sandbox"));
+        QVERIFY(!QByteArray(flags).replace("--no-unsandboxed-zygote", "").contains("sandbox")); // That one leaves fewer outside it.
         QVERIFY(!flags.contains("debugging"));
     }
 
@@ -584,6 +584,26 @@ private slots:
         const QByteArray inherited = '\n' + child.readAllStandardOutput();
         QVERIFY(inherited.contains("\nPATH="));
         QVERIFY(!inherited.contains("\nQT_XCB_GL_INTEGRATION="));
+        QVERIFY(!inherited.contains("\nMALLOC_ARENA_MAX="));
+    }
+
+    void noHelperWaitsOutsideTheSandbox()
+    {
+        const Shown view(makeView());
+        LOAD(view, m_site->url(u"/hello"_s));
+        const auto commandLine = [](qint64 pid)
+        {
+            QFile file(u"/proc/%1/cmdline"_s.arg(pid));
+            return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+        };
+        int waiting = 0;
+        for (const qint64 pid : m_engine->sharedProcessIds())
+        {
+            const QByteArray line = commandLine(pid);
+            QVERIFY2(!line.contains("--no-zygote-sandbox"), line);
+            waiting += line.contains("--type=zygote");
+        }
+        QVERIFY(waiting > 0);                               // The one that pages come from is still there.
     }
 #endif
 
@@ -3292,7 +3312,7 @@ private slots:
         QVERIFY(m_engine->findChildren<QObject*>().size() < 10);
         const auto alive = [&] { return std::ranges::count_if(renderers, isRunning); };
         QTRY_COMPARE_WITH_TIMEOUT(alive(), 0, LoadMs);
-        // What stays are the engine's own three helpers, not the frames' renderers. One more comes with the first sound.
+        // What stays are the engine's own two helpers, not the frames' renderers. One more comes with the first sound.
         const auto helpers = [this]
         {
             return std::ranges::count_if(m_engine->sharedProcessIds(), [](qint64 pid)
@@ -3301,7 +3321,7 @@ private slots:
                 return !command.open(QIODevice::ReadOnly) || !command.readAll().contains("AudioService");
             });
         };
-        QTRY_VERIFY2_WITH_TIMEOUT(helpers() <= 3, qPrintable(QString::number(helpers())), LoadMs);
+        QTRY_VERIFY2_WITH_TIMEOUT(helpers() <= 2, qPrintable(QString::number(helpers())), LoadMs);
         QTRY_COMPARE_WITH_TIMEOUT(openFilesIn(folderOf(id)), 0, LoadMs);
     }
 

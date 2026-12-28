@@ -24,6 +24,9 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 
 using namespace Qt::StringLiterals;
 
@@ -34,13 +37,15 @@ namespace
 {
 
 /**
- * The whole Chromium command line of this app. Neither flag touches the sandbox.
+ * The whole Chromium command line of this app. None of it weakens the sandbox.
  *  --site-per-process: every site gets its own renderer, also on machines where Chromium would economise on that.
  *  SpareRendererForSitePerProcess off: do not keep an extra, empty renderer process waiting for the next page.
  *  FileSystemAccessLocal off: no showOpenFilePicker() and the like. The app refuses what they ask for anyway, and when the
  *  page goes while their file dialog is open, the engine crashes. <input type=file> and a site's private files stay.
+ *  --no-unsandboxed-zygote: no helper outside the sandbox that waits to start others outside it. The few processes that would
+ *   come from it are started directly. The helper that all page processes come from stays, and that one is in the sandbox.
  */
-constexpr char EngineFlags[] = "--site-per-process --disable-features=SpareRendererForSitePerProcess,FileSystemAccessLocal";
+constexpr char EngineFlags[] = "--site-per-process --disable-features=SpareRendererForSitePerProcess,FileSystemAccessLocal --no-unsandboxed-zygote";
 
 /** Read by Qt WebEngine or Chromium at start; each can weaken the engine or record its secrets. */
 constexpr const char* DangerousVariables[] = {
@@ -183,6 +188,16 @@ void Engine::prepareProcess(int& argc, char** argv)
         QQuickWindow::setSceneGraphBackend(u"software"_s);  // The engine goes by this and leaves OpenGL alone as well.
         startVariables.append("QT_XCB_GL_INTEGRATION");
         qputenv(startVariables.constLast(), "none");
+    }
+#endif
+#ifdef __GLIBC__
+    // The C library gives every busy thread a heap of its own, and what is free in one is of no use to the others. Page
+    // processes take the setting from the helper they come from, this one takes it here.
+    if (!qEnvironmentVariableIsSet("MALLOC_ARENA_MAX"))
+    {
+        startVariables.append("MALLOC_ARENA_MAX");
+        qputenv(startVariables.constLast(), "1");
+        mallopt(M_ARENA_MAX, 2);
     }
 #endif
 

@@ -123,6 +123,7 @@ private:
         QString message;                                    ///< The one that the button belongs to.
         QPoint place;
         quint64 time = 0;                                   ///< Both of the last press.
+        bool isDown = true;                                 ///< It has not been released yet.
         bool isElsewhere = false;                           ///< The last press hit something else.
     };
     Series m_series;

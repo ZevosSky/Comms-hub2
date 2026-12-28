@@ -241,11 +241,13 @@ void Presses::watchSeries(const QWidget& receiver, const QMouseEvent& press)
     const Series now { control, control ? nameOf(control) : QString(), messages ? messages->text() : QString(), press.globalPosition().toPoint(), press.timestamp() };
     const QPoint way = now.place - m_series.place;
     const int near = hints.mouseDoubleClickDistance();
-    // The same time: a menu has closed because of this press, and what lies behind it gets it now.
-    const bool goesOn = now.time != m_series.time && now.time - m_series.time < quint64(hints.mouseDoubleClickInterval()) && std::abs(way.x()) <= near && std::abs(way.y()) <= near;
+    // Not released: a menu has closed because of this press, and what lies behind it gets it now. Else it may well be of the same time.
+    const bool isAgain = now.time == m_series.time && m_series.isDown;
+    const bool goesOn = !isAgain && now.time - m_series.time < quint64(hints.mouseDoubleClickInterval()) && std::abs(way.x()) <= near && std::abs(way.y()) <= near;
     if (!goesOn) { m_series = now; return; }
     m_series.place = now.place;
     m_series.time = now.time;
+    m_series.isDown = true;
     const bool isSame = control && now.message == m_series.message && (control == m_series.owner || now.name == m_series.name);
     m_series.isElsewhere = !m_series.name.isEmpty() && !isSame;
 }
@@ -448,6 +450,7 @@ bool Presses::deliver(QObject* receiver, QEvent* event, const std::function<bool
     }
     if (!isPress && !isEnd) { return send(); }
     if (isPress && receiver->isWidgetType()) { noteRows(*static_cast<const QWidget*>(receiver)->window()); }
+    if (type == QEvent::MouseButtonRelease && receiver->isWidgetType() && static_cast<const QMouseEvent*>(event)->button() == Qt::LeftButton) { m_series.isDown = false; }
     if (isPress && receiver->isWidgetType() && static_cast<const QMouseEvent*>(event)->button() == Qt::LeftButton) { watchSeries(*static_cast<const QWidget*>(receiver), *static_cast<const QMouseEvent*>(event)); }
     // The system's second press of a double click is a press as well; Qt adds an event of its own to it.
     if (type == QEvent::MouseButtonPress && receiver->isWindowType() && event->spontaneous() && static_cast<QMouseEvent*>(event)->button() == Qt::LeftButton) { ++m_tally.arrived; }

@@ -18,8 +18,7 @@ second browser that Electron ships, its Node.js runtime, and the browser process
 - The title bar, rail, settings panel, dock and dialogs are native widgets. No web page draws them, so no page can reach
   them either.
 - An app that sleeps gives back its page, its process and its profile. Signing in again is not needed.
-- The dock needs a system that lets a program place its own windows: Windows, or Linux with X11. Wayland does not, so
-  there the button is switched off and says why. Sharing the screen does not work there either, see "Calls and streams".
+- The dock works on Wayland as well, see "Dock". Sharing the screen does not yet, see "Calls and streams".
 - Settings are separate, in a folder of their own. On the first start the apps and settings of the Electron version are
   copied over; its folder is only read. If they cannot be read, every start tries again until you have set something up
   here. Sign-ins are not copied: sign in to each app once.
@@ -86,16 +85,24 @@ With your distribution's Qt, 6.8 or later:
 
 ```bash
 # Fedora
-sudo dnf install cmake ninja-build gcc-c++ qt6-qtbase-devel qt6-qtsvg-devel qt6-qtwebengine-devel qt6-qtimageformats
+sudo dnf install cmake ninja-build gcc-c++ libxcb-devel qt6-qtbase-devel qt6-qtbase-private-devel qt6-qtsvg-devel \
+    qt6-qtwebengine-devel qt6-qtimageformats
 # Debian, Ubuntu
-sudo apt install cmake ninja-build g++ dpkg-dev qt6-base-dev qt6-svg-dev qt6-webengine-dev qt6-image-formats-plugins
+sudo apt install cmake ninja-build g++ dpkg-dev libxcb1-dev qt6-base-dev qt6-base-private-dev qt6-svg-dev \
+    qt6-webengine-dev qt6-image-formats-plugins
 # Arch
-sudo pacman -S cmake ninja gcc qt6-base qt6-svg qt6-webengine qt6-imageformats
+sudo pacman -S cmake ninja gcc libxcb qt6-base qt6-svg qt6-webengine qt6-imageformats
 
 cmake -G Ninja -S . -B build -DCMAKE_BUILD_TYPE=Release
 ninja -C build comms-hub
 build/comms-hub --self-test
 ```
+
+The dock on Wayland is a small module beside the program, `libdocklayer.so`. It needs Qt's private headers and
+`wayland-scanner`; without them CMake says so, and the rest works without it. It fits only the version of Qt it was built
+with, so build again after an update of Qt. `-DCOMMSHUB_DOCK_MODULE_DIR=<folder>` says where the program looks for it, as
+seen from its own folder. This has been tried with Ubuntu 26.04; the names of Fedora's and Arch's packages are from their
+lists.
 
 Ubuntu 23.10 and later let a program build a sandbox for web pages only if an AppArmor profile names the place it is in.
 Without one Comms Hub opens no page and says so. The packages below bring their profile. For your own build, make one:
@@ -110,9 +117,10 @@ It holds for whatever lies at that path, so do not use it for a folder that othe
 Two scripts make packages. Neither needs root. Both name what is missing before they start, use new work folders each time
 and delete nothing.
 
-- `packaging/linux/build-deb-system.sh <output folder>` packs that build as a `.deb` of under 1 MB for the Debian or Ubuntu
-  release it runs on. Use this one where you can. It counts as newer than the bundle below, so moving over to it is a
-  normal upgrade.
+- `packaging/linux/build-deb-system.sh <output folder>` packs that build as a `.deb` of under 1 MB for the Debian or
+  Ubuntu release it runs on. Use this one where you can. It counts as newer than the bundle below, so moving over to it is
+  a normal upgrade. A second package, `comms-hub-native-dock-wayland`, holds the module for the dock. It asks for exactly
+  the Qt it was built with: after an update of Qt, build both again.
 - `packaging/linux/build-packages.sh <output folder>` is for distributions whose Qt is older than 6.8. It builds a bundle
   that carries its own Qt, as `.tar.gz`, `.deb` and `.rpm`, for systems with glibc 2.28 or later. It needs
   [micromamba](https://mamba.readthedocs.io) and `sudo apt install python3 binutils dpkg rpm`, and the first run downloads
@@ -139,6 +147,38 @@ so the app refuses and says so. Use an X11 session, or a web browser for that ca
 Chromium's sandbox stays on and there is no switch to turn it off, so do not run the app as root. The packages install the
 AppArmor profile it needs (`packaging/linux/apparmor-comms-hub-native`) where AppArmor understands it, version 4 and later.
 For a program in any other folder see "Build on Linux".
+
+## Dock
+
+In dock mode the apps are a strip in a corner of the screen, with the page beside it, above the windows of other programs
+and on every virtual desktop. Press the button for it in the title bar, or "Enter dock mode" in the tray's menu.
+
+| Desktop | How the dock gets its place |
+| --- | --- |
+| Windows 10 and 11 | As a window that stays on top |
+| Linux with X11: KDE, Cinnamon, Xfce, MATE, LXQt, Openbox, i3 | The same, by asking the window manager |
+| Wayland: KDE Plasma, Sway, labwc, Wayfire and others with wlr-layer-shell | As a part of the desktop, like its panels |
+| Wayland: GNOME | Through XWayland. The change to dock mode restarts Comms Hub, after a question, and other X11 programs can then read what is typed into the dock. The full window starts with Wayland |
+
+Anywhere else the button is switched off and says why.
+
+- **Its place.** Pull the strip, or the handle of the folded dock, to any corner of any screen. The corner button goes
+  from corner to corner and on to the next screen. When its screen is unplugged the dock moves to another one, and it goes
+  home when the screen returns. So do the other windows, also after a restart.
+- **Films and games.** While another program fills the dock's screen, the dock is away, and comes back by itself. "Show
+  dock" in the tray's menu, a second start or a click on an alert brings it above.
+- **The keyboard** stays where it is when the dock opens. The first click into the dock takes it.
+- **Other programs that stay on top.** The dock asks to be on top once and never fights for it: the last one that asked is
+  above.
+
+Its limits:
+
+- So far no real Windows PC and no real second monitor has been tried: the desktops above ran in a lab with virtual
+  screens, Windows as Wine only. Hyprland, niri and COSMIC should work as Sway does, but have not been tried.
+- i3 cannot show the dock above a film.
+- With Sway, labwc and Wayfire you have to click into the page again after a dialog has closed, and with Sway into a
+  dialog before you can type there. A dock that you called above a film there can stay until you fold it.
+- With GNOME on Wayland, the full window goes on through XWayland after dock mode, until the next start.
 
 ## Day to day
 
@@ -288,10 +328,12 @@ pages go first, then their profiles, the engine and the program.
 | --- | --- |
 | `src/core` | Rules without windows or an engine: settings, links, badges, shortcuts, sleeping |
 | `src/boxes` | Questions and messages, wherever they come from. The style sheet of the theme gives them their look |
+| `src/platform` | What the desktop is asked about screens and windows; in `dock`, one file for each way to place the dock |
+| `src/platform/dock/layer` | The module for the dock on Wayland, with the two protocols it speaks |
 | `src/engine` | The interface to a browser engine, and its versions for WebView2 and Qt WebEngine |
 | `src/ui` | What is shown (the models), how it looks (`Theme`, `themes`), and the widgets by place |
 | `src/app` | The program: connects the three, and the desktop (tray, notifications, login item, updates) |
-| `tests` | Qt Test programs |
+| `tests` | Qt Test programs; `wayland` holds a small desktop for the dock, `windows` a test on a real one |
 
 To run the tests with memory checking (GCC or Clang):
 
@@ -302,6 +344,15 @@ ninja -C build-test && ctest --test-dir build-test --output-on-failure
 
 The engine tests need a display and a user other than root and, on Ubuntu 23.10 and later, an AppArmor profile for
 `build-test/tst_engine_views`, made as in "Build on Linux".
+
+On Windows there is one more test, for a real desktop: resolutions, scales, the tray, Explorer, and windows of others on
+top. It moves the mouse, changes the resolution, restarts Explorer and takes pictures of the whole desktop, so close first
+what nobody should see:
+
+```bat
+cmake --build build --config Release --target desktop-test
+build\Release\desktop-test.exe build\Release\comms-hub.exe <folder for the pictures> --yes
+```
 
 `-DCOMMSHUB_ENGINE=none` builds everything with empty pages in place of an engine, for work on the rest.
 

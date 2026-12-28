@@ -137,6 +137,7 @@ private:
     void forgetEnvironment();
     void fail(const QString& message);
     void closeRetired();
+    CookieFile look(const QString& profile) const;
     void refreshProcesses();
     void onProcesses(HRESULT result, ICoreWebView2ProcessExtendedInfoCollection* processes);
 
@@ -155,6 +156,7 @@ private:
     std::unique_ptr<Closing> m_closing;        ///< Outlives the pages of m_profiles.
     std::unique_ptr<ProfileKeeper> m_profiles;
     std::vector<std::pair<quint64, ProfileKeeper::End>> m_retired;
+    QHash<QString, QString> m_folders;         ///< Of the profiles, as Edge names them. Those that were open in this run.
 
     QHash<quint32, QList<qint64>> m_renderers; ///< Main frame id -> processes. Replaced as a whole.
     QList<qint64> m_shared;

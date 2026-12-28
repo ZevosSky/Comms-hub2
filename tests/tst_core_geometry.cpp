@@ -7,12 +7,18 @@
 
 #include <QTest>
 
+#include <cmath>
 #include <limits>
 
 using namespace hub;
 
 namespace
 {
+
+constexpr double Scales[] = { 1, 1.25, 1.5, 1.75, 2, 2.25, 2.5, 3, 3.5, 4 }; ///< That Windows offers.
+
+/** How many pixels a page of Edge is laid out for in a window that has `pixels`. */
+int laidOut(int pixels, double scale) { return int(std::ceil(std::ceil(pixels / scale) * scale)); }
 
 constexpr DockCorner Corners[] = { DockCorner::TopLeft, DockCorner::TopRight, DockCorner::BottomLeft, DockCorner::BottomRight };
 
@@ -180,6 +186,72 @@ private slots:
         QCOMPARE(geometry::sheetPosition({ 520, 350 }, QRect(1800, -300, 800, 600), screen), QPoint(1400, 0));
         QCOMPARE(geometry::sheetPosition({ 2000, 1200 }, QRect(100, 50, 800, 600), screen), QPoint(0, 0));
         QCOMPARE(geometry::sheetPosition({ 520, 350 }, QRect(100, 50, 1440, 900), QRect()), QPoint(560, 138));
+    }
+
+    void aPageFillsItsWindowAtEveryScale()
+    {
+        // As a page has said it on Windows Server 2025 with Edge, and the window that it had.
+        struct { double scale; int window, page; } const Seen[] = { { 1.25, 1043, 1044 }, { 1.25, 718, 719 }, { 1.25, 1218, 1219 }, { 1.5, 1252, 1253 }, { 1.5, 862, 863 },
+            { 1.5, 603, 603 }, { 1.5, 1292, 1293 }, { 1.75, 1460, 1462 }, { 1.75, 915, 916 }, { 1.75, 1185, 1187 }, { 1.75, 940, 942 }, { 1.75, 1705, 1707 }, { 1.75, 852, 853 } };
+        for (const auto& seen : Seen) { QCOMPARE(laidOut(seen.window, seen.scale), seen.page); }
+
+        const auto fills = [](int from, int length, double scale)
+        {
+            const double begin = from * scale, all = length * scale;
+            return begin == std::floor(begin) && all == std::floor(all) && laidOut(int(all), scale) == int(all);
+        };
+        for (const double scale : Scales)
+        {
+            for (int from = 0; from < 8; ++from)
+            {
+                for (int length = 8; length <= 4000; ++length)
+                {
+                    const QRect room(from, 2 * from, length, 4008 - length);
+                    const QRect page = geometry::wholePixels(room, scale);
+                    const QMargins left(page.x() - room.x(), page.y() - room.y(), room.right() - page.right(), room.bottom() - page.bottom());
+                    const bool isGood = fills(page.x(), page.width(), scale) && fills(page.y(), page.height(), scale)
+                        && std::min({ left.left(), left.top(), left.right(), left.bottom() }) >= 0 && std::max({ left.left(), left.top(), left.right(), left.bottom() }) <= 3;
+                    if (!isGood) { QFAIL(qPrintable(QStringLiteral("%1,%2 %3x%4 at %5").arg(room.x()).arg(room.y()).arg(room.width()).arg(room.height()).arg(scale))); }
+                    if (scale == std::floor(scale)) { QCOMPARE(page, room); }
+                }
+            }
+        }
+        QCOMPARE(geometry::wholePixels({ 60, 40, 834, 574 }, 1.25), QRect(60, 40, 832, 572));
+        QCOMPARE(geometry::wholePixels({ 60, 40, 834, 574 }, 1.1), QRect(60, 40, 834, 574)); // Ten would be too much to lose.
+        QCOMPARE(geometry::wholePixels({ 6, 41, 3, 0 }, 1.75).size(), QSize(0, 0));
+    }
+
+    void aMaximisedWindowKeepsAwayFromTheEdges()
+    {
+        // As on Windows Server 2025 at 100 and at 150 %, with a taskbar below.
+        QCOMPARE(geometry::overhang({ -8, -8, 1936, 1048 }, { 0, 0, 1920, 1032 }, 1, { 1936, 1048 }), QMargins(8, 8, 8, 8));
+        QCOMPARE(geometry::overhang({ -11, -11, 1942, 1030 }, { 0, 0, 1920, 1008 }, 1.5, { 1295, 687 }), QMargins(7, 7, 7, 7));
+        // One that has the work area and no more, and one of which nothing is seen.
+        QCOMPARE(geometry::overhang({ 0, 0, 1920, 1020 }, { 0, 0, 1920, 1020 }, 1.25, { 1536, 816 }), QMargins());
+        QCOMPARE(geometry::overhang({ 0, 0, 1920, 1020 }, { 1920, 0, 1920, 1020 }, 1.25, { 1536, 816 }), QMargins());
+
+        for (const double scale : Scales)
+        {
+            for (int frame = int(std::ceil(scale)); frame <= 40; ++frame) // Windows' own is 8 wide at 100 % and 12 at 175 %.
+            {
+                for (int width = 1000; width < 1100; ++width)
+                {
+                    const QRect work(-width, 48, width, width + 100);
+                    const QRect window = work.adjusted(-frame, -frame, frame, frame);
+                    const QSize size(qRound(window.width() / scale), qRound(window.height() / scale)); // Qt's rounding.
+                    const QMargins hidden = geometry::overhang(window, work, scale, size);
+                    // The first and the last pixel in sight belong to what is in the window, so a click there arrives, and less
+                    // than one of the window's own pixels is lost.
+                    const auto isGood = [&](int before, int behind, int all, int pixels)
+                    {
+                        const int first = int(frame / scale), last = int((frame + pixels - 1) / scale), end = all - behind;
+                        return before <= first && last < end && (before + 1) * scale > frame && (behind == 0 || (end - 1) * scale < frame + pixels);
+                    };
+                    QVERIFY(isGood(hidden.left(), hidden.right(), size.width(), work.width()));
+                    QVERIFY(isGood(hidden.top(), hidden.bottom(), size.height(), work.height()));
+                }
+            }
+        }
     }
 
     void savedBoundsStayOnACurrentScreen()

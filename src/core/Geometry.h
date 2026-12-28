@@ -7,6 +7,7 @@
 #include "core/Types.h"
 
 #include <QList>
+#include <QMargins>
 #include <QPoint>
 #include <QRect>
 #include <QRegion>
@@ -47,6 +48,15 @@ QRect clampPopup(const std::optional<QRect>& wanted, const QRect& workArea);
 QRect beside(const QRect& workArea, const QRect& taken);
 /** Where a window of its own above `over` stands: in the middle, a little below the top, and wholly on the screen if it fits. */
 QPoint sheetPosition(const QSize& size, const QRect& over, const QRect& workArea);
+
+/** The largest part of `room` with all four edges on whole pixels of the screen. An engine counts a page in whole pixels of
+ *  its own and rounds up: at 125 % one that is 1043 pixels wide is laid out for 1044, and its last column is cut off. All of
+ *  `room` at a scale where more than three would be lost, 110 % for one. */
+QRect wholePixels(const QRect& room, double scale);
+/** Windows lays a maximised window over the edges of its screen. How much of `window`, on each side, is outside of `seen`, both
+ *  in pixels of the screen; the answer is in the window's own, of which it has `size`. No pixel in sight is ever left out: a
+ *  button in the corner has to get the click there. */
+QMargins overhang(const QRect& window, const QRect& seen, double scale, const QSize& size);
 
 struct RoundCorners
 {

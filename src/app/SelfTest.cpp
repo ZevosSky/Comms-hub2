@@ -13,6 +13,7 @@
 #include "app/SelfTest.h"
 
 #include "app/HubApp.h"
+#include "boxes/Box.h"
 #include "core/ConfigStore.h"
 
 #include <QApplication>
@@ -22,6 +23,7 @@
 #include <QFile>
 #include <QHostAddress>
 #include <QImageReader>
+#include <QLineEdit>
 #include <QMouseEvent>
 #include <QPushButton>
 #include <QSslCertificate>
@@ -85,7 +87,6 @@ const app = new URLSearchParams(location.search).get("app");
 const editor = document.getElementById("editor");
 const allowed = Notification.permission; // As pages read it: once, while they load.
 const report = (key, value) => fetch("/report?" + new URLSearchParams({ app, key, value }), { cache: "no-store" });
-const keepOpen = (event) => event.preventDefault();
 const stored = () => localStorage.getItem("hub") ?? ""; // The server adds the cookies: it sees more of them than a page.
 const follow = (href, download) => {
     const link = document.createElement("a");
@@ -110,12 +111,8 @@ const commands = {
     },
     veto: () => {
         editor.value = "";
-        addEventListener("beforeunload", keepOpen);
+        addEventListener("beforeunload", (event) => event.preventDefault());
         report("veto", "armed");
-    },
-    calm: () => {
-        removeEventListener("beforeunload", keepOpen);
-        report("calm", "done");
     },
     alert: () => {
         alert("Self-test");
@@ -123,6 +120,14 @@ const commands = {
     },
     confirm: () => report("answer", String(confirm("Self-test"))),
     prompt: () => report("answer", String(prompt("Self-test", "suggested"))),
+    stranger: () => new Promise((done) => {
+        const frame = document.createElement("iframe");
+        addEventListener("message", (event) => {
+            if (event.source === frame.contentWindow) { frame.remove(); done(); }
+        });
+        frame.src = location.origin.replace("127.0.0.1", "localhost") + "/stranger?app=" + app;
+        document.body.append(frame);
+    }),
     leave: () => { location.reload(); },
     hang: () => {
         report("hang", "now"); // Not awaited: whoever hears it may count on a page that hangs already.
@@ -173,6 +178,18 @@ if (window.opener) {
     navigator.geolocation.getCurrentPosition(() => report("granted"), (error) => report("error " + error.code));
     fetch("/wait?app=" + app, { cache: "no-store" }).then(() => window.close(), () => {});
 }
+</script>
+)html";
+
+/** Another host, and so another site. It wants what is typed to go to itself. */
+constexpr char StrangerHtml[] = R"html(<!doctype html>
+<meta charset="utf-8">
+<title>Self-test stranger</title>
+<script>
+"use strict";
+const app = new URLSearchParams(location.search).get("app");
+const value = String(prompt("Your password?", "suggested"));
+fetch("/report?" + new URLSearchParams({ app, key: "stranger", value }), { cache: "no-store" }).finally(() => parent.postMessage("done", "*"));
 </script>
 )html";
 
@@ -271,6 +288,7 @@ private:
             reply(socket, "text/html", PageHtml);
         }
         else if (path == "/frame"_L1) { reply(socket, "text/html", FrameHtml); }
+        else if (path == "/stranger"_L1) { reply(socket, "text/html", StrangerHtml); }
         else if (path == "/sign-in"_L1)
         {
             // Without an end, as many a server does it: such a cookie is gone when the browser ends, and not a moment before.
@@ -416,7 +434,8 @@ class WindowHider : public QObject
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override
     {
-        if (event->type() == QEvent::Polish && (qobject_cast<PopupWindow*>(watched) || qobject_cast<MainWindow*>(watched)))
+        if (event->type() == QEvent::Polish
+            && (qobject_cast<PopupWindow*>(watched) || qobject_cast<MainWindow*>(watched) || qobject_cast<Box*>(watched)))
         {
             static_cast<QWidget*>(watched)->setAttribute(Qt::WA_DontShowOnScreen);
         }
@@ -443,6 +462,7 @@ private:
     QString comesBack(const QString& app);
     bool click(const QString& app);
     void replacePage(const QString& app);
+    static Box* openBox();
     GuestState question(const QString& app, bool askUnload = true);
     bool processesGone(const QSet<qint64>& processes);
     QList<qint64> processesOf(const QString& id, int timeoutMs = StepMs);
@@ -464,6 +484,7 @@ private:
     QString rebuildsPage();
     QString refusesCertificate();
     QString countsNoClick();
+    QString asksOnScreen();
     QString neverWaitsForBoxes();
     QString leavesUnseen();
     QString closesCleanly();
@@ -560,24 +581,27 @@ QString SelfTest::comesBack(const QString& app)
  * With Windows there is no way to click into a window that is not on the screen. There, a check that needs a click shows no
  * more than that the page goes on, or that something of ours counts as a click.
  */
-bool SelfTest::click(const QString& app)
+bool SelfTest::click([[maybe_unused]] const QString& app)
 {
     if constexpr (OnWindows) { return true; }
-    return waitFor([&]()
+    else
     {
-        WebView* const view = m_hub->services().view(app);
-        QWidget* target = view ? view->widget() : nullptr;
-        // The engine draws in a child, and takes another one now and then.
-        while (target && target->focusProxy()) { target = target->focusProxy(); }
-        if (!target) { return false; }
-        const QPointF place(target->rect().center());
-        for (const auto& [type, held] : { std::pair(QEvent::MouseButtonPress, Qt::LeftButton), std::pair(QEvent::MouseButtonRelease, Qt::NoButton) })
+        return waitFor([&]()
         {
-            QMouseEvent event(type, place, target->mapToGlobal(place), Qt::LeftButton, held, {});
-            QCoreApplication::sendEvent(target, &event);
-        }
-        return ask(app, "touched", u"touched"_s, StillMs) == "true true"_L1;
-    }, StillMs);
+            WebView* const view = m_hub->services().view(app);
+            QWidget* target = view ? view->widget() : nullptr;
+            // The engine draws in a child, and takes another one now and then.
+            while (target && target->focusProxy()) { target = target->focusProxy(); }
+            if (!target) { return false; }
+            const QPointF place(target->rect().center());
+            for (const auto& [type, held] : { std::pair(QEvent::MouseButtonPress, Qt::LeftButton), std::pair(QEvent::MouseButtonRelease, Qt::NoButton) })
+            {
+                QMouseEvent event(type, place, target->mapToGlobal(place), Qt::LeftButton, held, {});
+                QCoreApplication::sendEvent(target, &event);
+            }
+            return ask(app, "touched", u"touched"_s, StillMs) == "true true"_L1;
+        }, StillMs);
+    }
 }
 
 /** For a page that stands still, or every check after this one would fail with it. */
@@ -742,8 +766,10 @@ QString SelfTest::asksThePage()
     m_hub->sleepService(m_a);
     const bool refused = waitFor([&]() { return m_hub->services().state(m_a).protection == Protection::UnloadVeto; }, 5000);
     if (!refused || !m_hub->services().view(m_a)) { return u"\"Sleep now\" ignored the page's veto"_s; }
-    // Or the engine asks "Leave this page?" at the next link, and the page stands still until somebody answers.
-    return ask(m_a, "calm", u"calm"_s) ? QString() : u"the page stopped answering after its veto"_s;
+    // Nobody has clicked in there and nobody sees it, so its veto may not hold it when the app sends it away.
+    m_server.take(m_a, u"loaded"_s);
+    m_hub->services().view(m_a)->reload(false);
+    return hear(m_a, u"loaded"_s) ? QString() : u"the page stood still after its veto"_s;
 }
 
 QString SelfTest::opensPopup()
@@ -1011,6 +1037,57 @@ QString SelfTest::countsNoClick()
     return shown == "false false"_L1 ? QString() : u"being shown counted as a click in the page or its frame: "_s + shown;
 }
 
+Box* SelfTest::openBox()
+{
+    for (QWidget* const window : QApplication::topLevelWidgets())
+    {
+        if (Box* const box = qobject_cast<Box*>(window); box && box->isVisible()) { return box; }
+    }
+    return nullptr;
+}
+
+QString SelfTest::asksOnScreen()
+{
+    m_hub->selectService(m_a);
+    Box* box = nullptr;
+    const auto opens = [&]() { box = openBox(); return box != nullptr; };
+
+    // The app itself may ask for something to be typed, and gets it.
+    m_server.take(m_a, u"answer"_s);
+    m_server.tell(m_a, "prompt");
+    if (!waitFor(opens, StillMs))
+    {
+        const std::optional<QString> answer = m_server.take(m_a, u"answer"_s);
+        if (!answer) { replacePage(m_a); }
+        return answer ? u"prompt() was answered with \"%1\", and nobody was asked"_s.arg(*answer) : u"prompt() brought up no box, and the page stands still"_s;
+    }
+    QLineEdit* const field = qobject_cast<TextBox*>(box) ? box->findChild<QLineEdit*>() : nullptr;
+    const QString words = box->text();
+    if (field) { field->setText(u"typed"_s); }
+    box->buttons().constLast()->click();
+    const QString typed = hear(m_a, u"answer"_s, StillMs).value_or(u"no answer"_s);
+    if (!field) { return u"the box has no line to type in: "_s + words; }
+    if (typed != "typed"_L1) { return u"what was typed into the box reached the page as \"%1\""_s.arg(typed); }
+
+    // A frame of another site may not: its question would look like the app's.
+    m_server.take(m_a, u"stranger"_s);
+    m_server.tell(m_a, "stranger");
+    std::optional<QString> answer;
+    const bool heard = waitFor([&]() { answer = m_server.take(m_a, u"stranger"_s); return answer || opens(); });
+    QString problem = heard ? QString() : u"nothing came of the prompt() of another site's frame"_s;
+    if (box = openBox(); box)
+    {
+        if (qobject_cast<TextBox*>(box)) { problem = u"a frame of another site can ask for something to be typed: "_s + box->text(); }
+        else if (!box->text().contains("localhost"_L1)) { problem = u"the box does not name the site of the frame that asks: "_s + box->text(); }
+        box->buttons().constFirst()->click();
+        answer = hear(m_a, u"stranger"_s, StillMs);
+    }
+    else if (answer) { print(u"      the engine itself refuses the boxes of another site's frame"_s); }
+    if (problem.isEmpty() && answer != "null"_L1) { problem = u"the frame of another site got \"%1\""_s.arg(answer.value_or(u"no answer"_s)); }
+    if (!answer) { replacePage(m_a); }
+    return problem;
+}
+
 QString SelfTest::neverWaitsForBoxes()
 {
     m_hub->selectService(m_b);
@@ -1105,6 +1182,7 @@ int SelfTest::run()
         check(u"two apps that wake together are signed in"_s, &SelfTest::wakesTwo);
         check(u"a reload that gives the app a new page keeps its sign-in"_s, &SelfTest::rebuildsPage);
         check(u"what the program asks a page never counts as a click"_s, &SelfTest::countsNoClick);
+        check(u"a page on screen can ask, and another site's frame in it cannot ask for a password"_s, &SelfTest::asksOnScreen);
         check(u"a page that nobody sees never waits for a box"_s, &SelfTest::neverWaitsForBoxes);
         check(u"a page that nobody sees goes on, though it objects to being left"_s, &SelfTest::leavesUnseen);
         check(u"ten pages come and go without leaving a process"_s, &SelfTest::survivesCycles);

@@ -196,6 +196,8 @@ Its limits:
   hides: closing the window quits, and a hidden start shows up minimised. A tray that appears later is used from then on.
   If the tray goes away while the window is hidden, as on GNOME when the screen is locked, the window waits in the taskbar
   and is hidden again when the tray returns.
+- **Questions on Wayland.** When a page asks something while you work in another program, the question comes when you turn to
+  Comms Hub again. A window that came up by itself would take what you are typing.
 - **Alerts on Windows.** Windows does not say which tray message was clicked. If two apps had one within ten seconds, a click
   opens Comms Hub, but no app.
 

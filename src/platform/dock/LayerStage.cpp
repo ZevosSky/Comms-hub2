@@ -46,6 +46,7 @@ public:
         : DockStage(screens), m_shell(std::move(shell)), m_keysAtOnce(m_shell->givesKeysAtOnce())
     {
         m_shell->dismissed = [this](const QWindow* window) { dismissed(window); };
+        m_shell->pressed = [this](const QWindow* window) { questionsFirst(window); };
         // Before Qt moves them to another screen, which this kind of window cannot do while it is shown.
         connect(&screens, &ScreenWatch::leaving, this, [this](const QScreen* gone)
         {
@@ -349,6 +350,25 @@ private:
         // Not every desktop gives the keyboard back to the page. Only if the user was here at all.
         if (!handle || qGuiApp->focusWindow() != handle) { return; }
         QTimer::singleShot(0, this, [this] { if (QWidget* page = keysWindow()) { giveKeys(*page, 0); } });
+    }
+
+    /** KWin puts a window that is clicked in front of the others, also the page while a question above it waits for an answer.
+     *  Nobody would see then why nothing works any more. */
+    void questionsFirst(const QWindow* pressed)
+    {
+        const auto isBehind = [this, pressed]
+        {
+            const QWidget* const page = keysWindow();
+            return page && page->windowHandle() == pressed && m_shown.contains(const_cast<QWidget*>(page)) && !m_dialogs.isEmpty() && qGuiApp->modalWindow();
+        };
+        if (!isBehind()) { return; }
+        // Later: this is in the middle of the event.
+        QMetaObject::invokeMethod(this, [this, isBehind]
+        {
+            if (!isBehind()) { return; }
+            for (const Dialog& each : QList(m_dialogs)) { if (Dialog* const one = each.window ? dialogOf(each.window) : nullptr) { raiseDialog(*one); } }
+            if (QWidget* const page = keysWindow()) { giveKeys(*page, 0); } // The topmost question gets them.
+        }, Qt::QueuedConnection);
     }
 
     void dismissed(const QWindow* window)

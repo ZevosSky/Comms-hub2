@@ -7,23 +7,58 @@
 #include "engine/common/ProfileKeeper.h"
 #include "engine/webview2/ComSupport.h"
 
+#include <QObject>
+#include <QPointer>
 #include <QString>
+#include <QTimer>
 
 #include <memory>
+#include <vector>
 
 namespace hub::webview2
 {
 
 struct Browser;
 
+/** All we hold of one controller. It is closed when this goes. */
+struct OpenPage
+{
+    OpenPage() = default;
+    ~OpenPage();
+    OpenPage(const OpenPage&) = delete;
+    OpenPage& operator=(const OpenPage&) = delete;
+
+    std::shared_ptr<Browser> browser; ///< In use as long as this page is open.
+    ComPtr<ICoreWebView2Controller> controller;
+    ComPtr<ICoreWebView2_14> page;
+    ComPtr<ICoreWebView2CookieManager> cookies;
+    CallbackScope scope;              ///< Of the refusals, which hold until the page is closed.
+    Subscriptions refusals;
+};
+
+/** Pages on their way out. One that is given up while Edge is calling us stays open until Edge has got its answer. */
+class Closing final : public QObject
+{
+    Q_OBJECT
+
+public:
+    explicit Closing(QObject* parent = nullptr);
+
+    void add(std::unique_ptr<OpenPage> page);
+
+private:
+    std::vector<std::unique_ptr<OpenPage>> m_pages;
+    QTimer m_timer;
+};
+
 /** One controller. Hidden until its owner gets it. */
 class ControllerPage final : public KeptPage
 {
 public:
-    ControllerPage(std::shared_ptr<Browser> browser, ICoreWebView2Controller* controller);
+    ControllerPage(std::shared_ptr<Browser> browser, ICoreWebView2Controller* controller, Closing* closing);
     ~ControllerPage() override { ControllerPage::close(); }
 
-    ICoreWebView2Controller* controller() const noexcept { return m_controller.get(); }
+    ICoreWebView2Controller* controller() const noexcept { return m_open ? m_open->controller.get() : nullptr; }
     quint32 process() const;                                ///< Of the browser. 0: unknown.
 
     void findMark(std::function<void(std::optional<bool> found)> answer) override;
@@ -33,11 +68,8 @@ public:
     void close() override;
 
 private:
-    std::shared_ptr<Browser> m_browser; ///< In use as long as this page is open.
-    ComPtr<ICoreWebView2Controller> m_controller;
-    ComPtr<ICoreWebView2_14> m_page;
-    ComPtr<ICoreWebView2CookieManager> m_cookies;
-    Subscriptions m_events;
+    std::unique_ptr<OpenPage> m_open;   ///< Null once it is closed.
+    const QPointer<Closing> m_closing;
     CallbackScope m_scope;
 };
 

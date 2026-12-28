@@ -579,6 +579,41 @@ bool keepCopy(const QString& path, const QByteArray& bytes)
     return (readCapped(path, MaxSettingsBytes, present) == ReadResult::Ok && present == bytes) || writePrivately(path, bytes, error);
 }
 
+/**
+ * What a write leaves behind that was ended in the middle: "hub-config.json.CRDWXg". It can hold what was removed since. No
+ * word mixes capitals and small letters like that, so a copy that the user has named "hub-config.json.backup" stays.
+ */
+void removeInterruptedWrites(QDir folder)
+{
+    static const QRegularExpression ours(QRegularExpression::anchoredPattern(
+        u"hub-config(?:\\.good|\\.v[0-9]+)?\\.json\\.(?=[A-Z]*[a-z])(?=[A-Za-z][a-z]*[A-Z])[A-Za-z]{6}"_s));
+    const QStringList names = folder.entryList({ u"hub-config.*"_s }, QDir::Files);
+    for (const QString& name : names) { if (ours.match(name).hasMatch()) { folder.remove(name); } }
+}
+
+/** The user took something back, and the good copy must not know it any longer. */
+bool takesBack(const HubConfig& before, const HubConfig& after)
+{
+    return before.permissions != after.permissions || std::ranges::any_of(before.services, [&](const Service& one)
+    {
+        return std::ranges::none_of(after.services, [&](const Service& other) { return other.id == one.id; });
+    });
+}
+
+/** Every site has to ask again. What the user has blocked stays blocked. */
+void forgetAllowed(PermissionMemory& permissions)
+{
+    permissions.removeIf([](std::pair<const QString&, PermissionMemory::mapped_type&> app)
+    {
+        app.second.removeIf([](std::pair<const QString&, QHash<QString, bool>&> site)
+        {
+            site.second.removeIf([](std::pair<const QString&, bool&> answer) { return answer.second; });
+            return site.second.isEmpty();
+        });
+        return app.second.isEmpty();
+    });
+}
+
 /** The root object, or nothing when the text is not JSON or its main parts have the wrong type. */
 std::optional<QJsonObject> parseSettings(const QByteArray& bytes, std::initializer_list<QLatin1StringView> objects)
 {
@@ -1311,10 +1346,17 @@ void ConfigStore::adopt(const QJsonObject& json)
     saveSoon();
 }
 
+void ConfigStore::noteGoodIcons()
+{
+    m_goodIcons.clear();
+    for (const Service& service : std::as_const(m_config.services)) { m_goodIcons.insert(service.icon.toLower()); }
+}
+
 /**
  * Three files. hub-config.json is the one in use, and every write replaces it as a whole. hub-config.good.json is what the
  * last good start has read; it stands in when the first is damaged or gone, so a crash between any two steps here costs
- * nothing. hub-config.v2.json, and so on, is what a newer Comms Hub had written before this one wrote over it.
+ * nothing. What the user takes back goes from it at once, see flush(). hub-config.v2.json, and so on, is what a newer Comms
+ * Hub had written before this one wrote over it.
  */
 void ConfigStore::load()
 {
@@ -1324,6 +1366,7 @@ void ConfigStore::load()
     m_importPending = false;
     m_config = defaultConfig();
     m_keepFile = false;
+    m_goodIsOld = false;
     m_goodIcons.clear();
 
     const QDir folder(m_folder);
@@ -1347,7 +1390,8 @@ void ConfigStore::load()
                     : u"The settings are from a newer Comms Hub. This version leaves out what it does not know. A copy was kept as %1."_s.arg(name);
             }
             adopt(*json);
-            for (const Service& service : std::as_const(m_config.services)) { m_goodIcons.insert(service.icon.toLower()); }
+            noteGoodIcons();
+            removeInterruptedWrites(folder);
             return;
         }
     }
@@ -1379,7 +1423,12 @@ void ConfigStore::load()
                "until it can read the file at the next start."_s.arg(used)
             : u"The settings file was damaged, so Comms Hub started with %1. The old file was kept as %2."_s.arg(used, kept);
     }
-    if (good) { adopt(*good); }
+    if (good)
+    {
+        adopt(*good);
+        // It may be older than a "Reset" or a "Block" that was only in the file that is lost.
+        forgetAllowed(m_config.permissions);
+    }
     saveSoon();
 }
 
@@ -1394,6 +1443,7 @@ void ConfigStore::update(const std::function<void(HubConfig&)>& edit)
     if (next == m_config) { return; }
     // An import replaces everything, so it is off once the user has set up anything here.
     if (m_importPending) { m_importPending = sameSetUp(next, m_config); }
+    m_goodIsOld = m_goodIsOld || takesBack(m_config, next);
     m_config = std::move(next);
     saveSoon();
     emit changed();
@@ -1408,9 +1458,17 @@ bool ConfigStore::flush()
     const QString path = QDir(m_folder).filePath(u"hub-config.json"_s);
     QJsonObject json = configToJson(m_config);
     if (m_importPending) { json.insert(ImportPending, true); }
-    if (ensurePrivateFolder(m_folder) && writePrivately(path, QJsonDocument(json).toJson(), error))
+    const QByteArray bytes = QJsonDocument(json).toJson();
+    if (ensurePrivateFolder(m_folder) && writePrivately(path, bytes, error))
     {
         m_dirty = false;
+        // Second, so that one of the two is whole at any time.
+        const QString goodPath = QDir(m_folder).filePath(u"hub-config.good.json"_s);
+        if (m_goodIsOld && (!QFile::exists(goodPath) || keepCopy(goodPath, bytes)))
+        {
+            m_goodIsOld = false;
+            noteGoodIcons();
+        }
         m_saveTimer.setInterval(SaveDelayMs);
         return true;
     }

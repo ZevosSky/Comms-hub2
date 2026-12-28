@@ -717,17 +717,17 @@ public:
 private:
     Asks asks()
     {
-        // Guarded: a window waiting to be deleted may outlive the dock.
+        // Guarded: a window waiting to be deleted may outlive the dock, and a click on its way still reaches it.
         const QPointer<DockUiImpl> self(this);
         return {
-            .select = [self](const QString& id) { if (self) { self->select(id); } },
+            .select = [self](const QString& id) { if (self && self->m_bubble) { self->select(id); } },
             .perform = [self](const panel::Action& action) { if (self) { self->perform(action); } },
-            .dismissProblem = [self] { if (self) { self->m_problem.clear(); self->m_strip->setProblem({}); } },
+            .dismissProblem = [self] { if (self && self->m_strip) { self->m_problem.clear(); self->m_strip->setProblem({}); } },
             .collapse = [self] { if (self) { self->collapse(); } },
             .escape = [self] { if (self) { self->escape(); } },
-            .toNextCorner = [self] { if (self) { self->toNextCorner(); } },
+            .toNextCorner = [self] { if (self && self->m_active) { self->toNextCorner(); } },
             .pullable = [self](const DockPull& pull) { if (self) { self->letPull(pull); } },
-            .sized = [self](const QSize& wanted, bool done) { if (self) { self->pullSize(wanted, done); } },
+            .sized = [self](const QSize& wanted, bool done) { if (self && self->m_active) { self->pullSize(wanted, done); } },
         };
     }
 

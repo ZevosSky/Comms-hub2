@@ -4,12 +4,16 @@
  */
 #include "ui/window/WindowHome.h"
 
+#include "platform/InnerSize.h"
 #include "platform/ScreenWatch.h"
 
 #include <QEvent>
 #include <QGuiApplication>
+#include <QLoggingCategory>
 #include <QWidget>
 #include <QWindow>
+
+#include <utility>
 
 namespace hub
 {
@@ -18,6 +22,8 @@ namespace
 {
 
 constexpr int RestMs = 400;
+
+Q_LOGGING_CATEGORY(lcPlaces, "commshub.places", QtWarningMsg)
 
 bool knowsPlace() { return !QGuiApplication::platformName().startsWith(QLatin1String("wayland")); }
 
@@ -28,13 +34,15 @@ WindowHome::WindowHome(QWidget& window, ScreenWatch& screens, const std::optiona
 {
     if (place)
     {
-        window.setGeometry(m_home.screensRested(*place, true, ScreenWatch::screens()).value_or(place->bounds));
+        // Only asked: which screen is the window's own is decided when everything is at rest. After signing in it often is not yet.
+        window.setGeometry(Home(m_home).screensRested(*place, true, ScreenWatch::screens()).value_or(place->bounds));
         m_normal = window.geometry();
         if (place->maximized) { window.setWindowState(Qt::WindowMaximized); }
     }
     m_rest.setSingleShot(true);
     m_rest.setInterval(RestMs);
     connect(&m_rest, &QTimer::timeout, this, &WindowHome::rest);
+    connect(&screens, &ScreenWatch::changed, this, [this] { m_home.screensChange(ScreenWatch::screens()); });
     connect(&screens, &ScreenWatch::settled, this, [this] { m_due = true; check(); });
     window.installEventFilter(this);
 }
@@ -48,6 +56,12 @@ void WindowHome::takeNow()
 
 bool WindowHome::eventFilter(QObject* watched, QEvent* event)
 {
+    // Made with a wrong idea of its frame, it is smaller than its place, and would be saved like that each time. Later, because
+    // Qt is still about to give it the size once more.
+    if (event->type() == QEvent::Show && !std::exchange(m_wasShown, true) && m_normal.isValid())
+    {
+        QMetaObject::invokeMethod(this, [this, size = m_normal.size()] { if (isSeen() && !isFilling()) { inner::setSize(m_window, size); } }, Qt::QueuedConnection);
+    }
     switch (event->type())
     {
     case QEvent::Move:
@@ -76,6 +90,8 @@ void WindowHome::check()
     if (const auto to = m_home.screensRested(here, movable, ScreenWatch::screens()))
     {
         m_window.windowHandle()->setGeometry(*to);
+        inner::setSize(m_window, to->size());
+        qCDebug(lcPlaces) << m_window.metaObject()->className() << "is at" << here.bounds << "and belongs at" << *to << "in pixels" << inner::pixels(m_window);
         m_rest.start();                                     // A window manager may refuse without a word: rest() finds out.
     }
     if (movable) { m_due = false; }
@@ -102,6 +118,10 @@ WindowPlacement WindowHome::now()
 {
     const QWindow* const handle = m_window.windowHandle();
     QRect normal = isFilling() || !handle ? m_window.normalGeometry() : handle->geometry();
+    if (const QSize inside = inner::pixels(m_window); inside.isValid() && isSeen() && !isFilling())
+    {
+        normal.setSize((QSizeF(inside) / m_window.devicePixelRatioF()).toSize());
+    }
     // A window manager may give the size first and say a moment later that it is the maximised one. Qt takes it for the normal one.
     if (handle && isFilling() && normal == handle->geometry() && m_normal.isValid()) { normal = m_normal; }
     if (isSeen()) { m_normal = normal; }

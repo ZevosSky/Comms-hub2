@@ -7,6 +7,8 @@
 
 #include <QTest>
 
+#include <cmath>
+
 #include <limits>
 
 using namespace hub;
@@ -32,6 +34,28 @@ class TestGeometry : public QObject
     Q_OBJECT
 
 private slots:
+    /** The sizes are those of a pop-out on Windows whose scale has changed since the program started. */
+    void whatTheFrameHides()
+    {
+        using geometry::hiddenPart;
+        QCOMPARE(hiddenPart({ 500, 400 }, { 625, 500 }, 1.25), QMargins());
+        QCOMPARE(hiddenPart({ 500, 400 }, {}, 1.25), QMargins());           // Not on this system.
+        QCOMPARE(hiddenPart({ 503, 402 }, { 627, 502 }, 1.25), QMargins(0, 0, 2, 1));
+        QCOMPARE(hiddenPart({ 507, 402 }, { 755, 603 }, 1.5), QMargins(0, 0, 4, 0));
+        QCOMPARE(hiddenPart({ 513, 403 }, { 890, 706 }, 1.75), QMargins(0, 0, 5, 0));
+        QCOMPARE(hiddenPart({ 494, 400 }, { 500, 400 }, 1.0), QMargins(0, 0, -6, 0));
+        for (const double scale : { 1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 3.0 })
+        {
+            for (int pixels = 200; pixels < 3000; ++pixels)
+            {
+                // What Qt makes of the rest in real pixels fits, and what is left over is no more than a line.
+                const int units = 9999 - hiddenPart({ 9999, 9999 }, { pixels, pixels }, scale).right();
+                const int covered = qRound(units * scale);
+                QVERIFY(covered <= pixels && pixels - covered < std::ceil(scale));
+            }
+        }
+    }
+
     void dockSitsInItsCorner()
     {
         const QRect area(0, 0, 1280, 900);

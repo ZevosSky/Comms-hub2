@@ -7,6 +7,7 @@
 #include "core/Types.h"
 
 #include <QList>
+#include <QMargins>
 #include <QPoint>
 #include <QRect>
 #include <QRegion>
@@ -43,6 +44,9 @@ QRect triggerBounds(const QRect& workArea, DockCorner corner, int dockHeight);
 WindowPlacement mainPlace(const std::optional<WindowPlacement>& saved, const QList<QRect>& workAreas, int titleBar = TitleBar);
 /** (0, 0) means the page asked for a size but no place: the window is centred. A side of 0 or less was not asked for. */
 QRect clampPopup(const std::optional<QRect>& wanted, const QRect& workArea);
+/** What lies between a window's own idea of its size and the real pixels inside its frame, to the right and below. Less than nothing
+ *  where the window is larger than it believes. What is laid out without this margin would be cut off, or leave a gap. */
+QMargins hiddenPart(const QSize& window, const QSize& pixels, double scale);
 /** What is free of a work area on the wider side of something that stands at its edge, or all of it when that is elsewhere. */
 QRect beside(const QRect& workArea, const QRect& taken);
 /** Where a window of its own above `over` stands: in the middle, a little below the top, and wholly on the screen if it fits. */

@@ -2913,7 +2913,8 @@ private slots:
     {
         Service zoomed = service(u"zoomed"_s);
         zoomed.zoom = 1.5;
-        m_site->page(u"/zoom"_s, "<script>document.title = devicePixelRatio; onresize = () => { document.title = devicePixelRatio; }</script>");
+        // Asked again and again: a zoom that comes before the page is first laid out makes no "resize".
+        m_site->page(u"/zoom"_s, "<script>setInterval(() => { document.title = devicePixelRatio; }, 20)</script>");
         const Shown view(makeView(zoomed));
         QSignalSpy changes(view.view.get(), &WebView::zoomChanged);
         LOAD(view, m_site->url(u"/zoom"_s));

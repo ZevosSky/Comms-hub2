@@ -2550,8 +2550,8 @@ void TestAppHub::windowsOfTheDockAreVisible()
     });
     hub.page(u"one"_s)->reportCommit(OneHome);
     const QWidget* const dock = hub.page(u"one"_s)->widget()->window();
-    QTRY_VERIFY(dock->isVisible());
     const QRect screen = QGuiApplication::primaryScreen()->availableGeometry();
+    QTRY_VERIFY(dock->isVisible() && screen.bottom() - dock->geometry().bottom() < 40); // X11 says "in the corner" at first.
 
     Page* popup = hub.popup(u"one"_s, QUrl(u"https://one.example.com/call"_s), nullptr, clicked, QRect(0, 0, width, 500));
     QVERIFY(popup);

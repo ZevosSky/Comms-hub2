@@ -16,6 +16,7 @@
 #include <QBoxLayout>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QHostAddress>
 #include <QKeyEvent>
 #include <QPointer>
 #include <QStandardPaths>
@@ -34,6 +35,13 @@ bool looksLocal(const QUrl& url)
 {
     const QString host = url.host();
     return !host.contains(u'.') && !host.contains(u':') && host != QLatin1String("localhost");
+}
+
+/** What goes there never sees a network. */
+bool isThisComputer(const QUrl& url)
+{
+    const QString host = url.host();
+    return host == QLatin1String("localhost") || host.endsWith(QLatin1String(".localhost")) || QHostAddress(host).isLoopback();
 }
 
 } // namespace
@@ -236,7 +244,7 @@ void ServiceDialog::validate()
     QStringList hints { words::advice(address.url) };
     hints.removeAll(QString());
     if (looksLocal(address.url)) { hints.append(QStringLiteral("This looks like a local network name. Make sure the address is right.")); }
-    if (address.insecure)
+    if (address.insecure && !isThisComputer(address.url))
     {
         hints.append(QStringLiteral("This address isn't encrypted (http://). Anyone on the network could show another site in its place. "
                                     "Use https:// if the app supports it."));

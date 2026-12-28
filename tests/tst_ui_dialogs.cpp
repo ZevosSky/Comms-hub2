@@ -76,6 +76,12 @@ private slots:
         QVERIFY(says(QStringLiteral("isn't encrypted (http://)")));
         QVERIFY(save->isEnabled()); // a warning, not an error
         shoot(dialog, QStringLiteral("dialog-warning"));
+        for (const char* own : { "http://localhost:3000", "http://127.0.0.1:8096", "http://[::1]:80" }) // Never on any network.
+        {
+            address->clear();
+            QTest::keyClicks(address, QLatin1String(own));
+            QVERIFY2(save->isEnabled() && !says(QStringLiteral("isn't encrypted (http://)")), own);
+        }
         address->clear();
         QTest::keyClicks(address, QStringLiteral("nas"));
         QVERIFY(says(QStringLiteral("local network name")));

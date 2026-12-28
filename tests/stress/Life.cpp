@@ -1,0 +1,123 @@
+/**
+ * @file Life.cpp
+ * @brief See Life.h.
+ *
+ * Complaints: "quit-twice", "left-behind", "settings-file".
+ */
+#include "Life.h"
+
+#include "Checks.h"
+#include "pages/Pages.h"
+
+#include "FakeDockStage.h"
+
+#include "app/HubApp.h"
+#include "core/ConfigStore.h"
+#include "ui/ThemeHost.h"
+
+#include <QApplication>
+#include <QDir>
+#include <QEvent>
+#include <QFile>
+#include <QJsonDocument>
+
+using namespace Qt::StringLiterals;
+using namespace hub;
+
+namespace stress
+{
+
+namespace
+{
+
+constexpr int Apps = 10;
+
+/** Names as nobody should give them, and everybody does. */
+QString nameOfApp(int number)
+{
+    static const QStringList odd { u"<b>Bold</b> &amp; co"_s, u"Ampers&nd &File"_s, u"a\u202Egnp.exe"_s, u"&lt;u&gt;x"_s, u"Very long name of an app that does not fit anywhere at all"_s };
+    return odd.value(number - 1, u"P%1"_s.arg(number));
+}
+
+} // namespace
+
+Life::Life(QString folder, Pages& pages, std::function<void()> linkOpened) : m_folder(std::move(folder)), m_pages(pages), m_linkOpened(std::move(linkOpened)) {}
+
+Life::~Life() = default;
+
+void Life::writeSettings(const QString& theme, bool dark)
+{
+    QDir(dataFolder()).removeRecursively();
+    QDir().mkpath(dataFolder());
+    HubConfig config = defaultConfig();
+    for (Service& service : config.services)
+    {
+        service.enabled = false;
+        service.url = m_pages.address(service.id);
+    }
+    for (int i = 1; i <= Apps; ++i)
+    {
+        Service service;
+        service.id = u"p%1"_s.arg(i);
+        service.name = nameOfApp(i);
+        service.url = m_pages.address(service.id);
+        service.icon = u"builtin:globe"_s;
+        service.badgeFromTitle = true;
+        config.services.append(service);
+    }
+    config.settings.activeServiceId = u"p1"_s;
+    config.settings.appearance = dark ? Appearance::Dark : Appearance::Light;
+    config.settings.theme = theme;
+    ConfigStore store(dataFolder(), {});
+    store.load();
+    store.update([&](HubConfig& all) { all = config; });
+    store.flush();
+    m_start = store.config();
+}
+
+bool Life::begin(QString* problem)
+{
+    ++m_count;
+    m_quits = 0;
+    HubOptions options;
+    options.dataFolder = dataFolder();
+    options.downloadFolder = m_folder + u"/downloads"_s;
+    options.desktopIntegration = false;
+    options.quietCheckMs = 5000;
+    options.updateEndpoint = QUrl(u"http://127.0.0.1:9/"_s);    // Nobody answers there.
+    options.launch = [this](const QUrl&) { m_linkOpened(); return true; };
+    if (QGuiApplication::platformName() == "offscreen"_L1)
+    {
+        options.dockStage = [](ScreenWatch& screens, QString*) { return std::make_unique<FakeDockStage>(screens); };
+        options.dockPlatform = [] { return QByteArray(); };
+    }
+    QDir().mkpath(options.downloadFolder);
+    std::unique_ptr<Engine> engine = m_pages.makeEngine(dataFolder() + u"/profiles"_s, problem);
+    if (!engine) { return false; }
+    m_hub = std::make_unique<HubApp>(std::move(options), std::move(engine));
+    // As in main.cpp: every loop ends, also one of a menu or of a file dialog, and only then is the program taken down.
+    const auto ends = [this] { ++m_quits; QCoreApplication::exit(0); };
+    QObject::connect(m_hub.get(), &HubApp::quitRequested, qApp, ends);
+    QObject::connect(m_hub.get(), &HubApp::restartRequested, qApp, ends);
+    ThemeHost::instance().apply(m_hub->config().config().settings);
+    m_hub->start();
+    m_hub->reveal();
+    return true;
+}
+
+QList<Complaint> Life::end()
+{
+    QList<Complaint> complaints;
+    if (m_quits > 1) { complaints.append({ u"quit-twice"_s, u"It asked to end %1 times"_s.arg(m_quits) }); }
+    const HubConfig last = m_hub->config().config();
+    m_hub.reset();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QStringList left;
+    for (const QWidget* window : QApplication::topLevelWidgets()) { left.append(QString::fromLatin1(window->metaObject()->className()) + u' ' + window->windowTitle()); }
+    left.removeIf([](const QString& name) { return name.startsWith("QTipLabel"_L1); });
+    if (!left.isEmpty()) { complaints.append({ u"left-behind"_s, u"Windows after the end: "_s + left.join(u", "_s) }); }
+    if (m_pages.alive() > 0) { complaints.append({ u"left-behind"_s, u"%1 pages after the end"_s.arg(m_pages.alive()) }); }
+    return complaints + lookAtSettingsFile(last, dataFolder());
+}
+
+} // namespace stress

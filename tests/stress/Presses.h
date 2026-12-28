@@ -1,0 +1,115 @@
+/**
+ * @file Presses.h
+ * @brief One press does its job, exactly once. Every event that reaches a button is looked at from both sides: what the
+ *        button is for, what the program's settings were before and what they are after.
+ *
+ * Where the program leaves a press out on purpose, the reason has a name here, and it only counts when its own conditions
+ * hold. There is no "it may be ignored" without one.
+ */
+#pragma once
+
+#include "Trace.h"
+
+#include "core/Types.h"
+
+#include <QAbstractButton>
+#include <QElapsedTimer>
+#include <QEvent>
+#include <QHash>
+#include <QList>
+#include <QMap>
+#include <QPointer>
+#include <QString>
+#include <QWidget>
+
+#include <functional>
+#include <utility>
+
+namespace hub
+{
+class HubApp;
+}
+
+namespace stress
+{
+
+class Pages;
+
+class Presses
+{
+public:
+    Presses(std::function<hub::HubApp*()> hub, const Pages& pages);
+
+    /** Called for every event of the program, from QApplication::notify(). `send` delivers it. */
+    bool deliver(QObject* receiver, QEvent* event, const std::function<bool()>& send);
+    /** Somebody types into this field. Until the next call the keyboard has to stay there. Null: no longer. */
+    void watchTyping(QWidget* field);
+    /** Whether the main window was asked to close since the last call. */
+    bool takeCloseAsked() { return std::exchange(m_closeAsked, false); }
+    /** A link was handed to the system. */
+    void linkOpened()
+    {
+        ++m_links;
+        m_linksAt.append(m_clock.elapsed());
+    }
+
+    /** What came of the presses since the last call. */
+    struct Tally
+    {
+        int arrived = 0;                                    ///< Presses of the left button that reached a window of ours.
+        int onButtons = 0;                                  ///< Those that reached a button.
+        int clicks = 0;                                     ///< Of a button, with the mouse or a key.
+        int jobs = 0;                                       ///< Clicks that did what they are for.
+        int same = 0;                                       ///< Clicks that asked for what was so already.
+        int windowsChanged = 0;                             ///< Windows that came or went.
+        QMap<QString, int> leftOut;                         ///< By the name of the rule.
+        QMap<QString, int> jobsOf;                          ///< The same as `jobs`, by the button's name.
+    };
+    const Tally& tally() const { return m_tally; }
+    Tally take();
+    QList<Complaint> takeComplaints();
+
+private:
+    /** Everything a press can change at once. */
+    struct Facts
+    {
+        QList<hub::Service> services;
+        hub::Settings settings;
+        bool panel = false;
+        bool find = false;
+        QMap<QString, int> asked;                           ///< Of pages, and links that were opened.
+        bool operator==(const Facts&) const = default;
+    };
+    class Foretell;
+
+    Facts facts() const;
+    /** Changes `facts` to what they should be after a click on this button. False: that cannot be told, or not at once. */
+    bool foresee(const QAbstractButton& button, Facts& facts) const;
+    static QString excuseForPress(const QAbstractButton& button, const QEvent& event, bool isTooEarly);
+    QString excuseForClick(const QAbstractButton& button, const Facts& wanted) const;
+    void watchPress(QAbstractButton& button, QEvent* event, bool isTooEarly, const std::function<bool()>& send, bool* result);
+    void watchClick(QAbstractButton& button, QEvent* event, const std::function<bool()>& send, bool* result);
+    void watchRows(const QObject* receiver, const QEvent* event);
+    /** Whether the event is for a question that takes nothing yet. */
+    bool watchQuestions(const QObject* receiver, const QEvent* event);
+    void complain(const QString& rule, const QString& text) { m_complaints.append({ rule, text }); }
+
+    std::function<hub::HubApp*()> m_hub;
+    const Pages& m_pages;
+    QElapsedTimer m_clock;
+    qint64 m_rowsMovedAt = -100000;                         ///< In the panel: a row came to another place, or the panel is new.
+    qint64 m_rowTakenAt = -100000;                          ///< A command was pressed that takes its own row away.
+    qint64 m_focusLedAt = -100000;                          ///< The keyboard is on another row than before.
+    QHash<const QObject*, qint64> m_quietSince;             ///< Questions: when they came, or last swallowed something.
+    quint64 m_turn = 0;                                     ///< Counts looked-at events, to notice one inside another.
+    int m_links = 0;
+    QList<qint64> m_linksAt;                                ///< When.
+    bool m_closeAsked = false;
+    QPointer<QWidget> m_typesInto;
+    QPointer<QWidget> m_typesIn;                            ///< The window of that field when it began.
+    QMetaObject::Connection m_typing;
+    Tally m_tally;
+    QList<Complaint> m_complaints;
+};
+
+} // namespace stress

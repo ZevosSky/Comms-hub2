@@ -1,0 +1,82 @@
+# The stress test
+
+A program of its own that starts Comms Hub with test pages, presses everything in it at random or again and again, and looks
+after each few steps whether what one sees is still right. Everything it does goes into a trace, so that a failure can be
+played again and cut down to the few steps it needs.
+
+It is not part of the normal build, not a ctest and not in the packages. Nothing in it reaches a real service: the pages are
+its own, settings and downloads live in the folder one gives it.
+
+    ninja -C build stress
+
+## Running it
+
+`tools/stress.py` needs Python 3 and nothing else. Beside what the program says of itself, it looks at how it ended, at what
+the sanitizers wrote and for processes that are still there.
+
+    # one seed, then many, two at a time
+    tests/stress/tools/stress.py run --program build/stress --out out --seeds 7
+    tests/stress/tools/stress.py run --program build/stress --out out --seeds 1-20 --jobs 2 -- --steps 300
+
+    # one control, 300 times, 15 ms apart; then every control of the window and the dock in turn
+    tests/stress/tools/stress.py spam --program build/stress --out out "main/rail/Settings" --count 300 --every 15
+    tests/stress/tools/stress.py spam --program build/stress --out out all --count 41 --every 25
+
+    # the same steps at the same times once more; the few that are needed; and a page to read
+    tests/stress/tools/stress.py replay --program build/stress --out again out/seed-7/trace.jsonl
+    tests/stress/tools/stress.py shrink --program build/stress --out small out/seed-7/trace.jsonl --rule hover-left
+    tests/stress/tools/trace_html.py out/seed-7
+
+What stands behind `--` goes to the program:
+
+| Option | Meaning |
+| --- | --- |
+| `--steps 200`, `--seconds 60` | How long. |
+| `--input qt` or `system` | `qt` puts the events straight into Qt and works without a desktop (`QT_QPA_PLATFORM=offscreen`). `system` moves the real mouse and types on the real keyboard: XTEST on X11, SendInput on Windows. Do that on a screen of its own, for example `xvfb-run` with a window manager. |
+| `--pages fake` or `web` | `fake` are plain widgets, fast and without a browser. `web` are real pages from a server inside the program, in the real engine. |
+| `--own-screen` | The screen belongs to the test: it may change its size. |
+| `--blocked 250` | How long the program may be deaf, in milliseconds. 250 in a release build, no limit in a debug one: with the sanitizers everything takes several times as long. |
+| `--pictures 25` | A picture every so many steps. There is one at every complaint in any case. |
+| `--theme type` | Otherwise the seed decides. |
+
+The time between two steps of the same seed depends on the computer, so the same seed can go another way after a while. The
+trace holds what was really done, and that is what `replay` plays.
+
+## The trace
+
+`trace.jsonl` has one line for each step: its number and time, `do` (the action, the point, the name of the control such as
+`main/panel/app.awake/SwitchRow`, how often and how fast), `before` and `after` (which app is open and which is marked, whose
+page is shown, the panel, the mode, windows and questions, the focus, a grab, the theme, and counts of widgets, windows,
+animations, timers and memory), the longest wait of the event loop, what came of the presses, and complaints.
+
+## What it takes for wrong
+
+| Rule | |
+| --- | --- |
+| `crash`, `sanitizer`, `message`, `hang`, `blocked` | It ended, the sanitizers or Qt had something to say, nobody answered. |
+| `press-ignored`, `press-lost`, `press-wrong`, `clicked-twice`, `press-not-arrived`, `switch-parity` | One press does its job exactly once. |
+| `marks`, `page`, `title`, `mode`, `theme`, `panel-setting`, `settings-file` | Everything says the same about which app is open and what is set, the file as well. |
+| `double-box`, `double-window`, `strange-window`, `window-place`, `window-hidden` | One box for one thing, no window that nobody asked for, none out of reach. |
+| `grab-left`, `button-stuck`, `hover-left`, `focus`, `focus-jumped` | Nothing holds the mouse or the keyboard, and the keyboard stays where somebody types. |
+| `cut-text`, `overlap`, `covered` | |
+| `paint-screen`, `paint-fresh` | The screen shows what the window would paint now, and that is what a new window with the same facts shows. |
+| `restless`, `no-way-back` | It comes to rest, and ordinary presses lead back to the first app in the full window. |
+| `more-widgets`, `more-windows`, `more-timers`, `more-animations`, `more-memory`, `page-left` | Counted each time it is back there. |
+| `quit-unasked`, `no-quit`, `left-behind`, `process-left`, `no-start` | It ends once, when it is told to, and nothing stays. |
+
+Some presses are left out by the program on purpose. The test knows each of these rules by its name, counts how often it was
+used (`leftOut` in the trace) and takes no other excuse. They are in `Presses.cpp`:
+
+- rows of the panel have just moved, or the keyboard was just led to a row,
+- the second click of a double click on a button that takes a row away,
+- a question that has just come takes no press,
+- the row or the tile has not been drawn again since the last press,
+- ten links in five seconds are enough,
+- starting at login is for the standard profile only.
+
+## Which file does what
+
+`Run` leads through the steps, `Actions` thinks of them, `Tour` goes from control to control, `input/` is the hand, `World`
+is what happens by itself, `pages/` are the pages. `Presses` follows every single press, `Checks` and `PaintChecks` look
+around at rest, `LoopWatch` watches the event loop, `WayHome` finds the way back. `State` and `Trace` write it down, `Life`
+starts and ends the program.

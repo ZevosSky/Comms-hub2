@@ -1,0 +1,26 @@
+/**
+ * @file WayHome.h
+ * @brief How a user gets back to the normal state from wherever the program is: the full window with the first app, no panel,
+ *        no search, no question. Only with presses anybody would think of.
+ */
+#pragma once
+
+#include "State.h"
+#include "Step.h"
+
+#include <optional>
+
+namespace hub
+{
+class HubApp;
+}
+
+namespace stress
+{
+
+/** The next press on that way. Nothing: this is home. */
+std::optional<Step> nextStepHome(const hub::HubApp& hub, const State& state);
+/** A click on this control, or nothing when it is not on the screen. */
+std::optional<Step> pressOn(const QString& control);
+
+} // namespace stress

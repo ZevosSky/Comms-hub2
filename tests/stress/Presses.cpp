@@ -1,0 +1,420 @@
+/**
+ * @file Presses.cpp
+ * @brief See Presses.h.
+ *
+ * Complaints: "press-ignored" (a button that did not go down), "clicked-twice", "press-lost" (a click without its effect),
+ * "press-wrong" (a click with another effect, or with its own twice), "focus-jumped" (away from a field while somebody types).
+ */
+#include "Presses.h"
+
+#include "ConfigDiff.h"
+#include "Controls.h"
+#include "State.h"
+#include "pages/Pages.h"
+
+#include "app/HubApp.h"
+#include "boxes/Sheet.h"
+#include "core/ConfigStore.h"
+#include "core/ServiceManager.h"
+#include "ui/PanelModel.h"
+#include "ui/ThemeHost.h"
+#include "ui/Views.h"
+#include "ui/Windows.h"
+#include "ui/controls/Rows.h"
+#include "ui/dialogs/ServiceDialog.h"
+#include "ui/panel/PanelRows.h"
+#include "ui/window/PageFrame.h"
+#include "ui/window/ServiceList.h"
+
+#include <QApplication>
+#include <QKeyEvent>
+#include <QMouseEvent>
+#include <QPointer>
+#include <QWindow>
+
+#include <algorithm>
+
+using namespace Qt::StringLiterals;
+using namespace hub;
+
+namespace stress
+{
+
+namespace
+{
+
+// The program's own times, from RowPanel.cpp and MainWindow.cpp, with a little more for the way there.
+constexpr int QuestionRestMs = 680 + 30;                    ///< InputHold::HoldMs, and what two clocks may differ.
+constexpr int MostLinks = 10;                               ///< app/LinkOpener.h.
+constexpr int LinksWithinMs = 5000;
+constexpr int RowRestMs = 500 + 80;
+constexpr int NarrowWidth = 1000;
+
+const PanelRow* rowAround(const QWidget& widget)
+{
+    for (const QWidget* one = &widget; one && !one->isWindow(); one = one->parentWidget()) { if (const auto* row = qobject_cast<const PanelRow*>(one)) { return row; } }
+    return nullptr;
+}
+
+template <typename Part> const Part* partAround(const QWidget& widget)
+{
+    for (const QWidget* one = &widget; one && !one->isWindow(); one = one->parentWidget()) { if (const auto* part = qobject_cast<const Part*>(one)) { return part; } }
+    return nullptr;
+}
+
+QString labelOf(const QAbstractButton& button) { return button.accessibleName().isEmpty() ? button.text() : button.accessibleName(); }
+
+/** What a button in a row of the panel is for. */
+panel::Action actionOf(const PanelRow& row, const QAbstractButton& button)
+{
+    const panel::Item& item = row.item();
+    const QString label = labelOf(button);
+    switch (item.kind)
+    {
+    case panel::Kind::Switch: return item.action;
+    case panel::Kind::Choice:
+        for (int i = 0; i < item.options.size(); ++i) { if (label == item.options.at(i).text) { return item.choose(i); } }
+        return {};
+    case panel::Kind::Stepper:
+        if (label == item.less.text) { return item.less.action; }
+        if (label == item.more.text) { return item.more.action; }
+        return item.reset.action;
+    case panel::Kind::App:
+    case panel::Kind::RestingApp: return &button == row.command() ? item.command.action : item.action;
+    case panel::Kind::Command:
+    case panel::Kind::Fact: return item.command.action;
+    default: return {};
+    }
+}
+
+/** The second click of a double click means nothing here, because the first one takes the button away or opens a list. */
+bool takesOneClickOnly(const QAbstractButton& button)
+{
+    if (qobject_cast<const OptionButton*>(&button)) { return true; }
+    const PanelRow* row = rowAround(button);
+    if (!row) { return false; }
+    const panel::Verb verb = actionOf(*row, button).verb;
+    const bool isList = row->item().kind == panel::Kind::Choice && verb == panel::Verb::None;
+    return isList || verb == panel::Verb::Hide || verb == panel::Verb::Sleep || verb == panel::Verb::Show;
+}
+
+} // namespace
+
+/** Notes in Facts what each call would do. What takes a while, or asks first, is not foretold. */
+class Presses::Foretell : public HubActions
+{
+public:
+    Foretell(Facts& facts, const QStringList& loaded) : m_facts(facts), m_loaded(loaded) {}
+    bool isSure = true;
+
+    void selectService(const QString& id) override
+    {
+        const auto found = std::ranges::find(m_facts.services, id, &Service::id);
+        if (found != m_facts.services.end() && found->enabled) { m_facts.settings.activeServiceId = id; }
+        else { isSure = false; }
+    }
+    void reorderServices(const QStringList& ids) override
+    {
+        std::ranges::stable_sort(m_facts.services, {}, [&](const Service& one) { const qsizetype at = ids.indexOf(one.id); return at < 0 ? ids.size() : at; });
+    }
+    QString saveService(const ServiceDraft&) override { isSure = false; return {}; }
+    void removeService(const QString&, bool) override { isSure = false; }
+    void setServiceEnabled(const QString& id, bool enabled) override
+    {
+        if (enabled) { change(id, [](Service& one) { one.enabled = true; }); }
+        else { isSure = false; }                            // It may hold something, so it is asked first.
+    }
+    void setKeepAlive(const QString& id, bool keepAlive) override { change(id, [=](Service& one) { one.keepAlive = keepAlive; }); }
+    void setServiceNotifications(const QString& id, const NotificationSettings& settings) override { change(id, [&](Service& one) { one.notifications = settings; }); }
+    void setZoom(const QString& id, double factor) override { change(id, [=](Service& one) { one.zoom = factor; }); }
+    void sleepService(const QString&) override { isSure = false; }
+    void clearData(const QString&) override { isSure = false; }
+    void resetPermissions(const QString&) override {}
+    void openInBrowser(const QString&) override { ++m_facts.asked[u"links"_s]; }
+    void sendTestAlert(const QString&) override {}
+    void reload(bool) override { page(u"reload"_s, m_facts.settings.activeServiceId); }
+    void reloadService(const QString& id) override { page(u"reload"_s, id); }
+    void goBack() override { page(u"back"_s, m_facts.settings.activeServiceId); }
+    void goForward() override { page(u"forward"_s, m_facts.settings.activeServiceId); }
+    void goHome() override { isSure = false; }
+    void find(const QString&, bool) override {}
+    void openDevTools() override {}
+    void changeSettings(const Settings& settings) override { m_facts.settings = settings; }
+    void enterDockMode() override { isSure = false; }
+    void enterFullMode() override { isSure = false; }
+    void checkForUpdates() override {}
+    void openUpdatePage() override {}
+    void quit() override { isSure = false; }
+
+private:
+    template <typename Edit> void change(const QString& id, Edit edit)
+    {
+        const auto found = std::ranges::find(m_facts.services, id, &Service::id);
+        if (found != m_facts.services.end()) { edit(*found); }
+    }
+    void page(const QString& what, const QString& id)
+    {
+        if (m_loaded.contains(id)) { ++m_facts.asked[what + u' ' + id]; }
+        else { isSure = false; }                            // Then a page is made first.
+    }
+
+    Facts& m_facts;
+    const QStringList m_loaded;
+};
+
+Presses::Presses(std::function<HubApp*()> hub, const Pages& pages) : m_hub(std::move(hub)), m_pages(pages)
+{
+    m_clock.start();
+}
+
+Presses::Facts Presses::facts() const
+{
+    const HubApp& hub = *m_hub();
+    Facts facts;
+    facts.services = hub.config().config().services;
+    facts.settings = hub.config().config().settings;
+    if (const MainWindow* window = hub.mainWindow())
+    {
+        facts.panel = window->isSidebarOpen();
+        const FindBarView* bar = window->findChild<FindBarView*>();
+        facts.find = bar && bar->isVisible() && bar->isEnabled();
+    }
+    const QHash<QString, int> asked = m_pages.asked();
+    for (auto one = asked.cbegin(); one != asked.cend(); ++one)
+    {
+        // Loading is also how an app opens, and that is not what a press asks for.
+        if (!one.key().startsWith("load "_L1)) { facts.asked.insert(one.key(), one.value()); }
+    }
+    facts.asked.insert(u"links"_s, m_links);
+    return facts;
+}
+
+bool Presses::foresee(const QAbstractButton& button, Facts& facts) const
+{
+    const HubApp& hub = *m_hub();
+    // One that has not shown anything yet is loaded, whatever one asks of it.
+    QStringList loaded = m_pages.asked().isEmpty() ? QStringList() : hub.services().loadedIds();
+    loaded.removeIf([&](const QString& id) { return hub.services().state(id).blank; });
+    Foretell foretell(facts, loaded);
+    if (const PanelRow* row = rowAround(button))
+    {
+        const panel::Action action = actionOf(*row, button);
+        if (action.verb == panel::Verb::None) { return true; }  // Opens a list of values: nothing changes.
+        return panel::perform(action, hub.snapshot(), foretell) && foretell.isSure;
+    }
+    if (const auto* tile = qobject_cast<const AppTile*>(&button))
+    {
+        foretell.selectService(tile->id());
+        return foretell.isSure;
+    }
+    const QString label = labelOf(button);
+    const QWidget* window = button.window();
+    if (partAround<RailView>(button) && (label == "Settings"_L1 || label == "Close the settings"_L1))
+    {
+        // In a wide window the settings remember it and the panel follows with the next drawing; a narrow one just does it.
+        if (window->width() < theme::current().measure(NarrowWidth)) { facts.panel = !facts.panel; }
+        else { facts.settings.sidebarCollapsed = !facts.settings.sidebarCollapsed; }
+        return true;
+    }
+    if (!partAround<TitleBarView>(button) && !partAround<BubbleBarView>(button)) { return false; }
+    if (label == "Back"_L1) { foretell.goBack(); return foretell.isSure; }
+    if (label == "Forward"_L1) { foretell.goForward(); return foretell.isSure; }
+    if (label == "Reload"_L1) { foretell.reload(false); return foretell.isSure; }
+    if (label == "Find in page"_L1) { facts.find = !facts.find; return true; }
+    return false;
+}
+
+QString Presses::excuseForPress(const QAbstractButton& button, const QEvent& event, bool isTooEarly)
+{
+    if (isTooEarly) { return u"a question that has just come takes no press"_s; }
+    if (event.type() == QEvent::MouseButtonDblClick && takesOneClickOnly(button)) { return u"second click of a double click"_s; }
+    return {};
+}
+
+QString Presses::excuseForClick(const QAbstractButton& button, const Facts& wanted) const
+{
+    const PanelRow* row = rowAround(button);
+    const qint64 now = m_clock.elapsed();
+    if (const auto* tile = qobject_cast<const AppTile*>(&button); tile && tile->tile().open)
+    {
+        // In the dock a press on the app that is marked as open folds it. The mark follows with the next drawing.
+        if (windowKind(button.window()) == "strip"_L1) { return u"not drawn again yet"_s; }
+    }
+    if (row)
+    {
+        const auto before = [&](qint64 since) { return now - since < RowRestMs; };
+        if (before(m_rowsMovedAt) || before(m_rowTakenAt)) { return u"rows have just moved"_s; }
+        if (button.hasFocus() && before(m_focusLedAt)) { return u"the keyboard was just led here"_s; }
+        // The row still shows, and so asks for, what was so before the last change.
+        panel::Model model({});
+        model.update(m_hub()->snapshot());
+        const panel::Item* fresh = model.content().find(row->item().id);
+        const panel::Item& shown = row->item();
+        if (!fresh || fresh->on != shown.on || fresh->value != shown.value || fresh->action != shown.action || fresh->command.action != shown.command.action) { return u"not drawn again yet"_s; }
+    }
+    if (wanted.asked.value(u"links"_s) > m_links && m_linksAt.size() >= MostLinks && now - m_linksAt.at(m_linksAt.size() - MostLinks) < LinksWithinMs) { return u"ten links in five seconds are enough"_s; }
+    if (wanted.settings.launchAtLogin != facts().settings.launchAtLogin) { return u"start at login is for the standard profile only"_s; }
+    return {};
+}
+
+void Presses::watchRows(const QObject* receiver, const QEvent* event)
+{
+    if (event->type() == QEvent::Move) { if (qobject_cast<const PanelRow*>(receiver)) { m_rowsMovedAt = m_clock.elapsed(); } }
+    else if (event->type() == QEvent::Show) { if (qobject_cast<const PanelView*>(receiver)) { m_rowsMovedAt = m_clock.elapsed(); } }
+    else if (event->type() == QEvent::FocusIn)
+    {
+        if (const auto* widget = qobject_cast<const QWidget*>(receiver); widget && rowAround(*widget)) { m_focusLedAt = m_clock.elapsed(); }
+    }
+}
+
+/** boxes/InputHold.h: a question takes something only after it has been there for a while without anything coming. */
+bool Presses::watchQuestions(const QObject* receiver, const QEvent* event)
+{
+    const auto* const widget = qobject_cast<const QWidget*>(receiver);
+    const auto* const sheet = widget ? qobject_cast<const Sheet*>(widget->window()) : nullptr;
+    if (!sheet || qobject_cast<const ServiceDialog*>(sheet)) { return false; }
+    const qint64 now = m_clock.elapsed();
+    switch (event->type())
+    {
+    case QEvent::Show:
+    case QEvent::WindowActivate:
+        if (widget == sheet) { m_quietSince.insert(sheet, now); }
+        return false;
+    case QEvent::MouseButtonPress:
+    case QEvent::MouseButtonRelease:
+    case QEvent::MouseButtonDblClick:
+    case QEvent::KeyPress:
+    case QEvent::KeyRelease:
+    case QEvent::Shortcut:
+        if (now - m_quietSince.value(sheet, -100000) >= QuestionRestMs) { return false; }
+        m_quietSince.insert(sheet, now);
+        return true;
+    default: return false;
+    }
+}
+
+void Presses::watchPress(QAbstractButton& button, QEvent* event, bool isTooEarly, const std::function<bool()>& send, bool* result)
+{
+    ++m_tally.onButtons;
+    const QString name = nameOf(&button);
+    const QPointer<QAbstractButton> still(&button);
+    const quint64 turn = ++m_turn;
+    *result = send();
+    if (!still || m_turn != turn || still->isDown() || !still->isVisible()) { return; }
+    if (const QString excuse = excuseForPress(*still, *event, isTooEarly); !excuse.isEmpty()) { ++m_tally.leftOut[excuse]; }
+    else { complain(u"press-ignored"_s, u"%1 did not go down when it was pressed"_s.arg(name)); }
+}
+
+void Presses::watchClick(QAbstractButton& button, QEvent* event, const std::function<bool()>& send, bool* result)
+{
+    Q_UNUSED(event)
+    const QString name = nameOf(&button);
+    const Facts before = facts();
+    Facts wanted = before;
+    const bool sure = foresee(button, wanted);
+    const PanelRow* row = rowAround(button);
+    const panel::Verb verb = row ? actionOf(*row, button).verb : panel::Verb::None;
+
+    const QPointer<QAbstractButton> still(&button);
+    int clicks = 0;
+    const QMetaObject::Connection counts = QObject::connect(&button, &QAbstractButton::clicked, qApp, [&clicks] { ++clicks; });
+    const quint64 turn = ++m_turn;
+    *result = send();
+    QObject::disconnect(counts);
+    if (clicks == 0 || !m_hub()) { return; }
+    if (m_turn != turn) { return; }                         // A menu or a question ran a loop of its own in there.
+    m_tally.clicks += clicks;
+    if (clicks > 1) { complain(u"clicked-twice"_s, u"%1 said %2 clicks for one"_s.arg(name).arg(clicks)); }
+
+    if (sure)
+    {
+        const Facts after = facts();
+        if (after == wanted && wanted == before) { ++m_tally.same; }
+        else if (after == wanted)
+        {
+            ++m_tally.jobs;
+            ++m_tally.jobsOf[name];
+        }
+        else
+        {
+            const QString excuse = after == before && still ? excuseForClick(*still, wanted) : QString();
+            if (!excuse.isEmpty()) { ++m_tally.leftOut[excuse]; }
+            else
+            {
+                QStringList why;
+                HubConfig left, right;
+                left.services = wanted.services;
+                left.settings = wanted.settings;
+                right.services = after.services;
+                right.settings = after.settings;
+                if (const QString text = differences(left, right); !text.isEmpty()) { why.append(text); }
+                if (after.panel != wanted.panel) { why.append(u"the panel is %1"_s.arg(after.panel ? u"open"_s : u"closed"_s)); }
+                if (after.find != wanted.find) { why.append(u"the find bar is %1"_s.arg(after.find ? u"open"_s : u"closed"_s)); }
+                for (const QString& key : wanted.asked.keys() + after.asked.keys())
+                {
+                    const QString text = u"%1: %2 times and not %3"_s.arg(key).arg(after.asked.value(key) - before.asked.value(key)).arg(wanted.asked.value(key) - before.asked.value(key));
+                    if (after.asked.value(key) != wanted.asked.value(key) && !why.contains(text)) { why.append(text); }
+                }
+                complain(after == before ? u"press-lost"_s : u"press-wrong"_s, name + u": "_s + why.join(u"; "_s));
+            }
+        }
+    }
+    if (verb == panel::Verb::Sleep || verb == panel::Verb::Show || verb == panel::Verb::Hide || verb == panel::Verb::ResetPermissions) { m_rowTakenAt = m_clock.elapsed(); }
+}
+
+bool Presses::deliver(QObject* receiver, QEvent* event, const std::function<bool()>& send)
+{
+    watchRows(receiver, event);
+    const bool isTooEarly = watchQuestions(receiver, event);
+    const QEvent::Type type = event->type();
+    if ((type == QEvent::Show || type == QEvent::Hide) && receiver->isWidgetType() && static_cast<const QWidget*>(receiver)->isWindow()) { ++m_tally.windowsChanged; }
+    if (type == QEvent::Close && qobject_cast<const MainWindow*>(receiver)) { m_closeAsked = true; }
+    const bool isPress = type == QEvent::MouseButtonPress || type == QEvent::MouseButtonDblClick;
+    const bool isEnd = type == QEvent::MouseButtonRelease || type == QEvent::KeyPress || type == QEvent::KeyRelease || type == QEvent::Timer;
+    if (!isPress && !isEnd) { return send(); }
+    // The system's second press of a double click is a press as well; Qt adds an event of its own to it.
+    if (type == QEvent::MouseButtonPress && receiver->isWindowType() && event->spontaneous() && static_cast<QMouseEvent*>(event)->button() == Qt::LeftButton) { ++m_tally.arrived; }
+
+    auto* const button = qobject_cast<QAbstractButton*>(receiver);
+    if (!button || !m_hub() || !button->isEnabled() || (type == QEvent::Timer && !button->isDown())) { return send(); }
+    // What is in a page is the page's own business.
+    if (const PageArea* area = partAround<PageArea>(*button); area && area->page() && area->page()->isAncestorOf(button)) { return send(); }
+    bool result = false;
+    if (!isPress) { watchClick(*button, event, send, &result); }
+    else if (static_cast<QMouseEvent*>(event)->button() == Qt::LeftButton) { watchPress(*button, event, isTooEarly, send, &result); }
+    else { return send(); }
+    return result;
+}
+
+void Presses::watchTyping(QWidget* field)
+{
+    QObject::disconnect(m_typing);
+    m_typesInto = field;
+    m_typesIn = field ? field->window() : nullptr;
+    if (!field) { return; }
+    m_typing = QObject::connect(qApp, &QApplication::focusChanged, qApp, [this](QWidget*, const QWidget* now)
+    {
+        const QWidget* const from = m_typesInto;
+        // A field that goes away, or a window that comes in front, takes the keyboard for a reason.
+        if (!from || now == from || !from->isVisible() || !from->isEnabled() || !from->window()->isActiveWindow()) { return; }
+        if (QApplication::activePopupWidget() || (QApplication::activeModalWidget() && QApplication::activeModalWidget() != from->window())) { return; }
+        // The program goes from one of its windows to the other, and the page with it.
+        const HubApp* const hub = m_hub();
+        const QString kind = windowKind(from->window());
+        if (!hub || from->window() != m_typesIn || (kind == "bubble"_L1 && hub->config().config().settings.windowMode == WindowMode::Full) || (kind == "main"_L1 && hub->config().config().settings.windowMode == WindowMode::Dock)) { return; }
+        complain(u"focus-jumped"_s, u"While somebody typed into %1 the keyboard went to %2"_s.arg(nameOf(from), now ? nameOf(now) : u"nobody"_s));
+        m_typesInto.clear();
+    });
+}
+
+Presses::Tally Presses::take()
+{
+    return std::exchange(m_tally, {});
+}
+
+QList<Complaint> Presses::takeComplaints()
+{
+    return std::exchange(m_complaints, {});
+}
+
+} // namespace stress

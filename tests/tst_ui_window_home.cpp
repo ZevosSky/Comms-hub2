@@ -1,17 +1,27 @@
 /**
  * @file tst_ui_window_home.cpp
  * @brief WindowHome with real widgets: the first place, what is saved and when, screens that go and come back, and the end in
- *        any order. The decisions themselves are in tst_core_home.
+ *        any order. The decisions themselves are in tst_core_home. FilmHome: a full screen that stays one.
  */
+#include "FakeWebView.h"
 #include "Screens.h"
 
+#include "core/Geometry.h"
+#include "platform/InnerSize.h"
 #include "platform/ScreenWatch.h"
+#include "ui/Windows.h"
+#include "ui/window/FilmHome.h"
 #include "ui/window/WindowHome.h"
 
 #include <QSignalSpy>
 #include <QTest>
 #include <QWidget>
 #include <QWindow>
+
+#ifdef Q_OS_WIN
+#include <QAbstractNativeEventFilter>
+#include <qt_windows.h>
+#endif
 
 #include <memory>
 
@@ -38,6 +48,39 @@ struct Window
     WindowHome* home;
 };
 
+#ifdef Q_OS_WIN
+/** Every frame of the system is thicker than Qt believes, as after a change of the scale. */
+class ThickFrames : public QAbstractNativeEventFilter
+{
+public:
+    int more = 3;
+
+    ThickFrames() { qApp->installNativeEventFilter(this); }
+
+private:
+    bool nativeEventFilter(const QByteArray&, void* message, qintptr* result) override
+    {
+        const auto* const msg = static_cast<const MSG*>(message);
+        if (msg->message != WM_NCCALCSIZE || !(GetWindowLongPtrW(msg->hwnd, GWL_STYLE) & WS_THICKFRAME)) { return false; }
+        *result = DefWindowProcW(msg->hwnd, msg->message, msg->wParam, msg->lParam);
+        RECT& inside = *reinterpret_cast<RECT*>(msg->lParam); // In both forms of the message.
+        inside = { inside.left + more, inside.top, inside.right - more, inside.bottom - more };
+        return true;
+    }
+};
+
+/** A page that is seen. */
+class Page : public test::FakeWebView
+{
+public:
+    using FakeWebView::FakeWebView;
+    QWidget* widget() override { return m_widget.get(); }
+
+private:
+    std::unique_ptr<QWidget> m_widget = std::make_unique<QWidget>();
+};
+#endif
+
 } // namespace
 
 class TestWindowHome : public QObject
@@ -45,7 +88,7 @@ class TestWindowHome : public QObject
     Q_OBJECT
 
 private slots:
-    void init() { screens::set({ Desk }); }
+    void init() { if (screens::set({ Desk })) { QTRY_COMPARE(QGuiApplication::primaryScreen()->geometry(), Desk.area); } }
 
     void aSavedPlaceOutOfSight()
     {
@@ -244,6 +287,185 @@ private slots:
         QCOMPARE(window.home->place()->bounds, QRect(50, 60, 400, 300));
     }
 
+    /** One mode after the other, and a system that moves the window in proportion each time. */
+    void theOldScreenBringsTheOldPlace()
+    {
+        if (!screens::set({ Desk })) { QSKIP("needs screens that change"); }
+        const WindowPlacement saved { { 60, 40, 900, 620 }, false };
+        // The program starts with the user, and the screen gets its real size a moment later.
+        screens::set({ { Desk.name, { 0, 0, 1024, 768 } } });
+        QTRY_COMPARE(QGuiApplication::primaryScreen()->geometry().size(), QSize(1024, 768));
+        Window window(saved);
+        QSignalSpy moved(window.home, &WindowHome::moved);
+        QSignalSpy settled(&window.watch, &ScreenWatch::settled);
+        window.widget.show();
+        QTest::qWait(100);
+        const auto change = [&](const QSize& size, const QPoint& movedBySystem)
+        {
+            screens::set({ { Desk.name, { QPoint(0, 0), size } } });
+            window.widget.windowHandle()->setPosition(movedBySystem);
+            QVERIFY(settled.wait(3000));
+        };
+        change({ 1920, 1080 }, { 112, 56 });
+        QTRY_COMPARE(window.here(), saved.bounds);
+        change({ 1024, 768 }, { 39, 27 });
+        change({ 1366, 768 }, { 52, 27 });
+        QCOMPARE(window.here(), QRect(52, 27, 900, 620));
+        change({ 1920, 1080 }, { 72, 37 });
+        QTRY_COMPARE(window.here(), saved.bounds);
+        // There and back before anything comes to rest.
+        screens::set({ { Desk.name, { 0, 0, 1024, 768 } } });
+        QCoreApplication::processEvents();
+        QCoreApplication::processEvents();
+        change({ 1920, 1080 }, { 61, 39 });
+        QTRY_COMPARE(window.here(), saved.bounds);
+        QTest::qWait(RestedMs);
+        QCOMPARE(moved.count(), 0);
+    }
+
+    /** Windows first shrinks the window of a film like any other, and Qt then says that it is an ordinary one. */
+    void aFilmFillsItsScreenWhateverItIs()
+    {
+        if (!screens::set({ Desk })) { QSKIP("needs screens that change"); }
+        ScreenWatch watch;
+        QSignalSpy settled(&watch, &ScreenWatch::settled);
+        QWidget film(nullptr, Qt::FramelessWindowHint);
+        film.setGeometry(Desk.area);
+        film.showFullScreen();
+        new FilmHome(film, watch);
+        const auto here = [&film] { return film.windowHandle()->geometry(); };
+        QTest::qWait(RestedMs);
+        for (const QSize& mode : { QSize(640, 480), QSize(1920, 1080), QSize(1280, 1024) })
+        {
+            screens::ordinary(*film.windowHandle(), { 0, 0, 640, 432 });
+            screens::set({ { Desk.name, { QPoint(0, 0), mode } } });
+            QTRY_COMPARE_WITH_TIMEOUT(here(), QRect(QPoint(0, 0), mode), 300); // At once.
+            QVERIFY(settled.wait(3000));
+            QTest::qWait(RestedMs);
+            QCOMPARE(here(), QRect(QPoint(0, 0), mode));
+        }
+    }
+
+    void aFilmGoesBackToItsScreen()
+    {
+        if (!screens::set({ Desk, Side })) { QSKIP("needs screens that come and go"); }
+        ScreenWatch watch;
+        QSignalSpy settled(&watch, &ScreenWatch::settled);
+        QWidget film(nullptr, Qt::FramelessWindowHint);
+        film.setGeometry(Side.area);
+        film.showFullScreen();
+        new FilmHome(film, watch);
+        const auto here = [&film] { return film.windowHandle()->geometry(); };
+        QTest::qWait(RestedMs);
+        QCOMPARE(here(), Side.area);
+        screens::ordinary(*film.windowHandle(), Side.area); // While it is in full screen, Qt's own part for these tests moves it.
+        screens::set({ Desk });                             // The monitor sleeps.
+        QTRY_COMPARE_WITH_TIMEOUT(here(), Desk.area, 300);
+        QVERIFY(settled.wait(3000));
+        QTest::qWait(RestedMs);
+        screens::set({ Desk, Side });
+        QTRY_COMPARE_WITH_TIMEOUT(here(), Side.area, 300);
+        QVERIFY(settled.wait(3000));
+        // The user sends it to the other one, and that is its screen from now on.
+        film.windowHandle()->setGeometry(QRect(100, 100, 1920, 1080));
+        QTRY_COMPARE(here(), Desk.area);
+        screens::set({ { Desk.name, { 0, 0, 1280, 720 } }, { Side.name, { 1280, 0, 1920, 1080 } } });
+        QTRY_COMPARE_WITH_TIMEOUT(here(), QRect(0, 0, 1280, 720), 300);
+        QVERIFY(settled.wait(3000));
+    }
+
+    void aMinimisedFilmIsLeftAlone()
+    {
+        if (!screens::set({ Desk })) { QSKIP("needs screens that change"); }
+        ScreenWatch watch;
+        QSignalSpy settled(&watch, &ScreenWatch::settled);
+        QWidget film(nullptr, Qt::FramelessWindowHint);
+        film.setGeometry(Desk.area);
+        film.showFullScreen();
+        new FilmHome(film, watch);
+        QTest::qWait(RestedMs);
+        screens::ordinary(*film.windowHandle(), Desk.area);
+        film.setWindowState(Qt::WindowMinimized);
+        QVERIFY(film.isMinimized());
+        screens::set({ { Desk.name, { 0, 0, 1280, 720 } } });
+        QVERIFY(settled.wait(3000));
+        QVERIFY(film.isMinimized());
+        film.setWindowState(Qt::WindowNoState);
+        QTRY_COMPARE(film.windowHandle()->geometry(), QRect(0, 0, 1280, 720));
+    }
+
+    /** What Windows does on its own, without a change of the screen: that is not for a test to do on somebody's computer. */
+    void aFrameThatQtDoesNotKnow()
+    {
+#ifndef Q_OS_WIN
+        QSKIP("Qt knows the frames of this system");
+#else
+        ThickFrames frames;
+        test::FakeWebViews views;
+        auto view = std::make_unique<Page>(views, Service {});
+        QWidget* const page = view->widget();
+        ScreenWatch watch;
+        const QPointer<PopupWindow> popup = new PopupWindow(std::move(view), QStringLiteral("App"), {}, QRect(100, 100, 500, 400));
+        const auto* const home = new WindowHome(*popup, watch, WindowPlacement { popup->geometry(), false });
+        const auto pixels = [&popup](const QSize& units) { return (QSizeF(units) * popup->devicePixelRatioF()).toSize(); };
+        const auto fits = [&]
+        {
+            const QSize rest = inner::pixels(*popup) - pixels(page->size());
+            return rest.width() >= 0 && rest.height() >= 0 && rest.width() <= 2 && rest.height() <= 2;
+        };
+        popup->show();
+        QTRY_COMPARE_WITH_TIMEOUT(inner::pixels(*popup), pixels({ 500, 400 }), 300); // As was asked for, and before it is learned.
+        QTRY_COMPARE(page->size(), QSize(500, 400));
+        QTest::qWait(RestedMs);
+        QVERIFY(home->place());
+        QCOMPARE(home->place()->bounds.size(), QSize(500, 400));
+        frames.more = 9;
+        SetWindowPos(reinterpret_cast<HWND>(popup->winId()), nullptr, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        QVERIFY(inner::pixels(*popup).width() < pixels({ 500, 400 }).width());
+        QTRY_VERIFY(page->width() < 500 && fits());             // It would be cut off otherwise.
+        inner::setSize(*popup, { 500, 400 });
+        QCOMPARE(inner::pixels(*popup), pixels({ 500, 400 }));
+        QTRY_COMPARE(page->size(), QSize(500, 400));
+        delete popup;
+#endif
+    }
+
+    void nobodyMakesAFilmSmaller()
+    {
+#ifndef Q_OS_WIN
+        QSKIP("no other system does that");
+#else
+        ScreenWatch watch;
+        QWidget film(nullptr, Qt::FramelessWindowHint);
+        film.setGeometry(QGuiApplication::primaryScreen()->geometry());
+        film.showFullScreen();
+        new FilmHome(film, watch);
+        const HWND window = reinterpret_cast<HWND>(film.winId());
+        MONITORINFO monitor {};
+        monitor.cbSize = sizeof monitor;
+        QVERIFY(GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &monitor));
+        const auto fills = [&]
+        {
+            RECT here {};
+            GetWindowRect(window, &here);
+            return EqualRect(&here, &monitor.rcMonitor) != FALSE;
+        };
+        QTRY_VERIFY(fills());
+        SetWindowPos(window, nullptr, 0, 0, 640, 432, SWP_NOZORDER | SWP_NOACTIVATE);
+        QVERIFY(fills());
+        SetWindowPos(window, nullptr, 30, 40, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        QVERIFY(fills());
+        ShowWindow(window, SW_MINIMIZE);
+        QTRY_VERIFY(film.isMinimized());
+        emit watch.changed();
+        QVERIFY(IsIconic(window));
+        ShowWindow(window, SW_RESTORE);
+        QTRY_VERIFY(!IsIconic(window) && fills());
+        QTest::qWait(RestedMs);
+        QVERIFY(fills());
+#endif
+    }
+
     void eitherMayGoFirst()
     {
         auto watch = std::make_unique<ScreenWatch>();
@@ -259,6 +481,11 @@ private slots:
         window->move(50, 60);
         QTest::qWait(RestedMs);
         QCOMPARE(window->pos(), QPoint(50, 60));
+        auto again = std::make_unique<ScreenWatch>();
+        new FilmHome(*window, *again);
+        again.reset();
+        window->move(20, 30);
+        QTest::qWait(RestedMs);                             // It has nobody to ask any more, and that is all.
     }
 };
 

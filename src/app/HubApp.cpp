@@ -29,6 +29,7 @@
 #include "ui/ThemeHost.h"
 #include "ui/Words.h"
 #include "ui/window/BringForward.h"
+#include "ui/window/FilmHome.h"
 #include "ui/window/WindowHome.h"
 
 #include <QApplication>
@@ -157,7 +158,6 @@ HubApp::HubApp(HubOptions options, std::unique_ptr<Engine> engine)
     connect(&m_trayGuard, &QTimer::timeout, this, &HubApp::watchTray);
     m_silenceTimer.setSingleShot(true);
     connect(&m_silenceTimer, &QTimer::timeout, this, [this]() { for (const QString& id : m_silence.keys()) { watchSilence(id); } });
-    connect(m_screens.get(), &ScreenWatch::changed, m_engine.get(), &Engine::screensChanged);
     connect(m_engine.get(), &Engine::outdated, this, &HubApp::onEngineOutdated);
     m_quietTimer.setInterval(m_options.quietCheckMs);
     connect(&m_quietTimer, &QTimer::timeout, this, &HubApp::restartEngineWhenQuiet);
@@ -430,7 +430,10 @@ void HubApp::giveHome(QObject* shown)
     auto* const window = qobject_cast<QWidget*>(shown);
     if (!window || !window->isWindow() || window->testAttribute(Qt::WA_DontShowOnScreen)) { return; }
     if (window->windowType() != Qt::Window && window->windowType() != Qt::Dialog) { return; }
-    if (!window->findChild<WindowHome*>(QString(), Qt::FindDirectChildrenOnly)) { new WindowHome(*window, *m_screens); }
+    if (window->findChild<WindowHome*>(QString(), Qt::FindDirectChildrenOnly) || window->findChild<FilmHome*>(QString(), Qt::FindDirectChildrenOnly)) { return; }
+    // A page in full screen belongs to its screen, not to a place on it.
+    if (window->isFullScreen()) { new FilmHome(*window, *m_screens); }
+    else { new WindowHome(*window, *m_screens); }
 }
 
 void HubApp::releaseMainWindow()

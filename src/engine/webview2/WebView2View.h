@@ -6,6 +6,7 @@
 
 #include "engine/WebView.h"
 #include "engine/common/PageGround.h"
+#include "engine/common/PageMessages.h"
 #include "engine/webview2/WebView2Downloads.h"
 #include "engine/webview2/WebView2GuestFrames.h"
 #include "engine/webview2/WebView2Host.h"
@@ -108,6 +109,7 @@ private:
     void updateBounds();
     void fitFullScreen();
     void updateVisibility();
+    bool isInFront() const;
     void enterPage(Qt::FocusReason reason);
     void onGotFocus();
     void onFullScreenChanged();
@@ -135,6 +137,8 @@ private:
     void onScreenCapture(ICoreWebView2ScreenCaptureStartingEventArgs* args);
     void onNotification(ICoreWebView2NotificationReceivedEventArgs* args);
     void onDownload(ICoreWebView2DownloadStartingEventArgs* args);
+    void onScriptDialog(ICoreWebView2ScriptDialogOpeningEventArgs* args);
+    void stayed();
     std::shared_ptr<PendingDecision> remember(std::shared_ptr<PendingDecision> decision);
 
     // The rest
@@ -144,6 +148,7 @@ private:
     void onFindChanged();
     void applyBackground();
     PageGround* makeGround();
+    PageMessages::Page messagePage(const QString& name);
 
     /** Runs `call` once Edge's event has returned: the app may open dialogs, and Edge waits while an event runs. */
     template <class Call>
@@ -186,6 +191,7 @@ private:
     UINT64 m_navigation = 0;          ///< The main-frame navigation under way, or 0.
     QUrl m_navigationUrl;
     bool m_becameDownload = false;    ///< It ended as a download, which Edge reports as a failed navigation.
+    bool m_isLeaving = false;         ///< It has begun, and nothing of its document is there yet.
     bool m_isErrorPage = false;       ///< What it shows is Edge's own page, not one of the server's.
     UINT64 m_appNavigation = 0;       ///< The last navigation the app itself asked for.
     QUrl m_appTarget;                 ///< Its address, until Edge announces it.
@@ -199,6 +205,7 @@ private:
 
     DownloadList m_downloads;
     GuestFrames m_frames;
+    PageMessages m_messages;
     NotificationList m_notifications;
     Subscriptions m_events;
     PageGround* m_ground;             ///< A child.

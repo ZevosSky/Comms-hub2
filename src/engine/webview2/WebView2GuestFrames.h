@@ -1,10 +1,11 @@
 /**
  * @file WebView2GuestFrames.h
- * @brief Follows the frames of a page and asks guest.js in each of them for unsent text, live capture and vetoes.
+ * @brief The line to a page for our own scripts: guest.js in every frame, and small ones in the main frame. None of them
+ *        counts as a click. The questions themselves are in DevToolsInquiry; here is only what Edge has to do with it.
  */
 #pragma once
 
-#include "engine/WebView.h"
+#include "engine/common/DevToolsInquiry.h"
 #include "engine/webview2/ComSupport.h"
 
 #include <QObject>
@@ -21,17 +22,21 @@ class GuestFrames final : public QObject
     Q_OBJECT
 
 public:
-    using QObject::QObject;
+    explicit GuestFrames(QObject* parent = nullptr);
     ~GuestFrames() override { clear(); }
 
+    /** The page that everything below is about. Nothing is asked before the first question. */
+    void setPage(const ComPtr<ICoreWebView2_14>& page);
     void add(ICoreWebView2Frame* frame);
     /** The main frame got a new document, so the count of frames starts over. */
     void documentReplaced() { m_tooMany = false; }
-    /** Forgets every frame and every open question. No callback runs after this. */
+    /** Forgets the page, every frame and every open question. No callback runs after this. */
     void clear();
 
     /** `callback` runs once, never from inside this call, unless this object goes first. */
-    void query(const ComPtr<ICoreWebView2_14>& page, bool askUnload, int timeoutMs, std::function<void(GuestState)> callback);
+    void query(bool askUnload, int timeoutMs, std::function<void(GuestState)> callback);
+    /** Runs a script in the main frame. `answer` gets its value. It may never run. */
+    void run(const QString& script, std::function<void(const QJsonValue& value)> answer);
 
 private:
     struct Frame
@@ -40,22 +45,17 @@ private:
         Subscriptions events;
     };
 
-    struct Query
-    {
-        GuestState state;
-        int waiting = 0;
-        std::function<void(GuestState)> callback;
-    };
+    bool send(const QString& session, const QString& method, const QJsonObject& parameters, DevToolsInquiry::Reply reply);
+    void listen();
+    template <class Hear>
+    void listenTo(LPCWSTR event, Hear hear);
 
-    template <class Target>
-    void ask(const std::shared_ptr<Query>& query, Target* target, const ICoreWebView2Frame* frame, LPCWSTR script);
-    void answer(const std::shared_ptr<Query>& query, const ICoreWebView2Frame* frame, HRESULT result, LPCWSTR json);
-    void finish(const std::shared_ptr<Query>& query);
-    bool isFollowed(const ICoreWebView2Frame* frame) const;
-
-    std::vector<std::unique_ptr<Frame>> m_frames;
-    std::vector<std::shared_ptr<Query>> m_queries;
+    ComPtr<ICoreWebView2_14> m_page;
+    std::vector<std::unique_ptr<Frame>> m_frames; ///< Only counted: what Edge knows of has to be found by the inquiry as well.
     bool m_tooMany = false; ///< Some frames are not followed. Answers are then incomplete, which keeps the page awake.
+    bool m_listening = false;
+    Subscriptions m_events;
+    DevToolsInquiry m_inquiry;
     CallbackScope m_scope;
 };
 

@@ -1,16 +1,12 @@
 /**
  * @file WebView2GuestFrames.cpp
- * @brief Frame bookkeeping and the question to guest.js. Every answer is untrusted text from the page.
+ * @brief Frame bookkeeping, and the DevTools commands and events of one page.
  */
 #include "engine/webview2/WebView2GuestFrames.h"
 
-#include <QJsonArray>
 #include <QJsonDocument>
-#include <QJsonObject>
-#include <QTimer>
 
 #include <algorithm>
-#include <optional>
 
 using namespace Qt::StringLiterals;
 
@@ -20,44 +16,36 @@ namespace hub::webview2
 namespace
 {
 
-/** A page can create frames for ever. Each one followed costs two registrations in the browser. */
-constexpr std::size_t MaxFrames = 400;
-/** The honest answer is about 50 characters, plus quoting. */
-constexpr std::size_t MaxAnswerLength = 512;
-constexpr int MaxCaptures = 1000;
-constexpr int MaxTimeoutMs = 60000;
+/** An answer about 400 frames has some 200 kB. */
+constexpr qsizetype MaxAnswerLength = 4'000'000;
 
-constexpr auto AskScript =
-    L"typeof window.__commsHubState==='function'?window.__commsHubState(false):null";
-constexpr auto AskUnloadScript =
-    L"typeof window.__commsHubState==='function'?window.__commsHubState(true):null";
-
-/** ExecuteScript wraps the returned string in JSON once more, hence two rounds. */
-std::optional<GuestState> parseAnswer(const QByteArray& json)
+QJsonObject readObject(QStringView json)
 {
-    const QJsonValue outer = QJsonDocument::fromJson('[' + json + ']').array().at(0);
-    if (!outer.isString()) { return std::nullopt; }
-    const QJsonDocument inner = QJsonDocument::fromJson(outer.toString().toUtf8());
-    if (!inner.isObject()) { return std::nullopt; }
-    const QJsonValue draft = inner["draft"_L1];
-    const QJsonValue captures = inner["captures"_L1];
-    const QJsonValue veto = inner["veto"_L1];
-    if (!draft.isBool() || !captures.isDouble() || !veto.isBool()) { return std::nullopt; }
-
-    GuestState state;
-    state.answered = true;
-    state.draft = draft.toBool();
-    state.captures = static_cast<int>(std::clamp(captures.toDouble(), 0.0, static_cast<double>(MaxCaptures)));
-    state.vetoesUnload = veto.toBool();
-    return state;
+    return json.size() > MaxAnswerLength ? QJsonObject() : QJsonDocument::fromJson(json.toUtf8()).object();
 }
 
 } // namespace
 
+GuestFrames::GuestFrames(QObject* parent)
+    : QObject(parent),
+      m_inquiry([this](const QString& session, const QString& method, const QJsonObject& parameters, DevToolsInquiry::Reply reply)
+                { return send(session, method, parameters, std::move(reply)); },
+                // One more than can be asked, so that the answer is never complete.
+                [this] { return m_tooMany ? DevToolsInquiry::MaxFrames + 1 : static_cast<int>(m_frames.size()); })
+{
+}
+
+void GuestFrames::setPage(const ComPtr<ICoreWebView2_14>& page)
+{
+    clear();
+    m_page = page;
+}
+
 void GuestFrames::add(ICoreWebView2Frame* frame)
 {
     if (!frame) { return; }
-    if (m_frames.size() >= MaxFrames)
+    // A page can create frames for ever. Each one followed costs two registrations in the browser.
+    if (m_frames.size() >= DevToolsInquiry::MaxFrames)
     {
         m_tooMany = true;
         return;
@@ -86,95 +74,57 @@ void GuestFrames::add(ICoreWebView2Frame* frame)
 
 void GuestFrames::clear()
 {
-    m_scope.cancel();
-    m_queries.clear();
+    m_inquiry.clear();
+    m_events.clear();
+    m_listening = false;
     m_frames.clear();
+    m_tooMany = false;
+    m_page.reset();
 }
 
-bool GuestFrames::isFollowed(const ICoreWebView2Frame* frame) const
+void GuestFrames::query(bool askUnload, int timeoutMs, std::function<void(GuestState)> callback)
 {
-    return std::ranges::any_of(m_frames, [frame](const auto& known) { return known->object.get() == frame; });
+    listen();
+    m_inquiry.query(askUnload, timeoutMs, std::move(callback));
 }
 
-template <class Target>
-void GuestFrames::ask(const std::shared_ptr<Query>& query, Target* target, const ICoreWebView2Frame* frame, LPCWSTR script)
+void GuestFrames::run(const QString& script, std::function<void(const QJsonValue& value)> answer)
 {
-    // A hung page keeps the callback for as long as it hangs, so it must not keep the question itself alive.
-    const auto completed = makeCallback<ICoreWebView2ExecuteScriptCompletedHandler>(
-        m_scope, [this, frame, open = std::weak_ptr<Query>(query)](HRESULT result, LPCWSTR json)
+    m_inquiry.evaluate(script, std::move(answer));
+}
+
+bool GuestFrames::send(const QString& session, const QString& method, const QJsonObject& parameters, DevToolsInquiry::Reply reply)
+{
+    if (!m_page) { return false; }
+    const QString json = QString::fromUtf8(QJsonDocument(parameters).toJson(QJsonDocument::Compact));
+    const auto completed = makeCallback<ICoreWebView2CallDevToolsProtocolMethodCompletedHandler>(
+        m_scope, [reply = std::move(reply)](HRESULT result, LPCWSTR answer)
         {
-            if (const auto current = open.lock()) { answer(current, frame, result, json); }
+            const QJsonObject object = SUCCEEDED(result) && answer ? readObject(answer) : QJsonObject();
+            reply(SUCCEEDED(result) ? &object : nullptr);
         });
-    ++query->waiting;
-    if (!target || FAILED(target->ExecuteScript(script, completed.get())))
-    {
-        --query->waiting;
-        query->state.answered = false;
-    }
+    if (session.isEmpty()) { return SUCCEEDED(m_page->CallDevToolsProtocolMethod(wide(method), wide(json), completed.get())); }
+    return SUCCEEDED(m_page->CallDevToolsProtocolMethodForSession(wide(session), wide(method), wide(json), completed.get()));
 }
 
-void GuestFrames::query(const ComPtr<ICoreWebView2_14>& page, bool askUnload, int timeoutMs,
-                        std::function<void(GuestState)> callback)
+/** Not before somebody asks: until then a page has nothing to do with DevTools. */
+void GuestFrames::listen()
 {
-    const auto query = std::make_shared<Query>();
-    query->state.answered = page && !m_tooMany;
-    query->callback = std::move(callback);
-    m_queries.push_back(query);
-
-    if (page)
-    {
-        const LPCWSTR script = askUnload ? AskUnloadScript : AskScript;
-        ask(query, page.get(), nullptr, script);
-        // A copy of the list: a call into the browser may let an event through that changes it.
-        std::vector<ComPtr<ICoreWebView2Frame>> frames;
-        frames.reserve(m_frames.size());
-        for (const auto& known : m_frames) { frames.push_back(known->object); }
-        for (const auto& frame : frames) { ask(query, frame.as<ICoreWebView2Frame2>().get(), frame.get(), script); }
-    }
-
-    const bool asked = query->waiting > 0;
-    QTimer::singleShot(asked ? std::clamp(timeoutMs, 1, MaxTimeoutMs) : 0, this,
-                       [this, open = std::weak_ptr<Query>(query)]
-                       {
-                           const auto current = open.lock();
-                           if (!current) { return; }
-                           current->state.answered = false;
-                           finish(current);
-                       });
+    if (!m_page || std::exchange(m_listening, true)) { return; }
+    listenTo(L"Target.attachedToTarget", [this](const QJsonObject& event) { m_inquiry.sessionOpened(event); });
+    listenTo(L"Target.detachedFromTarget", [this](const QJsonObject& event) { m_inquiry.sessionClosed(event); });
 }
 
-void GuestFrames::answer(const std::shared_ptr<Query>& query, const ICoreWebView2Frame* frame, HRESULT result, LPCWSTR json)
+/** Without the events the frames of other sites are missing in the count, so the page counts as one that does not answer. */
+template <class Hear>
+void GuestFrames::listenTo(LPCWSTR event, Hear hear)
 {
-    // The question may have ended while Edge still had this callback.
-    if (!query->callback) { return; }
-    --query->waiting;
-
-    const std::size_t length = SUCCEEDED(result) && json ? wcsnlen(json, MaxAnswerLength + 1) : 0;
-    const bool readable = length > 0 && length <= MaxAnswerLength;
-    const QByteArray text = readable ? QStringView(json, static_cast<qsizetype>(length)).toUtf8() : QByteArray {};
-    if (const std::optional<GuestState> guest = parseAnswer(text))
-    {
-        query->state.draft |= guest->draft;
-        query->state.captures = std::min(MaxCaptures, query->state.captures + guest->captures);
-        query->state.vetoesUnload |= guest->vetoesUnload;
-    }
-    else
-    {
-        // A child frame that may not run scripts has no guest.js and nothing to lose; one that went away meanwhile
-        // has nothing either. Everything else counts as "no answer", which keeps the page awake.
-        const bool nothingToLose = frame && ((SUCCEEDED(result) && text == "null") || !isFollowed(frame));
-        if (!nothingToLose) { query->state.answered = false; }
-    }
-    if (query->waiting == 0) { finish(query); }
-}
-
-void GuestFrames::finish(const std::shared_ptr<Query>& query)
-{
-    const auto callback = std::exchange(query->callback, nullptr);
-    const GuestState state = query->state;
-    std::erase(m_queries, query);
-    // Last: the callback may destroy the view, and this object with it.
-    if (callback) { callback(state); }
+    ComPtr<ICoreWebView2DevToolsProtocolEventReceiver> receiver;
+    if (FAILED(m_page->GetDevToolsProtocolEventReceiver(event, receiver.put()))) { return; }
+    m_events.add<&ICoreWebView2DevToolsProtocolEventReceiver::add_DevToolsProtocolEventReceived,
+                 &ICoreWebView2DevToolsProtocolEventReceiver::remove_DevToolsProtocolEventReceived>(
+        receiver, m_scope, [hear](ICoreWebView2*, ICoreWebView2DevToolsProtocolEventReceivedEventArgs* args)
+        { hear(readObject(readText(args, &ICoreWebView2DevToolsProtocolEventReceivedEventArgs::get_ParameterObjectAsJson))); });
 }
 
 } // namespace hub::webview2

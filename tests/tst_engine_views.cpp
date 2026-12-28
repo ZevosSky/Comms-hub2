@@ -5,6 +5,7 @@
  * Needs the real engine with its sandbox, so not root. Pages come from a server on 127.0.0.1; nothing leaves the machine.
  * Pages report through their title, because by design the app cannot run scripts in them.
  */
+#include "Screens.h"
 #include "boxes/Box.h"
 #include "core/ServiceManager.h"
 #include "engine/Engine.h"
@@ -46,7 +47,6 @@
 #include <QTimer>
 #include <QVBoxLayout>
 #if __has_include(<QWebEngineView>)
-#include "Screens.h"
 #include "engine/qtwebengine/FullScreenWindow.h"
 #include "engine/qtwebengine/ProfileHost.h"
 

@@ -108,6 +108,7 @@ jobs:
         timeout-minutes: 15
         run: |
           windeployqt --release build/comms-hub.exe | Out-Null
+          tests/windows/crashes.ps1 keep
           $failed = 0
           foreach ($folder in "build", "stage") {
             $p = Start-Process "$folder/comms-hub.exe" --self-test -PassThru -RedirectStandardOutput "self-test-$folder.txt"
@@ -118,6 +119,11 @@ jobs:
             if (-not $ended -or $p.ExitCode -ne 0) { "$folder failed, " + $(if ($ended) { "code $($p.ExitCode)" } else { "not done after 6 minutes" }); $failed = 1 }
           }
           exit $failed
+      - name: Where it crashed
+        if: ${{ failure() }}
+        shell: pwsh
+        timeout-minutes: 6
+        run: tests/windows/crashes.ps1 show
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
@@ -125,6 +131,7 @@ jobs:
           path: |
             self-test-*.txt
             build/Testing/Temporary/LastTest.log
+            build/comms-hub.pdb
           retention-days: 14
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

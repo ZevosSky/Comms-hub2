@@ -1,15 +1,16 @@
 name: Windows lab
 
-# By hand only, for what nobody can find out without a real Windows. One of two things:
+# By hand only, for what nobody can find out without a real Windows. One of three things:
 # The real Edge is asked what its documentation leaves open. That checks nothing, and its log is the result. The questions, and
 # how to read the lines, are at the top of tests/lab/webview2_lab.cpp.
+# With "self-test" the program is built instead, and only its self-test runs: ten minutes in place of half an hour.
 # Or some groups of the desktop test run with the program of this branch, in about a quarter of an hour. Their names are in
 # Test::groups() in tests/windows/desktop_test.cpp, how to read the lines is at its top, and small pictures are in the log.
 on:
   workflow_dispatch:
     inputs:
       questions:
-        description: Letters of the questions, A to J, or "all" (15 minutes). F to J take 7.
+        description: Letters of the questions, A to J, or "all" (15 minutes). F to J take 7. Or "self-test"
         type: string
         default: FGHIJ
       desktop:
@@ -46,7 +47,7 @@ jobs:
           DESKTOP: ${{ inputs.desktop }}
         run: |
           if [ -z "$DESKTOP" ]; then
-            if ! [[ "$QUESTIONS" =~ ^([A-Ja-j]+|all)$ ]]; then echo "::error::Letters from A to J, or \"all\""; exit 1; fi
+            if ! [[ "$QUESTIONS" =~ ^([A-Ja-j]+|all|self-test)$ ]]; then echo "::error::Letters from A to J, \"all\" or \"self-test\""; exit 1; fi
             exit 0
           fi
           known=$(grep -oE '\{ "[a-z-]+", &Test::' tests/windows/desktop_test.cpp | cut -d'"' -f2)
@@ -75,7 +76,7 @@ jobs:
       - name: Build only what is asked for
         shell: pwsh
         env:
-          TARGETS: ${{ inputs.desktop && 'comms-hub desktop-test' || 'webview2_lab' }}
+          TARGETS: ${{ inputs.desktop && 'comms-hub desktop-test' || inputs.questions == 'self-test' && 'comms-hub' || 'webview2_lab' }}
         run: |
           $qt = "$env:RUNNER_TEMP/qt/$env:QT_WINDOWS/msvc2022_64"
           cmake -G Ninja -S . -B build -DCMAKE_CXX_COMPILER=cl -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=$qt" "-DCOMMSHUB_WEBVIEW2_SDK=$env:RUNNER_TEMP/webview2"
@@ -84,9 +85,25 @@ jobs:
           cmake --build build --target @targets
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           "$qt/bin" | Out-File -Append $env:GITHUB_PATH
+      - name: Self-test
+        if: ${{ !inputs.desktop && inputs.questions == 'self-test' }}
+        timeout-minutes: 12
+        shell: pwsh
+        run: |
+          packaging/windows/webview2-runtime.ps1
+          windeployqt --release build/comms-hub.exe | Out-Null
+          tests/windows/crashes.ps1 keep
+          $p = Start-Process build/comms-hub.exe --self-test -PassThru -RedirectStandardOutput self-test.txt
+          $null = $p.Handle # Without this the exit code stays empty.
+          $ended = $p.WaitForExit(360000)
+          if (-not $ended) { $p.Kill($true) }
+          Get-Content self-test.txt
+          if ($ended) { "code $($p.ExitCode)" } else { "not done after 6 minutes" }
+          tests/windows/crashes.ps1 show
+          if (-not $ended -or $p.ExitCode -ne 0) { exit 1 }
       # It ends by itself after 15 minutes at the latest. Exit code 2: something hung, but everything else was measured.
       - name: Run the lab
-        if: ${{ !inputs.desktop }}
+        if: ${{ !inputs.desktop && inputs.questions != 'self-test' }}
         timeout-minutes: 17
         shell: pwsh
         env:

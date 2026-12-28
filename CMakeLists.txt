@@ -34,6 +34,7 @@ target_compile_definitions(hub_options INTERFACE
 if(MSVC)
     target_compile_options(hub_options INTERFACE /W4 /permissive- /utf-8 /guard:cf /sdl $<$<BOOL:${COMMSHUB_WERROR}>:/WX>)
     target_link_options(hub_options INTERFACE /guard:cf /DYNAMICBASE /HIGHENTROPYVA /NXCOMPAT)
+    target_compile_options(hub_options INTERFACE $<$<CONFIG:Release>:/Z7>) # For comms-hub.pdb, see below.
 else()
     target_compile_options(hub_options INTERFACE -Wall -Wextra -Wshadow -Wnon-virtual-dtor -Woverloaded-virtual
         $<$<BOOL:${COMMSHUB_WERROR}>:-Werror>)
@@ -144,6 +145,8 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/app/main.cpp")
     if(MSVC)
         # The .rc file carries our manifest. The linker's own would be a second one with the same number, which is an error.
         target_link_options(comms-hub PRIVATE /MANIFEST:NO)
+        # Names for the stack of a crash, in a file of their own that is not shipped. The rest keeps the program as it was.
+        target_link_options(comms-hub PRIVATE "$<$<CONFIG:Release>:/DEBUG;/OPT:REF;/OPT:ICF;/INCREMENTAL:NO;/PDBALTPATH:%_PDB%>")
     endif()
     if(COMMSHUB_ENGINE STREQUAL "webview2")
         # Loaded only from the program's own folder, and at run time, so windeployqt cannot know about it.

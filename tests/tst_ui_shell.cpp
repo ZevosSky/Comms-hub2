@@ -1163,6 +1163,17 @@ private slots:
         two.move(100, 120);
         QTRY_VERIFY(!two.underMouse());
 
+        // Pressed as soon as it has come. Qt tells what was pressed that the pointer has gone, and not what had been there before.
+        two.move(100, 50);
+        QTRY_VERIFY(two.underMouse());
+        one.move(100, 50);
+        two.move(100, 150);
+        Hand(window.mapToGlobal(place)).click(1000);
+        QTRY_VERIFY(one.underMouse());
+        QVERIFY(!two.underMouse());
+        one.move(100, 200);
+        QTRY_VERIFY(!one.underMouse());
+
         // Where the pointer is not in the window, nothing is told anything.
         QEvent leave(QEvent::Leave);
         QCoreApplication::sendEvent(window.windowHandle(), &leave);

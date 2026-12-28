@@ -9,7 +9,6 @@
 #include <QMouseEvent>
 #include <QWindow>
 
-#include <algorithm>
 #include <utility>
 
 namespace hub
@@ -78,16 +77,29 @@ void PointerCare::look()
     if (const QWidget* const question = QApplication::activeModalWidget(); question && question != window) { return; }
     const QPoint place = window->mapFromGlobal(m_place);
     if (!window->rect().contains(place)) { return; }        // It is just leaving.
-    const QWidget* const there = window->childAt(place);
-    const QList<QWidget*> all = window->findChildren<QWidget*>();
-    const bool isRight = std::ranges::all_of(all, [&](const QWidget* one)
+    const auto wrong = [&window, place]
     {
-        return one->window() != window || one->underMouse() == (there && (one == there || one->isAncestorOf(there)));
-    });
-    if (isRight) { return; }
-    // As if it had moved by nothing. Qt then sends every widget what it has missed.
+        const QWidget* const there = window->childAt(place);
+        QList<QPointer<QWidget>> found;
+        for (QWidget* const one : window->findChildren<QWidget*>())
+        {
+            if (one->window() == window && one->underMouse() != (there && (one == there || one->isAncestorOf(there)))) { found.append(one); }
+        }
+        return found;
+    };
+    if (wrong().isEmpty()) { return; }
+    // As if it had moved by nothing. Qt then tells what it had last told that the pointer is there, and what is there now.
     QMouseEvent move(QEvent::MouseMove, place, place, m_place, Qt::NoButton, Qt::NoButton, QApplication::keyboardModifiers());
     QCoreApplication::sendEvent(window->windowHandle(), &move);
+    if (!window) { return; }
+    // A press takes the place of that without a word to it, so it is not among them, and what was pressed counts as told.
+    for (const QPointer<QWidget>& one : wrong())
+    {
+        if (!one) { continue; }
+        QEvent leave(QEvent::Leave);
+        QEnterEvent enter(one->mapFrom(window, place), place, m_place);
+        QCoreApplication::sendEvent(one, one->underMouse() ? &leave : &enter);
+    }
 }
 
 } // namespace hub

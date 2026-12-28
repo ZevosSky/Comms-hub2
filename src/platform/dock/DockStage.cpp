@@ -9,7 +9,6 @@
 #include "platform/dock/Stages.h"
 
 #include <QApplication>
-#include <QChildEvent>
 #include <QEvent>
 #include <QInputEvent>
 #include <QWindow>
@@ -19,6 +18,7 @@
 #endif
 
 #include <algorithm>
+#include <functional>
 #include <optional>
 #include <utility>
 
@@ -35,6 +35,25 @@ bool isElsewhere(const QWidget* window)
 {
     return window && window->isWindow() && window->testAttribute(Qt::WA_DontShowOnScreen);
 }
+
+/** Calls `found` for every dialog of the program before it hears itself that it is shown. A page opens some from deep inside
+ *  its own widgets, so looking at the windows of the dock and their children would not find all. */
+class DialogWatch final : public QObject
+{
+public:
+    explicit DialogWatch(std::function<void(QWidget&)> found) : m_found(std::move(found)) { qApp->installEventFilter(this); }
+
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override
+    {
+        if (event->type() != QEvent::Show || event->spontaneous()) { return false; }
+        if (auto* const window = qobject_cast<QWidget*>(watched); window && window->windowType() == Qt::Dialog) { m_found(*window); }
+        return false;
+    }
+
+private:
+    std::function<void(QWidget&)> m_found;
+};
 
 } // namespace
 
@@ -81,6 +100,8 @@ void DockStage::dress(QWidget& window, bool takesKeys)
 }
 
 DockStage::DockStage(ScreenWatch& screens)
+    // From now on also its other events, and right after this the one that it is shown.
+    : m_dialogWatch(std::make_unique<DialogWatch>([this](QWidget& dialog) { if (isAboveDock(dialog)) { dialog.installEventFilter(this); } }))
 {
     connect(&screens, &ScreenWatch::changed, this, &DockStage::followScreens);
     connect(qGuiApp, &QGuiApplication::focusWindowChanged, this, [this](const QWindow* now)
@@ -174,6 +195,17 @@ void DockStage::standBack(bool on)
     if (std::exchange(m_back, on) != on) { refresh(); }
 }
 
+/** Also one above another dialog. */
+bool DockStage::isAboveDock(const QWidget& dialog) const
+{
+    for (const QWidget* below = dialog.parentWidget(); below; below = below->parentWidget())
+    {
+        below = below->window();
+        if (m_known.contains(below)) { return true; }
+    }
+    return false;
+}
+
 bool DockStage::eventFilter(QObject* watched, QEvent* event)
 {
     switch (event->type())
@@ -185,17 +217,15 @@ bool DockStage::eventFilter(QObject* watched, QEvent* event)
             giveKeys(*window, quint32(static_cast<QInputEvent*>(event)->timestamp()));
         }
         break;
-    // A dialog has the window below it as its parent. The first event finds one that gets another parent, the second a new one.
-    case QEvent::ChildAdded:
-    case QEvent::ChildPolished:
-        if (auto* child = qobject_cast<QWidget*>(static_cast<QChildEvent*>(event)->child()); child && child->isWindow()) { child->installEventFilter(this); }
-        break;
     case QEvent::Show:
     {
         auto* const window = qobject_cast<QWidget*>(watched);
-        if (!window || event->spontaneous() || window->windowType() != Qt::Dialog) { break; }
+        if (!window || event->spontaneous() || window->windowType() != Qt::Dialog || !isAboveDock(*window)) { break; }
         emit dialogOpens();
         if (isElsewhere(window)) { standBack(true); break; }
+        // Qt 6.12 leaves it out above tool windows, which the dock's are. The page could be used behind a dialog of its own then,
+        // and no desktop would know which of the two belongs on top.
+        window->windowHandle()->setTransientParent(window->parentWidget()->window()->windowHandle());
         // A sheet goes to its place while it handles this event.
         if (auto* sheet = qobject_cast<Sheet*>(window)) { connect(sheet, &Sheet::arriving, this, [this, sheet] { openSheet(*sheet); }, Qt::SingleShotConnection); }
         else { openSheet(*window); }
@@ -204,11 +234,6 @@ bool DockStage::eventFilter(QObject* watched, QEvent* event)
     case QEvent::Hide:
         if (isElsewhere(qobject_cast<QWidget*>(watched))) { standBack(false); }
         break;
-    // One that belongs to the page and not to a window is seen only by what it does to all windows.
-    case QEvent::WindowBlocked:
-        if (isElsewhere(QApplication::activeModalWidget())) { standBack(true); }
-        break;
-    case QEvent::WindowUnblocked: standBack(false); break;
     default: break;
     }
     return QObject::eventFilter(watched, event);

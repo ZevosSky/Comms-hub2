@@ -99,7 +99,9 @@ protected:
 
 private:
     void followScreens();
+    bool isAboveDock(const QWidget& dialog) const;
 
+    std::unique_ptr<QObject> m_dialogWatch;                 ///< Finds the dialogs above the dock.
     QList<Piece> m_pieces;
     QList<const QWidget*> m_known;                          ///< Every window that was in a list and still exists.
     ScreenId m_home;

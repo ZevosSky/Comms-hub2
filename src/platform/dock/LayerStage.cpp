@@ -149,11 +149,8 @@ protected:
         QWidget* const over = window.parentWidget() ? window.parentWidget()->window() : nullptr;
         if (!m_shown.contains(keysWindow()) || !(m_shown.contains(over) || dialogOf(over))) { return; } // One of the full window.
         m_dialogs.removeIf([&](const Dialog& one) { return !one.window || one.window == &window; });
-        m_dialogs.append({ .window = &window, .keys = firstKeys() });
-        QWindow* const handle = window.windowHandle();
-        handle->installEventFilter(this);
-        // Qt 6.12 leaves it out above tool windows, which the dock's are. The page could be used behind a dialog of its own then.
-        handle->setTransientParent(over->windowHandle());
+        m_dialogs.append({ .window = &window, .fromPage = {}, .keys = firstKeys() });
+        window.windowHandle()->installEventFilter(this);
         m_unasked = false;                                  // When it closes, the desktop may choose the page by itself.
         placeDialog(m_dialogs.last());
     }
@@ -240,6 +237,7 @@ private:
     struct Dialog
     {
         QPointer<QWidget> window;
+        QPoint fromPage;                                    ///< Where it stands, counted from the page's window.
         Keys keys = Keys::Never;
         bool lost = false;                                  ///< The desktop has taken it away.
     };
@@ -310,10 +308,11 @@ private:
     static Keys firstKeys() { return qGuiApp->focusWindow() ? Keys::OnClick : Keys::Never; }
 
     /** Where a dialog goes: as it stands above the page, in the page's corner, layer and screen. */
-    void placeDialog(const Dialog& dialog)
+    void placeDialog(Dialog& dialog)
     {
         const auto over = m_shown.constFind(keysWindow());
         if (over == m_shown.constEnd() || !dialog.window->windowHandle()) { return; }
+        dialog.fromPage = dialog.window->pos() - over.key()->pos();
         const QRect area = freeArea(*over->screen);
         // Qt knows the whole screen only, so it may have put it under a panel.
         const QSize size = dialog.window->size();
@@ -331,7 +330,7 @@ private:
         if (over == m_shown.constEnd() || !window.windowHandle()) { return; }
         dialog.lost = false;
         dialog.keys = firstKeys();
-        window.move(geometry::sheetPosition(window.size(), over.key()->geometry(), freeArea(*over->screen)));
+        window.move(over.key()->pos() + dialog.fromPage);   // Where in the page is the theme's choice, or the user's.
         placeDialog(dialog);
         m_shell->putUpAgain(*window.windowHandle());
     }

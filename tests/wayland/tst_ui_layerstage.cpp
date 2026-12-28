@@ -492,6 +492,7 @@ private slots:
         QVERIFY(dock.open());
         Sheet sheet(dock.page.get());
         sheet.resize(200, 100);
+        connect(&sheet, &Sheet::arriving, &sheet, [&] { sheet.move(dock.page->pos() + QPoint(24, 30)); }); // As a theme does.
         int answer = -1;
         QTimer::singleShot(0, &sheet, [&]
         {
@@ -500,7 +501,7 @@ private slots:
             dock.show();
             QCOMPARE(dock.shell->again, QList<const QWindow*>({ sheet.windowHandle() }));
             QCOMPARE(dock.shell->last(sheet).corner, Qt::LeftEdge | Qt::TopEdge);
-            QCOMPARE(sheet.pos(), dock.page->pos() + QPoint(100, 88));
+            QCOMPARE(sheet.pos(), dock.page->pos() + QPoint(24, 30));
             QVERIFY(sheet.isVisible());
             QCOMPARE(answer, -1);
             sheet.done(7);

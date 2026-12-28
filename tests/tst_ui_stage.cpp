@@ -226,6 +226,62 @@ private slots:
         QCOMPARE(dock.stage.sheets.size(), 3);
     }
 
+    /** The box of a page belongs to a widget inside the window, and to another window once the page has moved there. */
+    void aBoxOfThePageIsFoundAsWell()
+    {
+        QWidget window;
+        Dock dock;
+        auto* const around = new QWidget(dock.page.get());
+        auto page = std::make_unique<QWidget>(around);
+        dock.stage.arrange(dock.open());
+        QSignalSpy opens(&dock.stage, &DockStage::dialogOpens);
+        Sheet box(page.get());
+        box.open();
+        QCOMPARE(opens.count(), 1);
+        QCOMPARE(dock.stage.sheets.size(), 1);
+        QCOMPARE(box.windowHandle()->transientParent(), dock.page->windowHandle());
+        Sheet above(&box);
+        above.open();
+        QCOMPARE(dock.stage.sheets.size(), 2);
+        above.close();
+        box.close();
+
+        window.show();
+        page->setParent(&window);
+        box.open();
+        QCOMPARE(opens.count(), 2);
+        QCOMPARE(dock.stage.sheets.size(), 2);
+        box.close();
+    }
+
+    void aDialogHoldsWhatIsBelowIt()
+    {
+        struct Counter : QWidget
+        {
+            int presses = 0;
+            void mousePressEvent(QMouseEvent*) override { ++presses; }
+        };
+        Dock dock;
+        auto counter = std::make_unique<Counter>();
+        const Counter& page = *counter;
+        DockStage::dress(*counter, true);
+        dock.page = std::move(counter);
+        dock.stage.arrange(dock.open());
+        const auto click = [&] { QTest::mouseClick(page.windowHandle(), Qt::LeftButton, {}, QPoint(5, 5)); return page.presses; };
+        QCOMPARE(click(), 1);
+        Sheet sheet(dock.page.get());
+        sheet.open();
+        QCOMPARE(sheet.windowHandle()->transientParent(), page.windowHandle()); // By this the desktop keeps it above the dock.
+        QCOMPARE(click(), 1);
+        QDialog above(&sheet);
+        above.open();
+        QCOMPARE(above.windowHandle()->transientParent(), sheet.windowHandle());
+        above.close();
+        QCOMPARE(click(), 1);
+        sheet.close();
+        QCOMPARE(click(), 2);
+    }
+
     void theDesktopsFileChooserIsNotCovered()
     {
         // As Qt runs it: a dialog of this program that is never drawn, while another program shows the real one.

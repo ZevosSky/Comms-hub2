@@ -18,10 +18,12 @@
  *     whether the profile has its cookies this time?
  *  I. All of the repair together: wait until nobody has the cookie file open, knock, write the session cookies back. Also what
  *     the question about the file does to Edge if it comes at the very moment in which Edge opens it.
+ *  J. A frame of another site that hangs when its page is to go elsewhere. Edge lets such a page go after a moment. Does it
+ *     still do so once the program has asked the page something over DevTools? And does a new page help?
  *
  * WHICH OF THEM
- *  webview2_lab.exe [letters] [--quick]. Without letters F to I. A case that another one is compared with runs as well,
- *  whatever its letter. "all" takes 15 minutes, F to I take 7.
+ *  webview2_lab.exe [letters] [--quick]. Without letters F to J. A case that another one is compared with runs as well,
+ *  whatever its letter. "all" takes 15 minutes, F to J take 7.
  *
  * THE LOG
  *  "CASE <letter> <words> : <count> of <rounds> | details", once per case, all together at the end (and once before that, in
@@ -31,6 +33,7 @@
  *    E        downloads that did not start;
  *    G        rounds in which a session cookie did not come back exactly as it had been;
  *    H, I     as A, B and C, but a missing session cookie is a loss wherever the way is meant to keep it;
+ *    J        rounds in which the page was still there when nobody waited any longer;
  *    any      where the words of a case make a statement ("the profile died", "counts as clicked"), rounds in which it was true.
  *  "TIME" lines count from the close and give median, smallest and largest; "seen in" says how often it happened at all.
  *  "COST" lines give memory and processes, "LOSS" lines describe the first few losses of each case as they happen.
@@ -53,6 +56,8 @@
  *    it all others of the same call: it claims to be secure and came by http, which happens on localhost only.
  *  - H: a round in which the marker was there and cookies were lost all the same is one that a repair would miss.
  *  - I: "held by this program" must lose, or Edge does not mind that somebody has its file open, and the rest proves nothing.
+ *  - J: "its frame lets it go" must never be held, or it is not the frame that holds the page. The frame hangs for 10 s, and
+ *    after 5 s the page counts as held.
  *  - A newest cookie "with an earlier value" means that the file was read before the last write; the old cookie missing as
  *    well means that the file could not be opened at all.
  *
@@ -188,6 +193,7 @@ struct Plan
     int boxRounds = 2;
     int touchRounds = 3;
     int jarRounds = 4;
+    int heldRounds = 3;
     qint64 sharedEnd = 420000;    ///< No lane that shares a browser process starts a round after this.
     qint64 boxEnd = 560000;
     qint64 aloneEnd = 770000;
@@ -195,13 +201,13 @@ struct Plan
 };
 
 constexpr Plan FullPlan {};
-/** For F to I alone. Old and new cookies have always been lost together, so there is no need to let them grow old. */
+/** For F to J alone. Old and new cookies have always been lost together, so there is no need to let them grow old. */
 constexpr Plan ShortPlan { .settle = 300, .oldAge = 2000, .sharedRotations = 100, .aloneRotations = 100, .watches = 0, .sharedEnd = 280000,
                            .boxEnd = 280000, .aloneEnd = 375000, .limit = 450000 };
 /** For trying out the program itself: one turn of everything. */
 constexpr Plan QuickPlan { .settle = 300, .longSettle = 1000, .oldAge = 1500, .sharedRotations = 1, .pairRotations = 2, .longRotations = 1,
                            .switchRotations = 1, .aloneRotations = 1, .watches = 1, .boxRounds = 1, .touchRounds = 1, .jarRounds = 1,
-                           .sharedEnd = 90000, .boxEnd = 90000, .aloneEnd = 150000, .limit = 180000 };
+                           .heldRounds = 1, .sharedEnd = 90000, .boxEnd = 90000, .aloneEnd = 150000, .limit = 180000 };
 
 // ------------------------------------------------------------------------------------------------------- pages and server
 
@@ -369,6 +375,29 @@ const orders = {
 };
 bridge.addEventListener("message", (event) => orders[event.data.order](event.data));
 say("loaded", { sent: atob("%COOKIES%"), own: document.cookie });
+</script>
+)html";
+
+/** A page with a frame of another site, which is asked before the page may go. That needs no click: only a box does. */
+constexpr char HeldHtml[] = R"html(<!doctype html>
+<meta charset="utf-8">
+<title>Lab: held</title>
+<body>
+<script>
+"use strict";
+const query = new URLSearchParams(location.search);
+if (query.get("role") === "frame") {
+    addEventListener("beforeunload", () => { for (const end = Date.now() + Number(query.get("busy")); Date.now() < end;) { } });
+    parent.postMessage("armed", "*");
+} else {
+    const bridge = window.chrome.webview;
+    if (query.has("frame")) {
+        addEventListener("message", () => bridge.postMessage({ kind: "armed" }));
+        bridge.addEventListener("message", (event) => { location.href = event.data.to; });
+        document.body.append(Object.assign(document.createElement("iframe"), { src: query.get("frame") }));
+    }
+    bridge.postMessage({ kind: "loaded" });
+}
 </script>
 )html";
 
@@ -571,6 +600,7 @@ private:
         if (path == "/page"_L1) { reply(socket, "text/html", QByteArray(PageHtml).replace("%COOKIES%", request.cookies.toBase64())); }
         else if (path == "/jar"_L1) { reply(socket, "text/html", QByteArray(JarHtml).replace("%COOKIES%", request.cookies.toBase64())); }
         else if (path == "/touch"_L1) { reply(socket, "text/html", TouchHtml); }
+        else if (path == "/held"_L1) { reply(socket, "text/html", HeldHtml); }
         else if (path == "/blank"_L1) { reply(socket, "text/html", "<!doctype html><title>Lab</title>"); }
         else if (path == "/cookies"_L1 || path == "/deep/cookies"_L1) { reply(socket, "text/plain", request.cookies, open); }
         else if (path == "/say"_L1)
@@ -3442,6 +3472,77 @@ void Touches::run()
     m_lab.note(u"touches"_s, u"finished"_s);
 }
 
+// ------------------------------------------------------------------------------------- J: held by a frame that hangs
+
+void measureHeld(Lab& lab)
+{
+    constexpr int HeldMs = 5000;   // The app replaces a page after 2 s.
+    constexpr int BusyMs = 10000;  // Not for ever, or it would hang on in the process that the next round's frame gets.
+    const QString name = u"held"_s;
+    const QString elsewhere = lab.address(u"/held?role=next"_s);
+    Browser browser(lab, name);
+    // On the screen, as the page that somebody sends home, but behind the windows that wait for a click.
+    SetWindowPos(browser.parking, HWND_BOTTOM, 20, 20, 480, 340, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    const std::unique_ptr<Page> keeper = browser.open(u"app-keeper"_s);
+    const auto open = [&](bool hangs) -> std::unique_ptr<Page>
+    {
+        const QString frame = lab.address(u"/held?role=frame&busy=%1"_s.arg(hangs ? BusyMs : 0), u"localhost"_s);
+        auto page = browser.open(u"app-held"_s);
+        if (!page) { return page; }
+        page->controller->put_IsVisible(TRUE);
+        page->load(lab.address(u"/held?role=main&frame="_s + QString::fromLatin1(QUrl::toPercentEncoding(frame))));
+        return page;
+    };
+    // As src/engine/common/DevToolsInquiry.h asks a page what it holds.
+    const auto ask = [](Page& page)
+    {
+        const auto attach = [&page](bool on)
+        {
+            return page.devTools(L"Target.setAutoAttach", { { u"autoAttach"_s, on }, { u"waitForDebuggerOnStart"_s, false }, { u"flatten"_s, true } }).has_value();
+        };
+        return attach(true) && page.devTools(L"Runtime.evaluate", { { u"expression"_s, u"document.title"_s } }).has_value() && attach(false);
+    };
+    const auto one = [&](bool hangs, bool asked, bool byProgram)
+    {
+        const QString words = u"%1 sends the page elsewhere, %2, its frame of another site %3"_s.arg(byProgram ? u"the program"_s : u"the page itself"_s,
+            asked ? u"after a question over DevTools"_s : u"nothing asked over DevTools"_s, hangs ? u"hangs"_s : u"lets it go (control)"_s);
+        const auto page = open(hangs);
+        if (!page || !page->hear(u"armed"_s, LoadMs) || (asked && !ask(*page)))
+        {
+            lab.change(lab.at(u"J"_s, words), [](Case& changed) { ++changed.stuck; });
+            return;
+        }
+        QElapsedTimer clock;
+        clock.start();
+        if (byProgram) { page->core->Navigate(wide(elsewhere)); }
+        else { page->tell({ { u"to"_s, elsewhere } }); }
+        const bool gone = page->hear(u"loaded"_s, HeldMs).has_value();
+        lab.time(u"J"_s, words + u", until it is there"_s, gone ? static_cast<int>(clock.elapsed()) : -1);
+        lab.count(u"J"_s, words, !gone);
+        if (gone || !byProgram) { return; }
+        // What the app does then. Pages of one profile share the process of a site, so the new frame may wait for the old one.
+        clock.start();
+        const auto fresh = open(false);
+        const bool there = fresh && fresh->hear(u"armed"_s, HeldMs).has_value();
+        lab.time(u"J"_s, u"a new page beside the one that is held, until its frame is there"_s, there ? static_cast<int>(clock.elapsed()) : -1);
+    };
+    for (int round = 0; round < lab.plan().heldRounds; ++round)
+    {
+        for (const bool hangs : { false, true })
+        {
+            for (const bool asked : { false, true })
+            {
+                for (const bool byProgram : { true, false })
+                {
+                    if (lab.now() > lab.plan().sharedEnd) { lab.note(name, u"out of time in round %1"_s.arg(round + 1)); return; }
+                    one(hangs, asked, byProgram);
+                }
+            }
+        }
+    }
+    lab.note(name, u"finished"_s);
+}
+
 // ----------------------------------------------------------------------------------- G: session cookies over a closed profile
 
 /** How they are read before the close and written back afterwards. */
@@ -4056,6 +4157,7 @@ private:
         }
         if (m_lab.asks('E')) { work(u"downloads"_s, 22000, [this] { measureDownloads(m_lab); }); }
         if (m_lab.asks('F')) { work(u"touches"_s, 4000, [this] { Touches(m_lab).run(); }); }
+        if (m_lab.asks('J')) { work(u"held"_s, 12000, [this] { measureHeld(m_lab); }); }
         if (!m_lab.asks('G')) { return; }
         work(u"jar-http"_s, 6000, [this] { Jars(m_lab, u"jar-http"_s, false, {}).run(); });
         if (m_lab.ports().secure == 0) { m_lab.note(u"jar-https"_s, u"no https server on this PC, so G knows http only"_s); return; }
@@ -4144,8 +4246,8 @@ int main(int argc, char** argv)
 {
     using namespace hub::webview2;
     QCoreApplication app(argc, argv);
-    constexpr auto Known = "ABCDEFGHI"_L1;
-    constexpr auto Usual = "FGHI"_L1;
+    constexpr auto Known = "ABCDEFGHIJ"_L1;
+    constexpr auto Usual = "FGHIJ"_L1;
     QString groups;
     bool quick = false;
     for (const QString& word : app.arguments().sliced(1))
@@ -4157,7 +4259,7 @@ int main(int argc, char** argv)
             if (Known.contains(letter)) { groups += letter; }
             else if (letter.isLetterOrNumber() || letter == u'-')
             {
-                std::printf("Usage: webview2_lab [letters of the questions, A to I, or all] [--quick]\n");
+                std::printf("Usage: webview2_lab [letters of the questions, A to J, or all] [--quick]\n");
                 return 1;
             }
         }

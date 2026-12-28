@@ -6,9 +6,9 @@ on:
   workflow_dispatch:
     inputs:
       questions:
-        description: Letters of the questions, A to I, or "all" (15 minutes). F to I take 7.
+        description: Letters of the questions, A to J, or "all" (15 minutes). F to J take 7.
         type: string
-        default: FGHI
+        default: FGHIJ
 
 permissions:
   contents: read
@@ -37,7 +37,7 @@ jobs:
         env:
           QUESTIONS: ${{ inputs.questions }}
         run: |
-          if ! [[ "$QUESTIONS" =~ ^([A-Ia-i]+|all)$ ]]; then echo "::error::Letters from A to I, or \"all\""; exit 1; fi
+          if ! [[ "$QUESTIONS" =~ ^([A-Ja-j]+|all)$ ]]; then echo "::error::Letters from A to J, or \"all\""; exit 1; fi
       - name: Compiler
         shell: pwsh
         run: |

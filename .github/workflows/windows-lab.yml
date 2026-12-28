@@ -52,7 +52,7 @@ jobs:
         timeout-minutes: 15
         run: |
           pip install --disable-pip-version-check --require-hashes --only-binary=:all: -r packaging/windows/aqtinstall.txt
-          python -m aqt install-qt windows desktop "$QT_WINDOWS" win64_msvc2022_64 -m qtimageformats -O "$RUNNER_TEMP/qt"
+          python packaging/windows/get-qt.py "$QT_WINDOWS" "$RUNNER_TEMP/qt"
           curl -fsSL --retry 3 -o sdk.nupkg "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/$WEBVIEW2_SDK/microsoft.web.webview2.$WEBVIEW2_SDK.nupkg"
           echo "$WEBVIEW2_SDK_SHA256 *sdk.nupkg" | sha256sum -c -
           7z x -y -o"$RUNNER_TEMP/webview2" sdk.nupkg > /dev/null

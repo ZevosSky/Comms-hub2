@@ -101,6 +101,7 @@ private:
     void openHeldWindow();
     void creationFailed(const QString& message);
     void closePage();
+    void forgetPage();
 
     // Host window
     void watch(Host* host);

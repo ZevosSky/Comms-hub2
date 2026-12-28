@@ -403,6 +403,9 @@ public:
         if (settle) { settle(allowed); }
     }
 
+    /** Its page has gone with the browser. Nobody waits for an answer any more. */
+    void drop() noexcept { m_settle = nullptr; }
+
     bool isOpen() const noexcept { return static_cast<bool>(m_settle); }
 
 private:

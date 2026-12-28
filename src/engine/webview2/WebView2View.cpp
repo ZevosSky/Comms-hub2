@@ -36,8 +36,8 @@
  * the clipboard and file boxes. Scripts go by GuestFrames::run() and guest.js is asked by GuestFrames::query().
  * pressFind() does give the page a click, and may: somebody has pressed that key.
  *
- * DESTRUCTION. ~View cancels the callback scope, settles what Edge waits for, removes every event registration, moves the
- * controller out of the host window, and gives it back with Runtime::closeSoon.
+ * DESTRUCTION. ~View cancels the callback scope, silences every event, settles what Edge waits for, moves the controller out of
+ * the host window, and gives it back with Runtime::closeSoon. Of a page that went with its browser it only lets go: forgetPage().
  */
 #include "engine/webview2/WebView2View.h"
 
@@ -213,6 +213,7 @@ View::~View()
 {
     m_scope.cancel();
     m_events.clear();
+    if (m_end == ProfileKeeper::End::Lost) { forgetPage(); }
     m_messages.withdraw();
     m_heldWindow.reset();
     m_mediaRequests.clear();
@@ -239,6 +240,18 @@ void View::closePage()
     m_controller.reset();
     if (m_signIn.hasLeft()) { m_runtime->profiles().signInLeft(m_profile); }
     m_runtime->closeSoon(std::exchange(m_opened, 0), m_end);
+}
+
+/** It has gone with its browser, and all that was in it too. Microsoft's own controls make no more calls to such a page either. */
+void View::forgetPage()
+{
+    for (const auto& waiting : std::exchange(m_decisions, {}))
+    {
+        if (const auto decision = waiting.lock()) { decision->drop(); }
+    }
+    m_notifications.forget();
+    m_downloads.forget();
+    closePage();
 }
 
 void View::start()
@@ -1237,7 +1250,6 @@ PageMessages::Page View::messagePage(const QString& name)
 
 void View::onProcessFailed(ICoreWebView2ProcessFailedEventArgs* args)
 {
-    if (m_stage == Stage::Gone) { return; }
     const auto kind = readValue(args, &ICoreWebView2ProcessFailedEventArgs::get_ProcessFailedKind,
                                 COREWEBVIEW2_PROCESS_FAILED_KIND_UNKNOWN_PROCESS_EXITED);
     const bool browserGone = kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED;
@@ -1245,14 +1257,15 @@ void View::onProcessFailed(ICoreWebView2ProcessFailedEventArgs* args)
     // queryGuestState() times out, which is how the app notices.
     if (!browserGone && kind != COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED) { return; }
 
-    m_stage = Stage::Gone;
-    m_end = browserGone ? ProfileKeeper::End::Lost : ProfileKeeper::End::Crashed;
-    if (browserGone)
+    if (browserGone && m_end != ProfileKeeper::End::Lost)
     {
+        m_end = ProfileKeeper::End::Lost;
         m_runtime->discardEnvironment(m_browser);
         m_frames.dropQuestions(); // Their answers may still come, all of them errors, and each asks the page for more.
     }
-    m_messages.withdraw();
+    if (m_stage == Stage::Gone) { return; } // The page's own process was the first to go.
+    m_stage = Stage::Gone;
+    if (!browserGone) { m_end = ProfileKeeper::End::Crashed; }
 
     const auto details = queryAs<ICoreWebView2ProcessFailedEventArgs2>(args);
     QString reason;
@@ -1271,13 +1284,8 @@ void View::onProcessFailed(ICoreWebView2ProcessFailedEventArgs* args)
     // After this event, since the app puts the page away at once, and Edge goes on with it when we return.
     later([this, reason]
     {
-        // It has gone with everything in it. Microsoft's own controls make no more calls to such a page either.
-        if (m_end == ProfileKeeper::End::Lost)
-        {
-            m_notifications.forget();
-            m_downloads.forget();
-            closePage();
-        }
+        if (m_end == ProfileKeeper::End::Lost) { forgetPage(); }
+        m_messages.withdraw();
         emit rendererGone(reason);
     });
 }

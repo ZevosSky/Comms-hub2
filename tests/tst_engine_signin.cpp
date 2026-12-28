@@ -2,6 +2,7 @@
  * @file tst_engine_signin.cpp
  * @brief Whether sign-ins survive the closing and opening of pages, with an Edge that behaves as the real one was measured to.
  */
+#include "engine/common/BrowserLife.h"
 #include "engine/common/ProfileKeeper.h"
 #include "engine/common/SessionCookies.h"
 #include "engine/common/SignInWatch.h"
@@ -339,6 +340,7 @@ private slots:
     void aPageThatNeverComesHoldsNobodyUp();
     void aFailureIsReported();
     void anotherBrowserProcessWaitsForThePagesOfTheOld();
+    void knowsWhetherABrowserIsRunning();
 
     void aProfileFromBeforeIsMarkedWithoutARetry();
     void aStoreThatWasNotOpenedIsOpenedAgain();
@@ -529,6 +531,41 @@ void TestSignIn::aFailureIsReported()
     test.open();
     test.edge.run(2000);
     QCOMPARE(test.edge.log.mid(2), (QStringList { u"create 2"_s, u"opened 2"_s }));
+}
+
+void TestSignIn::knowsWhetherABrowserIsRunning()
+{
+    BrowserLife life;
+    QVERIFY(!life.isRunning());
+    life.asked();
+    QVERIFY(life.isRunning());
+    life.made(100);
+    QVERIFY(life.isRunning());
+
+    // All pages have gone and the process is ending. The next page is made in another one before that is reported.
+    life.asked();
+    QVERIFY(life.ended(100));
+    QVERIFY2(life.isRunning(), "another page is being made");
+    life.made(101);
+    QVERIFY(life.isRunning());
+    QVERIFY(life.ended(101));
+    QVERIFY(!life.isRunning());
+
+    life.asked();
+    life.made(102);
+    life.asked();
+    life.made(103);
+    QVERIFY2(!life.ended(102), "its pages have not gone with it");
+    QVERIFY(life.isRunning());
+    life.asked();
+    life.failed();
+    QVERIFY(life.isRunning());
+    QVERIFY(life.ended(103));
+    QVERIFY(!life.isRunning());
+
+    life.asked();
+    life.failed();
+    QVERIFY(!life.isRunning());
 }
 
 void TestSignIn::anotherBrowserProcessWaitsForThePagesOfTheOld()

@@ -6,6 +6,7 @@
  */
 #pragma once
 
+#include "engine/common/BrowserLife.h"
 #include "engine/common/ProfileKeeper.h"
 #include "engine/webview2/ComSupport.h"
 
@@ -60,9 +61,8 @@ private:
 struct Browser
 {
     ComPtr<ICoreWebView2Environment10> environment;
-    UINT32 process = 0;    ///< The browser process of the newest controller.
-    UINT32 ended = 0;      ///< The last one that has ended.
-    bool running = false;  ///< Its process may be running. The data folder is free for another version only when it is not.
+    BrowserLife life;      ///< Of its process. The data folder is free for another version only when that has ended.
+    UINT32 ended = 0;      ///< The last one that has.
     bool outdated = false; ///< Edge has installed a newer version since.
     Subscriptions events;
 };

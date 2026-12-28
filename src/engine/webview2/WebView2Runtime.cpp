@@ -267,16 +267,15 @@ void Runtime::onNewVersion(Browser& browser)
     browser.outdated = true;
     if (&browser != m_browser.get()) { return; }
     // Everything sleeps: the next page simply starts in the new version.
-    if (!browser.running) { discardUnusedEnvironment(); }
+    if (!browser.life.isRunning()) { discardUnusedEnvironment(); }
     if (isOutdated()) { emit outdated(); }
 }
 
 void Runtime::onProcessEnded(Browser& browser)
 {
-    browser.running = false;
     // Pages that nobody uses any more are still open in there, and nobody else would hear that they have gone with it.
-    // The report may come so late that there are pages in a new process.
-    if (browser.ended == browser.process) { m_profiles->lost(&browser); }
+    if (browser.life.ended(browser.ended)) { m_profiles->lost(&browser); }
+    if (browser.life.isRunning()) { return; }
     if (&browser == m_leaving.get()) { finishLeaving(); }
     else if (&browser == m_browser.get() && browser.outdated) { discardUnusedEnvironment(); }
 }
@@ -287,7 +286,7 @@ void Runtime::leaveOutdated()
     m_leaving = m_browser;
     m_profiles->letCrashedGo(); // They would keep its process.
     forgetEnvironment();
-    if (m_leaving->running) { m_leaveTimeout.start(); }
+    if (m_leaving->life.isRunning()) { m_leaveTimeout.start(); }
     else { finishLeaving(); }
 }
 
@@ -329,9 +328,13 @@ quint64 Runtime::open(const std::shared_ptr<Browser>& browser, const QString& pr
                 std::shared_ptr<Browser> home = in.lock();
                 if (SUCCEEDED(result) && controller && home)
                 {
-                    created(S_OK, std::make_shared<ControllerPage>(std::move(home), controller));
+                    const auto page = std::make_shared<ControllerPage>(home, controller);
+                    home->life.made(page->process());
+                    home.reset();
+                    created(S_OK, page);
                     return;
                 }
+                if (home) { home->life.failed(); }
                 if (controller) { controller->Close(); }
                 home.reset();
                 created(FAILED(result) ? result : E_FAIL, nullptr);
@@ -368,8 +371,10 @@ HRESULT Runtime::createController(Browser& browser, const QString& profile, ICor
     if (!locale) { return E_NOINTERFACE; }
     locale->put_ScriptLocale(wide(QLocale::system().bcp47Name()));
 
-    browser.running = true;
-    return browser.environment->CreateCoreWebView2ControllerWithOptions(m_parking, options.get(), completed);
+    browser.life.asked();
+    const HRESULT asked = browser.environment->CreateCoreWebView2ControllerWithOptions(m_parking, options.get(), completed);
+    if (FAILED(asked)) { browser.life.failed(); }
+    return asked;
 }
 
 void Runtime::closeSoon(quint64 opened, ProfileKeeper::End end)

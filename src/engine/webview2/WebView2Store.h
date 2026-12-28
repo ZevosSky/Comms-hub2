@@ -24,6 +24,7 @@ public:
     ~ControllerPage() override { ControllerPage::close(); }
 
     ICoreWebView2Controller* controller() const noexcept { return m_controller.get(); }
+    quint32 process() const;                                ///< Of the browser. 0: unknown.
 
     void findMark(std::function<void(std::optional<bool> found)> answer) override;
     void setMark() override;

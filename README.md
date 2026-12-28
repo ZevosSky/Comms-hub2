@@ -8,7 +8,7 @@ the pages. The pages themselves run in a browser engine that fits the system:
 | | Engine | Comes from |
 | --- | --- | --- |
 | Windows 10 and 11 | WebView2 (Edge) | Windows, which also keeps it up to date |
-| Linux | Qt WebEngine (Chromium) | your distribution's Qt, or the bundled packages |
+| Linux | Qt WebEngine (Chromium) | the packages, which bring their own, or your distribution's Qt |
 
 Both are Chromium. The services need it: calls, screen sharing and sign-in pages are made for it. What goes away is the
 second browser that Electron ships, its Node.js runtime, and the browser process that drew the app's own buttons.
@@ -27,7 +27,7 @@ second browser that Electron ships, its Node.js runtime, and the browser process
 - "Start at login" starts switched off, also when the Electron version had it on, so that you do not get both. It
   follows the desktop's own list: switch the entry off or remove it there, and the switch is off at the next start.
 - Spell checking on Linux uses the dictionaries of your distribution (`hunspell-en-us` and similar packages), and only
-  works with the distribution's Qt.
+  works with the distribution's Qt, see "Packages".
 - "Add to dictionary" and the CPU figure per app are gone.
 
 ## Mail
@@ -75,6 +75,39 @@ A change shows at once: open pages stay as they are, and so does what you have t
 Text is as large as the system's, between 100 and 150 %, and rows, buttons and the panel grow with it. Nothing moves when
 the system asks for reduced motion. The app brings its own font, [Hanken
 Grotesk](https://github.com/marcologous/hanken-grotesk) under the SIL Open Font License.
+
+## Packages
+
+A version tag makes GitHub build and test everything and prepare a release (`.github/workflows/release.yml`): an installer
+and a `.zip` for Windows, and for Linux a `.deb`, an `.rpm` and a `.tar.gz` with a web engine of their own. To check a file you
+have downloaded, in the folder with it and `SHA256SUMS`; the second line needs the [GitHub CLI](https://cli.github.com) and
+proves that this workflow has built the file, and from which commit. On Windows `Get-FileHash <file>` in PowerShell takes the
+place of the first.
+
+```bash
+sha256sum --check --ignore-missing SHA256SUMS
+gh attestation verify <file> --repo ZevosSky/Comms-hub2 --signer-workflow ZevosSky/Comms-hub2/.github/workflows/release.yml
+```
+
+On Linux there are two kinds. Use the one with its own engine. Neither has everything:
+
+| | With its own engine, `comms-hub-native` | With your distribution's, `comms-hub-native-system-qt` |
+| --- | --- | --- |
+| Where from | the releases, or `build-packages.sh` | only `build-deb-system.sh`, on your own PC |
+| Security fixes of the engine | those of the newest engine there was when the release was prepared; newer ones only with the next release | whenever the distribution brings them |
+| H.264 video, AAC sound | no, so some videos and streams do not play | yes |
+| Spell checking | no | yes |
+| fcitx | yes, through what it has for ibus | yes, with `fcitx5-frontend-qt6` |
+
+A web page gets at an app's session through holes that such fixes close, so an engine without them is the greater evil.
+Ubuntu 26.04 is the example: at the end of 2026 its engine still had the fixes up to Chromium 144 with which it came out,
+and that of the releases those up to 158. `build-deb-system.sh` therefore stops when the engine is older than that of the
+releases. The panel says "Web engine misses security fixes" when that is so, and also when the engine of your version is more
+than three months old. `comms-hub --version` names the engine.
+
+The two cannot be installed side by side, and no upgrade leads from one to the other: installing one takes the other away.
+Settings and sign-ins stay. The first `.deb` for Ubuntu 26.04, of version 2.0.0, still had the name of the other one: remove
+it before you install the new one.
 
 ## Build on Windows
 
@@ -142,26 +175,24 @@ It holds for whatever lies at that path, so do not use it for a folder that othe
 Once the first page is open, a debugger can no longer attach to the program. In a debug build (`-DCMAKE_BUILD_TYPE=Debug`)
 `COMMSHUB_OPEN_MEMORY=1` in the environment leaves that out.
 
-Two scripts make packages. Neither needs root. Both name what is missing before they start, use new work folders each time
-and delete nothing.
+Two scripts make the packages described above. Neither needs root. Both name what is missing before they start, use new work
+folders each time and delete nothing.
 
-- `packaging/linux/build-deb-system.sh <output folder>` packs that build as a `.deb` of under 1 MB for the Debian or
-  Ubuntu release it runs on. Use this one where you can. It counts as newer than the bundle below, so moving over to it is
-  a normal upgrade. A second package, `comms-hub-native-dock-wayland`, holds the module for the dock. It asks for exactly
-  the Qt it was built with: after an update of Qt, build both again.
-- `packaging/linux/build-packages.sh <output folder>` is for distributions whose Qt is older than 6.8. It builds a bundle
-  that carries its own Qt, as `.tar.gz`, `.deb` and `.rpm`, for systems with glibc 2.28 or later. It needs
-  [micromamba](https://mamba.readthedocs.io) and `sudo apt install python3 binutils dpkg rpm`, and the first run downloads
-  about 460 MB (2 GB unpacked).
+- `packaging/linux/build-packages.sh <output folder>` builds the bundle that carries its own Qt, as `.tar.gz`, `.deb` and
+  `.rpm`, for systems with glibc 2.28 or later. It needs `sudo apt install python3 binutils dpkg rpm zstd`, and the first run
+  downloads about 460 MB (2 GB unpacked): the compiler, Qt and everything below it, each held to the hash in `conda.lock`.
+- `packaging/linux/build-deb-system.sh <output folder>` packs the build above as a `.deb` of about 1 MB for the Debian or
+  Ubuntu release it runs on. When it stops because the engine is too old, `--old-engine` builds the package all the same. A
+  second package, `comms-hub-native-dock-wayland`, holds the module for the dock. It asks for exactly the Qt it was built with:
+  after an update of Qt, build both again.
 
 The `.deb` and `.rpm` contain a `QtWebEngineProcess` of our own, in `libexec/comms-hub-native`. That root owns it and nobody
 else can read it is what keeps other programs out of the memory of the pages, so keep its rights (`0711`) if you make a
 package of your own with `cmake --install`. Without it Comms Hub takes Qt's.
 
-The bundle's Qt cannot play H.264 video or AAC sound, so some videos and streams may not play. It has no spell checker and
-no input through fcitx (try `QT_IM_MODULE=ibus`). Its sound goes through ALSA and needs the plug-in for your sound server:
-`pipewire-alsa`, or `libasound2-plugins` with PulseAudio. The `.deb` and `.rpm` recommend it. Printing on paper goes through
-CUPS, which they bring along; with the `.tar.gz` on a system without it there is only "Print to file (PDF)".
+The bundle's sound goes through ALSA and needs the plug-in for your sound server: `pipewire-alsa`, or `libasound2-plugins` with
+PulseAudio. The `.deb` and `.rpm` recommend it. Printing on paper goes through CUPS, which they bring along; with the `.tar.gz`
+on a system without it there is only "Print to file (PDF)".
 
 The `.tar.gz` needs no installation: start `bin/comms-hub`. `./install-launcher.sh` adds it to your menu and, on Ubuntu 23.10
 and later, prints the two AppArmor commands. Run it again after you move the folder. The licence texts are in the folder
@@ -251,6 +282,7 @@ comms-hub [--hidden] [--profile-dir <path>] [--self-test] [--version] [--help]
   when other users could put a folder of theirs in its place, and it says so when the disk or a group may let others in. On
   Windows a folder that it makes outside of your user folder can be opened by you and by administrators only; if you made it
   yourself and others can open it, it says so.
+- `--version` prints the version, on Linux also that of the web engine and up to where it has the security fixes.
 - `--self-test` proves that the engine and the app work together on this PC. It runs the real app with a temporary
   profile against small web servers on 127.0.0.1 (on Linux also one whose certificate must be refused), loads nothing from
   anywhere else, shows no window, and takes five minutes at most. It prints one `PASS` or `FAIL` line per check, writes the
@@ -354,6 +386,8 @@ The pages are treated as untrusted, even the ones you signed in to.
 - **Notifications** carry the app's name, are cleaned of markup, and are folded together when there are too many.
 - **Updates.** The app asks GitHub for the latest version number, after the start and at most once a day while you use it,
   and offers the release page. It never downloads or installs anything.
+- **The web engine.** On Windows Edge renews it. On Linux it is as new as the package it comes in, and the panel says so when it
+  misses security fixes. For that the app only compares it with the engine this version was made with, and with the date.
 - **One copy.** A second start only tells the first one to show itself, on Wayland together with the token that lets a
   window come to the front. That is the only message the local socket understands, and only your user can reach it. When
   the first one is just ending, the second waits for that and then starts. When it hangs, the second offers to end it.
@@ -443,6 +477,21 @@ not say what it does runs at full speed.
   WebEngine hands over the whole page for every picture, however little of it has changed.
 - Turn it off if you share the window of Comms Hub in a call of another program: the others would see 5 pictures a second
   while you work elsewhere. The same goes for a moving chart you want to watch on a second screen.
+
+## Renew what the packages are made of
+
+```bash
+python3 packaging/renew.py
+```
+
+It writes the newest Qt WebEngine and all below it to `packaging/linux/conda.lock`, the newest Qt for Windows, WebView2 SDK, NSIS
+and micromamba to `packaging/downloads.txt`, each with the hash of every file, and to `packaging/engine-minimum.txt` which engine
+counts as old from now on. It needs Linux and the program `zstd`. Qt for Windows stays below 6.13, which is said to run on
+Windows 11 only. Look at what has changed, build and test it, and commit the three files together.
+
+`.github/workflows/newer-engine.yml` looks every Monday whether this is due and keeps one issue about it. For a release, raise
+the version in `CMakeLists.txt` and `packaging/windows/comms-hub.rc` and push the tag `v<version>`; then look at the draft and
+publish it.
 
 ## Source
 

@@ -157,6 +157,7 @@ struct EngineLog
     bool engineOutlivedViews = false;
     bool reportsOrphanedDownloads = true;
     bool canSlowPages = true;
+    bool lacksFixes = false;
     QString refused; ///< The app whose pages cannot be created.
     std::function<void(bool)> answerDeletion;
     QStringList forgotten;
@@ -178,6 +179,7 @@ public:
     QString description() const override { return u"Test engine"_s; }
     bool reportsOrphanedDownloads() const override { return m_log.reportsOrphanedDownloads; }
     bool canSlowPages() const override { return m_log.canSlowPages; }
+    bool lacksFixes() const override { return m_log.lacksFixes; }
     std::unique_ptr<WebView> createView(const Service& service, WebViewDelegate&) override
     {
         if (service.id == m_log.refused) { return nullptr; }
@@ -997,6 +999,7 @@ private slots:
     void aPageBesideOtherWorkIsSlowed_data();
     void aPageBesideOtherWorkIsSlowed();
     void aPopOutIsSlowedOnItsOwn();
+    void thePanelHearsOfAnOldEngine();
 #ifdef Q_OS_LINUX
     void whatOpensALinkGetsNoneOfOurFiles();
 #endif
@@ -5464,6 +5467,14 @@ void TestAppHub::aPopOutIsSlowedOnItsOwn()
     // An engine that can't do it is not asked to.
     hub.log.canSlowPages = false;
     QVERIFY(!hub.app->snapshot().canSlowPages);
+}
+
+void TestAppHub::thePanelHearsOfAnOldEngine()
+{
+    Fixture hub;
+    QVERIFY(!hub.app->snapshot().engineLacksFixes);
+    hub.log.lacksFixes = true;
+    QVERIFY(hub.app->snapshot().engineLacksFixes);
 }
 
 #ifdef Q_OS_LINUX

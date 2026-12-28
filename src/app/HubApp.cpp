@@ -778,6 +778,7 @@ HubSnapshot HubApp::snapshot() const
     shot.canSlowPages = m_engine->canSlowPages();
     shot.version = QStringLiteral(COMMSHUB_VERSION);
     shot.engine = m_engine->description();
+    shot.engineLacksFixes = m_engine->lacksFixes();
     return shot;
 }
 

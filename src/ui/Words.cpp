@@ -228,6 +228,16 @@ QString savedFile(const QString& file, const QString& site)
     return file + u'\n' + (site.isEmpty() ? hint : QStringLiteral("From %1. ").arg(site) + hint);
 }
 
+QString engineLacksFixes()
+{
+    return QStringLiteral("misses security fixes");
+}
+
+QString engineAdvice()
+{
+    return QStringLiteral("Install the newest Comms Hub. If yours uses the web engine of your system, update the system as well.");
+}
+
 QString fellAsleep(const Service& service)
 {
     return about({}, service.name, hasReminders(service)

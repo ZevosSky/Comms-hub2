@@ -9,6 +9,7 @@
 #include "boxes/Box.h"
 #include "core/ConfigStore.h"
 #include "engine/Engine.h"
+#include "platform/InputMethod.h"
 #include "platform/OwnMemory.h"
 #include "platform/SureEnd.h"
 #include "platform/dock/DockStage.h"
@@ -26,6 +27,7 @@
 #include <cstdio>
 #include <cstring>
 #include <memory>
+#include <optional>
 #include <thread>
 #include <vector>
 
@@ -55,7 +57,7 @@ constexpr char HelpText[] =
     "  --profile-dir <path>  Keep settings and sign-ins in this folder instead of the usual one.\n"
     "                        Choose one where only you can write.\n"
     "  --self-test           Check the browser engine and the app on this PC, print the results and exit.\n"
-    "  -v, --version         Print the version and exit.\n"
+    "  -v, --version         Print the version, on Linux also that of the web engine, and exit.\n"
     "  -h, --help            Print this help and exit.\n";
 
 #ifdef Q_OS_WIN
@@ -84,6 +86,8 @@ bool answeredOnConsole(int argc, char** argv)
         if (std::strcmp(argv[i], "--version") == 0 || std::strcmp(argv[i], "-v") == 0)
         {
             std::puts("Comms Hub " COMMSHUB_VERSION);
+            // The scripts that make packages read this line as well.
+            if (const QString engine = hub::Engine::installed(); !engine.isEmpty()) { std::puts(qUtf8Printable(engine)); }
             return true;
         }
         if (std::strcmp(argv[i], "--help") == 0 || std::strcmp(argv[i], "-h") == 0)
@@ -305,9 +309,11 @@ int run(int& argc, char** argv, bool platformIsNamed, bool& again)
     const bool themeChosen = choosePlatformTheme();
     const bool goesOn = qEnvironmentVariableIsSet(GoesOn);
     qunsetenv(GoesOn);
+    std::optional<hub::InputMethodForStart> inputMethod(std::in_place);
 #endif
     QApplication app(argc, argv);
 #ifndef Q_OS_WIN
+    inputMethod.reset();
     if (themeChosen) { qunsetenv("QT_QPA_PLATFORMTHEME"); }
 #endif
     QCoreApplication::setApplicationVersion(QStringLiteral(COMMSHUB_VERSION));

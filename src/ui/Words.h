@@ -41,6 +41,8 @@ QString downloaded(const QString& file, const QString& site);
 QString savedFile(const QString& file, const QString& site); ///< The same for a notification, below "Download complete".
 QString closing(const Settings& settings);                ///< What the X does, with the switches as they stand.
 QString update(const UpdateInfo& info);                   ///< "up to date", "1.4.0 is available"...
+QString engineLacksFixes();                               ///< "misses security fixes"
+QString engineAdvice();                                   ///< What to do about it.
 
 // Messages. Each is one whole sentence with the app's name in it.
 QString fellAsleep(const Service& service);

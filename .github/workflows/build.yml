@@ -223,8 +223,8 @@ jobs:
       - name: Tools and Qt
         run: |
           sudo apt-get update
-          sudo apt-get install --no-install-recommends -y cmake ninja-build g++ dpkg-dev qt6-base-dev qt6-svg-dev qt6-webengine-dev \
-            qt6-qpa-plugins qt6-svg-plugins qt6-image-formats-plugins xvfb xauth dbus-x11 openbox
+          sudo apt-get install --no-install-recommends -y cmake ninja-build g++ dpkg-dev libxcb1-dev qt6-base-dev qt6-base-private-dev \
+            qt6-svg-dev qt6-webengine-dev qt6-qpa-plugins qt6-svg-plugins qt6-image-formats-plugins xvfb xauth dbus-x11 openbox
       - name: Tests, with the real engine
         run: |
           cmake -G Ninja -S . -B build -DCMAKE_BUILD_TYPE=Release -DCOMMSHUB_WERROR=ON
@@ -234,7 +234,9 @@ jobs:
           dbus-run-session -- xvfb-run -a -s "-screen 0 1920x1080x24" bash -c 'openbox & ctest --test-dir build --output-on-failure'
           dbus-run-session -- xvfb-run -a build/comms-hub --self-test
       - name: Build the package
-        run: packaging/linux/build-deb-system.sh "$PWD/out"
+        run: |
+          packaging/linux/build-deb-system.sh "$PWD/out"
+          ls out/comms-hub-native-dock-wayland_*.deb # Without its headers the script goes on without it.
       - name: Self-test of the installed package
         run: |
           sudo apt-get install --no-install-recommends -y ./out/*.deb

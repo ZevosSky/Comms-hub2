@@ -12,6 +12,23 @@ string(SUBSTRING ${layer_header} 0 16 layer_header)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${layer_folder}/LayerShell.h)
 target_compile_definitions(hub_platform PRIVATE COMMSHUB_LAYER_HEADER="${layer_header}" COMMSHUB_DOCK_MODULE_DIR="${COMMSHUB_DOCK_MODULE_DIR}")
 
+# The stage is not there on Windows, so its test is not with those that are built everywhere. It does not need the module.
+# CTest is included later, and until then its switch has no value.
+set(layer_tests OFF)
+if((BUILD_TESTING OR NOT DEFINED BUILD_TESTING) AND TARGET Qt6::Test)
+    set(layer_tests ON)
+    set(layer_suppressions "LSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/tests/lsan.supp")
+    find_path(COMMSHUB_QPA_HEADERS qpa/qplatformnativeinterface.h PATHS ${Qt6Gui_INCLUDE_DIRS} PATH_SUFFIXES ${Qt6Gui_VERSION}/QtGui NO_DEFAULT_PATH)
+    add_executable(tst_ui_layerstage tests/wayland/tst_ui_layerstage.cpp)
+    target_include_directories(tst_ui_layerstage PRIVATE tests)
+    if(COMMSHUB_QPA_HEADERS)
+        target_include_directories(tst_ui_layerstage SYSTEM PRIVATE ${COMMSHUB_QPA_HEADERS})
+    endif()
+    target_link_libraries(tst_ui_layerstage PRIVATE hub_platform hub_boxes Qt6::Test)
+    add_test(NAME tst_ui_layerstage COMMAND tst_ui_layerstage)
+    set_tests_properties(tst_ui_layerstage PROPERTIES TIMEOUT 300 ENVIRONMENT "QT_QPA_PLATFORM=offscreen;${layer_suppressions}")
+endif()
+
 set(QT_NO_PRIVATE_MODULE_WARNING ON)                        # That it fits one version only is known, see above.
 find_package(Qt6WaylandClient QUIET)
 if(NOT TARGET Qt6::WaylandClientPrivate)                    # A package of its own since Qt 6.9.
@@ -61,7 +78,7 @@ add_dependencies(hub_platform docklayer)                    # Whoever builds the
 find_path(COMMSHUB_WAYLAND_SERVER wayland-server.h HINTS ${Qt6WaylandClient_INCLUDE_DIRS} ${CMAKE_PREFIX_PATH} PATH_SUFFIXES include)
 find_library(COMMSHUB_WAYLAND_SERVER_LIBRARY wayland-server)
 mark_as_advanced(COMMSHUB_WAYLAND_SERVER COMMSHUB_WAYLAND_SERVER_LIBRARY)
-if((BUILD_TESTING OR NOT DEFINED BUILD_TESTING) AND TARGET Qt6::Test AND COMMSHUB_WAYLAND_SERVER AND COMMSHUB_WAYLAND_SERVER_LIBRARY)
+if(layer_tests AND COMMSHUB_WAYLAND_SERVER AND COMMSHUB_WAYLAND_SERVER_LIBRARY)
     foreach(protocol wlr-layer-shell-unstable-v1 xdg-shell)
         add_custom_command(OUTPUT ${layer_generated}/${protocol}-server.h DEPENDS ${layer_folder}/${protocol}.xml VERBATIM
             COMMAND ${COMMSHUB_WAYLAND_SCANNER} server-header ${layer_folder}/${protocol}.xml ${layer_generated}/${protocol}-server.h)
@@ -74,6 +91,5 @@ if((BUILD_TESTING OR NOT DEFINED BUILD_TESTING) AND TARGET Qt6::Test AND COMMSHU
     target_link_libraries(tst_ui_layershell PRIVATE hub_platform hub_boxes Qt6::Test Qt6::WaylandClientPrivate ${COMMSHUB_WAYLAND_SERVER_LIBRARY})
     add_dependencies(tst_ui_layershell docklayer)
     add_test(NAME tst_ui_layershell COMMAND tst_ui_layershell)
-    set_tests_properties(tst_ui_layershell PROPERTIES TIMEOUT 300
-        ENVIRONMENT "LSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/tests/lsan.supp")
+    set_tests_properties(tst_ui_layershell PROPERTIES TIMEOUT 300 ENVIRONMENT "${layer_suppressions}")
 endif()

@@ -251,27 +251,32 @@ private slots:
     {
         QFETCH(bool, always);
         Dock dock;
-        const auto open = [&](int up) { dock.stage->arrange({ { .window = &dock.strip, .spot = {}, .size = { 18, 112 }, .inset = { 0, up } } }); };
+        const auto open = [&](int up, int in = 0) { dock.stage->arrange({ { .window = &dock.strip, .spot = {}, .size = { 18, 112 }, .inset = { in, up } } }); };
         open(20);
         QVERIFY(QTest::qWaitForWindowExposed(&dock.strip));
         QTest::qWait(200);
         Stranger other;
         int shown = 0;
-        QRect last = dock.strip.geometry();
+        QRect showing = dock.strip.geometry();
         QTimer manager;
         connect(&manager, &QTimer::timeout, this, [&]
         {
             const QRect now = dock.strip.geometry();
-            if (!dock.strip.isVisible() || now.right() < 1919 || now == last || (shown && !always)) { return; }
+            if (!dock.strip.isVisible() || now.right() < 1919 || (now == showing && !(shown && always))) { return; }
             other.move(idOf(dock.strip), now.topLeft() - QPoint(11, 0));
         });
         manager.start(2);
         struct Count : QObject
         {
             int& shown;
-            explicit Count(int& number) : shown(number) {}
-            bool eventFilter(QObject*, QEvent* event) override { shown += event->type() == QEvent::Show; return false; }
-        } count(shown);
+            QRect& showing;
+            Count(int& number, QRect& at) : shown(number), showing(at) {}
+            bool eventFilter(QObject* window, QEvent* event) override
+            {
+                if (event->type() == QEvent::Show) { ++shown; showing = static_cast<QWidget*>(window)->geometry(); }
+                return false;
+            }
+        } count(shown, showing);
         dock.strip.installEventFilter(&count);
         open(300);
         QTRY_COMPARE(shown, 1);
@@ -279,6 +284,20 @@ private slots:
         QCOMPARE(shown, 1);                                 // No quarrel.
         QCOMPARE(dock.strip.geometry().right() == 1919, !always);
         QVERIFY(dock.strip.isVisible());
+        if (always) { return; }
+
+        // Away from there and back, and as when a screen has gone: the window manager alone has moved it.
+        showing = {};
+        open(300, 40);
+        QTRY_COMPARE(dock.strip.geometry().right(), 1879);
+        open(300);
+        QTRY_COMPARE(shown, 2);
+        QTRY_COMPARE(dock.strip.geometry().right(), 1919);
+        emit dock.screens.changed();
+        showing = {};
+        other.move(idOf(dock.strip), dock.strip.geometry().topLeft() - QPoint(11, 0));
+        QTRY_COMPARE(shown, 3);
+        QTRY_COMPARE(dock.strip.geometry().right(), 1919);
     }
 
     /** The full window asks for the free area as well. That must not make the dock deaf: both use one connection. */

@@ -143,7 +143,8 @@ For a program in any other folder see "Build on Linux".
   lost: a call, an unsent message, something unsaved or a download. Logging out and shutting down do not ask, except perhaps
   on KDE Plasma with Wayland, which may close the window like you would.
 - **A page that did not load** is tried again by itself: soon when there is no connection, otherwise every ten minutes, and
-  at once when the network changes or the PC wakes up. A page that hangs is replaced when you press Reload.
+  within seconds when the network is back or the PC wakes up. A form that led to it, such as an order, is not sent again
+  then, only when you press Reload. A page that hangs is replaced when you press Reload.
 - **A download** whose connection breaks goes on by itself if the connection is back within a minute.
 - **Ctrl+F** searches the page. Pressed again in the search bar, it goes to the page, for apps with a search of their own.
 - **Tray.** On GNOME a tray icon needs the AppIndicator extension, which Ubuntu includes. Without a tray the app never
@@ -179,7 +180,8 @@ comms-hub [--hidden] [--profile-dir <path>] [--self-test] [--version] [--help]
 | Linux | `~/.config/Comms Hub Native` (or under `$XDG_CONFIG_HOME`) |
 
 - `hub-config.json`: apps, settings, window position and remembered camera and microphone answers. Beside it lies
-  `hub-config.good.json`, what the last good start has read. It is used when the first file is damaged or gone.
+  `hub-config.good.json`, what the last good start has read. It is used when the first file is damaged or gone. Apps you
+  have removed since stay removed, what you blocked stays blocked, and what you had allowed is asked again.
   `hub-config.v2.json` (or a higher number) is what a newer Comms Hub had written before an older one wrote over it.
 - `icons`: pictures you chose for apps.
 - `profiles`: one browser profile per app, with its cookies and cache. **Whoever can read this folder can use your
@@ -204,7 +206,8 @@ The pages are treated as untrusted, even the ones you signed in to.
 - **Permissions.** An app's own site may use the camera and microphone. Any other site inside it has to ask. "Always
   allow" makes a yes last; a Block always lasts. Sharing the screen asks every time. Only an app's own site can show
   notifications. Location, reading the clipboard, USB and everything else is refused without a question. A page can put
-  something on the clipboard only in the five seconds after you clicked or typed in it.
+  something on the clipboard only in the five seconds after you clicked or typed in it, and so can, on Linux, the sites
+  inside that page. Leaving the page or the app ends it at once.
   - On Linux a yes without "Always allow" is for one use: what has started goes on, and the next time the site asks again.
     If that site fills the whole page or pop-out, the yes lasts until the page is closed or reloaded.
   - An app can ask three times a minute, and only while you are looking at it; its pop-outs only while the app is open in

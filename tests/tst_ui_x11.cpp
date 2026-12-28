@@ -12,8 +12,11 @@
 #include "boxes/Sheet.h"
 #include "platform/dock/DockStage.h"
 #include "platform/dock/X11Desktop.h"
+#include "ui/ThemeHost.h"
 
+#include <QFile>
 #include <QSignalSpy>
+#include <QTemporaryDir>
 #include <QTimer>
 
 #include <xcb/xcb.h>
@@ -146,12 +149,17 @@ class TestX11 : public QObject
 {
     Q_OBJECT
 
+    std::unique_ptr<ThemeHost> m_look;
+    bool m_isKde = false;                                   ///< Fonts that the desktop has set came with the application.
+
 private slots:
     void initTestCase()
     {
         if (QGuiApplication::platformName() != u"xcb"_s) { QSKIP("Needs an X server."); }
         const Stranger stranger;
         if (!QTest::qWaitFor([&] { return !stranger.read(stranger.root(), "_NET_SUPPORTING_WM_CHECK").isEmpty(); }, 3000)) { QSKIP("Needs a window manager."); }
+        m_isKde = QApplication::font("QMenu").pointSize() == 33 && QApplication::font("QToolButton").pointSize() == 34;
+        m_look = std::make_unique<ThemeHost>();
     }
 
     void aFilmPutsTheDockAway()
@@ -200,6 +208,16 @@ private slots:
         busy.start(5);
         other.film();
         QTRY_VERIFY_WITH_TIMEOUT(!dock.page.isVisible(), 3000);
+    }
+
+    /** KDE has fonts of its own for menus, tooltips and more, and Qt takes them each time an application gets a style. */
+    void ourFontIsEverywhere()
+    {
+        if (!m_isKde) { QSKIP("This Qt has no KDE theme of its own."); }
+        const QFont ours = m_look->theme().font(Text::Body);
+        QCOMPARE(QApplication::font(), ours);
+        QCOMPARE(QApplication::font("QMenu"), ours);
+        QCOMPARE(QApplication::font("QToolButton"), ours);
     }
 
     /** Xfce's window manager keeps a window that moves some pixels away from the edge of the screen, but not one that is shown. */
@@ -398,6 +416,15 @@ private slots:
 int main(int argc, char** argv)
 {
     if (qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM")) { qputenv("QT_QPA_PLATFORM", qEnvironmentVariableIsEmpty("DISPLAY") ? "offscreen" : "xcb"); }
+    // As in a KDE session, with a font for menus and another one for tool buttons. See ourFontIsEverywhere().
+    const QTemporaryDir settings;
+    QFile file(settings.filePath(u"kdeglobals"_s));
+    if (!file.open(QIODevice::WriteOnly)) { return 1; }
+    file.write("[General]\nmenuFont=Monospace,33,-1,5,50,0,0,0,0,0\ntoolBarFont=Monospace,34,-1,5,50,0,0,0,0,0\n");
+    file.close();
+    qputenv("XDG_CONFIG_HOME", settings.path().toLocal8Bit());
+    qputenv("QT_QPA_PLATFORMTHEME", "kde");
+    qputenv("KDE_SESSION_VERSION", "6");
     QApplication app(argc, argv);
     TestX11 test;
     return QTest::qExec(&test, argc, argv);

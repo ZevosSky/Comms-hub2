@@ -417,7 +417,7 @@ hub--PlainText { qproperty-lineHeight: @line; }
 hub--PlainText#boxText { font-size: @titlepx; font-weight: @titleWeight; qproperty-lineHeight: @titleLine; }
 QLabel#boxMark { background: @alarm; color: @onAlarm; font-size: @smallpx; font-weight: 600; margin-top: @markToppx;
     min-width: @countpx; max-width: @countpx; min-height: @countpx; max-height: @countpx; border-radius: @countHalfpx; }
-QToolTip { background: @ink; color: @onInk; border: 0; border-radius: @commandRadiuspx; padding: @tipToppx 4px @tipBottompx 4px; font-size: @smallpx; }
+QToolTip { background: @ink; color: @onInk; border: 1px solid @outline; border-radius: @commandRadiuspx; padding: @tipToppx 3px @tipBottompx 3px; font-size: @smallpx; }
 QLabel#fullScreenNotice { background: @ink; color: @onInk; border: 1px solid @onInk; border-radius: @groundRadiuspx; padding: 12px 20px; }
 QMenu { background: @group; color: @ink; border: 1px solid @outline; border-radius: @groundRadiuspx; padding: 5px; }
 QMenu::item { padding: 7px 24px 7px 18px; border-radius: @commandRadiuspx; background: transparent; }
@@ -446,9 +446,9 @@ QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; }
 QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
 )");
     const int count = measure(18) / 2 * 2;                  // Even, or it is no circle.
-    // Around a tooltip Qt itself puts one pixel and the padding of the left side, on every side.
-    const int tipTop = std::max(0, (measure(32) - QFontMetrics(font(Text::Small)).height()) / 2 - 5);
-    const int tipBottom = std::max(0, (measure(32) - QFontMetrics(font(Text::Small)).height() + 1) / 2 - 5);
+    // Around a tooltip Qt itself puts one pixel, and its edge and padding of the left side, on every side.
+    const int tipTop = std::max(0, (measure(32) - QFontMetrics(font(Text::Small)).height()) / 2 - 6);
+    const int tipBottom = std::max(0, (measure(32) - QFontMetrics(font(Text::Small)).height() + 1) / 2 - 6);
     const std::pair<const char*, QString> values[] = {
         // The longer names first: one can be the beginning of another.
         { "@commandRadius", QString::number(m_measures.commandRadius) }, { "@buttonRadius", QString::number(m_measures.buttonRadius) },

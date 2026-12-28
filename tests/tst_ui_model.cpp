@@ -86,6 +86,14 @@ private slots:
         QCOMPARE(accents.indexOf(QChar(0x200b)), 40);
         const QString words = QStringLiteral("several words none of which is long at all, whatever the line");
         QCOMPARE(format::toolTip(words), words);
+        // Qt takes this one for markup too, and would then turn the numbers into the character that writes backwards.
+        for (const char* text : { "&lt; &#8238;abc", "a &lt; b & c", "&lt;b" })
+        {
+            const QString tip = format::toolTip(QString::fromLatin1(text));
+            QTextDocument shown;
+            shown.setHtml(tip);
+            QCOMPARE(Qt::mightBeRichText(tip) ? shown.toPlainText() : tip, QString::fromLatin1(text));
+        }
         const QString hostile = format::toolTip(QStringLiteral("<img src=x>&"));
         QVERIFY(Qt::mightBeRichText(hostile));
         QVERIFY(hostile.contains(QStringLiteral("&lt;img src=x&gt;&amp;")));

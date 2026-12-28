@@ -1202,7 +1202,9 @@ private:
             return;
         }
         const bool isMixed = std::ranges::any_of(profile.lives, [&](const auto& other) { return other.get() != &life && !other->isOver; });
-        if (std::exchange(profile.isMixed, isMixed) || life.isUsed || isMixed || life.session == profile.kept || (profile.mayHaveNone && life.session.empty())) { return; }
+        // Two browsers had a session of their own each. That stays so for as long as the pages of one of them go on.
+        const bool goesOn = life.isUsed && profile.isMixed;
+        if (std::exchange(profile.isMixed, isMixed || goesOn) || life.isUsed || isMixed || life.session == profile.kept || (profile.mayHaveNone && life.session.empty())) { return; }
         if (life.session == profile.signedInSince) { return; }
         const bool isLess = std::ranges::includes(profile.kept, life.session);
         const bool wasSlow = page.restoredAt >= 0 && (page.isRefused || m_awake - page.restoredAt >= ProfileKeeper::RestoreMs);

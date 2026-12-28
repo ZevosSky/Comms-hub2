@@ -5,7 +5,8 @@
  * The app under test is a complete HubApp with two apps at the same address. The pages ask the server for their next
  * command and report over HTTP, so nothing has to be injected into them and both engines run the same test.
  * A third app is there so that the other two can sleep at once, and a fourth has an https address with a certificate that
- * has to be refused.
+ * has to be refused. On Windows another program takes the cookies of a fifth. Gmail and Calendar are sent to the same server,
+ * because they share a profile.
  *
  * A sign-in counts as kept only when the cookies come with the page's very first request. A server that misses them there
  * answers with its sign-in page, even if the engine finds them a moment later.
@@ -1325,7 +1326,8 @@ QString SelfTest::startsAgain()
         if (!problems.isEmpty()) { return u"round %1: %2"_s.arg(round).arg(problems.join(u"; "_s)); }
     }
     m_hub->selectService(m_a);
-    m_hub->setServiceEnabled(m_b, false);
+    m_hub->setServiceEnabled(m_b, false);                   // It asks the page first.
+    if (!waitFor([&]() { return !m_hub->services().view(m_b); })) { return u"the page of the second app did not close"_s; }
     return judgeNotes();
 }
 

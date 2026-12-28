@@ -16,6 +16,7 @@
 #include <QtTest>
 
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <csignal>
 #include <cstdio>
@@ -133,6 +134,7 @@ private slots:
     void keepsTimes();
     void letsNobodyElseIn();
     void letsUsInWithClosedMemory();
+    void keepsAWriteWithoutTheHelper();
     void goesOnWithWhatIsOpen();
     void showsALostFileAsEmpty();
     void takesNoNoticeOfSignals();
@@ -662,6 +664,28 @@ void tst_vault_folder::letsUsInWithClosedMemory()
     QVERIFY(write(shown.path() + u"/f"_s, "text"));
     QCOMPARE(read(shown.path() + u"/f"_s), "text");
     QCOMPARE(othersMayRead(shown.path() + u"/f"_s), 1);
+}
+
+/**
+ * T7: what a program writes is safe with the kernel at once, as with any other folder. If each piece had to wait for the helper, a kill
+ * would leave half of it far more often, and Chromium throws a database away for that: 9 of 60 kills instead of 1 of 50.
+ */
+void tst_vault_folder::keepsAWriteWithoutTheHelper()
+{
+    VaultMount shown;
+    if (!mount(shown)) { return; }
+    const int file = ::open(QFile::encodeName(shown.path() + u"/f"_s).constData(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    QVERIFY(file >= 0);
+    QCOMPARE(::write(file, "one ", 4), 4);
+    QCOMPARE(::kill(pid_t(shown.helper()), SIGSTOP), 0);
+    std::atomic<ssize_t> written = 0;
+    std::thread writer([&] { written = ::write(file, "two", 3); });
+    const bool isKept = QTest::qWaitFor([&] { return written != 0; }, 2000);
+    QCOMPARE(::kill(pid_t(shown.helper()), SIGCONT), 0);
+    writer.join();
+    ::close(file);
+    QVERIFY(isKept);
+    QCOMPARE(read(shown.path() + u"/f"_s), "one two");
 }
 
 /** T8: at the end the browser may still write, when nobody can open anything any more. */

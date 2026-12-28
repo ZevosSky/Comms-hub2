@@ -64,8 +64,11 @@ public:
     /** Exactly these windows are visible from now on, the first one lowest. Costs little when little has changed. */
     void arrange(const QList<Piece>& pieces);
     /** The user has asked for the dock itself (tray, second start, a click on an alert): it gets the keyboard and shows even
-     *  above a film, until the keyboard goes to another program. After arrange(). */
+     *  above a film, until the keyboard goes to another program. Said before the arrange() that opens it, or a desktop would
+     *  put the new windows below the film first. */
     void call();
+    /** The keyboard was the dock's own a moment ago, in its own film: it goes on in the page. Nothing is put above anything. */
+    void keepKeys();
     /** A dialog of another process is open and must not be covered. For the desktop's file chooser this happens by itself. */
     void standBack(bool on);
 
@@ -96,6 +99,7 @@ protected:
     bool isCalled() const { return m_called; }
     bool isBack() const { return m_back; }
     QWidget* keysWindow() const;
+    void endCall();                                         ///< The user has gone to another program.
 
 private:
     void followScreens();
@@ -107,6 +111,7 @@ private:
     ScreenId m_home;
     QPointer<QScreen> m_screen;
     bool m_called = false;
+    bool m_keysDue = false;                                 ///< Called for, but its window was not there yet.
     bool m_back = false;
     bool m_applying = false;
     bool m_again = false;                                   ///< refresh() was called meanwhile.

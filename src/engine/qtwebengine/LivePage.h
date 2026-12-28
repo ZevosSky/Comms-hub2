@@ -163,6 +163,7 @@ public:
     bool isPrinting() const { return m_print != nullptr; }
     bool isNeededForPrint() const; ///< Another document would be printed, or none.
 
+    void noteLeaving(); ///< Another document is on its way.
     void noteCommit();
     /** A page may want to go on while it is being printed, as if print() had waited. It goes when that is over. */
     void goAfterPrint(const QUrl& url) { m_afterPrint = url; }
@@ -184,6 +185,7 @@ private:
     std::unique_ptr<DevToolsWindow> m_devTools;
     std::unique_ptr<PrintJob> m_print;
     QUrl m_afterPrint;
+    bool m_isPrintOld = false; ///< It is about a document that is about to go.
 
     WebView* m_webView;
     WebViewDelegate* m_delegate;

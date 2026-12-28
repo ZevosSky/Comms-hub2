@@ -1118,6 +1118,78 @@ private slots:
         QVERIFY(state.draft);
     }
 
+    /** Mail editors that stop the browser and write by themselves. The browser then never says that text has changed. */
+    void draftsWrittenByThePage_data()
+    {
+        QTest::addColumn<QByteArray>("script");
+        QTest::newRow("beforeinput") << QByteArray("e.addEventListener('beforeinput', (v) => { v.preventDefault(); write(v.data); });");
+        QTest::newRow("keydown") << QByteArray("e.addEventListener('keydown', (v) => { if (v.key.length === 1 && !v.ctrlKey) { v.preventDefault(); write(v.key); } });");
+        QTest::newRow("in a frame it fills itself") << QByteArray("e.addEventListener('keydown', (v) => { if (v.key.length === 1) { v.preventDefault(); write(v.key); } });");
+        QTest::newRow("paste") << QByteArray("e.addEventListener('beforeinput', (v) => v.preventDefault());"
+                                             "e.addEventListener('paste', (v) => { v.preventDefault(); write(v.clipboardData.getData('text')); });");
+    }
+    void draftsWrittenByThePage()
+    {
+        QFETCH(QByteArray, script);
+        const QByteArray row(QTest::currentDataTag());
+        const bool inFrame = row.startsWith("in a frame");
+        m_site->page(u"/host"_s, "<title>0</title><script>onload = () => {"
+            + QByteArray(inFrame ? "const f = document.createElement('iframe'); document.body.append(f); const d = f.contentDocument, w = f.contentWindow;" : "const d = document, w = window;")
+            + "const e = d.createElement('div'); e.contentEditable = true; d.body.append(e); w.focus(); e.focus();"
+              "const write = (text) => { e.append(text); document.title = 'typed'; }; " + script + " };</script>");
+        const Shown view(makeView());
+        LOAD(view, m_site->url(u"/host"_s));
+        QVERIFY(!guestState(*view.view).draft);
+        QApplication::clipboard()->setText(u"pasted"_s);
+        QTRY_VERIFY2_WITH_TIMEOUT((row == "paste" ? QTest::keyClick(inputOf(*view.view), Qt::Key_V, Qt::ControlModifier) : QTest::keyClicks(inputOf(*view.view), u"a"_s),
+            QTest::qWait(50), view->title() == u"typed"_s), qPrintable(view->title()), LoadMs);
+        QVERIFY(guestState(*view.view).draft);
+    }
+
+    /** A key that is a command writes nothing, and an editor may be full before anyone touches it. */
+    void shortcutsAreNoDraft()
+    {
+        m_site->page(u"/host"_s, "<title>0</title><textarea id=t>Best regards</textarea><script>t.focus(); addEventListener('keyup', ({ key }) => { if (key === 'b') { document.title = 'pressed'; } })</script>" + InputProbe);
+        const Shown view(makeView());
+        LOAD(view, m_site->url(u"/host"_s));
+        QVERIFY(acceptsInput(*view.view));
+        QTest::keyClick(inputOf(*view.view), Qt::Key_B, Qt::ControlModifier);
+        QTest::keyClick(inputOf(*view.view), Qt::Key_End);
+        EXPECT_TITLE(view, u"pressed"_s);
+        QVERIFY(!guestState(*view.view).draft);
+    }
+
+    /** After sending, the page takes the editor's frame away, and its scripts may still hold on to what was in it. */
+    void aSentMailIsNoDraft()
+    {
+        m_site->page(u"/host"_s, "<title>0</title><iframe id=f></iframe><script>onload = () => { const d = f.contentDocument; d.body.innerHTML = '<div id=e contenteditable></div>';"
+                                 "const e = d.getElementById('e'); window.kept = [e]; f.contentWindow.focus(); e.focus();"
+                                 "f.contentWindow.addEventListener('input', () => { document.title = 'typed'; }); onhashchange = () => { f.remove(); document.title = 'sent'; }; }</script>");
+        const Shown view(makeView());
+        LOAD(view, m_site->url(u"/host"_s));
+        QTRY_VERIFY2_WITH_TIMEOUT((QTest::keyClicks(inputOf(*view.view), u"a"_s), QTest::qWait(50), view->title() == u"typed"_s), qPrintable(view->title()), LoadMs);
+        QVERIFY(guestState(*view.view).draft);
+        view->load(m_site->url(u"/host#sent"_s));
+        EXPECT_TITLE(view, u"sent"_s);
+        QVERIFY(!guestState(*view.view).draft);
+    }
+
+    /** A frame of another site that hangs, such as an advertisement, does not silence the page around it. */
+    void aHungFrameDoesNotHideADraft()
+    {
+        m_site->page(u"/advert"_s, "<script>onmessage = () => { while (true) {} }; parent.postMessage('ready', '*')</script>");
+        m_site->page(u"/host"_s, "<title>0</title><textarea id=t></textarea><script>onmessage = () => { document.title = 'ready'; t.focus(); };"
+                                 "oninput = () => { document.title = 'typed'; f.contentWindow.postMessage('hang', '*'); }</script>"
+                                 "<iframe id=f src='http://localhost:{port}/advert'></iframe>");
+        const Shown view(makeView());
+        LOAD(view, m_site->url(u"/host"_s));
+        QTRY_VERIFY2_WITH_TIMEOUT((QTest::keyClicks(inputOf(*view.view), u"a"_s), QTest::qWait(50), view->title() == u"typed"_s), qPrintable(view->title()), LoadMs);
+        QTest::qWait(200);
+        const GuestState state = guestState(*view.view, true, 1000);
+        QVERIFY(!state.answered);
+        QVERIFY(state.draft);
+    }
+
     void unloadVeto_data()
     {
         QTest::addColumn<QByteArray>("html");

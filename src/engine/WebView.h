@@ -35,10 +35,12 @@ class WebView;
 /** What guest.js reports when asked. Untrusted: it only ever delays sleeping. */
 struct GuestState
 {
-    bool answered = false;     ///< False: the page did not reply in time (hung) or could not be asked.
+    bool answered = false;     ///< False: a frame did not reply in time (hung) or could not be asked. The others' word still counts.
     bool draft = false;        ///< An editor the user typed in still holds unsent text.
     int captures = 0;          ///< Live camera, microphone and screen tracks, and calls or streams the page receives.
     bool vetoesUnload = false; ///< A beforeunload handler objects. Only filled in when askUnload was true.
+
+    bool holdsSomething() const { return draft || captures > 0 || vetoesUnload; }
 };
 
 enum class LoadFailure { Network, Certificate, Redirects, Other };

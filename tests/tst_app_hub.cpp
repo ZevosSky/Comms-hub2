@@ -795,6 +795,7 @@ private slots:
     void refusesSleepInACall();
     void refusesSleepWithAnUnsavedPopup();
     void quittingAsksOnlyWhenSomethingWouldBeLost();
+    void aHungFrameHidesNothingWhenQuitting();
     void quittingWaitsForNoPage();
     void aQuestionAboutLeavingComesOnceAndIsSeen();
     void aFoldedDockUnfoldsToAsk();
@@ -3563,6 +3564,21 @@ void TestAppHub::quittingAsksOnlyWhenSomethingWouldBeLost()
     QVERIFY(hub.app->mainWindow()->isVisible());
     QVERIFY(press(u"Quit"_s));
     QTRY_COMPARE(hub.quits, 2);
+}
+
+void TestAppHub::aHungFrameHidesNothingWhenQuitting()
+{
+    Fixture hub;
+    hub.page(u"one"_s)->reportCommit(OneHome);
+    hub.page(u"one"_s)->guest = { false, true, 0, false };  // One frame hangs, another holds a mail.
+    hub.app->quit();
+    QCOMPARE(openQuestions().size(), 1);
+    QCOMPARE(openQuestions().first()->detail(), u"one holds an unsent message."_s);
+    QVERIFY(press(u"Cancel"_s));
+    hub.page(u"one"_s)->guest = {};                         // Nothing heard is no reason to ask.
+    hub.app->quit();
+    QCOMPARE(openQuestions().size(), 0);
+    QCOMPARE(hub.quits, 1);
 }
 
 void TestAppHub::quittingWaitsForNoPage()

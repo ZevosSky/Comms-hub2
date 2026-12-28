@@ -4,7 +4,7 @@
  *        would be lost.
  *
  * Only what the user asks for comes through here. The end of the session, a signal and a page that closes its own window
- * never ask. A page that does not answer in time is no reason to ask either.
+ * never ask. A page that does not answer in time is no reason to ask either, but what some of its frames have said is.
  */
 #include "app/HubApp.h"
 
@@ -76,7 +76,6 @@ QStringList HubApp::sharingProfile(const QString& serviceId) const
 
 Protection HubApp::heldBy(const GuestState& guest)
 {
-    if (!guest.answered) { return Protection::None; }
     return guest.captures > 0 ? Protection::Capture : guest.draft ? Protection::Draft
         : guest.vetoesUnload  ? Protection::UnloadVeto : Protection::None;
 }

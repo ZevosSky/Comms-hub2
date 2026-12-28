@@ -11,6 +11,7 @@
  */
 #include "core/ServiceManager.h"
 
+#include "core/Catalog.h"
 #include "core/UrlPolicy.h"
 
 #include <QPointer>
@@ -361,7 +362,9 @@ struct ServiceManager::Private
         if (!entry.service.enabled || entry.serial != 0 || entry.locked) { return; }
         entry.woken = entry.visited && entry.failure == Entry::Failure::None;
         clearFailure(entry);
-        if (!url::isWeb(entry.lastUrl)) { entry.lastUrl = entry.service.url; }
+        // The addresses inside some apps hold the number of a session that may be over by now.
+        const catalog::App* const app = catalog::rowOf(entry.service);
+        if (!url::isWeb(entry.lastUrl) || (app && app->wakesAtHome)) { entry.lastUrl = entry.service.url; }
         if (!url::isWeb(entry.lastUrl))
         {
             fail(entry, Entry::Failure::Load, u"The address must start with https:// or http://."_s);
@@ -427,12 +430,14 @@ struct ServiceManager::Private
         const bool manual = entry.questionManual;
         const bool forced = entry.questionForced;
         cancelQuestion(entry);
+        // One frame may hang, such as an advertisement, while the one beside it holds a mail.
+        const bool heard = guest.answered || guest.holdsSomething();
 
         if (manual)
         {
             // What would be lost stops "Sleep now", and so does a window opened meanwhile. A hung page cannot object.
             forgetAnswers(entry);
-            if (guest.answered) { believe(entry, guest); }
+            if (heard) { believe(entry, guest); }
             const Protection lost = holds(entry);
             const Protection why = lost != Protection::None ? lost : entry.popups > 0 && !forced ? Protection::Popup : Protection::None;
             if (why == Protection::None) { putToSleep(entry, true); return; }
@@ -448,13 +453,13 @@ struct ServiceManager::Private
         {
             if (onlyToKnow && entry.askedAt)
             {
-                if (guest.answered) { believe(entry, guest); }
+                if (heard) { believe(entry, guest); }
                 entry.askedAt = now;
             }
             schedule(entry);
             return;
         }
-        if (!guest.answered)
+        if (!heard)
         {
             if (entry.unanswered) { putToSleep(entry, false); return; }
             entry.unanswered = true;

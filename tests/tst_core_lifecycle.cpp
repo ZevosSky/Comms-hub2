@@ -171,6 +171,7 @@ private slots:
     void aSignInPageIsNotTheAppsOwnSite();
 
     void hungPageIsAskedTwiceThenClosed();
+    void whatIsHeardBesideAHungFrameCounts();
     void aPageThatRecoversIsNotClosed();
     void aViewThatNeverCallsBackCannotStay();
     void aPageThatNeverAnswersCannotReloadItselfAwake();
@@ -203,6 +204,7 @@ private slots:
     void landingUrlIsRecordedOncePerFreshHomeLoad();
     void landingUrlIgnoresUnsafeAndRestoredPages();
     void aReadyMadeAppLandsAtHomeOnly();
+    void someAppsWakeAtTheirOwnAddress();
     void aNewAddressTellsWhereItLeads();
     void theLandingBehindASignInIsFound();
     void zoomIsAppliedToTheSelectedPageOnly();
@@ -706,6 +708,38 @@ void LifecycleTest::hungPageIsAskedTwiceThenClosed()
     h.advance(1);
     QVERIFY(h.asleep(u"a"_s));
     QCOMPARE(h.views.live, 1);
+}
+
+/** An advertisement hangs, and the frames beside it have answered. */
+void LifecycleTest::whatIsHeardBesideAHungFrameCounts()
+{
+    const std::pair<GuestState, Protection> cases[] {
+        { { false, true, 0, false }, Protection::Draft },
+        { { false, false, 1, false }, Protection::Capture },
+        { { false, false, 0, true }, Protection::UnloadVeto },
+    };
+    for (const auto& [guest, why] : cases)
+    {
+        Background h;
+        h.a()->guest = guest;
+        for (int round = 1; round <= 5; ++round)
+        {
+            h.advance(10 * Minute);
+            QVERIFY(h.a());
+            QCOMPARE(h.a()->questions, round);
+            QCOMPARE(h.protection(u"a"_s), why);
+        }
+        QVERIFY(h.manager->sleep(u"a"_s));
+        QVERIFY(h.a());
+        QCOMPARE(h.refusals, QList<Protection> { why });
+
+        // Once nothing is said to be held, it is a hung page like any other: asked twice, then closed.
+        h.a()->guest = GuestState {};
+        h.advance(10 * Minute);
+        QVERIFY(h.a());
+        h.advance(10 * Minute);
+        QVERIFY(h.asleep(u"a"_s));
+    }
 }
 
 void LifecycleTest::aPageThatRecoversIsNotClosed()
@@ -1399,6 +1433,25 @@ void LifecycleTest::aReadyMadeAppLandsAtHomeOnly()
     Harness stranger({ makeService(u"a"_s) });
     stranger.view(u"a"_s)->reportCommit(company);
     QCOMPARE(stranger.manager->landingUrl(u"a"_s), company);
+}
+
+/** GMX and WEB.DE: the mailbox's address holds the number of a session that may be over. */
+void LifecycleTest::someAppsWakeAtTheirOwnAddress()
+{
+    const QUrl gmx(u"https://www.gmx.net/"_s);
+    const QUrl inner(u"https://3c.gmx.net/mail/client/start?sid=1"_s);
+    for (const bool wakesAtHome : { true, false })
+    {
+        const QUrl home = wakesAtHome ? gmx : QUrl(u"https://mail.proton.me/"_s);
+        const QUrl deep = wakesAtHome ? inner : QUrl(u"https://mail.proton.me/u/0/inbox/1"_s);
+        Harness h({ makeService(u"a"_s, home), makeService(u"b"_s) });
+        h.view(u"a"_s)->reportCommit(deep);
+        h.select(u"b"_s);
+        h.advance(10 * Minute);
+        QVERIFY(h.asleep(u"a"_s));
+        h.select(u"a"_s);
+        QCOMPARE(h.view(u"a"_s)->loads, QList<QUrl> { wakesAtHome ? home : deep });
+    }
 }
 
 void LifecycleTest::landingUrlIgnoresUnsafeAndRestoredPages()

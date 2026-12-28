@@ -432,7 +432,7 @@ bool Presses::deliver(QObject* receiver, QEvent* event, const std::function<bool
     if (type == QEvent::MouseButtonPress && receiver->isWindowType() && event->spontaneous() && static_cast<QMouseEvent*>(event)->button() == Qt::LeftButton) { ++m_tally.arrived; }
 
     auto* const button = qobject_cast<QAbstractButton*>(receiver);
-    if (!button || !m_hub() || !button->isEnabled() || (type == QEvent::Timer && !button->isDown())) { return send(); }
+    if (!button || !m_hub() || !takesPresses(*button) || (type == QEvent::Timer && !button->isDown())) { return send(); }
     // What is in a page is the page's own business.
     if (const PageArea* area = partAround<PageArea>(*button); area && area->page() && area->page()->isAncestorOf(button)) { return send(); }
     bool result = false;

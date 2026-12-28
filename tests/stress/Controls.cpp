@@ -7,6 +7,7 @@
 #include "boxes/Box.h"
 #include "ui/Views.h"
 #include "ui/Windows.h"
+#include "ui/controls/Button.h"
 #include "ui/dialogs/ServiceDialog.h"
 #include "ui/panel/PanelRows.h"
 #include "ui/window/PageFrame.h"
@@ -215,7 +216,7 @@ QList<Control> controlsOnScreen(bool all)
             if (!kind) { continue; }
             const QRect seen = part->visibleRegion().boundingRect();
             if (seen.width() < 2 || seen.height() < 2) { continue; }
-            add(nameOf(part), part, { part->mapToGlobal(seen.topLeft()), seen.size() }, *kind, part->isEnabled());
+            add(nameOf(part), part, { part->mapToGlobal(seen.topLeft()), seen.size() }, *kind, takesPresses(*part));
         }
         const QString kind = windowKind(window);
         add(kind, window, { window->mapToGlobal(QPoint(0, 0)), window->size() }, ControlKind::Ground, true);
@@ -228,6 +229,12 @@ std::optional<Control> findControl(const QString& name)
     const QList<Control> controls = controlsOnScreen(true);
     const auto found = std::ranges::find(controls, name, &Control::name);
     return found == controls.end() ? std::nullopt : std::optional(*found);
+}
+
+bool takesPresses(const QWidget& widget)
+{
+    const auto* const button = qobject_cast<const ShellButton*>(&widget);
+    return button ? button->isUseful() : widget.isEnabled();
 }
 
 bool endsTheProgram(const QString& name)
@@ -249,7 +256,7 @@ QStringList namesToPress(const QStringList& windowKinds)
         for (const auto* button : window->findChildren<QAbstractButton*>())
         {
             const QString name = nameOf(button);
-            if (button->isVisible() && button->isEnabled() && !names.contains(name) && !isOfPage(name) && !endsTheProgram(name)) { names.append(name); }
+            if (button->isVisible() && takesPresses(*button) && !names.contains(name) && !isOfPage(name) && !endsTheProgram(name)) { names.append(name); }
         }
     }
     return names;

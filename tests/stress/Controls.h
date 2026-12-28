@@ -43,6 +43,8 @@ std::optional<Control> findControl(const QString& name);
 QStringList namesToPress(const QStringList& windowKinds);
 /** Turns the panel to that button. */
 void scrollTo(const QString& name);
+/** Enabled, and not one that has nothing left to do and only keeps the keyboard, see ShellButton::setUseful(). */
+bool takesPresses(const QWidget& widget);
 /** A button that ends the program. */
 bool endsTheProgram(const QString& name);
 /** In a page, and not of the program itself. */

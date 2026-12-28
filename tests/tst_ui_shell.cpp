@@ -2,6 +2,7 @@
  * @file tst_ui_shell.cpp
  * @brief The main window, driven with the mouse and the keyboard against a fake application.
  */
+#include "ui/Format.h"
 #include "ui/controls/Text.h"
 #include "ui/controls/WordChoice.h"
 #include "ui/dialogs/ServiceDialog.h"
@@ -830,6 +831,59 @@ private slots:
         const qsizetype calls = shell.app.calls.size();
         QTest::qWait(250);
         QCOMPARE(shell.app.calls.size(), calls);
+    }
+
+    /** Whoever goes on pressing at the end of the range must not be led back. */
+    void aStepAtTheEndKeepsTheKeyboard()
+    {
+        Shell shell;
+        MainWindow* window = shell.window.get();
+        window->activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        QTest::qWait(600);
+        const auto zoom = [&] { return shell.app.snapshot.services[0].service.zoom; };
+        for (const auto& [name, other, end] : { std::tuple(QStringLiteral("Zoom out"), QStringLiteral("Zoom in"), format::ZoomMinimum), std::tuple(QStringLiteral("Zoom in"), QStringLiteral("Zoom out"), format::ZoomMaximum) })
+        {
+            auto* step = buttonNamed<ShellButton>(window, name);
+            step->setFocus(Qt::TabFocusReason);
+            for (int i = 0; i < 60; ++i) { QTest::keyClick(window->focusWidget(), i % 2 == 0 ? Qt::Key_Return : Qt::Key_Space); }
+            QCOMPARE(zoom(), end);
+            QCOMPARE(window->focusWidget(), step);
+            QVERIFY(!step->isUseful());
+            QTest::mouseClick(step, Qt::LeftButton);
+            QCOMPARE(zoom(), end);
+            QVERIFY(!step->isDown());
+
+            // Without the keyboard it is a disabled button like any other, and useful again as soon as there is a way back.
+            auto* back = buttonNamed<ShellButton>(window, other);
+            back->setFocus(Qt::TabFocusReason);
+            QVERIFY(!step->isEnabled());
+            QTest::keyClick(back, Qt::Key_Return);
+            QVERIFY(step->isEnabled() && step->isUseful());
+            QVERIFY(zoom() != end);
+        }
+        // "Back" ends as well, at the first page. Its neighbour would go forward again.
+        ServiceState& state = shell.app.snapshot.services[0].state;
+        state.canGoBack = true;
+        shell.app.draw();
+        shell.app.onCall = [&](const QString& call)
+        {
+            if (call != QStringLiteral("back")) { return; }
+            state.canGoBack = false;
+            state.canGoForward = true;
+            shell.app.draw();
+        };
+        buttonNamed(window, QStringLiteral("Back"))->setFocus(Qt::TabFocusReason);
+        shell.app.calls.clear();
+        for (int i = 0; i < 3; ++i) { QTest::keyClick(window->focusWidget(), Qt::Key_Return); }
+        QCOMPARE(shell.app.calls, QStringList { QStringLiteral("back") });
+        shell.app.onCall = {};
+
+        // Held with the mouse it repeats itself up to the end and stays there.
+        QTest::mousePress(buttonNamed(window, QStringLiteral("Zoom out")), Qt::LeftButton);
+        QTRY_COMPARE_WITH_TIMEOUT(zoom(), format::ZoomMinimum, 9000);
+        QTest::qWait(300);
+        QCOMPARE(zoom(), format::ZoomMinimum);
     }
 
     void lateClicksHitNothing()

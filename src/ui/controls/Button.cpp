@@ -61,9 +61,18 @@ void ShellButton::setTexts(const QString& accessibleName, const QString& toolTip
     if (this->toolTip() != tip) { setToolTip(tip); }
 }
 
+void ShellButton::setUseful(bool useful)
+{
+    if (isUseful() == useful) { return; }
+    m_isSpent = !useful && hasFocus();
+    if (m_isSpent) { setDown(false); }                  // It may be held, and repeat itself.
+    setEnabled(useful || m_isSpent);
+    update();
+}
+
 ControlState ShellButton::controlState() const
 {
-    return { .enabled = isEnabled(), .over = isEnabled() && underMouse(), .down = isDown(), .focus = hasFocus() && !m_ringAround, .warmth = m_warmth.value() };
+    return { .enabled = isUseful(), .over = isUseful() && underMouse(), .down = isDown(), .focus = hasFocus() && !m_ringAround, .warmth = m_warmth.value() };
 }
 
 int ShellButton::ringRoom() const
@@ -88,6 +97,18 @@ void ShellButton::focusOutEvent(QFocusEvent* event)
 {
     QPushButton::focusOutEvent(event);
     if (m_ringAround) { parentWidget()->update(ring()); }
+    const bool comesBack = event->reason() == Qt::ActiveWindowFocusReason || event->reason() == Qt::PopupFocusReason;
+    if (m_isSpent && !comesBack)
+    {
+        m_isSpent = false;
+        setEnabled(false);
+    }
+}
+
+void ShellButton::mousePressEvent(QMouseEvent* event)
+{
+    if (m_isSpent) { event->accept(); }
+    else { QPushButton::mousePressEvent(event); }
 }
 
 void ShellButton::mouseDoubleClickEvent(QMouseEvent* event)
@@ -99,7 +120,8 @@ void ShellButton::mouseDoubleClickEvent(QMouseEvent* event)
 void ShellButton::keyPressEvent(QKeyEvent* event)
 {
     const bool enter = event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter;
-    if (enter && event->isAutoRepeat() && (m_once || !autoRepeat())) { event->accept(); }
+    const bool presses = enter || event->key() == Qt::Key_Space || event->key() == Qt::Key_Select;
+    if ((m_isSpent && presses) || (enter && event->isAutoRepeat() && (m_once || !autoRepeat()))) { event->accept(); }
     else { QPushButton::keyPressEvent(event); }
 }
 

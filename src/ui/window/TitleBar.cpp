@@ -126,9 +126,9 @@ void TitleBar::render(const TitleBarState& state)
 void TitleBar::apply(const TitleBarState& state)
 {
     m_state = state;
-    m_signs.at(0)->setEnabled(state.canGoBack);
-    m_signs.at(1)->setEnabled(state.canGoForward);
-    m_signs.at(4)->setEnabled(state.canFind);
+    m_signs.at(0)->setUseful(state.canGoBack);              // At the first page the next Enter must not go forward again.
+    m_signs.at(1)->setUseful(state.canGoForward);
+    m_signs.at(4)->setUseful(state.canFind);
     m_signs.at(4)->setChosen(state.findOpen);
     for (SignButton* button : std::as_const(m_signs)) { button->setVisible(state.hasApp); }
     m_name->setColour(state.windowActive ? &Colours::ink : &Colours::quiet);

@@ -28,10 +28,15 @@ const ScreenArea* below(const QRect& window, const QList<ScreenArea>& screens)
     return best;
 }
 
+bool isRoomFor(QSize size, const QList<ScreenArea>& screens)
+{
+    return std::ranges::any_of(screens, [size](const ScreenArea& screen) { return size.boundedTo(screen.area.size()) == size; });
+}
+
 } // namespace
 
-Home::Home(QSize minimum, int titleBar, std::optional<WindowPlacement> saved)
-    : m_minimum(minimum), m_titleBar(titleBar), m_place(std::move(saved))
+Home::Home(QSize minimum, int titleBar, std::optional<WindowPlacement> saved, bool knowsPlace)
+    : m_minimum(minimum), m_titleBar(titleBar), m_knowsPlace(knowsPlace), m_place(std::move(saved))
 {
 }
 
@@ -63,6 +68,7 @@ std::optional<QRect> Home::screensRested(const WindowPlacement& now, bool movabl
     const bool there = m_place && isThere(screens);
     if (!there) { m_away = m_place.has_value(); }
     if (!movable) { return {}; }
+    if (!m_knowsPlace && now.bounds.size() != m_shrunk && isRoomFor(now.bounds.size(), screens)) { return {}; }
 
     QRect target = now.bounds;
     if (there && std::exchange(m_away, false)) { target = m_place->bounds; }
@@ -75,11 +81,13 @@ std::optional<QRect> Home::screensRested(const WindowPlacement& now, bool movabl
     if (target == now.bounds) { return {}; }
     m_moving = true;
     m_asked = target;
+    m_shrunk = target.size();
     return target;
 }
 
 bool Home::isThere(const QList<ScreenArea>& screens) const
 {
+    if (!m_knowsPlace) { return isRoomFor(m_place->bounds.size(), screens); }
     if (!m_screen) { return isInside(m_place->bounds, screens); }
     return std::ranges::any_of(screens, [this](const ScreenArea& screen) { return screen.isSame(*m_screen); });
 }

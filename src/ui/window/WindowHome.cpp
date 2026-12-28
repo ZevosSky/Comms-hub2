@@ -7,6 +7,7 @@
 #include "platform/ScreenWatch.h"
 
 #include <QEvent>
+#include <QGuiApplication>
 #include <QWidget>
 #include <QWindow>
 
@@ -18,10 +19,12 @@ namespace
 
 constexpr int RestMs = 400;
 
+bool knowsPlace() { return !QGuiApplication::platformName().startsWith(QLatin1String("wayland")); }
+
 } // namespace
 
 WindowHome::WindowHome(QWidget& window, ScreenWatch& screens, const std::optional<WindowPlacement>& place, int titleBar)
-    : QObject(&window), m_window(window), m_screens(&screens), m_home(window.minimumSize(), titleBar, place)
+    : QObject(&window), m_window(window), m_screens(&screens), m_home(window.minimumSize(), titleBar, place, knowsPlace())
 {
     if (place)
     {
@@ -68,7 +71,7 @@ void WindowHome::check()
     const bool movable = isSeen() && !isFilling();
     const WindowPlacement here = now();
     m_home.setTitleBar(titleBar());
-    if (movable && !m_home.place()) { m_home = Home(m_window.minimumSize(), titleBar(), here); }
+    if (movable && !m_home.place()) { m_home = Home(m_window.minimumSize(), titleBar(), here, knowsPlace()); }
     const std::optional<WindowPlacement> before = m_home.place();
     if (const auto to = m_home.screensRested(here, movable, ScreenWatch::screens()))
     {

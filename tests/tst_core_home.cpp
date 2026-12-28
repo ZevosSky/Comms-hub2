@@ -255,6 +255,22 @@ private slots:
         }
     }
 
+    /** On Wayland every window says that it is at 0, 0, and a tiling desktop gives it another size than it had asked for. */
+    void theDesktopAlonePlaces()
+    {
+        constexpr int TitleBar = 32;
+        Home home({ 420, 320 }, TitleBar, WindowPlacement { { 0, 0, 420, 320 }, false }, false);
+        QVERIFY(!home.screensRested({ { 0, 0, 420, 320 }, false }, true, Two));
+        QVERIFY(!home.screensRested({ { 0, 0, 1916, 1076 }, false }, true, Two));
+        QVERIFY(!home.screensRested({ { 0, 0, 1916, 1076 }, false }, true, Laptop));
+        QVERIFY(home.rested({ { 0, 0, 2500, 1300 }, false }, Two)); // The size alone is worth remembering.
+        QVERIFY(!home.screensRested({ { 0, 0, 2500, 1300 }, false }, true, Two));
+        const std::optional<QRect> small = home.screensRested({ { 0, 0, 2500, 1300 }, false }, true, Laptop);
+        QVERIFY(small && Laptop.first().area.contains(*small));
+        const std::optional<QRect> large = home.screensRested({ { 0, 0, small->width(), small->height() }, false }, true, Two);
+        QCOMPARE(large ? large->size() : QSize(), QSize(2500, 1300));
+    }
+
     void noScreens()
     {
         Window w = opened({ 2600, 100, 1400, 1100 }, Two);

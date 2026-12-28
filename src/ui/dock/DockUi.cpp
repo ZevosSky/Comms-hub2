@@ -344,6 +344,12 @@ public:
     }
 
 protected:
+    bool event(QEvent* event) override
+    {
+        if (event->type() == QEvent::DevicePixelRatioChange) { place(); }
+        return QWidget::event(event);
+    }
+
     void closeEvent(QCloseEvent* event) override { event->ignore(); }
 
     void keyPressEvent(QKeyEvent* event) override
@@ -395,12 +401,18 @@ protected:
     }
 
 private:
+    /** From its place in the window, on its way out from under the strip. */
+    int away() const
+    {
+        const int left = DockWay - qRound(m_way->value() * DockWay);
+        return onRight(m_snapshot.settings.dockCorner) ? left : -left;
+    }
+
     /** The bubble in its window, which reaches below the strip. */
     QRect area() const
     {
         const bool right = onRight(m_snapshot.settings.dockCorner);
-        const int way = qRound(m_way->value() * DockWay);
-        return rect().adjusted(right ? 0 : DockWay, 0, right ? -DockWay : 0, 0).translated(right ? DockWay - way : way - DockWay, 0);
+        return rect().adjusted(right ? 0 : DockWay, 0, right ? -DockWay : 0, 0).translated(away(), 0);
     }
 
     QSize sizeAt(const QPoint& mouse) const
@@ -462,7 +474,8 @@ private:
         const QRect inner = area().adjusted(right ? GripWidth : 0, 0, right ? 0 : -GripWidth, -GripWidth);
         const int bar = theme.titleBarHeight();
         m_bar->setGeometry(inner.left(), 0, inner.width(), bar);
-        m_frame->setGeometry(inner.left(), bar, inner.width(), std::max(0, inner.height() - bar));
+        const QRect page(inner.left() - away(), bar, inner.width(), std::max(0, inner.height() - bar)); // At rest: it keeps its size on the way.
+        m_frame->setGeometry(geometry::wholePixels(page, devicePixelRatioF()).translated(away(), 0));
         m_grip->setGeometry(area().left(), 0, area().width(), GripWidth);
         m_grip->setVisible(!onTop(corner));
         m_grip->raise();

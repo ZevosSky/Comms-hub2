@@ -142,18 +142,33 @@ protected:
         m_frame->place();                                   // Only now is there a window to ask the system about.
     }
 
+    bool event(QEvent* event) override
+    {
+        if (event->type() == QEvent::DevicePixelRatioChange)
+        {
+            m_frame->place();
+            place();
+        }
+        return MainWindow::event(event);
+    }
+
     void resizeEvent(QResizeEvent* event) override
     {
         MainWindow::resizeEvent(event);
+        m_frame->place();                                   // Its grips lie along the edges, which have moved. First: it says how much is in sight.
         syncPanel();
         place();
-        m_frame->place();                                   // Its grips lie along the edges, which have moved.
     }
 
     void changeEvent(QEvent* event) override
     {
         MainWindow::changeEvent(event);
         if (event->type() == QEvent::WindowStateChange) { m_frame->place(); }
+        if (event->type() == QEvent::ContentsRectChange)
+        {
+            syncPanel();
+            place();
+        }
         if (event->type() == QEvent::WindowStateChange || event->type() == QEvent::ActivationChange) { renderTitle(); }
     }
 
@@ -301,16 +316,18 @@ private:
     {
         const Measures& m = theme::measures();
         const Theme& theme = theme::current();
-        const int top = theme.titleBarHeight();
+        const QRect all = contentsRect();                   // Without what WindowFrame knows to be out of sight.
+        const int top = all.y() + theme.titleBarHeight();
+        const int below = all.y() + all.height() - top;
         const int rail = theme.measure(m.rail);
         const int panel = theme.panelWidth();
-        m_title->setGeometry(0, 0, width(), top);
-        m_rail->setGeometry(0, top, rail, height() - top);
-        if (m_panel) { m_panel->setGeometry(rail, top, panel, height() - top); }
+        m_title->setGeometry(all.x(), all.y(), all.width(), theme.titleBarHeight());
+        m_rail->setGeometry(all.x(), top, rail, below);
+        if (m_panel) { m_panel->setGeometry(all.x() + rail, top, panel, below); }
         // On its way over the panel the page keeps its size, and gets the smaller one when it has arrived.
-        const bool arrived = m_model && !m_spread->isMoving();
-        const int left = rail + (arrived ? panel : 0);
-        m_pages->setGeometry(rail + qRound(m_spread->value() * panel), top, std::max(0, width() - left - m.inset), std::max(0, height() - top - m.inset));
+        const int taken = m_model && !m_spread->isMoving() ? panel : 0;
+        const QRect room(all.x() + rail + taken, top, std::max(0, all.width() - rail - taken - m.inset), std::max(0, below - m.inset));
+        m_pages->setGeometry(geometry::wholePixels(room, devicePixelRatioF()).translated(qRound(m_spread->value() * panel) - taken, 0));
         m_title->setTextStart(m_narrow ? 0 : rail + panel);
     }
 
@@ -333,7 +350,7 @@ private:
     void syncPanel()
     {
         if (!m_rendered) { return; }
-        const bool narrow = width() < theme::current().measure(NarrowWidth);
+        const bool narrow = contentsRect().width() < theme::current().measure(NarrowWidth);
         const bool savedOpen = !m_snapshot.settings.sidebarCollapsed;
         if (narrow != m_narrow) { m_sessionOpen = false; }
         else if (narrow && savedOpen != m_savedOpen) { m_sessionOpen = !m_sessionOpen; }

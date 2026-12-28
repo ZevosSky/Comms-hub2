@@ -3,11 +3,21 @@
 abi <abi/4.0>,
 include <tunables/global>
 
-# Where the packages put the programs. For a copy in any other folder, apparmor-profile.sh writes a profile of its own.
-# /usr/bin is the build that uses the system's Qt, whose QtWebEngineProcess has a profile already.
-@{comms_hub} = /opt/comms-hub/{bin/comms-hub,libexec/QtWebEngineProcess} /usr/bin/comms-hub
+# One profile for each program, with its whole path: no list, no pattern. For several paths the parser writes a table that some
+# kernels read wrongly (a fault in "differential encoding"), and then a program has no profile although it is loaded.
+# For a copy in any other folder, apparmor-profile.sh writes profiles like these.
+profile comms-hub-native /opt/comms-hub/bin/comms-hub flags=(unconfined) {
+  userns,
+  include if exists <local/comms-hub-native>
+}
 
-profile comms-hub-native @{comms_hub} flags=(unconfined) {
+profile comms-hub-native-engine /opt/comms-hub/libexec/QtWebEngineProcess flags=(unconfined) {
+  userns,
+  include if exists <local/comms-hub-native>
+}
+
+# The build that uses the system's Qt, whose QtWebEngineProcess has a profile already.
+profile comms-hub-native-system /usr/bin/comms-hub flags=(unconfined) {
   userns,
   include if exists <local/comms-hub-native>
 }

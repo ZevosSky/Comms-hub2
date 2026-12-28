@@ -28,6 +28,7 @@
 #include <oleauto.h>
 #include <psapi.h>
 #include <shellapi.h>
+#include <shobjidl.h>
 #include <uiautomation.h>
 
 #include <array>
@@ -319,6 +320,27 @@ MONITORINFO monitorOf(const RECT& r)
     return info;
 }
 MONITORINFO primary() { return monitorOf({ 0, 0, 1, 1 }); }
+
+std::atomic<bool> taskbarIsHidden = false;                 ///< By this test.
+/** The setting "Automatically hide the taskbar". */
+void hideTaskbar(bool hide)
+{
+    APPBARDATA bar {};
+    bar.cbSize = sizeof bar;
+    bar.hWnd = FindWindowW(L"Shell_TrayWnd", nullptr);
+    bar.lParam = hide ? ABS_AUTOHIDE : ABS_ALWAYSONTOP;
+    SHAppBarMessage(ABM_SETSTATE, &bar);
+    taskbarIsHidden = hide;
+}
+
+/** Asks the taskbar to look again whether a window is a film. */
+void isNoFilm(HWND window)
+{
+    ITaskbarList2* list = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_TaskbarList, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&list)))) { return; }
+    if (SUCCEEDED(list->HrInit())) { list->MarkFullscreenWindow(window, FALSE); }
+    list->Release();
+}
 
 /**
  * The scale as the Settings page sets it: at once, without signing out. Windows has no documented call for this. The two
@@ -1145,13 +1167,7 @@ private:
         const MONITORINFO monitor = monitorOf(w.frame);
         const RECT& work = monitor.rcWork;
         const bool dockWindow = w.kind == Kind::Strip || w.kind == Kind::Bubble || w.kind == Kind::Trigger;
-        if (w.maximised)
-        {
-            // Windows makes a maximised window larger than the work area by its sizing frame, on all sides. What counts is the
-            // part that the program draws itself. Two pixels are left free where a hidden taskbar has to come out.
-            const RECT client = clientOf(w.handle);
-            if (!same(client, work, taskbarHides() ? 2 : 1)) { wrong.push_back(print("the maximised %s fills %s and the work area is %s", nameOf(w.kind), print(client).c_str(), print(work).c_str())); }
-        }
+        if (w.maximised) { checkMaximised(w, work, wrong); }
         else
         {
             // Inside. Only a window that is as small as it can be and still too large may stick out, to the right and below.
@@ -1182,6 +1198,48 @@ private:
         }
     }
 
+    /** What a sizing frame measures at the window's scale, on each side. */
+    static int sizingFrame(HWND window)
+    {
+        const UINT dpi = GetDpiForWindow(window);
+        return GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+    }
+
+    /**
+     * Windows lays a maximised window over the edges of its screen by the width of a sizing frame. So the window's own place says
+     * little: its inside has to cover the work area, and all that can be used has to lie in it, up to the very edge.
+     */
+    void checkMaximised(const Window& w, const RECT& work, std::vector<std::string>& wrong)
+    {
+        const RECT inside = clientOf(w.handle);
+        if (inside.left > work.left || inside.top > work.top || inside.right < work.right || inside.bottom < work.bottom)
+        {
+            wrong.push_back(print("the maximised %s leaves a part of the work area %s free, its inside is %s", nameOf(w.kind), print(work).c_str(), print(inside).c_str()));
+        }
+        if (w.kind != Kind::Main || m_wine) { return; }     // Wine finds no buttons.
+        const auto button = m_fingers.find(w.handle, L"Restore");
+        if (!button) { wrong.push_back("the maximised main window has no button to restore it"); return; }
+        const double scale = GetDpiForWindow(w.handle) / 96.0;
+        const long close = button->right + std::lround(46 * scale), slack = std::lround(std::ceil(scale)); // The close button is 46 wide.
+        if (std::abs(button->top - work.top) > slack || std::abs(close - work.right) > slack)
+        {
+            wrong.push_back(print("the buttons are not in the corner of the work area %s: Restore is %s, and Close ends at %ld", print(work).c_str(), print(*button).c_str(), close));
+        }
+        // Who throws the mouse against the edge of the screen means the button there.
+        const auto part = [&](long x, long y)
+        {
+            DWORD_PTR answer = 0;
+            SendMessageTimeoutW(w.handle, WM_NCHITTEST, 0, MAKELPARAM(x, y), SMTO_ABORTIFHUNG, 1000, &answer);
+            return static_cast<int>(answer);
+        };
+        const int corner = part(work.right - 1, work.top), middle = part((button->left + button->right) / 2, work.top), left = part(work.left, work.top);
+        if (corner != HTCLIENT || middle != HTMAXBUTTON || left != HTCAPTION)
+        {
+            wrong.push_back(print("the first row of pixels is not the title bar's: Close answers %d (not %d), Restore %d (not %d), the handle %d (not %d)",
+                                  corner, HTCLIENT, middle, HTMAXBUTTON, left, HTCAPTION));
+        }
+    }
+
     void checkPage(const Window& w, const Expect& expect, const Picture& picture, Seen& result)
     {
         std::vector<std::string>& wrong = result.wrong;
@@ -1192,11 +1250,16 @@ private:
             if (canHave && expect.page) { wrong.push_back(print("no page in the %s", nameOf(w.kind))); }
             return;
         }
-        RECT r, frame, client;
-        GetWindowRect(page, &r);
-        GetWindowRect(GetParent(page), &frame);
-        GetClientRect(w.handle, &client);
-        MapWindowPoints(w.handle, nullptr, reinterpret_cast<POINT*>(&client), 2);
+        const RECT r = placeOf(page), frame = placeOf(GetParent(page)), all = clientOf(w.handle), work = monitorOf(w.frame).rcWork;
+        RECT client = all;
+        if (w.maximised)
+        {
+            IntersectRect(&client, &all, &work);
+            if (r.left < work.left || r.top < work.top || r.right > work.right || r.bottom > work.bottom)
+            {
+                wrong.push_back(print("the page %s goes on outside of the work area %s", print(r).c_str(), print(work).c_str()));
+            }
+        }
         const Said said = m_pages.last(w.kind == Kind::Popup ? "popup" : "main");
         if (!same(r, frame)) { wrong.push_back(print("the page is %s and its frame %s", print(r).c_str(), print(frame).c_str())); }
         if (said.width != widthOf(r) || said.height != heightOf(r))
@@ -1205,10 +1268,12 @@ private:
         }
         const double scale = GetDpiForWindow(w.handle) / 96.0 * textScale();
         if (std::abs(said.ratio - scale) > 0.01) { wrong.push_back(print("the page's scale is %.2f and the window's %.2f", said.ratio, scale)); }
-        // The frame has to follow the window: the strips to the right of the page and below it keep their width.
+        // The frame has to follow the window: the strips to the right of the page and below it keep their width. At 125, 150 and
+        // 175 % our own frames give up to three more to them, so that the page ends with a whole pixel.
+        const long slack = w.kind != Kind::Popup && std::abs(scale - std::round(scale)) > 0.01 ? 4 : 1;
         const POINT strips = { std::lround((client.right - r.right) / scale), std::lround((client.bottom - r.bottom) / scale) };
         const auto [kept, fresh] = m_strips.try_emplace(w.kind, strips);
-        if (!fresh && (std::abs(kept->second.x - strips.x) > 1 || std::abs(kept->second.y - strips.y) > 1))
+        if (!fresh && (std::abs(kept->second.x - strips.x) > slack || std::abs(kept->second.y - strips.y) > slack))
         {
             wrong.push_back(print("beside and below the page of the %s are %ld,%ld and were %ld,%ld", nameOf(w.kind), strips.x, strips.y, kept->second.x, kept->second.y));
         }
@@ -1792,25 +1857,23 @@ private:
         return {};
     }
 
-    /** What Windows does to a window with a frame of its own, beside what ours has become. */
+    /** Where Windows puts a maximised window with a frame of its own, beside where ours has come to be. */
     void compareMaximised(const std::string& when)
     {
         const HWND main = mainWindow();
         if (!main) { return; }
-        const RECT work = monitorOf(frameOf(main)).rcWork, ours = placeOf(main), client = clientOf(main);
+        const RECT work = monitorOf(frameOf(main)).rcWork, ours = placeOf(main);
         Stranger ordinary(L"An ordinary window", { 100, 100, 700, 500 }, 0, RGB(200, 200, 210), WS_OVERLAPPEDWINDOW);
         ShowWindow(ordinary.handle(), SW_SHOWMAXIMIZED);
         until([&] { return IsZoomed(ordinary.handle()); }, 3000);
         pause(500);
-        const RECT theirs = placeOf(ordinary.handle());
-        const std::string measured = when + ": work area " + print(work) + "; an ordinary window: " + measuresOf(ordinary.handle()) + "; ours: " + measuresOf(main);
-        const std::string meaning = same(client, work, taskbarHides() ? 2 : 1)
-            ? "What we draw is exactly the work area. This is right"
-            : same(ours, theirs, 1)
-            ? "Windows treats both alike, but our client area is not the work area: WM_NCCALCSIZE leaves a part of the sizing frame in it, which "
-              "lies under the taskbar or off the screen"
-            : "Our client area is not the work area, and Windows gave ours another place than an ordinary window: our answer to WM_GETMINMAXINFO or a later move is at work";
-        m_report.decides(measured + ". " + meaning);
+        RECT usual = work;
+        InflateRect(&usual, sizingFrame(main), sizingFrame(main));
+        const std::string meaning = same(ours, placeOf(ordinary.handle()), 1) ? "Windows gives ours the same place as every program, and what lies outside of the work area is the sizing frame. Our content has to keep clear of it"
+            : same(ours, usual, 1) ? "Ours is the work area with a sizing frame around it, which here is not what an ordinary window gets"
+            : same(ours, work, 1)  ? "Ours is the work area itself: somebody was stronger than Windows. Good as well, if the step before has passed"
+                                   : "Ours is neither the work area nor that with a frame around it: the lines 'commshub.frame' of the program say who asked for it";
+        m_report.decides(when + ": work area " + print(work) + "; an ordinary window: " + measuresOf(ordinary.handle()) + "; ours: " + measuresOf(main) + ". " + meaning);
     }
 
     void maximised()
@@ -1877,32 +1940,68 @@ private:
         if (!same(before, frameOf(main), 1)) { m_report.note("    it is at " + print(frameOf(main)) + " now and was at " + print(before)); }
     }
 
-    /** The taskbar hides itself: the work area is the whole screen then, and the bar still has to come out over the window. */
+    /** Whether a taskbar that hides itself comes out when the pointer is thrown against the edge, twice: Windows wants to see it move. */
+    bool taskbarComes(HWND bar)
+    {
+        const RECT all = primary().rcMonitor;
+        INPUT down {};
+        down.type = INPUT_MOUSE;
+        down.mi.dwFlags = MOUSEEVENTF_MOVE;
+        down.mi.dy = 200;
+        SetCursorPos((all.left + all.right) / 2, all.bottom - 60);
+        pause(1500);
+        SendInput(1, &down, sizeof down);
+        pause(200);
+        SendInput(1, &down, sizeof down);
+        const bool out = until([&] { return placeOf(bar).bottom <= all.bottom + 2; }, 4000);
+        const HWND seen = GetAncestor(WindowFromPoint({ (all.left + all.right) / 2, all.bottom - 10 }), GA_ROOT);
+        m_report.note("    the taskbar is " + print(placeOf(bar)) + ", and its place belongs to " + (seen == bar ? "itself" : seen == mainWindow() ? "OUR WINDOW" : nameOf(seen)));
+        snap("taskbar-called");
+        SetCursorPos(all.left + 200, all.top + 200);
+        return out && seen == bar;
+    }
+
+    /** A maximised window that draws its own frame looks to Windows like a film, and a taskbar does not come out over one. */
     void hidingTaskbar()
     {
-        const HWND main = mainWindow();
-        APPBARDATA bar {};
-        bar.cbSize = sizeof bar;
-        bar.hWnd = FindWindowW(L"Shell_TrayWnd", nullptr);
-        if (m_wine || !bar.hWnd || taskbarHides()) { m_report.skip("maximised: with a taskbar that hides itself"); return; }
-        const LPARAM was = static_cast<LPARAM>(SHAppBarMessage(ABM_GETSTATE, &bar));
-        const auto set = [&](LPARAM state) { bar.lParam = state; SHAppBarMessage(ABM_SETSTATE, &bar); m_screensChanged = true; };
-        set(was | ABS_AUTOHIDE);
-        const bool hides = until([&] { const MONITORINFO all = primary(); return taskbarHides() && same(all.rcWork, all.rcMonitor); }, 10000);
-        if (!hides) { m_report.skip("maximised: the taskbar did not begin to hide itself"); }
-        else
+        const HWND main = mainWindow(), bar = FindWindowW(L"Shell_TrayWnd", nullptr);
+        if (m_wine || !bar || taskbarHides()) { m_report.skip("hiding-taskbar: needs Windows' own, one that does not hide yet"); return; }
+        hideTaskbar(true);
+        m_screensChanged = true;
+        if (until([&] { return primary().rcWork.bottom == primary().rcMonitor.bottom; }, 10000))
         {
-            look("maximised-taskbar-hides", plain());
+            look("hiding-taskbar-maximised", plain());
+            compareMaximised("maximised with a taskbar that hides itself");
+            front(main);
+            const bool over = taskbarComes(bar);
             ShowWindow(main, SW_RESTORE);
             settle();
+            front(main);
+            const bool beside = taskbarComes(bar);
             ShowWindow(main, SW_MAXIMIZE);
-            look("maximised-again-taskbar-hides", plain());
-            compareMaximised("maximised with a taskbar that hides itself");
+            settle();
+            front(main);
+            bool asked = over;
+            if (beside && !over)
+            {
+                isNoFilm(main);
+                asked = taskbarComes(bar);
+            }
+            if (!beside) { m_report.skip("hiding-taskbar: here it does not come out at a normal window either, so this says nothing"); }
+            else
+            {
+                check(over, "hiding-taskbar: comes out over the maximised window");
+                m_report.decides(over    ? "the property NonRudeHWND is enough: Windows does not take the maximised window for a film"
+                                 : asked ? "the property NonRudeHWND is NOT enough, but ITaskbarList2::MarkFullscreenWindow(window, FALSE) is, which the test has just called: WindowFrame has to"
+                                         : "neither the property NonRudeHWND nor MarkFullscreenWindow(window, FALSE) is enough: what is left is a client area that is two pixels short");
+            }
         }
-        set(was);
-        until([&] { const MONITORINFO all = primary(); return !same(all.rcWork, all.rcMonitor); }, 10000);
+        else { m_report.skip("hiding-taskbar: Windows did not hide it"); }
+        hideTaskbar(false);
+        m_screensChanged = true;
+        until([&] { return primary().rcWork.bottom < primary().rcMonitor.bottom; }, 10000);
         front(main);
-        look("maximised-taskbar-back", plain());
+        look("hiding-taskbar-back", plain());
     }
 
     // ------------------------------------------------------------ pop-out, dialog, film
@@ -1959,8 +2058,18 @@ private:
             const Said said = m_pages.last("main");
             check(w && same(w->frame, all) && same(inside, all) && said.width == widthOf(all) && said.height == heightOf(all), "film: fills the screen " + when,
                   w ? "the window is " + print(w->frame) + ", the page " + print(inside) + print(", it thinks it is %dx%d", said.width, said.height) + ", and the screen " + print(all) : "it is gone");
+            // As large as the screen is not enough: Explorer decides by itself whether its bar goes behind.
+            const HWND bar = m_wine ? nullptr : FindWindowW(L"Shell_TrayWnd", nullptr);
+            if (w && bar)
+            {
+                const RECT place = placeOf(bar);
+                const HWND seen = GetAncestor(WindowFromPoint({ (place.left + place.right) / 2, (place.top + place.bottom) / 2 }), GA_ROOT);
+                check(seen == w->handle, "film: lies over the taskbar " + when, "at " + print(place) + " is " + nameOf(seen));
+            }
             newStep();
         };
+        m_report.note("    film: in the program's own words, 'commshub.film: asked to ..., stays at ...' is somebody's attempt to move it. With a failure and without such a line "
+                      "it was moved past WM_WINDOWPOSCHANGING. With the right size and the taskbar in front, Explorer does not take it for a full screen");
         fills("at once");
         const auto list = someModes();
         for (const Mode& mode : list)
@@ -2418,6 +2527,7 @@ void putBack()
         fputs("The monitors could not be put back as they stood. Windows' display settings can do it.\n", stderr);
     }
     ScreenLock::end();
+    if (taskbarIsHidden) { hideTaskbar(false); }
     if (!FindWindowW(L"Shell_TrayWnd", nullptr)) { Test::startExplorer(); }
 }
 

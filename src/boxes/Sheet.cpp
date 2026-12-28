@@ -4,6 +4,8 @@
  */
 #include "boxes/Sheet.h"
 
+#include "boxes/Corners.h"
+#include "boxes/InputHold.h"
 #include "core/Geometry.h"
 
 #include <QGuiApplication>
@@ -30,11 +32,16 @@ void Sheet::setCornerRadius(int pixels)
     update();
 }
 
-/** X11 can't promise a see-through window. Without this, the corners would be black there. */
+void Sheet::setAskedByPage()
+{
+    if (m_askedByPage) { return; }
+    m_askedByPage = true;
+    new InputHold(*this);                                   // Its child.
+}
+
 void Sheet::cutCorners()
 {
-    if (isFramed() || QGuiApplication::platformName() != QLatin1String("xcb")) { return; }
-    setMask(geometry::roundRegion(size(), m_cornerRadius, {}, true));
+    if (!isFramed()) { hub::cutCorners(*this, m_cornerRadius); }
 }
 
 void Sheet::showEvent(QShowEvent* event)

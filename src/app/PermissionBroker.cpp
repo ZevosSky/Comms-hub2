@@ -106,6 +106,7 @@ void PermissionBroker::request(const Request& request, std::function<void(bool)>
 
     const bool screen = request.permission == Permission::ScreenCapture;
     Question question;
+    question.fromPage = true;
     question.title = u"Permission request"_s;
     question.text = u"%1 wants to %2"_s.arg(request.serviceName, describe(request.permission));
     question.detail = request.owned ? u"Requested by %1."_s.arg(origin)
@@ -115,13 +116,11 @@ void PermissionBroker::request(const Request& request, std::function<void(bool)>
         // Qt WebEngine does not say which of the two it is.
         if (request.owned) { question.detail = u"Requested by the page at %1, or by a page inside it."_s.arg(origin); }
         // Sharing needs a fresh yes every time, so there is nothing to remember.
-        question.buttons = { u"Share"_s, u"Don't share"_s };
-        question.safeButton = 1;
+        question.buttons = { u"Don't share"_s, u"Share"_s };
     }
     else
     {
-        question.buttons = { u"Allow"_s, u"Block"_s, u"Not now"_s };
-        question.safeButton = 2;
+        question.buttons = { u"Not now"_s, u"Block"_s, u"Allow"_s };
         // An app's own site is never asked about, so this is a stranger: a lasting yes takes a decision of its own. A
         // Block always lasts.
         question.checkbox = u"Always allow"_s;
@@ -132,7 +131,9 @@ void PermissionBroker::request(const Request& request, std::function<void(bool)>
     const QPointer<Box> box = m_prompts.ask(request.parent, question, this,
         [this, id, request, screen](const Answer& given)
         {
-            finish(id, request, given.button == 0, !screen && (given.button == 1 || (given.button == 0 && given.checked)));
+            const bool allow = given.button == (screen ? 1 : 2);
+            const bool block = !screen && given.button == 1;
+            finish(id, request, allow, block || (allow && given.checked));
         });
     if (!box) { return; }
     if (const auto open = m_pending.find(id); open != m_pending.end()) { open->first().box = box; }

@@ -126,6 +126,12 @@ public:
     /** What the app puts in its layout. Full screen moves the view out of it, so the app never notices. */
     QWidget& container() const { return *m_container; }
 
+    /**
+     * Somebody has this app in front of them. Not the same as a page that can be seen: until its first document has come,
+     * and with it perhaps a request to sign in, the app keeps the page hidden behind words.
+     */
+    bool isOnScreen() const;
+
     QUrl currentUrl() const { return m_page->url(); }
     bool isPage(const QWebEnginePage* page) const { return page == m_page.get(); }
 

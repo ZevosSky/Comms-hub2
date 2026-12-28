@@ -151,6 +151,7 @@ void explainMissingPipeWire(QWidget& parent, const QString& serviceName)
     box->setObjectName(u"noPipeWire"_s);
     box->setAttribute(Qt::WA_DeleteOnClose);
     box->setWindowModality(Qt::WindowModal);
+    box->setAskedByPage();
     box->show();
 }
 
@@ -470,10 +471,8 @@ void QtWebView::handleSignIn(const QUrl& url, QAuthenticator& answer, const QStr
 {
     // Only for the page itself, and only while someone looks at it: a picture or frame from elsewhere must not be able to
     // ask for a password here, and an app in the background must not put a dialog in front of another one.
-    const QWidget& window = *m_live->view().window();
-    const bool onScreen = m_live->view().isVisible() && !window.isMinimized();
     const bool forPage = !proxyHost.isEmpty() || url::originOf(url) == url::originOf(m_live->page().destination());
-    if (!onScreen || !forPage || !m_signIns.take(QString(), m_clock.elapsed()))
+    if (!m_live->isOnScreen() || !forPage || !m_signIns.take(QString(), m_clock.elapsed()))
     {
         answer = QAuthenticator();
         return;
@@ -604,7 +603,7 @@ void QtWebView::handleScreenShare(const QWebEngineDesktopMediaRequest& request)
     if (sharingNeedsPipeWire())
     {
         request.cancel();
-        if (m_live->view().isVisible()) { explainMissingPipeWire(m_live->container(), m_live->serviceName()); }
+        if (m_live->isOnScreen()) { explainMissingPipeWire(m_live->container(), m_live->serviceName()); }
         return;
     }
     ask(origin, Permission::ScreenCapture, [this, request, origin](bool allow)

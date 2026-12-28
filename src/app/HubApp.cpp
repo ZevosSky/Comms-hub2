@@ -269,11 +269,10 @@ void HubApp::welcomeFromElectron()
     question.detail = u"They were copied from the previous Comms Hub. Sign in to each app once.\n\n"_s
         + (ids.size() == 1 ? u"%1 is new here. Add it now, or later under \"Hidden\" in the settings."_s
                            : u"%1 are new here. Add them now, or later under \"Hidden\" in the settings."_s).arg(names.join(u" and "_s));
-    question.buttons = { ids.size() == 1 ? u"Add it"_s : u"Add them"_s, u"Not now"_s };
-    question.safeButton = 1;
+    question.buttons = { u"Not now"_s, ids.size() == 1 ? u"Add it"_s : u"Add them"_s };
     m_prompts->ask(hostWindow(), question, this, [this, ids](const Answer& answer)
     {
-        if (answer.button != 0) { return; }
+        if (answer.button != 1) { return; }
         m_config->update([&](HubConfig& config)
         {
             for (Service& service : config.services) { service.enabled = service.enabled || ids.contains(service.id); }
@@ -494,6 +493,7 @@ void HubApp::applyWindowMode(bool hidden)
         presentPage();
         if (!hidden) { showMainWindow(); }
     }
+    m_presented.clear();                                    // In another window it is new.
     presentPage();
     updateMemorySampling();
     scheduleRender();
@@ -529,13 +529,14 @@ void HubApp::presentPage()
     }
     if (view && !state.blank)
     {
-        m_presented = view;
+        const bool isNew = std::exchange(m_presented, view) != view;
         page->showPage(view->widget());
         // Who went on to something else while the page was loading stays there.
         const QWidget* focus = QApplication::focusWidget();
         const bool inPage = focus == view->widget() || view->widget()->isAncestorOf(focus);
         const bool stays = std::exchange(m_awaited, {}) == active && focus && !inPage && focus != m_focusBefore;
-        if (const QWidget* window = hostWindow(); !stays && window && window->isActiveWindow()) { view->focusPage(); }
+        // This also runs when another app has fallen asleep, and then nobody has asked for this page.
+        if (const QWidget* window = hostWindow(); isNew && !stays && window && window->isActiveWindow()) { view->focusPage(); }
         return;
     }
 
@@ -972,9 +973,8 @@ void HubApp::sleepService(const QString& id)
     question.title = u"Put app to sleep"_s;
     question.text = (windows == 1 ? u"Close %1's open window and put it to sleep?"_s : u"Close %1's open windows and put it to sleep?"_s).arg(name);
     question.detail = u"They are closed first. If one holds something unsaved, such as an unsent message, the app stays awake."_s;
-    question.buttons = { u"Close windows and sleep"_s, u"Cancel"_s };
-    question.safeButton = 1;
-    m_prompts->ask(hostWindow(), question, this, [this, id](const Answer& answer) { if (answer.button == 0) { sleepClosingPopups(id); } });
+    question.buttons = { u"Cancel"_s, u"Close windows and sleep"_s };
+    m_prompts->ask(hostWindow(), question, this, [this, id](const Answer& answer) { if (answer.button == 1) { sleepClosingPopups(id); } });
 }
 
 void HubApp::sleepClosingPopups(const QString& id)

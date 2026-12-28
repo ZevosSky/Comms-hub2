@@ -449,6 +449,60 @@ private slots:
         QVERIFY(!topLevel(Bubble));
     }
 
+    void tabFollowsTheEyeInTheDock()
+    {
+        Dock shell;
+        shell.dock->setActive(true);
+        const auto walk = [](QWidget* window, QWidget* from)
+        {
+            window->activateWindow();
+            from->setFocus();
+            QStringList names;
+            for (int step = 0; step < 40 && (step == 0 || window->focusWidget() != from); ++step)
+            {
+                QTest::keyClick(window->focusWidget(), Qt::Key_Tab);
+                names.append(window->focusWidget()->accessibleName().section(QLatin1Char(':'), 0, 0));
+            }
+            return names;
+        };
+        QWidget* strip = topLevel(Strip);
+        const QStringList down = walk(strip, buttonNamed(strip, QStringLiteral("Open full window")));
+        QCOMPARE(down, (QStringList { QStringLiteral("Gmail"), QStringLiteral("Reload"), QStringLiteral("Move to the next corner"), QStringLiteral("Open full window") }));
+
+        shell.dock->openFind();
+        QWidget* bubble = topLevel(Bubble);
+        QStringList along = walk(bubble, buttonNamed(bubble, QStringLiteral("Open full window")));
+        along.removeAll(QString());
+        const auto at = [&](const char* name) { return along.indexOf(QLatin1String(name)); };
+        QVERIFY2(at("Zoom in") < at("Collapse") && at("Reload") < at("Zoom out") && at("Reload") >= 0, qPrintable(along.join(u'|')));
+        QVERIFY2(at("Close find bar") >= 0 && at("Close find bar") < at("Reload"), qPrintable(along.join(u'|')));
+    }
+
+    void theBubbleIsAsLargeAsItWasPulled()
+    {
+        Dock shell;
+        shell.app.snapshot.settings.bubbleSize = QSize(560, 520);
+        shell.app.draw();
+        shell.dock->setActive(true);
+        QWidget* bubble = topLevel(Bubble);
+        const QWidget* strip = topLevel(Strip);
+        QTRY_COMPARE(bubble->x(), strip->x() + strip->width());
+        QSize told;
+        connect(shell.dock.get(), &DockUi::bubbleResized, this, [&](const QSize& size) { told = size; });
+        const QPoint grip(bubble->width() - 1, bubble->height() / 2);
+        const QPoint far(QGuiApplication::primaryScreen()->availableGeometry().right() - bubble->x(), grip.y());
+        QTest::mousePress(bubble->windowHandle(), Qt::LeftButton, {}, grip);
+        QTest::mouseMove(bubble->windowHandle(), far);
+        QTest::mouseRelease(bubble->windowHandle(), Qt::LeftButton, {}, far);
+        const QSize pulled = bubble->size();
+        QVERIFY(pulled.width() > 560);
+        QCOMPARE(told, pulled);
+        shell.app.snapshot.settings.bubbleSize = told;
+        shell.app.draw();
+        QTest::qWait(50);
+        QCOMPARE(bubble->size(), pulled);                   // And doesn't jump back a little.
+    }
+
     void theDockIsOneShapeAndMovesIn()
     {
         Dock shell;

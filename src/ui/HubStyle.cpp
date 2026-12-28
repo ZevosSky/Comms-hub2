@@ -4,6 +4,7 @@
  */
 #include "ui/HubStyle.h"
 
+#include "boxes/Corners.h"
 #include "boxes/Sheet.h"
 #include "core/Geometry.h"
 #include "ui/Icons.h"
@@ -93,10 +94,14 @@ protected:
                 fit(static_cast<QLabel&>(*widget));
                 if (m_tile) { placeBeside(*widget); }
             }
+            shape(*widget);
             if (widget->isWindow()) { arrive(*widget, theme::current().motion().quick, {}); }
             break;
         // The one that is still there gets another text and another place.
-        case QEvent::Resize: if (tip && widget->isVisible()) { fit(static_cast<QLabel&>(*widget)); } break;
+        case QEvent::Resize:
+            if (tip && widget->isVisible()) { fit(static_cast<QLabel&>(*widget)); }
+            shape(*widget);
+            break;
         case QEvent::Move: if (tip && widget->isVisible() && m_tile) { placeBeside(*widget); } break;
         default: break;
         }
@@ -104,6 +109,13 @@ protected:
     }
 
 private:
+    static void shape(QWidget& popup)
+    {
+        const Measures& measures = theme::measures();
+        if (qobject_cast<QMenu*>(&popup)) { cutCorners(popup, int(measures.groundRadius)); }
+        else if (isTip(&popup)) { cutCorners(popup, int(measures.commandRadius)); }
+    }
+
     static void fit(QLabel& tip)
     {
         const int most = theme::current().measure(TipWidth);
@@ -135,6 +147,7 @@ ControlState stateOf(const QStyleOption& option)
 }
 
 constexpr int TabGap = 4;
+constexpr int SheetOverlap = 10;                            // Of a sheet that a page asked for over the bar above the page. Its signs stay whole.
 
 /** Where a sheet stands is the theme's business: in the middle of its window, or at the page it is about. */
 void putInPlace(Sheet& sheet)
@@ -143,7 +156,10 @@ void putInPlace(Sheet& sheet)
     if (!over || !over->isVisible() || sheet.isFramed()) { return; }
     const auto* page = over->findChild<const PageFrame*>();
     const QRect area = page ? QRect(page->mapToGlobal(QPoint(0, 0)), page->size()) : over->geometry();
-    sheet.move(theme::current().sheetPosition(sheet.size(), over->geometry(), area, over->screen()->availableGeometry()));
+    const QRect screen = over->screen()->availableGeometry();
+    QPoint place = theme::current().sheetPosition(sheet.size(), over->geometry(), area, screen);
+    if (sheet.isAskedByPage() && page) { place.setY(std::max(screen.top(), std::min(place.y(), area.top() - SheetOverlap))); }
+    sheet.move(place);
 }
 
 const Warmth* warmthOf(const QWidget* button)
@@ -270,15 +286,6 @@ int HubStyle::styleHint(StyleHint hint, const QStyleOption* option, const QWidge
     case SH_ToolTip_WakeUpDelay: return TipDelayMs;
     case SH_ToolTip_FallAsleepDelay: return 2 * TipDelayMs;
     case SH_DialogButtonLayout: return QDialogButtonBox::GnomeLayout; // Cancel, then what is done.
-    case SH_Menu_Mask:
-    case SH_ToolTip_Mask:
-        // X11 can't promise a see-through window: without this, the corners would be black there.
-        if (auto* mask = qstyleoption_cast<QStyleHintReturnMask*>(answer); mask && widget && QGuiApplication::platformName() == QLatin1String("xcb"))
-        {
-            mask->region = geometry::roundRegion(widget->size(), hint == SH_Menu_Mask ? int(theme::measures().groundRadius) : int(theme::measures().commandRadius), {}, true);
-            return 1;
-        }
-        return 0;
     default: return QProxyStyle::styleHint(hint, option, widget, answer);
     }
 }

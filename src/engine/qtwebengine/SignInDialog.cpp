@@ -37,6 +37,7 @@ SignInDialog::SignInDialog(const Question& question, QWidget* parent)
 {
     setObjectName(u"signInDialog"_s);
     setWindowModality(Qt::WindowModal);
+    setAskedByPage();
     if (!question.isEncrypted) { setWarning(); }
 
     m_password.setEchoMode(QLineEdit::Password);

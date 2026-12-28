@@ -91,18 +91,12 @@ Box::Box(const QString& title, const QString& text, const QString& detail, const
         foot->addWidget(button);
     }
     outer->addLayout(foot);
-    setSafe(0);
+    setDefault(0);
 }
 
 int Box::em(double count) const
 {
     return qRound(count * QFontInfo(font()).pixelSize());
-}
-
-void Box::setSafe(int index)
-{
-    m_safe = index;
-    setDefault(index);
 }
 
 void Box::setDefault(int index)
@@ -140,7 +134,7 @@ void Box::setCheckBox(QCheckBox* box)
 void Box::accept()
 {
     const qsizetype index = m_buttons.indexOf(defaultButton());
-    done(index < 0 ? m_safe : int(index));
+    done(std::max(0, int(index)));
 }
 
 void Box::showEvent(QShowEvent* event)

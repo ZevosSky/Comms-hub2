@@ -23,10 +23,14 @@ struct Question
     QString title;             ///< Of the window. Not every window shows one, so nothing may depend on it.
     QString text;
     QString detail;
-    QStringList buttons;       ///< Left to right. The answer is an index into this list.
-    int safeButton = 0;        ///< The default button, and the answer for Esc, closing the box and losing its window.
+    /**
+     * Left to right, in the same order everywhere: first the safe answer, last what was asked for. The answer is an index
+     * into this list. The first is also the default button and the answer for Esc, closing the box and losing its window.
+     */
+    QStringList buttons;
     QString checkbox;          ///< Empty: no check box.
     bool checked = false;
+    bool fromPage = false;     ///< See Sheet::setAskedByPage().
 };
 
 struct Answer

@@ -9,6 +9,7 @@
  * The windows and their shapes are the program's. What stands in the strip and above the page are views of the active
  * theme, made again when it changes; the page and an open dialog stay.
  */
+#include "boxes/Corners.h"
 #include "core/Geometry.h"
 #include "ui/Format.h"
 #include "ui/ThemeHost.h"
@@ -76,13 +77,6 @@ void paintGround(QWidget& window, const RoundCorners& corners, int away, const Q
     painter.fillPath(shape, colour);
 }
 
-/** X11 can't promise a see-through window, which would have black corners there. */
-void cutCorners(QWidget& window, const RoundCorners& corners, int away)
-{
-    if (QGuiApplication::platformName() != QLatin1String("xcb")) { return; }
-    window.setMask(geometry::roundRegion(window.size(), OuterRadius, corners, true).translated(away, 0));
-}
-
 /** The handle that brings the dock back. */
 class TriggerHandle : public ShellButton
 {
@@ -132,7 +126,7 @@ private:
 
     void shape()
     {
-        cutCorners(*this, corners(), away());
+        cutCorners(*this, OuterRadius, corners(), away());
         update();
     }
 
@@ -213,7 +207,7 @@ private:
     void shape()
     {
         m_view->setGeometry(rect().translated(away(), 0));
-        cutCorners(*this, m_corners, away());
+        cutCorners(*this, OuterRadius, m_corners, away());
         update();
     }
 
@@ -291,7 +285,7 @@ public:
     void setCorners(const RoundCorners& corners)
     {
         m_corners = corners;
-        cutCorners(*this, m_corners, 0);
+        cutCorners(*this, OuterRadius, m_corners);
         update();
     }
 
@@ -332,16 +326,20 @@ public:
     Messages& messages() { return *m_messages; }
     bool isResizing() const { return m_edges != Qt::Edges(); }
 
-    void setPlace(const QRect& place)
+    /** On a screen with this much room beside this strip. */
+    void setPlace(const QRect& area, const QRect& strip)
     {
-        m_place = place;
+        m_area = area;
+        m_stripWidth = strip.width();
+        m_place = geometry::bubbleBounds(area, strip, m_snapshot.settings.dockCorner, m_snapshot.settings.bubbleSize);
+        setMinimumSize(clamped(QSize(1, 1)));
         if (!isResizing()) { moveThere(); }
     }
 
     void setCorners(const RoundCorners& corners)
     {
         m_corners = corners;
-        setMask(geometry::roundRegion(size(), OuterRadius, m_corners));
+        setShape(*this, geometry::roundRegion(size(), OuterRadius, m_corners));
         m_edge.setCorners(m_corners);
     }
 
@@ -435,9 +433,7 @@ protected:
         if (m_edges.testFlag(Qt::LeftEdge)) { wanted.rwidth() -= moved.x(); }
         if (m_edges.testFlag(Qt::BottomEdge)) { wanted.rheight() += moved.y(); }
         if (m_edges.testFlag(Qt::TopEdge)) { wanted.rheight() -= moved.y(); }
-        const QScreen* place = QGuiApplication::primaryScreen();
-        if (!place) { return; }
-        wanted = geometry::clampBubble(wanted, place->availableGeometry());
+        wanted = clamped(wanted);
         QRect next(m_startGeometry.topLeft(), wanted);
         if (m_edges.testFlag(Qt::LeftEdge)) { next.moveRight(m_startGeometry.right()); }
         if (m_edges.testFlag(Qt::TopEdge)) { next.moveBottom(m_startGeometry.bottom()); }
@@ -463,6 +459,8 @@ protected:
     }
 
 private:
+    QSize clamped(const QSize& wanted) const { return geometry::clampBubble(wanted, m_area, m_stripWidth); }
+
     /** Only the two sides away from the anchored screen corner can move. */
     Qt::Edges edgesAt(const QPoint& position) const
     {
@@ -572,6 +570,8 @@ private:
     Tween* m_way;                                 ///< 0: still partly under the strip, 1: there.
     BubbleEdge m_edge;
     QRect m_place;                                ///< Where it stands once it has arrived.
+    QRect m_area;                                 ///< The screen without its bars.
+    int m_stripWidth = 0;
     RoundCorners m_corners;
 };
 
@@ -805,11 +805,7 @@ private:
             m_strip->setFixedSize(strip.size());
             if (m_strip->pos() != strip.topLeft()) { m_strip->move(strip.topLeft()); }
         }
-        if (m_bubble)
-        {
-            m_bubble->setMinimumSize(geometry::clampBubble(QSize(1, 1), area));
-            m_bubble->setPlace(geometry::bubbleBounds(area, strip, settings.dockCorner, settings.bubbleSize));
-        }
+        if (m_bubble) { m_bubble->setPlace(area, strip); }
         shape();
         if (m_trigger)
         {

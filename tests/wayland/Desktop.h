@@ -55,9 +55,15 @@ public:
     /** Another version of wlr-layer-shell for those who ask from now on; 0 is none. */
     void offerLayerShell(int version);
     void offerPlasma(bool yes);
+    /** Tells who asks about the windows of other programs. There are two, and one of them may be a film. */
+    void offerWindows(bool yes);
+    /** On that output, or none. A name of no output is a film whose place is not told, as on Sway. */
+    void film(const QByteArray& output);
     /** Closes the layer window that was put up last, as KWin does for Alt+F4. */
     void closeTopmost();
 
+    /** Gives the keyboard to the first ordinary window, or takes it away. */
+    void activate(bool yes);
     /** Of the mouse, on the first layer window: from the outside of all windows and back again. */
     void click(QPoint at);
 

@@ -179,7 +179,7 @@ Runtime::Runtime(LoaderApi loader, QString userDataFolder)
     m_profiles = std::make_unique<ProfileKeeper>(ProfileKeeper::World {
         .now = [this] { return m_clock.elapsed(); },
         .after = [this](int ms, std::function<void()> then) { QTimer::singleShot(ms, this, std::move(then)); },
-        .look = [this](const QString& profile) { return lookAtCookies(m_userDataFolder, profile); },
+        .look = [this](const QString& profile) { return look(profile); },
         .cipher = memoryCipher(),
         .marksFile = QDir(m_userDataFolder).filePath(u"profiles-opened.txt"_s) });
 }
@@ -323,13 +323,14 @@ quint64 Runtime::open(const std::shared_ptr<Browser>& browser, const QString& pr
     const auto create = [this, in = std::weak_ptr<Browser>(browser), profile](const ProfileKeeper::Created& created)
     {
         const auto completed = makeCallback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
-            m_scope, [this, in, created](HRESULT result, ICoreWebView2Controller* controller)
+            m_scope, [this, in, profile, created](HRESULT result, ICoreWebView2Controller* controller)
             {
                 std::shared_ptr<Browser> home = in.lock();
                 if (SUCCEEDED(result) && controller && home)
                 {
                     const auto page = std::make_shared<ControllerPage>(home, controller, m_closing.get());
                     home->life.made(page->process());
+                    if (const QString folder = page->folder(); !folder.isEmpty()) { m_folders.insert(profile, folder); }
                     home.reset();
                     created(S_OK, page);
                     return;
@@ -395,6 +396,22 @@ void Runtime::closeSoon(quint64 opened, ProfileKeeper::End end)
 void Runtime::closeRetired()
 {
     for (const auto& [opened, end] : std::exchange(m_retired, {})) { m_profiles->close(opened, end); }
+}
+
+CookieFile Runtime::look(const QString& profile) const
+{
+    if (const auto known = m_folders.constFind(profile); known != m_folders.cend()) { return lookAtCookies(*known); }
+    // The program before this one may still be ending. Edge puts words of its own before the name, so any folder that ends
+    // like this may be the one, and it is better to wait for one too many.
+    const QDir folders(m_userDataFolder + u"\\EBWebView"_s);
+    CookieFile found = CookieFile::Missing;
+    for (const QString& name : folders.entryList({ u'*' + profile }, QDir::Dirs | QDir::NoDotAndDotDot))
+    {
+        const CookieFile one = lookAtCookies(QDir::toNativeSeparators(folders.filePath(name)));
+        if (one == CookieFile::Held) { return one; }
+        if (one != CookieFile::Missing) { found = one; }
+    }
+    return found;
 }
 
 QList<qint64> Runtime::rendererProcesses(quint32 mainFrameId)

@@ -1953,12 +1953,18 @@ public:
         m_marker = lookForMarker(true);
         return m_marker.has_value();
     }
-    /** After knock(). Without the marker, any other cookie that lasts shows it as well. */
+    /** After knock(). Other cookies that last are no proof: some are there while every sign-in is gone. Which ones, the lab says. */
     bool storeIsOpen()
     {
         if (m_marker.value_or(false)) { return true; }
         const auto all = cookiesOf(*page);
-        return !all || std::ranges::any_of(*all, [](const QJsonValue& cookie) { return !cookie["session"_L1].toBool(); });
+        QStringList strays;
+        for (const QJsonValue& cookie : all.value_or(QJsonArray()))
+        {
+            if (!cookie["session"_L1].toBool()) { strays.append(cookie["name"_L1].toString() + u" of "_s + cookie["domain"_L1].toString()); }
+        }
+        if (!strays.isEmpty()) { remark(u"no marker, and yet cookies that last: "_s + strays.join(u", "_s)); }
+        return false;
     }
     /** Asks until the marker is there. False when it does not come. */
     bool knockUntilThere(int ms)

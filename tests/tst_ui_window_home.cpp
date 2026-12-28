@@ -112,6 +112,19 @@ private slots:
         QCOMPARE(window.here(), saved.bounds);
     }
 
+    /** Xfce gives the size first and says afterwards that it is the maximised one. */
+    void maximisedByTheDesktopInTwoSteps()
+    {
+        if (!screens::set({ Desk })) { QSKIP("needs a desktop that says so"); }
+        Window window(WindowPlacement { { 300, 200, 500, 400 }, false });
+        window.widget.show();
+        QTest::qWait(RestedMs);
+        window.widget.setGeometry(0, 0, 1920, 1050);
+        screens::maximisedByTheDesktop(*window.widget.windowHandle());
+        QTRY_VERIFY(window.home->place()->maximized);
+        QCOMPARE(window.home->place()->bounds, QRect(300, 200, 500, 400));
+    }
+
     void aHiddenStartForgetsNothing()
     {
         const WindowPlacement saved { { 300, 200, 500, 400 }, true };
@@ -194,6 +207,41 @@ private slots:
         screens::set({ { Desk.name, { 0, 0, 1600, 900 } } });
         QVERIFY(settled.wait(3000));
         QCOMPARE(window.here(), QRect(100, geometry::TitleBar, 400, 300));
+    }
+
+    void aRefusedMoveDoesNotHideTheNextOne()
+    {
+        /** A window manager that leaves the window where it is and says nothing. */
+        struct Stubborn : QObject
+        {
+            explicit Stubborn(QWidget& window) : widget(window), place(window.geometry()) { widget.installEventFilter(this); }
+            bool eventFilter(QObject*, QEvent* event) override
+            {
+                if (event->type() != QEvent::Move && event->type() != QEvent::Resize) { return false; }
+                if (widget.windowHandle()->geometry() != place) { widget.windowHandle()->setGeometry(place); }
+                return true;
+            }
+            QWidget& widget;
+            QRect place;
+        };
+
+        if (!screens::set({ Desk })) { QSKIP("needs screens that change"); }
+        Window window(WindowPlacement { { 100, 500, 400, 300 }, false });
+        QSignalSpy moved(window.home, &WindowHome::moved);
+        QSignalSpy settled(&window.watch, &ScreenWatch::settled);
+        window.widget.show();
+        QTest::qWait(RestedMs);
+        {
+            const Stubborn manager(window.widget);
+            screens::set({ { Desk.name, { 0, 0, 1280, 720 } } });
+            QVERIFY(settled.wait(3000));
+            QTest::qWait(RestedMs);
+            QCOMPARE(window.here(), manager.place);
+        }
+        QCOMPARE(moved.count(), 0);
+        window.widget.move(50, 60);
+        QTRY_COMPARE(moved.count(), 1);
+        QCOMPARE(window.home->place()->bounds, QRect(50, 60, 400, 300));
     }
 
     void eitherMayGoFirst()

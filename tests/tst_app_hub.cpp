@@ -830,6 +830,7 @@ private slots:
     void switchesToTheDockAndBack_data();
     void switchesToTheDockAndBack();
     void asksBeforeItRestartsForTheDock();
+    void doesNotAskTwiceForARestartThatDidNotHelp();
     void theDockStepsAsideForAPageInFullScreen();
     void whoAsksForTheDockGetsIt();
     void theDockTakesNoKeyboardByItself();
@@ -2609,11 +2610,13 @@ void TestAppHub::windowsOfTheDockAreVisible_data()
     QTest::addColumn<bool>("clicked");
     QTest::addColumn<bool>("onTheLeft");
     QTest::addColumn<bool>("folds");
-    QTest::newRow("small, clicked") << 500 << true << false << false;
-    QTest::newRow("small, clicked, dock on the left") << 500 << true << true << false;
-    QTest::newRow("small, by itself") << 500 << false << false << false;
-    QTest::newRow("wide, clicked") << 1200 << true << false << true;
-    QTest::newRow("wide, by itself") << 1200 << false << false << false;
+    QTest::addColumn<bool>("isHere");
+    QTest::newRow("small, clicked") << 500 << true << false << false << true;
+    QTest::newRow("small, clicked, dock on the left") << 500 << true << true << false << true;
+    QTest::newRow("small, by itself") << 500 << false << false << false << true;
+    QTest::newRow("wide, clicked") << 1200 << true << false << true << true;
+    QTest::newRow("wide, by itself") << 1200 << false << false << false << true;
+    QTest::newRow("wide, clicked, and the user has gone to another program") << 1200 << true << false << false << false;
 }
 
 void TestAppHub::windowsOfTheDockAreVisible()
@@ -2624,6 +2627,7 @@ void TestAppHub::windowsOfTheDockAreVisible()
     QFETCH(bool, clicked);
     QFETCH(bool, onTheLeft);
     QFETCH(bool, folds);
+    QFETCH(bool, isHere);
     Fixture hub([&](HubConfig& config)
     {
         config.settings.windowMode = WindowMode::Dock;
@@ -2633,6 +2637,8 @@ void TestAppHub::windowsOfTheDockAreVisible()
     const QWidget* const dock = hub.page(u"one"_s)->widget()->window();
     const QRect screen = QGuiApplication::primaryScreen()->availableGeometry();
     QTRY_VERIFY(dock->isVisible() && screen.bottom() - dock->geometry().bottom() < 40); // X11 says "in the corner" at first.
+    if (isHere) { hub.app->reveal(); }
+    QTRY_COMPARE(QGuiApplication::focusWindow() != nullptr, isHere);
 
     Page* popup = hub.popup(u"one"_s, QUrl(u"https://one.example.com/call"_s), nullptr, clicked, QRect(0, 0, width, 500));
     QVERIFY(popup);
@@ -2650,8 +2656,9 @@ void TestAppHub::windowsOfTheDockAreVisible()
         if (clicked) { QTRY_VERIFY(window->isActiveWindow()); }
         return;
     }
-    // It is behind the dock, which stays: nobody asked for the window. But it says so.
+    // It is behind the dock, which stays: nobody waits for the window. But it says so.
     QCOMPARE(messages->text(), u"one opened a window."_s);
+    if (!isHere) { QTest::qWait(200); QVERIFY(!QGuiApplication::focusWindow()); }
     for (QPushButton* button : dock->findChildren<QPushButton*>()) { if (button->text() == "Show"_L1 && button->isVisible()) { button->click(); break; } }
     QTRY_VERIFY(!dock->isVisible());
     QVERIFY(window->isVisible());
@@ -2664,6 +2671,8 @@ void TestAppHub::aWindowMayAskWhileTheDockIsFolded()
     Fixture hub([](HubConfig& config) { config.settings.windowMode = WindowMode::Dock; });
     hub.page(u"one"_s)->reportCommit(OneHome);
     const QUrl call(u"https://one.example.com/call"_s);
+    hub.app->reveal();
+    QTRY_VERIFY(QGuiApplication::focusWindow());
     Page* popup = hub.popup(u"one"_s, call, nullptr, true, QRect(0, 0, 4000, 700)); // Wider than any screen: the dock folds.
     QVERIFY(popup);
     QVERIFY(!hub.page(u"one"_s)->widget()->isVisible());
@@ -4330,6 +4339,27 @@ void TestAppHub::asksBeforeItRestartsForTheDock()
     QCOMPARE(savedWindowMode(hub.folder.path()), WindowMode::Dock); // On the disk before the program ends.
     QCOMPARE(hub.quits, 0);
     Fixture::settle();
+}
+
+/** Without Qt's part for X11, or with an X server that does not work, the restart ends on Wayland again. */
+void TestAppHub::doesNotAskTwiceForARestartThatDidNotHelp()
+{
+    Fixture hub([](HubConfig& config) { config.settings.windowMode = WindowMode::Dock; }, false, false, [](HubOptions& options)
+    {
+        options.dockStage = [](ScreenWatch&, QString* problem) { *problem = u"No place for it."_s; return std::unique_ptr<DockStage>(); };
+        options.dockPlatform = [] { return "xcb"_ba; };
+    });
+    int restarts = 0;
+    connect(hub.app.get(), &HubApp::restartRequested, hub.app.get(), [&] { ++restarts; });
+    QVERIFY(hub.app->mainWindow() && hub.app->mainWindow()->isVisible());
+    QVERIFY(!hub.app->snapshot().dockSupported);
+    QVERIFY(hub.app->snapshot().dockUnavailableReason.contains(u"X11 did not start"_s));
+    QVERIFY(hub.app->snapshot().dockNote.isEmpty());
+    hub.app->enterDockMode();
+    Fixture::settle();
+    QVERIFY(openQuestions().isEmpty());
+    QCOMPARE(restarts, 0);
+    QCOMPARE(hub.message(), hub.app->snapshot().dockUnavailableReason);
 }
 
 void TestAppHub::theDockStepsAsideForAPageInFullScreen()

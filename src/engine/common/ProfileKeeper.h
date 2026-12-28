@@ -13,6 +13,7 @@
  *    is only one page on its way for each profile. The others wait for it.
  *  - THE KNOCK. The first page is asked for a cookie of ours before it goes anywhere. If that was there and is not, the
  *    file was not opened after all (a virus scanner, a file of another name in a future Edge): close, wait, once more.
+ *    Nothing else counts, not even other cookies that last.
  *  - Then it gets the session cookies back that were kept, and only then its owner gets it.
  *
  * A PAGE CLOSES
@@ -187,7 +188,6 @@ private:
     void fail(const QString& name, quint64 askedFor, long result);
     void knock(const QString& name);
     void knocked(const QString& name, quint64 step, std::optional<bool> found);
-    void judged(const QString& name, quint64 step, bool isOpen);
     void mark(const QString& name);
     void restore(const QString& name);
     void restoreEach(const QString& name, quint64 step, const std::shared_ptr<const SessionCookies>& cookies);

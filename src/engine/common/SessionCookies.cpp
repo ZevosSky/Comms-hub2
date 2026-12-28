@@ -168,13 +168,6 @@ std::optional<SessionCookies> SessionCookies::from(std::u16string_view answer)
     return found;
 }
 
-bool SessionCookies::hasLasting(std::u16string_view answer)
-{
-    bool found = false;
-    forEachPart(part(answer, u"cookies"), [&](Text, Text cookie) { found = found || part(cookie, u"session") == u"false"; });
-    return found;
-}
-
 SecretText SessionCookies::answer() const
 {
     SecretText text(u"{\"cookies\":[");

@@ -223,7 +223,8 @@ void FakePage::devTools(const char16_t* method, const SecretText& parameters, An
         if (what == u"Network.getAllCookies"_s)
         {
             ++edge.reads;
-            QJsonArray all = store.isOpen ? store.lasting : QJsonArray();
+            // Seen on Windows: with the file not opened, every sign-in is gone, and still some cookie is there that lasts.
+            QJsonArray all = store.isOpen ? store.lasting : QJsonArray { cookie(u"stray"_s, { { u"session"_s, false }, { u"expires"_s, 1.9e9 } }) };
             for (const QJsonValue& one : std::as_const(store.session)) { all.append(one); }
             const QString answer = answerWith(all);
             then(true, toSecret(answer));
@@ -372,7 +373,8 @@ private slots:
     void aProfileFromBeforeIsMarkedWithoutARetry();
     void aStoreThatWasNotOpenedIsOpenedAgain();
     void givesUpAfterThreeMoreTries();
-    void aMissingMarkAloneIsNoReasonToTryAgain();
+    void aMissingMarkCostsTimeOnlyOnce();
+    void anEdgeThatTakesNoMarksCostsTimeOnlyOnce();
     void aMarkThatWasNotKeptIsNotExpected();
     void marksGoWithTheData();
     void anEdgeThatDoesNotAnswerStillOpens();
@@ -727,7 +729,7 @@ void TestSignIn::givesUpAfterThreeMoreTries()
     QCOMPARE(test.edge.badLooks, 0);
 }
 
-void TestSignIn::aMissingMarkAloneIsNoReasonToTryAgain()
+void TestSignIn::aMissingMarkCostsTimeOnlyOnce()
 {
     Fixture test;
     const quint64 id = test.awake();
@@ -735,10 +737,37 @@ void TestSignIn::aMissingMarkAloneIsNoReasonToTryAgain()
     test.edge.run(5000);
     test.edge.stores[Fixture::Name].isMarked = false;
     test.edge.log.clear();
+    // It could as well be a file that was not opened.
+    const quint64 next = test.open();
+    test.edge.run(20'000);
+    QCOMPARE(test.edge.log.constLast(), u"opened 5"_s);
+    QVERIFY(test.isSignedIn());
+    QVERIFY(test.edge.stores[Fixture::Name].isMarked);
+    test.keeper->close(next, End::Closed);
+    test.edge.run(5000);
+    test.edge.log.clear();
     test.open();
     test.edge.run(500);
-    QCOMPARE(test.edge.log, (QStringList { u"create 2"_s, u"opened 2"_s }));
-    QVERIFY(test.edge.stores[Fixture::Name].isMarked);
+    QCOMPARE(test.edge.log, (QStringList { u"create 6"_s, u"opened 6"_s }));
+}
+
+void TestSignIn::anEdgeThatTakesNoMarksCostsTimeOnlyOnce()
+{
+    Fixture test;
+    const quint64 id = test.awake();
+    test.keeper->close(id, End::Closed);
+    test.edge.run(5000);
+    test.edge.forgetsMarks = true; // Such as by a rule of the company from now on.
+    test.edge.stores[Fixture::Name].isMarked = false;
+    const quint64 next = test.open();
+    test.edge.run(20'000);
+    QCOMPARE(test.edge.log.constLast(), u"opened 5"_s);
+    test.keeper->close(next, End::Closed);
+    test.edge.run(5000);
+    test.edge.log.clear();
+    test.open();
+    test.edge.run(500);
+    QCOMPARE(test.edge.log, (QStringList { u"create 6"_s, u"opened 6"_s }));
 }
 
 void TestSignIn::aMarkThatWasNotKeptIsNotExpected()
@@ -1132,8 +1161,6 @@ void TestSignIn::readsOnlyWhatCanComeBack()
     const auto found = SessionCookies::from(toSecret(answer));
     QVERIFY(found);
     QCOMPARE(found->count(), std::size_t(2));
-    QVERIFY(SessionCookies::hasLasting(toSecret(answer)));
-    QVERIFY(!SessionCookies::hasLasting(found->answer()));
     QCOMPARE(SessionCookies::from(found->answer())->answer(), found->answer());
 }
 
@@ -1188,7 +1215,6 @@ void TestSignIn::readsNonsense()
 {
     QFETCH(QString, answer);
     QVERIFY(!SessionCookies::from(toSecret(answer)));
-    QVERIFY(!SessionCookies::hasLasting(toSecret(answer)));
 }
 
 void TestSignIn::theVaultHoldsNothingReadable()

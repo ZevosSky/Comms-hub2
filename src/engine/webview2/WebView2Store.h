@@ -59,6 +59,7 @@ public:
 
     ICoreWebView2Controller* controller() const noexcept { return m_open ? m_open->controller.get() : nullptr; }
     quint32 process() const;                                ///< Of the browser. 0: unknown.
+    QString folder() const;                                 ///< Of the profile. Empty: Edge does not say.
 
     void findMark(std::function<void(std::optional<bool> found)> answer) override;
     void setMark() override;
@@ -73,7 +74,7 @@ private:
 };
 
 /** Whether anybody has the profile's cookies open. Edge itself lets nobody else in while it has. */
-CookieFile lookAtCookies(const QString& userDataFolder, const QString& profile);
+CookieFile lookAtCookies(const QString& profileFolder);
 
 /** Windows keeps the key, and only this process can use it. */
 SessionVault::Cipher memoryCipher();

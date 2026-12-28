@@ -27,6 +27,7 @@
 #include <QLoggingCategory>
 #include <QMouseEvent>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QSslCertificate>
 #include <QSslConfiguration>
 #include <QSslKey>
@@ -502,6 +503,7 @@ private:
     QString sleepsAndWakes();
     QString survivesCycles();
     QString wakesAtOnce();
+    QString judgeNotes();
     QString wakesTwo();
     QString rebuildsPage();
     QString refusesCertificate();
@@ -1008,7 +1010,28 @@ QString SelfTest::wakesAtOnce()
         failed += one.value();
         problems.append(u"%1 times %2"_s.arg(one.value()).arg(one.key()));
     }
-    return failed == 0 ? QString() : u"%1 of %2 times it was not signed in: "_s.arg(failed).arg(Wakings) + problems.join(u"; "_s);
+    if (failed > 0) { return u"%1 of %2 times it was not signed in: "_s.arg(failed).arg(Wakings) + problems.join(u"; "_s); }
+    return judgeNotes();
+}
+
+/** The app may be signed in by luck. Whether the program waits for the old page's cookie file, only its notes tell. */
+QString SelfTest::judgeNotes()
+{
+    static const QRegularExpression look(u"cookie file (\\w+) after (\\d+) ms, try (\\d+)"_s);
+    int openings = 0;
+    int again = 0;
+    int longest = 0;
+    for (const QString& note : std::as_const(s_notes))
+    {
+        const QRegularExpressionMatch found = look.match(note);
+        if (!found.hasMatch()) { continue; }
+        const bool isNew = note.contains(m_c); // The third app has never been open before.
+        if (found.captured(1) == "missing"_L1 && !isNew) { return u"the program does not find the app's cookie file"_s; }
+        ++(found.captured(3) == "1"_L1 ? openings : again);
+        longest = std::max(longest, found.captured(2).toInt());
+    }
+    if (openings > 0) { print(u"      opened %1 times, after %2 ms at most for the cookie file, and %3 times once more"_s.arg(openings).arg(longest).arg(again)); }
+    return {};
 }
 
 QString SelfTest::wakesTwo()
@@ -1039,7 +1062,7 @@ QString SelfTest::wakesTwo()
     }
     notePages();
     m_hub->setServiceEnabled(m_c, false);
-    return problems.join(u"; "_s);
+    return problems.isEmpty() ? judgeNotes() : problems.join(u"; "_s);
 }
 
 QString SelfTest::rebuildsPage()

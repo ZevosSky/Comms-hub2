@@ -4,6 +4,8 @@
  */
 #include "platform/dock/WindowsDesktop.h"
 
+#include "platform/UserHere.h"
+
 #include <QScreen>
 
 #include <shellapi.h>
@@ -105,6 +107,12 @@ LRESULT CALLBACK WindowsDesktop::handle(HWND window, UINT message, WPARAM wparam
         emit self->taskbarCreated();
         return 0;
     }
+    if (self && message == WM_ACTIVATEAPP && !wparam)
+    {
+        // Every window of the program hears it, hidden or not. Later, because Windows is still handing over.
+        QMetaObject::invokeMethod(self, [self] { if (!isUserHere()) { emit self->left(); } }, Qt::QueuedConnection);
+        return 0;
+    }
     return DefWindowProcW(window, message, wparam, lparam);
 }
 
@@ -117,6 +125,7 @@ bool WindowsDesktop::isCovered(const QScreen& screen)
     if (const HWND front = GetForegroundWindow(); isForeign(front) && fills(front, monitor.rcMonitor)) { m_film = front; }
     return fills(m_film, monitor.rcMonitor);
 }
+
 
 bool WindowsDesktop::keepOnTop(HWND window)
 {

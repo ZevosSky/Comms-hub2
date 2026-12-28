@@ -27,8 +27,9 @@ Warmth::Warmth(QAbstractButton* button) : m_button(button)
     connect(button, &QAbstractButton::released, this, &Warmth::follow);
 }
 
-bool Warmth::eventFilter(QObject*, QEvent* event)
+bool Warmth::eventFilter(QObject* watched, QEvent* event)
 {
+    if (!qobject_cast<QAbstractButton*>(watched)) { return false; } // It is being destroyed: the pointer leaves what is left of it.
     const QEvent::Type type = event->type();
     if (type == QEvent::Enter || type == QEvent::Leave || type == QEvent::EnabledChange || type == QEvent::Hide) { follow(); }
     return false;

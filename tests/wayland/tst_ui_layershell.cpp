@@ -114,6 +114,8 @@ private slots:
     {
         desktop->offerPlasma(false);
         desktop->offerLayerShell(4);
+        desktop->offerWindows(false);
+        desktop->film({});
         hear();
         QCOMPARE(desktop->on(Role::Layer).size(), 0);
     }
@@ -221,6 +223,48 @@ private slots:
         QCOMPARE(desktop->on(Role::Layer).value(0).keys, 0U);
         desktop->click({ 5, 5 });
         QTRY_COMPARE(desktop->on(Role::Layer).value(0).keys, 2U);
+    }
+
+    /** On Sway, labwc and Wayfire nothing else says that a dock which was called and never clicked is done with. */
+    void aCallEndsWithItsFilm()
+    {
+        desktop->offerWindows(true);
+        desktop->film("left");
+        hear();
+        Dock dock;
+        dock.show();
+        QVERIFY(Dock::there());
+        const auto layers = [] { QList<uint32_t> all; for (const Desktop::Surface& one : desktop->on(Role::Layer)) { all.append(one.layer); } return all; };
+        const auto asks = [] { const QMap<QByteArray, int> all = desktop->objects(); return all.value("zwlr_foreign_toplevel_manager_v1") + all.value("zwlr_foreign_toplevel_handle_v1"); };
+        QCOMPARE(asks(), 0);                                // Nobody has called.
+        QMap<QByteArray, int> before;
+        for (int i = 0; i < 12; ++i)
+        {
+            desktop->film(i % 2 ? "left" : "not told");
+            dock.stage->call();
+            QTRY_COMPARE(layers(), QList<uint32_t>({ 3, 3 }));
+            QCOMPARE(asks(), 3);
+            desktop->film({});
+            QTRY_COMPARE(layers(), QList<uint32_t>({ 2, 2 }));
+            QTRY_COMPARE(asks(), 0);
+            if (i == 1) { before = held(); }
+        }
+        QCOMPARE(held(), before);
+
+        desktop->addOutput("right", { 1920, 0 });
+        desktop->film("right");                             // Not in the way.
+        hear();
+        dock.stage->call();
+        hear();
+        QTRY_COMPARE(asks(), 0);
+        QTRY_COMPARE(layers(), QList<uint32_t>({ 2, 2 }));  // Not at once: a new screen is measured with a surface of its own.
+        desktop->film("left");                              // Hours later.
+        hear();
+        QCOMPARE(layers(), QList<uint32_t>({ 2, 2 }));
+        dock.stage->call();
+        QTRY_COMPARE(layers(), QList<uint32_t>({ 3, 3 }));
+        desktop->removeOutput("right");
+        hear();
     }
 
     void aQuestionComesBackInFrontOfThePage()

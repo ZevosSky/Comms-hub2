@@ -106,11 +106,16 @@ DockStage::DockStage(ScreenWatch& screens)
     connect(&screens, &ScreenWatch::changed, this, &DockStage::followScreens);
     connect(qGuiApp, &QGuiApplication::focusWindowChanged, this, [this](const QWindow* now)
     {
-        // Called over a film, it stays there as long as the user is in it. A click into the film sends it back.
-        if (now || !std::exchange(m_called, false)) { return; }
-        refresh();
+        if (!now) { endCall(); }
     });
     followScreens();
+}
+
+/** Called over a film, the dock stays there as long as the user is in it. A click into the film sends it back. */
+void DockStage::endCall()
+{
+    m_keysDue = false;
+    if (std::exchange(m_called, false)) { refresh(); }
 }
 
 void DockStage::setHome(const ScreenId& home)
@@ -147,6 +152,7 @@ QRect DockStage::placeOf(const Piece& piece) const
 
 void DockStage::arrange(const QList<Piece>& pieces)
 {
+    const bool wasOpen = keysWindow();
     m_pieces = pieces;
     for (const Piece& piece : pieces)
     {
@@ -163,8 +169,9 @@ void DockStage::arrange(const QList<Piece>& pieces)
             forget(window);
         });
     }
-    if (pieces.isEmpty()) { m_called = false; }
+    if (pieces.isEmpty() || (wasOpen && !keysWindow())) { m_called = m_keysDue = false; } // Folded is done with.
     refresh();
+    if (keysWindow() && std::exchange(m_keysDue, false)) { keepKeys(); }
 }
 
 void DockStage::refresh()
@@ -185,9 +192,15 @@ QWidget* DockStage::keysWindow() const
 void DockStage::call()
 {
     if (m_pieces.isEmpty()) { return; }
-    m_called = true;
+    m_called = m_keysDue = true;
+    if (!keysWindow()) { return; }                          // Folded: it is about to open, see arrange().
     refresh();
-    if (QWidget* window = keysWindow()) { giveKeys(*window, 0); }
+    if (std::exchange(m_keysDue, false)) { keepKeys(); }
+}
+
+void DockStage::keepKeys()
+{
+    if (QWidget* const window = keysWindow()) { giveKeys(*window, 0); }
 }
 
 void DockStage::standBack(bool on)

@@ -596,14 +596,14 @@ public:
         // The page has been in full screen with the keyboard, so it keeps that in here.
         const bool hadKeys = QGuiApplication::focusWindow();
         place();
-        if (!away && m_expanded && hadKeys && !QGuiApplication::modalWindow()) { m_stage.call(); }
+        if (!away && m_expanded && hadKeys && !QGuiApplication::modalWindow()) { m_stage.keepKeys(); }
     }
 
     void call() override
     {
         if (!m_active) { return; }
-        expand();
         m_stage.call();
+        expand();
     }
 
     void expand() override

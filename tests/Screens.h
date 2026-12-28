@@ -79,6 +79,14 @@ inline void movedTo([[maybe_unused]] QWindow& window, [[maybe_unused]] const QPo
 #endif
 }
 
+/** It is maximised, but not because the program has asked for it. */
+inline void maximisedByTheDesktop([[maybe_unused]] QWindow& window)
+{
+#ifdef COMMSHUB_TEST_SCREENS
+    QWindowSystemInterface::handleWindowStateChanged<QWindowSystemInterface::SynchronousDelivery>(&window, Qt::WindowMaximized);
+#endif
+}
+
 inline QScreen* named(const QString& name)
 {
     const QList<QScreen*> all = QGuiApplication::screens();

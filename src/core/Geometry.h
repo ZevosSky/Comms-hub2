@@ -68,4 +68,8 @@ DockCorners dockCorners(const QRect& strip, const QRect& bubble, DockCorner corn
  *  them half see-through itself. */
 QRegion roundRegion(const QSize& size, int radius, const RoundCorners& corners = {}, bool partly = false);
 
+/** At least half as wide and half as high. What a desktop or a panel says about free areas is wrong now and then: nothing that
+ *  leaves less of a screen is believed. */
+bool isLargePart(const QSize& part, const QSize& whole);
+
 } // namespace hub::geometry

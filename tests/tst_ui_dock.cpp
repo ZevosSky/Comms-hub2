@@ -105,6 +105,7 @@ private slots:
         desk.dock->collapse();
         click(topLevel(Handle));
         QVERIFY(desk.dock->isExpanded());
+        QVERIFY(!desk.stage.openedByCall);
         click(tile(topLevel(Strip), u"discord"_s));
         click(buttonNamed(topLevel(Strip), u"Move to the next corner"_s));
         QTest::qWait(50);
@@ -114,8 +115,19 @@ private slots:
         desk.dock->call();                                  // "Show dock", a second start, or a click on an alert.
         QVERIFY(desk.dock->isExpanded());
         QVERIFY(desk.stage.isCalled());
+        QVERIFY(desk.stage.openedByCall);                   // Else GNOME would put it below the film first.
         QCOMPARE(desk.stage.keysGiven.size(), 1);
         QCOMPARE(desk.stage.keysGiven.first().first, topLevel(Bubble));
+        desk.dock->call();                                  // The same again while it is open.
+        QCOMPARE(desk.stage.keysGiven.size(), 2);
+        QVERIFY(desk.dock->isExpanded() && desk.stage.isCalled());
+
+        // The user goes to another program before the dock has opened. Later it opens as always.
+        desk.dock->collapse();
+        screens::keyboardElsewhere();
+        click(topLevel(Handle));
+        QVERIFY(!desk.stage.isCalled() && !desk.stage.openedByCall);
+        QCOMPARE(desk.stage.keysGiven.size(), 2);
     }
 
     void ourOwnFilmHidesIt_data()
@@ -155,6 +167,7 @@ private slots:
         QCOMPARE(windowsOf(desk.stage.last()), before);
         QCOMPARE(desk.stage.last().last().spot.corner, DockCorner::TopRight);
         QCOMPARE(desk.stage.keysGiven.size(), open ? 1 : 0); // The film had the keyboard, so its page keeps it.
+        QVERIFY(!desk.stage.isCalled());                    // And that is all: it does not stay above the next film of somebody else.
     }
 
     void aFilmOnAnotherScreenGivesNoKeyboard()

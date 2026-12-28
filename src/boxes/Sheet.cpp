@@ -6,6 +6,7 @@
 
 #include "boxes/Corners.h"
 #include "boxes/InputHold.h"
+#include "boxes/QuietArrival.h"
 #include "core/Geometry.h"
 
 #include <QGuiApplication>
@@ -50,6 +51,8 @@ void Sheet::showEvent(QShowEvent* event)
     if (event->spontaneous()) { return; }
     const QWidget* over = parentWidget() ? parentWidget()->window() : nullptr;
     if (over && over->isVisible() && !isFramed()) { move(geometry::sheetPosition(size(), over->geometry(), over->screen()->availableGeometry())); }
+    // Above the dock's windows, which are tools, the dock sees to it.
+    if (m_askedByPage && !(over && over->windowType() == Qt::Tool)) { arriveQuietly(*this); }
     emit arriving();
 }
 

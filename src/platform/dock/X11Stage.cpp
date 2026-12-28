@@ -63,6 +63,8 @@ protected:
         bool isLater = false;
         for (const Piece& piece : std::as_const(order))
         {
+            // "Show the desktop" and the like. Who calls the dock wants to see it.
+            if (isCalled() && piece.window->isMinimized()) { piece.window->setWindowState(piece.window->windowState() & ~Qt::WindowMinimized); }
             if (!piece.window->isVisible())
             {
                 m_corrections.insert(piece.window, MaxCorrections);

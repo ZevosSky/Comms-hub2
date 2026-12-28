@@ -67,7 +67,7 @@ X11Desktop::X11Desktop(xcb_connection_t* connection) : m_x(connection)
         "_NET_WM_STATE", "_NET_WM_DESKTOP", "_NET_WM_WINDOW_TYPE", "_NET_WM_STRUT", "_NET_WM_STRUT_PARTIAL",
         "_NET_WM_STATE_STICKY", "_NET_WM_STATE_ABOVE", "_NET_WM_STATE_SKIP_TASKBAR", "_NET_WM_STATE_SKIP_PAGER",
         "_NET_WM_STATE_FULLSCREEN", "_NET_WM_STATE_HIDDEN", "_NET_WM_STATE_MAXIMIZED_HORZ", "_NET_WM_STATE_MAXIMIZED_VERT",
-        "_NET_WM_STATE_DEMANDS_ATTENTION", "_NET_WM_WINDOW_TYPE_DESKTOP", "_NET_WM_WINDOW_TYPE_DOCK", "WM_PROTOCOLS", "WM_TAKE_FOCUS" };
+        "_NET_WM_STATE_DEMANDS_ATTENTION", "_NET_WM_WINDOW_TYPE_DESKTOP", "_NET_WM_WINDOW_TYPE_DOCK", "_NET_WM_WINDOW_TYPE_NORMAL", "WM_PROTOCOLS", "WM_TAKE_FOCUS" };
     static_assert(std::size(names) == AtomCount);
     xcb_intern_atom_cookie_t asked[AtomCount];
     for (int i = 0; i < AtomCount; ++i) { asked[i] = xcb_intern_atom(m_x, false, quint16(qstrlen(names[i])), names[i]); }
@@ -97,6 +97,12 @@ void X11Desktop::adopt(QWidget& window)
     m_windows.removeIf([](const QPointer<QWidget>& one) { return one.isNull(); });
     m_windows.append(&window);
     window.installEventFilter(this);
+    // Qt says of a tool window without an owner that it belongs to all windows of the program (ICCCM 4.1.2.6). KWin and Xfce's
+    // would minimise the dock with whichever of them the user minimises, and as it is in no taskbar nobody could bring it back.
+    // For the desktop it is a window of its own, and of the same type as before: i3 lets that one float.
+    QWindow* const handle = window.windowHandle();
+    handle->setFlags((handle->flags() & ~Qt::WindowType_Mask) | Qt::Window);
+    window.setAttribute(Qt::WA_X11NetWmWindowTypeUtility);
 }
 
 void X11Desktop::proveAgain(QWidget& window)
@@ -122,7 +128,8 @@ void X11Desktop::prepare(quint32 window)
 {
     const quint32 states[] = { m_atoms[StateSticky], m_atoms[StateSkipTaskbar], m_atoms[StateSkipPager], m_atoms[StateAbove] };
     const quint32 count = m_isMutter && !m_lifted ? 3 : 4;  // Mutter would keep a dock that says "above" over films as well.
-    if (m_isMutter) { xcb_change_property(m_x, XCB_PROP_MODE_REPLACE, window, m_atoms[WindowType], XCB_ATOM_ATOM, 32, 1, &m_atoms[TypeDock]); }
+    // To Xfce's a tool window belongs to the whole program even if it does not say so.
+    if (m_isMutter || m_isXfwm) { xcb_change_property(m_x, XCB_PROP_MODE_REPLACE, window, m_atoms[WindowType], XCB_ATOM_ATOM, 32, 1, &m_atoms[m_isMutter ? TypeDock : TypeNormal]); }
     xcb_change_property(m_x, XCB_PROP_MODE_REPLACE, window, m_atoms[WmDesktop], XCB_ATOM_CARDINAL, 32, 1, &AllDesktops);
     xcb_change_property(m_x, XCB_PROP_MODE_REPLACE, window, m_atoms[WmState], XCB_ATOM_ATOM, 32, count, states);
     m_unproven.insert(window);
@@ -362,6 +369,7 @@ void X11Desktop::meetManager()
     // Asked from the window manager itself. Cinnamon's says "Mutter (Muffin)" and behaves like the others.
     const QByteArray name = text(Property(xcb_get_property_reply(m_x, xcb_get_property(m_x, false, wm, m_atoms[WmName], XCB_ATOM_ANY, 0, 16), nullptr)));
     m_isI3 = name == "i3";
+    m_isXfwm = name == "Xfwm4";
     m_isMutter = name.startsWith("GNOME Shell") || (name.startsWith("Mutter") && !name.contains("Muffin"));
 }
 

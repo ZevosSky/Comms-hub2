@@ -403,6 +403,22 @@ bool goToDesktop(quint32 number)
     flush(x11->connection());
     return true;
 }
+
+/** The window that `window` says it belongs to (WM_TRANSIENT_FOR). 0: to none. */
+quint32 ownerOf(const QWidget& window)
+{
+    const auto* const x11 = qGuiApp->nativeInterface<QNativeInterface::QX11Application>();
+    struct Cookie { unsigned int sequence; };
+    struct Reply { quint8 type, format; quint16 sequence; quint32 length, atom, bytesAfter, count, pad[3], value; };
+    QLibrary xcb(u"xcb"_s, 1);                              // Loaded already, by Qt.
+    const auto get = reinterpret_cast<Cookie (*)(xcb_connection_t*, quint8, quint32, quint32, quint32, quint32, quint32)>(xcb.resolve("xcb_get_property"));
+    const auto getReply = reinterpret_cast<Reply* (*)(xcb_connection_t*, Cookie, void*)>(xcb.resolve("xcb_get_property_reply"));
+    if (!x11 || !get || !getReply) { return 0; }
+    constexpr quint32 transientFor = 68;                    // The numbers of the oldest names are fixed.
+    constexpr quint32 windowType = 33;
+    const std::unique_ptr<Reply, decltype(&std::free)> reply(getReply(x11->connection(), get(x11->connection(), 0, quint32(window.winId()), transientFor, windowType, 0, 1), nullptr), &std::free);
+    return reply && reply->count == 1 ? reply->value : 0;
+}
 #endif
 
 #ifdef COMMSHUB_DBUS
@@ -818,6 +834,7 @@ private slots:
     void theDockTakesNoKeyboardByItself();
     void theDockIsAwayWhileAFilmFillsItsScreen();
     void aNewDockWindowIsPutBackAFewTimes();
+    void theDockIsNotMinimisedWithAnotherWindow();
     void aCalledWindowComesToThisDesktop();
     void keepsSettingsWithTheirOwnActions();
     void restartsAnOutdatedEngineWhenQuiet();
@@ -4331,6 +4348,38 @@ void TestAppHub::aNewDockWindowIsPutBackAFewTimes()
     // One that insists has its way.
     const auto insist = [&] { strip.setGeometry(place.translated(-50, 0)); QTest::qWait(50); return strip.geometry() != place; };
     QTRY_VERIFY(insist());
+}
+
+void TestAppHub::theDockIsNotMinimisedWithAnotherWindow()
+{
+    if (QGuiApplication::platformName() != "xcb"_L1) { QSKIP("needs X11"); }
+    QWidget other;                                          // One of this program: a pop-out, or the full window just before the dock comes.
+    other.setGeometry(700, 100, 300, 200);
+    other.show();
+    if (!bringToFront(&other)) { QSKIP("needs a window manager"); }
+    ScreenWatch screens;
+    const std::unique_ptr<DockStage> stage = DockStage::create(screens, nullptr);
+    QVERIFY(stage);
+    QWidget page;
+    DockStage::dress(page, true);
+    const QList<DockStage::Piece> pieces { { .window = &page, .spot = { {}, DockCorner::BottomRight }, .size = { 300, 200 }, .inset = {}, .takesKeys = true } };
+    stage->arrange(pieces);
+    QTest::qWait(300);
+#ifndef Q_OS_WIN
+    QCOMPARE(ownerOf(page), 0u);                            // Qt says "to all windows of the program", and KWin minimises it with any of them.
+#endif
+    other.showMinimized();
+    QTest::qWait(500);
+    QVERIFY(other.isMinimized());
+    QVERIFY(!page.isMinimized());
+
+    // "Show the desktop" may take it all the same. It is in no taskbar, so whoever calls it has no other way to get it.
+    page.showMinimized();
+    QTest::qWait(300);
+    QVERIFY(page.isMinimized());
+    stage->call();
+    QTRY_VERIFY(!page.isMinimized());
+    QTRY_VERIFY(page.windowHandle()->isExposed());
 }
 
 void TestAppHub::aCalledWindowComesToThisDesktop()

@@ -66,7 +66,7 @@ protected:
 private:
     enum Atom { ActiveWindow, ClientsStacking, Workarea, CurrentDesktop, WmCheck, WmName, WmState, WmDesktop, WindowType, Strut, StrutPartial,
                 StateSticky, StateAbove, StateSkipTaskbar, StateSkipPager, StateFullscreen, StateHidden, StateMaxHorz, StateMaxVert,
-                StateAttention, TypeDesktop, TypeDock, Protocols, TakeFocus, AtomCount };
+                StateAttention, TypeDesktop, TypeDock, TypeNormal, Protocols, TakeFocus, AtomCount };
     enum class Manager { Arrived, Listing, Known };         ///< How far a window manager is that has just taken over.
     enum class Ask { Everything, Above, NotAbove, CalmDown };
     struct Panel
@@ -113,6 +113,7 @@ private:
     Manager m_manager = Manager::Arrived;
     bool m_isI3 = false;
     bool m_isMutter = false;
+    bool m_isXfwm = false;
     bool m_lifted = false;
     QList<Panel> m_panels;
     QList<QRect> m_areas;                                   ///< The free area of each screen, where the window manager says so.

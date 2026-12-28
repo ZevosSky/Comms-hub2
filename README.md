@@ -137,6 +137,9 @@ build\Release\comms-hub.exe --self-test | more
 The build puts `WebView2Loader.dll` next to the program, and `windeployqt` adds the Qt libraries. `packaging/windows` holds
 the installer script; its first lines say how to run it.
 
+A debugger that starts the program works as always. To attach to one that runs already it has to run as administrator. In a
+debug build (`--config Debug`) `COMMSHUB_OPEN_MEMORY=1` in the environment leaves that out.
+
 ## Build on Linux
 
 With your distribution's Qt, 6.8 or later:
@@ -395,9 +398,10 @@ The pages are treated as untrusted, even the ones you signed in to.
   window come to the front. That is the only message the local socket understands, and only your user can reach it. When
   the first one is just ending, the second waits for that and then starts. When it hangs, the second offers to end it.
 - **Engine switches** from the environment that weaken Chromium (remote debugging, no sandbox) are removed at start.
-- **Memory.** On Linux other programs of your user cannot read the memory of Comms Hub itself, which holds all cookies, once
-  its first page is open. They can read that of the page processes, unless you have installed the `.deb` or `.rpm` package. On
-  Windows they can read the memory of Edge's processes, and no program that uses Edge can prevent that.
+- **Memory.** Other programs of your user cannot open the memory of Comms Hub itself, which holds sign-ins of your apps: on Linux
+  once its first page is open, on Windows from the start. They can read that of the processes that show the pages. On Linux
+  they cannot if you have installed the `.deb` or `.rpm` package. On Windows these are Edge's processes, with the sign-ins of
+  the apps that are awake, and no program that uses Edge can prevent it. An administrator can read everything.
   - On Linux Comms Hub overwrites memory that it gives back. That leaves less of an app's sign-in behind when the app sleeps, is
     signed out or removed, but not nothing: some pieces stay until their place is used again.
   - On Linux it leaves no file with its memory when it crashes. If an older version has left one in Comms Hub's folder, it is
@@ -406,7 +410,8 @@ The pages are treated as untrusted, even the ones you signed in to.
     whole disk against that.
 
 What it cannot do: protect you from a service itself, from an administrator, or from another program that runs as your user
-and is made for this. It can read the profiles, or put itself in Comms Hub's place.
+and is made for this. It can read the profiles, or put itself in Comms Hub's place. On Windows it can also have code of its
+own loaded into any program with a window.
 
 ## Memory
 

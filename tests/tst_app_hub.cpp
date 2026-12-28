@@ -841,6 +841,7 @@ private slots:
     void readsOwnMemory();
     void estimatesWhatIsClosed();
     void leavesNothingInFreedMemory();
+    void keepsOthersOutOfItsMemory();
     void theDesktopSeesWhoAsks();
     void deletesOldDumps();
     void measuresSeldomBesideAnotherWindow();
@@ -1338,6 +1339,21 @@ void TestAppHub::leavesNothingInFreedMemory()
     QCOMPARE(guarded.readAllStandardOutput(), "no core file, overwritten, core files again\n");
 #else
     QSKIP("Linux only, and the sanitizers bring a heap of their own");
+#endif
+}
+
+/** On Windows, and from then on for this whole test. What a real second program gets is a matter of the self-test. */
+void TestAppHub::keepsOthersOutOfItsMemory()
+{
+#ifdef Q_OS_WIN
+    const qint64 own = QCoreApplication::applicationPid();
+    QVERIFY(isOpenToOthers(own)); // Or the next answer would mean nothing.
+    guardMemory();
+    QVERIFY(!isOpenToOthers(own));
+    QVERIFY(canBeEndedByOthers(own));
+    QCOMPARE_GT(processMemory(own), 1024 * 1024);
+#else
+    QSKIP("On Linux the memory is closed later, see nobodyLooksIntoThisProgram() of the engine");
 #endif
 }
 

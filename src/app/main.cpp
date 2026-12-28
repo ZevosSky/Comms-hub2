@@ -342,13 +342,13 @@ int run(int& argc, char** argv, bool platformIsNamed, bool& again)
 
 int main(int argc, char** argv)
 {
+    hub::guardMemory();
 #ifdef Q_OS_WIN
     // No library is ever loaded from the folder the program happens to be started in.
     SetDllDirectoryW(L"");
     attachConsole();
 #endif
     if (answeredOnConsole(argc, argv)) { return 0; }
-    hub::guardMemory();
 
     const QList<QByteArray> started(argv, argv + argc);     // Both the engine and Qt take out what is theirs.
     hub::Engine::prepareProcess(argc, argv);

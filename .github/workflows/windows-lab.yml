@@ -20,10 +20,6 @@ on:
         description: Instead of the questions, groups of the desktop test such as "maximised scales film popout", or "all"
         type: string
         default: ""
-      cet:
-        description: Build with /CETCOMPAT (COMMSHUB_CET), which has to be tried here before it is shipped
-        type: boolean
-        default: false
       security:
         description: Instead of both, the security questions. "disk" takes about 15 minutes, "access" 10, "hardening" 10, "all" up to 35
         type: choice
@@ -91,11 +87,9 @@ jobs:
           TARGETS: ${{ inputs.security == 'all' && 'disk_lab access_lab hardening_lab comms-hub' || inputs.security == 'hardening' && 'hardening_lab comms-hub'
             || inputs.security != 'no' && format('{0}_lab', inputs.security) || inputs.desktop && 'comms-hub desktop-test tst_ui_window_home'
             || inputs.questions == 'self-test' && 'comms-hub' || 'webview2_lab' }}
-          # The app is not built with this yet. Whether it can be is one of the questions of "hardening".
-          CET: ${{ (inputs.cet || inputs.security == 'hardening' || inputs.security == 'all') && 'ON' || 'OFF' }}
         run: |
           $qt = $env:QT_FOLDER
-          cmake -G Ninja -S . -B build -DCMAKE_CXX_COMPILER=cl -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=$qt" "-DCOMMSHUB_WEBVIEW2_SDK=$env:RUNNER_TEMP/webview2" "-DCOMMSHUB_CET=$env:CET"
+          cmake -G Ninja -S . -B build -DCMAKE_CXX_COMPILER=cl -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=$qt" "-DCOMMSHUB_WEBVIEW2_SDK=$env:RUNNER_TEMP/webview2"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $targets = -split $env:TARGETS
           cmake --build build --target @targets

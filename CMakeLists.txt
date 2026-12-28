@@ -17,9 +17,9 @@ set_property(CACHE COMMSHUB_ENGINE PROPERTY STRINGS webview2 qtwebengine none)
 set(COMMSHUB_WEBVIEW2_SDK "" CACHE PATH "Unpacked Microsoft.Web.WebView2 NuGet package (webview2 engine only)")
 option(COMMSHUB_SANITIZE "Build with AddressSanitizer, LeakSanitizer and UBSan (GCC or Clang)" OFF)
 option(COMMSHUB_WERROR "Treat warnings as errors" OFF)
-# Input methods, screen readers and graphics drivers load their code into this process, and all of it has to agree. So this stays
-# off until it has been tried with them on a real Windows.
-option(COMMSHUB_CET "Visual C++: the processor guards return addresses (/CETCOMPAT)" OFF)
+# Tried on a real Windows: the program runs with it, and Windows checks. Code of others in this process that knows nothing of it,
+# such as an input method, is let through.
+option(COMMSHUB_CET "Visual C++: the processor guards return addresses (/CETCOMPAT)" ON)
 
 find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Widgets Network Svg)
 find_package(Qt6 COMPONENTS Test DBus QUIET)

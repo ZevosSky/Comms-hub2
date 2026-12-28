@@ -329,6 +329,8 @@ private slots:
                                     line += QStringLiteral(" opens ") + dialog->windowTitle();
                                     dialog->reject();
                                 }
+                                // The panel takes no key for half a second after "Hide", as its button belongs to the next app then.
+                                if (shell.app.calls.join(u' ').startsWith(QLatin1String("enable "))) { QTest::qWait(600); }
                                 settle();
                             }
                             said.append(line);

@@ -2443,14 +2443,10 @@ private slots:
         QTRY_VERIFY(seen.contains(u"/b-wrote"_s));
         QTRY_COMPARE(clipboard.text(), u"new way"_s);
 
-        // Five seconds later it is over, in sight and out of it.
-        b.view->widget()->hide();
+        // Five seconds later it is over.
         QTest::qWait(5500);
         clipboard.setText(u"mine again"_s);
         seen.clear();
-        QTRY_VERIFY(seen.count(u"/b-refused"_s) >= 2);
-        b.view->widget()->show();
-        b.view->focusPage();
         QTRY_VERIFY(seen.count(u"/b-refused"_s) >= 5);
         QVERIFY(!seen.contains(u"/b-wrote"_s));
         QCOMPARE(clipboard.text(), u"mine again"_s);
@@ -2460,6 +2456,64 @@ private slots:
         QTRY_VERIFY(seen.contains(u"/b-wrote"_s));
         QTRY_COMPARE(clipboard.text(), u"new way"_s);
         QCOMPARE(never, QStringList());
+    }
+
+    /** The five seconds are for the page that was pressed, for as long as somebody sees it. */
+    void theRightToCopyStaysWithThePage()
+    {
+        // Told by a frame of another site: it has the page's right, but none of its own from a press beside it, as the page has.
+        // The old way to copy asks for no focus either.
+        const QByteArray tries = "<p id=t>taken</p><script>let n = 0; setInterval(() => { getSelection().selectAllChildren(t); document.execCommand('copy'); if (++n % 10 === 0 || document.hidden) { fetch('/tried'); } }, 20)</script>";
+        m_site->page(u"/frame"_s, tries);
+        const QByteArray frame = "<iframe style='height:50px' src='http://localhost:{port}/frame'></iframe>";
+        m_site->page(u"/first"_s, "<title>first</title><a id=here href='#here'>x</a><a id=on href='/next'>x</a>" + frame + InputProbe);
+        m_site->page(u"/next"_s, "<title>next</title>" + frame + tries);
+        m_site->delay(u"/next"_s, 1000);
+        int tried = 0;
+        m_site->onRequest = [&](const QString& path) { tried += path == u"/tried"_s ? 1 : 0; };
+        QClipboard& clipboard = *QGuiApplication::clipboard();
+        const Shown view(makeView());
+        LOAD(view, m_site->url(u"/first"_s));
+        QVERIFY(acceptsInput(*view.view));
+        const auto press = [&] { QTest::mouseClick(inputOf(*view.view), Qt::LeftButton, {}, QPoint(300, 300)); };
+        const auto isTaken = [&]
+        {
+            QTest::qWait(300);
+            clipboard.setText(u"mine"_s);
+            tried = 0;
+            if (!QTest::qWaitFor([&] { return tried >= 3; }, LoadMs)) { qWarning("The page does not try."); return true; }
+            return clipboard.text() != u"mine"_s;
+        };
+        press();
+        QVERIFY(isTaken());
+
+        // Another app comes in front, with a click or with a key that the app keeps.
+        press();
+        view.view->widget()->hide();
+        QVERIFY(!isTaken());
+        view.view->widget()->show();
+        view->focusPage();
+        QVERIFY(!isTaken());
+        m_delegate.swallow = Qt::Key_2;
+        QTest::keyClick(inputOf(*view.view), Qt::Key_2, Qt::ControlModifier);
+        QVERIFY(!isTaken());
+#if __has_include(<QWebEngineView>)
+        // A place in the same page is no other page.
+        QWebEnginePage* const page = view.window.findChild<QWebEngineView*>()->page();
+        page->runJavaScript(u"here.click()"_s);
+        QTRY_COMPARE(view->url().fragment(), u"here"_s);
+        press();
+        QVERIFY(isTaken());
+
+        // The next page has none, even when the user goes on typing while it is on its way.
+        page->runJavaScript(u"on.click()"_s);
+        QTRY_VERIFY(!m_site->request(u"/next"_s).isEmpty());
+        for (int i = 0; i < 10; ++i) { QTest::keyClick(inputOf(*view.view), Qt::Key_X); QTest::qWait(20); }
+        EXPECT_TITLE(view, u"next"_s);
+        QVERIFY(!isTaken());
+        press();
+        QVERIFY(isTaken());
+#endif
     }
 
     void ctrlFCanBeMeantForThePage()

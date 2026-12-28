@@ -44,6 +44,8 @@ public:
     bool wasRefused() const { return m_wasRefused; }
     /** Still loading, but already the page on screen. */
     bool hasArrived() const { return !m_destination.isEmpty() && m_destination == url(); }
+    /** Another document is on its way. What the user does until it is there is not meant for it. */
+    bool isLeaving() const { return m_isLeaving; }
     /** The document came of a link or an address, so that a reload sends no form. */
     bool isRepeatable() const { return m_isRepeatable; }
     /** A new document replaced the old one: message boxes may appear again, within the limit. */
@@ -75,6 +77,7 @@ private:
     RateLimiter m_messages { 4, 30000 };
     QElapsedTimer m_clock;
     bool m_wasRefused = false;
+    bool m_isLeaving = false;
     bool m_isRepeatable = false;
     bool m_nextIsRepeatable = false; ///< For the document that is on its way.
     bool m_messagesMuted = false;
@@ -93,6 +96,7 @@ public:
     bool wasJustUsed() const;
     bool wasUsedWithin(int ms) const;
     void pressFind();
+    void stopCopying(); ///< The page has lost its right to write to the clipboard.
 
 protected:
     void childEvent(QChildEvent* event) override;

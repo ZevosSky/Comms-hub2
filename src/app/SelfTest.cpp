@@ -77,6 +77,7 @@ const app = new URLSearchParams(location.search).get("app");
 const editor = document.getElementById("editor");
 const allowed = Notification.permission; // As pages read it: once, while they load.
 const report = (key, value) => fetch("/report?" + new URLSearchParams({ app, key, value }), { cache: "no-store" });
+const keepOpen = (event) => event.preventDefault();
 const session = () => document.cookie + "|" + (localStorage.getItem("hub") ?? "");
 const follow = (href, download) => {
     const link = document.createElement("a");
@@ -100,8 +101,12 @@ const commands = {
     },
     veto: () => {
         editor.value = "";
-        addEventListener("beforeunload", (event) => event.preventDefault());
+        addEventListener("beforeunload", keepOpen);
         report("veto", "armed");
+    },
+    calm: () => {
+        removeEventListener("beforeunload", keepOpen);
+        report("calm", "done");
     },
     popup: () => {
         const popup = window.open("/popup?app=" + app, "_blank", "width=420,height=320");
@@ -603,7 +608,9 @@ QString SelfTest::asksThePage()
     // The rest of the app has to respect that as well.
     m_hub->sleepService(m_a);
     const bool refused = waitFor([&]() { return m_hub->services().state(m_a).protection == Protection::UnloadVeto; }, 5000);
-    return refused && m_hub->services().view(m_a) ? QString() : u"\"Sleep now\" ignored the page's veto"_s;
+    if (!refused || !m_hub->services().view(m_a)) { return u"\"Sleep now\" ignored the page's veto"_s; }
+    // Or the engine asks "Leave this page?" at the next link, and the page stands still until somebody answers.
+    return ask(m_a, "calm", u"calm"_s) ? QString() : u"the page stopped answering after its veto"_s;
 }
 
 QString SelfTest::opensPopup()
@@ -702,7 +709,7 @@ QString SelfTest::savesDownload()
 
 QString SelfTest::sleepsAndWakes()
 {
-    // A fresh page: the old one holds a veto from the check above.
+    // A fresh page, signed in from the start.
     m_hub->selectService(m_a);
     m_server.take(m_a, u"loaded"_s);
     m_hub->reload(true);

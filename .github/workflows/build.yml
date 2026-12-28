@@ -79,12 +79,33 @@ jobs:
         run: |
           windeployqt --release build/comms-hub.exe | Out-Null
           $failed = 0
+          # Pictures of the desktop, because a box that Edge puts up stops a page without a word in any log.
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $area = [System.Windows.Forms.SystemInformation]::VirtualScreen
+          New-Item -ItemType Directory -Force screens | Out-Null
           foreach ($folder in "build", "stage") {
-            $p = Start-Process "$folder/comms-hub.exe" --self-test -Wait -PassThru -RedirectStandardOutput self-test.txt
+            $p = Start-Process "$folder/comms-hub.exe" --self-test -PassThru -RedirectStandardOutput self-test.txt
+            $null = $p.Handle # Without this the exit code stays empty.
+            for ($shot = 0; -not $p.WaitForExit(1500) -and $shot -lt 80; ++$shot) {
+              try {
+                $picture = New-Object System.Drawing.Bitmap $area.Width, $area.Height
+                $canvas = [System.Drawing.Graphics]::FromImage($picture)
+                $canvas.CopyFromScreen($area.Location, [System.Drawing.Point]::Empty, $area.Size)
+                $picture.Save("$pwd/screens/$folder-$("{0:d3}" -f $shot).png")
+                $canvas.Dispose(); $picture.Dispose()
+              } catch { "No picture: $_" }
+            }
+            if (-not $p.HasExited) { $p.Kill($true); $p.WaitForExit() }
             Get-Content self-test.txt
             if ($p.ExitCode -ne 0) { $failed = 1 }
           }
           exit $failed
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: windows-self-test-screens
+          path: screens
+          retention-days: 7
       - uses: actions/upload-artifact@v4
         with:
           name: comms-hub-native-windows

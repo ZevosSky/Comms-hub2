@@ -550,23 +550,20 @@ private slots:
         QPointer<ServiceDialog> dialog = bubble->findChild<ServiceDialog*>();
         QVERIFY(dialog);
 
-        // What acts on the page is in the bubble's bar, and only there.
+        // What acts on the page is in the bubble's bar, and only there. So is the way to the full window.
         dialog->close();
         settle();
         QVERIFY(!buttonNamed(strip, QStringLiteral("Reload")));
+        QVERIFY(!buttonNamed(strip, QStringLiteral("Open full window")));
         shell.app.calls.clear();
         click(buttonNamed(bubble, QStringLiteral("Reload")));
         QCOMPARE(shell.app.calls, QStringList { QStringLiteral("reload 0") });
 
-        // "Open full window" switches the dock off from inside its own button, in either place.
+        // "Open full window" switches the dock off from inside its own button.
         shell.app.onCall = [&](const QString& call) { if (call == QLatin1String("full")) { dock->setActive(false); } };
-        click(buttonNamed(strip, QStringLiteral("Open full window")));
+        click(buttonNamed(bubble, QStringLiteral("Open full window")));
         settle();
         QVERIFY(!topLevel(Strip) && !topLevel(Bubble));
-        dock->setActive(true);
-        click(buttonNamed(topLevel(Bubble), QStringLiteral("Open full window")));
-        settle();
-        QVERIFY(!topLevel(Bubble));
     }
 
     void tabFollowsTheEyeInTheDock()
@@ -586,8 +583,8 @@ private slots:
             return names;
         };
         QWidget* strip = topLevel(Strip);
-        const QStringList down = walk(strip, buttonNamed(strip, QStringLiteral("Open full window")));
-        QCOMPARE(down, (QStringList { QStringLiteral("Gmail"), QStringLiteral("Move to the next corner"), QStringLiteral("Open full window") }));
+        const QStringList down = walk(strip, buttonNamed(strip, QStringLiteral("Move to the next corner")));
+        QCOMPARE(down, (QStringList { QStringLiteral("Gmail"), QStringLiteral("Move to the next corner") }));
 
         shell.dock->openFind();
         QWidget* bubble = topLevel(Bubble);
@@ -633,7 +630,6 @@ private slots:
         QVERIFY(atRest(strip));
         QCOMPARE(railOrder(strip).size(), 7);
         const QRect corner = buttonNamed(strip, QStringLiteral("Move to the next corner"))->geometry();
-        QVERIFY(corner.bottom() < buttonNamed(strip, QStringLiteral("Open full window"))->y()); // Which stays the last.
         for (const QString& id : railOrder(strip))
         {
             const AppTile* one = tile(strip, id);

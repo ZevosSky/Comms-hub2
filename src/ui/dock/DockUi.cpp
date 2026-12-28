@@ -253,8 +253,7 @@ private:
         connect(m_view.get(), &DockStripView::activated, this, [this](const QString& id) { m_asks.select(id); });
         connect(m_view.get(), &DockStripView::triggered, this, [this](const panel::Action& action) { m_asks.perform(action); });
         connect(m_view.get(), &DockStripView::nextCornerRequested, this, [this] { m_asks.toNextCorner(); });
-        connect(m_view.get(), &DockStripView::fullWindowRequested, this, [this] { m_actions.enterFullMode(); });
-        // A long list of apps leaves little of the ground, so the signs below it can be pulled at as well.
+        // A long list of apps leaves little of the ground, so the sign below it can be pulled at as well.
         for (SignButton* sign : m_view->findChildren<SignButton*>()) { m_asks.pullable(*new DockPull(*sign)); }
         m_view->setGeometry(area());
         m_view->show();

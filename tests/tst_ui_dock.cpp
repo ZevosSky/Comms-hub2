@@ -302,20 +302,21 @@ private slots:
         desk.app.snapshot.settings.dockCorner = DockCorner::BottomLeft;
         desk.app.draw();
         desk.dock->setActive(true);
-        QAbstractButton* const full = buttonNamed(topLevel(Strip), u"Open full window"_s);
-        QVERIFY(full);
+        QAbstractButton* const next = buttonNamed(topLevel(Strip), u"Move to the next corner"_s);
+        QVERIFY(next);
         desk.app.calls.clear();
         {
-            Pull pull(full);
+            Pull pull(next);
             pull.to({ 100, 100 });
             QVERIFY(outline());
-            QVERIFY(!full->isDown());
+            QVERIFY(!next->isDown());
             pull.drop();
         }
-        QCOMPARE(desk.app.calls, QStringList { u"settings"_s }); // Not what the button stands for.
-        QCOMPARE(desk.app.snapshot.settings.dockCorner, DockCorner::TopLeft);
-        click(full);
-        QCOMPARE(desk.app.calls, (QStringList { u"settings"_s, u"full"_s }));
+        QCOMPARE(desk.app.calls, QStringList { u"settings"_s });
+        QCOMPARE(desk.app.snapshot.settings.dockCorner, DockCorner::TopLeft); // Where it was let go, and not one further.
+        click(next);
+        QCOMPARE(desk.app.calls, (QStringList { u"settings"_s, u"settings"_s }));
+        QVERIFY(desk.app.snapshot.settings.dockCorner != DockCorner::TopLeft);
     }
 
     void aPullEndsWithTheWindow()

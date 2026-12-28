@@ -1,7 +1,7 @@
 /**
  * @file DockStrip.h
- * @brief The default strip of the open dock: the rail, small, and at its foot where the dock can go: to the next corner,
- * or back to the full window.
+ * @brief The default strip of the open dock: the rail, small, and at its foot the sign that moves the dock to the next corner.
+ *        Everything else the dock can do stands in the bar beside it.
  */
 #pragma once
 
@@ -27,7 +27,6 @@ private:
 
     RailScroll* m_apps;                                     // Children, owned by Qt's parent link.
     SignButton* m_corner;
-    SignButton* m_full;
 };
 
 } // namespace hub

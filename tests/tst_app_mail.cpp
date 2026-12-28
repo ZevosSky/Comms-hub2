@@ -276,7 +276,7 @@ private slots:
         QVERIFY(clickUntil([&] { return host() == away.host(); }));
         QTRY_COMPARE(page()->title(), u"(9 unread) - name@example.com - Yahoo Mail"_s);
         QTRY_COMPARE(isSignedOut(), isSignIn);
-        QCOMPARE(unread(), 0);
+        QTRY_COMPARE(unread(), 0); // The program hears of the new page a moment after the page itself knows.
         page()->back();
         QTRY_COMPARE_WITH_TIMEOUT(unread(), 3, LoadMs);
         QVERIFY(!isSignedOut());

@@ -170,7 +170,7 @@ jobs:
         timeout-minutes: 25
         run: |
           Expand-Archive got/Comms-Hub-Native-windows-x64.zip app
-          got/build/desktop-test.exe app/comms-hub.exe pictures --yes --screen 1920x1080
+          got/build/desktop-test.exe app/comms-hub.exe pictures --yes --screen 1920x1080 --pictures-in-log
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:

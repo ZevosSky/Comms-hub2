@@ -751,6 +751,7 @@ private slots:
     void signInsAreWrittenBeforeTheEnd();
     void whatWasKeptOfASessionGoesWithTheAddressAndTheApp();
     void noWindowStaysBehindAScreenThatGoes();
+    void aPageInFullScreenFollowsItsScreen();
     void comesToTheDesktopInUse();
     void theEndOfTheSessionEndsTheApp_data();
     void theEndOfTheSessionEndsTheApp();
@@ -2169,6 +2170,26 @@ void TestAppHub::noWindowStaysBehindAScreenThatGoes()
     }
     QVERIFY(press(u"Cancel"_s));
     QTRY_VERIFY(!box);
+}
+
+/** As the engine for Windows shows it: a window of its own that nobody has told this program about. */
+void TestAppHub::aPageInFullScreenFollowsItsScreen()
+{
+    const screens::Screen desk { u"desk"_s, { 0, 0, 1920, 1080 } };
+    if (!screens::set({ desk })) { QSKIP("needs screens that change"); }
+    Fixture hub;
+    QWidget film(nullptr, Qt::Window | Qt::FramelessWindowHint);
+    film.setGeometry(desk.area);
+    film.showFullScreen();
+    QTest::qWait(700);
+    for (const QSize& mode : { QSize(640, 480), QSize(1920, 1080) })
+    {
+        screens::ordinary(*film.windowHandle(), { 0, 0, 640, 432 });
+        screens::set({ { desk.name, { QPoint(0, 0), mode } } });
+        QTRY_COMPARE_WITH_TIMEOUT(film.windowHandle()->geometry(), QRect(QPoint(0, 0), mode), 300);
+        QTest::qWait(2300);                                 // The screens are at rest, and then the window.
+        QCOMPARE(film.windowHandle()->geometry(), QRect(QPoint(0, 0), mode));
+    }
 }
 
 void TestAppHub::comesToTheDesktopInUse()

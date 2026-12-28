@@ -1547,7 +1547,7 @@ private:
         m_report.check(until([&] { return GetForegroundWindow() == main; }, 3000), "windows: the main window has the keyboard again");
     }
 
-    /** A page in full screen fills the screen, also after the screen has changed under it. */
+    /** A page in full screen fills the screen, also after the screen or its scale has changed under it. */
     void film(Program& program, HWND main)
     {
         if (!wanted("windows")) { return; }
@@ -1569,7 +1569,17 @@ private:
             const RECT all = primary().rcMonitor;
             m_report.check(w && same(w->frame, all) && same(inside, all), "film: fills the screen " + when,
                            w ? "the window is " + print(w->frame) + ", the page " + print(inside) + " and the screen " + print(all) : "it is gone");
+            // As large as the screen is not enough: Explorer decides by itself whether its bar goes behind.
+            const HWND bar = FindWindowW(L"Shell_TrayWnd", nullptr);
+            RECT place {};
+            if (!w || m_wine || !bar || !GetWindowRect(bar, &place)) { return; }
+            const HWND seen = GetAncestor(WindowFromPoint({ (place.left + place.right) / 2, (place.top + place.bottom) / 2 }), GA_ROOT);
+            wchar_t name[64] {};
+            GetClassNameW(seen, name, 64);
+            m_report.check(seen == w->handle, "film: lies over the taskbar " + when, "there is a window of class " + narrow(name) + " at " + print(place));
         };
+        m_report.note("    film: in the program's own words, 'commshub.film: asked to ..., stays at ...' is somebody's attempt to move it. With a failure and without such a line "
+                      "it was moved past WM_WINDOWPOSCHANGING. With the right size and the taskbar in front, Explorer does not take it for a full screen");
         fills("at once");
         if (const auto list = someModes(); list.size() > 1)
         {
@@ -1577,6 +1587,17 @@ private:
             fills("after a change of the mode");
             switchBack();
             fills("after the way back");
+        }
+        if (const auto range = wanted("scales") ? Scale::read() : std::nullopt; range && range->lowest != range->highest)
+        {
+            for (int step = range->lowest; step <= range->highest; ++step)
+            {
+                m_screensChanged = true;
+                if (Scale::write(step)) { fills(print("at scale %d of %d", step - range->lowest + 1, range->highest - range->lowest + 1)); }
+            }
+            Scale::write(range->current);
+            m_screensChanged = true;
+            fills("after the old scale is back");
         }
         press({ VK_ESCAPE });
         m_report.check(until([&] { return !program.window(Kind::Film); }), "film: Escape ends it");

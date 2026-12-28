@@ -108,7 +108,6 @@ private:
     void attach();
     void park();
     void updateBounds();
-    void fitFullScreen();
     void updateVisibility();
     bool isInFront() const;
     void enterPage(Qt::FocusReason reason);

@@ -138,6 +138,14 @@ QRect clampPopup(const std::optional<QRect>& wanted, const QRect& workArea)
              std::clamp(wanted->y(), area.y(), area.y() + area.height() - height), width, height };
 }
 
+QMargins hiddenPart(const QSize& window, const QSize& pixels, double scale)
+{
+    if (!pixels.isValid() || scale <= 0) { return {}; }
+    // Rounded down: a line of the window's own colour is better than an edge of the page that nobody can see.
+    const auto units = [scale](int size) { return int(std::floor(size / scale + 0.001)); };
+    return { 0, 0, window.width() - units(pixels.width()), window.height() - units(pixels.height()) };
+}
+
 QRect beside(const QRect& workArea, const QRect& taken)
 {
     if (!workArea.intersects(taken)) { return workArea; }

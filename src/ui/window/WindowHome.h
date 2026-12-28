@@ -55,6 +55,7 @@ private:
     Home m_home;
     QRect m_normal;                                         ///< Its bounds when it was last at rest, maximised or not.
     QTimer m_rest;                                          ///< Runs only after the window has changed or should have.
+    bool m_wasShown = false;
     bool m_due = true;                                      ///< The screens changed, and the window could not be moved since.
 };
 

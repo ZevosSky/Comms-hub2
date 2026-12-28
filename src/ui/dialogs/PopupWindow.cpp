@@ -5,6 +5,7 @@
  */
 #include "engine/WebView.h"
 #include "core/Geometry.h"
+#include "platform/InnerSize.h"
 #include "ui/Format.h"
 #include "ui/Windows.h"
 
@@ -12,6 +13,10 @@
 #include <QCloseEvent>
 #include <QIcon>
 #include <QMetaMethod>
+
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#endif
 
 #include <utility>
 
@@ -94,6 +99,27 @@ void PopupWindow::closeNow()
 {
     d->decided = true;
     close();
+}
+
+bool PopupWindow::event(QEvent* event)
+{
+    if (event->type() == QEvent::Resize || event->type() == QEvent::DevicePixelRatioChange) { fitPageSoon(); }
+    return QWidget::event(event);
+}
+
+bool PopupWindow::nativeEvent([[maybe_unused]] const QByteArray& type, [[maybe_unused]] void* message, qintptr*)
+{
+#ifdef Q_OS_WIN
+    if (static_cast<const MSG*>(message)->message == WM_SIZE) { fitPageSoon(); }
+#endif
+    return false;
+}
+
+/** Later, when Qt has made up its mind about the size, too. */
+void PopupWindow::fitPageSoon()
+{
+    QMetaObject::invokeMethod(this, [this] { setContentsMargins(geometry::hiddenPart(size(), inner::pixels(*this), devicePixelRatioF())); },
+                              Qt::QueuedConnection);
 }
 
 void PopupWindow::closeEvent(QCloseEvent* event)

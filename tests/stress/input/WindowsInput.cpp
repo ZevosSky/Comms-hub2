@@ -110,6 +110,12 @@ public:
         return region;
     }
 
+    std::optional<QPoint> corner(const QWindow& window) const override
+    {
+        POINT place {};
+        return ClientToScreen(reinterpret_cast<HWND>(window.winId()), &place) ? std::optional(QPoint(place.x, place.y)) : std::nullopt;
+    }
+
     /** Only of this thread, which is the one of the windows. */
     QString grabbed() const override { return GetCapture() ? u"the pointer"_s : QString(); }
 

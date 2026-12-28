@@ -54,6 +54,7 @@ animations, timers and memory), the longest wait of the event loop, what came of
 | Rule | |
 | --- | --- |
 | `crash`, `sanitizer`, `message`, `hang`, `blocked` | It ended, the sanitizers or Qt had something to say, nobody answered. |
+| `unfinished`, `did not begin` | Said by `stress.py`: the time was up while it still worked, or an option was wrong. |
 | `press-ignored`, `press-lost`, `press-wrong`, `clicked-twice`, `press-not-arrived`, `switch-parity` | One press does its job exactly once. |
 | `marks`, `page`, `title`, `mode`, `theme`, `panel-setting`, `settings-file` | Everything says the same about which app is open and what is set, the file as well. |
 | `double-box`, `double-window`, `strange-window`, `window-place`, `window-hidden` | One box for one thing, no window that nobody asked for, none out of reach. |

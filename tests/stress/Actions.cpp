@@ -341,6 +341,13 @@ Step Actions::draw(int number)
     }
 
     const QList<Control> controls = controlsOnScreen();
+    if (controls.isEmpty() && m_dice.chance(60))
+    {
+        // Nothing is in sight any more, so somebody fetches it back.
+        step.action = u"event"_s;
+        step.event = m_dice.oneOf(QStringList { u"reveal"_s, u"second start"_s, u"tray open"_s, u"tray dock"_s });
+        return step;
+    }
     const std::initializer_list<ControlKind> pressable { ControlKind::Button, ControlKind::Menu, ControlKind::Field };
     const std::optional<Control> control = pick(controls, pressable);
     step.action = m_dice.weighed<QString>({ { 26, u"click"_s }, { 9, u"spam"_s }, { 7, u"turns"_s }, { 6, u"chase"_s }, { 5, u"slip"_s }, { 3, u"hold"_s }, { 7, u"wheel"_s }, { 9, u"drag"_s },

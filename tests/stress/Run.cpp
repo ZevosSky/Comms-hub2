@@ -282,6 +282,8 @@ void Run::happen(const Step& step)
     // For these two other programs are started, which takes the driver's time and not the program's.
     std::optional<LoopWatch::OwnWork> own;
     if (step.event == "screen size"_L1 || step.event == "second start"_L1) { own.emplace(*m_watch); }
+    m_presses->compareSince();
+    m_presses->forgetSince();
     m_world->happen(step.event, step.app, step.value);
 }
 
@@ -320,6 +322,7 @@ Task Run::untilRest(Findings& findings)
 Task Run::check(Findings& findings)
 {
     if (!hub() || m_life->isEnding()) { co_return; }
+    m_presses->compareSince();
     const auto look = [this]
     {
         const LoopWatch::OwnWork own(*m_watch);
@@ -389,6 +392,9 @@ Task Run::goHome(Findings& findings)
         {
             m_player->play(Actions::beats(*step));
             while (m_player->isPlaying()) { co_await Pause { 5 }; }
+            // The hand goes off again: the arrow in the rail lies on the first app until the pointer has left it (RailScroll::More).
+            if (step->action == "click"_L1) { m_player->play({ Beat { .kind = Beat::Kind::Move, .point = QGuiApplication::primaryScreen()->geometry().center() } }); }
+            while (m_player->isPlaying()) { co_await Pause { 5 }; }
         }
         co_await Pause { 60 };
         co_await untilRest(findings);
@@ -405,6 +411,7 @@ Task Run::countAtHome(Findings& findings)
 {
     if (!hub() || m_life->isEnding()) { co_return; }
     const HubConfig start = m_life->startSettings();
+    m_presses->forgetSince();
     hub()->changeSettings(start.settings);
     // An app with an unsent message or a call does not fall asleep, not even when told to. One that is hidden has no page.
     HubConfig alone = start;

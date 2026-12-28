@@ -251,6 +251,18 @@ void compareWithScreen(const Input& input, PaintReport& report)
     for (QWidget* window : windows)
     {
         const QString kind = windowKind(window);
+        if (const QScreen* const on = window->screen(); on && window->windowHandle())
+        {
+            // Lists and further windows are put where the program thinks this one is, so it had better be right.
+            const QPoint origin = on->geometry().topLeft();
+            const double scale = window->devicePixelRatio();
+            const QPoint thought = origin + (QPointF(window->mapToGlobal(QPoint(0, 0)) - origin) * scale).toPoint();
+            const std::optional<QPoint> real = input.corner(*window->windowHandle());
+            if (real && (*real - thought).manhattanLength() > 2 * scale)
+            {
+                report.complaints.append({ u"window-place"_s, u"The program has %1 at %2,%3 and the system has it at %4,%5"_s.arg(kind).arg(thought.x()).arg(thought.y()).arg(real->x()).arg(real->y()) });
+            }
+        }
         if (kind != "main"_L1 && kind != "bubble"_L1 && kind != "strip"_L1) { continue; }
         const QRect place(window->mapToGlobal(QPoint(0, 0)), window->size());
         QScreen* const screen = window->screen();

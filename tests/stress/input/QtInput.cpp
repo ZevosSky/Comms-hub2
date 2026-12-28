@@ -107,11 +107,12 @@ private:
         return !isMenu && modal && modal->isVisible() && modal->geometry().contains(m_at) ? modal : found;
     }
 
-    /** When the active window has gone, a desktop gives the keyboard to another one. */
+    /** When the active window has gone, a desktop gives the keyboard to another one; when a dialog stands before it, to the dialog. */
     static QWindow* keysWindow()
     {
-        if (QWindow* const window = QGuiApplication::focusWindow()) { return window; }
         QWindow* next = QGuiApplication::modalWindow();
+        QWindow* const active = QGuiApplication::focusWindow();
+        if (active && (!next || !next->isVisible() || active == next || active->type() == Qt::Popup)) { return active; }
         for (QWindow* const window : QGuiApplication::topLevelWindows())
         {
             if (!next && window->isExposed() && !(window->flags() & Qt::WindowDoesNotAcceptFocus) && window->type() != Qt::ToolTip) { next = window; }

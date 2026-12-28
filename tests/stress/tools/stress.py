@@ -26,7 +26,7 @@ NOISE = re.compile(r"ERROR: (AddressSanitizer|LeakSanitizer)|runtime error:|^ASS
 
 def lines_of(trace):
     """The last line lacks its end when the program died in its step."""
-    for line in pathlib.Path(trace).read_text(encoding="utf-8", errors="replace").splitlines():
+    for line in pathlib.Path(trace).read_text(encoding="utf-8", errors="replace").split("\n"):
         for end in ("", "}"):
             try:
                 yield json.loads(line + end)
@@ -68,11 +68,13 @@ def run(program, folder, options, limit):
         except subprocess.TimeoutExpired:
             program.kill()
             program.wait()
-            code = "none within the time"
+            code = None
     found = complaints_of(trace) if trace.exists() else []
     text = (folder / "output.txt").read_text(errors="replace")
     last = max((line["step"] for line in lines_of(trace) if "step" in line), default=0) if trace.exists() else 0
-    if code not in (0, 1):
+    if code is None:
+        found.append((last, "unfinished", f"Still busy after {limit} s and stopped. If the steps go on until then, it only needs a larger --limit"))
+    elif code not in (0, 1):
         found.append((last, "crash" if code != 2 else "did not begin", f"The program ended with {code}"))
     for match in NOISE.finditer(text):
         line = text[text.rfind("\n", 0, match.start()) + 1:].split("\n", 1)[0]

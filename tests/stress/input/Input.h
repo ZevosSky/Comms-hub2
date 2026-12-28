@@ -35,6 +35,8 @@ public:
 
     /** Where other windows, also those of other programs, lie over this one: in its own coordinates. Nothing: not known. */
     virtual std::optional<QRegion> above(const QWindow& window) const { Q_UNUSED(window); return std::nullopt; }
+    /** Where the system has the upper left corner of what is in this window, in its own pixels. Nothing: not known. */
+    virtual std::optional<QPoint> corner(const QWindow& window) const { Q_UNUSED(window); return std::nullopt; }
     /** "the pointer" or "the keyboard" when a program holds it for itself alone. Asks by trying to take it. */
     virtual QString grabbed() const { return {}; }
 

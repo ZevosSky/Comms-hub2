@@ -23,6 +23,7 @@
 #include <QWidget>
 
 #include <functional>
+#include <optional>
 #include <utility>
 
 namespace hub
@@ -44,6 +45,10 @@ public:
     bool deliver(QObject* receiver, QEvent* event, const std::function<bool()>& send);
     /** Somebody types into this field. Until the next call the keyboard has to stay there. Null: no longer. */
     void watchTyping(QWidget* field);
+    /** At rest: whether anything of what a press can change has changed once more, by itself, since the last press. */
+    void compareSince();
+    /** Something else is about to happen that may change it. */
+    void forgetSince() { m_since.reset(); }
     /** Whether the main window was asked to close since the last call. */
     bool takeCloseAsked() { return std::exchange(m_closeAsked, false); }
     /** A link was handed to the system. */
@@ -82,6 +87,8 @@ private:
     };
     class Foretell;
 
+    static QString changes(const Facts& wanted, const Facts& found);
+
     Facts facts() const;
     /** Changes `facts` to what they should be after a click on this button. False: that cannot be told, or not at once. */
     bool foresee(const QAbstractButton& button, Facts& facts) const;
@@ -101,6 +108,8 @@ private:
     qint64 m_rowTakenAt = -100000;                          ///< A command was pressed that takes its own row away.
     qint64 m_focusLedAt = -100000;                          ///< The keyboard is on another row than before.
     QHash<const QObject*, qint64> m_quietSince;             ///< Questions: when they came, or last swallowed something.
+    std::optional<Facts> m_since;                           ///< As the last press has left everything.
+    QString m_sinceWhat;                                    ///< The button of that press.
     quint64 m_turn = 0;                                     ///< Counts looked-at events, to notice one inside another.
     int m_links = 0;
     QList<qint64> m_linksAt;                                ///< When.

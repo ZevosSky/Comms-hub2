@@ -123,7 +123,7 @@ void World::happen(const QString& event, const QString& app, int value)
     else if (event == "width"_L1)
     {
         MainWindow* const window = hub->mainWindow();
-        if (window && !window->isMaximized()) { window->resize(700 + value, 520 + value / 3); }
+        if (window && window->isVisible() && !window->isMaximized() && !window->isMinimized()) { window->resize(700 + value, 520 + value / 3); }
     }
     else { m_reach.pages->tell(app, event, value); }
 }

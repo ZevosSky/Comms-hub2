@@ -319,6 +319,7 @@ void Presses::watchClick(QAbstractButton& button, QEvent* event, const std::func
     int clicks = 0;
     const QMetaObject::Connection counts = QObject::connect(&button, &QAbstractButton::clicked, qApp, [&clicks] { ++clicks; });
     const quint64 turn = ++m_turn;
+    forgetSince();
     *result = send();
     QObject::disconnect(counts);
     if (clicks == 0 || !m_hub()) { return; }
@@ -342,12 +343,7 @@ void Presses::watchClick(QAbstractButton& button, QEvent* event, const std::func
             else
             {
                 QStringList why;
-                HubConfig left, right;
-                left.services = wanted.services;
-                left.settings = wanted.settings;
-                right.services = after.services;
-                right.settings = after.settings;
-                if (const QString text = differences(left, right); !text.isEmpty()) { why.append(text); }
+                if (const QString text = changes(wanted, after); !text.isEmpty()) { why.append(text); }
                 if (after.panel != wanted.panel) { why.append(u"the panel is %1"_s.arg(after.panel ? u"open"_s : u"closed"_s)); }
                 if (after.find != wanted.find) { why.append(u"the find bar is %1"_s.arg(after.find ? u"open"_s : u"closed"_s)); }
                 for (const QString& key : wanted.asked.keys() + after.asked.keys())
@@ -359,7 +355,36 @@ void Presses::watchClick(QAbstractButton& button, QEvent* event, const std::func
             }
         }
     }
+    if (sure)
+    {
+        m_since = facts();
+        m_sinceWhat = name;
+    }
     if (verb == panel::Verb::Sleep || verb == panel::Verb::Show || verb == panel::Verb::Hide || verb == panel::Verb::ResetPermissions) { m_rowTakenAt = m_clock.elapsed(); }
+}
+
+QString Presses::changes(const Facts& wanted, const Facts& found)
+{
+    HubConfig left, right;
+    left.services = wanted.services;
+    left.settings = wanted.settings;
+    right.services = found.services;
+    right.settings = found.settings;
+    return differences(left, right);
+}
+
+void Presses::compareSince()
+{
+    if (!m_since || !m_hub()) { return; }
+    const Facts now = facts();
+    QStringList why;
+    if (const QString text = changes(*m_since, now); !text.isEmpty()) { why.append(text); }
+    for (auto one = now.asked.cbegin(); one != now.asked.cend(); ++one)
+    {
+        if (const int more = one.value() - m_since->asked.value(one.key()); more != 0) { why.append(u"%1: %2 times more"_s.arg(one.key()).arg(more)); }
+    }
+    if (!why.isEmpty()) { complain(u"press-wrong"_s, u"A moment after the press on %1, by itself: %2"_s.arg(m_sinceWhat, why.join(u"; "_s))); }
+    m_since.reset();
 }
 
 bool Presses::deliver(QObject* receiver, QEvent* event, const std::function<bool()>& send)
@@ -371,6 +396,11 @@ bool Presses::deliver(QObject* receiver, QEvent* event, const std::function<bool
     if (type == QEvent::Close && qobject_cast<const MainWindow*>(receiver)) { m_closeAsked = true; }
     const bool isPress = type == QEvent::MouseButtonPress || type == QEvent::MouseButtonDblClick;
     const bool isEnd = type == QEvent::MouseButtonRelease || type == QEvent::KeyPress || type == QEvent::KeyRelease || type == QEvent::Timer;
+    if (receiver->isWindowType() && event->spontaneous() && (isPress || type == QEvent::KeyPress || type == QEvent::Wheel))
+    {
+        compareSince();
+        forgetSince();
+    }
     if (!isPress && !isEnd) { return send(); }
     // The system's second press of a double click is a press as well; Qt adds an event of its own to it.
     if (type == QEvent::MouseButtonPress && receiver->isWindowType() && event->spontaneous() && static_cast<QMouseEvent*>(event)->button() == Qt::LeftButton) { ++m_tally.arrived; }

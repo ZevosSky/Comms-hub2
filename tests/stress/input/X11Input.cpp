@@ -107,6 +107,12 @@ public:
         return region;
     }
 
+    std::optional<QPoint> corner(const QWindow& window) const override
+    {
+        const Reply<xcb_translate_coordinates_reply_t> place(xcb_translate_coordinates_reply(m_connection, xcb_translate_coordinates(m_connection, xcb_window_t(window.winId()), m_root, 0, 0), nullptr));
+        return place ? std::optional(QPoint(place->dst_x, place->dst_y)) : std::nullopt;
+    }
+
     QString grabbed() const override
     {
         const Reply<xcb_grab_pointer_reply_t> pointer(xcb_grab_pointer_reply(m_connection,

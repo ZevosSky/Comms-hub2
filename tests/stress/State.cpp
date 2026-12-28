@@ -89,13 +89,25 @@ Census census(const HubApp* hub)
 {
     Census result;
     const QAbstractEventDispatcher* const loop = QAbstractEventDispatcher::instance();
-    QSet<const QObject*> rowsWithSpare;
+    QSet<const QObject*> rowsWithSpare, rowsWithSpareText, areasWithSpare;
     const auto count = [&](const auto& self, const QObject* object) -> void
     {
         // The row of an app that could be opened before keeps that one button, unseen, while the app is hidden.
         if (const auto* button = qobject_cast<const ShellButton*>(object); button && button->isHidden() && qobject_cast<const PanelRow*>(button->parent()) && !rowsWithSpare.contains(button->parent()))
         {
             rowsWithSpare.insert(button->parent());
+            return;
+        }
+        // And the row of one that could not be opened for a while keeps the text it had then, once.
+        if (const auto* text = qobject_cast<const QLabel*>(object); text && text->isHidden() && !qobject_cast<const Label*>(text) && qobject_cast<const PanelRow*>(text->parent()) && !rowsWithSpareText.contains(text->parent()))
+        {
+            rowsWithSpareText.insert(text->parent());
+            return;
+        }
+        // The words that faded away over a page stay as an empty widget until the next ones (PageArea::Parting).
+        if (const auto* words = qobject_cast<const QWidget*>(object); words && words->isHidden() && words->testAttribute(Qt::WA_TransparentForMouseEvents) && qobject_cast<const PageArea*>(words->parent()) && !areasWithSpare.contains(words->parent()))
+        {
+            areasWithSpare.insert(words->parent());
             return;
         }
         // A heading of the panel: which there are depends on what the apps did before, for example "Asleep" or "Not opened yet".
@@ -111,7 +123,7 @@ Census census(const HubApp* hub)
         for (const auto& timer : loop->timersForObject(const_cast<QObject*>(object)))
         {
             // The caret of a field that has the keyboard.
-            if (object->inherits("QLineEdit") && std::chrono::duration_cast<std::chrono::milliseconds>(timer.interval).count() == QGuiApplication::styleHints()->cursorFlashTime() / 2) { continue; }
+            if (object->parent() && object->parent()->inherits("QLineEdit") && QApplication::focusWidget() == object->parent() && std::chrono::duration_cast<std::chrono::milliseconds>(timer.interval).count() == QGuiApplication::styleHints()->cursorFlashTime() / 2) { continue; }
             ++result.timers;
             const QObject* const owner = object->parent() ? object->parent() : object;
             result.ticking.append(u"%1 %2 ms"_s.arg(QString::fromLatin1(owner->metaObject()->className())).arg(std::chrono::duration_cast<std::chrono::milliseconds>(timer.interval).count()));

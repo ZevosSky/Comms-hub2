@@ -46,8 +46,9 @@ trace holds what was really done, and that is what `replay` plays.
 
 `trace.jsonl` has one line for each step: its number and time, `do` (the action, the point, the name of the control such as
 `main/panel/app.awake/SwitchRow`, how often and how fast), `before` and `after` (which app is open and which is marked, whose
-page is shown, the panel, the mode, windows and questions, the focus, a grab, the theme, and counts of widgets, windows,
-animations, timers and memory), the longest wait of the event loop, what came of the presses, and complaints.
+page is shown, the panel, the mode, windows with their places, questions, the focus, a grab, the theme, and counts of
+widgets, windows, animations, timers and memory), the longest wait of the event loop, what came of the presses, and
+complaints.
 
 ## What it takes for wrong
 
@@ -68,7 +69,7 @@ animations, timers and memory), the longest wait of the event loop, what came of
 Some presses are left out by the program on purpose. The test knows each of these rules by its name, counts how often it was
 used (`leftOut` in the trace) and takes no other excuse. They are in `Presses.cpp`:
 
-- rows of the panel have just moved, or the keyboard was just led to a row,
+- rows of the panel have just moved, the panel was just led to the settings, or the keyboard to a row,
 - the second click of a double click on a button that takes a row away,
 - a question that has just come takes no press,
 - the row or the tile has not been drawn again since the last press,

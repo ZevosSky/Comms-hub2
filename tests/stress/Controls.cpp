@@ -128,6 +128,7 @@ QString windowKind(const QWidget* window)
     if (qobject_cast<const Sheet*>(window)) { return u"box"_s; }
     if (qobject_cast<const QMenu*>(window)) { return u"menu"_s; }
     if (qobject_cast<const QFileDialog*>(window)) { return u"file dialog"_s; }
+    if (window->inherits("hub::DevToolsWindow")) { return u"developer tools"_s; } // Of one page engine only.
     if (title == "Comms Hub Dock Trigger"_L1) { return u"trigger"_s; }
     if (title == "Comms Hub Dock"_L1) { return u"strip"_s; }
     if (window->objectName() == "bubbleEdge"_L1) { return u"edge"_s; }

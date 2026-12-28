@@ -22,6 +22,14 @@ using namespace Qt::StringLiterals;
 namespace
 {
 
+// Qt WebEngine is built without run-time type information, and one of its items gets events through here. That is all this
+// check has to say about it; the others stay on.
+#if defined(__SANITIZE_ADDRESS__) && defined(__GNUC__)
+#define STRESS_TAKES_ANY_OBJECT __attribute__((no_sanitize("vptr")))
+#else
+#define STRESS_TAKES_ANY_OBJECT
+#endif
+
 /** Lets the driver see every event on its way. */
 class StressApplication : public QApplication
 {
@@ -29,7 +37,7 @@ public:
     using QApplication::QApplication;
     stress::Presses* watcher = nullptr;
 
-    bool notify(QObject* receiver, QEvent* event) override
+    STRESS_TAKES_ANY_OBJECT bool notify(QObject* receiver, QEvent* event) override
     {
         if (!watcher || (!receiver->isWidgetType() && !receiver->isWindowType())) { return QApplication::notify(receiver, event); }
         return watcher->deliver(receiver, event, [&] { return QApplication::notify(receiver, event); });

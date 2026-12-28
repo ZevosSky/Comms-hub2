@@ -106,6 +106,7 @@ private:
     QElapsedTimer m_clock;
     qint64 m_rowsMovedAt = -100000;                         ///< In the panel: a row came to another place, or the panel is new.
     qint64 m_rowTakenAt = -100000;                          ///< A command was pressed that takes its own row away.
+    qint64 m_settingsLedAt = -100000;                       ///< "Go to the settings" was pressed, and the rows slide.
     qint64 m_focusLedAt = -100000;                          ///< The keyboard is on another row than before.
     QHash<const QObject*, qint64> m_quietSince;             ///< Questions: when they came, or last swallowed something.
     std::optional<Facts> m_since;                           ///< As the last press has left everything.

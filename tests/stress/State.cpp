@@ -24,6 +24,7 @@
 #include <QAbstractEventDispatcher>
 #include <QApplication>
 #include <QJsonArray>
+#include <QScreen>
 #include <QSet>
 #include <QStyleHints>
 
@@ -152,11 +153,14 @@ PageArea* pageArea(const HubApp& hub)
 
 State stateOf(const HubApp* hub, const Pages& pages)
 {
+    const auto placed = [](const QString& what, const QRect& rect) { return u"%1 %2,%3 %4x%5"_s.arg(what).arg(rect.x()).arg(rect.y()).arg(rect.width()).arg(rect.height()); };
     State state;
     state.census = census(hub);
+    for (const QScreen* screen : QGuiApplication::screens()) { state.places.append(placed(u"screen"_s, screen->geometry())); }
     for (const QWidget* window : windowsOnScreen())
     {
         state.windows.append(windowKind(window));
+        state.places.append(placed(windowKind(window), window->frameGeometry()));
         if (const auto* box = qobject_cast<const Box*>(window)) { state.boxes.append(box->text()); }
         if (qobject_cast<const MainWindow*>(window) || windowKind(window) == "strip"_L1)
         {
@@ -221,6 +225,7 @@ QJsonObject toJson(const State& state)
     if (state.panel) { json.insert("panel"_L1, true); }
     if (state.find) { json.insert("find"_L1, true); }
     list("windows"_L1, state.windows);
+    list("places"_L1, state.places);
     list("boxes"_L1, state.boxes);
     text("focus"_L1, state.focus);
     text("grab"_L1, state.grab);

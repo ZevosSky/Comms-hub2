@@ -26,6 +26,7 @@
 #include "ui/window/PageFrame.h"
 #include "ui/window/ServiceList.h"
 
+#include <QAbstractAnimation>
 #include <QApplication>
 #include <QKeyEvent>
 #include <QMouseEvent>
@@ -245,6 +246,15 @@ QString Presses::excuseForClick(const QAbstractButton& button, const Facts& want
     {
         const auto before = [&](qint64 since) { return now - since < RowRestMs; };
         if (before(m_rowsMovedAt) || before(m_rowTakenAt)) { return u"rows have just moved"_s; }
+        // The panel holds presses back from the moment it knows the new order. The rows themselves begin to move with the next
+        // picture. In between only the panel's own animation tells it; those of a switch belong to its row and do not count.
+        for (const QWidget* one = row; one; one = one->parentWidget())
+        {
+            if (!qobject_cast<const PanelView*>(one)) { continue; }
+            const auto own = one->findChildren<QAbstractAnimation*>(Qt::FindDirectChildrenOnly);
+            if (std::ranges::any_of(own, [](const QAbstractAnimation* any) { return any->state() == QAbstractAnimation::Running; })) { return u"rows have just moved"_s; }
+        }
+        if (before(m_settingsLedAt)) { return u"the panel was just led to the settings"_s; }
         if (button.hasFocus() && before(m_focusLedAt)) { return u"the keyboard was just led here"_s; }
         // The row still shows, and so asks for, what was so before the last change.
         panel::Model model({});
@@ -326,6 +336,7 @@ void Presses::watchClick(QAbstractButton& button, QEvent* event, const std::func
     if (clicks == 0 || !m_hub()) { return; }
     if (m_turn != turn) { return; }                         // A menu or a question ran a loop of its own in there.
     m_tally.clicks += clicks;
+    if (name.endsWith("/Go to the settings"_L1)) { m_settingsLedAt = m_clock.elapsed(); }
     if (clicks > 1) { complain(u"clicked-twice"_s, u"%1 said %2 clicks for one"_s.arg(name).arg(clicks)); }
 
     if (sure)
@@ -438,6 +449,7 @@ void Presses::watchTyping(QWidget* field)
         QTimer::singleShot(0, qApp, [this, field = QPointer<const QWidget>(from), name = m_typesName, to = now ? nameOf(now) : u"nobody"_s]
         {
             if (!m_typesIn || name != m_typesName) { return; }
+            if (isOfPage(name) && (!field || !field->isVisible())) { return; } // The page has gone, and its field with it.
             QWidget* const has = QApplication::focusWidget();
             if (nameOf(has) == name) { m_typesInto = has; }
             else { complain(u"focus-jumped"_s, u"While somebody typed into %1 the keyboard went to %2"_s.arg(name, to)); }

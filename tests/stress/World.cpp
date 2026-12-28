@@ -108,6 +108,7 @@ void World::happen(const QString& event, const QString& app, int value)
     else if (event == "scroll to"_L1) { scrollTo(app); }
     else if (event == "close window"_L1) { if (hub->mainWindow()) { hub->mainWindow()->close(); } }
     // What only the desktop offers: a window's own close button, the task bar, a shortcut to fetch a window back.
+    else if (event == "close developer tools"_L1) { for (QWidget* window : windowsOnScreen()) { if (windowKind(window) == "developer tools"_L1) { window->close(); } } }
     else if (event == "close pop-out"_L1) { for (QWidget* window : QApplication::topLevelWidgets()) { if (qobject_cast<PopupWindow*>(window)) { window->close(); } } }
     else if (event == "reveal"_L1) { hub->reveal(); }
     else if (event == "to the middle"_L1) { for (QWidget* window : windowsOnScreen()) { if (windowKind(window) == "main"_L1) { window->move(20, 20); } } }

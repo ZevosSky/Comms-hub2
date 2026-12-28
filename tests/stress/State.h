@@ -43,6 +43,7 @@ struct State
     bool find = false;
     QString mode;                                           ///< "full", "dock", "dock folded".
     QStringList windows;
+    QStringList places;                                     ///< Of the windows and the screens, "main 20,20 1280x800".
     QStringList boxes;                                      ///< What the open questions ask.
     QString focus;
     QString grab;

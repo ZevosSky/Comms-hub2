@@ -159,7 +159,7 @@ void checkWindows(const HubApp& hub, const State& state, Notes& notes)
         notes.check(state.windows.contains("strip"_L1) == state.windows.contains("bubble"_L1), "mode", u"Only one of the dock's two windows is on the screen"_s);
     }
 
-    static const QSet<QString> known { u"main"_s, u"strip"_s, u"bubble"_s, u"trigger"_s, u"edge"_s, u"dialog"_s, u"box"_s, u"menu"_s, u"pop-out"_s, u"file dialog"_s, u"full screen"_s };
+    static const QSet<QString> known { u"main"_s, u"strip"_s, u"bubble"_s, u"trigger"_s, u"edge"_s, u"dialog"_s, u"box"_s, u"menu"_s, u"pop-out"_s, u"file dialog"_s, u"full screen"_s, u"developer tools"_s };
     const QScreen* const primary = QGuiApplication::primaryScreen();
     for (const QWidget* window : windowsOnScreen())
     {
@@ -200,7 +200,7 @@ void checkInput(const State& state, Notes& notes)
         if (windowKind(window) == "file dialog"_L1) { continue; } // Qt's own.
         for (const auto* button : window->findChildren<QAbstractButton*>())
         {
-            if (!button->isVisible() || isPage(*button)) { continue; }
+            if (button->window() != window || !button->isVisible() || isPage(*button)) { continue; } // A window's children may be windows.
             notes.check(!button->isDown(), "button-stuck", nameOf(button) + u" looks pressed and nobody presses it"_s);
             const QRect seen(button->mapToGlobal(QPoint(0, 0)), button->size());
             // Behind a question that came meanwhile: Qt tells such a window about the pointer again when the question has gone.

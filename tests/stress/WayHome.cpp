@@ -96,6 +96,7 @@ std::optional<Step> nextStepHome(const HubApp& hub, const State& state)
     }
     // First the pop-out: it may have the keyboard, and then the page in full screen does not hear Escape.
     if (state.windows.contains("pop-out"_L1)) { return byTheDesktop(u"close pop-out"_s); }
+    if (state.windows.contains("developer tools"_L1)) { return byTheDesktop(u"close developer tools"_s); }
     if (state.windows.contains("full screen"_L1)) { return keys(u"Esc"_s, 100); }
 
     const Settings& settings = hub.config().config().settings;

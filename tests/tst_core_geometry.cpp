@@ -149,6 +149,23 @@ private slots:
         QCOMPARE(corners(shape.strip), (QList<bool> { false, false, true, false }));
     }
 
+    /** There the line around the dock is interrupted. */
+    void theDocksPiecesTouch()
+    {
+        using geometry::Stretch;
+        const auto of = [](const QRect& strip, const QRect& bubble) { return geometry::dockCorners(strip, bubble, DockCorner::BottomLeft, 12); };
+        const QRect strip(0, 300, 56, 500);
+        const geometry::DockCorners higher = of(strip, QRect(56, 100, 900, 700));
+        QCOMPARE(higher.stripJoint, (Stretch { 0, 500 }));
+        QCOMPARE(higher.bubbleJoint, (Stretch { 200, 700 }));
+        const geometry::DockCorners lower = of(strip, QRect(56, 500, 900, 300));
+        QCOMPARE(lower.stripJoint, (Stretch { 200, 500 }));
+        QCOMPARE(lower.bubbleJoint, (Stretch { 0, 300 }));
+        const geometry::DockCorners apart = of(strip, QRect(56, 0, 900, 200));
+        QCOMPARE(apart.stripJoint.from, apart.stripJoint.to);
+        QCOMPARE(apart.bubbleJoint.from, apart.bubbleJoint.to);
+    }
+
     void cornersAreCutFromAWindow()
     {
         const QSize size(60, 40);

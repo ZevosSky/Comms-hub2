@@ -165,8 +165,12 @@ DockCorners dockCorners(const QRect& strip, const QRect& bubble, DockCorner corn
     const bool stripBelow = strip.bottom() - radius >= bubble.bottom();
     const bool bubbleAbove = bubble.top() + radius <= strip.top();
     const bool bubbleBelow = bubble.bottom() - radius >= strip.bottom();
-    if (onRight(corner)) { return { { stripAbove, false, stripBelow, false }, { true, bubbleAbove, true, bubbleBelow } }; }
-    return { { false, stripAbove, false, stripBelow }, { bubbleAbove, true, bubbleBelow, true } };
+    const int from = std::max(strip.y(), bubble.y());
+    const int to = std::max(from, std::min(strip.y() + strip.height(), bubble.y() + bubble.height()));
+    const Stretch stripJoint { from - strip.y(), to - strip.y() };
+    const Stretch bubbleJoint { from - bubble.y(), to - bubble.y() };
+    if (onRight(corner)) { return { { stripAbove, false, stripBelow, false }, { true, bubbleAbove, true, bubbleBelow }, stripJoint, bubbleJoint }; }
+    return { { false, stripAbove, false, stripBelow }, { bubbleAbove, true, bubbleBelow, true }, stripJoint, bubbleJoint };
 }
 
 QRegion roundRegion(const QSize& size, int radius, const RoundCorners& corners, bool partly)

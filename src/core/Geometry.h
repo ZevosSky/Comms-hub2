@@ -56,11 +56,22 @@ struct RoundCorners
     bool bottomRight = true;
 };
 
-/** The open dock and its bubble are two windows and look like one: a corner is round only where it stands free. */
+/** A stretch of a side, from the upper end of that side. */
+struct Stretch
+{
+    int from = 0;
+    int to = 0;
+    bool operator==(const Stretch&) const = default;
+};
+
+/** The open dock and its bubble are two windows and look like one: a corner is round only where it stands free, and the line
+ *  around both leaves out the stretch where they touch. */
 struct DockCorners
 {
     RoundCorners strip;
     RoundCorners bubble;
+    Stretch stripJoint;                                     ///< The same stretch, seen from each of the two.
+    Stretch bubbleJoint;
 };
 DockCorners dockCorners(const QRect& strip, const QRect& bubble, DockCorner corner, int radius);
 

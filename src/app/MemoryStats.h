@@ -16,7 +16,7 @@ namespace hub
 {
 
 /** Private memory of one process in bytes, or -1 when it is gone or may not be read.
- *  Linux: proportional share from smaps_rollup, else resident minus shared. Windows: private working set. */
+ *  Linux: proportional share from smaps_rollup, or an estimate of it. Windows: private working set. */
 qint64 processMemory(qint64 processId);
 
 struct MemoryRequest

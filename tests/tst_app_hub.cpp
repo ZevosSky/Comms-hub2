@@ -26,6 +26,7 @@
 #include "app/WakeWatcher.h"
 #include "boxes/Box.h"
 #include "core/ConfigStore.h"
+#include "platform/OwnMemory.h"
 #include "platform/SureEnd.h"
 #include "platform/VirtualDesktop.h"
 #include "ui/Icons.h"
@@ -83,6 +84,7 @@
 #include <chrono>
 #include <csignal>
 #include <cstdio>
+#include <cstdlib>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -91,6 +93,7 @@
 
 #ifndef Q_OS_WIN
 #include <fcntl.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
@@ -573,17 +576,50 @@ int runHolder(int argc, char** argv)
 }
 #endif
 
+#ifdef Q_OS_LINUX
+/** For leavesNothingInFreedMemory(): what the program does first, and later, tried out in a process of its own. */
+int runGuarded()
+{
+    constexpr char Secret = 'S';
+    rlimit started {};
+    rlimit now {};
+    const rlimit wished { 4096, RLIM_INFINITY };
+    if (::getrlimit(RLIMIT_CORE, &started) != 0 || (started.rlim_max == RLIM_INFINITY && ::setrlimit(RLIMIT_CORE, &wished) != 0)) { return 1; }
+    ::getrlimit(RLIMIT_CORE, &started);
+
+    guardMemory();
+    ::getrlimit(RLIMIT_CORE, &now);
+    std::fputs(now.rlim_cur == 0 && now.rlim_max == started.rlim_max ? "no core file, " : "core files, ", stdout);
+    // The next block of the size gets the same place, and with it whatever the last one has left there.
+    constexpr size_t Size = 100000;
+    const auto take = [] { return static_cast<volatile char*>(std::malloc(Size)); };
+    volatile char* block = take();
+    for (size_t i = 0; i < Size; ++i) { block[i] = Secret; }
+    std::free(const_cast<char*>(block));
+    block = take();
+    bool isThere = false;
+    for (size_t i = 0; i < Size; ++i) { isThere = isThere || block[i] == Secret; }
+    std::free(const_cast<char*>(block));
+    std::fputs(isThere ? "still there, " : "overwritten, ", stdout);
+    closeMemory();                                          // Programs that are started from here now have what the user has set.
+    ::getrlimit(RLIMIT_CORE, &now);
+    std::puts(now.rlim_cur == started.rlim_cur ? "core files again" : "no core files for others");
+    return 0;
+}
+#endif
+
 constexpr int LongMs = 120000; // Then a copy that nobody has ended does so itself.
 
-/** The copy that runs, in a process of its own. It hangs for `ms`; a stubborn one does not end when asked to. */
+/** The copy that runs, in a process of its own. It hangs for `ms`; a stubborn one does not end when asked to, a closed one has opened a page. */
 int runOtherCopy(int argc, char** argv)
 {
     QCoreApplication app(argc, argv);
     SingleInstance instance(QString::fromLocal8Bit(argv[2]));
     if (instance.claim() != SingleInstance::Role::Primary) { return 1; }
 #ifndef Q_OS_WIN
-    if (argc > 4) { std::signal(SIGTERM, SIG_IGN); }
+    if (QByteArrayView(argv[4]).contains("stubborn")) { std::signal(SIGTERM, SIG_IGN); }
 #endif
+    if (QByteArrayView(argv[4]).contains("closed")) { closeMemory(); }
     std::puts("ready");
     std::fflush(stdout);
     QThread::msleep(QByteArrayView(argv[3]).toULong());
@@ -762,6 +798,8 @@ private slots:
     void looksForUpdatesOnceADay();
     void measuresMemory();
     void readsOwnMemory();
+    void estimatesWhatIsClosed();
+    void leavesNothingInFreedMemory();
     void measuresSeldomBesideAnotherWindow();
     void knowsWhenMemoryIsShort();
     void unusedAppsGoWhenMemoryRunsShort();
@@ -1230,6 +1268,18 @@ void TestAppHub::readsOwnMemory()
     QCOMPARE(processMemory(-1), -1);
 }
 
+void TestAppHub::leavesNothingInFreedMemory()
+{
+#if defined(Q_OS_LINUX) && !defined(__SANITIZE_ADDRESS__)
+    QProcess guarded;
+    startSelf(guarded, { u"--guarded"_s });
+    QVERIFY(guarded.waitForFinished(20000));
+    QCOMPARE(guarded.readAllStandardOutput(), "no core file, overwritten, core files again\n");
+#else
+    QSKIP("Linux only, and the sanitizers bring a heap of their own");
+#endif
+}
+
 void TestAppHub::measuresSeldomBesideAnotherWindow()
 {
     screens::set({ { u"desk"_s, { 0, 0, 1920, 1080 } } });   // On a small screen the panel with the figures starts closed.
@@ -1586,11 +1636,9 @@ QByteArray lockText(qint64 id, const QString& program, const QString& computer)
 }
 
 /** Starts one that hangs for `ms`. */
-bool startOtherCopy(QProcess& process, const QTemporaryDir& folder, int ms, bool stubborn = false)
+bool startOtherCopy(QProcess& process, const QTemporaryDir& folder, int ms, const QString& kind = u"closed"_s)
 {
-    QStringList arguments { u"--copy"_s, folder.path(), QString::number(ms) };
-    if (stubborn) { arguments.append(u"stubborn"_s); }
-    startSelf(process, arguments);
+    startSelf(process, { u"--copy"_s, folder.path(), QString::number(ms), kind });
     return process.waitForReadyRead(20000) && process.readAllStandardOutput().startsWith("ready");
 }
 
@@ -1700,17 +1748,18 @@ void TestAppHub::aCopyThatHangsIsNoRunningCopy()
 
 void TestAppHub::aCopyThatHangsCanBeEnded_data()
 {
-    QTest::addColumn<bool>("stubborn");
-    QTest::newRow("ends when asked to") << false;
-    QTest::newRow("has to be stopped") << true;
+    QTest::addColumn<QString>("kind");
+    QTest::newRow("ends when asked to") << u"closed"_s;
+    QTest::newRow("has to be stopped") << u"closed, stubborn"_s;
+    QTest::newRow("before its first page") << u"open"_s;
 }
 
 void TestAppHub::aCopyThatHangsCanBeEnded()
 {
-    QFETCH(bool, stubborn);
+    QFETCH(QString, kind);
     QTemporaryDir folder;
     QProcess hanging;
-    QVERIFY(startOtherCopy(hanging, folder, LongMs, stubborn));
+    QVERIFY(startOtherCopy(hanging, folder, LongMs, kind));
     const auto answer = [](const QString& label)
     {
         auto* timer = new QTimer;
@@ -1778,6 +1827,24 @@ void TestAppHub::aSlowCopyClosesTheQuestion()
     QCOMPARE(slow.state(), QProcess::Running);
     slow.kill();
     QVERIFY(slow.waitForFinished(10000));
+}
+
+/** Two of the same kind and in the same state. One of them doesn't say what it has. */
+void TestAppHub::estimatesWhatIsClosed()
+{
+#ifdef Q_OS_LINUX
+    if (::geteuid() == 0) { QSKIP("root may look into everybody"); }
+    QTemporaryDir folders[2];
+    QProcess copies[2];
+    QVERIFY(startOtherCopy(copies[0], folders[0], LongMs, u"open"_s));
+    QVERIFY(startOtherCopy(copies[1], folders[1], LongMs, u"closed"_s));
+    QVERIFY(!isOpenToOthers(copies[1].processId()));
+    const double known = double(processMemory(copies[0].processId()));
+    const double estimated = double(processMemory(copies[1].processId()));
+    QVERIFY2(estimated > known * 0.75 && estimated < known * 1.25, qPrintable(u"%1 MB, and it is %2 MB"_s.arg(estimated / 1e6).arg(known / 1e6)));
+#else
+    QSKIP("Linux only");
+#endif
 }
 
 void TestAppHub::clickedLinksGetMoreRoom()
@@ -5259,10 +5326,11 @@ int main(int argc, char** argv)
 #ifdef COMMSHUB_DBUS
     if (argc == 2 && qstrcmp(argv[1], "--tray") == 0) { return runTrayHost(argc, argv); }
 #endif
-    if (argc >= 4 && qstrcmp(argv[1], "--copy") == 0) { return runOtherCopy(argc, argv); }
+    if (argc == 5 && qstrcmp(argv[1], "--copy") == 0) { return runOtherCopy(argc, argv); }
     if (argc >= 2 && qstrcmp(argv[1], "--hang") == 0) { return runHang(argc == 2); }
 #ifdef Q_OS_LINUX
     if (argc == 2 && qstrcmp(argv[1], "--holder") == 0) { return runHolder(argc, argv); }
+    if (argc == 2 && qstrcmp(argv[1], "--guarded") == 0) { return runGuarded(); }
 #endif
     if (argc == 2 && qstrcmp(argv[1], "--popups") == 0) { return runPopups(argc, argv); }
     if (!qEnvironmentVariableIsSet("QT_QPA_PLATFORM") && !qEnvironmentVariableIsSet("DISPLAY")) { qputenv("QT_QPA_PLATFORM", "offscreen"); }

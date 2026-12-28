@@ -5,6 +5,7 @@
  * Needs the real engine with its sandbox, so not root. Pages come from a server on 127.0.0.1; nothing leaves the machine.
  * Pages report through their title, because by design the app cannot run scripts in them.
  */
+#include "Helper.h"
 #include "Screens.h"
 #include "boxes/Box.h"
 #include "core/ServiceManager.h"
@@ -40,6 +41,7 @@
 #include <QSslKey>
 #include <QSslServer>
 #include <QSslSocket>
+#include <QStringListModel>
 #include <QStyleHints>
 #include <QTcpServer>
 #include <QTcpSocket>
@@ -62,6 +64,7 @@
 
 #include <algorithm>
 #include <csignal>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <optional>
@@ -83,6 +86,7 @@ const QString EndSwitch = u"--end-during-downloads"_s;
 const QString EndPrintingSwitch = u"--end-while-printing"_s;
 /** With a folder and an address: signs in there and is killed. */
 const QString KilledSwitch = u"--signed-in-and-killed"_s;
+const QString StaySwitch = u"--stay-with-a-page"_s;
 
 /** A camera and a microphone that Chromium plays itself: the tests ask for them, and most machines have neither. */
 constexpr char FakeDevices[] = " --use-fake-device-for-media-stream";
@@ -199,6 +203,12 @@ public:
         origins.append(origin);
         if (onPermission) { onPermission(source, permission, std::move(answer)); }
     }
+    QString screenAsker(WebView&, const QUrl& origin) override
+    {
+        screenOrigins.append(origin);
+        return asker;
+    }
+    void screenChosen(WebView&) override { ++screensChosen; }
     void notification(WebView&, WebNotification notification) override { notifications.push_back(std::move(notification)); }
     void externalLink(WebView&, const QUrl& url, bool userInitiated) override
     {
@@ -233,7 +243,10 @@ public:
     std::function<QString(WebView&, const QString&)> onDownload;
     bool notificationsCount = false; ///< The engine also offers this one by itself before a page loads.
     int swallow = 0;
+    QString asker; ///< What the picker is to say. Empty: no picker.
 
+    QList<QUrl> screenOrigins;
+    int screensChosen = 0;
     QList<QUrl> windows;
     QList<Permission> asked;
     QList<QUrl> origins;
@@ -1523,7 +1536,7 @@ private slots:
         m_site->page(u"/share"_s, "<title>0</title><body style='height:90vh'><script>onclick = () => navigator.mediaDevices.getDisplayMedia({ video: true })"
                                   ".then((s) => { window.s = s; document.title = 'sharing'; }, (e) => { document.title = e.name; })</script>" + InputProbe);
         const Shown view(makeView());
-        const auto picker = [&] { return view.window.findChild<QDialog*>(u"screenPicker"_s); };
+        const auto picker = [&] { return view.window.findChild<Box*>(u"screenPicker"_s); };
         const auto shareButton = [&] { return picker()->findChild<QPushButton*>(u"share"_s); };
         const auto screenList = [&] { return picker()->findChild<QListView*>(u"screens"_s); };
         const auto ask = [&]
@@ -1533,16 +1546,20 @@ private slots:
             QTest::mouseClick(inputOf(*view.view), Qt::LeftButton, {}, QPoint(200, 200));
         };
 
-        // Nobody answers: no picker, no capture.
+        // The app says no: no picker, no capture.
         ask();
         QTRY_VERIFY(view->title().endsWith(u"Error"_s));
-        QCOMPARE(m_delegate.asked, QList<Permission> { Permission::ScreenCapture });
+        QCOMPARE(m_delegate.screenOrigins, QList<QUrl> { m_site->url(u"/share"_s) });
         QVERIFY(!picker());
 
-        // Allowed: the picker shows, with nothing chosen, and cancelling it refuses.
-        m_delegate.onPermission = [](WebView&, Permission, const std::function<void(bool)>& answer) { answer(true); };
+        // Or it says who asks: the picker is the only question, with nothing chosen, and cancelling it refuses.
+        m_delegate.asker = u"Requested by somebody."_s;
         ask();
         QTRY_VERIFY(picker());
+        QVERIFY(m_delegate.asked.isEmpty());
+        QCOMPARE(picker()->text(), u"alpha wants to share your screen"_s);
+        QVERIFY(picker()->detail().startsWith(m_delegate.asker));
+        QCOMPARE(picker()->defaultButton()->text(), u"Don't share"_s);
         QTest::qWait(500); // Time for the sources to arrive.
         QVERIFY(!shareButton()->isEnabled());
         const bool hasScreen = screenList()->model()->rowCount() > 0;
@@ -1565,9 +1582,55 @@ private slots:
         screens->setCurrentIndex(screens->model()->index(0, 0));
         auto* share = shareButton();
         QVERIFY(share->isEnabled());
+        QCOMPARE(m_delegate.screensChosen, 0);
         share->click();
         EXPECT_TITLE(view, u"sharing"_s);
         QCOMPARE(guestState(*view.view).captures, 1);
+        QCOMPARE(m_delegate.screensChosen, 1);
+    }
+
+    /** Three windows, since a test machine may have none: the engine's list is exchanged while the picker is made. */
+    void onlyTheUserChoosesWhatIsShared()
+    {
+        if (QGuiApplication::platformName() == u"offscreen"_s) { QSKIP("Listing the screens needs a real display."); }
+        if (cannotShare()) { QSKIP("This engine cannot share a screen on Wayland."); }
+        class Exchange : public QObject
+        {
+        public:
+            QStringListModel windows { { u"a"_s, u"b"_s, u"c"_s } };
+            bool eventFilter(QObject* watched, QEvent* event) override
+            {
+                auto* const list = event->type() == QEvent::StyleChange ? qobject_cast<QListView*>(watched) : nullptr;
+                if (list && list->objectName() == u"windows"_s && list->model() != &windows) { list->setModel(&windows); }
+                return false;
+            }
+        } exchange;
+        qApp->installEventFilter(&exchange);
+        const auto undress = qScopeGuard([] { qApp->setStyleSheet({}); });
+        qApp->setStyleSheet(u"hub--Box QListView::item { height: 40px; }"_s); // The app's own look makes rows higher as well.
+        m_site->page(u"/share"_s, "<title>0</title><script>navigator.mediaDevices.getDisplayMedia({ video: true }).catch(() => {})</script>");
+        m_delegate.asker = u"Requested by somebody."_s;
+        const Shown view(makeView());
+        LOAD(view, m_site->url(u"/share"_s));
+        QPointer<Box> picker;
+        QTRY_VERIFY(picker = view.window.findChild<Box*>(u"screenPicker"_s));
+        auto* const list = picker->findChild<QListView*>(u"windows"_s);
+        const auto* const share = picker->findChild<QPushButton*>(u"share"_s);
+        QStringListModel& windows = exchange.windows;
+        QCOMPARE(list->model(), &windows);
+        QCOMPARE(list->visualRect(windows.index(1)).top(), 40); // No row lies over another.
+
+        QVERIFY(!share->isEnabled());
+        list->setCurrentIndex(windows.index(1));
+        QVERIFY(share->isEnabled());
+        windows.removeRow(1);                               // It closes, and no other takes its place.
+        QVERIFY(!share->isEnabled());
+        list->setCurrentIndex(windows.index(0));
+        list->clearSelection();                             // As a choice in the other list does.
+        windows.removeRow(0);
+        QVERIFY(!share->isEnabled());
+        picker->reject();
+        QTRY_VERIFY(!picker);
     }
 
     void screenShareSaysWhatIsMissing()
@@ -1589,7 +1652,7 @@ private slots:
         QTRY_VERIFY2(view->title().endsWith(u"Error#1"_s), qPrintable(view->title()));
         QCOMPARE(boxes().size(), 1);
         QVERIFY(boxes().first()->detail().contains(u"PipeWire"_s));
-        QVERIFY(m_delegate.asked.isEmpty()); // A yes would be of no use.
+        QVERIFY(m_delegate.screenOrigins.isEmpty()); // A yes would be of no use.
         QVERIFY(!view.window.findChild<QDialog*>(u"screenPicker"_s));
         view->load(m_site->url(u"/share#2"_s)); // The page cannot pile them up.
         QTRY_VERIFY2(view->title().endsWith(u"Error#2"_s), qPrintable(view->title()));
@@ -2055,6 +2118,186 @@ private slots:
         view->load(view->url());
         QTRY_COMPARE_WITH_TIMEOUT(failed.size(), 2, LoadMs);
         QCOMPARE(asked, (QStringList { u"POST"_s, u"GET"_s }));
+#endif
+    }
+
+#if __has_include(<QWebEngineView>)
+    /** Serves /start with a form in it, and notes how often `path` was asked for and by which method. */
+    void serveForm(const QByteArray& form, const QString& path, QStringList& asked)
+    {
+        m_site->page(u"/start"_s, "<title>start</title><form id=f " + form + "><input name=n value=1></form>");
+        m_site->onRequest = [this, path, &asked](const QString& wanted)
+        { if (wanted == path) { asked.append(QString::fromLatin1(m_site->request(wanted).split(' ').first())); } };
+    }
+    static void run(const Shown& view, const QString& script) { view.window.findChild<QWebEngineView*>()->page()->runJavaScript(script); }
+#endif
+
+    void aReloadSendsNoFormUnasked_data()
+    {
+        QTest::addColumn<bool>("bypassCache");
+        QTest::newRow("reload") << false;
+        QTest::newRow("reload without the cache") << true;
+    }
+
+    void aReloadSendsNoFormUnasked()
+    {
+#if __has_include(<QWebEngineView>)
+        QFETCH(bool, bypassCache);
+        QStringList asked;
+        serveForm("method=post action='/order'", u"/order"_s, asked);
+        m_site->page(u"/order"_s, "<title>order</title>ordered");
+        const Shown view(makeView());
+        QSignalSpy held(view.operator->(), &WebView::formHeld);
+        LOAD(view, m_site->url(u"/start"_s));
+        run(view, u"f.submit()"_s);
+        EXPECT_TITLE(view, u"order"_s);
+        QSignalSpy committed(view.operator->(), &WebView::navigationCommitted);
+
+        run(view, u"document.title = 'as it was'"_s);
+        EXPECT_TITLE(view, u"as it was"_s);
+        for (int time = 1; time <= 2; ++time)
+        {
+            view->reload(bypassCache);
+            QTRY_COMPARE_WITH_TIMEOUT(held.size(), time, LoadMs);
+            QCOMPARE(held.constLast().constFirst().toBool(), bypassCache);
+        }
+        QTest::qWait(300);
+        QCOMPARE(asked, QStringList { u"POST"_s });
+        QCOMPARE(view->title(), u"as it was"_s);
+        QCOMPARE(committed.size(), 0);
+
+        // The page still works, and a yes is good for one time.
+        view->reloadWithForm(bypassCache);
+        EXPECT_TITLE(view, u"order"_s);
+        QCOMPARE(asked, (QStringList { u"POST"_s, u"POST"_s }));
+        QCOMPARE(held.size(), 2);
+        view->reload(bypassCache);
+        QTRY_COMPARE_WITH_TIMEOUT(held.size(), 3, LoadMs);
+        // Nor does anything of it stay behind.
+        LOAD(view, m_site->url(u"/hello"_s));
+        view->reload(bypassCache);
+        QTRY_COMPARE_WITH_TIMEOUT(committed.size(), 3, LoadMs);
+        QCOMPARE(held.size(), 3);
+        QCOMPARE(asked.size(), 2);
+#endif
+    }
+
+    void aReloadWithoutAFormAsksNothing_data()
+    {
+        QTest::addColumn<QByteArray>("form");
+        QTest::addColumn<QByteArray>("head");
+        QTest::addColumn<QString>("last"); // What the page on screen came of.
+        QTest::newRow("a search") << QByteArray("method=get action='/find'") << QByteArray() << u"/find?n=1"_s;
+        QTest::newRow("sent on after an order, as most do") << QByteArray("method=post action='/order'")
+                                                          << QByteArray("HTTP/1.1 303 See Other\r\nLocation: /done\r\n") << u"/done"_s;
+        QTest::newRow("sent on the old way") << QByteArray("method=post action='/order'") << QByteArray("HTTP/1.1 302 Found\r\nLocation: /done\r\n")
+                                             << u"/done"_s;
+    }
+
+    void aReloadWithoutAFormAsksNothing()
+    {
+#if __has_include(<QWebEngineView>)
+        QFETCH(QByteArray, form);
+        QFETCH(QByteArray, head);
+        QFETCH(QString, last);
+        QStringList asked;
+        serveForm(form, last, asked);
+        m_site->page(last, "<title>there</title>there");
+        if (!head.isEmpty()) { m_site->answer(u"/order"_s, head, ""); }
+        const Shown view(makeView());
+        QSignalSpy held(view.operator->(), &WebView::formHeld);
+        LOAD(view, m_site->url(u"/start"_s));
+        run(view, u"f.submit()"_s);
+        EXPECT_TITLE(view, u"there"_s);
+        view->reload(false);
+        QTRY_COMPARE_WITH_TIMEOUT(asked, (QStringList { u"GET"_s, u"GET"_s }), LoadMs);
+        QCOMPARE(held.size(), 0);
+#endif
+    }
+
+    /** A server that passes the form itself on, a form in a window of its own, and one that is answered with an empty error. */
+    void everyFormIsHeld()
+    {
+#if __has_include(<QWebEngineView>)
+        QStringList asked;
+        serveForm("method=post action='/passed'", u"/order"_s, asked);
+        m_site->answer(u"/passed"_s, "HTTP/1.1 307 Temporary Redirect\r\nLocation: /order\r\n", "");
+        m_site->page(u"/order"_s, "<title>order</title>ordered");
+        const Shown view(makeView());
+        QSignalSpy held(view.operator->(), &WebView::formHeld);
+        LOAD(view, m_site->url(u"/start"_s));
+        run(view, u"f.submit()"_s);
+        EXPECT_TITLE(view, u"order"_s);
+        view->reload(false);
+        QTRY_COMPARE_WITH_TIMEOUT(held.size(), 1, LoadMs);
+
+        std::unique_ptr<Shown> window;
+        m_delegate.onNewWindow = [&](WebView&, const std::shared_ptr<NewWindowRequest>& request)
+        {
+            window = std::make_unique<Shown>(makeView());
+            request->accept(window->view.get());
+        };
+        LOAD(view, m_site->url(u"/start"_s));
+        run(view, u"f.target = '_blank'; f.submit()"_s);
+        QTRY_VERIFY(window);
+        EXPECT_TITLE(window->view, u"order"_s);
+        QSignalSpy heldThere(window->view.get(), &WebView::formHeld);
+        window->view->reload(false);
+        QTRY_COMPARE_WITH_TIMEOUT(heldThere.size(), 1, LoadMs);
+        window.reset();
+        QCOMPARE(asked, (QStringList { u"POST"_s, u"POST"_s }));
+
+        // It says again what was wrong, or an empty page would stand there once the user has said no.
+        m_site->answer(u"/order"_s, "HTTP/1.1 500 Internal Server Error\r\nContent-Type: text/html\r\n", "");
+        QSignalSpy failed(view.operator->(), &WebView::loadFailed);
+        LOAD(view, m_site->url(u"/start"_s));
+        run(view, u"f.submit()"_s);
+        QTRY_COMPARE_WITH_TIMEOUT(failed.size(), 1, LoadMs);
+        asked.clear();
+        view->reload(false);
+        QTRY_COMPARE_WITH_TIMEOUT(held.size(), 2, LoadMs);
+        QTRY_COMPARE_WITH_TIMEOUT(failed.size(), 2, LoadMs);
+        QCOMPARE(failed.at(1), failed.at(0));
+        QCOMPARE(asked, QStringList());
+        m_site->page(u"/order"_s, "<title>order</title>ordered");
+        view->reloadWithForm(false);
+        EXPECT_TITLE(view, u"order"_s);
+        QCOMPARE(asked, QStringList { u"POST"_s });
+#endif
+    }
+
+    /** "Leave this page?" comes before the engine tells of the form. Who has said yes to both is not asked a third time. */
+    void aFormIsNotAskedAboutTwice()
+    {
+#if __has_include(<QWebEngineView>)
+        QStringList asked;
+        serveForm("method=post action='/order'", u"/order"_s, asked);
+        m_site->page(u"/order"_s, "<title>0</title><input id=i autofocus><script>onbeforeunload = (e) => { e.preventDefault(); };"
+                                  "i.oninput = () => { document.title = 'typed'; }</script>" + InputProbe);
+        const Shown view(makeView());
+        QSignalSpy held(view.operator->(), &WebView::formHeld);
+        LOAD(view, m_site->url(u"/start"_s));
+        run(view, u"f.submit()"_s);
+        EXPECT_TITLE(view, u"0"_s);
+        QVERIFY(acceptsInput(*view.view));
+        QTest::keyClicks(inputOf(*view.view), u"x"_s);
+        EXPECT_TITLE(view, u"typed"_s);
+        QStringList boxes;
+        QTimer person;
+        connect(&person, &QTimer::timeout, this, [&]
+        {
+            auto* const box = qobject_cast<Box*>(QApplication::activeModalWidget());
+            if (box) { boxes.append(box->text()); box->done(1); }
+        });
+        person.start(20);
+        view->reload(false);
+        QTRY_COMPARE_WITH_TIMEOUT(held.size(), 1, LoadMs);
+        QCOMPARE(boxes, QStringList { u"Leave this page?"_s });
+        QCOMPARE(view->title(), u"typed"_s);
+        view->reloadWithForm(false);
+        EXPECT_TITLE(view, u"0"_s);
+        QCOMPARE(boxes.size(), 1);
+        QCOMPARE(asked, (QStringList { u"POST"_s, u"POST"_s }));
 #endif
     }
 
@@ -3895,17 +4138,21 @@ private slots:
         m_site->page(u"/ask"_s, "<title>0</title><script>navigator.mediaDevices." + call + ".catch(() => {})</script>");
         std::function<void(bool)> kept;
         m_delegate.onPermission = [&](WebView&, Permission, std::function<void(bool)> answer) { kept = std::move(answer); };
+        m_delegate.asker = u"Requested by somebody."_s;
         auto view = std::make_unique<Shown>(makeView(u"open-question"_s));
         LOAD(*view, m_site->url(u"/ask"_s));
-        QTRY_VERIFY(kept);
+        QPointer<Box> picker;                               // It holds the engine's own question.
+        QTRY_VERIFY(kept || (picker = view->window.findChild<Box*>(u"screenPicker"_s)));
+        QCOMPARE(bool(picker), call.contains("Display"));
         view.reset();
+        QVERIFY(!picker);
         if (withEngine)
         {
             m_engine->releaseProfile(u"open-question"_s);
             QTRY_COMPARE(liveProfiles(), 0);
             m_engine.reset();
         }
-        kept(true); // The app may answer late,
+        if (kept) { kept(true); } // The app may answer late,
         kept = nullptr; // and it lets go of the question only now. The engine crashes here when anything of it is still in there.
         QTest::qWait(100);
         if (withEngine) { QVERIFY(startEngine()); }
@@ -3968,7 +4215,7 @@ private slots:
         // In a program of its own, because the app takes its pages down after its event loop.
         QProcess app;
         app.setProcessChannelMode(QProcess::ForwardedChannels);
-        app.start(QCoreApplication::applicationFilePath(), { EndSwitch });
+        startSelf(app, { EndSwitch });
         QTRY_COMPARE_WITH_TIMEOUT(app.state(), QProcess::NotRunning, 60000);
         QCOMPARE(app.exitStatus(), QProcess::NormalExit);
         QCOMPARE(app.exitCode(), 0);
@@ -3979,10 +4226,42 @@ private slots:
 #if __has_include(<QWebEngineView>)
         QProcess app;
         app.setProcessChannelMode(QProcess::ForwardedChannels);
-        app.start(QCoreApplication::applicationFilePath(), { EndPrintingSwitch });
+        startSelf(app, { EndPrintingSwitch });
         QTRY_COMPARE_WITH_TIMEOUT(app.state(), QProcess::NotRunning, 60000);
         QCOMPARE(app.exitStatus(), QProcess::NormalExit);
         QCOMPARE(app.exitCode(), 0);
+#endif
+    }
+
+    void nothingOutlivesTheApp_data()
+    {
+#ifdef Q_OS_LINUX
+        QTest::addColumn<int>("signal");
+        QTest::newRow("killed") << SIGKILL;
+        QTest::newRow("crashed") << SIGABRT;
+#endif
+    }
+
+    /** Helpers of the engine that stayed would hold memory, and nobody could tell whose they are. */
+    void nothingOutlivesTheApp()
+    {
+#ifdef Q_OS_LINUX
+        QFETCH(int, signal);
+        QProcess app;
+        app.setProcessChannelMode(QProcess::ForwardedErrorChannel);
+        startSelf(app, { StaySwitch });
+        QTRY_VERIFY_WITH_TIMEOUT(app.canReadLine() || app.state() == QProcess::NotRunning, 60000);
+        QList<qint64> pids;
+        for (const QByteArray& pid : app.readLine().trimmed().split(' ')) { pids.append(pid.toLongLong()); }
+        const auto alive = [&pids] { return std::ranges::count_if(pids, isRunning); };
+        QVERIFY(pids.size() >= 3);                          // Two sites and what starts them.
+        QCOMPARE(alive(), pids.size());
+        QCOMPARE(::kill(pid_t(app.processId()), signal), 0);
+        QVERIFY(app.waitForFinished(LoadMs));
+        QCOMPARE(app.exitStatus(), QProcess::CrashExit);
+        QTRY_COMPARE_WITH_TIMEOUT(alive(), 0, LoadMs);
+#else
+        QSKIP("Only on Linux a test can end a program like this and count what stays.");
 #endif
     }
 
@@ -4037,7 +4316,7 @@ private slots:
             interrupter.act = nullptr;
         }
         QVERIFY(interrupter.hits > 0);
-        QVERIFY(m_delegate.asked.isEmpty());
+        QVERIFY(m_delegate.screenOrigins.isEmpty());
     }
 
     void nothingIsLeftBehind()
@@ -4109,6 +4388,27 @@ int endByAKill(const QString& folder, const QUrl& address)
     return 1;
 }
 
+/** Prints the processes of a page with a frame of another site, and stays. */
+int stayWithAPage()
+{
+    const QTemporaryDir folder;
+    Site site;
+    site.page(u"/hello"_s, "<title>hello</title>hello");
+    site.page(u"/frames"_s, "<title>0</title><iframe src='http://localhost:{port}/hello' onload=\"document.title = 'whole'\"></iframe>");
+    QString error;
+    std::unique_ptr<Engine> engine = Engine::create({ folder.path() }, &error);
+    if (!engine) { qWarning("%s", qPrintable(error)); return 1; }
+    Delegate delegate;
+    const Shown view(engine->createView(service(u"staying"_s), delegate));
+    view->load(site.url(u"/frames"_s));
+    if (!QTest::qWaitFor([&] { return view->title() == u"whole"_s; }, LoadMs)) { qWarning("No page."); return 1; }
+    QStringList pids;
+    for (const qint64 pid : view->processIds() + engine->sharedProcessIds()) { pids.append(QString::number(pid)); }
+    std::printf("%s\n", qPrintable(pids.join(u' ')));
+    std::fflush(stdout);
+    return QApplication::exec();
+}
+
 int endWhilePrinting()
 {
 #if __has_include(<QWebEngineView>)
@@ -4149,6 +4449,7 @@ int main(int argc, char** argv)
     {
         return endByAKill(QCoreApplication::arguments().value(at + 1), QUrl(QCoreApplication::arguments().value(at + 2)));
     }
+    if (QCoreApplication::arguments().contains(StaySwitch)) { return stayWithAPage(); }
     EngineViews tests;
     // Inside the event loop, as in the app: a page is taken down in another way once there is none.
     int result = 1;

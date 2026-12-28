@@ -71,11 +71,14 @@ void PageMessages::documentChanged()
     m_own.muted = false;
     m_strangers.muted = false;
     m_appNavigates.reset();
+    m_hasAgreed = false;
 }
 
-void PageMessages::appNavigates()
+void PageMessages::appNavigates(bool again)
 {
     m_appNavigates = m_clock();
+    m_isAgain = again;
+    m_hasAgreed = m_hasAgreed && again;
 }
 
 /** A few boxes in a row are fine. Whoever goes on gets silence until the page has loaded something else. */
@@ -101,7 +104,7 @@ std::optional<bool> PageMessages::decide(const Message& message)
     }
     const bool byApp = m_appNavigates && m_clock() - *m_appNavigates < AppNavigationMs;
     if (isOwn) { m_appNavigates.reset(); }                  // A stranger leaves it to the page that it was meant for.
-    if (!canAsk) { return byApp; }
+    if (!canAsk || (byApp && m_isAgain && m_hasAgreed)) { return byApp; }
     // Let go, for "stay" would hold the app: a link in it does nothing as long as a frame objects.
     if (!isOwn && !asker.mayShow(m_clock())) { return true; }
     // Never silent for good, or the next click on a link would do nothing for ever. The app's own way out always asks.
@@ -125,9 +128,10 @@ void PageMessages::ask(const Message& message, std::function<void(const Answer&)
     box->setAttribute(Qt::WA_DeleteOnClose);
     box->setAskedByPage();
     box->setWindowModality(m_page.modality);
-    QObject::connect(box, &Box::finished, box, [this, box](int button)
+    QObject::connect(box, &Box::finished, box, [this, box, isLeave = message.kind == Kind::Leave](int button)
     {
         box->disconnect(box);                               // By the time it is destroyed another one may be open.
+        if (isLeave) { m_hasAgreed = button == 1; }
         const auto* const field = qobject_cast<const TextBox*>(box);
         settle({ button == 1, button == 1 && field ? field->value() : QString() });
     });

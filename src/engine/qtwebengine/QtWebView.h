@@ -43,6 +43,7 @@ public:
     QWidget* widget() override;
     void load(const QUrl& url) override;
     void reload(bool bypassCache) override;
+    void reloadWithForm(bool bypassCache) override;
     void back() override;
     void forward() override;
     bool canGoBack() const override;
@@ -63,16 +64,24 @@ public:
     bool isInCall() const override;
 
 private:
+    struct Failure
+    {
+        LoadFailure kind = LoadFailure::Other;
+        QString message;
+    };
+
     template <typename Signal, typename Handler>
     void onPage(Signal signal, Handler handler);
     void connectPage();
     PageGround* makeGround();
 
+    void startReload(bool bypassCache, bool withForm);
+    void handleFormHeld();
     void handleLoading(const QWebEngineLoadingInfo& info);
     void commit();
     void commitAfterRefusal();
     void checkErrorPage(int status);
-    void fail(LoadFailure kind, const QString& message);
+    void fail(const Failure& failure);
     void handleZoom(double factor);
     void handleNewWindow(QWebEngineNewWindowRequest& request);
     bool adopt(QWebEngineNewWindowRequest& request);
@@ -106,8 +115,10 @@ private:
     QList<QWebEnginePermission> m_capturesOnce; ///< The same, but only as long as this document is shown.
     double m_zoom = 1.0;
     int m_document = 0;          ///< Counts main-frame documents, to recognise answers that come too late.
+    std::optional<Failure> m_failure;     ///< Of the last load, as loadFailed() has told.
+    std::optional<Failure> m_failureHeld; ///< Of the page that a reload did not get away from: see formHeld().
     bool m_loading = false;
-    bool m_failed = false;       ///< The last load, as loadFailed() has told.
+    bool m_bypassesCache = false; ///< The last reload.
     bool m_commitPending = false;
     bool m_certificateRefused = false;
     bool m_closeAfterPrint = false;

@@ -1,6 +1,6 @@
 /**
  * @file ScreenPicker.h
- * @brief Lets the user choose the screen or window a page may show to others. Port of electron/screenShare.js.
+ * @brief Asks whether a page may show the screen to others, and which screen or window, in one box. Port of electron/screenShare.js.
  */
 #pragma once
 
@@ -24,7 +24,8 @@ class ScreenPicker final : public Box
     Q_OBJECT
 
 public:
-    ScreenPicker(const QWebEngineDesktopMediaRequest& request, const QString& serviceName, const QString& origin, QWidget& parent);
+    /** `asker`: see WebViewDelegate::screenAsker(). */
+    ScreenPicker(const QWebEngineDesktopMediaRequest& request, const QString& serviceName, const QString& asker, QWidget& parent);
     ~ScreenPicker() override;
 
     /** True when a window already shows one: a second request has to wait for the user's next click in the page. */

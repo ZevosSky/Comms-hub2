@@ -3,7 +3,8 @@
  * @brief "Soft": one warm ground carries title bar, rail and panel, and the page is a sheet laid in.
  *
  * What runs or can be switched stands on a lighter ground, the open app on a darker one, resting apps on the frame. No
- * outlines, no shadows, no lines between rows. Its measures, shapes and views are the shared defaults of Theme.
+ * outlines, no shadows, no lines between rows. Its measures, shapes and views are the shared defaults of Theme, but for the
+ * look of a sleeping app on the light ground.
  */
 #include "ui/themes/Themes.h"
 
@@ -34,6 +35,12 @@ class SoftTheme : public Theme
 {
 public:
     explicit SoftTheme(const Setting& setting) : Theme(setting) { m_colours = softColours(setting.dark); }
+
+    /** On the light ground a paler icon is soon too pale to be seen. So there its colour goes instead. */
+    IconLook iconLook(bool resting) const override
+    {
+        return resting && !setting().dark ? IconLook { .saturation = .1, .opacity = .9 } : Theme::iconLook(resting);
+    }
 };
 
 } // namespace

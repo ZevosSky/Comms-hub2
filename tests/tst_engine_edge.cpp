@@ -5,6 +5,7 @@
  *        A real Edge has stopped the whole program over a frame that was treated otherwise.
  */
 #ifdef _WIN32
+#include "boxes/Box.h"
 #include "engine/webview2/WebView2ProfileEraser.h"
 #include "engine/webview2/WebView2View.h"
 #endif
@@ -154,6 +155,8 @@ class Delegate final : public WebViewDelegate
 public:
     void newWindow(WebView&, std::shared_ptr<NewWindowRequest>) override {}
     void permission(WebView&, const QUrl&, Permission, std::function<void(bool)> answer) override { answers.push_back(std::move(answer)); }
+    QString screenAsker(WebView&, const QUrl&) override { return {}; }
+    void screenChosen(WebView&) override {}
     void notification(WebView&, WebNotification) override {}
     void externalLink(WebView&, const QUrl&, bool) override {}
     bool allowNavigation(WebView&, const QUrl&, bool) override { return true; }
@@ -190,8 +193,10 @@ struct Edge
         page.tells(&ICoreWebView2_4::add_FrameCreated, frameCreated);
         page.tells(&ICoreWebView2_4::add_DownloadStarting, downloadStarting);
         page.tells(&ICoreWebView2_24::add_NotificationReceived, notificationReceived);
-        page.on(&ICoreWebView2::CallDevToolsProtocolMethod, [this](LPCWSTR, LPCWSTR, ICoreWebView2CallDevToolsProtocolMethodCompletedHandler* waits)
+        page.tells(&ICoreWebView2::add_NavigationStarting, navigationStarting);
+        page.on(&ICoreWebView2::CallDevToolsProtocolMethod, [this](LPCWSTR method, LPCWSTR with, ICoreWebView2CallDevToolsProtocolMethodCompletedHandler* waits)
         {
+            sent.append(QString::fromWCharArray(method) + u' ' + QString::fromWCharArray(with));
             unanswered.emplace_back(waits);
             return S_OK;
         });
@@ -242,6 +247,23 @@ struct Edge
         event([&] { processFailed->Invoke(page.as<ICoreWebView2>(), args.as<ICoreWebView2ProcessFailedEventArgs>()); });
     }
 
+    /** Whether the page may go there. `form`: with one that it sends. */
+    bool mayGo(COREWEBVIEW2_NAVIGATION_KIND kind, bool form)
+    {
+        Fake args;
+        Fake headers;
+        args.gives(&ICoreWebView2NavigationStartingEventArgs::get_Uri, Address);
+        args.gives(&ICoreWebView2NavigationStartingEventArgs3::get_NavigationKind, kind);
+        args.gives(&ICoreWebView2NavigationStartingEventArgs::get_RequestHeaders, headers);
+        headers.on(&ICoreWebView2HttpRequestHeaders::Contains, [form](LPCWSTR name, BOOL* found)
+        {
+            *found = form && std::wcscmp(name, L"Content-Type") == 0;
+            return S_OK;
+        });
+        event([&] { navigationStarting->Invoke(page.as<ICoreWebView2>(), args.as<ICoreWebView2NavigationStartingEventArgs>()); });
+        return args.calls(&ICoreWebView2NavigationStartingEventArgs::put_Cancel) == 0;
+    }
+
     /** To what the app has asked over DevTools. */
     void answer(HRESULT result)
     {
@@ -285,6 +307,7 @@ struct Edge
     Fake questionWaits;
     Fake box;
     Fake boxWaits;
+    ComPtr<ICoreWebView2NavigationStartingEventHandler> navigationStarting;
     ComPtr<ICoreWebView2ProcessFailedEventHandler> processFailed;
     ComPtr<ICoreWebView2PermissionRequestedEventHandler> permissionRequested;
     ComPtr<ICoreWebView2ScriptDialogOpeningEventHandler> scriptDialogOpening;
@@ -294,6 +317,7 @@ struct Edge
     ComPtr<ICoreWebView2DownloadStartingEventHandler> downloadStarting;
     ComPtr<ICoreWebView2ProfileDeletedEventHandler> profileDeleted;
     std::vector<ComPtr<ICoreWebView2CallDevToolsProtocolMethodCompletedHandler>> unanswered;
+    QStringList sent; ///< Over DevTools.
     bool isInEvent = false;
     bool wasClosedInEvent = false;
 };
@@ -313,6 +337,7 @@ private slots:
     void notificationIsReportedOnce();
     void pageEnds_data();
     void pageEnds();
+    void aReloadSendsNoFormUnasked();
     void profileIsDeleted();
 };
 
@@ -458,6 +483,66 @@ void TestEdge::pageEnds()
     QCOMPARE(edge.controller.calls(&ICoreWebView2Controller::Close), 1);
     QVERIFY(!edge.wasClosedInEvent);
     for (const Fake* const one : edge.ofThePage()) { QVERIFY(!one->isHeld()); }
+#endif
+}
+
+/** Edge's own Reload() is never called: it may ask with a box that a page in the background waits for. */
+void TestEdge::aReloadSendsNoFormUnasked()
+{
+#ifdef Q_OS_WIN
+    constexpr auto Again = COREWEBVIEW2_NAVIGATION_KIND_RELOAD;
+    QTemporaryDir folder;
+    Edge edge;
+    edge.page.on(&ICoreWebView2::Navigate, [](LPCWSTR) { return S_OK; });
+    Delegate delegate;
+    const auto runtime = std::make_shared<Runtime>(Edge::loader(), folder.path());
+    View view(runtime, QString::fromWCharArray(Profile), Service {}, delegate);
+    QList<bool> held;
+    connect(&view, &WebView::formHeld, this, [&held](bool bypassCache) { held.append(bypassCache); });
+    view.load(QUrl(QString::fromWCharArray(Address)));
+    QTRY_COMPARE(edge.page.calls(&ICoreWebView2::Navigate), 1);
+    const auto reloads = [&edge] { return edge.sent.filter(u"Page.reload"_s); };
+    QVERIFY(edge.mayGo(COREWEBVIEW2_NAVIGATION_KIND_NEW_DOCUMENT, true)); // The form is sent for the first time.
+
+    view.reload(false);
+    QVERIFY(!edge.mayGo(Again, true));
+    QVERIFY(held.isEmpty());                                // Edge waits while an event runs.
+    QTRY_COMPARE(held, QList<bool> { false });
+    view.reloadWithForm(false);
+    QVERIFY(edge.mayGo(Again, true));
+    view.reload(true);
+    QVERIFY(edge.mayGo(COREWEBVIEW2_NAVIGATION_KIND_NEW_DOCUMENT, true)); // The page was faster with a form of its own.
+    QVERIFY(!edge.mayGo(Again, true));
+    QTRY_COMPARE(held, (QList<bool> { false, true }));
+    QVERIFY(edge.mayGo(Again, true));                       // Not ours, but from Edge's menu or the page itself.
+    view.reload(false);
+    QVERIFY(edge.mayGo(Again, false));
+    QCoreApplication::processEvents();
+    QCOMPARE(held.size(), 2);
+
+    // Whoever stays has ended that reload. One of the page's own, much later, is not taken for it.
+    QWidget window;
+    view.widget()->setParent(&window);
+    view.widget()->show();
+    window.show();
+    view.reload(false);
+    edge.box.gives(&ICoreWebView2ScriptDialogOpeningEventArgs::get_Kind, COREWEBVIEW2_SCRIPT_DIALOG_KIND_BEFOREUNLOAD);
+    edge.event([&] { edge.scriptDialogOpening->Invoke(edge.page.as<ICoreWebView2>(), edge.box.as<ICoreWebView2ScriptDialogOpeningEventArgs>()); });
+    QPointer<Box> stay;
+    QTRY_VERIFY(stay = view.widget()->findChild<Box*>());
+    stay->done(0);
+    QTRY_VERIFY(!stay);
+    QVERIFY(edge.mayGo(Again, true));
+    QCoreApplication::processEvents();
+    QCOMPARE(held.size(), 2);
+    view.widget()->setParent(nullptr);
+
+    const QString plain = u"Page.reload {\"ignoreCache\":false}"_s;
+    QCOMPARE(reloads(), (QStringList { plain, plain, u"Page.reload {\"ignoreCache\":true}"_s, plain, plain }));
+    QCOMPARE(edge.page.calls(&ICoreWebView2::Reload), 0);
+    edge.unanswered.erase(edge.unanswered.begin(), edge.unanswered.end() - 1);
+    edge.answer(E_FAIL);                                    // Better than nothing.
+    QCOMPARE(edge.page.calls(&ICoreWebView2::Reload), 1);
 #endif
 }
 

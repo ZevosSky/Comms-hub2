@@ -68,6 +68,7 @@ public:
     QWidget* widget() override { return m_widget.get(); }
     void load(const QUrl& url) override { m_url = url; emit urlChanged(url); }
     void reload(bool) override {}
+    void reloadWithForm(bool) override {}
     void back() override {}
     void forward() override {}
     bool canGoBack() const override { return false; }

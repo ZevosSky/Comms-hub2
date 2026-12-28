@@ -7,6 +7,7 @@
  */
 #include "FakeDockStage.h"
 #include "FakeWebView.h"
+#include "Helper.h"
 #include "Screens.h"
 
 #include "app/Autostart.h"
@@ -558,6 +559,20 @@ int runTrayHost(int argc, char** argv)
 }
 #endif
 
+#ifdef Q_OS_LINUX
+/** For helpersEndWithTheTest(): the test, which has started a helper and is then killed. */
+int runHolder(int argc, char** argv)
+{
+    QCoreApplication app(argc, argv);
+    QProcess helper;
+    startSelf(helper, { u"--hang"_s, u"on"_s });
+    if (!helper.waitForReadyRead(20000)) { return 1; }
+    std::printf("%lld\n", static_cast<long long>(helper.processId()));
+    std::fflush(stdout);
+    return QCoreApplication::exec();
+}
+#endif
+
 constexpr int LongMs = 120000; // Then a copy that nobody has ended does so itself.
 
 /** The copy that runs, in a process of its own. It hangs for `ms`; a stubborn one does not end when asked to. */
@@ -579,9 +594,11 @@ int runOtherCopy(int argc, char** argv)
 constexpr int HangMs = 300;
 
 /** For theEndIsSure(): everything is saved, and then something never returns. */
-int runHang()
+int runHang(bool isEnding)
 {
-    endSurelyWithin(std::chrono::milliseconds(HangMs));
+    if (isEnding) { endSurelyWithin(std::chrono::milliseconds(HangMs)); }
+    std::puts("ready");
+    std::fflush(stdout);
     QThread::sleep(60);
     return 1;
 }
@@ -828,6 +845,7 @@ private slots:
     void remembersABlock();
     void withdrawsQuestionsOnNavigation();
     void alwaysAsksForTheScreen();
+    void theScreenPickerKeepsTheRules();
     void backgroundAppsCannotAsk();
     void popupsAskOnlyWithTheirApp();
     void setsUpUploadedIcons();
@@ -860,11 +878,14 @@ private slots:
     void theQuestionComesInFrontOfWhatCoversIt();
     void quittingSavesFirst();
     void theEndIsSure();
+    void helpersEndWithTheTest();
     void aFoldedDockUnfoldsToAsk();
     void noPageCanKeepTheQuestionAway();
     void closingAPopupAsksForWhatItHolds();
     void hidingAndRemovingAskForWhatIsOpen();
     void reloadingABackgroundAppAsksForWhatIsOpen();
+    void aFormIsSentAgainOnlyWithAYes();
+    void aFormInAWindowIsAskedAboutThere();
     void aNewAddressWaitsForTheAnswer();
     void theLastWishForAnAppCounts();
     void clearsTheDataOfABuiltInApp();
@@ -1569,7 +1590,7 @@ bool startOtherCopy(QProcess& process, const QTemporaryDir& folder, int ms, bool
 {
     QStringList arguments { u"--copy"_s, folder.path(), QString::number(ms) };
     if (stubborn) { arguments.append(u"stubborn"_s); }
-    process.start(QCoreApplication::applicationFilePath(), arguments);
+    startSelf(process, arguments);
     return process.waitForReadyRead(20000) && process.readAllStandardOutput().startsWith("ready");
 }
 
@@ -2062,7 +2083,7 @@ void TestAppHub::aTrayThatGoesAwayBringsTheWindowBack()
 #ifdef COMMSHUB_DBUS
     if (QGuiApplication::platformName() != "xcb"_L1 || !QDBusConnection::sessionBus().isConnected()) { QSKIP("needs X11 and the dbus-daemon program"); }
     QProcess tray;
-    tray.start(QCoreApplication::applicationFilePath(), { u"--tray"_s });
+    startSelf(tray, { u"--tray"_s });
     QVERIFY(tray.waitForReadyRead(10000));
     Fixture hub({}, true, true, [](HubOptions& options) { options.trayGuardMs = 200; });
     QTest::qWait(600);
@@ -2082,7 +2103,7 @@ void TestAppHub::aTrayThatReturnsTakesOnlyItsOwnWindowBack()
     if (QGuiApplication::platformName() != "xcb"_L1 || !QDBusConnection::sessionBus().isConnected()) { QSKIP("needs X11 and the dbus-daemon program"); }
     // As GNOME does it with every locked screen.
     QProcess tray;
-    const auto appears = [&tray]() { tray.start(QCoreApplication::applicationFilePath(), { u"--tray"_s }); return tray.waitForReadyRead(10000); };
+    const auto appears = [&tray]() { startSelf(tray, { u"--tray"_s }); return tray.waitForReadyRead(10000); };
     const auto goes = [&tray]() { tray.kill(); return tray.waitForFinished(5000); };
     QVERIFY(appears());
     Fixture hub([](HubConfig& config) { config.settings.closeToTray = true; }, true, true, [](HubOptions& options) { options.trayGuardMs = 200; });
@@ -2135,7 +2156,7 @@ void TestAppHub::aLateTrayIsUsed()
     QTRY_VERIFY(hub.app->mainWindow()->isMinimized() && hub.app->mainWindow()->isVisible()); // Waited, and gave up.
     hub.app->reveal();
     QProcess tray;
-    tray.start(QCoreApplication::applicationFilePath(), { u"--tray"_s });
+    startSelf(tray, { u"--tray"_s });
     QVERIFY(tray.waitForReadyRead(10000));
     QTest::qWait(300);
     hub.app->mainWindow()->close();
@@ -2560,7 +2581,7 @@ void TestAppHub::popupsAreWholeOnEveryScreen()
         QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
         environment.insert(u"QT_SCREEN_SCALE_FACTORS"_s, u"1;1.5"_s);
         process.setProcessEnvironment(environment);
-        process.start(program, arguments);
+        startHelper(process, program, arguments);
         return process.waitForFinished(30000) && process.exitCode() == 0 ? process.readAllStandardOutput().trimmed() : QByteArray();
     };
     const QSize all = QGuiApplication::primaryScreen()->virtualSize();
@@ -2724,7 +2745,7 @@ void TestAppHub::livesInTheTray()
     if (QGuiApplication::platformName() != "xcb"_L1 || !QDBusConnection::sessionBus().isConnected()) { QSKIP("needs X11 and the dbus-daemon program"); }
     // A program of its own, because Qt asks the tray with calls that wait for the answer.
     QProcess tray;
-    tray.start(QCoreApplication::applicationFilePath(), { u"--tray"_s });
+    startSelf(tray, { u"--tray"_s });
     QVERIFY(tray.waitForReadyRead(10000));
     {
         Fixture hub([](HubConfig& config) { config.settings.closeToTray = true; }, true, true);
@@ -3221,11 +3242,42 @@ void TestAppHub::alwaysAsksForTheScreen()
         QTRY_COMPARE(openQuestions().size(), 1);
         QVERIFY(!openQuestions().first()->checkBox());
         QVERIFY(openQuestions().first()->detail().contains("or by a page inside it"_L1));
+        QVERIFY(openQuestions().first()->detail().contains("Next you choose"_L1)); // In Edge's own picker.
         QCOMPARE(openQuestions().first()->defaultButton()->text(), u"Don't share"_s);
-        QVERIFY(press(u"Share"_s));
+        QVERIFY(press(u"Choose…"_s));
         QCOMPARE(hub.lastAnswer(), std::optional(true));
         QTRY_COMPARE(openQuestions().size(), 0);
     }
+}
+
+/** Where our own picker asks, it comes up by the same rules, and nothing else asks besides. */
+void TestAppHub::theScreenPickerKeepsTheRules()
+{
+    Fixture hub;
+    const QUrl other(u"https://meet.example.org/call"_s);
+    // An old answer, from a file that somebody has edited, changes nothing.
+    hub.app->config().update([&](HubConfig& config) { config.permissions[u"one"_s][u"https://meet.example.org"_s] = { { u"screen"_s, true }, { u"camera"_s, true } }; });
+    const auto asker = [&](const QString& id, const QUrl& origin) { return hub.app->screenAsker(*hub.page(id), origin); };
+    QVERIFY(asker(u"one"_s, OneHome).startsWith(u"Requested by the page at https://one.example.com, or by a page inside it."_s));
+    QCOMPARE(asker(u"one"_s, other), u"Requested by https://meet.example.org, which is not part of this app's own site."_s);
+    QVERIFY(asker(u"one"_s, QUrl(u"data:text/html,x"_s)).isEmpty());
+    QCOMPARE(openQuestions().size(), 0);
+    QVERIFY(!asker(u"one"_s, OneHome).isEmpty());
+    QVERIFY(asker(u"one"_s, OneHome).isEmpty());            // Three within a minute, and no more.
+    // Only for whoever looks at the app, and a refusal for that does not count.
+    const QUrl twoHome(u"https://two.example.com/"_s);
+    hub.app->selectService(u"two"_s);
+    QTRY_VERIFY(hub.page(u"two"_s));
+    hub.app->selectService(u"one"_s);
+    for (int time = 0; time < 4; ++time) { QVERIFY(asker(u"two"_s, twoHome).isEmpty()); }
+    hub.app->selectService(u"two"_s);
+    for (int time = 0; time < 3; ++time) { QVERIFY(!asker(u"two"_s, twoHome).isEmpty()); }
+
+    // An app that shares stays awake, and one that has only asked does not.
+    const auto heldBy = [&hub] { return hub.app->services().state(u"one"_s).protection; };
+    QCOMPARE(heldBy(), Protection::None);
+    hub.app->screenChosen(*hub.page(u"one"_s));
+    QCOMPARE(heldBy(), Protection::Capture);
 }
 
 void TestAppHub::backgroundAppsCannotAsk()
@@ -4010,11 +4062,35 @@ void TestAppHub::theEndIsSure()
     QProcess hanging;
     QElapsedTimer waited;
     waited.start();
-    hanging.start(QCoreApplication::applicationFilePath(), { u"--hang"_s });
+    startSelf(hanging, { u"--hang"_s });
     QVERIFY(hanging.waitForFinished(30000));
     QVERIFY(waited.elapsed() >= HangMs);
     QCOMPARE(hanging.exitStatus(), QProcess::NormalExit);
     QCOMPARE(hanging.exitCode(), 0);
+}
+
+/** Runs that were ended from outside have left theirs behind, for days. */
+void TestAppHub::helpersEndWithTheTest()
+{
+#ifdef Q_OS_LINUX
+    QProcess holder;
+    startSelf(holder, { u"--holder"_s });
+    QVERIFY(holder.waitForReadyRead(20000));
+    const qint64 helper = holder.readLine().trimmed().toLongLong();
+    const auto isRunning = [helper]
+    {
+        QFile file(u"/proc/%1/stat"_s.arg(helper));
+        const QByteArray stat = file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+        const char state = stat.mid(stat.lastIndexOf(')') + 2).left(1).append('X').front();
+        return state != 'X' && state != 'Z';                // Nobody may have asked how it ended.
+    };
+    QVERIFY(helper > 0 && isRunning());
+    holder.kill();
+    QVERIFY(holder.waitForFinished(5000));
+    QTRY_VERIFY(!isRunning());
+#else
+    QSKIP("Only Linux ends a program together with the one that has started it.");
+#endif
 }
 
 void TestAppHub::aFoldedDockUnfoldsToAsk()
@@ -4187,6 +4263,97 @@ void TestAppHub::reloadingABackgroundAppAsksForWhatIsOpen()
     hub.app->reloadService(u"one"_s);
     QTRY_COMPARE(reloads(), before + 2);
     QCOMPARE(openQuestions().size(), 0);
+}
+
+void TestAppHub::aFormIsSentAgainOnlyWithAYes()
+{
+    Fixture hub;
+    Page* const page = hub.page(u"one"_s);
+    page->reportCommit(OneHome);
+    page->cameFromForm = true;
+    const int before = page->reloads;
+
+    // The button, the shortcut and the row in the panel, always with the safe answer first.
+    const auto ways = std::to_array<std::function<void()>>({ [&] { hub.app->reload(false); }, [&] { hub.app->reloadService(u"one"_s); },
+                                                             [&] { hub.app->keyPressed(*page, Qt::Key_F5, Qt::NoModifier, false); } });
+    for (const auto& way : ways)
+    {
+        way();
+        QTRY_COMPARE(openQuestions().size(), 1);
+        const Box* const box = openQuestions().first();
+        QCOMPARE(box->text(), u"Reload one?"_s);
+        QVERIFY(box->detail().contains(u"form"_s));
+        QCOMPARE(box->defaultButton()->text(), u"Cancel"_s);
+        QCOMPARE(box->buttons().constLast()->text(), u"Reload"_s);
+        way();                                              // Pressing it again asks nothing new.
+        Fixture::settle();
+        QCOMPARE(openQuestions().size(), 1);
+        QVERIFY(press(u"Cancel"_s));
+        Fixture::settle();
+        QCOMPARE(openQuestions().size(), 0);
+    }
+    QCOMPARE(page->formsSent, QList<bool>());
+    hub.app->reload(true);
+    QTRY_COMPARE(openQuestions().size(), 1);
+    QVERIFY(press(u"Reload"_s));
+    QTRY_COMPARE(page->formsSent, QList<bool> { true });
+    QCOMPARE(page->reloads, before);
+    Fixture::settle();
+    QCOMPARE(openQuestions().size(), 0);
+
+    // A film would lie over the question.
+    page->enterFullScreen();
+    hub.app->reload(false);
+    QTRY_COMPARE(openQuestions().size(), 1);
+    QVERIFY(!page->inFullScreen);
+
+    // The question is about this page. Nobody says yes to it and gets the form of the next one sent.
+    const QPointer<Box> open = openQuestions().first();
+    page->reportCommit(OneHome);
+    QTRY_VERIFY(!open || !open->isVisible());
+    QCOMPARE(page->formsSent.size(), 1);
+
+    // It may lie behind another app, whose reload was asked for in the panel. That app stays in front.
+    hub.app->setKeepAlive(u"one"_s, true);
+    hub.app->selectService(u"two"_s);
+    QTRY_VERIFY(hub.page(u"two"_s));
+    hub.app->reloadService(u"one"_s);
+    QTRY_COMPARE(openQuestions().size(), 1);
+    QCOMPARE(openQuestions().first()->text(), u"Reload one?"_s);
+    QVERIFY(press(u"Reload"_s));
+    QTRY_COMPARE(page->formsSent, (QList<bool> { true, false }));
+    hub.app->reloadService(u"one"_s);
+    QTRY_COMPARE(openQuestions().size(), 1);
+    hub.app->setServiceEnabled(u"one"_s, false);            // With its page goes the question.
+    QTRY_VERIFY(!hub.page(u"one"_s));
+    QTRY_COMPARE(openQuestions().size(), 0);
+}
+
+void TestAppHub::aFormInAWindowIsAskedAboutThere()
+{
+    Fixture hub;
+    hub.page(u"one"_s)->reportCommit(OneHome);
+    Page* const popup = hub.popup(u"one"_s, QUrl(u"https://one.example.com/pay"_s));
+    QVERIFY(popup);
+    popup->reportCommit(QUrl(u"https://one.example.com/pay"_s));
+    popup->cameFromForm = true;
+    const auto ask = [&]
+    {
+        hub.app->keyPressed(*popup, Qt::Key_F5, Qt::NoModifier, false);
+        QTRY_COMPARE(openQuestions().size(), 1);
+        QCOMPARE(openQuestions().first()->text(), u"Reload this window?"_s);
+        QVERIFY(qobject_cast<PopupWindow*>(openQuestions().first()->parentWidget()->window()));
+    };
+    ask();
+    QVERIFY(press(u"Cancel"_s));
+    Fixture::settle();
+    QCOMPARE(popup->formsSent, QList<bool>());
+    ask();
+    QVERIFY(press(u"Reload"_s));
+    QTRY_COMPARE(popup->formsSent, QList<bool> { false });
+    ask();
+    popup->reportCrash(u"gone"_s);
+    QTRY_COMPARE(openQuestions().size(), 0);
 }
 
 void TestAppHub::aNewAddressWaitsForTheAnswer()
@@ -5093,7 +5260,10 @@ int main(int argc, char** argv)
     if (argc == 2 && qstrcmp(argv[1], "--tray") == 0) { return runTrayHost(argc, argv); }
 #endif
     if (argc >= 4 && qstrcmp(argv[1], "--copy") == 0) { return runOtherCopy(argc, argv); }
-    if (argc == 2 && qstrcmp(argv[1], "--hang") == 0) { return runHang(); }
+    if (argc >= 2 && qstrcmp(argv[1], "--hang") == 0) { return runHang(argc == 2); }
+#ifdef Q_OS_LINUX
+    if (argc == 2 && qstrcmp(argv[1], "--holder") == 0) { return runHolder(argc, argv); }
+#endif
     if (argc == 2 && qstrcmp(argv[1], "--popups") == 0) { return runPopups(argc, argv); }
     if (!qEnvironmentVariableIsSet("QT_QPA_PLATFORM") && !qEnvironmentVariableIsSet("DISPLAY")) { qputenv("QT_QPA_PLATFORM", "offscreen"); }
 #ifdef Q_OS_LINUX
@@ -5105,7 +5275,7 @@ int main(int argc, char** argv)
     qunsetenv("DBUS_SESSION_BUS_ADDRESS");
     QProcess bus;
 #ifdef COMMSHUB_DBUS
-    bus.start(u"dbus-daemon"_s, { u"--session"_s, u"--nofork"_s, u"--print-address"_s });
+    startHelper(bus, u"dbus-daemon"_s, { u"--session"_s, u"--nofork"_s, u"--print-address"_s });
     const QByteArray address = bus.waitForReadyRead(5000) ? bus.readLine().trimmed() : "unix:path=/nonexistent"_ba;
     qputenv("DBUS_SESSION_BUS_ADDRESS", address);
     qputenv("DBUS_SYSTEM_BUS_ADDRESS", address);

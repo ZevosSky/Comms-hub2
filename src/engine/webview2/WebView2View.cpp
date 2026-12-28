@@ -747,18 +747,38 @@ void View::reload(bool bypassCache)
         navigate(std::exchange(m_failedUrl, {}));
         return;
     }
-    m_messages.appNavigates();
-    if (!bypassCache)
-    {
-        m_page->Reload();
-        return;
-    }
+    startReload(bypassCache, false);
+}
+
+void View::reloadWithForm(bool bypassCache)
+{
+    if (m_stage == Stage::Ready) { startReload(bypassCache, true); }
+}
+
+/** Over DevTools: before a form is sent again, Reload() may ask with a box of Edge's own, and a page in the background would wait for it. */
+void View::startReload(bool bypassCache, bool withForm)
+{
+    m_messages.appNavigates(withForm);
+    m_holdsForm = !withForm;
+    m_bypassesCache = bypassCache;
     const auto completed = makeCallback<ICoreWebView2CallDevToolsProtocolMethodCompletedHandler>(
         m_scope, [this](HRESULT result, LPCWSTR) { if (FAILED(result) && m_page) { m_page->Reload(); } });
-    if (FAILED(m_page->CallDevToolsProtocolMethod(L"Page.reload", L"{\"ignoreCache\":true}", completed.get())))
-    {
-        m_page->Reload();
-    }
+    const wchar_t* const how = bypassCache ? L"{\"ignoreCache\":true}" : L"{\"ignoreCache\":false}";
+    if (FAILED(m_page->CallDevToolsProtocolMethod(L"Page.reload", how, completed.get()))) { m_page->Reload(); }
+}
+
+/** Whether this is a reload of ours that would send a form again. Only a request that sends something names its type. */
+bool View::holdsForm(ICoreWebView2NavigationStartingEventArgs* args)
+{
+    if (!m_holdsForm) { return false; }
+    const auto details = queryAs<ICoreWebView2NavigationStartingEventArgs3>(args);
+    if (details && readValue(details.get(), &ICoreWebView2NavigationStartingEventArgs3::get_NavigationKind,
+                             COREWEBVIEW2_NAVIGATION_KIND_NEW_DOCUMENT) != COREWEBVIEW2_NAVIGATION_KIND_RELOAD) { return false; }
+    m_holdsForm = false;
+    ComPtr<ICoreWebView2HttpRequestHeaders> headers;
+    args->get_RequestHeaders(headers.put());
+    BOOL sends = FALSE;
+    return headers && SUCCEEDED(headers->Contains(L"Content-Type", &sends)) && sends;
 }
 
 void View::back()
@@ -799,6 +819,13 @@ void View::onNavigationStarting(ICoreWebView2NavigationStartingEventArgs* borrow
     const QUrl target(address);
     const UINT64 id = readValue(args.get(), &ICoreWebView2NavigationStartingEventArgs::get_NavigationId, UINT64 { 0 });
     const bool clicked = readFlag(args.get(), &ICoreWebView2NavigationStartingEventArgs::get_IsUserInitiated);
+
+    if (holdsForm(args.get()))
+    {
+        args->put_Cancel(TRUE);
+        later([this, bypassCache = m_bypassesCache] { emit formHeld(bypassCache); });
+        return;
+    }
 
     bool allowed = isPageAddress(address);
     if (!allowed) { later([this, target, clicked] { m_delegate.externalLink(*this, target, clicked); }); }
@@ -1227,6 +1254,7 @@ void View::onScriptDialog(ICoreWebView2ScriptDialogOpeningEventArgs* args)
 void View::stayed()
 {
     m_appTarget.clear();
+    m_holdsForm = false;                                    // Or it would stop the page's own reload one day, and ask out of nowhere.
     if (!std::exchange(m_isLeaving, false)) { return; }
     m_navigation = 0;
     setLoading(false);

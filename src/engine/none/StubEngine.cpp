@@ -44,6 +44,7 @@ public:
     }
 
     void reload(bool) override { if (m_current >= 0) { go(m_current); } }
+    void reloadWithForm(bool bypassCache) override { reload(bypassCache); }
     void back() override { if (canGoBack()) { go(m_current - 1); } }
     void forward() override { if (canGoForward()) { go(m_current + 1); } }
     bool canGoBack() const override { return m_current > 0; }

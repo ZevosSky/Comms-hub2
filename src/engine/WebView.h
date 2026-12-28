@@ -90,10 +90,18 @@ public:
      * Camera and microphone: a yes given before this returns is a rule and may stand for the same request later. A yes
      * given later is meant for one use: the next request is asked about again. Qt WebEngine cannot do that for the page's
      * own site, where it would end what is running, so there it lasts until the next page.
-     * Notifications are also asked about before a page loads, so that must never open a dialog. For ScreenCapture the
-     * engine lets the user pick what to share after a yes.
+     * Notifications are also asked about before a page loads, so that must never open a dialog. ScreenCapture comes only from
+     * an engine with a picker of its own, which opens after a yes. See screenAsker().
      */
     virtual void permission(WebView& source, const QUrl& origin, Permission permission, std::function<void(bool)> answer) = 0;
+    /**
+     * A page wants to share the screen, and the box in which the user chooses what is ours: that choice is the yes, and there is
+     * no other question. The rules for who may ask are those of permission(). Returns what the box says of who asks, or nothing
+     * when it may not come up.
+     */
+    virtual QString screenAsker(WebView& source, const QUrl& origin) = 0;
+    /** The user has chosen something there, and the page gets it. */
+    virtual void screenChosen(WebView& source) = 0;
     virtual void notification(WebView& source, WebNotification notification) = 0;
     /** A non-web scheme the page navigated to (mailto:, msteams:). The engine has already cancelled it. */
     virtual void externalLink(WebView& source, const QUrl& url, bool userInitiated) = 0;
@@ -127,10 +135,13 @@ public:
     /** http(s) only. Anything else is ignored. After a failure this asks the server again, but never sends a form again. */
     virtual void load(const QUrl& url) = 0;
     /**
-     * The user's own: a form that led to the page is sent again. A page on screen may ask "Leave this page?" for this, load(),
-     * back() and forward(). One that is not leaves without a question, so ask for what it holds before.
+     * Never sends a form again: when one led to the page, that stays as it is, and formHeld() says so. A page on screen may ask
+     * "Leave this page?" for this, load(), back() and forward(). One that is not leaves without a question, so ask for what it
+     * holds before.
      */
     virtual void reload(bool bypassCache) = 0;
+    /** After formHeld(), and only when the user has agreed: the same once more, and the form is sent again. */
+    virtual void reloadWithForm(bool bypassCache) = 0;
     virtual void back() = 0;
     virtual void forward() = 0;
     virtual bool canGoBack() const = 0;
@@ -178,6 +189,7 @@ signals:
     void loadingChanged(bool loading);
     void historyChanged();
     void loadFailed(hub::LoadFailure kind, const QString& message);
+    void formHeld(bool bypassCache);                  ///< reload() has stopped: it would send a form again, perhaps an order.
     void rendererGone(const QString& reason);         ///< Crashed or killed. The view is dead; replace it.
     void audibleChanged(bool audible);
     void used();                                      ///< Somebody points, scrolls or types in the page. A few times a second at most.

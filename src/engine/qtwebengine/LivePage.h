@@ -55,9 +55,14 @@ public:
     void expectFirst(const QUrl& url) { m_expected = url; }
     /** The next navigation is the app's own. Call it right before. */
     void appNavigates() { m_messages.appNavigates(); }
+    /** The same for a reload. Unless `withForm`, one that would send a form again goes no further than formHeld(). */
+    void appReloads(bool withForm);
     const PageMessages& messages() const { return m_messages; }
     /** Ends the site and keeps only this object, for a queued call of the engine's that still uses it. */
     void empty();
+
+signals:
+    void formHeld();
 
 protected:
     bool event(QEvent* event) override;
@@ -82,6 +87,7 @@ private:
     bool m_isLeaving = false;
     bool m_isRepeatable = false;
     bool m_nextIsRepeatable = false; ///< For the document that is on its way.
+    bool m_holdsForm = false;        ///< See appReloads().
     bool m_isEmpty = false;
 };
 

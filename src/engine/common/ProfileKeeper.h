@@ -100,10 +100,10 @@ public:
         std::function<void(long result, KeptPage* page)> opened; ///< Runs once at most, and never from inside open().
     };
 
-    static constexpr int GateMs = 10'000;                   ///< Somebody else may keep the file for hours. The knock then decides.
+    static constexpr qint64 GateMs = 10'000;                ///< Somebody else may keep the file for hours. The knock then decides.
     static constexpr int KnockMs = 3'000;
     static constexpr int MaxTries = 3;                      ///< After the first.
-    static constexpr int RetryUntilMs = 20'000;             ///< Since the wish. An app that never opens is worse.
+    static constexpr qint64 RetryUntilMs = 20'000;          ///< At the gate, in all. An app that never opens is worse.
     static constexpr int GiveUpMs = 10'000;                 ///< For a page that Edge does not make, once whoever asked for it has gone.
     static constexpr int RestoreMs = 5'000;
     static constexpr int ReadMs = 10'000;
@@ -142,6 +142,7 @@ private:
         const void* browser = nullptr;
         Purpose purpose = Purpose::Page;
         State state = State::InUse;
+        quint64 reading = 0;                                ///< The last one. An answer to an earlier one is too late.
         bool lost = false;
     };
     struct Named
@@ -149,14 +150,17 @@ private:
         quint64 id = 0;
         Wish wish;
     };
-    /** The one page that is on its way. It is for whoever is first in the queue when it is ready. */
+    /**
+     * The one page that is on its way. It is for whoever is first in the queue when it is ready. Only pauses count as waiting:
+     * the clock goes on while the computer sleeps, and Edge does not let go of anything meanwhile.
+     */
     struct Opening
     {
         Stage stage = Stage::Gate;
         quint64 step = 0;                                   ///< An answer to an earlier one is too late.
         const void* browser = nullptr;
-        qint64 since = 0;
-        qint64 gateSince = 0;
+        qint64 waited = 0;
+        qint64 waitedHere = 0;                              ///< Since the last try.
         int tries = 0;
         quint64 askedFor = 0;                               ///< The wish that Edge was asked for a page for, and when.
         qint64 askedAt = 0;
@@ -179,20 +183,20 @@ private:
 
     void serve(const QString& name);
     bool passesGate(const QString& name, Profile& profile, Opening& opening);
-    void created(const QString& name, quint64 step, long result, const std::shared_ptr<KeptPage>& page);
-    void fail(const QString& name, long result);
+    void created(const QString& name, const void* browser, quint64 step, long result, const std::shared_ptr<KeptPage>& page);
+    void fail(const QString& name, quint64 askedFor, long result);
     void knock(const QString& name);
     void knocked(const QString& name, quint64 step, std::optional<bool> found);
     void judged(const QString& name, quint64 step, bool isOpen);
     void mark(const QString& name);
     void restore(const QString& name);
-    void restoreOneByOne(const QString& name, quint64 step, const std::shared_ptr<const SessionCookies>& cookies, std::size_t index);
+    void restoreEach(const QString& name, quint64 step, const std::shared_ptr<const SessionCookies>& cookies);
     void compare(const QString& name, quint64 step, const std::shared_ptr<const SessionCookies>& cookies);
     void ready(const QString& name);
 
     void settle(const QString& name);
     void settleSoon(const QString& name);
-    void haveRead(const QString& name, quint64 id, bool ok, std::u16string_view answer);
+    void haveRead(const QString& name, quint64 reading, bool ok, std::u16string_view answer);
     void write(const QString& name, std::function<void()> done);
 
     const World m_world;

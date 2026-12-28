@@ -400,6 +400,7 @@ private slots:
 #ifndef Q_OS_WIN
         QSKIP("Qt knows the frames of this system");
 #else
+        if (QGuiApplication::platformName() != QLatin1String("windows")) { QSKIP("needs the desktop"); }
         ThickFrames frames;
         test::FakeWebViews views;
         auto view = std::make_unique<Page>(views, Service {});
@@ -435,6 +436,7 @@ private slots:
 #ifndef Q_OS_WIN
         QSKIP("no other system does that");
 #else
+        if (QGuiApplication::platformName() != QLatin1String("windows")) { QSKIP("needs the desktop"); }
         ScreenWatch watch;
         QWidget film(nullptr, Qt::FramelessWindowHint);
         film.setGeometry(QGuiApplication::primaryScreen()->geometry());

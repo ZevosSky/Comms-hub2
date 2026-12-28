@@ -629,6 +629,7 @@ private slots:
     void theDockStepsAsideForAPageInFullScreen();
     void whoAsksForTheDockGetsIt();
     void theDockTakesNoKeyboardByItself();
+    void theDockIsAwayWhileAFilmFillsItsScreen();
     void aNewDockWindowIsPutBackAFewTimes();
     void aCalledWindowComesToThisDesktop();
     void keepsSettingsWithTheirOwnActions();
@@ -2695,6 +2696,37 @@ void TestAppHub::theDockTakesNoKeyboardByItself()
     QVERIFY(bringToFront(&other));
     hub.app->reveal();
     QTRY_VERIFY(page->window()->isActiveWindow());
+}
+
+void TestAppHub::theDockIsAwayWhileAFilmFillsItsScreen()
+{
+    if (QGuiApplication::platformName() != "xcb"_L1) { QSKIP("needs X11"); } // tst_ui_windows does it on Windows.
+    QWidget film;                                           // The stage knows only the windows of the dock. This one is a stranger.
+    film.show();
+    if (!bringToFront(&film)) { QSKIP("needs a window manager"); }
+    ScreenWatch screens;
+    const std::unique_ptr<DockStage> stage = DockStage::create(screens, nullptr);
+    QVERIFY(stage);
+    QWidget page;
+    DockStage::dress(page, true);
+    const QList<DockStage::Piece> pieces { { .window = &page, .spot = { {}, DockCorner::BottomRight }, .size = { 300, 200 }, .inset = {}, .takesKeys = true } };
+    stage->arrange(pieces);
+    QTest::qWait(200);
+    QVERIFY(page.isVisible());                              // A window of common size is nothing to step aside for.
+
+    film.hide();                                            // Shown anew, because windows of this program are not listened to.
+    film.showFullScreen();
+    QTRY_VERIFY(!page.isVisible());
+    stage->arrange(pieces);
+    QVERIFY(!page.isVisible());
+    film.hide();
+    QTRY_VERIFY(page.isVisible());
+
+    film.showFullScreen();
+    QTRY_VERIFY(!page.isVisible());
+    stage->call();
+    QVERIFY(page.isVisible());
+    QTRY_VERIFY(page.isActiveWindow());
 }
 
 void TestAppHub::aNewDockWindowIsPutBackAFewTimes()

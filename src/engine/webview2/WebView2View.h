@@ -55,6 +55,7 @@ public:
     void find(const QString& text, bool forward) override;
     void openDevTools() override;
     void focusPage() override;
+    void leaveFullScreen() override;
     void setBackground(bool background) override;
     void queryGuestState(bool askUnload, int timeoutMs, std::function<void(GuestState)> callback) override;
     QList<qint64> processIds() const override;
@@ -108,7 +109,6 @@ private:
     void enterPage(Qt::FocusReason reason);
     void onGotFocus();
     void onFullScreenChanged();
-    void leaveFullScreen();
     void closeFullScreen();
 
     // Navigation
@@ -157,6 +157,7 @@ private:
     WebViewDelegate& m_delegate;
     QPointer<Host> m_host;            ///< Owned: deleted by us, unless a window that still held it was destroyed first.
     std::unique_ptr<Host> m_fullScreen; ///< Exists only while the page shows an element in full screen.
+    bool m_hostSteppedAside = false;  ///< The app hid the window behind full screen because of it.
 
     std::shared_ptr<Browser> m_browser;
     ComPtr<ICoreWebView2Controller3> m_controller;

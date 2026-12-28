@@ -100,7 +100,7 @@ void Tray::rebuildMenu()
 {
     auto menu = std::make_unique<QMenu>();
     connect(menu->addAction(u"Open full app"_s), &QAction::triggered, this, &Tray::openRequested);
-    const QString dockLabel = m_dockItem == DockItem::Unavailable ? u"Dock mode unavailable on Wayland"_s
+    const QString dockLabel = m_dockItem == DockItem::Unavailable ? u"Dock mode is not available here"_s
         : m_dockItem == DockItem::Enter                           ? u"Enter dock mode"_s
                                                                   : u"Show dock"_s;
     QAction* dock = menu->addAction(dockLabel);

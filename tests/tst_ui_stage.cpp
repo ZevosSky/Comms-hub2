@@ -8,6 +8,7 @@
 
 #include <QSignalSpy>
 #include <QTest>
+#include <QTimer>
 
 using namespace hub;
 using namespace Qt::StringLiterals;
@@ -223,6 +224,37 @@ private slots:
         Sheet elsewhere(&window);
         elsewhere.open();
         QCOMPARE(dock.stage.sheets.size(), 3);
+    }
+
+    void theDesktopsFileChooserIsNotCovered()
+    {
+        // As Qt runs it: a dialog of this program that is never drawn, while another program shows the real one.
+        Dock dock;
+        QWidget inside(dock.page.get());
+        dock.stage.arrange(dock.open());
+        {
+            QDialog ours(dock.page.get());                  // For one window, the way the picture of an app is chosen.
+            ours.setAttribute(Qt::WA_DontShowOnScreen);
+            ours.open();
+            QVERIFY(dock.stage.isBack());
+            QVERIFY(dock.stage.sheets.isEmpty());
+            ours.close();
+            QVERIFY(!dock.stage.isBack());
+        }
+        {
+            QDialog engines(&inside);                       // For all of them, the way the engine asks for a file to send.
+            engines.setAttribute(Qt::WA_DontShowOnScreen);
+            bool wasBack = false;
+            QTimer::singleShot(0, &engines, [&] { wasBack = dock.stage.isBack(); engines.reject(); });
+            engines.exec();
+            QVERIFY(wasBack);
+            QVERIFY(!dock.stage.isBack());
+        }
+        Sheet sheet(dock.page.get());                       // One that this program draws itself lies above the dock anyway.
+        sheet.open();
+        QVERIFY(!dock.stage.isBack());
+        sheet.close();
+        QVERIFY(!dock.stage.isBack());
     }
 
     void aDestroyedWindowIsForgotten()

@@ -23,6 +23,8 @@
 #include "core/Shortcuts.h"
 #include "core/UrlPolicy.h"
 #include "platform/ScreenWatch.h"
+#include "platform/VirtualDesktop.h"
+#include "platform/dock/DockStage.h"
 #include "ui/Format.h"
 #include "ui/ThemeHost.h"
 #include "ui/Words.h"
@@ -191,6 +193,7 @@ HubApp::~HubApp()
     m_manager.reset();
 
     m_dock.reset();
+    m_stage.reset();
     delete m_retired.data();
     m_main.reset();
 
@@ -209,10 +212,7 @@ void HubApp::start()
     m_config->load();
     ThemeHost::instance().apply(m_config->config().settings); // Before the first window, and before the first page asks for it.
     qApp->setProperty("iconsFolder", m_config->iconsFolder()); // Where the widgets find uploaded icons.
-    if (dockMode() && !dockProblem().isEmpty())
-    {
-        m_config->update([](HubConfig& config) { config.settings.windowMode = WindowMode::Full; });
-    }
+    findDockWay();
     followLoginItem();
     // "Start minimized" may come from the old app's settings. The start that copies them is by hand and has news to show.
     const bool minimized = m_config->config().settings.startMinimized && !m_config->importedFromElectron();
@@ -225,9 +225,9 @@ void HubApp::start()
     applyWindowMode(m_startHidden);
     if (m_tray)
     {
-        m_tray->setDockItem(!dockProblem().isEmpty() ? Tray::DockItem::Unavailable
-                            : dockMode()             ? Tray::DockItem::Show
-                                                     : Tray::DockItem::Enter);
+        m_tray->setDockItem(!m_dockWay.problem.isEmpty() ? Tray::DockItem::Unavailable
+                            : dockMode()                 ? Tray::DockItem::Show
+                                                         : Tray::DockItem::Enter);
         // After the window exists: the answer may come at once, and without a tray it decides where a hidden window goes.
         m_tray->start(m_startHidden ? m_options.trayWaitMs : TrayWaitVisibleMs);
     }
@@ -286,14 +286,15 @@ void HubApp::reveal()
 {
     if (m_closing) { return; }
     m_startHidden = false;
+    leaveFullScreen();                                      // It would be in front of what the user has asked for.
     if (dockMode())
     {
         m_dock->setActive(true);
-        m_dock->expand();
-        if (QWidget* window = m_dock->window()) { window->raise(); window->activateWindow(); }
+        m_dock->call();
         return;
     }
     ensureMainWindow();
+    desktops::bringHere(*m_main);
     showMainWindow();
 }
 
@@ -372,22 +373,6 @@ void HubApp::restartEngine()
 
 // ----------------------------------------------------------------------------------------------------------- windows
 
-bool HubApp::dockMode() const
-{
-    return m_config->config().settings.windowMode == WindowMode::Dock;
-}
-
-QString HubApp::dockProblem()
-{
-#ifdef Q_OS_WIN
-    return {};
-#else
-    if (QGuiApplication::platformName() == "xcb"_L1) { return {}; }
-    return u"The dock has to place its own windows on the screen, and Wayland does not let apps do that. "
-           "It works in an X11 session."_s;
-#endif
-}
-
 PageHost* HubApp::host() const
 {
     if (dockMode()) { return m_dock.get(); }
@@ -460,12 +445,14 @@ void HubApp::releaseMainWindow()
 
 void HubApp::applyWindowMode(bool hidden)
 {
+    leaveFullScreen();
     if (dockMode())
     {
         if (m_main) { m_main->showPage(nullptr); }
         if (!m_dock)
         {
-            m_dock.reset(DockUi::create(*this, nullptr));
+            m_dock.reset(DockUi::create(*this, *m_stage, nullptr));
+            connect(m_stage.get(), &DockStage::dialogOpens, this, &HubApp::leaveFullScreen);
             connect(m_dock.get(), &DockUi::expandedChanged, this, [this](bool expanded)
             {
                 if (expanded) { markSeen(m_config->config().settings.activeServiceId); }
@@ -476,10 +463,8 @@ void HubApp::applyWindowMode(bool hidden)
             });
         }
         m_dock->render(snapshot());
-        m_dock->setActive(true);
         presentPage();                                      // See below.
-        if (hidden) { m_dock->collapse(); }
-        else { m_dock->expand(); }
+        m_dock->setActive(true, !hidden);
         releaseMainWindow();
         m_trayGuard.stop();
     }
@@ -489,6 +474,7 @@ void HubApp::applyWindowMode(bool hidden)
         {
             m_dock->showPage(nullptr);
             m_dock->setActive(false);
+            releaseDock();
         }
         ensureMainWindow();
         // Before the window is shown: one that gets its first web view later is taken away and made anew, for all to see.
@@ -528,6 +514,7 @@ void HubApp::presentPage()
         m_searched->find({}, true);
         m_searched.clear();
     }
+    leaveStaleFullScreen();
     if (view && !state.blank)
     {
         m_presented = view;
@@ -626,7 +613,7 @@ void HubApp::onConfigChanged()
     if (m_closing) { return; }
     const HubConfig& config = m_config->config();
     m_attention.removeIf([&](auto it) { return !service(it.key()); });
-    if (m_tray && dockProblem().isEmpty()) { m_tray->setDockItem(dockMode() ? Tray::DockItem::Show : Tray::DockItem::Enter); }
+    if (m_tray && m_dockWay.problem.isEmpty()) { m_tray->setDockItem(dockMode() ? Tray::DockItem::Show : Tray::DockItem::Enter); }
     m_manager->sync(config);
     updateAttention();
     updateMemorySampling();
@@ -698,8 +685,9 @@ HubSnapshot HubApp::snapshot() const
     shot.totalMemoryBytes = m_memoryTotal;
     shot.shellMemoryBytes = m_memoryShell;
     shot.update = m_updates->info();
-    shot.dockUnavailableReason = dockProblem();
-    shot.dockSupported = shot.dockUnavailableReason.isEmpty();
+    shot.dockUnavailableReason = m_dockWay.problem;
+    shot.dockSupported = m_dockWay.problem.isEmpty();
+    shot.dockNote = m_dockWay.note;
     shot.autostartSupported = m_options.standardProfile;
     shot.version = QStringLiteral(COMMSHUB_VERSION);
     shot.engine = m_engine->description();
@@ -775,7 +763,7 @@ void HubApp::runShortcutAction(const Shortcut& shortcut)
     case Shortcut::Action::ZoomOut: setZoom(active, zoom - 0.1); break;
     case Shortcut::Action::ZoomReset: setZoom(active, 1.0); break;
     case Shortcut::Action::Find:
-        if (!hostWindow()) { reveal(); }
+        if (!hostWindow() || !m_films.isEmpty()) { reveal(); }
         if (PageHost* page = host(); page && m_manager->activeView()) { page->openFind(); }
         break;
     case Shortcut::Action::Back: goBack(); break;
@@ -1099,14 +1087,6 @@ void HubApp::changeSettings(const Settings& settings)
     // Later: the click came from a view that the new look takes away.
     if (next.theme != before.theme || next.appearance != before.appearance) { ThemeHost::instance().applyLater(next); }
     scheduleRender();
-}
-
-void HubApp::enterDockMode()
-{
-    if (const QString problem = dockProblem(); !problem.isEmpty()) { showStatus(problem, Tone::Error); return; }
-    m_startHidden = false;
-    m_config->update([](HubConfig& config) { config.settings.windowMode = WindowMode::Dock; });
-    applyWindowMode(false);
 }
 
 void HubApp::enterFullMode()

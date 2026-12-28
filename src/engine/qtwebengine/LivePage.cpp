@@ -149,6 +149,7 @@ QWebEnginePage* GuestPage::createWindow(WebWindowType)
 QStringList GuestPage::chooseFiles(FileSelectionMode mode, const QStringList& oldFiles, const QStringList& acceptedMimeTypes)
 {
     const LivePage::Busy busy(m_live);
+    m_live.leaveFullScreen();                               // The box belongs to the window behind it.
     // The box is made and run in there.
     QTimer::singleShot(0, &m_live.view(), [] { if (QWidget* box = QApplication::activeModalWidget()) { new InputHold(*box); } });
     const QStringList files = QWebEnginePage::chooseFiles(mode, oldFiles, acceptedMimeTypes);
@@ -365,19 +366,26 @@ void LivePage::setFullScreen(bool on, const QUrl& origin)
     if (on)
     {
         m_fullScreen = std::make_unique<FullScreenWindow>(*m_view, *m_container, url::originOf(origin));
-        connect(m_fullScreen.get(), &FullScreenWindow::leaveRequested, this, [this]
-        {
-            m_page->triggerAction(QWebEnginePage::ExitFullScreen);
-            setFullScreen(false);
-        }, Qt::QueuedConnection);
+        connect(m_fullScreen.get(), &FullScreenWindow::leaveRequested, this, &LivePage::leaveFullScreen, Qt::QueuedConnection);
+        if (m_webView) { emit m_webView->fullScreenChanged(true); }
     }
     else
     {
         m_container->layout()->addWidget(m_view.get());
         m_view->show();
+        m_fullScreen->disconnect(this);
+        // While that window is still there, so that the keyboard goes from it to the page's host and not to another program.
+        if (m_webView) { emit m_webView->fullScreenChanged(false); }
         m_fullScreen.reset();
     }
     m_view->setFocus(Qt::OtherFocusReason);
+}
+
+void LivePage::leaveFullScreen()
+{
+    if (!isFullScreen()) { return; }
+    m_page->triggerAction(QWebEnginePage::ExitFullScreen);
+    setFullScreen(false);
 }
 
 void LivePage::openDevTools()

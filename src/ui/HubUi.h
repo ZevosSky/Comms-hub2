@@ -44,6 +44,7 @@ struct HubSnapshot
     UpdateInfo update;
     bool dockSupported = false;
     QString dockUnavailableReason;
+    QString dockNote;              ///< What the user should know about the dock on this desktop. Mostly empty.
     bool autostartSupported = true;
     QString version;
     QString engine;

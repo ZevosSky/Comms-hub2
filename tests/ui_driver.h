@@ -7,6 +7,7 @@
  */
 #pragma once
 
+#include "FakeDockStage.h"
 #include "engine/WebView.h"
 #include "ui/ThemeHost.h"
 #include "ui/Motion.h"
@@ -187,16 +188,18 @@ struct Shell
     ~Shell() { app.hosts.clear(); }
 };
 
-/** The dock in front of a fake application. */
+/** The dock in front of a fake application, on a desktop that does what it is told. */
 struct Dock
 {
     Application app;
+    ScreenWatch screens;
+    FakeDockStage stage { screens };
     std::unique_ptr<DockUi> dock;
 
     explicit Dock(const HubSnapshot& snapshot = preview::sample())
     {
         app.snapshot = snapshot;
-        dock.reset(DockUi::create(app, nullptr));
+        dock.reset(DockUi::create(app, stage, nullptr));
         app.hosts = { dock.get() };
         app.draw();
     }
@@ -206,6 +209,9 @@ struct Dock
 inline const QString Handle = QStringLiteral("Comms Hub Dock Trigger");
 inline const QString Strip = QStringLiteral("Comms Hub Dock");
 inline const QString Bubble = QStringLiteral("Comms Hub");
+
+/** What one sees of the bubble. Its window reaches below the strip, where a shape cuts it off. */
+inline QRect seen(const QWidget* bubble) { return bubble->mask().boundingRect().translated(bubble->pos()); }
 
 inline void shoot(QWidget* widget, const QString& name)
 {

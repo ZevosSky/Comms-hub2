@@ -595,6 +595,37 @@ private slots:
         QCOMPARE(configFromJson(QJsonDocument::fromJson(readAll(path)).object()), store.config());
     }
 
+    /** Asked before the program has windows, and before the file has been looked over. */
+    void theSavedModeIsReadWithoutTouchingAnything()
+    {
+        QTemporaryDir folder;
+        const QString path = folder.filePath(u"hub-config.json"_s);
+        QCOMPARE(savedWindowMode(folder.path()), WindowMode::Full);
+        QCOMPARE(savedWindowMode(folder.filePath(u"gone"_s)), WindowMode::Full);
+        QVERIFY(QDir(folder.path()).isEmpty());
+        const auto mode = [&](const QByteArray& stored)
+        {
+            if (!writeAll(path, stored)) { qFatal("cannot write"); }
+            const WindowMode found = savedWindowMode(folder.path());
+            QTEST_ASSERT(readAll(path) == stored && QDir(folder.path()).entryList(QDir::Files | QDir::Hidden).size() == 1);
+            return found;
+        };
+        QCOMPARE(mode("\xEF\xBB\xBF{\"version\":1,\"settings\":{\"windowMode\":\"dock\"}}"), WindowMode::Dock);
+        QCOMPARE(mode("{\"settings\":{\"windowMode\":\"full\"}}"), WindowMode::Full);
+        for (const QByteArray& bad : { QByteArray(), QByteArray("{\"settings\":{\"windowMode\":\"dock\"}"), QByteArray("[\"dock\"]"),
+                                       QByteArray("{\"settings\":\"dock\"}"), QByteArray("{\"settings\":{\"windowMode\":[\"dock\"]}}"),
+                                       QByteArray("{\"settings\":{\"windowMode\":\"dock\"},\"services\":7}") })
+        {
+            QCOMPARE(mode(bad), WindowMode::Full);          // The same files the program would set aside.
+        }
+        QCOMPARE(mode("{\"settings\":{\"windowMode\":\"dock\"}}" + QByteArray(5 * 1024 * 1024, ' ')), WindowMode::Full);
+        ConfigStore store(folder.path(), QString());
+        store.load();
+        store.update([](HubConfig& config) { config.settings.windowMode = WindowMode::Dock; });
+        QVERIFY(store.flush());
+        QCOMPARE(savedWindowMode(folder.path()), WindowMode::Dock);
+    }
+
     void aGoodFileIsNotRewritten()
     {
         QTemporaryDir folder;

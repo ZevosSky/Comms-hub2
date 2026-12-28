@@ -113,6 +113,7 @@ void HubApp::onViewCreated(const QString& id, WebView* view)
         updateAttention();
     });
     connect(view, &WebView::zoomChanged, this, [this, id](double factor) { setZoom(id, factor); });
+    followFullScreen(*view);
     connect(view, &WebView::urlChanged, this, &HubApp::scheduleRender);
     connect(view, &WebView::navigationCommitted, this, [this, id]() { m_refused.remove(id); });
     connect(view, &WebView::findResult, this, [this, view](int active, int total)
@@ -230,6 +231,7 @@ void HubApp::addPopup(const Service& owner, NewWindowRequest& request, bool clic
         if (Popup* popup = popupFor(*page); popup && !isBlank(url)) { popup->stage = Popup::Stage::Settled; }
     });
     connect(page, &WebView::rendererGone, this, [this, page]() { closePopupSoon(*page); });
+    followFullScreen(*page);
 
     request.accept(page);
     m_manager->popupOpened(id);
@@ -447,6 +449,7 @@ QString HubApp::downloadPath(WebView& source, const QString& suggestedName)
     m_manager->popupOpened(id);
     // No box for an app that is not on screen: it would lie over another app and look like that app's.
     const bool ask = m_config->config().settings.askWhereToSave && isOnScreen(source);
+    if (ask) { leaveFullScreen(); }                         // The box belongs to the window behind it.
     const QString path = m_downloads->choosePath(&source, { id, service(id)->name }, suggestedName, ask, hostWindow());
     if (!self) { return {}; }
     if (path.isEmpty() || !page)

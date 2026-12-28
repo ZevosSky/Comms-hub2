@@ -116,7 +116,9 @@ private slots:
         MainWindow* window = shell.window.get();
         FakePage page;
         Application dockApp;
-        std::unique_ptr<DockUi> dock(DockUi::create(dockApp, nullptr));
+        ScreenWatch screens;
+        FakeDockStage stage(screens);
+        std::unique_ptr<DockUi> dock(DockUi::create(dockApp, stage, nullptr));
         const auto round = [&]
         {
             window->toggleSidebar();

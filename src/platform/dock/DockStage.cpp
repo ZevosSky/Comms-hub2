@@ -8,13 +8,18 @@
 #include "core/Geometry.h"
 #include "platform/dock/Stages.h"
 
+#include <QApplication>
 #include <QChildEvent>
 #include <QEvent>
-#include <QGuiApplication>
 #include <QInputEvent>
 #include <QWindow>
 
+#ifndef Q_OS_WIN
+#include "platform/dock/WaylandOffers.h"
+#endif
+
 #include <algorithm>
+#include <optional>
 #include <utility>
 
 using namespace Qt::StringLiterals;
@@ -22,9 +27,25 @@ using namespace Qt::StringLiterals;
 namespace hub
 {
 
+namespace
+{
+
+/** The desktop's own file chooser: for Qt a dialog of this program that is not to be drawn, because another program does it. */
+bool isElsewhere(const QWidget* window)
+{
+    return window && window->isWindow() && window->testAttribute(Qt::WA_DontShowOnScreen);
+}
+
+} // namespace
+
 QByteArray DockStage::platformForDock()
 {
-    return {};                                              // No desktop needs another platform until there is a way through X11.
+#ifndef Q_OS_WIN
+    if (qEnvironmentVariableIsSet("QT_QPA_PLATFORM")) { return {}; } // The user has decided.
+    const std::optional<QList<QByteArray>> offers = waylandOffers();
+    if (offers && !offers->contains("zwlr_layer_shell_v1") && hasXServer()) { return "xcb"_ba; }
+#endif
+    return {};
 }
 
 std::unique_ptr<DockStage> DockStage::create(ScreenWatch& screens, QString* problem)
@@ -173,11 +194,21 @@ bool DockStage::eventFilter(QObject* watched, QEvent* event)
     {
         auto* const window = qobject_cast<QWidget*>(watched);
         if (!window || event->spontaneous() || window->windowType() != Qt::Dialog) { break; }
+        emit dialogOpens();
+        if (isElsewhere(window)) { standBack(true); break; }
         // A sheet goes to its place while it handles this event.
         if (auto* sheet = qobject_cast<Sheet*>(window)) { connect(sheet, &Sheet::arriving, this, [this, sheet] { openSheet(*sheet); }, Qt::SingleShotConnection); }
         else { openSheet(*window); }
         break;
     }
+    case QEvent::Hide:
+        if (isElsewhere(qobject_cast<QWidget*>(watched))) { standBack(false); }
+        break;
+    // One that belongs to the page and not to a window is seen only by what it does to all windows.
+    case QEvent::WindowBlocked:
+        if (isElsewhere(QApplication::activeModalWidget())) { standBack(true); }
+        break;
+    case QEvent::WindowUnblocked: standBack(false); break;
     default: break;
     }
     return QObject::eventFilter(watched, event);

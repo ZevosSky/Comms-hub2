@@ -20,6 +20,7 @@ class QIcon;
 namespace hub
 {
 
+class DockStage;
 class WebView;
 
 /** What stands where a page would be. */
@@ -78,18 +79,23 @@ protected:
     using QWidget::QWidget;
 };
 
-/** Collapsed handle, dock strip and bubble, as one unit. Only where the platform lets an app place its windows. */
+/**
+ * Collapsed handle, dock strip and bubble, as one unit. Where they stand is the stage's: it hides them while another program's
+ * full-screen window is what one sees there. None of this takes the keyboard except call(); a click into the page does.
+ */
 class DockUi : public QObject, public PageHost
 {
     Q_OBJECT
 
 public:
-    static DockUi* create(HubActions& actions, QObject* parent);
-    virtual void setActive(bool active) = 0;  ///< Shows the dock, or hides and frees all of its windows.
+    static DockUi* create(HubActions& actions, DockStage& stage, QObject* parent); ///< The stage outlives it.
+    virtual void setActive(bool active, bool open = true) = 0; ///< Shows the dock, open or folded, or hides and frees all of its windows.
     virtual void expand() = 0;
     virtual void collapse() = 0;
+    virtual void call() = 0;                  ///< The user asks for the dock itself: open, above everything, and with the keyboard.
+    virtual void setAway(bool away) = 0;      ///< While a page of the hub is in full screen. Open or folded stays what it was.
     virtual bool isExpanded() const = 0;
-    virtual QWidget* window() const = 0;      ///< Parent for dialogs. May be null.
+    virtual QWidget* window() const = 0;      ///< Parent for dialogs. Null while nobody can see it.
 
 signals:
     void expandedChanged(bool expanded);

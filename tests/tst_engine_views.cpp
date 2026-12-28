@@ -41,6 +41,7 @@
 #include <QTimer>
 #include <QVBoxLayout>
 #if __has_include(<QWebEngineView>)
+#include "engine/qtwebengine/FullScreenWindow.h"
 #include "engine/qtwebengine/ProfileHost.h"
 
 #include <QWebEnginePage>
@@ -2083,6 +2084,33 @@ private slots:
         box.reject();
         QTRY_VERIFY(view->widget()->isVisible());
         for (const QWidget* window : QApplication::topLevelWidgets()) { QVERIFY(!window->isVisible() || !window->isFullScreen()); }
+    }
+
+    void theDesktopMayLeaveFullScreenButNotWhileItStarts()
+    {
+#if __has_include(<QWebEngineView>)
+        QWidget window;
+        window.show();
+        QVERIFY(QTest::qWaitForWindowActive(&window));
+        const auto start = [&] { return std::make_unique<FullScreenWindow>(*new QWidget, window, u"https://example.com"_s); };
+        std::unique_ptr<FullScreenWindow> film = start();
+        std::optional<QSignalSpy> leave(std::in_place, film.get(), &FullScreenWindow::leaveRequested);
+        film->setWindowState(Qt::WindowNoState);            // MATE's window manager says so of a window it has just met.
+        film->setWindowState(Qt::WindowFullScreen);
+        QTRY_VERIFY(film->isActiveWindow());
+        QTest::qWait(700);
+        QCOMPARE(leave->count(), 0);
+        film->setWindowState(Qt::WindowNoState);
+        QCOMPARE(leave->count(), 1);
+
+        film = start();
+        leave.emplace(film.get(), &FullScreenWindow::leaveRequested);
+        film->setWindowState(Qt::WindowNoState);
+        QCOMPARE(leave->count(), 0);
+        QTRY_VERIFY(leave->count() > 0);
+#else
+        QSKIP("This engine shows full screen in the window it has.");
+#endif
     }
 
     void fullScreenNamesTheFrame()

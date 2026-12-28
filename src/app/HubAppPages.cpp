@@ -13,6 +13,7 @@
 #include "app/Notifier.h"
 #include "app/PermissionBroker.h"
 #include "core/Badges.h"
+#include "core/Catalog.h"
 #include "core/ConfigStore.h"
 #include "core/Geometry.h"
 #include "core/Shortcuts.h"
@@ -105,11 +106,15 @@ bool HubApp::isDownloading(const QString& serviceId) const
 void HubApp::onViewCreated(const QString& id, WebView* view)
 {
     // Slots of a view end with it: `view` is the sender and this object the context.
-    connect(view, &WebView::titleChanged, this, [this, id](const QString& title)
+    connect(view, &WebView::titleChanged, this, [this, id, view](const QString& title)
     {
         const Service* owner = service(id);
+        if (!owner) { return; }
+        // A provider's rule reads that provider's titles only: not those of a company's sign-in page on the way there.
+        const catalog::App* const app = owner->builtIn ? nullptr : catalog::forAddress(owner->url);
+        const bool elsewhere = app && !catalog::isHome(view->url(), *app);
         // A sign-in page counts nothing.
-        const std::optional<int> count = owner && !m_manager->state(id).signedOut ? badges::parseTitle(title, *owner) : std::nullopt;
+        const std::optional<int> count = !elsewhere && !m_manager->state(id).signedOut ? badges::parseTitle(title, *owner) : std::nullopt;
         // No count in this title (a thread, a flashing "X messaged you"): keep the last one.
         if (!count || m_attention.value(id).unreadInTitle == *count) { return; }
         m_attention[id].unreadInTitle = *count;

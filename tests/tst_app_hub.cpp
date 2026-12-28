@@ -779,6 +779,7 @@ private slots:
     void aHiddenAppTakesItsAlertsAlong();
     void countsUnreadInTitles();
     void signingOutClearsTheUnreadNumber();
+    void aProvidersTitlesAreReadAtHomeOnly();
     void showsWhereThePageReallyIs();
     void downloadsKeepAnAppAwake();
     void saysWhyADownloadFailed_data();
@@ -3115,6 +3116,39 @@ void TestAppHub::signingOutClearsTheUnreadNumber()
     page->reportCommit(OneHome);
     page->reportTitle(u"Inbox (4)"_s);
     QCOMPARE(hub.badge(u"one"_s), 4);
+}
+
+void TestAppHub::aProvidersTitlesAreReadAtHomeOnly()
+{
+    const QUrl home(u"https://mail.yahoo.com/"_s);
+    const QString three = u"(3 unread) - name@example.com - Yahoo Mail"_s;
+    const QString nine = u"(9 unread) - name@example.com - Yahoo Mail"_s;
+    Fixture hub([&](HubConfig& config) { for (Service& one : config.services) { if (one.id == u"one"_s) { one.url = home; } } });
+    Page* page = hub.page(u"one"_s);
+    page->reportCommit(QUrl(u"https://login.yahoo.com/config/login"_s));
+    page->reportTitle(nine);
+    QCOMPARE(hub.badge(u"one"_s), 0);
+    page->reportCommit(home);
+    page->reportTitle(three);
+    QCOMPARE(hub.badge(u"one"_s), 3);
+    // Pages on the way: another part of the company, a company's own sign-in, a copy.
+    for (const QString& address : { u"https://login.yahoo.com/account/security"_s, u"https://login.company.example/"_s, u"https://mail.yahoo.com.evil.example/"_s })
+    {
+        page->reportCommit(QUrl(address));
+        page->reportTitle(nine);
+        QCOMPARE(hub.badge(u"one"_s), 3);
+        page->reportCommit(home);
+        page->reportTitle(three);
+    }
+    page->reportTitle(u"name@example.com - Yahoo Mail"_s);
+    QCOMPARE(hub.badge(u"one"_s), 0);
+
+    // An app nobody knows about may live anywhere, so its titles are read there, as ever.
+    hub.app->selectService(u"two"_s);
+    QTRY_VERIFY(hub.page(u"two"_s));
+    hub.page(u"two"_s)->reportCommit(QUrl(u"https://chat.other.example/"_s));
+    hub.page(u"two"_s)->reportTitle(u"(4) Chat"_s);
+    QCOMPARE(hub.badge(u"two"_s), 4);
 }
 
 void TestAppHub::countsUnreadInTitles()

@@ -4,6 +4,8 @@
  */
 #include "core/Badges.h"
 
+#include "core/Catalog.h"
+
 #include <QRegularExpression>
 
 #include <algorithm>
@@ -106,7 +108,67 @@ std::optional<int> parseGeneric(const QString& title)
     return counted.hasMatch() ? std::optional<int>(toCount(counted.capturedView(1))) : zeroUnlessTransient(title);
 }
 
-/** Decided by address, so a second Gmail account added as a custom app is read like the first. */
+/** Yahoo's and AOL's own word for it, in the languages of their sites. "(295 messages)" may be all there are. */
+bool saysUnread(const QString& words)
+{
+    static constexpr QStringView stems[] {
+        u"unread", u"no leíd", u"ungelesen", u"non lu", u"non lett", u"não lid", u"ongelezen", u"oläst", u"ulæst", u"ulest", u"lukemat",
+        u"nieprzeczytan", u"nepřečten", u"непрочитан", u"未読", u"未读", u"未讀",
+    };
+    return std::ranges::any_of(stems, [&](QStringView stem) { return words.contains(stem, Qt::CaseInsensitive); });
+}
+
+/**
+ * "(16 unread) - name@example.com - Yahoo Mail". Any other title of the app itself, such as an open message, counts as
+ * nothing unread: if the format ever changes, no number is better than the last one for ever.
+ */
+std::optional<int> parseUnread(const QString& title, const QString& app)
+{
+    static const QRegularExpression counted = pattern(uR"(^\(([0-9][0-9.,\s]*)\s([^()]{1,40})\) - \S+@\S+$)"_s);
+    const QString ending = u" - "_s + app;
+    if (title.compare(app, Qt::CaseInsensitive) == 0) { return 0; }
+    if (!title.endsWith(ending, Qt::CaseInsensitive)) { return std::nullopt; }
+    const QRegularExpressionMatch match = counted.match(title.chopped(ending.size()));
+    return match.hasMatch() && saysUnread(match.captured(2)) ? toCount(match.capturedView(1)) : 0;
+}
+
+/** "(3) Inbox" and "Inbox". Another folder's number is not what the rail shows. */
+std::optional<int> parseCountedInbox(const QString& folder)
+{
+    static const QRegularExpression counted = pattern(uR"(^(?:\(([0-9][0-9.,\s]*)\)\s*)?(.+)$)"_s);
+    const QRegularExpressionMatch match = counted.match(folder);
+    return match.hasMatch() && isInboxLabel(match.captured(2)) ? std::optional<int>(toCount(match.capturedView(1))) : std::nullopt;
+}
+
+/** "(3) Inbox | name@example.com | Proton Mail". */
+std::optional<int> parseInboxBar(const QString& title, const QString& app)
+{
+    const QStringList parts = title.split(u" | "_s);
+    if (parts.size() > 3 || parts.last().trimmed().compare(app, Qt::CaseInsensitive) != 0) { return std::nullopt; }
+    return parts.size() == 1 ? std::optional<int>(0) : parseCountedInbox(parts.first().trimmed());
+}
+
+/** "(3) Inbox – Fastmail", with any dash or bar, or nothing behind the folder. */
+std::optional<int> parseInboxFirst(const QString& title)
+{
+    static const QRegularExpression first = pattern(uR"(^([^|–—]+?)(?:\s+[|–—-]\s+.*)?$)"_s);
+    const QRegularExpressionMatch match = first.match(title);
+    return match.hasMatch() ? parseCountedInbox(match.captured(1)) : std::nullopt;
+}
+
+/** Marks for the direction of writing can stand anywhere and mean nothing here. */
+QString withoutMarks(QString text)
+{
+    text.removeIf([](QChar c)
+    {
+        const char16_t u = c.unicode();
+        return u == 0x061C || u == 0x200E || u == 0x200F || (u >= 0x202A && u <= 0x202E) || (u >= 0x2066 && u <= 0x2069);
+    });
+    return text.trimmed();
+}
+
+/** Decided by address, so a second Gmail account added as a custom app is read like the first. For apps whose row in the
+ *  catalog leaves it open, and addresses without a row. */
 Format formatFor(const Service& service)
 {
     const QString host = service.url.host().toLower();
@@ -127,6 +189,16 @@ std::optional<int> parseTitle(const QString& title, const Service& service)
 {
     const QString text = title.left(MaxTitle).trimmed();
     if (text.isEmpty() || !service.badgeFromTitle) { return std::nullopt; }
+    const catalog::App* const app = catalog::forAddress(service.url);
+    switch (app ? app->title : catalog::Title::AsBefore)
+    {
+    case catalog::Title::Gmail: return parseGmail(text);
+    case catalog::Title::Unread: return parseUnread(withoutMarks(text), app->name);
+    case catalog::Title::InboxBar: return parseInboxBar(withoutMarks(text), app->name);
+    case catalog::Title::InboxFirst: return parseInboxFirst(withoutMarks(text));
+    case catalog::Title::None: return std::nullopt;
+    case catalog::Title::AsBefore: break;
+    }
     switch (formatFor(service))
     {
     case Format::Gmail: return parseGmail(text);

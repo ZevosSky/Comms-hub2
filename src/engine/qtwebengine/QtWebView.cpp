@@ -7,13 +7,13 @@
 #include "boxes/Box.h"
 #include "boxes/SecurityKeyBox.h"
 #include "core/UrlPolicy.h"
+#include "engine/common/SignInDialog.h"
 #include "engine/qtwebengine/GuestQuery.h"
 #include "engine/qtwebengine/LivePage.h"
 #include "engine/qtwebengine/PrintJob.h"
 #include "engine/qtwebengine/ProfileHost.h"
 #include "engine/qtwebengine/ScreenPicker.h"
 #include "engine/qtwebengine/SecurityKeyRequest.h"
-#include "engine/qtwebengine/SignInDialog.h"
 #include "platform/UserHere.h"
 
 #include <QAction>
@@ -291,7 +291,8 @@ void QtWebView::connectPage()
     {
         if (!request.isMainFrame()) { return; }
         const QPointer<QtWebView> self(this);
-        if (url::isWeb(request.url())) { offerNotifications(request.url()); }
+        if (url::isWeb(request.url())) { emit navigating(request.url()); }
+        if (self && url::isWeb(request.url())) { offerNotifications(request.url()); }
         if (self) { commitAfterRefusal(); }
     });
 

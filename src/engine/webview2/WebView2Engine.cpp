@@ -33,7 +33,7 @@ namespace webview2
 namespace
 {
 
-/** Starting the browser process on a cold, busy PC takes seconds, not this long. */
+/** Starting the browser process on a cold, busy PC takes seconds, not this long. Longer than Runtime::folderPatienceMs(). */
 constexpr int EnvironmentTimeoutMs = 30000;
 constexpr qint64 MaxUnfinishedBytes = 64 * 1024;
 constexpr int EmptyingTimeoutMs = 10000;
@@ -192,6 +192,11 @@ void Engine::prepareProcess(int& argc, char** argv)
     QCoreApplication::setAttribute(Qt::AA_DontCreateNativeWidgetSiblings);
 }
 
+QString Engine::installed()
+{
+    return {}; // Which one it is, Edge says only once it runs.
+}
+
 std::unique_ptr<Engine> Engine::create(const EngineOptions& options, QString* error)
 {
     using namespace webview2;
@@ -211,8 +216,8 @@ std::unique_ptr<Engine> Engine::create(const EngineOptions& options, QString* er
             QDir::toNativeSeparators(options.profileRoot)));
     }
 
-    auto runtime = std::make_shared<Runtime>(*loader, options.profileRoot, options.store);
-    if (FAILED(runtime->apartmentResult()) || !runtime->parkingWindow()) { return refuse(describeError(E_UNEXPECTED)); }
+    auto runtime = std::make_shared<Runtime>(*loader, options.profileRoot, options.store, options.isGuest ? Guest::Yes : Guest::No);
+    if (FAILED(runtime->apartmentResult()) || !runtime->parkingWindow()) { return refuse(describeError(E_HANDLE)); }
 
     // Asked first, because creating the environment reports a missing runtime only with a bare error code.
     LPWSTR installed = nullptr;

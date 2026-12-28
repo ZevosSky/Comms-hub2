@@ -1,0 +1,89 @@
+name: Release
+
+# For version tags only, such as v2.0.1. Builds and tests everything as build.yml does, and leaves a draft of a release: the owner
+# looks at it and publishes it. Nothing here can change the code or a release that is out.
+# What a user can check, see README.md: SHA256SUMS, and an attestation by GitHub that this workflow has made each file from the
+# commit of the tag. Files that somebody puts into the release by hand have none.
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+
+permissions:
+  contents: read
+
+jobs:
+  tag:
+    name: The tag fits the version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          version=$(sed -n 's/^project(CommsHub VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then echo "::error::The tag is $GITHUB_REF_NAME, and CMakeLists.txt says $version"; exit 1; fi
+          # What Windows shows as the version of the program.
+          if ! grep -qF "\"ProductVersion\", \"$version\"" packaging/windows/comms-hub.rc; then echo "::error::comms-hub.rc has another version"; exit 1; fi
+
+  build:
+    needs: tag
+    uses: ./.github/workflows/build.yml
+    with:
+      release: true
+
+  # The only job that may write, so nothing that was built runs in it.
+  draft:
+    name: Checksums, attestation and draft
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write # For the draft.
+      id-token: write # Says to the one who signs which workflow this is.
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: comms-hub-native-linux
+          path: files
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: comms-hub-native-windows
+          path: files
+      - name: Checksums
+        working-directory: files
+        run: |
+          ls -l
+          for kind in .deb .rpm .tar.gz .zip Setup.exe; do ls -- *"$kind" > /dev/null; done
+          sha256sum -- * > ../SHA256SUMS
+          mv ../SHA256SUMS .
+          cat SHA256SUMS
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: files/SHA256SUMS
+      - name: Draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            echo "::error::There is a release for $GITHUB_REF_NAME already. If it is a draft, delete it and run this job again."
+            exit 1
+          fi
+          cat > notes.md <<END
+          | System | File |
+          | --- | --- |
+          | Windows 10 and 11 | \`Comms-Hub-Native-Setup.exe\`, or the \`.zip\` without an installation |
+          | Debian, Ubuntu | the \`.deb\` |
+          | Fedora, openSUSE | the \`.rpm\` |
+          | Other Linux | the \`.tar.gz\` |
+
+          To check a file:
+
+          \`\`\`
+          sha256sum --check --ignore-missing SHA256SUMS
+          gh attestation verify <file> --repo $GITHUB_REPOSITORY --signer-workflow $GITHUB_REPOSITORY/.github/workflows/release.yml
+          \`\`\`
+          END
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "Comms Hub ${GITHUB_REF_NAME#v}" --notes-file notes.md files/*

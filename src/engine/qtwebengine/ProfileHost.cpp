@@ -24,6 +24,8 @@
 #include <QWebEngineScriptCollection>
 #include <QWebEngineSettings>
 #include <QtWebEngineCoreVersion>
+#include <algorithm>
+#include <limits>
 #if QTWEBENGINECORE_VERSION >= QT_VERSION_CHECK(6, 9, 0)
 #include <QWebEngineProfileBuilder>
 #endif
@@ -40,6 +42,7 @@ constexpr int HttpCacheBytes = 64 * 1024 * 1024; // Per profile, and there is on
 constexpr int MaxOpenNotices = 32;
 constexpr int MaxLanguages = 5;
 constexpr int DownloadAttempts = 12; // Within the patience.
+constexpr int DownloadWaitMs = 15000; // For this long after a click any number of files may come.
 constexpr int SignedInMs = 5000;
 
 std::unique_ptr<QWebEngineProfile> createProfile(const QString& name, const QString& folder)
@@ -325,7 +328,19 @@ void ProfileHost::startDownload(QWebEngineDownloadRequest* download)
     // The delegate may show a dialog. Meanwhile the page can close; Busy keeps it, and so this profile, until the end.
     const LivePage::Busy busy(*page);
     const QPointer<QWebEngineDownloadRequest> guard(download);
-    const QString path = page->delegate()->downloadPath(*page->webView(), url::safeFileName(download->suggestedFileName()));
+    const QString name = url::safeFileName(download->suggestedFileName());
+    // Each file after a click, and each click since the last file: some servers need minutes to pack one. A window that was
+    // opened for the download has seen no click itself, so any page of the app counts.
+    const qint64 since = m_lastDownload.isValid() ? m_lastDownload.elapsed() : 0;
+    const int reach = static_cast<int>(std::clamp<qint64>(since, DownloadWaitMs, std::numeric_limits<int>::max()));
+    m_lastDownload.start();
+    const bool isUnasked = std::ranges::none_of(m_pages, [reach](LivePage* one) { return one->view().wasUsedWithin(reach); });
+    const DownloadOrigin from { download->url(), isUnasked,
+        [self = QPointer<ProfileHost>(this), asker = QPointer<LivePage>(page), url = download->url(), name]
+        {
+            if (LivePage* const one = asker || !self ? asker.data() : self->m_pages.value(0)) { one->page().download(url, name); }
+        } };
+    const QString path = page->delegate()->downloadPath(*page->webView(), name, from);
     if (!guard) { return; }
     if (path.isEmpty() || !page->webView())
     {

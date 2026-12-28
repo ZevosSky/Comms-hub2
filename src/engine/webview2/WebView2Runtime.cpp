@@ -32,9 +32,17 @@ constexpr auto OldestRuntime = L"110.0.1587.40";
 /**
  * The complete list of switches the browser process gets from us. Chat apps ring for a call without a click, which
  * Edge's autoplay rule would silence. The cache limit is per profile (64 MB); without it Edge takes a share of the disk.
+ * The list of servers that may have the account of Windows for the asking (NTLM, Negotiate) has one name on it, which nobody can
+ * have. Without a list that is every server that Windows counts to the company's network, and a stranger on the same Wi-Fi may be
+ * one. Such a server now has to ask, see View::onPasswordRequest().
+ * LocalNetworkAccess...: a page from the internet, or a frame or worker in one, has to ask before it talks to a server on this
+ * computer or in the home network. Edge has that check, but it is off. The part behind the colon makes it more than a warning.
  * Nothing here may touch the sandbox, site isolation, SmartScreen or debugging.
  */
-constexpr auto BrowserArguments = L"--autoplay-policy=no-user-gesture-required --disk-cache-size=67108864";
+constexpr auto BrowserArguments =
+    L"--autoplay-policy=no-user-gesture-required --disk-cache-size=67108864 --auth-server-allowlist=comms-hub.invalid"
+    L" --enable-features=LocalNetworkAccessChecks:LocalNetworkAccessChecksWarn/false,LocalNetworkAccessChecksWebSockets,"
+    L"LocalNetworkAccessForNavigations,LocalNetworkAccessForSubframeNavigations,LocalNetworkAccessForWorkers";
 
 /** After this long without an answer the environment may be asked for again. */
 constexpr qint64 EnvironmentAnswerMs = 30000;
@@ -58,12 +66,28 @@ HRESULT copyText(const wchar_t* text, LPWSTR* out)
     return S_OK;
 }
 
-/** Fixed, read-only options: nothing in this process can add a switch to them. Newer option interfaces are absent on
- *  purpose, so their documented defaults apply (tracking prevention on, extensions off). */
-class EnvironmentOptions final : public ComObject<ICoreWebView2EnvironmentOptions>
+#if defined(__GNUC__) // As in ComSupport.h.
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wnon-virtual-dtor"
+#endif
+
+/** Fixed, read-only options: nothing in this process can add a switch to them. The other option interfaces are absent on
+ *  purpose, so their documented defaults apply (tracking prevention on, extensions off). A runtime that is older than the second
+ *  one here never asks for it, and shares the folder as before. */
+class EnvironmentOptions final : public ComObject<ICoreWebView2EnvironmentOptions>, public ICoreWebView2EnvironmentOptions2
 {
 public:
-    EnvironmentOptions() = default;
+    explicit EnvironmentOptions(bool isExclusive) : m_isExclusive(isExclusive) {}
+
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** object) override
+    {
+        if (!object || !IsEqualIID(iid, iidOf<ICoreWebView2EnvironmentOptions2>())) { return ComObject::QueryInterface(iid, object); }
+        *object = static_cast<ICoreWebView2EnvironmentOptions2*>(this);
+        AddRef();
+        return S_OK;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return ComObject::AddRef(); }
+    ULONG STDMETHODCALLTYPE Release() override { return ComObject::Release(); }
 
     HRESULT STDMETHODCALLTYPE get_AdditionalBrowserArguments(LPWSTR* value) override
     {
@@ -88,9 +112,23 @@ public:
     }
     HRESULT STDMETHODCALLTYPE put_AllowSingleSignOnUsingOSPrimaryAccount(BOOL) override { return E_NOTIMPL; }
 
+    HRESULT STDMETHODCALLTYPE get_ExclusiveUserDataFolderAccess(BOOL* value) override
+    {
+        if (!value) { return E_POINTER; }
+        *value = m_isExclusive ? TRUE : FALSE;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE put_ExclusiveUserDataFolderAccess(BOOL) override { return E_NOTIMPL; }
+
 private:
     ~EnvironmentOptions() override = default;
+
+    const bool m_isExclusive;
 };
+
+#if defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif
 
 /** Since the start of Windows, without standby. */
 qint64 awakeMs()
@@ -158,9 +196,10 @@ QString describeError(HRESULT result)
     {
         return u"This app's old sign-in data is still being deleted. Quit Comms Hub and start it again."_s;
     }
-    if (result == HRESULT_FROM_WIN32(ERROR_INVALID_STATE))
+    if (isFolderTaken(result))
     {
-        return u"Another copy of Comms Hub is still using the browser data. Close it, then try again."_s;
+        return u"The browser data is in use: another program has it open, or the Edge of the last Comms Hub has not ended yet. "
+               "Try again in a minute. If that does not help, restart the PC (error 0x%1)."_s.arg(static_cast<quint32>(result), 8, 16, u'0');
     }
     if (result == HRESULT_FROM_WIN32(ERROR_PRODUCT_UNINSTALLED) || result == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND))
     {
@@ -177,8 +216,14 @@ QString describeError(HRESULT result)
         static_cast<quint32>(result), 8, 16, u'0');
 }
 
-Runtime::Runtime(LoaderApi loader, QString userDataFolder, ProfileStore* store)
-    : m_loader(loader), m_userDataFolder(QDir::toNativeSeparators(std::move(userDataFolder))), m_store(store)
+bool isFolderTaken(HRESULT result)
+{
+    // The first is what a browser says that has the folder for itself, the second one that was started with other switches.
+    return result == E_UNEXPECTED || result == HRESULT_FROM_WIN32(ERROR_INVALID_STATE);
+}
+
+Runtime::Runtime(LoaderApi loader, QString userDataFolder, ProfileStore* store, Guest guest)
+    : m_loader(loader), m_userDataFolder(QDir::toNativeSeparators(std::move(userDataFolder))), m_store(store), m_guest(guest)
 {
     // A real top-level window, not a message-only one: Edge cannot move a controller out of HWND_MESSAGE again.
     m_parking = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"STATIC", L"", WS_POPUP, 0, 0, 1, 1, nullptr,
@@ -186,6 +231,9 @@ Runtime::Runtime(LoaderApi loader, QString userDataFolder, ProfileStore* store)
     m_leaveTimeout.setSingleShot(true);
     m_leaveTimeout.setInterval(LeaveMs);
     connect(&m_leaveTimeout, &QTimer::timeout, this, &Runtime::finishLeaving);
+    m_askAgain.setSingleShot(true);
+    m_askAgain.setInterval(FolderAgainMs);
+    connect(&m_askAgain, &QTimer::timeout, this, &Runtime::askForEnvironment);
     m_closing = std::make_unique<Closing>();
     m_profiles = std::make_unique<ProfileKeeper>(ProfileKeeper::World {
         .now = awakeMs,
@@ -212,20 +260,31 @@ void Runtime::requestEnvironment()
     if (m_browser || m_leaving || (m_starting && !m_startedAt.hasExpired(EnvironmentAnswerMs))) { return; }
     m_starting = true;
     m_startedAt.start();
+    askForEnvironment();
+}
+
+void Runtime::askForEnvironment()
+{
     const auto completed = makeCallback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
         m_scope, [this](HRESULT result, ICoreWebView2Environment* environment) { onEnvironment(result, environment); });
-    const auto options = ComPtr<ICoreWebView2EnvironmentOptions>::adopt(new EnvironmentOptions);
+    const auto options = ComPtr<ICoreWebView2EnvironmentOptions>::adopt(new EnvironmentOptions(m_guest == Guest::No));
     const HRESULT started =
         m_loader.createEnvironment(nullptr, wide(m_userDataFolder), options.get(), completed.get());
     // m_starting is false again when the handler already ran inside the call.
-    if (FAILED(started) && m_starting) { fail(describeError(started)); }
+    if (FAILED(started) && m_starting) { refused(started); }
+}
+
+void Runtime::refused(HRESULT result)
+{
+    if (isFolderTaken(result) && m_startedAt.elapsed() < folderPatienceMs()) { m_askAgain.start(); }
+    else { fail(describeError(result), isFolderTaken(result)); }
 }
 
 void Runtime::onEnvironment(HRESULT result, ICoreWebView2Environment* environment)
 {
     if (FAILED(result) || !environment)
     {
-        fail(describeError(FAILED(result) ? result : E_FAIL));
+        refused(FAILED(result) ? result : E_FAIL);
         return;
     }
 
@@ -268,10 +327,10 @@ void Runtime::onEnvironment(HRESULT result, ICoreWebView2Environment* environmen
     emit environmentReady();
 }
 
-void Runtime::fail(const QString& message)
+void Runtime::fail(const QString& message, bool folderIsTaken)
 {
     m_starting = false;
-    emit environmentFailed(message);
+    emit environmentFailed(message, folderIsTaken);
 }
 
 void Runtime::onNewVersion(Browser& browser)
@@ -377,7 +436,7 @@ quint64 Runtime::open(const std::shared_ptr<Browser>& browser, const QString& pr
 
 HRESULT Runtime::createController(Browser& browser, const QString& profile, ICoreWebView2CreateCoreWebView2ControllerCompletedHandler* completed)
 {
-    if (!m_parking) { return E_UNEXPECTED; }
+    if (!m_parking) { return E_HANDLE; }
 
     ComPtr<ICoreWebView2ControllerOptions> options;
     if (const HRESULT made = browser.environment->CreateCoreWebView2ControllerOptions(options.put()); FAILED(made))

@@ -9,6 +9,7 @@
  */
 #pragma once
 
+#include "app/DownloadGate.h"
 #include "app/PermissionBroker.h"
 #include "app/PopupGate.h"
 #include "core/NotificationPolicy.h"
@@ -44,6 +45,7 @@ class MemoryStats;
 class MemoryWatch;
 class Notifier;
 class PaceKeeper;
+class PortalGreeting;
 class ProfileVault;
 class Prompts;
 class ScreenWatch;
@@ -60,6 +62,7 @@ struct Toast;
 struct HubOptions
 {
     QString dataFolder;                      ///< AppPaths::data, already prepared.
+    QString folderWarning;                   ///< From AppPaths::prepare(). Shown once.
     QString electronFolder;                  ///< Empty: import nothing.
     QString downloadFolder;                  ///< Empty: the user's Downloads folder.
     ProfileVault* vault = nullptr;           ///< Opened, and outlives this. Null: the profiles are where the engine has them, and that is all.
@@ -143,7 +146,8 @@ public:
     void notification(WebView& source, WebNotification notification) override;
     void externalLink(WebView& source, const QUrl& url, bool userInitiated) override;
     bool allowNavigation(WebView& source, const QUrl& url, bool userInitiated) override;
-    QString downloadPath(WebView& source, const QString& suggestedName) override;
+    QString downloadPath(WebView& source, const QString& suggestedName, const DownloadOrigin& from = {}) override;
+    void moreDownloads(WebView& source, const QUrl& origin, std::function<void(bool)> answer) override;
     void downloadFinished(WebView& source, const QString& path, bool ok, DownloadProblem problem = DownloadProblem::Unknown) override;
     void closeRequested(WebView& source) override;
     bool keyPressed(WebView& source, int qtKey, Qt::KeyboardModifiers modifiers, bool autoRepeat) override;
@@ -174,6 +178,23 @@ private:
         QString path;
         QString serviceId;
         QPointer<WebView> source; ///< The app's own page once the window that started it has closed.
+        QString site;             ///< The host that sends it, for the user. Empty when nobody can tell.
+    };
+
+    /** A download that nobody clicked for. */
+    struct HeldFile
+    {
+        QString sender;           ///< As DownloadGate has it.
+        QString site;             ///< The host, for the user.
+        std::function<void(bool)> answer; ///< Empty when it cannot be started from here.
+    };
+
+    /** Those of one page. They wait for the user's yes, for each sender one, and are forgotten with the page. */
+    struct Held
+    {
+        QList<HeldFile> files;
+        QHash<QString, qint64> quietUntil; ///< By sender. One message for a page that keeps trying.
+        bool isMissed = false;    ///< The user was in another window when it came. Said again when he is back.
     };
 
     /** Windows and links refused because nobody clicked, since the app's page was loaded. */
@@ -281,6 +302,10 @@ private:
     void updateAttention();
     void updateMemorySampling();
     void dropLostDownloads();
+    void holdDownload(const WebView& source, const Service& owner, HeldFile file);
+    void offerHeldDownloads(const Service& owner); ///< One line in the title row for each sender, with a button.
+    void saveHeldDownloads(const QString& id, const QString& sender);
+    void dropHeldDownloads(const QString& id);
     void markSeen(const QString& id);
     void forgetAlerts(const QString& id);              ///< Of an app that goes: the count, what is on the desktop and what waits.
     bool runShortcut(int qtKey, Qt::KeyboardModifiers modifiers, bool autoRepeat);
@@ -342,6 +367,7 @@ private:
     std::unique_ptr<UpdateChecker> m_updates;
     std::unique_ptr<WakeWatcher> m_wake;
     std::unique_ptr<DesktopMotion> m_motion;
+    std::unique_ptr<PortalGreeting> m_portal;
     std::unique_ptr<MemoryStats> m_memory;
     std::unique_ptr<MemoryWatch> m_memoryWatch;
     std::unique_ptr<PaceKeeper> m_pace;
@@ -368,6 +394,8 @@ private:
     QHash<QString, Refused> m_refused;
     RateLimiter m_refusedNotices { 5, 600000 };
     RateLimiter m_downloadNotices { 1, 60000 };
+    DownloadGate m_downloadGate;
+    QHash<QString, Held> m_held;
     QHash<QString, qint64> m_emptyWindowUntil; ///< The user allowed one empty window without a click, until then.
     QHash<QString, Attention> m_attention;
     QHash<QString, qint64> m_memoryByService;

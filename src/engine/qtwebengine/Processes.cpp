@@ -9,7 +9,9 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QHash>
+#include <QLibrary>
 #include <QQuickWindow>
 #include <QtWebEngineCore/qtwebenginecoreglobal.h>
 
@@ -44,10 +46,15 @@ namespace
  *   looks for news with a timer would have it that late. They run once a second.
  *  FileSystemAccessLocal off: no showOpenFilePicker() and the like. The app refuses what they ask for anyway, and when the
  *  page goes while their file dialog is open, the engine crashes. <input type=file> and a site's private files stay.
+ *  LocalNetworkAccess...: a page from the internet, or a frame in one, gets no answer from a server on this computer or in the
+ *   home network. Browsers ask the user, but Qt has no such question, so it is a no. An app whose own address is there goes on
+ *   working. The part behind the colon makes it more than a warning. Older engines, such as Qt 6.10's, don't know these names.
  *  --no-unsandboxed-zygote: no helper outside the sandbox that waits to start others outside it. The few processes that would
  *   come from it are started directly. The helper that all page processes come from stays, and that one is in the sandbox.
  */
 constexpr char EngineFlags[] = "--site-per-process --disable-features=SpareRendererForSitePerProcess,FileSystemAccessLocal,IntensiveWakeUpThrottling"
+                                " --enable-features=LocalNetworkAccessChecks:LocalNetworkAccessChecksWarn/false,LocalNetworkAccessForNavigations,"
+                                "LocalNetworkAccessForSubframeNavigations,LocalNetworkAccessForWorkers"
                                 " --no-unsandboxed-zygote";
 
 /** Read by Qt WebEngine or Chromium at start; each can weaken the engine or record its secrets. */
@@ -98,6 +105,21 @@ bool userNamespacesWork()
         if (errno != EINTR) { return true; }
     }
     return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
+/**
+ * The packages' own program for page processes, see helper/main.cpp. Empty when it would be of no use: it closes a page only as
+ * long as the user can't read the file. It calls into the engine past its headers, and a later Qt may have changed those places.
+ */
+QByteArray ownHelper()
+{
+    const QFileInfo helper(QFileInfo(QFile::symLinkTarget(u"/proc/self/exe"_s)).path() + u"/" COMMSHUB_HELPER ""_s);
+    if (!helper.isFile() || !helper.isExecutable() || helper.isReadable()) { return {}; }
+    QLibrary engine(u"Qt6WebEngineCore"_s, 6);
+    const auto isThere = [&engine](const char* symbol) { return engine.resolve(symbol) != nullptr; };
+    const bool fits = isThere("_ZN15QtWebEngineCore11processMainEiPPKc") && isThere("_ZN7sandbox18localtime_overrideEPKl")
+        && isThere("_ZN7sandbox20localtime_r_overrideEPKlP2tm");
+    return fits ? QFile::encodeName(helper.canonicalFilePath()) : QByteArray();
 }
 #endif
 
@@ -187,6 +209,11 @@ void Engine::prepareProcess(int& argc, char** argv)
     startVariables.append("QTWEBENGINE_CHROMIUM_FLAGS");
     qputenv(startVariables.constLast(), EngineFlags);
 #ifdef Q_OS_LINUX
+    if (const QByteArray helper = ownHelper(); !helper.isEmpty() && !qEnvironmentVariableIsSet("QTWEBENGINEPROCESS_PATH"))
+    {
+        startVariables.append("QTWEBENGINEPROCESS_PATH");
+        qputenv(startVariables.constLast(), helper);
+    }
     if (usesSoftwareDrawing(u"/dev"_s))
     {
         QQuickWindow::setSceneGraphBackend(u"software"_s);  // The engine goes by this and leaves OpenGL alone as well.

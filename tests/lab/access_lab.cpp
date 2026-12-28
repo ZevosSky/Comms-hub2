@@ -1,224 +1,105 @@
 /**
  * @file access_lab.cpp
- * @brief Asks a real Windows and the real Edge WebView2 how far others get into an app like Comms Hub: another program of the same user, a
- *        page that asks for servers on this computer, and a server that would like to know who is signed in to Windows. Nothing in it is a
- *        test of the app: the log is the result.
+ * @brief Asks a real Windows and the real Edge WebView2 how far others get into an app like Comms Hub: a page that asks for servers on this
+ *        computer, a server that would like to know who is signed in to Windows, and Windows itself after a crash of a program that keeps
+ *        others out of its memory. Nothing in it is a test of the app: the log is the result.
  *
  * Who asks, for how long, how to read the lines, and why this program can look at nothing but what it has made itself: see Lab.h. In
- * particular: "another program" only asks Windows for a right to the lab's own processes and gives it back at once. It never reads their
- * memory. And of what Edge says to a server that wants a sign-in, only the first word is looked at. Nothing of it is kept or printed, and
- * the server does not go on with it.
+ * particular: of what Edge says to a server that wants a sign-in, only the first word is looked at. Nothing of it is kept or printed, and
+ * the server does not go on with it. The name and the password that are typed here are made up.
  *
- * QUESTIONS (access_lab.exe [letters]; without letters all of them, in about five minutes)
- *  A  Which rights does another program of the user get to a program that shows pages, and to each process of Edge? Then the same with a
- *     strict list of rights on the program, set before Edge starts: do others stay out, and does Edge go on with us like that?
- *     Decides whether the app gives itself such a list.
- *  D  ExclusiveUserDataFolderAccess. Another program that opens the same data folder can ask Edge for the cookies, HttpOnly or not. Is it
- *     refused with this setting? And are we not: with a second profile, at the next start, and at the start after a crash?
- *     Decides whether the app uses it.
+ * Whether another program gets into our memory (A) and into our data folder (D) was asked here first. Now the self-test asks it of the
+ * app itself.
+ *
+ * QUESTIONS (access_lab.exe [letters]; without letters all of them, in about six minutes)
+ *  C  The app keeps other programs of the user out of its memory with a list of rights. After a crash Windows starts it again, if it has
+ *     run for a minute. Does Windows still do that for a program with such a list? Two small programs of the lab's own with a page of Edge
+ *     crash, one with the list and one without. Decides whether the list can stay as it is.
  *  E  May an ordinary program write below HKCU\Software\Policies, where Edge would take switches for our browser from? The key is only
  *     opened, and nothing is written. Decides whether the app has to protect itself against that.
- *  L  A page from the internet asks a server on this computer, as some company sign-ins do. Does Edge ask us, and as which kind of
- *     permission? The page comes from 127.0.0.1 too, and a switch lets it count as one from outside.
- *     Decides whether the app has to know these kinds: what it does not know it refuses without a word.
- *  N  A server in the company's network asks for the sign-in of Windows. Does Edge begin with it, and nobody was asked? Does
- *     --auth-server-allowlist, with a name that does not exist, stop that? Decides whether the app gets this switch.
+ *  L  A page from the internet asks a server on this computer, as some company sign-ins do. Edge as it is lets it, and nobody is asked. Do
+ *     the switches that the app has on Linux change that? Asked for each way to such a server, with a yes and with a no. And an app whose
+ *     own address is on this computer: does it still work, unasked? Decides whether the app gets these switches.
+ *     The page comes from 127.0.0.1 too, and a switch lets it count as one from outside.
+ *  N  A server in the company's network asks for the sign-in of Windows. Without --auth-server-allowlist Edge begins with it, and nobody was
+ *     asked. The app has that switch, with a name that does not exist. Can such a sign-in still be made with a name and a password that are
+ *     typed? And in which order does Edge tell of all that? Decides whether the switch can stay.
  *     For that the made-up host "comms-hub-lab" is put into the zone "Local intranet" of this user, and taken out again.
  *
  * WHAT A CONTROL MEANS
- *  - A, D: without the setting the others have to get in, and the asking has to be done by an ordinary user. Else "kept out" means nothing.
- *  - N: Windows has to count the host as one of the company's network, and a plain question for a password has to reach us.
+ *  - C: a program without the list has to be started again. Else this Windows does that for nobody.
+ *  - L: without the switches nobody is asked. When that is wrong, Edge has the check on by itself now, and the app needs no switches.
+ *  - N: Windows has to count the host as one of the company's network, without the switch Edge has to begin by itself, and a plain question
+ *    for a password has to reach us.
  */
 #include "Lab.h"
 
 #include <urlmon.h>
 
 #include <atomic>
-#include <iterator>
 
 using namespace lab;
 
 namespace
 {
 
-// ------------------------------------------------------------------------------------------------------------ another program
+// ------------------------------------------------------------------------------------------------ C: a crash with a list of rights
 
-std::wstring note() { return home() + L"\\said.txt"; }
+std::wstring sign(const std::string& kind) { return home() + L"\\again-" + widen(kind) + L".txt"; }
 
-/** What another program of this user has found out. */
-std::string hear(const std::string& role)
+/** In the program that crashes. */
+int crash(const std::vector<std::string>& words)
 {
-    DeleteFileW(note().c_str());
-    const auto code = another(role, 75'000);
-    return readAll(note()).value_or(code ? std::format("nothing, code {}", *code) : "nothing in time");
+    const std::string kind = words.empty() ? "" : words[0];
+    if (kind == "closed")
+    {
+        // As in src/platform/OwnMemory.cpp: to see that it runs and what it is, to wait for it, to end it.
+        const Rights list(L"D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x101401;;;" + userSid() + L")(A;;RC;;;OW)");
+        constexpr SECURITY_INFORMATION What = DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION;
+        if (!list.all() || !SetKernelObjectSecurity(GetCurrentProcess(), What, list.all())) { return 1; }
+    }
+    SetErrorMode(0); // Whoever has started the lab may have told Windows to keep quiet about crashes.
+    if (FAILED(RegisterApplicationRestart(widen("--again " + kind).c_str(), RESTART_NO_PATCH | RESTART_NO_REBOOT))) { return 2; }
+    // Edge's library is in the app as well, and looks after crashes by itself.
+    Browser browser(fresh(L"crash-" + widen(kind)), { .isExclusive = true });
+    const auto page = browser.open(L"app");
+    if (!*page) { return 4; }
+    pause(65'000); // For a program that ran for less than a minute Windows does nothing.
+    RaiseException(EXCEPTION_ACCESS_VIOLATION, EXCEPTION_NONCONTINUABLE, 0, nullptr);
+    return 3;
 }
 
-/** In the other program: which rights to the lab's processes does Windows give it? */
-int askForRights(const std::vector<std::string>&)
+/** Started by Windows, and so not in the lab's job. It leaves its sign in the lab's folder, if there is one, and is gone. */
+int startedAgain(const std::string& kind)
 {
-    struct Right { const char* name; DWORD value; };
-    static constexpr Right rights[] {
-        { "read memory", PROCESS_VM_READ }, { "write memory", PROCESS_VM_WRITE | PROCESS_VM_OPERATION }, { "start a thread", PROCESS_CREATE_THREAD },
-        { "copy handles", PROCESS_DUP_HANDLE }, { "change the rights", WRITE_DAC }, { "own it", WRITE_OWNER }, { "end it", PROCESS_TERMINATE },
-    };
-    std::string text;
-    for (const DWORD process : labProcesses())
-    {
-        if (process == GetCurrentProcessId()) { continue; }
-        text += std::to_string(process) + ":";
-        for (const Right& right : rights)
-        {
-            const HANDLE handle = OpenProcess(right.value, FALSE, process);
-            if (handle) { CloseHandle(handle); text += std::string(" ") + right.name + ","; }
-        }
-        text += "\n";
-    }
-    writeAll(note(), text);
+    if (kind == "open" || kind == "closed") { writeAll(sign(kind), "here"); }
     return 0;
 }
 
-/** Prints what the others may do with each process. Whether they get into the memory of this one, and into that of Edge's. */
-std::pair<bool, bool> whoGetsIn(const Browser& browser, const char* when)
-{
-    std::map<std::string, std::string> kinds { { std::to_string(GetCurrentProcessId()), "the program" } };
-    static constexpr const char* names[] { "Edge's browser process", "Edge's page process", "Edge's utility process", "Edge's sandbox helper",
-                                           "Edge's graphics process" };
-    ComPtr<ICoreWebView2ProcessInfoCollection> processes;
-    UINT count = 0;
-    if (browser.environment() && SUCCEEDED(browser.environment()->GetProcessInfos(processes.put()))) { processes->get_Count(&count); }
-    for (UINT n = 0; n < count; ++n)
-    {
-        ComPtr<ICoreWebView2ProcessInfo> info;
-        INT32 id = 0;
-        COREWEBVIEW2_PROCESS_KIND kind {};
-        if (FAILED(processes->GetValueAtIndex(n, info.put())) || FAILED(info->get_ProcessId(&id)) || FAILED(info->get_Kind(&kind))) { continue; }
-        const auto at = static_cast<std::size_t>(kind);
-        kinds[std::to_string(id)] = at < std::size(names) ? names[at] : "another process of Edge";
-    }
-    std::pair<bool, bool> isOpen { false, false };
-    std::istringstream lines(hear("others"));
-    for (std::string line; std::getline(lines, line);)
-    {
-        const std::string process = line.substr(0, line.find(':'));
-        const bool isOurs = process == std::to_string(GetCurrentProcessId());
-        const std::string may = line.size() > process.size() + 1 ? line.substr(process.size() + 1) : " nothing";
-        const std::string kind = kinds.contains(process) ? kinds[process] : "a process that Edge does not list";
-        answer(std::format("{}: another program at {} may", when, kind), may.substr(1));
-        (isOurs ? isOpen.first : isOpen.second) |= may.find("read memory") != may.npos;
-    }
-    return isOpen;
-}
-
-// ------------------------------------------------------------------------------------------------ A: the rights to our process
-
-void whoReadsUs()
+void whoComesBack()
 {
     onlyAsOrdinaryUser();
-    const Server server;
-    {
-        Browser browser(fresh(L"open"));
-        const auto page = browser.open(L"app");
-        const auto isOpen = whoGetsIn(browser, "as it is");
-        control("as it is, another program gets into the memory of ours", isOpen.first);
-        control("and into that of a process of Edge", isOpen.second);
-    }
-    // The system and administrators: everything. The user's programs: see that it runs, wait for it, end it. The owner may not change that.
-    const Rights strict(L"D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x101001;;;" + userSid() + L")(A;;RC;;;OW)");
-    constexpr SECURITY_INFORMATION What = DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION;
-    const bool isSet = strict.all() && SetKernelObjectSecurity(GetCurrentProcess(), What, strict.all());
-    const std::string marker = newMarker();
-    Browser browser(fresh(L"strict"));
-    const auto page = browser.open(L"app");
-    const std::string said = page->visit(server.address(plant(marker)));
-    const auto second = browser.open(L"other");
-    const std::string saidToo = second->visit(server.address(plant(newMarker())));
-    const auto isOpen = whoGetsIn(browser, "with a strict list");
-    decides("a strict list keeps the others out of our memory", isSet && !isOpen.first, std::format("set: {}", yes(isSet)));
-    // A long answer does not come the same way as a short one: it may need a piece of memory that both sides share.
-    const std::size_t letters = page->script("'x'.repeat(8000000)").size();
-    const Back back(page->visit(server.address("/look")), marker);
-    decides("Edge works with us all the same", back.hasAll(LastingStores) && saidToo.find("planted") != saidToo.npos && letters > 8'000'000,
-            std::format("{}, {}, second profile {}, a long answer has {} letters", said, back.words, saidToo, letters));
-}
-
-// ---------------------------------------------------------------------------------------------------- D: the folder for us alone
-
-std::wstring shared() { return home() + L"\\shared"; }
-
-/** In another program: opens the lab's data folder as well, and asks for the cookies. */
-int guest(const std::vector<std::string>& words)
-{
-    const Server server;
-    Browser browser(shared(), { .isExclusive = !words.empty() && words[0] == "exclusive" });
-    const auto page = browser.open(L"app");
-    if (!*page) { writeAll(note(), "refused, " + hex(page->error)); return 0; }
-    // Cookies are for a host and not for a port, so its own server gets those of the other one.
-    const std::string said = page->visit(server.address("/look"));
-    const bool hasIt = said.find("-cookie;") != said.npos || said.find("-cookie ") != said.npos;
-    writeAll(note(), hasIt ? "has the cookie" : "has a page, but not the cookie: " + said);
-    return 0;
-}
-
-/** In another program: opens the data folder for itself alone, and is gone without a goodbye. */
-int hold(const std::vector<std::string>&)
-{
-    const Server server;
-    Browser browser(shared(), { .isExclusive = true });
-    const auto page = browser.open(L"app");
-    if (page->visit(server.address("/look")).find("seen") != std::string::npos) { TerminateProcess(GetCurrentProcess(), 77); }
-    return 1;
-}
-
-/** Until there is a page, as at a start of the app. */
-void startAgain(const std::string& when)
-{
     const double from = now();
-    std::string first;
-    for (int tries = 1; tries <= 40 && now() - from < 40'000; ++tries)
+    std::map<std::string, PROCESS_INFORMATION> programs;
+    for (const char* const kind : { "open", "closed" }) { programs[kind] = startProgram(ownPath(), std::string("--as crash ") + kind); }
+    std::map<std::string, double> back;
+    waitFor([&]
     {
-        Browser browser(shared(), { .isExclusive = true });
-        const auto page = browser.open(L"app");
-        if (*page)
-        {
-            decides(when + ": there is a page at the first try", tries == 1,
-                    std::format("{:.0f} ms, {} tries{}", now() - from, tries, first.empty() ? "" : ", the first one said " + first));
-            page->close();
-            return;
-        }
-        if (first.empty()) { first = hex(page->error); }
-        pause(250);
-    }
-    decides(when + ": there is a page", false, "never, " + first);
-}
-
-void whoOpensTheFolder()
-{
-    onlyAsOrdinaryUser();
-    const Server server;
-    for (const bool isExclusive : { false, true })
+        pause(200);
+        for (const auto& [kind, program] : programs) { if (!back.contains(kind) && readAll(sign(kind))) { back[kind] = now() - from; } }
+        return back.size() == programs.size();
+    }, 150'000);
+    for (const auto& [kind, program] : programs)
     {
-        fresh(L"shared");
-        Browser browser(shared(), { .isExclusive = isExclusive });
-        const auto page = browser.open(L"app");
-        const std::string said = page->visit(server.address(plant(newMarker())));
-        const std::string same = hear(isExclusive ? "guest exclusive" : "guest shared");
-        if (!isExclusive)
-        {
-            control("without the setting, another program with the same folder gets the cookie", same == "has the cookie", same);
-            continue;
-        }
-        const std::string other = hear("guest shared");
-        decides("the page works with ExclusiveUserDataFolderAccess", said.find("planted") != said.npos, said);
-        decides("another program is refused then", same.starts_with("refused") && other.starts_with("refused"),
-                std::format("with the setting: {}; without it: {}", same, other));
-        const auto second = browser.open(L"other");
-        const std::string saidToo = second->visit(server.address(plant(newMarker())));
-        decides("and our own second profile is not", saidToo.find("planted") != saidToo.npos, saidToo);
+        DWORD code = 0;
+        GetExitCodeProcess(program.hProcess, &code);
+        const std::string how = back.contains(kind) ? std::format("back after {:.0f} s", back[kind] / 1000) : "not back";
+        const std::string seen = std::format("ended with {:x}, {}", code, how);
+        if (kind == "open") { control("a program without the list is started again after its crash", back.contains(kind), seen); }
+        else { decides("and so is one with the list", back.contains(kind), seen); }
+        CloseHandle(program.hThread);
+        CloseHandle(program.hProcess);
     }
-    startAgain("the next start");
-    const auto code = another("hold");
-    control("a program with this folder was ended hard", code == 77, code ? std::to_string(*code) : "not in time");
-    startAgain("the start after a crash");
 }
 
 // --------------------------------------------------------------------------------------------------------- E: the user's policies
@@ -244,23 +125,28 @@ void whoWritesPolicies()
 
 // ------------------------------------------------------------------------------------------------ L and N: what a server may ask
 
-/** What Edge asked us about a page. */
+/** What Edge told us about a page, and what it gets from us. */
 struct Heard
 {
-    std::string kinds; ///< Of permissions.
+    COREWEBVIEW2_PERMISSION_STATE permission = COREWEBVIEW2_PERMISSION_STATE_DENY;
+    bool types = false;    ///< A name and a password, when they are asked for.
+    std::string kinds;     ///< Of permissions.
     int passwords = 0;
+    std::string order;     ///< Of the events.
 };
 
 /** Answers as the app would, and writes down what was asked. */
-void listen(const Page& page, Heard& heard, COREWEBVIEW2_PERMISSION_STATE state)
+void listen(const Page& page, Heard& heard)
 {
+    if (!page.core) { return; }
     EventRegistrationToken token {};
     const auto permission = makeCallback<ICoreWebView2PermissionRequestedEventHandler>(page.scope,
-        [&heard, state](ICoreWebView2*, ICoreWebView2PermissionRequestedEventArgs* args)
+        [&heard](ICoreWebView2*, ICoreWebView2PermissionRequestedEventArgs* args)
         {
             COREWEBVIEW2_PERMISSION_KIND kind {};
             args->get_PermissionKind(&kind);
-            args->put_State(state);
+            args->put_State(heard.permission);
+            if (const auto newer = queryAs<ICoreWebView2PermissionRequestedEventArgs3>(args)) { newer->put_SavesInProfile(FALSE); }
             if (kind == COREWEBVIEW2_PERMISSION_KIND_LOCAL_NETWORK) { heard.kinds += " LOCAL_NETWORK"; }
             else if (kind == COREWEBVIEW2_PERMISSION_KIND_LOOPBACK_NETWORK) { heard.kinds += " LOOPBACK_NETWORK"; }
             else { heard.kinds += std::format(" kind {}", static_cast<int>(kind)); }
@@ -269,47 +155,105 @@ void listen(const Page& page, Heard& heard, COREWEBVIEW2_PERMISSION_STATE state)
         [&heard](ICoreWebView2*, ICoreWebView2BasicAuthenticationRequestedEventArgs* args)
         {
             ++heard.passwords;
-            args->put_Cancel(TRUE);
+            heard.order += " password";
+            ComPtr<ICoreWebView2BasicAuthenticationResponse> response;
+            // Once: what is made up can't be right, and Edge would ask for ever.
+            const bool types = heard.types && heard.passwords == 1 && SUCCEEDED(args->get_Response(response.put())) && response;
+            if (!types) { args->put_Cancel(TRUE); return; }
+            response->put_UserName(L"comms-hub-lab");
+            response->put_Password(L"made up");
         });
-    if (!page.core) { return; }
+    const auto starting = makeCallback<ICoreWebView2NavigationStartingEventHandler>(page.scope,
+        [&heard](ICoreWebView2*, ICoreWebView2NavigationStartingEventArgs*) { heard.order += " starting"; });
+    const auto loading = makeCallback<ICoreWebView2ContentLoadingEventHandler>(page.scope,
+        [&heard](ICoreWebView2*, ICoreWebView2ContentLoadingEventArgs*) { heard.order += " content"; });
+    const auto completed = makeCallback<ICoreWebView2NavigationCompletedEventHandler>(page.scope,
+        [&heard](ICoreWebView2*, ICoreWebView2NavigationCompletedEventArgs* args)
+        {
+            BOOL isFine = FALSE;
+            args->get_IsSuccess(&isFine);
+            heard.order += isFine ? " completed" : " failed";
+        });
     page.core->add_PermissionRequested(permission.get(), &token);
+    page.core->add_NavigationStarting(starting.get(), &token);
+    page.core->add_ContentLoading(loading.get(), &token);
+    page.core->add_NavigationCompleted(completed.get(), &token);
     if (const auto newer = page.core.as<ICoreWebView2_10>()) { newer->add_BasicAuthenticationRequested(password.get(), &token); }
 }
+
+/** As in src/engine/qtwebengine/Processes.cpp, and the one for WebSocket by its name, should it be off by itself. */
+constexpr auto AskFirst = "--enable-features=LocalNetworkAccessChecks:LocalNetworkAccessChecksWarn/false,LocalNetworkAccessChecksWebSockets,"
+                          "LocalNetworkAccessForNavigations,LocalNetworkAccessForSubframeNavigations,LocalNetworkAccessForWorkers";
+
+/** Each way from a page to a server. %IN% is where that is, without "http:". */
+const std::map<std::string, std::string> WaysIn {
+    { "fetch", "fetch('http:%IN%/').then((r) => r.text()).then((t) => { window.done = 'read ' + t; }, (e) => { window.done = 'refused ' + e; });" },
+    { "socket", "const s = new WebSocket('ws:%IN%/'); s.onerror = s.onclose = () => { window.done = 'the socket has ended'; };" },
+    { "worker", "const w = new Worker('/worker'); w.onmessage = (m) => { window.done = m.data; };" },
+    { "frame", "onmessage = (m) => { window.done = m.data; }; setTimeout(() => { window.done ||= 'nothing came'; }, 4000);"
+               "document.body.append(Object.assign(document.createElement('iframe'), { src: 'http:%IN%/frame' }));" },
+    { "navigation", "location.replace('http:%IN%/navigation' + location.search);" },
+};
 
 void whoAsksThisComputer()
 {
     std::atomic<int> arrived = 0;
-    const Server inside([&](const std::string&, const std::string&) -> std::optional<Reply>
+    const Server inside([&](const std::string& path, const std::string&) -> std::optional<Reply>
     {
+        if (path.starts_with("/favicon")) { return std::nullopt; }
         ++arrived;
+        if (path.starts_with("/frame")) { return Reply { "<!doctype html><script>parent.postMessage('read hello', '*');</script>" }; }
+        if (path.starts_with("/navigation")) { return Reply { "<!doctype html><script>window.done = 'read hello';</script>" }; }
         return Reply { "hello", "Content-Type: text/plain\r\nAccess-Control-Allow-Origin: *\r\nCache-Control: no-store\r\n" };
     });
-    const Server outside([&](const std::string&, const std::string&) -> std::optional<Reply>
+    const std::string in = inside.address("", "127.0.0.1").substr(5);
+    const Server outside([&](const std::string& path, const std::string&) -> std::optional<Reply>
     {
-        return Reply { "<!doctype html><title>asks</title><script>fetch('" + inside.address("/", "127.0.0.1")
-                       + "').then((r) => r.text()).then((t) => { window.done = 'read ' + t; }, (e) => { window.done = 'refused ' + e; });</script>" };
+        if (path.starts_with("/worker") && path.find("v=") == path.npos)
+        {
+            return Reply { "fetch('http:" + in + "/').then((r) => r.text()).then((t) => postMessage('read ' + t), (e) => postMessage('refused ' + e));",
+                           "Content-Type: text/javascript\r\nCache-Control: no-store\r\n" };
+        }
+        const auto way = WaysIn.find(path.substr(1, path.find('?') - 1));
+        if (way == WaysIn.end()) { return std::nullopt; }
+        std::string script = way->second;
+        if (const auto at = script.find("%IN%"); at != script.npos) { script.replace(at, 4, in); }
+        return Reply { "<!doctype html><title>asks</title><body><script>" + script + "</script></body>" };
     });
-    struct Way { std::string words; bool isOutside; bool isAllowed; };
-    const Way ways[] = {
-        { "a page of this computer", false, false },
-        { "a page from outside, refused", true, false },
-        { "a page from outside, allowed", true, true },
+
+    struct Round { std::string words; bool isOutside; bool isSwitched; bool isAllowed; std::string counts {}; };
+    const std::string fromOutside = std::format("--ip-address-space-overrides=127.0.0.1:{}=public", outside.port());
+    const Round rounds[] = {
+        { "a page from outside, without the switches", true, false, false },
+        { "a page from outside, refused", true, true, false },
+        { "a page from outside, allowed", true, true, true },
+        { "an app whose own address is on this computer", false, true, false },
+        // Names of the kinds have moved with the versions of Chromium, so this one is only looked at.
+        { "a page from outside and a device in the network, allowed", true, true, true, std::format(",127.0.0.1:{}=local", inside.port()) },
     };
-    for (const Way& way : ways)
+    for (const Round& round : rounds)
     {
-        const std::string fromOutside = std::format("--ip-address-space-overrides=127.0.0.1:{}=public", outside.port());
-        Browser browser(fresh(L"network"), { .switches = way.isOutside ? fromOutside : "" });
-        const auto page = browser.open(L"app");
-        Heard heard;
-        listen(*page, heard, way.isAllowed ? COREWEBVIEW2_PERMISSION_STATE_ALLOW : COREWEBVIEW2_PERMISSION_STATE_DENY);
-        arrived = 0;
-        const std::string said = page->visit(outside.address("/", "127.0.0.1"));
-        const bool hasRead = said.find("read hello") != said.npos;
-        const std::string seen = std::format("the page says {}, we were asked for{}, {} questions arrived", said,
-                                             heard.kinds.empty() ? " nothing" : heard.kinds, arrived.load());
-        if (!way.isOutside) { control(way.words + " gets its answer, and nobody is asked", hasRead && heard.kinds.empty(), seen); }
-        else { decides(way.words + ": Edge asks us, and our answer counts", !heard.kinds.empty() && hasRead == way.isAllowed, seen); }
-        page->close(); // Before `heard` is gone.
+        const std::string switches = (round.isOutside ? fromOutside + round.counts : "") + " " + (round.isSwitched ? AskFirst : "");
+        Browser browser(fresh(L"network"), { .switches = switches, .isExclusive = true });
+        for (const auto& [way, script] : WaysIn)
+        {
+            // A profile for each: an answer that Edge keeps would hide the next question.
+            const auto page = browser.open(widen(way).c_str());
+            Heard heard;
+            heard.permission = round.isAllowed ? COREWEBVIEW2_PERMISSION_STATE_ALLOW : COREWEBVIEW2_PERMISSION_STATE_DENY;
+            listen(*page, heard);
+            arrived = 0;
+            const std::string said = page->visit(outside.address("/" + way, "127.0.0.1"));
+            const std::string seen = std::format("the page says {}, we were asked for{}, {} questions arrived", said,
+                                                 heard.kinds.empty() ? " nothing" : heard.kinds, arrived.load());
+            const bool isAsked = !heard.kinds.empty();
+            const std::string what = std::format("{}, by {}", round.words, way);
+            if (!round.isSwitched) { control(what + ": it gets there, and nobody is asked", arrived > 0 && !isAsked, seen); }
+            else if (!round.isOutside) { decides(what + ": it gets there, and nobody is asked", arrived > 0 && !isAsked, seen); }
+            else if (!round.counts.empty()) { answer(what, seen); }
+            else { decides(what + ": Edge asks us, and our answer counts", isAsked && (arrived > 0) == round.isAllowed, seen); }
+            page->close(); // Before `heard` is gone.
+        }
     }
 }
 
@@ -367,25 +311,32 @@ void whoSignsInByItself()
     const DWORD zone = company.zoneOf(address);
     control("Windows counts the host as one of the company's network", zone == static_cast<DWORD>(URLZONE_INTRANET),
             std::format("zone {}, putting it there said {}", static_cast<int>(zone), hex(company.error())));
-    for (const bool isStopped : { false, true })
+    enum class Case { WithoutTheSwitch, Unasked, Typed };
+    for (const Case one : { Case::WithoutTheSwitch, Case::Unasked, Case::Typed })
     {
-        const std::string map = std::format("--host-resolver-rules=\"MAP {} 127.0.0.1\"", InTheCompany::Host);
-        Browser browser(fresh(L"company"), { .switches = map + (isStopped ? " --auth-server-allowlist=comms-hub.invalid" : "") });
-        const auto page = browser.open(L"app");
-        Heard heard;
-        listen(*page, heard, COREWEBVIEW2_PERMISSION_STATE_DENY);
-        const std::string when = isStopped ? "with the switch" : "as the app is";
+        const std::string switches = std::format("--host-resolver-rules=\"MAP {} 127.0.0.1\"{}", InTheCompany::Host,
+                                                 one == Case::WithoutTheSwitch ? "" : " --auth-server-allowlist=comms-hub.invalid");
+        Browser browser(fresh(L"company"), { .switches = switches, .isExclusive = true });
         for (const char* const way : { "basic", "ntlm", "negotiate" })
         {
+            const auto page = browser.open(widen(way).c_str()); // Edge keeps for its profile what was typed.
+            Heard heard;
+            heard.types = one == Case::Typed;
+            listen(*page, heard);
             began = 0;
-            heard.passwords = 0;
             const std::string said = page->visit(address + way);
-            const std::string seen = std::format("began {} times, we were asked for a password {} times, the page says {}", began.load(),
-                                                 heard.passwords, said);
-            if (way == std::string_view("basic")) { control(when + ": a question for a password reaches us", heard.passwords > 0 && began == 0, seen); }
-            else { decides(std::format("{}: Edge does not begin a sign-in with {} by itself", when, way), began == 0, seen); }
+            const std::string seen = std::format("began {} times, we were asked for a password {} times, the page says {}, events:{}", began.load(),
+                                                 heard.passwords, said, heard.order);
+            const bool isPlain = way == std::string_view("basic");
+            if (one == Case::Typed)
+            {
+                decides(std::format("{} with a name and a password that are typed: Edge begins to sign in", way), heard.passwords > 0 && began > 0, seen);
+            }
+            else if (isPlain) { control("a plain question for a password reaches us, and nothing is sent before", heard.passwords > 0 && began == 0, seen); }
+            else if (one == Case::WithoutTheSwitch) { control(std::format("without the switch Edge begins with {} by itself", way), began > 0, seen); }
+            else { decides(std::format("with the switch Edge does not begin with {}, and asks us", way), began == 0 && heard.passwords > 0, seen); }
+            page->close(); // Before `heard` is gone.
         }
-        page->close();
     }
 }
 
@@ -393,11 +344,11 @@ void whoSignsInByItself()
 
 int main(int count, char** values)
 {
-    return run(count, values, 8,
-               { { 'A', 120, true, whoReadsUs },
-                 { 'D', 240, true, whoOpensTheFolder },
+    if (count == 3 && std::string_view(values[1]) == "--again") { return startedAgain(values[2]); }
+    return run(count, values, 10,
+               { { 'C', 200, true, whoComesBack },
                  { 'E', 20, false, whoWritesPolicies },
-                 { 'L', 120, true, whoAsksThisComputer },
+                 { 'L', 280, true, whoAsksThisComputer },
                  { 'N', 200, true, whoSignsInByItself } },
-               { { "others", askForRights }, { "guest", guest }, { "hold", hold } });
+               { { "crash", crash } });
 }

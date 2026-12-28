@@ -6,10 +6,13 @@
 #include "app/HubApp.h"
 #include "app/ProfileVault.h"
 #include "app/SelfTest.h"
+#include "app/SelfTestGuest.h"
 #include "app/SingleInstance.h"
 #include "boxes/Box.h"
 #include "core/ConfigStore.h"
 #include "engine/Engine.h"
+#include "platform/InputMethod.h"
+#include "platform/OwnMemory.h"
 #include "platform/SureEnd.h"
 #include "platform/dock/DockStage.h"
 #include "ui/ThemeHost.h"
@@ -27,6 +30,7 @@
 #include <cstdio>
 #include <cstring>
 #include <memory>
+#include <optional>
 #include <thread>
 #include <vector>
 
@@ -54,8 +58,9 @@ constexpr char HelpText[] =
     "\n"
     "  --hidden              Start in the notification area.\n"
     "  --profile-dir <path>  Keep settings and sign-ins in this folder instead of the usual one.\n"
+    "                        Choose one where only you can write.\n"
     "  --self-test           Check the browser engine and the app on this PC, print the results and exit.\n"
-    "  -v, --version         Print the version and exit.\n"
+    "  -v, --version         Print the version, on Linux also that of the web engine, and exit.\n"
     "  -h, --help            Print this help and exit.\n";
 
 #ifdef Q_OS_WIN
@@ -96,6 +101,8 @@ bool answeredOnConsole(int argc, char** argv)
         if (std::strcmp(argv[i], "--version") == 0 || std::strcmp(argv[i], "-v") == 0)
         {
             std::puts("Comms Hub " COMMSHUB_VERSION);
+            // The scripts that make packages read this line as well.
+            if (const QString engine = hub::Engine::installed(); !engine.isEmpty()) { std::puts(qUtf8Printable(engine)); }
             return true;
         }
         if (std::strcmp(argv[i], "--help") == 0 || std::strcmp(argv[i], "-h") == 0)
@@ -174,6 +181,7 @@ struct Wishes
     QString folder;                                         ///< Empty: the usual one.
     bool hidden = false;
     bool selfTest = false;
+    std::optional<QStringList> guest;                       ///< See SelfTestGuest.h. Not in the help, for nobody has a use for it.
     bool namesPlatform = false;                             ///< One of Qt's, for example -platform wayland.
     // From startAgain(), not from the command line.
     bool goesOn = false;
@@ -186,12 +194,14 @@ Wishes readCommandLine(const QStringList& arguments)
     const QCommandLineOption hidden(u"hidden"_s);
     const QCommandLineOption selfTest(u"self-test"_s);
     const QCommandLineOption profile(u"profile-dir"_s, {}, u"path"_s);
-    parser.addOptions({ hidden, selfTest, profile });
+    const QCommandLineOption guest(u"self-test-guest"_s);
+    parser.addOptions({ hidden, selfTest, guest, profile });
     Wishes wishes;
     if (!parser.parse(arguments)) { wishes.problem = parser.errorText(); }
     wishes.folder = parser.value(profile);
     wishes.hidden = parser.isSet(hidden);
     wishes.selfTest = parser.isSet(selfTest);
+    if (parser.isSet(guest)) { wishes.guest = parser.positionalArguments(); }
     // A forgotten path would make the next option the name of a folder.
     if (wishes.problem.isEmpty() && parser.isSet(profile) && (wishes.folder.isEmpty() || wishes.folder.startsWith(u'-')))
     {
@@ -248,6 +258,7 @@ int startAgain(const QByteArray& program, QList<QByteArray> arguments, const Aga
     pointers.push_back(nullptr);
     qputenv(GoesOn, "1");
     if (again.stoppedAt != 0) { qputenv(StoppedAt, QByteArray::number(again.stoppedAt)); }
+    hub::closeMemory();                                     // The new one is open again, but it inherits the limits.
     ::execv(program.constData(), pointers.data());
     ::execv("/proc/self/exe", pointers.data());             // The file is gone: an update is under way.
     std::fprintf(stderr, "Comms Hub: could not start again: %s\n", std::strerror(errno));
@@ -268,7 +279,9 @@ int runHub(QApplication& app, const Wishes& wishes, hub::VaultMount* mount, Agai
 {
     const bool standard = wishes.folder.isEmpty();
     const hub::AppPaths paths = pathsFor(wishes.folder);
-    if (const QString problem = paths.prepare(); !problem.isEmpty()) { return failToStart(problem); }
+    QString warning;
+    if (const QString problem = paths.prepare(&warning); !problem.isEmpty()) { return failToStart(problem); }
+    if (!warning.isEmpty()) { std::fprintf(stderr, "Comms Hub: %s\n", qUtf8Printable(warning)); }
 
     // Before the engine touches the profiles: two browsers on one profile damage it.
     hub::SingleInstance instance(paths.data);
@@ -281,6 +294,7 @@ int runHub(QApplication& app, const Wishes& wishes, hub::VaultMount* mount, Agai
     case hub::SingleInstance::Role::Failed:
         return failToStart(u"The folder %1 cannot be written."_s.arg(QDir::toNativeSeparators(paths.data)));
     }
+    paths.discardDumps();
 
     // Somebody may click on the icon before there is a window.
     bool isWanted = false;
@@ -300,6 +314,7 @@ int runHub(QApplication& app, const Wishes& wishes, hub::VaultMount* mount, Agai
 
     hub::HubOptions options;
     options.dataFolder = paths.data;
+    options.folderWarning = warning;
     options.electronFolder = paths.electron;
     options.vault = &vault;
     options.startHidden = wishes.hidden && !isWanted;
@@ -361,9 +376,11 @@ int run(int& argc, char** argv, bool platformIsNamed, hub::VaultMount* mount, Ag
     const qint64 stoppedAt = qEnvironmentVariableIntegerValue(StoppedAt).value_or(0);
     qunsetenv(GoesOn);
     qunsetenv(StoppedAt);
+    std::optional<hub::InputMethodForStart> inputMethod(std::in_place);
 #endif
     QApplication app(argc, argv);
 #ifndef Q_OS_WIN
+    inputMethod.reset();
     if (themeChosen) { qunsetenv("QT_QPA_PLATFORMTHEME"); }
 #endif
     QCoreApplication::setApplicationVersion(QStringLiteral(COMMSHUB_VERSION));
@@ -386,6 +403,7 @@ int run(int& argc, char** argv, bool platformIsNamed, hub::VaultMount* mount, Ag
         return 2;
     }
     if (wishes.selfTest) { return hub::runSelfTest(); }
+    if (wishes.guest) { return hub::runSelfTestGuest(*wishes.guest); }
     const int result = runHub(app, wishes, mount, again);
     if (!again.stoppedTwice) { return result; }
 #ifndef Q_OS_WIN
@@ -399,6 +417,7 @@ int run(int& argc, char** argv, bool platformIsNamed, hub::VaultMount* mount, Ag
 
 int main(int argc, char** argv)
 {
+    hub::guardMemory();
 #ifdef Q_OS_WIN
     // No library is ever loaded from the folder the program happens to be started in.
     SetDllDirectoryW(L"");

@@ -37,6 +37,17 @@ std::optional<LoaderApi> loadLoader(QString* error);
 /** Plain words for the errors a person can do something about; the hexadecimal code for the rest. */
 QString describeError(HRESULT result);
 
+/**
+ * Whether Edge refuses because the browser of another program has the data folder. Ours has it for itself alone: otherwise any
+ * program of the user could open the folder as well, and would simply be given the cookies. After a crash that browser is mostly
+ * our own from before, which takes a moment to end. So whoever hears this asks again, every FolderAgainMs until folderPatienceMs().
+ */
+bool isFolderTaken(HRESULT result);
+constexpr int FolderAgainMs = 250;
+
+/** Of the self-test: another program that would like to have what is in the folder. It shares, and it asks only once. */
+enum class Guest { No, Yes };
+
 /** Joins the GUI thread's single-threaded apartment for as long as COM objects are held. */
 class ComApartment
 {
@@ -76,7 +87,7 @@ class Runtime final : public QObject
 public:
     using Opened = std::function<void(HRESULT result, ICoreWebView2Controller* controller)>;
 
-    Runtime(LoaderApi loader, QString userDataFolder, ProfileStore* store = nullptr);
+    Runtime(LoaderApi loader, QString userDataFolder, ProfileStore* store = nullptr, Guest guest = Guest::No);
     ~Runtime() override;
 
     HRESULT apartmentResult() const noexcept { return m_apartment.result(); }
@@ -86,6 +97,7 @@ public:
     bool hasEnvironment() const noexcept { return static_cast<bool>(m_browser); }
     std::shared_ptr<Browser> browser() const noexcept { return m_browser; } ///< The one for new pages, or null.
     QString version() const { return m_version; }
+    int folderPatienceMs() const noexcept { return m_guest == Guest::Yes ? 0 : 15'000; }
 
     /** Forgets an environment whose browser process died, unless it was replaced already: every page of a dead browser
      *  process reports it, and only the first report may count. */
@@ -123,18 +135,20 @@ public:
 
 signals:
     void environmentReady();
-    void environmentFailed(const QString& message);
+    void environmentFailed(const QString& message, bool isFolderTaken);
     void outdated(); ///< A newer Edge is installed while pages are open in the old one.
 
 private:
     /** Fails instead of falling back to Edge's default profile, which every app would then share. */
     HRESULT createController(Browser& browser, const QString& profile, ICoreWebView2CreateCoreWebView2ControllerCompletedHandler* completed);
+    void askForEnvironment();
     void onEnvironment(HRESULT result, ICoreWebView2Environment* environment);
     void onNewVersion(Browser& browser);
     void onProcessEnded(Browser& browser);
     void finishLeaving();
     void forgetEnvironment();
-    void fail(const QString& message);
+    void refused(HRESULT result);
+    void fail(const QString& message, bool folderIsTaken = false);
     void closeRetired();
     CookieFile look(const QString& profile) const;
     void refreshProcesses();
@@ -145,6 +159,7 @@ private:
     const LoaderApi m_loader;
     const QString m_userDataFolder;
     ProfileStore* const m_store;               ///< Null: the profiles stay as they are.
+    const Guest m_guest;
     HWND m_parking = nullptr;
     std::shared_ptr<Browser> m_browser;
     std::shared_ptr<Browser> m_leaving; ///< Its process is still ending. Meanwhile there is no m_browser.
@@ -152,6 +167,7 @@ private:
     QString m_version;
     bool m_starting = false;
     QElapsedTimer m_startedAt;
+    QTimer m_askAgain;
     std::unique_ptr<Closing> m_closing;        ///< Outlives the pages of m_profiles.
     std::unique_ptr<ProfileKeeper> m_profiles;
     std::vector<std::pair<quint64, ProfileKeeper::End>> m_retired;

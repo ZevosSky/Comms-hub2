@@ -216,6 +216,7 @@ private slots:
     void landingUrlIgnoresUnsafeAndRestoredPages();
     void aReadyMadeAppLandsAtHomeOnly();
     void someAppsWakeAtTheirOwnAddress();
+    void anOpenAddressCannotHandOverTheApp();
     void aNewAddressTellsWhereItLeads();
     void theLandingBehindASignInIsFound();
     void anUnfinishedSignInStartsAtHome();
@@ -1864,6 +1865,52 @@ void LifecycleTest::landingUrlIgnoresUnsafeAndRestoredPages()
     moving.manager->sync(moving.config);
     old->reportCommit(Home);
     QVERIFY(moving.manager->landingUrl(u"a"_s).isEmpty());
+}
+
+/** Where nothing is encrypted, anybody on the network can answer in the server's place and lead on to a site of his own. */
+void LifecycleTest::anOpenAddressCannotHandOverTheApp()
+{
+    const QUrl open(u"http://chat.example.org/"_s);
+    const QUrl stranger(u"https://unrelated.example/"_s);
+    const QUrl same(u"https://chat.example.org/app"_s);
+    Harness h({ makeService(u"a"_s, open), makeService(u"b"_s) });
+    h.view(u"a"_s)->reportNavigating(open);
+    h.view(u"a"_s)->reportNavigating(stranger);
+    h.view(u"a"_s)->reportCommit(stranger);
+    QCOMPARE(h.manager->landingUrl(u"a"_s), QUrl());
+
+    // It wakes at its own address, and again nobody else is taken for it. Its own server may lead from http to https.
+    h.select(u"b"_s);
+    h.advance(10 * Minute);
+    h.select(u"a"_s);
+    QCOMPARE(h.view(u"a"_s)->loads, QList<QUrl> { open });
+    h.view(u"a"_s)->reportNavigating(open);
+    h.view(u"a"_s)->reportNavigating(same);
+    h.view(u"a"_s)->reportCommit(same);
+    QCOMPARE(h.manager->landingUrl(u"a"_s), same);
+
+    // One open step on the way from an encrypted address is enough, wherever in the chain it is.
+    const QUrl step(u"http://mail.example.com/"_s);
+    const QUrl elsewhere(u"https://app.other.example/"_s);
+    struct Way { QList<QUrl> steps; QUrl end; bool taken; };
+    const Way ways[] {
+        { { Home, stranger }, stranger, true }, // All encrypted: the app's own server says so.
+        { { Home, step, stranger }, stranger, false },
+        { { Home, step, elsewhere, stranger }, stranger, false },
+        { { Home, step, QUrl(u"http://unrelated.example/"_s), stranger }, stranger, false },
+        { { Home, step, QUrl(u"https://mail.example.com/"_s) }, QUrl(u"https://mail.example.com/"_s), true },
+        { { Home, elsewhere, QUrl(u"http://app.other.example/"_s), elsewhere }, elsewhere, true },
+    };
+    for (const Way& way : ways)
+    {
+        Harness one({ makeService(u"a"_s) });
+        for (const QUrl& address : way.steps) { one.view(u"a"_s)->reportNavigating(address); }
+        // A second attempt does not make the first one unseen.
+        one.view(u"a"_s)->reportFailure(LoadFailure::Network, u"offline"_s);
+        one.manager->retryFailed();
+        one.view(u"a"_s)->reportCommit(way.end);
+        QVERIFY2(one.manager->landingUrl(u"a"_s) == (way.taken ? way.end : QUrl()), qPrintable(way.steps.at(1).toString()));
+    }
 }
 
 void LifecycleTest::aNewAddressTellsWhereItLeads()

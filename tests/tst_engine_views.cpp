@@ -54,6 +54,7 @@
 #include "engine/qtwebengine/FullScreenWindow.h"
 #include "engine/qtwebengine/Processes.h"
 #include "engine/qtwebengine/ProfileHost.h"
+#include "platform/OwnMemory.h"
 
 #include <QQuickWindow>
 #include <QWebEnginePage>
@@ -221,11 +222,13 @@ public:
         navigations.append(url);
         return onNavigation ? onNavigation(source, url) : true;
     }
-    QString downloadPath(WebView& source, const QString& suggestedName) override
+    QString downloadPath(WebView& source, const QString& suggestedName, const DownloadOrigin& from) override
     {
         downloads.append(suggestedName);
+        downloadOrigins.append(from);
         return onDownload ? onDownload(source, suggestedName) : QString();
     }
+    void moreDownloads(WebView&, const QUrl&, std::function<void(bool)> answer) override { answer(true); }
     void downloadFinished(WebView&, const QString& path, bool ok, DownloadProblem problem) override
     {
         finished.append({ path, ok });
@@ -256,6 +259,7 @@ public:
     QList<bool> externalByUser;
     QList<QUrl> navigations;
     QStringList downloads;
+    QList<DownloadOrigin> downloadOrigins;
     QList<std::pair<QString, bool>> finished;
     QList<DownloadProblem> problems; ///< One for each of those.
     QList<WebView*> closing;
@@ -749,6 +753,27 @@ private slots:
         QVERIFY(!m_engine->sharedProcessIds().contains(QCoreApplication::applicationPid()));
     }
 
+    /** The sandbox of a page that is made after that is whole, as the test before shows. */
+    void nobodyLooksIntoThisProgram()
+    {
+#ifdef Q_OS_LINUX
+        const auto isOpen = [] { return isOpenToOthers(QCoreApplication::applicationPid()); };
+        const Shown view(makeView());
+        QVERIFY(!isOpen());
+        {
+            const MemoryOpening one;
+            { const MemoryOpening another; }
+            QVERIFY(isOpen());
+        }
+        QVERIFY(!isOpen());
+        LOAD(view, m_site->url(u"/hello"_s));
+        QTRY_COMPARE(view->processIds().size(), 1);
+        QVERIFY(processLines(view->processIds().constFirst(), "NSpid:").size() > 2);
+#else
+        QSKIP("Linux only.");
+#endif
+    }
+
     /** Nothing of ours: the engine marks its pages for that. This is here to notice if it ever stops. */
     void pagesGoFirstWhenMemoryRunsOut()
     {
@@ -764,6 +789,26 @@ private slots:
         const int own = score(QCoreApplication::applicationPid());
         if (own >= 300) { QSKIP("Whoever started this has marked it already."); }
         QTRY_VERIFY(score(view->processIds().constFirst()) > own);
+    }
+
+    /** Somebody has put a folder of his own where an app's sign-ins go. */
+    void onlyOurOwnFoldersAreUsed()
+    {
+#if defined(Q_OS_UNIX) && __has_include(<QWebEngineView>)
+        if (geteuid() == 0) { QSKIP("Everything belongs to this user."); }
+        const QString profiles = m_folder->filePath(u"profiles"_s);
+        QVERIFY(QFile::link(u"/usr"_s, profiles + u"/swapped"_s));
+        QTest::ignoreMessage(QtWarningMsg, "Comms Hub does not use a folder for sign-in data that is not its own.");
+        QVERIFY(!makeView(u"swapped"_s));
+        // One's own may be on another disk.
+        QVERIFY(QDir().mkpath(m_folder->filePath(u"elsewhere"_s)));
+        QVERIFY(QFile::link(m_folder->filePath(u"elsewhere"_s), profiles + u"/moved"_s));
+        const Shown view(makeView(u"moved"_s));
+        LOAD(view, m_site->url(u"/hello"_s));
+        QCOMPARE(view->url(), m_site->url(u"/hello"_s));
+#else
+        QSKIP("Linux only.");
+#endif
     }
 
     void looksLikeAnOrdinaryBrowser()
@@ -823,6 +868,63 @@ private slots:
         EXPECT_TITLE(view, u"missing"_s);
         QCOMPARE(failed.size(), 3);
         QCOMPARE(commits.size(), 1);
+    }
+
+    void aPageFromTheInternetCannotReachThisComputer_data()
+    {
+        QTest::addColumn<bool>("isPublic");
+        QTest::newRow("from the internet") << true;
+        QTest::newRow("an app on this computer") << false;
+    }
+
+    /** All servers here are on this computer. A page can ask to be treated as one from the internet, though. */
+    void aPageFromTheInternetCannotReachThisComputer()
+    {
+#if __has_include(<QWebEngineView>)
+        if (QByteArray(qWebEngineChromiumVersion()).split('.').value(0).toInt() < 140) { QSKIP("This engine cannot refuse it."); }
+#endif
+        QFETCH(const bool, isPublic);
+        Site router;
+        router.answer(u"/secret"_s, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nAccess-Control-Allow-Origin: *\r\n", "marker");
+        router.answer(u"/picture"_s, "HTTP/1.1 200 OK\r\nContent-Type: image/svg+xml\r\n", "<svg xmlns='http://www.w3.org/2000/svg' width='1' height='1'/>");
+        router.page(u"/frame"_s, "inside");
+        const QByteArray there = router.url(u""_s, u"localhost"_s).toEncoded();
+        m_site->page(u"/visitor"_s, "<body><script>(async () => {"
+                     "const read = await fetch('" + there + "/secret').then(reply => reply.text(), () => 'no');"
+                     "const seen = await new Promise(done => { const picture = new Image; picture.onload = () => done('picture');"
+                     " picture.onerror = () => done('no'); picture.src = '" + there + "/picture'; });"
+                     "const frame = document.createElement('iframe'); frame.src = '" + there + "/frame'; document.body.append(frame);"
+                     "setTimeout(() => { document.title = read + ' ' + seen; }, 500); })();</script>",
+                     isPublic ? "Content-Security-Policy: treat-as-public-address\r\n" : "");
+        const Shown view(makeView());
+        LOAD(view, m_site->url(u"/visitor"_s));
+        EXPECT_TITLE(view, isPublic ? u"no no"_s : u"marker picture"_s);
+        QCOMPARE(router.request(u"/secret"_s).isEmpty(), isPublic);
+        QCOMPARE(router.request(u"/picture"_s).isEmpty(), isPublic);
+        QCOMPARE(router.request(u"/frame"_s).isEmpty(), isPublic);
+    }
+
+    /** Who may count as the app's own site hangs on it: see url::isLanding(). */
+    void everyStepOfARedirectIsTold()
+    {
+        const auto step = [this](const QString& from, const QString& to)
+        {
+            m_site->answer(from, "HTTP/1.1 302 Found\r\nLocation: " + m_site->url(to).toEncoded() + "\r\n", {});
+        };
+        step(u"/first"_s, u"/second"_s);
+        step(u"/second"_s, u"/hello"_s);
+        const Shown view(makeView());
+        QSignalSpy steps(view.view.get(), &WebView::navigating);
+        QSignalSpy commits(view.view.get(), &WebView::navigationCommitted);
+        qsizetype before = -1;
+        connect(view.view.get(), &WebView::navigationCommitted, this, [&] { before = steps.size(); });
+        LOAD(view, m_site->url(u"/first"_s));
+        QCOMPARE(commits.size(), 1);
+        QCOMPARE(before, 3);
+        for (const auto& [index, page] : { std::pair(0, u"/first"_s), std::pair(1, u"/second"_s), std::pair(2, u"/hello"_s) })
+        {
+            QCOMPARE(steps.at(index).constFirst().toUrl(), m_site->url(page));
+        }
     }
 
     void badCertificateIsRefused()
@@ -2382,6 +2484,79 @@ private slots:
         QVERIFY2(name.endsWith(u".txt"_s) && !name.contains(u'/') && !name.contains(u".."_s) && !name.contains(u':'), qPrintable(name));
         QCOMPARE(view->title(), u"get"_s); // The page stays.
         QCOMPARE(failed.size(), 0);
+    }
+
+    /** What the app needs to hold back a frame that saves one file after another, see DownloadGate, and to let go of them again. */
+    void aDownloadTellsWhereItIsFrom()
+    {
+#if __has_include(<QWebEngineView>)
+        const QByteArray save = "<script>const save = address => { const link = document.createElement('a'); link.href = address;"
+                                " link.download = 'made.txt'; document.body.append(link); link.click(); };</script>";
+        m_site->answer(u"/file"_s, "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"a.txt\"\r\n", "contents");
+        m_site->page(u"/frame"_s, save + "<body><script>save('/file')</script>");
+        m_site->page(u"/own"_s, save + "<title>own</title><body><script>onmouseup = () => save(URL.createObjectURL(new Blob(['made here'])));</script>" + InputProbe);
+        const Shown view(makeView());
+        m_site->page(u"/get"_s, "<title>get</title><iframe src='" + m_site->url(u"/frame"_s, u"localhost"_s).toEncoded() + "'></iframe>");
+        LOAD(view, m_site->url(u"/get"_s));
+        QTRY_COMPARE(m_delegate.downloadOrigins.size(), 1);
+        DownloadOrigin from = m_delegate.downloadOrigins.constFirst();
+        QCOMPARE(from.url, m_site->url(u"/file"_s, u"localhost"_s));
+        QVERIFY(from.isUnasked);
+
+        // It was refused. The user says yes to it later.
+        const auto saved = [this](const QString& name)
+        {
+            QFile file(m_folder->filePath(name));
+            return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+        };
+        QTest::qWait(300);
+        m_delegate.onDownload = [&](WebView&, const QString& name) { return m_folder->filePath(u"again "_s + name); };
+        from.again();
+        QTRY_COMPARE(m_delegate.finished.size(), 1);
+        QCOMPARE(saved(u"again a.txt"_s), "contents");
+
+        LOAD(view, m_site->url(u"/own"_s));
+        QVERIFY(acceptsInput(*view.view));
+        QTest::mouseClick(inputOf(*view.view), Qt::LeftButton, {}, QPoint(200, 200));
+        QTRY_COMPARE(m_delegate.downloadOrigins.size(), 3);
+        from = m_delegate.downloadOrigins.constLast();
+        QTRY_COMPARE(m_delegate.finished.size(), 2);
+        QVERIFY(!from.isUnasked);
+        QCOMPARE(from.url.scheme(), u"blob"_s);
+        QVERIFY2(from.url.path().startsWith(m_site->url(u"/"_s).toString()), qPrintable(from.url.toString()));
+        QCOMPARE(saved(u"again made.txt"_s), "made here");
+        QVERIFY(QFile::remove(m_folder->filePath(u"again made.txt"_s)));
+        from.again();
+        QTRY_COMPARE(m_delegate.finished.size(), 3);
+        QCOMPARE(saved(u"again made.txt"_s), "made here");
+#else
+        QSKIP("Edge asks about them itself.");
+#endif
+    }
+
+    /** Some servers pack a file for longer than a click counts. The next one that comes without a click is nobody's wish. */
+    void aLateDownloadBelongsToItsClick()
+    {
+#if __has_include(<QWebEngineView>)
+        m_site->page(u"/own"_s, "<title>own</title><body><script>let clicks = 0; const save = () => { const link = document.createElement('a');"
+                                " link.href = URL.createObjectURL(new Blob(['made here'])); link.download = 'made.txt'; link.click(); };"
+                                " onmouseup = () => { if (++clicks === 1) { save(); } else { setTimeout(save, 16000); setTimeout(save, 17000); } };</script>"
+                                + InputProbe);
+        const Shown view(makeView());
+        LOAD(view, m_site->url(u"/own"_s));
+        QVERIFY(acceptsInput(*view.view));
+        for (int click = 0; click < 2; ++click)
+        {
+            QTest::mouseClick(inputOf(*view.view), Qt::LeftButton, {}, QPoint(200, 200));
+            QTRY_COMPARE(m_delegate.downloadOrigins.size(), 1);
+        }
+        QTRY_COMPARE_WITH_TIMEOUT(m_delegate.downloadOrigins.size(), 3, 25000);
+        QVERIFY(!m_delegate.downloadOrigins.at(0).isUnasked);
+        QVERIFY(!m_delegate.downloadOrigins.at(1).isUnasked);
+        QVERIFY(m_delegate.downloadOrigins.at(2).isUnasked);
+#else
+        QSKIP("Edge asks about them itself.");
+#endif
     }
 
     void aFailedDownloadSaysWhy_data()

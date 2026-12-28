@@ -29,6 +29,10 @@
 #else
 #include <csignal>
 #endif
+#ifdef Q_OS_LINUX
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
 
 using namespace Qt::StringLiterals;
 
@@ -44,6 +48,7 @@ constexpr int PoliteEndMs = 1500;
 constexpr int EndMs = 5000;
 /** For a copy that is ending and has said so. It may have to undo something first, or Edge keeps it. */
 constexpr int NextMs = 20'000;
+constexpr int ConnectMs = 500;
 
 // The whole language: "show", or "show token=..." from a Wayland desktop, each on a line of its own.
 constexpr QByteArrayView ShowCommand = "show";
@@ -106,6 +111,24 @@ QString programOf(qint64 id)
     QString name = QFileInfo(QFile::symLinkTarget(u"/proc/%1/exe"_s.arg(id))).fileName();
     if (name.endsWith(" (deleted)"_L1)) { name.chop(10); } // Updated while it ran.
     return name;
+#endif
+}
+
+/**
+ * Whether this process listens there. A running copy has closed its memory, and then nobody is told which program it is. But who
+ * listens under the name of this folder is a Comms Hub, and the system knows its number. It answers for one that hangs as well.
+ */
+bool isListener([[maybe_unused]] qint64 id, [[maybe_unused]] const QString& name)
+{
+#ifdef Q_OS_LINUX
+    QLocalSocket socket;
+    socket.connectToServer(name);
+    ucred listener {};
+    socklen_t size = sizeof(listener);
+    return socket.waitForConnected(ConnectMs) && ::getsockopt(static_cast<int>(socket.socketDescriptor()), SOL_SOCKET, SO_PEERCRED, &listener, &size) == 0
+        && listener.pid == id && listener.uid == ::geteuid();
+#else
+    return false;
 #endif
 }
 
@@ -202,7 +225,8 @@ qint64 SingleInstance::ownerId() const
     // Computers can share a name, and a number gets a new owner. So what counts is the program that has it here and now.
     const qint64 self = QCoreApplication::applicationPid();
     const QString own = programOf(self);
-    return id > 0 && id <= std::numeric_limits<int>::max() && id != self && !own.isEmpty() && programOf(id) == own ? id : 0;
+    if (id <= 0 || id > std::numeric_limits<int>::max() || id == self || own.isEmpty()) { return 0; }
+    return programOf(id) == own || isListener(id, m_name) ? id : 0;
 }
 
 bool SingleInstance::canEndOwner() const
@@ -247,7 +271,7 @@ SingleInstance::Answer SingleInstance::notifyOwner(const QDeadlineTimer& deadlin
     const auto left = [&deadline](qint64 limit) { return static_cast<int>(std::min(limit, deadline.remainingTime())); };
     m_asked = std::make_unique<QLocalSocket>();
     m_asked->connectToServer(m_name);
-    if (!m_asked->waitForConnected(left(500))) { m_asked.reset(); return Answer::None; }
+    if (!m_asked->waitForConnected(left(ConnectMs))) { m_asked.reset(); return Answer::None; }
     m_asked->write(message);
     // The system takes the message for a copy that hangs as well, so only the answer counts.
     while (!m_asked->peek(WaitAnswer.size()).contains('\n') && m_asked->waitForReadyRead(left(EndMs))) {}

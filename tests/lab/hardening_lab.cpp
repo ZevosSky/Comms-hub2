@@ -9,8 +9,8 @@
  *  P  What do the program and its libraries announce: random addresses (ASLR, with high entropy), no code in data (DEP), checked jumps
  *     (Control Flow Guard), checked returns (CET shadow stack)? Decides whether the build should be refused when one is missing.
  *  Q  Does the self-test pass, and what does Windows really give the program and the processes of Edge while it runs?
- *     Decides about /CETCOMPAT, with which the program has to be built for this. If the machine has no shadow stacks, P and Q say only that
- *     it does no harm there. Input methods, screen readers and drivers load into our process as well: those are for a person to try.
+ *     The program is built with /CETCOMPAT for this. If the machine has no shadow stacks, P and Q say only that it does no harm there.
+ *     Input methods, screen readers and drivers load into our process as well: those are for a person to try.
  */
 #include "Lab.h"
 

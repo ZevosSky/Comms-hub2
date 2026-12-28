@@ -33,11 +33,6 @@ concurrency:
   group: windows-lab
   cancel-in-progress: false
 
-env: # The same as in build.yml.
-  WEBVIEW2_SDK: 1.0.4443.33
-  WEBVIEW2_SDK_SHA256: a570cb0767db31c525040c4f889aa32cedbd71ff92d5fc2e0e98b85f9530d44b
-  QT_WINDOWS: 6.11.2
-
 jobs:
   lab:
     name: ${{ inputs.security != 'no' && 'Security lab' || inputs.desktop && 'Desktop test' || 'WebView2 lab' }}
@@ -83,10 +78,8 @@ jobs:
         timeout-minutes: 15
         run: |
           pip install --disable-pip-version-check --require-hashes --only-binary=:all: -r packaging/windows/aqtinstall.txt
-          python packaging/windows/get-qt.py "$QT_WINDOWS" "$RUNNER_TEMP/qt"
-          curl -fsSL --retry 3 -o sdk.nupkg "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/$WEBVIEW2_SDK/microsoft.web.webview2.$WEBVIEW2_SDK.nupkg"
-          echo "$WEBVIEW2_SDK_SHA256 *sdk.nupkg" | sha256sum -c -
-          7z x -y -o"$RUNNER_TEMP/webview2" sdk.nupkg > /dev/null
+          python packaging/windows/get-qt.py "$RUNNER_TEMP/qt" # Tells the later steps QT_FOLDER.
+          python packaging/fetch.py webview2 "$RUNNER_TEMP/webview2"
       # A warning is no error here: it may not cost the whole run.
       - name: Build only what is asked for
         shell: pwsh
@@ -94,10 +87,8 @@ jobs:
           TARGETS: ${{ inputs.security == 'all' && 'disk_lab access_lab hardening_lab comms-hub' || inputs.security == 'hardening' && 'hardening_lab comms-hub'
             || inputs.security != 'no' && format('{0}_lab', inputs.security) || inputs.desktop && 'comms-hub desktop-test tst_ui_window_home'
             || inputs.questions == 'self-test' && 'comms-hub' || 'webview2_lab' }}
-          # The app is not built with this yet. Whether it can be is one of the questions of "hardening".
-          LDFLAGS: ${{ (inputs.security == 'hardening' || inputs.security == 'all') && '/CETCOMPAT' || '' }}
         run: |
-          $qt = "$env:RUNNER_TEMP/qt/$env:QT_WINDOWS/msvc2022_64"
+          $qt = $env:QT_FOLDER
           cmake -G Ninja -S . -B build -DCMAKE_CXX_COMPILER=cl -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=$qt" "-DCOMMSHUB_WEBVIEW2_SDK=$env:RUNNER_TEMP/webview2"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $targets = -split $env:TARGETS
@@ -136,7 +127,7 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           $crt = Get-ChildItem "$env:VCToolsRedistDir/x64" -Directory -Filter "Microsoft.VC*.CRT" | Select-Object -First 1
-          python packaging/windows/stage.py build/comms-hub.exe "$env:RUNNER_TEMP/qt/$env:QT_WINDOWS/msvc2022_64" "$env:RUNNER_TEMP/webview2" stage uninstall-files.nsh $crt.FullName
+          python packaging/windows/stage.py build/comms-hub.exe $env:QT_FOLDER "$env:RUNNER_TEMP/webview2" stage uninstall-files.nsh $crt.FullName
           packaging/windows/webview2-runtime.ps1
       # One after the other, because they share a folder. They end by themselves after 15, 8 and 5 minutes at the latest.
       # The machine comes with its virus scanner switched off. On the PCs of users it is on, and most of what files cost is its work.

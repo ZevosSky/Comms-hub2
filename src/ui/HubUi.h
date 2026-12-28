@@ -49,6 +49,7 @@ struct HubSnapshot
     bool canSlowPages = false;     ///< See Engine::canSlowPages().
     QString version;
     QString engine;
+    bool engineLacksFixes = false; ///< See Engine::lacksFixes().
 
     const ServiceRow* find(const QString& id) const
     {

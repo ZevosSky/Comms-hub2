@@ -114,6 +114,7 @@ protected:
     void screensChanged() override
     {
         if (m_desktop) { m_desktop->screensChanged(); }     // Not yet while the base is being made.
+        for (Stand& stand : m_stands) { stand.isShownAnew = false; } // The window manager moves windows as well then.
     }
 
     void forget(const QWidget* window) override
@@ -156,7 +157,8 @@ private:
     struct Stand
     {
         int corrections = 0;                                ///< How often it may still be put back since it was shown.
-        QRect shownFor;                                     ///< The last place it was shown anew for.
+        QRect wanted;
+        bool isShownAnew = false;                           ///< To get to that place.
     };
 
     void place(const Piece& piece)
@@ -167,6 +169,8 @@ private:
         // otherwise (seen with Qt 6.10.2).
         if (window.screen() != target) { window.setScreen(target); }
         const QRect wanted = placeOf(piece);
+        Stand& stand = m_stands[piece.window];
+        if (std::exchange(stand.wanted, wanted) != wanted) { stand.isShownAnew = false; }
         // When the screen gets another scale, the size is the same in Qt's eyes and half of it on the screen, and Qt does not pass
         // on what is the same (seen with Qt 6.10.2 in GNOME 50).
         const double scale = target->devicePixelRatio();
@@ -176,7 +180,7 @@ private:
 
     /** i3 gives a new window a place and a size of its own first, now and then after it has listed the window. Asked again only
      *  a few times: a window manager that insists has its way. Xfce's insists that a window which moves keeps away from the edge,
-     *  but not one that is shown: so the window is shown anew, once for each place. */
+     *  but not one that is shown: so the window is shown anew, once each time it gets another place or the screens change. */
     void correct(const QObject* moved)
     {
         for (const Piece& piece : pieces())
@@ -185,9 +189,9 @@ private:
             if (piece.window != moved || !piece.window->isVisible() || piece.window->geometry() == wanted) { continue; }
             Stand& stand = m_stands[piece.window];
             if (stand.corrections > 0) { --stand.corrections; }
-            else if (stand.shownFor != wanted && !piece.window->isActiveWindow())
+            else if (!stand.isShownAnew && !piece.window->isActiveWindow())
             {
-                stand.shownFor = wanted;
+                stand.isShownAnew = true;
                 QMetaObject::invokeMethod(piece.window, &QWidget::hide, Qt::QueuedConnection);
             }
             else { continue; }

@@ -622,6 +622,8 @@ public:
             if (m_placeholder) { m_bubble->frame().area().showPlaceholder(*m_placeholder, m_page); }
             else if (m_page) { m_bubble->frame().area().showPage(m_page); }
         }
+        // The click that folded it may have brought the keyboard too late: with the page out of sight, Qt gave it to a button.
+        else { m_bubble->frame().area().setFocus(Qt::OtherFocusReason); }
         arrive();
         emit expandedChanged(true);
     }

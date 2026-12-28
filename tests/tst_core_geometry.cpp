@@ -236,6 +236,7 @@ private slots:
         const WindowPlacement atTheTop { QRect(100, 0, 1000, 700), false };
         QCOMPARE(restore(atTheTop, { area }, 0), atTheTop.bounds); // At each start again: it does not wander.
         QCOMPARE(restore(std::nullopt, { area }, 0), QRect(240, 40, 1440, 960));
+        QCOMPARE(restore(std::nullopt, { QRect(0, 0, 1600, 868) }, 0), QRect(80, 0, 1440, 867)); // Not as high as if it were maximised.
         QCOMPARE(restore(atTheTop, { area }), QRect(100, 31, 1000, 700));
     }
 

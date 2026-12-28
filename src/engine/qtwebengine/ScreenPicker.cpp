@@ -78,7 +78,7 @@ ScreenPicker::~ScreenPicker()
 bool ScreenPicker::isOpenIn(const QWidget& window)
 {
     const QList<ScreenPicker*> pickers = window.findChildren<ScreenPicker*>();
-    return std::ranges::any_of(pickers, [](const ScreenPicker* picker) { return picker->isVisible(); });
+    return std::ranges::any_of(pickers, [](const ScreenPicker* picker) { return picker->isOpen(); });
 }
 
 void ScreenPicker::addList(const QString& name, QAbstractItemModel* model)

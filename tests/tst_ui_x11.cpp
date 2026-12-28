@@ -120,9 +120,22 @@ public:
     /** From now on wishes() knows who has asked the window manager for the keyboard. */
     void listen()
     {
-        const quint32 mask = XCB_EVENT_MASK_SUBSTRUCTURE_NOTIFY;
+        const quint32 mask = XCB_EVENT_MASK_SUBSTRUCTURE_NOTIFY | XCB_EVENT_MASK_STRUCTURE_NOTIFY; // Ours, and Qt's.
         xcb_change_window_attributes(m_x, m_root, XCB_CW_EVENT_MASK, &mask);
         xcb_flush(m_x);
+    }
+    /** By the X server's clock. */
+    quint32 now()
+    {
+        const quint32 window = create({ 0, 0, 1, 1 });
+        const quint32 mask = XCB_EVENT_MASK_PROPERTY_CHANGE;
+        xcb_change_window_attributes(m_x, window, XCB_CW_EVENT_MASK, &mask);
+        write(window, "TEST", XCB_ATOM_CARDINAL, { 1 });
+        while (const auto event = own(xcb_wait_for_event(m_x)))
+        {
+            if ((event->response_type & 0x7F) == XCB_PROPERTY_NOTIFY) { return reinterpret_cast<const xcb_property_notify_event_t*>(event.get())->time; }
+        }
+        return 0;
     }
     /** The times they gave, for that window. */
     QList<quint32> wishes(quint32 window)
@@ -251,27 +264,32 @@ private slots:
     {
         QFETCH(bool, always);
         Dock dock;
-        const auto open = [&](int up) { dock.stage->arrange({ { .window = &dock.strip, .spot = {}, .size = { 18, 112 }, .inset = { 0, up } } }); };
+        const auto open = [&](int up, int in = 0) { dock.stage->arrange({ { .window = &dock.strip, .spot = {}, .size = { 18, 112 }, .inset = { in, up } } }); };
         open(20);
         QVERIFY(QTest::qWaitForWindowExposed(&dock.strip));
         QTest::qWait(200);
         Stranger other;
         int shown = 0;
-        QRect last = dock.strip.geometry();
+        QRect showing = dock.strip.geometry();
         QTimer manager;
         connect(&manager, &QTimer::timeout, this, [&]
         {
             const QRect now = dock.strip.geometry();
-            if (!dock.strip.isVisible() || now.right() < 1919 || now == last || (shown && !always)) { return; }
+            if (!dock.strip.isVisible() || now.right() < 1919 || (now == showing && !(shown && always))) { return; }
             other.move(idOf(dock.strip), now.topLeft() - QPoint(11, 0));
         });
         manager.start(2);
         struct Count : QObject
         {
             int& shown;
-            explicit Count(int& number) : shown(number) {}
-            bool eventFilter(QObject*, QEvent* event) override { shown += event->type() == QEvent::Show; return false; }
-        } count(shown);
+            QRect& showing;
+            Count(int& number, QRect& at) : shown(number), showing(at) {}
+            bool eventFilter(QObject* window, QEvent* event) override
+            {
+                if (event->type() == QEvent::Show) { ++shown; showing = static_cast<QWidget*>(window)->geometry(); }
+                return false;
+            }
+        } count(shown, showing);
         dock.strip.installEventFilter(&count);
         open(300);
         QTRY_COMPARE(shown, 1);
@@ -279,6 +297,20 @@ private slots:
         QCOMPARE(shown, 1);                                 // No quarrel.
         QCOMPARE(dock.strip.geometry().right() == 1919, !always);
         QVERIFY(dock.strip.isVisible());
+        if (always) { return; }
+
+        // Away from there and back, and as when a screen has gone: the window manager alone has moved it.
+        showing = {};
+        open(300, 40);
+        QTRY_COMPARE(dock.strip.geometry().right(), 1879);
+        open(300);
+        QTRY_COMPARE(shown, 2);
+        QTRY_COMPARE(dock.strip.geometry().right(), 1919);
+        emit dock.screens.changed();
+        showing = {};
+        other.move(idOf(dock.strip), dock.strip.geometry().topLeft() - QPoint(11, 0));
+        QTRY_COMPARE(shown, 3);
+        QTRY_COMPARE(dock.strip.geometry().right(), 1919);
     }
 
     /** The full window asks for the free area as well. That must not make the dock deaf: both use one connection. */
@@ -297,6 +329,45 @@ private slots:
         xcb_connection_t* const ours = qGuiApp->nativeInterface<QNativeInterface::QX11Application>()->connection();
         const auto listens = own(xcb_get_window_attributes_reply(ours, xcb_get_window_attributes(ours, panel), nullptr));
         QVERIFY(listens && (listens->your_event_mask & XCB_EVENT_MASK_PROPERTY_CHANGE));
+    }
+
+    /** MATE's window manager does not hear one that is older, and leaves a film above the dock. */
+    void aCallIsNotOlderThanTheLastClick()
+    {
+        Stranger other;
+        Dock dock;
+        dock.open();
+        QVERIFY(QTest::qWaitForWindowExposed(&dock.page));
+        QTest::qWait(300);
+        QThread::msleep(20);
+        const quint32 click = other.now();                  // Qt has no way to hear of it.
+        other.listen();
+        dock.stage->call();
+        QTRY_VERIFY(!other.wishes(idOf(dock.page)).isEmpty());
+        QTRY_VERIFY(dock.page.isActiveWindow());
+        const QList<quint32> times = other.wishes(idOf(dock.page));
+        QVERIFY2(times.last() >= click, qPrintable(u"%1 < %2"_s.arg(times.last()).arg(click)));
+    }
+
+    /** A page has left its full screen: the dock is on its way back when it is to get the keyboard. */
+    void aDockThatComesBackGetsTheKeyboard()
+    {
+        Stranger other;
+        const quint32 work = other.create({ 1000, 100, 600, 400 });
+        other.show(work);
+        QTRY_VERIFY(other.isActive(work));
+        Dock dock;
+        dock.open();
+        QVERIFY(QTest::qWaitForWindowExposed(&dock.page));
+        const quint32 film = other.film();
+        QTRY_VERIFY(!dock.page.isVisible());
+        dock.stage->keepKeys();
+        QTest::qWait(100);
+        other.destroy(film);
+        QTRY_VERIFY(dock.page.isVisible());
+        QTRY_VERIFY(dock.page.isActiveWindow());
+        QTest::qWait(300);
+        QVERIFY(dock.page.isActiveWindow());
     }
 
     void aPagesQuestionWaitsForAClick()

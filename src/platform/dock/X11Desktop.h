@@ -84,7 +84,7 @@ protected:
 private:
     enum Atom { ActiveWindow, ClientsStacking, Workarea, CurrentDesktop, WmCheck, WmState, WmDesktop, WindowType, Strut, StrutPartial,
                 StateSticky, StateAbove, StateSkipTaskbar, StateSkipPager, StateFullscreen, StateHidden, StateMaxHorz, StateMaxVert,
-                StateAttention, TypeDesktop, TypeDock, UserTime, AtomCount };
+                StateAttention, TypeDesktop, TypeDock, UserTime, Now, AtomCount };
     enum class Manager { Arrived, Listing, Known };         ///< How far a window manager is that has just taken over.
     enum class Ask { Everything, Above, NotAbove, CalmDown, Keys };
     struct Panel
@@ -119,6 +119,7 @@ private:
 
     void prepare(quint32 window);
     void ask(quint32 window, Ask what);
+    void takeKeysNow(QWidget& window, quint32 time);
     void watch(QList<quint32> windows);
     static QRect nativeRect(const QScreen& screen);
 
@@ -136,6 +137,7 @@ private:
     QList<Panel> m_panels;
     QList<QRect> m_areas;                                   ///< The free area of each screen, where the window manager says so.
     QList<QRect> m_covered;                                 ///< Native rectangles of the screens a full-screen window covers.
+    QPointer<QWidget> m_wantsKeys;                          ///< Until the server has said what time it is.
     QSet<quint32> m_quiet;                                  ///< Own windows that came quietly and still wait for their click.
     QHash<const QWidget*, QList<quint32>> m_away;           ///< The states of the dialogs that takeAway() took. Addresses only.
     QTimer m_soon;                                          ///< One look for a burst of notices.

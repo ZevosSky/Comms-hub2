@@ -130,6 +130,27 @@ private slots:
         QCOMPARE(desk.stage.keysGiven.size(), 2);
     }
 
+    /** The click that folds it brings the keyboard as well, but only when the page is out of sight. */
+    void aCallAfterFoldingTypesIntoThePage()
+    {
+        Dock desk;
+        QWidget page;
+        page.setFocusPolicy(Qt::StrongFocus);
+        desk.dock->showPage(&page);
+        desk.dock->setActive(true);
+        QWidget* const bubble = topLevel(Bubble);
+        click(buttonNamed(bubble, u"Collapse"_s));
+        QVERIFY(!bubble->isVisible());
+        screens::keyboardTo(bubble->windowHandle());
+        screens::keyboardElsewhere();
+        QVERIFY(qobject_cast<QAbstractButton*>(bubble->focusWidget())); // Then Space would press it.
+
+        desk.dock->call();
+        bubble->activateWindow();
+        QTRY_COMPARE(QApplication::focusWidget(), &page);
+        desk.dock->showPage(nullptr);
+    }
+
     void ourOwnFilmHidesIt_data()
     {
         QTest::addColumn<bool>("open");

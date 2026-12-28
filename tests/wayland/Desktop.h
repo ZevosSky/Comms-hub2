@@ -62,6 +62,8 @@ public:
     /** Closes the layer window that was put up last, as KWin does for Alt+F4. */
     void closeTopmost();
 
+    /** Gives the keyboard to the first ordinary window, or takes it away. */
+    void activate(bool yes);
     /** Of the mouse, on the first layer window: from the outside of all windows and back again. */
     void click(QPoint at);
 

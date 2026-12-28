@@ -388,6 +388,57 @@ private slots:
         QCOMPARE(desktop->on(Role::Layer).size(), 2);
     }
 
+    /** The desktop would give it the keyboard, and with it what the user types into another program. */
+    void aQuestionOfAPageWaitsForTheUser()
+    {
+        const auto windows = [] { return desktop->on(Role::Window).size(); };
+        Page window;
+        window.resize(500, 400);
+        window.show();
+        QTRY_COMPARE(windows(), 1);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        desktop->activate(true);
+        QTRY_VERIFY(qGuiApp->focusWindow());
+        {
+            Sheet question(&window);
+            question.setAskedByPage();
+            question.open();
+            QTRY_COMPARE(windows(), 2);                     // The user is here.
+        }
+        QTRY_COMPARE(windows(), 1);
+        desktop->activate(false);
+        QTRY_VERIFY(!qGuiApp->focusWindow());
+
+        Sheet ours(&window);
+        ours.open();
+        QTRY_COMPARE(windows(), 2);                         // Not a page's.
+        ours.close();
+        Sheet question(&window);
+        question.setAskedByPage();
+        QSignalSpy finished(&question, &QDialog::finished);
+        question.open();
+        QTest::qWait(200);
+        QCOMPARE(windows(), 1);
+        QVERIFY(question.isOpen());
+        desktop->activate(true);
+        QTRY_COMPARE(windows(), 2);
+        QCOMPARE(finished.count(), 0);
+        question.close();
+        desktop->activate(false);
+        QTRY_VERIFY(!qGuiApp->focusWindow());
+
+        // One that ends while it waits has given its answer, and one that is asked in place of the page as well.
+        Sheet waiting(&window);
+        waiting.setAskedByPage();
+        QTimer::singleShot(100, &waiting, &QDialog::reject);
+        QCOMPARE(waiting.exec(), int(QDialog::Rejected));
+        QVERIFY(!waiting.isOpen());
+        desktop->activate(true);
+        QTRY_VERIFY(qGuiApp->focusWindow());
+        QTest::qWait(100);
+        QCOMPARE(windows(), 1);
+    }
+
     void theEndOfTheDockIsTheEndOfItsWindows()
     {
         const int others = desktop->objects().value("zwlr_layer_shell_v1"); // Before version 3 they stay for good.

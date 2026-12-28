@@ -55,13 +55,16 @@ inline bool set([[maybe_unused]] const QList<Screen>& wanted)
 #endif
 }
 
-/** The user goes to another program. */
-inline void keyboardElsewhere()
+/** The desktop gives the keyboard to this window. */
+inline void keyboardTo([[maybe_unused]] QWindow* window)
 {
 #ifdef COMMSHUB_TEST_SCREENS
-    QWindowSystemInterface::handleFocusWindowChanged<QWindowSystemInterface::SynchronousDelivery>(nullptr);
+    QWindowSystemInterface::handleFocusWindowChanged<QWindowSystemInterface::SynchronousDelivery>(window);
 #endif
 }
+
+/** The user goes to another program. */
+inline void keyboardElsewhere() { keyboardTo(nullptr); }
 
 /** The mouse comes to this window, or the window to the mouse. */
 inline void mouseOver([[maybe_unused]] QWindow& window)

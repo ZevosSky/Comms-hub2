@@ -131,9 +131,15 @@ void WebView2Engine::releaseProfile(const QString&)
 void WebView2Engine::deleteProfileData(const QString& serviceId, std::function<void(bool)> done)
 {
     const QString name = profileNameFor(profileOf(serviceId));
+    m_runtime->profiles().forget(name);
     if (!m_unfinished.contains(name)) { m_unfinished.append(name); }
     saveUnfinished();
     eraseProfile(name, std::move(done));
+}
+
+void WebView2Engine::forgetSession(const QString& serviceId)
+{
+    m_runtime->profiles().forget(profileNameFor(profileOf(serviceId)));
 }
 
 void WebView2Engine::eraseProfile(const QString& name, std::function<void(bool)> done)

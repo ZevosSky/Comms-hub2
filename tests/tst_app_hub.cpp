@@ -35,6 +35,7 @@
 #include <QApplication>
 #include <QCheckBox>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -146,6 +147,10 @@ struct EngineLog
     bool reportsOrphanedDownloads = true;
     QString refused; ///< The app whose pages cannot be created.
     std::function<void(bool)> answerDeletion;
+    QStringList forgotten;
+    int writes = 0;
+    bool holdsWrites = false;           ///< Then the test runs `answerWrite`.
+    std::function<void()> answerWrite;
     bool outdated = false;
     int restarts = 0;
     QStringList loadedAtRestart; ///< Must be empty: the old engine ends only when all its pages are gone.
@@ -171,6 +176,13 @@ public:
     {
         m_log.deleted.append(id);
         m_log.answerDeletion = std::move(done);
+    }
+    void forgetSession(const QString& id) override { m_log.forgotten.append(id); }
+    void writeSignIns(std::function<void()> done) override
+    {
+        ++m_log.writes;
+        if (m_log.holdsWrites) { m_log.answerWrite = std::move(done); }
+        else { done(); }
     }
     QList<qint64> sharedProcessIds() const override { return {}; }
     bool isOutdated() const override { return m_log.outdated; }
@@ -705,6 +717,7 @@ private slots:
     void survivesStaleSocket();
     void waitsForACopyThatIsEnding();
     void waitsUntilTheNetworkHasSettled();
+    void saysOnceThatThePcGoesToSleep();
     void aLockFromElsewhereStopsNobody_data();
     void aLockFromElsewhereStopsNobody();
     void severalStartsOnALeftLockFindEachOther();
@@ -735,6 +748,8 @@ private slots:
     void aPlaceOnAMissingScreenIsNotForgotten();
     void startsMaximisedAndCanBeRestored();
     void aMoveJustBeforeTheEndIsSaved();
+    void signInsAreWrittenBeforeTheEnd();
+    void whatWasKeptOfASessionGoesWithTheAddressAndTheApp();
     void noWindowStaysBehindAScreenThatGoes();
     void comesToTheDesktopInUse();
     void theEndOfTheSessionEndsTheApp_data();
@@ -1358,6 +1373,20 @@ void TestAppHub::waitsUntilTheNetworkHasSettled()
     QTRY_COMPARE_WITH_TIMEOUT(worthwhile.size(), 1, 10000);
     QTest::qWait(100);
     QCOMPARE(worthwhile.size(), 1);
+}
+
+void TestAppHub::saysOnceThatThePcGoesToSleep()
+{
+    WakeWatcher watcher;
+    QSignalSpy sleeps(&watcher, &WakeWatcher::goingToSleep);
+    const auto tell = [&watcher](bool isGoing) { return QMetaObject::invokeMethod(&watcher, "onPrepareForSleep", Q_ARG(bool, isGoing)); };
+    QVERIFY(tell(true));
+    QVERIFY(tell(true)); // Windows tells every window.
+    QCOMPARE(sleeps.size(), 1);
+    QVERIFY(tell(false));
+    QCOMPARE(sleeps.size(), 1);
+    QVERIFY(tell(true));
+    QCOMPARE(sleeps.size(), 2);
 }
 
 namespace
@@ -2056,6 +2085,54 @@ void TestAppHub::aMoveJustBeforeTheEndIsSaved()
     QTRY_COMPARE(hub.app->mainWindow()->windowHandle()->geometry(), QRect(160, 120, 920, 610));
     hub.app->saveNow();
     QCOMPARE(hub.app->config().config().mainWindow, std::optional(WindowPlacement { QRect(160, 120, 920, 610), false }));
+}
+
+void TestAppHub::signInsAreWrittenBeforeTheEnd()
+{
+    Fixture hub;
+    QCOMPARE(hub.log.writes, 0);
+    hub.app->saveNow();
+    QCOMPARE(hub.log.writes, 1);
+
+    // The session ends: the program waits for the answer, but not for one that never comes.
+    hub.log.holdsWrites = true;
+    bool isAnswered = false;
+    QTimer::singleShot(100, hub.app.get(), [&]() { isAnswered = true; hub.log.answerWrite(); });
+    hub.app->saveNow();
+    QVERIFY(isAnswered);
+    QElapsedTimer waited;
+    waited.start();
+    hub.app->saveNow();
+    QVERIFY(waited.elapsed() >= 900 && waited.elapsed() < 3000);
+    hub.log.answerWrite(); // Too late, and harmless.
+    QCOMPARE(hub.log.writes, 3);
+
+    // Quitting does not hold the windows up.
+    hub.app->quit();
+    QTRY_COMPARE(hub.log.writes, 4);
+    QCOMPARE(hub.quits, 0);
+    hub.log.answerWrite();
+    QCOMPARE(hub.quits, 1);
+}
+
+void TestAppHub::whatWasKeptOfASessionGoesWithTheAddressAndTheApp()
+{
+    Fixture hub;
+    ServiceDraft draft;
+    draft.id = u"one"_s;
+    draft.name = u"Uno"_s;
+    draft.address = u"https://one.example.com/"_s;
+    draft.enabled = true;
+    QCOMPARE(hub.app->saveService(draft), QString());
+    hub.app->setServiceEnabled(u"two"_s, false);
+    QTRY_VERIFY(!hub.page(u"two"_s));
+    QCOMPARE(hub.log.forgotten, QStringList());
+    draft.address = u"https://uno.example.com/"_s;
+    QCOMPARE(hub.app->saveService(draft), QString());
+    QTRY_COMPARE(hub.log.forgotten, QStringList { u"one"_s });
+    hub.app->removeService(u"two"_s, false); // Its data stay.
+    QTRY_COMPARE(hub.log.forgotten, (QStringList { u"one"_s, u"two"_s }));
+    QCOMPARE(hub.log.deleted, QStringList());
 }
 
 void TestAppHub::noWindowStaysBehindAScreenThatGoes()

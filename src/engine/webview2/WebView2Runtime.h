@@ -6,6 +6,7 @@
  */
 #pragma once
 
+#include "engine/common/ProfileKeeper.h"
 #include "engine/webview2/ComSupport.h"
 
 #include <QElapsedTimer>
@@ -15,8 +16,10 @@
 #include <QString>
 #include <QTimer>
 
+#include <functional>
 #include <memory>
 #include <optional>
+#include <utility>
 #include <vector>
 
 namespace hub::webview2
@@ -57,6 +60,8 @@ private:
 struct Browser
 {
     ComPtr<ICoreWebView2Environment10> environment;
+    UINT32 process = 0;    ///< The browser process of the newest controller.
+    UINT32 ended = 0;      ///< The last one that has ended.
     bool running = false;  ///< Its process may be running. The data folder is free for another version only when it is not.
     bool outdated = false; ///< Edge has installed a newer version since.
     Subscriptions events;
@@ -67,7 +72,7 @@ class Runtime final : public QObject
     Q_OBJECT
 
 public:
-    using ControllerHandler = ICoreWebView2CreateCoreWebView2ControllerCompletedHandler;
+    using Opened = std::function<void(HRESULT result, ICoreWebView2Controller* controller)>;
 
     Runtime(LoaderApi loader, QString userDataFolder);
     ~Runtime() override;
@@ -92,19 +97,23 @@ public:
     void leaveOutdated();
 
     /**
-     * Opens a hidden controller in the named profile, parented to the parking window. Fails instead of falling back
-     * to Edge's default profile, which every app would then share.
+     * Opens a hidden controller in the named profile, parented to the parking window, once that is safe for the sign-ins
+     * in it: see ProfileKeeper. `opened` runs once, later, unless closeSoon() comes first. The number names the request
+     * and then the controller.
      */
-    HRESULT createController(Browser& browser, const QString& profile, ControllerHandler* completed);
+    quint64 open(const std::shared_ptr<Browser>& browser, const QString& profile, ProfileKeeper::Purpose purpose, Opened opened);
 
     /** A hidden window that holds controllers while they have no visible home. */
     HWND parkingWindow() const noexcept { return m_parking; }
 
     /**
-     * Closes a controller on the next turn of the event loop. Not at once, because a view is often destroyed inside
-     * one of its own events, where Edge waits for us and refuses calls that must leave the process.
+     * Nobody uses it from now on. The controller is closed on the next turn of the event loop at the earliest. Not at once,
+     * because a view is often destroyed inside one of its own events, where Edge waits for us and refuses calls that must
+     * leave the process. 0 is nothing.
      */
-    void closeSoon(ComPtr<ICoreWebView2Controller> controller);
+    void closeSoon(quint64 opened, ProfileKeeper::End end = ProfileKeeper::End::Closed);
+
+    ProfileKeeper& profiles() noexcept { return *m_profiles; }
 
     /** Processes from the last snapshot. Asking starts a new one when it is old; nothing ever waits for it. */
     QList<qint64> rendererProcesses(quint32 mainFrameId);
@@ -117,6 +126,8 @@ signals:
     void screensChanged(); ///< See Engine.
 
 private:
+    /** Fails instead of falling back to Edge's default profile, which every app would then share. */
+    HRESULT createController(Browser& browser, const QString& profile, ICoreWebView2CreateCoreWebView2ControllerCompletedHandler* completed);
     void onEnvironment(HRESULT result, ICoreWebView2Environment* environment);
     void onNewVersion(Browser& browser);
     void onProcessEnded(Browser& browser);
@@ -138,7 +149,9 @@ private:
     QString m_version;
     bool m_starting = false;
     QElapsedTimer m_startedAt;
-    std::vector<ComPtr<ICoreWebView2Controller>> m_retired;
+    QElapsedTimer m_clock;
+    std::unique_ptr<ProfileKeeper> m_profiles;
+    std::vector<std::pair<quint64, ProfileKeeper::End>> m_retired;
 
     QHash<quint32, QList<qint64>> m_renderers; ///< Main frame id -> processes. Replaced as a whole.
     QList<qint64> m_shared;

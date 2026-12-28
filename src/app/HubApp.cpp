@@ -32,8 +32,11 @@
 #include "ui/window/WindowHome.h"
 
 #include <QApplication>
+#include <QEventLoop>
 #include <QKeyEvent>
 #include <QMouseEvent>
+#include <QPointer>
+#include <QTimer>
 #include <QUuid>
 
 #include <algorithm>
@@ -54,6 +57,7 @@ constexpr int AttemptsBeforeAlert = 3;
 constexpr int QuietChecksToRestart = 10;
 constexpr int RestartAnswerMs = 3000;
 constexpr int MaxNameLength = 80;
+constexpr int SignInsBackstopMs = 1000; ///< The engine has promised to be done by then.
 
 QStringList enabledIds(const HubConfig& config)
 {
@@ -110,6 +114,7 @@ HubApp::HubApp(HubOptions options, std::unique_ptr<Engine> engine)
         connect(m_notifier.get(), &Notifier::openRequested, this, &HubApp::reveal);
         connect(m_wake.get(), &WakeWatcher::retryWorthwhile, m_manager.get(), &ServiceManager::retryFailed);
         connect(m_wake.get(), &WakeWatcher::retryWorthwhile, this, &HubApp::checkForUpdatesAgain);
+        connect(m_wake.get(), &WakeWatcher::goingToSleep, this, [this]() { m_engine->writeSignIns([] {}); });
     }
 
     connect(m_config.get(), &ConfigStore::changed, this, &HubApp::onConfigChanged);
@@ -301,6 +306,19 @@ void HubApp::saveNow()
 {
     if (m_mainHome) { m_mainHome->takeNow(); }
     m_config->flush();
+
+    // The browser may be ended together with us, before it has written the latest sign-ins.
+    QEventLoop waiting;
+    bool isWritten = false;
+    m_engine->writeSignIns([&isWritten, loop = QPointer<QEventLoop>(&waiting)]()
+    {
+        if (!loop) { return; }
+        isWritten = true;
+        loop->quit();
+    });
+    if (isWritten) { return; }
+    QTimer::singleShot(SignInsBackstopMs, &waiting, &QEventLoop::quit);
+    waiting.exec(QEventLoop::ExcludeUserInputEvents);
 }
 
 // ---------------------------------------------------------------------------------------------------- a newer engine
@@ -933,10 +951,11 @@ QString HubApp::saveService(const ServiceDraft& draft)
     });
     if (!service(next.id)) { return u"There is no room for another app. Remove one first."_s; }
     m_config->removeUnusedIcons();
-    const auto finish = [this, wanted]()
+    const auto finish = [this, wanted, moves]()
     {
         if (!service(wanted.id)) { return; }
         if (!wanted.enabled) { forgetAlerts(wanted.id); }
+        if (moves) { m_engine->forgetSession(wanted.id); }
         updateService(wanted.id, [&](Service& service)
         {
             service.url = wanted.url;
@@ -983,7 +1002,9 @@ void HubApp::removeNow(const QString& id, bool deleteData)
     m_config->removeUnusedIcons();
     showStatus(u"Removed %1."_s.arg(name));
 
-    if (!deleteData || !sharingProfile(id).isEmpty()) { return; }
+    if (!sharingProfile(id).isEmpty()) { return; }
+    m_engine->forgetSession(id);
+    if (!deleteData) { return; }
     // The page is closing by now; the engine deletes only after it has gone.
     m_engine->deleteProfileData(id, [self = QPointer<HubApp>(this), name](bool ok)
     {

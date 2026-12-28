@@ -33,7 +33,7 @@
  * which completes the deferral exactly once: on the answer, when the app drops the request, or when this view goes.
  *
  * DESTRUCTION. ~View cancels the callback scope, settles what Edge waits for, removes every event registration, moves the
- * controller out of the host window, and hands it to Runtime::closeSoon.
+ * controller out of the host window, and gives it back with Runtime::closeSoon.
  */
 #include "engine/webview2/WebView2View.h"
 
@@ -182,7 +182,7 @@ ComPtr<ICoreWebView2ExecuteScriptCompletedHandler> ignoreResult(const CallbackSc
 
 View::View(std::shared_ptr<Runtime> runtime, QString profile, const Service& service, WebViewDelegate& delegate)
     : m_runtime(std::move(runtime)), m_profile(std::move(profile)), m_userAgent(service.userAgent), m_builtIn(service.builtIn),
-      m_delegate(delegate), m_host(new Host(Host::Kind::Embedded)), m_ground(makeGround())
+      m_delegate(delegate), m_host(new Host(Host::Kind::Embedded)), m_signIn(service), m_ground(makeGround())
 {
     watch(m_host);
     m_creationTimer.setSingleShot(true);
@@ -231,11 +231,11 @@ void View::closePage()
     m_events.clear();
     m_find.reset();
     m_page.reset();
-    if (!m_controller) { return; }
     // Out of the host window first: Windows destroys child windows with their parent, and Edge's must not be one.
     park();
-    m_runtime->closeSoon(ComPtr<ICoreWebView2Controller>(m_controller.get()));
     m_controller.reset();
+    if (m_signIn.hasLeft()) { m_runtime->profiles().signInLeft(m_profile); }
+    m_runtime->closeSoon(std::exchange(m_opened, 0), m_end);
 }
 
 void View::start()
@@ -251,23 +251,12 @@ void View::createController()
 {
     m_stage = Stage::Creating;
     m_browser = m_heldWindow ? m_heldWindow->browser : m_runtime->browser();
-    const auto completed = makeCallback<Runtime::ControllerHandler>(
-        m_scope, [this](HRESULT result, ICoreWebView2Controller* controller) { onController(result, controller); },
-        // This view died while Edge was still opening the page: close it at once, or it would run with no owner.
-        [](HRESULT, ICoreWebView2Controller* controller) { if (controller) { controller->Close(); } });
-    const HRESULT started = m_runtime->createController(*m_browser, m_profile, completed.get());
-    if (FAILED(started)) { later([this, started] { onController(started, nullptr); }); }
+    m_opened = m_runtime->open(m_browser, m_profile, ProfileKeeper::Purpose::Page,
+                               [this](HRESULT result, ICoreWebView2Controller* controller) { onController(result, controller); });
 }
 
 void View::onController(HRESULT result, ICoreWebView2Controller* controller)
 {
-    // Can only be a second answer to one request. Never drop a controller without closing it.
-    if (m_stage != Stage::Creating || m_controller)
-    {
-        if (controller) { controller->Close(); }
-        return;
-    }
-
     if (FAILED(result) || !controller)
     {
         const bool hopeless = result == HRESULT_FROM_WIN32(ERROR_DELETE_PENDING) ||
@@ -292,7 +281,6 @@ void View::onController(HRESULT result, ICoreWebView2Controller* controller)
     if (SUCCEEDED(opened->get_CoreWebView2(page.put()))) { m_page = page.as<ICoreWebView2_14>(); }
     if (!m_controller || !m_page || !lockDown())
     {
-        opened->Close();
         m_controller.reset();
         m_page.reset();
         creationFailed(u"The Microsoft Edge WebView2 Runtime on this PC is too old to show pages safely. Update it from "
@@ -514,7 +502,7 @@ void View::creationFailed(const QString& message)
     m_stage = Stage::Failed;
     m_creationTimer.stop();
     m_loading = false;
-    // Set only when guest.js was never confirmed. A new attempt starts with a new page.
+    // A new attempt starts with a new page.
     closePage();
     m_browser.reset();
     const bool wasPopup = m_heldWindow.has_value();
@@ -970,6 +958,7 @@ void View::updateUrl()
     const QUrl current(readText(m_page.get(), &ICoreWebView2::get_Source));
     if (current == m_url) { return; }
     m_url = current;
+    if (m_signIn.hasLeft(current)) { m_runtime->profiles().signInLeft(m_profile); }
     emit urlChanged(current);
 }
 
@@ -1200,6 +1189,7 @@ void View::onProcessFailed(ICoreWebView2ProcessFailedEventArgs* args)
     if (!browserGone && kind != COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED) { return; }
 
     m_stage = Stage::Gone;
+    m_end = browserGone ? ProfileKeeper::End::Lost : ProfileKeeper::End::Crashed;
     if (browserGone) { m_runtime->discardEnvironment(m_browser); }
 
     const auto details = queryAs<ICoreWebView2ProcessFailedEventArgs2>(args);

@@ -4,6 +4,8 @@
  */
 #include "engine/webview2/WebView2Runtime.h"
 
+#include "engine/webview2/WebView2Store.h"
+
 #include <QCoreApplication>
 #include <QDir>
 #include <QLocale>
@@ -172,12 +174,19 @@ Runtime::Runtime(LoaderApi loader, QString userDataFolder)
     m_leaveTimeout.setSingleShot(true);
     m_leaveTimeout.setInterval(LeaveMs);
     connect(&m_leaveTimeout, &QTimer::timeout, this, &Runtime::finishLeaving);
+    m_clock.start();
+    m_profiles = std::make_unique<ProfileKeeper>(ProfileKeeper::World {
+        .now = [this] { return m_clock.elapsed(); },
+        .after = [this](int ms, std::function<void()> then) { QTimer::singleShot(ms, this, std::move(then)); },
+        .look = [this](const QString& profile) { return lookAtCookies(m_userDataFolder, profile); },
+        .cipher = memoryCipher(),
+        .marksFile = QDir(m_userDataFolder).filePath(u"profiles-opened.txt"_s) });
 }
 
 Runtime::~Runtime()
 {
     m_scope.cancel();
-    closeRetired();
+    m_profiles.reset(); // Closes every page there is.
     m_browser.reset();
     m_leaving.reset();
     if (m_parking) { DestroyWindow(m_parking); }
@@ -238,8 +247,12 @@ void Runtime::onEnvironment(HRESULT result, ICoreWebView2Environment* environmen
         m_browser->environment, m_scope, [queued](ICoreWebView2Environment*, IUnknown*) { queued(&Runtime::onNewVersion); });
     m_browser->events.add<&ICoreWebView2Environment5::add_BrowserProcessExited,
                           &ICoreWebView2Environment5::remove_BrowserProcessExited>(
-        m_browser->environment, m_scope, [queued](ICoreWebView2Environment*, ICoreWebView2BrowserProcessExitedEventArgs*)
-        { queued(&Runtime::onProcessEnded); });
+        m_browser->environment, m_scope,
+        [queued, reporting = std::weak_ptr<Browser>(m_browser)](ICoreWebView2Environment*, ICoreWebView2BrowserProcessExitedEventArgs* args)
+        {
+            if (const auto browser = reporting.lock()) { args->get_BrowserProcessId(&browser->ended); }
+            queued(&Runtime::onProcessEnded);
+        });
     emit environmentReady();
 }
 
@@ -261,6 +274,9 @@ void Runtime::onNewVersion(Browser& browser)
 void Runtime::onProcessEnded(Browser& browser)
 {
     browser.running = false;
+    // Pages that nobody uses any more are still open in there, and nobody else would hear that they have gone with it.
+    // The report may come so late that there are pages in a new process.
+    if (browser.ended == browser.process) { m_profiles->lost(&browser); }
     if (&browser == m_leaving.get()) { finishLeaving(); }
     else if (&browser == m_browser.get() && browser.outdated) { discardUnusedEnvironment(); }
 }
@@ -269,6 +285,7 @@ void Runtime::leaveOutdated()
 {
     if (!isOutdated()) { return; }
     m_leaving = m_browser;
+    m_profiles->letCrashedGo(); // They would keep its process.
     forgetEnvironment();
     if (m_leaving->running) { m_leaveTimeout.start(); }
     else { finishLeaving(); }
@@ -283,6 +300,7 @@ void Runtime::finishLeaving()
 
 void Runtime::discardEnvironment(const std::shared_ptr<Browser>& broken)
 {
+    m_profiles->lost(broken.get());
     if (m_browser == broken) { forgetEnvironment(); }
 }
 
@@ -300,7 +318,36 @@ void Runtime::forgetEnvironment()
     m_processesAsked.invalidate();
 }
 
-HRESULT Runtime::createController(Browser& browser, const QString& profile, ControllerHandler* completed)
+quint64 Runtime::open(const std::shared_ptr<Browser>& browser, const QString& profile, ProfileKeeper::Purpose purpose, Opened opened)
+{
+    // Held by whoever asks, and not in here: discardUnusedEnvironment() counts.
+    const auto create = [this, in = std::weak_ptr<Browser>(browser), profile](const ProfileKeeper::Created& created)
+    {
+        const auto completed = makeCallback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
+            m_scope, [in, created](HRESULT result, ICoreWebView2Controller* controller)
+            {
+                std::shared_ptr<Browser> home = in.lock();
+                if (SUCCEEDED(result) && controller && home)
+                {
+                    created(S_OK, std::make_shared<ControllerPage>(std::move(home), controller));
+                    return;
+                }
+                if (controller) { controller->Close(); }
+                home.reset();
+                created(FAILED(result) ? result : E_FAIL, nullptr);
+            },
+            // The program ends while Edge was still opening the page: close it at once, or it would run with no owner.
+            [](HRESULT, ICoreWebView2Controller* controller) { if (controller) { controller->Close(); } });
+        const auto ask = [&](const std::shared_ptr<Browser>& home) { return home ? createController(*home, profile, completed.get()) : E_ABORT; };
+        const HRESULT started = ask(in.lock());
+        if (FAILED(started)) { created(started, nullptr); }
+    };
+    return m_profiles->open({ .profile = profile, .browser = browser.get(), .purpose = purpose, .create = create,
+                              .opened = [opened = std::move(opened)](long result, KeptPage* page)
+                              { opened(result, page ? static_cast<ControllerPage*>(page)->controller() : nullptr); } });
+}
+
+HRESULT Runtime::createController(Browser& browser, const QString& profile, ICoreWebView2CreateCoreWebView2ControllerCompletedHandler* completed)
 {
     if (!m_parking) { return E_UNEXPECTED; }
 
@@ -325,17 +372,16 @@ HRESULT Runtime::createController(Browser& browser, const QString& profile, Cont
     return browser.environment->CreateCoreWebView2ControllerWithOptions(m_parking, options.get(), completed);
 }
 
-void Runtime::closeSoon(ComPtr<ICoreWebView2Controller> controller)
+void Runtime::closeSoon(quint64 opened, ProfileKeeper::End end)
 {
-    if (!controller) { return; }
-    m_retired.push_back(std::move(controller));
+    if (opened == 0 || m_profiles->cancel(opened)) { return; }
+    m_retired.emplace_back(opened, end);
     if (m_retired.size() == 1) { QMetaObject::invokeMethod(this, &Runtime::closeRetired, Qt::QueuedConnection); }
 }
 
 void Runtime::closeRetired()
 {
-    const std::vector<ComPtr<ICoreWebView2Controller>> retired = std::exchange(m_retired, {});
-    for (const ComPtr<ICoreWebView2Controller>& controller : retired) { controller->Close(); }
+    for (const auto& [opened, end] : std::exchange(m_retired, {})) { m_profiles->close(opened, end); }
 }
 
 QList<qint64> Runtime::rendererProcesses(quint32 mainFrameId)

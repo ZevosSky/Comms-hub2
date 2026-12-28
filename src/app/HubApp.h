@@ -86,7 +86,7 @@ public:
 
     void start();
     void reveal();                           ///< Brings the app back in its current mode. A second launch does this.
-    void saveNow();                          ///< Writes pending settings. The session is ending.
+    void saveNow();                          ///< Writes pending settings and sign-ins, in a second at most. The session is ending.
 
     ServiceManager& services() const { return *m_manager; }
     ConfigStore& config() const { return *m_config; }

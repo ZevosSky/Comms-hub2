@@ -337,8 +337,10 @@ What it cannot do: protect you from a service itself, or from another program th
   that is signed out has no alerts to send: it sleeps even with "Stay awake for alerts", and says so.
 - An app behind a separate sign-in, such as a company's, starts over once after it has been idle. Only then does Comms Hub
   know which site is the app's own; until then its alerts may be missing.
-- On Windows a site may ask you to sign in again after a sleep or a restart if you did not choose its "stay signed in". A
-  download no longer keeps an app awake once you close the pop-out that started it.
+- What a site keeps only until the browser is closed outlasts a sleep, on Windows in the memory of Comms Hub, encrypted and
+  never on disk. It ends with Comms Hub: a site may then ask you to sign in again if you did not choose its "stay signed in".
+- On Windows a download no longer keeps an app awake once you close the pop-out that started it. An app may take a few
+  seconds to open again right after it was closed: Edge has to let go of its sign-in first.
 - When Edge has updated itself, Comms Hub opens its pages again in the new version. It waits until nobody has used it for
   ten minutes and no page holds anything unsaved, a call, sound or a download. After a day without such a moment it asks you
   to restart it.

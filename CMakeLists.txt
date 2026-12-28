@@ -107,7 +107,7 @@ elseif(COMMSHUB_ENGINE STREQUAL "webview2")
     if(MINGW)
         target_include_directories(hub_engine SYSTEM PRIVATE cmake/mingw)
     endif()
-    target_link_libraries(hub_engine PRIVATE ole32 shlwapi version)
+    target_link_libraries(hub_engine PRIVATE ole32 shlwapi version crypt32)
 endif()
 
 file(GLOB ui_sources CONFIGURE_DEPENDS src/ui/*.cpp src/ui/*.h src/ui/*/*.cpp src/ui/*/*.h)

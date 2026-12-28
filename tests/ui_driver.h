@@ -239,6 +239,15 @@ inline const QString Bubble = QStringLiteral("Comms Hub");
 /** What one sees of the bubble. Its window reaches below the strip, where a shape cuts it off. */
 inline QRect seen(const QWidget* bubble) { return bubble->mask().boundingRect().translated(bubble->pos()); }
 
+/** All four edges of a page lie on whole pixels of the screen: then an engine lays it out for exactly the pixels that it has. */
+inline bool isOnWholePixels(const QWidget* page)
+{
+    const QRect place(page->mapTo(page->window(), QPoint(0, 0)), page->size());
+    const double scale = page->devicePixelRatioF();
+    const auto whole = [scale](int edge) { return edge * scale == std::floor(edge * scale); };
+    return !place.isEmpty() && whole(place.x()) && whole(place.y()) && whole(place.width()) && whole(place.height());
+}
+
 inline void shoot(QWidget* widget, const QString& name)
 {
     const QString folder = qEnvironmentVariable("COMMSHUB_SHOTS");

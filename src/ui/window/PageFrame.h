@@ -3,6 +3,9 @@
  * @brief The part of a window that belongs to the open app: its page, or what stands there without one, the bar for
  *        searching above it, and a line that says when the page is not the app's own.
  *
+ * Whoever places this puts it on whole pixels of the screen (geometry::wholePixels()), and it does the same with the page:
+ * then the page fills its window at every scale, and what is painted around it ends where the page begins.
+ *
  * The page is borrowed: it is ours only while its parent is PageArea, and it is given back before that is destroyed. A
  * change of the look makes the two views here again and never touches the page.
  */
@@ -88,6 +91,7 @@ signals:
     void findToggled(bool open);
 
 protected:
+    bool event(QEvent* event) override;
     void paintEvent(QPaintEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
 

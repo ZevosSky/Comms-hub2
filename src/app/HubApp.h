@@ -196,6 +196,7 @@ private:
         QList<WebView*> pages {};
         qsizetype downloads = 0;         ///< That would end with it.
         QPointer<PopupWindow> window {}; ///< Where to ask. Null: in the main window or the dock.
+        bool fromAnywhere = false;       ///< Asked for in the tray, say, while the user looks at another program.
         std::function<void()> then {};
     };
 

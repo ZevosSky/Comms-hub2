@@ -4,7 +4,10 @@
  */
 #include "core/Home.h"
 
+#include "core/Geometry.h"
+
 #include <algorithm>
+#include <cstdlib>
 #include <utility>
 
 namespace hub
@@ -14,6 +17,13 @@ namespace
 {
 
 constexpr int Slack = 8;                                    // A snapped window reaches over the edge by its invisible border.
+
+/** A window manager may count its title bar differently when it gives a window its old place back. */
+bool isAbout(const QRect& a, const QRect& b)
+{
+    const auto isNear = [](int one, int other) { return std::abs(one - other) <= geometry::TitleBar; };
+    return isNear(a.x(), b.x()) && isNear(a.y(), b.y()) && isNear(a.width(), b.width()) && isNear(a.height(), b.height());
+}
 
 const ScreenArea* below(const QRect& window, const QList<ScreenArea>& screens)
 {
@@ -58,6 +68,19 @@ bool Home::rested(const WindowPlacement& now, const QList<ScreenArea>& screens)
     return true;
 }
 
+bool Home::isTakenOff(const WindowPlacement& now, const QList<ScreenArea>& screens) const
+{
+    // Where there is no room for its old place, the window manager has to find it another one. On Wayland it chooses the size, too.
+    return m_knowsPlace && m_seen.maximized && !now.maximized && !isAbout(now.bounds, m_seen.bounds) && isInside(m_seen.bounds, screens);
+}
+
+void Home::screensChange(const QList<ScreenArea>& screens)
+{
+    // A saved place that has not been on a screen at rest yet was never reached, whatever is there now.
+    const bool isKnown = m_screen || !m_knowsPlace;
+    if (m_place && !(isKnown && isThere(screens))) { m_away = true; }
+}
+
 std::optional<QRect> Home::screensRested(const WindowPlacement& now, bool movable, const QList<ScreenArea>& screens)
 {
     if (screens.isEmpty()) { m_away = m_place.has_value(); return {}; }
@@ -65,6 +88,8 @@ std::optional<QRect> Home::screensRested(const WindowPlacement& now, bool movabl
     m_moving = false;
     m_asked = {};
     if (m_place) { m_place->maximized = now.maximized; }    // No screen does that: it was the user, before or after.
+    // Without its screen, a saved place would seem to be there wherever it happens to fit, and drift with every change.
+    if (m_place && !m_screen && isInside(m_place->bounds, screens)) { m_screen = *below(m_place->bounds, screens); }
     const bool there = m_place && isThere(screens);
     if (!there) { m_away = m_place.has_value(); }
     if (!movable) { return {}; }
@@ -74,9 +99,15 @@ std::optional<QRect> Home::screensRested(const WindowPlacement& now, bool movabl
     if (there && std::exchange(m_away, false)) { target = m_place->bounds; }
     else if (!m_place) { if (!isInside(now.bounds, screens)) { target = fitted(now.bounds, screens); } }
     // A good place that the system has found is left alone. One made smaller for a small screen gets its size back.
-    else if (!isInside(now.bounds, screens) || (!there && now.bounds.size() != m_place->bounds.size()))
+    else if (!isInside(now.bounds, screens)) { target = there ? m_place->bounds : fitted(now.bounds, screens); }
+    else if (!there && now.bounds.size() != m_place->bounds.size())
     {
-        target = there ? m_place->bounds : fitted(now.bounds, screens);
+        target = fitted(now.bounds, screens);
+        // A new scale only rounds the size. That is put right on the spot.
+        const QRect whole(now.bounds.topLeft(), m_place->bounds.size());
+        const QSize off = whole.size() - now.bounds.size();
+        const bool isRounded = std::abs(off.width()) <= Slack && std::abs(off.height()) <= Slack;
+        if (isRounded && target.size() == whole.size() && isInside(whole, screens)) { target = whole; }
     }
     if (target == now.bounds) { return {}; }
     m_moving = true;

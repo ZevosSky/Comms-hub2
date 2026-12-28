@@ -5,6 +5,7 @@
  */
 #include "ui/window/PageFrame.h"
 
+#include "core/Geometry.h"
 #include "ui/Format.h"
 
 #include <QPainter>
@@ -383,6 +384,12 @@ void PageFrame::remake()
     place();
 }
 
+bool PageFrame::event(QEvent* event)
+{
+    if (event->type() == QEvent::DevicePixelRatioChange) { place(); }
+    return QWidget::event(event);
+}
+
 void PageFrame::resizeEvent(QResizeEvent*)
 {
     place();
@@ -390,12 +397,8 @@ void PageFrame::resizeEvent(QResizeEvent*)
 
 QRect PageFrame::sheet() const
 {
-    const Theme& theme = theme::current();
-    if (theme.findsOnSheet()) { return rect(); }
-    // While the bar comes the page keeps its height, and gets the smaller one when the bar has arrived.
-    const int bar = theme.findBarHeight();
-    const bool arrived = m_findOpen && !m_spread->isMoving();
-    return { 0, qRound(m_spread->value() * bar), width(), height() - (arrived ? bar : 0) };
+    if (theme::current().findsOnSheet()) { return rect(); }
+    return m_elsewhere ? m_area->geometry().united(m_elsewhere->geometry()) : m_area->geometry();
 }
 
 void PageFrame::place()
@@ -404,16 +407,17 @@ void PageFrame::place()
     const int bar = theme.findBarHeight();
     const int inset = theme.findsOnSheet() ? 0 : m_findInset;
     if (m_find) { m_find->setGeometry(inset, 0, width() - 2 * inset, bar); }
-    int top = qRound(m_spread->value() * bar);
+    const int down = qRound(m_spread->value() * bar);
+    // While the bar comes the page keeps its height, and gets the smaller one when the bar has arrived.
+    const int taken = m_findOpen && !m_spread->isMoving() ? bar : 0;
+    int line = 0;
     if (m_elsewhere)
     {
-        const int height = std::max(m_elsewhere->heightForWidth(width()), m_elsewhere->minimumSizeHint().height());
-        m_elsewhere->setGeometry(0, top, width(), height);
-        top += height;
+        line = std::max(m_elsewhere->heightForWidth(width()), m_elsewhere->minimumSizeHint().height());
+        m_elsewhere->setGeometry(0, down, width(), line);
     }
-    const bool arrived = m_findOpen && !m_spread->isMoving();
-    const int fixed = m_elsewhere ? m_elsewhere->height() : 0;
-    m_area->setGeometry(0, top, width(), std::max(0, height() - fixed - (arrived ? bar : 0)));
+    const QRect room(0, taken + line, width(), std::max(0, height() - taken - line));
+    m_area->setGeometry(geometry::wholePixels(room, devicePixelRatioF()).translated(0, down - taken));
 
     // A native window can't be covered: there the page stays square.
     const QWidget* page = m_area->page();

@@ -25,6 +25,7 @@
 #include "app/WakeWatcher.h"
 #include "boxes/Box.h"
 #include "core/ConfigStore.h"
+#include "platform/SureEnd.h"
 #include "platform/VirtualDesktop.h"
 #include "ui/Icons.h"
 #include "ui/Motion.h"
@@ -77,6 +78,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <csignal>
 #include <cstdio>
 #include <functional>
@@ -522,6 +524,16 @@ int runOtherCopy(int argc, char** argv)
     return QCoreApplication::exec();
 }
 
+constexpr int HangMs = 300;
+
+/** For theEndIsSure(): everything is saved, and then something never returns. */
+int runHang()
+{
+    endSurelyWithin(std::chrono::milliseconds(HangMs));
+    QThread::sleep(60);
+    return 1;
+}
+
 /**
  * For popupsAreWholeOnEveryScreen(), where the second of two screens has another scale than the first: a menu, a question and
  * a tooltip come up there, in front of a bright window. Prints what is wrong with them.
@@ -727,6 +739,7 @@ private slots:
     void signInsAreWrittenBeforeTheEnd();
     void whatWasKeptOfASessionGoesWithTheAddressAndTheApp();
     void noWindowStaysBehindAScreenThatGoes();
+    void aPageInFullScreenFollowsItsScreen();
     void comesToTheDesktopInUse();
     void theEndOfTheSessionEndsTheApp_data();
     void theEndOfTheSessionEndsTheApp();
@@ -791,6 +804,9 @@ private slots:
     void quittingAsksWhenAPageWaitsForAnAnswer();
     void quittingWaitsForNoPage();
     void aQuestionAboutLeavingComesOnceAndIsSeen();
+    void theQuestionComesInFrontOfWhatCoversIt();
+    void quittingSavesFirst();
+    void theEndIsSure();
     void aFoldedDockUnfoldsToAsk();
     void noPageCanKeepTheQuestionAway();
     void closingAPopupAsksForWhatItHolds();
@@ -2230,6 +2246,26 @@ void TestAppHub::noWindowStaysBehindAScreenThatGoes()
     }
     QVERIFY(press(u"Cancel"_s));
     QTRY_VERIFY(!box);
+}
+
+/** As the engine for Windows shows it: a window of its own that nobody has told this program about. */
+void TestAppHub::aPageInFullScreenFollowsItsScreen()
+{
+    const screens::Screen desk { u"desk"_s, { 0, 0, 1920, 1080 } };
+    if (!screens::set({ desk })) { QSKIP("needs screens that change"); }
+    Fixture hub;
+    QWidget film(nullptr, Qt::Window | Qt::FramelessWindowHint);
+    film.setGeometry(desk.area);
+    film.showFullScreen();
+    QTest::qWait(700);
+    for (const QSize& mode : { QSize(640, 480), QSize(1920, 1080) })
+    {
+        screens::ordinary(*film.windowHandle(), { 0, 0, 640, 432 });
+        screens::set({ { desk.name, { QPoint(0, 0), mode } } });
+        QTRY_COMPARE_WITH_TIMEOUT(film.windowHandle()->geometry(), QRect(QPoint(0, 0), mode), 300);
+        QTest::qWait(2300);                                 // The screens are at rest, and then the window.
+        QCOMPARE(film.windowHandle()->geometry(), QRect(QPoint(0, 0), mode));
+    }
 }
 
 void TestAppHub::comesToTheDesktopInUse()
@@ -3843,6 +3879,61 @@ void TestAppHub::aQuestionAboutLeavingComesOnceAndIsSeen()
     QCOMPARE(hub.quits, 0);
 }
 
+/** Quit in the tray's menu, while the main window is there but behind another one, or behind its own page in full screen. */
+void TestAppHub::theQuestionComesInFrontOfWhatCoversIt()
+{
+    Fixture hub;
+    Page* const page = hub.page(u"one"_s);
+    page->guest = { true, true, 0, false };
+    page->enterFullScreen();
+    QWidget other;
+    other.setGeometry(hub.app->mainWindow()->geometry());
+    other.show();
+    QVERIFY(bringToFront(&other));
+    hub.app->quit();
+    QTRY_COMPARE(openQuestions().size(), 1);
+    QVERIFY(!page->inFullScreen);
+    QTRY_VERIFY(!other.isActiveWindow());
+    QVERIFY(hub.app->mainWindow()->isActiveWindow() || openQuestions().first()->isActiveWindow());
+
+    // The same when it is asked a second time.
+    QVERIFY(bringToFront(&other));
+    hub.app->quit();
+    QTRY_VERIFY(!other.isActiveWindow());
+    QCOMPARE(openQuestions().size(), 1);
+    QVERIFY(press(u"Cancel"_s));
+    QCOMPARE(hub.quits, 0);
+}
+
+/** An engine that hangs from here on costs no settings. */
+void TestAppHub::quittingSavesFirst()
+{
+    Fixture hub;
+    hub.log.holdsWrites = true;
+    hub.app->selectService(u"two"_s);
+    hub.app->quit();
+    QTRY_COMPARE(hub.log.writes, 1);
+    QCOMPARE(hub.quits, 0);
+    QFile saved(hub.folder.filePath(u"hub-config.json"_s));
+    QVERIFY(saved.open(QIODevice::ReadOnly));
+    QCOMPARE(QJsonDocument::fromJson(saved.readAll())["settings"_L1]["activeServiceId"_L1].toString(), u"two"_s);
+    hub.log.answerWrite();
+    QCOMPARE(hub.quits, 1);
+}
+
+/** A program that hangs on its way out ends all the same. One that does not is gone before. */
+void TestAppHub::theEndIsSure()
+{
+    QProcess hanging;
+    QElapsedTimer waited;
+    waited.start();
+    hanging.start(QCoreApplication::applicationFilePath(), { u"--hang"_s });
+    QVERIFY(hanging.waitForFinished(30000));
+    QVERIFY(waited.elapsed() >= HangMs);
+    QCOMPARE(hanging.exitStatus(), QProcess::NormalExit);
+    QCOMPARE(hanging.exitCode(), 0);
+}
+
 void TestAppHub::aFoldedDockUnfoldsToAsk()
 {
     if (QGuiApplication::platformName() != "xcb"_L1 && QGuiApplication::platformName() != "windows"_L1) { QSKIP("needs X11 or Windows"); }
@@ -4919,6 +5010,7 @@ int main(int argc, char** argv)
     if (argc == 2 && qstrcmp(argv[1], "--tray") == 0) { return runTrayHost(argc, argv); }
 #endif
     if (argc >= 4 && qstrcmp(argv[1], "--copy") == 0) { return runOtherCopy(argc, argv); }
+    if (argc == 2 && qstrcmp(argv[1], "--hang") == 0) { return runHang(); }
     if (argc == 2 && qstrcmp(argv[1], "--popups") == 0) { return runPopups(argc, argv); }
     if (!qEnvironmentVariableIsSet("QT_QPA_PLATFORM") && !qEnvironmentVariableIsSet("DISPLAY")) { qputenv("QT_QPA_PLATFORM", "offscreen"); }
 #ifdef Q_OS_LINUX

@@ -4,7 +4,10 @@
  */
 #include "ui/window/WindowFrame.h"
 
+#include "core/Geometry.h"
+
 #include <QApplication>
+#include <QLoggingCategory>
 #include <QMouseEvent>
 #include <QWidget>
 #include <QWindow>
@@ -14,7 +17,6 @@
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
 #include <dwmapi.h>
-#include <shellapi.h>
 #include <windowsx.h>
 #endif
 
@@ -28,16 +30,9 @@ constexpr int GripWidth = 5;                                // Less than the pag
 constexpr int GripCorner = 14;
 
 #ifdef Q_OS_WIN
-constexpr UINT FrameChanged = SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE;
+Q_LOGGING_CATEGORY(lcFrame, "commshub.frame", QtWarningMsg)
 
-bool hasHiddenTaskbar(UINT edge, const RECT& monitor)
-{
-    APPBARDATA bar {};
-    bar.cbSize = sizeof(bar);
-    bar.uEdge = edge;
-    bar.rc = monitor;
-    return SHAppBarMessage(ABM_GETAUTOHIDEBAREX, &bar) != 0;
-}
+constexpr UINT FrameChanged = SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE;
 
 MONITORINFO infoOf(HMONITOR monitor)
 {
@@ -47,18 +42,45 @@ MONITORINFO infoOf(HMONITOR monitor)
     return info;
 }
 
-/**
- * Where a maximised window belongs: beside the taskbar, not over it. A taskbar that hides leaves the whole screen, but a
- * window as large as the screen counts as a full-screen one and the bar would not come out again, so it stays two pixels short.
- */
-RECT maximizedArea(const MONITORINFO& monitor)
+QRect rectOf(const RECT& r) { return QRect(r.left, r.top, r.right - r.left, r.bottom - r.top); }
+
+/** The part inside the frame, on the screen. */
+QRect clientOf(HWND window)
 {
-    RECT area = monitor.rcWork;
-    if (hasHiddenTaskbar(ABE_TOP, monitor.rcMonitor)) { area.top += 2; }
-    else if (hasHiddenTaskbar(ABE_LEFT, monitor.rcMonitor)) { area.left += 2; }
-    else if (hasHiddenTaskbar(ABE_RIGHT, monitor.rcMonitor)) { area.right -= 2; }
-    else if (hasHiddenTaskbar(ABE_BOTTOM, monitor.rcMonitor)) { area.bottom -= 2; }
-    return area;
+    RECT client {};
+    GetClientRect(window, &client);
+    POINT corner {};
+    ClientToScreen(window, &corner);
+    return QRect(corner.x, corner.y, client.right, client.bottom);
+}
+
+/** Who moves the window and where to, for whoever has to find out on a computer of somebody else. */
+void tell(const MSG& msg)
+{
+    if (!lcFrame().isDebugEnabled()) { return; }
+    const char* const state = IsIconic(msg.hwnd) ? "minimised" : IsZoomed(msg.hwnd) ? "maximised" : "normal";
+    switch (msg.message)
+    {
+    case WM_GETMINMAXINFO:
+    {
+        const auto& limits = *reinterpret_cast<const MINMAXINFO*>(msg.lParam);
+        qCDebug(lcFrame) << state << "WM_GETMINMAXINFO: Windows offers for the maximised window"
+                         << QRect(limits.ptMaxPosition.x, limits.ptMaxPosition.y, limits.ptMaxSize.x, limits.ptMaxSize.y);
+        break;
+    }
+    case WM_WINDOWPOSCHANGING:
+    case WM_WINDOWPOSCHANGED:
+    {
+        const auto& place = *reinterpret_cast<const WINDOWPOS*>(msg.lParam);
+        qCDebug(lcFrame) << state << (msg.message == WM_WINDOWPOSCHANGING ? "WM_WINDOWPOSCHANGING: asked for" : "WM_WINDOWPOSCHANGED: is at")
+                         << QRect(place.x, place.y, place.cx, place.cy) << "flags" << Qt::hex << place.flags;
+        break;
+    }
+    case WM_DPICHANGED:
+        qCDebug(lcFrame) << state << "WM_DPICHANGED:" << HIWORD(msg.wParam) << "Windows suggests" << rectOf(*reinterpret_cast<const RECT*>(msg.lParam));
+        break;
+    default: break;
+    }
 }
 #endif
 
@@ -116,6 +138,14 @@ void WindowFrame::setOwn(bool own)
 {
     own = own && isPossible();
     if (m_own == own) { return; }
+#ifdef Q_OS_WIN
+    // Qt gives the window a style that does not say "maximised" (6.11.2, WindowCreationData::applyWindowFlags). It would stay as
+    // large as it is, over the edges of the screen, and take that for its normal size.
+    const HWND window = reinterpret_cast<HWND>(m_window->internalWinId());
+    WINDOWPLACEMENT before {};
+    before.length = sizeof before;
+    const bool isKept = window && IsWindowVisible(window) && GetWindowPlacement(window, &before) && before.showCmd != SW_SHOWNORMAL;
+#endif
     m_own = own;
     // Not QWidget::setWindowFlags(): it would hide the window and make it and every native page in it again. The
     // platforms change the frame of a living window themselves.
@@ -123,15 +153,34 @@ void WindowFrame::setOwn(bool own)
     if (QWindow* handle = m_window->windowHandle()) { handle->setFlags(m_window->windowFlags()); }
 #ifdef Q_OS_WIN
     // Nobody else tells Windows to ask once more how much of the window is ours, and the system's title bar would have no room.
-    if (const HWND window = reinterpret_cast<HWND>(m_window->internalWinId()); window && !own) { SetWindowPos(window, nullptr, 0, 0, 0, 0, FrameChanged); }
+    if (window && !own) { SetWindowPos(window, nullptr, 0, 0, 0, 0, FrameChanged); }
 #endif
     place();
+#ifdef Q_OS_WIN
+    if (isKept) { SetWindowPlacement(window, &before); }
+#endif
 }
 
 void WindowFrame::place()
 {
     prepare();
-#ifndef Q_OS_WIN
+#ifdef Q_OS_WIN
+    const HWND window = reinterpret_cast<HWND>(m_window->internalWinId());
+    if (!window || IsIconic(window)) { return; }
+    // A maximised window lies over the edges of the screen by the width of the frame that it would have there. All of it is
+    // ours, so what is in it has to keep away from the edges.
+    QMargins hidden;
+    if (m_own && IsZoomed(window) && !m_window->isFullScreen())
+    {
+        const QRect client = clientOf(window);
+        const QRect work = rectOf(infoOf(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST)).rcWork);
+        const double ratio = m_window->devicePixelRatioF();
+        hidden = geometry::overhang(client, work, ratio, m_window->size());
+        qCDebug(lcFrame) << "maximised: ours is" << client << "of the work area" << work << "at" << ratio << "and" << GetDpiForWindow(window) << "dpi, Qt says" << m_window->size()
+                         << "kept free:" << hidden;
+    }
+    m_window->setContentsMargins(hidden);
+#else
     const bool wanted = m_own && !m_window->isMaximized() && !m_window->isFullScreen();
     if (wanted && m_grips.isEmpty())
     {
@@ -160,6 +209,9 @@ void WindowFrame::prepare()
     const LONG_PTR wanted = style | WS_THICKFRAME | WS_CAPTION | WS_MAXIMIZEBOX | WS_MINIMIZEBOX | WS_SYSMENU;
     if (style == wanted || m_window->isFullScreen()) { return; }
     SetWindowLongPtrW(window, GWL_STYLE, wanted);
+    // As large as the screen and without a caption, it would count as a film when maximised, and a taskbar that hides would
+    // not come out over it.
+    SetPropW(window, L"NonRudeHWND", reinterpret_cast<HANDLE>(INT_PTR(1)));
     const MARGINS shadow { 0, 0, 1, 0 };
     DwmExtendFrameIntoClientArea(window, &shadow);
     SetWindowPos(window, nullptr, 0, 0, 0, 0, FrameChanged);
@@ -217,7 +269,9 @@ bool WindowFrame::nativeEvent(void* message, qintptr* result)
     const auto* msg = static_cast<const MSG*>(message);
     const HWND window = msg->hwnd;
     if (!m_own || window != reinterpret_cast<HWND>(m_window->internalWinId())) { return false; }
-    const double ratio = GetDpiForWindow(window) / 96.0;    // Qt's is still the old one while the scale changes.
+    const UINT dpi = GetDpiForWindow(window);
+    const double ratio = dpi / 96.0;                        // Qt's is still the old one while the scale changes.
+    tell(*msg);
     switch (msg->message)
     {
     case WM_NCCALCSIZE:
@@ -227,22 +281,25 @@ bool WindowFrame::nativeEvent(void* message, qintptr* result)
     case WM_GETMINMAXINFO:
     {
         auto* limits = reinterpret_cast<MINMAXINFO*>(msg->lParam);
-        const MONITORINFO monitor = infoOf(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST));
-        const RECT area = maximizedArea(monitor);
-        limits->ptMaxPosition = { area.left - monitor.rcMonitor.left, area.top - monitor.rcMonitor.top };
-        limits->ptMaxSize = { area.right - area.left, area.bottom - area.top };
         limits->ptMinTrackSize = { LONG(std::ceil(m_window->minimumWidth() * ratio)), LONG(std::ceil(m_window->minimumHeight() * ratio)) };
         *result = 0;
         return true;
     }
     case WM_WINDOWPOSCHANGING:
     {
-        // The numbers above are for the first screen: for another one Windows changes them, and Qt corrects the result
-        // without knowing of hidden taskbars. What counts is decided here.
+        // Windows gives every maximised window the work area and its frame around it, and does not let itself be talked out
+        // of that. Qt tries, and scales the old size when the scale changes. So Windows' own answer is given to all of them.
         auto* place = reinterpret_cast<WINDOWPOS*>(msg->lParam);
-        if (!IsZoomed(window) || IsIconic(window) || m_window->isFullScreen() || (place->flags & (SWP_NOSIZE | SWP_NOMOVE))) { return false; }
-        const RECT wanted { place->x, place->y, place->x + place->cx, place->y + place->cy };
-        const RECT area = maximizedArea(infoOf(MonitorFromRect(&wanted, MONITOR_DEFAULTTONEAREST)));
+        constexpr UINT Nowhere = SWP_NOSIZE | SWP_NOMOVE;
+        if (!IsZoomed(window) || IsIconic(window) || m_window->isFullScreen() || (place->flags & Nowhere) == Nowhere) { return false; }
+        RECT wanted {};                                     // On which screen? Some ask only for a place, Qt for one.
+        GetWindowRect(window, &wanted);
+        if (!(place->flags & SWP_NOMOVE)) { OffsetRect(&wanted, place->x - wanted.left, place->y - wanted.top); }
+        if (!(place->flags & SWP_NOSIZE)) { wanted.right = wanted.left + place->cx; wanted.bottom = wanted.top + place->cy; }
+        place->flags &= ~Nowhere;
+        const int frame = GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+        RECT area = infoOf(MonitorFromRect(&wanted, MONITOR_DEFAULTTONEAREST)).rcWork;
+        InflateRect(&area, frame, frame);
         place->x = area.left;
         place->y = area.top;
         place->cx = area.right - area.left;

@@ -1,8 +1,11 @@
 name: Windows lab
 
-# Asks the real Edge what its documentation leaves open. By hand only: it checks nothing, and its log is the result.
-# The questions, and how to read the lines, are at the top of tests/lab/webview2_lab.cpp.
+# By hand only, for what nobody can find out without a real Windows. One of three things:
+# The real Edge is asked what its documentation leaves open. That checks nothing, and its log is the result. The questions, and
+# how to read the lines, are at the top of tests/lab/webview2_lab.cpp.
 # With "self-test" the program is built instead, and only its self-test runs: ten minutes in place of half an hour.
+# Or some groups of the desktop test run with the program of this branch, in about a quarter of an hour. Their names are in
+# Test::groups() in tests/windows/desktop_test.cpp, how to read the lines is at its top, and small pictures are in the log.
 on:
   workflow_dispatch:
     inputs:
@@ -10,6 +13,10 @@ on:
         description: Letters of the questions, A to K, or "all" (19 minutes). F to J take 7, K takes 4. Or "self-test"
         type: string
         default: FGHIJ
+      desktop:
+        description: Instead of the questions, groups of the desktop test such as "maximised scales film popout", or "all"
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -25,20 +32,28 @@ env: # The same as in build.yml.
 
 jobs:
   lab:
-    name: WebView2 lab
+    name: ${{ inputs.desktop && 'Desktop test' || 'WebView2 lab' }}
     runs-on: windows-2025
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # A mistake in the letters may not come out only after the whole build.
-      - name: Questions
+      # A mistake in the names may not come out only after the whole build.
+      - name: What was asked for
         shell: bash
         env:
           QUESTIONS: ${{ inputs.questions }}
+          DESKTOP: ${{ inputs.desktop }}
         run: |
-          if ! [[ "$QUESTIONS" =~ ^([A-Ka-k]+|all|self-test)$ ]]; then echo "::error::Letters from A to K, \"all\" or \"self-test\""; exit 1; fi
+          if [ -z "$DESKTOP" ]; then
+            if ! [[ "$QUESTIONS" =~ ^([A-Ka-k]+|all|self-test)$ ]]; then echo "::error::Letters from A to K, \"all\" or \"self-test\""; exit 1; fi
+            exit 0
+          fi
+          known=$(grep -oE '\{ "[a-z-]+", &Test::' tests/windows/desktop_test.cpp | cut -d'"' -f2)
+          for name in ${DESKTOP//,/ }; do
+            if [ "$name" != all ] && ! grep -qxF -- "$name" <<< "$known"; then echo "::error::There is no such group. There are:" $known; exit 1; fi
+          done
       - name: Compiler
         shell: pwsh
         run: |
@@ -58,20 +73,20 @@ jobs:
           echo "$WEBVIEW2_SDK_SHA256 *sdk.nupkg" | sha256sum -c -
           7z x -y -o"$RUNNER_TEMP/webview2" sdk.nupkg > /dev/null
       # A warning is no error here: it may not cost the whole run.
-      - name: Build only what is needed
+      - name: Build only what is asked for
         shell: pwsh
         env:
-          TARGET: ${{ inputs.questions == 'self-test' && 'comms-hub' || 'webview2_lab' }}
+          TARGETS: ${{ inputs.desktop && 'comms-hub desktop-test tst_ui_window_home' || inputs.questions == 'self-test' && 'comms-hub' || 'webview2_lab' }}
         run: |
           $qt = "$env:RUNNER_TEMP/qt/$env:QT_WINDOWS/msvc2022_64"
           cmake -G Ninja -S . -B build -DCMAKE_CXX_COMPILER=cl -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=$qt" "-DCOMMSHUB_WEBVIEW2_SDK=$env:RUNNER_TEMP/webview2"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cmake --build build --target $env:TARGET
+          $targets = -split $env:TARGETS
+          cmake --build build --target @targets
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           "$qt/bin" | Out-File -Append $env:GITHUB_PATH
-      # It ends by itself after 19 minutes at the latest. Exit code 2: something hung, but everything else was measured.
       - name: Self-test
-        if: ${{ inputs.questions == 'self-test' }}
+        if: ${{ !inputs.desktop && inputs.questions == 'self-test' }}
         timeout-minutes: 18
         shell: pwsh
         run: |
@@ -86,16 +101,55 @@ jobs:
           if ($ended) { "code $($p.ExitCode)" } else { "not done after 6 minutes" }
           if ($ended -and $p.ExitCode -ne 0) { tests/windows/crashes.ps1 again }
           if (-not $ended -or $p.ExitCode -ne 0) { exit 1 }
-      - name: Run it
-        if: ${{ inputs.questions != 'self-test' }}
+      # It ends by itself after 19 minutes at the latest. Exit code 2: something hung, but everything else was measured.
+      - name: Run the lab
+        if: ${{ !inputs.desktop && inputs.questions != 'self-test' }}
         timeout-minutes: 21
         shell: pwsh
         env:
           QUESTIONS: ${{ inputs.questions }}
         run: build/webview2_lab.exe $env:QUESTIONS
       - name: Edge processes left behind
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && !inputs.desktop }}
         shell: pwsh
         run: |
           $left = @(Get-CimInstance Win32_Process -Filter "Name = 'msedgewebview2.exe'" | Where-Object CommandLine -like "*webview2-lab-*")
           "$($left.Count) left"
+      # As users get it: the same files, and the runtime that they have.
+      - name: Stage the program, and the WebView2 runtime
+        if: ${{ inputs.desktop }}
+        shell: pwsh
+        timeout-minutes: 10
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $crt = Get-ChildItem "$env:VCToolsRedistDir/x64" -Directory -Filter "Microsoft.VC*.CRT" | Select-Object -First 1
+          python packaging/windows/stage.py build/comms-hub.exe "$env:RUNNER_TEMP/qt/$env:QT_WINDOWS/msvc2022_64" "$env:RUNNER_TEMP/webview2" stage uninstall-files.nsh $crt.FullName
+          packaging/windows/webview2-runtime.ps1
+      - name: Run the desktop test
+        if: ${{ inputs.desktop }}
+        timeout-minutes: 18
+        shell: pwsh
+        env:
+          DESKTOP: ${{ inputs.desktop }}
+        run: |
+          $only = @()
+          if ($env:DESKTOP -ne "all") { $only = "--only", $env:DESKTOP }
+          build/desktop-test.exe stage/comms-hub.exe pictures --yes --screen 1920x1080 --pictures-in-log @only
+      # ctest runs the test programs without a desktop. This one knows more with one: what only Windows does to a window.
+      - name: Windows and their places, on the desktop
+        if: ${{ !cancelled() && inputs.desktop }}
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          $p = Start-Process build/tst_ui_window_home.exe "-platform", "windows", "-o", "window-home.txt,txt" -PassThru
+          $null = $p.Handle # Without this the exit code stays empty.
+          $ended = $p.WaitForExit(200000)
+          if (-not $ended) { $p.Kill($true) }
+          Get-Content window-home.txt
+          if (-not $ended -or $p.ExitCode -ne 0) { exit 1 }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && inputs.desktop }}
+        with:
+          name: desktop-pictures
+          path: pictures
+          retention-days: 14

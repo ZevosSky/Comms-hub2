@@ -138,6 +138,14 @@ QRect clampPopup(const std::optional<QRect>& wanted, const QRect& workArea)
              std::clamp(wanted->y(), area.y(), area.y() + area.height() - height), width, height };
 }
 
+QMargins hiddenPart(const QSize& window, const QSize& pixels, double scale)
+{
+    if (!pixels.isValid() || scale <= 0) { return {}; }
+    // Rounded down: a line of the window's own colour is better than an edge of the page that nobody can see.
+    const auto units = [scale](int size) { return int(std::floor(size / scale + 0.001)); };
+    return { 0, 0, window.width() - units(pixels.width()), window.height() - units(pixels.height()) };
+}
+
 QRect beside(const QRect& workArea, const QRect& taken)
 {
     if (!workArea.intersects(taken)) { return workArea; }
@@ -156,6 +164,28 @@ QPoint sheetPosition(const QSize& size, const QRect& over, const QRect& workArea
     // The upper left corner wins: without it there is no way to grip the window.
     return { std::max(workArea.x(), std::min(x, workArea.x() + workArea.width() - size.width())),
              std::max(workArea.y(), std::min(y, workArea.y() + workArea.height() - size.height())) };
+}
+
+QRect wholePixels(const QRect& room, double scale)
+{
+    constexpr int MostStep = 4;                             // Enough for every scale that Windows offers.
+    int step = 1;
+    while (step <= MostStep && std::abs(step * scale - std::round(step * scale)) > 0.001) { ++step; }
+    if (step > MostStep) { return room; }
+    const auto up = [step](int edge) { return int(std::ceil(double(edge) / step)) * step; };
+    const auto down = [step](int edge) { return int(std::floor(double(edge) / step)) * step; };
+    const QPoint corner(up(room.x()), up(room.y()));
+    return { corner, QSize(std::max(0, down(room.x() + room.width()) - corner.x()), std::max(0, down(room.y() + room.height()) - corner.y())) };
+}
+
+QMargins overhang(const QRect& window, const QRect& seen, double scale, const QSize& size)
+{
+    const QRect inside = window.intersected(seen).translated(-window.topLeft());
+    if (inside.isEmpty()) { return {}; }
+    const auto before = [scale](int pixels) { return int(std::floor(pixels / scale)); };
+    // From the front as well: Qt has rounded the window's size, so there is no telling from the far edge.
+    const auto behind = [scale](int pixels, int all) { return std::max(0, all - int(std::ceil(pixels / scale))); };
+    return { before(inside.x()), before(inside.y()), behind(inside.x() + inside.width(), size.width()), behind(inside.y() + inside.height(), size.height()) };
 }
 
 DockCorners dockCorners(const QRect& strip, const QRect& bubble, DockCorner corner, int radius)

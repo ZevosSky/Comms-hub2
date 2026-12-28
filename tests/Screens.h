@@ -85,6 +85,15 @@ inline void movedTo([[maybe_unused]] QWindow& window, [[maybe_unused]] const QPo
 #endif
 }
 
+/** The desktop takes the full screen away from it and gives it this place. */
+inline void ordinary([[maybe_unused]] QWindow& window, [[maybe_unused]] const QRect& place)
+{
+#ifdef COMMSHUB_TEST_SCREENS
+    QWindowSystemInterface::handleGeometryChange<QWindowSystemInterface::SynchronousDelivery>(&window, place);
+    QWindowSystemInterface::handleWindowStateChanged<QWindowSystemInterface::SynchronousDelivery>(&window, Qt::WindowNoState);
+#endif
+}
+
 /** It is maximised, but not because the program has asked for it. */
 inline void maximisedByTheDesktop([[maybe_unused]] QWindow& window)
 {

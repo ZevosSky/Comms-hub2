@@ -51,6 +51,9 @@ private:
     void look();
     void create();
     void rebuildMenu();
+#ifdef Q_OS_WIN
+    void giveKeysToMenu();
+#endif
     void updateToolTip();
 
     std::unique_ptr<QMenu> m_menu;           ///< Declared before the icon: the icon must go first.

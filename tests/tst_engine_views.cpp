@@ -3754,7 +3754,8 @@ private slots:
         constexpr int BlockSize = 1000;
         QList<void*> blocks;
         for (int i = 0; i < Blocks; ++i) { blocks.append(std::memset(std::malloc(BlockSize), 1, BlockSize)); }
-        const auto last = qScopeGuard([block = std::malloc(BlockSize)] { std::free(block); });
+        void* volatile keep = std::malloc(BlockSize);       // Volatile, or the compiler sees that nobody needs it.
+        const auto last = qScopeGuard([&keep] { std::free(keep); });
         for (void* block : std::as_const(blocks)) { std::free(block); }
         const auto used = [] { return processLines(getpid(), "RssAnon:").value(1).toInt(); }; // In KB.
         const int before = used();

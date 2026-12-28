@@ -347,11 +347,18 @@ private slots:
         QTRY_VERIFY(dock.page.isActiveWindow());
         const QList<quint32> times = other.wishes(idOf(dock.page));
         QVERIFY2(times.last() >= click, qPrintable(u"%1 < %2"_s.arg(times.last()).arg(click)));
+        QCOMPARE(times.size(), 2);                          // Ours, then Qt's: that one may come too late for MATE's.
     }
 
-    /** A page has left its full screen: the dock is on its way back when it is to get the keyboard. */
+    void aDockThatComesBackGetsTheKeyboard_data()
+    {
+        QTest::addColumn<int>("filmLasts");
+        QTest::newRow("at once") << 100;                    // A page has left its full screen: the dock is on its way.
+        QTest::newRow("much later") << 1500;                // Another program's film lay below: the user has gone on long ago.
+    }
     void aDockThatComesBackGetsTheKeyboard()
     {
+        QFETCH(const int, filmLasts);
         Stranger other;
         const quint32 work = other.create({ 1000, 100, 600, 400 });
         other.show(work);
@@ -361,15 +368,14 @@ private slots:
         QVERIFY(QTest::qWaitForWindowExposed(&dock.page));
         const quint32 film = other.film();
         QTRY_VERIFY(!dock.page.isVisible());
-        other.listen();
         dock.stage->keepKeys();
-        QTRY_VERIFY(!other.wishes(idOf(dock.page)).isEmpty()); // Not only when Qt sees the window: else MATE leaves a film above it.
+        QTest::qWait(filmLasts);
         QVERIFY(!dock.page.isVisible());
         other.destroy(film);
         QTRY_VERIFY(dock.page.isVisible());
-        QTRY_VERIFY(dock.page.isActiveWindow());
+        if (filmLasts < 1000) { QTRY_VERIFY(dock.page.isActiveWindow()); }
         QTest::qWait(300);
-        QVERIFY(dock.page.isActiveWindow());
+        QCOMPARE(dock.page.isActiveWindow(), filmLasts < 1000);
     }
 
     void aPagesQuestionWaitsForAClick()
@@ -382,7 +388,7 @@ private slots:
         other.show(work);
         QTRY_VERIFY(other.isActive(work));
         QTRY_VERIFY(!qGuiApp->focusWindow());
-        const quint32 keys = other.keysAt();
+        QTRY_COMPARE(other.keysAt(), work);                 // The window manager says it a moment earlier than it does it.
 
         Sheet question(&dock.page);
         question.setAskedByPage();
@@ -391,7 +397,7 @@ private slots:
         QVERIFY(QTest::qWaitForWindowExposed(&question));
         QTest::qWait(300);
         QVERIFY(other.isActive(work));
-        QCOMPARE(other.keysAt(), keys);
+        QCOMPARE(other.keysAt(), work);
         QVERIFY(!question.isActiveWindow());
         QVERIFY(other.isAbove(idOf(question), idOf(dock.page)));
 
@@ -432,12 +438,12 @@ private slots:
         other.show(work);
         QTRY_VERIFY(other.isActive(work));
         QTRY_VERIFY(!qGuiApp->focusWindow());
-        const quint32 keys = other.keysAt();
+        QTRY_COMPARE(other.keysAt(), work);                 // The window manager says it a moment earlier than it does it.
         Sheet question(&window);
         QVERIFY(ask(question));
         QTest::qWait(300);
         QVERIFY(other.isActive(work));
-        QCOMPARE(other.keysAt(), keys);
+        QCOMPARE(other.keysAt(), work);
         QVERIFY(other.isAbove(idOf(question), idOf(window)));
         // From now on it is like any other window, also for Alt+Tab.
         QTRY_VERIFY(other.read(idOf(question), "WM_HINTS").value(1) == 1);

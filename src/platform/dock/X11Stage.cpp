@@ -6,12 +6,14 @@
 #include "platform/dock/Stages.h"
 #include "platform/dock/X11Desktop.h"
 
+#include <QDeadlineTimer>
 #include <QGuiApplication>
 #include <QHash>
 #include <QInputEvent>
 #include <QWindow>
 
 #include <algorithm>
+#include <chrono>
 #include <utility>
 
 namespace hub
@@ -21,6 +23,7 @@ namespace
 {
 
 constexpr int MaxCorrections = 3;
+constexpr auto WayBack = std::chrono::seconds(1);           // For the dock to be on the screen again.
 
 class X11Stage final : public DockStage
 {
@@ -35,7 +38,7 @@ public:
         connect(m_desktop.get(), &X11Desktop::windowDealtWith, this, [this]
         {
             refresh();
-            if (std::exchange(m_askAgain, false) && !qGuiApp->focusWindow()) { keepKeys(); }
+            if (std::exchange(m_askAgain, false) && !qGuiApp->focusWindow() && !m_askUntil.hasExpired()) { keepKeys(); }
         });
         connect(qGuiApp, &QGuiApplication::focusWindowChanged, this, &X11Stage::followFocus);
     }
@@ -87,6 +90,15 @@ protected:
         // While a question waits for its answer, nothing below it can be typed into.
         QWidget* const top = m_dialogs.isEmpty() ? nullptr : m_dialogs.last().window.get();
         QWidget& wants = top && qGuiApp->modalWindow() ? *top : window;
+        if (time == 0 && !wants.isVisible())
+        {
+            // On its way back after a full screen of the page. One that comes back later, after another program's film, finds the
+            // user somewhere else.
+            m_askAgain = true;
+            m_askUntil.setRemainingTime(WayBack);
+            return;
+        }
+        m_askUntil = QDeadlineTimer(QDeadlineTimer::Forever);
         // GNOME's window manager does not hear a wish for a window it has not dealt with, nor one while it still deals with a
         // dialog that closes.
         m_askAgain = time == 0 && m_desktop->isNew(window);
@@ -232,6 +244,7 @@ private:
     QHash<const QWidget*, Stand> m_stands;
     QList<Dialog> m_dialogs;                                ///< Those above the page, the topmost last.
     bool m_askAgain = false;                                ///< For the keyboard, once the window manager has dealt with the page.
+    QDeadlineTimer m_askUntil { QDeadlineTimer::Forever };
 };
 
 } // namespace

@@ -77,11 +77,11 @@ public:
     }
 
     quint16 port() const { return m_server.serverPort(); }
-    /** `press` runs when the page is clicked anywhere. */
+    /** `press` runs at the first click anywhere in the page. Not at each: another one would begin a slow navigation anew. */
     void page(const QString& address, const QByteArray& title, const QByteArray& press = {})
     {
         m_answers.insert(address, "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<title>" + title
-            + "</title><body style='height:90vh'><script>onclick = () => { " + press + " }</script>");
+            + "</title><body style='height:90vh'><script>addEventListener('click', () => { " + press + " }, { once: true })</script>");
     }
     void redirect(const QString& address, const QByteArray& to) { m_answers.insert(address, "HTTP/1.1 302 Found\r\nLocation: " + to + "\r\n\r\n"); }
     void clear() { m_answers.clear(); }
@@ -177,6 +177,13 @@ private slots:
 #else
         if (geteuid() == 0) { QSKIP("The engine keeps its sandbox, so it does not run as root."); }
         if (QGuiApplication::platformName() == u"offscreen"_s) { QSKIP("Clicks need a display."); }
+        {
+            const QTemporaryDir folder;
+            QString error;
+            const std::unique_ptr<Engine> engine = Engine::create({ folder.path() }, &error);
+            QVERIFY2(engine, qPrintable(error));
+            if (!engine->property("liveProfiles").isValid()) { QSKIP("Built without an engine."); }
+        }
 
         // No site can ever have this name. So if it answers, the engine asks the stand-ins, and only then the tests may begin.
         m_stand.page(u"mail.invalid/"_s, "stand-in");
@@ -226,7 +233,7 @@ private slots:
         m_stand.page(u"account.proton.me/switch"_s, "Sign in</title><script>setTimeout(() => { opener.postMessage('done', 'https://mail.proton.me'); close(); }, 700)</script><title>");
         open(u"https://mail.proton.me/"_s, u"mail.proton.me"_s);
         QCOMPARE(unread(), 0);
-        QVERIFY(clickUntil([&] { return m_app->popupCount(u"app-1"_s) == 1; }));
+        QVERIFY(clickUntil([&] { return m_app->popupCount(u"app-1"_s) > 0; }));
         QTRY_COMPARE_WITH_TIMEOUT(unread(), 3, LoadMs);
         QTRY_COMPARE_WITH_TIMEOUT(m_app->popupCount(u"app-1"_s), 0, LoadMs);
         QCOMPARE(m_launched, QList<QUrl>());

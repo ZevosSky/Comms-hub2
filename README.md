@@ -332,7 +332,7 @@ pages go first, then their profiles, the engine and the program.
 
 | Folder | |
 | --- | --- |
-| `src/core` | Rules without windows or an engine: settings, links, badges, shortcuts, sleeping |
+| `src/core` | Rules without windows or an engine: settings, the ready-made apps, links, badges, shortcuts, sleeping |
 | `src/boxes` | Questions and messages, wherever they come from. The style sheet of the theme gives them their look |
 | `src/platform` | What the desktop is asked about screens and windows; in `dock`, one file for each way to place the dock |
 | `src/platform/dock/layer` | The module for the dock on Wayland, with the two protocols it speaks |
@@ -367,6 +367,9 @@ The tests draw the interface into pictures, in every theme, light and dark:
 ```bash
 COMMSHUB_SHOTS=<folder> QT_QPA_PLATFORM=offscreen QT_SCALE_FACTOR=2 build-test/tst_ui_look pictures
 ```
+
+A new ready-made app is one row in `src/core/Catalog.cpp` and a picture in `resources/icons`. The row says only what is known
+for sure to belong to that provider; `Catalog.h` says what must never be in one.
 
 A new theme is one file in `src/ui/themes`, its function in `Themes.h` there, and one line in the table in
 `src/ui/ThemeHost.cpp`; the first line of the table is the default. `src/ui/Theme.h` says what it can change. Most views take

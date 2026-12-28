@@ -86,9 +86,13 @@ bool isOneOf(const QString& text, const QLatin1StringView (&list)[Count])
     return std::ranges::any_of(list, [&](QLatin1StringView entry) { return text == entry; });
 }
 
-/** Keeps only the header fields RFC 6068 calls safe. "attach" makes some mail programs add a local file. */
+/**
+ * Keeps only the header fields RFC 6068 calls safe. "attach" makes some mail programs add a local file. There are helpers that
+ * cut the address at every '?' and '&', wherever it stands, so none may be left but those between the fields.
+ */
 void keepSafeMailFields(QUrl& url)
 {
+    url.setPath(url.path(QUrl::FullyEncoded).replace(u'&', "%26"_L1), QUrl::StrictMode);
     if (!url.hasQuery()) { return; }
     static constexpr QLatin1StringView safe[] { "to"_L1, "cc"_L1, "bcc"_L1, "subject"_L1, "body"_L1, "in-reply-to"_L1 };
     QStringList fields = url.query(QUrl::FullyEncoded).split(u'&', Qt::SkipEmptyParts);
@@ -354,7 +358,11 @@ ExternalVerdict classifyExternal(const QUrl& url)
         clean.setUserInfo(QString());
         canonicaliseWeb(clean);
     }
-    else if (scheme == "mailto"_L1) { keepSafeMailFields(clean); }
+    else if (scheme == "mailto"_L1 || scheme == "tel"_L1)
+    {
+        clean.setFragment(QString());                       // Neither has one, so it could only hide something from the next line.
+        if (scheme == "mailto"_L1) { keepSafeMailFields(clean); }
+    }
 
     // QUrl leaves the single quote alone. A scheme always starts with a letter, so the result never looks like an option.
     const QString text = clean.toString(QUrl::FullyEncoded).replace(u'\'', "%27"_L1);

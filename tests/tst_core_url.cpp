@@ -834,6 +834,10 @@ void CoreUrlTest::externalResult_data()
     QTest::newRow("mail") << u"mailto:a@example.org?subject=It's \"on\"&body=x"_s << u"mailto:a@example.org?subject=It%27s%20%22on%22&body=x"_s;
     QTest::newRow("mail attachment") << u"mailto:a@example.org?attach=/etc/passwd&subject=x&ATTACHMENT=y"_s << u"mailto:a@example.org?subject=x"_s;
     QTest::newRow("encoded mail attachment") << u"mailto:?%61ttach=~/.ssh/id_rsa"_s << u"mailto:"_s;
+    QTest::newRow("mail attachment behind a #") << u"mailto:a@example.org?subject=hi#?attach=/etc/passwd"_s << u"mailto:a@example.org?subject=hi"_s;
+    QTest::newRow("mail attachment without a ?") << u"mailto:a@example.org#&attach=/etc/passwd"_s << u"mailto:a@example.org"_s;
+    QTest::newRow("mail attachment in the name") << u"mailto:a@example.org&attach=/etc/passwd"_s << u"mailto:a@example.org%26attach=/etc/passwd"_s;
+    QTest::newRow("telephone") << u"tel:+491234#?x=y"_s << u"tel:+491234"_s;
     QTest::newRow("app link") << u"zoommtg://zoom.us/join?a='b'"_s << u"zoommtg://zoom.us/join?a=%27b%27"_s;
 }
 

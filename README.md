@@ -320,10 +320,10 @@ The pages are treated as untrusted, even the ones you signed in to.
 - **Where a page is.** The panel shows the site a page is really on. When that is neither the app's own site nor a
   known sign-in page, a line above the page says so.
 - **Links.** A window opened by an app stays in the app only for its own site and for known sign-in providers. Other web
-  links go to your browser, and `mailto:` and `tel:` to the program your system uses for them. A link to any other
-  program (`msteams:`) asks each time. `file:`, `javascript:` and others that can do damage are blocked, and so are
-  windows for pages that have no address of their own (`blob:`): you get a message instead. All of it is rate-limited per
-  app. What is started this way gets none of the files Comms Hub has open.
+  links go to your browser, and `mailto:` and `tel:` to the program your system uses for them. A mail link cannot attach a
+  file. A link to any other program (`msteams:`) asks each time. `file:`, `javascript:` and others that can do damage are
+  blocked, and so are windows for pages that have no address of their own (`blob:`): you get a message instead. All of it is
+  rate-limited per app. What is started this way gets none of the files Comms Hub has open.
 - **Without a click** nothing opens in your browser, in another program or as an empty window, and an app that is not on
   screen opens no window at all. The title row says once what was refused, with a button to open it; for an app in the
   background it is only counted.

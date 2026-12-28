@@ -143,19 +143,15 @@ Section Model::appSection(const HubSnapshot& snapshot) const
     else if (words::condition(*row) == Condition::Loading) { header.value = u"loading…"_s; }
     section.groups.append({ .id = u"app.head"_s, .items = { header } });
 
-    Group commands { .id = u"app.commands"_s };
     const auto command = [&](const char16_t* key, const QString& text, Verb verb)
     {
-        commands.items.append({ .id = u"app."_s + QString(key), .kind = Kind::Command, .text = text, .command = { .text = text, .action = { verb, id } } });
+        return Item { .id = u"app."_s + QString(key), .kind = Kind::Command, .text = text, .command = { .text = text, .action = { verb, id } } };
     };
-    command(u"reload", u"Reload"_s, Verb::Reload);
-    command(u"edit", u"Edit"_s, Verb::Edit);
-    command(u"browser", u"Open in browser"_s, Verb::OpenInBrowser);
-    // One id for both, so that a theme places them alike.
-    command(u"away", service.builtIn ? u"Hide"_s : u"Remove"_s, service.builtIn ? Verb::Hide : Verb::Remove);
-    section.groups.append(commands);
+    // What acts on the page, "Reload" too, is in the title bar. A press on one of these takes nothing away.
+    section.groups.append({ .id = u"app.commands"_s, .items = { command(u"edit", u"Edit"_s, Verb::Edit), command(u"browser", u"Open in browser"_s, Verb::OpenInBrowser),
+                                                                command(u"test", u"Send test alert"_s, Verb::TestAlert) } });
 
-    Group background { .id = u"app.background"_s, .title = u"In the background"_s };
+    Group background { .id = u"app.background"_s, .title = u"Alerts and sleep"_s };
     // A switch that would do nothing is not shown as one.
     background.items.append(snapshot.settings.notificationsEnabled
         ? switchItem(u"app.popups"_s, u"Pop-up alerts"_s, service.notifications.desktopEnabled, Verb::AppPopups, id)
@@ -164,8 +160,6 @@ Section Model::appSection(const HubSnapshot& snapshot) const
     background.items.append(switchItem(u"app.awake"_s, u"Stay awake for alerts"_s, service.keepAlive, Verb::StayAwake, id,
         row->state.signedOut ? u"Signed out: no alerts until you sign in."_s
         : words::hasReminders(service) ? u"Without this, reminders wait while the app sleeps."_s : QString()));
-    background.items.append({ .id = u"app.test"_s, .kind = Kind::Fact, .text = u"Test alert"_s,
-        .command = { .text = u"Send"_s, .action = { Verb::TestAlert, id }, .accessibleName = u"Send a test alert"_s } });
     section.groups.append(background);
 
     const QStringList order = format::enabledIds(snapshot.services);
@@ -180,6 +174,11 @@ Section Model::appSection(const HubSnapshot& snapshot) const
         .value = u"%1 of %2"_s.arg(place + 1).arg(order.size()),
         .less = { u"Move up"_s, { Verb::Move, id, -1 }, place > 0, u"Move up (Alt+Up)"_s },
         .more = { u"Move down"_s, { Verb::Move, id, 1 }, place >= 0 && place + 1 < order.size(), u"Move down (Alt+Down)"_s } });
+    if (row->hasRememberedPermissions)
+    {
+        page.items.append({ .id = u"app.permissions"_s, .kind = Kind::Fact, .text = u"Site permissions"_s,
+            .command = { .text = u"Reset"_s, .action = { Verb::ResetPermissions, id }, .accessibleName = u"Reset site permissions"_s } });
+    }
     // The user's own apps lose their data when they are removed.
     if (service.builtIn)
     {
@@ -187,6 +186,11 @@ Section Model::appSection(const HubSnapshot& snapshot) const
             .command = { .text = u"Clear…"_s, .action = { Verb::ClearData, id }, .accessibleName = u"Sign out of %1 and clear its data"_s.arg(name) } });
     }
     section.groups.append(page);
+
+    // What takes the app away stands last and by itself, as in the right-click menu. One id for "Hide" and "Remove", so that
+    // a theme places them alike.
+    section.groups.append({ .id = u"app.leaving"_s, .items = {
+        service.builtIn ? command(u"away", u"Hide"_s, Verb::Hide) : command(u"away", u"Remove"_s, Verb::Remove) } });
     return section;
 }
 
@@ -294,7 +298,7 @@ Section Model::settingsSection(const HubSnapshot& snapshot) const
     const Settings& settings = snapshot.settings;
     Section section { .id = u"settings"_s, .title = u"Settings"_s };
 
-    Group background { .id = u"settings.background"_s, .title = u"In the background"_s,
+    Group background { .id = u"settings.background"_s, .title = u"Alerts and sleep"_s, .aside = u"all apps"_s,
         .note = u"Asleep, apps stay signed in but send no alerts. The open app, a call or an unsent message never sleeps."_s };
     background.items.append(switchItem(u"settings.popups"_s, u"Pop-up alerts, all apps"_s, settings.notificationsEnabled, Verb::AllPopups));
     background.items.append(switchItem(u"settings.sleep"_s, u"Put idle apps to sleep"_s, settings.memorySaver, Verb::IdleSleep));
@@ -312,20 +316,23 @@ Section Model::settingsSection(const HubSnapshot& snapshot) const
     Item theme { .id = u"settings.theme"_s, .kind = Kind::Choice, .text = u"Theme"_s, .options = m_themes, .action = { Verb::Theme } };
     theme.chosen = indexOf(theme.options, settings.theme);
     if (m_themes.size() > 1) { appearance.items.append(theme); }
+    section.groups.append(appearance);
+
+    Group window { .id = u"settings.window"_s, .title = u"Window and dock"_s };
+    window.items.append(switchItem(u"settings.titleBar"_s, u"Use the system's title bar"_s, settings.systemTitleBar, Verb::SystemTitleBar));
     if (snapshot.dockSupported)
     {
-        appearance.items.append({ .id = u"settings.dockHeight"_s, .kind = Kind::Stepper, .text = u"Dock height"_s, .value = u"%1 px"_s.arg(settings.dockHeight),
+        window.items.append({ .id = u"settings.dockHeight"_s, .kind = Kind::Stepper, .text = u"Dock height"_s, .value = u"%1 px"_s.arg(settings.dockHeight),
             .tip = u"%1 to %2 px"_s.arg(format::DockHeightMinimum).arg(format::DockHeightMaximum),
             .less = { u"Lower"_s, { Verb::DockHeight, {}, -1 }, settings.dockHeight > format::DockHeightMinimum },
             .more = { u"Higher"_s, { Verb::DockHeight, {}, 1 }, settings.dockHeight < format::DockHeightMaximum } });
     }
     else
     {
-        appearance.items.append(factItem(u"settings.dockHeight"_s, u"Dock height"_s, snapshot.dockUnavailableReason.isEmpty()
+        window.items.append(factItem(u"settings.dockHeight"_s, u"Dock height"_s, snapshot.dockUnavailableReason.isEmpty()
             ? u"The floating dock is not available on this desktop."_s : format::singleLine(snapshot.dockUnavailableReason)));
     }
-    appearance.items.append(switchItem(u"settings.titleBar"_s, u"Use the system's title bar"_s, settings.systemTitleBar, Verb::SystemTitleBar));
-    section.groups.append(appearance);
+    section.groups.append(window);
 
     Group starting { .id = u"settings.starting"_s, .title = u"Starting and closing"_s, .note = words::closing(settings) };
     starting.items.append(switchItem(u"settings.keepRunning"_s, u"Keep running when closed"_s, settings.closeToTray, Verb::KeepRunning));

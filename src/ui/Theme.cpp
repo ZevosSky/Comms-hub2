@@ -471,7 +471,7 @@ std::unique_ptr<RailView> Theme::createRail(HubActions& actions, QWidget* parent
 std::unique_ptr<TitleBarView> Theme::createTitleBar(QWidget* parent) const { return std::make_unique<TitleBar>(TitleBarLook(), parent); }
 std::unique_ptr<FindBarView> Theme::createFindBar(QWidget* parent) const { return std::make_unique<FindBar>(FindBarLook(), parent); }
 std::unique_ptr<PageStateView> Theme::createPageState(QWidget* parent) const { return std::make_unique<PageState>(PageStateLook(), parent); }
-std::unique_ptr<DockStripView> Theme::createDockStrip(HubActions& actions, QWidget* parent) const { return std::make_unique<DockStrip>(DockStripLook(), actions, parent); }
+std::unique_ptr<DockStripView> Theme::createDockStrip(HubActions& actions, QWidget* parent) const { return std::make_unique<DockStrip>(actions, parent); }
 std::unique_ptr<BubbleBarView> Theme::createBubbleBar(QWidget* parent) const { return std::make_unique<BubbleBar>(BubbleBarLook(), parent); }
 std::unique_ptr<AppFormView> Theme::createAppForm(QWidget* parent) const { return std::make_unique<AppFormSheet>(AppFormLook(), parent); }
 

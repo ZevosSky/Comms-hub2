@@ -99,7 +99,8 @@ bool Tray::isActive() const
 void Tray::rebuildMenu()
 {
     auto menu = std::make_unique<QMenu>();
-    connect(menu->addAction(u"Open full app"_s), &QAction::triggered, this, &Tray::openRequested);
+    // Where the dock stands in for the window, this has the name it has there.
+    connect(menu->addAction(m_dockItem == DockItem::Show ? u"Open full window"_s : u"Open Comms Hub"_s), &QAction::triggered, this, &Tray::openRequested);
     const QString dockLabel = m_dockItem == DockItem::Unavailable ? u"Dock mode is not available here"_s
         : m_dockItem == DockItem::Enter                           ? u"Enter dock mode"_s
                                                                   : u"Show dock"_s;

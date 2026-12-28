@@ -141,7 +141,6 @@ struct Asks
 {
     std::function<void(const QString&)> select;
     std::function<void(const panel::Action&)> perform;
-    std::function<void()> dismissProblem;
     std::function<void()> collapse;
     std::function<void()> escape;
     std::function<void()> toNextCorner;
@@ -181,17 +180,10 @@ public:
     void leave() { m_way->jump(0); }
     void arrive() { m_way->go(1, theme::current().motion().slide, theme::current().motion().out); }
 
-    void setProblem(const QString& text)
-    {
-        m_problem = text;
-        m_view->setProblem(text);
-    }
-
     void remake()
     {
         makeView();
         m_view->render(m_snapshot);
-        m_view->setProblem(m_problem);
         update();
     }
 
@@ -215,8 +207,6 @@ private:
         m_view = theme::current().createDockStrip(m_actions, this);
         connect(m_view.get(), &DockStripView::activated, this, [this](const QString& id) { m_asks.select(id); });
         connect(m_view.get(), &DockStripView::triggered, this, [this](const panel::Action& action) { m_asks.perform(action); });
-        connect(m_view.get(), &DockStripView::problemDismissed, this, [this] { m_asks.dismissProblem(); });
-        connect(m_view.get(), &DockStripView::reloadRequested, this, [this] { m_actions.reload(false); });
         connect(m_view.get(), &DockStripView::nextCornerRequested, this, [this] { m_asks.toNextCorner(); });
         connect(m_view.get(), &DockStripView::fullWindowRequested, this, [this] { m_actions.enterFullMode(); });
         // A long list of apps leaves little of the ground, so the signs below it can be pulled at as well.
@@ -228,7 +218,6 @@ private:
     HubActions& m_actions;
     Asks m_asks;
     HubSnapshot m_snapshot;                       ///< Implicitly shared with the caller's copy.
-    QString m_problem;
     Tween* m_way;                                 ///< A child. 0: still outside the screen, 1: there.
     RoundCorners m_corners;
     std::unique_ptr<DockStripView> m_view;
@@ -624,7 +613,6 @@ public:
             m_strip.reset(new StripWindow(m_actions, asks()));
             m_strip->render(m_snapshot);
         }
-        m_strip->setProblem(m_problem);
         if (!m_bubble)
         {
             m_bubble.reset(new BubbleWindow(m_actions, asks()));
@@ -689,9 +677,8 @@ public:
 
     void showStatus(const QString& text, Tone tone, const StatusAction& action) override
     {
-        // Folded up, nothing can be read. A failure waits for the user in the strip, everything else is over by then.
+        // Folded up, nothing can be read: the application then says a failure in an alert, see HubApp::showStatus().
         if (window()) { m_bubble->messages().show(text, tone, action); }
-        else if (tone == Tone::Error) { m_problem = format::singleLine(text); }
     }
 
     bool openFind() override
@@ -719,7 +706,6 @@ private:
         return {
             .select = [self](const QString& id) { if (self) { self->select(id); } },
             .perform = [self](const panel::Action& action) { if (self) { self->perform(action); } },
-            .dismissProblem = [self] { if (self) { self->m_problem.clear(); self->m_strip->setProblem({}); } },
             .collapse = [self] { if (self) { self->collapse(); } },
             .escape = [self] { if (self) { self->escape(); } },
             .toNextCorner = [self] { if (self) { self->toNextCorner(); } },
@@ -882,7 +868,6 @@ private:
     WindowPointer<DockOutline> m_outline;   ///< Made when something is pulled for the first time.
     QPointer<QWidget> m_page;               ///< Borrowed; remembered until the bubble exists.
     std::optional<PagePlaceholder> m_placeholder;
-    QString m_problem;                      ///< A failure that nobody could read yet.
     std::optional<DockSpot> m_target;       ///< Where the dock would land that is being pulled.
     std::optional<QSize> m_pulled;          ///< The bubble as the mouse wants it, until the settings say the same.
     bool m_isSizing = false;                ///< The button is still down.

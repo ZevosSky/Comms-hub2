@@ -189,11 +189,6 @@ public:
                                                            .bar = .45, .beforeLine = 20, .second = ButtonLook::Command, .buttonGap = 16, .facts = 80, .factLine = 22 }, parent);
     }
 
-    std::unique_ptr<DockStripView> createDockStrip(HubActions& actions, QWidget* parent) const override
-    {
-        return std::make_unique<DockStrip>(DockStripLook { .alert = 28 }, actions, parent);
-    }
-
     std::unique_ptr<BubbleBarView> createBubbleBar(QWidget* parent) const override
     {
         return std::make_unique<BubbleBar>(BubbleBarLook { .picture = 24, .left = 12, .right = 12, .signGap = 2, .zoom = 130, .message = 10, .words = true }, parent);

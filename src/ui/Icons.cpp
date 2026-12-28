@@ -74,7 +74,6 @@ QByteArray glyphBody(Glyph glyph)
     case Glyph::Picture:
         return R"(<rect x="3.5" y="5" width="17" height="14" rx="2.5"/><path d="M4 16l4.5-4 4 3.5 3-2.5 4.5 4"/><circle cx="15.5" cy="9.3" r="1.2"/>)";
     case Glyph::Undo: return R"(<path d="M9 5L4.5 9.5 9 14M4.5 9.5H14a5 5 0 0 1 0 10H9.5"/>)";
-    case Glyph::Alert: return R"(<path d="M12 5v9"/><path d="M12 18.4v.1"/>)";
     case Glyph::Brand:
         return R"svg(<g transform="scale(0.375)" stroke-width="4"><path d="M20 32h10M30 12v40M30 12h8M30 25.33h8M30 38.67h8M30 52h8"/>)svg"
                R"(<g fill="COLOR" stroke="none"><circle cx="14" cy="32" r="6"/><circle cx="44" cy="12" r="5.5"/>)"

@@ -156,7 +156,10 @@ signals:
     void browserRequested();
 };
 
-/** The small column of apps while the dock is open. */
+/**
+ * The small column of apps while the dock is open: which app, and where the dock goes. What acts on the page is in the
+ * bubble's bar, which is always there together with it.
+ */
 class DockStripView : public QWidget
 {
     Q_OBJECT
@@ -165,13 +168,10 @@ public:
     using QWidget::QWidget;
     using QWidget::render;
     virtual void render(const HubSnapshot& snapshot) = 0;
-    virtual void setProblem(const QString& text) = 0;       ///< A failure that happened while no bubble could show it.
 
 signals:
     void activated(const QString& id);
     void triggered(const hub::panel::Action& action);
-    void problemDismissed();
-    void reloadRequested();
     void nextCornerRequested();
     void fullWindowRequested();
 };

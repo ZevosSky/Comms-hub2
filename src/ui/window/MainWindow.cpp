@@ -406,6 +406,7 @@ private:
 
     void toggleMaximized()
     {
+        if (m_frame->toggleMaximized()) { return; }
         if (isMaximized() || isFullScreen()) { showNormal(); }
         else { showMaximized(); }
     }

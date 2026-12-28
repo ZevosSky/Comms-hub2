@@ -1024,7 +1024,8 @@ QString SelfTest::profileRoot()
     QObject::connect(m_vault.get(), &ProfileVault::opened, m_vault.get(), [&isOpen] { isOpen = true; });
     m_vault->open();
     if (!waitFor([&] { return isOpen; }) || m_vault->state().stage != VaultState::Stage::Ready) { return {}; }
-    if (isFirst) { print(m_vault->state().inClear == VaultState::InClear::WhileAwake ? u"      profiles: encrypted while their apps sleep"_s : u"      profiles: not encrypted"_s); }
+    const bool isEncrypting = m_vault->state().inClear == VaultState::InClear::WhileAwake;
+    if (isFirst) { print(isEncrypting ? u"      profiles: encrypted while their apps sleep"_s : u"      profiles: not encrypted"_s); }
 #endif
     return data + u"/profiles"_s;
 }
@@ -1826,7 +1827,8 @@ QString SelfTest::keepsWhatIsStored()
     if (const QString problem = signIn(m_b); !problem.isEmpty()) { return problem; }
     const QString word = m_signedIn.value(m_b).section(u'|', 1);
     const QString all = u"%1|%1|worker"_s.arg(word);
-    if (const QString found = ask(m_b, "store", u"kept"_s).value_or(u"no answer"_s); found != all) { return u"the page could not store everything: \"%1\""_s.arg(found); }
+    const QString had = ask(m_b, "store", u"kept"_s).value_or(u"no answer"_s);
+    if (had != all) { return u"the page could not store everything: \"%1\""_s.arg(had); }
 
     // First where it has to be found, or the search would prove nothing.
     const QString data = m_folder->filePath(u"data"_s);
@@ -1907,8 +1909,10 @@ QString SelfTest::endsInTheMiddle()
         int count;
         const char* words;
     };
-    constexpr std::array Ends { End { true, Step::FileRead, 20, "while it encrypts" }, End { true, Step::Sealed, 1, "as soon as an app was encrypted" },
-                                End { false, Step::FileWritten, 20, "while it gets an app back" }, End { false, Step::Renamed, 1, "as soon as an app was back" } };
+    constexpr std::array Ends { End { true, Step::FileRead, 20, "while it encrypts" },
+                                End { true, Step::Sealed, 1, "as soon as an app was encrypted" },
+                                End { false, Step::FileWritten, 20, "while it gets an app back" },
+                                End { false, Step::Renamed, 1, "as soon as an app was back" } };
     const QString data = m_folder->filePath(u"data"_s);
     for (const End& end : Ends)
     {
@@ -1921,7 +1925,8 @@ QString SelfTest::endsInTheMiddle()
 #endif
         QProcess other;
         QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
-        environment.insert(QLatin1StringView(WorkVariable), u"%1|%2|%3|%4"_s.arg(static_cast<int>(end.step)).arg(end.count).arg(end.isAway ? QString() : ProfileVault::folderOf(m_b), data));
+        const QString woken = end.isAway ? QString() : ProfileVault::folderOf(m_b);
+        environment.insert(QLatin1StringView(WorkVariable), u"%1|%2|%3|%4"_s.arg(static_cast<int>(end.step)).arg(end.count).arg(woken, data));
         other.setProcessEnvironment(environment);
         other.start(QCoreApplication::applicationFilePath(), { u"--self-test"_s });
         if (!waitFor([&]() { return other.state() == QProcess::NotRunning; })) { return when + u"the other copy of the program did not end"_s; }

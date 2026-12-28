@@ -519,7 +519,9 @@ void View::creationFailed(const StoreResult& trouble)
     using Outcome = StoreResult::Outcome;
     switch (trouble.outcome)
     {
-    case Outcome::NoRoom: creationFailed(QLocale().formattedDataSize(static_cast<qint64>(trouble.needed), 1, QLocale::DataSizeTraditionalFormat), LoadFailure::NoRoom); break;
+    case Outcome::NoRoom:
+        creationFailed(QLocale().formattedDataSize(static_cast<qint64>(trouble.needed), 1, QLocale::DataSizeTraditionalFormat), LoadFailure::NoRoom);
+        break;
     case Outcome::Damaged: creationFailed({}, LoadFailure::Damaged); break;
     case Outcome::NoKey: creationFailed(u"What it has stored needs a key that Comms Hub does not have. Nothing was changed."_s); break;
     // Tried again soon, because most of it passes by itself: a virus scanner, a backup.

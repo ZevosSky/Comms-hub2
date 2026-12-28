@@ -1716,7 +1716,8 @@ private:
         {
             for (Profile& profile : m_profiles) { profile.heldUntil = std::min(profile.heldUntil, m_now); }
             pass(PutAwayMs + 60'000 + ProfileKeeper::PutAwayAgainMs);
-            if (std::ranges::any_of(m_profiles, [](const Profile& one) { return one.exists && !one.staysClear && one.requests.empty(); })) { fault(u"a profile is not encrypted"_s); }
+            const auto isLeft = [](const Profile& one) { return one.exists && !one.staysClear && one.requests.empty(); };
+            if (std::ranges::any_of(m_profiles, isLeft)) { fault(u"a profile is not encrypted"_s); }
         }
         for (const int app : { 0, Apps - 1 }) { open(m_apps.at(static_cast<std::size_t>(app)), m_browser); }
         pass(m_hasStore ? 120'000 : 60'000);

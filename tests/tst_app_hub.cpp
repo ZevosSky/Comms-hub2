@@ -15,6 +15,7 @@
 #include "app/HubApp.h"
 #include "app/LinkOpener.h"
 #include "app/MemoryStats.h"
+#include "app/MemoryWatch.h"
 #include "app/Notifier.h"
 #include "app/PermissionBroker.h"
 #include "app/PopupGate.h"
@@ -696,6 +697,8 @@ private slots:
     void looksForUpdatesOnceADay();
     void measuresMemory();
     void readsOwnMemory();
+    void knowsWhenMemoryIsShort();
+    void unusedAppsGoWhenMemoryRunsShort();
     void limitsPopups();
     void decidesPermissions();
     void runsOnce();
@@ -1134,6 +1137,54 @@ void TestAppHub::readsOwnMemory()
 {
     QCOMPARE_GT(processMemory(QCoreApplication::applicationPid()), 1024 * 1024);
     QCOMPARE(processMemory(-1), -1);
+}
+
+void TestAppHub::knowsWhenMemoryIsShort()
+{
+    const SystemMemory here = systemMemory();
+    QCOMPARE_GT(here.available, 1024 * 1024);
+    QCOMPARE_GT(here.total, here.available);
+
+    constexpr qint64 Gigabyte = 1024 * 1024 * 1024;
+    QVERIFY(!isShort({}));                                  // Nothing is known.
+    QVERIFY(!isShort({ 4 * Gigabyte, Gigabyte / 2 }));
+    QVERIFY(isShort({ 4 * Gigabyte, Gigabyte / 3 }));
+    QVERIFY(!isShort({ 64 * Gigabyte, Gigabyte }));
+    QVERIFY(isShort({ 64 * Gigabyte, Gigabyte - 1 }));
+}
+
+void TestAppHub::unusedAppsGoWhenMemoryRunsShort()
+{
+    constexpr qint64 Gigabyte = 1024 * 1024 * 1024;
+    SystemMemory memory { 8 * Gigabyte, 4 * Gigabyte };
+    int looks = 0;
+    Fixture hub({}, false, false, [&](HubOptions& options)
+    {
+        options.systemMemory = [&]() { ++looks; return memory; };
+        options.memoryCheckMs = 10;
+        options.spareAfterMs = 50;
+    });
+    const auto loaded = [&]() { return hub.app->services().loadedIds().size(); };
+    QTest::qWait(60);
+    QCOMPARE(looks, 0);                                     // The open app stays whatever happens, so nothing is looked at.
+
+    hub.app->selectService(u"two"_s);
+    hub.app->selectService(u"three"_s);
+    QTRY_COMPARE_GT(looks, 8);
+    QCOMPARE(loaded(), 3);
+    memory.available = Gigabyte / 2;
+    QTRY_COMPARE(hub.app->services().loadedIds(), QStringList { u"three"_s });
+    Fixture::settle();
+    looks = 0;
+    QTest::qWait(60);
+    QCOMPARE(looks, 0);
+
+    memory.available = Gigabyte;
+    hub.app->selectService(u"one"_s);
+    QTRY_COMPARE_GT(looks, 8);
+    QCOMPARE(loaded(), 2);
+    memory.available = Gigabyte / 2;
+    QTRY_COMPARE(hub.app->services().loadedIds(), QStringList { u"one"_s });
 }
 
 void TestAppHub::limitsPopups()

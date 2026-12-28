@@ -10,6 +10,7 @@
 #include "app/Downloads.h"
 #include "app/LinkOpener.h"
 #include "app/MemoryStats.h"
+#include "app/MemoryWatch.h"
 #include "app/MonotonicClock.h"
 #include "app/Notifier.h"
 #include "app/PermissionBroker.h"
@@ -95,6 +96,7 @@ HubApp::HubApp(HubOptions options, std::unique_ptr<Engine> engine)
     });
     m_manager = std::make_unique<ServiceManager>(
         [this](const Service& service) { return m_engine->createView(service, *this); }, [] { return monotonicMs(); });
+    m_memoryWatch = std::make_unique<MemoryWatch>(m_options.systemMemory ? m_options.systemMemory : systemMemory, m_options.memoryCheckMs);
     if (m_options.desktopIntegration)
     {
         m_tray = std::make_unique<Tray>();
@@ -123,6 +125,8 @@ HubApp::HubApp(HubOptions options, std::unique_ptr<Engine> engine)
     connect(m_manager.get(), &ServiceManager::viewCreated, this, &HubApp::onViewCreated);
     connect(m_manager.get(), &ServiceManager::viewClosing, this, &HubApp::onViewClosing);
     connect(m_manager.get(), &ServiceManager::activeViewChanged, this, &HubApp::presentPage);
+    connect(m_manager.get(), &ServiceManager::spareAppsChanged, m_memoryWatch.get(), &MemoryWatch::setActive);
+    connect(m_memoryWatch.get(), &MemoryWatch::ranShort, m_manager.get(), [this]() { m_manager->sleepOldest(m_options.spareAfterMs); });
     connect(m_manager.get(), &ServiceManager::profileIdle, this, [this](const QString& id) { m_engine->releaseProfile(id); });
     connect(m_memory.get(), &MemoryStats::sampled, this, [this](const MemorySample& sample)
     {
@@ -178,6 +182,7 @@ HubApp::~HubApp()
     m_motion.reset();
     m_updates.reset();
     m_memory.reset();
+    m_memoryWatch.reset();
     m_notifier.reset();
     m_tray.reset();
 

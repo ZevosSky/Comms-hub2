@@ -294,6 +294,16 @@ struct ServiceManager::Private
     /** Nothing but its page's own objections stands between this app and sleep. */
     bool maySleep(const Entry& entry) const { return (saver || mayStartOver(entry)) && !held(entry); }
 
+    /** Loaded, but neither in use nor meant to stay awake: what the computer can have back when it is short of memory. */
+    bool isSpare(const Entry& entry) const { return saver && entry.view && !pinned(entry) && !held(entry); }
+
+    /** When a page that has been unused for `unusedMs` by then may be asked. */
+    static qint64 dueAt(const Entry& entry, qint64 unusedMs)
+    {
+        const qint64 signInOver = entry.signedOutAt ? *entry.signedOutAt + SignedOutGraceMs : 0;
+        return std::max({ entry.askedAt.value_or(entry.inactiveSince) + unusedMs, entry.captureUntil, entry.mediaUntil, signInOver });
+    }
+
     void schedule(Entry& entry)
     {
         entry.sleepAt.reset();
@@ -304,8 +314,7 @@ struct ServiceManager::Private
             if (entry.askedAt && holds(entry) != Protection::None) { entry.sleepAt = *entry.askedAt + idleMs; }
             return;
         }
-        const qint64 signInOver = entry.signedOutAt ? *entry.signedOutAt + SignedOutGraceMs : 0;
-        entry.sleepAt = std::max({ entry.askedAt.value_or(entry.inactiveSince) + idleMs, entry.captureUntil, entry.mediaUntil, signInOver });
+        entry.sleepAt = dueAt(entry, idleMs);
     }
 
     /** Takes the view away from its entry. settle() announces it and has it destroyed. */
@@ -653,6 +662,13 @@ struct ServiceManager::Private
             emit q->sleepRefused(id, *why);
             return true;
         }
+        const bool spare = std::ranges::any_of(q->m_entries, [this](const auto& item) { return isSpare(*item.second); });
+        if (spare != announcedSpare)
+        {
+            announcedSpare = spare;
+            emit q->spareAppsChanged(spare);
+            return true;
+        }
         return announceIdleProfile();
     }
 
@@ -840,6 +856,7 @@ struct ServiceManager::Private
     qint64 idleMs = DefaultIdleMs;
     quint64 lastSerial = 0;           ///< Never reused, unlike addresses, so it also names views in comparisons.
     quint64 announcedActive = 0;
+    bool announcedSpare = false;
     bool shutDown = false;
 
     std::deque<Closing> closing;      ///< Taken from their entries, not announced yet.
@@ -1023,6 +1040,22 @@ bool ServiceManager::sleep(const QString& id, bool force)
     d->ask(*entry, true, force);
     d->settle();
     return true;
+}
+
+void ServiceManager::sleepOldest(qint64 unusedMs)
+{
+    const qint64 now = d->clock();
+    Entry* oldest = nullptr;
+    for (const auto& item : m_entries)
+    {
+        Entry& entry = *item.second;
+        if (entry.question != 0) { return; }
+        if (!d->isSpare(entry) || Private::dueAt(entry, unusedMs) > now) { continue; }
+        if (!oldest || entry.inactiveSince < oldest->inactiveSince) { oldest = &entry; }
+    }
+    if (!oldest) { return; }
+    d->ask(*oldest, false, false);
+    d->settle();
 }
 
 void ServiceManager::retryFailed()

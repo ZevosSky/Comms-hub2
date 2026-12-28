@@ -40,6 +40,7 @@ class DockStage;
 class Downloads;
 class LinkOpener;
 class MemoryStats;
+class MemoryWatch;
 class Notifier;
 class PermissionBroker;
 class Prompts;
@@ -51,6 +52,7 @@ class WakeWatcher;
 class WindowHome;
 struct MemorySample;
 struct Shortcut;
+struct SystemMemory;
 struct Toast;
 
 struct HubOptions
@@ -73,6 +75,9 @@ struct HubOptions
     QUrl updateEndpoint;                     ///< Empty: where the releases are.
     int firstUpdateCheckMs = 15000;
     int updateCheckMs = 24 * 60 * 60 * 1000; ///< Then this often, but only when somebody comes to the app or the PC wakes up.
+    std::function<SystemMemory()> systemMemory; ///< Empty: the computer's own.
+    int memoryCheckMs = 30000;               ///< How often that is looked at while an app nobody uses is awake.
+    int spareAfterMs = 60000;                ///< Not used for this long, an app goes when the memory runs short.
     int signedOutMs = 120000;                ///< Renewing a session passes through a sign-in page. Only one that stays means signed out.
 };
 
@@ -324,6 +329,7 @@ private:
     std::unique_ptr<WakeWatcher> m_wake;
     std::unique_ptr<DesktopMotion> m_motion;
     std::unique_ptr<MemoryStats> m_memory;
+    std::unique_ptr<MemoryWatch> m_memoryWatch;
     std::unique_ptr<ServiceManager> m_manager;
     std::unique_ptr<MainWindow> m_main;
     QPointer<WindowHome> m_mainHome;        ///< The main window's own.

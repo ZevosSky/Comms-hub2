@@ -68,6 +68,11 @@ public:
      * page is asked, and a call, an unsent message or its own objection still refuses: see sleepRefused().
      */
     bool sleep(const QString& id, bool force = false);
+    /**
+     * The computer is short of memory: of the apps nobody has used for `unusedMs`, the one unused for longest is asked as if
+     * its time was up. One at a time, and only what "Put idle apps to sleep" may close at all.
+     */
+    void sleepOldest(qint64 unusedMs);
     void retryFailed();                             ///< Network came back, or the PC woke up.
     /**
      * Closes every page, runs `between`, and opens the same ones again, each where it was. False, and nothing happens,
@@ -96,6 +101,8 @@ signals:
     void viewCreated(const QString& id, hub::WebView* view);
     void viewClosing(const QString& id, hub::WebView* view); ///< Last chance to un-parent widget().
     void activeViewChanged(hub::WebView* view);              ///< Null: nothing to show (loading failed, disabled).
+    /** Whether there is an app awake that sleepOldest() could close, sooner or later. */
+    void spareAppsChanged(bool any);
     /** The app's last view is gone and none is coming back: asleep, disabled, removed or crashed for good. */
     void profileIdle(const QString& id);
 

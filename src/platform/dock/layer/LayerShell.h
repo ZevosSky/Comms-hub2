@@ -28,6 +28,7 @@ struct Place
     QMargins inset;                                         ///< Distance from the corner's edges. The desktop's panels are already taken off.
     Keys keys = Keys::Never;
     Layer layer = Layer::Top;
+    bool besidePanels = true;                               ///< False: the inset counts from the edge of the screen.
     bool operator==(const Place&) const = default;
 };
 
@@ -52,8 +53,14 @@ public:
     /** What panels leave free on the screen. Answers later: with an empty size if the desktop does not say, and not at all
      *  when the screen or this object goes first. */
     virtual void askRoom(QScreen& screen, std::function<void(QSize)> answer) = 0;
+    /** Tells whether a full-screen window is on this screen, first what is there and then each change, until it is called again;
+     *  null ends it. Never in the middle of a call. False where the desktop does not say. */
+    virtual bool watchFilm(QScreen* screen, std::function<void(bool)> tell) = 0;
     /** The desktop took the window away, usually with its screen. It is shown again only after hide() or putUpAgain(). */
     std::function<void(QWindow*)> dismissed;
+    /** A press into any window, also into one that has a question above it. Qt tells nobody of that one, but the desktop may
+     *  have put the window in front of its question. */
+    std::function<void(QWindow*)> pressed;
 };
 
 /** The only function of the module. Null if it was built with another Qt or for another version of this header: classes of

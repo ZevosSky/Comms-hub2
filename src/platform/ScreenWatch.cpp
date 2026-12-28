@@ -5,9 +5,13 @@
 #include "platform/ScreenWatch.h"
 
 #include "core/Geometry.h"
+#ifndef Q_OS_WIN
+#include "platform/dock/X11Desktop.h"
+#endif
 
 #include <QCoreApplication>
 #include <QGuiApplication>
+#include <QHash>
 #include <QScreen>
 
 #include <utility>
@@ -82,11 +86,16 @@ bool ScreenWatch::nativeEventFilter([[maybe_unused]] const QByteArray& type, [[m
 
 QList<ScreenArea> ScreenWatch::screens()
 {
+    QHash<const QScreen*, QRect> free;
+#ifndef Q_OS_WIN
+    // X11 has one number for all screens together, so with several Qt calls each of them free as a whole.
+    if (QGuiApplication::screens().size() > 1) { free = X11Desktop::freeAreas(); }
+#endif
     QList<ScreenArea> all;
     for (const QScreen* screen : QGuiApplication::screens()) // Qt's list begins with the main one, too.
     {
         if (screen->geometry().isEmpty()) { continue; }     // Its stand-in while there is no screen at all.
-        all.append({ screen->geometry(), screen->availableGeometry(), screen->devicePixelRatio() });
+        all.append({ screen->geometry(), free.value(screen, screen->availableGeometry()), screen->devicePixelRatio() });
     }
     return all;
 }

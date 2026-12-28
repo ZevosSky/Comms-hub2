@@ -67,6 +67,9 @@ ThemeHost::ThemeHost(std::function<double()> textScale, std::vector<ThemeEntry> 
     theInstance = this;
     QApplication::setStyle(new HubStyle);                   // The application owns it.
     apply(Settings());                                      // What is shown before the settings are read looks like a first start.
+    // The first style sheet gives the application a new style, and with it Qt brings back what the desktop has set for single kinds
+    // of widgets: KDE's fonts for menus and tooltips.
+    QApplication::setFont(m_theme->font(Text::Body));
     connect(QGuiApplication::styleHints(), &QStyleHints::colorSchemeChanged, this, &ThemeHost::refresh);
     qApp->installEventFilter(this);
 }

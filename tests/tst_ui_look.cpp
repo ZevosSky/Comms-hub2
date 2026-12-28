@@ -18,6 +18,7 @@
 #include <QLineEdit>
 #include <QMenu>
 #include <QPixmapCache>
+#include <QRandomGenerator>
 #include <QScrollBar>
 #include <QStyleHints>
 #include <QTimer>
@@ -560,6 +561,113 @@ private slots:
         shell.dock->showPage(nullptr);
     }
 
+    /** On its way to another group a row carries a ground of its own. Nothing of that may stay when the list is ordered anew meanwhile. */
+    void aTravellerArrivesLikeTheOthers_data() { pictures_data(); }
+    void aTravellerArrivesLikeTheOthers()
+    {
+        QFETCH(QString, theme);
+        QFETCH(Appearance, appearance);
+        use(appearance, theme);
+        Shell shell;
+        MainWindow* window = shell.window.get();
+        QTest::qWait(300);
+        const auto rowOf = [](MainWindow* of, const QString& id) { return row(of, QStringLiteral("apps.") + id); };
+        const QString id = QStringLiteral("teams");
+        const auto teams = std::ranges::find(shell.app.snapshot.services, id, [](const ServiceRow& each) { return each.service.id; });
+        QVERIFY(teams != shell.app.snapshot.services.end() && !teams->state.hasView);
+        const int from = rowOf(window, id)->y();
+        shell.app.snapshot.activeId = id;
+        teams->state.status = ServiceStatus::Loading;
+        teams->state.hasView = true;
+        shell.app.draw();
+        QTRY_VERIFY(rowOf(window, id)->y() < from - 10);
+        teams->state.status = ServiceStatus::Active;
+        teams->memoryBytes = qint64(900) << 20;             // Now the largest, so it goes to the top of its new group.
+        shell.app.draw();
+        QTest::qWait(400);
+        teams->state.status = ServiceStatus::Idle;
+        shell.app.snapshot.activeId = QStringLiteral("gmail");
+        shell.app.draw();
+        QTest::qWait(400);
+
+        Shell fresh(true, window->size(), shell.app.snapshot);
+        QTest::qWait(300);
+        for (const ServiceRow& each : shell.app.snapshot.services)
+        {
+            const QString app = each.service.id;
+            QVERIFY2(rowOf(window, app)->grab().toImage() == rowOf(fresh.window.get(), app)->grab().toImage(), qPrintable(app));
+        }
+    }
+
+    /** Whatever happens while something else still moves: in the end the window looks like one that was opened just now. */
+    void whatHasMovedLeavesNoTrace_data() { pictures_data(); }
+    void whatHasMovedLeavesNoTrace()
+    {
+        QFETCH(QString, theme);
+        QFETCH(Appearance, appearance);
+        use(appearance, theme);
+        Shell shell(true, { 1280, 1500 });                  // The whole list is in sight.
+        MainWindow* window = shell.window.get();
+        HubSnapshot& snapshot = shell.app.snapshot;
+        // The second column of "Type" keeps the width of its longest word, on purpose. Here all are of one width.
+        for (ServiceRow& each : snapshot.services) { each.service.name = QStringLiteral("Discord"); }
+        const int seed = qEnvironmentVariableIntValue("COMMSHUB_SEED");
+        QRandomGenerator dice(seed ? seed : 7);
+        const auto idle = [&](qsizetype index)
+        {
+            ServiceRow& each = snapshot.services[index];
+            each.state = {};
+            each.state.status = ServiceStatus::Idle;
+            each.state.hasView = true;
+            each.memoryBytes = qint64(100 * (1 + index + 8 * dice.bounded(2))) << 20;
+        };
+        const auto rest = [&](ServiceRow& each)
+        {
+            each.state = {};
+            each.state.status = each.service.enabled ? ServiceStatus::Sleeping : ServiceStatus::Disabled;
+            each.memoryBytes = -1;
+            each.badge = 0;
+        };
+        for (int step = 0; step < 40; ++step)
+        {
+            const qsizetype index = dice.bounded(int(snapshot.services.size()));
+            ServiceRow& each = snapshot.services[index];
+            const bool open = each.service.id == snapshot.activeId;
+            switch (dice.bounded(7))
+            {
+            case 0: if (!open) { rest(each); } break;
+            case 1: if (each.service.enabled) { idle(index); } break;
+            case 2: if (each.service.enabled) { idle(index); snapshot.activeId = each.service.id; } break;
+            case 3: if (each.service.enabled) { rest(each); each.state.status = ServiceStatus::Loading; each.state.hasView = true; } break;
+            case 4: if (!open) { each.service.enabled = !each.service.enabled; rest(each); } break;
+            case 5: if (each.state.hasView) { each.badge = dice.bounded(2) ? 128 : 3; } break;
+            case 6: if (each.service.enabled) { rest(each); each.state.status = ServiceStatus::Error; each.state.error = QStringLiteral("The network connection was lost."); } break;
+            }
+            shell.app.draw();
+            QTest::qWait(dice.bounded(120));
+        }
+        for (qsizetype index = 0; index < snapshot.services.size(); ++index) { if (snapshot.services[index].state.status == ServiceStatus::Loading) { idle(index); } }
+        shell.app.draw();
+        QTest::qWait(600);
+        const QImage now = window->grab().toImage();        // Each while it is the active window.
+
+        Shell fresh(true, window->size(), snapshot);
+        QTest::qWait(400);
+        const QImage then = fresh.window->grab().toImage();
+        if (const QString folder = qEnvironmentVariable("COMMSHUB_SHOTS"); !folder.isEmpty())
+        {
+            now.save(folder + QStringLiteral("/trace-now.png"));
+            then.save(folder + QStringLiteral("/trace-then.png"));
+        }
+        QCOMPARE(now.size(), then.size());
+        QRect other;
+        for (int y = 0; y < now.height(); ++y)
+        {
+            for (int x = 0; x < now.width(); ++x) { if (now.pixel(x, y) != then.pixel(x, y)) { other |= QRect(x, y, 1, 1); } }
+        }
+        QCOMPARE(other, QRect());
+    }
+
     void everythingGrowsWithTheText_data() { pictures_data(); }
     void everythingGrowsWithTheText()
     {
@@ -709,6 +817,26 @@ private slots:
             for (int y = bottom; y > bottom - 2; --y) { QVERIFY2(image.pixel(left, y) == frame, qPrintable(QStringLiteral("%1 %2").arg(scale).arg(y))); }
         }
         shell.window->showPage(nullptr);
+    }
+
+    void aTooltipHasAnEdge_data() { pictures_data(); }
+    /** It has the colour of the text, so on a page of the other brightness nothing else says where it ends. */
+    void aTooltipHasAnEdge()
+    {
+        QFETCH(QString, theme);
+        QFETCH(Appearance, appearance);
+        use(appearance, theme);
+        Shell shell;
+        QWidget* const tip = showTip(tile(shell.window.get(), shell.app.snapshot.services.constFirst().service.id));
+        QVERIFY(tip);
+        const QImage image = tip->grab().toImage();
+        const QColor edge = image.pixelColor(0, image.height() / 2);
+        QCOMPARE(image.pixelColor(3, image.height() / 2), theme::colours().ink);
+        QCOMPARE(image.pixelColor(image.width() - 1, image.height() / 2), edge);
+        QCOMPARE(image.pixelColor(image.width() / 2, 0), edge);
+        QVERIFY(contrast(edge, theme::colours().ink) >= 4.5);
+        QCOMPARE(image.height(), theme::current().measure(32));
+        QToolTip::hideText();
     }
 
     /** One word that is wider than a tooltip gets. */

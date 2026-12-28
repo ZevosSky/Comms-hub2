@@ -176,8 +176,10 @@ Its limits:
 - So far no real Windows PC and no real second monitor has been tried: the desktops above ran in a lab with virtual
   screens, Windows as Wine only. Hyprland, niri and COSMIC should work as Sway does, but have not been tried.
 - i3 cannot show the dock above a film.
-- With Sway, labwc and Wayfire you have to click into the page again after a dialog has closed, and with Sway into a
-  dialog before you can type there. A dock that you called above a film there can stay until you fold it.
+- With GNOME, Sway, labwc and Wayfire you have to click into the page again after a dialog or the page's own full screen has
+  closed, and with the last three sometimes into a dialog before you can type there. A dock that you called above a film
+  there can stay until the film ends or you fold it.
+- After you have pulled or folded the dock on i3 you may have to click into the other program again.
 - With GNOME on Wayland, the full window goes on through XWayland after dock mode, until the next start.
 
 ## Day to day
@@ -194,6 +196,8 @@ Its limits:
   hides: closing the window quits, and a hidden start shows up minimised. A tray that appears later is used from then on.
   If the tray goes away while the window is hidden, as on GNOME when the screen is locked, the window waits in the taskbar
   and is hidden again when the tray returns.
+- **Questions on Wayland.** When a page asks something while you work in another program, the question comes when you turn to
+  Comms Hub again. A window that came up by itself would take what you are typing.
 - **Alerts on Windows.** Windows does not say which tray message was clicked. If two apps had one within ten seconds, a click
   opens Comms Hub, but no app.
 
@@ -250,7 +254,7 @@ The pages are treated as untrusted, even the ones you signed in to.
   allow" makes a yes last; a Block always lasts. Sharing the screen asks every time. Only an app's own site can show
   notifications. Location, reading the clipboard, USB and everything else is refused without a question. A page can put
   something on the clipboard only in the five seconds after you clicked or typed in it, and so can, on Linux, the sites
-  inside that page. Leaving the page or the app ends it at once.
+  inside that page. The next page gets none of that time.
   - On Linux a yes without "Always allow" is for one use: what has started goes on, and the next time the site asks again.
     If that site fills the whole page or pop-out, the yes lasts until the page is closed or reloaded.
   - An app can ask three times a minute, and only while you are looking at it; its pop-outs only while the app is open in
@@ -267,7 +271,8 @@ The pages are treated as untrusted, even the ones you signed in to.
   app. Only keys you plug in work there, no passkeys on a phone or in a password manager. Some versions of Qt, such as 6.10,
   do not tell when a site waits for a key: there the box comes only for a PIN, an account or a problem. On Windows the
   system asks.
-- **Printing.** On Linux only the page in front can ask to print, one at a time.
+- **Printing.** On Linux only the page in front can ask to print, one at a time: once for each click or key, and three times
+  a minute by itself.
 - **Files.** A page gets the files you choose for it and no others. On Linux, choosing a whole folder asks once more, with
   Cancel as the default, because the page gets everything in it. The pickers with which a page can keep access to your
   files and folders are off there.
@@ -358,7 +363,7 @@ not say what it does runs at full speed.
 | `src/core` | Rules without windows or an engine: settings, links, badges, shortcuts, sleeping |
 | `src/boxes` | Questions and messages, wherever they come from. The style sheet of the theme gives them their look |
 | `src/platform` | What the desktop is asked about screens and windows; in `dock`, one file for each way to place the dock |
-| `src/platform/dock/layer` | The module for the dock on Wayland, with the two protocols it speaks |
+| `src/platform/dock/layer` | The module for the dock on Wayland, with the protocols it speaks |
 | `src/engine` | The interface to a browser engine, and its versions for WebView2 and Qt WebEngine |
 | `src/ui` | What is shown (the models), how it looks (`Theme`, `themes`), and the widgets by place |
 | `src/app` | The program: connects the three, and the desktop (tray, notifications, login item, updates) |

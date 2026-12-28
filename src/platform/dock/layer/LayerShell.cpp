@@ -5,6 +5,7 @@
  *
  * Qt owns a LayerSurface as long as its window is shown. ShellImpl keeps no more than a note of it.
  */
+#include "FilmWatch.h"
 #include "LayerShell.h"
 #include "Protocols.h"
 
@@ -18,9 +19,11 @@
 #include <QGuiApplication>
 #include <QHash>
 #include <QPlatformSurfaceEvent>
+#include <qpa/qwindowsysteminterface_p.h>
 
 #include <algorithm>
 #include <any>
+#include <memory>
 #include <optional>
 #include <utility>
 
@@ -79,6 +82,10 @@ public:
         {
             const bool onClick = zwlr_layer_surface_v1_get_version(m_surface) >= ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_ON_DEMAND_SINCE_VERSION;
             zwlr_layer_surface_v1_set_keyboard_interactivity(m_surface, uint32_t(place.keys == Keys::OnClick && !onClick ? Keys::Always : place.keys));
+        }
+        if (first || place.besidePanels != m_told->besidePanels)
+        {
+            zwlr_layer_surface_v1_set_exclusive_zone(m_surface, place.besidePanels ? 0 : -1); // Without room of its own.
         }
         if (!first && place.layer != m_told->layer) { zwlr_layer_surface_v1_set_layer(m_surface, uint32_t(place.layer)); }
         if (!first && place != *m_told) { window()->commit(); }
@@ -176,10 +183,36 @@ const zwlr_layer_surface_v1_listener RoomQuestion::Listener = {
     .closed = [](void* data, zwlr_layer_surface_v1*) { static_cast<RoomQuestion*>(data)->done({}); },
 };
 
+/** Sees what comes from the desktop before Qt looks for somebody who may have it. */
+class PressWatch final : public QWindowSystemEventHandler
+{
+public:
+    explicit PressWatch(const Shell& shell) : m_shell(shell) { QWindowSystemInterfacePrivate::installWindowSystemEventHandler(this); }
+
+    bool sendEvent(QWindowSystemInterfacePrivate::WindowSystemEvent* event) override
+    {
+        if (event->type == QWindowSystemInterfacePrivate::Mouse || event->type == QWindowSystemInterfacePrivate::Touch)
+        {
+            const auto* const user = static_cast<QWindowSystemInterfacePrivate::UserEvent*>(event);
+            const bool isPress = event->type == QWindowSystemInterfacePrivate::Mouse
+                ? static_cast<QWindowSystemInterfacePrivate::MouseEvent*>(event)->buttonType == QEvent::MouseButtonPress
+                : static_cast<QWindowSystemInterfacePrivate::TouchEvent*>(event)->touchType == QEvent::TouchBegin;
+            if (isPress && user->window && m_shell.pressed) { m_shell.pressed(user->window); }
+        }
+        return QWindowSystemEventHandler::sendEvent(event);
+    }
+
+private:
+    const Shell& m_shell;
+};
+
 class ShellImpl final : public QWaylandClientExtension, public QtWaylandClient::QWaylandShellIntegration, public Shell
 {
 public:
-    ShellImpl() : QWaylandClientExtension(KnownVersion) { QWaylandClientExtension::initialize(); }
+    ShellImpl() : QWaylandClientExtension(KnownVersion)
+    {
+        QWaylandClientExtension::initialize();
+    }
     ~ShellImpl() override
     {
         // Qt asks a window's shell whenever the window is shown, so none may keep this one.
@@ -249,6 +282,18 @@ public:
         connect(&screen, &QObject::destroyed, question, [question] { delete question; });
     }
 
+    bool watchFilm(QScreen* screen, std::function<void(bool)> tell) override
+    {
+        m_films.reset();
+        const auto* const wayland = screen ? dynamic_cast<QWaylandScreen*>(screen->handle()) : nullptr;
+        if (!wayland) { return false; }
+        const QList<QWaylandDisplay::RegistryGlobal> offers = wayland->display()->globals();
+        const auto films = std::ranges::find(offers, QLatin1String(zwlr_foreign_toplevel_manager_v1_interface.name), &QWaylandDisplay::RegistryGlobal::interface);
+        if (films == offers.end() || films->version < FilmWatch::NeededVersion) { return false; }
+        m_films = std::make_unique<FilmWatch>(*this, wayland->display()->wl_display(), films->registry, films->id, outputOf(screen), std::move(tell));
+        return true;
+    }
+
     // Qt's side.
     bool initialize(QWaylandDisplay*) override { return available(); }
     QWaylandShellSurface* createShellSurface(QWaylandWindow* window) override
@@ -285,6 +330,8 @@ private:
 
     zwlr_layer_shell_v1* m_object = nullptr;
     QHash<QWindow*, Place> m_places;                        ///< Of every window that place() was called for.
+    std::unique_ptr<FilmWatch> m_films;                     ///< Only while somebody wants to know.
+    const PressWatch m_presses{ *this };
 };
 
 LayerSurface::LayerSurface(ShellImpl& shell, zwlr_layer_shell_v1* object, QWaylandWindow* window, const Place& place)
@@ -293,7 +340,6 @@ LayerSurface::LayerSurface(ShellImpl& shell, zwlr_layer_shell_v1* object, QWayla
 {
     m_shell.m_shown.insert(&m_shown, this);
     zwlr_layer_surface_v1_add_listener(m_surface, &Listener, this);
-    zwlr_layer_surface_v1_set_exclusive_zone(m_surface, 0); // Beside the panels, and without room of its own.
     apply(place);
     ask(window->geometry().size());
 }

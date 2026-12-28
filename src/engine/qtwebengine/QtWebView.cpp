@@ -14,6 +14,7 @@
 #include "engine/qtwebengine/ScreenPicker.h"
 #include "engine/qtwebengine/SecurityKeyRequest.h"
 #include "engine/qtwebengine/SignInDialog.h"
+#include "platform/UserHere.h"
 
 #include <QAction>
 #include <QAuthenticator>
@@ -591,10 +592,13 @@ void QtWebView::handleSignIn(const QUrl& url, QAuthenticator& answer, const QStr
 
 void QtWebView::handleFullScreen(QWebEngineFullScreenRequest request)
 {
-    // A page nobody is looking at has no business covering the screen.
-    if (request.toggleOn() && !m_live->view().isVisible())
+    // A page nobody is looking at has no business covering the screen, and none may take it from another program.
+    if (request.toggleOn() && (!m_live->view().isVisible() || !isUserHere()))
     {
-        request.reject();
+        // reject() does not tell the page, and it would wait for ever, also after the next click. So it is let in and sent out
+        // again, and all of that in its own place.
+        request.accept();
+        m_live->page().triggerAction(QWebEnginePage::ExitFullScreen);
         return;
     }
     request.accept();
@@ -619,7 +623,7 @@ void QtWebView::handleSecurityKey(QWebEngineWebAuthUxRequest& request)
 void QtWebView::handlePrint(const std::optional<QWebEngineFrame>& frame)
 {
     if (!m_live->isOnScreen() || m_live->isPrinting() || PrintJob::isBoxOpen()) { return; }
-    if (!m_live->view().wasJustUsed() && !m_prints.take(QString(), m_clock.elapsed())) { return; }
+    if (!m_live->view().takePress() && !m_prints.take(QString(), m_clock.elapsed())) { return; }
     m_live->print(frame);
 }
 

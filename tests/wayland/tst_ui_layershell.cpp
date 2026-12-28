@@ -114,6 +114,8 @@ private slots:
     {
         desktop->offerPlasma(false);
         desktop->offerLayerShell(4);
+        desktop->offerWindows(false);
+        desktop->film({});
         hear();
         QCOMPARE(desktop->on(Role::Layer).size(), 0);
     }
@@ -223,6 +225,68 @@ private slots:
         QTRY_COMPARE(desktop->on(Role::Layer).value(0).keys, 2U);
     }
 
+    /** On Sway, labwc and Wayfire nothing else says that a dock which was called and never clicked is done with. */
+    void aCallEndsWithItsFilm()
+    {
+        desktop->offerWindows(true);
+        desktop->film("left");
+        hear();
+        Dock dock;
+        dock.show();
+        QVERIFY(Dock::there());
+        const auto layers = [] { QList<uint32_t> all; for (const Desktop::Surface& one : desktop->on(Role::Layer)) { all.append(one.layer); } return all; };
+        const auto asks = [] { const QMap<QByteArray, int> all = desktop->objects(); return all.value("zwlr_foreign_toplevel_manager_v1") + all.value("zwlr_foreign_toplevel_handle_v1"); };
+        QCOMPARE(asks(), 0);                                // Nobody has called.
+        QMap<QByteArray, int> before;
+        for (int i = 0; i < 12; ++i)
+        {
+            desktop->film(i % 2 ? "left" : "not told");
+            dock.stage->call();
+            QTRY_COMPARE(layers(), QList<uint32_t>({ 3, 3 }));
+            QCOMPARE(asks(), 3);
+            desktop->film({});
+            QTRY_COMPARE(layers(), QList<uint32_t>({ 2, 2 }));
+            QTRY_COMPARE(asks(), 0);
+            if (i == 1) { before = held(); }
+        }
+        QCOMPARE(held(), before);
+
+        desktop->addOutput("right", { 1920, 0 });
+        desktop->film("right");                             // Not in the way.
+        hear();
+        dock.stage->call();
+        hear();
+        QTRY_COMPARE(asks(), 0);
+        QTRY_COMPARE(layers(), QList<uint32_t>({ 2, 2 }));  // Not at once: a new screen is measured with a surface of its own.
+        desktop->film("left");                              // Hours later.
+        hear();
+        QCOMPARE(layers(), QList<uint32_t>({ 2, 2 }));
+        dock.stage->call();
+        QTRY_COMPARE(layers(), QList<uint32_t>({ 3, 3 }));
+        desktop->removeOutput("right");
+        hear();
+    }
+
+    void aQuestionComesBackInFrontOfThePage()
+    {
+        for (const bool likeKWin : { false, true })
+        {
+            desktop->offerPlasma(likeKWin);
+            hear();
+            Dock dock;
+            dock.show();
+            QVERIFY(Dock::there(likeKWin ? 0 : 2));
+            Sheet sheet(&dock.page);
+            sheet.open();
+            QVERIFY(QTest::qWaitFor([] { return desktop->on(Role::Layer).size() == 3 && desktop->on(Role::Layer).last().picture; }));
+            const int age = desktop->on(Role::Layer).last().age;
+            desktop->click({ 5, 5 });                       // The page. The sheet has all of the program's input.
+            QTRY_VERIFY(desktop->on(Role::Layer).size() == 3 && desktop->on(Role::Layer).last().age > age);
+            QVERIFY(sheet.isVisible());
+            sheet.close();
+        }
+    }
+
     void aHundredOpeningsLeaveNothing()
     {
         Dock dock;
@@ -322,6 +386,57 @@ private slots:
         sheet.open();
         QTRY_COMPARE(desktop->on(Role::Window).size(), 2);
         QCOMPARE(desktop->on(Role::Layer).size(), 2);
+    }
+
+    /** The desktop would give it the keyboard, and with it what the user types into another program. */
+    void aQuestionOfAPageWaitsForTheUser()
+    {
+        const auto windows = [] { return desktop->on(Role::Window).size(); };
+        Page window;
+        window.resize(500, 400);
+        window.show();
+        QTRY_COMPARE(windows(), 1);
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        desktop->activate(true);
+        QTRY_VERIFY(qGuiApp->focusWindow());
+        {
+            Sheet question(&window);
+            question.setAskedByPage();
+            question.open();
+            QTRY_COMPARE(windows(), 2);                     // The user is here.
+        }
+        QTRY_COMPARE(windows(), 1);
+        desktop->activate(false);
+        QTRY_VERIFY(!qGuiApp->focusWindow());
+
+        Sheet ours(&window);
+        ours.open();
+        QTRY_COMPARE(windows(), 2);                         // Not a page's.
+        ours.close();
+        Sheet question(&window);
+        question.setAskedByPage();
+        QSignalSpy finished(&question, &QDialog::finished);
+        question.open();
+        QTest::qWait(200);
+        QCOMPARE(windows(), 1);
+        QVERIFY(question.isOpen());
+        desktop->activate(true);
+        QTRY_COMPARE(windows(), 2);
+        QCOMPARE(finished.count(), 0);
+        question.close();
+        desktop->activate(false);
+        QTRY_VERIFY(!qGuiApp->focusWindow());
+
+        // One that ends while it waits has given its answer, and one that is asked in place of the page as well.
+        Sheet waiting(&window);
+        waiting.setAskedByPage();
+        QTimer::singleShot(100, &waiting, &QDialog::reject);
+        QCOMPARE(waiting.exec(), int(QDialog::Rejected));
+        QVERIFY(!waiting.isOpen());
+        desktop->activate(true);
+        QTRY_VERIFY(qGuiApp->focusWindow());
+        QTest::qWait(100);
+        QCOMPARE(windows(), 1);
     }
 
     void theEndOfTheDockIsTheEndOfItsWindows()

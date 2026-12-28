@@ -8,6 +8,7 @@
 #include "platform/dock/WaylandOffers.h"
 
 #include <QElapsedTimer>
+#include <QSysInfo>
 
 #include <xcb/xcb.h>
 
@@ -31,7 +32,7 @@ constexpr qsizetype MaxName = 200;
 class Connection
 {
 public:
-    explicit Connection(const sockaddr_un& address) : m_socket(::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0))
+    explicit Connection(const sockaddr_un& address) : m_socket(::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0))
     {
         m_good = m_socket >= 0 && ::connect(m_socket, reinterpret_cast<const sockaddr*>(&address), sizeof address) == 0;
     }
@@ -58,6 +59,15 @@ private:
     bool m_good;
 };
 
+std::optional<sockaddr_un> addressOf(const QByteArray& path)
+{
+    sockaddr_un address {};
+    address.sun_family = AF_UNIX;
+    if (path.size() >= qsizetype(sizeof address.sun_path)) { return {}; }
+    std::memcpy(address.sun_path, path.constData(), size_t(path.size()));
+    return address;
+}
+
 std::optional<sockaddr_un> addressOfDesktop()
 {
     if (qEnvironmentVariableIsSet("WAYLAND_SOCKET")) { return {}; } // Meant for one connection only: Qt's.
@@ -69,11 +79,18 @@ std::optional<sockaddr_un> addressOfDesktop()
         if (folder.isEmpty()) { return {}; }
         path = folder + '/' + path;
     }
-    sockaddr_un address {};
-    address.sun_family = AF_UNIX;
-    if (path.size() >= qsizetype(sizeof address.sun_path)) { return {}; }
-    std::memcpy(address.sun_path, path.constData(), size_t(path.size()));
-    return address;
+    return addressOf(path);
+}
+
+/** For a DISPLAY like :1 or :1.0, or the path of a socket. One on another computer is no use for a dock on this desktop. */
+std::optional<sockaddr_un> addressOfXServer()
+{
+    QByteArray name = qgetenv("DISPLAY");
+    if (name.startsWith("unix:")) { name.remove(0, 4); }
+    if (name.startsWith('/')) { return addressOf(name); }
+    bool isNumber = false;
+    const uint number = name.startsWith(':') ? name.sliced(1).split('.').first().toUInt(&isNumber) : 0;
+    return isNumber ? addressOf("/tmp/.X11-unix/X" + QByteArray::number(number)) : std::nullopt;
 }
 
 } // namespace
@@ -118,9 +135,19 @@ std::optional<QList<QByteArray>> waylandOffers(int timeoutMs)
     return {};
 }
 
-bool hasXServer()
+bool hasXServer(int timeoutMs)
 {
-    if (qEnvironmentVariableIsEmpty("DISPLAY")) { return false; }
+    const std::optional<sockaddr_un> address = addressOfXServer();
+    if (!address) { return false; }
+    // xcb_connect() waits for ever for a server that says nothing. So it is asked in our own words first: byte order, version 11.0
+    // and no password. Any answer will do; the first byte says whether it lets us in like that.
+    {
+        const Connection server(*address);
+        const quint16 ask[] = { QSysInfo::ByteOrder == QSysInfo::LittleEndian ? quint16('l') : quint16('B' << 8), 11, 0, 0, 0, 0 };
+        QByteArray received;
+        if (!server.isGood() || !server.send(ask, sizeof ask) || !server.receive(received, timeoutMs)) { return false; }
+        if (received.front() == 1) { return true; }
+    }
     xcb_connection_t* const connection = xcb_connect(nullptr, nullptr);
     const bool good = connection && xcb_connection_has_error(connection) == 0;
     xcb_disconnect(connection);

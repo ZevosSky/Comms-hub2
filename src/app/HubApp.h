@@ -70,7 +70,7 @@ struct HubOptions
     std::function<bool(const QUrl&)> launch; ///< Hands a link to the system. Empty: QDesktopServices.
     /** What the desktop offers for the dock. Empty: DockStage::create() and DockStage::platformForDock(). */
     std::function<std::unique_ptr<DockStage>(ScreenWatch&, QString*)> dockStage;
-    std::function<QByteArray()> dockPlatform;
+    std::function<QByteArray()> dockPlatform; ///< Gives nothing where the user has chosen Qt's platform.
     int quietCheckMs = 60000;                ///< How often an outdated engine looks for a quiet moment to restart.
     int outdatedWarningMs = 24 * 60 * 60 * 1000; ///< After this long without one the user is told.
     QUrl updateEndpoint;                     ///< Empty: where the releases are.

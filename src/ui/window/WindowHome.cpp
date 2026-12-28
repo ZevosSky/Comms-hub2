@@ -7,6 +7,7 @@
 #include "platform/ScreenWatch.h"
 
 #include <QEvent>
+#include <QGuiApplication>
 #include <QWidget>
 #include <QWindow>
 
@@ -18,14 +19,17 @@ namespace
 
 constexpr int RestMs = 400;
 
+bool knowsPlace() { return !QGuiApplication::platformName().startsWith(QLatin1String("wayland")); }
+
 } // namespace
 
 WindowHome::WindowHome(QWidget& window, ScreenWatch& screens, const std::optional<WindowPlacement>& place, int titleBar)
-    : QObject(&window), m_window(window), m_screens(&screens), m_home(window.minimumSize(), titleBar, place)
+    : QObject(&window), m_window(window), m_screens(&screens), m_home(window.minimumSize(), titleBar, place, knowsPlace())
 {
     if (place)
     {
         window.setGeometry(m_home.screensRested(*place, true, ScreenWatch::screens()).value_or(place->bounds));
+        m_normal = window.geometry();
         if (place->maximized) { window.setWindowState(Qt::WindowMaximized); }
     }
     m_rest.setSingleShot(true);
@@ -67,9 +71,13 @@ void WindowHome::check()
     const bool movable = isSeen() && !isFilling();
     const WindowPlacement here = now();
     m_home.setTitleBar(titleBar());
-    if (movable && !m_home.place()) { m_home = Home(m_window.minimumSize(), titleBar(), here); }
+    if (movable && !m_home.place()) { m_home = Home(m_window.minimumSize(), titleBar(), here, knowsPlace()); }
     const std::optional<WindowPlacement> before = m_home.place();
-    if (const auto to = m_home.screensRested(here, movable, ScreenWatch::screens())) { m_window.windowHandle()->setGeometry(*to); }
+    if (const auto to = m_home.screensRested(here, movable, ScreenWatch::screens()))
+    {
+        m_window.windowHandle()->setGeometry(*to);
+        m_rest.start();                                     // A window manager may refuse without a word: rest() finds out.
+    }
     if (movable) { m_due = false; }
     if (m_home.place() && m_home.place() != before) { emit moved(*m_home.place()); }
 }
@@ -90,10 +98,14 @@ int WindowHome::titleBar() const
 }
 
 /** The window's own answer, because the widget only knows the last event: it is out of date when a window was moved without one. */
-WindowPlacement WindowHome::now() const
+WindowPlacement WindowHome::now()
 {
     const QWindow* const handle = m_window.windowHandle();
-    return { isFilling() || !handle ? m_window.normalGeometry() : handle->geometry(), m_window.isMaximized() };
+    QRect normal = isFilling() || !handle ? m_window.normalGeometry() : handle->geometry();
+    // A window manager may give the size first and say a moment later that it is the maximised one. Qt takes it for the normal one.
+    if (handle && isFilling() && normal == handle->geometry() && m_normal.isValid()) { normal = m_normal; }
+    if (isSeen()) { m_normal = normal; }
+    return { normal, m_window.isMaximized() };
 }
 
 } // namespace hub

@@ -96,6 +96,7 @@ public:
     /** For engines that do not tell whether a click started a navigation. The browser's own rule for windows is the same. */
     bool wasJustUsed() const;
     bool wasUsedWithin(int ms) const;
+    bool takePress(); ///< Whether there was a press just now that has not been taken yet: one is good for one print box.
     void pressFind();
     void stopCopying(); ///< The page has lost its right to write to the clipboard.
     FrameGate& gate() { return m_gate; }
@@ -106,13 +107,14 @@ protected:
     void contextMenuEvent(QContextMenuEvent* event) override;
 
 private:
-    void noteInput();
+    void noteInput(const QEvent& event);
     void noteUse();
     void allowCopying(bool allow);
 
     LivePage& m_live;
     QElapsedTimer m_lastInput;
     QElapsedTimer m_lastUse;
+    bool m_isPressed = false;   ///< See takePress().
     bool m_forPageOnly = false; ///< A key on its way that the app has already had.
     QTimer m_copying; ///< Runs while the page may write to the clipboard.
     FrameGate m_gate { *this };
@@ -172,8 +174,12 @@ public:
     bool isInspected() const { return m_devTools != nullptr; }
     void print(const std::optional<QWebEngineFrame>& frame = {}); ///< Null: the whole page.
     bool isPrinting() const { return m_print != nullptr; }
+    bool isNeededForPrint() const; ///< Another document would be printed, or none.
 
-    void noteCommit() { m_committed = true; }
+    void noteLeaving(); ///< Another document is on its way.
+    void noteCommit();
+    /** A page may want to go on while it is being printed, as if print() had waited. It goes when that is over. */
+    void goAfterPrint(const QUrl& url) { m_afterPrint = url; }
     /** A window that only ever started a download shows nothing: asks the app to close it. */
     void downloadStarted();
 
@@ -191,6 +197,8 @@ private:
     std::unique_ptr<FullScreenWindow> m_fullScreen;
     std::unique_ptr<DevToolsWindow> m_devTools;
     std::unique_ptr<PrintJob> m_print;
+    QUrl m_afterPrint;
+    bool m_isPrintOld = false; ///< It is about a document that is about to go.
 
     WebView* m_webView;
     WebViewDelegate* m_delegate;

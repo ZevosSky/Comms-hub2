@@ -9,8 +9,10 @@
 #define namespace scope                                     // The name of an argument, which C++ does not allow.
 #include "wlr-layer-shell-unstable-v1-server.h"
 #undef namespace
+#include "wlr-foreign-toplevel-management-unstable-v1-server.h"
 #include "xdg-shell-server.h"
 
+#include "wlr-foreign-toplevel-management-unstable-v1-code.h"
 #include "wlr-layer-shell-unstable-v1-code.h"
 #include "xdg-shell-code.h"
 
@@ -73,6 +75,9 @@ struct Desktop::Books
     QList<wl_resource*> pointers;
     wl_global* layerShell = nullptr;
     wl_global* plasma = nullptr;
+    wl_global* windows = nullptr;
+    QList<wl_resource*> players;                            // One for each who has asked about windows: the one that may show a film.
+    QByteArray film;                                        // The output with the film.
     int age = 0;
     QList<std::function<void()>> todo;
     std::mutex lock;                                        // Of the list above.
@@ -93,6 +98,7 @@ void giveRole(Known& surface, Desktop::Role role, wl_resource* resource)
 void takeRole(Known* surface)
 {
     if (!surface) { return; }
+    if (surface->inner) { wl_resource_set_user_data(surface->inner, nullptr); } // It goes later when the program has died.
     const bool attached = surface->attached;
     static_cast<Desktop::Surface&>(*surface) = {};
     surface->part = surface->inner = nullptr;
@@ -150,7 +156,8 @@ const struct xdg_surface_interface XdgSurface = {
     .set_window_geometry = [](wl_client*, wl_resource*, int32_t, int32_t, int32_t, int32_t) {},
     .ack_configure = [](wl_client*, wl_resource* resource, uint32_t serial)
     {
-        if (Known* const surface = of<Known>(resource); surface && surface->serial == serial) { surface->agreed = true; }
+        // Not only that one: activate() sends others after it.
+        if (Known* const surface = of<Known>(resource); surface && surface->serial != 0 && serial >= surface->serial) { surface->agreed = true; }
     },
 };
 const struct xdg_positioner_interface Positioner = {
@@ -306,6 +313,67 @@ void bindOutput(wl_client* client, void* data, uint32_t version, uint32_t id)
     wl_output_send_scale(made, output->scale);
     wl_output_send_name(made, output->name.constData());
     wl_output_send_done(made);
+}
+
+// The windows of other programs.
+
+const struct zwlr_foreign_toplevel_handle_v1_interface Handle = {
+    .set_maximized = [](wl_client*, wl_resource*) {},
+    .unset_maximized = [](wl_client*, wl_resource*) {},
+    .set_minimized = [](wl_client*, wl_resource*) {},
+    .unset_minimized = [](wl_client*, wl_resource*) {},
+    .activate = [](wl_client*, wl_resource*, wl_resource*) {},
+    .close = [](wl_client*, wl_resource*) {},
+    .set_rectangle = [](wl_client*, wl_resource*, wl_resource*, int32_t, int32_t, int32_t, int32_t) {},
+    .destroy = destroy,
+    .set_fullscreen = [](wl_client*, wl_resource*, wl_resource*) {},
+    .unset_fullscreen = [](wl_client*, wl_resource*) {},
+};
+const struct zwlr_foreign_toplevel_manager_v1_interface Windows = {
+    .stop = [](wl_client*, wl_resource* resource)
+    {
+        zwlr_foreign_toplevel_manager_v1_send_finished(resource);
+        wl_resource_destroy(resource);
+    },
+};
+
+/** Where the window is and what it does: a full-screen one on `film`, or an ordinary one on the first output. */
+void describe(wl_resource* handle, const QByteArray& film)
+{
+    struct Told { wl_resource* handle; QByteArray output; } told { handle, film.isEmpty() ? QByteArray("left") : film };
+    wl_client_for_each_resource(wl_resource_get_client(handle), [](wl_resource* one, void* data)
+    {
+        const auto* const to = static_cast<const Told*>(data);
+        if (qstrcmp(wl_resource_get_class(one), wl_output_interface.name) != 0) { return WL_ITERATOR_CONTINUE; }
+        if (of<Output>(one)->name == to->output) { zwlr_foreign_toplevel_handle_v1_send_output_enter(to->handle, one); }
+        else { zwlr_foreign_toplevel_handle_v1_send_output_leave(to->handle, one); }
+        return WL_ITERATOR_CONTINUE;
+    }, &told);
+    wl_array states;
+    wl_array_init(&states);
+    for (const uint32_t state : { ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_STATE_ACTIVATED, ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_STATE_FULLSCREEN })
+    {
+        if (state != ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_STATE_FULLSCREEN || !film.isEmpty()) { *static_cast<uint32_t*>(wl_array_add(&states, sizeof state)) = state; }
+    }
+    zwlr_foreign_toplevel_handle_v1_send_state(handle, &states);
+    wl_array_release(&states);
+    zwlr_foreign_toplevel_handle_v1_send_done(handle);
+}
+void bindWindows(wl_client* client, void* data, uint32_t version, uint32_t id)
+{
+    auto* const books = static_cast<Desktop::Books*>(data);
+    wl_resource* const manager = wl_resource_create(client, &zwlr_foreign_toplevel_manager_v1_interface, int(version), id);
+    wl_resource_set_implementation(manager, &Windows, books, nullptr);
+    for (const bool player : { false, true })
+    {
+        wl_resource* const handle = wl_resource_create(client, &zwlr_foreign_toplevel_handle_v1_interface, int(version), 0);
+        wl_resource_set_implementation(handle, &Handle, books, [](wl_resource* gone) { of<Desktop::Books>(gone)->players.removeAll(gone); });
+        zwlr_foreign_toplevel_manager_v1_send_toplevel(manager, handle);
+        zwlr_foreign_toplevel_handle_v1_send_title(handle, player ? "Player" : "Editor");
+        zwlr_foreign_toplevel_handle_v1_send_app_id(handle, "test");
+        if (player) { books->players.append(handle); }
+        describe(handle, player ? books->film : QByteArray());
+    }
 }
 
 void bindSeat(wl_client* client, void* books, uint32_t version, uint32_t id)
@@ -470,6 +538,24 @@ void Desktop::offerPlasma(bool yes)
     });
 }
 
+void Desktop::offerWindows(bool yes)
+{
+    onItsThread([&]
+    {
+        if (m_books->windows) { wl_global_remove(std::exchange(m_books->windows, nullptr)); }
+        if (yes) { m_books->windows = wl_global_create(m_display, &zwlr_foreign_toplevel_manager_v1_interface, 3, m_books.get(), bindWindows); }
+    });
+}
+
+void Desktop::film(const QByteArray& output)
+{
+    onItsThread([&]
+    {
+        m_books->film = output;
+        for (wl_resource* player : std::as_const(m_books->players)) { describe(player, output); }
+    });
+}
+
 void Desktop::closeTopmost()
 {
     onItsThread([&]
@@ -477,6 +563,21 @@ void Desktop::closeTopmost()
         const Known* top = nullptr;
         for (const Known* surface : std::as_const(m_books->known)) { if (surface->role == Role::Layer && (!top || surface->age > top->age)) { top = surface; } }
         if (top) { zwlr_layer_surface_v1_send_closed(top->part); }
+    });
+}
+
+void Desktop::activate(bool yes)
+{
+    onItsThread([&]
+    {
+        const auto found = std::ranges::find(m_books->known, Role::Window, &Known::role);
+        if (found == m_books->known.end() || !(*found)->inner) { return; }
+        wl_array states;
+        wl_array_init(&states);
+        if (yes) { *static_cast<uint32_t*>(wl_array_add(&states, sizeof(uint32_t))) = XDG_TOPLEVEL_STATE_ACTIVATED; }
+        xdg_toplevel_send_configure((*found)->inner, 0, 0, &states);
+        wl_array_release(&states);
+        xdg_surface_send_configure((*found)->part, m_books->serial());
     });
 }
 

@@ -46,6 +46,7 @@ public:
         : DockStage(screens), m_shell(std::move(shell)), m_keysAtOnce(m_shell->givesKeysAtOnce())
     {
         m_shell->dismissed = [this](const QWindow* window) { dismissed(window); };
+        m_shell->pressed = [this](const QWindow* window) { questionsFirst(window); };
         // Before Qt moves them to another screen, which this kind of window cannot do while it is shown.
         connect(&screens, &ScreenWatch::leaving, this, [this](const QScreen* gone)
         {
@@ -68,7 +69,7 @@ public:
         // others Qt is wrong by the panel about the mouse and right about everything inside the windows.
         const QRect all = screen.geometry();
         const QSize room = m_rooms.value(&screen);
-        return { all.topLeft(), room.isEmpty() ? all.size() : room.boundedTo(all.size()) };
+        return { all.topLeft(), room.isEmpty() || !leavesRoom(screen) ? all.size() : room.boundedTo(all.size()) };
     }
     // The desktop answers each new size late, and the corner would tremble.
     bool canPullLive() const override { return false; }
@@ -77,6 +78,7 @@ protected:
     void apply() override
     {
         const QList<Piece> wanted = pieces();
+        watchFilm();
         for (QWidget* window : m_shown.keys())
         {
             if (!screen() || std::ranges::find(wanted, window, &Piece::window) == wanted.end()) { away(*window); }
@@ -151,7 +153,7 @@ protected:
         QWidget* const over = window.parentWidget() ? window.parentWidget()->window() : nullptr;
         if (!m_shown.contains(keysWindow()) || !(m_shown.contains(over) || dialogOf(over))) { return; } // One of the full window.
         m_dialogs.removeIf([&](const Dialog& one) { return !one.window || one.window == &window; });
-        m_dialogs.append({ .window = &window, .fromPage = {}, .keys = firstKeys() });
+        m_dialogs.append({ .window = &window, .fromPage = window.pos() - keysWindow()->pos(), .keys = firstKeys() });
         window.windowHandle()->installEventFilter(this);
         m_unasked = false;                                  // When it closes, the desktop may choose the page by itself.
         placeDialog(m_dialogs.last());
@@ -216,6 +218,9 @@ protected:
             break;
         case QEvent::Resize:
         case QEvent::Move:
+            // Its own doing. What comes from Qt's side of the window is a guess: a dialog on another screen than the first one
+            // is said to be in the corner there (seen with Qt 6.10.2), and nothing but the program can move it.
+            if (window && dialog && !event->spontaneous() && keys) { dialog->fromPage = window->pos() - keys->pos(); }
             // A dialog that grows would grow upwards from the dock's corner, and the page may move only now, see apply().
             if (window && (dialog || m_shown.contains(window))) { QMetaObject::invokeMethod(this, &LayerStage::refresh, Qt::QueuedConnection); }
             break;
@@ -252,12 +257,36 @@ private:
         const Qt::Edges corner = (geometry::onRight(piece.spot.corner) ? Qt::RightEdge : Qt::LeftEdge) | (geometry::onTop(piece.spot.corner) ? Qt::TopEdge : Qt::BottomEdge);
         return { &target, target.devicePixelRatio(), { .screen = &target, .corner = corner,
                  .inset = { piece.inset.x(), piece.inset.y(), piece.inset.x(), piece.inset.y() },
-                 .keys = piece.takesKeys ? m_keys : Keys::Never, .layer = layerNow() }, piece.size };
+                 .keys = piece.takesKeys ? m_keys : Keys::Never, .layer = layerNow(), .besidePanels = leavesRoom(target) }, piece.size };
     }
 
-    /** "Top" is above windows and below another program's film. Where the keyboard waits for a click, nobody hears that the user
-     *  has left a dock that was called over a film and never clicked: it goes back when it is folded at the latest. */
-    layer::Layer layerNow() const { return isBack() ? layer::Layer::Bottom : isCalled() && keysWindow() ? layer::Layer::Overlay : layer::Layer::Top; }
+    /** Any program can say that it is a panel, and that it needs all of the screen. */
+    bool leavesRoom(const QScreen& screen) const
+    {
+        const QSize room = m_rooms.value(&screen);
+        return room.isEmpty() || geometry::isLargePart(room, screen.geometry().size());
+    }
+
+    /** "Top" is above windows and below another program's film. */
+    layer::Layer layerNow() const
+    {
+        return isBack() ? layer::Layer::Bottom : isCalled() && keysWindow() && m_film ? layer::Layer::Overlay : layer::Layer::Top;
+    }
+
+    /** Where the keyboard waits for a click, nobody hears that the user has left a dock that was called and never clicked. So a
+     *  call ends with the film it was for, and at once without one. Where the desktop does not say, it lasts until the dock is
+     *  folded. */
+    void watchFilm()
+    {
+        QScreen* const where = isCalled() && keysWindow() ? screen() : nullptr;
+        if (std::exchange(m_watched, where) == where) { return; }
+        m_film = !m_shell->watchFilm(where, [this](bool film)
+        {
+            m_film = film;
+            if (film) { refresh(); }
+            else { endCall(); }
+        });
+    }
 
     void measureRoom(QScreen& target)
     {
@@ -314,14 +343,16 @@ private:
     {
         const auto over = m_shown.constFind(keysWindow());
         if (over == m_shown.constEnd() || !dialog.window->windowHandle()) { return; }
-        dialog.fromPage = dialog.window->pos() - over.key()->pos();
+        const QPoint wanted = over.key()->pos() + dialog.fromPage; // Where in the page is the theme's choice.
         const QRect area = freeArea(*over->screen);
         // Qt knows the whole screen only, so it may have put it under a panel.
         const QSize size = dialog.window->size();
         const QPoint last(area.x() + area.width() - size.width(), area.y() + area.height() - size.height());
-        const QPoint at(std::max(area.x(), std::min(dialog.window->x(), last.x())), std::max(area.y(), std::min(dialog.window->y(), last.y())));
+        const QPoint at(std::max(area.x(), std::min(wanted.x(), last.x())), std::max(area.y(), std::min(wanted.y(), last.y())));
         const QMargins inset(at.x() - area.x(), at.y() - area.y(), last.x() - at.x(), last.y() - at.y());
-        m_shell->place(*dialog.window->windowHandle(), { .screen = over->place.screen, .corner = over->place.corner, .inset = inset, .keys = dialog.keys, .layer = over->place.layer });
+        m_shell->place(*dialog.window->windowHandle(), { .screen = over->place.screen, .corner = over->place.corner, .inset = inset, .keys = dialog.keys,
+                         .layer = over->place.layer, .besidePanels = over->place.besidePanels });
+        if (dialog.window->pos() != wanted) { dialog.window->move(wanted); } // Qt measures menus from there.
     }
 
     /** The page was put up anew, perhaps on another screen, and is above its dialog now. */
@@ -332,7 +363,6 @@ private:
         if (over == m_shown.constEnd() || !window.windowHandle()) { return; }
         dialog.lost = false;
         dialog.keys = firstKeys();
-        window.move(over.key()->pos() + dialog.fromPage);   // Where in the page is the theme's choice, or the user's.
         placeDialog(dialog);
         m_shell->putUpAgain(*window.windowHandle());
     }
@@ -349,6 +379,25 @@ private:
         // Not every desktop gives the keyboard back to the page. Only if the user was here at all.
         if (!handle || qGuiApp->focusWindow() != handle) { return; }
         QTimer::singleShot(0, this, [this] { if (QWidget* page = keysWindow()) { giveKeys(*page, 0); } });
+    }
+
+    /** KWin and Wayfire put a window that is clicked in front of the others, also the page while a question above it waits for
+     *  an answer. Nobody would see then why nothing works any more. */
+    void questionsFirst(const QWindow* pressed)
+    {
+        const auto isBehind = [this, pressed]
+        {
+            const QWidget* const page = keysWindow();
+            return page && page->windowHandle() == pressed && m_shown.contains(const_cast<QWidget*>(page)) && !m_dialogs.isEmpty() && qGuiApp->modalWindow();
+        };
+        if (!isBehind()) { return; }
+        // Later: this is in the middle of the event.
+        QMetaObject::invokeMethod(this, [this, isBehind]
+        {
+            if (!isBehind()) { return; }
+            for (const Dialog& each : QList(m_dialogs)) { if (Dialog* const one = each.window ? dialogOf(each.window) : nullptr) { raiseDialog(*one); } }
+            if (QWidget* const page = keysWindow()) { giveKeys(*page, 0); } // The topmost question gets them.
+        }, Qt::QueuedConnection);
     }
 
     void dismissed(const QWindow* window)
@@ -393,6 +442,8 @@ private:
     QList<Dialog> m_dialogs;                                ///< The topmost last.
     QHash<const QScreen*, QSize> m_rooms;                   ///< What panels leave free; empty where the desktop did not say.
     QSet<const QScreen*> m_asked;                           ///< About its room, without an answer yet.
+    const QScreen* m_watched = nullptr;                     ///< Whether a film is there is told now. An address only.
+    bool m_film = true;                                     ///< There may be one.
 };
 
 } // namespace

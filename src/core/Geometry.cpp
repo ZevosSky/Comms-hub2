@@ -110,7 +110,9 @@ WindowPlacement mainPlace(const std::optional<WindowPlacement>& saved, const QLi
     const auto found = std::ranges::find_if(workAreas, [](const QRect& area) { return !area.isEmpty(); });
     if (found == workAreas.end()) { return { { QPoint(0, 0), MainDefault }, maximized }; }
     const QRect area = found->adjusted(0, titleBar, 0, 0);
-    const QSize size = MainDefault.boundedTo(area.size()).expandedTo(MainMinimum);
+    // KDE takes one that is as large as the free area for one that has been maximised, and later makes it smaller than it was.
+    const QSize room = titleBar > 0 ? area.size() : area.size() - QSize(1, 1);
+    const QSize size = MainDefault.boundedTo(room).expandedTo(MainMinimum);
     return { { area.x() + std::max(0, area.width() - size.width()) / 2,
                area.y() + std::max(0, area.height() - size.height()) / 2, size.width(), size.height() }, maximized };
 }

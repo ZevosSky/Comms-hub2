@@ -72,6 +72,10 @@ private slots:
         QCOMPARE(panel::stepDockHeight(720, 1), 720);
         QCOMPARE(panel::stepDockHeight(280, -1), 280);
 
+        QCOMPARE(words::savedFile(QStringLiteral("a.txt"), QStringLiteral("files.example")),
+                 QStringLiteral("a.txt\nFrom files.example. Click to show it in its folder."));
+        QCOMPARE(words::savedFile(QStringLiteral("a.txt"), {}), QStringLiteral("a.txt\nClick to show it in its folder."));
+
         // Text from a page: no line breaks, no direction tricks, no mnemonics, no markup.
         QCOMPARE(format::singleLine(QStringLiteral("  a\r\n\tb\u202Ec\u2066 ")), QStringLiteral("a bc"));
         QCOMPARE(format::singleLine(QString(1000, u'x'), 10).size(), 10);

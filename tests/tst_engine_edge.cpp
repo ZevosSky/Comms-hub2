@@ -160,7 +160,8 @@ public:
     void notification(WebView&, WebNotification) override {}
     void externalLink(WebView&, const QUrl&, bool) override {}
     bool allowNavigation(WebView&, const QUrl&, bool) override { return true; }
-    QString downloadPath(WebView&, const QString& name) override { return name; }
+    QString downloadPath(WebView&, const QString& name, const DownloadOrigin&) override { return name; }
+    void moreDownloads(WebView&, const QUrl&, std::function<void(bool)> answer) override { answer(true); }
     void downloadFinished(WebView&, const QString&, bool, DownloadProblem) override {}
     void closeRequested(WebView&) override {}
     bool keyPressed(WebView&, int, Qt::KeyboardModifiers, bool) override { return false; }

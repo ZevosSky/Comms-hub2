@@ -192,7 +192,17 @@ const commands = {
     },
     mail: () => { location.href = "mailto:self-test@example.invalid"; },
     elsewhere: () => { window.open("https://example.invalid/page", "_blank"); },
-    download: () => follow("/file", true)
+    download: () => follow("/file", true),
+    nearby: () => {
+        const frame = document.createElement("iframe");
+        frame.src = "/public"; // What it finds out comes as a message.
+        document.body.append(frame);
+    },
+    drop: () => {
+        const frame = document.createElement("iframe");
+        frame.src = location.origin.replace("127.0.0.1", "localhost") + "/drop";
+        document.body.append(frame);
+    }
 };
 addEventListener("message", (event) => {
     if (event.origin === location.origin && typeof event.data === "string") { report("message", event.data); }
@@ -239,6 +249,35 @@ constexpr char StrangerHtml[] = R"html(<!doctype html>
 const app = new URLSearchParams(location.search).get("app");
 const value = String(prompt("Your password?", "suggested"));
 fetch("/report?" + new URLSearchParams({ app, key: "stranger", value }), { cache: "no-store" }).finally(() => parent.postMessage("done", "*"));
+</script>
+)html";
+
+/** Treated as a page from the internet, because the server says so. It wants something from this computer. */
+constexpr char PublicHtml[] = R"html(<!doctype html>
+<meta charset="utf-8">
+<title>Self-test public</title>
+<script>
+"use strict";
+fetch(location.origin.replace("127.0.0.1", "localhost") + "/nearby", { mode: "no-cors", cache: "no-store" })
+    .then(() => parent.postMessage("reached", location.origin), () => parent.postMessage("refused", location.origin));
+</script>
+)html";
+
+/** From another site as well. It saves one file after another. */
+constexpr char DropHtml[] = R"html(<!doctype html>
+<meta charset="utf-8">
+<title>Self-test drop</title>
+<script>
+"use strict";
+let count = 0;
+const next = setInterval(() => {
+    const link = document.createElement("a");
+    link.href = "/file";
+    link.download = "";
+    document.body.append(link);
+    link.click();
+    if (++count === 3) { clearInterval(next); }
+}, 300);
 </script>
 )html";
 
@@ -346,6 +385,8 @@ private:
         }
         else if (path == "/frame"_L1) { reply(socket, "text/html", FrameHtml); }
         else if (path == "/stranger"_L1) { reply(socket, "text/html", StrangerHtml); }
+        else if (path == "/drop"_L1) { reply(socket, "text/html", DropHtml); }
+        else if (path == "/public"_L1) { reply(socket, "text/html", PublicHtml, "Content-Security-Policy: treat-as-public-address\r\n"); }
         else if (path == "/sign-in"_L1)
         {
             // Without an end, as many a server does it: such a cookie is gone when the browser ends, and not a moment before.
@@ -562,7 +603,11 @@ private:
     QString countsNotification();
     QString measuresMemory();
     QString interceptsLinks();
+    bool pressInMessage(const QString& label);
+    QStringList savedFiles() const;
+    bool hasSaved(qsizetype count);                        ///< So many, and each of them is whole.
     QString savesDownload();
+    QString holdsStrangersFiles();
     QString sleepsAndWakes();
     QString survivesCycles();
     QString survivesCrash();
@@ -581,6 +626,7 @@ private:
     QString erasesData();
     QString countsNoClick();
     QString asksOnScreen();
+    QString asksForThisComputer();
     QString neverWaitsForBoxes();
     QString leavesUnseen();
     QString closesCleanly();
@@ -1042,39 +1088,63 @@ QString SelfTest::interceptsLinks()
     if (m_hub->popupCount(m_a) != 0) { return u"a link to another site opened a window of the app"_s; }
     if (!m_launched.isEmpty()) { return u"%1 links were opened without a click"_s.arg(m_launched.size()); }
     // The message about the first offers to open it.
-    const auto buttons = m_hub->mainWindow()->findChildren<QPushButton*>();
-    const auto open = std::ranges::find_if(buttons, [](const QPushButton* button) { return button->isVisible() && button->text() == "Open"_L1; });
-    if (open == buttons.end()) { return u"no message offers to open the refused link"_s; }
-    (*open)->click();
+    if (!pressInMessage(u"Open"_s)) { return u"no message offers to open the refused link"_s; }
     if (m_launched != QList<QUrl> { QUrl(u"mailto:self-test@example.invalid"_s) }) { return u"the refused link did not reach the system"_s; }
     return ask(m_a, "ping", u"ping"_s) ? QString() : u"the page is gone after following a link"_s;
 }
 
-QString SelfTest::savesDownload()
+bool SelfTest::pressInMessage(const QString& label)
+{
+    const auto buttons = m_hub->mainWindow()->findChildren<QPushButton*>();
+    const auto wanted = std::ranges::find_if(buttons, [&](const QPushButton* button) { return button->isVisible() && button->text() == label; });
+    if (wanted == buttons.end()) { return false; }
+    (*wanted)->click();
+    return true;
+}
+
+QStringList SelfTest::savedFiles() const
 {
     // The server proposes "../../self-test.txt". Chromium makes "self-test.txt" of it on Linux and "_.._self-test.txt" on Windows.
-    const QDir folder(m_folder->filePath(u"downloads"_s));
-    const auto found = [&]() { return folder.entryList({ u"*self-test*.txt"_s }, QDir::Files | QDir::Hidden, QDir::Name); };
-    const auto saved = [&](qsizetype count)
+    return QDir(m_folder->filePath(u"downloads"_s)).entryList({ u"*self-test*.txt"_s }, QDir::Files | QDir::Hidden, QDir::Name);
+}
+
+bool SelfTest::hasSaved(qsizetype count)
+{
+    const QStringList names = savedFiles();
+    return names.size() == count && std::ranges::all_of(names, [&](const QString& name)
     {
-        return waitFor([&]()
-        {
-            const QStringList names = found();
-            return names.size() == count && std::ranges::all_of(names, [&](const QString& name)
-            {
-                QFile file(folder.filePath(name));
-                return file.open(QIODevice::ReadOnly) && file.readAll() == DownloadBytes;
-            });
-        });
-    };
+        QFile file(m_folder->filePath(u"downloads/"_s + name));
+        return file.open(QIODevice::ReadOnly) && file.readAll() == DownloadBytes;
+    });
+}
+
+QString SelfTest::savesDownload()
+{
     m_server.tell(m_a, "download");
-    if (!saved(1)) { return u"the file did not arrive. Found: "_s + found().join(u", "_s); }
-    const QString first = found().constFirst();
-    // The second one must not replace the first.
+    if (!waitFor([&]() { return hasSaved(1); })) { return u"the file did not arrive. Found: "_s + savedFiles().join(u", "_s); }
+    const QString first = savedFiles().constFirst();
+    // The second one must not replace the first. Nobody has clicked for it, so on Linux it needs a yes. Edge knows that it is the app's own.
     m_server.tell(m_a, "download");
-    if (!saved(2)) { return u"a second download did not get a name of its own. Found: "_s + found().join(u", "_s); }
-    if (!found().contains(QString(first).replace(u".txt"_s, u" (1).txt"_s))) { return u"the second download has an odd name: "_s + found().join(u", "_s); }
+    if (!OnWindows && !waitFor([&]() { return pressInMessage(u"Save"_s); })) { return u"no message offers to save the second file"_s; }
+    if (!waitFor([&]() { return hasSaved(2); })) { return u"a second download did not get a name of its own. Found: "_s + savedFiles().join(u", "_s); }
+    if (!savedFiles().contains(QString(first).replace(u".txt"_s, u" (1).txt"_s))) { return u"the second download has an odd name: "_s + savedFiles().join(u", "_s); }
     return QFile::exists(m_folder->filePath(u"self-test.txt"_s)) ? u"the file name escaped from the folder"_s : QString();
+}
+
+QString SelfTest::holdsStrangersFiles()
+{
+    // A fresh page: a yes from before was for the last one.
+    m_hub->selectService(m_a);
+    m_server.take(m_a, u"loaded"_s);
+    m_hub->reload(true);
+    if (!hear(m_a, u"loaded"_s)) { return u"the page did not reload"_s; }
+    const qsizetype before = savedFiles().size();
+    m_server.tell(m_a, "drop");
+    if (!waitFor([&]() { return hasSaved(before + 1); })) { return u"the first file did not arrive. Found: "_s + savedFiles().join(u", "_s); }
+    waitFor([]() { return false; }, 1500);                  // For the other two.
+    if (savedFiles().size() != before + 1) { return u"a frame of another site saved %1 files without a click"_s.arg(savedFiles().size() - before); }
+    if (!waitFor([&]() { return pressInMessage(u"Save"_s); })) { return u"no message offers to save the others"_s; }
+    return waitFor([&]() { return hasSaved(before + 3); }) ? QString() : u"the others did not arrive after a yes. Found: "_s + savedFiles().join(u", "_s);
 }
 
 QString SelfTest::sleepsAndWakes()
@@ -1543,6 +1613,36 @@ QString SelfTest::asksOnScreen()
     return foreign == "null"_L1 ? QString() : u"the frame of another site got \"%1\""_s.arg(*foreign);
 }
 
+QString SelfTest::asksForThisComputer()
+{
+    QStringList boxes;
+    QTimer person;
+    QObject::connect(&person, &QTimer::timeout, &person, [&boxes]()
+    {
+        for (QWidget* const window : QApplication::topLevelWidgets())
+        {
+            Box* const box = qobject_cast<Box*>(window);
+            if (!box || !box->isVisible()) { continue; }
+            boxes.append(box->text());
+            box->buttons().constLast()->click();
+            return;
+        }
+    });
+    person.start(50);
+    m_hub->selectService(m_a);
+    m_server.take(m_a, u"message"_s);
+    const std::optional<QString> result = ask(m_a, "nearby", u"message"_s);
+    if (!result) { return u"nobody knows what came of it"_s; }
+    if (result == "reached"_L1)
+    {
+        // An older engine has no such check.
+        if (boxes.isEmpty()) { print(u"      this engine lets every page reach servers on this PC"_s); }
+        return {};
+    }
+    if (!boxes.isEmpty()) { return u"refused after a yes to: "_s + boxes.join(u", "_s); }
+    return OnWindows ? u"refused without a question"_s : QString();
+}
+
 QString SelfTest::neverWaitsForBoxes()
 {
     m_hub->selectService(m_b);
@@ -1639,6 +1739,7 @@ int SelfTest::run()
         check(u"the memory of each app is measured"_s, &SelfTest::measuresMemory);
         check(u"links leave the app, and only when somebody wants them to"_s, &SelfTest::interceptsLinks);
         check(u"downloads are saved under safe, unused names"_s, &SelfTest::savesDownload);
+        check(u"a frame of another site saves one file, and the others wait for a yes"_s, &SelfTest::holdsStrangersFiles);
         check(u"an app sleeps, frees its process and wakes signed in"_s, &SelfTest::sleepsAndWakes);
         if constexpr (OnWindows) { check(u"another program takes the file of an app's sign-in"_s, &SelfTest::takesTheFile); }
         check(u"an app that wakes at once is signed in, ten times over"_s, &SelfTest::wakesAtOnce);
@@ -1648,6 +1749,7 @@ int SelfTest::run()
         check(u"no form is sent again without a yes"_s, &SelfTest::asksBeforeAForm);
         check(u"what the program asks a page never counts as a click"_s, &SelfTest::countsNoClick);
         check(u"a page on screen can ask, and another site's frame in it cannot ask for a password"_s, &SelfTest::asksOnScreen);
+        check(u"a page from the internet does not reach this PC without a yes"_s, &SelfTest::asksForThisComputer);
         check(u"a page that nobody sees never waits for a box"_s, &SelfTest::neverWaitsForBoxes);
         check(u"a page that nobody sees goes on, though it objects to being left"_s, &SelfTest::leavesUnseen);
         check(u"what an app has stored is deleted, for one that stays and for one that goes"_s, &SelfTest::erasesData);

@@ -24,6 +24,7 @@
 #include <QWebEngineScriptCollection>
 #include <QWebEngineSettings>
 #include <QtWebEngineCoreVersion>
+#include <algorithm>
 #if QTWEBENGINECORE_VERSION >= QT_VERSION_CHECK(6, 9, 0)
 #include <QWebEngineProfileBuilder>
 #endif
@@ -40,6 +41,7 @@ constexpr int HttpCacheBytes = 64 * 1024 * 1024; // Per profile, and there is on
 constexpr int MaxOpenNotices = 32;
 constexpr int MaxLanguages = 5;
 constexpr int DownloadAttempts = 12; // Within the patience.
+constexpr int DownloadWaitMs = 15000; // Between a click and the download that it is for, a server may have to pack the file first.
 constexpr int SignedInMs = 5000;
 
 std::unique_ptr<QWebEngineProfile> createProfile(const QString& name, const QString& folder)
@@ -325,7 +327,15 @@ void ProfileHost::startDownload(QWebEngineDownloadRequest* download)
     // The delegate may show a dialog. Meanwhile the page can close; Busy keeps it, and so this profile, until the end.
     const LivePage::Busy busy(*page);
     const QPointer<QWebEngineDownloadRequest> guard(download);
-    const QString path = page->delegate()->downloadPath(*page->webView(), url::safeFileName(download->suggestedFileName()));
+    const QString name = url::safeFileName(download->suggestedFileName());
+    // A window that was opened for the download has seen no click itself, so any page of the app counts.
+    const bool isUnasked = std::ranges::none_of(m_pages, [](LivePage* one) { return one->view().wasUsedWithin(DownloadWaitMs); });
+    const DownloadOrigin from { download->url(), isUnasked,
+        [self = QPointer<ProfileHost>(this), asker = QPointer<LivePage>(page), url = download->url(), name]
+        {
+            if (LivePage* const one = asker || !self ? asker.data() : self->m_pages.value(0)) { one->page().download(url, name); }
+        } };
+    const QString path = page->delegate()->downloadPath(*page->webView(), name, from);
     if (!guard) { return; }
     if (path.isEmpty() || !page->webView())
     {

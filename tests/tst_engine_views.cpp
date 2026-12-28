@@ -220,11 +220,13 @@ public:
         navigations.append(url);
         return onNavigation ? onNavigation(source, url) : true;
     }
-    QString downloadPath(WebView& source, const QString& suggestedName) override
+    QString downloadPath(WebView& source, const QString& suggestedName, const DownloadOrigin& from) override
     {
         downloads.append(suggestedName);
+        downloadOrigins.append(from);
         return onDownload ? onDownload(source, suggestedName) : QString();
     }
+    void moreDownloads(WebView&, const QUrl&, std::function<void(bool)> answer) override { answer(true); }
     void downloadFinished(WebView&, const QString& path, bool ok, DownloadProblem problem) override
     {
         finished.append({ path, ok });
@@ -255,6 +257,7 @@ public:
     QList<bool> externalByUser;
     QList<QUrl> navigations;
     QStringList downloads;
+    QList<DownloadOrigin> downloadOrigins;
     QList<std::pair<QString, bool>> finished;
     QList<DownloadProblem> problems; ///< One for each of those.
     QList<WebView*> closing;
@@ -2450,6 +2453,54 @@ private slots:
         QVERIFY2(name.endsWith(u".txt"_s) && !name.contains(u'/') && !name.contains(u".."_s) && !name.contains(u':'), qPrintable(name));
         QCOMPARE(view->title(), u"get"_s); // The page stays.
         QCOMPARE(failed.size(), 0);
+    }
+
+    /** What the app needs to hold back a frame that saves one file after another, see DownloadGate, and to let go of them again. */
+    void aDownloadTellsWhereItIsFrom()
+    {
+#if __has_include(<QWebEngineView>)
+        const QByteArray save = "<script>const save = address => { const link = document.createElement('a'); link.href = address;"
+                                " link.download = 'made.txt'; document.body.append(link); link.click(); };</script>";
+        m_site->answer(u"/file"_s, "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"a.txt\"\r\n", "contents");
+        m_site->page(u"/frame"_s, save + "<body><script>save('/file')</script>");
+        m_site->page(u"/own"_s, save + "<title>own</title><body><script>onmouseup = () => save(URL.createObjectURL(new Blob(['made here'])));</script>" + InputProbe);
+        const Shown view(makeView());
+        m_site->page(u"/get"_s, "<title>get</title><iframe src='" + m_site->url(u"/frame"_s, u"localhost"_s).toEncoded() + "'></iframe>");
+        LOAD(view, m_site->url(u"/get"_s));
+        QTRY_COMPARE(m_delegate.downloadOrigins.size(), 1);
+        DownloadOrigin from = m_delegate.downloadOrigins.constFirst();
+        QCOMPARE(from.url, m_site->url(u"/file"_s, u"localhost"_s));
+        QVERIFY(from.isUnasked);
+
+        // It was refused. The user says yes to it later.
+        const auto saved = [this](const QString& name)
+        {
+            QFile file(m_folder->filePath(name));
+            return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+        };
+        QTest::qWait(300);
+        m_delegate.onDownload = [&](WebView&, const QString& name) { return m_folder->filePath(u"again "_s + name); };
+        from.again();
+        QTRY_COMPARE(m_delegate.finished.size(), 1);
+        QCOMPARE(saved(u"again a.txt"_s), "contents");
+
+        LOAD(view, m_site->url(u"/own"_s));
+        QVERIFY(acceptsInput(*view.view));
+        QTest::mouseClick(inputOf(*view.view), Qt::LeftButton, {}, QPoint(200, 200));
+        QTRY_COMPARE(m_delegate.downloadOrigins.size(), 3);
+        from = m_delegate.downloadOrigins.constLast();
+        QTRY_COMPARE(m_delegate.finished.size(), 2);
+        QVERIFY(!from.isUnasked);
+        QCOMPARE(from.url.scheme(), u"blob"_s);
+        QVERIFY2(from.url.path().startsWith(m_site->url(u"/"_s).toString()), qPrintable(from.url.toString()));
+        QCOMPARE(saved(u"again made.txt"_s), "made here");
+        QVERIFY(QFile::remove(m_folder->filePath(u"again made.txt"_s)));
+        from.again();
+        QTRY_COMPARE(m_delegate.finished.size(), 3);
+        QCOMPARE(saved(u"again made.txt"_s), "made here");
+#else
+        QSKIP("Edge asks about them itself.");
+#endif
     }
 
     void aFailedDownloadSaysWhy_data()

@@ -130,6 +130,49 @@ private slots:
         QCOMPARE(desk.stage.keysGiven.size(), 2);
     }
 
+    /** Folded, a dot says that there is something new, and the text how much. */
+    void theHandleTellsOfNews()
+    {
+        for (const Appearance appearance : { Appearance::Dark, Appearance::Light })
+        {
+            QFETCH_GLOBAL(const QString, theme);
+            wear(theme, appearance);
+            Dock desk;
+            for (ServiceRow& row : desk.app.snapshot.services) { row.badge = 0; }
+            desk.app.draw();
+            desk.dock->setActive(true, false);
+            QWidget* const handle = topLevel(Handle);
+            const auto words = [&] { return handle->accessibleName(); };
+            const auto dot = [&]
+            {
+                handle->setAttribute(Qt::WA_UnderMouse, false); // The tests' mouse rests in this corner.
+                handle->clearFocus();
+                const QImage image = handle->grab().toImage().convertToFormat(QImage::Format_RGB32);
+                const double scale = image.devicePixelRatio();
+                return QColor(image.pixel(qRound(9 * scale), qRound((handle->height() / 2 - 28) * scale)));
+            };
+            const QColor ground = theme::colours().frame;
+            QTRY_COMPARE(dot(), ground);
+            QCOMPARE(words(), u"Open Comms Hub dock"_s);
+
+            for (ServiceRow& row : desk.app.snapshot.services) { row.badge = row.service.id == "gmail"_L1 ? 5 : row.service.id == "slack"_L1 ? 3 : 0; }
+            desk.app.draw();
+            QCOMPARE(words(), u"Open Comms Hub dock: 8 unread"_s);
+            QCOMPARE(handle->toolTip(), words());
+            QTRY_VERIFY2(contrast(dot(), ground) >= 3.0, qPrintable(dot().name()));
+            QVERIFY(dot().hslSaturation() > 80);
+            shoot(handle, u"dock-handle-news-%1-%2"_s.arg(theme, appearance == Appearance::Dark ? u"dark"_s : u"light"_s));
+
+            // Opened and folded again it is still there, and it goes when everything is read.
+            desk.dock->expand();
+            desk.dock->collapse();
+            QTRY_VERIFY(contrast(dot(), ground) >= 3.0);
+            for (ServiceRow& row : desk.app.snapshot.services) { row.badge = 0; }
+            desk.app.draw();
+            QTRY_COMPARE(dot(), ground);
+        }
+    }
+
     /** The click that folds it brings the keyboard as well, but only when the page is out of sight. */
     void aCallAfterFoldingTypesIntoThePage()
     {

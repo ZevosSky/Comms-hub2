@@ -37,5 +37,8 @@ QVector<Tile> tiles(const HubSnapshot& snapshot);                       ///< The
 QVector<MenuEntry> menu(const HubSnapshot& snapshot, const QString& id); ///< The panel's words for the same things.
 /** "More apps", "More apps: 56 unread": for the arrow at the end of a list that is cut off. */
 QString moreApps(int unread);
+/** "Open Comms Hub dock: 8 unread": for the handle of the folded dock. */
+QString openDock(int unread);
+int unread(const HubSnapshot& snapshot);                                ///< In all visible apps together.
 
 } // namespace hub::rail

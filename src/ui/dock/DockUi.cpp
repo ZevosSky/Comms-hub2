@@ -14,6 +14,7 @@
 #include "core/Geometry.h"
 #include "platform/dock/DockStage.h"
 #include "ui/Format.h"
+#include "ui/RailModel.h"
 #include "ui/ThemeHost.h"
 #include "ui/Windows.h"
 #include "ui/controls/Button.h"
@@ -123,18 +124,25 @@ void paintGround(QWidget& window, const QRectF& area, const RoundCorners& corner
     open(joints.right, area.right() - line);
 }
 
-/** The handle that brings the dock back. */
+/** The handle that brings the dock back. A red dot on it says that something is unread. */
 class TriggerHandle : public ShellButton
 {
 public:
-    TriggerHandle() : ShellButton(nullptr), m_way(new Tween(this, [this](double) { update(); }))
+    TriggerHandle() : ShellButton(nullptr), m_way(new Tween(this, [this](double) { update(); })), m_dot(new Tween(this, [this](double) { update(); }))
     {
         DockStage::dress(*this, false);
         setAttribute(Qt::WA_TranslucentBackground);
         setCursor(Qt::PointingHandCursor);
         setAttribute(Qt::WA_AlwaysShowToolTips);
         setWindowTitle(QStringLiteral("Comms Hub Dock Trigger"));
-        setTexts(QStringLiteral("Open Comms Hub dock"), QStringLiteral("Open Comms Hub dock"));
+        setUnread(0);
+    }
+
+    void setUnread(int unread)
+    {
+        const QString words = rail::openDock(unread);
+        setTexts(words, words);
+        m_dot->go(unread > 0 ? 1 : 0, theme::current().motion().move, theme::current().motion().out);
     }
 
     void setRight(bool right)
@@ -162,6 +170,11 @@ protected:
         QPainter painter(this);
         const QPointF middle = QRectF(area).center();
         theme::fillRounded(painter, QRectF(middle.x() - 1.5, middle.y() - 16.0, 3.0, 32.0), 1.5, lit ? c.ink : c.quiet);
+        // On the dark ground the red of a count is made for the white figure in it, and too dim for a dot.
+        const QColor red = theme::current().setting().dark ? theme::mix(c.red, c.ink, .2) : c.red;
+        const double side = 8.0 * m_dot->value();
+        const double above = std::max(6.0, middle.y() - 28.0);
+        theme::fillRounded(painter, QRectF(middle.x() - side / 2, above - side / 2, side, side), side, red);
     }
 
 private:
@@ -173,7 +186,8 @@ private:
         update();
     }
 
-    Tween* m_way;                                 ///< A child. 0: still outside, 1: there.
+    Tween* m_way;                                 ///< Children. 0: still outside, 1: there.
+    Tween* m_dot;                                 ///< 1: something is unread.
     bool m_right = false;
 };
 
@@ -686,6 +700,7 @@ public:
         if (!m_trigger)
         {
             m_trigger.reset(new TriggerHandle);
+            m_trigger->setUnread(rail::unread(m_snapshot));
             connect(m_trigger.get(), &QPushButton::clicked, this, [this] { expand(); });
             letPull(*new DockPull(*m_trigger));             // Its child.
         }
@@ -722,6 +737,7 @@ public:
         const bool moved = turned || now.dockHeight != before.dockHeight || now.bubbleSize != before.bubbleSize;
         const bool pulled = !m_isSizing && m_pulled;        // What the mouse has wanted is in the settings now.
         m_snapshot = snapshot;
+        if (m_trigger) { m_trigger->setUnread(rail::unread(m_snapshot)); }
         if (m_strip) { m_strip->render(m_snapshot); }
         if (m_bubble) { m_bubble->render(m_snapshot); }
         if (pulled) { m_pulled.reset(); }

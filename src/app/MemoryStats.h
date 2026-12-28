@@ -48,6 +48,8 @@ public:
     enum class Watched { No, Aside, Closely }; ///< Aside: the figures are in view while another program is in use.
     /** How often it measures. At once when somebody begins to look, or looks more closely than before. */
     void watch(Watched watched);
+    /** An app has come or gone: the next look is due within 5 seconds, however seldom they are. */
+    void changed();
 
 signals:
     void sampled(const hub::MemorySample& sample);
@@ -57,6 +59,7 @@ private:
 
     Source m_source;
     QTimer m_timer;
+    int m_interval = 0; ///< From one look to the next. The one that is due may come sooner.
     QThreadPool m_pool; ///< One thread, only alive while sampling.
     bool m_running = false;
 };

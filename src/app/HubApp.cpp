@@ -124,6 +124,8 @@ HubApp::HubApp(HubOptions options, std::unique_ptr<Engine> engine)
     connect(m_manager.get(), &ServiceManager::sleepRefused, this, &HubApp::onSleepRefused);
     connect(m_manager.get(), &ServiceManager::viewCreated, this, &HubApp::onViewCreated);
     connect(m_manager.get(), &ServiceManager::viewClosing, this, &HubApp::onViewClosing);
+    connect(m_manager.get(), &ServiceManager::viewCreated, m_memory.get(), &MemoryStats::changed);
+    connect(m_manager.get(), &ServiceManager::viewClosing, m_memory.get(), &MemoryStats::changed);
     connect(m_manager.get(), &ServiceManager::activeViewChanged, this, &HubApp::presentPage);
     connect(m_manager.get(), &ServiceManager::spareAppsChanged, m_memoryWatch.get(), &MemoryWatch::setActive);
     connect(m_memoryWatch.get(), &MemoryWatch::ranShort, m_manager.get(), [this]() { m_manager->sleepOldest(m_options.spareAfterMs); });

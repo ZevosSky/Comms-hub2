@@ -323,8 +323,8 @@ What it cannot do: protect you from a service itself, or from another program th
 - The dock and the full window never exist at the same time, and only the theme in use is in memory. Dialogs, the find bar
   and the update check exist while they are in use.
 - Lists that a page could fill (notifications, questions, pop-outs, waiting messages) all have a limit.
-- The figures in the panel are measured only while it is open, every 5 seconds, and every 30 while another window is in use.
-  One stays until it is off by more than 5 % and 8 MB.
+- The figures in the panel are measured only while it is open, every 5 seconds, and every 30 while another window is in use
+  and no app comes or goes. One stays until it is off by more than 5 % and 8 MB.
   On Linux they are proportional shares (PSS), so memory that processes share is counted once. On Windows they are private
   working sets.
 

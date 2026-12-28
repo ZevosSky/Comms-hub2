@@ -129,14 +129,19 @@ void MemoryStats::watch(Watched watched)
 {
     if (watched == Watched::No) { m_timer.stop(); return; }
     const int interval = watched == Watched::Closely ? IntervalMs : AsideMs;
-    const bool sooner = !m_timer.isActive() || interval < m_timer.interval();
-    if (!sooner && interval == m_timer.interval()) { return; }
-    m_timer.start(interval);
+    const bool sooner = !m_timer.isActive() || interval < m_interval;
+    m_interval = interval;                                  // If that is seldom now, the look that is due still comes.
     if (sooner) { sample(); }
+}
+
+void MemoryStats::changed()
+{
+    if (m_timer.remainingTime() > IntervalMs) { m_timer.start(IntervalMs); }
 }
 
 void MemoryStats::sample()
 {
+    m_timer.start(m_interval);
     if (m_running) { return; }
     m_running = true;
     m_pool.start([this, request = m_source(), own = QCoreApplication::applicationPid()]()

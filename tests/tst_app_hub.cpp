@@ -1144,7 +1144,11 @@ void TestAppHub::readsOwnMemory()
 
 void TestAppHub::measuresSeldomBesideAnotherWindow()
 {
-    Fixture hub([](HubConfig& config) { config.settings.sidebarCollapsed = false; });
+    Fixture hub([](HubConfig& config)
+    {
+        config.settings.sidebarCollapsed = false;
+        for (Service& service : config.services) { service.keepAlive = false; }
+    });
     QWidget* const window = hub.app->mainWindow();
     window->activateWindow();
     QTRY_VERIFY(window->isActiveWindow() && hub.log.measured > 0);
@@ -1156,11 +1160,15 @@ void TestAppHub::measuresSeldomBesideAnotherWindow()
     other.show();
     other.activateWindow();
     QTRY_VERIFY(!window->isActiveWindow());
+    QTest::qWait(5500);                                     // The look that was due still comes.
     hub.log.measured = 0;
-    QTest::qWait(6000);
+    QTest::qWait(5500);
     QCOMPARE(hub.log.measured, 0);
+    hub.app->selectService(u"two"_s);
+    QVERIFY(hub.page(u"two"_s) && !window->isActiveWindow());
+    QTRY_COMPARE_WITH_TIMEOUT(hub.log.measured, 1, 6000);   // An app that starts has its figure soon.
     window->activateWindow();
-    QTRY_COMPARE(hub.log.measured, 1);                      // Whoever comes back sees no old figures.
+    QTRY_COMPARE(hub.log.measured, 2);                      // Whoever comes back sees no old figures.
 }
 
 void TestAppHub::knowsWhenMemoryIsShort()

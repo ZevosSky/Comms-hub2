@@ -48,17 +48,29 @@ QByteArray text(const Property& reply)
     return { static_cast<const char*>(xcb_get_property_value(reply.get())), xcb_get_property_value_length(reply.get()) };
 }
 
+xcb_connection_t* connection()
+{
+    const auto* const x11 = qGuiApp->nativeInterface<QNativeInterface::QX11Application>();
+    return x11 ? x11->connection() : nullptr;
+}
 
 } // namespace
 
 std::unique_ptr<X11Desktop> X11Desktop::create()
 {
-    const auto* const x11 = qGuiApp->nativeInterface<QNativeInterface::QX11Application>();
-    if (!x11 || !x11->connection()) { return nullptr; }
-    return std::unique_ptr<X11Desktop>(new X11Desktop(x11->connection()));
+    return connection() ? std::unique_ptr<X11Desktop>(new X11Desktop(connection(), true)) : nullptr;
 }
 
-X11Desktop::X11Desktop(xcb_connection_t* connection) : m_x(connection)
+QHash<const QScreen*, QRect> X11Desktop::freeAreas()
+{
+    QHash<const QScreen*, QRect> areas;
+    if (!connection()) { return areas; }
+    const X11Desktop desktop(connection(), false);
+    for (const QScreen* const screen : QGuiApplication::screens()) { areas.insert(screen, desktop.freeArea(*screen)); }
+    return areas;
+}
+
+X11Desktop::X11Desktop(xcb_connection_t* connection, bool listens) : m_x(connection), m_listens(listens)
 {
     m_root = xcb_setup_roots_iterator(xcb_get_setup(m_x)).data->root;
     static constexpr const char* names[] = {
@@ -80,7 +92,7 @@ X11Desktop::X11Desktop(xcb_connection_t* connection) : m_x(connection)
     m_soon.setSingleShot(true);
     m_soon.setInterval(GatherMs);
     connect(&m_soon, &QTimer::timeout, this, &X11Desktop::look);
-    qGuiApp->installNativeEventFilter(this);
+    if (m_listens) { qGuiApp->installNativeEventFilter(this); }
     look();
 }
 
@@ -312,9 +324,9 @@ void X11Desktop::lookSoon()
     m_soon.start();
 }
 
-
 void X11Desktop::watch(QList<quint32> windows)
 {
+    if (!m_listens) { return; }
     // Never one of this program's: there is one list of wanted events per window and connection, and Qt keeps its own in it.
     const xcb_setup_t* const setup = xcb_get_setup(m_x);
     windows.removeIf([setup](quint32 id) { return (id & ~setup->resource_id_mask) == setup->resource_id_base; });

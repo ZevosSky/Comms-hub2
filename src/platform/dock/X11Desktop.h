@@ -35,6 +35,9 @@ public:
     static std::unique_ptr<X11Desktop> create();
     ~X11Desktop() override;
 
+    /** What no panel covers of each screen of Qt, for any window. Asks once and listens to nothing. Empty without an X server. */
+    static QHash<const QScreen*, QRect> freeAreas();
+
     /** From now on the window is on all virtual desktops, above others and in no task list, each time it is shown. */
     void adopt(QWidget& window);
     /** Looks once more whether a shown window still is what adopt() promised. */
@@ -99,7 +102,7 @@ private:
         QRect place;
     };
 
-    explicit X11Desktop(xcb_connection_t* connection);
+    X11Desktop(xcb_connection_t* connection, bool listens);
     bool nativeEventFilter(const QByteArray& type, void* message, qintptr* result) override;
 
     void lookSoon();
@@ -119,6 +122,7 @@ private:
     static QRect nativeRect(const QScreen& screen);
 
     xcb_connection_t* m_x;                                  ///< Qt's.
+    const bool m_listens;                                   ///< The server keeps one list of wanted events for all of us together.
     quint32 m_root = 0;
     quint32 m_atoms[AtomCount] {};
     QList<QPointer<QWidget>> m_windows;

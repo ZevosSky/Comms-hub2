@@ -11,6 +11,7 @@
 
 #include "boxes/Sheet.h"
 #include "platform/dock/DockStage.h"
+#include "platform/dock/X11Desktop.h"
 
 #include <QSignalSpy>
 #include <QTimer>
@@ -73,6 +74,12 @@ public:
     void show(quint32 window)
     {
         xcb_map_window(m_x, window);
+        xcb_flush(m_x);
+    }
+    void move(quint32 window, const QPoint& corner)
+    {
+        const quint32 values[] { quint32(corner.x()), quint32(corner.y()) };
+        xcb_configure_window(m_x, window, XCB_CONFIG_WINDOW_X | XCB_CONFIG_WINDOW_Y, values);
         xcb_flush(m_x);
     }
     quint32 film()
@@ -193,6 +200,65 @@ private slots:
         busy.start(5);
         other.film();
         QTRY_VERIFY_WITH_TIMEOUT(!dock.page.isVisible(), 3000);
+    }
+
+    /** Xfce's window manager keeps a window that moves some pixels away from the edge of the screen, but not one that is shown. */
+    void aWindowThatMayNotMoveIsShownAnew_data()
+    {
+        QTest::addColumn<bool>("always");
+        QTest::newRow("only when it moves") << false;
+        QTest::newRow("also when it is shown") << true;
+    }
+    void aWindowThatMayNotMoveIsShownAnew()
+    {
+        QFETCH(bool, always);
+        Dock dock;
+        const auto open = [&](int up) { dock.stage->arrange({ { .window = &dock.strip, .spot = {}, .size = { 18, 112 }, .inset = { 0, up } } }); };
+        open(20);
+        QVERIFY(QTest::qWaitForWindowExposed(&dock.strip));
+        QTest::qWait(200);
+        Stranger other;
+        int shown = 0;
+        QRect last = dock.strip.geometry();
+        QTimer manager;
+        connect(&manager, &QTimer::timeout, this, [&]
+        {
+            const QRect now = dock.strip.geometry();
+            if (!dock.strip.isVisible() || now.right() < 1919 || now == last || (shown && !always)) { return; }
+            other.move(idOf(dock.strip), now.topLeft() - QPoint(11, 0));
+        });
+        manager.start(2);
+        struct Count : QObject
+        {
+            int& shown;
+            explicit Count(int& number) : shown(number) {}
+            bool eventFilter(QObject*, QEvent* event) override { shown += event->type() == QEvent::Show; return false; }
+        } count(shown);
+        dock.strip.installEventFilter(&count);
+        open(300);
+        QTRY_COMPARE(shown, 1);
+        QTest::qWait(600);
+        QCOMPARE(shown, 1);                                 // No quarrel.
+        QCOMPARE(dock.strip.geometry().right() == 1919, !always);
+        QVERIFY(dock.strip.isVisible());
+    }
+
+    /** The full window asks for the free area as well. That must not make the dock deaf: both use one connection. */
+    void askingForTheFreeAreaDisturbsNobody()
+    {
+        Dock dock;
+        dock.open();
+        Stranger other;
+        const quint32 panel = other.create({ 0, 0, 1920, 24 });
+        other.write(panel, "_NET_WM_WINDOW_TYPE", XCB_ATOM_ATOM, { other.atom("_NET_WM_WINDOW_TYPE_DOCK") });
+        other.write(panel, "_NET_WM_STRUT", XCB_ATOM_CARDINAL, { 0, 0, 24, 0 });
+        other.show(panel);
+        const QScreen& screen = *dock.stage->screen();
+        QTRY_COMPARE(dock.stage->freeArea(screen).top(), 24);
+        QCOMPARE(X11Desktop::freeAreas().value(&screen), dock.stage->freeArea(screen));
+        xcb_connection_t* const ours = qGuiApp->nativeInterface<QNativeInterface::QX11Application>()->connection();
+        const auto listens = own(xcb_get_window_attributes_reply(ours, xcb_get_window_attributes(ours, panel), nullptr));
+        QVERIFY(listens && (listens->your_event_mask & XCB_EVENT_MASK_PROPERTY_CHANGE));
     }
 
     void aPagesQuestionWaitsForAClick()

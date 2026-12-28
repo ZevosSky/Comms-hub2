@@ -73,7 +73,7 @@ protected:
         {
             if (!piece.window->isVisible())
             {
-                m_corrections.insert(piece.window, MaxCorrections);
+                m_stands[piece.window].corrections = MaxCorrections;
                 piece.window->show();
                 isLater = !newIsLowest;
             }
@@ -118,7 +118,7 @@ protected:
     {
         m_adopted.removeIf([window](const QWidget* one) { return one == window; });
         m_scales.remove(window);
-        m_corrections.remove(window);
+        m_stands.remove(window);
     }
 
     bool eventFilter(QObject* watched, QEvent* event) override
@@ -151,6 +151,12 @@ private:
         bool hasKeys = false;                               ///< When the keyboard last moved.
     };
 
+    struct Stand
+    {
+        int corrections = 0;                                ///< How often it may still be put back since it was shown.
+        QRect shownFor;                                     ///< The last place it was shown anew for.
+    };
+
     void place(const Piece& piece)
     {
         QWidget& window = *piece.window;
@@ -167,13 +173,23 @@ private:
     }
 
     /** i3 gives a new window a place and a size of its own first, now and then after it has listed the window. Asked again only
-     *  a few times: a window manager that insists has its way. */
+     *  a few times: a window manager that insists has its way. Xfce's insists that a window which moves keeps away from the edge,
+     *  but not one that is shown: so the window is shown anew, once for each place. */
     void correct(const QObject* moved)
     {
         for (const Piece& piece : pieces())
         {
-            if (piece.window != moved || !piece.window->isVisible() || piece.window->geometry() == placeOf(piece)) { continue; }
-            if (int& left = m_corrections[piece.window]; left > 0) { --left; QMetaObject::invokeMethod(this, &X11Stage::refresh, Qt::QueuedConnection); }
+            const QRect wanted = placeOf(piece);
+            if (piece.window != moved || !piece.window->isVisible() || piece.window->geometry() == wanted) { continue; }
+            Stand& stand = m_stands[piece.window];
+            if (stand.corrections > 0) { --stand.corrections; }
+            else if (stand.shownFor != wanted && !piece.window->isActiveWindow())
+            {
+                stand.shownFor = wanted;
+                QMetaObject::invokeMethod(piece.window, &QWidget::hide, Qt::QueuedConnection);
+            }
+            else { continue; }
+            QMetaObject::invokeMethod(this, &X11Stage::refresh, Qt::QueuedConnection);
         }
     }
 
@@ -207,7 +223,7 @@ private:
     std::unique_ptr<X11Desktop> m_desktop;
     QList<QWidget*> m_adopted;
     QHash<const QWidget*, double> m_scales;                 ///< The one each window was last placed with.
-    QHash<const QWidget*, int> m_corrections;               ///< How often each may still be put back since it was shown.
+    QHash<const QWidget*, Stand> m_stands;
     QList<Dialog> m_dialogs;                                ///< Those above the page, the topmost last.
     bool m_askAgain = false;                                ///< For the keyboard, once the window manager has dealt with the page.
 };

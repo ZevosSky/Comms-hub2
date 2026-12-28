@@ -52,6 +52,7 @@ protected:
 
 private:
     void watchWindows();
+    void followParents();
     void setShown(bool shown);
     void onFocusChanged(const QWidget* now);
 

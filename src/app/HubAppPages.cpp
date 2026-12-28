@@ -17,12 +17,13 @@
 #include "core/Geometry.h"
 #include "core/Shortcuts.h"
 #include "core/UrlPolicy.h"
+#include "ui/window/BringForward.h"
+#include "ui/window/WindowHome.h"
 
 #include <QCursor>
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QScreen>
-#include <QWindow>
 
 #include <algorithm>
 #include <utility>
@@ -80,10 +81,10 @@ QString HubApp::serviceIdFor(const WebView& view) const
 
 bool HubApp::isOnScreen(const WebView& view) const
 {
-    if (!hostWindow()) { return false; }
     const Popup* popup = popupFor(view);
-    if (!popup) { return m_manager->activeView() == &view; }
-    // A window of an app that is not showing would put its questions over another app's page.
+    if (!popup) { return hostWindow() && m_manager->activeView() == &view; }
+    // A window of an app that is not showing would put its questions over another app's page. No page shows while the dock is
+    // folded or the main window away, and a call goes on.
     return popup->window && popup->window->isVisible() && !popup->window->isMinimized()
         && m_config->config().settings.activeServiceId == popup->serviceId;
 }
@@ -218,7 +219,14 @@ void HubApp::addPopup(const Service& owner, NewWindowRequest& request, bool clic
     }
 
     WebView* page = view.get();
-    const QRect bounds = geometry::clampPopup(request.requestedGeometry, cursorWorkArea());
+    const QRect screen = cursorWorkArea();
+    QRect bounds = geometry::clampPopup(request.requestedGeometry, screen);
+    // The dock lies above all other windows. What it opens stands beside it if there is room for its size.
+    const QWidget* dock = dockMode() ? hostWindow() : nullptr;
+    if (const QRect free = dock ? geometry::beside(screen, dock->geometry()) : screen; free != screen && free.width() >= bounds.width())
+    {
+        bounds = geometry::clampPopup(request.requestedGeometry, free);
+    }
     auto* window = new PopupWindow(std::move(view), owner.name, serviceIcon(owner, m_config->iconsFolder()), bounds);
     // Listed before the page may load anything, so that its first request already finds its rules.
     m_popups.push_back({ window, page, id, isBlank(request.url) ? Popup::Stage::Blank : Popup::Stage::Opening, clicked });
@@ -235,17 +243,30 @@ void HubApp::addPopup(const Service& owner, NewWindowRequest& request, bool clic
 
     request.accept(page);
     m_manager->popupOpened(id);
-    // The dock's page floats above other windows; its pop-outs must not open behind it.
-    if (QWidget* dock = dockMode() ? hostWindow() : nullptr; dock && dock->windowHandle())
-    {
-        window->winId();
-        window->windowHandle()->setTransientParent(dock->windowHandle());
-    }
-    // The keyboard goes only to a window that somebody clicked for.
-    window->setAttribute(Qt::WA_ShowWithoutActivating, !clicked);
+    new WindowHome(*window, *m_screens, WindowPlacement { bounds, false });
+    if (clicked) { showPopup(*window); return; }
+    // The keyboard and the dock's place go only to a window that somebody clicked for.
+    window->setAttribute(Qt::WA_ShowWithoutActivating);
     window->show();
     window->raise();
-    if (clicked) { window->activateWindow(); }
+    if (!isCoveredByDock(window->geometry())) { return; }
+    showStatus(u"%1 opened a window."_s.arg(owner.name), Tone::Info, { u"Show"_s, [this, made = QPointer<PopupWindow>(window)]()
+    {
+        if (made) { showPopup(*made); }
+    } });
+}
+
+bool HubApp::isCoveredByDock(const QRect& window) const
+{
+    const QWidget* dock = dockMode() ? hostWindow() : nullptr;
+    // On Wayland nobody knows where a window is.
+    return dock && (QGuiApplication::platformName().startsWith("wayland"_L1) || dock->geometry().intersects(window));
+}
+
+void HubApp::showPopup(PopupWindow& window)
+{
+    if (isCoveredByDock(window.geometry())) { m_dock->collapse(); }
+    bringForward(window);
 }
 
 void HubApp::popupGone(const PopupWindow* window)
@@ -408,13 +429,10 @@ void HubApp::notification(WebView& source, WebNotification notification)
     toast.clicked = [this, id, window = popup ? popup->window : QPointer<PopupWindow>(), click = std::move(notification.click)]()
     {
         activate(id);
-        reveal();
-        if (window)
-        {
-            window->setWindowState(window->windowState() & ~Qt::WindowMinimized);
-            window->raise();
-            window->activateWindow();
-        }
+        // The dock would come up over the window.
+        if (window && dockMode()) { markSeen(id); }
+        else { reveal(); }
+        if (window) { showPopup(*window); }
         if (click) { click(); }
     };
     showToast(std::move(toast));

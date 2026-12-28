@@ -160,6 +160,19 @@ void WindowFrame::prepare()
 #endif
 }
 
+bool WindowFrame::toggleMaximized()
+{
+#ifdef Q_OS_WIN
+    // Before 6.11.2, Qt maximises a window without a frame by moving it, and Windows does not know that it is maximised.
+    const HWND window = reinterpret_cast<HWND>(m_window->internalWinId());
+    if (!m_own || !window) { return false; }
+    ShowWindow(window, IsZoomed(window) ? SW_RESTORE : SW_MAXIMIZE);
+    return true;
+#else
+    return false;
+#endif
+}
+
 // ------------------------------------------------------------------------------------- moving, where Qt asks for it
 
 bool WindowFrame::pressed(QMouseEvent* event)
@@ -195,7 +208,7 @@ bool WindowFrame::nativeEvent(void* message, qintptr* result)
     const auto* msg = static_cast<const MSG*>(message);
     const HWND window = msg->hwnd;
     if (!m_own || window != reinterpret_cast<HWND>(m_window->internalWinId())) { return false; }
-    const double ratio = m_window->devicePixelRatioF();
+    const double ratio = GetDpiForWindow(window) / 96.0;    // Qt's is still the old one while the scale changes.
     switch (msg->message)
     {
     case WM_NCCALCSIZE:

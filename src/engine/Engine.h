@@ -66,6 +66,9 @@ public:
     /** Pages created from now on wait until every page from before is gone, and open in the newer engine. */
     virtual void restart() {}
 
+    /** Screens came, went or changed. For an engine whose pages fill the screen in windows that nobody else makes fit again. */
+    virtual void screensChanged() {}
+
 signals:
     void outdated();
 };

@@ -48,6 +48,8 @@ public:
     bool doubleClicked(QMouseEvent* event);
     bool nativeEvent(void* message, qintptr* result);
     void place();                                           ///< After a change of size or state.
+    /** Asks the system to do what its own button would. False where the window has to do it itself. */
+    bool toggleMaximized();
 
 signals:
     void unavailable();

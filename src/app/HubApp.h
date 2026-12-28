@@ -46,6 +46,7 @@ class TaskbarBadge;
 class Tray;
 class UpdateChecker;
 class WakeWatcher;
+class WindowHome;
 struct MemorySample;
 struct Shortcut;
 struct Toast;
@@ -197,7 +198,7 @@ private:
     void ensureMainWindow();
     void showMainWindow();
     void releaseMainWindow();
-    void saveMainPlacement();
+    void giveHome(QObject* shown);                     ///< Any other window of ours: none may stay out of sight when its screen goes.
     void presentPage();
     void onMainCloseRequested();
     void onTrayReady(bool available);
@@ -231,6 +232,8 @@ private:
 
     // Popups
     void addPopup(const Service& owner, NewWindowRequest& request, bool clicked);
+    void showPopup(PopupWindow& window);               ///< In front, because the user asked for it.
+    bool isCoveredByDock(const QRect& window) const;
     void popupGone(const PopupWindow* window);
     void closePopupSoon(const WebView& view);          ///< Queued: the page is still running its own code.
     void closePopups(const QString& serviceId);
@@ -259,6 +262,7 @@ private:
     std::unique_ptr<MemoryStats> m_memory;
     std::unique_ptr<ServiceManager> m_manager;
     std::unique_ptr<MainWindow> m_main;
+    QPointer<WindowHome> m_mainHome;        ///< The main window's own.
     std::unique_ptr<DockStage> m_stage;     ///< Both exist only in dock mode.
     std::unique_ptr<DockUi> m_dock;
 
@@ -299,7 +303,6 @@ private:
     QDateTime m_warnOutdatedAt;
     bool m_startHidden = false;
     bool m_remindersExplained = false;      ///< Said once per run when a calendar falls asleep by itself.
-    bool m_maximizeOnShow = false;
     bool m_updateAsked = false;             ///< The user pressed the button, so the outcome is announced.
     bool m_closing = false;
 };

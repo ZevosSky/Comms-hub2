@@ -27,46 +27,6 @@ constexpr int MaxCoordinate = 100000;
 qint64 wideWidth(const QRect& rect) { return qint64(rect.right()) - rect.left() + 1; }
 qint64 wideHeight(const QRect& rect) { return qint64(rect.bottom()) - rect.top() + 1; }
 
-qint64 overlapArea(const QRect& a, const QRect& b)
-{
-    const qint64 width = std::min(qint64(a.x()) + a.width(), qint64(b.x()) + b.width()) - std::max(a.x(), b.x());
-    const qint64 height = std::min(qint64(a.y()) + a.height(), qint64(b.y()) + b.height()) - std::max(a.y(), b.y());
-    return width > 0 && height > 0 ? width * height : 0;
-}
-
-qint64 areaOf(const QRect& rect)
-{
-    return qint64(rect.width()) * rect.height();
-}
-
-/** Shrinks to the area, never below the main window's minimum, and moves the result inside it. */
-QRect fitInside(const QRect& bounds, const QRect& area)
-{
-    const int width = std::max(MainMinimum.width(), std::min(bounds.width(), area.width()));
-    const int height = std::max(MainMinimum.height(), std::min(bounds.height(), area.height()));
-    const int x = std::max(area.x(), std::min(bounds.x(), area.x() + area.width() - width));
-    const int y = std::max(area.y(), std::min(bounds.y(), area.y() + area.height() - height));
-    return { x, y, width, height };
-}
-
-/** Where the inside of a window may be, so that the title bar above it is on the screen too. */
-QRect belowTitleBar(const QRect& area, int titleBar)
-{
-    return area.isEmpty() ? area : area.adjusted(0, titleBar, 0, 0);
-}
-
-/** The saved rectangle with at least the minimum size, or an empty one when no screen could ever hold it. */
-QRect usableSaved(const std::optional<WindowPlacement>& saved)
-{
-    if (!saved) { return {}; }
-    const QRect& bounds = saved->bounds;
-    const qint64 width = wideWidth(bounds);
-    const qint64 height = wideHeight(bounds);
-    if (width <= 0 || height <= 0 || width > MaxCoordinate || height > MaxCoordinate) { return {}; }
-    if (std::abs(qint64(bounds.x())) > MaxCoordinate || std::abs(qint64(bounds.y())) > MaxCoordinate) { return {}; }
-    return { bounds.topLeft(), QSize(int(width), int(height)).expandedTo(MainMinimum) };
-}
-
 QSize clampBubbleBeside(QSize wanted, const QRect& workArea, int dockWidth)
 {
     const QSize preferred = (wanted.isValid() ? wanted : BubbleDefault).expandedTo(BubbleMinimum).boundedTo(BubbleMaximum);
@@ -133,37 +93,26 @@ QRect triggerBounds(const QRect& workArea, DockCorner corner, int dockHeight)
     return { x, dock.y() + (dock.height() - height) / 2, width, height };
 }
 
-QRect restoreMain(const std::optional<WindowPlacement>& saved, const QList<QRect>& workAreas, const QRect& primary, int titleBar)
+WindowPlacement mainPlace(const std::optional<WindowPlacement>& saved, const QList<QRect>& workAreas, int titleBar)
 {
-    const QRect wanted = usableSaved(saved);
-    if (!wanted.isEmpty())
+    if (saved)
     {
-        QRect best;
-        qint64 bestOverlap = 0;
-        for (const QRect& area : workAreas)
+        const QRect& bounds = saved->bounds;
+        const qint64 width = wideWidth(bounds);
+        const qint64 height = wideHeight(bounds);
+        const auto near = [](int value) { return std::abs(qint64(value)) <= MaxCoordinate; };
+        if (width > 0 && height > 0 && width <= MaxCoordinate && height <= MaxCoordinate && near(bounds.x()) && near(bounds.y()))
         {
-            const qint64 overlap = area.isEmpty() ? 0 : overlapArea(wanted, area);
-            if (overlap > bestOverlap)
-            {
-                best = area;
-                bestOverlap = overlap;
-            }
+            return { { bounds.topLeft(), QSize(int(width), int(height)).expandedTo(MainMinimum) }, saved->maximized };
         }
-        // Half of the smaller of the two, so a window larger than the screen can still qualify.
-        if (bestOverlap > 0 && bestOverlap * 2 >= std::min(areaOf(wanted), areaOf(best))) { return fitInside(wanted, belowTitleBar(best, titleBar)); }
     }
-
-    QRect home = primary;
-    for (const QRect& area : workAreas)
-    {
-        if (!home.isEmpty()) { break; }
-        home = area;
-    }
-    if (home.isEmpty()) { return { QPoint(0, 0), MainDefault }; }
-    home = belowTitleBar(home, titleBar);
-    const QSize size = fitInside({ home.topLeft(), MainDefault }, home).size();
-    return { home.x() + std::max(0, home.width() - size.width()) / 2,
-             home.y() + std::max(0, home.height() - size.height()) / 2, size.width(), size.height() };
+    const bool maximized = saved && saved->maximized;
+    const auto found = std::ranges::find_if(workAreas, [](const QRect& area) { return !area.isEmpty(); });
+    if (found == workAreas.end()) { return { { QPoint(0, 0), MainDefault }, maximized }; }
+    const QRect area = found->adjusted(0, titleBar, 0, 0);
+    const QSize size = MainDefault.boundedTo(area.size()).expandedTo(MainMinimum);
+    return { { area.x() + std::max(0, area.width() - size.width()) / 2,
+               area.y() + std::max(0, area.height() - size.height()) / 2, size.width(), size.height() }, maximized };
 }
 
 QRect clampPopup(const std::optional<QRect>& wanted, const QRect& workArea)
@@ -185,6 +134,15 @@ QRect clampPopup(const std::optional<QRect>& wanted, const QRect& workArea)
     }
     return { std::clamp(wanted->x(), area.x(), area.x() + area.width() - width),
              std::clamp(wanted->y(), area.y(), area.y() + area.height() - height), width, height };
+}
+
+QRect beside(const QRect& workArea, const QRect& taken)
+{
+    if (!workArea.intersects(taken)) { return workArea; }
+    const int left = std::max(0, taken.x() - workArea.x());
+    const int right = std::max(0, workArea.x() + workArea.width() - taken.x() - taken.width());
+    return left > right ? QRect(workArea.x(), workArea.y(), left, workArea.height())
+                        : QRect(workArea.x() + workArea.width() - right, workArea.y(), right, workArea.height());
 }
 
 QPoint sheetPosition(const QSize& size, const QRect& over, const QRect& workArea)

@@ -28,11 +28,12 @@
 #include "ui/Format.h"
 #include "ui/ThemeHost.h"
 #include "ui/Words.h"
+#include "ui/window/BringForward.h"
+#include "ui/window/WindowHome.h"
 
 #include <QApplication>
 #include <QKeyEvent>
 #include <QMouseEvent>
-#include <QScreen>
 #include <QUuid>
 
 #include <algorithm>
@@ -153,6 +154,7 @@ HubApp::HubApp(HubOptions options, std::unique_ptr<Engine> engine)
         m_trayGuard.stop();
         m_main->showMinimized();
     });
+    connect(m_screens.get(), &ScreenWatch::changed, m_engine.get(), &Engine::screensChanged);
     connect(m_engine.get(), &Engine::outdated, this, &HubApp::onEngineOutdated);
     m_quietTimer.setInterval(m_options.quietCheckMs);
     connect(&m_quietTimer, &QTimer::timeout, this, &HubApp::restartEngineWhenQuiet);
@@ -300,7 +302,7 @@ void HubApp::reveal()
 
 void HubApp::saveNow()
 {
-    saveMainPlacement();
+    if (m_mainHome) { m_mainHome->takeNow(); }
     m_config->flush();
 }
 
@@ -396,19 +398,14 @@ void HubApp::ensureMainWindow()
     if (m_main) { return; }
     m_main.reset(MainWindow::create(*this));
     connect(m_main.get(), &MainWindow::closeRequested, this, &HubApp::onMainCloseRequested);
-    connect(m_main.get(), &MainWindow::placementChanged, this, [this](const QRect& bounds, bool maximized)
-    {
-        // A saved maximised state that was not applied yet is still what the user wants back.
-        m_config->update([&](HubConfig& config) { config.mainWindow = WindowPlacement { bounds, maximized || m_maximizeOnShow }; });
-    });
-
     QList<QRect> areas;
-    for (const QScreen* screen : QGuiApplication::screens()) { areas.append(screen->availableGeometry()); }
-    const QScreen* primary = QGuiApplication::primaryScreen();
-    const std::optional<WindowPlacement> saved = m_config->config().mainWindow;
-    m_maximizeOnShow = saved && saved->maximized;
+    for (const ScreenArea& screen : ScreenWatch::screens()) { areas.append(screen.workArea); }
     const int titleBar = MainWindow::drawsOwnTitleBar(m_config->config().settings) ? 0 : geometry::TitleBar;
-    m_main->setGeometry(geometry::restoreMain(saved, areas, primary ? primary->availableGeometry() : QRect(), titleBar));
+    m_mainHome = new WindowHome(*m_main, *m_screens, geometry::mainPlace(m_config->config().mainWindow, areas, titleBar), titleBar);
+    connect(m_mainHome, &WindowHome::moved, this, [this](const WindowPlacement& place)
+    {
+        m_config->update([&](HubConfig& config) { config.mainWindow = place; });
+    });
     connect(m_main.get(), &MainWindow::sidebarToggled, this, &HubApp::updateMemorySampling);
     m_main->render(snapshot());
 }
@@ -416,25 +413,22 @@ void HubApp::ensureMainWindow()
 void HubApp::showMainWindow()
 {
     m_trayGuard.stop();
-    if (std::exchange(m_maximizeOnShow, false)) { m_main->showMaximized(); }
-    else if (m_main->isMinimized()) { m_main->setWindowState(m_main->windowState() & ~Qt::WindowMinimized); }
-    m_main->show();
-    m_main->raise();
-    m_main->activateWindow();
+    bringForward(*m_main);
 }
 
-void HubApp::saveMainPlacement()
+void HubApp::giveHome(QObject* shown)
 {
-    // Minimised and never shown windows have no placement worth keeping.
-    if (!m_main || !m_main->isVisible() || m_main->isMinimized()) { return; }
-    const WindowPlacement placement { m_main->normalGeometry(), m_main->isMaximized() };
-    if (placement.bounds.isValid()) { m_config->update([&](HubConfig& config) { config.mainWindow = placement; }); }
+    // Modal ones too: a question that nobody can see holds up the whole program. The dock places its windows itself.
+    auto* const window = qobject_cast<QWidget*>(shown);
+    if (!window || !window->isWindow() || window->testAttribute(Qt::WA_DontShowOnScreen)) { return; }
+    if (window->windowType() != Qt::Window && window->windowType() != Qt::Dialog) { return; }
+    if (!window->findChild<WindowHome*>(QString(), Qt::FindDirectChildrenOnly)) { new WindowHome(*window, *m_screens); }
 }
 
 void HubApp::releaseMainWindow()
 {
     if (!m_main) { return; }
-    saveMainPlacement();
+    m_mainHome->takeNow();
     m_main->showPage(nullptr);
     m_main->disconnect(this);
     m_main->hide();
@@ -497,7 +491,7 @@ void HubApp::onTrayReady(bool available)
 void HubApp::onMainCloseRequested()
 {
     if (!m_config->config().settings.closeToTray || !m_tray || !m_tray->isActive()) { quit(); return; }
-    saveMainPlacement();
+    m_mainHome->takeNow();
     m_main->hide();
     m_trayGuard.start();
 }
@@ -592,6 +586,8 @@ bool HubApp::eventFilter(QObject* watched, QEvent* event)
         }
         break;
     case QEvent::Show:
+        giveHome(watched);
+        [[fallthrough]];
     case QEvent::Hide:
     case QEvent::WindowStateChange:
         if (watched == m_main.get())

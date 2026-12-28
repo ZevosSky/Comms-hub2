@@ -493,7 +493,7 @@ void View::openHeldWindow()
 PageGround* View::makeGround()
 {
     PageGround::Page page;
-    page.setGround = [this](const QColor& ground)
+    page.setGround = [this](const QColor& ground, bool)
     {
         if (!m_controller) { return; }                      // It is applied again once there is one.
         const auto part = [](int value) { return static_cast<BYTE>(value); };

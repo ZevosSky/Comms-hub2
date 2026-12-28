@@ -23,7 +23,7 @@ class PageGround : public QObject
 public:
     struct Page
     {
-        std::function<void(const QColor&)> setGround;
+        std::function<void(const QColor& ground, bool drawn)> setGround;
         /** Runs a script that ends with a number. The answer may come late or never, but not once this object is gone. */
         std::function<void(const QString& script, std::function<void(int)> answer)> ask;
     };

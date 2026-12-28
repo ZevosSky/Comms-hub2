@@ -2089,7 +2089,20 @@ private slots:
             QCOMPARE(ground(*view), shell);
             LOAD((*view), m_site->url(u"/words"_s));
         }
+        // The engine begins with a black picture. Until the page has drawn, the shell's colour lies over it too, and lets clicks through.
+        const auto covered = [&](const Shown& view)
+        {
+            const QWidget* top = nullptr;
+            for (const QObject* child : view.view->widget()->children())
+            {
+                if (const auto* widget = qobject_cast<const QWidget*>(child); widget && !widget->isHidden()) { top = widget; }
+            }
+            return top && !qobject_cast<const QWebEngineView*>(top) && top->geometry() == view.view->widget()->rect() && top->autoFillBackground()
+                && top->palette().color(top->backgroundRole()) == shell && top->testAttribute(Qt::WA_TransparentForMouseEvents);
+        };
+        QVERIFY(covered(behind));
         QTRY_COMPARE(ground(front), QColor(Qt::white));
+        QVERIFY(!covered(front));
         // One that has loaded but was never on screen has drawn nothing yet.
         QTest::qWait(300);
         QCOMPARE(ground(behind), shell);
@@ -2102,8 +2115,11 @@ private slots:
         QCOMPARE(ground(behind), QColor(Qt::white));
         front.window.hide();
         QTRY_COMPARE(ground(front), shell);
+        front.window.resize(500, 400);
         front.window.show();
+        QVERIFY(covered(front));
         QTRY_COMPARE(ground(front), QColor(Qt::white));
+        QVERIFY(!covered(front));
 #else
         QSKIP("Only Qt WebEngine tells which colour lies below a page.");
 #endif

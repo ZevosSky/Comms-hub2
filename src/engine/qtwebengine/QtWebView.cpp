@@ -155,6 +155,33 @@ void explainMissingPipeWire(QWidget& parent, const QString& serviceName)
     box->show();
 }
 
+/** The engine's first pictures are black, whatever ground it was given. Until the page has drawn, this lies over them in the colour of that ground. */
+class Cover final : public QWidget
+{
+public:
+    explicit Cover(QWidget& container) : QWidget(&container)
+    {
+        setObjectName(u"cover"_s);
+        setAttribute(Qt::WA_TransparentForMouseEvents);
+        setAutoFillBackground(true);
+        container.installEventFilter(this);
+    }
+
+    void setShown(bool shown)
+    {
+        setGeometry(parentWidget()->rect());
+        setVisible(shown);
+        raise();                                            // The view may have been away, in a window of its own.
+    }
+
+protected:
+    bool eventFilter(QObject* container, QEvent* event) override
+    {
+        if (event->type() == QEvent::Resize) { setGeometry(parentWidget()->rect()); }
+        return QWidget::eventFilter(container, event);
+    }
+};
+
 } // namespace
 
 QtWebView::QtWebView(std::shared_ptr<ProfileHost> profile, const Service& service, WebViewDelegate& delegate)
@@ -189,7 +216,11 @@ void QtWebView::onPage(Signal signal, Handler handler)
 PageGround* QtWebView::makeGround()
 {
     PageGround::Page page;
-    page.setGround = [live = m_live.get()](const QColor& ground) { live->page().setBackgroundColor(ground); };
+    page.setGround = [live = m_live.get(), cover = new Cover(m_live->container())](const QColor& ground, bool drawn)
+    {
+        live->page().setBackgroundColor(ground);
+        cover->setShown(!drawn);
+    };
     page.ask = [live = m_live.get()](const QString& script, std::function<void(int)> answer)
     {
         live->page().runJavaScript(script, QWebEngineScript::ApplicationWorld, [answer = std::move(answer)](const QVariant& drawn) { answer(drawn.toInt()); });

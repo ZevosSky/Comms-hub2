@@ -26,7 +26,7 @@ PageGround::PageGround(Page page, QObject* parent) : QObject(parent), m_page(std
 
 void PageGround::apply()
 {
-    m_page.setGround(m_undrawn ? QGuiApplication::palette().color(QPalette::Window) : QColor(Qt::white));
+    m_page.setGround(m_undrawn ? QGuiApplication::palette().color(QPalette::Window) : QColor(Qt::white), !m_undrawn);
 }
 
 void PageGround::setCommitted()
@@ -69,11 +69,11 @@ void PageGround::follow()
 
 void PageGround::look()
 {
-    // The document has drawn something at all; or since it was asked this for the first time, two frames have come.
-    const QString script = !m_drawnBefore ? u"performance.getEntriesByType('paint').length"_s
-        : u"(() => { if (!window.commsHubDrawn) { window.commsHubDrawn = 1;"
-           "requestAnimationFrame(() => requestAnimationFrame(() => { window.commsHubDrawn = 2; })); }"
-           "return window.commsHubDrawn === 2 && delete window.commsHubDrawn ? 1 : 0; })()"_s;
+    // The document has drawn something at all, and since then two frames have come, or its picture may still be on its way.
+    const QString script = u"(() => { if (%1) { return 0; } if (!window.commsHubDrawn) { window.commsHubDrawn = 1;"
+                            "requestAnimationFrame(() => requestAnimationFrame(() => { window.commsHubDrawn = 2; })); }"
+                            "return window.commsHubDrawn === 2 && delete window.commsHubDrawn ? 1 : 0; })()"_s
+                               .arg(m_drawnBefore ? u"false"_s : u"!performance.getEntriesByType('paint').length"_s);
     m_asking = true;
     m_page.ask(script, [self = QPointer<PageGround>(this)](int drawn)
     {

@@ -315,6 +315,8 @@ What it cannot do: protect you from a service itself, or from another program th
 - When Edge has updated itself, Comms Hub opens its pages again in the new version. It waits until nobody has used it for
   ten minutes and no page holds anything unsaved, a call, sound or a download. After a day without such a moment it asks you
   to restart it.
+- Without a graphics card (Linux), pages and windows are drawn without OpenGL, which would only be simulated and needs more
+  than 100 MB for that. `--self-test` prints which way it is. Setting `QT_QUICK_BACKEND=rhi` brings OpenGL back.
 - The dock and the full window never exist at the same time, and only the theme in use is in memory. Dialogs, the find bar
   and the update check exist while they are in use.
 - Lists that a page could fill (notifications, questions, pop-outs, waiting messages) all have a limit.

@@ -47,8 +47,10 @@
 #include <QVBoxLayout>
 #if __has_include(<QWebEngineView>)
 #include "engine/qtwebengine/FullScreenWindow.h"
+#include "engine/qtwebengine/Processes.h"
 #include "engine/qtwebengine/ProfileHost.h"
 
+#include <QQuickWindow>
 #include <QWebEnginePage>
 #include <QWebEngineProfile>
 #include <QWebEngineSettings>
@@ -537,6 +539,53 @@ private slots:
         QVERIFY(!flags.contains("sandbox"));
         QVERIFY(!flags.contains("debugging"));
     }
+
+#if __has_include(<QWebEngineView>) && defined(Q_OS_LINUX)
+    void drawsWithoutOpenGlWhereThereIsNoGraphicsCard()
+    {
+        const QStringList variables { u"QT_QUICK_BACKEND"_s, u"QMLSCENE_DEVICE"_s, u"QSG_RHI_BACKEND"_s, u"QT_XCB_GL_INTEGRATION"_s };
+        const auto restore = qScopeGuard([before = QProcessEnvironment::systemEnvironment(), variables]
+        {
+            for (const QString& name : variables)
+            {
+                if (before.contains(name)) { qputenv(name.toLatin1(), before.value(name).toLocal8Bit()); }
+                else { qunsetenv(name.toLatin1()); }
+            }
+        });
+        for (const QString& name : variables) { qunsetenv(name.toLatin1()); }
+
+        const auto isDrawnBySoftware = [](const QString& device)
+        {
+            const QTemporaryDir devices;
+            const QFileInfo file(devices.filePath(device));
+            return QDir().mkpath(file.path()) && QFile(file.filePath()).open(QIODevice::WriteOnly) && usesSoftwareDrawing(devices.path());
+        };
+        QVERIFY(isDrawnBySoftware(u"null"_s));
+        QVERIFY(isDrawnBySoftware(u"dri/card0"_s));         // A screen, but nothing that draws.
+        for (const QString& device : { u"dri/renderD128"_s, u"nvidiactl"_s, u"dxg"_s, u"mali0"_s, u"kgsl-3d0"_s }) { QVERIFY2(!isDrawnBySoftware(device), qPrintable(device)); }
+        for (const QString& name : variables)
+        {
+            qputenv(name.toLatin1(), "egl");                // The user's own choice.
+            QVERIFY2(!isDrawnBySoftware(u"null"_s), qPrintable(name));
+            qunsetenv(name.toLatin1());
+        }
+    }
+
+    /** In whichever way this machine draws. */
+    void pageIsDrawnAndItsStartLeavesNoTrace()
+    {
+        m_site->page(u"/red"_s, "<title>red</title><body style='background:#f00'>");
+        const Shown view(makeView());
+        LOAD(view, m_site->url(u"/red"_s));
+        QTRY_COMPARE(view->widget()->grab().toImage().pixelColor(200, 200), QColor(255, 0, 0));
+        QProcess child;
+        child.start(u"env"_s, QStringList());
+        QVERIFY(child.waitForFinished());
+        const QByteArray inherited = '\n' + child.readAllStandardOutput();
+        QVERIFY(inherited.contains("\nPATH="));
+        QVERIFY(!inherited.contains("\nQT_XCB_GL_INTEGRATION="));
+    }
+#endif
 
     void profileFolderIsPrivate()
     {

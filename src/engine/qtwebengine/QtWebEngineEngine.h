@@ -21,7 +21,8 @@ class ProfileHost;
 class QtWebEngineEngine final : public Engine
 {
     Q_OBJECT
-    Q_PROPERTY(int liveProfiles READ liveProfiles) ///< For tests and diagnostics.
+    Q_PROPERTY(int liveProfiles READ liveProfiles) ///< For tests and diagnostics, as is the next one.
+    Q_PROPERTY(QString drawing READ drawing)
 
 public:
     QtWebEngineEngine(const QString& profileRoot, const QString& guestScript);
@@ -35,6 +36,7 @@ public:
     QList<qint64> sharedProcessIds() const override;
 
     int liveProfiles() const;
+    QString drawing() const;
 
 private:
     struct Slot

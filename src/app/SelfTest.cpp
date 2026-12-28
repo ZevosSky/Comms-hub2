@@ -535,6 +535,7 @@ QString SelfTest::startApp()
     std::unique_ptr<Engine> engine = Engine::create({ data + u"/profiles"_s }, &error);
     if (!engine) { return error; }
     print(u"      engine: "_s + engine->description());
+    if (const QString drawing = engine->property("drawing").toString(); !drawing.isEmpty()) { print(u"      drawing: "_s + drawing); }
 
     HubOptions options;
     options.dataFolder = data;

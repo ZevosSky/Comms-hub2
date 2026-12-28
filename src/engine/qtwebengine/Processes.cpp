@@ -10,9 +10,13 @@
 #include <QDir>
 #include <QFile>
 #include <QHash>
+#include <QQuickWindow>
 #include <QtWebEngineCore/qtwebenginecoreglobal.h>
 
+#include <algorithm>
 #include <cstring>
+#include <iterator>
+#include <utility>
 
 #ifdef Q_OS_LINUX
 #include <cerrno>
@@ -54,6 +58,11 @@ constexpr const char* EngineSwitches[] = {
     "--js-flags", "--user-data-dir", "--load-extension", "--proxy-", "--no-proxy", "--host-r", "--ssl-", "--log-net-log",
     "--net-log", "--test-type", "--type=", "--auto-", "--use-", "--force-", "--webview-", "--headless",
 };
+
+/** Whoever has set one of these wants to decide how Qt draws. */
+constexpr const char* DrawingVariables[] = { "QT_QUICK_BACKEND", "QMLSCENE_DEVICE", "QSG_RHI_BACKEND", "QT_XCB_GL_INTEGRATION" };
+
+QList<const char*> startVariables; ///< See clearStartEnvironment().
 
 bool isEngineSwitch(const char* argument)
 {
@@ -98,6 +107,21 @@ QString sandboxProblem()
     }
 #endif
     return {};
+}
+
+bool usesSoftwareDrawing(const QString& devices)
+{
+    if (std::ranges::any_of(DrawingVariables, [](const char* name) { return qEnvironmentVariableIsSet(name); })) { return false; }
+    // What a graphics card is drawn with: Mesa, Nvidia's own driver, Windows' Linux, and two kinds of ARM chips.
+    const QDir folder(devices);
+    const auto exists = [&](const QString& name) { return folder.exists(name); };
+    return !std::ranges::any_of(QStringList { u"nvidiactl"_s, u"dxg"_s, u"mali0"_s, u"kgsl-3d0"_s }, exists)
+        && QDir(folder.filePath(u"dri"_s)).entryList({ u"renderD*"_s }, QDir::Files | QDir::System).isEmpty();
+}
+
+void clearStartEnvironment()
+{
+    for (const char* name : std::exchange(startVariables, {})) { qunsetenv(name); }
 }
 
 QList<qint64> engineProcessIds()
@@ -153,6 +177,14 @@ void Engine::prepareProcess(int& argc, char** argv)
     for (const char* name : DangerousVariables) { qunsetenv(name); }
     // While this variable is set, Qt WebEngine takes no switches from the program's own command line.
     qputenv("QTWEBENGINE_CHROMIUM_FLAGS", EngineFlags);
+#ifdef Q_OS_LINUX
+    if (usesSoftwareDrawing(u"/dev"_s))
+    {
+        QQuickWindow::setSceneGraphBackend(u"software"_s);  // The engine goes by this and leaves OpenGL alone as well.
+        startVariables.append("QT_XCB_GL_INTEGRATION");
+        qputenv(startVariables.constLast(), "none");
+    }
+#endif
 
     int kept = argc > 0 ? 1 : 0;
     for (int i = 1; i < argc; ++i)

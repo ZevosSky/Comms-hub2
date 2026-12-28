@@ -80,7 +80,7 @@ private:
     int m_open = -1;
     QString m_openId;
     QPointer<QWidget> m_window;                             ///< The one that is watched.
-    QVariantAnimation* m_run;                               ///< Runs only while a visible tile loads.
+    Beat* m_run;                                            ///< Runs only while a visible tile loads.
 };
 
 /** One app in the list. */

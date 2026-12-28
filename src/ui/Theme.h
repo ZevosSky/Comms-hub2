@@ -128,7 +128,8 @@ struct Motion
     int quick = 120;            ///< A ground, a tone.
     int move = 180;             ///< A knob, a list, the find bar.
     int slide = 220;            ///< The panel and the page, the plate in the rail.
-    int wait = 900;             ///< One turn of what says that an app loads.
+    int wait = 900;             ///< One turn of what says that an app loads,
+    int waitStep = 100;         ///< and the time from one picture of it to the next. What travels needs shorter ones than what fades.
     QPoint come { 0, 0 };       ///< From how far new words move to their place while they appear.
     QPoint sheet { 0, 8 };      ///< The same for a dialog.
     QEasingCurve out;           ///< For what arrives or moves.

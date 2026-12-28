@@ -25,6 +25,12 @@
 
 using namespace driver;
 
+/** How many of the signs that something loads are moving. */
+qsizetype signsUnderWay(const QWidget& window)
+{
+    return std::ranges::count_if(window.findChildren<Beat*>(), [](const Beat* sign) { return sign->phase() >= 0.0; });
+}
+
 class TestUiShell : public QObject
 {
     Q_OBJECT
@@ -184,7 +190,7 @@ private slots:
             return names;
         };
         // An app that loads has a pulse, so this waits for the one in the sample to be done.
-        QVERIFY(running().contains(QStringLiteral("animation in hub::ServiceList")));
+        QTRY_VERIFY(running().contains(QStringLiteral("hub::Beat")));
         shell.app.snapshot.services.last().state.status = ServiceStatus::Idle;
         shell.app.draw();
         QTRY_COMPARE_WITH_TIMEOUT(running(), QStringList(), 2000); // the placement delay after showing runs out
@@ -1426,16 +1432,54 @@ private slots:
     {
         Shell shell(false);
         MainWindow* window = shell.window.get();
-        const auto runs = [&]
-        {
-            return std::ranges::any_of(window->findChildren<QVariantAnimation*>(), [](const QVariantAnimation* one) { return one->loopCount() < 0 && one->state() == QAbstractAnimation::Running; });
-        };
-        QVERIFY(runs());                                    // The calendar in the sample is loading.
+        QTRY_COMPARE(signsUnderWay(*window), 1);            // The calendar in the sample is loading.
         window->showMinimized();
         QTRY_VERIFY(window->isMinimized());
-        QTRY_VERIFY(!runs());
+        QTRY_COMPARE(signsUnderWay(*window), 0);
         window->showNormal();
-        QTRY_VERIFY(runs());
+        window->activateWindow();
+        QTRY_COMPARE(signsUnderWay(*window), 1);
+    }
+
+    /** Nor while another program is in use, nor for ever. */
+    void signsOfLoadingRest()
+    {
+        const auto restore = qScopeGuard([before = Beat::longestMs] { Beat::longestMs = before; });
+        Shell shell(false);
+        MainWindow* window = shell.window.get();
+        window->showPlaceholder({ .title = QStringLiteral("Opening Gmail"), .busy = true });
+        QTRY_COMPARE(signsUnderWay(*window), 2);
+        const auto goElsewhere = []
+        {
+            {
+                QWindow stranger;
+                stranger.show();
+                stranger.requestActivate();
+                QTRY_COMPARE(QGuiApplication::focusWindow(), &stranger);
+            }
+            QTRY_VERIFY(!QGuiApplication::focusWindow());
+            emit qGuiApp->focusWindowChanged(nullptr);
+        };
+        goElsewhere();
+        QCOMPARE(signsUnderWay(*window), 0);
+        QVERIFY(atRest(window));
+        const QImage still = window->grab().toImage();
+        QTest::qWait(250);
+        QCOMPARE(window->grab().toImage(), still);
+
+        Beat::longestMs = 400;
+        window->activateWindow();
+        QTRY_COMPARE(signsUnderWay(*window), 2);
+        QTRY_COMPARE_WITH_TIMEOUT(signsUnderWay(*window), 0, 2000);
+        shell.app.draw();                                   // Whatever else changes, they rest,
+        QCOMPARE(signsUnderWay(*window), 0);
+        shell.app.snapshot.services.first().state.status = ServiceStatus::Loading;
+        shell.app.draw();                                   // until one more app loads.
+        QCOMPARE(signsUnderWay(*window), 1);
+        QTRY_COMPARE_WITH_TIMEOUT(signsUnderWay(*window), 0, 2000);
+        goElsewhere();
+        window->activateWindow();                           // Somebody else may be looking now.
+        QTRY_COMPARE(signsUnderWay(*window), 2);
     }
 
     /** Apps that change places and the plate of the open one travel, and then stand on whole rows. */

@@ -98,4 +98,43 @@ void Tween::arrive()
     if (const auto done = std::exchange(m_done, nullptr)) { done(); }
 }
 
+Beat::Beat(QWidget* widget, int turnMs, int stepMs, std::function<void()> tick) : QObject(widget), m_tick(std::move(tick)), m_turnMs(turnMs)
+{
+    m_timer.setInterval(stepMs);
+    connect(&m_timer, &QTimer::timeout, this, [this]
+    {
+        if (m_end.hasExpired()) { m_timer.stop(); }
+        m_tick();
+    });
+    connect(qGuiApp, &QGuiApplication::focusWindowChanged, this, &Beat::review);
+}
+
+void Beat::run(int things)
+{
+    if (things > std::exchange(m_things, things)) { m_end.setRemainingTime(longestMs); }
+    review();
+}
+
+double Beat::phase() const
+{
+    return m_timer.isActive() ? static_cast<double>(m_clock.elapsed() % m_turnMs) / m_turnMs : -1.0;
+}
+
+void Beat::review()
+{
+    // Any window of ours: beside the dock's strip it is the bubble that has the keyboard, and over a window its dialog.
+    const bool inUse = QGuiApplication::focusWindow();
+    if (inUse && !std::exchange(m_inUse, inUse)) { m_end.setRemainingTime(longestMs); }
+    m_inUse = inUse;
+    const bool moves = m_things > 0 && inUse && !m_end.hasExpired() && !motion::reduced();
+    if (moves == m_timer.isActive()) { return; }
+    if (moves)
+    {
+        m_clock.start();
+        m_timer.start();
+    }
+    else { m_timer.stop(); }
+    m_tick();
+}
+
 } // namespace hub

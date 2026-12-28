@@ -1,14 +1,17 @@
 /**
  * @file Motion.h
- * @brief One small helper for everything that moves, and whether anything should.
+ * @brief Two small helpers for everything that moves, and whether anything should.
  *
  * A Tween runs a timer only between start() and its end. With reduced motion, or while its widget can't be seen, it takes
- * the last step at once, so no caller needs a second way.
+ * the last step at once, so no caller needs a second way. A Beat is for what goes on until something is done.
  */
 #pragma once
 
+#include <QDeadlineTimer>
 #include <QEasingCurve>
+#include <QElapsedTimer>
 #include <QPointer>
+#include <QTimer>
 #include <QVariantAnimation>
 #include <QWidget>
 
@@ -52,6 +55,37 @@ private:
     std::function<void()> m_done;
     double m_value = 0.0;
     double m_target = 0.0;
+};
+
+/**
+ * A sign that something is under way, for as long as it takes. Every step of it draws a window, so it moves in few steps and
+ * only while Comms Hub is in use, and stands still after a while: whoever has looked at it for that long knows. Belongs to
+ * the widget it animates.
+ */
+class Beat : public QObject
+{
+    Q_OBJECT
+
+public:
+    /** `tick` draws the widget anew. It comes with each step, and once more when all stands still. */
+    Beat(QWidget* widget, int turnMs, int stepMs, std::function<void()> tick);
+
+    /** So many things are under way that can be seen. One more than before starts the time anew. */
+    void run(int things);
+    double phase() const;                   ///< 0 .. 1, again and again. -1: it stands still.
+
+    static inline int longestMs = 20000;    ///< Tests cannot wait that long.
+
+private:
+    void review();
+
+    std::function<void()> m_tick;
+    QTimer m_timer { this };
+    QElapsedTimer m_clock;
+    QDeadlineTimer m_end;
+    int m_turnMs;
+    int m_things = 0;
+    bool m_inUse = false;
 };
 
 } // namespace hub

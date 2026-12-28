@@ -32,14 +32,18 @@ QString originOf(const QUrl& url);        ///< "https://host[:port]", or empty w
 QString siteOf(const QString& host);
 bool sameSite(const QUrl& a, const QUrl& b); ///< Scheme and site match. Opaque origins never match.
 
-/** Fixed sister sites of a built-in app (Teams: teams.live.com, teams.cloud.microsoft; Messenger: messenger.com). */
+/** Fixed sister sites of a ready-made app (Teams: teams.live.com, teams.cloud.microsoft; Messenger: messenger.com). */
 QList<QUrl> siteAliases(const Service& service);
+
+/** Whether `address`, where the home address has led, is the app's own. Not a sign-in page, and never less safe than home. */
+bool isLanding(const QUrl& address, const Service& service);
 
 /** The app's own site: its address, its aliases, and where its home address landed. Never the page it shows now. */
 bool isOwned(const QUrl& url, const Service& service, const QUrl& landing);
 
 enum class WindowDecision { Popup, External, Block };
-/** Same origin as the service or its opener, blank, or a sign-in provider: Popup. Other web links: External. */
+/** Same origin as the service or its opener, blank, a sign-in provider, or a window that belongs to a ready-made app: Popup.
+ *  Other web links: External. */
 WindowDecision decideNewWindow(const QUrl& target, const QUrl& opener, const Service& service);
 /**
  * The page an app shows when nobody is signed in: a sign-in provider, or the app's own log-in or welcome page. Such an app

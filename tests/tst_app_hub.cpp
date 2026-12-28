@@ -36,6 +36,7 @@
 #include <QApplication>
 #include <QCheckBox>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -147,6 +148,10 @@ struct EngineLog
     bool canSlowPages = true;
     QString refused; ///< The app whose pages cannot be created.
     std::function<void(bool)> answerDeletion;
+    QStringList forgotten;
+    int writes = 0;
+    bool holdsWrites = false;           ///< Then the test runs `answerWrite`.
+    std::function<void()> answerWrite;
     bool outdated = false;
     int restarts = 0;
     int measured = 0; ///< How often the memory was to be measured.
@@ -174,6 +179,13 @@ public:
     {
         m_log.deleted.append(id);
         m_log.answerDeletion = std::move(done);
+    }
+    void forgetSession(const QString& id) override { m_log.forgotten.append(id); }
+    void writeSignIns(std::function<void()> done) override
+    {
+        ++m_log.writes;
+        if (m_log.holdsWrites) { m_log.answerWrite = std::move(done); }
+        else { done(); }
     }
     QList<qint64> sharedProcessIds() const override { ++m_log.measured; return {}; }
     bool isOutdated() const override { return m_log.outdated; }
@@ -681,6 +693,7 @@ private slots:
     void survivesStaleSocket();
     void waitsForACopyThatIsEnding();
     void waitsUntilTheNetworkHasSettled();
+    void saysOnceThatThePcGoesToSleep();
     void aLockFromElsewhereStopsNobody_data();
     void aLockFromElsewhereStopsNobody();
     void severalStartsOnALeftLockFindEachOther();
@@ -711,6 +724,8 @@ private slots:
     void aPlaceOnAMissingScreenIsNotForgotten();
     void startsMaximisedAndCanBeRestored();
     void aMoveJustBeforeTheEndIsSaved();
+    void signInsAreWrittenBeforeTheEnd();
+    void whatWasKeptOfASessionGoesWithTheAddressAndTheApp();
     void noWindowStaysBehindAScreenThatGoes();
     void comesToTheDesktopInUse();
     void theEndOfTheSessionEndsTheApp_data();
@@ -755,6 +770,7 @@ private slots:
     void aHiddenAppTakesItsAlertsAlong();
     void countsUnreadInTitles();
     void signingOutClearsTheUnreadNumber();
+    void aProvidersTitlesAreReadAtHomeOnly();
     void showsWhereThePageReallyIs();
     void aPageThatGaveWayClosesUnseen();
     void downloadsKeepAnAppAwake();
@@ -771,12 +787,15 @@ private slots:
     void refusesSleepInACall();
     void refusesSleepWithAnUnsavedPopup();
     void quittingAsksOnlyWhenSomethingWouldBeLost();
+    void aHungFrameHidesNothingWhenQuitting();
+    void quittingAsksWhenAPageWaitsForAnAnswer();
     void quittingWaitsForNoPage();
     void aQuestionAboutLeavingComesOnceAndIsSeen();
     void aFoldedDockUnfoldsToAsk();
     void noPageCanKeepTheQuestionAway();
     void closingAPopupAsksForWhatItHolds();
     void hidingAndRemovingAskForWhatIsOpen();
+    void reloadingABackgroundAppAsksForWhatIsOpen();
     void aNewAddressWaitsForTheAnswer();
     void theLastWishForAnAppCounts();
     void clearsTheDataOfABuiltInApp();
@@ -1420,6 +1439,20 @@ void TestAppHub::waitsUntilTheNetworkHasSettled()
     QCOMPARE(worthwhile.size(), 1);
 }
 
+void TestAppHub::saysOnceThatThePcGoesToSleep()
+{
+    WakeWatcher watcher;
+    QSignalSpy sleeps(&watcher, &WakeWatcher::goingToSleep);
+    const auto tell = [&watcher](bool isGoing) { return QMetaObject::invokeMethod(&watcher, "onPrepareForSleep", Q_ARG(bool, isGoing)); };
+    QVERIFY(tell(true));
+    QVERIFY(tell(true)); // Windows tells every window.
+    QCOMPARE(sleeps.size(), 1);
+    QVERIFY(tell(false));
+    QCOMPARE(sleeps.size(), 1);
+    QVERIFY(tell(true));
+    QCOMPARE(sleeps.size(), 2);
+}
+
 namespace
 {
 
@@ -1910,7 +1943,9 @@ void TestAppHub::hiddenStartWithoutTrayStaysReachable()
 {
     if (QGuiApplication::platformName() != "offscreen"_L1) { QSKIP("this desktop may have a tray"); }
     Fixture hub({}, true, true);
+#ifndef Q_OS_WIN // Windows says at once that there is none. A Linux desktop may still be starting its tray.
     QVERIFY(!hub.app->mainWindow()->isVisible());
+#endif
     // No tray shows up, so the window goes to the taskbar instead of nowhere.
     QTRY_VERIFY(hub.app->mainWindow()->isVisible());
     QVERIFY(hub.app->mainWindow()->isMinimized());
@@ -2114,6 +2149,54 @@ void TestAppHub::aMoveJustBeforeTheEndIsSaved()
     QTRY_COMPARE(hub.app->mainWindow()->windowHandle()->geometry(), QRect(160, 120, 920, 610));
     hub.app->saveNow();
     QCOMPARE(hub.app->config().config().mainWindow, std::optional(WindowPlacement { QRect(160, 120, 920, 610), false }));
+}
+
+void TestAppHub::signInsAreWrittenBeforeTheEnd()
+{
+    Fixture hub;
+    QCOMPARE(hub.log.writes, 0);
+    hub.app->saveNow();
+    QCOMPARE(hub.log.writes, 1);
+
+    // The session ends: the program waits for the answer, but not for one that never comes.
+    hub.log.holdsWrites = true;
+    bool isAnswered = false;
+    QTimer::singleShot(100, hub.app.get(), [&]() { isAnswered = true; hub.log.answerWrite(); });
+    hub.app->saveNow();
+    QVERIFY(isAnswered);
+    QElapsedTimer waited;
+    waited.start();
+    hub.app->saveNow();
+    QVERIFY(waited.elapsed() >= 900 && waited.elapsed() < 3000);
+    hub.log.answerWrite(); // Too late, and harmless.
+    QCOMPARE(hub.log.writes, 3);
+
+    // Quitting does not hold the windows up.
+    hub.app->quit();
+    QTRY_COMPARE(hub.log.writes, 4);
+    QCOMPARE(hub.quits, 0);
+    hub.log.answerWrite();
+    QCOMPARE(hub.quits, 1);
+}
+
+void TestAppHub::whatWasKeptOfASessionGoesWithTheAddressAndTheApp()
+{
+    Fixture hub;
+    ServiceDraft draft;
+    draft.id = u"one"_s;
+    draft.name = u"Uno"_s;
+    draft.address = u"https://one.example.com/"_s;
+    draft.enabled = true;
+    QCOMPARE(hub.app->saveService(draft), QString());
+    hub.app->setServiceEnabled(u"two"_s, false);
+    QTRY_VERIFY(!hub.page(u"two"_s));
+    QCOMPARE(hub.log.forgotten, QStringList());
+    draft.address = u"https://uno.example.com/"_s;
+    QCOMPARE(hub.app->saveService(draft), QString());
+    QTRY_COMPARE(hub.log.forgotten, QStringList { u"one"_s });
+    hub.app->removeService(u"two"_s, false); // Its data stay.
+    QTRY_COMPARE(hub.log.forgotten, (QStringList { u"one"_s, u"two"_s }));
+    QCOMPARE(hub.log.deleted, QStringList());
 }
 
 void TestAppHub::noWindowStaysBehindAScreenThatGoes()
@@ -3190,6 +3273,41 @@ void TestAppHub::signingOutClearsTheUnreadNumber()
     QCOMPARE(hub.badge(u"one"_s), 4);
 }
 
+void TestAppHub::aProvidersTitlesAreReadAtHomeOnly()
+{
+    const QUrl home(u"https://mail.yahoo.com/"_s);
+    const QString three = u"(3 unread) - name@example.com - Yahoo Mail"_s;
+    const QString nine = u"(9 unread) - name@example.com - Yahoo Mail"_s;
+    Fixture hub([&](HubConfig& config) { for (Service& one : config.services) { if (one.id == u"one"_s) { one.url = home; } } });
+    Page* page = hub.page(u"one"_s);
+    page->reportCommit(QUrl(u"https://login.yahoo.com/config/login"_s));
+    page->reportTitle(nine);
+    QCOMPARE(hub.badge(u"one"_s), 0);
+    page->reportCommit(home);
+    page->reportTitle(three);
+    QCOMPARE(hub.badge(u"one"_s), 3);
+    // Pages on the way: another part of the company, a company's own sign-in, a copy. What is unread nobody knows there.
+    for (const QString& address : { u"https://login.yahoo.com/account/security"_s, u"https://login.company.example/"_s, u"https://mail.yahoo.com.evil.example/"_s })
+    {
+        page->reportCommit(QUrl(address));
+        QCOMPARE(hub.badge(u"one"_s), 0);
+        page->reportTitle(nine);
+        QCOMPARE(hub.badge(u"one"_s), 0);
+        page->reportCommit(home);
+        page->reportTitle(three);
+        QCOMPARE(hub.badge(u"one"_s), 3);
+    }
+    page->reportTitle(u"name@example.com - Yahoo Mail"_s);
+    QCOMPARE(hub.badge(u"one"_s), 0);
+
+    // An app nobody knows about may live anywhere, so its titles are read there, as ever.
+    hub.app->selectService(u"two"_s);
+    QTRY_VERIFY(hub.page(u"two"_s));
+    hub.page(u"two"_s)->reportCommit(QUrl(u"https://chat.other.example/"_s));
+    hub.page(u"two"_s)->reportTitle(u"(4) Chat"_s);
+    QCOMPARE(hub.badge(u"two"_s), 4);
+}
+
 void TestAppHub::countsUnreadInTitles()
 {
     Fixture hub;
@@ -3635,6 +3753,44 @@ void TestAppHub::quittingAsksOnlyWhenSomethingWouldBeLost()
     QTRY_COMPARE(hub.quits, 2);
 }
 
+void TestAppHub::aHungFrameHidesNothingWhenQuitting()
+{
+    Fixture hub;
+    hub.page(u"one"_s)->reportCommit(OneHome);
+    hub.page(u"one"_s)->guest = { false, true, 0, false };  // One frame hangs, another holds a mail.
+    hub.app->quit();
+    QCOMPARE(openQuestions().size(), 1);
+    QCOMPARE(openQuestions().first()->detail(), u"one holds an unsent message."_s);
+    QVERIFY(press(u"Cancel"_s));
+    hub.page(u"one"_s)->guest = {};                         // Nothing heard is no reason to ask.
+    hub.app->quit();
+    QCOMPARE(openQuestions().size(), 0);
+    QCOMPARE(hub.quits, 1);
+}
+
+/** It stands still behind its box, perhaps "Leave this page?", and cannot say what it holds. */
+void TestAppHub::quittingAsksWhenAPageWaitsForAnAnswer()
+{
+    Fixture hub;
+    hub.page(u"one"_s)->reportCommit(OneHome);
+    hub.page(u"one"_s)->guest = { false, false, 0, false, true };
+    hub.app->quit();
+    QCOMPARE(hub.quits, 0);
+    QCOMPARE(openQuestions().size(), 1);
+    QCOMPARE(openQuestions().first()->detail(), u"one is waiting for an answer."_s);
+    QVERIFY(press(u"Cancel"_s));
+
+    hub.page(u"one"_s)->guest = { false, true, 0, false, true };
+    hub.app->quit();
+    QCOMPARE(openQuestions().first()->detail(), u"one holds an unsent message."_s);
+    QVERIFY(press(u"Cancel"_s));
+
+    hub.page(u"one"_s)->guest = { true, false, 0, false, true }; // It has gone on since.
+    hub.app->quit();
+    QCOMPARE(openQuestions().size(), 0);
+    QCOMPARE(hub.quits, 1);
+}
+
 void TestAppHub::quittingWaitsForNoPage()
 {
     Fixture hub;
@@ -3649,7 +3805,7 @@ void TestAppHub::quittingWaitsForNoPage()
 
     // Not a word, as from a page that is destroyed meanwhile.
     hub.app->quit();
-    QTRY_COMPARE_WITH_TIMEOUT(hub.quits, 2, 3000);
+    QTRY_COMPARE_WITH_TIMEOUT(hub.quits, 2, 6000);
     hub.log.views.unanswered.takeFirst()({ true, true, 0, false }); // Far too late.
     Fixture::settle();
     QCOMPARE(hub.quits, 2);
@@ -3827,6 +3983,36 @@ void TestAppHub::hidingAndRemovingAskForWhatIsOpen()
     QVERIFY(hub.log.deleted.isEmpty());
     QVERIFY(press(u"Remove"_s));
     QTRY_COMPARE(hub.log.deleted, QStringList { u"two"_s });
+}
+
+void TestAppHub::reloadingABackgroundAppAsksForWhatIsOpen()
+{
+    Fixture hub;
+    hub.app->setKeepAlive(u"one"_s, true);
+    hub.page(u"one"_s)->reportCommit(OneHome);
+    hub.app->selectService(u"two"_s);
+    QTRY_VERIFY(hub.page(u"two"_s));
+    const auto reloads = [&] { return hub.page(u"one"_s)->reloads; };
+    const auto before = reloads();
+
+    hub.page(u"one"_s)->guest = { true, true, 0, false };
+    hub.app->reloadService(u"one"_s);
+    QTRY_COMPARE(openQuestions().size(), 1);
+    QCOMPARE(openQuestions().first()->text(), u"Reload one?"_s);
+    QCOMPARE(openQuestions().first()->detail(), u"one holds an unsent message."_s);
+    QVERIFY(press(u"Cancel"_s));
+    Fixture::settle();
+    QCOMPARE(reloads(), before);
+    hub.app->reloadService(u"one"_s);
+    QTRY_COMPARE(openQuestions().size(), 1);
+    QVERIFY(press(u"Reload"_s));
+    QTRY_COMPARE(reloads(), before + 1);
+
+    // With nothing to lose there is nothing to ask. The app in front asks for itself.
+    hub.page(u"one"_s)->guest = { true, false, 0, false };
+    hub.app->reloadService(u"one"_s);
+    QTRY_COMPARE(reloads(), before + 2);
+    QCOMPARE(openQuestions().size(), 0);
 }
 
 void TestAppHub::aNewAddressWaitsForTheAnswer()

@@ -337,6 +337,7 @@ void QtWebView::load(const QUrl& url)
     if (!url::isWeb(url)) { return; }
     // With a part after '#' the engine takes the same address for a jump within a page, though there may be none.
     const bool looksLikeAJump = m_failed && url.hasFragment() && url.matches(m_live->page().url(), QUrl::RemoveFragment);
+    m_live->page().appNavigates();
     if (!looksLikeAJump) { m_live->page().load(url); }
     else if (m_live->page().isRepeatable() && url == m_live->page().url()) { reload(false); }
     else { m_live->page().load(url.adjusted(QUrl::RemoveFragment)); }
@@ -344,16 +345,19 @@ void QtWebView::load(const QUrl& url)
 
 void QtWebView::reload(bool bypassCache)
 {
+    m_live->page().appNavigates();
     m_live->page().triggerAction(bypassCache ? QWebEnginePage::ReloadAndBypassCache : QWebEnginePage::Reload);
 }
 
 void QtWebView::back()
 {
+    m_live->page().appNavigates();
     m_live->page().history()->back();
 }
 
 void QtWebView::forward()
 {
+    m_live->page().appNavigates();
     m_live->page().history()->forward();
 }
 
@@ -518,7 +522,13 @@ void QtWebView::setPace(Pace pace)
 
 void QtWebView::queryGuestState(bool askUnload, int timeoutMs, std::function<void(GuestState)> callback)
 {
-    new GuestQuery(m_live->page(), askUnload, timeoutMs, m_backlog, std::move(callback), m_async.get()); // Deletes itself.
+    const PageMessages& messages = m_live->page().messages();
+    const auto answer = [&messages, mark = messages.mark(), callback = std::move(callback)](GuestState state)
+    {
+        state.heldByBox = messages.wasOpenSince(mark);
+        callback(state);
+    };
+    new GuestQuery(m_live->page(), askUnload, timeoutMs, m_backlog, answer, m_async.get()); // Deletes itself.
 }
 
 QList<qint64> QtWebView::processIds() const

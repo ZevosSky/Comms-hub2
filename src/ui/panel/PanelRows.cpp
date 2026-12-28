@@ -50,6 +50,7 @@ Glyph glyphOf(panel::Verb verb)
     case Verb::Hide: return Glyph::Hide;
     case Verb::Show: return Glyph::Show;
     case Verb::Remove: return Glyph::Trash;
+    case Verb::ResetPermissions: return Glyph::Undo;
     case Verb::Sleep: return Glyph::Moon;
     case Verb::TestAlert: return Glyph::Send;
     case Verb::CheckForUpdates: return Glyph::Sync;

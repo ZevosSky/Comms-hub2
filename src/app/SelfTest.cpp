@@ -4,11 +4,16 @@
  *
  * The app under test is a complete HubApp with two apps at the same address. The pages ask the server for their next
  * command and report over HTTP, so nothing has to be injected into them and both engines run the same test.
- * A third app has an https address with a certificate that has to be refused.
+ * A third app is there so that the other two can sleep at once, and a fourth has an https address with a certificate that
+ * has to be refused.
+ *
+ * A sign-in counts as kept only when the cookies come with the page's very first request. A server that misses them there
+ * answers with its sign-in page, even if the engine finds them a moment later.
  */
 #include "app/SelfTest.h"
 
 #include "app/HubApp.h"
+#include "boxes/Box.h"
 #include "core/ConfigStore.h"
 
 #include <QApplication>
@@ -18,7 +23,11 @@
 #include <QFile>
 #include <QHostAddress>
 #include <QImageReader>
+#include <QLineEdit>
+#include <QLoggingCategory>
+#include <QMouseEvent>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QSslCertificate>
 #include <QSslConfiguration>
 #include <QSslKey>
@@ -26,6 +35,7 @@
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
+#include <QTimer>
 #include <QUrlQuery>
 
 #include <algorithm>
@@ -41,6 +51,10 @@
 
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
+// After it, which it needs.
+#include <tlhelp32.h>
+#else
+#include <csignal>
 #endif
 
 using namespace Qt::StringLiterals;
@@ -51,10 +65,14 @@ namespace hub
 namespace
 {
 
-constexpr int StepMs = 12000;      ///< The longest any single step may take.
-constexpr int RunMs = 80000;       ///< Steps stop waiting after this.
-constexpr int WatchdogMs = 88000;  ///< The process is ended from another thread after this, whatever hangs.
+constexpr int StepMs = 30000;      ///< The longest any single step may take. A page has needed 10 s on a slow machine.
+constexpr int StillMs = 10000;     ///< A page that says nothing for this long stands still.
+constexpr int RunMs = 170000;      ///< Steps stop waiting after this. Linux needs half a minute, a busy PC with Windows two or three times that.
+constexpr int AnswerMs = 3000;     ///< How long to ask for a page's processes when there may be none.
+constexpr int WatchdogMs = 180000; ///< The process is ended from another thread after this, whatever hangs.
 constexpr int Cycles = 10;
+constexpr int Wakings = 10;
+constexpr int DoubleWakings = 5;
 constexpr int MaxRequestBytes = 32 * 1024;
 constexpr int MaxSockets = 64;
 #ifdef Q_OS_WIN
@@ -70,13 +88,14 @@ constexpr char PageHtml[] = R"html(<!doctype html>
 <meta charset="utf-8">
 <title>Self-test</title>
 <textarea id="editor" aria-label="Message"></textarea>
+<iframe src="/frame" title="A page inside the page"></iframe>
 <script>
 "use strict";
 const app = new URLSearchParams(location.search).get("app");
 const editor = document.getElementById("editor");
 const allowed = Notification.permission; // As pages read it: once, while they load.
 const report = (key, value) => fetch("/report?" + new URLSearchParams({ app, key, value }), { cache: "no-store" });
-const session = () => document.cookie + "|" + (localStorage.getItem("hub") ?? "");
+const stored = () => localStorage.getItem("hub") ?? ""; // The server adds the cookies: it sees more of them than a page.
 const follow = (href, download) => {
     const link = document.createElement("a");
     link.href = href;
@@ -87,11 +106,12 @@ const follow = (href, download) => {
 };
 const commands = {
     ping: () => report("ping", "pong"),
-    session: () => report("session", session()),
-    signIn: () => {
+    session: () => report("session", stored()),
+    signIn: async () => {
         document.cookie = "hub=" + app + "; Max-Age=3600; Path=/; SameSite=Lax";
+        await fetch("/sign-in?app=" + app, { cache: "no-store" });
         localStorage.setItem("hub", app);
-        report("signedIn", session());
+        report("signedIn", stored());
     },
     draft: () => {
         editor.focus();
@@ -102,6 +122,42 @@ const commands = {
         addEventListener("beforeunload", (event) => event.preventDefault());
         report("veto", "armed");
     },
+    frames: async () => {
+        // Frames in frames. Some go again, the others end with the page.
+        const made = [];
+        for (let count = 0; count < 3; ++count) {
+            const frame = document.createElement("iframe");
+            frame.srcdoc = "<iframe src='/frame'></iframe>";
+            await new Promise((done) => {
+                frame.onload = done;
+                document.body.append(frame);
+            });
+            made.push(frame);
+        }
+        made.pop();
+        for (const frame of made) { frame.remove(); }
+        report("frames", String(window.frames.length));
+    },
+    alert: () => {
+        alert("Self-test");
+        report("answer", "nothing");
+    },
+    confirm: () => report("answer", String(confirm("Self-test"))),
+    prompt: () => report("answer", String(prompt("Self-test", "suggested"))),
+    stranger: () => new Promise((done) => {
+        const frame = document.createElement("iframe");
+        addEventListener("message", (event) => {
+            if (event.source === frame.contentWindow) { frame.remove(); done(); }
+        });
+        frame.src = location.origin.replace("127.0.0.1", "localhost") + "/stranger?app=" + app;
+        document.body.append(frame);
+    }),
+    leave: () => { location.reload(); },
+    hang: () => {
+        report("hang", "now"); // Not awaited: whoever hears it may count on a page that hangs already.
+        for (;;) {}
+    },
+    touched: () => report("touched", [window, frames[0]].map((one) => one.navigator.userActivation.hasBeenActive).join(" ")),
     popup: () => {
         const popup = window.open("/popup?app=" + app, "_blank", "width=420,height=320");
         report("popup", popup ? "opened" : "refused");
@@ -109,6 +165,10 @@ const commands = {
     allowed: () => report("allowed", allowed),
     permit: async () => { report("permission", await Notification.requestPermission()); },
     notify: () => { window.sample = new Notification("Self-test", { body: "Sample" }); },
+    unnotify: () => {
+        window.sample.close();
+        report("unnotify", "closed");
+    },
     mail: () => { location.href = "mailto:self-test@example.invalid"; },
     elsewhere: () => { window.open("https://example.invalid/page", "_blank"); },
     download: () => follow("/file", true)
@@ -117,7 +177,7 @@ addEventListener("message", (event) => {
     if (event.origin === location.origin && typeof event.data === "string") { report("message", event.data); }
 });
 (async () => {
-    await report("loaded", session());
+    await report("loaded", stored());
     for (let failures = 0; failures < 50;) {
         try {
             const reply = await fetch("/next?app=" + app, { cache: "no-store" });
@@ -148,6 +208,20 @@ if (window.opener) {
 }
 </script>
 )html";
+
+/** Another host, and so another site. It wants what is typed to go to itself. */
+constexpr char StrangerHtml[] = R"html(<!doctype html>
+<meta charset="utf-8">
+<title>Self-test stranger</title>
+<script>
+"use strict";
+const app = new URLSearchParams(location.search).get("app");
+const value = String(prompt("Your password?", "suggested"));
+fetch("/report?" + new URLSearchParams({ app, key: "stranger", value }), { cache: "no-store" }).finally(() => parent.postMessage("done", "*"));
+</script>
+)html";
+
+constexpr char FrameHtml[] = "<!doctype html>\n<meta charset=\"utf-8\">\n<title>Self-test frame</title>\n";
 
 /** The identity of the https server below, made for this test: nobody vouches for it, so its key need not be a secret. */
 constexpr char CertificateDer[] =
@@ -219,24 +293,46 @@ private:
             // The whole head has to be there; none of these requests has a body.
             if (!socket->peek(MaxRequestBytes).contains("\r\n\r\n")) { return; }
             const QList<QByteArray> line = socket->readLine().split(' ');
+            QByteArray cookies;
+            while (socket->canReadLine())
+            {
+                const QByteArray header = socket->readLine();
+                if (header.toLower().startsWith("cookie:")) { cookies = header.mid(7).trimmed(); }
+            }
             socket->readAll();
-            if (line.size() == 3 && line.at(0) == "GET") { answer(*socket, QUrl::fromEncoded(line.at(1))); }
+            if (line.size() == 3 && line.at(0) == "GET") { answer(*socket, QUrl::fromEncoded(line.at(1)), QString::fromLatin1(cookies)); }
             else { socket->abort(); }
         });
     }
 
-    void answer(QTcpSocket& socket, const QUrl& target)
+    void answer(QTcpSocket& socket, const QUrl& target, const QString& cookies)
     {
         const QUrlQuery query(target);
         const QString app = query.queryItemValue(u"app"_s);
         const QString path = target.path();
-        if (path == "/app"_L1) { reply(socket, "text/html", PageHtml); }
+        if (path == "/app"_L1)
+        {
+            m_firstCookies.insert(app, cookies);
+            reply(socket, "text/html", PageHtml);
+        }
+        else if (path == "/frame"_L1) { reply(socket, "text/html", FrameHtml); }
+        else if (path == "/stranger"_L1) { reply(socket, "text/html", StrangerHtml); }
+        else if (path == "/sign-in"_L1)
+        {
+            // Without an end, as many a server does it: such a cookie is gone when the browser ends, and not a moment before.
+            reply(socket, "text/plain", "ok", "Set-Cookie: visit=" + app.toLatin1() + "; Path=/; SameSite=Lax; HttpOnly\r\n");
+        }
         else if (path == "/popup"_L1) { reply(socket, "text/html", PopupHtml); }
         else if (path == "/report"_L1)
         {
             // URLSearchParams writes a space as "+".
-            const QString value = query.queryItemValue(u"value"_s, QUrl::FullyEncoded).replace(u'+', u' ');
-            m_reports.insert(app + u'.' + query.queryItemValue(u"key"_s), QUrl::fromPercentEncoding(value.toUtf8()));
+            const QString text = query.queryItemValue(u"value"_s, QUrl::FullyEncoded).replace(u'+', u' ');
+            const QString key = query.queryItemValue(u"key"_s);
+            QString value = QUrl::fromPercentEncoding(text.toUtf8());
+            // These are about the sign-in. The first one says what the page itself was asked for with, not this report.
+            if (key == "loaded"_L1) { value.prepend(m_firstCookies.value(app) + u'|'); }
+            else if (key == "session"_L1 || key == "signedIn"_L1) { value.prepend(cookies + u'|'); }
+            m_reports.insert(app + u'.' + key, value);
             reply(socket, "text/plain", "ok");
         }
         else if (path == "/next"_L1)
@@ -272,6 +368,7 @@ private:
 
     QTcpServer m_server;
     QHash<QString, QString> m_reports;             ///< "app.key": the last value. The pages know a dozen keys.
+    QHash<QString, QString> m_firstCookies;        ///< What came with the last request for the app's page.
     QHash<QString, QList<QByteArray>> m_commands;
     QHash<QString, QPointer<QTcpSocket>> m_waiting;
     QHash<QString, QPointer<QTcpSocket>> m_popups;
@@ -359,13 +456,36 @@ bool isRunning(qint64 pid)
 #endif
 }
 
+/** With Windows the browser that this page belongs to, and so every page. Elsewhere that is this program, so only the page's own process. */
+void endBrowserOf(qint64 page)
+{
+#ifdef Q_OS_WIN
+    const HANDLE all = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (all == INVALID_HANDLE_VALUE) { return; }
+    PROCESSENTRY32W one {};
+    one.dwSize = sizeof(one);
+    BOOL more = Process32FirstW(all, &one);
+    while (more && one.th32ProcessID != static_cast<DWORD>(page)) { more = Process32NextW(all, &one); }
+    CloseHandle(all);
+    if (!more || one.th32ParentProcessID == GetCurrentProcessId()) { return; }
+    if (const HANDLE browser = OpenProcess(PROCESS_TERMINATE, FALSE, one.th32ParentProcessID))
+    {
+        TerminateProcess(browser, 1);
+        CloseHandle(browser);
+    }
+#else
+    kill(static_cast<pid_t>(page), SIGKILL);
+#endif
+}
+
 /** Keeps the app's windows off the screen while pages and widgets see them as open, which some web features wait for. */
 class WindowHider : public QObject
 {
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override
     {
-        if (event->type() == QEvent::Polish && (qobject_cast<PopupWindow*>(watched) || qobject_cast<MainWindow*>(watched)))
+        if (event->type() == QEvent::Polish
+            && (qobject_cast<PopupWindow*>(watched) || qobject_cast<MainWindow*>(watched) || qobject_cast<Box*>(watched)))
         {
             static_cast<QWidget*>(watched)->setAttribute(Qt::WA_DontShowOnScreen);
         }
@@ -385,8 +505,17 @@ private:
     void check(const QString& name, Check step);
     bool waitFor(const std::function<bool()>& done, int timeoutMs = StepMs);
     std::optional<QString> hear(const QString& app, const QString& key, int timeoutMs = StepMs);
-    std::optional<QString> ask(const QString& app, const QByteArray& command, const QString& key);
+    std::optional<QString> ask(const QString& app, const QByteArray& command, const QString& key, int timeoutMs = StepMs);
+    /** What of its sign-in an app has not got, in words. Empty when all is there. */
+    static QStringList missing(const QString& app, const QString& found);
+    QString fallAsleep(const QString& app);
+    QString comesBack(const QString& app);
+    bool click(const QString& app);
+    bool isAlerting(const QString& app) const;
+    void replacePage(const QString& app);
+    GuestState question(const QString& app, bool askUnload = true);
     bool processesGone(const QSet<qint64>& processes);
+    QList<qint64> processesOf(const QString& id, int timeoutMs = StepMs);
     void notePages();
 
     QString readsPictures();
@@ -400,11 +529,28 @@ private:
     QString savesDownload();
     QString sleepsAndWakes();
     QString survivesCycles();
+    QString survivesCrash();
+    QString wakesAtOnce();
+    QString judgeNotes();
+    QString wakesTwo();
+    QString rebuildsPage();
     QString refusesCertificate();
+    QString survivesFrames();
+    QString erasesData();
+    QString countsNoClick();
+    QString asksOnScreen();
+    QString neverWaitsForBoxes();
+    QString leavesUnseen();
     QString closesCleanly();
+
+    static void keepNote(QtMsgType type, const QMessageLogContext& context, const QString& message);
+
+    static inline QStringList s_notes;
+    static inline QtMessageHandler s_handler = nullptr;
 
     const QString m_a = u"selftest-a"_s;
     const QString m_b = u"selftest-b"_s;
+    const QString m_c = u"selftest-c"_s;
     const QString m_secure = u"selftest-https"_s;
     QElapsedTimer m_clock;
     QFile m_log;
@@ -415,6 +561,7 @@ private:
     QList<QUrl> m_launched;              ///< Links the app handed to "the system".
     QSet<qint64> m_pageProcesses;        ///< Every process that ever served a page.
     std::unique_ptr<HubApp> m_hub;
+    Engine* m_engine = nullptr;          ///< The app's own.
 };
 
 void SelfTest::print(const QString& line)
@@ -448,21 +595,125 @@ std::optional<QString> SelfTest::hear(const QString& app, const QString& key, in
     return value;
 }
 
-std::optional<QString> SelfTest::ask(const QString& app, const QByteArray& command, const QString& key)
+std::optional<QString> SelfTest::ask(const QString& app, const QByteArray& command, const QString& key, int timeoutMs)
 {
     m_server.take(app, key);
     m_server.tell(app, command);
-    return hear(app, key);
+    return hear(app, key, timeoutMs);
+}
+
+QStringList SelfTest::missing(const QString& app, const QString& found)
+{
+    const QStringList cookies = found.section(u'|', 0, 0).split(u"; "_s);
+    QStringList words;
+    if (!cookies.contains(u"hub="_s + app)) { words.append(u"the lasting cookie"_s); }
+    if (!cookies.contains(u"visit="_s + app)) { words.append(u"the session cookie"_s); }
+    if (found.section(u'|', 1) != app) { words.append(u"localStorage"_s); }
+    return words;
+}
+
+/** Another app must be selected. */
+QString SelfTest::fallAsleep(const QString& app)
+{
+    m_hub->sleepService(app);
+    if (waitFor([&]() { return m_hub->services().state(app).status == ServiceStatus::Sleeping && !m_hub->services().view(app); })) { return {}; }
+    const ServiceState state = m_hub->services().state(app);
+    return u"the app did not fall asleep (status %1, kept awake by %2, popups %3)"_s.arg(static_cast<int>(state.status))
+        .arg(static_cast<int>(state.protection)).arg(m_hub->popupCount(app));
+}
+
+/** Waits for a page that is on its way, and says what is wrong with it. */
+QString SelfTest::comesBack(const QString& app)
+{
+    const std::optional<QString> found = hear(app, u"loaded"_s);
+    if (!found)
+    {
+        const ServiceState state = m_hub->services().state(app);
+        return u"no page (status %1, %2) %3"_s.arg(static_cast<int>(state.status))
+            .arg(m_hub->services().view(app) ? u"which was opened but says nothing"_s : u"which was not opened"_s, state.error);
+    }
+    const QStringList words = missing(app, *found);
+    return words.isEmpty() ? QString() : words.join(u" and "_s) + u" missing"_s;
+}
+
+/**
+ * Clicks into the page on screen, until the page counts it. Only a page that somebody has clicked may object to being left.
+ * With Windows there is no way to click into a window that is not on the screen. There, a check that needs a click shows no
+ * more than that the page goes on, or that something of ours counts as a click.
+ */
+bool SelfTest::click([[maybe_unused]] const QString& app)
+{
+    if constexpr (OnWindows) { return true; }
+    else
+    {
+        return waitFor([&]()
+        {
+            WebView* const view = m_hub->services().view(app);
+            QWidget* target = view ? view->widget() : nullptr;
+            // The engine draws in a child, and takes another one now and then.
+            while (target && target->focusProxy()) { target = target->focusProxy(); }
+            if (!target) { return false; }
+            const QPointF place(target->rect().center());
+            for (const auto& [type, held] : { std::pair(QEvent::MouseButtonPress, Qt::LeftButton), std::pair(QEvent::MouseButtonRelease, Qt::NoButton) })
+            {
+                QMouseEvent event(type, place, target->mapToGlobal(place), Qt::LeftButton, held, {});
+                QCoreApplication::sendEvent(target, &event);
+            }
+            return ask(app, "touched", u"touched"_s, StillMs) == "true true"_L1;
+        }, StillMs);
+    }
+}
+
+bool SelfTest::isAlerting(const QString& app) const
+{
+    const HubSnapshot shot = m_hub->snapshot();
+    const ServiceRow* const row = shot.find(app);
+    return row && row->badge == 1 && row->badgeIsAlerts;
+}
+
+/** For a page that stands still, or every check after this one would fail with it. */
+void SelfTest::replacePage(const QString& app)
+{
+    // Not by a reload: a page that objects to that would raise a box of its own.
+    m_hub->setServiceEnabled(app, false);
+    waitFor([&]() { return !m_hub->services().view(app); });
+    m_server.forget(app);
+    m_server.take(app, u"loaded"_s);
+    m_hub->setServiceEnabled(app, true);
+    m_hub->selectService(app);
+    hear(app, u"loaded"_s);
+}
+
+GuestState SelfTest::question(const QString& app, bool askUnload)
+{
+    const auto answer = std::make_shared<std::optional<GuestState>>();
+    if (WebView* view = m_hub->services().view(app))
+    {
+        view->queryGuestState(askUnload, 3000, [answer](const GuestState& state) { *answer = state; });
+        waitFor([&]() { return answer->has_value(); }, 5000);
+    }
+    return answer->value_or(GuestState {});
+}
+
+QList<qint64> SelfTest::processesOf(const QString& id, int timeoutMs)
+{
+    // WebView2 answers a moment after the question, and what it said last can be about the page before this one.
+    QList<qint64> processes;
+    waitFor([&]()
+    {
+        const WebView* view = m_hub->services().view(id);
+        processes = view ? view->processIds() : QList<qint64>();
+        return !processes.isEmpty() && std::all_of(processes.cbegin(), processes.cend(), [](qint64 pid) { return isRunning(pid); });
+    }, timeoutMs);
+    return processes;
 }
 
 void SelfTest::notePages()
 {
     for (const QString& id : m_hub->services().loadedIds())
     {
-        if (const WebView* view = m_hub->services().view(id))
-        {
-            for (const qint64 pid : view->processIds()) { m_pageProcesses.insert(pid); }
-        }
+        // Not for long: a page that was refused may have no process.
+        for (const qint64 pid : processesOf(id, AnswerMs)) { m_pageProcesses.insert(pid); }
     }
 }
 
@@ -474,13 +725,23 @@ bool SelfTest::processesGone(const QSet<qint64>& processes)
     });
 }
 
+/** What the program notes about sign-ins, kept in case the check fails. Everything else goes where it always goes. */
+void SelfTest::keepNote(QtMsgType type, const QMessageLogContext& context, const QString& message)
+{
+    if (qstrcmp(context.category, "hub.signins") == 0) { s_notes.append(message); }
+    else { s_handler(type, context, message); }
+}
+
 void SelfTest::check(const QString& name, Check step)
 {
+    s_notes.clear();
     const qint64 start = m_clock.elapsed();
     const QString problem = (this->*step)();
     if (!problem.isEmpty()) { ++m_failures; }
     const QString seconds = QString::number(static_cast<double>(m_clock.elapsed() - start) / 1000.0, 'f', 1);
     print(problem.isEmpty() ? u"PASS  %1 (%2 s)"_s.arg(name, seconds) : u"FAIL  %1 (%2 s): %3"_s.arg(name, seconds, problem));
+    if (problem.isEmpty()) { return; }
+    for (const QString& note : std::as_const(s_notes)) { print(u"      "_s + note); }
 }
 
 // ------------------------------------------------------------------------------------------------------------ checks
@@ -514,7 +775,7 @@ QString SelfTest::startApp()
                 service.enabled = false;
                 service.keepAlive = false;
             }
-            for (const QString& id : { m_a, m_b, m_secure })
+            for (const QString& id : { m_a, m_b, m_c, m_secure })
             {
                 Service service;
                 service.id = id;
@@ -542,6 +803,7 @@ QString SelfTest::startApp()
     options.downloadFolder = m_folder->filePath(u"downloads"_s);
     options.desktopIntegration = false;
     options.launch = [this](const QUrl& url) { m_launched.append(url); return true; };
+    m_engine = engine.get();
     m_hub = std::make_unique<HubApp>(std::move(options), std::move(engine));
     m_hub->start();
     if (!hear(m_a, u"loaded"_s, 2 * StepMs)) { return u"the page never reported. "_s + m_hub->services().state(m_a).error; }
@@ -552,46 +814,41 @@ QString SelfTest::startApp()
 QString SelfTest::isolatesSessions()
 {
     const QString signedIn = ask(m_a, "signIn", u"signedIn"_s).value_or(QString());
-    if (signedIn != "hub=%1|%1"_L1.arg(m_a)) { return u"the first app could not store its session: \"%1\""_s.arg(signedIn); }
+    if (!missing(m_a, signedIn).isEmpty()) { return u"the first app could not store its session: \"%1\""_s.arg(signedIn); }
     m_hub->selectService(m_b);
     const std::optional<QString> first = hear(m_b, u"loaded"_s);
     if (!first) { return u"the second app did not load"_s; }
     notePages();
     if (*first != "|"_L1) { return u"the second app sees a session of the first: \"%1\""_s.arg(*first); }
-    if (ask(m_b, "signIn", u"signedIn"_s) != "hub=%1|%1"_L1.arg(m_b)) { return u"the second app could not store its session"_s; }
+    if (!missing(m_b, ask(m_b, "signIn", u"signedIn"_s).value_or(QString())).isEmpty()) { return u"the second app could not store its session"_s; }
     const QString after = ask(m_a, "session", u"session"_s).value_or(QString());
-    return after == "hub=%1|%1"_L1.arg(m_a) ? QString() : u"the first app's session changed to \"%1\""_s.arg(after);
+    return after == signedIn ? QString() : u"the first app's session changed to \"%1\""_s.arg(after);
 }
 
 QString SelfTest::asksThePage()
 {
     // The second app is selected, so the first is in the background, as it is when the memory saver asks.
-    WebView* view = m_hub->services().view(m_a);
-    if (!view) { return u"the app is not loaded"_s; }
-    const auto question = [&]()
-    {
-        const auto answer = std::make_shared<std::optional<GuestState>>();
-        view->queryGuestState(true, 3000, [answer](const GuestState& state) { *answer = state; });
-        waitFor([&]() { return answer->has_value(); }, 5000);
-        return answer->value_or(GuestState {});
-    };
-
-    const GuestState clean = question();
+    if (!m_hub->services().view(m_a)) { return u"the app is not loaded"_s; }
+    const GuestState clean = question(m_a);
     if (!clean.answered) { return u"no answer from the page"_s; }
     if (clean.draft || clean.vetoesUnload || clean.captures != 0) { return u"an untouched page claims unsaved work"_s; }
 
     if (ask(m_a, "draft", u"draft"_s) != "true"_L1) { return u"the page could not type into its editor"_s; }
-    const GuestState typed = question();
+    const GuestState typed = question(m_a);
     if (!typed.draft || typed.vetoesUnload) { return u"an unsent message was not noticed"_s; }
 
     if (!ask(m_a, "veto", u"veto"_s)) { return u"the page stopped answering"_s; }
-    const GuestState vetoed = question();
+    const GuestState vetoed = question(m_a);
     if (vetoed.draft) { return u"an emptied editor still counts as an unsent message"_s; }
     if (!vetoed.vetoesUnload) { return u"the page's \"unsaved changes\" veto was not noticed"_s; }
     // The rest of the app has to respect that as well.
     m_hub->sleepService(m_a);
     const bool refused = waitFor([&]() { return m_hub->services().state(m_a).protection == Protection::UnloadVeto; }, 5000);
-    return refused && m_hub->services().view(m_a) ? QString() : u"\"Sleep now\" ignored the page's veto"_s;
+    if (!refused || !m_hub->services().view(m_a)) { return u"\"Sleep now\" ignored the page's veto"_s; }
+    // Nobody has clicked in there and nobody sees it, so its veto may not hold it when the app sends it away.
+    m_server.take(m_a, u"loaded"_s);
+    m_hub->services().view(m_a)->reload(false);
+    return hear(m_a, u"loaded"_s) ? QString() : u"the page stood still after its veto"_s;
 }
 
 QString SelfTest::opensPopup()
@@ -603,6 +860,7 @@ QString SelfTest::opensPopup()
     if (opened != "opened"_L1) { return u"window.open() returned no window"_s; }
     const std::optional<QString> message = hear(m_a, u"message"_s);
     if (!message) { return u"the pop-out could not reach the page that opened it"_s; }
+    // The other cookie is none of a page's business.
     if (*message != "pop-out hub=%1"_L1.arg(m_a)) { return u"the pop-out has another session: \"%1\""_s.arg(*message); }
     if (m_hub->popupCount(m_a) != 1) { return u"%1 pop-outs are open instead of 1"_s.arg(m_hub->popupCount(m_a)); }
     // Nothing in the app names this permission, so it has to be refused without a question.
@@ -620,13 +878,45 @@ QString SelfTest::countsNotification()
     // In the background its rail badge has to show the alert.
     m_hub->selectService(m_b);
     m_server.tell(m_a, "notify");
-    const bool counted = waitFor([&]()
+    if (!waitFor([&]() { return isAlerting(m_a); })) { return u"the notification never reached the app"_s; }
+    if (ask(m_a, "unnotify", u"unnotify"_s) != "closed"_L1 || ask(m_a, "ping", u"ping"_s) != "pong"_L1)
     {
-        const HubSnapshot shot = m_hub->snapshot();
-        const ServiceRow* row = shot.find(m_a);
-        return row && row->badge == 1 && row->badgeIsAlerts;
-    });
-    return counted ? QString() : u"the notification never reached the app"_s;
+        return u"the page stopped answering after it had closed its notification"_s;
+    }
+    return {};
+}
+
+QString SelfTest::survivesFrames()
+{
+    // An app that is reloaded or left ends every frame in it, and Edge tells of each.
+    for (int round = 1; round <= 3; ++round)
+    {
+        const QString frames = ask(m_a, "frames", u"frames"_s).value_or(u"no answer"_s);
+        if (frames != "2"_L1) { return u"round %1: the page should have two frames left and says \"%2\""_s.arg(round).arg(frames); }
+        if (!question(m_a).answered) { return u"round %1: no answer from the page with its frames"_s.arg(round); }
+        m_server.take(m_a, u"loaded"_s);
+        if (WebView* const view = m_hub->services().view(m_a)) { view->reload(false); }
+        if (!hear(m_a, u"loaded"_s)) { return u"round %1: the page did not reload"_s.arg(round); }
+    }
+    return {};
+}
+
+QString SelfTest::erasesData()
+{
+    const auto erase = [&](const QString& app) -> QString
+    {
+        const auto outcome = std::make_shared<std::optional<bool>>();
+        m_engine->deleteProfileData(app, [outcome](bool ok) { *outcome = ok; });
+        if (!waitFor([&]() { return outcome->has_value(); }, 2 * StepMs)) { return u"nobody said that it was done"_s; }
+        return **outcome ? QString() : u"it did not work"_s;
+    };
+    // An app that comes with the program stays, and its profile is emptied. Any other one is deleted, which Edge tells of
+    // with an event of the profile itself. The third app is hidden by now, so none of its pages is open.
+    if (const QString problem = erase(builtInServices().constFirst().id); !problem.isEmpty()) { return u"signing out: "_s + problem; }
+    m_hub->removeService(m_c, false);
+    if (!waitFor([&]() { return !m_hub->snapshot().find(m_c); })) { return u"the app was not removed"_s; }
+    if (const QString problem = erase(m_c); !problem.isEmpty()) { return u"removing: "_s + problem; }
+    return ask(m_a, "ping", u"ping"_s) == "pong"_L1 ? QString() : u"the other app stopped answering"_s;
 }
 
 QString SelfTest::measuresMemory()
@@ -655,7 +945,7 @@ QString SelfTest::interceptsLinks()
     const auto refused = [&](int count) { return waitFor([&]() { return m_hub->refusedCount(m_a) == count; }); };
     // Nobody clicks here, so nothing may open by itself.
     m_server.tell(m_a, "mail");
-    if (!refused(1)) { return u"a mailto: link that nobody clicked was not refused"_s; }
+    if (!refused(1)) { return u"a mailto: link that nobody clicked was not refused (refused: %1, opened: %2)"_s.arg(m_hub->refusedCount(m_a)).arg(m_launched.size()); }
     m_server.tell(m_a, "elsewhere");
     if (!refused(2)) { return u"a window for another site that nobody clicked for was not refused"_s; }
     if (m_hub->popupCount(m_a) != 0) { return u"a link to another site opened a window of the app"_s; }
@@ -671,48 +961,154 @@ QString SelfTest::interceptsLinks()
 
 QString SelfTest::savesDownload()
 {
+    // The server proposes "../../self-test.txt". Chromium makes "self-test.txt" of it on Linux and "_.._self-test.txt" on Windows.
     const QDir folder(m_folder->filePath(u"downloads"_s));
-    const auto saved = [&](const QString& name)
+    const auto found = [&]() { return folder.entryList({ u"*self-test*.txt"_s }, QDir::Files | QDir::Hidden, QDir::Name); };
+    const auto saved = [&](qsizetype count)
     {
         return waitFor([&]()
         {
-            QFile file(folder.filePath(name));
-            return file.open(QIODevice::ReadOnly) && file.readAll() == DownloadBytes;
+            const QStringList names = found();
+            return names.size() == count && std::ranges::all_of(names, [&](const QString& name)
+            {
+                QFile file(folder.filePath(name));
+                return file.open(QIODevice::ReadOnly) && file.readAll() == DownloadBytes;
+            });
         });
     };
     m_server.tell(m_a, "download");
-    if (!saved(u"self-test.txt"_s)) { return u"the file did not arrive. Found: "_s + folder.entryList(QDir::Files).join(u", "_s); }
+    if (!saved(1)) { return u"the file did not arrive. Found: "_s + found().join(u", "_s); }
+    const QString first = found().constFirst();
     // The second one must not replace the first.
     m_server.tell(m_a, "download");
-    if (!saved(u"self-test (1).txt"_s)) { return u"a second download did not get a name of its own. Found: "_s + folder.entryList(QDir::Files).join(u", "_s); }
+    if (!saved(2)) { return u"a second download did not get a name of its own. Found: "_s + found().join(u", "_s); }
+    if (!found().contains(QString(first).replace(u".txt"_s, u" (1).txt"_s))) { return u"the second download has an odd name: "_s + found().join(u", "_s); }
     return QFile::exists(m_folder->filePath(u"self-test.txt"_s)) ? u"the file name escaped from the folder"_s : QString();
 }
 
 QString SelfTest::sleepsAndWakes()
 {
-    // A fresh page: the old one holds a veto from the check above.
+    // A fresh page, signed in from the start.
     m_hub->selectService(m_a);
     m_server.take(m_a, u"loaded"_s);
     m_hub->reload(true);
     if (!hear(m_a, u"loaded"_s)) { return u"the page did not reload"_s; }
     notePages();
+    const QList<qint64> before = processesOf(m_a);
     m_hub->selectService(m_b);
-    const WebView* view = m_hub->services().view(m_a);
-    const QList<qint64> before = view ? view->processIds() : QList<qint64>();
     if (before.isEmpty() || !isRunning(before.first())) { return u"the page's process cannot be seen"_s; }
 
-    m_hub->sleepService(m_a);
-    if (!waitFor([&]() { return m_hub->services().state(m_a).status == ServiceStatus::Sleeping && !m_hub->services().view(m_a); })) { return u"the app did not fall asleep"_s; }
+    // An app with a download stays awake, and Windows looks at a new file before it lets the download end.
+    if (const qint64 since = m_clock.elapsed(); !waitFor([&]() { return !m_hub->isDownloading(m_a); })) { return u"a download that is complete still counts as running"_s; }
+    else if (const qint64 took = m_clock.elapsed() - since; took > 500) { print(u"      the download from before ended %1 s after its file was complete"_s.arg(took / 1000.0, 0, 'f', 1)); }
+
+    if (const QString problem = fallAsleep(m_a); !problem.isEmpty()) { return problem; }
     if (!processesGone(QSet<qint64>(before.cbegin(), before.cend()))) { return u"its process is still running"_s; }
 
     m_server.forget(m_a);
     m_hub->selectService(m_a);
-    const std::optional<QString> session = hear(m_a, u"loaded"_s);
-    if (!session) { return u"the app did not wake up"_s; }
+    const QString problem = comesBack(m_a);
     notePages();
-    if (*session != "hub=%1|%1"_L1.arg(m_a)) { return u"the sign-in was lost: \"%1\""_s.arg(*session); }
+    if (!problem.isEmpty()) { return u"it woke up with "_s + problem; }
     const QString allowed = ask(m_a, "allowed", u"allowed"_s).value_or(u"no answer"_s);
     return allowed == "granted"_L1 ? QString() : u"its permission to notify was lost: \"%1\""_s.arg(allowed);
+}
+
+QString SelfTest::wakesAtOnce()
+{
+    // The old page's profile is still closing its files when the new page wants them.
+    QStringList problems;
+    QMap<QString, int> lost;
+    for (int round = 1; round <= Wakings; ++round)
+    {
+        // Anew each time, so that a round tells of itself and not of the one before.
+        const std::optional<QString> signedIn = ask(m_a, "signIn", u"signedIn"_s);
+        if (!signedIn || !missing(m_a, *signedIn).isEmpty()) { return u"round %1: the app could not sign in"_s.arg(round); }
+        m_hub->selectService(m_b);
+        if (const QString problem = fallAsleep(m_a); !problem.isEmpty()) { return u"round %1: %2"_s.arg(round).arg(problem); }
+        m_server.forget(m_a);
+        m_server.take(m_a, u"loaded"_s);
+        m_hub->selectService(m_a);
+        const QString problem = comesBack(m_a);
+        if (!problem.isEmpty()) { ++lost[problem]; }
+        if (!m_hub->services().view(m_a)) { return u"round %1: the app did not wake up"_s.arg(round); }
+    }
+    notePages();
+    int failed = 0;
+    for (auto one = lost.cbegin(); one != lost.cend(); ++one)
+    {
+        failed += one.value();
+        problems.append(u"%1 times %2"_s.arg(one.value()).arg(one.key()));
+    }
+    if (failed > 0) { return u"%1 of %2 times it was not signed in: "_s.arg(failed).arg(Wakings) + problems.join(u"; "_s); }
+    return judgeNotes();
+}
+
+/** The app may be signed in by luck. Whether the program waits for the old page's cookie file, only its notes tell. */
+QString SelfTest::judgeNotes()
+{
+    static const QRegularExpression look(u"cookie file (\\w+) after (\\d+) ms, try (\\d+)"_s);
+    int openings = 0;
+    int again = 0;
+    int longest = 0;
+    for (const QString& note : std::as_const(s_notes))
+    {
+        const QRegularExpressionMatch found = look.match(note);
+        if (!found.hasMatch()) { continue; }
+        const bool isNew = note.contains(m_c); // The third app has never been open before.
+        if (found.captured(1) == "missing"_L1 && !isNew) { return u"the program does not find the app's cookie file"_s; }
+        ++(found.captured(3) == "1"_L1 ? openings : again);
+        longest = std::max(longest, found.captured(2).toInt());
+    }
+    if (openings > 0) { print(u"      opened %1 times, after %2 ms at most for the cookie file, and %3 times once more"_s.arg(openings).arg(longest).arg(again)); }
+    return {};
+}
+
+QString SelfTest::wakesTwo()
+{
+    m_hub->selectService(m_c);
+    if (!hear(m_c, u"loaded"_s)) { return u"the third app did not load"_s; }
+    QStringList problems;
+    for (int round = 1; round <= DoubleWakings; ++round)
+    {
+        for (const QString& app : { m_a, m_b })
+        {
+            if (!missing(app, ask(app, "signIn", u"signedIn"_s).value_or(QString())).isEmpty()) { return u"round %1: an app could not sign in"_s.arg(round); }
+        }
+        m_hub->selectService(m_c);
+        for (const QString& app : { m_a, m_b }) { m_hub->sleepService(app); }
+        for (const QString& app : { m_a, m_b })
+        {
+            if (const QString problem = fallAsleep(app); !problem.isEmpty()) { return u"round %1: %2"_s.arg(round).arg(problem); }
+            m_server.forget(app);
+            m_server.take(app, u"loaded"_s);
+        }
+        m_hub->selectService(m_b);
+        m_hub->selectService(m_a);
+        for (const QString& app : { m_a, m_b })
+        {
+            if (const QString problem = comesBack(app); !problem.isEmpty()) { problems.append(u"round %1, %2: %3"_s.arg(round).arg(app, problem)); }
+        }
+    }
+    notePages();
+    m_hub->setServiceEnabled(m_c, false);
+    return problems.isEmpty() ? judgeNotes() : problems.join(u"; "_s);
+}
+
+QString SelfTest::rebuildsPage()
+{
+    // A page that hangs gets no further by loading again, so "Reload" closes it and opens another in the same breath.
+    m_hub->selectService(m_a);
+    if (!missing(m_a, ask(m_a, "signIn", u"signedIn"_s).value_or(QString())).isEmpty()) { return u"the app could not sign in"_s; }
+    const QPointer<WebView> old = m_hub->services().view(m_a);
+    if (!ask(m_a, "hang", u"hang"_s)) { return u"the page stopped answering"_s; }
+    m_server.forget(m_a);
+    m_server.take(m_a, u"loaded"_s);
+    m_hub->reload(false);
+    const QString problem = comesBack(m_a);
+    notePages();
+    if (!problem.isEmpty()) { return problem; }
+    return old ? u"the page that hangs is still there"_s : QString();
 }
 
 QString SelfTest::survivesCycles()
@@ -727,13 +1123,57 @@ QString SelfTest::survivesCycles()
         m_hub->setServiceEnabled(m_b, true);
         m_hub->selectService(m_b);
         if (!hear(m_b, u"loaded"_s)) { return u"cycle %1: the page did not load"_s.arg(cycle); }
-        for (const qint64 pid : m_hub->services().view(m_b)->processIds()) { closed.insert(pid); }
+        for (const qint64 pid : processesOf(m_b)) { closed.insert(pid); }
         notePages();
         m_hub->selectService(m_a);
     }
     m_hub->setServiceEnabled(m_b, false);
     if (closed.isEmpty()) { return u"the pages had no processes"_s; }
     return processesGone(closed) ? QString() : u"page processes are still running after their pages were closed"_s;
+}
+
+QString SelfTest::survivesCrash()
+{
+    // The pages go in the middle of what they have open: frames, a notification and a question.
+    m_server.take(m_b, u"loaded"_s);
+    m_hub->setServiceEnabled(m_b, true);
+    m_hub->selectService(m_b);
+    if (!hear(m_b, u"loaded"_s)) { return u"the second app did not load"_s; }
+    m_server.tell(m_a, "notify");
+    if (!waitFor([&]() { return isAlerting(m_a); })) { return u"the notification never reached the app"_s; }
+    QSet<qint64> pages;
+    for (const QString& app : { m_a, m_b })
+    {
+        for (const qint64 pid : processesOf(app)) { pages.insert(pid); }
+        if (WebView* const view = m_hub->services().view(app)) { view->queryGuestState(true, AnswerMs, [](const GuestState&) {}); }
+    }
+    if (pages.isEmpty()) { return u"the pages had no processes"_s; }
+    // The app on screen is back with a new page a moment later, which must neither hide the end of the old one nor go unheard.
+    const QPointer<WebView> behind = m_hub->services().view(m_a);
+    const QPointer<WebView> shown = m_hub->services().view(m_b);
+    for (const QString& app : { m_a, m_b })
+    {
+        m_server.forget(app);
+        m_server.take(app, u"loaded"_s);
+    }
+    for (const qint64 pid : std::as_const(pages)) { endBrowserOf(pid); }
+    if (!processesGone(pages)) { return u"the pages could not be ended"_s; }
+    if (!waitFor([&]() { return !behind && !shown; })) { return u"the program did not notice"_s; }
+
+    // The one on screen comes back by itself, the other one when somebody wants it. Whether they are signed in depends on
+    // what the browser had written down by then.
+    for (const QString& app : { m_b, m_a })
+    {
+        m_hub->selectService(app);
+        if (app == m_a && !m_hub->services().view(app)) { m_hub->reload(false); }
+        if (!hear(app, u"loaded"_s) || ask(app, "ping", u"ping"_s) != "pong"_L1)
+        {
+            return u"the app %1 did not come back: "_s.arg(app == m_b ? u"on screen"_s : u"in the background"_s) + m_hub->services().state(app).error;
+        }
+    }
+    notePages();
+    m_hub->setServiceEnabled(m_b, false);
+    return {};
 }
 
 QString SelfTest::refusesCertificate()
@@ -752,6 +1192,134 @@ QString SelfTest::refusesCertificate()
     notePages();
     m_hub->selectService(m_a);
     m_hub->setServiceEnabled(m_secure, false);
+    return {};
+}
+
+QString SelfTest::countsNoClick()
+{
+    // A page that counts as clicked may open windows, write to the clipboard and hold back whoever wants to leave it.
+    m_hub->selectService(m_b);
+    m_server.take(m_a, u"loaded"_s);
+    m_hub->reloadService(m_a);
+    if (!hear(m_a, u"loaded"_s)) { return u"the page did not reload"_s; }
+    const QString before = ask(m_a, "touched", u"touched"_s).value_or(u"no answer"_s);
+    if (before != "false false"_L1) { return u"the page and its frame count as clicked before anybody asked them anything: "_s + before; }
+    for (const bool askUnload : { true, false, true })
+    {
+        if (!question(m_a, askUnload).answered) { return u"no answer from the page"_s; }
+    }
+    const QString asked = ask(m_a, "touched", u"touched"_s).value_or(u"no answer"_s);
+    if (asked != "false false"_L1) { return u"being asked for drafts counted as a click in the page or its frame: "_s + asked; }
+    // On screen the program asks for more, such as what the page has drawn.
+    m_hub->selectService(m_a);
+    waitFor([]() { return false; }, 500);
+    const QString shown = ask(m_a, "touched", u"touched"_s).value_or(u"no answer"_s);
+    return shown == "false false"_L1 ? QString() : u"being shown counted as a click in the page or its frame: "_s + shown;
+}
+
+QString SelfTest::asksOnScreen()
+{
+    struct Seen
+    {
+        QString text;
+        bool canType = false;
+    };
+    QList<Seen> boxes;
+    // By a timer: with Qt WebEngine an open box has an event loop of its own, and nothing below goes on before it is answered.
+    QTimer person;
+    QObject::connect(&person, &QTimer::timeout, &person, [&boxes]()
+    {
+        for (QWidget* const window : QApplication::topLevelWidgets())
+        {
+            Box* const box = qobject_cast<Box*>(window);
+            if (!box || !box->isVisible()) { continue; }
+            QLineEdit* const field = box->findChild<QLineEdit*>();
+            boxes.append({ box->text(), field != nullptr });
+            if (field) { field->setText(u"typed"_s); }
+            box->buttons().constLast()->click();
+            return;
+        }
+    });
+    person.start(50);
+    m_hub->selectService(m_a);
+
+    // The app itself may ask for something to be typed, and gets it.
+    m_server.take(m_a, u"answer"_s);
+    const std::optional<QString> own = ask(m_a, "prompt", u"answer"_s, StillMs);
+    if (!own) { replacePage(m_a); }
+    if (boxes.size() != 1 || !boxes.constFirst().canType) { return u"prompt() brought up no box to type in, and got \"%1\""_s.arg(own.value_or(u"no answer"_s)); }
+    if (own != "typed"_L1) { return u"what was typed into the box reached the page as \"%1\""_s.arg(own.value_or(u"no answer"_s)); }
+
+    // A frame of another site may not: its question would look like the app's.
+    boxes.clear();
+    m_server.take(m_a, u"stranger"_s);
+    const std::optional<QString> foreign = ask(m_a, "stranger", u"stranger"_s);
+    if (!foreign)
+    {
+        replacePage(m_a);
+        return u"nothing came of the prompt() of another site's frame"_s;
+    }
+    if (boxes.isEmpty()) { print(u"      the engine itself refuses the boxes of another site's frame"_s); }
+    for (const Seen& box : std::as_const(boxes))
+    {
+        if (box.canType) { return u"a frame of another site can ask for something to be typed: "_s + box.text; }
+        if (!box.text.contains("localhost"_L1)) { return u"the box does not name the site of the frame that asks: "_s + box.text; }
+    }
+    return foreign == "null"_L1 ? QString() : u"the frame of another site got \"%1\""_s.arg(*foreign);
+}
+
+QString SelfTest::neverWaitsForBoxes()
+{
+    m_hub->selectService(m_b);
+    struct Box
+    {
+        const char* command;
+        QLatin1StringView answer;
+    };
+    // The answers of a box that somebody closes without a word.
+    for (const Box& box : { Box { "alert", "nothing"_L1 }, Box { "confirm", "false"_L1 }, Box { "prompt", "null"_L1 } })
+    {
+        const std::optional<QString> answer = ask(m_a, box.command, u"answer"_s, StillMs);
+        if (!answer)
+        {
+            replacePage(m_a);
+            return u"the page stands still after %1()"_s.arg(QLatin1StringView(box.command));
+        }
+        if (*answer != box.answer) { return u"%1() was answered with \"%2\""_s.arg(QLatin1StringView(box.command), *answer); }
+    }
+    return {};
+}
+
+QString SelfTest::leavesUnseen()
+{
+    const auto objects = [&]() -> QString
+    {
+        m_hub->selectService(m_a);
+        if (!click(m_a)) { return u"the click did not reach the page"_s; }
+        if (!ask(m_a, "veto", u"veto"_s)) { return u"the page stopped answering"_s; }
+        m_hub->selectService(m_b);
+        return question(m_a).vetoesUnload ? QString() : u"the page does not object to being left"_s;
+    };
+    // By itself it may go or stay, but it has to go on. Asked while it goes, it would take the question along: hence the order.
+    constexpr int GoesMs = 1500;
+    if (const QString problem = objects(); !problem.isEmpty()) { return problem; }
+    m_server.take(m_a, u"loaded"_s);
+    m_server.tell(m_a, "leave");
+    if (!hear(m_a, u"loaded"_s, GoesMs) && !ask(m_a, "ping", u"ping"_s, StillMs) && !hear(m_a, u"loaded"_s, 0))
+    {
+        replacePage(m_a);
+        return u"the page stands still when it wants to leave"_s;
+    }
+    // The page itself, not the app: before that, the program may ask the user, and nobody is here to answer.
+    if (const QString problem = objects(); !problem.isEmpty()) { return problem; }
+    m_server.take(m_a, u"loaded"_s);
+    if (WebView* const view = m_hub->services().view(m_a)) { view->reload(false); }
+    if (!hear(m_a, u"loaded"_s, StillMs))
+    {
+        replacePage(m_a);
+        return u"the page stands still when it is reloaded"_s;
+    }
+    if constexpr (OnWindows) { print(u"      nobody clicked, so Edge never asked \"Leave this page?\"; only the desktop test tries that"_s); }
     return {};
 }
 
@@ -779,6 +1347,8 @@ int SelfTest::run()
     if (!m_log.open(QIODevice::WriteOnly | QIODevice::Truncate)) { print(u"      the log file could not be created"_s); }
     print(u"Comms Hub "_s + QStringLiteral(COMMSHUB_VERSION) + u" self-test, log: "_s + QDir::toNativeSeparators(m_log.fileName()));
 
+    QLoggingCategory::setFilterRules(u"hub.signins.debug=true"_s);
+    s_handler = qInstallMessageHandler(&SelfTest::keepNote);
     WindowHider hider;
     qApp->installEventFilter(&hider);
     check(u"pictures of every offered kind can be read"_s, &SelfTest::readsPictures);
@@ -788,13 +1358,23 @@ int SelfTest::run()
     {
         check(u"two apps at one address have separate sessions"_s, &SelfTest::isolatesSessions);
         check(u"drafts and unsaved changes are noticed"_s, &SelfTest::asksThePage);
+        check(u"frames come and go with their pages"_s, &SelfTest::survivesFrames);
         check(u"a pop-out opens, is refused a permission by default, and closes"_s, &SelfTest::opensPopup);
         check(u"notifications of the app's own site arrive"_s, &SelfTest::countsNotification);
         check(u"the memory of each app is measured"_s, &SelfTest::measuresMemory);
         check(u"links leave the app, and only when somebody wants them to"_s, &SelfTest::interceptsLinks);
         check(u"downloads are saved under safe, unused names"_s, &SelfTest::savesDownload);
         check(u"an app sleeps, frees its process and wakes signed in"_s, &SelfTest::sleepsAndWakes);
+        check(u"an app that wakes at once is signed in, ten times over"_s, &SelfTest::wakesAtOnce);
+        check(u"two apps that wake together are signed in, five times over"_s, &SelfTest::wakesTwo);
+        check(u"a reload that gives the app a new page keeps its sign-in"_s, &SelfTest::rebuildsPage);
+        check(u"what the program asks a page never counts as a click"_s, &SelfTest::countsNoClick);
+        check(u"a page on screen can ask, and another site's frame in it cannot ask for a password"_s, &SelfTest::asksOnScreen);
+        check(u"a page that nobody sees never waits for a box"_s, &SelfTest::neverWaitsForBoxes);
+        check(u"a page that nobody sees goes on, though it objects to being left"_s, &SelfTest::leavesUnseen);
+        check(u"what an app has stored is deleted, for one that stays and for one that goes"_s, &SelfTest::erasesData);
         check(u"ten pages come and go without leaving a process"_s, &SelfTest::survivesCycles);
+        check(u"apps come back after their processes were ended by force"_s, &SelfTest::survivesCrash);
         // Windows itself checks certificates there, so no package can lack a part of that.
         if constexpr (!OnWindows) { check(u"a page with an untrusted certificate is refused"_s, &SelfTest::refusesCertificate); }
         check(u"the app closes cleanly with a pop-out open"_s, &SelfTest::closesCleanly);

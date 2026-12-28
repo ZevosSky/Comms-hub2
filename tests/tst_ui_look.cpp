@@ -23,10 +23,13 @@
 #include <QStyleHints>
 #include <QTimer>
 
+#include <atomic>
 #include <cmath>
 
 #ifdef __SANITIZE_ADDRESS__
-extern "C" std::size_t __sanitizer_get_current_allocated_bytes(); // Its header does not come with every compiler.
+// Their header does not come with every compiler.
+extern "C" std::size_t __sanitizer_get_current_allocated_bytes();
+extern "C" int __sanitizer_install_malloc_and_free_hooks(void (*made)(const volatile void*, std::size_t), void (*freed)(const volatile void*));
 #endif
 
 using namespace driver;
@@ -75,6 +78,7 @@ struct Count
 {
     qsizetype objects = 0;
     qsizetype widgets = 0;
+    qint64 blocks = 0;
     qint64 bytes = 0;
 };
 
@@ -88,17 +92,15 @@ qint64 allocated()
 #endif
 }
 
-double luminance(const QColor& colour)
-{
-    const auto part = [](double value) { return value <= 0.03928 ? value / 12.92 : std::pow((value + 0.055) / 1.055, 2.4); };
-    return 0.2126 * part(colour.redF()) + 0.7152 * part(colour.greenF()) + 0.0722 * part(colour.blueF());
-}
+std::atomic<qint64> s_blocks = 0;                          ///< More than when they were first counted. Other threads take some, too.
 
-double contrast(const QColor& a, const QColor& b)
+void countBlocks()
 {
-    const double one = luminance(a) + 0.05;
-    const double two = luminance(b) + 0.05;
-    return std::max(one, two) / std::min(one, two);
+#ifdef __SANITIZE_ADDRESS__
+    static const int s_counting = __sanitizer_install_malloc_and_free_hooks([](const volatile void*, std::size_t) { ++s_blocks; },
+                                                                            [](const volatile void* block) { if (block) { --s_blocks; } });
+    QVERIFY(s_counting > 0);
+#endif
 }
 
 } // namespace
@@ -432,10 +434,13 @@ private slots:
                 now.widgets = QApplication::allWidgets().size();
                 for (const QWidget* top : QApplication::topLevelWidgets()) { now.objects += top->findChildren<QObject*>().size(); }
                 now.objects += qApp->findChildren<QObject*>().size();
+                now.blocks = s_blocks;
                 now.bytes = allocated();
                 return now;
             };
-            for (int turn = 0; turn < 12; ++turn) { change(turn); }
+            // What is kept once and for all, such as glyphs and lists that found their size, comes with the first ones.
+            for (int turn = 0; turn < 100; ++turn) { change(turn); }
+            countBlocks();
             const Count before = count();
             for (int turn = 0; turn < 200; ++turn) { change(turn); }
             const Count after = count();
@@ -443,8 +448,12 @@ private slots:
             QCOMPARE(after.widgets, before.widgets);
             QVERIFY(lists >= 90);
             QCOMPARE(Probe::alive, 0);
-            qInfo("200 switches: %lld bytes more", qlonglong(after.bytes - before.bytes));
-            QVERIFY2(after.bytes - before.bytes < 64 * 1024, qPrintable(QString::number(after.bytes - before.bytes)));
+            const qint64 blocks = after.blocks - before.blocks;
+            const qint64 bytes = after.bytes - before.bytes;
+            qInfo("200 switches: %lld blocks and %lld bytes more", qlonglong(blocks), qlonglong(bytes));
+            // Whatever is lost at each switch makes 200 blocks at least. Qt's tables take a few larger ones as they please.
+            QVERIFY2(blocks < 100, qPrintable(QString::number(blocks)));
+            QVERIFY2(bytes < 96 * 1024, qPrintable(QString::number(bytes)));
 
             // The pages noticed nothing but new sizes.
             QCOMPARE(page.moved + docked.moved, moved);
@@ -807,8 +816,9 @@ private slots:
             QImage image((QSizeF(shell.window->size()) * scale).toSize(), QImage::Format_RGB32);
             image.setDevicePixelRatio(scale);
             shell.window->QWidget::render(&image);
-            const int middle = int(sheet.center().x() * scale);
-            const int half = int(sheet.center().y() * scale);
+            // Not in the middle: there the sheet has words.
+            const int middle = int((sheet.x() + sheet.width() / 4) * scale);
+            const int half = int((sheet.y() + sheet.height() / 4) * scale);
             int bottom = half;
             while (bottom + 1 < image.height() && image.pixel(middle, bottom + 1) == image.pixel(middle, half)) { ++bottom; }
             int left = middle;
@@ -953,7 +963,7 @@ private slots:
             window->showPlaceholder({ .title = QStringLiteral("Waking Gmail"), .body = QStringLiteral("mail.google.com"), .busy = true, .service = gmail });
             save(window, "15-waking");
             window->editService(QString());
-            save(window->findChild<ServiceDialog*>(), "05-add-app");
+            save(window->findChild<ServiceDialog*>(), "05-add-app"); // Its other states are in tst_ui_picker.cpp.
             window->findChild<ServiceDialog*>()->reject();
             settle();
             window->editService(QStringLiteral("gmail"));

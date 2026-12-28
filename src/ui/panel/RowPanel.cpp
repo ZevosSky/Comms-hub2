@@ -6,11 +6,13 @@
 
 #include "ui/controls/Button.h"
 #include "ui/controls/TabStops.h"
+#include "ui/controls/TextBlock.h"
 #include "ui/panel/PanelRows.h"
 
 #include <QApplication>
 #include <QPainter>
 #include <QResizeEvent>
+#include <QWheelEvent>
 
 #include <algorithm>
 #include <limits>
@@ -30,8 +32,36 @@ constexpr int RestMs = 500;
 constexpr int NewMs = 160;                                  // What was not there before fades in.
 constexpr int FocusMargin = 16;                             // Of the list that stays in sight around a row with the focus.
 constexpr int Travel = 60;                                  // An app that goes farther lies above the others meanwhile.
+constexpr int SectionTop = 6;                               // Above a section that begins at the panel's upper edge.
+constexpr int GearFoot = 6;                                 // The rail's gear stands so far above the lower edge.
 
 bool offers(const PanelRow* row, Verb verb) { return row && row->command() && row->item().command.action.verb == verb; }
+
+/** Gives the keyboard to the first control of a row that takes it. */
+bool focusIn(const QWidget* row)
+{
+    for (QWidget* stop : stopsOf(row)) { if (stop->isEnabled() && stop->isVisibleTo(row)) { stop->setFocus(Qt::TabFocusReason); return true; } }
+    return false;
+}
+
+/** The other items of its group, the nearest first: those below it, then those above. Nobody is led to one that deletes. */
+QStringList besides(const panel::Content& content, const QString& id)
+{
+    for (const panel::Section& section : content.sections)
+    {
+        for (const panel::Group& group : section.groups)
+        {
+            const auto at = std::ranges::find(group.items, id, &Item::id);
+            if (at == group.items.end()) { continue; }
+            QStringList found;
+            for (auto below = std::next(at); below != group.items.end(); ++below) { found.append(below->id); }
+            for (auto above = at; above != group.items.begin();) { found.append((--above)->id); }
+            found.removeIf([&](const QString& other) { return content.find(other)->command.action.verb == Verb::ClearData; });
+            return found;
+        }
+    }
+    return {};
+}
 
 } // namespace
 
@@ -61,15 +91,73 @@ private:
     RowPanel& m_panel;                                     ///< Its parent's parent.
 };
 
+/** The heading of the settings while they are not in sight. As tall as the gear, and beside it until its own place is above. */
+class RowPanel::Foot : public ShellButton
+{
+public:
+    explicit Foot(QuietScroll* scroll) : ShellButton(scroll), m_scroll(scroll)
+    {
+        setTexts(QStringLiteral("Go to the settings"), {});
+        setCursor(Qt::PointingHandCursor);
+    }
+
+    /** It looks like the real one, whatever the theme makes of that. */
+    void setHeading(const Label& heading)
+    {
+        m_word = heading.text();
+        setFont(heading.font());
+    }
+    /** Over the real one it adds only what makes a button of it. */
+    void setOverHeading(bool over)
+    {
+        if (m_isOverHeading == over) { return; }
+        m_isOverHeading = over;
+        update();
+    }
+    QRect wordRect() const
+    {
+        const Theme& theme = theme::current();
+        const int line = theme.line(Text::Title);
+        return { theme.measures().margin, (theme.measure(theme.measures().tile) - line) / 2, QFontMetrics(font()).horizontalAdvance(m_word), line };
+    }
+
+protected:
+    void paintEvent(QPaintEvent*) override
+    {
+        const Theme& theme = theme::current();
+        const ControlState state = controlState();
+        const QRect word = wordRect();
+        const double side = theme.measure(14);
+        const QRectF sign(word.right() + 1 + theme.measure(7), word.center().y() + 2 - side / 2, side, side);
+        QPainter painter(this);
+        painter.setPen(theme.colours().ink);
+        if (!m_isOverHeading) { textblock::paint(painter, word.adjusted(0, 0, 8, 0), m_word, font(), word.height()); }
+        drawGlyph(painter, Glyph::Down, sign, state.over ? theme.colours().ink : theme.colours().quiet);
+        if (state.focus) { theme.paintFocus(painter, QRectF(word).united(sign).adjusted(-8, -4, 8, 4), theme.measures().rowRadius); }
+    }
+
+    /** A scroll area takes the wheel from its viewport only, and this lies beside that. */
+    void wheelEvent(QWheelEvent* event) override { QApplication::sendEvent(m_scroll->viewport(), event); }
+
+private:
+    QuietScroll* m_scroll;
+    QString m_word;
+    bool m_isOverHeading = false;
+};
+
 RowPanel::RowPanel(int slip, QWidget* parent)
-    : PanelView(parent), m_slip(slip), m_body(new Body(*this)), m_scroll(new QuietScroll(m_body, true, this)),
+    : PanelView(parent), m_slip(slip), m_body(new Body(*this)), m_scroll(new QuietScroll(m_body, true, this)), m_veil(new Veil(&Colours::frame, false, m_scroll)), m_foot(new Foot(m_scroll)),
       m_slide(new Tween(this, [this](double) { place(); m_body->update(); })), m_grow(new Tween(this, [this](double) { m_body->update(); })),
-      m_in(new Tween(this, [this](double value) { m_scroll->move(-qRound(m_slip * (1 - value)), 0); })), m_fade(new Fade(m_scroll))
+      m_in(new Tween(this, [this](double value) { m_scroll->move(-qRound(m_slip * (1 - value)), 0); })),
+      m_way(new Tween(this, [this](double position) { scrollTo(qRound(position)); })), m_fade(new Fade(m_scroll))
 {
     for (Tween* tween : { m_slide, m_grow, m_in }) { tween->jump(1); }
+    m_veil->hide();
+    m_foot->hide();
     setAccessibleName(QStringLiteral("Settings"));
     m_scroll->verticalScrollBar()->setSingleStep(theme::current().measure(theme::measures().row));
     connect(m_scroll->verticalScrollBar(), &QScrollBar::valueChanged, this, &RowPanel::watchName);
+    connect(m_foot, &QPushButton::clicked, this, &RowPanel::goToSettings);
     // Into the panel with Tab from outside: the scroll area only follows the focus inside it.
     connect(qApp, &QApplication::focusChanged, this, [this](QWidget*, QWidget* now)
     {
@@ -110,7 +198,6 @@ void RowPanel::render(const panel::Content& content)
     const bool first = m_rows.isEmpty();
     const auto app = [](const Item* header) { return header && header->service ? header->service->id : QString(); };
     const bool otherApp = app(m_content.find(QStringLiteral("app.header"))) != app(content.find(QStringLiteral("app.header")));
-    m_content = content;
     m_rendering = true;
 
     const QWidget* focus = window()->focusWidget();
@@ -124,6 +211,10 @@ void RowPanel::render(const panel::Content& content)
         std::ranges::sort(all, {}, [this](PanelRow* row) { return m_places.value(row).to.top(); });
         for (const PanelRow* row : std::as_const(all)) { if (offers(row, verb)) { commands.append(row->item().id); } }
     }
+    // An app that goes to sleep has its row elsewhere. Of what is gone altogether only the neighbours are left.
+    const bool isGone = focused && !content.find(focused->item().id);
+    const QStringList beside = isGone ? besides(m_content, focused->item().id) : QStringList();
+    m_content = content;
 
     QHash<QString, PanelRow*> kept;
     QString order;
@@ -173,14 +264,20 @@ void RowPanel::render(const panel::Content& content)
     m_rendering = false;
     arrange(!first);
     if (PanelRow* header = m_rows.value(QStringLiteral("app.header")); header && otherApp && !first) { renew(header, theme::current().motion().move); }
-    if (focused) { keepFocus(gone ? nullptr : focused, verb, commands); }
+    if (focused) { keepFocus(gone ? nullptr : focused, verb, commands, beside); }
     watchName();
 }
 
-void RowPanel::keepFocus(PanelRow* row, Verb verb, const QStringList& commands)
+void RowPanel::keepFocus(PanelRow* row, Verb verb, const QStringList& commands, const QStringList& beside)
 {
     QWidget* now = window()->focusWidget();
     if (row && now && row->isAncestorOf(now) && now->isEnabled() && now->isVisibleTo(row)) { return; }
+    for (const QString& id : beside)
+    {
+        if (!focusIn(m_rows.value(id))) { continue; }
+        m_keyRest.setRemainingTime(RestMs);
+        return;
+    }
     if (verb != Verb::None)
     {
         // The next row that still offers the same, else the one before.
@@ -205,26 +302,27 @@ void RowPanel::keepFocus(PanelRow* row, Verb verb, const QStringList& commands)
     }
 }
 
-bool RowPanel::focusIn(PanelRow* row)
+void RowPanel::focusSettings()
 {
-    for (QWidget* stop : stopsOf(row)) { if (stop->isEnabled() && stop->isVisibleTo(row)) { stop->setFocus(Qt::TabFocusReason); return true; } }
-    return false;
+    m_keyRest.setRemainingTime(RestMs);
+    focusItem(QStringLiteral("settings.popups"));
 }
 
 QList<QWidget*> RowPanel::tabStops() const
 {
-    QList<QWidget*> stops;
+    QList<QWidget*> stops { m_foot };                       // First, or the way to it would be as long as the one to the settings.
     for (const Item* item : m_content.items()) { stops += stopsOf(m_rows.value(item->id)); }
     return stops;
 }
 
 void RowPanel::act(PanelRow* row, const panel::Action& action)
 {
-    // After a row went away another one is below the pointer. The keyboard always means the row it is on.
+    // After a row went away another one is below the pointer. The keyboard means the row it is on, unless it was led there.
     const QWidget* focus = window()->focusWidget();
     const bool byKeyboard = focus && row->isAncestorOf(focus);
-    if (!byKeyboard && !m_rest.hasExpired()) { return; }
-    if (action.verb == Verb::Sleep || action.verb == Verb::Show || action.verb == Verb::Hide) { m_rest.setRemainingTime(RestMs); }
+    if (!(byKeyboard ? m_keyRest : m_rest).hasExpired()) { return; }
+    if (action.verb == Verb::Sleep || action.verb == Verb::Show || action.verb == Verb::Hide || action.verb == Verb::ResetPermissions) { m_rest.setRemainingTime(RestMs); }
+    if (action.verb == Verb::Hide) { m_keyRest.setRemainingTime(RestMs); } // The same button then belongs to the next app.
     if (m_holds && !byKeyboard && action.verb == Verb::Open) { m_held = { row->item().id, QCursor::pos(), m_places.value(row).to.top() - scrollPosition(), scrollPosition() }; }
     emit triggered(action);
 }
@@ -438,6 +536,7 @@ void RowPanel::leave()
 void RowPanel::resizeEvent(QResizeEvent*)
 {
     m_scroll->resize(size());
+    placeFoot();
 }
 
 void RowPanel::setScrollPosition(int position)
@@ -452,8 +551,42 @@ void RowPanel::scrollTo(int position)
     m_scroll->verticalScrollBar()->setValue(position);
 }
 
+int RowPanel::settingsTop() const
+{
+    const Label* title = m_labels.value(QStringLiteral("settings.title"));
+    return title ? m_places.value(const_cast<Label*>(title)).to.top() : 0;
+}
+
+void RowPanel::placeFoot()
+{
+    const Label* title = m_labels.value(QStringLiteral("settings.title"));
+    const PanelRow* firstRow = m_rows.value(QStringLiteral("settings.popups"));
+    if (!title || !firstRow) { return; }
+    m_foot->setHeading(*title);
+    const int height = theme::current().measure(theme::measures().tile) + GearFoot;
+    const int lowest = this->height() - height;
+    const int own = title->y() - scrollPosition() - m_foot->wordRect().top(); // There it lies exactly over the real one.
+    const bool isBelow = own > lowest;
+    const bool isAhead = isBelow || firstRow->geometry().bottom() - scrollPosition() >= this->height();
+    if (!isAhead && window()->focusWidget() == m_foot) { focusSettings(); } // Qt would hand the keyboard on to the panel's first row.
+    m_foot->setGeometry(title->x() - theme::measures().margin, std::min(own, lowest), m_body->width(), height);
+    m_foot->setOverHeading(!isBelow);
+    m_foot->setVisible(isAhead);
+    m_veil->setGeometry(0, lowest - Veil::Height, m_body->width(), Veil::Height);
+    m_veil->setVisible(isBelow);
+    m_scroll->keepFree(isBelow ? height : 0);
+}
+
+void RowPanel::goToSettings()
+{
+    m_rest.setRemainingTime(RestMs);                        // Switches come to where the heading was.
+    m_way->jump(scrollPosition());
+    m_way->go(settingsTop() - SectionTop, theme::current().motion().slide, theme::current().motion().out);
+}
+
 void RowPanel::watchName()
 {
+    placeFoot();
     const PanelRow* header = m_rows.value(QStringLiteral("app.header"));
     const bool inSight = header && m_places.value(const_cast<PanelRow*>(header)).to.top() + theme::current().line(Text::Title) > scrollPosition();
     if (m_nameInSight == inSight) { return; }

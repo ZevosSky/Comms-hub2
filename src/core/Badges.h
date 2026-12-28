@@ -1,6 +1,6 @@
 /**
  * @file Badges.h
- * @brief Unread counts read from page titles. Port of electron/badges.js.
+ * @brief Unread counts read from page titles. A wrong number is worse than none: what no rule knows says nothing.
  */
 #pragma once
 

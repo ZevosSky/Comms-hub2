@@ -6,6 +6,8 @@
 
 #include "engine/WebView.h"
 #include "engine/common/PageGround.h"
+#include "engine/common/PageMessages.h"
+#include "engine/common/SignInWatch.h"
 #include "engine/webview2/WebView2Downloads.h"
 #include "engine/webview2/WebView2GuestFrames.h"
 #include "engine/webview2/WebView2Host.h"
@@ -99,6 +101,7 @@ private:
     void openHeldWindow();
     void creationFailed(const QString& message);
     void closePage();
+    void forgetPage();
 
     // Host window
     void watch(Host* host);
@@ -108,6 +111,7 @@ private:
     void updateBounds();
     void fitFullScreen();
     void updateVisibility();
+    bool isInFront() const;
     void enterPage(Qt::FocusReason reason);
     void onGotFocus();
     void onFullScreenChanged();
@@ -135,6 +139,8 @@ private:
     void onScreenCapture(ICoreWebView2ScreenCaptureStartingEventArgs* args);
     void onNotification(ICoreWebView2NotificationReceivedEventArgs* args);
     void onDownload(ICoreWebView2DownloadStartingEventArgs* args);
+    void onScriptDialog(ICoreWebView2ScriptDialogOpeningEventArgs* args);
+    void stayed();
     std::shared_ptr<PendingDecision> remember(std::shared_ptr<PendingDecision> decision);
 
     // The rest
@@ -144,6 +150,7 @@ private:
     void onFindChanged();
     void applyPace();
     PageGround* makeGround();
+    PageMessages::Page messagePage(const QString& name);
 
     /** Runs `call` once Edge's event has returned: the app may open dialogs, and Edge waits while an event runs. */
     template <class Call>
@@ -162,6 +169,8 @@ private:
     bool m_hostSteppedAside = false;  ///< The app hid the window behind full screen because of it.
 
     std::shared_ptr<Browser> m_browser;
+    quint64 m_opened = 0;             ///< What the runtime calls our controller, also while it is still being opened.
+    ProfileKeeper::End m_end = ProfileKeeper::End::Closed; ///< How the page came to its end.
     ComPtr<ICoreWebView2Controller3> m_controller;
     QRect m_toldBounds;               ///< What the page knows of its size. Empty: it is in another window now.
     ComPtr<ICoreWebView2_14> m_page;  ///< Set together with m_controller.
@@ -177,6 +186,7 @@ private:
     std::optional<double> m_zoom;     ///< What the app asked for. Unset: the browser's own zoom is left alone.
 
     QUrl m_url;
+    SignInWatch m_signIn;
     QString m_title;
     bool m_canGoBack = false;
     bool m_canGoForward = false;
@@ -186,6 +196,7 @@ private:
     UINT64 m_navigation = 0;          ///< The main-frame navigation under way, or 0.
     QUrl m_navigationUrl;
     bool m_becameDownload = false;    ///< It ended as a download, which Edge reports as a failed navigation.
+    bool m_isLeaving = false;         ///< It has begun, and nothing of its document is there yet.
     bool m_isErrorPage = false;       ///< What it shows is Edge's own page, not one of the server's.
     UINT64 m_appNavigation = 0;       ///< The last navigation the app itself asked for.
     QUrl m_appTarget;                 ///< Its address, until Edge announces it.
@@ -199,6 +210,7 @@ private:
 
     DownloadList m_downloads;
     GuestFrames m_frames;
+    PageMessages m_messages;
     NotificationList m_notifications;
     Subscriptions m_events;
     PageGround* m_ground;             ///< A child.

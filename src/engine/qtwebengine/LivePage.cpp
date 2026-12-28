@@ -19,6 +19,7 @@
 #include <QCoreApplication>
 #include <QDialog>
 #include <QDir>
+#include <QEventLoop>
 #include <QKeyEvent>
 #include <QPointer>
 #include <QScopedValueRollback>
@@ -39,7 +40,6 @@ namespace hub
 namespace
 {
 
-constexpr int MaxMessageLength = 2000;
 constexpr int JustUsedMs = 5000;
 
 /** Schemes that mean something inside a browser. They are never handed to the app, let alone to the desktop. */
@@ -113,7 +113,14 @@ std::optional<bool> isUserInitiated(const Request& request)
 
 // --- GuestPage -------------------------------------------------------------------------------------------------------
 
-GuestPage::GuestPage(LivePage& live, QWebEngineProfile& profile) : QWebEnginePage(&profile), m_live(live)
+GuestPage::GuestPage(LivePage& live, QWebEngineProfile& profile)
+    : QWebEnginePage(&profile),
+      m_live(live),
+      m_messages({ .name = live.serviceName(), .url = [this] { return url(); }, .isInFront = [this] { return m_live.delegate() && m_live.isOnScreen(); },
+                   .widget = [this] { return &m_live.container(); }, .leaveFullScreen = [this] { m_live.leaveFullScreen(); },
+                   // Each of these waits in a loop inside that of the one before, so the last has to be answered first.
+                   .modality = Qt::ApplicationModal },
+                 [this] { return m_clock.elapsed(); })
 {
     m_clock.start();
     connect(this, &QWebEnginePage::navigationRequested, this, &GuestPage::checkNavigation);
@@ -124,7 +131,7 @@ GuestPage::GuestPage(LivePage& live, QWebEngineProfile& profile) : QWebEnginePag
 
 void GuestPage::documentChanged()
 {
-    m_messagesMuted = false;
+    m_messages.documentChanged();
     m_isLeaving = false;
     m_isRepeatable = m_nextIsRepeatable;
 }
@@ -237,76 +244,40 @@ bool GuestPage::mayHaveFolder(const QString& folder)
     return box.exec() == 1 && m_live.delegate();
 }
 
-/**
- * A page may show a few boxes in a row. One that goes on gets silence until it has loaded something else. A page nobody
- * looks at gets none: its box would lie over another app and look like that app's.
- */
-bool GuestPage::mayShowMessage()
+/** The engine waits for these to return, and the page with it. */
+PageMessages::Answer GuestPage::ask(const PageMessages::Message& message)
 {
-    if (m_messagesMuted || !m_live.delegate() || !m_live.isOnScreen()) { return false; }
-    m_messagesMuted = !m_messages.take(QString(), m_clock.elapsed());
-    return !m_messagesMuted;
-}
-
-bool GuestPage::isOwnOrigin(const QUrl& origin) const
-{
-    const QString site = url::originOf(origin);
-    return !site.isEmpty() && site == url::originOf(url());
-}
-
-/** First line of a box. A foreign frame, often an advert, must not pass for the app the user is signed in to. */
-QString GuestPage::speaker(const QUrl& origin) const
-{
-    const QString site = url::originOf(origin);
-    if (isOwnOrigin(origin)) { return u"%1 (%2)"_s.arg(m_live.serviceName(), site); }
-    return site.isEmpty() ? u"A page inside %1"_s.arg(m_live.serviceName()) : u"%1, a page inside %2,"_s.arg(site, m_live.serviceName());
+    const LivePage::Busy busy(m_live);
+    std::optional<PageMessages::Answer> answer;
+    QEventLoop waiting;
+    m_messages.ask(message, [&](const PageMessages::Answer& given)
+    {
+        answer = given;
+        waiting.quit();
+    });
+    if (!answer) { waiting.exec(QEventLoop::DialogExec); }
+    if (!answer) { m_messages.withdraw(); }                 // Every loop ends with the program.
+    return answer.value_or(PageMessages::Answer());
 }
 
 void GuestPage::javaScriptAlert(const QUrl& origin, const QString& message)
 {
-    const LivePage::Busy busy(m_live);
-    if (!mayShowMessage()) { return; }
-    Box box(m_live.serviceName(), u"%1 says:"_s.arg(speaker(origin)), message.left(MaxMessageLength), { u"OK"_s }, &m_live.container());
-    box.setAskedByPage();
-    box.exec();
+    ask({ PageMessages::Kind::Alert, origin, message, {} });
 }
 
 bool GuestPage::javaScriptConfirm(const QUrl& origin, const QString& message)
 {
-    const LivePage::Busy busy(m_live);
-    if (mayShowMessage())
-    {
-        Box box(m_live.serviceName(), u"%1 asks:"_s.arg(speaker(origin)), message.left(MaxMessageLength), { u"Cancel"_s, u"OK"_s }, &m_live.container());
-        box.setDefault(1);
-        box.setAskedByPage();
-        return box.exec() == 1;
-    }
-    // "Leave this page?" comes through here as well. A page that has been silenced must not hold the user there.
+    // "Leave this page?" comes through here as well.
     static const QString leave = QCoreApplication::translate("QWebEnginePage",
         "Are you sure you want to leave this page? Changes that you made may not be saved.");
-    return message == leave;
+    return ask({ message == leave ? PageMessages::Kind::Leave : PageMessages::Kind::Confirm, origin, message, {} }).yes;
 }
 
 bool GuestPage::javaScriptPrompt(const QUrl& origin, const QString& message, const QString& defaultValue, QString* result)
 {
-    const LivePage::Busy busy(m_live);
-    if (!mayShowMessage()) { return false; }
-    if (!isOwnOrigin(origin))
-    {
-        // What is typed goes to whoever asks, and "Session expired. Password:" is easily asked.
-        Box refusal(m_live.serviceName(), u"%1 asked you to type something."_s.arg(speaker(origin)),
-                    u"Comms Hub refused, because the answer might not go to %1."_s.arg(m_live.serviceName()), { u"OK"_s }, &m_live.container());
-        refusal.setAskedByPage();
-        refusal.exec();
-        return false;
-    }
-    TextBox box(m_live.serviceName(), u"%1 asks:"_s.arg(speaker(origin)), message.left(MaxMessageLength), defaultValue.left(MaxMessageLength),
-                { u"Cancel"_s, u"OK"_s }, &m_live.container());
-    box.setDefault(1);
-    box.setAskedByPage();
-    if (box.exec() != 1) { return false; }
-    *result = box.value();
-    return true;
+    const PageMessages::Answer answer = ask({ PageMessages::Kind::Prompt, origin, message, defaultValue });
+    if (answer.yes) { *result = answer.text; }
+    return answer.yes;
 }
 
 void GuestPage::javaScriptConsoleMessage(JavaScriptConsoleMessageLevel, const QString&, int, const QString&)
@@ -431,13 +402,13 @@ void PageView::contextMenuEvent(QContextMenuEvent* event)
 // --- LivePage --------------------------------------------------------------------------------------------------------
 
 LivePage::LivePage(std::shared_ptr<ProfileHost> profile, WebView& webView, WebViewDelegate& delegate, const QString& serviceName)
-    : m_profile(std::move(profile)),
+    : m_serviceName(serviceName),
+      m_profile(std::move(profile)),
       m_page(std::make_unique<GuestPage>(*this, m_profile->profile())),
       m_container(std::make_unique<QWidget>()),
       m_view(std::make_unique<PageView>(*this)),
       m_webView(&webView),
-      m_delegate(&delegate),
-      m_serviceName(serviceName)
+      m_delegate(&delegate)
 {
     m_container->installEventFilter(m_view.get());
     auto* layout = new QVBoxLayout(m_container.get());
@@ -504,10 +475,7 @@ void LivePage::end(std::unique_ptr<LivePage> page)
 
 bool LivePage::isOnScreen() const
 {
-    // The window an app is shown in holds its container, and lets go of it when another app comes to the front.
-    const QWidget* host = m_container->parentWidget();
-    const QWidget& place = m_fullScreen ? *m_view : host ? *host : *m_container;
-    return place.isVisible() && !place.window()->isMinimized();
+    return isInFront(*m_container, m_fullScreen ? m_view.get() : nullptr);
 }
 
 void LivePage::setFullScreen(bool on, const QUrl& origin)

@@ -92,7 +92,7 @@ public:
 
     void start();
     void reveal();                           ///< Brings the app back in its current mode. A second launch does this.
-    void saveNow();                          ///< Writes pending settings. The session is ending.
+    void saveNow();                          ///< Writes pending settings and sign-ins, in a second at most. The session is ending.
 
     ServiceManager& services() const { return *m_manager; }
     ConfigStore& config() const { return *m_config; }
@@ -101,6 +101,7 @@ public:
     int popupCount(const QString& serviceId) const { return m_popupGate.openCount(serviceId); }
     /** Windows and links refused because nobody clicked. */
     int refusedCount(const QString& serviceId) const { return m_refused.value(serviceId).count; }
+    bool isDownloading(const QString& serviceId) const;
     HubSnapshot snapshot() const;
 
     // HubActions
@@ -231,7 +232,6 @@ private:
     bool isOwnSite(const QUrl& url, const Service& service) const;
     int badgeFor(const Service& service, bool* alerts) const;
     bool isViewing(const QString& serviceId) const;
-    bool isDownloading(const QString& serviceId) const;
 
     // Windows
     bool dockMode() const;                             ///< There is a dock. The settings may want one that is not possible here.
@@ -262,6 +262,8 @@ private:
     void onConfigChanged();
     void onViewCreated(const QString& id, WebView* view);
     void onViewClosing(const QString& id, WebView* view);
+    void readTitle(const QString& id, const WebView& view, const QString& title);
+    void setUnread(const QString& id, int count);    ///< What the page counts in its title.
     void onServiceState(const QString& id);
     void onSleepRefused(const QString& id, Protection why);
     void watchSilence(const QString& id);

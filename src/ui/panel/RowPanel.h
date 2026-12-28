@@ -6,6 +6,9 @@
  * the keyboard's focus where they are, and hands on what is pressed. A theme's own panel derives from it and says where
  * everything stands (layOut), how a row is made and what is painted below the rows. What the rows say comes from the
  * model, what they do goes to the window.
+ *
+ * The settings come last. Until the first of them is in sight, their heading is a button: at the panel's foot, or in its
+ * own place once that is above the foot. A press goes to them. Then the plain heading takes over, in the same place.
  */
 #pragma once
 
@@ -92,6 +95,7 @@ protected:
 private:
     class Body;
     friend class Body;
+    class Foot;
 
     /** Where a row or a label belongs, and how far from there it was when the present movement began. */
     struct Place
@@ -117,10 +121,14 @@ private:
     bool isHeld() const { return !m_held.id.isEmpty() && m_held.scrolled == scrollPosition() && (QCursor::pos() - m_held.pointer).manhattanLength() <= HeldSlack; }
     void showList(PanelRow* row);
     void scrollTo(int position);
-    void keepFocus(PanelRow* before, panel::Verb verb, const QStringList& commands);
-    static bool focusIn(PanelRow* row);                     ///< On the first control in it that can have the focus.
+    /** `beside`: the rows to try first, because the one that had the focus is gone. */
+    void keepFocus(PanelRow* before, panel::Verb verb, const QStringList& commands, const QStringList& beside);
+    void focusSettings();
     void act(PanelRow* row, const panel::Action& action);
     void watchName();
+    int settingsTop() const;                                ///< Of their heading, in the body.
+    void placeFoot();
+    void goToSettings();
 
     static constexpr int HeldSlack = 6;                     ///< A hand that rests moves this much.
 
@@ -128,6 +136,8 @@ private:
     int m_slip;
     Body* m_body;                                           // Children, owned by Qt's parent link.
     QuietScroll* m_scroll;
+    Veil* m_veil;                                           ///< Cut off right above the foot, rows would look as if they belonged to it.
+    Foot* m_foot;
     QHash<QString, PanelRow*> m_rows;                       ///< By item id.
     QHash<QString, Label*> m_labels;                        ///< Headings, notes and totals, by a key of the theme's.
     QSet<QString> m_used;                                   ///< Those the present layOut() has asked for. The others go.
@@ -138,8 +148,10 @@ private:
     Tween* m_slide;                                         ///< How much of the way to the new places is done, 0 .. 1.
     Tween* m_grow;                                          ///< Opacity of a new shape.
     Tween* m_in;                                            ///< The panel itself: 0 out, 1 in.
+    Tween* m_way;                                           ///< The scroll position on its way to the settings.
     Fade* m_fade;
     QDeadlineTimer m_rest { 0 };                            ///< Until then a click is taken for one that came too late.
+    QDeadlineTimer m_keyRest { 0 };                         ///< The same for the keyboard, after it was led to another row.
     QString m_order;                                        ///< Of the rows that can move.
     Held m_held;
     bool m_holds = false;

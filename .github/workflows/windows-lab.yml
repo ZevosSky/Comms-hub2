@@ -1,0 +1,101 @@
+name: Windows lab
+
+# Asks the real Edge what its documentation leaves open. By hand only: it checks nothing, and its log is the result.
+# The questions, and how to read the lines, are at the top of tests/lab/webview2_lab.cpp.
+# With "self-test" the program is built instead, and only its self-test runs: ten minutes in place of half an hour.
+on:
+  workflow_dispatch:
+    inputs:
+      questions:
+        description: Letters of the questions, A to K, or "all" (19 minutes). F to J take 7, K takes 4. Or "self-test"
+        type: string
+        default: FGHIJ
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-lab
+  cancel-in-progress: false
+
+env: # The same as in build.yml.
+  WEBVIEW2_SDK: 1.0.4443.33
+  WEBVIEW2_SDK_SHA256: a570cb0767db31c525040c4f889aa32cedbd71ff92d5fc2e0e98b85f9530d44b
+  QT_WINDOWS: 6.11.2
+
+jobs:
+  lab:
+    name: WebView2 lab
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # A mistake in the letters may not come out only after the whole build.
+      - name: Questions
+        shell: bash
+        env:
+          QUESTIONS: ${{ inputs.questions }}
+        run: |
+          if ! [[ "$QUESTIONS" =~ ^([A-Ka-k]+|all|self-test)$ ]]; then echo "::error::Letters from A to K, \"all\" or \"self-test\""; exit 1; fi
+      - name: Compiler
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs) { throw "No Visual C++ on this machine" }
+          cmd /c "call `"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul && set" | ForEach-Object {
+            $name, $value = $_ -split '=', 2
+            if ([Environment]::GetEnvironmentVariable($name) -cne $value) { "$name=$value" >> $env:GITHUB_ENV }
+          }
+      - name: Get Qt and the WebView2 SDK
+        shell: bash
+        timeout-minutes: 15
+        run: |
+          pip install --disable-pip-version-check --require-hashes --only-binary=:all: -r packaging/windows/aqtinstall.txt
+          python packaging/windows/get-qt.py "$QT_WINDOWS" "$RUNNER_TEMP/qt"
+          curl -fsSL --retry 3 -o sdk.nupkg "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/$WEBVIEW2_SDK/microsoft.web.webview2.$WEBVIEW2_SDK.nupkg"
+          echo "$WEBVIEW2_SDK_SHA256 *sdk.nupkg" | sha256sum -c -
+          7z x -y -o"$RUNNER_TEMP/webview2" sdk.nupkg > /dev/null
+      # A warning is no error here: it may not cost the whole run.
+      - name: Build only what is needed
+        shell: pwsh
+        env:
+          TARGET: ${{ inputs.questions == 'self-test' && 'comms-hub' || 'webview2_lab' }}
+        run: |
+          $qt = "$env:RUNNER_TEMP/qt/$env:QT_WINDOWS/msvc2022_64"
+          cmake -G Ninja -S . -B build -DCMAKE_CXX_COMPILER=cl -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=$qt" "-DCOMMSHUB_WEBVIEW2_SDK=$env:RUNNER_TEMP/webview2"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake --build build --target $env:TARGET
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "$qt/bin" | Out-File -Append $env:GITHUB_PATH
+      # It ends by itself after 19 minutes at the latest. Exit code 2: something hung, but everything else was measured.
+      - name: Self-test
+        if: ${{ inputs.questions == 'self-test' }}
+        timeout-minutes: 18
+        shell: pwsh
+        run: |
+          packaging/windows/webview2-runtime.ps1
+          windeployqt --release build/comms-hub.exe | Out-Null
+          tests/windows/crashes.ps1 keep
+          $p = Start-Process build/comms-hub.exe --self-test -PassThru -RedirectStandardOutput self-test.txt
+          $null = $p.Handle # Without this the exit code stays empty.
+          $ended = $p.WaitForExit(360000)
+          if (-not $ended) { $p.Kill($true) }
+          Get-Content self-test.txt
+          if ($ended) { "code $($p.ExitCode)" } else { "not done after 6 minutes" }
+          if ($ended -and $p.ExitCode -ne 0) { tests/windows/crashes.ps1 again }
+          if (-not $ended -or $p.ExitCode -ne 0) { exit 1 }
+      - name: Run it
+        if: ${{ inputs.questions != 'self-test' }}
+        timeout-minutes: 21
+        shell: pwsh
+        env:
+          QUESTIONS: ${{ inputs.questions }}
+        run: build/webview2_lab.exe $env:QUESTIONS
+      - name: Edge processes left behind
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          $left = @(Get-CimInstance Win32_Process -Filter "Name = 'msedgewebview2.exe'" | Where-Object CommandLine -like "*webview2-lab-*")
+          "$($left.Count) left"

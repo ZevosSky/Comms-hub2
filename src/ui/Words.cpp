@@ -5,6 +5,7 @@
 #include "ui/Words.h"
 
 #include "core/Badges.h"
+#include "core/Catalog.h"
 #include "ui/Format.h"
 
 namespace hub::words
@@ -130,6 +131,11 @@ QString holds(const QString& name, Protection why)
     return about({}, name, refusal(why).mid(It) + u'.');
 }
 
+QString waits(const QString& name)
+{
+    return about({}, name, QStringLiteral(" is waiting for an answer."));
+}
+
 QString downloading(qsizetype count)
 {
     return count == 1 ? QStringLiteral("A download is running.") : QString::number(count) + QStringLiteral(" downloads are running.");
@@ -228,5 +234,38 @@ QString noTest(const QString& name, bool offForAll)
     return offForAll ? QStringLiteral("No test alert: pop-up alerts are off for all apps.")
                      : about(QStringLiteral("No test alert: pop-up alerts are off for "), name, QStringLiteral("."));
 }
+
+QString fullName(const catalog::App& app)
+{
+    return app.key == QLatin1StringView("outlook-work") ? app.name + QStringLiteral(" or school") : app.name;
+}
+
+QString advice(const QUrl& address)
+{
+    const catalog::App* app = catalog::forAddress(address);
+    if (!app) { return {}; }
+    const auto is = [app](const char* key) { return app->key == QLatin1StringView(key); };
+    if (is("outlook")) { return QStringLiteral("Answer Yes to “Stay signed in?”. Outlook gives no unread count here, and its alerts may not arrive."); }
+    if (is("outlook-work")) { return QStringLiteral("Answer Yes to “Stay signed in?”. It gives no unread count here, and its alerts may not arrive."); }
+    if (is("yahoo") || is("aol")) { return QStringLiteral("For alerts, turn them on in its own settings, under Notifications."); }
+    if (is("icloud")) { return QStringLiteral("Tick “Keep me signed in”, or it soon asks again. It gives no unread count here, and its alerts may not arrive."); }
+    if (is("proton")) { return QStringLiteral("Tick “Keep me signed in”, or it asks again after a sleep."); }
+    if (is("fastmail")) { return QStringLiteral("Tick “Keep me logged in”, or it asks again after a sleep."); }
+    if (!is("gmx") && !is("webde")) { return {}; }
+    const QString silent = QStringLiteral("It gives no unread count and no alerts here.");
+    const QString host = address.host();
+    const bool maybeOther = host == QStringLiteral("gmx.net") || host.endsWith(QStringLiteral(".gmx.net")); // Where the mailboxes of most countries are.
+    return maybeOther ? silent + QStringLiteral(" For a gmx.com mailbox, change the address to www.gmx.com.") : silent;
+}
+
+QString alreadyThere(const QString& name, bool hidden)
+{
+    const QString there = hidden ? QStringLiteral(", hidden. This one gets") : QStringLiteral(". This one gets");
+    return about(about(QStringLiteral("You already have "), name, there + QStringLiteral(" a sign-in of its own. A name like “")),
+                 name, QStringLiteral(" work” tells them apart."));
+}
+
+QString notReadyMade() { return QStringLiteral("Nothing ready-made by that name."); }
+QString noMailbox(const QString& domain) { return about(QStringLiteral("Not known here: "), domain, QStringLiteral(". Type the address of its web mail.")); }
 
 } // namespace hub::words

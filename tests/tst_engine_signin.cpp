@@ -1,0 +1,1254 @@
+/**
+ * @file tst_engine_signin.cpp
+ * @brief Whether sign-ins survive the closing and opening of pages, with an Edge that behaves as the real one was measured to.
+ */
+#include "engine/common/BrowserLife.h"
+#include "engine/common/ProfileKeeper.h"
+#include "engine/common/SessionCookies.h"
+#include "engine/common/SignInWatch.h"
+
+#include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QTemporaryDir>
+#include <QTest>
+
+#include <algorithm>
+#include <map>
+#include <memory>
+#include <set>
+
+using namespace Qt::StringLiterals;
+using namespace hub;
+
+namespace
+{
+
+using Text = std::u16string_view;
+using Purpose = ProfileKeeper::Purpose;
+using End = ProfileKeeper::End;
+
+QString toQt(Text text) { return QString::fromUtf16(text.data(), static_cast<qsizetype>(text.size())); }
+SecretText toSecret(const QString& text) { return SecretText(reinterpret_cast<const char16_t*>(text.utf16()), static_cast<std::size_t>(text.size())); }
+
+/** A cookie as Edge writes one, with what differs from an ordinary one instead. Undefined leaves a part out. */
+QJsonObject cookie(const QString& name, const QJsonObject& other = {})
+{
+    QJsonObject made { { u"name"_s, name }, { u"value"_s, u"v-"_s + name }, { u"domain"_s, u"mail.example.com"_s }, { u"path"_s, u"/"_s },
+                       { u"expires"_s, -1 }, { u"size"_s, 12 }, { u"httpOnly"_s, true }, { u"secure"_s, true }, { u"session"_s, true },
+                       { u"priority"_s, u"Medium"_s }, { u"sourceScheme"_s, u"Secure"_s }, { u"sourcePort"_s, 443 } };
+    for (auto part = other.begin(); part != other.end(); ++part) { made.insert(part.key(), part.value()); }
+    return made;
+}
+
+QString answerWith(const QJsonArray& cookies)
+{
+    return QString::fromUtf8(QJsonDocument(QJsonObject { { u"cookies"_s, cookies } }).toJson(QJsonDocument::Compact));
+}
+
+bool isSame(const QJsonObject& one, const QJsonObject& other, const QStringList& keys)
+{
+    return std::ranges::all_of(keys, [&](const QString& key) { return one.value(key) == other.value(key); });
+}
+
+struct Edge;
+
+struct FakePage final : KeptPage, std::enable_shared_from_this<FakePage>
+{
+    FakePage(Edge& world, QString name, int serial) : edge(world), profile(std::move(name)), number(serial) {}
+
+    void findMark(std::function<void(std::optional<bool>)> answer) override;
+    void setMark() override;
+    void devTools(const char16_t* method, const SecretText& parameters, Answer answer) override;
+    void refuseAll() override { refuses = true; }
+    void close() override;
+
+    Edge& edge;
+    const QString profile;
+    const int number;
+    bool refuses = false;
+    bool isClosed = false;
+};
+
+/** Edge, the disk and the clock. */
+struct Edge
+{
+    struct Store
+    {
+        bool hasFile = false;
+        qint64 heldUntil = 0;                               ///< By the page that was closed last, or by a virus scanner.
+        QJsonArray lasting;                                 ///< On disk.
+        bool isMarked = false;                              ///< So is our cookie.
+        bool isOpen = false;                                ///< Whether the living pages have the file.
+        QJsonArray session;                                 ///< In the memory of the living pages.
+        std::set<FakePage*> pages;
+        int onTheirWay = 0;
+    };
+
+    qint64 now = 0;
+    std::multimap<qint64, std::function<void()>> later;
+    std::map<QString, Store> stores;
+    QStringList log;                                        ///< What happened, without the looks.
+    int looks = 0;
+    int badLooks = 0;                                       ///< At a file that Edge was about to open.
+    QList<qint64> lookedAt;
+    int made = 0;
+    int closeMs = 1900;                                     ///< How long Edge keeps the file after its last page.
+    int createMs = 120;
+    int answerMs = 5;
+    bool isMute = false;                                    ///< Answers nothing any more.
+    bool neverCreates = false;
+    long createResult = 0;
+    bool forgetsMarks = false;                              ///< Takes the cookie and does not keep it.
+    bool isAlwaysShut = false;                              ///< Never gets at the file.
+    std::optional<CookieFile> sees;                         ///< Instead of what is.
+    int writes = 0;
+    QString refused;                                        ///< The name of a cookie that it won't set.
+    QString bent;                                           ///< And of one that it sets differently.
+    int reads = 0;
+    QJsonArray elsewhere;                                   ///< In the default profile, which is nobody's here.
+    int marksSet = 0;
+
+    ProfileKeeper::World world(const QString& marks)
+    {
+        return { .now = [this] { return now; },
+                 .after = [this](int ms, std::function<void()> then) { later.emplace(now + ms, std::move(then)); },
+                 .look = [this](const QString& profile) { return look(profile); },
+                 .cipher = { scramble, scramble },
+                 .marksFile = marks };
+    }
+
+    static bool scramble(void* memory, std::size_t bytes)
+    {
+        if (bytes % SessionVault::BlockBytes != 0) { return false; }
+        auto* at = static_cast<unsigned char*>(memory);
+        for (std::size_t i = 0; i < bytes; ++i) { at[i] = static_cast<unsigned char>(at[i] ^ 0x5a); }
+        return true;
+    }
+
+    CookieFile look(const QString& profile)
+    {
+        const Store& store = stores[profile];
+        ++looks;
+        lookedAt.append(now);
+        if (!store.pages.empty() || store.onTheirWay > 0) { ++badLooks; }
+        if (sees) { return *sees; }
+        return !store.hasFile ? CookieFile::Missing : now < store.heldUntil ? CookieFile::Held : CookieFile::Free;
+    }
+
+    void answer(std::function<void()> then, int ms = -1)
+    {
+        if (!isMute) { later.emplace(now + (ms < 0 ? answerMs : ms), std::move(then)); }
+    }
+
+    void create(const QString& profile, const ProfileKeeper::Created& created)
+    {
+        Store& store = stores[profile];
+        const int number = ++made;
+        log.append(u"create %1"_s.arg(number));
+        if (neverCreates) { return; }
+        ++store.onTheirWay;
+        later.emplace(now + createMs, [this, profile, created, number]
+        {
+            Store& known = stores[profile];
+            --known.onTheirWay;
+            if (createResult < 0) { created(createResult, nullptr); return; }
+            const auto page = std::make_shared<FakePage>(*this, profile, number);
+            if (known.pages.empty())
+            {
+                known.isOpen = !isAlwaysShut && now >= known.heldUntil;
+                known.hasFile = true;
+            }
+            known.pages.insert(page.get());
+            created(0, page);
+        });
+    }
+
+    /** The computer sleeps, and Edge with it. The clock goes on. */
+    void standby(qint64 ms)
+    {
+        for (auto& [name, store] : stores) { if (store.heldUntil > now) { store.heldUntil += ms; } }
+        now += ms;
+    }
+
+    /** Lets time pass, one event after the other. */
+    void run(qint64 ms)
+    {
+        const qint64 end = now + ms;
+        while (!later.empty() && later.begin()->first <= end)
+        {
+            const auto next = later.extract(later.begin());
+            now = std::max(now, next.key());
+            next.mapped()();
+        }
+        now = end;
+    }
+};
+
+void FakePage::findMark(std::function<void(std::optional<bool>)> then)
+{
+    edge.answer([this, self = weak_from_this(), then]
+    {
+        const auto held = self.lock();
+        if (!held || isClosed) { return; }
+        const Edge::Store& store = edge.stores[profile];
+        then(store.isOpen && store.isMarked);
+    });
+}
+
+void FakePage::setMark()
+{
+    ++edge.marksSet;
+    Edge::Store& store = edge.stores[profile];
+    if (store.isOpen && !edge.forgetsMarks) { store.isMarked = true; }
+}
+
+void FakePage::devTools(const char16_t* method, const SecretText& parameters, Answer then)
+{
+    const QString what = toQt(method);
+    const QJsonObject asked = QJsonDocument::fromJson(toQt(parameters).toUtf8()).object();
+    edge.answer([this, self = weak_from_this(), what, asked, then]
+    {
+        const auto held = self.lock();
+        if (!held || isClosed) { return; }
+        Edge::Store& store = edge.stores[profile];
+        // A page's Storage.getCookies and Storage.setCookies mean the default profile, whichever its own is.
+        if (what == u"Storage.getCookies"_s)
+        {
+            const QString answer = answerWith(edge.elsewhere);
+            then(true, toSecret(answer));
+            return;
+        }
+        if (what == u"Network.getAllCookies"_s)
+        {
+            ++edge.reads;
+            // Seen on Windows: with the file not opened, every sign-in is gone, and still some cookie is there that lasts.
+            QJsonArray all = store.isOpen ? store.lasting : QJsonArray { cookie(u"stray"_s, { { u"session"_s, false }, { u"expires"_s, 1.9e9 } }) };
+            for (const QJsonValue& one : std::as_const(store.session)) { all.append(one); }
+            const QString answer = answerWith(all);
+            then(true, toSecret(answer));
+            return;
+        }
+        if (what == u"Storage.clearDataForOrigin"_s)
+        {
+            ++edge.writes;
+            then(true, u"{}");
+            return;
+        }
+        if (what == u"Network.deleteCookies"_s)
+        {
+            for (qsizetype i = store.session.size() - 1; i >= 0; --i)
+            {
+                if (isSame(store.session.at(i).toObject(), asked, { u"name"_s, u"domain"_s, u"path"_s, u"partitionKey"_s })) { store.session.removeAt(i); }
+            }
+            then(true, u"{}");
+            return;
+        }
+        const QJsonArray cookies = asked.value(u"cookies"_s).toArray();
+        if (what == u"Storage.setCookies"_s)
+        {
+            for (const QJsonValue& one : cookies) { edge.elsewhere.append(one); }
+            then(true, u"{}");
+            return;
+        }
+        if (what != u"Network.setCookies"_s) { QFAIL(qPrintable(u"Edge knows no "_s + what)); }
+        const bool isFine = std::ranges::none_of(cookies, [this](const QJsonValue& one) { return one.toObject().value(u"name"_s) == edge.refused; });
+        for (const QJsonValue& one : cookies)
+        {
+            if (!isFine) { break; }
+            QJsonObject set = one.toObject();
+            if (set.contains(u"url"_s))
+            {
+                if (set.contains(u"domain"_s)) { QFAIL("either an address or a domain"); }
+                set.insert(u"domain"_s, QUrl(set.take(u"url"_s).toString()).host());
+            }
+            set.insert(u"expires"_s, -1);
+            set.insert(u"size"_s, 12);
+            set.insert(u"session"_s, true);
+            if (set.value(u"name"_s) == edge.bent) { set.insert(u"sameSite"_s, u"Lax"_s); }
+            store.session.append(set);
+        }
+        then(isFine, isFine ? u"{}" : u"");
+    });
+}
+
+void FakePage::close()
+{
+    if (std::exchange(isClosed, true)) { return; }
+    Edge::Store& store = edge.stores[profile];
+    store.pages.erase(this);
+    edge.log.append(u"close %1"_s.arg(number));
+    if (!store.pages.empty()) { return; }
+    store.session = {};
+    store.isOpen = false;
+    store.heldUntil = std::max(store.heldUntil, edge.now + edge.closeMs);
+}
+
+/** The keeper on such an Edge, with one profile that was signed in before. */
+struct Fixture
+{
+    Fixture()
+    {
+        Edge::Store& store = edge.stores[Name];
+        store.hasFile = true;
+        store.lasting = { cookie(u"sid"_s, { { u"session"_s, false }, { u"expires"_s, 1.9e9 } }) };
+        restart();
+    }
+
+    /** A new start of Comms Hub, on the same files. */
+    void restart()
+    {
+        keeper.reset();
+        keeper = std::make_unique<ProfileKeeper>(edge.world(folder.filePath(u"marks.txt"_s)));
+    }
+
+    quint64 open(const QString& name = Name, const void* browser = &First, Purpose purpose = Purpose::Page)
+    {
+        const auto number = std::make_shared<quint64>(0);
+        *number = keeper->open({ .profile = name, .browser = browser, .purpose = purpose,
+                                 .create = [this, name](const ProfileKeeper::Created& created) { edge.create(name, created); },
+                                 .opened = [this, number](long result, KeptPage* page)
+                                 {
+                                     edge.log.append(result < 0 ? u"failed"_s : u"opened %1"_s.arg(static_cast<FakePage*>(page)->number));
+                                     if (page) { pages[*number] = static_cast<FakePage*>(page); }
+                                 } });
+        return *number;
+    }
+
+    /** One that is open and signed in, as after a normal start. */
+    quint64 awake(const QString& name = Name)
+    {
+        const quint64 id = open(name);
+        edge.run(15'000);
+        edge.log.clear();
+        edge.looks = 0;
+        edge.lookedAt.clear();
+        return id;
+    }
+
+    bool isSignedIn(const QString& name = Name) { return edge.stores[name].isOpen; }
+    QStringList session(const QString& name = Name)
+    {
+        QStringList names;
+        for (const QJsonValue& one : std::as_const(edge.stores[name].session)) { names.append(one.toObject().value(u"name"_s).toString()); }
+        return names;
+    }
+
+    static inline const QString Name = u"mail"_s;
+    static inline int First = 0;
+    static inline int Second = 0;
+
+    QTemporaryDir folder;
+    Edge edge;
+    std::map<quint64, FakePage*> pages;
+    std::unique_ptr<ProfileKeeper> keeper;
+};
+
+} // namespace
+
+class TestSignIn : public QObject
+{
+    Q_OBJECT
+
+private slots:
+    void waitsUntilNobodyHasTheFile();
+    void doesNotWaitWithoutReason_data();
+    void doesNotWaitWithoutReason();
+    void looksMoreSeldomAndNotForEver();
+    void waitsOnWhenTheComputerHasSlept_data();
+    void waitsOnWhenTheComputerHasSlept();
+    void neverLooksWhileEdgeMayOpenTheFile();
+    void twoWishesForOneProfileShareIt();
+    void whoeverCancelsGetsNothing();
+    void aPageNobodyWantsAnyMoreGoesToTheNext();
+    void aPageThatNeverComesHoldsNobodyUp();
+    void aPageThatComesLateIsTaken();
+    void aFailureIsReported();
+    void aFailureIsOnlyForWhoeverAskedForThePage_data();
+    void aFailureIsOnlyForWhoeverAskedForThePage();
+    void anotherBrowserProcessWaitsForThePagesOfTheOld();
+    void knowsWhetherABrowserIsRunning();
+
+    void aProfileFromBeforeIsMarkedWithoutARetry();
+    void aStoreThatWasNotOpenedIsOpenedAgain();
+    void givesUpAfterThreeMoreTries();
+    void aMissingMarkCostsTimeOnlyOnce();
+    void anEdgeThatTakesNoMarksCostsTimeOnlyOnce();
+    void aMarkThatWasNotKeptIsNotExpected();
+    void marksGoWithTheData();
+    void anEdgeThatDoesNotAnswerStillOpens();
+
+    void theNewPageComesBeforeTheOldOneGoes();
+    void aCrashedPageWaitsForItsSuccessorButNotForEver();
+    void windowsOfAnAppGoAtOnce();
+    void aLostBrowserLeavesNothingBehind();
+
+    void sessionCookiesOutlastTheSleep();
+    void sessionCookiesComeBackExactlyOrNotAtAll();
+    void oneRefusedCookieCostsNoOtherOne();
+    void forgottenSessionsStayForgotten();
+    void aPageThatDoesNotAnswerCanSleep();
+    void whoComesBackWhileItIsReadLosesNothing();
+    void onlyTheLastReadingCounts_data();
+    void onlyTheLastReadingCounts();
+    void anErasingPageIsAlone();
+
+    void writesTakeASecondAtMost();
+    void aSignInIsWrittenSoonAndOnce();
+    void knowsWhenASignInPageWasLeft();
+
+    void readsOnlyWhatCanComeBack();
+    void setsACookieOfOneHostByItsAddress();
+    void keepsNoMoreThanItsBounds();
+    void readsNonsense_data();
+    void readsNonsense();
+    void theVaultHoldsNothingReadable();
+    void secretsAreOverwritten();
+};
+
+// ------------------------------------------------------------------------------------------------------------------ the gate
+
+void TestSignIn::waitsUntilNobodyHasTheFile()
+{
+    Fixture test;
+    const quint64 first = test.awake();
+    test.keeper->close(first, End::Closed);
+    test.edge.run(200);
+    QCOMPARE(test.edge.log, QStringList { u"close 1"_s });
+
+    test.open();
+    test.edge.run(1000);
+    QVERIFY2(!test.edge.log.contains(u"create 2"_s), "Edge would get the profile without its cookies");
+    test.edge.run(2000);
+    QCOMPARE(test.edge.log, (QStringList { u"close 1"_s, u"create 2"_s, u"opened 2"_s }));
+    QVERIFY(test.isSignedIn());
+    QCOMPARE(test.edge.badLooks, 0);
+}
+
+void TestSignIn::doesNotWaitWithoutReason_data()
+{
+    QTest::addColumn<CookieFile>("sees");
+    QTest::newRow("free") << CookieFile::Free;
+    QTest::newRow("a new profile") << CookieFile::Missing;
+    QTest::newRow("no rights to the file") << CookieFile::Unknown;
+}
+
+void TestSignIn::doesNotWaitWithoutReason()
+{
+    QFETCH(CookieFile, sees);
+    Fixture test;
+    test.edge.sees = sees;
+    test.open();
+    QCOMPARE(test.edge.log, QStringList()); // Never from inside the call.
+    test.edge.run(0);
+    QCOMPARE(test.edge.log, QStringList { u"create 1"_s });
+    test.edge.run(150);
+    QCOMPARE(test.edge.log, (QStringList { u"create 1"_s, u"opened 1"_s }));
+    QCOMPARE(test.edge.looks, 1);
+}
+
+void TestSignIn::looksMoreSeldomAndNotForEver()
+{
+    Fixture test;
+    test.edge.sees = CookieFile::Held; // A backup reads the file, say.
+    test.open();
+    test.edge.run(ProfileKeeper::GateMs - 1);
+    QCOMPARE(test.edge.log, QStringList());
+    QVERIFY(test.edge.looks < 100);
+    QCOMPARE(test.edge.lookedAt.at(1) - test.edge.lookedAt.at(0), 30);
+    QVERIFY(test.edge.lookedAt.constLast() - test.edge.lookedAt.at(test.edge.lookedAt.size() - 2) >= 200);
+    test.edge.run(200);
+    QCOMPARE(test.edge.log, (QStringList { u"create 1"_s, u"opened 1"_s }));
+}
+
+void TestSignIn::waitsOnWhenTheComputerHasSlept_data()
+{
+    QTest::addColumn<qint64>("ms");
+    QTest::newRow("a moment") << qint64(5'000);
+    QTest::newRow("longer than the gate") << qint64(15'000);
+    QTest::newRow("longer than all tries") << qint64(25'000);
+    QTest::newRow("overnight") << qint64(36'000'000);
+}
+
+void TestSignIn::waitsOnWhenTheComputerHasSlept()
+{
+    QFETCH(qint64, ms);
+    Fixture test;
+    const quint64 first = test.awake();
+    test.keeper->close(first, End::Closed);
+    test.edge.run(200);
+    test.open();
+    test.edge.run(300);
+    test.edge.standby(ms);
+    test.edge.run(5000);
+    QCOMPARE(test.edge.log, (QStringList { u"close 1"_s, u"create 2"_s, u"opened 2"_s }));
+    QVERIFY(test.isSignedIn());
+}
+
+void TestSignIn::neverLooksWhileEdgeMayOpenTheFile()
+{
+    Fixture test;
+    test.edge.createMs = 3000;
+    const quint64 first = test.open();
+    test.edge.run(100);
+    const int looks = test.edge.looks;
+    test.open(); // While the first page is on its way.
+    test.edge.run(6000);
+    test.open(); // While both live.
+    test.edge.run(6000);
+    test.keeper->close(first, End::Closed);
+    test.open();
+    test.edge.run(6000);
+    QCOMPARE(test.edge.looks, looks);
+    QCOMPARE(test.edge.badLooks, 0);
+}
+
+void TestSignIn::twoWishesForOneProfileShareIt()
+{
+    Fixture test;
+    test.edge.stores[Fixture::Name].heldUntil = 500;
+    test.open();
+    test.open();
+    test.open(u"other"_s);
+    test.edge.run(300);
+    QCOMPARE(test.edge.log, (QStringList { u"create 1"_s, u"opened 1"_s })); // Another profile waits for nobody.
+    test.edge.run(2000);
+    QCOMPARE(test.edge.log.mid(2), (QStringList { u"create 2"_s, u"opened 2"_s, u"create 3"_s, u"opened 3"_s }));
+    QVERIFY(test.isSignedIn());
+    QCOMPARE(test.edge.badLooks, 0);
+}
+
+void TestSignIn::whoeverCancelsGetsNothing()
+{
+    Fixture test;
+    test.edge.stores[Fixture::Name].heldUntil = 5000;
+    const quint64 waiting = test.open();
+    test.edge.run(1000);
+    QVERIFY(test.keeper->cancel(waiting));
+    const int looks = test.edge.looks;
+    test.edge.run(20'000);
+    QCOMPARE(test.edge.log, QStringList());
+    QCOMPARE(test.edge.looks, looks);
+
+    const quint64 created = test.open();
+    test.edge.run(50);
+    QCOMPARE(test.edge.log, QStringList { u"create 1"_s });
+    QVERIFY(test.keeper->cancel(created));
+    test.edge.run(20'000);
+    QCOMPARE(test.edge.log, (QStringList { u"create 1"_s, u"close 1"_s }));
+    QVERIFY(!test.keeper->cancel(created));
+
+    // Edge may not have opened the file yet when such a page is closed, and must not find us at it.
+    const quint64 again = test.open();
+    test.edge.run(50);
+    test.keeper->cancel(again);
+    test.edge.run(150);
+    QCOMPARE(test.edge.log.constLast(), u"close 2"_s);
+    const int before = test.edge.looks;
+    test.open();
+    test.edge.run(300);
+    QCOMPARE(test.edge.looks, before);
+}
+
+void TestSignIn::aPageNobodyWantsAnyMoreGoesToTheNext()
+{
+    Fixture test;
+    const quint64 first = test.open();
+    test.edge.run(50);
+    test.keeper->cancel(first);
+    test.open();
+    test.edge.run(5000);
+    QCOMPARE(test.edge.log, (QStringList { u"create 1"_s, u"opened 1"_s }));
+    QVERIFY(test.isSignedIn());
+}
+
+void TestSignIn::aPageThatNeverComesHoldsNobodyUp()
+{
+    Fixture test;
+    test.edge.neverCreates = true;
+    const quint64 first = test.open();
+    test.edge.run(60'000);
+    test.keeper->cancel(first);
+    test.edge.neverCreates = false;
+    test.open();
+    test.edge.run(1000);
+    QCOMPARE(test.edge.log, (QStringList { u"create 1"_s, u"create 2"_s, u"opened 2"_s }));
+}
+
+void TestSignIn::aPageThatComesLateIsTaken()
+{
+    Fixture test;
+    test.edge.createMs = ProfileKeeper::GiveUpMs + 1000;
+    const quint64 first = test.open();
+    test.edge.run(100);
+    test.keeper->cancel(first);
+    test.edge.run(ProfileKeeper::GiveUpMs + 400);
+    test.open();
+    test.edge.run(30'000);
+    QCOMPARE(test.edge.log, (QStringList { u"create 1"_s, u"create 2"_s, u"opened 1"_s, u"close 2"_s }));
+    QVERIFY2(test.isSignedIn(), "the second page would have got a store that the first one was giving up");
+    QCOMPARE(test.edge.badLooks, 0);
+}
+
+void TestSignIn::aFailureIsReported()
+{
+    Fixture test;
+    test.edge.createResult = -5;
+    test.open();
+    test.edge.run(2000);
+    QCOMPARE(test.edge.log, (QStringList { u"create 1"_s, u"failed"_s }));
+    test.edge.createResult = 0;
+    test.open();
+    test.edge.run(2000);
+    QCOMPARE(test.edge.log.mid(2), (QStringList { u"create 2"_s, u"opened 2"_s }));
+}
+
+void TestSignIn::aFailureIsOnlyForWhoeverAskedForThePage_data()
+{
+    QTest::addColumn<bool>("isErasing");
+    QTest::newRow("another app of the profile") << false;
+    QTest::newRow("signing out") << true;
+}
+
+void TestSignIn::aFailureIsOnlyForWhoeverAskedForThePage()
+{
+    QFETCH(bool, isErasing);
+    Fixture test;
+    test.edge.createResult = -5;
+    const quint64 first = test.open();
+    test.edge.run(50);
+    test.keeper->forget(Fixture::Name);
+    test.keeper->cancel(first);
+    test.open(Fixture::Name, &Fixture::First, isErasing ? Purpose::Erasing : Purpose::Page);
+    test.edge.run(100);
+    test.edge.createResult = 0;
+    test.edge.run(5000);
+    QCOMPARE(test.edge.log, (QStringList { u"create 1"_s, u"create 2"_s, u"opened 2"_s }));
+    QCOMPARE(test.edge.badLooks, 0);
+}
+
+void TestSignIn::knowsWhetherABrowserIsRunning()
+{
+    BrowserLife life;
+    QVERIFY(!life.isRunning());
+    life.asked();
+    QVERIFY(life.isRunning());
+    life.made(100);
+    QVERIFY(life.isRunning());
+
+    // All pages have gone and the process is ending. The next page is made in another one before that is reported.
+    life.asked();
+    QVERIFY(life.ended(100));
+    QVERIFY2(life.isRunning(), "another page is being made");
+    life.made(101);
+    QVERIFY(life.isRunning());
+    QVERIFY(life.ended(101));
+    QVERIFY(!life.isRunning());
+
+    life.asked();
+    life.made(102);
+    life.asked();
+    life.made(103);
+    QVERIFY2(!life.ended(102), "its pages have not gone with it");
+    QVERIFY(life.isRunning());
+    life.asked();
+    life.failed();
+    QVERIFY(life.isRunning());
+    QVERIFY(life.ended(103));
+    QVERIFY(!life.isRunning());
+
+    life.asked();
+    life.failed();
+    QVERIFY(!life.isRunning());
+}
+
+void TestSignIn::anotherBrowserProcessWaitsForThePagesOfTheOld()
+{
+    Fixture test;
+    const quint64 old = test.awake();
+    test.open(Fixture::Name, &Fixture::Second);
+    test.edge.run(2000);
+    QCOMPARE(test.edge.log, QStringList());
+    QCOMPARE(test.edge.looks, 0);
+    test.keeper->close(old, End::Closed);
+    test.edge.run(5000);
+    QCOMPARE(test.edge.log, (QStringList { u"close 1"_s, u"create 2"_s, u"opened 2"_s }));
+    QVERIFY(test.isSignedIn());
+}
+
+// ----------------------------------------------------------------------------------------------------------------- the knock
+
+void TestSignIn::aProfileFromBeforeIsMarkedWithoutARetry()
+{
+    Fixture test;
+    const quint64 id = test.awake();
+    QCOMPARE(test.edge.made, 1);
+    QVERIFY(test.edge.stores[Fixture::Name].isMarked);
+    QVERIFY2(test.edge.writes > 0, "expected only once it is on disk");
+    test.keeper->close(id, End::Closed);
+    test.edge.run(5000);
+
+    test.restart(); // Remembered.
+    test.edge.isAlwaysShut = true;
+    test.open();
+    test.edge.run(1000);
+    QVERIFY(!test.edge.log.contains(u"opened 2"_s));
+}
+
+void TestSignIn::aStoreThatWasNotOpenedIsOpenedAgain()
+{
+    Fixture test;
+    const quint64 id = test.awake();
+    test.keeper->close(id, End::Closed);
+    test.edge.run(100);
+    test.edge.sees = CookieFile::Free; // The gate is wrong.
+    test.open();
+    test.edge.run(200);
+    QCOMPARE(test.edge.log, (QStringList { u"close 1"_s, u"create 2"_s, u"close 2"_s }));
+    test.edge.run(20'000);
+    QCOMPARE(test.edge.log.constLast(), u"opened %1"_s.arg(test.edge.made));
+    QVERIFY(test.edge.made > 2);
+    QVERIFY(test.isSignedIn());
+}
+
+void TestSignIn::givesUpAfterThreeMoreTries()
+{
+    Fixture test;
+    const quint64 id = test.awake();
+    test.keeper->close(id, End::Closed);
+    test.edge.isAlwaysShut = true;
+    test.edge.run(5000);
+    const int marks = test.edge.marksSet;
+    test.edge.log.clear();
+    test.open();
+    test.edge.run(60'000);
+    QCOMPARE(test.edge.log, (QStringList { u"create 2"_s, u"close 2"_s, u"create 3"_s, u"close 3"_s, u"create 4"_s, u"close 4"_s, u"create 5"_s,
+                                           u"opened 5"_s }));
+    QCOMPARE(test.edge.marksSet, marks + 1); // Anew.
+    QCOMPARE(test.edge.badLooks, 0);
+}
+
+void TestSignIn::aMissingMarkCostsTimeOnlyOnce()
+{
+    Fixture test;
+    const quint64 id = test.awake();
+    test.keeper->close(id, End::Closed);
+    test.edge.run(5000);
+    test.edge.stores[Fixture::Name].isMarked = false;
+    test.edge.log.clear();
+    // It could as well be a file that was not opened.
+    const quint64 next = test.open();
+    test.edge.run(20'000);
+    QCOMPARE(test.edge.log.constLast(), u"opened 5"_s);
+    QVERIFY(test.isSignedIn());
+    QVERIFY(test.edge.stores[Fixture::Name].isMarked);
+    test.keeper->close(next, End::Closed);
+    test.edge.run(5000);
+    test.edge.log.clear();
+    test.open();
+    test.edge.run(500);
+    QCOMPARE(test.edge.log, (QStringList { u"create 6"_s, u"opened 6"_s }));
+}
+
+void TestSignIn::anEdgeThatTakesNoMarksCostsTimeOnlyOnce()
+{
+    Fixture test;
+    const quint64 id = test.awake();
+    test.keeper->close(id, End::Closed);
+    test.edge.run(5000);
+    test.edge.forgetsMarks = true; // Such as by a rule of the company from now on.
+    test.edge.stores[Fixture::Name].isMarked = false;
+    const quint64 next = test.open();
+    test.edge.run(20'000);
+    QCOMPARE(test.edge.log.constLast(), u"opened 5"_s);
+    test.keeper->close(next, End::Closed);
+    test.edge.run(5000);
+    test.edge.log.clear();
+    test.open();
+    test.edge.run(500);
+    QCOMPARE(test.edge.log, (QStringList { u"create 6"_s, u"opened 6"_s }));
+}
+
+void TestSignIn::aMarkThatWasNotKeptIsNotExpected()
+{
+    Fixture test;
+    test.edge.forgetsMarks = true;
+    test.edge.stores[Fixture::Name].lasting = {};
+    for (int start = 0; start < 3; ++start)
+    {
+        const quint64 id = test.awake();
+        QCOMPARE(test.edge.made, start + 1);
+        test.keeper->close(id, End::Closed);
+        test.edge.run(5000);
+        test.restart();
+    }
+}
+
+void TestSignIn::marksGoWithTheData()
+{
+    Fixture test;
+    const quint64 id = test.awake();
+    test.keeper->close(id, End::Closed);
+    test.edge.run(5000);
+    Edge::Store& store = test.edge.stores[Fixture::Name];
+    store.lasting = {};
+    store.isMarked = false;
+    test.keeper->emptied(Fixture::Name);
+    test.edge.log.clear();
+    test.open();
+    test.edge.run(500);
+    QCOMPARE(test.edge.log, (QStringList { u"create 2"_s, u"opened 2"_s }));
+}
+
+void TestSignIn::anEdgeThatDoesNotAnswerStillOpens()
+{
+    Fixture test;
+    test.edge.isMute = true;
+    test.open();
+    test.edge.run(ProfileKeeper::KnockMs + 200);
+    QCOMPARE(test.edge.log, (QStringList { u"create 1"_s, u"opened 1"_s }));
+}
+
+// ----------------------------------------------------------------------------------------------------------- new before old
+
+void TestSignIn::theNewPageComesBeforeTheOldOneGoes()
+{
+    for (const bool oldGoesFirst : { true, false })
+    {
+        Fixture test;
+        const quint64 old = test.awake();
+        test.edge.stores[Fixture::Name].session = { cookie(u"key"_s) };
+        if (oldGoesFirst) { test.keeper->close(old, End::Closed); }
+        test.open();
+        test.edge.run(0);
+        if (!oldGoesFirst) { test.keeper->close(old, End::Closed); }
+        test.edge.run(1000);
+        QCOMPARE(test.edge.log, (QStringList { u"create 2"_s, u"close 1"_s, u"opened 2"_s }));
+        QVERIFY(test.isSignedIn());
+        QCOMPARE(test.session(), QStringList { u"key"_s });
+        QCOMPARE(test.edge.looks, 0);
+    }
+}
+
+void TestSignIn::aCrashedPageWaitsForItsSuccessorButNotForEver()
+{
+    Fixture test;
+    const quint64 old = test.awake();
+    test.edge.stores[Fixture::Name].session = { cookie(u"key"_s) };
+    test.keeper->close(old, End::Crashed);
+    QVERIFY(test.pages.at(old)->refuses);
+    test.edge.run(60'000);
+    QCOMPARE(test.edge.log, QStringList());
+    const quint64 next = test.open();
+    test.edge.run(1000);
+    QCOMPARE(test.edge.log, (QStringList { u"create 2"_s, u"close 1"_s, u"opened 2"_s }));
+    QCOMPARE(test.session(), QStringList { u"key"_s });
+
+    test.keeper->close(next, End::Crashed);
+    test.edge.run(ProfileKeeper::CrashedMs + 100);
+    QCOMPARE(test.edge.log.constLast(), u"close 2"_s);
+
+    const quint64 last = test.open();
+    test.edge.run(5000);
+    QCOMPARE(test.session(), QStringList { u"key"_s });
+    test.keeper->close(last, End::Crashed);
+    test.keeper->letCrashedGo(); // Its browser process has to end.
+    test.edge.run(100);
+    QCOMPARE(test.edge.log.constLast(), u"close 3"_s);
+}
+
+void TestSignIn::windowsOfAnAppGoAtOnce()
+{
+    Fixture test;
+    const quint64 app = test.awake();
+    const quint64 window = test.open();
+    test.edge.run(1000);
+    const int reads = test.edge.reads;
+    test.keeper->close(window, End::Closed);
+    QCOMPARE(test.edge.log, (QStringList { u"create 2"_s, u"opened 2"_s, u"close 2"_s }));
+    QCOMPARE(test.edge.reads, reads);
+    Q_UNUSED(app)
+}
+
+void TestSignIn::aLostBrowserLeavesNothingBehind()
+{
+    Fixture test;
+    const quint64 crashed = test.awake();
+    test.keeper->close(crashed, End::Crashed);
+    test.keeper->lost(&Fixture::First);
+    test.edge.run(10);
+    QCOMPARE(test.edge.log, QStringList { u"close 1"_s });
+
+    const quint64 used = test.open(Fixture::Name, &Fixture::Second);
+    test.edge.run(5000);
+    test.keeper->lost(&Fixture::Second);
+    test.keeper->close(used, End::Lost);
+    test.edge.run(10);
+    QCOMPARE(test.edge.log.constLast(), u"close 2"_s);
+
+    // While a page is asked for the mark.
+    test.edge.run(5000);
+    test.edge.isMute = true;
+    test.open();
+    test.edge.run(200);
+    test.keeper->lost(&Fixture::First);
+    test.edge.run(10);
+    QCOMPARE(test.edge.log.mid(test.edge.log.size() - 2), (QStringList { u"close 3"_s, u"failed"_s }));
+}
+
+// --------------------------------------------------------------------------------------------------------- session cookies
+
+void TestSignIn::sessionCookiesOutlastTheSleep()
+{
+    Fixture test;
+    const quint64 id = test.awake();
+    const QJsonArray before {
+        cookie(u"host"_s), cookie(u"domain"_s, { { u"domain"_s, u".example.com"_s }, { u"sameSite"_s, u"None"_s } }),
+        cookie(u"__Host-key"_s, { { u"sameSite"_s, u"Strict"_s } }),
+        cookie(u"chips"_s, { { u"partitionKey"_s, QJsonObject { { u"topLevelSite"_s, u"https://example.com"_s }, { u"hasCrossSiteAncestor"_s, true } } } }),
+        cookie(u"plain"_s, { { u"secure"_s, false }, { u"httpOnly"_s, false }, { u"value"_s, u"a\"b\\c ü"_s } }) };
+    test.edge.stores[Fixture::Name].session = before;
+    test.keeper->close(id, End::Closed);
+    test.edge.run(5000);
+    QCOMPARE(test.edge.log, QStringList { u"close 1"_s });
+    QCOMPARE(test.session(), QStringList());
+
+    const quint64 next = test.open();
+    test.edge.run(2000);
+    QCOMPARE(test.edge.stores[Fixture::Name].session, before); // In the same order, too.
+    QCOMPARE(test.edge.log.mid(1), (QStringList { u"create 2"_s, u"opened 2"_s }));
+
+    // Kept once: what the page then does with them counts.
+    test.edge.stores[Fixture::Name].session = {};
+    test.keeper->close(next, End::Closed);
+    test.edge.run(5000);
+    const quint64 third = test.open();
+    test.edge.run(2000);
+    QCOMPARE(test.session(), QStringList());
+
+    // Also when nobody can say what the page did with them.
+    test.edge.stores[Fixture::Name].session = { cookie(u"key"_s) };
+    test.keeper->close(third, End::Closed);
+    test.edge.run(5000);
+    const quint64 fourth = test.open();
+    test.edge.run(2000);
+    QCOMPARE(test.session(), QStringList { u"key"_s });
+    test.edge.isMute = true;
+    test.keeper->close(fourth, End::Closed);
+    test.edge.run(20'000);
+    test.edge.isMute = false;
+    test.open();
+    test.edge.run(2000);
+    QCOMPARE(test.session(), QStringList());
+}
+
+void TestSignIn::sessionCookiesComeBackExactlyOrNotAtAll()
+{
+    Fixture test;
+    const quint64 id = test.awake();
+    test.edge.stores[Fixture::Name].session = { cookie(u"one"_s), cookie(u"two"_s), cookie(u"three"_s), cookie(u"four"_s) };
+    test.keeper->close(id, End::Closed);
+    test.edge.run(5000);
+    test.edge.refused = u"two"_s;
+    test.edge.bent = u"three"_s;
+    test.open();
+    test.edge.run(2000);
+    QCOMPARE(test.session(), (QStringList { u"one"_s, u"four"_s }));
+    QCOMPARE(test.edge.log.constLast(), u"opened 2"_s);
+}
+
+void TestSignIn::oneRefusedCookieCostsNoOtherOne()
+{
+    Fixture test;
+    const quint64 id = test.awake();
+    QStringList names;
+    for (int i = 0; i < 150; ++i) { names.append(QString::number(i)); }
+    for (const QString& name : std::as_const(names)) { test.edge.stores[Fixture::Name].session.append(cookie(name)); }
+    test.keeper->close(id, End::Closed);
+    test.edge.run(5000);
+    test.edge.refused = names.takeAt(20);
+    test.edge.answerMs = 200; // A slow computer. Each in turn would take half a minute.
+    test.open();
+    test.edge.run(ProfileKeeper::RestoreMs);
+    QCOMPARE(test.edge.log.constLast(), u"opened 2"_s);
+    QCOMPARE(test.session(), names); // In the same order.
+}
+
+void TestSignIn::forgottenSessionsStayForgotten()
+{
+    const auto sessionAfter = [](const std::function<void(Fixture&, quint64)>& closeAndForget)
+    {
+        Fixture test;
+        const quint64 id = test.awake();
+        test.edge.stores[Fixture::Name].session = { cookie(u"key"_s) };
+        closeAndForget(test, id);
+        test.edge.run(5000);
+        test.open();
+        test.edge.run(5000);
+        return test.session();
+    };
+    QCOMPARE(sessionAfter([](Fixture& test, quint64 id) { test.keeper->close(id, End::Closed); }), QStringList { u"key"_s });
+    QCOMPARE(sessionAfter([](Fixture& test, quint64 id) { test.keeper->forget(Fixture::Name); test.keeper->close(id, End::Closed); }), QStringList());
+    QCOMPARE(sessionAfter([](Fixture& test, quint64 id) { test.keeper->close(id, End::Closed); test.keeper->forget(Fixture::Name); }), QStringList());
+    QCOMPARE(sessionAfter([](Fixture& test, quint64 id)
+                          { test.keeper->close(id, End::Closed); test.edge.run(1000); test.keeper->forget(Fixture::Name); }), QStringList());
+    QCOMPARE(sessionAfter([](Fixture& test, quint64 id) { test.keeper->close(id, End::Crashed); test.keeper->forget(Fixture::Name); }), QStringList());
+    QCOMPARE(sessionAfter([](Fixture& test, quint64 id) { test.keeper->close(id, End::Closed); test.edge.run(1000); test.restart(); }), QStringList());
+}
+
+void TestSignIn::aPageThatDoesNotAnswerCanSleep()
+{
+    Fixture test;
+    const quint64 id = test.awake();
+    test.edge.isMute = true;
+    test.keeper->close(id, End::Closed);
+    test.edge.run(ProfileKeeper::ReadMs - 100);
+    QCOMPARE(test.edge.log, QStringList());
+    QVERIFY(test.pages.at(id)->refuses);
+    test.edge.run(200);
+    QCOMPARE(test.edge.log, QStringList { u"close 1"_s });
+}
+
+void TestSignIn::whoComesBackWhileItIsReadLosesNothing()
+{
+    Fixture test;
+    const quint64 id = test.awake();
+    test.edge.stores[Fixture::Name].session = { cookie(u"key"_s) };
+    test.edge.answerMs = 400;
+    test.keeper->close(id, End::Closed);
+    test.edge.run(350);
+    test.open();
+    test.edge.run(5000);
+    QCOMPARE(test.edge.log, (QStringList { u"create 2"_s, u"close 1"_s, u"opened 2"_s }));
+    QCOMPARE(test.session(), QStringList { u"key"_s });
+}
+
+void TestSignIn::onlyTheLastReadingCounts_data()
+{
+    QTest::addColumn<bool>("isMute");
+    QTest::newRow("the first one's time runs out") << false;
+    QTest::newRow("no answer to the last one") << true;
+}
+
+/** The page signs out between the two. What it had before must not come back. */
+void TestSignIn::onlyTheLastReadingCounts()
+{
+    QFETCH(bool, isMute);
+    Fixture test;
+    const quint64 id = test.awake();
+    test.edge.stores[Fixture::Name].session = { cookie(u"key"_s) };
+    test.edge.answerMs = 300;
+    test.edge.createMs = 60'000;
+    test.keeper->close(id, End::Closed);
+    test.edge.run(100);
+    const quint64 next = test.open();
+    test.edge.run(ProfileKeeper::ReadMs - 200);
+    test.edge.stores[Fixture::Name].session = {};
+    test.edge.isMute = isMute;
+    test.keeper->cancel(next);
+    test.edge.run(100'000);
+    QVERIFY(test.edge.log.contains(u"close 1"_s));
+
+    test.edge.isMute = false;
+    test.edge.answerMs = 5;
+    test.edge.createMs = 120;
+    test.open();
+    test.edge.run(5000);
+    QVERIFY(test.edge.log.constLast().startsWith(u"opened"_s));
+    QCOMPARE(test.session(), QStringList());
+}
+
+void TestSignIn::anErasingPageIsAlone()
+{
+    Fixture test;
+    const quint64 app = test.awake();
+    test.edge.stores[Fixture::Name].session = { cookie(u"key"_s) };
+    const int marks = test.edge.marksSet;
+    test.keeper->forget(Fixture::Name);
+    test.keeper->close(app, End::Closed);
+    const quint64 eraser = test.open(Fixture::Name, &Fixture::First, Purpose::Erasing);
+    test.edge.run(5000);
+    QCOMPARE(test.edge.log.constLast(), u"opened 2"_s);
+    QCOMPARE(test.edge.marksSet, marks);
+    test.open();
+    test.edge.run(5000);
+    QCOMPARE(test.edge.log.constLast(), u"opened 2"_s);
+    test.keeper->emptied(Fixture::Name);
+    const int reads = test.edge.reads;
+    test.keeper->close(eraser, End::Closed);
+    QCOMPARE(test.edge.log.constLast(), u"close 2"_s);
+    QCOMPARE(test.edge.reads, reads);
+    test.edge.run(5000);
+    QCOMPARE(test.edge.log.constLast(), u"opened 3"_s);
+    QCOMPARE(test.session(), QStringList());
+    QCOMPARE(test.edge.badLooks, 0);
+}
+
+// ----------------------------------------------------------------------------------------------------- written in good time
+
+void TestSignIn::writesTakeASecondAtMost()
+{
+    Fixture test;
+    qint64 doneAt = -1;
+    int runs = 0;
+    const auto done = [&] { ++runs; doneAt = test.edge.now; };
+    test.keeper->writeAll(done);
+    QCOMPARE(runs, 1); // Nothing is open.
+
+    test.awake();
+    test.open(); // A window of the same app shares its cookies.
+    test.awake(u"other"_s);
+    test.edge.writes = 0;
+    qint64 start = test.edge.now;
+    test.keeper->writeAll(done);
+    QCOMPARE(runs, 1);
+    test.edge.run(100);
+    QCOMPARE(runs, 2);
+    QCOMPARE(doneAt - start, test.edge.answerMs);
+    QCOMPARE(test.edge.writes, 2);
+
+    test.edge.isMute = true;
+    start = test.edge.now;
+    test.keeper->writeAll(done);
+    test.edge.run(5000);
+    QCOMPARE(runs, 3);
+    QVERIFY(doneAt - start <= 1000);
+    test.keeper->writeAll(done); // Windows ends the session right after that, say. It has had its second.
+    QCOMPARE(runs, 4);
+    test.edge.run(5000);
+    QCOMPARE(runs, 4);
+}
+
+void TestSignIn::aSignInIsWrittenSoonAndOnce()
+{
+    Fixture test;
+    test.awake();
+    test.edge.writes = 0;
+    test.keeper->signInLeft(Fixture::Name);
+    test.edge.run(3000);
+    test.keeper->signInLeft(Fixture::Name); // A second step.
+    test.edge.run(4000);
+    QCOMPARE(test.edge.writes, 0);
+    test.edge.run(120'000);
+    QCOMPARE(test.edge.writes, 1);
+}
+
+void TestSignIn::knowsWhenASignInPageWasLeft()
+{
+    Service service;
+    service.url = QUrl(u"https://mail.google.com/"_s);
+    SignInWatch watch(service);
+    const QUrl app(u"https://mail.google.com/mail/u/0/"_s);
+    const QUrl signIn(u"https://accounts.google.com/v3/signin/identifier"_s);
+    QVERIFY(!watch.hasLeft(app));
+    QVERIFY(!watch.hasLeft(signIn));
+    QVERIFY(!watch.hasLeft(signIn));
+    QVERIFY(watch.hasLeft(app));
+    QVERIFY(!watch.hasLeft(app));
+    QVERIFY(!watch.hasLeft(signIn));
+    QVERIFY(watch.hasLeft()); // A window that closes itself afterwards.
+    QVERIFY(!watch.hasLeft());
+}
+
+// ------------------------------------------------------------------------------------------------------------- the cookies
+
+void TestSignIn::readsOnlyWhatCanComeBack()
+{
+    const QString answer = answerWith({ cookie(u"key"_s), cookie(u"lasting"_s, { { u"session"_s, false } }), cookie(u"opaque"_s, { { u"partitionKeyOpaque"_s, true } }),
+                                        cookie(u"odd"_s, { { u"domain"_s, u"a\"b"_s } }), cookie(u"none"_s, { { u"domain"_s, QString() } }),
+                                        cookie(u"{\"session\":false}]"_s) });
+    const auto found = SessionCookies::from(toSecret(answer));
+    QVERIFY(found);
+    QCOMPARE(found->count(), std::size_t(2));
+    QCOMPARE(SessionCookies::from(found->answer())->answer(), found->answer());
+}
+
+void TestSignIn::setsACookieOfOneHostByItsAddress()
+{
+    const auto set = [](const QJsonObject& other)
+    {
+        const auto found = SessionCookies::from(toSecret(answerWith({ cookie(u"key"_s, other) })));
+        return QJsonDocument::fromJson(toQt(found->toSet()).toUtf8()).object().value(u"cookies"_s).toArray().at(0).toObject();
+    };
+    const QJsonObject host = set({});
+    QCOMPARE(host.value(u"url"_s), u"https://mail.example.com/"_s);
+    QVERIFY(!host.contains(u"domain"_s));
+    QVERIFY2(!host.contains(u"sameSite"_s), "not given is not the same as any value");
+    QCOMPARE(host.value(u"httpOnly"_s), true);
+    QCOMPARE(set({ { u"secure"_s, false } }).value(u"url"_s), u"http://mail.example.com/"_s);
+    const QJsonObject domain = set({ { u"domain"_s, u".example.com"_s }, { u"sameSite"_s, u"None"_s } });
+    QCOMPARE(domain.value(u"domain"_s), u".example.com"_s);
+    QVERIFY(!domain.contains(u"url"_s));
+    QCOMPARE(domain.value(u"sameSite"_s), u"None"_s);
+}
+
+void TestSignIn::keepsNoMoreThanItsBounds()
+{
+    QJsonArray many;
+    for (int i = 0; i < 1000; ++i) { many.append(cookie(QString::number(i))); }
+    QCOMPARE(SessionCookies::from(toSecret(answerWith(many)))->count(), SessionCookies::MaxCount);
+
+    QJsonArray large;
+    for (int i = 0; i < 100; ++i) { large.append(cookie(QString::number(i), { { u"value"_s, QString(20'000, u'x') } })); }
+    const auto found = SessionCookies::from(toSecret(answerWith(large)));
+    QVERIFY(found->answer().size() <= SessionCookies::MaxCharacters + SessionCookies::MaxCount + 20);
+    QVERIFY(found->count() > 20);
+
+    const QString huge = answerWith({ cookie(u"huge"_s, { { u"value"_s, QString(40'000, u'x') } }), cookie(u"key"_s) });
+    QCOMPARE(SessionCookies::from(toSecret(huge))->count(), std::size_t(1));
+}
+
+void TestSignIn::readsNonsense_data()
+{
+    QTest::addColumn<QString>("answer");
+    const QString whole = answerWith({ cookie(u"key"_s) });
+    for (qsizetype length = 0; length < whole.size(); length += 7) { QTest::addRow("cut after %d", int(length)) << whole.first(length); }
+    QTest::newRow("nothing in it") << u"{}"_s;
+    QTest::newRow("no list") << u"{\"cookies\":3}"_s;
+    QTest::newRow("null") << u"null"_s;
+    QTest::newRow("deep") << u"{\"cookies\":"_s + QString(100'000, u'[');
+    QTest::newRow("backslash at the end") << u"{\"cookies\":[{\"name\":\"\\"_s;
+}
+
+void TestSignIn::readsNonsense()
+{
+    QFETCH(QString, answer);
+    QVERIFY(!SessionCookies::from(toSecret(answer)));
+}
+
+void TestSignIn::theVaultHoldsNothingReadable()
+{
+    QByteArray locked;
+    bool works = true;
+    SessionVault vault({ [&](void* memory, std::size_t bytes)
+                         {
+                             if (!works || !Edge::scramble(memory, bytes)) { return false; }
+                             locked = QByteArray(static_cast<const char*>(memory), static_cast<qsizetype>(bytes));
+                             return true;
+                         },
+                         [&](void* memory, std::size_t bytes) { return works && Edge::scramble(memory, bytes); } });
+    const SessionCookies cookies = *SessionCookies::from(toSecret(answerWith({ cookie(u"key"_s) })));
+    vault.put(u"mail"_s, cookies);
+    QVERIFY(!locked.isEmpty());
+    const QString secret = u"v-key"_s;
+    QVERIFY(!locked.contains(QByteArrayView(reinterpret_cast<const char*>(secret.utf16()), secret.size() * 2)));
+    QCOMPARE(vault.get(u"mail"_s)->answer(), cookies.answer());
+    QVERIFY(!vault.get(u"chat"_s));
+    vault.drop(u"mail"_s);
+    QVERIFY(vault.isEmpty());
+
+    works = false;
+    vault.put(u"mail"_s, cookies);
+    QVERIFY2(vault.isEmpty(), "rather nothing than something readable");
+}
+
+void TestSignIn::secretsAreOverwritten()
+{
+    char text[] = "secret";
+    wipe(text, 3);
+    QCOMPARE(QByteArray(text, 6), QByteArray("\0\0\0ret", 6));
+}
+
+QTEST_GUILESS_MAIN(TestSignIn)
+#include "tst_engine_signin.moc"

@@ -29,6 +29,7 @@
 #include <QToolTip>
 
 #include <algorithm>
+#include <cmath>
 #include <memory>
 
 namespace driver
@@ -279,6 +280,20 @@ inline QWidget* showTip(QWidget* widget)
     const QWidgetList all = QApplication::topLevelWidgets();
     const auto tip = std::ranges::find_if(all, [](const QWidget* one) { return one->inherits("QTipLabel") && one->isVisible(); });
     return tip == all.end() ? nullptr : *tip;
+}
+
+/** WCAG 2. */
+inline double luminance(const QColor& colour)
+{
+    const auto part = [](double value) { return value <= 0.03928 ? value / 12.92 : std::pow((value + 0.055) / 1.055, 2.4); };
+    return 0.2126 * part(colour.redF()) + 0.7152 * part(colour.greenF()) + 0.0722 * part(colour.blueF());
+}
+
+inline double contrast(const QColor& a, const QColor& b)
+{
+    const double one = luminance(a) + 0.05;
+    const double two = luminance(b) + 0.05;
+    return std::max(one, two) / std::min(one, two);
 }
 
 /** Whatever a test opened must be gone: a window that outlives its owner is a leak. */

@@ -92,6 +92,7 @@ void Sheet::resizeEvent(QResizeEvent* event)
     // A message can make it longer while it is open.
     const int below = geometry().bottom() - screen()->availableGeometry().bottom();
     if (isVisible() && !isFramed() && below > 0) { move(x(), std::max(screen()->availableGeometry().top(), y() - below)); }
+    if (isVisible() && event->size().height() > event->oldSize().height()) { emit grown(); }
 }
 
 void Sheet::mousePressEvent(QMouseEvent* event)

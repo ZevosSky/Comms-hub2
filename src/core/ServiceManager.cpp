@@ -11,6 +11,7 @@
  */
 #include "core/ServiceManager.h"
 
+#include "core/Catalog.h"
 #include "core/UrlPolicy.h"
 
 #include <QPointer>
@@ -172,6 +173,9 @@ struct ServiceManager::Private
         const Entry* entry = find(activeId);
         return entry && entry->view && entry->failure == Entry::Failure::None ? entry : nullptr;
     }
+
+    /** Not always the address in the settings: somebody may have saved one from inside such a session. */
+    static QUrl homeOf(const Entry& entry) { return catalog::homeOf(entry.service.url); }
 
     /** A signed-out page has no messages to wait for, so pinning it would only cost memory. */
     static bool pinned(const Entry& entry) { return entry.service.keepAlive && !entry.signedOutAt; }
@@ -377,7 +381,9 @@ struct ServiceManager::Private
         if (!entry.service.enabled || entry.serial != 0 || entry.locked) { return; }
         entry.woken = entry.visited && entry.failure == Entry::Failure::None;
         clearFailure(entry);
-        if (!url::isWeb(entry.lastUrl)) { entry.lastUrl = entry.service.url; }
+        // The addresses inside some apps hold the number of a session that may be over by now.
+        const catalog::App* const app = catalog::rowOf(entry.service);
+        if (!url::isWeb(entry.lastUrl) || (app && app->wakesAtHome)) { entry.lastUrl = homeOf(entry); }
         if (!url::isWeb(entry.lastUrl))
         {
             fail(entry, Entry::Failure::Load, u"The address must start with https:// or http://."_s);
@@ -397,12 +403,14 @@ struct ServiceManager::Private
         for (const auto& item : q->m_entries) { if (waits(*item.second)) { item.second->createAt -= first - now; } }
     }
 
-    /** A page that hangs keeps the reload from getting anywhere, so the app gets another one. */
+    /** A page that hangs lets nobody go, be it for a reload or for home, so the app gets another one. */
     void checked(Entry& entry, const GuestState& guest, qint64 waited)
     {
         entry.check = 0;
         // One without our script, such as a PDF, has nothing to say either, but says so at once.
         if (guest.answered || waited < HangMs / 2) { return; }
+        // It waits for the user, perhaps with "Leave this page?" because of this very call.
+        if (guest.heldByBox) { return; }
         closePage(entry);
         ensure(entry);
         entry.woken = false; // Not that the user would know of.
@@ -454,12 +462,14 @@ struct ServiceManager::Private
         const bool forced = entry.questionForced;
         const bool isEarly = entry.questionEarly;
         cancelQuestion(entry);
+        // One frame may hang, such as an advertisement, while the one beside it holds a mail.
+        const bool heard = guest.answered || guest.holdsSomething();
 
         if (manual)
         {
-            // What would be lost stops "Sleep now", and so does a window opened meanwhile. A hung page cannot object, but what
-            // one of its frames has said before the time was up counts.
-            believe(entry, guest);
+            // What would be lost stops "Sleep now", and so does a window opened meanwhile. A hung page cannot object.
+            // One that has gone silent since it spoke of a draft holds it still.
+            if (heard) { believe(entry, guest); }
             const Protection lost = holds(entry);
             const Protection why = lost != Protection::None ? lost : entry.popups > 0 && !forced ? Protection::Popup : Protection::None;
             if (why == Protection::None) { putToSleep(entry, true); return; }
@@ -469,29 +479,29 @@ struct ServiceManager::Private
             return;
         }
 
-        const bool objects = guest.draft || guest.captures > 0 || guest.vetoesUnload || guest.sending;
         // The app may have been pinned, or started a call or a sound, while the page was answering.
         const bool onlyToKnow = !maySleep(entry);
         if (onlyToKnow || entry.captureUntil > now || entry.mediaUntil > now)
         {
             if (onlyToKnow && entry.askedAt)
             {
-                if (guest.answered || objects) { believe(entry, guest); }
+                if (heard) { believe(entry, guest); }
                 entry.askedAt = now;
             }
             schedule(entry);
             return;
         }
-        if (isEarly && !objects && (!guest.answered || guest.watching))
+        if (isEarly && !guest.holdsSomething() && (!guest.answered || guest.watching))
         {
             // With too little memory a page that is well may take long to answer. Another one goes instead.
             entry.earlyFrom = now + EarlyAgainMs;
             schedule(entry);
             return;
         }
-        if (!guest.answered && !objects)
+        if (!heard)
         {
-            if (entry.unanswered) { putToSleep(entry, false); return; }
+            // What it said last still holds, however long it has been silent. Reload is the way out.
+            if (entry.unanswered && holds(entry) == Protection::None) { putToSleep(entry, false); return; }
             entry.unanswered = true;
             entry.askedAt = now;
             schedule(entry);
@@ -502,7 +512,7 @@ struct ServiceManager::Private
         entry.unanswered = false;
         entry.askedAt.reset();
         believe(entry, guest);
-        if (objects)
+        if (guest.holdsSomething())
         {
             entry.askedAt = now;
             schedule(entry);
@@ -535,10 +545,7 @@ struct ServiceManager::Private
         if (url::isWeb(address))
         {
             // Nothing had run in this view before, so only the server can have redirected the home address.
-            const bool downgraded = entry.service.url.scheme() == u"https"_s && address.scheme() != u"https"_s;
-            // A sign-in provider is not the app's own site just because nobody is signed in.
-            const bool foreign = url::isSignInPage(address, entry.service);
-            if (entry.landingOpen && !downgraded && !foreign) { entry.landing = address; }
+            if (entry.landingOpen && url::isLanding(address, entry.service)) { entry.landing = address; }
             entry.landingOpen = false;
             addressChanged(entry, address);
             // An engine's own blank or error page is no sign that the app is back, and there is nothing in it to reload.
@@ -782,7 +789,7 @@ struct ServiceManager::Private
         entry->inactiveSince = clock();
         entry->zoomDue = true;
         entry->navigation = Entry::Navigation::Load;
-        entry->landingOpen = entry->lastUrl == entry->service.url;
+        entry->landingOpen = entry->lastUrl == homeOf(*entry);
         listenTo(*entry);
         schedule(*entry);
         emit q->viewCreated(service.id, entry->view.get());
@@ -1062,9 +1069,13 @@ void ServiceManager::goHome()
     Entry* const entry = d->find(d->activeId);
     if (!entry || !url::isWeb(entry->service.url)) { return; }
     d->clearFailure(*entry);
-    entry->lastUrl = entry->service.url;
-    if (entry->view) { entry->navigation = Entry::Navigation::Load; }
-    else { d->ensure(*entry); }
+    entry->lastUrl = Private::homeOf(*entry);
+    if (!entry->view) { d->ensure(*entry); }
+    else
+    {
+        entry->navigation = Entry::Navigation::Load;
+        entry->checkDue = entry->committed && entry->check == 0;
+    }
     d->settle();
 }
 

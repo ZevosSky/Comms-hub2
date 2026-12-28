@@ -4,8 +4,8 @@
  */
 #pragma once
 
-#include "core/RateLimiter.h"
 #include "engine/WebView.h"
+#include "engine/common/PageMessages.h"
 #include "engine/qtwebengine/FrameGate.h"
 
 #include <QElapsedTimer>
@@ -53,6 +53,9 @@ public:
     void documentChanged();
     /** The first navigation of a popup goes where window.open() said, and the app has already agreed to that. */
     void expectFirst(const QUrl& url) { m_expected = url; }
+    /** The next navigation is the app's own. Call it right before. */
+    void appNavigates() { m_messages.appNavigates(); }
+    const PageMessages& messages() const { return m_messages; }
     /** Ends the site and keeps only this object, for a queued call of the engine's that still uses it. */
     void empty();
 
@@ -68,20 +71,17 @@ protected:
 private:
     void checkNavigation(QWebEngineNavigationRequest& request);
     bool mayHaveFolder(const QString& folder);
-    bool mayShowMessage();
-    bool isOwnOrigin(const QUrl& origin) const;
-    QString speaker(const QUrl& origin) const;
+    PageMessages::Answer ask(const PageMessages::Message& message);
 
     LivePage& m_live;
     QUrl m_destination;
     QUrl m_expected;
-    RateLimiter m_messages { 4, 30000 };
     QElapsedTimer m_clock;
+    PageMessages m_messages;
     bool m_wasRefused = false;
     bool m_isLeaving = false;
     bool m_isRepeatable = false;
     bool m_nextIsRepeatable = false; ///< For the document that is on its way.
-    bool m_messagesMuted = false;
     bool m_isEmpty = false;
 };
 
@@ -189,6 +189,7 @@ signals:
 private:
     static void end(std::unique_ptr<LivePage> page);
 
+    const QString m_serviceName;
     // Members are destroyed from the last to the first: tools, view, page, and only then the hold on the profile they use.
     std::shared_ptr<ProfileHost> m_profile;
     std::unique_ptr<GuestPage> m_page;
@@ -202,7 +203,6 @@ private:
 
     WebView* m_webView;
     WebViewDelegate* m_delegate;
-    QString m_serviceName;
     int m_calls = 0;
     bool m_retired = false;   ///< Ends with the last of the calls that are on the stack.
     bool m_committed = false;

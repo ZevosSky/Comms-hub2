@@ -57,9 +57,9 @@ EOF
 set -e
 if [ "$1" = purge ] || [ "$1" = remove ]; then
     rm -f /etc/apparmor.d/comms-hub-native # The copy that postinst made.
-    if [ -e /sys/kernel/security/apparmor/profiles ] && grep -q '^comms-hub-native ' /sys/kernel/security/apparmor/profiles 2>/dev/null; then
-        echo -n comms-hub-native > /sys/kernel/security/apparmor/.remove 2>/dev/null || true
-    fi
+    for profile in $(sed -n 's/^\(comms-hub-native[a-z-]*\) .*/\1/p' /sys/kernel/security/apparmor/profiles 2>/dev/null); do
+        echo -n "$profile" > /sys/kernel/security/apparmor/.remove 2>/dev/null || true
+    done
 fi
 EOF
     chmod 755 "$deb/DEBIAN/postinst" "$deb/DEBIAN/postrm"

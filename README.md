@@ -30,9 +30,35 @@ second browser that Electron ships, its Node.js runtime, and the browser process
   works with the distribution's Qt.
 - "Add to dictionary" and the CPU figure per app are gone.
 
+## Mail
+
+"+" offers the common mail providers ready-made. Pick one, or type a name, your mail address or any web address; the mail
+address only finds the provider and is not kept. Each is the provider's own web page, and you sign in there. An app you once
+added by hand at such an address is treated the same.
+
+For a second account, pick the provider again. It gets a sign-in of its own, and what its name adds ("Yahoo work", "Gmail 2")
+stands small on its icon.
+
+| | When you sign in | Unread count | Alerts, while it is awake |
+| --- | --- | --- | --- |
+| Gmail | nothing to choose | yes | yes |
+| Outlook, also for work or school | answer Yes to "Stay signed in?" | no | may not arrive |
+| Yahoo Mail | nothing to choose | probably | turn them on in its settings, under Notifications |
+| iCloud Mail | tick "Keep me signed in" | no | may not arrive |
+| Proton Mail | tick "Keep me signed in" | probably | probably |
+| AOL Mail | nothing to choose | not known | turn them on in its settings, under Notifications |
+| GMX, WEB.DE | nothing to choose; opens at the front page after a sleep | no | no |
+| Fastmail | tick "Keep me logged in" | probably | probably |
+
+Apart from Gmail, none of this has been seen with a real account yet. It comes from the providers' help pages and from public
+reports. Where the app is not sure of a number, it shows none. Proton Mail gives none while "Show unread count in Favicon" is
+on in its settings. GMX opens at `www.gmx.net`: for a mailbox at gmx.com type that, or change the address to `www.gmx.com`.
+
 ## Look
 
-The settings panel (the gear, or Ctrl+,) has a group "Appearance":
+The gear, or Ctrl+, opens the panel: the open app first, then all apps, then the settings. Their heading stands at the
+panel's foot until you get there; a click on it goes there. With Tab it is the panel's first stop. The groups "Appearance"
+and "Window and dock":
 
 - **Light or dark.** A new installation starts dark. "System" follows the system. Pages that follow the system follow this
   choice too.
@@ -85,13 +111,13 @@ With your distribution's Qt, 6.8 or later:
 
 ```bash
 # Fedora
-sudo dnf install cmake ninja-build gcc-c++ libxcb-devel qt6-qtbase-devel qt6-qtbase-private-devel qt6-qtsvg-devel \
+sudo dnf install cmake ninja-build gcc-c++ libxcb-devel wayland-devel qt6-qtbase-devel qt6-qtbase-private-devel qt6-qtsvg-devel \
     qt6-qtwebengine-devel qt6-qtimageformats
 # Debian, Ubuntu
-sudo apt install cmake ninja-build g++ dpkg-dev libxcb1-dev qt6-base-dev qt6-base-private-dev qt6-svg-dev \
+sudo apt install cmake ninja-build g++ dpkg-dev libxcb1-dev libwayland-dev qt6-base-dev qt6-base-private-dev qt6-svg-dev \
     qt6-webengine-dev qt6-image-formats-plugins
 # Arch
-sudo pacman -S cmake ninja gcc libxcb qt6-base qt6-svg qt6-webengine qt6-imageformats
+sudo pacman -S cmake ninja gcc libxcb wayland qt6-base qt6-svg qt6-webengine qt6-imageformats
 
 cmake -G Ninja -S . -B build -DCMAKE_BUILD_TYPE=Release
 ninja -C build comms-hub
@@ -185,11 +211,12 @@ Its limits:
 ## Day to day
 
 - **Quitting**, closing a pop-out, hiding or removing an app and changing its address ask first when something would be
-  lost: a call, an unsent message, something unsaved or a download. Logging out and shutting down do not ask, except perhaps
-  on KDE Plasma with Wayland, which may close the window like you would.
+  lost: a call, an unsent message, something unsaved or a download. They also ask when a page waits for an answer, because it
+  cannot say then what it holds. Logging out and shutting down do not ask, except perhaps on KDE Plasma with Wayland, which
+  may close the window like you would.
 - **A page that did not load** is tried again by itself: soon when there is no connection, otherwise every ten minutes, and
   within seconds when the network is back or the PC wakes up. A form that led to it, such as an order, is not sent again
-  then, only when you press Reload. A page that hangs is replaced when you press Reload.
+  then, only when you press Reload. A page that hangs is replaced when you press Reload or Home.
 - **A download** whose connection breaks goes on by itself if the connection is back within a minute.
 - **Ctrl+F** searches the page. Pressed again in the search bar, it goes to the page, for apps with a search of their own.
 - **Tray.** On GNOME a tray icon needs the AppIndicator extension, which Ubuntu includes. Without a tray the app never
@@ -211,7 +238,7 @@ comms-hub [--hidden] [--profile-dir <path>] [--self-test] [--version] [--help]
 - `--profile-dir <path>` keeps settings and sign-ins in another folder. Each folder can have one running copy.
 - `--self-test` proves that the engine and the app work together on this PC. It runs the real app with a temporary
   profile against small web servers on 127.0.0.1 (on Linux also one whose certificate must be refused), loads nothing from
-  anywhere else, shows no window, and takes at most 90 seconds. It prints one `PASS` or `FAIL` line per check, writes the
+  anywhere else, shows no window, and takes three minutes at most. It prints one `PASS` or `FAIL` line per check, writes the
   same lines to a log file whose path is on the first line, and exits with 0 only when everything passed. A log without a
   last line means that the test hung and was ended. If it ends after "next: an https page", a part of the NSS library is
   missing.
@@ -261,12 +288,13 @@ The pages are treated as untrusted, even the ones you signed in to.
     the main window or the dock as well. What you have allowed goes on in the background.
   - A question ignores clicks and keys for two thirds of a second whenever it comes to the front, and as long as a row of
     them goes on, so that a stray click does not answer it. The button on the left is always the one that changes nothing.
-  - "Reset site permissions" makes every other site ask again. One that is recording goes on until it stops or you reload
-    the app.
+  - "Site permissions: Reset" in the panel, or "Reset site permissions" in the app's right-click menu, makes every other site
+    ask again. One that is recording goes on until it stops or you reload the app.
 - **Boxes a page causes**, its questions and sign-ins included, stand over the upper edge of the page, where no page can
   draw, and ignore the first clicks as well. (On Wayland the desktop decides where a box stands.)
-- **Boxes a page opens** name the site that opened them. On Linux a site inside another page cannot ask you to type
-  something: that is refused, and the app says so.
+- **Boxes a page opens** name the site that opened them. A site inside another page cannot ask you to type something: that
+  is refused, and the app says so. An app that is not in front opens no box and does not wait for one either. In front, a
+  page with unsaved changes asks "Leave this page?" before it goes, also when you press "Reload".
 - **Security keys.** On Linux the box says which site asks, and it comes up only if you have just clicked or typed in that
   app. Only keys you plug in work there, no passkeys on a phone or in a password manager. Some versions of Qt, such as 6.10,
   do not tell when a site waits for a key: there the box comes only for a PIN, an account or a problem. On Windows the
@@ -323,8 +351,10 @@ that nobody sees draw nothing (see Pace); and where there is no graphics card, n
   that is signed out has no alerts to send: it sleeps even with "Stay awake for alerts", and says so.
 - An app behind a separate sign-in, such as a company's, starts over once after it has been idle. Only then does Comms Hub
   know which site is the app's own; until then its alerts may be missing.
-- On Windows a site may ask you to sign in again after a sleep or a restart if you did not choose its "stay signed in". A
-  download no longer keeps an app awake once you close the pop-out that started it.
+- What a site keeps only until the browser is closed outlasts a sleep, on Windows in the memory of Comms Hub, encrypted and
+  never on disk. It ends with Comms Hub: a site may then ask you to sign in again if you did not choose its "stay signed in".
+- On Windows a download no longer keeps an app awake once you close the pop-out that started it. An app may take a few
+  seconds to open again right after it was closed: Edge has to let go of its sign-in first.
 - When Edge has updated itself, Comms Hub opens its pages again in the new version. It waits until nobody has used it for
   ten minutes and no page holds anything unsaved, a call, sound or a download. After a day without such a moment it asks you
   to restart it.
@@ -372,14 +402,14 @@ not say what it does runs at full speed.
 
 | Folder | |
 | --- | --- |
-| `src/core` | Rules without windows or an engine: settings, links, badges, shortcuts, sleeping |
+| `src/core` | Rules without windows or an engine: settings, the ready-made apps, links, badges, shortcuts, sleeping |
 | `src/boxes` | Questions and messages, wherever they come from. The style sheet of the theme gives them their look |
 | `src/platform` | What the desktop is asked about screens and windows; in `dock`, one file for each way to place the dock |
 | `src/platform/dock/layer` | The module for the dock on Wayland, with the protocols it speaks |
 | `src/engine` | The interface to a browser engine, and its versions for WebView2 and Qt WebEngine |
 | `src/ui` | What is shown (the models), how it looks (`Theme`, `themes`), and the widgets by place |
 | `src/app` | The program: connects the three, and the desktop (tray, notifications, login item, updates) |
-| `tests` | Qt Test programs; `wayland` holds a small desktop for the dock, `windows` a test on a real one |
+| `tests` | Qt Test programs; `wayland` holds a small desktop for the dock, `windows` a test on a real one, `lab` questions to the real Edge |
 
 To run the tests with memory checking (GCC or Clang):
 
@@ -389,11 +419,11 @@ ninja -C build-test && ctest --test-dir build-test --output-on-failure
 ```
 
 The engine tests need a display and a user other than root and, on Ubuntu 23.10 and later, an AppArmor profile for
-`build-test/tst_engine_views`, made as in "Build on Linux".
+`build-test/tst_engine_views`, `build-test/tst_engine_devtools` and `build-test/tst_app_mail`, made as in "Build on Linux".
 
-On Windows there is one more test, for a real desktop: resolutions, scales, the tray, Explorer, and windows of others on
-top. It moves the mouse, changes the resolution, restarts Explorer and takes pictures of the whole desktop, so close first
-what nobody should see:
+On Windows there is one more test, for a real desktop: resolutions, scales, the tray, Explorer, windows of others on top,
+and "Leave this page?", which needs a real click. It moves the mouse, changes the resolution, restarts Explorer and takes
+pictures of the whole desktop, so close first what nobody should see:
 
 ```bat
 cmake --build build --config Release --target desktop-test
@@ -406,7 +436,12 @@ The tests draw the interface into pictures, in every theme, light and dark:
 
 ```bash
 COMMSHUB_SHOTS=<folder> QT_QPA_PLATFORM=offscreen QT_SCALE_FACTOR=2 build-test/tst_ui_look pictures
+COMMSHUB_SHOTS=<folder> QT_QPA_PLATFORM=offscreen QT_SCALE_FACTOR=2 build-test/tst_ui_picker pictures   # "+", and all icons
 ```
+
+A new ready-made app is one row in `src/core/Catalog.cpp` and a picture in `resources/icons`. The row says only what is known
+for sure to belong to that provider; `Catalog.h` says what must never be in one. The colour of its mark stands in
+`src/ui/Theme.cpp`, and what one should know before signing in, if anything, in `src/ui/Words.cpp`.
 
 A new theme is one file in `src/ui/themes`, its function in `Themes.h` there, and one line in the table in
 `src/ui/ThemeHost.cpp`; the first line of the table is the default. `src/ui/Theme.h` says what it can change. Most views take

@@ -115,9 +115,9 @@ public:
             m_dialog->activateWindow();
             return;
         }
-        const ServiceRow* row = id.isEmpty() ? nullptr : m_snapshot.find(id);
-        if (!id.isEmpty() && !row) { return; }
-        m_dialog = new ServiceDialog(m_actions, row, this);
+        if (!id.isEmpty() && !m_snapshot.find(id)) { return; }
+        const int below = m_pages->mapTo(this, QPoint(0, 0)).y(); // The title row, which stays in sight.
+        m_dialog = new ServiceDialog(m_actions, m_snapshot, id, height() - below - 2 * ServiceDialog::Apart, this);
         m_dialog->open();
     }
 

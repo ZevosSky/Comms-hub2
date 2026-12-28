@@ -233,9 +233,9 @@ private slots:
         // One of every kind of row; what each action does is checked without widgets in tst_ui_model.
         auto* panel = window->findChild<PanelView*>();
         QVERIFY(panel);
-        expect(buttonNamed(panel, QStringLiteral("Reload")), QStringLiteral("reload 0"));
+        QVERIFY(!buttonNamed(panel, QStringLiteral("Reload"))); // It is in the bar above, and once is enough.
         expect(buttonNamed(panel, QStringLiteral("Open in browser")), QStringLiteral("browser gmail"));
-        expect(buttonNamed(panel, QStringLiteral("Send a test alert")), QStringLiteral("testAlert gmail"));
+        expect(buttonNamed(panel, QStringLiteral("Send test alert")), QStringLiteral("testAlert gmail"));
         expect(buttonNamed(panel, QStringLiteral("Zoom in")), QStringLiteral("zoom gmail 1.1"));
         expect(buttonNamed(panel, QStringLiteral("110%, Back to 100%")), QStringLiteral("zoom gmail 1"));
         expect(buttonNamed(panel, QStringLiteral("Move down")), QStringLiteral("reorder discord,gmail,messenger,slack,teams,app-1,app-2"));
@@ -576,7 +576,9 @@ private slots:
         const int folded = after->height();
 
         // The row stands at the lower edge: its values come into sight, all of them.
-        area->verticalScrollBar()->setValue(area->widget()->mapFrom(area->viewport(), QPoint()).y() + top(after) + folded + 8 - area->viewport()->height());
+        const auto toTheEdge = [&] { area->verticalScrollBar()->setValue(area->verticalScrollBar()->value() + top(after) + folded + 8 - area->viewport()->height()); };
+        toTheEdge();                                        // On the way the heading at the panel's foot goes, and the edge is lower.
+        toTheEdge();
         QCOMPARE_GE(top(after), area->viewport()->height() - 2 * folded);
         QAbstractButton* head = after->findChild<QAbstractButton*>();
         QTest::mouseClick(head, Qt::LeftButton);
@@ -716,6 +718,81 @@ private slots:
         QVERIFY(saver->y() != inside);                      // It did have to make up for something.
     }
 
+    /** Their heading is always in sight, and as long as they are not, a press on it goes there. */
+    void theSettingsAreOnePressAway()
+    {
+        Shell shell(true, { 1280, 620 });
+        MainWindow* window = shell.window.get();
+        window->activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        QTest::qWait(300);
+        auto* panel = window->findChild<PanelView*>();
+        const auto foot = [&] { return buttonNamed(panel, QStringLiteral("Go to the settings")); };
+        const auto topOf = [&](const QWidget* widget) { return widget->mapTo(panel, QPoint()).y(); };
+        const Label* heading = nullptr;
+        for (const Label* one : panel->findChildren<Label*>()) { if (one->text() == QStringLiteral("Settings")) { heading = one; } }
+        QVERIFY(heading);
+        QVERIFY(foot());
+        QVERIFY(topOf(heading) > panel->height());
+        const QWidget* gear = buttonNamed(window, QStringLiteral("Close the settings"));
+        QCOMPARE(foot()->mapTo(window, QPoint()).y(), gear->mapTo(window, QPoint()).y());
+
+        // A row that comes into sight for the keyboard does not stop below it.
+        QAbstractButton* last = buttonNamed(panel, QStringLiteral("Show Messenger"));
+        last->setFocus(Qt::TabFocusReason);
+        QVERIFY(foot());
+        QVERIFY(topOf(last) + last->height() <= topOf(foot()));
+        panel->setScrollPosition(0);
+
+        // The word never jumps: it waits at the foot, then goes with the rows, and the button with it.
+        const auto word = [&] { return foot() ? topOf(foot()) + (gear->height() - heading->height()) / 2 : topOf(heading); };
+        const int lowest = word();
+        const int change = topOf(heading) - lowest;
+        const PanelRow* first = row(window, QStringLiteral("settings.popups"));
+        int asButton = 0;
+        for (int position = change - 3; topOf(first) + first->height() > panel->height() - 4; ++position)
+        {
+            panel->setScrollPosition(position);
+            QCOMPARE(panel->scrollPosition(), position);
+            QCOMPARE(word(), std::min(lowest, topOf(heading)));
+            // A button as long as there is nothing below it.
+            QCOMPARE(foot() != nullptr, topOf(first) + first->height() > panel->height());
+            if (foot() && position > change) { ++asButton; }
+        }
+        QVERIFY(asButton > 20);
+        QVERIFY(!foot());
+        panel->setScrollPosition(change + 10);
+        click(foot());
+        QTRY_COMPARE(topOf(heading), 6);
+
+        // The wheel turns the panel there as well.
+        panel->setScrollPosition(0);
+        const QPoint over = foot()->rect().center();
+        QWheelEvent wheel(over, foot()->mapToGlobal(over), QPoint(), QPoint(0, -120), Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+        QApplication::sendEvent(foot(), &wheel);
+        QVERIFY(panel->scrollPosition() > 0);
+
+        panel->setScrollPosition(0);
+        click(foot());
+        QTRY_COMPARE(topOf(heading), 6);
+        QVERIFY(!foot());
+        QVERIFY(!panel->isAncestorOf(window->focusWidget()) || window->focusWidget() == last); // A click takes no keyboard.
+
+        // With the keyboard it is the panel's first stop, before all the rows above them, and then one is at the first of them.
+        panel->setScrollPosition(0);
+        tile(window, QStringLiteral("gmail"))->setFocus(Qt::TabFocusReason);
+        for (int stop = 0; stop < 5 && !panel->isAncestorOf(window->focusWidget()); ++stop) { QTest::keyClick(window->focusWidget(), Qt::Key_Tab); }
+        QCOMPARE(window->focusWidget(), foot());
+        QTest::keyClick(foot(), Qt::Key_Tab);
+        QCOMPARE(panel->focusedItem(), QStringLiteral("app.edit"));
+        QCOMPARE(panel->scrollPosition(), 0);
+        QTest::keyClick(window->focusWidget(), Qt::Key_Backtab, Qt::ShiftModifier);
+        QCOMPARE(window->focusWidget(), foot());
+        QTest::keyClick(foot(), Qt::Key_Return);
+        QTRY_COMPARE(window->focusWidget(), buttonNamed(panel, QStringLiteral("Pop-up alerts, all apps")));
+        QTRY_COMPARE(topOf(heading), 6);
+    }
+
     void closingThePanelMayBeTakenBack()
     {
         Shell shell(true, { 1280, 620 });
@@ -782,6 +859,78 @@ private slots:
         QTest::qWait(550);
         QTest::mouseClick(other, Qt::LeftButton);
         QCOMPARE(shell.app.calls, QStringList { QStringLiteral("sleep app-1") });
+    }
+
+    /** After a press something else may be where the hand still is, or where the keyboard goes. */
+    void aSecondPressHitsNothing()
+    {
+        HubSnapshot snapshot = preview::mockup();
+        snapshot.services[0].hasRememberedPermissions = true;
+        Shell shell(true, { 1280, 900 }, snapshot);
+        MainWindow* window = shell.window.get();
+        window->activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        QTest::qWait(600);
+        auto* panel = window->findChild<PanelView*>();
+        const auto foot = [&] { return buttonNamed(panel, QStringLiteral("Go to the settings")); };
+        const auto space = [&] { QTest::keyClick(window->focusWidget(), Qt::Key_Space); };
+
+        // "Reset site permissions" takes its own row away. The keyboard stays beside it, and the panel where it is.
+        shell.app.onCall = [&](const QString& call)
+        {
+            if (!call.startsWith(QStringLiteral("resetPermissions"))) { return; }
+            shell.app.snapshot.services[0].hasRememberedPermissions = false;
+            shell.app.draw();
+        };
+        shell.app.calls.clear();
+        row(window, QStringLiteral("app.permissions"))->findChild<QAbstractButton*>()->setFocus(Qt::TabFocusReason);
+        space();
+        settle();
+        QVERIFY(!row(window, QStringLiteral("app.permissions")));
+        QCOMPARE(panel->focusedItem(), QStringLiteral("app.place"));
+        QCOMPARE(panel->scrollPosition(), 0);
+        space();
+        QCOMPARE(shell.app.calls, QStringList { QStringLiteral("resetPermissions gmail") });
+        QTest::qWait(550);
+        space();                                            // From then on it counts.
+        QCOMPARE(shell.app.calls.size(), 2);
+
+        // "Hide" is there for the next app as well.
+        shell.app.onCall = [&](const QString& call)
+        {
+            if (call != QStringLiteral("enable gmail 0")) { return; }
+            shell.app.snapshot.activeId = QStringLiteral("calendar");
+            shell.app.draw();
+        };
+        shell.app.calls.clear();
+        row(window, QStringLiteral("app.away"))->findChild<QAbstractButton*>()->setFocus(Qt::TabFocusReason);
+        space();
+        settle();
+        QCOMPARE(panel->focusedItem(), QStringLiteral("app.away"));
+        space();
+        QVERIFY2(shell.app.calls.filter(QStringLiteral("calendar")).isEmpty(), qPrintable(shell.app.calls.join(u' ')));
+        shell.app.onCall = {};
+        QTest::qWait(550);
+
+        // The way to the settings, with the keyboard and with the mouse: at each of these heights a switch arrives below the pointer.
+        const Settings before = shell.app.snapshot.settings;
+        foot()->setFocus(Qt::TabFocusReason);
+        space();
+        QTRY_COMPARE(panel->focusedItem(), QStringLiteral("settings.popups"));
+        space();
+        QCOMPARE(shell.app.snapshot.settings, before);
+        QVERIFY(atRest(panel));
+        for (const int height : { 600, 640, 672, 752 })
+        {
+            window->resize(1280, height);
+            panel->setScrollPosition(0);
+            QTest::qWait(550);
+            const QPoint there = foot()->mapTo(window, QPoint(60, foot()->height() / 2));
+            QTest::mouseClick(window->windowHandle(), Qt::LeftButton, {}, there);
+            QVERIFY(atRest(panel));
+            QTest::mouseClick(window->windowHandle(), Qt::LeftButton, {}, there);
+            QCOMPARE(shell.app.snapshot.settings, before);
+        }
     }
 
     void aSwitchShowsWhatIsAndNotWhatWasClicked()
@@ -892,7 +1041,7 @@ private slots:
             stops.append(focus->accessibleName().isEmpty() && qobject_cast<QAbstractButton*>(focus)
                              ? qobject_cast<QAbstractButton*>(focus)->text() : focus->accessibleName());
         }
-        for (const char* name : { "Back", "Zoom in", "Dock mode", "Add an app", "Close the settings", "Edit", "Put idle apps to sleep", "Pop-up alerts, all apps",
+        for (const char* name : { "Back", "Zoom in", "Dock mode", "Add an app", "Close the settings", "Edit", "Send test alert", "Hide", "Go to the settings", "Put idle apps to sleep", "Pop-up alerts, all apps",
                                   "Higher", "Check now", "Show Messenger", "Put Slack to sleep" })
         {
             QVERIFY2(stops.contains(QString::fromLatin1(name)), name);
@@ -1005,7 +1154,7 @@ private slots:
             window->showPage(&page);
             QCOMPARE(window->focusWidget(), &page);
             window->toggleSidebar();                        // What the key does.
-            QCOMPARE(window->findChild<PanelView*>()->focusedItem(), QStringLiteral("app.reload"));
+            QCOMPARE(window->findChild<PanelView*>()->focusedItem(), QStringLiteral("app.edit"));
             window->toggleSidebar();
             QCOMPARE(window->focusWidget(), &page);
             QVERIFY(atRest(window));
@@ -1806,9 +1955,11 @@ private slots:
     /** The edges of a window that draws its own frame pull it larger, wherever they are now and whatever was made since. */
     void theEdgesStayWithTheWindow()
     {
+#ifdef Q_OS_WIN
+        QSKIP("Windows asks for the edges itself.");
+#endif
         Shell shell;
         MainWindow* window = shell.window.get();
-        if (QGuiApplication::platformName() == QLatin1String("windows")) { QSKIP("Windows asks for the edges itself."); }
         QVERIFY(window->windowFlags().testFlag(Qt::FramelessWindowHint));
         const auto edges = [window]
         {

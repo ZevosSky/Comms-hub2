@@ -4,6 +4,7 @@
  */
 #include "ui/Icons.h"
 
+#include "core/Catalog.h"
 #include "ui/Format.h"
 #include "ui/Windows.h"
 
@@ -14,6 +15,7 @@
 #include <QImageReader>
 #include <QPainter>
 #include <QPixmapCache>
+#include <QRegularExpression>
 #include <QSvgRenderer>
 #include <QVariant>
 
@@ -27,6 +29,7 @@ namespace
 
 constexpr qint64 MaximumPictureBytes = 4 * 1024 * 1024;
 constexpr int MaximumPictureSide = 8192;
+constexpr int PlateMinimum = 18;                            // In a smaller picture no letter could be read.
 
 QByteArray glyphBody(Glyph glyph)
 {
@@ -74,7 +77,6 @@ QByteArray glyphBody(Glyph glyph)
     case Glyph::Picture:
         return R"(<rect x="3.5" y="5" width="17" height="14" rx="2.5"/><path d="M4 16l4.5-4 4 3.5 3-2.5 4.5 4"/><circle cx="15.5" cy="9.3" r="1.2"/>)";
     case Glyph::Undo: return R"(<path d="M9 5L4.5 9.5 9 14M4.5 9.5H14a5 5 0 0 1 0 10H9.5"/>)";
-    case Glyph::Alert: return R"(<path d="M12 5v9"/><path d="M12 18.4v.1"/>)";
     case Glyph::Brand:
         return R"svg(<g transform="scale(0.375)" stroke-width="4"><path d="M20 32h10M30 12v40M30 12h8M30 25.33h8M30 38.67h8M30 52h8"/>)svg"
                R"(<g fill="COLOR" stroke="none"><circle cx="14" cy="32" r="6"/><circle cx="44" cy="12" r="5.5"/>)"
@@ -157,10 +159,60 @@ QImage loadServicePicture(const QString& icon, const QString& folder, int pixels
     return loadPicture(QDir(folder).filePath(icon), pixels);
 }
 
-/** An own app that nobody gave a picture. Among the choices of the form there is no address yet, so the globe shows there. */
-bool hasNoPicture(const Service& service)
+/**
+ * The picture an app shows. An own app that nobody gave one has that of the ready-made app at its address, or none: empty,
+ * and it shows a letter. Without an address, as in the form before one is typed, the globe is a picture like any other.
+ */
+QString pictureOf(const Service& service)
 {
-    return !service.builtIn && service.icon == QLatin1String("builtin:globe") && !service.url.host().isEmpty();
+    static const QString globe = QStringLiteral("builtin:globe");
+    if (service.builtIn || service.icon != globe || service.url.host().isEmpty()) { return service.icon; }
+    const catalog::App* app = catalog::forAddress(service.url);
+    // One that can be chosen in the form was not chosen: the letter tells a second Gmail from the first.
+    return app && !catalog::isChoice(*app) ? QStringLiteral("builtin:") + app->key : QString();
+}
+
+/**
+ * What tells a second account from the first, which has the same picture: of what its name adds to the provider's, the
+ * first letter or the number. "Yahoo Mail 2" has "2", "Yahoo work" has "W", and "Yahoo" has nothing.
+ */
+QString markOf(const Service& service, const QString& shown)
+{
+    const catalog::App* const app = service.builtIn ? nullptr : catalog::forAddress(service.url);
+    if (!app || shown != QStringLiteral("builtin:") + app->key) { return {}; }
+    static const QRegularExpression between(QStringLiteral("[^\\p{L}\\p{N}]+"));
+    const auto split = [](const QString& text) { return text.toCaseFolded().split(between, Qt::SkipEmptyParts); };
+    QStringList known { QStringLiteral("mail"), QStringLiteral("email"), QStringLiteral("e"), QStringLiteral("www") };
+    known += split(app->name) + split(service.url.host());
+    for (const QStringView word : app->words) { known += split(word.toString()); }
+    for (const QString& word : split(format::singleLine(service.name)))
+    {
+        if (known.contains(word)) { continue; }
+        if (word.front().isDigit()) { return word.left(2); }
+        return word.left(word.front().isHighSurrogate() ? 2 : 1).toUpper().left(2);
+    }
+    return {};
+}
+
+/** At the lower left: a count stands at the upper right, and a failure below it. A gap parts it from the picture. */
+void plate(QImage& image, const QString& mark)
+{
+    const double side = image.width() * 0.46;
+    const double gap = std::max(1.0, image.width() / 20.0);
+    const QRectF place(0, image.height() - side, side, side);
+    QPainter painter(&image);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setPen(Qt::NoPen);
+    painter.setCompositionMode(QPainter::CompositionMode_Clear);
+    painter.drawRoundedRect(place.adjusted(-gap, -gap, gap, gap), side * .34 + gap, side * .34 + gap);
+    painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
+    painter.setBrush(QColor(0x3a, 0x3d, 0x45));
+    painter.drawRoundedRect(place, side * .34, side * .34);
+    QFont font = theme::current().font(Text::Body, true);
+    font.setPixelSize(std::max(5, qRound(side * (mark.size() > 1 ? .62 : .78))));
+    painter.setFont(font);
+    painter.setPen(Qt::white);
+    painter.drawText(place, Qt::AlignCenter, mark);
 }
 
 /** 0 to 359, from the address, so that a new name keeps the colour. */
@@ -260,15 +312,17 @@ QPixmap servicePixmap(const Service& service, const QString& folder, int size, q
 {
     const int pixels = std::max(1, qRound(size * devicePixelRatio));
     const int hue = tileHue(service);
+    const QString shown = pictureOf(service);
     // Name and colour are part of the key because they decide the letter tile of an app without a picture.
     const QString key = QStringLiteral("hub:app:%1:%2:%3:").arg(pixels).arg(qRound(look.radius * 1000)).arg(qRound(look.saturation * 1000))
-        + QString::number(hue) + (hasNoPicture(service) ? QStringLiteral(":letter:") : QStringLiteral(":")) + service.icon + u'\n' + service.name;
+        + QString::number(hue) + u':' + shown + u'\n' + service.name;
     QPixmap pixmap;
     if (!QPixmapCache::find(key, &pixmap))
     {
-        QImage image = hasNoPicture(service) ? QImage() : loadServicePicture(service.icon, folder, pixels);
+        QImage image = loadServicePicture(shown, folder, pixels);
         if (image.isNull()) { image = letterTile(service.name, hue, pixels); }
         image = rounded(image, look.radius);
+        if (const QString mark = pixels >= PlateMinimum ? markOf(service, shown) : QString(); !mark.isEmpty()) { plate(image, mark); }
         if (look.saturation < 1.0) { fade(image, look.saturation); }
         pixmap = QPixmap::fromImage(std::move(image));
         QPixmapCache::insert(key, pixmap);

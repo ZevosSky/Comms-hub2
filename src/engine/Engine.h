@@ -9,6 +9,7 @@
 
 #include <QStringList>
 
+#include <functional>
 #include <memory>
 
 namespace hub
@@ -58,6 +59,15 @@ public:
 
     /** Whether Pace::Slow is more than a word here. */
     virtual bool canSlowPages() const { return false; }
+
+    /** The app is removed or gets another address: what was kept in memory for its next page is dropped. Files stay. */
+    virtual void forgetSession(const QString& serviceId) { Q_UNUSED(serviceId) }
+
+    /**
+     * Has fresh sign-ins written to disk now. An engine may take half a minute over that, and the computer may be off by
+     * then. `done` runs once, after a second at the latest, maybe before this returns, and not if the engine goes first.
+     */
+    virtual void writeSignIns(std::function<void()> done) { done(); }
 
     /** The end of a download is reported through another page of the app when the one that started it has gone. */
     virtual bool reportsOrphanedDownloads() const { return false; }

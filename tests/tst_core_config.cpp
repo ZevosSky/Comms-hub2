@@ -4,6 +4,8 @@
  */
 #include "core/ConfigStore.h"
 
+#include "core/Catalog.h"
+
 #include <QBuffer>
 #include <QDataStream>
 #include <QElapsedTimer>
@@ -652,6 +654,40 @@ private slots:
             QCOMPARE(store.config().settings.windowMode, WindowMode::Dock);
         }
         QCOMPARE(readAll(path), stored);
+    }
+
+    /** Rules go by the address, so an app somebody typed in has them, and nothing about it is written anew. */
+    void aMailAppAddedByHandStaysAsItIs()
+    {
+        QTemporaryDir folder;
+        const QString path = folder.filePath(u"hub-config.json"_s);
+        {
+            ConfigStore store(folder.path(), QString());
+            store.load();
+            store.update([](HubConfig& config)
+            {
+                Service mail = customService(u"app-1"_s, u"https://mail.yahoo.com/d/folders/1"_s);
+                mail.name = u"Post"_s;
+                config.services.append(mail);
+            });
+        }
+        const QByteArray stored = readAll(path);
+        QVERIFY(stored.contains("mail.yahoo.com"));
+        ConfigStore store(folder.path(), QString());
+        store.load();
+        QCOMPARE(readAll(path), stored);
+        for (const bool on : { true, false })               // Saved twice, and as before again.
+        {
+            store.update([on](HubConfig& config) { config.settings.closeToTray = on; });
+            store.flush();
+            QCOMPARE(readAll(path) == stored, !on);
+        }
+        const Service mail = service(store.config(), u"app-1"_s);
+        QCOMPARE(mail.name, u"Post"_s);
+        QCOMPARE(mail.icon, u"builtin:globe"_s);
+        QCOMPARE(catalog::rowOf(mail), catalog::forAddress(QUrl(u"https://mail.yahoo.com/"_s)));
+        QVERIFY(catalog::rowOf(mail));
+        QCOMPARE(store.config().services.size(), builtInServices().size() + 1);
     }
 
     void destroyingTheStoreSaves()
@@ -1437,6 +1473,26 @@ private slots:
         for (const Service& entry : config.services) { ids.append(entry.id); }
         QCOMPARE(ids.first(6), QStringList({ u"slack"_s, u"calendar"_s, u"tasks"_s, u"c-3"_s, u"c-4"_s, u"c-5"_s }));
         QCOMPARE(configFromJson(configToJson(config)), config);
+    }
+
+    /** Mail pages of the old app stay apps of the user's own, one each. */
+    void electronMailPagesHaveTheirRules()
+    {
+        const HubConfig config = configFromElectron(parse(R"({"configVersion":2,
+            "services":[{"id":"slack"},
+                {"id":"c-1","name":"Mail","url":"https:\/\/mail.proton.me/u/0/inbox","iconKey":"globe"},
+                {"id":"c-2","name":"Mail too","url":"https:\/\/mail.proton.me/u/1/inbox"},
+                {"id":"c-3","name":"Not mail","url":"https:\/\/mail.proton.me.evil.example/"}]})"), QString(), QString());
+        for (const QString& id : { u"c-1"_s, u"c-2"_s })
+        {
+            const Service mail = service(config, id);
+            QVERIFY(!mail.builtIn);
+            QCOMPARE(mail.icon, u"builtin:globe"_s);
+            QVERIFY(catalog::rowOf(mail));
+            QCOMPARE(catalog::rowOf(mail)->name, u"Proton Mail"_s);
+        }
+        QCOMPARE(service(config, u"c-1"_s).url, QUrl(u"https://mail.proton.me/u/0/inbox"_s));
+        QVERIFY(!catalog::rowOf(service(config, u"c-3"_s)));
     }
 
     void electronWithoutGooglePagesHidesTheNewApps()

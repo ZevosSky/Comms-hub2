@@ -7,7 +7,9 @@
  *  - Nothing native is exposed to page script: no host objects, no web channel, no message handler. guest.js observes;
  *    its answer is PULLED with queryGuestState() and treated as untrusted (bounded, type-checked). It also holds back
  *    sign-in dialogs nobody asked for. That is for the user's peace, not for security: a page can get around it.
- *  - A page that is not on screen never opens a dialog: HTTP sign-in is refused, certificates are never offered.
+ *  - A page that is not on screen never opens a dialog: HTTP sign-in is refused, certificates are never offered, and
+ *    alert(), confirm(), prompt() and "Leave this page?" are answered at once (common/PageMessages.h).
+ *  - Nothing the program does by itself counts as a click in the page. A click opens windows, other programs and more.
  *  - Requests the page makes (window, permission, external scheme) go to the delegate; no delegate means deny.
  *
  * OWNERSHIP CONTRACT:
@@ -36,12 +38,15 @@ class WebView;
 /** What guest.js reports when asked. Untrusted: it only ever delays sleeping. */
 struct GuestState
 {
-    bool answered = false;     ///< False: the page did not reply in time (hung) or could not be asked.
+    bool answered = false;     ///< False: a frame did not reply in time (hung) or could not be asked. The others' word still counts.
     bool draft = false;        ///< An editor the user typed in still holds unsent text.
     int captures = 0;          ///< Live camera, microphone and screen tracks, and calls or streams the page receives.
     bool vetoesUnload = false; ///< A beforeunload handler objects. Only filled in when askUnload was true.
     bool watching = false;     ///< Something is running that somebody may be watching, with sound or without: a film, or a connection for data.
     bool sending = false;      ///< It was given a file within the last hour. Nobody can see from here when an upload is over.
+    bool heldByBox = false;    ///< One of the page's boxes was open meanwhile. A page that waits for the user does not hang.
+
+    bool holdsSomething() const { return draft || captures > 0 || sending || vetoesUnload; }
 };
 
 enum class LoadFailure { Network, Certificate, Redirects, Other };
@@ -113,12 +118,18 @@ public:
     using QObject::QObject;
     ~WebView() override = default;
 
+    static constexpr int MaxAnswerMs = 3000; ///< See queryGuestState().
+
     /** The widget to place in a layout. Owned by this WebView; hosts must un-parent it, never delete it. */
     virtual QWidget* widget() = 0;
 
     /** http(s) only. Anything else is ignored. After a failure this asks the server again, but never sends a form again. */
     virtual void load(const QUrl& url) = 0;
-    virtual void reload(bool bypassCache) = 0; ///< The user's own: a form that led to the page is sent again.
+    /**
+     * The user's own: a form that led to the page is sent again. A page on screen may ask "Leave this page?" for this, load(),
+     * back() and forward(). One that is not leaves without a question, so ask for what it holds before.
+     */
+    virtual void reload(bool bypassCache) = 0;
     virtual void back() = 0;
     virtual void forward() = 0;
     virtual bool canGoBack() const = 0;
@@ -147,7 +158,10 @@ public:
      */
     virtual void setPace(Pace pace) = 0;
 
-    /** Asks every frame. The callback runs once, within timeoutMs, unless this view is destroyed first. */
+    /**
+     * Asks every frame. The callback runs once, unless this view is destroyed first: after timeoutMs in which nothing was heard
+     * at the latest. An engine that needs several steps hears something with each, and then it takes up to MaxAnswerMs.
+     */
     virtual void queryGuestState(bool askUnload, int timeoutMs, std::function<void(GuestState)> callback) = 0;
 
     /** Renderer processes serving this page, for memory figures. Empty when unknown. */

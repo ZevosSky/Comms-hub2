@@ -49,7 +49,7 @@ if(NOT COMMSHUB_WAYLAND_SCANNER)
 endif()
 if(layer_missing)
     list(JOIN layer_missing " and " layer_missing)
-    message(STATUS "Dock mode on Wayland is not built: ${layer_missing} not found (Debian, Ubuntu: qt6-base-private-dev)")
+    message(STATUS "Dock mode on Wayland is not built: ${layer_missing} not found (Debian, Ubuntu: qt6-base-private-dev libwayland-dev)")
     return()
 endif()
 

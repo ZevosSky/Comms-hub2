@@ -48,15 +48,23 @@ private slots:
         auto* dialog = shell.window->findChild<ServiceDialog*>();
         QVERIFY(dialog);
         QVERIFY(QTest::qWaitForWindowExposed(dialog));
+        // First which app, see tst_ui_picker.cpp. Then the form, filled in.
+        QTest::keyClicks(dialog->findChild<QLineEdit*>(), QStringLiteral("start.example.com"));
+        QTest::keyClick(dialog->findChild<QLineEdit*>(), Qt::Key_Return);
+        settle();
         const QList<QLineEdit*> fields = dialog->findChildren<QLineEdit*>();
         QCOMPARE(fields.size(), 2);
         QLineEdit* name = fields.at(0);
         QLineEdit* address = fields.at(1);
+        QCOMPARE(address->text(), QStringLiteral("https://start.example.com/"));
         auto* save = buttonNamed<QPushButton>(dialog, QStringLiteral("Add app"));
         const auto says = [&](const QString& text)
         {
             return shows<Label>(dialog, text);
         };
+        QVERIFY(save->isEnabled());
+        QTest::keyClick(name, Qt::Key_Delete);              // The name is chosen whole, so that one can type one's own.
+        address->clear();
         QVERIFY(!save->isEnabled());
         QVERIFY(!says(QStringLiteral("Give the app a name."))); // no complaints before the user did anything
         QTest::keyClick(name, Qt::Key_Return);
@@ -77,6 +85,7 @@ private slots:
         address->clear();
         QTest::keyClicks(address, QStringLiteral("wiki.example.com"));
 
+        QTRY_COMPARE(hitAt(save), save);                    // The mouse counts again once a double click would be over.
         click(buttonNamed(dialog, QStringLiteral("Slack")));
         shell.app.saveError = QStringLiteral("There is no room for <b>another</b> app.");
         click(save);
@@ -481,7 +490,6 @@ private slots:
         QVERIFY(gone);
         shell.app.calls.clear();
         tile(gone, QStringLiteral("discord"))->click();
-        emit gone->findChild<DockStripView*>()->problemDismissed();
         emit gone->findChild<DockStripView*>()->nextCornerRequested();
         QCOMPARE(shell.app.calls, QStringList());
         QVERIFY(!dock->isExpanded());
@@ -543,9 +551,15 @@ private slots:
         QPointer<ServiceDialog> dialog = bubble->findChild<ServiceDialog*>();
         QVERIFY(dialog);
 
-        // "Open full window" switches the dock off from inside its own button.
+        // What acts on the page is in the bubble's bar, and only there.
         dialog->close();
         settle();
+        QVERIFY(!buttonNamed(strip, QStringLiteral("Reload")));
+        shell.app.calls.clear();
+        click(buttonNamed(bubble, QStringLiteral("Reload")));
+        QCOMPARE(shell.app.calls, QStringList { QStringLiteral("reload 0") });
+
+        // "Open full window" switches the dock off from inside its own button, in either place.
         shell.app.onCall = [&](const QString& call) { if (call == QLatin1String("full")) { dock->setActive(false); } };
         click(buttonNamed(strip, QStringLiteral("Open full window")));
         settle();
@@ -574,7 +588,7 @@ private slots:
         };
         QWidget* strip = topLevel(Strip);
         const QStringList down = walk(strip, buttonNamed(strip, QStringLiteral("Open full window")));
-        QCOMPARE(down, (QStringList { QStringLiteral("Gmail"), QStringLiteral("Reload"), QStringLiteral("Move to the next corner"), QStringLiteral("Open full window") }));
+        QCOMPARE(down, (QStringList { QStringLiteral("Gmail"), QStringLiteral("Move to the next corner"), QStringLiteral("Open full window") }));
 
         shell.dock->openFind();
         QWidget* bubble = topLevel(Bubble);
@@ -608,6 +622,26 @@ private slots:
         shell.app.draw();
         QTest::qWait(50);
         QCOMPARE(seen(bubble).size(), pulled);              // And doesn't jump back a little.
+    }
+
+    /** At the height a new installation has, no app that comes with the program is hidden behind an arrow. */
+    void theStripShowsEveryBuiltInApp()
+    {
+        Dock shell(preview::mockup());
+        QCOMPARE(shell.app.snapshot.settings.dockHeight, Settings().dockHeight);
+        shell.dock->setActive(true);
+        QWidget* strip = topLevel(Strip);
+        QVERIFY(atRest(strip));
+        QCOMPARE(railOrder(strip).size(), 7);
+        const QRect corner = buttonNamed(strip, QStringLiteral("Move to the next corner"))->geometry();
+        QVERIFY(corner.bottom() < buttonNamed(strip, QStringLiteral("Open full window"))->y()); // Which stays the last.
+        for (const QString& id : railOrder(strip))
+        {
+            const AppTile* one = tile(strip, id);
+            QCOMPARE(one->visibleRegion().boundingRect(), one->rect());
+            QVERIFY(one->mapTo(strip, QPoint(0, one->height())).y() < corner.top());
+        }
+        QVERIFY(!buttonNamed(strip, rail::moreApps(0)) && !buttonNamed(strip, rail::moreApps(3)));
     }
 
     void theDockIsOneShapeAndMovesIn()
@@ -669,8 +703,8 @@ private slots:
         shell.dock->setActive(true);
         QWidget* strip = topLevel(Strip);
         QWidget* bubble = topLevel(Bubble);
-        QAbstractButton* reload = buttonNamed(strip, QStringLiteral("Reload"));
-        QVERIFY(reload);
+        QAbstractButton* corner = buttonNamed(strip, QStringLiteral("Move to the next corner"));
+        QVERIFY(corner);
         QVERIFY(strip->testAttribute(Qt::WA_AlwaysShowToolTips)); // Its signs have no words, and it is never the active window.
         QVERIFY(bubble->testAttribute(Qt::WA_AlwaysShowToolTips)); // Neither is this one before somebody clicks into it.
 
@@ -678,9 +712,9 @@ private slots:
         bubble->activateWindow();
         QTRY_VERIFY(bubble->isActiveWindow());
         QVERIFY(strip->windowHandle()->flags().testFlag(Qt::WindowDoesNotAcceptFocus));
-        shell.app.calls.clear();
-        click(reload);
-        QCOMPARE(shell.app.calls, QStringList { QStringLiteral("reload 0") });
+        const DockCorner before = shell.app.snapshot.settings.dockCorner;
+        click(corner);
+        QVERIFY(shell.app.snapshot.settings.dockCorner != before);
         QVERIFY(bubble->isActiveWindow());
         QVERIFY(shell.stage.keysGiven.isEmpty());
     }

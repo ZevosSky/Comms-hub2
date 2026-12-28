@@ -33,6 +33,7 @@ public:
      * to start a download must not lose it when that window closes. Stalled ones are cancelled, with their partial file.
      */
     void releaseAll();
+    void forget() { m_items.clear(); } ///< They have gone with their browser.
 
 signals:
     void finished(const QString& path, bool ok, DownloadProblem problem);
@@ -55,7 +56,6 @@ private:
 
     std::vector<std::unique_ptr<Item>> m_items;
     quint64 m_lastId = 0;
-    CallbackScope m_scope;
 };
 
 } // namespace hub::webview2

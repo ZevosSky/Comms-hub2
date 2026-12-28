@@ -42,6 +42,7 @@ public:
 
 signals:
     void arriving();                                        ///< In its place, but not on the screen yet.
+    void grown();                                           ///< While it is on the screen: it has got higher.
 
 protected:
     void paintEvent(QPaintEvent* event) override;

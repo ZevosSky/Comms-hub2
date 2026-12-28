@@ -1084,6 +1084,41 @@ private slots:
         QTRY_VERIFY(!QFileInfo::exists(m_folder->filePath(u"profiles/.trash"_s)));
     }
 
+    void whatIsWrittenLongAfterwardsGoesToo()
+    {
+        // As Chromium's cache does now and then: seconds after the data has been deleted, the folder is there again.
+        const QString id = u"doomed-late-write"_s;
+        const QString used = u"gmail"_s;
+        for (const QString& each : { id, used })
+        {
+            bool done = false;
+            {
+                const Shown view(makeView(each));
+                LOAD(view, m_site->url(u"/hello"_s));
+                m_engine->deleteProfileData(each, [&](bool) { done = true; });
+            }
+            QTRY_VERIFY(done);
+        }
+        QVERIFY(QDir().mkpath(folderOf(id) + u"/cache/index-dir"_s));
+        // And one whose removal is still under way when the program ends.
+        const QString last = u"doomed-at-the-end"_s;
+        {
+            const Shown view(makeView(last));
+            LOAD(view, m_site->url(u"/hello"_s));
+            m_engine->deleteProfileData(last, {});
+        }
+        QTRY_VERIFY(!QFileInfo::exists(folderOf(last)));
+        QVERIFY(QDir().mkpath(folderOf(last) + u"/cache/index-dir"_s));
+        QVERIFY(makeView(used));                            // Somebody has signed in there again.
+        m_engine->releaseProfile(used);
+        QTRY_COMPARE(liveProfiles(), 0);
+        m_engine.reset();
+        QVERIFY(startEngine());
+        QVERIFY(!QFileInfo::exists(folderOf(id)));
+        QVERIFY(!QFileInfo::exists(folderOf(last)));
+        QVERIFY(QFileInfo::exists(folderOf(used)));
+    }
+
     void aClearedAppStartsAnew()
     {
         // "Sign out and clear data": the app stays, and opens again as soon as the engine is done.
@@ -1187,6 +1222,78 @@ private slots:
             qPrintable(view->title()), 5000);
         const GuestState state = guestState(*view.view);
         QVERIFY(state.answered);
+        QVERIFY(state.draft);
+    }
+
+    /** Mail editors that stop the browser and write by themselves. The browser then never says that text has changed. */
+    void draftsWrittenByThePage_data()
+    {
+        QTest::addColumn<QByteArray>("script");
+        QTest::newRow("beforeinput") << QByteArray("e.addEventListener('beforeinput', (v) => { v.preventDefault(); write(v.data); });");
+        QTest::newRow("keydown") << QByteArray("e.addEventListener('keydown', (v) => { if (v.key.length === 1 && !v.ctrlKey) { v.preventDefault(); write(v.key); } });");
+        QTest::newRow("in a frame it fills itself") << QByteArray("e.addEventListener('keydown', (v) => { if (v.key.length === 1) { v.preventDefault(); write(v.key); } });");
+        QTest::newRow("paste") << QByteArray("e.addEventListener('beforeinput', (v) => v.preventDefault());"
+                                             "e.addEventListener('paste', (v) => { v.preventDefault(); write(v.clipboardData.getData('text')); });");
+    }
+    void draftsWrittenByThePage()
+    {
+        QFETCH(QByteArray, script);
+        const QByteArray row(QTest::currentDataTag());
+        const bool inFrame = row.startsWith("in a frame");
+        m_site->page(u"/host"_s, "<title>0</title><script>onload = () => {"
+            + QByteArray(inFrame ? "const f = document.createElement('iframe'); document.body.append(f); const d = f.contentDocument, w = f.contentWindow;" : "const d = document, w = window;")
+            + "const e = d.createElement('div'); e.contentEditable = true; d.body.append(e); w.focus(); e.focus();"
+              "const write = (text) => { e.append(text); document.title = 'typed'; }; " + script + " };</script>");
+        const Shown view(makeView());
+        LOAD(view, m_site->url(u"/host"_s));
+        QVERIFY(!guestState(*view.view).draft);
+        QApplication::clipboard()->setText(u"pasted"_s);
+        QTRY_VERIFY2_WITH_TIMEOUT((row == "paste" ? QTest::keyClick(inputOf(*view.view), Qt::Key_V, Qt::ControlModifier) : QTest::keyClicks(inputOf(*view.view), u"a"_s),
+            QTest::qWait(50), view->title() == u"typed"_s), qPrintable(view->title()), LoadMs);
+        QVERIFY(guestState(*view.view).draft);
+    }
+
+    /** A key that is a command writes nothing, and an editor may be full before anyone touches it. */
+    void shortcutsAreNoDraft()
+    {
+        m_site->page(u"/host"_s, "<title>0</title><textarea id=t>Best regards</textarea><script>t.focus(); addEventListener('keyup', ({ key }) => { if (key === 'b') { document.title = 'pressed'; } })</script>" + InputProbe);
+        const Shown view(makeView());
+        LOAD(view, m_site->url(u"/host"_s));
+        QVERIFY(acceptsInput(*view.view));
+        QTest::keyClick(inputOf(*view.view), Qt::Key_B, Qt::ControlModifier);
+        QTest::keyClick(inputOf(*view.view), Qt::Key_End);
+        EXPECT_TITLE(view, u"pressed"_s);
+        QVERIFY(!guestState(*view.view).draft);
+    }
+
+    /** After sending, the page takes the editor's frame away, and its scripts may still hold on to what was in it. */
+    void aSentMailIsNoDraft()
+    {
+        m_site->page(u"/host"_s, "<title>0</title><iframe id=f></iframe><script>onload = () => { const d = f.contentDocument; d.body.innerHTML = '<div id=e contenteditable></div>';"
+                                 "const e = d.getElementById('e'); window.kept = [e]; f.contentWindow.focus(); e.focus();"
+                                 "f.contentWindow.addEventListener('input', () => { document.title = 'typed'; }); onhashchange = () => { f.remove(); document.title = 'sent'; }; }</script>");
+        const Shown view(makeView());
+        LOAD(view, m_site->url(u"/host"_s));
+        QTRY_VERIFY2_WITH_TIMEOUT((QTest::keyClicks(inputOf(*view.view), u"a"_s), QTest::qWait(50), view->title() == u"typed"_s), qPrintable(view->title()), LoadMs);
+        QVERIFY(guestState(*view.view).draft);
+        view->load(m_site->url(u"/host#sent"_s));
+        EXPECT_TITLE(view, u"sent"_s);
+        QVERIFY(!guestState(*view.view).draft);
+    }
+
+    /** A frame of another site that hangs, such as an advertisement, does not silence the page around it. */
+    void aHungFrameDoesNotHideADraft()
+    {
+        m_site->page(u"/advert"_s, "<script>onmessage = () => { while (true) {} }; parent.postMessage('ready', '*')</script>");
+        m_site->page(u"/host"_s, "<title>0</title><textarea id=t></textarea><script>onmessage = () => { document.title = 'ready'; t.focus(); };"
+                                 "oninput = () => { document.title = 'typed'; f.contentWindow.postMessage('hang', '*'); }</script>"
+                                 "<iframe id=f src='http://localhost:{port}/advert'></iframe>");
+        const Shown view(makeView());
+        LOAD(view, m_site->url(u"/host"_s));
+        QTRY_VERIFY2_WITH_TIMEOUT((QTest::keyClicks(inputOf(*view.view), u"a"_s), QTest::qWait(50), view->title() == u"typed"_s), qPrintable(view->title()), LoadMs);
+        QTest::qWait(200);
+        const GuestState state = guestState(*view.view, true, 1000);
+        QVERIFY(!state.answered);
         QVERIFY(state.draft);
     }
 
@@ -2199,6 +2306,93 @@ private slots:
         else if (how == 1) { view.window.hide(); }
         else { view.window.showMinimized(); }
         EXPECT_TITLE(view, u"c:false"_s); // Blocks here if a box opens: nobody would close it.
+    }
+
+    /** A page that was typed into and objects to leaving. "go" makes it leave by itself. */
+    std::unique_ptr<Shown> typedInto(const QString& id)
+    {
+        m_site->page(u"/typed"_s, "<title>0</title><textarea autofocus style='width:300px;height:200px'></textarea><script>"
+                                  "onbeforeunload = () => 'unsaved'; onkeyup = (e) => { document.title = e.key === 'a' ? 'typed' : 'ready'; };"
+                                  "onmessage = ({ data }) => { location.href = data; };"
+                                  "document.onvisibilitychange = () => { document.title = document.visibilityState; };"
+                                  "setInterval(() => { if (document.title === 'hidden') { document.title = 'leaves'; location.href = '/second'; } }, 100);</script>");
+        m_site->page(u"/second"_s, "<title>second</title>");
+        auto shown = std::make_unique<Shown>(makeView(id));
+        shown->view->load(m_site->url(u"/typed"_s));
+        const bool typed = QTest::qWaitFor([&] { return shown->view->title() == u"0"_s; }, LoadMs) && acceptsInput(*shown->view)
+            && QTest::qWaitFor([&]
+            {
+                QTest::mouseClick(inputOf(*shown->view), Qt::LeftButton, {}, QPoint(50, 50));
+                QTest::keyClick(inputOf(*shown->view), Qt::Key_A);
+                return QTest::qWaitFor([&] { return shown->view->title() == u"typed"_s; }, 200);
+            }, LoadMs);
+        return typed ? std::move(shown) : nullptr;
+    }
+
+    void aHiddenPageThatLeavesKeepsWhatWasTyped()
+    {
+        const std::unique_ptr<Shown> view = typedInto(u"alpha"_s);
+        QVERIFY(view);
+        view->view->widget()->setParent(nullptr);           // Another app comes to the front.
+        view->view->setPace(Pace::Hidden);
+        QTRY_COMPARE_WITH_TIMEOUT(view->view->title(), u"leaves"_s, LoadMs);
+        QTest::qWait(700);
+        QCOMPARE(view->view->title(), u"leaves"_s);         // It wanted to, and it stays, and no box asked.
+        QCOMPARE(view->view->url(), m_site->url(u"/typed"_s));
+        QVERIFY(!QApplication::activeModalWidget());
+        // The app sends it away only after somebody has agreed.
+        view->view->load(m_site->url(u"/second"_s));
+        QTRY_COMPARE_WITH_TIMEOUT(view->view->title(), u"second"_s, LoadMs);
+        QVERIFY(!QApplication::activeModalWidget());
+    }
+
+    void aVisiblePageAsksBeforeItLeaves()
+    {
+        const std::unique_ptr<Shown> view = typedInto(u"alpha"_s);
+        QVERIFY(view);
+        QStringList asked;
+        int answer = 0;
+        QTimer person;
+        connect(&person, &QTimer::timeout, this, [&]
+        {
+            auto* const box = qobject_cast<Box*>(QApplication::activeModalWidget());
+            if (!box) { return; }
+            asked.append(box->text() + u" "_s + box->buttons().constLast()->text());
+            box->done(answer);
+        });
+        person.start(20);
+        view->view->load(m_site->url(u"/second"_s));
+        QTRY_COMPARE(asked, QStringList { u"Leave this page? Leave"_s });
+        QTest::qWait(500);
+        QCOMPARE(view->view->title(), u"typed"_s);          // Still there.
+        answer = 1;
+        view->view->reload(false);
+        QTRY_COMPARE_WITH_TIMEOUT(view->view->title(), u"0"_s, LoadMs);
+        QCOMPARE(asked.size(), 2);
+    }
+
+    void aPageBehindItsBoxDoesNotCountAsHanging()
+    {
+        m_site->page(u"/waits"_s, "<title>0</title><script>setTimeout(() => { alert('hello'); document.title = 'done'; }, 200)</script>");
+        Shown view(makeView());
+        LOAD(view, m_site->url(u"/waits"_s));
+        std::optional<GuestState> behind;
+        QTimer person;
+        connect(&person, &QTimer::timeout, this, [&]
+        {
+            auto* const box = qobject_cast<Box*>(QApplication::activeModalWidget());
+            if (!box) { return; }
+            person.stop();
+            view->queryGuestState(false, 300, [&behind, box](const GuestState& state) { behind = state; box->done(0); });
+        });
+        person.start(20);
+        QTRY_VERIFY_WITH_TIMEOUT(behind.has_value(), LoadMs);
+        QVERIFY(!behind->answered);
+        QVERIFY(behind->heldByBox);
+        QTRY_COMPARE_WITH_TIMEOUT(view->title(), u"done"_s, LoadMs);
+        const GuestState later = guestState(*view.view);
+        QVERIFY(later.answered);
+        QVERIFY(!later.heldByBox);
     }
 
     void viewCanGoWhileItsMessageBoxIsOpen_data()

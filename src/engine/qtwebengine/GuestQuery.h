@@ -35,9 +35,6 @@ public:
 
     GuestQuery(QWebEnginePage& page, bool askUnload, int timeoutMs, std::shared_ptr<Backlog> backlog, Callback callback, QObject* parent);
 
-    /** Reads one frame's answer. Everything in it is bounded and type-checked: the page may have made it up. */
-    static GuestState parse(const QString& text, bool askUnload);
-
 private:
     /** `weight` is how much the answer counts towards the end of the wait: 0 for frames that may stay silent. */
     void ask(QList<QWebEngineFrame>& frames, const QString& script, const std::shared_ptr<Backlog>& backlog, int Backlog::*count, int weight);

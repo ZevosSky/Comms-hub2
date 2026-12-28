@@ -34,6 +34,7 @@ target_compile_definitions(hub_options INTERFACE
 if(MSVC)
     target_compile_options(hub_options INTERFACE /W4 /permissive- /utf-8 /guard:cf /sdl $<$<BOOL:${COMMSHUB_WERROR}>:/WX>)
     target_link_options(hub_options INTERFACE /guard:cf /DYNAMICBASE /HIGHENTROPYVA /NXCOMPAT)
+    target_compile_options(hub_options INTERFACE $<$<CONFIG:Release>:/Z7>) # For comms-hub.pdb, see below.
 else()
     target_compile_options(hub_options INTERFACE -Wall -Wextra -Wshadow -Wnon-virtual-dtor -Woverloaded-virtual
         $<$<BOOL:${COMMSHUB_WERROR}>:-Werror>)
@@ -113,7 +114,7 @@ elseif(COMMSHUB_ENGINE STREQUAL "webview2")
     if(MINGW)
         target_include_directories(hub_engine SYSTEM PRIVATE cmake/mingw)
     endif()
-    target_link_libraries(hub_engine PRIVATE ole32 shlwapi version)
+    target_link_libraries(hub_engine PRIVATE ole32 shlwapi version crypt32)
 endif()
 
 file(GLOB ui_sources CONFIGURE_DEPENDS src/ui/*.cpp src/ui/*.h src/ui/*/*.cpp src/ui/*/*.h)
@@ -147,6 +148,8 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/app/main.cpp")
     if(MSVC)
         # The .rc file carries our manifest. The linker's own would be a second one with the same number, which is an error.
         target_link_options(comms-hub PRIVATE /MANIFEST:NO)
+        # Names for the stack of a crash, in a file of their own that is not shipped. The rest keeps the program as it was.
+        target_link_options(comms-hub PRIVATE "$<$<CONFIG:Release>:/DEBUG;/OPT:REF;/OPT:ICF;/INCREMENTAL:NO;/PDBALTPATH:%_PDB%>")
     endif()
     if(COMMSHUB_ENGINE STREQUAL "webview2")
         # Loaded only from the program's own folder, and at run time, so windeployqt cannot know about it.
@@ -155,6 +158,19 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/app/main.cpp")
             COMMAND ${CMAKE_COMMAND} -E copy_if_different "${webview2_loader}" "$<TARGET_FILE_DIR:comms-hub>")
     endif()
     include(packaging/Install.cmake OPTIONAL)
+endif()
+
+# Asks the real Edge what its documentation leaves open; see .github/workflows/windows-lab.yml. Neither part of the app nor a
+# test, so it is built only by name: cmake --build build --target webview2_lab
+if(WIN32 AND COMMSHUB_ENGINE STREQUAL "webview2")
+    add_executable(webview2_lab EXCLUDE_FROM_ALL tests/lab/webview2_lab.cpp)
+    target_link_libraries(webview2_lab PRIVATE hub_options Qt6::Core Qt6::Gui Qt6::Network ole32 user32 gdi32 psapi winmm)
+    target_include_directories(webview2_lab SYSTEM PRIVATE "${COMMSHUB_WEBVIEW2_SDK}/build/native/include")
+    if(MINGW)
+        target_include_directories(webview2_lab SYSTEM PRIVATE cmake/mingw)
+    endif()
+    add_custom_command(TARGET webview2_lab POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${COMMSHUB_WEBVIEW2_SDK}/build/native/x64/WebView2Loader.dll" "$<TARGET_FILE_DIR:webview2_lab>")
 endif()
 
 include(CTest)
@@ -180,6 +196,9 @@ if(BUILD_TESTING AND TARGET Qt6::Test)
             target_link_libraries(${name} PRIVATE hub_engine Qt6::Test)
             if(TARGET Qt6::WebEngineWidgets) # One test changes a setting that the app has no reason to change.
                 target_link_libraries(${name} PRIVATE Qt6::WebEngineWidgets Qt6::Quick)
+            endif()
+            if(COMMSHUB_ENGINE STREQUAL "webview2") # One test plays the part of Edge.
+                target_include_directories(${name} SYSTEM PRIVATE "${COMMSHUB_WEBVIEW2_SDK}/build/native/include" $<$<BOOL:${MINGW}>:${CMAKE_CURRENT_SOURCE_DIR}/cmake/mingw>)
             endif()
         elseif(name MATCHES "^tst_ui_")
             target_link_libraries(${name} PRIVATE hub_ui hub_xcb Qt6::Test)

@@ -34,6 +34,8 @@ private slots:
     void title();
     void appsWithoutTitleCounts();
     void onlyTheStartIsRead();
+    void mailProviders_data();
+    void mailProviders();
     void format();
 };
 
@@ -144,6 +146,114 @@ void CoreBadgesTest::onlyTheStartIsRead()
     QCOMPARE(badges::parseTitle(u'(' + QString(400, u' ') + u"3) Chat"_s, site), std::optional<int>(3));
     QCOMPARE(badges::parseTitle(u'(' + QString(600, u' ') + u"3) Chat"_s, site), std::optional<int>(0));
     QCOMPARE(badges::parseTitle(u"(3) "_s + QString(5'000'000, u'('), site), std::optional<int>(3));
+
+    for (const QString& address : { u"https://mail.yahoo.com/"_s, u"https://mail.proton.me/"_s, u"https://app.fastmail.com/"_s })
+    {
+        const Service mail = service(u"app-1"_s, address);
+        for (const QChar filler : { u'(', u'1', u' ', u'|', u'-', u'a' })
+        {
+            for (const QString& start : { QString(), u"(3 unread) - "_s, u"(3) Inbox "_s }) { badges::parseTitle(start + QString(100'000, filler), mail); }
+        }
+        // Too long to see its end: no claim.
+        QCOMPARE(badges::parseTitle(QString(100'000, u'x') + u" - Yahoo Mail"_s, mail), std::nullopt);
+    }
+}
+
+void CoreBadgesTest::mailProviders_data()
+{
+    QTest::addColumn<QString>("address");
+    QTest::addColumn<QString>("title");
+    QTest::addColumn<int>("expected");
+
+    const auto rows = [](const char* address, std::initializer_list<std::pair<QString, int>> titles)
+    {
+        for (const auto& [title, expected] : titles)
+        {
+            QTest::newRow(qPrintable(title + u" @ "_s + QString::fromLatin1(address))) << QString::fromLatin1(address) << title << expected;
+        }
+    };
+    rows("https://mail.yahoo.com/d/folders/1", {
+        { u"(16 unread) - name@example.com - Yahoo Mail"_s, 16 },
+        { u"(1,204 unread) - name@example.com - Yahoo Mail"_s, 1204 },
+        { u"(1\u202F204 non lus) - name@example.com - Yahoo Mail"_s, 1204 },
+        { u"(20 correos no leídos) - name@example.com - Yahoo Mail"_s, 20 },
+        { u"(3 непрочитанных) - name@example.com - Yahoo Mail"_s, 3 },
+        { u"(0 unread) - name@example.com - Yahoo Mail"_s, 0 },
+        { u"(295 messages) - name@example.com - Yahoo Mail"_s, 0 },      // Perhaps all there are.
+        { u"(295) - name@example.com - Yahoo Mail"_s, 0 },
+        { u"(50 off) Big sale - Yahoo Mail"_s, 0 },                      // Subjects.
+        { u"(50 unread) Big sale - Yahoo Mail"_s, 0 },
+        { u"name@example.com - Yahoo Mail"_s, 0 },
+        { u"Yahoo Mail"_s, 0 },
+        { u"(3 unread) - name@example.com - AOL Mail"_s, Nothing },
+        { u"(3) Something"_s, Nothing },
+        { u"Yahoo"_s, Nothing },
+        { u"Not Yahoo Mail"_s, Nothing },
+    });
+    rows("https://mail.aol.com/", {
+        { u"(3 unread) - name@example.com - AOL Mail"_s, 3 },
+        { u"AOL Mail (295)"_s, Nothing },
+        { u"(3 unread) - name@example.com - Yahoo Mail"_s, Nothing },
+    });
+    rows("https://mail.proton.me/u/0/inbox", {
+        { u"(3) Inbox | name@example.com | Proton Mail"_s, 3 },
+        { u"(1.204) Posteingang | name@example.com | Proton Mail"_s, 1204 },
+        { u"Inbox | name@example.com | Proton Mail"_s, 0 },
+        { u"(3) Inbox | Proton Mail"_s, 3 },
+        { u"Proton Mail"_s, 0 },
+        { u"(7) Spam | name@example.com | Proton Mail"_s, Nothing },
+        { u"Spam | name@example.com | Proton Mail"_s, Nothing },
+        { u"(7) Inbox zero | name@example.com | Proton Mail"_s, Nothing },
+        { u"(9) Inbox | a | b | Proton Mail"_s, Nothing },                 // Nobody knows such a title.
+        { u"(3) Inbox | name@example.com | Proton Mail Bridge"_s, Nothing },
+        { u"(3) Inbox"_s, Nothing },
+        { u"(9) Primary | name@example.com | Proton Mail"_s, Nothing },    // Gmail's word.
+    });
+    rows("https://app.fastmail.com/mail/Inbox/", {
+        { u"(3) Inbox – Fastmail"_s, 3 },
+        { u"(3) Inbox"_s, 3 },
+        { u"(3) Inbox | name@example.com"_s, 3 },
+        { u"Inbox — Fastmail"_s, 0 },
+        { u"(9) Archive – Fastmail"_s, Nothing },
+        { u"(3) Inbox zero tips – Fastmail"_s, Nothing },
+        { u"(3) Inbox – name@example.com – Fastmail"_s, 3 },
+        { u"(5) Inbox – zero tips"_s, Nothing },                          // Subjects.
+        { u"(5) Inbox – zero tips – Fastmail"_s, Nothing },
+        { u"(5) Inbox - about Fastmail"_s, Nothing },
+        { u"(2026) Inbox - annual report"_s, Nothing },
+        { u"(5) Primary - why it matters"_s, Nothing },
+        { u"(9) Primary"_s, Nothing },
+        { u"(5) Inbox – a – b – Fastmail"_s, Nothing },
+        { u"Fastmail"_s, Nothing },
+    });
+    for (const char* quiet : { "https://outlook.live.com/mail/0/", "https://outlook.office.com/mail/", "https://outlook.cloud.microsoft/mail/",
+                               "https://www.icloud.com/mail/", "https://www.gmx.net/", "https://web.de/" })
+    {
+        rows(quiet, { { u"(3) anything"_s, Nothing }, { u"Mail - Name - Outlook"_s, Nothing }, { u"Inbox (3) | Mail"_s, Nothing } });
+    }
+    rows("https://mail.google.com/mail/", { { u"Inbox (3) - name@example.com - Gmail"_s, 3 }, { u"Primary (4) - name@example.com - Gmail"_s, 4 } });
+    // Look-alikes are any other site.
+    rows("https://mail.yahoo.com.evil.example/", { { u"(16 unread) - name@example.com - Yahoo Mail"_s, 0 } });
+}
+
+/** Upper or lower case and marks for the direction of writing change nothing. */
+void CoreBadgesTest::mailProviders()
+{
+    QFETCH(QString, address);
+    QFETCH(QString, title);
+    QFETCH(int, expected);
+    Service mail = service(u"app-1"_s, address);
+    QString marked;
+    for (const QChar c : title) { marked += c; if (c != u' ') { marked += u"\u200E\u2069"; } }
+    QCOMPARE(badges::parseTitle(title, mail).value_or(Nothing), expected);
+    QCOMPARE(badges::parseTitle(title.toUpper(), mail).value_or(Nothing), expected);
+    QCOMPARE(badges::parseTitle(title.toLower(), mail).value_or(Nothing), expected);
+    if (address != "https://mail.google.com/mail/"_L1 && !address.contains(u"evil"_s))
+    {
+        QCOMPARE(badges::parseTitle(marked, mail).value_or(Nothing), expected);
+    }
+    mail.badgeFromTitle = false;
+    QCOMPARE(badges::parseTitle(title, mail), std::nullopt);
 }
 
 void CoreBadgesTest::format()

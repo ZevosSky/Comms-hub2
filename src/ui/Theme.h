@@ -41,6 +41,7 @@ class FindBarView;
 class PageStateView;
 class DockStripView;
 class BubbleBarView;
+class AppPickerView;
 class AppFormView;
 class HubActions;
 namespace rail { struct Tile; }
@@ -253,6 +254,7 @@ public:
     virtual std::unique_ptr<PageStateView> createPageState(QWidget* parent) const;
     virtual std::unique_ptr<DockStripView> createDockStrip(HubActions& actions, QWidget* parent) const;
     virtual std::unique_ptr<BubbleBarView> createBubbleBar(QWidget* parent) const;
+    virtual std::unique_ptr<AppPickerView> createAppPicker(QWidget* parent) const;
     virtual std::unique_ptr<AppFormView> createAppForm(QWidget* parent) const;
 
 protected:

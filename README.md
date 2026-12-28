@@ -110,13 +110,13 @@ With your distribution's Qt, 6.8 or later:
 
 ```bash
 # Fedora
-sudo dnf install cmake ninja-build gcc-c++ libxcb-devel wayland-devel qt6-qtbase-devel qt6-qtbase-private-devel qt6-qtsvg-devel \
+sudo dnf install cmake ninja-build gcc-c++ openssl-devel libxcb-devel wayland-devel qt6-qtbase-devel qt6-qtbase-private-devel qt6-qtsvg-devel \
     qt6-qtwebengine-devel qt6-qtimageformats
 # Debian, Ubuntu
-sudo apt install cmake ninja-build g++ dpkg-dev libxcb1-dev libwayland-dev qt6-base-dev qt6-base-private-dev qt6-svg-dev \
+sudo apt install cmake ninja-build g++ dpkg-dev libssl-dev libxcb1-dev libwayland-dev qt6-base-dev qt6-base-private-dev qt6-svg-dev \
     qt6-webengine-dev qt6-image-formats-plugins
 # Arch
-sudo pacman -S cmake ninja gcc libxcb wayland qt6-base qt6-svg qt6-webengine qt6-imageformats
+sudo pacman -S cmake ninja gcc openssl libxcb wayland qt6-base qt6-svg qt6-webengine qt6-imageformats
 
 cmake -G Ninja -S . -B build -DCMAKE_BUILD_TYPE=Release
 ninja -C build comms-hub
@@ -422,6 +422,7 @@ not say what it does runs at full speed.
 | `src/platform/dock/layer` | The module for the dock on Wayland, with the protocols it speaks |
 | `src/engine` | The interface to a browser engine, and its versions for WebView2 and Qt WebEngine |
 | `src/ui` | What is shown (the models), how it looks (`Theme`, `themes`), and the widgets by place |
+| `src/vault` | The key for encrypted profiles, the places where it is kept, and on Linux the encryption of files. The program does not use it yet |
 | `src/app` | The program: connects the three, and the desktop (tray, notifications, login item, updates) |
 | `tests` | Qt Test programs; `wayland` holds a small desktop for the dock, `windows` a test on a real one, `lab` questions to the real Edge and to Windows |
 

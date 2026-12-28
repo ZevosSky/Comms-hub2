@@ -3,7 +3,7 @@
 #   build-deb-system.sh <output folder>
 # The better choice where it works: the engine comes with H.264 and AAC, which video calls and streams use, and gets its
 # security fixes from the distribution. The package itself is under 1 MB.
-# Needs: cmake ninja-build g++ dpkg-dev qt6-base-dev qt6-svg-dev qt6-webengine-dev. Not root.
+# Needs: cmake ninja-build g++ dpkg-dev libssl-dev qt6-base-dev qt6-svg-dev qt6-webengine-dev. Not root.
 # With qt6-base-private-dev and libwayland-dev it makes a second, small package: the dock on Wayland desktops. That one fits only the version of
 # Qt it was built with. In the same package it would hold back every update of Qt, or go with the whole program.
 set -euo pipefail

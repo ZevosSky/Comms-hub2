@@ -1,0 +1,115 @@
+/**
+ * @file FolderServer.h
+ * @brief Shows the encrypted folder in the clear, to one process only. Speaks the kernel's own protocol (/dev/fuse), without a library.
+ *
+ * WHO MAY LOOK: threads of the process that has started us. Whatever begins with a name or opens something asks for that; what goes on
+ * with a file that is open does not, because its number can only come from that process: it gives some to its page processes. How
+ * long a file is and how old, anybody may know who knows its name, for the encrypted file says the same.
+ *
+ * WRITES GO THROUGH THE KERNEL'S CACHE (FUSE_WRITEBACK_CACHE). Without it a write takes long enough for a kill to hit the middle of it, and
+ * LevelDB would find half a record, call its database damaged, and the browser would throw it away.
+ *
+ * ONE THING AFTER THE OTHER. The kernel hands in the parts of a file in their order, and that way they reach the system. Several threads
+ * would write a later part before an earlier one, and if we were killed just then, there would be a hole in the file. Only a sync
+ * waits for the disk, so those have threads of their own. By then everything it is about has been written.
+ *
+ * Nobody else writes in the folder as long as we serve it, so the kernel may remember all that it has been told.
+ */
+#pragma once
+
+#include "vault/helper/StoredFile.h"
+
+#include <atomic>
+#include <condition_variable>
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <queue>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include <sys/types.h>
+
+namespace hub
+{
+
+class FolderServer
+{
+public:
+    /** `folder` is an open handle of the encrypted folder, `device` what fusermount3 has given us. Both are ours from now on. `owner`: the
+     *  process that may look. */
+    FolderServer(int folder, int device, MasterKeys keys, pid_t owner);
+    ~FolderServer();
+    FolderServer(const FolderServer&) = delete;
+    FolderServer& operator=(const FolderServer&) = delete;
+
+    /** Answers the first message of the kernel. False: it is too old, and nothing may be served. */
+    bool greet();
+    /** Answers until the folder has been taken away and the last file in it is closed. */
+    void serve();
+    /** Changes with every message. For any thread. */
+    unsigned answered() const { return m_answered; }
+
+private:
+    struct Node;
+    struct Request;
+    struct Answer;
+    struct Sync;
+    struct Listed
+    {
+        std::string name;
+        std::uint64_t number;
+        unsigned type;
+    };
+    using NodePtr = std::shared_ptr<Node>;
+
+    bool mayAsk(const Request& request) const;
+    void handle(const Request& request, Answer& answer);
+    void send(std::uint64_t request, int error, const void* body, std::size_t bytes) const;
+    void waitForDisk();
+
+    NodePtr find(std::uint64_t id) const;
+    std::string pathOf(const Node& node) const;
+    std::string pathOf(const Node& folder, const char* name) const;
+    int enter(const NodePtr& folder, const char* name, void* entry, NodePtr* found);
+    void leave(const Node& folder, const char* name);
+    void forget(std::uint64_t id, std::uint64_t count);
+
+    int lookUp(const Request& request, Answer& answer);
+    int getAttributes(const Request& request, Answer& answer);
+    int setAttributes(const Request& request, Answer& answer);
+    int open(const Request& request, Answer& answer);
+    int create(const Request& request, Answer& answer);
+    int release(const Request& request);
+    int read(const Request& request, Answer& answer);
+    int write(const Request& request, Answer& answer);
+    int sync(const Request& request, bool isFolder);
+    int openFolder(const Request& request, Answer& answer);
+    int readFolder(const Request& request, Answer& answer);
+    int releaseFolder(const Request& request);
+    int makeFolder(const Request& request, Answer& answer);
+    int remove(const Request& request, bool isFolder);
+    int rename(const Request& request, bool withFlags);
+    int room(Answer& answer) const;
+
+    const int m_folder;
+    const int m_device;
+    const MasterKeys m_keys;
+    const pid_t m_owner;
+    const uid_t m_user;
+
+    std::map<std::uint64_t, NodePtr> m_nodes;               ///< What the kernel knows, by the number we have given it.
+    std::map<std::pair<std::uint64_t, std::string>, std::uint64_t> m_names; ///< By folder and name.
+    std::map<std::uint64_t, std::vector<Listed>> m_listings;
+    std::uint64_t m_lastNumber;
+
+    std::mutex m_mutex;                                     ///< For the syncs.
+    std::condition_variable m_wake;
+    std::queue<Sync> m_syncs;
+    bool m_isOver = false;
+    std::atomic<unsigned> m_answered = 0;
+};
+
+} // namespace hub

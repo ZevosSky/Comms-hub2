@@ -424,5 +424,13 @@ void tst_vault_takeover::takesAGigabyte()
     QCOMPARE(read(shown(u"gmail/data/19/999"_s)), piece);
 }
 
-QTEST_GUILESS_MAIN(tst_vault_takeover)
+int main(int argc, char** argv)
+{
+    QCoreApplication app(argc, argv);
+    const QTemporaryDir runtime;                            // An empty folder stays there after each mount.
+    qputenv("XDG_RUNTIME_DIR", QFile::encodeName(runtime.path()));
+    tst_vault_takeover test;
+    return QTest::qExec(&test, argc, argv);
+}
+
 #include "tst_vault_takeover.moc"

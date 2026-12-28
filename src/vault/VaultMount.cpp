@@ -8,7 +8,6 @@
 #include "vault/PrivateFile.h"
 
 #include <QCoreApplication>
-#include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -25,6 +24,7 @@
 #include <spawn.h>
 #include <sys/prctl.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -62,10 +62,11 @@ QStringList places(const QString& vault)
     QStringList all;
     const QString runtime = qEnvironmentVariable("XDG_RUNTIME_DIR");
     const QString parent = runtime + "/comms-hub-native"_L1;
-    if (QDir::isAbsolutePath(runtime) && QFileInfo(runtime).ownerId() == ::geteuid() && makePrivateFolder(parent))
+    struct stat now {};
+    if (QDir::isAbsolutePath(runtime) && QFileInfo(runtime).ownerId() == ::geteuid() && ::stat(QFile::encodeName(vault).constData(), &now) == 0
+        && makePrivateFolder(parent))
     {
-        const QByteArray key = QCryptographicHash::hash(QFileInfo(vault).canonicalFilePath().toUtf8(), QCryptographicHash::Sha256);
-        all.append(parent + u'/' + QString::fromLatin1(key.toHex().first(16)));
+        all.append(parent + u'/' + QString::number(now.st_dev, 16) + u'-' + QString::number(now.st_ino, 16));
     }
     return all << vault + "/open"_L1;
 }

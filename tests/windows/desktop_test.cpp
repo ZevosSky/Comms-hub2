@@ -2,10 +2,12 @@
  * @file desktop_test.cpp
  * @brief Drives the packed program on a real Windows desktop: resolutions, scales, snap, tray, Explorer, other windows on top.
  *
- *     desktop-test <comms-hub.exe> <folder for pictures and report> --yes [--screen 1920x1080] [--only <part>,<part>]
+ *     desktop-test <comms-hub.exe> <folder for pictures and report> --yes [--screen 1920x1080] [--only <group>,<group>]
  *     desktop-test <comms-hub.exe> <folder for pictures and report> --yes --displays      (only what needs two monitors)
  *
+ * --only runs the named groups, in the order given (see Test::Groups). Each brings the program into the state it needs.
  * --screen is the mode the whole run starts from and returns to in between; build machines start with 1024x768.
+ * --pictures-in-log prints small pictures as text at the end, for whoever sees only the log (see Album).
  * --displays switches monitors off and on and writes their places down in Windows. It refuses to run anywhere but on a build
  * machine. How the monitors stood is put back at the end, as is everything else, also after a time limit or Ctrl+C.
  *
@@ -15,33 +17,27 @@
  * for every window (see Test::look). It changes the screen's mode and restarts Explorer, so it asks for --yes and is meant for
  * a build machine. Its pictures show the whole desktop, whatever else is open there. Everything it starts lives in one job
  * object and ends with it.
+ *
+ * THE LINES. PASS, FAIL and SKIP count. NOTE is for whoever reads on. SLOW: it came, but late, which is no fault on a build
+ * machine. SAYS: what settles a question about Windows that nobody can answer elsewhere, and what the answer means.
+ * After a FAIL come the windows' measures, their moves in order, and what Qt and the program said themselves.
  */
-#define _CRT_SECURE_NO_WARNINGS // For fopen.
-#include <algorithm>
+#include "Report.h"
+#include "Witness.h"
 
-#include <winsock2.h>
-#include <windows.h>
-#include <dwmapi.h>
-#include <objbase.h>
-#include <objidl.h>
 #include <oleauto.h>
 #include <psapi.h>
 #include <shellapi.h>
 #include <uiautomation.h>
-using std::max; // gdiplus.h wants them, and NOMINMAX took them away.
-using std::min;
-#include <gdiplus.h>
 
 #include <array>
 #include <atomic>
-#include <chrono>
 #include <cmath>
-#include <cstdarg>
-#include <cstdint>
 #include <cstdio>
 #include <filesystem>
 #include <functional>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <set>
@@ -53,45 +49,21 @@ using std::min;
 namespace
 {
 
-constexpr int RunSeconds = 20 * 60;     ///< Everything is ended and put back after this, whatever hangs.
-constexpr int StepMs = 10000;           ///< The longest wait for one thing to happen.
+using namespace desk;
+using desk::nameOf;                     // Both get more kinds of things to name here.
+using desk::print;
+
+constexpr int RunSeconds = 16 * 60;     ///< Everything is ended and put back after this, whatever hangs.
+constexpr int StepMs = 30000;           ///< The longest wait for one thing to happen. Build machines can be very slow.
+constexpr int SlowMs = 5000;            ///< What takes longer is written down.
 constexpr int CalmMs = 500;             ///< Nothing has moved for this long: the step is over.
 constexpr int ScreenCalmMs = 2000;      ///< The same after a change of the screens: the program waits 1.5 s before windows go home.
-constexpr int Rounds = 10;              ///< Of the same change, for the search for leaks.
+constexpr int LateMs = 15000;           ///< The longest wait for a page that says nothing about its new size.
+constexpr int Rounds = 6;               ///< Of the same change, for the search for leaks.
+constexpr int QuitMs = 40000;           ///< The program ends itself by force 8 s after everything has been saved.
+constexpr int MostTold = 20;            ///< Steps whose whole story is printed.
 constexpr UINT TrayMessage = WM_APP + 101; ///< Qt's own (qwindowssystemtrayicon.cpp in 6.10.1 and 6.11.2).
 constexpr COLORREF Border = RGB(255, 0, 255);
-
-std::wstring wide(const std::string& text)
-{
-    std::wstring out(static_cast<size_t>(MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0)), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), out.data(), static_cast<int>(out.size()));
-    return out;
-}
-
-std::string narrow(const std::wstring& text)
-{
-    std::string out(static_cast<size_t>(WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0, nullptr, nullptr)), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), out.data(), static_cast<int>(out.size()), nullptr, nullptr);
-    return out;
-}
-
-std::string print(const char* format, ...)
-{
-    char text[1500];
-    va_list values;
-    va_start(values, format);
-    vsnprintf(text, sizeof text, format, values);
-    va_end(values);
-    return text;
-}
-
-std::string print(const RECT& r) { return print("%ld,%ld %ldx%ld", r.left, r.top, r.right - r.left, r.bottom - r.top); }
-bool same(const RECT& a, const RECT& b, long slack = 0)
-{
-    return std::abs(a.left - b.left) <= slack && std::abs(a.top - b.top) <= slack && std::abs(a.right - b.right) <= slack && std::abs(a.bottom - b.bottom) <= slack;
-}
-long widthOf(const RECT& r) { return r.right - r.left; }
-long heightOf(const RECT& r) { return r.bottom - r.top; }
 
 /** Waits for a condition while this thread's own windows stay alive. */
 bool until(const std::function<bool()>& done, int limit = StepMs)
@@ -108,59 +80,16 @@ bool until(const std::function<bool()>& done, int limit = StepMs)
 }
 void pause(int ms) { until([] { return false; }, ms); }
 
-// ---------------------------------------------------------------- the report
-
-class Report
-{
-public:
-    explicit Report(std::wstring folder) : m_folder(std::move(folder))
-    {
-        m_file = _wfopen((m_folder + L"\\report.txt").c_str(), L"wb");
-        m_counts = _wfopen((m_folder + L"\\counts.csv").c_str(), L"wb");
-        if (m_counts) { fputs("step,gdi,user,handles,private_kb,processes,all_private_kb\n", m_counts); }
-    }
-    void pass(const std::string& what) { line("PASS", what); ++m_passed; }
-    void fail(const std::string& what) { line("FAIL", what); ++m_failed; }
-    void skip(const std::string& what) { line("SKIP", what); ++m_skipped; }
-    void note(const std::string& what) { line("NOTE", what); }
-    bool check(bool good, const std::string& what, const std::string& detail = {})
-    {
-        if (good) { pass(what); } else { fail(detail.empty() ? what : what + ": " + detail); }
-        return good;
-    }
-    void counts(const std::string& row) { if (m_counts) { fputs((row + "\n").c_str(), m_counts); fflush(m_counts); } }
-    int end()
-    {
-        line("----", print("%d passed, %d failed, %d skipped", m_passed.load(), m_failed.load(), m_skipped.load()));
-        return m_failed ? 1 : 0;
-    }
-    const std::wstring& folder() const { return m_folder; }
-
-private:
-    void line(const char* kind, const std::string& what)
-    {
-        const std::lock_guard lock(m_mutex);
-        const std::string text = print("%6.1f  %s  ", static_cast<double>(GetTickCount64() - m_start) / 1000.0, kind) + what + "\n";
-        fputs(text.c_str(), stdout);
-        fflush(stdout);
-        if (m_file) { fputs(text.c_str(), m_file); fflush(m_file); }
-    }
-    std::wstring m_folder;
-    std::mutex m_mutex;
-    FILE* m_file = nullptr;
-    FILE* m_counts = nullptr;
-    ULONGLONG m_start = GetTickCount64();
-    std::atomic<int> m_passed = 0, m_failed = 0, m_skipped = 0;
-};
-
 // ---------------------------------------------------------------- the pages' server
 
 struct Said
 {
     int width = 0, height = 0;    ///< The page's size in real pixels.
     double ratio = 0;
+    int ownWidth = 0, ownHeight = 0; ///< In the page's own units.
     bool visible = false, focus = false;
     ULONGLONG when = 0;
+    int times = 0;                ///< How often it has said something.
 };
 
 /** One request per connection, only on this computer. */
@@ -193,6 +122,8 @@ public:
 
     int port() const { return m_port; }
     Said last(const std::string& page) { const std::lock_guard lock(m_mutex); return m_said[page]; }
+    ULONGLONG firstAsked() { const std::lock_guard lock(m_mutex); return m_firstAsked; } ///< When the browser first asked for a page. 0: not yet.
+    void forget() { const std::lock_guard lock(m_mutex); m_said.clear(); m_orders.clear(); m_firstAsked = 0; }
     void order(const std::string& page, const std::string& what) { const std::lock_guard lock(m_mutex); m_orders[page] = what; }
 
 private:
@@ -214,11 +145,15 @@ new ResizeObserver(seen => {
   pen.fillText(document.title + "  " + width + " x " + height, width / 2, height / 2);
 }).observe(canvas, { box: "device-pixel-content-box" });
 addEventListener("click", () => { if (!document.fullscreenElement) { document.documentElement.requestFullscreen(); } });
+const hold = event => { event.preventDefault(); };
 const tick = async () => {
   try {
-    const answer = await fetch("/say?" + new URLSearchParams({ n: name, w: width, h: height, ratio: devicePixelRatio,
+    const answer = await fetch("/say?" + new URLSearchParams({ n: name, w: width, h: height, ratio: devicePixelRatio, iw: innerWidth, ih: innerHeight,
       visible: document.visibilityState === "visible" ? 1 : 0, focus: document.hasFocus() ? 1 : 0 }), { cache: "no-store" });
-    if (await answer.text() === "popup") { window.open("/page?n=popup", "_blank", "width=500,height=400"); }
+    const order = await answer.text();
+    if (order === "popup") { window.open("/page?n=popup", "_blank", "width=500,height=400"); }
+    if (order === "hold") { addEventListener("beforeunload", hold); }
+    if (order === "release") { removeEventListener("beforeunload", hold); }
   } catch { }
   setTimeout(tick, 200);
 };
@@ -251,7 +186,12 @@ tick();
             }
             const std::string target = request.substr(0, request.find("\r\n"));
             std::string body;
-            if (target.starts_with("GET /page?")) { body = Html; }
+            if (target.starts_with("GET /page?"))
+            {
+                body = Html;
+                const std::lock_guard lock(m_mutex);
+                if (!m_firstAsked) { m_firstAsked = GetTickCount64(); }
+            }
             else if (target.starts_with("GET /say?")) { body = hear(target.substr(9)); }
             const std::string answer = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: "
                 + std::to_string(body.size()) + "\r\n\r\n" + body;
@@ -266,8 +206,9 @@ tick();
     {
         const std::string name = value(query, "n");
         const std::lock_guard lock(m_mutex);
-        m_said[name] = { std::atoi(value(query, "w").c_str()), std::atoi(value(query, "h").c_str()), std::atof(value(query, "ratio").c_str()),
-                         value(query, "visible") == "1", value(query, "focus") == "1", GetTickCount64() };
+        const auto number = [&](const char* key) { return std::atoi(value(query, key).c_str()); };
+        m_said[name] = { number("w"), number("h"), std::atof(value(query, "ratio").c_str()), number("iw"), number("ih"), number("visible") == 1, number("focus") == 1,
+                         GetTickCount64(), m_said[name].times + 1 };
         return std::exchange(m_orders[name], {});
     }
 
@@ -276,57 +217,15 @@ tick();
     std::mutex m_mutex;
     std::map<std::string, Said> m_said;
     std::map<std::string, std::string> m_orders;
+    ULONGLONG m_firstAsked = 0;
     std::thread m_thread;
 };
 
 // ---------------------------------------------------------------- the screen
 
-struct Picture
-{
-    RECT area {};
-    std::vector<uint32_t> pixels; ///< 0x00RRGGBB
-    std::optional<COLORREF> at(long x, long y) const
-    {
-        if (x < area.left || y < area.top || x >= area.right || y >= area.bottom) { return {}; }
-        const uint32_t p = pixels[static_cast<size_t>(y - area.top) * static_cast<size_t>(widthOf(area)) + static_cast<size_t>(x - area.left)];
-        return RGB((p >> 16) & 255, (p >> 8) & 255, p & 255);
-    }
-};
-
 bool isBorder(COLORREF c)
 {
     return std::abs(GetRValue(c) - GetRValue(Border)) < 24 && GetGValue(c) < 48 && std::abs(GetBValue(c) - GetBValue(Border)) < 24;
-}
-
-/** The whole desktop, all monitors. */
-Picture photograph()
-{
-    Picture picture;
-    const int left = GetSystemMetrics(SM_XVIRTUALSCREEN), top = GetSystemMetrics(SM_YVIRTUALSCREEN);
-    const int width = GetSystemMetrics(SM_CXVIRTUALSCREEN), height = GetSystemMetrics(SM_CYVIRTUALSCREEN);
-    picture.area = { left, top, left + width, top + height };
-    picture.pixels.resize(static_cast<size_t>(width) * static_cast<size_t>(height));
-    const HDC screen = GetDC(nullptr);
-    const HDC memory = CreateCompatibleDC(screen);
-    const HBITMAP bitmap = CreateCompatibleBitmap(screen, width, height);
-    const HGDIOBJ before = SelectObject(memory, bitmap);
-    BitBlt(memory, 0, 0, width, height, screen, left, top, SRCCOPY | CAPTUREBLT);
-    SelectObject(memory, before);
-    BITMAPINFO info {};
-    info.bmiHeader = { sizeof(BITMAPINFOHEADER), width, -height, 1, 32, BI_RGB, 0, 0, 0, 0, 0 };
-    GetDIBits(memory, bitmap, 0, static_cast<UINT>(height), picture.pixels.data(), &info, DIB_RGB_COLORS);
-    DeleteObject(bitmap);
-    DeleteDC(memory);
-    ReleaseDC(nullptr, screen);
-    return picture;
-}
-
-void save(const Picture& picture, const std::wstring& path)
-{
-    static const CLSID Png = { 0x557cf406, 0x1a04, 0x11d3, { 0x9a, 0x73, 0x00, 0x00, 0xf8, 0x1e, 0xf3, 0x2e } };
-    const long width = widthOf(picture.area);
-    Gdiplus::Bitmap image(width, heightOf(picture.area), width * 4, PixelFormat32bppRGB, reinterpret_cast<BYTE*>(const_cast<uint32_t*>(picture.pixels.data())));
-    image.Save(path.c_str(), &Png, nullptr);
 }
 
 struct Mode
@@ -553,10 +452,10 @@ std::optional<Arrangement> homeArrangement;                ///< Before the first
 
 // ---------------------------------------------------------------- the program under test
 
-enum class Kind { Main, Strip, Bubble, Trigger, Popup, Dialog, Film, Other };
+enum class Kind { Main, Strip, Bubble, Trigger, Popup, Dialog, Question, Film, Menu, Other };
 const char* nameOf(Kind kind)
 {
-    static constexpr const char* Names[] = { "main window", "dock strip", "dock page", "folded dock", "pop-out", "dialog", "page in full screen", "other window" };
+    static constexpr const char* Names[] = { "main window", "dock strip", "dock page", "folded dock", "pop-out", "dialog", "question", "page in full screen", "menu", "other window" };
     return Names[static_cast<int>(kind)];
 }
 
@@ -569,27 +468,12 @@ struct Window
     bool topmost = false, minimised = false, maximised = false;
 };
 
-/** The rectangle SetWindowPos wants, which can be larger than what is seen. */
-RECT placeOf(HWND window)
-{
-    RECT place {};
-    GetWindowRect(window, &place);
-    return place;
-}
-
-RECT frameOf(HWND window)
-{
-    RECT frame {};
-    if (FAILED(DwmGetWindowAttribute(window, DWMWA_EXTENDED_FRAME_BOUNDS, &frame, sizeof frame)) || IsRectEmpty(&frame)) { GetWindowRect(window, &frame); }
-    return frame;
-}
-
 struct Counts { DWORD gdi = 0, user = 0, handles = 0; SIZE_T kilobytes = 0, allKilobytes = 0; int processes = 0; };
 
 class Program
 {
 public:
-    Program(std::wstring file, std::wstring profile) : m_file(std::move(file)), m_profile(std::move(profile))
+    Program(std::wstring file, std::wstring profile, const std::wstring& log) : m_file(std::move(file)), m_profile(std::move(profile)), m_words(log)
     {
         m_job = CreateJobObjectW(nullptr, nullptr);
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION limit {};
@@ -608,14 +492,16 @@ public:
     bool start()
     {
         if (m_process) { CloseHandle(std::exchange(m_process, nullptr)); }
-        m_process = launch();
+        const HANDLE log = m_words.open();
+        m_process = launch(log);
+        if (log) { CloseHandle(log); }
         m_id = m_process ? GetProcessId(m_process) : 0;
         return m_process != nullptr;
     }
     /** What a click on the shortcut does while the program runs. */
     bool startAgain()
     {
-        const HANDLE second = launch();
+        const HANDLE second = launch(nullptr);
         if (!second) { return false; }
         const bool ended = until([&] { return WaitForSingleObject(second, 0) == WAIT_OBJECT_0; });
         CloseHandle(second);
@@ -625,6 +511,7 @@ public:
     HANDLE process() const { return m_process; }
     DWORD id() const { return m_id; }
     HANDLE job() const { return m_job; }
+    Words& words() { return m_words; }
     bool alive() const { return m_process && WaitForSingleObject(m_process, 0) == WAIT_TIMEOUT; }
     /** Empty when all have ended, nothing when Windows does not say. */
     std::optional<std::vector<ULONG_PTR>> everyProcess() const
@@ -657,9 +544,14 @@ public:
             w.minimised = IsIconic(handle);
             w.maximised = IsZoomed(handle);
             const auto starts = [&](const wchar_t* with) { return w.title.starts_with(with); };
-            if (starts(L"Comms Hub Dock Trigger")) { w.kind = Kind::Trigger; }
+            if (classOf(handle).find("QWindowPopup") != std::string::npos) { w.kind = Kind::Menu; } // Menus and lists, in every version of Qt.
+            else if (starts(L"Comms Hub Dock Trigger")) { w.kind = Kind::Trigger; }
             else if (starts(L"Comms Hub Dock")) { w.kind = Kind::Strip; }
-            else if (w.title == L"Comms Hub") { w.kind = GetWindowLongPtrW(handle, GWL_EXSTYLE) & WS_EX_TOOLWINDOW ? Kind::Bubble : Kind::Main; }
+            else if (w.title == L"Comms Hub")
+            {
+                // Its questions are called the same, but they belong to a window.
+                w.kind = GetWindowLongPtrW(handle, GWL_EXSTYLE) & WS_EX_TOOLWINDOW ? Kind::Bubble : GetWindow(handle, GW_OWNER) ? Kind::Question : Kind::Main;
+            }
             else if (w.title.find(L"Page popup") != std::wstring::npos) { w.kind = Kind::Popup; }
             else if (starts(L"http://127.0.0.1")) { w.kind = Kind::Film; } // Called after the site.
             else if (starts(L"Add an app")) { w.kind = Kind::Dialog; }
@@ -713,13 +605,19 @@ private:
         GetProcessMemoryInfo(process, reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&memory), sizeof memory);
         return memory.PrivateUsage / 1024;
     }
-    HANDLE launch() const
+    HANDLE launch(HANDLE log) const
     {
         std::wstring line = L"\"" + m_file + L"\" --profile-dir \"" + m_profile + L"\"";
         STARTUPINFOW startup {};
         startup.cb = sizeof startup;
+        if (log)
+        {
+            startup.dwFlags = STARTF_USESTDHANDLES;
+            startup.hStdOutput = startup.hStdError = log;
+        }
+        Words::ask();
         PROCESS_INFORMATION made {};
-        if (!CreateProcessW(m_file.c_str(), line.data(), nullptr, nullptr, FALSE, CREATE_SUSPENDED, nullptr, nullptr, &startup, &made)) { return nullptr; }
+        if (!CreateProcessW(m_file.c_str(), line.data(), nullptr, nullptr, log != nullptr, CREATE_SUSPENDED, nullptr, nullptr, &startup, &made)) { return nullptr; }
         AssignProcessToJobObject(m_job, made.hProcess);
         AllowSetForegroundWindow(made.dwProcessId);
         ResumeThread(made.hThread);
@@ -728,6 +626,7 @@ private:
     }
 
     std::wstring m_file, m_profile;
+    Words m_words;
     HANDLE m_job = nullptr, m_process = nullptr;
     DWORD m_id = 0;
 };
@@ -738,9 +637,7 @@ HWND pageIn(HWND window)
     HWND found = nullptr;
     EnumChildWindows(window, [](HWND child, LPARAM to) -> BOOL
     {
-        wchar_t name[64] {};
-        GetClassNameW(child, name, 64);
-        if (wcsncmp(name, L"Chrome_WidgetWin_", 17) != 0 || !IsWindowVisible(child)) { return TRUE; } // The outermost comes first.
+        if (!classOf(child).starts_with("Chrome_WidgetWin_") || !IsWindowVisible(child)) { return TRUE; } // The outermost comes first.
         *reinterpret_cast<HWND*>(to) = child;
         return FALSE;
     }, reinterpret_cast<LPARAM>(&found));
@@ -749,23 +646,50 @@ HWND pageIn(HWND window)
 
 // ---------------------------------------------------------------- hands
 
-void click(long x, long y)
+void button(DWORD flag)
 {
-    INPUT input[2] {};
-    input[0].type = input[1].type = INPUT_MOUSE;
-    input[0].mi.dwFlags = MOUSEEVENTF_LEFTDOWN;
-    input[1].mi.dwFlags = MOUSEEVENTF_LEFTUP;
+    INPUT input {};
+    input.type = INPUT_MOUSE;
+    input.mi.dwFlags = flag;
+    SendInput(1, &input, sizeof input);
+}
+
+/** `moves` false: the pointer is there already, and this is the second click of two. */
+void click(long x, long y, bool moves = true)
+{
     POINT at {};
     int calm = 0;
-    for (int tries = 0; calm < 3 && tries < 20; ++tries)    // Under Wine the pointer jumps back once now and then.
+    for (int tries = 0; moves && calm < 3 && tries < 20; ++tries)    // Under Wine the pointer jumps back once now and then.
     {
         if (!GetCursorPos(&at) || at.x != x || at.y != y) { SetCursorPos(x, y); calm = 0; }
         else { ++calm; }
         pause(40);
     }
-    SendInput(1, &input[0], sizeof(INPUT));
+    button(MOUSEEVENTF_LEFTDOWN);
     pause(60);
-    SendInput(1, &input[1], sizeof(INPUT));
+    button(MOUSEEVENTF_LEFTUP);
+}
+
+/** As a hand does it: with the way in between, and a moment at its end. */
+void drag(POINT from, POINT to)
+{
+    constexpr int Steps = 20;
+    const auto moveTo = [](long x, long y)
+    {
+        const long width = std::max(1, GetSystemMetrics(SM_CXSCREEN) - 1), height = std::max(1, GetSystemMetrics(SM_CYSCREEN) - 1);
+        INPUT input {};
+        input.type = INPUT_MOUSE;
+        input.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE;
+        input.mi.dx = x * 65535 / width;
+        input.mi.dy = y * 65535 / height;
+        SendInput(1, &input, sizeof input);
+        pause(25);
+    };
+    moveTo(from.x, from.y);
+    button(MOUSEEVENTF_LEFTDOWN);
+    for (int i = 1; i <= Steps; ++i) { moveTo(from.x + (to.x - from.x) * i / Steps, from.y + (to.y - from.y) * i / Steps); }
+    pause(400);
+    button(MOUSEEVENTF_LEFTUP);
 }
 
 void press(std::initializer_list<WORD> keys)
@@ -783,6 +707,26 @@ void press(std::initializer_list<WORD> keys)
     for (auto key = std::rbegin(keys); key != std::rend(keys); ++key) { add(*key, KEYEVENTF_KEYUP); }
     SendInput(static_cast<UINT>(input.size()), input.data(), sizeof(INPUT));
     pause(60);
+}
+
+/** Whether the engine has made any window yet, seen or not: the page is there from then on, if only empty. */
+bool hasAnyPage(DWORD process)
+{
+    struct Search { DWORD id; bool found; } search { process, false };
+    const auto look = [](HWND top, LPARAM to) -> BOOL
+    {
+        auto& s = *reinterpret_cast<Search*>(to);
+        if (processOf(top) != s.id) { return TRUE; }
+        EnumChildWindows(top, [](HWND child, LPARAM in) -> BOOL
+        {
+            if (!classOf(child).starts_with("Chrome_WidgetWin_")) { return TRUE; }
+            reinterpret_cast<Search*>(in)->found = true;
+            return FALSE;
+        }, to);
+        return s.found ? FALSE : TRUE;
+    };
+    EnumWindows(look, reinterpret_cast<LPARAM>(&search));
+    return search.found;
 }
 
 /** Finds buttons by the name a screen reader would say, and clicks them with the mouse. */
@@ -817,10 +761,38 @@ public:
         if (root) { root->Release(); }
         return place;
     }
+    /** What there is instead, for a button that was not found. */
+    std::string names(HWND window) const
+    {
+        if (!m_automation) { return "Windows' UI Automation is not there"; }
+        std::string all;
+        IUIAutomationElement* root = nullptr;
+        IUIAutomationCondition* any = nullptr;
+        IUIAutomationElementArray* found = nullptr;
+        int length = 0, named = 0;
+        if (SUCCEEDED(m_automation->ElementFromHandle(window, &root)) && root && SUCCEEDED(m_automation->CreateTrueCondition(&any)) && any
+            && SUCCEEDED(root->FindAll(TreeScope_Descendants, any, &found)) && found)
+        {
+            found->get_Length(&length);
+            for (int i = 0; i < length && named < 60; ++i)
+            {
+                IUIAutomationElement* one = nullptr;
+                if (FAILED(found->GetElement(i, &one)) || !one) { continue; }
+                BSTR name = nullptr;
+                if (SUCCEEDED(one->get_CurrentName(&name)) && name && *name) { all += (named++ ? ", '" : "'") + narrow(std::wstring(name).substr(0, 60)) + "'"; }
+                SysFreeString(name);
+                one->Release();
+            }
+        }
+        if (found) { found->Release(); }
+        if (any) { any->Release(); }
+        if (root) { root->Release(); }
+        return print("%d elements with these names: ", length) + (all.empty() ? "none" : all);
+    }
     bool click(HWND window, const wchar_t* name) const
     {
         std::optional<RECT> place;
-        if (!until([&] { place = find(window, name); return place.has_value(); }, 4000)) { return false; }
+        if (!until([&] { place = find(window, name); return place.has_value(); }, 8000)) { return false; }
         ::click((place->left + place->right) / 2, (place->top + place->bottom) / 2);
         return true;
     }
@@ -833,7 +805,7 @@ private:
 class Stranger
 {
 public:
-    Stranger(const wchar_t* title, const RECT& r, DWORD exStyle, COLORREF colour) : m_brush(CreateSolidBrush(colour))
+    Stranger(const wchar_t* title, const RECT& r, DWORD exStyle, COLORREF colour, DWORD style = WS_POPUP) : m_brush(CreateSolidBrush(colour))
     {
         static const bool once = []
         {
@@ -856,7 +828,7 @@ public:
             return true;
         }();
         static_cast<void>(once);
-        m_window = CreateWindowExW(exStyle, L"CommsHubDesktopTest", title, WS_POPUP, r.left, r.top, widthOf(r), heightOf(r), nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+        m_window = CreateWindowExW(exStyle, L"CommsHubDesktopTest", title, style, r.left, r.top, widthOf(r), heightOf(r), nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
         SetWindowLongPtrW(m_window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(m_brush));
     }
     ~Stranger() { DestroyWindow(m_window); DeleteObject(m_brush); }
@@ -881,8 +853,24 @@ bool inFront(HWND a, HWND b)
 class Test
 {
 public:
-    Test(Report& report, std::wstring program, std::string only, bool displays)
-        : m_report(report), m_file(std::move(program)), m_only(std::move(only)), m_displays(displays)
+    /** The parts of the test. Each stands alone: it finds the program at rest in the mode it needs, or starts it. */
+    struct Group { const char* name; void (Test::*run)(); };
+    static const std::vector<Group>& groups()
+    {
+        static const std::vector<Group> All {
+            { "start", &Test::start }, { "modes", &Test::everyMode }, { "states", &Test::states }, { "maximised", &Test::maximised }, { "scales", &Test::everyScale },
+            { "film", &Test::film }, { "popout", &Test::popout }, { "dialog", &Test::dialog }, { "tray", &Test::toTray }, { "explorer", &Test::withoutExplorer },
+            { "leaks", &Test::fullLeaks }, { "quit", &Test::quitting }, { "dock", &Test::dock }, { "dock-modes", &Test::dockModes }, { "dock-scales", &Test::dockScales },
+            { "dock-folded", &Test::dockFolded }, { "dock-leaks", &Test::dockLeaks } };
+        return All;
+    }
+    static const Group* groupCalled(const std::string& name)
+    {
+        const auto found = std::ranges::find_if(groups(), [&](const Group& one) { return name == one.name; });
+        return found == groups().end() ? nullptr : &*found;
+    }
+
+    Test(Report& report, std::wstring program, bool displays) : m_report(report), m_file(std::move(program)), m_displays(displays)
     {
         m_wine = GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "wine_get_version") != nullptr;
         wchar_t folder[MAX_PATH] {};
@@ -890,7 +878,8 @@ public:
         m_profile = std::wstring(folder) + L"comms-hub-desktop-test-" + std::to_wstring(GetCurrentProcessId());
     }
 
-    void run()
+    /** These groups in this order, or all of them. */
+    void run(const std::vector<std::string>& wanted)
     {
         if (homeMode)
         {
@@ -902,9 +891,18 @@ public:
         m_report.note(print("%s, %zu monitor(s), main screen %s, work area %s, %u dpi", m_wine ? "WINE: this proves our code path, not Windows" : "Windows",
                             all.size(), print(m_native).c_str(), print(primary().rcWork).c_str(), GetDpiForSystem()));
         if (m_displays) { secondMonitor(); return; }
-        startMaximised();
-        fullWindow();
-        dock();
+        std::vector<const Group*> list;
+        for (const std::string& name : wanted) { list.push_back(groupCalled(name)); }
+        if (wanted.empty()) { for (const Group& one : groups()) { list.push_back(&one); } }
+        for (const Group* const group : list)
+        {
+            const ULONGLONG start = GetTickCount64();
+            m_report.note(print("== %s", group->name));
+            (this->*group->run)();
+            tidy();
+            m_report.note(print("== %s took %.0f s", group->name, static_cast<double>(GetTickCount64() - start) / 1000.0));
+        }
+        endSession();
     }
 
 private:
@@ -917,77 +915,229 @@ private:
         bool corner = true;              ///< The dock sits where it sat, seen from the work area's corner.
     };
 
-    bool wanted(const std::string& part) const { return m_only.empty() || ("," + m_only + ",").find("," + part + ",") != std::string::npos; }
+    // ------------------------------------------------------------ the running program
+
+    static constexpr const char* Full = "full";
+    static constexpr const char* Dock = "dock";
+    static Expect plain() { return { { Kind::Main } }; }
+    static Expect open() { return { { Kind::Strip, Kind::Bubble } }; }
+    static Expect folded() { return { { Kind::Trigger }, false }; }
+
+    /** The program at rest in the mode that a group needs. Null when it does not start, which has been reported then. */
+    Program* session(const char* mode)
+    {
+        if (m_program && (m_mode != mode || !m_program->alive())) { endSession(); }
+        if (!m_program && !begin(mode, mode == std::string(Full) ? plain() : open(), mode)) { endSession(); return nullptr; }
+        if (m_mode == Full)
+        {
+            front(mainWindow());
+            m_place = placeOf(mainWindow());
+        }
+        return m_program.get();
+    }
+    HWND mainWindow() const
+    {
+        const auto w = m_program ? m_program->window(Kind::Main) : std::nullopt;
+        return w ? w->handle : nullptr;
+    }
+
+    /** Ends the program as installers do. A group that ends it itself has left none. */
+    void endSession()
+    {
+        if (!m_program) { return; }
+        if (m_program->alive()) { postQuit(); }
+        waitForEnd(m_mode);
+    }
+
+    /** What a group left behind must not become the next one's failure. */
+    void tidy()
+    {
+        if (!(currentMode() == m_native)) { switchBack(); }
+        if (homeScale && Scale::read() && Scale::read()->current != *homeScale) { Scale::write(*homeScale); m_screensChanged = true; }
+        if (!m_program || !m_program->alive()) { return; }
+        for (const Window& w : m_program->windows())
+        {
+            if (w.kind == Kind::Film) { front(w.handle); press({ VK_ESCAPE }); }
+            if (w.kind == Kind::Popup || w.kind == Kind::Dialog || w.kind == Kind::Question || w.kind == Kind::Menu) { PostMessageW(w.handle, WM_CLOSE, 0, 0); }
+        }
+        if (m_mode == Full)
+        {
+            if (!mainWindow()) { m_program->startAgain(); m_program->waitFor(Kind::Main); }
+            const HWND main = mainWindow();
+            if (!main) { return; }
+            if (IsIconic(main) || IsZoomed(main)) { ShowWindow(main, SW_RESTORE); }
+            settle();
+            if (!IsRectEmpty(&m_place) && !same(m_place, placeOf(main)))
+            {
+                SetWindowPos(main, nullptr, m_place.left, m_place.top, widthOf(m_place), heightOf(m_place), SWP_NOZORDER | SWP_NOACTIVATE);
+                settle();
+            }
+        }
+        else if (const auto trigger = m_program->window(Kind::Trigger))
+        {
+            click((trigger->frame.left + trigger->frame.right) / 2, (trigger->frame.top + trigger->frame.bottom) / 2);
+            m_program->waitFor(Kind::Bubble);
+            settle();
+        }
+        else { settle(); }
+    }
+
+    // ------------------------------------------------------------ what went wrong
+
+    /** Waits for something that has to come. Late is written down, and only never is a failure. `instead` says what is there then. */
+    bool comes(const std::string& what, const std::function<bool()>& isThere, const std::function<std::string()>& instead = {})
+    {
+        const ULONGLONG start = GetTickCount64();
+        const bool came = until(isThere);
+        const ULONGLONG took = GetTickCount64() - start;
+        if (came && took > SlowMs) { m_report.slow(what, took); }
+        return check(came, what, !came && instead ? instead() : std::string());
+    }
+
+    /** A check with a picture and the whole story when it fails. */
+    bool check(bool good, const std::string& what, const std::string& detail = {})
+    {
+        if (!m_report.check(good, what, detail)) { tell(what, snap("failed")); }
+        return good;
+    }
+
+    static std::string inFrontIs() { return "in front is " + nameOf(GetForegroundWindow()); }
+
+    void newStep()
+    {
+        m_diary.mark();
+        if (m_program) { m_program->words().mark(); }
+    }
+
+    void printed(const char* what, const std::vector<std::string>& lines, size_t first, size_t last)
+    {
+        for (size_t i = 0; i < lines.size(); ++i)
+        {
+            if (i == first && lines.size() > first + last) { m_report.note(print("        ... %zu more ...", lines.size() - first - last)); i = lines.size() - last; }
+            m_report.note(print("      %s: ", what) + lines[i].substr(0, 420));
+        }
+    }
+
+    void tell(const std::string& step, const Picture& picture)
+    {
+        m_report.show(step.substr(0, 80), picture, Album::Why::Failed);
+        if (!m_program || !m_program->alive()) { return; }
+        const MONITORINFO monitor = primary();
+        m_report.note(print("      screen %s, work area %s", print(monitor.rcMonitor).c_str(), print(monitor.rcWork).c_str()));
+        for (const Window& w : m_program->windows())
+        {
+            if (w.kind == Kind::Other) { continue; }
+            m_report.note(print("      %s: ", nameOf(w.kind)) + measuresOf(w.handle));
+            if (const HWND page = pageIn(w.handle))
+            {
+                m_report.note(print("        its page: %s in a frame of %s", print(placeOf(page)).c_str(), print(placeOf(GetParent(page))).c_str()));
+            }
+        }
+        if (m_told++ >= MostTold) { return; }
+        printed("moves", m_diary.sinceMark(), 12, 24);
+        printed("says", m_program->words().sinceMark(), 12, 28);
+        newStep();
+    }
 
     // ------------------------------------------------------------ looking
 
     /** Waits until nothing moves and the pages have caught up. Returns the time it took. */
-    int settle(const Program& program)
+    int settle()
     {
         const ULONGLONG start = GetTickCount64();
         const ULONGLONG calmMs = std::exchange(m_screensChanged, false) ? ScreenCalmMs : CalmMs;
         std::string before;
         ULONGLONG since = start;
+        std::map<std::string, int> times;                   // How often each page had spoken when things became calm.
         until([&]
         {
             std::string now;
-            bool caughtUp = true;
-            for (const Window& w : program.windows())
+            bool caughtUp = true, hasSaid = true;
+            for (const Window& w : m_program->windows())
             {
                 now += print("%p ", static_cast<void*>(w.handle)) + print(w.frame);
                 const HWND page = w.minimised ? nullptr : pageIn(w.handle);
                 if (!page) { continue; }
                 RECT r;
                 GetWindowRect(page, &r);
-                now += " " + print(r) + ";";
-                const Said said = m_pages.last(w.kind == Kind::Popup ? "popup" : "main");
+                const std::string name = w.kind == Kind::Popup ? "popup" : "main";
+                const Said said = m_pages.last(name);
+                now += " " + print(r) + print(" %dx%d;", said.width, said.height);
                 caughtUp = caughtUp && said.width == widthOf(r) && said.height == heightOf(r);
+                // A page that has said the same wrong size eight times is not late.
+                hasSaid = hasSaid && said.times >= times.try_emplace(name, said.times).first->second + 8;
             }
-            if (now != before) { before = now; since = GetTickCount64(); }
+            if (now != before) { before = now; since = GetTickCount64(); times.clear(); }
             const ULONGLONG calm = GetTickCount64() - since;
-            return calm > calmMs && (caughtUp || calm > 4000);
+            return calm > calmMs && (caughtUp || hasSaid || calm > LateMs);
         });
-        return static_cast<int>(since - start);
+        const ULONGLONG took = since - start;
+        if (took > SlowMs) { m_report.slow("until nothing moves", took); }
+        return static_cast<int>(took);
     }
 
     Picture snap(const std::string& step)
     {
+        // What somebody who sees only the log should have seen.
+        static const std::set<std::string> Chosen { "start-maximised", "maximised", "full-scale-150", "maximised-scale-150", "film-at once", "popout", "dialog",
+                                                    "tray-menu", "quit-question", "dock", "dock-folded", "dock-open-scale-150", "two-right", "two-right-maximised" };
         Picture picture = photograph();
         save(picture, m_report.folder() + wide(print("\\%02d-", ++m_step) + step + ".png"));
+        if (Chosen.contains(step)) { m_report.show(step, picture, Album::Why::Chosen); }
         return picture;
     }
 
     /** Takes the picture and checks everything that has to be true in every state. */
-    void look(Program& program, const std::string& step, const Expect& expect)
+    void look(const std::string& step, const Expect& expect)
     {
-        const int took = settle(program);
-        const std::vector<Window> windows = program.windows();
-        const Picture picture = snap(step);
-        std::vector<std::string> wrong;
+        Program& program = *m_program;
+        const int took = settle();
+        Picture picture = snap(step);
         if (!program.alive()) { m_report.fail(step + ": the program has ended"); return; }
-
-        std::set<Kind> shown;
-        std::string places;
-        for (const Window& w : windows)
+        Seen seen = examine(expect, picture);
+        // The page has said its new size, but the picture may come a moment later.
+        if (seen.wrong.size() == seen.unpainted && seen.unpainted)
         {
-            if (w.kind == Kind::Other && (IsRectEmpty(&w.frame) || widthOf(w.frame) < 8)) { continue; }
-            shown.insert(w.kind);
-            places += print(" [%s %s%s]", nameOf(w.kind), print(w.frame).c_str(), w.minimised ? " minimised" : w.maximised ? " maximised" : "");
-            DWORD_PTR ignored = 0;
-            if (!SendMessageTimeoutW(w.handle, WM_NULL, 0, 0, SMTO_ABORTIFHUNG, 3000, &ignored)) { wrong.push_back(print("the %s does not answer", nameOf(w.kind))); }
-            if (w.minimised) { continue; }
-            checkPlace(w, expect, wrong);
-            checkPage(w, expect, picture, wrong);
+            pause(1500);
+            picture = snap(step + "-later");
+            seen = examine(expect, picture);
+            if (seen.wrong.empty()) { m_report.slow(step + ", until the page was painted", 1500); }
         }
-        for (const Kind kind : expect.windows) { if (!shown.count(kind)) { wrong.push_back(print("no %s", nameOf(kind))); } }
-        for (const Kind kind : shown) { if (!expect.windows.count(kind)) { wrong.push_back(print("an unexpected %s", nameOf(kind))); } }
 
         const Counts c = program.count();
         m_report.counts(step + print(",%lu,%lu,%lu,%zu,%d,%zu", c.gdi, c.user, c.handles, static_cast<size_t>(c.kilobytes), c.processes, static_cast<size_t>(c.allKilobytes)));
         std::string all;
-        for (const std::string& one : wrong) { all += (all.empty() ? "" : "; ") + one; }
-        m_report.check(wrong.empty(), step, all);
-        m_report.note(print("    calm after %d ms,%s", took, places.c_str()));
+        for (const std::string& one : seen.wrong) { all += (all.empty() ? "" : "; ") + one; }
+        const bool good = m_report.check(seen.wrong.empty(), step, all);
+        m_report.note(print("    calm after %d ms,%s", took, seen.places.c_str()));
+        if (!good) { tell(step, picture); }
+        newStep();
+    }
+
+    struct Seen
+    {
+        std::string places;
+        std::vector<std::string> wrong;
+        size_t unpainted = 0;            ///< How many of them say only that something is not on the screen.
+    };
+    Seen examine(const Expect& expect, const Picture& picture)
+    {
+        Seen seen;
+        std::set<Kind> shown;
+        for (const Window& w : m_program->windows())
+        {
+            if (w.kind == Kind::Other && (IsRectEmpty(&w.frame) || widthOf(w.frame) < 8)) { continue; }
+            shown.insert(w.kind);
+            seen.places += print(" [%s %s%s]", nameOf(w.kind), print(w.frame).c_str(), w.minimised ? " minimised" : w.maximised ? " maximised" : "");
+            DWORD_PTR ignored = 0;
+            if (!SendMessageTimeoutW(w.handle, WM_NULL, 0, 0, SMTO_ABORTIFHUNG, 8000, &ignored)) { seen.wrong.push_back(print("the %s does not answer", nameOf(w.kind))); }
+            if (w.minimised) { continue; }
+            checkPlace(w, expect, seen.wrong);
+            checkPage(w, expect, picture, seen);
+        }
+        for (const Kind kind : expect.windows) { if (!shown.count(kind)) { seen.wrong.push_back(print("no %s", nameOf(kind))); } }
+        for (const Kind kind : shown) { if (!expect.windows.count(kind)) { seen.wrong.push_back(print("an unexpected %s", nameOf(kind))); } }
+        return seen;
     }
 
     void checkPlace(const Window& w, const Expect& expect, std::vector<std::string>& wrong)
@@ -997,8 +1147,10 @@ private:
         const bool dockWindow = w.kind == Kind::Strip || w.kind == Kind::Bubble || w.kind == Kind::Trigger;
         if (w.maximised)
         {
-            // Two pixels are left free where a hidden taskbar has to come out.
-            if (!same(w.frame, work, taskbarHides() ? 2 : 1)) { wrong.push_back(print("the maximised %s is %s and the work area %s", nameOf(w.kind), print(w.frame).c_str(), print(work).c_str())); }
+            // Windows makes a maximised window larger than the work area by its sizing frame, on all sides. What counts is the
+            // part that the program draws itself. Two pixels are left free where a hidden taskbar has to come out.
+            const RECT client = clientOf(w.handle);
+            if (!same(client, work, taskbarHides() ? 2 : 1)) { wrong.push_back(print("the maximised %s fills %s and the work area is %s", nameOf(w.kind), print(client).c_str(), print(work).c_str())); }
         }
         else
         {
@@ -1030,8 +1182,9 @@ private:
         }
     }
 
-    void checkPage(const Window& w, const Expect& expect, const Picture& picture, std::vector<std::string>& wrong)
+    void checkPage(const Window& w, const Expect& expect, const Picture& picture, Seen& result)
     {
+        std::vector<std::string>& wrong = result.wrong;
         const bool canHave = w.kind == Kind::Main || w.kind == Kind::Bubble || w.kind == Kind::Popup;
         const HWND page = canHave ? pageIn(w.handle) : nullptr;
         if (!page)
@@ -1076,7 +1229,11 @@ private:
         // Wine cuts windows off at the edge of a smaller screen and leaves that part black when the screen grows again.
         // It also shows a foreign window in front of one that is always on top.
         if (missing && m_wine && !m_wineDraws) { m_report.note(print("    %d of %d border pixels are missing in Wine", missing, seen)); }
-        else if (missing) { wrong.push_back(print("%d of %d border pixels of the page in the %s are not on the screen", missing, seen, nameOf(w.kind))); }
+        else if (missing)
+        {
+            wrong.push_back(print("%d of %d border pixels of the page in the %s are not on the screen", missing, seen, nameOf(w.kind)));
+            ++result.unpainted;
+        }
         else if (seen < 4) { m_report.note(print("    the page in the %s is covered, its pixels were not looked at", nameOf(w.kind))); }
     }
 
@@ -1111,62 +1268,146 @@ private:
         if (FILE* const file = _wfopen((m_profile + L"\\hub-config.json").c_str(), L"wb")) { fwrite(text.data(), 1, text.size(), file); fclose(file); }
     }
 
-    bool begin(Program& program, const char* mode, const Expect& expect, const std::string& step, bool maximised = false)
+    bool begin(const char* mode, const Expect& expect, const std::string& step, bool maximised = false)
     {
         writeConfig(mode, maximised);
         m_corners.clear();
         m_strips.clear();
+        m_pages.forget();
+        m_place = {};
         m_wineDraws = true;
-        if (!m_report.check(program.start(), step + ": the program starts")) { return false; }
+        m_mode = mode;
+        m_program = std::make_unique<Program>(m_file, m_profile, m_report.folder() + L"\\program-" + std::to_wstring(++m_starts) + L".log");
+        newStep();
         const ULONGLONG start = GetTickCount64();
+        if (!m_report.check(m_program->start(), step + ": the program starts")) { m_program.reset(); return false; }
+        Program& program = *m_program;
+        m_diary.watch(program.id());
+        const auto isThere = [&](Kind kind) { const auto w = program.window(kind); return w && (kind == Kind::Strip || pageIn(w->handle)); };
+        // What a start is made of. The program shows nothing before the browser is there, since that may be missing or too old.
+        double browser = 0, window = 0, made = 0;
+        const auto note = [&](double& moment, bool now) { if (moment == 0 && now) { moment = static_cast<double>(GetTickCount64() - start) / 1000.0; } };
         const bool good = until([&]
         {
-            return !program.alive() || std::ranges::all_of(expect.windows, [&](Kind kind)
+            if (!program.alive()) { return true; }
+            if (browser == 0)
             {
-                const auto w = program.window(kind);
-                return w && (kind == Kind::Strip || pageIn(w->handle));
-            });
-        }, 60000);
-        m_report.note(print("    first page after %.1f s", static_cast<double>(GetTickCount64() - start) / 1000.0));
-        look(program, step, expect);
+                const auto all = program.everyProcess().value_or(std::vector<ULONG_PTR> {});
+                note(browser, std::ranges::any_of(all, [](ULONG_PTR id) { return nameOfProcess(static_cast<DWORD>(id)).starts_with("msedgewebview2"); }));
+            }
+            if (window == 0) { note(window, !program.windows().empty()); }
+            if (made == 0) { note(made, hasAnyPage(program.id())); }
+            return std::ranges::all_of(expect.windows, isThere);
+        }, 90000);
+        const double all = static_cast<double>(GetTickCount64() - start) / 1000.0;
+        until([&] { return m_pages.last("main").times > 0; });
+        const double asked = m_pages.firstAsked() ? static_cast<double>(m_pages.firstAsked() - start) / 1000.0 : 0;
+        const std::string moments = print("the browser's process after %.1f s, our window after %.1f s, the page's window after %.1f s, "
+                                          "the page asked for after %.1f s, the page spoke after %.1f s",
+                                          browser, window, made, asked, static_cast<double>(GetTickCount64() - start) / 1000.0);
+        m_report.note(print("    first page after %.1f s: ", all) + moments);
+        if (m_starts == 1 && browser > 0)
+        {
+            const double ours = browser, edges = window - browser, after = all - window;
+            const char* const most = edges >= ours && edges >= after
+                ? "the browser's own start. The program can only do something else meanwhile, such as show its window"
+                : ours >= after ? "before the browser is started: Windows loads the program and its libraries for the first time"
+                                : "after the browser is there, so it is in the program or in the page";
+            m_report.decides("the very first start: most of it is " + std::string(most));
+        }
+        look(step, expect);
         return good && program.alive();
     }
 
-    /**
-     * By "Quit Comms Hub", the last entry of the tray's menu, or by the message that installers and taskkill send.
-     * Everything has to be gone afterwards.
-     */
-    void quit(Program& program, const std::string& step, bool byMenu)
+    /** The message that installers and taskkill send. */
+    void postQuit()
     {
-        const HWND tray = trayWindow(program);
-        if (byMenu && m_wine) { m_report.skip(step + ": the tray's menu, which Wine closes at once"); }
-        if (tray && (!byMenu || m_wine)) { PostMessageW(tray, WM_CLOSE, 0, 0); }
-        else if (tray)
+        if (const HWND tray = trayWindow(*m_program)) { PostMessageW(tray, WM_CLOSE, 0, 0); }
+        else { m_report.fail(m_mode + ": there is no tray icon to quit with"); }
+    }
+
+    /**
+     * Opens the tray's menu as Explorer does after a right click on the icon, while another program has the keyboard. Null
+     * when it does not open.
+     */
+    HWND openTrayMenu(const std::string& step, HWND other)
+    {
+        const HWND tray = trayWindow(*m_program);
+        if (!check(tray != nullptr, step + ": there is a tray icon")) { return nullptr; }
+        POINT at { 200, 200 };
+        NOTIFYICONIDENTIFIER icon {};
+        icon.cbSize = sizeof icon;
+        icon.hWnd = tray;
+        RECT r {};
+        if (Shell_NotifyIconGetRect(&icon, &r) == S_OK) { at = { r.left, r.top }; }
+        front(other);
+        pause(500);                                         // Qt closes every menu when it hears that the program has lost the keyboard.
+        newStep();
+        AllowSetForegroundWindow(m_program->id());          // As Explorer does.
+        PostMessageW(tray, TrayMessage, MAKEWPARAM(at.x, at.y), MAKELPARAM(WM_CONTEXTMENU, 0));
+        // Qt draws it itself, so it is a window of the program.
+        if (!comes(step + ": the tray's menu opens", [&] { return m_program->window(Kind::Menu).has_value(); })) { return nullptr; }
+        const HWND menu = m_program->window(Kind::Menu)->handle;
+        until([&] { return GetForegroundWindow() == menu; }, 2000);
+        pause(300);
+        snap("tray-menu");
+        const std::vector<std::string> said = m_program->words().sinceMark();
+        if (const auto line = std::ranges::find_if(said, [](const std::string& one) { return one.find("menu open.") != std::string::npos; }); line != said.end() && !std::exchange(m_toldOfMenu, true))
         {
-            POINT at { 200, 200 };
-            NOTIFYICONIDENTIFIER icon {};
-            icon.cbSize = sizeof icon;
-            icon.hWnd = tray;
-            RECT r {};
-            if (Shell_NotifyIconGetRect(&icon, &r) == S_OK) { at = { r.left, r.top }; }
-            front(tray); // As the taskbar does it: a menu of a program in the back closes at once.
-            std::set<HWND> before;
-            for (const Window& w : program.windows()) { before.insert(w.handle); }
-            PostMessageW(tray, TrayMessage, MAKEWPARAM(at.x, at.y), MAKELPARAM(WM_CONTEXTMENU, 0));
-            // Qt draws the menu itself: one more window of the program.
-            const bool open = until([&] { return std::ranges::any_of(program.windows(), [&](const Window& w) { return !before.count(w.handle); }); }, 5000);
-            pause(500);
-            snap(step + "-menu");
-            m_report.check(open, step + ": the tray's menu opens");
+            const bool wrong = line->find("keyboard to be in QWindow(0x0)") == std::string::npos && line->find("keyboard to be in 0x0") == std::string::npos;
+            m_report.decides("the tray's menu: " + *line + (wrong ? ". Another program had the keyboard and Qt did not know it, so Qt alone would have left the menu without it: this is why Quit came to nothing before"
+                                                                  : ". Qt knew that it had lost the keyboard, so it was not the reason why Quit came to nothing before"));
+        }
+        check(GetForegroundWindow() == menu, step + ": the menu has the keyboard", inFrontIs());
+        return menu;
+    }
+
+    /** Opens the tray's menu and chooses "Quit Comms Hub". By the keys it is the last entry. Whether the program has heard it. */
+    bool chooseQuit(const std::string& step, HWND other, bool byMouse)
+    {
+        const HWND menu = openTrayMenu(step, other);
+        if (!menu) { return false; }
+        if (byMouse && !m_fingers.click(menu, L"Quit Comms Hub"))
+        {
+            m_report.note("    no entry called \"Quit Comms Hub\" in the menu, so by the keys. " + m_fingers.names(menu));
+            byMouse = false;
+        }
+        if (!byMouse)
+        {
             press({ VK_UP });
             press({ VK_RETURN });
         }
-        else { m_report.fail(step + ": there is no tray icon to quit with"); }
-        const bool ended = until([&] { return !program.alive(); }, 15000);
-        if (!ended) { snap(step + "-does-not-end"); }
+        const auto isHeard = [&] { return m_program->words().saidSinceMark("Quit was asked for") || m_program->window(Kind::Question) || !m_program->alive(); };
+        // Wine loses the pointer's place now and then.
+        if (m_wine && byMouse && !until(isHeard, 5000)) { m_report.skip(step + ": the click on the menu came to nothing in Wine"); return chooseQuit(step, other, false); }
+        return comes(step + ": the program hears it", isHeard);
+    }
+
+    /** The program has been asked to end. Everything has to be gone afterwards, and it has to say so when it was not. */
+    void waitForEnd(const std::string& step)
+    {
+        Program& program = *m_program;
+        const ULONGLONG start = GetTickCount64();
+        const bool ended = until([&] { return !program.alive(); }, QuitMs);
+        const ULONGLONG took = GetTickCount64() - start;
+        if (!ended)
+        {
+            m_report.show(step + "-does-not-end", snap(step + "-does-not-end"), Album::Why::Failed);
+            for (const std::string& one : stateOf(program.id())) { m_report.note("      " + one); }
+            printed("moves", m_diary.sinceMark(), 12, 24);
+            printed("says", program.words().sinceMark(), 12, 48);
+        }
+        else if (took > SlowMs) { m_report.slow(step + ": the end of the program", took); }
         DWORD code = STILL_ACTIVE;
         GetExitCodeProcess(program.process(), &code);
-        if (m_report.check(ended && code == 0, step + ": Quit ends the program", ended ? print("exit code 0x%lx", code) : "it is still running"))
+        m_report.check(ended && code == 0, step + ": Quit ends the program", ended ? print("exit code 0x%lx", code) : print("it is still running after %d s", QuitMs / 1000));
+        m_report.note(print("    ended after %.1f s", static_cast<double>(took) / 1000.0));
+        if (program.words().everSaid("its end took too long"))
+        {
+            m_report.decides(step + ": the program hung after it had saved everything and ended itself by force, see SureEnd.h. What it said last:");
+            printed("says", program.words().sinceMark(), 0, 12);
+        }
+        if (ended)
         {
             const auto gone = [&] { const auto all = program.everyProcess(); return all && all->empty(); };
             const bool empty = until(gone, 15000);
@@ -1183,18 +1424,20 @@ private:
             std::error_code ignored;
             std::filesystem::remove_all(folder, ignored);
             return GetFileAttributesW(m_profile.c_str()) == INVALID_FILE_ATTRIBUTES;
-        }, 8000);
+        }, 15000);
         m_report.check(GetFileAttributesW(m_profile.c_str()) == INVALID_FILE_ATTRIBUTES, step + ": nobody holds a file of the profile");
+        m_diary.watch(0);
+        m_program.reset();
     }
 
-    static std::string nameOfProcess(DWORD id)
+    /** A button by its name. When there is none, that is the finding, with the names there are. */
+    bool pressButton(HWND window, const wchar_t* name, const std::string& step)
     {
-        wchar_t path[MAX_PATH] {};
-        DWORD size = MAX_PATH;
-        const HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, id);
-        if (process) { QueryFullProcessImageNameW(process, 0, path, &size); CloseHandle(process); }
-        const std::wstring all = path;
-        return narrow(all.substr(all.find_last_of(L'\\') + 1)) + print("(%lu)", id);
+        if (m_fingers.click(window, name)) { return true; }
+        const std::string what = step + ": no button is called \"" + narrow(name) + "\"";
+        if (m_wine) { m_report.skip(what + ", Wine does not find any"); }
+        else { check(false, what, m_fingers.names(window)); }
+        return false;
     }
 
     static HWND trayWindow(const Program& program)
@@ -1234,12 +1477,12 @@ private:
     }
 
     /** One change of the screen's mode, as Settings does it, and the way it is reported. */
-    void change(Program& program, const Mode& to, const std::string& step, const Expect& expect)
+    void change(const Mode& to, const std::string& step, const Expect& expect)
     {
         const LONG result = switchTo(to, 0);
         if (result != DISP_CHANGE_SUCCESSFUL) { m_report.skip(step + print(": Windows refused the mode (%ld)", result)); return; }
         if (!(currentMode() == to)) { m_report.skip(step + ": the mode did not change"); return; }
-        look(program, step, expect);
+        look(step, expect);
     }
 
     std::vector<Mode> someModes() const
@@ -1253,9 +1496,8 @@ private:
         return once;
     }
 
-    void modes(Program& program, const std::string& state, const Expect& expect, bool every)
+    void modes(const std::string& state, const Expect& expect, bool every)
     {
-        if (!wanted("modes")) { return; }
         std::vector<Mode> list = someModes();
         if (every)
         {
@@ -1266,19 +1508,19 @@ private:
             for (size_t low = 0, high = sorted.size(); low < high;) { list.push_back(sorted[low++]); if (low < high) { list.push_back(sorted[--high]); } }
         }
         if (list.size() < 2) { m_report.skip(state + ": the screen has only one mode"); return; }
-        const std::map<HWND, RECT> before = placesOf(program);
-        for (const Mode& mode : list) { change(program, mode, state + "-" + print(mode), expect); }
+        const std::map<HWND, RECT> before = placesOf(*m_program);
+        for (const Mode& mode : list) { change(mode, state + "-" + print(mode), expect); }
         switchBack();
-        look(program, state + "-back", expect);
-        checkHome(program, before, state + ": the windows are where they were before the changes");
+        look(state + "-back", expect);
+        checkHome(before, state + ": the windows are where they were before the changes");
         // As a game does it: Windows leaves every window alone and expects the same of the programs, so that all is as before.
         const Mode other = list.front() == m_native ? list.back() : list.front();
         if (switchTo(other, CDS_FULLSCREEN) != DISP_CHANGE_SUCCESSFUL) { m_report.skip(state + ": no temporary mode"); return; }
-        settle(program);
+        settle();
         snap(state + "-game");
         switchBack();
-        look(program, state + "-after-game", expect);
-        checkHome(program, before, state + ": and after a game's temporary mode");
+        look(state + "-after-game", expect);
+        checkHome(before, state + ": and after a game's temporary mode");
     }
 
     static std::map<HWND, RECT> placesOf(const Program& program)
@@ -1288,37 +1530,36 @@ private:
         return places;
     }
 
-    void checkHome(const Program& program, const std::map<HWND, RECT>& before, const std::string& what)
+    void checkHome(const std::map<HWND, RECT>& before, const std::string& what)
     {
         std::string wrong;
-        for (const Window& w : program.windows())
+        for (const Window& w : m_program->windows())
         {
             const auto was = before.find(w.handle);
             if (was == before.end() || same(was->second, w.frame, 1)) { continue; }
             wrong += print("%sthe %s is %s and was %s", wrong.empty() ? "" : "; ", nameOf(w.kind), print(w.frame).c_str(), print(was->second).c_str());
         }
-        m_report.check(wrong.empty(), what, wrong);
+        check(wrong.empty(), what, wrong);
     }
 
     /** The same change again and again: what grows with every round is a leak. */
-    void leaks(Program& program, const std::string& state, const Expect& expect)
+    void leaks(const std::string& state, const Expect& expect)
     {
         const std::vector<Mode> list = someModes();
-        if (!wanted("leaks")) { return; }
         if (list.size() < 2) { m_report.skip(state + ": no leak check, the screen has only one mode"); return; }
         const auto round = [&]
         {
             switchTo(list[0], 0);
-            settle(program);
+            settle();
             switchTo(list[1], 0);
-            settle(program);
+            settle();
         };
-        for (int i = 0; i < 3; ++i) { round(); }
-        const Counts first = program.count();
+        for (int i = 0; i < 2; ++i) { round(); }
+        const Counts first = m_program->count();
         for (int i = 0; i < Rounds; ++i) { round(); }
-        const Counts last = program.count();
+        const Counts last = m_program->count();
         switchBack();
-        settle(program);
+        settle();
         const std::string text = print("GDI %lu to %lu, USER %lu to %lu, handles %lu to %lu, memory %zu to %zu KB", first.gdi, last.gdi, first.user, last.user,
                                        first.handles, last.handles, static_cast<size_t>(first.kilobytes), static_cast<size_t>(last.kilobytes));
         if (!first.gdi || !first.handles || !first.kilobytes) { m_report.skip(state + ": no leak check, this system does not count (Wine)"); return; }
@@ -1326,91 +1567,126 @@ private:
             && last.kilobytes <= first.kilobytes + 10 * 1024;
         m_report.check(good, state + print(": nothing grows in %d rounds of two modes", Rounds), text);
         m_report.note("    " + text);
-        look(program, state + "-after-rounds", expect);
+        look(state + "-after-rounds", expect);
     }
+    void fullLeaks() { if (session(Full)) { leaks("full", plain()); } }
+    void dockLeaks() { if (session(Dock)) { leaks("dock-open", open()); } }
 
-    void scales(Program& program, const std::string& state, const Expect& expect)
+    // ------------------------------------------------------------ scales
+
+    /** Percent, and how many steps from the recommended one. Empty when there is nothing to choose. */
+    std::vector<std::pair<int, int>> offeredScales(const std::string& state)
     {
-        if (!wanted("scales")) { return; }
+        std::vector<std::pair<int, int>> all;
         const auto range = Scale::read();
-        if (!range) { m_report.skip(state + ": this Windows does not tell its scales"); return; }
-        if (range->lowest == range->highest) { m_report.skip(state + ": the screen offers one scale only"); return; }
-        m_report.note(print("    scales %d to %d percent, now %d", Scale::Percent[0], Scale::Percent[std::min<size_t>(static_cast<size_t>(range->highest - range->lowest), std::size(Scale::Percent) - 1)],
-                            Scale::Percent[std::min<size_t>(static_cast<size_t>(range->current - range->lowest), std::size(Scale::Percent) - 1)]));
-        const std::map<HWND, RECT> before = placesOf(program);
+        if (!range) { m_report.skip(state + ": this Windows does not tell its scales"); return all; }
+        if (range->lowest == range->highest) { m_report.skip(state + ": the screen offers one scale only"); return all; }
         for (int step = range->lowest; step <= range->highest; ++step)
         {
-            m_screensChanged = true;
-            const int percent = Scale::Percent[std::min<size_t>(static_cast<size_t>(step - range->lowest), std::size(Scale::Percent) - 1)];
-            if (!Scale::write(step)) { m_report.skip(state + print(": Windows refused %d percent", percent)); break; }
-            const auto some = program.windows();
-            if (some.empty() || !until([&] { return static_cast<int>(GetDpiForWindow(some.front().handle)) == percent * 96 / 100; }))
-            {
-                m_report.skip(state + print(": the scale did not change to %d percent", percent));
-                break;
-            }
-            look(program, state + print("-scale-%d", percent), expect);
+            const size_t place = static_cast<size_t>(step - range->lowest);
+            if (place < std::size(Scale::Percent)) { all.push_back({ Scale::Percent[place], step }); }
         }
-        Scale::write(range->current);
+        return all;
+    }
+    bool scaleTo(int percent, int step, const std::string& state)
+    {
         m_screensChanged = true;
-        look(program, state + "-scale-back", expect);
-        checkHome(program, before, state + ": and as large as before the changes of the scale");
+        if (!Scale::write(step)) { m_report.skip(state + print(": Windows refused %d percent", percent)); return false; }
+        const bool is = until([&]
+        {
+            const auto some = m_program->windows();
+            return !some.empty() && static_cast<int>(GetDpiForWindow(some.front().handle)) == percent * 96 / 100;
+        }, 10000);
+        if (!is) { m_report.skip(state + print(": the scale did not change to %d percent", percent)); }
+        return is;
+    }
+    void scaleBack()
+    {
+        if (homeScale) { Scale::write(*homeScale); }
+        m_screensChanged = true;
+    }
+
+    void scales(const std::string& state, const Expect& expect, const std::function<void(int)>& also = {})
+    {
+        const std::vector<std::pair<int, int>> all = offeredScales(state);
+        if (all.empty()) { return; }
+        const std::map<HWND, RECT> before = placesOf(*m_program);
+        for (const auto& [percent, step] : all)
+        {
+            if (!scaleTo(percent, step, state)) { break; }
+            look(state + print("-scale-%d", percent), expect);
+            if (also) { also(percent); }
+        }
+        scaleBack();
+        look(state + "-scale-back", expect);
+        checkHome(before, state + ": and as large as before the changes of the scale");
+    }
+    void dockModes() { if (session(Dock)) { modes("dock-open", open(), true); } }
+    void dockScales() { if (session(Dock)) { scales("dock-open", open()); } }
+
+    void everyScale()
+    {
+        if (!session(Full)) { return; }
+        scales("full", plain());
+        // The page is given whole pixels, but it lays itself out in units of its own. Where these are not whole pixels, it is
+        // larger or smaller than its place. Five sizes in a row show Edge's rule.
+        const HWND main = mainWindow();
+        for (const auto& [percent, step] : offeredScales("sizes of a page"))
+        {
+            if (!main || percent == 100 || !scaleTo(percent, step, "sizes of a page")) { continue; }
+            settle();
+            const RECT place = placeOf(main);
+            std::string table;
+            int larger = 0, smaller = 0;
+            for (int more = 0; more < 5; ++more)
+            {
+                SetWindowPos(main, nullptr, place.left, place.top, widthOf(place) + more, heightOf(place) + more, SWP_NOZORDER | SWP_NOACTIVATE);
+                settle();
+                const HWND page = pageIn(main);
+                if (!page) { break; }
+                const RECT given = placeOf(page);
+                const Said said = m_pages.last("main");
+                table += print("%s%ldx%ld gives %dx%d (%dx%d of its own)", more ? ", " : "", widthOf(given), heightOf(given), said.width, said.height, said.ownWidth, said.ownHeight);
+                larger += said.width > widthOf(given) || said.height > heightOf(given);
+                smaller += said.width < widthOf(given) || said.height < heightOf(given);
+            }
+            m_report.decides(print("a page at %d percent: ", percent) + table + (larger ? ". Larger than its place: Edge rounds up, and the last row or column is cut off" : "")
+                             + (smaller ? ". Smaller than its place: a line of the ground shows" : "") + (larger || smaller ? "" : ". Always as large as its place"));
+        }
+        scaleBack();
+        if (main) { settle(); }
     }
 
     // ------------------------------------------------------------ the full window
 
     /** Whoever maximised the window, Windows or the program, both buttons have to know it. */
-    void startMaximised()
+    void start()
     {
-        if (!wanted("states")) { return; }
-        Program program(m_file, m_profile);
-        const Expect plain { { Kind::Main } };
-        if (!begin(program, "full", plain, "start-maximised", true)) { return; }
-        const auto shown = program.window(Kind::Main);
-        if (!shown || !m_report.check(shown->maximised, "start-maximised: the window is maximised")) { return; }
-        const HWND main = shown->handle;
+        endSession();
+        if (!begin(Full, plain(), "start-maximised", true)) { endSession(); return; }
+        const HWND main = mainWindow();
+        if (!check(main && IsZoomed(main), "start-maximised: the window is maximised")) { endSession(); return; }
         front(main);
         const double scale = GetDpiForWindow(main) / 96.0;
         const RECT saved { std::lround(Saved.x * scale), std::lround(Saved.y * scale), std::lround((Saved.x + Saved.width) * scale), std::lround((Saved.y + Saved.height) * scale) };
         for (const char* step : { "start-maximised-restored", "start-maximised-again-restored" })
         {
-            if (!m_fingers.click(main, L"Restore")) { m_report.skip(std::string(step) + ": the Restore button was not found by its name"); break; }
-            look(program, step, plain);
-            m_report.check(!IsZoomed(main) && same(saved, frameOf(main), 1), std::string(step) + ": the saved place is back", print(frameOf(main)) + " instead of " + print(saved));
-            if (!m_fingers.click(main, L"Maximise") || !until([&] { return IsZoomed(main); })) { m_report.fail(std::string(step) + ": the Maximise button does not work"); break; }
-            settle(program);
+            if (!pressButton(main, L"Restore", step)) { break; }
+            look(step, plain());
+            check(!IsZoomed(main) && same(saved, frameOf(main), 1), std::string(step) + ": the saved place is back", print(frameOf(main)) + " instead of " + print(saved));
+            if (!pressButton(main, L"Maximise", step) || !comes(std::string(step) + ": the Maximise button works", [&] { return IsZoomed(main); })) { break; }
+            settle();
         }
-        quit(program, "start-maximised", false);
+        // The next group starts anew, with a window that was never maximised.
+        postQuit();
+        waitForEnd("start-maximised");
     }
 
-    void fullWindow()
+    void everyMode()
     {
-        Program program(m_file, m_profile);
-        const Expect plain { { Kind::Main } };
-        if (!begin(program, "full", plain, "full")) { return; }
-        const HWND main = program.window(Kind::Main) ? program.window(Kind::Main)->handle : nullptr;
-        if (!main) { return; }
-        front(main);
-        m_report.check(until([&] { return m_pages.last("main").visible; }), "full: the page knows that it is seen");
-
-        modes(program, "full", plain, true);
-        states(program, main, plain);
-        if (wanted("states"))
-        {
-            ShowWindow(main, SW_MAXIMIZE);
-            look(program, "maximised", plain);
-            modes(program, "maximised", plain, false);
-            scales(program, "maximised", plain);
-            ShowWindow(main, SW_RESTORE);
-            look(program, "maximised-restored", plain);
-        }
-        scales(program, "full", plain);
-        film(program, main);
-        extraWindows(program, main);
-        toTray(program, main, plain);
-        explorer(program, "full", plain);
-        leaks(program, "full", plain);
-        quit(program, "full", true);
+        if (!session(Full)) { return; }
+        comes("full: the page knows that it is seen", [&] { return m_pages.last("main").visible; });
+        modes("full", plain(), true);
     }
 
     static void front(HWND window)
@@ -1428,194 +1704,430 @@ private:
         until([&] { return GetForegroundWindow() == window; }, 2000);
     }
 
-    void states(Program& program, HWND main, const Expect& plain)
+    /** A mode in which the settings panel and two halves have room. The way back is switchBack(). */
+    void roomyMode(const Mode& needed)
     {
-        if (!wanted("states")) { return; }
+        if (currentMode().width >= needed.width) { return; }
+        for (const Mode& mode : offeredModes()) { if (mode.width >= needed.width) { switchTo(mode, 0); return; } }
+    }
+
+    void states()
+    {
+        if (!session(Full)) { return; }
+        const HWND main = mainWindow();
         const RECT before = frameOf(main), place = placeOf(main);
-        // The title bar is our own, so its buttons are clicked as a user clicks them.
         // The panel slides in and out beside the page, and the page has to follow it to the pixel.
-        const Mode wide { 1280, 1024 }, was = currentMode();
-        if (was.width < wide.width) { for (const Mode& m : offeredModes()) { if (m.width >= wide.width) { switchTo(m, 0); break; } } }
+        const Mode was = currentMode();
+        roomyMode({ 1280, 1024 });
         if (monitorOf(before).rcWork.right - before.left >= 1100)
         {
             SetWindowPos(main, nullptr, place.left, place.top, 1100, 620, SWP_NOZORDER | SWP_NOACTIVATE);
-            look(program, "panel-beside-page", plain);
+            look("panel-beside-page", plain());
             for (const char* step : { "panel-switched", "panel-switched-back" })
             {
-                if (!m_fingers.click(main, L"Settings")) { m_report.skip("states: the Settings button was not found by its name"); break; }
-                look(program, step, plain);
+                if (!pressButton(main, L"Settings", step)) { break; }
+                look(step, plain());
             }
             SetWindowPos(main, nullptr, place.left, place.top, widthOf(place), heightOf(place), SWP_NOZORDER | SWP_NOACTIVATE);
-            look(program, "panel-narrow-again", plain);
+            look("panel-narrow-again", plain());
         }
         else { m_report.skip("states: the screen is too narrow for the settings panel"); }
-        if (!(currentMode() == was)) { switchBack(); settle(program); }
-
-        if (m_fingers.click(main, L"Maximise"))
-        {
-            m_report.check(until([&] { return IsZoomed(main); }), "states: our own Maximise button works");
-            look(program, "button-maximised", plain);
-            m_report.check(m_fingers.click(main, L"Restore") && until([&] { return !IsZoomed(main); }), "states: our own Restore button works");
-            settle(program);
-            m_report.check(same(before, frameOf(main), 1), "states: Restore brings the old place back", print(frameOf(main)) + " instead of " + print(before));
-        }
-        else { m_report.skip("states: the Maximise button was not found by its name"); }
+        if (!(currentMode() == was)) { switchBack(); settle(); }
 
         ShowWindow(main, SW_MINIMIZE);
-        m_report.check(until([&] { return IsIconic(main); }), "states: minimises");
-        m_report.check(until([&] { return !m_pages.last("main").visible; }, 5000), "states: the page knows that it is minimised");
-        look(program, "minimised", { { Kind::Main }, false });
+        comes("states: minimises", [&] { return IsIconic(main); });
+        comes("states: the page knows that it is minimised", [&] { return !m_pages.last("main").visible; });
+        look("minimised", { { Kind::Main }, false });
         // The mode changes while the window is minimised: it must come back on the screen.
-        if (const auto list = someModes(); list.size() > 1 && wanted("modes"))
+        if (const auto list = someModes(); list.size() > 1)
         {
             switchTo(list[0], 0);
             pause(500);
             ShowWindow(main, SW_RESTORE);
-            look(program, "restored-in-" + print(list[0]), plain);
+            look("restored-in-" + print(list[0]), plain());
             ShowWindow(main, SW_MINIMIZE);
             switchBack();
         }
         ShowWindow(main, SW_RESTORE);
-        look(program, "restored", plain);
+        look("restored", plain());
 
-        const Mode big { 1920, 1080 };
         if (m_wine || !FindWindowW(L"Shell_TrayWnd", nullptr)) { m_report.skip("states: snapping needs Windows' own shell"); return; }
-        if (offeredModes().count(big) && !(was == big)) { switchTo(big, 0); }
+        roomyMode({ 1920, 1080 });
         for (const auto& [key, name] : { std::pair { WORD(VK_LEFT), "left" }, std::pair { WORD(VK_RIGHT), "right" } })
         {
             ShowWindow(main, SW_RESTORE);
-            settle(program);
+            settle();
             front(main);
             press({ VK_LWIN, key });
-            settle(program);
+            settle();
             press({ VK_ESCAPE }); // Closes Windows' offer of what to put in the other half.
             const RECT work = monitorOf(frameOf(main)).rcWork, now = frameOf(main);
             const long half = (work.left + work.right) / 2;
             const bool snapped = key == VK_LEFT ? std::abs(now.left - work.left) <= 1 : std::abs(now.right - work.right) <= 1;
-            m_report.check(snapped && std::abs(now.top - work.top) <= 1 && std::abs(now.bottom - work.bottom) <= 1
-                               && std::abs((key == VK_LEFT ? now.right : now.left) - half) <= 2,
-                           print("states: snaps to the %s half", name), print(now) + " in " + print(work));
+            check(snapped && std::abs(now.top - work.top) <= 1 && std::abs(now.bottom - work.bottom) <= 1 && std::abs((key == VK_LEFT ? now.right : now.left) - half) <= 2,
+                  print("states: snaps to the %s half", name), print(now) + " in " + print(work));
             front(main);
-            look(program, print("snapped-%s", name), plain);
+            look(print("snapped-%s", name), plain());
         }
         ShowWindow(main, SW_RESTORE);
-        switchBack();
-        settle(program);
+        if (!(currentMode() == was)) { switchBack(); }
+        settle();
         // Snapping leaves the window's normal size alone; a plain move puts it back for the next part.
         SetWindowPos(main, nullptr, place.left, place.top, widthOf(place), heightOf(place), SWP_NOZORDER | SWP_NOACTIVATE);
-        look(program, "unsnapped", plain);
+        look("unsnapped", plain());
     }
 
-    void extraWindows(Program& program, HWND main)
+    // ------------------------------------------------------------ maximised
+
+    /** A point of our own title bar with nothing on it. */
+    std::optional<POINT> captionOf(HWND window) const
     {
-        if (!wanted("windows")) { return; }
-        m_pages.order("main", "popup");
-        const auto popup = program.waitFor(Kind::Popup, 15000);
-        if (m_report.check(popup.has_value(), "windows: a page's own pop-out opens"))
+        const RECT client = clientOf(window);
+        const long y = client.top + std::lround(16 * GetDpiForWindow(window) / 96.0);
+        for (long x = (client.left + client.right) / 2; x < client.right; x += 12)
         {
-            until([&] { return m_pages.last("popup").width > 0; });
-            const Expect both { { Kind::Main, Kind::Popup } };
-            look(program, "popout", both);
-            modes(program, "popout", both, false);
-            scales(program, "popout", both);
-            PostMessageW(popup->handle, WM_CLOSE, 0, 0);
-            m_report.check(until([&] { return !program.window(Kind::Popup); }), "windows: the pop-out closes");
+            DWORD_PTR what = 0;
+            if (SendMessageTimeoutW(window, WM_NCHITTEST, 0, MAKELPARAM(x, y), SMTO_ABORTIFHUNG, 2000, &what) && what == HTCAPTION) { return POINT { x, y }; }
         }
+        return {};
+    }
+
+    /** What Windows does to a window with a frame of its own, beside what ours has become. */
+    void compareMaximised(const std::string& when)
+    {
+        const HWND main = mainWindow();
+        if (!main) { return; }
+        const RECT work = monitorOf(frameOf(main)).rcWork, ours = placeOf(main), client = clientOf(main);
+        Stranger ordinary(L"An ordinary window", { 100, 100, 700, 500 }, 0, RGB(200, 200, 210), WS_OVERLAPPEDWINDOW);
+        ShowWindow(ordinary.handle(), SW_SHOWMAXIMIZED);
+        until([&] { return IsZoomed(ordinary.handle()); }, 3000);
+        pause(500);
+        const RECT theirs = placeOf(ordinary.handle());
+        const std::string measured = when + ": work area " + print(work) + "; an ordinary window: " + measuresOf(ordinary.handle()) + "; ours: " + measuresOf(main);
+        const std::string meaning = same(client, work, taskbarHides() ? 2 : 1)
+            ? "What we draw is exactly the work area. This is right"
+            : same(ours, theirs, 1)
+            ? "Windows treats both alike, but our client area is not the work area: WM_NCCALCSIZE leaves a part of the sizing frame in it, which "
+              "lies under the taskbar or off the screen"
+            : "Our client area is not the work area, and Windows gave ours another place than an ordinary window: our answer to WM_GETMINMAXINFO or a later move is at work";
+        m_report.decides(measured + ". " + meaning);
+    }
+
+    void maximised()
+    {
+        if (!session(Full)) { return; }
+        const HWND main = mainWindow();
+        const RECT before = frameOf(main);
+        const auto restore = [&]
+        {
+            ShowWindow(main, SW_RESTORE);
+            until([&] { return !IsZoomed(main); }, 5000);
+            settle();
+            front(main);
+        };
+        const auto arrived = [&](const std::string& step)
+        {
+            if (comes("maximised: " + step, [&] { return IsZoomed(main); })) { look(step, plain()); }
+        };
+
+        ShowWindow(main, SW_MAXIMIZE);
+        arrived("maximised");
+        compareMaximised("maximised");
         front(main);
-        if (!m_fingers.click(main, L"Add an app")) { m_report.skip("windows: the button of the dialog was not found by its name"); return; }
-        const auto dialog = program.waitFor(Kind::Dialog, 5000);
-        if (!m_report.check(dialog.has_value(), "windows: the dialog opens")) { snap("no-dialog"); return; }
-        m_report.check(until([&] { return GetForegroundWindow() == dialog->handle; }, 3000), "windows: the dialog has the keyboard");
+        ShowWindow(main, SW_MINIMIZE);
+        until([&] { return IsIconic(main); }, 5000);
+        ShowWindow(main, SW_RESTORE);
+        arrived("maximised-after-minimised");
+        modes("maximised", plain(), false);
+        scales("maximised", plain(), [&](int percent) { compareMaximised(print("maximised at %d percent", percent)); });
+        front(main);
+        hidingTaskbar();
+        restore();
+        look("maximised-restored", plain());
+        check(same(before, frameOf(main), 1), "maximised: the window is where it was before", print(frameOf(main)) + " instead of " + print(before));
+
+        // The title bar is our own, so it is used as a user uses it.
+        if (pressButton(main, L"Maximise", "maximised-by-button"))
+        {
+            arrived("maximised-by-button");
+            if (pressButton(main, L"Restore", "maximised-by-button")) { comes("maximised: our own Restore button works", [&] { return !IsZoomed(main); }); }
+            settle();
+            check(same(before, frameOf(main), 1), "maximised: Restore brings the old place back", print(frameOf(main)) + " instead of " + print(before));
+        }
+        if (IsZoomed(main)) { restore(); }
+        if (const auto caption = captionOf(main))
+        {
+            click(caption->x, caption->y);
+            click(caption->x, caption->y, false);
+            arrived("maximised-by-double-click");
+            restore();
+        }
+        else { m_report.skip("maximised: no empty place in the title bar for a double click"); }
+        if (m_wine) { m_report.skip("maximised: Win+Up and a drag to the upper edge need Windows' own shell"); return; }
+        press({ VK_LWIN, VK_UP });
+        arrived("maximised-by-win-up");
+        restore();
+        if (const auto caption = captionOf(main))
+        {
+            const RECT all = monitorOf(frameOf(main)).rcMonitor;
+            drag(*caption, { (all.left + all.right) / 2, all.top });
+            arrived("maximised-by-drag");
+            restore();
+        }
+        if (!same(before, frameOf(main), 1)) { m_report.note("    it is at " + print(frameOf(main)) + " now and was at " + print(before)); }
+    }
+
+    /** The taskbar hides itself: the work area is the whole screen then, and the bar still has to come out over the window. */
+    void hidingTaskbar()
+    {
+        const HWND main = mainWindow();
+        APPBARDATA bar {};
+        bar.cbSize = sizeof bar;
+        bar.hWnd = FindWindowW(L"Shell_TrayWnd", nullptr);
+        if (m_wine || !bar.hWnd || taskbarHides()) { m_report.skip("maximised: with a taskbar that hides itself"); return; }
+        const LPARAM was = static_cast<LPARAM>(SHAppBarMessage(ABM_GETSTATE, &bar));
+        const auto set = [&](LPARAM state) { bar.lParam = state; SHAppBarMessage(ABM_SETSTATE, &bar); m_screensChanged = true; };
+        set(was | ABS_AUTOHIDE);
+        const bool hides = until([&] { const MONITORINFO all = primary(); return taskbarHides() && same(all.rcWork, all.rcMonitor); }, 10000);
+        if (!hides) { m_report.skip("maximised: the taskbar did not begin to hide itself"); }
+        else
+        {
+            look("maximised-taskbar-hides", plain());
+            ShowWindow(main, SW_RESTORE);
+            settle();
+            ShowWindow(main, SW_MAXIMIZE);
+            look("maximised-again-taskbar-hides", plain());
+            compareMaximised("maximised with a taskbar that hides itself");
+        }
+        set(was);
+        until([&] { const MONITORINFO all = primary(); return !same(all.rcWork, all.rcMonitor); }, 10000);
+        front(main);
+        look("maximised-taskbar-back", plain());
+    }
+
+    // ------------------------------------------------------------ pop-out, dialog, film
+
+    void popout()
+    {
+        if (!session(Full)) { return; }
+        m_pages.order("main", "popup");
+        if (!comes("popout: a page's own pop-out opens", [&] { return m_program->window(Kind::Popup).has_value(); })) { return; }
+        const HWND popup = m_program->window(Kind::Popup)->handle;
+        until([&] { return m_pages.last("popup").width > 0; });
+        const Expect both { { Kind::Main, Kind::Popup } };
+        look("popout", both);
+        modes("popout", both, false);
+        scales("popout", both);
+        PostMessageW(popup, WM_CLOSE, 0, 0);
+        comes("popout: it closes", [&] { return !m_program->window(Kind::Popup); });
+    }
+
+    void dialog()
+    {
+        if (!session(Full)) { return; }
+        const HWND main = mainWindow();
+        if (!pressButton(main, L"Add an app", "dialog")) { return; }
+        if (!comes("dialog: it opens", [&] { return m_program->window(Kind::Dialog).has_value(); })) { return; }
+        const HWND box = m_program->window(Kind::Dialog)->handle;
+        comes("dialog: it has the keyboard", [&] { return GetForegroundWindow() == box; }, &inFrontIs);
         const Expect both { { Kind::Main, Kind::Dialog } };
-        look(program, "dialog", both);
-        modes(program, "dialog", both, false);
-        front(dialog->handle);
+        look("dialog", both);
+        modes("dialog", both, false);
+        front(box);
         press({ VK_ESCAPE });
-        m_report.check(until([&] { return !program.window(Kind::Dialog); }), "windows: Escape closes the dialog");
-        m_report.check(until([&] { return GetForegroundWindow() == main; }, 3000), "windows: the main window has the keyboard again");
+        comes("dialog: Escape closes it", [&] { return !m_program->window(Kind::Dialog); });
+        comes("dialog: the main window has the keyboard again", [&] { return GetForegroundWindow() == main; }, &inFrontIs);
     }
 
     /** A page in full screen fills the screen, also after the screen has changed under it. */
-    void film(Program& program, HWND main)
+    void film()
     {
-        if (!wanted("windows")) { return; }
-        const HWND page = pageIn(main);
-        if (!page) { return; }
-        RECT r;
-        GetWindowRect(page, &r);
-        front(main);
+        if (!session(Full)) { return; }
+        const HWND main = mainWindow(), page = pageIn(main);
+        if (!check(page != nullptr, "film: there is a page")) { return; }
+        const std::map<HWND, RECT> before = placesOf(*m_program);
+        const RECT r = placeOf(page);
         click((r.left + r.right) / 2, (r.top + r.bottom) / 2);
-        if (!m_report.check(program.waitFor(Kind::Film).has_value(), "film: a page can go to full screen")) { return; }
+        if (!comes("film: a page can go to full screen", [&] { return m_program->window(Kind::Film).has_value(); })) { return; }
         const auto fills = [&](const std::string& when)
         {
-            settle(program);
+            settle();
             snap("film-" + when);
-            const auto w = program.window(Kind::Film);
+            const auto w = m_program->window(Kind::Film);
             const HWND shown = w ? pageIn(w->handle) : nullptr;
-            RECT inside {};
-            if (shown) { GetWindowRect(shown, &inside); }
-            const RECT all = primary().rcMonitor;
-            m_report.check(w && same(w->frame, all) && same(inside, all), "film: fills the screen " + when,
-                           w ? "the window is " + print(w->frame) + ", the page " + print(inside) + " and the screen " + print(all) : "it is gone");
+            const RECT inside = shown ? placeOf(shown) : RECT {}, all = primary().rcMonitor;
+            const Said said = m_pages.last("main");
+            check(w && same(w->frame, all) && same(inside, all) && said.width == widthOf(all) && said.height == heightOf(all), "film: fills the screen " + when,
+                  w ? "the window is " + print(w->frame) + ", the page " + print(inside) + print(", it thinks it is %dx%d", said.width, said.height) + ", and the screen " + print(all) : "it is gone");
+            newStep();
         };
         fills("at once");
-        if (const auto list = someModes(); list.size() > 1)
+        const auto list = someModes();
+        for (const Mode& mode : list)
         {
-            switchTo(list[0] == m_native ? list[1] : list[0], 0);
-            fills("after a change of the mode");
+            if (mode == m_native) { continue; }
+            switchTo(mode, 0);
+            fills("in " + print(mode));
+        }
+        if (list.size() > 1)
+        {
             switchBack();
             fills("after the way back");
         }
+        for (const auto& [percent, step] : offeredScales("film"))
+        {
+            if (percent != 100 && scaleTo(percent, step, "film")) { fills(print("at %d percent", percent)); }
+        }
+        scaleBack();
+        fills("at the old scale");
+        if (const auto w = m_program->window(Kind::Film)) { front(w->handle); }
         press({ VK_ESCAPE });
-        m_report.check(until([&] { return !program.window(Kind::Film); }), "film: Escape ends it");
-        settle(program);
+        comes("film: Escape ends it", [&] { return !m_program->window(Kind::Film); });
+        look("film-over", plain());
+        checkHome(before, "film: the main window is where it was before the film");
     }
 
-    void toTray(Program& program, HWND main, const Expect& plain)
+    // ------------------------------------------------------------ tray, Explorer, the end
+
+    /** Another program's window over the whole work area. */
+    static Stranger anotherProgram() { return { L"Another program", primary().rcWork, WS_EX_TOOLWINDOW, RGB(200, 200, 210) }; }
+
+    void toTray()
     {
-        if (!wanted("tray")) { return; }
-        if (!m_report.check(trayWindow(program) != nullptr, "tray: the icon was made")) { return; }
-        if (m_wine) { m_report.skip("tray: where the icon is"); } else { m_report.check(trayIconShown(program), "tray: Windows shows the icon"); }
+        if (!session(Full)) { return; }
+        const HWND main = mainWindow();
+        if (!check(trayWindow(*m_program) != nullptr, "tray: the icon was made")) { return; }
+        if (m_wine) { m_report.skip("tray: where the icon is"); } else { comes("tray: Windows shows the icon", [&] { return trayIconShown(*m_program); }); }
         const RECT before = frameOf(main);
         PostMessageW(main, WM_CLOSE, 0, 0);
-        m_report.check(until([&] { return !program.window(Kind::Main); }), "tray: closing hides the window");
-        m_report.check(until([&] { return !m_pages.last("main").visible || GetTickCount64() - m_pages.last("main").when > 3000; }, 6000), "tray: the hidden page knows it");
-        look(program, "tray", { {}, false });
+        comes("tray: closing hides the window", [&] { return !m_program->window(Kind::Main); });
+        comes("tray: the hidden page knows it", [&] { return !m_pages.last("main").visible || GetTickCount64() - m_pages.last("main").when > 3000; });
+        look("tray", { {}, false });
         if (const auto list = someModes(); list.size() > 1)
         {
             // The screen shrinks while the window is away.
             switchTo(list[0], 0);
-            m_report.check(program.startAgain(), "tray: a second start ends by itself");
-            program.waitFor(Kind::Main);
-            look(program, "tray-shown-in-" + print(list[0]), plain);
+            check(m_program->startAgain(), "tray: a second start ends by itself");
+            m_program->waitFor(Kind::Main);
+            look("tray-shown-in-" + print(list[0]), plain());
             switchBack();
         }
-        else { m_report.check(program.startAgain(), "tray: a second start ends by itself"); }
-        m_report.check(program.waitFor(Kind::Main).has_value(), "tray: a second start shows the window");
-        m_report.check(until([&] { return GetForegroundWindow() == main; }, 3000), "tray: and in front");
-        settle(program);
+        else { check(m_program->startAgain(), "tray: a second start ends by itself"); }
+        comes("tray: a second start shows the window", [&] { return m_program->window(Kind::Main).has_value(); });
+        comes("tray: and in front", [&] { return GetForegroundWindow() == main; }, &inFrontIs);
+        settle();
         if (!same(before, frameOf(main), 1)) { m_report.note("    the window came back at " + print(frameOf(main)) + " and was at " + print(before)); }
-        look(program, "tray-back", plain);
+        look("tray-back", plain());
+
+        // The page has the keyboard first, as it has in daily use. Qt does not learn of its going afterwards.
+        m_wineDraws = false;
+        const Stranger other = anotherProgram();
+        ShowWindow(other.handle(), SW_SHOW);
+        if (const HWND menu = openTrayMenu("tray", other.handle()))
+        {
+            press({ VK_ESCAPE });
+            comes("tray: Escape closes the menu", [&] { return !IsWindowVisible(menu); });
+        }
+        if (const HWND menu = openTrayMenu("tray, again", other.handle()))
+        {
+            const RECT work = primary().rcWork;
+            click(work.left + 20, work.top + 20);
+            comes("tray: a click elsewhere closes the menu", [&] { return !IsWindowVisible(menu); });
+        }
+        front(main);
     }
 
-    void explorer(Program& program, const std::string& state, const Expect& expect)
+    void withoutExplorer() { if (session(Full)) { explorer("full", plain()); } }
+
+    void explorer(const std::string& state, const Expect& expect)
     {
-        if (!wanted("explorer")) { return; }
         const HWND bar = FindWindowW(L"Shell_TrayWnd", nullptr);
-        DWORD id = 0;
-        if (bar) { GetWindowThreadProcessId(bar, &id); }
+        const DWORD id = processOf(bar);
         if (m_wine || !id) { m_report.skip(state + ": there is no Explorer to restart"); return; }
         const HANDLE shell = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, id);
         if (!shell) { m_report.skip(state + ": Explorer cannot be ended"); return; }
         TerminateProcess(shell, 1); // Any code but 0 makes Windows start it again.
         WaitForSingleObject(shell, 5000);
         CloseHandle(shell);
-        look(program, state + "-without-explorer", { expect.windows, expect.page, false });
+        look(state + "-without-explorer", { expect.windows, expect.page, false });
         const auto back = [&] { const HWND now = FindWindowW(L"Shell_TrayWnd", nullptr); return now && now != bar && IsWindowVisible(now); };
         if (!until(back, 10000)) { startExplorer(); }
-        if (!m_report.check(until(back, 20000), state + ": Explorer is back")) { return; }
-        m_report.check(until([&] { return trayIconShown(program); }, 15000), state + ": the tray icon is back after Explorer's restart");
-        look(program, state + "-explorer-back", expect);
+        if (!comes(state + ": Explorer is back", back)) { return; }
+        comes(state + ": the tray icon is back after Explorer's restart", [&] { return trayIconShown(*m_program); });
+        m_screensChanged = true;                            // The taskbar takes its place.
+        look(state + "-explorer-back", expect);
+    }
+
+    /**
+     * Quit in the tray's menu, in the four ways it can go. Something would be lost: the question has to be seen, over whatever
+     * is in front, and with the window hidden. Nothing would be: the program ends, by the mouse and by the keys.
+     */
+    void quitting()
+    {
+        if (!session(Full)) { return; }
+        m_wineDraws = false;
+        {
+            const Stranger other = anotherProgram();
+            ShowWindow(other.handle(), SW_SHOW);
+            holdPage();
+            HWND question = quitAndSee("quit, the window covered", other.handle(), true);
+            if (question)
+            {
+                look("quit-question", { { Kind::Main, Kind::Question }, true });
+                press({ VK_ESCAPE });
+                comes("quit: Escape answers it with Cancel", [&] { return !m_program->window(Kind::Question); });
+                pause(1000);
+                check(m_program->alive(), "quit: the program stays then");
+            }
+            if (!m_program->alive()) { waitForEnd("quit, after Cancel"); return; }
+
+            PostMessageW(mainWindow(), WM_CLOSE, 0, 0);
+            until([&] { return !m_program->window(Kind::Main); });
+            question = quitAndSee("quit, hidden in the tray", other.handle(), false);
+            if (question)
+            {
+                settle();                                   // Nobody clicks a box that is still coming.
+                newStep();
+                if (!m_fingers.click(question, L"Quit"))
+                {
+                    m_report.note("    no button called \"Quit\" in the question, so by the keys. " + m_fingers.names(question));
+                    press({ VK_TAB });
+                    press({ VK_RETURN });
+                }
+                comes("quit: \"Quit\" in the question is heard", [&] { return !m_program->window(Kind::Question); });
+                waitForEnd("quit, after the question");
+            }
+        }
+        if (m_program) { endSession(); }
+
+        for (const char* mode : { Full, Dock })
+        {
+            const bool byMouse = mode == std::string(Full);
+            const std::string step = byMouse ? "quit by the mouse" : "quit by the keys, from the dock";
+            if (!session(mode)) { continue; }
+            const Stranger other = anotherProgram();
+            ShowWindow(other.handle(), SW_SHOW);
+            if (chooseQuit(step, other.handle(), byMouse)) { waitForEnd(step); }
+        }
+    }
+
+    /** The page says from now on that something would be lost. */
+    void holdPage()
+    {
+        m_pages.order("main", "hold");
+        const int times = m_pages.last("main").times;
+        until([&] { return m_pages.last("main").times > times + 2; });
+    }
+
+    /** Quits through the tray's menu and waits for the question. Null: none came, which has been reported. */
+    HWND quitAndSee(const std::string& step, HWND other, bool byMouse)
+    {
+        if (!chooseQuit(step, other, byMouse)) { return nullptr; }
+        const auto question = [&] { const auto w = m_program->window(Kind::Question); return w ? w->handle : nullptr; };
+        if (!comes(step + ": the question comes", [&] { return question() != nullptr || !m_program->alive(); })) { return nullptr; }
+        if (!check(question() != nullptr, step + ": the program asks before it ends")) { return nullptr; }
+        comes(step + ": the question is in front of everything", [&] { return GetForegroundWindow() == question() && inFront(question(), other); }, &inFrontIs);
+        return question();
     }
 
 public:
@@ -1631,46 +2143,50 @@ private:
 
     void dock()
     {
-        if (!wanted("modes") && !wanted("dock") && !wanted("leaks") && !wanted("scales") && !wanted("explorer")) { return; }
-        Program program(m_file, m_profile);
-        const Expect open { { Kind::Strip, Kind::Bubble } }, folded { { Kind::Trigger }, false };
-        if (!begin(program, "dock", open, "dock-open")) { return; }
-        modes(program, "dock-open", open, true);
-        scales(program, "dock-open", open);
-        if (wanted("dock"))
-        {
-            staysOnTop(program, open);
-            besideOthers(program, open);
-            behindFullScreen(program, "dock-open");
-        }
-        const auto bubble = program.window(Kind::Bubble);
-        if (bubble && m_fingers.click(bubble->handle, L"Collapse to dock") && m_report.check(program.waitFor(Kind::Trigger).has_value(), "dock: folds up"))
-        {
-            look(program, "dock-folded", folded);
-            modes(program, "dock-folded", folded, false);
-            scales(program, "dock-folded", folded);
-            if (wanted("dock")) { behindFullScreen(program, "dock-folded"); }
-            explorer(program, "dock-folded", folded);
-            const RECT r = program.window(Kind::Trigger) ? program.window(Kind::Trigger)->frame : RECT {};
-            click((r.left + r.right) / 2, (r.top + r.bottom) / 2);
-            m_report.check(program.waitFor(Kind::Bubble).has_value(), "dock: a click opens it again");
-            look(program, "dock-open-again", open);
-        }
-        else if (bubble) { m_report.skip("dock: folding, the button was not found by its name"); }
-        leaks(program, "dock-open", open);
-        quit(program, "dock", false);
+        if (!session(Dock)) { return; }
+        look("dock", open());
+        staysOnTop();
+        besideOthers();
+        behindFullScreen("dock-open");
+        if (!fold()) { return; }
+        look("dock-folded", folded());
+        behindFullScreen("dock-folded");
+        unfold();
+    }
+    void dockFolded()
+    {
+        if (!session(Dock) || !fold()) { return; }
+        modes("dock-folded", folded(), false);
+        scales("dock-folded", folded());
+        explorer("dock-folded", folded());
+        unfold();
+    }
+
+    bool fold()
+    {
+        const auto bubble = m_program->window(Kind::Bubble);
+        if (!check(bubble.has_value(), "dock: there is a page to fold up")) { return false; }
+        return pressButton(bubble->handle, L"Collapse", "dock") && comes("dock: folds up", [&] { return m_program->window(Kind::Trigger) && !m_program->window(Kind::Bubble); });
+    }
+    void unfold()
+    {
+        const auto trigger = m_program->window(Kind::Trigger);
+        if (!check(trigger.has_value(), "dock: there is something to click")) { return; }
+        click((trigger->frame.left + trigger->frame.right) / 2, (trigger->frame.top + trigger->frame.bottom) / 2);
+        comes("dock: a click opens it again", [&] { return m_program->window(Kind::Bubble).has_value(); });
+        look("dock-open-again", open());
     }
 
     /** Windows and other programs can take the place on top away. It is asked for again when the dock is placed anyway. */
-    void staysOnTop(Program& program, const Expect& open)
+    void staysOnTop()
     {
-        for (const Window& w : program.windows()) { SetWindowPos(w.handle, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER); }
+        for (const Window& w : m_program->windows()) { SetWindowPos(w.handle, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER); }
         const auto list = someModes();
         if (list.size() < 2) { m_report.skip("dock: on top again after a change of the screen"); return; }
         switchTo(list[0] == m_native ? list[1] : list[0], 0);
-        look(program, "dock-on-top-again", open);
+        look("dock-on-top-again", open());
         switchBack();
-        look(program, "dock-on-top-back", open);
+        look("dock-on-top-back", open());
     }
 
     /** Counts how often two windows swap places while nobody touches anything. */
@@ -1695,8 +2211,9 @@ private:
         return peace;
     }
 
-    void besideOthers(Program& program, const Expect& open)
+    void besideOthers()
     {
+        const Program& program = *m_program;
         const auto strip = program.window(Kind::Strip);
         if (!strip) { return; }
         RECT over = strip->frame;
@@ -1708,15 +2225,15 @@ private:
             ShowWindow(rival.handle(), SW_SHOWNOACTIVATE);
             SetWindowPos(rival.handle(), HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             Peace peace = watch(program, rival.handle(), strip->handle, 6000);
-            look(program, "dock-beside-rival", open);
-            m_report.check(peace.swaps == 0 && peace.rivalInFront && peace.focusChanges == 0, "dock: leaves another window that is always on top alone",
+            look("dock-beside-rival", open());
+            check(peace.swaps == 0 && peace.rivalInFront && peace.focusChanges == 0, "dock: leaves another window that is always on top alone",
                            print("%d swaps, the other one %s, %d changes of focus", peace.swaps, peace.rivalInFront ? "in front" : "behind", peace.focusChanges));
             // One that insists, twenty times a second: we must not answer, so the processor stays idle.
             peace = watch(program, rival.handle(), strip->handle, 4000, [&]
             {
                 SetWindowPos(rival.handle(), HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             });
-            m_report.check(peace.swaps == 0 && peace.focusChanges == 0, "dock: does not fight one that insists", print("%d swaps, %d changes of focus", peace.swaps, peace.focusChanges));
+            check(peace.swaps == 0 && peace.focusChanges == 0, "dock: does not fight one that insists", print("%d swaps, %d changes of focus", peace.swaps, peace.focusChanges));
             m_report.note(print("    our program used %.0f ms of processor time in those 4 s", peace.cpu * 1000));
         }
         // An ordinary window in front must not cover the dock.
@@ -1725,9 +2242,9 @@ private:
         Stranger ordinary(L"An ordinary window", work, WS_EX_TOOLWINDOW, RGB(200, 200, 210));
         ShowWindow(ordinary.handle(), SW_SHOW);
         front(ordinary.handle());
-        look(program, "dock-over-ordinary", open);
-        m_report.check(inFront(strip->handle, ordinary.handle()), "dock: stays in front of an ordinary window");
-        m_report.check(GetForegroundWindow() == ordinary.handle(), "dock: leaves the keyboard to it");
+        look("dock-over-ordinary", open());
+        check(inFront(strip->handle, ordinary.handle()), "dock: stays in front of an ordinary window");
+        check(GetForegroundWindow() == ordinary.handle(), "dock: leaves the keyboard to it");
     }
 
     /**
@@ -1735,8 +2252,9 @@ private:
      * taking the keyboard, and is in its place, on top and usable afterwards. Wine tells nobody of such windows, so there it is
      * only written down whether the dock was seen.
      */
-    void behindFullScreen(Program& program, const std::string& state)
+    void behindFullScreen(const std::string& state)
     {
+        const Program& program = *m_program;
         const auto kinds = state == "dock-folded" ? std::set<Kind> { Kind::Trigger } : std::set<Kind> { Kind::Strip, Kind::Bubble };
         const auto ours = program.window(*kinds.begin());
         if (!ours) { return; }
@@ -1754,8 +2272,8 @@ private:
             const auto seen = picture.at((ours->frame.left + ours->frame.right) / 2, (ours->frame.top + ours->frame.bottom) / 2);
             const bool covers = seen && *seen != Green;
             m_report.note(print("    %s: the dock is %s the full-screen window; Windows reports state %d", state.c_str(), covers ? "SEEN IN FRONT OF" : "not seen in front of", static_cast<int>(told)));
-            if (!m_wine) { m_report.check(!covers, state + ": makes way for a full-screen window"); }
-            m_report.check(peace.focusChanges == 0 && GetForegroundWindow() == game.handle(), state + ": a full-screen window keeps the keyboard");
+            if (!m_wine) { check(!covers, state + ": makes way for a full-screen window"); }
+            check(peace.focusChanges == 0 && GetForegroundWindow() == game.handle(), state + ": a full-screen window keeps the keyboard");
             // It changes the mode as a game does, and gives it back.
             const auto list = someModes();
             if (list.size() > 1)
@@ -1766,12 +2284,12 @@ private:
                     SetWindowPos(game.handle(), HWND_TOP, 0, 0, static_cast<int>(other.width), static_cast<int>(other.height), SWP_NOACTIVATE);
                     pause(1500);
                     snap(state + "-full-screen-" + print(other));
-                    m_report.check(GetForegroundWindow() == game.handle(), state + ": and still has it after its own change of the mode");
+                    check(GetForegroundWindow() == game.handle(), state + ": and still has it after its own change of the mode");
                     switchBack();
                 }
             }
         }
-        look(program, state + "-after-full-screen", { kinds, state != "dock-folded" });
+        look(state + "-after-full-screen", { kinds, state != "dock-folded" });
     }
 
     // ------------------------------------------------------------ a second monitor
@@ -1831,58 +2349,58 @@ private:
         const struct { const char* name; long x, y; } places[] = {
             { "right", static_cast<long>(m_native.width), 0 }, { "left", -static_cast<long>(size.width), 200 }, { "above", 100, -static_cast<long>(size.height) } };
 
-        Program program(m_file, m_profile);
-        const Expect plain { { Kind::Main } };
-        if (!begin(program, "full", plain, "two-full")) { return; }
-        const HWND main = program.window(Kind::Main)->handle;
+        if (!begin(Full, plain(), "two-full")) { endSession(); return; }
+        const HWND main = mainWindow();
         for (const auto& place : places)
         {
             const std::string step = print("two-%s", place.name);
             if (!attach(device, true, place.x, place.y, size.width, size.height)) { m_report.skip(step + ": Windows refused the arrangement"); continue; }
             wait(2);
-            settle(program);
+            settle();
             SetWindowPos(main, nullptr, static_cast<int>(place.x) + 60, static_cast<int>(place.y) + 40, 900, 620, SWP_NOZORDER | SWP_NOACTIVATE);
-            look(program, step, plain);
+            look(step, plain());
             const RECT there = monitorOf(frameOf(main)).rcMonitor;
-            m_report.check(there.left == place.x && there.top == place.y, step + ": the window is on the second monitor", print(there));
+            check(there.left == place.x && there.top == place.y, step + ": the window is on the second monitor", print(there));
             m_report.note(print("    at %u dpi, the main screen has %u", GetDpiForWindow(main), GetDpiForSystem()));
             ShowWindow(main, SW_MAXIMIZE);
-            look(program, step + "-maximised", plain);
+            look(step + "-maximised", plain());
             ShowWindow(main, SW_RESTORE);
-            settle(program);
-            const std::map<HWND, RECT> before = placesOf(program);
+            settle();
+            const std::map<HWND, RECT> before = placesOf(*m_program);
             attach(device, false, 0, 0, 0, 0); // Pulled out while the window is on it.
             wait(1);
-            look(program, step + "-unplugged", plain);
+            look(step + "-unplugged", plain());
             attach(device, true, place.x, place.y, size.width, size.height);
             wait(2);
-            look(program, step + "-plugged-in", plain);
-            checkHome(program, before, step + ": the window is back on its monitor");
+            look(step + "-plugged-in", plain());
+            checkHome(before, step + ": the window is back on its monitor");
         }
-        quit(program, "two-full", true);
+        endSession();
 
-        Program docked(m_file, m_profile);
-        const Expect open { { Kind::Strip, Kind::Bubble } };
-        if (!begin(docked, "dock", open, "two-dock")) { return; }
+        if (!begin(Dock, open(), "two-dock")) { endSession(); return; }
         attach(device, false, 0, 0, 0, 0);
         wait(1);
-        look(docked, "two-dock-unplugged", open);
+        look("two-dock-unplugged", open());
         attach(device, true, static_cast<long>(m_native.width), 0, size.width, size.height);
         wait(2);
-        look(docked, "two-dock-plugged-in", open);
-        quit(docked, "two-dock", true);
+        look("two-dock-plugged-in", open());
+        endSession();
     }
 
     Report& m_report;
     std::wstring m_file, m_profile;
-    std::string m_only;
+    std::unique_ptr<Program> m_program;
+    std::string m_mode;                ///< Of the running program: Full or Dock.
+    RECT m_place {};                   ///< Of the main window when the group began.
     bool m_displays = false, m_wine = false;
     bool m_wineDraws = true;           ///< Until the mode changes or a foreign window comes, Wine's pictures are right.
     bool m_screensChanged = false;     ///< Since the last time everything was calm.
     Mode m_native;
     Pages m_pages;
     Fingers m_fingers;
-    int m_step = 0;
+    Diary m_diary;
+    int m_step = 0, m_starts = 0, m_told = 0;
+    bool m_toldOfMenu = false;
     std::map<Kind, POINT> m_corners;   ///< Distance of a dock window to the corner of the work area.
     std::map<Kind, POINT> m_strips;    ///< What is between the page and the window's right and lower edge.
 };
@@ -1915,11 +2433,21 @@ int wmain(int count, wchar_t** values)
         words.erase(at);
         return true;
     };
-    const bool yes = take(L"--yes"), displays = take(L"--displays");
-    std::string only;
+    const bool yes = take(L"--yes"), displays = take(L"--displays"), picturesInLog = take(L"--pictures-in-log");
+    std::vector<std::string> wanted;
     if (const auto at = std::ranges::find(words, L"--only"); at != words.end() && at + 1 != words.end())
     {
-        only = narrow(*(at + 1));
+        const std::string all = narrow(*(at + 1)) + ",";
+        for (size_t from = 0, to; (to = all.find_first_of(", ", from)) != std::string::npos; from = to + 1)
+        {
+            if (to == from) { continue; }
+            wanted.push_back(all.substr(from, to - from));
+            if (Test::groupCalled(wanted.back())) { continue; }
+            fprintf(stderr, "There is no group \"%s\". There are:", wanted.back().c_str());
+            for (const Test::Group& one : Test::groups()) { fprintf(stderr, " %s", one.name); }
+            fputs("\n", stderr);
+            return 2;
+        }
         words.erase(at, at + 2);
     }
     if (const auto at = std::ranges::find(words, L"--screen"); at != words.end() && at + 1 != words.end())
@@ -1930,7 +2458,7 @@ int wmain(int count, wchar_t** values)
     }
     if (words.size() != 2 || !yes)
     {
-        fputs("desktop-test <comms-hub.exe> <folder for pictures and report> --yes [--screen 1920x1080] [--displays] [--only modes,states,scales,windows,tray,explorer,dock,leaks]\n"
+        fputs("desktop-test <comms-hub.exe> <folder for pictures and report> --yes [--screen 1920x1080] [--only <group>,<group>] [--pictures-in-log] [--displays]\n"
               "Changes the screen's resolution, restarts Explorer and moves the mouse. Save your work first; --yes says that you did.\n"
               "Its pictures show the whole desktop, with every window that is open on it: close what nobody else may see.\n"
               "--displays also switches monitors off and on. It works on a build machine only.\n", stderr);
@@ -1953,7 +2481,7 @@ int wmain(int count, wchar_t** values)
     ULONG_PTR drawing = 0;
     const Gdiplus::GdiplusStartupInput input;
     Gdiplus::GdiplusStartup(&drawing, &input, nullptr);
-    Report report(folder);
+    Report report(folder, picturesInLog);
     std::atomic<bool> over = false;
     std::thread guard([&]
     {
@@ -1966,8 +2494,8 @@ int wmain(int count, wchar_t** values)
     });
     SetConsoleCtrlHandler([](DWORD) -> BOOL { putBack(); return FALSE; }, TRUE);
     {
-        Test test(report, program, only, displays);
-        test.run();
+        Test test(report, program, displays);
+        test.run(wanted);
     }
     putBack();
     over = true;

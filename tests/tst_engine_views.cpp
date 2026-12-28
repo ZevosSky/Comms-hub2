@@ -1060,6 +1060,7 @@ private slots:
 
     void signInOutlastsAKill()
     {
+#ifdef Q_OS_UNIX
         m_site->page(u"/signin"_s, "<script>document.cookie = 'account=1; max-age=86400'; document.title = 'in'</script>");
         m_site->page(u"/check"_s, "<script>document.title = 'c:' + document.cookie</script>");
         // The program is killed as soon as it is told that everything is written.
@@ -1076,6 +1077,9 @@ private slots:
         const Shown view(next->createView(service(u"killed"_s), m_delegate));
         LOAD(view, m_site->url(u"/check"_s));
         EXPECT_TITLE(view, u"c:account=1"_s);
+#else
+        QSKIP("The self-test tries this on Windows.");
+#endif
     }
 
     void removalDeletesEverythingOnce()
@@ -4372,6 +4376,7 @@ int endWithDownloads()
     return 0;
 }
 
+#ifdef Q_OS_UNIX
 /** Never returns when all is well. */
 int endByAKill(const QString& folder, const QUrl& address)
 {
@@ -4387,6 +4392,7 @@ int endByAKill(const QString& folder, const QUrl& address)
     qWarning("Nobody said that it is written.");
     return 1;
 }
+#endif
 
 /** Prints the processes of a page with a frame of another site, and stays. */
 int stayWithAPage()
@@ -4445,10 +4451,12 @@ int main(int argc, char** argv)
     QApplication::setQuitOnLastWindowClosed(false);
     if (QCoreApplication::arguments().contains(EndSwitch)) { return endWithDownloads(); }
     if (QCoreApplication::arguments().contains(EndPrintingSwitch)) { return endWhilePrinting(); }
+#ifdef Q_OS_UNIX
     if (const qsizetype at = QCoreApplication::arguments().indexOf(KilledSwitch); at > 0)
     {
         return endByAKill(QCoreApplication::arguments().value(at + 1), QUrl(QCoreApplication::arguments().value(at + 2)));
     }
+#endif
     if (QCoreApplication::arguments().contains(StaySwitch)) { return stayWithAPage(); }
     EngineViews tests;
     // Inside the event loop, as in the app: a page is taken down in another way once there is none.

@@ -603,7 +603,7 @@ void TestEdge::aReloadSendsNoFormUnasked()
     const QString plain = u"Page.reload {\"ignoreCache\":false}"_s;
     QCOMPARE(reloads(), (QStringList { plain, plain, u"Page.reload {\"ignoreCache\":true}"_s, plain, plain }));
     QCOMPARE(edge.page.calls(&ICoreWebView2::Reload), 0);
-    edge.unanswered.erase(edge.unanswered.begin(), edge.unanswered.end() - 1);
+    edge.unanswered = { edge.unanswered.at(edge.sent.lastIndexOf(plain)) }; // On a slow machine cookies are asked for after it.
     edge.answer(E_FAIL);                                    // Better than nothing.
     QCOMPARE(edge.page.calls(&ICoreWebView2::Reload), 1);
 #endif

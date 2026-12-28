@@ -24,6 +24,8 @@
 #include <csignal>
 #include <memory>
 
+#include <sys/prctl.h>
+
 using namespace hub;
 using namespace Qt::StringLiterals;
 
@@ -154,24 +156,6 @@ private slots:
         QCOMPARE(calls, 1);
         QCOMPARE(contentOf(computer.plain(u"mail/data/Cookies"_s)), "signed in to mail");
         QVERIFY(!QFile::exists(computer.data() + u"/vault"_s));
-    }
-
-    void aSystemThatCanNotGoesOnInTheClear()
-    {
-        if (canMount()) { QSKIP("This one can."); }
-        Computer computer;
-        computer.signIn(u"mail"_s);
-        ProfileVault& vault = computer.start();
-        QCOMPARE(vault.state().stage, Stage::Ready);
-        QCOMPARE(vault.state().inClear, InClear::NoMount);
-        QVERIFY(vault.state().mountProblem != VaultMount::Problem::None);
-        QCOMPARE(QDir(vault.root()), QDir(computer.plain()));
-        QVERIFY(!QFile::exists(computer.data() + u"/vault"_s));
-        // Not even with a key, once something is encrypted: a new sign-in would make a second truth.
-        put(computer.stored(u"mail/data/Cookies"_s), "encrypted");
-        ProfileVault& next = computer.start();
-        QCOMPARE(next.state().stage, Stage::NoMount);
-        QVERIFY(!next.problem().isEmpty());
     }
 
     void withoutAPlaceForTheKeyItGoesOnInTheClear()
@@ -393,6 +377,27 @@ private slots:
         QTRY_COMPARE(pages.deleted, QStringList { u"mine"_s });
         QVERIFY(!QFile::exists(computer.plain(profileFolderOf(u"mine"_s))));
         QVERIFY(!opened(u"mine"_s));
+    }
+
+    /** The last one, see below. */
+    void aSystemThatCanNotGoesOnInTheClear()
+    {
+        // From here on no program that we start gets more rights than we have, as in most containers. There is no way back.
+        if (canMount()) { ::prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); }
+        if (canMount()) { QSKIP("Root needs nobody else for it."); }
+        Computer computer;
+        computer.signIn(u"mail"_s);
+        ProfileVault& vault = computer.start();
+        QCOMPARE(vault.state().stage, Stage::Ready);
+        QCOMPARE(vault.state().inClear, InClear::NoMount);
+        QVERIFY(vault.state().mountProblem != VaultMount::Problem::None);
+        QCOMPARE(QDir(vault.root()), QDir(computer.plain()));
+        QVERIFY(!QFile::exists(computer.data() + u"/vault"_s));
+        // Not even with a key, once something is encrypted: a new sign-in would make a second truth.
+        put(computer.stored(u"mail/data/Cookies"_s), "encrypted");
+        ProfileVault& next = computer.start();
+        QCOMPARE(next.state().stage, Stage::NoMount);
+        QVERIFY(!next.problem().isEmpty());
     }
 };
 

@@ -94,9 +94,9 @@ public:
     void discardUnusedEnvironment();
 
     bool isOutdated() const noexcept { return m_browser && m_browser->outdated; }
-    /** Leaves an outdated environment. The next one comes when the old browser process has ended, not before: two
-     *  versions cannot share the data folder. Every page in the old one has to be closed. */
-    void leaveOutdated();
+    /** Leaves the environment for the newest version of Edge. The next one comes when the old browser process has ended, not
+     *  before: two versions cannot share the data folder. Every page in the old one has to be closed. */
+    void leaveBrowser();
 
     /**
      * Opens a hidden controller in the named profile, parented to the parking window, once that is safe for the sign-ins
@@ -146,12 +146,11 @@ private:
     const QString m_userDataFolder;
     HWND m_parking = nullptr;
     std::shared_ptr<Browser> m_browser;
-    std::shared_ptr<Browser> m_leaving; ///< Outdated, and its process is still ending. Meanwhile there is no m_browser.
+    std::shared_ptr<Browser> m_leaving; ///< Its process is still ending. Meanwhile there is no m_browser.
     QTimer m_leaveTimeout;
     QString m_version;
     bool m_starting = false;
     QElapsedTimer m_startedAt;
-    QElapsedTimer m_clock;
     std::unique_ptr<Closing> m_closing;        ///< Outlives the pages of m_profiles.
     std::unique_ptr<ProfileKeeper> m_profiles;
     std::vector<std::pair<quint64, ProfileKeeper::End>> m_retired;

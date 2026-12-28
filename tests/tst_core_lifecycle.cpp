@@ -196,6 +196,7 @@ private slots:
 
     void networkFailuresBackOff();
     void noRetryIsAReload();
+    void aProfileInUseIsTriedAgainSoon();
     void otherFailuresAreRetriedEveryTenMinutes();
     void retryFailedTriesEveryFailedPage();
     void aNetworkThatComesAndGoesDoesNotHurryPages();
@@ -217,6 +218,7 @@ private slots:
     void someAppsWakeAtTheirOwnAddress();
     void aNewAddressTellsWhereItLeads();
     void theLandingBehindASignInIsFound();
+    void anUnfinishedSignInStartsAtHome();
     void zoomIsAppliedToTheSelectedPageOnly();
     void activeViewIsAnnouncedOnlyWhenItChanges();
     void theSelectedAppIsShownBeforeOthersStart();
@@ -1331,6 +1333,24 @@ void LifecycleTest::noRetryIsAReload()
     QCOMPARE(page->reloads + page->hardReloads, 0);
 }
 
+void LifecycleTest::aProfileInUseIsTriedAgainSoon()
+{
+    // A backup or a virus scanner is done with it after a moment. It is not the network that is missing.
+    Harness h({ makeService(u"a"_s) });
+    FakeWebView* const page = h.view(u"a"_s);
+    int loads = 1;
+    for (const qint64 delay : { 5, 15, 30 })
+    {
+        page->reportFailure(LoadFailure::InUse, u"In use"_s);
+        QCOMPARE(h.manager->state(u"a"_s).error, u"In use"_s);
+        QVERIFY(!h.manager->state(u"a"_s).offline);
+        h.advance(delay * Second - 1);
+        QCOMPARE(page->loads.size(), loads);
+        h.advance(1);
+        QCOMPARE(page->loads.size(), ++loads);
+    }
+}
+
 void LifecycleTest::otherFailuresAreRetriedEveryTenMinutes()
 {
     Harness h({ makeService(u"a"_s) });
@@ -1898,6 +1918,37 @@ void LifecycleTest::theLandingBehindASignInIsFound()
         QCOMPARE(awake.views.created, 3);
         QVERIFY(awake.manager->landingUrl(u"a"_s).isEmpty());
         QVERIFY(awake.protection(u"a"_s) == (pinned ? Protection::KeepAlive : Protection::None));
+    }
+}
+
+void LifecycleTest::anUnfinishedSignInStartsAtHome()
+{
+    // The sign-in page of a company is not known as one, and its address expires.
+    const QUrl company(u"https://sso.company.example/login?flow=7"_s);
+    const QUrl inside(u"https://mail.example.com/inbox"_s);
+    Harness h({ makeService(u"a"_s), makeService(u"b"_s) });
+    const auto sleepAndWake = [&h]()
+    {
+        h.select(u"b"_s);
+        h.advance(20 * Minute);
+        QVERIFY(h.asleep(u"a"_s));
+        h.select(u"a"_s);
+    };
+    h.view(u"a"_s)->reportCommit(Home);
+    h.view(u"a"_s)->reportCommit(SignIn);
+    h.view(u"a"_s)->reportCommit(company);
+    sleepAndWake();
+    QCOMPARE(h.view(u"a"_s)->loads, QList<QUrl> { Home });
+
+    // Once it is over, the place counts again. So does another site that no sign-in led to.
+    for (const QUrl& place : { inside, QUrl(u"https://another.example/page"_s) })
+    {
+        h.view(u"a"_s)->reportCommit(SignIn);
+        h.view(u"a"_s)->reportCommit(company);
+        h.view(u"a"_s)->reportCommit(inside);
+        h.view(u"a"_s)->reportCommit(place);
+        sleepAndWake();
+        QCOMPARE(h.view(u"a"_s)->loads, QList<QUrl> { place });
     }
 }
 

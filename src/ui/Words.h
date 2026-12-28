@@ -45,6 +45,7 @@ QString cannotSleep(const QString& name, const QString& why = {}); ///< `why` wi
 QString hid(const QString& name);
 QString isBack(const QString& name);
 QString dataLeft(const QString& name);                    ///< Its profile is to be deleted, and something of it could not be.
+QString notCleared(const QString& name);                  ///< The same for an app that stays.
 QString sentTest(const QString& name);
 QString noTest(const QString& name, bool offForAll);
 

@@ -73,8 +73,8 @@ private:
     CallbackScope m_scope;
 };
 
-/** Whether anybody has the profile's cookies open. Edge itself lets nobody else in while it has. */
-CookieFile lookAtCookies(const QString& profileFolder);
+/** Whether anybody has the profile's cookies open, or the storage of its pages, where some sites keep the sign-in. */
+CookieFile lookAtSignIns(const QString& profileFolder);
 
 /** Windows keeps the key, and only this process can use it. */
 SessionVault::Cipher memoryCipher();

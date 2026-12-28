@@ -34,7 +34,7 @@ public:
     void writeSignIns(std::function<void()> done) override { m_runtime->profiles().writeAll(std::move(done)); }
     QList<qint64> sharedProcessIds() const override;
     bool isOutdated() const override { return m_runtime->isOutdated(); }
-    void restart() override { m_runtime->leaveOutdated(); }
+    void restart() override { m_runtime->leaveBrowser(); }
 
     /** An app that was being signed out when the program ended must not open with the old sign-in. Bounded. */
     void waitUntilEmptied();

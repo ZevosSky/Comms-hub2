@@ -46,6 +46,8 @@ constexpr int LateWritesMs = 500;
  */
 constexpr int LeavingMs = 100;
 constexpr int TrimMs = 3000;
+/** Nobody says when the cookies are written. It took less than 60 ms. */
+constexpr int WriteMs = 250;
 /** At the end of the program: how long a print that is under way may take. */
 constexpr int LastPrintMs = 10000;
 
@@ -103,11 +105,11 @@ std::unique_ptr<Engine> Engine::create(const EngineOptions& options, QString* er
     {
         return fail(u"The folder for sign-in data could not be created: %1"_s.arg(root));
     }
-    return std::make_unique<QtWebEngineEngine>(root, QString::fromUtf8(script.readAll()));
+    return std::make_unique<QtWebEngineEngine>(root, QString::fromUtf8(script.readAll()), options.goesOn);
 }
 
-QtWebEngineEngine::QtWebEngineEngine(const QString& profileRoot, const QString& guestScript)
-    : m_root(profileRoot), m_guestScript(guestScript)
+QtWebEngineEngine::QtWebEngineEngine(const QString& profileRoot, const QString& guestScript, bool goesOn)
+    : m_root(profileRoot), m_guestScript(guestScript), m_goesOn(goesOn)
 {
     m_disk.setMaxThreadCount(1);
     emptyTrash(); // Left behind when the app was closed during a removal.
@@ -175,7 +177,9 @@ std::shared_ptr<ProfileHost> QtWebEngineEngine::hostFor(const QString& id)
 
     const QString folder = m_root + u'/' + folderName(id);
     makePrivateFolder(folder);
-    slot.host = ProfileHost::open(folderName(id), folder, m_guestScript, !m_seen.contains(id));
+    // Not everything could be deleted, and now somebody may sign in here anew.
+    QFile::remove(folder + u'/' + DeleteMark);
+    slot.host = ProfileHost::open(folderName(id), folder, m_guestScript, !m_goesOn && !m_seen.contains(id));
     if (!slot.host) { m_slots.erase(id); return nullptr; }
     m_seen.insert(id);
     m_removed.remove(id);
@@ -248,6 +252,19 @@ void QtWebEngineEngine::deleteProfileData(const QString& serviceId, std::functio
     }
     if (it->second.host) { it->second.host->cancelDownloads(); }
     releaseProfile(profile);
+}
+
+void QtWebEngineEngine::writeSignIns(std::function<void()> done)
+{
+    bool isWriting = false;
+    for (const auto& [id, slot] : m_slots)
+    {
+        if (!slot.host) { continue; }
+        slot.host->writeCookies();
+        isWriting = true;
+    }
+    if (isWriting) { QTimer::singleShot(WriteMs, this, std::move(done)); }
+    else { done(); }
 }
 
 void QtWebEngineEngine::removeFolder(const QString& id)

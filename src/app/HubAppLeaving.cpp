@@ -287,7 +287,7 @@ void HubApp::clearNow(const QString& id)
         self->m_clearing.remove(profile);
         self->m_manager->unlock(ids);
         if (ok) { self->showStatus(u"Signed out of %1 and cleared its data."_s.arg(shown(name))); }
-        else { self->showStatus(words::dataLeft(name), Tone::Error); }
+        else { self->showStatus(words::notCleared(name), Tone::Error); }
     });
 }
 

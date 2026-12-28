@@ -7,6 +7,8 @@
 #include "engine/common/SessionCookies.h"
 #include "engine/common/SignInWatch.h"
 
+#include "RandomSignIns.h"
+
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -18,6 +20,7 @@
 #include <map>
 #include <memory>
 #include <set>
+#include <vector>
 
 using namespace Qt::StringLiterals;
 using namespace hub;
@@ -87,6 +90,7 @@ struct Edge
     };
 
     qint64 now = 0;
+    qint64 slept = 0;                                       ///< How much of it in standby.
     std::multimap<qint64, std::function<void()>> later;
     std::map<QString, Store> stores;
     QStringList log;                                        ///< What happened, without the looks.
@@ -112,7 +116,7 @@ struct Edge
 
     ProfileKeeper::World world(const QString& marks)
     {
-        return { .now = [this] { return now; },
+        return { .now = [this] { return now - slept; },
                  .after = [this](int ms, std::function<void()> then) { later.emplace(now + ms, std::move(then)); },
                  .look = [this](const QString& profile) { return look(profile); },
                  .cipher = { scramble, scramble },
@@ -170,6 +174,7 @@ struct Edge
     {
         for (auto& [name, store] : stores) { if (store.heldUntil > now) { store.heldUntil += ms; } }
         now += ms;
+        slept += ms;
     }
 
     /** Lets time pass, one event after the other. */
@@ -310,7 +315,7 @@ struct Fixture
                                  .create = [this, name](const ProfileKeeper::Created& created) { edge.create(name, created); },
                                  .opened = [this, number](long result, KeptPage* page)
                                  {
-                                     edge.log.append(result < 0 ? u"failed"_s : u"opened %1"_s.arg(static_cast<FakePage*>(page)->number));
+                                     edge.log.append(result == ProfileKeeper::InUse ? u"in use"_s : result < 0 ? u"failed"_s : u"opened %1"_s.arg(static_cast<FakePage*>(page)->number));
                                      if (page) { pages[*number] = static_cast<FakePage*>(page); }
                                  } });
         return *number;
@@ -373,6 +378,8 @@ private slots:
     void aProfileFromBeforeIsMarkedWithoutARetry();
     void aStoreThatWasNotOpenedIsOpenedAgain();
     void givesUpAfterThreeMoreTries();
+    void nobodyGetsAProfileThatSomebodyElseHas();
+    void aLateAnswerStillCounts();
     void aMissingMarkCostsTimeOnlyOnce();
     void anEdgeThatTakesNoMarksCostsTimeOnlyOnce();
     void aMarkThatWasNotKeptIsNotExpected();
@@ -383,6 +390,8 @@ private slots:
     void aCrashedPageWaitsForItsSuccessorButNotForEver();
     void windowsOfAnAppGoAtOnce();
     void aLostBrowserLeavesNothingBehind();
+    void sessionsOutlastALostBrowser_data();
+    void sessionsOutlastALostBrowser();
 
     void sessionCookiesOutlastTheSleep();
     void sessionCookiesComeBackExactlyOrNotAtAll();
@@ -405,6 +414,10 @@ private slots:
     void readsNonsense();
     void theVaultHoldsNothingReadable();
     void secretsAreOverwritten();
+
+    void holdsWhateverHappens();
+    void holdsInTheseCasesToo_data();
+    void holdsInTheseCasesToo();
 };
 
 // ------------------------------------------------------------------------------------------------------------------ the gate
@@ -729,6 +742,57 @@ void TestSignIn::givesUpAfterThreeMoreTries()
     QCOMPARE(test.edge.badLooks, 0);
 }
 
+void TestSignIn::nobodyGetsAProfileThatSomebodyElseHas()
+{
+    Fixture test;
+    const quint64 id = test.awake();
+    test.keeper->close(id, End::Closed);
+    test.edge.run(5000);
+    test.edge.log.clear();
+    // A backup, say. Whoever got a page now would sign in to it for nothing.
+    test.edge.stores[Fixture::Name].heldUntil = test.edge.now + 60'000;
+    test.open();
+    test.open();
+    test.edge.run(ProfileKeeper::RetryUntilMs + 5'000);
+    QCOMPARE(test.edge.log.mid(test.edge.log.size() - 3).sliced(1), (QStringList { u"in use"_s, u"in use"_s }));
+    QCOMPARE(test.edge.log.count(u"in use"_s), 2);
+    QVERIFY(test.edge.stores[Fixture::Name].pages.empty());
+
+    // Nothing is lost, and it still knows how to tell.
+    test.edge.run(60'000);
+    test.edge.log.clear();
+    test.edge.isAlwaysShut = true;
+    test.open();
+    test.edge.run(300);
+    test.edge.isAlwaysShut = false;
+    test.edge.run(5000);
+    QCOMPARE(test.edge.log.size(), 4);
+    QVERIFY(test.edge.log.constLast().startsWith(u"opened"_s));
+    QVERIFY(test.isSignedIn());
+}
+
+void TestSignIn::aLateAnswerStillCounts()
+{
+    Fixture test;
+    const quint64 id = test.awake();
+    test.edge.stores[Fixture::Name].session = { cookie(u"host"_s) };
+    test.keeper->close(id, End::Closed);
+    test.edge.run(5000);
+    test.edge.log.clear();
+    // The question is given up, but nobody has the page yet: it still gets its session cookies back.
+    test.edge.answerMs = ProfileKeeper::KnockMs + 500;
+    test.edge.isAlwaysShut = true;
+    test.open();
+    test.edge.run(ProfileKeeper::KnockMs + 400);
+    QCOMPARE(test.edge.log, QStringList { u"create 2"_s });
+    test.edge.answerMs = 5;
+    test.edge.isAlwaysShut = false;
+    test.edge.run(10'000);
+    QCOMPARE(test.edge.log, (QStringList { u"create 2"_s, u"close 2"_s, u"create 3"_s, u"opened 3"_s }));
+    QVERIFY(test.isSignedIn());
+    QCOMPARE(test.session(), QStringList { u"host"_s });
+}
+
 void TestSignIn::aMissingMarkCostsTimeOnlyOnce()
 {
     Fixture test;
@@ -895,6 +959,33 @@ void TestSignIn::aLostBrowserLeavesNothingBehind()
     test.keeper->lost(&Fixture::First);
     test.edge.run(10);
     QCOMPARE(test.edge.log.mid(test.edge.log.size() - 2), (QStringList { u"close 3"_s, u"failed"_s }));
+}
+
+void TestSignIn::sessionsOutlastALostBrowser_data()
+{
+    QTest::addColumn<std::function<void(ProfileKeeper&)>>("act");
+    QTest::addColumn<int>("ms");
+    QTest::newRow("a sign-in") << std::function([](ProfileKeeper& keeper) { keeper.signInLeft(Fixture::Name); }) << ProfileKeeper::SignedInMs;
+    QTest::newRow("before standby") << std::function([](ProfileKeeper& keeper) { keeper.writeAll([] {}); }) << 0;
+    QTest::newRow("in between") << std::function([](ProfileKeeper&) {}) << ProfileKeeper::CopyMs;
+}
+
+void TestSignIn::sessionsOutlastALostBrowser()
+{
+    QFETCH(std::function<void(ProfileKeeper&)>, act);
+    QFETCH(int, ms);
+    Fixture test;
+    const quint64 id = test.awake();
+    test.edge.stores[Fixture::Name].session = { cookie(u"host"_s) };
+    act(*test.keeper);
+    test.edge.run(ms + 100);
+    test.keeper->lost(&Fixture::First);
+    test.keeper->close(id, End::Lost);
+    test.edge.run(5000);
+    QCOMPARE(test.session(), QStringList());
+    test.open(Fixture::Name, &Fixture::Second);
+    test.edge.run(5000);
+    QCOMPARE(test.session(), QStringList { u"host"_s });
 }
 
 // --------------------------------------------------------------------------------------------------------- session cookies
@@ -1248,6 +1339,102 @@ void TestSignIn::secretsAreOverwritten()
     char text[] = "secret";
     wipe(text, 3);
     QCOMPARE(QByteArray(text, 6), QByteArray("\0\0\0ret", 6));
+}
+
+// ---------------------------------------------------------------------------------------------------------- random sequences
+
+/** COMMSHUB_SEQUENCES plays more of them, from COMMSHUB_SEED on. COMMSHUB_SAY names each one first, for one that ends the program. */
+void TestSignIn::holdsWhateverHappens()
+{
+    QTemporaryDir folder;
+    const QString marks = folder.filePath(u"marks"_s);
+    const int given = qEnvironmentVariableIntValue("COMMSHUB_SEQUENCES");
+    const int count = given > 0 ? given : 2000;
+    const quint32 first = static_cast<quint32>(std::max(qEnvironmentVariableIntValue("COMMSHUB_SEED"), 1));
+    const bool says = qEnvironmentVariableIsSet("COMMSHUB_SAY");
+    play::Play::Tally sum;
+    for (quint32 seed = first; seed - first < static_cast<quint32>(count); ++seed)
+    {
+        if (says) { qInfo("seed %u", seed); }
+        const std::vector<play::Step> steps = play::sequence(seed);
+        const auto fault = play::run(steps, marks, &sum);
+        if (!fault) { continue; }
+        const std::vector<play::Step> fewer = play::cutDown(steps, fault->rule, marks);
+        QFAIL(qPrintable(u"Seed %1: %2, %3\nThe shortest that does it:\n%4"_s
+                             .arg(seed).arg(fault->rule, play::run(fewer, marks)->details, play::describe(fewer))));
+    }
+    // Or it would prove nothing.
+    if (given > 0) { return; }
+    QCOMPARE_GT(sum.served, 3 * count);
+    QCOMPARE_GT(sum.restored, count / 10);
+    QCOMPARE_GT(sum.missed, count / 10);
+    QCOMPARE_LT(sum.helpless, sum.served / 20);
+}
+
+/** What random sequences have found, cut down. */
+void TestSignIn::holdsInTheseCasesToo_data()
+{
+    using enum play::Does;
+    QTest::addColumn<std::vector<play::Step>>("steps");
+    const auto add = [](const char* name, std::vector<play::Step> steps) { QTest::newRow(name) << std::move(steps); };
+
+    add("Edge never takes the session cookies back",
+        { { Open, 0, 0, 100 }, { SignIn, 0, 0, 0 }, { Leave, 0, 0, 10 }, { Open, 0, 0, 0 }, { AnswersTake, 0, -1, 5'000 } });
+
+    add("forgotten, and somebody else comes as it goes",
+        { { Open, 0, 0, 100 }, { SignIn, 0, 0, 0 }, { Forget, 0, 0, 0 }, { Open, 1, 0, 0 }, { Leave, 0, 0, 0 } });
+    add("forgotten, and a page outlives it",
+        { { OpenElsewhere, 1, 0, 0 }, { Open, 0, 0, 100 }, { SignIn, 1, 0, 0 }, { Forget, 0, 0, 0 } });
+    add("standby while it is read", { { Open, 1, 0, 100 }, { SignIn, 1, 0, 0 }, { Leave, 1, 0, 0 }, { Standby, 0, 15'000, 0 } });
+    add("standby while Edge opens the file",
+        { { Open, 0, 0, 100 }, { Leave, 0, 0, 100 }, { ScannerIsFirst, 0, 4'000, 277 }, { Open, 1, 0, 390 }, { Standby, 0, 3'600'000, 0 } });
+    add("standby while a page is made", { { Open, 0, 0, 0 }, { Standby, 1, 15'000, 0 }, { Leave, 0, 0, 0 }, { OpenElsewhere, 0, 0, 0 } });
+    add("a page after more than ten seconds",
+        { { PagesTake, 1, 12'000, 0 }, { Open, 1, 0, 847 }, { Leave, 1, 0, 9'559 }, { Open, 2, 0, 1'819 }, { Leave, 2, 0, 10 }, { Open, 0, 0, 0 } });
+    add("erased at once", { { FileIsOpened, 0, 150, 0 }, { Open, 0, 0, 100 }, { Erase, 0, 30, 0 } });
+    add("left at once",
+        { { AnswersAre, 2, 0, 0 }, { FileIsOpened, 0, 400, 0 }, { Open, 0, 0, 100 }, { Leave, 0, 0, 0 }, { Open, 0, 0, 0 } });
+    add("our cookie is missing, says a slow Edge",
+        { { Open, 1, 0, 100 }, { SignIn, 1, 0, 0 }, { Leave, 1, 0, 1'000 }, { ScannerIsFirst, 0, 1'500, 0 }, { AnswersTake, 1, 10'100, 0 }, { Open, 1, 0, 12'000 } });
+    add("the file is taken again and again",
+        { { Open, 0, 0, 100 }, { Leave, 0, 0, 0 }, { ScannerReads, 0, 9'000, 0 }, { FileIsFree, 0, 9'000, 0 }, { ScannerIsFirst, 0, 9'900, 1'000 },
+          { Open, 0, 0, 10'000 }, { ScannerIsFirst, 0, 45'000, 0 } });
+
+    add("forgotten, and the next one was on its way",
+        { { Open, 1, 0, 0 }, { PagesTake, 1, 10'010, 100 }, { ComingPagesHold, 1, 0, 0 }, { SignIn, 1, 0, 0 }, { Forget, 0, 0, 0 },
+          { Open, 0, 0, 0 }, { Leave, 0, 0, 0 }, { Crash, 1, 0, 0 }, { Open, 0, 0, 0 } });
+    add("the browser ends while it is erased",
+        { { Open, 1, 0, 0 }, { FileIsFree, 1, 1'900, 100 }, { LeaveSignIn, 1, 0, 364 }, { Erase, 0, 3'000, 3'596 }, { ChangeSession, 0, 2, 1'162 },
+          { BrowserEnds, 0, 20, 0 } });
+    add("a page is made in the place of a late one",
+        { { Open, 1, 0, 100 }, { PagesTake, 1, -1, 0 }, { Open, 0, 0, 0 }, { Erase, 0, 3'000, 0 }, { Open, 0, 0, 4'160 },
+          { PagesTake, 0, 170, 16'357 }, { Open, 2, 0, 0 }, { Leave, 0, 0, 0 } });
+    add("a forgotten page never comes",
+        { { PagesTake, 0, -1, 0 }, { Open, 0, 0, 0 }, { Open, 1, 0, 0 }, { PagesTake, 0, 170, 0 }, { Forget, 0, 0, 0 }, { Leave, 0, 0, 0 },
+          { Open, 0, 0, 18'736 }, { Leave, 1, 0, 0 }, { Open, 1, 0, 0 }, { Leave, 0, 0, 0 } });
+    add("erased, and Edge does not tell of our cookie",
+        { { ScannerIsFirst, 0, 200, 0 }, { Open, 0, 0, 100 }, { Leave, 0, 0, 0 }, { PagesTake, 1, 12'000, 0 }, { Open, 0, 0, 5'000 },
+          { Erase, 0, 3'000, 0 }, { AnswersAre, 2, 0, 10'000 }, { FileIsFree, 1, 4'150, 0 } });
+    add("a late page keeps a profile without the file",
+        { { Open, 0, 0, 100 }, { Leave, 0, 0, 0 }, { FileIsOpened, 1, -1, 10 }, { Open, 0, 0, 0 }, { PagesTake, 1, 25'000, 0 },
+          { ScannerReads, 0, 15'000, 10'000 }, { Crash, 0, 0, 0 }, { Open, 0, 0, 0 } });
+    add("signed in, and another browser has a page as well",
+        { { Open, 0, 0, 68 }, { AnswersTake, 1, 10'100, 0 }, { OpenElsewhere, 1, 0, 10 }, { SignIn, 0, 0, 16'233 }, { Open, 2, 0, 0 },
+          { LeaveSignIn, 0, 0, 0 }, { Leave, 0, 0, 10'000 }, { BrowserEnds, 0, 300, 0 } });
+    add("the old browser's page is read while the new one's gets the session",
+        { { OpenElsewhere, 1, 0, 0 }, { AnswersAre, 1, 0, 100 }, { AnswersAre, 0, 0, 0 }, { FileIsOpened, 1, 400, 0 }, { SignIn, 1, 0, 0 },
+          { LeaveSignIn, 1, 0, 5'000 }, { Open, 0, 0, 86 }, { ChangeSession, 0, 1, 9'984 }, { Leave, 1, 0, 0 } });
+    add("a page that a slow Edge makes for the old browser",
+        { { FileIsBarred, 1, 0, 0 }, { Open, 0, 0, 100 }, { SignIn, 0, 0, 0 }, { MoveToNewEdge, 0, 0, 1'000 }, { Open, 0, 0, 0 },
+          { AnswersTake, 1, 9'900, 100 }, { MoveToNewEdge, 0, 0, 0 }, { Open, 0, 0, 53'493 } });
+}
+
+void TestSignIn::holdsInTheseCasesToo()
+{
+    QFETCH(std::vector<play::Step>, steps);
+    QTemporaryDir folder;
+    const auto fault = play::run(steps, folder.filePath(u"marks"_s));
+    QVERIFY2(!fault, fault ? qPrintable(fault->rule + u", "_s + fault->details) : "");
 }
 
 QTEST_GUILESS_MAIN(TestSignIn)

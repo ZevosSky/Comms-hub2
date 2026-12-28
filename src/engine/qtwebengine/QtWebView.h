@@ -7,6 +7,7 @@
 #include "core/RateLimiter.h"
 #include "engine/WebView.h"
 #include "engine/common/PageGround.h"
+#include "engine/common/SignInWatch.h"
 #include "engine/qtwebengine/GuestQuery.h"
 
 #include <QElapsedTimer>
@@ -93,6 +94,7 @@ private:
     std::unique_ptr<LivePage> m_live;
     std::unique_ptr<QObject> m_async; ///< Context and parent of everything that calls back later. The first to go.
     PageGround* m_ground;             ///< A child of m_async.
+    SignInWatch m_signInWatch;
     std::shared_ptr<GuestQuery::Backlog> m_backlog = std::make_shared<GuestQuery::Backlog>();
     RateLimiter m_signIns { 3, 60000 };
     RateLimiter m_screenShares { 5, 60000 };

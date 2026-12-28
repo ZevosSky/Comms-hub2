@@ -8,21 +8,25 @@
  *
  * A PAGE OPENS
  *  - at once beside another page of its profile. It shares what that one has.
- *  - THE GATE. Else only when nobody has the cookie file open. To find out, this opens the file itself for a moment, and
- *    Edge would be the one refused if it came just then. So it never looks between asking for a page and its end, and there
- *    is only one page on its way for each profile. The others wait for it.
+ *  - THE GATE. Else only when nobody has the cookie file open, nor what the pages store themselves. To find out, this opens
+ *    the files itself for a moment, and Edge would be the one refused if it came just then. So it never looks between asking
+ *    for a page and its end, and there is only one page on its way for each profile. The others wait for it.
  *  - THE KNOCK. The first page is asked for a cookie of ours before it goes anywhere. If that was there and is not, the
  *    file was not opened after all (a virus scanner, a file of another name in a future Edge): close, wait, once more.
- *    Nothing else counts, not even other cookies that last.
+ *    Nothing else counts, not even other cookies that last. If somebody still has the file after all that, nobody gets the
+ *    page: one would sign in to it for nothing, while the old sign-in is safe on the disk.
  *  - Then it gets the session cookies back that were kept, and only then its owner gets it.
  *
  * A PAGE CLOSES
  *  - at once while its profile has another one.
  *  - NEW BEFORE OLD. Not before the next one is there, if somebody is waiting for that. So the profile lives on, with
- *    everything in it. The old page is closed before the new one is handed out: the two never load a site together. A page
- *    whose process has crashed waits a minute for its successor. It costs nothing.
+ *    everything in it. The old page is told to close before the new one is handed out: the two never load a site together. A
+ *    page whose process has crashed waits a minute for its successor. It costs nothing.
  *  - else after its session cookies have been read. That may take ReadMs, longer than one might expect: the page has left
  *    the screen, so nobody waits, and the answer comes from the browser and not from the page, also from one that hangs.
+ *
+ * THE BROWSER ENDS by itself, and every page with it. Nobody can ask it any more, so a copy of the session cookies is taken
+ * now and then while a page is open.
  *
  * No Windows in here: clock, file and pages come from outside, so that the tests can play Edge.
  */
@@ -81,7 +85,7 @@ class ProfileKeeper
 public:
     struct World
     {
-        std::function<qint64()> now;                        ///< Monotonic milliseconds.
+        std::function<qint64()> now;                        ///< Milliseconds, without those that the computer has slept.
         std::function<void(int ms, std::function<void()> then)> after; ///< Never from inside the call, not even with 0.
         std::function<CookieFile(const QString& profile)> look; ///< Opens it for a moment. See THE GATE.
         SessionVault::Cipher cipher;
@@ -91,6 +95,9 @@ public:
     enum class Purpose { Page, Erasing };                   ///< Erasing: to delete what is in the profile. Nothing opens beside it.
     enum class End { Closed, Crashed, Lost };               ///< Lost: with the whole browser process.
     using Created = std::function<void(long result, std::shared_ptr<KeptPage> page)>; ///< `result` as Windows does it: negative is an error.
+
+    /** Somebody else has the file of the sign-ins. Windows calls it ERROR_SHARING_VIOLATION. */
+    static constexpr long InUse = -2'147'024'864;
 
     struct Wish
     {
@@ -102,14 +109,16 @@ public:
     };
 
     static constexpr qint64 GateMs = 10'000;                ///< Somebody else may keep the file for hours. The knock then decides.
-    static constexpr int KnockMs = 3'000;
+    static constexpr int KnockMs = 10'000;                  ///< Edge has read the whole file before it answers. A slow computer took three seconds.
     static constexpr int MaxTries = 3;                      ///< After the first.
-    static constexpr qint64 RetryUntilMs = 20'000;          ///< At the gate, in all. An app that never opens is worse.
+    static constexpr int MaxRenewals = 5;                   ///< Of a page that has a session nobody may go on with.
+    static constexpr qint64 RetryUntilMs = 20'000;          ///< At the gate and for the knock, in all. No new try after that.
     static constexpr int GiveUpMs = 10'000;                 ///< For a page that Edge does not make, once whoever asked for it has gone.
     static constexpr int RestoreMs = 5'000;
     static constexpr int ReadMs = 10'000;
     static constexpr int CrashedMs = 65'000;                ///< An app opens its next page a minute after a crash at the latest.
     static constexpr int SignedInMs = 5'000;
+    static constexpr int CopyMs = 300'000;
     static constexpr int WriteMs = 900;
     static constexpr int WriteAgainMs = 60'000;             ///< A browser that was too slow is not waited for a second time.
 
@@ -128,9 +137,9 @@ public:
     void lost(const void* browser);                         ///< Its process has ended, and every page with it.
     void letCrashedGo();                                    ///< They no longer wait for a successor.
 
-    /** Edge takes up to half a minute to write new cookies. This has every open profile write now. `done` runs once. */
+    /** Edge takes up to half a minute to write new cookies. This has every open profile write now, and copies. `done` runs once. */
     void writeAll(std::function<void()> done);
-    void signInLeft(const QString& profile);                ///< A page has left a sign-in page: written once, a little later.
+    void signInLeft(const QString& profile);                ///< A page has left a sign-in page: written and copied once, a little later.
 
 private:
     enum class Stage { Gate, Creating, Knocking, Restoring };
@@ -143,42 +152,57 @@ private:
         const void* browser = nullptr;
         Purpose purpose = Purpose::Page;
         State state = State::InUse;
+        qint64 madeAt = 0;
         quint64 reading = 0;                                ///< The last one. An answer to an earlier one is too late.
         bool lost = false;
+        bool isForgotten = false;                           ///< Nobody may go on with what it has.
     };
     struct Named
     {
         quint64 id = 0;
         Wish wish;
     };
-    /**
-     * The one page that is on its way. It is for whoever is first in the queue when it is ready. Only pauses count as waiting:
-     * the clock goes on while the computer sleeps, and Edge does not let go of anything meanwhile.
-     */
+    /** The one page that is on its way. It is for whoever is first in the queue when it is ready. */
     struct Opening
     {
         Stage stage = Stage::Gate;
         quint64 step = 0;                                   ///< An answer to an earlier one is too late.
         const void* browser = nullptr;
-        qint64 waited = 0;
-        qint64 waitedHere = 0;                              ///< Since the last try.
+        qint64 waited = 0;                                  ///< Without the time that Edge took to make the pages.
+        qint64 waitedHere = 0;                              ///< At the gate since the last try.
+        CookieFile file = CookieFile::Unknown;              ///< When the gate was passed.
         int tries = 0;
         quint64 askedFor = 0;                               ///< The wish that Edge was asked for a page for, and when.
         qint64 askedAt = 0;
         std::shared_ptr<KeptPage> page;
+        qint64 madeAt = 0;
+        quint64 knock = 0;                                  ///< Until there is an answer to it. That one is never too late.
+        qint64 knockedAt = 0;
+        bool isShared = false;                              ///< It goes on with what the profile had in memory,
+        bool isForgotten = false;                           ///< and that was to be forgotten.
+        int renewals = 0;                                   ///< How many had such a session before this one.
+    };
+    /** Edge makes it, and nobody can take that back. */
+    struct Asked
+    {
+        const void* browser = nullptr;
+        qint64 at = 0;
+        bool isForgotten = false;                           ///< As in Opening.
     };
     struct Profile
     {
         std::deque<Named> wishes;
         std::optional<Opening> opening;
         std::vector<Page> pages;
+        std::map<quint64, Asked> asked;                     ///< The pages that have not come yet, by step.
         qint64 notBefore = 0;                               ///< Nobody looks at the file before this.
         quint64 signIn = 0;
-        bool keepsSession = true;
     };
 
     void later(int ms, std::function<void()> then) const;
     bool hasPage(const QString& name, const void* browser) const; ///< So that another one shares the profile with it.
+    /** Takes the first of these pages out of the list and closes it. */
+    static bool closeFirst(Profile& profile, const std::function<bool(const Page& page)>& which);
     Opening* current(const QString& name, quint64 step);
     quint64 nextStep(Opening& opening);
 
@@ -186,8 +210,10 @@ private:
     bool passesGate(const QString& name, Profile& profile, Opening& opening);
     void created(const QString& name, const void* browser, quint64 step, long result, const std::shared_ptr<KeptPage>& page);
     void fail(const QString& name, quint64 askedFor, long result);
+    void refuse(const QString& name);
     void knock(const QString& name);
-    void knocked(const QString& name, quint64 step, std::optional<bool> found);
+    void knocked(const QString& name, quint64 knock, std::optional<bool> found);
+    void beginAgain(const QString& name, int pauseMs);
     void mark(const QString& name);
     void restore(const QString& name);
     void restoreEach(const QString& name, quint64 step, const std::shared_ptr<const SessionCookies>& cookies);
@@ -198,6 +224,8 @@ private:
     void settleSoon(const QString& name);
     void haveRead(const QString& name, quint64 reading, bool ok, std::u16string_view answer);
     void write(const QString& name, std::function<void()> done);
+    void copy(const QString& name);
+    void copyAgain(const QString& name, quint64 id);
 
     const World m_world;
     std::shared_ptr<int> m_alive = std::make_shared<int>(0); ///< Whether answers still find this object.

@@ -94,6 +94,9 @@ bool answeredOnConsole(int argc, char** argv)
 }
 
 #ifndef Q_OS_WIN
+/** Set for the program that startAgain() starts, and taken away there at once: nobody else is to inherit it. */
+constexpr auto GoesOn = "COMMSHUB_GOES_ON";
+
 int signalSockets[2] = { -1, -1 };
 
 /** Only write() is allowed in a signal handler. The event loop reads the other end. */
@@ -146,6 +149,7 @@ struct Wishes
     bool hidden = false;
     bool selfTest = false;
     bool namesPlatform = false;                             ///< One of Qt's, for example -platform wayland.
+    bool goesOn = false;                                    ///< See startAgain(). Not from the command line.
 };
 
 Wishes readCommandLine(const QStringList& arguments)
@@ -213,6 +217,7 @@ int startAgain(const QByteArray& program, QList<QByteArray> arguments)
     std::vector<char*> pointers;
     for (QByteArray& argument : arguments) { pointers.push_back(argument.data()); }
     pointers.push_back(nullptr);
+    qputenv(GoesOn, "1");
     ::execv(program.constData(), pointers.data());
     ::execv("/proc/self/exe", pointers.data());             // The file is gone: an update is under way.
     std::fprintf(stderr, "Comms Hub: could not start again: %s\n", std::strerror(errno));
@@ -249,7 +254,7 @@ int runHub(QApplication& app, const Wishes& wishes, bool& again)
     }
 
     QString error;
-    std::unique_ptr<hub::Engine> engine = hub::Engine::create({ paths.profiles() }, &error);
+    std::unique_ptr<hub::Engine> engine = hub::Engine::create({ paths.profiles(), wishes.goesOn }, &error);
     if (!engine) { return failToStart(error); }
 
     hub::HubOptions options;
@@ -291,6 +296,8 @@ int run(int& argc, char** argv, bool platformIsNamed, bool& again)
 {
 #ifndef Q_OS_WIN
     const bool themeChosen = choosePlatformTheme();
+    const bool goesOn = qEnvironmentVariableIsSet(GoesOn);
+    qunsetenv(GoesOn);
 #endif
     QApplication app(argc, argv);
 #ifndef Q_OS_WIN
@@ -306,6 +313,9 @@ int run(int& argc, char** argv, bool platformIsNamed, bool& again)
 
     Wishes wishes = readCommandLine(QCoreApplication::arguments());
     wishes.namesPlatform = platformIsNamed;                 // Qt has taken it out.
+#ifndef Q_OS_WIN
+    wishes.goesOn = goesOn;
+#endif
     if (!wishes.problem.isEmpty())
     {
         std::fprintf(stderr, "Comms Hub: %s\n\n%s", qUtf8Printable(wishes.problem), HelpText);

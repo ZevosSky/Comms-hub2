@@ -73,6 +73,7 @@
 #include <QDBusConnection>
 #include <QDBusConnectionInterface>
 #include <QDBusMessage>
+#include <QDBusUnixFileDescriptor>
 #endif
 
 #include <algorithm>
@@ -479,6 +480,57 @@ private:
 #endif
 
 #ifdef COMMSHUB_DBUS
+/** The part of Linux that puts the computer to sleep. It waits until nobody has what Inhibit() has given out. */
+class SleepManager : public QObject
+{
+    Q_OBJECT
+    Q_CLASSINFO("D-Bus Interface", "org.freedesktop.login1.Manager")
+
+public:
+    SleepManager() : m_bus(QDBusConnection::connectToBus(QDBusConnection::SessionBus, u"login"_s))
+    {
+        m_bus.registerObject(u"/org/freedesktop/login1"_s, this, QDBusConnection::ExportAllSlots | QDBusConnection::ExportAllSignals);
+        registered = m_bus.registerService(u"org.freedesktop.login1"_s);
+    }
+    ~SleepManager() override
+    {
+        if (m_reads >= 0) { ::close(m_reads); }
+        m_bus.unregisterService(u"org.freedesktop.login1"_s);
+        m_bus.unregisterObject(u"/org/freedesktop/login1"_s);
+        m_bus = QDBusConnection(QString());
+        QDBusConnection::disconnectFromBus(u"login"_s);
+    }
+
+    bool isAskedToWait() const
+    {
+        char byte = 0;
+        return m_reads >= 0 && ::read(m_reads, &byte, 1) < 0;   // Nothing to read yet, but somebody still has the other end.
+    }
+
+    bool registered = false;
+    QStringList asked;
+
+public slots:
+    QDBusUnixFileDescriptor Inhibit(const QString& what, const QString&, const QString&, const QString& mode)
+    {
+        asked = { what, mode };
+        if (m_reads >= 0) { ::close(m_reads); }
+        int ends[2] = { -1, -1 };
+        if (::pipe2(ends, O_NONBLOCK | O_CLOEXEC) != 0) { return {}; }
+        m_reads = ends[0];
+        QDBusUnixFileDescriptor given;
+        given.giveFileDescriptor(ends[1]);
+        return given;
+    }
+
+signals:
+    void PrepareForSleep(bool sleeps);
+
+private:
+    QDBusConnection m_bus;
+    int m_reads = -1;
+};
+
 /** The part of a desktop that offers a tray. Runs in a process of its own. */
 class TrayHost : public QObject
 {
@@ -705,6 +757,7 @@ private slots:
     void survivesStaleSocket();
     void waitsForACopyThatIsEnding();
     void waitsUntilTheNetworkHasSettled();
+    void linuxWaitsForTheSignInsBeforeItSleeps();
     void saysOnceThatThePcGoesToSleep();
     void aLockFromElsewhereStopsNobody_data();
     void aLockFromElsewhereStopsNobody();
@@ -1454,6 +1507,29 @@ void TestAppHub::waitsUntilTheNetworkHasSettled()
     QTRY_COMPARE_WITH_TIMEOUT(worthwhile.size(), 1, 10000);
     QTest::qWait(100);
     QCOMPARE(worthwhile.size(), 1);
+}
+
+void TestAppHub::linuxWaitsForTheSignInsBeforeItSleeps()
+{
+#ifdef COMMSHUB_DBUS
+    if (!QDBusConnection::systemBus().isConnected()) { QSKIP("needs the dbus-daemon program"); }
+    SleepManager system;
+    QVERIFY(system.registered);
+    WakeWatcher watcher;
+    QSignalSpy sleeps(&watcher, &WakeWatcher::goingToSleep);
+    for (int night = 1; night <= 2; ++night)
+    {
+        QTRY_VERIFY(system.isAskedToWait());
+        QCOMPARE(system.asked, (QStringList { u"sleep"_s, u"delay"_s }));
+        emit system.PrepareForSleep(true);
+        QTRY_COMPARE(sleeps.size(), night);
+        QTest::qWait(50);
+        QVERIFY(system.isAskedToWait());
+        watcher.letSleep();
+        QTRY_VERIFY(!system.isAskedToWait());
+        emit system.PrepareForSleep(false);
+    }
+#endif
 }
 
 void TestAppHub::saysOnceThatThePcGoesToSleep()
@@ -2208,6 +2284,10 @@ void TestAppHub::whatWasKeptOfASessionGoesWithTheAddressAndTheApp()
     hub.app->setServiceEnabled(u"two"_s, false);
     QTRY_VERIFY(!hub.page(u"two"_s));
     QCOMPARE(hub.log.forgotten, QStringList());
+    draft.address = u"https://one.example.com/inbox"_s;     // The same site.
+    QCOMPARE(hub.app->saveService(draft), QString());
+    QTRY_COMPARE(hub.app->snapshot().find(u"one"_s)->service.url, QUrl(draft.address));
+    QCOMPARE(hub.log.forgotten, QStringList());
     draft.address = u"https://uno.example.com/"_s;
     QCOMPARE(hub.app->saveService(draft), QString());
     QTRY_COMPARE(hub.log.forgotten, QStringList { u"one"_s });
@@ -2544,6 +2624,8 @@ void TestAppHub::saysWhyAPageDidNotLoad_data()
                                  << u"The connection is not private. Check the computer's clock, or sign in to this network first."_s;
     QTest::newRow("redirects") << LoadFailure::Redirects << u"net::ERR_TOO_MANY_REDIRECTS"_s
                                << u"The site keeps sending the page in circles. Signing in again often helps."_s;
+    QTest::newRow("in use") << LoadFailure::InUse << u"Another program is using this app's sign-in data."_s
+                            << u"Another program is using this app's sign-in data."_s;
     QTest::newRow("in words") << LoadFailure::Other << u"The site refused the request."_s << u"The site refused the request."_s;
     QTest::newRow("a code") << LoadFailure::Other << u"net::ERR_INVALID_RESPONSE"_s << u"Comms Hub keeps trying."_s;
 }
@@ -4269,7 +4351,7 @@ void TestAppHub::clearsTheDataOfABuiltInApp()
     QVERIFY(press(u"Sign out and clear"_s));
     QTRY_VERIFY(hub.log.answerDeletion);
     std::exchange(hub.log.answerDeletion, {})(false);
-    QTRY_COMPARE(hub.message(), u"Some data of Gmail could not be deleted. Comms Hub tries again at its next start."_s);
+    QTRY_COMPARE(hub.message(), u"Some data of Gmail could not be deleted. Try again."_s);
     QTRY_VERIFY(hub.page(u"gmail"_s));
 
     // The app may end before the engine is done.
@@ -5024,8 +5106,9 @@ int main(int argc, char** argv)
     QProcess bus;
 #ifdef COMMSHUB_DBUS
     bus.start(u"dbus-daemon"_s, { u"--session"_s, u"--nofork"_s, u"--print-address"_s });
-    if (bus.waitForReadyRead(5000)) { qputenv("DBUS_SESSION_BUS_ADDRESS", bus.readLine().trimmed()); }
-    else { qputenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent"); }
+    const QByteArray address = bus.waitForReadyRead(5000) ? bus.readLine().trimmed() : "unix:path=/nonexistent"_ba;
+    qputenv("DBUS_SESSION_BUS_ADDRESS", address);
+    qputenv("DBUS_SYSTEM_BUS_ADDRESS", address);
 #endif
     int result = 0;
     {

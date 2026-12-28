@@ -119,7 +119,10 @@ HubApp::HubApp(HubOptions options, std::unique_ptr<Engine> engine)
         connect(m_notifier.get(), &Notifier::openRequested, this, &HubApp::reveal);
         connect(m_wake.get(), &WakeWatcher::retryWorthwhile, m_manager.get(), &ServiceManager::retryFailed);
         connect(m_wake.get(), &WakeWatcher::retryWorthwhile, this, &HubApp::checkForUpdatesAgain);
-        connect(m_wake.get(), &WakeWatcher::goingToSleep, this, [this]() { m_engine->writeSignIns([] {}); });
+        connect(m_wake.get(), &WakeWatcher::goingToSleep, this, [this]()
+        {
+            m_engine->writeSignIns([wake = QPointer<WakeWatcher>(m_wake.get())]() { if (wake) { wake->letSleep(); } });
+        });
     }
 
     connect(m_config.get(), &ConfigStore::changed, this, &HubApp::onConfigChanged);
@@ -954,6 +957,8 @@ QString HubApp::saveService(const ServiceDraft& draft)
     // A new address and hiding close the page, so they wait for the answer. The rest is saved at once.
     const Service wanted = next;
     const bool moves = existing && existing->url != wanted.url;
+    // Another page of the same site is no reason to sign in again.
+    const bool isOtherSite = moves && url::originOf(existing->url) != url::originOf(wanted.url);
     const bool closes = existing && existing->enabled && (moves || !wanted.enabled);
     if (closes)
     {
@@ -971,11 +976,11 @@ QString HubApp::saveService(const ServiceDraft& draft)
     });
     if (!service(next.id)) { return u"There is no room for another app. Remove one first."_s; }
     m_config->removeUnusedIcons();
-    const auto finish = [this, wanted, moves]()
+    const auto finish = [this, wanted, isOtherSite]()
     {
         if (!service(wanted.id)) { return; }
         if (!wanted.enabled) { forgetAlerts(wanted.id); }
-        if (moves) { m_engine->forgetSession(wanted.id); }
+        if (isOtherSite) { m_engine->forgetSession(wanted.id); }
         updateService(wanted.id, [&](Service& service)
         {
             service.url = wanted.url;

@@ -274,11 +274,12 @@ void View::onController(HRESULT result, ICoreWebView2Controller* controller)
 {
     if (FAILED(result) || !controller)
     {
-        const bool hopeless = result == HRESULT_FROM_WIN32(ERROR_DELETE_PENDING) ||
+        const bool isInUse = result == ProfileKeeper::InUse;
+        const bool hopeless = isInUse || result == HRESULT_FROM_WIN32(ERROR_DELETE_PENDING) ||
                               result == HRESULT_FROM_WIN32(ERROR_INVALID_STATE) || result == E_ABORT;
         if (m_retried || hopeless)
         {
-            creationFailed(describeError(FAILED(result) ? result : E_FAIL));
+            creationFailed(describeError(FAILED(result) ? result : E_FAIL), isInUse ? LoadFailure::InUse : LoadFailure::Other);
             return;
         }
         // The browser process may have gone since the environment was made. Microsoft's advice is a new one, once.
@@ -503,7 +504,7 @@ PageGround* View::makeGround()
     return new PageGround(std::move(page), this);
 }
 
-void View::creationFailed(const QString& message)
+void View::creationFailed(const QString& message, LoadFailure kind)
 {
     m_stage = Stage::Failed;
     m_creationTimer.stop();
@@ -517,7 +518,7 @@ void View::creationFailed(const QString& message)
 
     const QPointer<View> self(this);
     emit loadingChanged(false);
-    if (self) { emit loadFailed(LoadFailure::Other, message); }
+    if (self) { emit loadFailed(kind, message); }
 }
 
 // ---- Host window -------------------------------------------------------------------------------------------------------

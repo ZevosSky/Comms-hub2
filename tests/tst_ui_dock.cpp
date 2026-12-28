@@ -6,6 +6,8 @@
 #include "core/Geometry.h"
 #include "ui_driver.h"
 
+#include <algorithm>
+
 using namespace hub;
 using namespace driver;
 using namespace Qt::StringLiterals;
@@ -106,6 +108,7 @@ private slots:
         click(topLevel(Handle));
         QVERIFY(desk.dock->isExpanded());
         QVERIFY(!desk.stage.openedByCall);
+        QTRY_VERIFY(!topLevel(Handle)->isVisible());        // As long as this could become a double click, the strip does not listen.
         click(tile(topLevel(Strip), u"discord"_s));
         click(buttonNamed(topLevel(Strip), u"Move to the next corner"_s));
         QTest::qWait(50);
@@ -128,6 +131,70 @@ private slots:
         click(topLevel(Handle));
         QVERIFY(!desk.stage.isCalled() && !desk.stage.openedByCall);
         QCOMPARE(desk.stage.keysGiven.size(), 2);
+    }
+
+    /**
+     * The second click of a double click on the handle comes when the strip may stand there already, or may not yet be drawn. It
+     * must not reach another program behind, and must not open the app that is by chance under the mouse.
+     */
+    void aDoubleClickOnTheHandleOnlyOpens()
+    {
+        Dock desk;
+        desk.dock->setActive(true, false);
+        QWidget* const handle = topLevel(Handle);
+        const QPoint mouse = handle->mapToGlobal(handle->rect().center());
+        const auto hit = [&]                                // What the desktop does: whichever of our windows is the uppermost there.
+        {
+            const QList<QWidget*> windows = windowsOf(desk.stage.last());
+            const auto at = std::find_if(windows.crbegin(), windows.crend(), [&](const QWidget* one) { return one->geometry().contains(mouse); });
+            QVERIFY(at != windows.crend());
+            QTest::mouseClick((*at)->windowHandle(), Qt::LeftButton, {}, (*at)->mapFromGlobal(mouse));
+        };
+        click(handle);
+        QVERIFY(desk.dock->isExpanded());
+        QCOMPARE(desk.stage.last().first().window, handle); // Below all of the dock, until the click cannot become a double click.
+        QCOMPARE(desk.stage.last().size(), 4);
+        QCOMPARE(desk.stage.placeOf(desk.stage.last().first()).center().y(), mouse.y());
+        desk.app.calls.clear();
+        for (int more = 0; more < 3; ++more) { hit(); }
+        QCOMPARE(desk.app.calls, QStringList());
+        QVERIFY(desk.dock->isExpanded());
+
+        // Then the handle goes, and the strip listens.
+        QTRY_VERIFY(!handle->isVisible());
+        QCOMPARE(desk.stage.last().size(), 3);
+        const AppTile* const one = tile(topLevel(Strip), u"slack"_s);
+        QTest::mouseClick(topLevel(Strip)->windowHandle(), Qt::LeftButton, {}, one->mapTo(topLevel(Strip), one->rect().center()));
+        QCOMPARE(desk.app.calls, QStringList { u"select slack"_s });
+
+        // Folded again at once, there is nothing left of it.
+        desk.dock->collapse();
+        click(handle);
+        desk.dock->collapse();
+        QCOMPARE(windowsOf(desk.stage.last()), QList<QWidget*> { handle });
+        QVERIFY(handle->isVisible());
+        QTest::qWait(QApplication::doubleClickInterval() + 100);
+        QCOMPARE(windowsOf(desk.stage.last()), QList<QWidget*> { handle });
+
+        // Opened in another way it is there at once.
+        desk.dock->expand();
+        QCOMPARE(desk.stage.last().size(), 3);
+        QVERIFY(!topLevel(Strip)->findChild<DockStripView*>()->testAttribute(Qt::WA_TransparentForMouseEvents));
+    }
+
+    /** People double click on icons. A click on the open app puts the dock away, but not the second half of the click that opened it. */
+    void aDoubleClickOnAnAppOpensIt()
+    {
+        Dock desk;
+        desk.dock->setActive(true);
+        AppTile* const slack = tile(topLevel(Strip), u"slack"_s);
+        desk.app.calls.clear();
+        click(slack);
+        QTest::mouseDClick(slack, Qt::LeftButton);
+        QCOMPARE(desk.app.calls, QStringList { u"select slack"_s });
+        QVERIFY(desk.dock->isExpanded());
+        click(slack);
+        QVERIFY(!desk.dock->isExpanded());
     }
 
     /** Folded, a dot says that there is something new, and the text how much. */

@@ -468,7 +468,7 @@ private slots:
         shoot(handle, QStringLiteral("dock-handle"));
         click(handle);
         QVERIFY(dock->isExpanded());
-        QVERIFY(!handle->isVisible());
+        QTRY_VERIFY(!handle->isVisible());                  // Not at once: the click could be the first half of a double click.
 
         // Alt+F4 on any of them does nothing.
         QVERIFY(!strip->close());

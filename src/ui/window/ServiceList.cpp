@@ -350,6 +350,7 @@ AppTile::AppTile(ServiceList& list, const rail::Tile& tile)
     m_mark->jump(1);
     setFocusPolicy(Qt::NoFocus);
     setCursor(Qt::PointingHandCursor);
+    setOnce(true);                                          // In the dock a second click on the open app puts it away, and icons get double clicks.
     setTexts(tile.description, tile.description);
 }
 

@@ -2928,6 +2928,48 @@ private slots:
         QTRY_VERIFY(view->title().startsWith(u"visible"_s));
     }
 
+#ifdef Q_OS_LINUX
+    /** The engine looks for the last picture of a hidden page 60 times a second until somebody has taken it. */
+    void hiddenPageLeavesNothingTicking()
+    {
+        m_site->page(u"/draws"_s, "<title>draws</title><style>@keyframes r{to{transform:rotate(1turn)}}div{width:50px;height:50px;background:red;"
+                                  "animation:r 1s linear infinite}</style><div></div>");
+        const auto wakeUps = []
+        {
+            constexpr QByteArrayView Name = "\nvoluntary_ctxt_switches:";
+            qint64 sum = 0;
+            for (const QString& thread : QDir(u"/proc/self/task"_s).entryList(QDir::Dirs | QDir::NoDotAndDotDot))
+            {
+                QFile status(u"/proc/self/task/%1/status"_s.arg(thread));
+                if (!status.open(QIODevice::ReadOnly)) { continue; }
+                const QByteArray text = status.readAll();
+                if (!text.startsWith("Name:\tVizCompositorTh")) { continue; }
+                sum += text.mid(text.indexOf(Name) + Name.size(), 20).simplified().split(' ').first().toLongLong();
+            }
+            return sum;
+        };
+        const auto during = [&](int ms) { const qint64 before = wakeUps(); QTest::qWait(ms); return wakeUps() - before; };
+        for (int round = 0; round < 4; ++round)
+        {
+            const Shown view(makeView());
+            LOAD(view, m_site->url(u"/draws"_s));
+            if (round == 3)                                 // Another site is another process, with a canvas of its own.
+            {
+                QUrl other = m_site->url(u"/draws"_s);
+                other.setHost(other.host() == u"localhost"_s ? u"127.0.0.1"_s : u"localhost"_s);
+                LOAD(view, other);
+            }
+            QTest::qWait(700 + round * 37);
+            const qint64 seen = during(1000);
+            QVERIFY2(seen > 5, qPrintable(QString::number(seen))); // Or this looks at the wrong thread.
+            view->widget()->hide();
+            QTest::qWait(800);
+            const qint64 hidden = during(1000);
+            QVERIFY2(hidden < 15, qPrintable(QString::number(hidden)));
+        }
+    }
+#endif
+
     void fullScreenIsAnnouncedAndLeft()
     {
         m_site->page(u"/full"_s, "<title>0</title><body style='height:90vh'><script>onclick = () => document.documentElement.requestFullscreen();"

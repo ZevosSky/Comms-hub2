@@ -6,6 +6,7 @@
 
 #include "core/RateLimiter.h"
 #include "engine/WebView.h"
+#include "engine/qtwebengine/FrameGate.h"
 
 #include <QElapsedTimer>
 #include <QObject>
@@ -111,6 +112,7 @@ private:
     QElapsedTimer m_lastInput;
     bool m_forPageOnly = false; ///< A key on its way that the app has already had.
     QTimer m_copying; ///< Runs while the page may write to the clipboard.
+    FrameGate m_gate { *this };
 };
 
 class LivePage final : public QObject

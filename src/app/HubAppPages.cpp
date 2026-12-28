@@ -128,7 +128,12 @@ void HubApp::onViewCreated(const QString& id, WebView* view)
 
 void HubApp::onViewClosing(const QString& id, WebView* view)
 {
-    if (PageHost* page = host(); page && view->widget() && view->widget()->parentWidget()) { page->showPage(nullptr); }
+    if (PageHost* page = host(); page && view->widget() && view->widget()->parentWidget())
+    {
+        // One that gave way to another page a moment ago is still in the window as well, out of sight.
+        if (view == m_presented || id == m_config->config().settings.activeServiceId) { page->showPage(nullptr); }
+        else { view->widget()->setParent(nullptr); }
+    }
     // The page takes its count with it; alerts nobody has looked at stay.
     if (const auto known = m_attention.find(id); known != m_attention.end() && known->unreadInTitle > 0)
     {

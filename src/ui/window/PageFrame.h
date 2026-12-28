@@ -13,6 +13,7 @@
 #include "ui/controls/Text.h"
 
 #include <QPointer>
+#include <QTimer>
 
 #include <memory>
 
@@ -46,6 +47,7 @@ private:
     class Parting;
     void takePage(QWidget* page);
     void releasePage();
+    void letGo();
     void hidePage();
     void refresh();
     PagePlaceholder content() const;
@@ -54,6 +56,8 @@ private:
     QString m_emptyTitle;
     QPointer<QWidget> m_page;                               ///< Borrowed. Ours only while its parent is this widget.
     std::optional<PagePlaceholder> m_placeholder;
+    QList<QPointer<QWidget>> m_leaving;                     ///< Pages that were on show and are still children, out of sight.
+    QTimer m_letGo;
     std::unique_ptr<PageStateView> m_state;                 ///< Exists only while it is shown.
     std::unique_ptr<Parting> m_parting;                     ///< Its picture, while the page appears.
     PagePlaceholder m_shown;

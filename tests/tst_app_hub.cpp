@@ -783,6 +783,7 @@ private slots:
     void countsUnreadInTitles();
     void signingOutClearsTheUnreadNumber();
     void showsWhereThePageReallyIs();
+    void aPageThatGaveWayClosesUnseen();
     void downloadsKeepAnAppAwake();
     void saysWhyADownloadFailed_data();
     void saysWhyADownloadFailed();
@@ -3219,6 +3220,37 @@ void TestAppHub::showsWhereThePageReallyIs()
     QTRY_VERIFY(says("This page is on"_L1));
     page->reportCommit(OneHome);
     QTRY_VERIFY(!says("This page is on"_L1));
+}
+
+/** For a moment it is still in the window, below the page that is on show now. That one must not even blink. */
+void TestAppHub::aPageThatGaveWayClosesUnseen()
+{
+    struct Blinks : QObject
+    {
+        bool eventFilter(QObject*, QEvent* event) override { count += event->type() == QEvent::Hide; return false; }
+        int count = 0;
+    } blinks;
+    Fixture hub;
+    for (const QString& id : { u"one"_s, u"two"_s })
+    {
+        hub.app->selectService(id);
+        QTRY_VERIFY(hub.page(id));
+        hub.page(id)->reportCommit(hub.page(id)->url());
+        QTRY_VERIFY(hub.page(id)->widget()->isVisible());
+    }
+    QWidget* const shown = hub.page(u"two"_s)->widget();
+    shown->installEventFilter(&blinks);
+    QVERIFY(hub.app->mainWindow()->isAncestorOf(hub.page(u"one"_s)->widget()));
+    hub.app->sleepService(u"one"_s);
+    QTRY_VERIFY(!hub.page(u"one"_s));
+    Fixture::settle();
+    QVERIFY(shown->isVisible());
+    QCOMPARE(blinks.count, 0);
+
+    // The one on show does leave the window when it closes.
+    hub.app->setServiceEnabled(u"two"_s, false);
+    QTRY_VERIFY(!hub.page(u"two"_s));
+    QCOMPARE(blinks.count, 1);
 }
 
 void TestAppHub::downloadsKeepAnAppAwake()

@@ -152,7 +152,7 @@ private slots:
             dock->collapse();
             dock->setActive(false);
             settle();
-            QTest::qWait(300); // Everything that slides away has gone.
+            QTest::qWait(700); // Everything that slides away has gone, and the page with its last picture.
             settle();
         };
         round();
@@ -1172,15 +1172,17 @@ private slots:
 
         shell.window->showPage(nullptr);
         QVERIFY(guard);
-        QVERIFY(!page->parentWidget());
         QVERIFY(!page->isVisible());
+        QTRY_VERIFY_WITH_TIMEOUT(!page->parentWidget(), 1500); // The engine gets rid of its last picture first.
 
-        // The host dies with the page still in it.
+        // The host dies with the page still in it, and with another that has just left.
+        FakePage other;
+        shell.window->showPage(&other);
         shell.window->showPage(page.get());
         shell.app.hosts.clear();
         shell.window.reset();
         QVERIFY(guard);
-        QVERIFY(!page->parentWidget());
+        QVERIFY(!page->parentWidget() && !other.parentWidget());
 
         // Another window has taken the page: the first host must leave it there.
         Application app;
@@ -1192,6 +1194,26 @@ private slots:
         QCOMPARE(page->window(), second.get());
         first.reset();
         QCOMPARE(page->window(), second.get());
+
+        // On its way out it can come back, or go to another window at once, and stays there.
+        first.reset(MainWindow::create(app));
+        first->show();
+        second->show();
+        first->showPage(&other);
+        for (int i = 0; i < 3; ++i)
+        {
+            second->showPage(nullptr);
+            second->showPage(page.get());
+        }
+        second->showPage(nullptr);
+        first->showPage(page.get());
+        second->showPage(&other);
+        QTest::qWait(1000);
+        QCOMPARE(page->window(), first.get());
+        QCOMPARE(other.window(), second.get());
+        QVERIFY(page->isVisibleTo(first.get()) && other.isVisibleTo(second.get()));
+        second->showPage(page.get());
+        QVERIFY(other.isHidden());
 
         // The page dies first, as after a crash.
         page.reset();

@@ -72,7 +72,6 @@ used (`leftOut` in the trace) and takes no other excuse. They are in `Presses.cp
 - rows of the panel have just moved, the panel was just led to the settings, or the keyboard to a row,
 - the second click of a double click on a button that takes a row away,
 - a question that has just come takes no press,
-- the row or the tile has not been drawn again since the last press,
 - ten links in five seconds are enough,
 - starting at login is for the standard profile only.
 

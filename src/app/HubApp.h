@@ -261,6 +261,7 @@ private:
     void watchSilence(const QString& id);
     void scheduleRender();
     void render();
+    void renderDue();                        ///< What is still to be drawn, now: whoever presses means what is so, and not what was.
     void updateAttention();
     void updateMemorySampling();
     void dropLostDownloads();

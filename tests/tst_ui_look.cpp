@@ -752,6 +752,18 @@ private slots:
             QTest::qWait(300);
             QCOMPARE(shell.window->isSidebarOpen(), open);
         }
+        // Also when the text changes while the window is there, and nothing else is about to be drawn.
+        m_scale = 1.0;
+        use(Appearance::Dark);
+        Shell shell(true, { 1100, 700 });
+        for (const auto& [scale, open] : { std::pair(1.25, false), std::pair(1.0, true) })
+        {
+            m_scale = scale;
+            use(Appearance::Dark);
+            QCOMPARE(shell.window->isSidebarOpen(), open);
+            QTest::qWait(300);
+            QCOMPARE(shell.window->findChild<PanelView*>() != nullptr, open);
+        }
     }
 
     void reducedMotionArrivesAtOnce()

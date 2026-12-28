@@ -824,6 +824,7 @@ private slots:
     void saysOnceThatAnAwakeAppWentSilent();
     void saysNothingAboutAppsNobodyWaitsFor();
     void handlesShortcuts();
+    void aPressMeetsWhatIsTrueNow();
     void clearsTheSearchOfAHiddenPage();
     void refusesDockWithoutAWindowSystemForIt();
     void switchesToTheDockAndBack_data();
@@ -4213,6 +4214,52 @@ void TestAppHub::asksBeforeItRestartsForTheDock()
     QCOMPARE(savedWindowMode(hub.folder.path()), WindowMode::Dock); // On the disk before the program ends.
     QCOMPARE(hub.quits, 0);
     Fixture::settle();
+}
+
+/** The windows are drawn when the event loop comes round again. Two presses can arrive before that. */
+void TestAppHub::aPressMeetsWhatIsTrueNow()
+{
+    const auto click = [](const QWidget* button)
+    {
+        QVERIFY(button);
+        const QPoint inWindow = button->mapTo(button->window(), button->rect().center());
+        const QPoint onScreen = button->mapToGlobal(button->rect().center());
+        for (const bool down : { true, false })             // As the window system hands it over, and nothing else in between.
+        {
+            QMouseEvent event(down ? QEvent::MouseButtonPress : QEvent::MouseButtonRelease, inWindow, onScreen, Qt::LeftButton, down ? Qt::LeftButton : Qt::NoButton, {});
+            QCoreApplication::sendEvent(button->window()->windowHandle(), &event);
+        }
+    };
+    const auto named = [](const QWidget* window, const QString& name) -> const QWidget*
+    {
+        for (const auto* button : window->findChildren<const QAbstractButton*>()) { if (button->isVisible() && button->accessibleName().startsWith(name)) { return button; } }
+        return nullptr;
+    };
+    {
+        Fixture hub;
+        MainWindow* window = hub.app->mainWindow();
+        window->resize(1280, 700);                          // A narrow window does not ask the settings.
+        const auto collapsed = [&] { return hub.app->config().config().settings.sidebarCollapsed; };
+        QVERIFY(collapsed());
+        const QWidget* const gear = named(window, u"Settings"_s);
+        click(gear);
+        QVERIFY(!collapsed());
+        click(gear);
+        QVERIFY(collapsed());
+        hub.settle();
+        QVERIFY(collapsed() && !window->isSidebarOpen());
+    }
+    QPointer<FakeDockStage> stage;
+    Fixture hub([](HubConfig& config) { config.settings.windowMode = WindowMode::Dock; }, false, false, [&](HubOptions& options) { offerDock(options, stage); });
+    QVERIFY(stage);
+    const qsizetype open = stage->last().size();
+    const QWidget* strip = nullptr;
+    for (const DockStage::Piece& piece : stage->last()) { if (named(piece.window, u"two"_s)) { strip = piece.window; } }
+    QVERIFY(strip);
+    click(named(strip, u"two"_s));
+    click(named(strip, u"one"_s));                          // It was the open one until just now, and a press on that folds the dock.
+    QCOMPARE(hub.app->config().config().settings.activeServiceId, u"one"_s);
+    QCOMPARE(stage->last().size(), open);
 }
 
 void TestAppHub::theDockStepsAsideForAPageInFullScreen()

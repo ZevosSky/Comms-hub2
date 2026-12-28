@@ -237,11 +237,6 @@ QString Presses::excuseForClick(const QAbstractButton& button, const Facts& want
 {
     const PanelRow* row = rowAround(button);
     const qint64 now = m_clock.elapsed();
-    if (const auto* tile = qobject_cast<const AppTile*>(&button); tile && tile->tile().open)
-    {
-        // In the dock a press on the app that is marked as open folds it. The mark follows with the next drawing.
-        if (windowKind(button.window()) == "strip"_L1) { return u"not drawn again yet"_s; }
-    }
     if (row)
     {
         const auto before = [&](qint64 since) { return now - since < RowRestMs; };
@@ -256,12 +251,6 @@ QString Presses::excuseForClick(const QAbstractButton& button, const Facts& want
         }
         if (before(m_settingsLedAt)) { return u"the panel was just led to the settings"_s; }
         if (button.hasFocus() && before(m_focusLedAt)) { return u"the keyboard was just led here"_s; }
-        // The row still shows, and so asks for, what was so before the last change.
-        panel::Model model({});
-        model.update(m_hub()->snapshot());
-        const panel::Item* fresh = model.content().find(row->item().id);
-        const panel::Item& shown = row->item();
-        if (!fresh || fresh->on != shown.on || fresh->value != shown.value || fresh->action != shown.action || fresh->command.action != shown.command.action) { return u"not drawn again yet"_s; }
     }
     if (wanted.asked.value(u"links"_s) > m_links && m_linksAt.size() >= MostLinks && now - m_linksAt.at(m_linksAt.size() - MostLinks) < LinksWithinMs) { return u"ten links in five seconds are enough"_s; }
     if (wanted.settings.launchAtLogin != facts().settings.launchAtLogin) { return u"start at login is for the standard profile only"_s; }

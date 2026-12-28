@@ -237,6 +237,7 @@ private:
         if (m_panel) { m_panel->setScrollPosition(panelAt); }
         renderTitle();
         m_title->showMessage(m_messages->current());
+        syncPanel();                                        // In larger text the same window may be a narrow one.
         m_frame->place();                                   // Its grips lie above everything, also above what is new.
         if (!item.isEmpty() && m_panel) { m_panel->focusItem(item); }
         else if (railHadFocus) { m_rail->focusOpenApp(); }

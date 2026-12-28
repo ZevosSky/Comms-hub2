@@ -69,9 +69,10 @@ complaints.
 Some presses are left out by the program on purpose. The test knows each of these rules by its name, counts how often it was
 used (`leftOut` in the trace) and takes no other excuse. They are in `Presses.cpp`:
 
-- rows of the panel have just moved, the panel was just led to the settings, or the keyboard to a row,
+- rows of the panel have just moved, the panel was just led to the settings, or the keyboard to a row; in a panel that was made
+  anew only the rows that are somewhere else than before,
 - the second click of a double click on a button that takes a row away, or on whatever has come to the place of the first one,
-- a question that has just come takes no press,
+- a question that has just come takes no press; what counts is when the press was made, not when a busy program gets round to it,
 - ten links in five seconds are enough,
 - starting at login is for the standard profile only.
 

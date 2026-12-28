@@ -355,8 +355,8 @@ private:
         QTimer::singleShot(0, this, [this] { if (QWidget* page = keysWindow()) { giveKeys(*page, 0); } });
     }
 
-    /** KWin puts a window that is clicked in front of the others, also the page while a question above it waits for an answer.
-     *  Nobody would see then why nothing works any more. */
+    /** KWin and Wayfire put a window that is clicked in front of the others, also the page while a question above it waits for
+     *  an answer. Nobody would see then why nothing works any more. */
     void questionsFirst(const QWindow* pressed)
     {
         const auto isBehind = [this, pressed]

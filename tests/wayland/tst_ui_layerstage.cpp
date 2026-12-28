@@ -607,7 +607,7 @@ private slots:
 
     void aQuestionComesBackInFrontOfAPressedPage()
     {
-        // KWin has put the page in front of it by then.
+        // KWin and Wayfire have put the page in front of it by then.
         Dock dock(true);
         QVERIFY(dock.open());
         QVERIFY(dock.shell->pressed);

@@ -54,8 +54,8 @@ public:
     virtual void askRoom(QScreen& screen, std::function<void(QSize)> answer) = 0;
     /** The desktop took the window away, usually with its screen. It is shown again only after hide() or putUpAgain(). */
     std::function<void(QWindow*)> dismissed;
-    /** Where givesKeysAtOnce(): a press into any window, also into one that has a question above it. Qt tells nobody of that
-     *  one, but the desktop has put the window in front of its question. */
+    /** A press into any window, also into one that has a question above it. Qt tells nobody of that one, but the desktop may
+     *  have put the window in front of its question. */
     std::function<void(QWindow*)> pressed;
 };
 

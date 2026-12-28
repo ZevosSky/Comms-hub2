@@ -206,7 +206,6 @@ public:
     ShellImpl() : QWaylandClientExtension(KnownVersion)
     {
         QWaylandClientExtension::initialize();
-        if (givesKeysAtOnce()) { m_presses.emplace(*this); }
     }
     ~ShellImpl() override
     {
@@ -313,7 +312,7 @@ private:
 
     zwlr_layer_shell_v1* m_object = nullptr;
     QHash<QWindow*, Place> m_places;                        ///< Of every window that place() was called for.
-    std::optional<PressWatch> m_presses;
+    const PressWatch m_presses{ *this };
 };
 
 LayerSurface::LayerSurface(ShellImpl& shell, zwlr_layer_shell_v1* object, QWaylandWindow* window, const Place& place)

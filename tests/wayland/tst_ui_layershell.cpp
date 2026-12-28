@@ -223,7 +223,7 @@ private slots:
         QTRY_COMPARE(desktop->on(Role::Layer).value(0).keys, 2U);
     }
 
-    void withKWinAQuestionComesBackInFrontOfThePage()
+    void aQuestionComesBackInFrontOfThePage()
     {
         for (const bool likeKWin : { false, true })
         {
@@ -237,8 +237,7 @@ private slots:
             QVERIFY(QTest::qWaitFor([] { return desktop->on(Role::Layer).size() == 3 && desktop->on(Role::Layer).last().picture; }));
             const int age = desktop->on(Role::Layer).last().age;
             desktop->click({ 5, 5 });                       // The page. The sheet has all of the program's input.
-            if (likeKWin) { QTRY_VERIFY(desktop->on(Role::Layer).size() == 3 && desktop->on(Role::Layer).last().age > age); }
-            else { QTest::qWait(50); QCOMPARE(desktop->on(Role::Layer).last().age, age); } // The order stays as it is there.
+            QTRY_VERIFY(desktop->on(Role::Layer).size() == 3 && desktop->on(Role::Layer).last().age > age);
             QVERIFY(sheet.isVisible());
             sheet.close();
         }

@@ -3,19 +3,23 @@
  * @brief Events put straight into Qt's queue, as its own platform plug-in would. No grab of the system, no window manager and
  *        no other program take part, so what is found with this has to be seen once more with real events.
  *
- * On the "offscreen" platform Qt itself says where the pointer is, and which window it enters and leaves.
+ * On the "offscreen" platform Qt itself says where the pointer is, and which window it enters and leaves, but only when the
+ * pointer moves. A window system also says so when it is the window that has moved.
  */
 #include "input/Input.h"
 
+#include <QApplication>
 #include <QCursor>
 #include <QElapsedTimer>
-#include <QGuiApplication>
+#include <QMouseEvent>
 #include <QPointer>
 #include <QTest>
 #include <QTimer>
+#include <QWidget>
 #include <QWindow>
 
 #include <functional>
+#include <utility>
 
 using namespace Qt::StringLiterals;
 
@@ -52,7 +56,24 @@ QString textOf(int qtKey, Qt::KeyboardModifiers held)
 class Desk : public QObject
 {
 public:
-    Desk() { m_clock.start(); }
+    Desk()
+    {
+        m_clock.start();
+        if (QGuiApplication::platformName() == "offscreen"_L1) { qGuiApp->installEventFilter(this); }
+    }
+
+    bool eventFilter(QObject* watched, QEvent* event) override
+    {
+        if (!watched->isWindowType()) { return false; }
+        if (event->type() == QEvent::MouseMove && !m_agrees && static_cast<QMouseEvent*>(event)->source() == Qt::MouseEventSynthesizedByQt)
+        {
+            m_agrees = true;                                // The first one that Qt has made of a new place of the pointer.
+            m_ahead = int(static_cast<QMouseEvent*>(event)->timestamp()) - m_firstMove;
+        }
+        const bool hasMoved = event->type() == QEvent::Move || event->type() == QEvent::Resize;
+        if (hasMoved && !std::exchange(m_looksAgain, true)) { QMetaObject::invokeMethod(this, &Desk::lookAgain, Qt::QueuedConnection); }
+        return false;
+    }
 
     /** One movement of the hand. While a window is becoming the active one, the rest of the hand waits. */
     void take(std::function<void()> work)
@@ -61,9 +82,13 @@ public:
         while (!m_waits && !m_coming.isEmpty()) { m_coming.takeFirst()(); }
     }
 
+    int now() const { return int(m_clock.elapsed()) + 1; }
+    void setTime(int time) { m_time = time; }
+
     void move(QPoint to)
     {
         m_at = to;
+        if (m_firstMove == 0) { m_firstMove = now(); }
         QCursor::setPos(to);
         // While a button is down, the window that was pressed gets every move, as if it held the pointer.
         if (QWindow* window = m_pressed ? m_pressed.data() : windowAt()) { mouse(*window, Qt::NoButton, QEvent::MouseMove); }
@@ -120,6 +145,18 @@ public:
     }
 
 private:
+    void lookAgain()
+    {
+        m_looksAgain = false;
+        if (m_buttons != Qt::NoButton) { return; }
+        for (const QWidget* const widget : QApplication::topLevelWidgets())
+        {
+            if (!widget->underMouse() || !widget->windowHandle() || widget->geometry().contains(QCursor::pos())) { continue; }
+            QEvent leave(QEvent::Leave);
+            QCoreApplication::sendEvent(widget->windowHandle(), &leave);
+        }
+    }
+
     /** A dialog stands before the window it belongs to, which "offscreen" does not know. A menu stands before both. */
     QWindow* windowAt() const
     {
@@ -145,12 +182,17 @@ private:
 
     void mouse(QWindow& window, Qt::MouseButton button, QEvent::Type type)
     {
-        qt_handleMouseEvent(&window, window.mapFromGlobal(QPointF(m_at)), m_at, m_buttons, button, type, m_held, int(m_clock.elapsed()) + 1);
+        qt_handleMouseEvent(&window, window.mapFromGlobal(QPointF(m_at)), m_at, m_buttons, button, type, m_held, m_time + m_ahead);
     }
 
     QElapsedTimer m_clock;
+    int m_firstMove = 0;
+    bool m_agrees = false;
+    int m_ahead = 0;                                        ///< Of the clock by which Qt itself stamps a wheel, a key or a place of the pointer.
+    int m_time = 0;                                         ///< When the event that is being handled was made.
     QList<std::function<void()>> m_coming;
     bool m_waits = false;
+    bool m_looksAgain = false;
     QPoint m_at;
     Qt::MouseButtons m_buttons;
     Qt::KeyboardModifiers m_held;
@@ -170,9 +212,11 @@ public:
     void key(int qtKey, bool down, bool repeat) override { later([=](Desk& desk) { desk.key(qtKey, down, repeat); }); }
 
 private:
+    /** A window system notes when something was done, however late the program gets round to it. */
     template <typename Work> void later(Work work)
     {
-        QMetaObject::invokeMethod(m_desk, [desk = m_desk, work] { desk->take([desk, work] { work(*desk); }); }, Qt::QueuedConnection);
+        const int made = m_desk->now();
+        QMetaObject::invokeMethod(m_desk, [desk = m_desk, work, made] { desk->take([desk, work, made] { desk->setTime(made); work(*desk); }); }, Qt::QueuedConnection);
     }
 
     Desk* m_desk;                                           ///< Belongs to this. Made and deleted in the thread of the windows.

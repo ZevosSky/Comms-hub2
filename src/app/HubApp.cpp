@@ -15,6 +15,7 @@
 #include "app/Notifier.h"
 #include "app/PaceKeeper.h"
 #include "app/PermissionBroker.h"
+#include "app/ProfileVault.h"
 #include "app/Prompts.h"
 #include "app/TaskbarBadge.h"
 #include "app/Tray.h"
@@ -98,6 +99,7 @@ HubApp::HubApp(HubOptions options, std::unique_ptr<Engine> engine)
         // A pop-out can have a process of its own; it belongs to the app that opened it.
         for (const Popup& popup : m_popups) { if (popup.view) { request.services[popup.serviceId] += popup.view->processIds(); } }
         request.shared = m_engine->sharedProcessIds();
+        if (const qint64 helper = m_options.vault ? m_options.vault->helperProcess() : 0; helper != 0) { request.shared.append(helper); }
         return request;
     });
     m_manager = std::make_unique<ServiceManager>(
@@ -241,7 +243,7 @@ void HubApp::start()
 
     if (m_options.standardProfile) { QTimer::singleShot(m_options.firstUpdateCheckMs, m_updates.get(), &UpdateChecker::check); }
     // The open app's page exists before the window does, see applyWindowMode().
-    m_manager->syncAtStart(m_config->config());
+    startPages();
     applyWindowMode(m_startHidden);
     if (m_tray)
     {
@@ -256,6 +258,42 @@ void HubApp::start()
 
     if (!m_config->loadProblem().isEmpty()) { showStatus(m_config->loadProblem(), Tone::Error); }
     else if (m_config->importedFromElectron()) { welcomeFromElectron(); }
+}
+
+/** Those whose profile still has to be encrypted open once that is done, the one on screen first. */
+void HubApp::startPages()
+{
+    ProfileVault* const vault = m_options.vault;
+    m_manager->syncAtStart(m_config->config(), vault ? appsIn(vault->state().waiting) : QStringList());
+    if (!vault) { return; }
+    connect(vault, &ProfileVault::ready, this, [this](const QString& folder)
+    {
+        if (m_closing) { return; }
+        QStringList ids = appsIn({ folder });
+        ids.removeIf([this](const QString& id) { return m_clearing.contains(profileOf(id)); }); // Until the engine is done as well.
+        m_manager->unlock(ids);
+    });
+    QStringList first { profileFolderOf(m_config->config().settings.activeServiceId) };
+    for (const Service& service : m_config->config().services) { if (service.enabled && service.keepAlive) { first.append(profileFolderOf(service.id)); } }
+    vault->takeOver(first);
+}
+
+/** The apps whose profile is in one of these folders. */
+QStringList HubApp::appsIn(const QStringList& folders) const
+{
+    QStringList ids;
+    for (const Service& service : m_config->config().services) { if (folders.contains(profileFolderOf(service.id))) { ids.append(service.id); } }
+    return ids;
+}
+
+/** Wherever it is. `done` as in Engine::deleteProfileData(). */
+void HubApp::eraseProfile(const QString& id, std::function<void(bool)> done)
+{
+    if (!m_options.vault) { m_engine->deleteProfileData(id, std::move(done)); return; }
+    m_options.vault->forget(profileFolderOf(id), [self = QPointer<HubApp>(this), id, done = std::move(done)]
+    {
+        if (self) { self->m_engine->deleteProfileData(id, done); }
+    });
 }
 
 void HubApp::followLoginItem()
@@ -905,6 +943,7 @@ void HubApp::activate(const QString& id)
     const Service* wanted = service(id);
     if (!wanted || !wanted->enabled) { return; }
     m_config->update([&](HubConfig& config) { config.settings.activeServiceId = id; });
+    if (m_options.vault) { m_options.vault->takeNext(profileFolderOf(id)); }
     markSeen(id);
 }
 
@@ -1031,7 +1070,7 @@ void HubApp::removeNow(const QString& id, bool deleteData)
     m_engine->forgetSession(id);
     if (!deleteData) { return; }
     // The page is closing by now; the engine deletes only after it has gone.
-    m_engine->deleteProfileData(id, [self = QPointer<HubApp>(this), name](bool ok)
+    eraseProfile(id, [self = QPointer<HubApp>(this), name](bool ok)
     {
         if (self && !ok) { self->showStatus(words::dataLeft(name), Tone::Error); }
     });

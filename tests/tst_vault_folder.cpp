@@ -16,6 +16,7 @@
 #include <QtTest>
 
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <csignal>
 #include <cstdio>
@@ -121,7 +122,7 @@ private slots:
     void canBeCutOffAnywhere();
     void randomWork();
     void growsOverWhatWasThere();
-    void readsZerosWhenTheFirstBlockIsLost();
+    void isEmptyWhenTheFirstBlockIsLost();
     void keepsItsHandsOffWhatItCannotRead();
     void saysWhenThereIsNoRoom();
 
@@ -133,7 +134,9 @@ private slots:
     void keepsTimes();
     void letsNobodyElseIn();
     void letsUsInWithClosedMemory();
+    void keepsAWriteWithoutTheHelper();
     void goesOnWithWhatIsOpen();
+    void showsALostFileAsEmpty();
     void takesNoNoticeOfSignals();
     void waitsForTheOneBefore();
     void comesBackAfterAKill_data();
@@ -312,7 +315,7 @@ void tst_vault_folder::growsOverWhatWasThere()
 }
 
 /** T4 in small: after a power cut a file can have its length and nothing else. It opens, and can be used again. */
-void tst_vault_folder::readsZerosWhenTheFirstBlockIsLost()
+void tst_vault_folder::isEmptyWhenTheFirstBlockIsLost()
 {
     const MasterKeys keys = someKeys();
     const QString path = m_folder->filePath(u"f"_s);
@@ -325,12 +328,12 @@ void tst_vault_folder::readsZerosWhenTheFirstBlockIsLost()
     auto file = openStored(path, keys);
     QVERIFY(file);
     const uint8_t* found = nullptr;
-    QCOMPARE(file->read(0, StoredFile::MostBytes, m_space, found), 10000);
-    QVERIFY(std::all_of(found, found + 10000, [](uint8_t byte) { return byte == 0; }));
+    QCOMPARE(file->length(), 0);
+    QCOMPARE(file->read(0, StoredFile::MostBytes, m_space, found), 0);
     QCOMPARE(file->write(20, reinterpret_cast<const uint8_t*>("new"), 3, m_space), 0);
     file = openStored(path, keys);
-    QCOMPARE(file->read(0, StoredFile::MostBytes, m_space, found), 10000);
-    QCOMPARE(QByteArray(reinterpret_cast<const char*>(found), 10000), QByteArray(20, '\0') + "new" + QByteArray(9977, '\0'));
+    QCOMPARE(file->read(0, StoredFile::MostBytes, m_space, found), 23);
+    QCOMPARE(QByteArray(reinterpret_cast<const char*>(found), 23), QByteArray(20, '\0') + "new");
 }
 
 /** A key that is missing, and a version that comes after this one: an error, and not a byte of it changes. */
@@ -663,6 +666,28 @@ void tst_vault_folder::letsUsInWithClosedMemory()
     QCOMPARE(othersMayRead(shown.path() + u"/f"_s), 1);
 }
 
+/**
+ * T7: what a program writes is safe with the kernel at once, as with any other folder. If each piece had to wait for the helper, a kill
+ * would leave half of it far more often, and Chromium throws a database away for that: 9 of 60 kills instead of 1 of 50.
+ */
+void tst_vault_folder::keepsAWriteWithoutTheHelper()
+{
+    VaultMount shown;
+    if (!mount(shown)) { return; }
+    const int file = ::open(QFile::encodeName(shown.path() + u"/f"_s).constData(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    QVERIFY(file >= 0);
+    QCOMPARE(::write(file, "one ", 4), 4);
+    QCOMPARE(::kill(pid_t(shown.helper()), SIGSTOP), 0);
+    std::atomic<ssize_t> written = 0;
+    std::thread writer([&] { written = ::write(file, "two", 3); });
+    const bool isKept = QTest::qWaitFor([&] { return written != 0; }, 2000);
+    QCOMPARE(::kill(pid_t(shown.helper()), SIGCONT), 0);
+    writer.join();
+    ::close(file);
+    QVERIFY(isKept);
+    QCOMPARE(read(shown.path() + u"/f"_s), "one two");
+}
+
 /** T8: at the end the browser may still write, when nobody can open anything any more. */
 void tst_vault_folder::goesOnWithWhatIsOpen()
 {
@@ -672,7 +697,7 @@ void tst_vault_folder::goesOnWithWhatIsOpen()
     const int file = ::open(QFile::encodeName(path).constData(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
     QVERIFY(file >= 0);
     QCOMPARE(::write(file, "one ", 4), 4);
-    const int old = first.helper();
+    const pid_t old = pid_t(first.helper());
     first.end();
     QTRY_VERIFY(!QFileInfo::exists(path));
     for (int i = 0; i < 20; ++i)
@@ -695,18 +720,49 @@ void tst_vault_folder::goesOnWithWhatIsOpen()
     QVERIFY(first.waitForEnd(1000));
 }
 
+/** The kernel has to hear the same length, whether it has opened the file or not. */
+void tst_vault_folder::showsALostFileAsEmpty()
+{
+    {
+        VaultMount shown;
+        if (!mount(shown)) { return; }
+        for (const QString& name : { u"/seen"_s, u"/added to"_s }) { QVERIFY(write(shown.path() + name, QByteArray(10000, 'x'))); }
+    }
+    for (const QString& name : { u"seen"_s, u"added to"_s })
+    {
+        QFile raw(stored(name));
+        QVERIFY(raw.open(QIODevice::ReadWrite) && raw.write(QByteArray(FileHeader::Bytes, '\0')) == qint64(FileHeader::Bytes));
+    }
+    VaultMount shown;
+    QVERIFY(mount(shown));
+    QCOMPARE(QFileInfo(shown.path() + u"/seen"_s).size(), 0);
+    QCOMPARE(read(shown.path() + u"/seen"_s), "");
+    QFile more(shown.path() + u"/added to"_s);
+    QVERIFY(more.open(QIODevice::Append) && more.write("new") == 3);
+    more.close();
+    QCOMPARE(read(more.fileName()), "new");
+    shown.end();
+    QVERIFY(shown.waitForEnd(3000));
+    QVERIFY(mount(shown));
+    QCOMPARE(read(shown.path() + u"/added to"_s), "new");
+}
+
 /** T8: at the end of a session and with Ctrl+C, everybody gets the signal at once. */
 void tst_vault_folder::takesNoNoticeOfSignals()
 {
     VaultMount shown;
     if (!mount(shown)) { return; }
-    for (const int number : { SIGTERM, SIGINT, SIGHUP, SIGQUIT, SIGPIPE }) { QCOMPARE(::kill(shown.helper(), number), 0); }
+    for (const int number : { SIGTERM, SIGINT, SIGHUP, SIGQUIT, SIGPIPE }) { QCOMPARE(::kill(pid_t(shown.helper()), number), 0); }
     QTest::qWait(100);
     QVERIFY(write(shown.path() + u"/f"_s, "text"));
-    QCOMPARE(::getsid(shown.helper()), shown.helper());     // And the one from the terminal does not even reach it.
+    QCOMPARE(::getsid(pid_t(shown.helper())), pid_t(shown.helper())); // And the one from the terminal does not even reach it.
+    const QString path = shown.path();
     shown.end();
     QVERIFY(shown.waitForEnd(3000));
     QCOMPARE(QFileInfo(stored(u"f"_s)).size(), qint64(FileCipher::storedLength(4)));
+    // A browser that is late writes nothing in the clear, not even by making all folders of the path anew.
+    QVERIFY(!QDir().mkpath(path + u"/late"_s));
+    QVERIFY(!write(path + u"/late"_s, "text"));
 }
 
 /** T8: two at once would each write from its own memory. */
@@ -751,6 +807,7 @@ void tst_vault_folder::comesBackAfterAKill()
     const QString place = QFile::decodeName(said[1]);
     QVERIFY(helper > 0);
     QTRY_VERIFY(QFileInfo(stored(u"log"_s)).size() > 100000);
+    QVERIFY(QFileInfo(place).isDir());                      // The kernel remembers that for a while, even without a helper.
     if (who != "program"_L1) { QCOMPARE(::kill(helper, SIGKILL), 0); }
     if (who != "helper"_L1) { writer.kill(); }
     if (who == "helper"_L1) { QTRY_COMPARE_WITH_TIMEOUT(::access(QFile::encodeName(place).constData(), F_OK), -1, 5000); }
@@ -777,13 +834,18 @@ void tst_vault_folder::endsWhenItsMountIsTakenAway()
     VaultMount shown;
     if (!mount(shown)) { return; }
     const QString path = shown.path();
+    QFile open(path + u"/open"_s);
+    QVERIFY(open.open(QIODevice::WriteOnly) && open.write("text") == 4 && open.flush());
     QCOMPARE(QProcess::execute(u"fusermount3"_s, { u"-u"_s, u"-z"_s, path }), 0);
     pollfd waiting { shown.socket(), POLLIN, 0 };
     QCOMPARE(::poll(&waiting, 1, 5000), 1);
     QVERIFY(!write(path + u"/f"_s, "text"));
+    QCOMPARE(open.write("more"), 4);
+    open.close();
     QVERIFY(shown.waitForEnd(5000));
     if (!mount(shown)) { return; }
     QVERIFY(write(path + u"/f"_s, "text"));
+    QCOMPARE(read(path + u"/open"_s), "textmore");
 }
 
 // ------------------------------------------------------------------------------------------------------ other programs

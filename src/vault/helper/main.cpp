@@ -17,12 +17,14 @@
 #include <csignal>
 #include <cstdio>
 #include <cstring>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
 
 #include <fcntl.h>
+#include <poll.h>
 #include <sys/file.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
@@ -107,15 +109,25 @@ bool lock(const char* path)
     return true;                                            // It stays open, and locked, until we end.
 }
 
-fusermount::Mounted mountAt(const char* place)
+/** The kernel still knows the folder of a helper that was killed, and may even answer for it. */
+bool isMounted(const std::string& place)
 {
     struct stat now {};
-    if (::stat(place, &now) != 0 && errno == ENOTCONN) { fusermount::takeAway(place); } // Of a helper that was killed.
+    struct stat above {};
+    if (::lstat(place.c_str(), &now) != 0) { return errno == ENOTCONN; }
+    return ::lstat(place.substr(0, place.rfind('/')).c_str(), &above) == 0 && above.st_dev != now.st_dev;
+}
+
+fusermount::Mounted mountAt(const char* place)
+{
+    // We hold the lock, so nobody needs what is there.
+    for (int i = 0; i < 8 && isMounted(place); ++i) { fusermount::takeAway(place); }
     if (::mkdir(place, 0700) != 0 && (errno != EEXIST || ::chmod(place, 0700) != 0)) { return { Outcome::BadFolder, -1, std::strerror(errno) }; }
     const int below = ::open(place, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
     fusermount::Mounted done = fusermount::mount(place);
     if (done.device < 0) { ::rmdir(place); }
-    // If anybody takes the mount away while the browser runs, it must not write into the folder that was below.
+    // Once the mount has gone, nobody may write into the folder that was below: not a browser that still runs when somebody takes it away,
+    // and not one that is late at the end. It would make the folder anew if it were not there, so it stays.
     if (below >= 0)
     {
         ::fchmod(below, 0);
@@ -133,11 +145,22 @@ void report(Outcome outcome, std::size_t place, const std::string& said)
     [[maybe_unused]] const ssize_t sent = ::send(mount::SocketNumber, &report, sizeof report, MSG_NOSIGNAL);
 }
 
-void waitForTheEnd()
+/** Until Comms Hub has gone, or somebody has taken the mount away. What is open would go on working then, but nothing else. */
+void waitForTheEnd(const char* place)
 {
-    char nothing = 0;
-    ssize_t got = 0;
-    do { got = ::recv(mount::SocketNumber, &nothing, sizeof nothing, 0); } while (got > 0 || (got < 0 && errno == EINTR));
+    // -1, if this system hides it: then only the last file that is closed tells us.
+    pollfd waiting[] { { mount::SocketNumber, POLLIN, 0 }, { ::open("/proc/self/mounts", O_RDONLY | O_CLOEXEC), POLLPRI, 0 } };
+    for (;;)
+    {
+        if (::poll(waiting, std::size(waiting), -1) < 0) { continue; }
+        if (waiting[0].revents != 0)
+        {
+            char nothing = 0;
+            const ssize_t got = ::recv(mount::SocketNumber, &nothing, sizeof nothing, 0);
+            if (got == 0 || (got < 0 && errno != EINTR)) { return; }
+        }
+        if (waiting[1].revents != 0 && !isMounted(place)) { return; }
+    }
 }
 
 } // namespace
@@ -183,7 +206,6 @@ int main(int count, char* arguments[])
     if (!server->greet())
     {
         fusermount::takeAway(arguments[place]);
-        ::rmdir(arguments[place]);
         report(Outcome::OldKernel, 0, {});
         return 1;
     }
@@ -196,13 +218,13 @@ int main(int count, char* arguments[])
         const std::lock_guard lock(mutex);
         isServing = false;
         ended.notify_one();
-        ::shutdown(mount::SocketNumber, SHUT_RDWR);         // Without a mount there is no use for us, and Comms Hub has to learn of it.
+        ::shutdown(mount::SocketNumber, SHUT_RDWR);         // For the thread that waits for the end.
     });
     report(Outcome::Serving, std::size_t(place - 3), {});
 
-    waitForTheEnd();
+    waitForTheEnd(arguments[place]);
+    ::shutdown(mount::SocketNumber, SHUT_RDWR);             // If Comms Hub is still there, it has to learn of it.
     fusermount::takeAway(arguments[place]);
-    ::rmdir(arguments[place]);
     // Usually the last file is closed a moment later. But another program may have made itself a copy of all mounts, and then
     // the kernel never tells us that it is over.
     std::unique_lock lock(mutex);

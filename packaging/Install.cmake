@@ -2,6 +2,10 @@
 if(UNIX AND NOT APPLE)
     include(GNUInstallDirs)
     install(TARGETS comms-hub RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+    if(TARGET comms-hub-vault)                              # Nobody starts it by hand. The program looks for it there.
+        cmake_path(SET helper_folder NORMALIZE "${CMAKE_INSTALL_BINDIR}/../lib/comms-hub-native")
+        install(TARGETS comms-hub-vault RUNTIME DESTINATION ${helper_folder})
+    endif()
     install(FILES packaging/linux/com.garyyang.commshub.native.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
     install(FILES resources/icon.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps
         RENAME com.garyyang.commshub.native.svg)

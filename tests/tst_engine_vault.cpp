@@ -1,0 +1,780 @@
+/**
+ * @file tst_engine_vault.cpp
+ * @brief The real engine on the encrypted folder: nothing is readable on the disk, everything is there again, and nothing is lost when
+ *        a part of the program is ended by force, ends at the wrong moment or finds a file that lacks its beginning.
+ *
+ * Every page runs in a program of its own, this one again or the app itself. Needs fuse3 and the engine's sandbox, so not root.
+ *
+ * COMMSHUB_TEST_KILLS=40 tst_engine_vault losesNothingToAKill     Before a release. Otherwise it is only two of each kind.
+ */
+#include "Helper.h"
+#include "ProfileFolder.h"
+#include "core/ConfigStore.h"
+#include "engine/Engine.h"
+#include "engine/WebView.h"
+#include "vault/TakeOver.h"
+
+#include <QApplication>
+#include <QDir>
+#include <QDirIterator>
+#include <QElapsedTimer>
+#include <QFile>
+#include <QProcess>
+#include <QRandomGenerator>
+#include <QRegularExpression>
+#include <QTcpServer>
+#include <QTcpSocket>
+#include <QTemporaryDir>
+#include <QTest>
+#include <QTimer>
+#include <QVBoxLayout>
+#include <QWidget>
+
+#include <algorithm>
+#include <csignal>
+#include <cstdio>
+#include <functional>
+#include <memory>
+#include <unistd.h>
+
+using namespace hub;
+using namespace Qt::StringLiterals;
+
+namespace
+{
+
+constexpr int LoadMs = 40000;
+const QString PageSwitch = u"--page"_s;
+
+// ---------------------------------------------------------------------------------------------------------------- pages
+
+/** Whatever a page keeps, somewhere it says MARK-<kind>-7f3a91. */
+constexpr auto StorePage = R"(<title>s</title><script>
+(async () =>
+{
+    const mark = kind => 'MARK-' + kind + '-7f3a91';
+    localStorage.setItem('token', mark('localstorage'));
+    sessionStorage.setItem('tab', mark('sessionstorage'));
+    document.cookie = 'js=' + mark('jscookie') + '; max-age=864000';
+    await new Promise(done =>
+    {
+        const r = indexedDB.open('db', 1);
+        r.onupgradeneeded = () => r.result.createObjectStore('s');
+        r.onsuccess = () =>
+        {
+            const t = r.result.transaction('s', 'readwrite', { durability: 'strict' });
+            t.objectStore('s').put(mark('indexeddb'), 'k');
+            t.objectStore('s').put(new Blob([mark('blob')]), 'b');
+            t.oncomplete = done;
+        };
+    });
+    await (await caches.open('c')).put('/x', new Response(mark('cacheapi')));
+    const file = await (await navigator.storage.getDirectory()).getFileHandle('f', { create: true });
+    const out = await file.createWritable();
+    await out.write(mark('opfs'));
+    await out.close();
+    await (await fetch('/api')).text();
+    await navigator.serviceWorker.register('/sw.js');
+    await navigator.serviceWorker.ready;
+    // A database in a file of its own, as web apps with SQLite have it: by a worker, through a handle that writes at once.
+    const worker = new Worker('/worker.js');
+    await new Promise(done => { worker.onmessage = done; });
+    document.title = 'done stored';
+})().catch(e => { document.title = 'done with ' + e; });
+</script>)";
+
+constexpr auto WorkerScript = R"((async () =>
+{
+    const file = await (await navigator.storage.getDirectory()).getFileHandle('g', { create: true });
+    const handle = await file.createSyncAccessHandle();
+    handle.write(new TextEncoder().encode('MARK-opfsworker-7f3a91'), { at: 5000 });
+    handle.flush();
+    handle.close();
+    postMessage('');
+})();)";
+
+constexpr auto ServiceWorkerScript = "oninstall = e => e.waitUntil(caches.open('sw').then(c => c.put('/y', new Response('MARK-workercache-7f3a91'))));";
+
+/** What comes back of it, in the title. `{jar}`: the cookies that came with the request. */
+constexpr auto CheckPage = R"(<title>c</title><script>
+(async () =>
+{
+    let there = '{jar} ' + localStorage.getItem('token') + ' ';
+    const read = key => new Promise(done =>
+    {
+        const r = indexedDB.open('db', 1);
+        r.onupgradeneeded = () => r.result.createObjectStore('s');
+        r.onerror = () => done('no database');
+        r.onsuccess = () => { const g = r.result.transaction('s').objectStore('s').get(key); g.onsuccess = () => done(g.result); g.onerror = () => done('nothing'); };
+    });
+    there += await read('k') + ' ';
+    const blob = await read('b');
+    there += (blob && blob.text ? await blob.text().catch(e => 'no blob') : 'no blob') + ' ';
+    there += await caches.match('/x').then(r => r && r.text()) + ' ';
+    there += await caches.match('/y').then(r => r && r.text()) + ' ';
+    const text = async (name, from) => (await (await (await navigator.storage.getDirectory()).getFileHandle(name)).getFile()).slice(from).text();
+    there += await text('f', 0).catch(e => 'no file') + ' ' + await text('g', 5000).catch(e => 'no file');
+    document.title = 'done ' + [...new Set([...there.matchAll(/MARK-([a-z]+)-7f3a91/g)].map(m => m[1]))].sort().join(' ');
+})().catch(e => { document.title = 'done with ' + e; });
+</script>)";
+
+const QString Everything = u"done blob cacheapi cookie indexeddb jscookie localstorage opfs opfsworker workercache"_s;
+
+/** Writes everywhere at once until it is ended. */
+constexpr auto HeavyPage = R"(<title>h</title><script>
+(async () =>
+{
+    await fetch('/begun');
+    const db = await new Promise(done =>
+    {
+        const r = indexedDB.open('heavy', 1);
+        r.onupgradeneeded = () => r.result.createObjectStore('s');
+        r.onsuccess = () => done(r.result);
+    });
+    const cache = await caches.open('heavy');
+    for (let round = 0; ; ++round)
+    {
+        for (let i = 0; i < 100; ++i) { localStorage.setItem('k' + (round * 100 + i) % 3000, 'v'.repeat(200) + i); }
+        await new Promise(done =>
+        {
+            const t = db.transaction('s', 'readwrite', { durability: round % 2 ? 'strict' : 'relaxed' });
+            for (let i = 0; i < 100; ++i) { t.objectStore('s').put({ a: 'x'.repeat(1000) + i }, (round * 100 + i) % 5000); }
+            t.oncomplete = done;
+        });
+        await cache.put('/h' + round % 50, new Response('y'.repeat(100000)));
+        document.cookie = 'round=' + round + '; max-age=864000';
+        await fetch('/large?' + round % 40);
+    }
+})();
+</script>)";
+
+/** The app itself opens this one again and again, and tells what it has found. */
+constexpr auto VisitPage = R"(<title>visit</title><script>
+fetch('/told?' + encodeURIComponent('{jar}; there=' + localStorage.getItem('there'))).then(() => { localStorage.setItem('there', 'yes'); });
+</script>signed in)";
+
+class Site
+{
+public:
+    Site()
+    {
+        m_server.listen(QHostAddress::LocalHost);
+        QObject::connect(&m_server, &QTcpServer::pendingConnectionAvailable, &m_server, [this]
+        {
+            while (QTcpSocket* socket = m_server.nextPendingConnection())
+            {
+                QObject::connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+                QObject::connect(socket, &QTcpSocket::readyRead, socket, [this, socket] { reply(*socket, socket->readAll()); });
+            }
+        });
+    }
+    /** As "localhost", because only there may a page over http keep everything. */
+    QString url(const QString& path) const { return u"http://localhost:%1%2"_s.arg(m_server.serverPort()).arg(path); }
+
+    bool hasBegun = false;                                  ///< The heavy page.
+    int visits = 0;
+    QStringList told;                                       ///< One for each visit: the cookies, and "there=yes" out of localStorage.
+
+private:
+    void reply(QTcpSocket& socket, const QByteArray& request)
+    {
+        static const QRegularExpression cookies(u"\r\nCookie: ([^\r]*)"_s);
+        const QByteArray path = request.split(' ').value(1);
+        const QByteArray jar = cookies.match(QString::fromLatin1(request)).captured(1).toLatin1();
+        QByteArray head = "Content-Type: text/html\r\nCache-Control: no-store\r\n";
+        QByteArray body = "ok";
+        if (path == "/store")
+        {
+            body = StorePage;
+            head += "Set-Cookie: sid=MARK-cookie-7f3a91; Max-Age=864000; HttpOnly; Path=/\r\n";
+        }
+        else if (path == "/check") { body = QByteArray(CheckPage).replace("{jar}", jar); }
+        else if (path == "/worker.js") { body = WorkerScript; head.replace("html", "javascript"); }
+        else if (path == "/sw.js") { body = ServiceWorkerScript; head.replace("html", "javascript"); }
+        else if (path == "/api") { body = "MARK-httpcache-7f3a91"; head = "Content-Type: text/plain\r\nCache-Control: max-age=3600\r\n"; }
+        else if (path == "/heavy") { body = HeavyPage; }
+        else if (path == "/begun") { hasBegun = true; }
+        else if (path.startsWith("/large")) { body = QByteArray(200000, 'z'); head = "Content-Type: text/plain\r\nCache-Control: max-age=3600\r\n"; }
+        else if (path == "/visit")
+        {
+            body = QByteArray(VisitPage).replace("{jar}", jar);
+            // Like a site that renews its sign-in with every visit. The last one is only written when the program ends.
+            head += "Set-Cookie: visit=" + QByteArray::number(++visits) + "; Max-Age=864000; Path=/\r\n";
+            if (!jar.contains("account=")) { head += "Set-Cookie: account=1; Max-Age=864000; HttpOnly; Path=/\r\n"; }
+        }
+        else if (path.startsWith("/told?")) { told.append(QString::fromUtf8(QByteArray::fromPercentEncoding(path.mid(6)))); }
+        socket.write("HTTP/1.1 200 OK\r\n" + head + "Connection: close\r\nContent-Length: " + QByteArray::number(body.size()) + "\r\n\r\n" + body);
+        socket.disconnectFromHost();
+    }
+
+    QTcpServer m_server;
+};
+
+/** No to everything. */
+class Delegate final : public WebViewDelegate
+{
+public:
+    void newWindow(WebView&, std::shared_ptr<NewWindowRequest>) override {}
+    void permission(WebView&, const QUrl&, Permission, std::function<void(bool)> answer) override { answer(false); }
+    QString screenAsker(WebView&, const QUrl&) override { return {}; }
+    void screenChosen(WebView&) override {}
+    void notification(WebView&, WebNotification) override {}
+    void externalLink(WebView&, const QUrl&, bool) override {}
+    bool allowNavigation(WebView&, const QUrl&, bool) override { return true; }
+    QString downloadPath(WebView&, const QString&) override { return {}; }
+    void downloadFinished(WebView&, const QString&, bool, DownloadProblem) override {}
+    void closeRequested(WebView&) override {}
+    bool keyPressed(WebView&, int, Qt::KeyboardModifiers, bool) override { return false; }
+};
+
+/** In a process of its own: opens the page, says its title once that is "done …", and ends like the app. `profiles` has to outlive
+ *  QApplication, as in the app: the engine writes until then. */
+int openPage(std::unique_ptr<ProfileFolder>& profiles, const QString& folder, const QString& address)
+{
+    profiles = std::make_unique<ProfileFolder>(folder);
+    if (!profiles->isValid()) { std::printf("no folder\n"); return 1; }
+    std::printf("helper %lld\n", static_cast<long long>(profiles->helper()));
+    std::fflush(stdout);
+    QString error;
+    std::unique_ptr<Engine> engine = Engine::create({ profiles->path() }, &error);
+    if (!engine) { std::printf("no engine: %s\n", qPrintable(error)); return 1; }
+    Delegate delegate;
+    Service service;
+    service.id = u"site"_s;
+    service.name = service.id;
+    std::unique_ptr<WebView> view = engine->createView(service, delegate);
+    QWidget window;
+    window.resize(640, 480);
+    (new QVBoxLayout(&window))->addWidget(view->widget());
+    window.show();
+    view->load(QUrl(address));
+    const bool isDone = QTest::qWaitFor([&] { return view->title().startsWith(u"done"_s); }, LoadMs);
+    std::printf("%s\n", isDone ? qPrintable(view->title()) : "never done");
+    std::fflush(stdout);
+    bool isWritten = false;
+    engine->writeSignIns([&] { isWritten = true; });
+    if (!QTest::qWaitFor([&] { return isWritten; }, LoadMs)) { return 1; }
+    view->widget()->setParent(nullptr);
+    view.reset();
+    engine.reset();
+    return isDone ? 0 : 1;
+}
+
+// ------------------------------------------------------------------------------------------------------------ processes
+
+struct Process
+{
+    qint64 pid = 0;
+    qint64 parent = 0;
+    QString name;
+
+    /** Of the engine, with a page in it. The two that only make others stay as long as the program. */
+    bool isPage() const
+    {
+        QFile line(u"/proc/%1/cmdline"_s.arg(pid));
+        return line.open(QIODevice::ReadOnly) && line.readAll().contains("--type=renderer");
+    }
+};
+
+/** Everything that runs, zombies excepted. */
+QList<Process> processes()
+{
+    QList<Process> all;
+    for (const QString& entry : QDir(u"/proc"_s).entryList({ u"[1-9]*"_s }, QDir::Dirs))
+    {
+        QFile file(u"/proc/%1/stat"_s.arg(entry));
+        if (!file.open(QIODevice::ReadOnly)) { continue; }
+        const QByteArray line = file.readAll();
+        const qsizetype open = line.indexOf('(');
+        const qsizetype close = line.lastIndexOf(')');
+        const QList<QByteArray> rest = line.mid(close + 2).split(' ');
+        if (open < 0 || close < 0 || rest.value(0) == "Z") { continue; }
+        all.append({ entry.toLongLong(), rest.value(1).toLongLong(), QString::fromUtf8(line.mid(open + 1, close - open - 1)) });
+    }
+    return all;
+}
+
+/** Of `root`, the children's children included, `root` itself last. */
+QList<Process> family(qint64 root)
+{
+    const QList<Process> all = processes();
+    QList<Process> found;
+    const std::function<void(qint64)> collect = [&](qint64 parent)
+    {
+        for (const Process& one : all) { if (one.parent == parent) { collect(one.pid); found.append(one); } }
+    };
+    collect(root);
+    for (const Process& one : all) { if (one.pid == root) { found.append(one); } }
+    return found;
+}
+
+bool isRunning(qint64 pid)
+{
+    for (const Process& one : processes()) { if (one.pid == pid) { return true; } }
+    return false;
+}
+
+void end(qint64 pid, int signal)
+{
+    if (pid > 0) { ::kill(pid_t(pid), signal); }
+}
+
+// ----------------------------------------------------------------------------------------------------------- the disk
+
+QStringList filesBelow(const QString& folder, const QRegularExpression& name)
+{
+    QStringList found;
+    QDirIterator files(folder, QDir::Files | QDir::Hidden, QDirIterator::Subdirectories);
+    while (files.hasNext())
+    {
+        const QString path = files.next();
+        if (name.match(path).hasMatch()) { found.append(path); }
+    }
+    return found;
+}
+
+/** The kinds of storage whose mark can be read in some file, as bytes or as UTF-16. */
+QStringList readableBelow(const QString& folder)
+{
+    QSet<QString> kinds;
+    static const QRegularExpression mark(u"MARK-([a-z]+)-7f3a91"_s);
+    for (const QString& path : filesBelow(folder, QRegularExpression(u"."_s)))
+    {
+        QFile file(path);
+        if (!file.open(QIODevice::ReadOnly)) { continue; }
+        const QByteArray bytes = file.readAll();
+        for (int form = 0; form < 3; ++form)
+        {
+            QByteArray text = bytes;
+            if (form > 0)
+            {
+                text.clear();
+                for (qsizetype at = form - 1; at < bytes.size(); at += 2) { text.append(bytes.at(at)); }
+            }
+            for (const QRegularExpressionMatch& match : mark.globalMatch(QString::fromLatin1(text))) { kinds.insert(match.captured(1)); }
+        }
+    }
+    QStringList list = kinds.values();
+    list.sort();
+    return list;
+}
+
+} // namespace
+
+class TestEngineVault final : public QObject
+{
+    Q_OBJECT
+
+private:
+    /** Another program with a page. Its home is in the folder, so that nothing escapes the search. */
+    struct Started
+    {
+        QProcess process;
+        QByteArray output;
+
+        qint64 helper()
+        {
+            output += process.readAllStandardOutput();
+            static const QRegularExpression line(u"helper ([0-9]+)"_s);
+            return line.match(QString::fromUtf8(output)).captured(1).toLongLong();
+        }
+    };
+
+    static QProcessEnvironment homeIn(const QString& folder)
+    {
+        QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
+        for (const auto& [name, place] : { std::pair("HOME", "home"), std::pair("XDG_CONFIG_HOME", "home/config"), std::pair("XDG_DATA_HOME", "home/data"),
+                                           std::pair("XDG_CACHE_HOME", "home/cache"), std::pair("XDG_STATE_HOME", "home/state"), std::pair("XDG_RUNTIME_DIR", "run"),
+                                           std::pair("TMPDIR", "tmp") })
+        {
+            const QString path = folder + u'/' + QLatin1StringView(place);
+            QDir().mkpath(path);
+            QFile::setPermissions(path, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+            environment.insert(QLatin1StringView(name), path);
+        }
+        // No keyring: the key goes to a file.
+        environment.insert(u"DBUS_SESSION_BUS_ADDRESS"_s, u"unix:path=/nowhere"_s);
+        return environment;
+    }
+
+    /** `below`: the data folder of the page program, inside of ours. */
+    void start(Started& page, const QString& path, bool isMounted = true, const QString& below = {})
+    {
+        QProcessEnvironment environment = homeIn(m_folder->path());
+        environment.insert(u"COMMSHUB_TEST_MOUNT"_s, isMounted ? u"1"_s : u"0"_s);
+        page.process.setProcessEnvironment(environment);
+        page.process.setProcessChannelMode(QProcess::ForwardedErrorChannel);
+        QDir().mkpath(m_folder->filePath(below));
+        startSelf(page.process, { PageSwitch, m_folder->filePath(below), m_site->url(path) });
+    }
+
+    /** The title it came to. */
+    QString visit(const QString& path, bool isMounted = true, const QString& below = {})
+    {
+        Started page;
+        start(page, path, isMounted, below);
+        if (!QTest::qWaitFor([&] { return page.process.state() == QProcess::NotRunning; }, 2 * LoadMs)) { return u"does not end"_s; }
+        page.helper();
+        const QStringList lines = QString::fromUtf8(page.output).trimmed().split(u'\n');
+        return page.process.exitStatus() == QProcess::NormalExit ? lines.last() : u"crashed"_s;
+    }
+
+    /** The app itself, with one app of its own that shows the page "/visit". */
+    void startHub(QProcess& hub)
+    {
+        const QString data = m_folder->filePath(u"hub"_s);
+        if (!QFile::exists(data + u"/hub-config.json"_s))
+        {
+            QDir().mkpath(data);
+            ConfigStore store(data, {});
+            store.load();
+            store.update([this](HubConfig& config)
+            {
+                for (Service& service : config.services) { service.enabled = false; }
+                Service own;
+                own.id = u"site"_s;
+                own.name = u"Site"_s;
+                own.url = QUrl(m_site->url(u"/visit"_s));
+                own.icon = u"builtin:globe"_s;
+                own.enabled = true;
+                config.services.append(own);
+                config.settings.activeServiceId = own.id;
+                config.settings.closeToTray = false;
+            });
+            store.flush();
+        }
+        hub.setProcessEnvironment(homeIn(m_folder->path()));
+        hub.setProcessChannelMode(QProcess::ForwardedChannels);
+        hub.setChildProcessModifier([] { ::setpgid(0, 0); });
+        hub.start(QCoreApplication::applicationDirPath() + u"/comms-hub"_s, { u"--profile-dir"_s, data });
+    }
+
+    static QFileInfoList shownIn(const QString& folder)
+    {
+        return QDir(folder + u"/run/comms-hub-native"_s).entryInfoList(QDir::AllEntries | QDir::System | QDir::NoDotAndDotDot);
+    }
+    static bool unmount(const QString& place)
+    {
+        QProcess program;
+        program.start(u"fusermount3"_s, { u"-u"_s, u"-z"_s, place });
+        return program.waitForFinished(10000) && program.exitStatus() == QProcess::NormalExit && program.exitCode() == 0;
+    }
+
+    static qint64 helperOf(qint64 hub)
+    {
+        for (const Process& one : family(hub)) { if (one.name == u"comms-hub-vault"_s) { return one.pid; } }
+        return 0;
+    }
+
+    bool waitForVisit(int number) { return QTest::qWaitFor([&] { return m_site->told.size() >= number; }, LoadMs); }
+
+    /** Ends the app the usual way and starts it again: what the last visit has given it has to be there. */
+    void expectLastVisit()
+    {
+        const int before = m_site->visits;
+        QProcess hub;
+        startHub(hub);
+        QVERIFY(waitForVisit(int(m_site->told.size()) + 1));
+        const QString told = m_site->told.last();
+        QVERIFY2(told.contains(u"account=1"_s) && told.contains(u"there=yes"_s), qPrintable(told));
+        QVERIFY2(told.contains(u"visit=%1"_s.arg(before)), qPrintable(told));
+        hub.terminate();
+        QVERIFY(QTest::qWaitFor([&] { return hub.state() == QProcess::NotRunning; }, LoadMs));
+        QCOMPARE(hub.exitStatus(), QProcess::NormalExit);
+    }
+
+    /** Signed in, and the app has ended. */
+    void signIn()
+    {
+        QProcess hub;
+        startHub(hub);
+        QVERIFY(waitForVisit(int(m_site->told.size()) + 1));
+        QTest::qWait(500);                                  // For the localStorage of the page.
+        hub.terminate();
+        QVERIFY(QTest::qWaitFor([&] { return hub.state() == QProcess::NotRunning; }, LoadMs));
+        QCOMPARE(hub.exitCode(), 0);
+        expectLastVisit();
+    }
+
+    std::unique_ptr<QTemporaryDir> m_folder;
+    std::unique_ptr<Site> m_site;
+
+private slots:
+    void initTestCase()
+    {
+        if (::geteuid() == 0) { QSKIP("The engine keeps its sandbox, so it does not run as root."); }
+        qputenv("COMMSHUB_TEST_MOUNT", "1");
+        if (!ProfileFolder::isPossible()) { QSKIP("This system has no fuse3."); }
+    }
+    void init()
+    {
+        m_folder = std::make_unique<QTemporaryDir>();
+        m_site = std::make_unique<Site>();
+    }
+    void cleanup()
+    {
+        const QString folder = m_folder->path();
+        m_folder->setAutoRemove(false);                     // Not before a mount that was left behind has gone.
+        m_folder.reset();
+        for (const QFileInfo& left : shownIn(folder)) { unmount(left.filePath()); } // Of a helper that was killed last.
+        // Whatever a test has left half done holds the folder for a moment longer.
+        QTRY_VERIFY_WITH_TIMEOUT(!QFile::exists(folder) || QDir(folder).removeRecursively(), 15000);
+    }
+
+    void nothingIsReadableAndAllIsThere()
+    {
+        // First without: a search that finds nothing there proves nothing.
+        QCOMPARE(visit(u"/store"_s, false), u"done stored"_s);
+        QCOMPARE(visit(u"/check"_s, false), Everything);
+        const QStringList readable = readableBelow(m_folder->path());
+        qInfo("In the clear: %s", qPrintable(readable.join(u' ')));
+        for (const QString& kind : { u"blob"_s, u"cacheapi"_s, u"cookie"_s, u"httpcache"_s, u"indexeddb"_s, u"jscookie"_s, u"localstorage"_s, u"opfs"_s,
+                                     u"opfsworker"_s, u"workercache"_s })
+        {
+            QVERIFY2(readable.contains(kind), qPrintable(kind));
+        }
+
+        m_folder = std::make_unique<QTemporaryDir>();
+        QCOMPARE(visit(u"/store"_s), u"done stored"_s);
+        QCOMPARE(readableBelow(m_folder->path()), QStringList());
+        QCOMPARE(visit(u"/check"_s), Everything);
+        QCOMPARE(readableBelow(m_folder->path()), QStringList());
+        QVERIFY(!filesBelow(m_folder->path(), QRegularExpression(u"/vault/profiles/site/data/Cookies$"_s)).isEmpty());
+    }
+
+    void losesTheBeginningOfAFile_data()
+    {
+        QTest::addColumn<QString>("name");
+        QTest::newRow("cookies") << u"/data/Cookies$"_s;
+        QTest::newRow("the database") << u"/IndexedDB/.*/CURRENT$"_s;
+        QTest::newRow("the list of the database") << u"/IndexedDB/.*/MANIFEST-[0-9]+$"_s;
+        QTest::newRow("localStorage") << u"/Local Storage/leveldb/CURRENT$"_s;
+        QTest::newRow("the log of localStorage") << u"/Local Storage/leveldb/[0-9]+[.]log$"_s;
+        QTest::newRow("settings of the engine") << u"/data/[^/]*(Preferences|Local State|user_prefs[^/]*)$"_s;
+        QTest::newRow("all of them") << u"/data/.*"_s;
+    }
+    void losesTheBeginningOfAFile()
+    {
+        // As after a power cut on some file systems: the file has its length, and zeros where it said how it is encrypted.
+        QFETCH(const QString, name);
+        QCOMPARE(visit(u"/store"_s), u"done stored"_s);
+        const QStringList files = filesBelow(m_folder->filePath(u"vault/profiles/site"_s), QRegularExpression(name));
+        QVERIFY(!files.isEmpty());
+        for (const QString& path : files)
+        {
+            QFile file(path);
+            QVERIFY(file.open(QIODevice::ReadWrite));
+            QCOMPARE(file.write(QByteArray(std::min<qint64>(4096, file.size()), '\0')), std::min<qint64>(4096, file.size()));
+        }
+        const QString found = visit(u"/check"_s);
+        qInfo("Left: %s", qPrintable(found));
+        QVERIFY2(found.startsWith(u"done"_s), qPrintable(found));
+        QCOMPARE(visit(u"/store"_s), u"done stored"_s);
+        QCOMPARE(visit(u"/check"_s), Everything);
+    }
+
+    void losesNothingToAKill_data()
+    {
+        QTest::addColumn<bool>("browser");
+        QTest::addColumn<bool>("helper");
+        QTest::newRow("the browser") << true << false;
+        QTest::newRow("the helper") << false << true;
+        QTest::newRow("both") << true << true;
+    }
+    void losesNothingToAKill()
+    {
+        QFETCH(const bool, browser);
+        QFETCH(const bool, helper);
+        const int rounds = qEnvironmentVariableIntegerValue("COMMSHUB_TEST_KILLS").value_or(2);
+        int lost = 0;
+        for (int round = 0; round < rounds; ++round)
+        {
+            // A new profile each time. Chromium itself throws a database away now and then if it is killed again and again, without any
+            // mount as well: a kill between the two halves of a record in its log, and the next start goes on writing behind the first half.
+            cleanup();
+            init();
+            QCOMPARE(visit(u"/store"_s), u"done stored"_s);
+            Started page;
+            m_site->hasBegun = false;
+            start(page, u"/heavy"_s);
+            QTRY_VERIFY_WITH_TIMEOUT(m_site->hasBegun && page.helper() > 0, LoadMs);
+            QTest::qWait(QRandomGenerator::global()->bounded(1600));
+            if (helper) { end(page.helper(), SIGKILL); }
+            if (helper && !browser) { QTest::qWait(500); }
+            end(page.process.processId(), SIGKILL);
+            QTRY_COMPARE_WITH_TIMEOUT(page.process.state(), QProcess::NotRunning, LoadMs);
+            const QString found = visit(u"/check"_s);
+            if (found == Everything) { continue; }
+            ++lost;
+            qWarning("Round %d left only: %s", round, qPrintable(found));
+        }
+        qInfo("%d of %d kills lost something.", lost, rounds);
+        QCOMPARE(lost, 0);
+    }
+
+    void allEndAtOnce_data()
+    {
+        QTest::addColumn<bool>("isKeyboard");
+        QTest::newRow("the session ends") << false;
+        QTest::newRow("Ctrl+C") << true;
+    }
+    void allEndAtOnce()
+    {
+        QFETCH(const bool, isKeyboard);
+        signIn();
+        QProcess hub;
+        startHub(hub);
+        QVERIFY(waitForVisit(int(m_site->told.size()) + 1));
+        const qint64 helper = helperOf(hub.processId());
+        QVERIFY(helper > 0);
+        if (isKeyboard) { ::kill(-pid_t(hub.processId()), SIGINT); }
+        else { for (const Process& one : family(hub.processId())) { end(one.pid, SIGTERM); } }
+        QTRY_COMPARE_WITH_TIMEOUT(hub.state(), QProcess::NotRunning, LoadMs);
+        QCOMPARE(hub.exitStatus(), QProcess::NormalExit);
+        expectLastVisit();
+        QVERIFY(!isRunning(helper));
+    }
+
+    void startsAgainAtOnceAfterAKill_data()
+    {
+        QTest::addColumn<bool>("helperToo");
+        QTest::newRow("the program") << false;
+        QTest::newRow("the helper as well, and the folder is left behind") << true;
+    }
+    void startsAgainAtOnceAfterAKill()
+    {
+        QFETCH(const bool, helperToo);
+        signIn();
+        for (int round = 0; round < 3; ++round)
+        {
+            QProcess hub;
+            startHub(hub);
+            QVERIFY(waitForVisit(int(m_site->told.size()) + 1));
+            QVERIFY2(m_site->told.last().contains(u"account=1"_s) && m_site->told.last().contains(u"there=yes"_s), qPrintable(m_site->told.last()));
+            if (helperToo) { end(helperOf(hub.processId()), SIGKILL); }
+            hub.kill();
+            QTRY_COMPARE_WITH_TIMEOUT(hub.state(), QProcess::NotRunning, LoadMs);
+        }
+    }
+
+    void goesOnWhenTheFolderIsLost_data()
+    {
+        QTest::addColumn<bool>("isTakenAway");
+        QTest::newRow("the helper is killed") << false;
+        QTest::newRow("somebody unmounts it") << true;
+    }
+    void goesOnWhenTheFolderIsLost()
+    {
+        QFETCH(const bool, isTakenAway);
+        signIn();
+        QProcess hub;
+        startHub(hub);
+        QVERIFY(waitForVisit(int(m_site->told.size()) + 1));
+        const auto lose = [&](qint64 helper)
+        {
+            if (!isTakenAway) { end(helper, SIGKILL); return; }
+            const QFileInfoList shown = shownIn(m_folder->path());
+            QCOMPARE(shown.size(), 1);
+            QVERIFY(TestEngineVault::unmount(shown.first().filePath()));
+        };
+        QVERIFY(std::ranges::any_of(family(hub.processId()), &Process::isPage));
+        // Once it starts itself again, in the same process, with a new helper and all that it had.
+        const qint64 first = helperOf(hub.processId());
+        QVERIFY(first > 0);
+        const qsizetype told = m_site->told.size();
+        lose(first);
+        QVERIFY(waitForVisit(int(told) + 1));
+        QCOMPARE(hub.state(), QProcess::Running);
+        QVERIFY2(m_site->told.last().contains(u"account=1"_s) && m_site->told.last().contains(u"there=yes"_s), qPrintable(m_site->told.last()));
+        const qint64 second = helperOf(hub.processId());
+        QVERIFY(second > 0 && second != first);
+        QVERIFY(!isRunning(first));
+        // Twice within a minute is no accident any more. It says so, and no page is left that could lose anything.
+        lose(second);
+        QTRY_VERIFY_WITH_TIMEOUT(std::ranges::none_of(family(hub.processId()), &Process::isPage), LoadMs);
+        QTest::qWait(3000);
+        QCOMPARE(helperOf(hub.processId()), 0);
+        QCOMPARE(m_site->told.size(), told + 1);
+        QCOMPARE(hub.state(), QProcess::Running);
+        hub.terminate();
+        QTRY_COMPARE_WITH_TIMEOUT(hub.state(), QProcess::NotRunning, LoadMs);
+    }
+
+    void twoStartsAtOnce()
+    {
+        signIn();
+        const qsizetype told = m_site->told.size();
+        QProcess one;
+        QProcess other;
+        startHub(one);
+        startHub(other);
+        QVERIFY(waitForVisit(int(told) + 1));
+        QTRY_VERIFY_WITH_TIMEOUT((one.state() == QProcess::NotRunning) != (other.state() == QProcess::NotRunning), LoadMs);
+        QProcess& left = one.state() == QProcess::Running ? one : other;
+        QCOMPARE((&left == &one ? other : one).exitCode(), 0);
+        QTest::qWait(1000);
+        QCOMPARE(m_site->told.size(), told + 1);
+        QVERIFY(helperOf(left.processId()) > 0);
+        left.terminate();
+        QTRY_COMPARE_WITH_TIMEOUT(left.state(), QProcess::NotRunning, LoadMs);
+        expectLastVisit();
+    }
+
+    void takesOverWhatTheEngineHasLeft()
+    {
+        QCOMPARE(visit(u"/store"_s, false), u"done stored"_s);
+        const QString plain = m_folder->filePath(u"profiles"_s);
+        {
+            const ProfileFolder profiles(m_folder->path());
+            QVERIFY(profiles.isValid());
+            TakeOver takeOver({ plain, profiles.path(), m_folder->filePath(u"vault/profiles"_s) }, [] { return true; });
+            QCOMPARE(takeOver.waiting(), QStringList { u"site"_s });
+            const TakeOver::Result result = takeOver.take(u"site"_s);
+            QVERIFY2(result.outcome == TakeOver::Outcome::Done, qPrintable(result.why));
+        }
+        QVERIFY(QDir(plain).isEmpty(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot));
+        QCOMPARE(readableBelow(m_folder->path()), QStringList());
+        QCOMPARE(visit(u"/check"_s), Everything);
+    }
+
+    void keepsTheSignInsFromBefore_data()
+    {
+        QTest::addColumn<bool>("canBeTaken");
+        QTest::newRow("taken over") << true;
+        QTest::newRow("one that has to stay where it is") << false;
+    }
+    /** The whole program, for somebody who had it before there was a vault. */
+    void keepsTheSignInsFromBefore()
+    {
+        QFETCH(const bool, canBeTaken);
+        QCOMPARE(visit(u"/store"_s, false, u"hub"_s), u"done stored"_s);
+        const QString cookies = m_folder->filePath(u"hub/profiles/site/data/Cookies"_s);
+        QVERIFY(QFile::exists(cookies));
+        if (!canBeTaken) { QVERIFY(QFile::link(m_folder->path(), m_folder->filePath(u"hub/profiles/site/data/elsewhere"_s))); }
+        for (int start = 0; start < 2; ++start)
+        {
+            QProcess hub;
+            startHub(hub);
+            QVERIFY(waitForVisit(int(m_site->told.size()) + 1));
+            QVERIFY2(m_site->told.last().contains(u"sid=MARK-cookie-7f3a91"_s), qPrintable(m_site->told.last()));
+            hub.terminate();
+            QTRY_COMPARE_WITH_TIMEOUT(hub.state(), QProcess::NotRunning, LoadMs);
+            QCOMPARE(QFile::exists(cookies), !canBeTaken);
+            QCOMPARE(QFile::exists(m_folder->filePath(u"hub/vault/profiles/site/data/Cookies"_s)), canBeTaken);
+        }
+    }
+};
+
+int main(int argc, char** argv)
+{
+    if (!qEnvironmentVariableIsSet("QT_QPA_PLATFORM") && !qEnvironmentVariableIsSet("DISPLAY")) { qputenv("QT_QPA_PLATFORM", "offscreen"); }
+    Engine::prepareProcess(argc, argv);
+    std::unique_ptr<ProfileFolder> profiles;
+    QApplication application(argc, argv);
+    const QStringList arguments = QCoreApplication::arguments();
+    if (const qsizetype at = arguments.indexOf(PageSwitch); at > 0) { return openPage(profiles, arguments.value(at + 1), arguments.value(at + 2)); }
+    TestEngineVault tests;
+    return QTest::qExec(&tests, argc, argv);
+}
+
+#include "tst_engine_vault.moc"

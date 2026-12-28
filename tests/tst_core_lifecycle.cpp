@@ -320,6 +320,27 @@ void LifecycleTest::theOpenAppStartsFirst()
         QCOMPARE(h->created, (QStringList { u"e"_s, u"b"_s }));
     }
     {
+        // Some have to wait until their profile is ready, and maybe the open one, too.
+        auto h = std::make_unique<Harness>(QList<Service>());
+        for (const QString& id : { u"a"_s, u"b"_s, u"c"_s })
+        {
+            h->config.services.append(makeService(id));
+            h->config.services.last().keepAlive = true;
+        }
+        h->config.settings.activeServiceId = u"a"_s;
+        h->manager->syncAtStart(h->config, { u"a"_s, u"c"_s, u"no such"_s });
+        h->advance(Minute);
+        h->sync();
+        h->select(u"c"_s);
+        QCOMPARE(h->created, QStringList { u"b"_s });
+        h->manager->unlock({ u"a"_s });
+        Harness::pump();
+        QCOMPARE(h->created, (QStringList { u"b"_s, u"a"_s }));
+        h->manager->unlock({ u"c"_s });
+        Harness::pump();
+        QCOMPARE(h->created, (QStringList { u"b"_s, u"a"_s, u"c"_s }));
+    }
+    {
         // Nor for one that cannot be loaded.
         Harness h({});
         h.config.services = { makeService(u"a"_s, QUrl(u"file:///etc/passwd"_s)), makeService(u"b"_s) };

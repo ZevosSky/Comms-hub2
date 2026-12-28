@@ -20,6 +20,9 @@ constexpr int SocketNumber = 3;
 constexpr std::uint32_t Version = 1;
 constexpr std::size_t MostKeys = 16;
 
+/** The program that may mount, only where a system puts it: PATH belongs to whoever has set it. The last one is for NixOS. */
+constexpr const char* Fusermounts[] { "/usr/bin/fusermount3", "/bin/fusermount3", "/run/wrappers/bin/fusermount3" };
+
 struct Order
 {
     std::uint32_t version = Version;

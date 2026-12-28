@@ -44,6 +44,7 @@ class MemoryStats;
 class MemoryWatch;
 class Notifier;
 class PaceKeeper;
+class ProfileVault;
 class Prompts;
 class ScreenWatch;
 class TaskbarBadge;
@@ -61,6 +62,7 @@ struct HubOptions
     QString dataFolder;                      ///< AppPaths::data, already prepared.
     QString electronFolder;                  ///< Empty: import nothing.
     QString downloadFolder;                  ///< Empty: the user's Downloads folder.
+    ProfileVault* vault = nullptr;           ///< Opened, and outlives this. Null: the profiles are where the engine has them, and that is all.
     bool startHidden = false;
     int trayWaitMs = 15000;                  ///< How long a hidden start waits for a desktop that is still starting to offer a tray.
     int trayGuardMs = 30000;                 ///< How often a window hidden in the tray checks that the tray still exists.
@@ -257,6 +259,9 @@ private:
     void presentPage();
     void onMainCloseRequested();
     void onTrayReady(bool available);
+    void startPages();
+    QStringList appsIn(const QStringList& folders) const;
+    void eraseProfile(const QString& id, std::function<void(bool)> done);
     void followLoginItem();                  ///< The switch shows what the system will really do.
     void checkForUpdatesAgain();             ///< The user or the PC is back. Mostly nothing: see UpdateChecker::checkIfDue().
     void welcomeFromElectron();              ///< On the one start that copied the old app's settings.

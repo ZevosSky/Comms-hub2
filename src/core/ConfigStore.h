@@ -27,6 +27,9 @@ const QList<Service>& builtInServices();                ///< Gmail, Calendar, Ta
  * covers all three. A second Google account is added as a custom app, which always gets a profile of its own.
  */
 QString profileOf(const QString& serviceId);
+/** The name of that profile's folder. The id comes from a file the user can edit, so anything unusual is replaced by a hash. Never with a
+ *  dot in it. */
+QString profileFolderOf(const QString& serviceId);
 
 struct IconChoice { QString key; QString label; };
 const QList<IconChoice>& iconLibrary();                 ///< Icons live in resources as :/icons/<key>.svg

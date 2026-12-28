@@ -47,9 +47,9 @@ cp "$here/archive-readme.txt" "$archive/$name-$version/README.txt"
 tar -C "$archive" --owner=0 --group=0 -czf "$out/$name-$version-linux-x86_64.tar.gz" "$name-$version"
 
 # Debian and Ubuntu. Libraries that must match the user's desktop are dependencies (see bundle.py). The bundled engine
-# plays sound through ALSA only, which these packages connect to PipeWire or PulseAudio.
+# plays sound through ALSA only, which these packages connect to PipeWire or PulseAudio. fuse3 is for the encrypted profiles.
 make_deb "$root" "$out/${name}_${version}_amd64.deb" "$version" \
-    "libc6 (>= $glibc), libasound2t64 | libasound2, libcups2t64 | libcups2, libdbus-1-3, libegl1, libfontconfig1, libfreetype6, libgbm1, libgl1, libglib2.0-0t64 | libglib2.0-0, libglx0, libice6, libopengl0, libsm6, libudev1, libwayland-client0, libwayland-cursor0, libwayland-egl1, libx11-6, libxcb-cursor0, libxcb-dri3-0, libxcb-glx0, libxcb-icccm4, libxcb-image0, libxcb-keysyms1, libxcb-randr0, libxcb-render-util0, libxcb-render0, libxcb-shape0, libxcb-shm0, libxcb-sync1, libxcb-xfixes0, libxcb-xkb1, libxcb1, libxcomposite1, libxdamage1, libxext6, libxfixes3, libxkbcommon-x11-0, libxkbcommon0, libxkbfile1, libxrandr2, libxtst6" \
+    "libc6 (>= $glibc), fuse3, libasound2t64 | libasound2, libcups2t64 | libcups2, libdbus-1-3, libegl1, libfontconfig1, libfreetype6, libgbm1, libgl1, libglib2.0-0t64 | libglib2.0-0, libglx0, libice6, libopengl0, libsm6, libudev1, libwayland-client0, libwayland-cursor0, libwayland-egl1, libx11-6, libxcb-cursor0, libxcb-dri3-0, libxcb-glx0, libxcb-icccm4, libxcb-image0, libxcb-keysyms1, libxcb-randr0, libxcb-render-util0, libxcb-render0, libxcb-shape0, libxcb-shm0, libxcb-sync1, libxcb-xfixes0, libxcb-xkb1, libxcb1, libxcomposite1, libxdamage1, libxext6, libxfixes3, libxkbcommon-x11-0, libxkbcommon0, libxkbfile1, libxrandr2, libxtst6" \
     "pipewire-alsa | pulseaudio, libasound2-plugins"
 
 # Fedora and openSUSE. rpmbuild derives the library dependencies; the bundled ones are filtered out both ways.
@@ -61,6 +61,7 @@ Release: 1
 Summary: Your messaging apps in one light window
 License: LicenseRef-Comms-Hub AND LGPL-3.0-only AND BSD-3-Clause AND OFL-1.1
 URL: https://github.com/ZevosSky/Comms-hub2
+Requires: /usr/bin/fusermount3
 Recommends: ca-certificates, xdg-desktop-portal, (pipewire-alsa or alsa-plugins-pulseaudio or alsa-plugins-pulse)
 AutoProv: no
 %global __requires_exclude ^($bundled)

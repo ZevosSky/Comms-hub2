@@ -927,9 +927,10 @@ void ServiceManager::sync(const HubConfig& config)
     d->settle();
 }
 
-void ServiceManager::syncAtStart(const HubConfig& config)
+void ServiceManager::syncAtStart(const HubConfig& config, const QStringList& locked)
 {
     apply(config);
+    close(locked);
     // Without a page to wait for they only wait for one another.
     const Entry* const open = d->find(d->activeId);
     qint64 turn = d->clock() + (open && open->createDue ? StartWaitMs : 0);
@@ -1166,6 +1167,12 @@ bool ServiceManager::reopenPages(const std::function<void()>& between)
 
 void ServiceManager::lock(const QStringList& ids)
 {
+    close(ids);
+    d->settle();
+}
+
+void ServiceManager::close(const QStringList& ids)
+{
     for (const QString& id : ids)
     {
         Entry* const entry = d->find(id);
@@ -1183,7 +1190,6 @@ void ServiceManager::lock(const QStringList& ids)
         entry->retryAttempt = 0;
         entry->crashes.clear();
     }
-    d->settle();
 }
 
 void ServiceManager::unlock(const QStringList& ids)

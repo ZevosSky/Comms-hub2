@@ -6,6 +6,7 @@
  * Pages report through their title, because by design the app cannot run scripts in them.
  */
 #include "Helper.h"
+#include "ProfileFolder.h"
 #include "Screens.h"
 #include "boxes/Box.h"
 #include "core/ServiceManager.h"
@@ -477,16 +478,17 @@ private:
     std::unique_ptr<WebView> makeView(const Service& wanted) { return makeView(wanted, m_delegate); }
     std::unique_ptr<WebView> makeView(const QString& id = u"alpha"_s) { return makeView(service(id)); }
     int liveProfiles() const { return m_engine->property("liveProfiles").toInt(); }
-    QString folderOf(const QString& id) const { return m_folder->filePath(u"profiles/"_s + id); }
+    QString folderOf(const QString& id) const { return m_profiles->filePath(id); }
     bool startEngine(bool goesOn = false)
     {
         QString error;
-        m_engine = Engine::create({ m_folder->filePath(u"profiles"_s), goesOn }, &error);
+        m_engine = Engine::create({ m_profiles->path(), goesOn }, &error);
         if (!m_engine) { qWarning("%s", qPrintable(error)); }
         return m_engine != nullptr;
     }
 
     std::unique_ptr<QTemporaryDir> m_folder;
+    std::unique_ptr<ProfileFolder> m_profiles;
     std::unique_ptr<Site> m_site;
     std::unique_ptr<Engine> m_engine;
     Delegate m_delegate;
@@ -498,7 +500,10 @@ private slots:
 #ifdef Q_OS_UNIX
         if (geteuid() == 0) { QSKIP("The engine keeps its sandbox, so it does not run as root."); }
 #endif
+        if (!ProfileFolder::isPossible()) { QSKIP("This system has no fuse3."); }
         m_folder = std::make_unique<QTemporaryDir>();
+        m_profiles = std::make_unique<ProfileFolder>(m_folder->path());
+        QVERIFY(m_profiles->isValid());
         QVERIFY(startEngine());
         if (!m_engine->property("liveProfiles").isValid()) { QSKIP("Written for the Qt WebEngine engine."); }
     }
@@ -506,6 +511,7 @@ private slots:
     void cleanupTestCase()
     {
         m_engine.reset();
+        m_profiles.reset();
         if (m_folder) { QTRY_VERIFY(m_folder->remove()); } // The engine's threads may still be writing a last file.
     }
 
@@ -630,7 +636,7 @@ private slots:
     {
         const Shown view(makeView());
         const QFile::Permissions others = QFile::ReadGroup | QFile::WriteGroup | QFile::ExeGroup | QFile::ReadOther | QFile::WriteOther | QFile::ExeOther;
-        QVERIFY(!(QFile::permissions(m_folder->filePath(u"profiles"_s)) & others));
+        QVERIFY(!(QFile::permissions(m_profiles->path()) & others));
         QVERIFY(!(QFile::permissions(folderOf(u"alpha"_s)) & others));
     }
 
@@ -643,6 +649,7 @@ private slots:
         m_engine->releaseProfile(u"../../escape"_s);
         QVERIFY(!QFileInfo::exists(m_folder->filePath(u"escape"_s)));
         QVERIFY(!QFileInfo::exists(m_folder->filePath(u"../escape"_s)));
+        QVERIFY(!QFileInfo::exists(m_profiles->filePath(u"escape"_s)) && !QFileInfo::exists(m_profiles->filePath(u"../escape"_s)));
     }
 
     // --- Loading -----------------------------------------------------------------------------------------------------
@@ -1072,7 +1079,9 @@ private slots:
         QCOMPARE(app.exitStatus(), QProcess::CrashExit);
 
         QString error;
-        const std::unique_ptr<Engine> next = Engine::create({ folder }, &error);
+        const ProfileFolder profiles(folder);
+        QVERIFY(profiles.isValid());
+        const std::unique_ptr<Engine> next = Engine::create({ profiles.path() }, &error);
         QVERIFY2(next, qPrintable(error));
         const Shown view(next->createView(service(u"killed"_s), m_delegate));
         LOAD(view, m_site->url(u"/check"_s));
@@ -1100,7 +1109,7 @@ private slots:
         QTest::qWait(500);
         QCOMPARE(calls, 1);
         QVERIFY(!QFileInfo::exists(folderOf(id)));
-        QVERIFY(QDir(m_folder->filePath(u"profiles/.trash"_s)).isEmpty(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot));
+        QVERIFY(QDir(m_profiles->filePath(u".trash"_s)).isEmpty(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot));
 
         m_engine->deleteProfileData(u"never-existed"_s, [&](bool result) { ++calls; ok = result; });
         QCOMPARE(calls, 1);
@@ -1123,7 +1132,7 @@ private slots:
         QVERIFY(startEngine());
         QVERIFY(!QFileInfo::exists(folderOf(id)));
         QVERIFY(QFileInfo::exists(folderOf(u"untouched"_s)));
-        QTRY_VERIFY(!QFileInfo::exists(m_folder->filePath(u"profiles/.trash"_s)));
+        QTRY_VERIFY(!QFileInfo::exists(m_profiles->filePath(u".trash"_s)));
     }
 
     void whatIsWrittenLongAfterwardsGoesToo()
@@ -4381,7 +4390,8 @@ int endWithDownloads()
 int endByAKill(const QString& folder, const QUrl& address)
 {
     QString error;
-    const std::unique_ptr<Engine> engine = Engine::create({ folder }, &error);
+    const ProfileFolder profiles(folder);
+    const std::unique_ptr<Engine> engine = Engine::create({ profiles.path() }, &error);
     if (!engine) { qWarning("%s", qPrintable(error)); return 1; }
     Delegate delegate;
     const Shown view(engine->createView(service(u"killed"_s), delegate));

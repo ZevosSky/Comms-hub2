@@ -306,7 +306,7 @@ void HubApp::clearNow(const QString& id)
     // None of them may open again before the old sign-in is gone, or it would live on in the new page.
     m_manager->lock(ids);
 
-    m_engine->deleteProfileData(id, [self = QPointer<HubApp>(this), profile, ids, name](bool ok)
+    eraseProfile(id, [self = QPointer<HubApp>(this), profile, ids, name](bool ok)
     {
         if (!self || self->m_closing) { return; }
         self->m_clearing.remove(profile);

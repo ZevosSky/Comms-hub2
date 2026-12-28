@@ -11,8 +11,6 @@
 
 #include <QString>
 
-#include <sys/types.h>
-
 namespace hub
 {
 
@@ -58,11 +56,11 @@ public:
     const QString& path() const { return m_path; }
     /** Can be read, and gives nothing, once the helper has ended by itself. */
     int socket() const { return m_socket; }
-    pid_t helper() const { return m_helper; }
+    qint64 helper() const { return m_helper; }
 
 private:
     int m_socket = -1;
-    pid_t m_helper = 0;
+    qint64 m_helper = 0;
     QString m_path;
 };
 

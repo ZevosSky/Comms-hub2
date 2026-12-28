@@ -14,8 +14,11 @@
 #include "app/SelfTest.h"
 
 #include "app/HubApp.h"
+#include "app/ProfileVault.h"
 #include "boxes/Box.h"
 #include "core/ConfigStore.h"
+#include "vault/Crypto.h"
+#include "vault/VaultMount.h"
 
 #include <QApplication>
 #include <QDir>
@@ -564,6 +567,7 @@ private:
     QString readsPictures();
     QString startApp();
     QString openHub();
+    QString profileRoot();
     QString isolatesSessions();
     QString asksThePage();
     QString opensPopup();
@@ -615,6 +619,11 @@ private:
     QSet<qint64> m_pageProcesses;        ///< Every process that ever served a page.
     QHash<QString, QString> m_signedIn;  ///< What each app had after it signed in last: cookies|localStorage.
     bool m_isToldOfTheFile = false;
+#ifdef Q_OS_LINUX
+    VaultMount m_mount;
+    MasterKeys m_keys;                   ///< Only for this test, and nowhere else.
+    bool m_isInTheClear = false;
+#endif
     std::unique_ptr<HubApp> m_hub;
     Engine* m_engine = nullptr;          ///< The app's own.
 };
@@ -908,12 +917,38 @@ QString SelfTest::startApp()
     return m_pageProcesses.isEmpty() ? u"the engine does not say which process serves the page"_s : QString();
 }
 
+/** Encrypted where the system allows it. Where it does not, the program works without, and says so. Empty: failed. */
+QString SelfTest::profileRoot()
+{
+    const QString data = m_folder->filePath(u"data"_s);
+#ifdef Q_OS_LINUX
+    if (!m_isInTheClear)
+    {
+        const bool isFirst = m_keys.empty();
+        if (isFirst)
+        {
+            m_keys.resize(1);
+            m_keys[0].id = 1;
+            if (!crypto::random(m_keys[0].key.data(), SecretKey::Bytes)) { return {}; }
+        }
+        const VaultMount::Result result = m_mount.start(data + u"/vault"_s, m_keys);
+        const bool isOpen = result.problem == VaultMount::Problem::None;
+        if (isFirst) { print(isOpen ? u"      profiles: encrypted"_s : u"      profiles: not encrypted, because "_s + ProfileVault::reason(result.problem, result.detail)); }
+        m_isInTheClear = isFirst && !isOpen;
+        if (!m_isInTheClear) { return isOpen ? m_mount.path() : QString(); }
+    }
+#endif
+    return data + u"/profiles"_s;
+}
+
 /** As the program does it at its start. */
 QString SelfTest::openHub()
 {
     const QString data = m_folder->filePath(u"data"_s);
+    const QString root = profileRoot();
+    if (root.isEmpty()) { return u"the encrypted folder could not be opened"_s; }
     QString error;
-    std::unique_ptr<Engine> engine = Engine::create({ data + u"/profiles"_s }, &error);
+    std::unique_ptr<Engine> engine = Engine::create({ root }, &error);
     if (!engine) { return error; }
 
     HubOptions options;
@@ -1648,6 +1683,10 @@ QString SelfTest::closesCleanly()
     notePages();
     m_hub.reset();
     if (!processesGone(m_pageProcesses)) { return u"page processes are still running after the app closed"_s; }
+#ifdef Q_OS_LINUX
+    m_mount.end();
+    if (!waitFor([&]() { return m_mount.waitForEnd(0); })) { return u"the helper that shows the encrypted folder is still running"_s; }
+#endif
     // The browser process lets go of its files a moment after the last page.
     return waitFor([&]() { return QDir(m_folder->path()).removeRecursively(); }) ? QString() : u"the temporary profile is still in use: "_s + m_folder->path();
 }

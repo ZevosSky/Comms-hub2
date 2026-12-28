@@ -3,7 +3,7 @@
 
   bundle.py <comms-hub binary> <Qt prefix> <output folder>
 
-libdocklayer.so, the dock's part for Wayland, has to lie beside the binary.
+libdocklayer.so, the dock's part for Wayland, and comms-hub-vault, which shows the encrypted profiles, have to lie beside the binary.
 
 The Qt prefix is a conda-forge environment (see build-packages.sh). Libraries that carry the build prefix inside them
 (font, keyboard, D-Bus, GL driver and sound configuration) or must match the running desktop come from the user's own
@@ -109,7 +109,12 @@ def main():
     if not module.exists():
         sys.exit(f"{module} is missing: the build has not found Qt's Wayland headers or wayland-scanner")
 
-    placed = {binary: out / "bin/comms-hub", module: out / "bin/libdocklayer.so", lib / "qt6/QtWebEngineProcess": out / "libexec/QtWebEngineProcess"}
+    helper = binary.with_name("comms-hub-vault")
+    if not helper.exists():
+        sys.exit(f"{helper} is missing, and without it no profile would be encrypted")
+
+    placed = {binary: out / "bin/comms-hub", module: out / "bin/libdocklayer.so", helper: out / "libexec/comms-hub-vault",
+              lib / "qt6/QtWebEngineProcess": out / "libexec/QtWebEngineProcess"}
     for kind, names in PLUGINS.items():
         source = lib / "qt6/plugins" / kind
         if kind == "printsupport" and not source.is_dir():
@@ -167,7 +172,7 @@ def main():
     (out / "bin/qt.conf").write_text(conf)
     (out / "libexec/qt.conf").write_text(conf)
 
-    copy_licenses(qt, [source for source in placed if source not in (binary, module)], out / "licenses")
+    copy_licenses(qt, [source for source in placed if source not in (binary, module, helper)], out / "licenses")
     print("From the user's system:", " ".join(sorted(system)))
 
 

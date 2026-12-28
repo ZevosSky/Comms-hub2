@@ -70,10 +70,24 @@ StoredFile::~StoredFile()
     ::close(m_number);
 }
 
-std::int64_t StoredFile::storedLength() const
+std::int64_t StoredFile::length() const
 {
+    if (!m_cipher) { return 0; }
     struct stat now {};
-    return ::fstat(m_number, &now) == 0 ? std::int64_t(now.st_size) : -std::int64_t(errno);
+    return ::fstat(m_number, &now) == 0 ? std::int64_t(FileCipher::plainLength(std::uint64_t(now.st_size))) : -std::int64_t(errno);
+}
+
+std::uint64_t StoredFile::lengthOf(int folder, const char* path, const struct stat& now)
+{
+    const std::uint64_t length = FileCipher::plainLength(std::uint64_t(now.st_size));
+    if (length == 0) { return 0; }
+    const int file = ::openat(folder, path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    if (file < 0) { return length; }                        // Whoever opens it will hear why.
+    std::uint8_t bytes[FileHeader::UsedBytes] {};
+    const ssize_t have = readAll(file, bytes, sizeof bytes, 0);
+    ::close(file);
+    FileHeader header;
+    return have >= 0 && FileHeader::read(bytes, header) == FileHeader::Reading::Lost ? 0 : length;
 }
 
 int StoredFile::open(int folder, const char* path, const MasterKeys& keys, std::unique_ptr<StoredFile>& file)
@@ -93,7 +107,7 @@ int StoredFile::open(int folder, const char* path, const MasterKeys& keys, std::
     {
     case FileHeader::Reading::Newer: return -EACCES;
     case FileHeader::Reading::Lost:
-        if (now.st_size > 0) { std::fputs("comms-hub-vault: a file has lost its first block, so all of it reads as zeros\n", stderr); }
+        if (now.st_size > 0) { std::fputs("comms-hub-vault: a file has lost its first block, so it is empty now\n", stderr); }
         break;
     case FileHeader::Reading::Ours:
     {
@@ -108,8 +122,8 @@ int StoredFile::open(int folder, const char* path, const MasterKeys& keys, std::
     return 0;
 }
 
-/** A new header. What was there can't be read any more, so `length` zeros take its place: the kernel has told that length already. */
-int StoredFile::makeOurs(std::uint64_t length)
+/** A new header, and nothing of what may have been there. */
+int StoredFile::makeOurs()
 {
     FileHeader header;
     if (m_keys.empty() || !FileHeader::make(m_keys.back().id, header)) { return -EIO; }
@@ -119,7 +133,6 @@ int StoredFile::makeOurs(std::uint64_t length)
     header.write(bytes);
     int error = cutOff(m_number, 0);
     if (error == 0) { error = writeAll(m_number, bytes, sizeof bytes, 0); }
-    if (error == 0 && length > 0) { error = cutOff(m_number, FileCipher::storedLength(length)); }
     if (error != 0)
     {
         cutOff(m_number, 0);
@@ -131,24 +144,20 @@ int StoredFile::makeOurs(std::uint64_t length)
 
 ssize_t StoredFile::read(std::uint64_t at, std::size_t bytes, Space& space, const std::uint8_t*& found)
 {
-    const std::int64_t stored = storedLength();
-    if (stored < 0) { return ssize_t(stored); }
+    const std::int64_t now = this->length();
+    if (now < 0) { return ssize_t(now); }
     if (bytes > MostBytes) { return -EINVAL; }
-    const std::uint64_t length = FileCipher::plainLength(std::uint64_t(stored));
+    const std::uint64_t length = std::uint64_t(now);
     if (at >= length) { return 0; }
 
     const std::uint64_t end = std::min(length, at + bytes);
     const std::uint64_t from = down(at, Unit);
     const std::size_t whole = std::size_t(up(end, Block) - from);
     std::uint8_t* const out = space.bytes.data();
-    ssize_t have = 0;
-    if (m_cipher)
-    {
-        have = readAll(m_number, out, whole, FileHeader::Bytes + from);
-        if (have < 0) { return have; }
-    }
+    const ssize_t have = readAll(m_number, out, whole, FileHeader::Bytes + from);
+    if (have < 0) { return have; }
     std::memset(out + have, 0, whole - std::size_t(have));
-    if (m_cipher && !m_cipher->decrypt(out, from, whole)) { return -EIO; }
+    if (!m_cipher->decrypt(out, from, whole)) { return -EIO; }
     found = out + (at - from);
     return ssize_t(end - at);
 }
@@ -157,12 +166,12 @@ int StoredFile::write(std::uint64_t at, const std::uint8_t* data, std::size_t by
 {
     if (bytes == 0) { return 0; }
     if (bytes > MostBytes || at > LongestFile) { return -EFBIG; }
-    std::int64_t stored = storedLength();
-    if (stored < 0) { return int(stored); }
-    const std::uint64_t length = FileCipher::plainLength(std::uint64_t(stored));
+    const std::int64_t now = this->length();
+    if (now < 0) { return int(now); }
+    const std::uint64_t length = std::uint64_t(now);
     if (!m_cipher)
     {
-        if (const int error = makeOurs(length); error != 0) { return error; }
+        if (const int error = makeOurs(); error != 0) { return error; }
     }
     if (down(at, Block) > length)
     {
@@ -207,9 +216,9 @@ int StoredFile::write(std::uint64_t at, const std::uint8_t* data, std::size_t by
     std::memset(out + whole, 0, zeros);
     if (const int error = writeAll(m_number, out + (first - unit), std::size_t(last - first) + zeros, FileHeader::Bytes + first); error != 0) { return error; }
     if (!grows) { return 0; }
-    stored = storedLength();
-    if (stored < 0) { return int(stored); }
-    return std::uint64_t(stored) == FileCipher::storedLength(end) ? 0 : cutOff(m_number, FileCipher::storedLength(end));
+    struct stat after {};                                   // A longer file or a crash may have left something behind the end.
+    if (::fstat(m_number, &after) != 0) { return -errno; }
+    return std::uint64_t(after.st_size) == FileCipher::storedLength(end) ? 0 : cutOff(m_number, FileCipher::storedLength(end));
 }
 
 /** Zeros behind the last byte, before the file grows over it. A longer file or a crash may have left something there. */
@@ -234,19 +243,21 @@ int StoredFile::closeEnd(std::uint64_t length)
 int StoredFile::setLength(std::uint64_t length)
 {
     if (length > LongestFile) { return -EFBIG; }
-    const std::int64_t stored = storedLength();
-    if (stored < 0) { return int(stored); }
     if (length == 0)
     {
         m_cipher.reset();                                   // What comes next gets a new salt.
         return cutOff(m_number, 0);
     }
-    if (!m_cipher) { return makeOurs(length); }
-    const std::uint64_t now = FileCipher::plainLength(std::uint64_t(stored));
-    if (length == now) { return 0; }
-    if (length > now)
+    const std::int64_t now = this->length();
+    if (now < 0) { return int(now); }
+    if (length == std::uint64_t(now)) { return 0; }
+    if (!m_cipher)
     {
-        if (const int error = closeEnd(now); error != 0) { return error; }
+        if (const int error = makeOurs(); error != 0) { return error; }
+    }
+    if (length > std::uint64_t(now))
+    {
+        if (const int error = closeEnd(std::uint64_t(now)); error != 0) { return error; }
     }
     return cutOff(m_number, FileCipher::storedLength(length)); // Shorter is one step, so nothing can come in between.
 }

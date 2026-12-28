@@ -10,13 +10,11 @@
 #include "engine/qtwebengine/ProfileHost.h"
 #include "engine/qtwebengine/QtWebView.h"
 
-#include <QCryptographicHash>
 #include <QDir>
 #include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
 #include <QQuickWindow>
-#include <QRegularExpression>
 #include <QThread>
 #include <QUuid>
 #include <QtWebEngineCore/qtwebenginecoreglobal.h>
@@ -50,14 +48,6 @@ constexpr int TrimMs = 3000;
 constexpr int WriteMs = 250;
 /** At the end of the program: how long a print that is under way may take. */
 constexpr int LastPrintMs = 10000;
-
-/** The folder of a service. Its id comes from a file the user can edit, so anything unusual is replaced by a hash. */
-QString folderName(const QString& id)
-{
-    static const QRegularExpression plain(u"\\A[A-Za-z0-9][A-Za-z0-9_-]{0,63}\\z"_s);
-    if (plain.match(id).hasMatch()) { return id; }
-    return "id-"_L1 + QString::fromLatin1(QCryptographicHash::hash(id.toUtf8(), QCryptographicHash::Sha256).toHex());
-}
 
 bool makePrivateFolder(const QString& path)
 {
@@ -105,11 +95,12 @@ std::unique_ptr<Engine> Engine::create(const EngineOptions& options, QString* er
     {
         return fail(u"The folder for sign-in data could not be created: %1"_s.arg(root));
     }
-    return std::make_unique<QtWebEngineEngine>(root, QString::fromUtf8(script.readAll()), options.goesOn);
+    EngineOptions used = options;
+    used.profileRoot = root;
+    return std::make_unique<QtWebEngineEngine>(std::move(used), QString::fromUtf8(script.readAll()));
 }
 
-QtWebEngineEngine::QtWebEngineEngine(const QString& profileRoot, const QString& guestScript, bool goesOn)
-    : m_root(profileRoot), m_guestScript(guestScript), m_goesOn(goesOn)
+QtWebEngineEngine::QtWebEngineEngine(EngineOptions options, const QString& guestScript) : m_options(std::move(options)), m_guestScript(guestScript)
 {
     m_disk.setMaxThreadCount(1);
     emptyTrash(); // Left behind when the app was closed during a removal.
@@ -128,7 +119,7 @@ QtWebEngineEngine::~QtWebEngineEngine()
     m_quitting.release();
     m_disk.waitForDone();
     // Now and then Chromium writes the index of a cache long after its profile has gone. The next start takes it away.
-    for (const QString& id : std::as_const(m_removed)) { markForDeletion(m_root + u'/' + folderName(id)); }
+    for (const QString& id : std::as_const(m_removed)) { markForDeletion(folderOf(id)); }
 }
 
 void QtWebEngineEngine::waitForPages()
@@ -168,6 +159,12 @@ QString QtWebEngineEngine::drawing() const
     return QQuickWindow::sceneGraphBackend() == "software"_L1 ? u"without a graphics card"_s : u"with OpenGL"_s;
 }
 
+QString QtWebEngineEngine::folderOf(const QString& id) const
+{
+    const QString name = profileFolderOf(id);
+    return (m_options.rootOf ? m_options.rootOf(name) : m_options.profileRoot) + u'/' + name;
+}
+
 std::shared_ptr<ProfileHost> QtWebEngineEngine::hostFor(const QString& id)
 {
     Slot& slot = m_slots[id];
@@ -175,11 +172,11 @@ std::shared_ptr<ProfileHost> QtWebEngineEngine::hostFor(const QString& id)
     // Two profiles on one folder would destroy each other's files, so one that is still there is used again.
     if (slot.host) { return slot.host; }
 
-    const QString folder = m_root + u'/' + folderName(id);
+    const QString folder = folderOf(id);
     makePrivateFolder(folder);
     // Not everything could be deleted, and now somebody may sign in here anew.
     QFile::remove(folder + u'/' + DeleteMark);
-    slot.host = ProfileHost::open(folderName(id), folder, m_guestScript, !m_goesOn && !m_seen.contains(id));
+    slot.host = ProfileHost::open(profileFolderOf(id), folder, m_guestScript, !m_options.goesOn && !m_seen.contains(id));
     if (!slot.host) { m_slots.erase(id); return nullptr; }
     m_seen.insert(id);
     m_removed.remove(id);
@@ -242,7 +239,7 @@ void QtWebEngineEngine::deleteProfileData(const QString& serviceId, std::functio
     const QString profile = profileOf(serviceId);
     m_removals[profile].push_back(std::move(done));
     // Pages and the profile have to go first, and the program may end before they have.
-    markForDeletion(m_root + u'/' + folderName(profile));
+    markForDeletion(folderOf(profile));
     const auto it = m_slots.find(profile);
     if (it == m_slots.end())
     {
@@ -271,8 +268,8 @@ void QtWebEngineEngine::removeFolder(const QString& id)
 {
     // Moved away first, in one step: from then on the data is out of reach even if the app is closed right now, and a new
     // app with the same id starts in a folder of its own.
-    const QString folder = m_root + u'/' + folderName(id);
-    const QString trash = m_root + u'/' + TrashFolder;
+    const QString folder = folderOf(id);
+    const QString trash = QFileInfo(folder).path() + u'/' + TrashFolder;
     const QString grave = trash + u'/' + QUuid::createUuid().toString(QUuid::WithoutBraces);
     const bool nothingThere = !QFileInfo::exists(folder);
     const bool moved = !nothingThere && makePrivateFolder(trash) && QDir().rename(folder, grave);
@@ -295,7 +292,7 @@ void QtWebEngineEngine::folderRemoved(const QString& id, const QString& grave, b
 {
     auto finished = m_removing.extract(grave);
     if (finished.empty()) { return; }
-    if (ok && !m_slots.contains(id) && QFileInfo::exists(m_root + u'/' + folderName(id)))
+    if (ok && !m_slots.contains(id) && QFileInfo::exists(folderOf(id)))
     {
         // Chromium's threads were still closing the cache and made the folder anew for its index.
         std::ranges::move(finished.mapped(), std::back_inserter(m_removals[id]));
@@ -307,8 +304,8 @@ void QtWebEngineEngine::folderRemoved(const QString& id, const QString& grave, b
 
 void QtWebEngineEngine::emptyTrash()
 {
-    const QString trash = m_root + u'/' + TrashFolder;
-    const QDir root(m_root);
+    const QDir root(m_options.profileRoot);
+    const QString trash = root.filePath(TrashFolder);
     for (const QString& name : root.entryList(QDir::Dirs | QDir::NoDotAndDotDot))
     {
         const QString folder = root.filePath(name);

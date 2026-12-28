@@ -11,6 +11,7 @@
 #include "core/UrlPolicy.h"
 
 #include <QBuffer>
+#include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
 #include <QFileInfo>
@@ -1132,6 +1133,14 @@ QString profileOf(const QString& serviceId)
 {
     // No custom app can have these ids: normalized() keeps the built-in ones for the built-ins.
     return serviceId == "calendar"_L1 || serviceId == "tasks"_L1 ? u"gmail"_s : serviceId;
+}
+
+QString profileFolderOf(const QString& serviceId)
+{
+    const QString id = profileOf(serviceId);
+    static const QRegularExpression plain(u"\\A[A-Za-z0-9][A-Za-z0-9_-]{0,63}\\z"_s);
+    if (plain.match(id).hasMatch()) { return id; }
+    return "id-"_L1 + QString::fromLatin1(QCryptographicHash::hash(id.toUtf8(), QCryptographicHash::Sha256).toHex());
 }
 
 const QList<IconChoice>& iconLibrary()

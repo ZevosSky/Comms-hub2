@@ -1720,7 +1720,7 @@ private slots:
     void backgroundPageShowsNoMessageBox()
     {
         QFETCH(const int, how);
-        m_site->page(u"/later"_s, "<title>0</title><script>setTimeout(() => { alert('hello'); document.title = 'c:' + confirm('sure?'); }, 300)</script>");
+        m_site->page(u"/later"_s, "<title>0</title><script>setTimeout(() => { alert('hello'); document.title = 'c:' + confirm('sure?'); }, 800)</script>");
         Shown view(makeView());
         LOAD(view, m_site->url(u"/later"_s));
         if (how == 0) { view->widget()->setParent(nullptr); }  // As the app does it.
@@ -1729,9 +1729,17 @@ private slots:
         EXPECT_TITLE(view, u"c:false"_s); // Blocks here if a box opens: nobody would close it.
     }
 
+    void viewCanGoWhileItsMessageBoxIsOpen_data()
+    {
+        QTest::addColumn<QByteArray>("script");
+        QTest::newRow("while it loads") << QByteArray("alert('hello');");
+        QTest::newRow("later") << QByteArray("onload = () => setTimeout(() => { alert('hello'); }, 200);");
+    }
+
     void viewCanGoWhileItsMessageBoxIsOpen()
     {
-        m_site->page(u"/alert"_s, "<title>0</title><script>setTimeout(() => { alert('hello'); }, 50)</script>");
+        QFETCH(const QByteArray, script);
+        m_site->page(u"/alert"_s, "<title>0</title><script>" + script + "</script>");
         auto view = std::make_unique<Shown>(makeView());
         bool gone = false;
         QTimer killer;
@@ -1740,8 +1748,8 @@ private slots:
             if (view && QApplication::activeModalWidget()) { view.reset(); gone = true; }
         });
         killer.start(20);
-        LOAD(*view, m_site->url(u"/alert"_s));
-        QTRY_VERIFY(gone);
+        (*view)->load(m_site->url(u"/alert"_s));             // Nothing says "loaded" any more when the view goes first.
+        QTRY_VERIFY_WITH_TIMEOUT(gone, LoadMs);
         QTRY_VERIFY(!QApplication::activeModalWidget());
     }
 

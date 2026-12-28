@@ -4,8 +4,8 @@
  */
 #include "engine/qtwebengine/GuestQuery.h"
 
-#include <QJsonDocument>
-#include <QJsonObject>
+#include "engine/common/GuestAnswer.h"
+
 #include <QPointer>
 #include <QTimer>
 #include <QWebEngineFrame>
@@ -22,8 +22,6 @@ namespace
 {
 
 constexpr int MaxFrames = 100;
-constexpr int MaxCaptures = 1000;
-constexpr int MaxAnswerLength = 200;
 constexpr int MaxUnanswered = 200;
 
 QList<QWebEngineFrame> framesOf(QWebEnginePage& page)
@@ -63,10 +61,7 @@ GuestQuery::GuestQuery(QWebEnginePage& page, bool askUnload, int timeoutMs, std:
     for (const QWebEngineFrame& frame : framesOf(page)) { (mayStaySilent(frame, mainFrame) ? blank : others).append(frame); }
     if (others.isEmpty() || backlog->frames + others.size() > MaxUnanswered) { return; } // The timer says "no answer".
 
-    // typeof and length are not the page's to change, so an over-long answer never leaves the renderer.
-    const QString script = u"(() => { try { const s = window.__commsHubState(%1);"
-                           u" return typeof s === 'string' && s.length <= %2 ? s : ''; } catch { return ''; } })()"_s
-                               .arg(askUnload ? u"true"_s : u"false"_s).arg(MaxAnswerLength);
+    const QString script = guestQuestion(askUnload);
     m_waiting = static_cast<int>(others.size());
     if (backlog->blankFrames + blank.size() <= MaxUnanswered) { ask(blank, script, backlog, &Backlog::blankFrames, 0); }
     ask(others, script, backlog, &Backlog::frames, 1);
@@ -85,25 +80,11 @@ void GuestQuery::ask(QList<QWebEngineFrame>& frames, const QString& script, cons
     }
 }
 
-GuestState GuestQuery::parse(const QString& text, bool askUnload)
-{
-    GuestState state;
-    if (text.isEmpty() || text.size() > MaxAnswerLength) { return state; }
-    const QJsonObject answer = QJsonDocument::fromJson(text.toUtf8()).object();
-    state.draft = answer.value("draft"_L1).toBool(false);
-    state.captures = static_cast<int>(std::clamp(answer.value("captures"_L1).toDouble(0), 0.0, double(MaxCaptures)));
-    state.vetoesUnload = askUnload && answer.value("veto"_L1).toBool(false);
-    return state;
-}
-
 void GuestQuery::add(const QString& text, int weight)
 {
     if (!m_callback) { return; }
     // A frame without guest.js (the PDF viewer, an empty frame) answers with nothing, and has nothing to protect.
-    const GuestState frame = parse(text, m_askUnload);
-    m_state.draft = m_state.draft || frame.draft;
-    m_state.captures = std::min(MaxCaptures, m_state.captures + frame.captures);
-    m_state.vetoesUnload = m_state.vetoesUnload || frame.vetoesUnload;
+    if (const std::optional<GuestState> frame = readGuestAnswer(text, m_askUnload)) { addGuestAnswer(m_state, *frame); }
     m_waiting -= weight;
     if (m_waiting == 0) { finish(true); }
 }

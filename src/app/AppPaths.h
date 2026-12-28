@@ -13,6 +13,7 @@ struct AppPaths
 {
     QString data;     ///< Holds hub-config.json, icons/ and profiles/. Private to the user.
     QString electron; ///< The Electron version's folder. Only ever read. Empty: nothing to import.
+    bool isPicked = false; ///< See custom(). The usual place is private already, so nothing is asked of what lies above it.
 
     QString profiles() const { return data + QStringLiteral("/profiles"); }
 
@@ -21,8 +22,11 @@ struct AppPaths
     /** A folder picked on the command line: a separate profile that never imports anything. */
     static AppPaths custom(const QString& folder);
 
-    /** Creates the data folder for this user only. Returns an error to show, or an empty string. */
-    QString prepare() const;
+    /**
+     * Creates the data folder for this user only. Returns an error to show, or an empty string. `warning` gets a sentence when
+     * other users may still get at what is in it.
+     */
+    QString prepare(QString* warning = nullptr) const;
 };
 
 } // namespace hub

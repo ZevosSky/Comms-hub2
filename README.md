@@ -240,7 +240,10 @@ comms-hub [--hidden] [--profile-dir <path>] [--self-test] [--version] [--help]
 - `--hidden` starts in the tray. "Start at login" uses it.
 - `--profile-dir <path>` keeps settings and sign-ins in another folder. Each folder can have one running copy. It has to be
   on a disk of this PC and must not be kept the same on two PCs: on Windows sign-ins work only on the PC they were made on,
-  and one PC would write over those of the other.
+  and one PC would write over those of the other. Choose a folder where only you can write. On Linux Comms Hub does not start
+  when other users could put a folder of theirs in its place, and it says so when the disk or a group may let others in. On
+  Windows a folder that it makes outside of your user folder can be opened by you and by administrators only; if you made it
+  yourself and others can open it, it says so.
 - `--self-test` proves that the engine and the app work together on this PC. It runs the real app with a temporary
   profile against small web servers on 127.0.0.1 (on Linux also one whose certificate must be refused), loads nothing from
   anywhere else, shows no window, and takes five minutes at most. It prints one `PASS` or `FAIL` line per check, writes the
@@ -258,13 +261,14 @@ comms-hub [--hidden] [--profile-dir <path>] [--self-test] [--version] [--help]
 | Windows | `%LOCALAPPDATA%\Comms Hub Native` |
 | Linux | `~/.config/Comms Hub Native` (or under `$XDG_CONFIG_HOME`) |
 
-- `hub-config.json`: apps, settings, window position and remembered camera and microphone answers. Beside it lies
+- `hub-config.json`: apps, settings, window position and what you have allowed or blocked. Beside it lies
   `hub-config.good.json`, what the last good start has read. It is used when the first file is damaged or gone. Apps you
   have removed since stay removed, what you blocked stays blocked, and what you had allowed is asked again.
   `hub-config.v2.json` (or a higher number) is what a newer Comms Hub had written before an older one wrote over it.
 - `icons`: pictures you chose for apps.
 - `profiles`: one browser profile per app, with its cookies and cache. **Whoever can read this folder can use your
-  accounts.** On Linux only your user can open it.
+  accounts.** On Linux only your user can open it, unless you keep it on a disk without access rights, such as many USB
+  sticks.
 
 "Remove app" can delete that app's profile as well. The built-in apps have "Sign out and clear data" instead: they stay,
 but their data goes. Gmail, Calendar and Tasks share one sign-in and are signed out together. If Comms Hub ends before the
@@ -283,11 +287,14 @@ The pages are treated as untrusted, even the ones you signed in to.
   holds back passkey and security-key questions that a page asks before you have touched it. That is a courtesy, not a
   protection: a page can get around it.
   The program also asks a page whether it has drawn anything yet. The answer only decides the colour below the page.
+- **An app's own site** is the one of its address and the one that this address leads to. An address with `http://` is not
+  encrypted, so anyone on the network can lead it somewhere else: from there only the same site counts as the app's own, for
+  example the same address with `https://`.
 - **Permissions.** An app's own site may use the camera and microphone. Any other site inside it has to ask. "Always
   allow" makes a yes last; a Block always lasts. Only an app's own site can show notifications. Location, reading the
-  clipboard, USB and everything else is refused without a question. A page can put something on the clipboard only in the
-  five seconds after you clicked or typed in it, and so can, on Linux, the sites inside that page. The next page gets none
-  of that time.
+  clipboard, USB and everything else that is not named here is refused without a question. A page can put something on the
+  clipboard only in the five seconds after you clicked or typed in it, and so can, on Linux, the sites inside that page. The
+  next page gets none of that time.
   - Sharing the screen asks every time, and nothing is shared before you have chosen what. On Linux that is one box: it says
     which app and site ask, and your choice of a screen or window is the yes. On Windows the choice is Edge's own box, which
     does not know the app or these rules, so a short question comes before it.
@@ -299,6 +306,11 @@ The pages are treated as untrusted, even the ones you signed in to.
     them goes on, so that a stray click does not answer it. The button on the left is always the one that changes nothing.
   - "Site permissions: Reset" in the panel, or "Reset site permissions" in the app's right-click menu, makes every other site
     ask again. One that is recording goes on until it stops or you reload the app.
+- **Servers on this PC and in your network.** On Windows a page from the internet, the app's own included, has to ask before it
+  talks to them, if Edge has that check. On Linux it cannot ask and is refused, except that a WebSocket connection still
+  reaches this PC. The Ubuntu package uses an older engine without this protection. A company sign-in that needs a helper
+  program on the PC, such as Okta FastPass, therefore works on Windows after a yes and not with the Linux download. An app
+  whose own address is on this PC or in your network goes on working.
 - **Boxes a page causes**, its questions and sign-ins included, stand over the upper edge of the page, where no page can
   draw, and ignore the first clicks as well. (On Wayland the desktop decides where a box stands.)
 - **Boxes a page opens** name the site that opened them. A site inside another page cannot ask you to type something: that
@@ -317,10 +329,10 @@ The pages are treated as untrusted, even the ones you signed in to.
 - **Where a page is.** The panel shows the site a page is really on. When that is neither the app's own site nor a
   known sign-in page, a line above the page says so.
 - **Links.** A window opened by an app stays in the app only for its own site and for known sign-in providers. Other web
-  links go to your browser, and `mailto:` and `tel:` to the program your system uses for them. A link to any other
-  program (`msteams:`) asks each time. `file:`, `javascript:` and others that can do damage are blocked, and so are
-  windows for pages that have no address of their own (`blob:`): you get a message instead. All of it is rate-limited per
-  app. What is started this way gets none of the files Comms Hub has open.
+  links go to your browser, and `mailto:` and `tel:` to the program your system uses for them. A mail link cannot attach a
+  file. A link to any other program (`msteams:`) asks each time. `file:`, `javascript:` and others that can do damage are
+  blocked, and so are windows for pages that have no address of their own (`blob:`): you get a message instead. All of it is
+  rate-limited per app. What is started this way gets none of the files Comms Hub has open.
 - **Without a click** nothing opens in your browser, in another program or as an empty window, and an app that is not on
   screen opens no window at all. The title row says once what was refused, with a button to open it; for an app in the
   background it is only counted.
@@ -329,6 +341,9 @@ The pages are treated as untrusted, even the ones you signed in to.
   five.
 - **Downloads** get a safe, unused name in the Downloads folder, without a leading dot and never in the home folder itself,
   or go where you choose. The "Save as" box names the app and opens only for the app on screen. The app never opens a file.
+  When you have not used an app lately, a page saves one file by itself. The others wait for a "Save" in the title row, and
+  so does everything past 20 files in ten minutes from other sites. On Windows Edge decides what waits: from the second file
+  another site saves without a new click. The notification names the site that sent the file.
 - **Notifications** carry the app's name, are cleaned of markup, and are folded together when there are too many.
 - **Updates.** The app asks GitHub for the latest version number, after the start and at most once a day while you use it,
   and offers the release page. It never downloads or installs anything.

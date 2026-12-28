@@ -10,6 +10,7 @@
 #include "Helper.h"
 #include "Screens.h"
 
+#include "app/AppPaths.h"
 #include "app/Autostart.h"
 #include "app/DesktopMotion.h"
 #include "app/Downloads.h"
@@ -31,6 +32,7 @@
 #include "ui/Icons.h"
 #include "ui/Motion.h"
 #include "ui/ThemeHost.h"
+#include "ui/Words.h"
 #include "ui/controls/Text.h"
 #include "ui/window/Messages.h"
 #include "ui/window/WindowHome.h"
@@ -92,6 +94,7 @@
 #ifndef Q_OS_WIN
 #include <fcntl.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
 #endif
@@ -767,6 +770,13 @@ private slots:
     void unusedAppsGoWhenMemoryRunsShort();
     void limitsPopups();
     void decidesPermissions();
+#ifndef Q_OS_WIN
+    void pickedFoldersArePrivate_data();
+    void pickedFoldersArePrivate();
+    void sharedGroupsGetAWarning();
+#else
+    void foldersOutsideTheUsersOwnArePrivate();
+#endif
     void runsOnce();
     void findsTheRunningCopyUnderAnyName();
     void passesTheActivationTokenOn();
@@ -842,6 +852,7 @@ private slots:
     void limitsPopupsOfAnApp();
     void letsOwnSiteUseTheCamera();
     void asksForOtherSites();
+    void asksBeforeAPageTalksToThisComputer();
     void remembersABlock();
     void withdrawsQuestionsOnNavigation();
     void alwaysAsksForTheScreen();
@@ -861,6 +872,10 @@ private slots:
     void saysWhyADownloadFailed_data();
     void saysWhyADownloadFailed();
     void saysThatADownloadWasRefused();
+    void aPageSavesOneFileWithoutAClick();
+    void filesAfterAClickAreSaved();
+    void edgeAsksAboutMoreFiles();
+    void savedFilesNameTheirSender();
     void aPopupsDownloadOutlivesIt();
     void saveAsCanBeCancelled();
     void saveAsNamesTheAppAndNeedsItOnScreen();
@@ -1340,7 +1355,104 @@ void TestAppHub::decidesPermissions()
     QCOMPARE(decidePermission(Permission::Notifications, own, false, {}), Deny);
     QCOMPARE(decidePermission(Permission::ClipboardRead, own, true, {}), Deny);
     QCOMPARE(decidePermission(Permission::Camera, {}, true, {}), Deny);
+    // Servers on this computer and at home: not even the app's own site may just go there.
+    for (const auto& [permission, key] : { std::pair(Permission::ThisComputer, u"this-computer"_s), std::pair(Permission::LocalNetwork, u"local-network"_s) })
+    {
+        QCOMPARE(permissionKeys(permission), QStringList { key });
+        QCOMPARE(decidePermission(permission, own, true, {}), Ask);
+        QCOMPARE(decidePermission(permission, own, false, {}), Ask);
+        QCOMPARE(decidePermission(permission, own, false, { { u"camera"_s, true } }), Ask);
+        QCOMPARE(decidePermission(permission, own, false, { { key, true } }), Allow);
+        QCOMPARE(decidePermission(permission, own, true, { { key, false } }), Deny);
+    }
 }
+
+#ifndef Q_OS_WIN
+void TestAppHub::pickedFoldersArePrivate_data()
+{
+    QTest::addColumn<uint>("mode");
+    QTest::addColumn<bool>("starts");
+    QTest::newRow("only mine") << 0700u << true;
+    QTest::newRow("others may look") << 0755u << true;
+    QTest::newRow("everybody may write") << 0777u << false;
+    QTest::newRow("others may write") << 0757u << false;
+    QTest::newRow("everybody, but each his own, as in /tmp") << 01777u << true;
+}
+
+/** Whoever may write in the folder above can put a folder of his own in the place of ours, and gets every sign-in after that. */
+void TestAppHub::pickedFoldersArePrivate()
+{
+    QFETCH(const uint, mode);
+    QFETCH(const bool, starts);
+    QTemporaryDir root;
+    const QString above = root.filePath(u"above"_s);
+    QVERIFY(QDir().mkpath(above + u"/between"_s));
+    QCOMPARE(::chmod(QFile::encodeName(above).constData(), static_cast<mode_t>(mode)), 0);
+    const auto shut = qScopeGuard([&] { ::chmod(QFile::encodeName(above).constData(), 0700); });
+    const QString data = above + u"/between/hub"_s;
+    QString warning;
+    const QString problem = AppPaths::custom(data).prepare(&warning);
+    QCOMPARE(problem.isEmpty(), starts);
+    QVERIFY(starts || problem.contains(data));
+    QCOMPARE(warning, QString());
+    if (starts) { QCOMPARE(QFile::permissions(data) & (QFile::ReadGroup | QFile::ReadOther | QFile::ExeOther), QFile::Permissions()); }
+
+    // A link that leads there, or one that lies there, is no way round it.
+    const QString link = root.filePath(u"link"_s);
+    QVERIFY(QFile::link(above + u"/between"_s, link));
+    QCOMPARE(AppPaths::custom(link + u"/hub"_s).prepare().isEmpty(), starts);
+    const QString safe = root.filePath(u"safe"_s);
+    QVERIFY(QDir().mkpath(safe));
+    QVERIFY(QFile::link(safe, above + u"/way"_s));
+    QCOMPARE(AppPaths::custom(above + u"/way/hub"_s).prepare().isEmpty(), starts);
+
+    // The usual place needs none of this.
+    AppPaths usual;
+    usual.data = above + u"/usual"_s;
+    QCOMPARE(usual.prepare(&warning), QString());
+    QCOMPARE(warning, QString());
+}
+
+void TestAppHub::sharedGroupsGetAWarning()
+{
+    gid_t groups[64];
+    const int count = ::getgroups(64, groups);
+    const gid_t* const other = std::find_if(groups, groups + std::max(count, 0), [](gid_t one) { return one != ::getegid() && one != 0; });
+    if (count <= 0 || other == groups + count) { QSKIP("This user is in no other group."); }
+    QTemporaryDir root;
+    const QString above = root.filePath(u"team"_s);
+    QVERIFY(QDir().mkpath(above));
+    QCOMPARE(::chown(QFile::encodeName(above).constData(), ::geteuid(), *other), 0);
+    QCOMPARE(::chmod(QFile::encodeName(above).constData(), 0770), 0);
+    QString warning;
+    QCOMPARE(AppPaths::custom(above + u"/hub"_s).prepare(&warning), QString());
+    QVERIFY2(warning.startsWith(u"Other users of this computer may be able to open "_s), qPrintable(warning));
+
+    // The window says it once.
+    Fixture hub({}, false, false, [&](HubOptions& options) { options.folderWarning = warning; });
+    QCOMPARE(hub.message(), warning);
+}
+#else
+/** Below the drive itself, where a new folder is open to everybody who signs in on the PC. */
+void TestAppHub::foldersOutsideTheUsersOwnArePrivate()
+{
+    const QString drive = QDir::rootPath();
+    const QString made = drive + u"comms-hub-test-%1"_s.arg(QCoreApplication::applicationPid());
+    if (!QDir().mkdir(made)) { QSKIP("This user may not make a folder there."); }
+    const auto tidy = qScopeGuard([&] { QDir(made).removeRecursively(); });
+    QString warning;
+    QCOMPARE(AppPaths::custom(made).prepare(&warning), QString());
+    QVERIFY2(warning.startsWith(u"Other users of this computer may be able to open "_s), "a folder that the user made is let through without a word");
+    // One that the program makes says nothing, neither then nor at the next start.
+    for (int time = 0; time < 2; ++time)
+    {
+        warning.clear();
+        QCOMPARE(AppPaths::custom(made + u"/inner"_s).prepare(&warning), QString());
+        QCOMPARE(warning, QString());
+    }
+    QVERIFY(QDir(made + u"/inner"_s).mkpath(u"profiles"_s));
+}
+#endif
 
 void TestAppHub::runsOnce()
 {
@@ -3182,6 +3294,38 @@ void TestAppHub::asksForOtherSites()
     QTRY_COMPARE(openQuestions().size(), 0);
 }
 
+void TestAppHub::asksBeforeAPageTalksToThisComputer()
+{
+    Fixture hub;
+    const QUrl company(u"https://company.okta.example/"_s);
+    hub.page(u"one"_s)->reportCommit(OneHome);
+    QVERIFY(!hub.ask(u"one"_s, OneHome, Permission::LocalNetwork).has_value());
+    QTRY_COMPARE(openQuestions().size(), 1);
+    QCOMPARE(openQuestions().first()->text(), u"one wants to talk to other devices in your network"_s);
+    QVERIFY(press(u"Not now"_s));
+    QCOMPARE(hub.lastAnswer(), std::optional(false));
+
+    QVERIFY(!hub.ask(u"one"_s, company, Permission::ThisComputer).has_value());
+    QCOMPARE(openQuestions().first()->text(), u"one wants to talk to programs on this computer"_s);
+    QVERIFY(openQuestions().first()->detail().contains("https://company.okta.example"_L1));
+    openQuestions().first()->checkBox()->setChecked(true);
+    QVERIFY(press(u"Allow"_s));
+    QCOMPARE(hub.lastAnswer(), std::optional(true));
+    QCOMPARE(hub.ask(u"one"_s, company, Permission::ThisComputer), std::optional(true)); // Remembered, for this alone.
+    QVERIFY(!hub.ask(u"one"_s, company, Permission::LocalNetwork).has_value());
+    QVERIFY(press(u"Not now"_s));
+    QTRY_COMPARE(openQuestions().size(), 0);
+    // It is no call: the app may sleep.
+    hub.app->selectService(u"two"_s);
+    hub.app->sleepService(u"one"_s);
+    QTRY_VERIFY(!hub.page(u"one"_s));
+    // It is still there after a restart.
+    ConfigStore store(hub.folder.path(), {});
+    hub.app->saveNow();
+    store.load();
+    QCOMPARE(store.config().permissions.value(u"one"_s).value(u"https://company.okta.example"_s), (QHash<QString, bool> { { u"this-computer"_s, true } }));
+}
+
 void TestAppHub::remembersABlock()
 {
     {
@@ -3619,15 +3763,16 @@ void TestAppHub::saysThatADownloadWasRefused()
         Fixture hub;
         Page& page = *hub.page(u"one"_s);
         QStringList paths;
+        const DownloadOrigin own { OneHome, false, {} };
         for (int i = 0; i < 40; ++i)
         {
-            if (const QString path = hub.app->downloadPath(page, u"a.txt"_s); !path.isEmpty()) { paths.append(path); }
+            if (const QString path = hub.app->downloadPath(page, u"a.txt"_s, own); !path.isEmpty()) { paths.append(path); }
         }
         QCOMPARE(paths.size(), 30);
         QCOMPARE(hub.message(), u"A download from one was refused. Too many started at once. Try again in a moment."_s);
         // A page that goes on says nothing new.
         hub.app->mainWindow()->findChild<Messages*>()->dismiss();
-        QCOMPARE(hub.app->downloadPath(page, u"a.txt"_s), QString());
+        QCOMPARE(hub.app->downloadPath(page, u"a.txt"_s, own), QString());
         QCOMPARE(hub.message(), QString());
     }
 #ifndef Q_OS_WIN
@@ -3645,6 +3790,110 @@ void TestAppHub::saysThatADownloadWasRefused()
     Fixture hub({}, false, false, [](HubOptions& options) { options.downloadFolder = options.dataFolder + u"/hub-config.json/downloads"_s; });
     QCOMPARE(hub.app->downloadPath(*hub.page(u"one"_s), u"a.txt"_s), QString());
     QCOMPARE(hub.message(), u"A download from one was refused. The folder cannot be written to."_s);
+}
+
+void TestAppHub::aPageSavesOneFileWithoutAClick()
+{
+    Fixture hub;
+    const QUrl stranger(u"https://ads.example/a.exe"_s);
+    Page* const page = hub.page(u"one"_s);
+    page->reportCommit(OneHome);
+    int started = 0;
+    const DownloadOrigin unasked { stranger, true, [&]() { ++started; } };
+    const auto save = [&](const DownloadOrigin& from) { return !hub.app->downloadPath(*page, u"a.exe"_s, from).isEmpty(); };
+    QVERIFY(save(unasked));
+    QCOMPARE(hub.message(), QString());
+    for (int i = 0; i < 3; ++i) { QVERIFY(!save(unasked)); }
+    QCOMPARE(hub.message(), u"one wants to save more files from ads.example."_s);
+    QCOMPARE(started, 0);
+    // One yes is for those that wait and for what follows right after.
+    QVERIFY(hub.pressInMessage(u"Save"_s));
+    QCOMPARE(started, 3);
+    for (int i = 0; i < 25; ++i) { QVERIFY(save(unasked)); }
+
+    // It was for that page.
+    page->reportCommit(OneHome);
+    QVERIFY(save(unasked));
+    QVERIFY(!save(unasked));
+    page->reportCommit(OneHome);
+    QVERIFY(hub.pressInMessage(u"Save"_s));
+    QCOMPARE(started, 3);
+    QVERIFY(save(unasked));
+    QVERIFY(!save(unasked));
+}
+
+void TestAppHub::filesAfterAClickAreSaved()
+{
+    Fixture hub;
+    Page* const page = hub.page(u"one"_s);
+    page->reportCommit(OneHome);
+    const auto save = [&](const QString& address, bool isUnasked)
+    {
+        return !hub.app->downloadPath(*page, u"a.bin"_s, { QUrl(address), isUnasked, {} }).isEmpty();
+    };
+    for (int i = 0; i < 15; ++i) { QVERIFY(save(u"https://files.one.example.com/a"_s, false)); }
+    for (int i = 0; i < 10; ++i) { QVERIFY(save(u"https://cdn.example/a"_s, false)); }
+    QCOMPARE(hub.message(), QString());
+
+    // A frame of a stranger does not say that it was not meant by the clicks, so there is an end to it.
+    hub.app->selectService(u"two"_s);
+    QTRY_VERIFY(hub.page(u"two"_s));
+    Page* const other = hub.page(u"two"_s);
+    hub.app->selectService(u"one"_s);
+    other->reportCommit(QUrl(u"https://two.example.com/"_s));
+    int saved = 0;
+    for (int i = 0; i < 28; ++i) { saved += hub.app->downloadPath(*other, u"a.bin"_s, { QUrl(u"https://cdn.example/a"_s), false, {} }).isEmpty() ? 0 : 1; }
+    QCOMPARE(saved, 20);
+    // The app is not on screen. It says so when it is.
+    QCOMPARE(hub.message(), QString());
+    hub.app->selectService(u"two"_s);
+    QTRY_COMPARE(hub.message(), u"two wants to save more files from cdn.example."_s);
+    // What the page has made itself is its own.
+    QVERIFY(!hub.app->downloadPath(*other, u"b.bin"_s, { QUrl(u"blob:https://two.example.com/3f"_s), false, {} }).isEmpty());
+    QVERIFY(hub.app->downloadPath(*other, u"b.bin"_s, { QUrl(u"blob:https://cdn.example/3f"_s), false, {} }).isEmpty());
+}
+
+/** Edge asks by itself, and says for which site. */
+void TestAppHub::edgeAsksAboutMoreFiles()
+{
+    Fixture hub;
+    Page* const page = hub.page(u"one"_s);
+    page->reportCommit(OneHome);
+    QList<bool> answers;
+    const auto ask = [&](const QString& origin) { hub.app->moreDownloads(*page, QUrl(origin), [&](bool yes) { answers.append(yes); }); };
+    ask(u"https://one.example.com"_s);
+    QCOMPARE(answers, QList<bool> { true });
+    ask(u"https://ads.example"_s);
+    QCOMPARE(answers.size(), 1);
+    QCOMPARE(hub.message(), u"one wants to save more files from ads.example."_s);
+    page->reportCommit(OneHome);
+    QCOMPARE(answers, (QList<bool> { true, false }));
+}
+
+void TestAppHub::savedFilesNameTheirSender()
+{
+#ifdef COMMSHUB_DBUS
+    const bool hasBus = QDBusConnection::sessionBus().isConnected();
+    NotificationServer server(false);
+    Fixture hub({}, false, hasBus);
+#else
+    Fixture hub;
+#endif
+    struct Case { const char* url; const char* text; };
+    for (const Case& one : { Case { "https://files.example/a", "Downloaded a.txt from files.example." },
+                             Case { "blob:https://m\u00fcller.example/a", "Downloaded a.txt from xn--mller-kva.example." },
+                             Case { "data:text/plain,a", "Downloaded a.txt." } })
+    {
+        const QString path = hub.app->downloadPath(*hub.page(u"one"_s), u"a.txt"_s, { QUrl(QString::fromUtf8(one.url)), false, {} });
+        hub.app->downloadFinished(*hub.page(u"one"_s), path, true);
+        QCOMPARE(hub.message(), QString::fromUtf8(one.text));
+    }
+#ifdef COMMSHUB_DBUS
+    if (!hasBus) { return; }
+    QTRY_COMPARE(server.bodies.size(), 3);
+    QCOMPARE(server.bodies, QStringList({ words::savedFile(u"a.txt"_s, u"files.example"_s), words::savedFile(u"a.txt"_s, u"xn--mller-kva.example"_s),
+                                          words::savedFile(u"a.txt"_s, {}) }));
+#endif
 }
 
 void TestAppHub::aPopupsDownloadOutlivesIt()

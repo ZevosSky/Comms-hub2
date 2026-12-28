@@ -236,7 +236,11 @@ void ServiceDialog::validate()
     QStringList hints { words::advice(address.url) };
     hints.removeAll(QString());
     if (looksLocal(address.url)) { hints.append(QStringLiteral("This looks like a local network name. Make sure the address is right.")); }
-    if (address.insecure) { hints.append(QStringLiteral("This address isn't encrypted (http://). Use https:// if the app supports it.")); }
+    if (address.insecure)
+    {
+        hints.append(QStringLiteral("This address isn't encrypted (http://). Anyone on the network could show another site in its place. "
+                                    "Use https:// if the app supports it."));
+    }
     m_form.addressHint = hints.join(u' ');
 }
 

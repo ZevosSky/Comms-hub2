@@ -516,7 +516,35 @@ void CoreUrlTest::readyMadeApps()
         { custom, "https://accounts.google.com/", false },
         { custom, "about:blank", false },
     };
-    for (const Landing& one : landings) { QVERIFY2(url::isLanding(QUrl(QString::fromLatin1(one.address)), one.app) == one.taken, one.address); }
+    for (const Landing& one : landings) { QVERIFY2(url::isLanding(QUrl(QString::fromLatin1(one.address)), one.app, {}) == one.taken, one.address); }
+
+    // Behind an address that is not encrypted only its own site is taken: anybody on the network could have led on from there.
+    const Service open = service(u"app-9"_s, u"http://chat.example.com/"_s);
+    const Service router = service(u"app-10"_s, u"http://192.168.1.5:8000/"_s);
+    const Service nas = service(u"app-11"_s, u"http://nas/"_s);
+    struct OpenLanding { const Service& app; const char* openStep; const char* address; bool taken; };
+    const OpenLanding behind[] {
+        { open, "", "https://evil.example/", false },
+        { open, "", "http://evil.example/", false },
+        { open, "", "https://chat.example.com/", true },
+        { open, "", "https://www.example.com/chat", true },
+        { open, "", "http://chat.example.com/login", true },
+        { open, "", "https://example.com.evil.example/", false },
+        { router, "", "https://192.168.1.5:8443/", true },
+        { router, "", "https://192.168.1.6/", false },
+        { nas, "", "https://nas:5001/", true },
+        { nas, "", "https://evil.example/", false },
+        // The home address is encrypted, but the way from there was not.
+        { custom, "http://www.example.com/", "https://evil.example/", false },
+        { custom, "http://www.example.com/", "https://www.example.com/", true },
+        { custom, "http://app.other.example/", "https://app.other.example/", true },
+        { custom, "http://app.other.example/", "https://evil.example/", false },
+        { custom, "http://app.other.example/", "http://app.other.example/", false },
+    };
+    for (const OpenLanding& one : behind)
+    {
+        QVERIFY2(url::isLanding(QUrl(QString::fromLatin1(one.address)), one.app, QUrl(QString::fromLatin1(one.openStep))) == one.taken, one.address);
+    }
     // Even a landing from elsewhere gets nothing at a company's sign-in page.
     QVERIFY(!url::isOwned(company, work, moved));
     QVERIFY(!url::isOwned(company, work, web(u"https://www.company.example/"_s)));
@@ -806,6 +834,10 @@ void CoreUrlTest::externalResult_data()
     QTest::newRow("mail") << u"mailto:a@example.org?subject=It's \"on\"&body=x"_s << u"mailto:a@example.org?subject=It%27s%20%22on%22&body=x"_s;
     QTest::newRow("mail attachment") << u"mailto:a@example.org?attach=/etc/passwd&subject=x&ATTACHMENT=y"_s << u"mailto:a@example.org?subject=x"_s;
     QTest::newRow("encoded mail attachment") << u"mailto:?%61ttach=~/.ssh/id_rsa"_s << u"mailto:"_s;
+    QTest::newRow("mail attachment behind a #") << u"mailto:a@example.org?subject=hi#?attach=/etc/passwd"_s << u"mailto:a@example.org?subject=hi"_s;
+    QTest::newRow("mail attachment without a ?") << u"mailto:a@example.org#&attach=/etc/passwd"_s << u"mailto:a@example.org"_s;
+    QTest::newRow("mail attachment in the name") << u"mailto:a@example.org&attach=/etc/passwd"_s << u"mailto:a@example.org%26attach=/etc/passwd"_s;
+    QTest::newRow("telephone") << u"tel:+491234#?x=y"_s << u"tel:+491234"_s;
     QTest::newRow("app link") << u"zoommtg://zoom.us/join?a='b'"_s << u"zoommtg://zoom.us/join?a=%27b%27"_s;
 }
 

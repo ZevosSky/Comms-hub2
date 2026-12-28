@@ -263,9 +263,10 @@ QHash<QString, bool> normalizedAnswers(const QHash<QString, bool>& raw)
     {
         if (answers.size() >= MaxAnswersPerOrigin) { break; }
         const bool allowed = raw.value(permission);
-        // Anything can be refused for good, but only the camera and microphone can be allowed for good.
-        const bool rememberable = !allowed || permission == "camera"_L1 || permission == "microphone"_L1;
-        if (rememberable && name.match(permission).hasMatch()) { answers.insert(permission, allowed); }
+        // Anything can be refused for good, but only what has a box with "Always allow" can be allowed for good.
+        static constexpr QLatin1StringView lasting[] { "camera"_L1, "microphone"_L1, "this-computer"_L1, "local-network"_L1 };
+        const bool isRememberable = !allowed || std::ranges::any_of(lasting, [&](QLatin1StringView one) { return permission == one; });
+        if (isRememberable && name.match(permission).hasMatch()) { answers.insert(permission, allowed); }
     }
     return answers;
 }

@@ -255,6 +255,7 @@ void HubApp::start()
     m_config->removeUnusedIcons();
 
     if (!m_config->loadProblem().isEmpty()) { showStatus(m_config->loadProblem(), Tone::Error); }
+    else if (!m_options.folderWarning.isEmpty()) { showStatus(m_options.folderWarning, Tone::Error); }
     else if (m_config->importedFromElectron()) { welcomeFromElectron(); }
 }
 
@@ -565,6 +566,7 @@ void HubApp::presentPage()
         const bool stays = std::exchange(m_awaited, {}) == active && focus && !inPage && focus != m_focusBefore;
         // This also runs when another app has fallen asleep, and then nobody has asked for this page.
         if (const QWidget* window = hostWindow(); isNew && !stays && window && window->isActiveWindow()) { view->focusPage(); }
+        if (const Service* owner = isNew ? service(active) : nullptr) { offerHeldDownloads(*owner); }
         return;
     }
 

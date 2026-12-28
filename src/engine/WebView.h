@@ -79,6 +79,14 @@ struct NewWindowRequest
     std::function<void(WebView* popup)> accept;
 };
 
+/** What is known of a download beside its name. */
+struct DownloadOrigin
+{
+    QUrl url;                    ///< Where the file comes from. "blob:" and "data:" as well.
+    bool isUnasked = false;      ///< Nobody has used the app's pages lately. Never set by Edge, see moreDownloads().
+    std::function<void()> again; ///< Starts it once more after it was refused. Empty when that cannot be done.
+};
+
 /** Policy decisions. Called on the UI thread. Implemented by the app layer, never by the page's own engine code. */
 class WebViewDelegate
 {
@@ -111,7 +119,12 @@ public:
      */
     virtual bool allowNavigation(WebView& source, const QUrl& url, bool userInitiated) = 0;
     /** Where to save a download. Empty cancels it. suggestedName is untrusted and already reduced to a file name. */
-    virtual QString downloadPath(WebView& source, const QString& suggestedName) = 0;
+    virtual QString downloadPath(WebView& source, const QString& suggestedName, const DownloadOrigin& from = {}) = 0;
+    /**
+     * Only from Edge, which knows clicks and frames better: `origin` has saved a file and starts another without a new click. A yes
+     * holds for all it saves until the page changes. Until there is an answer they wait.
+     */
+    virtual void moreDownloads(WebView& source, const QUrl& origin, std::function<void(bool)> answer) = 0;
     virtual void downloadFinished(WebView& source, const QString& path, bool ok, DownloadProblem problem = DownloadProblem::Unknown) = 0;
     /** The page asked to close itself (window.close()). */
     virtual void closeRequested(WebView& source) = 0;
@@ -185,6 +198,7 @@ public:
 signals:
     void titleChanged(const QString& title);
     void urlChanged(const QUrl& url);                 ///< Includes in-page navigation.
+    void navigating(const QUrl& url);                 ///< The main frame sets out for this address. Again for each one that a server sends it on to.
     void navigationCommitted(const QUrl& url);        ///< A new main-frame document replaced the old one. Never for the engine's own error page.
     void loadingChanged(bool loading);
     void historyChanged();

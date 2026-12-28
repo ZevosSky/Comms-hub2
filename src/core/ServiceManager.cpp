@@ -104,6 +104,7 @@ struct ServiceManager::Entry
     QUrl lastUrl;
     QUrl landing;
     bool landingOpen = false;         ///< The next document committed is where the home address landed.
+    QUrl openStep;                    ///< The first address on the way there that is not encrypted.
     bool startedOver = false;         ///< See mayStartOver(): that is done once per address.
     std::optional<qint64> signedOutAt; ///< Since when the page has been a sign-in page. Kept while the app sleeps.
     bool signingIn = false;           ///< It is on another site since a sign-in page, perhaps on the sign-in page of a company.
@@ -549,7 +550,7 @@ struct ServiceManager::Private
         if (url::isWeb(address))
         {
             // Nothing had run in this view before, so only the server can have redirected the home address.
-            if (entry.landingOpen && url::isLanding(address, entry.service)) { entry.landing = address; }
+            if (entry.landingOpen && url::isLanding(address, entry.service, entry.openStep)) { entry.landing = address; }
             entry.landingOpen = false;
             addressChanged(entry, address);
             // An engine's own blank or error page is no sign that the app is back, and there is nothing in it to reload.
@@ -641,6 +642,10 @@ struct ServiceManager::Private
             current.zoomDue = true;
             if (current.blank) { endBlank(current); }
             if (isActive(current)) { endWait(); }
+        });
+        listen(entry, &WebView::navigating, [](Entry& current, const QUrl& address)
+        {
+            if (current.landingOpen && current.openStep.isEmpty() && address.scheme() == "http"_L1) { current.openStep = address; }
         });
         listen(entry, &WebView::urlChanged, [this](Entry& current, const QUrl& address) { addressChanged(current, address); });
         listen(entry, &WebView::historyChanged, [](Entry&) {});
@@ -794,6 +799,7 @@ struct ServiceManager::Private
         entry->zoomDue = true;
         entry->navigation = Entry::Navigation::Load;
         entry->landingOpen = entry->lastUrl == homeOf(*entry);
+        entry->openStep.clear();
         listenTo(*entry);
         schedule(*entry);
         emit q->viewCreated(service.id, entry->view.get());

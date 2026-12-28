@@ -20,6 +20,7 @@
 #include "core/Shortcuts.h"
 #include "core/UrlPolicy.h"
 #include "platform/UserHere.h"
+#include "ui/Format.h"
 #include "ui/Words.h"
 #include "ui/window/BringForward.h"
 #include "ui/window/WindowHome.h"
@@ -44,11 +45,18 @@ namespace
 constexpr int MaxUnseen = 999;
 constexpr qint64 RefusedQuietMs = 15000;
 constexpr qint64 EmptyWindowMs = 60000;
+constexpr qsizetype MaxHeldDownloads = 20;
 
 /** window.open() without an address: the page that opened the window fills it in itself. */
 bool isBlank(const QUrl& url)
 {
     return url.isEmpty() || url.scheme() == "about"_L1;
+}
+
+/** Where a file comes from. What a page has made itself ("blob:") comes from the site of that page. */
+QUrl senderOf(const QUrl& file)
+{
+    return file.scheme() == "blob"_L1 ? QUrl(file.path(QUrl::FullyEncoded)) : file;
 }
 
 QRect cursorWorkArea()
@@ -127,6 +135,7 @@ void HubApp::onViewCreated(const QString& id, WebView* view)
     connect(view, &WebView::navigationCommitted, this, [this, id](const QUrl& address)
     {
         m_refused.remove(id);
+        dropHeldDownloads(id);
         // Away from the mailbox, on a page about cookies or a company's sign-in, nobody knows what is unread.
         const Service* owner = service(id);
         const catalog::App* const app = owner ? catalog::forAddress(owner->url) : nullptr;
@@ -169,6 +178,7 @@ void HubApp::onViewClosing(const QString& id, WebView* view)
     // The page takes its count with it; alerts nobody has looked at stay.
     setUnread(id, 0);
     m_refused.remove(id);
+    dropHeldDownloads(id);
     // Its pop-outs lose their opener. Queued because the manager is in the middle of its own work.
     QMetaObject::invokeMethod(this, [this, id]() { closePopups(id); }, Qt::QueuedConnection);
     presentPage();
@@ -520,10 +530,19 @@ void HubApp::showFoldedToasts()
 
 // --------------------------------------------------------------------------------------------------------- downloads
 
-QString HubApp::downloadPath(WebView& source, const QString& suggestedName)
+QString HubApp::downloadPath(WebView& source, const QString& suggestedName, const DownloadOrigin& from)
 {
     const QString id = serviceIdFor(source);
-    if (m_closing || !service(id)) { return {}; }
+    const Service* const owner = service(id);
+    if (m_closing || !owner) { return {}; }
+    const QUrl sender = senderOf(from.url);
+    const QString site = format::shortHost(sender);
+    if (!m_downloadGate.admit(id, isOwnSite(sender, *owner), from.isUnasked, monotonicMs()))
+    {
+        if (!from.again) { m_held[id].isLost = true; }
+        holdDownload(source, *owner, site, [again = from.again](bool yes) { if (yes && again) { again(); } });
+        return {};
+    }
     const QPointer<HubApp> self(this);
     const QPointer<WebView> page(&source);
     // Held like an open window: the app must not fall asleep under a Save As box or a running download.
@@ -542,9 +561,52 @@ QString HubApp::downloadPath(WebView& source, const QString& suggestedName)
         m_manager->popupClosed(id);
         return {};
     }
-    m_running.append({ path, id, page });
+    m_running.append({ path, id, page, site });
     connect(page, &QObject::destroyed, this, &HubApp::dropLostDownloads, Qt::UniqueConnection);
     return path;
+}
+
+void HubApp::moreDownloads(WebView& source, const QUrl& origin, std::function<void(bool)> answer)
+{
+    const Service* const owner = service(serviceIdFor(source));
+    if (m_closing || !owner) { answer(false); return; }
+    // Several files after one click look the same to Edge, so the app itself is not asked about.
+    if (isOwnSite(origin, *owner)) { answer(true); return; }
+    holdDownload(source, *owner, format::shortHost(origin), std::move(answer));
+}
+
+void HubApp::holdDownload(const WebView& source, const Service& owner, const QString& site, std::function<void(bool)> answer)
+{
+    Held& held = m_held[owner.id];
+    held.site = site;
+    if (held.answers.size() < MaxHeldDownloads) { held.answers.append(std::move(answer)); }
+    else { answer(false); }
+    // One that is not on screen says it when it is.
+    if (isOnScreen(source)) { offerHeldDownloads(owner); }
+}
+
+void HubApp::offerHeldDownloads(const Service& owner)
+{
+    const auto held = m_held.find(owner.id);
+    const qint64 now = monotonicMs();
+    if (held == m_held.end() || now < std::exchange(held->quietUntil, now + RefusedQuietMs) || !m_refusedNotices.take(owner.id, now)) { return; }
+    const QString id = owner.id;
+    const QString name = owner.name;
+    showStatus(words::moreFiles(name, held->site), Tone::Info, { u"Save"_s, [this, id, name]()
+    {
+        const Held taken = m_held.take(id);
+        if (taken.answers.isEmpty()) { return; }            // The page has gone on meanwhile.
+        m_downloadGate.allow(id, monotonicMs());
+        for (const auto& answer : taken.answers) { answer(true); }
+        if (taken.isLost) { showStatus(u"%1 may save files now. Repeat what you did there."_s.arg(name)); }
+    } });
+}
+
+void HubApp::dropHeldDownloads(const QString& id)
+{
+    m_downloadGate.newPage(id);
+    const Held gone = m_held.take(id);
+    for (const auto& answer : gone.answers) { answer(false); }
 }
 
 void HubApp::dropLostDownloads()
@@ -573,6 +635,7 @@ void HubApp::downloadFinished(WebView& source, const QString& path, bool ok, Dow
     const auto known = std::find_if(m_running.begin(), m_running.end(), [&](const Download& one) { return one.path == path; });
     if (known == m_running.end()) { return; }
     const QString id = known->serviceId;
+    const QString site = known->site;
     m_running.erase(known);
     if (m_closing) { return; }
     m_manager->popupClosed(id);
@@ -588,8 +651,8 @@ void HubApp::downloadFinished(WebView& source, const QString& path, bool ok, Dow
         showToast({ {}, {}, u"Download failed"_s, why.isEmpty() ? name : name + u'\n' + why, false, {}, {} }, true);
         return;
     }
-    showStatus(u"Downloaded %1."_s.arg(name));
-    showToast({ {}, {}, u"Download complete"_s, name + u"\nClick to show it in its folder."_s, false,
+    showStatus(words::downloaded(name, site));
+    showToast({ {}, {}, u"Download complete"_s, words::savedFile(name, site), false,
                 [this, path]() { revealInFolder(path, this); }, {} }, true);
 }
 

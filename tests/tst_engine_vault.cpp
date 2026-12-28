@@ -397,20 +397,22 @@ private:
         return environment;
     }
 
-    void start(Started& page, const QString& path, bool isMounted = true)
+    /** `below`: the data folder of the page program, inside of ours. */
+    void start(Started& page, const QString& path, bool isMounted = true, const QString& below = {})
     {
         QProcessEnvironment environment = homeIn(m_folder->path());
         environment.insert(u"COMMSHUB_TEST_MOUNT"_s, isMounted ? u"1"_s : u"0"_s);
         page.process.setProcessEnvironment(environment);
         page.process.setProcessChannelMode(QProcess::ForwardedErrorChannel);
-        startSelf(page.process, { PageSwitch, m_folder->path(), m_site->url(path) });
+        QDir().mkpath(m_folder->filePath(below));
+        startSelf(page.process, { PageSwitch, m_folder->filePath(below), m_site->url(path) });
     }
 
     /** The title it came to. */
-    QString visit(const QString& path, bool isMounted = true)
+    QString visit(const QString& path, bool isMounted = true, const QString& below = {})
     {
         Started page;
-        start(page, path, isMounted);
+        start(page, path, isMounted, below);
         if (!QTest::qWaitFor([&] { return page.process.state() == QProcess::NotRunning; }, 2 * LoadMs)) { return u"does not end"_s; }
         page.helper();
         const QStringList lines = QString::fromUtf8(page.output).trimmed().split(u'\n');
@@ -421,7 +423,7 @@ private:
     void startHub(QProcess& hub)
     {
         const QString data = m_folder->filePath(u"hub"_s);
-        if (!QFile::exists(data))
+        if (!QFile::exists(data + u"/hub-config.json"_s))
         {
             QDir().mkpath(data);
             ConfigStore store(data, {});
@@ -733,6 +735,33 @@ private slots:
         QVERIFY(QDir(plain).isEmpty(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot));
         QCOMPARE(readableBelow(m_folder->path()), QStringList());
         QCOMPARE(visit(u"/check"_s), Everything);
+    }
+
+    void keepsTheSignInsFromBefore_data()
+    {
+        QTest::addColumn<bool>("canBeTaken");
+        QTest::newRow("taken over") << true;
+        QTest::newRow("one that has to stay where it is") << false;
+    }
+    /** The whole program, for somebody who had it before there was a vault. */
+    void keepsTheSignInsFromBefore()
+    {
+        QFETCH(const bool, canBeTaken);
+        QCOMPARE(visit(u"/store"_s, false, u"hub"_s), u"done stored"_s);
+        const QString cookies = m_folder->filePath(u"hub/profiles/site/data/Cookies"_s);
+        QVERIFY(QFile::exists(cookies));
+        if (!canBeTaken) { QVERIFY(QFile::link(m_folder->path(), m_folder->filePath(u"hub/profiles/site/data/elsewhere"_s))); }
+        for (int start = 0; start < 2; ++start)
+        {
+            QProcess hub;
+            startHub(hub);
+            QVERIFY(waitForVisit(int(m_site->told.size()) + 1));
+            QVERIFY2(m_site->told.last().contains(u"sid=MARK-cookie-7f3a91"_s), qPrintable(m_site->told.last()));
+            hub.terminate();
+            QTRY_COMPARE_WITH_TIMEOUT(hub.state(), QProcess::NotRunning, LoadMs);
+            QCOMPARE(QFile::exists(cookies), !canBeTaken);
+            QCOMPARE(QFile::exists(m_folder->filePath(u"hub/vault/profiles/site/data/Cookies"_s)), canBeTaken);
+        }
     }
 };
 

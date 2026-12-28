@@ -4,6 +4,7 @@
  */
 #include "ui/window/MessageStrip.h"
 
+#include "ui/ClickRow.h"
 #include "ui/Format.h"
 #include "ui/controls/TextBlock.h"
 
@@ -37,6 +38,7 @@ void MessageStrip::setMessage(const std::optional<Message>& message)
     const Motion& motion = theme::current().motion();
     if (!message && isVisible()) { m_last = grab(); }
     m_message = message;
+    for (const QWidget* button : { static_cast<QWidget*>(m_action), static_cast<QWidget*>(m_dismiss) }) { ClickRow::renewed(*button); } // The second click of a double click must not answer the next one.
     const bool offers = message && !message->action.isEmpty();
     if (offers) { m_action->setWord(message->action); }
     m_action->setVisible(offers);

@@ -927,6 +927,87 @@ private slots:
         }
     }
 
+    /** A row of clicks belongs to the button on which it began, whatever comes to its place meanwhile. */
+    void aDoubleClickMeansOneButton()
+    {
+        QWidget window;
+        window.resize(300, 200);
+        QStringList pressed;
+        const auto button = [&](const QString& name)
+        {
+            auto* made = new QPushButton(name, &window);
+            made->setGeometry(100, 50, 100, 60);
+            connect(made, &QPushButton::clicked, &window, [&pressed, name] { pressed.append(name); });
+            return made;
+        };
+        const auto take = [&] { return std::exchange(pressed, {}).join(u' '); };
+        QPushButton* below = button(QStringLiteral("below"));
+        QPushButton* above = button(QStringLiteral("above"));
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        Hand hand(above);
+        for (int i = 0; i < 4; ++i) { hand.click(); }       // One that stays gets all of them.
+        QCOMPARE(take(), QStringLiteral("above above above above"));
+
+        connect(above, &QPushButton::clicked, above, &QWidget::hide);
+        hand.click(1000);
+        for (int i = 0; i < 3; ++i) { hand.click(); }       // Also the third and the fourth.
+        QCOMPARE(take(), QStringLiteral("above"));
+        QVERIFY(!below->isDown());
+        hand.click(1000);
+        QCOMPARE(take(), QStringLiteral("below"));
+
+        above->show();
+        hand.click(1000);
+        Hand(QPoint(window.mapToGlobal(QPoint(110, 60)))).click(); // Somewhere else on it a press is a new one, however fast.
+        QCOMPARE(take(), QStringLiteral("above below"));
+
+        // Made anew, as with another look, it is still the same button.
+        connect(below, &QPushButton::clicked, &window, [&] { below->deleteLater(); below = button(QStringLiteral("below")); below->show(); }, Qt::SingleShotConnection);
+        hand.click(1000);
+        settle();
+        hand.click();
+        QCOMPARE(take(), QStringLiteral("below below"));
+
+        // A menu closes, and what is behind it is not meant.
+        QMenu menu;
+        menu.addAction(QStringLiteral("One"), &window, [&] { pressed.append(QStringLiteral("One")); });
+        menu.popup(below->mapToGlobal(QPoint(60, 30)));     // Not where the pointer is: there a menu takes no release.
+        QVERIFY(QTest::qWaitForWindowExposed(&menu));
+        Hand onMenu(menu.mapToGlobal(menu.actionGeometry(menu.actions().constFirst()).topLeft() + QPoint(8, 8)));
+        onMenu.click(1000);
+        QVERIFY(!menu.isVisible());
+        onMenu.click();
+        QCOMPARE(take(), QStringLiteral("One"));
+        onMenu.click(1000);
+        QCOMPARE(take(), QStringLiteral("below"));
+    }
+
+    /** The next message comes to the place of the one that was answered, on the same button. */
+    void aDoubleClickAnswersOneMessage()
+    {
+        Shell shell;
+        MainWindow* window = shell.window.get();
+        auto* messages = window->findChild<Messages*>();
+        int opened = 0;
+        for (const QString& name : { QStringLiteral("One"), QStringLiteral("Two"), QStringLiteral("Six") })
+        {
+            window->showStatus(name, Tone::Error, { QStringLiteral("Open"), [&] { ++opened; } });
+        }
+        settle();
+        Hand opens(buttonNamed(window, QStringLiteral("Open")));
+        for (int i = 0; i < 3; ++i) { opens.click(); }
+        QCOMPARE(opened, 1);
+        QCOMPARE(messages->text(), QStringLiteral("Two"));
+        Hand dismisses(buttonNamed(window, QStringLiteral("Dismiss message")));
+        dismisses.click();
+        dismisses.click();
+        QCOMPARE(messages->text(), QStringLiteral("One"));
+        dismisses.click(1000);
+        QCOMPARE(messages->text(), QString());
+        QCOMPARE(opened, 1);
+    }
+
     void aSwitchShowsWhatIsAndNotWhatWasClicked()
     {
         Shell shell;

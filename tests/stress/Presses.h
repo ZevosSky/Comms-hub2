@@ -92,11 +92,13 @@ private:
     Facts facts() const;
     /** Changes `facts` to what they should be after a click on this button. False: that cannot be told, or not at once. */
     bool foresee(const QAbstractButton& button, Facts& facts) const;
-    static QString excuseForPress(const QAbstractButton& button, const QEvent& event, bool isTooEarly);
+    QString excuseForPress(const QAbstractButton& button, const QEvent& event, bool isTooEarly) const;
     QString excuseForClick(const QAbstractButton& button, const Facts& wanted) const;
     void watchPress(QAbstractButton& button, QEvent* event, bool isTooEarly, const std::function<bool()>& send, bool* result);
     void watchClick(QAbstractButton& button, QEvent* event, const std::function<bool()>& send, bool* result);
     void watchRows(const QObject* receiver, const QEvent* event);
+    /** Notes for each press of the left button whether it goes on with a row of clicks that began on something else. */
+    void watchSeries(const QWidget& receiver, const QMouseEvent& press);
     /** Whether the event is for a question that takes nothing yet. */
     bool watchQuestions(const QObject* receiver, const QEvent* event);
     void complain(const QString& rule, const QString& text) { m_complaints.append({ rule, text }); }
@@ -109,6 +111,17 @@ private:
     qint64 m_settingsLedAt = -100000;                       ///< "Go to the settings" was pressed, and the rows slide.
     qint64 m_focusLedAt = -100000;                          ///< The keyboard is on another row than before.
     QHash<const QObject*, qint64> m_quietSince;             ///< Questions: when they came, or last swallowed something.
+    /** Clicks that follow each other like those of a double click. */
+    struct Series
+    {
+        QPointer<const QWidget> owner;                      ///< The button or the menu on which it began. Null as well if it was neither.
+        QString name;
+        QString message;                                    ///< The one that the button belongs to.
+        QPoint place;
+        quint64 time = 0;                                   ///< Both of the last press.
+        bool isElsewhere = false;                           ///< The last press hit something else.
+    };
+    Series m_series;
     std::optional<Facts> m_since;                           ///< As the last press has left everything.
     QString m_sinceWhat;                                    ///< The button of that press.
     quint64 m_turn = 0;                                     ///< Counts looked-at events, to notice one inside another.

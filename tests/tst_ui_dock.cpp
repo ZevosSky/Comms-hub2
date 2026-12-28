@@ -118,6 +118,37 @@ private slots:
         QCOMPARE(desk.stage.keysGiven.first().first, topLevel(Bubble));
     }
 
+    void aDoubleClickDoesOneThing()
+    {
+        Dock desk;
+        desk.dock->setActive(true);
+        desk.dock->collapse();
+        const QPoint place = topLevel(Handle)->geometry().center();
+        const QString before = desk.app.snapshot.activeId;
+        Hand handle(place);                                 // The dock comes out below it, with an app or its ground there.
+        handle.click();
+        QVERIFY(desk.dock->isExpanded());
+        QWidget* strip = topLevel(Strip);
+        QWidget* there = strip->childAt(strip->mapFromGlobal(place));
+        while (there && !qobject_cast<AppTile*>(there)) { there = there->parentWidget(); }
+        QVERIFY(there);                                     // Else this looks at nothing.
+        handle.click();
+        handle.click();
+        QCOMPARE(desk.app.snapshot.activeId, before);
+        QVERIFY(desk.dock->isExpanded());
+
+        // An app that is not open yet: the first click opens it, and the second one would fold the dock again.
+        AppTile* discord = tile(strip, u"discord"_s);
+        Hand app(discord);
+        app.click();
+        app.click();
+        app.click();
+        QCOMPARE(desk.app.snapshot.activeId, u"discord"_s);
+        QVERIFY(desk.dock->isExpanded());
+        app.click(1000);
+        QVERIFY(!desk.dock->isExpanded());
+    }
+
     void ourOwnFilmHidesIt_data()
     {
         QTest::addColumn<bool>("open");

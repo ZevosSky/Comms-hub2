@@ -70,7 +70,7 @@ Some presses are left out by the program on purpose. The test knows each of thes
 used (`leftOut` in the trace) and takes no other excuse. They are in `Presses.cpp`:
 
 - rows of the panel have just moved, the panel was just led to the settings, or the keyboard to a row,
-- the second click of a double click on a button that takes a row away,
+- the second click of a double click on a button that takes a row away, or on whatever has come to the place of the first one,
 - a question that has just come takes no press,
 - ten links in five seconds are enough,
 - starting at login is for the standard profile only.

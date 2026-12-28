@@ -4,6 +4,7 @@
  */
 #include "ui/ThemeHost.h"
 
+#include "ui/ClickRow.h"
 #include "ui/HubStyle.h"
 #include "ui/themes/Themes.h"
 
@@ -69,6 +70,7 @@ ThemeHost::ThemeHost(std::function<double()> textScale, std::vector<ThemeEntry> 
     apply(Settings());                                      // What is shown before the settings are read looks like a first start.
     connect(QGuiApplication::styleHints(), &QStyleHints::colorSchemeChanged, this, &ThemeHost::refresh);
     qApp->installEventFilter(this);
+    new ClickRow(this);
 }
 
 ThemeHost::~ThemeHost()

@@ -13,6 +13,7 @@
 #include "boxes/Corners.h"
 #include "core/Geometry.h"
 #include "platform/dock/DockStage.h"
+#include "ui/ClickRow.h"
 #include "ui/Format.h"
 #include "ui/ThemeHost.h"
 #include "ui/Windows.h"
@@ -734,10 +735,10 @@ private:
 
     void select(const QString& id)
     {
-        // A second click on the open app puts the dock away.
+        // A click on the open app puts the dock away. The second one of a double click has just opened it.
         if (id == m_snapshot.activeId)
         {
-            collapse();
+            if (ClickRow::current() == 1) { collapse(); }
             return;
         }
         m_actions.selectService(id);

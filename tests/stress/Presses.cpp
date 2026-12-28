@@ -23,18 +23,23 @@
 #include "ui/controls/Rows.h"
 #include "ui/dialogs/ServiceDialog.h"
 #include "ui/panel/PanelRows.h"
+#include "ui/window/MessageStrip.h"
+#include "ui/window/Messages.h"
 #include "ui/window/PageFrame.h"
 #include "ui/window/ServiceList.h"
 
 #include <QAbstractAnimation>
 #include <QApplication>
 #include <QKeyEvent>
+#include <QMenu>
 #include <QMouseEvent>
 #include <QPointer>
+#include <QStyleHints>
 #include <QTimer>
 #include <QWindow>
 
 #include <algorithm>
+#include <cstdlib>
 
 using namespace Qt::StringLiterals;
 using namespace hub;
@@ -226,8 +231,27 @@ bool Presses::foresee(const QAbstractButton& button, Facts& facts) const
     return false;
 }
 
-QString Presses::excuseForPress(const QAbstractButton& button, const QEvent& event, bool isTooEarly)
+void Presses::watchSeries(const QWidget& receiver, const QMouseEvent& press)
 {
+    const QStyleHints& hints = *QGuiApplication::styleHints();
+    const QWidget* control = &receiver;
+    while (control && !qobject_cast<const QAbstractButton*>(control) && !qobject_cast<const QMenu*>(control)) { control = control->isWindow() ? nullptr : control->parentWidget(); }
+    const Messages* const messages = control && partAround<MessageStrip>(*control) ? control->window()->findChild<Messages*>() : nullptr;
+    const Series now { control, control ? nameOf(control) : QString(), messages ? messages->text() : QString(), press.globalPosition().toPoint(), press.timestamp() };
+    const QPoint way = now.place - m_series.place;
+    const int near = hints.mouseDoubleClickDistance();
+    // The same time: a menu has closed because of this press, and what lies behind it gets it now.
+    const bool goesOn = now.time != m_series.time && now.time - m_series.time < quint64(hints.mouseDoubleClickInterval()) && std::abs(way.x()) <= near && std::abs(way.y()) <= near;
+    if (!goesOn) { m_series = now; return; }
+    m_series.place = now.place;
+    m_series.time = now.time;
+    const bool isSame = control && now.message == m_series.message && (control == m_series.owner || now.name == m_series.name);
+    m_series.isElsewhere = !m_series.name.isEmpty() && !isSame;
+}
+
+QString Presses::excuseForPress(const QAbstractButton& button, const QEvent& event, bool isTooEarly) const
+{
+    if (m_series.isElsewhere) { return u"the second click of a double click hit something else"_s; }
     if (isTooEarly) { return u"a question that has just come takes no press"_s; }
     if (event.type() == QEvent::MouseButtonDblClick && takesOneClickOnly(button)) { return u"second click of a double click"_s; }
     return {};
@@ -403,6 +427,7 @@ bool Presses::deliver(QObject* receiver, QEvent* event, const std::function<bool
         forgetSince();
     }
     if (!isPress && !isEnd) { return send(); }
+    if (isPress && receiver->isWidgetType() && static_cast<const QMouseEvent*>(event)->button() == Qt::LeftButton) { watchSeries(*static_cast<const QWidget*>(receiver), *static_cast<const QMouseEvent*>(event)); }
     // The system's second press of a double click is a press as well; Qt adds an event of its own to it.
     if (type == QEvent::MouseButtonPress && receiver->isWindowType() && event->spontaneous() && static_cast<QMouseEvent*>(event)->button() == Qt::LeftButton) { ++m_tally.arrived; }
 

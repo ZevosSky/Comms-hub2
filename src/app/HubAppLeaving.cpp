@@ -195,7 +195,7 @@ void HubApp::quitNow()
     if (m_closing) { return; }
     // Windows' own Save As box runs a loop that does not end with Qt's.
     m_downloads->cancelDialog();
-    emit quitRequested();
+    m_engine->writeSignIns([self = QPointer<HubApp>(this)]() { if (self && !self->m_closing) { emit self->quitRequested(); } });
 }
 
 void HubApp::askToClose(PopupWindow& window)

@@ -14,6 +14,8 @@
 #include <windows.h>
 #endif
 
+#include <utility>
+
 using namespace Qt::StringLiterals;
 
 namespace hub
@@ -48,9 +50,10 @@ WakeWatcher::WakeWatcher(QObject* parent)
 // ~QAbstractNativeEventFilter removes the filter itself.
 WakeWatcher::~WakeWatcher() = default;
 
-void WakeWatcher::onPrepareForSleep(bool goingToSleep)
+void WakeWatcher::onPrepareForSleep(bool sleeps)
 {
-    if (!goingToSleep) { m_settling.start(); }
+    if (!sleeps) { m_settling.start(); }
+    if (!std::exchange(m_isGoing, sleeps) && sleeps) { emit goingToSleep(); }
 }
 
 bool WakeWatcher::nativeEventFilter(const QByteArray& eventType, void* message, qintptr* result)
@@ -59,9 +62,10 @@ bool WakeWatcher::nativeEventFilter(const QByteArray& eventType, void* message, 
 #ifdef Q_OS_WIN
     if (eventType == "windows_generic_MSG")
     {
-        // Every top-level window gets it; the timer turns them into one signal.
+        // Every top-level window gets it, and it becomes one signal.
         const MSG* event = static_cast<MSG*>(message);
-        if (event->message == WM_POWERBROADCAST && event->wParam == PBT_APMRESUMEAUTOMATIC) { m_settling.start(); }
+        if (event->message == WM_POWERBROADCAST && event->wParam == PBT_APMRESUMEAUTOMATIC) { onPrepareForSleep(false); }
+        if (event->message == WM_POWERBROADCAST && event->wParam == PBT_APMSUSPEND) { onPrepareForSleep(true); }
     }
 #else
     Q_UNUSED(eventType)

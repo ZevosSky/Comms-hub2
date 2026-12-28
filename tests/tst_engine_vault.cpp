@@ -773,6 +773,8 @@ int main(int argc, char** argv)
     QApplication application(argc, argv);
     const QStringList arguments = QCoreApplication::arguments();
     if (const qsizetype at = arguments.indexOf(PageSwitch); at > 0) { return openPage(profiles, arguments.value(at + 1), arguments.value(at + 2)); }
+    // Qt Test gives a function five minutes, and 40 kills need nearly that much on a good day.
+    if (qEnvironmentVariableIsSet("COMMSHUB_TEST_KILLS")) { qputenv("QTEST_FUNCTION_TIMEOUT", "3600000"); }
     TestEngineVault tests;
     return QTest::qExec(&tests, argc, argv);
 }

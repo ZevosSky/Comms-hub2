@@ -83,6 +83,13 @@ quint32 ControllerPage::process() const
     return m_open ? readValue(m_open->page.get(), &ICoreWebView2::get_BrowserProcessId, UINT32 { 0 }) : 0;
 }
 
+QString ControllerPage::folder() const
+{
+    ComPtr<ICoreWebView2Profile> profile;
+    if (!m_open || !m_open->page || FAILED(m_open->page->get_Profile(profile.put()))) { return {}; }
+    return readText(profile.get(), &ICoreWebView2Profile::get_ProfilePath);
+}
+
 void ControllerPage::findMark(std::function<void(std::optional<bool> found)> answer)
 {
     const auto completed = makeCallback<ICoreWebView2GetCookiesCompletedHandler>(m_scope, [answer](HRESULT result, ICoreWebView2CookieList* cookies)
@@ -168,10 +175,10 @@ void ControllerPage::close()
     m_open.reset();
 }
 
-CookieFile lookAtCookies(const QString& userDataFolder, const QString& profile)
+CookieFile lookAtCookies(const QString& profileFolder)
 {
     // Measured, not documented. If Edge moves it, nothing is found and nobody waits, and the mark still tells.
-    QString path = userDataFolder + u"\\EBWebView\\"_s + profile + u"\\Network\\Cookies"_s;
+    QString path = profileFolder + u"\\Network\\Cookies"_s;
     if (path.size() > 2 && path.at(1) == u':') { path.prepend(u"\\\\?\\"_s); } // Longer than 260 characters, too.
     const HANDLE file = CreateFileW(wide(path), GENERIC_READ, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file != INVALID_HANDLE_VALUE)

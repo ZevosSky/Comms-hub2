@@ -34,8 +34,6 @@ public:
 
     /** From an answer to Network.getAllCookies. Leaves out what could not come back unchanged. Not set: it is no such answer. */
     static std::optional<SessionCookies> from(std::u16string_view answer);
-    /** Whether that answer has a cookie that is meant to last. Then the file they are kept in has been opened. */
-    static bool hasLasting(std::u16string_view answer);
 
     bool isEmpty() const noexcept { return m_cookies.empty(); }
     std::size_t count() const noexcept { return m_cookies.size(); }

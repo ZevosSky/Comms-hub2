@@ -355,7 +355,13 @@ void ProfileKeeper::created(const QString& name, const void* browser, quint64 st
     while (isWanted && closeFirst(profile.pages, isWaitingForThis)) {}
     if (!current(name, step)) { return; }
     if (isShared || !isWanted) { ready(name); }
-    else { knock(name); }
+    else if (m_marks.contains(name)) { knock(name); }
+    else
+    {
+        // A new profile, or one from before there were marks. A slow Edge may need seconds to answer, and the answer tells nothing.
+        mark(name);
+        restore(name);
+    }
 }
 
 /** Whoever has gone meanwhile hears nothing, and the next one was not refused anything yet. */
@@ -387,34 +393,16 @@ void ProfileKeeper::knocked(const QString& name, quint64 step, std::optional<boo
 {
     Opening* const opening = current(name, step);
     if (!opening) { return; }
-    HUB_NOTE(name) << "mark" << (!found ? "not told" : *found ? "found" : "missing") << (m_marks.contains(name) ? "" : "and not expected");
+    HUB_NOTE(name) << "mark" << (!found ? "not told" : *found ? "found" : "missing");
     if (!found.has_value())
     {
         restore(name);
         return;
     }
-    if (*found || !m_marks.contains(name)) // Not expected: a new profile, or one from before there were marks.
+    // Without it the file was not opened. Other lasting cookies prove nothing: Edge listed some while every sign-in was gone.
+    if (*found || opening->tries >= MaxTries || opening->waited >= RetryUntilMs)
     {
-        mark(name);
-        restore(name);
-        return;
-    }
-    // It is gone. So is everything else if the file was not opened. If anything is there, it was, and only our cookie is
-    // missing, such as after a browser that was killed.
-    const quint64 next = nextStep(*opening);
-    later(KnockMs, [this, name, next] { judged(name, next, true); });
-    const auto page = opening->page;
-    page->devTools(ReadCookies, NoParameters,
-                   [this, name, next](bool ok, Text answer) { judged(name, next, !ok || SessionCookies::hasLasting(answer)); });
-}
-
-void ProfileKeeper::judged(const QString& name, quint64 step, bool isOpen)
-{
-    Opening* const opening = current(name, step);
-    if (!opening) { return; }
-    HUB_NOTE(name) << (isOpen ? "has other lasting cookies" : "has no lasting cookies") << "after" << opening->waited << "ms at the gate";
-    if (isOpen || opening->tries >= MaxTries || opening->waited >= RetryUntilMs)
-    {
+        if (!*found) { m_marks.remove(name); } // Should our cookie alone be gone, it costs these tries only once.
         mark(name);
         restore(name);
         return;
@@ -576,7 +564,7 @@ void ProfileKeeper::haveRead(const QString& name, quint64 reading, bool ok, std:
     {
         if (const auto cookies = SessionCookies::from(answer)) { m_vault.put(name, *cookies); }
     }
-    HUB_NOTE(name) << (ok ? "read" : "not read") << (ok && SessionCookies::hasLasting(answer) ? "with" : "without") << "lasting cookies";
+    HUB_NOTE(name) << (ok ? "read" : "not read");
     // Somebody may have come meanwhile. Then it stays until the new page is there.
     const bool isAwaited = std::ranges::any_of(profile.wishes, [&](const Named& one) { return one.wish.browser == page->browser; });
     if (isAwaited) { page->state = State::Leaving; }

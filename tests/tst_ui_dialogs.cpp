@@ -381,6 +381,19 @@ private slots:
         settle();
         QCOMPARE(tools(), before);
 
+        // A click on its way when the dock is switched off still reaches the strip, which waits to be deleted.
+        dock->setActive(true);
+        const QPointer<QWidget> gone = topLevel(Strip);
+        dock->setActive(false);
+        QVERIFY(gone);
+        shell.app.calls.clear();
+        tile(gone, QStringLiteral("discord"))->click();
+        emit gone->findChild<DockStripView*>()->problemDismissed();
+        QCOMPARE(shell.app.calls, QStringList());
+        QVERIFY(!dock->isExpanded());
+        settle();
+        QVERIFY(!gone);
+
         // The dock dies while its closed windows still wait to be deleted.
         {
             Application app;

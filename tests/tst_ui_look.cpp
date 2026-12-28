@@ -19,6 +19,7 @@
 #include <QMenu>
 #include <QPixmapCache>
 #include <QScrollBar>
+#include <QStyleHints>
 #include <QTimer>
 
 #include <cmath>
@@ -59,6 +60,7 @@ public:
         void setScrollPosition(int next) override { position = next; }
         QString focusedItem() const override { return {}; }
         void focusItem(const QString&) override {}
+        QList<QWidget*> tabStops() const override { return {}; }
         bool isNameInSight() const override { return false; }
         qsizetype items = 0;
         int position = 0;
@@ -158,7 +160,7 @@ private slots:
         use(appearance, theme);
         const Colours& c = theme::colours();
         const auto on = [](const QColor& ground, const QColor& over) { return theme::mix(ground, QColor(over.rgb()), over.alphaF()); };
-        for (const QColor& ground : { c.frame, c.group, c.chosen, c.field, on(c.frame, c.key), on(c.group, c.key), on(c.group, c.keyDown), on(c.frame, c.over) })
+        for (const QColor& ground : { c.frame, c.group, c.chosen, c.picked, c.field, on(c.frame, c.key), on(c.group, c.key), on(c.group, c.keyDown), on(c.frame, c.over) })
         {
             QVERIFY2(contrast(c.ink, ground) >= 4.5, qPrintable(ground.name()));
         }
@@ -527,6 +529,21 @@ private slots:
         shell.app.onCall = {};
     }
 
+    void aChangeDuringAChangeIsNotLost()
+    {
+        QObject context;
+        bool once = false;
+        connect(m_host.get(), &ThemeHost::changed, &context, [&]
+        {
+            if (std::exchange(once, true)) { return; }
+            m_scale = 1.25;                                 // The desktop's font changes while the views are being made again,
+            emit QGuiApplication::styleHints()->colorSchemeChanged(Qt::ColorScheme::Dark); // and the news of it comes at once.
+        });
+        use(Appearance::Dark, QStringLiteral("soft"));
+        QVERIFY(once);
+        QTRY_COMPARE(m_host->theme().setting().textScale, 1.25);
+    }
+
     void theDockChangesToo()
     {
         Dock shell;
@@ -547,27 +564,83 @@ private slots:
     {
         QFETCH(QString, theme);
         QFETCH(Appearance, appearance);
+        QHash<QString, int> signsBefore;
         for (const double scale : { 1.0, 1.25, 1.5 })
         {
             m_scale = scale;
             use(appearance, theme);
             QCOMPARE(m_host->theme().setting().textScale, scale);
-            Shell shell(true, { 1400, 820 });
+            Shell shell(true, { int(1400 * scale), 820 });  // Wide enough for the panel.
             QTest::qWait(300);
+            QVERIFY(shell.window->isSidebarOpen());
             shoot(shell.window.get(), theme + QStringLiteral("-text-%1").arg(int(scale * 100)));
             for (const auto* button : shell.window->findChildren<QPushButton*>())
             {
                 if (button->isVisible() && !button->text().isEmpty()) { QVERIFY2(button->width() >= button->minimumSizeHint().width(), qPrintable(button->accessibleName() + button->text())); }
             }
+            // Signs as well, or they look lost beside the words.
+            for (const auto* sign : shell.window->findChildren<SignButton*>())
+            {
+                if (!sign->isVisible()) { continue; }
+                const int side = sign->sizeHint().width();
+                if (scale == 1.0) { signsBefore.insert(sign->accessibleName(), side); }
+                QVERIFY2(std::abs(side - signsBefore.value(sign->accessibleName()) * scale) <= 1, qPrintable(sign->accessibleName()));
+                QVERIFY2(sign->parentWidget()->rect().contains(sign->geometry()), qPrintable(sign->accessibleName()));
+            }
+            int rows = 0;
             for (const PanelRow* one : shell.window->findChildren<PanelRow*>())
             {
-                QVERIFY2(!one->isVisible() || one->height() >= one->heightForWidth(one->width()), qPrintable(one->item().id));
+                if (!one->isVisible()) { continue; }
+                ++rows;
+                QVERIFY2(one->height() >= one->heightForWidth(one->width()), qPrintable(one->item().id));
             }
+            QVERIFY(rows > 10);
             for (const Label* label : shell.window->findChildren<Label*>())
             {
                 if (!label->isVisible()) { continue; }
                 QVERIFY2(label->height() >= label->heightForWidth(label->width()), qPrintable(label->text()));
                 QVERIFY2(label->geometry().right() <= label->parentWidget()->width(), qPrintable(label->text()));
+            }
+        }
+    }
+
+    /** The two ways out of the bubble are words as long as these fit, however large they are. */
+    void theBubblesWordsGoOnlyForWantOfRoom()
+    {
+        const auto fold = [] { return qobject_cast<TextButton*>(buttonNamed(topLevel(Bubble), QStringLiteral("Collapse"))); };
+        for (const double scale : { 1.0, 1.25, 1.5 })
+        {
+            m_scale = scale;
+            use(Appearance::Dark, QStringLiteral("type"));
+            Dock dock(mockup(QStringLiteral("type"), Appearance::Dark));
+            dock.dock->setActive(true);
+            settle();
+            QWidget* bubble = topLevel(Bubble);
+            TextButton* button = fold();
+            QVERIFY(button);
+            QCOMPARE(button->toolTip(), QStringLiteral("Collapse"));
+            const QWidget* bar = button->parentWidget();
+            const QList<QWidget*> parts = bar->findChildren<QWidget*>(Qt::FindDirectChildrenOnly);
+            // Nothing is pushed out of the bar or over something else.
+            const auto isTidy = [&]
+            {
+                return std::ranges::all_of(parts, [&](const QWidget* one)
+                {
+                    return !one->isVisible() || (bar->rect().contains(one->geometry()) && std::ranges::none_of(parts, [one](const QWidget* other)
+                    {
+                        return one != other && other->isVisible() && one->geometry().intersects(other->geometry());
+                    }));
+                });
+            };
+            const auto speaks = [button] { return button->width() >= button->widthWithWord(); };
+            QTest::qWait(300);                              // It has come out from under the strip.
+            for (int width = 920; width >= 560; width -= 40)
+            {
+                bubble->resize(width, 520);
+                QTRY_COMPARE(bubble->width(), width);
+                if (width == 920) { QTRY_VERIFY(speaks()); }
+                if (width == 560) { QTRY_VERIFY(!speaks()); }     // As small as it gets.
+                QTRY_VERIFY2(isTidy(), qPrintable(QString::number(width)));
             }
         }
     }
@@ -608,6 +681,78 @@ private slots:
         QVERIFY(still());
         shell.window->showPlaceholder({ .title = QStringLiteral("Opening Gmail"), .busy = true });
         QVERIFY(still());
+        shell.window->showPage(nullptr);
+    }
+
+    void theCornersAreCleanOnEveryScreen()
+    {
+        use(Appearance::Dark);
+        Shell shell(true, { 1101, 703 });                   // At an odd size an edge comes to lie within a pixel.
+        FakePage page;
+        shell.window->showPage(&page);
+        settle();
+        const QRect sheet(page.mapTo(shell.window.get(), QPoint(0, 0)), page.size());
+        const QRgb frame = theme::colours().frame.rgb();
+        for (const double scale : { 1.0, 1.25, 1.5, 1.75, 2.0 })
+        {
+            QImage image((QSizeF(shell.window->size()) * scale).toSize(), QImage::Format_RGB32);
+            image.setDevicePixelRatio(scale);
+            shell.window->QWidget::render(&image);
+            const int middle = int(sheet.center().x() * scale);
+            const int half = int(sheet.center().y() * scale);
+            int bottom = half;
+            while (bottom + 1 < image.height() && image.pixel(middle, bottom + 1) == image.pixel(middle, half)) { ++bottom; }
+            int left = middle;
+            while (left > 0 && image.pixel(left - 1, half) == image.pixel(middle, half)) { --left; }
+            for (int x = left; x < left + 2; ++x) { QVERIFY2(image.pixel(x, bottom) == frame, qPrintable(QStringLiteral("%1 %2").arg(scale).arg(x))); }
+            for (int y = bottom; y > bottom - 2; --y) { QVERIFY2(image.pixel(left, y) == frame, qPrintable(QStringLiteral("%1 %2").arg(scale).arg(y))); }
+        }
+        shell.window->showPage(nullptr);
+    }
+
+    /** One word that is wider than a tooltip gets. */
+    void aLongWordIsWholeInItsTooltip()
+    {
+        Shell shell;
+        shell.app.snapshot.services[0].service.name = QStringLiteral("Donaudampfschifffahrtselektrizitätenhauptbetriebswerkbauunterbeamtengesellschaft");
+        shell.app.draw();
+        const QString id = shell.app.snapshot.services.constFirst().service.id;
+        const auto* tip = qobject_cast<QLabel*>(showTip(tile(shell.window.get(), id)));
+        QVERIFY(tip);
+        const QFontMetrics metrics(tip->font());
+        QVERIFY(tip->width() <= theme::current().measure(320));
+        QVERIFY(metrics.horizontalAdvance(tip->text()) > tip->width());
+        QVERIFY(tip->height() >= 2 * metrics.height());     // So it is broken.
+        QVERIFY(metrics.boundingRect(tip->contentsRect(), Qt::TextWordWrap, tip->text()).width() <= tip->contentsRect().width());
+        QToolTip::hideText();
+    }
+
+    void aPagesQuestionReachesOverItsEdge_data() { pictures_data(); }
+    /** A page can draw a box that looks like the program's, but not one that lies on the bar above it as well. */
+    void aPagesQuestionReachesOverItsEdge()
+    {
+        QFETCH(QString, theme);
+        QFETCH(Appearance, appearance);
+        use(appearance, theme);
+        Shell shell;
+        FakePage page;
+        shell.window->showPage(&page);
+        settle();
+        const auto above = [&](Box& box)
+        {
+            box.open();
+            settle();
+            const int over = page.mapToGlobal(QPoint(0, 0)).y() - box.y();
+            box.reject();
+            return over;
+        };
+        const QStringList buttons { QStringLiteral("Cancel"), QStringLiteral("OK") };
+        Box own(QStringLiteral("Hub"), QStringLiteral("Remove it?"), {}, buttons, &page);
+        QVERIFY(above(own) < 0);
+        Box asked(QStringLiteral("Hub"), QStringLiteral("Gmail wants to use the camera"), {}, buttons, &page);
+        asked.setAskedByPage();
+        QCOMPARE(above(asked), 10);
+        QVERIFY(asked.y() >= shell.window->y());
         shell.window->showPage(nullptr);
     }
 
@@ -706,8 +851,9 @@ private slots:
             QToolTip::hideText();
             Box question(QStringLiteral("Gmail"), QStringLiteral("Gmail wants to use the camera"),
                          QStringLiteral("The page at mail.google.com asks for it. You can change this later under \"What sites may do\"."),
-                         { QStringLiteral("Not now"), QStringLiteral("Allow"), QStringLiteral("Block") }, window);
+                         { QStringLiteral("Not now"), QStringLiteral("Block"), QStringLiteral("Allow") }, window);
             question.setWarning();
+            question.setAskedByPage();
             question.open();
             shootScreen({ window, &question }, folder + QStringLiteral("/19-question"));
             QTest::keyClick(&question, Qt::Key_Tab);

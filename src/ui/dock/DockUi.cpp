@@ -10,6 +10,7 @@
  * The windows and their shapes are the program's. What stands in the strip and above the page are views of the active
  * theme, made again when it changes; the page and an open dialog stay.
  */
+#include "boxes/Corners.h"
 #include "core/Geometry.h"
 #include "platform/dock/DockStage.h"
 #include "ui/Format.h"
@@ -83,13 +84,6 @@ void paintGround(QWidget& window, const QRectF& area, const RoundCorners& corner
     painter.fillPath(shape, colour);
 }
 
-/** X11 can't promise a see-through window, which would have black corners there. */
-void cutCorners(QWidget& window, const QRect& area, const RoundCorners& corners)
-{
-    if (QGuiApplication::platformName() != QLatin1String("xcb")) { return; }
-    window.setMask(geometry::roundRegion(area.size(), OuterRadius, corners, true).translated(area.topLeft()));
-}
-
 /** The handle that brings the dock back. */
 class TriggerHandle : public ShellButton
 {
@@ -134,7 +128,7 @@ private:
 
     void shape()
     {
-        cutCorners(*this, area(), corners());
+        cutCorners(*this, OuterRadius, corners(), area());
         update();
     }
 
@@ -212,7 +206,7 @@ private:
     void shape()
     {
         m_view->setGeometry(area());
-        cutCorners(*this, area(), m_corners);
+        cutCorners(*this, OuterRadius, m_corners, area());
         update();
     }
 
@@ -270,7 +264,7 @@ public:
     {
         m_area = area;
         m_corners = corners;
-        cutCorners(*this, m_area, m_corners);
+        cutCorners(*this, OuterRadius, m_corners, m_area);
         update();
     }
 
@@ -465,7 +459,7 @@ private:
 
     void shape()
     {
-        if (testAttribute(Qt::WA_OpaquePaintEvent)) { setMask(geometry::roundRegion(area().size(), OuterRadius, m_corners).translated(area().topLeft())); }
+        if (testAttribute(Qt::WA_OpaquePaintEvent)) { setShape(*this, geometry::roundRegion(area().size(), OuterRadius, m_corners).translated(area().topLeft())); }
         update();                                           // All of it: beside a page that moves, Qt leaves the border as it was.
         m_edge.setShape(area(), m_corners);
     }

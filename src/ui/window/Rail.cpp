@@ -29,7 +29,8 @@ protected:
         state.chosen = m_chosen;
         QPainter painter(this);
         theme.paintPlate(painter, rect(), state, nullptr);
-        QRectF place(0, 0, 20, 20);
+        const int side = theme.measure(20);
+        QRectF place(0, 0, side, side);
         place.moveCenter(QRectF(rect()).center());
         drawGlyph(painter, m_glyph, place, theme.buttonText(ButtonLook::Sign, state));
     }

@@ -6,7 +6,7 @@
 
 #include "boxes/Box.h"
 #include "core/UrlPolicy.h"
-#include "engine/common/InputHold.h"
+#include "boxes/InputHold.h"
 #include "engine/qtwebengine/ProfileHost.h"
 
 #include <QApplication>

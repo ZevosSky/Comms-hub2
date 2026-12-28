@@ -12,8 +12,10 @@
 #include <QFontDatabase>
 #include <QFontInfo>
 #include <QPixmapCache>
+#include <QScopeGuard>
 #include <QScopedValueRollback>
 #include <QStyleHints>
+#include <QTimer>
 
 #include <algorithm>
 #include <cmath>
@@ -76,7 +78,7 @@ ThemeHost::~ThemeHost()
     theInstance = nullptr;
 }
 
-void ThemeHost::apply(const Settings& settings)
+void ThemeHost::follow(const Settings& settings)
 {
     m_wantedId = settings.theme;
     if (m_appearance != settings.appearance)
@@ -87,18 +89,40 @@ void ThemeHost::apply(const Settings& settings)
         if (m_appearance == Appearance::System) { hints->unsetColorScheme(); }
         else { hints->setColorScheme(m_appearance == Appearance::Dark ? Qt::ColorScheme::Dark : Qt::ColorScheme::Light); }
     }
+}
+
+void ThemeHost::apply(const Settings& settings)
+{
+    follow(settings);
+    m_waits = false;
     refresh();
 }
 
 void ThemeHost::applyLater(const Settings& settings)
 {
-    QMetaObject::invokeMethod(this, [this, settings] { apply(settings); }, Qt::QueuedConnection);
+    QMetaObject::invokeMethod(this, [this, settings]
+    {
+        m_waits = true;
+        follow(settings);
+        // What Qt was told goes out with the next events of the window system, and the engine takes one more turn.
+        QTimer::singleShot(0, this, [this]
+        {
+            QMetaObject::invokeMethod(this, [this] { if (std::exchange(m_waits, false)) { refresh(); } }, Qt::QueuedConnection);
+        });
+    }, Qt::QueuedConnection);
 }
 
 void ThemeHost::refresh()
 {
-    if (m_busy) { return; }
+    if (m_waits) { return; }                                // It is about to come.
+    if (m_busy)
+    {
+        m_missed = true;
+        return;
+    }
     const QScopedValueRollback busy(m_busy, true);
+    m_missed = false;
+    const auto again = qScopeGuard([this] { if (m_missed) { QMetaObject::invokeMethod(this, &ThemeHost::refresh, Qt::QueuedConnection); } });
 
     // Not every desktop lets Qt change its colour scheme, so the user's choice counts and not what Qt makes of it.
     const bool dark = m_appearance == Appearance::Dark

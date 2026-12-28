@@ -13,7 +13,10 @@ namespace hub
 
 namespace
 {
-constexpr int NameFrom = 380;                           // Below this width everything else needs the room.
+constexpr int NameRoom = 80;                                // Before the words go. A longer name is cut.
+constexpr int MessageRoom = 40;                             // The same, and a message gets that of the name as well.
+constexpr int BothRoom = 72;                                // More than that, and the name stays beside a message.
+constexpr int NameFrom = 380;                               // Below this width everything else needs the room.
 }
 
 BubbleBar::BubbleBar(const BubbleBarLook& look, QWidget* parent) : BubbleBarView(parent), m_look(look)
@@ -29,7 +32,7 @@ BubbleBar::BubbleBar(const BubbleBarLook& look, QWidget* parent) : BubbleBarView
     m_message = new MessageStrip(this);
     m_message->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Expanding); // The name first, then the message and the room around it.
     m_message->setContentsMargins(look.message, 0, look.message, 0);
-    m_message->setMinimumWidth(theme.measures().stepReach); // The sign beside it reaches out so far.
+    m_message->setMinimumWidth(theme.measure(theme.measures().stepReach)); // The sign beside it reaches out so far.
     const auto wayOut = [&](Glyph glyph, const QString& word, const QString& name, const QString& tip) -> ShellButton*
     {
         if (!look.words) { return new SignButton(glyph, name, tip, this); }
@@ -38,7 +41,7 @@ BubbleBar::BubbleBar(const BubbleBarLook& look, QWidget* parent) : BubbleBarView
         m_words.append(button);
         return button;
     };
-    ShellButton* fold = wayOut(look.words ? Glyph::Collapse : Glyph::Down, QStringLiteral("Collapse"), QStringLiteral("Collapse to dock"), QStringLiteral("Collapse (Esc)"));
+    ShellButton* fold = wayOut(look.words ? Glyph::Collapse : Glyph::Down, QStringLiteral("Collapse"), QStringLiteral("Collapse"), QStringLiteral("Collapse"));
     ShellButton* full = wayOut(Glyph::Expand, QStringLiteral("Open full window"), QStringLiteral("Open full window"), QStringLiteral("Open full window"));
 
     auto* row = new QHBoxLayout(this);
@@ -80,12 +83,30 @@ void BubbleBar::resizeEvent(QResizeEvent*)
     makeRoom();
 }
 
+int BubbleBar::widthWithWords() const
+{
+    const Theme& theme = theme::current();
+    int all = layout()->contentsMargins().left() + layout()->contentsMargins().right();
+    for (int i = 0; i < layout()->count(); ++i)
+    {
+        QLayoutItem* item = layout()->itemAt(i);
+        const QWidget* widget = item->widget();             // Also a hidden one, whose item takes no room.
+        if (const auto* word = qobject_cast<const TextButton*>(widget)) { all += word->widthWithWord(); }
+        else if (widget == m_name) { all += theme.measure(NameRoom); }
+        else if (widget == m_message) { all += theme.measure(MessageRoom); }
+        else { all += widget ? std::clamp(widget->sizeHint().width(), widget->minimumWidth(), widget->maximumWidth()) : item->sizeHint().width(); }
+    }
+    return all;
+}
+
 void BubbleBar::makeRoom()
 {
-    const bool narrow = m_look.words && width() < theme::current().measure(m_look.narrow);
+    const int needed = m_look.words ? widthWithWords() : 0;
+    const bool narrow = width() < needed;
     for (TextButton* button : std::as_const(m_words)) { button->setSignOnly(narrow); }
     // On a very small screen the icon alone says which app it is.
-    m_name->setVisible(!(narrow && m_speaks) && width() >= theme::current().measure(NameFrom));
+    const bool both = !m_look.words || width() >= needed + theme::current().measure(BothRoom);
+    m_name->setVisible(!(m_speaks && !both) && width() >= theme::current().measure(NameFrom));
 }
 
 void BubbleBar::render(const BubbleBarState& state)

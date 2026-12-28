@@ -43,8 +43,10 @@
 #include <QLineEdit>
 #include <QLocalServer>
 #include <QLocalSocket>
+#include <QMenu>
 #include <QProcess>
 #include <QPushButton>
+#include <QScopeGuard>
 #include <QScreen>
 #include <QSignalSpy>
 #include <QSslCertificate>
@@ -52,6 +54,7 @@
 #include <QSslKey>
 #include <QSslServer>
 #include <QStandardPaths>
+#include <QStyleHints>
 #include <QSysInfo>
 #include <QTcpServer>
 #include <QTcpSocket>
@@ -59,6 +62,7 @@
 #include <QTest>
 #include <QThread>
 #include <QTimer>
+#include <QToolTip>
 #include <QWindow>
 
 #ifdef COMMSHUB_DBUS
@@ -528,6 +532,74 @@ int runOtherCopy(int argc, char** argv)
     return QCoreApplication::exec();
 }
 
+/**
+ * For popupsAreWholeOnEveryScreen(), where the second of two screens has another scale than the first: a menu, a question and
+ * a tooltip come up there, in front of a bright window. Prints what is wrong with them.
+ */
+int runPopups(int argc, char** argv)
+{
+    QApplication app(argc, argv);
+    ThemeHost look;
+    Settings settings;
+    settings.theme = u"soft"_s;
+    settings.appearance = Appearance::Light;
+    look.apply(settings);
+    motion::setReduced(true);
+    const QList<QScreen*> screens = QGuiApplication::screens();
+    if (screens.size() != 2 || screens[0]->devicePixelRatio() == screens[1]->devicePixelRatio()) { std::puts("no second screen of another scale"); return 0; }
+
+    constexpr QColor Bright(255, 0, 255);
+    QScreen* second = screens[1];
+    QWidget behind;
+    behind.setWindowFlag(Qt::FramelessWindowHint);
+    behind.setPalette(QPalette(Bright));
+    behind.setGeometry(QRect(second->geometry().topLeft() + QPoint(20, 20), QSize(500, 500)));
+    behind.show();
+
+    const auto check = [&](const char* name, const QWidget& popup)
+    {
+        const bool there = QTest::qWaitFor([&] { return popup.isVisible() && second->geometry().contains(popup.geometry()); }, 3000);
+        QTest::qWait(300);
+        const QImage image = second->grabWindow(0).toImage();
+        const double scale = second->devicePixelRatio();
+        const QRectF place = QRectF(popup.geometry()).translated(-second->geometry().topLeft());
+        const auto at = [&](double x, double y) { return image.pixelColor(int(x * scale), int(y * scale)); };
+        if (!there)
+        {
+            std::printf("%s: at %d %d, %d x %d\n", name, popup.x(), popup.y(), popup.width(), popup.height());
+            return;
+        }
+        if (at(place.right() - 4, place.center().y()) == Bright || at(place.center().x(), place.bottom() - 4) == Bright) { std::printf("%s: cut off\n", name); }
+        // A corner may show the window behind and the popup's own ground, but nothing darker.
+        const int darkest = std::min(at(place.right() - 4, place.center().y()).lightness(), Bright.lightness());
+        for (const QPointF& corner : { place.topLeft(), place.topRight() - QPointF(4, 0), place.bottomLeft() - QPointF(0, 4), place.bottomRight() - QPointF(4, 4) })
+        {
+            for (double x = 0; x < 4; x += 0.5)
+            {
+                for (double y = 0; y < 4; y += 0.5)
+                {
+                    if (at(corner.x() + x, corner.y() + y).lightness() < darkest) { std::printf("%s: dark in a corner\n", name); return; }
+                }
+            }
+        }
+    };
+    QTest::qWait(300);
+    QMenu menu;
+    for (int i = 0; i < 9; ++i) { menu.addAction(u"One of the entries"_s); }
+    menu.popup(behind.mapToGlobal(QPoint(200, 100)));
+    check("menu", menu);
+    menu.hide();
+    Box box(u"Box"_s, u"A question"_s, u"With some words about it."_s, { u"Cancel"_s, u"OK"_s }, &behind);
+    box.show();
+    check("question", box);
+    box.close();
+    QTest::qWait(300);
+    QToolTip::showText(behind.mapToGlobal(QPoint(40, 300)), u"A tooltip"_s, &behind);
+    for (const QWidget* window : QApplication::topLevelWidgets()) { if (window->inherits("QTipLabel")) { check("tooltip", *window); } }
+    std::puts("done");
+    return 0;
+}
+
 /** Serves scripted answers over TLS on 127.0.0.1 with a certificate made for this run. */
 class TlsServer
 {
@@ -663,6 +735,10 @@ private slots:
     void followsTheLoginItem();
     void waitsForTheFirstDocument();
     void anArrivingPageTakesTheFocusOnlyFromWhereItWas();
+    void anAppThatFallsAsleepLeavesTheKeyboard_data();
+    void anAppThatFallsAsleepLeavesTheKeyboard();
+    void popupsAreWholeOnEveryScreen();
+    void thePagesHearOfLightAndDarkFirst();
     void explainsAPageThatIsOffline();
     void saysWhyAPageDidNotLoad_data();
     void saysWhyAPageDidNotLoad();
@@ -1499,8 +1575,7 @@ void TestAppHub::answersPromptsOnce()
     Prompts prompts;
     Question question;
     question.text = u"<b>Text</b>"_s;
-    question.buttons = { u"Yes"_s, u"No"_s };
-    question.safeButton = 1;
+    question.buttons = { u"No"_s, u"Yes"_s };
     QList<int> answers;
     const auto note = [&](const Answer& answer) { answers.append(answer.button); };
 
@@ -1510,7 +1585,7 @@ void TestAppHub::answersPromptsOnce()
     QVERIFY(box);
     for (const QLabel* label : box->findChildren<QLabel*>()) { QCOMPARE(label->textFormat(), Qt::PlainText); }
     parent.reset();
-    QTRY_COMPARE(answers, QList<int> { 1 });
+    QTRY_COMPARE(answers, QList<int> { 0 });
 
     // A context that is gone gets no answer, and neither does anyone after discardAll().
     auto context = std::make_unique<QObject>();
@@ -1542,12 +1617,12 @@ void TestAppHub::promptsIgnoreHastyInput()
     Answer last;
     Question question;
     question.text = u"Allow?"_s;
-    question.buttons = { u"Allow"_s, u"Not now"_s };
-    question.safeButton = 1;
+    question.buttons = { u"Not now"_s, u"Allow"_s };
     question.checkbox = u"Always"_s;
     const QPointer<Box> box = prompts.ask(&window, question, nullptr, [&](const Answer& given) { ++answers; last = given; });
     QVERIFY(bringToFront(box));
-    QAbstractButton* allow = box->buttons().first();
+    QCOMPARE(box->defaultButton(), box->buttons().first());
+    QAbstractButton* allow = box->buttons().last();
     QCOMPARE(allow->text(), u"Allow"_s);
 
     // The second click of a double-click, and somebody typing, right after it has appeared.
@@ -1578,7 +1653,7 @@ void TestAppHub::promptsIgnoreHastyInput()
     QCOMPARE(answers, 0);
 
     // And when it comes to the front again.
-    QTest::qWait(600);
+    QTest::qWait(800);
     QWidget other;
     other.show();
     QVERIFY(bringToFront(&other));
@@ -1587,10 +1662,10 @@ void TestAppHub::promptsIgnoreHastyInput()
     Fixture::settle();
     QCOMPARE(answers, 0);
 
-    QTest::qWait(600);
+    QTest::qWait(800);
     QTest::mouseClick(allow, Qt::LeftButton);
     QCOMPARE(answers, 1);
-    QCOMPARE(last.button, 0);
+    QCOMPARE(last.button, 1);
     QTRY_VERIFY(!box);
 }
 
@@ -2094,6 +2169,109 @@ void TestAppHub::anArrivingPageTakesTheFocusOnlyFromWhereItWas()
         QCOMPARE(page->focuses, stays ? 0 : 1);
         QCOMPARE(home->hasFocus(), stays);
     }
+}
+
+void TestAppHub::anAppThatFallsAsleepLeavesTheKeyboard_data()
+{
+    QTest::addColumn<QString>("theme");
+    QTest::newRow("soft") << u"soft"_s;
+    QTest::newRow("type") << u"type"_s;
+}
+
+void TestAppHub::anAppThatFallsAsleepLeavesTheKeyboard()
+{
+    QFETCH(const QString, theme);
+    Fixture hub([&](HubConfig& config) { config.settings.theme = theme; config.settings.sidebarCollapsed = false; });
+    MainWindow* window = hub.app->mainWindow();
+    if (!QTest::qWaitForWindowActive(window, 2000)) { QSKIP("needs an active window"); }
+    for (const QString& id : { u"one"_s, u"two"_s, u"three"_s })
+    {
+        hub.app->selectService(id);
+        Page* page = hub.page(id);
+        page->widget()->setFocusPolicy(Qt::StrongFocus);
+        page->reportCommit(page->url());
+        QVERIFY(page->widget()->isVisible());
+    }
+    hub.settle();                                           // The window has heard of the last change.
+    Page* front = hub.page(u"three"_s);
+    QTRY_VERIFY(front->widget()->hasFocus());
+    const int focuses = front->focuses;
+
+    // Somebody types into the search field when an app's time is up.
+    window->openFind();
+    const QPointer<QLineEdit> field = qobject_cast<QLineEdit*>(QApplication::focusWidget());
+    QVERIFY(field);
+    QVERIFY(hub.app->services().sleep(u"one"_s));
+    QTRY_VERIFY(!hub.page(u"one"_s));
+    hub.settle();
+    QVERIFY(field && field->hasFocus());
+    QTest::keyClick(field, Qt::Key_Escape);
+
+    // And puts one to sleep in the panel by hand: the keyboard goes on from there.
+    QAbstractButton* sleep = nullptr;
+    const auto find = [&]
+    {
+        for (QAbstractButton* button : window->findChildren<QAbstractButton*>())
+        {
+            if (button->isVisible() && button->accessibleName() == u"Put two to sleep"_s) { sleep = button; }
+        }
+        return sleep != nullptr;
+    };
+    QTRY_VERIFY(find());
+    sleep->setFocus(Qt::TabFocusReason);
+    const int before = front->focuses;
+    QTest::keyClick(sleep, Qt::Key_Space);
+    QTRY_VERIFY(!hub.page(u"two"_s));
+    hub.settle();
+    QCOMPARE(front->focuses, before);
+    QVERIFY(!front->widget()->hasFocus());
+    QVERIFY(QApplication::focusWidget());
+    QVERIFY(before - focuses <= 1);                         // Closing the search gives the page its focus back.
+}
+
+void TestAppHub::popupsAreWholeOnEveryScreen()
+{
+    if (QGuiApplication::platformName() != "xcb"_L1) { QSKIP("needs X11"); }
+    const auto run = [](const QString& program, const QStringList& arguments)
+    {
+        QProcess process;
+        QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
+        environment.insert(u"QT_SCREEN_SCALE_FACTORS"_s, u"1;1.5"_s);
+        process.setProcessEnvironment(environment);
+        process.start(program, arguments);
+        return process.waitForFinished(30000) && process.exitCode() == 0 ? process.readAllStandardOutput().trimmed() : QByteArray();
+    };
+    const QSize all = QGuiApplication::primaryScreen()->virtualSize();
+    const int half = all.width() / 2;
+    const QString size = u"%1/250x%2/280"_s.arg(half).arg(all.height());
+    const auto restore = qScopeGuard([&] { for (const QString& name : { u"hub-left"_s, u"hub-right"_s }) { run(u"xrandr"_s, { u"--delmonitor"_s, name }); } });
+    run(u"xrandr"_s, { u"--setmonitor"_s, u"hub-left"_s, size + u"+0+0"_s, u"screen"_s, u"--setmonitor"_s, u"hub-right"_s, size + u"+%1+0"_s.arg(half), u"none"_s });
+    if (!run(u"xrandr"_s, { u"--listmonitors"_s }).contains("hub-right")) { QSKIP("needs the xrandr program and a server that can split its screen"); }
+    QCOMPARE(run(QCoreApplication::applicationFilePath(), { u"--popups"_s }), QByteArray("done"));
+}
+
+void TestAppHub::thePagesHearOfLightAndDarkFirst()
+{
+    // They take longer than the windows, and one after the other can be seen.
+    Settings settings;
+    settings.appearance = Appearance::Light;
+    ThemeHost& host = ThemeHost::instance();
+    host.apply(settings);
+    QTest::qWait(100);
+    QObject context;
+    QStringList heard;
+    connect(QGuiApplication::styleHints(), &QStyleHints::colorSchemeChanged, &context, [&] { heard.append(u"page"_s); }, Qt::QueuedConnection); // As the engine does.
+    connect(&host, &ThemeHost::changed, &context, [&] { heard.append(u"window"_s); });
+    settings.appearance = Appearance::Dark;
+    host.applyLater(settings);
+    QTRY_VERIFY(heard.contains(u"window"_s));
+    QVERIFY(host.theme().setting().dark);
+    QTest::qWait(200);
+    const bool scheme = heard.contains(u"page"_s);
+    context.disconnect();
+    host.apply(Settings());
+    if (!scheme) { QSKIP("Qt can't change the scheme on this desktop."); }
+    QCOMPARE(heard.mid(0, 2), (QStringList { u"page"_s, u"window"_s }));
 }
 
 void TestAppHub::explainsAPageThatIsOffline()
@@ -2627,6 +2805,10 @@ void TestAppHub::asksForOtherSites()
     QTRY_COMPARE(openQuestions().size(), 1);
     QVERIFY(openQuestions().first()->detail().contains("https://meet.example.org"_L1));
     QCOMPARE(openQuestions().first()->defaultButton()->text(), u"Not now"_s);
+    // The safe answer has the same place in every question, and so has the one a page is after.
+    QCOMPARE(openQuestions().first()->buttons().first()->text(), u"Not now"_s);
+    QCOMPARE(openQuestions().first()->buttons().last()->text(), u"Allow"_s);
+    QVERIFY(openQuestions().first()->isAskedByPage());
     QVERIFY(press(u"Not now"_s));
     QCOMPARE(hub.lastAnswer(), std::optional(false));
     QVERIFY(hub.app->config().config().permissions.isEmpty()); // "Not now" is not remembered.
@@ -4161,7 +4343,11 @@ int main(int argc, char** argv)
     if (argc == 2 && qstrcmp(argv[1], "--tray") == 0) { return runTrayHost(argc, argv); }
 #endif
     if (argc >= 4 && qstrcmp(argv[1], "--copy") == 0) { return runOtherCopy(argc, argv); }
+    if (argc == 2 && qstrcmp(argv[1], "--popups") == 0) { return runPopups(argc, argv); }
     if (!qEnvironmentVariableIsSet("QT_QPA_PLATFORM") && !qEnvironmentVariableIsSet("DISPLAY")) { qputenv("QT_QPA_PLATFORM", "offscreen"); }
+#ifdef Q_OS_LINUX
+    if (!qEnvironmentVariableIsSet("QT_QPA_PLATFORMTHEME")) { qputenv("QT_QPA_PLATFORMTHEME", "gnome"); } // As in main.cpp: this one can change to dark.
+#endif
     // Nothing may touch the user's own settings or desktop.
     QTemporaryDir settings;
     qputenv("XDG_CONFIG_HOME", QFile::encodeName(settings.path()));

@@ -4,7 +4,7 @@
  */
 #include "app/Prompts.h"
 
-#include "engine/common/InputHold.h"
+#include "boxes/InputHold.h"
 #include "ui/controls/Rows.h"
 
 #include <QPushButton>
@@ -36,13 +36,12 @@ QPointer<Box> Prompts::ask(QWidget* parent, const Question& question, QObject* c
     m_open.removeIf([](const Open& open) { return open.box.isNull(); });
     if (m_open.size() >= MaxOpen && !question.byUser)
     {
-        done({ question.safeButton, false });
+        done({});
         return {};
     }
 
     auto* box = new Box(question.title, question.text, question.detail, question.buttons, parent);
     box->setAttribute(Qt::WA_DeleteOnClose);
-    box->setSafe(question.safeButton);
     for (QPushButton* button : box->buttons()) { button->setAutoDefault(false); } // Enter is the safe answer wherever the focus is.
     if (question.warning) { box->setWarning(); }
     if (!question.checkbox.isEmpty())
@@ -60,11 +59,12 @@ QPointer<Box> Prompts::ask(QWidget* parent, const Question& question, QObject* c
     };
     QObject* receiver = context ? context : this;
     connect(box, &Box::finished, receiver, [box, finish](int button) { finish({ button, box->checkBox() && box->checkBox()->isChecked() }); });
-    connect(box, &QObject::destroyed, receiver, [finish, safe = question.safeButton]() { finish({ safe, false }); });
+    connect(box, &QObject::destroyed, receiver, [finish]() { finish({}); });
 
     m_open.append({ box, pending });
     if (parent) { box->setWindowModality(Qt::WindowModal); }
-    new InputHold(*box); // Its child.
+    if (question.fromPage) { box->setAskedByPage(); }
+    else { new InputHold(*box); } // Its child.
     // Brought to the top, but the keyboard is not taken from another program the user may be typing in.
     box->show();
     box->raise();

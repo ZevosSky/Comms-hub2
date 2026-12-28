@@ -21,8 +21,8 @@ struct BubbleBarLook
     int signGap = 0;
     int zoom = 134;                                         ///< Width of the figure with its two buttons.
     int message = 14;                                       ///< On both sides of a message.
-    bool words = false;                                     ///< The two ways out are commands, a word each while there is room.
-    int narrow = 680;                                       ///< Below this there is none, and a message takes the place of the name.
+    /** The two ways out are commands, a word each while there is room. Without, a message takes the place of the name. */
+    bool words = false;
 };
 
 class BubbleBar : public BubbleBarView
@@ -39,6 +39,7 @@ protected:
 
 private:
     void makeRoom();
+    int widthWithWords() const;                             ///< What the bar needs for them, whichever app is open.
 
     const BubbleBarLook m_look;
     AppPicture* m_picture;                                  // Children, owned by Qt's parent link.

@@ -36,6 +36,7 @@ private:
     QHash<const QWidget*, double> m_order;                  ///< Of the lines in sight when the panel came: 0 first .. 1 last.
     QVector<int> m_sections;                                ///< Where each begins.
     QPointer<Label> m_totalText;
+    int m_names = 0;                                        ///< Width of the first column of names, as wide as it was needed so far.
     QColor m_mark;                                          ///< The colour of the open app.
 };
 

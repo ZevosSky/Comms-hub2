@@ -128,7 +128,6 @@ void WordChoice::setChosen(int option)
     const bool hadFocus = std::ranges::any_of(m_words, [](const Word* word) { return word->hasFocus(); });
     now->setOn(true);
     if (now == before) { return; }
-    setTabOrder(before, now);                           // It takes that one's place among the stops of the window.
     if (hadFocus) { now->setFocus(Qt::TabFocusReason); }
     before->setOn(false);
 }

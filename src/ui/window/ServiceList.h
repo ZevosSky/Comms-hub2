@@ -11,6 +11,7 @@
 #include "ui/RailModel.h"
 #include "ui/controls/Button.h"
 
+#include <QPointer>
 #include <QVector>
 #include <QWidget>
 
@@ -49,6 +50,7 @@ protected:
     void showEvent(QShowEvent* event) override;
     void hideEvent(QHideEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
+    bool eventFilter(QObject* watched, QEvent* event) override; ///< Of the window: minimised, nothing moves.
 
 private:
     friend class AppTile;
@@ -62,6 +64,7 @@ private:
     void placeTiles();                                      ///< On the way from the old order to the new one.
     void slideTiles();                                      ///< Starts that way at the present places.
     void setTabStop();
+    void reveal(int index);
     void movePlate();
     void runPulse();
 
@@ -75,6 +78,8 @@ private:
     Tween* m_plateShown;                                    ///< Its opacity: with no app open there is no plate.
     std::optional<Service> m_plateOf;                       ///< The app it belongs or, on its way out, belonged to.
     int m_open = -1;
+    QString m_openId;
+    QPointer<QWidget> m_window;                             ///< The one that is watched.
     QVariantAnimation* m_run;                               ///< Runs only while a visible tile loads.
 };
 

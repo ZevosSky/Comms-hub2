@@ -65,12 +65,12 @@ LinkOpener::Outcome LinkOpener::open(const QUrl& url, const Context& context)
     question.text = u"%1 wants to open %2"_s.arg(context.appName.isEmpty() ? u"Comms Hub"_s : context.appName,
                                                 verdict.appName.isEmpty() ? u"a link in another app"_s : verdict.appName);
     question.detail = verdict.url.toString(QUrl::FullyEncoded).left(300);
-    question.buttons = { u"Open"_s, u"Cancel"_s };
-    question.safeButton = 1;
+    question.buttons = { u"Cancel"_s, u"Open"_s };
+    question.fromPage = true;
     m_prompts.ask(context.parent, question, this, [this, target = verdict.url](const Answer& answer)
     {
         m_asking = false;
-        if (answer.button == 0) { m_launch(target); }
+        if (answer.button == 1) { m_launch(target); }
     });
     return Outcome::Asking;
 }

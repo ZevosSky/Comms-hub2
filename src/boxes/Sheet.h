@@ -26,6 +26,12 @@ public:
 
     int cornerRadius() const { return m_cornerRadius; }
     void setCornerRadius(int pixels);
+    /**
+     * A page asked for it, at a moment of its own choosing. Such a sheet reaches over the edge of the page, where no page
+     * can draw one that looks like it, and what is clicked or typed while it comes does not count. See InputHold.
+     */
+    void setAskedByPage();
+    bool isAskedByPage() const { return m_askedByPage; }
     /** Whether the system draws a title bar around it. */
     bool isFramed() const { return !(windowFlags() & Qt::FramelessWindowHint); }
 
@@ -42,6 +48,7 @@ private:
     void cutCorners();
 
     int m_cornerRadius = 0;
+    bool m_askedByPage = false;
 };
 
 } // namespace hub

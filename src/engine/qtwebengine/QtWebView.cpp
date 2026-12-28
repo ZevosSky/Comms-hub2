@@ -158,8 +158,36 @@ void explainMissingPipeWire(QWidget& parent, const QString& serviceName)
     box->setObjectName(u"noPipeWire"_s);
     box->setAttribute(Qt::WA_DeleteOnClose);
     box->setWindowModality(Qt::WindowModal);
+    box->setAskedByPage();
     box->show();
 }
+
+/** The engine's first pictures are black, whatever ground it was given. Until the page has drawn, this lies over them in the colour of that ground. */
+class Cover final : public QWidget
+{
+public:
+    explicit Cover(QWidget& container) : QWidget(&container)
+    {
+        setObjectName(u"cover"_s);
+        setAttribute(Qt::WA_TransparentForMouseEvents);
+        setAutoFillBackground(true);
+        container.installEventFilter(this);
+    }
+
+    void setShown(bool shown)
+    {
+        setGeometry(parentWidget()->rect());
+        setVisible(shown);
+        raise();                                            // The view may have been away, in a window of its own.
+    }
+
+protected:
+    bool eventFilter(QObject* container, QEvent* event) override
+    {
+        if (event->type() == QEvent::Resize) { setGeometry(parentWidget()->rect()); }
+        return QWidget::eventFilter(container, event);
+    }
+};
 
 } // namespace
 
@@ -195,7 +223,11 @@ void QtWebView::onPage(Signal signal, Handler handler)
 PageGround* QtWebView::makeGround()
 {
     PageGround::Page page;
-    page.setGround = [live = m_live.get()](const QColor& ground) { live->page().setBackgroundColor(ground); };
+    page.setGround = [live = m_live.get(), cover = new Cover(m_live->container())](const QColor& ground, bool drawn)
+    {
+        live->page().setBackgroundColor(ground);
+        cover->setShown(!drawn);
+    };
     page.ask = [live = m_live.get()](const QString& script, std::function<void(int)> answer)
     {
         live->page().runJavaScript(script, QWebEngineScript::ApplicationWorld, [answer = std::move(answer)](const QVariant& drawn) { answer(drawn.toInt()); });
@@ -518,17 +550,12 @@ void QtWebView::handleCertificateError(QWebEngineCertificateError error)
     error.rejectCertificate();
 }
 
-bool QtWebView::isOnScreen() const
-{
-    return m_live->view().isVisible() && !m_live->view().window()->isMinimized();
-}
-
 void QtWebView::handleSignIn(const QUrl& url, QAuthenticator& answer, const QString& proxyHost)
 {
     // Only for the page itself, and only while someone looks at it: a picture or frame from elsewhere must not be able to
     // ask for a password here, and an app in the background must not put a dialog in front of another one.
     const bool forPage = !proxyHost.isEmpty() || url::originOf(url) == url::originOf(m_live->page().destination());
-    if (!isOnScreen() || !forPage || !m_signIns.take(QString(), m_clock.elapsed()))
+    if (!m_live->isOnScreen() || !forPage || !m_signIns.take(QString(), m_clock.elapsed()))
     {
         answer = QAuthenticator();
         return;
@@ -558,7 +585,7 @@ void QtWebView::handleSecurityKey(QWebEngineWebAuthUxRequest& request)
 {
     constexpr int SlowServerMs = 30000; // Between the click and the request, a page asks its server what to sign.
     constexpr int RefusalDelayMs = 500; // The same as in guest.js: some pages ask again at once.
-    if (!isOnScreen() || !m_live->view().wasUsedWithin(SlowServerMs) || SecurityKeyBox::isOpen()
+    if (!m_live->isOnScreen() || !m_live->view().wasUsedWithin(SlowServerMs) || SecurityKeyBox::isOpen()
         || !m_securityKeys.take(QString(), m_clock.elapsed()))
     {
         QTimer::singleShot(RefusalDelayMs, &request, &QWebEngineWebAuthUxRequest::cancel);
@@ -570,7 +597,7 @@ void QtWebView::handleSecurityKey(QWebEngineWebAuthUxRequest& request)
 /** One box at a time, for a page somebody looks at. A page made for printing asks by itself, as soon as it is there. */
 void QtWebView::handlePrint(const std::optional<QWebEngineFrame>& frame)
 {
-    if (!isOnScreen() || m_live->isPrinting() || PrintJob::isBoxOpen()) { return; }
+    if (!m_live->isOnScreen() || m_live->isPrinting() || PrintJob::isBoxOpen()) { return; }
     if (!m_live->view().wasJustUsed() && !m_prints.take(QString(), m_clock.elapsed())) { return; }
     m_live->print(frame);
 }
@@ -688,7 +715,7 @@ void QtWebView::handleScreenShare(const QWebEngineDesktopMediaRequest& request)
     if (sharingNeedsPipeWire())
     {
         request.cancel();
-        if (m_live->view().isVisible()) { explainMissingPipeWire(m_live->container(), m_live->serviceName()); }
+        if (m_live->isOnScreen()) { explainMissingPipeWire(m_live->container(), m_live->serviceName()); }
         return;
     }
     ask(origin, Permission::ScreenCapture, [this, request, origin](bool allow)

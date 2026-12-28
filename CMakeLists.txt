@@ -54,11 +54,21 @@ add_library(hub_core STATIC ${core_sources} src/engine/WebView.h)
 target_link_libraries(hub_core PUBLIC hub_options Qt6::Core Qt6::Gui Qt6::Network Qt6::Svg)
 set_target_properties(hub_core PROPERTIES LINKER_LANGUAGE CXX)
 
+# What X11 has and Qt does not offer is asked on Qt's own connection to the X server, and once before Qt starts.
+add_library(hub_xcb INTERFACE)
+if(NOT WIN32)
+    find_path(COMMSHUB_XCB_HEADERS xcb/xcb.h REQUIRED)
+    find_library(COMMSHUB_XCB_LIBRARY xcb REQUIRED)
+    mark_as_advanced(COMMSHUB_XCB_HEADERS COMMSHUB_XCB_LIBRARY)
+    target_include_directories(hub_xcb SYSTEM INTERFACE ${COMMSHUB_XCB_HEADERS})
+    target_link_libraries(hub_xcb INTERFACE ${COMMSHUB_XCB_LIBRARY})
+endif()
+
 # The dialog windows that the engine, the shell and the application share.
 file(GLOB box_sources CONFIGURE_DEPENDS src/boxes/*.cpp src/boxes/*.h)
 add_library(hub_boxes STATIC ${box_sources})
 set_target_properties(hub_boxes PROPERTIES LINKER_LANGUAGE CXX)
-target_link_libraries(hub_boxes PUBLIC hub_core Qt6::Widgets)
+target_link_libraries(hub_boxes PUBLIC hub_core Qt6::Widgets PRIVATE hub_xcb)
 
 # What the program asks of the desktop about screens and the place of its windows. In dock/, a name that begins with X11,
 # Wayland, Layer or Windows is a file for that system only.
@@ -74,11 +84,7 @@ target_link_libraries(hub_platform PUBLIC hub_boxes)
 if(WIN32)
     target_link_libraries(hub_platform PUBLIC user32 shell32)
 else()
-    find_path(COMMSHUB_XCB_HEADERS xcb/xcb.h REQUIRED)      # Qt's own connection to the X server is used, and one before Qt starts.
-    find_library(COMMSHUB_XCB_LIBRARY xcb REQUIRED)
-    mark_as_advanced(COMMSHUB_XCB_HEADERS COMMSHUB_XCB_LIBRARY)
-    target_include_directories(hub_platform SYSTEM PRIVATE ${COMMSHUB_XCB_HEADERS})
-    target_link_libraries(hub_platform PRIVATE ${COMMSHUB_XCB_LIBRARY})
+    target_link_libraries(hub_platform PRIVATE hub_xcb)
     include(src/platform/dock/layer/Module.cmake OPTIONAL)
 endif()
 

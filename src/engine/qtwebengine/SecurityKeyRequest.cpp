@@ -5,7 +5,6 @@
 #include "engine/qtwebengine/SecurityKeyRequest.h"
 
 #include "boxes/SecurityKeyBox.h"
-#include "engine/common/InputHold.h"
 
 #include <QWebEngineWebAuthUxRequest>
 
@@ -109,7 +108,7 @@ void showSecurityKeyBox(Request& request, const QString& serviceName, QWidget& p
     if (!first) { return; }
     auto* box = new SecurityKeyBox(serviceName, request.relyingPartyId(), &parent);
     box->setState(*first);
-    new InputHold(*box); // Its child.
+    box->setAskedByPage();
     // The engine may be in the middle of telling us, so nothing here deletes or calls it at once.
     QObject::connect(&request, &Request::stateChanged, box, [box, &request]
     {

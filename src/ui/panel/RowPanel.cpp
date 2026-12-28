@@ -5,6 +5,7 @@
 #include "ui/panel/RowPanel.h"
 
 #include "ui/controls/Button.h"
+#include "ui/controls/TabStops.h"
 #include "ui/panel/PanelRows.h"
 
 #include <QApplication>
@@ -27,14 +28,10 @@ namespace
 
 constexpr int RestMs = 500;
 constexpr int NewMs = 160;                                  // What was not there before fades in.
+constexpr int FocusMargin = 16;                             // Of the list that stays in sight around a row with the focus.
 constexpr int Travel = 60;                                  // An app that goes farther lies above the others meanwhile.
 
-QList<QWidget*> stopsOf(const QWidget* row)
-{
-    QList<QWidget*> stops;
-    for (QWidget* child : row->findChildren<QWidget*>()) { if (child->focusPolicy() & Qt::TabFocus) { stops.append(child); } }
-    return stops;
-}
+bool offers(const PanelRow* row, Verb verb) { return row && row->command() && row->item().command.action.verb == verb; }
 
 } // namespace
 
@@ -76,7 +73,7 @@ RowPanel::RowPanel(int slip, QWidget* parent)
     // Into the panel with Tab from outside: the scroll area only follows the focus inside it.
     connect(qApp, &QApplication::focusChanged, this, [this](QWidget*, QWidget* now)
     {
-        if (PanelRow* row = rowOf(now)) { m_scroll->reveal(m_places.contains(row) ? m_places.value(row).to : row->geometry(), 16); }
+        if (PanelRow* row = rowOf(now)) { m_scroll->reveal(m_places.contains(row) ? m_places.value(row).to : row->geometry(), FocusMargin); }
     });
 }
 
@@ -114,21 +111,22 @@ void RowPanel::render(const panel::Content& content)
     const auto app = [](const Item* header) { return header && header->service ? header->service->id : QString(); };
     const bool otherApp = app(m_content.find(QStringLiteral("app.header"))) != app(content.find(QStringLiteral("app.header")));
     m_content = content;
+    m_rendering = true;
 
     const QWidget* focus = window()->focusWidget();
     PanelRow* focused = rowOf(focus);
-    const bool wasCommand = focused && focused->command() == focus && focus;
-    QStringList commands;                                   // Rows with a command, from top to bottom, as they were.
-    if (wasCommand)
+    // "Sleep" or "Show" of an app, and the rows that had the same, from top to bottom.
+    const Verb verb = focused && focused->command() == focus ? focused->item().command.action.verb : Verb::None;
+    QStringList commands;
+    if (verb != Verb::None)
     {
         QVector<PanelRow*> all(m_rows.cbegin(), m_rows.cend());
         std::ranges::sort(all, {}, [this](PanelRow* row) { return m_places.value(row).to.top(); });
-        for (const PanelRow* row : std::as_const(all)) { if (row->command()) { commands.append(row->item().id); } }
+        for (const PanelRow* row : std::as_const(all)) { if (offers(row, verb)) { commands.append(row->item().id); } }
     }
 
     QHash<QString, PanelRow*> kept;
     QString order;
-    bool isNew = false;
     for (const panel::Section& section : content.sections)
     {
         for (const panel::Group& group : section.groups)
@@ -151,7 +149,6 @@ void RowPanel::render(const panel::Content& content)
                     });
                     row->QWidget::show();
                     m_new.append(row);
-                    isNew = true;
                 }
                 kept.insert(item.id, row);
                 if (item.kind == Kind::App || item.kind == Kind::RestingApp) { order += item.id + u' '; }
@@ -173,59 +170,52 @@ void RowPanel::render(const panel::Content& content)
     m_order = order;
     // A new panel in a window that is open already: the user has just chosen another theme, with the pointer in the old one.
     if (moved || (first && window()->isVisible())) { m_rest.setRemainingTime(RestMs); }
+    m_rendering = false;
     arrange(!first);
     if (PanelRow* header = m_rows.value(QStringLiteral("app.header")); header && otherApp && !first) { renew(header, theme::current().motion().move); }
-    if (isNew || moved) { setTabOrder(); }
-    if (focused) { keepFocus(gone ? nullptr : focused, wasCommand, commands); }
+    if (focused) { keepFocus(gone ? nullptr : focused, verb, commands); }
     watchName();
 }
 
-void RowPanel::keepFocus(PanelRow* row, bool wasCommand, const QStringList& commands)
+void RowPanel::keepFocus(PanelRow* row, Verb verb, const QStringList& commands)
 {
     QWidget* now = window()->focusWidget();
     if (row && now && row->isAncestorOf(now) && now->isEnabled() && now->isVisibleTo(row)) { return; }
-    if (wasCommand)
+    if (verb != Verb::None)
     {
-        // The next row that still has one, else the one before.
+        // The next row that still offers the same, else the one before.
         const QString id = row ? row->item().id : QString();
         qsizetype at = -1;
         for (qsizetype i = 0; i < commands.size(); ++i)
         {
-            const PanelRow* there = m_rows.value(commands.at(i));
-            if (commands.at(i) == id || !there || !there->command()) { at = i; break; }
+            if (commands.at(i) == id || !offers(m_rows.value(commands.at(i)), verb)) { at = i; break; }
         }
         QStringList next = commands.mid(at + 1);
         for (qsizetype i = at - 1; i >= 0; --i) { next.append(commands.at(i)); }
         for (const QString& candidate : std::as_const(next))
         {
-            PanelRow* other = m_rows.value(candidate);
-            if (QWidget* command = other ? other->command() : nullptr) { command->setFocus(Qt::TabFocusReason); return; }
+            if (PanelRow* other = m_rows.value(candidate); offers(other, verb)) { other->command()->setFocus(Qt::TabFocusReason); return; }
         }
     }
-    if (row)
+    if (focusIn(row)) { return; }
+    // To where another press of the same key opens something at most, but switches nothing.
+    for (const std::initializer_list<Kind>& kinds : { std::initializer_list<Kind> { Kind::App, Kind::RestingApp }, { Kind::Choice } })
     {
-        for (QWidget* stop : stopsOf(row)) { if (stop->isEnabled() && stop->isVisibleTo(row)) { stop->setFocus(Qt::TabFocusReason); return; } }
+        for (const Item* item : m_content.items()) { if (std::ranges::find(kinds, item->kind) != kinds.end() && focusIn(m_rows.value(item->id))) { return; } }
     }
-    focusItem(QStringLiteral("settings.popups"));
 }
 
-void RowPanel::setTabOrder()
+bool RowPanel::focusIn(PanelRow* row)
 {
-    QWidget* previous = nullptr;
-    for (const panel::Section& section : std::as_const(m_content.sections))
-    {
-        for (const panel::Group& group : section.groups)
-        {
-            for (const Item& item : group.items)
-            {
-                for (QWidget* stop : stopsOf(m_rows.value(item.id)))
-                {
-                    if (previous) { QWidget::setTabOrder(previous, stop); }
-                    previous = stop;
-                }
-            }
-        }
-    }
+    for (QWidget* stop : stopsOf(row)) { if (stop->isEnabled() && stop->isVisibleTo(row)) { stop->setFocus(Qt::TabFocusReason); return true; } }
+    return false;
+}
+
+QList<QWidget*> RowPanel::tabStops() const
+{
+    QList<QWidget*> stops;
+    for (const Item* item : m_content.items()) { stops += stopsOf(m_rows.value(item->id)); }
+    return stops;
 }
 
 void RowPanel::act(PanelRow* row, const panel::Action& action)
@@ -411,6 +401,7 @@ void RowPanel::renew(QWidget* widget, int milliseconds)
 
 void RowPanel::showList(PanelRow* row)
 {
+    if (m_rendering) { return; }                            // Not all rows exist yet, and all of them get their place at the end.
     // While one list opens and another closes above it, the row that was pressed stays under the pointer.
     PanelRow* const still = m_open ? m_open.data() : row;
     const int before = m_places.value(still).to.top() - scrollPosition();
@@ -475,18 +466,15 @@ QString RowPanel::focusedItem() const
 
 void RowPanel::focusItem(const QString& id)
 {
-    PanelRow* wanted = m_rows.value(id);
-    const auto focusIn = [](PanelRow* row)
+    if (focusIn(m_rows.value(id))) { return; }
+    // What is farther up than this would scroll the panel away from where the user has left it.
+    const int from = scrollPosition() == 0 ? 0 : scrollPosition() + FocusMargin;
+    for (const int top : { from, 0 })
     {
-        for (QWidget* stop : stopsOf(row)) { if (stop->isEnabled() && stop->isVisibleTo(row)) { stop->setFocus(Qt::TabFocusReason); return true; } }
-        return false;
-    };
-    if (wanted && focusIn(wanted)) { return; }
-    for (const panel::Section& section : std::as_const(m_content.sections))
-    {
-        for (const panel::Group& group : section.groups)
+        for (const Item* item : m_content.items())
         {
-            for (const Item& item : group.items) { if (focusIn(m_rows.value(item.id))) { return; } }
+            PanelRow* row = m_rows.value(item->id);
+            if (m_places.value(row).to.top() >= top && focusIn(row)) { return; }
         }
     }
 }

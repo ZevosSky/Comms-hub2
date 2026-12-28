@@ -151,15 +151,24 @@ inline void settle()
     QCoreApplication::processEvents();
 }
 
-/** Scrolls to it first, as a user has to. */
-inline void click(QWidget* widget)
+/** What a pointer in the middle of it hits: something else may lie on top. Scrolls to it first, as a user has to. */
+inline QWidget* hitAt(QWidget* widget)
 {
-    if (!widget) { QFAIL("There is nothing to click."); }
     for (QWidget* parent = widget->parentWidget(); parent; parent = parent->parentWidget())
     {
         if (auto* area = qobject_cast<QScrollArea*>(parent)) { area->ensureWidgetVisible(widget); }
     }
-    QTest::mouseClick(widget, Qt::LeftButton);
+    QWidget* window = widget->window();
+    QWidget* hit = window->childAt(widget->mapTo(window, widget->rect().center()));
+    return hit ? hit : window;
+}
+
+inline void click(QWidget* widget)
+{
+    if (!widget) { QFAIL("There is nothing to click."); }
+    QWidget* hit = hitAt(widget);
+    if (hit != widget && !widget->isAncestorOf(hit)) { QFAIL(qPrintable(QStringLiteral("%1 lies on \"%2\".").arg(QLatin1String(hit->metaObject()->className()), widget->accessibleName()))); }
+    QTest::mouseClick(hit, Qt::LeftButton, {}, hit->mapFrom(widget, widget->rect().center()));
 }
 
 /** Every text that is on the screen as a child widget says it, for "does it say so anywhere". */

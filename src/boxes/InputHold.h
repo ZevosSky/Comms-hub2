@@ -13,8 +13,8 @@ namespace hub
 
 /**
  * A page decides when a box comes up, so it could put it under the second click of a double-click, or in the way of
- * somebody typing. Input counts only after the box has been in front for half a second without any: who is in the middle
- * of a row of clicks has not read it. Belongs to the box.
+ * somebody typing. Input counts only after the box has been in front for half a second without any, and the moment in
+ * which it fades in does not count as such: who is in the middle of a row of clicks has not read it. Belongs to the box.
  */
 class InputHold final : public QObject
 {
@@ -23,7 +23,7 @@ public:
     {
         m_since.start();
         box.installEventFilter(this);
-        for (QWidget* child : box.findChildren<QWidget*>()) { child->installEventFilter(this); }
+        watchAll();
     }
 
 protected:
@@ -32,6 +32,8 @@ protected:
         switch (event->type())
         {
         case QEvent::Show:
+            if (watched == parent()) { watchAll(); }        // By now it holds all that belongs to it.
+            [[fallthrough]];
         case QEvent::WindowActivate:
             if (watched == parent()) { m_since.restart(); }
             return false;
@@ -53,7 +55,12 @@ protected:
     }
 
 private:
-    static constexpr int HoldMs = 500;
+    void watchAll()
+    {
+        for (QWidget* child : static_cast<QWidget*>(parent())->findChildren<QWidget*>()) { child->installEventFilter(this); } // Never twice.
+    }
+
+    static constexpr int HoldMs = 500 + 180;                // The second is about what a theme takes to fade a box in.
     QElapsedTimer m_since;
 };
 

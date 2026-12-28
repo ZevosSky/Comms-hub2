@@ -75,8 +75,6 @@ private:
     void handleNewWindow(QWebEngineNewWindowRequest& request);
     bool adopt(QWebEngineNewWindowRequest& request);
     void handleCertificateError(QWebEngineCertificateError error);
-    /** Someone can be looking at it: only then may the page bring up a box. */
-    bool isOnScreen() const;
     void handleSignIn(const QUrl& url, QAuthenticator& answer, const QString& proxyHost);
     void handleFullScreen(QWebEngineFullScreenRequest request);
     void handlePrint(const std::optional<QWebEngineFrame>& frame = {});

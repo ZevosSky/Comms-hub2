@@ -28,12 +28,12 @@ class Box : public Sheet
 public:
     /**
      * `buttons` from left to right. The answer is an index into this list; exec(), finished() and result() give it. The
-     * first is the safe one and has Enter until told otherwise. `width` counts letters of the size of an "m".
+     * first is always the safe one: Escape and closing the window give it, and it has Enter until told otherwise. What was
+     * asked for is the last. `width` counts letters of the size of an "m".
      */
     Box(const QString& title, const QString& text, const QString& detail, const QStringList& buttons, QWidget* parent, int width = 28);
 
-    void setSafe(int index);                                ///< Enter, Escape, closing the window.
-    void setDefault(int index);                             ///< Enter alone.
+    void setDefault(int index);                             ///< Which one Enter gives.
     void setWarning();                                      ///< A mark before the heading.
     void setCheckBox(QCheckBox* box);                       ///< Takes ownership.
 
@@ -44,7 +44,7 @@ public:
     QCheckBox* checkBox() const { return m_check; }
 
     void accept() override;                                 ///< The answer of the solid button.
-    void reject() override { done(m_safe); }
+    void reject() override { done(0); }
 
 protected:
     /** For a box that goes on to a next question. */
@@ -68,7 +68,6 @@ private:
     QBoxLayout* m_body;
     QList<QPushButton*> m_buttons;
     QCheckBox* m_check = nullptr;
-    int m_safe = 0;
 };
 
 /** The same with a line to type in. The field has the focus. */

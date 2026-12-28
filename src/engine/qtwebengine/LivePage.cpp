@@ -5,8 +5,8 @@
 #include "engine/qtwebengine/LivePage.h"
 
 #include "boxes/Box.h"
+#include "boxes/InputHold.h"
 #include "core/UrlPolicy.h"
-#include "engine/common/InputHold.h"
 #include "engine/qtwebengine/DevToolsWindow.h"
 #include "engine/qtwebengine/FullScreenWindow.h"
 #include "engine/qtwebengine/PageMenu.h"
@@ -171,7 +171,7 @@ bool GuestPage::mayHaveFolder(const QString& folder)
             u"%1\n\nThe page in %2 gets all of them, also hidden ones and those in the folders inside it."_s
                 .arg(QDir::toNativeSeparators(folder), m_live.serviceName()), { u"Cancel"_s, u"Upload"_s }, &m_live.container());
     box.setWarning();
-    new InputHold(box); // Its child.
+    box.setAskedByPage();
     return box.exec() == 1 && m_live.delegate();
 }
 
@@ -181,7 +181,7 @@ bool GuestPage::mayHaveFolder(const QString& folder)
  */
 bool GuestPage::mayShowMessage()
 {
-    if (m_messagesMuted || !m_live.delegate() || !m_live.view().isVisible()) { return false; }
+    if (m_messagesMuted || !m_live.delegate() || !m_live.isOnScreen()) { return false; }
     m_messagesMuted = !m_messages.take(QString(), m_clock.elapsed());
     return !m_messagesMuted;
 }
@@ -196,14 +196,17 @@ bool GuestPage::isOwnOrigin(const QUrl& origin) const
 QString GuestPage::speaker(const QUrl& origin) const
 {
     const QString site = url::originOf(origin);
-    if (isOwnOrigin(origin)) { return site; }
+    if (isOwnOrigin(origin)) { return u"%1 (%2)"_s.arg(m_live.serviceName(), site); }
     return site.isEmpty() ? u"A page inside %1"_s.arg(m_live.serviceName()) : u"%1, a page inside %2,"_s.arg(site, m_live.serviceName());
 }
 
 void GuestPage::javaScriptAlert(const QUrl& origin, const QString& message)
 {
     const LivePage::Busy busy(m_live);
-    if (mayShowMessage()) { Box(m_live.serviceName(), u"%1 says:"_s.arg(speaker(origin)), message.left(MaxMessageLength), { u"OK"_s }, &m_live.container()).exec(); }
+    if (!mayShowMessage()) { return; }
+    Box box(m_live.serviceName(), u"%1 says:"_s.arg(speaker(origin)), message.left(MaxMessageLength), { u"OK"_s }, &m_live.container());
+    box.setAskedByPage();
+    box.exec();
 }
 
 bool GuestPage::javaScriptConfirm(const QUrl& origin, const QString& message)
@@ -213,6 +216,7 @@ bool GuestPage::javaScriptConfirm(const QUrl& origin, const QString& message)
     {
         Box box(m_live.serviceName(), u"%1 asks:"_s.arg(speaker(origin)), message.left(MaxMessageLength), { u"Cancel"_s, u"OK"_s }, &m_live.container());
         box.setDefault(1);
+        box.setAskedByPage();
         return box.exec() == 1;
     }
     // "Leave this page?" comes through here as well. A page that has been silenced must not hold the user there.
@@ -228,13 +232,16 @@ bool GuestPage::javaScriptPrompt(const QUrl& origin, const QString& message, con
     if (!isOwnOrigin(origin))
     {
         // What is typed goes to whoever asks, and "Session expired. Password:" is easily asked.
-        Box(m_live.serviceName(), u"%1 asked you to type something."_s.arg(speaker(origin)),
-            u"Comms Hub refused, because the answer might not go to %1."_s.arg(m_live.serviceName()), { u"OK"_s }, &m_live.container()).exec();
+        Box refusal(m_live.serviceName(), u"%1 asked you to type something."_s.arg(speaker(origin)),
+                    u"Comms Hub refused, because the answer might not go to %1."_s.arg(m_live.serviceName()), { u"OK"_s }, &m_live.container());
+        refusal.setAskedByPage();
+        refusal.exec();
         return false;
     }
     TextBox box(m_live.serviceName(), u"%1 asks:"_s.arg(speaker(origin)), message.left(MaxMessageLength), defaultValue.left(MaxMessageLength),
                 { u"Cancel"_s, u"OK"_s }, &m_live.container());
     box.setDefault(1);
+    box.setAskedByPage();
     if (box.exec() != 1) { return false; }
     *result = box.value();
     return true;
@@ -408,6 +415,14 @@ void LivePage::end(std::unique_ptr<LivePage> page)
     page->m_container.reset();
     page->m_page->empty();
     page.release()->deleteLater();
+}
+
+bool LivePage::isOnScreen() const
+{
+    // The window an app is shown in holds its container, and lets go of it when another app comes to the front.
+    const QWidget* host = m_container->parentWidget();
+    const QWidget& place = m_fullScreen ? *m_view : host ? *host : *m_container;
+    return place.isVisible() && !place.window()->isMinimized();
 }
 
 void LivePage::setFullScreen(bool on, const QUrl& origin)

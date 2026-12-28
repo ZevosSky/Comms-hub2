@@ -83,6 +83,7 @@ public:
     void setGlyph(Glyph glyph);
     void setSignOnly(bool signOnly);                    ///< Where there is no room for the word. It needs a tooltip then.
     const QString& word() const { return m_word; }
+    int widthWithWord() const { return widthOf(true); } ///< Also while it shows none.
 
     QSize sizeHint() const override;
     QSize minimumSizeHint() const override { return sizeHint(); }
@@ -93,6 +94,7 @@ protected:
 
 private:
     int signSide() const;                               ///< 0: the theme shows words alone.
+    int widthOf(bool withWord) const;
 
     QString m_word;
     ButtonLook m_look;
@@ -100,7 +102,7 @@ private:
     bool m_signOnly = false;
 };
 
-/** A sign without a word: it always has a name and a tooltip instead. Its size is the theme's, unless one is given. */
+/** A sign without a word: it always has a name and a tooltip instead. Its size is the theme's, unless one is given, and grows with the text. */
 class SignButton : public ShellButton
 {
     Q_OBJECT

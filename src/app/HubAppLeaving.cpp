@@ -154,13 +154,12 @@ void HubApp::askIfBusy(const Leaving& leaving)
         question.title = u"Comms Hub"_s;
         question.text = leaving.question;
         question.detail = reasons.join(u'\n');
-        question.buttons = { leaving.button, u"Cancel"_s };
-        question.safeButton = 1;
+        question.buttons = { u"Cancel"_s, leaving.button };
         question.byUser = true;
         const QPointer<Box> box = m_prompts->ask(parent, question, this, [this, leaving](const Answer& answer)
         {
             m_leaving.erase(leaving.key);
-            if (answer.button == 0) { leaving.then(); }
+            if (answer.button == 1) { leaving.then(); }
         });
         if (box) { m_leaving[leaving.key] = box; }
     });

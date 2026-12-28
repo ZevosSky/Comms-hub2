@@ -42,6 +42,9 @@ The settings panel (the gear, or Ctrl+,) has a group "Appearance":
 - **Use the system's title bar.** The main window draws its own. If your window manager gets on badly with that, switch this
   on. The app does so itself where a window cannot be moved or resized without the system's frame.
 
+Ctrl+, also moves the keyboard into the panel, and back to the page when it closes the panel. That is the way from a page
+to the buttons around it, because a page keeps Tab for itself.
+
 A change shows at once: open pages stay as they are, and so does what you have typed in a box.
 
 Text is as large as the system's, between 100 and 150 %, and rows, buttons and the panel grow with it. Nothing moves when
@@ -209,10 +212,12 @@ The pages are treated as untrusted, even the ones you signed in to.
     If that site fills the whole page or pop-out, the yes lasts until the page is closed or reloaded.
   - An app can ask three times a minute, and only while you are looking at it; its pop-outs only while the app is open in
     the main window or the dock as well. What you have allowed goes on in the background.
-  - A question ignores clicks and keys for half a second whenever it comes to the front, and as long as a row of them goes
-    on, so that a stray click does not answer it.
+  - A question ignores clicks and keys for two thirds of a second whenever it comes to the front, and as long as a row of
+    them goes on, so that a stray click does not answer it. The button on the left is always the one that changes nothing.
   - "Reset site permissions" makes every other site ask again. One that is recording goes on until it stops or you reload
     the app.
+- **Boxes a page causes**, its questions and sign-ins included, stand over the upper edge of the page, where no page can
+  draw, and ignore the first clicks as well. (On Wayland the desktop decides where a box stands.)
 - **Boxes a page opens** name the site that opened them. On Linux a site inside another page cannot ask you to type
   something: that is refused, and the app says so.
 - **Security keys.** On Linux the box says which site asks, and it comes up only if you have just clicked or typed in that

@@ -39,6 +39,7 @@ ScreenPicker::ScreenPicker(const QWebEngineDesktopMediaRequest& request, const Q
     setObjectName(u"screenPicker"_s);
     setAttribute(Qt::WA_DeleteOnClose);
     setWindowModality(Qt::WindowModal);
+    setAskedByPage();
     // Enter must not share by accident.
     buttons().at(Share)->setObjectName(u"share"_s);
     buttons().at(Share)->setAutoDefault(false);

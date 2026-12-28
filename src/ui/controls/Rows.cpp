@@ -140,7 +140,8 @@ void OptionButton::paintEvent(QPaintEvent*)
     rows::paintHover(painter, rect(), { .over = underMouse(), .down = isDown(), .focus = hasFocus(), .warmth = m_warmth.value() });
     const Colours& colours = theme::colours();
     const int column = theme::current().measure(20);    // Of the tick; as wide as an app's icon in the rows above.
-    if (isChecked()) { drawGlyph(painter, Glyph::Check, QRectF(rows::Padding + (column - 16) / 2.0, (height() - 16) / 2.0, 16, 16), colours.ink); }
+    const double sign = theme::current().measure(16);
+    if (isChecked()) { drawGlyph(painter, Glyph::Check, QRectF(rows::Padding + (column - sign) / 2.0, (height() - sign) / 2.0, sign, sign), colours.ink); }
     painter.setFont(theme::current().font(Text::Body, isChecked()));
     painter.setPen(colours.ink);
     painter.drawText(rect().adjusted(rows::Padding + theme::current().measure(30), 0, 0, 0), Qt::AlignVCenter | Qt::TextSingleLine, m_label);
@@ -176,20 +177,20 @@ protected:
         const Theme& theme = theme::current();
         const QFont font = theme.font(Text::Body);
         const int valueWidth = wide(m_value);
-        const double arrow = width() - rows::Padding + theme.measure(3) - Arrow; // Its own margin is optical.
+        const double side = theme.measure(14);
+        const double arrow = width() - rows::Padding + theme.measure(3) - side; // Its own margin is optical.
         // Switched off, there is nothing to open: only what is set stays, on the edge of the other values.
         const double right = isEnabled() ? arrow - theme.measure(6) : width() - rows::Padding;
         rows::paintLabel(painter, rect(), int(right - valueWidth - gap() - rows::Padding), m_label, isEnabled() ? colours.ink : colours.quiet);
         painter.setPen(isEnabled() ? colours.value : colours.quiet);
         textblock::paint(painter, QRectF(right - valueWidth, rowPadding(), valueWidth, lineHeight()), m_value, font, lineHeight(), Qt::AlignRight);
         if (!isEnabled()) { return; }
-        painter.translate(arrow + Arrow / 2.0, rowPadding() + lineHeight() / 2.0);
+        painter.translate(arrow + side / 2.0, rowPadding() + lineHeight() / 2.0);
         painter.rotate(180.0 * m_choice->m_spread->value());
-        drawGlyph(painter, Glyph::Down, QRectF(-Arrow / 2.0, -Arrow / 2.0, Arrow, Arrow), colours.quiet);
+        drawGlyph(painter, Glyph::Down, QRectF(-side / 2.0, -side / 2.0, side, side), colours.quiet);
     }
 
 private:
-    static constexpr int Arrow = 14;
     ChoiceRow* m_choice;                                // The parent.
     QString m_label;
     QString m_value;
@@ -363,7 +364,7 @@ public:
     const QString& value() const { return m_value; }
     QSize sizeHint() const override
     {
-        const int sign = isEnabled() ? theme::measures().commandGlyph : 0;
+        const int sign = isEnabled() ? theme::current().measure(theme::measures().commandGlyph) : 0;
         return { wide(m_value) + 2 * theme::current().measure(6) + (sign > 0 ? sign + SignGap : 0), theme::current().buttonHeight(ButtonLook::Command) };
     }
 
@@ -376,7 +377,7 @@ protected:
         if (isEnabled())
         {
             theme.paintButton(painter, rect(), ButtonLook::Command, controlState());
-            if (const int sign = theme.measures().commandGlyph; sign > 0) { drawGlyph(painter, Glyph::Undo, QRectF(padding, (height() - sign) / 2.0, sign, sign), theme.colours().ink); }
+            if (const int sign = theme.measure(theme.measures().commandGlyph); sign > 0) { drawGlyph(painter, Glyph::Undo, QRectF(padding, (height() - sign) / 2.0, sign, sign), theme.colours().ink); }
         }
         painter.setFont(theme.font(Text::Body));
         painter.setPen(isEnabled() ? theme.colours().ink : theme.colours().value);
@@ -432,8 +433,9 @@ void StepperRow::setReset(const QString& name, bool canReset)
 int StepperRow::neededColumn() const
 {
     // Two buttons side by side as wide as the column, or signs of a fixed size at the row's edge.
-    const Measures& measures = theme::measures();
-    return measures.step > 0 ? 2 * measures.step + 2 - measures.stepReach : theme::current().measure(56);
+    const Theme& theme = theme::current();
+    const Measures& measures = theme.measures();
+    return measures.step > 0 ? 2 * theme.measure(measures.step) + 2 - std::min(theme.measure(measures.stepReach), rows::Padding) : theme.measure(56);
 }
 
 int StepperRow::labelWidth(int width) const
@@ -471,8 +473,8 @@ void StepperRow::place()
     const int column = std::max(m_column, neededColumn());
     const int top = (rows::height() - high) / 2;
     const int right = width() - rows::Padding;
-    const int half = measures.step > 0 ? measures.step : (column - 2) / 2;
-    const int edge = measures.step > 0 ? right + measures.stepReach : right;
+    const int half = measures.step > 0 ? theme.measure(measures.step) : (column - 2) / 2;
+    const int edge = measures.step > 0 ? right + std::min(theme.measure(measures.stepReach), rows::Padding) : right;
     m_less->setGeometry(measures.step > 0 ? edge - 2 * half - 2 : right - column, top, half, high);
     m_more->setGeometry(edge - half, top, half, high);
     const int value = m_value->sizeHint().width();

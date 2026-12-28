@@ -13,6 +13,7 @@
 #include <QPainter>
 
 #include <algorithm>
+#include <utility>
 
 namespace hub
 {
@@ -113,9 +114,17 @@ void ServiceList::render(const HubSnapshot& snapshot)
     setTabStop();
     runPulse();
     if (changed || counted) { emit contentChanged(); }
+    // Another app was opened, perhaps with a key or from the panel. Else the list stays where the user has scrolled it.
+    const QString open = m_open < 0 ? QString() : m_tiles.at(m_open)->id();
+    if (std::exchange(m_openId, open) != open && m_open >= 0 && !m_dragged) { reveal(m_open); }
     if (!changed) { return; }
     const auto focused = std::ranges::find_if(m_tiles, [](const AppTile* tile) { return tile->hasFocus(); });
-    if (focused != m_tiles.end()) { emit revealRequested({ 0, int(focused - m_tiles.begin()) * pitch(), width(), pitch() }); }
+    if (focused != m_tiles.end()) { reveal(int(focused - m_tiles.begin())); }
+}
+
+void ServiceList::reveal(int index)
+{
+    emit revealRequested({ 0, index * pitch(), width(), pitch() });
 }
 
 void ServiceList::slideTiles()
@@ -165,7 +174,7 @@ void ServiceList::movePlate()
 
 void ServiceList::runPulse()
 {
-    const bool loading = isVisible() && !motion::reduced() && std::ranges::any_of(m_tiles, [](const AppTile* tile) { return tile->tile().loading; });
+    const bool loading = isVisible() && !window()->isMinimized() && !motion::reduced() && std::ranges::any_of(m_tiles, [](const AppTile* tile) { return tile->tile().loading; });
     if (loading == (m_run->state() == QAbstractAnimation::Running)) { return; }
     if (loading) { m_run->start(); }
     else { m_run->stop(); }
@@ -200,7 +209,19 @@ void ServiceList::resizeEvent(QResizeEvent*)
 
 void ServiceList::showEvent(QShowEvent*)
 {
+    if (m_window != window())
+    {
+        if (m_window) { m_window->removeEventFilter(this); }
+        m_window = window();
+        m_window->installEventFilter(this);
+    }
     runPulse();
+}
+
+bool ServiceList::eventFilter(QObject* watched, QEvent* event)
+{
+    if (event->type() == QEvent::WindowStateChange) { runPulse(); }
+    return QWidget::eventFilter(watched, event);
 }
 
 void ServiceList::hideEvent(QHideEvent*)
@@ -293,7 +314,7 @@ bool ServiceList::handleKey(AppTile* tile, QKeyEvent* event)
     AppTile* next = m_tiles.at(std::clamp<qsizetype>(target, 0, last));
     next->setFocus(Qt::TabFocusReason);
     setTabStop();
-    emit revealRequested({ 0, int(m_tiles.indexOf(next)) * pitch(), width(), pitch() });
+    reveal(int(m_tiles.indexOf(next)));
     return true;
 }
 

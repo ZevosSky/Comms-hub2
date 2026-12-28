@@ -26,6 +26,7 @@
 #include <QMenu>
 #include <QMessageBox>
 #include <QNetworkInterface>
+#include <QNetworkProxy>
 #include <QProcess>
 #include <QPushButton>
 #include <QScopeGuard>
@@ -117,6 +118,9 @@ public:
     /** Requests to `path` without this Authorization header get a 401. */
     void protect(const QString& path, const QByteArray& credentials) { m_secrets.insert(path, "Basic " + credentials.toBase64()); }
 
+    /** The same for a proxy, which says 407. */
+    void guard(const QString& path, const QByteArray& credentials) { protect(path, credentials); m_isProxy = true; }
+
     QUrl url(const QString& path, const QString& host = u"127.0.0.1"_s) const
     {
         return QUrl(u"%1://%2:%3%4"_s.arg(m_scheme, host).arg(m_server->serverPort()).arg(path));
@@ -149,7 +153,8 @@ private:
         Answer answer = m_answers.value(path, { "HTTP/1.1 404 Not Found\r\nContent-Type: text/html\r\n", "<title>missing</title>" });
         if (const QByteArray secret = m_secrets.value(path); !secret.isEmpty() && !request.contains(secret))
         {
-            answer = { "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"x\"\r\nContent-Type: text/html\r\n", "<title>refused</title>" };
+            answer = { (m_isProxy ? "HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate" : "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate")
+                       + QByteArray(": Basic realm=\"x\"\r\nContent-Type: text/html\r\n"), "<title>refused</title>" };
         }
         answer.body.replace("{port}", QByteArray::number(m_server->serverPort()));
         const qsizetype length = answer.body.size() + (m_cut.contains(path) ? 1000 : 0);
@@ -159,6 +164,7 @@ private:
 
     std::unique_ptr<QTcpServer> m_server;
     QString m_scheme = u"http"_s;
+    bool m_isProxy = false;
     QHash<QString, Answer> m_answers;
     QHash<QString, QByteArray> m_secrets;
     QHash<QString, QByteArray> m_requests;
@@ -253,6 +259,24 @@ struct Shown
         view->focusPage();
     }
     ~Shown() { if (view) { view->widget()->setParent(nullptr); } }
+
+    WebView* operator->() const { return view.get(); }
+
+    QWidget window;
+    std::unique_ptr<WebView> view;
+};
+
+/** The way the app holds a page before its first document has come: in the window, at its size, hidden behind words. */
+struct Waiting
+{
+    explicit Waiting(std::unique_ptr<WebView> made) : view(std::move(made))
+    {
+        window.resize(640, 480);
+        view->widget()->setParent(&window);
+        view->widget()->setGeometry(window.rect());
+        window.show();
+    }
+    ~Waiting() { view->widget()->setParent(nullptr); }
 
     WebView* operator->() const { return view.get(); }
 
@@ -1927,6 +1951,59 @@ private slots:
         QVERIFY2(boxes >= 1 && boxes <= 4, qPrintable(QString::number(boxes)));
     }
 
+    void theFirstDocumentMayAsk()
+    {
+        // In its head, so before the app has shown any of it.
+        m_site->page(u"/head"_s, "<script>document.title = 'c:' + confirm('sure?') + ' p:' + prompt('Name?')</script>");
+        const Waiting view(makeView());
+        int asked = 0;
+        QTimer typist;
+        connect(&typist, &QTimer::timeout, this, [&]
+        {
+            auto* box = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if (!box) { return; }
+            ++asked;
+            if (auto* field = box->findChild<QLineEdit*>()) { field->setText(u"Ann"_s); }
+            box->accept();
+        });
+        typist.start(20);
+        LOAD(view, m_site->url(u"/head"_s));
+        EXPECT_TITLE(view, u"c:true p:Ann"_s);
+        QCOMPARE(asked, 2);
+    }
+
+    /** A box comes up when the page says so: perhaps under the second click, or in the middle of a word. */
+    void boxesTakeNoHastyAnswer()
+    {
+        m_site->protect(u"/private"_s, "ann:secret");
+        m_site->page(u"/hasty"_s, "<script>alert('a'); const c = confirm('b'); document.title = c + ',' + prompt('c'); location.href = '/private';</script>");
+        const Shown view(makeView());
+        QStringList hasty;
+        QSet<QWidget*> tried;
+        QTimer typist;
+        connect(&typist, &QTimer::timeout, this, [&]
+        {
+            const QPointer<QDialog> box = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if (!box || !box->isVisible()) { return; }
+            if (!tried.contains(box)) { tried.insert(box); return; }  // It has the keyboard by now.
+            const auto* sheet = qobject_cast<Sheet*>(box.data());
+            QVERIFY(sheet && sheet->isAskedByPage());
+            const QList<QPushButton*> buttons = box->findChildren<QPushButton*>();
+            QTest::keyClick(box, Qt::Key_Return);
+            if (box && box->isVisible()) { QTest::keyClick(box, Qt::Key_Escape); }
+            if (box && box->isVisible()) { QTest::mouseClick(buttons.constLast(), Qt::LeftButton); }
+            if (!box || !box->isVisible()) { hasty.append(u"answered"_s); return; }
+            hasty.append(u"held"_s);
+            tried.remove(box);
+            box->reject();
+        });
+        typist.start(20);
+        LOAD(view, m_site->url(u"/hasty"_s));
+        QTRY_COMPARE_WITH_TIMEOUT(hasty.size(), 4, LoadMs);
+        QCOMPARE(hasty, QStringList(4, u"held"_s));
+        EXPECT_TITLE(view, u"refused"_s);
+    }
+
     void boxesNameWhoAsks()
     {
         m_site->page(u"/advert"_s, "<script>onmessage = () => { alert('<b>from the frame</b>'); confirm('sure?'); top.postMessage('frame got ' + prompt('Session expired. Password:'), '*'); }</script>");
@@ -1953,19 +2030,30 @@ private slots:
         typist.start(20);
         LOAD(view, m_site->url(u"/boxes"_s));
         EXPECT_TITLE(view, u"frame got null, page got Ann"_s);
-        const QString page = url(m_site->url(u"/"_s));
+        const QString page = u"alpha (%1)"_s.arg(url(m_site->url(u"/"_s)));
         const QString frame = url(m_site->url(u"/"_s, u"localhost"_s)) + u", a page inside alpha,"_s;
         QCOMPARE(boxes, (QStringList { frame + u" says:|<b>from the frame</b>"_s, frame + u" asks:|sure?"_s,
                                        frame + u" asked you to type something.|Comms Hub refused, because the answer might not go to alpha."_s,
                                        page + u" asks:|Your name?"_s }));
     }
 
-    void hiddenPageShowsNoMessageBox()
+    void backgroundPageShowsNoMessageBox_data()
     {
+        QTest::addColumn<int>("how");
+        QTest::newRow("another app is in front") << 0;
+        QTest::newRow("window hidden") << 1;
+        QTest::newRow("window minimised") << 2;
+    }
+
+    void backgroundPageShowsNoMessageBox()
+    {
+        QFETCH(const int, how);
         m_site->page(u"/later"_s, "<title>0</title><script>setTimeout(() => { alert('hello'); document.title = 'c:' + confirm('sure?'); }, 300)</script>");
-        const Shown view(makeView());
+        Shown view(makeView());
         LOAD(view, m_site->url(u"/later"_s));
-        view->widget()->hide();
+        if (how == 0) { view->widget()->setParent(nullptr); }  // As the app does it.
+        else if (how == 1) { view.window.hide(); }
+        else { view.window.showMinimized(); }
         EXPECT_TITLE(view, u"c:false"_s); // Blocks here if a box opens: nobody would close it.
     }
 
@@ -2042,6 +2130,48 @@ private slots:
         QVERIFY2(text.contains(u"http://127.0.0.1:"_s), qPrintable(text));
         QVERIFY(text.contains(u"not encrypted"_s));
         QVERIFY(!text.contains(u"PREFILLED"_s));
+    }
+
+    void theFirstPageMayAskForASignIn_data()
+    {
+        QTest::addColumn<bool>("proxy");
+        QTest::newRow("site") << false;
+        QTest::newRow("proxy") << true;
+    }
+
+    /** The answer that asks for it is the first thing an app hears of its site, so its page is still hidden then. */
+    void theFirstPageMayAskForASignIn()
+    {
+        QFETCH(const bool, proxy);
+        const auto restore = qScopeGuard([before = QNetworkProxy::applicationProxy()] { QNetworkProxy::setApplicationProxy(before); });
+        const QUrl address = proxy ? QUrl(u"http://office.test/"_s) : m_site->url(u"/private"_s);
+        const QString path = proxy ? address.toString() : u"/private"_s;
+        m_site->page(path, "<title>private</title>");
+        if (proxy)
+        {
+            m_site->guard(path, "ann:secret");
+            const QUrl own = m_site->url(u"/"_s);
+            QNetworkProxy::setApplicationProxy(QNetworkProxy(QNetworkProxy::HttpProxy, own.host(), quint16(own.port())));
+        }
+        else { m_site->protect(path, "ann:secret"); }
+        const Waiting view(makeView(u"first"_s));
+        int asked = 0;
+        QTimer typist;
+        connect(&typist, &QTimer::timeout, this, [&]
+        {
+            QWidget* dialog = QApplication::activeModalWidget();
+            if (!dialog || dialog->objectName() != u"signInDialog"_s) { return; }
+            ++asked;
+            for (QLineEdit* field : dialog->findChildren<QLineEdit*>())
+            {
+                field->setText(field->echoMode() == QLineEdit::Password ? u"secret"_s : u"ann"_s);
+            }
+            qobject_cast<QDialog*>(dialog)->accept();
+        });
+        typist.start(20);
+        LOAD(view, address);
+        EXPECT_TITLE(view, u"private"_s);
+        QCOMPARE(asked, 1);
     }
 
     void picturesCannotAskForPasswords()
@@ -2517,7 +2647,20 @@ private slots:
             QCOMPARE(ground(*view), shell);
             LOAD((*view), m_site->url(u"/words"_s));
         }
+        // The engine begins with a black picture. Until the page has drawn, the shell's colour lies over it too, and lets clicks through.
+        const auto covered = [&](const Shown& view)
+        {
+            const QWidget* top = nullptr;
+            for (const QObject* child : view.view->widget()->children())
+            {
+                if (const auto* widget = qobject_cast<const QWidget*>(child); widget && !widget->isHidden()) { top = widget; }
+            }
+            return top && !qobject_cast<const QWebEngineView*>(top) && top->geometry() == view.view->widget()->rect() && top->autoFillBackground()
+                && top->palette().color(top->backgroundRole()) == shell && top->testAttribute(Qt::WA_TransparentForMouseEvents);
+        };
+        QVERIFY(covered(behind));
         QTRY_COMPARE(ground(front), QColor(Qt::white));
+        QVERIFY(!covered(front));
         // One that has loaded but was never on screen has drawn nothing yet.
         QTest::qWait(300);
         QCOMPARE(ground(behind), shell);
@@ -2530,8 +2673,11 @@ private slots:
         QCOMPARE(ground(behind), QColor(Qt::white));
         front.window.hide();
         QTRY_COMPARE(ground(front), shell);
+        front.window.resize(500, 400);
         front.window.show();
+        QVERIFY(covered(front));
         QTRY_COMPARE(ground(front), QColor(Qt::white));
+        QVERIFY(!covered(front));
 #else
         QSKIP("Only Qt WebEngine tells which colour lies below a page.");
 #endif

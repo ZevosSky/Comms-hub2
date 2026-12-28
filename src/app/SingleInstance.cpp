@@ -5,7 +5,7 @@
 #include "app/SingleInstance.h"
 
 #include "boxes/Box.h"
-#include "engine/common/InputHold.h"
+#include "boxes/InputHold.h"
 
 #include <QCoreApplication>
 #include <QCryptographicHash>
@@ -282,12 +282,11 @@ SingleInstance::Role claimOrAsk(SingleInstance& instance)
         const SingleInstance::Role role = instance.claim();
         if (role != SingleInstance::Role::Silent || !instance.canEndOwner()) { return role; }
 
-        enum : int { End, Leave, Moved };
+        enum : int { Leave, End, Moved };
         Box box(u"Comms Hub"_s, u"Comms Hub does not answer"_s,
                 u"It is already running. End it and start again? A call or an unsent message in it would be lost."_s,
-                { u"End it and start again"_s, u"Cancel"_s }, nullptr);
+                { u"Cancel"_s, u"End it and start again"_s }, nullptr);
         box.setWarning();
-        box.setSafe(Leave);
         for (QPushButton* button : box.buttons()) { button->setAutoDefault(false); }
         new InputHold(box); // Its child.
         // It may only have been slow. Then nobody has to answer.

@@ -5,6 +5,7 @@
 #include "ui/Format.h"
 
 #include <QLocale>
+#include <QTextBoundaryFinder>
 
 #include <algorithm>
 #include <cmath>
@@ -14,6 +15,26 @@ namespace hub::format
 
 namespace
 {
+
+/** With invisible places to break a word that is longer than any line, but never within a letter and its accents. */
+QString breakable(const QString& line)
+{
+    constexpr int Most = 20;
+    QTextBoundaryFinder letters(QTextBoundaryFinder::Grapheme, line);
+    QString broken;
+    int run = 0;
+    for (qsizetype from = 0, to; (to = letters.toNextBoundary()) >= 0; from = to)
+    {
+        run = line.at(from).isSpace() ? 0 : run + 1;
+        if (run > Most)
+        {
+            broken += QChar(0x200b);
+            run = 1;
+        }
+        broken += QStringView(line).mid(from, to - from);
+    }
+    return broken;
+}
 
 /** Writes a new visible order back into the full one: hidden ids stay where they are. */
 QStringList mergeVisibleOrder(const QVector<ServiceRow>& rows, const QStringList& visible)
@@ -81,7 +102,7 @@ QString toolTip(const QString& text)
 {
     // Escaping alone would show "&amp;" literally whenever Qt decides the text is plain, so the kind is forced
     // for the only texts that could be taken for markup.
-    const QString line = singleLine(text);
+    const QString line = breakable(singleLine(text));
     return line.contains(u'<') ? QStringLiteral("<span>") + line.toHtmlEscaped() + QStringLiteral("</span>") : line;
 }
 

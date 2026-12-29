@@ -2207,7 +2207,7 @@ private slots:
             window->setFindResult(2, 7);
             save(window, "04-find");
             QTest::keyClick(window->focusWidget(), Qt::Key_Escape);
-            window->showStatus(QStringLiteral("Slack is asleep. No alerts until you open it."), Tone::Info);
+            window->showStatus(QStringLiteral("Slack is asleep. No alerts until you open it."), Tone::Info, { QStringLiteral("Stay awake"), [] {} });
             save(window, "09-status");
             const Service& gmail = shell.app.snapshot.services[0].service;
             window->showPlaceholder({ .title = QStringLiteral("Gmail didn't load"), .body = QStringLiteral("Check your connection, then try again."),

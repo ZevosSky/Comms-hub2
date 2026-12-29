@@ -787,6 +787,8 @@ public:
         if (window()) { m_bubble->messages().show(text, tone, action); }
     }
 
+    bool hasStatus() const override { return m_bubble && m_bubble->messages().current(); }
+
     bool openFind() override
     {
         return !m_expanded || m_bubble->frame().openFind();

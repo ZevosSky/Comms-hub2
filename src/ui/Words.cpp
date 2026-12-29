@@ -96,6 +96,11 @@ bool hasReminders(const Service& service)
     return service.id == QStringLiteral("calendar") || service.url.host() == QStringLiteral("calendar.google.com");
 }
 
+bool hasAlerts(const Service& service)
+{
+    return service.id != QStringLiteral("tasks") && service.url.host() != QStringLiteral("tasks.google.com");
+}
+
 QString trouble(const ServiceRow& row)
 {
     switch (condition(row))
@@ -532,11 +537,12 @@ QString engineAdvice()
     return QStringLiteral("A newer Comms Hub brings a newer engine. If yours uses the web engine of your system, update the system.");
 }
 
-QString fellAsleep(const Service& service)
+QString fellAsleep(const Service& service, bool withButton)
 {
-    return about({}, service.name, hasReminders(service)
-        ? QStringLiteral(" is asleep, and its reminders wait too. Switch on \"Stay awake for alerts\" to get them.")
-        : QStringLiteral(" is asleep. No alerts until you open it."));
+    if (!hasReminders(service)) { return about({}, service.name, QStringLiteral(" is asleep. No alerts until you open it.")); }
+    return about({}, service.name, withButton
+        ? QStringLiteral(" is asleep. No alerts or reminders until you open it.")
+        : QStringLiteral(" is asleep, and its reminders wait too. Switch on \"Stay awake for alerts\" to get them."));
 }
 
 QString cannotSleep(const QString& name, const QString& why)

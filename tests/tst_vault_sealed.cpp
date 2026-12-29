@@ -226,6 +226,10 @@ private slots:
     void forgetsEverything();
     void needsNoKeyForWhatIsClear();
     void knowsWhatIsWrittenOnce();
+    void isGivenBack();
+    void isNotGivenBackWhenItIsNotTheSame();
+    void whatWasInTheClearIsNotUndone();
+    void comesBackThoughTheFolderAroundItIsGone();
 
 private:
     QString live(const QString& name = {}) const { return placesIn(m_folder->path()).folder + (name.isEmpty() ? name : u'/' + name); }
@@ -255,6 +259,13 @@ static int workIt(const QStringList& words)
     {
         const Outcome outcome = one.getBack().outcome;
         one.settle();
+        return outcome == Outcome::Done ? 0 : 1;
+    }
+    if (words.value(1) == "give"_L1) { return one.giveBack().outcome == Outcome::Done ? 0 : 1; }
+    if (words.value(1) == "undo"_L1)
+    {
+        const Outcome outcome = one.giveBack().outcome;
+        one.undoGiveBack();
         return outcome == Outcome::Done ? 0 : 1;
     }
     return (words.value(1) == "back"_L1 ? one.getBack() : one.putAway()).outcome == Outcome::Done ? 0 : 1;
@@ -384,6 +395,9 @@ void tst_vault_sealed::canEndAnywhere_data()
     QTest::newRow("getting back beside what Edge has made anew") << u"beside"_s << 18;
     QTest::newRow("getting back after the PC went off") << u"repair"_s << 2;
     QTest::newRow("putting away after the PC went off") << u"repair away"_s << 42;
+    QTest::newRow("giving back for good") << u"give"_s << 17;
+    QTest::newRow("giving back for good one that is not settled yet") << u"give again"_s << 1;
+    QTest::newRow("giving back, and undoing that") << u"undo"_s << 34;
 }
 
 /** Ended at every step, and then once more at the same one: whatever was left, the next start brings all of it back. */
@@ -391,6 +405,7 @@ void tst_vault_sealed::canEndAnywhere()
 {
     QFETCH(QString, role);
     QFETCH(int, least);
+    const bool isSealed = QStringList({ u"back"_s, u"beside"_s, u"give"_s, u"undo"_s }).contains(role);
     int step = 1;
     for (;; ++step)
     {
@@ -401,11 +416,11 @@ void tst_vault_sealed::canEndAnywhere()
         {
             SealedProfile one = profile();
             QCOMPARE(one.putAway().outcome, Outcome::Done);
-            if (role != "back"_L1 && role != "beside"_L1) { QCOMPARE(one.getBack().outcome, Outcome::Done); }
+            if (!isSealed) { QCOMPARE(one.getBack().outcome, Outcome::Done); }
         }
         const bool isRepair = role.startsWith("repair"_L1);
-        if (role == "again"_L1 || isRepair) { QVERIFY(write(live(Cookies), "a newer sign-in")); }
-        const Tree before = lasting(role == "back"_L1 || role == "beside"_L1 ? Tree() : treeOf(live()));
+        if (role.endsWith("again"_L1) || isRepair) { QVERIFY(write(live(Cookies), "a newer sign-in")); }
+        const Tree before = lasting(isSealed ? Tree() : treeOf(live()));
         if (role == "beside"_L1) { QVERIFY(write(live(u"History-journal"_s), "rest")); }
         if (isRepair)
         {
@@ -416,7 +431,7 @@ void tst_vault_sealed::canEndAnywhere()
             }
         }
         const bool isAway = role.endsWith("away"_L1) || role == "again"_L1;
-        const int code = work(isAway ? u"away"_s : u"back"_s, step);
+        const int code = work(isAway ? u"away"_s : role == "undo"_L1 ? role : role.startsWith("give"_L1) ? u"give"_s : u"back"_s, step);
         if (code == 0) { break; }
         QCOMPARE(code, Killed);
         if (step % 3 == 0) { work(u"tidy"_s, 1 + step % 5); }
@@ -476,7 +491,7 @@ void tst_vault_sealed::canEndAgainAndAgain()
     QVERIFY(lay(live(), "mail", true));
     Tree expected = lasting(treeOf(live()));
     int killed = 0;
-    for (int round = 0; round < 40; ++round)
+    for (int round = 0; round < 40 || (killed <= 8 && round < 200); ++round) // Some seeds end it seldom.
     {
         const QString role = QStringList({ u"away"_s, u"away"_s, u"back"_s, u"back"_s, u"settle"_s, u"tidy"_s })[random.bounded(6)];
         const int code = work(role, 1 + random.bounded(45));
@@ -1232,6 +1247,88 @@ static int hold(const QString& path, const QString& how)
     return 0;
 }
 #endif
+
+void tst_vault_sealed::isGivenBack()
+{
+    QVERIFY(lay(live(), "mail"));
+    const Tree before = treeOf(live());
+    SealedProfile one = profile();
+    QCOMPARE(one.encryptedBytes(), quint64(0));
+    QCOMPARE(one.putAway().outcome, Outcome::Done);
+    const QByteArray sealed = read(beside(".sealed"));
+    QCOMPARE(one.encryptedBytes(), quint64(sealed.size()));
+
+    QCOMPARE(one.giveBack().outcome, Outcome::Done);
+    QCOMPARE(treeOf(live()), before);
+    QCOMPARE(namesBeside(), QStringList { u"mail.open"_s }); // Until the whole vault goes.
+    QCOMPARE(one.giveBack().outcome, Outcome::Done);        // By the next start, once more.
+    QCOMPARE(treeOf(live()), before);
+    QCOMPARE(one.encryptedBytes(), quint64(0));
+
+    one.undoGiveBack();
+    QVERIFY(!QFileInfo::exists(live()) && one.isSealed());
+    QCOMPARE(read(beside(".sealed")), sealed);
+    QCOMPARE(namesBeside(), QStringList({ u"mail.code"_s, u"mail.sealed"_s }));
+    one.undoGiveBack();
+    QVERIFY(one.isSealed());
+    QCOMPARE(one.getBack().outcome, Outcome::Done);
+    QCOMPARE(treeOf(live()), before);
+}
+
+/** What is on the disk is read again before it counts. */
+void tst_vault_sealed::isNotGivenBackWhenItIsNotTheSame()
+{
+    QVERIFY(lay(live(), "mail", true));
+    const Tree before = lasting(treeOf(live()));
+    SealedProfile one = profile();
+    QCOMPARE(one.putAway().outcome, Outcome::Done);
+    const QByteArray sealed = read(beside(".sealed"));
+    for (const QString& name : { Cookies, Cached + u'1' })
+    {
+        one.reached = [&](Step step)
+        {
+            if (step != Step::Unpacked) { return; }
+            QByteArray bytes = read(beside(".coming/") + name);
+            QVERIFY(!bytes.isEmpty());
+            bytes[bytes.size() / 2] = char(bytes[bytes.size() / 2] ^ 1);
+            QVERIFY(write(beside(".coming/") + name, bytes));
+        };
+        QCOMPARE(one.giveBack().outcome, Outcome::Failed);
+        QVERIFY(!QFileInfo::exists(live()) && one.isSealed());
+        QCOMPARE(read(beside(".sealed")), sealed);
+        QCOMPARE(namesBeside(), QStringList({ u"mail.code"_s, u"mail.sealed"_s }));
+    }
+    one.reached = {};
+    QCOMPARE(one.giveBack().outcome, Outcome::Done);
+    startAgain(before);
+}
+
+/** It may be newer than the file beside it. */
+void tst_vault_sealed::whatWasInTheClearIsNotUndone()
+{
+    QVERIFY(lay(live(), "mail", true));
+    {
+        SealedProfile one = profile();
+        QCOMPARE(one.putAway().outcome, Outcome::Done);
+        QCOMPARE(one.getBack().outcome, Outcome::Done);
+    }
+    QVERIFY(write(live(Cookies), "a newer sign-in"));
+    const Tree before = lasting(treeOf(live()));
+    SealedProfile one = profile();
+    QCOMPARE(one.giveBack().outcome, Outcome::Done);
+    one.undoGiveBack();
+    QCOMPARE(lasting(treeOf(live())), before);
+    startAgain(before);
+}
+
+void tst_vault_sealed::comesBackThoughTheFolderAroundItIsGone()
+{
+    QVERIFY(lay(live(), "mail", true));
+    const Tree before = lasting(treeOf(live()));
+    QCOMPARE(profile().putAway().outcome, Outcome::Done);
+    QVERIFY(QDir(m_folder->path()).rmdir(u"profiles"_s));
+    startAgain(before);
+}
 
 int main(int argc, char** argv)
 {

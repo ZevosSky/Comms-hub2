@@ -99,6 +99,7 @@ public:
     /** getBack() has something to do, and before that no page may get the profile. */
     bool needsGettingBack() const;
     bool isSealed() const { return !counts() && disk::exists(m_sealed); }
+    bool isOnlyHere() const { return !counts() && (disk::exists(m_sealed) || restCounts()); } ///< Whoever deletes what lies beside loses it.
     /** It is worth putAway(). */
     bool isInTheClear() const { return counts(); }
     /** Only at "Quit": whoever wakes it would wait for longer than a second. */
@@ -115,6 +116,15 @@ public:
     Result putAway(const std::function<bool()>& goOn = {});
     /** Done: the browser can have the profile, also one that it has yet to make. Damaged: see setAside(). */
     Result getBack();
+
+    /**
+     * For a user who wants no encryption any more, while nobody has the profile: as getBack(), but what comes out of the file is compared with it
+     * before it counts, and when this is Done all of it is on the disk. The encrypted file stays, as `.open`.
+     */
+    Result giveBack();
+    /** Undoes giveBack(), before anybody has used the profile: it is encrypted as it was. */
+    void undoGiveBack();
+    std::uint64_t encryptedBytes() const { return counts() ? 0 : disk::size(m_sealed); } ///< What giveBack() needs about as much room for.
 
     /** SettleMs after getBack(), if the profile has turned out to be good. Then `.open` is not needed any more. */
     void settle();
@@ -138,6 +148,7 @@ public:
         Emptied, PutAside, Taken, CodeMoved, FileRead, Written, Compared, Sealed, OldDeleted, FileDeleted,  // putAway()
         Begun, FileWritten, Unpacked, HandedOver, Renamed, Kept, Repaired,                                    // getBack()
         Cleared,
+        GivenBack,                                                                                            // giveBack()
     };
     std::function<void(Step)> reached;
 
@@ -147,6 +158,7 @@ public:
     {
         int threads = 8;
         Flush flush = Flush::Lasting;
+        bool isCompared = false;
     };
     Way way;
 
@@ -181,7 +193,9 @@ private:
     static bool isLinked(const Path& folder) { return disk::isLink(folder) || disk::isLink((folder / Proof).parent_path()); }
 
     Result write(const std::function<bool()>& goOn);
-    bool compare(const Index& written, const std::function<bool()>& goOn);
+    /** Whether the encrypted file holds what is in the folder. */
+    bool compare(const Path& sealed, const Index& written, const Path& folder, const std::function<bool()>& goOn);
+    bool toDisk(const Path& folder);
     static bool isSame(disk::File& file, const SealedReader::Part& part, bool isLast, ClearBytes& there);
     Result getBackOver(const Path& coming);
     bool unpack(SealedReader& reader, const Path& into);
@@ -219,6 +233,7 @@ private:
     const Path m_beside;                                    ///< Instead of `.coming`, where the profiles are on another disk.
 
     bool m_isKnown = false;                                 ///< The folder is whole: made or checked since the program began.
+    bool m_isGiven = false;                                 ///< giveBack() has made the folder.
     bool m_hasSlept = false;                                ///< putAway() was. What takes long at a start says nothing about waking.
     std::uint64_t m_needed = 0;
     int m_error = 0;

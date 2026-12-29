@@ -28,6 +28,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <utility>
 #include <vector>
 
 namespace hub
@@ -82,6 +83,22 @@ public:
     /** From now on none is put away, or they are again. Whatever is encrypted still gets back. */
     void pause(bool isPaused) { m_isPaused = isPaused; }
 
+    struct Given
+    {
+        QString profile;                                    ///< The one that could not be got back. Empty: it has nothing to do with one of them.
+        StoreResult result;
+    };
+    /**
+     * Before the browser starts: all of them back into the clear, one after the other, each compared and on the disk. `done` comes once. If one
+     * could not be got back, all are encrypted as before. The encrypted files stay in any case, until somebody deletes the whole vault. When
+     * this object goes meanwhile, whoever comes next goes on.
+     */
+    void giveBack(std::function<void(const Given& given)> done);
+    /** Whether there is room for that, or so much has to be free. Waits for the disk, a moment. */
+    static std::uint64_t missingFor(const Places& places);
+    /** Whether there is anything that lies only here. */
+    static bool hasAny(const Places& places);
+
     /** The browser has gone, or is going: puts all of them away, the smallest first. `done` comes once. After this only stopEnd(). */
     void end(std::chrono::milliseconds within, std::function<void()> done);
     void stopEnd() { m_isStopped = true; }                  ///< Somebody waits for the program to be gone.
@@ -112,13 +129,14 @@ private:
     using Work = std::function<StoreResult(One& one)>;
 
     std::shared_ptr<One> at(const QString& profile) const;
-    QString folderOf(const QString& profile) const { return m_places.profiles + u'/' + m_places.prefix + profile; }
-    QStringList everyName() const;
+    static SealedProfile::Places placesOf(const Places& places, const QString& profile);
+    static QStringList everyName(const Places& places);
     static void makeTidy(One& one);
     void start(QThreadPool& pool, int priority, const QString& profile, Work work, Answer answer);
     void putNext();
     void note(const QString& profile, Task task, const StoreResult& result);
-    void putAllAway(const std::vector<std::shared_ptr<One>>& all, std::chrono::steady_clock::time_point until) const;
+    Given giveAllBack(const std::vector<std::pair<QString, std::shared_ptr<One>>>& all) const;
+    void putAllAway(const std::vector<std::pair<QString, std::shared_ptr<One>>>& all, std::chrono::steady_clock::time_point until) const;
 
     const Places m_places;
     const MasterKeys m_keys;

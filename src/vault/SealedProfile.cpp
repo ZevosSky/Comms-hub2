@@ -27,6 +27,7 @@
 #include <numeric>
 #include <system_error>
 #include <thread>
+#include <utility>
 
 namespace hub
 {
@@ -406,7 +407,7 @@ SealedProfile::Result SealedProfile::write(const std::function<bool()>& goOn)
     step(Step::Written);
 
     // What is deleted next cannot be asked again.
-    if (!compare(index, goOn))
+    if (!compare(m_new, index, m_rest, goOn))
     {
         if (goOn && !goOn()) { return { Outcome::Stopped, 0, {} }; }
         fail(m_new, disk::NotTheSame);
@@ -417,10 +418,9 @@ SealedProfile::Result SealedProfile::write(const std::function<bool()>& goOn)
     return {};
 }
 
-/** Whether `.new` holds what `.rest` does. */
-bool SealedProfile::compare(const Index& written, const std::function<bool()>& goOn)
+bool SealedProfile::compare(const Path& sealed, const Index& written, const Path& folder, const std::function<bool()>& goOn)
 {
-    SealedReader reader(m_new, m_keys);
+    SealedReader reader(sealed, m_keys);
     Index index;
     if (!readIndex(reader, index) || index != written) { return false; }
     std::unique_ptr<File> file;
@@ -428,7 +428,7 @@ bool SealedProfile::compare(const Index& written, const std::function<bool()>& g
     return readContents(reader, index, [&](const Item& item, const SealedReader::Part& part, bool isFirst, bool isLast)
     {
         if (isFirst && goOn && !goOn()) { return false; }
-        if (isFirst) { file = std::make_unique<File>(m_rest / pathOf(item.name), For::Reading); }
+        if (isFirst) { file = std::make_unique<File>(folder / pathOf(item.name), For::Reading); }
         return isSame(*file, part, isLast, there);
     });
 }
@@ -562,11 +562,52 @@ bool SealedProfile::unpack(SealedReader& reader, const Path& into)
         File last(into / Proof, For::Flushing);
         if (!last || !timed(tally.handingOver, [&] { return last.sync() && last.close(); })) { return fail(Proof, last.error()); }
     }
+    if (way.isCompared && !compare(m_sealed, index, into, {})) { return fail(m_sealed, disk::NotTheSame); }
     m_cost.opening = msOf(tally.opening);
     m_cost.writing = msOf(tally.writing);
     m_cost.handingOver = msOf(tally.handingOver);
     m_cost.closing = msOf(tally.closing);
     return true;
+}
+
+SealedProfile::Result SealedProfile::giveBack()
+{
+    const bool wasInTheClear = counts();
+    const Way before = std::exchange(way, { way.threads, Flush::Everything, true });
+    Result result = getBack();
+    way = before;
+    if (result.outcome != Outcome::Done || !counts()) { return result; }
+    m_isGiven = m_isGiven || !wasInTheClear;
+    // Got back earlier, without waiting for the disk. Who has it open can only be a browser that is ending.
+    if (wasInTheClear && !isSettled() && !toDisk(m_live)) { return failed(disk::isInUse(m_error) ? Outcome::NotNow : Outcome::Failed); }
+    step(Step::GivenBack);
+    return result;
+}
+
+bool SealedProfile::toDisk(const Path& folder)
+{
+    std::vector<disk::Entry> found;
+    Path where;
+    if (const int error = disk::list(folder, found, &where)) { return fail(where, error); }
+    for (const disk::Entry& entry : found)
+    {
+        if (entry.isFolder || isCode(entry.name)) { continue; }
+        File file(folder / entry.name, For::Flushing);
+        if (!file || !file.handOver() || !file.close()) { return fail(entry.name, file.error()); }
+    }
+    File last(folder / Proof, For::Flushing);
+    return (last && last.sync() && last.close()) || fail(Proof, last.error());
+}
+
+void SealedProfile::undoGiveBack()
+{
+    // One that was in the clear before may be newer than the file.
+    if (!std::exchange(m_isGiven, false) || !counts() || !(disk::exists(m_open) || disk::exists(m_sealed))) { return; }
+    moveCode(m_live, m_code);
+    if (disk::exists(m_sealed)) { disk::remove(m_open, false); }
+    else if (disk::move(m_open, m_sealed) != 0) { return; }
+    m_isKnown = false;
+    wipeFolder(m_live);                                     // The cookies first, and then the file counts.
 }
 
 /** One that takes long right after the start says nothing about waking: the PC is busy and has nothing in its memory yet. A quick one does. */
@@ -743,7 +784,12 @@ void SealedProfile::moveCode(const Path& from, const Path& to)
 /** What Edge has written after the end is in the way. There is no sign-in in it. */
 bool SealedProfile::makeWay()
 {
-    if (!disk::exists(m_live)) { return true; }
+    if (!disk::exists(m_live))
+    {
+        // Somebody has tidied up there, or copied everything but the empty folders.
+        if (const Path parent = m_live.parent_path(); !disk::exists(parent)) { static_cast<void>(disk::makeFolder(parent)); }
+        return true;
+    }
     wipeFolder(m_over);
     int error = disk::moveSurely(m_live, m_over);
     if (error == disk::OtherDisk && wipeFolder(m_live) == 0) { error = 0; }

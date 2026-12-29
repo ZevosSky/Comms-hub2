@@ -88,19 +88,24 @@ std::shared_ptr<SealedProfiles::One> SealedProfiles::at(const QString& profile) 
     std::shared_ptr<One>& one = m_all[profile];
     if (!one)
     {
-        one = std::make_shared<One>(SealedProfile::Places { folderOf(profile), m_places.vault + u'/' + profile }, m_keys);
+        one = std::make_shared<One>(placesOf(m_places, profile), m_keys);
         one->sealed.reached = reached;
     }
     return one;
 }
 
+SealedProfile::Places SealedProfiles::placesOf(const Places& places, const QString& profile)
+{
+    return { places.profiles + u'/' + places.prefix + profile, places.vault + u'/' + profile };
+}
+
 /** Of which there is anything, wherever it is. */
-QStringList SealedProfiles::everyName() const
+QStringList SealedProfiles::everyName(const Places& places)
 {
     QSet<QString> names;
-    const QStringList folders = QDir(m_places.profiles).entryList({ m_places.prefix + u'*' }, QDir::Dirs | QDir::NoDotAndDotDot);
-    for (const QString& folder : folders) { names.insert(folder.sliced(m_places.prefix.size())); }
-    const QStringList kept = QDir(m_places.vault).entryList(QDir::Dirs | QDir::Files | QDir::NoDotAndDotDot);
+    const QStringList folders = QDir(places.profiles).entryList({ places.prefix + u'*' }, QDir::Dirs | QDir::NoDotAndDotDot);
+    for (const QString& folder : folders) { names.insert(folder.sliced(places.prefix.size())); }
+    const QStringList kept = QDir(places.vault).entryList(QDir::Dirs | QDir::Files | QDir::NoDotAndDotDot);
     for (const QString& name : kept) { names.insert(name.section(u'.', 0, -2)); }
     names.removeIf([](const QString& name) { return !isName(name); });
     QStringList sorted(names.cbegin(), names.cend());
@@ -110,7 +115,7 @@ QStringList SealedProfiles::everyName() const
 
 QStringList SealedProfiles::inTheClear() const
 {
-    QStringList names = everyName();
+    QStringList names = everyName(m_places);
     names.removeIf([this](const QString& name) { return at(name)->sealed.isSealed(); });
     return names;
 }
@@ -124,7 +129,7 @@ void SealedProfiles::makeTidy(One& one)
 
 void SealedProfiles::tidy()
 {
-    for (const QString& name : everyName())
+    for (const QString& name : everyName(m_places))
     {
         m_slow.start([this, one = at(name)]
         {
@@ -277,16 +282,65 @@ void SealedProfiles::note(const QString& profile, Task task, const StoreResult& 
     if (m_state != before) { emit changed(); }
 }
 
+// ------------------------------------------------------------------------------------------------------- without encryption again
+
+std::uint64_t SealedProfiles::missingFor(const Places& places)
+{
+    std::uint64_t bytes = SealedProfile::SpareBytes;
+    for (const QString& name : everyName(places)) { bytes += SealedProfile(placesOf(places, name), {}).encryptedBytes(); }
+    const disk::Path there = QFileInfo(QFileInfo::exists(places.profiles) ? places.profiles : places.vault).filesystemFilePath();
+    return disk::freeBytes(there) >= bytes ? 0 : bytes;
+}
+
+bool SealedProfiles::hasAny(const Places& places)
+{
+    return std::ranges::any_of(everyName(places), [&](const QString& name) { return SealedProfile(placesOf(places, name), {}).isOnlyHere(); });
+}
+
+void SealedProfiles::giveBack(std::function<void(const Given& given)> done)
+{
+    std::vector<std::pair<QString, std::shared_ptr<One>>> all;
+    for (const QString& name : everyName(m_places)) { all.emplace_back(name, at(name)); }
+    m_slow.start([this, all = std::move(all), done = std::move(done)]
+    {
+        const Given given = giveAllBack(all);
+        QMetaObject::invokeMethod(this, [done, given] { done(given); }, Qt::QueuedConnection);
+    });
+}
+
+SealedProfiles::Given SealedProfiles::giveAllBack(const std::vector<std::pair<QString, std::shared_ptr<One>>>& all) const
+{
+    using Outcome = StoreResult::Outcome;
+    if (const std::uint64_t needed = missingFor(m_places); needed > 0) { return { {}, { Outcome::NoRoom, needed } }; }
+    for (const auto& [name, one] : all)
+    {
+        const std::lock_guard turn(one->turn);
+        makeTidy(*one);
+        StoreResult result { Outcome::NotNow };
+        for (int n = 0; result.outcome == Outcome::NotNow && n < MostPauses && !m_isStopped; ++n)
+        {
+            if (n > 0) { std::this_thread::sleep_for(Pause); }
+            result = one->sealed.giveBack();
+        }
+        if (m_isStopped) { return { {}, { Outcome::Stopped } }; }
+        if (result.outcome == Outcome::Done) { continue; }
+        qCWarning(signIns).noquote() << name << "can't be decrypted:" << wordFor(result.outcome) << result.why;
+        for (const auto& given : all) { given.second->sealed.undoGiveBack(); if (given.second == one) { break; } }
+        return { name, result };
+    }
+    return {};
+}
+
 // ------------------------------------------------------------------------------------------------------------------- at the end
 
 void SealedProfiles::end(std::chrono::milliseconds within, std::function<void()> done)
 {
     // Whatever waits for its turn is among them.
     m_waiting.clear();
-    std::vector<std::shared_ptr<One>> all;
+    std::vector<std::pair<QString, std::shared_ptr<One>>> all;
     if (!m_keys.empty() && !m_isPaused)
     {
-        for (const QString& name : everyName()) { if (!m_forgotten.contains(name) && !m_elsewhere.contains(name)) { all.push_back(at(name)); } }
+        for (const QString& name : everyName(m_places)) { if (!m_forgotten.contains(name) && !m_elsewhere.contains(name)) { all.emplace_back(name, at(name)); } }
     }
     m_slow.start([this, all = std::move(all), until = std::chrono::steady_clock::now() + within, done = std::move(done)]
     {
@@ -296,19 +350,22 @@ void SealedProfiles::end(std::chrono::milliseconds within, std::function<void()>
 }
 
 /** The browser may still be ending, and lets go of one profile after the other. */
-void SealedProfiles::putAllAway(const std::vector<std::shared_ptr<One>>& all, std::chrono::steady_clock::time_point until) const
+void SealedProfiles::putAllAway(const std::vector<std::pair<QString, std::shared_ptr<One>>>& all, std::chrono::steady_clock::time_point until) const
 {
+    using Outcome = StoreResult::Outcome;
     struct Left
     {
+        QString name;
         std::shared_ptr<One> one;
         std::uint64_t bytes = 0;
     };
     const auto goOn = [&] { return !m_isStopped && std::chrono::steady_clock::now() < until; };
     std::vector<Left> left;
-    for (const auto& one : all)
+    for (const auto& [name, one] : all)
     {
         const std::lock_guard turn(one->turn);
-        if (one->sealed.isInTheClear()) { left.push_back({ one, one->sealed.bytes() }); }
+        makeTidy(*one);                                     // What was being encrypted when somebody ended the program lies in `.rest`, and in the clear.
+        if (one->sealed.isInTheClear()) { left.push_back({ name, one, one->sealed.bytes() }); }
     }
     std::ranges::sort(left, {}, &Left::bytes);
     while (!left.empty() && goOn())
@@ -318,7 +375,12 @@ void SealedProfiles::putAllAway(const std::vector<std::shared_ptr<One>>& all, st
             const std::lock_guard turn(next.one->turn);
             if (!goOn() || next.one->sealed.isTaken()) { return false; }
             const StoreResult result = next.one->sealed.putAway(goOn);
-            return result.outcome != StoreResult::Outcome::NotNow;
+            // Nobody sees the settings any more, so the log has to say it.
+            if (result.outcome != Outcome::Done && result.outcome != Outcome::NotNow)
+            {
+                qCWarning(signIns).noquote() << next.name << "is not encrypted:" << wordFor(result.outcome) << result.why;
+            }
+            return result.outcome != Outcome::NotNow;
         });
         if (!left.empty() && goOn()) { std::this_thread::sleep_for(Pause); }
     }

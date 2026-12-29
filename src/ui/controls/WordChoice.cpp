@@ -5,6 +5,7 @@
 #include "ui/controls/WordChoice.h"
 
 #include "ui/Format.h"
+#include "ui/controls/Drop.h"
 #include "ui/controls/Rows.h"
 #include "ui/controls/TextBlock.h"
 
@@ -14,6 +15,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 namespace hub
 {
@@ -25,8 +27,11 @@ constexpr int Across = 7;                               // A word can be pressed
 constexpr int Along = 4;
 constexpr int RingGap = 6;                              // From the word to the outside of the ring.
 constexpr int LineGap = 2;
+constexpr int DropAcross = 7;                           // From the word to the edge of its drop.
+constexpr int DropAlong = 3;
 
 int lineHeight() { return theme::current().line(Text::Body); }
+double dropRadius() { return lineHeight() / 2.0 + DropAlong; }
 
 } // namespace
 
@@ -47,6 +52,15 @@ public:
     const QString& word() const { return m_word; }
     /** That of the strong word, so that no other moves when this one is chosen. */
     int wide() const { return std::max(theme::current().measure(14), int(std::ceil(textblock::width(m_word, theme::current().font(Text::Body, true))))); }
+    void paintWord(QPainter& painter, const QRectF& rect) const
+    {
+        const Colours& c = theme::colours();
+        QColor ink = isChecked() ? isEnabled() ? c.ink : c.quiet : theme::mix(c.quiet, c.ink, std::min(m_warmth.value(), 1.0));
+        if (!isEnabled() && !isChecked()) { ink = theme::withAlpha(ink, .65); }
+        painter.setPen(ink);
+        textblock::paint(painter, rect.adjusted(Across, Along, -Across, -Along), m_word, theme::current().font(Text::Body, isChecked()), lineHeight(), Qt::AlignHCenter, 1);
+    }
+
     void setOn(bool on)
     {
         setChecked(on);
@@ -79,12 +93,7 @@ protected:
     void paintEvent(QPaintEvent*) override
     {
         QPainter painter(this);
-        const Colours& c = theme::colours();
-        const double warmth = std::min(m_warmth.value(), 1.0);
-        QColor ink = isChecked() ? isEnabled() ? c.ink : c.quiet : theme::mix(c.quiet, c.ink, warmth);
-        if (!isEnabled() && !isChecked()) { ink = theme::withAlpha(ink, .65); }
-        painter.setPen(ink);
-        textblock::paint(painter, QRectF(Across, Along, width() - 2 * Across, lineHeight()), m_word, theme::current().font(Text::Body, isChecked()), lineHeight(), Qt::AlignHCenter, 1);
+        paintWord(painter, rect());
     }
 
 private:
@@ -96,6 +105,11 @@ private:
 WordChoice::WordChoice(const QString& text, QWidget* parent) : QWidget(parent), m_label(text)
 {
     setAccessibleName(text);
+    if (!theme::current().hasDrops()) { return; }
+    m_drop = new Drop(this, dropRadius(), [this](QPainter& painter)
+    {
+        for (const Word* word : std::as_const(m_words)) { word->paintWord(painter, word->geometry()); }
+    });
 }
 
 void WordChoice::setWords(const QStringList& words, const QStringList& names, const QString& unit)
@@ -103,6 +117,7 @@ void WordChoice::setWords(const QStringList& words, const QStringList& names, co
     bool same = m_words.size() == words.size() && m_unit == unit;
     for (qsizetype i = 0; same && i < words.size(); ++i) { same = m_words.at(i)->word() == words.at(i) && m_words.at(i)->accessibleName() == names.at(i); }
     if (same) { return; }
+    if (m_drop) { m_drop->stop(); }
     qDeleteAll(m_words);
     m_words.clear();
     m_unit = unit;
@@ -124,9 +139,11 @@ void WordChoice::setChosen(int option)
     if (m_chosen == option || option < 0 || option >= m_words.size()) { return; }
     Word* before = m_chosen >= 0 ? m_words.at(m_chosen) : m_words.front();
     Word* now = m_words.at(option);
-    m_chosen = option;
+    const int from = std::exchange(m_chosen, option);
     const bool hadFocus = std::ranges::any_of(m_words, [](const Word* word) { return word->hasFocus(); });
     now->setOn(true);
+    if (m_drop && from >= 0) { m_drop->go(dropOf(from), dropOf(option)); }
+    update();
     if (now == before) { return; }
     if (hadFocus) { now->setFocus(Qt::TabFocusReason); }
     before->setOn(false);
@@ -172,6 +189,11 @@ int WordChoice::place(int width, bool apply) const
     return y + line + free - free / 2;
 }
 
+QRectF WordChoice::dropOf(int option) const
+{
+    return QRectF(m_words.at(option)->geometry()).adjusted(Across - DropAcross, Along - DropAlong, DropAcross - Across, DropAlong - Along);
+}
+
 QSize WordChoice::sizeHint() const
 {
     return { 260, rows::height() };
@@ -192,9 +214,20 @@ void WordChoice::paintEvent(QPaintEvent*)
         painter.setPen(theme.colours().quiet);
         textblock::paint(painter, QRectF(m_unitPlace, QSizeF(width(), theme.line(Text::Small))), m_unit, theme.font(Text::Small), theme.line(Text::Small));
     }
+    if (m_drop && m_chosen >= 0 && !m_drop->isMoving())
+    {
+        painter.setOpacity(m_available ? 1.0 : .5);
+        theme.paintDrop(painter, dropOf(m_chosen), dropRadius());
+        painter.setOpacity(1.0);
+    }
     for (const Word* word : m_words)
     {
         if (!word->hasFocus()) { continue; }
+        if (m_drop)
+        {
+            theme.paintFocus(painter, dropOf(int(m_words.indexOf(word))), dropRadius());
+            continue;
+        }
         const QRect text = word->geometry().adjusted(Across, Along, -Across, -Along);
         theme.paintFocus(painter, text.adjusted(-RingGap, -RingGap, RingGap, RingGap), theme.measures().commandRadius + 2);
     }

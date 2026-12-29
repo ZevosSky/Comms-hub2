@@ -5,8 +5,8 @@ if(UNIX AND NOT APPLE)
     install(FILES packaging/linux/com.garyyang.commshub.native.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
     install(FILES resources/icon.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps
         RENAME com.garyyang.commshub.native.svg)
-    # The font inside the program asks for its licence to come along.
-    install(FILES packaging/licenses/OFL-HankenGrotesk.txt DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/comms-hub-native)
+    # The fonts inside the program ask for their licence to come along.
+    install(FILES packaging/licenses/OFL-BarlowCondensed.txt packaging/licenses/OFL-HankenGrotesk.txt DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/comms-hub-native)
     # Nobody but its owner, root, may read this one: that is what it is there for.
     if(TARGET page_process)
         cmake_path(SET helper_place NORMALIZE "${CMAKE_INSTALL_BINDIR}/${helper_folder}")
@@ -22,7 +22,7 @@ if(UNIX AND NOT APPLE)
     endif()
 elseif(WIN32)
     install(TARGETS comms-hub ${program} RUNTIME DESTINATION .)
-    install(FILES packaging/licenses/OFL-HankenGrotesk.txt DESTINATION licenses)
+    install(FILES packaging/licenses/OFL-BarlowCondensed.txt packaging/licenses/OFL-HankenGrotesk.txt DESTINATION licenses)
     if(webview2_loader)
         install(FILES "${webview2_loader}" DESTINATION .)
     endif()

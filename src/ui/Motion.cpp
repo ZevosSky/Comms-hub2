@@ -7,6 +7,10 @@
 #include <QGuiApplication>
 #include <QStyleHints>
 
+#if __has_include(<QAccessibilityHints>)
+#include <QAccessibilityHints>                              // Without it qtSaysReduced() below would not see that Qt has them.
+#endif
+
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
 #endif

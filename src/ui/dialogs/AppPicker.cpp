@@ -91,7 +91,7 @@ protected:
         ControlState state = controlState();
         if (m_fromField)
         {
-            theme::fillRounded(painter, rect(), theme.measures().rowRadius, theme.colours().chosen);
+            theme::fillRounded(painter, rect(), theme.measures().rowRadius, theme.colours().picked);
             state.warmth = 0;
         }
         else if (m_sheet.m_picker.content.searching) { state.warmth *= HoverWhileSearching; }

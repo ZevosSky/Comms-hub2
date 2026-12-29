@@ -6,6 +6,7 @@
  * Every page runs in a program of its own, this one again or the app itself. Needs fuse3 and the engine's sandbox, so not root.
  *
  * COMMSHUB_TEST_KILLS=40 tst_engine_vault losesNothingToAKill     Before a release. Otherwise it is only two of each kind.
+ * COMMSHUB_TEST_SLEEPS=500 tst_engine_vault sleepsAndWakesWhileItWrites     The same, and otherwise 15.
  */
 #include "Helper.h"
 #include "ProfileFolder.h"
@@ -19,6 +20,7 @@
 #include <QDirIterator>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QMap>
 #include <QProcess>
 #include <QRandomGenerator>
 #include <QRegularExpression>
@@ -31,10 +33,12 @@
 #include <QWidget>
 
 #include <algorithm>
+#include <array>
 #include <csignal>
 #include <cstdio>
 #include <functional>
 #include <memory>
+#include <numeric>
 #include <unistd.h>
 
 using namespace hub;
@@ -45,6 +49,7 @@ namespace
 
 constexpr int LoadMs = 40000;
 const QString PageSwitch = u"--page"_s;
+const QString SleepSwitch = u"--sleeps"_s;
 
 // ---------------------------------------------------------------------------------------------------------------- pages
 
@@ -148,6 +153,37 @@ constexpr auto HeavyPage = R"(<title>h</title><script>
 })();
 </script>)";
 
+/** Counts in each kind of storage, and tells after each step how far it is. When it is opened, first how much of that is still there. */
+constexpr auto CountPage = R"(<title>count</title><script>
+(async () =>
+{
+    const db = await new Promise(done =>
+    {
+        const r = indexedDB.open('count', 1);
+        r.onupgradeneeded = () => r.result.createObjectStore('s');
+        r.onsuccess = () => done(r.result);
+    });
+    const stored = await new Promise(done => { const g = db.transaction('s').objectStore('s').get('n'); g.onsuccess = () => done(+(g.result || 0)); });
+    const cookie = +(document.cookie.match(/n=([0-9]+)/) || [0, 0])[1];
+    const local = +(localStorage.getItem('n') || 0);
+    await fetch(`/found?${cookie}&${local}&${stored}`);
+    for (let n = Math.max(cookie, local, stored) + 1; ; ++n)
+    {
+        document.cookie = 'n=' + n + '; max-age=864000';
+        localStorage.setItem('n', n);
+        for (let i = 0; i < 20; ++i) { localStorage.setItem('k' + (n * 20 + i) % 500, 'v'.repeat(300) + n); }
+        await new Promise(done =>
+        {
+            const t = db.transaction('s', 'readwrite', { durability: 'strict' });
+            t.objectStore('s').put(n, 'n');
+            t.objectStore('s').put('x'.repeat(20000), n % 100);
+            t.oncomplete = done;
+        });
+        await fetch('/at?' + n);
+    }
+})();
+</script>)";
+
 /** The app itself opens this one again and again, and tells what it has found. */
 constexpr auto VisitPage = R"(<title>visit</title><script>
 fetch('/told?' + encodeURIComponent('{jar}; there=' + localStorage.getItem('there'))).then(() => { localStorage.setItem('there', 'yes'); });
@@ -168,12 +204,16 @@ public:
             }
         });
     }
+    quint16 port() const { return m_server.serverPort(); }
     /** As "localhost", because only there may a page over http keep everything. */
     QString url(const QString& path) const { return u"http://localhost:%1%2"_s.arg(m_server.serverPort()).arg(path); }
 
     bool hasBegun = false;                                  ///< The heavy page.
     int visits = 0;
     QStringList told;                                       ///< One for each visit: the cookies, and "there=yes" out of localStorage.
+    QMap<QByteArray, int> at;                               ///< By site: how far its page has said it is, see CountPage.
+    QMap<QByteArray, int> openings;
+    QStringList missing;                                    ///< What was not there any more.
 
 private:
     void reply(QTcpSocket& socket, const QByteArray& request)
@@ -181,6 +221,7 @@ private:
         static const QRegularExpression cookies(u"\r\nCookie: ([^\r]*)"_s);
         const QByteArray path = request.split(' ').value(1);
         const QByteArray jar = cookies.match(QString::fromLatin1(request)).captured(1).toLatin1();
+        const QByteArray site = request.mid(request.indexOf("\r\nHost: ") + 8).split(':').first();
         QByteArray head = "Content-Type: text/html\r\nCache-Control: no-store\r\n";
         QByteArray body = "ok";
         if (path == "/store")
@@ -194,6 +235,17 @@ private:
         else if (path == "/api") { body = "MARK-httpcache-7f3a91"; head = "Content-Type: text/plain\r\nCache-Control: max-age=3600\r\n"; }
         else if (path == "/heavy") { body = HeavyPage; }
         else if (path == "/begun") { hasBegun = true; }
+        else if (path == "/count") { body = CountPage; }
+        else if (path.startsWith("/at?")) { at[site] = path.mid(4).toInt(); }
+        else if (path.startsWith("/found?"))
+        {
+            ++openings[site];
+            const QList<QByteArray> found = path.mid(7).split('&');
+            if (std::ranges::any_of(found, [&](const QByteArray& one) { return one.toInt() < at.value(site); }))
+            {
+                missing.append(QString::fromUtf8(site + " was at " + QByteArray::number(at.value(site)) + ", found " + path.mid(7)));
+            }
+        }
         else if (path.startsWith("/large")) { body = QByteArray(200000, 'z'); head = "Content-Type: text/plain\r\nCache-Control: max-age=3600\r\n"; }
         else if (path == "/visit")
         {
@@ -259,6 +311,47 @@ int openPage(std::unique_ptr<ProfileFolder>& profiles, const QString& folder, co
     view.reset();
     engine.reset();
     return isDone ? 0 : 1;
+}
+
+/** In a process of its own: three apps that write all the time, and are put to sleep and woken at random, `times` in all. */
+int sleepAndWake(std::unique_ptr<ProfileFolder>& profiles, const QString& folder, const QString& port, int times)
+{
+    profiles = std::make_unique<ProfileFolder>(folder);
+    QString error;
+    std::unique_ptr<Engine> engine = profiles->isValid() ? Engine::create({ profiles->path() }, &error) : nullptr;
+    if (!engine) { return 1; }
+    Delegate delegate;
+    QWidget window;
+    window.resize(640, 480);
+    auto* const layout = new QVBoxLayout(&window);
+    window.show();
+    std::array<std::unique_ptr<WebView>, 3> views;
+    for (int i = 0; i < times; ++i)
+    {
+        const int number = QRandomGenerator::global()->bounded(int(views.size()));
+        std::unique_ptr<WebView>& view = views.at(std::size_t(number));
+        Service service;
+        service.id = u"app%1"_s.arg(number);
+        service.name = service.id;
+        if (view)
+        {
+            // As ServiceManager does it.
+            view->widget()->setParent(nullptr);
+            view.reset();
+            engine->releaseProfile(service.id);
+        }
+        else
+        {
+            view = engine->createView(service, delegate);
+            if (!view) { return 1; }
+            layout->addWidget(view->widget());
+            view->load(QUrl(u"http://%1.localhost:%2/count"_s.arg(service.id, port)));
+        }
+        QTest::qWait(QRandomGenerator::global()->bounded(4) == 0 ? 10 : QRandomGenerator::global()->bounded(1200));
+    }
+    for (std::unique_ptr<WebView>& view : views) { if (view) { view->widget()->setParent(nullptr); view.reset(); } }
+    engine.reset();
+    return 0;
 }
 
 // ------------------------------------------------------------------------------------------------------------ processes
@@ -613,6 +706,27 @@ private slots:
         QCOMPARE(lost, 0);
     }
 
+    void sleepsAndWakesWhileItWrites()
+    {
+        const int times = qEnvironmentVariableIntegerValue("COMMSHUB_TEST_SLEEPS").value_or(15);
+        for (int start = 0; start < 2; ++start)
+        {
+            QProcess program;
+            program.setProcessEnvironment(homeIn(m_folder->path()));
+            program.setProcessChannelMode(QProcess::ForwardedChannels);
+            startSelf(program, { SleepSwitch, m_folder->path(), QString::number(m_site->port()), QString::number(times) });
+            QTRY_COMPARE_WITH_TIMEOUT(program.state(), QProcess::NotRunning, LoadMs + times * 3000);
+            QCOMPARE(program.exitStatus(), QProcess::NormalExit);
+            QCOMPARE(program.exitCode(), 0);
+        }
+        const QList<int> openings = m_site->openings.values();
+        qInfo("Opened %d times, and written %d times.", std::accumulate(openings.begin(), openings.end(), 0),
+              std::accumulate(m_site->at.cbegin(), m_site->at.cend(), 0));
+        QVERIFY(!openings.isEmpty());
+        QVERIFY2(m_site->missing.isEmpty(), qPrintable(m_site->missing.join(u'\n')));
+        QCOMPARE(readableBelow(m_folder->path()), QStringList());
+    }
+
     void allEndAtOnce_data()
     {
         QTest::addColumn<bool>("isKeyboard");
@@ -832,9 +946,13 @@ int main(int argc, char** argv)
     std::unique_ptr<ProfileFolder> profiles;
     QApplication application(argc, argv);
     const QStringList arguments = QCoreApplication::arguments();
+    if (const qsizetype at = arguments.indexOf(SleepSwitch); at > 0)
+    {
+        return sleepAndWake(profiles, arguments.value(at + 1), arguments.value(at + 2), arguments.value(at + 3).toInt());
+    }
     if (const qsizetype at = arguments.indexOf(PageSwitch); at > 0) { return openPage(profiles, arguments.value(at + 1), arguments.value(at + 2)); }
     // Qt Test gives a function five minutes, and 40 kills need nearly that much on a good day.
-    if (qEnvironmentVariableIsSet("COMMSHUB_TEST_KILLS")) { qputenv("QTEST_FUNCTION_TIMEOUT", "3600000"); }
+    if (qEnvironmentVariableIsSet("COMMSHUB_TEST_KILLS") || qEnvironmentVariableIsSet("COMMSHUB_TEST_SLEEPS")) { qputenv("QTEST_FUNCTION_TIMEOUT", "3600000"); }
     TestEngineVault tests;
     return QTest::qExec(&tests, argc, argv);
 }

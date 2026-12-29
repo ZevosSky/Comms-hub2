@@ -5745,6 +5745,10 @@ void TestAppHub::anAppThatFellAsleepUnseenIsToldOfLater()
     Fixture::settle();
     QCOMPARE(hub.message(), u"Something else."_s);
     dismissMessage(hub);
+    hub.app->selectService(u"three"_s);
+    hub.app->sleepService(u"one"_s);                        // This time by the user's hand.
+    Fixture::settle();
+    dismissMessage(hub);
     comeBack(hub);
     QTRY_COMPARE(hub.message(), u"two is asleep. No alerts until you open it."_s);
     QVERIFY(isToldOf(u"two"_s, hub) && !isToldOf(u"one"_s, hub));

@@ -5,6 +5,7 @@
 #include "boxes/Box.h"
 #include "core/Catalog.h"
 #include "ui/Motion.h"
+#include "ui/Words.h"
 #include "ui/controls/Rows.h"
 #include "ui/controls/Text.h"
 #include "ui/dialogs/Questions.h"
@@ -1071,6 +1072,50 @@ private slots:
         snapshot.settings.theme = theme;
         snapshot.settings.appearance = appearance;
         return snapshot;
+    }
+
+    void updatePictures_data() { pictures_data(); }
+
+    /** The panel and the strip in every state of an update. */
+    void updatePictures()
+    {
+        if (qEnvironmentVariableIsEmpty("COMMSHUB_SHOTS")) { QSKIP("COMMSHUB_SHOTS is not set."); }
+        QFETCH(QString, theme);
+        QFETCH(Appearance, appearance);
+        use(appearance, theme);
+        const QString folder = QString::fromLatin1(QTest::currentDataTag());
+        QVERIFY(QDir(qEnvironmentVariable("COMMSHUB_SHOTS")).mkpath(folder));
+        using Status = UpdateInfo::Status;
+        const struct { const char* name; Status status; bool canInstall; } states[] = {
+            { "1-available", Status::Available, true }, { "2-only-the-page", Status::Available, false }, { "3-fetching", Status::Fetching, true },
+            { "4-installing", Status::Installing, true }, { "5-ready", Status::Ready, true }, { "6-failed", Status::InstallFailed, true },
+            { "7-altered", Status::Altered, false } };
+        FakePage page;
+        Shell shell(true, { 1180, 760 }, mockup(theme, appearance));
+        MainWindow* window = shell.window.get();
+        window->showPage(&page);
+        // The quiet ones first: they do not push an error away.
+        window->showStatus(QStringLiteral("Comms Hub is now 2.1.0."), Tone::Info, { QStringLiteral("What's new"), [] {} });
+        shoot(window, folder + QStringLiteral("/update-0-now"));
+        for (const auto& state : states)
+        {
+            shell.app.snapshot.update = { state.status, QStringLiteral("2.1.0"), {}, state.canInstall, true };
+            shell.app.draw();
+            settle();
+            for (QScrollArea* area : window->findChildren<QScrollArea*>()) { area->verticalScrollBar()->setValue(100000); }
+            const UpdateInfo& info = shell.app.snapshot.update;
+            if (state.status == Status::Ready) { window->showStatus(words::updateNews(info), Tone::Info, { words::restartLabel(info), [] {} }); }
+            if (state.status == Status::Altered || state.status == Status::InstallFailed) { window->showStatus(words::updateNews(info), Tone::Error, {}); }
+            shoot(window, folder + QStringLiteral("/update-") + QString::fromLatin1(state.name));
+        }
+        shell.app.snapshot.update = { Status::UpToDate, {}, {}, false, true };
+        shell.app.draw();
+        window->showStatus(words::wentBack(QStringLiteral("2.1.0"), QStringLiteral("2.0.3")), Tone::Error, { QStringLiteral("Open release page"), [] {} });
+        shoot(window, folder + QStringLiteral("/update-8-went-back"));
+        Box question(QStringLiteral("Comms Hub"), QStringLiteral("Restart Comms Hub?"), QStringLiteral("Slack has unsent text."),
+                     { QStringLiteral("Cancel"), QStringLiteral("Restart") }, window);
+        question.show();
+        shoot(&question, folder + QStringLiteral("/update-9-question"));
     }
 
     /** The same views as the designed pictures, under the same names. */

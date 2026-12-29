@@ -4,10 +4,15 @@
  */
 #include "app/UpdateChecker.h"
 
+#include "core/Version.h"
+#include "update/Source.h"
+
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLocale>
 #include <QNetworkRequest>
 #include <QRegularExpression>
+#include <QTimeZone>
 
 using namespace Qt::StringLiterals;
 
@@ -24,6 +29,13 @@ QString versionOf(const QString& tag)
 {
     static const QRegularExpression pattern(u"^v?(\\d{1,6}(?:\\.\\d{1,6}){0,3})(?:[-+].*)?$"_s, QRegularExpression::CaseInsensitiveOption);
     return pattern.match(tag.trimmed()).captured(1);
+}
+
+QDateTime readHttpDate(const QByteArray& text)
+{
+    QDateTime date = QLocale::c().toDateTime(QString::fromLatin1(text), u"ddd, dd MMM yyyy hh:mm:ss 'GMT'"_s);
+    date.setTimeZone(QTimeZone::UTC);
+    return date;
 }
 
 } // namespace
@@ -54,7 +66,8 @@ ReleaseAnswer readRelease(const QByteArray& json, const QString& currentVersion)
 {
     ReleaseAnswer answer;
     const QJsonObject release = QJsonDocument::fromJson(json).object();
-    const QString latest = versionOf(release.value("tag_name"_L1).toString());
+    const QString tag = release.value("tag_name"_L1).toString();
+    const QString latest = versionOf(tag);
     if (latest.isEmpty())
     {
         answer.info.status = UpdateInfo::Status::Failed;
@@ -64,18 +77,18 @@ ReleaseAnswer readRelease(const QByteArray& json, const QString& currentVersion)
     const QUrl page(release.value("html_url"_L1).toString(), QUrl::StrictMode);
     if (isReleasePage(page)) { answer.page = page; }
     const bool newer = compareVersions(latest, currentVersion) > 0;
+    const bool isFinished = !release.value("draft"_L1).toBool() && !release.value("prerelease"_L1).toBool();
+    if (isFinished && tag == u'v' + latest && update::isVersion(latest)) { answer.installable = latest; }
+    answer.publishedAt = QDateTime::fromString(release.value("published_at"_L1).toString(), Qt::ISODate);
     answer.info.latestVersion = latest;
     answer.info.status = newer ? UpdateInfo::Status::Available : UpdateInfo::Status::UpToDate;
     return answer;
 }
 
-UpdateChecker::UpdateChecker(QObject* parent, const QUrl& endpoint)
-    : QObject(parent), m_endpoint(endpoint)
+UpdateChecker::UpdateChecker(QObject* parent, const QUrl& endpoint, bool isTest)
+    : QObject(parent), m_endpoint(endpoint), m_isTest(isTest)
 {
-    if (m_endpoint.isEmpty())
-    {
-        m_endpoint = QUrl(u"https://api.github.com/repos/ZevosSky/Comms-hub2/releases/latest"_s);
-    }
+    if (m_endpoint.isEmpty()) { m_endpoint = update::Source::ours().latest; }
 }
 
 UpdateChecker::~UpdateChecker()
@@ -88,7 +101,8 @@ void UpdateChecker::check()
 {
     if (m_reply) { return; }
     m_checkedAt = QDateTime::currentDateTimeUtc();
-    if (m_endpoint.scheme() != "https"_L1) { fail(u"The update address is not secure."_s); return; }
+    const bool isLocal = m_isTest && m_endpoint.scheme() == "http"_L1 && m_endpoint.host() == "127.0.0.1"_L1;
+    if (m_endpoint.scheme() != "https"_L1 && !isLocal) { fail(u"The update address is not secure."_s); return; }
 
     m_network = std::make_unique<QNetworkAccessManager>();
     QNetworkRequest request(m_endpoint);
@@ -100,12 +114,12 @@ void UpdateChecker::check()
     request.setAttribute(QNetworkRequest::CookieLoadControlAttribute, QNetworkRequest::Manual);
     request.setAttribute(QNetworkRequest::CookieSaveControlAttribute, QNetworkRequest::Manual);
 
-    m_info.status = UpdateInfo::Status::Checking;
-    m_info.message.clear();
+    m_answer.info.status = UpdateInfo::Status::Checking;
+    m_answer.info.message.clear();
     m_reply = m_network->get(request);
     connect(m_reply, &QNetworkReply::redirected, this, [this](const QUrl& target)
     {
-        if (target.scheme() == "https"_L1 && target.host() == m_endpoint.host()) { emit m_reply->redirectAllowed(); }
+        if (target.scheme() == m_endpoint.scheme() && target.host() == m_endpoint.host()) { emit m_reply->redirectAllowed(); }
         else { m_reply->abort(); }
     });
     connect(m_reply, &QNetworkReply::readyRead, this, [this]()
@@ -119,11 +133,10 @@ void UpdateChecker::check()
 
 void UpdateChecker::checkIfDue(qint64 everyMs)
 {
-    // What is known to be out stays known: another look could only fail, and then hide it.
-    if (!m_checkedAt.isValid() || m_info.status == UpdateInfo::Status::Available) { return; }
+    if (!m_checkedAt.isValid()) { return; }
     const qint64 age = m_checkedAt.msecsTo(QDateTime::currentDateTimeUtc());
     // A clock that was set back says nothing about the age.
-    if (age < 0 || age >= (m_info.status == UpdateInfo::Status::Failed ? everyMs / 24 : everyMs)) { check(); }
+    if (age < 0 || age >= (info().status == UpdateInfo::Status::Failed ? everyMs / 24 : everyMs)) { check(); }
 }
 
 void UpdateChecker::read()
@@ -133,7 +146,9 @@ void UpdateChecker::read()
         fail(u"Unable to check for updates right now."_s);
         return;
     }
-    finish(readRelease(m_reply->read(MaxReplyBytes), QStringLiteral(COMMSHUB_VERSION)));
+    ReleaseAnswer answer = readRelease(m_reply->read(MaxReplyBytes), QString::fromLatin1(version()));
+    answer.askedAt = readHttpDate(m_reply->rawHeader("Date"));
+    finish(answer);
 }
 
 void UpdateChecker::fail(const QString& message)
@@ -153,8 +168,7 @@ void UpdateChecker::finish(const ReleaseAnswer& answer)
         // This runs inside the reply's own signal, so the manager goes once that has returned.
         m_network.release()->deleteLater();
     }
-    m_info = answer.info;
-    m_page = answer.page;
+    m_answer = answer;
     emit changed();
 }
 

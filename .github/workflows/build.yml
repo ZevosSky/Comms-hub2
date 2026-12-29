@@ -65,7 +65,7 @@ jobs:
           $qt = $env:QT_FOLDER
           "$qt/bin" >> $env:GITHUB_PATH # First: a test that does not build is no reason to leave out the self-test.
           cmake -G Ninja -S . -B build -DCMAKE_CXX_COMPILER=cl -DCMAKE_BUILD_TYPE=Release -DCOMMSHUB_WERROR=ON "-DCMAKE_PREFIX_PATH=$qt" "-DCOMMSHUB_WEBVIEW2_SDK=$env:RUNNER_TEMP/webview2"
-          cmake --build build --target all desktop-test -- -k 0 # Goes on after an error, so that one run shows all of them.
+          cmake --build build --target all desktop-test update-check -- -k 0 # Goes on after an error, so that one run shows all of them.
       - name: The program carries our manifest
         shell: pwsh
         run: |
@@ -109,11 +109,12 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true # Each line has to work, not only the last one.
           $qt = $env:QT_FOLDER
           $crt = Get-ChildItem "$env:VCToolsRedistDir/x64" -Directory -Filter "Microsoft.VC*.CRT" | Select-Object -First 1
-          python packaging/windows/stage.py build/comms-hub.exe $qt "$env:RUNNER_TEMP/webview2" stage uninstall-files.nsh $crt.FullName
-          python packaging/check-protections.py stage/comms-hub.exe --others stage
+          python packaging/windows/stage.py build/comms-hub.exe $qt "$env:RUNNER_TEMP/webview2" stage $crt.FullName
+          python packaging/check-protections.py stage/comms-hub.exe stage/comms-hub.dll --others stage
+          if (Get-ChildItem stage -Recurse -File | Select-String -SimpleMatch "TEST UPDATES" -List) { throw "These are files of a build for tests" }
           python packaging/fetch.py nsis "$env:RUNNER_TEMP/nsis"
           $version = (Select-String CMakeLists.txt -Pattern "^project\(CommsHub VERSION ([0-9.]+)").Matches[0].Groups[1].Value
-          & "$env:RUNNER_TEMP/nsis/NSIS/makensis.exe" /V2 "/DVERSION=$version" "/DSTAGE=$pwd\stage" "/DFILELIST=$pwd\uninstall-files.nsh" "/DOUT=$pwd\Comms-Hub-Native-Setup.exe" packaging/windows/installer.nsi
+          & "$env:RUNNER_TEMP/nsis/NSIS/makensis.exe" /V2 "/DVERSION=$version" "/DSTAGE=$pwd\stage" "/DOUT=$pwd\Comms-Hub-Native-Setup.exe" packaging/windows/installer.nsi
           Compress-Archive stage/* Comms-Hub-Native-windows-x64.zip
       - name: WebView2 runtime
         if: ${{ !cancelled() }}
@@ -128,7 +129,7 @@ jobs:
         shell: pwsh
         timeout-minutes: 15
         run: |
-          windeployqt --release build/comms-hub.exe | Out-Null
+          windeployqt --release build/comms-hub.dll | Out-Null
           tests/windows/crashes.ps1 keep
           $failed = 0
           foreach ($folder in "build", "stage") {
@@ -161,6 +162,13 @@ jobs:
           path: |
             Comms-Hub-Native-Setup.exe
             Comms-Hub-Native-windows-x64.zip
+      # For release.yml, which asks it whether installed programs would take the release.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ inputs.release }}
+        with:
+          name: update-check-windows
+          if-no-files-found: error
+          path: build/update-check.exe
       # Not for people, so this one comes even if a test has failed: the desktop test may find something else.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
@@ -219,7 +227,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y rpm zstd xvfb xauth dbus-x11
       - name: Build packages
-        run: packaging/linux/build-packages.sh "$PWD/out"
+        run: |
+          packaging/linux/build-packages.sh "$PWD/out"
+          out/qt/bin/ninja -C out/build update-check
       - name: Unit tests with AddressSanitizer and LeakSanitizer
         run: |
           env=$PWD/out/qt
@@ -227,6 +237,30 @@ jobs:
             -DCMAKE_PREFIX_PATH="$env" -DCMAKE_MAKE_PROGRAM="$env/bin/ninja" -DCMAKE_CXX_COMPILER="$env/bin/x86_64-conda-linux-gnu-g++"
           "$env/bin/ninja" -C asan
           LSAN_OPTIONS="suppressions=$PWD/tests/lsan.supp" python3 tests/run.py --ctest "$env/bin/ctest" asan --timeout 180 -E "^tst_engine_"
+      # What the root program of the packages installs and what it refuses, with a key that was made for this test.
+      # release.yml looks for these words as well. Here, so that it is not the first release that finds them.
+      - name: Nothing of a build for tests is in the packages
+        run: |
+          mkdir looked
+          tar -xzf out/*.tar.gz -C looked
+          dpkg-deb -x out/*.deb looked/deb
+          if grep -rlF "TEST UPDATES" looked; then echo "::error::These are files of a build for tests"; exit 1; fi
+      - name: The program that installs an update as root
+        if: ${{ !inputs.release }}
+        run: |
+          env=$PWD/out/qt
+          python3 tests/update/make_proof.py authority test-source
+          printf '90.0.1\nhttp://127.0.0.1:8123\n' > test-source/source.txt
+          "$env/bin/cmake" -G Ninja -S . -B test-update -DCMAKE_BUILD_TYPE=Release -DCOMMSHUB_ENGINE=none -DBUILD_TESTING=OFF \
+            -DCOMMSHUB_WERROR=ON -DCOMMSHUB_UPDATE_TEST="$PWD/test-source" -DCMAKE_PREFIX_PATH="$env" \
+            -DCMAKE_MAKE_PROGRAM="$env/bin/ninja" -DCMAKE_CXX_COMPILER="$env/bin/x86_64-conda-linux-gnu-g++"
+          "$env/bin/ninja" -C test-update install-update comms-hub
+          sudo tests/update/root.sh test-update/install-update test-source
+      # The same build as the program of a .tar.gz that updates itself, also with broken versions and an end at any moment.
+      - name: The archive updates itself
+        if: ${{ !inputs.release }}
+        timeout-minutes: 15
+        run: QT_QPA_PLATFORM=offscreen python3 tests/update/archive.py test-update/comms-hub test-source
       # Installs the real package, so the AppArmor profile and the dependency list are tested too. The browsers of the build
       # machine go first: they bring a copy of NSS, which would hide that the bundle lacks a part of its own.
       - name: Self-test of the installed package
@@ -259,6 +293,13 @@ jobs:
             out/*.deb
             out/*.rpm
             out/*.tar.gz
+      # For release.yml, which asks it whether installed programs would take the release.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ inputs.release }}
+        with:
+          name: update-check-linux
+          if-no-files-found: error
+          path: out/build/update-check
 
   # A test, and no package for users: that the program works with the Qt and the engine of a distribution, which has other fixes and
   # H.264. Ubuntu's engine misses security fixes, hence --old-engine. A virtual machine and not a container, because the sandbox

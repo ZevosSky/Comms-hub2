@@ -6,9 +6,11 @@
 
 #include <QtGlobal>
 
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <thread>
+#include <utility>
 
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
@@ -17,9 +19,25 @@
 namespace hub
 {
 
+namespace
+{
+
+std::function<void()> lastAct;
+std::atomic_flag isEnding;
+
+} // namespace
+
+void setLastAct(std::function<void()> act)
+{
+    lastAct = std::move(act);
+}
+
 void endNow(int code)
 {
     std::fflush(nullptr);
+    // Two threads may get here. The second one leaves the end to the first.
+    if (isEnding.test_and_set()) { std::this_thread::sleep_for(std::chrono::seconds(5)); }
+    else if (lastAct) { lastAct(); }
 #ifdef Q_OS_WIN
     TerminateProcess(GetCurrentProcess(), static_cast<UINT>(code));
 #endif

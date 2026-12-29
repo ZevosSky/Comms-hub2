@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD polkit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/software/polkit/policyconfig-1.dtd">
+<!-- For /usr/share/polkit-1/actions. Who may start install-update as root: whoever knows an administrator's password, each time anew. -->
+<policyconfig>
+  <vendor>Comms Hub</vendor>
+  <vendor_url>https://github.com/ZevosSky/Comms-hub2</vendor_url>
+  <icon_name>com.garyyang.commshub.native</icon_name>
+  <action id="com.garyyang.commshub.native.install-update">
+    <description>Install a new version of Comms Hub</description>
+    <message>Comms Hub wants to install its new version</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/opt/comms-hub/libexec/comms-hub-native/install-update</annotate>
+  </action>
+</policyconfig>

@@ -214,15 +214,20 @@ void HubApp::quit()
 
 void HubApp::quitNow()
 {
+    leaveNow([this]() { emit quitRequested(); });
+}
+
+void HubApp::leaveNow(std::function<void()> then)
+{
     if (m_closing) { return; }
     // First of all, so that nothing that hangs from here on can cost it.
     m_config->flush();
     // Windows' own Save As box runs a loop that does not end with Qt's.
     m_downloads->cancelDialog();
-    m_engine->writeSignIns([self = QPointer<HubApp>(this)]()
+    m_engine->writeSignIns([self = QPointer<HubApp>(this), then = std::move(then)]()
     {
         qCDebug(lcLeaving) << "Everything is saved.";
-        if (self && !self->m_closing) { emit self->quitRequested(); }
+        if (self && !self->m_closing) { then(); }
     });
 }
 

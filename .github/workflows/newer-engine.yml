@@ -1,7 +1,8 @@
 name: Newer engine
 
-# Every Monday: is there a newer web engine for the Linux bundle, a newer Qt for Windows or a newer WebView2 SDK than ours? If so,
-# one issue says it. The next runs change that issue, and close it when all is renewed. Nothing is built or renewed by itself.
+# Every Monday: is there a newer web engine for the Linux bundle, a newer Qt for Windows or a newer WebView2 SDK than ours, or a new
+# authority that may sign our releases? If so, one issue says it. The next runs change that issue, and close it when all is renewed.
+# Nothing is built or renewed by itself.
 # GitHub stops the schedule of a public repository after 60 days without a commit. It sends a mail before.
 on:
   schedule:

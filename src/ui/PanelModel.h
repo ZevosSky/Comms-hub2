@@ -26,7 +26,7 @@ enum class Verb
     Open, Reload, Edit, OpenInBrowser, Hide, Show, Remove, Sleep, ResetPermissions, ClearData,
     AppPopups, UnreadCount, StayAwake, TestAlert, Zoom, Move,
     AllPopups, IdleSleep, SleepAfter, SlowPages, Appearance, Theme, SystemTitleBar, DockHeight,
-    KeepRunning, AtLogin, InTray, AskDownloads, CheckForUpdates, OpenUpdate
+    KeepRunning, AtLogin, InTray, AskDownloads, CheckForUpdates, OpenUpdate, InstallUpdate, RestartForUpdate, InstallUpdates
 };
 
 struct Action

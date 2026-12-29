@@ -5,9 +5,12 @@
                       It downloads about 350 MB, builds nothing, and needs the program zstd or Python 3.14.
                       Look at the difference, let the tests run, and commit it as a change of its own.
   renew.py --check    prints what is behind, as a list in Markdown, or nothing. It changes no file.
+  renew.py --authorities
+                      renews only src/update/authorities.inc, which the first one does as well: who may sign our releases.
 
 The engine is Qt WebEngine from conda-forge, together with the Qt it was built for.
 """
+import base64
 import datetime
 import hashlib
 import io
@@ -31,6 +34,13 @@ CONDA = "https://conda.anaconda.org/conda-forge"
 NUGET = "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2"
 QT = "https://download.qt.io/online/qtsdkrepository/windows_x86/desktop"
 QT_ARCH = "msvc2022_64"
+# Who may sign our releases. A wrong entry would open every user's PC, so two places have to say the same: Sigstore's own packages
+# for Python and for JavaScript, which lie on servers of different companies.
+AUTHORITIES = HERE.parent / "src/update/authorities.inc"
+SIGSTORE = "https://tuf-repo-cdn.sigstore.dev"
+SIGSTORE_PYTHON = "https://pypi.org/pypi/sigstore/json"
+SIGSTORE_JAVASCRIPT = "https://registry.npmjs.org/@sigstore/tuf/latest"
+AUTHORITY_MONTHS = 18 # So long before the last one ends, --check begins to say so.
 QT_LAST = (6, 12) # Qt says that no later one supports Windows 10, and we do. So renew.py goes no further, and --check tells.
 # What the Linux bundle is built with. The sysroot decides which C library the program needs: without it the compiler brings the
 # newest one. Keep its version the same as "glibc" in linux/build-packages.sh.
@@ -94,6 +104,73 @@ def qt_lines(version):
     return lines
 
 
+def authorities_in(trusted_root):
+    """The certificates that Sigstore signs with today or later, as DER. The first of each chain is the one that signs."""
+    now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return {base64.b64decode(one["certChain"]["certificates"][0]["rawBytes"], validate=True)
+            for one in json.loads(trusted_root)["certificateAuthorities"] if one["validFor"].get("end", "9999") > now}
+
+
+def authorities_newest():
+    """Those that both packages name, and those that only one does."""
+    wheel = next(file for file in json.loads(text(SIGSTORE_PYTHON))["urls"] if file["packagetype"] == "bdist_wheel")
+    folder = SIGSTORE.replace(":", "%3A").replace("/", "%2F")
+    with zipfile.ZipFile(io.BytesIO(fetch.checked(wheel["url"], wheel["digests"]["sha256"]))) as files:
+        python = authorities_in(files.read(f"sigstore/_store/{folder}/trusted_root.json"))
+    with tarfile.open(fileobj=io.BytesIO(fetch.download(json.loads(text(SIGSTORE_JAVASCRIPT))["dist"]["tarball"]))) as files:
+        seeds = json.load(files.extractfile("package/seeds.json"))
+        javascript = authorities_in(base64.b64decode(seeds[SIGSTORE]["targets"]["trusted_root.json"]))
+    if not python & javascript:
+        sys.exit("Sigstore's packages for Python and JavaScript have no authority in common")
+    return python & javascript, python ^ javascript
+
+
+def authorities_ours():
+    """DER -> the last day, as authorities.inc has them."""
+    found = re.findall(r'^// \S+, until (\d{4}-\d\d-\d\d), SHA-256 ([0-9a-f]{64})\n((?:"[^"]*",?\n)+)', AUTHORITIES.read_text(encoding="utf-8"), re.MULTILINE)
+    ours = {base64.b64decode("".join(re.findall('"([^"]*)"', lines)), validate=True): last for last, _, lines in found}
+    if not ours or [sha256 for _, sha256, _ in found] != [hashlib.sha256(one).hexdigest() for one in ours]:
+        sys.exit(f"{AUTHORITIES} is not as this program writes it")
+    return ours
+
+
+def check_authorities():
+    lines = []
+    both, one = authorities_newest()
+    ours = authorities_ours()
+    if new := both - set(ours):
+        lines.append(f"- **Who signs our releases:** Sigstore has a new authority, SHA-256 `{', '.join(sorted(hashlib.sha256(n).hexdigest() for n in new))}`. "
+                     "Programs that do not know it only point to the release page. `python3 packaging/renew.py --authorities` takes it up. Make "
+                     "a release that knows both before GitHub signs with the new one.")
+    if one - set(ours):
+        lines.append("- Who signs our releases: only one of Sigstore's two packages names a new authority. Look again next week.")
+    if gone := [last for der, last in ours.items() if der not in both]:
+        lines.append(f"- Who signs our releases: Sigstore does not name one of ours any more, the one that ends {', '.join(gone)}.")
+    left = datetime.date.fromisoformat(max(ours.values())) - datetime.date.today()
+    if left.days < AUTHORITY_MONTHS * 30:
+        lines.append(f"- **Who signs our releases:** the last authority that the program knows ends on {max(ours.values())}. After that no program updates itself.")
+    return lines
+
+
+def renew_authorities():
+    both, _ = authorities_newest()
+    lines = [line for line in AUTHORITIES.read_text(encoding="utf-8").splitlines() if line.startswith("//")][:1]
+    entries = []
+    for der in both:
+        said = subprocess.run(["openssl", "x509", "-inform", "DER", "-noout", "-enddate", "-dateopt", "iso_8601", "-subject", "-nameopt", "multiline"],
+                              input=der, stdout=subprocess.PIPE, check=True).stdout.decode()
+        last, name = re.search(r"notAfter=(\d{4}-\d\d-\d\d)", said), re.search(r"commonName\s*= ([\w.-]+)$", said, re.MULTILINE)
+        if not last or not name:
+            sys.exit(f"openssl does not say what this is: {said}")
+        body = base64.b64encode(der).decode()
+        entries.append((last[1], [f"// {name[1]}, until {last[1]}, SHA-256 {hashlib.sha256(der).hexdigest()}",
+                                  *(f'"{body[i:i + 100]}"' for i in range(0, len(body), 100))]))
+    for _, entry in sorted(entries):
+        lines += [*entry[:-1], entry[-1] + ","]
+    AUTHORITIES.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print(f"{len(entries)} {'authority' if len(entries) == 1 else 'authorities'} of Sigstore, until {max(last for last, _ in entries)}")
+
+
 def locked_engine():
     return re.search(r"/qt6-webengine-([\d.]+)-", LOCK.read_text(encoding="utf-8")).group(1)
 
@@ -109,6 +186,7 @@ def check():
         ours = fetch.rows(name)[0][0]
         if numbers(newest) > numbers(ours):
             lines.append(f"- **{what}:** ours is {ours}, there is {newest}.")
+    lines += check_authorities()
     if lines:
         lines.append("\n`python3 packaging/renew.py` renews all of it, the other libraries of the bundle included. "
                      "Users get it only with a new release.")
@@ -158,6 +236,7 @@ def renew():
     with tempfile.TemporaryDirectory() as work:
         fetch.unpack(fetch.checked(address, micromamba["sha256"]), address, Path(work, "micromamba"))
         packages = solve(f"{work}/micromamba/bin/micromamba", f"{work}/root")
+    renew_authorities()
     engine = next(package for package in packages if package["name"] == "qt6-webengine")
     fixes = security_version(engine)
     # The day conda-forge built it. Seconds or milliseconds, depending on who wrote the list.
@@ -176,6 +255,8 @@ def renew():
 if __name__ == "__main__":
     if sys.argv[1:] == ["--check"]:
         check()
+    elif sys.argv[1:] == ["--authorities"]:
+        renew_authorities()
     elif sys.argv[1:]:
         sys.exit(__doc__)
     else:

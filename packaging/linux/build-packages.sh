@@ -22,7 +22,7 @@ fi
 jobs=${JOBS:-$(nproc)}
 "$env/bin/cmake" -G Ninja -S "$native" -B "$out/build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$env" \
     -DCMAKE_MAKE_PROGRAM="$env/bin/ninja" -DCMAKE_CXX_COMPILER="$env/bin/x86_64-conda-linux-gnu-g++" -DBUILD_TESTING=OFF
-"$env/bin/ninja" -C "$out/build" -j"$jobs" comms-hub
+"$env/bin/ninja" -C "$out/build" -j"$jobs" comms-hub install-update
 fixes=$(engine_fixes "$out/build/comms-hub")
 if [ "$fixes" != "$(minimum_fixes)" ]; then
     echo "The engine has the security fixes up to Chromium $fixes, and ../engine-minimum.txt says $(minimum_fixes)." >&2
@@ -52,17 +52,29 @@ cp "$here/com.garyyang.commshub.native.desktop" "$here/install-launcher.sh" "$he
     "$here/apparmor-profile.sh" "$archive/$name-$version/"
 cp "$native/resources/icon.svg" "$archive/$name-$version/com.garyyang.commshub.native.svg"
 cp "$here/archive-readme.txt" "$archive/$name-$version/README.txt"
-tar -C "$archive" --owner=0 --group=0 -czf "$out/$name-$version-linux-x86_64.tar.gz" "$name-$version"
+echo archive > "$archive/$name-$version/bin/package.txt" # How a copy renews itself, it reads there: src/update/Copy.h.
+if [ -n "$(find "$archive/$name-$version" -type l)" ]; then echo "files.txt cannot name a link." >&2; exit 1; fi
+(cd "$archive/$name-$version" && find . -type f -printf '%P\0' | sort -z | xargs -0 sha256sum) | sed 's/^\([0-9a-f]*\)  /\1 /' > "$archive/files.txt"
+mv "$archive/files.txt" "$archive/$name-$version/"
+# In the archive the folder has no version in its name, because the program replaces it with the next one. The list comes first:
+# whatever ends the unpacking, by it the rest can be cleared away.
+mv "$archive/$name-$version" "$archive/$name"
+tar -C "$archive" --owner=0 --group=0 -czf "$out/$name-$version-linux-x86_64.tar.gz" "$name/files.txt" --exclude="$name/files.txt" "$name"
+
+# The question that polkit asks before it lets install-update run as root.
+install -D -m 644 "$native/src/update/root/com.garyyang.commshub.native.policy" "$root/usr/share/polkit-1/actions/com.garyyang.commshub.native.policy"
 
 # From here on root owns the files. Other programs of the user are kept out of the pages only if the user can't read this one.
 chmod 711 "$root/opt/comms-hub/libexec/$name/QtWebEngineProcess"
 
 # Debian and Ubuntu. Libraries that must match the user's desktop are dependencies (see bundle.py). The bundled engine
 # plays sound through ALSA only, which these packages connect to PipeWire or PulseAudio.
+echo deb > "$root/opt/comms-hub/bin/package.txt"
 make_deb "$name" "$other" "$root" "$out/${name}_${version}_amd64.deb" "$version" \
     "libc6 (>= $glibc), libasound2t64 | libasound2, libcups2t64 | libcups2, libdbus-1-3, libegl1, libfontconfig1, libfreetype6, libgbm1, libgl1, libglib2.0-0t64 | libglib2.0-0, libglx0, libice6, libopengl0, libsm6, libudev1, libwayland-client0, libwayland-cursor0, libwayland-egl1, libx11-6, libxcb-cursor0, libxcb-dri3-0, libxcb-glx0, libxcb-icccm4, libxcb-image0, libxcb-keysyms1, libxcb-randr0, libxcb-render-util0, libxcb-render0, libxcb-shape0, libxcb-shm0, libxcb-sync1, libxcb-xfixes0, libxcb-xkb1, libxcb1, libxcomposite1, libxdamage1, libxext6, libxfixes3, libxkbcommon-x11-0, libxkbcommon0, libxkbfile1, libxrandr2, libxtst6" \
     "pipewire-alsa | pulseaudio, libasound2-plugins"
 
+echo rpm > "$root/opt/comms-hub/bin/package.txt"
 # Fedora and openSUSE. rpmbuild derives the library dependencies; the bundled ones are filtered out both ways.
 bundled=$( (cd "$root/opt/comms-hub/lib" && ls) | sed 's/[.+]/\\\\&/g' | paste -sd'|')
 cat > "$out/$name.spec" <<EOF
@@ -87,6 +99,7 @@ cp -a "$root/." "%{buildroot}/"
 /usr/bin/comms-hub
 /usr/share/applications/com.garyyang.commshub.native.desktop
 /usr/share/icons/hicolor/scalable/apps/com.garyyang.commshub.native.svg
+/usr/share/polkit-1/actions/com.garyyang.commshub.native.policy
 EOF
 rpmbuild -bb --quiet --define "_topdir $(mktemp -d "$out/rpm.XXXXXX")" --define "_rpmdir $out" --define "_binary_payload w19.zstdio" \
     --define "_rpmfilename $name-$version-1.x86_64.rpm" "$out/$name.spec"

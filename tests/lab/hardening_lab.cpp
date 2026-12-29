@@ -51,10 +51,13 @@ std::optional<std::string> missingIn(const std::wstring& path)
 void whatTheFilesSay()
 {
     const std::wstring folder = ownFolder();
-    const auto program = missingIn(folder + L"\\comms-hub.exe");
-    control("comms-hub.exe lies beside this program and can be read", program.has_value());
-    if (!program) { return; }
-    decides("comms-hub.exe announces every protection", program->empty(), program->empty() ? "nothing is missing" : "missing: " + *program);
+    for (const std::string name : { "comms-hub.exe", "comms-hub.dll" }) // The starter and the program itself.
+    {
+        const auto program = missingIn(folder + L"\\" + std::wstring(name.begin(), name.end()));
+        control(name + " lies beside this program and can be read", program.has_value());
+        if (!program) { return; }
+        decides(name + " announces every protection", program->empty(), program->empty() ? "nothing is missing" : "missing: " + *program);
+    }
     std::map<std::string, std::string> libraries;
     for (const std::wstring& name : filesIn(folder))
     {

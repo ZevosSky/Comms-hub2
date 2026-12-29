@@ -80,13 +80,13 @@ Grotesk](https://github.com/marcologous/hanken-grotesk) under the SIL Open Font 
 
 A version tag makes GitHub build and test everything and prepare a release (`.github/workflows/release.yml`): an installer
 and a `.zip` for Windows, and for Linux a `.deb`, an `.rpm` and a `.tar.gz` with a web engine of their own. To check a file you
-have downloaded, in the folder with it and `SHA256SUMS`; the second line needs the [GitHub CLI](https://cli.github.com) and
-proves that this workflow has built the file, and from which commit. On Windows `Get-FileHash <file>` in PowerShell takes the
+have downloaded, in the folder with it, `SHA256SUMS` and `proof.json`; the second line needs the [GitHub CLI](https://cli.github.com)
+and proves that this workflow has built the file, and from which commit. On Windows `Get-FileHash <file>` in PowerShell takes the
 place of the first.
 
 ```bash
 sha256sum --check --ignore-missing SHA256SUMS
-gh attestation verify <file> --repo ZevosSky/Comms-hub2 --signer-workflow ZevosSky/Comms-hub2/.github/workflows/release.yml
+gh attestation verify <file> --bundle proof.json --repo ZevosSky/Comms-hub2 --signer-workflow ZevosSky/Comms-hub2/.github/workflows/release.yml
 ```
 
 On Linux there are two kinds. Use the one with its own engine. Neither has everything:
@@ -109,6 +109,36 @@ The two cannot be installed side by side, and no upgrade leads from one to the o
 Settings and sign-ins stay. The first `.deb` for Ubuntu 26.04, of version 2.0.0, still had the name of the other one: remove
 it before you install the new one.
 
+## Updates
+
+Comms Hub looks for a new version after the start and at most once a day while you use it. What it does then depends on how you
+installed it:
+
+| | A new version |
+| --- | --- |
+| Windows, with the installer | comes by itself |
+| Linux, `.tar.gz` | comes by itself, where its folder and the one above belong to you alone and hold nothing of yours |
+| Linux, `.deb` and `.rpm` of the releases | on a click on "Install". The system asks for your password |
+| Windows `.zip`, a package of a distribution, your own build | is only announced. "Open release page" is the way |
+
+- **By itself** means: it is fetched in the background, checked and laid beside the old one, and one line says that it is ready.
+  "Restart now" takes you there. Without that click it comes at your next start; nothing ends in the middle of your work. "Install
+  updates by themselves" at the end of the settings turns it off: then it is as with a package.
+- **A day's wait.** A new version that is less than a day old is announced, and comes by itself only after that. A bad release can
+  be taken back until then. "Install" does not wait.
+- **When it does not start.** The old version stays until the new one has run for half a minute. If that does not happen in two
+  starts, the old one comes back, says so, and leaves that version alone. After half a minute there is no way back but the
+  installer or the archive of the older version. An older web engine throws away cookies that a newer one has stored in a new
+  way, so for that time the `.tar.gz` keeps a copy of them. It does not do that for what sites store in other ways.
+- **What it cannot do.** With a `.deb` or an `.rpm` there is no old version beside the new one. The `.tar.gz` cannot renew what lies
+  outside of its folder, the menu entry and the AppArmor profile. Losing the power in the middle of an update has not been
+  tried; ending the program at any moment is a test, see `tests/update/archive.py` and `tests/windows/update.ps1`.
+
+There is no release yet, and `RepositoryId` in `src/update/Source.cpp` is still empty ("-"). Until the owner has filled that in,
+every copy only announces a new version, however it was installed.
+
+"What counts as a genuine release", under "Security", says what is checked before anything is unpacked or started.
+
 ## Build on Windows
 
 So far the Windows version has run on a build machine with Windows Server 2025 and one screen, not yet on anybody's PC.
@@ -130,12 +160,13 @@ In a "x64 Native Tools Command Prompt", from this folder:
 ```bat
 cmake -S . -B build -DCMAKE_PREFIX_PATH=C:\Qt\6.8.3\msvc2022_64 -DCOMMSHUB_WEBVIEW2_SDK=C:\path\to\microsoft.web.webview2
 cmake --build build --config Release --target comms-hub
-C:\Qt\6.8.3\msvc2022_64\bin\windeployqt --release build\Release\comms-hub.exe
+C:\Qt\6.8.3\msvc2022_64\bin\windeployqt --release build\Release\comms-hub.dll
 build\Release\comms-hub.exe --self-test | more
 ```
 
-The build puts `WebView2Loader.dll` next to the program, and `windeployqt` adds the Qt libraries. `packaging/windows` holds
-the installer script; its first lines say how to run it.
+The program is `comms-hub.dll`, and `comms-hub.exe` only starts it, so that an update never changes the file that shortcuts and
+the taskbar point to. The build puts `WebView2Loader.dll` next to them, and `windeployqt` adds the Qt libraries.
+`packaging/windows` holds the installer script; its first lines say how to run it.
 
 ## Build on Linux
 
@@ -388,7 +419,15 @@ The pages are treated as untrusted, even the ones you signed in to.
   saves without a new click. The notification names the site that sent the file.
 - **Notifications** carry the app's name, are cleaned of markup, and are folded together when there are too many.
 - **Updates.** The app asks GitHub for the latest version number, after the start and at most once a day while you use it,
-  and offers the release page. It never downloads or installs anything.
+  and fetches a new one only from there, see "Updates". Before a file is unpacked or started it has to be the one that the proof
+  names, and from then until it runs nobody can exchange it without being the same user. A version that is not newer is refused.
+- **Other programs of the same user** can change the program itself on Windows and with the `.tar.gz`, where no administrator is
+  asked: during an update, before it and after it. The `.deb` and the `.rpm` belong to the system, and there they cannot.
+- **What counts as a genuine release.** The code in `src/update` believes neither https nor the release page nor `SHA256SUMS`: who
+  can exchange a file there can exchange those as well. It asks for `proof.json`, in which GitHub has signed the name and the hash
+  of each file, with a certificate that says who was asking: `release.yml` of this very repository, started from the tag of just
+  this version, on a machine of GitHub, and after the owner's approval. Who may sign such a certificate is part of the program, and
+  no setting or variable can change it. Without a proof that is right in all of this, a file is not genuine.
 - **The web engine.** On Windows Edge renews it. On Linux it is as new as the package it comes in, and the panel says so when it
   misses security fixes. For that the app only compares it with the engine this version was made with, and with the date.
 - **One copy.** A second start only tells the first one to show itself, on Wayland together with the token that lets a
@@ -490,11 +529,43 @@ python3 packaging/renew.py
 It writes the newest Qt WebEngine and all below it to `packaging/linux/conda.lock`, the newest Qt for Windows, WebView2 SDK, NSIS
 and micromamba to `packaging/downloads.txt`, each with the hash of every file, and to `packaging/engine-minimum.txt` which engine
 counts as old from now on. It needs Linux and the program `zstd`. Qt for Windows stays below 6.13, which is said to run on
-Windows 11 only. Look at what has changed, build and test it, and commit the three files together.
+Windows 11 only. Look at what has changed, build and test it, and commit the files together.
 
-`.github/workflows/newer-engine.yml` looks every Monday whether this is due and keeps one issue about it. For a release, raise
-the version in `CMakeLists.txt` and `packaging/windows/comms-hub.rc` and push the tag `v<version>`; then look at the draft and
-publish it.
+`.github/workflows/newer-engine.yml` looks every Monday whether this is due and keeps one issue about it.
+
+`renew.py` also renews `src/update/authorities.inc`: who may sign the certificate of a release. That is Sigstore, which GitHub uses, and
+its present authority ends on 5 October 2031. A new one is taken up only when Sigstore's packages for Python and for JavaScript
+both name it. `renew.py --authorities` does this part alone. A release that knows the new one has to be out before GitHub signs with
+it, or else older programs can only point to the release page.
+
+## Make a release
+
+Once, in the settings of the repository on GitHub:
+
+- **Environments**, a new one with the name `release`: yourself as required reviewer, "Prevent self-review" off, and under
+  "Deployment branches and tags" only tags `v*`. Its name is a part of every proof, so nothing that you have not approved can ever
+  pass for a release. Without a reviewer `release.yml` stops at once.
+- **Rules**, one for the tags `v*`: only you create them, and nobody moves or deletes them. And switch on immutable releases.
+- Whoever has your account, or a token that may do everything in your name, can approve as you do. `gh auth login` stores such a
+  token on your PC, and a classic one with the scope `repo` is one, too. So protect the account with a passkey and keep no token
+  that you do not need.
+
+Two things in the files are still "-", and `release.yml` stops as long as one of them is:
+
+- `RepositoryId` in `src/update/Source.cpp`, the number that `gh api repos/ZevosSky/Comms-hub2 --jq .id` prints.
+- The hashes of Qt for Windows in `packaging/downloads.txt`. The step that fetches Qt in a run of `build.yml` prints the lines that
+  belong there, and `packaging/renew.py` writes them itself.
+
+Then for each release:
+
+1. Raise the version in `CMakeLists.txt` and `packaging/windows/comms-hub.rc`, commit, and push the tag `v<version>`.
+2. GitHub builds and tests everything and then waits for you: approve it in the run of the workflow.
+3. It signs, and then asks the code of the new program on Linux and Windows whether it would take these files. If not, there is no
+   release.
+4. Look at the draft and publish it.
+
+Do not rename the repository, its owner, `release.yml` or the environment, and keep the repository public: programs that are
+installed already ask for just these.
 
 ## Source
 
@@ -507,6 +578,8 @@ publish it.
 | `src/engine` | The interface to a browser engine, and its versions for WebView2 and Qt WebEngine |
 | `src/ui` | What is shown (the models), how it looks (`Theme`, `themes`), and the widgets by place |
 | `src/app` | The program: connects the three, and the desktop (tray, notifications, login item, updates) |
+| `src/update` | Which version starts and which one was the one before; whether a file of a release is genuine; in `root`, the program that installs one as root; in `tools`, the check for `release.yml` |
+| `src/starter` | `comms-hub.exe` for Windows: starts the newest version that works |
 | `tests` | Qt Test programs; `wayland` holds a small desktop for the dock, `windows` a test on a real one, `lab` questions to the real Edge and to Windows |
 
 To run the tests with memory checking (GCC or Clang):
@@ -515,6 +588,12 @@ To run the tests with memory checking (GCC or Clang):
 cmake -G Ninja -S . -B build-test -DCMAKE_BUILD_TYPE=Debug -DCOMMSHUB_SANITIZE=ON
 ninja -C build-test && ctest --test-dir build-test --output-on-failure
 ```
+
+`tests/update/make_proof.py` makes proofs with a key of their own, for the tests. Only a build with `-DCOMMSHUB_UPDATE_TEST=<folder>`
+trusts such a key, see `src/update/Module.cmake`: never give one to anybody. With it, `tests/update/archive.py` lets the `.tar.gz` update
+itself from a server on this PC, again and again, also from false and broken files. For the installer `tests/windows/update.ps1` does
+that, on GitHub's Windows: `.github/workflows/windows-lab.yml` with "update". `COMMSHUB_NOISE=100000 build-test/tst_update_proof noise`
+changes the good proof so many times by chance and looks for one that still counts.
 
 The engine tests need a display and a user other than root and, on Ubuntu 23.10 and later, an AppArmor profile for
 `build-test/tst_engine_views`, `build-test/tst_engine_devtools` and `build-test/tst_app_mail`, made as in "Build on Linux".

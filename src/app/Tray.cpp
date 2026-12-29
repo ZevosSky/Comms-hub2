@@ -132,6 +132,10 @@ void Tray::rebuildMenu()
     dock->setEnabled(m_dockItem != DockItem::Unavailable);
     connect(dock, &QAction::triggered, this, &Tray::dockRequested);
     menu->addSeparator();
+    if (!m_readyVersion.isEmpty())
+    {
+        connect(menu->addAction(u"Restart for %1"_s.arg(m_readyVersion)), &QAction::triggered, this, &Tray::restartRequested);
+    }
     connect(menu->addAction(u"Quit Comms Hub"_s), &QAction::triggered, this, &Tray::quitRequested);
     // The icon only borrows its menu, so it gets the new one before the old one goes.
     m_icon->setContextMenu(menu.get());
@@ -143,6 +147,13 @@ void Tray::setDockItem(DockItem item)
 {
     if (item == m_dockItem) { return; }
     m_dockItem = item;
+    if (m_icon) { rebuildMenu(); }
+}
+
+void Tray::setReadyVersion(const QString& version)
+{
+    if (version == m_readyVersion) { return; }
+    m_readyVersion = version;
     if (m_icon) { rebuildMenu(); }
 }
 

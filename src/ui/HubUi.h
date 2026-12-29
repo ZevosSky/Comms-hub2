@@ -29,9 +29,25 @@ struct ServiceRow
 
 struct UpdateInfo
 {
-    enum class Status { NotChecked, Checking, UpToDate, Available, Failed } status = Status::NotChecked;
+    enum class Status
+    {
+        NotChecked,
+        Checking,
+        UpToDate,
+        Available,
+        Failed,                    ///< The check.
+        Fetching,
+        Ready,                     ///< Installs when the program starts again.
+        Installing,
+        InstallFailed,
+        Altered                    ///< The files of this release are not what was built for it.
+    };
+    Status status = Status::NotChecked;
     QString latestVersion;
-    QString message;
+    QString message;               ///< What went wrong, in one sentence.
+    bool canInstall = false;       ///< This copy could install it. Otherwise there is only the release page.
+    bool isByItself = false;       ///< This copy can install new versions without a click, see Settings::installUpdates.
+    bool isInstalled = false;      ///< With a password, as a package. The one that is ready only needs the restart.
 };
 
 struct HubSnapshot
@@ -102,6 +118,8 @@ public:
     virtual void enterFullMode() = 0;
     virtual void checkForUpdates() = 0;
     virtual void openUpdatePage() = 0;
+    virtual void installUpdate() = 0;
+    virtual void restartForUpdate() = 0;                       ///< Asks first if something would be lost.
     virtual void quit() = 0;
 };
 

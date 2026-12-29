@@ -36,6 +36,8 @@ public:
 
     bool isActive() const;
     void setDockItem(DockItem item);
+    /** Before start(): the apps wait for the passphrase. "Open" then is "Unlock", and there is nothing else to do but quit. */
+    void setLocked() { m_isLocked = true; }
     void setUnread(int count);
     bool showMessage(const QString& title, const QString& body); ///< False when there is no icon to show it from.
 
@@ -61,6 +63,7 @@ private:
     QTimer m_wait;
     DockItem m_dockItem = DockItem::Unavailable;
     int m_unread = 0;
+    bool m_isLocked = false;
     bool m_answered = false;
 };
 

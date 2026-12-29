@@ -71,6 +71,8 @@ inline hub::HubSnapshot sample()
     snapshot.dockSupported = true;
     snapshot.canSlowPages = true;
     snapshot.version = QStringLiteral("2.0.0");
+    snapshot.protection.state = hub::DiskProtection::State::Encrypted;
+    snapshot.protection.key = hub::DiskProtection::Key::Keyring;
     snapshot.engine = QStringLiteral("Qt WebEngine 6.140 (Chromium 140)");
     return snapshot;
 }
@@ -110,6 +112,8 @@ inline hub::HubSnapshot mockup()
     snapshot.dockSupported = true;
     snapshot.canSlowPages = true;
     snapshot.version = QStringLiteral("1.3.12");
+    snapshot.protection.state = hub::DiskProtection::State::Encrypted;
+    snapshot.protection.key = hub::DiskProtection::Key::Keyring;
     snapshot.engine = QStringLiteral("Chromium 140");
     return snapshot;
 }
@@ -199,6 +203,7 @@ public:
         snapshot.settings = settings;
         note(QStringLiteral("settings"));
     }
+    void askForPassphrase(hub::PassphraseStep step) override { note(QStringLiteral("passphrase %1").arg(int(step))); }
     void enterDockMode() override { note(QStringLiteral("dock")); }
     void enterFullMode() override { note(QStringLiteral("full")); }
     void checkForUpdates() override { note(QStringLiteral("checkUpdates")); }

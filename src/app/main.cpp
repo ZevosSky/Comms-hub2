@@ -7,17 +7,18 @@
 #include "app/ProfileVault.h"
 #include "app/SelfTest.h"
 #include "app/SingleInstance.h"
+#include "app/VaultQuestion.h"
 #include "boxes/Box.h"
 #include "core/ConfigStore.h"
 #include "engine/Engine.h"
 #include "platform/SureEnd.h"
 #include "platform/dock/DockStage.h"
 #include "ui/ThemeHost.h"
+#include "ui/Words.h"
 
 #include <QApplication>
 #include <QCommandLineParser>
 #include <QDir>
-#include <QEventLoop>
 #include <QFile>
 #include <QIcon>
 #include <QSessionManager>
@@ -209,7 +210,7 @@ void choosePlatform(QList<QByteArray>& arguments)
     QStringList readable;
     for (const QByteArray& argument : std::as_const(arguments)) { readable.append(QString::fromLocal8Bit(argument)); }
     const Wishes wishes = readCommandLine(readable);
-    if (wishes.selfTest || hub::savedWindowMode(pathsFor(wishes.folder).data) != hub::WindowMode::Dock) { return; }
+    if (wishes.selfTest || hub::savedSettings(pathsFor(wishes.folder).data).windowMode != hub::WindowMode::Dock) { return; }
     const QByteArray platform = hub::DockStage::platformForDock();
     if (platform.isEmpty()) { return; }
     arguments.insert(1, "-platform");
@@ -243,10 +244,10 @@ int startAgain(const QByteArray& program, QList<QByteArray> arguments, const Aga
 }
 #endif
 
-int failToStart(const QString& message, const QString& title = u"Comms Hub could not start"_s)
+int failToStart(const QString& message)
 {
     std::fprintf(stderr, "Comms Hub: %s\n", qUtf8Printable(message));
-    hub::Box box(u"Comms Hub"_s, title, message, { u"Close"_s }, nullptr);
+    hub::Box box(u"Comms Hub"_s, u"Comms Hub could not start"_s, message, { u"Close"_s }, nullptr);
     box.setWarning();
     box.exec();
     return 1;
@@ -257,6 +258,12 @@ int runHub(QApplication& app, const Wishes& wishes, hub::VaultMount* mount, Agai
     const bool standard = wishes.folder.isEmpty();
     const hub::AppPaths paths = pathsFor(wishes.folder);
     if (const QString problem = paths.prepare(); !problem.isEmpty()) { return failToStart(problem); }
+    hub::ThemeHost::instance().apply(hub::savedSettings(paths.data)); // What is asked before the program is there looks like the program.
+
+    // From here on, for it may have to wait for the user. The login item starts the app when the user wants that; the session manager
+    // must not add a second start.
+    QObject::connect(&app, &QGuiApplication::commitDataRequest, &app,
+                     [](QSessionManager& session) { session.setRestartHint(QSessionManager::RestartNever); });
 
     // Before the engine touches the profiles: two browsers on one profile damage it.
     hub::SingleInstance instance(paths.data);
@@ -274,12 +281,13 @@ int runHub(QApplication& app, const Wishes& wishes, hub::VaultMount* mount, Agai
     bool isWanted = false;
     hub::ProfileVault vault(paths.profiles(), hub::VaultPlaces::standard(paths.data), mount);
     QObject::connect(&instance, &hub::SingleInstance::showRequested, &vault, [&isWanted] { isWanted = true; });
-    QEventLoop opening;
-    QObject::connect(&vault, &hub::ProfileVault::opened, &opening, &QEventLoop::quit);
-    vault.open();
-    opening.exec();
-    if (vault.state().stage == hub::VaultState::Stage::Opening) { return 0; } // The user logs out.
-    if (const QString problem = vault.problem(); !problem.isEmpty()) { return failToStart(problem); }
+    {
+        hub::VaultQuestion question(vault, wishes.hidden);
+        if (wishes.stoppedAt != 0) { question.setReason(hub::words::folderHadStopped()); }
+        QObject::connect(&instance, &hub::SingleInstance::showRequested, &question, &hub::VaultQuestion::call);
+        if (!question.open()) { return 0; }
+        isWanted = isWanted || question.isCalled();
+    }
 
     QString error;
     const auto rootOf = [&vault](const QString& folder) { return vault.rootOf(folder); };
@@ -290,6 +298,7 @@ int runHub(QApplication& app, const Wishes& wishes, hub::VaultMount* mount, Agai
     options.dataFolder = paths.data;
     options.electronFolder = paths.electron;
     options.vault = &vault;
+    options.vaultHadStopped = wishes.stoppedAt != 0;
     options.startHidden = wishes.hidden && !isWanted;
     options.standardProfile = standard;
     if (wishes.namesPlatform) { options.dockPlatform = [] { return QByteArray(); }; } // Started again, it would name the same one.
@@ -306,12 +315,7 @@ int runHub(QApplication& app, const Wishes& wishes, hub::VaultMount* mount, Agai
         QCoreApplication::exit(0);
     });
     QObject::connect(&hub, &hub::HubApp::restartRequested, &app, [&again]() { again.isWanted = true; QCoreApplication::exit(0); });
-    QObject::connect(&app, &QGuiApplication::commitDataRequest, &hub, [&hub](QSessionManager& session)
-    {
-        hub.saveNow();
-        // The login item starts the app when the user wants that; the session manager must not add a second start.
-        session.setRestartHint(QSessionManager::RestartNever);
-    });
+    QObject::connect(&app, &QGuiApplication::commitDataRequest, &hub, [&hub] { hub.saveNow(); });
 #ifdef Q_OS_LINUX
     QObject::connect(&vault, &hub::ProfileVault::stopped, &app, [&]()
     {
@@ -373,8 +377,14 @@ int run(int& argc, char** argv, bool platformIsNamed, hub::VaultMount* mount, Ag
 #ifndef Q_OS_WIN
     for (const int number : { SIGINT, SIGTERM, SIGHUP }) { std::signal(number, SIG_DFL); } // Nobody hears of them any more.
 #endif
-    return failToStart(u"The protected folder with your apps' data has stopped twice. Your pages were closed so that nothing is lost."_s,
-                       u"Comms Hub has ended"_s);
+    hub::Box box(u"Comms Hub"_s, u"Comms Hub had to end"_s,
+                 u"The encrypted folder with your apps' data has stopped twice. Your pages were closed so that nothing is lost."_s,
+                 { u"Quit"_s, u"Try again"_s }, nullptr);
+    box.setWarning();
+    box.setDefault(1);
+    std::fprintf(stderr, "Comms Hub: %s\n", qUtf8Printable(box.detail()));
+    again = { .isWanted = box.exec() == 1 };
+    return 1;
 }
 
 } // namespace

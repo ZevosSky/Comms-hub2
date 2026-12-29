@@ -257,6 +257,7 @@ void HubApp::start()
     m_config->removeUnusedIcons();
 
     if (!m_config->loadProblem().isEmpty()) { showStatus(m_config->loadProblem(), Tone::Error); }
+    else if (m_options.vaultHadStopped) { showStatus(words::folderHadStopped(), Tone::Error); }
     else if (m_config->importedFromElectron()) { welcomeFromElectron(); }
 }
 
@@ -272,7 +273,10 @@ void HubApp::startPages()
         QStringList ids = appsIn({ folder });
         ids.removeIf([this](const QString& id) { return m_clearing.contains(profileOf(id)); }); // Until the engine is done as well.
         m_manager->unlock(ids);
+        scheduleRender();
     });
+    connect(vault, &ProfileVault::changed, this, &HubApp::scheduleRender);
+    connect(vault, &ProfileVault::keyChanged, this, &HubApp::onKeyChanged);
     QStringList first { profileFolderOf(m_config->config().settings.activeServiceId) };
     for (const Service& service : m_config->config().services) { if (service.enabled && service.keepAlive) { first.append(profileFolderOf(service.id)); } }
     vault->takeOver(first);
@@ -618,7 +622,8 @@ void HubApp::presentPage()
         if (content.busy)
         {
             content.title = (state.woken || state.status == ServiceStatus::Sleeping ? u"Waking "_s : u"Opening "_s) + name;
-            content.body = content.address;
+            const bool isWaiting = m_options.vault && m_options.vault->state().waiting.contains(profileFolderOf(active));
+            content.body = isWaiting ? words::encrypting(name) : content.address;
         }
         else
         {
@@ -809,6 +814,7 @@ HubSnapshot HubApp::snapshot() const
     shot.dockNote = m_dockWay.note;
     shot.autostartSupported = m_options.standardProfile;
     shot.canSlowPages = m_engine->canSlowPages();
+    shot.protection = protection();
     shot.version = QStringLiteral(COMMSHUB_VERSION);
     shot.engine = m_engine->description();
     return shot;

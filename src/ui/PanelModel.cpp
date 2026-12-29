@@ -40,11 +40,46 @@ QString badgeText(const ServiceRow& row)
     return row.badge > 0 ? badges::format(row.badge) : QString();
 }
 
+QString namesOf(const QStringList& apps)
+{
+    QStringList names;
+    for (const QString& app : apps) { names.append(format::singleLine(app, 80)); }
+    return names.join(u", "_s);
+}
+
 /** The value of the option that is on now, or of the first one. */
 int indexOf(const QVector<Option>& options, const QVariant& value)
 {
     const auto at = std::ranges::find(options, value, &Option::value);
     return at == options.end() ? 0 : int(at - options.begin());
+}
+
+/** Whatever the state is, it is said. */
+Group protectionGroup(const DiskProtection& now)
+{
+    Group group { .id = u"settings.protection"_s, .title = u"Sign-ins on this disk"_s, .note = words::protection(now) };
+    if (now.isOn())
+    {
+        const bool byPassphrase = now.key == DiskProtection::Key::Passphrase;
+        Item opened { .id = u"settings.openedWith"_s, .kind = Kind::Choice, .text = u"Opened with"_s, .action = { Verb::OpenedWith } };
+        opened.enabled = !now.isChanging;
+        opened.options = { { u"This computer"_s, false }, { u"Passphrase"_s, true } };
+        opened.chosen = byPassphrase ? 1 : 0;
+        group.items.append(opened);
+        if (byPassphrase)
+        {
+            group.items.append({ .id = u"settings.passphrase"_s, .kind = Kind::Fact, .text = u"Passphrase"_s,
+                .command = { .text = u"Change…"_s, .action = { Verb::ChangePassphrase }, .enabled = !now.isChanging, .accessibleName = u"Change passphrase"_s } });
+        }
+    }
+    else { group.items.append(factItem(u"settings.notEncrypted"_s, u"Not encrypted"_s, {})); }
+    const auto list = [&](const QString& id, const QString& text, const QStringList& apps)
+    {
+        if (!apps.isEmpty()) { group.items.append({ .id = id, .kind = Kind::Fact, .text = text, .detail = namesOf(apps) }); }
+    };
+    list(u"settings.encrypting"_s, u"Being encrypted"_s, now.waiting);
+    list(u"settings.leftOver"_s, u"Not encrypted yet"_s, now.left);
+    return group;
 }
 
 } // namespace
@@ -323,6 +358,7 @@ Section Model::settingsSection(const HubSnapshot& snapshot) const
     theme.chosen = indexOf(theme.options, settings.theme);
     if (m_themes.size() > 1) { appearance.items.append(theme); }
     section.groups.append(appearance);
+    if (snapshot.protection.state != DiskProtection::State::Unknown) { section.groups.append(protectionGroup(snapshot.protection)); }
 
     Group window { .id = u"settings.window"_s, .title = u"Window and dock"_s };
     window.items.append(switchItem(u"settings.titleBar"_s, u"Use the system's title bar"_s, settings.systemTitleBar, Verb::SystemTitleBar));
@@ -427,6 +463,10 @@ bool perform(const Action& action, const HubSnapshot& snapshot, HubActions& acti
     case Verb::Theme: change([&](Settings& settings) { settings.theme = action.value.toString(); }); break;
     case Verb::SystemTitleBar: change([&](Settings& settings) { settings.systemTitleBar = on; }); break;
     case Verb::DockHeight: change([&](Settings& settings) { settings.dockHeight = stepDockHeight(settings.dockHeight, action.value.toInt()); }); break;
+    case Verb::OpenedWith:
+        if (on != (snapshot.protection.key == DiskProtection::Key::Passphrase)) { actions.askForPassphrase(on ? PassphraseStep::Set : PassphraseStep::Remove); }
+        break;
+    case Verb::ChangePassphrase: actions.askForPassphrase(PassphraseStep::Change); break;
     case Verb::KeepRunning: change([&](Settings& settings) { settings.closeToTray = on; }); break;
     case Verb::AtLogin: change([&](Settings& settings) { settings.launchAtLogin = on; }); break;
     case Verb::InTray: change([&](Settings& settings) { settings.startMinimized = on; }); break;

@@ -124,13 +124,17 @@ void Tray::rebuildMenu()
 {
     auto menu = std::make_unique<QMenu>();
     // Where the dock stands in for the window, this has the name it has there.
-    connect(menu->addAction(m_dockItem == DockItem::Show ? u"Open full window"_s : u"Open Comms Hub"_s), &QAction::triggered, this, &Tray::openRequested);
+    const QString openLabel = m_isLocked ? u"Unlock Comms Hub…"_s : m_dockItem == DockItem::Show ? u"Open full window"_s : u"Open Comms Hub"_s;
+    connect(menu->addAction(openLabel), &QAction::triggered, this, &Tray::openRequested);
     const QString dockLabel = m_dockItem == DockItem::Unavailable ? u"Dock mode is not available here"_s
         : m_dockItem == DockItem::Enter                           ? u"Enter dock mode"_s
                                                                   : u"Show dock"_s;
-    QAction* dock = menu->addAction(dockLabel);
-    dock->setEnabled(m_dockItem != DockItem::Unavailable);
-    connect(dock, &QAction::triggered, this, &Tray::dockRequested);
+    if (!m_isLocked)
+    {
+        QAction* dock = menu->addAction(dockLabel);
+        dock->setEnabled(m_dockItem != DockItem::Unavailable);
+        connect(dock, &QAction::triggered, this, &Tray::dockRequested);
+    }
     menu->addSeparator();
     connect(menu->addAction(u"Quit Comms Hub"_s), &QAction::triggered, this, &Tray::quitRequested);
     // The icon only borrows its menu, so it gets the new one before the old one goes.
@@ -157,7 +161,7 @@ void Tray::updateToolTip()
 {
     if (!m_icon) { return; }
     const QString shown = m_unread > 999 ? u"999+"_s : QString::number(m_unread);
-    m_icon->setToolTip(m_unread > 0 ? u"Comms Hub - %1 unread"_s.arg(shown) : u"Comms Hub"_s);
+    m_icon->setToolTip(m_isLocked ? u"Comms Hub is locked"_s : m_unread > 0 ? u"Comms Hub - %1 unread"_s.arg(shown) : u"Comms Hub"_s);
 }
 
 bool Tray::showMessage(const QString& title, const QString& body)

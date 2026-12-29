@@ -34,6 +34,47 @@ struct UpdateInfo
     QString message;
 };
 
+/** What becomes on the disk of the sign-ins and of everything else that the pages store. */
+struct DiskProtection
+{
+    enum class State
+    {
+        Unknown,                   ///< Nobody has looked. The settings say nothing about it.
+        Encrypted,
+        WhileAsleep,               ///< Windows: those of the apps that are awake are not.
+        // Not encrypted:
+        NotHere,                   ///< There is no way on this system.
+        NoMount,                   ///< Linux: see `obstacle`.
+        NoKeyPlace,                ///< The key could not be kept anywhere.
+    };
+    /** Who can open it. */
+    enum class Key
+    {
+        Account,                   ///< Windows knows it by the user's account.
+        Keyring,
+        OpenKeyring,               ///< One without a password.
+        FileForNow,                ///< In a keyring as well, and outside the home folder until the keyring has shown that it keeps it.
+        File,                      ///< In the home folder.
+        Passphrase,
+    };
+    enum class Obstacle { None, NoPackage, NoDevice, Refused, NoHelper, StillUsed, OldKernel, Other };
+
+    State state = State::Unknown;
+    Key key = Key::File;
+    bool isChanging = false;       ///< The key, right now.
+    Obstacle obstacle = Obstacle::None;
+    QString detail {};             ///< Of the obstacle, in the words of the system. Mostly empty.
+    QStringList waiting {};        ///< Names of apps whose data from before is still being encrypted.
+    QStringList left {};           ///< And of those where that did not work.
+    qint64 neededBytes = 0;        ///< Not 0: that was for want of so much room.
+    bool hasTraces = false;        ///< Until lately something was there that was not encrypted.
+    bool operator==(const DiskProtection&) const = default;
+
+    bool isOn() const { return state == State::Encrypted || state == State::WhileAsleep; }
+};
+
+enum class PassphraseStep { Set, Change, Remove, Unlock };
+
 struct HubSnapshot
 {
     QVector<ServiceRow> services;  ///< Every service in rail order, hidden built-ins included.
@@ -47,6 +88,7 @@ struct HubSnapshot
     QString dockNote;              ///< What the user should know about the dock on this desktop. Mostly empty.
     bool autostartSupported = true;
     bool canSlowPages = false;     ///< See Engine::canSlowPages().
+    DiskProtection protection;
     QString version;
     QString engine;
 
@@ -97,6 +139,7 @@ public:
     virtual void openDevTools() = 0;
 
     virtual void changeSettings(const Settings& settings) = 0;
+    virtual void askForPassphrase(PassphraseStep step) = 0;   ///< In a box, which can be cancelled.
     virtual void enterDockMode() = 0;
     virtual void enterFullMode() = 0;
     virtual void checkForUpdates() = 0;

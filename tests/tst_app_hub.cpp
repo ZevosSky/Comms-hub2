@@ -22,6 +22,7 @@
 #include "app/PopupGate.h"
 #include "app/Prompts.h"
 #include "app/SingleInstance.h"
+#include "app/Tray.h"
 #include "app/UpdateChecker.h"
 #include "app/WakeWatcher.h"
 #include "boxes/Box.h"
@@ -801,6 +802,7 @@ private slots:
     void aTrayThatGoesAwayBringsTheWindowBack();
     void aTrayThatReturnsTakesOnlyItsOwnWindowBack();
     void aLateTrayIsUsed();
+    void aLockedTrayOnlyUnlocks();
     void theTitleBarIsOnTheScreen_data();
     void theTitleBarIsOnTheScreen();
     void aPlaceOnAMissingScreenIsNotForgotten();
@@ -2164,6 +2166,44 @@ void TestAppHub::aLateTrayIsUsed()
     QCOMPARE(hub.quits, 0);
     tray.kill();
     QVERIFY(tray.waitForFinished(5000));
+#else
+    QSKIP("built without D-Bus");
+#endif
+}
+
+/** Until the passphrase is typed there is nothing to open, and no dock. */
+void TestAppHub::aLockedTrayOnlyUnlocks()
+{
+#ifdef COMMSHUB_DBUS
+    if (QGuiApplication::platformName() != "xcb"_L1 || !QDBusConnection::sessionBus().isConnected()) { QSKIP("needs X11 and the dbus-daemon program"); }
+    QProcess host;
+    startSelf(host, { u"--tray"_s });
+    QVERIFY(host.waitForReadyRead(10000));
+    Tray tray;
+    tray.setLocked();
+    QSignalSpy ready(&tray, &Tray::ready);
+    QSignalSpy open(&tray, &Tray::openRequested);
+    QSignalSpy quit(&tray, &Tray::quitRequested);
+    tray.start(5000);
+    QTRY_COMPARE(ready.size(), 1);
+    QVERIFY(ready.at(0).at(0).toBool());
+    QStringList names;
+    for (QWidget* window : QApplication::topLevelWidgets())
+    {
+        const auto* menu = qobject_cast<QMenu*>(window);
+        if (!menu) { continue; }
+        for (QAction* action : menu->actions())
+        {
+            if (action->isSeparator()) { continue; }
+            names.append(action->text());
+            action->trigger();
+        }
+    }
+    QCOMPARE(names, (QStringList { u"Unlock Comms Hub…"_s, u"Quit Comms Hub"_s }));
+    QCOMPARE(open.size(), 1);
+    QCOMPARE(quit.size(), 1);
+    host.kill();
+    QVERIFY(host.waitForFinished(5000));
 #else
     QSKIP("built without D-Bus");
 #endif
@@ -4762,14 +4802,14 @@ void TestAppHub::asksBeforeItRestartsForTheDock()
     QVERIFY(press(u"Cancel"_s));
     Fixture::settle();
     QCOMPARE(restarts, 0);
-    QCOMPARE(savedWindowMode(hub.folder.path()), WindowMode::Full);
+    QCOMPARE(savedSettings(hub.folder.path()).windowMode, WindowMode::Full);
     QVERIFY(hub.app->mainWindow()->isVisible());
 
     hub.app->enterDockMode();
     QTRY_COMPARE(openQuestions().size(), 1);
     QVERIFY(press(u"Restart"_s));
     QTRY_COMPARE(restarts, 1);
-    QCOMPARE(savedWindowMode(hub.folder.path()), WindowMode::Dock); // On the disk before the program ends.
+    QCOMPARE(savedSettings(hub.folder.path()).windowMode, WindowMode::Dock); // On the disk before the program ends.
     QCOMPARE(hub.quits, 0);
     Fixture::settle();
 }

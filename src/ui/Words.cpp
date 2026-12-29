@@ -8,6 +8,9 @@
 #include "core/Catalog.h"
 #include "ui/Format.h"
 
+#include <QLocale>
+#include <QStringList>
+
 namespace hub::words
 {
 
@@ -17,6 +20,26 @@ namespace
 QString about(const QString& before, const QString& name, const QString& after)
 {
     return before + format::singleLine(name, 80) + after;
+}
+
+/** Of the sign-ins. */
+QString whoOpens(DiskProtection::Key key)
+{
+    using Key = DiskProtection::Key;
+    switch (key)
+    {
+    case Key::Account: return QStringLiteral("Windows opens them for your account.");
+    case Key::Keyring: return QStringLiteral("The key is in the keyring of your desktop.");
+    case Key::OpenKeyring:
+        return QStringLiteral("The key is in your keyring, which has no password: a copy of your whole home folder can be opened. "
+                              "A passphrase prevents that.");
+    case Key::FileForNow:
+        return QStringLiteral("Until you have logged in again, the key is in a file outside your home folder. Then it is in your keyring alone.");
+    case Key::File:
+        return QStringLiteral("The key is in a file in your home folder, so a copy of the whole home folder can be opened. A passphrase prevents that.");
+    case Key::Passphrase: return QStringLiteral("Only your passphrase opens them.");
+    }
+    return {};
 }
 
 } // namespace
@@ -210,6 +233,106 @@ QString update(const UpdateInfo& info)
     case UpdateInfo::Status::NotChecked: break;
     }
     return QStringLiteral("not checked yet");
+}
+
+QString protection(const DiskProtection& now)
+{
+    using State = DiskProtection::State;
+    QStringList all;
+    switch (now.state)
+    {
+    case State::Unknown: return {};
+    case State::Encrypted: all = { QStringLiteral("Stored encrypted."), whoOpens(now.key) }; break;
+    case State::WhileAsleep:
+        all = { QStringLiteral("Stored encrypted once an app has slept for ten minutes, and after you quit. "
+                               "While an app is awake, programs you run can read its data."),
+                whoOpens(now.key) };
+        break;
+    case State::NotHere:
+#ifdef Q_OS_WIN
+        all = { QStringLiteral("Edge encrypts the cookies, but not what else the pages store.") };
+#else
+        all = { QStringLiteral("Comms Hub can't encrypt them on this system.") };
+#endif
+        break;
+    case State::NoMount: all = { obstacle(now.obstacle, now.detail), whatHelps(now.obstacle) }; break;
+    case State::NoKeyPlace: all = { QStringLiteral("Their key could not be saved. Perhaps the disk is full. The next start tries again.") }; break;
+    }
+    if (!now.left.isEmpty())
+    {
+        const QString needed = QLocale().formattedDataSize(now.neededBytes, 1, QLocale::DataSizeTraditionalFormat);
+        all.append(now.neededBytes > 0 ? QStringLiteral("To encrypt the rest, %1 have to be free on the disk.").arg(needed)
+                                       : QStringLiteral("The rest could not be encrypted."));
+        all.append(QStringLiteral("The next start tries again."));
+    }
+    if (now.hasTraces)
+    {
+        all.append(QStringLiteral("What was stored before may still be found in free parts of the disk. "
+                                  "It is of no use once you have signed out of your apps and in again."));
+    }
+    all.removeAll(QString());
+    return all.join(u' ');
+}
+
+QString obstacle(DiskProtection::Obstacle what, const QString& detail)
+{
+    using Obstacle = DiskProtection::Obstacle;
+    const QString end = detail.endsWith(u'.') ? QString() : QStringLiteral(".");
+    const QString said = detail.isEmpty() ? end : QStringLiteral(": ") + format::singleLine(detail) + end;
+    switch (what)
+    {
+    case Obstacle::None: return {};
+    case Obstacle::NoPackage: return QStringLiteral("The package fuse3 is missing.");
+    case Obstacle::NoDevice: return QStringLiteral("This system does not let Comms Hub use /dev/fuse.");
+    case Obstacle::Refused: return QStringLiteral("This system has refused to show the encrypted folder") + said;
+    case Obstacle::NoHelper: return QStringLiteral("The program comms-hub-vault is missing. It belongs to Comms Hub.");
+    case Obstacle::StillUsed: return QStringLiteral("Another Comms Hub has not let go of the encrypted folder yet.");
+    case Obstacle::OldKernel: return QStringLiteral("The kernel of this system is too old.");
+    case Obstacle::Other: return QStringLiteral("The program comms-hub-vault could not show the encrypted folder") + said;
+    }
+    return {};
+}
+
+QString whatHelps(DiskProtection::Obstacle what)
+{
+    using Obstacle = DiskProtection::Obstacle;
+    switch (what)
+    {
+    case Obstacle::NoPackage: return QStringLiteral("Install it and start Comms Hub again.");
+    case Obstacle::NoHelper: return QStringLiteral("Install Comms Hub again.");
+    case Obstacle::StillUsed:
+    case Obstacle::Other: return QStringLiteral("The next start tries again.");
+    case Obstacle::None:
+    case Obstacle::NoDevice:
+    case Obstacle::Refused:
+    case Obstacle::OldKernel: break;
+    }
+    return {};
+}
+
+QString encrypting(const QString& name) { return about(QStringLiteral("Encrypting what "), name, QStringLiteral(" has stored. This happens once.")); }
+
+QString keyChanged(PassphraseStep step)
+{
+    switch (step)
+    {
+    case PassphraseStep::Set: return QStringLiteral("Your passphrase is set. Comms Hub asks for it at every start.");
+    case PassphraseStep::Change: return QStringLiteral("Your passphrase is changed.");
+    case PassphraseStep::Remove: return QStringLiteral("Your apps open without a passphrase again.");
+    case PassphraseStep::Unlock: break;
+    }
+    return {};
+}
+
+QString keyNotChanged(PassphraseStep step, bool wrong)
+{
+    if (wrong) { return step == PassphraseStep::Change ? QStringLiteral("That is not the old passphrase.") : QStringLiteral("That is not the passphrase."); }
+    return QStringLiteral("That did not work. Everything is as it was.");
+}
+
+QString folderHadStopped()
+{
+    return QStringLiteral("The encrypted folder had stopped, so Comms Hub has started again. What you had typed and not sent may be gone.");
 }
 
 QString fellAsleep(const Service& service)

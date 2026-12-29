@@ -40,9 +40,9 @@ QJsonObject configToJson(const HubConfig& config);      ///< Built-ins store onl
 /** Reads an Electron comms-app-config.json (configVersion 1 or 2). Icons inside `iconsFrom` are copied into `iconsTo`. */
 HubConfig configFromElectron(const QJsonObject& json, const QString& iconsFrom, const QString& iconsTo);
 
-/** What the settings in this folder say, for the one question that comes before there is a program to ask it in. Changes and
- *  repairs nothing; anything that is wrong means the full window. */
-WindowMode savedWindowMode(const QString& folder);
+/** What the settings in this folder say, for what comes before the program itself: the choice of a platform, and the boxes at the
+ *  start. Changes and repairs nothing; where something is wrong it is as without settings. */
+Settings savedSettings(const QString& folder);
 
 class ConfigStore : public QObject
 {

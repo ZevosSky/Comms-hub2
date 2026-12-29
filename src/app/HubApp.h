@@ -35,6 +35,8 @@ namespace hub
 {
 
 class Box;
+class PassphraseBox;
+enum class VaultChange;
 class ConfigStore;
 class DesktopMotion;
 class DockStage;
@@ -63,6 +65,7 @@ struct HubOptions
     QString electronFolder;                  ///< Empty: import nothing.
     QString downloadFolder;                  ///< Empty: the user's Downloads folder.
     ProfileVault* vault = nullptr;           ///< Opened, and outlives this. Null: the profiles are where the engine has them, and that is all.
+    bool vaultHadStopped = false;            ///< That is why the program has started again by itself.
     bool startHidden = false;
     int trayWaitMs = 15000;                  ///< How long a hidden start waits for a desktop that is still starting to offer a tray.
     int trayGuardMs = 30000;                 ///< How often a window hidden in the tray checks that the tray still exists.
@@ -128,6 +131,7 @@ public:
     void find(const QString& text, bool forward) override;
     void openDevTools() override;
     void changeSettings(const Settings& settings) override;
+    void askForPassphrase(PassphraseStep step) override;
     void enterDockMode() override;
     void enterFullMode() override;
     void checkForUpdates() override;
@@ -261,6 +265,9 @@ private:
     void onTrayReady(bool available);
     void startPages();
     QStringList appsIn(const QStringList& folders) const;
+    QStringList namesIn(const QStringList& folders) const;
+    DiskProtection protection() const;
+    void onKeyChanged(VaultChange result);
     void eraseProfile(const QString& id, std::function<void(bool)> done);
     void followLoginItem();                  ///< The switch shows what the system will really do.
     void checkForUpdatesAgain();             ///< The user or the PC is back. Mostly nothing: see UpdateChecker::checkIfDue().
@@ -347,6 +354,8 @@ private:
     std::unique_ptr<ServiceManager> m_manager;
     std::unique_ptr<MainWindow> m_main;
     QPointer<WindowHome> m_mainHome;        ///< The main window's own.
+    QPointer<PassphraseBox> m_passphraseBox;
+    std::optional<PassphraseStep> m_keyStep; ///< What is being done with the key right now.
     std::unique_ptr<DockStage> m_stage;     ///< Both exist only in dock mode.
     std::unique_ptr<DockUi> m_dock;
 

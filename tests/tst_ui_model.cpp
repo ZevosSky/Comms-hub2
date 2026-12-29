@@ -222,7 +222,7 @@ private slots:
         QCOMPARE(sum, content.sections[1].megabytes);
         QCOMPARE(content.findGroup(QStringLiteral("apps.awake"))->aside, QStringLiteral("sleep after 10 min"));
         QCOMPARE(groupsOf(content.sections[2]).join(u' '),
-                 QStringLiteral("settings.background settings.pace settings.appearance settings.window settings.starting settings.downloads settings.version"));
+                 QStringLiteral("settings.background settings.pace settings.appearance settings.protection settings.window settings.starting settings.downloads settings.version"));
         QCOMPARE(idsOf(content.findGroup(QStringLiteral("settings.appearance"))).join(u' '), QStringLiteral("settings.colours settings.theme"));
         QCOMPARE(idsOf(content.findGroup(QStringLiteral("settings.window"))).join(u' '), QStringLiteral("settings.titleBar settings.dockHeight"));
         // The same things for one app and for all of them have the same heading. Which of the two is said, and the switch
@@ -456,6 +456,86 @@ private slots:
         QCOMPARE(newer.find(QStringLiteral("settings.version"))->command.action.verb, panel::Verb::OpenUpdate);
     }
 
+    /** Whatever becomes of the sign-ins on the disk, the settings say it, and never more than is true. */
+    void whatBecomesOfTheSignIns()
+    {
+        using State = DiskProtection::State;
+        using Key = DiskProtection::Key;
+        using Obstacle = DiskProtection::Obstacle;
+        HubSnapshot snapshot = preview::mockup();
+        const auto group = [&](const DiskProtection& now)
+        {
+            snapshot.protection = now;
+            const panel::Content content = contentOf(snapshot);
+            const panel::Group* found = content.findGroup(QStringLiteral("settings.protection"));
+            return found ? *found : panel::Group();
+        };
+        QVERIFY(group({}).id.isEmpty());                    // Nobody has looked.
+
+        QList<DiskProtection> all;
+        for (const State state : { State::Encrypted, State::WhileAsleep })
+        {
+            for (const Key key : { Key::Account, Key::Keyring, Key::OpenKeyring, Key::FileForNow, Key::File, Key::Passphrase }) { all.append({ .state = state, .key = key }); }
+        }
+        const qsizetype encrypted = all.size();
+        all.append({ .state = State::NotHere });
+        all.append({ .state = State::NoKeyPlace });
+        for (const Obstacle obstacle : { Obstacle::NoPackage, Obstacle::NoDevice, Obstacle::Refused, Obstacle::NoHelper, Obstacle::StillUsed, Obstacle::OldKernel, Obstacle::Other })
+        {
+            all.append({ .state = State::NoMount, .obstacle = obstacle });
+        }
+        QSet<QString> notes;
+        for (qsizetype i = 0; i < all.size(); ++i)
+        {
+            const panel::Group shown = group(all.at(i));
+            QCOMPARE(shown.title, QStringLiteral("Sign-ins on this disk"));
+            QVERIFY(!shown.note.isEmpty());
+            QVERIFY2(!notes.contains(shown.note), qPrintable(shown.note));
+            notes.insert(shown.note);
+            const bool isOn = i < encrypted;
+            const bool byPassphrase = isOn && all.at(i).key == Key::Passphrase;
+            QCOMPARE(idsOf(&shown).join(u' '), !isOn ? QStringLiteral("settings.notEncrypted") : byPassphrase ? QStringLiteral("settings.openedWith settings.passphrase")
+                                                                                                              : QStringLiteral("settings.openedWith"));
+            QCOMPARE(shown.note.contains(QStringLiteral("Stored encrypted")), isOn);
+            if (!isOn) { QCOMPARE(shown.items.first().text, QStringLiteral("Not encrypted")); }
+            else { QCOMPARE(shown.items.first().chosen, byPassphrase ? 1 : 0); }
+        }
+        // What can be copied and opened is said, and what helps.
+        for (const Key key : { Key::OpenKeyring, Key::File })
+        {
+            const QString note = group({ .state = State::Encrypted, .key = key }).note;
+            QVERIFY2(note.contains(QStringLiteral("home folder can be opened")) && note.contains(QStringLiteral("passphrase")), qPrintable(note));
+        }
+        const QString refused = group({ .state = State::NoMount, .obstacle = Obstacle::Refused, .detail = QStringLiteral("fusermount3: too many\nmounts") }).note;
+        QVERIFY2(refused.contains(QStringLiteral(": fusermount3: too many mounts.")), qPrintable(refused));
+
+        // Apps that wait, apps where it did not work, and what an older version has left on the disk.
+        DiskProtection now { .state = State::Encrypted, .key = Key::Keyring };
+        const QString plain = group(now).note;
+        now.waiting = { QStringLiteral("Slack"), QStringLiteral("Te\nams") };
+        now.left = { QStringLiteral("Gmail") };
+        now.neededBytes = qint64(3) << 30;
+        now.hasTraces = true;
+        const panel::Group busy = group(now);
+        QCOMPARE(idsOf(&busy).join(u' '), QStringLiteral("settings.openedWith settings.encrypting settings.leftOver"));
+        QCOMPARE(busy.items.at(1).detail, QStringLiteral("Slack, Te ams"));
+        QCOMPARE(busy.items.at(2).detail, QStringLiteral("Gmail"));
+        QVERIFY2(busy.note.startsWith(plain) && busy.note.contains(QLocale().toString(3.0, 'f', 1)) && busy.note.contains(QStringLiteral("free parts of the disk")), qPrintable(busy.note));
+        now.neededBytes = 0;
+        QVERIFY(group(now).note.contains(QStringLiteral("could not be encrypted")));
+        notes += { busy.note, group(now).note };
+
+        for (const QString& note : std::as_const(notes))
+        {
+            for (const char* word : { "secure", "safe", "protected from", "%1", "  ", ".." }) { QVERIFY2(!note.contains(QLatin1StringView(word), Qt::CaseInsensitive), qPrintable(note)); }
+            QVERIFY2(note.endsWith(u'.'), qPrintable(note));
+        }
+
+        // While it is being changed there is nothing more to choose.
+        now = { .state = State::Encrypted, .key = Key::Passphrase, .isChanging = true };
+        QVERIFY(!group(now).items.at(0).enabled && !group(now).items.at(1).command.enabled);
+    }
+
     void withoutAnOpenApp()
     {
         HubSnapshot snapshot = preview::mockup();
@@ -510,6 +590,14 @@ private slots:
         QCOMPARE(act("apps.teams", itself), QStringLiteral("select teams"));
         QCOMPARE(act("apps.messenger", command), QStringLiteral("enable messenger 1"));
         QCOMPARE(act("settings.version", command), QStringLiteral("checkUpdates"));
+        const auto thisComputer = [](const panel::Item& item) { return item.choose(0); };
+        const auto passphrase = [](const panel::Item& item) { return item.choose(1); };
+        QCOMPARE(act("settings.openedWith", thisComputer), QString()); // As it is.
+        QCOMPARE(act("settings.openedWith", passphrase), QStringLiteral("passphrase %1").arg(int(PassphraseStep::Set)));
+        app.snapshot.protection.key = DiskProtection::Key::Passphrase;
+        QCOMPARE(act("settings.openedWith", passphrase), QString());
+        QCOMPARE(act("settings.openedWith", thisComputer), QStringLiteral("passphrase %1").arg(int(PassphraseStep::Remove)));
+        QCOMPARE(act("settings.passphrase", command), QStringLiteral("passphrase %1").arg(int(PassphraseStep::Change)));
 
         QCOMPARE(act("settings.sleep", itself), QStringLiteral("settings"));
         QVERIFY(!app.snapshot.settings.memorySaver);

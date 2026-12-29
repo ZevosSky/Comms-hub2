@@ -1343,7 +1343,7 @@ ConfigStore::Import ConfigStore::importElectron()
     return Import::Done;
 }
 
-WindowMode savedWindowMode(const QString& folder)
+Settings savedSettings(const QString& folder)
 {
     // The two files that load() takes them from, in its order.
     for (const QString& name : { u"hub-config.json"_s, u"hub-config.good.json"_s })
@@ -1351,9 +1351,9 @@ WindowMode savedWindowMode(const QString& folder)
         QByteArray bytes;
         if (readCapped(QDir(folder).filePath(name), MaxSettingsBytes, bytes) != ReadResult::Ok) { continue; }
         const auto json = parseSettings(bytes, { "settings"_L1, "permissions"_L1, "mainWindow"_L1 });
-        if (json) { return (*json)["settings"_L1]["windowMode"_L1].toString() == "dock"_L1 ? WindowMode::Dock : WindowMode::Full; }
+        if (json) { return settingsFromJson((*json)["settings"_L1].toObject()); }
     }
-    return WindowMode::Full;
+    return {};
 }
 
 void ConfigStore::saveSoon()

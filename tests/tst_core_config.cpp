@@ -607,17 +607,17 @@ private slots:
     }
 
     /** Asked before the program has windows, and before the file has been looked over. */
-    void theSavedModeIsReadWithoutTouchingAnything()
+    void theSavedSettingsAreReadWithoutTouchingAnything()
     {
         QTemporaryDir folder;
         const QString path = folder.filePath(u"hub-config.json"_s);
-        QCOMPARE(savedWindowMode(folder.path()), WindowMode::Full);
-        QCOMPARE(savedWindowMode(folder.filePath(u"gone"_s)), WindowMode::Full);
+        QCOMPARE(savedSettings(folder.path()).windowMode, WindowMode::Full);
+        QCOMPARE(savedSettings(folder.filePath(u"gone"_s)).windowMode, WindowMode::Full);
         QVERIFY(QDir(folder.path()).isEmpty());
         const auto mode = [&](const QByteArray& stored)
         {
             if (!writeAll(path, stored)) { qFatal("cannot write"); }
-            const WindowMode found = savedWindowMode(folder.path());
+            const WindowMode found = savedSettings(folder.path()).windowMode;
             QTEST_ASSERT(readAll(path) == stored && QDir(folder.path()).entryList(QDir::Files | QDir::Hidden).size() == 1);
             return found;
         };
@@ -634,11 +634,15 @@ private slots:
         store.load();
         store.update([](HubConfig& config) { config.settings.windowMode = WindowMode::Dock; });
         QVERIFY(store.flush());
-        QCOMPARE(savedWindowMode(folder.path()), WindowMode::Dock);
+        QCOMPARE(savedSettings(folder.path()).windowMode, WindowMode::Dock);
         // What stands in for a damaged file at the start counts here, too.
         QVERIFY(QFile::copy(path, folder.filePath(u"hub-config.good.json"_s)));
         QVERIFY(writeAll(path, "{\"settings\":"));
-        QCOMPARE(savedWindowMode(folder.path()), WindowMode::Dock);
+        QCOMPARE(savedSettings(folder.path()).windowMode, WindowMode::Dock);
+        // The boxes at the start look like the program.
+        QVERIFY(writeAll(path, "{\"settings\":{\"theme\":\"soft\",\"appearance\":\"light\"}}"));
+        QCOMPARE(savedSettings(folder.path()).theme, u"soft"_s);
+        QCOMPARE(savedSettings(folder.path()).appearance, Appearance::Light);
     }
 
     void aGoodFileIsNotRewritten()

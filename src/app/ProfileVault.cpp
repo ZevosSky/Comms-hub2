@@ -4,6 +4,8 @@
  */
 #include "app/ProfileVault.h"
 
+#include "ui/Words.h"
+
 #ifdef Q_OS_LINUX
 #include "vault/TakeOver.h"
 #endif
@@ -36,12 +38,31 @@ QString nameOf(KeyPlace place)
     case KeyPlace::KWallet: return u"KWallet"_s;
     case KeyPlace::OtherKeyring: return u"the keyring"_s;
     case KeyPlace::Windows: return u"Windows' protection for the account"_s;
-    case KeyPlace::Passphrase: return u"a passphrase"_s;
+    case KeyPlace::Passphrase: return u"your passphrase"_s;
     }
     return {};
 }
 
 } // namespace
+
+DiskProtection::Obstacle obstacleOf(VaultMount::Problem problem)
+{
+    using Problem = VaultMount::Problem;
+    using Obstacle = DiskProtection::Obstacle;
+    switch (problem)
+    {
+    case Problem::None: return Obstacle::None;
+    case Problem::NoHelper: return Obstacle::NoHelper;
+    case Problem::NoFuse: return Obstacle::NoDevice;
+    case Problem::NoFusermount: return Obstacle::NoPackage;
+    case Problem::Refused: return Obstacle::Refused;
+    case Problem::InUse: return Obstacle::StillUsed;
+    case Problem::OldKernel: return Obstacle::OldKernel;
+    case Problem::BadFolder:
+    case Problem::HelperFailed: break;
+    }
+    return Obstacle::Other;
+}
 
 ProfileVault::ProfileVault(const QString& plain, VaultPlaces places, VaultMount* mount, QObject* parent)
     : QObject(parent), m_plain(plain), m_places(std::move(places)), m_mount(mount), m_vault(m_places)
@@ -52,6 +73,23 @@ ProfileVault::ProfileVault(const QString& plain, VaultPlaces places, VaultMount*
     {
         m_state.key = m_vault.answer();
         m_state.key.keys.clear();
+        emit changed();
+    });
+    connect(&m_vault, &Vault::changed, this, [this](VaultChange result)
+    {
+        if (result == VaultChange::Done)
+        {
+            m_state.key = m_vault.answer();
+            m_state.key.keys.clear();
+            qCInfo(lcVault).noquote() << "The key is now in" << nameOf(m_state.key.place) + u'.';
+        }
+        emit keyChanged(result);
+        emit changed();
+    });
+    connect(&m_vault, &Vault::asking, this, [this](bool open)
+    {
+        if (m_state.stage != VaultState::Stage::Opening) { return; }
+        m_state.waits = open ? VaultState::Waits::ForUser : VaultState::Waits::ForKey;
         emit changed();
     });
 }
@@ -81,22 +119,45 @@ QString ProfileVault::reason(VaultMount::Problem problem, const QString& detail)
     return {};
 }
 
+void ProfileVault::usePassphrase(const SecretText& passphrase, const SecretText& before) { m_vault.usePassphrase(passphrase, before); }
+void ProfileVault::useThisComputer(const SecretText& before) { m_vault.useThisComputer(before); }
+
 QString ProfileVault::problem() const
 {
     switch (m_state.stage)
     {
     case VaultState::Stage::Opening:
-    case VaultState::Stage::Ready: break;
-    case VaultState::Stage::NeedsPassphrase: return u"Your apps' data is encrypted with a passphrase."_s;
-    case VaultState::Stage::NoKey:
-        if (m_state.key.place == KeyPlace::KeyFile) { return u"Your apps' data can't be opened: the file with its key is missing."_s; }
-        return u"Your apps' data can't be opened: its key is in %1, which does not give it."_s.arg(nameOf(m_state.key.place));
-    case VaultState::Stage::Damaged: return u"Your apps' data can't be opened: %1 can't be read."_s.arg(QDir::toNativeSeparators(m_places.folder + "/vault.json"_L1));
-    case VaultState::Stage::NoMount:
-        return u"Your apps' data can't be opened, because the system does not let Comms Hub mount the protected folder: %1. Usually the package fuse3 is missing."_s
-            .arg(reason(m_state.mountProblem, m_state.mountDetail));
+    case VaultState::Stage::Ready:
+    case VaultState::Stage::NeedsPassphrase: break;         // No problem, only a question.
+    case VaultState::Stage::NoKey: return noKey();
+    case VaultState::Stage::Damaged:
+        return u"Neither %1 nor the copy beside it can be read. If you have a backup, put it back there."_s
+            .arg(QDir::toNativeSeparators(m_places.folder + "/vault.json"_L1));
+    case VaultState::Stage::NoMount: return words::obstacle(obstacleOf(m_state.mountProblem), m_state.mountDetail);
     }
     return {};
+}
+
+QString ProfileVault::noKey() const
+{
+    const VaultAnswer& key = m_state.key;
+    if (key.place == KeyPlace::Windows)
+    {
+        return u"Windows does not give its key. That is so on another PC or in another account, and after somebody else has set the password of yours."_s;
+    }
+    if (key.place == KeyPlace::KeyFile || key.place == KeyPlace::KeyFileOnTrial)
+    {
+        const QString file = QDir::toNativeSeparators(key.file);
+        return key.why == KeyAnswer::Wrong ? u"The key in %1 belongs to other data. If you have a backup of the right one, put it back there."_s.arg(file)
+                                           : u"Its key was in %1, and that file can't be read. If you have a backup of it, put it back there."_s.arg(file);
+    }
+    const QString where = nameOf(key.place);
+    if (key.why == KeyAnswer::Refused) { return u"Its key is in %1, which is still locked. Try again and type its password."_s.arg(where); }
+    if (key.why == KeyAnswer::NoAnswer)
+    {
+        return u"Its key is in %1, which does not answer. If you have changed the desktop, go back to the old one."_s.arg(where);
+    }
+    return u"Its key was in %1, which does not have it any more. If you have reset the keyring and have a backup, put that back."_s.arg(where);
 }
 
 void ProfileVault::finish(VaultState::Stage stage, VaultState::InClear inClear)
@@ -104,7 +165,8 @@ void ProfileVault::finish(VaultState::Stage stage, VaultState::InClear inClear)
     m_state.stage = stage;
     m_state.inClear = inClear;
     using InClear = VaultState::InClear;
-    if (stage != VaultState::Stage::Ready) { qCWarning(lcVault).noquote() << problem(); }
+    if (stage == VaultState::Stage::NeedsPassphrase) { qCInfo(lcVault) << "The profiles are encrypted, and wait for the passphrase."; }
+    else if (stage != VaultState::Stage::Ready) { qCWarning(lcVault).noquote() << "Your apps' data can't be opened." << problem(); }
     else if (inClear == InClear::No) { qCInfo(lcVault).noquote() << "The profiles are encrypted. The key is in" << nameOf(m_state.key.place) + u'.'; }
     else if (inClear == InClear::NoMount) { qCInfo(lcVault).noquote() << "The profiles are not encrypted:" << reason(m_state.mountProblem, m_state.mountDetail) + u'.'; }
     else if (inClear == InClear::NoKeyPlace) { qCInfo(lcVault) << "The profiles are not encrypted: there is no place for a key."; }
@@ -150,6 +212,8 @@ void ProfileVault::keyCame()
         }, Qt::QueuedConnection);
     });
     m_vault.forgetKeys();
+    m_state.waits = VaultState::Waits::ForMount;
+    emit changed();
 #endif
 }
 

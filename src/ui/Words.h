@@ -39,6 +39,16 @@ QString downloadProblem(DownloadProblem problem);         ///< One sentence, or 
 QString closing(const Settings& settings);                ///< What the X does, with the switches as they stand.
 QString update(const UpdateInfo& info);                   ///< "up to date", "1.4.0 is available"...
 
+// What becomes of the sign-ins on the disk.
+QString protection(const DiskProtection& now);            ///< Below its heading in the settings. Empty while nobody has looked.
+/** Why the encrypted folder can't be opened on this system. One sentence. */
+QString obstacle(DiskProtection::Obstacle what, const QString& detail);
+QString whatHelps(DiskProtection::Obstacle what);         ///< One sentence more: "Install it and start Comms Hub again."
+QString encrypting(const QString& name);                  ///< On the app's page, meanwhile.
+QString keyChanged(PassphraseStep step);                  ///< Done.
+QString keyNotChanged(PassphraseStep step, bool wrong);   ///< `wrong`: the passphrase of now was not the right one.
+QString folderHadStopped();                               ///< And the program has started again.
+
 // Messages. Each is one whole sentence with the app's name in it.
 QString fellAsleep(const Service& service);
 QString cannotSleep(const QString& name, const QString& why = {}); ///< `why` without a full stop.

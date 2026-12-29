@@ -14,6 +14,7 @@
  */
 #pragma once
 
+#include "ui/HubUi.h"
 #include "vault/Vault.h"
 #include "vault/VaultMount.h"
 
@@ -52,7 +53,16 @@ struct VaultState
         NoKeyPlace,
     };
 
+    /** While it is opening: what for. */
+    enum class Waits
+    {
+        ForKey,                                             ///< A moment, or a keyring that is slow to answer.
+        ForUser,                                            ///< The desktop asks for the password of the keyring.
+        ForMount,                                           ///< A moment, or a Comms Hub from before that is still ending.
+    };
+
     Stage stage = Stage::Opening;
+    Waits waits = Waits::ForKey;
     InClear inClear = InClear::NotHere;
     VaultMount::Problem mountProblem = VaultMount::Problem::None;
     QString mountDetail;                                    ///< Of the system, in English.
@@ -65,6 +75,9 @@ struct VaultState
     QDateTime clearedAt;
 };
 
+/** For the words. */
+DiskProtection::Obstacle obstacleOf(VaultMount::Problem problem);
+
 class ProfileVault final : public QObject
 {
     Q_OBJECT
@@ -76,12 +89,16 @@ public:
     ~ProfileVault() override;
 
     void open(const SecretText& passphrase = {});
+    /** Then keyChanged() comes. `before`: the passphrase of now, if there is one. No profile is written again. */
+    void usePassphrase(const SecretText& passphrase, const SecretText& before = {});
+    void useThisComputer(const SecretText& before = {});
     const VaultState& state() const { return m_state; }
-    /** Why there can be no engine, in a sentence for whoever sits in front of it. */
+    /** Why there can be no engine, for whoever sits in front of it, below "Comms Hub can't open your apps' data". */
     QString problem() const;
-    /** Why there is no mount, as a part of a sentence. */
+    /** Why there is no mount, as a part of a sentence, for a log. */
     static QString reason(VaultMount::Problem problem, const QString& detail);
 
+    const QString& folder() const { return m_places.folder; } ///< Of everything that is encrypted, with its key.
     QString root() const;
     /** Where this profile is. The same from ready() on until the program ends. */
     QString rootOf(const QString& folder) const;
@@ -102,10 +119,12 @@ signals:
     void opened();
     void ready(const QString& folder);                      ///< This profile may be used now, see rootOf().
     void changed();                                         ///< Something else in state().
+    void keyChanged(VaultChange result);
     /** The helper has gone, and with it every file of the browser. Nothing can be saved any more: end, and start again. */
     void stopped();
 
 private:
+    QString noKey() const;
     void finish(VaultState::Stage stage, VaultState::InClear inClear);
     void keyCame();
     void withoutMount(const VaultMount::Result& result);

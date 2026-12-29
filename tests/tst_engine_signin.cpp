@@ -461,6 +461,7 @@ private slots:
 
     void theNextEdgeOpensNothingByItself_data();
     void theNextEdgeOpensNothingByItself();
+    void theNextEdgeForgetsBoth();
     void whatIsNotUnderstoodStaysAsItIs_data();
     void whatIsNotUnderstoodStaysAsItIs();
 
@@ -1553,8 +1554,11 @@ void TestSignIn::theNextEdgeOpensNothingByItself_data()
         QTest::newRow(name) << head + list + tail << head + tail;
     };
     // As Edge writes it, on one line. A number of 64 bits and one with a long fraction must stay as they are.
+    // After a proper end only the name is left.
+    add("only the last one", R"({"profile":{"last_active_profiles":[],"last_used":")", "WV2Profile_app", R"(","x":1.0}})");
+    add("the last one before the empty list", R"({"last_used":"y","profile":{"last_used":")", "a", R"(","last_active_profiles":[]}})");
     add("as it was found", R"({"os_crypt":{"audit_enabled":true,"encrypted_key":"RFBBUEkBAAAA0Iyd=="},"profile":{"info_cache":{"WV2Profile_app":{"active_time":1766930000.1234567}},)"
-        R"("last_active_profiles":[)", R"("WV2Profile_other","WV2Profile_app")", R"(],"last_used":"WV2Profile_app","profile_counts_reported":"13411403627123456789"}})");
+        R"("last_active_profiles":[)", R"("WV2Profile_other","WV2Profile_app")", R"(],"last_used":"","profile_counts_reported":"13411403627123456789"}})");
     add("with spaces", "{ \"profile\" : {\n  \"last_active_profiles\" : [", "\n  \"a\"\n", "] } }\n");
     add("the same words before it", R"({"last_active_profiles":["x"],"other":"last_active_profiles","profile":{"last_active_profiles":[)", R"("a")", "]}}");
     add("the same words after it", R"({"profile":{"last_active_profiles":[)", R"("a")", R"(],"x":{"last_active_profiles":["b"]}}})");
@@ -1579,6 +1583,12 @@ void TestSignIn::theNextEdgeOpensNothingByItself()
     QCOMPARE(QDir(folder.filePath(u"EBWebView"_s)).entryList(QDir::Files), QStringList { u"Local State"_s });
 }
 
+void TestSignIn::theNextEdgeForgetsBoth()
+{
+    const QByteArray text = R"({"a":1,"profile":{"last_active_profiles":["one","two"],"last_used":"two","z":{}}})";
+    QCOMPARE(withoutLastOpened(text), R"({"a":1,"profile":{"last_active_profiles":[],"last_used":"","z":{}}})");
+}
+
 void TestSignIn::whatIsNotUnderstoodStaysAsItIs_data()
 {
     QTest::addColumn<QByteArray>("text");
@@ -1588,6 +1598,7 @@ void TestSignIn::whatIsNotUnderstoodStaysAsItIs_data()
     QTest::newRow("a list of its own") << QByteArray(R"([{"profile":{"last_active_profiles":["a"]}}])");
     QTest::newRow("no such group") << QByteArray(R"({"last_active_profiles":["a"]})");
     QTest::newRow("another kind") << QByteArray(R"({"profile":{"last_active_profiles":{"a":["b"]}}})");
+    QTest::newRow("a list that is not understood, and a name") << QByteArray(R"({"profile":{"last_active_profiles":["a]b"],"last_used":"a"}})");
     QTest::newRow("a bracket in a name") << QByteArray(R"({"profile":{"last_active_profiles":["a]b"]}})");
 }
 

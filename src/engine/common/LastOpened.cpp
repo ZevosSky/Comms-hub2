@@ -8,10 +8,9 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QJsonValue>
 #include <QLoggingCategory>
 #include <QSaveFile>
-
-#include <algorithm>
 
 using namespace Qt::StringLiterals;
 
@@ -26,6 +25,24 @@ Q_LOGGING_CATEGORY(signIns, "hub.signins", QtInfoMsg)
 constexpr qint64 MaxBytes = 64 * 1024 * 1024;
 constexpr auto Group = "profile"_L1;
 constexpr auto List = "last_active_profiles"_L1;
+constexpr auto Last = "last_used"_L1;
+
+/** With nothing between the two characters after this name, if that is the only difference to `text` in `wanted`. */
+std::optional<QByteArray> emptied(const QByteArray& text, QLatin1StringView nameOf, char open, char close, const QJsonObject& wanted)
+{
+    const QByteArray name = '"' + QByteArray(nameOf.data(), nameOf.size()) + '"';
+    for (qsizetype at = text.indexOf(name); at >= 0; at = text.indexOf(name, at + 1))
+    {
+        const qsizetype from = text.indexOf(open, at + name.size());
+        const qsizetype to = text.indexOf(close, from + 1);
+        if (from < 0 || to < 0) { break; }
+        QByteArray changed = text;
+        changed.remove(from + 1, to - from - 1);
+        // The same words may stand elsewhere, or a bracket in a name.
+        if (QJsonDocument::fromJson(changed).object() == wanted) { return changed; }
+    }
+    return std::nullopt;
+}
 
 } // namespace
 
@@ -33,23 +50,19 @@ constexpr auto List = "last_active_profiles"_L1;
 std::optional<QByteArray> withoutLastOpened(const QByteArray& localState)
 {
     QJsonObject wanted = QJsonDocument::fromJson(localState).object();
-    QJsonObject group = wanted.value(Group).toObject();
-    if (group.value(List).toArray().isEmpty()) { return std::nullopt; }
-    group.insert(List, QJsonArray());
-    wanted.insert(Group, group);
-
-    const QByteArray name = '"' + QByteArray(List.data(), List.size()) + '"';
-    for (qsizetype at = localState.indexOf(name); at >= 0; at = localState.indexOf(name, at + 1))
+    std::optional<QByteArray> text = localState;
+    const auto empty = [&](QLatin1StringView name, char open, char close, const QJsonValue& nothing)
     {
-        const qsizetype from = localState.indexOf('[', at);
-        const qsizetype to = localState.indexOf(']', from);
-        if (from < 0 || to < 0) { break; }
-        QByteArray changed = localState;
-        changed.remove(from + 1, to - from - 1);
-        // The same words may stand elsewhere, or a bracket in a name.
-        if (QJsonDocument::fromJson(changed).object() == wanted) { return changed; }
-    }
-    return std::nullopt;
+        QJsonObject group = wanted.value(Group).toObject();
+        const QJsonValue there = group.value(name);
+        if (!text || there.type() != nothing.type() || there == nothing) { return; }
+        group.insert(name, nothing);
+        wanted.insert(Group, group);
+        text = emptied(*text, name, open, close, wanted);
+    };
+    empty(List, '[', ']', QJsonArray());
+    empty(Last, '"', '"', QString());
+    return text == localState ? std::nullopt : text;
 }
 
 void forgetLastOpened(const QString& userDataFolder)
@@ -67,14 +80,13 @@ void forgetLastOpened(const QString& userDataFolder)
     const std::optional<QByteArray> after = isWhole ? withoutLastOpened(before) : std::nullopt;
     if (!after)
     {
-        const qsizetype at = before.indexOf(List.data());
-        qCDebug(signIns) << "The last browser has left nothing open:" << (at < 0 ? QByteArray("no list") : before.sliced(at, std::min<qsizetype>(before.size() - at, 60)));
+        qCDebug(signIns) << "The last browser has left nothing open, or its list is not understood";
         return;
     }
     QSaveFile changed(name);
     const bool isDone = changed.open(QIODevice::WriteOnly) && changed.write(*after) == after->size() && changed.commit();
-    qCInfo(signIns).noquote() << "The last browser was ended by force. The list of what it had open"
-                              << (isDone ? u"is empty now"_s : u"stays, it can't be written: "_s + changed.errorString());
+    if (isDone) { qCDebug(signIns) << "The next browser does not open by itself what the last one had open"; }
+    else { qCWarning(signIns).noquote() << "The next browser opens by itself what the last one had open:" << changed.errorString(); }
 }
 
 } // namespace hub

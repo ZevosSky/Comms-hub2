@@ -658,7 +658,7 @@ void TestEdge::aNewBrowserOpensNothingByItself()
     QTemporaryDir folder;
     const QString inside = folder.filePath(u"EBWebView/"_s);
     const QByteArray before = R"({"profile":{"last_active_profiles":["one","two"],"last_used":"two"}})";
-    const QByteArray after = R"({"profile":{"last_active_profiles":[],"last_used":"two"}})";
+    const QByteArray after = R"({"profile":{"last_active_profiles":[],"last_used":""}})";
     QVERIFY(QDir().mkpath(inside));
     const auto crash = [&] { QFile file(inside + u"Local State"_s); return file.open(QIODevice::WriteOnly) && file.write(before) == before.size(); };
     const auto list = [&] { QFile file(inside + u"Local State"_s); return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray(); };

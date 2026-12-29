@@ -574,40 +574,66 @@ void whatACrashOpens()
     answer("the list after a proper end", activeIn(folder));
 }
 
-/** The same as the program does it, with a list that Edge may not have written yet. */
+/** With an empty list Edge opens the profile that was used last. And what does it do after the program's own remedy? */
 void whatOurRemedyDoes()
 {
     static const How how { .isExclusive = true };
     const Server server;
-    for (const int openFor : { 2'000, 15'000 })
+    struct Way { const char* words; int openFor; bool isCrash; bool isLastUsed; bool isRemedied; };
+    static constexpr Way ways[] {
+        { "a crash after 2 s", 2'000, true, true, false },
+        { "a crash after 2 s, remedied", 2'000, true, true, true },
+        { "a crash after 15 s, remedied", 15'000, true, true, true },
+        { "a proper end", 2'000, false, true, false },
+        { "a proper end, remedied", 2'000, false, true, true },
+    };
+    for (const Way& way : ways)
     {
-        const std::string words = std::format("open for {} s", openFor / 1000);
         const std::wstring folder = fresh(L"remedy");
         std::wstring profile;
-        for (const bool isLast : { false, true })
+        const std::string marker = newMarker();
         {
             Browser browser(folder, how);
             const auto app = browser.open(L"app");
             const auto other = browser.open(L"other");
-            app->visit(server.address(plant(newMarker())));
+            app->visit(server.address(plant(marker)));
             other->visit(server.address(plant(newMarker())));
             profile = app->folder();
-            if (!isLast) { pause(12'000); app->close(); other->close(); browser.end(); continue; }
-            pause(openFor);
-            browser.crash();
+            pause(12'000);
+            app->close();
+            other->close();
+            browser.end();
+        }
+        {
+            Browser browser(folder, how);
+            const auto app = browser.open(L"app");
+            const auto other = browser.open(L"other");
+            pause(way.openFor);
+            if (way.isCrash) { browser.crash(); }
+            else { app->close(); other->close(); browser.end(); }
         }
         pause(2'000);
-        answer(words + ": the list after the crash", activeIn(folder));
-        answer(words + ": the group", fromState(folder, "profile", '}').substr(0, 1500));
+        const std::string found = activeIn(folder);
+        // Edge writes the name only when the user goes from one window to the next.
+        const std::string name = narrow(profile.substr(profile.rfind(L'\\') + 1));
+        const std::string list = fromState(folder, "last_active_profiles", ']');
+        const bool isNamed = fromState(folder, "last_used", '"') != "nothing"
+            ? replaceInState(folder, "last_used", '"', '"' + name + '"')
+            : replaceInState(folder, "last_active_profiles", ']', list.substr(list.find('[')) + ",\"last_used\":\"" + name + '"');
         const std::wstring kept = folder + L"\\kept";
-        control(words + ": made ready", MoveFileExW(longPath(profile).c_str(), longPath(kept).c_str(), 0), narrow(profile.substr(profile.rfind(L'\\') + 1)));
-        hub::forgetLastOpened(QString::fromStdWString(folder));
-        answer(words + ": the list then", activeIn(folder));
-
+        const bool isAway = MoveFileExW(longPath(profile).c_str(), longPath(kept).c_str(), 0);
+        control(std::format("{}: made ready", way.words), isNamed && isAway, "found " + found + "; made " + activeIn(folder));
+        if (way.isRemedied) { hub::forgetLastOpened(QString::fromStdWString(folder)); }
+        const std::string before = activeIn(folder);
         Browser browser(folder, how);
         const auto other = browser.open(L"other");
         const bool isMade = waitFor([&] { return exists(profile); }, 8'000);
-        decides(words + ": Edge leaves the other app's profile alone", !isMade, activeIn(folder));
+        const std::string words = std::format("{}: Edge leaves the other app's profile alone", way.words);
+        if (way.isRemedied) { decides(words, !isMade, before); }
+        else { answer(words, yes(!isMade) + ", " + before); }
+        if (!way.isRemedied || !MoveFileExW(longPath(kept).c_str(), longPath(profile).c_str(), 0)) { continue; }
+        const Back back(browser.open(L"app")->visit(server.address("/look")), marker);
+        decides(std::format("{}: and is signed in there", way.words), back.found.contains("cookie"), back.words);
     }
 }
 
@@ -1203,7 +1229,7 @@ int main(int count, char** values)
 {
     return run(count, values, 19,
                { { 'C', 240, true, whatACrashOpens },
-                 { 'N', 120, true, whatOurRemedyDoes },
+                 { 'N', 240, true, whatOurRemedyDoes },
                  { 'W', 90, true, whatLiesWhere },
                  { 'O', 120, true, whoHasItOpen },
                  { 'S', 300, true, putAway },

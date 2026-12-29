@@ -1,6 +1,32 @@
 # Comms Hub
 
-Gmail, Discord, Messenger, Slack, Teams and any other web app in one window, without Electron.
+Gmail, Discord, Messenger, Slack, Teams and any other web app in one window, without Electron. An app that you do not use sleeps and gives its
+memory back.
+
+**There is no release yet.** This page describes the first one. So far everything has run with pages made for the tests: nobody has signed in to
+a real account with it.
+
+## Before you install it
+
+- **Windows 10 and 11:** `Comms-Hub-Native-Setup.exe` from the [releases](https://github.com/ZevosSky/Comms-hub2/releases), or the `.zip`. It is not
+  signed, so expect "Windows protected your PC". Compare first: `Get-FileHash "$HOME\Downloads\Comms-Hub-Native-Setup.exe"` in PowerShell has to
+  print the number that `SHA256SUMS` there has for it, in capitals. Only then choose "More info" and "Run anyway". Where Smart App Control is on,
+  Windows 11 blocks the file. Leave it on, and use the apps in your browser. (So Microsoft describes it; not tried.)
+- **Debian and Ubuntu:** `sudo apt install ~/Downloads/comms-hub-native_<version>_amd64.deb`, tried on Ubuntu 24.04. **Fedora and openSUSE,** not tried:
+  `sudo dnf install ~/Downloads/comms-hub-native-<version>-1.x86_64.rpm`, or the same with `zypper`. **Other Linux:** the `.tar.gz`, with a `README.txt`.
+- **Linux is a preview.** No H.264 video and no AAC sound, so some clips do not play and Teams may show no camera. No spell checking, no sharing of the
+  screen on Wayland. Only a new release renews the web engine. It calls itself Chrome 140: Slack or others may refuse that as too old (not tried).
+- **Sign in once to each app,** and keep the program you use now until that has worked. Have your second factors and Messenger's PIN at hand, and expect
+  mails about a new device.
+- **An app that sleeps sends no alerts.** That is after ten minutes without you. "Stay awake for alerts" in its right-click menu prevents it.
+- **An independent hobby project,** not connected with Google, Microsoft, Discord, Slack, Meta or any other service. They can refuse it at any time.
+- **What goes out.** Comms Hub asks GitHub for new versions, after each start and then once a day. GitHub sees your IP address and the language of your
+  system, as with any visit. On Windows the pages run in Edge: its Microsoft Defender SmartScreen [sends Microsoft](https://learn.microsoft.com/legal/microsoft-edge/privacy#smartscreen)
+  information about pages and downloads, and Edge sends diagnostic data, how much is a setting of Windows ([privacy statement](https://aka.ms/privacy)).
+- **Something does not work?** [Open an issue](https://github.com/ZevosSky/Comms-hub2/issues) with your system and the version from the end of the
+  settings. Everybody can read it: no pictures of your messages. An answer may take time.
+
+## What it is made of
 
 This is a rewrite of the [Electron app](https://github.com/ZevosSky/personal-comms-hub). It is a C++20 program with Qt Widgets for everything around
 the pages. The pages themselves run in a browser engine that fits the system:

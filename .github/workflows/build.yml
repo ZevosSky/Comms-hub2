@@ -122,23 +122,24 @@ jobs:
         timeout-minutes: 7
         run: packaging/windows/webview2-runtime.ps1
       # The only place where the WebView2 half runs for real: pages, isolation, sleep and wake, no process left behind.
-      # Twice: built as the README says, and packed. Start-Process -Wait would also wait for every process that the program
-      # leaves behind, which is the very mistake to be found: hence a limit of our own.
+      # Built as the README says, and packed, there also with encrypted sign-ins. Start-Process -Wait would also wait for every
+      # process that the program leaves behind, which is the very mistake to be found: hence a limit of our own.
       - name: Self-test with the real WebView2 runtime
         if: ${{ !cancelled() }}
         shell: pwsh
-        timeout-minutes: 15
+        timeout-minutes: 20
         run: |
           windeployqt --release build/comms-hub.dll | Out-Null
           tests/windows/crashes.ps1 keep
           $failed = 0
-          foreach ($folder in "build", "stage") {
-            $p = Start-Process "$folder/comms-hub.exe" --self-test -PassThru -RedirectStandardOutput "self-test-$folder.txt"
+          foreach ($run in "build", "stage", "stage --encrypt") {
+            $folder, $more = -split $run
+            $p = Start-Process "$folder/comms-hub.exe" ("--self-test $more".Trim()) -PassThru -RedirectStandardOutput "self-test-$folder$more.txt"
             $null = $p.Handle # Without this the exit code stays empty.
             $ended = $p.WaitForExit(360000)
             if (-not $ended) { $p.Kill($true) }
-            Get-Content "self-test-$folder.txt"
-            if (-not $ended -or $p.ExitCode -ne 0) { "$folder failed, " + $(if ($ended) { "code $($p.ExitCode)" } else { "not done after 6 minutes" }); $failed = 1 }
+            Get-Content "self-test-$folder$more.txt"
+            if (-not $ended -or $p.ExitCode -ne 0) { "$run failed, " + $(if ($ended) { "code $($p.ExitCode)" } else { "not done after 6 minutes" }); $failed = 1 }
           }
           exit $failed
       # A program of its own presses everything in ours for some two minutes, with real pages in the real WebView2 and with the
@@ -283,9 +284,7 @@ jobs:
         run: |
           sudo apt-get purge -y libnss3
           sudo apt-get install --no-install-recommends -y ./out/*.deb
-          set -o pipefail
-          dbus-run-session -- xvfb-run -a comms-hub --self-test | tee self-test.txt
-          grep "profiles: encrypted" self-test.txt # Without it the program works as well, so the self-test alone does not tell.
+          for more in "" --encrypt; do dbus-run-session -- xvfb-run -a comms-hub --self-test $more; done
       - name: What stood in the sandbox's way
         if: failure()
         run: |
@@ -303,9 +302,7 @@ jobs:
           portable/install-launcher.sh
           portable/apparmor-profile.sh comms-hub-portable portable/bin/comms-hub portable/libexec/QtWebEngineProcess | sudo tee /etc/apparmor.d/comms-hub-portable
           sudo apparmor_parser -r /etc/apparmor.d/comms-hub-portable
-          set -o pipefail
-          dbus-run-session -- xvfb-run -a portable/bin/comms-hub --self-test | tee self-test.txt
-          grep "profiles: encrypted" self-test.txt
+          for more in "" --encrypt; do dbus-run-session -- xvfb-run -a portable/bin/comms-hub --self-test $more; done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: comms-hub-native-linux${{ env.STRANGER }}
@@ -345,7 +342,7 @@ jobs:
           packaging/linux/apparmor-profile.sh comms-hub-build build/comms-hub build/tst_engine_views build/tst_engine_devtools build/tst_engine_vault build/tst_app_mail | sudo tee /etc/apparmor.d/comms-hub-build
           sudo apparmor_parser -r /etc/apparmor.d/comms-hub-build
           dbus-run-session -- xvfb-run -a -s "-screen 0 1920x1080x24" bash -c 'openbox & python3 tests/run.py build'
-          dbus-run-session -- xvfb-run -a build/comms-hub --self-test
+          for more in "" --encrypt; do dbus-run-session -- xvfb-run -a build/comms-hub --self-test $more; done
       - name: Build the package
         run: |
           packaging/linux/build-deb-system.sh "$PWD/out" --old-engine
@@ -353,9 +350,7 @@ jobs:
       - name: Self-test of the installed package
         run: |
           sudo apt-get install --no-install-recommends -y ./out/*.deb
-          set -o pipefail
-          dbus-run-session -- xvfb-run -a comms-hub --self-test | tee self-test.txt
-          grep "profiles: encrypted" self-test.txt
+          for more in "" --encrypt; do dbus-run-session -- xvfb-run -a comms-hub --self-test $more; done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: test-only-ubuntu-26.04

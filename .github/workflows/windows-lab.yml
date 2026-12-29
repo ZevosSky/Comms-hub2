@@ -124,14 +124,18 @@ jobs:
           packaging/windows/webview2-runtime.ps1
           windeployqt --release build/comms-hub.dll | Out-Null
           tests/windows/crashes.ps1 keep
-          $p = Start-Process build/comms-hub.exe --self-test -PassThru -RedirectStandardOutput self-test.txt
-          $null = $p.Handle # Without this the exit code stays empty.
-          $ended = $p.WaitForExit(360000)
-          if (-not $ended) { $p.Kill($true) }
-          Get-Content self-test.txt
-          if ($ended) { "code $($p.ExitCode)" } else { "not done after 6 minutes" }
-          if ($ended -and $p.ExitCode -ne 0) { tests/windows/crashes.ps1 again }
-          if (-not $ended -or $p.ExitCode -ne 0) { exit 1 }
+          $failed = 0
+          foreach ($way in "--self-test", "--self-test --encrypt") {
+            $p = Start-Process build/comms-hub.exe $way -PassThru -RedirectStandardOutput self-test.txt
+            $null = $p.Handle # Without this the exit code stays empty.
+            $ended = $p.WaitForExit(360000)
+            if (-not $ended) { $p.Kill($true) }
+            Get-Content self-test.txt
+            if ($ended) { "code $($p.ExitCode)" } else { "not done after 6 minutes" }
+            if ($ended -and $p.ExitCode -ne 0) { tests/windows/crashes.ps1 again -Arguments $way }
+            if (-not $ended -or $p.ExitCode -ne 0) { $failed = 1 }
+          }
+          exit $failed
       # It ends by itself after 19 minutes at the latest. Exit code 2: something hung, but everything else was measured.
       - name: Run the lab
         if: env.WHAT == 'lab'

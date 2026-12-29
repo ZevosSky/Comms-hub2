@@ -75,6 +75,7 @@ constexpr char HelpText[] =
     "  --profile-dir <path>  Keep settings and sign-ins in this folder instead of the usual one.\n"
     "                        Choose one where only you can write.\n"
     "  --self-test           Check the browser engine and the app on this PC, print the results and exit.\n"
+    "  --encrypt             With --self-test: the same with encrypted sign-ins.\n"
     "  -v, --version         Print the version, on Linux also that of the web engine, and exit.\n"
     "  -h, --help            Print this help and exit.\n";
 
@@ -212,6 +213,7 @@ struct Wishes
     QString folder;                                         ///< Empty: the usual one.
     bool hidden = false;
     bool selfTest = false;
+    bool encrypts = false;                                  ///< The self-test does. For everything else there is a switch in the settings.
     std::optional<QStringList> guest;                       ///< See SelfTestGuest.h. Not in the help, for nobody has a use for it.
     bool namesPlatform = false;                             ///< One of Qt's, for example -platform wayland.
     bool goesOn = false;                                    ///< Started by itself, see Then. Not from the command line.
@@ -224,20 +226,23 @@ Wishes readCommandLine(const QStringList& arguments)
     QCommandLineParser parser;
     const QCommandLineOption hidden(u"hidden"_s);
     const QCommandLineOption selfTest(u"self-test"_s);
+    const QCommandLineOption encrypt(u"encrypt"_s);
     const QCommandLineOption profile(u"profile-dir"_s, {}, u"path"_s);
     const QCommandLineOption guest(u"self-test-guest"_s);
-    parser.addOptions({ hidden, selfTest, guest, profile });
+    parser.addOptions({ hidden, selfTest, encrypt, guest, profile });
     Wishes wishes;
     if (!parser.parse(arguments)) { wishes.problem = parser.errorText(); }
     wishes.folder = parser.value(profile);
     wishes.hidden = parser.isSet(hidden);
     wishes.selfTest = parser.isSet(selfTest);
+    wishes.encrypts = parser.isSet(encrypt);
     if (parser.isSet(guest)) { wishes.guest = parser.positionalArguments(); }
     // A forgotten path would make the next option the name of a folder.
     if (wishes.problem.isEmpty() && parser.isSet(profile) && (wishes.folder.isEmpty() || wishes.folder.startsWith(u'-')))
     {
         wishes.problem = u"--profile-dir needs a folder."_s;
     }
+    if (wishes.problem.isEmpty() && wishes.encrypts && !wishes.selfTest) { wishes.problem = u"--encrypt belongs to --self-test. The settings have a switch for it."_s; }
     return wishes;
 }
 
@@ -340,7 +345,6 @@ int runHub(QApplication& app, const Wishes& wishes, hub::VaultMount* mount, Agai
     QString warning;
     if (const QString problem = paths.prepare(&warning); !problem.isEmpty()) { return failToStart(problem); }
     if (!warning.isEmpty()) { std::fprintf(stderr, "Comms Hub: %s\n", qUtf8Printable(warning)); }
-    hub::ThemeHost::instance().apply(hub::savedSettings(paths.data)); // What is asked before the program is there looks like the program.
 
     // From here on, for it may have to wait for the user.
     QObject::connect(&app, &QGuiApplication::commitDataRequest, &app, [](QSessionManager& session)
@@ -368,7 +372,9 @@ int runHub(QApplication& app, const Wishes& wishes, hub::VaultMount* mount, Agai
     hub::ProfileVault vault(paths.profiles(), hub::VaultPlaces::standard(paths.data), mount);
     if (hub::update::isOnTrial()) { vault.leaveForNextTime(); }
     QObject::connect(&instance, &hub::SingleInstance::showRequested, &vault, [&isWanted] { isWanted = true; });
+    if (vault.isThere())                                    // Whatever the settings say: they may be older than what lies on the disk.
     {
+        hub::ThemeHost::instance().apply(hub::savedSettings(paths.data)); // What is asked before the program is there looks like the program.
         hub::VaultQuestion question(vault, wishes.hidden);
         if (wishes.stoppedAt != 0) { question.setReason(hub::words::folderHadStopped()); }
         QObject::connect(&instance, &hub::SingleInstance::showRequested, &question, &hub::VaultQuestion::call);
@@ -467,7 +473,7 @@ int runHub(QApplication& app, const Wishes& wishes, hub::VaultMount* mount, Agai
     else { hub::update::saidNothing(); }
     owned.reset();
 #ifdef Q_OS_WIN
-    if (again.then == Then::End) { encryptAll(vault, instance); }
+    if (again.then == Then::End && vault.store()) { encryptAll(vault, instance); }
 #endif
     return result;
 }
@@ -510,7 +516,7 @@ int run(int& argc, char** argv, bool platformIsNamed, hub::VaultMount* mount, Ag
     }
     // Neither is a try of a new version: the accounts are made up.
     if (wishes.selfTest || wishes.guest) { hub::update::saidNothing(); }
-    if (wishes.selfTest) { return hub::runSelfTest(); }
+    if (wishes.selfTest) { return hub::runSelfTest(wishes.encrypts); }
     if (wishes.guest) { return hub::runSelfTestGuest(*wishes.guest); }
     const int result = runHub(app, wishes, mount, again);
     if (!again.stoppedTwice) { return result; }

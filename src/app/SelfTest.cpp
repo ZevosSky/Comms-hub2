@@ -12,8 +12,9 @@
  * A sign-in counts as kept only when the cookies come with the page's very first request. A server that misses them there
  * answers with its sign-in page, even if the engine finds them a moment later.
  *
- * On Windows a profile is encrypted once its app has slept for a while, which is short for the last checks. To end the program by force while
- * it does that, this one starts itself once more: see workAndEnd().
+ * With encrypted sign-ins it turns that on before the first start of the app, and off and on again at the end. No keyring is asked: the key
+ * lies in the temporary folder. On Windows a profile is encrypted once its app has slept for a while, which is short for the last checks. To
+ * end the program by force while it does that, this one starts itself once more: see workAndEnd().
  */
 #include "app/SelfTest.h"
 
@@ -23,7 +24,6 @@
 #include "core/ConfigStore.h"
 #include "core/Version.h"
 #include "platform/OwnMemory.h"
-#include "vault/Crypto.h"
 #include "vault/VaultMount.h"
 
 #include <QApplication>
@@ -702,6 +702,7 @@ protected:
 class SelfTest
 {
 public:
+    explicit SelfTest(bool isToEncrypt) : m_isToEncrypt(isToEncrypt) {}
     int run();
 
 private:
@@ -741,7 +742,9 @@ private:
     QString keepsOthersOut();
     QString keepsTheFolder();
     QString openHub();
-    QString profileRoot();
+    QString openVault();
+    QString turnOn();
+    bool isEncrypting() const;
     QString isolatesSessions();
     QString asksThePage();
     QString opensPopup();
@@ -772,6 +775,7 @@ private:
     QString keepsWhatIsStored();
     QString forgetsWhatIsEncrypted();
     QString endsInTheMiddle();
+    QString turnsItOffAndOn();
     QString countsNoClick();
     QString asksOnScreen();
     QString asksForAPassword();
@@ -803,14 +807,12 @@ private:
     QHash<qint64, quint64> m_pageProcesses; ///< Every process that ever served a page, and when it began.
     QHash<QString, QString> m_signedIn;  ///< What each app had after it signed in last: cookies|localStorage.
     bool m_isToldOfTheFile = false;
+    const bool m_isToEncrypt;
 #ifdef Q_OS_LINUX
     VaultMount m_mount;
-    MasterKeys m_keys;                   ///< Only for this test, and nowhere else.
-    bool m_isInTheClear = false;
-#else
-    std::unique_ptr<ProfileVault> m_vault;
-    bool m_isHasty = false;              ///< Encrypts at once. From the next start of the program on.
 #endif
+    std::unique_ptr<ProfileVault> m_vault;
+    bool m_isHasty = false;              ///< Windows: encrypts at once. From the next start of the program on.
     std::unique_ptr<HubApp> m_hub;
     Engine* m_engine = nullptr;          ///< The app's own.
 };
@@ -1106,56 +1108,69 @@ QString SelfTest::startApp()
     return m_pageProcesses.isEmpty() ? u"the engine does not say which process serves the page"_s : QString();
 }
 
-/** Encrypted where the system allows it. Where it does not, the program works without, and says so. Empty: failed. */
-QString SelfTest::profileRoot()
+bool SelfTest::isEncrypting() const
+{
+    using InClear = VaultState::InClear;
+    return m_vault && (m_vault->state().inClear == InClear::No || m_vault->state().inClear == InClear::WhileAwake);
+}
+
+/** As the program does it at its start. Says what went wrong. */
+QString SelfTest::openVault()
 {
     const QString data = m_folder->filePath(u"data"_s);
+    VaultPlaces places = VaultPlaces::standard(data);
+    places.hasKeyring = false;
+    places.keyFile = m_folder->filePath(u"keys/"_s);
+    places.trialKeyFile = places.keyFile;
+    m_vault.reset();
 #ifdef Q_OS_LINUX
-    if (!m_isInTheClear)
-    {
-        const bool isFirst = m_keys.empty();
-        if (isFirst)
-        {
-            m_keys.resize(1);
-            m_keys[0].id = 1;
-            if (!crypto::random(m_keys[0].key.data(), SecretKey::Bytes)) { return {}; }
-        }
-        const VaultMount::Result result = m_mount.start(data + u"/vault"_s, m_keys);
-        const bool isOpen = result.problem == VaultMount::Problem::None;
-        if (isFirst) { print(isOpen ? u"      profiles: encrypted"_s : u"      profiles: not encrypted, because "_s + ProfileVault::reason(result.problem, result.detail)); }
-        m_isInTheClear = isFirst && !isOpen;
-        if (!m_isInTheClear) { return isOpen ? m_mount.path() : QString(); }
-    }
+    m_vault = std::make_unique<ProfileVault>(data + u"/profiles"_s, places, &m_mount);
 #else
-    const bool isFirst = !m_vault && !m_isHasty;
-    m_vault = std::make_unique<ProfileVault>(data + u"/profiles"_s, VaultPlaces::standard(data), nullptr);
+    m_vault = std::make_unique<ProfileVault>(data + u"/profiles"_s, places, nullptr);
+#endif
     if (m_isHasty) { m_vault->tryWith({ .putAwayAfterMs = PutAwayMs, .settleAfterMs = 2 * PutAwayMs }); }
+    if (!m_vault->isThere()) { return {}; }
     bool isOpen = false;
     QObject::connect(m_vault.get(), &ProfileVault::opened, m_vault.get(), [&isOpen] { isOpen = true; });
     m_vault->open();
-    if (!waitFor([&] { return isOpen; }) || m_vault->state().stage != VaultState::Stage::Ready) { return {}; }
-    const bool isEncrypting = m_vault->state().inClear == VaultState::InClear::WhileAwake;
-    if (isFirst) { print(isEncrypting ? u"      profiles: encrypted while their apps sleep"_s : u"      profiles: not encrypted"_s); }
-#endif
-    return data + u"/profiles"_s;
+    if (!waitFor([&] { return isOpen; })) { return u"the encrypted profiles were not opened in time"_s; }
+    const VaultState& state = m_vault->state();
+    if (state.stage != VaultState::Stage::Ready) { return u"the encrypted profiles could not be opened. "_s + m_vault->problem(); }
+    if (state.mountProblem != VaultMount::Problem::None) { return u"nothing can be encrypted here: "_s + ProfileVault::reason(state.mountProblem, state.mountDetail); }
+    return {};
+}
+
+/** Before the app has ever run. On Linux its next start begins with it. */
+QString SelfTest::turnOn()
+{
+    if (const VaultMount::Result obstacle = m_vault->obstacle(); obstacle.problem != VaultMount::Problem::None)
+    {
+        return u"nothing can be encrypted here: "_s + ProfileVault::reason(obstacle.problem, obstacle.detail);
+    }
+    std::optional<bool> isDone;
+    QObject::connect(m_vault.get(), &ProfileVault::turnedOn, m_vault.get(), [&isDone](bool done) { isDone = done; });
+    m_vault->turnOn();
+    if (!waitFor([&] { return isDone.has_value(); }) || !*isDone) { return u"the encryption could not be turned on"_s; }
+    return OnWindows ? QString() : openVault();
 }
 
 /** As the program does it at its start. */
 QString SelfTest::openHub()
 {
     const QString data = m_folder->filePath(u"data"_s);
-    const QString root = profileRoot();
-    if (root.isEmpty()) { return u"the encrypted folder could not be opened"_s; }
+    const bool isFirst = !m_vault;
+    if (const QString problem = openVault(); !problem.isEmpty()) { return problem; }
+    if (isFirst && m_isToEncrypt) { if (const QString problem = turnOn(); !problem.isEmpty()) { return problem; } }
+    if (isFirst) { print(!isEncrypting() ? u"      profiles: not encrypted"_s : OnWindows ? u"      profiles: encrypted while their apps sleep"_s : u"      profiles: encrypted"_s); }
     QString error;
-    HubOptions options;
-    EngineOptions wishes { root };
-#ifndef Q_OS_LINUX
-    options.vault = m_vault.get();
+    EngineOptions wishes { m_vault->root() };
+    wishes.rootOf = [this](const QString& folder) { return m_vault->rootOf(folder); };
     wishes.store = m_vault->store();
-#endif
     std::unique_ptr<Engine> engine = Engine::create(wishes, &error);
     if (!engine) { return error; }
 
+    HubOptions options;
+    options.vault = m_vault.get();
     options.dataFolder = data;
     options.downloadFolder = m_folder->filePath(u"downloads"_s);
     options.desktopIntegration = false;
@@ -1761,7 +1776,7 @@ QString SelfTest::startsAgain()
         if (const QString problem = endHub(); !problem.isEmpty()) { return u"round %1: %2"_s.arg(round).arg(problem); }
 #ifdef Q_OS_WIN
         // Once without it, as when somebody is in a hurry.
-        if (round > 1)
+        if (round > 1 && isEncrypting())
         {
             QElapsedTimer taken;
             taken.start();
@@ -2106,7 +2121,7 @@ QString SelfTest::leavesUnseen()
     return {};
 }
 
-/** On Linux the profile always is, and it is the folder with the encrypted files that is searched. */
+/** On Linux the profile always is, if any is, and it is the folder with the encrypted files that is searched. */
 bool SelfTest::isEncrypted([[maybe_unused]] const QString& app) const
 {
 #ifdef Q_OS_WIN
@@ -2114,7 +2129,7 @@ bool SelfTest::isEncrypted([[maybe_unused]] const QString& app) const
     const bool isThere = !QDir(m_folder->filePath(u"data/profiles/EBWebView"_s)).entryList({ u'*' + profile }, QDir::Dirs).isEmpty();
     return !isThere && QFile::exists(m_folder->filePath(u"data/vault/%1.sealed"_s.arg(profile)));
 #else
-    return true;
+    return isEncrypting();
 #endif
 }
 
@@ -2148,11 +2163,7 @@ QString SelfTest::keepsWhatIsStored()
 
     // First where it has to be found, or the search would prove nothing.
     const QString data = m_folder->filePath(u"data"_s);
-#ifdef Q_OS_LINUX
-    const QString open = m_isInTheClear ? data + u"/profiles"_s : m_mount.path();
-#else
-    const QString open = data + u"/profiles"_s;
-#endif
+    const QString open = m_vault->rootOf(ProfileVault::folderOf(m_b));
     QStringList found;
     for (int n = 0; n < 20 && found.isEmpty(); ++n)
     {
@@ -2166,14 +2177,12 @@ QString SelfTest::keepsWhatIsStored()
     if (const QString problem = fallAsleep(m_b); !problem.isEmpty()) { return problem; }
     QElapsedTimer taken;
     taken.start();
-    if (!waitFor([&]() { return isEncrypted(m_b); })) { return u"the app sleeps and is not encrypted"_s; }
-    if constexpr (OnWindows) { print(u"      encrypted %1 ms after its page had gone, %2 of them on purpose"_s.arg(taken.elapsed()).arg(PutAwayMs)); }
-#ifdef Q_OS_LINUX
-    if (m_isInTheClear) { print(u"      not searched, because it is not encrypted here"_s); }
-    else
-#endif
+    if (isEncrypting())
     {
+        if (!waitFor([&]() { return isEncrypted(m_b); })) { return u"the app sleeps and is not encrypted"_s; }
+        if constexpr (OnWindows) { print(u"      encrypted %1 ms after its page had gone, %2 of them on purpose"_s.arg(taken.elapsed()).arg(PutAwayMs)); }
         found = filesWith(data, word);
+        found.removeIf([](const QString& name) { return name.startsWith("vault/open/"_L1); }); // Where the profiles are shown, to this program alone.
         if (!found.isEmpty()) { return u"what the page has stored can be read in "_s + found.join(u" and "_s); }
         print(u"      while the app was open, %1 files had what it stores, and then none"_s.arg(before));
     }
@@ -2235,10 +2244,8 @@ QString SelfTest::endsInTheMiddle()
         const QString when = u"ended "_s + QLatin1StringView(end.words) + u": "_s;
         for (const QString& app : { m_a, m_b }) { if (const QString problem = signIn(app); !problem.isEmpty()) { return when + problem; } }
         if (const QString problem = endHub(); !problem.isEmpty()) { return when + problem; }
-#ifndef Q_OS_LINUX
         if (!end.isAway) { m_vault->end(EncryptAll); }
         m_vault.reset();
-#endif
         QProcess other;
         QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
         const QString woken = end.isAway ? QString() : ProfileVault::folderOf(m_b);
@@ -2263,6 +2270,64 @@ QString SelfTest::endsInTheMiddle()
     return {};
 }
 
+/** With all that the apps have: off as the program does it, with a new start, and on again from the settings. */
+QString SelfTest::turnsItOffAndOn()
+{
+    const QString data = m_folder->filePath(u"data"_s);
+    if (!m_hub->services().view(m_b))
+    {
+        m_hub->setServiceEnabled(m_b, true);
+        m_hub->selectService(m_b);
+        m_server.take(m_b, u"loaded"_s);
+        if (!hear(m_b, u"loaded"_s)) { return u"the second app did not load"_s; }
+    }
+    for (const QString& app : { m_a, m_b }) { if (const QString problem = signIn(app); !problem.isEmpty()) { return problem; } }
+    const auto areBack = [&](const QString& when)
+    {
+        QStringList problems;
+        for (const QString& app : { m_b, m_a })
+        {
+            m_hub->selectService(app);
+            if (const QString problem = comesBack(app, true); !problem.isEmpty()) { problems.append(when + app + u": "_s + problem); }
+        }
+        notePages();
+        return problems.join(u"; "_s);
+    };
+
+    if (const QString problem = endHub(); !problem.isEmpty()) { return problem; }
+    if (!m_vault->turnOff()) { return u"it could not be written down that the encryption is to stop"_s; }
+    expect({ m_a, m_b });
+    QElapsedTimer taken;
+    taken.start();
+    if (const QString problem = openHub(); !problem.isEmpty()) { return u"in the clear: "_s + problem; }
+    if (isEncrypting() || !m_vault->state().hasLeft) { return u"the profiles are still encrypted"_s; }
+    print(u"      decrypted, and started again, in %1 ms"_s.arg(taken.elapsed()));
+    if (const QString problem = areBack(u"in the clear, "_s); !problem.isEmpty()) { return problem; }
+    if (!waitFor([&]() { return !QFile::exists(data + u"/vault"_s); })) { return u"there is still "_s + QDir(data + u"/vault"_s).entryList(QDir::AllEntries | QDir::NoDotAndDotDot).join(u" and "_s); }
+
+    bool ends = false;
+    QObject::connect(m_hub.get(), &HubApp::restartRequested, m_hub.get(), [&ends]() { ends = true; });
+    m_hub->encryptSignIns(true);
+    if (!waitFor([&]() { return pressInMessage(u"Encrypt"_s); })) { return u"nobody asks before it is turned on again"_s; }
+    if constexpr (OnWindows)                                // The engine goes on, and has it done from now on.
+    {
+        if (!waitFor([&]() { return isEncrypting(); })) { return u"the encryption could not be turned on again"_s; }
+        if (const QString problem = endHub(); !problem.isEmpty()) { return problem; }
+        m_vault->end(EncryptAll);
+        if (!isEncrypted(m_a) || !isEncrypted(m_b)) { return u"turned on again, the apps are not encrypted at the end of the program"_s; }
+    }
+    else
+    {
+        if (!waitFor([&]() { return ends; })) { return u"the program did not start again to encrypt"_s; }
+        m_hub.reset();
+    }
+    expect({ m_a, m_b });
+    if (const QString problem = openHub(); !problem.isEmpty()) { return u"encrypted again: "_s + problem; }
+    if (!isEncrypting()) { return u"the profiles are not encrypted again"_s; }
+    if (const QString problem = areBack(u"encrypted again, "_s); !problem.isEmpty()) { return problem; }
+    return QDir(data + u"/profiles"_s).isEmpty() || OnWindows ? judgeNotes() : u"some profiles still lie in the clear"_s;
+}
+
 QString SelfTest::closesCleanly()
 {
     // With a pop-out open, which is how people quit.
@@ -2280,13 +2345,11 @@ QString SelfTest::closesCleanly()
         return left.isEmpty();
     };
     if (!waitFor(areGone)) { return u"page processes are still running after the app closed: "_s + left.join(u", "_s); }
+    m_vault.reset();
 #ifdef Q_OS_LINUX
-    const QString shown = m_mount.path();
     m_mount.end();
     if (!waitFor([&]() { return m_mount.waitForEnd(0); })) { return u"the helper that shows the encrypted folder is still running"_s; }
-    if (!shown.isEmpty()) { QDir().rmdir(shown); }          // The helper leaves it there, see mountAt() in helper/main.cpp.
-#else
-    m_vault.reset();
+    VaultMount::removePlaces(m_folder->filePath(u"data/vault"_s));
 #endif
     // The browser process lets go of its files a moment after the last page.
     return waitFor([&]() { return QDir(m_folder->path()).removeRecursively(); }) ? QString() : u"the temporary profile is still in use: "_s + m_folder->path();
@@ -2348,12 +2411,13 @@ int SelfTest::run()
         check(u"apps stay signed in when the engine is exchanged"_s, &SelfTest::changesTheEngine);
         check(u"ended and started again at once, the apps are signed in, three times over"_s, &SelfTest::startsAgain);
         check(u"apps come back signed in after their processes were ended by force"_s, &SelfTest::survivesCrash);
-        check(u"an app that sleeps is encrypted, and wakes with everything that it has stored"_s, &SelfTest::keepsWhatIsStored);
-        if constexpr (OnWindows)
+        check((m_isToEncrypt ? u"an app that sleeps is encrypted, and wakes"_s : u"an app that sleeps wakes"_s) + u" with everything that it has stored"_s, &SelfTest::keepsWhatIsStored);
+        if (OnWindows && m_isToEncrypt)
         {
             check(u"an app that is signed out while it is encrypted stays signed out"_s, &SelfTest::forgetsWhatIsEncrypted);
             check(u"the program is ended by force while it encrypts and decrypts, and every app is signed in"_s, &SelfTest::endsInTheMiddle);
         }
+        if (m_isToEncrypt) { check(u"the encryption is turned off and on again, and every app is signed in"_s, &SelfTest::turnsItOffAndOn); }
         // Windows itself checks certificates there, so no package can lack a part of that.
         if constexpr (!OnWindows) { check(u"a page with an untrusted certificate is refused"_s, &SelfTest::refusesCertificate); }
         check(u"the app closes cleanly with a pop-out open"_s, &SelfTest::closesCleanly);
@@ -2399,13 +2463,13 @@ int workAndEnd(const QStringList& words)
 
 } // namespace
 
-int runSelfTest()
+int runSelfTest(bool isToEncrypt)
 {
 #ifdef Q_OS_WIN
     if (const QString work = qEnvironmentVariable(WorkVariable); !work.isEmpty()) { return workAndEnd(work.split(u'|')); }
 #endif
     const Watchdog watchdog;
-    return SelfTest().run();
+    return SelfTest(isToEncrypt).run();
 }
 
 } // namespace hub

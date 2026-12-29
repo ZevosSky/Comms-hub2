@@ -159,8 +159,7 @@ function Install-ByHand([string]$setup, [string]$picture, [switch]$isRunning) {
         Stop-Hub
         Push $p.Id 'Retry'
     }
-    Push $p.Id 'Next >' 180
-    $null = Wait-Until { Test-Button $p.Id 'Finish' } 30
+    $null = Wait-Until { Test-Button $p.Id 'Finish' } 180
     Save-Picture "$picture, finished"
     Push $p.Id 'Finish'
     Say ($p.WaitForExit(60000) -and $p.ExitCode -eq 0) "the installer ends with 0 and not $(if ($p.HasExited) { $p.ExitCode })"

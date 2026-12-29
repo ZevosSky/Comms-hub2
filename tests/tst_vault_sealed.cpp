@@ -213,6 +213,8 @@ private slots:
     void whatTheBrowserMakesByItselfHidesNothing();
     void neverPutsAnEmptyOneInThePlaceOfTheRightOne_data();
     void neverPutsAnEmptyOneInThePlaceOfTheRightOne();
+    void seesOurCookieWhereverItLies_data();
+    void seesOurCookieWhereverItLies();
     void whoeverReadsTheCookiesIsWaitedFor();
     void anOldFileNeverWins();
     void somebodyElseHasIt();
@@ -771,16 +773,62 @@ void tst_vault_sealed::neverPutsAnEmptyOneInThePlaceOfTheRightOne()
     // Our cookie never stays there, for whatever reason: then all that was done since would be thrown away each time.
     init();
     QVERIFY(lay(live(), "mail"));
-    SealedProfile one = profile();
-    QCOMPARE(one.putAway().outcome, Outcome::Done);
+    auto one = std::make_unique<SealedProfile>(placesIn(m_folder->path()), keysOf(5));
+    QCOMPARE(one->putAway().outcome, Outcome::Done);
     for (const auto* const next : { "first", "second" })
     {
-        QCOMPARE(one.getBack().outcome, Outcome::Done);
+        if (isNextStart)
+        {
+            one = std::make_unique<SealedProfile>(placesIn(m_folder->path()), keysOf(5));
+            one->tidy();
+        }
+        QCOMPARE(one->getBack().outcome, Outcome::Done);
         QVERIFY(write(live(Cookies), next));
-        QCOMPARE(one.putAway().outcome, Outcome::Done);
+        QCOMPARE(one->putAway().outcome, Outcome::Done);
     }
-    QCOMPARE(one.getBack().outcome, Outcome::Done);
+    QCOMPARE(one->getBack().outcome, Outcome::Done);
     QCOMPARE(read(live(Cookies)), "second");
+}
+
+/** It may be in what SQLite keeps beside its file, or lie across two of the pieces that are read. Overlooked, the sign-ins would count as nothing. */
+void tst_vault_sealed::seesOurCookieWhereverItLies_data()
+{
+    QTest::addColumn<QString>("file");
+    QTest::addColumn<int>("before");
+    QTest::newRow("the journal") << u"Network/Cookies-journal"_s << 100;
+    QTest::newRow("the log") << u"Network/Cookies-wal"_s << 100;
+    for (const int pieceKb : { 256, 1024 })
+    {
+        for (const int inFront : { 1, 12, 23 }) { QTest::addRow("%d KB and %d", pieceKb, inFront) << Cookies << pieceKb * 1024 - inFront; }
+    }
+}
+void tst_vault_sealed::seesOurCookieWhereverItLies()
+{
+    QFETCH(QString, file);
+    QFETCH(int, before);
+    const auto change = [&](quint32 seed)
+    {
+        return write(live(Cookies), "SQLite format 3 " + noise(9000, seed)) && write(live(file), noise(before, seed + 1) + Mark + noise(5000, seed + 2));
+    };
+    QVERIFY(lay(live(), "mail"));
+    SealedProfile one = profile();
+    QCOMPARE(one.putAway().outcome, Outcome::Done);
+    QCOMPARE(one.getBack().outcome, Outcome::Done);
+    // Signed in since: what is there now is the right one.
+    QVERIFY(change(30));
+    const Tree now = lasting(treeOf(live()));
+    QCOMPARE(one.putAway().outcome, Outcome::Done);
+    startAgain(now);
+    if (QTest::currentTestFailed()) { return; }
+    // And in the encrypted one, when the browser has made an empty one in its place.
+    SealedProfile next = profile();
+    QCOMPARE(next.putAway().outcome, Outcome::Done);
+    QCOMPARE(next.getBack().outcome, Outcome::Done);
+    QVERIFY(!next.isSettled());
+    for (const QString& name : { Cookies, u"Network/Cookies-journal"_s, u"Network/Cookies-wal"_s }) { QFile::remove(live(name)); }
+    QVERIFY(write(live(Cookies), "SQLite format 3 " + noise(9000, 40)));
+    QCOMPARE(next.putAway().outcome, Outcome::Done);
+    startAgain(now);
 }
 
 /** Until then nobody knows whether an older Comms Hub has made them, or the browser by itself. */

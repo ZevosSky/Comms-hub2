@@ -57,7 +57,7 @@ Colours typeColours(bool dark)
                  .red = 0xcf2338, .onRed = Qt::white, .alarm = ink, .onAlarm = 0xeeeae7, .bad = 0xab1129, .closeOver = 0xc42b1c };
     }
     const QColor ink(0xf4, 0xef, 0xeb);
-    return { .frame = 0x25211f, .group = 0x2e2a27, .chosen = 0x3a3431, .picked = 0x4b433f, .field = 0x3a3431, .ink = ink, .quiet = 0xb5aca6, .value = ink, .onInk = 0x25211f,
+    return { .frame = 0x25211f, .group = 0x2e2a27, .chosen = 0x3a3431, .picked = 0x47403c, .field = 0x3a3431, .ink = ink, .quiet = 0xb5aca6, .value = ink, .onInk = 0x25211f,
              .key = theme::withAlpha(ink, .1), .keyOver = theme::withAlpha(ink, .15), .keyDown = theme::withAlpha(ink, .2), .over = theme::withAlpha(ink, .06),
              .thumb = theme::withAlpha(ink, .22), .track = 0x3a3431, .off = 0x4b433f, .offKnob = 0x8a817b,
              .red = 0xcf2338, .onRed = Qt::white, .alarm = ink, .onAlarm = 0x25211f, .bad = 0xff868d, .closeOver = 0xc42b1c };

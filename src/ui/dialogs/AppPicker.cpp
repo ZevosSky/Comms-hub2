@@ -33,6 +33,14 @@ constexpr int Heading = 24;
 constexpr int GroupGap = 18;
 constexpr double HoverWhileSearching = 0.5;                 // The pointer that happens to lie there looks less chosen than what Enter takes.
 
+/** The most of a list that ends in the middle of a row: that says it goes on. */
+int halfRowWithin(const QVector<QRect>& rows, int most)
+{
+    int end = 0;
+    for (const QRect& row : rows) { if (const int middle = row.top() + row.height() / 2; middle <= most) { end = std::max(end, middle); } }
+    return end;
+}
+
 QString enterWord() { return QStringLiteral("Enter"); }
 
 } // namespace
@@ -188,6 +196,7 @@ AppPickerSheet::AppPickerSheet(const AppPickerLook& look, QWidget* parent) : App
     m_answer = new Label(Text::Body, &Colours::quiet, m_list);
     m_answer->hide();
     m_scroll = new QuietScroll(m_list, true, this);
+    m_scroll->setFixedHeight(0);
     outer->addWidget(m_scroll);
 
     m_above = new Veil(&Colours::group, true, this);
@@ -275,15 +284,23 @@ void AppPickerSheet::place()
 void AppPickerSheet::fitRoom()
 {
     const Theme& theme = theme::current();
-    const int whole = placesOf(m_picker.content.groups, columnsFor(m_picker.content.groups)).height;
-    m_scroll->setFixedHeight(whole);
-    const int over = sizeHint().height() - m_picker.room;
-    if (over <= 0) { return; }
-    // Half a row at the lower edge says that it goes on.
-    const int row = theme.measure(m_look.row);
-    const int heading = theme.measure(Heading);
-    const int lines = std::max(2, (whole - over - heading - row / 2) / row);
-    m_scroll->setFixedHeight(heading + lines * row + row / 2);
+    const picker::Content& content = m_picker.content;
+    const int other = sizeHint().height() - m_scroll->minimumHeight() - (m_hint->contentsMargins().top() - AboveHint); // All that is not the list.
+    const Places groups = placesOf(content.groups, columnsFor(content.groups));
+    int high = groups.height;
+    if (const int most = m_picker.room - other; high > most)
+    {
+        const int least = theme.measure(Heading) + 2 * theme.measure(m_look.row) + theme.measure(m_look.row) / 2;
+        high = std::max(least, halfRowWithin(groups.rows, most));
+    }
+    // What is found has its rows elsewhere. The rest of the room stays free, and the sheet as high as it was.
+    const Places found = placesOf({ { .title = {}, .rows = content.found } }, 1);
+    const int list = content.searching && found.height > high ? halfRowWithin(found.rows, high) : high;
+    m_scroll->setFixedHeight(list);
+    m_hint->setContentsMargins(rows::Padding, AboveHint + high - list, rows::Padding + Bar, 0);
+    // The scroll area and the veils learn of a new height from an event. They have to know at once.
+    layout()->activate();
+    m_list->resize(m_scroll->viewport()->width(), std::max(m_scroll->viewport()->height(), m_list->minimumHeight()));
 }
 
 /** Where the rows go on. Beside the scroll bar, which lies in the margin. */

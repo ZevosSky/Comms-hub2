@@ -186,7 +186,7 @@ private slots:
         {
             QVERIFY2(contrast(c.ink, ground) >= 4.5, qPrintable(ground.name()));
         }
-        for (const QColor& ground : { c.frame, c.group, c.chosen, c.field }) { QVERIFY2(contrast(c.quiet, ground) >= 4.5, qPrintable(ground.name())); }
+        for (const QColor& ground : { c.frame, c.group, c.chosen, c.picked, c.field }) { QVERIFY2(contrast(c.quiet, ground) >= 4.5, qPrintable(ground.name())); }
         for (const QColor& ground : { c.frame, c.group, c.chosen }) { QVERIFY2(contrast(c.bad, ground) >= 4.5, qPrintable(ground.name())); }
         QVERIFY(contrast(c.onRed, c.red) >= 4.5);
         QVERIFY(contrast(c.onAlarm, c.alarm) >= 4.5);

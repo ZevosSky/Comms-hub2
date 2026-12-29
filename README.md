@@ -92,8 +92,8 @@ change the address to `www.gmx.com`.
 ## Texts
 
 "+" also offers Google Messages, Google's own web page for the texts of an Android phone; it has not been tried with a phone yet.
-You pair it with the phone's Messages app, and the phone has to stay online. The sign-in is its own, not Gmail's. iMessage has no web
-page, so it cannot be added.
+You pair it with the app of the same name on the phone, which has to stay online; some phones come with another one for texts. The sign-in
+is its own, not Gmail's. iMessage has no web page, so it cannot be added.
 
 ## Look
 

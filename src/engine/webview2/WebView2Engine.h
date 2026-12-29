@@ -29,6 +29,7 @@ public:
     void deleteProfileData(const QString& serviceId, std::function<void(bool)> done) override;
     void forgetSession(const QString& serviceId) override;
     void writeSignIns(std::function<void()> done) override { m_runtime->profiles().writeAll(std::move(done)); }
+    void keepWith(ProfileStore& store) override { m_runtime->keepWith(store); }
     QList<qint64> sharedProcessIds() const override;
     bool isOutdated() const override { return m_runtime->isOutdated(); }
     void restart() override { m_runtime->leaveBrowser(); }

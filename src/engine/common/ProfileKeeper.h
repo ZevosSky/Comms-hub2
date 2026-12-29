@@ -152,6 +152,9 @@ public:
     ProfileKeeper(const ProfileKeeper&) = delete;
     ProfileKeeper& operator=(const ProfileKeeper&) = delete;
 
+    /** From now on there is a store. Every profile lies in the clear so far, and some are in use. */
+    void keepWith(ProfileStore& store);
+
     quint64 open(Wish wish);                                ///< Names the wish, and then its page.
     bool cancel(quint64 id);                                ///< Nothing is opened for it any more. False: it has its page, or never was.
     void close(quint64 id, End end);
@@ -257,6 +260,7 @@ private:
     Opening* current(const QString& name, quint64 step);
     quint64 nextStep(Opening& opening);
 
+    void putAwayWhatIsNot();
     void serve(const QString& name);
     bool passesGate(const QString& name, Profile& profile, Opening& opening);
     void created(const QString& name, const void* browser, quint64 step, long result, const std::shared_ptr<KeptPage>& page);
@@ -302,6 +306,7 @@ private:
     void copyAgain(const QString& name, quint64 id);
 
     const World m_world;
+    ProfileStore* m_store;                                  ///< That of the world, or the one that came later.
     std::shared_ptr<int> m_alive = std::make_shared<int>(0); ///< Whether answers still find this object.
     ProfileMarks m_marks;
     SessionVault m_vault;

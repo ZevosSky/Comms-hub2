@@ -105,6 +105,7 @@ enum class Does
     StoreTakes,     ///< For everything that it is asked for.
     StoreIs,        ///< `who`: 0 as it should be, 1 without room, 2 kept from the files by somebody, 3 failing, 4 slow with large profiles.
     ProfileBreaks,  ///< Of a profile that nobody has. Its files are there, and Edge finds nothing in them.
+    StoreComes,     ///< There was none until now: the user turns the encryption on.
     Count
 };
 
@@ -130,7 +131,7 @@ inline QString nameOf(Does does)
         "Open", "OpenElsewhere", "Leave", "Crash", "SignIn", "LeaveSignIn", "ChangeSession", "Forget", "Erase", "WriteAll", "MoveToNewEdge",
         "Restart", "Kill", "BrowserEnds", "Standby", "PagesTake", "NextPageFails", "AnswersTake", "AnswersAre", "FileIsFree", "FileIsOpened",
         "ComingPagesHold", "StoresHeal", "ScannerReads", "ScannerIsFirst", "MarksAreRefused", "MarkIsLost", "FileIsBarred", "SharedPagesDrop",
-        "StoreTakes", "StoreIs", "ProfileBreaks" };
+        "StoreTakes", "StoreIs", "ProfileBreaks", "StoreComes" };
     static_assert(Names.size() == static_cast<std::size_t>(Does::Count));
     return QString::fromLatin1(Names.at(static_cast<std::size_t>(does)));
 }
@@ -585,11 +586,15 @@ private:
             m_storeIs = std::array { Outcome::Done, Outcome::NoRoom, Outcome::NotNow, Outcome::Failed, Outcome::TooLarge }.at(static_cast<std::size_t>(step.who) % 5);
             break;
         case Does::ProfileBreaks:
-            if (!profile.exists || profile.holder || !profile.lives.empty() || profile.job) { break; }
+            if (!m_hasStore || !profile.exists || profile.holder || !profile.lives.empty() || profile.job) { break; }
             profile.lasting = 0;
             profile.isMarked = false;
             profile.isBroken = true;
             if (!profile.madeOf) { profile.left = 0; }      // Nobody can help that.
+            break;
+        case Does::StoreComes:
+            if (std::exchange(m_hasStore, true)) { break; }
+            m_keeper->keepWith(m_store);
             break;
         case Does::Count: break;
         }
@@ -1740,7 +1745,7 @@ private:
     static constexpr qint64 StopMs = 100;
 
     const QString m_marksFile;
-    const bool m_hasStore;
+    bool m_hasStore;
     qint64 m_now = 0;
     qint64 m_awake = 0;                                     ///< Without the time in standby.
     int m_eventsNow = 0;                                    ///< One after the other, and no time went by.
@@ -1802,7 +1807,7 @@ inline std::vector<Step> sequence(quint32 seed)
         const int oneIn = does == Does::Restart || does == Does::Kill ? 16 : does == Does::SharedPagesDrop ? 2 : 4;
         if (does < Does::StoreTakes && random.bounded(oneIn) == 0) { may.push_back(does); }
     }
-    // Half of them have a store.
+    // Half of them have a store, and every fourth of these not from the start.
     const bool hasStore = random.bounded(2) == 0;
     if (hasStore) { for (const Does does : { Does::StoreTakes, Does::StoreIs, Does::ProfileBreaks }) { if (random.bounded(2) == 0) { may.push_back(does); } } }
     const int apps = oneOf({ 1, 2, Play::Apps });
@@ -1846,6 +1851,7 @@ inline std::vector<Step> sequence(quint32 seed)
                    : pace < 90 ? random.bounded(20'000) : pace < 93 ? random.bounded(100'000)
                    : std::max(oneOf({ ProfileKeeper::KnockMs, ProfileKeeper::RestoreMs, ProfileKeeper::GiveUpMs, pagesTake }) - 20, 0) + random.bounded(60);
     }
+    if (hasStore && random.bounded(4) == 0) { steps.at(static_cast<std::size_t>(random.bounded(static_cast<int>(steps.size())))).does = Does::StoreComes; }
     return steps;
 }
 
@@ -1853,7 +1859,8 @@ inline std::optional<Fault> run(const std::vector<Step>& steps, const QString& m
 {
     // Only the next start of the program reads it.
     const bool isReadAgain = std::ranges::any_of(steps, [](const Step& step) { return step.does == Does::Restart || step.does == Does::Kill; });
-    const bool hasStore = std::ranges::any_of(steps, [](const Step& step) { return step.does >= Does::StoreTakes; });
+    const bool hasStore = std::ranges::any_of(steps, [](const Step& step) { return step.does >= Does::StoreTakes; })
+                       && std::ranges::none_of(steps, [](const Step& step) { return step.does == Does::StoreComes; });
     Play play(isReadAgain ? marksFile : marksFile + u"/none"_s, hasStore);
     const auto fault = play.run(steps);
     if (sum)

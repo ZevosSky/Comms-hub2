@@ -242,6 +242,13 @@ Runtime::Runtime(LoaderApi loader, QString userDataFolder, ProfileStore* store, 
         .store = m_store });
 }
 
+void Runtime::keepWith(ProfileStore& store)
+{
+    m_store = &store;
+    for (const auto& [profile, folder] : m_folders.asKeyValueRange()) { store.found(profile, folder); }
+    m_profiles->keepWith(store);
+}
+
 Runtime::~Runtime()
 {
     m_scope.cancel();

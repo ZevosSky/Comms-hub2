@@ -74,6 +74,9 @@ public:
     /** Whether Pace::Slow is more than a word here. */
     virtual bool canSlowPages() const { return false; }
 
+    /** As EngineOptions::store, for an engine that runs without one: the user wants the encryption from now on. */
+    virtual void keepWith(ProfileStore& store) { Q_UNUSED(store) }
+
     /** The app is removed or gets another address: what was kept in memory for its next page is dropped. Files stay. */
     virtual void forgetSession(const QString& serviceId) { Q_UNUSED(serviceId) }
 

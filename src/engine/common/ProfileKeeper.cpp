@@ -104,14 +104,32 @@ void ProfileMarks::save() const
 
 // --------------------------------------------------------------------------------------------------------------- the wishes
 
-ProfileKeeper::ProfileKeeper(World world) : m_world(std::move(world)), m_marks(m_world.marksFile), m_vault(m_world.cipher)
+ProfileKeeper::ProfileKeeper(World world) : m_world(std::move(world)), m_store(m_world.store), m_marks(m_world.marksFile), m_vault(m_world.cipher)
 {
-    if (!m_world.store) { return; }
-    for (const QString& name : m_world.store->inTheClear())
+    if (m_store) { putAwayWhatIsNot(); }
+}
+
+void ProfileKeeper::putAwayWhatIsNot()
+{
+    for (const QString& name : m_store->inTheClear())
     {
         m_profiles[name].isInTheClear = true;
         rest(name);
     }
+}
+
+void ProfileKeeper::keepWith(ProfileStore& store)
+{
+    if (m_store) { return; }
+    m_store = &store;
+    for (auto& [name, profile] : m_profiles)
+    {
+        // The browser has it, or is about to.
+        if (profile.pages.empty() && !profile.opening && profile.asked.empty()) { continue; }
+        profile.isHere = true;
+        profile.isInTheClear = true;
+    }
+    putAwayWhatIsNot();
 }
 
 ProfileKeeper::~ProfileKeeper()
@@ -506,7 +524,7 @@ void ProfileKeeper::knocked(const QString& name, quint64 knock, std::optional<bo
         }
         Profile& profile = m_profiles[name];
         const bool isGood = profile.isProved || profile.isMarked;
-        if (m_world.store && !isGood && profile.goBacks < MaxGoBacks && m_world.store->canGoBack(name))
+        if (m_store && !isGood && profile.goBacks < MaxGoBacks && m_store->canGoBack(name))
         {
             const bool isOpen = !std::ranges::all_of(profile.pages, &Page::lost)
                 || std::ranges::any_of(asked, [now = m_world.now()](const auto& one) { return now - one.second.at < NeverMs; });
@@ -838,7 +856,7 @@ void ProfileKeeper::copyAgain(const QString& name, quint64 id)
 /** Whether the browser may have it now. If not, that is seen to, and settle() comes again. */
 bool ProfileKeeper::isBack(const QString& name)
 {
-    if (!m_world.store) { return true; }
+    if (!m_store) { return true; }
     Profile& profile = m_profiles[name];
     const Named& first = profile.wishes.front();
     const bool isErasing = first.wish.purpose == Purpose::Erasing;
@@ -846,7 +864,7 @@ bool ProfileKeeper::isBack(const QString& name)
     // Settling touches nothing that a page has.
     if (isReady && (!profile.task || *profile.task == Task::Settle)) { return true; }
     if (!profile.task) { start(name, isErasing || profile.isToForget ? Task::Forget : Task::GetBack); }
-    else if (*profile.task == Task::PutAway) { m_world.store->stop(name); }
+    else if (*profile.task == Task::PutAway) { m_store->stop(name); }
     return false;
 }
 
@@ -855,7 +873,7 @@ void ProfileKeeper::start(const QString& name, Task task)
     Profile& profile = m_profiles[name];
     profile.task = task;
     if (task == Task::PutAway) { profile.isHere = false; }
-    m_world.store->run(task, name, [this, alive = std::weak_ptr<int>(m_alive), name, task](const StoreResult& result)
+    m_store->run(task, name, [this, alive = std::weak_ptr<int>(m_alive), name, task](const StoreResult& result)
     {
         if (alive.expired()) { return; }
         m_profiles[name].task.reset();
@@ -920,11 +938,11 @@ void ProfileKeeper::done(const QString& name, Task task, const StoreResult& resu
 void ProfileKeeper::proved(const QString& name)
 {
     Profile& profile = m_profiles[name];
-    if (!m_world.store || !profile.isHere) { return; }
+    if (!m_store || !profile.isHere) { return; }
     profile.isProved = true;
     profile.goBacks = 0;
     if (std::exchange(profile.willSettle, true)) { return; }
-    later(m_world.store->settleAfterMs(), [this, name, away = profile.away]
+    later(m_store->settleAfterMs(), [this, name, away = profile.away]
     {
         Profile& known = m_profiles[name];
         if (known.away != away) { return; }                 // That has got rid of it as well.
@@ -940,7 +958,7 @@ void ProfileKeeper::goBack(const QString& name, qint64 until)
     HUB_NOTE(name) << "does not work any more";
     profile.task = Task::GoBack;
     profile.isHere = false;
-    m_world.store->run(Task::GoBack, name, [this, alive = std::weak_ptr<int>(m_alive), name, until](const StoreResult& result)
+    m_store->run(Task::GoBack, name, [this, alive = std::weak_ptr<int>(m_alive), name, until](const StoreResult& result)
     {
         if (alive.expired()) { return; }
         if (result.outcome == StoreResult::Outcome::NotNow && m_world.now() < until)
@@ -977,7 +995,7 @@ void ProfileKeeper::rest(const QString& name)
         return;
     }
     const qint64 now = m_world.now();
-    if (!profile.putAwayAt) { profile.putAwayAt = now + m_world.store->putAwayAfterMs(); }
+    if (!profile.putAwayAt) { profile.putAwayAt = now + m_store->putAwayAfterMs(); }
     qint64 at = std::max(*profile.putAwayAt, profile.notBefore);
     // One that the browser still makes opens the profile, though nobody waits for it any more.
     for (const auto& [step, asked] : profile.asked) { at = std::max(at, asked.at + NeverMs); }

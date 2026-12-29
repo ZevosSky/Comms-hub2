@@ -90,6 +90,7 @@ public:
     Runtime(LoaderApi loader, QString userDataFolder, ProfileStore* store = nullptr, Guest guest = Guest::No);
     ~Runtime() override;
 
+    void keepWith(ProfileStore& store);        ///< See Engine::keepWith().
     HRESULT apartmentResult() const noexcept { return m_apartment.result(); }
 
     /** Starts creating the environment unless one exists or is on its way. Answers with one of the two signals. */
@@ -158,7 +159,7 @@ private:
     const ComApartment m_apartment;
     const LoaderApi m_loader;
     const QString m_userDataFolder;
-    ProfileStore* const m_store;               ///< Null: the profiles stay as they are.
+    ProfileStore* m_store;                     ///< Null: the profiles stay as they are.
     const Guest m_guest;
     HWND m_parking = nullptr;
     std::shared_ptr<Browser> m_browser;

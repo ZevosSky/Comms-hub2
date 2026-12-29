@@ -306,7 +306,8 @@ Its limits:
   If the tray goes away while the window is hidden, as on GNOME when the screen is locked, the window waits in the taskbar
   and is hidden again when the tray returns.
 - **Encrypting your sign-ins.** "Encrypt sign-ins" in the settings is off until you turn it on. See "What the encryption does, and what it
-  does not". You can turn it off again, and stay signed in both times.
+  does not". You can turn it off again, and stay signed in both times. Only on Windows, sites that forget you when the browser closes ask again
+  after you have turned it off, because Comms Hub starts again for that.
 - **Passphrase.** Your system keeps the key of encrypted sign-ins. You can have them opened with a passphrase instead: Comms Hub then asks
   for it at every start, also when it starts itself again, and at no other time. Until you have typed it no app loads and no alert
   arrives; a hidden start waits in the tray. Nobody can recover it: "Forgotten?" lets you start afresh and sign in again.
@@ -482,6 +483,7 @@ The pages are treated as untrusted, even the ones you signed in to.
   once its first page is open, on Windows from the start. They can read that of the processes that show the pages. On Linux
   they cannot if you have installed the `.deb` or `.rpm` package. On Windows these are Edge's processes, with the sign-ins of
   the apps that are awake, and no program that uses Edge can prevent it. An administrator can read everything.
+  - On Windows some tools that arrange windows, such as PowerToys, may therefore not be able to tell that a window is Comms Hub's.
   - On Linux Comms Hub overwrites memory that it gives back. That leaves less of an app's sign-in behind when the app sleeps, is
     signed out or removed, but not nothing: some pieces stay until their place is used again.
   - On Linux it leaves no file with its memory when it crashes. If an older version has left one in Comms Hub's folder, it is

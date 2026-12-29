@@ -10,7 +10,8 @@
  * there, and no program that uses Edge can close those. What the list leaves to other programs of the user:
  *  - to wait for this one and to end it: the second start of the program does that, installers and the task manager do.
  *  - to ask about it (which program, since when, how much memory). Not all of that is needed by us. Others need it: PuTTY had
- *    such a list without PROCESS_QUERY_INFORMATION once, and Windows' own screen reader could no longer read its windows.
+ *    such a list without PROCESS_QUERY_INFORMATION once, and Windows' own screen reader could no longer read its windows. So the list
+ *    must not leave them less than this.
  */
 #pragma once
 

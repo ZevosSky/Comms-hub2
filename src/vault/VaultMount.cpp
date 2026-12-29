@@ -218,10 +218,21 @@ VaultMount::Result VaultMount::start(const QString& vault, const MasterKeys& key
     return {};
 }
 
+bool VaultMount::hasEnded() const
+{
+    mount::Order late;
+    ssize_t got = 0;
+    do { got = ::recv(m_socket, &late, sizeof late, MSG_DONTWAIT); } while (got > 0 || (got < 0 && errno == EINTR));
+    const bool isOver = got == 0 || errno != EAGAIN;
+    wipe(&late, sizeof late);
+    return isOver;
+}
+
 bool VaultMount::isServing() const
 {
-    pollfd end { m_socket, POLLIN, 0 };
-    if (m_socket < 0 || ::poll(&end, 1, 0) != 0) { return false; }
+    char first = 0;
+    const ssize_t got = m_socket < 0 ? 0 : ::recv(m_socket, &first, sizeof first, MSG_PEEK | MSG_DONTWAIT); // An answer may lie there, see hasEnded().
+    if (got == 0 || (got < 0 && errno != EAGAIN && errno != EINTR)) { return false; }
     struct stat now {};
     struct stat above {};
     return ::stat(QFile::encodeName(m_path).constData(), &now) == 0 && ::stat(QFile::encodeName(QFileInfo(m_path).path()).constData(), &above) == 0

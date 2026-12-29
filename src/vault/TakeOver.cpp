@@ -94,6 +94,9 @@ TakeOver::Result TakeOver::take(const QString& name)
     const fs::path from = m_plain / pathOf(name);
     const fs::path to = m_shown / pathOf(name);
     const fs::path coming = with(to, Coming);
+    // What the pages wrote last is not on the disk yet. After a power cut while this copies, the logs of their databases would end in half a
+    // record, and the browser throws such a database away at the start after the next. If this fails, nothing is worse than without it.
+    static_cast<void>(m_copy.syncDisk(m_plain));
     m_copy.begin();
     std::error_code ignored;
     fs::remove_all(coming, ignored);

@@ -137,6 +137,7 @@ public:
     static constexpr int ChangeMs = 3'000;                  ///< For each of the two answers that a page beside others waits for.
     static constexpr int LookSoonMs = 100;                  ///< After a page has closed beside others, should Edge take its time to drop them,
     static constexpr int LookAgainMs = 1'000;               ///< and for the last time.
+    static constexpr int MaxGivesBack = 2;                  ///< In a row. Edge may drop them once more while they are given back.
     static constexpr int FreshMs = 2'000;                   ///< What was read longer ago may have been deleted by its site since.
     static constexpr int CrashedMs = 65'000;                ///< An app opens its next page a minute after a crash at the latest.
     static constexpr int SignedInMs = 5'000;
@@ -281,7 +282,7 @@ private:
     // Nobody holds `page` for these. Closed, it answers no more, and then `then` never runs.
     void give(KeptPage* page, const std::shared_ptr<const SessionCookies>& cookies, const std::function<bool()>& mayGoOn, const std::function<void()>& then);
     void lookAfter(const QString& name, KeptPage* page, const std::function<void()>& then);
-    void read(const QString& name, KeptPage* page, const std::function<void(bool ok)>& then, bool isAgain = false);
+    void read(const QString& name, KeptPage* page, const std::function<void(bool ok)>& then, int given = 0);
     void giveBack(const QString& name, KeptPage* page, const void* browser, const SessionCookies& now, const std::function<void()>& then);
     void lookAfterOthers(const QString& name, const void* browser);
     void lookAgain(const QString& name, const void* browser);

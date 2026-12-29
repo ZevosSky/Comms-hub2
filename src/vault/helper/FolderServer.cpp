@@ -45,6 +45,9 @@ constexpr mode_t FolderRights = 0700;
 /** For so long something waits for what was written before it. Mostly that takes less than one, and no program may hang because of it. */
 constexpr std::chrono::milliseconds EarlierPatience(250);
 
+/** Below that. Most of what a browser writes into one file is smaller, and more would only make others slower. */
+constexpr std::uint64_t LittleRoom = 16 * 1024 * 1024;
+
 int resultOf(int returned) { return returned == 0 ? 0 : -errno; }
 
 /** `length` is that of the contents, if it is a file. */
@@ -79,6 +82,8 @@ struct FolderServer::Node
     bool isGone = false;                                    ///< Deleted. Whoever has it open may go on.
     std::unique_ptr<StoredFile> file;                       ///< One for all who have it open.
     int opens = 0;
+    /** Whoever has it open writes past the cache of the kernel, or did so last. The same for all at a time, or one would not see the other's. */
+    bool isPastCache = false;
 };
 
 /** A message of the kernel. Everything in it is looked at before it is used. */
@@ -555,13 +560,28 @@ int FolderServer::room(Answer& answer) const
 
 // --------------------------------------------------------------------------------------------------------------- files
 
-void FolderServer::isOpened(Node& node, std::uint32_t flags)
+bool FolderServer::hasLittleRoom() const
 {
+    struct statvfs now {};
+    return ::fstatvfs(m_folder, &now) == 0 && std::uint64_t(now.f_bavail) * now.f_frsize < LittleRoom;
+}
+
+std::uint32_t FolderServer::isOpened(Node& node, std::uint32_t flags)
+{
+    const bool isToWrite = (flags & O_ACCMODE) != O_RDONLY;
+    std::uint32_t answer = node.isPastCache ? FOPEN_DIRECT_IO : FOPEN_KEEP_CACHE; // Nobody else has changed it.
+    if (node.opens == 0)
+    {
+        const bool wasPastCache = std::exchange(node.isPastCache, isToWrite && hasLittleRoom());
+        answer = node.isPastCache ? FOPEN_DIRECT_IO : wasPastCache ? 0 : FOPEN_KEEP_CACHE;
+    }
     ++node.opens;
     ++m_open;
-    const bool isToWrite = (flags & O_ACCMODE) != O_RDONLY && !node.isGone;
-    if (!m_handOver || !isToWrite || m_writtenIn.contains(node.folder->number)) { return; }
-    if (m_handOver->watch(pathOf(*node.folder))) { m_writtenIn.insert(node.folder->number); }
+    if (m_handOver && isToWrite && !node.isGone && !m_writtenIn.contains(node.folder->number))
+    {
+        if (m_handOver->watch(pathOf(*node.folder))) { m_writtenIn.insert(node.folder->number); }
+    }
+    return answer;
 }
 
 int FolderServer::open(const Request& request, Answer& answer)
@@ -573,8 +593,7 @@ int FolderServer::open(const Request& request, Answer& answer)
         if (const int error = StoredFile::open(m_folder, pathOf(*node).c_str(), m_keys, node->file); error != 0) { return error; }
     }
     const auto* const given = request.as<fuse_open_in>();
-    isOpened(*node, given ? given->flags : 0);
-    answer.say<fuse_open_out>().open_flags = FOPEN_KEEP_CACHE; // Nobody else has changed it.
+    answer.say<fuse_open_out>().open_flags = isOpened(*node, given ? given->flags : 0);
     return 0;
 }
 
@@ -600,8 +619,7 @@ int FolderServer::create(const Request& request, Answer& answer)
     NodePtr node;
     if (const int error = enter(folder, name, &both.entry, &node); error != 0) { return error; }
     if (!node->file) { node->file = std::move(file); }
-    isOpened(*node, given->flags);
-    both.open.open_flags = FOPEN_KEEP_CACHE;
+    both.open.open_flags = isOpened(*node, given->flags);
     return 0;
 }
 

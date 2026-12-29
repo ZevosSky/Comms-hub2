@@ -1610,7 +1610,9 @@ private:
             life.misses = profile.misses;
             if (life.hasTried && !life.hasFile) { missed(life); }
             if (life.isLess && !isEraser) { less(life); }
-            if (page.isLastTry && page.mayGoBack && life.hasFile && life.isLess) { fault(u"a profile is broken, and nobody takes what it was made of"_s); }
+            // On a disk that fails nobody can. What it was made of stays for the next start.
+            const bool canGoBack = page.mayGoBack && m_storeIs != Outcome::Failed;
+            if (page.isLastTry && canGoBack && life.hasFile && life.isLess) { fault(u"a profile is broken, and nobody takes what it was made of"_s); }
             if (page.isLastTry && life.isSeenHeld) { fault(u"a page is handed out that is known to be signed out"_s); }
         }
         m_tally.served += life.isUsed ? 0 : 1;

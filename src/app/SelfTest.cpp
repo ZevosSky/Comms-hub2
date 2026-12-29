@@ -1393,6 +1393,7 @@ QString SelfTest::keepsOthersOut()
     print(u"      other programs of this user can open the memory of %1 of %2 processes of Edge, but not that of Comms Hub"_s.arg(open).arg(others.size()));
     print(u"      by one of its windows, as screen readers may, that of Comms Hub is %1"_s.arg(answerOn(u"window"_s)));
     print(u"      a screen reader finds %1 names in its window"_s.arg(answerOn(u"names"_s)));
+    if (answerOn(u"names"_s).toInt() == 0) { return u"a screen reader finds nothing in the window"_s; }
     return {};
 }
 

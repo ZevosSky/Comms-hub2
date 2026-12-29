@@ -65,8 +65,10 @@ public:
     /** What start() was given. The helper still has it, and Comms Hub itself keeps none. Empty: it does not answer. */
     MasterKeys keys() const;
     const QString& path() const { return m_path; }
-    /** Can be read, and gives nothing, once the helper has ended by itself. */
+    /** Can be read once the helper has ended by itself: see hasEnded(). */
     int socket() const { return m_socket; }
+    /** On the thread that calls keys(). What that no longer waited for arrives on the socket as well, and is thrown away. */
+    bool hasEnded() const;
     qint64 helper() const { return m_helper; }
 
 private:

@@ -10,6 +10,11 @@
  * LevelDB would find half a record, call its database damaged, and the browser would throw it away. HandOver.h says how it soon gets to us
  * nevertheless.
  *
+ * NOT WITH LITTLE ROOM ON THE DISK. What the kernel has accepted can then find none later on, and all that is left is an error as the file is
+ * closed. The browser takes no notice of that one: it puts the empty file in the place of the old one. So whoever opens a file to write then
+ * does without the cache, and hears of it from the write itself, as on the disk. The old file stays. Such a file cannot be mapped into the
+ * memory of a program: the browser then has its cache for graphics in memory only, until the next start.
+ *
  * ONE THING AFTER THE OTHER. The kernel hands in the parts of a file in their order, and that way they reach the system. Several threads
  * would write a later part before an earlier one, and if we were killed just then, there would be a hole in the file. Only a sync
  * waits for the disk, so those have threads of their own. By then everything it is about has been written.
@@ -95,7 +100,9 @@ private:
     int enter(const NodePtr& folder, const char* name, void* entry, NodePtr* found);
     void leave(const Node& folder, const char* name);
     void forget(std::uint64_t id, std::uint64_t count);
-    void isOpened(Node& node, std::uint32_t flags);
+    /** Returns what the kernel is to know of it. `flags`: how it was asked for. */
+    std::uint32_t isOpened(Node& node, std::uint32_t flags);
+    bool hasLittleRoom() const;
 
     int lookUp(const Request& request, Answer& answer);
     int getAttributes(const Request& request, Answer& answer);

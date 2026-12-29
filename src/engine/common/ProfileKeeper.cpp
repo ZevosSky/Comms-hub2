@@ -690,6 +690,7 @@ void ProfileKeeper::closeUnused(const QString& name, const std::shared_ptr<KeptP
     unused.isForgotten = isForgotten;
     m_profiles[name].pages.push_back(std::move(unused));
     page->refuseAll();
+    lookAgain(name, browser);                               // It may stay for a while, and Edge may have dropped them as it was made.
     settleSoon(name);
 }
 
@@ -731,11 +732,12 @@ void ProfileKeeper::ready(const QString& name)
         if (!opened.isShared)
         {
             // It has them now. They stay in here for a moment, should Edge still drop them for a page that went as this one was made.
+            // Then it is asked for what its site has made of them, should Edge end before the first copy.
             if (profile.keptAt)
             {
                 profile.keptAt = m_world.now();
                 profile.keptFrom = opened.browser;
-                later(FreshMs, [this, name, at = profile.keptAt] { if (m_profiles[name].keptAt == at) { drop(name); } });
+                later(FreshMs, [this, name, at = profile.keptAt] { if (m_profiles[name].keptAt == at) { drop(name); copy(name); } });
             }
             opened.page->devTools(SetCookies, SessionCookies::ours().toSet(), [](bool, Text) {});
             lookAgain(name, opened.browser);
@@ -784,7 +786,6 @@ void ProfileKeeper::settle(const QString& name)
 
     last->state = State::Reading;
     last->reading = ++m_last;
-    if (!isFresh(name, last->browser)) { drop(name); }      // The page may have been read before, and has run since.
     const auto page = last->page;
     const quint64 reading = last->reading;
     later(ReadMs, [this, name, reading] { haveRead(name, reading, false, true); });
@@ -1080,9 +1081,9 @@ void ProfileKeeper::keep(const QString& name, const void* browser, const Session
 }
 
 /** Into the vault. */
-void ProfileKeeper::read(const QString& name, KeptPage* page, const std::function<void(bool ok)>& then, bool isAgain)
+void ProfileKeeper::read(const QString& name, KeptPage* page, const std::function<void(bool ok)>& then, int given)
 {
-    page->devTools(ReadCookies, NoParameters, [this, name, page, then, isAgain, askedAt = m_world.now()](bool ok, Text answer)
+    page->devTools(ReadCookies, NoParameters, [this, name, page, then, given, askedAt = m_world.now()](bool ok, Text answer)
     {
         const auto cookies = ok ? SessionCookies::from(answer) : std::nullopt;
         const auto browser = browserOf(name, page);
@@ -1093,11 +1094,11 @@ void ProfileKeeper::read(const QString& name, KeptPage* page, const std::functio
             keep(name, *browser, *cookies);
             then(true);
         }
-        else if (isAgain) { then(true); }                   // What is in the vault is as good as it gets.
+        else if (given >= MaxGivesBack) { then(true); }     // What is in the vault is as good as it gets.
         // They were being put back already. Twice could be over what a site has set in between.
-        else if (m_profiles[name].gaveAt >= askedAt) { read(name, page, then); }
+        else if (m_profiles[name].gaveAt >= askedAt) { read(name, page, then, given); }
         // Edge has just dropped them, or has never had ours. The page may close after this, and its site has gone on meanwhile.
-        else { giveBack(name, page, *browser, *cookies, [this, name, page, then] { read(name, page, then, true); }); }
+        else { giveBack(name, page, *browser, *cookies, [this, name, page, then, given] { read(name, page, then, given + 1); }); }
     });
 }
 

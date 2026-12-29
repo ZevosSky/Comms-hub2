@@ -3,6 +3,7 @@
  * @brief A choice with all its values in sight: words beside each other, the one that holds in strong ink.
  *
  * The other form of ChoiceRow, for themes with room for it. A radio group: Tab reaches the chosen word, the arrows choose.
+ * In a theme that has drops the word that holds stands on one, and the drop glides to the next.
  */
 #pragma once
 
@@ -12,6 +13,8 @@
 
 namespace hub
 {
+
+class Drop;
 
 class WordChoice : public QWidget
 {
@@ -39,11 +42,13 @@ private:
     class Word;
     /** Beside the label if all of them fit, else below it from its left edge, in as many lines as needed. */
     int place(int width, bool apply) const;
+    QRectF dropOf(int option) const;                    ///< The drop below this word.
     void step(int option);                              ///< With the keyboard: goes there and chooses it.
 
     QString m_label;
     QString m_unit;
     QVector<Word*> m_words;                             // Children, owned by Qt's parent link.
+    Drop* m_drop = nullptr;                             ///< Only in a theme that has drops.
     int m_chosen = -1;
     bool m_available = true;
     mutable QPointF m_unitPlace;                        ///< Set by place().

@@ -9,8 +9,9 @@ libraries in `lib/` with your own build of the same version.
 Qt and the Chromium inside Qt WebEngine contain code of many other projects. Qt lists them with their licences at
 https://doc.qt.io/qt-6/licenses-used-in-qt.html and https://doc.qt.io/qt-6/qtwebengine-licensing.html.
 
-The program itself contains the font Hanken Grotesk under the SIL Open Font License 1.1 (`OFL-HankenGrotesk.txt`), from
-https://github.com/marcologous/hanken-grotesk.
+The program itself contains two fonts under the SIL Open Font License 1.1: Hanken Grotesk (`OFL-HankenGrotesk.txt`), from
+https://github.com/marcologous/hanken-grotesk, and Barlow Condensed (`OFL-BarlowCondensed.txt`), from
+https://github.com/jpt/barlow.
 
 Its module for the dock on Wayland, `bin/libdocklayer.so`, contains code that wayland-scanner made from three protocol
 descriptions: wlr-layer-shell and wlr-foreign-toplevel-management of the wlroots project

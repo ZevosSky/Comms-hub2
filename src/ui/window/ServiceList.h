@@ -19,6 +19,7 @@ namespace hub
 {
 
 class AppTile;
+class Drop;
 
 class ServiceList : public QWidget
 {
@@ -66,6 +67,8 @@ private:
     void setTabStop();
     void reveal(int index);
     void movePlate();
+    QRectF plateAt(double index) const;
+    void paintTiles(QPainter& painter, const QRect& area, bool marks) const; ///< Their pictures or their marks, as they show while the drop passes.
     void runPulse();
 
     HubActions& m_actions;
@@ -76,6 +79,7 @@ private:
     Tween* m_slide;                                         ///< How much of the way to a new order is done, 0 .. 1.
     Tween* m_plate;                                         ///< Where the plate of the open app is, in tiles.
     Tween* m_plateShown;                                    ///< Its opacity: with no app open there is no plate.
+    Drop* m_drop = nullptr;                                 ///< The plate on its way, in a theme that has drops.
     std::optional<Service> m_plateOf;                       ///< The app it belongs or, on its way out, belonged to.
     int m_open = -1;
     QString m_openId;
@@ -97,6 +101,8 @@ public:
     void setDragged(bool dragged);
     void slideFrom(int y) { m_from = y; }                   ///< Where the way to the next place begins.
     int slidesFrom() const { return m_from; }
+    ControlState tileState() const;
+    TileMotion tileMotion() const;
 
 protected:
     void paintEvent(QPaintEvent* event) override;

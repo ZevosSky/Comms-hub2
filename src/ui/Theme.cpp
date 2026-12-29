@@ -353,16 +353,27 @@ void Theme::paintTab(QPainter& painter, const QRectF& rect, const QString& text,
     if (state.focus && state.chosen) { paintFocus(painter, rect, m_measures.commandRadius); }
 }
 
-void Theme::paintPlate(QPainter& painter, const QRectF& tile, const ControlState& state, const Service*) const
+QRectF Theme::plateOf(const QRectF& tile) const
 {
     const double side = measure(m_measures.plate);
-    const QRectF plate(tile.center().x() - side / 2, tile.center().y() - side / 2, side, side);
+    return { tile.center().x() - side / 2, tile.center().y() - side / 2, side, side };
+}
+
+void Theme::paintPlate(QPainter& painter, const QRectF& tile, const ControlState& state, const Service*) const
+{
+    const QRectF plate = plateOf(tile);
     const QColor ground = state.chosen ? m_colours.chosen : theme::warmed(state, theme::withAlpha(m_colours.key, 0), m_colours.key, m_colours.keyOver);
     theme::fillRounded(painter, plate, m_measures.plateRadius, ground);
     if (state.focus) { paintFocus(painter, plate, m_measures.plateRadius); }
 }
 
 void Theme::paintTile(QPainter& painter, const QRectF& rect, const rail::Tile& tile, const ControlState& state, const TileMotion& motion) const
+{
+    paintTilePicture(painter, rect, tile, state, motion);
+    paintTileMarks(painter, rect, tile, state, motion);
+}
+
+void Theme::paintTilePicture(QPainter& painter, const QRectF& rect, const rail::Tile& tile, const ControlState& state, const TileMotion& motion) const
 {
     const double full = measure(m_measures.tileIcon);
     const double side = full * (1.0 - .25 * motion.rest);
@@ -378,7 +389,11 @@ void Theme::paintTile(QPainter& painter, const QRectF& rect, const rail::Tile& t
     asleep.opacity = over;
     if (motion.rest < 1.0) { paintServiceIcon(painter, picture, tile.service, awake, qRound(full)); }
     if (motion.rest > 0.0) { paintServiceIcon(painter, picture, tile.service, asleep, qRound(full * .75)); }
+}
 
+void Theme::paintTileMarks(QPainter& painter, const QRectF& rect, const rail::Tile& tile, const ControlState& state, const TileMotion& motion) const
+{
+    const double full = measure(m_measures.tileIcon);
     const QRectF icon(rect.center().x() - full / 2, rect.center().y() - full / 2, full, full);
     const QColor ring = state.chosen ? m_colours.chosen : m_colours.frame;
     const QPoint out = m_measures.tileMark;

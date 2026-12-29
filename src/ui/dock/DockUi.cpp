@@ -182,7 +182,7 @@ protected:
         }
         const bool lit = underMouse() || hasFocus();
         const QRect area = rect().translated(qRound((1.0 - m_way->value()) * (m_right ? width() : -width())), 0);
-        paintGround(*this, area, corners(), jointsAtEdge(m_right, height()), lit ? c.chosen : c.frame);
+        paintGround(*this, area, corners(), jointsAtEdge(m_right, height()), lit ? c.picked : c.frame);
         QPainter painter(this);
         const QPointF middle = QRectF(area).center();
         theme::fillRounded(painter, QRectF(middle.x() - 1.5, middle.y() - 16.0, 3.0, 32.0), 1.5, lit ? c.ink : c.quiet);
@@ -853,7 +853,7 @@ private:
         m_trigger.reset(new TriggerHandle);
         m_trigger->setUnread(rail::unread(m_snapshot));
         connect(m_trigger.get(), &QPushButton::clicked, this, [this] { openAtHandle(); });
-        letPull(*new DockPull(*m_trigger));                 // Its child.
+        letPull(*new DockPull(*m_trigger), true);           // Its child.
     }
 
     /**
@@ -889,7 +889,8 @@ private:
         moveTo(corner, isRound ? screens.at((screens.indexOf(m_stage.screen()) + 1) % screens.size()) : nullptr);
     }
 
-    void letPull(const DockPull& pull)
+    /** `opens`: whoever pulls at the handle and lets go near its corner has pulled the dock out. */
+    void letPull(const DockPull& pull, bool opens = false)
     {
         connect(&pull, &DockPull::moved, this, [this](const QPoint& mouse)
         {
@@ -898,11 +899,13 @@ private:
             m_target = under;
             place();
         });
-        connect(&pull, &DockPull::ended, this, [this](bool dropped)
+        connect(&pull, &DockPull::ended, this, [this, opens](bool dropped)
         {
             const std::optional<DockSpot> target = std::exchange(m_target, {});
             place();
-            if (dropped && target && target->screen) { moveTo(target->corner, target->screen); }
+            if (!dropped || !target || !target->screen) { return; }
+            if (opens && target->screen == m_stage.screen() && target->corner == m_snapshot.settings.dockCorner) { openAtHandle(); }
+            else { moveTo(target->corner, target->screen); }
         });
     }
 

@@ -4,6 +4,7 @@
  */
 #include "engine/webview2/WebView2Runtime.h"
 
+#include "engine/common/LastOpened.h"
 #include "engine/webview2/WebView2Store.h"
 #include "update/Copy.h"
 
@@ -270,6 +271,7 @@ void Runtime::requestEnvironment()
 
 void Runtime::askForEnvironment()
 {
+    beforeABrowserStarts();
     const auto completed = makeCallback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
         m_scope, [this](HRESULT result, ICoreWebView2Environment* environment) { onEnvironment(result, environment); });
     const auto options = ComPtr<ICoreWebView2EnvironmentOptions>::adopt(new EnvironmentOptions(m_guest == Guest::No));
@@ -277,6 +279,11 @@ void Runtime::askForEnvironment()
         m_loader.createEnvironment(nullptr, wide(m_userDataFolder), options.get(), completed.get());
     // m_starting is false again when the handler already ran inside the call.
     if (FAILED(started) && m_starting) { refused(started); }
+}
+
+void Runtime::beforeABrowserStarts() const
+{
+    if (!isBrowserIn(m_userDataFolder)) { forgetLastOpened(m_userDataFolder); }
 }
 
 void Runtime::refused(HRESULT result)
@@ -460,6 +467,7 @@ HRESULT Runtime::createController(Browser& browser, const QString& profile, ICor
     if (!locale) { return E_NOINTERFACE; }
     locale->put_ScriptLocale(wide(QLocale::system().bcp47Name()));
 
+    if (!browser.life.isRunning()) { beforeABrowserStarts(); } // It may have been ended by force after its last page.
     browser.life.asked();
     const HRESULT asked = browser.environment->CreateCoreWebView2ControllerWithOptions(m_parking, options.get(), completed);
     if (FAILED(asked)) { browser.life.failed(); }

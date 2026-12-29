@@ -13,9 +13,16 @@
 
 #include <cstdint>
 #include <functional>
+#include <string_view>
 
 namespace hub
 {
+
+/**
+ * The host of the cookie by which ProfileKeeper recognises a profile. Every page of ours gives it one, so a file of cookies without it is none
+ * that anybody has signed in with. "invalid" is reserved: no such host can exist, so none ever gets it. SQLite keeps it as it stands here.
+ */
+inline constexpr std::string_view MarkHost = "opened.comms-hub.invalid";
 
 struct StoreResult
 {

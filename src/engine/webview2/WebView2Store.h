@@ -76,6 +76,9 @@ private:
 /** Whether anybody has the profile's cookies open, or the storage of its pages, where some sites keep the sign-in. */
 CookieFile lookAtSignIns(const QString& profileFolder);
 
+/** Whether a browser runs with this data folder, ours or one that is still ending. */
+bool isBrowserIn(const QString& userDataFolder);
+
 /** Windows keeps the key, and only this process can use it. */
 SessionVault::Cipher memoryCipher();
 

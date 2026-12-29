@@ -11,6 +11,8 @@
 #include "engine/webview2/WebView2View.h"
 #endif
 
+#include <QDir>
+#include <QFile>
 #include <QTemporaryDir>
 #include <QTest>
 
@@ -396,6 +398,7 @@ private slots:
     void aReloadSendsNoFormUnasked();
     void profileIsDeleted();
     void theFolderIsForUsAlone();
+    void aNewBrowserOpensNothingByItself();
     void aTakenFolderIsWaitedFor_data();
     void aTakenFolderIsWaitedFor();
     void nobodyDeletesInATakenFolder();
@@ -645,6 +648,46 @@ void TestEdge::theFolderIsForUsAlone()
         QCOMPARE(edge.isForUsAlone, guest == Guest::No);
         QVERIFY(edge.switches.contains(u"--auth-server-allowlist=comms-hub.invalid"_s)); // Nobody gets the account of Windows unasked.
     }
+#endif
+}
+
+/** Edge opens what the last one had open when somebody ended it by force, an encrypted profile too (tests/lab/disk_lab.cpp, question C). */
+void TestEdge::aNewBrowserOpensNothingByItself()
+{
+#ifdef Q_OS_WIN
+    QTemporaryDir folder;
+    const QString inside = folder.filePath(u"EBWebView/"_s);
+    const QByteArray before = R"({"profile":{"last_active_profiles":["one","two"],"last_used":"two"}})";
+    const QByteArray after = R"({"profile":{"last_active_profiles":[],"last_used":"two"}})";
+    QVERIFY(QDir().mkpath(inside));
+    const auto crash = [&] { QFile file(inside + u"Local State"_s); return file.open(QIODevice::WriteOnly) && file.write(before) == before.size(); };
+    const auto list = [&] { QFile file(inside + u"Local State"_s); return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray(); };
+    const auto running = [&]
+    {
+        return CreateFileW(QDir::toNativeSeparators(inside + u"lockfile"_s).toStdWString().c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
+    };
+    Edge edge;
+    Runtime runtime(Edge::loader(), folder.path());
+
+    QVERIFY(crash());
+    const HANDLE other = running();
+    QVERIFY(other != INVALID_HANDLE_VALUE);
+    runtime.requestEnvironment();
+    QVERIFY(runtime.hasEnvironment());
+    QCOMPARE(list(), before);                               // The one that is running writes there.
+    CloseHandle(other);
+    Runtime next(Edge::loader(), folder.path());
+    next.requestEnvironment();
+    QCOMPARE(list(), after);
+
+    // Ended by force after its last page, so nobody makes a new environment.
+    QVERIFY(crash());
+    const auto browser = runtime.browser();
+    QVERIFY(browser);
+    bool isMade = false;
+    runtime.open(browser, QString::fromWCharArray(Profile), ProfileKeeper::Purpose::Page, [&isMade](long, ICoreWebView2Controller*) { isMade = true; });
+    QTRY_VERIFY(isMade);
+    QCOMPARE(list(), after);
 #endif
 }
 

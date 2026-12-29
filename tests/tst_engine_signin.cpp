@@ -3,12 +3,14 @@
  * @brief Whether sign-ins survive the closing and opening of pages, with an Edge that behaves as the real one was measured to.
  */
 #include "engine/common/BrowserLife.h"
+#include "engine/common/LastOpened.h"
 #include "engine/common/ProfileKeeper.h"
 #include "engine/common/SessionCookies.h"
 #include "engine/common/SignInWatch.h"
 
 #include "RandomSignIns.h"
 
+#include <QDir>
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -454,6 +456,11 @@ private slots:
     void readsNonsense();
     void theVaultHoldsNothingReadable();
     void secretsAreOverwritten();
+
+    void theNextEdgeOpensNothingByItself_data();
+    void theNextEdgeOpensNothingByItself();
+    void whatIsNotUnderstoodStaysAsItIs_data();
+    void whatIsNotUnderstoodStaysAsItIs();
 
     void holdsWhateverHappens();
     void holdsInTheseCasesToo_data();
@@ -1497,6 +1504,59 @@ void TestSignIn::secretsAreOverwritten()
 // ---------------------------------------------------------------------------------------------------------- random sequences
 
 /** COMMSHUB_SEQUENCES plays more of them, from COMMSHUB_SEED on. COMMSHUB_SAY names each one first, for one that ends the program. */
+void TestSignIn::theNextEdgeOpensNothingByItself_data()
+{
+    QTest::addColumn<QByteArray>("before");
+    QTest::addColumn<QByteArray>("after");
+    const auto add = [](const char* name, const QByteArray& head, const QByteArray& list, const QByteArray& tail)
+    {
+        QTest::newRow(name) << head + list + tail << head + tail;
+    };
+    // As Edge writes it, on one line. A number of 64 bits and one with a long fraction must stay as they are.
+    add("as it was found", R"({"os_crypt":{"audit_enabled":true,"encrypted_key":"RFBBUEkBAAAA0Iyd=="},"profile":{"info_cache":{"WV2Profile_app":{"active_time":1766930000.1234567}},)"
+        R"("last_active_profiles":[)", R"("WV2Profile_other","WV2Profile_app")", R"(],"last_used":"WV2Profile_app","profile_counts_reported":"13411403627123456789"}})");
+    add("with spaces", "{ \"profile\" : {\n  \"last_active_profiles\" : [", "\n  \"a\"\n", "] } }\n");
+    add("the same words before it", R"({"last_active_profiles":["x"],"other":"last_active_profiles","profile":{"last_active_profiles":[)", R"("a")", "]}}");
+    add("the same words after it", R"({"profile":{"last_active_profiles":[)", R"("a")", R"(],"x":{"last_active_profiles":["b"]}}})");
+}
+
+void TestSignIn::theNextEdgeOpensNothingByItself()
+{
+    QFETCH(const QByteArray, before);
+    QFETCH(const QByteArray, after);
+    QCOMPARE(withoutLastOpened(before), after);
+    QCOMPARE(withoutLastOpened(after), std::nullopt);
+
+    QTemporaryDir folder;
+    const QString name = folder.filePath(u"EBWebView/Local State"_s);
+    forgetLastOpened(folder.path());                        // There is none before the first start.
+    QVERIFY(!QFile::exists(name) && QDir().mkpath(folder.filePath(u"EBWebView"_s)));
+    const auto write = [&name](const QByteArray& text) { QFile file(name); return file.open(QIODevice::WriteOnly) && file.write(text) == text.size(); };
+    const auto read = [&name] { QFile file(name); return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray("none"); };
+    QVERIFY(write(before));
+    forgetLastOpened(folder.path());
+    QCOMPARE(read(), after);
+    QCOMPARE(QDir(folder.filePath(u"EBWebView"_s)).entryList(QDir::Files), QStringList { u"Local State"_s });
+}
+
+void TestSignIn::whatIsNotUnderstoodStaysAsItIs_data()
+{
+    QTest::addColumn<QByteArray>("text");
+    QTest::newRow("nothing") << QByteArray();
+    QTest::newRow("no JSON") << QByteArray(R"("profile":{"last_active_profiles":["a"]})");
+    QTest::newRow("cut off") << QByteArray(R"({"profile":{"last_active_profiles":["a"])");
+    QTest::newRow("a list of its own") << QByteArray(R"([{"profile":{"last_active_profiles":["a"]}}])");
+    QTest::newRow("no such group") << QByteArray(R"({"last_active_profiles":["a"]})");
+    QTest::newRow("another kind") << QByteArray(R"({"profile":{"last_active_profiles":{"a":["b"]}}})");
+    QTest::newRow("a bracket in a name") << QByteArray(R"({"profile":{"last_active_profiles":["a]b"]}})");
+}
+
+void TestSignIn::whatIsNotUnderstoodStaysAsItIs()
+{
+    QFETCH(const QByteArray, text);
+    QCOMPARE(withoutLastOpened(text), std::nullopt);
+}
+
 void TestSignIn::holdsWhateverHappens()
 {
     QTemporaryDir folder;

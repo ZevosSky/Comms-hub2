@@ -27,8 +27,6 @@ inline const IID& iidOf<ICoreWebView2GetCookiesCompletedHandler>()
 namespace
 {
 
-/** The cookie by which ProfileKeeper recognises a store. "invalid" is reserved: no such host can exist, so none ever gets it. */
-constexpr auto MarkHost = L"opened.comms-hub.invalid";
 /** Chromium keeps no cookie for longer than 400 days. This one is renewed whenever the profile is opened. */
 constexpr qint64 MarkSeconds = 390LL * 24 * 60 * 60;
 
@@ -38,7 +36,7 @@ static_assert(sizeof(wchar_t) == sizeof(char16_t));
 
 bool isMark(ICoreWebView2Cookie* cookie)
 {
-    return readText(cookie, &ICoreWebView2Cookie::get_Domain).endsWith(QStringView(MarkHost));
+    return readText(cookie, &ICoreWebView2Cookie::get_Domain).endsWith(QLatin1StringView(MarkHost));
 }
 
 /** To open a file for nobody else is refused as long as anybody has it open. */
@@ -142,7 +140,7 @@ void ControllerPage::setMark()
 {
     ComPtr<ICoreWebView2Cookie> cookie;
     const auto cookies = m_open ? m_open->cookies : ComPtr<ICoreWebView2CookieManager>();
-    if (!cookies || FAILED(cookies->CreateCookie(L"opened", L"1", MarkHost, L"/", cookie.put())) || !cookie) { return; }
+    if (!cookies || FAILED(cookies->CreateCookie(L"opened", L"1", wide(QString::fromLatin1(MarkHost)), L"/", cookie.put())) || !cookie) { return; }
     cookie->put_IsSecure(TRUE);
     cookie->put_IsHttpOnly(TRUE);
     cookie->put_Expires(static_cast<double>(QDateTime::currentSecsSinceEpoch() + MarkSeconds));
@@ -219,6 +217,12 @@ CookieFile lookAtSignIns(const QString& profileFolder)
     if (cookies == CookieFile::Held) { return cookies; }
     const bool isHeld = lookAt(profileFolder + u"\\Local Storage\\leveldb\\LOCK"_s) == CookieFile::Held;
     return isHeld ? CookieFile::Held : cookies;
+}
+
+bool isBrowserIn(const QString& userDataFolder)
+{
+    // Chromium has this one open for as long as it runs. After a power cut it is still there, and nobody has it.
+    return lookAt(userDataFolder + u"\\EBWebView\\lockfile"_s) == CookieFile::Held;
 }
 
 SessionVault::Cipher memoryCipher()

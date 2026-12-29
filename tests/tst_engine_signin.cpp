@@ -428,6 +428,8 @@ private slots:
     void aLostBrowserLeavesNothingBehind();
     void sessionsOutlastALostBrowser_data();
     void sessionsOutlastALostBrowser();
+    void sessionsOutlastABrowserThatIsLostSoonAfterTheSleep();
+    void sessionsOutlastABrowserThatIsLostAsAPageCloses();
 
     void sessionCookiesOutlastTheSleep();
     void sessionCookiesComeBackExactlyOrNotAtAll();
@@ -1032,6 +1034,44 @@ void TestSignIn::sessionsOutlastALostBrowser()
     test.keeper->lost(&Fixture::First);
     test.keeper->close(id, End::Lost);
     test.edge.run(5000);
+    QCOMPARE(test.session(), QStringList());
+    test.open(Fixture::Name, &Fixture::Second);
+    test.edge.run(5000);
+    QCOMPARE(test.session(), QStringList { u"host"_s });
+}
+
+void TestSignIn::sessionsOutlastABrowserThatIsLostSoonAfterTheSleep()
+{
+    Fixture test;
+    const quint64 id = test.awake();
+    test.edge.stores[Fixture::Name].session = { cookie(u"host"_s) };
+    test.keeper->close(id, End::Closed);
+    test.edge.run(5000);
+    const quint64 next = test.open();
+    test.edge.run(ProfileKeeper::FreshMs + 1000);
+    QCOMPARE(test.session(), QStringList { u"host"_s });
+    test.keeper->lost(&Fixture::First);
+    test.keeper->close(next, End::Lost);
+    test.edge.run(5000);
+    QCOMPARE(test.session(), QStringList());
+    test.open(Fixture::Name, &Fixture::Second);
+    test.edge.run(5000);
+    QCOMPARE(test.session(), QStringList { u"host"_s });
+}
+
+/** It can't say any more what it has, but the copy is there. */
+void TestSignIn::sessionsOutlastABrowserThatIsLostAsAPageCloses()
+{
+    Fixture test;
+    const quint64 id = test.awake();
+    test.edge.stores[Fixture::Name].session = { cookie(u"host"_s) };
+    test.edge.run(ProfileKeeper::CopyMs + 60'000);
+    test.edge.isMute = true;
+    test.keeper->close(id, End::Closed);
+    test.edge.run(100);
+    test.keeper->lost(&Fixture::First);
+    test.edge.run(5000);
+    test.edge.isMute = false;
     QCOMPARE(test.session(), QStringList());
     test.open(Fixture::Name, &Fixture::Second);
     test.edge.run(5000);
@@ -1682,6 +1722,12 @@ void TestSignIn::holdsInTheseCasesToo_data()
     add("dropped again while they are given back, and somebody gets the page right after that",
         { { SharedPagesDrop, 1, 900, 0 }, { Open, 2, 0, 100 }, { SignIn, 2, 0, 0 }, { Open, 1, 0, 100 }, { Leave, 1, 0, 825 }, { Open, 1, 0, 0 },
           { SharedPagesDrop, 2, 0, 0 } });
+    add("the browser ends as one of two pages closes",
+        { { Open, 0, 0, 100 }, { SignIn, 0, 0, 0 }, { Forget, 0, 0, 0 }, { Leave, 0, 0, 0 }, { Open, 1, 0, 0 }, { Open, 0, 0, 1'000 }, { SignIn, 0, 0, 0 },
+          { Leave, 0, 0, 0 }, { Open, 0, 0, 5'000 }, { Leave, 1, 0, 0 }, { BrowserEnds, 0, 0, 0 }, { Open, 1, 0, 0 } });
+    add("the browser ends twice within a few seconds",
+        { { Open, 0, 0, 100 }, { SignIn, 0, 0, 0 }, { Forget, 0, 0, 0 }, { Leave, 0, 0, 0 }, { Open, 1, 0, 0 }, { Open, 0, 0, 1'000 }, { SignIn, 0, 0, 0 },
+          { Leave, 0, 0, 10 }, { BrowserEnds, 0, 0, 0 }, { Open, 0, 0, 5'000 }, { Leave, 1, 0, 0 }, { BrowserEnds, 0, 0, 0 }, { Open, 1, 0, 0 } });
     add("a late page of another browser gets the file, and a slow Edge says that ours is missing",
         { { OpenElsewhere, 2, 0, 0 }, { PagesTake, 0, 12'000, 0 }, { AnswersTake, 0, 9'900, 0 }, { ComingPagesHold, 1, 0, 10'000 }, { Open, 1, 0, 0 },
           { Leave, 2, 0, 0 }, { FileIsOpened, 1, -1, 0 }, { Open, 0, 0, 21'809 }, { Leave, 1, 0, 0 }, { PagesTake, 0, 900, 17'029 } });

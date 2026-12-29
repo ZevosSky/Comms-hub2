@@ -732,11 +732,12 @@ void ProfileKeeper::ready(const QString& name)
         if (!opened.isShared)
         {
             // It has them now. They stay in here for a moment, should Edge still drop them for a page that went as this one was made.
+            // Then it is asked for what its site has made of them, should Edge end before the first copy.
             if (profile.keptAt)
             {
                 profile.keptAt = m_world.now();
                 profile.keptFrom = opened.browser;
-                later(FreshMs, [this, name, at = profile.keptAt] { if (m_profiles[name].keptAt == at) { drop(name); } });
+                later(FreshMs, [this, name, at = profile.keptAt] { if (m_profiles[name].keptAt == at) { drop(name); copy(name); } });
             }
             opened.page->devTools(SetCookies, SessionCookies::ours().toSet(), [](bool, Text) {});
             lookAgain(name, opened.browser);
@@ -785,7 +786,6 @@ void ProfileKeeper::settle(const QString& name)
 
     last->state = State::Reading;
     last->reading = ++m_last;
-    if (!isFresh(name, last->browser)) { drop(name); }      // The page may have been read before, and has run since.
     const auto page = last->page;
     const quint64 reading = last->reading;
     later(ReadMs, [this, name, reading] { haveRead(name, reading, false, true); });

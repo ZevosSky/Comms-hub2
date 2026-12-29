@@ -10,7 +10,7 @@ on:
   push:
     branches: [main]
     # Only for the lab, which is started by hand.
-    paths-ignore: [.github/workflows/windows-lab.yml, tests/lab/**, tests/windows/crashes.ps1]
+    paths-ignore: [.github/workflows/windows-lab.yml, tests/lab/**, tests/windows/crashes.ps1, tests/windows/over.ps1, tests/windows/signin_page.py]
   pull_request:
   workflow_dispatch:
   workflow_call:

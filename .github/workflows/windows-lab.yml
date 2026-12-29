@@ -1,6 +1,6 @@
 name: Windows lab
 
-# By hand only, for what nobody can find out without a real Windows. One of five things:
+# By hand only, for what nobody can find out without a real Windows. One of six things:
 # The real Edge is asked what its documentation leaves open. That checks nothing, and its log is the result. The questions, and
 # how to read the lines, are at the top of tests/lab/webview2_lab.cpp.
 # With "self-test" the program is built instead, and only its self-test runs: ten minutes in place of half an hour.
@@ -12,6 +12,8 @@ name: Windows lab
 # Or, with "update", the program is installed and updates itself several times, from a server on the machine that plays GitHub and with a
 # key that was made for this: also with broken versions, false proofs and an end at every moment. In about 45 minutes. The log has a line
 # for each thing, see the top of tests/windows/update.ps1, and it fails when one of them begins with WRONG.
+# Or, with "over", nothing is built: the installer of one run of the Build workflow is put over that of an older one as a user does it,
+# with the mouse. In about five minutes. See the top of tests/windows/over.ps1.
 on:
   workflow_dispatch:
     inputs:
@@ -33,6 +35,10 @@ on:
         description: Instead of all others, install the program and let it update itself. About 45 minutes
         type: boolean
         default: false
+      over:
+        description: Instead of all others, the numbers of two runs of "Build", the older one first. Its installer first, then the newer one over it
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -42,7 +48,35 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  over:
+    name: One build over another
+    if: inputs.over != ''
+    runs-on: windows-2025
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read # For the installers of other runs.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The two installers
+        shell: bash
+        env:
+          OVER: ${{ inputs.over }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! [[ "$OVER" =~ ^([0-9]+)[\ ,]+([0-9]+)$ ]]; then echo "::error::Two numbers of runs"; exit 1; fi
+          gh run download "${BASH_REMATCH[1]}" --repo "$GITHUB_REPOSITORY" --name comms-hub-native-windows --dir older
+          gh run download "${BASH_REMATCH[2]}" --repo "$GITHUB_REPOSITORY" --name comms-hub-native-windows --dir newer
+      - name: One over the other
+        shell: pwsh
+        run: |
+          packaging/windows/webview2-runtime.ps1
+          tests/windows/over.ps1 "$pwd\older\Comms-Hub-Native-Setup.exe" "$pwd\newer\Comms-Hub-Native-Setup.exe"
+          exit $LASTEXITCODE
   lab:
+    if: inputs.over == ''
     name: ${{ inputs.update && 'Updates' || inputs.security != 'no' && 'Security lab' || inputs.desktop && 'Desktop test' || 'WebView2 lab' }}
     runs-on: windows-2025
     timeout-minutes: ${{ inputs.update && 75 || 40 }}

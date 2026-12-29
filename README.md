@@ -177,7 +177,8 @@ So far this has happened in tests only, never with a release from GitHub.
 
 ## Build on Windows
 
-So far the Windows version has run on a build machine with Windows Server 2025 and one screen, not yet on anybody's PC.
+So far the Windows version has run on a build machine with Windows Server 2025, and once on a PC with Windows 11, with one screen each and without
+real accounts.
 
 You need:
 
@@ -372,7 +373,8 @@ comms-hub [--hidden] [--profile-dir <path>] [--self-test [--encrypt]] [--version
   anywhere else, shows no window, and takes five minutes at most. It prints one `PASS` or `FAIL` line per check, writes the
   same lines to a log file whose path is on the first line, and exits with 0 only when everything passed. A log without a
   last line means that the test hung and was ended. If it ends after "next: an https page", a part of the NSS library is
-  missing.
+  missing. It may run beside Comms Hub and beside another self-test: each has its own folder, ports and pages. But on a very busy PC
+  the time may not be enough, and then checks fail that are fine.
 - `--self-test --encrypt` does the same with encrypted sign-ins, and fails where this PC can't encrypt them. Your keyring is not asked.
 
   A Windows program with windows has no console of its own. The results appear when the output goes to a pipe or a file

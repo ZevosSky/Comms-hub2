@@ -546,9 +546,9 @@ void whatACrashOpens()
             const bool isBack = isMoved && MoveFileExW(longPath(kept).c_str(), longPath(profile).c_str(), 0);
             decides(std::format("{}: it can be put back", way.words), isBack, std::format("error {}", why));
         }
-        const double asked = now();
+        const double began = now();
         auto page = browser.open(L"app");
-        const double opened = now() - asked;
+        const double opened = now() - began;
         const Back back(page->visit(server.address("/look")), marker);
         page->close();
         pause(3'000);

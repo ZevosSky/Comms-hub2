@@ -1503,7 +1503,10 @@ QString SelfTest::savesDownload()
     const QString first = savedFiles().constFirst();
     // The second one must not replace the first. Nobody has clicked for it, so on Linux it needs a yes. Edge knows that it is the app's own.
     m_server.tell(m_a, "download");
-    if (!OnWindows && !waitFor([&]() { return pressInMessage(u"Save"_s); })) { return u"no message offers to save the second file"_s; }
+    if constexpr (!OnWindows)
+    {
+        if (!waitFor([&]() { return pressInMessage(u"Save"_s); })) { return u"no message offers to save the second file"_s; }
+    }
     if (!waitFor([&]() { return hasSaved(2); })) { return u"a second download did not get a name of its own. Found: "_s + savedFiles().join(u", "_s); }
     if (!savedFiles().contains(QString(first).replace(u".txt"_s, u" (1).txt"_s))) { return u"the second download has an odd name: "_s + savedFiles().join(u", "_s); }
     return QFile::exists(m_folder->filePath(u"self-test.txt"_s)) ? u"the file name escaped from the folder"_s : QString();

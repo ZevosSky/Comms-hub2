@@ -1289,7 +1289,7 @@ private slots:
         const QString folder = m_folder->filePath(u"killed"_s);
         QProcess app;
         app.setProcessChannelMode(QProcess::ForwardedChannels);
-        app.start(QCoreApplication::applicationFilePath(), { KilledSwitch, folder, m_site->url(u"/signin"_s).toString() });
+        startSelf(app, { KilledSwitch, folder, m_site->url(u"/signin"_s).toString() });
         QTRY_COMPARE_WITH_TIMEOUT(app.state(), QProcess::NotRunning, 60000);
         QCOMPARE(app.exitStatus(), QProcess::CrashExit);
 

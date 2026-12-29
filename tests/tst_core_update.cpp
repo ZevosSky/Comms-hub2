@@ -2,6 +2,7 @@
  * @file tst_core_update.cpp
  * @brief Which version starts next, the files that say it, and on Linux the exchange of the archive's folder with real programs.
  */
+#include "Helper.h"
 #include "core/Version.h"
 #include "update/Copy.h"
 
@@ -321,7 +322,7 @@ private slots:
     {
         make(m_root, "archive\n");
         QProcess first;
-        first.start(program(), { u"--wait"_s });
+        startHelper(first, program(), { u"--wait"_s });
         QVERIFY(first.waitForReadyRead());
         prepare("current 9.1.0\nbefore 9.0.0\ntries 0\n");
         QCOMPARE(start(), u"old"_s);

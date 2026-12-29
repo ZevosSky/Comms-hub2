@@ -624,7 +624,6 @@ int runTrayHost(int argc, char** argv)
 }
 #endif
 
-#ifdef Q_OS_LINUX
 /** For helpersEndWithTheTest(): the test, which has started a helper and is then killed. */
 int runHolder(int argc, char** argv)
 {
@@ -636,7 +635,6 @@ int runHolder(int argc, char** argv)
     std::fflush(stdout);
     return QCoreApplication::exec();
 }
-#endif
 
 #ifdef Q_OS_LINUX
 /** For leavesNothingInFreedMemory(): what the program does first, and later, tried out in a process of its own. */
@@ -2125,7 +2123,7 @@ void TestAppHub::endsNothingButItsOwnKind()
     const QString here = QSysInfo::machineHostName();
     SingleInstance instance(folder.path());
     QProcess foreign; // It has the number that the file names, whatever name stands beside it.
-    foreign.start(u"sleep"_s, { u"120"_s });
+    startHelper(foreign, u"sleep"_s, { u"120"_s });
     QVERIFY(foreign.waitForStarted());
     const auto stop = qScopeGuard([&]() { foreign.kill(); foreign.waitForFinished(10000); });
     for (const QByteArray& text : { lockText(foreign.processId(), program, here), lockText(foreign.processId(), u"sleep"_s, here),
@@ -4863,11 +4861,15 @@ void TestAppHub::theEndIsSure()
 /** Runs that were ended from outside have left theirs behind, for days. */
 void TestAppHub::helpersEndWithTheTest()
 {
-#ifdef Q_OS_LINUX
     QProcess holder;
     startSelf(holder, { u"--holder"_s });
     QVERIFY(holder.waitForReadyRead(20000));
     const qint64 helper = holder.readLine().trimmed().toLongLong();
+#ifdef Q_OS_WIN
+    const HANDLE process = OpenProcess(SYNCHRONIZE, FALSE, static_cast<DWORD>(helper));
+    const auto letGo = qScopeGuard([process] { CloseHandle(process); });
+    const auto isRunning = [process] { return WaitForSingleObject(process, 0) == WAIT_TIMEOUT; };
+#else
     const auto isRunning = [helper]
     {
         QFile file(u"/proc/%1/stat"_s.arg(helper));
@@ -4875,13 +4877,11 @@ void TestAppHub::helpersEndWithTheTest()
         const char state = stat.mid(stat.lastIndexOf(')') + 2).left(1).append('X').front();
         return state != 'X' && state != 'Z';                // Nobody may have asked how it ended.
     };
+#endif
     QVERIFY(helper > 0 && isRunning());
     holder.kill();
     QVERIFY(holder.waitForFinished(5000));
     QTRY_VERIFY(!isRunning());
-#else
-    QSKIP("Only Linux ends a program together with the one that has started it.");
-#endif
 }
 
 void TestAppHub::aFoldedDockUnfoldsToAsk()
@@ -6564,8 +6564,8 @@ int main(int argc, char** argv)
 #endif
     if (argc == 5 && qstrcmp(argv[1], "--copy") == 0) { return runOtherCopy(argc, argv); }
     if (argc >= 2 && qstrcmp(argv[1], "--hang") == 0) { return runHang(argc > 2 ? argv[2] : ""); }
-#ifdef Q_OS_LINUX
     if (argc == 2 && qstrcmp(argv[1], "--holder") == 0) { return runHolder(argc, argv); }
+#ifdef Q_OS_LINUX
     if (argc == 2 && qstrcmp(argv[1], "--guarded") == 0) { return runGuarded(); }
 #endif
     if (argc == 2 && qstrcmp(argv[1], "--popups") == 0) { return runPopups(argc, argv); }

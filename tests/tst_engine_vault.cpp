@@ -560,8 +560,8 @@ private:
         }
         hub.setProcessEnvironment(homeIn(m_folder->path()));
         hub.setProcessChannelMode(channels);
-        hub.setChildProcessModifier([] { ::setpgid(0, 0); });
-        hub.start(program, { u"--profile-dir"_s, data });
+        hub.setUnixProcessParameters(QProcess::UnixProcessFlag::CreateNewSession); // For Ctrl+C: a group that this test is not in.
+        startHelper(hub, program, { u"--profile-dir"_s, data });
     }
 
     static QFileInfoList shownIn(const QString& folder)

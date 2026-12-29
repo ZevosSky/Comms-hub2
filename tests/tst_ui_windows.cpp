@@ -9,6 +9,7 @@
 
 #ifdef Q_OS_WIN
 
+#include "Helper.h"
 #include "platform/dock/DockStage.h"
 #include "platform/dock/WindowsDesktop.h"
 
@@ -42,7 +43,7 @@ class Film
 public:
     explicit Film(const QString& kind)
     {
-        m_program.start(QCoreApplication::applicationFilePath(), { kind });
+        startSelf(m_program, { kind });
         m_isThere = m_program.waitForReadyRead(20000)
             && QTest::qWaitFor([this]
             {

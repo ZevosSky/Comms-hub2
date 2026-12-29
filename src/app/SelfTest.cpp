@@ -15,6 +15,9 @@
  * With encrypted sign-ins it turns that on before the first start of the app, and off and on again at the end. No keyring is asked: the key
  * lies in the temporary folder. On Windows a profile is encrypted once its app has slept for a while, which is short for the last checks. To
  * end the program by force while it does that, this one starts itself once more: see workAndEnd().
+ *
+ * A page that owes an answer: silenceOf() says what can be told from outside, and the page itself names the storage that keeps it waiting or
+ * refuses.
  */
 #include "app/SelfTest.h"
 
@@ -145,18 +148,25 @@ const database = () => new Promise((done, failed) => {
     opening.onsuccess = () => done(opening.result);
     opening.onerror = () => failed(opening.error);
 });
-const kept = async () => {
-    const base = await database();
-    const row = await new Promise((done) => {
+// A store that never answers keeps the page from saying anything. So nobody waits for one for ever, and what is missing has a name.
+const inTime = (what, work) => Promise.race([work, new Promise((done, failed) => setTimeout(() => failed("no answer when " + what), 9000))]);
+const row = async () => {
+    const base = await inTime("opening IndexedDB", database());
+    const value = await inTime("reading IndexedDB", new Promise((done, failed) => {
         const asked = base.transaction("kept").objectStore("kept").get("value");
         asked.onsuccess = () => done(asked.result);
-        asked.onerror = () => done("");
-    });
+        asked.onerror = () => failed(asked.error);
+    }));
     base.close();
-    const copy = await caches.match("/kept");
-    const worker = await navigator.serviceWorker.getRegistration();
-    return [row, copy ? await copy.text() : "", worker?.active ? "worker" : ""].join("|");
+    return value;
 };
+const copy = async () => {
+    const found = await inTime("asking Cache Storage", caches.match("/kept"));
+    return found ? inTime("reading from Cache Storage", found.text()) : "";
+};
+const worker = async () => (await inTime("asking for the service worker", navigator.serviceWorker.getRegistration()))?.active ? "worker" : "";
+const told = (work) => work().catch((error) => "(" + error + ")");
+const kept = async () => [await told(row), await told(copy), await told(worker)].join("|"); // One by one, as most pages do it.
 const report = (key, value) => fetch("/report?" + new URLSearchParams({ app, key, value }), { cache: "no-store" });
 const stored = () => localStorage.getItem("hub") ?? ""; // The server adds the cookies: it sees more of them than a page.
 // Another host, and so another site, as the one that signs somebody in often is.
@@ -182,16 +192,18 @@ const commands = {
         report("signedIn", stored());
     },
     store: async () => {
-        const base = await database();
-        await new Promise((done) => {
+        const base = await inTime("opening IndexedDB", database());
+        await inTime("writing to IndexedDB", new Promise((done, failed) => {
             const change = base.transaction("kept", "readwrite");
             change.objectStore("kept").put(stored(), "value");
             change.oncomplete = done;
-        });
+            change.onabort = () => failed(change.error);
+        }));
         base.close();
-        await (await caches.open("hub")).put("/kept", new Response(stored()));
-        await navigator.serviceWorker.register("/worker.js");
-        await navigator.serviceWorker.ready;
+        const cache = await inTime("opening Cache Storage", caches.open("hub"));
+        await inTime("writing to Cache Storage", cache.put("/kept", new Response(stored())));
+        await inTime("registering the service worker", navigator.serviceWorker.register("/worker.js"));
+        await inTime("waiting for the service worker", navigator.serviceWorker.ready);
         report("kept", await kept());
     },
     kept: async () => { report("kept", await kept()); },
@@ -283,13 +295,17 @@ addEventListener("message", (event) => {
 });
 (async () => {
     await report("loaded", stored());
+    let trouble = ""; // What went wrong since the last request. Who waits for an answer would never hear of it.
     for (let failures = 0; failures < 50;) {
+        let name = "next";
         try {
-            const reply = await fetch("/next?app=" + app, { cache: "no-store" });
-            const name = await reply.text();
+            const reply = await fetch("/next?" + new URLSearchParams({ app, trouble }), { cache: "no-store" });
+            trouble = "";
+            name = await reply.text();
             if (Object.hasOwn(commands, name)) { await commands[name](); }
             failures = 0;
-        } catch {
+        } catch (error) {
+            trouble = name + ": " + error;
             ++failures;
             await new Promise((resolve) => setTimeout(resolve, 100));
         }
@@ -426,14 +442,43 @@ public:
     {
         m_commands.remove(app);
         m_waiting.remove(app);
+        m_talks.remove(app);
     }
     int orders() const { return m_orders; }
+
+    /** What was heard of an app's pages last, and what they were told: for a page that owes an answer. */
+    QString lastOf(const QString& app) const
+    {
+        const Talk talk = m_talks.value(app);
+        QStringList words { u"it has asked for nothing"_s };
+        if (talk.asked.isValid()) { words = { u"its last request was %1, %2 ms ago"_s.arg(talk.request).arg(talk.asked.elapsed()) }; }
+        if (talk.handed.isValid()) { words.append(u"\"%1\" was handed to it %2 ms ago"_s.arg(talk.command).arg(talk.handed.elapsed())); }
+        if (const qsizetype left = m_commands.value(app).size(); left > 0) { words.append(u"%1 commands were not fetched"_s.arg(left)); }
+        if (!talk.trouble.isEmpty()) { words.append(u"it says \"%1\""_s.arg(talk.trouble)); }
+        return words.join(u", "_s);
+    }
+
     void releasePopup(const QString& app)
     {
         if (const QPointer<QTcpSocket> socket = m_popups.take(app)) { reply(*socket, "text/plain", "close"); }
     }
 
 private:
+    struct Talk
+    {
+        QString request;
+        QElapsedTimer asked;
+        QString command;
+        QElapsedTimer handed;
+        QString trouble;                           ///< The page's own words for what has gone wrong since.
+    };
+
+    /** URLSearchParams writes a space as "+". */
+    static QString valueIn(const QUrlQuery& query, const QString& name)
+    {
+        return QUrl::fromPercentEncoding(query.queryItemValue(name, QUrl::FullyEncoded).replace(u'+', u' ').toUtf8());
+    }
+
     void serve(QTcpSocket* socket)
     {
         connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
@@ -465,6 +510,13 @@ private:
         const QUrlQuery query(target);
         const QString app = query.queryItemValue(u"app"_s);
         const QString path = target.path();
+        if (!app.isEmpty())
+        {
+            Talk& talk = m_talks[app];
+            talk.request = path == "/report"_L1 ? path + u" of "_s + query.queryItemValue(u"key"_s) : path;
+            talk.asked.start();
+            if (const QString trouble = valueIn(query, u"trouble"_s); !trouble.isEmpty()) { talk.trouble = trouble; }
+        }
         if (path == "/app"_L1)
         {
             m_firstCookies.insert(app, cookies);
@@ -494,10 +546,8 @@ private:
         }
         else if (path == "/report"_L1)
         {
-            // URLSearchParams writes a space as "+".
-            const QString text = query.queryItemValue(u"value"_s, QUrl::FullyEncoded).replace(u'+', u' ');
             const QString key = query.queryItemValue(u"key"_s);
-            QString value = QUrl::fromPercentEncoding(text.toUtf8());
+            QString value = valueIn(query, u"value"_s);
             // These are about the sign-in. The first one says what the page itself was asked for with, not this report.
             if (key == "loaded"_L1) { value.prepend(m_firstCookies.value(app) + u'|'); }
             else if (key == "session"_L1 || key == "signedIn"_L1 || key == "beside"_L1) { value.prepend(cookies + u'|'); }
@@ -525,7 +575,12 @@ private:
         QList<QByteArray>& commands = m_commands[app];
         if (!socket || socket->state() != QAbstractSocket::ConnectedState || commands.isEmpty()) { return; }
         m_waiting.remove(app);
-        reply(*socket, "text/plain", commands.takeFirst());
+        const QByteArray command = commands.takeFirst();
+        Talk& talk = m_talks[app];
+        talk.command = QString::fromLatin1(command);
+        talk.handed.start();
+        talk.trouble.clear();
+        reply(*socket, "text/plain", command);
     }
 
     static void reply(QTcpSocket& socket, const QByteArray& type, const QByteArray& body, const QByteArray& headers = {},
@@ -542,6 +597,7 @@ private:
     QHash<QString, QList<QByteArray>> m_commands;
     QHash<QString, QPointer<QTcpSocket>> m_waiting;
     QHash<QString, QPointer<QTcpSocket>> m_popups;
+    QHash<QString, Talk> m_talks;
     int m_orders = 0;                              ///< How often a form was sent.
 };
 
@@ -713,6 +769,7 @@ private:
     bool waitFor(const std::function<bool()>& done, int timeoutMs = StepMs);
     std::optional<QString> hear(const QString& app, const QString& key, int timeoutMs = StepMs);
     std::optional<QString> ask(const QString& app, const QByteArray& command, const QString& key, int timeoutMs = StepMs);
+    QString silenceOf(const QString& app);
     QString signIn(const QString& app);
     /** What of its last sign-in an app has not got, in words. Empty when all is there. */
     QStringList missing(const QString& app, const QString& found, bool isNewSession = false) const;
@@ -773,6 +830,7 @@ private:
     QString survivesFrames();
     QString erasesData();
     QString keepsWhatIsStored();
+    QString findsAll(const QString& app, const QString& all);
     QString forgetsWhatIsEncrypted();
     QString endsInTheMiddle();
     QString turnsItOffAndOn();
@@ -858,6 +916,18 @@ std::optional<QString> SelfTest::ask(const QString& app, const QByteArray& comma
     return hear(app, key, timeoutMs);
 }
 
+/** For a page that owes an answer: what can be told about it from outside, or nobody learns more from the log than that it was silent. */
+QString SelfTest::silenceOf(const QString& app)
+{
+    const QString heard = m_server.lastOf(app);             // First, for the question to the page takes a while.
+    const ServiceState state = m_hub->services().state(app);
+    const bool isHeard = question(app, false).answered;
+    const QList<qint64> processes = processesOf(app, AnswerMs);
+    return u"no answer (%1; %2 of its processes run; asked by the engine, its scripts %3; status %4%5)"_s
+        .arg(heard, QString::number(std::ranges::count_if(processes, &isRunning)), isHeard ? u"answer"_s : u"are silent too"_s,
+             QString::number(static_cast<int>(state.status)), state.error.isEmpty() ? QString() : u": "_s + state.error);
+}
+
 /** Says what went wrong. */
 QString SelfTest::signIn(const QString& app)
 {
@@ -937,9 +1007,9 @@ QString SelfTest::comesBack(const QString& app, bool isNewSession)
     const std::optional<QString> found = hear(app, u"loaded"_s);
     if (!found)
     {
+        if (m_hub->services().view(app)) { return u"the page was opened and gives "_s + silenceOf(app); }
         const ServiceState state = m_hub->services().state(app);
-        return u"no page (status %1, %2) %3"_s.arg(static_cast<int>(state.status))
-            .arg(m_hub->services().view(app) ? u"which was opened but says nothing"_s : u"which was not opened"_s, state.error);
+        return u"no page was opened (status %1) %2"_s.arg(static_cast<int>(state.status)).arg(state.error);
     }
     const QStringList words = missing(app, *found, isNewSession);
     return words.isEmpty() ? QString() : words.join(u" and "_s) + u" missing"_s;
@@ -2175,7 +2245,8 @@ QString SelfTest::keepsWhatIsStored()
     if (const QString problem = signIn(m_b); !problem.isEmpty()) { return problem; }
     const QString word = m_signedIn.value(m_b).section(u'|', 1);
     const QString all = u"%1|%1|worker"_s.arg(word);
-    const QString had = ask(m_b, "store", u"kept"_s).value_or(u"no answer"_s);
+    const std::optional<QString> stored = ask(m_b, "store", u"kept"_s);
+    const QString had = stored ? *stored : silenceOf(m_b);
     if (had != all) { return u"the page could not store everything: \"%1\""_s.arg(had); }
 
     // First where it has to be found, or the search would prove nothing.
@@ -2209,8 +2280,39 @@ QString SelfTest::keepsWhatIsStored()
     m_hub->selectService(m_b);
     if (const QString problem = comesBack(m_b); !problem.isEmpty()) { return problem; }
     print(u"      awake after %1 ms. Meanwhile and before, the windows stood still for %2 ms at most"_s.arg(taken.elapsed()).arg(m_longestTurn));
-    const QString again = ask(m_b, "kept", u"kept"_s).value_or(u"no answer"_s);
-    return again == all ? QString() : u"awake again, the page has \"%1\" instead of \"%2\""_s.arg(again, all);
+    return findsAll(m_b, all);
+}
+
+/** Says what a page that has just woken does not find. The check has failed then, and the lines before that say what would have helped a user. */
+QString SelfTest::findsAll(const QString& app, const QString& all)
+{
+    const auto look = [&]
+    {
+        const std::optional<QString> found = ask(app, "kept", u"kept"_s);
+        return found ? *found : silenceOf(app);
+    };
+    const QString first = look();
+    if (first == all) { return {}; }
+    const auto tell = [&](const QString& when, const QString& problem)
+    {
+        const QString found = problem.isEmpty() ? look() : problem;
+        print(u"      %1: %2"_s.arg(when, found == all ? u"everything is there"_s : found));
+    };
+    tell(u"asked once more"_s, {});
+    expect({ app });
+    m_hub->reload(false);
+    tell(u"after a reload"_s, comesBack(app));
+    m_hub->selectService(m_a);
+    QString problem = fallAsleep(app);
+    if (problem.isEmpty())
+    {
+        waitFor([]() { return false; }, BackMs);            // So that the browser gives the profile up, with all that was open in it.
+        expect({ app });
+        m_hub->selectService(app);
+        problem = comesBack(app);
+    }
+    tell(u"after it slept for a while"_s, problem);
+    return u"awake again, the page has \"%1\" instead of \"%2\""_s.arg(first, all);
 }
 
 /** Signed out while it was encrypted: that must not bring the old sign-in back. */

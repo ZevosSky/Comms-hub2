@@ -336,7 +336,13 @@ QStringList beforeEncrypting()
 
 QStringList beforeDecrypting(bool byPassphrase, const QStringList& damaged)
 {
+#ifdef Q_OS_WIN
+    // What Edge keeps only in its memory ends with the restart.
+    QStringList all { QStringLiteral("You stay signed in, but sites that forget you when the browser closes ask again."),
+                      QStringLiteral("Other programs that you run can read your sign-ins again.") };
+#else
     QStringList all { QStringLiteral("You stay signed in. Other programs that you run can read your sign-ins again.") };
+#endif
     if (damaged.size() == 1) { all.append(QStringLiteral("The damaged file of ") + listed(damaged) + QStringLiteral(" is deleted.")); }
     if (damaged.size() > 1) { all.append(QStringLiteral("The damaged files of ") + listed(damaged) + QStringLiteral(" are deleted.")); }
     all.append(byPassphrase ? QStringLiteral("Comms Hub starts again for this, and asks for your passphrase a last time.")

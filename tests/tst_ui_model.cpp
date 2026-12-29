@@ -701,7 +701,12 @@ private slots:
         const QString held = words::inUse({ QStringLiteral("Alpha") });
         QVERIFY2(held.contains(QStringLiteral("a file of Alpha open")) && held.contains(QStringLiteral("in a moment")) && !held.contains(QStringLiteral("clear")), qPrintable(held));
 
+#ifdef Q_OS_WIN
+        QVERIFY(words::beforeDecrypting(false, {}).constFirst().contains(QStringLiteral("ask again"))); // They would, and nobody may be surprised.
+        QCOMPARE(words::beforeDecrypting(false, {}).size(), 3);
+#else
         QCOMPARE(words::beforeDecrypting(false, {}).size(), 2);
+#endif
         QVERIFY(words::beforeDecrypting(false, { QStringLiteral("Work") }).contains(QStringLiteral("The damaged file of Work is deleted.")));
         QVERIFY(words::beforeDecrypting(true, { QStringLiteral("Work"), QStringLiteral("Slack") }).contains(QStringLiteral("The damaged files of Work and Slack are deleted.")));
     }

@@ -797,6 +797,11 @@ private slots:
 #if defined(Q_OS_UNIX) && __has_include(<QWebEngineView>)
         if (geteuid() == 0) { QSKIP("Everything belongs to this user."); }
         const QString profiles = m_folder->filePath(u"profiles"_s);
+        if (ProfileFolder::isMounted())
+        {
+            QVERIFY(!QFile::link(u"/usr"_s, profiles + u"/swapped"_s));
+            QSKIP("Nobody can put a link into the encrypted folder.");
+        }
         QVERIFY(QFile::link(u"/usr"_s, profiles + u"/swapped"_s));
         QTest::ignoreMessage(QtWarningMsg, "Comms Hub does not use a folder for sign-in data that is not its own.");
         QVERIFY(!makeView(u"swapped"_s));

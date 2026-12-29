@@ -112,14 +112,68 @@ private slots:
     void reorderingKeepsHiddenAppsInTheirSlots()
     {
         const HubSnapshot snapshot = preview::sample(); // messenger, third, is hidden
-        QCOMPARE(format::moveAmongVisible(snapshot.services, QStringLiteral("discord"), 1).value().join(u','),
+        QCOMPARE(format::moveAmongVisible(snapshot, QStringLiteral("discord"), 1).value().join(u','),
                  QStringLiteral("gmail,slack,messenger,discord,teams,app-1,app-2"));
-        QVERIFY(!format::moveAmongVisible(snapshot.services, QStringLiteral("gmail"), -1));
-        QVERIFY(!format::moveAmongVisible(snapshot.services, QStringLiteral("app-2"), 1));
-        QVERIFY(!format::moveAmongVisible(snapshot.services, QStringLiteral("messenger"), 1));
-        QCOMPARE(format::dropAmongVisible(snapshot.services, QStringLiteral("app-2"), 0).value().join(u','),
+        QVERIFY(!format::moveAmongVisible(snapshot, QStringLiteral("gmail"), -1));
+        QVERIFY(!format::moveAmongVisible(snapshot, QStringLiteral("app-2"), 1));
+        QVERIFY(!format::moveAmongVisible(snapshot, QStringLiteral("messenger"), 1));
+        QCOMPARE(format::dropAmongVisible(snapshot, QStringLiteral("app-2"), 0).value().join(u','),
                  QStringLiteral("app-2,gmail,messenger,discord,slack,teams,app-1"));
-        QVERIFY(!format::dropAmongVisible(snapshot.services, QStringLiteral("gmail"), 0));
+        QVERIFY(!format::dropAmongVisible(snapshot, QStringLiteral("gmail"), 0));
+    }
+
+    /** Its button is in the rail like an app's, and that is all it has of one. */
+    void anotherProgramStandsAmongTheApps()
+    {
+        Application app;
+        HubSnapshot& snapshot = app.snapshot;               // Gmail, Discord, Messenger (hidden), Slack, Teams, Team wiki, Calendar
+        QCOMPARE(contentOf(snapshot).findGroup(QStringLiteral("apps.programs")), nullptr);
+        const QString id = QStringLiteral("program:wechat");
+        const int unread = rail::unread(snapshot);
+        snapshot.programs = { { QStringLiteral("wechat"), 2 } };
+        QCOMPARE(format::railIds(snapshot).join(u','), QStringLiteral("gmail,discord,program:wechat,slack,teams,app-1,app-2"));
+
+        const QVector<rail::Tile> tiles = rail::tiles(snapshot);
+        QCOMPARE(tiles.size(), 7);
+        const rail::Tile& tile = tiles.at(2);
+        QVERIFY(tile.isProgram && tile.badge.isEmpty() && !tile.open && !tile.resting && !tile.loading && !tile.trouble);
+        QCOMPARE(tile.service.id, id);
+        QVERIFY(tile.service.url.isEmpty());
+        QCOMPARE(tile.description, QStringLiteral("WeChat: opens its own window"));
+        QCOMPARE(std::ranges::count_if(tiles, &rail::Tile::isProgram), 1);
+        QCOMPARE(rail::unread(snapshot), unread);
+
+        // Nothing about sleep, alerts, permissions or an address.
+        QStringList menu;
+        for (const rail::MenuEntry& entry : rail::menu(snapshot, id))
+        {
+            menu.append(entry.text);
+            if (!entry.text.isEmpty()) { QVERIFY(entry.enabled && panel::perform(entry.action, snapshot, app)); }
+        }
+        QCOMPARE(menu, QStringList({ QStringLiteral("Open WeChat"), QString(), QStringLiteral("Remove") }));
+        QCOMPARE(app.calls, QStringList({ QStringLiteral("open program:wechat"), QStringLiteral("drop program:wechat") }));
+        snapshot.programs = { { QStringLiteral("wechat"), 2 } };
+
+        // It is moved like the others, and they past it. The hidden one keeps its place.
+        QCOMPARE(format::moveAmongVisible(snapshot, id, 1).value().join(u','), QStringLiteral("gmail,discord,slack,messenger,program:wechat,teams,app-1,app-2"));
+        QCOMPARE(format::moveAmongVisible(snapshot, QStringLiteral("slack"), -1).value().join(u','),
+                 QStringLiteral("gmail,discord,slack,messenger,program:wechat,teams,app-1,app-2"));
+        QCOMPARE(format::dropAmongVisible(snapshot, id, 0).value().join(u','), QStringLiteral("program:wechat,gmail,discord,messenger,slack,teams,app-1,app-2"));
+        QCOMPARE(contentOf(snapshot).find(QStringLiteral("app.place"))->value, QStringLiteral("1 of 7"));
+
+        // In the panel it has a group of its own. It has no figure, and the total does not know it.
+        const panel::Content content = contentOf(snapshot);
+        QCOMPARE(content.sections[1].groups.last().id, QStringLiteral("apps.programs"));
+        const panel::Item* item = content.find(QStringLiteral("apps.program:wechat"));
+        QVERIFY(item && item->value.isEmpty() && item->megabytes < 0 && item->badge.isEmpty());
+        QCOMPARE(item->action, (panel::Action { panel::Verb::OpenProgram, id }));
+        QCOMPARE(item->command.action, (panel::Action { panel::Verb::RemoveProgram, id }));
+        QCOMPARE(content.sections[1].total, contentOf(preview::sample()).sections[1].total);
+
+        // A key that this version does not know shows nothing.
+        snapshot.programs = { { QStringLiteral("other"), 0 } };
+        QCOMPARE(rail::tiles(snapshot).size(), 6);
+        QVERIFY(rail::menu(snapshot, QStringLiteral("program:other")).isEmpty());
     }
 
     void oneWordPerState()

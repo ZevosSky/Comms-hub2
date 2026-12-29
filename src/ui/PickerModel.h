@@ -1,6 +1,6 @@
 /**
  * @file PickerModel.h
- * @brief What the sheet behind "+" offers: the ready-made apps, the hidden ones, and any address one types. No widgets.
+ * @brief What the sheet behind "+" offers: the ready-made apps, other programs, the hidden apps, and any address one types. No widgets.
  *
  * The program owns this, and it is the same in every theme: which apps, in which order, what a word finds, and what the
  * form is filled with afterwards. A view draws the texts and says which row was pressed.
@@ -22,6 +22,7 @@ struct Row
     enum class Kind
     {
         Offer,                  ///< A ready-made app: goes on to the form.
+        Program,                ///< A program of its own: into the rail at once. There is nothing to fill in.
         Hidden,                 ///< An app that is there already: shown again and opened.
         Address,                ///< Any other address: goes on to the form.
         Named,                  ///< Words nobody knows. Taken as a name: goes on to the form, where the address is typed.
@@ -31,7 +32,7 @@ struct Row
     QString name;
     QString note {};            ///< Small, behind the name: "added", "hidden", "one more".
     QString spoken {};          ///< The whole row for a screen reader.
-    QString app {};             ///< The id of the hidden one.
+    QString app {};             ///< The id of the hidden one, or of the program.
     QUrl address {};            ///< Of the others: what the form begins with. Empty for words.
     Service picture {};         ///< Only for its icon.
     bool operator==(const Row&) const = default;

@@ -5,6 +5,7 @@
 #include "ui/PanelModel.h"
 
 #include "core/Badges.h"
+#include "core/Programs.h"
 #include "ui/Format.h"
 #include "ui/Words.h"
 
@@ -110,6 +111,22 @@ Group protectionGroup(const DiskProtection& now)
     list(u"settings.leftOver"_s, u"Not encrypted yet"_s, now.left);
     list(u"settings.atQuit"_s, u"Encrypted when you quit"_s, now.atQuit);
     list(u"settings.unreadable"_s, u"Can't be opened"_s, now.unreadable);
+    return group;
+}
+
+/** They use no memory of ours, they do not sleep, and of their messages we know nothing. */
+Group programsGroup(const QList<ProgramEntry>& entries)
+{
+    Group group { .id = u"apps.programs"_s, .title = u"Other programs"_s, .aside = u"in their own windows"_s };
+    for (const ProgramEntry& entry : entries)
+    {
+        const programs::Program* const program = programs::byKey(entry.key);
+        if (!program) { continue; }
+        const QString id = programs::idOf(entry.key);
+        group.items.append({ .id = u"apps."_s + id, .kind = Kind::App, .text = program->name,
+            .command = { .text = u"Remove"_s, .action = { Verb::RemoveProgram, id }, .accessibleName = u"Remove "_s + program->name },
+            .action = { Verb::OpenProgram, id }, .service = programs::picture(*program) });
+    }
     return group;
 }
 
@@ -228,7 +245,7 @@ Section Model::appSection(const HubSnapshot& snapshot) const
         : words::hasReminders(service) ? u"Without this, reminders wait while the app sleeps."_s : QString()));
     section.groups.append(background);
 
-    const QStringList order = format::enabledIds(snapshot.services);
+    const QStringList order = format::railIds(snapshot);
     const qsizetype place = order.indexOf(id);
     Group page { .id = u"app.page"_s };
     page.items.append({ .id = u"app.zoom"_s, .kind = Kind::Stepper, .text = u"Page zoom"_s,
@@ -356,6 +373,7 @@ Section Model::appsSection(const HubSnapshot& snapshot)
     if (!asleep.isEmpty()) { section.groups.append(group(u"asleep"_s, u"Asleep"_s, u"no alerts"_s, asleep, restingItem)); }
     if (!unopened.isEmpty()) { section.groups.append(group(u"unopened"_s, u"Not opened yet"_s, u"no alerts"_s, unopened, restingItem)); }
     if (!hidden.isEmpty()) { section.groups.append(group(u"hidden"_s, u"Hidden"_s, {}, hidden, restingItem)); }
+    if (!snapshot.programs.isEmpty()) { section.groups.append(programsGroup(snapshot.programs)); }
     return section;
 }
 
@@ -493,7 +511,7 @@ bool perform(const Action& action, const HubSnapshot& snapshot, HubActions& acti
         }
         break;
     case Verb::Move:
-        if (const auto order = format::moveAmongVisible(snapshot.services, id, action.value.toInt())) { actions.reorderServices(*order); }
+        if (const auto order = format::moveAmongVisible(snapshot, id, action.value.toInt())) { actions.reorderServices(*order); }
         break;
     case Verb::AllPopups: change([&](Settings& settings) { settings.notificationsEnabled = on; }); break;
     case Verb::IdleSleep: change([&](Settings& settings) { settings.memorySaver = on; }); break;
@@ -517,6 +535,8 @@ bool perform(const Action& action, const HubSnapshot& snapshot, HubActions& acti
     case Verb::InstallUpdate: actions.installUpdate(); break;
     case Verb::RestartForUpdate: actions.restartForUpdate(); break;
     case Verb::InstallUpdates: change([&](Settings& settings) { settings.installUpdates = on; }); break;
+    case Verb::OpenProgram: actions.openProgram(id); break;
+    case Verb::RemoveProgram: actions.removeProgram(id); break;
     }
     return true;
 }

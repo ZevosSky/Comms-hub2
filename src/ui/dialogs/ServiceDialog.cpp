@@ -129,6 +129,13 @@ void ServiceDialog::pick(int index)
         actions.selectService(row.app);
         return;
     }
+    if (row.kind == picker::Row::Kind::Program)
+    {
+        HubActions& actions = m_actions;                    // The same here, for the other program's window.
+        accept();
+        actions.addProgram(row.app);
+        return;
+    }
     // Of a name nobody knows, the address is what is missing.
     const QString focus = row.kind == picker::Row::Kind::Named ? QStringLiteral("address") : QStringLiteral("name");
     if (m_begun == row)

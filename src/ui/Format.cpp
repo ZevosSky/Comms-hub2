@@ -4,6 +4,8 @@
  */
 #include "ui/Format.h"
 
+#include "core/Programs.h"
+
 #include <QLocale>
 #include <QTextBoundaryFinder>
 #include <QTextDocument>
@@ -38,15 +40,26 @@ QString breakable(const QString& line)
 }
 
 /** Writes a new visible order back into the full one: hidden ids stay where they are. */
-QStringList mergeVisibleOrder(const QVector<ServiceRow>& rows, const QStringList& visible)
+/** Everything that has a place in the rail, hidden apps too. */
+QStringList fullOrder(const HubSnapshot& snapshot)
 {
-    QStringList merged;
-    merged.reserve(rows.size());
+    QStringList services;
+    services.reserve(snapshot.services.size());
+    for (const ServiceRow& row : snapshot.services) { services.append(row.service.id); }
+    return programs::railOrder(services, snapshot.programs);
+}
+
+bool isVisible(const HubSnapshot& snapshot, const QString& id)
+{
+    const ServiceRow* row = snapshot.find(id);
+    return row ? row->service.enabled : programs::byId(id) != nullptr;
+}
+
+QStringList mergeVisibleOrder(const HubSnapshot& snapshot, const QStringList& visible)
+{
+    QStringList merged = fullOrder(snapshot);
     qsizetype next = 0;
-    for (const ServiceRow& row : rows)
-    {
-        merged.append(row.service.enabled && next < visible.size() ? visible.at(next++) : row.service.id);
-    }
+    for (QString& id : merged) { if (next < visible.size() && isVisible(snapshot, id)) { id = visible.at(next++); } }
     return merged;
 }
 
@@ -113,32 +126,32 @@ QString shortHost(const QUrl& url, int limit)
     return host.size() > limit ? QStringLiteral("…") + host.right(limit - 1) : host;
 }
 
-QStringList enabledIds(const QVector<ServiceRow>& rows)
+QStringList railIds(const HubSnapshot& snapshot)
 {
-    QStringList ids;
-    for (const ServiceRow& row : rows) { if (row.service.enabled) { ids.append(row.service.id); } }
+    QStringList ids = fullOrder(snapshot);
+    ids.removeIf([&](const QString& id) { return !isVisible(snapshot, id); });
     return ids;
 }
 
-std::optional<QStringList> moveAmongVisible(const QVector<ServiceRow>& rows, const QString& id, int direction)
+std::optional<QStringList> moveAmongVisible(const HubSnapshot& snapshot, const QString& id, int direction)
 {
-    QStringList visible = enabledIds(rows);
+    QStringList visible = railIds(snapshot);
     const qsizetype index = visible.indexOf(id);
     const qsizetype target = index + direction;
     if (index < 0 || target < 0 || target >= visible.size()) { return std::nullopt; }
     visible.swapItemsAt(index, target);
-    return mergeVisibleOrder(rows, visible);
+    return mergeVisibleOrder(snapshot, visible);
 }
 
-std::optional<QStringList> dropAmongVisible(const QVector<ServiceRow>& rows, const QString& id, int index)
+std::optional<QStringList> dropAmongVisible(const HubSnapshot& snapshot, const QString& id, int index)
 {
-    QStringList visible = enabledIds(rows);
+    QStringList visible = railIds(snapshot);
     const qsizetype from = visible.indexOf(id);
     if (from < 0) { return std::nullopt; }
     const qsizetype to = std::clamp<qsizetype>(index, 0, visible.size() - 1);
     if (to == from) { return std::nullopt; }
     visible.move(from, to);
-    return mergeVisibleOrder(rows, visible);
+    return mergeVisibleOrder(snapshot, visible);
 }
 
 } // namespace hub::format

@@ -1692,6 +1692,50 @@ private slots:
         QCOMPARE(shell.app.calls, QStringList());
     }
 
+    /** Between the apps, with the same hand. But it is never the open one, and it asks for nothing but its program. */
+    void aProgramInTheRail()
+    {
+        Shell shell(true);
+        shell.app.snapshot.programs = { { QStringLiteral("wechat"), 1 } };
+        shell.app.draw();
+        settle();
+        MainWindow* window = shell.window.get();
+        const QString id = QStringLiteral("program:wechat");
+        QCOMPARE(railOrder(window).join(u','), QStringLiteral("gmail,program:wechat,discord,slack,teams,app-1,app-2"));
+        AppTile* wechat = tile(window, id);
+        QCOMPARE(wechat->accessibleName(), QStringLiteral("WeChat: opens its own window"));
+        shoot(window, QStringLiteral("program"));
+
+        shell.app.calls.clear();
+        QTest::mouseClick(wechat, Qt::LeftButton);
+        wechat->setFocus();
+        QTest::keyClick(wechat, Qt::Key_Return);
+        QCOMPARE(shell.app.calls, QStringList({ QStringLiteral("open program:wechat"), QStringLiteral("open program:wechat") }));
+        QCOMPARE(shell.app.snapshot.activeId, QStringLiteral("gmail"));
+
+        shell.app.calls.clear();
+        QTest::keyClick(wechat, Qt::Key_Up, Qt::AltModifier);
+        QCOMPARE(railOrder(window).first(3).join(u','), QStringLiteral("program:wechat,gmail,discord"));
+        QTest::keyClick(wechat, Qt::Key_Down, Qt::AltModifier);
+        QTest::keyClick(wechat, Qt::Key_Down, Qt::AltModifier);
+        settle();
+        QCOMPARE(railOrder(window).first(3).join(u','), QStringLiteral("gmail,discord,program:wechat"));
+        QCOMPARE(shell.app.calls.size(), 3);
+        QCOMPARE(shell.app.snapshot.programs, (QList<ProgramEntry> { { QStringLiteral("wechat"), 2 } }));
+
+        // From the panel: its row opens it, and its command takes it away.
+        PanelRow* entry = row(window, QStringLiteral("apps.program:wechat"));
+        QVERIFY(entry && entry->command());
+        shell.app.calls.clear();
+        QTRY_VERIFY((click(entry->findChild<QAbstractButton*>()), !shell.app.calls.isEmpty())); // Rows that have just come wait a moment.
+        QCOMPARE(shell.app.calls.first(), QStringLiteral("open program:wechat"));
+        click(entry->command());
+        QCOMPARE(shell.app.calls.last(), QStringLiteral("drop program:wechat"));
+        settle();
+        QVERIFY(!tile(window, id));
+        QCOMPARE(railOrder(window).size(), 6);
+    }
+
     void railMenu()
     {
         Shell shell;

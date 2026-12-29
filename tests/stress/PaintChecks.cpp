@@ -66,6 +66,9 @@ public:
     void resetPermissions(const QString&) override {}
     void openInBrowser(const QString&) override {}
     void sendTestAlert(const QString&) override {}
+    void addProgram(const QString&) override {}
+    void openProgram(const QString&) override {}
+    void removeProgram(const QString&) override {}
     void reload(bool) override {}
     void reloadService(const QString&) override {}
     void startAfresh(const QString&) override {}

@@ -166,6 +166,9 @@ bool Life::begin(QString* problem)
         };
     }
     options.launch = [this](const QUrl&) { m_linkOpened(); return true; };
+    // No program of this computer may start here, whichever has a button.
+    options.findProgram = [](const programs::Program&) { return std::optional<FoundProgram>(); };
+    options.startProgram = [](const FoundProgram&, const QString&) { return false; };
     if (QGuiApplication::platformName() == "offscreen"_L1)
     {
         options.dockStage = [](ScreenWatch& screens, QString*) { return std::make_unique<FakeDockStage>(screens); };

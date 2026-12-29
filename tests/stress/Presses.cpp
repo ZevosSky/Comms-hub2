@@ -104,7 +104,7 @@ bool takesOneClickOnly(const QAbstractButton& button)
     if (!row) { return false; }
     const panel::Verb verb = actionOf(*row, button).verb;
     const bool isList = row->item().kind == panel::Kind::Choice && verb == panel::Verb::None;
-    return isList || verb == panel::Verb::Hide || verb == panel::Verb::Sleep || verb == panel::Verb::Show;
+    return isList || verb == panel::Verb::Hide || verb == panel::Verb::Sleep || verb == panel::Verb::Show || verb == panel::Verb::RemoveProgram;
 }
 
 } // namespace
@@ -141,6 +141,9 @@ public:
     void resetPermissions(const QString&) override {}
     void openInBrowser(const QString&) override { ++m_facts.asked[u"links"_s]; }
     void sendTestAlert(const QString&) override {}
+    void addProgram(const QString&) override {}
+    void openProgram(const QString&) override {}            // Nothing of ours changes.
+    void removeProgram(const QString&) override {}
     void reload(bool) override { page(u"reload"_s, m_facts.settings.activeServiceId); }
     void reloadService(const QString& id) override { page(u"reload"_s, id); }
     void startAfresh(const QString&) override { isSure = false; }
@@ -219,6 +222,7 @@ bool Presses::foresee(const QAbstractButton& button, Facts& facts) const
     }
     if (const auto* tile = qobject_cast<const AppTile*>(&button))
     {
+        if (tile->tile().isProgram) { return true; }        // Another program is asked for. Nothing of ours changes.
         foretell.selectService(tile->id());
         return foretell.isSure;
     }
@@ -445,7 +449,7 @@ void Presses::watchClick(QAbstractButton& button, QEvent* event, const std::func
         m_sinceWhat = name;
     }
     if (verb == panel::Verb::Hide) { hidesLater(app); }
-    if (verb == panel::Verb::Sleep || verb == panel::Verb::Show || verb == panel::Verb::Hide || verb == panel::Verb::ResetPermissions) { m_rowTakenAt = m_clock.elapsed(); }
+    if (verb == panel::Verb::Sleep || verb == panel::Verb::Show || verb == panel::Verb::Hide || verb == panel::Verb::ResetPermissions || verb == panel::Verb::RemoveProgram) { m_rowTakenAt = m_clock.elapsed(); }
 }
 
 QString Presses::changes(const Facts& wanted, const Facts& found)

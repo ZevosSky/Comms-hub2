@@ -5,6 +5,7 @@
 #include "ui/PickerModel.h"
 
 #include "core/Catalog.h"
+#include "core/Programs.h"
 #include "core/UrlPolicy.h"
 #include "ui/Format.h"
 #include "ui/Words.h"
@@ -67,6 +68,16 @@ Fit fitOf(const catalog::App& app, const QString& typed)
     return begins(all, wordsOf(typed)) ? Fit::Kind : Fit::None;
 }
 
+Fit fitOf(const programs::Program& program, const QString& typed)
+{
+    const Fit byName = fitOf(program.name, typed);
+    if (byName >= Fit::Front) { return byName; }
+    if (std::ranges::any_of(program.words, [&](QStringView word) { return word == typed; })) { return Fit::Whole; }
+    QStringList all = wordsOf(program.name);
+    for (const QStringView word : program.words) { all += wordsOf(word.toString()); }
+    return begins(all, wordsOf(typed)) ? Fit::Inside : Fit::None;
+}
+
 /** Where the mail with this ending is read. `partly`: it is still being typed. */
 std::optional<QUrl> mailboxAt(const catalog::App& app, const QString& domain, bool partly)
 {
@@ -90,6 +101,16 @@ Row offer(const catalog::App& app, const HubSnapshot& snapshot, const QUrl& addr
         if (other.service.enabled) { break; }
     }
     if (!row.note.isEmpty()) { row.spoken += u", "_s + row.note; }
+    return row;
+}
+
+/** Only once: it has no sign-in of ours, so a second button would do the same. */
+Row offer(const programs::Program& program, const HubSnapshot& snapshot)
+{
+    const bool isThere = std::ranges::any_of(snapshot.programs, [&](const ProgramEntry& entry) { return entry.key == program.key; });
+    Row row { .kind = Row::Kind::Program, .name = program.name, .note = isThere ? u"added"_s : u"its own window"_s, .app = programs::idOf(program.key),
+              .picture = programs::picture(program) };
+    row.spoken = program.name + (isThere ? u", added, opens its own window"_s : u", opens its own window"_s);
     return row;
 }
 
@@ -125,8 +146,9 @@ Row anyApp(const QUrl& address)
 
 Group readyMade(const HubSnapshot& snapshot)
 {
-    Group group { .title = u"Mail"_s };
+    Group group { .title = u"Mail and messages"_s };
     for (const catalog::App& app : catalog::all()) { if (app.offered) { group.rows.append(offer(app, snapshot, app.address)); } }
+    for (const programs::Program& program : programs::all()) { group.rows.append(offer(program, snapshot)); }
     return group;
 }
 
@@ -180,6 +202,10 @@ QVector<Row> withName(const HubSnapshot& snapshot, const QString& name, Fit leas
         Row row = offer(app, snapshot, app.address);
         const bool isNew = row.note.isEmpty();
         matches.append({ fit, isNew, std::move(row) });
+    }
+    for (const programs::Program& program : programs::all())
+    {
+        if (const Fit fit = fitOf(program, name); fit >= least) { matches.append({ fit, true, offer(program, snapshot) }); }
     }
     std::ranges::stable_sort(matches, [](const Match& a, const Match& b) { return a.fit != b.fit ? a.fit > b.fit : a.isNew && !b.isNew; });
     QVector<Row> rows;
@@ -283,7 +309,7 @@ Content content(const HubSnapshot& snapshot, const QString& typed)
 {
     Content content;
     content.groups.append(readyMade(snapshot));
-    content.description = QString::number(content.groups.front().rows.size()) + u" ready-made mail apps below"_s;
+    content.description = QString::number(content.groups.front().rows.size()) + u" ready-made apps below"_s;
     if (Group hidden = hiddenApps(snapshot); !hidden.rows.isEmpty()) { content.groups.append(std::move(hidden)); }
     content.hint = u"Anything else: type or paste its web address above."_s;
     const QString text = typed.trimmed();

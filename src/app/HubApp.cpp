@@ -24,6 +24,7 @@
 #include "core/Badges.h"
 #include "core/ConfigStore.h"
 #include "core/Geometry.h"
+#include "core/Programs.h"
 #include "core/Shortcuts.h"
 #include "core/UrlPolicy.h"
 #include "core/Version.h"
@@ -64,10 +65,25 @@ constexpr int RestartAnswerMs = 3000;
 constexpr int MaxNameLength = 80;
 constexpr int SignInsBackstopMs = 1000; ///< The engine has promised to be done by then.
 
+QStringList idsOf(const QList<Service>& services)
+{
+    QStringList ids;
+    for (const Service& service : services) { ids.append(service.id); }
+    return ids;
+}
+
 QStringList enabledIds(const HubConfig& config)
 {
     QStringList ids;
     for (const Service& service : config.services) { if (service.enabled) { ids.append(service.id); } }
+    return ids;
+}
+
+/** What one sees in the rail, in its order. */
+QStringList railIds(const HubConfig& config)
+{
+    QStringList ids = programs::railOrder(idsOf(config.services), config.programs);
+    for (const Service& service : config.services) { if (!service.enabled) { ids.removeOne(service.id); } }
     return ids;
 }
 
@@ -884,6 +900,7 @@ HubSnapshot HubApp::snapshot() const
         row.hasRememberedPermissions = !config.permissions.value(service.id).isEmpty();
         shot.services.append(row);
     }
+    shot.programs = config.programs;
     shot.activeId = config.settings.activeServiceId;
     shot.settings = config.settings;
     shot.totalMemoryBytes = m_memoryTotal;
@@ -962,7 +979,8 @@ void HubApp::runShortcutAction(const Shortcut& shortcut)
     switch (shortcut.action)
     {
     case Shortcut::Action::SelectIndex:
-        if (shortcut.value < ids.size()) { activate(ids.at(shortcut.value)); }
+        if (const QString id = railIds(config).value(shortcut.value); programs::byId(id)) { openProgram(id); }
+        else { activate(id); }
         break;
     case Shortcut::Action::Cycle:
         if (!ids.isEmpty())
@@ -1047,6 +1065,7 @@ void HubApp::reorderServices(const QStringList& ids)
         // Apps the list does not name keep their place behind the ones it does; unknown names are ignored.
         const auto place = [&](const Service& service) { const qsizetype at = ids.indexOf(service.id); return at < 0 ? ids.size() : at; };
         std::stable_sort(config.services.begin(), config.services.end(), [&](const Service& a, const Service& b) { return place(a) < place(b); });
+        config.programs = programs::placedBy(ids, idsOf(config.services), config.programs);
     });
 }
 
@@ -1146,7 +1165,9 @@ void HubApp::removeNow(const QString& id, bool deleteData)
     m_sleepAsked.remove(id);
     m_config->update([&](HubConfig& config)
     {
+        const QStringList before = programs::railOrder(idsOf(config.services), config.programs);
         config.services.removeIf([&](const Service& service) { return service.id == id; });
+        config.programs = programs::placedBy(before, idsOf(config.services), config.programs);
         config.permissions.remove(id);
         repairSelection(config);
     });

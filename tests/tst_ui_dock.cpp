@@ -102,6 +102,23 @@ private slots:
         QVERIFY(desk.stage.last().isEmpty());
     }
 
+    /** Its button is in the strip as well. The page beside it stays what it is. */
+    void anotherProgramIsOnlyAskedFor()
+    {
+        HubSnapshot snapshot = preview::sample();
+        snapshot.programs = { { u"wechat"_s, 0 } };
+        Dock desk(snapshot);
+        desk.dock->setActive(true);
+        const QString active = desk.app.snapshot.activeId;
+        desk.app.calls.clear();
+        AppTile* const wechat = tile(topLevel(Strip), u"program:wechat"_s);
+        QVERIFY(wechat);
+        click(wechat);
+        QCOMPARE(desk.app.calls, QStringList { u"open program:wechat"_s });
+        QCOMPARE(desk.app.snapshot.activeId, active);
+        QVERIFY(desk.dock->isExpanded());                   // Whether it steps aside the program says, once the other one has started.
+    }
+
     void onlyACallTakesTheKeyboard()
     {
         Dock desk;

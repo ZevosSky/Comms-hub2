@@ -141,6 +141,7 @@ private:
         options.downloadFolder = m_folder->path();
         options.desktopIntegration = false;
         options.launch = [this](const QUrl& url) { m_launched.append(url); return true; };
+        options.findProgram = [](const programs::Program&) { return std::optional<FoundProgram>(); };
         m_app = std::make_unique<HubApp>(std::move(options), std::move(engine));
         m_app->start();
         QTRY_VERIFY(page());

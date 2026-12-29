@@ -293,6 +293,7 @@ if(WIN32 AND COMMSHUB_ENGINE STREQUAL "webview2")
             "${COMMSHUB_WEBVIEW2_SDK}/build/native/x64/WebView2Loader.dll" "$<TARGET_FILE_DIR:${lab}>")
     endforeach()
     target_link_libraries(disk_lab PRIVATE hub_vault)
+    target_sources(disk_lab PRIVATE src/engine/common/LastOpened.cpp)
 endif()
 
 include(CTest)

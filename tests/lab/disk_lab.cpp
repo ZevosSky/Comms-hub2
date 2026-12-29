@@ -29,6 +29,10 @@
  *     somebody else has open, and an encrypted file that somebody has changed.
  *  Y  What the order has to stand: an older Comms Hub was used in between, Edge writes once more, Edge makes the folder anew.
  *     X and Y must lose nothing, or nothing is put away until that is repaired.
+ *  C  After a crash. Which profiles does the next browser open by itself, what does it do with one that is not there, and which change to its
+ *     list of them keeps it from that?
+ *  N  The next browser after one that was ended by force: does the program's own remedy keep it from opening what the last one had open, also
+ *     when the last one had it open for two seconds only? See src/engine/common/LastOpened.h.
  *  R  Rights. Who else may read a new folder in %LOCALAPPDATA%, and one in the root of the disk? Does Edge work in a folder that is for this
  *     user and the system only? Decides whether the app sets such rights itself.
  *  K  Can another program of the user open what CryptProtectData gave this one? We expect that it can, and the README says so.
@@ -43,6 +47,7 @@
  */
 #include "Lab.h"
 
+#include "engine/common/LastOpened.h"
 #include "vault/Dpapi.h"
 #include "vault/ProfileStore.h"
 #include "vault/SealedProfile.h"
@@ -569,6 +574,43 @@ void whatACrashOpens()
     answer("the list after a proper end", activeIn(folder));
 }
 
+/** The same as the program does it, with a list that Edge may not have written yet. */
+void whatOurRemedyDoes()
+{
+    static const How how { .isExclusive = true };
+    const Server server;
+    for (const int openFor : { 2'000, 15'000 })
+    {
+        const std::string words = std::format("open for {} s", openFor / 1000);
+        const std::wstring folder = fresh(L"remedy");
+        std::wstring profile;
+        for (const bool isLast : { false, true })
+        {
+            Browser browser(folder, how);
+            const auto app = browser.open(L"app");
+            const auto other = browser.open(L"other");
+            app->visit(server.address(plant(newMarker())));
+            other->visit(server.address(plant(newMarker())));
+            profile = app->folder();
+            if (!isLast) { pause(12'000); app->close(); other->close(); browser.end(); continue; }
+            pause(openFor);
+            browser.crash();
+        }
+        pause(2'000);
+        answer(words + ": the list after the crash", activeIn(folder));
+        answer(words + ": the group", fromState(folder, "profile", '}').substr(0, 1500));
+        const std::wstring kept = folder + L"\\kept";
+        control(words + ": made ready", MoveFileExW(longPath(profile).c_str(), longPath(kept).c_str(), 0), narrow(profile.substr(profile.rfind(L'\\') + 1)));
+        hub::forgetLastOpened(QString::fromStdWString(folder));
+        answer(words + ": the list then", activeIn(folder));
+
+        Browser browser(folder, how);
+        const auto other = browser.open(L"other");
+        const bool isMade = waitFor([&] { return exists(profile); }, 8'000);
+        decides(words + ": Edge leaves the other app's profile alone", !isMade, activeIn(folder));
+    }
+}
+
 // ---------------------------------------------------------------------------------------------- T, P, X and Y: without Edge
 
 /** A profile of random files with the names that Edge gives them. At most eighty are not written once: a full cache has few beside it. */
@@ -959,8 +1001,7 @@ void whatTheOrderStands()
         const bool isAway = where.profile().putAway().outcome == Outcome::Done && !exists(where.live);
         CreateDirectoryW(where.live.c_str(), nullptr);
         fill(where.live, 9, 20'000);
-        const bool isStillAway = where.profile().putAway().outcome == Outcome::Done && !exists(where.live);
-        fill(where.live, 9, 20'000);
+        const bool isStillAway = where.profile().putAway().outcome == Outcome::Done && exists(where.beside + L".sealed");
         std::string whileHeld;
         {
             const File held(where.live + L"\\Network\\Cookies", GENERIC_READ, 0, OPEN_EXISTING);
@@ -1162,6 +1203,7 @@ int main(int count, char** values)
 {
     return run(count, values, 19,
                { { 'C', 240, true, whatACrashOpens },
+                 { 'N', 120, true, whatOurRemedyDoes },
                  { 'W', 90, true, whatLiesWhere },
                  { 'O', 120, true, whoHasItOpen },
                  { 'S', 300, true, putAway },

@@ -11,6 +11,8 @@
 #include <QLoggingCategory>
 #include <QSaveFile>
 
+#include <algorithm>
+
 using namespace Qt::StringLiterals;
 
 namespace hub
@@ -54,15 +56,25 @@ void forgetLastOpened(const QString& userDataFolder)
 {
     const QString name = userDataFolder + u"/EBWebView/Local State"_s;
     QFile file(name);
-    if (!file.open(QIODevice::ReadOnly) || file.size() > MaxBytes) { return; }
+    if (!file.open(QIODevice::ReadOnly) || file.size() > MaxBytes)
+    {
+        qCDebug(signIns).noquote() << "What the last browser had open can't be read:" << file.errorString();
+        return;
+    }
     const QByteArray before = file.readAll();
     const bool isWhole = file.error() == QFileDevice::NoError && before.size() == file.size();
     file.close();
     const std::optional<QByteArray> after = isWhole ? withoutLastOpened(before) : std::nullopt;
-    if (!after) { return; }
+    if (!after)
+    {
+        const qsizetype at = before.indexOf(List.data());
+        qCDebug(signIns) << "The last browser has left nothing open:" << (at < 0 ? QByteArray("no list") : before.sliced(at, std::min<qsizetype>(before.size() - at, 60)));
+        return;
+    }
     QSaveFile changed(name);
     const bool isDone = changed.open(QIODevice::WriteOnly) && changed.write(*after) == after->size() && changed.commit();
-    qCInfo(signIns) << "The last Edge was ended by force. The list of what it had open" << (isDone ? "is empty now" : "stays, it can't be written");
+    qCInfo(signIns).noquote() << "The last browser was ended by force. The list of what it had open"
+                              << (isDone ? u"is empty now"_s : u"stays, it can't be written: "_s + changed.errorString());
 }
 
 } // namespace hub

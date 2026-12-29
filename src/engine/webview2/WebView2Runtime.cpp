@@ -11,6 +11,7 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QLocale>
+#include <QLoggingCategory>
 #include <QSet>
 
 #include <algorithm>
@@ -283,7 +284,9 @@ void Runtime::askForEnvironment()
 
 void Runtime::beforeABrowserStarts() const
 {
-    if (!isBrowserIn(m_userDataFolder)) { forgetLastOpened(m_userDataFolder); }
+    static const QLoggingCategory signIns("hub.signins", QtInfoMsg);
+    if (isBrowserIn(m_userDataFolder)) { qCDebug(signIns) << "A browser starts, and there is one already"; }
+    else { forgetLastOpened(m_userDataFolder); }
 }
 
 void Runtime::refused(HRESULT result)

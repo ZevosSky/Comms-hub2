@@ -9,6 +9,9 @@
  * COMMSHUB_TEST_SLEEPS=500 tst_engine_vault sleepsAndWakesWhileItWrites     The same, and otherwise 15.
  */
 #include "Helper.h"
+#ifdef COMMSHUB_DBUS
+#include "PretendKeyring.h"
+#endif
 #include "ProfileFolder.h"
 #include "core/ConfigStore.h"
 #include "engine/Engine.h"
@@ -24,6 +27,7 @@
 #include <QProcess>
 #include <QRandomGenerator>
 #include <QRegularExpression>
+#include <QScopeGuard>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
@@ -40,6 +44,7 @@
 #include <memory>
 #include <numeric>
 #include <unistd.h>
+#include <utility>
 
 using namespace hub;
 using namespace Qt::StringLiterals;
@@ -474,7 +479,7 @@ private:
         }
     };
 
-    static QProcessEnvironment homeIn(const QString& folder)
+    QProcessEnvironment homeIn(const QString& folder) const
     {
         QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
         for (const auto& [name, place] : { std::pair("HOME", "home"), std::pair("XDG_CONFIG_HOME", "home/config"), std::pair("XDG_DATA_HOME", "home/data"),
@@ -486,8 +491,8 @@ private:
             QFile::setPermissions(path, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
             environment.insert(QLatin1StringView(name), path);
         }
-        // No keyring: the key goes to a file.
-        environment.insert(u"DBUS_SESSION_BUS_ADDRESS"_s, u"unix:path=/nowhere"_s);
+        // No keyring, unless a test has one: the key goes to a file.
+        environment.insert(u"DBUS_SESSION_BUS_ADDRESS"_s, m_hasKeyring ? qEnvironmentVariable("DBUS_SESSION_BUS_ADDRESS") : u"unix:path=/nowhere"_s);
         return environment;
     }
 
@@ -514,7 +519,8 @@ private:
     }
 
     /** The app itself, with one app of its own that shows the page "/visit". */
-    void startHub(QProcess& hub, const QString& program = QCoreApplication::applicationDirPath() + u"/comms-hub"_s)
+    void startHub(QProcess& hub, QProcess::ProcessChannelMode channels = QProcess::ForwardedChannels,
+                  const QString& program = QCoreApplication::applicationDirPath() + u"/comms-hub"_s)
     {
         const QString data = m_folder->filePath(u"hub"_s);
         if (!QFile::exists(data + u"/hub-config.json"_s))
@@ -538,7 +544,7 @@ private:
             store.flush();
         }
         hub.setProcessEnvironment(homeIn(m_folder->path()));
-        hub.setProcessChannelMode(QProcess::ForwardedChannels);
+        hub.setProcessChannelMode(channels);
         hub.setChildProcessModifier([] { ::setpgid(0, 0); });
         hub.start(program, { u"--profile-dir"_s, data });
     }
@@ -590,8 +596,25 @@ private:
         expectLastVisit();
     }
 
+    /** No page opens, and the program says why. */
+    void expectQuestion(const QString& why)
+    {
+        const qsizetype told = m_site->told.size();
+        QProcess hub;
+        startHub(hub, QProcess::MergedChannels);
+        QByteArray output;
+        QTRY_VERIFY2_WITH_TIMEOUT((output += hub.readAll()).contains("Your apps' data can't be opened."), output.constData(), LoadMs);
+        QVERIFY2(output.contains(why.toUtf8()), output.constData());
+        QTest::qWait(1000);
+        QCOMPARE(m_site->told.size(), told);
+        QCOMPARE(helperOf(hub.processId()), 0);
+        hub.terminate();
+        QTRY_COMPARE_WITH_TIMEOUT(hub.state(), QProcess::NotRunning, LoadMs);
+    }
+
     std::unique_ptr<QTemporaryDir> m_folder;
     std::unique_ptr<Site> m_site;
+    bool m_hasKeyring = false;
 
 private slots:
     void initTestCase()
@@ -604,6 +627,7 @@ private slots:
     {
         m_folder = std::make_unique<QTemporaryDir>();
         m_site = std::make_unique<Site>();
+        m_hasKeyring = false;
     }
     void cleanup()
     {
@@ -895,6 +919,51 @@ private slots:
         }
     }
 
+#ifdef COMMSHUB_DBUS
+    /** Whatever becomes of it, no page opens without what was there, and once the keyring is as it was everything is there again. */
+    void theKeyringComesAndGoes()
+    {
+        if (!QDBusConnection::connectToBus(QDBusConnection::SessionBus, u"look"_s).isConnected()) { QSKIP("This system has no dbus-daemon."); }
+        QDBusConnection::disconnectFromBus(u"look"_s);
+        m_hasKeyring = true;
+        PretendKeyring keyring;
+        signIn();
+        QCOMPARE(keyring.items.size(), 1);
+        keyring.restart();                                  // It has proved itself, and from now on only it has the key.
+        expectLastVisit();
+        QVERIFY(filesBelow(m_folder->filePath(u"home/state"_s), QRegularExpression(u"[.]key$"_s)).isEmpty());
+
+        qInfo("Locked, and the user opens it.");
+        keyring.restart();
+        keyring.lock();
+        keyring.user = PretendKeyring::User::Opens;
+        expectLastVisit();
+        qInfo("Locked, and it stays so.");
+        keyring.restart();
+        keyring.lock();
+        keyring.user = PretendKeyring::User::Refuses;
+        expectQuestion(u"still locked"_s);
+        qInfo("Another desktop.");
+        keyring.end();
+        expectQuestion(u"does not answer"_s);
+        keyring.start();
+        keyring.user = PretendKeyring::User::Opens;
+        expectLastVisit();
+        qInfo("Reset, and from the backup again.");
+        const auto items = std::exchange(keyring.items, {});
+        expectQuestion(u"does not have it any more"_s);
+        QVERIFY(keyring.items.isEmpty());
+        keyring.items = items;
+        expectLastVisit();
+        qInfo("It says nothing.");
+        keyring.silentAt = u"*"_s;
+        expectQuestion(u"does not answer"_s);
+        keyring.silentAt.clear();
+        keyring.restart();
+        expectLastVisit();
+    }
+#endif
+
     /** A copy that has renewed itself may have to go back to a version that knows no vault, and to an engine that reads only older cookies. */
     void aNewVersionOnTrial()
     {
@@ -915,7 +984,7 @@ private slots:
         const auto start = [&]
         {
             QProcess hub;
-            startHub(hub, m_folder->filePath(u"program/bin/comms-hub"_s));
+            startHub(hub, QProcess::ForwardedChannels, m_folder->filePath(u"program/bin/comms-hub"_s));
             QVERIFY(waitForVisit(int(m_site->told.size()) + 1));
             QVERIFY2(m_site->told.last().contains(u"sid=MARK-cookie-7f3a91"_s), qPrintable(m_site->told.last()));
             hub.terminate();
@@ -942,6 +1011,16 @@ private slots:
 int main(int argc, char** argv)
 {
     if (!qEnvironmentVariableIsSet("QT_QPA_PLATFORM") && !qEnvironmentVariableIsSet("DISPLAY")) { qputenv("QT_QPA_PLATFORM", "offscreen"); }
+#ifdef COMMSHUB_DBUS
+    QProcess bus;
+    if (argc < 2 || (argv[1] != PageSwitch && argv[1] != SleepSwitch))
+    {
+        // Nobody's real keyring: a bus of our own, or none. Before Qt asks for one.
+        startHelper(bus, u"dbus-daemon"_s, { u"--session"_s, u"--nofork"_s, u"--print-address"_s });
+        qputenv("DBUS_SESSION_BUS_ADDRESS", bus.waitForReadyRead(5000) ? bus.readLine().trimmed() : "unix:path=/nowhere"_ba);
+    }
+    const auto endBus = qScopeGuard([&bus] { bus.kill(); bus.waitForFinished(5000); });
+#endif
     Engine::prepareProcess(argc, argv);
     std::unique_ptr<ProfileFolder> profiles;
     QApplication application(argc, argv);

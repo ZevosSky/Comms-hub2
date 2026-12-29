@@ -87,6 +87,12 @@ the providers' help pages and from public reports. Where the app is not sure of 
 while "Show unread count in Favicon" is on in its settings. GMX opens at `www.gmx.net`: for a mailbox at gmx.com type that, or
 change the address to `www.gmx.com`.
 
+## Texts
+
+"+" also offers Google Messages, Google's own web page for the texts of an Android phone; it has not been tried with a phone yet.
+You pair it with the phone's Messages app, and the phone has to stay online. The sign-in is its own, not Gmail's. iMessage has no web
+page, so it cannot be added.
+
 ## Look
 
 The gear, or Ctrl+, opens the panel: the open app first, then all apps, then the settings. Their heading stands at the

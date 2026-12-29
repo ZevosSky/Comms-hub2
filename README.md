@@ -550,6 +550,12 @@ Once, in the settings of the repository on GitHub:
   token on your PC, and a classic one with the scope `repo` is one, too. So protect the account with a passkey and keep no token
   that you do not need.
 
+Two things in the files are still "-", and `release.yml` stops as long as one of them is:
+
+- `RepositoryId` in `src/update/Source.cpp`, the number that `gh api repos/ZevosSky/Comms-hub2 --jq .id` prints.
+- The hashes of Qt for Windows in `packaging/downloads.txt`. The step that fetches Qt in a run of `build.yml` prints the lines that
+  belong there, and `packaging/renew.py` writes them itself.
+
 Then for each release:
 
 1. Raise the version in `CMakeLists.txt` and `packaging/windows/comms-hub.rc`, commit, and push the tag `v<version>`.

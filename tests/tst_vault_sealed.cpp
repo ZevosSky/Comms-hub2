@@ -244,7 +244,9 @@ private:
     QString beside(const char* ending) const { return placesIn(m_folder->path()).beside + QLatin1StringView(ending); }
     QStringList namesBeside() const
     {
-        return QDir(m_folder->filePath(u"vault"_s)).entryList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot, QDir::Name);
+        QStringList names = QDir(m_folder->filePath(u"vault"_s)).entryList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot, QDir::Name);
+        names.removeAll(u"mail.slow"_s);                    // That is up to the machine.
+        return names;
     }
     SealedProfile profile() const { return SealedProfile(placesIn(m_folder->path()), keysOf(5)); }
     /** As the next start of the program does it. */

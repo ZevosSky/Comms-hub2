@@ -15,6 +15,8 @@ from pathlib import Path
 
 NOT_FOR_WANT_OF_TIME = re.compile(r"\*\*\*Exception|ERROR: (?:Address|Leak|Undefined\w*)Sanitizer|: runtime error: ")
 
+TELLS = re.compile("FAIL!|QFATAL|QWARN")
+
 
 def run(command):
     """Shows what the command prints while it runs. Returns its code and the text."""
@@ -24,6 +26,15 @@ def run(command):
             print(line, end="", flush=True)
             lines.append(line)
     return process.returncode, "".join(lines)
+
+
+def show(folder, names):
+    """What the tests have written into files, where they can't print."""
+    for name in names:
+        file = Path(folder, f"{name}.txt")
+        lines = file.read_text(encoding="utf-8", errors="replace").splitlines() if file.exists() else []
+        shown = {n for n, line in enumerate(lines) if n >= len(lines) - 3 or any(TELLS.match(one) for one in lines[max(n - 4, 0):n + 1])}
+        print("\n".join([f"== {name}", *(lines[n] for n in sorted(shown))]) if lines else "", flush=True)
 
 
 def main():
@@ -39,8 +50,12 @@ def main():
     failures = Path(arguments[0], "Testing", "Temporary", "LastTestsFailed.log")
     failures.unlink(missing_ok=True)
 
+    def read_failed():
+        return [line.split(":", 1)[1] for line in failures.read_text().splitlines() if ":" in line] if failures.exists() else []
+
     code, text = run(command)
-    failed = [line.split(":", 1)[1] for line in failures.read_text().splitlines() if ":" in line] if failures.exists() else []
+    failed = read_failed()
+    show(arguments[0], failed)
     if code == 0 or not failed or NOT_FOR_WANT_OF_TIME.search(text):
         return code
     print(f"\nOnce more: {', '.join(failed)}\n", flush=True)
@@ -48,6 +63,8 @@ def main():
     if code == 0:
         text = f"Failed at first and passed the second time: {', '.join(failed)}. A slow machine, or a fault that comes and goes."
         print(f"::warning title=Unit tests::{text}" if os.environ.get("GITHUB_ACTIONS") else text)
+    else:
+        show(arguments[0], read_failed())
     return code
 
 

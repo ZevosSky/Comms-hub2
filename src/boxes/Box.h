@@ -60,6 +60,7 @@ protected:
 private:
     class Paragraph;
     void announce();
+    void makeRoom();
 
     PlainText* m_text;                                      // Children, owned by Qt's parent link.
     PlainText* m_detail;

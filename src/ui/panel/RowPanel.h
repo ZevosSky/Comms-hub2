@@ -9,7 +9,8 @@
  *
  * The settings come last. Until the first of them is in sight, their heading is a button: at the panel's foot, or in its
  * own place once that is above the foot. A press goes to them. Then the plain heading takes over, in the same place.
- * In a theme with shelves that button lies on one and the rows go under it, as they do under the title bar.
+ * In a theme with shelves that button lies on one and the rows go under it, as they do under the title bar. It is there or
+ * it is not: where the panel stands still, never half of it over half of the heading.
  */
 #pragma once
 
@@ -143,7 +144,8 @@ private:
 
     panel::Content m_content;
     int m_slip;
-    Body* m_body;                                           // Children, owned by Qt's parent link.
+    QWidget* m_stage;                                       ///< All of it, for its way in and out. Children, owned by Qt's parent link.
+    Body* m_body;
     QuietScroll* m_scroll;
     Veil* m_above;                                          ///< Below the title bar, if the panel reaches so far up.
     Veil* m_veil;                                           ///< Cut off right above the foot, rows would look as if they belonged to it.
@@ -159,6 +161,7 @@ private:
     Tween* m_slide;                                         ///< How much of the way to the new places is done, 0 .. 1.
     Tween* m_grow;                                          ///< Opacity of a new shape.
     Tween* m_in;                                            ///< The panel itself: 0 out, 1 in.
+    Tween* m_shelf;                                         ///< The same for the foot, in a theme with shelves.
     Tween* m_way;                                           ///< The scroll position on its way to the settings.
     Fade* m_fade;
     QDeadlineTimer m_rest { 0 };                            ///< Until then a click is taken for one that came too late.
@@ -167,6 +170,8 @@ private:
     QString m_order;                                        ///< Of the rows that can move.
     Held m_held;
     bool m_holds = false;
+    bool m_handsOn = false;                                 ///< The foot gives the keyboard to a row, and the panel stays where it is.
+    QPointer<PanelRow> m_unseen;                            ///< That row, until the keyboard goes on.
     bool m_rendering = false;
     bool m_nameInSight = false;
 };

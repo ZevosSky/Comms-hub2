@@ -429,6 +429,48 @@ private slots:
         QCOMPARE(finished.at(0).at(0).toInt(), 1);
     }
 
+    /** It begins without a text, and gets one. Then everything stands as far apart as in a box that had it from the start. */
+    void aSecurityKeyBoxHasTheGapsOfTheOthers()
+    {
+        using Step = SecurityKeyBox::Step;
+        Shell shell;
+        const auto gapOf = [](const Box& box)
+        {
+            const auto* text = box.findChild<PlainText*>(QStringLiteral("boxText"));
+            const auto* detail = box.findChild<PlainText*>(QStringLiteral("boxDetail"));
+            return detail->mapTo(&box, QPoint()).y() - text->geometry().bottom() - 1;
+        };
+        Box usual(QStringLiteral("Bank"), QStringLiteral("Touch your security key"), QStringLiteral("bank.example asks for it."), { QStringLiteral("Cancel") }, shell.window.get());
+        usual.open();
+        const int gap = gapOf(usual);
+        QVERIFY(gap > 0);
+        usual.reject();
+        // One without a text has no room for it either.
+        Box bare(QStringLiteral("Bank"), QStringLiteral("Touch your security key"), {}, { QStringLiteral("Cancel") }, shell.window.get());
+        bare.open();
+        QCOMPARE(bare.buttons().at(0)->y() - bare.findChild<PlainText*>(QStringLiteral("boxText"))->geometry().bottom() - 1, 22);
+        bare.reject();
+
+        SecurityKeyBox box(QStringLiteral("Bank"), QStringLiteral("bank.example"), shell.window.get());
+        box.open();
+        QCOMPARE(gapOf(box), gap);
+        const auto below = [&](const QWidget* one)
+        {
+            const auto* detail = box.findChild<PlainText*>(QStringLiteral("boxDetail"));
+            return one->mapTo(&box, QPoint()).y() - detail->mapTo(&box, QPoint()).y() - detail->height();
+        };
+        box.setState({ .step = Step::Pin });
+        settle();
+        QCOMPARE(gapOf(box), gap);
+        const int form = below(box.focusWidget());
+        QVERIFY(form >= 8);
+        box.setState({ .step = Step::Account, .accounts = { QStringLiteral("ann@bank.example"), QStringLiteral("bob@bank.example") } });
+        settle();
+        QCOMPARE(gapOf(box), gap);
+        QCOMPARE(below(box.findChild<QListWidget*>()), form);
+        box.reject();
+    }
+
     void aSecurityKeyBoxSaysWhatToDo()
     {
         using Step = SecurityKeyBox::Step;

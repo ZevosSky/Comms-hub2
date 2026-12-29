@@ -4,6 +4,7 @@
  */
 #include "ui/panel/RowPanel.h"
 
+#include "ui/Accessible.h"
 #include "ui/controls/Button.h"
 #include "ui/controls/TabStops.h"
 #include "ui/controls/TextBlock.h"
@@ -12,6 +13,7 @@
 #include <QApplication>
 #include <QPainter>
 #include <QResizeEvent>
+#include <QScopedValueRollback>
 #include <QWheelEvent>
 
 #include <algorithm>
@@ -35,7 +37,6 @@ constexpr int Travel = 60;                                  // An app that goes 
 constexpr int SectionTop = 6;                               // Above a section that begins at the panel's upper edge.
 constexpr int GearFoot = 6;                                 // The rail's gear stands so far above the lower edge.
 constexpr double ShelfLeft = 5;                             // From the panel's edge. That of the title bar's signs above it begins there too.
-constexpr int ShelfGoes = 48;                               // So far below the shelf the heading of the settings is still out of sight. From there on the shelf goes.
 constexpr int UnderBar = 10;                                // So far below the title bar the rows begin to fade.
 
 bool offers(const PanelRow* row, Verb verb) { return row && row->command() && row->item().command.action.verb == verb; }
@@ -110,12 +111,12 @@ private:
 
 /**
  * The way to the settings while they are not in sight, beside the gear. In a theme with shelves it is a button on glass, with the
- * letters of one, and has gone when the heading arrives. Else it is the heading itself, which stands here until its own place is above.
+ * letters of one, and goes when the heading has come to its place. Else it is the heading itself, which stands here until its own place is above.
  */
 class RowPanel::Foot : public ShellButton
 {
 public:
-    explicit Foot(QuietScroll* scroll, QWidget* rows) : ShellButton(scroll), m_scroll(scroll), m_rows(rows)
+    Foot(QuietScroll* scroll, QWidget* rows) : ShellButton(scroll->parentWidget()), m_scroll(scroll), m_rows(rows)
     {
         setTexts(QStringLiteral("Go to the settings"), {});
         setCursor(Qt::PointingHandCursor);
@@ -134,7 +135,7 @@ public:
         m_isOverHeading = over;
         update();
     }
-    /** How much there is of it, in a theme with shelves. The rest shows what lies below. */
+    /** How much there is of it while it comes or goes, in a theme with shelves. The rest shows what lies below. */
     void setShare(double share)
     {
         if (m_share == share) { return; }
@@ -222,11 +223,11 @@ private:
 };
 
 RowPanel::RowPanel(int slip, QWidget* parent)
-    : PanelView(parent), m_slip(slip), m_body(new Body(*this)), m_scroll(new QuietScroll(m_body, true, this)), m_above(new Veil(&Colours::frame, true, m_scroll)),
+    : PanelView(parent), m_slip(slip), m_stage(new accessible::Layers(this)), m_body(new Body(*this)), m_scroll(new QuietScroll(m_body, true, m_stage)), m_above(new Veil(&Colours::frame, true, m_scroll)),
       m_veil(new Veil(&Colours::frame, false, m_scroll)), m_cover(new Cover(m_scroll)), m_foot(new Foot(m_scroll, m_body)),
       m_slide(new Tween(this, [this](double) { place(); m_body->update(); })), m_grow(new Tween(this, [this](double) { m_body->update(); })),
-      m_in(new Tween(this, [this](double value) { m_scroll->move(-qRound(m_slip * (1 - value)), 0); })),
-      m_way(new Tween(this, [this](double position) { scrollTo(qRound(position)); })), m_fade(new Fade(m_scroll))
+      m_in(new Tween(this, [this](double value) { m_stage->move(-qRound(m_slip * (1 - value)), 0); })), m_shelf(new Tween(this, [this](double) { placeFoot(); })),
+      m_way(new Tween(this, [this](double position) { scrollTo(qRound(position)); })), m_fade(new Fade(m_stage))
 {
     for (Tween* tween : { m_slide, m_grow, m_in }) { tween->jump(1); }
     m_veil->hide();
@@ -240,6 +241,8 @@ RowPanel::RowPanel(int slip, QWidget* parent)
     // Into the panel with Tab from outside: the scroll area only follows the focus inside it.
     connect(qApp, &QApplication::focusChanged, this, [this](QWidget*, QWidget* now)
     {
+        if (m_handsOn) { return; }
+        m_unseen = nullptr;
         if (PanelRow* row = rowOf(now)) { m_scroll->reveal(m_places.contains(row) ? m_places.value(row).to : row->geometry(), FocusMargin); }
     });
 }
@@ -248,7 +251,7 @@ RowPanel::~RowPanel()
 {
     // A row that has the focus tells the whole application when it goes. By then this must not listen any more.
     disconnect(qApp, nullptr, this, nullptr);
-    delete m_scroll;                                        // While what the rows and the body refer to still exists.
+    delete m_stage;                                         // While what the rows and the body refer to still exists.
 }
 
 PanelRow* RowPanel::rowOf(const QWidget* widget) const
@@ -384,8 +387,10 @@ void RowPanel::keepFocus(PanelRow* row, Verb verb, const QStringList& commands, 
 
 void RowPanel::focusSettings()
 {
+    const QScopedValueRollback handsOn(m_handsOn, true);    // Whoever turns the wheel, or is led there already, decides how far.
     m_keyRest.setRemainingTime(RestMs);
     focusItem(QStringLiteral("settings.popups"));
+    m_unseen = rowOf(window()->focusWidget());
 }
 
 QList<QWidget*> RowPanel::tabStops() const
@@ -431,6 +436,8 @@ void RowPanel::act(PanelRow* row, const panel::Action& action)
 {
     if (isResting(row)) { return; }
     const bool byKeyboard = hasKeyboard(row);
+    // The foot may have given it to a row that is still below the edge. Then a first key shows which one it is.
+    if (byKeyboard && row == m_unseen && row->visibleRegion().isEmpty()) { m_scroll->reveal(m_places.value(row).to, FocusMargin); return; }
     if (action.verb == Verb::Sleep || action.verb == Verb::Show || action.verb == Verb::Hide || action.verb == Verb::ResetPermissions) { rest(); }
     if (action.verb == Verb::Hide) { m_keyRest.setRemainingTime(RestMs); } // The same button then belongs to the next app.
     if (m_holds && !byKeyboard && action.verb == Verb::Open) { m_held = { row->item().id, QCursor::pos(), m_places.value(row).to.top() - scrollPosition(), scrollPosition() }; }
@@ -645,6 +652,7 @@ void RowPanel::leave()
 
 void RowPanel::resizeEvent(QResizeEvent*)
 {
+    m_stage->resize(size());
     m_scroll->resize(size());
     placeFoot();
 }
@@ -652,6 +660,7 @@ void RowPanel::resizeEvent(QResizeEvent*)
 void RowPanel::setScrollPosition(int position)
 {
     scrollTo(position);
+    m_shelf->jump(m_shelf->target());                       // Nobody has seen it go there.
 }
 
 void RowPanel::scrollTo(int position)
@@ -678,15 +687,16 @@ void RowPanel::placeFoot()
     if (theme::current().hasShelves())
     {
         const QRect word = m_foot->wordRect();
-        const int below = title->geometry().center().y() - scrollPosition() - lowest - word.center().y();
-        const double share = std::clamp(double(below) / theme::current().measure(ShelfGoes), 0.0, 1.0);
-        if (share <= 0 && window()->focusWidget() == m_foot) { focusSettings(); }
+        const bool isBelow = title->geometry().center().y() - scrollPosition() > lowest + word.center().y();
+        if (!isBelow && window()->focusWidget() == m_foot) { focusSettings(); }
+        if (isBelow != (m_shelf->target() > 0)) { m_shelf->go(isBelow ? 1 : 0, theme::current().motion().quick, QEasingCurve::Linear); }
+        const double share = m_shelf->value();
         const QRect whole(title->x() - theme::measures().margin, lowest, m_body->width(), height);
         m_cover->setGeometry(whole);
-        m_cover->setVisible(share > 0);
+        m_cover->setVisible(isBelow);
         m_foot->setGeometry(QRect(whole.topLeft(), QSize(std::min(m_foot->neededWidth(), whole.width()), height)));
         m_foot->setShare(share);
-        m_foot->setVisible(share > 0);
+        m_foot->setVisible(isBelow || share > 0);           // It can be pressed at once.
         m_veil->setSolid(m_foot->solid());
         m_veil->setGeometry(0, this->height() - m_foot->veil(), m_body->width(), m_foot->veil());
         m_veil->setVisible(share > 0 || scrollPosition() < m_scroll->verticalScrollBar()->maximum());
@@ -694,7 +704,7 @@ void RowPanel::placeFoot()
         m_above->setGeometry(0, 0, m_body->width(), rise() + UnderBar);
         m_above->setSolid(rise() * 3 / 4);                  // Seen in the rim of the shelf there, and beside it no longer.
         m_above->setVisible(scrollPosition() > 0);
-        m_scroll->setCovered(rise(), share > 0 ? height : 0);
+        m_scroll->setCovered(rise(), isBelow ? height : 0);
         return;
     }
     const int own = title->y() - scrollPosition() - m_foot->wordRect().top(); // There it lies exactly over the real one.

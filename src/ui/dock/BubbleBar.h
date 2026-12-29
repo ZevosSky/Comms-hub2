@@ -19,9 +19,9 @@ struct BubbleBarLook
     int right = 4;
     int gap = 10;                                           ///< Between picture, name and signs.
     int signGap = 0;
-    int zoom = 134;                                         ///< Width of the figure with its two buttons.
+    int zoom = 134;                                         ///< Width of the figure with its two buttons, or more if it needs that.
     int message = 14;                                       ///< On both sides of a message.
-    /** The two ways out are commands, a word each while there is room. Without, a message takes the place of the name. */
+    /** The two ways out are commands, a word each while there is room. */
     bool words = false;
 };
 
@@ -41,7 +41,8 @@ protected:
 
 private:
     void makeRoom();
-    int widthNeeded(bool withWords) const;                  ///< Whichever app is open. Without words: for the signs alone, none of them on another.
+    /** With so much for the name and the message. Otherwise it is the same whichever app is open. */
+    int widthNeeded(int name, int message, bool words, bool zoom) const;
 
     const BubbleBarLook m_look;
     AppPicture* m_picture;                                  // Children, owned by Qt's parent link.

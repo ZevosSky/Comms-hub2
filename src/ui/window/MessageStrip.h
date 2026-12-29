@@ -24,6 +24,8 @@ public:
     bool isButtonAt(QPoint position) const;
     /** With less room than this it can hardly be read. 0 without a message, when the last one has faded out. */
     int leastWidth() const { return m_least; }
+    /** With less than this some of it is cut. The same after it. */
+    int wholeWidth() const { return m_whole; }
 
 signals:
     void accepted();
@@ -46,6 +48,7 @@ private:
     std::optional<Message> m_message;
     QPixmap m_last;                                         ///< The message that is just going. Its buttons are gone already.
     int m_least = 0;                                        ///< The least width of the present message, or of that one.
+    int m_whole = 0;
     TextButton* m_action;                                   // Children.
     SignButton* m_dismiss;
     Fade* m_shown;

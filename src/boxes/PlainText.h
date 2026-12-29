@@ -14,6 +14,7 @@ class PlainText : public QLabel
 {
     Q_OBJECT
     Q_PROPERTY(int lineHeight READ lineHeight WRITE setLineHeight)
+    Q_PROPERTY(bool even READ isEven WRITE setEven)
 
 public:
     /** `role`: WindowText, or PlaceholderText for what is less important. */
@@ -21,6 +22,8 @@ public:
 
     int lineHeight() const;
     void setLineHeight(int pixels);
+    bool isEven() const { return m_even; }
+    void setEven(bool even);                                ///< A second line is about as long as the first, and no word stands there alone.
 
     bool hasHeightForWidth() const override { return true; }
     int heightForWidth(int width) const override;
@@ -32,6 +35,7 @@ protected:
 
 private:
     int m_lineHeight = 0;                                   ///< 0: the font's own.
+    bool m_even = false;
 };
 
 } // namespace hub

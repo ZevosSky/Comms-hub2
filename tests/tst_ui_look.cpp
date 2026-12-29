@@ -186,7 +186,7 @@ private slots:
         {
             QVERIFY2(contrast(c.ink, ground) >= 4.5, qPrintable(ground.name()));
         }
-        for (const QColor& ground : { c.frame, c.group, c.chosen, c.field }) { QVERIFY2(contrast(c.quiet, ground) >= 4.5, qPrintable(ground.name())); }
+        for (const QColor& ground : { c.frame, c.group, c.chosen, c.picked, c.field }) { QVERIFY2(contrast(c.quiet, ground) >= 4.5, qPrintable(ground.name())); }
         for (const QColor& ground : { c.frame, c.group, c.chosen }) { QVERIFY2(contrast(c.bad, ground) >= 4.5, qPrintable(ground.name())); }
         QVERIFY(contrast(c.onRed, c.red) >= 4.5);
         QVERIFY(contrast(c.onAlarm, c.alarm) >= 4.5);
@@ -797,6 +797,52 @@ private slots:
         }
     }
 
+    /** What can be done without goes before a word of a message does. In a wider bar one never says less. */
+    void aMessageInTheBubbleComesFirst_data() { pictures_data(); }
+    void aMessageInTheBubbleComesFirst()
+    {
+        QFETCH(QString, theme);
+        QFETCH(Appearance, appearance);
+        for (const double scale : { 1.0, 1.25, 1.5 })
+        {
+            m_scale = scale;
+            use(appearance, theme);
+            QWidget parent;
+            const std::unique_ptr<BubbleBarView> bar = theme::current().createBubbleBar(&parent);
+            bar->render({ .service = preview::mockup().services.at(0).service, .name = QStringLiteral("Gmail"), .canGoBack = true, .hasApp = true });
+            parent.resize(1200, 80);
+            parent.show();
+            auto* const strip = bar->findChild<MessageStrip*>();
+            const auto shown = [&](const char* name) { return buttonNamed(bar.get(), QString::fromLatin1(name)); };
+            const auto name = [&] { return std::ranges::any_of(bar->findChildren<Label*>(), [](const Label* one) { return one->text() == QStringLiteral("Gmail") && one->isVisible(); }); };
+            for (const Message& message : { Message { .text = QStringLiteral("Comms Hub 2.1.0 is ready."), .action = QStringLiteral("Restart now") },
+                                            Message { .text = QStringLiteral("The file couldn't be saved: the disk is full."), .tone = Tone::Error, .action = {} },
+                                            Message { .text = QStringLiteral("Comms Hub 2.1.0 did not start. 2.0.3 is back."), .tone = Tone::Error, .action = QStringLiteral("Open release page") } })
+            {
+                bar->showMessage(message);
+                bool wasWhole = false;
+                for (int width = 554; width <= 1190; width += 12)
+                {
+                    bar->setGeometry(0, 0, width, theme::current().titleBarHeight());
+                    bar->layout()->activate();
+                    const QString what = QStringLiteral("%1 at %2: %3").arg(width).arg(scale).arg(message.text);
+                    for (const QAbstractButton* one : strip->findChildren<QAbstractButton*>())
+                    {
+                        QVERIFY2(one->isHidden() || (strip->rect().contains(one->geometry()) && one->width() >= one->sizeHint().width()), qPrintable(what));
+                    }
+                    const bool isWhole = strip->contentsRect().width() >= strip->wholeWidth();
+                    const auto* fold = qobject_cast<const TextButton*>(shown("Collapse"));
+                    QVERIFY2(isWhole || (!name() && !shown("Zoom in") && !(fold && fold->width() >= fold->widthWithWord())), qPrintable(what));
+                    QVERIFY2(isWhole || !wasWhole, qPrintable(what));
+                    QVERIFY2(isWhole || scale > 1.0 || width < 600, qPrintable(what));
+                    wasWhole = isWhole;
+                }
+                QVERIFY(wasWhole);
+                QVERIFY(scale > 1.0 || (name() && shown("Zoom in")));
+            }
+        }
+    }
+
     /** With larger text the panel is wider, so a window that had room for both may be a narrow one. */
     void narrowDependsOnTheText()
     {
@@ -892,6 +938,26 @@ private slots:
             click(buttonNamed(window, QStringLiteral("Dismiss message")));
             QVERIFY(atRest(window));
             QCOMPARE(places(), before);
+        }
+    }
+
+    /** One that needs its two lines in a small window has them, before the button beside it has its word. */
+    void aLongMessageComesBeforeAWord()
+    {
+        for (const double scale : { 1.0, 1.25 })
+        {
+            m_scale = scale;
+            use(Appearance::Dark, QStringLiteral("type"));
+            Shell shell(false, { 800, 640 });
+            MainWindow* window = shell.window.get();
+            QTest::qWait(300);
+            auto* const strip = window->findChild<TitleBarView*>()->findChild<MessageStrip*>();
+            auto* const dock = buttonNamed<TextButton>(window, QStringLiteral("Dock mode"));
+            window->showStatus(QStringLiteral("A security update of the browser engine is waiting. Quit Comms Hub and start it again to use it."), Tone::Error);
+            settle();
+            const bool isWhole = strip->width() >= strip->wholeWidth();
+            QVERIFY2(isWhole || dock->width() < dock->widthWithWord(), qPrintable(QString::number(scale)));
+            QVERIFY2(isWhole || scale > 1.0, qPrintable(QStringLiteral("%1 of %2").arg(strip->width()).arg(strip->wholeWidth())));
         }
     }
 
@@ -1378,6 +1444,78 @@ private slots:
         }
     }
 
+    /** Where the panel stands still, its foot is the button to the settings or their heading: never half of the one over half of the other. */
+    void theFootIsAButtonOrTheHeading()
+    {
+        glass::setUnwanted(false);
+        for (const Appearance appearance : { Appearance::Light, Appearance::Dark })
+        {
+            use(appearance, QStringLiteral("type"));
+            Shell shell(true, { 1280, 700 });
+            MainWindow* window = shell.window.get();
+            QTest::qWait(400);
+            auto* panel = window->findChild<PanelView*>();
+            QWidget* const foot = buttonNamed(window, QStringLiteral("Go to the settings"));
+            const QWidget* heading = nullptr;
+            for (const Label* one : panel->findChildren<Label*>()) { if (one->text() == QStringLiteral("Settings")) { heading = one; } }
+            QVERIFY(foot && heading);
+            const auto middle = [&](const QWidget* one) { return one->mapTo(window, one->rect().center()).y(); };
+            const auto picture = [&](const QWidget* one, const QMargins& less)
+            {
+                const QImage all = window->grab(QRect(one->mapTo(window, QPoint()), one->size()) - less).toImage();
+                return all.convertToFormat(QImage::Format_RGB32);
+            };
+            const QMargins inShelf(12, 14, 18, 16);
+            const QImage button = picture(foot, inShelf);
+            const int change = middle(heading) - middle(foot);
+            QVERIFY(change > 60);
+            auto* bar = panel->findChild<QScrollArea*>()->verticalScrollBar(); // As the wheel turns it.
+            bar->setValue(change + 120);
+            QVERIFY(atRest(panel));
+            const QMargins letters(0, 4, 0, heading->height() / 4);
+            const QImage word = picture(heading, letters);
+            int buttons = 0;
+            int headings = 0;
+            for (int position = change - 60; position <= change + 60; position += 4)
+            {
+                bar->setValue(position);
+                QVERIFY(atRest(panel));
+                const QString what = QStringLiteral("%1 of %2").arg(position).arg(change);
+                if (foot->isVisible()) { ++buttons; QVERIFY2(picture(foot, inShelf) == button, qPrintable(what)); }
+                else { ++headings; QVERIFY2(picture(heading, letters) == word, qPrintable(what)); }
+            }
+            QVERIFY2(buttons >= 12 && headings >= 12, qPrintable(QStringLiteral("%1, %2").arg(buttons).arg(headings)));
+        }
+    }
+
+    /** The battery saver begins, and one thing in the window is painted. Then nothing keeps its glass. */
+    void plainGroundsComeEverywhereAtOnce()
+    {
+        glass::setUnwanted(false);
+        use(Appearance::Dark, QStringLiteral("type"));
+        Shell shell(true, { 1280, 800 });
+        for (ServiceRow& entry : shell.app.snapshot.services) { if (entry.state.status == ServiceStatus::Loading) { entry.state.status = ServiceStatus::Idle; } }
+        shell.app.draw();
+        QTest::qWait(500);
+        QWidget* const foot = buttonNamed(shell.window.get(), QStringLiteral("Go to the settings"));
+        QVERIFY(foot);
+        for (const bool plain : { true, false })
+        {
+            PaintCounter counter;
+            foot->installEventFilter(&counter);
+            glass::setUnwanted(plain);
+            shell.window->findChild<TitleBarView*>()->update();
+            QTRY_VERIFY(counter.paints > 0);
+            foot->removeEventFilter(&counter);
+        }
+        QTest::qWait(300);
+        PaintCounter counter;
+        qApp->installEventFilter(&counter);
+        QTest::qWait(300);
+        qApp->removeEventFilter(&counter);
+        QCOMPARE(counter.paints, 0);
+    }
+
     /** One picture is kept for all sizes of a body: its corners, and between them one line again and again. It is what the whole one would be. */
     void aKeptPictureIsThatOfEverySize()
     {
@@ -1482,6 +1620,18 @@ private slots:
             bar->render(state);
             parent.resize(900, 60);
             parent.show();
+            // The press that sets the page zoom back stands apart from the shelf beside it, however large the figure is.
+            state.zoomPercent = 200;
+            bar->render(state);
+            bar->setGeometry(0, 0, 890, theme::current().measure(40));
+            bar->layout()->activate();
+            const QWidget* back = buttonNamed(bar.get(), QStringLiteral("Back"));
+            const QWidget* reload = buttonNamed(bar.get(), QStringLiteral("Reload"));
+            QWidget* const row = buttonNamed(bar.get(), QStringLiteral("Zoom in"))->parentWidget();
+            const auto buttons = row->findChildren<QAbstractButton*>();
+            const int first = std::ranges::min(buttons, {}, &QWidget::x)->x();
+            QVERIFY2(first >= 0, qPrintable(QStringLiteral("%1 at %2").arg(first).arg(scale)));
+            QVERIFY(row->x() + first >= theme::current().shelfOf(back->geometry(), reload->geometry(), true).right() + 8);
             bool hadZoom = false;
             for (int width = 300; width <= 700; width += 7)
             {
@@ -1760,6 +1910,35 @@ private slots:
         QVERIFY(text);
         QCOMPARE(text->heightForWidth(text->width()), theme::current().measure(32));
         box.reject();
+    }
+
+    /** The large letters make one word alone below a line look like a slip. */
+    void aQuestionOfTwoLinesIsEven()
+    {
+        use(Appearance::Dark, QStringLiteral("type"));
+        Shell shell;
+        for (const char* question : { "Sign out of Google Calendar and clear its data?", "Slack wants to use your camera and microphone", "Close Messenger's open windows and put it to sleep?" })
+        {
+            Box box(QStringLiteral("Comms Hub"), QString::fromLatin1(question), {}, { QStringLiteral("Cancel"), QStringLiteral("OK") }, shell.window.get());
+            box.open();
+            auto* text = box.findChild<PlainText*>(QStringLiteral("boxText"));
+            const int line = text->lineHeight();
+            QCOMPARE(text->height(), 2 * line);
+            const QImage image = text->grab().toImage();
+            const double dots = image.devicePixelRatio();
+            const auto end = [&](int index)                 // The last letter of a line.
+            {
+                for (int x = image.width() - 1; x >= 0; --x)
+                {
+                    for (int y = int((index * line + 6) * dots); y < int(((index + 1) * line - 8) * dots); ++y) { if (qGray(image.pixel(x, y)) > 140) { return x / dots; } }
+                }
+                return 0.0;
+            };
+            const double shorter = std::min(end(0), end(1));
+            const double longer = std::max(end(0), end(1));
+            QVERIFY2(shorter > longer * .6, qPrintable(QStringLiteral("%1: %2 and %3").arg(QString::fromLatin1(question)).arg(end(0)).arg(end(1))));
+            box.reject();
+        }
     }
 
     /** It lies over the others only while it glides, and at rest nothing runs and nothing is painted. */

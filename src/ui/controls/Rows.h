@@ -116,6 +116,7 @@ public:
     void setReset(const QString& name, bool canReset);  ///< An empty name: the value is no button.
     void setColumn(int width);                          ///< Of the two step buttons, so that the values of several rows line up.
     int neededColumn() const;
+    int leastWidth(const QString& value) const;         ///< Of a row without a text, while a press sets this value back.
 
     bool hasHeightForWidth() const override { return true; }
     int heightForWidth(int width) const override;

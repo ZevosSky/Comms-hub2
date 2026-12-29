@@ -14,6 +14,7 @@
 #include <sys/prctl.h>
 #endif
 
+/** One that needs a process group of its own gets it by setUnixProcessParameters(): the place for a modifier is taken here. */
 inline void startHelper(QProcess& process, const QString& program, const QStringList& arguments)
 {
 #ifdef Q_OS_LINUX

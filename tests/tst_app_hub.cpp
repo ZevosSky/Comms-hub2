@@ -2125,7 +2125,7 @@ void TestAppHub::endsNothingButItsOwnKind()
     const QString here = QSysInfo::machineHostName();
     SingleInstance instance(folder.path());
     QProcess foreign; // It has the number that the file names, whatever name stands beside it.
-    foreign.start(u"sleep"_s, { u"120"_s });
+    startHelper(foreign, u"sleep"_s, { u"120"_s });
     QVERIFY(foreign.waitForStarted());
     const auto stop = qScopeGuard([&]() { foreign.kill(); foreign.waitForFinished(10000); });
     for (const QByteArray& text : { lockText(foreign.processId(), program, here), lockText(foreign.processId(), u"sleep"_s, here),

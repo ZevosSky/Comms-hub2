@@ -92,6 +92,7 @@ public:
     void setSignOnly(bool signOnly);                    ///< Where there is no room for the word. It needs a tooltip then.
     const QString& word() const { return m_word; }
     int widthWithWord() const { return widthOf(true); } ///< Also while it shows none.
+    int widthAsSign() const { return widthOf(false); }  ///< The reverse.
 
     QSize sizeHint() const override;
     QSize minimumSizeHint() const override { return sizeHint(); }

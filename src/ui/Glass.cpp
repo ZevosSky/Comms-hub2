@@ -4,18 +4,20 @@
  */
 #include "ui/Glass.h"
 
+#include <QApplication>
 #include <QDeadlineTimer>
-#include <QGuiApplication>
 #include <QImage>
 #include <QPainter>
 #include <QPixmapCache>
 #include <QStyleHints>
 #include <QTransform>
+#include <QWidget>
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <optional>
+#include <utility>
 
 #if __has_include(<QAccessibilityHints>)
 #include <QAccessibilityHints>                              // Without it wantsContrast() below would not see that Qt has them.
@@ -569,14 +571,16 @@ double Glide::done(double ms) const
 
 bool isUnwanted()
 {
-    if (told) { return *told; }
     // Asked for while something is painted, so not each time.
     static bool plain = false;
     static QDeadlineTimer asked(0);
-    if (asked.hasExpired())
+    if (!told && !asked.hasExpired()) { return plain; }
+    const bool now = told ? *told : systemWantsPlain();
+    asked.setRemainingTime(2000);
+    if (std::exchange(plain, now) != now)
     {
-        plain = systemWantsPlain();
-        asked.setRemainingTime(2000);
+        // What is not painted by chance would keep its old ground, and a window would be half glass.
+        QMetaObject::invokeMethod(qApp, [] { for (QWidget* widget : QApplication::allWidgets()) { widget->update(); } }, Qt::QueuedConnection);
     }
     return plain;
 }

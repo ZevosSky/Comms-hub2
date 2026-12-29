@@ -48,13 +48,13 @@ class AppFormView;
 class HubActions;
 namespace rail { struct Tile; }
 
-/** The names say what a colour is for. On both palettes ink and quiet reach 4.5:1 on frame, group, chosen and field. */
+/** The names say what a colour is for. On both palettes ink and quiet reach 4.5:1 on frame, group, chosen, picked and field. */
 struct Colours
 {
     QColor frame;       ///< The one ground of title bar, rail and panel.
     QColor group;       ///< What runs or can be switched; also dialogs and page states.
     QColor chosen;      ///< The open app, an active sign.
-    QColor picked;      ///< The same on a group: a chosen picture, tab or menu entry. Carries `ink` only.
+    QColor picked;      ///< The same on a group: a chosen picture, tab or menu entry.
     QColor field;       ///< A text field on a group.
     QColor ink;
     QColor quiet;       ///< Secondary text and signs.

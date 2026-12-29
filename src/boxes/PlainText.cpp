@@ -31,6 +31,24 @@ void breakLines(QTextLayout& layout, const QLabel& label, int width)
     layout.endLayout();
 }
 
+/** Two lines are broken where the longer one is as short as it can be, but never inside a word. */
+void breakEvenly(QTextLayout& layout, const QLabel& label, int width)
+{
+    const auto isWell = [&layout] { return layout.lineCount() == 2 && layout.text().at(layout.lineAt(1).textStart() - 1).isSpace(); };
+    breakLines(layout, label, width);
+    if (!isWell()) { return; }
+    int least = width / 2;
+    int enough = width;
+    while (least < enough)
+    {
+        const int middle = (least + enough) / 2;
+        breakLines(layout, label, middle);
+        if (isWell()) { enough = middle; }
+        else { least = middle + 1; }
+    }
+    breakLines(layout, label, enough);
+}
+
 } // namespace
 
 PlainText::PlainText(const QString& text, QPalette::ColorRole role, QWidget* parent) : QLabel(parent)
@@ -55,6 +73,13 @@ void PlainText::setLineHeight(int pixels)
     update();
 }
 
+void PlainText::setEven(bool even)
+{
+    if (m_even == even) { return; }
+    m_even = even;
+    update();
+}
+
 int PlainText::heightForWidth(int width) const
 {
     ensurePolished();                                       // The style sheet decides about the font.
@@ -76,7 +101,8 @@ void PlainText::paintEvent(QPaintEvent*)
     painter.setPen(palette().color(foregroundRole()));
     QTextLayout layout;
     const QRect area = contentsRect();
-    breakLines(layout, *this, area.width());
+    if (m_even) { breakEvenly(layout, *this, area.width()); }
+    else { breakLines(layout, *this, area.width()); }
     // On whole pixels, or the letters are blurred.
     const QFontMetricsF metrics(font());
     const int ascent = int(std::lround(metrics.ascent()));

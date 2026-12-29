@@ -1017,6 +1017,40 @@ private slots:
         withText(1.0);
     }
 
+    /** A list that ends with a whole row looks as if that were all. */
+    void aLowListEndsInTheMiddleOfARow()
+    {
+        int low = 0;
+        for (const double scale : { 1.0, 1.25, 1.5 })
+        {
+            withText(scale);
+            for (int height = 560; height <= 800; height += 48)
+            {
+                Adding adding(seven(), { 800, height });
+                auto* scroll = adding.picker()->findChild<QScrollArea*>();
+                const QSize before = adding.dialog->size();
+                for (const QString& typed : { QString(), QStringLiteral("mail"), QStringLiteral("a") })
+                {
+                    if (!typed.isEmpty()) { adding.type(typed); }
+                    QCOMPARE(adding.dialog->size(), before);
+                    if (scroll->verticalScrollBar()->maximum() == 0) { continue; }
+                    ++low;
+                    double part = 0;                        // Of the last row in sight.
+                    for (const QAbstractButton* one : adding.rows())
+                    {
+                        const double shown = double(scroll->viewport()->height() - one->mapTo(scroll->viewport(), QPoint(0, 0)).y()) / one->height();
+                        if (shown > 0 && shown < 1) { part = shown; }
+                    }
+                    QVERIFY2(part > .4 && part < .6, qPrintable(QStringLiteral("%1 high at %2, \"%3\": %4").arg(height).arg(scale).arg(typed).arg(part)));
+                }
+                adding.dialog->reject();
+                settle();
+            }
+        }
+        QVERIFY2(low > 10, qPrintable(QString::number(low)));
+        withText(1.0);
+    }
+
     /** Rows that go on are not cut off there as if they were the last ones. */
     void whereTheRowsGoOn()
     {

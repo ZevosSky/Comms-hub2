@@ -96,7 +96,10 @@ private:
     bool m_upright = true;
 };
 
-/** The system asks for plain grounds: high contrast, no transparency, a remote session or a battery that has to last. */
+/**
+ * The system asks for plain grounds: high contrast, no transparency, a remote session or a battery that has to last. When the
+ * answer has changed since the last time, all windows are drawn anew.
+ */
 bool isUnwanted();
 /** What the system says no longer counts. For tests: the computer they run on may ask for either. */
 void setUnwanted(std::optional<bool> unwanted);

@@ -114,7 +114,7 @@ void ScreenPicker::refresh()
     const auto count = [this](int index) { return m_lists.at(index)->model()->rowCount(); };
     for (int index = 0; index < m_lists.size(); ++index)
     {
-        m_tabs->setTabText(index, u"%1 %2"_s.arg(Titles[index]).arg(count(index)));
+        m_tabs->setTabText(index, u"%1 (%2)"_s.arg(Titles[index]).arg(count(index)));
         m_tabs->setTabEnabled(index, count(index) > 0);     // The bar goes to the other one by itself.
     }
     const bool any = count(0) + count(1) > 0;

@@ -57,7 +57,7 @@ Colours typeColours(bool dark)
                  .red = 0xcf2338, .onRed = Qt::white, .alarm = ink, .onAlarm = 0xeeeae7, .bad = 0xab1129, .closeOver = 0xc42b1c };
     }
     const QColor ink(0xf4, 0xef, 0xeb);
-    return { .frame = 0x25211f, .group = 0x2e2a27, .chosen = 0x3a3431, .picked = 0x4b433f, .field = 0x3a3431, .ink = ink, .quiet = 0xb5aca6, .value = ink, .onInk = 0x25211f,
+    return { .frame = 0x25211f, .group = 0x2e2a27, .chosen = 0x3a3431, .picked = 0x47403c, .field = 0x3a3431, .ink = ink, .quiet = 0xb5aca6, .value = ink, .onInk = 0x25211f,
              .key = theme::withAlpha(ink, .1), .keyOver = theme::withAlpha(ink, .15), .keyDown = theme::withAlpha(ink, .2), .over = theme::withAlpha(ink, .06),
              .thumb = theme::withAlpha(ink, .22), .track = 0x3a3431, .off = 0x4b433f, .offKnob = 0x8a817b,
              .red = 0xcf2338, .onRed = Qt::white, .alarm = ink, .onAlarm = 0x25211f, .bad = 0xff868d, .closeOver = 0xc42b1c };
@@ -130,7 +130,7 @@ public:
     {
         const int high = measure(32);
         const int mark = (high - measure(18)) / 2 + measure(1); // The capitals of this family stand below the middle of their line.
-        return Theme::styleSheet() + QStringLiteral("hub--PlainText#boxText { font-family: \"Barlow Condensed\"; font-size: %1px; qproperty-lineHeight: %2; }\n"
+        return Theme::styleSheet() + QStringLiteral("hub--PlainText#boxText { font-family: \"Barlow Condensed\"; font-size: %1px; qproperty-lineHeight: %2; qproperty-even: true; }\n"
                                                     "QLabel#boxMark { margin-top: %3px; }\n"
                                                     "hub--Sheet { qproperty-lit: true; }\n"
                                                     "QMenu { background: transparent; border: 0; padding: %4px; }\n"
@@ -331,7 +331,7 @@ public:
 
     std::unique_ptr<BubbleBarView> createBubbleBar(QWidget* parent) const override
     {
-        return std::make_unique<BubbleBar>(BubbleBarLook { .picture = 24, .left = 12, .right = 12, .signGap = 2, .zoom = 130, .message = 10, .words = true }, parent);
+        return std::make_unique<BubbleBar>(BubbleBarLook { .picture = 24, .left = 12, .right = 12, .signGap = 2, .message = 10, .words = true }, parent);
     }
 
     std::unique_ptr<AppPickerView> createAppPicker(QWidget* parent) const override

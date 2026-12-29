@@ -57,7 +57,6 @@ constexpr int QuestionRestMs = 680 + ClocksDifferMs;        ///< InputHold::Hold
 constexpr int MostLinks = 10;                               ///< app/LinkOpener.h.
 constexpr int LinksWithinMs = 5000;
 constexpr int RowRestMs = 500 + 80;
-constexpr int PanelChangesMs = 100;                         ///< Between the end of the old panel and the new one, with another look.
 constexpr int NarrowWidth = 1000;
 
 const PanelRow* rowAround(const QWidget& widget)
@@ -296,13 +295,14 @@ void Presses::watchRows(const QObject* receiver, const QEvent* event)
     {
         const auto* const panel = qobject_cast<const PanelView*>(receiver);
         if (!panel) { return; }
-        const qint64 now = m_clock.elapsed();
-        if (event->type() == QEvent::Hide) { m_panelGoneAt = now; return; }
-        m_panelNewAt = now;
-        // One that takes the place of another, with another look, knows where the rows were. One that is opened does not, and for
-        // the first half second none of its rows takes a press.
-        const auto isOther = [panel](const QWidget* one) { return one != panel && one->isVisible() && qobject_cast<const PanelView*>(one); };
-        if (now - m_panelGoneAt > PanelChangesMs && std::ranges::none_of(QApplication::allWidgets(), isOther)) { m_rowPlaces.clear(); }
+        if (event->type() == QEvent::Hide) { m_hasPanelLeft = true; return; }
+        const bool isNew = m_panel != panel;
+        // One that takes the place of another, with another look, knows where the rows were: the old one is destroyed on the spot and
+        // cannot tell that it goes. One that is opened knows nothing, and for the first half second none of its rows takes a press.
+        if (isNew && m_hasPanelLeft) { m_rowPlaces.clear(); }
+        if (isNew) { m_panelNewAt = m_clock.elapsed(); }    // The same one again, with its window, takes presses at once.
+        m_panel = panel;
+        m_hasPanelLeft = false;
     }
     else if (event->type() == QEvent::FocusIn)
     {

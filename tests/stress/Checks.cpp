@@ -328,6 +328,16 @@ QList<Complaint> lookAround(const HubApp& hub, const State& state)
     return notes.take();
 }
 
+QList<Complaint> lookAtFirstPlace(const HubApp& hub)
+{
+    const MainWindow* const window = hub.mainWindow();
+    if (!window || !window->isVisible() || window->isMaximized() || window->isFullScreen()) { return {}; }
+    const QRect place = window->frameGeometry(), free = window->screen()->availableGeometry();
+    Notes notes;
+    notes.check(free.contains(place), "window-place", u"The program has put its window at %1, and only %2 are free"_s.arg(placeOf(place), placeOf(free)));
+    return notes.take();
+}
+
 QList<Complaint> lookAtSettingsFile(const HubConfig& believed, const QString& dataFolder)
 {
     Notes notes;

@@ -34,6 +34,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <utility>
 
 using namespace Qt::StringLiterals;
 using namespace hub;
@@ -184,6 +185,7 @@ bool Run::goesOn() const
 Task Run::run()
 {
     co_await Pause { 600 };
+    QList<Complaint> atFirst = hub() ? lookAtFirstPlace(*hub()) : QList<Complaint>();
     Actions actions(m_dice, *m_world);
     Tour tour(m_options.count, m_options.every);
     while (goesOn())
@@ -203,6 +205,7 @@ Task Run::run()
         ++m_step;
         Findings findings;
         co_await play(step, findings);
+        findings.complaints += std::exchange(atFirst, {});
         write(step, findings);
     }
     co_await quit();

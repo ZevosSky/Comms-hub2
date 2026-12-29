@@ -79,7 +79,7 @@ screen at that moment, and not after the driver had put things right.
 | `unfinished`, `did not begin` | Said by `stress.py`: the time was up while it still worked, or an option was wrong. |
 | `press-ignored`, `press-lost`, `press-wrong`, `clicked-twice`, `press-not-arrived`, `switch-parity` | One press does its job exactly once. |
 | `marks`, `page`, `title`, `mode`, `theme`, `panel-setting`, `settings-file` | Everything says the same about which app is open and what is set, the file as well. |
-| `double-box`, `double-window`, `strange-window`, `window-place`, `window-hidden` | One box for one thing, no window that nobody asked for, none out of reach. |
+| `double-box`, `double-window`, `strange-window`, `window-place`, `window-hidden` | One box for one thing, no window that nobody asked for, none out of reach, and at the first start none below the taskbar. |
 | `grab-left`, `button-stuck`, `hover-left`, `focus`, `focus-jumped` | Nothing holds the mouse or the keyboard, and the keyboard stays where somebody types. |
 | `cut-text`, `overlap`, `covered` | |
 | `paint-screen`, `paint-fresh` | The screen shows what the window would paint now, and that is what a new window with the same facts shows. |

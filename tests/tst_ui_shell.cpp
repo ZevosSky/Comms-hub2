@@ -742,8 +742,11 @@ private slots:
         QVERIFY(heading);
         QVERIFY(foot());
         QVERIFY(topOf(heading) > panel->height());
+        const int below = theme::current().panelRise();     // The panel's first rows lie so far down in it: below the title bar.
         const QWidget* gear = buttonNamed(window, QStringLiteral("Close the settings"));
-        QCOMPARE(foot()->mapTo(window, QPoint()).y(), gear->mapTo(window, QPoint()).y());
+        // Level with the gear, or a little higher where that is what its letters need. tst_ui_look measures them.
+        const int higher = gear->mapTo(window, QPoint()).y() - foot()->mapTo(window, QPoint()).y();
+        QVERIFY2(higher >= 0 && higher <= (theme::current().hasShelves() ? 4 : 0), qPrintable(QString::number(higher)));
 
         // A row that comes into sight for the keyboard does not stop below it.
         QAbstractButton* last = buttonNamed(panel, QStringLiteral("Show Messenger"));
@@ -771,7 +774,7 @@ private slots:
         QVERIFY(!foot());
         panel->setScrollPosition(change + 10);
         click(foot());
-        QTRY_COMPARE(topOf(heading), 6);
+        QTRY_COMPARE(topOf(heading), below + 6);
 
         // The wheel turns the panel there as well.
         panel->setScrollPosition(0);
@@ -782,7 +785,7 @@ private slots:
 
         panel->setScrollPosition(0);
         click(foot());
-        QTRY_COMPARE(topOf(heading), 6);
+        QTRY_COMPARE(topOf(heading), below + 6);
         QVERIFY(!foot());
         QVERIFY(!panel->isAncestorOf(window->focusWidget()) || window->focusWidget() == last); // A click takes no keyboard.
 
@@ -798,7 +801,7 @@ private slots:
         QCOMPARE(window->focusWidget(), foot());
         QTest::keyClick(foot(), Qt::Key_Return);
         QTRY_COMPARE(window->focusWidget(), buttonNamed(panel, QStringLiteral("Pop-up alerts, all apps")));
-        QTRY_COMPARE(topOf(heading), 6);
+        QTRY_COMPARE(topOf(heading), below + 6);
     }
 
     void closingThePanelMayBeTakenBack()

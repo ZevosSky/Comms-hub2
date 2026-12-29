@@ -1,12 +1,17 @@
 /**
  * @file TitleBar.h
  * @brief The default title bar: brand, moving in the page, name of the app, messages, dock mode, window buttons.
+ *
+ * In a theme with shelves the signs lie on one, which grows when the name comes to stand on it as well, and the button for
+ * the dock on another. The panel may scroll below the first.
  */
 #pragma once
 
 #include "ui/controls/Fade.h"
 #include "ui/controls/Text.h"
 #include "ui/window/MessageStrip.h"
+
+#include <QPointer>
 
 namespace hub
 {
@@ -33,6 +38,7 @@ public:
     void render(const TitleBarState& state) override;
     void showMessage(const std::optional<Message>& message) override;
     void setTextStart(int x) override;
+    void setBelow(PanelView* panel) override;
     bool isHandle(QPoint position) const override;
     QRect maximizeButton() const override;
     void setMaximizeState(bool over, bool down) override;
@@ -49,6 +55,9 @@ private:
     /** Where there is hardly any room, "Home" and "Find in page" go. Not from under the keyboard. */
     bool isNeeded(const SignButton* sign) const;
     int nameStart(bool all) const;                          ///< Behind all signs, or those that are needed.
+    QRectF signsShelf() const;                              ///< Of those that are there.
+    QRectF shelf() const;                                   ///< Of the signs and the name, as wide as it is by now. Empty: there is none.
+    void paintShelves(QPainter& painter, const QPaintEvent& event);
 
     const TitleBarLook m_look;
     TitleBarState m_state;
@@ -56,6 +65,8 @@ private:
     QVector<SignButton*> m_signs;                           // Children, owned by Qt's parent link.
     Label* m_name;
     Fade* m_nameShown;
+    Tween* m_shelfEnd;                                      ///< The right edge of that shelf.
+    QPointer<PanelView> m_below;
     MessageStrip* m_message;
     TextButton* m_dock;
     Caption* m_minimize;

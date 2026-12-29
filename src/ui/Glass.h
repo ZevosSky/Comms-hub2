@@ -3,8 +3,11 @@
  * @brief A body of clear glass with thickness, drawn by ourselves with a plain QPainter.
  *
  * It is a rounded shape whose middle is flat and whose rim is curved. What lies below is seen through it: unchanged in the
- * middle, and at the rim shifted inwards, the more the closer to the edge. On the rim lies a thin line of light where the
+ * middle, and at the rim shifted, the more the closer to the edge. On the rim lies a thin line of light where the
  * light comes from and a fainter one opposite, where also gathers what colour the glass has; and around it lies a soft shadow.
+ *
+ * Words that stand on it need a calm ground, whatever comes to lie below. For them the middle can be hazy and nearly full,
+ * while the rim stays clear and shows what goes under it.
  *
  * It bends only what the caller draws into it. Without anything below, the same body is a picture that is kept; with it,
  * it is worked out for each painting, some thousand pixels. Nothing here runs by itself.
@@ -29,8 +32,11 @@ using Below = std::function<void(QPainter&)>;
 struct Body
 {
     double rim = 6;             ///< Width of the curved edge.
-    double bend = 7;            ///< How far the outermost points are shifted.
+    double bend = 7;            ///< How far the outermost points are shifted: inwards, which draws them out. Negative: outwards,
+                                ///< and what lies around the glass goes on in its rim, pressed together.
     QColor tint = Qt::transparent; ///< Over what is seen through it.
+    QColor rimTint {};          ///< The same at the edge, where another one runs into it. Invalid: all of it has one tint.
+    double haze = 0;            ///< How far what lies below is blurred in the middle. The rim is clear at its edge.
     QColor light = Qt::transparent; ///< The line on the side of the light.
     double back = .4;           ///< The share of it on the other side.
     double glow = .3;           ///< The share of it that gathers inside the rim there,
@@ -39,12 +45,13 @@ struct Body
     QColor shadow = Qt::transparent;
     double fall = .75;          ///< How far the shadow is shifted down,
     double blur = 2;            ///< and how far it reaches.
+    bool isKept = true;         ///< As a picture. Not for one that stretches: each frame would leave another one behind.
 };
 
 /** How far a body's shadow reaches beyond it. */
 double room(const Body& body);
 
-/** `below`: what it bends. Without it the glass lies on whatever is painted there already, and is kept as a picture. */
+/** `below`: what it bends. Without it the glass lies on whatever is painted there already, and may be kept as a picture. */
 void paint(QPainter& painter, const QRectF& shape, double radius, const Body& body, const Below& below = {});
 
 /**

@@ -118,6 +118,7 @@ class SignButton : public ShellButton
 public:
     SignButton(Glyph glyph, const QString& accessibleName, const QString& toolTip, QWidget* parent, QSize size = {}, int glyphSide = 0);
     void setChosen(bool chosen);
+    void setPaired() { m_paired = true; }               ///< It shares a shelf with the one beside it, where the theme has shelves.
 
     QSize sizeHint() const override { return m_size; }
     QSize minimumSizeHint() const override { return m_size; }
@@ -133,6 +134,7 @@ private:
     QSize m_size;
     int m_glyphSide;
     bool m_chosen = false;
+    bool m_paired = false;
 };
 
 } // namespace hub

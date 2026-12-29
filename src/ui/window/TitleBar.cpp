@@ -6,6 +6,7 @@
 
 #include "ui/Format.h"
 
+#include <QPaintEvent>
 #include <QPainter>
 
 #include <algorithm>
@@ -19,6 +20,7 @@ namespace
 constexpr int HomeSign = 2;                                 // Places in the row of signs.
 constexpr int FindSign = 4;
 constexpr int MessageRoom = 260;                            // Beside less than this no sign stays that need not.
+constexpr int BehindName = 14;                              // From there to the end of the shelf.
 }
 
 /** Minimise, maximise or restore, close. Not a Tab stop, as in every window: the keyboard has the system's own keys. */
@@ -87,7 +89,7 @@ private:
     bool m_down = false;
 };
 
-TitleBar::TitleBar(const TitleBarLook& look, QWidget* parent) : TitleBarView(parent), m_look(look)
+TitleBar::TitleBar(const TitleBarLook& look, QWidget* parent) : TitleBarView(parent), m_look(look), m_shelfEnd(new Tween(this, [this](double) { update(); }))
 {
     sign(Glyph::Back, QStringLiteral("Back"), QStringLiteral("Back (Alt+Left)"), TitleCommand::Back);
     sign(Glyph::Forward, QStringLiteral("Forward"), QStringLiteral("Forward (Alt+Right)"), TitleCommand::Forward);
@@ -171,9 +173,17 @@ void TitleBar::setTextStart(int x)
     place();
 }
 
+void TitleBar::setBelow(PanelView* panel)
+{
+    if (m_below == panel) { return; }
+    m_below = panel;
+    update();
+}
+
 void TitleBar::resizeEvent(QResizeEvent*)
 {
     place();
+    m_shelfEnd->jump(m_shelfEnd->target());
 }
 
 bool TitleBar::isNeeded(const SignButton* sign) const
@@ -222,21 +232,68 @@ void TitleBar::place()
         x += size.width() + m_look.signGap;
     }
     x = nameStart(all);
+    const QSize name = m_name->sizeHint();
+    const int behind = theme.hasShelves() ? theme.measure(BehindName) : 0;
+    int wide = m_name->isHidden() ? 0 : std::clamp(std::min(width() * 26 / 100 - 24, last - x), 0, name.width());
+    if (least > 0 && last - x - wide - behind - m_look.message < least) { wide = 0; }
+    if (theme.hasShelves() && m_state.hasApp)
+    {
+        const double signsEnd = signsShelf().right();
+        const double end = m_state.showName && wide > 0 ? x + wide - 1 + behind : signsEnd;
+        if (m_shelfEnd->value() < signsEnd) { m_shelfEnd->jump(end); } // The first time.
+        else { m_shelfEnd->go(end, theme.motion().slide, theme.motion().out); }
+    }
     if (!m_name->isHidden())
     {
-        const QSize name = m_name->sizeHint();
-        int wide = std::clamp(std::min(width() * 26 / 100 - 24, last - x), 0, name.width());
-        if (least > 0 && last - x - wide - m_look.message < least) { wide = 0; }
         m_name->setGeometry(x, middle - name.height() / 2, wide, name.height());
-        if (wide > 0) { x += wide - 1 + m_look.message; }   // A label is one pixel wider than its text.
+        if (wide > 0) { x += wide - 1 + behind + m_look.message; } // A label is one pixel wider than its text.
     }
     x = std::max(x, std::min(m_textStart, last - least));
     m_message->setGeometry(x, 0, std::max(0, last - x), height());
 }
 
-void TitleBar::paintEvent(QPaintEvent*)
+QRectF TitleBar::signsShelf() const
+{
+    const auto last = std::ranges::find_if(m_signs.crbegin(), m_signs.crend(), [](const SignButton* one) { return !one->isHidden(); });
+    return theme::current().shelfOf(m_signs.front()->geometry(), (last == m_signs.crend() ? m_signs.front() : *last)->geometry());
+}
+
+QRectF TitleBar::shelf() const
+{
+    if (!m_state.hasApp || !theme::current().hasShelves()) { return {}; }
+    QRectF shelf = signsShelf();
+    shelf.setRight(m_shelfEnd->value());
+    return shelf;
+}
+
+void TitleBar::paintShelves(QPainter& painter, const QPaintEvent& event)
+{
+    const Theme& theme = theme::current();
+    if (!theme.hasShelves()) { return; }
+    theme.paintShelf(painter, theme.shelfOf(m_dock->geometry(), m_dock->geometry()));
+    const QRectF shelf = this->shelf();
+    const bool covers = m_below && m_below->isVisible() && m_below->scrollPosition() > 0;
+    if (shelf.isEmpty()) { return; }
+    const QColor trace = m_state.service ? theme.appColour(*m_state.service) : QColor();
+    if (!covers)
+    {
+        theme.paintShelf(painter, shelf, trace);
+        return;
+    }
+    const QRect all = shelf.toAlignedRect();
+    theme.paintShelf(painter, shelf, trace, [&](QPainter& on)
+    {
+        const QPoint at = m_below->pos() - pos();
+        const QRect seen = all.adjusted(-Theme::ShelfSees, -Theme::ShelfSees, Theme::ShelfSees, Theme::ShelfSees).translated(-at) & m_below->rect();
+        if (!seen.isEmpty()) { m_below->QWidget::render(&on, seen.topLeft() + at, QRegion(seen), QWidget::DrawChildren); }
+    });
+    theme::paintWhole(*this, event, all);
+}
+
+void TitleBar::paintEvent(QPaintEvent* event)
 {
     QPainter painter(this);
+    paintShelves(painter, *event);
     for (const SignButton* button : std::as_const(m_signs)) { button->paintRing(painter); }
     m_dock->paintRing(painter);
     if (!m_state.ownFrame) { return; }

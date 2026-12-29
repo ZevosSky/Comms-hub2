@@ -4,6 +4,8 @@
  *
  * Everything starts on one edge at the left. Figures and values end on a second one, commands begin behind it and end on
  * the third, like the switches. A bead in its own colour lies before the open app.
+ *
+ * It reaches up to the edge of the window. Its first lines begin below the title bar, and go under the signs there.
  */
 #pragma once
 

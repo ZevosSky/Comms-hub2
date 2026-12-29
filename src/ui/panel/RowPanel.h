@@ -9,6 +9,7 @@
  *
  * The settings come last. Until the first of them is in sight, their heading is a button: at the panel's foot, or in its
  * own place once that is above the foot. A press goes to them. Then the plain heading takes over, in the same place.
+ * In a theme with shelves that button lies on one and the rows go under it, as they do under the title bar.
  */
 #pragma once
 
@@ -76,6 +77,7 @@ protected:
     // For layOut().
     const panel::Content& content() const { return m_content; }
     int bodyWidth() const;
+    int rise() const { return theme::current().panelRise(); } ///< The rows begin below so much, and go under it when they are scrolled.
     PanelRow* rowOf(const QString& id) const { return m_rows.value(id); } ///< By an item's id.
     int widestCommand(int atLeast) const;                   ///< And tells it to all rows, so that the figures before it line up.
     Label* labelOf(const QString& key) const { return m_labels.value(key); } ///< Null if there is none.
@@ -142,6 +144,7 @@ private:
     int m_slip;
     Body* m_body;                                           // Children, owned by Qt's parent link.
     QuietScroll* m_scroll;
+    Veil* m_above;                                          ///< Below the title bar, if the panel reaches so far up.
     Veil* m_veil;                                           ///< Cut off right above the foot, rows would look as if they belonged to it.
     Foot* m_foot;
     QHash<QString, PanelRow*> m_rows;                       ///< By item id.

@@ -36,12 +36,14 @@
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QThread>
 #include <QTimer>
 #include <QWidget>
 
 #include <algorithm>
 #include <csignal>
 #include <memory>
+#include <thread>
 
 #include <sys/prctl.h>
 
@@ -537,6 +539,31 @@ private slots:
         QTRY_COMPARE(stopped.size(), 1);
         QVERIFY(vault.hasStopped());
         QCOMPARE(contentOf(computer.start().root() + u"/mail/data/Cookies"_s), "signed in");
+    }
+
+    /** It was asked for the keys, and stopped just then. What it said later was taken for its end, and Comms Hub started again. */
+    void goesOnWhenTheHelperAnswersLate()
+    {
+        if (!canMount()) { QSKIP("This system has no fuse3."); }
+        Computer computer;
+        ProfileVault& vault = computer.start();
+        put(vault.root() + u"/mail/data/Cookies"_s, "signed in");
+        QSignalSpy stopped(&vault, &ProfileVault::stopped);
+        const pid_t helper = pid_t(vault.helperProcess());
+        QVERIFY(!vault.hasStopped());                       // The kernel knows the folder now, and need not ask the helper for it.
+        QCOMPARE(::kill(helper, SIGSTOP), 0);
+        const std::jthread goOn([helper](const std::stop_token& isOver)
+        {
+            for (int waited = 0; waited < 10000 && !isOver.stop_requested(); waited += 10) { QThread::msleep(10); }
+            ::kill(helper, SIGCONT);
+        });
+        QVERIFY(!computer.turnOff());                       // Not without the keys.
+        QCOMPARE(::kill(helper, SIGCONT), 0);
+        QTest::qWait(500);
+        QCOMPARE(stopped.size(), 0);
+        QVERIFY(!vault.hasStopped());
+        QCOMPARE(contentOf(vault.root() + u"/mail/data/Cookies"_s), "signed in");
+        QVERIFY(computer.turnOff());
     }
 
     void noPageOpensBeforeItsProfileIsThere()

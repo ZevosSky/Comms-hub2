@@ -127,6 +127,11 @@ void Engine::prepareProcess(int&, char**)
 {
 }
 
+QString Engine::installed()
+{
+    return {};
+}
+
 std::unique_ptr<Engine> Engine::create(const EngineOptions&, QString*)
 {
     return std::make_unique<StubEngine>();

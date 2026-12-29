@@ -39,6 +39,7 @@ public:
     /** Before start(): the apps wait for the passphrase. "Open" then is "Unlock", and there is nothing else to do but quit. */
     void setLocked() { m_isLocked = true; }
     void setUnread(int count);
+    void setReadyVersion(const QString& version); ///< Installs with a restart. Empty: there is none.
     bool showMessage(const QString& title, const QString& body); ///< False when there is no icon to show it from.
 
 signals:
@@ -46,6 +47,7 @@ signals:
     void appeared();                         ///< The desktop offers a tray now, perhaps again. See isActive().
     void openRequested();
     void dockRequested();
+    void restartRequested();                 ///< For the version that is ready.
     void quitRequested();
     void messageClicked();
 
@@ -62,6 +64,7 @@ private:
     std::unique_ptr<QSystemTrayIcon> m_icon;
     QTimer m_wait;
     DockItem m_dockItem = DockItem::Unavailable;
+    QString m_readyVersion;
     int m_unread = 0;
     bool m_isLocked = false;
     bool m_answered = false;

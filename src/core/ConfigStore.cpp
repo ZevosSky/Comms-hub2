@@ -61,6 +61,7 @@ constexpr int OurFormat = 1;
 
 constexpr int MaxNameLength = 80;
 constexpr int MaxUserAgentLength = 512;
+constexpr int MaxVersionLength = 20;
 constexpr int MaxOriginsPerService = 100;
 constexpr int MaxOrigins = 4000;                      // Keeps the largest possible file below MaxSettingsBytes.
 constexpr int MaxOriginLength = 300;
@@ -264,9 +265,10 @@ QHash<QString, bool> normalizedAnswers(const QHash<QString, bool>& raw)
     {
         if (answers.size() >= MaxAnswersPerOrigin) { break; }
         const bool allowed = raw.value(permission);
-        // Anything can be refused for good, but only the camera and microphone can be allowed for good.
-        const bool rememberable = !allowed || permission == "camera"_L1 || permission == "microphone"_L1;
-        if (rememberable && name.match(permission).hasMatch()) { answers.insert(permission, allowed); }
+        // Anything can be refused for good, but only what has a box with "Always allow" can be allowed for good.
+        static constexpr QLatin1StringView lasting[] { "camera"_L1, "microphone"_L1, "this-computer"_L1, "local-network"_L1 };
+        const bool isRememberable = !allowed || std::ranges::any_of(lasting, [&](QLatin1StringView one) { return permission == one; });
+        if (isRememberable && name.match(permission).hasMatch()) { answers.insert(permission, allowed); }
     }
     return answers;
 }
@@ -421,6 +423,12 @@ Settings settingsFromJson(const QJsonObject& json)
     settings.memorySaver = json["memorySaver"_L1].toBool(settings.memorySaver);
     settings.sleepAfterMinutes = roundedWithin(json["sleepAfterMinutes"_L1].toDouble(settings.sleepAfterMinutes), 0, 1000, 0);
     settings.slowUnusedPages = json["slowUnusedPages"_L1].toBool(settings.slowUnusedPages);
+    settings.toldOfOpenFolder = json["toldOfOpenFolder"_L1].toBool(settings.toldOfOpenFolder);
+    settings.installUpdates = json["installUpdates"_L1].toBool(settings.installUpdates);
+    settings.lastVersion = singleLine(json["lastVersion"_L1].toString(), MaxVersionLength);
+    settings.readyUpdate = singleLine(json["readyUpdate"_L1].toString(), MaxVersionLength);
+    settings.triedUpdate = singleLine(json["triedUpdate"_L1].toString(), MaxVersionLength);
+    settings.alteredUpdate = singleLine(json["alteredUpdate"_L1].toString(), MaxVersionLength);
     settings.sidebarCollapsed = json["sidebarCollapsed"_L1].toBool(settings.sidebarCollapsed);
     settings.windowMode = json["windowMode"_L1].toString() == "dock"_L1 ? WindowMode::Dock : WindowMode::Full;
     const QString corner = json["dockCorner"_L1].toString();
@@ -1088,6 +1096,10 @@ bool sameSetUp(HubConfig a, const HubConfig& b)
     a.settings.activeServiceId = b.settings.activeServiceId;
     a.settings.sidebarCollapsed = b.settings.sidebarCollapsed;
     a.settings.launchAtLogin = b.settings.launchAtLogin;
+    a.settings.lastVersion = b.settings.lastVersion;
+    a.settings.readyUpdate = b.settings.readyUpdate;
+    a.settings.triedUpdate = b.settings.triedUpdate;
+    a.settings.alteredUpdate = b.settings.alteredUpdate;
     return a == b;
 }
 
@@ -1210,6 +1222,12 @@ QJsonObject configToJson(const HubConfig& config)
             { "memorySaver"_L1, settings.memorySaver },
             { "sleepAfterMinutes"_L1, settings.sleepAfterMinutes },
             { "slowUnusedPages"_L1, settings.slowUnusedPages },
+            { "toldOfOpenFolder"_L1, settings.toldOfOpenFolder },
+            { "installUpdates"_L1, settings.installUpdates },
+            { "lastVersion"_L1, settings.lastVersion },
+            { "readyUpdate"_L1, settings.readyUpdate },
+            { "triedUpdate"_L1, settings.triedUpdate },
+            { "alteredUpdate"_L1, settings.alteredUpdate },
             { "sidebarCollapsed"_L1, settings.sidebarCollapsed },
             { "windowMode"_L1, settings.windowMode == WindowMode::Dock ? "dock"_L1 : "full"_L1 },
             { "dockCorner"_L1, corner->name },

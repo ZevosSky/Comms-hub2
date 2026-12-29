@@ -221,7 +221,8 @@ public:
     void notification(WebView&, WebNotification) override {}
     void externalLink(WebView&, const QUrl&, bool) override {}
     bool allowNavigation(WebView&, const QUrl&, bool) override { return true; }
-    QString downloadPath(WebView&, const QString&) override { return {}; }
+    QString downloadPath(WebView&, const QString&, const DownloadOrigin&) override { return {}; }
+    void moreDownloads(WebView&, const QUrl&, std::function<void(bool)> answer) override { answer(false); }
     void downloadFinished(WebView&, const QString&, bool, DownloadProblem) override {}
     void closeRequested(WebView&) override {}
     bool keyPressed(WebView&, int, Qt::KeyboardModifiers, bool) override { return false; }
@@ -420,7 +421,7 @@ private:
     }
 
     /** The app itself, with one app of its own that shows the page "/visit". */
-    void startHub(QProcess& hub)
+    void startHub(QProcess& hub, const QString& program = QCoreApplication::applicationDirPath() + u"/comms-hub"_s)
     {
         const QString data = m_folder->filePath(u"hub"_s);
         if (!QFile::exists(data + u"/hub-config.json"_s))
@@ -446,7 +447,7 @@ private:
         hub.setProcessEnvironment(homeIn(m_folder->path()));
         hub.setProcessChannelMode(QProcess::ForwardedChannels);
         hub.setChildProcessModifier([] { ::setpgid(0, 0); });
-        hub.start(QCoreApplication::applicationDirPath() + u"/comms-hub"_s, { u"--profile-dir"_s, data });
+        hub.start(program, { u"--profile-dir"_s, data });
     }
 
     static QFileInfoList shownIn(const QString& folder)
@@ -778,6 +779,49 @@ private slots:
             QCOMPARE(QFile::exists(cookies), !canBeTaken);
             QCOMPARE(QFile::exists(m_folder->filePath(u"hub/vault/profiles/site/data/Cookies"_s)), canBeTaken);
         }
+    }
+
+    /** A copy that has renewed itself may have to go back to a version that knows no vault, and to an engine that reads only older cookies. */
+    void aNewVersionOnTrial()
+    {
+        const auto put = [this](const QString& name, const QByteArray& text)
+        {
+            QFile file(m_folder->filePath(name));
+            return file.open(QIODevice::WriteOnly) && file.write(text) == text.size();
+        };
+        QVERIFY(QDir().mkpath(m_folder->filePath(u"program/bin"_s)));
+        for (const QString& name : { u"comms-hub"_s, u"comms-hub-vault"_s })
+        {
+            const QByteArray from = QFile::encodeName(QCoreApplication::applicationDirPath() + u'/' + name);
+            const QString to = m_folder->filePath(u"program/bin/"_s + name);
+            QVERIFY(::link(from.constData(), QFile::encodeName(to).constData()) == 0 || QFile::copy(QFile::decodeName(from), to));
+        }
+        QVERIFY(put(u"program/bin/package.txt"_s, "archive\n"));
+        QCOMPARE(visit(u"/store"_s, false, u"hub"_s), u"done stored"_s);
+        const auto start = [&]
+        {
+            QProcess hub;
+            startHub(hub, m_folder->filePath(u"program/bin/comms-hub"_s));
+            QVERIFY(waitForVisit(int(m_site->told.size()) + 1));
+            QVERIFY2(m_site->told.last().contains(u"sid=MARK-cookie-7f3a91"_s), qPrintable(m_site->told.last()));
+            hub.terminate();
+            QTRY_COMPARE_WITH_TIMEOUT(hub.state(), QProcess::NotRunning, LoadMs);
+        };
+        const QString plain = m_folder->filePath(u"hub/profiles/site/data/Cookies"_s);
+        const QString encrypted = m_folder->filePath(u"hub/vault/profiles/site/data/Cookies"_s);
+
+        QVERIFY(put(u"program/state.txt"_s, "current 9.0.0\nbefore 0.0.1\ntries 0\n"));
+        start();
+        QVERIFY(QFile::exists(plain) && QFile::exists(plain + u".0.0.1"_s) && !QFile::exists(encrypted));
+        // It has shown that it runs.
+        QVERIFY(put(u"program/state.txt"_s, "current 9.0.0\nbefore 0.0.1\n"));
+        start();
+        QVERIFY(!QFile::exists(plain) && QFile::exists(encrypted) && !QFile::exists(encrypted + u".0.0.1"_s));
+        // The next one.
+        QVERIFY(put(u"program/state.txt"_s, "current 9.0.1\nbefore 9.0.0\ntries 0\n"));
+        start();
+        QVERIFY(QFile::exists(encrypted + u".9.0.0"_s));
+        QCOMPARE(readableBelow(m_folder->path()), QStringList());
     }
 };
 

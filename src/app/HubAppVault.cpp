@@ -65,6 +65,7 @@ DiskProtection HubApp::protection() const
         now.detail = vault.mountDetail;
         return now;
     case VaultState::InClear::NoKeyPlace: now.state = State::NoKeyPlace; return now;
+    case VaultState::InClear::NextTime: now.state = State::NextTime; return now;
     }
     now.key = keyOf(vault.key);
     now.isChanging = m_keyStep.has_value();

@@ -160,7 +160,8 @@ public:
     void notification(WebView&, WebNotification) override {}
     void externalLink(WebView&, const QUrl&, bool) override {}
     bool allowNavigation(WebView&, const QUrl&, bool) override { return true; }
-    QString downloadPath(WebView&, const QString& name) override { return name; }
+    QString downloadPath(WebView&, const QString& name, const DownloadOrigin&) override { return name; }
+    void moreDownloads(WebView&, const QUrl&, std::function<void(bool)> answer) override { answer(true); }
     void downloadFinished(WebView&, const QString&, bool, DownloadProblem) override {}
     void closeRequested(WebView&) override {}
     bool keyPressed(WebView&, int, Qt::KeyboardModifiers, bool) override { return false; }
@@ -540,7 +541,8 @@ void TestEdge::aReloadSendsNoFormUnasked()
     const QString plain = u"Page.reload {\"ignoreCache\":false}"_s;
     QCOMPARE(reloads(), (QStringList { plain, plain, u"Page.reload {\"ignoreCache\":true}"_s, plain, plain }));
     QCOMPARE(edge.page.calls(&ICoreWebView2::Reload), 0);
-    edge.unanswered.erase(edge.unanswered.begin(), edge.unanswered.end() - 1);
+    // Nothing has been answered yet. The keeper of the session may have asked for its cookies after this.
+    edge.unanswered = { edge.unanswered.at(static_cast<std::size_t>(edge.sent.lastIndexOf(plain))) };
     edge.answer(E_FAIL);                                    // Better than nothing.
     QCOMPARE(edge.page.calls(&ICoreWebView2::Reload), 1);
 #endif

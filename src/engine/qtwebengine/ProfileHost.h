@@ -4,6 +4,7 @@
  */
 #pragma once
 
+#include <QElapsedTimer>
 #include <QList>
 #include <QObject>
 #include <QPointer>
@@ -81,6 +82,7 @@ private:
     QList<LivePage*> m_pages;           ///< Not owned. Each removes itself.
     QTimer m_signIn;
     int m_downloads = 0;
+    QElapsedTimer m_lastDownload;       ///< Since the last one began, or tried to.
     int m_prints = 0;
 };
 

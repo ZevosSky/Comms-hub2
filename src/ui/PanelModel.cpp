@@ -35,6 +35,27 @@ Item factItem(const QString& id, const QString& text, const QString& value)
     return { .id = id, .kind = Kind::Fact, .text = text, .value = value };
 }
 
+bool isTrouble(const UpdateInfo& update)
+{
+    using Status = UpdateInfo::Status;
+    return update.status == Status::Failed || update.status == Status::InstallFailed || update.status == Status::Altered;
+}
+
+Command commandFor(const UpdateInfo& update)
+{
+    const Command releasePage { .text = u"Open release page"_s, .action = { Verb::OpenUpdate } };
+    switch (update.status)
+    {
+    case UpdateInfo::Status::Available: return update.canInstall ? Command { .text = u"Install"_s, .action = { Verb::InstallUpdate } } : releasePage;
+    case UpdateInfo::Status::InstallFailed: return releasePage;
+    case UpdateInfo::Status::Ready: return { .text = words::restartLabel(update), .action = { Verb::RestartForUpdate } };
+    case UpdateInfo::Status::Altered:                       // The page would lead to the same file.
+    case UpdateInfo::Status::Fetching:
+    case UpdateInfo::Status::Installing: return {};
+    default: return { .text = u"Check now"_s, .action = { Verb::CheckForUpdates }, .enabled = update.status != UpdateInfo::Status::Checking };
+    }
+}
+
 QString badgeText(const ServiceRow& row)
 {
     return row.badge > 0 ? badges::format(row.badge) : QString();
@@ -390,11 +411,20 @@ Section Model::settingsSection(const HubSnapshot& snapshot) const
 
     const UpdateInfo& update = snapshot.update;
     Item version { .id = u"settings.version"_s, .kind = Kind::Fact, .text = snapshot.version.isEmpty() ? u"Version"_s : u"Version "_s + snapshot.version,
-                   .detail = words::update(update), .tip = format::singleLine(update.message), .trouble = update.status == UpdateInfo::Status::Failed };
-    version.command = update.status == UpdateInfo::Status::Available
-        ? Command { .text = u"Open release page"_s, .action = { Verb::OpenUpdate } }
-        : Command { .text = u"Check now"_s, .action = { Verb::CheckForUpdates }, .enabled = update.status != UpdateInfo::Status::Checking };
-    section.groups.append({ .id = u"settings.version"_s, .note = format::singleLine(snapshot.engine), .items = { version } });
+                   .detail = words::update(update), .tip = format::singleLine(update.message), .trouble = isTrouble(update) };
+    version.command = commandFor(update);
+    Group about { .id = u"settings.version"_s, .note = format::singleLine(snapshot.engine), .items = { version } };
+    if (update.isByItself)
+    {
+        about.items.append(switchItem(u"settings.installUpdates"_s, u"Install updates by themselves"_s, settings.installUpdates, Verb::InstallUpdates, {},
+                                      u"A new version is fetched and checked in the background. It starts with the next start."_s));
+    }
+    if (snapshot.engineLacksFixes)
+    {
+        about.items.append({ .id = u"settings.engine"_s, .kind = Kind::Fact, .text = u"Web engine"_s, .detail = words::engineLacksFixes(),
+                             .tip = words::engineAdvice(), .trouble = true });
+    }
+    section.groups.append(about);
     return section;
 }
 
@@ -473,6 +503,9 @@ bool perform(const Action& action, const HubSnapshot& snapshot, HubActions& acti
     case Verb::AskDownloads: change([&](Settings& settings) { settings.askWhereToSave = on; }); break;
     case Verb::CheckForUpdates: actions.checkForUpdates(); break;
     case Verb::OpenUpdate: actions.openUpdatePage(); break;
+    case Verb::InstallUpdate: actions.installUpdate(); break;
+    case Verb::RestartForUpdate: actions.restartForUpdate(); break;
+    case Verb::InstallUpdates: change([&](Settings& settings) { settings.installUpdates = on; }); break;
     }
     return true;
 }

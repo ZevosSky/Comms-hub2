@@ -3,7 +3,9 @@
 
   bundle.py <comms-hub binary> <Qt prefix> <output folder>
 
-libdocklayer.so, the dock's part for Wayland, and comms-hub-vault, which shows the encrypted profiles, have to lie beside the binary.
+libdocklayer.so, the dock's part for Wayland, comms-hub-vault, which shows the encrypted profiles, and install-update have to lie
+beside the binary, and our own QtWebEngineProcess in the folder page_process there. The one of Qt comes along, too: ours is of use
+only in the packages, see build-packages.sh.
 
 The Qt prefix is a conda-forge environment (see build-packages.sh). Libraries that carry the build prefix inside them
 (font, keyboard, D-Bus, GL driver and sound configuration) or must match the running desktop come from the user's own
@@ -101,7 +103,7 @@ def main():
     if any(len(prefix) < len(NOWHERE) for prefix in prefixes):
         sys.exit(f"the path of the Qt prefix has to be {len(NOWHERE)} characters or longer")
     lib = qt / "lib"
-    for folder in ("bin", "lib", "libexec", "plugins", "resources", "translations/qtwebengine_locales"):
+    for folder in ("bin", "lib", "libexec/comms-hub-native", "plugins", "resources", "translations/qtwebengine_locales"):
         (out / folder).mkdir(parents=True)
 
     # It uses private parts of Qt, so it has to come from the same build as the program and stay with this very Qt.
@@ -109,12 +111,15 @@ def main():
     if not module.exists():
         sys.exit(f"{module} is missing: the build has not found Qt's Wayland headers or wayland-scanner")
 
-    helper = binary.with_name("comms-hub-vault")
-    if not helper.exists():
-        sys.exit(f"{helper} is missing, and without it no profile would be encrypted")
+    vault = binary.with_name("comms-hub-vault")
+    if not vault.exists():
+        sys.exit(f"{vault} is missing, and without it no profile would be encrypted")
+    helper = binary.with_name("page_process") / "QtWebEngineProcess"
+    updater = binary.with_name("install-update") # Runs as root. Like the helper, it is of use only in the packages.
 
-    placed = {binary: out / "bin/comms-hub", module: out / "bin/libdocklayer.so", helper: out / "libexec/comms-hub-vault",
-              lib / "qt6/QtWebEngineProcess": out / "libexec/QtWebEngineProcess"}
+    placed = {binary: out / "bin/comms-hub", module: out / "bin/libdocklayer.so", vault: out / "libexec/comms-hub-vault",
+              lib / "qt6/QtWebEngineProcess": out / "libexec/QtWebEngineProcess",
+              helper: out / "libexec/comms-hub-native/QtWebEngineProcess", updater: out / "libexec/comms-hub-native/install-update"}
     for kind, names in PLUGINS.items():
         source = lib / "qt6/plugins" / kind
         if kind == "printsupport" and not source.is_dir():
@@ -168,11 +173,11 @@ def main():
         sys.exit("qtwebengine_locales not found")
     shutil.copytree(locales, out / "translations/qtwebengine_locales", dirs_exist_ok=True)
 
-    conf = "[Paths]\nPrefix = ..\nLibraries = lib\nPlugins = plugins\nLibraryExecutables = libexec\nData = .\nTranslations = translations\n"
-    (out / "bin/qt.conf").write_text(conf)
-    (out / "libexec/qt.conf").write_text(conf)
+    conf = "[Paths]\nPrefix = {}\nLibraries = lib\nPlugins = plugins\nLibraryExecutables = libexec\nData = .\nTranslations = translations\n"
+    for folder, up in (("bin", ".."), ("libexec", ".."), ("libexec/comms-hub-native", "../..")):
+        (out / folder / "qt.conf").write_text(conf.format(up))
 
-    copy_licenses(qt, [source for source in placed if source not in (binary, module, helper)], out / "licenses")
+    copy_licenses(qt, [source for source in placed if source not in (binary, module, vault, helper, updater)], out / "licenses")
     print("From the user's system:", " ".join(sorted(system)))
 
 

@@ -1,0 +1,220 @@
+name: Release
+
+# For version tags only, such as v2.0.1. Builds and tests everything as build.yml does, waits for the owner's approval, and leaves a
+# draft of a release: the owner looks at it and publishes it. Nothing here can change the code or a release that is out.
+#
+# Installed programs fetch their updates from the release and believe nobody: not the release page, not SHA256SUMS. They ask for
+# proof.json, in which GitHub says that this very file, started from the tag of that version, in the environment "release", has made
+# the files; see src/update/Proof.h. So the name of this file, of the environment and of the repository must stay as they are, and
+# what follows is split into jobs: the one that signs may not write, the one that writes may not sign, and none of the two runs
+# anything that was built here.
+#
+# The environment has to be there, with the owner as required reviewer: Settings > Environments. README.md says how.
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+
+permissions:
+  contents: read
+
+jobs:
+  tag:
+    name: The tag fits, and nothing goes out without the owner
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read # To look at the environment.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          version=$(sed -n 's/^project(CommsHub VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then echo "::error::The tag is $GITHUB_REF_NAME, and CMakeLists.txt says $version"; exit 1; fi
+          # What Windows shows as the version of the program.
+          if ! grep -qF "\"ProductVersion\", \"$version\"" packaging/windows/comms-hub.rc; then echo "::error::comms-hub.rc has another version"; exit 1; fi
+          # What programs ask the certificate for. A repository that somebody makes anew under this name would have another number.
+          number=$(sed -n 's/^constexpr auto RepositoryId = "\(.*\)";$/\1/p' src/update/Source.cpp)
+          if [ "$number" != "$GITHUB_REPOSITORY_ID" ]; then
+            echo "::error::src/update/Source.cpp has '$number' as the number of this repository, and it is $GITHUB_REPOSITORY_ID. Programs would refuse the release."
+            exit 1
+          fi
+      # GitHub makes an environment that a workflow names and nobody has set up, and such a one lets everything through.
+      - name: The environment waits for somebody
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! people=$(gh api "repos/$GITHUB_REPOSITORY/environments/release" \
+              --jq '[.protection_rules[] | select(.type == "required_reviewers") | .reviewers[]] | length'); then people=0; fi
+          if [ "$people" = 0 ]; then
+            echo "::error::Settings > Environments > release needs the owner as required reviewer. README.md, \"Make a release\", says how."
+            exit 1
+          fi
+
+  build:
+    needs: tag
+    uses: ./.github/workflows/build.yml
+    with:
+      release: true
+
+  # Waits until the owner has approved it. The only job that may sign.
+  prove:
+    name: Checksums and proof
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      contents: read
+      id-token: write # Says to the one who signs which workflow and which environment this is.
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: comms-hub-native-linux
+          path: files
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: comms-hub-native-windows
+          path: files
+      - name: Checksums
+        working-directory: files
+        run: |
+          ls -l
+          for kind in .deb .rpm .tar.gz .zip Setup.exe; do ls -- *"$kind" > /dev/null; done
+          sha256sum -- * > ../SHA256SUMS
+          cat ../SHA256SUMS
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        id: attest
+        with:
+          subject-checksums: SHA256SUMS
+      - name: Keep the proof
+        env:
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        run: cp "$BUNDLE" proof.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: proof
+          if-no-files-found: error
+          path: |
+            SHA256SUMS
+            proof.json
+
+  # With the code of the programs that were just built and the libraries that they bring along: a release that they would refuse
+  # must not come out. May do nothing, because here runs what was built.
+  check:
+    name: Programs would install it (${{ matrix.system }})
+    needs: prove
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { system: linux, machine: ubuntu-24.04 }
+          - { system: windows, machine: windows-2025 }
+    runs-on: ${{ matrix.machine }}
+    timeout-minutes: 20
+    permissions: {}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: comms-hub-native-linux
+          path: files
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: comms-hub-native-windows
+          path: files
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: proof
+          path: files
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: update-check-${{ matrix.system }}
+          path: tool
+      - name: Linux
+        if: matrix.system == 'linux'
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          mkdir app deb
+          tar -xzf files/*.tar.gz -C app --strip-components=1
+          dpkg-deb -x files/*.deb deb
+          # A build for tests has these words in it and trusts another key.
+          if grep -rlF "TEST UPDATES" app deb; then echo "::error::These are files of a build for tests"; exit 1; fi
+          chmod +x tool/update-check
+          LD_LIBRARY_PATH=$PWD/app/lib tool/update-check "$version" files
+          cp -r files changed
+          printf x >> changed/Comms-Hub-Native-Setup.exe
+          if LD_LIBRARY_PATH=$PWD/app/lib tool/update-check "$version" changed; then echo "::error::A changed file counts as proven"; exit 1; fi
+      # It checks everything first and looks at its own version last. So 3, "not newer", means: proven.
+      - name: The root program of the packages
+        if: matrix.system == 'linux'
+        run: |
+          helper=deb/opt/comms-hub/libexec/comms-hub-native/install-update
+          ask() {
+            code=0
+            { echo "${GITHUB_REF_NAME#v}"
+              python3 -c 'import os, struct, sys; sys.stdout.buffer.write(struct.pack(">I", os.path.getsize("files/proof.json")))'
+              cat files/proof.json "$1"; } | sudo "$helper" || code=$?
+            if [ "$code" != "$2" ]; then echo "::error::$helper says $code to $1, and not $2"; exit 1; fi
+          }
+          ask "$(ls files/*.deb)" 3
+          ask "$(ls files/*.rpm)" 3
+          ask files/Comms-Hub-Native-Setup.exe 2
+      - name: Windows
+        if: matrix.system == 'windows'
+        shell: pwsh
+        run: |
+          Expand-Archive files/Comms-Hub-Native-windows-x64.zip app
+          if (Get-ChildItem app -Recurse -File | Select-String -SimpleMatch "TEST UPDATES" -List) { throw "These are files of a build for tests" }
+          Copy-Item tool/update-check.exe app
+          app/update-check.exe $env:GITHUB_REF_NAME.Substring(1) files
+          if ($LASTEXITCODE -ne 0) { throw "Programs would refuse this release" }
+
+  # The only job that may write, so nothing that was built runs in it.
+  draft:
+    name: Draft
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: comms-hub-native-linux
+          path: files
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: comms-hub-native-windows
+          path: files
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: proof
+          path: files
+      - name: Draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          (cd files && sha256sum --check --strict SHA256SUMS)
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            echo "::error::There is a release for $GITHUB_REF_NAME already. If it is a draft, delete it and run this job again."
+            exit 1
+          fi
+          cat > notes.md <<END
+          | System | File |
+          | --- | --- |
+          | Windows 10 and 11 | \`Comms-Hub-Native-Setup.exe\`, or the \`.zip\` without an installation |
+          | Debian, Ubuntu | the \`.deb\` |
+          | Fedora, openSUSE | the \`.rpm\` |
+          | Other Linux | the \`.tar.gz\` |
+
+          To check a file:
+
+          \`\`\`
+          sha256sum --check --ignore-missing SHA256SUMS
+          gh attestation verify <file> --bundle proof.json --repo $GITHUB_REPOSITORY --signer-workflow $GITHUB_REPOSITORY/.github/workflows/release.yml
+          \`\`\`
+          END
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "Comms Hub ${GITHUB_REF_NAME#v}" --notes-file notes.md files/*

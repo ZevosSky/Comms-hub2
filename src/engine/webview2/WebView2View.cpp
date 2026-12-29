@@ -852,7 +852,8 @@ void View::onNavigationStarting(ICoreWebView2NavigationStartingEventArgs* borrow
         return;
     }
     const QPointer<View> self(this);
-    offerNotifications(target);
+    emit navigating(target);
+    if (self) { offerNotifications(target); }
     if (!self)
     {
         args->put_Cancel(TRUE);
@@ -1089,23 +1090,28 @@ void View::onPermission(ICoreWebView2PermissionRequestedEventArgs* args)
     if (const auto saved = queryAs<ICoreWebView2PermissionRequestedEventArgs3>(args)) { saved->put_SavesInProfile(FALSE); }
 
     std::optional<Permission> wanted;
+    bool areMoreDownloads = false;
     switch (readValue(args, &ICoreWebView2PermissionRequestedEventArgs::get_PermissionKind,
                       COREWEBVIEW2_PERMISSION_KIND_UNKNOWN_PERMISSION))
     {
     case COREWEBVIEW2_PERMISSION_KIND_CAMERA: wanted = Permission::Camera; break;
     case COREWEBVIEW2_PERMISSION_KIND_MICROPHONE: wanted = Permission::Microphone; break;
     case COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ: wanted = Permission::ClipboardRead; break;
+    case COREWEBVIEW2_PERMISSION_KIND_LOOPBACK_NETWORK: wanted = Permission::ThisComputer; break;
+    case COREWEBVIEW2_PERMISSION_KIND_LOCAL_NETWORK: wanted = Permission::LocalNetwork; break;
     case COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS:
         if (m_page.as<ICoreWebView2_24>()) { wanted = Permission::Notifications; }
         break;
-    case COREWEBVIEW2_PERMISSION_KIND_AUTOPLAY:                     // Calls have to ring.
-    case COREWEBVIEW2_PERMISSION_KIND_MULTIPLE_AUTOMATIC_DOWNLOADS: // Each one goes through downloadPath() anyway.
+    case COREWEBVIEW2_PERMISSION_KIND_AUTOPLAY:                    // Calls have to ring.
         args->put_State(COREWEBVIEW2_PERMISSION_STATE_ALLOW);
         return;
+    case COREWEBVIEW2_PERMISSION_KIND_MULTIPLE_AUTOMATIC_DOWNLOADS: // From the second one of a site without a click in between.
+        areMoreDownloads = true;
+        break;
     default: break;
     }
     const QUrl origin = originUrl(readText(args, &ICoreWebView2PermissionRequestedEventArgs::get_Uri));
-    if (!wanted || origin.isEmpty()) { return; }
+    if ((!wanted && !areMoreDownloads) || origin.isEmpty()) { return; }
 
     auto decision = remember(deferDecision<ICoreWebView2PermissionRequestedEventArgs>(
         args, [](ICoreWebView2PermissionRequestedEventArgs* request, bool allowed)
@@ -1119,6 +1125,12 @@ void View::onPermission(ICoreWebView2PermissionRequestedEventArgs* args)
         }));
     if (!decision) { return; }
 
+    if (areMoreDownloads)
+    {
+        later([this, origin, decision = std::move(decision)]
+              { m_delegate.moreDownloads(*this, origin, [decision](bool allowed) { decision->answer(allowed); }); });
+        return;
+    }
     if (*wanted == Permission::Camera || *wanted == Permission::Microphone)
     {
         m_mediaRequests.push_back({ origin, *wanted, std::move(decision) });
@@ -1195,7 +1207,8 @@ void View::onDownload(ICoreWebView2DownloadStartingEventArgs* args)
 
     ComPtr<ICoreWebView2DownloadOperation> operation;
     if (FAILED(args->get_DownloadOperation(operation.put())) || !operation) { return; }
-    if (QUrl(readText(operation.get(), &ICoreWebView2DownloadOperation::get_Uri)) == m_navigationUrl) { m_becameDownload = true; }
+    const QUrl address(readText(operation.get(), &ICoreWebView2DownloadOperation::get_Uri));
+    if (address == m_navigationUrl) { m_becameDownload = true; }
     const QString proposed = readText(args, &ICoreWebView2DownloadStartingEventArgs::get_ResultFilePath);
     const QString name = url::safeFileName(QFileInfo(QDir::fromNativeSeparators(proposed)).fileName());
 
@@ -1203,11 +1216,11 @@ void View::onDownload(ICoreWebView2DownloadStartingEventArgs* args)
         args, [](ICoreWebView2DownloadStartingEventArgs* request, bool allowed)
         { request->put_Cancel(allowed ? FALSE : TRUE); }));
     if (!decision) { return; }
-    later([this, held = ComPtr<ICoreWebView2DownloadStartingEventArgs>(args), operation, name, decision = std::move(decision)]
+    later([this, held = ComPtr<ICoreWebView2DownloadStartingEventArgs>(args), operation, name, address, decision = std::move(decision)]
     {
         // May show a "Save as" box and return much later.
         const QPointer<View> self(this);
-        const QString path = m_delegate.downloadPath(*this, name);
+        const QString path = m_delegate.downloadPath(*this, name, { .url = address, .isUnasked = false, .again = {} });
         if (!self || path.isEmpty() || !decision->isOpen() ||
             FAILED(held->put_ResultFilePath(wide(QDir::toNativeSeparators(path)))))
         {

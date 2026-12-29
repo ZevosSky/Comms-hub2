@@ -29,9 +29,25 @@ struct ServiceRow
 
 struct UpdateInfo
 {
-    enum class Status { NotChecked, Checking, UpToDate, Available, Failed } status = Status::NotChecked;
+    enum class Status
+    {
+        NotChecked,
+        Checking,
+        UpToDate,
+        Available,
+        Failed,                    ///< The check.
+        Fetching,
+        Ready,                     ///< Installs when the program starts again.
+        Installing,
+        InstallFailed,
+        Altered                    ///< The files of this release are not what was built for it.
+    };
+    Status status = Status::NotChecked;
     QString latestVersion;
-    QString message;
+    QString message;               ///< What went wrong, in one sentence.
+    bool canInstall = false;       ///< This copy could install it. Otherwise there is only the release page.
+    bool isByItself = false;       ///< This copy can install new versions without a click, see Settings::installUpdates.
+    bool isInstalled = false;      ///< With a password, as a package. The one that is ready only needs the restart.
 };
 
 /** What becomes on the disk of the sign-ins and of everything else that the pages store. */
@@ -46,6 +62,7 @@ struct DiskProtection
         NotHere,                   ///< There is no way on this system.
         NoMount,                   ///< Linux: see `obstacle`.
         NoKeyPlace,                ///< The key could not be kept anywhere.
+        NextTime,                  ///< The first start of a new version leaves them alone.
     };
     /** Who can open it. */
     enum class Key
@@ -91,6 +108,7 @@ struct HubSnapshot
     DiskProtection protection;
     QString version;
     QString engine;
+    bool engineLacksFixes = false; ///< See Engine::lacksFixes().
 
     const ServiceRow* find(const QString& id) const
     {
@@ -144,6 +162,8 @@ public:
     virtual void enterFullMode() = 0;
     virtual void checkForUpdates() = 0;
     virtual void openUpdatePage() = 0;
+    virtual void installUpdate() = 0;
+    virtual void restartForUpdate() = 0;                       ///< Asks first if something would be lost.
     virtual void quit() = 0;
 };
 

@@ -72,6 +72,10 @@ private slots:
         QCOMPARE(panel::stepDockHeight(720, 1), 720);
         QCOMPARE(panel::stepDockHeight(280, -1), 280);
 
+        QCOMPARE(words::savedFile(QStringLiteral("a.txt"), QStringLiteral("files.example")),
+                 QStringLiteral("a.txt\nFrom files.example. Click to show it in its folder."));
+        QCOMPARE(words::savedFile(QStringLiteral("a.txt"), {}), QStringLiteral("a.txt\nClick to show it in its folder."));
+
         // Text from a page: no line breaks, no direction tricks, no mnemonics, no markup.
         QCOMPARE(format::singleLine(QStringLiteral("  a\r\n\tb\u202Ec\u2066 ")), QStringLiteral("a bc"));
         QCOMPARE(format::singleLine(QString(1000, u'x'), 10).size(), 10);
@@ -86,6 +90,14 @@ private slots:
         QCOMPARE(accents.indexOf(QChar(0x200b)), 40);
         const QString words = QStringLiteral("several words none of which is long at all, whatever the line");
         QCOMPARE(format::toolTip(words), words);
+        // Qt takes this one for markup too, and would then turn the numbers into the character that writes backwards.
+        for (const char* text : { "&lt; &#8238;abc", "a &lt; b & c", "&lt;b" })
+        {
+            const QString tip = format::toolTip(QString::fromLatin1(text));
+            QTextDocument shown;
+            shown.setHtml(tip);
+            QCOMPARE(Qt::mightBeRichText(tip) ? shown.toPlainText() : tip, QString::fromLatin1(text));
+        }
         const QString hostile = format::toolTip(QStringLiteral("<img src=x>&"));
         QVERIFY(Qt::mightBeRichText(hostile));
         QVERIFY(hostile.contains(QStringLiteral("&lt;img src=x&gt;&amp;")));
@@ -454,6 +466,57 @@ private slots:
         const panel::Content newer = contentOf(snapshot);
         QCOMPARE(newer.find(QStringLiteral("settings.version"))->detail, QStringLiteral("9.0 is available"));
         QCOMPARE(newer.find(QStringLiteral("settings.version"))->command.action.verb, panel::Verb::OpenUpdate);
+        QVERIFY(!newer.find(QStringLiteral("settings.installUpdates"))); // This copy could not do it.
+
+        // One line more, and only when there is something to say.
+        QVERIFY(!newer.find(QStringLiteral("settings.engine")));
+        snapshot.engineLacksFixes = true;
+        const panel::Content old = contentOf(snapshot);
+        const panel::Item* engine = old.find(QStringLiteral("settings.engine"));
+        QVERIFY(engine);
+        QCOMPARE(engine->text + u' ' + engine->detail, QStringLiteral("Web engine misses security fixes"));
+        QVERIFY(engine->trouble && !engine->tip.isEmpty());
+    }
+
+    /** What the panel says while an update comes, and the one button that fits. */
+    void anUpdateOnItsWay()
+    {
+        using Status = UpdateInfo::Status;
+        using panel::Verb;
+        struct Case { Status status; bool canInstall; bool isByItself; const char* detail; const char* button; Verb verb; bool trouble; };
+        const Case cases[] = {
+            { Status::Available, true, true, "2.1.0 is available", "Install", Verb::InstallUpdate, false },
+            { Status::Available, false, true, "2.1.0 is available", "Open release page", Verb::OpenUpdate, false },
+            { Status::Fetching, true, true, "getting 2.1.0…", "", Verb::None, false },
+            { Status::Installing, true, true, "installing 2.1.0…", "", Verb::None, false },
+            { Status::Ready, true, true, "2.1.0 is ready", "Restart now", Verb::RestartForUpdate, false },
+            { Status::Ready, true, false, "2.1.0 is ready", "Install now", Verb::RestartForUpdate, false },
+            { Status::InstallFailed, true, true, "2.1.0 was not installed", "Open release page", Verb::OpenUpdate, true },
+            { Status::Altered, false, true, "2.1.0 has been altered. Do not install it.", "", Verb::None, true },
+        };
+        Application app;
+        app.snapshot = preview::mockup();
+        for (const Case& one : cases)
+        {
+            app.snapshot.update = { one.status, QStringLiteral("2.1.0"), QStringLiteral("The\nreason."), one.canInstall, one.isByItself };
+            const panel::Content content = contentOf(app.snapshot);
+            const panel::Item* item = content.find(QStringLiteral("settings.version"));
+            QCOMPARE(item->detail, QString::fromUtf8(one.detail));
+            QCOMPARE(item->tip, QStringLiteral("The reason."));
+            QCOMPARE(item->command.text, QString::fromLatin1(one.button));
+            QCOMPARE(item->command.action.verb, one.verb);
+            QCOMPARE(item->trouble, one.trouble);
+            QCOMPARE(content.find(QStringLiteral("settings.installUpdates")) != nullptr, one.isByItself);
+        }
+        const auto act = [&](const panel::Action& action) { app.calls.clear(); panel::perform(action, app.snapshot, app); return app.calls.join(u' '); };
+        QCOMPARE(act({ Verb::InstallUpdate }), QStringLiteral("installUpdate"));
+        QCOMPARE(act({ Verb::RestartForUpdate }), QStringLiteral("restartForUpdate"));
+        QVERIFY(app.snapshot.settings.installUpdates);
+        app.snapshot.update.isByItself = true;
+        const panel::Item toggle = *contentOf(app.snapshot).find(QStringLiteral("settings.installUpdates"));
+        QVERIFY(toggle.on);
+        QCOMPARE(act(toggle.action), QStringLiteral("settings"));
+        QVERIFY(!app.snapshot.settings.installUpdates);
     }
 
     /** Whatever becomes of the sign-ins on the disk, the settings say it, and never more than is true. */
@@ -480,6 +543,7 @@ private slots:
         const qsizetype encrypted = all.size();
         all.append({ .state = State::NotHere });
         all.append({ .state = State::NoKeyPlace });
+        all.append({ .state = State::NextTime });
         for (const Obstacle obstacle : { Obstacle::NoPackage, Obstacle::NoDevice, Obstacle::Refused, Obstacle::NoHelper, Obstacle::StillUsed, Obstacle::OldKernel, Obstacle::Other })
         {
             all.append({ .state = State::NoMount, .obstacle = obstacle });

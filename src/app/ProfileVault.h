@@ -51,6 +51,7 @@ struct VaultState
         NotHere,                                            ///< Not on this system.
         NoMount,
         NoKeyPlace,
+        NextTime,                                           ///< See leaveForNextTime().
     };
 
     /** While it is opening: what for. */
@@ -88,6 +89,11 @@ public:
     ProfileVault(const QString& plain, VaultPlaces places, VaultMount* mount, QObject* parent = nullptr);
     ~ProfileVault() override;
 
+    /**
+     * Before open(): this version has only just come and may have to give way to the one before. That one may not know what is encrypted,
+     * and would ask for every sign-in. So as long as nothing is, this start leaves it at that.
+     */
+    void leaveForNextTime() { m_mayBegin = false; }
     void open(const SecretText& passphrase = {});
     /** Then keyChanged() comes. `before`: the passphrase of now, if there is one. No profile is written again. */
     void usePassphrase(const SecretText& passphrase, const SecretText& before = {});
@@ -136,6 +142,7 @@ private:
     const VaultPlaces m_places;
     VaultMount* const m_mount;
     VaultState m_state;
+    bool m_mayBegin = true;                                 ///< To encrypt, where nothing is yet.
     Vault m_vault;
     QString m_next;
     QString m_running;                                      ///< Being taken over right now.

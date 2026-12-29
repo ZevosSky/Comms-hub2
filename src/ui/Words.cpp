@@ -230,6 +230,11 @@ QString update(const UpdateInfo& info)
     case UpdateInfo::Status::UpToDate: return QStringLiteral("up to date");
     case UpdateInfo::Status::Available: return format::singleLine(info.latestVersion, 40) + QStringLiteral(" is available");
     case UpdateInfo::Status::Failed: return QStringLiteral("the check failed");
+    case UpdateInfo::Status::Fetching: return QStringLiteral("getting ") + format::singleLine(info.latestVersion, 40) + QStringLiteral("…");
+    case UpdateInfo::Status::Ready: return format::singleLine(info.latestVersion, 40) + QStringLiteral(" is ready");
+    case UpdateInfo::Status::Installing: return QStringLiteral("installing ") + format::singleLine(info.latestVersion, 40) + QStringLiteral("…");
+    case UpdateInfo::Status::InstallFailed: return format::singleLine(info.latestVersion, 40) + QStringLiteral(" was not installed");
+    case UpdateInfo::Status::Altered: return format::singleLine(info.latestVersion, 40) + QStringLiteral(" has been altered. Do not install it.");
     case UpdateInfo::Status::NotChecked: break;
     }
     return QStringLiteral("not checked yet");
@@ -256,6 +261,7 @@ QString protection(const DiskProtection& now)
 #endif
         break;
     case State::NoMount: all = { obstacle(now.obstacle, now.detail), whatHelps(now.obstacle) }; break;
+    case State::NextTime: all = { QStringLiteral("Comms Hub encrypts them at its next start.") }; break;
     case State::NoKeyPlace: all = { QStringLiteral("Their key could not be saved. Perhaps the disk is full. The next start tries again.") }; break;
     }
     if (!now.left.isEmpty())
@@ -289,6 +295,25 @@ QString obstacle(DiskProtection::Obstacle what, const QString& detail)
     case Obstacle::StillUsed: return QStringLiteral("Another Comms Hub has not let go of the encrypted folder yet.");
     case Obstacle::OldKernel: return QStringLiteral("The kernel of this system is too old.");
     case Obstacle::Other: return QStringLiteral("The program comms-hub-vault could not show the encrypted folder") + said;
+    }
+    return {};
+}
+
+QString updateNews(const UpdateInfo& info)
+{
+    const QString name = QStringLiteral("Comms Hub ") + format::singleLine(info.latestVersion, 40);
+    switch (info.status)
+    {
+    case UpdateInfo::Status::Checking:
+    case UpdateInfo::Status::NotChecked: return {};
+    case UpdateInfo::Status::UpToDate: return QStringLiteral("Comms Hub is up to date.");
+    case UpdateInfo::Status::Available: return name + QStringLiteral(" is available.");
+    case UpdateInfo::Status::Failed: return info.message;
+    case UpdateInfo::Status::Fetching:
+    case UpdateInfo::Status::Installing: return name + QStringLiteral(" is on its way.");
+    case UpdateInfo::Status::Ready: return name + QStringLiteral(" is ready.");
+    case UpdateInfo::Status::InstallFailed: return name + QStringLiteral(" could not be installed. ") + info.message;
+    case UpdateInfo::Status::Altered: return name + QStringLiteral(" has been altered. Do not install it.");
     }
     return {};
 }
@@ -333,6 +358,43 @@ QString keyNotChanged(PassphraseStep step, bool wrong)
 QString folderHadStopped()
 {
     return QStringLiteral("Comms Hub had to start again. Unsent text may be gone.");
+}
+
+QString restartLabel(const UpdateInfo& info)
+{
+    // A package asks for the system's password first, so the button must not sound as if a restart were all.
+    return info.isByItself || info.isInstalled ? QStringLiteral("Restart now") : QStringLiteral("Install now");
+}
+
+QString wentBack(const QString& failed, const QString& current)
+{
+    return QStringLiteral("Comms Hub %1 did not start. %2 is back.").arg(failed, current);
+}
+
+QString moreFiles(const QString& name, const QString& site)
+{
+    return about({}, name, QStringLiteral(" wants to save more files") + (site.isEmpty() ? QStringLiteral(".") : QStringLiteral(" from %1.").arg(site)));
+}
+
+QString downloaded(const QString& file, const QString& site)
+{
+    return QStringLiteral("Downloaded ") + file + (site.isEmpty() ? QString() : QStringLiteral(" from ") + site) + u'.';
+}
+
+QString savedFile(const QString& file, const QString& site)
+{
+    const QString hint = QStringLiteral("Click to show it in its folder.");
+    return file + u'\n' + (site.isEmpty() ? hint : QStringLiteral("From %1. ").arg(site) + hint);
+}
+
+QString engineLacksFixes()
+{
+    return QStringLiteral("misses security fixes");
+}
+
+QString engineAdvice()
+{
+    return QStringLiteral("A newer Comms Hub brings a newer engine. If yours uses the web engine of your system, update the system.");
 }
 
 QString fellAsleep(const Service& service)

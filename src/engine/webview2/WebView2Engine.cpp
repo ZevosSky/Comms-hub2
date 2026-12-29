@@ -206,6 +206,11 @@ void Engine::prepareProcess(int& argc, char** argv)
     QCoreApplication::setAttribute(Qt::AA_DontCreateNativeWidgetSiblings);
 }
 
+QString Engine::installed()
+{
+    return {}; // Which one it is, Edge says only once it runs.
+}
+
 std::unique_ptr<Engine> Engine::create(const EngineOptions& options, QString* error)
 {
     using namespace webview2;

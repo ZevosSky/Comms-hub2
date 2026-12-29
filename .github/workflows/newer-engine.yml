@@ -1,0 +1,39 @@
+name: Newer engine
+
+# Every Monday: is there a newer web engine for the Linux bundle, a newer Qt for Windows or a newer WebView2 SDK than ours, or a new
+# authority that may sign our releases? If so, one issue says it. The next runs change that issue, and close it when all is renewed.
+# Nothing is built or renewed by itself.
+# GitHub stops the schedule of a public repository after 60 days without a commit. It sends a mail before.
+on:
+  schedule:
+    - cron: "23 5 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: newer-engine
+  cancel-in-progress: false
+
+jobs:
+  look:
+    name: Compare the versions
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Fails when a server does not answer. The issue then stays as it is.
+      - name: Compare
+        run: |
+          python3 packaging/renew.py --check > behind.md
+          cat behind.md
+      - name: Issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: packaging/engine-issue.sh behind.md

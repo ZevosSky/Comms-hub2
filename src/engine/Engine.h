@@ -41,7 +41,13 @@ public:
     /** Null with `error` set when the engine is unavailable (for example, no WebView2 runtime). */
     static std::unique_ptr<Engine> create(const EngineOptions& options, QString* error);
 
+    /** The engine that create() would start, in the words of description(). Empty where only a running one can tell. */
+    static QString installed();
+
     virtual QString description() const = 0; ///< "Qt WebEngine 6.140 (Chromium 140)", for About and the self-test.
+
+    /** It lacks fixes that this version of Comms Hub knows of, see core/EngineAge.h. Never true of an engine that renews itself. */
+    virtual bool lacksFixes() const { return false; }
 
     /** A page in the app's profile, profileOf(service.id). The delegate must outlive the view. */
     virtual std::unique_ptr<WebView> createView(const Service& service, WebViewDelegate& delegate) = 0;

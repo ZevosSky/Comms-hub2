@@ -17,6 +17,8 @@
 #include "app/ProfileVault.h"
 #include "boxes/Box.h"
 #include "core/ConfigStore.h"
+#include "core/Version.h"
+#include "platform/OwnMemory.h"
 #include "vault/Crypto.h"
 #include "vault/VaultMount.h"
 
@@ -25,6 +27,7 @@
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFile>
+#include <QFileInfo>
 #include <QHostAddress>
 #include <QImageReader>
 #include <QLineEdit>
@@ -79,6 +82,7 @@ constexpr int Wakings = 10;
 constexpr int DoubleWakings = 5;
 constexpr int SharedWakings = 2;
 constexpr int Restarts = 3;
+constexpr int BackMs = 3000;       ///< For session cookies that Edge drops while a page is open. The program notices, but a second later.
 constexpr int CopyMs = 500;        ///< For Edge to hand out the cookies of a profile.
 constexpr int MaxRequestBytes = 32 * 1024;
 constexpr int MaxSockets = 64;
@@ -87,6 +91,7 @@ constexpr bool OnWindows = true;
 #else
 constexpr bool OnWindows = false;
 #endif
+constexpr int Rebuildings = OnWindows ? 6 : 1; ///< With a pop-out open. Edge once dropped the session cookies in one of two.
 
 constexpr char DownloadBytes[] = "Comms Hub self-test download\n";
 
@@ -195,7 +200,17 @@ const commands = {
     },
     mail: () => { location.href = "mailto:self-test@example.invalid"; },
     elsewhere: () => { window.open("https://example.invalid/page", "_blank"); },
-    download: () => follow("/file", true)
+    download: () => follow("/file", true),
+    nearby: () => {
+        const frame = document.createElement("iframe");
+        frame.src = "/public"; // What it finds out comes as a message.
+        document.body.append(frame);
+    },
+    drop: () => {
+        const frame = document.createElement("iframe");
+        frame.src = location.origin.replace("127.0.0.1", "localhost") + "/drop";
+        document.body.append(frame);
+    }
 };
 addEventListener("message", (event) => {
     if (event.origin === location.origin && typeof event.data === "string") { report("message", event.data); }
@@ -242,6 +257,35 @@ constexpr char StrangerHtml[] = R"html(<!doctype html>
 const app = new URLSearchParams(location.search).get("app");
 const value = String(prompt("Your password?", "suggested"));
 fetch("/report?" + new URLSearchParams({ app, key: "stranger", value }), { cache: "no-store" }).finally(() => parent.postMessage("done", "*"));
+</script>
+)html";
+
+/** Treated as a page from the internet, because the server says so. It wants something from this computer. */
+constexpr char PublicHtml[] = R"html(<!doctype html>
+<meta charset="utf-8">
+<title>Self-test public</title>
+<script>
+"use strict";
+fetch(location.origin.replace("127.0.0.1", "localhost") + "/nearby", { mode: "no-cors", cache: "no-store" })
+    .then(() => parent.postMessage("reached", location.origin), () => parent.postMessage("refused", location.origin));
+</script>
+)html";
+
+/** From another site as well. It saves one file after another. */
+constexpr char DropHtml[] = R"html(<!doctype html>
+<meta charset="utf-8">
+<title>Self-test drop</title>
+<script>
+"use strict";
+let count = 0;
+const next = setInterval(() => {
+    const link = document.createElement("a");
+    link.href = "/file";
+    link.download = "";
+    document.body.append(link);
+    link.click();
+    if (++count === 3) { clearInterval(next); }
+}, 300);
 </script>
 )html";
 
@@ -349,6 +393,8 @@ private:
         }
         else if (path == "/frame"_L1) { reply(socket, "text/html", FrameHtml); }
         else if (path == "/stranger"_L1) { reply(socket, "text/html", StrangerHtml); }
+        else if (path == "/drop"_L1) { reply(socket, "text/html", DropHtml); }
+        else if (path == "/public"_L1) { reply(socket, "text/html", PublicHtml, "Content-Security-Policy: treat-as-public-address\r\n"); }
         else if (path == "/sign-in"_L1)
         {
             // Without an end, as many a server does it: such a cookie is gone when the browser ends, and not a moment before.
@@ -357,7 +403,11 @@ private:
                                               "Set-Cookie: __Host-visit=" + value + "; Path=/; SameSite=None; Secure; HttpOnly\r\n"
                                               "Set-Cookie: __Host-part=" + value + "; Path=/; SameSite=None; Secure; HttpOnly; Partitioned\r\n");
         }
-        else if (path == "/popup"_L1) { reply(socket, "text/html", PopupHtml); }
+        else if (path == "/popup"_L1)
+        {
+            m_reports.insert(app + u".popupHad"_s, cookies);
+            reply(socket, "text/html", PopupHtml);
+        }
         else if (path == "/report"_L1)
         {
             // URLSearchParams writes a space as "+".
@@ -492,6 +542,41 @@ bool isRunning(qint64 pid)
 #endif
 }
 
+/** When it began, in the system's own count, or 0. Its number may belong to another program by now: Windows is quick to give them out again. */
+quint64 startOf(qint64 pid)
+{
+#ifdef Q_OS_WIN
+    const HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(pid));
+    if (!process) { return 0; }
+    FILETIME began {}, ended {}, inside {}, outside {};
+    const bool known = GetProcessTimes(process, &began, &ended, &inside, &outside) != FALSE;
+    CloseHandle(process);
+    return known ? (static_cast<quint64>(began.dwHighDateTime) << 32) | began.dwLowDateTime : 0;
+#else
+    QFile stat(u"/proc/%1/stat"_s.arg(pid));
+    if (!stat.open(QIODevice::ReadOnly)) { return 0; }
+    const QByteArray line = stat.readAll();
+    return line.mid(line.lastIndexOf(')') + 2).split(' ').value(19).toULongLong(); // The 22nd of all.
+#endif
+}
+
+/** Its file, for a report. */
+QString programOf(qint64 pid)
+{
+#ifdef Q_OS_WIN
+    wchar_t name[MAX_PATH] {};
+    DWORD size = MAX_PATH;
+    if (const HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(pid)))
+    {
+        if (!QueryFullProcessImageNameW(process, 0, name, &size)) { size = 0; }
+        CloseHandle(process);
+    }
+    return QFileInfo(QDir::fromNativeSeparators(QString::fromWCharArray(name))).fileName();
+#else
+    return QFileInfo(QFile::symLinkTarget(u"/proc/%1/exe"_s.arg(pid))).fileName();
+#endif
+}
+
 /** With Windows the browser that this page belongs to, and so every page. Elsewhere that is this program, so only the page's own process. */
 void endBrowserOf(qint64 page)
 {
@@ -545,6 +630,8 @@ private:
     QString signIn(const QString& app);
     /** What of its last sign-in an app has not got, in words. Empty when all is there. */
     QStringList missing(const QString& app, const QString& found, bool isNewSession = false) const;
+    static QString namesIn(const QString& found);
+    QString keepsSession(const QString& app);
     QString fallAsleep(const QString& app);
     QString comesBack(const QString& app, bool isNewSession = false);
     void expect(const QStringList& apps);
@@ -558,6 +645,7 @@ private:
 
     QString readsPictures();
     QString startApp();
+    QString keepsProcessesApart();
     QString openHub();
     QString profileRoot();
     QString isolatesSessions();
@@ -566,7 +654,11 @@ private:
     QString countsNotification();
     QString measuresMemory();
     QString interceptsLinks();
+    bool pressInMessage(const QString& label);
+    QStringList savedFiles() const;
+    bool hasSaved(qsizetype count);                        ///< So many, and each of them is whole.
     QString savesDownload();
+    QString holdsStrangersFiles();
     QString sleepsAndWakes();
     QString survivesCycles();
     QString survivesCrash();
@@ -585,6 +677,7 @@ private:
     QString erasesData();
     QString countsNoClick();
     QString asksOnScreen();
+    QString asksForThisComputer();
     QString neverWaitsForBoxes();
     QString leavesUnseen();
     QString closesCleanly();
@@ -608,7 +701,7 @@ private:
     PageServer m_server;                 ///< Outlives the app: its pages talk to it until they are gone.
     UntrustedServer m_untrusted;
     QList<QUrl> m_launched;              ///< Links the app handed to "the system".
-    QSet<qint64> m_pageProcesses;        ///< Every process that ever served a page.
+    QHash<qint64, quint64> m_pageProcesses; ///< Every process that ever served a page, and when it began.
     QHash<QString, QString> m_signedIn;  ///< What each app had after it signed in last: cookies|localStorage.
     bool m_isToldOfTheFile = false;
 #ifdef Q_OS_LINUX
@@ -685,6 +778,29 @@ QStringList SelfTest::missing(const QString& app, const QString& found, bool isN
     }
     if (found.section(u'|', 1) != before.section(u'|', 1)) { words.append(u"localStorage"_s); }
     return words;
+}
+
+/** The names of the cookies and nothing else, for the log. */
+QString SelfTest::namesIn(const QString& found)
+{
+    QStringList names;
+    for (const QString& cookie : found.section(u'|', 0, 0).split(u"; "_s, Qt::SkipEmptyParts)) { names.append(cookie.section(u'=', 0, 0)); }
+    return u"%1 cookies (%2)"_s.arg(names.size()).arg(names.join(u' '));
+}
+
+/** An app whose page is still the same has its sign-in, or gets it back at once. */
+QString SelfTest::keepsSession(const QString& app)
+{
+    QString found;
+    int asked = 0;
+    const bool hasAll = waitFor([&]()
+    {
+        ++asked;
+        found = ask(app, "session", u"session"_s, StillMs).value_or(QString());
+        return missing(app, found).isEmpty();
+    }, BackMs);
+    if (hasAll && asked > 1) { print(u"      %1 had lost part of its sign-in, and got it back"_s.arg(app)); }
+    return hasAll ? QString() : missing(app, found).join(u" and "_s) + u" missing"_s;
 }
 
 /** New pages of these are on their way. What the old ones said or were to do counts no more. */
@@ -799,7 +915,7 @@ void SelfTest::notePages()
     {
         // Not for long: a page that was refused may have no process. That one is not even there yet.
         if (id == m_held) { continue; }
-        for (const qint64 pid : processesOf(id, AnswerMs)) { m_pageProcesses.insert(pid); }
+        for (const qint64 pid : processesOf(id, AnswerMs)) { m_pageProcesses.insert(pid, startOf(pid)); }
     }
 }
 
@@ -826,8 +942,8 @@ void SelfTest::check(const QString& name, Check step)
     if (!problem.isEmpty()) { ++m_failures; }
     const QString seconds = QString::number(static_cast<double>(m_clock.elapsed() - start) / 1000.0, 'f', 1);
     print(problem.isEmpty() ? u"PASS  %1 (%2 s)"_s.arg(name, seconds) : u"FAIL  %1 (%2 s): %3"_s.arg(name, seconds, problem));
-    if (problem.isEmpty()) { return; }
-    for (const QString& note : std::as_const(s_notes)) { print(u"      "_s + note); }
+    // This one always: it is seldom, and nobody else would ever hear that the program had to help.
+    for (const QString& note : std::as_const(s_notes)) { if (!problem.isEmpty() || note.contains("Edge has dropped"_L1)) { print(u"      "_s + note); } }
 }
 
 // ------------------------------------------------------------------------------------------------------------ checks
@@ -986,7 +1102,9 @@ QString SelfTest::opensPopup()
     const QString location = hear(m_a, u"location"_s).value_or(u"no answer"_s);
     if (location != "error 1"_L1) { return u"asking for the location gave \"%1\" instead of a denial"_s.arg(location); }
     m_server.releasePopup(m_a);
-    return waitFor([&]() { return m_hub->popupCount(m_a) == 0; }) ? QString() : u"window.close() did not close the pop-out"_s;
+    if (!waitFor([&]() { return m_hub->popupCount(m_a) == 0; })) { return u"window.close() did not close the pop-out"_s; }
+    const QString problem = keepsSession(m_a);
+    return problem.isEmpty() ? QString() : u"after the pop-out had closed: "_s + problem;
 }
 
 QString SelfTest::countsNotification()
@@ -1045,6 +1163,50 @@ QString SelfTest::erasesData()
     return ask(m_a, "ping", u"ping"_s) == "pong"_L1 ? QString() : u"the other app stopped answering"_s;
 }
 
+/**
+ * When something is wrong with the start of the engine, for example because this program has closed its memory too early, pages
+ * work as always and only a part of their sandbox is missing. Nobody would ever notice.
+ */
+QString SelfTest::keepsProcessesApart()
+{
+    const QList<qint64> pages = processesOf(m_a);
+    if (pages.isEmpty()) { return u"the page has no process"_s; }
+    for (const qint64 page : pages)
+    {
+        QFile status(u"/proc/%1/status"_s.arg(page));
+        if (!status.open(QIODevice::ReadOnly)) { return u"nothing is known of the page's process"_s; }
+        QHash<QByteArray, QList<QByteArray>> lines;
+        for (const QByteArray& line : status.readAll().split('\n'))
+        {
+            const qsizetype colon = line.indexOf(':');
+            lines.insert(line.left(colon), line.mid(colon + 1).simplified().split(' '));
+        }
+        QStringList lacks;
+        if (lines.value("NSpid").size() < 2) { lacks.append(u"does not have a list of processes of its own"_s); } // Then it has a second number.
+        if (lines.value("Seccomp").value(0) != "2") { lacks.append(u"may call the whole system"_s); }
+        if (lines.value("NoNewPrivs").value(0) != "1") { lacks.append(u"may gain rights"_s); }
+        if (lines.value("CapEff").value(0).toULongLong(nullptr, 16) != 0) { lacks.append(u"has special rights"_s); }
+        QFile limits(u"/proc/%1/limits"_s.arg(page));       // They come from this program: main() sets them before all else.
+        const bool isLimited = limits.open(QIODevice::ReadOnly) && limits.readAll().simplified().contains("Max core file size 0 ");
+        if (!isLimited) { lacks.append(u"leaves a file with its memory when it crashes"_s); }
+        if (!lacks.isEmpty()) { return u"something went wrong at the start: a page "_s + lacks.join(u" and "_s); }
+    }
+    if (isOpenToOthers(QCoreApplication::applicationPid())) { return u"other programs can read the memory of this one"_s; }
+
+    const bool areOpen = std::ranges::any_of(pages, isOpenToOthers);
+#ifdef COMMSHUB_HELPER
+    // In a package, where root owns this file and the user can't read it, the pages have to be closed.
+    const QFileInfo helper(QCoreApplication::applicationDirPath() + u"/" COMMSHUB_HELPER ""_s);
+    if (areOpen && helper.isExecutable() && !helper.isReadable())
+    {
+        return u"other programs can read the memory of the pages, in spite of "_s + helper.filePath();
+    }
+#endif
+    print(areOpen ? u"      other programs of this user can read the memory of the pages, but not that of Comms Hub"_s
+                  : u"      other programs can read neither the memory of the pages nor that of Comms Hub"_s);
+    return {};
+}
+
 QString SelfTest::measuresMemory()
 {
     // Measured only while the panel shows the figures, and a small screen makes a window that starts without it.
@@ -1077,39 +1239,63 @@ QString SelfTest::interceptsLinks()
     if (m_hub->popupCount(m_a) != 0) { return u"a link to another site opened a window of the app"_s; }
     if (!m_launched.isEmpty()) { return u"%1 links were opened without a click"_s.arg(m_launched.size()); }
     // The message about the first offers to open it.
-    const auto buttons = m_hub->mainWindow()->findChildren<QPushButton*>();
-    const auto open = std::ranges::find_if(buttons, [](const QPushButton* button) { return button->isVisible() && button->text() == "Open"_L1; });
-    if (open == buttons.end()) { return u"no message offers to open the refused link"_s; }
-    (*open)->click();
+    if (!pressInMessage(u"Open"_s)) { return u"no message offers to open the refused link"_s; }
     if (m_launched != QList<QUrl> { QUrl(u"mailto:self-test@example.invalid"_s) }) { return u"the refused link did not reach the system"_s; }
     return ask(m_a, "ping", u"ping"_s) ? QString() : u"the page is gone after following a link"_s;
 }
 
-QString SelfTest::savesDownload()
+bool SelfTest::pressInMessage(const QString& label)
+{
+    const auto buttons = m_hub->mainWindow()->findChildren<QPushButton*>();
+    const auto wanted = std::ranges::find_if(buttons, [&](const QPushButton* button) { return button->isVisible() && button->text() == label; });
+    if (wanted == buttons.end()) { return false; }
+    (*wanted)->click();
+    return true;
+}
+
+QStringList SelfTest::savedFiles() const
 {
     // The server proposes "../../self-test.txt". Chromium makes "self-test.txt" of it on Linux and "_.._self-test.txt" on Windows.
-    const QDir folder(m_folder->filePath(u"downloads"_s));
-    const auto found = [&]() { return folder.entryList({ u"*self-test*.txt"_s }, QDir::Files | QDir::Hidden, QDir::Name); };
-    const auto saved = [&](qsizetype count)
+    return QDir(m_folder->filePath(u"downloads"_s)).entryList({ u"*self-test*.txt"_s }, QDir::Files | QDir::Hidden, QDir::Name);
+}
+
+bool SelfTest::hasSaved(qsizetype count)
+{
+    const QStringList names = savedFiles();
+    return names.size() == count && std::ranges::all_of(names, [&](const QString& name)
     {
-        return waitFor([&]()
-        {
-            const QStringList names = found();
-            return names.size() == count && std::ranges::all_of(names, [&](const QString& name)
-            {
-                QFile file(folder.filePath(name));
-                return file.open(QIODevice::ReadOnly) && file.readAll() == DownloadBytes;
-            });
-        });
-    };
+        QFile file(m_folder->filePath(u"downloads/"_s + name));
+        return file.open(QIODevice::ReadOnly) && file.readAll() == DownloadBytes;
+    });
+}
+
+QString SelfTest::savesDownload()
+{
     m_server.tell(m_a, "download");
-    if (!saved(1)) { return u"the file did not arrive. Found: "_s + found().join(u", "_s); }
-    const QString first = found().constFirst();
-    // The second one must not replace the first.
+    if (!waitFor([&]() { return hasSaved(1); })) { return u"the file did not arrive. Found: "_s + savedFiles().join(u", "_s); }
+    const QString first = savedFiles().constFirst();
+    // The second one must not replace the first. Nobody has clicked for it, so on Linux it needs a yes. Edge knows that it is the app's own.
     m_server.tell(m_a, "download");
-    if (!saved(2)) { return u"a second download did not get a name of its own. Found: "_s + found().join(u", "_s); }
-    if (!found().contains(QString(first).replace(u".txt"_s, u" (1).txt"_s))) { return u"the second download has an odd name: "_s + found().join(u", "_s); }
+    if (!OnWindows && !waitFor([&]() { return pressInMessage(u"Save"_s); })) { return u"no message offers to save the second file"_s; }
+    if (!waitFor([&]() { return hasSaved(2); })) { return u"a second download did not get a name of its own. Found: "_s + savedFiles().join(u", "_s); }
+    if (!savedFiles().contains(QString(first).replace(u".txt"_s, u" (1).txt"_s))) { return u"the second download has an odd name: "_s + savedFiles().join(u", "_s); }
     return QFile::exists(m_folder->filePath(u"self-test.txt"_s)) ? u"the file name escaped from the folder"_s : QString();
+}
+
+QString SelfTest::holdsStrangersFiles()
+{
+    // A fresh page: a yes from before was for the last one.
+    m_hub->selectService(m_a);
+    m_server.take(m_a, u"loaded"_s);
+    m_hub->reload(true);
+    if (!hear(m_a, u"loaded"_s)) { return u"the page did not reload"_s; }
+    const qsizetype before = savedFiles().size();
+    m_server.tell(m_a, "drop");
+    if (!waitFor([&]() { return hasSaved(before + 1); })) { return u"the first file did not arrive. Found: "_s + savedFiles().join(u", "_s); }
+    waitFor([]() { return false; }, 1500);                  // For the other two.
+    if (savedFiles().size() != before + 1) { return u"a frame of another site saved %1 files without a click"_s.arg(savedFiles().size() - before); }
+    if (!waitFor([&]() { return pressInMessage(u"Save"_s); })) { return u"no message offers to save the others"_s; }
+    return waitFor([&]() { return hasSaved(before + 3); }) ? QString() : u"the others did not arrive after a yes. Found: "_s + savedFiles().join(u", "_s);
 }
 
 QString SelfTest::sleepsAndWakes()
@@ -1309,9 +1495,11 @@ QString SelfTest::rebuildsPage()
 {
     // A page that hangs gets no further by loading again, so "Reload" closes it and opens another in the same breath.
     m_hub->selectService(m_a);
-    for (const bool hasPopup : { false, true })
+    for (int round = 0; round <= Rebuildings; ++round)
     {
+        const bool hasPopup = round > 0;
         if (const QString problem = signIn(m_a); !problem.isEmpty()) { return problem; }
+        m_server.take(m_a, u"popupHad"_s);
         if (hasPopup && ask(m_a, "popup", u"popup"_s) != "opened"_L1) { return u"the pop-out did not open"_s; }
         const QPointer<WebView> old = m_hub->services().view(m_a);
         if (!ask(m_a, "hang", u"hang"_s)) { return u"the page stopped answering"_s; }
@@ -1319,7 +1507,15 @@ QString SelfTest::rebuildsPage()
         m_hub->reload(false);
         const QString problem = comesBack(m_a);
         notePages();
-        if (!problem.isEmpty()) { return problem + (hasPopup ? u", with a pop-out"_s : QString()); }
+        if (!problem.isEmpty())
+        {
+            const std::optional<QString> popup = m_server.take(m_a, u"popupHad"_s);
+            const QString later = keepsSession(m_a);
+            print(u"      the old page had %1, its pop-out %2. The new page has them %3."_s
+                      .arg(namesIn(m_signedIn.value(m_a)), popup ? namesIn(*popup) : hasPopup ? u"did not load"_s : u"was not open"_s,
+                           later.isEmpty() ? u"by now"_s : u"not even after %1 s: "_s.arg(BackMs / 1000) + later));
+            return problem + (hasPopup ? u", in round %1 with a pop-out"_s.arg(round) : QString());
+        }
         if (old) { return u"the page that hangs is still there"_s; }
         if (m_hub->popupCount(m_a) != 0) { return u"the pop-out of the page that hangs is still there"_s; }
     }
@@ -1578,6 +1774,36 @@ QString SelfTest::asksOnScreen()
     return foreign == "null"_L1 ? QString() : u"the frame of another site got \"%1\""_s.arg(*foreign);
 }
 
+QString SelfTest::asksForThisComputer()
+{
+    QStringList boxes;
+    QTimer person;
+    QObject::connect(&person, &QTimer::timeout, &person, [&boxes]()
+    {
+        for (QWidget* const window : QApplication::topLevelWidgets())
+        {
+            Box* const box = qobject_cast<Box*>(window);
+            if (!box || !box->isVisible()) { continue; }
+            boxes.append(box->text());
+            box->buttons().constLast()->click();
+            return;
+        }
+    });
+    person.start(50);
+    m_hub->selectService(m_a);
+    m_server.take(m_a, u"message"_s);
+    const std::optional<QString> result = ask(m_a, "nearby", u"message"_s);
+    if (!result) { return u"nobody knows what came of it"_s; }
+    if (result == "reached"_L1)
+    {
+        // An older engine has no such check.
+        if (boxes.isEmpty()) { print(u"      this engine lets every page reach servers on this PC"_s); }
+        return {};
+    }
+    if (!boxes.isEmpty()) { return u"refused after a yes to: "_s + boxes.join(u", "_s); }
+    return OnWindows ? u"refused without a question"_s : QString();
+}
+
 QString SelfTest::neverWaitsForBoxes()
 {
     m_hub->selectService(m_b);
@@ -1639,7 +1865,17 @@ QString SelfTest::closesCleanly()
     if (ask(m_a, "popup", u"popup"_s) != "opened"_L1 || !waitFor([&]() { return m_hub->popupCount(m_a) == 1; })) { return u"the pop-out did not open"_s; }
     notePages();
     m_hub.reset();
-    if (!processesGone(m_pageProcesses)) { return u"page processes are still running after the app closed"_s; }
+    QStringList left;
+    const auto areGone = [&]()
+    {
+        left.clear();
+        for (const auto [pid, start] : m_pageProcesses.asKeyValueRange())
+        {
+            if (isRunning(pid) && (start == 0 || startOf(pid) == start)) { left.append(u"%1 %2"_s.arg(pid).arg(programOf(pid))); }
+        }
+        return left.isEmpty();
+    };
+    if (!waitFor(areGone)) { return u"page processes are still running after the app closed: "_s + left.join(u", "_s); }
 #ifdef Q_OS_LINUX
     const QString shown = m_mount.path();
     m_mount.end();
@@ -1661,7 +1897,7 @@ int SelfTest::run()
     }
     m_log.setFileName(m_folder->path() + u".log"_s);
     if (!m_log.open(QIODevice::WriteOnly | QIODevice::Truncate)) { print(u"      the log file could not be created"_s); }
-    print(u"Comms Hub "_s + QStringLiteral(COMMSHUB_VERSION) + u" self-test, log: "_s + QDir::toNativeSeparators(m_log.fileName()));
+    print(u"Comms Hub "_s + QString::fromLatin1(version()) + u" self-test, log: "_s + QDir::toNativeSeparators(m_log.fileName()));
 
     QLoggingCategory::setFilterRules(u"hub.signins.debug=true"_s);
     s_handler = qInstallMessageHandler(&SelfTest::keepNote);
@@ -1672,6 +1908,7 @@ int SelfTest::run()
     check(u"a page loads"_s, &SelfTest::startApp);
     if (m_failures == failuresBefore)
     {
+        if constexpr (!OnWindows) { check(u"pages are in their whole sandbox, and other programs are kept out"_s, &SelfTest::keepsProcessesApart); }
         check(u"two apps at one address have separate sessions"_s, &SelfTest::isolatesSessions);
         check(u"drafts and unsaved changes are noticed"_s, &SelfTest::asksThePage);
         check(u"frames come and go with their pages"_s, &SelfTest::survivesFrames);
@@ -1680,6 +1917,7 @@ int SelfTest::run()
         check(u"the memory of each app is measured"_s, &SelfTest::measuresMemory);
         check(u"links leave the app, and only when somebody wants them to"_s, &SelfTest::interceptsLinks);
         check(u"downloads are saved under safe, unused names"_s, &SelfTest::savesDownload);
+        check(u"a frame of another site saves one file, and the others wait for a yes"_s, &SelfTest::holdsStrangersFiles);
         check(u"an app sleeps, frees its process and wakes signed in"_s, &SelfTest::sleepsAndWakes);
         if constexpr (OnWindows) { check(u"another program takes the file of an app's sign-in"_s, &SelfTest::takesTheFile); }
         check(u"an app that wakes at once is signed in, ten times over"_s, &SelfTest::wakesAtOnce);
@@ -1689,6 +1927,7 @@ int SelfTest::run()
         check(u"no form is sent again without a yes"_s, &SelfTest::asksBeforeAForm);
         check(u"what the program asks a page never counts as a click"_s, &SelfTest::countsNoClick);
         check(u"a page on screen can ask, and another site's frame in it cannot ask for a password"_s, &SelfTest::asksOnScreen);
+        check(u"a page from the internet needs a yes to reach this PC, if the engine has that check"_s, &SelfTest::asksForThisComputer);
         check(u"a page that nobody sees never waits for a box"_s, &SelfTest::neverWaitsForBoxes);
         check(u"a page that nobody sees goes on, though it objects to being left"_s, &SelfTest::leavesUnseen);
         check(u"what an app has stored is deleted, for one that stays and for one that goes"_s, &SelfTest::erasesData);

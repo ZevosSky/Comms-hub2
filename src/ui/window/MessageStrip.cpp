@@ -37,6 +37,7 @@ void MessageStrip::setMessage(const std::optional<Message>& message)
     const Motion& motion = theme::current().motion();
     if (!message && isVisible()) { m_last = grab(); }
     m_message = message;
+    setAccessibleName(message ? message->text : QString()); // It is painted, and this is all that a screen reader can find of it.
     const bool offers = message && !message->action.isEmpty();
     if (offers) { m_action->setWord(message->action); }
     m_action->setVisible(offers);

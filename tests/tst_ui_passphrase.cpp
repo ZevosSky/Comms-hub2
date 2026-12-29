@@ -355,6 +355,7 @@ private slots:
             { u"no-package", { .state = State::NoMount, .obstacle = Obstacle::NoPackage } },
             { u"refused", { .state = State::NoMount, .obstacle = Obstacle::Refused, .detail = u"fusermount3: mount failed: Operation not permitted"_s } },
             { u"no-key-place", { .state = State::NoKeyPlace } },
+            { u"next-time", { .state = State::NextTime } },
         };
         // Beside the page, and over it in a small window.
         for (const bool isSmall : { false, true })

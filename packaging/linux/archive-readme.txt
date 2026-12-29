@@ -11,8 +11,10 @@ To keep your sign-ins encrypted on the disk it needs fusermount3 (in nearly ever
 lie there as they are, for your own user only.
 For printing on paper it needs CUPS (Debian, Ubuntu: libcups2). Without it there is still "Print to file (PDF)".
 
-The engine in this version plays no H.264 video and no AAC sound, checks no spelling, cannot share a screen on Wayland and
-has no fcitx input (with fcitx, try QT_IM_MODULE=ibus). A package built for your distribution's own Qt usually does better.
+The engine in this version plays no H.264 video and no AAC sound, checks no spelling and cannot share a screen on Wayland. It
+gets security fixes only with a new version of Comms Hub. Those come by themselves as long as this folder and the one above
+belong to you alone; the settings can turn it off. An update replaces this folder, so keep nothing of your own in it. Until the
+new version has run for a while, the old one lies beside it in .comms-hub-native.update.
 
 To remove it, delete this folder and the menu entry below ~/.local/share. Your settings and sign-ins are in
 ~/.config/Comms Hub Native. The key of the sign-ins is in your keyring, as "Comms Hub: key of your apps' data", or in a file in

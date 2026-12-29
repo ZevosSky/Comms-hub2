@@ -86,9 +86,10 @@ public:
         vault = std::make_unique<ProfileVault>(plain(), places, canMount ? &m_mount : nullptr);
         return *vault;
     }
-    ProfileVault& start(bool canMount = true)
+    ProfileVault& start(bool canMount = true, bool isOnTrial = false)
     {
         prepare(canMount);
+        if (isOnTrial) { vault->leaveForNextTime(); }
         QEventLoop loop;
         QObject::connect(vault.get(), &ProfileVault::opened, &loop, &QEventLoop::quit);
         vault->open();
@@ -286,6 +287,29 @@ private slots:
         QCOMPARE(vault.state().inClear, InClear::NoKeyPlace);
         QCOMPARE(vault.rootOf(u"mail"_s), vault.root());
         QCOMPARE(QDir(vault.root()), QDir(computer.plain()));
+    }
+
+    void aVersionThatMayGiveWayBeginsNothing()
+    {
+        if (!canMount()) { QSKIP("This system has no fuse3."); }
+        Computer computer;
+        computer.signIn(u"mail"_s);
+        ProfileVault& first = computer.start(true, true);
+        QCOMPARE(first.state().stage, Stage::Ready);
+        QCOMPARE(first.state().inClear, InClear::NextTime);
+        QCOMPARE(QDir(first.rootOf(u"mail"_s)), QDir(computer.plain()));
+        first.takeOver({ u"mail"_s });
+        QCOMPARE(contentOf(computer.plain(u"mail/data/Cookies"_s)), "signed in to mail");
+        QVERIFY(!QFile::exists(computer.data() + u"/vault"_s));
+
+        ProfileVault& next = computer.start();
+        QSignalSpy ready(&next, &ProfileVault::ready);
+        next.takeOver({});
+        QTRY_COMPARE(ready.size(), 1);
+        // What is encrypted stays that way, whichever version comes.
+        ProfileVault& another = computer.start(true, true);
+        QCOMPARE(another.state().inClear, InClear::No);
+        QCOMPARE(contentOf(another.rootOf(u"mail"_s) + u"/mail/data/Cookies"_s), "signed in to mail");
     }
 
     void takesOverTheOneOnScreenFirst()

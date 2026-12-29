@@ -36,8 +36,16 @@ QString describe(const ServiceRow& row);                  ///< Tooltip and acces
 QString silent(const Service& service, bool signedOut);   ///< "Teams is signed out. Messages do not arrive."
 
 QString downloadProblem(DownloadProblem problem);         ///< One sentence, or empty when nobody knows.
+QString moreFiles(const QString& name, const QString& site); ///< Nobody clicked for them. `site` sends them and may be empty.
+QString downloaded(const QString& file, const QString& site);
+QString savedFile(const QString& file, const QString& site); ///< The same for a notification, below "Download complete".
 QString closing(const Settings& settings);                ///< What the X does, with the switches as they stand.
 QString update(const UpdateInfo& info);                   ///< "up to date", "1.4.0 is available"...
+QString updateNews(const UpdateInfo& info);               ///< The same as a sentence.
+QString restartLabel(const UpdateInfo& info);             ///< For the button once it is ready.
+QString wentBack(const QString& failed, const QString& current);
+QString engineLacksFixes();                               ///< "misses security fixes"
+QString engineAdvice();                                   ///< What to do about it.
 
 // What becomes of the sign-ins on the disk.
 QString protection(const DiskProtection& now);            ///< Below its heading in the settings. Empty while nobody has looked.

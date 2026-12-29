@@ -26,7 +26,7 @@
 namespace hub::webview2
 {
 
-/** Entry points of WebView2Loader.dll, taken from the copy beside our executable and from nowhere else. */
+/** Entry points of WebView2Loader.dll, taken from the copy beside this code and from nowhere else. */
 struct LoaderApi
 {
     decltype(&CreateCoreWebView2EnvironmentWithOptions) createEnvironment = nullptr;

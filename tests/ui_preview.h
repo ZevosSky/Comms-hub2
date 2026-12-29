@@ -208,6 +208,8 @@ public:
     void enterFullMode() override { note(QStringLiteral("full")); }
     void checkForUpdates() override { note(QStringLiteral("checkUpdates")); }
     void openUpdatePage() override { note(QStringLiteral("openUpdate")); }
+    void installUpdate() override { note(QStringLiteral("installUpdate")); }
+    void restartForUpdate() override { note(QStringLiteral("restartForUpdate")); }
     void quit() override { note(QStringLiteral("quit")); }
 
 private:

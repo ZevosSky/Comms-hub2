@@ -6,6 +6,7 @@
 
 #include <QLocale>
 #include <QTextBoundaryFinder>
+#include <QTextDocument>
 
 #include <algorithm>
 #include <cmath>
@@ -101,9 +102,9 @@ QString menuText(const QString& text)
 QString toolTip(const QString& text)
 {
     // Escaping alone would show "&amp;" literally whenever Qt decides the text is plain, so the kind is forced
-    // for the only texts that could be taken for markup.
+    // for the only texts that could be taken for markup. "&lt;" is enough for Qt, and then it reads "&#8238;" as well.
     const QString line = breakable(singleLine(text));
-    return line.contains(u'<') ? QStringLiteral("<span>") + line.toHtmlEscaped() + QStringLiteral("</span>") : line;
+    return line.contains(u'<') || Qt::mightBeRichText(line) ? QStringLiteral("<span>") + line.toHtmlEscaped() + QStringLiteral("</span>") : line;
 }
 
 QString shortHost(const QUrl& url, int limit)

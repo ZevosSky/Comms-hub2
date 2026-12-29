@@ -170,6 +170,7 @@ void ProfileVault::finish(VaultState::Stage stage, VaultState::InClear inClear)
     else if (inClear == InClear::No) { qCInfo(lcVault).noquote() << "The profiles are encrypted. The key is in" << nameOf(m_state.key.place) + u'.'; }
     else if (inClear == InClear::NoMount) { qCInfo(lcVault).noquote() << "The profiles are not encrypted:" << reason(m_state.mountProblem, m_state.mountDetail) + u'.'; }
     else if (inClear == InClear::NoKeyPlace) { qCInfo(lcVault) << "The profiles are not encrypted: there is no place for a key."; }
+    else if (inClear == InClear::NextTime) { qCInfo(lcVault) << "The profiles are not encrypted yet: this version first has to show that it runs."; }
     // Never from inside open(): the caller may not wait for it yet.
     QMetaObject::invokeMethod(this, &ProfileVault::opened, Qt::QueuedConnection);
 }
@@ -223,6 +224,7 @@ void ProfileVault::open(const SecretText& passphrase)
 {
     m_state = {};
     if (!m_mount) { finish(VaultState::Stage::Ready, VaultState::InClear::NotHere); return; }
+    if (!m_mayBegin && !VaultFiles(m_places.folder).hasData()) { finish(VaultState::Stage::Ready, VaultState::InClear::NextTime); return; }
     // Nobody is asked for a key that would be of no use.
     if (const VaultMount::Result result = VaultMount::foreseen(); result.problem != VaultMount::Problem::None) { withoutMount(result); return; }
     m_vault.open(passphrase);

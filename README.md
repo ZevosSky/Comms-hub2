@@ -304,10 +304,11 @@ Its limits:
   hides: closing the window quits, and a hidden start shows up minimised. A tray that appears later is used from then on.
   If the tray goes away while the window is hidden, as on GNOME when the screen is locked, the window waits in the taskbar
   and is hidden again when the tray returns.
-- **Passphrase.** Your sign-ins lie encrypted on the disk, and your system keeps the key. Under "Sign-ins on this disk" in the
-  settings you can have them opened with a passphrase instead. Comms Hub then asks for it at every start, also when it starts itself
-  again, and at no other time. Until you have typed it no app loads and no alert arrives; a hidden start waits in the tray. Nobody can
-  recover it: "Forgotten?" lets you start afresh and sign in again.
+- **Encrypting your sign-ins.** "Encrypt sign-ins" in the settings is off until you turn it on. See "What the encryption does, and what it
+  does not". You can turn it off again, and stay signed in both times.
+- **Passphrase.** Your system keeps the key of encrypted sign-ins. You can have them opened with a passphrase instead: Comms Hub then asks
+  for it at every start, also when it starts itself again, and at no other time. Until you have typed it no app loads and no alert
+  arrives; a hidden start waits in the tray. Nobody can recover it: "Forgotten?" lets you start afresh and sign in again.
 - **Questions on Wayland.** When a page asks something while you work in another program, the question comes when you turn to
   Comms Hub again. A window that came up by itself would take what you are typing.
 - **Alerts on Windows.** Windows does not say which tray message was clicked. If two apps had one within ten seconds, a click
@@ -316,13 +317,13 @@ Its limits:
 ## Options
 
 ```
-comms-hub [--hidden] [--profile-dir <path>] [--self-test] [--version] [--help]
+comms-hub [--hidden] [--profile-dir <path>] [--self-test [--encrypt]] [--version] [--help]
 ```
 
 - `--hidden` starts in the tray. "Start at login" uses it.
 - `--profile-dir <path>` keeps settings and sign-ins in another folder. Each folder can have one running copy. It has to be
-  on a disk of this PC and must not be kept the same on two PCs, because one would write over the sign-ins of the other. They
-  open only together with their key: on the same PC and for the same user, or with your passphrase. On Windows Edge ties the
+  on a disk of this PC and must not be kept the same on two PCs, because one would write over the sign-ins of the other. Encrypted
+  ones open only together with their key: on the same PC and for the same user, or with your passphrase. On Windows Edge ties the
   cookies to the PC in any case. Choose a folder where only you can write. On Linux Comms Hub does not start when other
   users could put a folder of theirs in its place, and it says so once when the disk or a group may let others in. On Windows a
   folder that it makes outside of your user folder can be opened by you and by administrators only; if you made it yourself and
@@ -334,6 +335,7 @@ comms-hub [--hidden] [--profile-dir <path>] [--self-test] [--version] [--help]
   same lines to a log file whose path is on the first line, and exits with 0 only when everything passed. A log without a
   last line means that the test hung and was ended. If it ends after "next: an https page", a part of the NSS library is
   missing.
+- `--self-test --encrypt` does the same with encrypted sign-ins, and fails where this PC can't encrypt them. Your keyring is not asked.
 
   A Windows program with windows has no console of its own. The results appear when the output goes to a pipe or a file
   (`comms-hub.exe --self-test | more`), and always in the log, which is in `%TEMP%`.
@@ -350,28 +352,27 @@ comms-hub [--hidden] [--profile-dir <path>] [--self-test] [--version] [--help]
   have removed since stay removed, what you blocked stays blocked, and what you had allowed is asked again.
   `hub-config.v2.json` (or a higher number) is what a newer Comms Hub had written before an older one wrote over it.
 - `icons`: pictures you chose for apps.
-- `vault`: one browser profile per app, with its sign-ins, its storage and its cache, encrypted. `vault.json` in it holds the key, which
-  is itself encrypted. The settings say what opens it. When that is not to be had, Comms Hub says so, and you can start afresh.
+- `profiles`: one browser profile per app, with its sign-ins, its storage and its cache. **Whoever can read this folder can use your
+  accounts.** On Windows Edge encrypts the cookies in it, but not what pages store, and opens it for no other program that uses Edge while
+  Comms Hub runs. On Linux only your user can open it, unless you keep it on a disk without access rights, such as many USB sticks.
+- `vault`: the same encrypted. It is there only while "Encrypt sign-ins" is on, and whenever it is there Comms Hub uses it, whatever
+  `hub-config.json` says. `vault.json` in it holds the key, which is itself encrypted. The settings say what opens it. When that is not to
+  be had, Comms Hub says so, and you can start afresh.
   - Linux: while Comms Hub runs, its helper `comms-hub-vault` shows the profiles as a folder below `$XDG_RUNTIME_DIR` to Comms Hub alone.
+    `profiles` is empty but for those that are still waiting to be encrypted.
     What opens `vault.json` is in the keyring of your desktop or, where none keeps it, in a file in `~/.local/state/comms-hub-native` (or
     under `$XDG_STATE_HOME`). For a backup you need both, or a passphrase and this folder alone. A backup from before you set a passphrase
     no longer opens: the key of that time is deleted.
-  - Windows: a profile is here while its app sleeps, as one file. Without a passphrase Windows opens `vault.json` only for your user on
-    this PC. So a copy opens nowhere else, and neither does the folder itself once Windows has lost what it encrypts with, as can happen
-    when an administrator gives you a new password.
+  - Windows: a profile is here while its app sleeps, as one file, and in `profiles` while the app is awake. Without a passphrase Windows
+    opens `vault.json` only for your user on this PC. So a copy opens nowhere else, and neither does the folder itself once Windows has lost
+    what it encrypts with, as can happen when an administrator gives you a new password.
 - `vault-aside-<date>`: what `vault` was before you started afresh. Nothing uses it. If the key or the passphrase turns up again, give it
   its old name back; otherwise delete it.
-- `profiles`: the same in the clear. **Whoever can read this folder can use your accounts.**
-  - Windows: it has the profiles of the apps that are awake. Edge encrypts the cookies in them, but not what pages store. While Comms Hub
-    runs, Edge opens the folder for no other program that uses Edge.
-  - Linux: it is used only where there is no `fuse3` or a program may not mount a folder, as in most containers. Only your user can open
-    it, unless you keep it on a disk without access rights, such as many USB sticks. As soon as the system can do it, the next start
-    encrypts what lies here, one app after the other, and each app waits for that.
 
-A version that has just installed itself encrypts nothing at first, because it may have to give way to the one before. An older
-Comms Hub that does not know `vault` asks you to sign in again. On Windows what it stores then counts from there on. On Linux it counts
-only if you use it for more than a week; otherwise you find the sign-ins from before again. The other one stays for 30 days, as
-`vault/profiles/<app>.aside-…`.
+A version that has just installed itself changes nothing about this in its first half minute, because it may have to give way to the one
+before. An older Comms Hub that does not know `vault` asks you to sign in again. On Windows what it stores then counts from there on. On Linux it counts
+only if you use it for more than a week; otherwise you find the sign-ins from before again. The other one stays for 30 days, or until you
+turn the encryption off, as `vault/profiles/<app>.aside-…`.
 
 "Remove app" can delete that app's profile as well. The built-in apps have "Sign out and clear data" instead: they stay,
 but their data goes. Gmail, Calendar and Tasks share one sign-in and are signed out together. If Comms Hub ends before the
@@ -386,7 +387,8 @@ The pages are treated as untrusted, even the ones you signed in to.
 
 - **Separate profiles.** Each app has its own cookies, storage and cache, also when two apps use the same site. The one
   exception is Google: the built-in Gmail, Calendar and Tasks share one, so that you sign in once.
-- **Encrypted on the disk,** on Windows only while an app sleeps. The next section says what that does and what it does not.
+- **Encrypted on the disk,** if you turn it on, and on Windows only while an app sleeps. The next section says what that does and what it
+  does not.
 - **No way into the app.** Pages get no bridge to the program. One small script (`resources/guest.js`) watches for
   unsent text, running calls and streams you watch. The program asks it and treats the answer as a hint that can keep
   the app from sleeping, or bring up a question before you close it, nothing more: no page can keep itself open. It also
@@ -491,9 +493,14 @@ its own loaded into any program with a window.
 
 ## What the encryption does, and what it does not
 
-The profiles are encrypted with a key that your system keeps for you: Windows for your user account, on Linux the keyring of your desktop.
-Without a keyring the key is in a file in your home folder. With a passphrase (Settings, "Sign-ins on this disk") only the passphrase opens
-them.
+It is off until you turn it on: Settings, "Sign-ins on this disk", "Encrypt sign-ins". While it is off, no part of it runs, your keyring is
+not asked and no file is made for it.
+
+Turned on, the profiles are encrypted with a key that your system keeps for you: Windows for your user account, on Linux the keyring of your
+desktop. Without a keyring the key is in a file in your home folder. With a passphrase only the passphrase opens them. On Linux Comms Hub
+starts itself again for this and then encrypts one app after the other, and each app waits for that. On Windows an app is encrypted when it
+falls asleep.
+
 If the key is gone, because the keyring was reset, an administrator has given you a new Windows password or the passphrase is forgotten,
 nobody can open the profiles any more. Comms Hub then says so and offers to start afresh, and you sign in again everywhere.
 
@@ -523,8 +530,14 @@ some of the names contain addresses of sites; on Windows the cache of compiled s
 the clear before is deleted, but can still be found in free parts of the disk. It is of no use once you have signed out of your apps and in
 again.
 
-A Linux without `fuse3`, or one that does not let a program mount a folder, cannot encrypt the profiles, and the settings say so. If they were
-encrypted before, Comms Hub says what is missing and offers to start afresh, without them.
+A Linux without `fuse3`, or one that does not let a program mount a folder, as in most containers, cannot encrypt the profiles, and the
+settings say so when you try. If they were encrypted before, Comms Hub says what is missing and offers to start afresh, without them.
+
+Turned off again, Comms Hub first looks whether there is room on the disk. Then it starts itself again and decrypts every profile before an
+app opens, with your passphrase if you have set one. Each one is compared with the encrypted one, and only when all of them are there, the
+encrypted ones and the key are deleted. If one of them can't be decrypted, Comms Hub says which, all of them stay encrypted, and your apps
+go on. Wherever this is interrupted, the next start goes on with it. The key is also deleted from your keyring; one that does not answer is
+asked again at the next starts, for 30 days.
 
 ## Memory
 
@@ -561,7 +574,7 @@ that nobody sees draw nothing (see Pace); and where there is no graphics card, n
   to restart it.
 - Without a graphics card (Linux), pages and windows are drawn without OpenGL, which would only be simulated and needs more
   than 100 MB for that. `--self-test` prints which way it is. Setting `QT_QUICK_BACKEND=rhi` brings OpenGL back.
-- On Linux the encryption is a small program of its own, `comms-hub-vault`. It takes about 4 MB.
+- On Linux the encryption, while it is on, is a small program of its own, `comms-hub-vault`. It takes about 4 MB.
 - The dock and the full window never exist at the same time, and only the theme in use is in memory. Dialogs, the find bar
   and the update check exist while they are in use.
 - Lists that a page could fill (notifications, questions, pop-outs, waiting messages) all have a limit.

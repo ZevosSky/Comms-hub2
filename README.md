@@ -13,13 +13,15 @@ opened the public sign-in pages of some services. Nobody has signed in to a real
   print the number that `SHA256SUMS` there has for it, in capitals. Only then choose "More info" and "Run anyway". Where Smart App Control is on,
   Windows 11 blocks the file. Leave it on, and use the apps in your browser. (So Microsoft describes it; not tried.) Windows on ARM: not tried.
 - **Debian and Ubuntu:** `sudo apt install ~/Downloads/comms-hub-native_<version>_amd64.deb`, tried on Ubuntu 24.04.
-- **Fedora,** not tried: `sudo dnf install ~/Downloads/comms-hub-native-<version>-1.x86_64.rpm`. **openSUSE,** not tried:
+- **Fedora:** `sudo dnf install ~/Downloads/comms-hub-native-<version>-1.x86_64.rpm`. **openSUSE:**
   `sudo zypper install --allow-unsigned-rpm ~/Downloads/comms-hub-native-<version>-1.x86_64.rpm`. The package is not signed, and without that option
-  zypper stops. So compare the file first: "Packages" says how. **Other Linux:** the `.tar.gz`, with a `README.txt`.
+  zypper stops. So compare the file first: "Packages" says how. On both it has been installed, started once without a window and removed (Fedora 45,
+  openSUSE Tumbleweed), but nobody has used it there. **Other Linux:** the `.tar.gz`, with a `README.txt`.
 - **Linux is a preview.** No H.264 video and no AAC sound, so some clips do not play and Teams may show no camera. No spell checking, no sharing of the
   screen on Wayland. Only a new release renews the web engine. It calls itself Chrome 140, which Slack refuses as too old. So the built-in
   Slack alone is told the version of the engine's security fixes. Then its sign-in page comes (tried without an account), but Slack can refuse it any
-  day.
+  day. Discord has refused the engine under either name with "Temporary Network Error", where Chrome and Firefox got its sign-in page. That was on
+  GitHub's machines; nobody has tried it at home yet. If it happens to you, use Discord in your browser or its own program.
 - **Sign in once to each app,** and keep the program you use now until that has worked. Have your second factors and Messenger's PIN at hand, and expect
   mails about a new device.
 - **An app that sleeps sends no alerts.** It falls asleep ten minutes after you have gone to another app, and after a start of Comms Hub it sends none

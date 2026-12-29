@@ -101,9 +101,18 @@ enum class Permission { Camera, Microphone, CameraAndMicrophone, ScreenCapture, 
 /** Remembered answers: service id -> origin -> permission name, see permissionKeys() -> allowed. */
 using PermissionMemory = QHash<QString, QHash<QString, QHash<QString, bool>>>;
 
+/** A program of its own that has a button in the rail, see core/Programs.h. */
+struct ProgramEntry
+{
+    QString key;
+    int place = 0;                      ///< How many of the apps come before it, hidden ones too.
+    bool operator==(const ProgramEntry&) const = default;
+};
+
 struct HubConfig
 {
     QList<Service> services;
+    QList<ProgramEntry> programs;       ///< By place. Two with the same one are next to each other, in this order.
     Settings settings;
     std::optional<WindowPlacement> mainWindow;
     PermissionMemory permissions;

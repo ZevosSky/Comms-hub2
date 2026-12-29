@@ -8,6 +8,7 @@
 #include "core/ConfigStore.h"
 
 #include "core/Geometry.h"
+#include "core/Programs.h"
 #include "core/UrlPolicy.h"
 
 #include <QBuffer>
@@ -354,6 +355,7 @@ HubConfig normalized(const HubConfig& raw, const HubConfig* previous, QHash<QStr
         config.services.append(kept ? *kept : builtIn);
     }
 
+    config.programs = programs::normalized(raw.programs, config.services.size());
     config.settings = raw.settings;
     Settings& settings = config.settings;
     const QString wanted = newIds.value(settings.activeServiceId, settings.activeServiceId);
@@ -610,10 +612,15 @@ void removeInterruptedWrites(QDir folder)
 /** The user took something back, and the good copy must not know it any longer. */
 bool takesBack(const HubConfig& before, const HubConfig& after)
 {
-    return before.permissions != after.permissions || std::ranges::any_of(before.services, [&](const Service& one)
+    const bool lostApp = std::ranges::any_of(before.services, [&](const Service& one)
     {
         return std::ranges::none_of(after.services, [&](const Service& other) { return other.id == one.id; });
     });
+    const bool lostProgram = std::ranges::any_of(before.programs, [&](const ProgramEntry& one)
+    {
+        return std::ranges::none_of(after.programs, [&](const ProgramEntry& other) { return other.key == one.key; });
+    });
+    return before.permissions != after.permissions || lostApp || lostProgram;
 }
 
 /** Every site has to ask again. What the user has blocked stays blocked. */
@@ -1216,6 +1223,12 @@ HubConfig configFromJson(const QJsonObject& json)
         service.toldOfSleep = stored["toldOfSleep"_L1].toBool(service.toldOfSleep);
         raw.services.append(service);
     }
+    const QJsonArray programs = json["programs"_L1].toArray();
+    for (const QJsonValue& entry : programs)
+    {
+        const QJsonObject stored = entry.toObject();
+        raw.programs.append({ stored["key"_L1].toString(), stored["place"_L1].toInt(int(services.size())) });
+    }
     raw.settings = settingsFromJson(json["settings"_L1].toObject());
     raw.mainWindow = placementFromJson(json["mainWindow"_L1].toObject(), "maximized"_L1);
     raw.permissions = permissionsFromJson(json["permissions"_L1].toObject());
@@ -1226,12 +1239,15 @@ QJsonObject configToJson(const HubConfig& config)
 {
     QJsonArray services;
     for (const Service& service : config.services) { services.append(serviceToJson(service)); }
+    QJsonArray programs;
+    for (const ProgramEntry& program : config.programs) { programs.append(QJsonObject { { "key"_L1, program.key }, { "place"_L1, program.place } }); }
 
     const Settings& settings = config.settings;
     const auto corner = std::ranges::find(CornerNames, settings.dockCorner, &CornerName::corner);
     QJsonObject json {
         { FormatVersion, OurFormat },
         { "services"_L1, services },
+        { "programs"_L1, programs },
         { "settings"_L1, QJsonObject {
             { "activeServiceId"_L1, settings.activeServiceId },
             { "notificationsEnabled"_L1, settings.notificationsEnabled },

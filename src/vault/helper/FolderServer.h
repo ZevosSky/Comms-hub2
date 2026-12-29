@@ -14,6 +14,9 @@
  * would write a later part before an earlier one, and if we were killed just then, there would be a hole in the file. Only a sync
  * waits for the disk, so those have threads of their own. By then everything it is about has been written.
  *
+ * Nor may the kernel hand in later what was written before something is renamed or deleted, see HandOver.h. Meanwhile we go on answering,
+ * for what it hands in comes to us.
+ *
  * Nobody else writes in the folder as long as we serve it, so the kernel may remember all that it has been told.
  */
 #pragma once
@@ -23,6 +26,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
+#include <deque>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -65,6 +69,7 @@ private:
     struct Request;
     struct Answer;
     struct Sync;
+    struct Waiting;
     struct Listed
     {
         std::string name;
@@ -75,6 +80,10 @@ private:
 
     bool mayAsk(const Request& request) const;
     void handle(const Request& request, Answer& answer);
+    static bool readHead(const std::vector<std::uint8_t>& message, std::size_t bytes, Request& request);
+    bool hasToWait(const Request& request);
+    /** Until there is one to read. Meanwhile it goes on with those that had to wait. */
+    void waitForMessage(Answer& answer);
     void send(std::uint64_t request, int error, const void* body, std::size_t bytes) const;
     void waitForDisk();
 
@@ -116,6 +125,8 @@ private:
     std::map<std::uint64_t, std::vector<Listed>> m_listings;
     std::uint64_t m_lastNumber;
     std::set<std::uint64_t> m_writtenIn;                    ///< Folders that m_handOver knows of.
+    std::deque<Waiting> m_waiting;                          ///< Messages for which m_handOver has been asked.
+    int m_late = 0;                                         ///< Answers of m_handOver that nobody waits for any more.
 
     std::mutex m_mutex;                                     ///< For the syncs.
     std::condition_variable m_wake;

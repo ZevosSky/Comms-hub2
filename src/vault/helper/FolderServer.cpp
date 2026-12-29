@@ -8,7 +8,9 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <cstring>
+#include <iterator>
 #include <string_view>
 #include <thread>
 #include <type_traits>
@@ -16,6 +18,7 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <linux/fuse.h>
+#include <poll.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/syscall.h>
@@ -38,6 +41,9 @@ constexpr int SyncThreads = 4;
 // Whatever a program asks for: nobody else has any business here, and we have to be able to open everything again.
 constexpr mode_t FileRights = 0600;
 constexpr mode_t FolderRights = 0700;
+
+/** For so long something waits for what was written before it. Mostly that takes less than one, and no program may hang because of it. */
+constexpr std::chrono::milliseconds EarlierPatience(250);
 
 int resultOf(int returned) { return returned == 0 ? 0 : -errno; }
 
@@ -121,6 +127,12 @@ struct FolderServer::Answer
     }
 };
 
+struct FolderServer::Waiting
+{
+    std::chrono::steady_clock::time_point since;
+    std::vector<std::uint8_t> message;
+};
+
 struct FolderServer::Sync
 {
     std::uint64_t request;
@@ -199,23 +211,76 @@ void FolderServer::serve()
     for (int i = 0; i < SyncThreads; ++i) { disk.emplace_back([this] { waitForDisk(); }); }
     std::vector<std::uint8_t> message(MessageBytes);
     Answer answer;
-    for (;;)
+    ::fcntl(m_device, F_SETFL, ::fcntl(m_device, F_GETFL) | O_NONBLOCK);
+    for (bool isQuiet = false;;)
     {
+        if (isQuiet || !m_waiting.empty() || m_late > 0) { waitForMessage(answer); }
         const ssize_t got = ::read(m_device, message.data(), message.size());
+        isQuiet = got < 0 && errno == EAGAIN;
         // ENOENT: whoever had asked has given up meanwhile.
         if (got < 0 && (errno == EINTR || errno == EAGAIN || errno == ENOENT)) { continue; }
         if (got <= 0) { break; }                            // ENODEV: it is over.
-        Request request;
-        if (got < ssize_t(sizeof request.head)) { continue; }
-        std::memcpy(&request.head, message.data(), sizeof request.head);
-        request.body = message.data() + sizeof request.head;
-        request.bytes = std::size_t(got) - sizeof request.head;
         ++m_answered;
-        handle(request, answer);
+        Request request;
+        if (!readHead(message, std::size_t(got), request)) { continue; }
+        if (hasToWait(request)) { m_waiting.push_back({ std::chrono::steady_clock::now(), { message.begin(), message.begin() + got } }); }
+        else { handle(request, answer); }
     }
     const std::lock_guard lock(m_mutex);
     m_isOver = true;
     m_wake.notify_all();
+}
+
+bool FolderServer::readHead(const std::vector<std::uint8_t>& message, std::size_t bytes, Request& request)
+{
+    if (bytes < sizeof request.head) { return false; }
+    std::memcpy(&request.head, message.data(), sizeof request.head);
+    request.body = message.data() + sizeof request.head;
+    request.bytes = bytes - sizeof request.head;
+    return true;
+}
+
+bool FolderServer::hasToWait(const Request& request)
+{
+    const std::uint32_t what = request.head.opcode;
+    return m_handOver && m_late == 0 && (what == FUSE_UNLINK || what == FUSE_RENAME || what == FUSE_RENAME2) && mayAsk(request) && m_handOver->ask();
+}
+
+void FolderServer::waitForMessage(Answer& answer)
+{
+    const auto goOn = [&]
+    {
+        Request request;
+        if (readHead(m_waiting.front().message, m_waiting.front().message.size(), request)) { handle(request, answer); }
+        m_waiting.pop_front();
+    };
+    for (;;)
+    {
+        int patience = -1;
+        if (!m_waiting.empty())
+        {
+            const auto left = m_waiting.front().since + EarlierPatience - std::chrono::steady_clock::now();
+            patience = std::max(0, int(std::chrono::ceil<std::chrono::milliseconds>(left).count()));
+        }
+        const bool isAsked = !m_waiting.empty() || m_late > 0;
+        pollfd ready[] { { m_device, POLLIN, 0 }, { isAsked ? m_handOver->socket() : -1, POLLIN, 0 } };
+        if (::poll(ready, std::size(ready), patience) < 0) { continue; }
+        if (ready[1].revents)
+        {
+            int answered = m_handOver->answered();
+            const bool isGone = answered == 0 && (ready[1].revents & (POLLHUP | POLLERR));
+            if (isGone) { m_late = 0; }
+            for (; answered > 0 && m_late > 0; --answered) { --m_late; }
+            for (; !m_waiting.empty() && (answered > 0 || isGone); --answered) { goOn(); }
+        }
+        else if (patience == 0)
+        {
+            // Somebody has stopped it, or it has very much to do.
+            m_late += int(m_waiting.size());
+            while (!m_waiting.empty()) { goOn(); }
+        }
+        if (ready[0].revents) { return; }
+    }
 }
 
 bool FolderServer::mayAsk(const Request& request) const

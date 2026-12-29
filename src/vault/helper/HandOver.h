@@ -3,8 +3,10 @@
  * @brief Has the kernel hand in soon what programs have written into the folder.
  *
  * By itself it keeps that for 5 to 30 seconds. If the helper is killed meanwhile, as by a system that runs short of memory and then ends
- * everything that belongs to a program at once, it is lost. What was renamed or deleted in the same time is not, for that reaches us at
- * once. So a database could remember a file that is gone, and forget the one that has taken its place.
+ * everything that belongs to a program at once, it is lost.
+ *
+ * What is renamed or deleted reaches us at once, before what was written earlier. A database would then remember a file that is gone, and
+ * forget the one that has taken its place. So before that is done the kernel is asked for the rest, see ask().
  *
  * The kernel says when somebody writes (inotify), so nothing happens here as long as nobody does.
  *
@@ -36,6 +38,11 @@ public:
     void start(const std::string& place) const;
     /** Somebody is going to write into files of this folder, named as seen from the top. False: say it again next time. */
     bool watch(const std::string& folder) const { return say(folder); }
+    /** For all that has been written until now, see answered(). False: it can't be had. */
+    bool ask() const;
+    int socket() const { return m_socket; }
+    /** How many of those that have asked have got it by now, in their order. For the thread that asks. */
+    int answered() const;
     /** Everything that the kernel still has, and then isOver(). The folder may have been taken away by then. */
     void finish() const;
     bool isOver() const;

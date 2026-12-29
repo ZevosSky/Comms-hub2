@@ -136,6 +136,9 @@ private slots:
     void letsUsInWithClosedMemory();
     void keepsAWriteWithoutTheHelper();
     void hasEverythingAMomentLater();
+    void deletesNothingBeforeItHasWhatWasWritten_data();
+    void deletesNothingBeforeItHasWhatWasWritten();
+    void waitsNotForEverToDelete();
     void goesOnWithWhatIsOpen();
     void takesTheRestOfWhatIsNeverClosed();
     void showsALostFileAsEmpty();
@@ -718,6 +721,67 @@ void tst_vault_folder::hasEverythingAMomentLater()
     }
     ::close(top);
     ::close(deep);
+}
+
+void tst_vault_folder::deletesNothingBeforeItHasWhatWasWritten_data()
+{
+    QTest::addColumn<bool>("isRename");
+    QTest::newRow("deleted") << false;
+    QTest::newRow("replaced") << true;
+}
+
+/** As with files that a page keeps: a database says which one counts, and the one before is deleted. Killed right behind that, the helper
+ *  has either both or neither. */
+void tst_vault_folder::deletesNothingBeforeItHasWhatWasWritten()
+{
+    QFETCH(const bool, isRename);
+    for (int round = 0; round < 5; ++round)
+    {
+        VaultMount shown;
+        if (!mount(shown)) { return; }
+        const QString top = shown.path() + u'/';
+        QVERIFY(write(top + u"old"_s, "text") && write(top + u"new"_s, "text"));
+        const int database = ::open(QFile::encodeName(top + u"database"_s).constData(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
+        QVERIFY(database >= 0);
+        QCOMPARE(::write(database, "old", 3), 3);
+        QTRY_COMPARE_WITH_TIMEOUT(QFileInfo(stored(u"database"_s)).size(), qint64(FileCipher::storedLength(3)), 3000);
+        QTest::qWait(10 * round);
+        QCOMPARE(::write(database, "new", 3), 3);
+        if (isRename) { QCOMPARE(::rename(QFile::encodeName(top + u"new"_s).constData(), QFile::encodeName(top + u"old"_s).constData()), 0); }
+        else { QVERIFY(QFile::remove(top + u"old"_s)); }
+        QCOMPARE(::kill(pid_t(shown.helper()), SIGKILL), 0);
+        ::close(database);
+        QVERIFY(shown.waitForEnd(5000));
+
+        VaultMount next;
+        if (!mount(next)) { return; }
+        QCOMPARE(read(next.path() + u"/database"_s), "oldnew");
+        QVERIFY(QDir(vault()).removeRecursively());
+    }
+}
+
+/** The one that brings what was written does not answer, because somebody has stopped it. */
+void tst_vault_folder::waitsNotForEverToDelete()
+{
+    VaultMount shown;
+    if (!mount(shown)) { return; }
+    const QString top = shown.path() + u'/';
+    for (int i = 0; i < 40; ++i) { QVERIFY(write(top + QString::number(i), "text")); }
+    QFile children(u"/proc/%1/task/%1/children"_s.arg(shown.helper()));
+    QVERIFY(children.open(QIODevice::ReadOnly));
+    const pid_t other = children.readAll().trimmed().toInt();
+    QVERIFY(other > 0);
+    QCOMPARE(::kill(other, SIGSTOP), 0);
+    QElapsedTimer clock;
+    clock.start();
+    for (int i = 0; i < 20; ++i) { QVERIFY(QFile::remove(top + QString::number(i))); }
+    QVERIFY(clock.elapsed() >= 200);                        // The first one has waited, or this tests nothing.
+    QVERIFY2(clock.elapsed() < 2000, qPrintable(QString::number(clock.elapsed())));
+    QCOMPARE(::kill(other, SIGCONT), 0);
+    for (int i = 20; i < 40; ++i) { QVERIFY(QFile::remove(top + QString::number(i))); }
+    QCOMPARE(QDir(shown.path()).entryList(QDir::Files), QStringList());
+    QCOMPARE(::kill(other, SIGKILL), 0);
+    QVERIFY(write(top + u"last"_s, "text") && QFile::remove(top + u"last"_s));
 }
 
 /** T8: at the end the browser may still write, when nobody can open anything any more. */

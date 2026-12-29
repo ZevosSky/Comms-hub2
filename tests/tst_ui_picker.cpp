@@ -336,6 +336,10 @@ private slots:
         QCOMPARE(start.draft.icon, QStringLiteral("builtin:globe"));
         QCOMPARE(begin("Gmail 2").draft.name, QStringLiteral("Gmail 2"));
 
+        // The front page of a host may only tell about the app.
+        for (const char* front : { "discord.com", "https://discord.com/", "http://discord.com" }) { QCOMPARE(begin(front).draft.address, QStringLiteral("https://discord.com/app")); }
+        QCOMPARE(begin("https://mail.google.com/?x=1").draft.address, QStringLiteral("https://mail.google.com/?x=1"));
+
         // GMX has a front page for each country, and the one that is typed says which.
         QCOMPARE(begin("name@gmx.net").draft.address, QStringLiteral("https://www.gmx.net/"));
         QCOMPARE(begin("name@gmx.at").draft.address, QStringLiteral("https://www.gmx.at/"));

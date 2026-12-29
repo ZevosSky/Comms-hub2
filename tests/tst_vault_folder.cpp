@@ -228,6 +228,7 @@ private slots:
     void takesNoNoticeOfSignals();
     void waitsForTheOneBefore();
     void goesAroundWhatStaysMounted();
+    void clearsAwayWhatIsDeadElsewhere();
     void comesBackAfterAKill_data();
     void comesBackAfterAKill();
     void endsWhenItsMountIsTakenAway();
@@ -1127,6 +1128,34 @@ void tst_vault_folder::goesAroundWhatStaysMounted()
     QFile mounts(u"/proc/self/mountinfo"_s);
     QVERIFY(mounts.open(QIODevice::ReadOnly));
     QCOMPARE(VaultMount::placesFor(one.path(), mounts.readAll()).size(), 2);
+}
+
+/** It was shown in the data folder, because there was no runtime folder, and everybody was killed. */
+void tst_vault_folder::clearsAwayWhatIsDeadElsewhere()
+{
+    const QByteArray runtime = qgetenv("XDG_RUNTIME_DIR");
+    const auto restore = qScopeGuard([&] { qputenv("XDG_RUNTIME_DIR", runtime); });
+    const QString place = vault() + u"/open"_s;
+    const auto isMounted = [&]
+    {
+        QFile mounts(u"/proc/self/mountinfo"_s);
+        return mounts.open(QIODevice::ReadOnly) && VaultMount::placesFor(place, mounts.readAll()).size() > 1;
+    };
+    VaultMount shown;
+    qunsetenv("XDG_RUNTIME_DIR");
+    if (!mount(shown)) { return; }
+    QCOMPARE(shown.path(), place);
+    QVERIFY(write(place + u"/f"_s, "text"));
+    QCOMPARE(::kill(pid_t(shown.helper()), SIGKILL), 0);
+    shown.end();
+    QVERIFY(shown.waitForEnd(5000) && isMounted());
+    qputenv("XDG_RUNTIME_DIR", runtime);
+    if (!mount(shown)) { return; }
+    QVERIFY(shown.path() != place);
+    QVERIFY(!isMounted());
+    QVERIFY(!QFileInfo::exists(place));
+    shown.end();
+    QVERIFY(shown.waitForEnd(5000));
 }
 
 /** T8: by the user, or by a system that takes the runtime folder away. The browser must not go on in the folder below, and what it writes from

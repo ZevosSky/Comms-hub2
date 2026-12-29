@@ -144,6 +144,15 @@ fusermount::Mounted mountAt(const char* place)
     return done;
 }
 
+/** Without a runtime folder it was shown elsewhere, and then somebody was killed. Dead as it is, every backup and every search would stumble
+ *  over it until the user logs out. */
+void clearAway(const char* place)
+{
+    if (!isMounted(place)) { return; }
+    fusermount::takeAway(place);
+    ::rmdir(place);
+}
+
 void report(Outcome outcome, std::size_t place, const std::string& said)
 {
     mount::Report report;
@@ -244,6 +253,7 @@ int main(int count, char* arguments[])
         report(mounted.outcome, 0, mounted.said);
         return 1;
     }
+    for (int other = place + 1; other < count; ++other) { clearAway(arguments[other]); }
 
     const auto server = std::make_unique<FolderServer>(folder, mounted.device, std::move(keys), owner, &handOver);
     if (!server->greet())

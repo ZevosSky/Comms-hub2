@@ -477,6 +477,8 @@ and is made for this. It can ask for the key of the profiles, or put itself in C
 
 On Linux the profiles are encrypted with a key that the keyring of your desktop keeps. Without a keyring the key is in a file in your home
 folder. With a passphrase (Settings, "Sign-ins on this disk") only the passphrase opens them.
+If the key is gone, because the keyring was reset or deleted or the passphrase is forgotten, nobody can open the profiles any more. Comms Hub
+then says so and offers to start afresh, and you sign in again everywhere.
 
 It protects you from
 

@@ -148,6 +148,7 @@ int Run::exec()
     for (;;)
     {
         QCoreApplication::exec();
+        if (m_over && m_atQuit.complaints.isEmpty()) { m_atQuit.notes.append(u"it went after %1 ms"_s.arg(m_toldToQuit.elapsed())); }
         QList<Complaint> found = m_life->end();
         if (!m_presses->takeCloseAsked() && !m_over && !m_world->takeQuitAsked()) { found.append({ u"quit-unasked"_s, u"The program ended and nobody had asked for it"_s }); }
         if (m_over)
@@ -601,9 +602,8 @@ Task Run::quit()
     while (!hub() || m_life->isEnding()) { co_await Pause { 20 }; }
     m_trace.begin({ .number = ++m_step, .action = u"quit"_s }, m_clock.elapsed(), toJson(stateOf(hub(), *m_pages)));
     m_over = true;
-    QElapsedTimer since;
-    since.start();
-    while (!m_life->isEnding() && since.elapsed() < QuitMs)
+    m_toldToQuit.start();
+    while (!m_life->isEnding() && m_toldToQuit.elapsed() < QuitMs)
     {
         // Each turn tells it to the program. What lies over its buttons is another program's, so then it is told without the mouse.
         co_await fetchBack(m_atQuit);
@@ -645,7 +645,7 @@ Task Run::quit()
     }
     if (!m_life->isEnding())
     {
-        m_atQuit.complaints.append({ u"no-quit"_s, u"It was told to quit and is still there after %1 ms (%2)"_s.arg(since.elapsed()).arg(m_atQuit.notes.last(std::min(3, int(m_atQuit.notes.size()))).join(u", "_s)) });
+        m_atQuit.complaints.append({ u"no-quit"_s, u"It was told to quit and is still there after %1 ms (%2)"_s.arg(m_toldToQuit.elapsed()).arg(m_atQuit.notes.last(std::min(3, int(m_atQuit.notes.size()))).join(u", "_s)) });
         {
             const LoopWatch::OwnWork own(*m_watch);
             look(m_atQuit);                                 // Now: exec() writes it down when the windows have gone.

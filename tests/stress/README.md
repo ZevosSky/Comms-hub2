@@ -47,7 +47,9 @@ anew afterwards. Nothing is fetched for that.
 crashed, hung, did not begin or did not quit, or a press was lost, was taken twice or did something it should not; everything else is still
 printed. `--print-trace` prints the trace of a run with a complaint, cut to what `replay` needs, so that a log is enough to
 play it again, and what was on the screen: on Windows every window with its place and its program, the taskbar among them, and
-the steps that have pressed on one that is not ours. `--pictures-in-log`, which `replay` has as well, adds a small picture of
+the steps that have pressed on one that is not ours. After that come the last lines that the program and Qt have written. With
+`QT_LOGGING_RULES=commshub.leaving=true` the program tells there whether it was asked to quit and how far it got, on Windows only
+with `QT_FORCE_STDERR_LOGGING=1`. `--pictures-in-log`, which `replay` has as well, adds a small picture of
 each complaint as text, between `BEGIN PICTURE` and `END PICTURE`: base64 of a JPEG.
 
 Every build does that for about two minutes on Windows (real WebView2, SendInput) and on Ubuntu (real Qt WebEngine, XTEST),

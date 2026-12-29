@@ -117,6 +117,7 @@ private:
     int m_step = 0;
     int m_complaints = 0;
     Findings m_atQuit;
+    QElapsedTimer m_toldToQuit;
     bool m_over = false;
 };
 

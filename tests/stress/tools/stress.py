@@ -32,6 +32,7 @@ SERIOUS = {"crash", "hang", "unfinished", "did not begin", "no-start", "no-quit"
 # In a trace: the window of another program that lay where the step has pressed.
 STRANGERS = ("stranger", "strangerAtSecond")
 MOST_PICTURES = 14                                  # As in tests/windows/Report.h: a log has an end.
+MOST_WORDS = 80
 NOISE = re.compile(r"ERROR: (AddressSanitizer|LeakSanitizer)|runtime error:|^ASSERT|QObject::|QWidget::|QPainter::|QBackingStore|QWindow::", re.M)
 
 
@@ -123,6 +124,16 @@ def print_trace(folder):
     print("---- its end", flush=True)
 
 
+def print_words(folder):
+    """What the program and Qt themselves have said last. With QT_LOGGING_RULES=commshub.leaving=true that is whether a press on Close arrived."""
+    output = pathlib.Path(folder) / "output.txt"
+    lines = output.read_text(encoding="utf-8", errors="replace").splitlines() if output.exists() else []
+    said = [line.rstrip() for line in lines if line.strip() and not line.startswith("step ")]
+    print("---- what the program said" + (f", the last {MOST_WORDS} of {len(said)} lines" if len(said) > MOST_WORDS else ""))
+    for line in said[-MOST_WORDS:]:
+        print("    " + line[:300])
+
+
 def tell_screen(folder, with_pictures):
     """What was on the screen at each complaint, which windows of other programs the steps have met or opened, and how it got home and ended."""
     folder = pathlib.Path(folder)
@@ -165,6 +176,7 @@ def tell_screen(folder, with_pictures):
             for at in range(0, len(text), 1000):
                 print(text[at:at + 1000])
             print(f"END PICTURE {pictures}")
+    print_words(folder)
     print("---- its end", flush=True)
 
 

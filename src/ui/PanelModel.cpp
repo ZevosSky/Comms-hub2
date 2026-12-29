@@ -82,7 +82,7 @@ Group protectionGroup(const DiskProtection& now)
     if (now.state != DiskProtection::State::NotHere)
     {
         const bool isOn = now.doing == DiskProtection::Doing::SavesKey ? !now.isWanted() : now.isWanted() && !now.isLeaving; // As it was just asked for.
-        Item encrypt = switchItem(u"settings.encrypt"_s, u"Encrypt sign-ins"_s, isOn, Verb::EncryptSignIns);
+        Item encrypt = switchItem(u"settings.encrypt"_s, u"Encrypt sign-ins (trial)"_s, isOn, Verb::EncryptSignIns);
         encrypt.enabled = !now.isChanging && !now.isOnTrial;
         group.items.append(encrypt);
     }

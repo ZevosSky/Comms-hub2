@@ -228,7 +228,7 @@ lists.
 
 `comms-hub-vault`, which encrypts the profiles, is built along with the program and has to stay beside it, or in `../libexec` or
 `../lib/comms-hub-native`. It needs `fusermount3` from the package `fuse3`, which most desktops already have. Without that everything
-works but the switch "Encrypt sign-ins".
+works but the switch "Encrypt sign-ins (trial)".
 
 Ubuntu 23.10 and later let a program build a sandbox for web pages only if an AppArmor profile names the place it is in.
 Without one Comms Hub opens no page and says so. The packages below bring their profile. For your own build, make one:
@@ -335,7 +335,7 @@ Its limits:
   hides: closing the window quits, and a hidden start shows up minimised. A tray that appears later is used from then on.
   If the tray goes away while the window is hidden, as on GNOME when the screen is locked, the window waits in the taskbar
   and is hidden again when the tray returns.
-- **Encrypting your sign-ins.** "Encrypt sign-ins" in the settings is off until you turn it on. See "What the encryption does, and what it
+- **Encrypting your sign-ins.** "Encrypt sign-ins (trial)" in the settings is off until you turn it on. See "What the encryption does, and what it
   does not". You can turn it off again, and stay signed in both times. Only on Windows, sites that forget you when the browser closes ask again
   after you have turned it off, because Comms Hub starts again for that.
 - **Passphrase.** Your system keeps the key of encrypted sign-ins. You can have them opened with a passphrase instead: Comms Hub then asks
@@ -387,7 +387,7 @@ comms-hub [--hidden] [--profile-dir <path>] [--self-test [--encrypt]] [--version
 - `profiles`: one browser profile per app, with its sign-ins, its storage and its cache. **Whoever can read this folder can use your
   accounts.** On Windows Edge encrypts the cookies in it, but not what pages store, and opens it for no other program that uses Edge while
   Comms Hub runs. On Linux only your user can open it, unless you keep it on a disk without access rights, such as many USB sticks.
-- `vault`: the same encrypted. It is there while "Encrypt sign-ins" is on, and as long as it holds profiles Comms Hub uses them, whatever
+- `vault`: the same encrypted. It is there while "Encrypt sign-ins (trial)" is on, and as long as it holds profiles Comms Hub uses them, whatever
   `hub-config.json` says. `vault.json` in it holds the key, which is itself encrypted. The settings say what opens it. When that is not to
   be had, Comms Hub says so, and you can start afresh. Turned off, it stays without profiles until your keyring has deleted the key.
   - Linux: while Comms Hub runs, its helper `comms-hub-vault` shows the profiles as a folder below `$XDG_RUNTIME_DIR` to Comms Hub alone.
@@ -527,8 +527,9 @@ its own loaded into any program with a window.
 
 ## What the encryption does, and what it does not
 
-It is off until you turn it on: Settings, "Sign-ins on this disk", "Encrypt sign-ins". While it has never been on, no part of it runs, your
-keyring is not asked and no file is made for it.
+It is off until you turn it on: Settings, "Sign-ins on this disk", "Encrypt sign-ins (trial)". While it has never been on, no part of it runs,
+your keyring is not asked and no file is made for it. It is a trial because only tests have used it so far, and nobody from day to day: have
+your passwords and second factors at hand.
 
 Turned on, the profiles are encrypted with a key that your system keeps for you: Windows for your user account, on Linux the keyring of your
 desktop. Without a keyring the key is in a file in your home folder. With a passphrase only the passphrase opens them. On Linux Comms Hub

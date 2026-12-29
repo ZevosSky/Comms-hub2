@@ -75,7 +75,7 @@ private:
         const bool on = file.readAll().trimmed() == "on";
         if (press(buttonNamed(on ? u"Encrypt"_s : u"Stop encrypting"_s))) { file.remove(); return; }
         if (++m_looks % 12 != 1 || QApplication::activeModalWidget()) { return; } // Its rows are still on their way in, and take no press.
-        QAbstractButton* const button = buttonNamed(u"Encrypt sign-ins"_s);
+        QAbstractButton* const button = buttonNamed(u"Encrypt sign-ins (trial)"_s);
         if (!button) { openSettings(); }
         else if (button->isChecked() != on) { press(button); }
     }

@@ -2,7 +2,7 @@ Gmail, Discord, Messenger, Slack, Teams and any other web app in one window. An 
 
 | System | File |
 | --- | --- |
-| Windows 10 and 11 | `Comms-Hub-Native-Setup.exe`, or the `.zip` without an installation |
+| Windows 10 and 11 (on ARM not tried) | `Comms-Hub-Native-Setup.exe`, or the `.zip` without an installation |
 | Debian, Ubuntu | `sudo apt install ~/Downloads/comms-hub-native_<version>_amd64.deb` |
 | Fedora (not tried) | `sudo dnf install ~/Downloads/comms-hub-native-<version>-1.x86_64.rpm` |
 | openSUSE (not tried) | `sudo zypper install --allow-unsigned-rpm ~/Downloads/comms-hub-native-<version>-1.x86_64.rpm`, once you have compared the file as below: it is not signed |

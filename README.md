@@ -21,7 +21,8 @@ a real account with it.
   screen on Wayland. Only a new release renews the web engine. It calls itself Chrome 140: Slack or others may refuse that as too old (not tried).
 - **Sign in once to each app,** and keep the program you use now until that has worked. Have your second factors and Messenger's PIN at hand, and expect
   mails about a new device.
-- **An app that sleeps sends no alerts.** That is after ten minutes without you. "Stay awake for alerts" in its right-click menu prevents it.
+- **An app that sleeps sends no alerts.** It falls asleep ten minutes after you have gone to another app, and after a start of Comms Hub it sends none
+  until you open it. "Stay awake for alerts" in its right-click menu prevents both.
 - **An independent hobby project,** not connected with Google, Microsoft, Discord, Slack, Meta or any other service. They can refuse it at any time.
 - **What goes out.** Comms Hub asks GitHub for new versions, after each start and then once a day. GitHub sees your IP address and the language of your
   system, as with any visit. On Windows the pages run in Edge: its Microsoft Defender SmartScreen [sends Microsoft](https://learn.microsoft.com/legal/microsoft-edge/privacy#smartscreen)

@@ -123,6 +123,31 @@ ssize_t readPiece(int file, char* out, std::size_t bytes)
     return ssize_t(have);
 }
 
+/** False as well when the file could no longer be read. The helper shows it as empty then. */
+bool hasCookies(const fs::path& profile)
+{
+    std::error_code error;
+    const auto bytes = fs::file_size(profile / Cookies, error);
+    return !error && bytes > 0;
+}
+
+/** From the day the folder was made to the last change in it. 0: this disk does not note the first. */
+std::chrono::seconds usedFor(const fs::path& profile)
+{
+    struct statx made {};
+    struct stat data {};
+    struct stat cookies {};
+    if (::statx(AT_FDCWD, profile.c_str(), 0, STATX_BTIME, &made) != 0 || !(made.stx_mask & STATX_BTIME)) { return {}; }
+    if (::stat((profile / Cookies.parent_path()).c_str(), &data) != 0 || ::stat((profile / Cookies).c_str(), &cookies) != 0) { return {}; }
+    return std::chrono::seconds(std::max(data.st_mtim.tv_sec, cookies.st_mtim.tv_sec) - made.stx_btime.tv_sec);
+}
+
+/** Whether the one in the clear takes the place of the encrypted one, see TakeOver.h. */
+bool counts(const fs::path& plain, const fs::path& encrypted)
+{
+    return !hasCookies(encrypted) || (hasCookies(plain) && usedFor(plain) > std::chrono::days(TakeOver::OlderDays));
+}
+
 bool isProfileName(const std::string& name)
 {
     return !name.empty() && name.find('.') == std::string::npos; // The engine never makes one with a dot. Ours have one.
@@ -167,15 +192,31 @@ TakeOver::Result TakeOver::take(const QString& name)
     fs::remove_all(coming, ignored);
     if (!isReached(Step::Emptied)) { return { Outcome::Stopped, 0, {} }; }
 
+    const bool isKept = !counts(from, to);
     const Size size = sizeOf(from);
     const qint64 needed = size.bytes + size.files * PerFileBytes + SpareBytes;
     struct statvfs room {};
-    if (::statvfs(m_shown.c_str(), &room) == 0 && qint64(room.f_bavail) * qint64(room.f_frsize) < needed) { return { Outcome::NoRoom, needed, {} }; }
+    if (::statvfs(m_shown.c_str(), &room) == 0 && qint64(room.f_bavail) * qint64(room.f_frsize) < needed)
+    {
+        return { isKept ? Outcome::Kept : Outcome::NoRoom, needed, {} };
+    }
 
+    const auto rename = [this](const fs::path& old, const fs::path& place)
+    {
+        std::error_code error;
+        fs::rename(old, place, error);
+        return !error || fail(old, error.value());
+    };
+    fs::path aside;                                         // Once something has been put there.
+    bool isRenamed = false;
     const auto giveUp = [&]() -> Result
     {
+        // All as it was: next time a copy must not look as if somebody had used it.
+        if (isRenamed) { fs::rename(to, coming, ignored); }
+        if (!aside.empty()) { fs::rename(aside, isKept ? coming : to, ignored); }
         if (!m_goOn()) { return { Outcome::Stopped, 0, {} }; }
         fs::remove_all(coming, ignored);
+        if (isKept) { return { Outcome::Kept, 0, QString::fromStdString(m_why) }; }
         if (m_error == ENOSPC || m_error == EDQUOT) { return { Outcome::NoRoom, needed, {} }; }
         return { Outcome::Failed, 0, QString::fromStdString(m_why) };
     };
@@ -188,24 +229,21 @@ TakeOver::Result TakeOver::take(const QString& name)
     if (!m_goOn()) { return giveUp(); }                     // That can have taken a while.
     if (!isReached(Step::Compared)) { return { Outcome::Stopped, 0, {} }; }
 
-    // Without cookies nobody has signed in there. That would be a bad exchange for a profile where somebody has.
-    const bool isPoorer = !isThere(from / Cookies) && isThere(to / Cookies);
-    const auto rename = [this](const fs::path& old, const fs::path& place)
-    {
-        std::error_code error;
-        fs::rename(old, place, error);
-        return !error || fail(old, error.value());
-    };
-    if (isPoorer || isThere(to))
+    if (isKept || isThere(to))
     {
         // Its time is that of the day it is put aside.
-        const fs::path aside = with(to, Aside) += "-" + QUuid::createUuid().toString(QUuid::Id128).first(8).toStdString();
-        const fs::path& old = isPoorer ? coming : to;
+        const fs::path place = with(to, Aside) += "-" + QUuid::createUuid().toString(QUuid::Id128).first(8).toStdString();
+        const fs::path& old = isKept ? coming : to;
         ::utimensat(AT_FDCWD, old.c_str(), nullptr, 0);
-        if (!rename(old, aside)) { return giveUp(); }
+        if (!rename(old, place)) { return giveUp(); }
+        aside = place;
     }
     if (!isReached(Step::PutAside)) { return { Outcome::Stopped, 0, {} }; }
-    if (!isPoorer && !rename(coming, to)) { return giveUp(); }
+    if (!isKept)
+    {
+        if (!rename(coming, to)) { return giveUp(); }
+        isRenamed = true;
+    }
     if (!syncFolder(m_shown)) { fail(m_shown, errno); return giveUp(); }
     if (!isReached(Step::Renamed)) { return { Outcome::Stopped, 0, {} }; }
 

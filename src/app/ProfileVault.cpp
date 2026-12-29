@@ -293,6 +293,11 @@ void ProfileVault::taken(const QString& folder, int outcome, qint64 needed, cons
             m_state.clearedAt = QDateTime::currentDateTime();
             qCInfo(lcVault).noquote() << "Encrypted the profile" << folder + u'.';
         }
+        else if (outcome == int(TakeOver::Outcome::Kept))
+        {
+            qCWarning(lcVault).noquote() << "The profile" << folder << "is encrypted. What an older Comms Hub has left of it in the clear is still there:"
+                                         << (needed ? u"not enough room"_s : why) + u'.';
+        }
         else
         {
             m_state.leftInClear.append(folder);

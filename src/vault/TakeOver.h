@@ -6,8 +6,10 @@
  * on the disk before anything happens to the original. However this ends, the original is there and it starts over, or it is gone
  * and the copy is whole. Nobody may use the app's profile before take() has returned.
  *
- * An older Comms Hub that is used in between makes a new one in the clear. That has the newer sign-in, so it is taken over as well,
- * and what was in its place stays beside it for a while as "<name>.aside".
+ * An older Comms Hub that is used in between knows nothing of the encrypted profile, and makes a new one in the clear. Which of the two
+ * holds the sign-ins nobody can say for sure: many pages keep theirs in ways of their own. So the encrypted one stays in use, unless the
+ * other was used for more than a week. Whoever had no need to sign in there comes back within days, and until then the sign-ins from before
+ * are still good. The one that is not used stays beside it for a while as "<name>.aside".
  *
  * Everything here waits for the disk.
  */
@@ -38,6 +40,7 @@ public:
     enum class Outcome
     {
         Done,
+        Kept,
         NoRoom,                                             ///< `needed` bytes have to be free.
         Failed,
         Stopped,
@@ -55,7 +58,8 @@ public:
 
     /** Profiles in the clear that hold something, by the name of their folder. Not those that were to be deleted. */
     QStringList waiting() const;
-    /** Afterwards the profile is encrypted, or it lies in the clear as before and can be used there. */
+    /** Afterwards the profile is encrypted, or it lies in the clear as before and can be used there. Kept: there is an encrypted one that
+     *  counts, and the one in the clear, of no use to anybody, could not be put beside it. It is still there. */
     Result take(const QString& name);
     /** Deletes what is left of earlier ones and of profiles that were to be deleted. Only what nobody needs any more. */
     void clearAway();
@@ -70,6 +74,8 @@ public:
     /** An empty file with this name in a profile: it is to be deleted. The engine does the same. */
     static constexpr QLatin1StringView DeleteMark { "delete-me" };
     static constexpr int AsideDays = 30;
+    /** So long an older Comms Hub has to use its own profile for that one to count. */
+    static constexpr int OlderDays = 7;
 
     std::function<bool(Step)> reached;                      ///< False: be gone, as if killed.
 

@@ -86,8 +86,10 @@ private slots:
     void canEndAnywhere_data();
     void canEndAnywhere();
     void noticesAWrongByte();
-    void prefersWhatAnOlderVersionHasLeft();
+    void keepsWhatWasThereBeforeAnOlderVersion();
+    void prefersWhatAnOlderVersionHasUsedForLong();
     void keepsASignInOverNone();
+    void isAsBeforeWhenTheEndGoesWrong();
     void keepsThePlainOneWithoutRoom();
     void keepsThePlainOneWhenItCannotBeRead();
     void findsItsWayThroughOddThings();
@@ -101,6 +103,8 @@ private:
     TakeOver takeOver() { return TakeOver({ plain(), m_shown, m_folder->filePath(u"vault/profiles"_s) }, [this] { return !m_stop; }); }
     /** As at the next start. */
     void takeAll();
+    /** As if an older Comms Hub had used its profile for that many days. False: this disk can't say how old a folder is. */
+    bool useFor(int days);
 
     std::unique_ptr<QTemporaryDir> m_folder;
     QString m_shown;
@@ -126,6 +130,15 @@ void tst_vault_takeover::takeAll()
         QVERIFY2(result.outcome == TakeOver::Outcome::Done, qPrintable(result.why));
     }
     QCOMPARE(next.waiting(), QStringList());
+}
+
+bool tst_vault_takeover::useFor(int days)
+{
+    const timespec when { ::time(nullptr) + days * 24 * 60 * 60, 0 }; // Nobody can change when a folder was made, but the last change.
+    const timespec times[2] = { when, when };
+    struct statx made {};
+    ::utimensat(AT_FDCWD, QFile::encodeName(plain(u"gmail/data/Cookies"_s)).constData(), times, 0);
+    return ::statx(AT_FDCWD, QFile::encodeName(plain(u"gmail"_s)).constData(), 0, STATX_BTIME, &made) == 0 && (made.stx_mask & STATX_BTIME);
 }
 
 void tst_vault_takeover::takesEverythingAlong_data()
@@ -199,6 +212,7 @@ void tst_vault_takeover::canEndAnywhere()
     const Tree older = someProfile("nobody");
     lay(plain(u"gmail"_s), files);
     if (isThereAnOlderOne) { lay(shown(u"gmail"_s), older); }
+    if (!useFor(8) && isThereAnOlderOne) { QSKIP("This disk does not note when a folder was made."); }
     TakeOver first = takeOver();
     first.reached = [last](TakeOver::Step step) { return int(step) != last; };
     first.clearAway();
@@ -244,11 +258,42 @@ void tst_vault_takeover::noticesAWrongByte()
     }
 }
 
-/** T11: it makes a new one in the clear, and somebody signs in there. */
-void tst_vault_takeover::prefersWhatAnOlderVersionHasLeft()
+/** T11: it makes a new one in the clear. Whoever has only looked and come back wants what was there before, and pages leave cookies with
+ *  somebody who has not signed in as well. */
+void tst_vault_takeover::keepsWhatWasThereBeforeAnOlderVersion()
+{
+    lay(shown(u"gmail"_s), someProfile("before"));
+    for (int i = 0; i < 2; ++i)
+    {
+        lay(plain(u"gmail"_s), someProfile("visitor"));
+        useFor(6);
+        takeAll();
+        if (QTest::currentTestFailed()) { return; }
+        QCOMPARE(filesIn(shown(u"gmail"_s)), someProfile("before"));
+        QCOMPARE(namesIn(m_shown).size(), 2 + i);
+        QCOMPARE(filesIn(shown(namesIn(m_shown).value(1))), someProfile("visitor"));
+    }
+
+    // Without room for the other one the encrypted one counts all the same.
+    lay(plain(u"gmail"_s), someProfile("visitor"));
+    const QString large = plain(u"gmail/data/large"_s);
+    QVERIFY(write(large, "x") && QFile::resize(large, qint64(1) << 43)); // A hole: it has its length but takes no room.
+    QCOMPARE(takeOver().take(u"gmail"_s).outcome, TakeOver::Outcome::Kept);
+    QVERIFY(QFileInfo::exists(plain(u"gmail/data/Cookies"_s)));
+    QCOMPARE(filesIn(shown(u"gmail"_s)), someProfile("before"));
+
+    // An encrypted one whose cookies can no longer be read is not better than any other.
+    QVERIFY(QFile::remove(large) && write(shown(u"gmail/data/Cookies"_s), {}));
+    takeAll();
+    QCOMPARE(filesIn(shown(u"gmail"_s)), someProfile("visitor"));
+}
+
+/** T11: somebody has used it for more than a week, so he has signed in there. */
+void tst_vault_takeover::prefersWhatAnOlderVersionHasUsedForLong()
 {
     lay(shown(u"gmail"_s), someProfile("before"));
     lay(plain(u"gmail"_s), someProfile("after"));
+    if (!useFor(8)) { QSKIP("This disk does not note when a folder was made."); }
     takeAll();
     if (QTest::currentTestFailed()) { return; }
     QCOMPARE(filesIn(shown(u"gmail"_s)), someProfile("after"));
@@ -290,12 +335,34 @@ void tst_vault_takeover::keepsASignInOverNone()
     QCOMPARE(filesIn(shown(u"other"_s)), empty);
 }
 
+/** The copy has taken its place, and only then the original can't be thrown away. It stays in use, so the copy must not count. */
+void tst_vault_takeover::isAsBeforeWhenTheEndGoesWrong()
+{
+    if (::geteuid() == 0) { QSKIP("Root can write everywhere."); }
+    for (const bool isOlder : { false, true })
+    {
+        const Tree before = someProfile("before");
+        if (isOlder) { lay(shown(u"gmail"_s), before); }
+        lay(plain(u"gmail"_s), someProfile("mail"));
+        const QByteArray folder = QFile::encodeName(plain());
+        QCOMPARE(::chmod(folder.constData(), 0500), 0);
+        const TakeOver::Result result = takeOver().take(u"gmail"_s);
+        QCOMPARE(::chmod(folder.constData(), 0700), 0);
+        QCOMPARE(result.outcome, isOlder ? TakeOver::Outcome::Kept : TakeOver::Outcome::Failed);
+        QCOMPARE(filesIn(plain(u"gmail"_s)), someProfile("mail"));
+        QCOMPARE(namesIn(m_shown), isOlder ? QStringList { u"gmail"_s } : QStringList());
+        if (isOlder) { QCOMPARE(filesIn(shown(u"gmail"_s)), before); }
+    }
+}
+
 /** T11: too little at first, and too little in the middle. */
 void tst_vault_takeover::keepsThePlainOneWithoutRoom()
 {
     const Tree files = someProfile("mail");
     lay(plain(u"gmail"_s), files);
-    lay(shown(u"gmail"_s), someProfile("before"));
+    Tree before = someProfile("before");
+    before.remove(u"data/Cookies"_s);                       // Or that one would count.
+    lay(shown(u"gmail"_s), before);
     // A file with a hole has its length but takes no room, so this works on every disk.
     const QString large = plain(u"gmail/data/large"_s);
     QVERIFY(write(large, "x") && QFile::resize(large, qint64(1) << 43));
@@ -304,18 +371,18 @@ void tst_vault_takeover::keepsThePlainOneWithoutRoom()
     QVERIFY(result.needed > (qint64(1) << 43));
     QVERIFY(QFile::remove(large));
 
-    const auto before = std::signal(SIGXFSZ, SIG_IGN);
+    const auto handler = std::signal(SIGXFSZ, SIG_IGN);
     rlimit limit {};
     ::getrlimit(RLIMIT_FSIZE, &limit);
     const rlimit less { 30000, limit.rlim_max };
     ::setrlimit(RLIMIT_FSIZE, &less);
     const TakeOver::Outcome outcome = takeOver().take(u"gmail"_s).outcome;
     ::setrlimit(RLIMIT_FSIZE, &limit);
-    std::signal(SIGXFSZ, before);
+    std::signal(SIGXFSZ, handler);
     QCOMPARE(outcome, TakeOver::Outcome::Failed);
     QCOMPARE(filesIn(plain(u"gmail"_s)), files);
     QCOMPARE(namesIn(m_shown), QStringList { u"gmail"_s });
-    QCOMPARE(filesIn(shown(u"gmail"_s)), someProfile("before"));
+    QCOMPARE(filesIn(shown(u"gmail"_s)), before);
 
     // And told to stop.
     m_stop = true;

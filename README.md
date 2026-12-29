@@ -281,7 +281,8 @@ comms-hub [--hidden] [--profile-dir <path>] [--self-test] [--version] [--help]
 - `profiles`: the same in the clear, on Windows and on a Linux that has no `fuse3` or does not let a program mount a folder, as in
   most containers. **Whoever can read this folder can use your accounts.** On Linux only your user can open it. As soon as the
   system can do it, the next start encrypts what lies here, one app after the other, and each app waits for that. An older
-  Comms Hub does not know `vault` and asks you to sign in again.
+  Comms Hub does not know `vault` and asks you to sign in again. What it stores then counts only if you use it for more than a week;
+  otherwise you find the sign-ins from before again. The other one stays for 30 days, as `vault/profiles/<app>.aside-…`.
 
 "Remove app" can delete that app's profile as well. The built-in apps have "Sign out and clear data" instead: they stay,
 but their data goes. Gmail, Calendar and Tasks share one sign-in and are signed out together. If Comms Hub ends before the
@@ -382,8 +383,8 @@ What stays readable: the names and sizes of the files in a profile, and some of 
 with the names and addresses of your apps. What an older version had stored in the clear is deleted, but can still be found in free parts of
 the disk. It is of no use once you have signed out of your apps and in again.
 
-Where the system has no `fuse3`, or does not let a program mount a folder, the profiles are not encrypted, and the settings say so. On Windows
-they are not encrypted either, except the cookies, by Edge.
+Where the system has no `fuse3`, or does not let a program mount a folder, the profiles are not encrypted, and the settings say so. If they
+were encrypted before, Comms Hub says what is missing and offers to start afresh, without them. On Windows they are not encrypted either, except the cookies, by Edge.
 
 ## Memory
 

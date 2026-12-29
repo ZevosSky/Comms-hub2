@@ -76,8 +76,8 @@ Text is as large as the system's, between 100 and 150 %, and rows, buttons and t
 the system asks for reduced motion. The drops are drawn as glass; where Windows has its transparency effects off, in high
 contrast, in a remote session and with the battery saver on, they are plain grounds with a line around them.
 
-The app brings its own fonts, [Hanken Grotesk](https://github.com/marcologous/hanken-grotesk) and [Familjen
-Grotesk](https://github.com/Familjen-Sthlm/Familjen-Grotesk), both under the SIL Open Font License.
+The app brings its own fonts, [Hanken Grotesk](https://github.com/marcologous/hanken-grotesk) for what is read and [Barlow
+Condensed](https://github.com/jpt/barlow) for titles, both under the SIL Open Font License.
 
 ## Packages
 

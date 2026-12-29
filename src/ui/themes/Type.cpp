@@ -2,11 +2,11 @@
  * @file Type.cpp
  * @brief "Type", the default theme: the window is nothing but type on one warm ground, and the page is a sheet laid in.
  *
- * Two families: names and headings in Familjen Grotesk, everything that is read or compared in Hanken Grotesk. Sizes: 28 for a
- * name, 22 for a question, 16 for apps and their figures, 14 for settings, 13 for what is secondary. Weights: regular, and
- * semibold for a heading, for what holds now and for what is unread. A sign before its word tells a command, not a ground.
- * Colour: two tones of ink; the open app has its own, in the rim of its plate and as a bead before its name in the panel; red
- * is an unread count, or words about a failure.
+ * Two families: titles in Barlow Condensed, everything else in Hanken Grotesk. Sizes: 34 for a title, 26 for a question, 16
+ * for apps and their figures, 14 for settings, 13 for what is secondary. Weights: regular, and semibold for a heading, for what
+ * holds now and for what is unread. A sign before its word tells a command, not a ground. Colour: two tones of ink; the open app
+ * has its own, in the rim of its plate and as a bead before its name in the panel; red is an unread count, or words about a
+ * failure.
  *
  * All that is at rest is flat. Glass is only what is chosen, moves or is touched, and it is always the same drop: the plate of
  * the open app, the word that is chosen, the knob of a switch, a word or sign under the pointer, with half the light. In the
@@ -59,7 +59,7 @@ public:
     explicit TypeTheme(const Setting& setting) : Theme(setting)
     {
         m_colours = typeColours(setting.dark);
-        m_measures = { .title = 28, .page = 28, .titleLine = 34, .pageLine = 34, .rail = 60, .titleBar = 40, .panel = 368, .findBar = 44, .dockStrip = 60,
+        m_measures = { .title = 34, .page = 34, .titleLine = 42, .pageLine = 42, .rail = 60, .titleBar = 40, .panel = 368, .findBar = 44, .dockStrip = 60,
                        .plateRadius = double(measure(14)), .tileMark = { 8, 6 }, .row = 32, .groundRadius = 10, .sheetRadius = 12,
                        .command = 28, .commandPadding = 6, .commandReach = 6, .commandGlyph = 16, .button = 36, .buttonRadius = 8,
                        .sign = { 28, 28 }, .signGlyph = 16, .glyphLine = 1.6 * setting.textScale, .arrows = true, .step = 28, .stepReach = 8,
@@ -98,31 +98,27 @@ public:
 
     QStringList fontFiles() const override
     {
-        return Theme::fontFiles() << QStringLiteral(":/fonts/FamiljenGrotesk-Regular.ttf") << QStringLiteral(":/fonts/FamiljenGrotesk-SemiBold.ttf");
+        return Theme::fontFiles() << QStringLiteral(":/fonts/BarlowCondensed-SemiBold.ttf");
     }
 
-    /** What is read is Hanken Grotesk; names and headings are Familjen Grotesk, which is drawn with more of a hand. */
+    /** Tall and narrow letters tell a title at once, but are slow to read when small. So nothing else has them, not even an app's name in a list. */
     QFont font(Text text, bool strong) const override
     {
         QFont font = Theme::font(text, strong);
-        if (text == Text::Small || text == Text::Body) { return font; }
-        font.setFamilies(QStringList(QStringLiteral("Familjen Grotesk")) << font.families());
-        if (text == Text::Large) { return font; }
+        if (text != Text::Title && text != Text::Page) { return font; }
+        font.setFamilies(QStringList(QStringLiteral("Barlow Condensed")) << font.families());
         font.setWeight(QFont::DemiBold);
         font.setLetterSpacing(QFont::AbsoluteSpacing, -.01 * font.pixelSize());
         return font;
     }
 
-    /** One column has one kind of figure, and the other family's 1 has a foot. */
-    QFont figureFont(Text text) const override { return Theme::font(text, false); }
-
     /** A question is a heading too, but a whole sentence: small enough for a usual one to stay on one line. */
     QString styleSheet() const override
     {
-        const int high = measure(28);
-        const int mark = (high - measure(18)) / 2 + measure(2); // The capitals of this family stand below the middle of their line.
-        return Theme::styleSheet() + QStringLiteral("hub--PlainText#boxText { font-family: \"Familjen Grotesk\"; font-size: %1px; qproperty-lineHeight: %2; }\n"
-                                                    "QLabel#boxMark { margin-top: %3px; }\n").arg(measure(22)).arg(high).arg(mark);
+        const int high = measure(32);
+        const int mark = (high - measure(18)) / 2 + measure(1); // The capitals of this family stand below the middle of their line.
+        return Theme::styleSheet() + QStringLiteral("hub--PlainText#boxText { font-family: \"Barlow Condensed\"; font-size: %1px; qproperty-lineHeight: %2; }\n"
+                                                    "QLabel#boxMark { margin-top: %3px; }\n").arg(measure(26)).arg(high).arg(mark);
     }
 
     QFont buttonFont(ButtonLook look) const override { return look == ButtonLook::Command ? font(Text::Small, false) : Theme::buttonFont(look); }

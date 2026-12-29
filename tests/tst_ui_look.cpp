@@ -1183,7 +1183,7 @@ private slots:
         box.open();
         const auto* text = box.findChild<PlainText*>(QStringLiteral("boxText"));
         QVERIFY(text);
-        QCOMPARE(text->heightForWidth(text->width()), theme::current().measure(28));
+        QCOMPARE(text->heightForWidth(text->width()), theme::current().measure(32));
         box.reject();
     }
 

@@ -88,7 +88,7 @@ def copy_licenses(qt, sources, out):
     # The LGPL of Qt and the exception of the GCC libraries both build on this text, which those packages leave out.
     ours = Path(__file__).resolve().parents[1] / "licenses"
     shutil.copyfile(ours / "GPL-3.0.txt", out / "GPL-3.0.txt")
-    for font in ("OFL-HankenGrotesk.txt", "OFL-FamiljenGrotesk.txt"): # For the fonts inside the program.
+    for font in ("OFL-HankenGrotesk.txt", "OFL-BarlowCondensed.txt"): # For the fonts inside the program.
         shutil.copyfile(ours / font, out / font)
     shutil.copyfile(ours / "wayland-protocols.txt", out / "wayland-protocols.txt") # For its module.
     notice = (Path(__file__).parent / "THIRD-PARTY.md").read_text(encoding="utf-8")

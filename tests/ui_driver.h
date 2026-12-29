@@ -13,6 +13,7 @@
 #include "ui/Motion.h"
 #include "ui/Views.h"
 #include "ui/Windows.h"
+#include "ui/controls/Scroll.h"
 #include "ui/panel/PanelRows.h"
 #include "ui/window/ServiceList.h"
 #include "ui_preview.h"
@@ -158,7 +159,9 @@ inline QWidget* hitAt(QWidget* widget)
 {
     for (QWidget* parent = widget->parentWidget(); parent; parent = parent->parentWidget())
     {
-        if (auto* area = qobject_cast<QScrollArea*>(parent)) { area->ensureWidgetVisible(widget); }
+        // Ours knows what its rows go under at both ends.
+        if (auto* ours = qobject_cast<QuietScroll*>(parent)) { ours->reveal(QRect(widget->mapTo(ours->widget(), QPoint()), widget->size()), 8); }
+        else if (auto* area = qobject_cast<QScrollArea*>(parent)) { area->ensureWidgetVisible(widget); }
     }
     QWidget* window = widget->window();
     QWidget* hit = window->childAt(widget->mapTo(window, widget->rect().center()));

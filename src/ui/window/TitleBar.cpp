@@ -6,6 +6,7 @@
 
 #include "ui/Format.h"
 
+#include <QPaintEvent>
 #include <QPainter>
 
 #include <algorithm>
@@ -13,6 +14,11 @@
 
 namespace hub
 {
+
+namespace
+{
+constexpr int BehindName = 14;                              // From there to the end of the shelf.
+}
 
 /** Minimise, maximise or restore, close. Not a Tab stop, as in every window: the keyboard has the system's own keys. */
 class TitleBar::Caption : public ShellButton
@@ -80,7 +86,7 @@ private:
     bool m_down = false;
 };
 
-TitleBar::TitleBar(const TitleBarLook& look, QWidget* parent) : TitleBarView(parent), m_look(look)
+TitleBar::TitleBar(const TitleBarLook& look, QWidget* parent) : TitleBarView(parent), m_look(look), m_shelfEnd(new Tween(this, [this](double) { update(); }))
 {
     sign(Glyph::Back, QStringLiteral("Back"), QStringLiteral("Back (Alt+Left)"), TitleCommand::Back);
     sign(Glyph::Forward, QStringLiteral("Forward"), QStringLiteral("Forward (Alt+Right)"), TitleCommand::Forward);
@@ -158,9 +164,17 @@ void TitleBar::setTextStart(int x)
     place();
 }
 
+void TitleBar::setBelow(PanelView* panel)
+{
+    if (m_below == panel) { return; }
+    m_below = panel;
+    update();
+}
+
 void TitleBar::resizeEvent(QResizeEvent*)
 {
     place();
+    m_shelfEnd->jump(m_shelfEnd->target());
 }
 
 void TitleBar::place()
@@ -192,20 +206,61 @@ void TitleBar::place()
         x += m_look.name - m_look.signGap;
     }
     else { x += m_look.alone; }
+    const QSize name = m_name->sizeHint();
+    const int wide = std::clamp(std::min(width() * 26 / 100 - 24, last - x), 0, name.width());
+    if (theme.hasShelves())
+    {
+        const double signsEnd = theme.shelfOf(m_signs.front()->geometry(), m_signs.back()->geometry()).right();
+        const double end = m_state.showName && wide > 0 ? x + wide - 1 + theme.measure(BehindName) : signsEnd;
+        if (m_shelfEnd->value() < signsEnd) { m_shelfEnd->jump(end); } // The first time.
+        else { m_shelfEnd->go(end, theme.motion().slide, theme.motion().out); }
+    }
     if (!m_name->isHidden())
     {
-        const QSize name = m_name->sizeHint();
-        const int wide = std::clamp(std::min(width() * 26 / 100 - 24, last - x), 0, name.width());
         m_name->setGeometry(x, middle - name.height() / 2, wide, name.height());
         x += wide - 1 + m_look.message;                     // A label is one pixel wider than its text.
+        if (theme.hasShelves()) { x += theme.measure(BehindName); }
     }
     x = std::max(x, m_textStart);
     m_message->setGeometry(x, 0, std::max(0, last - x), height());
 }
 
-void TitleBar::paintEvent(QPaintEvent*)
+QRectF TitleBar::shelf() const
+{
+    if (!m_state.hasApp || !theme::current().hasShelves()) { return {}; }
+    QRectF shelf = theme::current().shelfOf(m_signs.front()->geometry(), m_signs.back()->geometry());
+    shelf.setRight(m_shelfEnd->value());
+    return shelf;
+}
+
+void TitleBar::paintShelves(QPainter& painter, const QPaintEvent& event)
+{
+    const Theme& theme = theme::current();
+    if (!theme.hasShelves()) { return; }
+    theme.paintShelf(painter, theme.shelfOf(m_dock->geometry(), m_dock->geometry()));
+    const QRectF shelf = this->shelf();
+    const bool covers = m_below && m_below->isVisible() && m_below->scrollPosition() > 0;
+    if (shelf.isEmpty()) { return; }
+    const QColor trace = m_state.service ? theme.appColour(*m_state.service) : QColor();
+    if (!covers)
+    {
+        theme.paintShelf(painter, shelf, trace);
+        return;
+    }
+    const QRect all = shelf.toAlignedRect();
+    theme.paintShelf(painter, shelf, trace, [&](QPainter& on)
+    {
+        const QPoint at = m_below->pos() - pos();
+        const QRect seen = all.adjusted(-Theme::ShelfSees, -Theme::ShelfSees, Theme::ShelfSees, Theme::ShelfSees).translated(-at) & m_below->rect();
+        if (!seen.isEmpty()) { m_below->QWidget::render(&on, seen.topLeft() + at, QRegion(seen), QWidget::DrawChildren); }
+    });
+    theme::paintWhole(*this, event, all);
+}
+
+void TitleBar::paintEvent(QPaintEvent* event)
 {
     QPainter painter(this);
+    paintShelves(painter, *event);
     for (const SignButton* button : std::as_const(m_signs)) { button->paintRing(painter); }
     m_dock->paintRing(painter);
     if (!m_state.ownFrame) { return; }

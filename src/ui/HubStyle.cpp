@@ -8,6 +8,7 @@
 #include "boxes/Sheet.h"
 #include "core/Geometry.h"
 #include "ui/Icons.h"
+#include "ui/MenuGround.h"
 #include "ui/Motion.h"
 #include "ui/Theme.h"
 #include "ui/Views.h"
@@ -113,7 +114,13 @@ private:
     static void shape(QWidget& popup)
     {
         const Measures& measures = theme::measures();
-        if (qobject_cast<QMenu*>(&popup)) { cutCorners(popup, int(measures.groundRadius)); }
+        if (qobject_cast<QMenu*>(&popup) && theme::current().drawsMenus())
+        {
+            // Without a compositor the room for the shadow would be black.
+            if (blendsWithScreen()) { popup.clearMask(); }
+            else { cutCorners(popup, int(measures.groundRadius), {}, MenuGround::body(popup).toRect()); }
+        }
+        else if (qobject_cast<QMenu*>(&popup)) { cutCorners(popup, int(measures.groundRadius)); }
         else if (isTip(&popup)) { cutCorners(popup, int(measures.commandRadius)); }
     }
 
@@ -193,9 +200,10 @@ HubStyle::HubStyle() : QProxyStyle(QStyleFactory::create(QStringLiteral("Fusion"
 void HubStyle::polish(QWidget* widget)
 {
     QProxyStyle::polish(widget);
-    const bool menu = qobject_cast<QMenu*>(widget);
+    auto* const menu = qobject_cast<QMenu*>(widget);
     if (menu || isTip(widget))
     {
+        if (menu && !menu->findChild<MenuGround*>(QString(), Qt::FindDirectChildrenOnly)) { new MenuGround(*menu); }
         // Both come here before they have a window, and after a change of the look a second time.
         if (!widget->testAttribute(Qt::WA_WState_Created))
         {

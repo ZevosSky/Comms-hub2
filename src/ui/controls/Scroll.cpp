@@ -54,8 +54,22 @@ void QuietScroll::reveal(const QRect& area, int margin)
 {
     const QRect wanted = area.adjusted(0, -margin, 0, margin);
     QScrollBar* bar = verticalScrollBar();
-    if (wanted.bottom() > bar->value() + viewport()->height()) { bar->setValue(wanted.bottom() - viewport()->height()); }
-    if (wanted.top() < bar->value()) { bar->setValue(wanted.top()); }
+    const int room = viewport()->height() - m_below;
+    if (wanted.bottom() > bar->value() + room) { bar->setValue(wanted.bottom() - room); }
+    if (wanted.top() < bar->value() + m_above) { bar->setValue(wanted.top() - m_above); }
+}
+
+void QuietScroll::setCovered(int above, int below)
+{
+    m_below = below;
+    if (m_above == above) { return; }
+    m_above = above;
+    if (!m_overBar)
+    {
+        m_overBar = new QWidget;
+        addScrollBarWidget(m_overBar, Qt::AlignTop);
+    }
+    m_overBar->setFixedHeight(above);
 }
 
 Veil::Veil(QColor Colours::* ground, bool above, QWidget* parent) : QWidget(parent), m_ground(ground), m_above(above)
@@ -64,12 +78,17 @@ Veil::Veil(QColor Colours::* ground, bool above, QWidget* parent) : QWidget(pare
     hide();
 }
 
+void Veil::paint(QPainter& painter, const QRectF& area, const QColor& ground, bool above, int solid)
+{
+    QLinearGradient out(0, above ? area.bottom() : area.top(), 0, above ? area.top() + solid : area.bottom() - solid);
+    for (const auto& [at, share] : { std::pair(0.0, 0.0), std::pair(.4, .3), std::pair(1.0, 1.0) }) { out.setColorAt(at, theme::withAlpha(ground, share)); }
+    painter.fillRect(area, out);
+}
+
 void Veil::paintEvent(QPaintEvent*)
 {
-    const QColor ground = theme::colours().*m_ground;
-    QLinearGradient out(0, m_above ? height() : 0, 0, m_above ? 0 : height());
-    for (const auto& [at, share] : { std::pair(0.0, 0.0), std::pair(.4, .3), std::pair(1.0, 1.0) }) { out.setColorAt(at, theme::withAlpha(ground, share)); }
-    QPainter(this).fillRect(rect(), out);
+    QPainter painter(this);
+    paint(painter, rect(), theme::colours().*m_ground, m_above, m_solid);
 }
 
 } // namespace hub

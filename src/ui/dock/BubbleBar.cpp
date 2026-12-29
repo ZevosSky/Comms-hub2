@@ -7,6 +7,7 @@
 #include "ui/Format.h"
 
 #include <QBoxLayout>
+#include <QPainter>
 
 namespace hub
 {
@@ -83,6 +84,14 @@ void BubbleBar::resizeEvent(QResizeEvent*)
     makeRoom();
 }
 
+void BubbleBar::paintEvent(QPaintEvent*)
+{
+    const Theme& theme = theme::current();
+    if (!theme.hasShelves() || m_back->isHidden()) { return; }
+    QPainter painter(this);
+    theme.paintShelf(painter, theme.shelfOf(m_back->geometry(), m_reload->geometry(), true));
+}
+
 int BubbleBar::widthWithWords() const
 {
     const Theme& theme = theme::current();
@@ -114,6 +123,7 @@ void BubbleBar::render(const BubbleBarState& state)
     m_picture->setVisible(state.service.has_value());
     if (state.service) { m_picture->setService(*state.service); }
     m_name->setPlain(state.name.isEmpty() ? QStringLiteral("Comms Hub") : format::singleLine(state.name));
+    if (m_back->isHidden() == state.hasApp) { update(); }   // What they lie on comes or goes with them.
     m_back->setVisible(state.hasApp);
     m_back->setEnabled(state.canGoBack);
     m_reload->setVisible(state.hasApp);

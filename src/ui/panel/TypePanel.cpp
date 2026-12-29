@@ -136,7 +136,7 @@ int TypePanel::layOut()
     m_names = std::max(m_names, firstColumn());             // Names come and go; the second column may move out for a longer one, but not back.
     m_sections.clear();
 
-    int y = 6;
+    int y = rise() + 6;
     for (const panel::Section& section : content().sections)
     {
         if (!m_sections.isEmpty()) { y += 44; }

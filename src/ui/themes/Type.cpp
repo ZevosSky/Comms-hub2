@@ -8,15 +8,24 @@
  * Colour: two tones of ink; the open app has its own, in the rim of its plate and as a bead before its name in the panel; red
  * is an unread count, or words about a failure.
  *
- * All that is at rest is flat. Glass is only what is chosen, moves or is touched, and it is always the same drop: the plate of
- * the open app, the word that is chosen, the knob of a switch, a word or sign under the pointer, with half the light. In the
- * rail and the dock it means "open" and nothing else, so there the pointer brings a flat ground. A word on it stands on its flat
- * middle, which has one colour, so it can be read as well as beside it. Nothing in a dialog is glass but its switches. Where the
- * system asks for plain grounds a drop is one, with a line around it.
+ * What is read is flat, on the ground. Glass is only what is pressed, and there are two kinds of it.
+ *
+ * A drop is what is chosen, moves or is touched: the plate of the open app, the word that is chosen, the knob of a switch, the
+ * entry of a menu, a word or sign under the pointer, with half the light. In the rail and the dock it means "open" and nothing
+ * else, so there the pointer brings a flat ground. A word on it stands on its flat middle, which has one colour.
+ *
+ * A shelf is what floats above the rest and stays: the signs of the title bar, "Dock mode", the heading of the settings at the
+ * panel's foot, the two signs beside a value, a menu. It is a tone darker than a drop and has less light, for a drop lies on
+ * it. The panel's rows go under the shelves: at the rim they are seen, bent, and in the middle, where words stand, next to
+ * nothing is left of them. That of the signs has a trace of the open app's colour. Above and below, the rows fade; nothing is
+ * cut off. The page is never touched: glass over it would be a guess at what is there.
+ *
+ * Where the system asks for plain grounds both are that, with a line around them.
  */
 #include "ui/themes/Themes.h"
 
 #include "ui/Glass.h"
+#include "ui/MenuGround.h"
 #include "ui/dialogs/AppForm.h"
 #include "ui/dialogs/AppPicker.h"
 #include "ui/dock/BubbleBar.h"
@@ -60,9 +69,9 @@ public:
     {
         m_colours = typeColours(setting.dark);
         m_measures = { .title = 28, .page = 28, .titleLine = 34, .pageLine = 34, .rail = 60, .titleBar = 40, .panel = 368, .findBar = 44, .dockStrip = 60,
-                       .plateRadius = double(measure(14)), .tileMark = { 8, 6 }, .row = 32, .groundRadius = 10, .sheetRadius = 12,
+                       .plateRadius = double(measure(14)), .tileMark = { 8, 6 }, .row = 32, .groundRadius = 16, .sheetRadius = 12,
                        .command = 28, .commandPadding = 6, .commandReach = 6, .commandGlyph = 16, .button = 36, .buttonRadius = 8,
-                       .sign = { 28, 28 }, .signGlyph = 16, .glyphLine = 1.6 * setting.textScale, .arrows = true, .step = 28, .stepReach = 8,
+                       .sign = { 28, 28 }, .signGlyph = 16, .glyphLine = 1.6 * setting.textScale, .arrows = true, .step = 28,
                        .field = 36, .fieldPadding = 12, .toggle = { 38, 20 } };
         m_motion.move = 160;
         m_motion.slide = 200;
@@ -122,7 +131,11 @@ public:
         const int high = measure(28);
         const int mark = (high - measure(18)) / 2 + measure(2); // The capitals of this family stand below the middle of their line.
         return Theme::styleSheet() + QStringLiteral("hub--PlainText#boxText { font-family: \"Familjen Grotesk\"; font-size: %1px; qproperty-lineHeight: %2; }\n"
-                                                    "QLabel#boxMark { margin-top: %3px; }\n").arg(measure(22)).arg(high).arg(mark);
+                                                    "QLabel#boxMark { margin-top: %3px; }\n"
+                                                    "hub--Sheet { qproperty-lit: true; }\n"
+                                                    "QMenu { background: transparent; border: 0; padding: %4px; }\n"
+                                                    "QMenu::item:selected { background: transparent; }\n"
+                                                    "QMenu::separator { margin: 5px 14px; }\n").arg(measure(22)).arg(high).arg(mark).arg(MenuGround::Room + MenuRim);
     }
 
     QFont buttonFont(ButtonLook look) const override { return look == ButtonLook::Command ? font(Text::Small, false) : Theme::buttonFont(look); }
@@ -219,6 +232,84 @@ public:
         });
     }
 
+    bool hasShelves() const override { return true; }
+
+    void paintShelf(QPainter& painter, const QRectF& shape, const QColor& trace = {}, const std::function<void(QPainter&)>& below = {}) const override
+    {
+        const double radius = shape.height() / 2;
+        if (glass::isUnwanted())
+        {
+            painter.save();
+            painter.setRenderHint(QPainter::Antialiasing);
+            painter.setPen(QPen(theme::mix(m_colours.group, m_colours.quiet, .5), 1));
+            painter.setBrush(m_colours.group);
+            painter.drawRoundedRect(shape.adjusted(.5, .5, -.5, -.5), radius - .5, radius - .5);
+            painter.restore();
+            return;
+        }
+        const bool dark = setting().dark;
+        glass::Body body = glassBody(shape.height());
+        body.rim = std::min(measure(10) * 1.0, shape.height() * .3);
+        body.bend = body.rim * -.6;                 // Rows that go under it are pressed together there, and not just cut off.
+        body.light = theme::withAlpha(body.light, body.light.alphaF() * (dark ? .6 : 1));
+        body.tint = theme::withAlpha(m_colours.group, .93); // Below 4.5 to 1 the secondary ink would be with less, over a full switch.
+        body.rimTint = theme::withAlpha(m_colours.group, .4);
+        body.haze = measure(6);
+        if (trace.isValid()) { body.trace = theme::withAlpha(trace, dark ? .2 : .22); }
+        glass::Below seen;
+        if (below)
+        {
+            seen = [&](QPainter& on)
+            {
+                on.fillRect(shape.adjusted(-ShelfSees, -ShelfSees, ShelfSees, ShelfSees), m_colours.frame);
+                below(on);
+            };
+        }
+        glass::paint(painter, shape, radius, body, seen);
+    }
+
+    bool drawsMenus() const override { return true; }
+
+    /** Thick, and clear only at the rim: the words stand on a ground that nothing behind the menu can change. */
+    void paintMenu(QPainter& painter, const QRectF& body, const QRectF& chosen, double share) const override
+    {
+        const double radius = m_measures.groundRadius;
+        if (glass::isUnwanted())
+        {
+            painter.save();
+            painter.setRenderHint(QPainter::Antialiasing);
+            painter.setPen(QPen(m_colours.quiet, 1));
+            painter.setBrush(m_colours.group);
+            painter.drawRoundedRect(body.adjusted(.5, .5, -.5, -.5), radius - .5, radius - .5);
+            painter.restore();
+        }
+        else
+        {
+            const bool dark = setting().dark;
+            glass::Body glass = glassBody(measure(44));
+            glass.rim = MenuRim + 4;
+            glass.light = theme::withAlpha(glass.light, glass.light.alphaF() * (dark ? .8 : 1));
+            glass.tint = dark ? m_colours.group : m_colours.frame; // On a white one no white drop would be seen.
+            glass.rimTint = theme::withAlpha(glass.tint, .87);
+            glass.fall = 1;
+            glass.blur = MenuGround::Room - 1.0;
+            glass::paint(painter, body, radius, glass);
+        }
+        if (share <= 0 || chosen.isEmpty()) { return; }
+        painter.save();
+        painter.setOpacity(painter.opacity() * share);
+        const double inner = radius - MenuRim;              // The two corners have one centre.
+        if (glass::isUnwanted()) { paintPlainDrop(painter, chosen, inner); }
+        else
+        {
+            glass::Body drop = glassBody(chosen.height());
+            drop.tint = m_colours.chosen;
+            drop.isKept = false;
+            glass::paint(painter, chosen, inner, drop);
+        }
+        painter.restore();
+    }
+
     std::unique_ptr<PanelView> createPanel(QWidget* parent) const override { return std::make_unique<TypePanel>(parent); }
 
     std::unique_ptr<TitleBarView> createTitleBar(QWidget* parent) const override
@@ -255,6 +346,8 @@ public:
     }
 
 private:
+    static constexpr int MenuRim = 5;                       ///< Between the edge of a menu and its entries.
+
     /** The clear glass of everything in this theme. A lower body is a thinner one, down to the drop of a switch. */
     glass::Body glassBody(double height) const
     {

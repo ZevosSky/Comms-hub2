@@ -486,6 +486,7 @@ void StepperRow::paintEvent(QPaintEvent*)
 {
     QPainter painter(this);
     rows::paintLabel(painter, rect(), labelWidth(width()), m_label, theme::colours().ink);
+    if (theme::current().hasShelves()) { theme::current().paintShelf(painter, theme::current().shelfOf(m_less->geometry(), m_more->geometry(), true)); }
     for (const ShellButton* button : { static_cast<ShellButton*>(m_value), static_cast<ShellButton*>(m_less), static_cast<ShellButton*>(m_more) }) { button->paintRing(painter); }
 }
 

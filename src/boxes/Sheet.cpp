@@ -112,9 +112,23 @@ void Sheet::paintEvent(QPaintEvent*)
     }
     // A thin line, because the page behind it can have the same colour and can't be shaded.
     const QColor ink = palette().color(QPalette::WindowText);
-    const auto towards = [](int from, int to) { return from + (to - from) / 6; };
+    const auto towards = [&](int share)
+    {
+        const auto part = [share](int from, int to) { return from + (to - from) / share; };
+        return QColor(part(ground.red(), ink.red()), part(ground.green(), ink.green()), part(ground.blue(), ink.blue()));
+    };
+    QLinearGradient line(0, 0, 0, height());
+    if (m_isLit)
+    {
+        const bool dark = ground.lightness() < 128;         // On a light ground the line is a shade, and that lies below.
+        const double corner = std::min(.4, 60.0 / std::max(1, height()));
+        line.setColorAt(0, towards(dark ? 3 : 8));
+        line.setColorAt(corner, towards(7));
+        line.setColorAt(1 - corner, towards(7));
+        line.setColorAt(1, towards(dark ? 5 : 4));
+    }
     painter.setRenderHint(QPainter::Antialiasing);
-    painter.setPen(QColor(towards(ground.red(), ink.red()), towards(ground.green(), ink.green()), towards(ground.blue(), ink.blue())));
+    painter.setPen(m_isLit ? QPen(QBrush(line), 1) : QPen(towards(6)));
     painter.setBrush(ground);
     painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), m_cornerRadius - 0.5, m_cornerRadius - 0.5);
 }

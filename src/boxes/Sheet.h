@@ -20,6 +20,7 @@ class Sheet : public QDialog
 {
     Q_OBJECT
     Q_PROPERTY(int cornerRadius READ cornerRadius WRITE setCornerRadius)
+    Q_PROPERTY(bool lit MEMBER m_isLit)                     ///< Light falls on its edge from above, as on glass. Else the line around it is even.
 
 public:
     explicit Sheet(QWidget* parent);
@@ -56,6 +57,7 @@ private:
 
     QMetaObject::Connection m_whenBack;                     ///< While it waits for the user.
     int m_cornerRadius = 0;
+    bool m_isLit = false;
     bool m_askedByPage = false;
 };
 

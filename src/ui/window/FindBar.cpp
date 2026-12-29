@@ -111,6 +111,7 @@ void FindBar::paintEvent(QPaintEvent*)
 {
     QPainter painter(this);
     painter.fillRect(rect(), theme::current().findsOnSheet() ? theme::colours().group : theme::colours().frame);
+    if (theme::current().hasShelves()) { theme::current().paintShelf(painter, theme::current().shelfOf(m_previous->geometry(), m_next->geometry(), true)); }
     for (const SignButton* button : std::as_const(m_signs)) { button->paintRing(painter); }
 }
 

@@ -73,8 +73,9 @@ to the buttons around it, because a page keeps Tab for itself.
 A change shows at once: open pages stay as they are, and so does what you have typed in a box.
 
 Text is as large as the system's, between 100 and 150 %, and rows, buttons and the panel grow with it. Nothing moves when
-the system asks for reduced motion. The drops are drawn as glass; where Windows has its transparency effects off, in high
-contrast, in a remote session and with the battery saver on, they are plain grounds with a line around them.
+the system asks for reduced motion. The drops, and what the signs lie on, are drawn as glass; where Windows has its
+transparency effects off, in high contrast, in a remote session and with the battery saver on, they are plain grounds with a
+line around them.
 
 The app brings its own fonts, [Hanken Grotesk](https://github.com/marcologous/hanken-grotesk) and [Familjen
 Grotesk](https://github.com/Familjen-Sthlm/Familjen-Grotesk), both under the SIL Open Font License.

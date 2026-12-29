@@ -1748,6 +1748,9 @@ void TestSignIn::holdsInTheseCasesToo_data()
         { { StoreTakes, 1, 3'000, 10'000 }, { ScannerIsFirst, 0, 800, 0 }, { Open, 0, 0, 5'000 }, { Leave, 0, 0, 5 }, { Open, 0, 0, 0 } });
     add("the disk fails as the app goes, and what it was made of is still there",
         { { StoreTakes, 1, 0, 5'000 }, { Open, 1, 0, 100 }, { StoreIs, 3, 0, 0 }, { Leave, 1, 0, 10 }, { ProfileBreaks, 0, 0, 5'000 } });
+    add("broken, and somebody has its files open for minutes",
+        { { Open, 1, 0, 1'000 }, { Leave, 1, 0, 10'000 }, { ScannerIsFirst, 0, 800, 0 }, { Open, 0, 0, 300 }, { StoreIs, 2, 0, 0 },
+          { ProfileBreaks, 0, 0, 200'000 } });
     add("erased, and a page of another browser is late",
         { { StoreTakes, 1, 600, 0 }, { PagesTake, 1, 25'000, 0 }, { Open, 0, 0, 10'000 }, { Erase, 0, 30, 1'000 }, { OpenElsewhere, 1, 0, 1'000 } });
     add("ended by force, and broken at the next start",

@@ -266,6 +266,7 @@ private:
         bool isGivenUp = false;                             ///< Every try was without it since it came back.
         bool isRefused = false;                             ///< The store could not do what somebody waited for,
         bool isKeptBusy = false;                            ///< because somebody had a file of a broken one.
+        bool mustGoBack = false;                            ///< It was asked for, and has not happened yet.
         bool staysClear = false;                            ///< It could not be put away, and nobody has used it since.
         qint64 unstopped = 0;                               ///< How long somebody has waited while it was being put away,
         qint64 goingBack = 0;                               ///< and between two tries to go back.
@@ -1368,7 +1369,8 @@ private:
         // Edge deletes what is left of an erased one when it ends.
         profile.staysClear = job.task == Task::PutAway ? !isDone && outcome != Outcome::NotNow && outcome != Outcome::Stopped
                            : profile.staysClear || (job.task == Task::Forget && isDone);
-        if (job.task == Task::GoBack) { profile.isKeptBusy = outcome == Outcome::NotNow; }
+        if (job.task == Task::GoBack) { profile.isKeptBusy = profile.mustGoBack = outcome == Outcome::NotNow; }
+        else if (isDone && job.task != Task::GetBack) { profile.mustGoBack = false; }
         if (job.task == Task::GetBack && outcome == Outcome::Done) { profile.isGivenUp = false; }
         const Inside inside(m_insideEdge);
         job.answer({ outcome });
@@ -1613,6 +1615,8 @@ private:
             // On a disk that fails nobody can. What it was made of stays for the next start.
             const bool canGoBack = page.mayGoBack && m_storeIs != Outcome::Failed;
             if (page.isLastTry && canGoBack && life.hasFile && life.isLess) { fault(u"a profile is broken, and nobody takes what it was made of"_s); }
+            const bool isEmptied = profile.mustGoBack && profile.madeOf && !isEraser && life.hasFile && life.isLess;
+            if (isEmptied) { fault(u"an app gets an empty profile, and the one that works is still there"_s); }
             if (page.isLastTry && life.isSeenHeld) { fault(u"a page is handed out that is known to be signed out"_s); }
         }
         m_tally.served += life.isUsed ? 0 : 1;

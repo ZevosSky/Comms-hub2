@@ -16,7 +16,7 @@ $work = "$env:RUNNER_TEMP\over"
 $port = 8124
 $script:wrong = 0
 $script:pictures = @()
-Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Drawing, System.Windows.Forms
+Add-Type -AssemblyName System.Drawing, System.Windows.Forms
 
 function Say([bool]$good, [string]$what) {
     if ($good) { "right $what"; return }
@@ -49,43 +49,89 @@ function Save-Picture([string]$name) {
 
 # ------------------------------------------------------------------------------------------------------------------------- windows
 
-$all = [Windows.Automation.AutomationElement]
-function Find-Button([int]$process, [string]$name) {
-    $of = [Windows.Automation.PropertyCondition]::new($all::ProcessIdProperty, $process)
-    $wanted = [Windows.Automation.AndCondition]::new(
-        [Windows.Automation.PropertyCondition]::new($all::NameProperty, $name),
-        [Windows.Automation.PropertyCondition]::new($all::IsEnabledProperty, $true),
-        [Windows.Automation.PropertyCondition]::new($all::ControlTypeProperty, [Windows.Automation.ControlType]::Button))
-    foreach ($window in $all::RootElement.FindAll('Children', $of)) {
-        $found = $window.FindFirst('Descendants', $wanted)
-        if ($found -and -not $found.Current.IsOffscreen) { return $found }
+Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+
+public static class Hand
+{
+    delegate bool Each(IntPtr window, IntPtr data);
+    [StructLayout(LayoutKind.Sequential)] struct Rect { public int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)] struct Point { public int X, Y; }
+    [DllImport("user32.dll")] static extern bool EnumWindows(Each each, IntPtr data);
+    [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr window, Each each, IntPtr data);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowTextW(IntPtr window, StringBuilder text, int size);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassNameW(IntPtr window, StringBuilder text, int size);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr window);
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window, out Rect rect);
+    [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point point);
+    [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr window, uint which);
+    [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int width, int height, uint flags);
+    [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] static extern void mouse_event(uint flags, uint x, uint y, uint data, UIntPtr extra);
+
+    static string Text(IntPtr window) { var text = new StringBuilder(400); GetWindowTextW(window, text, 400); return text.ToString().Replace("&", ""); }
+    static string Kind(IntPtr window) { var text = new StringBuilder(100); GetClassNameW(window, text, 100); return text.ToString(); }
+
+    public static List<IntPtr> Children(int process)
+    {
+        var found = new List<IntPtr>();
+        EnumWindows((window, _) =>
+        {
+            uint owner;
+            GetWindowThreadProcessId(window, out owner);
+            if (owner == process && IsWindowVisible(window)) { EnumChildWindows(window, (child, __) => { found.Add(child); return true; }, IntPtr.Zero); }
+            return true;
+        }, IntPtr.Zero);
+        return found;
     }
-    return $null
-}
-function Get-Names([int]$process) {
-    $of = [Windows.Automation.PropertyCondition]::new($all::ProcessIdProperty, $process)
-    $names = foreach ($window in $all::RootElement.FindAll('Children', $of)) {
-        foreach ($one in $window.FindAll('Descendants', [Windows.Automation.Condition]::TrueCondition)) { if ($one.Current.Name) { "'$($one.Current.Name)'" } }
+    /** That one can press now. */
+    public static IntPtr Button(int process, string name)
+    {
+        return Children(process).Find(window => Kind(window) == "Button" && Text(window) == name && IsWindowVisible(window) && IsWindowEnabled(window));
     }
-    return ($names | Select-Object -Unique -First 40) -join ' '
+    public static string Texts(int process)
+    {
+        var texts = new List<string>();
+        foreach (IntPtr window in Children(process)) { if (IsWindowVisible(window) && Text(window) != "") { texts.Add("'" + Text(window) + "'" + (IsWindowEnabled(window) ? "" : " (grey)")); } }
+        return string.Join(" ", texts);
+    }
+    /** With the mouse, and only if the button is what lies there. */
+    public static bool Press(IntPtr button)
+    {
+        IntPtr top = GetAncestor(button, 2);
+        SetWindowPos(top, new IntPtr(-1), 0, 0, 0, 0, 0x13); // In front of the console, without the focus.
+        Rect rect;
+        GetWindowRect(button, out rect);
+        var middle = new Point { X = (rect.Left + rect.Right) / 2, Y = (rect.Top + rect.Bottom) / 2 };
+        SetCursorPos(middle.X, middle.Y);
+        System.Threading.Thread.Sleep(100);
+        if (WindowFromPoint(middle) != button) { return false; }
+        mouse_event(2, 0, 0, 0, UIntPtr.Zero);
+        System.Threading.Thread.Sleep(60);
+        mouse_event(4, 0, 0, 0, UIntPtr.Zero);
+        return true;
+    }
 }
-# The button appears when the installer has got there. Posted and not sent: a button may open a box and not come back until it is closed.
-Add-Type -Namespace Hub -Name Native -MemberDefinition @'
-[DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr window, uint message, IntPtr w, IntPtr l);
 '@
+function Test-Button([int]$process, [string]$name) { [Hand]::Button($process, $name) -ne [IntPtr]::Zero }
+# The button appears when the installer has got there.
 function Push([int]$process, [string]$name, [int]$seconds = 60) {
     $watch = [Diagnostics.Stopwatch]::StartNew()
     while ($watch.Elapsed.TotalSeconds -lt $seconds) {
-        $button = $null
-        try { $button = Find-Button $process $name } catch { }
-        if ($button) {
-            $null = [Hub.Native]::PostMessageW([IntPtr]$button.Current.NativeWindowHandle, 0x00F5, 0, 0) # BM_CLICK
-            if (Wait-Until { try { -not (Find-Button $process $name) } catch { $true } } 4) { return } # A window that is not in front may not have heard it.
+        $button = [Hand]::Button($process, $name)
+        if ($button -ne [IntPtr]::Zero -and [Hand]::Press($button)) {
+            if (Wait-Until { [Hand]::Button($process, $name) -ne $button } 4) { return }
+            "note '$name' is pressed once more"
         }
         Start-Sleep -Milliseconds 100
     }
-    $script:wrong++
-    "WRONG there is no button '$name'. There are: $(Get-Names $process)"
+    Save-Picture "no $name"
+    throw "There is no button '$name', or it does nothing. There are: $([Hand]::Texts($process))"
 }
 
 # ------------------------------------------------------------------------------------------------------------- what a user would do
@@ -107,14 +153,14 @@ function Install-ByHand([string]$setup, [string]$picture, [switch]$isRunning) {
     $null = $p.Handle
     Push $p.Id 'Install'
     if ($isRunning) {
-        $asks = Wait-Until { try { Find-Button $p.Id 'Retry' } catch { } } 30
+        $asks = Wait-Until { Test-Button $p.Id 'Retry' } 30
         Say $asks 'it says that the program is still running'
         Save-Picture "$picture, still running"
         Stop-Hub
         Push $p.Id 'Retry'
     }
     Push $p.Id 'Next >' 180
-    $null = Wait-Until { try { Find-Button $p.Id 'Finish' } catch { } } 30
+    $null = Wait-Until { Test-Button $p.Id 'Finish' } 30
     Save-Picture "$picture, finished"
     Push $p.Id 'Finish'
     Say ($p.WaitForExit(60000) -and $p.ExitCode -eq 0) "the installer ends with 0 and not $(if ($p.HasExited) { $p.ExitCode })"
@@ -205,11 +251,14 @@ try {
     Say $gone "its folder is gone$(if (-not $gone) { ': ' + ((Get-Files | Select-Object -First 12) -join ' ') })"
     Say (-not (Test-Path $shortcut) -and -not (Test-Path $uninstallKey)) 'and the shortcut, and what Windows knows of it'
     Say (Test-Path "$settings\hub-config.json") 'the settings and sign-ins stay'
+} catch {
+    $script:wrong++
+    "WRONG it ends here: $_ $($_.InvocationInfo.PositionMessage)"
 } finally {
     Stop-Hub
     if (-not $server.HasExited) { $server.Kill($true) }
-    Read-Shared "$work\page-errors.txt"
 }
+Read-Shared "$work\page-errors.txt"
 "$script:wrong wrong"
 $i = 0
 foreach ($picture in $script:pictures) {

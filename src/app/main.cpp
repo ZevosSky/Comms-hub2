@@ -9,6 +9,8 @@
 #include "boxes/Box.h"
 #include "core/ConfigStore.h"
 #include "engine/Engine.h"
+#include "platform/InputMethod.h"
+#include "platform/OwnMemory.h"
 #include "platform/SureEnd.h"
 #include "platform/dock/DockStage.h"
 #include "ui/ThemeHost.h"
@@ -25,6 +27,7 @@
 #include <cstdio>
 #include <cstring>
 #include <memory>
+#include <optional>
 #include <thread>
 #include <vector>
 
@@ -52,8 +55,9 @@ constexpr char HelpText[] =
     "\n"
     "  --hidden              Start in the notification area.\n"
     "  --profile-dir <path>  Keep settings and sign-ins in this folder instead of the usual one.\n"
+    "                        Choose one where only you can write.\n"
     "  --self-test           Check the browser engine and the app on this PC, print the results and exit.\n"
-    "  -v, --version         Print the version and exit.\n"
+    "  -v, --version         Print the version, on Linux also that of the web engine, and exit.\n"
     "  -h, --help            Print this help and exit.\n";
 
 #ifdef Q_OS_WIN
@@ -82,6 +86,8 @@ bool answeredOnConsole(int argc, char** argv)
         if (std::strcmp(argv[i], "--version") == 0 || std::strcmp(argv[i], "-v") == 0)
         {
             std::puts("Comms Hub " COMMSHUB_VERSION);
+            // The scripts that make packages read this line as well.
+            if (const QString engine = hub::Engine::installed(); !engine.isEmpty()) { std::puts(qUtf8Printable(engine)); }
             return true;
         }
         if (std::strcmp(argv[i], "--help") == 0 || std::strcmp(argv[i], "-h") == 0)
@@ -218,6 +224,7 @@ int startAgain(const QByteArray& program, QList<QByteArray> arguments)
     for (QByteArray& argument : arguments) { pointers.push_back(argument.data()); }
     pointers.push_back(nullptr);
     qputenv(GoesOn, "1");
+    hub::closeMemory();                                     // The new one is open again, but it inherits the limits.
     ::execv(program.constData(), pointers.data());
     ::execv("/proc/self/exe", pointers.data());             // The file is gone: an update is under way.
     std::fprintf(stderr, "Comms Hub: could not start again: %s\n", std::strerror(errno));
@@ -239,7 +246,9 @@ int runHub(QApplication& app, const Wishes& wishes, bool& again)
 {
     const bool standard = wishes.folder.isEmpty();
     const hub::AppPaths paths = pathsFor(wishes.folder);
-    if (const QString problem = paths.prepare(); !problem.isEmpty()) { return failToStart(problem); }
+    QString warning;
+    if (const QString problem = paths.prepare(&warning); !problem.isEmpty()) { return failToStart(problem); }
+    if (!warning.isEmpty()) { std::fprintf(stderr, "Comms Hub: %s\n", qUtf8Printable(warning)); }
 
     // Before the engine touches the profiles: two browsers on one profile damage it.
     hub::SingleInstance instance(paths.data);
@@ -252,6 +261,7 @@ int runHub(QApplication& app, const Wishes& wishes, bool& again)
     case hub::SingleInstance::Role::Failed:
         return failToStart(u"The folder %1 cannot be written."_s.arg(QDir::toNativeSeparators(paths.data)));
     }
+    paths.discardDumps();
 
     QString error;
     std::unique_ptr<hub::Engine> engine = hub::Engine::create({ paths.profiles(), wishes.goesOn }, &error);
@@ -259,6 +269,7 @@ int runHub(QApplication& app, const Wishes& wishes, bool& again)
 
     hub::HubOptions options;
     options.dataFolder = paths.data;
+    options.folderWarning = warning;
     options.electronFolder = paths.electron;
     options.startHidden = wishes.hidden;
     options.standardProfile = standard;
@@ -298,9 +309,11 @@ int run(int& argc, char** argv, bool platformIsNamed, bool& again)
     const bool themeChosen = choosePlatformTheme();
     const bool goesOn = qEnvironmentVariableIsSet(GoesOn);
     qunsetenv(GoesOn);
+    std::optional<hub::InputMethodForStart> inputMethod(std::in_place);
 #endif
     QApplication app(argc, argv);
 #ifndef Q_OS_WIN
+    inputMethod.reset();
     if (themeChosen) { qunsetenv("QT_QPA_PLATFORMTHEME"); }
 #endif
     QCoreApplication::setApplicationVersion(QStringLiteral(COMMSHUB_VERSION));
@@ -335,6 +348,7 @@ int main(int argc, char** argv)
     attachConsole();
 #endif
     if (answeredOnConsole(argc, argv)) { return 0; }
+    hub::guardMemory();
 
     const QList<QByteArray> started(argv, argv + argc);     // Both the engine and Qt take out what is theirs.
     hub::Engine::prepareProcess(argc, argv);

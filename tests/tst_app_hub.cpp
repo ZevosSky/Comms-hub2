@@ -10,8 +10,10 @@
 #include "Helper.h"
 #include "Screens.h"
 
+#include "app/AppPaths.h"
 #include "app/Autostart.h"
 #include "app/DesktopMotion.h"
+#include "app/DownloadGate.h"
 #include "app/Downloads.h"
 #include "app/HubApp.h"
 #include "app/LinkOpener.h"
@@ -20,17 +22,20 @@
 #include "app/Notifier.h"
 #include "app/PermissionBroker.h"
 #include "app/PopupGate.h"
+#include "app/PortalGreeting.h"
 #include "app/Prompts.h"
 #include "app/SingleInstance.h"
 #include "app/UpdateChecker.h"
 #include "app/WakeWatcher.h"
 #include "boxes/Box.h"
 #include "core/ConfigStore.h"
+#include "platform/OwnMemory.h"
 #include "platform/SureEnd.h"
 #include "platform/VirtualDesktop.h"
 #include "ui/Icons.h"
 #include "ui/Motion.h"
 #include "ui/ThemeHost.h"
+#include "ui/Words.h"
 #include "ui/controls/Text.h"
 #include "ui/window/Messages.h"
 #include "ui/window/WindowHome.h"
@@ -83,6 +88,7 @@
 #include <chrono>
 #include <csignal>
 #include <cstdio>
+#include <cstdlib>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -91,7 +97,10 @@
 
 #ifndef Q_OS_WIN
 #include <fcntl.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/xattr.h>
 #include <sys/un.h>
 #include <unistd.h>
 #endif
@@ -150,6 +159,7 @@ struct EngineLog
     bool engineOutlivedViews = false;
     bool reportsOrphanedDownloads = true;
     bool canSlowPages = true;
+    bool lacksFixes = false;
     QString refused; ///< The app whose pages cannot be created.
     std::function<void(bool)> answerDeletion;
     QStringList forgotten;
@@ -171,6 +181,7 @@ public:
     QString description() const override { return u"Test engine"_s; }
     bool reportsOrphanedDownloads() const override { return m_log.reportsOrphanedDownloads; }
     bool canSlowPages() const override { return m_log.canSlowPages; }
+    bool lacksFixes() const override { return m_log.lacksFixes; }
     std::unique_ptr<WebView> createView(const Service& service, WebViewDelegate&) override
     {
         if (service.id == m_log.refused) { return nullptr; }
@@ -478,6 +489,39 @@ signals:
 private:
     QDBusConnection m_bus;
 };
+
+/** Looks at whoever asks it something, as the real one does. Here that is this program. */
+class WatchfulPortal : public QObject
+{
+    Q_OBJECT
+    Q_CLASSINFO("D-Bus Interface", "org.freedesktop.portal.NetworkMonitor")
+
+public:
+    WatchfulPortal() : m_bus(QDBusConnection::connectToBus(QDBusConnection::SessionBus, u"watchful"_s))
+    {
+        m_bus.registerObject(u"/org/freedesktop/portal/desktop"_s, this, QDBusConnection::ExportAllSlots);
+        registered = m_bus.registerService(u"org.freedesktop.portal.Desktop"_s);
+    }
+    ~WatchfulPortal() override
+    {
+        m_bus.unregisterService(u"org.freedesktop.portal.Desktop"_s);
+        m_bus = QDBusConnection(QString());
+        QDBusConnection::disconnectFromBus(u"watchful"_s);
+    }
+
+    bool registered = false;
+    QList<bool> couldLook; ///< For each question.
+
+public slots:
+    bool GetAvailable()
+    {
+        couldLook.append(isOpenToOthers(QCoreApplication::applicationPid()));
+        return true;
+    }
+
+private:
+    QDBusConnection m_bus;
+};
 #endif
 
 #ifdef COMMSHUB_DBUS
@@ -573,17 +617,50 @@ int runHolder(int argc, char** argv)
 }
 #endif
 
+#ifdef Q_OS_LINUX
+/** For leavesNothingInFreedMemory(): what the program does first, and later, tried out in a process of its own. */
+int runGuarded()
+{
+    constexpr char Secret = 'S';
+    rlimit started {};
+    rlimit now {};
+    const rlimit wished { 4096, RLIM_INFINITY };
+    if (::getrlimit(RLIMIT_CORE, &started) != 0 || (started.rlim_max == RLIM_INFINITY && ::setrlimit(RLIMIT_CORE, &wished) != 0)) { return 1; }
+    ::getrlimit(RLIMIT_CORE, &started);
+
+    guardMemory();
+    ::getrlimit(RLIMIT_CORE, &now);
+    std::fputs(now.rlim_cur == 0 && now.rlim_max == started.rlim_max ? "no core file, " : "core files, ", stdout);
+    // The next block of the size gets the same place, and with it whatever the last one has left there.
+    constexpr size_t Size = 100000;
+    const auto take = [] { return static_cast<volatile char*>(std::malloc(Size)); };
+    volatile char* block = take();
+    for (size_t i = 0; i < Size; ++i) { block[i] = Secret; }
+    std::free(const_cast<char*>(block));
+    block = take();
+    bool isThere = false;
+    for (size_t i = 0; i < Size; ++i) { isThere = isThere || block[i] == Secret; }
+    std::free(const_cast<char*>(block));
+    std::fputs(isThere ? "still there, " : "overwritten, ", stdout);
+    closeMemory();                                          // Programs that are started from here now have what the user has set.
+    ::getrlimit(RLIMIT_CORE, &now);
+    std::puts(now.rlim_cur == started.rlim_cur ? "core files again" : "no core files for others");
+    return 0;
+}
+#endif
+
 constexpr int LongMs = 120000; // Then a copy that nobody has ended does so itself.
 
-/** The copy that runs, in a process of its own. It hangs for `ms`; a stubborn one does not end when asked to. */
+/** The copy that runs, in a process of its own. It hangs for `ms`; a stubborn one does not end when asked to, a closed one has opened a page. */
 int runOtherCopy(int argc, char** argv)
 {
     QCoreApplication app(argc, argv);
     SingleInstance instance(QString::fromLocal8Bit(argv[2]));
     if (instance.claim() != SingleInstance::Role::Primary) { return 1; }
 #ifndef Q_OS_WIN
-    if (argc > 4) { std::signal(SIGTERM, SIG_IGN); }
+    if (QByteArrayView(argv[4]).contains("stubborn")) { std::signal(SIGTERM, SIG_IGN); }
 #endif
+    if (QByteArrayView(argv[4]).contains("closed")) { closeMemory(); }
     std::puts("ready");
     std::fflush(stdout);
     QThread::msleep(QByteArrayView(argv[3]).toULong());
@@ -762,11 +839,25 @@ private slots:
     void looksForUpdatesOnceADay();
     void measuresMemory();
     void readsOwnMemory();
+    void estimatesWhatIsClosed();
+    void leavesNothingInFreedMemory();
+    void theDesktopSeesWhoAsks();
+    void deletesOldDumps();
     void measuresSeldomBesideAnotherWindow();
     void knowsWhenMemoryIsShort();
     void unusedAppsGoWhenMemoryRunsShort();
     void limitsPopups();
     void decidesPermissions();
+#ifndef Q_OS_WIN
+    void pickedFoldersArePrivate_data();
+    void pickedFoldersArePrivate();
+    void sharedGroupsGetAWarning();
+    void foldersWithAListGetAWarning();
+    void disksWithoutRightsAreNotRefused();
+#else
+    void foldersOutsideTheUsersOwnArePrivate();
+#endif
+    void saysOnceThatTheFolderIsOpen();
     void runsOnce();
     void findsTheRunningCopyUnderAnyName();
     void passesTheActivationTokenOn();
@@ -842,6 +933,7 @@ private slots:
     void limitsPopupsOfAnApp();
     void letsOwnSiteUseTheCamera();
     void asksForOtherSites();
+    void asksBeforeAPageTalksToThisComputer();
     void remembersABlock();
     void withdrawsQuestionsOnNavigation();
     void alwaysAsksForTheScreen();
@@ -861,6 +953,12 @@ private slots:
     void saysWhyADownloadFailed_data();
     void saysWhyADownloadFailed();
     void saysThatADownloadWasRefused();
+    void aPageSavesOneFileWithoutAClick();
+    void aYesIsForTheSiteInTheLine();
+    void waitingFilesAreOfferedAgain();
+    void filesAfterAClickAreSaved();
+    void edgeAsksAboutMoreFiles();
+    void savedFilesNameTheirSender();
     void aPopupsDownloadOutlivesIt();
     void saveAsCanBeCancelled();
     void saveAsNamesTheAppAndNeedsItOnScreen();
@@ -908,6 +1006,7 @@ private slots:
     void aPageBesideOtherWorkIsSlowed_data();
     void aPageBesideOtherWorkIsSlowed();
     void aPopOutIsSlowedOnItsOwn();
+    void thePanelHearsOfAnOldEngine();
 #ifdef Q_OS_LINUX
     void whatOpensALinkGetsNoneOfOurFiles();
 #endif
@@ -1230,6 +1329,72 @@ void TestAppHub::readsOwnMemory()
     QCOMPARE(processMemory(-1), -1);
 }
 
+void TestAppHub::leavesNothingInFreedMemory()
+{
+#if defined(Q_OS_LINUX) && !defined(__SANITIZE_ADDRESS__)
+    QProcess guarded;
+    startSelf(guarded, { u"--guarded"_s });
+    QVERIFY(guarded.waitForFinished(20000));
+    QCOMPARE(guarded.readAllStandardOutput(), "no core file, overwritten, core files again\n");
+#else
+    QSKIP("Linux only, and the sanitizers bring a heap of their own");
+#endif
+}
+
+/** The portal refuses whom it can't look into. It looks once, at the first question on each connection to the bus. */
+void TestAppHub::theDesktopSeesWhoAsks()
+{
+#ifdef COMMSHUB_DBUS
+    if (!QDBusConnection::sessionBus().isConnected()) { QSKIP("needs the dbus-daemon program"); }
+    if (::geteuid() == 0) { QSKIP("root may look into everybody"); }
+    closeMemory();
+    const auto isOpen = [] { return isOpenToOthers(QCoreApplication::applicationPid()); };
+    auto portal = std::make_unique<WatchfulPortal>();
+    QVERIFY(portal->registered);
+    const PortalGreeting greeting;
+    QTRY_VERIFY(!portal->couldLook.isEmpty());
+    QCOMPARE(portal->couldLook, QList<bool>({ true }));
+    QTRY_VERIFY(!isOpen());
+
+    portal.reset();                                         // One that starts later has seen nobody.
+    QTest::qWait(100);
+    QVERIFY(!isOpen());
+    portal = std::make_unique<WatchfulPortal>();
+    QVERIFY(portal->registered);
+    QTRY_VERIFY(!portal->couldLook.isEmpty());
+    QCOMPARE(portal->couldLook, QList<bool>({ true }));
+    QTRY_VERIFY(!isOpen());
+#else
+    QSKIP("built without D-Bus");
+#endif
+}
+
+void TestAppHub::deletesOldDumps()
+{
+    QTemporaryDir folder;
+    AppPaths paths = AppPaths::custom(folder.path());
+    const QDir data(paths.data);
+    const auto write = [&](const QString& name, const QByteArray& bytes)
+    {
+        QFile file(data.filePath(name));
+        return QDir().mkpath(QFileInfo(file).path()) && file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size();
+    };
+    const QByteArray dump = "\x7f""ELF"_ba.leftJustified(16, '\0') + QByteArray("\4\0rest", 6);
+    const QByteArray program = "\x7f""ELF"_ba.leftJustified(16, '\0') + QByteArray("\3\0rest", 6);
+    const QString reports = u"profiles/EBWebView/Crashpad/reports/"_s;
+    const QStringList kept { u"core.txt"_s, u"core.7"_s, u"score"_s, u"hub-config.json"_s, u"core.d/core"_s, reports + u"metadata"_s };
+    QVERIFY(write(u"core"_s, dump) && write(u"core.1234"_s, dump) && write(reports + u"a.dmp"_s, "MDMP"));
+    for (const QString& name : kept) { QVERIFY(write(name, name == "core.7"_L1 ? program : name == "core.txt"_L1 ? "my notes"_ba : dump)); }
+
+    paths.discardDumps();
+    QVERIFY(!data.exists(reports + u"a.dmp"_s));
+    QVERIFY(data.exists(u"core"_s) && data.exists(u"core.1234"_s));
+    paths.isPicked = false;
+    paths.discardDumps();
+    QVERIFY(!data.exists(u"core"_s) && !data.exists(u"core.1234"_s));
+    for (const QString& name : kept) { QVERIFY2(data.exists(name), qPrintable(name)); }
+}
+
 void TestAppHub::measuresSeldomBesideAnotherWindow()
 {
     screens::set({ { u"desk"_s, { 0, 0, 1920, 1080 } } });   // On a small screen the panel with the figures starts closed.
@@ -1340,6 +1505,153 @@ void TestAppHub::decidesPermissions()
     QCOMPARE(decidePermission(Permission::Notifications, own, false, {}), Deny);
     QCOMPARE(decidePermission(Permission::ClipboardRead, own, true, {}), Deny);
     QCOMPARE(decidePermission(Permission::Camera, {}, true, {}), Deny);
+    // Servers on this computer and at home: not even the app's own site may just go there.
+    for (const auto& [permission, key] : { std::pair(Permission::ThisComputer, u"this-computer"_s), std::pair(Permission::LocalNetwork, u"local-network"_s) })
+    {
+        QCOMPARE(permissionKeys(permission), QStringList { key });
+        QCOMPARE(decidePermission(permission, own, true, {}), Ask);
+        QCOMPARE(decidePermission(permission, own, false, {}), Ask);
+        QCOMPARE(decidePermission(permission, own, false, { { u"camera"_s, true } }), Ask);
+        QCOMPARE(decidePermission(permission, own, false, { { key, true } }), Allow);
+        QCOMPARE(decidePermission(permission, own, true, { { key, false } }), Deny);
+    }
+}
+
+#ifndef Q_OS_WIN
+void TestAppHub::pickedFoldersArePrivate_data()
+{
+    QTest::addColumn<uint>("mode");
+    QTest::addColumn<bool>("starts");
+    QTest::newRow("only mine") << 0700u << true;
+    QTest::newRow("others may look") << 0755u << true;
+    QTest::newRow("everybody may write") << 0777u << false;
+    QTest::newRow("others may write") << 0757u << false;
+    QTest::newRow("everybody, but each his own, as in /tmp") << 01777u << true;
+}
+
+/** Whoever may write in the folder above can put a folder of his own in the place of ours, and gets every sign-in after that. */
+void TestAppHub::pickedFoldersArePrivate()
+{
+    QFETCH(const uint, mode);
+    QFETCH(const bool, starts);
+    QTemporaryDir root;
+    const QString above = root.filePath(u"above"_s);
+    QVERIFY(QDir().mkpath(above + u"/between"_s));
+    QCOMPARE(::chmod(QFile::encodeName(above).constData(), static_cast<mode_t>(mode)), 0);
+    const auto shut = qScopeGuard([&] { ::chmod(QFile::encodeName(above).constData(), 0700); });
+    const QString data = above + u"/between/hub"_s;
+    QString warning;
+    const QString problem = AppPaths::custom(data).prepare(&warning);
+    QCOMPARE(problem.isEmpty(), starts);
+    QVERIFY(starts || problem.contains(data));
+    QCOMPARE(warning, QString());
+    if (starts) { QCOMPARE(QFile::permissions(data) & (QFile::ReadGroup | QFile::ReadOther | QFile::ExeOther), QFile::Permissions()); }
+
+    // A link that leads there, or one that lies there, is no way round it.
+    const QString link = root.filePath(u"link"_s);
+    QVERIFY(QFile::link(above + u"/between"_s, link));
+    QCOMPARE(AppPaths::custom(link + u"/hub"_s).prepare().isEmpty(), starts);
+    const QString safe = root.filePath(u"safe"_s);
+    QVERIFY(QDir().mkpath(safe));
+    QVERIFY(QFile::link(safe, above + u"/way"_s));
+    QCOMPARE(AppPaths::custom(above + u"/way/hub"_s).prepare().isEmpty(), starts);
+
+    // The usual place needs none of this.
+    AppPaths usual;
+    usual.data = above + u"/usual"_s;
+    QCOMPARE(usual.prepare(&warning), QString());
+    QCOMPARE(warning, QString());
+}
+
+void TestAppHub::sharedGroupsGetAWarning()
+{
+    gid_t groups[64];
+    const int count = ::getgroups(64, groups);
+    const gid_t* const other = std::find_if(groups, groups + std::max(count, 0), [](gid_t one) { return one != ::getegid() && one != 0; });
+    if (count <= 0 || other == groups + count) { QSKIP("This user is in no other group."); }
+    QTemporaryDir root;
+    const QString above = root.filePath(u"team"_s);
+    QVERIFY(QDir().mkpath(above));
+    QCOMPARE(::chown(QFile::encodeName(above).constData(), ::geteuid(), *other), 0);
+    QCOMPARE(::chmod(QFile::encodeName(above).constData(), 0770), 0);
+    QString warning;
+    QCOMPARE(AppPaths::custom(above + u"/hub"_s).prepare(&warning), QString());
+    QVERIFY2(warning.startsWith(u"Other users of this computer may be able to open "_s), qPrintable(warning));
+}
+
+/** "setfacl -m u:somebody:rwx" on the folder above. */
+void TestAppHub::foldersWithAListGetAWarning()
+{
+    QTemporaryDir root;
+    const QString above = root.filePath(u"listed"_s);
+    QVERIFY(QDir().mkpath(above));
+    QCOMPARE(::chmod(QFile::encodeName(above).constData(), 0770), 0);
+    struct Entry { quint16 tag; quint16 rights; quint32 id; };
+    constexpr quint32 Nobody = ~0u;
+    const struct { quint32 version; Entry entries[5]; } list { 2, { { 0x01, 7, Nobody }, { 0x02, 7, 12345 }, { 0x04, 0, Nobody }, { 0x10, 7, Nobody },
+                                                                    { 0x20, 0, Nobody } } };
+    if (::setxattr(QFile::encodeName(above).constData(), "system.posix_acl_access", &list, sizeof(list), 0) != 0) { QSKIP("No such lists here."); }
+    QString warning;
+    QCOMPARE(AppPaths::custom(above + u"/hub"_s).prepare(&warning), QString());
+    QVERIFY2(warning.startsWith(u"Other users of this computer may be able to open "_s), qPrintable(warning));
+}
+
+/** A disk mounted for everybody says 0777 for each folder on it. That is worth a word and no reason not to start. */
+void TestAppHub::disksWithoutRightsAreNotRefused()
+{
+    QTemporaryDir root;
+    const QString above = root.filePath(u"disk"_s);
+    QVERIFY(QDir().mkpath(above + u"/hub"_s));
+    QCOMPARE(::chmod(QFile::encodeName(above).constData(), 0777), 0);
+    QCOMPARE(reachAbove(above + u"/hub"_s, false), Reach::Certain);
+    QCOMPARE(reachAbove(above + u"/hub"_s, true), Reach::Perhaps);
+    // A link to it from another disk is a folder like any other there.
+    struct stat here {};
+    struct stat there {};
+    QTemporaryDir other(u"/dev/shm/comms-hub-test-XXXXXX"_s);
+    if (!other.isValid() || ::stat(QFile::encodeName(root.path()).constData(), &here) != 0
+        || ::stat(QFile::encodeName(other.path()).constData(), &there) != 0 || here.st_dev == there.st_dev) { QSKIP("There is no second disk."); }
+    QVERIFY(QFile::link(above, other.filePath(u"link"_s)));
+    QCOMPARE(::chmod(QFile::encodeName(other.path()).constData(), 0777), 0);
+    QCOMPARE(reachAbove(other.filePath(u"link/hub"_s), true), Reach::Certain);
+}
+#else
+/** Below the drive itself, where a new folder is open to everybody who signs in on the PC. */
+void TestAppHub::foldersOutsideTheUsersOwnArePrivate()
+{
+    const QString drive = QDir::rootPath();
+    const QString made = drive + u"comms-hub-test-%1"_s.arg(QCoreApplication::applicationPid());
+    if (!QDir().mkdir(made)) { QSKIP("This user may not make a folder there."); }
+    const auto tidy = qScopeGuard([&] { QDir(made).removeRecursively(); });
+    QString warning;
+    QCOMPARE(AppPaths::custom(made).prepare(&warning), QString());
+    QVERIFY2(warning.startsWith(u"Other users of this computer may be able to open "_s), "a folder that the user made is let through without a word");
+    // One that the program makes says nothing, neither then nor at the next start.
+    for (int time = 0; time < 2; ++time)
+    {
+        warning.clear();
+        QCOMPARE(AppPaths::custom(made + u"/inner"_s).prepare(&warning), QString());
+        QCOMPARE(warning, QString());
+    }
+    QVERIFY(QDir(made + u"/inner"_s).mkpath(u"profiles"_s));
+}
+#endif
+
+void TestAppHub::saysOnceThatTheFolderIsOpen()
+{
+    const QString warning = u"Others may look in here."_s;
+    const auto warn = [&](HubOptions& options) { options.folderWarning = warning; };
+    const auto told = [](HubConfig& config) { config.settings.toldOfOpenFolder = true; };
+    const Fixture first({}, false, false, warn);
+    QCOMPARE(first.message(), warning);
+    QVERIFY(first.app->snapshot().settings.toldOfOpenFolder);
+    const Fixture later(told, false, false, warn);
+    QCOMPARE(later.message(), QString());
+    QVERIFY(later.app->snapshot().settings.toldOfOpenFolder);
+    // It was closed meanwhile, so the next time is news again.
+    const Fixture closed(told);
+    QCOMPARE(closed.message(), QString());
+    QVERIFY(!closed.app->snapshot().settings.toldOfOpenFolder);
 }
 
 void TestAppHub::runsOnce()
@@ -1586,11 +1898,9 @@ QByteArray lockText(qint64 id, const QString& program, const QString& computer)
 }
 
 /** Starts one that hangs for `ms`. */
-bool startOtherCopy(QProcess& process, const QTemporaryDir& folder, int ms, bool stubborn = false)
+bool startOtherCopy(QProcess& process, const QTemporaryDir& folder, int ms, const QString& kind = u"closed"_s)
 {
-    QStringList arguments { u"--copy"_s, folder.path(), QString::number(ms) };
-    if (stubborn) { arguments.append(u"stubborn"_s); }
-    startSelf(process, arguments);
+    startSelf(process, { u"--copy"_s, folder.path(), QString::number(ms), kind });
     return process.waitForReadyRead(20000) && process.readAllStandardOutput().startsWith("ready");
 }
 
@@ -1700,17 +2010,18 @@ void TestAppHub::aCopyThatHangsIsNoRunningCopy()
 
 void TestAppHub::aCopyThatHangsCanBeEnded_data()
 {
-    QTest::addColumn<bool>("stubborn");
-    QTest::newRow("ends when asked to") << false;
-    QTest::newRow("has to be stopped") << true;
+    QTest::addColumn<QString>("kind");
+    QTest::newRow("ends when asked to") << u"closed"_s;
+    QTest::newRow("has to be stopped") << u"closed, stubborn"_s;
+    QTest::newRow("before its first page") << u"open"_s;
 }
 
 void TestAppHub::aCopyThatHangsCanBeEnded()
 {
-    QFETCH(bool, stubborn);
+    QFETCH(QString, kind);
     QTemporaryDir folder;
     QProcess hanging;
-    QVERIFY(startOtherCopy(hanging, folder, LongMs, stubborn));
+    QVERIFY(startOtherCopy(hanging, folder, LongMs, kind));
     const auto answer = [](const QString& label)
     {
         auto* timer = new QTimer;
@@ -1778,6 +2089,24 @@ void TestAppHub::aSlowCopyClosesTheQuestion()
     QCOMPARE(slow.state(), QProcess::Running);
     slow.kill();
     QVERIFY(slow.waitForFinished(10000));
+}
+
+/** Two of the same kind and in the same state. One of them doesn't say what it has. */
+void TestAppHub::estimatesWhatIsClosed()
+{
+#ifdef Q_OS_LINUX
+    if (::geteuid() == 0) { QSKIP("root may look into everybody"); }
+    QTemporaryDir folders[2];
+    QProcess copies[2];
+    QVERIFY(startOtherCopy(copies[0], folders[0], LongMs, u"open"_s));
+    QVERIFY(startOtherCopy(copies[1], folders[1], LongMs, u"closed"_s));
+    QVERIFY(!isOpenToOthers(copies[1].processId()));
+    const double known = double(processMemory(copies[0].processId()));
+    const double estimated = double(processMemory(copies[1].processId()));
+    QVERIFY2(estimated > known * 0.75 && estimated < known * 1.25, qPrintable(u"%1 MB, and it is %2 MB"_s.arg(estimated / 1e6).arg(known / 1e6)));
+#else
+    QSKIP("Linux only");
+#endif
 }
 
 void TestAppHub::clickedLinksGetMoreRoom()
@@ -3182,6 +3511,38 @@ void TestAppHub::asksForOtherSites()
     QTRY_COMPARE(openQuestions().size(), 0);
 }
 
+void TestAppHub::asksBeforeAPageTalksToThisComputer()
+{
+    Fixture hub;
+    const QUrl company(u"https://company.okta.example/"_s);
+    hub.page(u"one"_s)->reportCommit(OneHome);
+    QVERIFY(!hub.ask(u"one"_s, OneHome, Permission::LocalNetwork).has_value());
+    QTRY_COMPARE(openQuestions().size(), 1);
+    QCOMPARE(openQuestions().first()->text(), u"one wants to talk to other devices in your network"_s);
+    QVERIFY(press(u"Not now"_s));
+    QCOMPARE(hub.lastAnswer(), std::optional(false));
+
+    QVERIFY(!hub.ask(u"one"_s, company, Permission::ThisComputer).has_value());
+    QCOMPARE(openQuestions().first()->text(), u"one wants to talk to programs on this computer"_s);
+    QVERIFY(openQuestions().first()->detail().contains("https://company.okta.example"_L1));
+    openQuestions().first()->checkBox()->setChecked(true);
+    QVERIFY(press(u"Allow"_s));
+    QCOMPARE(hub.lastAnswer(), std::optional(true));
+    QCOMPARE(hub.ask(u"one"_s, company, Permission::ThisComputer), std::optional(true)); // Remembered, for this alone.
+    QVERIFY(!hub.ask(u"one"_s, company, Permission::LocalNetwork).has_value());
+    QVERIFY(press(u"Not now"_s));
+    QTRY_COMPARE(openQuestions().size(), 0);
+    // It is no call: the app may sleep.
+    hub.app->selectService(u"two"_s);
+    hub.app->sleepService(u"one"_s);
+    QTRY_VERIFY(!hub.page(u"one"_s));
+    // It is still there after a restart.
+    ConfigStore store(hub.folder.path(), {});
+    hub.app->saveNow();
+    store.load();
+    QCOMPARE(store.config().permissions.value(u"one"_s).value(u"https://company.okta.example"_s), (QHash<QString, bool> { { u"this-computer"_s, true } }));
+}
+
 void TestAppHub::remembersABlock()
 {
     {
@@ -3619,15 +3980,16 @@ void TestAppHub::saysThatADownloadWasRefused()
         Fixture hub;
         Page& page = *hub.page(u"one"_s);
         QStringList paths;
+        const DownloadOrigin own { OneHome, false, {} };
         for (int i = 0; i < 40; ++i)
         {
-            if (const QString path = hub.app->downloadPath(page, u"a.txt"_s); !path.isEmpty()) { paths.append(path); }
+            if (const QString path = hub.app->downloadPath(page, u"a.txt"_s, own); !path.isEmpty()) { paths.append(path); }
         }
         QCOMPARE(paths.size(), 30);
         QCOMPARE(hub.message(), u"A download from one was refused. Too many started at once. Try again in a moment."_s);
         // A page that goes on says nothing new.
         hub.app->mainWindow()->findChild<Messages*>()->dismiss();
-        QCOMPARE(hub.app->downloadPath(page, u"a.txt"_s), QString());
+        QCOMPARE(hub.app->downloadPath(page, u"a.txt"_s, own), QString());
         QCOMPARE(hub.message(), QString());
     }
 #ifndef Q_OS_WIN
@@ -3645,6 +4007,185 @@ void TestAppHub::saysThatADownloadWasRefused()
     Fixture hub({}, false, false, [](HubOptions& options) { options.downloadFolder = options.dataFolder + u"/hub-config.json/downloads"_s; });
     QCOMPARE(hub.app->downloadPath(*hub.page(u"one"_s), u"a.txt"_s), QString());
     QCOMPARE(hub.message(), u"A download from one was refused. The folder cannot be written to."_s);
+}
+
+void TestAppHub::aPageSavesOneFileWithoutAClick()
+{
+    Fixture hub;
+    const QUrl stranger(u"https://ads.example/a.exe"_s);
+    Page* const page = hub.page(u"one"_s);
+    page->reportCommit(OneHome);
+    int started = 0;
+    const DownloadOrigin unasked { stranger, true, [&]() { ++started; } };
+    const auto save = [&](const DownloadOrigin& from) { return !hub.app->downloadPath(*page, u"a.exe"_s, from).isEmpty(); };
+    QVERIFY(save(unasked));
+    QCOMPARE(hub.message(), QString());
+    for (int i = 0; i < 3; ++i) { QVERIFY(!save(unasked)); }
+    QCOMPARE(hub.message(), u"one wants to save more files from ads.example."_s);
+    QCOMPARE(started, 0);
+    // One yes is for those that wait and for what follows from there, however much it is.
+    QVERIFY(hub.pressInMessage(u"Save"_s));
+    QCOMPARE(started, 3);
+    for (int i = 0; i < 25; ++i) { QVERIFY(save(unasked)); }
+
+    // Nor does it run out: a page may need an hour for all its files.
+    DownloadGate gate;
+    gate.allow(u"a"_s, u"ads.example"_s);
+    for (int i = 0; i < 25; ++i) { QVERIFY(gate.admit(u"a"_s, u"ads.example"_s, true, i * 3600000)); }
+
+    // It was for that page.
+    page->reportCommit(OneHome);
+    QVERIFY(save(unasked));
+    QVERIFY(!save(unasked));
+    page->reportCommit(OneHome);
+    QVERIFY(hub.pressInMessage(u"Save"_s));
+    QCOMPARE(started, 3);
+    QVERIFY(save(unasked));
+    QVERIFY(!save(unasked));
+}
+
+/** The line names one site, so the yes is for no other. */
+void TestAppHub::aYesIsForTheSiteInTheLine()
+{
+    Fixture hub;
+    Page* const page = hub.page(u"one"_s);
+    page->reportCommit(OneHome);
+    QStringList started;
+    const auto save = [&](const QString& address)
+    {
+        return !hub.app->downloadPath(*page, u"a.bin"_s, { QUrl(address), true, [&started, address]() { started.append(address); } }).isEmpty();
+    };
+    // A stranger does not use up what the app itself may save.
+    const QString ads = u"https://ads.example/a"_s;
+    const QString own = u"https://files.one.example.com/a"_s;
+    QVERIFY(save(ads) && save(own));
+    QVERIFY(!save(ads));
+    QCOMPARE(hub.message(), u"one wants to save more files from ads.example."_s);
+    QVERIFY(!save(own));
+    QCOMPARE(hub.message(), u"one wants to save more files from files.one.example.com."_s);
+    QVERIFY(!save(u"https://cdn.ads.example/b"_s) && !save(u"https://third.example/c"_s));
+    QCOMPARE(hub.message(), u"one wants to save more files from third.example."_s);
+    QVERIFY(started.isEmpty());
+
+    QVERIFY(hub.pressInMessage(u"Save"_s));
+    QCOMPARE(started, QStringList(u"https://third.example/c"_s));
+    QVERIFY(hub.pressInMessage(u"Save"_s));
+    QCOMPARE(started.mid(1), QStringList(own));
+    QVERIFY(save(own) && !save(ads));
+    // All hosts of a site are one.
+    QVERIFY(hub.pressInMessage(u"Save"_s));
+    QCOMPARE(started.mid(2), QStringList({ ads, u"https://cdn.ads.example/b"_s, ads }));
+    QVERIFY(save(u"https://more.ads.example/d"_s));
+}
+
+/** The line goes by itself after a while. Whoever was elsewhere then finds it when he comes back. */
+void TestAppHub::waitingFilesAreOfferedAgain()
+{
+    Fixture hub;
+    Page* const page = hub.page(u"one"_s);
+    page->reportCommit(OneHome);
+    QWidget* const window = hub.app->mainWindow();
+    auto* const messages = window->findChild<Messages*>();
+    const auto save = [&]() { return !hub.app->downloadPath(*page, u"a.bin"_s, { QUrl(u"https://ads.example/a"_s), true, {} }).isEmpty(); };
+    const QString line = u"one wants to save more files from ads.example."_s;
+    QWidget other;
+    other.show();
+    if (QGuiApplication::platformName() == "offscreen"_L1) { other.activateWindow(); }
+    QTRY_VERIFY(other.isActiveWindow() || (other.activateWindow(), false));
+    QVERIFY(save() && !save());
+    QCOMPARE(hub.message(), line);
+    messages->dismiss();
+    QCOMPARE(hub.message(), QString());
+    window->activateWindow();
+    QTRY_COMPARE(hub.message(), line);
+    // Once seen it is not said again at each change of windows.
+    messages->dismiss();
+    other.activateWindow();
+    QTRY_VERIFY(!window->isActiveWindow());
+    window->activateWindow();
+    QTRY_VERIFY(window->isActiveWindow());
+    Fixture::settle();
+    QCOMPARE(hub.message(), QString());
+}
+
+void TestAppHub::filesAfterAClickAreSaved()
+{
+    Fixture hub;
+    Page* const page = hub.page(u"one"_s);
+    page->reportCommit(OneHome);
+    const auto save = [&](const QString& address, bool isUnasked)
+    {
+        return !hub.app->downloadPath(*page, u"a.bin"_s, { QUrl(address), isUnasked, {} }).isEmpty();
+    };
+    for (int i = 0; i < 15; ++i) { QVERIFY(save(u"https://files.one.example.com/a"_s, false)); }
+    for (int i = 0; i < 10; ++i) { QVERIFY(save(u"https://cdn.example/a"_s, false)); }
+    QCOMPARE(hub.message(), QString());
+
+    // A frame of a stranger does not say that it was not meant by the clicks, so there is an end to it.
+    hub.app->selectService(u"two"_s);
+    QTRY_VERIFY(hub.page(u"two"_s));
+    Page* const other = hub.page(u"two"_s);
+    hub.app->selectService(u"one"_s);
+    other->reportCommit(QUrl(u"https://two.example.com/"_s));
+    int saved = 0;
+    for (int i = 0; i < 28; ++i) { saved += hub.app->downloadPath(*other, u"a.bin"_s, { QUrl(u"https://cdn.example/a"_s), false, {} }).isEmpty() ? 0 : 1; }
+    QCOMPARE(saved, 20);
+    // The app is not on screen. It says so when it is.
+    QCOMPARE(hub.message(), QString());
+    hub.app->selectService(u"two"_s);
+    QTRY_COMPARE(hub.message(), u"two wants to save more files from cdn.example."_s);
+    // What the page has made itself is its own.
+    QVERIFY(!hub.app->downloadPath(*other, u"b.bin"_s, { QUrl(u"blob:https://two.example.com/3f"_s), false, {} }).isEmpty());
+    QVERIFY(hub.app->downloadPath(*other, u"b.bin"_s, { QUrl(u"blob:https://cdn.example/3f"_s), false, {} }).isEmpty());
+}
+
+/** Edge asks by itself, and says for which site. */
+void TestAppHub::edgeAsksAboutMoreFiles()
+{
+    Fixture hub;
+    Page* const page = hub.page(u"one"_s);
+    page->reportCommit(OneHome);
+    QList<bool> answers;
+    const auto ask = [&](const QString& origin) { hub.app->moreDownloads(*page, QUrl(origin), [&](bool yes) { answers.append(yes); }); };
+    ask(u"https://one.example.com"_s);
+    QCOMPARE(answers, QList<bool> { true });
+    ask(u"https://ads.example"_s);
+    QCOMPARE(answers.size(), 1);
+    QCOMPARE(hub.message(), u"one wants to save more files from ads.example."_s);
+    page->reportCommit(OneHome);
+    QCOMPARE(answers, (QList<bool> { true, false }));
+    // A yes is good for the next time Edge asks.
+    ask(u"https://third.example"_s);
+    QCOMPARE(answers.size(), 2);
+    QVERIFY(hub.pressInMessage(u"Save"_s));
+    ask(u"https://third.example"_s);
+    QCOMPARE(answers, (QList<bool> { true, false, true, true }));
+}
+
+void TestAppHub::savedFilesNameTheirSender()
+{
+#ifdef COMMSHUB_DBUS
+    const bool hasBus = QDBusConnection::sessionBus().isConnected();
+    NotificationServer server(false);
+    Fixture hub({}, false, hasBus);
+#else
+    Fixture hub;
+#endif
+    struct Case { const char* url; const char* text; };
+    for (const Case& one : { Case { "https://files.example/a", "Downloaded a.txt from files.example." },
+                             Case { "blob:https://m\u00fcller.example/a", "Downloaded a.txt from xn--mller-kva.example." },
+                             Case { "data:text/plain,a", "Downloaded a.txt." } })
+    {
+        const QString path = hub.app->downloadPath(*hub.page(u"one"_s), u"a.txt"_s, { QUrl(QString::fromUtf8(one.url)), false, {} });
+        hub.app->downloadFinished(*hub.page(u"one"_s), path, true);
+        QCOMPARE(hub.message(), QString::fromUtf8(one.text));
+    }
+#ifdef COMMSHUB_DBUS
+    if (!hasBus) { return; }
+    QTRY_COMPARE(server.bodies.size(), 3);
+    QCOMPARE(server.bodies, QStringList({ words::savedFile(u"a.txt"_s, u"files.example"_s), words::savedFile(u"a.txt"_s, u"xn--mller-kva.example"_s),
+                                          words::savedFile(u"a.txt"_s, {}) }));
+#endif
 }
 
 void TestAppHub::aPopupsDownloadOutlivesIt()
@@ -5060,6 +5601,14 @@ void TestAppHub::aPopOutIsSlowedOnItsOwn()
     QVERIFY(!hub.app->snapshot().canSlowPages);
 }
 
+void TestAppHub::thePanelHearsOfAnOldEngine()
+{
+    Fixture hub;
+    QVERIFY(!hub.app->snapshot().engineLacksFixes);
+    hub.log.lacksFixes = true;
+    QVERIFY(hub.app->snapshot().engineLacksFixes);
+}
+
 #ifdef Q_OS_LINUX
 /** The engine has the files of the profiles open in a way that lets every program we start have them. */
 void TestAppHub::whatOpensALinkGetsNoneOfOurFiles()
@@ -5259,10 +5808,11 @@ int main(int argc, char** argv)
 #ifdef COMMSHUB_DBUS
     if (argc == 2 && qstrcmp(argv[1], "--tray") == 0) { return runTrayHost(argc, argv); }
 #endif
-    if (argc >= 4 && qstrcmp(argv[1], "--copy") == 0) { return runOtherCopy(argc, argv); }
+    if (argc == 5 && qstrcmp(argv[1], "--copy") == 0) { return runOtherCopy(argc, argv); }
     if (argc >= 2 && qstrcmp(argv[1], "--hang") == 0) { return runHang(argc == 2); }
 #ifdef Q_OS_LINUX
     if (argc == 2 && qstrcmp(argv[1], "--holder") == 0) { return runHolder(argc, argv); }
+    if (argc == 2 && qstrcmp(argv[1], "--guarded") == 0) { return runGuarded(); }
 #endif
     if (argc == 2 && qstrcmp(argv[1], "--popups") == 0) { return runPopups(argc, argv); }
     if (!qEnvironmentVariableIsSet("QT_QPA_PLATFORM") && !qEnvironmentVariableIsSet("DISPLAY")) { qputenv("QT_QPA_PLATFORM", "offscreen"); }

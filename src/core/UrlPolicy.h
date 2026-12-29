@@ -35,8 +35,11 @@ bool sameSite(const QUrl& a, const QUrl& b); ///< Scheme and site match. Opaque 
 /** Fixed sister sites of a ready-made app (Teams: teams.live.com, teams.cloud.microsoft; Messenger: messenger.com). */
 QList<QUrl> siteAliases(const Service& service);
 
-/** Whether `address`, where the home address has led, is the app's own. Not a sign-in page, and never less safe than home. */
-bool isLanding(const QUrl& address, const Service& service);
+/**
+ * Whether `address`, where the home address has led, is the app's own. Not a sign-in page, and never less safe than home.
+ * `openStep`: the first address on the way there that is not encrypted, if there was one.
+ */
+bool isLanding(const QUrl& address, const Service& service, const QUrl& openStep);
 
 /** The app's own site: its address, its aliases, and where its home address landed. Never the page it shows now. */
 bool isOwned(const QUrl& url, const Service& service, const QUrl& landing);

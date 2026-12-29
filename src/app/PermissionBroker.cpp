@@ -30,8 +30,22 @@ QString describe(Permission permission)
     case Permission::ScreenCapture: return u"share your screen"_s;
     case Permission::Notifications: return u"show notifications"_s;
     case Permission::ClipboardRead: return u"read the clipboard"_s;
+    case Permission::ThisComputer: return u"talk to programs on this computer"_s;
+    case Permission::LocalNetwork: return u"talk to other devices in your network"_s;
     }
     return {};
+}
+
+/** What a hostile page would look for. Even the app's own site has to ask. */
+bool isNearby(Permission permission)
+{
+    return permission == Permission::ThisComputer || permission == Permission::LocalNetwork;
+}
+
+/** Something that goes on for a while and ends when the app is put to sleep. */
+bool isCapture(Permission permission)
+{
+    return permission != Permission::Notifications && !isNearby(permission);
 }
 
 QString asker(const PermissionBroker::Request& request, const QString& origin)
@@ -51,6 +65,8 @@ QStringList permissionKeys(Permission permission)
     case Permission::Camera: return { u"camera"_s };
     case Permission::Microphone: return { u"microphone"_s };
     case Permission::CameraAndMicrophone: return { u"camera"_s, u"microphone"_s };
+    case Permission::ThisComputer: return { u"this-computer"_s };
+    case Permission::LocalNetwork: return { u"local-network"_s };
     case Permission::ScreenCapture:
     case Permission::Notifications:
     case Permission::ClipboardRead: break;
@@ -74,7 +90,7 @@ PermissionVerdict decidePermission(Permission permission, const QString& origin,
         if (!known.value()) { return PermissionVerdict::Deny; }
         ++allowed;
     }
-    return owned || allowed == keys.size() ? PermissionVerdict::Allow : PermissionVerdict::Ask;
+    return (owned && !isNearby(permission)) || allowed == keys.size() ? PermissionVerdict::Allow : PermissionVerdict::Ask;
 }
 
 PermissionBroker::PermissionBroker(ConfigStore& config, Prompts& prompts, QObject* parent)
@@ -107,7 +123,7 @@ void PermissionBroker::request(const Request& request, std::function<void(bool)>
     if (verdict != PermissionVerdict::Ask || !request.page)
     {
         const bool allow = verdict == PermissionVerdict::Allow;
-        if (allow && request.permission != Permission::Notifications) { emit captureGranted(request.serviceId); }
+        if (allow && isCapture(request.permission)) { emit captureGranted(request.serviceId); }
         answer(allow);
         return;
     }
@@ -144,9 +160,10 @@ void PermissionBroker::request(const Request& request, std::function<void(bool)>
     else
     {
         question.buttons = { u"Not now"_s, u"Block"_s, u"Allow"_s };
-        // An app's own site is never asked about, so this is a stranger: a lasting yes takes a decision of its own. A
-        // Block always lasts.
+        // Nearly always this is a stranger, since an app's own site gets the camera without a question: a lasting yes takes a
+        // decision of its own. A Block always lasts.
         question.checkbox = u"Always allow"_s;
+        if (isNearby(request.permission)) { question.detail += u" A company's sign-in can need this. If in doubt, choose \"Not now\"."_s; }
     }
 
     // Registered first: a question that is refused because too many are open is answered inside ask().
@@ -189,7 +206,7 @@ void PermissionBroker::finish(const QString& id, const Request& request, bool al
         granted = granted || allow;
         one.answer(allow);
     }
-    if (granted) { emit captureGranted(request.serviceId); }
+    if (granted && isCapture(request.permission)) { emit captureGranted(request.serviceId); }
 }
 
 void PermissionBroker::forget(const QString& serviceId)

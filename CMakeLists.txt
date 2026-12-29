@@ -17,6 +17,9 @@ set_property(CACHE COMMSHUB_ENGINE PROPERTY STRINGS webview2 qtwebengine none)
 set(COMMSHUB_WEBVIEW2_SDK "" CACHE PATH "Unpacked Microsoft.Web.WebView2 NuGet package (webview2 engine only)")
 option(COMMSHUB_SANITIZE "Build with AddressSanitizer, LeakSanitizer and UBSan (GCC or Clang)" OFF)
 option(COMMSHUB_WERROR "Treat warnings as errors" OFF)
+# Input methods, screen readers and graphics drivers load their code into this process, and all of it has to agree. So this stays
+# off until it has been tried with them on a real Windows.
+option(COMMSHUB_CET "Visual C++: the processor guards return addresses (/CETCOMPAT)" OFF)
 
 find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Widgets Network Svg)
 find_package(Qt6 COMPONENTS Test DBus QUIET)
@@ -24,6 +27,11 @@ if(COMMSHUB_ENGINE STREQUAL "qtwebengine")
     find_package(Qt6WebEngineWidgets REQUIRED)
     find_package(Qt6 REQUIRED COMPONENTS PrintSupport Quick QuickWidgets)
 endif()
+
+# Said here and not left to the compiler's default.
+include(CheckPIESupported)
+check_pie_supported()
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 add_library(hub_options INTERFACE)
 target_include_directories(hub_options INTERFACE src)
@@ -33,7 +41,7 @@ target_compile_definitions(hub_options INTERFACE
     $<$<BOOL:${WIN32}>:UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN>)
 if(MSVC)
     target_compile_options(hub_options INTERFACE /W4 /permissive- /utf-8 /guard:cf /sdl $<$<BOOL:${COMMSHUB_WERROR}>:/WX>)
-    target_link_options(hub_options INTERFACE /guard:cf /DYNAMICBASE /HIGHENTROPYVA /NXCOMPAT)
+    target_link_options(hub_options INTERFACE /guard:cf /DYNAMICBASE /HIGHENTROPYVA /NXCOMPAT $<$<BOOL:${COMMSHUB_CET}>:/CETCOMPAT>)
     target_compile_options(hub_options INTERFACE $<$<CONFIG:Release>:/Z7>) # For comms-hub.pdb, see below.
 else()
     target_compile_options(hub_options INTERFACE -Wall -Wextra -Wshadow -Wnon-virtual-dtor -Woverloaded-virtual
@@ -42,7 +50,16 @@ else()
         target_compile_options(hub_options INTERFACE -fsanitize=address,undefined -fno-omit-frame-pointer)
         target_link_options(hub_options INTERFACE -fsanitize=address,undefined)
     elseif(NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
-        target_compile_options(hub_options INTERFACE -fstack-protector-strong -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2)
+        # packaging/check-protections.py looks for these in the finished program.
+        target_compile_options(hub_options INTERFACE -fstack-protector-strong -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3 -D_GLIBCXX_ASSERTIONS)
+        if(NOT WIN32)
+            include(CheckCXXCompilerFlag)
+            foreach(flag IN ITEMS -fstack-clash-protection -fcf-protection) # Not every processor has the second one.
+                string(MAKE_C_IDENTIFIER "COMMSHUB_HAS${flag}" has_flag)
+                check_cxx_compiler_flag(${flag} ${has_flag})
+                target_compile_options(hub_options INTERFACE $<$<BOOL:${${has_flag}}>:${flag}>)
+            endforeach()
+        endif()
     endif()
     if(NOT WIN32)
         target_link_options(hub_options INTERFACE -Wl,-z,relro,-z,now -Wl,--as-needed)
@@ -101,11 +118,26 @@ if(COMMSHUB_ENGINE STREQUAL "qtwebengine")
     if(COMMSHUB_SANITIZE) # The engine's own classes carry no type information, which this one check needs.
         set_source_files_properties(src/engine/qtwebengine/FrameGate.cpp PROPERTIES COMPILE_OPTIONS -fno-sanitize=vptr)
     endif()
+    file(STRINGS packaging/engine-minimum.txt minimum REGEX "^[0-9]")
+    string(REPLACE " " ";" minimum "${minimum}")
+    list(GET minimum 0 engine_fixes)
+    list(GET minimum 1 engine_built)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS packaging/engine-minimum.txt)
+    target_compile_definitions(hub_engine PRIVATE COMMSHUB_ENGINE_FIXES="${engine_fixes}" COMMSHUB_ENGINE_BUILT="${engine_built}")
     # Most builds of the engine come without it, and those cannot share a screen on Wayland. The engine itself does not say so.
     get_target_property(engine_lacks Qt6::WebEngineCore QT_DISABLED_PRIVATE_FEATURES)
     if("webengine_webrtc_pipewire" IN_LIST engine_lacks)
         target_compile_definitions(hub_engine PUBLIC COMMSHUB_NO_PIPEWIRE)
     endif()
+    # The packages' own program for page processes. It is of use only where root has installed it, see there. As seen from the
+    # folder of the program, which looks for it nowhere else.
+    set(helper_folder ../libexec/comms-hub-native)
+    target_compile_definitions(hub_engine PUBLIC COMMSHUB_HELPER="${helper_folder}/QtWebEngineProcess")
+    add_executable(page_process src/engine/qtwebengine/helper/main.cpp)
+    set_target_properties(page_process PROPERTIES OUTPUT_NAME QtWebEngineProcess RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/page_process)
+    target_link_libraries(page_process PRIVATE Qt6::WebEngineCore)
+    target_compile_options(page_process PRIVATE -Wall -Wextra $<$<BOOL:${COMMSHUB_WERROR}>:-Werror>) # Not the sanitizers: it runs in the sandbox.
+    target_link_options(page_process PRIVATE -Wl,-z,relro,-z,now)
 elseif(COMMSHUB_ENGINE STREQUAL "webview2")
     if(NOT EXISTS "${COMMSHUB_WEBVIEW2_SDK}/build/native/include/WebView2.h")
         message(FATAL_ERROR "Set COMMSHUB_WEBVIEW2_SDK to an unpacked Microsoft.Web.WebView2 package (see README.md).")
@@ -145,6 +177,9 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/app/main.cpp")
     endif()
     add_executable(comms-hub WIN32 ${main_sources})
     target_link_libraries(comms-hub PRIVATE hub_app)
+    if(TARGET page_process)
+        add_dependencies(comms-hub page_process)
+    endif()
     if(MSVC)
         # The .rc file carries our manifest. The linker's own would be a second one with the same number, which is an error.
         target_link_options(comms-hub PRIVATE /MANIFEST:NO)

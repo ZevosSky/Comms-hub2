@@ -291,7 +291,8 @@ void QtWebView::connectPage()
     {
         if (!request.isMainFrame()) { return; }
         const QPointer<QtWebView> self(this);
-        if (url::isWeb(request.url())) { offerNotifications(request.url()); }
+        if (url::isWeb(request.url())) { emit navigating(request.url()); }
+        if (self && url::isWeb(request.url())) { offerNotifications(request.url()); }
         if (self) { commitAfterRefusal(); }
     });
 

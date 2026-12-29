@@ -212,6 +212,32 @@ QString update(const UpdateInfo& info)
     return QStringLiteral("not checked yet");
 }
 
+QString moreFiles(const QString& name, const QString& site)
+{
+    return about({}, name, QStringLiteral(" wants to save more files") + (site.isEmpty() ? QStringLiteral(".") : QStringLiteral(" from %1.").arg(site)));
+}
+
+QString downloaded(const QString& file, const QString& site)
+{
+    return QStringLiteral("Downloaded ") + file + (site.isEmpty() ? QString() : QStringLiteral(" from ") + site) + u'.';
+}
+
+QString savedFile(const QString& file, const QString& site)
+{
+    const QString hint = QStringLiteral("Click to show it in its folder.");
+    return file + u'\n' + (site.isEmpty() ? hint : QStringLiteral("From %1. ").arg(site) + hint);
+}
+
+QString engineLacksFixes()
+{
+    return QStringLiteral("misses security fixes");
+}
+
+QString engineAdvice()
+{
+    return QStringLiteral("A newer Comms Hub brings a newer engine. If yours uses the web engine of your system, update the system.");
+}
+
 QString fellAsleep(const Service& service)
 {
     return about({}, service.name, hasReminders(service)

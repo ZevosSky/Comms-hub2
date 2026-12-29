@@ -16,8 +16,18 @@ profile comms-hub-native-engine /opt/comms-hub/libexec/QtWebEngineProcess flags=
   include if exists <local/comms-hub-native>
 }
 
-# The build that uses the system's Qt, whose QtWebEngineProcess has a profile already.
+profile comms-hub-native-pages /opt/comms-hub/libexec/comms-hub-native/QtWebEngineProcess flags=(unconfined) {
+  userns,
+  include if exists <local/comms-hub-native>
+}
+
+# The build that uses the system's Qt, whose own QtWebEngineProcess has a profile already.
 profile comms-hub-native-system /usr/bin/comms-hub flags=(unconfined) {
+  userns,
+  include if exists <local/comms-hub-native>
+}
+
+profile comms-hub-native-system-pages /usr/libexec/comms-hub-native/QtWebEngineProcess flags=(unconfined) {
   userns,
   include if exists <local/comms-hub-native>
 }

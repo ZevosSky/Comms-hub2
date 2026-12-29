@@ -29,7 +29,8 @@ public:
     QtWebEngineEngine(const QString& profileRoot, const QString& guestScript, bool goesOn);
     ~QtWebEngineEngine() override;
 
-    QString description() const override;
+    QString description() const override { return installed(); }
+    bool lacksFixes() const override;
     bool canSlowPages() const override { return true; }
     bool reportsOrphanedDownloads() const override { return true; }
     std::unique_ptr<WebView> createView(const Service& service, WebViewDelegate& delegate) override;

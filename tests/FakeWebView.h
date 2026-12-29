@@ -80,6 +80,7 @@ public:
     // ---- What an engine would report. The view must survive every one of these. -------------------------------
 
     void reportUrl(const QUrl& address) { during([&] { m_url = address; emit urlChanged(address); }); }
+    void reportNavigating(const QUrl& address) { during([&] { emit navigating(address); }); }
     void reportCommit(const QUrl& address)
     {
         during([&] { m_url = address; emit urlChanged(address); emit navigationCommitted(address); emit loadingChanged(false); });

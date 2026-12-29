@@ -15,6 +15,7 @@
 #include "app/Notifier.h"
 #include "app/PaceKeeper.h"
 #include "app/PermissionBroker.h"
+#include "app/PortalGreeting.h"
 #include "app/Prompts.h"
 #include "app/TaskbarBadge.h"
 #include "app/Tray.h"
@@ -111,6 +112,7 @@ HubApp::HubApp(HubOptions options, std::unique_ptr<Engine> engine)
         m_taskbar = std::make_unique<TaskbarBadge>();
         m_wake = std::make_unique<WakeWatcher>();
         m_motion = std::make_unique<DesktopMotion>();
+        m_portal = std::make_unique<PortalGreeting>();
         connect(m_tray.get(), &Tray::ready, this, &HubApp::onTrayReady);
         connect(m_tray.get(), &Tray::appeared, this, [this]() { if (m_waitsForTray) { watchTray(); } });
         connect(m_tray.get(), &Tray::openRequested, this, &HubApp::enterFullMode);
@@ -193,6 +195,7 @@ HubApp::~HubApp()
     m_prompts->discardAll();
     m_wake.reset();
     m_motion.reset();
+    m_portal.reset();
     m_updates.reset();
     m_memory.reset();
     m_memoryWatch.reset();
@@ -256,6 +259,13 @@ void HubApp::start()
 
     if (!m_config->loadProblem().isEmpty()) { showStatus(m_config->loadProblem(), Tone::Error); }
     else if (m_config->importedFromElectron()) { welcomeFromElectron(); }
+    // Once: whoever keeps the folder on such a disk knows it by then, and it does not get better by itself.
+    const bool isOpen = !m_options.folderWarning.isEmpty();
+    if (m_config->loadProblem().isEmpty() && isOpen != m_config->config().settings.toldOfOpenFolder)
+    {
+        if (isOpen) { showStatus(m_options.folderWarning, Tone::Error); }
+        m_config->update([&](HubConfig& config) { config.settings.toldOfOpenFolder = isOpen; });
+    }
 }
 
 void HubApp::followLoginItem()
@@ -565,6 +575,7 @@ void HubApp::presentPage()
         const bool stays = std::exchange(m_awaited, {}) == active && focus && !inPage && focus != m_focusBefore;
         // This also runs when another app has fallen asleep, and then nobody has asked for this page.
         if (const QWidget* window = hostWindow(); isNew && !stays && window && window->isActiveWindow()) { view->focusPage(); }
+        if (const Service* owner = isNew ? service(active) : nullptr) { offerHeldDownloads(*owner); }
         return;
     }
 
@@ -630,7 +641,13 @@ bool HubApp::eventFilter(QObject* watched, QEvent* event)
     case QEvent::WindowActivate:
         if (watched == m_main.get() || (m_dock && watched == m_dock->window()))
         {
-            markSeen(m_config->config().settings.activeServiceId);
+            const Service* const open = service(m_config->config().settings.activeServiceId);
+            if (open) { markSeen(open->id); }
+            if (const auto held = open ? m_held.find(open->id) : m_held.end(); held != m_held.end() && held->isMissed)
+            {
+                held->quietUntil.clear();
+                offerHeldDownloads(*open);
+            }
             checkForUpdatesAgain();
         }
         [[fallthrough]];
@@ -773,6 +790,7 @@ HubSnapshot HubApp::snapshot() const
     shot.canSlowPages = m_engine->canSlowPages();
     shot.version = QStringLiteral(COMMSHUB_VERSION);
     shot.engine = m_engine->description();
+    shot.engineLacksFixes = m_engine->lacksFixes();
     return shot;
 }
 

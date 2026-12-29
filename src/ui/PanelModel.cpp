@@ -358,7 +358,13 @@ Section Model::settingsSection(const HubSnapshot& snapshot) const
     version.command = update.status == UpdateInfo::Status::Available
         ? Command { .text = u"Open release page"_s, .action = { Verb::OpenUpdate } }
         : Command { .text = u"Check now"_s, .action = { Verb::CheckForUpdates }, .enabled = update.status != UpdateInfo::Status::Checking };
-    section.groups.append({ .id = u"settings.version"_s, .note = format::singleLine(snapshot.engine), .items = { version } });
+    Group about { .id = u"settings.version"_s, .note = format::singleLine(snapshot.engine), .items = { version } };
+    if (snapshot.engineLacksFixes)
+    {
+        about.items.append({ .id = u"settings.engine"_s, .kind = Kind::Fact, .text = u"Web engine"_s, .detail = words::engineLacksFixes(),
+                             .tip = words::engineAdvice(), .trouble = true });
+    }
+    section.groups.append(about);
     return section;
 }
 

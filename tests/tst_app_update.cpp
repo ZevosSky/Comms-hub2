@@ -1136,7 +1136,7 @@ private:
         write(folder + u"/files.txt"_s, lines);
     }
 
-    /** As build-packages.sh makes it. */
+    /** As build-packages.sh makes it: the list first, for by it the rest is cleared away. Else each disk has an order of its own. */
     QByteArray archive(const QByteArray& program = "#!/bin/sh\nsleep 0.3\necho 'Comms Hub 9.1.0'\n") const // A real one takes its time, too.
     {
         const QTemporaryDir work;
@@ -1146,7 +1146,7 @@ private:
         write(folder + u"/lib/libone.so"_s, QByteArray(100000, 'l') + program);
         list(folder);
         QProcess tar;
-        tar.start(u"tar"_s, { u"-C"_s, work.path(), u"-czf"_s, u"-"_s, u"comms-hub-native"_s });
+        tar.start(u"tar"_s, { u"-C"_s, work.path(), u"-czf"_s, u"-"_s, u"comms-hub-native/files.txt"_s, u"--exclude=comms-hub-native/files.txt"_s, u"comms-hub-native"_s });
         return tar.waitForFinished() ? tar.readAllStandardOutput() : QByteArray();
     }
 

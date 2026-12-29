@@ -60,6 +60,8 @@ mv "$archive/files.txt" "$archive/$name-$version/"
 # whatever ends the unpacking, by it the rest can be cleared away.
 mv "$archive/$name-$version" "$archive/$name"
 tar -C "$archive" --owner=0 --group=0 -czf "$out/$name-$version-linux-x86_64.tar.gz" "$name/files.txt" --exclude="$name/files.txt" "$name"
+read -r first < <(tar -tzf "$out/$name-$version-linux-x86_64.tar.gz" 2> /dev/null)
+if [ "$first" != "$name/files.txt" ]; then echo "files.txt is not the first in the archive, but $first." >&2; exit 1; fi
 
 # The question that polkit asks before it lets install-update run as root.
 install -D -m 644 "$native/src/update/root/com.garyyang.commshub.native.policy" "$root/usr/share/polkit-1/actions/com.garyyang.commshub.native.policy"

@@ -20,10 +20,20 @@
 #include <fcntl.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
 using namespace hub;
 using namespace Qt::StringLiterals;
+
+/** The folders whose disk was written out, in their order. */
+static QStringList synced;
+
+extern "C" int syncfs(int folder) noexcept
+{
+    synced += QFileInfo(u"/proc/self/fd/"_s + QString::number(folder)).symLinkTarget();
+    return int(::syscall(SYS_syncfs, folder));
+}
 
 namespace
 {
@@ -85,6 +95,7 @@ private slots:
 
     void bringsEverythingBack_data();
     void bringsEverythingBack();
+    void hasTheDiskWriteBeforeAndAfter();
     void canEndAnywhere_data();
     void canEndAnywhere();
     void allOrNone();
@@ -184,6 +195,24 @@ void tst_vault_giveback::bringsEverythingBack()
         QCOMPARE(::stat(QFile::encodeName(plain(name)).constData(), &now), 0);
         QCOMPARE(int(now.st_mode & 0777), 0700);            // Nobody else may look into it.
     }
+}
+
+/** Before: what the pages wrote last would be half there after a power cut, and the copy would last. After: everything encrypted goes then. */
+void tst_vault_giveback::hasTheDiskWriteBeforeAndAfter()
+{
+    lay(shown(u"gmail"_s), someProfile("mail"));
+    GiveBack one = giveBack();
+    synced.clear();
+    QStringList before;
+    one.reached = [&](Step step)
+    {
+        if (step == Step::Emptied) { before = synced; }
+        return true;
+    };
+    QCOMPARE(one.copyAll().outcome, Outcome::Done);
+    const QString old = QFileInfo(m_shown).canonicalFilePath();
+    QCOMPARE(before, QStringList { old });
+    QCOMPARE(synced, QStringList({ old, QFileInfo(plain()).canonicalFilePath() }));
 }
 
 void tst_vault_giveback::canEndAnywhere_data()

@@ -63,6 +63,7 @@ qint64 GiveBack::missing() const
 GiveBack::Result GiveBack::copyAll()
 {
     using Outcome = Result::Outcome;
+    static_cast<void>(m_copy.syncDisk(m_stored));           // As in TakeOver::take(): what the pages wrote last.
     m_copy.begin();
     undo();                                                 // From a time before, when somebody has ended it.
     if (!isReached(Step::Emptied)) { return { .outcome = Outcome::Stopped }; }

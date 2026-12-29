@@ -18,10 +18,20 @@
 #include <fcntl.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
 using namespace hub;
 using namespace Qt::StringLiterals;
+
+/** The folders whose disk was written out, in their order. */
+static QStringList synced;
+
+extern "C" int syncfs(int folder) noexcept
+{
+    synced += QFileInfo(u"/proc/self/fd/"_s + QString::number(folder)).symLinkTarget();
+    return int(::syscall(SYS_syncfs, folder));
+}
 
 namespace
 {
@@ -83,6 +93,7 @@ private slots:
 
     void takesEverythingAlong_data();
     void takesEverythingAlong();
+    void hasTheDiskWriteBeforeAndAfter();
     void canEndAnywhere_data();
     void canEndAnywhere();
     void noticesAWrongByte();
@@ -190,6 +201,26 @@ void tst_vault_takeover::takesEverythingAlong()
     mount.end();
     QVERIFY(mount.waitForEnd(10000));
     for (const auto& [path, bytes] : filesIn(m_folder->path()).asKeyValueRange()) { QVERIFY2(!bytes.contains("cookies of"), qPrintable(path)); }
+}
+
+/** Before: what the pages wrote last would be half there after a power cut, and the copy would last. After: the old profile goes then. */
+void tst_vault_takeover::hasTheDiskWriteBeforeAndAfter()
+{
+    lay(plain(u"gmail"_s), someProfile("mail"));
+    TakeOver one = takeOver();
+    synced.clear();
+    QStringList before;
+    QStringList after;
+    one.reached = [&](TakeOver::Step step)
+    {
+        if (step == TakeOver::Step::Emptied) { before = synced; }
+        if (step == TakeOver::Step::Compared) { after = synced; }
+        return true;
+    };
+    QCOMPARE(one.take(u"gmail"_s).outcome, TakeOver::Outcome::Done);
+    const QString old = QFileInfo(plain()).canonicalFilePath();
+    QCOMPARE(before, QStringList { old });
+    QCOMPARE(after, QStringList({ old, QFileInfo(m_folder->filePath(u"vault/profiles"_s)).canonicalFilePath() }));
 }
 
 void tst_vault_takeover::canEndAnywhere_data()

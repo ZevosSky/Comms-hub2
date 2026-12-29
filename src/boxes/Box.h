@@ -64,6 +64,7 @@ private:
     PlainText* m_text;                                      // Children, owned by Qt's parent link.
     PlainText* m_detail;
     Paragraph* m_paragraph;
+    QBoxLayout* m_second;                                   ///< Keeps the detail away from the text.
     QBoxLayout* m_head;
     QBoxLayout* m_body;
     QList<QPushButton*> m_buttons;

@@ -71,10 +71,10 @@ Box::Box(const QString& title, const QString& text, const QString& detail, const
     m_head->setSpacing(0);
     m_head->addWidget(m_text, 1);
     outer->addLayout(m_head);
-    auto* second = new QVBoxLayout;
-    second->setContentsMargins(Reach, detail.isEmpty() ? 0 : 4, Reach, 0);
-    second->addWidget(m_paragraph);
-    outer->addLayout(second);
+    m_second = new QVBoxLayout;
+    m_second->setContentsMargins(Reach, detail.isEmpty() ? 0 : 4, Reach, 0);
+    m_second->addWidget(m_paragraph);
+    outer->addLayout(m_second);
     m_body = new QVBoxLayout;
     m_body->setSpacing(0);
     outer->addLayout(m_body);
@@ -101,6 +101,7 @@ void Box::setTexts(const QString& text, const QString& detail)
     setAccessibleName(text);
     setAccessibleDescription(detail);
     m_paragraph->setVisible(!detail.isEmpty());
+    m_second->setContentsMargins(Reach, detail.isEmpty() ? 0 : 4, Reach, 0);
     m_paragraph->updateGeometry();
     if (isVisible()) { announce(); }
 }

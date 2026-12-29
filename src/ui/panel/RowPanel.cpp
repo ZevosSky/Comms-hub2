@@ -235,6 +235,7 @@ void RowPanel::render(const panel::Content& content)
                     connect(row, &PanelRow::listToggled, this, [this, row](bool open)
                     {
                         if (!open) { if (m_open == row) { m_open = nullptr; } return; }
+                        if (isResting(row)) { row->closeList(); return; }
                         m_open = row;
                         for (PanelRow* other : std::as_const(m_rows)) { if (other != row) { other->closeList(); } }
                     });
@@ -315,12 +316,22 @@ QList<QWidget*> RowPanel::tabStops() const
     return stops;
 }
 
-void RowPanel::act(PanelRow* row, const panel::Action& action)
+bool RowPanel::hasKeyboard(const PanelRow* row) const
+{
+    const QWidget* focus = window()->focusWidget();
+    return focus && row->isAncestorOf(focus);
+}
+
+bool RowPanel::isResting(const PanelRow* row) const
 {
     // After a row went away another one is below the pointer. The keyboard means the row it is on, unless it was led there.
-    const QWidget* focus = window()->focusWidget();
-    const bool byKeyboard = focus && row->isAncestorOf(focus);
-    if (!(byKeyboard ? m_keyRest : m_rest).hasExpired()) { return; }
+    return !(hasKeyboard(row) ? m_keyRest : m_rest).hasExpired();
+}
+
+void RowPanel::act(PanelRow* row, const panel::Action& action)
+{
+    if (isResting(row)) { return; }
+    const bool byKeyboard = hasKeyboard(row);
     if (action.verb == Verb::Sleep || action.verb == Verb::Show || action.verb == Verb::Hide || action.verb == Verb::ResetPermissions) { m_rest.setRemainingTime(RestMs); }
     if (action.verb == Verb::Hide) { m_keyRest.setRemainingTime(RestMs); } // The same button then belongs to the next app.
     if (m_holds && !byKeyboard && action.verb == Verb::Open) { m_held = { row->item().id, QCursor::pos(), m_places.value(row).to.top() - scrollPosition(), scrollPosition() }; }

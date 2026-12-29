@@ -125,6 +125,8 @@ private:
     void keepFocus(PanelRow* before, panel::Verb verb, const QStringList& commands, const QStringList& beside);
     void focusSettings();
     void act(PanelRow* row, const panel::Action& action);
+    bool hasKeyboard(const PanelRow* row) const;
+    bool isResting(const PanelRow* row) const;              ///< What reaches it now was meant for something else.
     void watchName();
     int settingsTop() const;                                ///< Of their heading, in the body.
     void placeFoot();

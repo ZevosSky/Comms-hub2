@@ -222,7 +222,9 @@ void ChoiceRow::setOptions(const QStringList& options, int chosen)
             {
                 if (m_options.at(index)->hasFocus()) { m_head->setFocus(Qt::TabFocusReason); }
                 setOpen(false);
-                if (index != m_chosen) { emit this->chosen(index); }
+                if (index == m_chosen) { return; }
+                if (m_chosen >= 0) { m_options.at(m_chosen)->setChecked(true); } // Until the choice has really changed. It may be refused.
+                emit this->chosen(index);
             });
             m_options.append(button);
         }
@@ -246,12 +248,13 @@ void ChoiceRow::setOpen(bool open)
 {
     if (m_open == open) { return; }
     m_open = open;
+    emit openChanged(open);                                 // Before it grows, so whoever places it knows why, or closes it again.
+    if (m_open != open) { return; }
     if (open)
     {
         m_list->show();
         if (m_head->hasFocus() && m_chosen >= 0) { m_options.at(m_chosen)->setFocus(Qt::TabFocusReason); }
     }
-    emit openChanged(open);                                 // Before it grows, so whoever places it knows why.
     m_spread->go(open ? 1 : 0, theme::current().motion().move, theme::current().motion().out, [this] { if (!m_open) { m_list->hide(); } });
 }
 

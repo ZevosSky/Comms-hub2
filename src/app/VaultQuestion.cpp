@@ -195,11 +195,12 @@ bool VaultQuestion::askWhatToDo()
 {
     m_isHidden = false;
     enum Way { Quit, StartAfresh, TryAgain };
-    const bool isThere = m_vault.state().stage == VaultState::Stage::NoMount; // Nothing is lost, so there is nothing to begin again.
+    // Where the system can't show the folder nothing is lost, but not everybody can change that. While another one still writes, only time helps.
+    const bool isInUse = m_vault.state().stage == VaultState::Stage::NoMount && m_vault.state().mountProblem == VaultMount::Problem::InUse;
     for (;;)
     {
         QStringList buttons { u"Quit"_s, u"Start afresh"_s, u"Try again"_s };
-        if (isThere) { buttons.removeAt(StartAfresh); }
+        if (isInUse) { buttons.removeAt(StartAfresh); }
         const int last = int(buttons.size()) - 1;
         const int answer = ask(nullptr, u"Comms Hub can't open your apps' data"_s, m_vault.problem(), buttons, last);
         const Way way = answer == Quit ? Quit : answer == last ? TryAgain : StartAfresh;

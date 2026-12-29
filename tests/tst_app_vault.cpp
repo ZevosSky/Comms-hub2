@@ -909,15 +909,23 @@ private slots:
         ProfileVault& next = computer.start();
         QCOMPARE(next.state().stage, Stage::NoMount);
         QVERIFY(!next.problem().isEmpty());
-        // Nothing is lost, so nobody is offered to begin anew.
-        VaultQuestion question(computer.prepare(), true);
-        User user({ { Closed, User::clicks(u"Try again"_s) }, { Closed, [](Box& box)
         {
-            QCOMPARE(box.buttons().size(), 2);
-            User::clicks(u"Quit"_s)(box);
-        } } });
-        QVERIFY(!question.open());
+            VaultQuestion question(computer.prepare(), true);
+            User user({ { Closed, User::clicks(u"Try again"_s) }, { Closed, User::clicks(u"Quit"_s) } });
+            QVERIFY(!question.open());
+            QVERIFY(user.isDone());
+        }
+        // But whoever can't change the system has a way into the program all the same.
+        ProfileVault& last = computer.prepare();
+        VaultQuestion question(last, true);
+        User user({ { Closed, User::clicks(u"Start afresh"_s) }, { Afresh, User::clicks(u"Start afresh"_s), u"is not deleted"_s } });
+        QVERIFY(question.open());
         QVERIFY(user.isDone());
+        QCOMPARE(last.state().stage, Stage::Ready);
+        QCOMPARE(last.state().inClear, InClear::NoMount);
+        const QStringList aside = QDir(computer.data()).entryList({ u"vault-aside-*"_s }, QDir::Dirs);
+        QCOMPARE(aside.size(), 1);
+        QCOMPARE(contentOf(computer.data() + u'/' + aside.first() + u"/profiles/mail/data/Cookies"_s), "encrypted");
     }
 };
 

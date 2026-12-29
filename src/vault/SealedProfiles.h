@@ -1,0 +1,135 @@
+/**
+ * @file SealedProfiles.h
+ * @brief All profiles that are encrypted while their apps sleep: the threads, their order, and what there is to tell about them. What is
+ *        done to one of them is in SealedProfile.h. When it is done is for ProfileKeeper to say, and at "Quit" for end().
+ *
+ * WHO GOES FIRST. Whoever wakes an app waits for nobody: getting back has threads of its own. Putting away has one, for one profile after
+ * the other, and what tidy() does at the start has the same one. A profile that somebody wants goes back at once, whether its turn has
+ * come or not.
+ *
+ * WHICH FOLDER. Edge keeps the profile "app-x" in a folder of the name `prefix` + "app-x" (asked for in the lab). A later Edge may do
+ * otherwise. Then found() says so, and that profile is never put away: as before, and nothing is lost.
+ */
+#pragma once
+
+#include "vault/ProfileStore.h"
+#include "vault/SealedProfile.h"
+
+#include <QHash>
+#include <QObject>
+#include <QSet>
+#include <QStringList>
+#include <QThreadPool>
+
+#include <atomic>
+#include <chrono>
+#include <deque>
+#include <functional>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <vector>
+
+namespace hub
+{
+
+class SealedProfiles final : public QObject, public ProfileStore
+{
+    Q_OBJECT
+
+public:
+    struct Places
+    {
+        QString profiles;                                   ///< The folder that the browser has them in.
+        QString prefix;                                     ///< What it puts before the name of each.
+        QString vault;                                      ///< Beside vault.json. On the same disk.
+    };
+    struct Times
+    {
+        int putAwayAfterMs = SealedProfile::SealAfterMs;
+        int settleAfterMs = SealedProfile::SettleMs;
+    };
+    struct State
+    {
+        QStringList onlyAtEnd;                              ///< TooLarge.
+        QStringList noRoom;                                 ///< Those stay in the clear.
+        QStringList failed;                                 ///< Those, too: a link in the profile, for example. The log says why.
+        quint64 needed = 0;                                 ///< For the largest of those.
+        bool operator==(const State&) const = default;
+    };
+
+    /** Also without a key: what was on its way when the program ended still has to get back. */
+    SealedProfiles(Places places, MasterKeys keys, Times times, QObject* parent = nullptr);
+    SealedProfiles(Places places, MasterKeys keys) : SealedProfiles(std::move(places), std::move(keys), Times()) {}
+    ~SealedProfiles() override;                             ///< Undoes what is being put away.
+
+    /** Cleans up after the last run. Whoever wants a profile meanwhile does not wait for the others. */
+    void tidy();
+
+    void run(Task task, const QString& profile, Answer answer) override;
+    void stop(const QString& profile) override;
+    bool canGoBack(const QString& profile) const override;
+    QStringList inTheClear() const override;
+    void found(const QString& profile, const QString& folder) override;
+    int putAwayAfterMs() const override { return m_times.putAwayAfterMs; }
+    int settleAfterMs() const override { return m_times.settleAfterMs; }
+
+    /** With the user's word: an empty profile in the place of the one that is Damaged. That file is kept. */
+    bool setAside(const QString& profile);
+    const State& state() const { return m_state; }
+
+    /** The browser has gone, or is going: puts all of them away, the smallest first. `done` comes once. After this only stopEnd(). */
+    void end(std::chrono::milliseconds within, std::function<void()> done);
+    void stopEnd() { m_isStopped = true; }                  ///< Somebody waits for the program to be gone.
+
+    /** Whether it can be one that the engine has made. Everything else in these folders is left alone. */
+    static bool isName(const QString& profile);
+
+    /** For the tests, for every profile. See SealedProfile::reached. */
+    std::function<void(SealedProfile::Step step)> reached;
+
+signals:
+    void changed();                                         ///< state()
+
+private:
+    struct One
+    {
+        One(const SealedProfile::Places& places, const MasterKeys& keys) : sealed(places, keys) {}
+        std::mutex turn;                                    ///< For everything below.
+        SealedProfile sealed;
+        bool isTidy = false;
+        std::atomic<bool> isWanted = false;                 ///< See stop().
+    };
+    struct Waiting
+    {
+        QString profile;
+        Answer answer;
+    };
+    using Work = std::function<StoreResult(One& one)>;
+
+    std::shared_ptr<One> at(const QString& profile) const;
+    QString folderOf(const QString& profile) const { return m_places.profiles + u'/' + m_places.prefix + profile; }
+    QStringList everyName() const;
+    static void makeTidy(One& one);
+    void start(QThreadPool& pool, int priority, const QString& profile, Work work, Answer answer);
+    void putNext();
+    void note(const QString& profile, Task task, const StoreResult& result);
+    void putAllAway(const std::vector<std::shared_ptr<One>>& all, std::chrono::steady_clock::time_point until) const;
+
+    const Places m_places;
+    const MasterKeys m_keys;
+    const Times m_times;
+    State m_state;
+    QHash<QString, quint64> m_needed;                       ///< By those of State::noRoom.
+    QSet<QString> m_elsewhere;                              ///< See found().
+    QSet<QString> m_forgotten;                              ///< Nothing of these is worth keeping until a page has them again.
+    mutable std::map<QString, std::shared_ptr<One>> m_all;  ///< One for each profile, for as long as the program runs.
+    std::deque<Waiting> m_waiting;                          ///< To be put away.
+    QString m_putting;                                      ///< The one that is.
+    std::atomic<bool> m_isStopped = false;
+    std::atomic<bool> m_isOver = false;
+    QThreadPool m_quick;                                    ///< Somebody waits for these. Last: they use the members above.
+    QThreadPool m_slow;                                     ///< One thread, and nobody does.
+};
+
+} // namespace hub

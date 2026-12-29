@@ -692,13 +692,14 @@ int runOtherCopy(int argc, char** argv)
 constexpr int HangMs = 300;
 
 /** For theEndIsSure(): everything is saved, and then something never returns. */
-int runHang(bool isEnding)
+int runHang(QByteArrayView how)
 {
-    if (isEnding)
+    if (how != "on")
     {
         setLastAct([] { std::puts("last act"); std::fflush(stdout); QThread::msleep(300); }); // To start a program takes a while, too.
         for (int i = 0; i < 2; ++i) { endSurelyWithin(std::chrono::milliseconds(HangMs)); }
     }
+    if (how == "longer") { endSurelyWithin(std::chrono::milliseconds(3 * HangMs)); }
     std::puts("ready");
     std::fflush(stdout);
     QThread::sleep(60);
@@ -866,6 +867,7 @@ private slots:
     void readsOwnMemory();
     void estimatesWhatIsClosed();
     void leavesNothingInFreedMemory();
+    void keepsOthersOutOfItsMemory();
     void theDesktopSeesWhoAsks();
     void deletesOldDumps();
     void measuresSeldomBesideAnotherWindow();
@@ -942,6 +944,7 @@ private slots:
     void explainsAPageThatIsOffline();
     void saysWhyAPageDidNotLoad_data();
     void saysWhyAPageDidNotLoad();
+    void nobodyLosesADamagedProfileByAccident();
     void saysThatSleepingCalendarsStaySilent();
     void welcomesUsersOfThePreviousApp();
     void selectionSurvivesRestart();
@@ -1378,6 +1381,21 @@ void TestAppHub::leavesNothingInFreedMemory()
     QCOMPARE(guarded.readAllStandardOutput(), "no core file, overwritten, core files again\n");
 #else
     QSKIP("Linux only, and the sanitizers bring a heap of their own");
+#endif
+}
+
+/** On Windows, and from then on for this whole test. What a real second program gets is a matter of the self-test. */
+void TestAppHub::keepsOthersOutOfItsMemory()
+{
+#ifdef Q_OS_WIN
+    const qint64 own = QCoreApplication::applicationPid();
+    QVERIFY(isOpenToOthers(own)); // Or the next answer would mean nothing.
+    guardMemory();
+    QVERIFY(!isOpenToOthers(own));
+    QVERIFY(canBeEndedByOthers(own));
+    QCOMPARE_GT(processMemory(own), 1024 * 1024);
+#else
+    QSKIP("On Linux the memory is closed later, see nobodyLooksIntoThisProgram() of the engine");
 #endif
 }
 
@@ -1838,14 +1856,24 @@ void TestAppHub::waitsForACopyThatIsEnding()
     QTemporaryDir folder;
     auto first = std::make_unique<SingleInstance>(folder.path());
     QCOMPARE(first->claim(), SingleInstance::Role::Primary);
+    QSignalSpy shown(first.get(), &SingleInstance::showRequested);
+    QSignalSpy awaited(first.get(), &SingleInstance::nextWaits);
     QVERIFY(QMetaObject::invokeMethod(qApp, "aboutToQuit"));
-    std::unique_ptr<QThread> second(QThread::create([&]()
+    const auto start = [&](int patienceMs)
     {
-        SingleInstance other(folder.path());
-        if (other.claim() == SingleInstance::Role::Primary) { QThread::currentThread()->setObjectName(u"primary"_s); }
-    }));
-    second->start();
-    QTest::qWait(300);
+        std::unique_ptr<QThread> next(QThread::create([&folder, patienceMs]()
+        {
+            SingleInstance other(folder.path());
+            if (other.claim(patienceMs) == SingleInstance::Role::Primary) { QThread::currentThread()->setObjectName(u"primary"_s); }
+        }));
+        next->start();
+        return next;
+    };
+    std::unique_ptr<QThread> second = start(100);
+    QTRY_COMPARE(awaited.size(), 1);
+    QTest::qWait(500);                                      // It encrypts the profiles, and says so. Then the next one has more patience.
+    QVERIFY(!second->isFinished());
+    QCOMPARE(shown.size(), 0);
     first.reset();
     QTRY_VERIFY(second->isFinished());
     QCOMPARE(second->objectName(), u"primary"_s);
@@ -1857,10 +1885,8 @@ void TestAppHub::waitsForACopyThatIsEnding()
     SingleInstance other(folder.path());
     QCOMPARE(other.claim(300), SingleInstance::Role::Silent);
     QSignalSpy moved(&other, &SingleInstance::ownerMoved);
-    QTest::qWait(100); // Here it hears of the connection, and must not answer.
-    QCOMPARE(moved.size(), 0);
+    QTRY_COMPARE(moved.size(), 1);                          // It has come to answering after all.
     first.reset();
-    QTRY_VERIFY(!moved.isEmpty());
     QCOMPARE(other.claim(300), SingleInstance::Role::Primary);
 }
 
@@ -3157,6 +3183,7 @@ void TestAppHub::saysWhyAPageDidNotLoad_data()
                                << u"The site keeps sending the page in circles. Signing in again often helps."_s;
     QTest::newRow("in use") << LoadFailure::InUse << u"Another program is using this app's sign-in data."_s
                             << u"Another program is using this app's sign-in data."_s;
+    QTest::newRow("no room") << LoadFailure::NoRoom << u"1.2 GB"_s << u"There is no room on the disk to open one. It needs 1.2 GB."_s;
     QTest::newRow("in words") << LoadFailure::Other << u"The site refused the request."_s << u"The site refused the request."_s;
     QTest::newRow("a code") << LoadFailure::Other << u"net::ERR_INVALID_RESPONSE"_s << u"Comms Hub keeps trying."_s;
 }
@@ -3177,6 +3204,36 @@ void TestAppHub::saysWhyAPageDidNotLoad()
     QCOMPARE(shown(text), 1);
     QCOMPARE(shown(error), 1); // The engine's own reason, once.
     QCOMPARE(shown(u"Check your connection"_s), 0);
+}
+
+void TestAppHub::nobodyLosesADamagedProfileByAccident()
+{
+    Fixture hub;
+    const auto fails = [&] { hub.page(u"one"_s)->reportFailure(LoadFailure::Damaged, {}); Fixture::settle(); };
+    const auto button = [&]() -> QPushButton*
+    {
+        const auto all = hub.app->mainWindow()->findChildren<QPushButton*>();
+        const auto found = std::ranges::find_if(all, [](const QPushButton* one) { return one->isVisible() && one->text() == u"Go on"_s; });
+        return found == all.end() ? nullptr : *found;
+    };
+    fails();
+    const auto labels = hub.app->mainWindow()->findChildren<Label*>();
+    QCOMPARE(std::ranges::count_if(labels, [](const Label* label)
+    {
+        return label->isVisible() && label->text() == u"What one has stored is damaged and cannot be opened. Sign in again to go on. The damaged file is kept beside it."_s;
+    }), 1);
+    QVERIFY(button());
+    const qsizetype loads = hub.page(u"one"_s)->loads.size();
+    button()->click();
+    Fixture::settle();
+    QVERIFY(!button());                                     // It is being opened again.
+    QCOMPARE(hub.page(u"one"_s)->loads.size(), loads + 1);
+    // Only that button does it. To load the page again leaves everything where it is.
+    fails();
+    hub.app->reload(false);
+    Fixture::settle();
+    fails();
+    QVERIFY(button());
 }
 
 void TestAppHub::saysThatSleepingCalendarsStaySilent()
@@ -4781,16 +4838,19 @@ void TestAppHub::quittingSavesFirst()
 /** A program that hangs on its way out ends all the same. One that does not is gone before. */
 void TestAppHub::theEndIsSure()
 {
-    QProcess hanging;
-    QElapsedTimer waited;
-    waited.start();
-    startSelf(hanging, { u"--hang"_s });
-    QVERIFY(hanging.waitForFinished(30000));
-    QVERIFY(waited.elapsed() >= HangMs);
-    QCOMPARE(hanging.exitStatus(), QProcess::NormalExit);
-    QCOMPARE(hanging.exitCode(), 0);
-    // Starting again after an update on Windows is such an act: also when the end is forced, and never two of them.
-    QCOMPARE(hanging.readAllStandardOutput().count("last act"), 1);
+    for (const bool isLonger : { false, true })
+    {
+        QProcess hanging;
+        QElapsedTimer waited;
+        waited.start();
+        startSelf(hanging, isLonger ? QStringList { u"--hang"_s, u"longer"_s } : QStringList { u"--hang"_s });
+        QVERIFY(hanging.waitForFinished(30000));
+        QCOMPARE_GE(waited.elapsed(), isLonger ? 3 * HangMs : HangMs);
+        QCOMPARE(hanging.exitStatus(), QProcess::NormalExit);
+        QCOMPARE(hanging.exitCode(), 0);
+        // Starting again after an update on Windows is such an act: also when the end is forced, and never two of them.
+        QCOMPARE(hanging.readAllStandardOutput().count("last act"), 1);
+    }
 }
 
 /** Runs that were ended from outside have left theirs behind, for days. */
@@ -6371,7 +6431,7 @@ int main(int argc, char** argv)
     if (argc == 2 && qstrcmp(argv[1], "--tray") == 0) { return runTrayHost(argc, argv); }
 #endif
     if (argc == 5 && qstrcmp(argv[1], "--copy") == 0) { return runOtherCopy(argc, argv); }
-    if (argc >= 2 && qstrcmp(argv[1], "--hang") == 0) { return runHang(argc == 2); }
+    if (argc >= 2 && qstrcmp(argv[1], "--hang") == 0) { return runHang(argc > 2 ? argv[2] : ""); }
 #ifdef Q_OS_LINUX
     if (argc == 2 && qstrcmp(argv[1], "--holder") == 0) { return runHolder(argc, argv); }
     if (argc == 2 && qstrcmp(argv[1], "--guarded") == 0) { return runGuarded(); }

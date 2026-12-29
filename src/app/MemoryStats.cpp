@@ -40,7 +40,10 @@ qint64 processMemory(qint64 processId)
         SIZE_T privateWorkingSet;
         ULONG64 sharedCommit;
     };
-    const HANDLE process = ::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, FALSE, static_cast<DWORD>(processId));
+    // This process has closed itself to everybody who asks by a number, see OwnMemory.h.
+    const bool isOwn = static_cast<DWORD>(processId) == ::GetCurrentProcessId();
+    const HANDLE process = isOwn ? ::GetCurrentProcess()
+                                 : ::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, FALSE, static_cast<DWORD>(processId));
     if (!process) { return -1; }
     Counters counters = {};
     counters.base.cb = sizeof(counters);
@@ -50,7 +53,7 @@ qint64 processMemory(qint64 processId)
     {
         bytes = static_cast<qint64>(counters.privateWorkingSet > 0 ? counters.privateWorkingSet : counters.base.PagefileUsage);
     }
-    ::CloseHandle(process);
+    if (!isOwn) { ::CloseHandle(process); }
     return bytes;
 }
 

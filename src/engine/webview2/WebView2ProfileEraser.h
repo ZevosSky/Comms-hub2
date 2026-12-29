@@ -32,6 +32,7 @@ public:
     bool isFinished() const noexcept { return m_isFinished; }
 
 private:
+    void begin();
     void start();
     void onController(HRESULT result, ICoreWebView2Controller* controller);
     void clearContents(ICoreWebView2Profile* profile);

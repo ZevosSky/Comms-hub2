@@ -106,7 +106,7 @@ QString reason(const ServiceRow& row, bool isOpen)
     return row.state.protection == Protection::Popup ? QStringLiteral("has a window open") : QString();
 }
 
-QString didNotLoad(const ServiceState& state)
+QString didNotLoad(const ServiceState& state, const QString& name)
 {
     if (state.offline) { return QStringLiteral("You seem to be offline. Comms Hub keeps trying."); }
     if (state.reason == LoadFailure::Certificate)
@@ -116,6 +116,15 @@ QString didNotLoad(const ServiceState& state)
     if (state.reason == LoadFailure::Redirects)
     {
         return QStringLiteral("The site keeps sending the page in circles. Signing in again often helps.");
+    }
+    if (state.reason == LoadFailure::NoRoom)
+    {
+        return about(QStringLiteral("There is no room on the disk to open "), name, QStringLiteral(". It needs %1.").arg(state.error));
+    }
+    if (state.reason == LoadFailure::Damaged)
+    {
+        return about(QStringLiteral("What "), name, QStringLiteral(" has stored is damaged and cannot be opened. Sign in again to go on. "
+                                                                   "The damaged file is kept beside it."));
     }
     // An engine that has no words for it gives its own name of the error, such as "net::ERR_INVALID_RESPONSE".
     return state.error.contains(QStringLiteral("ERR_")) ? QStringLiteral("Comms Hub keeps trying.") : state.error;

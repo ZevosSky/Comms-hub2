@@ -6,6 +6,7 @@
 #include "app/HubApp.h"
 #include "app/ProfileVault.h"
 #include "app/SelfTest.h"
+#include "app/SelfTestGuest.h"
 #include "app/SingleInstance.h"
 #include "app/SpareSignIns.h"
 #include "app/VaultQuestion.h"
@@ -89,8 +90,20 @@ constexpr int ShortTrialMs = 10000;
 enum class Then { End, StartVisible, StartHidden, StartAfterFailure };
 
 #ifdef Q_OS_WIN
-/** From "everything is saved" to the end of the process. It usually takes a fraction of a second. */
+/** From "everything is saved" to the end of the last page. It usually takes a fraction of a second. */
 constexpr std::chrono::seconds LongestEnd(8);
+/** Then the profiles are encrypted, which takes a second or two. What is not done by then is done after the next start. */
+constexpr std::chrono::seconds LongestEncrypting(60);
+
+/** Not while Windows itself ends, which waits for nobody. After the next start they are encrypted as well. */
+void encryptAll(hub::ProfileVault& vault, const hub::SingleInstance& instance)
+{
+    if (GetSystemMetrics(SM_SHUTTINGDOWN) != 0) { return; }
+    hub::endSurelyWithin(LongestEncrypting + LongestEnd);
+    // Who has started the program again is not to wait for this.
+    QObject::connect(&instance, &hub::SingleInstance::nextWaits, &vault, &hub::ProfileVault::stopEnd);
+    vault.end(LongestEncrypting);
+}
 
 /** A Windows GUI program has no console. When it was started from one, this lets it print there. */
 void attachConsole()
@@ -199,6 +212,7 @@ struct Wishes
     QString folder;                                         ///< Empty: the usual one.
     bool hidden = false;
     bool selfTest = false;
+    std::optional<QStringList> guest;                       ///< See SelfTestGuest.h. Not in the help, for nobody has a use for it.
     bool namesPlatform = false;                             ///< One of Qt's, for example -platform wayland.
     bool goesOn = false;                                    ///< Started by itself, see Then. Not from the command line.
     bool hasFailed = false;                                 ///< Started because a new version could not go on.
@@ -211,12 +225,14 @@ Wishes readCommandLine(const QStringList& arguments)
     const QCommandLineOption hidden(u"hidden"_s);
     const QCommandLineOption selfTest(u"self-test"_s);
     const QCommandLineOption profile(u"profile-dir"_s, {}, u"path"_s);
-    parser.addOptions({ hidden, selfTest, profile });
+    const QCommandLineOption guest(u"self-test-guest"_s);
+    parser.addOptions({ hidden, selfTest, guest, profile });
     Wishes wishes;
     if (!parser.parse(arguments)) { wishes.problem = parser.errorText(); }
     wishes.folder = parser.value(profile);
     wishes.hidden = parser.isSet(hidden);
     wishes.selfTest = parser.isSet(selfTest);
+    if (parser.isSet(guest)) { wishes.guest = parser.positionalArguments(); }
     // A forgotten path would make the next option the name of a folder.
     if (wishes.problem.isEmpty() && parser.isSet(profile) && (wishes.folder.isEmpty() || wishes.folder.startsWith(u'-')))
     {
@@ -379,7 +395,7 @@ int runHub(QApplication& app, const Wishes& wishes, hub::VaultMount* mount, Agai
 
     QString error;
     const auto rootOf = [&vault](const QString& folder) { return vault.rootOf(folder); };
-    std::unique_ptr<hub::Engine> engine = hub::Engine::create({ vault.root(), wishes.goesOn, rootOf }, &error);
+    std::unique_ptr<hub::Engine> engine = hub::Engine::create({ vault.root(), wishes.goesOn, rootOf, vault.store() }, &error);
     if (!engine)
     {
         // The version from before could do it, so nobody has to start this one three times. Once: that one may fail as well.
@@ -400,7 +416,8 @@ int runHub(QApplication& app, const Wishes& wishes, hub::VaultMount* mount, Agai
     options.standardProfile = standard;
     if (wishes.namesPlatform) { options.dockPlatform = [] { return QByteArray(); }; } // Started again, it would name the same one.
     // Declared after everything it needs, so it is gone before any of that, and before QApplication.
-    hub::HubApp hub(std::move(options), std::move(engine));
+    auto owned = std::make_unique<hub::HubApp>(std::move(options), std::move(engine));
+    hub::HubApp& hub = *owned;
     QObject::connect(&instance, &hub::SingleInstance::showRequested, &hub, &hub::HubApp::reveal);
     const auto end = [&again](Then wanted)
     {
@@ -443,6 +460,10 @@ int runHub(QApplication& app, const Wishes& wishes, hub::VaultMount* mount, Agai
     const int result = QCoreApplication::exec();
     if (sinceStart.hasExpired(ShortTrialMs)) { hub::update::ranWell(); }
     else { hub::update::saidNothing(); }
+    owned.reset();
+#ifdef Q_OS_WIN
+    if (again.then == Then::End) { encryptAll(vault, instance); }
+#endif
     return result;
 }
 
@@ -482,11 +503,10 @@ int run(int& argc, char** argv, bool platformIsNamed, hub::VaultMount* mount, Ag
         std::fprintf(stderr, "Comms Hub: %s\n\n%s", qUtf8Printable(wishes.problem), HelpText);
         return 2;
     }
-    if (wishes.selfTest)
-    {
-        hub::update::saidNothing();                         // It has made up accounts, so it is no try of a new version.
-        return hub::runSelfTest();
-    }
+    // Neither is a try of a new version: the accounts are made up.
+    if (wishes.selfTest || wishes.guest) { hub::update::saidNothing(); }
+    if (wishes.selfTest) { return hub::runSelfTest(); }
+    if (wishes.guest) { return hub::runSelfTestGuest(*wishes.guest); }
     const int result = runHub(app, wishes, mount, again);
     if (!again.stoppedTwice) { return result; }
 #ifndef Q_OS_WIN
@@ -515,6 +535,7 @@ int main(int argc, char** argv)
 #endif
 {
 #ifdef Q_OS_WIN
+    hub::guardMemory();
     // No library is ever loaded from the folder the program happens to be started in.
     SetDllDirectoryW(L"");
     attachConsole();
@@ -531,8 +552,8 @@ int main(int argc, char** argv)
     QCoreApplication::setLibraryPaths({ libraries + u"/plugins"_s, libraries });
 #else
     hub::update::startWhatCounts(argv, hub::version());     // Before anything is opened.
+    hub::guardMemory();                                     // Not before: what is started there inherits a limit.
 #endif
-    hub::guardMemory();
 
     const QList<QByteArray> started(argv, argv + argc);     // Both the engine and Qt take out what is theirs.
     hub::Engine::prepareProcess(argc, argv);

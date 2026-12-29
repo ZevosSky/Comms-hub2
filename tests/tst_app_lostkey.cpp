@@ -1,0 +1,213 @@
+/**
+ * @file tst_app_lostkey.cpp
+ * @brief What is encrypted can't be opened any more. Nobody may be kept out of the program for good, and nothing may be deleted.
+ *
+ * On both systems, and on Windows with the real protection for the account.
+ */
+#include "app/ProfileVault.h"
+#include "app/VaultQuestion.h"
+#include "boxes/Box.h"
+#include "ui/ThemeHost.h"
+#include "vault/VaultKeeper.h"
+#include "vault/VaultMount.h"
+
+#include <QApplication>
+#include <QDir>
+#include <QEventLoop>
+#include <QFile>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QPushButton>
+#include <QTemporaryDir>
+#include <QTest>
+#include <QTimer>
+
+#include <functional>
+#include <memory>
+
+using namespace hub;
+using namespace Qt::StringLiterals;
+
+namespace
+{
+
+using Stage = VaultState::Stage;
+
+QByteArray contentOf(const QString& path)
+{
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+}
+
+void put(const QString& path, const QByteArray& bytes)
+{
+    QDir().mkpath(QFileInfo(path).path());
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size()) { qFatal("Cannot write %s", qPrintable(path)); }
+}
+
+void open(ProfileVault& vault)
+{
+    QEventLoop loop;
+    QObject::connect(&vault, &ProfileVault::opened, &loop, &QEventLoop::quit);
+    vault.open();
+    loop.exec();
+}
+
+/** Opens it as the program does, and presses these buttons, one in each box. What the boxes said, or nothing if it came differently. */
+QStringList answer(ProfileVault& vault, QStringList presses, bool& goesOn, const std::function<void(const QString& text)>& before = {})
+{
+    QStringList said;
+    QTimer person;
+    QObject::connect(&person, &QTimer::timeout, &person, [&]
+    {
+        auto* const box = qobject_cast<Box*>(QApplication::activeModalWidget());
+        if (!box) { return; }
+        said.append(box->text() + u'|' + box->detail());
+        if (before) { before(box->text()); }
+        const QString next = presses.isEmpty() ? QString() : presses.takeFirst();
+        for (QPushButton* const button : box->buttons()) { if (button->text() == next) { button->click(); return; } }
+        presses.append(u"not found: "_s + next);
+        box->reject();
+    });
+    person.start(20);
+    goesOn = VaultQuestion(vault, false).open();
+    return presses.isEmpty() ? said : QStringList();
+}
+
+} // namespace
+
+class TestAppLostKey : public QObject
+{
+    Q_OBJECT
+
+private:
+    QString data(const QString& path = {}) const { return m_folder->path() + u'/' + path; }
+    QString encrypted(const QString& folder = u"vault"_s) const
+    {
+#ifdef Q_OS_WIN
+        return data(folder + u"/app-mail.sealed"_s);
+#else
+        return data(folder + u"/profiles/mail/data/Cookies"_s);
+#endif
+    }
+    QStringList folders() const { return QDir(data()).entryList({ u"vault*"_s }, QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name); }
+    std::unique_ptr<ProfileVault> vaultIn(const QString& folder = u"vault"_s)
+    {
+        VaultPlaces places = VaultPlaces::standard(m_folder->path());
+        places.folder = data(folder);
+        places.patience = { 200, 200, 200 };
+#ifdef Q_OS_LINUX
+        places.keyFile = data(u"state/"_s);
+        places.trialKeyFile = data(u"trial-"_s);
+        return std::make_unique<ProfileVault>(data(u"profiles"_s), places, &m_mount);
+#else
+        return std::make_unique<ProfileVault>(data(u"profiles"_s), places, nullptr);
+#endif
+    }
+
+    std::unique_ptr<QTemporaryDir> m_folder;
+#ifdef Q_OS_LINUX
+    VaultMount m_mount;
+#endif
+
+private slots:
+    void init() { m_folder = std::make_unique<QTemporaryDir>(); }
+#ifdef Q_OS_LINUX
+    void cleanup()
+    {
+        m_mount.end();
+        QVERIFY(m_mount.waitForEnd(10000));
+    }
+#endif
+
+    void thereIsAlwaysAWayOn()
+    {
+        put(encrypted(), "encrypted");                      // And neither copy of vault.json is there.
+        const auto vault = vaultIn();
+        open(*vault);
+        QVERIFY(vault->state().stage == Stage::Damaged || vault->state().stage == Stage::NoMount); // On Linux as there is fuse3 or not.
+
+        bool goesOn = true;
+        QStringList said = answer(*vault, { u"Quit"_s }, goesOn);
+        QVERIFY(said.size() == 1 && said.first().endsWith(vault->problem()) && !goesOn);
+        said = answer(*vault, { u"Start afresh"_s, u"Cancel"_s, u"Try again"_s, u"Quit"_s }, goesOn);
+        QVERIFY(said.size() == 4 && !goesOn);
+        QCOMPARE(said.last(), said.first());
+        QCOMPARE(folders(), QStringList { u"vault"_s });
+        said = answer(*vault, { u"Start afresh"_s, u"Start afresh"_s }, goesOn);
+        QVERIFY(said.size() == 2 && goesOn);
+        const QString aside = folders().last();
+        QVERIFY(aside.startsWith("vault-aside-2"_L1) && said.last().contains(aside));
+        QCOMPARE(contentOf(encrypted(aside)), "encrypted");
+        QVERIFY(!QFile::exists(encrypted()));
+        QCOMPARE(vault->state().stage, Stage::Ready);
+        QVERIFY(vault->problem().isEmpty());
+    }
+
+    void whatCanNotBeMovedIsSaid()
+    {
+        put(encrypted(), "encrypted");
+        const auto vault = vaultIn();
+        bool goesOn = true;
+        const QStringList said = answer(*vault, { u"Start afresh"_s, u"Start afresh"_s, u"Close"_s, u"Quit"_s }, goesOn, [this](const QString& text)
+        {
+            if (text == "Start afresh?"_L1) { QDir().rename(data(u"vault"_s), data(u"elsewhere"_s)); }
+        });
+        QVERIFY(said.size() == 4 && said.at(2).startsWith("The encrypted data could not be moved"_L1) && !goesOn);
+    }
+
+    /** As after a new password by an administrator, and on another PC. */
+    void windowsDoesNotGiveTheKey()
+    {
+#ifdef Q_OS_WIN
+        const QString awake = data(u"profiles/EBWebView/WV2Profile_app-chat/Network/Cookies"_s);
+        const auto vault = vaultIn();
+        open(*vault);
+        QCOMPARE(vault->state().stage, Stage::Ready);
+        QCOMPARE(vault->state().inClear, VaultState::InClear::WhileAwake);
+        put(awake, "signed in");
+        put(encrypted(), "encrypted");
+        for (const QString& name : { u"vault/vault.json"_s, u"vault/vault.good.json"_s })
+        {
+            QJsonObject file = QJsonDocument::fromJson(contentOf(data(name))).object();
+            QJsonObject unlock = file.value("unlock"_L1).toObject();
+            QByteArray guarded = QByteArray::fromBase64(unlock.value("protected"_L1).toString().toLatin1());
+            QVERIFY(guarded.size() > 100);
+            guarded[guarded.size() - 30] = char(guarded[guarded.size() - 30] ^ 1);
+            unlock.insert("protected"_L1, QString::fromLatin1(guarded.toBase64()));
+            file.insert("unlock"_L1, unlock);
+            put(data(name), QJsonDocument(file).toJson());
+        }
+        const auto next = vaultIn();
+        open(*next);
+        QCOMPARE(next->state().stage, Stage::NoKey);
+        QCOMPARE(next->state().key.place, KeyPlace::Windows);
+        bool goesOn = false;
+        const QStringList said = answer(*next, { u"Start afresh"_s, u"Start afresh"_s }, goesOn);
+        QVERIFY(goesOn && said.size() == 2);
+        QVERIFY2(said.first().contains("Windows does not give its key"_L1), qPrintable(said.first()));
+        QCOMPARE(next->state().stage, Stage::Ready);
+        QCOMPARE(next->state().inClear, VaultState::InClear::WhileAwake);
+        QCOMPARE(contentOf(awake), "signed in");            // That app needs no key.
+        QCOMPARE(folders().size(), 2);
+        QCOMPARE(contentOf(encrypted(folders().last())), "encrypted");
+#else
+        QSKIP("Only there. For Linux see tst_app_vault.");
+#endif
+    }
+};
+
+int main(int argc, char** argv)
+{
+    qputenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nowhere"); // No keyring: the key goes to a file.
+    if (!qEnvironmentVariableIsSet("QT_QPA_PLATFORM")) { qputenv("QT_QPA_PLATFORM", "offscreen"); }
+    QApplication application(argc, argv);
+    ThemeHost theme;
+    const QTemporaryDir runtime;                            // An empty folder stays there after each mount.
+    qputenv("XDG_RUNTIME_DIR", QFile::encodeName(runtime.path()));
+    TestAppLostKey tests;
+    return QTest::qExec(&tests, argc, argv);
+}
+
+#include "tst_app_lostkey.moc"

@@ -58,6 +58,7 @@ DiskProtection HubApp::protection() const
     switch (vault.inClear)
     {
     case VaultState::InClear::No: now.state = State::Encrypted; break;
+    case VaultState::InClear::WhileAwake: now.state = State::WhileAsleep; break;
     case VaultState::InClear::NotHere: now.state = State::NotHere; return now;
     case VaultState::InClear::NoMount:
         now.state = State::NoMount;

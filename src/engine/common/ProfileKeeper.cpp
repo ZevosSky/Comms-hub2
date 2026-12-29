@@ -106,6 +106,12 @@ void ProfileMarks::save() const
 
 ProfileKeeper::ProfileKeeper(World world) : m_world(std::move(world)), m_marks(m_world.marksFile), m_vault(m_world.cipher)
 {
+    if (!m_world.store) { return; }
+    for (const QString& name : m_world.store->inTheClear())
+    {
+        m_profiles[name].isInTheClear = true;
+        rest(name);
+    }
 }
 
 ProfileKeeper::~ProfileKeeper()
@@ -299,13 +305,23 @@ void ProfileKeeper::serve(const QString& name)
         profile.opening.reset();
     }
     const bool isErased = std::ranges::any_of(profile.pages, [](const Page& page) { return page.purpose == Purpose::Erasing && !page.lost; });
+    if (profile.wishes.empty()) { profile.waited = 0; }
     if (profile.wishes.empty() || isErased)
     {
         profile.opening.reset();
         return;
     }
+    if (!isBack(name))
+    {
+        if (profile.opening) { nextStep(*profile.opening); } // What it waits meanwhile is not for the file.
+        return;
+    }
     const Wish& wish = profile.wishes.front().wish;
-    if (!profile.opening) { profile.opening = Opening(); }  // Clang takes no emplace() here.
+    if (!profile.opening)
+    {
+        profile.opening = Opening();                        // Clang takes no emplace() here.
+        profile.opening->waited = std::exchange(profile.waited, 0);
+    }
     Opening& opening = *profile.opening;
     opening.browser = wish.browser;
     // Edge may still open the file for one that was given up. The two share the profile, so there is nothing to wait for.
@@ -378,6 +394,8 @@ void ProfileKeeper::created(const QString& name, const void* browser, quint64 st
     if (!opening)
     {
         profile.notBefore = m_world.now() + UnusedMs;
+        // It has kept the profile as it was, or has the file by now.
+        if (page && profile.opening && profile.opening->stage != Stage::Gate) { profile.opening->isBesideLate = true; }
         if (page && hasPage(name, browser)) { closeUnused(name, page, browser, !asked.empty() && asked.mapped().isForgotten); }
         else if (page) { page->close(); }
         return;
@@ -429,16 +447,22 @@ void ProfileKeeper::refuse(const QString& name)
     profile.notBefore = m_world.now() + UnusedMs;
     const auto page = std::exchange(profile.opening, std::nullopt)->page;
     page->close();
+    refuseAll(name, InUse);
+    settle(name);
+}
+
+void ProfileKeeper::refuseAll(const QString& name, long result)
+{
     // Whoever hears of it may already want the next one.
     const quint64 last = m_last;
-    while (!profile.wishes.empty() && profile.wishes.front().id <= last)
+    std::deque<Named>& wishes = m_profiles[name].wishes;
+    while (!wishes.empty() && wishes.front().id <= last)
     {
-        Named first = std::move(profile.wishes.front());
-        profile.wishes.pop_front();
+        Named first = std::move(wishes.front());
+        wishes.pop_front();
         first.wish.create = nullptr;
-        first.wish.opened(InUse, nullptr);
+        first.wish.opened(result, nullptr);
     }
-    settle(name);
 }
 
 void ProfileKeeper::knock(const QString& name)
@@ -472,15 +496,34 @@ void ProfileKeeper::knocked(const QString& name, quint64 knock, std::optional<bo
         const bool isLastTry = opening->tries >= MaxTries || opening->waited >= RetryUntilMs;
         // A page that Edge still makes from before may have kept a profile without the file all the time.
         const std::map<quint64, Asked>& asked = m_profiles[name].asked;
-        const bool mayBeOld = std::ranges::any_of(asked, [&opening](const auto& one) { return one.second.browser == opening->browser; });
+        const bool mayBeOld = opening->isBesideLate
+            || std::ranges::any_of(asked, [&opening](const auto& one) { return one.second.browser == opening->browser; });
         if (!isLastTry || opening->file == CookieFile::Held || mayBeOld)
         {
             if (isLastTry) { refuse(name); }
             else { beginAgain(name, TryPausesMs.at(static_cast<std::size_t>(opening->tries++))); }
             return;
         }
+        Profile& profile = m_profiles[name];
+        const bool isGood = profile.isProved || profile.isMarked;
+        if (m_world.store && !isGood && profile.goBacks < MaxGoBacks && m_world.store->canGoBack(name))
+        {
+            const bool isOpen = !std::ranges::all_of(profile.pages, &Page::lost)
+                || std::ranges::any_of(asked, [now = m_world.now()](const auto& one) { return now - one.second.at < NeverMs; });
+            if (isOpen)
+            {
+                refuse(name);                               // Another browser may still have it, or get it.
+                return;
+            }
+            profile.waited = opening->waited;
+            const auto page = std::exchange(opening, std::nullopt)->page;
+            page->close();
+            goBack(name, m_world.now() + GoBackMs);
+            return;
+        }
         m_marks.remove(name); // Should our cookie alone be gone, it costs these tries only once.
     }
+    else { proved(name); }
     mark(name);
     if (isInTime) { restore(name); }
 }
@@ -493,9 +536,11 @@ void ProfileKeeper::beginAgain(const QString& name, int pauseMs)
     opening.stage = Stage::Gate;
     opening.waitedHere = 0;
     opening.knock = 0;
+    opening.isBesideLate = false;
     nextStep(opening);
     std::exchange(opening.page, nullptr)->close();
     serve(name);
+    rest(name);                                             // Nobody may be waiting any more.
 }
 
 void ProfileKeeper::mark(const QString& name)
@@ -511,7 +556,12 @@ void ProfileKeeper::mark(const QString& name)
     page->findMark([this, name, asked = page.get()](std::optional<bool> found)
     {
         if (!found.value_or(false)) { return; }
-        asked->devTools(WriteCookies, WriteParameters, [this, name](bool ok, Text) { if (ok) { m_marks.add(name); } });
+        asked->devTools(WriteCookies, WriteParameters, [this, name](bool ok, Text)
+        {
+            if (!ok) { return; }
+            m_marks.add(name);
+            m_profiles[name].isMarked = true;
+        });
     });
 }
 
@@ -704,7 +754,11 @@ void ProfileKeeper::settle(const QString& name)
     while (closeFirst(profile, [](const Page& page) { return page.state != State::InUse && page.isForgotten; })) { drop(name); }
     serve(name);
     const auto last = std::ranges::find_if(profile.pages, mayGo);
-    if (last == profile.pages.end()) { return; }
+    if (last == profile.pages.end())
+    {
+        rest(name);
+        return;
+    }
 
     last->state = State::Reading;
     last->reading = ++m_last;
@@ -777,6 +831,179 @@ void ProfileKeeper::copyAgain(const QString& name, quint64 id)
         copy(name);
         copyAgain(name, id);
     });
+}
+
+// ----------------------------------------------------------------------------------------------------- nobody has the profile
+
+/** Whether the browser may have it now. If not, that is seen to, and settle() comes again. */
+bool ProfileKeeper::isBack(const QString& name)
+{
+    if (!m_world.store) { return true; }
+    Profile& profile = m_profiles[name];
+    const Named& first = profile.wishes.front();
+    const bool isErasing = first.wish.purpose == Purpose::Erasing;
+    const bool isReady = isErasing ? first.id <= profile.forgotten : profile.isHere;
+    // Settling touches nothing that a page has.
+    if (isReady && (!profile.task || *profile.task == Task::Settle)) { return true; }
+    if (!profile.task) { start(name, isErasing || profile.isToForget ? Task::Forget : Task::GetBack); }
+    else if (*profile.task == Task::PutAway) { m_world.store->stop(name); }
+    return false;
+}
+
+void ProfileKeeper::start(const QString& name, Task task)
+{
+    Profile& profile = m_profiles[name];
+    profile.task = task;
+    if (task == Task::PutAway) { profile.isHere = false; }
+    m_world.store->run(task, name, [this, alive = std::weak_ptr<int>(m_alive), name, task](const StoreResult& result)
+    {
+        if (alive.expired()) { return; }
+        m_profiles[name].task.reset();
+        done(name, task, result);
+        settle(name);
+    });
+}
+
+void ProfileKeeper::done(const QString& name, Task task, const StoreResult& result)
+{
+    using Outcome = StoreResult::Outcome;
+    Profile& profile = m_profiles[name];
+    const bool isDone = result.outcome == Outcome::Done;
+    switch (task)
+    {
+    case Task::GetBack:
+        profile.trouble = result;
+        if (!isDone)
+        {
+            refuseAll(name, NotBack);
+            return;
+        }
+        profile.isHere = true;
+        profile.isInTheClear = true;
+        return;
+    case Task::PutAway:
+        // Whatever else kept it from being put away will still be there in a minute. It gets another chance once somebody has used it.
+        profile.isInTheClear = result.outcome == Outcome::NotNow || result.outcome == Outcome::Stopped;
+        if (result.outcome == Outcome::NotNow) { profile.putAwayAt = m_world.now() + PutAwayAgainMs; }
+        if (isDone)
+        {
+            ++profile.away;
+            if (profile.isMarked) { profile.goBacks = 0; }  // What is encrypted now has our cookie, and may be needed.
+            profile.isProved = profile.isMarked = profile.willSettle = false;
+        }
+        return;
+    case Task::Forget:
+        profile.isToForget = false;
+        if (isDone)
+        {
+            profile.forgotten = m_last;
+            profile.isHere = false;
+            profile.isInTheClear = false;
+        }
+        else if (!profile.wishes.empty() && profile.wishes.front().wish.purpose == Purpose::Page)
+        {
+            profile.isHere = true;                          // What the browser makes now counts more than what could not be deleted.
+            profile.isInTheClear = true;
+        }
+        else
+        {
+            profile.isToForget = true;
+            if (!profile.wishes.empty()) { fail(name, profile.wishes.front().id, NotBack); }
+        }
+        return;
+    case Task::Settle:
+    case Task::GoBack: return;
+    }
+}
+
+/** Our cookie is there, so the profile is what it was. */
+void ProfileKeeper::proved(const QString& name)
+{
+    Profile& profile = m_profiles[name];
+    if (!m_world.store || !profile.isHere) { return; }
+    profile.isProved = true;
+    profile.goBacks = 0;
+    if (std::exchange(profile.willSettle, true)) { return; }
+    later(m_world.store->settleAfterMs(), [this, name, away = profile.away]
+    {
+        Profile& known = m_profiles[name];
+        if (known.away != away) { return; }                 // That has got rid of it as well.
+        known.willSettle = false;
+        if (known.isHere && !known.task) { start(name, Task::Settle); }
+    });
+}
+
+/** The browser lets go of it a moment after its page. */
+void ProfileKeeper::goBack(const QString& name, qint64 until)
+{
+    Profile& profile = m_profiles[name];
+    HUB_NOTE(name) << "does not work any more";
+    profile.task = Task::GoBack;
+    profile.isHere = false;
+    m_world.store->run(Task::GoBack, name, [this, alive = std::weak_ptr<int>(m_alive), name, until](const StoreResult& result)
+    {
+        if (alive.expired()) { return; }
+        if (result.outcome == StoreResult::Outcome::NotNow && m_world.now() < until)
+        {
+            later(GoBackAgainMs, [this, name, until] { goBack(name, until); });
+            return;
+        }
+        Profile& known = m_profiles[name];
+        known.task.reset();
+        ++known.goBacks;
+        if (result.outcome == StoreResult::Outcome::Done) { known.goBacks = MaxGoBacks; }
+        else if (result.outcome == StoreResult::Outcome::NotNow && known.goBacks < MaxGoBacks)
+        {
+            known.waited = 0;
+            refuseAll(name, InUse);
+        }
+        else
+        {
+            known.goBacks = MaxGoBacks;
+            m_marks.remove(name);                           // It is as if there had been nothing to go back to.
+        }
+        settle(name);
+    });
+}
+
+/** Has it put away once it was left alone for long enough. */
+void ProfileKeeper::rest(const QString& name)
+{
+    Profile& profile = m_profiles[name];
+    const bool isUsed = !profile.pages.empty() || !profile.wishes.empty() || profile.opening || profile.task;
+    if (isUsed || !profile.isInTheClear)
+    {
+        profile.putAwayAt.reset();
+        return;
+    }
+    const qint64 now = m_world.now();
+    if (!profile.putAwayAt) { profile.putAwayAt = now + m_world.store->putAwayAfterMs(); }
+    qint64 at = std::max(*profile.putAwayAt, profile.notBefore);
+    // One that the browser still makes opens the profile, though nobody waits for it any more.
+    for (const auto& [step, asked] : profile.asked) { at = std::max(at, asked.at + NeverMs); }
+    if (at <= now)
+    {
+        start(name, Task::PutAway);
+        return;
+    }
+    if (std::exchange(profile.isResting, true)) { return; }
+    later(static_cast<int>(at - now), [this, name]
+    {
+        m_profiles[name].isResting = false;
+        rest(name);
+    });
+}
+
+bool ProfileKeeper::isWithStore(const QString& profile) const
+{
+    const auto known = m_profiles.find(profile);
+    return known != m_profiles.end() && known->second.task && *known->second.task != Task::Settle;
+}
+
+StoreResult ProfileKeeper::trouble(const QString& profile) const
+{
+    const auto known = m_profiles.find(profile);
+    return known == m_profiles.end() ? StoreResult() : known->second.trouble;
 }
 
 // ---------------------------------------------------------------------------------------------------------- the second look

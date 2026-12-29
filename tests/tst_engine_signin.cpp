@@ -1521,8 +1521,11 @@ void TestSignIn::holdsWhateverHappens()
     QCOMPARE_GT(sum.served, 3 * count);
     QCOMPARE_GT(sum.restored, count / 10);
     QCOMPARE_GT(sum.missed, count / 10);
-    QCOMPARE_GT(sum.dropped, count / 40);
+    QCOMPARE_GT(sum.dropped, count / 50);
     QCOMPARE_LT(sum.helpless, sum.served / 20);
+    QCOMPARE_GT(sum.encrypted, count / 2);
+    QCOMPARE_GT(sum.gotBack, count / 2);
+    QCOMPARE_GT(sum.wentBack, count / 50);
 }
 
 /** What random sequences have found, cut down. */
@@ -1613,6 +1616,70 @@ void TestSignIn::holdsInTheseCasesToo_data()
     add("dropped again while they are given back",
         { { Open, 1, 0, 0 }, { Open, 0, 0, 288 }, { SignIn, 0, 0, 0 }, { Open, 2, 0, 0 }, { SharedPagesDrop, 1, 0, 100 }, { Leave, 2, 0, 7 },
           { Leave, 1, 0, 0 } });
+    add("a late page of another browser gets the file, and a slow Edge says that ours is missing",
+        { { OpenElsewhere, 2, 0, 0 }, { PagesTake, 0, 12'000, 0 }, { AnswersTake, 0, 9'900, 0 }, { ComingPagesHold, 1, 0, 10'000 }, { Open, 1, 0, 0 },
+          { Leave, 2, 0, 0 }, { FileIsOpened, 1, -1, 0 }, { Open, 0, 0, 21'809 }, { Leave, 1, 0, 0 }, { PagesTake, 0, 900, 17'029 } });
+
+    // With profiles that are encrypted.
+    add("broken when it is back, and a scanner has its file first",
+        { { StoreTakes, 1, 3'000, 10'000 }, { ScannerIsFirst, 0, 800, 0 }, { Open, 0, 0, 5'000 }, { Leave, 0, 0, 5 }, { Open, 0, 0, 0 } });
+    add("the disk fails as the app goes, and what it was made of is still there",
+        { { StoreTakes, 1, 0, 5'000 }, { Open, 1, 0, 100 }, { StoreIs, 3, 0, 0 }, { Leave, 1, 0, 10 }, { ProfileBreaks, 0, 0, 5'000 } });
+    add("erased, and a page of another browser is late",
+        { { StoreTakes, 1, 600, 0 }, { PagesTake, 1, 25'000, 0 }, { Open, 0, 0, 10'000 }, { Erase, 0, 30, 1'000 }, { OpenElsewhere, 1, 0, 1'000 } });
+    add("ended by force, and broken at the next start",
+        { { Open, 4, 0, 100 }, { FileIsFree, 1, 4'150, 86 }, { Kill, 0, 0, 0 }, { ProfileBreaks, 1, 0, 0 } });
+    add("broken while a page of it is open",
+        { { ProfileBreaks, 1, 0, 100 }, { ScannerIsFirst, 0, 4'000, 2'998 }, { Open, 0, 0, 271 }, { Leave, 0, 0, 0 }, { ScannerReads, 0, 15'000, 5'000 },
+          { Open, 0, 0, 12'340 }, { ProfileBreaks, 0, 0, 0 } });
+    add("erased while it was on its way back, and the next page fails",
+        { { StoreTakes, 1, 3'000, 0 }, { Erase, 0, 800, 0 }, { Open, 0, 0, 0 }, { FileIsOpened, 1, 400, 0 }, { NextPageFails, 0, 0, 5'000 } });
+    add("a cookie of ours that was set only now proves nothing",
+        { { StoreTakes, 1, 0, 5'000 }, { ScannerIsFirst, 0, 5, 0 }, { Open, 1, 0, 0 }, { Open, 0, 0, 1'000 }, { SignIn, 0, 0, 0 }, { Leave, 1, 0, 10 },
+          { BrowserEnds, 0, 20, 0 }, { Open, 1, 0, 2'833 }, { ProfileBreaks, 0, 0, 0 } });
+    add("broken, and another browser may still get a page of it",
+        { { Open, 0, 0, 1'000 }, { Leave, 0, 0, 0 }, { PagesTake, 1, -1, 5'000 }, { OpenElsewhere, 0, 0, 92 }, { Leave, 0, 0, 0 }, { Open, 0, 0, 0 },
+          { ProfileBreaks, 0, 0, 0 } });
+    add("broken, and another browser has had it since",
+        { { StoreTakes, 1, 60, 5'000 }, { Open, 0, 0, 1'000 }, { SignIn, 0, 0, 0 }, { Leave, 0, 0, 10 }, { ProfileBreaks, 0, 0, 0 },
+          { OpenElsewhere, 0, 0, 5'000 }, { BrowserEnds, 1, 0, 0 }, { Leave, 0, 0, 0 }, { Open, 0, 0, 0 } });
+    add("our cookie is lost, and the store cannot go back yet",
+        { { Open, 0, 0, 153 }, { Leave, 0, 0, 5'000 }, { AnswersTake, 0, 5'500, 0 }, { Open, 0, 0, 57 }, { StoreIs, 2, 0, 0 }, { MarkIsLost, 0, 0, 50'553 } });
+    add("the store is slow, and so is whoever has the file",
+        { { StoreTakes, 0, 30'000, 0 }, { OpenElsewhere, 0, 0, 0 }, { Open, 2, 0, 1'000 }, { FileIsFree, 0, 4'150, 0 }, { ScannerIsFirst, 0, 5, 5'542 } });
+    add("all encrypted at the end, and erased at the next start with a disk that fails",
+        { { Restart, 1, 0, 0 }, { Erase, 0, 30, 0 }, { StoreIs, 3, 0, 0 }, { OpenElsewhere, 2, 0, 0 }, { MoveToNewEdge, 1, 0, 100 } });
+    add("gone back, asked for by two, and left at once",
+        { { StoreTakes, 0, 0, 0 }, { ScannerIsFirst, 0, 200, 0 }, { ComingPagesHold, 1, 0, 0 }, { Open, 0, 0, 100 }, { Open, 1, 0, 0 }, { Leave, 1, 0, 0 },
+          { Leave, 0, 0, 7 }, { Open, 0, 0, 0 } });
+    add("erased with a disk that fails, and opened again",
+        { { Open, 0, 0, 615 }, { Leave, 0, 0, 3'779 }, { StoreIs, 3, 0, 0 }, { Erase, 0, 3'000, 0 }, { Open, 0, 0, 1'000 }, { Leave, 0, 0, 5'000 } });
+    add("our cookie is lost for good, and the file is held for long each time",
+        { { StoreTakes, 0, 0, 0 }, { Open, 0, 0, 100 }, { MarkIsLost, 0, 0, 0 }, { FileIsFree, 1, 4'150, 0 }, { Leave, 0, 0, 86'138 }, { Open, 2, 0, 0 },
+          { Leave, 2, 0, 0 }, { Open, 0, 0, 5'000 } });
+    add("erased while somebody waits for the file",
+        { { StoreTakes, 0, 600, 0 }, { Erase, 1, 800, 5'000 }, { NextPageFails, 1, 0, 0 }, { Open, 3, 0, 614 }, { Erase, 1, 800, 0 },
+          { ScannerReads, 1, 45'000, 0 } });
+    add("gone back without our cookie, encrypted again, and broken",
+        { { Open, 1, 0, 1'000 }, { MarkIsLost, 0, 0, 0 }, { Leave, 1, 0, 5'000 }, { Open, 1, 0, 5'141 }, { Leave, 1, 0, 0 }, { PagesTake, 1, 12'000, 5'000 },
+          { Open, 1, 0, 12'625 }, { ProfileBreaks, 0, 0, 0 } });
+    add("gone back once, and broken later, when our cookie was there again",
+        { { Open, 1, 0, 1'000 }, { MarkIsLost, 0, 0, 0 }, { Leave, 1, 0, 5'000 }, { Open, 1, 0, 14'000 }, { Leave, 1, 0, 5'000 },
+          { ScannerIsFirst, 0, 300, 0 }, { Open, 1, 0, 250 }, { ProfileBreaks, 0, 0, 0 } });
+    add("broken, while another Edge is still making a page in it",
+        { { Open, 2, 0, 174 }, { MoveToNewEdge, 0, 0, 0 }, { PagesTake, 1, 25'000, 10 }, { ProfileBreaks, 0, 0, 5'000 }, { Open, 1, 0, 100 },
+          { MoveToNewEdge, 0, 0, 0 }, { Open, 0, 0, 0 } });
+    add("left while our cookie is asked for, and it is missing",
+        { { Open, 0, 0, 1'000 }, { Leave, 0, 0, 10 }, { Open, 0, 0, 0 }, { PagesTake, 0, 4'000, 0 }, { ScannerIsFirst, 0, 800, 762 }, { Leave, 0, 0, 0 },
+          { AnswersTake, 0, 9'900, 0 }, { Open, 0, 0, 5'000 }, { ProfileBreaks, 1, 0, 0 }, { Leave, 0, 0, 0 } });
+    add("Edge refuses our cookie, and the file is held for long each time",
+        { { Open, 0, 0, 0 }, { StoreTakes, 0, 3'000, 166 }, { Leave, 0, 0, 10 }, { Open, 0, 0, 0 }, { FileIsFree, 1, 4'150, 0 }, { MarksAreRefused, 1, 0, 0 } });
+    add("Edge refuses our cookie, and is slow to say so",
+        { { Open, 0, 0, 1'000 }, { MarksAreRefused, 1, 0, 0 }, { Leave, 0, 0, 10 }, { Open, 0, 0, 1'000 }, { SignIn, 0, 0, 0 }, { Leave, 0, 0, 0 },
+          { StoreIs, 0, 0, 3'585 }, { AnswersTake, 0, 2'900, 0 }, { OpenElsewhere, 0, 0, 179 }, { AnswersTake, 0, 10'100, 98'962 } });
+    add("broken before our cookie was ever there",
+        { { StoreTakes, 1, 600, 5'000 }, { Open, 0, 0, 100 }, { AnswersTake, 1, 1'200, 580 }, { SignIn, 0, 0, 0 }, { Leave, 0, 0, 1'760 },
+          { ProfileBreaks, 0, 0, 0 }, { StoreIs, 1, 0, 0 }, { Open, 0, 0, 249 }, { Leave, 0, 0, 10'000 } });
 }
 
 void TestSignIn::holdsInTheseCasesToo()

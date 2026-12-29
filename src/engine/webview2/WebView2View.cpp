@@ -49,6 +49,7 @@
 #include <QDir>
 #include <QGuiApplication>
 #include <QLabel>
+#include <QLocale>
 #include <QScreen>
 #include <QStyleHints>
 #include <QWindow>
@@ -180,7 +181,7 @@ QString readGuestScript()
 // ---- Life of the controller -------------------------------------------------------------------------------------------
 
 View::View(std::shared_ptr<Runtime> runtime, QString profile, const Service& service, WebViewDelegate& delegate)
-    : m_runtime(std::move(runtime)), m_profile(std::move(profile)), m_userAgent(service.userAgent), m_builtIn(service.builtIn),
+    : m_runtime(std::move(runtime)), m_profile(std::move(profile)), m_name(service.name), m_userAgent(service.userAgent), m_builtIn(service.builtIn),
       m_delegate(delegate), m_host(new Host(Host::Kind::Embedded)), m_signIn(service),
       m_messages(messagePage(service.name), [] { return static_cast<qint64>(GetTickCount64()); }), m_ground(makeGround())
 {
@@ -188,8 +189,11 @@ View::View(std::shared_ptr<Runtime> runtime, QString profile, const Service& ser
     m_creationTimer.setSingleShot(true);
     m_creationTimer.setInterval(CreationTimeoutMs);
     // A controller that still arrives after this is closed by ProfileKeeper.
-    connect(&m_creationTimer, &QTimer::timeout, this,
-            [this] { creationFailed(u"The Microsoft Edge WebView2 Runtime did not open the page in time."_s); });
+    connect(&m_creationTimer, &QTimer::timeout, this, [this]
+    {
+        if (m_runtime->profiles().isWithStore(m_profile)) { m_creationTimer.start(); } // It is not Edge that takes so long.
+        else { creationFailed(u"The Microsoft Edge WebView2 Runtime did not open the page in time."_s); }
+    });
     m_mediaTimer.setSingleShot(true);
     m_mediaTimer.setInterval(MediaRequestsMs);
     connect(&m_mediaTimer, &QTimer::timeout, this, &View::askMediaRequests);
@@ -199,9 +203,9 @@ View::View(std::shared_ptr<Runtime> runtime, QString profile, const Service& ser
     {
         if (m_stage == Stage::Waiting) { createController(); }
     });
-    connect(m_runtime.get(), &Runtime::environmentFailed, this, [this](const QString& message)
+    connect(m_runtime.get(), &Runtime::environmentFailed, this, [this](const QString& message, bool isFolderTaken)
     {
-        if (m_stage == Stage::Waiting) { creationFailed(message); }
+        if (m_stage == Stage::Waiting) { creationFailed(message, isFolderTaken ? LoadFailure::InUse : LoadFailure::Other); }
     });
     connect(QGuiApplication::styleHints(), &QStyleHints::colorSchemeChanged, this, &View::followColourScheme);
     // Later, so that whoever creates the view can connect to it before anything is reported.
@@ -230,6 +234,7 @@ View::~View()
 void View::closePage()
 {
     m_events.clear();
+    withdrawPasswordBox();
     m_frames.clear();
     m_find.reset();
     m_page.reset();
@@ -274,9 +279,14 @@ void View::onController(HRESULT result, ICoreWebView2Controller* controller)
 {
     if (FAILED(result) || !controller)
     {
-        const bool isInUse = result == ProfileKeeper::InUse;
-        const bool hopeless = isInUse || result == HRESULT_FROM_WIN32(ERROR_DELETE_PENDING) ||
-                              result == HRESULT_FROM_WIN32(ERROR_INVALID_STATE) || result == E_ABORT;
+        if (result == ProfileKeeper::NotBack)
+        {
+            creationFailed(m_runtime->profiles().trouble(m_profile));
+            return;
+        }
+        if (isFolderTaken(result) && waitsForFolder()) { return; }
+        const bool isInUse = result == ProfileKeeper::InUse || isFolderTaken(result);
+        const bool hopeless = isInUse || result == HRESULT_FROM_WIN32(ERROR_DELETE_PENDING) || result == E_ABORT;
         if (m_retried || hopeless)
         {
             creationFailed(describeError(FAILED(result) ? result : E_FAIL), isInUse ? LoadFailure::InUse : LoadFailure::Other);
@@ -322,6 +332,18 @@ void View::onController(HRESULT result, ICoreWebView2Controller* controller)
     const HRESULT adding = m_page->AddScriptToExecuteOnDocumentCreated(wide(readGuestScript()), registered.get());
     // Without the script a page never answers queryGuestState(), so it is only kept awake. That is no reason to fail.
     if (FAILED(adding)) { later([this] { onReady(); }); }
+}
+
+/** Starts anew in a moment, with a new environment. False: that has gone on for long enough. */
+bool View::waitsForFolder()
+{
+    if (!m_folderAsked.isValid()) { m_folderAsked.start(); }
+    if (m_folderAsked.elapsed() >= m_runtime->folderPatienceMs()) { return false; }
+    m_browser.reset();
+    m_runtime->discardUnusedEnvironment();
+    m_stage = Stage::Failed;
+    QTimer::singleShot(FolderAgainMs, this, &View::start);
+    return true;
 }
 
 /** Closes everything this app does not use. False: a protection that must hold does not, so the page may not open. */
@@ -405,9 +427,8 @@ void View::subscribe()
         m_audible = audible;
         emit audibleChanged(audible);
     });
-    // A password dialog a page can raise at will is a phishing tool, and none of these apps signs in that way.
     m_events.add(m_page, &ICoreWebView2_10::add_BasicAuthenticationRequested,
-        [](ICoreWebView2*, auto* args) { args->put_Cancel(TRUE); });
+        [this](ICoreWebView2*, auto* args) { onPasswordRequest(args); });
     // Edge would show its own picker. A certificate names the user, so none is ever sent: the site gets "none".
     m_events.add(m_page, &ICoreWebView2_5::add_ClientCertificateRequested,
         [](ICoreWebView2*, auto* args) { args->put_Handled(TRUE); });
@@ -457,6 +478,7 @@ void View::onReady()
     if (m_stage != Stage::Creating || !m_page) { return; }
     m_stage = Stage::Ready;
     m_retried = false;
+    m_folderAsked.invalidate();
     m_creationTimer.stop();
     if (m_zoom) { m_controller->put_ZoomFactor(*m_zoom); }
     applyPace();
@@ -504,10 +526,27 @@ PageGround* View::makeGround()
     return new PageGround(std::move(page), this);
 }
 
+/** The profile did not come back from where it is kept encrypted. */
+void View::creationFailed(const StoreResult& trouble)
+{
+    using Outcome = StoreResult::Outcome;
+    switch (trouble.outcome)
+    {
+    case Outcome::NoRoom:
+        creationFailed(QLocale().formattedDataSize(static_cast<qint64>(trouble.needed), 1, QLocale::DataSizeTraditionalFormat), LoadFailure::NoRoom);
+        break;
+    case Outcome::Damaged: creationFailed({}, LoadFailure::Damaged); break;
+    case Outcome::NoKey: creationFailed(u"What it has stored needs a key that Comms Hub does not have. Nothing was changed."_s); break;
+    // Tried again soon, because most of it passes by itself: a virus scanner, a backup.
+    default: creationFailed(u"What it has stored cannot be opened (%1). Comms Hub keeps trying."_s.arg(trouble.why), LoadFailure::InUse); break;
+    }
+}
+
 void View::creationFailed(const QString& message, LoadFailure kind)
 {
     m_stage = Stage::Failed;
     m_creationTimer.stop();
+    m_folderAsked.invalidate();
     m_loading = false;
     // A new attempt starts with a new page.
     closePage();
@@ -989,7 +1028,7 @@ std::optional<View::Failure> View::failureOf(ICoreWebView2NavigationCompletedEve
     case COREWEBVIEW2_WEB_ERROR_STATUS_VALID_PROXY_AUTHENTICATION_REQUIRED:
         return Failure { LoadFailure::Other, u"The network's proxy server asks for a password, which Comms Hub does not send."_s };
     case COREWEBVIEW2_WEB_ERROR_STATUS_VALID_AUTHENTICATION_CREDENTIALS_REQUIRED:
-        return Failure { LoadFailure::Other, u"The site asks for a browser password, which Comms Hub does not send."_s };
+        return Failure { LoadFailure::Other, u"This page needs a user name and a password. Reload it to be asked for them."_s };
     case COREWEBVIEW2_WEB_ERROR_STATUS_REDIRECT_FAILED:
         return Failure { LoadFailure::Redirects, u"The site redirected too often."_s };
     default: // Edge has no name for it. What is left is nearly always a connection that broke off.
@@ -1263,6 +1302,84 @@ void View::onScriptDialog(ICoreWebView2ScriptDialogOpeningEventArgs* args)
     });
 }
 
+/**
+ * A server wants a user name and a password (HTTP authentication). Only for the page itself, and only while someone looks at it: a
+ * picture or frame from elsewhere must not be able to ask for a password here, and an app in the background must not put a box in
+ * front of another one. What a proxy wants is refused as well. Where that is the account of Windows, Edge has answered it already.
+ */
+void View::onPasswordRequest(ICoreWebView2BasicAuthenticationRequestedEventArgs* args)
+{
+    const QUrl address(readText(args, &ICoreWebView2BasicAuthenticationRequestedEventArgs::get_Uri));
+    const QString host = url::originOf(address);
+    const auto isFrom = [&host](const QUrl& page) { return url::originOf(page) == host; };
+    const bool isForPage = !host.isEmpty() && (m_navigation != 0 ? isFrom(m_navigationUrl) : isFrom(m_url) || isFrom(m_failedUrl));
+    if (!isForPage || !isInFront())
+    {
+        args->put_Cancel(TRUE);
+        return;
+    }
+    auto decision = remember(deferDecision<ICoreWebView2BasicAuthenticationRequestedEventArgs>(
+        args, [](ICoreWebView2BasicAuthenticationRequestedEventArgs* request, bool yes) { request->put_Cancel(yes ? FALSE : TRUE); }));
+    if (!decision) { return; }
+
+    const QString challenge = readText(args, &ICoreWebView2BasicAuthenticationRequestedEventArgs::get_Challenge);
+    const bool isForWindows = challenge.startsWith("NTLM"_L1, Qt::CaseInsensitive) || challenge.startsWith("Negotiate"_L1, Qt::CaseInsensitive);
+    const SignInDialog::Question question { .serviceName = m_name, .host = host, .isProxy = false,
+                                            .isEncrypted = address.scheme() == "https"_L1, .isForWindows = isForWindows };
+    later([this, question, request = PasswordRequest { ComPtr<ICoreWebView2BasicAuthenticationRequestedEventArgs>(args), std::move(decision) }]
+          { askForPassword(question, request); });
+}
+
+void View::askForPassword(const SignInDialog::Question& question, PasswordRequest request)
+{
+    if (m_passwordBox)
+    {
+        // One box at a time. The parts of one page get one answer.
+        if (question.host == m_passwordHost) { m_passwordRequests.push_back(std::move(request)); }
+        return;                                             // Any other one is refused by letting go of it.
+    }
+    if (!isInFront() || !m_passwords.take(QString(), static_cast<qint64>(GetTickCount64()))) { return; }
+    leaveFullScreen();
+    auto* const box = new SignInDialog(question, m_host);
+    m_passwordBox = box;
+    m_passwordHost = question.host;
+    m_passwordRequests.push_back(std::move(request));
+    box->setAttribute(Qt::WA_DeleteOnClose);
+    connect(box, &QDialog::finished, this, [this, box](int button)
+    {
+        m_passwordBox.clear();
+        if (button == 1) { givePassword(box->user(), box->password()); }
+        else { m_passwordRequests.clear(); }
+    });
+    // One that goes down with the window it belongs to does not say that it has finished.
+    connect(box, &QObject::destroyed, this, [this] { if (!m_passwordBox) { m_passwordRequests.clear(); } });
+    box->show();
+    box->raise();
+}
+
+void View::givePassword(const QString& user, const QString& password)
+{
+    for (const PasswordRequest& request : std::exchange(m_passwordRequests, {}))
+    {
+        ComPtr<ICoreWebView2BasicAuthenticationResponse> response;
+        // Without a word in either of them Edge would bring up a box of its own.
+        const bool isFilled = !(user.isEmpty() && password.isEmpty()) && SUCCEEDED(request.args->get_Response(response.put())) && response &&
+                              SUCCEEDED(response->put_UserName(wide(user))) && SUCCEEDED(response->put_Password(wide(password)));
+        request.decision->answer(isFilled);
+    }
+}
+
+void View::withdrawPasswordBox()
+{
+    if (QDialog* const box = std::exchange(m_passwordBox, nullptr))
+    {
+        box->disconnect(this);
+        box->hide();
+        box->deleteLater();
+    }
+    m_passwordRequests.clear();
+}
+
 /** What was to come does not. Edge need not say so, since nothing has failed. */
 void View::stayed()
 {
@@ -1320,6 +1437,7 @@ void View::onProcessFailed(ICoreWebView2ProcessFailedEventArgs* args)
     {
         if (m_end == ProfileKeeper::End::Lost) { forgetPage(); }
         m_messages.withdraw();
+        withdrawPasswordBox();
         emit rendererGone(reason);
     });
 }

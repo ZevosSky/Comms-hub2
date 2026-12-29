@@ -23,12 +23,8 @@ on:
         description: Instead of the questions, groups of the desktop test such as "maximised scales film popout", or "all"
         type: string
         default: ""
-      cet:
-        description: Build with /CETCOMPAT (COMMSHUB_CET), which has to be tried here before it is shipped
-        type: boolean
-        default: false
       security:
-        description: Instead of both, the security questions. "disk" takes about 15 minutes, "access" 10, "hardening" 10, "all" up to 35
+        description: Instead of both, the security questions. "disk" takes about 20 minutes, "access" 10, "hardening" 10, "all" up to 38
         type: choice
         options: ["no", disk, access, hardening, all]
         default: "no"
@@ -104,8 +100,6 @@ jobs:
           TARGETS: ${{ inputs.update && 'comms-hub broken_update' || inputs.security == 'all' && 'disk_lab access_lab hardening_lab comms-hub' || inputs.security == 'hardening' && 'hardening_lab comms-hub'
             || inputs.security != 'no' && format('{0}_lab', inputs.security) || inputs.desktop && 'comms-hub desktop-test tst_ui_window_home'
             || inputs.questions == 'self-test' && 'comms-hub' || 'webview2_lab' }}
-          # The app is not built with this yet. Whether it can be is one of the questions of "hardening".
-          CET: ${{ (inputs.cet || inputs.security == 'hardening' || inputs.security == 'all') && 'ON' || 'OFF' }}
         run: |
           $qt = $env:QT_FOLDER
           $more = @()
@@ -116,7 +110,7 @@ jobs:
             [IO.File]::WriteAllText("$pwd\update-source\source.txt", "90.0.1`nhttp://127.0.0.1:8123`n")
             $more = @("-DCOMMSHUB_UPDATE_TEST=$pwd/update-source".Replace('\', '/'))
           }
-          cmake -G Ninja -S . -B build -DCMAKE_CXX_COMPILER=cl -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=$qt" "-DCOMMSHUB_WEBVIEW2_SDK=$env:RUNNER_TEMP/webview2" "-DCOMMSHUB_CET=$env:CET" @more
+          cmake -G Ninja -S . -B build -DCMAKE_CXX_COMPILER=cl -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=$qt" "-DCOMMSHUB_WEBVIEW2_SDK=$env:RUNNER_TEMP/webview2" @more
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $targets = -split $env:TARGETS
           cmake --build build --target @targets
@@ -174,11 +168,11 @@ jobs:
           name: update-pictures
           path: ${{ runner.temp }}/update/pictures
           retention-days: 14
-      # One after the other, because they share a folder. They end by themselves after 12, 8 and 5 minutes at the latest.
+      # One after the other, because they share a folder. They end by themselves after 15, 8 and 5 minutes at the latest.
       # The machine comes with its virus scanner switched off. On the PCs of users it is on, and most of what files cost is its work.
       - name: Ask the security questions
         if: env.WHAT == 'security'
-        timeout-minutes: 28
+        timeout-minutes: 30
         shell: pwsh
         env:
           SECURITY: ${{ inputs.security }}

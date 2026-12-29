@@ -153,7 +153,8 @@ void PageState::render(const PagePlaceholder& content)
     m_body->setPlain(content.body.left(1000));
     m_body->setVisible(!content.body.isEmpty());
     m_progress->setVisible(content.busy);
-    m_offer->setWord(content.offer == Offer::Add ? QStringLiteral("Add an app") : QStringLiteral("Try again now"));
+    m_offer->setWord(content.offer == Offer::Add ? QStringLiteral("Add an app") : content.offer == Offer::StartAfresh ? QStringLiteral("Go on")
+                                                                                 : QStringLiteral("Try again now"));
     m_offer->setVisible(content.offer != Offer::None);
     m_browser->setVisible(content.offer == Offer::Retry && content.service);
     fit();

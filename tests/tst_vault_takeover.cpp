@@ -421,6 +421,14 @@ void tst_vault_takeover::findsItsWayThroughOddThings()
     QVERIFY(namesIn(plain()).isEmpty());
     QCOMPARE(QFileInfo(m_folder->filePath(u"elsewhere/data/Cookies"_s)).size(), files[u"data/Cookies"_s].size()); // Not ours to delete.
 
+    // Another program wants to have what is thrown away.
+    lay(plain(u"chat"_s), files);
+    const QString others = m_folder->filePath(u"others"_s);
+    QVERIFY(QDir().mkpath(others) && QFile::link(others, plain(u".trash"_s)));
+    QCOMPARE(takeOver().take(u"chat"_s).outcome, TakeOver::Outcome::Done);
+    QCOMPARE(filesIn(shown(u"chat"_s)), files);
+    QVERIFY(namesIn(plain()).isEmpty() && namesIn(others).isEmpty());
+
     // A folder that holds itself ends somewhere, and nothing is lost.
     lay(plain(u"loop"_s), files);
     QVERIFY(QFile::link(plain(u"loop/data"_s), plain(u"loop/data/again"_s)));

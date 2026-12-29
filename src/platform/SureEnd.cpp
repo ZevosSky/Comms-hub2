@@ -46,10 +46,15 @@ void endNow(int code)
 
 void endSurelyWithin(std::chrono::milliseconds patience)
 {
+    using Clock = std::chrono::steady_clock;
+    static std::atomic<Clock::time_point> end;
+    static std::atomic<bool> isWatched;
+    end = Clock::now() + patience;
+    if (isWatched.exchange(true)) { return; }
     // A thread, since the one with the timers is the one that hangs. It ends with the program.
-    std::thread([patience]()
+    std::thread([]()
     {
-        std::this_thread::sleep_for(patience);
+        for (auto until = end.load(); Clock::now() < until; until = end) { std::this_thread::sleep_until(until); }
         std::fputs("Comms Hub: its end took too long and was forced.\n", stderr);
         endNow(0);
     }).detach();

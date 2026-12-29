@@ -211,7 +211,10 @@ bool VaultFiles::hasData() const
     return holds(QFileInfo(m_folder).filesystemFilePath(), [&](const fs::path& entry)
     {
         const QString name = QString::fromStdU16String(entry.filename().u16string());
-        return name == "profiles"_L1 ? holds(entry, [](const fs::path&) { return true; }) : !ours.contains(name);
+        // What SealedProfile keeps beside an encrypted profile, and what no key is needed for.
+        static const QStringList clear { u".rest"_s, u".new"_s, u".coming"_s, u".code"_s, u".over"_s, u".failed"_s, u".damaged"_s, u".slow"_s };
+        const bool isClear = std::ranges::any_of(clear, [&](const QString& ending) { return name.endsWith(ending); });
+        return name == "profiles"_L1 ? holds(entry, [](const fs::path&) { return true; }) : !isClear && !ours.contains(name);
     });
 }
 

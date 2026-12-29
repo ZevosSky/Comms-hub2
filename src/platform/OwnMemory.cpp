@@ -1,6 +1,6 @@
 /**
  * @file OwnMemory.cpp
- * @brief One switch of the kernel, and who needs it open at the moment.
+ * @brief Linux: one switch of the kernel, and who needs it open at the moment. Windows: one list of rights.
  */
 #include "platform/OwnMemory.h"
 
@@ -18,9 +18,36 @@
 #ifdef __GLIBC__
 #include <malloc.h>
 #endif
+#ifdef _WIN32
+#include <windows.h>
+#include <sddl.h>
+
+#include <algorithm>
+#include <array>
+#include <cstdio>
+#include <iterator>
+#include <memory>
+#include <string>
+#endif
 
 namespace hub
 {
+
+namespace
+{
+
+/** Whoever works on the program may want to look into it. The variable means nothing to a program that people get. */
+bool isLeftOpen()
+{
+#ifdef QT_NO_DEBUG
+    return false;
+#else
+    static const bool isSet = qEnvironmentVariableIsSet("COMMSHUB_OPEN_MEMORY");
+    return isSet;
+#endif
+}
+
+} // namespace
 
 #ifdef __linux__
 
@@ -34,17 +61,6 @@ bool isWanted = false;                                      ///< closeMemory() h
 int openings = 0;
 rlimit ownCoreLimit {};                                     ///< As this program was started.
 bool isLimited = false;
-
-/** Whoever works on the program may want to look into it. The variable means nothing to a program that people get. */
-bool isLeftOpen()
-{
-#ifdef QT_NO_DEBUG
-    return false;
-#else
-    static const bool isSet = std::getenv("COMMSHUB_OPEN_MEMORY") != nullptr;
-    return isSet;
-#endif
-}
 
 /** The kernel writes no core file of a closed process. The limit is for the time before, and for what is started in it: the pages. */
 void limitCoreFiles(bool limit)
@@ -120,6 +136,142 @@ MemoryOpening::~MemoryOpening()
     --openings;
     apply();
 }
+
+#elif defined(_WIN32)
+
+namespace
+{
+
+struct HandleCloser
+{
+    using pointer = HANDLE;
+    void operator()(HANDLE handle) const { CloseHandle(handle); }
+};
+using Handle = std::unique_ptr<HANDLE, HandleCloser>;
+
+struct LocalFreer
+{
+    void operator()(void* memory) const { LocalFree(memory); }
+};
+
+Handle ownToken()
+{
+    HANDLE token = nullptr;
+    OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY, &token);
+    return Handle(token);
+}
+
+/** As the lists of rights name the user of this program. Empty: Windows does not say. */
+std::wstring userName()
+{
+    const Handle token = ownToken();
+    alignas(TOKEN_USER) std::array<BYTE, sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE> user {};
+    DWORD size = 0;
+    LPWSTR text = nullptr;
+    if (!token || !GetTokenInformation(token.get(), TokenUser, user.data(), static_cast<DWORD>(user.size()), &size) ||
+        !ConvertSidToStringSidW(reinterpret_cast<const TOKEN_USER*>(user.data())->User.Sid, &text))
+    {
+        return {};
+    }
+    const std::unique_ptr<wchar_t, LocalFreer> kept(text);
+    return text;
+}
+
+/** Of a library of Windows. */
+template <class Function>
+Function entryPoint(HMODULE library, const char* name)
+{
+    // Through void*: a direct cast between unrelated function types is what -Wcast-function-type warns about.
+    return library ? reinterpret_cast<Function>(reinterpret_cast<void*>(GetProcAddress(library, name))) : nullptr;
+}
+
+/** Windows and administrators (SY, BA): everything. The user's programs: see OwnMemory.h. The owner (OW) could change the list, were he not named. */
+bool closeProcess()
+{
+    constexpr DWORD ForOthers = SYNCHRONIZE | PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_QUERY_INFORMATION;
+    const std::wstring user = userName();
+    if (user.empty()) { return false; }
+    wchar_t rights[16];
+    std::swprintf(rights, std::size(rights), L"0x%lx", static_cast<unsigned long>(ForOthers));
+    const std::wstring list = L"D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;" + std::wstring(rights) + L";;;" + user + L")(A;;RC;;;OW)";
+    PSECURITY_DESCRIPTOR made = nullptr;
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(list.c_str(), SDDL_REVISION_1, &made, nullptr)) { return false; }
+    const std::unique_ptr<void, LocalFreer> kept(made);
+    return SetKernelObjectSecurity(GetCurrentProcess(), DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION, made) != 0;
+}
+
+/** While it lives, this thread asks as a program without the rights of an administrator would. */
+class OrdinaryUser
+{
+public:
+    OrdinaryUser()
+    {
+        alignas(SID) std::array<BYTE, SECURITY_MAX_SID_SIZE> administrators {};
+        DWORD size = static_cast<DWORD>(administrators.size());
+        const Handle own = ownToken();
+        if (!own || !CreateWellKnownSid(WinBuiltinAdministratorsSid, nullptr, administrators.data(), &size)) { return; }
+        SID_AND_ATTRIBUTES without { administrators.data(), 0 };
+        HANDLE made = nullptr;
+        if (!CreateRestrictedToken(own.get(), DISABLE_MAX_PRIVILEGE, 1, &without, 0, nullptr, 0, nullptr, &made)) { return; }
+        const Handle token(made);
+        m_isOne = ImpersonateLoggedOnUser(made) != 0;
+    }
+    ~OrdinaryUser()
+    {
+        if (m_isOne) { RevertToSelf(); }
+    }
+    OrdinaryUser(const OrdinaryUser&) = delete;
+    OrdinaryUser& operator=(const OrdinaryUser&) = delete;
+
+private:
+    bool m_isOne = false;
+};
+
+} // namespace
+
+void guardMemory()
+{
+    if (isLeftOpen()) { return; }
+    // Without the list the program works as well, and the self-test tells.
+    closeProcess();
+    // The heap is left out of the report about a crash. By name, because werapi.h does not compile with MinGW.
+    using SetFlags = HRESULT(WINAPI*)(DWORD);
+    constexpr DWORD NoHeap = 1; // WER_FAULT_REPORTING_FLAG_NOHEAP.
+    if (const auto setFlags = entryPoint<SetFlags>(GetModuleHandleW(L"kernel32.dll"), "WerSetFlags")) { setFlags(NoHeap); }
+}
+
+void closeMemory() {}
+
+bool isOpenToOthers(qint64 processId)
+{
+    const OrdinaryUser asking;
+    // Each of them leads to the memory: at once, by code or by a handle that is brought in, or by changing the list.
+    constexpr DWORD Rights[] { PROCESS_VM_READ, PROCESS_VM_WRITE, PROCESS_VM_OPERATION, PROCESS_CREATE_THREAD, PROCESS_DUP_HANDLE,
+                               PROCESS_SET_INFORMATION, WRITE_DAC, WRITE_OWNER };
+    return std::ranges::any_of(Rights, [processId](DWORD right)
+                               { return static_cast<bool>(Handle(OpenProcess(right, FALSE, static_cast<DWORD>(processId)))); });
+}
+
+bool isOpenByWindow(quintptr window)
+{
+    using FromWindow = HANDLE(WINAPI*)(HWND);
+    const auto processOf = entryPoint<FromWindow>(LoadLibraryExW(L"oleacc.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32), "GetProcessHandleFromHwnd");
+    const OrdinaryUser asking;
+    const Handle process(processOf ? processOf(reinterpret_cast<HWND>(window)) : nullptr);
+    HANDLE reading = nullptr;
+    if (process) { DuplicateHandle(GetCurrentProcess(), process.get(), GetCurrentProcess(), &reading, PROCESS_VM_READ, FALSE, 0); }
+    return static_cast<bool>(Handle(reading));
+}
+
+bool canBeEndedByOthers(qint64 processId)
+{
+    const OrdinaryUser asking;
+    constexpr DWORD Rights = SYNCHRONIZE | PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_QUERY_INFORMATION;
+    return static_cast<bool>(Handle(OpenProcess(Rights, FALSE, static_cast<DWORD>(processId))));
+}
+
+MemoryOpening::MemoryOpening() = default;
+MemoryOpening::~MemoryOpening() {}
 
 #else
 

@@ -221,7 +221,10 @@ bool isQuestion(int count, char** arguments)
 {
     for (int i = 1; i < count; ++i)
     {
-        for (const char* one : { "--version", "-v", "--help", "-h", "--self-test" }) { if (std::strcmp(arguments[i], one) == 0) { return true; } }
+        for (const char* one : { "--version", "-v", "--help", "-h", "--self-test", "--self-test-guest" })
+        {
+            if (std::strcmp(arguments[i], one) == 0) { return true; }
+        }
     }
     return false;
 }

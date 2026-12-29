@@ -2,7 +2,7 @@
  * @file SignInDialog.cpp
  * @brief HTTP sign-in dialog.
  */
-#include "engine/qtwebengine/SignInDialog.h"
+#include "engine/common/SignInDialog.h"
 
 #include <QAuthenticator>
 #include <QBoxLayout>
@@ -24,7 +24,9 @@ namespace
 
 QString explain(const SignInDialog::Question& question)
 {
-    const QString why = u"It is needed for a page in %1."_s.arg(question.serviceName);
+    QString why = u"It is needed for a page in %1."_s.arg(question.serviceName);
+    // Edge would answer such a server by itself, with what Windows knows. A stranger in the same network could be that server.
+    if (question.isForWindows) { why += u" At work this is often the password of Windows. Type it only if you know this address."_s; }
     return question.isEncrypted ? why : why + u" This connection is not encrypted, so others could read your password."_s;
 }
 
@@ -76,8 +78,8 @@ void SignInDialog::ask(const Question& question, QAuthenticator& answer, QWidget
         delete dialog;
         return;
     }
-    answer.setUser(dialog->m_user.text());
-    answer.setPassword(dialog->m_password.text());
+    answer.setUser(dialog->user());
+    answer.setPassword(dialog->password());
     delete dialog;
 }
 

@@ -116,6 +116,15 @@ void CoreBadgesTest::title_data()
     // Nobody has seen yet what this one's title says of unread texts, so it is read like any other page's.
     row(u"custom"_s, u"https://messages.google.com/web/"_s, u"(2) Google Messages for web"_s, 2);
     row(u"custom"_s, u"https://messages.google.com/web/"_s, u"Google Messages for web"_s, 0);
+    // Who is not in the address book is called by his number there, and that can begin like a count.
+    const auto texts = [&](const QString& title, int expected) { row(u"custom"_s, u"https://messages.google.com/web/"_s, title, expected); };
+    texts(u"(212) 555-0100"_s, 0);
+    texts(u"(212) 555-0100 - Google Messages for web"_s, 0);
+    texts(u"(212)\u00A0555\u20110100"_s, 0);
+    texts(u"(212) 555-0100 sent you a message"_s, Nothing);
+    texts(u"(212) Google Messages for web"_s, 212);
+    texts(u"(2) (212) 555-0100"_s, 2);
+    site(u"(212) 555 new things"_s, 212);
     // The format is chosen by host, and a look-alike host is just another site.
     row(u"custom"_s, u"https://notdiscord.com/"_s, u"(2026) Chat"_s, 0);
     row(u"custom"_s, u"https://discord.com.example.org/"_s, u"(2026) Chat"_s, 0);

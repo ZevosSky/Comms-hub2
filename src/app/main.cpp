@@ -378,7 +378,7 @@ int run(int& argc, char** argv, bool platformIsNamed, hub::VaultMount* mount, Ag
     for (const int number : { SIGINT, SIGTERM, SIGHUP }) { std::signal(number, SIG_DFL); } // Nobody hears of them any more.
 #endif
     hub::Box box(u"Comms Hub"_s, u"Comms Hub had to end"_s,
-                 u"The encrypted folder with your apps' data has stopped twice. Your pages were closed so that nothing is lost."_s,
+                 u"The encrypted folder with your apps' data has stopped twice. Your pages were closed to keep that data whole."_s,
                  { u"Quit"_s, u"Try again"_s }, nullptr);
     box.setWarning();
     box.setDefault(1);

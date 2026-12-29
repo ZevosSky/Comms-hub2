@@ -140,6 +140,7 @@ private slots:
     void showsALostFileAsEmpty();
     void takesNoNoticeOfSignals();
     void waitsForTheOneBefore();
+    void goesAroundWhatStaysMounted();
     void comesBackAfterAKill_data();
     void comesBackAfterAKill();
     void endsWhenItsMountIsTakenAway();
@@ -844,6 +845,26 @@ void tst_vault_folder::comesBackAfterAKill()
     QFile mounts(u"/proc/self/mounts"_s);
     QVERIFY(mounts.open(QIODevice::ReadOnly));
     QCOMPARE(mounts.readAll().count(QFile::encodeName(next.path())), 1);
+}
+
+/** Some systems do not let us take a mount away again. Without another place there would be no way into the program any more. */
+void tst_vault_folder::goesAroundWhatStaysMounted()
+{
+    const auto line = [](const QByteArray& place) { return "89 245 0:59 / " + place + " rw,nosuid - fuse.comms-hub comms-hub rw,user_id=1000\n"; };
+    const QString wanted = u"/home/an na/höhle\\/open"_s;
+    const QByteArray others = line("/") + line("/home/an") + line("/home/an na/höhle/open") + line("/home/an\\040na/höhle\\134/open/more") + "not a line\n\n";
+    QCOMPARE(VaultMount::placesFor(wanted, {}), QStringList { wanted });
+    QCOMPARE(VaultMount::placesFor(wanted, others), QStringList { wanted });
+    const QByteArray dead = others + line("/home/an\\040na/höhle\\134/open");
+    QCOMPARE(VaultMount::placesFor(wanted, dead), (QStringList { wanted, wanted + u"-2"_s }));
+    const QByteArray both = dead + line("/home/an\\040na/höhle\\134/open-2") + line("/home/an\\040na/höhle\\134/open-4");
+    QCOMPARE(VaultMount::placesFor(wanted, both), (QStringList { wanted, wanted + u"-2"_s, wanted + u"-3"_s }));
+
+    VaultMount one;
+    if (!mount(one)) { return; }
+    QFile mounts(u"/proc/self/mountinfo"_s);
+    QVERIFY(mounts.open(QIODevice::ReadOnly));
+    QCOMPARE(VaultMount::placesFor(one.path(), mounts.readAll()).size(), 2);
 }
 
 /** T8: by the user, or by a system that takes the runtime folder away. The browser must not go on in the folder below. */

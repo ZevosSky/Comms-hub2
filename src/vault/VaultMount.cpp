@@ -11,6 +11,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QSet>
 
 #include <algorithm>
 #include <cerrno>
@@ -59,6 +60,8 @@ QString helperProgram()
  */
 QStringList places(const QString& vault)
 {
+    QFile mounts(u"/proc/self/mountinfo"_s);
+    const QByteArray known = mounts.open(QIODevice::ReadOnly) ? mounts.readAll() : QByteArray();
     QStringList all;
     const QString runtime = qEnvironmentVariable("XDG_RUNTIME_DIR");
     const QString parent = runtime + "/comms-hub-native"_L1;
@@ -66,9 +69,9 @@ QStringList places(const QString& vault)
     if (QDir::isAbsolutePath(runtime) && QFileInfo(runtime).ownerId() == ::geteuid() && ::stat(QFile::encodeName(vault).constData(), &now) == 0
         && makePrivateFolder(parent))
     {
-        all.append(parent + u'/' + QString::number(now.st_dev, 16) + u'-' + QString::number(now.st_ino, 16));
+        all += VaultMount::placesFor(parent + u'/' + QString::number(now.st_dev, 16) + u'-' + QString::number(now.st_ino, 16), known);
     }
-    return all << vault + "/open"_L1;
+    return all += VaultMount::placesFor(vault + "/open"_L1, known);
 }
 
 VaultMount::Problem problemOf(mount::Outcome outcome)
@@ -128,6 +131,27 @@ VaultMount::Result VaultMount::foreseen()
     // Then no program gets more rights than we have, fusermount3 included. Some containers and sandboxes set it.
     if (::prctl(PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0) == 1 && ::geteuid() != 0) { return { Problem::Refused, u"no new privileges"_s }; }
     return {};
+}
+
+QStringList VaultMount::placesFor(const QString& wanted, const QByteArray& mountInfo)
+{
+    QSet<QByteArray> taken;
+    for (const QByteArray& line : mountInfo.split('\n'))
+    {
+        const QByteArray place = line.split(' ').value(4);
+        QByteArray name;                                    // Blanks and such stand there as \040.
+        for (qsizetype i = 0; i < place.size(); ++i)
+        {
+            bool isNumber = false;
+            const int letter = place[i] == '\\' ? place.sliced(i + 1).first(std::min<qsizetype>(3, place.size() - i - 1)).toInt(&isNumber, 8) : 0;
+            name.append(isNumber ? char(letter) : place[i]);
+            if (isNumber) { i += 3; }
+        }
+        taken.insert(name);
+    }
+    QStringList all { wanted };
+    while (taken.contains(QFile::encodeName(all.constLast()))) { all.append(wanted + u'-' + QString::number(all.size() + 1)); }
+    return all;
 }
 
 VaultMount::Result VaultMount::start(const QString& vault, const MasterKeys& keys)

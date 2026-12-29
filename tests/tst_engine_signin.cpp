@@ -1794,6 +1794,9 @@ void TestSignIn::holdsInTheseCasesToo_data()
     add("broken before our cookie was ever there",
         { { StoreTakes, 1, 600, 5'000 }, { Open, 0, 0, 100 }, { AnswersTake, 1, 1'200, 580 }, { SignIn, 0, 0, 0 }, { Leave, 0, 0, 1'760 },
           { ProfileBreaks, 0, 0, 0 }, { StoreIs, 1, 0, 0 }, { Open, 0, 0, 249 }, { Leave, 0, 0, 10'000 } });
+    add("a profile breaks, and the disk fails as well",
+        { { Open, 1, 0, 0 }, { ScannerIsFirst, 0, 5, 1'000 }, { SignIn, 1, 0, 0 }, { Leave, 1, 0, 5'000 }, { Open, 0, 0, 270 }, { ProfileBreaks, 0, 0, 0 },
+          { StoreIs, 3, 0, 0 }, { MarksAreRefused, 1, 0, 5'000 } });
 }
 
 void TestSignIn::holdsInTheseCasesToo()

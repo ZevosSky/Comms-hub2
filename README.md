@@ -494,13 +494,13 @@ its own loaded into any program with a window.
 
 ## What the encryption does, and what it does not
 
-It is off until you turn it on: Settings, "Sign-ins on this disk", "Encrypt sign-ins". While it is off, no part of it runs, your keyring is
-not asked and no file is made for it.
+It is off until you turn it on: Settings, "Sign-ins on this disk", "Encrypt sign-ins". While it has never been on, no part of it runs, your
+keyring is not asked and no file is made for it.
 
 Turned on, the profiles are encrypted with a key that your system keeps for you: Windows for your user account, on Linux the keyring of your
 desktop. Without a keyring the key is in a file in your home folder. With a passphrase only the passphrase opens them. On Linux Comms Hub
-starts itself again for this and then encrypts one app after the other, and each app waits for that. On Windows an app is encrypted when it
-falls asleep.
+starts itself again for this and then encrypts one app after the other, and each app waits for that. On Windows an app is encrypted once it
+has slept for ten minutes, and when you quit.
 
 If the key is gone, because the keyring was reset, an administrator has given you a new Windows password or the passphrase is forgotten,
 nobody can open the profiles any more. Comms Hub then says so and offers to start afresh, and you sign in again everywhere.
@@ -528,17 +528,27 @@ It does not protect you from
 
 What stays readable: `hub-config.json` with the names and addresses of your apps; on Linux the names and sizes of the files in a profile, and
 some of the names contain addresses of sites; on Windows the cache of compiled scripts, with the addresses they came from. What was stored in
-the clear before is deleted, but can still be found in free parts of the disk. It is of no use once you have signed out of your apps and in
-again.
+the clear before is deleted, but can still be found in free parts of the disk. On Windows that goes for every time that an app was awake. It
+is of no use once you have signed out of your apps and in again.
+
+On Linux another program shows the encrypted folder to the browser, `comms-hub-vault`. If somebody ends that one by force, Comms Hub starts
+itself again and says so. What a page has stored in the seconds before can be lost then, and now and then (4 of 432 times in a test) all
+that a site keeps in a database of its own.
 
 A Linux without `fuse3`, or one that does not let a program mount a folder, as in most containers, cannot encrypt the profiles, and the
-settings say so when you try. If they were encrypted before, Comms Hub says what is missing and offers to start afresh, without them.
+settings say so when you try. If they were encrypted before, nothing is lost, and Comms Hub says what is missing. You can also start afresh:
+you sign in again, and nothing is encrypted from then on.
 
 Turned off again, Comms Hub first looks whether there is room on the disk. Then it starts itself again and decrypts every profile before an
-app opens, with your passphrase if you have set one. Each one is compared with the encrypted one, and only when all of them are there, the
-encrypted ones and the key are deleted. If one of them can't be decrypted, Comms Hub says which, all of them stay encrypted, and your apps
-go on. Wherever this is interrupted, the next start goes on with it. The key is also deleted from your keyring; one that does not answer is
-asked again at the next starts, for 30 days.
+app opens, with your passphrase if you have set one. If the key is in a keyring, it lies in a file until that is done, because the keyring
+may be locked or reset by then. Each copy is checked against what the encrypted one gives; on Linux damage that was there before is not
+noticed. Only when all of them are on the disk, the encrypted ones and the key are deleted. If one of them can't be decrypted, or not even
+looked at, Comms Hub says which, all of them stay encrypted, and your apps go on. Wherever this is interrupted, the next start does it, on
+Linux from the beginning. Afterwards
+
+- a backup from the time when they were encrypted no longer opens, because its key is gone.
+- a damaged file that was kept on Windows is gone as well. The question before says so.
+- your keyring is asked at the next starts to delete the key, until it has done so or 30 days are over.
 
 ## Memory
 

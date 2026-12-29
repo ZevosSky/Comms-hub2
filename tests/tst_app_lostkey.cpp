@@ -218,7 +218,7 @@ private slots:
         bool goesOn = false;
         const QStringList said = answer(*next, { u"Start afresh"_s, u"Start afresh"_s }, goesOn);
         QVERIFY(goesOn && said.size() == 2);
-        QVERIFY2(said.first().contains("Windows does not give its key"_L1), qPrintable(said.first()));
+        QVERIFY2(said.first().contains("Windows no longer opens it"_L1), qPrintable(said.first()));
         QCOMPARE(next->state().stage, Stage::Ready);
         QCOMPARE(next->state().inClear, VaultState::InClear::WhileAwake);
         QCOMPARE(contentOf(awake), "signed in");            // That app needs no key.

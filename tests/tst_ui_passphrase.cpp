@@ -347,9 +347,9 @@ private slots:
         const std::initializer_list<std::pair<const char16_t*, DiskProtection>> states {
             { u"off", { .state = State::Off } },
             { u"off-on-trial", { .state = State::Off, .isOnTrial = true } },
-            { u"turning-on", { .state = State::Off, .isChanging = true } },
-            { u"no-package-asked", { .state = State::Off, .hindrance = words::obstacle(Obstacle::NoPackage, {}) + u' ' + words::whatHelps(Obstacle::NoPackage) } },
-            { u"not-decrypted", { .state = State::Encrypted, .key = Key::Keyring, .hindrance = words::notDecrypted(u"Google Calendar"_s, 0, u"it is damaged"_s) } },
+            { u"turning-on", { .state = State::Off, .isChanging = true, .doing = DiskProtection::Doing::SavesKey } },
+            { u"no-package-asked", { .state = State::Off, .hindrance = words::obstacle(Obstacle::NoPackage, {}) + u' ' + words::whatHelps(Obstacle::NoPackage, true) } },
+            { u"not-decrypted", { .state = State::Encrypted, .key = Key::Keyring, .hindrance = words::notReadable({ u"Gmail"_s, u"Google Calendar"_s, u"Google Tasks"_s }, false) } },
             { u"on-trial", { .state = State::Encrypted, .key = Key::Keyring, .isOnTrial = true } },
             { u"leaving", { .state = State::Encrypted, .key = Key::Keyring, .isChanging = true, .isLeaving = true } },
             { u"keyring", { .state = State::Encrypted, .key = Key::Keyring } },
@@ -357,7 +357,7 @@ private slots:
             { u"file", { .state = State::Encrypted, .key = Key::File } },
             { u"file-for-now", { .state = State::Encrypted, .key = Key::FileForNow } },
             { u"passphrase", { .state = State::Encrypted, .key = Key::Passphrase } },
-            { u"changing", { .state = State::Encrypted, .key = Key::Passphrase, .isChanging = true } },
+            { u"changing", { .state = State::Encrypted, .key = Key::Passphrase, .isChanging = true, .doing = DiskProtection::Doing::ChangesPassphrase } },
             { u"busy", { .state = State::Encrypted, .key = Key::Keyring, .waiting = names, .left = { u"Gmail"_s }, .neededBytes = qint64(3435973836), .hasTraces = true } },
             { u"windows", { .state = State::WhileAsleep, .key = Key::Account } },
             { u"windows-busy", { .state = State::WhileAsleep, .key = Key::Account, .left = { u"Gmail"_s }, .neededBytes = qint64(3435973836),
@@ -392,7 +392,7 @@ private slots:
                 save(isSmall ? window : area->parentWidget(), (isSmall ? u"small-"_s : u"settings-"_s) + QString::fromUtf16(name));
             }
             if (window->isSidebarOpen()) { window->toggleSidebar(); QTest::qWait(400); }
-            window->showStatus(words::folderHadStopped(), Tone::Error, {});
+            window->showStatus(words::folderHadStoppedBriefly(), Tone::Error, {});
             save(window, isSmall ? u"small-had-stopped"_s : u"window-had-stopped"_s);
             window->showPage(nullptr);
         }

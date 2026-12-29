@@ -32,12 +32,12 @@ struct Texts
     QString meanwhile;
 };
 
-Texts textsOf(PassphraseStep step)
+Texts textsOf(PassphraseStep step, bool isLastTime = false)
 {
     switch (step)
     {
     case PassphraseStep::Set:
-        return { u"Set a passphrase"_s, u"Comms Hub asks for it at every start. Until then no app loads and no alert arrives. "
+        return { u"Set a passphrase"_s, u"Comms Hub asks for it at every start. No app loads and no alert arrives until you have typed it. "
                                          "Nobody can recover it: if you forget it, you sign in to every app again."_s,
                  { u"Cancel"_s, u"Set passphrase"_s }, u"Setting it…"_s };
     case PassphraseStep::Change:
@@ -47,7 +47,8 @@ Texts textsOf(PassphraseStep step)
         return { u"Open without a passphrase"_s, u"This computer keeps the key again, and your apps load at the start without a question."_s,
                  { u"Cancel"_s, u"Remove passphrase"_s }, u"Removing it…"_s };
     case PassphraseStep::Unlock:
-        return { u"Unlock Comms Hub"_s, u"Your apps open once you have typed your passphrase."_s,
+        return { u"Unlock Comms Hub"_s,
+                 isLastTime ? u"Type it a last time. Comms Hub then decrypts your sign-ins and opens your apps."_s : u"Your apps open once you have typed your passphrase."_s,
                  { u"Quit"_s, u"Forgotten?"_s, u"Unlock"_s }, u"Opening…"_s };
     }
     return {};
@@ -72,8 +73,8 @@ void setReadable(QLineEdit& field, bool isReadable)
 
 } // namespace
 
-PassphraseBox::PassphraseBox(PassphraseStep step, QWidget* parent, const QString& reason)
-    : Box(u"Comms Hub"_s, textsOf(step).text, reason.isEmpty() ? textsOf(step).detail : reason + u' ' + textsOf(step).detail, textsOf(step).buttons, parent),
+PassphraseBox::PassphraseBox(PassphraseStep step, QWidget* parent, const QString& reason, bool isLastTime)
+    : Box(u"Comms Hub"_s, textsOf(step).text, (reason + u' ' + textsOf(step, isLastTime).detail).trimmed(), textsOf(step).buttons, parent),
       m_step(step), m_fields(new QWidget(this)), m_message(new Label(Text::Small, &Colours::quiet, m_fields))
 {
     setObjectName(u"passphraseBox"_s);

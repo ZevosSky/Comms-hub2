@@ -566,7 +566,7 @@ private slots:
             if (isOn) { ids += QStringLiteral("settings.openedWith"); }
             if (byPassphrase) { ids += QStringLiteral("settings.passphrase"); }
             QCOMPARE(idsOf(&shown).join(u' '), ids.join(u' '));
-            QCOMPARE(shown.note.contains(QStringLiteral("Stored encrypted")), isOn);
+            QCOMPARE(shown.note.startsWith(QStringLiteral("Stored encrypted")) || shown.note.startsWith(QStringLiteral("Encrypted ten minutes")), isOn);
             if (all.at(i).state != State::NotHere)          // Also where it can't be done right now: the user wants it, and can stop wanting it.
             {
                 QCOMPARE(shown.items.first().on, !isOff);
@@ -584,7 +584,7 @@ private slots:
             QVERIFY2(note.contains(QStringLiteral("home folder can be opened")) && note.contains(QStringLiteral("passphrase")), qPrintable(note));
         }
         const QString refused = group({ .state = State::NoMount, .obstacle = Obstacle::Refused, .detail = QStringLiteral("fusermount3: too many\nmounts") }).note;
-        QVERIFY2(refused.contains(QStringLiteral(": fusermount3: too many mounts.")), qPrintable(refused));
+        QVERIFY2(refused.contains(QStringLiteral(" (fusermount3: too many mounts).")) && refused.contains(QStringLiteral("work as before")), qPrintable(refused));
 
         // Apps that wait, apps where it did not work, and what an older version has left on the disk.
         DiskProtection now { .state = State::Encrypted, .key = Key::Keyring };
@@ -606,7 +606,7 @@ private slots:
         // On Windows an app is encrypted again and again, and each of these can come up while the program runs.
         now = { .state = State::WhileAsleep, .key = Key::Account };
         const QString asleep = group(now).note;
-        QVERIFY2(asleep.contains(QStringLiteral("While an app is awake")), qPrintable(asleep));
+        QVERIFY2(asleep.contains(QStringLiteral("Until then programs you run can read")), qPrintable(asleep));
         now.left = { QStringLiteral("Gmail") };
         now.neededBytes = qint64(3) << 30;
         now.atQuit = { QStringLiteral("Teams"), QStringLiteral("Sla\nck") };
@@ -618,7 +618,7 @@ private slots:
         QCOMPARE(troubled.items.at(4).detail, QStringLiteral("Discord"));
         QVERIFY2(troubled.note.startsWith(asleep) && troubled.note.contains(QStringLiteral("tries again when you quit")), qPrintable(troubled.note));
         QVERIFY(!troubled.note.contains(QStringLiteral("next start")));
-        for (const char* part : { "encrypted only when you quit", "can't be opened" }) { QVERIFY2(troubled.note.contains(QLatin1StringView(part)), qPrintable(troubled.note)); }
+        QVERIFY2(troubled.note.contains(QStringLiteral("can't be opened")), qPrintable(troubled.note));
         notes.insert(troubled.note);
 
         const QString hindrance = QStringLiteral("The data of Slack could not be decrypted.");
@@ -630,7 +630,7 @@ private slots:
         {
             const QString before = group({ .state = state }).note;
             const panel::Group tried = group({ .state = state, .isOnTrial = true });
-            QVERIFY(!tried.items.first().enabled);
+            for (const panel::Item& item : tried.items) { QVERIFY(item.kind == panel::Kind::Fact || !item.enabled); }
             QVERIFY2(tried.note.startsWith(before) && tried.note.contains(QStringLiteral("half a minute")), qPrintable(tried.note));
             QCOMPARE(tried.items.size(), group({ .state = state }).items.size());
             notes.insert(tried.note);
@@ -651,6 +651,59 @@ private slots:
         // While it is being changed there is nothing more to choose.
         now = { .state = State::Encrypted, .key = Key::Passphrase, .isChanging = true };
         QVERIFY(!group(now).items.at(0).enabled && !group(now).items.at(1).enabled && !group(now).items.at(2).command.enabled);
+        now = { .state = State::Encrypted, .key = Key::Passphrase, .isOnTrial = true };
+        QVERIFY(!group(now).items.at(0).enabled && !group(now).items.at(1).enabled && !group(now).items.at(2).command.enabled);
+
+        // And it says what it is about, with the switch where the user has just put it.
+        using Doing = DiskProtection::Doing;
+        const panel::Group on = group({ .state = State::Off, .isChanging = true, .doing = Doing::SavesKey });
+        QVERIFY(on.items.first().on && !on.items.first().enabled);
+        QCOMPARE(on.note, QStringLiteral("Saving the key…"));
+        QVERIFY(!group({ .state = State::Encrypted, .isChanging = true, .doing = Doing::SavesKey }).items.first().on);
+        const panel::Group looks = group({ .state = State::Encrypted, .key = Key::Keyring, .isChanging = true, .doing = Doing::LooksForRoom });
+        QVERIFY(looks.items.first().on && looks.note == plain);
+        QCOMPARE(group({ .state = State::Encrypted, .key = Key::Keyring, .isChanging = true, .doing = Doing::ChangesPassphrase }).note, QStringLiteral("Changing the passphrase…"));
+    }
+
+    /** Whatever keeps the system from it: whoever has encrypted sign-ins hears that nothing is lost, and what helps. All others that their apps go on. */
+    void saysWhatKeepsTheSystemFromIt()
+    {
+        using Obstacle = DiskProtection::Obstacle;
+        for (const Obstacle what : { Obstacle::NoPackage, Obstacle::NoDevice, Obstacle::Refused, Obstacle::NoHelper, Obstacle::StillUsed, Obstacle::OldKernel, Obstacle::Other })
+        {
+            for (const QString& detail : { QString(), QStringLiteral("fusermount3: mount failed: Operation not permitted."), QStringLiteral("two\nlines") })
+            {
+                const QString atStart = words::notOpened(what, detail);
+                const QString asked = (words::obstacle(what, detail) + u' ' + words::whatHelps(what, true)).trimmed();
+                QVERIFY2(!asked.contains(QStringLiteral("start")), qPrintable(asked)); // The next one does nothing by itself.
+                QVERIFY2(atStart.contains(QStringLiteral("Nothing is lost")), qPrintable(atStart));
+                for (const QString& said : { atStart, asked })
+                {
+                    QVERIFY2(said.endsWith(u'.') && !said.contains(QStringLiteral("..")) && !said.contains(QStringLiteral(".)")) && !said.contains(QStringLiteral("()")), qPrintable(said));
+                    QVERIFY2(said.count(QStringLiteral(". ")) > 0, qPrintable(said)); // What is wrong is one sentence, and what follows from it another.
+                }
+                QVERIFY(words::obstacleBriefly(what).size() < 30);
+            }
+        }
+        QCOMPARE(words::obstacle(Obstacle::Refused, QStringLiteral("fusermount3: Operation not permitted")),
+                 QStringLiteral("This system does not allow it, as in most containers (fusermount3: Operation not permitted). Your apps work as before, without encryption."));
+    }
+
+    /** What to do about one profile that can't be decrypted depends on whose it is. */
+    void saysWhatToDoAboutOneThatCanNotBeDecrypted()
+    {
+        const QString google = words::notReadable({ QStringLiteral("Gmail"), QStringLiteral("Calendar"), QStringLiteral("Tasks") }, false);
+        QVERIFY2(google.contains(QStringLiteral("the data of Gmail, Calendar and Tasks can't")) && google.contains(QStringLiteral("sign out of them and clear their data")), qPrintable(google));
+        const QString slack = words::notReadable({ QStringLiteral("Slack") }, false);
+        QVERIFY2(slack.contains(QStringLiteral("sign out of it and clear its data")), qPrintable(slack));
+        const QString own = words::notReadable({ QStringLiteral("My\nown") }, true);
+        QVERIFY2(own.contains(QStringLiteral("the data of My own can't")) && own.contains(QStringLiteral("remove that app with its data")), qPrintable(own));
+        const QString held = words::inUse({ QStringLiteral("Alpha") });
+        QVERIFY2(held.contains(QStringLiteral("a file of Alpha open")) && held.contains(QStringLiteral("in a moment")) && !held.contains(QStringLiteral("clear")), qPrintable(held));
+
+        QCOMPARE(words::beforeDecrypting(false, {}).size(), 2);
+        QVERIFY(words::beforeDecrypting(false, { QStringLiteral("Work") }).contains(QStringLiteral("The damaged file of Work is deleted.")));
+        QVERIFY(words::beforeDecrypting(true, { QStringLiteral("Work"), QStringLiteral("Slack") }).contains(QStringLiteral("The damaged files of Work and Slack are deleted.")));
     }
 
     void withoutAnOpenApp()

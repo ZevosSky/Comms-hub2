@@ -81,22 +81,24 @@ Group protectionGroup(const DiskProtection& now)
     Group group { .id = u"settings.protection"_s, .title = u"Sign-ins on this disk"_s, .note = words::protection(now) };
     if (now.state != DiskProtection::State::NotHere)
     {
-        Item encrypt = switchItem(u"settings.encrypt"_s, u"Encrypt sign-ins"_s, now.isWanted() && !now.isLeaving, Verb::EncryptSignIns);
+        const bool isOn = now.doing == DiskProtection::Doing::SavesKey ? !now.isWanted() : now.isWanted() && !now.isLeaving; // As it was just asked for.
+        Item encrypt = switchItem(u"settings.encrypt"_s, u"Encrypt sign-ins"_s, isOn, Verb::EncryptSignIns);
         encrypt.enabled = !now.isChanging && !now.isOnTrial;
         group.items.append(encrypt);
     }
     if (now.isOn())
     {
         const bool byPassphrase = now.key == DiskProtection::Key::Passphrase;
+        const bool mayChange = !now.isChanging && !now.isOnTrial;
         Item opened { .id = u"settings.openedWith"_s, .kind = Kind::Choice, .text = u"Opened with"_s, .action = { Verb::OpenedWith } };
-        opened.enabled = !now.isChanging;
+        opened.enabled = mayChange;
         opened.options = { { u"This computer"_s, false }, { u"Passphrase"_s, true } };
         opened.chosen = byPassphrase ? 1 : 0;
         group.items.append(opened);
         if (byPassphrase)
         {
             group.items.append({ .id = u"settings.passphrase"_s, .kind = Kind::Fact, .text = u"Passphrase"_s,
-                .command = { .text = u"Change…"_s, .action = { Verb::ChangePassphrase }, .enabled = !now.isChanging, .accessibleName = u"Change passphrase"_s } });
+                .command = { .text = u"Change…"_s, .action = { Verb::ChangePassphrase }, .enabled = mayChange, .accessibleName = u"Change passphrase"_s } });
         }
     }
     else if (now.state != DiskProtection::State::Off) { group.items.append(factItem(u"settings.notEncrypted"_s, u"Not encrypted"_s, {})); }

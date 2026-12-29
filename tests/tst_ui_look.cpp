@@ -961,6 +961,25 @@ private slots:
         }
     }
 
+    /** What is said of the encryption is there as a whole in the smallest window, for the settings are closed then. */
+    void whatIsSaidOfTheEncryptionFits()
+    {
+        using Obstacle = DiskProtection::Obstacle;
+        use(Appearance::Dark, QStringLiteral("type"));
+        Shell shell(false, { 800, 640 });
+        MainWindow* window = shell.window.get();
+        QTest::qWait(300);
+        auto* const strip = window->findChild<TitleBarView*>()->findChild<MessageStrip*>();
+        for (const QString& text : { words::obstacleBriefly(Obstacle::NoPackage), words::obstacleBriefly(Obstacle::Refused), words::notEncryptedBriefly(), words::noRoomBriefly(),
+                                     words::notDecryptedBriefly(), words::folderHadStoppedBriefly(), words::decrypted() })
+        {
+            window->findChild<Messages*>()->dismiss();
+            window->showStatus(text, Tone::Error, {});
+            settle();
+            QVERIFY2(strip->width() >= strip->wholeWidth(), qPrintable(QStringLiteral("%1: %2 of %3").arg(text).arg(strip->width()).arg(strip->wholeWidth())));
+        }
+    }
+
     /** The find bar gives up what the keyboard does as well before anything in it lies on something else. */
     void theFindBarFitsIntoANarrowWindow_data() { pictures_data(); }
     void theFindBarFitsIntoANarrowWindow()

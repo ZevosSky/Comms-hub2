@@ -186,8 +186,7 @@ void VaultQuestion::askForPassphrase()
 {
     m_isHidden = false;
     if (m_tray) { m_tray.release()->deleteLater(); }        // It may be its own signal that has led here.
-    const QString reason = m_vault.state().isLeaving ? u"This time it is to decrypt your sign-ins."_s : m_reason;
-    m_passphrase = std::make_unique<PassphraseBox>(PassphraseStep::Unlock, nullptr, reason);
+    m_passphrase = std::make_unique<PassphraseBox>(PassphraseStep::Unlock, nullptr, m_reason, m_vault.state().isLeaving);
     connect(m_passphrase.get(), &PassphraseBox::entered, this, [this](const QString& now) { m_vault.open(secretFrom(now)); });
     connect(m_passphrase.get(), &PassphraseBox::finished, this, [this](int answer) { if (answer == 0) { end(false); } });
     connect(m_passphrase.get(), &PassphraseBox::forgotten, this, [this]
@@ -226,7 +225,9 @@ bool VaultQuestion::startAfresh(QWidget* parent)
 {
     const QString folder = m_vault.folder();
     const QString place = QDir::toNativeSeparators(asidePlaceFor(folder));
-    const QString text = u"You sign in to all your apps again. The encrypted data is not deleted: it moves to %1."_s.arg(place);
+    QString text = u"You sign in to all your apps again. "_s;
+    if (!m_vault.isToEncryptAfresh()) { text += u"From then on your sign-ins are not encrypted. "_s; }
+    text += u"The encrypted data is not deleted: it moves to %1."_s.arg(place);
     if (ask(parent, u"Start afresh?"_s, text, { u"Cancel"_s, u"Start afresh"_s }, 0) == 0) { return false; }
     if (!m_vault.putAside().isEmpty()) { return true; }
     ask(parent, u"The encrypted data could not be moved"_s,

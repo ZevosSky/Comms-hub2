@@ -76,10 +76,12 @@ struct DiskProtection
         Passphrase,
     };
     enum class Obstacle { None, NoPackage, NoDevice, Refused, NoHelper, StillUsed, OldKernel, Other };
+    enum class Doing { Nothing, LooksForRoom, SavesKey, ChangesPassphrase };
 
     State state = State::Unknown;
     Key key = Key::File;
     bool isChanging = false;       ///< The key, or whether there is any encryption, right now.
+    Doing doing = Doing::Nothing;  ///< What that is at this moment.
     bool isLeaving = false;        ///< The user wants none any more, and the next start brings everything back.
     QString hindrance {};          ///< What came in the way when it was last turned on or off, in whole sentences.
     bool isOnTrial = false;        ///< A new version may still have to give way to the one before, which would not find what this one has changed.

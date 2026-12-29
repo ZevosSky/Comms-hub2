@@ -3185,7 +3185,7 @@ void TestAppHub::saysWhyAPageDidNotLoad_data()
                             << u"Another program is using this app's sign-in data."_s;
     QTest::newRow("no room") << LoadFailure::NoRoom << u"1.2 GB"_s << u"There is no room on the disk to open one. It needs 1.2 GB."_s;
     QTest::newRow("no key") << LoadFailure::NoKey << QString()
-                            << u"What one has stored is encrypted with a key that is not on this computer. Perhaps a newer Comms Hub has done that. "
+                            << u"What one has stored is encrypted with a key that is not on this computer. Install the newest Comms Hub, then try again. "
                                 "Nothing was changed."_s;
     QTest::newRow("in words") << LoadFailure::Other << u"The site refused the request."_s << u"The site refused the request."_s;
     QTest::newRow("a code") << LoadFailure::Other << u"net::ERR_INVALID_RESPONSE"_s << u"Comms Hub keeps trying."_s;

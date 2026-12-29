@@ -163,7 +163,7 @@ void step()
 class Program
 {
 public:
-    explicit Program(QString data) : m_data(std::move(data))
+    explicit Program(QString data, [[maybe_unused]] SealedProfiles::Times times = {}) : m_data(std::move(data))
     {
         VaultPlaces places = placesIn(m_data);
         places.reached = step;
@@ -171,7 +171,7 @@ public:
         vault = std::make_unique<ProfileVault>(m_data + u"/profiles"_s, std::move(places), &m_mount);
 #else
         vault = std::make_unique<ProfileVault>(m_data + u"/profiles"_s, std::move(places), nullptr);
-        vault->tryWith({}, [](SealedProfile::Step) { step(); });
+        vault->tryWith(times, [](SealedProfile::Step) { step(); });
 #endif
     }
     ~Program()
@@ -697,7 +697,7 @@ private slots:
             });
             person.start(20);
             QVERIFY(question.open());
-            QVERIFY2(said.contains("decrypt your sign-ins"_L1), qPrintable(said));
+            QVERIFY2(said.contains("Type it a last time. Comms Hub then decrypts your sign-ins"_L1), qPrintable(said));
             QVERIFY(program.now().inClear == InClear::Off && program.now().hasLeft);
             QVERIFY(program.waitUntilGone());
         }
@@ -752,8 +752,8 @@ private slots:
 #endif
             Hub hub(program, data());
             QVERIFY(hub.now().isOn() && !hub.now().isLeaving);
-            QTRY_VERIFY2(hub.message().contains("The data of Slack could not be decrypted"_L1), qPrintable(hub.message()));
-            QCOMPARE(hub.now().hindrance, hub.message());
+            QTRY_COMPARE(hub.message(), words::notDecryptedBriefly());
+            QCOMPARE(hub.now().hindrance, words::notReadable({ u"Slack"_s }, false));
             hub.app.reset();
             program.encryptAll();
         }
@@ -889,6 +889,7 @@ private slots:
             Hub hub(program, data());
             QVERIFY(hub.now().isOnTrial);
             hub.app->encryptSignIns(false);
+            hub.app->askForPassphrase(PassphraseStep::Set);
             QTest::qWait(300);
             QVERIFY(!boxInFront());
             program->goOn();
@@ -1011,6 +1012,84 @@ private slots:
         program.vault->end(std::chrono::milliseconds(LongMs));
     }
 
+    /** A keyring can take its time. Until then the switch stands where the user has put it, and a box that comes later says what it is about. */
+    void saysWhatItWaitsFor()
+    {
+        using Doing = DiskProtection::Doing;
+        std::optional<Program> program(std::in_place, data());
+        std::optional<Hub> hub(std::in_place, *program, data());
+        constexpr int SlowMs = 1600;                        // Longer than HubApp takes a restart for what was just asked for.
+        QCOMPARE(hub->now().doing, Doing::Nothing);
+        hub->app->encryptSignIns(true);
+        QVERIFY(!press(u"Encrypt"_s).isEmpty());
+        QCOMPARE(hub->now().doing, Doing::SavesKey);
+        QCOMPARE(hub->now().state, DiskProtection::State::Off);
+        QThread::msleep(SlowMs);
+#ifdef Q_OS_WIN
+        QTRY_VERIFY_WITH_TIMEOUT(program->now().inClear == InClear::WhileAwake, LongMs);
+        QCOMPARE(hub->now().doing, Doing::Nothing);
+#else
+        QVERIFY(QTest::qWaitFor([] { return boxInFront() != nullptr; }, LongMs));
+        QCOMPARE(hub->now().doing, Doing::Nothing);
+        QString said = press(u"Restart"_s);
+        QVERIFY2(said.startsWith("Restart Comms Hub?\nThen it encrypts your sign-ins."_L1), qPrintable(said));
+        QTRY_COMPARE(hub->restarts, 1);
+        hub.reset();
+        program.reset();
+        program.emplace(data());
+        QVERIFY(program->open());
+        hub.emplace(*program, data());
+        hub->app->encryptSignIns(false);
+        QCOMPARE(hub->now().doing, Doing::LooksForRoom);
+        QVERIFY(!press(u"Stop encrypting"_s).isEmpty());
+        QCOMPARE(hub->now().doing, Doing::SavesKey);
+        QThread::msleep(SlowMs);
+        QVERIFY(QTest::qWaitFor([] { return boxInFront() != nullptr; }, LongMs));
+        said = press(u"Restart"_s);
+        QVERIFY2(said.startsWith("Restart Comms Hub?\nThen it decrypts your sign-ins."_L1), qPrintable(said));
+        QTRY_COMPARE(hub->restarts, 1);
+#endif
+    }
+
+#ifdef Q_OS_WIN
+    /** That is no reason to clear anything: it only takes another moment. */
+    void anotherProgramHoldsIt()
+    {
+        signIn(u"slack"_s, "slack");
+        encrypt();
+        if (QTest::currentTestFailed()) { return; }
+        {
+            Program program(data());
+            QVERIFY(program.open());
+            QCOMPARE(program.filesOf(u"slack"_s), someProfile("slack")); // It is awake,
+            QVERIFY(program.turnOff());                                  // and the program has no time to encrypt it again.
+        }
+        const HANDLE file = CreateFileW(QDir::toNativeSeparators(data(folderOf(u"slack"_s) + u'/' + Cookies)).toStdWString().c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
+                                        OPEN_EXISTING, 0, nullptr);
+        QVERIFY(file != INVALID_HANDLE_VALUE);
+        Program program(data(), { .edgeTakesMs = 300 });
+        QVERIFY(program.open());
+        QVERIFY(program.now().notGiven && program.now().notGiven->isInUse);
+        Hub hub(program, data());
+        QTRY_COMPARE(hub.message(), words::notDecryptedBriefly());
+        QCOMPARE(hub.now().hindrance, words::inUse({ u"Slack"_s }));
+        CloseHandle(file);
+    }
+
+    /** It was kept in case somebody can read it after all, and nobody else will say that it goes. */
+    void saysThatADamagedFileGoes()
+    {
+        encrypt();
+        put(data(u"vault/%1.damaged"_s.arg(ProfileVault::folderOf(u"slack"_s))), "nobody can read this");
+        Program program(data());
+        QVERIFY(program.open());
+        Hub hub(program, data());
+        hub.app->encryptSignIns(false);
+        const QString said = press(u"Cancel"_s);
+        QVERIFY2(said.contains("The damaged file of Slack is deleted."_L1), qPrintable(said));
+    }
+#endif
+
     void theUserTurnsItOff()
     {
         encrypt();
@@ -1065,8 +1144,8 @@ private slots:
         QVERIFY(QFile::setPermissions(data(u"vault"_s), QFile::ReadOwner | QFile::ExeOwner));
         hub.app->encryptSignIns(false);
         QVERIFY(!press(u"Stop encrypting"_s).isEmpty());
-        QTRY_VERIFY2(hub.message().contains("Everything is as it was."_L1), qPrintable(hub.message()));
-        QCOMPARE(hub.now().hindrance, hub.message());
+        QTRY_COMPARE(hub.message(), words::notDecryptedBriefly());
+        QVERIFY2(hub.now().hindrance.startsWith("Not turned off: the folder can't be written."_L1), qPrintable(hub.now().hindrance));
         QVERIFY(QFile::setPermissions(data(u"vault"_s), QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
         hub.app->encryptSignIns(false);
         QCOMPARE(hub.now().hindrance, QString());           // From the next try on nothing is said of the last one.
@@ -1091,8 +1170,8 @@ private slots:
             QVERIFY(QFile::resize(file, qint64(1) << 42));
             Hub hub(program, data());
             hub.app->encryptSignIns(false);
-            QTRY_VERIFY2(hub.message().contains("have to be free on the disk"_L1), qPrintable(hub.message()));
-            QCOMPARE(hub.now().hindrance, hub.message());
+            QTRY_COMPARE(hub.message(), words::noRoomBriefly());
+            QVERIFY2(hub.now().hindrance.contains("have to be free on the disk"_L1), qPrintable(hub.now().hindrance));
             QVERIFY(!boxInFront() && !hub.now().isChanging && leaving() == Leaving::No);
             hub.app.reset();
             QVERIFY(program.turnOff());                    // The room was there, and has gone meanwhile.
@@ -1104,7 +1183,8 @@ private slots:
             QVERIFY(program.now().notGiven && program.now().notGiven->neededBytes > (qint64(1) << 42));
             QCOMPARE(namesIn(data(u"profiles"_s)), QStringList());
             Hub hub(program, data());
-            QTRY_VERIFY2(hub.message().startsWith("Your sign-ins stay encrypted. "_L1), qPrintable(hub.message()));
+            QTRY_COMPARE(hub.message(), words::noRoomBriefly());
+            QCOMPARE(hub.now().hindrance, words::roomToDecrypt(program.now().notGiven->neededBytes));
             hub.app.reset();
             QVERIFY(QFile::remove(program->root() + u'/' + ProfileVault::folderOf(Mail) + u'/' + large));
         }
@@ -1163,11 +1243,11 @@ private slots:
                 window->showStatus(text, tone, {});
                 save(window, name);
             };
-            say(u"say-obstacle"_s, words::obstacle(DiskProtection::Obstacle::NoPackage, {}) + u' ' + words::whatHelps(DiskProtection::Obstacle::NoPackage), Tone::Error);
-            say(u"say-not-encrypted"_s, words::notEncrypted(), Tone::Error);
+            say(u"say-obstacle"_s, words::obstacleBriefly(DiskProtection::Obstacle::NoPackage), Tone::Error);
+            say(u"say-not-encrypted"_s, words::notEncryptedBriefly(), Tone::Error);
             say(u"say-decrypted"_s, words::decrypted(), Tone::Info);
-            say(u"say-room"_s, words::roomToDecrypt(qint64(3435973836)), Tone::Error);
-            say(u"say-not-decrypted"_s, words::notDecrypted(u"Google Calendar"_s, 0, u"it is damaged"_s), Tone::Error);
+            say(u"say-room"_s, words::noRoomBriefly(), Tone::Error);
+            say(u"say-not-decrypted"_s, words::notDecryptedBriefly(), Tone::Error);
         }
         encrypt();
         const std::atomic<bool> never = false;

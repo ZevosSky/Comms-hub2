@@ -22,19 +22,36 @@ QString about(const QString& before, const QString& name, const QString& after)
     return before + format::singleLine(name, 80) + after;
 }
 
+/** "Gmail, Calendar and Tasks" */
+QString listed(const QStringList& names)
+{
+    QStringList all;
+    for (const QString& name : names) { all.append(format::singleLine(name, 80)); }
+    const QString last = all.isEmpty() ? QString() : all.takeLast();
+    return all.isEmpty() ? last : all.join(QStringLiteral(", ")) + QStringLiteral(" and ") + last;
+}
+
+/** What the system has said, for the middle of a sentence. */
+QString inBrackets(const QString& detail)
+{
+    QString text = format::singleLine(detail);
+    if (text.endsWith(u'.')) { text.chop(1); }
+    return text.isEmpty() ? text : QStringLiteral(" (") + text + u')';
+}
+
 /** Of the sign-ins. */
 QString whoOpens(DiskProtection::Key key)
 {
     using Key = DiskProtection::Key;
     switch (key)
     {
-    case Key::Account: return QStringLiteral("Windows opens them for your account.");
+    case Key::Account: return QStringLiteral("Windows keeps the key for your account.");
     case Key::Keyring: return QStringLiteral("The key is in the keyring of your desktop.");
     case Key::OpenKeyring:
         return QStringLiteral("The key is in your keyring, which has no password: a copy of your whole home folder can be opened. "
                               "A passphrase prevents that.");
     case Key::FileForNow:
-        return QStringLiteral("Until you have logged in again, the key is in a file outside your home folder. Then it is in your keyring alone.");
+        return QStringLiteral("The key moves to your keyring after you next log in to this computer. Until then it is in a file outside your home folder.");
     case Key::File:
         return QStringLiteral("The key is in a file in your home folder, so a copy of the whole home folder can be opened. A passphrase prevents that.");
     case Key::Passphrase: return QStringLiteral("Only your passphrase opens them.");
@@ -129,7 +146,7 @@ QString didNotLoad(const ServiceState& state, const QString& name)
     if (state.reason == LoadFailure::NoKey)
     {
         return about(QStringLiteral("What "), name, QStringLiteral(" has stored is encrypted with a key that is not on this computer. "
-                                                                   "Perhaps a newer Comms Hub has done that. Nothing was changed."));
+                                                                   "Install the newest Comms Hub, then try again. Nothing was changed."));
     }
     // An engine that has no words for it gives its own name of the error, such as "net::ERR_INVALID_RESPONSE".
     return state.error.contains(QStringLiteral("ERR_")) ? QStringLiteral("Comms Hub keeps trying.") : state.error;
@@ -257,15 +274,16 @@ QString update(const UpdateInfo& info)
 QString protection(const DiskProtection& now)
 {
     using State = DiskProtection::State;
+    if (now.doing == DiskProtection::Doing::SavesKey) { return QStringLiteral("Saving the key…"); }
+    if (now.doing == DiskProtection::Doing::ChangesPassphrase) { return QStringLiteral("Changing the passphrase…"); }
     QStringList all;
     switch (now.state)
     {
     case State::Unknown: return {};
-    case State::Off: all = { QStringLiteral("Not encrypted: other programs that you run can read them from the disk.") }; break;
+    case State::Off: all = { QStringLiteral("Other programs that you run can read them.") }; break;
     case State::Encrypted: all = { QStringLiteral("Stored encrypted."), whoOpens(now.key) }; break;
     case State::WhileAsleep:
-        all = { QStringLiteral("Stored encrypted once an app has slept for ten minutes, and after you quit. "
-                               "While an app is awake, programs you run can read its data."),
+        all = { QStringLiteral("Encrypted ten minutes after an app falls asleep, and after you quit. Until then programs you run can read its data."),
                 whoOpens(now.key) };
         break;
     case State::NotHere:
@@ -286,12 +304,11 @@ QString protection(const DiskProtection& now)
                                        : QStringLiteral("The rest could not be encrypted."));
         all.append(now.state == State::WhileAsleep ? QStringLiteral("Comms Hub tries again when you quit.") : QStringLiteral("The next start tries again."));
     }
-    if (!now.atQuit.isEmpty()) { all.append(QStringLiteral("What takes long to open is encrypted only when you quit.")); }
     if (!now.unreadable.isEmpty()) { all.append(QStringLiteral("Some can't be opened: the pages of those apps say why.")); }
     if (now.hasTraces)
     {
-        all.append(QStringLiteral("What was stored before may still be found in free parts of the disk. "
-                                  "It is of no use once you have signed out of your apps and in again."));
+        all.append(QStringLiteral("Old copies may still be found in free parts of the disk. "
+                                  "If you want them to be useless, sign out of your apps and in again."));
     }
     all.append(now.hindrance);
     if (now.isLeaving) { all.append(QStringLiteral("The next start decrypts them.")); }
@@ -307,21 +324,24 @@ QStringList beforeEncrypting()
 {
 #ifdef Q_OS_WIN
     return { QStringLiteral("Programs that search the disk for sign-ins then find only those of the apps that are awake."),
-             QStringLiteral("If somebody else resets your Windows password, or you forget a passphrase set here, you sign in to every app again. "
-                            "Your apps and settings stay.") };
+             QStringLiteral("You stay signed in, and you can turn it off again."),
+             QStringLiteral("If somebody else resets your Windows password, you sign in to every app again.") };
 #else
     return { QStringLiteral("Programs that search the disk for sign-ins then find none that they can use."),
-             QStringLiteral("If you reset your keyring, or forget a passphrase set here, you sign in to every app again. "
-                            "Your apps and settings stay."),
+             QStringLiteral("You stay signed in, and you can turn it off again."),
+             QStringLiteral("If you reset your keyring, you sign in to every app again."),
              QStringLiteral("Comms Hub starts again for this.") };
 #endif
 }
 
-QStringList beforeDecrypting(bool byPassphrase)
+QStringList beforeDecrypting(bool byPassphrase, const QStringList& damaged)
 {
-    return { QStringLiteral("Other programs that you run can read them again."),
-             byPassphrase ? QStringLiteral("Comms Hub starts again for this, and asks for your passphrase a last time.")
-                          : QStringLiteral("Comms Hub starts again for this.") };
+    QStringList all { QStringLiteral("You stay signed in. Other programs that you run can read your sign-ins again.") };
+    if (damaged.size() == 1) { all.append(QStringLiteral("The damaged file of ") + listed(damaged) + QStringLiteral(" is deleted.")); }
+    if (damaged.size() > 1) { all.append(QStringLiteral("The damaged files of ") + listed(damaged) + QStringLiteral(" are deleted.")); }
+    all.append(byPassphrase ? QStringLiteral("Comms Hub starts again for this, and asks for your passphrase a last time.")
+                            : QStringLiteral("Comms Hub starts again for this."));
+    return all;
 }
 
 QString roomToDecrypt(qint64 bytes)
@@ -331,30 +351,76 @@ QString roomToDecrypt(qint64 bytes)
 
 QString notEncrypted() { return QStringLiteral("Nothing was encrypted: the key could not be saved. Perhaps the disk is full."); }
 QString decrypted() { return QStringLiteral("Your sign-ins are no longer encrypted."); }
+QString noRoomBriefly() { return QStringLiteral("Not enough room on the disk."); }
+QString notEncryptedBriefly() { return QStringLiteral("Nothing was encrypted."); }
+QString notDecryptedBriefly() { return QStringLiteral("Still encrypted: see the settings."); }
 
-QString notDecrypted(const QString& name, qint64 neededBytes, const QString& why)
+QString notDecrypted(const QString& why)
 {
-    if (neededBytes > 0) { return QStringLiteral("Your sign-ins stay encrypted. ") + roomToDecrypt(neededBytes); }
-    const QString reason = why.isEmpty() ? QString() : QStringLiteral(" (") + format::singleLine(why) + QStringLiteral(")");
-    if (name.isEmpty()) { return QStringLiteral("Your sign-ins could not be decrypted") + reason + QStringLiteral(". They stay encrypted."); }
-    return about(QStringLiteral("The data of "), name, QStringLiteral(" could not be decrypted")) + reason
-        + QStringLiteral(". All stays encrypted. If it goes on like this, clear the data of that app.");
+    return QStringLiteral("Not turned off: ") + format::singleLine(why) + QStringLiteral(". Everything stays encrypted and works on. Try again.");
+}
+
+QString inUse(const QStringList& names)
+{
+    return QStringLiteral("Not turned off: another program still has a file of ") + listed(names)
+        + QStringLiteral(" open. Everything stays encrypted and works on. Try again in a moment.");
+}
+
+QString notReadable(const QStringList& names, bool isOwn)
+{
+    const bool isOne = names.size() == 1;
+    return QStringLiteral("Not turned off: the data of ") + listed(names) + QStringLiteral(" can't be decrypted. Everything stays encrypted and works on. "
+                                                                                           "Try again. If that fails too, ")
+        + (isOwn && isOne ? QStringLiteral("remove that app with its data")
+           : isOne        ? QStringLiteral("sign out of it and clear its data")
+                          : QStringLiteral("sign out of them and clear their data"))
+        + QStringLiteral(", then turn it off.");
+}
+
+QString obstacleBriefly(DiskProtection::Obstacle what)
+{
+    return what == DiskProtection::Obstacle::NoPackage ? QStringLiteral("Install fuse3 first.") : notEncryptedBriefly();
+}
+
+QString notOpened(DiskProtection::Obstacle what, const QString& detail)
+{
+    using Obstacle = DiskProtection::Obstacle;
+    const auto refused = [](const QString& why)
+    {
+        return QStringLiteral("This system does not let Comms Hub open it") + inBrackets(why) + QStringLiteral(". Nothing is lost: it opens again once the system does.");
+    };
+    switch (what)
+    {
+    case Obstacle::NoPackage: return QStringLiteral("The package fuse3 is missing. Install it, then try again. Nothing is lost.");
+    case Obstacle::NoHelper: return QStringLiteral("A part of Comms Hub is missing. Install Comms Hub again. Nothing is lost.");
+    case Obstacle::NoDevice: return refused(QStringLiteral("it can't use /dev/fuse"));
+    case Obstacle::OldKernel: return refused(QStringLiteral("its kernel is too old"));
+    case Obstacle::Refused: return refused(detail);
+    case Obstacle::StillUsed: return QStringLiteral("Another Comms Hub is still at work on it. Try again in a moment. Nothing is lost.");
+    case Obstacle::None:
+    case Obstacle::Other: break;
+    }
+    return QStringLiteral("The program comms-hub-vault can't show it") + inBrackets(detail) + QStringLiteral(". Try again. Nothing is lost.");
 }
 
 QString obstacle(DiskProtection::Obstacle what, const QString& detail)
 {
     using Obstacle = DiskProtection::Obstacle;
+    const auto refused = [](const QString& why)
+    {
+        return QStringLiteral("This system does not allow it") + why + QStringLiteral(". Your apps work as before, without encryption.");
+    };
     const QString end = detail.endsWith(u'.') ? QString() : QStringLiteral(".");
     const QString said = detail.isEmpty() ? end : QStringLiteral(": ") + format::singleLine(detail) + end;
     switch (what)
     {
     case Obstacle::None: return {};
     case Obstacle::NoPackage: return QStringLiteral("The package fuse3 is missing.");
-    case Obstacle::NoDevice: return QStringLiteral("This system does not let Comms Hub use /dev/fuse.");
-    case Obstacle::Refused: return QStringLiteral("This system has refused to show the encrypted folder") + said;
-    case Obstacle::NoHelper: return QStringLiteral("The program comms-hub-vault is missing. It belongs to Comms Hub.");
+    case Obstacle::NoDevice: return refused(QStringLiteral(", as in most containers (it can't use /dev/fuse)"));
+    case Obstacle::Refused: return refused(QStringLiteral(", as in most containers") + inBrackets(detail));
+    case Obstacle::NoHelper: return QStringLiteral("A part of Comms Hub is missing.");
     case Obstacle::StillUsed: return QStringLiteral("Another Comms Hub has not let go of the encrypted folder yet.");
-    case Obstacle::OldKernel: return QStringLiteral("The kernel of this system is too old.");
+    case Obstacle::OldKernel: return refused(QStringLiteral(": its kernel is too old"));
     case Obstacle::Other: return QStringLiteral("The program comms-hub-vault could not show the encrypted folder") + said;
     }
     return {};
@@ -379,15 +445,15 @@ QString updateNews(const UpdateInfo& info)
     return {};
 }
 
-QString whatHelps(DiskProtection::Obstacle what)
+QString whatHelps(DiskProtection::Obstacle what, bool isOff)
 {
     using Obstacle = DiskProtection::Obstacle;
     switch (what)
     {
-    case Obstacle::NoPackage: return QStringLiteral("Install it and start Comms Hub again.");
+    case Obstacle::NoPackage: return isOff ? QStringLiteral("Install it, then try again.") : QStringLiteral("Install it and start Comms Hub again.");
     case Obstacle::NoHelper: return QStringLiteral("Install Comms Hub again.");
     case Obstacle::StillUsed:
-    case Obstacle::Other: return QStringLiteral("The next start tries again.");
+    case Obstacle::Other: return isOff ? QStringLiteral("Try again.") : QStringLiteral("The next start tries again.");
     case Obstacle::None:
     case Obstacle::NoDevice:
     case Obstacle::Refused:
@@ -420,6 +486,8 @@ QString folderHadStopped()
 {
     return QStringLiteral("Comms Hub had to start again. Unsent text may be gone.");
 }
+
+QString folderHadStoppedBriefly() { return QStringLiteral("Restarted. Unsent text may be gone."); }
 
 QString restartLabel(const UpdateInfo& info)
 {

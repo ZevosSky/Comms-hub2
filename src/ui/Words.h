@@ -50,20 +50,32 @@ QString engineAdvice();                                   ///< What to do about 
 
 // What becomes of the sign-ins on the disk.
 QString protection(const DiskProtection& now);            ///< Below its heading in the settings. Empty while nobody has looked.
-/** Why the encrypted folder can't be opened on this system. One sentence. */
+// Those that end in "Briefly" are for the title bar of a small window. The settings have the whole of it.
+/** Why nothing can be encrypted on this system. */
 QString obstacle(DiskProtection::Obstacle what, const QString& detail);
-QString whatHelps(DiskProtection::Obstacle what);         ///< One sentence more: "Install it and start Comms Hub again."
+/** One sentence more: "Install it and start Comms Hub again." `isOff`: nothing is to be encrypted at the next start either, unless the user
+ *  asks for it once more. */
+QString whatHelps(DiskProtection::Obstacle what, bool isOff = false);
+QString obstacleBriefly(DiskProtection::Obstacle what);
+/** The same at the start, when the sign-ins are encrypted already. With what helps. */
+QString notOpened(DiskProtection::Obstacle what, const QString& detail);
 /** What the user should know before that, one paragraph each. */
 QStringList beforeEncrypting();
-QStringList beforeDecrypting(bool byPassphrase);
+QStringList beforeDecrypting(bool byPassphrase, const QStringList& damaged); ///< `damaged`: the apps that a damaged file is kept of.
 QString roomToDecrypt(qint64 bytes);                      ///< So much is missing.
+QString noRoomBriefly();
 QString notEncrypted();                                   ///< The user has just asked for it.
+QString notEncryptedBriefly();
 QString decrypted();                                      ///< Done, after a start.
-QString notDecrypted(const QString& name, qint64 neededBytes, const QString& why); ///< `name`: of the app that it failed at, or empty.
+QString notDecrypted(const QString& why);                 ///< It has nothing to do with an app. `why` without a full stop.
+QString inUse(const QStringList& names);                  ///< That was why. `names`: the apps that share the profile it failed at.
+QString notReadable(const QStringList& names, bool isOwn); ///< The same for a damaged one. `isOwn`: the user has added the app.
+QString notDecryptedBriefly();
 QString encrypting(const QString& name);                  ///< On the app's page, meanwhile.
 QString keyChanged(PassphraseStep step);                  ///< Done.
 QString keyNotChanged(PassphraseStep step, bool wrong);   ///< `wrong`: the passphrase of now was not the right one.
 QString folderHadStopped();                               ///< And the program has started again.
+QString folderHadStoppedBriefly();
 
 // Messages. Each is one whole sentence with the app's name in it.
 QString fellAsleep(const Service& service);

@@ -90,6 +90,7 @@ struct VaultState
         QString folder;                                     ///< Of the profile that can't be decrypted. Empty: that was not the reason.
         qint64 neededBytes = 0;                             ///< Not 0: so much has to be free.
         QString why;                                        ///< Of the system, in English. Mostly empty.
+        bool isInUse = false;                               ///< Another program has a file of it open.
     };
 
     Stage stage = Stage::Opening;
@@ -174,6 +175,7 @@ public:
     bool hasStopped() const;
     /** "Start afresh": as putVaultAside(). The next open() makes a new vault, unless this system can't show one, or the user wants none. */
     QString putAside();
+    bool isToEncryptAfresh() const;                         ///< Whether that is encrypted again after putAside(). Not if this system can't, or nobody wants it any more.
     QString root() const;
     /** Where this profile is. The same from ready() on until the program ends. */
     QString rootOf(const QString& folder) const;
@@ -204,7 +206,8 @@ signals:
     void turnedOn(bool isDone);
     /** True: the next start does it. False: there is nothing more to do, or it did not work and all is as before, see state(). */
     void turnedOff(bool needsStart);
-    void roomFound(qint64 missing);                         ///< 0: there is enough. Otherwise so much has to be free.
+    /** `missing`: so much has to be free, or 0. `damaged`: the profiles that a damaged file is kept of. It goes with the vault. */
+    void roomFound(qint64 missing, const QStringList& damaged);
     void ready(const QString& folder);                      ///< This profile may be used now, see rootOf().
     void changed();                                         ///< Something else in state().
     void keyChanged(VaultChange result);

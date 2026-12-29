@@ -165,7 +165,7 @@ QString ProfileVault::problem() const
     case VaultState::Stage::Damaged:
         return u"Neither %1 nor the copy beside it can be read. If you have a backup, put it back there."_s
             .arg(QDir::toNativeSeparators(m_places.folder + "/vault.json"_L1));
-    case VaultState::Stage::NoMount: return words::obstacle(obstacleOf(m_state.mountProblem), m_state.mountDetail);
+    case VaultState::Stage::NoMount: return words::notOpened(obstacleOf(m_state.mountProblem), m_state.mountDetail);
     }
     return {};
 }
@@ -175,7 +175,8 @@ QString ProfileVault::noKey() const
     const VaultAnswer& key = m_state.key;
     if (key.place == KeyPlace::Windows)
     {
-        return u"Windows does not give its key. That is so on another PC or in another account, and after somebody else has set the password of yours."_s;
+        return u"Windows no longer opens it. That happens on another PC, in another account, or after somebody else has reset your Windows password. "
+                "Then you can only start afresh."_s;
     }
     if (key.place == KeyPlace::KeyFile || key.place == KeyPlace::KeyFileOnTrial)
     {
@@ -187,7 +188,8 @@ QString ProfileVault::noKey() const
     if (key.why == KeyAnswer::Refused) { return u"Its key is in %1, which is still locked. Try again and type its password."_s.arg(where); }
     if (key.why == KeyAnswer::NoAnswer)
     {
-        return u"Its key is in %1, which does not answer. If you have changed the desktop, go back to the old one."_s.arg(where);
+        return u"Its key is in %1, which does not answer. If you use another desktop now, log in to the old one once and set a passphrase there. "
+                "It opens your apps on any desktop."_s.arg(where);
     }
     return u"Its key was in %1, which does not have it any more. If you have reset the keyring and have a backup, put that back."_s.arg(where);
 }
@@ -297,10 +299,15 @@ void ProfileVault::keyCame()
 
 QString ProfileVault::putAside()
 {
-    const bool isWanted = VaultFiles(m_places.folder).leaving() == VaultFiles::Leaving::No;
+    const bool isToEncrypt = isToEncryptAfresh();
     const QString place = putVaultAside(m_places.folder);
-    m_isToMake = !place.isEmpty() && isWanted && m_state.stage != VaultState::Stage::NoMount;
+    m_isToMake = !place.isEmpty() && isToEncrypt;
     return place;
+}
+
+bool ProfileVault::isToEncryptAfresh() const
+{
+    return m_state.stage != VaultState::Stage::NoMount && VaultFiles(m_places.folder).leaving() == VaultFiles::Leaving::No;
 }
 
 void ProfileVault::turnOn()
@@ -439,7 +446,7 @@ void ProfileVault::lookForRoom()
     m_looker.start([this, shown = root()]
     {
         const qint64 missing = shown == m_plain ? 0 : GiveBack({ m_plain, shown, m_places.folder + "/profiles"_L1 }, {}).missing();
-        QMetaObject::invokeMethod(this, [this, missing] { emit roomFound(missing); }, Qt::QueuedConnection);
+        QMetaObject::invokeMethod(this, [this, missing] { emit roomFound(missing, {}); }, Qt::QueuedConnection);
     });
 }
 
@@ -643,7 +650,8 @@ void ProfileVault::lookForRoom()
     m_looker.start([this]
     {
         const auto missing = qint64(SealedProfiles::missingFor(sealedPlaces()));
-        QMetaObject::invokeMethod(this, [this, missing] { emit roomFound(missing); }, Qt::QueuedConnection);
+        const QStringList damaged = SealedProfiles::damaged(sealedPlaces());
+        QMetaObject::invokeMethod(this, [this, missing, damaged] { emit roomFound(missing, damaged); }, Qt::QueuedConnection);
     });
 }
 
@@ -670,7 +678,7 @@ bool ProfileVault::giveBack()
             if (isDone) { why = u"the folder can't be written"_s; }
             else if (given.result.outcome == Outcome::Damaged) { why = u"it is damaged"_s; }
             else if (given.result.outcome == Outcome::NoKey) { why = u"its key is not here"_s; }
-            notGivenBack({ given.profile, qint64(given.result.needed), why });
+            notGivenBack({ given.profile, qint64(given.result.needed), why, given.result.outcome == Outcome::NotNow });
             m_store->pause(!m_mayBegin);
             finish(VaultState::Stage::Ready, m_state.key.state == VaultAnswer::State::NotYet ? VaultState::InClear::NoKeyPlace : VaultState::InClear::WhileAwake);
         }, Qt::QueuedConnection);

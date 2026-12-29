@@ -694,9 +694,12 @@ private slots:
         }
         {
             VaultQuestion question(computer.prepare(), false);
-            User user({ { Unlock, User::clicks(u"Forgotten?"_s) }, { Afresh, User::clicks(u"Start afresh"_s) } });
+            QString said;
+            User user({ { Unlock, User::clicks(u"Forgotten?"_s) }, { Afresh, [&](Box& box) { said = box.detail(); User::clicks(u"Start afresh"_s)(box); } } });
             QVERIFY(question.open());
             QVERIFY(user.isDone());
+            QVERIFY2(!said.contains("not encrypted"_L1), qPrintable(said));
+            QCOMPARE(computer.vault->state().inClear, InClear::No); // For it goes on as it was.
             QVERIFY(QDir(computer.vault->root()).isEmpty());
             put(computer.vault->root() + u"/mail/data/Cookies"_s, "signed in again");
         }
@@ -805,9 +808,9 @@ private slots:
         app.encryptSignIns(true);
         const QString message = app.mainWindow()->findChild<Messages*>()->text();
         QVERIFY(!message.isEmpty() && !User::boxInFront());
-        QCOMPARE(app.snapshot().protection.hindrance, message);
+        QVERIFY(app.snapshot().protection.hindrance.size() > message.size()); // The title bar has room for a few words.
         QCOMPARE(app.snapshot().protection.state, DiskProtection::State::Off);
-        QVERIFY(words::protection(app.snapshot().protection).endsWith(message));
+        QVERIFY(words::protection(app.snapshot().protection).endsWith(app.snapshot().protection.hindrance));
         QVERIFY(!QFile::exists(computer.data() + u"/vault"_s));
     }
 
@@ -1007,7 +1010,7 @@ private slots:
         QCOMPARE(app.snapshot().protection.key, Protection::Key::File);
         QCOMPARE(app.snapshot().protection.waiting, (QStringList { u"Slack"_s, u"Teams"_s }));
         const auto message = [&] { return window->findChild<Messages*>()->text(); };
-        QCOMPARE(message(), words::folderHadStopped());
+        QCOMPARE(message(), words::folderHadStoppedBriefly());
         QTRY_VERIFY(User::says(*window, words::encrypting(u"Teams"_s))); // On the page, in place of the app.
         QTRY_VERIFY(app.snapshot().protection.waiting.isEmpty());
         QVERIFY(app.snapshot().protection.hasTraces);
@@ -1033,6 +1036,7 @@ private slots:
         app.askForPassphrase(PassphraseStep::Set);          // Clicked twice.
         fill({ u"first one"_s, u"first one"_s });
         QVERIFY(app.snapshot().protection.isChanging);
+        QCOMPARE(app.snapshot().protection.doing, DiskProtection::Doing::ChangesPassphrase);
         app.askForPassphrase(PassphraseStep::Set);
         QTRY_VERIFY(!box());
         QCOMPARE(place(), KeyPlace::Passphrase);
@@ -1129,7 +1133,7 @@ private slots:
         // But whoever can't change the system has a way into the program all the same.
         ProfileVault& last = computer.prepare();
         VaultQuestion question(last, true);
-        User user({ { Closed, User::clicks(u"Start afresh"_s) }, { Afresh, User::clicks(u"Start afresh"_s), u"is not deleted"_s } });
+        User user({ { Closed, User::clicks(u"Start afresh"_s), u"Nothing is lost"_s }, { Afresh, User::clicks(u"Start afresh"_s), u"From then on your sign-ins are not encrypted."_s } });
         QVERIFY(question.open());
         QVERIFY(user.isDone());
         QCOMPARE(last.state().stage, Stage::Ready);

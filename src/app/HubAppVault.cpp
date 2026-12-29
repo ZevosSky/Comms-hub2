@@ -64,6 +64,8 @@ DiskProtection HubApp::protection() const
     now.isLeaving = vault.isLeaving;
     now.isOnTrial = !m_options.vault->mayChange();
     now.isChanging = m_keyStep.has_value() || m_vaultAsked.isValid() || vault.isLeaving;
+    using Doing = DiskProtection::Doing;
+    now.doing = m_keyStep ? Doing::ChangesPassphrase : !m_vaultAsked.isValid() ? Doing::Nothing : m_isSavingKey ? Doing::SavesKey : Doing::LooksForRoom;
     switch (vault.inClear)
     {
     case VaultState::InClear::Off: now.state = State::Off; return now;
@@ -96,14 +98,20 @@ void HubApp::tellOfVault()
     const VaultState& vault = m_options.vault->state();
     if (vault.hasLeft) { showStatus(words::decrypted()); }
     if (!vault.notGiven) { return; }
-    const QStringList names = namesIn({ vault.notGiven->folder });
-    tellHindrance(words::notDecrypted(names.join(u", "_s), vault.notGiven->neededBytes, vault.notGiven->why));
+    const VaultState::NotGiven& why = *vault.notGiven;
+    if (why.neededBytes > 0) { tellHindrance(words::noRoomBriefly(), words::roomToDecrypt(why.neededBytes)); return; }
+    const QStringList ids = appsIn({ why.folder });
+    const QStringList names = namesIn({ why.folder });
+    const Service* const app = ids.isEmpty() ? nullptr : service(ids.constFirst());
+    tellHindrance(words::notDecryptedBriefly(), names.isEmpty() ? words::notDecrypted(why.folder.isEmpty() ? why.why : u"the data of a removed app can't be decrypted ("_s + why.folder + u')')
+                                                : why.isInUse  ? words::inUse(names)
+                                                               : words::notReadable(names, app && !app->builtIn));
 }
 
-void HubApp::tellHindrance(const QString& text)
+void HubApp::tellHindrance(const QString& briefly, const QString& text)
 {
     m_vaultHindrance = text;
-    showStatus(text, Tone::Error);
+    showStatus(briefly, Tone::Error);
     scheduleRender();
 }
 
@@ -117,6 +125,7 @@ void HubApp::encryptSignIns(bool on)
     {
         if (!protection().isOn()) { stopEncrypting(); return; } // There is nothing to say about what never came to be.
         m_vaultAsked.start();
+        m_isSavingKey = false;
         vault->lookForRoom();
         scheduleRender();
         return;
@@ -124,7 +133,7 @@ void HubApp::encryptSignIns(bool on)
     const VaultMount::Result obstacle = vault->obstacle();
     if (const DiskProtection::Obstacle what = obstacleOf(obstacle.problem); what != DiskProtection::Obstacle::None)
     {
-        tellHindrance((words::obstacle(what, obstacle.detail) + u' ' + words::whatHelps(what)).trimmed());
+        tellHindrance(words::obstacleBriefly(what), (words::obstacle(what, obstacle.detail) + u' ' + words::whatHelps(what, true)).trimmed());
         return;
     }
     Leaving wish { .question = u"Encrypt your sign-ins?"_s, .button = u"Encrypt"_s, .details = words::beforeEncrypting() };
@@ -136,6 +145,7 @@ void HubApp::encryptSignIns(bool on)
     {
         if (!vault->mayChange() || protection().isChanging || protection().isWanted()) { return; }
         m_vaultAsked.start();
+        m_isSavingKey = true;
         vault->turnOn();
         scheduleRender();
     };
@@ -147,7 +157,7 @@ void HubApp::onEncrypted(bool isDone)
     const bool wasQuick = m_vaultAsked.isValid() && !m_vaultAsked.hasExpired(AtOnceMs);
     m_vaultAsked.invalidate();
     scheduleRender();
-    if (!isDone) { tellHindrance(words::notEncrypted()); return; }
+    if (!isDone) { tellHindrance(words::notEncryptedBriefly(), words::notEncrypted()); return; }
 #ifdef Q_OS_WIN
     Q_UNUSED(wasQuick)
     if (ProfileStore* const store = m_options.vault->store()) { m_engine->keepWith(*store); }
@@ -156,14 +166,14 @@ void HubApp::onEncrypted(bool isDone)
 #endif
 }
 
-void HubApp::onRoomFound(qint64 missing)
+void HubApp::onRoomFound(qint64 missing, const QStringList& damaged)
 {
     if (!m_vaultAsked.isValid()) { return; }
     m_vaultAsked.invalidate();
     scheduleRender();
-    if (missing > 0) { tellHindrance(words::roomToDecrypt(missing)); return; }
+    if (missing > 0) { tellHindrance(words::noRoomBriefly(), words::roomToDecrypt(missing)); return; }
     askIfBusy({ .question = u"Stop encrypting your sign-ins?"_s, .button = u"Stop encrypting"_s,
-                .details = words::beforeDecrypting(protection().key == DiskProtection::Key::Passphrase), .pages = everyPage(), .downloads = m_running.size(),
+                .details = words::beforeDecrypting(protection().key == DiskProtection::Key::Passphrase, namesIn(damaged)), .pages = everyPage(), .downloads = m_running.size(),
                 .then = [this] { stopEncrypting(); } });
 }
 
@@ -173,6 +183,7 @@ void HubApp::stopEncrypting()
     if (!vault->mayChange() || protection().isChanging || !protection().isWanted()) { return; }
     m_wasAskedToStop = protection().isOn();                 // There is nothing to say about what never came to be.
     m_vaultAsked.start();
+    m_isSavingKey = true;
     vault->turnOff();
     scheduleRender();
 }
@@ -183,7 +194,7 @@ void HubApp::onDecrypting(bool needsStart)
     m_vaultAsked.invalidate();
     scheduleRender();
     if (needsStart) { restartForVault(wasQuick && m_wasAskedToStop); }
-    else if (protection().isWanted()) { tellHindrance(words::keyNotChanged({}, false)); }
+    else if (protection().isWanted()) { tellHindrance(words::notDecryptedBriefly(), words::notDecrypted(u"the folder can't be written"_s)); }
 }
 
 /** `isAsked`: just now, whether anything would be lost. */
@@ -192,7 +203,9 @@ void HubApp::restartForVault(bool isAsked)
     const bool isHidden = dockMode() ? !m_dock : !m_main || !m_main->isVisible();
     const auto restart = [this, isHidden] { leaveNow([this, isHidden] { emit restartRequested(isHidden); }); };
     if (isAsked) { restart(); return; }
-    askIfBusy({ .question = u"Restart Comms Hub?"_s, .button = u"Restart"_s, .pages = everyPage(), .downloads = m_running.size(), .then = restart });
+    askIfBusy({ .question = u"Restart Comms Hub?"_s, .button = u"Restart"_s,
+                .details = { m_options.vault->state().isLeaving ? u"Then it decrypts your sign-ins."_s : u"Then it encrypts your sign-ins."_s },
+                .pages = everyPage(), .downloads = m_running.size(), .then = restart });
 }
 
 // --------------------------------------------------------------------------------------------------------------- passphrase
@@ -200,7 +213,7 @@ void HubApp::restartForVault(bool isAsked)
 void HubApp::askForPassphrase(PassphraseStep step)
 {
     ProfileVault* const vault = m_options.vault;
-    if (!vault || m_keyStep || vault->state().isLeaving) { return; }
+    if (!vault || !vault->mayChange() || m_keyStep || m_vaultAsked.isValid() || vault->state().isLeaving) { return; }
     if (m_passphraseBox && m_passphraseBox->isVisible())    // One that was closed just now is about to go.
     {
         m_passphraseBox->raise();

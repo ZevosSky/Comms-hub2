@@ -298,9 +298,9 @@ private:
     DiskProtection protection() const;
     void onKeyChanged(VaultChange result);
     void tellOfVault();                      ///< At the start: what has become of the wish to have no encryption any more.
-    void tellHindrance(const QString& text); ///< Also in the settings, where it stays until the next try.
+    void tellHindrance(const QString& briefly, const QString& text); ///< In the title bar, and below the switch.
     void onEncrypted(bool isDone);
-    void onRoomFound(qint64 missing);
+    void onRoomFound(qint64 missing, const QStringList& damaged);
     void restartForVault(bool isAsked);
     void stopEncrypting();
     void onDecrypting(bool needsStart);
@@ -410,6 +410,7 @@ private:
     std::optional<PassphraseStep> m_keyStep; ///< What is being done with the key right now.
     QString m_vaultHindrance;               ///< See DiskProtection::hindrance.
     QElapsedTimer m_vaultAsked;             ///< Valid while the encryption is being turned on or off, or somebody looks whether there is room without it.
+    bool m_isSavingKey = false;             ///< The first or the second of those.
     bool m_wasAskedToStop = false;          ///< The user, before it is turned off.
     std::unique_ptr<DockStage> m_stage;     ///< Both exist only in dock mode.
     std::unique_ptr<DockUi> m_dock;

@@ -25,8 +25,8 @@ class PassphraseBox final : public Box
 public:
     static constexpr int Shortest = 8;                      ///< Of a new one, in characters.
 
-    /** `reason`: a sentence before the others, for a box that nobody has asked for. */
-    PassphraseBox(PassphraseStep step, QWidget* parent, const QString& reason = {});
+    /** `reason`: a sentence before the others, for a box that nobody has asked for. `isLastTime`: Unlock, and there is no encryption after it. */
+    PassphraseBox(PassphraseStep step, QWidget* parent, const QString& reason = {}, bool isLastTime = false);
 
     void succeed();                                         ///< Closes it. The answer is that of the last button.
     void refuse(const QString& why);                        ///< One sentence. Now the user can go on typing.

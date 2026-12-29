@@ -270,7 +270,7 @@ void HubApp::start()
     m_config->removeUnusedIcons();
 
     if (!m_config->loadProblem().isEmpty()) { showStatus(m_config->loadProblem(), Tone::Error); }
-    else if (m_options.vaultHadStopped) { showStatus(words::folderHadStopped(), Tone::Error); }
+    else if (m_options.vaultHadStopped) { showStatus(words::folderHadStoppedBriefly(), Tone::Error); }
     else if (m_config->importedFromElectron()) { welcomeFromElectron(); }
     // Once: whoever keeps the folder on such a disk knows it by then, and it does not get better by itself.
     const bool isOpen = !m_options.folderWarning.isEmpty();

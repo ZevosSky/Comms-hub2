@@ -445,7 +445,22 @@ void TestVaultFile::neverANewKeyBesideOldData()
         QVERIFY(answer.keys.empty());
         QCOMPARE(everythingIn(m_folder->path()), before);   // Nothing was touched, so whoever puts vault.json back has it all.
     }
-    put(vault(u"vault.json"_s), whole.value(QDir::cleanPath(vault(u"vault.json"_s))));
+    const QByteArray good = whole.value(QDir::cleanPath(vault(u"vault.json"_s)));
+    put(vault(u"vault.json"_s), good);
+    QCOMPARE(open().state, VaultAnswer::State::Open);
+
+    // Whatever a later version makes of the file, it is not damaged, and that one can still open it.
+    for (const auto& [from, to] : { std::pair("\"version\": 1", "\"version\": 2"), std::pair("\"by\": \"", "\"by\": \"new ") })
+    {
+        const QByteArray newer = QByteArray(good).replace(from, to);
+        QVERIFY(newer != good);
+        for (const QString& name : { u"vault.json"_s, u"vault.good.json"_s }) { put(vault(name), newer); }
+        const VaultAnswer answer = open();
+        QVERIFY(answer.isNewer && answer.keys.empty());
+        QVERIFY(answer.state == VaultAnswer::State::Damaged || answer.state == VaultAnswer::State::NoKey);
+        QCOMPARE(contentOf(vault(u"vault.json"_s)), newer);
+    }
+    put(vault(u"vault.json"_s), good);
     QCOMPARE(open().state, VaultAnswer::State::Open);
 
 #ifdef Q_OS_UNIX

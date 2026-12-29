@@ -124,6 +124,7 @@ void ProfileVault::useThisComputer(const SecretText& before) { m_vault.useThisCo
 
 QString ProfileVault::problem() const
 {
+    if (m_state.key.isNewer) { return u"A newer Comms Hub has encrypted it, and only that one can open it. Install it again."_s; }
     switch (m_state.stage)
     {
     case VaultState::Stage::Opening:

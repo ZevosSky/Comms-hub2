@@ -67,6 +67,8 @@ public:
     QList<VaultFile> read() const;
     /** Whether both are there and the same. */
     bool areEqual() const;
+    /** Whether one of them comes from a later version, and says so. */
+    bool isNewer() const;
     /** Both, and each is read again and opened before the next one is touched. False: what was there still opens with the old key,
      *  and with the new one, too, if one of them has been written. So neither may be given up. */
     bool write(const VaultFile& file, const SecretKey& with) const;

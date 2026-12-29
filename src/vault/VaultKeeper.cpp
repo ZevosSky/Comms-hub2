@@ -59,6 +59,16 @@ QJsonObject markOf(const QString& folder)
 #endif
 }
 
+/** Of all the places that this system has. A later version may add one. */
+bool knows(const QString& by)
+{
+#ifdef Q_OS_WIN
+    return by == ByPassphrase || by == "windows"_L1;
+#else
+    return by == ByPassphrase || by == File || by == Keyring;
+#endif
+}
+
 } // namespace
 
 VaultPlaces VaultPlaces::standard(const QString& dataFolder)
@@ -84,9 +94,9 @@ KeyAnswer VaultKeeper::fetch(const VaultFile& file, const SecretText& passphrase
     m_hasNoPassword = false;
     if (file.by() == ByPassphrase) { return Passphrase(passphrase).fetch(file.id, file.unlock, fits, key); }
 #ifdef Q_OS_WIN
-    return file.by() == "windows"_L1 ? Dpapi().fetch(file.id, file.unlock, fits, key) : KeyAnswer::NoAnswer;
+    return knows(file.by()) ? Dpapi().fetch(file.id, file.unlock, fits, key) : KeyAnswer::NoAnswer;
 #else
-    if (file.by() != File && file.by() != Keyring) { return KeyAnswer::NoAnswer; }
+    if (!knows(file.by())) { return KeyAnswer::NoAnswer; }
     if (file.by() == File)
     {
         const KeyAnswer answer = KeyFile({ m_places.keyFile, m_places.trialKeyFile }).fetch(file.id, file.unlock, fits, key);
@@ -143,6 +153,7 @@ std::optional<VaultAnswer> VaultKeeper::openWhatIsThere(const SecretText& passph
     {
         VaultAnswer damaged;
         damaged.state = VaultAnswer::State::Damaged;
+        damaged.isNewer = m_files.isNewer();
         return damaged;
     }
 
@@ -173,6 +184,7 @@ std::optional<VaultAnswer> VaultKeeper::openWhatIsThere(const SecretText& passph
         {
             failed = place();
             failed.why = got;
+            failed.isNewer = !knows(copy.by());
             const bool isToBeAsked = copy.by() == ByPassphrase && (got == KeyAnswer::NotThere || got == KeyAnswer::Wrong);
             if (isToBeAsked) { failed.state = VaultAnswer::State::NeedsPassphrase; }
         }

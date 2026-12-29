@@ -163,6 +163,16 @@ QList<VaultFile> VaultFiles::read() const
     return found;
 }
 
+bool VaultFiles::isNewer() const
+{
+    return std::ranges::any_of(std::initializer_list<bool> { false, true }, [this](bool good)
+    {
+        SecretBytes bytes;
+        return readPrivateFile(path(good), MostBytes, bytes) == FileReading::Ok
+            && QJsonDocument::fromJson(QByteArray(bytes.data(), qsizetype(bytes.size())))["version"_L1].toInt() > Version;
+    });
+}
+
 bool VaultFiles::areEqual() const
 {
     const auto file = read(false);

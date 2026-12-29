@@ -69,6 +69,7 @@ struct VaultAnswer
     KeyAnswer why = KeyAnswer::Here;
     bool hasNoPassword = false;                             ///< The keyring lies on the disk without a password.
     QString file;                                           ///< Of a key in a file.
+    bool isNewer = false;                                   ///< It can't be opened because only a later version knows how.
     MasterKeys keys;                                        ///< Only when it is open.
 };
 

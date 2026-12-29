@@ -13,6 +13,7 @@
 #include "boxes/Corners.h"
 #include "core/Geometry.h"
 #include "platform/dock/DockStage.h"
+#include "ui/ClickRow.h"
 #include "ui/Format.h"
 #include "ui/RailModel.h"
 #include "ui/ThemeHost.h"
@@ -248,13 +249,6 @@ public:
         shape();
     }
 
-    /** What is in it hears no press for now. It can still be pulled. */
-    void setDeaf(bool deaf)
-    {
-        m_isDeaf = deaf;
-        m_view->setAttribute(Qt::WA_TransparentForMouseEvents, deaf);
-    }
-
     /** Comes out of the screen's edge: leave() before it is shown, arrive() when it is. */
     void leave() { m_way->jump(0); }
     void arrive() { m_way->go(1, theme::current().motion().slide, theme::current().motion().out); }
@@ -293,7 +287,6 @@ private:
         // A long list of apps leaves little of the ground, so the sign below it can be pulled at as well.
         for (SignButton* sign : m_view->findChildren<SignButton*>()) { m_asks.pullable(*new DockPull(*sign)); }
         m_view->setGeometry(area());
-        setDeaf(m_isDeaf);
         m_view->show();
     }
 
@@ -303,7 +296,6 @@ private:
     Tween* m_way;                                 ///< A child. 0: still outside the screen, 1: there.
     RoundCorners m_corners;
     Stretch m_joint;                              ///< Where the page's window begins.
-    bool m_isDeaf = false;
     std::unique_ptr<DockStripView> m_view;
 };
 
@@ -434,6 +426,7 @@ protected:
     bool event(QEvent* event) override
     {
         if (event->type() == QEvent::DevicePixelRatioChange) { place(); }
+        else if (event->type() == QEvent::WindowBlocked) { letGo(); } // By a question.
         return QWidget::event(event);
     }
 
@@ -482,12 +475,15 @@ protected:
         if (!m_edges) { unsetCursor(); }
     }
 
-    void hideEvent(QHideEvent*) override
+    void hideEvent(QHideEvent*) override { letGo(); }
+
+private:
+    /** The release will not come any more. */
+    void letGo()
     {
         if (std::exchange(m_edges, {})) { m_asks.sized(m_startSize, true); }
     }
 
-private:
     /** From its place in the window, on its way out from under the strip. */
     int away() const
     {
@@ -648,7 +644,7 @@ public:
     DockUiImpl(HubActions& actions, DockStage& stage, QObject* parent) : DockUi(parent), m_actions(actions), m_stage(stage)
     {
         m_opening.setSingleShot(true);
-        connect(&m_opening, &QTimer::timeout, this, [this] { endOpening(); place(); });
+        connect(&m_opening, &QTimer::timeout, this, [this] { place(); });
         connect(&m_stage, &DockStage::changed, this, [this] { place(); });
         connect(&ThemeHost::instance(), &ThemeHost::changed, this, [this]
         {
@@ -682,7 +678,7 @@ public:
             else { collapse(); }
             return;
         }
-        endOpening();
+        m_opening.stop();
         const bool wasExpanded = std::exchange(m_expanded, false);
         m_isAway = false;
         m_target.reset();
@@ -741,7 +737,7 @@ public:
     {
         if (!m_active || (!m_expanded && m_trigger)) { return; }
         makeTrigger();
-        endOpening();
+        m_opening.stop();
         const bool wasExpanded = std::exchange(m_expanded, false);
         m_trigger->leave();
         place();
@@ -842,10 +838,10 @@ private:
 
     void select(const QString& id)
     {
-        // A second click on the open app puts the dock away.
+        // A click on the open app puts the dock away. The second one of a double click has just opened it.
         if (id == m_snapshot.activeId)
         {
-            collapse();
+            if (ClickRow::current() == 1) { collapse(); }
             return;
         }
         m_actions.selectService(id);
@@ -862,21 +858,14 @@ private:
 
     /**
      * People double click on what stands at the edge of a screen. The second click comes when the desktop may not have drawn the
-     * strip yet, and then it would go to another program, with the keyboard; or it opens the app that happens to be there. So the
-     * handle stays that long, not to be seen, and the strip does not listen.
+     * strip yet, and then it would go to another program, with the keyboard. So the handle stays that long, not to be seen. Where
+     * the strip is there already, ClickRow keeps the click from the app that happens to be below it.
      */
     void openAtHandle()
     {
         if (!m_active || m_expanded) { return; }
         m_opening.start(QApplication::doubleClickInterval());
         expand();
-        m_strip->setDeaf(true);
-    }
-
-    void endOpening()
-    {
-        m_opening.stop();
-        if (m_strip) { m_strip->setDeaf(false); }
     }
 
     // ---- Another corner

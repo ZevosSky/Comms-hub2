@@ -239,6 +239,7 @@ private:
         const QString item = m_panel ? m_panel->focusedItem() : QString();
         const int railAt = m_rail->scrollPosition();
         const int panelAt = m_panel ? m_panel->scrollPosition() : 0;
+        const QHash<QString, QRect> places = m_panel ? m_panel->places() : QHash<QString, QRect>();
 
         m_panel.reset();
         makeViews();                                        // Replaces, and so destroys, the old ones.
@@ -249,9 +250,14 @@ private:
         if (m_rendered) { m_rail->render(m_snapshot); }
         m_rail->setPanelOpen(m_model.has_value());
         m_rail->setScrollPosition(railAt);
-        if (m_panel) { m_panel->setScrollPosition(panelAt); }
+        if (m_panel)
+        {
+            m_panel->setScrollPosition(panelAt);
+            m_panel->comesAfter(places);
+        }
         renderTitle();
         m_title->showMessage(m_messages->current());
+        syncPanel();                                        // In larger text the same window may be a narrow one.
         m_frame->place();                                   // Its grips lie above everything, also above what is new.
         if (!item.isEmpty() && m_panel) { m_panel->focusItem(item); }
         else if (railHadFocus) { m_rail->focusOpenApp(); }

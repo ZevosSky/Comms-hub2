@@ -42,6 +42,8 @@ public:
     void focusItem(const QString& id) override;
     QList<QWidget*> tabStops() const override;
     bool isNameInSight() const override { return m_nameInSight; }
+    QHash<QString, QRect> places() const override;
+    void comesAfter(const QHash<QString, QRect>& there) override { m_there = there; }
     void arrive() override;
     void leave() override;
 
@@ -125,6 +127,8 @@ private:
     void keepFocus(PanelRow* before, panel::Verb verb, const QStringList& commands, const QStringList& beside);
     void focusSettings();
     void act(PanelRow* row, const panel::Action& action);
+    void rest();                                            ///< Rows move, or will at once.
+    QRect placeInWindow(const PanelRow* row) const;
     bool hasKeyboard(const PanelRow* row) const;
     bool isResting(const PanelRow* row) const;              ///< What reaches it now was meant for something else.
     void watchName();
@@ -153,6 +157,7 @@ private:
     Tween* m_way;                                           ///< The scroll position on its way to the settings.
     Fade* m_fade;
     QDeadlineTimer m_rest { 0 };                            ///< Until then a click is taken for one that came too late.
+    QHash<QString, QRect> m_there;                          ///< Not on these, as long as they are there: see comesAfter().
     QDeadlineTimer m_keyRest { 0 };                         ///< The same for the keyboard, after it was led to another row.
     QString m_order;                                        ///< Of the rows that can move.
     Held m_held;

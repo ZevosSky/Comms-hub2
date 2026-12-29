@@ -47,12 +47,13 @@ protected:
 
 private:
     class Copy;
-    void setMargins();
+    void fit();                                             ///< Into the present width.
 
     const PageStateLook m_look;
     PagePlaceholder m_content;
     QuietScroll* m_scroll;                                  // Children, owned by Qt's parent link.
     QBoxLayout* m_row;
+    QBoxLayout* m_buttons;
     AppPicture* m_picture;
     Copy* m_copy;                                           ///< Everything beside the picture. It fades in with a new heading.
     Label* m_title;

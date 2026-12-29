@@ -9,11 +9,12 @@
 #include "platform/dock/X11Desktop.h"
 #endif
 
-#include <QCoreApplication>
-#include <QGuiApplication>
+#include <QApplication>
 #include <QHash>
 #include <QScreen>
+#include <QWidget>
 
+#include <algorithm>
 #include <utility>
 
 #ifdef Q_OS_WIN
@@ -35,11 +36,23 @@ ScreenId told(const QScreen& screen)
     return { screen.name(), monitor.size() > 2 ? monitor : QString() };
 }
 
+/** A menu stays where it was opened, and nothing brings it back. One that no longer fits on a screen would hold every press. */
+void closeLostMenus()
+{
+    while (QWidget* const menu = QApplication::activePopupWidget())
+    {
+        const QRect place = menu->frameGeometry();
+        const bool isWhole = std::ranges::any_of(QGuiApplication::screens(), [&place](const QScreen* screen) { return screen->geometry().contains(place); });
+        if (isWhole || !menu->close()) { return; }
+    }
+}
+
 } // namespace
 
 ScreenWatch::ScreenWatch()
 {
     m_now.setSingleShot(true);
+    connect(&m_now, &QTimer::timeout, this, &closeLostMenus);
     connect(&m_now, &QTimer::timeout, this, &ScreenWatch::changed);
     // Monitors that wake up or are plugged in come one by one, and Windows moves windows in between.
     m_settle.setSingleShot(true);

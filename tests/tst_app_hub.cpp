@@ -34,6 +34,7 @@
 #include "platform/OwnMemory.h"
 #include "platform/SureEnd.h"
 #include "platform/VirtualDesktop.h"
+#include "ui/ClickRow.h"
 #include "ui/Icons.h"
 #include "ui/Motion.h"
 #include "ui/ThemeHost.h"
@@ -406,6 +407,24 @@ WindowHome* homeOf(const QWidget* window)
 {
     return window->findChild<WindowHome*>(QString(), Qt::FindDirectChildrenOnly);
 }
+
+#ifndef Q_OS_WIN
+/** The window that `window` says it belongs to (WM_TRANSIENT_FOR). 0: to none. */
+quint32 ownerOf(const QWidget& window)
+{
+    const auto* const x11 = qGuiApp->nativeInterface<QNativeInterface::QX11Application>();
+    struct Cookie { unsigned int sequence; };
+    struct Reply { quint8 type, format; quint16 sequence; quint32 length, atom, bytesAfter, count, pad[3], value; };
+    QLibrary xcb(u"xcb"_s, 1);                              // Loaded already, by Qt.
+    const auto get = reinterpret_cast<Cookie (*)(xcb_connection_t*, quint8, quint32, quint32, quint32, quint32, quint32)>(xcb.resolve("xcb_get_property"));
+    const auto getReply = reinterpret_cast<Reply* (*)(xcb_connection_t*, Cookie, void*)>(xcb.resolve("xcb_get_property_reply"));
+    if (!x11 || !get || !getReply) { return 0; }
+    constexpr quint32 transientFor = 68;                    // The numbers of the oldest names are fixed.
+    constexpr quint32 windowType = 33;
+    const std::unique_ptr<Reply, decltype(&std::free)> reply(getReply(x11->connection(), get(x11->connection(), 0, quint32(window.winId()), transientFor, windowType, 0, 1), nullptr), &std::free);
+    return reply && reply->count == 1 ? reply->value : 0;
+}
+#endif
 
 #ifdef COMMSHUB_DBUS
 /** org.freedesktop.Notifications as a desktop offers it, on a connection of its own. */
@@ -885,6 +904,8 @@ private slots:
     void clickedLinksGetMoreRoom();
     void answersPromptsOnce();
     void promptsIgnoreHastyInput();
+    void aClickThatHadToWaitIsNotOlder();
+    void clicksThatNobodyGetsAreStillClicks();
     void notifiesOverDBus();
     void nothingMovesWhereTheDesktopSaysSo();
     void notifierStaysBounded();
@@ -997,6 +1018,7 @@ private slots:
     void saysOnceThatAnAwakeAppWentSilent();
     void saysNothingAboutAppsNobodyWaitsFor();
     void handlesShortcuts();
+    void aPressMeetsWhatIsTrueNow();
     void clearsTheSearchOfAHiddenPage();
     void refusesDockWithoutAWindowSystemForIt();
     void switchesToTheDockAndBack_data();
@@ -1014,6 +1036,9 @@ private slots:
     void theDockTakesNoKeyboardByItself();
     void theDockIsAwayWhileAFilmFillsItsScreen();
     void aNewDockWindowIsPutBackAFewTimes();
+    void theDockIsNotMinimisedWithAnotherWindow();
+    void aQuestionStaysInFrontOfTheDock();
+    void thePageStaysInFrontOfItsEdge();
     void aCalledWindowComesToThisDesktop();
     void theOpenAppIsTheOneThatIsSeen();
     void aPageBesideOtherWorkIsSlowed_data();
@@ -2279,6 +2304,109 @@ void TestAppHub::promptsIgnoreHastyInput()
     QTest::mouseClick(allow, Qt::LeftButton);
     QCOMPARE(answers, 1);
     QCOMPARE(last.button, 1);
+    QTRY_VERIFY(!box);
+}
+
+/** The program is busy while a question comes, and gets round to a click long after it was made. */
+void TestAppHub::aClickThatHadToWaitIsNotOlder()
+{
+    QWidget window;
+    window.resize(600, 400);
+    window.show();
+    Prompts prompts;
+    int answers = 0;
+    Question question;
+    question.text = u"Allow?"_s;
+    question.buttons = { u"Not now"_s, u"Allow"_s };
+    const QPointer<Box> box = prompts.ask(&window, question, nullptr, [&](const Answer&) { ++answers; });
+    QVERIFY(bringToFront(box));
+    QElapsedTimer clock;                                    // The desktop's.
+    clock.start();
+    const int before = QTest::lastMouseTimestamp + 100000;
+    const auto stamp = [&] { return before + int(clock.elapsed()); };
+    const auto pass = [&](QEvent::Type type, int when)
+    {
+        const QPoint at = box->buttons().last()->mapTo(box.data(), box->buttons().last()->rect().center());
+        const bool down = type == QEvent::MouseButtonPress;
+        qt_handleMouseEvent(box->windowHandle(), at, box->mapToGlobal(at), down ? Qt::LeftButton : Qt::NoButton, type == QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton, type, {}, when);
+    };
+    const auto click = [&](int when) { for (const auto type : { QEvent::MouseButtonPress, QEvent::MouseButtonRelease }) { if (box) { pass(type, when); } } };
+    const auto restore = qScopeGuard([&] { QTest::lastMouseTimestamp = stamp() + 1000; });
+
+    pass(QEvent::MouseMove, stamp());                       // One that comes at once.
+    const int made = stamp() + 200;
+    QThread::msleep(1500);
+    click(made);
+    Fixture::settle();
+    QCOMPARE(answers, 0);
+    QVERIFY(box && box->isVisible());
+
+    // Half a second later it has been read.
+    QTest::qWait(800);
+    pass(QEvent::MouseMove, stamp());
+    click(stamp());
+    QCOMPARE(answers, 1);
+    QTRY_VERIFY(!box);
+}
+
+/** Somebody clicks fast on a button, and a question comes to lie under the pointer. ClickRow keeps the rest of the row from it. */
+void TestAppHub::clicksThatNobodyGetsAreStillClicks()
+{
+    const int interval = QApplication::doubleClickInterval();
+    QApplication::setDoubleClickInterval(3000);             // On a busy computer the row goes on as well.
+    QWidget window;
+    window.resize(600, 400);
+    QPushButton worked(&window);
+    worked.resize(window.size());
+    window.show();
+    QVERIFY(bringToFront(&window));
+    QElapsedTimer clock;                                    // The desktop's.
+    clock.start();
+    const int before = QTest::lastMouseTimestamp + 100000;
+    const auto stamp = [&] { return before + int(clock.elapsed()); };
+    const auto click = [&](QWidget& on, QPoint place)
+    {
+        const QPointer<QWindow> handle = on.windowHandle();
+        const QPoint at = on.mapFromGlobal(place);
+        qt_handleMouseEvent(handle, at, place, Qt::NoButton, Qt::NoButton, QEvent::MouseMove, {}, stamp());
+        qt_handleMouseEvent(handle, at, place, Qt::LeftButton, Qt::LeftButton, QEvent::MouseButtonPress, {}, stamp());
+        if (handle) { qt_handleMouseEvent(handle, at, place, Qt::NoButton, Qt::LeftButton, QEvent::MouseButtonRelease, {}, stamp()); }
+    };
+    const auto restore = qScopeGuard([&]
+    {
+        QTest::lastMouseTimestamp = stamp() + 1000;
+        QApplication::setDoubleClickInterval(interval);
+    });
+
+    const QPoint place = window.mapToGlobal(QPoint(300, 60));
+    click(window, place);
+    Prompts prompts;
+    int answers = 0;
+    Question question;
+    question.text = u"Allow?"_s;
+    question.buttons = { u"Not now"_s, u"Allow"_s };
+    question.fromPage = true;
+    const QPointer<Box> box = prompts.ask(&window, question, nullptr, [&](const Answer&) { ++answers; });
+    QVERIFY(bringToFront(box));
+    box->move(place - QPoint(20, 40));                      // On its ground, not on a button, with a frame around it or not.
+    QTRY_VERIFY(box->geometry().contains(place));
+    QVERIFY(!qobject_cast<QAbstractButton*>(box->childAt(box->mapFromGlobal(place))));
+    for (int i = 0; i < 9; ++i)
+    {
+        QTest::qWait(120);
+        click(*box, place);
+    }
+    QCOMPARE(ClickRow::current(), 10);
+
+    // It has been there for long enough, but not in peace. Now the pointer goes on.
+    const auto allow = [&] { return box->mapToGlobal(box->buttons().last()->mapTo(box.data(), box->buttons().last()->rect().center())); };
+    click(*box, allow());
+    Fixture::settle();
+    QCOMPARE(answers, 0);
+    QVERIFY(box && box->isVisible());
+    QTest::qWait(800);
+    click(*box, allow());
+    QCOMPARE(answers, 1);
     QTRY_VERIFY(!box);
 }
 
@@ -5589,6 +5717,52 @@ void TestAppHub::saysOnceWhichVersionRunsNow()
     QVERIFY(hub.app->mainWindow()->isVisible());
 }
 
+/** The windows are drawn when the event loop comes round again. Two presses can arrive before that. */
+void TestAppHub::aPressMeetsWhatIsTrueNow()
+{
+    const auto click = [](const QWidget* button)
+    {
+        QVERIFY(button);
+        const QPoint inWindow = button->mapTo(button->window(), button->rect().center());
+        const QPoint onScreen = button->mapToGlobal(button->rect().center());
+        for (const bool down : { true, false })             // As the window system hands it over, and nothing else in between.
+        {
+            QMouseEvent event(down ? QEvent::MouseButtonPress : QEvent::MouseButtonRelease, inWindow, onScreen, Qt::LeftButton, down ? Qt::LeftButton : Qt::NoButton, {});
+            QCoreApplication::sendEvent(button->window()->windowHandle(), &event);
+        }
+    };
+    const auto named = [](const QWidget* window, const QString& name) -> const QWidget*
+    {
+        for (const auto* button : window->findChildren<const QAbstractButton*>()) { if (button->isVisible() && button->accessibleName().startsWith(name)) { return button; } }
+        return nullptr;
+    };
+    {
+        Fixture hub;
+        MainWindow* window = hub.app->mainWindow();
+        window->resize(1280, 700);                          // A narrow window does not ask the settings.
+        const auto collapsed = [&] { return hub.app->config().config().settings.sidebarCollapsed; };
+        QVERIFY(collapsed());
+        const QWidget* const gear = named(window, u"Settings"_s);
+        click(gear);
+        QVERIFY(!collapsed());
+        click(gear);
+        QVERIFY(collapsed());
+        hub.settle();
+        QVERIFY(collapsed() && !window->isSidebarOpen());
+    }
+    QPointer<FakeDockStage> stage;
+    Fixture hub([](HubConfig& config) { config.settings.windowMode = WindowMode::Dock; }, false, false, [&](HubOptions& options) { offerDock(options, stage); });
+    QVERIFY(stage);
+    const qsizetype open = stage->last().size();
+    const QWidget* strip = nullptr;
+    for (const DockStage::Piece& piece : stage->last()) { if (named(piece.window, u"two"_s)) { strip = piece.window; } }
+    QVERIFY(strip);
+    click(named(strip, u"two"_s));
+    click(named(strip, u"one"_s));                          // It was the open one until just now, and a press on that folds the dock.
+    QCOMPARE(hub.app->config().config().settings.activeServiceId, u"one"_s);
+    QCOMPARE(stage->last().size(), open);
+}
+
 /** Without Qt's part for X11, or with an X server that does not work, the restart ends on Wayland again. */
 void TestAppHub::doesNotAskTwiceForARestartThatDidNotHelp()
 {
@@ -5745,6 +5919,120 @@ void TestAppHub::aNewDockWindowIsPutBackAFewTimes()
     // One that insists has its way.
     const auto insist = [&] { strip.setGeometry(place.translated(-50, 0)); QTest::qWait(50); return strip.geometry() != place; };
     QTRY_VERIFY(insist());
+}
+
+/** What the user sees of a real desktop in the middle of `window`. */
+static QColor onTheScreen(const QWidget& window)
+{
+    const QPoint at = window.geometry().center();
+    return window.screen()->grabWindow(0, at.x(), at.y(), 1, 1).toImage().pixelColor(0, 0);
+}
+
+static void fill(QWidget& window, Qt::GlobalColor colour)
+{
+    QPalette palette = window.palette();
+    palette.setColor(QPalette::Window, colour);
+    window.setPalette(palette);
+    window.setAutoFillBackground(true);
+}
+
+void TestAppHub::theDockIsNotMinimisedWithAnotherWindow()
+{
+    if (QGuiApplication::platformName() != "xcb"_L1) { QSKIP("needs X11"); }
+    QWidget other;                                          // One of this program: a pop-out, or the full window just before the dock comes.
+    other.setGeometry(700, 100, 300, 200);
+    other.show();
+    if (!bringToFront(&other)) { QSKIP("needs a window manager"); }
+    ScreenWatch screens;
+    const std::unique_ptr<DockStage> stage = DockStage::create(screens, nullptr);
+    QVERIFY(stage);
+    QWidget page;
+    DockStage::dress(page, true);
+    const QList<DockStage::Piece> pieces { { .window = &page, .spot = { {}, DockCorner::BottomRight }, .size = { 300, 200 }, .inset = {}, .takesKeys = true } };
+    stage->arrange(pieces);
+    QTest::qWait(300);
+#ifndef Q_OS_WIN
+    QCOMPARE(ownerOf(page), 0u);                            // Qt says "to all windows of the program", and KWin minimises it with any of them.
+#endif
+    other.showMinimized();
+    QTest::qWait(500);
+    QVERIFY(other.isMinimized());
+    QVERIFY(!page.isMinimized());
+
+    // "Show the desktop" may take it all the same. It is in no taskbar, so whoever calls it has no other way to get it.
+    page.showMinimized();
+    QTest::qWait(300);
+    QVERIFY(page.isMinimized());
+    stage->call();
+    QTRY_VERIFY(!page.isMinimized());
+    QTRY_VERIFY(page.windowHandle()->isExposed());
+}
+
+void TestAppHub::aQuestionStaysInFrontOfTheDock()
+{
+    if (QGuiApplication::platformName() != "xcb"_L1) { QSKIP("needs X11"); }
+    ScreenWatch screens;
+    const std::unique_ptr<DockStage> stage = DockStage::create(screens, nullptr);
+    QVERIFY(stage);
+    QWidget page;
+    QWidget strip;
+    QWidget handle;
+    DockStage::dress(page, true);
+    DockStage::dress(strip, false);
+    DockStage::dress(handle, false);
+    fill(page, Qt::blue);
+    fill(strip, Qt::green);
+    const DockSpot spot { {}, DockCorner::BottomRight };
+    const QList<DockStage::Piece> open { { .window = &page, .spot = spot, .size = { 600, 500 }, .inset = {}, .takesKeys = true },
+                                         { .window = &strip, .spot = spot, .size = { 500, 400 }, .inset = {} } }; // As if they met.
+    const QList<DockStage::Piece> folded { { .window = &handle, .spot = spot, .size = { 20, 100 }, .inset = {} } };
+    stage->arrange(open);
+    QTest::qWait(300);
+    QDialog question(&page);
+    question.setWindowFlag(Qt::FramelessWindowHint);
+    fill(question, Qt::red);
+    question.resize(300, 200);
+    question.open();
+    question.move(page.geometry().center() - question.rect().center());
+    QTRY_COMPARE(onTheScreen(question), QColor(Qt::red));
+    QDialog above(&question);
+    above.setWindowFlag(Qt::FramelessWindowHint);
+    fill(above, Qt::yellow);
+    above.resize(100, 100);
+    above.open();
+    above.move(question.geometry().center() - above.rect().center());
+    QTRY_COMPARE(onTheScreen(above), QColor(Qt::yellow));
+
+    stage->arrange(folded);
+    QTest::qWait(300);
+    stage->arrange(open);
+    QTest::qWait(500);
+    QCOMPARE(onTheScreen(above), QColor(Qt::yellow));
+    above.close();
+    QTRY_COMPARE(onTheScreen(question), QColor(Qt::red));
+}
+
+void TestAppHub::thePageStaysInFrontOfItsEdge()
+{
+    if (QGuiApplication::platformName() != "xcb"_L1) { QSKIP("needs X11"); }
+    ScreenWatch screens;
+    const std::unique_ptr<DockStage> stage = DockStage::create(screens, nullptr);
+    QVERIFY(stage);
+    QWidget edge;
+    QWidget page;
+    DockStage::dress(edge, false);
+    DockStage::dress(page, true);
+    fill(edge, Qt::green);
+    fill(page, Qt::blue);
+    const DockSpot spot { {}, DockCorner::BottomRight };
+    stage->arrange({ { .window = &edge, .spot = spot, .size = { 400, 300 }, .inset = {} },
+                     { .window = &page, .spot = spot, .size = { 400, 300 }, .inset = {}, .takesKeys = true } });
+    QTRY_COMPARE(onTheScreen(page), QColor(Qt::blue));
+    QTest::qWait(300);
+    edge.raise();                                           // As GNOME's window manager does when a window of the program closes.
+    onTheScreen(edge);                                      // Qt sends it with the next question.
+    QTest::qWait(300);
+    QCOMPARE(onTheScreen(page), QColor(Qt::blue));
 }
 
 void TestAppHub::aCalledWindowComesToThisDesktop()

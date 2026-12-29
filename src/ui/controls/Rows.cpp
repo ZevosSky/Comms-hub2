@@ -414,13 +414,8 @@ void StepperRow::setSteps(const QString& lessName, const QString& lessTip, bool 
 {
     m_less->setTexts(lessName, lessTip);
     m_more->setTexts(moreName, moreTip);
-    // At the end of the range the keyboard goes on with the other step.
-    if (canLess && !m_less->isEnabled()) { m_less->setEnabled(true); }
-    if (canMore && !m_more->isEnabled()) { m_more->setEnabled(true); }
-    if (!canLess && m_less->hasFocus() && canMore) { m_more->setFocus(Qt::TabFocusReason); }
-    if (!canMore && m_more->hasFocus() && canLess) { m_less->setFocus(Qt::TabFocusReason); }
-    if (m_less->isEnabled() != canLess) { m_less->setEnabled(canLess); }
-    if (m_more->isEnabled() != canMore) { m_more->setEnabled(canMore); }
+    m_less->setUseful(canLess);                         // At the end of the range the keyboard stays. The other step would lead back.
+    m_more->setUseful(canMore);
 }
 
 void StepperRow::setReset(const QString& name, bool canReset)

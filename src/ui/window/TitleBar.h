@@ -31,7 +31,7 @@ public:
     TitleBar(const TitleBarLook& look, QWidget* parent);
 
     void render(const TitleBarState& state) override;
-    void showMessage(const std::optional<Message>& message) override { m_message->setMessage(message); }
+    void showMessage(const std::optional<Message>& message) override;
     void setTextStart(int x) override;
     bool isHandle(QPoint position) const override;
     QRect maximizeButton() const override;
@@ -46,6 +46,9 @@ private:
     void apply(const TitleBarState& state);
     SignButton* sign(Glyph glyph, const QString& name, const QString& tip, TitleCommand command);
     void place();
+    /** Where there is hardly any room, "Home" and "Find in page" go. Not from under the keyboard. */
+    bool isNeeded(const SignButton* sign) const;
+    int nameStart(bool all) const;                          ///< Behind all signs, or those that are needed.
 
     const TitleBarLook m_look;
     TitleBarState m_state;

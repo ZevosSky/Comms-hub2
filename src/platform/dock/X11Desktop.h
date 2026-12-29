@@ -43,6 +43,9 @@ public:
     void adopt(QWidget& window);
     /** Looks once more whether a shown window still is what adopt() promised. */
     void proveAgain(QWidget& window);
+    /** The windows as they belong on top of each other, the lowest first. See outOfOrder(). */
+    void setOrder(const QList<QWidget*>& lowestFirst) { m_order = lowestFirst; }
+    void raise(QWidget& window);                            ///< One of the dock's, or a dialog above it.
     /** Of a dialog that is about to be shown: with GNOME it has to be a dock's window as well, or it could lie above a film. */
     void adoptDialog(QWidget& dialog);
     /** Takes a dialog from the screen and brings it back, as it was and without the keyboard. Qt does not notice: a dialog that
@@ -81,6 +84,9 @@ signals:
     void changed();                                         ///< A free area or a full-screen window.
     /** The window manager has dealt with a window that was just shown. Some move or widen it: put it in its place again. */
     void windowDealtWith();
+    /** The window manager has put a window of the dock below one that it belongs in front of. Said once until they were in order
+     *  again: with a window manager that insists nobody would ever stop. */
+    void outOfOrder();
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
@@ -88,7 +94,7 @@ protected:
 private:
     enum Atom { ActiveWindow, ClientsStacking, Workarea, CurrentDesktop, WmCheck, WmState, WmDesktop, WindowType, Strut, StrutPartial,
                 StateSticky, StateAbove, StateSkipTaskbar, StateSkipPager, StateFullscreen, StateHidden, StateMaxHorz, StateMaxVert,
-                StateAttention, TypeDesktop, TypeDock, UserTime, Now, AtomCount };
+                StateAttention, TypeDesktop, TypeDock, TypeNormal, UserTime, Now, AtomCount };
     enum class Manager { Arrived, Listing, Known };         ///< How far a window manager is that has just taken over.
     enum class Ask { Everything, Above, NotAbove, CalmDown, Keys };
     struct Panel
@@ -117,10 +123,12 @@ private:
     QList<Client> clients() const;                          ///< Every window the window manager lists, the lowest first.
     void meetManager();
     bool prove(const QList<Client>& clients);               ///< True if a window that was just shown is among them.
+    bool isOutOfOrder(const QList<Client>& clients);        ///< True once, see outOfOrder().
     QList<Panel> panelsOf(const QList<Client>& clients) const;
     QList<QRect> areasOf(quint32 desktop) const;
     QList<QRect> coveredBy(const QList<Client>& clients, quint32 desktop) const;
 
+    void prepareEachTime(QWidget& window);                  ///< It is shown.
     void prepare(quint32 window);
     void ask(quint32 window, Ask what, quint32 time = 0);   ///< The time is for the keys. 0: now.
     void takeKeysNow(QWidget& window, quint32 time);
@@ -132,11 +140,14 @@ private:
     quint32 m_root = 0;
     quint32 m_atoms[AtomCount] {};
     QList<QPointer<QWidget>> m_windows;
+    QList<QWidget*> m_order;                                ///< Only compared with those in m_windows: one may be gone.
+    bool m_wasOutOfOrder = false;
     QSet<quint32> m_unproven;                               ///< Own windows whose state is checked once after they were shown.
     QList<quint32> m_watched;                               ///< Windows of other programs whose properties we hear about.
     Manager m_manager = Manager::Arrived;
     QByteArray m_managerName;
     bool m_isMutter = false;
+    bool m_isXfwm = false;
     bool m_lifted = false;
     QList<Panel> m_panels;
     QList<QRect> m_areas;                                   ///< The free area of each screen, where the window manager says so.

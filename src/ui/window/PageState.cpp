@@ -14,6 +14,11 @@
 namespace hub
 {
 
+namespace
+{
+const QString OpenInBrowser = QStringLiteral("Open in browser");
+}
+
 ProgressLine::ProgressLine(const PageStateLook& look, QWidget* parent)
     : QWidget(parent), m_line(look.line), m_bar(look.bar), m_run(new Beat(this, 1100, 33, [this] { update(); })), m_colour(theme::colours().ink)
 {
@@ -86,18 +91,18 @@ PageState::PageState(const PageStateLook& look, QWidget* parent) : PageStateView
     column->addWidget(m_body);
     column->addWidget(m_progress);
 
-    auto* buttons = new QHBoxLayout;
-    buttons->setContentsMargins(0, 20, 0, 0);
-    buttons->setSpacing(look.buttonGap);
+    m_buttons = new QHBoxLayout;
+    m_buttons->setContentsMargins(0, 20, 0, 0);
+    m_buttons->setSpacing(look.buttonGap);
     m_offer = new TextButton({}, ButtonLook::Main, m_copy);
-    m_browser = new TextButton(QStringLiteral("Open in browser"), look.second, m_copy, Glyph::External);
+    m_browser = new TextButton(OpenInBrowser, look.second, m_copy, Glyph::External);
     for (TextButton* button : { m_offer, m_browser })
     {
         button->setRingAround();
-        buttons->addWidget(button);
+        m_buttons->addWidget(button, 0, Qt::AlignLeft);
     }
-    buttons->addStretch(1);
-    column->addLayout(buttons);
+    m_buttons->addStretch(1);
+    column->addLayout(m_buttons);
 
     m_facts = new QWidget(m_copy);
     auto* facts = new QGridLayout(m_facts);
@@ -124,7 +129,7 @@ PageState::PageState(const PageStateLook& look, QWidget* parent) : PageStateView
     for (Label* label : { m_title, m_body, m_error, m_address })
     {
         label->setMaximumWidth(theme.measure(look.textWidth));
-        QSizePolicy policy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+        QSizePolicy policy(QSizePolicy::Ignored, QSizePolicy::Preferred); // Fixed would mean: never more lines than at full width.
         policy.setHeightForWidth(true);
         label->setSizePolicy(policy);
     }
@@ -139,10 +144,6 @@ void PageState::render(const PagePlaceholder& content)
     const bool isNew = m_content.title != content.title;
     m_content = content;
     using Offer = PagePlaceholder::Offer;
-    m_picture->setVisible(content.service && m_look.picture > 0);
-    // The heading's letters on the height of the picture; room for a ring on the left.
-    m_copy->layout()->setContentsMargins(ShellButton::RingRoom, m_picture->isHidden() ? 0 : 6, 0, 0);
-    setMargins();
     if (content.service)
     {
         m_picture->setService(*content.service);
@@ -155,6 +156,7 @@ void PageState::render(const PagePlaceholder& content)
     m_offer->setWord(content.offer == Offer::Add ? QStringLiteral("Add an app") : QStringLiteral("Try again now"));
     m_offer->setVisible(content.offer != Offer::None);
     m_browser->setVisible(content.offer == Offer::Retry && content.service);
+    fit();
     m_error->setPlain(format::singleLine(content.error));
     m_address->setPlain(format::singleLine(content.address));
     const bool says = !content.busy && content.offer == Offer::Retry;
@@ -169,12 +171,37 @@ void PageState::render(const PagePlaceholder& content)
 void PageState::resizeEvent(QResizeEvent*)
 {
     m_scroll->setGeometry(rect());
-    setMargins();
+    fit();
 }
 
-void PageState::setMargins()
+void PageState::fit()
 {
-    m_row->setContentsMargins((width() >= 480 ? m_look.margins : m_look.narrowMargins) - QMargins(m_picture->isHidden() ? ShellButton::RingRoom : 0, 0, 0, 0));
+    // What is wider than the page can't be scrolled into sight. So in a narrow one the buttons stand below each other, then the
+    // picture goes, then the margins, and in the end the longest word gets a shorter one.
+    constexpr int NarrowBelow = 480;
+    constexpr int LeastMargin = 8;
+    const int wide = width() - m_scroll->verticalScrollBar()->sizeHint().width();
+    QMargins margins = width() >= NarrowBelow ? m_look.margins : m_look.narrowMargins;
+    const auto room = [&] { return wide - margins.left() - margins.right(); };
+    const int offer = m_offer->isHidden() ? 0 : m_offer->widthWithWord();
+    m_browser->setWord(OpenInBrowser);
+    const int browser = m_browser->isHidden() ? 0 : m_browser->widthWithWord();
+    const int picture = m_picture->sizeHint().width() + m_row->spacing() + ShellButton::RingRoom;
+    const bool isPictured = m_content.service && m_look.picture > 0 && room() - picture >= std::max(offer, browser);
+    if (room() < std::max(offer, browser))
+    {
+        margins.setLeft(LeastMargin);
+        margins.setRight(LeastMargin);
+    }
+    const bool isShort = room() < browser;
+    if (isShort) { m_browser->setWord(QStringLiteral("Browser")); }
+    m_browser->setTexts(OpenInBrowser, isShort ? OpenInBrowser : QString());
+    const bool isBeside = offer + m_buttons->spacing() + m_browser->sizeHint().width() <= room() - (isPictured ? picture : 0);
+    m_buttons->setDirection(isBeside ? QBoxLayout::LeftToRight : QBoxLayout::TopToBottom);
+    m_picture->setVisible(isPictured);
+    // The heading's letters on the height of the picture; room for a ring on the left.
+    m_copy->layout()->setContentsMargins(ShellButton::RingRoom, isPictured ? 6 : 0, 0, 0);
+    m_row->setContentsMargins(margins - QMargins(isPictured ? 0 : ShellButton::RingRoom, 0, 0, 0));
 }
 
 void PageState::paintEvent(QPaintEvent*)

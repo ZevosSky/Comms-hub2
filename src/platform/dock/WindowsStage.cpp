@@ -9,7 +9,6 @@
 #include <QWindow>
 
 #include <algorithm>
-#include <utility>
 
 namespace hub
 {
@@ -54,23 +53,19 @@ protected:
             WindowsDesktop::keepOnTop(reinterpret_cast<HWND>(piece.window->winId()));
         }
         showDialogs(true);
+        // One that was open before is below what has just been shown and still holds it: nobody would see why nothing works.
+        if (isLater) { for (QWidget* const dialog : openDialogs()) { dialog->raise(); } }
     }
 
     void giveKeys(QWidget& window, quint32) override { window.activateWindow(); }
     void forget(const QWidget* window) override { m_ours.removeIf([window](const QWidget* one) { return one == window; }); }
-    void openSheet(QWidget& dialog) override
-    {
-        m_dialogs.removeAll(&dialog);
-        m_dialogs.append(&dialog);
-    }
 
 private:
     /** A question of the page goes and comes with it. Windows does it behind Qt's back, for a dialog that is hidden would give its
      *  answer. */
     void showDialogs(bool on)
     {
-        m_dialogs.removeIf([](const QPointer<QWidget>& one) { return !one || !one->isVisible(); });
-        for (const QPointer<QWidget>& one : std::as_const(m_dialogs))
+        for (const QWidget* const one : openDialogs())
         {
             const HWND window = reinterpret_cast<HWND>(one->winId());
             if (bool(IsWindowVisible(window)) != on) { ShowWindow(window, on ? SW_SHOWNA : SW_HIDE); }
@@ -90,7 +85,6 @@ private:
 
     WindowsDesktop m_desktop;
     QList<QWidget*> m_ours;
-    QList<QPointer<QWidget>> m_dialogs;                     ///< Those above the dock, the topmost last.
 };
 
 } // namespace

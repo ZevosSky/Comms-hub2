@@ -18,6 +18,7 @@
 #include "ui/RailModel.h"
 #include "ui/Windows.h"
 
+#include <QHash>
 #include <QWidget>
 
 #include <optional>
@@ -40,6 +41,10 @@ public:
     virtual void focusItem(const QString& id) = 0;          ///< Unknown or empty: the first control in sight.
     virtual QList<QWidget*> tabStops() const = 0;           ///< In the order in which they are read.
     virtual bool isNameInSight() const = 0;                 ///< The name of the open app; if not, the title bar shows it.
+    /** Where each item is in the window. For the view that takes the place of this one when the look changes. */
+    virtual QHash<QString, QRect> places() const { return {}; }
+    /** It takes the place of another view, in which everything was `there`. */
+    virtual void comesAfter(const QHash<QString, QRect>& there) { Q_UNUSED(there); }
     /** The panel is being opened or closed, while the page moves over it. The window deletes it when the page has arrived. */
     virtual void arrive() {}
     virtual void leave() {}                                 ///< It may still be told to arrive() again.
@@ -252,7 +257,7 @@ struct AppForm
     QString addressHint {};                                 ///< Valid, but perhaps not what was meant.
     bool canSave = false;
     QString problem {};                                     ///< Anything else: saving failed.
-    QString focus {};                                       ///< "name", "address", or empty.
+    QString focus {};                                       ///< "name", "address", what a button is called, or empty.
     int cursor = -1;                                        ///< In that field. -1 in the name of a new app: all of it is chosen.
     bool operator==(const AppForm&) const = default;
 };

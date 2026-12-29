@@ -3,6 +3,8 @@
  * @brief The main window, driven with the mouse and the keyboard against a fake application.
  */
 #include "Screens.h"
+#include "ui/Format.h"
+#include "ui/controls/Scroll.h"
 #include "ui/controls/Text.h"
 #include "ui/controls/WordChoice.h"
 #include "ui/dialogs/ServiceDialog.h"
@@ -844,6 +846,59 @@ private slots:
         QCOMPARE(shell.app.calls.size(), calls);
     }
 
+    /** Whoever goes on pressing at the end of the range must not be led back. */
+    void aStepAtTheEndKeepsTheKeyboard()
+    {
+        Shell shell;
+        MainWindow* window = shell.window.get();
+        window->activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        QTest::qWait(600);
+        const auto zoom = [&] { return shell.app.snapshot.services[0].service.zoom; };
+        for (const auto& [name, other, end] : { std::tuple(QStringLiteral("Zoom out"), QStringLiteral("Zoom in"), format::ZoomMinimum), std::tuple(QStringLiteral("Zoom in"), QStringLiteral("Zoom out"), format::ZoomMaximum) })
+        {
+            auto* step = buttonNamed<ShellButton>(window, name);
+            step->setFocus(Qt::TabFocusReason);
+            for (int i = 0; i < 60; ++i) { QTest::keyClick(window->focusWidget(), i % 2 == 0 ? Qt::Key_Return : Qt::Key_Space); }
+            QCOMPARE(zoom(), end);
+            QCOMPARE(window->focusWidget(), step);
+            QVERIFY(!step->isUseful());
+            QTest::mouseClick(step, Qt::LeftButton);
+            QCOMPARE(zoom(), end);
+            QVERIFY(!step->isDown());
+
+            // Without the keyboard it is a disabled button like any other, and useful again as soon as there is a way back.
+            auto* back = buttonNamed<ShellButton>(window, other);
+            back->setFocus(Qt::TabFocusReason);
+            QVERIFY(!step->isEnabled());
+            QTest::keyClick(back, Qt::Key_Return);
+            QVERIFY(step->isEnabled() && step->isUseful());
+            QVERIFY(zoom() != end);
+        }
+        // "Back" ends as well, at the first page. Its neighbour would go forward again.
+        ServiceState& state = shell.app.snapshot.services[0].state;
+        state.canGoBack = true;
+        shell.app.draw();
+        shell.app.onCall = [&](const QString& call)
+        {
+            if (call != QStringLiteral("back")) { return; }
+            state.canGoBack = false;
+            state.canGoForward = true;
+            shell.app.draw();
+        };
+        buttonNamed(window, QStringLiteral("Back"))->setFocus(Qt::TabFocusReason);
+        shell.app.calls.clear();
+        for (int i = 0; i < 3; ++i) { QTest::keyClick(window->focusWidget(), Qt::Key_Return); }
+        QCOMPARE(shell.app.calls, QStringList { QStringLiteral("back") });
+        shell.app.onCall = {};
+
+        // Held with the mouse it repeats itself up to the end and stays there.
+        QTest::mousePress(buttonNamed(window, QStringLiteral("Zoom out")), Qt::LeftButton);
+        QTRY_COMPARE_WITH_TIMEOUT(zoom(), format::ZoomMinimum, 9000);
+        QTest::qWait(300);
+        QCOMPARE(zoom(), format::ZoomMinimum);
+    }
+
     void lateClicksHitNothing()
     {
         // "Sleep" takes a row away and another one moves under the pointer: a second click must not put that to sleep too.
@@ -865,6 +920,30 @@ private slots:
         QTest::qWait(550);
         QTest::mouseClick(other, Qt::LeftButton);
         QCOMPARE(shell.app.calls, QStringList { QStringLiteral("sleep app-1") });
+    }
+
+    /** Light or dark makes the whole panel anew. What lies where it lay before is pressed as before; what does not takes nothing at first. */
+    void aNewPanelTakesPressesWhereNothingMoved()
+    {
+        QFETCH_GLOBAL(const QString, theme);
+        Shell shell;
+        MainWindow* window = shell.window.get();
+        const auto press = [&]
+        {
+            shell.app.calls.clear();
+            click(row(window, QStringLiteral("app.popups"))->findChild<QCheckBox*>());
+            return shell.app.calls.size();
+        };
+        QTest::qWait(600);
+        const QPointer<PanelView> before = window->findChild<PanelView*>();
+        wear(theme, Appearance::Light);
+        QVERIFY(!before);
+        QCOMPARE(press(), 1);
+
+        wear(theme == QLatin1String("soft") ? QStringLiteral("type") : QStringLiteral("soft"), Appearance::Light);
+        QCOMPARE(press(), 0);
+        QTest::qWait(600);
+        QCOMPARE(press(), 1);
     }
 
     /** After a press something else may be where the hand still is, or where the keyboard goes. */
@@ -937,6 +1016,261 @@ private slots:
             QTest::mouseClick(window->windowHandle(), Qt::LeftButton, {}, there);
             QCOMPARE(shell.app.snapshot.settings, before);
         }
+    }
+
+    /** A row of clicks belongs to the button on which it began, whatever comes to its place meanwhile. */
+    void aDoubleClickMeansOneButton()
+    {
+        QWidget window;
+        window.resize(300, 200);
+        QStringList pressed;
+        const auto button = [&](const QString& name)
+        {
+            auto* made = new QPushButton(name, &window);
+            made->setGeometry(100, 50, 100, 60);
+            connect(made, &QPushButton::clicked, &window, [&pressed, name] { pressed.append(name); });
+            return made;
+        };
+        const auto take = [&] { return std::exchange(pressed, {}).join(u' '); };
+        QPushButton* below = button(QStringLiteral("below"));
+        QPushButton* above = button(QStringLiteral("above"));
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        Hand hand(above);
+        for (int i = 0; i < 4; ++i) { hand.click(); }       // One that stays gets all of them.
+        QCOMPARE(take(), QStringLiteral("above above above above"));
+
+        connect(above, &QPushButton::clicked, above, &QWidget::hide);
+        hand.click(1000);
+        for (int i = 0; i < 3; ++i) { hand.click(); }       // Also the third and the fourth.
+        QCOMPARE(take(), QStringLiteral("above"));
+        QVERIFY(!below->isDown());
+        hand.click(1000);
+        QCOMPARE(take(), QStringLiteral("below"));
+        above->show();
+        hand.click(1000);
+        hand.click(0);                                      // Within one step of the clock.
+        hand.click(0);
+        QCOMPARE(take(), QStringLiteral("above"));
+
+        above->show();
+        hand.click(1000);
+        Hand(QPoint(window.mapToGlobal(QPoint(110, 60)))).click(); // Somewhere else on it a press is a new one, however fast.
+        QCOMPARE(take(), QStringLiteral("above below"));
+
+        // Made anew, as with another look, it is still the same button.
+        connect(below, &QPushButton::clicked, &window, [&] { below->deleteLater(); below = button(QStringLiteral("below")); below->show(); }, Qt::SingleShotConnection);
+        hand.click(1000);
+        settle();
+        hand.click();
+        QCOMPARE(take(), QStringLiteral("below below"));
+
+        // A menu closes, and what is behind it is not meant.
+        QMenu menu;
+        menu.addAction(QStringLiteral("One"), &window, [&] { pressed.append(QStringLiteral("One")); });
+        menu.popup(below->mapToGlobal(QPoint(60, 30)));     // Not where the pointer is: there a menu takes no release.
+        QVERIFY(QTest::qWaitForWindowExposed(&menu));
+        Hand onMenu(menu.mapToGlobal(menu.actionGeometry(menu.actions().constFirst()).topLeft() + QPoint(8, 8)));
+        onMenu.click(1000);
+        QVERIFY(!menu.isVisible());
+        onMenu.click();
+        QCOMPARE(take(), QStringLiteral("One"));
+        onMenu.click(1000);
+        QCOMPARE(take(), QStringLiteral("below"));
+    }
+
+    /** The window is made anew between two clicks, and by then the tile of the app says something else about it. */
+    void anAppIsTheSameWhateverItsTileSays()
+    {
+        Shell shell;
+        const QString id = QStringLiteral("slack");
+        const QString select = QStringLiteral("select slack");
+        const QPoint place = shell.window->pos();
+        const QString said = tile(shell.window.get(), id)->accessibleName();
+        Hand hand(tile(shell.window.get(), id));
+        hand.click(1000);
+        QCOMPARE(shell.app.calls.count(select), 1);
+
+        shell.app.hosts.clear();
+        shell.window.reset(MainWindow::create(shell.app));
+        shell.window->resize(1280, 820);
+        shell.window->move(place);
+        shell.app.hosts = { shell.window.get() };
+        shell.app.snapshot.services[3].badge = 7;
+        shell.app.draw();
+        shell.window->show();
+        QVERIFY(QTest::qWaitForWindowExposed(shell.window.get()));
+        QVERIFY(tile(shell.window.get(), id)->accessibleName() != said);
+        for (int i = 0; i < 3; ++i) { hand.click(); }
+        QCOMPARE(shell.app.calls.count(select), 4);
+    }
+
+    /** The window goes away or a question comes while a button is held: the release never arrives. */
+    void aPressEndsWithItsWindow()
+    {
+        QWidget window;
+        window.resize(300, 200);
+        QPushButton button(QStringLiteral("Button"), &window);
+        button.setGeometry(100, 50, 100, 60);
+        QSignalSpy clicks(&button, &QPushButton::clicked);
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        QTest::mousePress(&button, Qt::LeftButton);
+        QVERIFY(button.isDown());
+        window.hide();
+        QVERIFY(!button.isDown());
+        QTest::mouseRelease(&button, Qt::LeftButton);
+        button.setDown(true);                               // As by a second press that was already on its way.
+        window.show();
+        QVERIFY(!button.isDown());
+
+        QTest::mousePress(&button, Qt::LeftButton);
+        QDialog question(&window);
+        question.setModal(true);
+        question.show();
+        QVERIFY(!button.isDown());
+        question.close();
+        QTest::mouseRelease(&button, Qt::LeftButton);
+        QCOMPARE(clicks.size(), 0);
+        QTest::mouseClick(&button, Qt::LeftButton);
+        QCOMPARE(clicks.size(), 1);
+    }
+
+    /** The rows of the panel move under a pointer that rests. */
+    void whatMovesKnowsWhereThePointerIs()
+    {
+        QWidget window;
+        window.resize(300, 300);
+        QPushButton one(QStringLiteral("One"), &window);
+        QPushButton two(QStringLiteral("Two"), &window);
+        one.setGeometry(100, 50, 100, 60);
+        two.setGeometry(100, 150, 100, 60);
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        const QPoint place = one.mapTo(&window, one.rect().center());
+        QCursor::setPos(window.mapToGlobal(place));
+        QTest::mouseMove(window.windowHandle(), place);
+        QTRY_VERIFY(one.underMouse());
+        QVERIFY(!two.underMouse());
+
+        one.move(100, 200);
+        two.move(100, 50);
+        QTRY_VERIFY(two.underMouse());
+        QVERIFY(!one.underMouse());
+        two.move(100, 120);
+        QTRY_VERIFY(!two.underMouse());
+        QVERIFY(!one.underMouse() && window.underMouse());
+
+        // A window that has gone has no pointer on it, and does not come back with it.
+        two.move(100, 50);
+        QTRY_VERIFY(two.underMouse());
+        window.hide();
+        QCursor::setPos(window.mapToGlobal(QPoint(400, 400)));
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        QTest::qWait(100);
+        QVERIFY(!one.underMouse() && !two.underMouse() && !window.underMouse());
+        QCursor::setPos(window.mapToGlobal(place));
+        QTest::mouseMove(window.windowHandle(), place);
+        QTRY_VERIFY(two.underMouse());
+        two.move(100, 120);
+        QTRY_VERIFY(!two.underMouse());
+
+        // Pressed as soon as it has come. Qt tells what was pressed that the pointer has gone, and not what had been there before.
+        two.move(100, 50);
+        QTRY_VERIFY(two.underMouse());
+        one.move(100, 50);
+        two.move(100, 150);
+        Hand(window.mapToGlobal(place)).click(1000);
+        QTRY_VERIFY(one.underMouse());
+        QVERIFY(!two.underMouse());
+        one.move(100, 200);
+        QTRY_VERIFY(!one.underMouse());
+
+        // It goes to a window that lies over this one, and what it was on goes away because of that. What is behind has never had it.
+        two.move(100, 50);
+        QTRY_VERIFY(two.underMouse());
+        struct Arrow : QPushButton
+        {
+            using QPushButton::QPushButton;
+            void leaveEvent(QEvent*) override { hide(); }
+        } arrow(&window);
+        arrow.setGeometry(100, 50, 100, 60);
+        arrow.show();
+        QTRY_VERIFY(arrow.underMouse());
+        QEvent gone(QEvent::Leave);
+        QCoreApplication::sendEvent(window.windowHandle(), &gone);
+        QVERIFY(arrow.isHidden());
+        QTRY_VERIFY(!two.underMouse() && !window.underMouse());
+        QTest::mouseMove(window.windowHandle(), place + QPoint(1, 0));
+        two.move(100, 150);
+
+        // Where the pointer is not in the window, nothing is told anything.
+        QEvent leave(QEvent::Leave);
+        QCoreApplication::sendEvent(window.windowHandle(), &leave);
+        QTRY_VERIFY(!window.underMouse());
+        one.move(100, 50);
+        settle();
+        QVERIFY(!one.underMouse());
+    }
+
+    /** The thin bar of a list is there while the pointer is in the list. It goes to a menu that has just opened. */
+    void whatIsLeftForAMenuIsPaintedAnew()
+    {
+        QWidget window;
+        window.resize(300, 300);
+        auto* content = new QWidget;
+        content->setMinimumHeight(900);
+        QuietScroll list(content, true, &window);
+        list.setGeometry(0, 0, 200, 300);
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        QCursor::setPos(window.mapToGlobal(QPoint(100, 100)));
+        QTest::mouseMove(window.windowHandle(), QPoint(100, 100));
+        QTRY_VERIFY(list.underMouse());
+        settle();
+
+        struct Painted : QObject
+        {
+            int times = 0;
+            bool eventFilter(QObject*, QEvent* event) override
+            {
+                if (event->type() == QEvent::Paint) { ++times; }
+                return false;
+            }
+        } bar;
+        list.verticalScrollBar()->installEventFilter(&bar);
+        QMenu menu;
+        menu.addAction(QStringLiteral("One"));
+        menu.popup(window.mapToGlobal(QPoint(220, 100)));
+        QTRY_VERIFY(!list.underMouse());
+        QTRY_VERIFY(bar.times > 0);
+        QVERIFY(menu.isVisible());
+    }
+
+    /** The next message comes to the place of the one that was answered, on the same button. */
+    void aDoubleClickAnswersOneMessage()
+    {
+        Shell shell;
+        MainWindow* window = shell.window.get();
+        auto* messages = window->findChild<Messages*>();
+        int opened = 0;
+        for (const QString& name : { QStringLiteral("One"), QStringLiteral("Two"), QStringLiteral("Six") })
+        {
+            window->showStatus(name, Tone::Error, { QStringLiteral("Open"), [&] { ++opened; } });
+        }
+        settle();
+        Hand opens(buttonNamed(window, QStringLiteral("Open")));
+        for (int i = 0; i < 3; ++i) { opens.click(); }
+        QCOMPARE(opened, 1);
+        QCOMPARE(messages->text(), QStringLiteral("Two"));
+        Hand dismisses(buttonNamed(window, QStringLiteral("Dismiss message")));
+        dismisses.click();
+        dismisses.click();
+        QCOMPARE(messages->text(), QStringLiteral("One"));
+        dismisses.click(1000);
+        QCOMPARE(messages->text(), QString());
+        QCOMPARE(opened, 1);
     }
 
     void aSwitchShowsWhatIsAndNotWhatWasClicked()
@@ -1229,6 +1563,20 @@ private slots:
         drag(QStringLiteral("teams"), QPoint(300, -110)); // let go beside the rail
         drag(QStringLiteral("teams"), QPoint(0, 20));     // let go on its own place
         QCOMPARE(shell.app.calls, QStringList());         // neither a move nor a click
+
+        // A question comes meanwhile, and the release goes nowhere. The next move is without a button.
+        AppTile* gmail = tile(window, QStringLiteral("gmail"));
+        QTest::mousePress(gmail, Qt::LeftButton, {}, QPoint(28, 28));
+        QTest::mouseMove(gmail, QPoint(28, 100));
+        QTest::mouseMove(gmail, QPoint(28, 150));
+        {
+            QDialog question(window);
+            question.setModal(true);
+            question.show();
+            settle();
+        }
+        QTest::mouseRelease(gmail, Qt::LeftButton, {}, QPoint(28, 150));
+        QCOMPARE(shell.app.calls, QStringList());
 
         // The app being dragged disappears under the mouse.
         AppTile* teams = tile(window, QStringLiteral("teams"));

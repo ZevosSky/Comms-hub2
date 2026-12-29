@@ -203,6 +203,13 @@ void DockStage::keepKeys()
     if (QWidget* const window = keysWindow()) { giveKeys(*window, 0); }
 }
 
+QList<QWidget*> DockStage::openDialogs() const
+{
+    QList<QWidget*> open;
+    for (const QPointer<QWidget>& one : m_dialogsShown) { if (one && one->isVisible()) { open.append(one); } }
+    return open;
+}
+
 void DockStage::standBack(bool on)
 {
     if (std::exchange(m_back, on) != on) { refresh(); }
@@ -236,6 +243,8 @@ bool DockStage::eventFilter(QObject* watched, QEvent* event)
         if (!window || event->spontaneous() || window->windowType() != Qt::Dialog || !isAboveDock(*window)) { break; }
         emit dialogOpens();
         if (isElsewhere(window)) { standBack(true); break; }
+        m_dialogsShown.removeIf([window](const QPointer<QWidget>& one) { return !one || one == window || !one->isVisible(); });
+        m_dialogsShown.append(window);
         // Qt 6.12 leaves it out above tool windows, which the dock's are. The page could be used behind a dialog of its own then,
         // and no desktop would know which of the two belongs on top.
         window->windowHandle()->setTransientParent(window->parentWidget()->window()->windowHandle());

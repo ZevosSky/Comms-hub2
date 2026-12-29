@@ -1,0 +1,147 @@
+/**
+ * @file WindowsInput.cpp
+ * @brief SendInput: the events go through the system's own queue, and through WebView2's as well.
+ */
+#include "input/Input.h"
+
+#include <QHash>
+
+#include <qt_windows.h>
+#include <dwmapi.h>
+
+#include <algorithm>
+
+using namespace Qt::StringLiterals;
+
+namespace stress
+{
+
+namespace
+{
+
+struct Key
+{
+    WORD code = 0;
+    bool shifted = false;
+};
+
+Key keyOf(int qtKey)
+{
+    static const QHash<int, WORD> known {
+        { Qt::Key_Backspace, WORD(VK_BACK) }, { Qt::Key_Tab, WORD(VK_TAB) }, { Qt::Key_Return, WORD(VK_RETURN) }, { Qt::Key_Enter, WORD(VK_RETURN) },
+        { Qt::Key_Escape, WORD(VK_ESCAPE) }, { Qt::Key_Home, WORD(VK_HOME) }, { Qt::Key_End, WORD(VK_END) }, { Qt::Key_Left, WORD(VK_LEFT) },
+        { Qt::Key_Up, WORD(VK_UP) }, { Qt::Key_Right, WORD(VK_RIGHT) }, { Qt::Key_Down, WORD(VK_DOWN) }, { Qt::Key_PageUp, WORD(VK_PRIOR) },
+        { Qt::Key_PageDown, WORD(VK_NEXT) }, { Qt::Key_Insert, WORD(VK_INSERT) }, { Qt::Key_Delete, WORD(VK_DELETE) }, { Qt::Key_Menu, WORD(VK_APPS) },
+        { Qt::Key_Shift, WORD(VK_SHIFT) }, { Qt::Key_Control, WORD(VK_CONTROL) }, { Qt::Key_Alt, WORD(VK_MENU) }, { Qt::Key_Meta, WORD(VK_LWIN) } };
+    if (qtKey >= Qt::Key_F1 && qtKey <= Qt::Key_F12) { return { WORD(VK_F1 + (qtKey - Qt::Key_F1)), false }; }
+    if (const auto found = known.constFind(qtKey); found != known.cend()) { return { *found, false }; }
+    if (qtKey < 0x20 || qtKey > 0xff) { return {}; }
+    // Qt names the letters by their capitals; a capital that is typed comes with Shift as a key of its own.
+    const wchar_t letter = qtKey >= Qt::Key_A && qtKey <= Qt::Key_Z ? wchar_t(qtKey - Qt::Key_A + L'a') : wchar_t(qtKey);
+    const SHORT scan = VkKeyScanW(letter);
+    if (scan == -1) { return {}; }
+    return { WORD(LOBYTE(scan)), (HIBYTE(scan) & 1) != 0 };
+}
+
+bool isExtended(WORD code) { return (code >= VK_PRIOR && code <= VK_DOWN) || code == VK_INSERT || code == VK_DELETE || code == VK_LWIN || code == VK_APPS; }
+
+class WindowsInput final : public Input
+{
+public:
+    QString name() const override { return u"SendInput"_s; }
+
+    void move(QPoint to) override
+    {
+        // In 65536ths of the desktop with all its screens. SetCursorPos() would leave no event for a program that asks for raw input.
+        const int width = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+        const int height = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+        INPUT input {};
+        input.type = INPUT_MOUSE;
+        input.mi.dx = LONG((qint64(to.x() - GetSystemMetrics(SM_XVIRTUALSCREEN)) * 65536 + width / 2) / std::max(1, width));
+        input.mi.dy = LONG((qint64(to.y() - GetSystemMetrics(SM_YVIRTUALSCREEN)) * 65536 + height / 2) / std::max(1, height));
+        input.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
+        send(input);
+    }
+
+    void button(int number, bool down) override
+    {
+        INPUT input {};
+        input.type = INPUT_MOUSE;
+        input.mi.dwFlags = number == 3 ? (down ? MOUSEEVENTF_RIGHTDOWN : MOUSEEVENTF_RIGHTUP)
+            : number == 2              ? (down ? MOUSEEVENTF_MIDDLEDOWN : MOUSEEVENTF_MIDDLEUP)
+                                       : (down ? MOUSEEVENTF_LEFTDOWN : MOUSEEVENTF_LEFTUP);
+        send(input);
+    }
+
+    void wheel(int notches, bool sideways) override
+    {
+        INPUT input {};
+        input.type = INPUT_MOUSE;
+        input.mi.mouseData = DWORD((sideways ? -notches : notches) * WHEEL_DELTA);
+        input.mi.dwFlags = sideways ? MOUSEEVENTF_HWHEEL : MOUSEEVENTF_WHEEL;
+        send(input);
+    }
+
+    void key(int qtKey, bool down, bool) override
+    {
+        // A real keyboard repeats a held key itself, SendInput does not. Windows counts the second "down" as a repetition.
+        const Key wanted = keyOf(qtKey);
+        if (wanted.code == 0) { return; }
+        if (qtKey == Qt::Key_Shift) { m_shift = down; }
+        const bool lift = wanted.shifted && !m_shift;
+        if (lift && down) { press(VK_SHIFT, true); }
+        press(wanted.code, down);
+        if (lift && !down) { press(VK_SHIFT, false); }
+    }
+
+    std::optional<QRegion> above(const QWindow& window) const override
+    {
+        const HWND own = reinterpret_cast<HWND>(window.winId());
+        POINT place {};
+        ClientToScreen(own, &place);
+        const double scale = window.devicePixelRatio();
+        QRegion region;
+        for (HWND other = GetWindow(own, GW_HWNDPREV); other; other = GetWindow(other, GW_HWNDPREV))
+        {
+            RECT size {};
+            DWORD isCloaked = 0;                            // Open, and yet not on the screen.
+            DwmGetWindowAttribute(other, DWMWA_CLOAKED, &isCloaked, sizeof(isCloaked));
+            if (!IsWindowVisible(other) || IsIconic(other) || isCloaked != 0 || !GetWindowRect(other, &size)) { continue; }
+            region += QRectF((size.left - place.x) / scale, (size.top - place.y) / scale, (size.right - size.left) / scale, (size.bottom - size.top) / scale).toAlignedRect();
+        }
+        return region;
+    }
+
+    std::optional<QPoint> corner(const QWindow& window) const override
+    {
+        POINT place {};
+        return ClientToScreen(reinterpret_cast<HWND>(window.winId()), &place) ? std::optional(QPoint(place.x, place.y)) : std::nullopt;
+    }
+
+    /** Only of this thread, which is the one of the windows. */
+    QString grabbed() const override { return GetCapture() ? u"the pointer"_s : QString(); }
+
+private:
+    static void send(INPUT& input) { SendInput(1, &input, sizeof(input)); }
+
+    static void press(WORD code, bool down)
+    {
+        INPUT input {};
+        input.type = INPUT_KEYBOARD;
+        input.ki.wVk = code;
+        input.ki.wScan = WORD(MapVirtualKeyW(code, MAPVK_VK_TO_VSC));
+        input.ki.dwFlags = DWORD((down ? 0 : KEYEVENTF_KEYUP) | (isExtended(code) ? KEYEVENTF_EXTENDEDKEY : 0));
+        send(input);
+    }
+
+    bool m_shift = false;
+};
+
+} // namespace
+
+std::unique_ptr<Input> Input::ofSystem(QString*)
+{
+    return std::make_unique<WindowsInput>();
+}
+
+} // namespace stress

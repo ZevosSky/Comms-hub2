@@ -49,6 +49,12 @@ public:
     /** For a command that takes its own row away: the second click of a double click is not one, nor is a held Enter. */
     void setOnce(bool once) { m_once = once; }
     void setTexts(const QString& accessibleName, const QString& toolTip);
+    /**
+     * For a command that has nothing left to do for now. It is disabled, but not while it has the keyboard: until that goes
+     * elsewhere it only looks so and takes nothing. Else the next press of the same key would do something else.
+     */
+    void setUseful(bool useful);
+    bool isUseful() const { return isEnabled() && !m_isSpent; }
 
     /** The ring of the keyboard's focus lies around the button, with a gap. The parent leaves RingRoom and calls paintRing(). */
     static constexpr int RingRoom = 4;
@@ -60,6 +66,7 @@ protected:
     virtual ButtonLook look() const { return ButtonLook::Command; } ///< The ring follows the ground's corners.
     void focusInEvent(QFocusEvent* event) override;
     void focusOutEvent(QFocusEvent* event) override;
+    void mousePressEvent(QMouseEvent* event) override;
     void mouseDoubleClickEvent(QMouseEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;
 
@@ -69,6 +76,7 @@ private:
 
     Warmth m_warmth { this };
     bool m_once = false;
+    bool m_isSpent = false;                             ///< Has the keyboard and nothing left to do.
     bool m_ringAround = false;
 };
 

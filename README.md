@@ -693,6 +693,10 @@ Two things in the files have to be right, and `release.yml` stops if one of them
 - The hashes of Qt for Windows in `packaging/downloads.txt`. For another version of Qt the step that fetches it in a run of
   `build.yml` prints the lines that belong there, and `packaging/renew.py` writes them itself.
 
+The text of a release is `packaging/release-notes.md`. Read it before each one: what it calls "not tried" may have been tried by then.
+What is new you write above it in the draft. Before the first release, also delete the paragraph "There is no release yet" at the top of
+this page.
+
 Then for each release:
 
 1. Raise the version in `CMakeLists.txt` and `packaging/windows/comms-hub.rc`, commit, and push the tag `v<version>`.

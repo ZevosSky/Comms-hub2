@@ -11,14 +11,16 @@
  * Each app is the program's own built-in one, so it is told what the program tells it: see userAgentFor(). Slack's two pages come a second
  * time as in an app that somebody has added by hand, with the engine's plain name. As long as Slack refuses that, it needs its exception.
  *
- * Where nothing can be typed in, no sign-in has come. Then the Google Chrome of the machine opens the address once, as it is, on the same
- * screen. If that gets no further either, the reason is not our engine, but maybe the network of GitHub's machines.
+ * Where nothing can be typed in, no sign-in has come. Then the page is opened once more under the name that Slack gets, in an empty profile,
+ * and the Google Chrome of the machine opens the address once, as it is, on the same screen. If that gets no further either, the reason is
+ * not our engine, but maybe the network of GitHub's machines.
  *
  * The pages run in the program's own engine library and with the package's Qt, so a site should see what it sees of the program. That is
  * not taken for granted: linux_lab.py opens a page of its own in both, in an app added by hand and in Slack, and compares. Its address is
  * <address> with "lab" or "slack" behind it.
  */
 #include "core/ConfigStore.h"
+#include "core/EngineAge.h"
 #include "engine/Engine.h"
 #include "engine/WebView.h"
 
@@ -32,6 +34,7 @@
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTimer>
+#include <QtWebEngineCoreVersion>
 #include <QVBoxLayout>
 #include <QWebEnginePage>
 #include <QWebEngineScript>
@@ -131,7 +134,13 @@ public:
 
     void lookForSignIn(const QString& what, const Service& service, const QUrl& address)
     {
-        if (!look(what, service, address).value_or(false)) { lookInChrome(what, address); }
+        if (look(what, service, address).value_or(false)) { return; }
+        Service renamed = addedByHand();
+        renamed.id += u"-renamed"_s;                        // A profile of its own: that of before may have been marked by the site.
+        const auto slack = std::ranges::find(builtInServices(), u"slack"_s, &Service::id);
+        renamed.userAgent = userAgentFor(*slack, m_agent, QString::fromLatin1(qWebEngineChromiumSecurityPatchVersion()));
+        if (renamed.userAgent != m_agent) { look(what + u" under the name that Slack gets"_s, renamed, address); }
+        lookInChrome(what, address);
     }
 
 private:
@@ -163,7 +172,8 @@ private:
             "['text', 'email', 'tel', 'password'].includes(one.type) && one.checkVisibility({ visibilityProperty: true }))]"_s,
             QWebEngineScript::ApplicationWorld, [seen](const QVariant& answer) { *seen = answer.toList(); });
         for (all.start(); seen->isEmpty() && !all.hasExpired(AnswerMs);) { runLoop(20); }
-        print(u"called itself: "_s + seen->value(1).toString());
+        m_agent = seen->value(1).toString();
+        print(u"called itself: "_s + m_agent);
         // What comes behind the path are numbers of this one visit.
         print(u"ended at: "_s + view->url().toString(QUrl::RemoveQuery | QUrl::RemoveFragment) + (isLoading ? u", still loading"_s : QString()));
         print(u"title: "_s + view->title().simplified());
@@ -205,6 +215,7 @@ private:
 
     Engine& m_engine;
     Nobody m_nobody;
+    QString m_agent;                                        ///< What the last page has seen.
     int m_number = 0;
 };
 

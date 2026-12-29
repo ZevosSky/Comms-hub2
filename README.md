@@ -200,7 +200,8 @@ seen from its own folder. This has been tried with Ubuntu 26.04; the names of Fe
 lists.
 
 `comms-hub-vault`, which encrypts the profiles, is built along with the program and has to stay beside it, or in `../libexec` or
-`../lib/comms-hub-native`. It needs `fusermount3` from the package `fuse3`, which most desktops already have.
+`../lib/comms-hub-native`. It needs `fusermount3` from the package `fuse3`, which most desktops already have. Without that everything
+works but the switch "Encrypt sign-ins".
 
 Ubuntu 23.10 and later let a program build a sandbox for web pages only if an AppArmor profile names the place it is in.
 Without one Comms Hub opens no page and says so. The packages below bring their profile. For your own build, make one:

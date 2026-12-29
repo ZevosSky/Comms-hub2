@@ -55,7 +55,7 @@ else
     echo "No package for the dock on Wayland: that needs qt6-base-private-dev and libwayland-dev." >&2
 fi
 
-# Loaded at run time, so nothing in the program names them: the X11 and Wayland plug-ins, the SVG icons and WebP pictures. fuse3 has the
-# program that mounts the encrypted profiles.
+# Loaded at run time, so nothing in the program names them: the X11 and Wayland plug-ins, the SVG icons and WebP pictures. fuse3 is for whoever
+# turns on the encryption.
 make_deb "$other" "$name" "$root" "$out/${other}_${version}_${release}_amd64.deb" "$version+$release" \
-    "$depends, fuse3, qt6-qpa-plugins, qt6-wayland, qt6-svg-plugins, qt6-image-formats-plugins" "$name-dock-wayland, hunspell-en-us | hunspell-dictionary"
+    "$depends, qt6-qpa-plugins, qt6-wayland, qt6-svg-plugins, qt6-image-formats-plugins" "$name-dock-wayland, fuse3, hunspell-en-us | hunspell-dictionary"

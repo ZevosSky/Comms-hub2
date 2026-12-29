@@ -7,8 +7,8 @@ two commands for that. On Debian and Ubuntu the .deb does all of this by itself.
 
 Needs a 64-bit PC with glibc 2.28 or later and the usual libraries of a desktop (X11 or Wayland, OpenGL, fontconfig, ALSA).
 For sound with PipeWire or PulseAudio it needs their ALSA plug-in (Debian, Ubuntu: pipewire-alsa or libasound2-plugins).
-To keep your sign-ins encrypted on the disk it needs fusermount3 (in nearly every distribution the package fuse3). Without it they
-lie there as they are, for your own user only.
+To encrypt your sign-ins on the disk, which is a switch in the settings, it needs fusermount3 (in nearly every distribution the
+package fuse3).
 For printing on paper it needs CUPS (Debian, Ubuntu: libcups2). Without it there is still "Print to file (PDF)".
 
 The engine in this version plays no H.264 video and no AAC sound, checks no spelling and cannot share a screen on Wayland. It
@@ -17,5 +17,5 @@ belong to you alone; the settings can turn it off. An update replaces this folde
 new version has run for a while, the old one lies beside it in .comms-hub-native.update.
 
 To remove it, delete this folder and the menu entry below ~/.local/share. Your settings and sign-ins are in
-~/.config/Comms Hub Native. The key of the sign-ins is in your keyring, as "Comms Hub: key of your apps' data", or in a file in
-~/.local/state/comms-hub-native. The licences of the bundled software are in the folder licenses.
+~/.config/Comms Hub Native. If you have encrypted the sign-ins, their key is in your keyring, as "Comms Hub: key of your apps'
+data", or in a file in ~/.local/state/comms-hub-native. The licences of the bundled software are in the folder licenses.

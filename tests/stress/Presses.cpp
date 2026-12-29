@@ -13,6 +13,7 @@
 #include "pages/Pages.h"
 
 #include "app/HubApp.h"
+#include "boxes/InputHold.h"
 #include "boxes/InputTime.h"
 #include "boxes/Sheet.h"
 #include "core/ConfigStore.h"
@@ -22,7 +23,6 @@
 #include "ui/Views.h"
 #include "ui/Windows.h"
 #include "ui/controls/Rows.h"
-#include "ui/dialogs/ServiceDialog.h"
 #include "ui/panel/PanelRows.h"
 #include "ui/window/MessageStrip.h"
 #include "ui/window/Messages.h"
@@ -52,7 +52,8 @@ namespace
 {
 
 // The program's own times, from RowPanel.cpp and MainWindow.cpp, with a little more for the way there.
-constexpr int QuestionRestMs = 680 + 30;                    ///< InputHold::HoldMs, and what two clocks may differ.
+constexpr int ClocksDifferMs = 30;
+constexpr int QuestionRestMs = 680 + ClocksDifferMs;        ///< InputHold::HoldMs, and what two clocks may differ.
 constexpr int MostLinks = 10;                               ///< app/LinkOpener.h.
 constexpr int LinksWithinMs = 5000;
 constexpr int RowRestMs = 500 + 80;
@@ -234,6 +235,7 @@ bool Presses::foresee(const QAbstractButton& button, Facts& facts) const
 
 void Presses::watchSeries(const QWidget& receiver, const QMouseEvent& press)
 {
+    if (press.button() != Qt::LeftButton) { m_series = {}; return; } // After it a new row begins.
     const QStyleHints& hints = *QGuiApplication::styleHints();
     const QWidget* control = &receiver;
     while (control && !qobject_cast<const QAbstractButton*>(control) && !qobject_cast<const QMenu*>(control)) { control = control->isWindow() ? nullptr : control->parentWidget(); }
@@ -308,7 +310,8 @@ bool Presses::watchQuestions(const QObject* receiver, const QEvent* event)
 {
     const auto* const widget = qobject_cast<const QWidget*>(receiver);
     const auto* const sheet = widget ? qobject_cast<const Sheet*>(widget->window()) : nullptr;
-    if (!sheet || qobject_cast<const ServiceDialog*>(sheet)) { return false; }
+    // One that somebody has opened with a press of his own takes the next one at once. It has none.
+    if (!sheet || std::ranges::none_of(sheet->children(), [](const QObject* one) { return dynamic_cast<const InputHold*>(one) != nullptr; })) { return false; }
     const qint64 now = InputTime::now();
     switch (event->type())
     {
@@ -316,7 +319,11 @@ bool Presses::watchQuestions(const QObject* receiver, const QEvent* event)
         if (widget == sheet) { m_unseen.insert(sheet); }
         [[fallthrough]];
     case QEvent::WindowActivate:
-        if (widget == sheet) { m_quietSince.insert(sheet, now); }
+        if (widget == sheet)
+        {
+            m_quietSince.insert(sheet, now);
+            m_unsure.remove(sheet);
+        }
         return false;
     case QEvent::Paint:
         if (widget == sheet && m_unseen.remove(sheet)) { m_quietSince.insert(sheet, now); }
@@ -332,6 +339,8 @@ bool Presses::watchQuestions(const QObject* receiver, const QEvent* event)
         const qint64 made = InputTime::madeAt(*event);
         const qint64 since = m_quietSince.value(sheet, made - QuestionRestMs);
         if (made - since >= QuestionRestMs) { return false; }
+        // So close to the end only the question itself knows whether it has taken it, and with that when it takes the next one.
+        if (made - since >= QuestionRestMs - 2 * ClocksDifferMs) { m_unsure.insert(sheet); }
         m_quietSince.insert(sheet, std::max(since, made));
         return true;
     }
@@ -346,7 +355,14 @@ void Presses::watchPress(QAbstractButton& button, QEvent* event, bool isTooEarly
     const QPointer<QAbstractButton> still(&button);
     const quint64 turn = ++m_turn;
     *result = send();
-    if (!still || m_turn != turn || still->isDown() || !still->isVisible()) { return; }
+    if (!still || m_turn != turn || !still->isVisible()) { return; }
+    if (still->isDown())
+    {
+        // The rules work both ways: what they leave out must not be taken either.
+        if (m_series.isElsewhere) { complain(u"press-wrong"_s, u"%1 took the second click of a double click that began on %2"_s.arg(name, m_series.name)); }
+        else if (isTooEarly && !m_unsure.contains(still->window())) { complain(u"press-wrong"_s, u"%1 took a press although the question had just come"_s.arg(name)); }
+        return;
+    }
     if (const QString excuse = excuseForPress(*still, *event, isTooEarly); !excuse.isEmpty()) { ++m_tally.leftOut[excuse]; }
     else { complain(u"press-ignored"_s, u"%1 did not go down when it was pressed"_s.arg(name)); }
 }
@@ -451,7 +467,7 @@ bool Presses::deliver(QObject* receiver, QEvent* event, const std::function<bool
     if (!isPress && !isEnd) { return send(); }
     if (isPress && receiver->isWidgetType()) { noteRows(*static_cast<const QWidget*>(receiver)->window()); }
     if (type == QEvent::MouseButtonRelease && receiver->isWidgetType() && static_cast<const QMouseEvent*>(event)->button() == Qt::LeftButton) { m_series.isDown = false; }
-    if (isPress && receiver->isWidgetType() && static_cast<const QMouseEvent*>(event)->button() == Qt::LeftButton) { watchSeries(*static_cast<const QWidget*>(receiver), *static_cast<const QMouseEvent*>(event)); }
+    if (isPress && receiver->isWidgetType()) { watchSeries(*static_cast<const QWidget*>(receiver), *static_cast<const QMouseEvent*>(event)); }
     // The system's second press of a double click is a press as well; Qt adds an event of its own to it.
     if (type == QEvent::MouseButtonPress && receiver->isWindowType() && event->spontaneous() && static_cast<QMouseEvent*>(event)->button() == Qt::LeftButton) { ++m_tally.arrived; }
 

@@ -8,6 +8,7 @@
 
 #include <QEvent>
 #include <QWidget>
+#include <QWindow>
 
 #include <algorithm>
 #include <utility>
@@ -62,7 +63,7 @@ protected:
             const qint64 made = InputTime::madeAt(*event);
             if (made - m_since >= HoldMs) { return false; }
             m_since = std::max(m_since, made);
-            return true;
+            return watched->isWidgetType();                 // The window only tells of it.
         }
         default:
             return false;
@@ -72,7 +73,10 @@ protected:
 private:
     void watchAll()
     {
-        for (QWidget* child : static_cast<QWidget*>(parent())->findChildren<QWidget*>()) { child->installEventFilter(this); } // Never twice.
+        QWidget& box = *static_cast<QWidget*>(parent());
+        for (QWidget* child : box.findChildren<QWidget*>()) { child->installEventFilter(this); } // Never twice.
+        // ClickRow keeps the rest of a row of clicks from the widgets, and so from here. The window has seen each of them.
+        if (QWindow* window = box.windowHandle()) { window->installEventFilter(this); }
     }
 
     static constexpr int HoldMs = 500 + 180;                // The second is about what a theme takes to fade a box in.

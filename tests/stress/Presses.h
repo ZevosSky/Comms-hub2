@@ -99,7 +99,7 @@ private:
     void watchClick(QAbstractButton& button, QEvent* event, const std::function<bool()>& send, bool* result);
     void watchRows(const QObject* receiver, const QEvent* event);
     void noteRows(const QWidget& window);
-    /** Notes for each press of the left button whether it goes on with a row of clicks that began on something else. */
+    /** Notes for each press whether it goes on with a row of clicks that began on something else. */
     void watchSeries(const QWidget& receiver, const QMouseEvent& press);
     /** Whether the event is for a question that takes nothing yet. */
     bool watchQuestions(const QObject* receiver, const QEvent* event);
@@ -128,6 +128,7 @@ private:
     };
     Series m_series;
     QSet<const QObject*> m_unseen;                          ///< Questions that were shown and not painted yet.
+    QSet<const QObject*> m_unsure;                          ///< Questions that got something just when they began to take it.
     std::optional<Facts> m_since;                           ///< As the last press has left everything.
     QString m_sinceWhat;                                    ///< The button of that press.
     quint64 m_turn = 0;                                     ///< Counts looked-at events, to notice one inside another.

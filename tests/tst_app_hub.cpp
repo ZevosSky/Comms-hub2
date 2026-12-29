@@ -32,6 +32,7 @@
 #include "platform/OwnMemory.h"
 #include "platform/SureEnd.h"
 #include "platform/VirtualDesktop.h"
+#include "ui/ClickRow.h"
 #include "ui/Icons.h"
 #include "ui/Motion.h"
 #include "ui/ThemeHost.h"
@@ -898,6 +899,7 @@ private slots:
     void answersPromptsOnce();
     void promptsIgnoreHastyInput();
     void aClickThatHadToWaitIsNotOlder();
+    void clicksThatNobodyGetsAreStillClicks();
     void notifiesOverDBus();
     void nothingMovesWhereTheDesktopSaysSo();
     void notifierStaysBounded();
@@ -2328,6 +2330,67 @@ void TestAppHub::aClickThatHadToWaitIsNotOlder()
     QTest::qWait(800);
     pass(QEvent::MouseMove, stamp());
     click(stamp());
+    QCOMPARE(answers, 1);
+    QTRY_VERIFY(!box);
+}
+
+/** Somebody clicks fast on a button, and a question comes to lie under the pointer. ClickRow keeps the rest of the row from it. */
+void TestAppHub::clicksThatNobodyGetsAreStillClicks()
+{
+    const int interval = QApplication::doubleClickInterval();
+    QApplication::setDoubleClickInterval(3000);             // On a busy computer the row goes on as well.
+    QWidget window;
+    window.resize(600, 400);
+    QPushButton worked(&window);
+    worked.resize(window.size());
+    window.show();
+    QVERIFY(bringToFront(&window));
+    QElapsedTimer clock;                                    // The desktop's.
+    clock.start();
+    const int before = QTest::lastMouseTimestamp + 100000;
+    const auto stamp = [&] { return before + int(clock.elapsed()); };
+    const auto click = [&](QWidget& on, QPoint place)
+    {
+        const QPointer<QWindow> handle = on.windowHandle();
+        const QPoint at = on.mapFromGlobal(place);
+        qt_handleMouseEvent(handle, at, place, Qt::NoButton, Qt::NoButton, QEvent::MouseMove, {}, stamp());
+        qt_handleMouseEvent(handle, at, place, Qt::LeftButton, Qt::LeftButton, QEvent::MouseButtonPress, {}, stamp());
+        if (handle) { qt_handleMouseEvent(handle, at, place, Qt::NoButton, Qt::LeftButton, QEvent::MouseButtonRelease, {}, stamp()); }
+    };
+    const auto restore = qScopeGuard([&]
+    {
+        QTest::lastMouseTimestamp = stamp() + 1000;
+        QApplication::setDoubleClickInterval(interval);
+    });
+
+    const QPoint place = window.mapToGlobal(QPoint(300, 60));
+    click(window, place);
+    Prompts prompts;
+    int answers = 0;
+    Question question;
+    question.text = u"Allow?"_s;
+    question.buttons = { u"Not now"_s, u"Allow"_s };
+    question.fromPage = true;
+    const QPointer<Box> box = prompts.ask(&window, question, nullptr, [&](const Answer&) { ++answers; });
+    QVERIFY(bringToFront(box));
+    box->move(place - QPoint(20, 40));                      // On its ground, not on a button, with a frame around it or not.
+    QTRY_VERIFY(box->geometry().contains(place));
+    QVERIFY(!qobject_cast<QAbstractButton*>(box->childAt(box->mapFromGlobal(place))));
+    for (int i = 0; i < 9; ++i)
+    {
+        QTest::qWait(120);
+        click(*box, place);
+    }
+    QCOMPARE(ClickRow::current(), 10);
+
+    // It has been there for long enough, but not in peace. Now the pointer goes on.
+    const auto allow = [&] { return box->mapToGlobal(box->buttons().last()->mapTo(box.data(), box->buttons().last()->rect().center())); };
+    click(*box, allow());
+    Fixture::settle();
+    QCOMPARE(answers, 0);
+    QVERIFY(box && box->isVisible());
+    QTest::qWait(800);
+    click(*box, allow());
     QCOMPARE(answers, 1);
     QTRY_VERIFY(!box);
 }

@@ -54,6 +54,10 @@ Every build does that for about two minutes on Windows (real WebView2, SendInput
 with seed 7, which is always the same, and one drawn from the number of the run, which a release leaves out. The step is called
 "Stress test" in `.github/workflows/build.yml`, and the log names the seeds.
 
+`traces/` keeps traces that have shown something, cut to what `replay` needs. `about` in their first line says what. On a real
+Windows they are played by `.github/workflows/windows-lab.yml`, started by hand with `stress`: the name of such a trace, or any
+seeds. `stress_before` there takes the hash of an older commit and lets its test run as well, with the same program.
+
 The time between two steps of the same seed depends on the computer, so the same seed can go another way after a while. The
 trace holds what was really done, and that is what `replay` plays.
 

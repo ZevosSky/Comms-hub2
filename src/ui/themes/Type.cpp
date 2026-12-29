@@ -130,7 +130,7 @@ public:
     {
         const int high = measure(32);
         const int mark = (high - measure(18)) / 2 + measure(1); // The capitals of this family stand below the middle of their line.
-        return Theme::styleSheet() + QStringLiteral("hub--PlainText#boxText { font-family: \"Barlow Condensed\"; font-size: %1px; qproperty-lineHeight: %2; }\n"
+        return Theme::styleSheet() + QStringLiteral("hub--PlainText#boxText { font-family: \"Barlow Condensed\"; font-size: %1px; qproperty-lineHeight: %2; qproperty-even: true; }\n"
                                                     "QLabel#boxMark { margin-top: %3px; }\n"
                                                     "hub--Sheet { qproperty-lit: true; }\n"
                                                     "QMenu { background: transparent; border: 0; padding: %4px; }\n"

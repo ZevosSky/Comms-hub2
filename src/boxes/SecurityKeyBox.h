@@ -9,6 +9,7 @@
 #include <QLineEdit>
 
 class QListWidget;
+class QSpacerItem;
 class QTimer;
 
 namespace hub
@@ -57,6 +58,7 @@ private:
     QLineEdit* m_repeated;
     PlainText* m_repeatedLabel;
     QListWidget* m_accounts;
+    QSpacerItem* m_aboveAccounts;                           // Of the body.
     QTimer* m_late;                 // The site itself may wait for many minutes.
 };
 

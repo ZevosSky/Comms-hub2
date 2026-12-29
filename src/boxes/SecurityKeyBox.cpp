@@ -63,6 +63,8 @@ SecurityKeyBox::SecurityKeyBox(const QString& serviceName, const QString& site, 
     m_accounts->setFixedHeight(em(9));
     m_accounts->setAccessibleName(u"Accounts on the key"_s);
     connect(m_accounts, &QListWidget::itemSelectionChanged, this, &SecurityKeyBox::refresh);
+    m_aboveAccounts = new QSpacerItem(0, 0, QSizePolicy::Minimum, QSizePolicy::Fixed);
+    body().addSpacerItem(m_aboveAccounts);
     body().addWidget(m_accounts);
 
     m_late->setSingleShot(true);
@@ -136,6 +138,8 @@ void SecurityKeyBox::setState(const State& state)
     m_accounts->clear();
     for (const QString& name : state.accounts) { m_accounts->addItem(name.simplified().left(MaxNameLength)); }
     m_accounts->setVisible(accounts);
+    m_aboveAccounts->changeSize(0, accounts ? 14 : 0, QSizePolicy::Minimum, QSizePolicy::Fixed); // As above the fields.
+    body().invalidate();
 
     QPushButton* const go = buttons().at(Go);
     QPushButton* const leave = buttons().constFirst();

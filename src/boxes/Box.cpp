@@ -59,7 +59,6 @@ Box::Box(const QString& title, const QString& text, const QString& detail, const
     m_text->setObjectName(QStringLiteral("boxText"));
     m_detail->setObjectName(QStringLiteral("boxDetail"));
     m_paragraph = new Paragraph(m_detail, std::min(em(24), screen()->availableGeometry().height() / 2), this);
-    m_paragraph->setVisible(!detail.isEmpty());
 
     auto* outer = new QVBoxLayout(this);
     outer->setContentsMargins(24 - Reach, 20, 24 - Reach, 20);
@@ -71,10 +70,9 @@ Box::Box(const QString& title, const QString& text, const QString& detail, const
     m_head->setSpacing(0);
     m_head->addWidget(m_text, 1);
     outer->addLayout(m_head);
-    auto* second = new QVBoxLayout;
-    second->setContentsMargins(Reach, detail.isEmpty() ? 0 : 4, Reach, 0);
-    second->addWidget(m_paragraph);
-    outer->addLayout(second);
+    m_second = new QVBoxLayout;
+    m_second->addWidget(m_paragraph);
+    outer->addLayout(m_second);
     m_body = new QVBoxLayout;
     m_body->setSpacing(0);
     outer->addLayout(m_body);
@@ -92,6 +90,15 @@ Box::Box(const QString& title, const QString& text, const QString& detail, const
     }
     outer->addLayout(foot);
     setDefault(0);
+    makeRoom();
+}
+
+/** For the second text, if there is one. The room around it would be there even without. */
+void Box::makeRoom()
+{
+    const bool speaks = !m_detail->text().isEmpty();
+    m_paragraph->setVisible(speaks);
+    m_second->setContentsMargins(Reach, speaks ? 4 : 0, Reach, 0);
 }
 
 void Box::setTexts(const QString& text, const QString& detail)
@@ -100,7 +107,7 @@ void Box::setTexts(const QString& text, const QString& detail)
     m_detail->setText(detail);
     setAccessibleName(text);
     setAccessibleDescription(detail);
-    m_paragraph->setVisible(!detail.isEmpty());
+    makeRoom();
     m_paragraph->updateGeometry();
     if (isVisible()) { announce(); }
 }

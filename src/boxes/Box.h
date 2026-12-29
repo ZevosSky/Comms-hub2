@@ -60,11 +60,13 @@ protected:
 private:
     class Paragraph;
     void announce();
+    void makeRoom();
 
     PlainText* m_text;                                      // Children, owned by Qt's parent link.
     PlainText* m_detail;
     Paragraph* m_paragraph;
     QBoxLayout* m_head;
+    QBoxLayout* m_second;
     QBoxLayout* m_body;
     QList<QPushButton*> m_buttons;
     QCheckBox* m_check = nullptr;

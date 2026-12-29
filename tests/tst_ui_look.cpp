@@ -1879,6 +1879,35 @@ private slots:
         box.reject();
     }
 
+    /** The large letters make one word alone below a line look like a slip. */
+    void aQuestionOfTwoLinesIsEven()
+    {
+        use(Appearance::Dark, QStringLiteral("type"));
+        Shell shell;
+        for (const char* question : { "Sign out of Google Calendar and clear its data?", "Slack wants to use your camera and microphone", "Close Messenger's open windows and put it to sleep?" })
+        {
+            Box box(QStringLiteral("Comms Hub"), QString::fromLatin1(question), {}, { QStringLiteral("Cancel"), QStringLiteral("OK") }, shell.window.get());
+            box.open();
+            auto* text = box.findChild<PlainText*>(QStringLiteral("boxText"));
+            const int line = text->lineHeight();
+            QCOMPARE(text->height(), 2 * line);
+            const QImage image = text->grab().toImage();
+            const double dots = image.devicePixelRatio();
+            const auto end = [&](int index)                 // The last letter of a line.
+            {
+                for (int x = image.width() - 1; x >= 0; --x)
+                {
+                    for (int y = int((index * line + 6) * dots); y < int(((index + 1) * line - 8) * dots); ++y) { if (qGray(image.pixel(x, y)) > 140) { return x / dots; } }
+                }
+                return 0.0;
+            };
+            const double shorter = std::min(end(0), end(1));
+            const double longer = std::max(end(0), end(1));
+            QVERIFY2(shorter > longer * .6, qPrintable(QStringLiteral("%1: %2 and %3").arg(QString::fromLatin1(question)).arg(end(0)).arg(end(1))));
+            box.reject();
+        }
+    }
+
     /** It lies over the others only while it glides, and at rest nothing runs and nothing is painted. */
     void aDropGlidesAndComesToRest()
     {

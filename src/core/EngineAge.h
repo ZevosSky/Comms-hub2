@@ -27,8 +27,9 @@ bool lacksSecurityFixes(QStringView fixes, QStringView known, QDate since, QDate
 /**
  * The user agent for an app's pages. `own`: the engine's, "... Chrome/140.0.0.0 Safari/537.36". `fixes` as above.
  *
- * Slack turns the engine away as too old, by the number of its Chromium alone. So the built-in Slack, and no other app, is told the number up to
- * which the engine has the security fixes, if that is higher. It says nothing of the features: those are still the ones of the engine's own number.
+ * Slack's sign-in turns the engine away as too old by the number in this text alone: the client hints can go on naming the engine's own. So the
+ * built-in Slack, and no other app, is told the number up to which the engine has the security fixes, if that is higher. It says nothing of the
+ * features: those are still the ones of the engine's own number.
  */
 QString userAgentFor(const Service& service, const QString& own, QStringView fixes);
 

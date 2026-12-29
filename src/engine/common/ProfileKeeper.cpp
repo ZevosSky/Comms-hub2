@@ -690,6 +690,7 @@ void ProfileKeeper::closeUnused(const QString& name, const std::shared_ptr<KeptP
     unused.isForgotten = isForgotten;
     m_profiles[name].pages.push_back(std::move(unused));
     page->refuseAll();
+    lookAgain(name, browser);                               // It may stay for a while, and Edge may have dropped them as it was made.
     settleSoon(name);
 }
 
@@ -1080,9 +1081,9 @@ void ProfileKeeper::keep(const QString& name, const void* browser, const Session
 }
 
 /** Into the vault. */
-void ProfileKeeper::read(const QString& name, KeptPage* page, const std::function<void(bool ok)>& then, bool isAgain)
+void ProfileKeeper::read(const QString& name, KeptPage* page, const std::function<void(bool ok)>& then, int given)
 {
-    page->devTools(ReadCookies, NoParameters, [this, name, page, then, isAgain, askedAt = m_world.now()](bool ok, Text answer)
+    page->devTools(ReadCookies, NoParameters, [this, name, page, then, given, askedAt = m_world.now()](bool ok, Text answer)
     {
         const auto cookies = ok ? SessionCookies::from(answer) : std::nullopt;
         const auto browser = browserOf(name, page);
@@ -1093,11 +1094,11 @@ void ProfileKeeper::read(const QString& name, KeptPage* page, const std::functio
             keep(name, *browser, *cookies);
             then(true);
         }
-        else if (isAgain) { then(true); }                   // What is in the vault is as good as it gets.
+        else if (given >= MaxGivesBack) { then(true); }     // What is in the vault is as good as it gets.
         // They were being put back already. Twice could be over what a site has set in between.
-        else if (m_profiles[name].gaveAt >= askedAt) { read(name, page, then); }
+        else if (m_profiles[name].gaveAt >= askedAt) { read(name, page, then, given); }
         // Edge has just dropped them, or has never had ours. The page may close after this, and its site has gone on meanwhile.
-        else { giveBack(name, page, *browser, *cookies, [this, name, page, then] { read(name, page, then, true); }); }
+        else { giveBack(name, page, *browser, *cookies, [this, name, page, then, given] { read(name, page, then, given + 1); }); }
     });
 }
 

@@ -1676,6 +1676,12 @@ void TestSignIn::holdsInTheseCasesToo_data()
     add("dropped again while they are given back",
         { { Open, 1, 0, 0 }, { Open, 0, 0, 288 }, { SignIn, 0, 0, 0 }, { Open, 2, 0, 0 }, { SharedPagesDrop, 1, 0, 100 }, { Leave, 2, 0, 7 },
           { Leave, 1, 0, 0 } });
+    add("as a page is made that nobody wants any more, and it stays while somebody waits for another browser",
+        { { Open, 0, 0, 0 }, { SharedPagesDrop, 2, 0, 1'000 }, { SignIn, 0, 0, 10 }, { Open, 1, 0, 0 }, { Leave, 1, 0, 0 }, { OpenElsewhere, 1, 0, 0 },
+          { Open, 2, 0, 0 } });
+    add("dropped again while they are given back, and somebody gets the page right after that",
+        { { SharedPagesDrop, 1, 900, 0 }, { Open, 2, 0, 100 }, { SignIn, 2, 0, 0 }, { Open, 1, 0, 100 }, { Leave, 1, 0, 825 }, { Open, 1, 0, 0 },
+          { SharedPagesDrop, 2, 0, 0 } });
     add("a late page of another browser gets the file, and a slow Edge says that ours is missing",
         { { OpenElsewhere, 2, 0, 0 }, { PagesTake, 0, 12'000, 0 }, { AnswersTake, 0, 9'900, 0 }, { ComingPagesHold, 1, 0, 10'000 }, { Open, 1, 0, 0 },
           { Leave, 2, 0, 0 }, { FileIsOpened, 1, -1, 0 }, { Open, 0, 0, 21'809 }, { Leave, 1, 0, 0 }, { PagesTake, 0, 900, 17'029 } });

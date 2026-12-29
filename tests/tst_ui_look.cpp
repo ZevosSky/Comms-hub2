@@ -313,7 +313,12 @@ private slots:
                 PanelRow* one = row(window, id);
                 const bool choice = one->item().kind == panel::Kind::Choice;
                 auto* list = choice ? one->findChild<ChoiceRow*>() : nullptr;
-                if (list && !list->findChild<QRadioButton*>()->isVisibleTo(one)) { QTest::keyClick(list->findChild<ShellButton*>(), Qt::Key_Space); }
+                if (list && !list->findChild<QRadioButton*>()->isVisibleTo(one))
+                {
+                    auto* const head = list->findChild<ShellButton*>();
+                    head->setFocus(Qt::TabFocusReason);     // A key that comes from elsewhere just after rows have moved opens nothing.
+                    QTest::keyClick(head, Qt::Key_Space);
+                }
                 QList<QAbstractButton*> found;
                 for (QAbstractButton* button : one->findChildren<QAbstractButton*>())
                 {

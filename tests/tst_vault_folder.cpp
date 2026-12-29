@@ -210,6 +210,7 @@ private slots:
     // The messages of the kernel, played by the test.
     void looksAtEveryMessage();
     void writesPastTheCacheWithLittleRoom();
+    void keepsNothingOfWhatWasRefused();
 
     // The mount.
     void isAFolderLikeAnyOther();
@@ -620,6 +621,45 @@ void tst_vault_folder::writesPastTheCacheWithLittleRoom()
     QCOMPARE(open(2, O_RDWR), 0);                           // What the kernel may still remember of it is older than what was written.
     QVERIFY(close(2));
     QCOMPARE(open(2, O_RDWR), int(FOPEN_KEEP_CACHE));
+}
+
+/** Past the cache a program hears that there was no room, and goes on where the file ended before. A log of a database that has half of what was
+ *  refused in it, behind something shorter, counts as damaged. */
+void tst_vault_folder::keepsNothingOfWhatWasRefused()
+{
+    const auto restore = qScopeGuard([] { freeBytes = 0; });
+    freeBytes = 1;
+    const QString folder = m_folder->filePath(u"f"_s);
+    QVERIFY(QDir().mkpath(folder));
+    PlayedKernel kernel(folder);
+    QVERIFY(kernel.isUp());
+    fuse_create_in create {};
+    create.flags = O_RDWR;
+    QVERIFY(kernel.send(kernel.message(FUSE_CREATE, FUSE_ROOT_ID, PlayedKernel::bytesOf(create) + QByteArray("log") + '\0')));
+    QCOMPARE(PlayedKernel::errorOf(kernel.answer()), 0);    // The second node, after the top.
+    const auto write = [&](quint64 at, const QByteArray& bytes)
+    {
+        fuse_write_in given {};
+        given.offset = at;
+        given.size = quint32(bytes.size());
+        return kernel.send(kernel.message(FUSE_WRITE, 2, PlayedKernel::bytesOf(given) + bytes)) && PlayedKernel::errorOf(kernel.answer()) == 0;
+    };
+    const auto stored = [&] { return QFileInfo(folder + u"/log"_s).size(); };
+    const QByteArray first(100, 'a');
+    QVERIFY(write(0, first));
+    {
+        const SizeLimit limit(rlim_t(FileCipher::storedLength(4096)));
+        QVERIFY(!write(100, QByteArray(8192, 'b')));
+        QCOMPARE(stored(), qint64(FileCipher::storedLength(100)));
+        QVERIFY(write(100, QByteArray(100, 'c')));
+    }
+    QCOMPARE(stored(), qint64(FileCipher::storedLength(200)));
+    QVERIFY(write(20000, first));                           // A hole that a program makes is none of ours, also after that.
+    const MasterKeys keys = someKeys();
+    const auto file = openStored(folder + u"/log"_s, keys);
+    const uint8_t* found = nullptr;
+    QCOMPARE(file->read(0, 300, m_space, found), 300);
+    QCOMPARE(QByteArray(reinterpret_cast<const char*>(found), 300), first + QByteArray(100, 'c') + QByteArray(100, '\0'));
 }
 
 // ----------------------------------------------------------------------------------------------------------- the mount

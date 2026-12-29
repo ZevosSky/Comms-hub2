@@ -652,7 +652,10 @@ int FolderServer::write(const Request& request, Answer& answer)
     if (!given || given->size > request.bytes - sizeof *given) { return -EINVAL; }
     const NodePtr node = find(request.head.nodeid);
     if (!node || !node->file) { return -EBADF; }
+    // Past the cache whoever writes hears of an error, and goes on where the file ended before. Half of what was refused would lie behind that.
+    const std::int64_t before = node->isPastCache && !node->file->isShort() ? node->file->length() : -1;
     const int error = node->file->write(given->offset, reinterpret_cast<const std::uint8_t*>(given + 1), given->size, answer.space);
+    if (error != 0 && before >= 0) { node->file->setLength(std::uint64_t(before)); }
     answer.say<fuse_write_out>().size = given->size;
     return error;
 }

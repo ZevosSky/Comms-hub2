@@ -284,8 +284,10 @@ Task Run::play(Step step, Findings& findings)
         const QWidget* window = QApplication::topLevelAt(step.first.point);
         const int arrived = m_presses->tally().arrived;
         const QWidget* modal = QApplication::activeModalWidget();
+        // A page of WebView2 is a window of another program: what is pressed on it never comes past here.
+        const bool isForeign = QGuiApplication::platformName() == "windows"_L1 && hit.endsWith("/page"_L1);
         // Only while the windows stayed as they were: a press beside them, or on one behind a question, goes to nobody.
-        if (window && (!modal || modal == window) && window->geometry() == windowBefore && m_presses->tally().windowsChanged == 0 && step.button == 1 && step.event.isEmpty() && arrived < step.count && hub() && !m_life->isEnding() && nameAt(step.first.point) == hit)
+        if (window && !isForeign && (!modal || modal == window) && window->geometry() == windowBefore && m_presses->tally().windowsChanged == 0 && step.button == 1 && step.event.isEmpty() && arrived < step.count && hub() && !m_life->isEnding() && nameAt(step.first.point) == hit)
         {
             const int lost = step.count - arrived;
             const QString text = u"%1 of %2 presses on %3 came to no window"_s.arg(lost).arg(step.count).arg(hit);

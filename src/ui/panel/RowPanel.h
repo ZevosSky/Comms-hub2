@@ -100,6 +100,7 @@ private:
     class Body;
     friend class Body;
     class Foot;
+    class Cover;
 
     /** Where a row or a label belongs, and how far from there it was when the present movement began. */
     struct Place
@@ -144,6 +145,7 @@ private:
     QuietScroll* m_scroll;
     Veil* m_above;                                          ///< Below the title bar, if the panel reaches so far up.
     Veil* m_veil;                                           ///< Cut off right above the foot, rows would look as if they belonged to it.
+    Cover* m_cover;
     Foot* m_foot;
     QHash<QString, PanelRow*> m_rows;                       ///< By item id.
     QHash<QString, Label*> m_labels;                        ///< Headings, notes and totals, by a key of the theme's.

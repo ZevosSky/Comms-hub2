@@ -254,6 +254,10 @@ bool belongsOn(const QWidget& upper, const QWidget& lower)
     // The command of an app row lies on the button that opens the app, which is as large as the row.
     const auto* row = qobject_cast<const PanelRow*>(upper.parentWidget());
     if (row && row->command() == &upper && lower.parentWidget() == row) { return true; }
+    // The rows of the panel go on below the title bar and below its foot, out of sight. What covers them there takes the clicks.
+    if (qobject_cast<const TitleBarView*>(&upper) && qobject_cast<const PanelRow*>(lower.parentWidget())) { return true; }
+    if (upper.objectName() == "rowsBelowFoot"_L1) { return true; }
+    if (const auto* foot = qobject_cast<const QAbstractButton*>(&upper); foot && foot->accessibleName() == "Go to the settings"_L1 && qobject_cast<const PanelRow*>(lower.parentWidget())) { return true; }
     // The arrows at the ends of the rail say that it goes on below them.
     const auto* arrow = qobject_cast<const QAbstractButton*>(&upper);
     return arrow && arrow->accessibleName().startsWith("More apps"_L1) && qobject_cast<const AppTile*>(&lower);

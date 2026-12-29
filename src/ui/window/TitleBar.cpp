@@ -218,7 +218,9 @@ void TitleBar::place()
     const int least = m_message->leastWidth();
     m_dock->setSignOnly(least > 0 && right - 2 * m_look.dock - m_dock->widthWithWord() - nameStart(true) < least);
     const QSize dock = m_dock->sizeHint();
-    m_dock->setGeometry(right - m_look.dock - dock.width(), middle - dock.height() / 2, dock.width(), dock.height());
+    const QRect dockPlace(right - m_look.dock - dock.width(), middle - dock.height() / 2, dock.width(), dock.height());
+    if (theme.hasShelves() && m_dock->geometry() != dockPlace) { update(); } // Its shelf goes with it, and the old edge would stay.
+    m_dock->setGeometry(dockPlace);
     const int last = m_dock->x() - m_look.dock;
     const bool all = least == 0 || last - nameStart(true) >= std::min(least, theme.measure(MessageRoom));
     int x = m_look.signs + (m_state.ownFrame ? theme.measure(theme.measures().rail) : 0);
@@ -272,7 +274,7 @@ void TitleBar::paintShelves(QPainter& painter, const QPaintEvent& event)
     if (!theme.hasShelves()) { return; }
     theme.paintShelf(painter, theme.shelfOf(m_dock->geometry(), m_dock->geometry()));
     const QRectF shelf = this->shelf();
-    const bool covers = m_below && m_below->isVisible() && m_below->scrollPosition() > 0;
+    const bool covers = m_below && m_below->isVisibleTo(window()) && m_below->scrollPosition() > 0;
     if (shelf.isEmpty()) { return; }
     const QColor trace = m_state.service ? theme.appColour(*m_state.service) : QColor();
     if (!covers)

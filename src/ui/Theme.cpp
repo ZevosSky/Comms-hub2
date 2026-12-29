@@ -137,7 +137,7 @@ int Theme::measure(double pixels) const
 int Theme::line(Text text) const
 {
     return measure(text == Text::Small ? m_measures.smallLine : text == Text::Title ? m_measures.titleLine
-                   : text == Text::Page ? m_measures.pageLine : text == Text::Large ? m_measures.largeLine : m_measures.line);
+                   : text == Text::Page ? m_measures.pageLine : m_measures.line);
 }
 
 int Theme::titleBarHeight() const
@@ -162,8 +162,7 @@ QPoint Theme::sheetPosition(const QSize& sheet, const QRect& window, const QRect
 
 QFont Theme::font(Text text, bool strong) const
 {
-    const int size = text == Text::Small ? m_measures.small : text == Text::Title ? m_measures.title : text == Text::Page ? m_measures.page
-                   : text == Text::Large ? m_measures.large : m_measures.body;
+    const int size = text == Text::Small ? m_measures.small : text == Text::Title ? m_measures.title : text == Text::Page ? m_measures.page : m_measures.body;
     QFont font;
     // The second names are what Windows and other systems have, should the first ever be missing.
     font.setFamilies({ QStringLiteral("Hanken Grotesk"), QStringLiteral("Segoe UI"), QStringLiteral("Noto Sans"), QStringLiteral("sans-serif") });
@@ -313,10 +312,17 @@ void Theme::paintFocus(QPainter& painter, const QRectF& rect, double radius) con
     painter.restore();
 }
 
+QFont Theme::countFont() const
+{
+    QFont figures = font(Text::Small, true);
+    figures.setPixelSize(measure(m_measures.count));
+    return figures;
+}
+
 QSizeF Theme::countSize(const QString& text) const
 {
     const double height = measure(18);
-    return { std::max(height, QFontMetricsF(font(Text::Small, true)).horizontalAdvance(text) + 2.0 * measure(5)), height };
+    return { std::max(height, QFontMetricsF(countFont()).horizontalAdvance(text) + 2.0 * measure(5)), height };
 }
 
 void Theme::paintCount(QPainter& painter, const QRectF& rect, const QString& text, const QColor& ring) const
@@ -329,7 +335,7 @@ void Theme::paintMark(QPainter& painter, const QRectF& rect, const QString& text
     if (ring.isValid()) { theme::fillRounded(painter, rect.adjusted(-2.0, -2.0, 2.0, 2.0), rect.height(), ring); }
     theme::fillRounded(painter, rect, rect.height(), ground);
     painter.save();
-    const QFont face = font(Text::Small, true);
+    const QFont face = countFont();
     const QFontMetricsF metrics(face);
     // On a whole pixel, and figures have nothing below the line: of two the lower one looks centred.
     const double line = std::floor((rect.height() - std::round(metrics.ascent()) - std::round(metrics.descent())) / 2.0 + .5) + std::round(metrics.ascent());
@@ -464,7 +470,7 @@ QString Theme::styleSheet() const
 hub--Sheet { qproperty-cornerRadius: @sheetRadius; }
 hub--PlainText { qproperty-lineHeight: @line; }
 hub--PlainText#boxText { font-size: @titlepx; font-weight: @titleWeight; qproperty-lineHeight: @titleLine; }
-QLabel#boxMark { background: @alarm; color: @onAlarm; font-size: @smallpx; font-weight: 600; margin-top: @markToppx;
+QLabel#boxMark { background: @alarm; color: @onAlarm; font-size: @figurepx; font-weight: 600; margin-top: @markToppx;
     min-width: @countpx; max-width: @countpx; min-height: @countpx; max-height: @countpx; border-radius: @countHalfpx; }
 QToolTip { background: @ink; color: @onInk; border: 1px solid @outline; border-radius: @commandRadiuspx; padding: @tipToppx 3px @tipBottompx 3px; font-size: @smallpx; }
 QLabel#fullScreenNotice { background: @ink; color: @onInk; border: 1px solid @onInk; border-radius: @groundRadiuspx; padding: 12px 20px; }
@@ -504,7 +510,7 @@ QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
         { "@groundRadius", QString::number(m_measures.groundRadius) }, { "@sheetRadius", QString::number(m_measures.sheetRadius) },
         { "@markTop", QString::number((line(Text::Title) - count) / 2) }, { "@countHalf", QString::number(count / 2) }, { "@count", QString::number(count) },
         { "@titleLine", QString::number(line(Text::Title)) }, { "@titleWeight", QString::number(font(Text::Title, true).weight()) }, { "@title", QString::number(measure(m_measures.title)) },
-        { "@line", QString::number(line(Text::Body)) }, { "@small", QString::number(measure(m_measures.small)) },
+        { "@line", QString::number(line(Text::Body)) }, { "@small", QString::number(measure(m_measures.small)) }, { "@figure", QString::number(measure(m_measures.count)) },
         { "@tipTop", QString::number(tipTop) }, { "@tipBottom", QString::number(tipBottom) }, { "@outline", theme::mix(c.group, c.ink, 1.0 / 6).name() }, { "@over", on(c.over) },
         { "@onInk", c.onInk.name() }, { "@onAlarm", c.onAlarm.name() }, { "@ink", c.ink.name() }, { "@quiet", c.quiet.name() }, { "@group", c.group.name() },
         { "@picked", c.picked.name() }, { "@field", c.field.name() }, { "@offKnob", c.offKnob.name() }, { "@alarm", c.alarm.name() },

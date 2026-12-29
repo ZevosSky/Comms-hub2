@@ -85,10 +85,14 @@ public:
 
 QRect placeIn(const QWidget& window, const QWidget& widget) { return { widget.mapTo(&window, QPoint(0, 0)), widget.size() }; }
 
-/** Where two pictures differ outside of `mask`. */
-QRect difference(const QImage& a, const QImage& b, const QRegion& mask)
+/** Glass over rows is made of several pictures, one on another, and where one of them is kept the last digit may be another. */
+bool isNear(QRgb a, QRgb b) { return std::abs(qRed(a) - qRed(b)) <= 1 && std::abs(qGreen(a) - qGreen(b)) <= 1 && std::abs(qBlue(a) - qBlue(b)) <= 1; }
+
+/** Where two pictures differ outside of `mask`, and in how many pixels. */
+QRect difference(const QImage& a, const QImage& b, const QRegion& mask, int* count = nullptr)
 {
     QRect different;
+    if (count) { *count = 0; }
     if (a.size() != b.size()) { return { QPoint(0, 0), a.size().expandedTo(b.size()) }; }
     const QImage left = a.convertToFormat(QImage::Format_RGB32);
     const QImage right = b.convertToFormat(QImage::Format_RGB32);
@@ -101,7 +105,9 @@ QRect difference(const QImage& a, const QImage& b, const QRegion& mask)
         for (int x = 0; x < left.width(); ++x)
         {
             const QPoint at(int(x / scale), int(y / scale));
-            if (one[x] != other[x] && !mask.contains(at)) { different |= QRect(at, QSize(1, 1)); }
+            if (one[x] == other[x] || isNear(one[x], other[x]) || mask.contains(at)) { continue; }
+            different |= QRect(at, QSize(1, 1));
+            if (count) { ++*count; }
         }
     }
     return different;
@@ -283,13 +289,22 @@ void compareWithScreen(const Input& input, PaintReport& report)
         if (above) { mask += *above; }
         else { for (const QWidget* other : QApplication::topLevelWidgets()) { if (other != window && other->isVisible()) { mask += other->frameGeometry().translated(-place.topLeft()); } } }
         for (const auto* area : window->findChildren<PageArea*>()) { mask += placeIn(*window, *area); }
+        if (QGuiApplication::platformName() == "windows"_L1 && !window->isMaximized())
+        {
+            // Windows itself rounds the corners and draws a line along the edge.
+            const QRect all = window->rect();
+            constexpr int Round = 9;
+            mask += QRegion(all) - QRegion(all.adjusted(1, 1, -1, -1));
+            for (const int x : { 0, all.width() - Round }) { for (const int y : { 0, all.height() - Round }) { mask += QRect(x, y, Round, Round); } }
+        }
         const QPoint corner = place.topLeft() - screen->geometry().topLeft();
         const QImage seen = (alone ? screen->grabWindow(window->winId()) : screen->grabWindow(0, corner.x(), corner.y(), place.width(), place.height())).toImage();
         if (seen.isNull()) { continue; }
         const QImage painted = window->grab().toImage();
-        const QRect different = difference(seen, painted, mask);
+        int count = 0;
+        const QRect different = difference(seen, painted, mask, &count);
         if (different.isEmpty()) { continue; }
-        report.complaints.append({ u"paint-screen"_s, u"The screen shows something else than %1 would paint now, at %2"_s.arg(kind, whatIsAt(*window, different)) });
+        report.complaints.append({ u"paint-screen"_s, u"The screen shows something else than %1 would paint now, %2 pixels at %3"_s.arg(kind).arg(count).arg(whatIsAt(*window, different)) });
         if (report.evidence.isNull()) { report.evidence = sideBySide(seen, painted, different); }
     }
 }

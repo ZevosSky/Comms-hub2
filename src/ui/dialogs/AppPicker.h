@@ -22,7 +22,6 @@ struct AppPickerLook
     int width = 520;
     QMargins margins { 16, 16, 16, 20 };
     int title = 4;
-    Text name = Text::Body;                                 ///< Of an app.
     int row = 34;
 };
 

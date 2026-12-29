@@ -76,11 +76,11 @@ public:
         update();
     }
 
-    static double naturalWidth(const picker::Row& row, Text name)
+    static double naturalWidth(const picker::Row& row)
     {
         const Theme& theme = theme::current();
         const double note = row.note.isEmpty() ? 0 : NoteGap + textblock::width(row.note, theme.font(Text::Small));
-        return 2 * rows::Padding + theme.measure(Icon) + IconGap + textblock::width(row.name, theme.font(name)) + note;
+        return 2 * rows::Padding + theme.measure(Icon) + IconGap + textblock::width(row.name, theme.font(Text::Body)) + note;
     }
 
 protected:
@@ -100,17 +100,16 @@ protected:
         const int side = theme.measure(Icon);
         paintServiceIcon(painter, QRectF(rows::Padding, (height() - side) / 2, side, side), m_row.picture, theme.iconLook(false));
 
-        const Text name = m_sheet.m_look.name;
-        const int line = theme.line(name);
+        const int line = theme.line(Text::Body);
         const int top = (height() - line) / 2;
         const QFont small = theme.font(Text::Small);
         const int smallLine = theme.line(Text::Small);
-        const int smallTop = top + textblock::baseline(theme.font(name), line) - textblock::baseline(small, smallLine); // All on one baseline.
+        const int smallTop = top + textblock::baseline(theme.font(Text::Body), line) - textblock::baseline(small, smallLine); // All on one baseline.
         const double left = rows::Padding + side + IconGap;
         const double room = nameRoom();
-        const double width = std::min(textblock::width(m_row.name, theme.font(name)), room);
+        const double width = std::min(textblock::width(m_row.name, theme.font(Text::Body)), room);
         painter.setPen(theme.colours().ink);
-        textblock::paint(painter, QRectF(left, top, width, line), m_row.name, theme.font(name), line, Qt::AlignLeft, 1);
+        textblock::paint(painter, QRectF(left, top, width, line), m_row.name, theme.font(Text::Body), line, Qt::AlignLeft, 1);
         painter.setPen(theme.colours().quiet);
         if (!m_row.note.isEmpty()) { textblock::paint(painter, QRectF(left + width + NoteGap, smallTop, noteWidth(), smallLine), m_row.note, small, smallLine); }
         if (m_withWord) { textblock::paint(painter, QRectF(left, smallTop, this->width() - rows::Padding - left, smallLine), enterWord(), small, smallLine, Qt::AlignRight); }
@@ -151,7 +150,7 @@ private:
     }
     void nameIt()
     {
-        const bool cut = textblock::width(m_row.name, theme::current().font(m_sheet.m_look.name)) > nameRoom();
+        const bool cut = textblock::width(m_row.name, theme::current().font(Text::Body)) > nameRoom();
         setTexts(m_row.spoken, cut ? m_row.name : QString());
     }
 
@@ -241,7 +240,7 @@ AppPickerSheet::Places AppPickerSheet::placesOf(const QVector<picker::Group>& gr
 int AppPickerSheet::columnsFor(const QVector<picker::Group>& groups) const
 {
     const int half = (width() - m_look.margins.left() - m_look.margins.right()) / 2;
-    const auto fits = [&](const picker::Row& row) { return row.kind != picker::Row::Kind::Offer || Entry::naturalWidth(row, m_look.name) <= half; };
+    const auto fits = [&](const picker::Row& row) { return row.kind != picker::Row::Kind::Offer || Entry::naturalWidth(row) <= half; };
     return std::ranges::all_of(groups, [&](const picker::Group& group) { return std::ranges::all_of(group.rows, fits); }) ? 2 : 1;
 }
 

@@ -66,23 +66,23 @@ class RowText
 public:
     /** `before`: room for an icon. `after`: room for the command column. */
     RowText(const Item& item, const RowLook& look, int width, int before, int after)
-        : m_item(item), m_look(look), m_name(isApp(item.kind) ? look.name : Text::Body), m_answer(item.megabytes < 0 ? look.answer : m_name), m_strong(!item.badge.isEmpty())
+        : m_item(item), m_look(look), m_strong(!item.badge.isEmpty())
     {
         const Theme& theme = theme::current();
-        const int line = theme.line(m_name);
+        const int line = theme.line(Text::Body);
         const int free = theme.measure(standsInColumns(item) ? look.resting : isApp(item.kind) ? look.app : theme.measures().row) - line;
         m_pad = free / 2;
         m_left = rows::Padding + before;
         m_right = width - rows::Padding - after;
-        const double value = item.value.isEmpty() ? 0 : textblock::width(item.value, answerFont());
+        const double value = item.value.isEmpty() ? 0 : textblock::width(item.value, theme.font(Text::Body));
         double end = m_right;
-        const textblock::Extent alone = textblock::measure(item.text, theme.font(m_name, m_strong), std::max(20.0, end - m_left));
+        const textblock::Extent alone = textblock::measure(item.text, theme.font(Text::Body, m_strong), std::max(20.0, end - m_left));
         // A figure keeps its place beside the name; a longer answer goes below it.
         m_valueBelow = value > 0 && item.megabytes < 0 && alone.width + gap() + value > end - m_left;
         if (value > 0 && !m_valueBelow) { end -= value + gap(); }
         m_width = std::max(20.0, end - m_left);
 
-        const textblock::Extent name = textblock::measure(item.text, theme.font(m_name, m_strong), m_width);
+        const textblock::Extent name = textblock::measure(item.text, theme.font(Text::Body, m_strong), m_width);
         m_nameLines = name.lines;
         int y = m_pad + (name.lines - 1) * line;
         const int space = theme.measure(isApp(item.kind) ? look.space : look.factSpace);
@@ -90,7 +90,7 @@ public:
         m_natural = name.width;
         if (!item.badge.isEmpty())
         {
-            const QSizeF count = look.countIsWord ? QSizeF(textblock::width(item.badge, theme.font(m_name, true)), line) : theme.countSize(item.badge);
+            const QSizeF count = look.countIsWord ? QSizeF(textblock::width(item.badge, theme.font(Text::Body, true)), line) : theme.countSize(item.badge);
             if (x + count.width() > m_width) { x = 0; y += line; }
             // Its digits stand on the line of the name.
             m_count = QRectF(QPointF(m_left + x, y + std::floor((line - count.height()) / 2)), count);
@@ -102,7 +102,7 @@ public:
         {
             const double detail = textblock::width(item.detail, theme.font(Text::Small));
             // Beside the name it stands on the name's baseline, and below it there as well.
-            const int down = drop(theme.font(Text::Small), Text::Small);
+            const int down = textblock::baseline(theme.font(Text::Body), line) - textblock::baseline(theme.font(Text::Small), theme.line(Text::Small));
             if (x + detail <= m_width)
             {
                 m_detail = QRectF(m_left + x, y - line + down, detail + 1, theme.line(Text::Small));
@@ -126,24 +126,24 @@ public:
 
     int height() const { return m_height; }
     int top() const { return m_pad; }                       ///< Of the first line, and of the icon beside it.
-    int baseline() const { return m_pad + textblock::baseline(theme::current().font(m_name), theme::current().line(m_name)); }
+    int baseline() const { return m_pad + textblock::baseline(theme::current().font(Text::Body), theme::current().line(Text::Body)); }
     double natural() const { return m_natural; }            ///< Width of what it says, as it is placed.
 
     void paint(QPainter& painter) const
     {
         const Theme& theme = theme::current();
         const Colours& c = theme.colours();
-        const int line = theme.line(m_name);
+        const int line = theme.line(Text::Body);
         const bool app = isApp(m_item.kind);
         const bool itself = app && !m_item.service;
         const bool hidden = m_item.kind == Kind::RestingApp && !m_item.command.text.isEmpty();
         painter.setPen(itself || (hidden && m_look.hiddenQuiet) ? c.quiet : c.ink);
-        textblock::paint(painter, QRectF(m_left, m_pad, m_width, m_nameLines * line), m_item.text, theme.font(m_name, m_strong), line);
+        textblock::paint(painter, QRectF(m_left, m_pad, m_width, m_nameLines * line), m_item.text, theme.font(Text::Body, m_strong), line);
         if (!m_item.badge.isEmpty() && !m_look.countIsWord) { theme.paintCount(painter, m_count, m_item.badge, {}); }
         else if (!m_item.badge.isEmpty())
         {
             painter.setPen(c.bad);
-            textblock::paint(painter, m_count, m_item.badge, theme.font(m_name, true), line);
+            textblock::paint(painter, m_count, m_item.badge, theme.font(Text::Body, true), line);
         }
         painter.setPen(m_item.trouble ? c.bad : c.quiet);
         if (!m_item.detail.isEmpty()) { textblock::paint(painter, m_detail, m_item.detail, theme.font(Text::Small), theme.line(Text::Small)); }
@@ -152,25 +152,13 @@ public:
         if (m_valueBelow) { textblock::paint(painter, m_value, m_item.value, theme.font(Text::Small), theme.line(Text::Small)); }
         else
         {
-            const QRectF place(m_left, m_pad + drop(answerFont(), m_answer), m_right - m_left, theme.line(m_answer));
-            textblock::paint(painter, place, m_item.value, answerFont(), theme.line(m_answer), Qt::AlignRight);
+            textblock::paint(painter, QRectF(m_left, m_pad, m_right - m_left, line), m_item.value, theme.font(Text::Body), line, Qt::AlignRight);
         }
     }
 
 private:
-    QFont answerFont() const { return theme::current().font(m_answer); }
-
-    /** How much lower a line of this font begins than the name's, for both to stand on one baseline. */
-    int drop(const QFont& font, Text text) const
-    {
-        const Theme& theme = theme::current();
-        return textblock::baseline(theme.font(m_name), theme.line(m_name)) - textblock::baseline(font, theme.line(text));
-    }
-
     const Item& m_item;
     const RowLook& m_look;
-    Text m_name;
-    Text m_answer;
     bool m_strong;
     int m_pad, m_left, m_right, m_nameLines, m_height;
     double m_width, m_natural;

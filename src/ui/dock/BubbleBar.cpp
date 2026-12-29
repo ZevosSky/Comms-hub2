@@ -7,6 +7,7 @@
 #include "ui/Format.h"
 
 #include <QBoxLayout>
+#include <QEvent>
 #include <QPainter>
 
 namespace hub
@@ -80,6 +81,13 @@ void BubbleBar::showMessage(const std::optional<Message>& message)
     makeRoom();
 }
 
+bool BubbleBar::event(QEvent* event)
+{
+    const bool done = BubbleBarView::event(event);
+    if (event->type() == QEvent::LayoutRequest) { update(); } // The shelf has gone with what lies on it, and its old edge would stay.
+    return done;
+}
+
 void BubbleBar::resizeEvent(QResizeEvent*)
 {
     makeRoom();
@@ -126,7 +134,6 @@ void BubbleBar::render(const BubbleBarState& state)
     m_picture->setVisible(state.service.has_value());
     if (state.service) { m_picture->setService(*state.service); }
     m_name->setPlain(state.name.isEmpty() ? QStringLiteral("Comms Hub") : format::singleLine(state.name));
-    if (m_back->isHidden() == state.hasApp) { update(); }   // What they lie on comes or goes with them.
     m_back->setVisible(state.hasApp);
     m_back->setUseful(state.canGoBack);
     m_reload->setVisible(state.hasApp);

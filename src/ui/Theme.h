@@ -76,19 +76,18 @@ struct Colours
     QColor closeOver;   ///< The close button of the window under the pointer.
 };
 
-enum class Text { Small, Body, Large, Title, Page };
+enum class Text { Small, Body, Title, Page };
 
 /** In logical pixels for a text size of 100 %. Read them through Theme::measure() where they hold text. */
 struct Measures
 {
     int small = 13;
     int body = 14;
-    int large = 16;             ///< For names and figures of apps, where a theme wants them larger than the rest.
     int title = 18;
     int page = 26;
+    int count = 13;             ///< The figures of a count beside or on an icon.
     int smallLine = 18;         ///< Line heights.
     int line = 20;
-    int largeLine = 20;
     int titleLine = 24;
     int pageLine = 32;
     int rail = 56;
@@ -226,6 +225,7 @@ public:
     virtual QFont font(Text text, bool strong = false) const;
     virtual QFont buttonFont(ButtonLook look) const;
     virtual QFont tabFont(bool chosen) const;
+    QFont countFont() const;
     int buttonHeight(ButtonLook look) const;
     int buttonPadding(ButtonLook look) const;                   ///< Left and right of what it says.
     virtual double buttonRadius(ButtonLook look) const;

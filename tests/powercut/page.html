@@ -1,0 +1,112 @@
+<!doctype html><title>page</title><script>
+// Keeps something in every kind of storage and says after each what it has been promised. Before that it looks what is there.
+// {jar}: the cookies that came with the request, also those that no script can read. {go}: "write", or "look".
+const text = n => (n + '|').repeat(3000).slice(0, 9000);
+const all = request => new Promise((done, bad) => { request.onsuccess = () => done(request.result); request.onerror = () => bad(request.error); });
+const base = name => { const r = indexedDB.open(name, 1); r.onupgradeneeded = () => r.result.createObjectStore('s'); return all(r); };
+const worker = new Worker('/worker.js');
+const ask = what => new Promise(done => { worker.onmessage = e => done(e.data); worker.postMessage(what); });
+const tell = (path, body) => fetch(path, { method: 'POST', body, keepalive: true }).then(r => r.text());
+
+async function lookInto(db)
+{
+    const s = db.transaction('s').objectStore('s');
+    const [keys, values] = await Promise.all([all(s.getAllKeys()), all(s.getAll())]);
+    let n = 0, wrong = [], probe = null;
+    for (let i = 0; i < keys.length; ++i)
+    {
+        const v = values[i];
+        if (keys[i] == 'n') { n = v; }
+        else if (keys[i] == 'probe') { probe = v; }
+        else
+        {
+            const is = v.blob ? await v.blob.text().catch(e => String(e)) : v.text;
+            if (is != (v.blob ? text(v.n).repeat(12) : text(v.n))) { wrong.push(keys[i] + ' of ' + v.n); }
+        }
+    }
+    for (let i = Math.max(1, n - 90); i <= n; ++i) { const at = keys.indexOf(i % 200); if (at < 0 || values[at].n != i) { wrong.push('no ' + i); } }
+    return { n, probe, wrong: wrong.slice(0, 20), wrongs: wrong.length };
+}
+
+async function look()
+{
+    const found = { jar: '{jar}', cookie: document.cookie };
+    found.strict = await base('strict').then(lookInto).catch(e => ({ n: -1, error: String(e) }));
+    found.relaxed = await base('relaxed').then(lookInto).catch(e => ({ n: -1, error: String(e) }));
+    found.local = { n: +(localStorage.getItem('n') || 0), probe: localStorage.getItem('probe'), wrong: [] };
+    for (let i = 0; i < localStorage.length; ++i)
+    {
+        const key = localStorage.key(i), value = localStorage.getItem(key);
+        if (key[0] == 'v' && value != text(value.split('|')[0])) { found.local.wrong.push(key); }
+    }
+    found.opfs = await ask({ look: true });
+    found.cache = await (async () =>
+    {
+        const c = await caches.open('c'), wrong = [];
+        let n = 0;
+        for (const r of await c.keys())
+        {
+            const i = +new URL(r.url).pathname.slice(2);
+            n = Math.max(n, i);
+            if (await (await c.match(r)).text() != text(i)) { wrong.push(i); }
+        }
+        return { n, wrong };
+    })().catch(e => ({ n: -1, error: String(e) }));
+    return found;
+}
+
+function put(db, n, durability)
+{
+    return new Promise((done, bad) =>
+    {
+        const t = db.transaction('s', 'readwrite', { durability });
+        const s = t.objectStore('s');
+        s.put(n % 10 ? { n, text: text(n) } : { n, blob: new Blob([text(n).repeat(12)]) }, n % 200);
+        s.put(n, 'n');
+        t.oncomplete = done;
+        t.onabort = t.onerror = () => bad(t.error);
+    });
+}
+
+(async () =>
+{
+    const found = await look();
+    await tell('/found', JSON.stringify(found));
+    const strict = await base('strict'), relaxed = await base('relaxed'), cache = await caches.open('c');
+    if ('{go}' == 'look')
+    {
+        const probe = '{probe}';
+        for (const db of [strict, relaxed])
+        {
+            await new Promise(done =>
+            {
+                const t = db.transaction('s', 'readwrite', { durability: 'strict' });
+                t.objectStore('s').put(probe, 'probe');
+                t.oncomplete = done;
+            });
+        }
+        localStorage.setItem('probe', probe);
+        document.cookie = 'probe=' + probe + '; max-age=864000';
+        await ask({ probe });
+        await tell('/probed', '');
+        return;
+    }
+    let n = Math.max(found.strict.n, found.relaxed.n, found.local.n, found.opfs.n, 0);
+    for (;;)
+    {
+        ++n;
+        localStorage.setItem('n', n);
+        localStorage.setItem('v' + n % 50, text(n));
+        document.cookie = 'js=' + n + '; max-age=864000';
+        await tell('/at', 'local ' + n);
+        await put(strict, n, 'strict');
+        await tell('/at', 'strict ' + n);
+        await put(relaxed, n, 'relaxed');
+        await tell('/at', 'relaxed ' + n);
+        await ask({ n });
+        await tell('/at', 'opfs ' + n);
+        if (n % 5 == 0) { await cache.put('/c' + n, new Response(text(n))); await tell('/at', 'cache ' + n); }
+        await new Promise(done => setTimeout(done, Math.random() * 120));
+    }
+})().catch(e => tell('/failed', String(e && e.stack || e)));
+</script>a page that writes

@@ -697,6 +697,8 @@ The engine tests need a display and a user other than root and, on Ubuntu 23.10 
 - `COMMSHUB_TEST_MOUNT=1 build-test/tst_engine_views` runs all tests of the engine on the encrypted folder.
 - `COMMSHUB_TEST_KILLS=40 build-test/tst_engine_vault losesNothingToAKill` ends the browser, the helper and both by force while a page
   writes, 40 times each. For before a release; the usual run does it twice.
+- `tests/powercut/README.md` says how to find out what a power cut leaves of the encrypted profiles, beside plain ones. That needs root, and
+  switches nothing off.
 
 On Windows there is one more test, for a real desktop: resolutions, scales, the tray, Explorer, windows of others on top,
 and "Leave this page?", which needs a real click. It moves the mouse, changes the resolution, restarts Explorer and takes

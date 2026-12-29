@@ -17,7 +17,7 @@
  * end the program by force while it does that, this one starts itself once more: see workAndEnd().
  *
  * A page that owes an answer: silenceOf() says what can be told from outside, and the page itself names the storage that keeps it waiting or
- * refuses.
+ * refuses. COMMSHUB_SELF_TEST_WAKINGS=200 lets an app with something in every storage wake so many times, for the labs.
  */
 #include "app/SelfTest.h"
 
@@ -866,6 +866,7 @@ private:
     QHash<QString, QString> m_signedIn;  ///< What each app had after it signed in last: cookies|localStorage.
     bool m_isToldOfTheFile = false;
     const bool m_isToEncrypt;
+    const int m_storedWakings = std::max(1, qEnvironmentVariableIntValue("COMMSHUB_SELF_TEST_WAKINGS")); ///< See keepsWhatIsStored().
 #ifdef Q_OS_LINUX
     VaultMount m_mount;
 #endif
@@ -2280,7 +2281,24 @@ QString SelfTest::keepsWhatIsStored()
     m_hub->selectService(m_b);
     if (const QString problem = comesBack(m_b); !problem.isEmpty()) { return problem; }
     print(u"      awake after %1 ms. Meanwhile and before, the windows stood still for %2 ms at most"_s.arg(taken.elapsed()).arg(m_longestTurn));
-    return findsAll(m_b, all);
+    if (const QString problem = findsAll(m_b, all); !problem.isEmpty()) { return problem; }
+    // On Windows a page has been silent here, once in 25 runs. With a single waking in each of them nobody finds out why.
+    for (int round = 2; round <= m_storedWakings; ++round)
+    {
+        s_notes.removeIf([](const QString& note) { return !note.contains("Edge has dropped"_L1); }); // Those of this one are enough.
+        m_hub->selectService(m_a);
+        QString problem = fallAsleep(m_b);
+        if (problem.isEmpty())
+        {
+            expect({ m_b });
+            m_hub->selectService(m_b);
+            problem = comesBack(m_b);
+        }
+        if (problem.isEmpty()) { problem = findsAll(m_b, all); }
+        if (!problem.isEmpty()) { return u"waking %1 of %2: %3"_s.arg(QString::number(round), QString::number(m_storedWakings), problem); }
+    }
+    if (m_storedWakings > 1) { print(u"      it woke %1 times, and had everything each time"_s.arg(m_storedWakings)); }
+    return {};
 }
 
 /** Says what a page that has just woken does not find. The check has failed then, and the lines before that say what would have helped a user. */

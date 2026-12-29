@@ -14,6 +14,7 @@
 
 #include <cstring>
 #include <memory>
+#include <thread>
 
 using namespace hub;
 using namespace Qt::StringLiterals;
@@ -382,14 +383,20 @@ void tst_vault_store::anotherFolderThanExpected()
 /** The run before was ended by force right after the profile had got out of the way. This one is over before it has tidied up. */
 void tst_vault_store::theEndFindsWhatWasBeingEncrypted()
 {
-    QVERIFY(lay(Mail) && lay(Chat));
-    QVERIFY(QDir().rename(folderOf(Mail), beside(u"app-mail.rest"_s)));
-    const auto all = store();
-    all->tidy();
-    QVERIFY(end(*all));
-    QTest::qWait(100);
-    QCOMPARE(inTheVault(), (QStringList { u"app-chat.sealed"_s, u"app-mail.sealed"_s }));
-    QVERIFY(QDir(m_folder->filePath(u"profiles"_s)).isEmpty());
+    // Many times: it may be tidying up at the very moment when the end looks what there is.
+    for (int round = 0; round < 200; ++round)
+    {
+        for (const QString& name : inTheVault()) { QVERIFY(QFile::remove(beside(name))); }
+        QVERIFY(lay(Mail) && lay(Chat));
+        QVERIFY(QDir().rename(folderOf(Mail), beside(u"app-mail.rest"_s)));
+        const auto all = store();
+        all->tidy();
+        if (round % 2 == 1) { std::this_thread::sleep_for(std::chrono::microseconds(round)); }
+        QVERIFY(end(*all));
+        if (round == 0) { QTest::qWait(100); }
+        QCOMPARE(inTheVault(), (QStringList { u"app-chat.sealed"_s, u"app-mail.sealed"_s }));
+        QVERIFY(QDir(m_folder->filePath(u"profiles"_s)).isEmpty());
+    }
 }
 
 void tst_vault_store::theEndCanBeStopped()

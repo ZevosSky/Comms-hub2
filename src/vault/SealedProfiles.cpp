@@ -103,10 +103,16 @@ SealedProfile::Places SealedProfiles::placesOf(const Places& places, const QStri
 QStringList SealedProfiles::everyName(const Places& places)
 {
     QSet<QString> names;
+    const auto lookInTheVault = [&]
+    {
+        const QStringList kept = QDir(places.vault).entryList(QDir::Dirs | QDir::Files | QDir::NoDotAndDotDot);
+        for (const QString& name : kept) { names.insert(name.section(u'.', 0, -2)); }
+    };
+    // Twice: a worker may be moving one from here to there at this moment, or back.
+    lookInTheVault();
     const QStringList folders = QDir(places.profiles).entryList({ places.prefix + u'*' }, QDir::Dirs | QDir::NoDotAndDotDot);
     for (const QString& folder : folders) { names.insert(folder.sliced(places.prefix.size())); }
-    const QStringList kept = QDir(places.vault).entryList(QDir::Dirs | QDir::Files | QDir::NoDotAndDotDot);
-    for (const QString& name : kept) { names.insert(name.section(u'.', 0, -2)); }
+    lookInTheVault();
     names.removeIf([](const QString& name) { return !isName(name); });
     QStringList sorted(names.cbegin(), names.cend());
     sorted.sort();

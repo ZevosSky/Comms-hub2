@@ -10,10 +10,13 @@ Beside what the program says of itself, this looks at how it ended, at what the 
 still there. Everything after "--" goes to the program, for example "--input system --pages web --blocked 250".
 
 For a build machine: with --only-serious the exit code speaks only of what SERIOUS names, and the rest is a warning; with
---print-trace the steps of a run with complaints are printed as a trace that "replay" takes.
+--print-trace the steps of a run with complaints are printed as a trace that "replay" takes, and what was on the screen; with
+--pictures-in-log small pictures of that are printed as text as well, in the form of tests/windows/Report.h.
 """
 import argparse
+import base64
 import concurrent.futures
+import itertools
 import json
 import os
 import pathlib
@@ -24,8 +27,12 @@ import time
 import uuid
 
 MARK = "COMMSHUB_STRESS_RUN"
-# It ended, it did not answer, or a press did not do its job once. Everything else can be seen and has done no harm.
-SERIOUS = {"crash", "hang", "unfinished", "did not begin", "no-start", "sanitizer", "press-lost", "press-wrong", "clicked-twice", "switch-parity"}
+# It ended, it did not end, it did not answer, or a press did not do its job once. Everything else can be seen and has done no harm.
+SERIOUS = {"crash", "hang", "unfinished", "did not begin", "no-start", "no-quit", "sanitizer", "press-lost", "press-wrong", "clicked-twice", "switch-parity"}
+# In a trace: the window of another program that lay where the step has pressed.
+STRANGERS = ("stranger", "strangerAtSecond")
+MOST_PICTURES = 14                                  # As in tests/windows/Report.h: a log has an end.
+MOST_WORDS = 80
 NOISE = re.compile(r"ERROR: (AddressSanitizer|LeakSanitizer)|runtime error:|^ASSERT|QObject::|QWidget::|QPainter::|QBackingStore|QWindow::", re.M)
 
 
@@ -117,6 +124,62 @@ def print_trace(folder):
     print("---- its end", flush=True)
 
 
+def print_words(folder):
+    """What the program and Qt themselves have said last. With QT_LOGGING_RULES=commshub.leaving=true that is whether a press on Close arrived."""
+    output = pathlib.Path(folder) / "output.txt"
+    lines = output.read_text(encoding="utf-8", errors="replace").splitlines() if output.exists() else []
+    said = [line.rstrip() for line in lines if line.strip() and not line.startswith("step ")]
+    print("---- what the program said" + (f", the last {MOST_WORDS} of {len(said)} lines" if len(said) > MOST_WORDS else ""))
+    for line in said[-MOST_WORDS:]:
+        print("    " + line[:300])
+
+
+def tell_screen(folder, with_pictures):
+    """What was on the screen at each complaint, which windows of other programs the steps have met or opened, and how it got home and ended."""
+    folder = pathlib.Path(folder)
+    trace = folder / "trace.jsonl"
+    print("---- what was on the screen")
+    pictures = 0
+    others = []
+    for line in lines_of(trace) if trace.exists() else []:
+        if "do" not in line:
+            continue
+        name = f"step {line['step']} {line['do']['action']}"
+        for key in STRANGERS:
+            if line.get("before", {}).get(key) and line["do"]["action"] != "rest":
+                print(f"{name}: goes to {line['before'][key]}")
+        if "others" in line:
+            print("".join(f"{name}: now there is {one}\n" for one in line["others"] if one not in others)
+                  + "".join(f"{name}: gone is {one}\n" for one in others if one not in line["others"]), end="")
+            others = line["others"]
+        if line.get("complaints"):
+            print(f"{name}: WRONG, " + ", ".join(one["rule"] for one in line["complaints"]))
+        elif line["do"]["action"] in ("home", "quit"):
+            print(f"{name}: nothing wrong")
+        else:
+            continue
+        if line.get("notes"):
+            again = [(note, len(list(group))) for note, group in itertools.groupby(line["notes"])]
+            print("    by itself: " + "; ".join(note + (f" ({times} times)" if times > 1 else "") for note, times in again))
+        print("    presses: " + (json.dumps(line["presses"]) if line.get("presses") else "none arrived"))
+        if not line.get("complaints"):
+            continue
+        seen = line.get("seen") or {}
+        print("    for the program: " + "; ".join((seen.get("state") or {}).get("places") or ["nothing is on the screen"]))
+        for window in seen.get("screen") or []:
+            print(f"    on the screen, from the top: {window}")
+        picture = folder / (seen.get("forLog") or "none")
+        if with_pictures and pictures < MOST_PICTURES and picture.is_file():
+            pictures += 1
+            text = base64.b64encode(picture.read_bytes()).decode()
+            print(f"BEGIN PICTURE {pictures} (JPEG, base64, {picture.stat().st_size} bytes) {folder.name} {name}")
+            for at in range(0, len(text), 1000):
+                print(text[at:at + 1000])
+            print(f"END PICTURE {pictures}")
+    print_words(folder)
+    print("---- its end", flush=True)
+
+
 def seeds_of(text):
     for part in text.split(","):
         first, _, last = part.partition("-")
@@ -138,6 +201,8 @@ def command_run(arguments, options):
             wrong += bool(found)
             grave += is_grave
             show(f"seed {seed}", found)
+            if arguments.pictures_in_log or (found and arguments.print_trace):
+                tell_screen(pathlib.Path(arguments.out) / f"seed-{seed}", arguments.pictures_in_log)
             if found and arguments.print_trace:
                 print_trace(pathlib.Path(arguments.out) / f"seed-{seed}")
             if found and not is_grave and arguments.only_serious and os.environ.get("GITHUB_ACTIONS"):
@@ -155,6 +220,8 @@ def command_spam(arguments, options):
 def command_replay(arguments, options):
     found = run(arguments.program, arguments.out, ["--replay", arguments.trace, *options], arguments.limit)
     show(arguments.trace, found)
+    if arguments.pictures_in_log:
+        tell_screen(arguments.out, True)
     return bool(found)
 
 
@@ -236,6 +303,8 @@ def main():
             command.add_argument("--every", type=int, default=30)
         else:
             command.add_argument("trace")
+        if name in ("run", "replay"):
+            command.add_argument("--pictures-in-log", action="store_true", help="print what was on the screen, with a small picture of each complaint as text")
         if name == "shrink":
             command.add_argument("--rule", help="the complaint to keep; the first one if left out")
             command.add_argument("--again", type=int, default=2, help="how often a shorter trace may fail to show it")

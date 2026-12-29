@@ -1,6 +1,6 @@
 name: Windows lab
 
-# By hand only, for what nobody can find out without a real Windows. One of six things:
+# By hand only, for what nobody can find out without a real Windows. One of seven things:
 # The real Edge is asked what its documentation leaves open. That checks nothing, and its log is the result. The questions, and
 # how to read the lines, are at the top of tests/lab/webview2_lab.cpp.
 # With "self-test" the program is built instead, and only its self-test runs: ten minutes in place of half an hour.
@@ -14,6 +14,10 @@ name: Windows lab
 # for each thing, see the top of tests/windows/update.ps1, and it fails when one of them begins with WRONG.
 # Or, with "over", nothing is built: the installer of one run of the Build workflow is put over that of an older one as a user does it,
 # with the mouse. In about five minutes. See the top of tests/windows/over.ps1.
+# Or, with "stress", only the stress test runs, with any seeds or with a trace that is kept in tests/stress/traces. In about a quarter of
+# an hour. The log says for each complaint which windows were on the screen, the taskbar among them, whose window got the presses, and has
+# a small picture. With "stress_before" the test of an older commit runs as well, with the same program: so one sees whether what a change
+# of the test should have cured was there before it, and not only that it is gone. It fails when the test of this branch complains.
 on:
   workflow_dispatch:
     inputs:
@@ -40,6 +44,14 @@ on:
         default: false
       over:
         description: Instead of all others, the numbers of two runs of "Build", the older one first. Its installer first, then the newer one over it
+        type: string
+        default: ""
+      stress:
+        description: Instead of all others, the stress test. Seeds such as "7,1045", a trace of tests/stress/traces such as "under-the-taskbar", or some of both with spaces between
+        type: string
+        default: ""
+      stress_before:
+        description: With "stress", the whole hash of an older commit. Its tests/stress runs as well, before this branch's
         type: string
         default: ""
 
@@ -80,11 +92,11 @@ jobs:
           exit $LASTEXITCODE
   lab:
     if: inputs.over == ''
-    name: ${{ inputs.update && 'Updates' || inputs.security != 'no' && 'Security lab' || inputs.desktop && 'Desktop test' || 'WebView2 lab' }}
+    name: ${{ inputs.update && 'Updates' || inputs.stress && 'Stress test' || inputs.security != 'no' && 'Security lab' || inputs.desktop && 'Desktop test' || 'WebView2 lab' }}
     runs-on: windows-2025
-    timeout-minutes: ${{ inputs.update && 75 || 40 }}
+    timeout-minutes: ${{ inputs.update && 75 || inputs.stress && 60 || 40 }}
     env:
-      WHAT: ${{ inputs.update && 'update' || inputs.security != 'no' && 'security' || inputs.desktop && 'desktop' || inputs.questions == 'self-test' && 'self-test' || 'lab' }}
+      WHAT: ${{ inputs.update && 'update' || inputs.stress && 'stress' || inputs.security != 'no' && 'security' || inputs.desktop && 'desktop' || inputs.questions == 'self-test' && 'self-test' || 'lab' }}
       NEEDS_STAGE: ${{ inputs.update || inputs.security == 'no' && inputs.desktop != '' || inputs.security == 'hardening' || inputs.security == 'all' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -98,10 +110,29 @@ jobs:
           DESKTOP: ${{ inputs.desktop }}
           SECURITY: ${{ inputs.security }}
           LETTERS: ${{ inputs.letters }}
+          STRESS: ${{ inputs.stress }}
+          BEFORE: ${{ inputs.stress_before }}
         run: |
           if ! [[ "$LETTERS" =~ ^[A-Z]*$ ]]; then echo "::error::Only capital letters"; exit 1; fi
+          if [ -n "$BEFORE" ] && [ "$WHAT" != stress ]; then echo "::error::\"stress_before\" goes only with \"stress\""; exit 1; fi
           if [ "$WHAT" = update ]; then
-            if [ -n "$DESKTOP" ] || [ "$SECURITY" != no ]; then echo "::error::\"update\" goes with none of the others"; exit 1; fi
+            if [ -n "$DESKTOP$STRESS" ] || [ "$SECURITY" != no ]; then echo "::error::\"update\" goes with none of the others"; exit 1; fi
+            exit 0
+          fi
+          if [ "$WHAT" = stress ]; then
+            if [ -n "$DESKTOP" ] || [ "$SECURITY" != no ]; then echo "::error::\"stress\" goes with none of the others"; exit 1; fi
+            read -ra asked <<< "$STRESS"
+            if [ "${#asked[@]}" = 0 ]; then echo "::error::Neither seeds nor a trace"; exit 1; fi
+            for one in "${asked[@]}"; do
+              if [[ "$one" =~ ^[0-9]+([-,][0-9]+)*$ ]]; then continue; fi
+              if [[ "$one" =~ ^[a-z][a-z0-9-]*$ ]] && [ -f "tests/stress/traces/$one.jsonl" ]; then continue; fi
+              echo "::error::Seeds such as \"7,1045\", or one of these traces:" $(cd tests/stress/traces; ls | sed 's/[.]jsonl$//'); exit 1
+            done
+            if [ -n "$BEFORE" ]; then
+              if ! [[ "$BEFORE" =~ ^[0-9a-f]{40}$ ]]; then echo "::error::The whole hash of a commit, 40 characters"; exit 1; fi
+              git fetch --depth 1 origin "$BEFORE" # For "The stress test as it was".
+              if [ -z "$(git ls-tree "$BEFORE" tests/stress/Stress.cmake)" ]; then echo "::error::There is no stress test in that commit"; exit 1; fi
+            fi
             exit 0
           fi
           if [ "$WHAT" = security ]; then
@@ -136,7 +167,7 @@ jobs:
       - name: Build only what is asked for
         shell: pwsh
         env:
-          TARGETS: ${{ inputs.update && 'comms-hub broken_update' || inputs.security == 'all' && 'disk_lab access_lab hardening_lab comms-hub' || inputs.security == 'hardening' && 'hardening_lab comms-hub'
+          TARGETS: ${{ inputs.update && 'comms-hub broken_update' || inputs.stress && 'comms-hub stress' || inputs.security == 'all' && 'disk_lab access_lab hardening_lab comms-hub' || inputs.security == 'hardening' && 'hardening_lab comms-hub'
             || inputs.security != 'no' && format('{0}_lab', inputs.security) || inputs.desktop && 'comms-hub desktop-test tst_ui_window_home'
             || inputs.questions == 'self-test' && 'comms-hub' || 'webview2_lab' }}
         run: |
@@ -175,6 +206,68 @@ jobs:
             if (-not $ended -or $p.ExitCode -ne 0) { $failed = 1 }
           }
           exit $failed
+      # In the same folder: only what is another file there is compiled again.
+      - name: The stress test as it was
+        if: env.WHAT == 'stress' && inputs.stress_before != ''
+        shell: pwsh
+        env:
+          BEFORE: ${{ inputs.stress_before }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          Copy-Item build/stress.exe build/stress-now.exe
+          git checkout $env:BEFORE -- tests/stress
+          cmake --build build --target stress
+          Move-Item build/stress.exe build/stress-before.exe
+          git checkout HEAD -- tests/stress
+          Move-Item build/stress-now.exe build/stress.exe
+      # With "stress_before" first as it was: a press on the taskbar opens a program only as long as that is not open, so the older test needs
+      # the screen as a build has it. The one of this branch then has to cope with whatever the older one has left there.
+      - name: Run the stress test
+        if: env.WHAT == 'stress'
+        timeout-minutes: 35
+        shell: pwsh
+        env:
+          STRESS: ${{ inputs.stress }}
+          BEFORE: ${{ inputs.stress_before }}
+          # The program itself says whether it was told to quit and how far it got, whatever the test believes. At the end of what is told of
+          # each run: "what the program said", with the seconds since its start.
+          QT_LOGGING_RULES: commshub.leaving=true;commshub.places=true
+          QT_FORCE_STDERR_LOGGING: 1
+          QT_MESSAGE_PATTERN: "%{if-category}%{category}: %{endif}%{message} (%{time process} s)"
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          packaging/windows/webview2-runtime.ps1
+          windeployqt --release build/comms-hub.dll | Out-Null
+          $common = "--input", "system", "--own-screen", "--pages", "web"
+          $failed = 0
+          foreach ($way in $(if ($env:BEFORE) { "before", "now" } else { "now" })) {
+            $program = if ($way -eq "before") { "build/stress-before.exe" } else { "build/stress.exe" }
+            tests/windows/crashes.ps1 keep $program
+            foreach ($one in -split $env:STRESS) {
+              "======== ${way}: $one"
+              if ($one -match "^\d") {
+                python tests/stress/tools/stress.py run --program $program --out "stress-runs/$way" --seeds $one --limit 240 --print-trace --pictures-in-log "--" @common --seconds 45
+              } else {
+                python tests/stress/tools/stress.py replay --program $program --out "stress-runs/$way/$one" --limit 240 --pictures-in-log "tests/stress/traces/$one.jsonl" "--" @common
+              }
+              $wrong = $LASTEXITCODE
+              "======== ${way}: $one, $(if ($wrong) { "with complaints" } else { "nothing wrong" })"
+              if ($wrong -and $way -ne "before") { $failed = 1 }
+              if (-not $wrong -and $way -eq "before") { "::warning::$one was fine with the older test as well, so this run does not show that anything was cured" }
+            }
+          }
+          if ($failed) { tests/windows/crashes.ps1 show }
+          exit $failed
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && env.WHAT == 'stress' }}
+        with:
+          name: stress-runs
+          path: |
+            stress-runs/*/*/trace.jsonl
+            stress-runs/*/*/output.txt
+            stress-runs/*/*/*.png
+            stress-runs/*/*/*.jpg
+          retention-days: 14
       # It ends by itself after 19 minutes at the latest. Exit code 2: something hung, but everything else was measured.
       - name: Run the lab
         if: env.WHAT == 'lab'
@@ -241,7 +334,7 @@ jobs:
           }
           exit $failed
       - name: Edge processes left behind
-        if: ${{ !cancelled() && env.WHAT != 'desktop' && env.WHAT != 'update' }}
+        if: ${{ !cancelled() && env.WHAT != 'desktop' && env.WHAT != 'update' && env.WHAT != 'stress' }}
         shell: pwsh
         run: |
           $left = @(Get-CimInstance Win32_Process -Filter "Name = 'msedgewebview2.exe'" | Where-Object CommandLine -like "*webview2-lab-*")

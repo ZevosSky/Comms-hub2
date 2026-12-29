@@ -7,6 +7,7 @@
 
 #include <QList>
 #include <QPoint>
+#include <QRect>
 #include <QRegion>
 #include <QString>
 #include <QWindow>
@@ -18,6 +19,18 @@
 
 namespace stress
 {
+
+/** A window on the screen, of whichever program. */
+struct ScreenWindow
+{
+    QString program {};                                     ///< "explorer.exe", or empty when the system does not tell.
+    QString kind {};                                        ///< The system's word for it. "Shell_TrayWnd" is the taskbar.
+    QString title {};
+    QRect place {};                                         ///< With its frame.
+    bool isOurs = false;
+    bool isInFront = false;                                 ///< It has the keyboard.
+    QString told() const;                                   ///< In one line, for the trace.
+};
 
 /** What moves something is called from the player's thread only, questions from the one of the windows. Points are pixels of the whole desktop. */
 class Input
@@ -37,6 +50,14 @@ public:
     virtual std::optional<QRegion> above(const QWindow& window) const { Q_UNUSED(window); return std::nullopt; }
     /** Where the system has the upper left corner of what is in this window, in its own pixels. Nothing: not known. */
     virtual std::optional<QPoint> corner(const QWindow& window) const { Q_UNUSED(window); return std::nullopt; }
+    /** Everything that is on the screen, the uppermost first. Empty: not known. */
+    virtual QList<ScreenWindow> windows() const { return {}; }
+    /** The window of another program that gets a press there. Nothing: it is one of ours, or nobody knows. */
+    virtual std::optional<ScreenWindow> strangerAt(QPoint point) const { Q_UNUSED(point); return std::nullopt; }
+    /** The window of another program that has the keyboard. Nothing: it is one of ours, or nobody knows. */
+    virtual std::optional<ScreenWindow> strangerInFront() const { return std::nullopt; }
+    /** Gets this window in front of those of other programs, as its button in the taskbar does. For the thread of the windows. */
+    virtual void fetch(const QWindow& window) const { Q_UNUSED(window); }
     /** "the pointer" or "the keyboard" when a program holds it for itself alone. Asks by trying to take it. */
     virtual QString grabbed() const { return {}; }
 

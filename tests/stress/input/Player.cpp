@@ -4,7 +4,11 @@
  */
 #include "input/Input.h"
 
+#include <QStringList>
+
 #include <chrono>
+
+using namespace Qt::StringLiterals;
 
 namespace stress
 {
@@ -28,6 +32,14 @@ void send(Input& input, const Beat& beat)
 }
 
 } // namespace
+
+QString ScreenWindow::told() const
+{
+    QStringList words { program.isEmpty() ? u"a program"_s : program, kind };
+    if (!title.isEmpty()) { words.append(u'"' + title.simplified().left(60) + u'"'); }
+    words.append(u"%1,%2 %3x%4"_s.arg(place.x()).arg(place.y()).arg(place.width()).arg(place.height()));
+    return words.join(u' ');
+}
 
 Player::Player(std::unique_ptr<Input> input) : m_input(std::move(input)) {}
 

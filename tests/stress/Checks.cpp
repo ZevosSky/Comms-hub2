@@ -174,6 +174,13 @@ void checkWindows(const HubApp& hub, const State& state, Notes& notes)
             notes.check(isSeen, "window-hidden", u"%1 %2 waits for an answer below %3"_s.arg(kind, quoted(window->windowTitle()), windowKind(top)));
         }
         const QScreen* const screen = window->screen() ? window->screen() : primary;
+        // Nobody can make these larger by hand. What does not fit has its buttons below the taskbar, where the driver does not press. The form
+        // for an app is as high as the main window has room for, and that one may have been made larger than the screen.
+        if ((kind == "box"_L1 || kind == "dialog"_L1) && isBesideTaskbar(hub).value_or(true))
+        {
+            const QSize free = screen->availableGeometry().size();
+            notes.check(place.size().boundedTo(free) == place.size(), "window-place", u"%1 at %2 is larger than what is free, %3x%4"_s.arg(kind, placeOf(place)).arg(free.width()).arg(free.height()));
+        }
         const bool isDock = kind == "strip"_L1 || kind == "bubble"_L1 || kind == "trigger"_L1;
         if (isDock || kind == "menu"_L1) { notes.check(screen->geometry().contains(place), "window-place", u"%1 at %2 sticks out of the screen"_s.arg(kind, placeOf(place))); }
         else
@@ -326,6 +333,22 @@ QList<Complaint> lookAround(const HubApp& hub, const State& state)
         checkPlaces(*window, notes);
     }
     return notes.take();
+}
+
+std::optional<bool> isBesideTaskbar(const HubApp& hub, int slack)
+{
+    const MainWindow* const window = hub.mainWindow();
+    if (!window || !window->isVisible() || window->isMinimized() || window->isMaximized() || window->isFullScreen()) { return {}; }
+    QRect place = window->geometry();
+    place.setTop(window->frameGeometry().top());
+    return window->screen()->availableGeometry().adjusted(-slack, 0, slack, slack).contains(place);
+}
+
+QList<Complaint> lookAtPlace(const HubApp& hub, const QString& when, int slack)
+{
+    if (isBesideTaskbar(hub, slack).value_or(true)) { return {}; }
+    const QWidget& window = *hub.mainWindow();
+    return { { u"window-place"_s, u"%1 the program has its window at %2, and only %3 are free"_s.arg(when, placeOf(window.frameGeometry()), placeOf(window.screen()->availableGeometry())) } };
 }
 
 QList<Complaint> lookAtSettingsFile(const HubConfig& believed, const QString& dataFolder)

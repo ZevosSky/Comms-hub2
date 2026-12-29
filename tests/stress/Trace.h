@@ -44,6 +44,8 @@ public:
     void end(const QJsonObject& more);                      ///< Everything that is known after the step.
     /** Of the whole screen, as a user sees it now. Returns the file's name. `small`: half the size and packed closer. */
     QString picture(const QString& name, bool small);
+    /** The same, packed so small that the log of a build machine can hold it. See --pictures-in-log of tools/stress.py. */
+    QString pictureForLog(const QString& name);
     /** For another thread, in the last moment: the step that runs is the one that hangs. */
     void hang(int milliseconds);
 

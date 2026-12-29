@@ -5,6 +5,7 @@
 #include "Trace.h"
 
 #include <QDir>
+#include <QFileInfo>
 #include <QGuiApplication>
 #include <QImage>
 #include <QJsonArray>
@@ -25,12 +26,31 @@ namespace stress
 namespace
 {
 
+constexpr int LogPictureWidth = 960;                        ///< As in tests/windows/Report.h.
+constexpr qint64 LogPictureBytes = 45 * 1024;
+
 /** Without the last "}", which end() writes. */
 QByteArray unfinished(const QJsonObject& json)
 {
     QByteArray line = QJsonDocument(json).toJson(QJsonDocument::Compact);
     line.chop(1);
     return line;
+}
+
+/** The whole screen. */
+QImage grabbed()
+{
+    QScreen* const screen = QGuiApplication::primaryScreen();
+    if (!screen) { return {}; }
+    if (QGuiApplication::platformName() != "offscreen"_L1) { return screen->grabWindow(0).toImage(); }
+    // Without a desktop there is no picture of all of it, only one of each window.
+    QImage image(screen->size(), QImage::Format_RGB32);
+    image.fill(Qt::darkCyan);
+    QPainter painter(&image);
+    QWindowList windows = QGuiApplication::topLevelWindows();
+    std::ranges::stable_partition(windows, [](const QWindow* window) { return window != QGuiApplication::modalWindow() && window->type() != Qt::Popup; });
+    for (const QWindow* window : std::as_const(windows)) { if (window->isExposed()) { painter.drawPixmap(window->geometry(), screen->grabWindow(window->winId())); } }
+    return image;
 }
 
 } // namespace
@@ -106,24 +126,25 @@ void Trace::hang(int milliseconds)
 
 QString Trace::picture(const QString& name, bool small)
 {
-    QScreen* const screen = QGuiApplication::primaryScreen();
-    if (!screen) { return {}; }
-    QImage image;
-    if (QGuiApplication::platformName() == "offscreen"_L1)
-    {
-        // Without a desktop there is no picture of all of it, only one of each window.
-        image = QImage(screen->size(), QImage::Format_RGB32);
-        image.fill(Qt::darkCyan);
-        QPainter painter(&image);
-        QWindowList windows = QGuiApplication::topLevelWindows();
-        std::ranges::stable_partition(windows, [](const QWindow* window) { return window != QGuiApplication::modalWindow() && window->type() != Qt::Popup; });
-        for (const QWindow* window : std::as_const(windows)) { if (window->isExposed()) { painter.drawPixmap(window->geometry(), screen->grabWindow(window->winId())); } }
-    }
-    else { image = screen->grabWindow(0).toImage(); }
+    QImage image = grabbed();
     if (image.isNull()) { return {}; }
     const QString file = name + (small ? u".jpg"_s : u".png"_s);
     if (small) { image = image.scaled(image.size() / 2, Qt::KeepAspectRatio, Qt::SmoothTransformation).convertToFormat(QImage::Format_RGB888); }
     return image.save(m_folder + u'/' + file, nullptr, small ? 60 : -1) ? file : QString();
+}
+
+QString Trace::pictureForLog(const QString& name)
+{
+    QImage image = grabbed();
+    if (image.isNull()) { return {}; }
+    image = image.scaledToWidth(std::min(image.width(), LogPictureWidth), Qt::SmoothTransformation).convertToFormat(QImage::Format_RGB888);
+    const QString file = name + u"-log.jpg"_s;
+    for (const int quality : { 70, 50, 35, 20 })
+    {
+        if (!image.save(m_folder + u'/' + file, nullptr, quality)) { return {}; }
+        if (QFileInfo(m_folder + u'/' + file).size() <= LogPictureBytes) { break; }
+    }
+    return file;
 }
 
 } // namespace stress

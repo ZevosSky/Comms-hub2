@@ -18,10 +18,12 @@
 #include "pages/Pages.h"
 
 #include <QElapsedTimer>
+#include <QJsonObject>
 #include <QList>
 #include <QObject>
 #include <QSet>
 #include <QString>
+#include <QStringList>
 
 #include <memory>
 #include <optional>
@@ -71,7 +73,7 @@ private:
     {
         QList<Complaint> complaints;
         QStringList notes;                                  ///< What the driver did by itself, for example on the way home.
-        QString picture;
+        QJsonObject seen;                                   ///< What was on the screen when something was wrong. See look().
     };
 
     hub::HubApp* hub() const { return m_life ? m_life->hub() : nullptr; }
@@ -83,13 +85,17 @@ private:
     Task untilRest(Findings& findings);
     Task check(Findings& findings);
     Task goHome(Findings& findings);
+    Task fetchBack(Findings& findings);
     Task countAtHome(Findings& findings, bool isHome);
+    Task fitIntoScreen(Findings& findings, QString before);
     Task quit();
 
     void spamEnds(const Step& step, const QString& hit, std::optional<bool> before, Findings& findings);
     void happen(const Step& step);
     void compose(const QString& text);
     void keep(Findings& findings, const QImage& evidence);
+    void look(Findings& findings);
+    QString under(QPoint point) const;
     void write(const Step& step, Findings& findings);
 
     const RunOptions m_options;
@@ -107,9 +113,11 @@ private:
     std::optional<Census> m_home;                           ///< Counted the first time at home in this life.
     QList<qint64> m_heaps;                                  ///< At home, one after the other.
     QSet<QString> m_known;                                  ///< Complaints that were written already: what stays wrong is said once.
+    QStringList m_others;                                   ///< The windows of other programs after the last step.
     int m_step = 0;
     int m_complaints = 0;
     Findings m_atQuit;
+    QElapsedTimer m_toldToQuit;
     bool m_over = false;
 };
 

@@ -9,7 +9,7 @@ import json
 import pathlib
 import sys
 
-from stress import lines_of
+from stress import STRANGERS, lines_of
 
 STYLE = """
 body { font: 14px/1.45 system-ui, sans-serif; margin: 0; color: #1c1c1c; background: #fafafa }
@@ -56,7 +56,7 @@ def state_of(before, after):
     for key, value in after.items():
         text = html.escape(f"{key}: {', '.join(value) if isinstance(value, list) else value}")
         parts.append(f"<span class=changed>{text}</span>" if before.get(key) != value else text)
-    parts += [f"<span class=changed>{html.escape(key)}: nothing</span>" for key in before if key not in after and key != "hit"]
+    parts += [f"<span class=changed>{html.escape(key)}: nothing</span>" for key in before if key not in after and key not in ("hit", *STRANGERS)]
     return " &middot; ".join(parts)
 
 
@@ -110,6 +110,7 @@ def main():
     for line in steps + ([{"step": "end", "do": {"action": "after the end"}, **end}] if end.get("complaints") else []):
         found = line.get("complaints") or []
         details = {key: line[key] for key in ("presses", "notes", "longestMs") if line.get(key)}
+        details |= {key: line["before"][key] for key in STRANGERS if key in line.get("before", {})}
         page.append(f"<article id=step-{line['step']}{' class=wrong' if found else ''}><div class=number>{line['step']}<br>{line.get('at', 0) / 1000:.1f} s</div><div>"
                     f"<div class=what>{html.escape(told(line['do']))}</div>"
                     + "".join(f"<div class=complaint>{html.escape(one['rule'])}: {html.escape(one['text'])}</div>" for one in found)

@@ -130,7 +130,7 @@ jobs:
           exit $failed
       # A program of its own presses everything in ours for some two minutes, with real pages in the real WebView2 and with the
       # mouse and the keys of the system: once always the same seed, once another one in each run. See tests/stress/README.md.
-      # Small complaints are warnings here: only a crash, a hang or a press that did not do its job fails.
+      # Small complaints are warnings here: only a crash, a hang, a program that does not quit or a press that did not do its job fails.
       # A release has only the first one: one that fails by chance would fail again each time, because a run keeps its number.
       - name: Stress test
         if: ${{ !cancelled() }}

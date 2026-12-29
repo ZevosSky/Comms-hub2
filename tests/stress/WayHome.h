@@ -18,9 +18,11 @@ class HubApp;
 namespace stress
 {
 
-/** The next press on that way. Nothing: this is home. */
-std::optional<Step> nextStepHome(const hub::HubApp& hub, const State& state);
-/** A click on this control, or nothing when it is not on the screen. */
-std::optional<Step> pressOn(const QString& control);
+class Input;
+
+/** The next press on that way. Nothing: this is home. `input` knows what other programs have on the screen. */
+std::optional<Step> nextStepHome(const hub::HubApp& hub, const State& state, const Input& input);
+/** A click on this control, or nothing when it is not on the screen or another window lies over it, also one of another program. */
+std::optional<Step> pressOn(const QString& control, const Input& input);
 
 } // namespace stress

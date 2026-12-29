@@ -395,6 +395,7 @@ void Presses::watchClick(QAbstractButton& button, QEvent* event, const std::func
     const bool sure = foresee(button, wanted);
     const PanelRow* row = rowAround(button);
     const panel::Verb verb = row ? actionOf(*row, button).verb : panel::Verb::None;
+    const QString app = row ? actionOf(*row, button).app : QString(); // The row may belong to another one afterwards.
 
     const QPointer<QAbstractButton> still(&button);
     int clicks = 0;
@@ -443,6 +444,7 @@ void Presses::watchClick(QAbstractButton& button, QEvent* event, const std::func
         m_since = facts();
         m_sinceWhat = name;
     }
+    if (verb == panel::Verb::Hide) { hidesLater(app); }
     if (verb == panel::Verb::Sleep || verb == panel::Verb::Show || verb == panel::Verb::Hide || verb == panel::Verb::ResetPermissions) { m_rowTakenAt = m_clock.elapsed(); }
 }
 
@@ -456,10 +458,30 @@ QString Presses::changes(const Facts& wanted, const Facts& found)
     return differences(left, right);
 }
 
+/** What HubApp::hideNow() does, and the selection goes on to the first app. */
+void Presses::hide(Facts& facts, const QString& app)
+{
+    const auto found = std::ranges::find(facts.services, app, &Service::id);
+    if (found == facts.services.end() || !found->enabled) { return; }
+    found->enabled = false;
+    found->keepAlive = false;
+    if (facts.settings.activeServiceId != app) { return; }
+    const auto first = std::ranges::find(facts.services, true, &Service::enabled);
+    facts.settings.activeServiceId = first == facts.services.end() ? QString() : first->id;
+}
+
 void Presses::compareSince()
 {
-    if (!m_since || !m_hub()) { return; }
+    if ((!m_since && m_hiding.isEmpty()) || !m_hub()) { return; }
     const Facts now = facts();
+    m_hiding.removeIf([&](const QString& app)
+    {
+        const auto found = std::ranges::find(now.services, app, &Service::id);
+        if (found != now.services.end() && found->enabled) { return false; }
+        if (m_since) { hide(*m_since, app); }
+        return true;
+    });
+    if (!m_since) { return; }
     QStringList why;
     if (const QString text = changes(*m_since, now); !text.isEmpty()) { why.append(text); }
     for (auto one = now.asked.cbegin(); one != now.asked.cend(); ++one)

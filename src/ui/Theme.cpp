@@ -90,7 +90,7 @@ void announce(QWidget* source, const QString& text, bool urgent)
 namespace
 {
 
-/** The mark of a mail app that came from "+". Taken from its picture, and readable on the plate of the open app. */
+/** The mark of an app that came from "+". Taken from its picture, and readable on the plate of the open app. */
 struct OfferedColour
 {
     QLatin1StringView key;

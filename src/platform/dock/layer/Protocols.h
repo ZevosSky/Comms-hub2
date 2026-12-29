@@ -1,6 +1,6 @@
 /**
  * @file Protocols.h
- * @brief wlr-layer-shell, wlr-foreign-toplevel-management and xdg-shell as wayland-scanner writes them.
+ * @brief wlr-layer-shell, wlr-foreign-toplevel-management, xdg-activation and xdg-shell as wayland-scanner writes them.
  */
 #pragma once
 
@@ -10,4 +10,5 @@
 #include "wlr-layer-shell-unstable-v1-client.h"
 #undef namespace
 #include "wlr-foreign-toplevel-management-unstable-v1-client.h"
+#include "xdg-activation-v1-client.h"
 #include "xdg-shell-client.h"

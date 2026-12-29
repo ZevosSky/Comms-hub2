@@ -7,14 +7,9 @@
 #include "app/MonotonicClock.h"
 #include "app/Prompts.h"
 #include "core/UrlPolicy.h"
+#include "platform/OtherProgram.h"
 
 #include <QDesktopServices>
-#include <QDir>
-
-#ifdef Q_OS_LINUX
-#include <fcntl.h>
-#include <unistd.h>
-#endif
 
 using namespace Qt::StringLiterals;
 
@@ -30,13 +25,7 @@ QString tooMany() { return u"Too many links at once. Try again in a moment."_s; 
 
 bool openOutside(const QUrl& url)
 {
-#ifdef Q_OS_LINUX
-    // The engine opens the files of the profiles in a way that lets every program we start have them, some even for writing.
-    for (const QString& open : QDir(u"/proc/self/fd"_s).entryList(QDir::Files | QDir::System))
-    {
-        if (const int number = open.toInt(); number > STDERR_FILENO) { ::fcntl(number, F_SETFD, FD_CLOEXEC); }
-    }
-#endif
+    keepFilesToOurselves();
     return QDesktopServices::openUrl(url);
 }
 

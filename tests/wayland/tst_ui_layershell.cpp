@@ -7,11 +7,13 @@
  */
 #include "Desktop.h"
 #include "boxes/Sheet.h"
+#include "platform/OtherProgram.h"
 #include "platform/ScreenWatch.h"
 #include "platform/dock/LayerStage.h"
 #include "platform/dock/Stages.h"
 
 #include <QApplication>
+#include <QElapsedTimer>
 #include <QMenu>
 #include <QPainter>
 #include <QSignalSpy>
@@ -115,6 +117,7 @@ private slots:
         desktop->offerPlasma(false);
         desktop->offerLayerShell(4);
         desktop->offerWindows(false);
+        desktop->offerLeave(Desktop::Leave::None);
         desktop->film({});
         hear();
         QCOMPARE(desktop->on(Role::Layer).size(), 0);
@@ -285,6 +288,55 @@ private slots:
             QVERIFY(sheet.isVisible());
             sheet.close();
         }
+    }
+
+    /** A program that a press in the dock starts comes to the front only with the desktop's word for it. Qt asks for ordinary windows only. */
+    void theDesktopIsAskedForAnotherProgram()
+    {
+        QStringList answers;
+        const auto ask = [&](const QObject& context) { askLeave(&context, [&](const QString& leave) { answers.append(leave); }); };
+        ask(*this);
+        QCOMPARE(answers, QStringList { QString() });       // This one knows nothing of it. Nobody waits.
+        answers.clear();
+
+        Dock dock;
+        dock.show();
+        QVERIFY(Dock::there());
+        desktop->offerLeave(Desktop::Leave::Given);
+        hear();
+        desktop->click({ 5, 5 });
+        hear();
+        ask(*this);
+        QTRY_COMPARE(answers, QStringList { u"leave-1"_s });
+        const Desktop::Question question = desktop->questions().value(0);
+        QVERIFY(question.serial != 0 && question.seat);
+        QCOMPARE(question.serial, desktop->pressed());
+        QCOMPARE(question.role, Role::Layer);
+
+        // One that never answers. The program starts all the same, and only once.
+        desktop->offerLeave(Desktop::Leave::Silent);
+        hear();
+        const auto held = [] { const QMap<QByteArray, int> all = desktop->objects(); return QPair(all.value("xdg_activation_v1"), all.value("xdg_activation_token_v1")); };
+        const QPair before(held().first, 0);                // Qt has one of the first kind for itself.
+        answers.clear();
+        QElapsedTimer clock;
+        clock.start();
+        ask(*this);
+        QVERIFY(answers.isEmpty());
+        QTRY_COMPARE(answers, QStringList { QString() });
+        QVERIFY(clock.elapsed() < 3000);
+        QTest::qWait(100);
+        QCOMPARE(answers.size(), 1);
+
+        // Whoever has asked is gone before the answer.
+        {
+            const QObject context;
+            ask(context);
+        }
+        QTest::qWait(700);
+        QCOMPARE(answers.size(), 1);
+        hear();
+        QCOMPARE(held(), before);
     }
 
     void aHundredOpeningsLeaveNothing()

@@ -1,6 +1,7 @@
 /**
  * @file LayerShell.h
- * @brief Puts a window into a corner of a Wayland screen, above other windows, through wlr-layer-shell.
+ * @brief Puts a window into a corner of a Wayland screen, above other windows, through wlr-layer-shell. Also: how a program that we
+ *        start may come to the front there.
  *
  * What the program and its module libdocklayer.so agree on, made of public Qt types only. The code behind it needs Qt's own
  * Wayland headers and so fits one version of Qt. That is why it is a module, and why the module asks who is loading it.
@@ -63,9 +64,15 @@ public:
     std::function<void(QWindow*)> pressed;
 };
 
-/** The only function of the module. Null if it was built with another Qt or for another version of this header: classes of
- *  the same name could have another shape. The caller owns the result, and destroys it before QApplication. */
+/** Null if the module was built with another Qt or for another version of this header: classes of the same name could have another
+ *  shape. The caller owns the result, and destroys it before QApplication. */
 using CreateShell = Shell* (*)(const char* qtVersion, const char* thisHeader);
 inline constexpr char CreateShellName[] = "commsHubLayerShell";
+
+/** Asks the desktop for leave to come to the front, for a program that the user's last press starts. The answer comes later and once,
+ *  and is empty when the desktop takes too long; none comes when the program ends first. False, and no answer: this desktop knows no
+ *  such thing, or the module does not fit. Needs no layer shell. */
+using AskStartToken = bool (*)(const char* qtVersion, const char* thisHeader, std::function<void(const QString&)>&& answer);
+inline constexpr char AskStartTokenName[] = "commsHubStartToken";
 
 } // namespace hub::layer

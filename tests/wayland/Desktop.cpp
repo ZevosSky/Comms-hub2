@@ -10,10 +10,12 @@
 #include "wlr-layer-shell-unstable-v1-server.h"
 #undef namespace
 #include "wlr-foreign-toplevel-management-unstable-v1-server.h"
+#include "xdg-activation-v1-server.h"
 #include "xdg-shell-server.h"
 
 #include "wlr-foreign-toplevel-management-unstable-v1-code.h"
 #include "wlr-layer-shell-unstable-v1-code.h"
+#include "xdg-activation-v1-code.h"
 #include "xdg-shell-code.h"
 
 #include <QHash>
@@ -78,6 +80,11 @@ struct Desktop::Books
     wl_global* windows = nullptr;
     QList<wl_resource*> players;                            // One for each who has asked about windows: the one that may show a film.
     QByteArray film;                                        // The output with the film.
+    wl_global* activation = nullptr;
+    bool gives = false;
+    QHash<wl_resource*, Desktop::Question> asked;
+    QList<Desktop::Question> questions;
+    uint32_t pressed = 0;
     int age = 0;
     QList<std::function<void()>> todo;
     std::mutex lock;                                        // Of the list above.
@@ -376,6 +383,35 @@ void bindWindows(wl_client* client, void* data, uint32_t version, uint32_t id)
     }
 }
 
+// Who may come to the front.
+
+const struct xdg_activation_token_v1_interface Token = {
+    .set_serial = [](wl_client*, wl_resource* resource, uint32_t serial, wl_resource* seat)
+    {
+        Desktop::Question& question = of<Desktop::Books>(resource)->asked[resource];
+        question.serial = serial;
+        question.seat = seat != nullptr;
+    },
+    .set_app_id = [](wl_client*, wl_resource*, const char*) {},
+    .set_surface = [](wl_client*, wl_resource* resource, wl_resource* surface) { of<Desktop::Books>(resource)->asked[resource].role = of<Known>(surface)->role; },
+    .commit = [](wl_client*, wl_resource* resource)
+    {
+        auto* const books = of<Desktop::Books>(resource);
+        books->questions.append(books->asked.value(resource));
+        if (books->gives) { xdg_activation_token_v1_send_done(resource, "leave-" + QByteArray::number(books->questions.size())); }
+    },
+    .destroy = destroy,
+};
+const struct xdg_activation_v1_interface Activation = {
+    .destroy = destroy,
+    .get_activation_token = [](wl_client* client, wl_resource* resource, uint32_t id)
+    {
+        wl_resource* const made = wl_resource_create(client, &xdg_activation_token_v1_interface, wl_resource_get_version(resource), id);
+        wl_resource_set_implementation(made, &Token, of<Desktop::Books>(resource), [](wl_resource* gone) { of<Desktop::Books>(gone)->asked.remove(gone); });
+    },
+    .activate = [](wl_client*, wl_resource*, const char*, wl_resource*) {},
+};
+
 void bindSeat(wl_client* client, void* books, uint32_t version, uint32_t id)
 {
     wl_resource* const made = wl_resource_create(client, &wl_seat_interface, int(version), id);
@@ -547,6 +583,31 @@ void Desktop::offerWindows(bool yes)
     });
 }
 
+void Desktop::offerLeave(Leave leave)
+{
+    onItsThread([&]
+    {
+        if (m_books->activation) { wl_global_remove(std::exchange(m_books->activation, nullptr)); }
+        m_books->gives = leave == Leave::Given;
+        m_books->questions.clear();
+        if (leave != Leave::None) { m_books->activation = wl_global_create(m_display, &xdg_activation_v1_interface, 1, m_books.get(), bindTo<&xdg_activation_v1_interface, &Activation>); }
+    });
+}
+
+QList<Desktop::Question> Desktop::questions()
+{
+    QList<Question> all;
+    onItsThread([&] { all = m_books->questions; });
+    return all;
+}
+
+uint32_t Desktop::pressed()
+{
+    uint32_t serial = 0;
+    onItsThread([&] { serial = m_books->pressed; });
+    return serial;
+}
+
 void Desktop::film(const QByteArray& output)
 {
     onItsThread([&]
@@ -593,7 +654,9 @@ void Desktop::click(QPoint at)
             wl_pointer_send_frame(pointer);
             for (const wl_pointer_button_state state : { WL_POINTER_BUTTON_STATE_PRESSED, WL_POINTER_BUTTON_STATE_RELEASED })
             {
-                wl_pointer_send_button(pointer, m_books->serial(), 0, 0x110, state); // The left one.
+                const uint32_t serial = m_books->serial();
+                if (state == WL_POINTER_BUTTON_STATE_PRESSED) { m_books->pressed = serial; }
+                wl_pointer_send_button(pointer, serial, 0, 0x110, state); // The left one.
                 wl_pointer_send_frame(pointer);
             }
             wl_pointer_send_leave(pointer, m_books->serial(), (*found)->self);

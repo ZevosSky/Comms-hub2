@@ -17,6 +17,8 @@
 #include "engine/Engine.h"
 #include "engine/WebView.h"
 #include "vault/TakeOver.h"
+#include "vault/VaultFile.h"
+#include "vault/VaultKeeper.h"
 
 #include <QApplication>
 #include <QDir>
@@ -38,6 +40,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <csignal>
 #include <cstdio>
 #include <functional>
@@ -55,6 +58,7 @@ namespace
 constexpr int LoadMs = 40000;
 const QString PageSwitch = u"--page"_s;
 const QString SleepSwitch = u"--sleeps"_s;
+const QString EncryptSwitch = u"--encrypt"_s;
 
 // ---------------------------------------------------------------------------------------------------------------- pages
 
@@ -518,7 +522,17 @@ private:
         return page.process.exitStatus() == QProcess::NormalExit ? lines.last() : u"crashed"_s;
     }
 
-    /** The app itself, with one app of its own that shows the page "/visit". */
+    /** As the switch in the settings does it, in the surroundings of the app itself. */
+    bool turnOn() const
+    {
+        QProcess program;
+        program.setProcessEnvironment(homeIn(m_folder->path()));
+        program.setProcessChannelMode(QProcess::ForwardedChannels);
+        startSelf(program, { EncryptSwitch, m_folder->filePath(u"hub"_s) });
+        return program.waitForFinished(LoadMs) && program.exitStatus() == QProcess::NormalExit && program.exitCode() == 0;
+    }
+
+    /** The app itself, with one app of its own that shows the page "/visit". Encrypted, unless a test wants it as it is for everybody at first. */
     void startHub(QProcess& hub, QProcess::ProcessChannelMode channels = QProcess::ForwardedChannels,
                   const QString& program = QCoreApplication::applicationDirPath() + u"/comms-hub"_s)
     {
@@ -542,6 +556,7 @@ private:
                 config.settings.closeToTray = false;
             });
             store.flush();
+            if (m_isEncrypted) { QVERIFY(turnOn()); }
         }
         hub.setProcessEnvironment(homeIn(m_folder->path()));
         hub.setProcessChannelMode(channels);
@@ -615,6 +630,7 @@ private:
     std::unique_ptr<QTemporaryDir> m_folder;
     std::unique_ptr<Site> m_site;
     bool m_hasKeyring = false;
+    bool m_isEncrypted = true;
 
 private slots:
     void initTestCase()
@@ -628,6 +644,7 @@ private slots:
         m_folder = std::make_unique<QTemporaryDir>();
         m_site = std::make_unique<Site>();
         m_hasKeyring = false;
+        m_isEncrypted = true;
     }
     void cleanup()
     {
@@ -875,6 +892,40 @@ private slots:
         expectLastVisit();
     }
 
+    /** The whole program and the real engine: off, on, off. */
+    void onAndOff()
+    {
+        m_isEncrypted = false;
+        const QString cookies = u"/site/data/Cookies"_s;
+        const QString plain = m_folder->filePath(u"hub/profiles"_s);
+        const QString vault = m_folder->filePath(u"hub/vault"_s);
+        signIn();
+        {
+            QProcess hub;
+            startHub(hub);
+            QVERIFY(waitForVisit(int(m_site->told.size()) + 1));
+            QCOMPARE(helperOf(hub.processId()), 0);
+            hub.terminate();
+            QTRY_COMPARE_WITH_TIMEOUT(hub.state(), QProcess::NotRunning, LoadMs);
+        }
+        QVERIFY(QFile::exists(plain + cookies) && !QFile::exists(vault) && !QFile::exists(m_folder->filePath(u"run/comms-hub-native"_s)));
+        QCOMPARE(filesBelow(m_folder->path(), QRegularExpression(u"[.]key$"_s)), QStringList());
+
+        QVERIFY(turnOn());
+        expectLastVisit();
+        QVERIFY(!QFile::exists(plain + cookies) && QFile::exists(vault + u"/profiles"_s + cookies));
+
+        QVERIFY(VaultFiles(vault).setLeaving(VaultFiles::Leaving::Wanted));
+        expectLastVisit();
+        QVERIFY(QFile::exists(plain + cookies));
+        // The vault goes behind the user's back. What there was no time for is done by the next start.
+        if (QFile::exists(vault)) { expectLastVisit(); }
+        QVERIFY(!QFile::exists(vault));
+        QCOMPARE(filesBelow(m_folder->path(), QRegularExpression(u"[.]key$"_s)), QStringList());
+        expectLastVisit();
+        QVERIFY(QFile::exists(plain + cookies) && !QFile::exists(vault));
+    }
+
     void takesOverWhatTheEngineHasLeft()
     {
         QCOMPARE(visit(u"/store"_s, false), u"done stored"_s);
@@ -916,6 +967,7 @@ private slots:
             QTRY_COMPARE_WITH_TIMEOUT(hub.state(), QProcess::NotRunning, LoadMs);
             QCOMPARE(QFile::exists(cookies), !canBeTaken);
             QCOMPARE(QFile::exists(m_folder->filePath(u"hub/vault/profiles/site/data/Cookies"_s)), canBeTaken);
+            QVERIFY(QFile::exists(m_folder->filePath(u"hub/vault/vault.json"_s)));
         }
     }
 
@@ -1013,7 +1065,7 @@ int main(int argc, char** argv)
     if (!qEnvironmentVariableIsSet("QT_QPA_PLATFORM") && !qEnvironmentVariableIsSet("DISPLAY")) { qputenv("QT_QPA_PLATFORM", "offscreen"); }
 #ifdef COMMSHUB_DBUS
     QProcess bus;
-    if (argc < 2 || (argv[1] != PageSwitch && argv[1] != SleepSwitch))
+    if (argc < 2 || (argv[1] != PageSwitch && argv[1] != SleepSwitch && argv[1] != EncryptSwitch))
     {
         // Nobody's real keyring: a bus of our own, or none. Before Qt asks for one.
         startHelper(bus, u"dbus-daemon"_s, { u"--session"_s, u"--nofork"_s, u"--print-address"_s });
@@ -1030,6 +1082,11 @@ int main(int argc, char** argv)
         return sleepAndWake(profiles, arguments.value(at + 1), arguments.value(at + 2), arguments.value(at + 3).toInt());
     }
     if (const qsizetype at = arguments.indexOf(PageSwitch); at > 0) { return openPage(profiles, arguments.value(at + 1), arguments.value(at + 2)); }
+    if (const qsizetype at = arguments.indexOf(EncryptSwitch); at > 0)
+    {
+        const std::atomic<bool> never = false;
+        return VaultKeeper(VaultPlaces::standard(arguments.value(at + 1)), never).makeNew().state == VaultAnswer::State::Open ? 0 : 1;
+    }
     // Qt Test gives a function five minutes, and 40 kills need nearly that much on a good day.
     if (qEnvironmentVariableIsSet("COMMSHUB_TEST_KILLS") || qEnvironmentVariableIsSet("COMMSHUB_TEST_SLEEPS")) { qputenv("QTEST_FUNCTION_TIMEOUT", "3600000"); }
     TestEngineVault tests;

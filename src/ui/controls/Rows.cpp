@@ -363,10 +363,11 @@ public:
         update();
     }
     const QString& value() const { return m_value; }
-    QSize sizeHint() const override
+    QSize sizeHint() const override { return { widthOf(m_value, isEnabled()), theme::current().buttonHeight(ButtonLook::Command) }; }
+    static int widthOf(const QString& value, bool canReset)
     {
-        const int sign = isEnabled() ? theme::current().measure(theme::measures().commandGlyph) : 0;
-        return { wide(m_value) + 2 * theme::current().measure(6) + (sign > 0 ? sign + SignGap : 0), theme::current().buttonHeight(ButtonLook::Command) };
+        const int sign = canReset ? theme::current().measure(theme::measures().commandGlyph) : 0;
+        return wide(value) + 2 * theme::current().measure(6) + (sign > 0 ? sign + SignGap : 0);
     }
 
 protected:
@@ -432,6 +433,11 @@ int StepperRow::neededColumn() const
     const Theme& theme = theme::current();
     const Measures& measures = theme.measures();
     return measures.step > 0 ? 2 * theme.measure(measures.step) + 2 - std::min(theme.measure(measures.stepReach), rows::Padding) : theme.measure(56);
+}
+
+int StepperRow::leastWidth(const QString& value) const
+{
+    return Value::widthOf(value, true) - theme::current().measure(6) + gap() + std::max(m_column, neededColumn()) + rows::Padding;
 }
 
 int StepperRow::labelWidth(int width) const

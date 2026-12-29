@@ -26,6 +26,8 @@ double width(const QString& text, const QFont& font);
 int baseline(const QFont& font, int lineHeight);
 /** Breaks at words, and inside one that is wider than `width`. Not more than `maximum` lines: the rest is cut. */
 Extent measure(const QString& text, const QFont& font, double width, int maximum = 100);
+/** The least width in which it takes no more than so many lines, none of them broken inside a word. */
+int leastWidth(const QString& text, const QFont& font, int lines);
 /** Paints with the painter's pen. `align` is horizontal. */
 void paint(QPainter& painter, const QRectF& rect, const QString& text, const QFont& font, int lineHeight,
            Qt::Alignment align = Qt::AlignLeft, int maximum = 100);

@@ -20,7 +20,8 @@ namespace hub
 
 namespace
 {
-constexpr int LeastText = 260;                              // Two lines of this hold most messages.
+constexpr int Lines = 2;
+constexpr int LeastText = 260;                              // One that would be whole in two shorter lines still gets so much.
 }
 
 MessageStrip::MessageStrip(QWidget* parent)
@@ -52,8 +53,10 @@ void MessageStrip::setMessage(const std::optional<Message>& message)
     if (message)
     {
         m_last = {};
-        const int whole = int(std::ceil(textblock::width(message->text, face()))) + 1;
-        m_least = markWidth() + std::min(whole, theme::current().measure(LeastText)) + buttonsWidth();
+        const int least = textblock::leastWidth(message->text, face(), Lines);
+        const int line = int(textblock::width(message->text, face())) + 1;
+        m_whole = markWidth() + least + buttonsWidth();
+        m_least = markWidth() + std::max(least, std::min(line, theme::current().measure(LeastText))) + buttonsWidth();
         place();
         m_shown->jump(0);
         m_shown->go(1, motion.move, QEasingCurve::Linear);
@@ -64,6 +67,7 @@ void MessageStrip::setMessage(const std::optional<Message>& message)
         {
             m_last = {};
             m_least = 0;
+            m_whole = 0;
             emit emptied();
         });
     }
@@ -105,7 +109,7 @@ void MessageStrip::place()
 {
     if (!m_message) { return; }
     const QRect text = textRect();
-    const textblock::Extent extent = textblock::measure(m_message->text, face(), text.width(), 2);
+    const textblock::Extent extent = textblock::measure(m_message->text, face(), text.width(), Lines);
     // Two lines take all the room, so that the buttons don't stand wherever a line happens to break.
     int x = text.left() + (extent.lines > 1 ? text.width() : int(std::ceil(extent.width))) + 8;
     for (QPushButton* button : { static_cast<QPushButton*>(m_action), static_cast<QPushButton*>(m_dismiss) })
@@ -149,9 +153,9 @@ void MessageStrip::paintEvent(QPaintEvent*)
         theme.paintCount(painter, QRectF(contentsRect().left(), qRound((height() - side) / 2), side, side), QStringLiteral("!"), {});
     }
     const int line = theme.measure(17);
-    const int lines = textblock::measure(m_message->text, face(), text.width(), 2).lines;
+    const int lines = textblock::measure(m_message->text, face(), text.width(), Lines).lines;
     painter.setPen(isFailure() && !theme.marksFailures() ? theme.colours().bad : theme.colours().ink);
-    textblock::paint(painter, QRectF(text.left(), qRound((height() - lines * line) / 2.0), text.width(), lines * line), m_message->text, face(), line, Qt::AlignLeft, 2);
+    textblock::paint(painter, QRectF(text.left(), qRound((height() - lines * line) / 2.0), text.width(), lines * line), m_message->text, face(), line, Qt::AlignLeft, Lines);
     m_action->paintRing(painter);
     m_dismiss->paintRing(painter);
 }

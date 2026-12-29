@@ -792,6 +792,52 @@ private slots:
         }
     }
 
+    /** What can be done without goes before a word of a message does. In a wider bar one never says less. */
+    void aMessageInTheBubbleComesFirst_data() { pictures_data(); }
+    void aMessageInTheBubbleComesFirst()
+    {
+        QFETCH(QString, theme);
+        QFETCH(Appearance, appearance);
+        for (const double scale : { 1.0, 1.25, 1.5 })
+        {
+            m_scale = scale;
+            use(appearance, theme);
+            QWidget parent;
+            const std::unique_ptr<BubbleBarView> bar = theme::current().createBubbleBar(&parent);
+            bar->render({ .service = preview::mockup().services.at(0).service, .name = QStringLiteral("Gmail"), .canGoBack = true, .hasApp = true });
+            parent.resize(1200, 80);
+            parent.show();
+            auto* const strip = bar->findChild<MessageStrip*>();
+            const auto shown = [&](const char* name) { return buttonNamed(bar.get(), QString::fromLatin1(name)); };
+            const auto name = [&] { return std::ranges::any_of(bar->findChildren<Label*>(), [](const Label* one) { return one->text() == QStringLiteral("Gmail") && one->isVisible(); }); };
+            for (const Message& message : { Message { .text = QStringLiteral("Comms Hub 2.1.0 is ready."), .action = QStringLiteral("Restart now") },
+                                            Message { .text = QStringLiteral("The file couldn't be saved: the disk is full."), .tone = Tone::Error, .action = {} },
+                                            Message { .text = QStringLiteral("Comms Hub 2.1.0 did not start. 2.0.3 is back."), .tone = Tone::Error, .action = QStringLiteral("Open release page") } })
+            {
+                bar->showMessage(message);
+                bool wasWhole = false;
+                for (int width = 554; width <= 1190; width += 12)
+                {
+                    bar->setGeometry(0, 0, width, theme::current().titleBarHeight());
+                    bar->layout()->activate();
+                    const QString what = QStringLiteral("%1 at %2: %3").arg(width).arg(scale).arg(message.text);
+                    for (const QAbstractButton* one : strip->findChildren<QAbstractButton*>())
+                    {
+                        QVERIFY2(one->isHidden() || (strip->rect().contains(one->geometry()) && one->width() >= one->sizeHint().width()), qPrintable(what));
+                    }
+                    const bool isWhole = strip->contentsRect().width() >= strip->wholeWidth();
+                    const auto* fold = qobject_cast<const TextButton*>(shown("Collapse"));
+                    QVERIFY2(isWhole || (!name() && !shown("Zoom in") && !(fold && fold->width() >= fold->widthWithWord())), qPrintable(what));
+                    QVERIFY2(isWhole || !wasWhole, qPrintable(what));
+                    QVERIFY2(isWhole || scale > 1.0 || width < 600, qPrintable(what));
+                    wasWhole = isWhole;
+                }
+                QVERIFY(wasWhole);
+                QVERIFY(scale > 1.0 || (name() && shown("Zoom in")));
+            }
+        }
+    }
+
     /** With larger text the panel is wider, so a window that had room for both may be a narrow one. */
     void narrowDependsOnTheText()
     {
@@ -887,6 +933,26 @@ private slots:
             click(buttonNamed(window, QStringLiteral("Dismiss message")));
             QVERIFY(atRest(window));
             QCOMPARE(places(), before);
+        }
+    }
+
+    /** One that needs its two lines in a small window has them, before the button beside it has its word. */
+    void aLongMessageComesBeforeAWord()
+    {
+        for (const double scale : { 1.0, 1.25 })
+        {
+            m_scale = scale;
+            use(Appearance::Dark, QStringLiteral("type"));
+            Shell shell(false, { 800, 640 });
+            MainWindow* window = shell.window.get();
+            QTest::qWait(300);
+            auto* const strip = window->findChild<TitleBarView*>()->findChild<MessageStrip*>();
+            auto* const dock = buttonNamed<TextButton>(window, QStringLiteral("Dock mode"));
+            window->showStatus(QStringLiteral("A security update of the browser engine is waiting. Quit Comms Hub and start it again to use it."), Tone::Error);
+            settle();
+            const bool isWhole = strip->width() >= strip->wholeWidth();
+            QVERIFY2(isWhole || dock->width() < dock->widthWithWord(), qPrintable(QString::number(scale)));
+            QVERIFY2(isWhole || scale > 1.0, qPrintable(QStringLiteral("%1 of %2").arg(strip->width()).arg(strip->wholeWidth())));
         }
     }
 
@@ -1477,6 +1543,18 @@ private slots:
             bar->render(state);
             parent.resize(900, 60);
             parent.show();
+            // The press that sets the page zoom back stands apart from the shelf beside it, however large the figure is.
+            state.zoomPercent = 200;
+            bar->render(state);
+            bar->setGeometry(0, 0, 890, theme::current().measure(40));
+            bar->layout()->activate();
+            const QWidget* back = buttonNamed(bar.get(), QStringLiteral("Back"));
+            const QWidget* reload = buttonNamed(bar.get(), QStringLiteral("Reload"));
+            QWidget* const row = buttonNamed(bar.get(), QStringLiteral("Zoom in"))->parentWidget();
+            const auto buttons = row->findChildren<QAbstractButton*>();
+            const int first = std::ranges::min(buttons, {}, &QWidget::x)->x();
+            QVERIFY2(first >= 0, qPrintable(QStringLiteral("%1 at %2").arg(first).arg(scale)));
+            QVERIFY(row->x() + first >= theme::current().shelfOf(back->geometry(), reload->geometry(), true).right() + 8);
             bool hadZoom = false;
             for (int width = 300; width <= 700; width += 7)
             {

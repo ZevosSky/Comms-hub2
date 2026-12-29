@@ -70,6 +70,20 @@ Extent measure(const QString& text, const QFont& font, double width, int maximum
     return extent;
 }
 
+int leastWidth(const QString& text, const QFont& font, int lines)
+{
+    int least = 0;
+    for (const QString& word : text.split(u' ', Qt::SkipEmptyParts)) { least = std::max(least, int(width(word, font))); }
+    int enough = std::max(least, int(width(text, font)));
+    while (least < enough)
+    {
+        const int middle = (least + enough) / 2;
+        if (measure(text, font, middle).lines <= lines) { enough = middle; }
+        else { least = middle + 1; }
+    }
+    return enough;
+}
+
 void paint(QPainter& painter, const QRectF& rect, const QString& text, const QFont& font, int lineHeight, Qt::Alignment align, int maximum)
 {
     painter.setFont(font);

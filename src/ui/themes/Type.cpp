@@ -331,7 +331,7 @@ public:
 
     std::unique_ptr<BubbleBarView> createBubbleBar(QWidget* parent) const override
     {
-        return std::make_unique<BubbleBar>(BubbleBarLook { .picture = 24, .left = 12, .right = 12, .signGap = 2, .zoom = 130, .message = 10, .words = true }, parent);
+        return std::make_unique<BubbleBar>(BubbleBarLook { .picture = 24, .left = 12, .right = 12, .signGap = 2, .message = 10, .words = true }, parent);
     }
 
     std::unique_ptr<AppPickerView> createAppPicker(QWidget* parent) const override

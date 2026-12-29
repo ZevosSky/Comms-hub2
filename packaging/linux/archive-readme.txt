@@ -15,4 +15,5 @@ The engine in this version plays no H.264 video and no AAC sound, checks no spel
 has no fcitx input (with fcitx, try QT_IM_MODULE=ibus). A package built for your distribution's own Qt usually does better.
 
 To remove it, delete this folder and the menu entry below ~/.local/share. Your settings and sign-ins are in
-~/.config/Comms Hub Native. The licences of the bundled software are in the folder licenses.
+~/.config/Comms Hub Native. The key of the sign-ins is in your keyring, as "Comms Hub: key of your apps' data", or in a file in
+~/.local/state/comms-hub-native. The licences of the bundled software are in the folder licenses.

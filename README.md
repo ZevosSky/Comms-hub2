@@ -229,6 +229,10 @@ Its limits:
   hides: closing the window quits, and a hidden start shows up minimised. A tray that appears later is used from then on.
   If the tray goes away while the window is hidden, as on GNOME when the screen is locked, the window waits in the taskbar
   and is hidden again when the tray returns.
+- **Passphrase (Linux).** Your sign-ins lie encrypted on the disk, and your desktop keeps the key. Under "Sign-ins on this disk" in the
+  settings you can have them opened with a passphrase instead. Comms Hub then asks for it at every start, also when it starts itself
+  again, and at no other time. Until you have typed it no app loads and no alert arrives; a hidden start waits in the tray. Nobody can
+  recover it: "Forgotten?" lets you start afresh and sign in again.
 - **Questions on Wayland.** When a page asks something while you work in another program, the question comes when you turn to
   Comms Hub again. A window that came up by itself would take what you are typing.
 - **Alerts on Windows.** Windows does not say which tray message was clicked. If two apps had one within ten seconds, a click
@@ -242,8 +246,9 @@ comms-hub [--hidden] [--profile-dir <path>] [--self-test] [--version] [--help]
 
 - `--hidden` starts in the tray. "Start at login" uses it.
 - `--profile-dir <path>` keeps settings and sign-ins in another folder. Each folder can have one running copy. It has to be
-  on a disk of this PC and must not be kept the same on two PCs: on Windows sign-ins work only on the PC they were made on,
-  and one PC would write over those of the other.
+  on a disk of this PC and must not be kept the same on two PCs, because one would write over the sign-ins of the other. They
+  open only together with their key: on Linux on the same PC and for the same user, or with your passphrase. On Windows Edge
+  ties the cookies to the PC.
 - `--self-test` proves that the engine and the app work together on this PC. It runs the real app with a temporary
   profile against small web servers on 127.0.0.1 (on Linux also one whose certificate must be refused), loads nothing from
   anywhere else, shows no window, and takes five minutes at most. It prints one `PASS` or `FAIL` line per check, writes the
@@ -266,9 +271,13 @@ comms-hub [--hidden] [--profile-dir <path>] [--self-test] [--version] [--help]
   have removed since stay removed, what you blocked stays blocked, and what you had allowed is asked again.
   `hub-config.v2.json` (or a higher number) is what a newer Comms Hub had written before an older one wrote over it.
 - `icons`: pictures you chose for apps.
-- `vault` (Linux): one browser profile per app, with its cookies and cache, encrypted. While Comms Hub runs, its helper
-  `comms-hub-vault` shows them as a folder below `$XDG_RUNTIME_DIR` to Comms Hub alone. The key is in the keyring of your desktop
-  or, where none keeps it, in a file in `~/.local/state/comms-hub-native` (or under `$XDG_STATE_HOME`). For a copy you need both.
+- `vault` (Linux): one browser profile per app, with its sign-ins, its storage and its cache, encrypted. `vault.json` in it holds the
+  key, which is itself encrypted. While Comms Hub runs, its helper `comms-hub-vault` shows the profiles as a folder below
+  `$XDG_RUNTIME_DIR` to Comms Hub alone.
+  What opens `vault.json` is in the keyring of your desktop or, where none keeps it, in a file in `~/.local/state/comms-hub-native` (or
+  under `$XDG_STATE_HOME`). The settings say which it is. For a backup you need both, or a passphrase and this folder alone.
+- `vault-aside-<date>` (Linux): what `vault` was before you started afresh. Nothing uses it. If the key or the passphrase turns up
+  again, give it its old name back; otherwise delete it.
 - `profiles`: the same in the clear, on Windows and on a Linux that has no `fuse3` or does not let a program mount a folder, as in
   most containers. **Whoever can read this folder can use your accounts.** On Linux only your user can open it. As soon as the
   system can do it, the next start encrypts what lies here, one app after the other, and each app waits for that. An older
@@ -277,7 +286,9 @@ comms-hub [--hidden] [--profile-dir <path>] [--self-test] [--version] [--help]
 "Remove app" can delete that app's profile as well. The built-in apps have "Sign out and clear data" instead: they stay,
 but their data goes. Gmail, Calendar and Tasks share one sign-in and are signed out together. If Comms Hub ends before the
 data is deleted, it finishes at the next start. If something could not be deleted it says so, and you can try again.
-Uninstalling leaves the folder; delete it to remove everything.
+Uninstalling leaves the folder; delete it to remove everything. On Linux also delete `~/.local/state/comms-hub-native`, the entry
+"Comms Hub: key of your apps' data" in your keyring and, if there is one, `/var/tmp/comms-hub-native-*.key`. They are of no use by
+themselves.
 
 ## Security
 
@@ -285,10 +296,7 @@ The pages are treated as untrusted, even the ones you signed in to.
 
 - **Separate profiles.** Each app has its own cookies, storage and cache, also when two apps use the same site. The one
   exception is Google: the built-in Gmail, Calendar and Tasks share one, so that you sign in once.
-- **Encrypted on the disk, on Linux.** Whoever gets hold of your disk or of a backup finds no sign-ins without the key, and a
-  program that collects known folders gets nothing it can use. It is no help against a program that runs as you and is made to
-  go after Comms Hub: that one can ask for the key as well. Names of files, their sizes and the addresses in some of the names
-  stay readable. What had been in the clear before can still be in free parts of the disk.
+- **Encrypted on the disk, on Linux.** The next section says what that does and what it does not.
 - **No way into the app.** Pages get no bridge to the program. One small script (`resources/guest.js`) watches for
   unsent text, running calls and streams you watch. The program asks it and treats the answer as a hint that can keep
   the app from sleeping, or bring up a question before you close it, nothing more: no page can keep itself open. It also
@@ -346,10 +354,36 @@ The pages are treated as untrusted, even the ones you signed in to.
   and offers the release page. It never downloads or installs anything.
 - **One copy.** A second start only tells the first one to show itself, on Wayland together with the token that lets a
   window come to the front. That is the only message the local socket understands, and only your user can reach it. When
-  the first one is just ending, the second waits for that and then starts. When it hangs, the second offers to end it.
+  the first one is just ending, the second waits for that, says so if it takes long, and then starts. When it hangs, the
+  second offers to end it.
 - **Engine switches** from the environment that weaken Chromium (remote debugging, no sandbox) are removed at start.
 
 What it cannot do: protect you from a service itself, or from another program that runs as your user.
+
+## What the encryption does, and what it does not
+
+On Linux the profiles are encrypted with a key that the keyring of your desktop keeps. Without a keyring the key is in a file in your home
+folder. With a passphrase (Settings, "Sign-ins on this disk") only the passphrase opens them.
+
+It protects you from
+
+- somebody who gets a copy of the Comms Hub folder: a backup, a synced folder, a stolen disk. If the key is in a file, or the keyring has no
+  password, a copy of the whole home folder can be opened; with a passphrase it cannot.
+- programs that search your disk for sign-ins without knowing Comms Hub.
+
+It does not protect you from
+
+- a program that runs as your user and is made for this. It can ask the system for the key like Comms Hub does, read what you type, or put
+  itself in Comms Hub's place. A passphrase makes it wait until you have typed it, no more.
+- an administrator, the services themselves, or what a page does with what you give it.
+- what your system writes of its memory to the disk, for swapping or hibernation. Encrypt the whole disk against that.
+
+What stays readable: the names and sizes of the files in a profile, and some of the names contain addresses of sites; and `hub-config.json`
+with the names and addresses of your apps. What an older version had stored in the clear is deleted, but can still be found in free parts of
+the disk. It is of no use once you have signed out of your apps and in again.
+
+Where the system has no `fuse3`, or does not let a program mount a folder, the profiles are not encrypted, and the settings say so. On Windows
+they are not encrypted either, except the cookies, by Edge.
 
 ## Memory
 

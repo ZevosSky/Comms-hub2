@@ -866,7 +866,8 @@ QString SelfTest::signIn(const QString& app)
     const QString value = found.section(u'|', 1);
     if (value.isEmpty() || !cookies.contains(u"hub="_s + value) || !cookies.contains(u"visit="_s + value))
     {
-        return u"%1 could not store its session: \"%2\""_s.arg(app, found);
+        const ServiceState state = m_hub->services().state(app);
+        return u"%1 could not store its session: \"%2\" (status %3) %4"_s.arg(app, found).arg(static_cast<int>(state.status)).arg(state.error);
     }
     m_signedIn.insert(app, found);
     return {};

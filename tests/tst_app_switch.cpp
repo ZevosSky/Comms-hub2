@@ -19,6 +19,7 @@
 #include "ui/Words.h"
 #include "ui/window/Messages.h"
 #include "vault/Passphrase.h"
+#include "vault/ProfileStore.h"
 #include "vault/VaultKeeper.h"
 #include "vault/VaultMount.h"
 
@@ -124,7 +125,9 @@ QString encryptedOf(const QString& app) { return u"vault/profiles/%1/data/Cookie
 Tree someProfile(const QByteArray& account)
 {
     const QString data = Cookies.section(u'/', 0, 0) + u'/';
-    return { { Cookies, "cookies of " + account }, { data + u"Preferences"_s, "{}" }, { data + u"Local Storage/leveldb/CURRENT"_s, "MANIFEST-000001\n" },
+    // On Windows the folder of a profile is ours only with our own cookie in it, see SealedProfile.h.
+    const QByteArray cookies = "cookies of " + account + ' ' + QByteArray(MarkHost.data(), qsizetype(MarkHost.size()));
+    return { { Cookies, cookies }, { data + u"Preferences"_s, "{}" }, { data + u"Local Storage/leveldb/CURRENT"_s, "MANIFEST-000001\n" },
              { data + u"Local Storage/leveldb/000003.log"_s, account + QByteArray(90000, 'l') } };
 }
 

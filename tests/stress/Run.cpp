@@ -2,7 +2,7 @@
  * @file Run.cpp
  * @brief See Run.h.
  *
- * Complaints of its own: "blocked", "restless", "no-way-back", "press-not-arrived", "switch-parity", "more-memory", "page-left",
+ * Complaints of its own: "blocked", "restless", "no-way-back", "in-the-way", "press-not-arrived", "switch-parity", "more-memory", "page-left",
  * "quit-unasked", "no-quit".
  */
 #include "Run.h"
@@ -417,13 +417,17 @@ Task Run::goHome(Findings& findings)
     }
     bool isHome = false;
     QString last;
-    for (int i = 0; i < PressesHome && hub() && !m_life->isEnding(); ++i)
+    int told = 0;                                           // Presses that were for the program, and events.
+    QString inTheWay;                                       // The window of another program that got the others.
+    for (int i = 0; told < PressesHome && i < 2 * PressesHome && hub() && !m_life->isEnding(); ++i)
     {
+        co_await fetchBack(findings);
+        if (!hub() || m_life->isEnding()) { break; }
         std::optional<Step> step;
         {
             const LoopWatch::OwnWork own(*m_watch);
             const State state = stateOf(hub(), *m_pages);
-            step = nextStepHome(*hub(), state);
+            step = nextStepHome(*hub(), state, m_player->input());
             last = QString::fromUtf8(QJsonDocument(toJson(state)).toJson(QJsonDocument::Compact));
         }
         if (!step) { isHome = true; break; }
@@ -431,6 +435,10 @@ Task Run::goHome(Findings& findings)
         findings.notes.append(step->event + step->first.control + step->keys.join(u' ') + (other.isEmpty() ? QString() : u" under "_s + other));
         co_await Pause { step->pause };
         if (!hub() || m_life->isEnding()) { break; }
+        // Where another program's window lies nothing is pressed, see pressOn(). A key still goes to whoever has the keyboard.
+        const std::optional<ScreenWindow> hears = step->keys.isEmpty() ? std::nullopt : m_player->input().strangerInFront();
+        if (hears) { inTheWay = hears->told(); }
+        else { ++told; }
         const int arrived = m_presses->tally().arrived;
         if (!step->event.isEmpty()) { happen(*step); }
         else
@@ -446,7 +454,10 @@ Task Run::goHome(Findings& findings)
         if (step->action == "click"_L1 && m_presses->tally().arrived == arrived) { findings.notes.last() += u", did not arrive"_s; }
     }
     if (!hub() || m_life->isEnding()) { co_return; }
-    if (!isHome) { findings.complaints.append({ u"no-way-back"_s, u"After %1 presses (%2) still not at home: %3"_s.arg(PressesHome).arg(findings.notes.last(3).join(u", "_s), last) }); }
+    const QString lastNotes = findings.notes.last(std::min(3, int(findings.notes.size()))).join(u", "_s);
+    // Only what the program was told counts against it.
+    if (!isHome && told < PressesHome) { findings.complaints.append({ u"in-the-way"_s, u"%1 has the keyboard and does not give it back, so nobody knows whether there is a way home (%2): %3"_s.arg(inTheWay, lastNotes, last) }); }
+    else if (!isHome) { findings.complaints.append({ u"no-way-back"_s, u"After %1 presses (%2) still not at home: %3"_s.arg(told).arg(lastNotes, last) }); }
     if (!isHome)
     {
         {
@@ -461,6 +472,19 @@ Task Run::goHome(Findings& findings)
     if (const QString grabbed = m_player->input().grabbed(); isHome && !grabbed.isEmpty()) { findings.complaints.append({ u"grab-left"_s, u"At home and at rest, and some program still holds "_s + grabbed }); }
     co_await check(findings);
     co_await countAtHome(findings, isHome);
+}
+
+/** A press beside our window may have opened something of another program, and that lies over ours now. A user gets his own window back. */
+Task Run::fetchBack(Findings& findings)
+{
+    const std::optional<ScreenWindow> other = m_player->input().strangerInFront();
+    const MainWindow* const main = hub() ? hub()->mainWindow() : nullptr;
+    const QWidget* const question = QApplication::activeModalWidget();
+    const QWidget* const window = question ? question : main;
+    if (!other || !window || !window->isVisible() || window->isMinimized() || !window->windowHandle()) { co_return; }
+    findings.notes.append(u"fetched from behind "_s + other->told());
+    m_player->input().fetch(*window->windowHandle());
+    co_await Pause { 200 };
 }
 
 /** Brings every setting back as well, so that the counts are of the same thing each time. */
@@ -554,7 +578,10 @@ Task Run::fitIntoScreen(Findings& findings)
     findings.notes.append(u"home does not fit into the screen: "_s + place);
 }
 
-/** The end: home, then the window's own close button, and "Quit" when the program asks. exec() writes it down. */
+/**
+ * The end: home, then the window's own close button, and "Quit" when the program asks. Where another program's window lies over the button the
+ * window is told to close as by the taskbar. Whichever way it was: the program has to go. exec() writes it down.
+ */
 Task Run::quit()
 {
     while (!hub() || m_life->isEnding()) { co_await Pause { 20 }; }
@@ -572,15 +599,21 @@ Task Run::quit()
     since.start();
     while (!m_life->isEnding() && since.elapsed() < QuitMs)
     {
+        // Each turn tells it to the program. What lies over its buttons is another program's, so then it is told without the mouse.
+        co_await fetchBack(m_atQuit);
+        if (m_life->isEnding()) { break; }
         std::optional<Step> press;
+        QPushButton* covered = nullptr;
         for (const QWidget* window : windowsOnScreen())
         {
             const auto* box = qobject_cast<const Box*>(window);
             if (!box || box->buttons().isEmpty()) { continue; }
-            press = pressOn(nameOf(box->buttons().constLast()));
+            QPushButton* const button = box->buttons().constLast();
+            press = pressOn(nameOf(button), m_player->input());
             if (press) { press->pause = 780; }
+            else if (!under(button->mapToGlobal(button->rect().center())).isEmpty()) { covered = button; }
         }
-        if (!press) { press = pressOn(u"main/title/Close"_s); }
+        if (!press && !covered) { press = pressOn(u"main/title/Close"_s, m_player->input()); }
         const int arrived = m_presses->tally().arrived;
         const bool isPressed = press && press->event.isEmpty();
         if (isPressed)
@@ -590,6 +623,11 @@ Task Run::quit()
             co_await Pause { press->pause };
             m_player->play(Actions::beats(*press));
             while (m_player->isPlaying()) { co_await Pause { 5 }; }
+        }
+        else if (covered)
+        {
+            m_atQuit.notes.append(u"%1 by itself, it is covered"_s.arg(nameOf(covered)));
+            covered->click();
         }
         else
         {

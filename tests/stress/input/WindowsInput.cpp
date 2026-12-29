@@ -188,6 +188,24 @@ public:
         return described(window);
     }
 
+    std::optional<ScreenWindow> strangerInFront() const override
+    {
+        const HWND window = GetForegroundWindow();
+        return window && !isOurs(window) ? std::optional(described(window)) : std::nullopt;
+    }
+
+    void fetch(const QWindow& window) const override
+    {
+        // Windows lets a program change the foreground while ALT is down. See front() in tests/windows/desktop_test.cpp.
+        const HWND own = reinterpret_cast<HWND>(window.winId());
+        press(VK_MENU, true);
+        SetForegroundWindow(own);
+        press(VK_MENU, false);
+        if (GetForegroundWindow() == own) { return; }
+        // Without the keyboard, but at least over all windows that are not on top of everything.
+        for (const HWND place : { HWND_TOPMOST, HWND_NOTOPMOST }) { SetWindowPos(own, place, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); }
+    }
+
     /** Only of this thread, which is the one of the windows. */
     QString grabbed() const override { return GetCapture() ? u"the pointer"_s : QString(); }
 

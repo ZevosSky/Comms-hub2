@@ -5,6 +5,7 @@
 #include "WayHome.h"
 
 #include "Controls.h"
+#include "input/Input.h"
 
 #include "app/HubApp.h"
 #include "boxes/Box.h"
@@ -35,7 +36,7 @@ Step keys(const QString& key, int pause = 0)
     return step;
 }
 
-/** Something only the desktop offers: its own close button, its task bar. */
+/** Something only the desktop offers: its own close button, its task bar, the menu of the tray. */
 Step byTheDesktop(const QString& event)
 {
     Step step { .action = u"event"_s };
@@ -53,7 +54,7 @@ QWidget* windowOf(const QString& kind)
 
 } // namespace
 
-std::optional<Step> pressOn(const QString& name)
+std::optional<Step> pressOn(const QString& name, const Input& input)
 {
     const std::optional<Control> control = findControl(name);
     if (!control || !control->enabled) { return std::nullopt; }
@@ -68,13 +69,15 @@ std::optional<Step> pressOn(const QString& name)
         const bool isThere = (control->widget->window()->pos() - QPoint(20, 20)).manhattanLength() < 60;
         return isThere ? std::nullopt : std::optional(byTheDesktop(u"to the middle"_s));
     }
+    // The taskbar, or another window that is on top of everything: the press would go to that program, and ours would know nothing of it.
+    if (input.strangerAt(middle)) { return std::nullopt; }
     Step step { .action = u"click"_s };
     step.first = { .control = name, .point = middle };
     step.hold = 20;
     return step;
 }
 
-std::optional<Step> nextStepHome(const HubApp& hub, const State& state)
+std::optional<Step> nextStepHome(const HubApp& hub, const State& state, const Input& input)
 {
     if (QApplication::activePopupWidget()) { return keys(u"Esc"_s); }
     if (state.windows.contains("file dialog"_L1)) { return keys(u"Esc"_s, 200); }
@@ -83,7 +86,7 @@ std::optional<Step> nextStepHome(const HubApp& hub, const State& state)
         // The first button is the safe one. When it cannot be pressed, Escape means the same. A pop-out that asks whether it may
         // close shall do so.
         const bool isAboutPopOut = box->parentWidget() && qobject_cast<const PopupWindow*>(box->parentWidget()->window());
-        std::optional<Step> step = pressOn(nameOf(isAboutPopOut ? box->buttons().constLast() : box->buttons().constFirst()));
+        std::optional<Step> step = pressOn(nameOf(isAboutPopOut ? box->buttons().constLast() : box->buttons().constFirst()), input);
         if (!step) { step = keys(u"Esc"_s); }
         step->pause = BoxHoldMs;
         return step;
@@ -91,7 +94,7 @@ std::optional<Step> nextStepHome(const HubApp& hub, const State& state)
     if (state.windows.contains("box"_L1)) { return keys(u"Esc"_s, BoxHoldMs); }
     if (state.windows.contains("dialog"_L1))
     {
-        for (const Control& control : controlsOnScreen(true)) { if (control.name.startsWith("dialog/"_L1) && control.name.endsWith("/Cancel"_L1)) { return pressOn(control.name); } }
+        for (const Control& control : controlsOnScreen(true)) { if (control.name.startsWith("dialog/"_L1) && control.name.endsWith("/Cancel"_L1)) { return pressOn(control.name, input).value_or(keys(u"Esc"_s)); } }
         return keys(u"Esc"_s);
     }
     // First the pop-out: it may have the keyboard, and then the page in full screen does not hear Escape.
@@ -102,24 +105,24 @@ std::optional<Step> nextStepHome(const HubApp& hub, const State& state)
     const Settings& settings = hub.config().config().settings;
     if (settings.windowMode == WindowMode::Dock)
     {
-        if (state.windows.contains("trigger"_L1)) { return pressOn(u"trigger"_s); }
-        for (const Control& control : controlsOnScreen(true)) { if (control.name.endsWith("/Open full window"_L1)) { return pressOn(control.name); } }
+        if (state.windows.contains("trigger"_L1)) { return pressOn(u"trigger"_s, input).value_or(byTheDesktop(u"tray open"_s)); }
+        for (const Control& control : controlsOnScreen(true)) { if (control.name.endsWith("/Open full window"_L1)) { return pressOn(control.name, input).value_or(byTheDesktop(u"tray open"_s)); } }
         return byTheDesktop(u"reveal"_s);
     }
     if (!state.windows.contains("main"_L1)) { return byTheDesktop(u"reveal"_s); }
-    if (state.find) { return pressOn(u"main/find/Close find bar"_s).value_or(keys(u"Esc"_s)); }
+    if (state.find) { return pressOn(u"main/find/Close find bar"_s, input).value_or(keys(u"Esc"_s)); }
 
     const auto& services = hub.config().config().services;
     const auto first = std::ranges::find(services, true, &Service::enabled);
-    if (first != services.end() && state.open != first->id) { return pressOn(u"main/rail/"_s + first->id).value_or(keys(u"Ctrl+1"_s)); }
+    if (first != services.end() && state.open != first->id) { return pressOn(u"main/rail/"_s + first->id, input).value_or(keys(u"Ctrl+1"_s)); }
     if (first != services.end() && state.page == "-"_L1)
     {
         // It could not be loaded, or was told to go.
-        std::optional<Step> step = pressOn(u"main/title/Reload"_s);
+        std::optional<Step> step = pressOn(u"main/title/Reload"_s, input);
         if (step) { step->pause = 300; }
         return step ? step : keys(u"Ctrl+R"_s, 300);
     }
-    if (state.panel) { return pressOn(u"main/rail/Settings"_s).value_or(keys(u"Ctrl+,"_s)); }
+    if (state.panel) { return pressOn(u"main/rail/Settings"_s, input).value_or(keys(u"Ctrl+,"_s)); }
     return std::nullopt;
 }
 

@@ -27,8 +27,8 @@ import time
 import uuid
 
 MARK = "COMMSHUB_STRESS_RUN"
-# It ended, it did not answer, or a press did not do its job once. Everything else can be seen and has done no harm.
-SERIOUS = {"crash", "hang", "unfinished", "did not begin", "no-start", "sanitizer", "press-lost", "press-wrong", "clicked-twice", "switch-parity"}
+# It ended, it did not end, it did not answer, or a press did not do its job once. Everything else can be seen and has done no harm.
+SERIOUS = {"crash", "hang", "unfinished", "did not begin", "no-start", "no-quit", "sanitizer", "press-lost", "press-wrong", "clicked-twice", "switch-parity"}
 # In a trace: the window of another program that lay where the step has pressed.
 STRANGERS = ("stranger", "strangerAtSecond")
 MOST_PICTURES = 14                                  # As in tests/windows/Report.h: a log has an end.

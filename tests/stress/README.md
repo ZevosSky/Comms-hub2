@@ -44,7 +44,7 @@ With every third seed, 7 among them, a new version is prepared: "Restart now" is
 anew afterwards. Nothing is fetched for that.
 
 `run` has options of its own for a machine that nobody watches. `--only-serious` ends with an error only when the program
-crashed, hung, did not begin, or a press was lost, was taken twice or did something it should not; everything else is still
+crashed, hung, did not begin or did not quit, or a press was lost, was taken twice or did something it should not; everything else is still
 printed. `--print-trace` prints the trace of a run with a complaint, cut to what `replay` needs, so that a log is enough to
 play it again, and what was on the screen: on Windows every window with its place and its program, the taskbar among them, and
 the steps that have pressed on one that is not ours. `--pictures-in-log`, which `replay` has as well, adds a small picture of
@@ -84,6 +84,7 @@ screen at that moment, and not after the driver had put things right.
 | `cut-text`, `overlap`, `covered` | |
 | `paint-screen`, `paint-fresh` | The screen shows what the window would paint now, and that is what a new window with the same facts shows. |
 | `restless`, `no-way-back` | It comes to rest, and ordinary presses lead back to the first app in the full window. |
+| `in-the-way` | Another program held the keyboard and did not give it back, so nobody knows whether there is a way back. |
 | `more-widgets`, `more-windows`, `more-timers`, `more-animations`, `more-memory`, `page-left` | Counted each time it is back there. |
 | `quit-unasked`, `no-quit`, `left-behind`, `process-left`, `no-start` | It ends once, when it is told to, and nothing stays. |
 
@@ -98,6 +99,13 @@ should have left out, or a second click that hits what has come to the place of 
 - a question that has just come takes no press; what counts is when the press was made, not when a busy program gets round to it,
 - ten links in five seconds are enough,
 - starting at login is for the standard profile only.
+
+On Windows other programs are on the screen as well, the taskbar at least, and a press beside the window can start one of them. A
+press or a key that goes to such a program says nothing of ours. So nothing is pressed below the taskbar, and at home the window lies
+beside it with all of its frame. On the way back and at the end our window is fetched when another one has come in front, as a press
+in the taskbar would do it; what is still covered is done with a key, and at the end the window is told to close without the mouse.
+Each such turn is told to the program and counts: when it does not get home in 25 of them, that is `no-way-back`, and when it is
+still there after 15 seconds of being told to quit, `no-quit`. What was fetched from behind what stands in `notes` of the trace.
 
 On X11 a window manager itself loses one press in some hundred when they come less than 15 ms apart; a plain program misses
 them too. Up to one in twenty is only noted in the trace, more is a complaint.

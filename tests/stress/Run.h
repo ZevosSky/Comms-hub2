@@ -85,6 +85,7 @@ private:
     Task untilRest(Findings& findings);
     Task check(Findings& findings);
     Task goHome(Findings& findings);
+    Task fetchBack(Findings& findings);
     Task countAtHome(Findings& findings, bool isHome);
     Task fitIntoScreen(Findings& findings);
     Task quit();

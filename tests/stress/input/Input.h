@@ -54,6 +54,10 @@ public:
     virtual QList<ScreenWindow> windows() const { return {}; }
     /** The window of another program that gets a press there. Nothing: it is one of ours, or nobody knows. */
     virtual std::optional<ScreenWindow> strangerAt(QPoint point) const { Q_UNUSED(point); return std::nullopt; }
+    /** The window of another program that has the keyboard. Nothing: it is one of ours, or nobody knows. */
+    virtual std::optional<ScreenWindow> strangerInFront() const { return std::nullopt; }
+    /** Gets this window in front of those of other programs, as its button in the taskbar does. For the thread of the windows. */
+    virtual void fetch(const QWindow& window) const { Q_UNUSED(window); }
     /** "the pointer" or "the keyboard" when a program holds it for itself alone. Asks by trying to take it. */
     virtual QString grabbed() const { return {}; }
 

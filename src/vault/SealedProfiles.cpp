@@ -10,6 +10,8 @@
 #include <QRegularExpression>
 
 #include <algorithm>
+#include <filesystem>
+#include <system_error>
 #include <thread>
 #include <utility>
 
@@ -348,7 +350,29 @@ SealedProfiles::Given SealedProfiles::giveAllBack(const std::vector<std::pair<QS
         for (const auto& given : all) { given.second->sealed.undoGiveBack(); if (given.second == one) { break; } }
         return { name, result };
     }
-    return {};
+    const Given missed = notGiven(m_places);
+    if (missed.result.outcome != Outcome::Done)
+    {
+        qCWarning(signIns).noquote() << "Not everything has been decrypted:" << missed.profile << missed.result.why;
+        for (const auto& given : all) { given.second->sealed.undoGiveBack(); }
+    }
+    return missed;
+}
+
+/** After this everything here is deleted. To everyName() a folder that can't be read looks empty, and a file that can't be looked at counts as gone. */
+SealedProfiles::Given SealedProfiles::notGiven(const Places& places)
+{
+    using Outcome = StoreResult::Outcome;
+    std::error_code error;
+    std::filesystem::directory_iterator entry(QFileInfo(places.vault).filesystemFilePath(), error);
+    for (const std::filesystem::directory_iterator end; !error && entry != end; entry.increment(error))
+    {
+        const QString file = QString::fromStdU16String(entry->path().filename().u16string());
+        const QString name = file.section(u'.', 0, -2);
+        const bool isProfile = isName(name) && (file.endsWith(".sealed"_L1) || file.endsWith(".open"_L1));
+        if (isProfile && !SealedProfile(placesOf(places, name), {}).isInTheClear()) { return { name, { Outcome::Failed, 0, u"it can't be looked at"_s } }; }
+    }
+    return error ? Given { {}, { Outcome::Failed, 0, u"the folder can't be read"_s } } : Given {};
 }
 
 // ------------------------------------------------------------------------------------------------------------------- at the end

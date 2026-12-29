@@ -16,6 +16,8 @@
 
 #ifdef Q_OS_WIN
 #include <windows.h>
+#else
+#include <unistd.h>
 #endif
 
 #include <cstring>
@@ -82,6 +84,8 @@ private slots:
     void theEndWaitsForTheBrowser();
     void givesAllBack();
     void givesAllBackOrNone();
+    void whatCannotBeSeenIsNotGone_data();
+    void whatCannotBeSeenIsNotGone();
     void needsRoomForAll();
     void goesOnWhereSomebodyHasEnded();
     void waitsForAnEdgeThatIsEnding();
@@ -499,6 +503,37 @@ void tst_vault_store::givesAllBackOrNone()
     QVERIFY(SealedProfiles::hasAny(places()));
     QCOMPARE(run(*all, Task::GetBack, Chat), Outcome::Done); // And all goes on.
     QCOMPARE(read(cookiesOf(Chat)), "cookies of app-chat");
+}
+
+void tst_vault_store::whatCannotBeSeenIsNotGone_data()
+{
+    QTest::addColumn<int>("rights");
+    QTest::addColumn<QString>("profile");
+    QTest::newRow("the folder can't be read") << int(QFile::WriteOwner | QFile::ExeOwner) << QString();
+    QTest::newRow("the files in it can't be looked at") << int(QFile::ReadOwner | QFile::WriteOwner) << Mail;
+}
+
+/** Whoever hears that all of them are in the clear again deletes what is encrypted. */
+void tst_vault_store::whatCannotBeSeenIsNotGone()
+{
+#ifdef Q_OS_WIN
+    QSKIP("There a folder is not closed that easily.");
+#else
+    if (::geteuid() == 0) { QSKIP("Root can read everything."); }
+    QFETCH(int, rights);
+    QFETCH(QString, profile);
+    QVERIFY(lay(Mail) && lay(Work));
+    QCOMPARE(run(*store(), Task::PutAway, Mail), Outcome::Done);
+    QVERIFY(QFile::setPermissions(places().vault, QFile::Permissions(rights)));
+    const SealedProfiles::Given given = giveBack(*store());
+    QVERIFY(QFile::setPermissions(places().vault, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+    QCOMPARE(given.result.outcome, Outcome::Failed);
+    QCOMPARE(given.profile, profile);
+    QVERIFY(!given.result.why.isEmpty() && !QFileInfo::exists(folderOf(Mail)));
+    QCOMPARE(read(cookiesOf(Work)), "cookies of " + Work.toUtf8()); // It was never encrypted.
+    QCOMPARE(giveBack(*store()).result.outcome, Outcome::Done);
+    QCOMPARE(read(cookiesOf(Mail)), "cookies of app-mail");
+#endif
 }
 
 void tst_vault_store::needsRoomForAll()

@@ -140,6 +140,7 @@ private:
     void putNext();
     void note(const QString& profile, Task task, const StoreResult& result);
     Given giveAllBack(const std::vector<std::pair<QString, std::shared_ptr<One>>>& all) const;
+    static Given notGiven(const Places& places);            ///< Done: everything that lies here encrypted is in the clear as well.
     void putAllAway(const std::vector<std::pair<QString, std::shared_ptr<One>>>& all, std::chrono::steady_clock::time_point until) const;
 
     const Places m_places;

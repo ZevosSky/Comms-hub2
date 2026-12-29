@@ -27,6 +27,6 @@ foreach ($dump in $dumps) {
 if ($Do -eq 'again' -and -not $dumps) {
     '==== once more, in the debugger'
     $env:_NO_DEBUG_HEAP = 1
-    & $cdb -y $symbols -c "g; $stacks" $Program $Arguments 2>&1 | Where-Object { $_ -notmatch $noise } | Select-Object -First 500
+    & $cdb -y $symbols -c "g; $stacks" $Program (-split $Arguments) 2>&1 | Where-Object { $_ -notmatch $noise } | Select-Object -First 500
 }
 exit 0

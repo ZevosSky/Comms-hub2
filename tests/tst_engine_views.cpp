@@ -2269,9 +2269,11 @@ private slots:
         const Shown view(makeView());
         QSignalSpy held(view.operator->(), &WebView::formHeld);
         LOAD(view, m_site->url(u"/start"_s));
+        QSignalSpy committed(view.operator->(), &WebView::navigationCommitted);
         run(view, u"f.submit()"_s);
         EXPECT_TITLE(view, u"order"_s);
-        QSignalSpy committed(view.operator->(), &WebView::navigationCommitted);
+        QTRY_COMPARE_WITH_TIMEOUT(committed.size(), 1, LoadMs); // On a busy machine that comes after the title.
+        committed.clear();
 
         run(view, u"document.title = 'as it was'"_s);
         EXPECT_TITLE(view, u"as it was"_s);

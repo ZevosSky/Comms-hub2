@@ -223,6 +223,8 @@ Task Run::play(Step step, Findings& findings)
         QJsonObject before = toJson(stateOf(hub(), *m_pages));
         if (!beats.isEmpty() && beats.constFirst().kind == Beat::Kind::Move) { hit = nameAt(step.first.point); }
         if (!hit.isEmpty()) { before.insert("hit"_L1, hit); }
+        if (const QString other = under(step.first.point); !beats.isEmpty() && !other.isEmpty()) { before.insert("stranger"_L1, other); }
+        if (const QString other = under(step.second.point); !beats.isEmpty() && !other.isEmpty()) { before.insert("strangerAtSecond"_L1, other); }
         m_trace.begin(step, m_clock.elapsed(), before);
         if (step.action == "spam"_L1)
         {
@@ -425,9 +427,11 @@ Task Run::goHome(Findings& findings)
             last = QString::fromUtf8(QJsonDocument(toJson(state)).toJson(QJsonDocument::Compact));
         }
         if (!step) { isHome = true; break; }
-        findings.notes.append(step->event + step->first.control + step->keys.join(u' '));
+        const QString other = under(step->first.point);
+        findings.notes.append(step->event + step->first.control + step->keys.join(u' ') + (other.isEmpty() ? QString() : u" under "_s + other));
         co_await Pause { step->pause };
         if (!hub() || m_life->isEnding()) { break; }
+        const int arrived = m_presses->tally().arrived;
         if (!step->event.isEmpty()) { happen(*step); }
         else
         {
@@ -439,11 +443,16 @@ Task Run::goHome(Findings& findings)
         }
         co_await Pause { 60 };
         co_await untilRest(findings);
+        if (step->action == "click"_L1 && m_presses->tally().arrived == arrived) { findings.notes.last() += u", did not arrive"_s; }
     }
     if (!hub() || m_life->isEnding()) { co_return; }
     if (!isHome) { findings.complaints.append({ u"no-way-back"_s, u"After %1 presses (%2) still not at home: %3"_s.arg(PressesHome).arg(findings.notes.last(3).join(u", "_s), last) }); }
     if (!isHome)
     {
+        {
+            const LoopWatch::OwnWork own(*m_watch);
+            look(findings);
+        }
         // By force, so that the next steps begin from something sensible. There is nothing to count then.
         hub()->enterFullMode();
         co_await Pause { SettleMs };
@@ -552,18 +561,31 @@ Task Run::quit()
             if (press) { press->pause = 780; }
         }
         if (!press) { press = pressOn(u"main/title/Close"_s); }
-        if (press && press->event.isEmpty())
+        const int arrived = m_presses->tally().arrived;
+        const bool isPressed = press && press->event.isEmpty();
+        if (isPressed)
         {
+            const QString other = under(press->first.point);
+            m_atQuit.notes.append(u"%1 at %2,%3"_s.arg(press->first.control).arg(press->first.point.x()).arg(press->first.point.y()) + (other.isEmpty() ? QString() : u" under "_s + other));
             co_await Pause { press->pause };
             m_player->play(Actions::beats(*press));
             while (m_player->isPlaying()) { co_await Pause { 5 }; }
         }
-        else { m_world->happen(u"close window"_s, {}, 0); }
+        else
+        {
+            m_atQuit.notes.append(u"close window"_s);
+            m_world->happen(u"close window"_s, {}, 0);
+        }
         for (int i = 0; i < 60 && !m_life->isEnding(); ++i) { co_await Pause { 20 }; }
+        if (isPressed && m_presses->tally().arrived == arrived) { m_atQuit.notes.last() += u", did not arrive"_s; }
     }
     if (!m_life->isEnding())
     {
-        m_atQuit.complaints.append({ u"no-quit"_s, u"It was told to quit and is still there after %1 ms"_s.arg(since.elapsed()) });
+        m_atQuit.complaints.append({ u"no-quit"_s, u"It was told to quit and is still there after %1 ms (%2)"_s.arg(since.elapsed()).arg(m_atQuit.notes.last(std::min(3, int(m_atQuit.notes.size()))).join(u", "_s)) });
+        {
+            const LoopWatch::OwnWork own(*m_watch);
+            look(m_atQuit);                                 // Now: exec() writes it down when the windows have gone.
+        }
         QCoreApplication::exit(0);
     }
 }
@@ -575,6 +597,24 @@ void Run::keep(Findings& findings, const QImage& evidence)
     if (evidence.isNull()) { return; }
     const QString name = u"%1-difference.png"_s.arg(m_step, 5, 10, '0'_L1);
     if (evidence.save(m_options.folder + u'/' + name)) { findings.notes.append(name); }
+}
+
+/** Which window of another program lies there and gets the press, for the trace. Empty: none, or nobody knows. */
+QString Run::under(QPoint point) const
+{
+    const std::optional<ScreenWindow> other = point.isNull() ? std::nullopt : m_player->input().strangerAt(point);
+    return other ? other->told() : QString();
+}
+
+/** Every window with its place, and a picture. The first time in a step counts: after that the driver puts things right again. */
+void Run::look(Findings& findings)
+{
+    if (!findings.seen.isEmpty()) { return; }
+    QJsonArray screen;
+    for (const ScreenWindow& one : m_player->input().windows()) { screen.append(one.told() + (one.isOurs ? u" (ours)"_s : QString()) + (one.isInFront ? u" (in front)"_s : QString())); }
+    const QString name = u"%1"_s.arg(m_step, 5, 10, '0'_L1);
+    findings.seen = { { "state"_L1, toJson(stateOf(hub(), *m_pages)) }, { "picture"_L1, m_trace.picture(name, false) }, { "forLog"_L1, m_trace.pictureForLog(name) } };
+    if (!screen.isEmpty()) { findings.seen.insert("screen"_L1, screen); }
 }
 
 void Run::write(const Step& step, Findings& findings)
@@ -604,11 +644,21 @@ void Run::write(const Step& step, Findings& findings)
     }
     if (!findings.notes.isEmpty()) { line.insert("notes"_L1, QJsonArray::fromStringList(findings.notes)); }
     const bool isWrong = !findings.complaints.isEmpty();
-    if (isWrong || (m_options.pictureEvery > 0 && m_step % m_options.pictureEvery == 0))
+    if (isWrong)
     {
-        line.insert("picture"_L1, m_trace.picture(u"%1"_s.arg(m_step, 5, 10, '0'_L1), !isWrong));
+        look(findings);
+        line.insert("picture"_L1, findings.seen.value("picture"_L1));
+        line.insert("seen"_L1, findings.seen);
+        line.insert("complaints"_L1, toJson(findings.complaints));
     }
-    if (isWrong) { line.insert("complaints"_L1, toJson(findings.complaints)); }
+    else if (m_options.pictureEvery > 0 && m_step % m_options.pictureEvery == 0) { line.insert("picture"_L1, m_trace.picture(u"%1"_s.arg(m_step, 5, 10, '0'_L1), true)); }
+    QStringList others;
+    for (const ScreenWindow& one : m_player->input().windows()) { if (!one.isOurs) { others.append(one.told()); } }
+    if (others != m_others)
+    {
+        line.insert("others"_L1, QJsonArray::fromStringList(others));
+        m_others = others;
+    }
     m_trace.end(line);
     m_complaints += int(findings.complaints.size());
     for (const Complaint& one : std::as_const(findings.complaints)) { std::printf("step %-5d %-18s %s: %s\n", m_step, qPrintable(one.rule), qPrintable(step.action), qPrintable(one.text)); }

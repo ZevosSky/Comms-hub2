@@ -19,6 +19,8 @@ namespace stress
 namespace
 {
 
+constexpr int MostWindows = 2000;
+
 struct Key
 {
     WORD code = 0;
@@ -41,6 +43,51 @@ Key keyOf(int qtKey)
     const SHORT scan = VkKeyScanW(letter);
     if (scan == -1) { return {}; }
     return { WORD(LOBYTE(scan)), (HIBYTE(scan) & 1) != 0 };
+}
+
+/** Where it is, if one can see it. */
+std::optional<RECT> placeOf(HWND window)
+{
+    RECT place {};
+    DWORD isCloaked = 0;                                    // Open, and yet not on the screen.
+    DwmGetWindowAttribute(window, DWMWA_CLOAKED, &isCloaked, sizeof(isCloaked));
+    const bool isSeen = IsWindowVisible(window) && !IsIconic(window) && isCloaked == 0 && GetWindowRect(window, &place) && !IsRectEmpty(&place);
+    return isSeen ? std::optional(place) : std::nullopt;
+}
+
+DWORD programOf(HWND window)
+{
+    DWORD process = 0;
+    GetWindowThreadProcessId(window, &process);
+    return process;
+}
+
+/** A list or a menu of a page belongs to a process of Edge, and to a window of ours. */
+bool isOurs(HWND window)
+{
+    const DWORD own = GetCurrentProcessId();
+    return programOf(window) == own || programOf(GetAncestor(window, GA_ROOTOWNER)) == own;
+}
+
+QString nameOfProgram(DWORD process)
+{
+    const HANDLE handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, process);
+    if (!handle) { return {}; }
+    wchar_t path[MAX_PATH] {};
+    DWORD length = MAX_PATH;
+    const bool isKnown = QueryFullProcessImageNameW(handle, 0, path, &length);
+    CloseHandle(handle);
+    return isKnown ? QString::fromWCharArray(path, int(length)).section(u'\\', -1) : QString();
+}
+
+ScreenWindow described(HWND window)
+{
+    wchar_t kind[256] {}, title[256] {};
+    GetClassNameW(window, kind, 256);
+    InternalGetWindowText(window, title, 256);              // Does not ask the window, which may be busy.
+    const RECT place = placeOf(window).value_or(RECT {});
+    return { nameOfProgram(programOf(window)), QString::fromWCharArray(kind), QString::fromWCharArray(title),
+        QRect(place.left, place.top, place.right - place.left, place.bottom - place.top), isOurs(window), GetForegroundWindow() == window };
 }
 
 bool isExtended(WORD code) { return (code >= VK_PRIOR && code <= VK_DOWN) || code == VK_INSERT || code == VK_DELETE || code == VK_LWIN || code == VK_APPS; }
@@ -103,11 +150,9 @@ public:
         QRegion region;
         for (HWND other = GetWindow(own, GW_HWNDPREV); other; other = GetWindow(other, GW_HWNDPREV))
         {
-            RECT size {};
-            DWORD isCloaked = 0;                            // Open, and yet not on the screen.
-            DwmGetWindowAttribute(other, DWMWA_CLOAKED, &isCloaked, sizeof(isCloaked));
-            if (!IsWindowVisible(other) || IsIconic(other) || isCloaked != 0 || !GetWindowRect(other, &size)) { continue; }
-            region += QRectF((size.left - place.x) / scale, (size.top - place.y) / scale, (size.right - size.left) / scale, (size.bottom - size.top) / scale).toAlignedRect();
+            const std::optional<RECT> size = placeOf(other);
+            if (!size) { continue; }
+            region += QRectF((size->left - place.x) / scale, (size->top - place.y) / scale, (size->right - size->left) / scale, (size->bottom - size->top) / scale).toAlignedRect();
         }
         return region;
     }
@@ -116,6 +161,31 @@ public:
     {
         POINT place {};
         return ClientToScreen(reinterpret_cast<HWND>(window.winId()), &place) ? std::optional(QPoint(place.x, place.y)) : std::nullopt;
+    }
+
+    QList<ScreenWindow> windows() const override
+    {
+        QList<ScreenWindow> all;
+        // The order can change while one goes along it, so there is an end in any case.
+        HWND one = GetTopWindow(nullptr);
+        for (int i = 0; one && i < MostWindows; ++i, one = GetWindow(one, GW_HWNDNEXT)) { if (placeOf(one)) { all.append(described(one)); } }
+        return all;
+    }
+
+    std::optional<ScreenWindow> strangerAt(QPoint point) const override
+    {
+        const POINT at { point.x(), point.y() };
+        const HWND hit = WindowFromPoint(at);
+        const HWND window = hit ? GetAncestor(hit, GA_ROOT) : nullptr;
+        if (!window || isOurs(window)) { return std::nullopt; }
+        // WindowFromPoint() looks through a window that waits for its question. A press does not.
+        HWND above = GetWindow(window, GW_HWNDPREV);
+        for (int i = 0; above && i < MostWindows; ++i, above = GetWindow(above, GW_HWNDPREV))
+        {
+            const std::optional<RECT> place = placeOf(above);
+            if (place && PtInRect(&*place, at) && !IsWindowEnabled(above) && isOurs(above)) { return std::nullopt; }
+        }
+        return described(window);
     }
 
     /** Only of this thread, which is the one of the windows. */

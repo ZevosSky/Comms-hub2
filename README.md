@@ -329,7 +329,7 @@ Its limits:
 
 - **Quitting**, closing a pop-out, hiding or removing an app and changing its address ask first when something would be
   lost: a call, an unsent message, something unsaved or a download. They also ask when a page waits for an answer, because it
-  cannot say then what it holds. Logging out and shutting down do not ask, except perhaps on KDE Plasma with Wayland, which
+  cannot say then what it holds. A page that is too slow to answer holds what it said last, as long as the list of apps shows it. Logging out and shutting down do not ask, except perhaps on KDE Plasma with Wayland, which
   may close the window like you would.
 - **A page that did not load** is tried again by itself: soon when there is no connection, otherwise every ten minutes, and
   within seconds when the network is back or the PC wakes up. A page that hangs is replaced when you press Reload or Home.

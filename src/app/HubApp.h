@@ -372,6 +372,7 @@ private:
     qsizetype downloadsOf(const QStringList& serviceIds) const;
     qsizetype downloadsLost(const QStringList& serviceIds) const; ///< The same, where they end with the app's pages.
     static Protection heldBy(const GuestState& guest);       ///< What a page said it would lose. None also when it said nothing.
+    Protection atStake(const Asked& one) const;              ///< The same, and for an app that said nothing now what it has said before.
     void askPages(const QList<WebView*>& pages, int answerMs, std::function<void(const QList<Asked>&)> done);
     void askIfBusy(const Leaving& leaving);
     void askToClose(PopupWindow& window);

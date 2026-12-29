@@ -4,8 +4,8 @@
  *        would be lost. The same before a form is sent for the second time.
  *
  * Only what the user asks for comes through here. The end of the session, a signal and a page that closes its own window
- * never ask. A page that does not answer in time is no reason to ask either, but what some of its frames have said is, and
- * so is an open box of its own: it stands still behind that and can say nothing.
+ * never ask. A page that does not answer in time is no reason to ask either, but what some of its frames have said is, what it
+ * has said before, and so is an open box of its own: it stands still behind that and can say nothing.
  */
 #include "app/HubApp.h"
 
@@ -91,6 +91,15 @@ Protection HubApp::heldBy(const GuestState& guest)
         : guest.vetoesUnload  ? Protection::UnloadVeto : Protection::None;
 }
 
+Protection HubApp::atStake(const Asked& one) const
+{
+    const Protection said = heldBy(one.guest);
+    if (said != Protection::None || one.guest.answered || !one.page || one.page != m_manager->view(one.serviceId)) { return said; }
+    // On a busy computer a page can be too slow for the time it gets here. What it said last still holds, and the list of apps shows it.
+    const Protection known = m_manager->state(one.serviceId).protection;
+    return known == Protection::Capture || known == Protection::Draft || known == Protection::UnloadVeto ? known : Protection::None;
+}
+
 void HubApp::askPages(const QList<WebView*>& pages, int answerMs, std::function<void(const QList<Asked>&)> done)
 {
     struct Round
@@ -161,13 +170,13 @@ void HubApp::askIfBusy(const Leaving& leaving)
             for (const Asked& one : pages)
             {
                 const Service* owner = service(one.serviceId);
-                if (one.page && owner && heldBy(one.guest) == why) { reasons.append(words::holds(owner->name, why)); }
+                if (one.page && owner && atStake(one) == why) { reasons.append(words::holds(owner->name, why)); }
             }
         }
         for (const Asked& one : pages)
         {
             const Service* owner = service(one.serviceId);
-            const bool isWaiting = one.guest.heldByBox && !one.guest.answered && heldBy(one.guest) == Protection::None;
+            const bool isWaiting = one.guest.heldByBox && !one.guest.answered && atStake(one) == Protection::None;
             if (one.page && owner && isWaiting) { reasons.append(words::waits(owner->name)); }
         }
         reasons.removeDuplicates(); // An app and its window may say the same.

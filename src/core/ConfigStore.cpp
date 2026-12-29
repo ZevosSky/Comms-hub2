@@ -523,6 +523,7 @@ QJsonObject serviceToJson(const Service& service)
         json.insert("notifications"_L1, QJsonObject { { "desktop"_L1, service.notifications.desktopEnabled },
                                                       { "badge"_L1, service.notifications.badgeEnabled } });
     }
+    if (service.toldOfSleep != blank.toldOfSleep) { json.insert("toldOfSleep"_L1, service.toldOfSleep); }
     return json;
 }
 
@@ -1100,6 +1101,7 @@ bool sameSetUp(HubConfig a, const HubConfig& b)
     a.settings.readyUpdate = b.settings.readyUpdate;
     a.settings.triedUpdate = b.settings.triedUpdate;
     a.settings.alteredUpdate = b.settings.alteredUpdate;
+    for (qsizetype i = 0; i < std::min(a.services.size(), b.services.size()); ++i) { a.services[i].toldOfSleep = b.services[i].toldOfSleep; }
     return a == b;
 }
 
@@ -1211,6 +1213,7 @@ HubConfig configFromJson(const QJsonObject& json)
         const QJsonObject notifications = stored["notifications"_L1].toObject();
         service.notifications.desktopEnabled = notifications["desktop"_L1].toBool(true);
         service.notifications.badgeEnabled = notifications["badge"_L1].toBool(true);
+        service.toldOfSleep = stored["toldOfSleep"_L1].toBool(service.toldOfSleep);
         raw.services.append(service);
     }
     raw.settings = settingsFromJson(json["settings"_L1].toObject());

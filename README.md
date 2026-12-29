@@ -607,6 +607,8 @@ that nobody sees draw nothing (see Pace); and where there is no graphics card, n
 - A sleeping app cannot send you alerts, and Calendar's reminders wait too: set it to "Stay awake for alerts" if you rely
   on them. Such an app tells you once when it has been signed out for two minutes or did not load three times in a row. One
   that is signed out has no alerts to send: it sleeps even with "Stay awake for alerts", and says so.
+  The first time an app with pop-up alerts falls asleep by itself, a line at the top of the window says so, with a button that
+  keeps it awake: once for each app, when you are in the window, and at most one an hour.
 - An app behind a separate sign-in, such as a company's, starts over once after it has been idle. Only then does Comms Hub
   know which site is the app's own; until then its alerts may be missing.
 - What a site keeps only until the browser is closed outlasts a sleep, on Windows in the memory of Comms Hub, encrypted and

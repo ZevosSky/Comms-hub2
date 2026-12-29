@@ -37,6 +37,7 @@ struct Service
     double zoom = 1.0;          ///< 0.5 .. 2.0
     QString userAgent;          ///< Empty: the engine's cleaned default.
     NotificationSettings notifications;
+    bool toldOfSleep = false;   ///< The user has heard that it sends no alerts while it sleeps.
     bool operator==(const Service&) const = default;
 };
 

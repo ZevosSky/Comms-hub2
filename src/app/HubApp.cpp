@@ -152,6 +152,7 @@ HubApp::HubApp(HubOptions options, std::unique_ptr<Engine> engine)
     connect(m_permissions.get(), &PermissionBroker::captureGranted, m_manager.get(), &ServiceManager::protectCapture);
     connect(m_manager.get(), &ServiceManager::stateChanged, this, &HubApp::onServiceState);
     connect(m_manager.get(), &ServiceManager::sleepRefused, this, &HubApp::onSleepRefused);
+    connect(m_manager.get(), &ServiceManager::fellAsleep, this, &HubApp::onFellAsleep);
     connect(m_manager.get(), &ServiceManager::viewCreated, this, &HubApp::onViewCreated);
     connect(m_manager.get(), &ServiceManager::viewClosing, this, &HubApp::onViewClosing);
     connect(m_manager.get(), &ServiceManager::viewCreated, m_memory.get(), &MemoryStats::changed);
@@ -709,6 +710,7 @@ bool HubApp::eventFilter(QObject* watched, QEvent* event)
                 offerHeldDownloads(*open);
             }
             checkForUpdatesAgain();
+            tellOfSleep();
         }
         [[fallthrough]];
     case QEvent::WindowDeactivate:
@@ -762,11 +764,6 @@ void HubApp::onServiceState(const QString& id)
         if (state.status == ServiceStatus::Sleeping && owner) { showStatus(words::fellAsleep(*owner)); }
         if (state.status == ServiceStatus::Sleeping || overtaken) { m_sleepAsked.remove(id); }
     }
-    else if (const Service* owner = service(id); owner && state.status == ServiceStatus::Sleeping && !state.signedOut
-             && words::hasReminders(*owner) && hostWindow() && !std::exchange(m_remindersExplained, true))
-    {
-        showStatus(words::fellAsleep(*owner));
-    }
     if (id == m_config->config().settings.activeServiceId && (!m_presented || m_presented != m_manager->activeView())) { presentPage(); }
     watchSilence(id);
     scheduleRender();
@@ -806,6 +803,47 @@ void HubApp::onSleepRefused(const QString& id, Protection why)
     const Service* owner = service(id);
     if (!owner || m_closing) { return; }
     showStatus(words::cannotSleep(owner->name, isDownloading(id) ? u"a download is running"_s : words::refusal(why)));
+}
+
+void HubApp::onFellAsleep(const QString& id)
+{
+    if (!m_dozedOff.contains(id)) { m_dozedOff.append(id); }
+    tellOfSleep();
+}
+
+const Service* HubApp::unsaidSleeper() const
+{
+    if (m_closing || monotonicMs() < m_sleepQuietUntil || !m_config->config().settings.notificationsEnabled) { return nullptr; }
+    // In a window that lies behind another one nobody would read it. And whatever else is to be said is more important.
+    const QWidget* window = hostWindow();
+    if (!window || !window->isActiveWindow() || !m_films.isEmpty() || m_news || host()->hasStatus()) { return nullptr; }
+    for (const QString& id : m_dozedOff)
+    {
+        const Service* owner = service(id);
+        if (!owner || owner->toldOfSleep || !owner->notifications.desktopEnabled || !words::hasAlerts(*owner)) { continue; }
+        // Since then it may have been opened, put to sleep by the user or hidden.
+        const ServiceState state = m_manager->state(id);
+        if (state.status == ServiceStatus::Sleeping && !state.manuallySlept && !state.signedOut) { return owner; }
+    }
+    return nullptr;
+}
+
+void HubApp::tellOfSleep()
+{
+    if (!unsaidSleeper()) { return; }
+    whenNobodyShares([this]()
+    {
+        const Service* owner = unsaidSleeper();
+        if (!owner) { return; }
+        const QString id = owner->id;
+        const QString text = words::fellAsleep(*owner, true);
+        m_sleepQuietUntil = monotonicMs() + m_options.sleepLineMs;
+        updateService(id, [](Service& service) { service.toldOfSleep = true; });
+        showStatus(text, Tone::Info, { u"Stay awake"_s, [this, id]()
+        {
+            if (const Service* wanted = service(id); wanted && wanted->enabled) { setKeepAlive(id, true); }
+        } });
+    });
 }
 
 void HubApp::scheduleRender()

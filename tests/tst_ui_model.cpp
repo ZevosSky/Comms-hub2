@@ -176,6 +176,7 @@ private slots:
                                       QStringLiteral("builtin:calendar"), ServiceStatus::Sleeping);
         QCOMPARE(words::describe(row), QStringLiteral("Calendar: asleep, no alerts or reminders"));
         QVERIFY(words::fellAsleep(row.service).contains(QStringLiteral("reminders")));
+        QCOMPARE(words::fellAsleep(row.service, true), QStringLiteral("Calendar is asleep. No alerts or reminders until you open it."));
         row.service.id = QStringLiteral("app-7"); // The calendar of a second account.
         QCOMPARE(words::describe(row), QStringLiteral("Calendar: asleep, no alerts or reminders"));
 
@@ -192,6 +193,10 @@ private slots:
         Service service;
         service.name = QStringLiteral("Slack %1\n<b>");
         QCOMPARE(words::fellAsleep(service), QStringLiteral("Slack %1 <b> is asleep. No alerts until you open it."));
+        QCOMPARE(words::fellAsleep(service, true), words::fellAsleep(service));
+        QVERIFY(words::hasAlerts(service));
+        service.id = QStringLiteral("tasks");
+        QVERIFY(!words::hasAlerts(service));
         QCOMPARE(words::cannotSleep(QStringLiteral("Slack"), QStringLiteral("a download is running")), QStringLiteral("Slack can't sleep right now: a download is running."));
         QCOMPARE(words::cannotSleep(QStringLiteral("Slack")), QStringLiteral("Slack can't sleep right now."));
         QCOMPARE(words::hid(QStringLiteral("Tasks")), QStringLiteral("Hid Tasks. Show it again under Apps."));

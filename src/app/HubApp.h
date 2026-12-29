@@ -91,6 +91,7 @@ struct HubOptions
     int memoryCheckMs = 30000;               ///< How often that is looked at while an app nobody uses is awake.
     int spareAfterMs = 60000;                ///< Not used for this long, an app goes when the memory runs short.
     int signedOutMs = 120000;                ///< Renewing a session passes through a sign-in page. Only one that stays means signed out.
+    int sleepLineMs = 60 * 60 * 1000;        ///< Between two lines about apps that have fallen asleep. They do it one soon after the other.
 };
 
 class HubApp : public QObject, public HubActions, public WebViewDelegate
@@ -326,6 +327,9 @@ private:
     void setUnread(const QString& id, int count);    ///< What the page counts in its title.
     void onServiceState(const QString& id);
     void onSleepRefused(const QString& id, Protection why);
+    void onFellAsleep(const QString& id);
+    const Service* unsaidSleeper() const;    ///< Whose sleep is to be told right now. Null: nobody's, or this is not the moment.
+    void tellOfSleep();
     void watchSilence(const QString& id);
     void scheduleRender();
     void render();
@@ -441,6 +445,8 @@ private:
     qint64 m_memoryShell = -1;
     ToastThrottle m_throttle;
     QSet<QString> m_sleepAsked;             ///< Apps the user asked to put to sleep; the outcome is reported once.
+    QStringList m_dozedOff;                 ///< Those that fell asleep by themselves. Some may be awake again.
+    qint64 m_sleepQuietUntil = 0;           ///< See HubOptions::sleepLineMs.
     std::map<QString, Asking> m_leaving;    ///< At most one for each Leaving::key.
     quint64 m_leavingTurn = 0;
     QSet<QString> m_clearing;               ///< Profiles that are being deleted. Their apps stay closed until then.
@@ -459,7 +465,6 @@ private:
     QDateTime m_warnOutdatedAt;
     bool m_startHidden = false;
     bool m_waitsForTray = false;            ///< The window is in the taskbar only because the tray went away.
-    bool m_remindersExplained = false;      ///< Said once per run when a calendar falls asleep by itself.
     bool m_updateAsked = false;             ///< The user pressed the button, so the outcome is announced.
     bool m_installAsked = false;            ///< The same for "Install".
     std::optional<News> m_news;             ///< Waits for the user to be back.

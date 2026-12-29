@@ -1029,6 +1029,10 @@ private slots:
     void asksBeforeItRestartsForTheDock();
     void saysOnceThatAnUpdateIsReady();
     void saysItOnlyWhenNobodyIsDisturbed();
+    void saysOnceThatAnAppFellAsleep();
+    void anAppThatFellAsleepUnseenIsToldOfLater();
+    void saysNothingOfASleepThatCostsNoAlerts();
+    void theDockSaysThatAnAppFellAsleep();
     void restartsForAnUpdateTheWayItWas();
     void asksOnceAPackageIsInstalled();
     void theTrayOffersTheRestart();
@@ -5662,6 +5666,131 @@ void TestAppHub::saysItOnlyWhenNobodyIsDisturbed()
     hub.page(u"one"_s)->leaveFullScreen();
     comeBack(hub);
     QTRY_COMPARE(hub.message(), u"Comms Hub 9.1.0 is ready."_s);
+}
+
+namespace
+{
+
+/** Opens `id`. All others fall asleep by themselves, the one unused for longest first. */
+void sleepAllBut(const QString& id, const Fixture& hub)
+{
+    hub.app->selectService(id);
+    for (qsizetype others = hub.app->services().loadedIds().size() - 1; others > 0; --others) { hub.app->services().sleepOldest(0); }
+    Fixture::settle();
+    QCOMPARE(hub.app->services().loadedIds(), QStringList { id });
+}
+
+bool isToldOf(const QString& id, const Fixture& hub)
+{
+    const HubSnapshot shot = hub.app->snapshot();
+    return shot.find(id)->service.toldOfSleep;
+}
+
+void dismissMessage(const Fixture& hub)
+{
+    hub.app->mainWindow()->findChild<Messages*>()->dismiss();
+    QCOMPARE(hub.message(), QString());
+}
+
+} // namespace
+
+void TestAppHub::saysOnceThatAnAppFellAsleep()
+{
+    Fixture hub;
+    QVERIFY(bringToFront(hub.app->mainWindow()));
+    hub.app->selectService(u"two"_s);
+    sleepAllBut(u"three"_s, hub);
+    // Two at once make one line.
+    QCOMPARE(hub.message(), u"one is asleep. No alerts until you open it."_s);
+    QVERIFY(isToldOf(u"one"_s, hub) && !isToldOf(u"two"_s, hub));
+    dismissMessage(hub);
+    comeBack(hub);
+    Fixture::settle();
+    QCOMPARE(hub.message(), QString());
+
+    // Later it is the other one's turn, and nobody hears of the first again.
+    Fixture later([](HubConfig& config) { for (Service& service : config.services) { service.toldOfSleep = service.id == "one"_L1; } },
+                  false, false, [](HubOptions& options) { options.sleepLineMs = 0; });
+    QVERIFY(bringToFront(later.app->mainWindow()));
+    later.app->selectService(u"two"_s);
+    sleepAllBut(u"three"_s, later);
+    QCOMPARE(later.message(), u"two is asleep. No alerts until you open it."_s);
+    QVERIFY(later.pressInMessage(u"Stay awake"_s));
+    Fixture::settle();
+    QCOMPARE(later.app->services().loadedIds(), QStringList({ u"three"_s, u"two"_s }));
+    const HubSnapshot shot = later.app->snapshot();
+    QVERIFY(shot.find(u"two"_s)->service.keepAlive && !shot.find(u"one"_s)->service.keepAlive);
+}
+
+void TestAppHub::anAppThatFellAsleepUnseenIsToldOfLater()
+{
+    Fixture hub;
+    MainWindow* const window = hub.app->mainWindow();
+    QWidget other;
+    other.show();
+    QVERIFY(bringToFront(&other));
+    hub.app->selectService(u"two"_s);
+    sleepAllBut(u"three"_s, hub);
+    QCOMPARE(hub.message(), QString());
+    QVERIFY(!isToldOf(u"one"_s, hub));
+    hub.app->selectService(u"one"_s);                       // It is awake again, so there is nothing to say about it any more.
+
+    hub.page(u"one"_s)->guest = { true, false, 1, false };  // In a call.
+    QVERIFY(bringToFront(window));
+    Fixture::settle();
+    QCOMPARE(hub.message(), QString());
+    hub.page(u"one"_s)->guest = {};
+    window->showStatus(u"Something else."_s, Tone::Info, {});
+    comeBack(hub);
+    Fixture::settle();
+    QCOMPARE(hub.message(), u"Something else."_s);
+    dismissMessage(hub);
+    hub.app->selectService(u"three"_s);
+    hub.app->sleepService(u"one"_s);                        // This time by the user's hand.
+    Fixture::settle();
+    dismissMessage(hub);
+    comeBack(hub);
+    QTRY_COMPARE(hub.message(), u"two is asleep. No alerts until you open it."_s);
+    QVERIFY(isToldOf(u"two"_s, hub) && !isToldOf(u"one"_s, hub));
+}
+
+void TestAppHub::saysNothingOfASleepThatCostsNoAlerts()
+{
+    for (const bool forAll : { false, true })
+    {
+        Fixture hub([&](HubConfig& config)
+        {
+            for (Service& service : config.services)
+            {
+                if (service.id == "tasks"_L1) { service.enabled = true; }
+                if (service.id == "two"_L1) { service.notifications.desktopEnabled = forAll; }
+            }
+            config.settings.notificationsEnabled = !forAll;
+        });
+        QVERIFY(bringToFront(hub.app->mainWindow()));
+        for (const QString& id : { u"two"_s, u"tasks"_s, u"three"_s }) { hub.app->selectService(id); }
+        hub.app->sleepService(u"one"_s);
+        QCOMPARE(hub.message(), u"one is asleep. No alerts until you open it."_s);
+        QVERIFY(!hub.pressInMessage(u"Stay awake"_s));      // The user has just said what he wants.
+        dismissMessage(hub);
+        sleepAllBut(u"three"_s, hub);
+        comeBack(hub);
+        Fixture::settle();
+        QCOMPARE(hub.message(), QString());
+        for (const QString& id : { u"one"_s, u"two"_s, u"tasks"_s }) { QVERIFY(!isToldOf(id, hub)); }
+    }
+}
+
+void TestAppHub::theDockSaysThatAnAppFellAsleep()
+{
+    QPointer<FakeDockStage> stage;
+    Fixture hub([](HubConfig& config) { config.settings.windowMode = WindowMode::Dock; }, false, false, [&](HubOptions& options) { offerDock(options, stage); });
+    hub.app->selectService(u"two"_s);
+    sleepAllBut(u"three"_s, hub);
+    hub.app->reveal();
+    QWidget* const bubble = hub.page(u"three"_s)->widget()->window();
+    QVERIFY(bringToFront(bubble));
+    QTRY_COMPARE(bubble->findChild<Messages*>()->text(), u"one is asleep. No alerts until you open it."_s);
 }
 
 void TestAppHub::restartsForAnUpdateTheWayItWas()

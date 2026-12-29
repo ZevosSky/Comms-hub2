@@ -135,6 +135,7 @@ struct ServiceManager::Entry
     qint64 mediaUntil = 0;
 
     std::optional<Protection> refusal; ///< "Sleep now" was refused for this, and nobody has been told yet.
+    bool dozedOff = false;            ///< It went to sleep without being told to, and nobody has been told yet.
 
     std::optional<qint64> sleepAt;    ///< When the page is asked whether it may sleep.
     std::optional<qint64> retryAt;
@@ -371,6 +372,7 @@ struct ServiceManager::Private
         const bool startOver = mayStartOver(entry);
         closePage(entry);
         entry.manuallySlept = manual;
+        entry.dozedOff = !manual;
         if (!startOver) { return; }
         entry.startedOver = true;
         entry.lastUrl = entry.service.url;
@@ -703,6 +705,14 @@ struct ServiceManager::Private
             if (!why) { continue; }
             const QString id = item.first;
             emit q->sleepRefused(id, *why);
+            return true;
+        }
+        for (const auto& item : q->m_entries)
+        {
+            // One that only starts over is open again by now.
+            if (!std::exchange(item.second->dozedOff, false) || item.second->serial != 0) { continue; }
+            const QString id = item.first;
+            emit q->fellAsleep(id);
             return true;
         }
         const bool spare = std::ranges::any_of(q->m_entries, [this](const auto& item) { return isSpare(*item.second); });

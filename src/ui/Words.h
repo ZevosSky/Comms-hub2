@@ -21,6 +21,7 @@ Condition condition(const ServiceRow& row);
 bool isTrouble(Condition condition);                      ///< Silent though the user counts on it.
 bool isResting(Condition condition);                      ///< Hidden, asleep or not opened: no page, no alerts.
 bool hasReminders(const Service& service);                ///< Google Calendar: more than messages is missed while it sleeps.
+bool hasAlerts(const Service& service);                   ///< All but Google Tasks. Of a page that nobody knows one cannot say that it has none.
 
 QString trouble(const ServiceRow& row);                   ///< "offline, trying again", or empty when all is normal.
 QString reason(const ServiceRow& row, bool isOpen);       ///< Why it is awake or silent: only the first reason, often none.
@@ -78,7 +79,7 @@ QString folderHadStopped();                               ///< And the program h
 QString folderHadStoppedBriefly();
 
 // Messages. Each is one whole sentence with the app's name in it.
-QString fellAsleep(const Service& service);
+QString fellAsleep(const Service& service, bool withButton = false); ///< The button keeps it awake, so the text need not say how.
 QString cannotSleep(const QString& name, const QString& why = {}); ///< `why` without a full stop.
 QString hid(const QString& name);
 QString isBack(const QString& name);

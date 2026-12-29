@@ -186,6 +186,7 @@ Presses::Facts Presses::facts() const
     const HubApp& hub = *m_hub();
     Facts facts;
     facts.services = hub.config().config().services;
+    for (Service& one : facts.services) { one.toldOfSleep = false; } // Changes by itself, when an app falls asleep.
     facts.settings = hub.config().config().settings;
     if (const MainWindow* window = hub.mainWindow())
     {

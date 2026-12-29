@@ -189,6 +189,7 @@ private slots:
         custom.badgeFromTitle = false;
         custom.keepAlive = true;
         custom.notifications = { false, false };
+        custom.toldOfSleep = true;
         config.services.prepend(custom);
         config.services[2].enabled = false;
         config.services[3].name = u"Chats"_s;
@@ -227,6 +228,18 @@ private slots:
         // Built-ins store only what the user changed.
         QCOMPARE(json[u"services"_s].toArray().at(0).toObject(), parse(R"({"id":"gmail","zoom":1.2})"));
         QCOMPARE(json[u"services"_s].toArray().at(1).toObject(), parse(R"({"id":"calendar"})"));
+    }
+
+    void whoWasToldThatAnAppSleepsIsNotToldAgain()
+    {
+        // Slack's entry is as a version from before this writes it, and Teams' is damaged.
+        const HubConfig config = configFromJson(parse(R"({"services":[{"id":"discord","toldOfSleep":true},{"id":"slack","zoom":1.2},
+                                                                      {"id":"teams","toldOfSleep":"yes"}]})"));
+        QVERIFY(service(config, u"discord"_s).toldOfSleep);
+        QVERIFY(!service(config, u"slack"_s).toldOfSleep && !service(config, u"teams"_s).toldOfSleep && !service(config, u"gmail"_s).toldOfSleep);
+        const QJsonArray stored = configToJson(config)[u"services"_s].toArray();
+        QCOMPARE(stored.at(0).toObject(), parse(R"({"id":"discord","toldOfSleep":true})"));
+        QCOMPARE(stored.at(1).toObject(), parse(R"({"id":"slack","zoom":1.2})"));
     }
 
     void themeAndAppearance()
@@ -1688,7 +1701,12 @@ private slots:
             store->load();
             QCOMPARE(store->importedFromElectron(), imported);
             QCOMPARE(!store->loadProblem().isEmpty(), problem);
-            store->update([&](HubConfig& config) { config.mainWindow = place; config.settings.activeServiceId = u"slack"_s; });
+            store->update([&](HubConfig& config)
+            {
+                config.mainWindow = place;
+                config.settings.activeServiceId = u"slack"_s;
+                config.services.first().toldOfSleep = true;
+            });
         };
         QVERIFY(QDir().mkpath(old));
         QVERIFY(writeAll(oldFile, "{bad"));

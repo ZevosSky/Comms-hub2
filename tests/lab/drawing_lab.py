@@ -18,16 +18,18 @@ import threading
 WAYS = [{}, {"QT_QUICK_BACKEND": "rhi"}, {"QT_QUICK_BACKEND": "software"}, {"QT_QUICK_BACKEND": "software", "QT_XCB_GL_INTEGRATION": "none"}]
 SECONDS = 400                       # The self-test itself gives up after 300.
 NAMES = {"comms-hub": "the program", "QtWebEngineProc": "its other processes"}  # As the kernel cuts them off.
+# $1: the processes from before, such as those of a Comms Hub that somebody uses here.
 LOOK = r"""for one in /proc/[0-9]*; do
+    case " $1 " in *" ${one#/proc/} "*) continue ;; esac
     read -r name 2>/dev/null < "$one/comm" || continue
     case "$name" in comms-hub|QtWebEngineProc) sed -n "s|^[^/]*/.*/|$name |p" "$one/maps" 2>/dev/null ;; esac
 done | sort -u"""
 GRAPHICS = re.compile(r"(lib(GL|EGL|OpenGL|gbm|drm|gallium|glapi|vulkan|vk_|VkLayer|LLVM|nvidia|cuda|swrast)|.*_dri\.so|.*_gbm\.so)")
 
 
-def look_until(ended, found):
+def look_until(ended, before, found):
     while not ended.wait(0.5):
-        for line in subprocess.run(["sudo", "-n", "bash", "-c", LOOK], capture_output=True, text=True).stdout.splitlines():
+        for line in subprocess.run(["sudo", "-n", "bash", "-c", LOOK, "look", before], capture_output=True, text=True).stdout.splitlines():
             name, library = line.split(" ", 1)
             found[name].add(library)
 
@@ -39,8 +41,9 @@ def main():
         words = " ".join(f"{key}={value}" for key, value in way.items()) or "as it chooses itself"
         print(f"\n======== {words}", flush=True)
         found = collections.defaultdict(set)
+        before = " ".join(filter(str.isdigit, os.listdir("/proc")))
         ended = threading.Event()
-        watcher = threading.Thread(target=look_until, args=(ended, found))
+        watcher = threading.Thread(target=look_until, args=(ended, before, found))
         watcher.start()
         try:
             code = subprocess.run([program, "--self-test"], env=os.environ | way, timeout=SECONDS).returncode

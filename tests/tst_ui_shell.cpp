@@ -1613,6 +1613,25 @@ private slots:
             QVERIFY2(found == one, qPrintable(one->accessibleName() + QStringLiteral(": ") + QString::fromLatin1(found->metaObject()->className())));
         }
         QVERIFY(seen > 5);
+        // In a row of the panel its command lies on what fills the row, and a switch is found wherever it can be pressed.
+        QStringList names;
+        for (int position = 0; position <= panel->findChild<QScrollArea*>()->verticalScrollBar()->maximum(); position += 100)
+        {
+            panel->setScrollPosition(position);
+            for (const QAbstractButton* one : panel->findChildren<QAbstractButton*>())
+            {
+                for (const QPoint point : { one->rect().center(), QPoint(one->width() / 4, one->height() / 2) })
+                {
+                    if (!one->isVisible() || window->childAt(one->mapTo(window, point)) != one) { continue; }
+                    const QObject* found = at(one->mapToGlobal(point));
+                    const QString name = one->accessibleName().isEmpty() ? one->text() : one->accessibleName();
+                    QVERIFY2(found == one, qPrintable(name + QStringLiteral(": ") + QString::fromLatin1(found->metaObject()->className())));
+                    names.append(name);
+                }
+            }
+        }
+        QVERIFY(names.contains(QStringLiteral("Put Slack to sleep")) && names.contains(QStringLiteral("Sign out of Gmail and clear its data")));
+        QVERIFY(names.contains(QStringLiteral("Pop-up alerts, all apps")));
         // They go through the window from part to part as well, and each knows where it is.
         for (const QAccessibleInterface* face = QAccessible::queryAccessibleInterface(foot); face->object() != window; face = face->parent())
         {

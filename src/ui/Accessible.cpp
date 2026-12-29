@@ -5,6 +5,7 @@
 #include "ui/Accessible.h"
 
 #include "ui/Windows.h"
+#include "ui/panel/PanelRows.h"
 
 #include <QAccessible>
 #include <QAccessibleWidget>
@@ -31,8 +32,11 @@ public:
 QAccessibleInterface* make(const QString& name, QObject* object)
 {
     // Qt asks for each class of the object, its own first.
-    const bool isLayers = name == QLatin1StringView(Layers::staticMetaObject.className()) || name == QLatin1StringView(MainWindow::staticMetaObject.className());
-    return isLayers && object->isWidgetType() ? new LayersInterface(static_cast<QWidget*>(object)) : nullptr;
+    for (const QMetaObject* one : { &Layers::staticMetaObject, &MainWindow::staticMetaObject, &PanelRow::staticMetaObject })
+    {
+        if (name == QLatin1StringView(one->className()) && object->isWidgetType()) { return new LayersInterface(static_cast<QWidget*>(object)); }
+    }
+    return nullptr;
 }
 
 } // namespace

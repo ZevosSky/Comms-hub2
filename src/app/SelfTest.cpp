@@ -162,6 +162,7 @@ const stored = () => localStorage.getItem("hub") ?? ""; // The server adds the c
 // Another host, and so another site, as the one that signs somebody in often is.
 const beside = (path, more) => fetch(location.origin.replace("127.0.0.1", "localhost") + path + "?" + new URLSearchParams({ app, value: stored(), ...more }),
                                      { mode: "no-cors", credentials: "include", cache: "no-store" });
+const object = (event) => event.preventDefault();
 const follow = (href, download) => {
     const link = document.createElement("a");
     link.href = href;
@@ -206,8 +207,12 @@ const commands = {
     },
     veto: () => {
         editor.value = "";
-        addEventListener("beforeunload", (event) => event.preventDefault());
+        addEventListener("beforeunload", object);
         report("veto", "armed");
+    },
+    agree: () => {
+        removeEventListener("beforeunload", object);
+        report("agree", "gone");
     },
     frames: async () => {
         // Frames in frames. Some go again, the others end with the page.
@@ -427,6 +432,7 @@ public:
         m_commands.remove(app);
         m_waiting.remove(app);
     }
+    int visits(const QString& app) const { return m_visits.value(app); }
     int orders() const { return m_orders; }
     void releasePopup(const QString& app)
     {
@@ -468,6 +474,7 @@ private:
         if (path == "/app"_L1)
         {
             m_firstCookies.insert(app, cookies);
+            ++m_visits[app];
             reply(socket, "text/html", PageHtml);
         }
         else if (path == "/frame"_L1) { reply(socket, "text/html", FrameHtml); }
@@ -542,6 +549,7 @@ private:
     QHash<QString, QList<QByteArray>> m_commands;
     QHash<QString, QPointer<QTcpSocket>> m_waiting;
     QHash<QString, QPointer<QTcpSocket>> m_popups;
+    QHash<QString, int> m_visits;                  ///< How often the app's page was asked for.
     int m_orders = 0;                              ///< How often a form was sent.
 };
 
@@ -2116,18 +2124,12 @@ QString SelfTest::leavesUnseen()
         if (!click(m_a)) { return u"the click did not reach the page"_s; }
         if (!ask(m_a, "veto", u"veto"_s)) { return u"the page stopped answering"_s; }
         m_hub->selectService(m_b);
-        return question(m_a).vetoesUnload ? QString() : u"the page does not object to being left"_s;
+        // Silence is not a no. The program asks again after it as well.
+        GuestState state;
+        waitFor([&]() { state = question(m_a); return state.answered || state.vetoesUnload; });
+        if (state.vetoesUnload) { return {}; }
+        return state.answered ? u"the page does not object to being left"_s : u"the page does not say whether it objects to being left"_s;
     };
-    // By itself it may go or stay, but it has to go on. Asked while it goes, it would take the question along: hence the order.
-    constexpr int GoesMs = 1500;
-    if (const QString problem = objects(); !problem.isEmpty()) { return problem; }
-    m_server.take(m_a, u"loaded"_s);
-    m_server.tell(m_a, "leave");
-    if (!hear(m_a, u"loaded"_s, GoesMs) && !ask(m_a, "ping", u"ping"_s, StillMs) && !hear(m_a, u"loaded"_s, 0))
-    {
-        replacePage(m_a);
-        return u"the page stands still when it wants to leave"_s;
-    }
     // The page itself, not the app: before that, the program may ask the user, and nobody is here to answer.
     if (const QString problem = objects(); !problem.isEmpty()) { return problem; }
     m_server.take(m_a, u"loaded"_s);
@@ -2137,8 +2139,30 @@ QString SelfTest::leavesUnseen()
         replacePage(m_a);
         return u"the page stands still when it is reloaded"_s;
     }
+
+    // By itself it may go or stay, but it has to go on. Until the next page has come the old one is still there, on a busy PC for seconds, and
+    // answers like one that stays. So the word of the page counts only where the server was not asked for another, and nothing follows on it.
+    constexpr int GoesMs = 1500;
+    if (const QString problem = objects(); !problem.isEmpty()) { return problem; }
+    m_server.take(m_a, u"loaded"_s);
+    const int visits = m_server.visits(m_a);
+    m_server.tell(m_a, "leave");
+    const bool goes = waitFor([&]() { return m_server.visits(m_a) != visits; }, GoesMs);
+    const bool goesOn = goes ? hear(m_a, u"loaded"_s).has_value() : ask(m_a, "ping", u"ping"_s, StillMs) || hear(m_a, u"loaded"_s, 0);
+    if (!goesOn)
+    {
+        replacePage(m_a);
+        return u"the page stands still when it wants to leave"_s;
+    }
     if constexpr (OnWindows) { print(u"      nobody clicked, so Edge never asked \"Leave this page?\"; only the desktop test tries that"_s); }
-    return {};
+    if (goes) { return {}; }
+
+    // It stays, or has not got as far as asking the server. Asleep it does neither, and the checks after this one have a page that is there to stay.
+    ask(m_a, "agree", u"agree"_s, StillMs);
+    if (const QString problem = fallAsleep(m_a); !problem.isEmpty()) { return problem; }
+    expect({ m_a });
+    m_hub->selectService(m_a);
+    return hear(m_a, u"loaded"_s) ? QString() : u"the app did not wake up"_s;
 }
 
 /** On Linux the profile always is, if any is, and it is the folder with the encrypted files that is searched. */

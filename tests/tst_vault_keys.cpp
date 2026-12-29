@@ -85,7 +85,7 @@ Tree treeOf(const QString& folder)
     while (files.hasNext())
     {
         QFile file(files.next());
-        tree.insert(QDir(folder).relativeFilePath(file.fileName()), file.open(QIODevice::ReadOnly) ? file.readAll() : "cannot be read");
+        tree.insert(QDir(folder).relativeFilePath(file.fileName()), file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray("cannot be read"));
     }
     return tree;
 }

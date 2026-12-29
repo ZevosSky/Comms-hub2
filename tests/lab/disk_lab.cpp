@@ -5,7 +5,7 @@
  *
  * Who asks, for how long, how to read the lines, and why this program can look at nothing but what it has made itself: see Lab.h.
  *
- * QUESTIONS (disk_lab.exe [letters]; without letters all of them, in about ten minutes). What puts away and gets back here is the program's
+ * QUESTIONS (disk_lab.exe [letters]; without letters all of them, in about 15 minutes). What puts away and gets back here is the program's
  * own class, src/vault/SealedProfile.h, with a key that the lab has made up.
  *  W  What lies where. Which stores of a page can be read as text in the files, while it is open and after it was closed? Which key does
  *     Edge use for cookies: the one that every program of the user can use ("encrypted_key", v10), or one for Edge alone
@@ -54,6 +54,7 @@
 
 #include <atomic>
 #include <charconv>
+#include <filesystem>
 
 using namespace lab;
 using hub::SealedProfile;
@@ -427,6 +428,144 @@ void putAway()
         }
         other.reset();
     }
+}
+
+// ------------------------------------------------------------------------------------------- C: what Edge does after a crash
+
+/** What `Local State` has under this name, up to the end of the value. */
+std::string fromState(const std::wstring& folder, const std::string& name, char end)
+{
+    const std::string state = readAll(folder + L"\\EBWebView\\Local State").value_or("");
+    const auto from = state.find('"' + name + "\":");
+    return from == state.npos ? "nothing" : state.substr(from, state.find(end, from + name.size() + 4) + 1 - from);
+}
+
+std::string activeIn(const std::wstring& folder)
+{
+    return fromState(folder, "last_active_profiles", ']') + ", " + fromState(folder, "last_used", '"');
+}
+
+bool replaceInState(const std::wstring& folder, const std::string& name, char end, const std::string& value)
+{
+    const std::string old = fromState(folder, name, end);
+    std::string state = readAll(folder + L"\\EBWebView\\Local State").value_or("");
+    const auto at = state.find(old);
+    if (at == state.npos) { return false; }
+    state.replace(at, old.size(), '"' + name + "\":" + value);
+    return writeAll(folder + L"\\EBWebView\\Local State", state);
+}
+
+std::string words(const std::vector<std::string>& names)
+{
+    std::string text = std::format("{} files", names.size());
+    for (std::size_t n = 0; n < names.size() && n < 6; ++n) { text += (n == 0 ? ": " : ", ") + names[n]; }
+    return text;
+}
+
+void whatACrashOpens()
+{
+    static const How how { .isExclusive = true };
+    const Server server;
+    const std::string marker = newMarker();
+    const std::wstring crashed = fresh(L"crashed");
+    std::wstring name;
+    {
+        Browser browser(crashed, how);
+        const auto other = browser.open(L"other");
+        const auto app = browser.open(L"app");
+        other->visit(server.address(plant(newMarker())));
+        app->visit(server.address(plant(marker)));
+        const std::wstring profile = app->folder();
+        name = profile.substr(profile.rfind(L'\\') + 1);
+        // Has Edge write its cookies now.
+        app->core->CallDevToolsProtocolMethod(L"Storage.clearDataForOrigin", L"{\"origin\":\"https://nothing.invalid\",\"storageTypes\":\"cookies\"}", nullptr);
+        pause(15'000);                                      // "Local State" is written ten seconds after a change.
+        answer("the list while both are open", activeIn(crashed));
+        browser.crash();
+        pause(1'000);
+    }
+    control("the profile has its cookies after the crash", exists(crashed + L"\\EBWebView\\" + name + L"\\Network\\Cookies"), narrow(name));
+
+    enum class State { AsItIs, Emptied, EmptiedAndUnused };
+    struct Way { const char* words; bool isAway; State state; const char* switches; };
+    static constexpr Way ways[] {
+        { "it is in the clear", false, State::AsItIs, "" },
+        { "it is in the clear, list emptied", false, State::Emptied, "" },
+        { "it is away", true, State::AsItIs, "" },
+        { "it is away, no startup window", true, State::AsItIs, "--no-startup-window" },
+        { "it is away, list emptied", true, State::Emptied, "" },
+        { "it is away, list emptied and none was the last", true, State::EmptiedAndUnused, "" },
+    };
+    for (const Way& way : ways)
+    {
+        const std::wstring folder = fresh(L"next");
+        std::error_code error;
+        std::filesystem::copy(crashed, folder, std::filesystem::copy_options::recursive | std::filesystem::copy_options::overwrite_existing, error);
+        const std::wstring profile = folder + L"\\EBWebView\\" + name;
+        const std::wstring kept = folder + L"\\kept";
+        const bool isReady = !error && (!way.isAway || MoveFileExW(longPath(profile).c_str(), longPath(kept).c_str(), 0))
+            && (way.state == State::AsItIs || replaceInState(folder, "last_active_profiles", ']', "[]"))
+            && (way.state != State::EmptiedAndUnused || replaceInState(folder, "last_used", '"', "\"\""));
+        control(std::format("{}: made ready", way.words), isReady, error.message());
+
+        Browser browser(folder, { .switches = way.switches, .isExclusive = true });
+        const double from = now();
+        const auto other = browser.open(L"other");
+        std::string story = std::format("the other page after {:.0f} ms", now() - from);
+        const auto since = [&](const char* what, bool& known, bool is)
+        {
+            if (known == is) { return; }
+            known = is;
+            story += std::format(", {}{} at {:.0f}", is ? "" : "no longer ", what, now() - from);
+        };
+        bool isFolder = !way.isAway;
+        bool isCookies = !way.isAway;
+        bool isTaken = false;
+        bool isHeld = false;
+        waitFor([&]
+        {
+            since("folder", isFolder, exists(profile));
+            since("cookie file", isCookies, exists(profile + L"\\Network\\Cookies"));
+            since("cookies held", isTaken, isCookies && hub::disk::isTaken(profile + L"\\Network\\Cookies"));
+            since("something held", isHeld, !held(profile).empty());
+            pause(50);
+            return false;
+        }, 14'000);
+        answer(std::format("{}: what became of the other app's profile", way.words), story + "; held at the end " + words(held(profile)));
+        if (way.isAway)
+        {
+            const std::wstring over = folder + L"\\over";
+            const bool isMoved = !exists(profile) || MoveFileExW(longPath(profile).c_str(), longPath(over).c_str(), 0);
+            const DWORD why = isMoved ? 0 : GetLastError();
+            const bool isBack = isMoved && MoveFileExW(longPath(kept).c_str(), longPath(profile).c_str(), 0);
+            decides(std::format("{}: it can be put back", way.words), isBack, std::format("error {}", why));
+        }
+        const double asked = now();
+        auto page = browser.open(L"app");
+        const double opened = now() - asked;
+        const Back back(page->visit(server.address("/look")), marker);
+        page->close();
+        pause(3'000);
+        const auto after = held(profile);
+        decides(std::format("{}: its page is signed in", way.words), back.found.contains("cookie"), std::format("page after {:.0f} ms, {}", opened, back.words));
+        decides(std::format("{}: and Edge lets go of it after its page", way.words), after.empty(), words(after));
+        answer(std::format("{}: the list then", way.words), activeIn(folder));
+    }
+    // After an end as it should be, the list has to be empty by itself.
+    const std::wstring folder = fresh(L"proper");
+    {
+        Browser browser(folder, how);
+        const auto other = browser.open(L"other");
+        const auto app = browser.open(L"app");
+        other->visit(server.address(plant(newMarker())));
+        app->visit(server.address(plant(newMarker())));
+        app->close();
+        pause(12'000);
+        answer("the list after one of two pages was closed", activeIn(folder));
+        other->close();
+        browser.end();
+    }
+    answer("the list after a proper end", activeIn(folder));
 }
 
 // ---------------------------------------------------------------------------------------------- T, P, X and Y: without Edge
@@ -1000,8 +1139,9 @@ void whatADumpHolds()
 
 int main(int count, char** values)
 {
-    return run(count, values, 15,
-               { { 'W', 90, true, whatLiesWhere },
+    return run(count, values, 19,
+               { { 'C', 240, true, whatACrashOpens },
+                 { 'W', 90, true, whatLiesWhere },
                  { 'O', 120, true, whoHasItOpen },
                  { 'S', 300, true, putAway },
                  { 'T', 300, false, whatItCosts },

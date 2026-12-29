@@ -30,7 +30,10 @@ on:
         type: choice
         options: ["no", disk, access, hardening, all]
         default: "no"
-
+      letters:
+        description: With one of the security questions, only these of its letters, such as "C". Empty means all of them
+        type: string
+        default: ""
       update:
         description: Instead of all others, install the program and let it update itself. About 45 minutes
         type: boolean
@@ -94,7 +97,9 @@ jobs:
           QUESTIONS: ${{ inputs.questions }}
           DESKTOP: ${{ inputs.desktop }}
           SECURITY: ${{ inputs.security }}
+          LETTERS: ${{ inputs.letters }}
         run: |
+          if ! [[ "$LETTERS" =~ ^[A-Z]*$ ]]; then echo "::error::Only capital letters"; exit 1; fi
           if [ "$WHAT" = update ]; then
             if [ -n "$DESKTOP" ] || [ "$SECURITY" != no ]; then echo "::error::\"update\" goes with none of the others"; exit 1; fi
             exit 0
@@ -206,7 +211,7 @@ jobs:
           name: update-pictures
           path: ${{ runner.temp }}/update/pictures
           retention-days: 14
-      # One after the other, because they share a folder. They end by themselves after 15, 8 and 5 minutes at the latest.
+      # One after the other, because they share a folder. They end by themselves after 19, 8 and 5 minutes at the latest.
       # The machine comes with its virus scanner switched off. On the PCs of users it is on, and most of what files cost is its work.
       - name: Ask the security questions
         if: env.WHAT == 'security'
@@ -214,6 +219,7 @@ jobs:
         shell: pwsh
         env:
           SECURITY: ${{ inputs.security }}
+          LETTERS: ${{ inputs.letters }}
         run: |
           $PSNativeCommandUseErrorActionPreference = $false
           packaging/windows/webview2-runtime.ps1
@@ -229,7 +235,7 @@ jobs:
             if ($one -eq 'hardening') { Copy-Item build/hardening_lab.exe stage; $folder = 'stage' } # It looks at the program beside it.
             "======== $one"
             $global:LASTEXITCODE = 1
-            try { & "$folder/${one}_lab.exe" } catch { "$_" }
+            try { if ($env:LETTERS) { & "$folder/${one}_lab.exe" $env:LETTERS } else { & "$folder/${one}_lab.exe" } } catch { "$_" }
             "code $LASTEXITCODE"
             if ($LASTEXITCODE) { $failed++ }
           }

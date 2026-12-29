@@ -812,6 +812,7 @@ private:
     VaultMount m_mount;
 #endif
     std::unique_ptr<ProfileVault> m_vault;
+    bool m_wasOpen = false;
     bool m_isHasty = false;              ///< Windows: encrypts at once. From the next start of the program on.
     std::unique_ptr<HubApp> m_hub;
     Engine* m_engine = nullptr;          ///< The app's own.
@@ -1044,7 +1045,19 @@ void SelfTest::check(const QString& name, Check step)
 {
     s_notes.clear();
     const qint64 start = m_clock.elapsed();
-    const QString problem = (this->*step)();
+    QString problem;
+    if (m_wasOpen && !m_hub)                                // The check before this one has failed in the middle.
+    {
+        expect({ m_a });
+        problem = openHub();
+        if (problem.isEmpty())
+        {
+            m_hub->selectService(m_a);
+            if (!hear(m_a, u"loaded"_s)) { problem = u"the first app did not load"_s; }
+        }
+        if (!problem.isEmpty()) { problem.prepend(u"opened once more: "_s); }
+    }
+    if (problem.isEmpty()) { problem = (this->*step)(); }
     if (!problem.isEmpty()) { ++m_failures; }
     const QString seconds = QString::number(static_cast<double>(m_clock.elapsed() - start) / 1000.0, 'f', 1);
     print(problem.isEmpty() ? u"PASS  %1 (%2 s)"_s.arg(name, seconds) : u"FAIL  %1 (%2 s): %3"_s.arg(name, seconds, problem));
@@ -1160,7 +1173,7 @@ QString SelfTest::openHub()
     const QString data = m_folder->filePath(u"data"_s);
     const bool isFirst = !m_vault;
     if (const QString problem = openVault(); !problem.isEmpty()) { return problem; }
-    if (isFirst && m_isToEncrypt) { if (const QString problem = turnOn(); !problem.isEmpty()) { return problem; } }
+    if (isFirst && m_isToEncrypt && !m_vault->isThere()) { if (const QString problem = turnOn(); !problem.isEmpty()) { return problem; } }
     if (isFirst) { print(!isEncrypting() ? u"      profiles: not encrypted"_s : OnWindows ? u"      profiles: encrypted while their apps sleep"_s : u"      profiles: encrypted"_s); }
     QString error;
     EngineOptions wishes { m_vault->root() };
@@ -1178,6 +1191,7 @@ QString SelfTest::openHub()
     options.launch = [this](const QUrl& url) { m_launched.append(url); return true; };
     m_engine = engine.get();
     m_hub = std::make_unique<HubApp>(std::move(options), std::move(engine));
+    m_wasOpen = true;
     m_hub->start();
     return {};
 }
@@ -2334,7 +2348,8 @@ QString SelfTest::turnsItOffAndOn()
 
 QString SelfTest::closesCleanly()
 {
-    // With a pop-out open, which is how people quit.
+    // With a pop-out open, which is how people quit. Without a click a window opens only from the app on screen.
+    m_hub->selectService(m_a);
     if (ask(m_a, "popup", u"popup"_s) != "opened"_L1 || !waitFor([&]() { return m_hub->popupCount(m_a) == 1; })) { return u"the pop-out did not open"_s; }
     notePages();
     m_hub.reset();

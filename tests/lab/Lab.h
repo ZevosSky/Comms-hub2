@@ -642,7 +642,7 @@ public:
         page->controller->get_CoreWebView2(page->core.put());
         page->controller->put_Bounds({ 0, 0, 800, 600 });
         UINT32 id = 0;
-        if (!m_process && page->core && SUCCEEDED(page->core->get_BrowserProcessId(&id))) { m_process = OpenProcess(SYNCHRONIZE, FALSE, id); }
+        if (!m_process && page->core && SUCCEEDED(page->core->get_BrowserProcessId(&id))) { m_process = OpenProcess(SYNCHRONIZE | PROCESS_TERMINATE, FALSE, id); }
         return page;
     }
     ICoreWebView2Environment10* environment() const { return m_environment.get(); }
@@ -654,6 +654,8 @@ public:
         CoTaskMemFree(text);
         return found;
     }
+    /** As a crash, or somebody with the Task Manager. */
+    void crash() const { if (m_process) { TerminateProcess(m_process, 1); } }
     /** Once every page is closed. How long its process went on, or nothing: it did not end. */
     std::optional<double> end()
     {

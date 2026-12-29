@@ -41,6 +41,16 @@
  *    PC may have gone off in between. Then the next getBack() or putAway() compares, and what the system had not written (it would be
  *    zeros) is written again. Which files the browser has changed since shows in their times, and those are left alone.
  *
+ * WHO HAS IT is not asked before it is put away. The renaming of the folder is the question: Windows refuses it as long as anybody has a file
+ * below open, however he shares it. Nobody can come in between, as he could between a question and the renaming, and afterwards nobody finds
+ * the files any more. It costs nothing, while asking who has a file open can take 40 ms for each: a quarter of a minute for a profile. Should
+ * the answer be wrong all the same, no sign-in is lost by that:
+ *  - Every file is opened twice after that, to be read and to be compared, both times so that Windows refuses it if anybody can write there.
+ *    Then the folder goes back, and this is NotNow.
+ *  - What is encrypted is compared with the files before it counts, and the files are deleted only after that.
+ *  - Whoever still has a file in his memory but not open could write there unseen. Cookies and the pages' databases are not written that way.
+ * Only the file of the cookies is asked for, and only if it has to be read before the renaming: a browser that came just then would be refused it.
+ *
  * WHEN. tidy() at the start, for every profile. getBack() before the browser gets it. settle() SettleMs later, if the sign-in was there.
  * putAway() SealAfterMs after the last page has gone, unless isSlow(), and always at "Quit". The caller sees to it that no page has the
  * profile meanwhile, and that nobody opens one. All of them wait for the disk and belong on a thread of their own, for one profile one at
@@ -99,7 +109,7 @@ public:
 
     SealedProfile(const Places& places, MasterKeys keys);
 
-    // These five are quick, and right as long as none of the others is running.
+    // These are quick, and right as long as none of the others is running.
     /** getBack() has something to do, and before that no page may get the profile. */
     bool needsGettingBack() const;
     bool isSealed() const { return !counts() && disk::exists(m_sealed); }
@@ -111,12 +121,11 @@ public:
     /** False: getBack() was here, and settle() is still to come. */
     bool isSettled() const { return !disk::exists(m_open) && !(counts() && disk::exists(m_sealed)); }
 
-    /** Whether anybody has a file of it open. They are not opened for that. A tenth of a second at most. */
-    bool isTaken() const;
     std::uint64_t bytes() const;                            ///< Of the folder.
 
-    /** NotNow: somebody has a file of it open, or there is no profile yet. Everything but Done: the folder is as it was, or getBack()
-     *  brings it. `goOn` is asked before every file. False: undo it, now, and it has to stay with that. Then this is Stopped. */
+    /** NotNow: somebody has a file of it open, which takes most of a second to see, or there is no profile yet. Everything but Done: the
+     *  folder is as it was, or getBack() brings it. `goOn` is asked before every file. False: undo it, now, and it has to stay with that.
+     *  Then this is Stopped. */
     Result putAway(const std::function<bool()>& goOn = {});
     /** Done: the browser can have the profile, also one that it has yet to make. Damaged: see setAside(). */
     Result getBack();
@@ -149,6 +158,7 @@ public:
     /** For the tests, which end the program at every one of them, and the lab. Several threads call it at once. */
     enum class Step
     {
+        Asked,                                                                                                // Next, who has a file open.
         Emptied, PutAside, Taken, CodeMoved, FileRead, Written, Compared, Sealed, OldDeleted, FileDeleted,  // putAway()
         Begun, FileWritten, Unpacked, HandedOver, Renamed, Kept, Repaired,                                    // getBack()
         Cleared,

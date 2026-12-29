@@ -554,7 +554,8 @@ It protects you from
 - programs that search your disk for sign-ins without knowing Comms Hub.
 
 On Windows both hold for the apps that sleep, and for all of them after you have quit. Edge has to find its files as it writes them. So a
-profile is encrypted once its app has slept for ten minutes, and when you quit Comms Hub, which then runs on for a moment without a window.
+profile is encrypted once its app has slept for ten minutes, and when you quit Comms Hub, which then runs on without a window: for some
+seconds, and for up to three minutes if the profiles are large or another program has their files open. You can start it again meanwhile.
 While an app is awake, after a crash, and when the PC is shut down with Comms Hub open, what its pages store can be read until Comms Hub has
 run again. A profile that takes long to open is encrypted only when you quit. The cookies are encrypted by Edge all the time. Turn on
 Windows' own device encryption against a stolen PC.

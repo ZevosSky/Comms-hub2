@@ -177,9 +177,7 @@ void SealedProfiles::run(Task task, const QString& profile, Answer answer)
         {
         case Task::GetBack: return one.sealed.getBack();
         case Task::Settle: one.sealed.settle(); return {};
-        case Task::GoBack:
-            if (one.sealed.isTaken()) { return { Outcome::NotNow }; }
-            return { one.sealed.goBack() };
+        case Task::GoBack: return { one.sealed.goBack() };
         case Task::Forget: return { one.sealed.forget() ? Outcome::Done : Outcome::Failed };
         case Task::PutAway: break;
         }
@@ -210,7 +208,6 @@ void SealedProfiles::putNext()
         if (isPaused) { return { Outcome::NotNow }; }
         if (isElsewhere) { return { Outcome::Failed, 0, u"the browser keeps it in another folder"_s }; }
         if (one.sealed.isSlow()) { return { Outcome::TooLarge }; }
-        if (one.sealed.isTaken()) { return { Outcome::NotNow }; }
         const StoreResult result = one.sealed.putAway(goOn);
         if (result.outcome != Outcome::Done) { return result; }
         for (int n = 0; n < MostPauses && goOn() && one.sealed.clearAway(goOn) > 0; ++n) { std::this_thread::sleep_for(Pause); }
@@ -397,13 +394,14 @@ void SealedProfiles::end(std::chrono::milliseconds within, std::function<void()>
 void SealedProfiles::putAllAway(const std::vector<std::pair<QString, std::shared_ptr<One>>>& all, std::chrono::steady_clock::time_point until) const
 {
     using Outcome = StoreResult::Outcome;
+    using Clock = std::chrono::steady_clock;
     struct Left
     {
         QString name;
         std::shared_ptr<One> one;
         std::uint64_t bytes = 0;
     };
-    const auto goOn = [&] { return !m_isStopped && std::chrono::steady_clock::now() < until; };
+    const auto goOn = [&] { return !m_isStopped && Clock::now() < until; };
     std::vector<Left> left;
     for (const auto& [name, one] : all)
     {
@@ -412,22 +410,25 @@ void SealedProfiles::putAllAway(const std::vector<std::pair<QString, std::shared
         if (one->sealed.isInTheClear()) { left.push_back({ name, one, one->sealed.bytes() }); }
     }
     std::ranges::sort(left, {}, &Left::bytes);
-    while (!left.empty() && goOn())
+    const auto patience = std::chrono::milliseconds(m_times.giveUpAfterMs);
+    for (auto giveUpAt = Clock::now() + patience; !left.empty() && goOn() && Clock::now() < giveUpAt;)
     {
+        const std::size_t before = left.size();
         std::erase_if(left, [&](const Left& next)
         {
+            if (!goOn()) { return false; }
             const std::lock_guard turn(next.one->turn);
-            if (!goOn() || next.one->sealed.isTaken()) { return false; }
             const StoreResult result = next.one->sealed.putAway(goOn);
+            if (result.outcome == Outcome::NotNow) { return false; }
             // Nobody sees the settings any more, so the log has to say it.
-            if (result.outcome != Outcome::Done && result.outcome != Outcome::NotNow)
-            {
-                qCWarning(signIns).noquote() << next.name << "is not encrypted:" << wordFor(result.outcome) << result.why;
-            }
-            return result.outcome != Outcome::NotNow;
+            if (result.outcome != Outcome::Done) { qCWarning(signIns).noquote() << next.name << "is not encrypted:" << wordFor(result.outcome) << result.why; }
+            return true;
         });
+        if (left.size() < before) { giveUpAt = Clock::now() + patience; }
         if (!left.empty() && goOn()) { std::this_thread::sleep_for(Pause); }
     }
+    if (m_isStopped) { return; }
+    for (const Left& one : left) { qCWarning(signIns).noquote() << one.name << "is not encrypted: somebody has it open, or there was no time"; }
 }
 
 } // namespace hub

@@ -50,6 +50,7 @@ public:
         int putAwayAfterMs = SealedProfile::SealAfterMs;
         int settleAfterMs = SealedProfile::SettleMs;
         int edgeTakesMs = 20'000;                           ///< At most, until one that has just ended lets go of its files. See giveBack().
+        int giveUpAfterMs = 60'000;                         ///< In end(): nobody has let go of any profile for so long.
     };
     struct State
     {

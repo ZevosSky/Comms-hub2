@@ -295,13 +295,6 @@ bool SealedProfile::needsGettingBack() const
     return disk::exists(m_sealed) || restCounts() || disk::exists(m_open);
 }
 
-bool SealedProfile::isTaken() const
-{
-    std::vector<disk::Entry> found;
-    static_cast<void>(disk::list(m_live, found));           // What cannot be listed stops putAway().
-    return std::ranges::any_of(found, [this](const disk::Entry& entry) { return !entry.isFolder && !entry.isLink && disk::isTaken(m_live / entry.name); });
-}
-
 std::uint64_t SealedProfile::bytes() const
 {
     std::vector<disk::Entry> found;
@@ -378,8 +371,7 @@ bool SealedProfile::isWorse() const
 
 // ------------------------------------------------------------------------------------------------------------------ putting away
 
-/** The renaming comes first: Windows refuses it as long as anybody has one of the files open, and afterwards nobody finds them any more.
- *  So nothing can change while it is read. */
+/** The renaming comes first, see WHO HAS IT. So nothing can change while it is read. */
 SealedProfile::Result SealedProfile::putAway(const std::function<bool()>& goOn)
 {
     if (m_keys.empty()) { return { Outcome::NoKey, 0, {} }; }
@@ -387,6 +379,11 @@ SealedProfile::Result SealedProfile::putAway(const std::function<bool()>& goOn)
     if (!counts()) { return isAway(); }
     // Somebody keeps this profile elsewhere. Only the link could be moved and deleted, and all the files would stay readable.
     if (disk::isLink(m_live)) { fail(m_live, disk::OnlyALink); return failed(); }
+    if (!isSettled())                                       // Then the cookies are read next.
+    {
+        step(Step::Asked);
+        if (disk::isTaken(m_live / Proof)) { fail(Proof, disk::InUse); return failed(Outcome::NotNow); }
+    }
     check();
     if (counts() && isWorse()) { static_cast<void>(goBack()); }
     if (!counts()) { return isAway(); }                     // It was not the right one.

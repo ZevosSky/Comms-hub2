@@ -341,7 +341,7 @@ void tst_vault_sealed::comesBackAsItWas()
     {
         SealedProfile one = profile();
         one.way = way;
-        QVERIFY(!one.needsGettingBack() && one.isInTheClear() && !one.isSealed() && !one.isTaken());
+        QVERIFY(!one.needsGettingBack() && one.isInTheClear() && !one.isSealed());
         QCOMPARE(one.putAway().outcome, Outcome::Done);
         QVERIFY(!QFileInfo::exists(live()));
         QVERIFY(one.needsGettingBack() && !one.isInTheClear() && one.isSealed());
@@ -891,21 +891,40 @@ void tst_vault_sealed::somebodyElseHasIt()
     if (isWine()) { QSKIP("Wine renames folders of open files, and does not say who has them open."); }
     QVERIFY(lay(live(), "mail", true));
     const Tree before = lasting(treeOf(live()));
+    const auto isTaken = [&](const QString& name) { return disk::isTaken(QFileInfo(live(name)).filesystemFilePath()); };
     for (const QString& how : { u"alone"_s, u"reading"_s, u"sharing"_s })
     {
         QProcess other;
         startSelf(other, { HoldSwitch, live(Cached + u'1'), how });
         QVERIFY(other.waitForReadyRead(20'000));
         SealedProfile one = profile();
-        QVERIFY2(one.isTaken(), qPrintable(how));
+        QVERIFY2(isTaken(Cached + u'1') && !isTaken(Cached + u'2'), qPrintable(how));
         const SealedProfile::Result result = one.putAway();
-        QVERIFY2(result.outcome == Outcome::NotNow, qPrintable(how + u": "_s + result.why));
+        QVERIFY2(result.outcome == Outcome::NotNow && !result.why.isEmpty(), qPrintable(how + u": "_s + result.why));
         QVERIFY(one.isInTheClear());
         QCOMPARE(namesBeside(), QStringList());
         other.kill();
         QVERIFY(other.waitForFinished());
         QCOMPARE(lasting(treeOf(live())), before);
-        QVERIFY(!one.isTaken());
+        QVERIFY(!isTaken(Cached + u'1'));
+    }
+    // The cookies would be read before the renaming, and whoever has them may not notice that.
+    {
+        SealedProfile one = profile();
+        QVERIFY(one.putAway().outcome == Outcome::Done && one.getBack().outcome == Outcome::Done && !one.isSettled());
+        QProcess other;
+        startSelf(other, { HoldSwitch, live(u"Network/Cookies"_s), u"sharing"_s });
+        QVERIFY(other.waitForReadyRead(20'000));
+        QList<Step> steps;
+        one.reached = [&](Step step) { steps.append(step); };
+        const SealedProfile::Result result = one.putAway();
+        QVERIFY2(result.outcome == Outcome::NotNow && result.why.contains("Cookies"_L1), qPrintable(result.why));
+        QCOMPARE(steps, QList { Step::Asked });
+        other.kill();
+        QVERIFY(other.waitForFinished());
+        QCOMPARE(one.putAway().outcome, Outcome::Done);
+        QCOMPARE(one.getBack().outcome, Outcome::Done);
+        one.settle();
     }
     startAgain(before);
 #else

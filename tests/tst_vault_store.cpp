@@ -20,6 +20,7 @@
 #include <unistd.h>
 #endif
 
+#include <atomic>
 #include <cstring>
 #include <memory>
 #include <thread>
@@ -57,6 +58,37 @@ MasterKeys someKeys()
     return keys;
 }
 
+/** Somebody who has a profile open, for as long as this lives. */
+class Holder
+{
+public:
+#ifdef Q_OS_WIN
+    Holder(const QString& folder, const QString&)
+        : m_file(CreateFileW(QDir::toNativeSeparators(folder + u"/Cache/data"_s).toStdWString().c_str(), GENERIC_READ,
+                             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr))
+    {
+    }
+    ~Holder() { CloseHandle(m_file); }
+    bool isHolding() const { return m_file != INVALID_HANDLE_VALUE; }
+
+private:
+    const HANDLE m_file;
+#else
+    // Here nobody can be in the way of a renaming. What the profile is renamed to can be, if it cannot be deleted.
+    Holder(const QString&, const QString& beside) : m_folder(beside + u".rest/kept"_s)
+    {
+        m_isHolding = write(m_folder + u"/file"_s, "x") && QFile::setPermissions(m_folder, QFile::ReadOwner | QFile::ExeOwner);
+    }
+    ~Holder() { QFile::setPermissions(m_folder, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner); }
+    bool isHolding() const { return m_isHolding && ::geteuid() != 0; } // Root can delete everything.
+
+private:
+    const QString m_folder;
+    bool m_isHolding = false;
+#endif
+    Q_DISABLE_COPY_MOVE(Holder)
+};
+
 } // namespace
 
 class tst_vault_store : public QObject
@@ -82,6 +114,8 @@ private slots:
     void theEndFindsWhatWasBeingEncrypted();
     void theEndCanBeStopped();
     void theEndWaitsForTheBrowser();
+    void asksForNoMoreThanItReads();
+    void theEndGivesUpSomeTime();
     void givesAllBack();
     void givesAllBackOrNone();
     void whatCannotBeSeenIsNotGone_data();
@@ -461,6 +495,51 @@ void tst_vault_store::theEndWaitsForTheBrowser()
     held.close();
     QCOMPARE(read(cookiesOf(Mail)), "cookies of app-mail");
 #endif
+}
+
+/** Each of these questions can take 40 ms, on a PC on which much is running. */
+void tst_vault_store::asksForNoMoreThanItReads()
+{
+    for (const QString& name : { Mail, Chat, Work })
+    {
+        QVERIFY(lay(name));
+        for (int n = 0; n < 50; ++n) { QVERIFY(write(folderOf(name) + u"/IndexedDB/%1.ldb"_s.arg(n), QByteArray(100, 'x'))); }
+    }
+    std::atomic<int> asked = 0;
+    const auto all = store();
+    all->reached = [&](Step step) { asked += step == Step::Asked ? 1 : 0; };
+    for (const QString& name : { Mail, Chat }) { QCOMPARE(run(*all, Task::PutAway, name), Outcome::Done); }
+    QCOMPARE(asked, 0);
+    for (const QString& name : { Mail, Chat }) { QCOMPARE(run(*all, Task::GetBack, name), Outcome::Done); }
+    QCOMPARE(run(*all, Task::Settle, Mail), Outcome::Done);
+    // Only what the other one was made of is still there, and then the cookies are looked at.
+    QVERIFY(end(*all));
+    QCOMPARE(inTheVault(), QStringList({ Chat + u".sealed"_s, Mail + u".sealed"_s, Work + u".sealed"_s }));
+    QCOMPARE(asked, 1);
+    asked = 0;
+    QCOMPARE(run(*all, Task::GetBack, Mail), Outcome::Done);
+    QCOMPARE(run(*all, Task::GoBack, Mail), Outcome::Done);
+    QCOMPARE(asked, 0);
+}
+
+/** One that somebody holds is in nobody else's way, and does not keep the program for ever. */
+void tst_vault_store::theEndGivesUpSomeTime()
+{
+    QVERIFY(lay(Mail, 100) && lay(Chat));
+    {
+        const Holder holder(folderOf(Mail), beside(Mail));
+        if (!holder.isHolding()) { QSKIP("Root can delete everything."); }
+        const auto all = std::make_unique<SealedProfiles>(places(), someKeys(), SealedProfiles::Times { .giveUpAfterMs = 1'000 });
+        QElapsedTimer timer;
+        timer.start();
+        QVERIFY(end(*all));
+        QCOMPARE_LT(timer.elapsed(), 10'000);
+        QCOMPARE_GE(timer.elapsed(), 1'000);
+        QVERIFY(QFileInfo::exists(beside(Chat) + u".sealed"_s) && !QFileInfo::exists(folderOf(Chat)));
+        QCOMPARE(read(cookiesOf(Mail)), "cookies of app-mail");
+    }
+    QVERIFY(end(*store()));
+    QCOMPARE(inTheVault(), QStringList({ Chat + u".sealed"_s, Mail + u".sealed"_s }));
 }
 
 void tst_vault_store::givesAllBack()

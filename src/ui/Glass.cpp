@@ -12,6 +12,7 @@
 #include <QPixmapCache>
 #include <QStyleHints>
 #include <QTransform>
+#include <QVarLengthArray>
 
 #include <algorithm>
 #include <cmath>
@@ -296,6 +297,24 @@ QImage render(const QSize& size, const QRectF& shape, double radius, const Body&
     return image;
 }
 
+/** Of a kept picture in one direction, and what it fills on the screen. */
+struct Part
+{
+    int from, length;
+    int to, fills;
+};
+
+/** A body from `start` on that is `length` long, of a picture where it is `kept` long: both ends, and between them one line again and again. */
+QVarLengthArray<Part, 3> partsOf(int start, int length, int kept, int edge)
+{
+    const int all = kept + 2 * edge;
+    const int first = start - edge;
+    if (kept == length) { return { { 0, all, first, all } }; }
+    const int half = all / 2;
+    const int second = start + length + edge - (all - half);
+    return { { 0, half, first, half }, { half, 1, first + half, second - first - half }, { half, all - half, second, all - half } };
+}
+
 /** The painter in the pixels of the screen until the end of the scope. */
 class OnScreen
 {
@@ -377,36 +396,29 @@ void paint(QPainter& painter, const QRectF& shape, double radius, const Body& bo
         return;
     }
 
-    // Kept as narrow as it can be: between its two ends a wider one is the same all along.
+    // Kept as small as it can be: between its corners a larger one is the same all along, and one picture is that of every menu.
     const QRect whole = screen.mapRect(shape).toRect();
     const int edge = int(std::ceil(around * scale));
     const int end = int(std::ceil(std::max(std::min({ radius * scale, whole.width() / 2.0, whole.height() / 2.0 }), body.rim * scale))) + 1;
     const int wide = std::min(whole.width(), 2 * end + 2);
+    const int tall = std::min(whole.height(), 2 * (end + int(std::ceil(body.fall * scale))) + 2); // Its shadow is not in the middle.
     const auto part = [](const QColor& colour) { return QString::number(colour.rgba(), 36); };
-    const QString key = !body.isKept ? QString() : QStringLiteral("glass/%1/%2/%3/%4/").arg(wide).arg(whole.height()).arg(radius * scale).arg(scale)
+    const QString key = !body.isKept ? QString() : QStringLiteral("glass/%1/%2/%3/%4/").arg(wide).arg(tall).arg(radius * scale).arg(scale)
                       + QStringLiteral("%1/%2/%3/%4/%5/%6").arg(body.rim).arg(body.bend).arg(body.back).arg(body.glow).arg(body.fall).arg(body.blur)
                       + part(body.tint) + QLatin1Char('/') + part(body.light) + QLatin1Char('/') + part(body.dark) + QLatin1Char('/') + part(body.shadow)
                       + (body.trace.isValid() ? QLatin1Char('/') + part(body.trace) : QString()) + (body.rimTint.isValid() ? QLatin1String("/r") + part(body.rimTint) : QString());
     QPixmap kept;
     if (!body.isKept || !QPixmapCache::find(key, &kept))
     {
-        kept = QPixmap::fromImage(render({ wide + 2 * edge, whole.height() + 2 * edge }, QRectF(edge, edge, wide, whole.height()), radius, body, scale, {}));
+        kept = QPixmap::fromImage(render({ wide + 2 * edge, tall + 2 * edge }, QRectF(edge, edge, wide, tall), radius, body, scale, {}));
         if (body.isKept) { QPixmapCache::insert(key, kept); }
     }
     const OnScreen pixels(painter, screen);
-    const int left = whole.left() - edge;
-    const int top = whole.top() - edge;
-    if (wide == whole.width())
+    const QVarLengthArray<Part, 3> rows = partsOf(whole.top(), whole.height(), tall, edge);
+    for (const Part& column : partsOf(whole.left(), whole.width(), wide, edge))
     {
-        painter.drawPixmap(left, top, kept);
-        return;
+        for (const Part& row : rows) { painter.drawPixmap(QRect(column.to, row.to, column.fills, row.fills), kept, QRect(column.from, row.from, column.length, row.length)); }
     }
-    const int half = kept.width() / 2;
-    const int rest = kept.width() - half;
-    const int right = whole.right() + 1 + edge - rest;
-    painter.drawPixmap(left, top, kept, 0, 0, half, kept.height());
-    painter.drawPixmap(QRect(left + half, top, right - left - half, kept.height()), kept, QRect(half, 0, 1, kept.height()));
-    painter.drawPixmap(right, top, kept, half, 0, rest, kept.height());
 }
 
 void paintApart(QPainter& painter, const QRectF& area, const QString& key, const Below& draw)

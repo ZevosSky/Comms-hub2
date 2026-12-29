@@ -15,10 +15,11 @@
  * else, so there the pointer brings a flat ground. A word on it stands on its flat middle, which has one colour.
  *
  * A shelf is what floats above the rest and stays: the signs of the title bar, "Dock mode", the heading of the settings at the
- * panel's foot, the two signs beside a value, a menu. It is a tone darker than a drop and has less light, for a drop lies on
- * it. The panel's rows go under the shelves: at the rim they are seen, bent, and in the middle, where words stand, next to
- * nothing is left of them. That of the signs has a trace of the open app's colour. Above and below, the rows fade; nothing is
- * cut off. The page is never touched: glass over it would be a guess at what is there.
+ * panel's foot, the two signs beside a value, a menu. It is a tone darker than a drop, for a drop lies on it. Its upper edge
+ * is lit and has next to no shade inside: with one it would be a hole in the ground and not a body above it. The panel's rows
+ * go under the shelves: at the rim they are seen, bent, and in the middle, where words stand, next to nothing is left of them.
+ * That of the signs has a trace of the open app's colour. Above and below, the rows fade; nothing is cut off. The page is
+ * never touched, and a menu, which may lie over it, is full: glass there would be a guess at what is below.
  *
  * Where the system asks for plain grounds both are that, with a line around them.
  */
@@ -157,7 +158,8 @@ public:
         // The answers to a question have no sign, so they stand on a ground. Any other word or sign has none at rest.
         if (look == ButtonLook::Main || look == ButtonLook::Large) { Theme::paintButton(painter, rect, look, state); return; }
         if (state.chosen) { paintDrop(painter, rect.adjusted(1, 1, -1, -1), radius - 1); }
-        else if (state.enabled) { paintTouch(painter, rect, radius, state); }
+        // On the shelf of a pair, which is hardly higher than its signs, two edges would run into each other.
+        else if (state.enabled) { paintTouch(painter, state.paired ? rect.adjusted(1, 2, -1, -2) : rect, state.paired ? radius - 2 : radius, state); }
         if (state.focus) { paintFocus(painter, rect, radius); }
     }
 
@@ -250,8 +252,10 @@ public:
         const bool dark = setting().dark;
         glass::Body body = glassBody(shape.height());
         body.rim = std::min(measure(10) * 1.0, shape.height() * .3);
-        body.bend = body.rim * -.6;                 // Rows that go under it are pressed together there, and not just cut off.
-        body.light = theme::withAlpha(body.light, body.light.alphaF() * (dark ? .6 : 1));
+        body.bend = body.rim * -.3;                 // Rows that go under it are pressed together there. With more, a small letter would be seen twice.
+        body.light = theme::withAlpha(body.light, body.light.alphaF() * (dark ? .85 : 1));
+        body.glow = dark ? .45 : body.glow;
+        body.dark = theme::withAlpha(body.dark, dark ? .05 : .06);
         body.tint = theme::withAlpha(m_colours.group, .93); // Below 4.5 to 1 the secondary ink would be with less, over a full switch.
         body.rimTint = theme::withAlpha(m_colours.group, .4);
         body.haze = measure(6);
@@ -270,7 +274,7 @@ public:
 
     bool drawsMenus() const override { return true; }
 
-    /** Thick, and clear only at the rim: the words stand on a ground that nothing behind the menu can change. */
+    /** Thick and full. It is a window of its own, so nothing behind it could be bent; it would only be seen through in scraps. */
     void paintMenu(QPainter& painter, const QRectF& body, const QRectF& chosen, double share) const override
     {
         const double radius = m_measures.groundRadius;
@@ -288,9 +292,8 @@ public:
             const bool dark = setting().dark;
             glass::Body glass = glassBody(measure(44));
             glass.rim = MenuRim + 4;
-            glass.light = theme::withAlpha(glass.light, glass.light.alphaF() * (dark ? .8 : 1));
-            glass.tint = dark ? m_colours.group : m_colours.frame; // On a white one no white drop would be seen.
-            glass.rimTint = theme::withAlpha(glass.tint, .87);
+            glass.dark = theme::withAlpha(glass.dark, dark ? .08 : .1);
+            glass.tint = m_colours.group;
             glass.fall = 1;
             glass.blur = MenuGround::Room - 1.0;
             glass::paint(painter, body, radius, glass);

@@ -146,6 +146,7 @@ struct ControlState
     bool down = false;
     bool focus = false;         ///< From the keyboard.
     bool chosen = false;
+    bool paired = false;        ///< One of two on a shelf that is no higher than they are.
     double warmth = -1.0;       ///< How far the ground has come from rest (0) by `over` (1) to `down` (2). -1: it does not move.
 };
 

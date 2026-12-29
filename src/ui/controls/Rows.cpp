@@ -346,6 +346,7 @@ public:
         setAutoRepeatDelay(420);
         setAutoRepeatInterval(90);
         setRingAround();
+        setPaired();
     }
 };
 

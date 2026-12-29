@@ -19,6 +19,7 @@
 #include <QAccessible>
 #include <QContextMenuEvent>
 #include <QLabel>
+#include <QLayout>
 #include <QLineEdit>
 #include <QMenu>
 #include <QPixmapCache>
@@ -1065,6 +1066,7 @@ private slots:
             const Theme& look = theme::current();
             const Colours& colours = theme::colours();
             if (!look.hasShelves()) { QSKIP("Nothing goes under anything here."); }
+            QImage menuBefore;
             const auto least = [&](const QImage& image, const QRectF& words, const QColor& ink)
             {
                 double worst = 21;
@@ -1108,16 +1110,30 @@ private slots:
                             if (plain) { QCOMPARE(image.pixelColor(image.rect().center()), colours.group); }
                         }
                     }
+                    // It lies above the frame. With a shade inside its upper edge it would be a hole in it.
+                    const QImage alone = draw({ 180, 60 }, colours.frame, [&](QPainter& on) { look.paintShelf(on, { 8, 8, 160, 34 }); });
+                    const double inside = luminance(alone.pixelColor(QPointF(88 * scale, 11 * scale).toPoint())) / luminance(colours.frame);
+                    QVERIFY2(inside >= .97, qPrintable(QString::number(inside)));
                     const QRectF body(4, 4, 172, 92);
                     const QRectF chosen(9, 36, 162, 32);
                     const QImage menu = draw({ 180, 100 }, below, [&](QPainter& on) { look.paintMenu(on, body, chosen, 1); });
+                    // Nothing behind it is seen through, not even at the rim: what a window lies on cannot be bent.
+                    const QImage full = menu.copy(QRectF(body.left() * scale, body.top() * scale, body.width() * scale, body.height() * scale).toAlignedRect().adjusted(2, 20 * scale, -2, -20 * scale));
+                    if (!menuBefore.isNull() && menuBefore.size() == full.size()) { QCOMPARE(full, menuBefore); }
+                    menuBefore = full;
                     QVERIFY(least(menu, body.adjusted(18, 11, -18, -60), colours.ink) >= 7);
                     QVERIFY(least(menu, body.adjusted(18, 11, -18, -60), colours.quiet) >= 4.5); // An entry that is off.
                     QVERIFY(least(menu, chosen.adjusted(13, 7, -13, -7), colours.ink) >= 7);
                     // By brightness alone it is seen which one is chosen: its ground, or the line around it.
-                    double edge = 1;
-                    for (double y = chosen.top() - 2; y < chosen.top() + 5; y += 1 / scale) { edge = std::max(edge, contrast(menu.pixelColor(QPointF(90 * scale, y * scale).toPoint()), menu.pixelColor(QPointF(90 * scale, 28 * scale).toPoint()))); }
-                    QVERIFY2(edge >= 1.15, qPrintable(QString::number(edge)));
+                    const auto edge = [&](double around)    // The strongest point of it there.
+                    {
+                        double most = 1;
+                        for (double y = around - 3; y < around + 5; y += 1 / scale) { most = std::max(most, contrast(menu.pixelColor(QPointF(90 * scale, y * scale).toPoint()), menu.pixelColor(QPointF(90 * scale, 28 * scale).toPoint()))); }
+                        return most;
+                    };
+                    const double upper = edge(chosen.top());
+                    const double lower = edge(chosen.bottom());
+                    QVERIFY2(upper >= 1.1 && lower >= 1.4, qPrintable(QStringLiteral("%1, %2").arg(upper).arg(lower)));
                 }
             }
         }
@@ -1189,6 +1205,133 @@ private slots:
             QTest::qWait(300);
             QCOMPARE(counter.paints, 0);
             qApp->removeEventFilter(&counter);
+        }
+    }
+
+    /** One picture is kept for all sizes of a body: its corners, and between them one line again and again. It is what the whole one would be. */
+    void aKeptPictureIsThatOfEverySize()
+    {
+        glass::Body body;
+        body.tint = QColor(0x2e, 0x2a, 0x27);
+        body.light = QColor(255, 250, 245, 150);
+        body.dark = QColor(0, 0, 0, 60);
+        body.shadow = QColor(0, 0, 0, 90);
+        body.fall = 1;
+        body.blur = 3;
+        for (const double scale : { 1.0, 1.25, 2.0 })
+        {
+            for (const QSize& size : { QSize(44, 44), QSize(204, 266), QSize(260, 431), QSize(60, 26), QSize(28, 120), QSize(27, 27) })
+            {
+                const auto draw = [&](const glass::Below& below)
+                {
+                    QImage image(((QSizeF(size) + QSizeF(16, 16)) * scale).toSize(), QImage::Format_ARGB32_Premultiplied);
+                    image.setDevicePixelRatio(scale);
+                    image.fill(Qt::white);
+                    QPainter painter(&image);
+                    // On whole pixels, where the kept one lies as well.
+                    const QRect place = QTransform::fromScale(scale, scale).mapRect(QRectF(QPointF(8, 8), size)).toRect();
+                    glass::paint(painter, QRectF(place.x() / scale, place.y() / scale, place.width() / scale, place.height() / scale), 16, body, below);
+                    painter.end();
+                    return image;
+                };
+                const QImage kept = draw({});
+                const QImage whole = draw([](QPainter&) {});
+                for (int y = 0; y < kept.height(); ++y)
+                {
+                    for (int x = 0; x < kept.width(); ++x)
+                    {
+                        const QColor one = kept.pixelColor(x, y);
+                        const QColor other = whole.pixelColor(x, y);
+                        const int off = std::max({ std::abs(one.red() - other.red()), std::abs(one.green() - other.green()), std::abs(one.blue() - other.blue()) });
+                        QVERIFY2(off <= 2, qPrintable(QStringLiteral("%1 x %2 at %3, pixel %4, %5: %6").arg(size.width()).arg(size.height()).arg(scale).arg(x).arg(y).arg(off)));
+                    }
+                }
+            }
+        }
+    }
+
+    /** Two bodies in one line: the gear's plate and the shelf of the heading, whose capitals stand in its middle. The shelf begins below that of the title bar. */
+    void theHeadingAtTheFootIsLevelWithTheGear()
+    {
+        glass::setUnwanted(false);
+        for (const double scale : { 1.0, 1.25, 1.5 })
+        {
+            m_scale = scale;
+            use(Appearance::Dark, QStringLiteral("type"));
+            Shell shell(true, { 1700, 900 });
+            MainWindow* window = shell.window.get();
+            QTest::qWait(500);
+            const QWidget* foot = buttonNamed(window, QStringLiteral("Go to the settings"));
+            const QWidget* gear = buttonNamed(window, QStringLiteral("Close the settings"));
+            const QWidget* back = buttonNamed(window, QStringLiteral("Back"));
+            QVERIFY(foot && gear && back);
+            const QImage image = window->grab().toImage();
+            const double dots = image.devicePixelRatio();
+            const auto bright = [&](double x, double y) { return qGray(image.pixel(QPointF(x * dots, y * dots).toPoint())); };
+            const auto edge = [&](QPointF at, QPointF step) // From outside, the first point that is lighter than the frame and its shadow.
+            {
+                const int frame = qGray(theme::colours().frame.rgb());
+                for (int i = 0; i < 60 * dots; ++i, at += step / dots) { if (bright(at.x(), at.y()) > frame + 8) { return at; } }
+                return QPointF(-1, -1);
+            };
+            const QPointF left = foot->mapTo(window, QPointF(0, 0));
+            const QPointF middle = gear->mapTo(window, QPointF(gear->rect().center()) + QPointF(.5, .5));
+            const double word = left.x() + theme::measures().margin;
+            const double top = edge({ middle.x(), middle.y() - 25 * scale }, { 0, 1 }).y();
+            QVERIFY(top > 0);
+            double shelf = 0;                               // Where a letter of a row stands above it one would find that.
+            for (int x = 10; x < 90; ++x) { shelf = std::max(shelf, edge({ word + x, middle.y() - 25 * scale }, { 0, 1 }).y()); }
+            QVERIFY2(std::abs(shelf - top) <= 1, qPrintable(QStringLiteral("%1: %2 and %3").arg(scale).arg(shelf).arg(top)));
+            const double begins = edge({ left.x() - 1, middle.y() }, { 1, 0 }).x();
+            const double above = edge({ left.x() - 1, back->mapTo(window, QPointF(back->rect().center())).y() }, { 1, 0 }).x();
+            QVERIFY2(begins > 0 && std::abs(begins - above) <= .5, qPrintable(QStringLiteral("%1 and %2").arg(begins).arg(above)));
+            // The S reaches as far above the capitals as below them.
+            double first = 0;
+            double last = 0;
+            for (double y = middle.y() - 20 * scale; y < middle.y() + 20 * scale; y += 1 / dots)
+            {
+                bool ink = false;
+                for (double x = word; x < word + 12 * scale; x += 1 / dots) { ink = ink || bright(x, y) > 180; }
+                if (ink && first == 0) { first = y; }
+                if (ink) { last = y + 1 / dots; }
+            }
+            QVERIFY2(first > 0 && std::abs((first + last) / 2 - middle.y()) <= 1, qPrintable(QStringLiteral("%1: %2 .. %3 around %4").arg(scale).arg(first).arg(last).arg(middle.y())));
+        }
+    }
+
+    /** Whatever its width and the size of the text, nothing in the bubble's bar lies on something else. */
+    void theSignsOfTheBubbleHaveRoom()
+    {
+        for (const double scale : { 1.0, 1.25, 1.5 })
+        {
+            m_scale = scale;
+            use(Appearance::Dark, QStringLiteral("type"));
+            QWidget parent;
+            const std::unique_ptr<BubbleBarView> bar = theme::current().createBubbleBar(&parent);
+            BubbleBarState state { .service = preview::mockup().services.at(0).service, .name = QStringLiteral("Gmail"), .canGoBack = true, .hasApp = true };
+            bar->render(state);
+            parent.resize(900, 60);
+            parent.show();
+            bool hadZoom = false;
+            for (int width = 300; width <= 700; width += 7)
+            {
+                bar->setGeometry(0, 0, width, theme::current().measure(40));
+                bar->layout()->activate();
+                const QWidgetList parts = bar->findChildren<QWidget*>(Qt::FindDirectChildrenOnly);
+                for (const QWidget* one : parts)
+                {
+                    if (one->isHidden()) { continue; }
+                    QVERIFY2(one->x() >= 0 && one->geometry().right() < width, qPrintable(QStringLiteral("%1 at %2").arg(width).arg(scale)));
+                    for (const QWidget* other : parts) { QVERIFY2(other == one || other->isHidden() || !other->geometry().intersects(one->geometry()), qPrintable(QStringLiteral("%1 at %2").arg(width).arg(scale))); }
+                }
+                const QWidget* zoom = buttonNamed(bar.get(), QStringLiteral("Zoom in"));
+                QVERIFY(!hadZoom || zoom);                  // Once there is room for it, a wider bar has it too.
+                hadZoom = zoom;
+            }
+            QVERIFY(hadZoom);
+            state.hasApp = false;
+            bar->render(state);
+            QVERIFY(!buttonNamed(bar.get(), QStringLiteral("Zoom in")));
         }
     }
 

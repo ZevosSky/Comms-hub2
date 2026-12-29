@@ -194,6 +194,7 @@ void SignButton::paintEvent(QPaintEvent*)
     const Theme& theme = theme::current();
     ControlState state = controlState();
     state.chosen = m_chosen;
+    state.paired = m_paired;
     QPainter painter(this);
     theme.paintButton(painter, rect(), m_look, state);
     QRectF place(0, 0, m_glyphSide, m_glyphSide);

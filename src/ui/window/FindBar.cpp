@@ -35,6 +35,7 @@ FindBar::FindBar(const FindBarLook& look, QWidget* parent) : FindBarView(parent)
     m_next->setEnabled(false);
     m_signs = { m_previous, m_next, close };
     for (SignButton* button : std::as_const(m_signs)) { button->setRingAround(); }
+    for (SignButton* step : { m_previous, m_next }) { step->setPaired(); }
 
     auto* layout = new QHBoxLayout(this);
     layout->setContentsMargins(look.margins - QMargins(m_input->room(), 0, 0, 0));

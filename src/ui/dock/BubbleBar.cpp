@@ -28,6 +28,7 @@ BubbleBar::BubbleBar(const BubbleBarLook& look, QWidget* parent) : BubbleBarView
     m_name->setMaximumWidth(theme.measure(150));
     m_back = new SignButton(Glyph::Back, QStringLiteral("Back"), QStringLiteral("Back (Alt+Left)"), this);
     m_reload = new SignButton(Glyph::Reload, QStringLiteral("Reload"), QStringLiteral("Reload (Ctrl+R)"), this);
+    for (SignButton* button : { m_back, m_reload }) { button->setPaired(); }
     m_zoom = new StepperRow({}, false, this);
     m_zoom->setFixedSize(theme.measure(look.zoom), theme.measure(theme.measures().row));
     m_message = new MessageStrip(this);
@@ -92,7 +93,7 @@ void BubbleBar::paintEvent(QPaintEvent*)
     theme.paintShelf(painter, theme.shelfOf(m_back->geometry(), m_reload->geometry(), true));
 }
 
-int BubbleBar::widthWithWords() const
+int BubbleBar::widthNeeded(bool withWords) const
 {
     const Theme& theme = theme::current();
     int all = layout()->contentsMargins().left() + layout()->contentsMargins().right();
@@ -100,9 +101,9 @@ int BubbleBar::widthWithWords() const
     {
         QLayoutItem* item = layout()->itemAt(i);
         const QWidget* widget = item->widget();             // Also a hidden one, whose item takes no room.
-        if (const auto* word = qobject_cast<const TextButton*>(widget)) { all += word->widthWithWord(); }
-        else if (widget == m_name) { all += theme.measure(NameRoom); }
-        else if (widget == m_message) { all += theme.measure(MessageRoom); }
+        if (const auto* word = qobject_cast<const TextButton*>(widget)) { all += withWords ? word->widthWithWord() : word->sizeHint().width(); }
+        else if (widget == m_name) { all += withWords ? theme.measure(NameRoom) : 0; }
+        else if (widget == m_message) { all += withWords ? theme.measure(MessageRoom) : m_message->minimumWidth(); }
         else { all += widget ? std::clamp(widget->sizeHint().width(), widget->minimumWidth(), widget->maximumWidth()) : item->sizeHint().width(); }
     }
     return all;
@@ -110,9 +111,11 @@ int BubbleBar::widthWithWords() const
 
 void BubbleBar::makeRoom()
 {
-    const int needed = m_look.words ? widthWithWords() : 0;
+    const int needed = m_look.words ? widthNeeded(true) : 0;
     const bool narrow = width() < needed;
     for (TextButton* button : std::as_const(m_words)) { button->setSignOnly(narrow); }
+    // With large text not even the signs have room next to each other. The page zoom is in the settings too, and the ways out only here.
+    m_zoom->setVisible(!m_back->isHidden() && !(narrow && width() < widthNeeded(false)));
     // On a very small screen the icon alone says which app it is.
     const bool both = !m_look.words || width() >= needed + theme::current().measure(BothRoom);
     m_name->setVisible(!(m_speaks && !both) && width() >= theme::current().measure(NameFrom));
@@ -127,7 +130,7 @@ void BubbleBar::render(const BubbleBarState& state)
     m_back->setVisible(state.hasApp);
     m_back->setEnabled(state.canGoBack);
     m_reload->setVisible(state.hasApp);
-    m_zoom->setVisible(state.hasApp);
+    makeRoom();
     m_zoom->setValue(QString::number(state.zoomPercent) + u'%', {});
     const QString out = QStringLiteral("Zoom out");
     const QString in = QStringLiteral("Zoom in");

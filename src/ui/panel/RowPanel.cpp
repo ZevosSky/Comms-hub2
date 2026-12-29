@@ -34,6 +34,7 @@ constexpr int FocusMargin = 16;                             // Of the list that 
 constexpr int Travel = 60;                                  // An app that goes farther lies above the others meanwhile.
 constexpr int SectionTop = 6;                               // Above a section that begins at the panel's upper edge.
 constexpr int GearFoot = 6;                                 // The rail's gear stands so far above the lower edge.
+constexpr double ShelfLeft = 5;                             // From the panel's edge. That of the title bar's signs above it begins there too.
 constexpr int ShelfGoes = 26;                               // On so many pixels of its way up the heading of the settings leaves the shelf.
 constexpr int UnderBar = 10;                                // So far below the title bar the rows begin to fade.
 
@@ -132,9 +133,11 @@ public:
 
     // Where the rows go under it they fade, from a little above it on. Just below its edge nothing is left: a figure beside it, whose
     // name is under it, would seem to be one of the settings.
-    static constexpr int VeilRise = 16;
+    int veilRise() const { return 16 - lift(); }
     int solid() const { return height() - qCeil(shelf().top()) - 4; }
-    QRectF veil() const { return QRectF(rect()).adjusted(0, -VeilRise, 0, 0); }
+    QRectF veil() const { return QRectF(rect()).adjusted(0, -veilRise(), 0, 0); }
+
+    int neededHeight() const { return theme::current().measure(theme::measures().tile) + GearFoot + lift(); }
 
 protected:
     void paintEvent(QPaintEvent* event) override
@@ -156,9 +159,11 @@ protected:
                 if (!seen.isEmpty()) { m_rows->render(&on, seen.topLeft() + at, QRegion(seen), QWidget::DrawChildren); }
                 Veil::paint(on, veil(), theme.colours().frame, false, solid());
             });
+            ControlState touched = state;
+            touched.focus = false;                          // Its ring is that of the shelf.
+            theme.paintButton(painter, shelf.adjusted(3, 3, -3, -3), ButtonLook::Command, touched);
             painter.setOpacity(1);
             theme::paintWhole(*this, *event, shelf.toAlignedRect());
-            if (state.over || state.down) { theme::fillRounded(painter, shelf, high / 2, theme::warmed(state, theme::withAlpha(theme.colours().over, 0), theme.colours().over, theme.colours().key)); }
         }
         painter.setPen(theme.colours().ink);
         if (!m_isOverHeading || (theme.hasShelves() && m_shelf > 0)) { textblock::paint(painter, word.adjusted(0, 0, 8, 0), m_word, font(), word.height()); }
@@ -172,19 +177,29 @@ protected:
     void wheelEvent(QWheelEvent* event) override { QApplication::sendEvent(m_scroll->viewport(), event); }
 
 private:
+    /**
+     * So much higher than the gear it begins, for it is the capitals that have to be level with that, and they do not stand in the
+     * middle of their line. Not the word alone: it lies over the real one on their way up, and has to keep its place in here.
+     */
+    int lift() const
+    {
+        if (!theme::current().hasShelves()) { return 0; }
+        const int line = wordRect().height();
+        return qRound(textblock::baseline(font(), line) - QFontMetricsF(font()).capHeight() / 2 - line / 2.0);
+    }
     QRectF sign() const
     {
         const double side = theme::current().measure(14);
         const QRect word = wordRect();
-        return { word.right() + 1.0 + theme::current().measure(7), word.center().y() + 2 - side / 2, side, side };
+        return { word.right() + 1.0 + theme::current().measure(7), word.center().y() + std::max(lift(), 1) + 1 - side / 2, side, side };
     }
     QRectF shelf() const
     {
         const Theme& theme = theme::current();
         const QRect word = wordRect();
         const double high = theme.measure(theme.measures().plate); // That of the gear beside it.
-        const double before = std::min(double(theme.measure(16)), word.left() - 2.0);
-        return { word.left() - before, word.center().y() + 1 - high / 2, sign().right() - word.left() + 2 * before, high };
+        const double before = word.left() - ShelfLeft;
+        return { ShelfLeft, word.center().y() + 1 + lift() - high / 2, sign().right() - word.left() + 2 * before, high };
     }
 
     QuietScroll* m_scroll;
@@ -614,7 +629,7 @@ void RowPanel::placeFoot()
     const PanelRow* firstRow = m_rows.value(QStringLiteral("settings.popups"));
     if (!title || !firstRow) { return; }
     m_foot->setHeading(*title);
-    const int height = theme::current().measure(theme::measures().tile) + GearFoot;
+    const int height = m_foot->neededHeight();
     const int lowest = this->height() - height;
     const int own = title->y() - scrollPosition() - m_foot->wordRect().top(); // There it lies exactly over the real one.
     const bool isBelow = own > lowest;
@@ -633,7 +648,7 @@ void RowPanel::placeFoot()
     // The rows go on below the foot, and it lets go of its word as the real one comes up through it.
     m_foot->setShelf(std::clamp(1 - double(lowest - own) / theme::current().measure(ShelfGoes), 0.0, 1.0));
     // Without a foot the rows end at the edge of the window, and fade there as well.
-    const int veil = isBelow ? height + Foot::VeilRise : Foot::VeilRise;
+    const int veil = m_foot->veilRise() + (isBelow ? height : 0);
     m_veil->setSolid(isBelow ? m_foot->solid() : 0);
     m_veil->setGeometry(0, this->height() - veil, m_body->width(), veil);
     m_veil->setVisible(isBelow || scrollPosition() < m_scroll->verticalScrollBar()->maximum());

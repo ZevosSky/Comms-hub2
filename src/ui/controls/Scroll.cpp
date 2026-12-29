@@ -81,7 +81,9 @@ Veil::Veil(QColor Colours::* ground, bool above, QWidget* parent) : QWidget(pare
 void Veil::paint(QPainter& painter, const QRectF& area, const QColor& ground, bool above, int solid)
 {
     QLinearGradient out(0, above ? area.bottom() : area.top(), 0, above ? area.top() + solid : area.bottom() - solid);
-    for (const auto& [at, share] : { std::pair(0.0, 0.0), std::pair(.4, .3), std::pair(1.0, 1.0) }) { out.setColorAt(at, theme::withAlpha(ground, share)); }
+    const auto fade = [&](std::initializer_list<std::pair<double, double>> stops) { for (const auto& [at, share] : stops) { out.setColorAt(at, theme::withAlpha(ground, share)); } };
+    if (solid > 0) { fade({ { 0, 0 }, { .35, .25 }, { .7, .75 }, { .9, .96 }, { 1, 1 } }); } // Rows end within it, and softly. Else at an edge.
+    else { fade({ { 0, 0 }, { .4, .3 }, { 1, 1 } }); }
     painter.fillRect(area, out);
 }
 

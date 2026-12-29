@@ -40,7 +40,7 @@ protected:
 
 private:
     void makeRoom();
-    int widthWithWords() const;                             ///< What the bar needs for them, whichever app is open.
+    int widthNeeded(bool withWords) const;                  ///< Whichever app is open. Without words: for the signs alone, none of them on another.
 
     const BubbleBarLook m_look;
     AppPicture* m_picture;                                  // Children, owned by Qt's parent link.

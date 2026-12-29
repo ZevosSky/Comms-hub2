@@ -167,8 +167,8 @@ void sendOrderBack(const MasterKeys& keys)
     wipe(&order, sizeof order);
 }
 
-/** Until Comms Hub has gone, or somebody has taken the mount away. What is open would go on working then, but nothing else. */
-void waitForTheEnd(const char* place, const MasterKeys& keys)
+/** Until Comms Hub has gone, or somebody has taken the mount away: then true. */
+bool waitForTheEnd(const char* place, const MasterKeys& keys)
 {
     // -1, if this system hides it: then only the last file that is closed tells us.
     pollfd waiting[] { { mount::SocketNumber, POLLIN, 0 }, { ::open("/proc/self/mounts", O_RDONLY | O_CLOEXEC), POLLPRI, 0 } };
@@ -179,10 +179,10 @@ void waitForTheEnd(const char* place, const MasterKeys& keys)
         {
             char word = 0;
             const ssize_t got = ::recv(mount::SocketNumber, &word, sizeof word, 0);
-            if (got == 0 || (got < 0 && errno != EINTR)) { return; }
+            if (got == 0 || (got < 0 && errno != EINTR)) { return false; }
             if (got > 0 && word == mount::AskForOrder) { sendOrderBack(keys); }
         }
-        if (waiting[1].revents != 0 && !isMounted(place)) { return; }
+        if (waiting[1].revents != 0 && !isMounted(place)) { return true; }
     }
 }
 
@@ -262,8 +262,15 @@ int main(int count, char* arguments[])
     handOver.start(arguments[place]);
     report(Outcome::Serving, std::size_t(place - 3), {});
 
-    waitForTheEnd(arguments[place], server->keys());
-    ::shutdown(mount::SocketNumber, SHUT_RDWR);             // If Comms Hub is still there, it has to learn of it.
+    if (waitForTheEnd(arguments[place], server->keys()))
+    {
+        // As if we had been killed, but with all that was written until now. What is open would go on working, and that does harm: once Comms
+        // Hub learns of it, it closes its pages. The engine then looks for the files that they had open, finds none by that name, and strikes
+        // them out of its list for good.
+        handOver.finish();
+        waitUntil(*server, QuietAfterwards, [&] { return !isServing || handOver.isOver(); });
+        ::_exit(0);
+    }
     fusermount::takeAway(arguments[place]);
     // Usually the last file is closed a moment later. But a browser can hang, or Comms Hub itself wait for us with a file open. What
     // the kernel still keeps of such a file would be lost with us.

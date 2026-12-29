@@ -1034,7 +1034,8 @@ void tst_vault_folder::goesAroundWhatStaysMounted()
     QCOMPARE(VaultMount::placesFor(one.path(), mounts.readAll()).size(), 2);
 }
 
-/** T8: by the user, or by a system that takes the runtime folder away. The browser must not go on in the folder below. */
+/** T8: by the user, or by a system that takes the runtime folder away. The browser must not go on in the folder below, and what it writes from
+ *  then on does not count: it would strike out the files that it does not find any more. */
 void tst_vault_folder::endsWhenItsMountIsTakenAway()
 {
     VaultMount shown;
@@ -1046,12 +1047,12 @@ void tst_vault_folder::endsWhenItsMountIsTakenAway()
     pollfd waiting { shown.socket(), POLLIN, 0 };
     QCOMPARE(::poll(&waiting, 1, 5000), 1);
     QVERIFY(::geteuid() == 0 || !write(path + u"/f"_s, "text"));
-    QCOMPARE(open.write("more"), 4);
+    open.write("more");                                     // It may work or not.
     open.close();
     QVERIFY(shown.waitForEnd(5000));
     if (!mount(shown)) { return; }
     QVERIFY(write(path + u"/f"_s, "text"));
-    QCOMPARE(read(path + u"/open"_s), "textmore");
+    QCOMPARE(read(path + u"/open"_s), "text");
     shown.end();
     QVERIFY(shown.waitForEnd(5000));                        // Nobody waits any more after the last test.
 }

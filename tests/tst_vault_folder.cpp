@@ -33,11 +33,26 @@
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/statfs.h>
+#include <sys/statvfs.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 using namespace hub;
 using namespace Qt::StringLiterals;
+
+/** What a disk says that is nearly full. 0: ask the real one. */
+static std::atomic<quint64> freeBytes { 0 };
+
+extern "C" int fstatvfs(int file, struct statvfs* now) noexcept
+{
+    struct statfs real {};
+    if (::fstatfs(file, &real) != 0) { return -1; }
+    *now = {};
+    now->f_bsize = now->f_frsize = 4096;
+    now->f_bavail = (freeBytes > 0 ? freeBytes.load() : quint64(real.f_bavail) * quint64(real.f_bsize)) / 4096;
+    return 0;
+}
 
 namespace
 {
@@ -108,6 +123,71 @@ private:
     rlimit m_limit {};
 };
 
+/** Speaks to a FolderServer as the kernel does. */
+class PlayedKernel
+{
+public:
+    explicit PlayedKernel(const QString& folder)
+    {
+        int ends[2] { -1, -1 };
+        if (::socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, ends) != 0) { return; }
+        m_end = ends[0];
+        m_server = std::make_unique<FolderServer>(::open(QFile::encodeName(folder).constData(), O_RDONLY | O_DIRECTORY | O_CLOEXEC), ends[1], someKeys(), ::getpid());
+        fuse_init_in hello {};
+        hello.major = FUSE_KERNEL_VERSION;
+        hello.minor = 31;
+        hello.flags = ~0u;
+        m_isUp = send(message(FUSE_INIT, 0, bytesOf(hello))) && m_server->greet() && errorOf(answer()) == 0;
+        if (m_isUp) { m_serving = std::jthread([this] { m_server->serve(); }); }
+    }
+    ~PlayedKernel()
+    {
+        ::shutdown(m_end, SHUT_RDWR);
+        ::close(m_end);
+    }
+    PlayedKernel(const PlayedKernel&) = delete;
+    PlayedKernel& operator=(const PlayedKernel&) = delete;
+
+    bool isUp() const { return m_isUp; }
+    QByteArray message(quint32 what, quint64 node, const QByteArray& body)
+    {
+        fuse_in_header head {};
+        head.len = quint32(sizeof head) + quint32(body.size());
+        head.opcode = what;
+        head.unique = ++m_unique;
+        head.nodeid = node;
+        head.uid = ::getuid();
+        head.pid = quint32(::getpid());
+        return QByteArray(reinterpret_cast<const char*>(&head), sizeof head) + body;
+    }
+    bool send(const QByteArray& bytes) const { return ::send(m_end, bytes.constData(), size_t(bytes.size()), 0) == bytes.size(); }
+    /** To the last one, others are thrown away. */
+    QByteArray answer()
+    {
+        for (;;)
+        {
+            pollfd waiting { m_end, POLLIN, 0 };
+            if (::poll(&waiting, 1, 20000) != 1) { return {}; }
+            const ssize_t got = ::recv(m_end, m_buffer.data(), size_t(m_buffer.size()), 0);
+            fuse_out_header head {};
+            if (got < ssize_t(sizeof head)) { return {}; }
+            std::memcpy(&head, m_buffer.constData(), sizeof head);
+            if (head.len != got) { return {}; }
+            if (head.unique == m_unique) { return m_buffer.first(got); }
+        }
+    }
+    static QByteArray bytesOf(const auto& body) { return QByteArray(reinterpret_cast<const char*>(&body), sizeof body); }
+    static int errorOf(const QByteArray& bytes) { return bytes.size() < 16 ? 1 : reinterpret_cast<const fuse_out_header*>(bytes.constData())->error; }
+
+private:
+    int m_end = -1;
+    std::unique_ptr<FolderServer> m_server;
+    std::jthread m_serving;
+    quint64 m_unique = 0;
+    bool m_isUp = false;
+    QByteArray m_buffer { 200000, Qt::Uninitialized };
+};
+
 } // namespace
 
 class tst_vault_folder : public QObject
@@ -129,6 +209,7 @@ private slots:
 
     // The messages of the kernel, played by the test.
     void looksAtEveryMessage();
+    void writesPastTheCacheWithLittleRoom();
 
     // The mount.
     void isAFolderLikeAnyOther();
@@ -427,51 +508,13 @@ void tst_vault_folder::looksAtEveryMessage()
 {
     const QString folder = m_folder->filePath(u"f"_s);
     QVERIFY(QDir().mkpath(folder));
-    int ends[2];
-    QCOMPARE(::socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, ends), 0);
-    FolderServer server(::open(QFile::encodeName(folder).constData(), O_RDONLY | O_DIRECTORY | O_CLOEXEC), ends[1], someKeys(), ::getpid());
-
-    quint64 unique = 0;
-    const auto message = [&](quint32 what, quint64 node, const QByteArray& body)
-    {
-        fuse_in_header head {};
-        head.len = quint32(sizeof head) + quint32(body.size());
-        head.opcode = what;
-        head.unique = ++unique;
-        head.nodeid = node;
-        head.uid = ::getuid();
-        head.pid = quint32(::getpid());
-        return QByteArray(reinterpret_cast<const char*>(&head), sizeof head) + body;
-    };
-    const auto bytesOf = [](const auto& body) { return QByteArray(reinterpret_cast<const char*>(&body), sizeof body); };
-    const auto send = [&](const QByteArray& bytes) { return ::send(ends[0], bytes.constData(), size_t(bytes.size()), 0) == bytes.size(); };
-    QByteArray buffer(200000, Qt::Uninitialized);
-    // The answer to the last one, others are thrown away.
-    const auto answer = [&]() -> QByteArray
-    {
-        for (;;)
-        {
-            pollfd waiting { ends[0], POLLIN, 0 };
-            if (::poll(&waiting, 1, 20000) != 1) { return {}; }
-            const ssize_t got = ::recv(ends[0], buffer.data(), size_t(buffer.size()), 0);
-            fuse_out_header head {};
-            if (got < ssize_t(sizeof head)) { return {}; }
-            std::memcpy(&head, buffer.constData(), sizeof head);
-            if (head.len != got) { return {}; }
-            if (head.unique == unique) { return buffer.first(got); }
-        }
-    };
-    const auto errorOf = [](const QByteArray& bytes) { return bytes.size() < 16 ? 1 : reinterpret_cast<const fuse_out_header*>(bytes.constData())->error; };
-
-    fuse_init_in hello {};
-    hello.major = FUSE_KERNEL_VERSION;
-    hello.minor = 31;
-    hello.flags = ~0u;
-    QVERIFY(send(message(FUSE_INIT, 0, bytesOf(hello))));
-    QVERIFY(server.greet());
-    QCOMPARE(errorOf(answer()), 0);
-    const std::jthread serving([&] { server.serve(); });
-    const auto stop = qScopeGuard([&] { ::shutdown(ends[0], SHUT_RDWR); ::close(ends[0]); });
+    PlayedKernel kernel(folder);
+    QVERIFY(kernel.isUp());
+    const auto bytesOf = [](const auto& body) { return PlayedKernel::bytesOf(body); };
+    const auto message = [&](quint32 what, quint64 node, const QByteArray& body) { return kernel.message(what, node, body); };
+    const auto send = [&](const QByteArray& bytes) { return kernel.send(bytes); };
+    const auto answer = [&] { return kernel.answer(); };
+    const auto errorOf = [](const QByteArray& bytes) { return PlayedKernel::errorOf(bytes); };
 
     // Something that is there, so that the wrong ones have something to be wrong about.
     fuse_create_in create {};
@@ -523,6 +566,58 @@ void tst_vault_folder::looksAtEveryMessage()
     QVERIFY(std::filesystem::remove_all(folder.toStdString()) > 1 && QDir().mkpath(folder));
     // And nothing outside.
     QCOMPARE(QDir(m_folder->path()).entryList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot), QStringList { u"f"_s });
+}
+
+/** What the kernel has accepted may find no room later, and the browser does not look at the error as it closes a file: it put an empty file in the
+ *  place of the old one. Past the cache it hears of that in time. One way for all who have the file open. */
+void tst_vault_folder::writesPastTheCacheWithLittleRoom()
+{
+    const auto restore = qScopeGuard([] { freeBytes = 0; });
+    const QString folder = m_folder->filePath(u"f"_s);
+    QVERIFY(QDir().mkpath(folder));
+    PlayedKernel kernel(folder);
+    QVERIFY(kernel.isUp());
+    // How the kernel is told to treat it, or an error.
+    const auto make = [&](const char* name) -> int
+    {
+        fuse_create_in create {};
+        create.flags = O_RDWR;
+        if (!kernel.send(kernel.message(FUSE_CREATE, FUSE_ROOT_ID, PlayedKernel::bytesOf(create) + QByteArray(name) + '\0'))) { return -1; }
+        const QByteArray said = kernel.answer();
+        fuse_open_out opened {};
+        if (PlayedKernel::errorOf(said) != 0 || said.size() < qsizetype(sizeof opened)) { return -1; }
+        std::memcpy(&opened, said.constData() + said.size() - sizeof opened, sizeof opened);
+        return int(opened.open_flags);
+    };
+    const auto open = [&](quint64 node, int how) -> int
+    {
+        fuse_open_in given {};
+        given.flags = quint32(how);
+        if (!kernel.send(kernel.message(FUSE_OPEN, node, PlayedKernel::bytesOf(given)))) { return -1; }
+        const QByteArray said = kernel.answer();
+        fuse_open_out opened {};
+        if (PlayedKernel::errorOf(said) != 0 || said.size() < qsizetype(sizeof opened)) { return -1; }
+        std::memcpy(&opened, said.constData() + said.size() - sizeof opened, sizeof opened);
+        return int(opened.open_flags);
+    };
+    const auto close = [&](quint64 node) { return kernel.send(kernel.message(FUSE_RELEASE, node, PlayedKernel::bytesOf(fuse_release_in {}))) && PlayedKernel::errorOf(kernel.answer()) == 0; };
+    constexpr quint64 Megabyte = 1024 * 1024;
+
+    freeBytes = 1000 * Megabyte;
+    QCOMPARE(make("first"), int(FOPEN_KEEP_CACHE));         // The second node, after the top.
+    freeBytes = Megabyte;
+    QCOMPARE(open(2, O_WRONLY), int(FOPEN_KEEP_CACHE));     // As the one who has it open.
+    QVERIFY(close(2) && close(2));
+    QCOMPARE(open(2, O_RDONLY), int(FOPEN_KEEP_CACHE));     // Whoever only reads loses nothing.
+    QVERIFY(close(2));
+    QCOMPARE(open(2, O_WRONLY), int(FOPEN_DIRECT_IO));
+    QCOMPARE(make("second"), int(FOPEN_DIRECT_IO));
+    freeBytes = 1000 * Megabyte;
+    QCOMPARE(open(2, O_RDWR), int(FOPEN_DIRECT_IO));
+    QVERIFY(close(2) && close(2));
+    QCOMPARE(open(2, O_RDWR), 0);                           // What the kernel may still remember of it is older than what was written.
+    QVERIFY(close(2));
+    QCOMPARE(open(2, O_RDWR), int(FOPEN_KEEP_CACHE));
 }
 
 // ----------------------------------------------------------------------------------------------------------- the mount

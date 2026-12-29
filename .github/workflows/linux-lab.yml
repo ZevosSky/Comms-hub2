@@ -41,7 +41,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # What pull requests have built has another name, so it is never taken.
+      # A pull request brings its own build.yml, and that can give its package any name. So its runs are refused, and not only passed over.
       - name: The package
         env:
           RUN: ${{ inputs.run }}
@@ -53,10 +53,13 @@ jobs:
             case "$name" in slack|google|teams|discord|messenger) ;; *) echo "::error::There is no such page"; exit 1 ;; esac
           done
           if [ -z "$RUN" ]; then
-            RUN=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow build.yml --branch main --event push --status success --limit 1 \
-              --json databaseId --jq '.[].databaseId')
+            RUN=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow build.yml --branch main --status success --limit 50 \
+              --json databaseId,event --jq 'map(select(.event != "pull_request"))[0].databaseId // empty')
+            if [ -z "$RUN" ]; then echo "::error::main has no good run"; exit 1; fi
           fi
-          gh run view "$RUN" --repo "$GITHUB_REPOSITORY" --json databaseId,headBranch,headSha,createdAt
+          about=$(gh run view "$RUN" --repo "$GITHUB_REPOSITORY" --json databaseId,event,headBranch,headSha,createdAt)
+          echo "$about"
+          if [ "$(jq -r .event <<< "$about")" = pull_request ]; then echo "::error::Nothing that a pull request has built"; exit 1; fi
           gh run download "$RUN" --repo "$GITHUB_REPOSITORY" --name comms-hub-native-linux --dir files
           ls -l files
       # Mesa computes the pictures where the program wants OpenGL: there is no graphics card here.

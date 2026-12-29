@@ -88,6 +88,7 @@ struct VaultState
     QDateTime clearedAt;
     /** Windows: too large. To wake them would take too long, so they are encrypted only when the program ends. */
     QStringList onlyAtEnd;
+    QStringList unreadable;                                 ///< Windows: what is encrypted of these is damaged, or its key is not there.
 };
 
 /** For the words. */

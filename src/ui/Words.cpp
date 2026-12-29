@@ -126,6 +126,11 @@ QString didNotLoad(const ServiceState& state, const QString& name)
         return about(QStringLiteral("What "), name, QStringLiteral(" has stored is damaged and cannot be opened. Sign in again to go on. "
                                                                    "The damaged file is kept beside it."));
     }
+    if (state.reason == LoadFailure::NoKey)
+    {
+        return about(QStringLiteral("What "), name, QStringLiteral(" has stored is encrypted with a key that is not on this computer. "
+                                                                   "Perhaps a newer Comms Hub has done that. Nothing was changed."));
+    }
     // An engine that has no words for it gives its own name of the error, such as "net::ERR_INVALID_RESPONSE".
     return state.error.contains(QStringLiteral("ERR_")) ? QStringLiteral("Comms Hub keeps trying.") : state.error;
 }
@@ -270,7 +275,7 @@ QString protection(const DiskProtection& now)
 #endif
         break;
     case State::NoMount: all = { obstacle(now.obstacle, now.detail), whatHelps(now.obstacle) }; break;
-    case State::NextTime: all = { QStringLiteral("Comms Hub encrypts them at its next start.") }; break;
+    case State::NextTime: all = { QStringLiteral("Comms Hub encrypts them from its next start on.") }; break;
     case State::NoKeyPlace: all = { QStringLiteral("Their key could not be saved. Perhaps the disk is full. The next start tries again.") }; break;
     }
     if (!now.left.isEmpty())
@@ -278,8 +283,10 @@ QString protection(const DiskProtection& now)
         const QString needed = QLocale().formattedDataSize(now.neededBytes, 1, QLocale::DataSizeTraditionalFormat);
         all.append(now.neededBytes > 0 ? QStringLiteral("To encrypt the rest, %1 have to be free on the disk.").arg(needed)
                                        : QStringLiteral("The rest could not be encrypted."));
-        all.append(QStringLiteral("The next start tries again."));
+        all.append(now.state == State::WhileAsleep ? QStringLiteral("Comms Hub tries again when you quit.") : QStringLiteral("The next start tries again."));
     }
+    if (!now.atQuit.isEmpty()) { all.append(QStringLiteral("What takes long to open is encrypted only when you quit.")); }
+    if (!now.unreadable.isEmpty()) { all.append(QStringLiteral("Some can't be opened: the pages of those apps say why.")); }
     if (now.hasTraces)
     {
         all.append(QStringLiteral("What was stored before may still be found in free parts of the disk. "

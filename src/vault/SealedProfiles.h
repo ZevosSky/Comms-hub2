@@ -55,6 +55,7 @@ public:
         QStringList noRoom;                                 ///< Those stay in the clear.
         QStringList failed;                                 ///< Those, too: a link in the profile, for example. The log says why.
         quint64 needed = 0;                                 ///< For the largest of those.
+        QStringList unreadable;                             ///< Damaged, or without its key. No page has them.
         bool operator==(const State&) const = default;
     };
 

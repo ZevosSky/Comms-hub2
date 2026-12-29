@@ -3184,6 +3184,9 @@ void TestAppHub::saysWhyAPageDidNotLoad_data()
     QTest::newRow("in use") << LoadFailure::InUse << u"Another program is using this app's sign-in data."_s
                             << u"Another program is using this app's sign-in data."_s;
     QTest::newRow("no room") << LoadFailure::NoRoom << u"1.2 GB"_s << u"There is no room on the disk to open one. It needs 1.2 GB."_s;
+    QTest::newRow("no key") << LoadFailure::NoKey << QString()
+                            << u"What one has stored is encrypted with a key that is not on this computer. Perhaps a newer Comms Hub has done that. "
+                                "Nothing was changed."_s;
     QTest::newRow("in words") << LoadFailure::Other << u"The site refused the request."_s << u"The site refused the request."_s;
     QTest::newRow("a code") << LoadFailure::Other << u"net::ERR_INVALID_RESPONSE"_s << u"Comms Hub keeps trying."_s;
 }
@@ -3202,7 +3205,7 @@ void TestAppHub::saysWhyAPageDidNotLoad()
     };
     QCOMPARE(shown(u"one didn't load"_s), 1);
     QCOMPARE(shown(text), 1);
-    QCOMPARE(shown(error), 1); // The engine's own reason, once.
+    if (!error.isEmpty()) { QCOMPARE(shown(error), 1); }    // The engine's own reason, once.
     QCOMPARE(shown(u"Check your connection"_s), 0);
 }
 

@@ -585,9 +585,28 @@ private slots:
         QCOMPARE(busy.items.at(1).detail, QStringLiteral("Slack, Te ams"));
         QCOMPARE(busy.items.at(2).detail, QStringLiteral("Gmail"));
         QVERIFY2(busy.note.startsWith(plain) && busy.note.contains(QLocale().toString(3.0, 'f', 1)) && busy.note.contains(QStringLiteral("free parts of the disk")), qPrintable(busy.note));
+        QVERIFY(busy.note.contains(QStringLiteral("The next start tries again.")));
         now.neededBytes = 0;
         QVERIFY(group(now).note.contains(QStringLiteral("could not be encrypted")));
         notes += { busy.note, group(now).note };
+
+        // On Windows an app is encrypted again and again, and each of these can come up while the program runs.
+        now = { .state = State::WhileAsleep, .key = Key::Account };
+        const QString asleep = group(now).note;
+        QVERIFY2(asleep.contains(QStringLiteral("While an app is awake")), qPrintable(asleep));
+        now.left = { QStringLiteral("Gmail") };
+        now.neededBytes = qint64(3) << 30;
+        now.atQuit = { QStringLiteral("Teams"), QStringLiteral("Sla\nck") };
+        now.unreadable = { QStringLiteral("Discord") };
+        const panel::Group troubled = group(now);
+        QCOMPARE(idsOf(&troubled).join(u' '), QStringLiteral("settings.openedWith settings.leftOver settings.atQuit settings.unreadable"));
+        QCOMPARE(troubled.items.at(1).detail, QStringLiteral("Gmail"));
+        QCOMPARE(troubled.items.at(2).detail, QStringLiteral("Teams, Sla ck"));
+        QCOMPARE(troubled.items.at(3).detail, QStringLiteral("Discord"));
+        QVERIFY2(troubled.note.startsWith(asleep) && troubled.note.contains(QStringLiteral("tries again when you quit")), qPrintable(troubled.note));
+        QVERIFY(!troubled.note.contains(QStringLiteral("next start")));
+        for (const char* part : { "encrypted only when you quit", "can't be opened" }) { QVERIFY2(troubled.note.contains(QLatin1StringView(part)), qPrintable(troubled.note)); }
+        notes.insert(troubled.note);
 
         for (const QString& note : std::as_const(notes))
         {

@@ -414,6 +414,7 @@ void ProfileVault::makeStore(MasterKeys keys)
         m_state.leftInClear = now.noRoom + now.failed;
         m_state.neededBytes = qint64(now.needed);
         m_state.onlyAtEnd = now.onlyAtEnd;
+        m_state.unreadable = now.unreadable;
         emit changed();
     });
     m_store->tidy();

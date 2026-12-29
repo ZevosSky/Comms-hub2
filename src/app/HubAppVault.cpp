@@ -73,6 +73,8 @@ DiskProtection HubApp::protection() const
     now.waiting = namesIn(vault.waiting);
     now.left = namesIn(vault.leftInClear);
     now.neededBytes = vault.neededBytes;
+    now.atQuit = namesIn(vault.onlyAtEnd);
+    now.unreadable = namesIn(vault.unreadable);
     now.hasTraces = vault.clearedAt.isValid() && vault.clearedAt.daysTo(QDateTime::currentDateTime()) < TracesDays;
     return now;
 }

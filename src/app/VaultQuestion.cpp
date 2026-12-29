@@ -42,7 +42,11 @@ public:
         switch (what)
         {
         case VaultState::Waits::ForKey:
+#ifdef Q_OS_WIN
+            setTexts(u"Waiting for Windows"_s, u"It keeps the key of your apps' data, and has not answered yet."_s);
+#else
             setTexts(u"Waiting for your keyring"_s, u"Comms Hub keeps the key of your apps' data there, and it has not answered yet."_s);
+#endif
             break;
         case VaultState::Waits::ForUser:
             setTexts(u"Waiting for your keyring"_s, u"Your desktop asks for its password. The key of your apps' data is in it."_s);

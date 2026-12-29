@@ -251,9 +251,16 @@ void SealedProfiles::note(const QString& profile, Task task, const StoreResult& 
     qCDebug(signIns).noquote() << profile << wordFor(task) << wordFor(result.outcome) << result.why;
     if (task == Task::Forget && result.outcome == Outcome::Done) { m_forgotten.insert(profile); }
     if (task == Task::GetBack) { m_forgotten.remove(profile); }
-    if (task != Task::PutAway && task != Task::Forget) { return; }
+    if (task == Task::Settle || task == Task::GoBack) { return; }
 
     const State before = m_state;
+    if (task != Task::PutAway) { m_state.unreadable.removeAll(profile); }
+    if (task == Task::GetBack)
+    {
+        if (result.outcome == Outcome::Damaged || result.outcome == Outcome::NoKey) { m_state.unreadable.append(profile); }
+        if (m_state != before) { emit changed(); }
+        return;
+    }
     m_state.onlyAtEnd.removeAll(profile);
     m_state.failed.removeAll(profile);
     m_needed.remove(profile);

@@ -100,6 +100,8 @@ Group protectionGroup(const DiskProtection& now)
     };
     list(u"settings.encrypting"_s, u"Being encrypted"_s, now.waiting);
     list(u"settings.leftOver"_s, u"Not encrypted yet"_s, now.left);
+    list(u"settings.atQuit"_s, u"Encrypted when you quit"_s, now.atQuit);
+    list(u"settings.unreadable"_s, u"Can't be opened"_s, now.unreadable);
     return group;
 }
 

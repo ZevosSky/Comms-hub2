@@ -239,6 +239,8 @@ void tst_vault_store::withoutAKeyNothingIsLost()
     QCOMPARE(read(cookiesOf(Mail)), "cookies of app-mail");
     QCOMPARE(run(*all, Task::PutAway, Mail), Outcome::NoKey);
     QCOMPARE(run(*all, Task::GetBack, Chat), Outcome::NoKey);
+    run(*all, Task::PutAway, Chat);                         // There is nothing to put away, and that says nothing about the other.
+    QCOMPARE(all->state().unreadable, QStringList { Chat });
     QVERIFY(QFileInfo::exists(beside(Chat) + u".sealed"_s));
     QVERIFY(end(*all));
     QCOMPARE(read(cookiesOf(Mail)), "cookies of app-mail");
@@ -308,13 +310,18 @@ void tst_vault_store::aDamagedOneIsKept()
     bad[bad.size() / 2] = char(bad[bad.size() / 2] ^ 1);
     QVERIFY(write(beside(Mail) + u".sealed"_s, bad));
     const auto all = store();
+    QSignalSpy changed(all.get(), &SealedProfiles::changed);
     QCOMPARE(run(*all, Task::GetBack, Mail), Outcome::Damaged);
     QCOMPARE(run(*all, Task::GetBack, Mail), Outcome::Damaged); // Nothing happens to it by itself.
+    QCOMPARE(all->state().unreadable, QStringList { Mail });
+    QCOMPARE(changed.size(), 1);
     QCOMPARE(read(beside(Mail) + u".sealed"_s), bad);
     QVERIFY(all->setAside(Mail));
     QCOMPARE(run(*all, Task::GetBack, Mail), Outcome::Done);
     QVERIFY(!QFileInfo::exists(folderOf(Mail)));
     QCOMPARE(read(beside(Mail) + u".damaged"_s), bad);
+    QCOMPARE(all->state().unreadable, QStringList());
+    QCOMPARE(changed.size(), 2);
 }
 
 void tst_vault_store::whatIsForgottenStaysAway()

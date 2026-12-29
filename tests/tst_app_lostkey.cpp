@@ -1,13 +1,16 @@
 /**
  * @file tst_app_lostkey.cpp
  * @brief What is encrypted can't be opened any more. Nobody may be kept out of the program for good, and nothing may be deleted.
- *        And a version that may have to give way to the one before encrypts nothing.
+ *        And on Windows: a version that may have to give way to the one before encrypts nothing, and the settings say what is not encrypted.
  *
  * On both systems, and on Windows with the real protection for the account. More for Linux is in tst_app_vault.
  */
+#include "FakeWebView.h"
+#include "app/HubApp.h"
 #include "app/ProfileVault.h"
 #include "app/VaultQuestion.h"
 #include "boxes/Box.h"
+#include "engine/Engine.h"
 #include "ui/ThemeHost.h"
 #include "vault/VaultKeeper.h"
 #include "vault/VaultMount.h"
@@ -76,6 +79,21 @@ QStringList answer(ProfileVault& vault, QStringList presses, bool& goesOn, const
     goesOn = VaultQuestion(vault, false).open();
     return presses.isEmpty() ? said : QStringList();
 }
+
+#ifdef Q_OS_WIN
+class PageEngine final : public Engine
+{
+public:
+    QString description() const override { return u"Test engine"_s; }
+    std::unique_ptr<WebView> createView(const Service& service, WebViewDelegate&) override { return std::make_unique<test::FakeWebView>(m_views, service); }
+    void releaseProfile(const QString&) override {}
+    void deleteProfileData(const QString&, std::function<void(bool)> done) override { done(true); }
+    QList<qint64> sharedProcessIds() const override { return {}; }
+
+private:
+    test::FakeWebViews m_views;
+};
+#endif
 
 } // namespace
 
@@ -244,6 +262,43 @@ private slots:
         stays->goOn();
         quit(*stays);
         QVERIFY(QFile::exists(encrypted()) && !QFile::exists(mail));
+#else
+        QSKIP("Only there. For Linux see tst_app_vault.");
+#endif
+    }
+
+    void theSettingsKnowWhatIsNotEncryptedOnWindows()
+    {
+#ifdef Q_OS_WIN
+        const auto cookies = [this](const QString& name) { return data(u"profiles/EBWebView/WV2Profile_%1/Network/Cookies"_s.arg(name)); };
+        const auto vault = vaultIn();
+        open(*vault);
+        HubOptions options;
+        options.dataFolder = m_folder->path();
+        options.downloadFolder = m_folder->path();
+        options.desktopIntegration = false;
+        options.vault = vault.get();
+        HubApp app(std::move(options), std::make_unique<PageEngine>());
+        app.start();
+        const auto now = [&app] { return app.snapshot().protection; };
+        QCOMPARE(now().state, DiskProtection::State::WhileAsleep);
+        QCOMPARE(now().key, DiskProtection::Key::Account);
+        QVERIFY(now().left.isEmpty() && now().atQuit.isEmpty() && now().unreadable.isEmpty());
+
+        put(cookies(u"app-slack"_s), "signed in");
+        put(data(u"vault/app-slack.slow"_s), "2400");
+        put(cookies(u"app-discord"_s), "signed in");
+        vault->store()->found(u"app-discord"_s, u"C:\\somewhere\\Profile 7"_s); // Edge has it in another folder than we think.
+        put(data(u"vault/app-teams.sealed"_s), "damaged");
+        vault->store()->run(ProfileStore::Task::PutAway, u"app-slack"_s, [](const StoreResult&) {});
+        vault->store()->run(ProfileStore::Task::PutAway, u"app-discord"_s, [](const StoreResult&) {});
+        vault->store()->run(ProfileStore::Task::GetBack, u"app-teams"_s, [](const StoreResult&) {});
+        QTRY_COMPARE(now().atQuit, QStringList { u"Slack"_s });
+        QTRY_COMPARE(now().left, QStringList { u"Discord"_s });
+        QTRY_COMPARE(now().unreadable, QStringList { u"Teams"_s });
+        QCOMPARE(now().neededBytes, 0);
+        vault->store()->run(ProfileStore::Task::Forget, u"app-teams"_s, [](const StoreResult&) {});
+        QTRY_VERIFY(now().unreadable.isEmpty());
 #else
         QSKIP("Only there. For Linux see tst_app_vault.");
 #endif

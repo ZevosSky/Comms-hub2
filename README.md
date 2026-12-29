@@ -509,6 +509,9 @@ While an app is awake, after a crash, and when the PC is shut down with Comms Hu
 run again. A profile that takes long to open is encrypted only when you quit. The cookies are encrypted by Edge all the time. Turn on
 Windows' own device encryption against a stolen PC.
 
+If a profile could not be encrypted, for want of room on the disk for example, it stays as it is and its app works on. The settings name
+such apps.
+
 It does not protect you from
 
 - a program that runs as your user and is made for this. It can ask the system for the key like Comms Hub does, read what you type, or put

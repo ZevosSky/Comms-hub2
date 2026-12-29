@@ -352,6 +352,8 @@ private slots:
             { u"changing", { .state = State::Encrypted, .key = Key::Passphrase, .isChanging = true } },
             { u"busy", { .state = State::Encrypted, .key = Key::Keyring, .waiting = names, .left = { u"Gmail"_s }, .neededBytes = qint64(3435973836), .hasTraces = true } },
             { u"windows", { .state = State::WhileAsleep, .key = Key::Account } },
+            { u"windows-busy", { .state = State::WhileAsleep, .key = Key::Account, .left = { u"Gmail"_s }, .neededBytes = qint64(3435973836),
+                                 .atQuit = names, .unreadable = { u"Discord"_s } } },
             { u"no-package", { .state = State::NoMount, .obstacle = Obstacle::NoPackage } },
             { u"refused", { .state = State::NoMount, .obstacle = Obstacle::Refused, .detail = u"fusermount3: mount failed: Operation not permitted"_s } },
             { u"no-key-place", { .state = State::NoKeyPlace } },

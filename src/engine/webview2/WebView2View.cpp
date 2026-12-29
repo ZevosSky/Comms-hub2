@@ -536,7 +536,7 @@ void View::creationFailed(const StoreResult& trouble)
         creationFailed(QLocale().formattedDataSize(static_cast<qint64>(trouble.needed), 1, QLocale::DataSizeTraditionalFormat), LoadFailure::NoRoom);
         break;
     case Outcome::Damaged: creationFailed({}, LoadFailure::Damaged); break;
-    case Outcome::NoKey: creationFailed(u"What it has stored needs a key that Comms Hub does not have. Nothing was changed."_s); break;
+    case Outcome::NoKey: creationFailed({}, LoadFailure::NoKey); break;
     // Tried again soon, because most of it passes by itself: a virus scanner, a backup.
     default: creationFailed(u"What it has stored cannot be opened (%1). Comms Hub keeps trying."_s.arg(trouble.why), LoadFailure::InUse); break;
     }

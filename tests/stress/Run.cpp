@@ -112,7 +112,7 @@ bool Run::prepare(QString* problem)
     if (!input) { return false; }
     m_player = std::make_unique<Player>(std::move(input));
     m_presses = std::make_unique<Presses>([this] { return hub(); }, *m_pages);
-    m_life = std::make_unique<Life>(m_options.folder, *m_pages, [this] { m_presses->linkOpened(); });
+    m_life = std::make_unique<Life>(m_options.folder, *m_pages, m_options.isEncrypted, [this] { m_presses->linkOpened(); });
     m_world = std::make_unique<World>(Reach { .hub = [this] { return hub(); }, .pages = m_pages.get(), .textScale = m_textScale, .dataFolder = m_life->dataFolder(), .ownScreen = m_options.ownScreen });
     const auto& themes = ThemeHost::table();
     const QString theme = m_options.theme.isEmpty() ? themes.at(size_t(m_options.seed / 2) % themes.size()).id : m_options.theme;

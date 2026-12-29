@@ -220,9 +220,9 @@ class WebPages final : public Pages
 public:
     bool listen() { return m_server.listen(); }
 
-    std::unique_ptr<Engine> makeEngine(const QString& profiles, QString* problem) override
+    std::unique_ptr<Engine> makeEngine(const EngineOptions& wishes, QString* problem) override
     {
-        std::unique_ptr<Engine> engine = Engine::create({ profiles }, problem);
+        std::unique_ptr<Engine> engine = Engine::create(wishes, problem);
         return engine ? std::make_unique<WatchedEngine>(std::move(engine), m_views) : nullptr;
     }
     QUrl address(const QString& app) const override { return QUrl(u"http://127.0.0.1:%1/page?app=%2"_s.arg(QString::number(m_server.port()), app)); }

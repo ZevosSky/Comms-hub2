@@ -22,7 +22,7 @@ class Pages
 public:
     virtual ~Pages() = default;
 
-    virtual std::unique_ptr<hub::Engine> makeEngine(const QString& profiles, QString* problem) = 0;
+    virtual std::unique_ptr<hub::Engine> makeEngine(const hub::EngineOptions& wishes, QString* problem) = 0;
     virtual QUrl address(const QString& app) const = 0;
 
     /**

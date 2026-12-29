@@ -8,6 +8,7 @@
 #include "Trace.h"
 
 #include "core/Types.h"
+#include "vault/VaultMount.h"
 
 #include <QList>
 #include <QString>
@@ -18,6 +19,7 @@
 namespace hub
 {
 class HubApp;
+class ProfileVault;
 }
 
 namespace stress
@@ -28,8 +30,8 @@ class Pages;
 class Life
 {
 public:
-    /** `linkOpened`: the program handed a link to the system. */
-    Life(QString folder, Pages& pages, std::function<void()> linkOpened);
+    /** `isEncrypted`: the user has turned that on before. `linkOpened`: the program handed a link to the system. */
+    Life(QString folder, Pages& pages, bool isEncrypted, std::function<void()> linkOpened);
     ~Life();
 
     /** Ten apps with test pages. The ready-made ones are hidden, and lead to test pages too: no real site is ever asked. */
@@ -49,10 +51,18 @@ public:
     bool isEnding() const { return m_quits > 0; }           ///< It has asked to end.
 
 private:
+    bool openVault(QString* problem);
+    bool isVaultOpen(QString* problem);
+
     const QString m_folder;
     Pages& m_pages;
+    const bool m_isEncrypted;
     const std::function<void()> m_linkOpened;
     hub::HubConfig m_start;
+#ifdef Q_OS_LINUX
+    hub::VaultMount m_mount;
+#endif
+    std::unique_ptr<hub::ProfileVault> m_vault;             ///< Only with encryption.
     std::unique_ptr<hub::HubApp> m_hub;
     int m_count = 0;
     int m_quits = 0;

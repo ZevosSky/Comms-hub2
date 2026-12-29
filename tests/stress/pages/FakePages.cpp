@@ -404,7 +404,7 @@ private:
 class FakePages final : public Pages
 {
 public:
-    std::unique_ptr<Engine> makeEngine(const QString&, QString*) override { return std::make_unique<FakeEngine>(m_site); }
+    std::unique_ptr<Engine> makeEngine(const EngineOptions&, QString*) override { return std::make_unique<FakeEngine>(m_site); }
     QUrl address(const QString& app) const override { return QUrl(u"https://%1.example.com/"_s.arg(app)); }
 
     void tell(const QString& app, const QString& command, int value) override

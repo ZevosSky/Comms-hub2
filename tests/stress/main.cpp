@@ -106,7 +106,8 @@ int main(int argc, char** argv)
     const QCommandLineOption spam(u"spam"_s, u"Only this: one control pressed again and again, or \"all\", one after the other."_s, u"control"_s);
     const QCommandLineOption count(u"count"_s, u"How often, with --spam."_s, u"number"_s, u"200"_s);
     const QCommandLineOption every(u"every"_s, u"Milliseconds from one press to the next, with --spam."_s, u"ms"_s, u"30"_s);
-    parser.addOptions({ folder, seed, steps, seconds, pages, input, ownScreen, blocked, hang, pictures, theme, replay, spam, count, every });
+    const QCommandLineOption encrypt(u"encrypt"_s, u"With encrypted sign-ins, which the program may turn off and on again. Only on Linux, and with \"--pages web\"."_s);
+    parser.addOptions({ folder, seed, steps, seconds, pages, input, ownScreen, blocked, hang, pictures, theme, replay, spam, count, every, encrypt });
     parser.process(app);
 
     stress::RunOptions options;
@@ -121,9 +122,18 @@ int main(int argc, char** argv)
     options.hangMs = parser.value(hang).toInt();
     options.pictureEvery = parser.value(pictures).toInt();
     options.theme = parser.value(theme);
+    options.isEncrypted = parser.isSet(encrypt);
     if (options.folder.isEmpty())
     {
         std::fprintf(stderr, "--folder is missing\n");
+        return 2;
+    }
+#ifndef Q_OS_LINUX
+    options.web = options.web && !options.isEncrypted;
+#endif
+    if (options.isEncrypted && !options.web)
+    {
+        std::fprintf(stderr, "--encrypt is there only on Linux, and with \"--pages web\"\n");
         return 2;
     }
     QString problem;

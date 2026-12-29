@@ -44,6 +44,7 @@ struct RunOptions
     QString theme {};                                       ///< Empty: by the seed.
     std::optional<bool> dark {};
     std::optional<bool> update {};                          ///< A new version is prepared and only waits for the restart.
+    bool isEncrypted = false;                               ///< The sign-ins, from the start on.
     bool tour = false;                                      ///< Each control in its turn, `count` times every `every` ms. See Tour.h.
     int count = 0;
     int every = 0;

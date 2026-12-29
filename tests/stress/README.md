@@ -38,6 +38,7 @@ What stands behind `--` goes to the program:
 | `--blocked 250` | How long the program may be deaf, in milliseconds. 250 in a release build, no limit in a debug one: with the sanitizers everything takes several times as long. |
 | `--pictures 25` | A picture every so many steps. There is one at every complaint in any case. |
 | `--theme type` | Otherwise the seed decides. |
+| `--encrypt` | Linux, with `--pages web`: begins with encrypted sign-ins. The switch in the settings is there as well, and the program begins anew after it. Needs `fuse3`. No keyring is asked. |
 
 With every third seed, 7 among them, a new version is prepared: "Restart now" is there to be pressed, and the program begins
 anew afterwards. Nothing is fetched for that.

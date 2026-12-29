@@ -400,7 +400,7 @@ void Presses::watchClick(QAbstractButton& button, QEvent* event, const std::func
     const QMetaObject::Connection counts = QObject::connect(&button, &QAbstractButton::clicked, qApp, [&clicks] { ++clicks; });
     const quint64 turn = ++m_turn;
     forgetSince();
-    if (name.contains("/Restart"_L1)) { m_closeAsked = true; }
+    if (name.contains("/Restart"_L1) || name.endsWith("/Encrypt"_L1) || name.endsWith("/Stop encrypting"_L1)) { m_closeAsked = true; }
     *result = send();
     QObject::disconnect(counts);
     if (clicks == 0 || !m_hub()) { return; }

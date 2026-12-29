@@ -12,6 +12,7 @@
 #include "FakeDockStage.h"
 
 #include "app/HubApp.h"
+#include "app/ProfileVault.h"
 #include "app/UpdateInstall.h"
 #include "core/ConfigStore.h"
 #include "ui/ThemeHost.h"
@@ -61,9 +62,22 @@ private:
 
 } // namespace
 
-Life::Life(QString folder, Pages& pages, std::function<void()> linkOpened) : m_folder(std::move(folder)), m_pages(pages), m_linkOpened(std::move(linkOpened)) {}
+Life::Life(QString folder, Pages& pages, bool isEncrypted, std::function<void()> linkOpened)
+    : m_folder(std::move(folder)), m_pages(pages), m_isEncrypted(isEncrypted), m_linkOpened(std::move(linkOpened))
+{
+}
 
-Life::~Life() = default;
+Life::~Life()
+{
+    m_hub.reset();
+    m_vault.reset();
+#ifdef Q_OS_LINUX
+    if (!m_isEncrypted) { return; }
+    m_mount.end();
+    m_mount.waitForEnd(10'000);
+    VaultMount::removePlaces(dataFolder() + u"/vault"_s);
+#endif
+}
 
 void Life::writeSettings(const QString& theme, bool dark)
 {
@@ -95,6 +109,43 @@ void Life::writeSettings(const QString& theme, bool dark)
     m_start = store.config();
 }
 
+/** As main.cpp opens it, but without a keyring. */
+bool Life::isVaultOpen(QString* problem)
+{
+    VaultPlaces places = VaultPlaces::standard(dataFolder());
+    places.hasKeyring = false;
+    places.keyFile = m_folder + u"/keys/"_s;
+    places.trialKeyFile = places.keyFile;
+    m_vault.reset();
+#ifdef Q_OS_LINUX
+    m_vault = std::make_unique<ProfileVault>(dataFolder() + u"/profiles"_s, places, &m_mount);
+#else
+    m_vault = std::make_unique<ProfileVault>(dataFolder() + u"/profiles"_s, places, nullptr);
+#endif
+    if (!m_vault->isThere()) { return true; }
+    bool isOpen = false;
+    QObject::connect(m_vault.get(), &ProfileVault::opened, m_vault.get(), [&isOpen] { isOpen = true; });
+    m_vault->open();
+    while (!isOpen) { QCoreApplication::processEvents(QEventLoop::WaitForMoreEvents); }
+    const VaultState& now = m_vault->state();
+    if (now.stage == VaultState::Stage::Ready && now.mountProblem == VaultMount::Problem::None) { return true; }
+    *problem = u"The encrypted profiles can't be opened. "_s + m_vault->problem() + ProfileVault::reason(now.mountProblem, now.mountDetail);
+    return false;
+}
+
+bool Life::openVault(QString* problem)
+{
+    if (!isVaultOpen(problem) || m_count > 1) { return problem->isEmpty(); }
+    bool isAnswered = false;
+    bool isDone = false;
+    QObject::connect(m_vault.get(), &ProfileVault::turnedOn, m_vault.get(), [&](bool done) { isDone = done; isAnswered = true; });
+    m_vault->turnOn();
+    while (!isAnswered) { QCoreApplication::processEvents(QEventLoop::WaitForMoreEvents); }
+    if (isDone) { return isVaultOpen(problem); }
+    *problem = u"The encryption can't be turned on."_s;
+    return false;
+}
+
 bool Life::begin(QString* problem)
 {
     ++m_count;
@@ -121,7 +172,16 @@ bool Life::begin(QString* problem)
         options.dockPlatform = [] { return QByteArray(); };
     }
     QDir().mkpath(options.downloadFolder);
-    std::unique_ptr<Engine> engine = m_pages.makeEngine(dataFolder() + u"/profiles"_s, problem);
+    EngineOptions wishes { dataFolder() + u"/profiles"_s };
+    if (m_isEncrypted)
+    {
+        if (!openVault(problem)) { return false; }
+        options.vault = m_vault.get();
+        wishes.profileRoot = m_vault->root();
+        wishes.rootOf = [this](const QString& profile) { return m_vault->rootOf(profile); };
+        wishes.isMounted = m_vault->isMounted();
+    }
+    std::unique_ptr<Engine> engine = m_pages.makeEngine(wishes, problem);
     if (!engine) { return false; }
     m_hub = std::make_unique<HubApp>(std::move(options), std::move(engine));
     // As in main.cpp: every loop ends, also one of a menu or of a file dialog, and only then is the program taken down.

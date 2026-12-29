@@ -706,11 +706,17 @@ in the draft. Before the first release, also delete the paragraph "There is no r
 
 Then for each release:
 
-1. Raise the version in `CMakeLists.txt` and `packaging/windows/comms-hub.rc`, commit, and push the tag `v<version>`.
+1. Raise the version in `CMakeLists.txt` and `packaging/windows/comms-hub.rc`, commit, and push it to `main`. Then start the Build
+   workflow for `main` by hand. That run takes the place of the one from the push and also installs the `.rpm` on Fedora and openSUSE, as
+   the release will. Only when it is green push the tag `v<version>`: a tag stays, so a mistake found after it has used up the number.
 2. GitHub builds and tests everything and then waits for you: approve it in the run of the workflow.
 3. It signs, and then asks the code of the new program on Linux and Windows whether it would take these files. If not, there is no
    release.
 4. Look at the draft and publish it.
+
+A bad version is out? Tick "Set as a pre-release" on it. If GitHub refuses that because the release is immutable, delete the release and
+leave the tag. Either way programs that have not fetched it yet are no longer offered it. Then repair it and release a higher number:
+whoever has the bad one gets only that. None of this has been tried yet.
 
 Do not rename the repository, its owner, `release.yml` or the environment, and keep the repository public: programs that are
 installed already ask for just these.
@@ -729,7 +735,7 @@ installed already ask for just these.
 | `src/app` | The program: connects the three, and the desktop (tray, notifications, login item, updates) |
 | `src/update` | Which version starts and which one was the one before; whether a file of a release is genuine; in `root`, the program that installs one as root; in `tools`, the check for `release.yml` |
 | `src/starter` | `comms-hub.exe` for Windows: starts the newest version that works |
-| `tests` | Qt Test programs; `wayland` holds a small desktop for the dock, `windows` a test on a real one, `lab` questions to the real Edge and to Windows |
+| `tests` | Qt Test programs; `wayland` holds a small desktop for the dock, `windows` a test on a real one, `lab` questions to the real Edge, to Windows and to the finished Linux program |
 
 To run the tests with memory checking (GCC or Clang):
 

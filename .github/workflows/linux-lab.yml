@@ -1,0 +1,115 @@
+name: Linux lab
+
+# By hand only, for what the Build workflow does not ask. It takes the package that one run of that workflow has built, and asks two things.
+# With "pages": what the finished program calls itself, which films and sounds its engine can play, and what the public sign-in pages of some
+# services show it. Nobody signs in, nothing is typed, and each page is opened once; Slack's also as a newer Chrome. The log has their text and
+# small pictures and is the result. How to read it is at the top of tests/lab/linux_lab.py and pages_lab.cpp.
+# With "drawing": the self-test of the installed .deb and of the unpacked archive with each way to draw, and which graphics libraries were
+# loaded meanwhile. See the top of tests/lab/drawing_lab.py.
+# pages_lab is built here, from the branch that this is started on, and runs with the engine of the package. So start it on the branch that
+# the package comes from.
+on:
+  workflow_dispatch:
+    inputs:
+      run:
+        description: The number of a run of "Build", as in its address. Empty means the newest good one of main
+        type: string
+        default: ""
+      pages:
+        description: Whose sign-in pages. Empty means none, and then only the program itself is asked
+        type: string
+        default: slack google teams discord messenger
+      drawing:
+        description: Also the self-tests with each way to draw
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  actions: read # For the package of the other run.
+
+concurrency:
+  group: linux-lab
+  cancel-in-progress: false
+
+jobs:
+  lab:
+    name: Linux lab
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # A pull request brings its own build.yml, and that can give its package any name. So its runs are refused, and not only passed over.
+      - name: The package
+        env:
+          RUN: ${{ inputs.run }}
+          PAGES: ${{ inputs.pages }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! [[ "$RUN" =~ ^[0-9]*$ ]]; then echo "::error::The number of a run"; exit 1; fi
+          for name in $PAGES; do
+            case "$name" in slack|google|teams|discord|messenger) ;; *) echo "::error::There is no such page"; exit 1 ;; esac
+          done
+          if [ -z "$RUN" ]; then
+            RUN=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow build.yml --branch main --status success --limit 50 \
+              --json databaseId,event --jq 'map(select(.event != "pull_request"))[0].databaseId // empty')
+            if [ -z "$RUN" ]; then echo "::error::main has no good run"; exit 1; fi
+          fi
+          about=$(gh run view "$RUN" --repo "$GITHUB_REPOSITORY" --json databaseId,event,headBranch,headSha,createdAt)
+          echo "$about"
+          if [ "$(jq -r .event <<< "$about")" = pull_request ]; then echo "::error::Nothing that a pull request has built"; exit 1; fi
+          gh run download "$RUN" --repo "$GITHUB_REPOSITORY" --name comms-hub-native-linux --dir files
+          ls -l files
+      # Mesa computes the pictures where the program wants OpenGL: there is no graphics card here.
+      - name: Install it, and unpack the archive
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y xvfb xauth dbus-x11 fuse3 fonts-dejavu-core libgl1-mesa-dri ./files/*.deb
+          mkdir portable
+          tar -xzf files/*.tar.gz -C portable --strip-components=1
+      - name: Build what opens the pages
+        if: inputs.pages != ''
+        timeout-minutes: 25
+        run: |
+          env=$PWD/qt
+          python3 packaging/fetch.py micromamba "$RUNNER_TEMP/micromamba"
+          "$RUNNER_TEMP/micromamba/bin/micromamba" create -y --no-rc -r "$RUNNER_TEMP/conda" -p "$env" --override-channels \
+            -f packaging/linux/conda.lock
+          "$env/bin/cmake" -G Ninja -S . -B build -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$env" -DCMAKE_MAKE_PROGRAM="$env/bin/ninja" -DCMAKE_CXX_COMPILER="$env/bin/x86_64-conda-linux-gnu-g++"
+          "$env/bin/ninja" -C build pages_lab
+          "$env/bin/patchelf" --force-rpath --set-rpath '$ORIGIN/../lib' build/pages_lab # The package's engine, not that of $env.
+          cp build/pages_lab portable/bin/
+      - name: Let the archive build its sandbox
+        run: |
+          programs=(portable/bin/comms-hub portable/libexec/QtWebEngineProcess)
+          if [ -e portable/bin/pages_lab ]; then programs+=(portable/bin/pages_lab); fi
+          portable/apparmor-profile.sh comms-hub-portable "${programs[@]}" | sudo tee /etc/apparmor.d/comms-hub-portable
+          sudo apparmor_parser -r /etc/apparmor.d/comms-hub-portable
+      # What strangers have written comes into the log here, so GitHub takes no commands from it.
+      - name: What it is, what it plays, and the sign-in pages
+        id: pages
+        timeout-minutes: 15
+        env:
+          PAGES: ${{ inputs.pages }}
+        run: |
+          token=$(openssl rand -hex 16)
+          echo "::stop-commands::$token"
+          lab=()
+          if [ -n "$PAGES" ]; then lab=(portable/bin/pages_lab $PAGES); fi
+          code=0
+          dbus-run-session -- xvfb-run -a -s "-screen 0 1280x1024x24" python3 tests/lab/linux_lab.py portable/bin/comms-hub "${lab[@]}" || code=$?
+          echo "::$token::"
+          exit $code
+      - name: Each way to draw
+        if: inputs.drawing && !cancelled() && steps.pages.outcome != 'skipped'
+        timeout-minutes: 25
+        run: |
+          failed=0
+          for program in comms-hub portable/bin/comms-hub; do
+            printf '\n################ %s\n' "$program"
+            dbus-run-session -- xvfb-run -a python3 tests/lab/drawing_lab.py "$program" || failed=1
+          done
+          exit $failed

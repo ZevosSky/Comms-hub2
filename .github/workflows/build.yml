@@ -9,8 +9,9 @@ name: Build
 on:
   push:
     branches: [main]
-    # Only for the lab, which is started by hand.
-    paths-ignore: [.github/workflows/windows-lab.yml, tests/lab/**, tests/windows/crashes.ps1, tests/windows/over.ps1, tests/windows/signin_page.py]
+    # Only for the labs, which are started by hand.
+    paths-ignore: [.github/workflows/windows-lab.yml, .github/workflows/linux-lab.yml, tests/lab/**, tests/windows/crashes.ps1, tests/windows/over.ps1,
+      tests/windows/signin_page.py]
   pull_request:
   workflow_dispatch:
   workflow_call:
@@ -130,6 +131,7 @@ jobs:
       # A program of its own presses everything in ours for some two minutes, with real pages in the real WebView2 and with the
       # mouse and the keys of the system: once always the same seed, once another one in each run. See tests/stress/README.md.
       # Small complaints are warnings here: only a crash, a hang or a press that did not do its job fails.
+      # A release has only the first one: one that fails by chance would fail again each time, because a run keeps its number.
       - name: Stress test
         if: ${{ !cancelled() }}
         shell: pwsh
@@ -140,7 +142,8 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           cmake --build build --target stress
           tests/windows/crashes.ps1 keep build/stress.exe
-          python tests/stress/tools/stress.py run --program build/stress.exe --out stress-runs --seeds "7,$(1000 + [int]$env:RUN_NUMBER)" --limit 240 --only-serious --print-trace "--" --input system --own-screen --pages web --seconds 45
+          $seeds = if ($env:COMMSHUB_RELEASE) { "7" } else { "7,$(1000 + [int]$env:RUN_NUMBER)" }
+          python tests/stress/tools/stress.py run --program build/stress.exe --out stress-runs --seeds $seeds --limit 240 --only-serious --print-trace "--" --input system --own-screen --pages web --seconds 45
       - name: Where it crashed
         if: ${{ failure() }}
         shell: pwsh
@@ -303,6 +306,34 @@ jobs:
           if-no-files-found: error
           path: out/build/update-check
 
+  # The .rpm is made on Ubuntu. Before a release, and in a run by hand, it goes onto the systems that it is for: it is installed there, asked
+  # for its version, searched for missing libraries, and removed. The images are pinned like the actions, by the digest that
+  # "docker buildx imagetools inspect fedora:45" shows. What the package asks for comes from the distribution as it is on that day.
+  rpm:
+    name: The .rpm on ${{ matrix.system }}
+    needs: linux
+    if: inputs.release || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { system: Fedora, image: "fedora:45@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c" }
+          - { system: openSUSE, image: "opensuse/tumbleweed@sha256:e60c6a8a355441262817dc4bec5a1068ada8bb4f9d3de7ad75bd5c59e3c8ba90" } # Snapshot 20261228
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: comms-hub-native-linux
+          path: files
+      - name: Install, look, remove
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: docker run --rm -v "$PWD:/from:ro" "$IMAGE" /from/packaging/linux/try-rpm.sh "/from/$(ls files/*.rpm)"
+
   # A test, and no package for users: that the program works with the Qt and the engine of a distribution, which has other fixes and
   # H.264. Ubuntu's engine misses security fixes, hence --old-engine. A virtual machine and not a container, because the sandbox
   # and AppArmor belong to what is tested.
@@ -350,7 +381,8 @@ jobs:
           ninja -C build stress
           packaging/linux/apparmor-profile.sh comms-hub-stress build/stress | sudo tee /etc/apparmor.d/comms-hub-stress
           sudo apparmor_parser -r /etc/apparmor.d/comms-hub-stress
-          export SEEDS="7,$((1000 + RUN_NUMBER))"
+          export SEEDS=7
+          if [ -z "$COMMSHUB_RELEASE" ]; then SEEDS="7,$((1000 + RUN_NUMBER))"; fi
           dbus-run-session -- xvfb-run -a -s "-screen 0 1920x1080x24" bash -c 'openbox & sleep 1
             python3 tests/stress/tools/stress.py run --program build/stress --out stress-runs --seeds "$SEEDS" --limit 240 --only-serious --print-trace \
               -- --input system --own-screen --pages web --seconds 45'

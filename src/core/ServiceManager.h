@@ -102,6 +102,8 @@ signals:
     void stateChanged(const QString& id);
     /** The answer to sleep(): it stays awake, because of `why`. Capture, Draft, UnloadVeto, or Popup for one opened meanwhile. */
     void sleepRefused(const QString& id, hub::Protection why);
+    /** It was put to sleep because nobody used it. Never after sleep(). */
+    void fellAsleep(const QString& id);
     void viewCreated(const QString& id, hub::WebView* view);
     void viewClosing(const QString& id, hub::WebView* view); ///< Last chance to un-parent widget().
     void activeViewChanged(hub::WebView* view);              ///< Null: nothing to show (loading failed, disabled).

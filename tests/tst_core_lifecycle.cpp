@@ -51,6 +51,7 @@ struct Harness
     QStringList changed;
     QList<QPointer<WebView>> shown;       ///< Every activeViewChanged, null included.
     QList<Protection> refusals;           ///< Why "Sleep now" did not.
+    QStringList dozedOff;                 ///< Every fellAsleep.
     int liveWhenIdle = -1;
     int factoryFailures = 0;              ///< How many of the next factory calls return nothing.
     int factoryCalls = 0;
@@ -88,6 +89,11 @@ struct Harness
         QObject::connect(manager.get(), &ServiceManager::stateChanged, manager.get(), [this](const QString& id) { changed.append(id); });
         QObject::connect(manager.get(), &ServiceManager::activeViewChanged, manager.get(), [this](WebView* view) { shown.append(view); });
         QObject::connect(manager.get(), &ServiceManager::sleepRefused, manager.get(), [this](const QString&, Protection why) { refusals.append(why); });
+        QObject::connect(manager.get(), &ServiceManager::fellAsleep, manager.get(), [this](const QString& id)
+        {
+            QVERIFY(asleep(id));
+            dozedOff.append(id);
+        });
         sync();
     }
 
@@ -155,6 +161,7 @@ private slots:
     void idlePeriodFollowsTheSetting();
     void pinnedAppsStayAndSaverOffKeepsVisitedOnes();
     void busyAppsAreAskedOnlyWhenAboutToSleep();
+    void onlyWhatFallsAsleepByItselfIsAnnounced();
 
     void whenMemoryRunsShortTheOldestGoesFirst();
     void aShortageClosesNothingThatIsHeld();
@@ -479,6 +486,43 @@ void LifecycleTest::busyAppsAreAskedOnlyWhenAboutToSleep()
 }
 
 // ---- Protections ----------------------------------------------------------------------------------------------
+
+void LifecycleTest::onlyWhatFallsAsleepByItselfIsAnnounced()
+{
+    Background h;
+    const auto use = [&h]()
+    {
+        h.select(u"a"_s);
+        h.view(u"a"_s)->reportCommit(Home);
+        h.select(u"b"_s);
+    };
+    QVERIFY(h.manager->sleep(u"a"_s));
+    Harness::pump();
+    QVERIFY(h.asleep(u"a"_s));
+    use();
+    // All pages close for a moment, and nobody is to hear of it.
+    QVERIFY(h.manager->reopenPages([] {}));
+    Harness::pump();
+    h.view(u"a"_s)->reportCommit(Home);
+    QCOMPARE(h.dozedOff, QStringList());
+
+    h.advance(10 * Minute);
+    QCOMPARE(h.dozedOff, QStringList { u"a"_s });
+    // Hidden and shown again it is still asleep, but this time by the user's hand.
+    for (const bool shown : { false, true })
+    {
+        h.service(u"a"_s).enabled = shown;
+        h.sync();
+    }
+    QCOMPARE(h.status(u"a"_s), ServiceStatus::Sleeping);
+    QCOMPARE(h.dozedOff.size(), 1);
+
+    // For want of memory it goes earlier, and just as much by itself.
+    use();
+    h.manager->sleepOldest(0);
+    Harness::pump();
+    QCOMPARE(h.dozedOff, QStringList({ u"a"_s, u"a"_s }));
+}
 
 void LifecycleTest::whenMemoryRunsShortTheOldestGoesFirst()
 {
@@ -1978,6 +2022,7 @@ void LifecycleTest::theLandingBehindASignInIsFound()
         QCOMPARE(awake.views.live, 2);
         QCOMPARE(awake.view(u"a"_s)->loads, QList<QUrl> { Home });
         QCOMPARE(awake.idleProfiles, QStringList());
+        QCOMPARE(awake.dozedOff, QStringList());
         // The server led to the provider again: that is tried once, not for ever.
         awake.view(u"a"_s)->reportCommit(SignIn);
         awake.view(u"a"_s)->reportCommit(landing);

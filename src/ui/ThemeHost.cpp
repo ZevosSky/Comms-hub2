@@ -5,6 +5,7 @@
 #include "ui/ThemeHost.h"
 
 #include "boxes/InputTime.h"
+#include "ui/Accessible.h"
 #include "ui/ClickRow.h"
 #include "ui/PointerCare.h"
 #include "ui/HubStyle.h"
@@ -77,6 +78,7 @@ ThemeHost::ThemeHost(std::function<double()> textScale, std::vector<ThemeEntry> 
     qApp->installEventFilter(this);
     new ClickRow(this);
     new PointerCare(this);
+    accessible::install();
     InputTime::watch();                                     // Long before the first question.
 }
 

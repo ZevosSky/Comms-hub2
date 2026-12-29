@@ -755,7 +755,7 @@ private slots:
         QVERIFY(topOf(last) + last->height() <= topOf(foot()));
         panel->setScrollPosition(0);
 
-        // On glass it is a button. That has gone when the heading comes to its place, and nobody can press the rows below it.
+        // On glass it is a button. That goes when the heading comes to its place, and nobody can press the rows below it.
         const bool isGlass = theme::current().hasShelves();
         // Else it is the heading, and that never jumps: it waits at the foot, then goes with the rows, and the button with it.
         const auto word = [&] { return foot() ? topOf(foot()) + (gear->height() - heading->height()) / 2 : topOf(heading); };
@@ -797,7 +797,7 @@ private slots:
         panel->setScrollPosition(0);
         click(foot());
         QTRY_COMPARE(topOf(heading), below + 6);
-        QVERIFY(!foot());
+        QTRY_VERIFY(!foot());
         QVERIFY(!panel->isAncestorOf(window->focusWidget()) || window->focusWidget() == last); // A click takes no keyboard.
 
         // With the keyboard it is the panel's first stop, before all the rows above them, and then one is at the first of them.
@@ -813,6 +813,37 @@ private slots:
         QTest::keyClick(foot(), Qt::Key_Return);
         QTRY_COMPARE(window->focusWidget(), buttonNamed(panel, QStringLiteral("Pop-up alerts, all apps")));
         QTRY_COMPARE(topOf(heading), below + 6);
+    }
+
+    /** The button at the foot hands the keyboard on when it goes. That moves nothing, and a key does nothing to a row out of sight. */
+    void theFootHandsTheKeyboardOnWithoutAJump()
+    {
+        Shell shell(true, { 1280, 620 });
+        MainWindow* window = shell.window.get();
+        window->activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        QTest::qWait(300);
+        auto* panel = window->findChild<PanelView*>();
+        auto* bar = panel->findChild<QScrollArea*>()->verticalScrollBar();
+        QWidget* const foot = buttonNamed(panel, QStringLiteral("Go to the settings"));
+        foot->setFocus(Qt::TabFocusReason);
+        const Settings before = shell.app.snapshot.settings;
+        int position = 0;
+        for (; window->focusWidget() == foot && position < bar->maximum(); position += 6)
+        {
+            bar->setValue(position);
+            QCOMPARE(bar->value(), position);
+        }
+        QCOMPARE(panel->focusedItem(), QStringLiteral("settings.popups"));
+        QCOMPARE(bar->value(), position - 6);
+        const auto isInSight = [&] { return !row(window, QStringLiteral("settings.popups"))->visibleRegion().isEmpty(); };
+        QCOMPARE(isInSight(), !theme::current().hasShelves()); // On glass the button goes earlier than where the heading is one.
+        QTest::qWait(550);                                  // By now a key counts.
+        if (!isInSight()) { QTest::keyClick(window->focusWidget(), Qt::Key_Space); }
+        QVERIFY(isInSight());
+        QCOMPARE(shell.app.snapshot.settings, before);
+        QTest::keyClick(window->focusWidget(), Qt::Key_Space);
+        QVERIFY(shell.app.snapshot.settings != before);
     }
 
     void closingThePanelMayBeTakenBack()
@@ -1553,6 +1584,43 @@ private slots:
         QCOMPARE(spoken("apps.discord"), QStringLiteral("Discord, 99+ unread, in a call or sharing, 341 MB"));
         QVERIFY(!buttonNamed(shell.window.get(), QStringLiteral("Put Discord to sleep")));
         QVERIFY(buttonNamed(shell.window.get(), QStringLiteral("Put Slack to sleep")));
+    }
+
+    /** By touch or by mouse they ask what lies at a point. The panel goes on below the title bar and below its own foot. */
+    void screenReadersFindWhatLiesOnTop()
+    {
+        Shell shell(true, { 1280, 620 });
+        MainWindow* window = shell.window.get();
+        auto* panel = window->findChild<PanelView*>();
+        panel->setScrollPosition(40);
+        QTest::qWait(400);
+        const auto at = [&](QPoint point) -> QObject*
+        {
+            const QAccessibleInterface* face = QAccessible::queryAccessibleInterface(window);
+            while (const QAccessibleInterface* child = face->childAt(point.x(), point.y())) { face = child; }
+            return face->object();
+        };
+        QList<QAbstractButton*> all = window->findChild<TitleBarView*>()->findChildren<QAbstractButton*>();
+        QAbstractButton* const foot = buttonNamed(window, QStringLiteral("Go to the settings"));
+        QVERIFY(foot);
+        all.append(foot);
+        int seen = 0;
+        for (QAbstractButton* one : std::as_const(all))
+        {
+            if (!one->isVisible() || one->width() == 0) { continue; }
+            ++seen;
+            const QObject* found = at(one->mapToGlobal(one->rect().center()));
+            QVERIFY2(found == one, qPrintable(one->accessibleName() + QStringLiteral(": ") + QString::fromLatin1(found->metaObject()->className())));
+        }
+        QVERIFY(seen > 5);
+        // They go through the window from part to part as well, and each knows where it is.
+        for (const QAccessibleInterface* face = QAccessible::queryAccessibleInterface(foot); face->object() != window; face = face->parent())
+        {
+            QVERIFY(face->parent());
+            const int index = face->parent()->indexOfChild(face);
+            QVERIFY2(index >= 0, face->object()->metaObject()->className());
+            QCOMPARE(face->parent()->child(index)->object(), face->object());
+        }
     }
 
     void draggingReorders()

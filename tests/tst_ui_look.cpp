@@ -1439,6 +1439,50 @@ private slots:
         }
     }
 
+    /** Where the panel stands still, its foot is the button to the settings or their heading: never half of the one over half of the other. */
+    void theFootIsAButtonOrTheHeading()
+    {
+        glass::setUnwanted(false);
+        for (const Appearance appearance : { Appearance::Light, Appearance::Dark })
+        {
+            use(appearance, QStringLiteral("type"));
+            Shell shell(true, { 1280, 700 });
+            MainWindow* window = shell.window.get();
+            QTest::qWait(400);
+            auto* panel = window->findChild<PanelView*>();
+            QWidget* const foot = buttonNamed(window, QStringLiteral("Go to the settings"));
+            const QWidget* heading = nullptr;
+            for (const Label* one : panel->findChildren<Label*>()) { if (one->text() == QStringLiteral("Settings")) { heading = one; } }
+            QVERIFY(foot && heading);
+            const auto middle = [&](const QWidget* one) { return one->mapTo(window, one->rect().center()).y(); };
+            const auto picture = [&](const QWidget* one, const QMargins& less)
+            {
+                const QImage all = window->grab(QRect(one->mapTo(window, QPoint()), one->size()) - less).toImage();
+                return all.convertToFormat(QImage::Format_RGB32);
+            };
+            const QMargins inShelf(12, 14, 18, 16);
+            const QImage button = picture(foot, inShelf);
+            const int change = middle(heading) - middle(foot);
+            QVERIFY(change > 60);
+            auto* bar = panel->findChild<QScrollArea*>()->verticalScrollBar(); // As the wheel turns it.
+            bar->setValue(change + 120);
+            QVERIFY(atRest(panel));
+            const QMargins letters(0, 4, 0, heading->height() / 4);
+            const QImage word = picture(heading, letters);
+            int buttons = 0;
+            int headings = 0;
+            for (int position = change - 60; position <= change + 60; position += 4)
+            {
+                bar->setValue(position);
+                QVERIFY(atRest(panel));
+                const QString what = QStringLiteral("%1 of %2").arg(position).arg(change);
+                if (foot->isVisible()) { ++buttons; QVERIFY2(picture(foot, inShelf) == button, qPrintable(what)); }
+                else { ++headings; QVERIFY2(picture(heading, letters) == word, qPrintable(what)); }
+            }
+            QVERIFY2(buttons >= 12 && headings >= 12, qPrintable(QStringLiteral("%1, %2").arg(buttons).arg(headings)));
+        }
+    }
+
     /** One picture is kept for all sizes of a body: its corners, and between them one line again and again. It is what the whole one would be. */
     void aKeptPictureIsThatOfEverySize()
     {

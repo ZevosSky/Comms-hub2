@@ -12,8 +12,11 @@ a real account with it.
   signed, so expect "Windows protected your PC". Compare first: `Get-FileHash "$HOME\Downloads\Comms-Hub-Native-Setup.exe"` in PowerShell has to
   print the number that `SHA256SUMS` there has for it, in capitals. Only then choose "More info" and "Run anyway". Where Smart App Control is on,
   Windows 11 blocks the file. Leave it on, and use the apps in your browser. (So Microsoft describes it; not tried.)
-- **Debian and Ubuntu:** `sudo apt install ~/Downloads/comms-hub-native_<version>_amd64.deb`, tried on Ubuntu 24.04. **Fedora and openSUSE,** not tried:
-  `sudo dnf install ~/Downloads/comms-hub-native-<version>-1.x86_64.rpm`, or the same with `zypper`. **Other Linux:** the `.tar.gz`, with a `README.txt`.
+- **Debian and Ubuntu:** `sudo apt install ~/Downloads/comms-hub-native_<version>_amd64.deb`, tried on Ubuntu 24.04. **Other Linux** than these and
+  the next two: the `.tar.gz`, with a `README.txt`.
+- **Fedora,** not tried: `sudo dnf install ~/Downloads/comms-hub-native-<version>-1.x86_64.rpm`. **openSUSE,** not tried:
+  `sudo zypper install --allow-unsigned-rpm ~/Downloads/comms-hub-native-<version>-1.x86_64.rpm`. The package is not signed, and without that option
+  zypper stops. So compare the file first: "Packages" says how.
 - **Linux is a preview.** No H.264 video and no AAC sound, so some clips do not play and Teams may show no camera. No spell checking, no sharing of the
   screen on Wayland. Only a new release renews the web engine. It calls itself Chrome 140: Slack or others may refuse that as too old (not tried).
 - **Sign in once to each app,** and keep the program you use now until that has worked. Have your second factors and Messenger's PIN at hand, and expect

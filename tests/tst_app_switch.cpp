@@ -658,6 +658,15 @@ private slots:
         qInfo("Killed %d of 30 times, within %d ms.", kills, longest);
         QVERIFY(kills > 5);
         lifeOf(data(), 0, u"off"_s);
+        // Whoever is ended between a new key and the note of its name leaves the key behind. It opens nothing. And nobody deletes a key that he
+        // does not know: it could be that of a vault put aside.
+        const QString keys = m_folder->path() + u"/state"_s;
+        for (const QString& name : namesIn(keys))
+        {
+            QVERIFY2(name.endsWith(".key"_L1) || name.endsWith(".key.new"_L1), qPrintable(name));
+            QVERIFY(QFile::remove(keys + u'/' + name));
+        }
+        QDir().rmdir(keys);
         verifyInTheClear(mail, "chat");
     }
 

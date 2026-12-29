@@ -755,13 +755,24 @@ private slots:
         QVERIFY(topOf(last) + last->height() <= topOf(foot()));
         panel->setScrollPosition(0);
 
-        // The word never jumps: it waits at the foot, then goes with the rows, and the button with it.
+        // On glass it is a button. That has gone when the heading comes to its place, and nobody can press the rows below it.
+        const bool isGlass = theme::current().hasShelves();
+        // Else it is the heading, and that never jumps: it waits at the foot, then goes with the rows, and the button with it.
         const auto word = [&] { return foot() ? topOf(foot()) + (gear->height() - heading->height()) / 2 : topOf(heading); };
-        const int lowest = word();
+        const int middle = gear->mapTo(window, gear->rect().center()).y() - panel->mapTo(window, QPoint()).y();
+        const int lowest = isGlass ? middle - heading->height() / 2 : word();
         const int change = topOf(heading) - lowest;
         const PanelRow* first = row(window, QStringLiteral("settings.popups"));
+        for (int position = change - 70; isGlass && position < change + 20; ++position)
+        {
+            panel->setScrollPosition(position);
+            QCOMPARE(panel->scrollPosition(), position);
+            if (std::abs(position - change) > 1) { QCOMPARE(foot() != nullptr, position < change); }
+            if (!foot()) { continue; }
+            QCOMPARE(panel->childAt(panel->width() - 60, middle)->objectName(), QStringLiteral("rowsBelowFoot"));
+        }
         int asButton = 0;
-        for (int position = change - 3; topOf(first) + first->height() > panel->height() - 4; ++position)
+        for (int position = change - 3; !isGlass && topOf(first) + first->height() > panel->height() - 4; ++position)
         {
             panel->setScrollPosition(position);
             QCOMPARE(panel->scrollPosition(), position);
@@ -770,9 +781,9 @@ private slots:
             QCOMPARE(foot() != nullptr, topOf(first) + first->height() > panel->height());
             if (foot() && position > change) { ++asButton; }
         }
-        QVERIFY(asButton > 20);
+        QVERIFY(isGlass || asButton > 20);
         QVERIFY(!foot());
-        panel->setScrollPosition(change + 10);
+        panel->setScrollPosition(change + (isGlass ? -10 : 10));
         click(foot());
         QTRY_COMPARE(topOf(heading), below + 6);
 

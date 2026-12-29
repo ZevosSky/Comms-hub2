@@ -69,7 +69,7 @@ public:
     explicit TypeTheme(const Setting& setting) : Theme(setting)
     {
         m_colours = typeColours(setting.dark);
-        m_measures = { .title = 34, .page = 34, .titleLine = 42, .pageLine = 42, .rail = 60, .titleBar = 40, .panel = 368, .findBar = 44, .dockStrip = 60,
+        m_measures = { .small = 14, .title = 34, .page = 34, .smallLine = 20, .titleLine = 42, .pageLine = 42, .rail = 60, .titleBar = 40, .panel = 368, .findBar = 44, .dockStrip = 60,
                        .plateRadius = double(measure(14)), .tileMark = { 8, 6 }, .row = 32, .groundRadius = 16, .sheetRadius = 12,
                        .command = 28, .commandPadding = 6, .commandReach = 6, .commandGlyph = 16, .button = 36, .buttonRadius = 8,
                        .sign = { 28, 28 }, .signGlyph = 16, .glyphLine = 1.6 * setting.textScale, .arrows = true, .step = 28,
@@ -111,7 +111,10 @@ public:
         return Theme::fontFiles() << QStringLiteral(":/fonts/BarlowCondensed-SemiBold.ttf");
     }
 
-    /** Tall and narrow letters tell a title at once, but are slow to read when small. So nothing else has them, not even an app's name in a list. */
+    /**
+     * Two voices and no more: tall, narrow letters for a heading, and one size for all that is read or pressed. There weight says
+     * what leads and colour what only explains; a size between the two would look like a mistake.
+     */
     QFont font(Text text, bool strong) const override
     {
         QFont font = Theme::font(text, strong);
@@ -135,8 +138,6 @@ public:
                                                     "QMenu::separator { margin: 5px 14px; }\n").arg(measure(26)).arg(high).arg(mark).arg(MenuGround::Room + MenuRim);
     }
 
-    QFont buttonFont(ButtonLook look) const override { return look == ButtonLook::Command ? font(Text::Small, false) : Theme::buttonFont(look); }
-    QFont tabFont(bool chosen) const override { return font(Text::Large, chosen); }
     /** On a light ground paler would soon be too pale, so there it is the colour that goes. */
     IconLook iconLook(bool resting) const override
     {
@@ -335,7 +336,7 @@ public:
 
     std::unique_ptr<AppPickerView> createAppPicker(QWidget* parent) const override
     {
-        return std::make_unique<AppPickerSheet>(AppPickerLook { .width = 496, .margins = { 16, 14, 16, 24 }, .title = 6, .name = Text::Large, .row = 36 }, parent);
+        return std::make_unique<AppPickerSheet>(AppPickerLook { .width = 496, .margins = { 16, 14, 16, 24 }, .title = 6, .row = 36 }, parent);
     }
 
     std::unique_ptr<AppFormView> createAppForm(QWidget* parent) const override

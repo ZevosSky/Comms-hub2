@@ -18,8 +18,6 @@ namespace hub
 /** What a panel sets in the rows it shares with the others. As it stands here it is the look of ListPanel. */
 struct RowLook
 {
-    Text name = Text::Body;                                 ///< Of an app's name and figure.
-    Text answer = Text::Body;                               ///< Of "not available here".
     int app = 34;                                           ///< Height of an app's row.
     int resting = 32;                                       ///< The same for one that is only a name.
     int icon = 20;                                          ///< Side of an app's icon. 0: none.

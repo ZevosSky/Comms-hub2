@@ -35,6 +35,7 @@ public:
     void showMessage(const std::optional<Message>& message) override;
 
 protected:
+    bool event(QEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
     void paintEvent(QPaintEvent* event) override;
 

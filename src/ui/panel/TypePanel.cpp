@@ -21,7 +21,7 @@ using panel::Kind;
 namespace
 {
 
-constexpr RowLook Look { .name = Text::Large, .answer = Text::Small, .app = 36, .resting = 32, .icon = 0, .picture = 0, .space = 8, .factSpace = 8,
+constexpr RowLook Look { .app = 32, .resting = 32, .icon = 0, .picture = 0, .space = 8, .factSpace = 8,
                          .openGround = false, .wholeRow = false, .evenCommands = false, .countIsWord = true, .wordChoice = true, .hiddenQuiet = true, .own = &Colours::ink };
 constexpr int Bead = 7;                                    // Before the open app.
 constexpr int BesideBar = 12;                               // The scroll bar lies in the right margin.
@@ -148,13 +148,13 @@ int TypePanel::layOut()
             put(title, { left, y, title->sizeHint().width(), theme.line(Text::Title) }, section.id);
             if (!section.total.isEmpty())
             {
-                m_totalText = label(section.id + QStringLiteral(".total"), Text::Title, &Colours::ink, false, format::count(qRound(m_total->value())));
+                m_totalText = label(section.id + QStringLiteral(".total"), Text::Body, &Colours::ink, true, format::count(qRound(m_total->value())));
                 Label* unit = label(section.id + QStringLiteral(".unit"), Text::Small, &Colours::quiet, false, section.unit);
                 const int middle = (left + figures) / 2;    // Its left edge must not move with the number of digits.
                 m_totalText->setAlignment(Qt::AlignRight);
                 m_totalText->setAccessibleName(section.total); // While the figures run, a screen reader knows the end already.
-                put(m_totalText, { middle, y, figures - middle, theme.line(Text::Title) }, section.id);
-                put(unit, { figures + theme.measure(5), y + m_totalText->baseline() - unit->baseline(), unit->sizeHint().width(), theme.line(Text::Small) }, section.id);
+                put(m_totalText, { middle, y + title->baseline() - m_totalText->baseline(), figures - middle, theme.line(Text::Body) }, section.id);
+                put(unit, { figures + theme.measure(5), y + title->baseline() - unit->baseline(), unit->sizeHint().width(), theme.line(Text::Small) }, section.id);
             }
             y += theme.line(Text::Title);
         }

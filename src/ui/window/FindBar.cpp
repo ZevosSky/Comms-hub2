@@ -109,6 +109,13 @@ void FindBar::setResult(int active, int total)
     if (none) { theme::announce(m_count, m_count->text(), false); }
 }
 
+bool FindBar::event(QEvent* event)
+{
+    const bool done = FindBarView::event(event);
+    if (event->type() == QEvent::LayoutRequest) { update(); } // The shelf has gone with what lies on it, and its old edge would stay.
+    return done;
+}
+
 void FindBar::resizeEvent(QResizeEvent*)
 {
     // Beside the open panel of a small window with large text there is not even room for a short word. What the keyboard does as
@@ -130,7 +137,7 @@ void FindBar::paintEvent(QPaintEvent*)
 {
     QPainter painter(this);
     painter.fillRect(rect(), theme::current().findsOnSheet() ? theme::colours().group : theme::colours().frame);
-    if (theme::current().hasShelves()) { theme::current().paintShelf(painter, theme::current().shelfOf(m_previous->geometry(), m_next->geometry(), true)); }
+    if (theme::current().hasShelves() && !m_previous->isHidden()) { theme::current().paintShelf(painter, theme::current().shelfOf(m_previous->geometry(), m_next->geometry(), true)); }
     for (const SignButton* button : std::as_const(m_signs)) { button->paintRing(painter); }
 }
 

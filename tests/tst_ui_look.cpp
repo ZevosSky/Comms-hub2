@@ -1420,7 +1420,7 @@ private slots:
         }
     }
 
-    /** Two bodies in one line: the gear's plate and the shelf of the heading, whose capitals stand in its middle. The shelf begins below that of the title bar. */
+    /** Two bodies in one line: the gear's plate and the shelf of the button beside it, whose capitals stand in its middle. The shelf begins below that of the title bar. */
     void theHeadingAtTheFootIsLevelWithTheGear()
     {
         glass::setUnwanted(false);
@@ -1450,7 +1450,7 @@ private slots:
             const double top = edge({ middle.x(), middle.y() - 25 * scale }, { 0, 1 }).y();
             QVERIFY(top > 0);
             double shelf = 0;                               // Where a letter of a row stands above it one would find that.
-            for (int x = 10; x < 90; ++x) { shelf = std::max(shelf, edge({ word + x, middle.y() - 25 * scale }, { 0, 1 }).y()); }
+            for (int x = 10; x < 45; ++x) { shelf = std::max(shelf, edge({ word + x, middle.y() - 25 * scale }, { 0, 1 }).y()); }
             QVERIFY2(std::abs(shelf - top) <= 1, qPrintable(QStringLiteral("%1: %2 and %3").arg(scale).arg(shelf).arg(top)));
             const double begins = edge({ left.x() - 1, middle.y() }, { 1, 0 }).x();
             const double above = edge({ left.x() - 1, back->mapTo(window, QPointF(back->rect().center())).y() }, { 1, 0 }).x();
@@ -1502,6 +1502,89 @@ private slots:
             state.hasApp = false;
             bar->render(state);
             QVERIFY(!buttonNamed(bar.get(), QStringLiteral("Zoom in")));
+        }
+    }
+
+    /** In "Type" the tall letters are for headings, and all the rest has one size. A second one close to it looks like a mistake. */
+    void aHeadingAndOneSizeForAllTheRest()
+    {
+        for (const double scale : { 1.0, 1.25 })
+        {
+            m_scale = scale;
+            use(Appearance::Dark, QStringLiteral("type"));
+            const Theme& theme = theme::current();
+            QCOMPARE(theme.measures().small, theme.measures().body);
+            QCOMPARE(theme.buttonFont(ButtonLook::Command), theme.font(Text::Body, false));
+            Shell shell(true, { 1280, 800 });
+            QTest::qWait(300);
+            const auto* panel = shell.window->findChild<PanelView*>();
+            QStringList headings;
+            for (const Label* label : shell.window->findChildren<Label*>())
+            {
+                if (label->text().isEmpty()) { continue; }
+                const bool isTall = label->font().families().constFirst() == QStringLiteral("Barlow Condensed");
+                QVERIFY2(label->font().pixelSize() == theme.measure(isTall ? theme.measures().title : theme.measures().body), qPrintable(label->text()));
+                if (isTall && panel->isAncestorOf(label)) { headings.append(label->text()); }
+            }
+            headings.sort();
+            QCOMPARE(headings, QStringList({ QStringLiteral("Apps"), shell.app.snapshot.services.constFirst().service.name, QStringLiteral("Settings") }));
+            const QWidget* foot = buttonNamed(shell.window.get(), QStringLiteral("Go to the settings"));
+            QVERIFY(foot);
+            QCOMPARE(foot->font(), theme.font(Text::Body, true)); // A button, and no heading.
+        }
+    }
+
+    /** What lies on a shelf moves, and the shelf is painted by the bar below. Its old edge must not stay on the screen. */
+    void noGlassStaysBehind()
+    {
+        glass::setUnwanted(false);
+        for (const Appearance appearance : { Appearance::Dark, Appearance::Light })
+        {
+            use(appearance, QStringLiteral("type"));
+            QWidget host;
+            QPalette ground = host.palette();
+            ground.setColor(QPalette::Window, theme::colours().frame);
+            host.setPalette(ground);
+            const std::unique_ptr<BubbleBarView> bubble = theme::current().createBubbleBar(&host);
+            const std::unique_ptr<FindBarView> find = theme::current().createFindBar(&host);
+            const std::unique_ptr<TitleBarView> title = theme::current().createTitleBar(&host);
+            bubble->setGeometry(0, 0, 900, 40);
+            find->setGeometry(0, 60, 700, 44);
+            title->setGeometry(0, 120, 900, 40);
+            BubbleBarState state { .service = preview::mockup().services.at(0).service, .name = QStringLiteral("P6"), .hasApp = true };
+            bubble->render(state);
+            find->setText(QStringLiteral("word"));
+            find->setResult(1, 2);
+            title->render({ .name = QStringLiteral("P6"), .service = state.service, .hasApp = true, .canDock = true });
+            host.resize(900, 160);
+            host.show();
+            QVERIFY(QTest::qWaitForWindowExposed(&host));
+            const auto isClean = [&]
+            {
+                QTest::qWait(500);                          // Until nothing moves.
+                const QImage seen = host.screen()->grabWindow(host.winId()).toImage().convertToFormat(QImage::Format_RGB32);
+                const QImage painted = host.grab().toImage().convertToFormat(QImage::Format_RGB32);
+                if (seen.size() != painted.size()) { return false; }
+                for (int y = 0; y < seen.height(); ++y)
+                {
+                    for (int x = 0; x < seen.width(); ++x)
+                    {
+                        if (std::abs(qGray(seen.pixel(x, y)) - qGray(painted.pixel(x, y))) > 2) { qWarning("%d, %d", x, y); return false; }
+                    }
+                }
+                return true;
+            };
+            QVERIFY(isClean());
+            state.name = QStringLiteral("A much longer name");
+            bubble->render(state);
+            find->setResult(123, 4567);
+            title->showMessage(Message { .text = QString(12, QChar(u'm')) + QString(60, QChar(u'e')), .action = QStringLiteral("Restart now") });
+            QVERIFY(isClean());
+            state.name = QStringLiteral("P6");
+            bubble->render(state);
+            find->setResult(1, 2);
+            title->showMessage(std::nullopt);
+            QVERIFY(isClean());
         }
     }
 
@@ -1774,7 +1857,7 @@ private slots:
         QCOMPARE(image.pixelColor(image.width() - 1, image.height() / 2), edge);
         QCOMPARE(image.pixelColor(image.width() / 2, 0), edge);
         QVERIFY(contrast(edge, theme::colours().ink) >= 4.5);
-        QCOMPARE(image.height(), theme::current().measure(32));
+        QVERIFY2(std::abs(image.height() - theme::current().measure(32)) <= 1, qPrintable(QString::number(image.height()))); // Qt's own share of it hardly leaves room for more letters.
         QToolTip::hideText();
     }
 

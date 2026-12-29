@@ -35,7 +35,7 @@ constexpr int Travel = 60;                                  // An app that goes 
 constexpr int SectionTop = 6;                               // Above a section that begins at the panel's upper edge.
 constexpr int GearFoot = 6;                                 // The rail's gear stands so far above the lower edge.
 constexpr double ShelfLeft = 5;                             // From the panel's edge. That of the title bar's signs above it begins there too.
-constexpr int ShelfGoes = 26;                               // On so many pixels of its way up the heading of the settings leaves the shelf.
+constexpr int ShelfGoes = 48;                               // So far below the shelf the heading of the settings is still out of sight. From there on the shelf goes.
 constexpr int UnderBar = 10;                                // So far below the title bar the rows begin to fade.
 
 bool offers(const PanelRow* row, Verb verb) { return row && row->command() && row->item().command.action.verb == verb; }
@@ -94,7 +94,24 @@ private:
     RowPanel& m_panel;                                     ///< Its parent's parent.
 };
 
-/** The heading of the settings while they are not in sight. As tall as the gear, and beside it until its own place is above. */
+/** Over the rows that go on below the foot. Nobody sees them there, so nobody can press them. */
+class RowPanel::Cover : public QWidget
+{
+public:
+    explicit Cover(QuietScroll* scroll) : QWidget(scroll), m_scroll(scroll) { setObjectName(QStringLiteral("rowsBelowFoot")); }
+
+protected:
+    /** A scroll area takes the wheel from its viewport only, and this lies beside that. */
+    void wheelEvent(QWheelEvent* event) override { QApplication::sendEvent(m_scroll->viewport(), event); }
+
+private:
+    QuietScroll* m_scroll;
+};
+
+/**
+ * The way to the settings while they are not in sight, beside the gear. In a theme with shelves it is a button on glass, with the
+ * letters of one, and has gone when the heading arrives. Else it is the heading itself, which stands here until its own place is above.
+ */
 class RowPanel::Foot : public ShellButton
 {
 public:
@@ -104,11 +121,11 @@ public:
         setCursor(Qt::PointingHandCursor);
     }
 
-    /** It looks like the real one, whatever the theme makes of that. */
     void setHeading(const Label& heading)
     {
+        const Theme& theme = theme::current();
         m_word = heading.text();
-        setFont(heading.font());
+        setFont(theme.hasShelves() ? theme.font(Text::Body, true) : heading.font());
     }
     /** Over the real one it adds only what makes a button of it. */
     void setOverHeading(bool over)
@@ -117,26 +134,26 @@ public:
         m_isOverHeading = over;
         update();
     }
-    /** How much there is of the shelf below it. It goes while the real heading rises out of it. */
-    void setShelf(double share)
+    /** How much there is of it, in a theme with shelves. The rest shows what lies below. */
+    void setShare(double share)
     {
-        if (m_shelf == share) { return; }
-        m_shelf = share;
+        if (m_share == share) { return; }
+        m_share = share;
         update();
     }
     QRect wordRect() const
     {
         const Theme& theme = theme::current();
-        const int line = theme.line(Text::Title);
+        const int line = theme.line(theme.hasShelves() ? Text::Body : Text::Title);
         return { theme.measures().margin, (theme.measure(theme.measures().tile) - line) / 2, QFontMetrics(font()).horizontalAdvance(m_word), line };
     }
 
-    // Where the rows go under it they fade, from a little above it on. Just below its edge nothing is left: a figure beside it, whose
-    // name is under it, would seem to be one of the settings.
-    int veilRise() const { return 16 - lift(); }
-    int solid() const { return height() - qCeil(shelf().top()) - 4; }
-    QRectF veil() const { return QRectF(rect()).adjusted(0, -veilRise(), 0, 0); }
+    // Where the rows go under it they fade, from a little above it on. At its edge nothing is left: a figure beside it, whose name is
+    // under it, would seem to be one of the settings, and what sticks out above it would be a speck.
+    int veil() const { return 16 - lift() + qRound(height() * m_share); }
+    int solid() const { return qRound((height() - qFloor(shelf().top()) + 2) * m_share); }
 
+    int neededWidth() const { return qCeil(shelf().right()) + Theme::ShelfSees; }
     int neededHeight() const { return theme::current().measure(theme::measures().tile) + GearFoot + lift(); }
 
 protected:
@@ -149,38 +166,33 @@ protected:
         const QRectF shelf = this->shelf();
         const double high = shelf.height();
         QPainter painter(this);
-        if (theme.hasShelves() && m_shelf > 0)
+        painter.setOpacity(m_share);
+        if (theme.hasShelves())
         {
-            painter.setOpacity(m_shelf);
             theme.paintShelf(painter, shelf, {}, [&](QPainter& on)
             {
                 const QPoint at = m_rows->mapTo(m_scroll, QPoint(0, 0)) - pos();
                 const QRect seen = shelf.toAlignedRect().adjusted(-Theme::ShelfSees, -Theme::ShelfSees, Theme::ShelfSees, Theme::ShelfSees).translated(-at) & m_rows->rect();
                 if (!seen.isEmpty()) { m_rows->render(&on, seen.topLeft() + at, QRegion(seen), QWidget::DrawChildren); }
-                Veil::paint(on, veil(), theme.colours().frame, false, solid());
+                Veil::paint(on, QRectF(0, height() - veil(), width(), veil()), theme.colours().frame, false, solid());
             });
             ControlState touched = state;
             touched.focus = false;                          // Its ring is that of the shelf.
             theme.paintButton(painter, shelf.adjusted(3, 3, -3, -3), ButtonLook::Command, touched);
-            painter.setOpacity(1);
             theme::paintWhole(*this, *event, shelf.toAlignedRect());
         }
         painter.setPen(theme.colours().ink);
-        if (!m_isOverHeading || (theme.hasShelves() && m_shelf > 0)) { textblock::paint(painter, word.adjusted(0, 0, 8, 0), m_word, font(), word.height()); }
+        if (!m_isOverHeading) { textblock::paint(painter, word.adjusted(0, 0, 8, 0), m_word, font(), word.height()); }
         drawGlyph(painter, Glyph::Down, sign, state.over ? theme.colours().ink : theme.colours().quiet);
         if (!state.focus) { return; }
         if (theme.hasShelves()) { theme.paintFocus(painter, shelf, high / 2); }
         else { theme.paintFocus(painter, QRectF(word).united(sign).adjusted(-8, -4, 8, 4), theme.measures().rowRadius); }
     }
 
-    /** A scroll area takes the wheel from its viewport only, and this lies beside that. */
-    void wheelEvent(QWheelEvent* event) override { QApplication::sendEvent(m_scroll->viewport(), event); }
+    void wheelEvent(QWheelEvent* event) override { QApplication::sendEvent(m_scroll->viewport(), event); } // As in the cover.
 
 private:
-    /**
-     * So much higher than the gear it begins, for it is the capitals that have to be level with that, and they do not stand in the
-     * middle of their line. Not the word alone: it lies over the real one on their way up, and has to keep its place in here.
-     */
+    /** So much higher than the gear it begins, for it is the capitals that have to be level with that, and they do not stand in the middle of their line. */
     int lift() const
     {
         if (!theme::current().hasShelves()) { return 0; }
@@ -205,19 +217,20 @@ private:
     QuietScroll* m_scroll;
     QWidget* m_rows;                                        ///< What scrolls in it.
     QString m_word;
-    double m_shelf = 1;
+    double m_share = 1;
     bool m_isOverHeading = false;
 };
 
 RowPanel::RowPanel(int slip, QWidget* parent)
     : PanelView(parent), m_slip(slip), m_body(new Body(*this)), m_scroll(new QuietScroll(m_body, true, this)), m_above(new Veil(&Colours::frame, true, m_scroll)),
-      m_veil(new Veil(&Colours::frame, false, m_scroll)), m_foot(new Foot(m_scroll, m_body)),
+      m_veil(new Veil(&Colours::frame, false, m_scroll)), m_cover(new Cover(m_scroll)), m_foot(new Foot(m_scroll, m_body)),
       m_slide(new Tween(this, [this](double) { place(); m_body->update(); })), m_grow(new Tween(this, [this](double) { m_body->update(); })),
       m_in(new Tween(this, [this](double value) { m_scroll->move(-qRound(m_slip * (1 - value)), 0); })),
       m_way(new Tween(this, [this](double position) { scrollTo(qRound(position)); })), m_fade(new Fade(m_scroll))
 {
     for (Tween* tween : { m_slide, m_grow, m_in }) { tween->jump(1); }
     m_veil->hide();
+    m_cover->hide();
     m_foot->hide();
     setAccessibleName(QStringLiteral("Settings"));
     m_scroll->verticalScrollBar()->setSingleStep(theme::current().measure(theme::measures().row));
@@ -662,6 +675,28 @@ void RowPanel::placeFoot()
     m_foot->setHeading(*title);
     const int height = m_foot->neededHeight();
     const int lowest = this->height() - height;
+    if (theme::current().hasShelves())
+    {
+        const QRect word = m_foot->wordRect();
+        const int below = title->geometry().center().y() - scrollPosition() - lowest - word.center().y();
+        const double share = std::clamp(double(below) / theme::current().measure(ShelfGoes), 0.0, 1.0);
+        if (share <= 0 && window()->focusWidget() == m_foot) { focusSettings(); }
+        const QRect whole(title->x() - theme::measures().margin, lowest, m_body->width(), height);
+        m_cover->setGeometry(whole);
+        m_cover->setVisible(share > 0);
+        m_foot->setGeometry(QRect(whole.topLeft(), QSize(std::min(m_foot->neededWidth(), whole.width()), height)));
+        m_foot->setShare(share);
+        m_foot->setVisible(share > 0);
+        m_veil->setSolid(m_foot->solid());
+        m_veil->setGeometry(0, this->height() - m_foot->veil(), m_body->width(), m_foot->veil());
+        m_veil->setVisible(share > 0 || scrollPosition() < m_scroll->verticalScrollBar()->maximum());
+        m_veil->update();
+        m_above->setGeometry(0, 0, m_body->width(), rise() + UnderBar);
+        m_above->setSolid(rise() * 3 / 4);                  // Seen in the rim of the shelf there, and beside it no longer.
+        m_above->setVisible(scrollPosition() > 0);
+        m_scroll->setCovered(rise(), share > 0 ? height : 0);
+        return;
+    }
     const int own = title->y() - scrollPosition() - m_foot->wordRect().top(); // There it lies exactly over the real one.
     const bool isBelow = own > lowest;
     const bool isAhead = isBelow || firstRow->geometry().bottom() - scrollPosition() >= this->height();
@@ -669,24 +704,9 @@ void RowPanel::placeFoot()
     m_foot->setGeometry(title->x() - theme::measures().margin, std::min(own, lowest), m_body->width(), height);
     m_foot->setOverHeading(!isBelow);
     m_foot->setVisible(isAhead);
-    if (!theme::current().hasShelves())
-    {
-        m_veil->setGeometry(0, lowest - Veil::Height, m_body->width(), Veil::Height);
-        m_veil->setVisible(isBelow);
-        m_scroll->keepFree(isBelow ? height : 0);
-        return;
-    }
-    // The rows go on below the foot, and it lets go of its word as the real one comes up through it.
-    m_foot->setShelf(std::clamp(1 - double(lowest - own) / theme::current().measure(ShelfGoes), 0.0, 1.0));
-    // Without a foot the rows end at the edge of the window, and fade there as well.
-    const int veil = m_foot->veilRise() + (isBelow ? height : 0);
-    m_veil->setSolid(isBelow ? m_foot->solid() : 0);
-    m_veil->setGeometry(0, this->height() - veil, m_body->width(), veil);
-    m_veil->setVisible(isBelow || scrollPosition() < m_scroll->verticalScrollBar()->maximum());
-    m_above->setGeometry(0, 0, m_body->width(), rise() + UnderBar);
-    m_above->setSolid(rise() * 3 / 4);                      // Seen in the rim of the shelf there, and beside it no longer.
-    m_above->setVisible(scrollPosition() > 0);
-    m_scroll->setCovered(rise(), isBelow ? height : 0);
+    m_veil->setGeometry(0, lowest - Veil::Height, m_body->width(), Veil::Height);
+    m_veil->setVisible(isBelow);
+    m_scroll->keepFree(isBelow ? height : 0);
 }
 
 void RowPanel::goToSettings()

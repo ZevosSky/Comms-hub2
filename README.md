@@ -1,6 +1,36 @@
 # Comms Hub
 
-Gmail, Discord, Messenger, Slack, Teams and any other web app in one window, without Electron.
+Gmail, Discord, Messenger, Slack, Teams and any other web app in one window, without Electron. An app that you do not use sleeps and gives its
+memory back.
+
+**There is no release yet.** This page describes the first one. So far everything has run with pages made for the tests: nobody has signed in to
+a real account with it.
+
+## Before you install it
+
+- **Windows 10 and 11:** `Comms-Hub-Native-Setup.exe` from the [releases](https://github.com/ZevosSky/Comms-hub2/releases), or the `.zip`. It is not
+  signed, so expect "Windows protected your PC". Compare first: `Get-FileHash "$HOME\Downloads\Comms-Hub-Native-Setup.exe"` in PowerShell has to
+  print the number that `SHA256SUMS` there has for it, in capitals. Only then choose "More info" and "Run anyway". Where Smart App Control is on,
+  Windows 11 blocks the file. Leave it on, and use the apps in your browser. (So Microsoft describes it; not tried.) Windows on ARM: not tried.
+- **Debian and Ubuntu:** `sudo apt install ~/Downloads/comms-hub-native_<version>_amd64.deb`, tried on Ubuntu 24.04.
+- **Fedora,** not tried: `sudo dnf install ~/Downloads/comms-hub-native-<version>-1.x86_64.rpm`. **openSUSE,** not tried:
+  `sudo zypper install --allow-unsigned-rpm ~/Downloads/comms-hub-native-<version>-1.x86_64.rpm`. The package is not signed, and without that option
+  zypper stops. So compare the file first: "Packages" says how. **Other Linux:** the `.tar.gz`, with a `README.txt`.
+- **Linux is a preview.** No H.264 video and no AAC sound, so some clips do not play and Teams may show no camera. No spell checking, no sharing of the
+  screen on Wayland. Only a new release renews the web engine. It calls itself Chrome 140: Slack or others may refuse that as too old (not tried).
+- **Sign in once to each app,** and keep the program you use now until that has worked. Have your second factors and Messenger's PIN at hand, and expect
+  mails about a new device.
+- **An app that sleeps sends no alerts.** It falls asleep ten minutes after you have gone to another app, and after a start of Comms Hub it sends none
+  until you open it. "Stay awake for alerts" in its right-click menu prevents both.
+- **An independent hobby project,** not connected with Google, Microsoft, Discord, Slack, Meta or any other service. They can refuse it at any time.
+- **What goes out.** Comms Hub asks GitHub for new versions, after each start and then once a day. GitHub sees your IP address and the language of your
+  system, as with any visit. On Windows the pages run in Edge: its Microsoft Defender SmartScreen
+  [sends Microsoft](https://learn.microsoft.com/legal/microsoft-edge/privacy#smartscreen) information about pages and downloads, and Edge sends
+  diagnostic data, how much is a setting of Windows ([privacy statement](https://aka.ms/privacy)).
+- **Something does not work?** [Open an issue](https://github.com/ZevosSky/Comms-hub2/issues) with your system and the version from the end of the
+  settings. Everybody can read it: no pictures of your messages. An answer may take time.
+
+## What it is made of
 
 This is a rewrite of the [Electron app](https://github.com/ZevosSky/personal-comms-hub). It is a C++20 program with Qt Widgets for everything around
 the pages. The pages themselves run in a browser engine that fits the system:
@@ -8,10 +38,10 @@ the pages. The pages themselves run in a browser engine that fits the system:
 | | Engine | Comes from |
 | --- | --- | --- |
 | Windows 10 and 11 | WebView2 (Edge) | Windows, which also keeps it up to date |
-| Linux | Qt WebEngine (Chromium) | the packages, which bring their own, or your distribution's Qt |
+| Linux | Qt WebEngine (Chromium) | the packages, which bring their own and renew it only with a new release. Your own build can take your distribution's |
 
-Both are Chromium. The services need it: calls, screen sharing and sign-in pages are made for it. What goes away is the
-second browser that Electron ships, its Node.js runtime, and the browser process that drew the app's own buttons.
+Both are Chromium. The services need it: calls, screen sharing and sign-in pages are made for it. What goes away is
+Electron's Node.js runtime, the browser process that drew the app's own buttons and, on Windows, the second browser that Electron ships.
 
 ## What is different from the Electron version
 
@@ -50,9 +80,10 @@ stands small on its icon.
 | GMX, WEB.DE | nothing to choose; opens at the front page after a sleep | no | no |
 | Fastmail | tick "Keep me logged in" | probably | probably |
 
-Apart from Gmail, none of this has been seen with a real account yet. It comes from the providers' help pages and from public
-reports. Where the app is not sure of a number, it shows none. Proton Mail gives none while "Show unread count in Favicon" is
-on in its settings. GMX opens at `www.gmx.net`: for a mailbox at gmx.com type that, or change the address to `www.gmx.com`.
+None of this has been seen with a real account yet. What the table says of Gmail comes from the Electron version, and the rest from
+the providers' help pages and from public reports. Where the app is not sure of a number, it shows none. Proton Mail gives none
+while "Show unread count in Favicon" is on in its settings. GMX opens at `www.gmx.net`: for a mailbox at gmx.com type that, or
+change the address to `www.gmx.com`.
 
 ## Look
 
@@ -138,7 +169,7 @@ installed it:
   outside of its folder, the menu entry and the AppArmor profile. Losing the power in the middle of an update has not been
   tried; ending the program at any moment is a test, see `tests/update/archive.py` and `tests/windows/update.ps1`.
 
-There is no release yet, so nothing of this has happened to anybody so far.
+So far this has happened in tests only, never with a release from GitHub.
 
 "What counts as a genuine release", under "Security", says what is checked before anything is unpacked or started.
 
@@ -201,7 +232,7 @@ lists.
 
 `comms-hub-vault`, which encrypts the profiles, is built along with the program and has to stay beside it, or in `../libexec` or
 `../lib/comms-hub-native`. It needs `fusermount3` from the package `fuse3`, which most desktops already have. Without that everything
-works but the switch "Encrypt sign-ins".
+works but the switch "Encrypt sign-ins (trial)".
 
 Ubuntu 23.10 and later let a program build a sandbox for web pages only if an AppArmor profile names the place it is in.
 Without one Comms Hub opens no page and says so. The packages below bring their profile. For your own build, make one:
@@ -222,7 +253,7 @@ folders each time and delete nothing.
 - `packaging/linux/build-packages.sh <output folder>` builds the bundle that carries its own Qt, as `.tar.gz`, `.deb` and
   `.rpm`, for systems with glibc 2.28 or later. It needs `sudo apt install python3 binutils dpkg rpm zstd`, and the first run
   downloads about 460 MB (2 GB unpacked): the compiler, Qt and everything below it, each held to the hash in `conda.lock`.
-- `packaging/linux/build-deb-system.sh <output folder>` packs the build above as a `.deb` of about 1 MB for the Debian or
+- `packaging/linux/build-deb-system.sh <output folder>` packs the build above as a `.deb` of less than 2 MB for the Debian or
   Ubuntu release it runs on. When it stops because the engine is too old, `--old-engine` builds the package all the same. A
   second package, `comms-hub-native-dock-wayland`, holds the module for the dock. It asks for exactly the Qt it was built with:
   after an update of Qt, build both again.
@@ -241,9 +272,12 @@ and later, prints the two AppArmor commands. Run it again after you move the fol
 
 ## Calls and streams
 
-Discord, Teams, Slack and Messenger run as their web versions, so they can do what those can do in a browser: calls, video,
-watching streams and sharing a screen or a window. On Linux a shared screen has no sound, because Qt WebEngine captures only
-the picture.
+Discord, Teams, Slack and Messenger run as their web versions, so what works is up to them and to the engine. Comms Hub gives them the
+camera, the microphone and, when you choose one, a screen or a window. So far this has been tried with pages made for the tests only.
+
+- **On Windows** the engine is Edge. Slack offers huddles in a browser only for Chrome and Firefox, by what its help says: do not count on them.
+- **On Linux** the packages of the releases have no H.264 and no AAC. So some videos and streams do not play, and Teams may show no camera. A shared
+  screen has no sound, because Qt WebEngine captures only the picture.
 
 On Wayland, sharing needs a Qt WebEngine that was built with PipeWire. Neither the bundled one nor that of Ubuntu 26.04 is,
 so the app refuses and says so. Use an X11 session, or a web browser for that call.
@@ -305,7 +339,7 @@ Its limits:
   hides: closing the window quits, and a hidden start shows up minimised. A tray that appears later is used from then on.
   If the tray goes away while the window is hidden, as on GNOME when the screen is locked, the window waits in the taskbar
   and is hidden again when the tray returns.
-- **Encrypting your sign-ins.** "Encrypt sign-ins" in the settings is off until you turn it on. See "What the encryption does, and what it
+- **Encrypting your sign-ins.** "Encrypt sign-ins (trial)" in the settings is off until you turn it on. See "What the encryption does, and what it
   does not". You can turn it off again, and stay signed in both times. Only on Windows, sites that forget you when the browser closes ask again
   after you have turned it off, because Comms Hub starts again for that.
 - **Passphrase.** Your system keeps the key of encrypted sign-ins. You can have them opened with a passphrase instead: Comms Hub then asks
@@ -357,7 +391,7 @@ comms-hub [--hidden] [--profile-dir <path>] [--self-test [--encrypt]] [--version
 - `profiles`: one browser profile per app, with its sign-ins, its storage and its cache. **Whoever can read this folder can use your
   accounts.** On Windows Edge encrypts the cookies in it, but not what pages store, and opens it for no other program that uses Edge while
   Comms Hub runs. On Linux only your user can open it, unless you keep it on a disk without access rights, such as many USB sticks.
-- `vault`: the same encrypted. It is there while "Encrypt sign-ins" is on, and as long as it holds profiles Comms Hub uses them, whatever
+- `vault`: the same encrypted. It is there while "Encrypt sign-ins (trial)" is on, and as long as it holds profiles Comms Hub uses them, whatever
   `hub-config.json` says. `vault.json` in it holds the key, which is itself encrypted. The settings say what opens it. When that is not to
   be had, Comms Hub says so, and you can start afresh. Turned off, it stays without profiles until your keyring has deleted the key.
   - Linux: while Comms Hub runs, its helper `comms-hub-vault` shows the profiles as a folder below `$XDG_RUNTIME_DIR` to Comms Hub alone.
@@ -497,8 +531,9 @@ its own loaded into any program with a window.
 
 ## What the encryption does, and what it does not
 
-It is off until you turn it on: Settings, "Sign-ins on this disk", "Encrypt sign-ins". While it has never been on, no part of it runs, your
-keyring is not asked and no file is made for it.
+It is off until you turn it on: Settings, "Sign-ins on this disk", "Encrypt sign-ins (trial)". While it has never been on, no part of it runs,
+your keyring is not asked and no file is made for it. It is a trial because only tests have used it so far, and nobody from day to day: have
+your passwords and second factors at hand.
 
 Turned on, the profiles are encrypted with a key that your system keeps for you: Windows for your user account, on Linux the keyring of your
 desktop. Without a keyring the key is in a file in your home folder. With a passphrase only the passphrase opens them. On Linux Comms Hub
@@ -662,6 +697,10 @@ Two things in the files have to be right, and `release.yml` stops if one of them
 - `RepositoryId` in `src/update/Source.cpp`, the number that `gh api repos/ZevosSky/Comms-hub2 --jq .id` prints.
 - The hashes of Qt for Windows in `packaging/downloads.txt`. For another version of Qt the step that fetches it in a run of
   `build.yml` prints the lines that belong there, and `packaging/renew.py` writes them itself.
+
+The text of a release is `packaging/release-notes.md`. Read it and "Before you install it" on this page before you set the tag: what they call
+"not tried" may have been tried by then, and a newer engine for Linux may call itself another Chrome. What is new you write above the text
+in the draft. Before the first release, also delete the paragraph "There is no release yet" at the top of this page.
 
 Then for each release:
 

@@ -202,19 +202,7 @@ jobs:
             echo "::error::There is a release for $GITHUB_REF_NAME already. If it is a draft, delete it and run this job again."
             exit 1
           fi
-          cat > notes.md <<END
-          | System | File |
-          | --- | --- |
-          | Windows 10 and 11 | \`Comms-Hub-Native-Setup.exe\`, or the \`.zip\` without an installation |
-          | Debian, Ubuntu | the \`.deb\` |
-          | Fedora, openSUSE | the \`.rpm\` |
-          | Other Linux | the \`.tar.gz\` |
-
-          To check a file:
-
-          \`\`\`
-          sha256sum --check --ignore-missing SHA256SUMS
-          gh attestation verify <file> --bundle proof.json --repo $GITHUB_REPOSITORY --signer-workflow $GITHUB_REPOSITORY/.github/workflows/release.yml
-          \`\`\`
-          END
+          # As it was at the tag. A paragraph is one line there, because the page of a release shows every line break.
+          gh api -H "Accept: application/vnd.github.raw" "repos/$GITHUB_REPOSITORY/contents/packaging/release-notes.md?ref=$GITHUB_SHA" > text.md
+          sed "s/<version>/${GITHUB_REF_NAME#v}/g" text.md > notes.md
           gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "Comms Hub ${GITHUB_REF_NAME#v}" --notes-file notes.md files/*

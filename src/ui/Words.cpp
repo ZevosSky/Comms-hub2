@@ -325,11 +325,13 @@ QStringList beforeEncrypting()
 #ifdef Q_OS_WIN
     return { QStringLiteral("Programs that search the disk for sign-ins then find only those of the apps that are awake."),
              QStringLiteral("You stay signed in, and you can turn it off again."),
-             QStringLiteral("If somebody else resets your Windows password, you sign in to every app again.") };
+             QStringLiteral("If somebody else resets your Windows password, you sign in to every app again."),
+             QStringLiteral("New: have your passwords and second factors at hand.") };
 #else
     return { QStringLiteral("Programs that search the disk for sign-ins then find none that they can use."),
              QStringLiteral("You stay signed in, and you can turn it off again."),
              QStringLiteral("If you reset your keyring, you sign in to every app again."),
+             QStringLiteral("New: have your passwords and second factors at hand."),
              QStringLiteral("Comms Hub starts again for this.") };
 #endif
 }

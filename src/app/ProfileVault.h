@@ -10,7 +10,8 @@
  * ON OR OFF is no line in the settings. There is a vault, or there is none, see VaultFiles::isThere(). Without one everything below costs
  * nothing and does nothing.
  *  - turnOn() makes one. On Linux the profiles move into it at the next start, because the browser is told once where they are.
- *  - turnOff() leaves a note in it. The next start opens it as always, and brings every profile back before there is an engine: GiveBack.h for
+ *  - turnOff() puts its key into a file on Linux, because a keyring can be locked or reset by the next start, and leaves a note in it. That start
+ *    opens it as always, and brings every profile back before there is an engine: GiveBack.h for
  *    Linux, SealedProfiles::giveBack() for Windows. If one of them can't be brought back, all stay encrypted, and state().notGiven says why.
  *    Otherwise a second note says that it is decided, and then the vault and its key are deleted, if need be at a later start.
  *
@@ -137,9 +138,8 @@ public:
     void turnOn();
     /** Then roomFound() comes. */
     void lookForRoom();
-    /** Not before mayChange(). True: the next start does it. False: there is nothing more to do, or it did not work and all is as before,
-     *  see state(). */
-    bool turnOff();
+    /** Not before mayChange(). Then turnedOff() comes, never before this returns. */
+    void turnOff();
 
     /** How the profile of this app is called in all these lists. */
     static QString folderOf(const QString& serviceId);
@@ -168,6 +168,10 @@ public:
     static QString reason(VaultMount::Problem problem, const QString& detail);
 
     const QString& folder() const { return m_places.folder; } ///< Of everything that is encrypted, with its key.
+    /** Linux: root() is what the helper shows, and nobody may make that folder or change its rights. */
+    bool isMounted() const { return m_mount && m_state.inClear == VaultState::InClear::No; }
+    /** It was, and the helper has gone since: as stopped(), for whoever can't wait for a signal. */
+    bool hasStopped() const;
     /** "Start afresh": as putVaultAside(). The next open() makes a new vault, unless this system can't show one, or the user wants none. */
     QString putAside();
     QString root() const;
@@ -198,6 +202,8 @@ signals:
     void opened();
     /** False: the key could not be kept. True: on Linux the next start begins with it. On Windows store() is there, for the engine. */
     void turnedOn(bool isDone);
+    /** True: the next start does it. False: there is nothing more to do, or it did not work and all is as before, see state(). */
+    void turnedOff(bool needsStart);
     void roomFound(qint64 missing);                         ///< 0: there is enough. Otherwise so much has to be free.
     void ready(const QString& folder);                      ///< This profile may be used now, see rootOf().
     void changed();                                         ///< Something else in state().
@@ -210,6 +216,7 @@ private:
     void finish(VaultState::Stage stage, VaultState::InClear inClear);
     void keyCame();
     void begin();
+    bool leave();
     bool decide();
     bool giveBack();
     void notGivenBack(const VaultState::NotGiven& why);
@@ -229,6 +236,7 @@ private:
     VaultState m_state;
     bool m_mayBegin = true;                                 ///< To encrypt what is not, or to stop with it. See leaveForNextTime().
     bool m_isTurningOn = false;
+    bool m_isTurningOff = false;
     bool m_isToMake = false;                                ///< See putAside().
     Vault m_vault;
     SealedProfiles::Times m_times;

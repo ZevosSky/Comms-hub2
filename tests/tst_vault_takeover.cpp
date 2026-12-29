@@ -92,6 +92,7 @@ private slots:
     void isAsBeforeWhenTheEndGoesWrong();
     void keepsThePlainOneWithoutRoom();
     void keepsThePlainOneWhenItCannotBeRead();
+    void keepsThePlainOneThatItCannotLookInto();
     void findsItsWayThroughOddThings();
     void deletesWhatWasToBeDeleted();
     void forgetsEverything();
@@ -405,6 +406,26 @@ void tst_vault_takeover::keepsThePlainOneWhenItCannotBeRead()
     QVERIFY(namesIn(m_shown).isEmpty());
     QCOMPARE(::chmod(locked.constData(), 0600), 0);
     QCOMPARE(filesIn(plain(u"gmail"_s)), someProfile("mail"));
+}
+
+/** It is none of those that are gone, nor of those that were to be deleted: its app goes on with it, and is not opened empty. */
+void tst_vault_takeover::keepsThePlainOneThatItCannotLookInto()
+{
+    if (::geteuid() == 0) { QSKIP("Root can read everything."); }
+    for (const auto& [closed, rights] : { std::pair(u"gmail"_s, 0), std::pair(u"gmail"_s, 0600), std::pair(u"gmail/data"_s, 0) })
+    {
+        init();
+        lay(plain(u"gmail"_s), someProfile("mail"));
+        QCOMPARE(::chmod(QFile::encodeName(plain(closed)).constData(), mode_t(rights)), 0);
+        const auto open = qScopeGuard([&] { ::chmod(QFile::encodeName(plain(closed)).constData(), 0700); });
+        TakeOver one = takeOver();
+        one.clearAway();
+        QCOMPARE(one.waiting(), QStringList { u"gmail"_s });
+        QCOMPARE(one.take(u"gmail"_s).outcome, TakeOver::Outcome::Failed);
+        QVERIFY(namesIn(m_shown).isEmpty());
+        QCOMPARE(::chmod(QFile::encodeName(plain(closed)).constData(), 0700), 0);
+        QCOMPARE(filesIn(plain(u"gmail"_s)), someProfile("mail"));
+    }
 }
 
 void tst_vault_takeover::findsItsWayThroughOddThings()

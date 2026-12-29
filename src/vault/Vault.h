@@ -38,6 +38,7 @@ public:
     /** Then changed() comes. `before`: the passphrase of now, if there is one. */
     void usePassphrase(const SecretText& passphrase, const SecretText& before = {});
     void useThisComputer(const SecretText& before = {});
+    void keepInFile(MasterKeys keys);                       ///< See VaultKeeper::keepInFile(). Then kept() comes.
     void dissolve();                                        ///< See VaultKeeper::dissolve(). It has its turn after everything else.
 
     const VaultAnswer& answer() const { return m_answer; }
@@ -48,6 +49,7 @@ signals:
     void opened();
     void moved();                                           ///< Another place in answer(), for the words.
     void changed(VaultChange result);
+    void kept(bool isDone);
     void asking(bool open);                                 ///< The desktop's own window for the keyring has come, or has gone again.
 
 private:

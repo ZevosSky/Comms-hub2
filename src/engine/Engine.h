@@ -24,6 +24,9 @@ struct EngineOptions
     /** Another place for one profile, by the name of its folder, see profileFolderOf(). Empty: they are all in profileRoot. */
     std::function<QString(const QString& folder)> rootOf = {};
     ProfileStore* store = nullptr; ///< Only on Windows: keeps the profiles encrypted while no page has them. Has to outlive the engine.
+    /** Only on Linux: comms-hub-vault shows profileRoot. It is not made here, nor are its rights changed: where the mount has gone there is a
+     *  closed folder, so that nobody writes into it in the clear. Then create() fails. */
+    bool isMounted = false;
     bool isGuest = false; ///< Only for the self-test, with Edge: as another program would open the folder. It is content to share it.
 };
 

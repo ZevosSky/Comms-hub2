@@ -107,6 +107,13 @@ ProfileVault::ProfileVault(const QString& plain, VaultPlaces places, VaultMount*
         emit keyChanged(result);
         emit changed();
     });
+    connect(&m_vault, &Vault::kept, this, [this](bool isDone)
+    {
+        m_isTurningOff = false;
+        m_state.key = m_vault.answer();
+        m_state.key.keys.clear();
+        emit turnedOff(isDone && leave());
+    });
     connect(&m_vault, &Vault::asking, this, [this](bool open)
     {
         if (m_state.stage != VaultState::Stage::Opening) { return; }
@@ -255,8 +262,14 @@ void ProfileVault::keyCame()
 #ifdef Q_OS_LINUX
     m_worker.start([this, keys = m_vault.answer().keys, isLeaving = m_state.isLeaving && m_mayBegin]
     {
-        const VaultMount::Result result = m_mount->start(m_places.folder, keys);
-        if (result.problem == VaultMount::Problem::None && isLeaving && giveBack()) { return; }
+        VaultMount::Result result = m_mount->start(m_places.folder, keys);
+        if (result.problem == VaultMount::Problem::None && isLeaving)
+        {
+            if (giveBack()) { return; }
+            // Its helper has gone meanwhile. All are still encrypted, and the user can go on with them.
+            if (!m_mount->isServing()) { result = m_mount->start(m_places.folder, keys); }
+        }
+        else { GiveBack({ m_plain, {}, {} }, {}).undo(); }  // Copies in the clear, from a time when somebody has ended both of us.
         QStringList waiting;
         QStringList counting;
         if (result.problem == VaultMount::Problem::None)
@@ -297,19 +310,33 @@ void ProfileVault::turnOn()
     m_vault.makeNew();
 }
 
-bool ProfileVault::turnOff()
+void ProfileVault::turnOff()
 {
-    const VaultFiles files(m_places.folder, m_places.reached);
-    if (!m_mayBegin || m_state.inClear == VaultState::InClear::Off || !isPossible()) { return false; }
+    if (m_isTurningOff) { return; }
+    const auto answer = [this](bool needsStart) { QMetaObject::invokeMethod(this, [this, needsStart] { emit turnedOff(needsStart); }, Qt::QueuedConnection); };
+    if (!m_mayBegin || m_state.inClear == VaultState::InClear::Off || !isPossible()) { answer(false); return; }
 #ifdef Q_OS_LINUX
     // Nothing is in it yet, and nobody uses it.
-    if (m_state.inClear != VaultState::InClear::No && !files.hasData())
+    if (m_state.inClear != VaultState::InClear::No && !VaultFiles(m_places.folder).hasData())
     {
         if (decide()) { left(true); }
-        return false;
+        answer(false);
+        return;
+    }
+    if (m_state.inClear == VaultState::InClear::No)
+    {
+        m_isTurningOff = true;
+        m_vault.keepInFile(m_mount->keys());                // Then turnedOff() comes from there.
+        return;
     }
 #endif
-    if (!files.setLeaving(VaultFiles::Leaving::Wanted)) { return false; }
+    answer(leave());
+}
+
+/** From now on the next start brings all profiles back. False: that could not be written down. */
+bool ProfileVault::leave()
+{
+    if (!VaultFiles(m_places.folder, m_places.reached).setLeaving(VaultFiles::Leaving::Wanted)) { return false; }
     m_state.isLeaving = true;
     if (m_store) { m_store->pause(true); }
     emit changed();
@@ -405,11 +432,13 @@ void ProfileVault::withoutMount(const VaultMount::Result& result)
 
 VaultMount::Result ProfileVault::obstacle() const { return VaultMount::foreseen(); }
 
+bool ProfileVault::hasStopped() const { return isMounted() && !m_mount->isServing(); }
+
 void ProfileVault::lookForRoom()
 {
     m_looker.start([this, shown = root()]
     {
-        const qint64 missing = shown == m_plain ? 0 : GiveBack(m_plain, shown, {}).missing();
+        const qint64 missing = shown == m_plain ? 0 : GiveBack({ m_plain, shown, m_places.folder + "/profiles"_L1 }, {}).missing();
         QMetaObject::invokeMethod(this, [this, missing] { emit roomFound(missing); }, Qt::QueuedConnection);
     });
 }
@@ -419,7 +448,7 @@ bool ProfileVault::giveBack()
 {
     using Outcome = GiveBack::Result::Outcome;
     QMetaObject::invokeMethod(this, [this] { m_state.waits = VaultState::Waits::ToGiveBack; emit changed(); }, Qt::QueuedConnection);
-    GiveBack back(m_plain, m_mount->path(), [this] { return !m_stop; });
+    GiveBack back({ m_plain, m_mount->path(), m_places.folder + "/profiles"_L1 }, [this] { return !m_stop; });
     back.reached = [this](GiveBack::Step) { if (m_places.reached) { m_places.reached(); } return true; };
     GiveBack::Result result = back.copyAll();
     if (result.outcome == Outcome::Stopped) { return true; } // The program ends, and the next start begins anew.
@@ -430,7 +459,10 @@ bool ProfileVault::giveBack()
         return true;
     }
     if (result.outcome == Outcome::Done) { result = { .outcome = Outcome::Failed, .why = u"the folder can't be written"_s }; }
-    const VaultFiles files(m_places.folder);
+    else if (!m_mount->isServing()) { result = { .outcome = Outcome::Failed, .why = u"comms-hub-vault has stopped"_s }; } // No profile is to blame.
+    const VaultFiles files(m_places.folder, m_places.reached);
+    // Before the note goes: whoever is ended in between begins anew. But once it is decided only the copies count, until that is taken back.
+    if (files.leaving() != VaultFiles::Leaving::Decided) { back.undo(); }
     files.setLeaving(VaultFiles::Leaving::No);
     if (files.leaving() == VaultFiles::Leaving::Decided)    // This disk takes nothing any more. What is written now, the next start would delete.
     {
@@ -449,7 +481,7 @@ void ProfileVault::finishLeaving()
     m_state.waits = VaultState::Waits::ToGiveBack;
     m_worker.start([this]
     {
-        GiveBack back(m_plain, {}, {});
+        GiveBack back({ m_plain, {}, {} }, {});
         back.reached = [this](GiveBack::Step) { if (m_places.reached) { m_places.reached(); } return true; };
         const bool isNews = back.isToFinish();
         const bool isDone = back.finish();
@@ -685,6 +717,7 @@ bool ProfileVault::giveBack() { return false; }
 void ProfileVault::finishLeaving() {}
 void ProfileVault::dissolve() {}
 #endif
+bool ProfileVault::hasStopped() const { return false; }
 void ProfileVault::takeOver(const QStringList&) {}
 void ProfileVault::takeNext(const QString&) {}
 void ProfileVault::forget(const QString&, std::function<void()> then) { then(); }

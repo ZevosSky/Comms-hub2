@@ -301,6 +301,7 @@ void HubApp::startPages()
     connect(vault, &ProfileVault::changed, this, &HubApp::scheduleRender);
     connect(vault, &ProfileVault::keyChanged, this, &HubApp::onKeyChanged);
     connect(vault, &ProfileVault::turnedOn, this, &HubApp::onEncrypted);
+    connect(vault, &ProfileVault::turnedOff, this, &HubApp::onDecrypting);
     connect(vault, &ProfileVault::roomFound, this, &HubApp::onRoomFound);
     QStringList first { ProfileVault::folderOf(m_config->config().settings.activeServiceId) };
     for (const Service& service : m_config->config().services) { if (service.enabled && service.keepAlive) { first.append(ProfileVault::folderOf(service.id)); } }

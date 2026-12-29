@@ -336,6 +336,19 @@ int failToStart(const QString& message)
     return 1;
 }
 
+#ifdef Q_OS_LINUX
+/** The helper of the encrypted folder has gone. The browser gets an error for each of its files, and nothing that a page does now can be kept. */
+Again afterStopping(const Wishes& wishes, bool isHidden)
+{
+    const qint64 now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    Again again;
+    again.stoppedAt = std::max<qint64>(now, 1);
+    again.stoppedTwice = wishes.stoppedAt != 0 && now - wishes.stoppedAt < OftenSeconds;
+    again.then = again.stoppedTwice ? Then::End : isHidden ? Then::StartHidden : Then::StartVisible;
+    return again;
+}
+#endif
+
 int runHub(QApplication& app, const Wishes& wishes, hub::VaultMount* mount, Again& again)
 {
     const bool standard = wishes.folder.isEmpty();
@@ -401,7 +414,15 @@ int runHub(QApplication& app, const Wishes& wishes, hub::VaultMount* mount, Agai
 
     QString error;
     const auto rootOf = [&vault](const QString& folder) { return vault.rootOf(folder); };
-    std::unique_ptr<hub::Engine> engine = hub::Engine::create({ vault.root(), wishes.goesOn, rootOf, vault.store() }, &error);
+    std::unique_ptr<hub::Engine> engine = hub::Engine::create({ vault.root(), wishes.goesOn, rootOf, vault.store(), vault.isMounted() }, &error);
+#ifdef Q_OS_LINUX
+    if (!engine && vault.hasStopped())
+    {
+        hub::update::saidNothing();
+        again = afterStopping(wishes, wishes.hidden && !isWanted);
+        return 0;
+    }
+#endif
     if (!engine)
     {
         // The version from before could do it, so nobody has to start this one three times. Once: that one may fail as well.
@@ -442,14 +463,8 @@ int runHub(QApplication& app, const Wishes& wishes, hub::VaultMount* mount, Agai
 #ifdef Q_OS_LINUX
     QObject::connect(&vault, &hub::ProfileVault::stopped, &app, [&]()
     {
-        // The browser gets an error for each of its files, and nothing that a page does now can be kept.
-        const qint64 now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
         const QWidgetList windows = QApplication::topLevelWidgets();
-        again.stoppedAt = std::max<qint64>(now, 1);
-        again.stoppedTwice = wishes.stoppedAt != 0 && now - wishes.stoppedAt < OftenSeconds;
-        again.then = again.stoppedTwice                                     ? Then::End
-                     : std::ranges::none_of(windows, &QWidget::isVisible) ? Then::StartHidden
-                                                                          : Then::StartVisible;
+        again = afterStopping(wishes, std::ranges::none_of(windows, &QWidget::isVisible));
         QCoreApplication::exit(0);
     });
 #endif

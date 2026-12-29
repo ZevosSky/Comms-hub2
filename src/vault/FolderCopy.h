@@ -41,6 +41,7 @@ public:
     {
         qint64 bytes = 0;
         qint64 files = 0;
+        int error = 0;                                      ///< Not 0: something could not be looked at, and there may be more.
         /** So much has to be free for a copy. The disk is never filled to the last byte: the browser wants to write as well. */
         qint64 needed() const { return bytes + files * PerFileBytes + SpareBytes; }
         Size& operator+=(const Size& more);
@@ -53,8 +54,12 @@ public:
     /** Which names are in it. Some network disks can't do that with folders, and nothing better is to be had there. */
     bool syncFolder(const Path& path);
 
-    static bool isThere(const Path& path);
+    static bool isThere(const Path& path);                  ///< Also true when nobody can say.
+    /** Whether this profile is to be deleted. Not when nobody can say. */
+    static bool isMarked(const Path& profile);
     static Path pathOf(const QString& path);
+    /** A folder, or what a link leads to. `error`: nobody can say what it is. */
+    static std::filesystem::file_type kindOf(const std::filesystem::directory_entry& entry, int& error);
     /** The engine never makes a profile with a dot in its name. What lies between them has one. */
     static bool isProfileName(const std::string& name) { return !name.empty() && name.find('.') == std::string::npos; }
 

@@ -59,6 +59,7 @@ public:
     bool greet();
     /** Answers until the folder has been taken away and the last file in it is closed. */
     void serve();
+    const MasterKeys& keys() const { return m_keys; }       ///< Never change.
     /** Changes with every message. For any thread. */
     unsigned answered() const { return m_answered; }
     /** For any thread. */

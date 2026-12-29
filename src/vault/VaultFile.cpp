@@ -69,16 +69,21 @@ QString VaultFile::by() const
     return unlock.value("by"_L1).toString();
 }
 
-std::optional<VaultFile> VaultFile::fromJson(const QByteArray& json)
+bool VaultFile::isId(const QString& text)
 {
     static const QRegularExpression plain(QRegularExpression::anchoredPattern(u"[0-9a-f]{32}"_s));
+    return plain.match(text).hasMatch();
+}
+
+std::optional<VaultFile> VaultFile::fromJson(const QByteArray& json)
+{
     const QJsonObject from = QJsonDocument::fromJson(json).object();
     VaultFile file;
     file.id = from.value("id"_L1).toString();
     file.folder = from.value("folder"_L1).toObject();
     file.unlock = from.value("unlock"_L1).toObject();
     const QJsonArray keys = from.value("keys"_L1).toArray();
-    if (from.value("version"_L1).toInt() != Version || !plain.match(file.id).hasMatch() || file.by().isEmpty()) { return std::nullopt; }
+    if (from.value("version"_L1).toInt() != Version || !isId(file.id) || file.by().isEmpty()) { return std::nullopt; }
     if (keys.isEmpty() || keys.size() > MostKeys) { return std::nullopt; }
     QSet<quint32> seen;
     for (const QJsonValue& entry : keys)
@@ -251,6 +256,7 @@ bool VaultFiles::setLeaving(Leaving now) const
         // That it is decided has to go first, and surely: what is encrypted counts again, and would be deleted.
         const bool isGone = deletePrivateFile(path(Leaving::Decided)) && deletePrivateFile(path(Leaving::Wanted));
         sendFolderToDisk(m_folder);
+        step();
         return isGone;
     }
     const bool isWritten = writePrivateFile(path(now), now == Leaving::Decided ? "The profiles are not encrypted any more. What is still here can be deleted.\n"

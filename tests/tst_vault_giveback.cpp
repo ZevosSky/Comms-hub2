@@ -9,6 +9,8 @@
 #include "vault/VaultMount.h"
 
 #include <QDirIterator>
+#include <QProcess>
+#include <QScopeGuard>
 #include <QTemporaryDir>
 #include <QtTest>
 
@@ -86,6 +88,10 @@ private slots:
     void canEndAnywhere_data();
     void canEndAnywhere();
     void allOrNone();
+    void deletesNothingItCouldNotSee_data();
+    void deletesNothingItCouldNotSee();
+    void deletesNothingWithoutItsHelper_data();
+    void deletesNothingWithoutItsHelper();
     void noticesAWrongByte();
     void needsRoom();
     void stopsAtOnce();
@@ -96,12 +102,13 @@ private slots:
 private:
     QString plain(const QString& name = {}) const { return m_folder->filePath(u"profiles/"_s + name); }
     QString shown(const QString& name = {}) const { return m_shown + u'/' + name; }
-    GiveBack giveBack() { return GiveBack(plain(), m_shown, [this] { return !m_stop; }); }
+    GiveBack giveBack() { return GiveBack({ plain(), m_shown, m_stored.isEmpty() ? m_shown : m_stored }, [this] { return !m_stop; }); }
     /** As if an older Comms Hub had used its profile for that many days. False: this disk can't say how old a folder is. */
     bool useFor(int days);
 
     std::unique_ptr<QTemporaryDir> m_folder;
     QString m_shown;
+    QString m_stored;                                       ///< Empty: the same.
     bool m_stop = false;
 };
 
@@ -110,6 +117,7 @@ void tst_vault_giveback::init()
     m_folder = std::make_unique<QTemporaryDir>();
     QVERIFY(m_folder->isValid());
     m_shown = m_folder->filePath(u"shown"_s);
+    m_stored.clear();
     QVERIFY(QDir().mkpath(m_shown));
     m_stop = false;
 }
@@ -144,6 +152,7 @@ void tst_vault_giveback::bringsEverythingBack()
         if (result.problem == Problem::NoFuse || result.problem == Problem::NoFusermount) { QSKIP("This system has no fuse3."); }
         QCOMPARE(result.problem, Problem::None);
         m_shown = mount.path();
+        m_stored = m_folder->filePath(u"vault/profiles"_s);
     }
     lay(shown(u"gmail"_s), someProfile("mail"));
     lay(shown(u"custom-1"_s), someProfile("chat"));
@@ -253,6 +262,80 @@ void tst_vault_giveback::allOrNone()
     QCOMPARE(one.copyAll().outcome, Outcome::Done);
     QVERIFY(one.finish());
     for (const QString& name : { u"a"_s, u"b"_s, u"c"_s }) { QCOMPARE(filesIn(plain(name)), someProfile(name.toUtf8())); }
+}
+
+void tst_vault_giveback::deletesNothingItCouldNotSee_data()
+{
+    QTest::addColumn<QString>("closed");
+    QTest::newRow("the profile") << u"b"_s;
+    QTest::newRow("what is in it") << u"b/data"_s;
+    QTest::newRow("a folder far below") << u"b/data/Service Worker/CacheStorage/2"_s;
+}
+
+/** One folder can't be looked into. That is not the same as nothing: whoever goes on now deletes the vault with a profile that is nowhere else. */
+void tst_vault_giveback::deletesNothingItCouldNotSee()
+{
+    if (::geteuid() == 0) { QSKIP("Root can read everything."); }
+    QFETCH(QString, closed);
+    for (const bool isThereAnOlderOne : { false, true })
+    {
+        init();
+        for (const QString& name : { u"a"_s, u"b"_s, u"c"_s }) { lay(shown(name), someProfile(name.toUtf8())); }
+        if (isThereAnOlderOne) { lay(plain(u"b"_s), someProfile("somebody who has only looked")); }
+        const Tree before = filesIn(plain());
+        const auto open = qScopeGuard([&] { ::chmod(QFile::encodeName(shown(closed)).constData(), 0700); });
+        QCOMPARE(::chmod(QFile::encodeName(shown(closed)).constData(), 0), 0);
+        GiveBack one = giveBack();
+        const GiveBack::Result result = one.copyAll();
+        QCOMPARE(result.outcome, Outcome::Failed);
+        QCOMPARE(result.profile, u"b"_s);
+        QVERIFY2(result.why.contains("ermission"_L1), qPrintable(result.why));
+        one.undo();
+        QCOMPARE(filesIn(plain()), before);
+    }
+}
+
+void tst_vault_giveback::deletesNothingWithoutItsHelper_data()
+{
+    QTest::addColumn<int>("after");
+    QTest::addColumn<bool>("isKilled");
+    for (const bool isKilled : { true, false })
+    {
+        const char* const how = isKilled ? "killed" : "taken away";
+        QTest::addRow("%s before it begins", how) << -1 << isKilled;
+        for (const Step step : { Step::Emptied, Step::Copied, Step::OnDisk, Step::Compared }) { QTest::addRow("%s after step %d", how, int(step)) << int(step) << isKilled; }
+    }
+}
+
+/** The helper is killed, or somebody takes its folder away. What was below can be empty then, without any error. */
+void tst_vault_giveback::deletesNothingWithoutItsHelper()
+{
+    QFETCH(int, after);
+    QFETCH(bool, isKilled);
+    if (VaultMount::foreseen().problem != VaultMount::Problem::None) { QSKIP("This system has no fuse3."); }
+    VaultMount mount;
+    MasterKeys keys(1);
+    keys[0].id = 1;
+    std::memset(keys[0].key.data(), 5, SecretKey::Bytes);
+    QCOMPARE(mount.start(m_folder->filePath(u"vault"_s), keys).problem, VaultMount::Problem::None);
+    m_shown = mount.path();
+    m_stored = m_folder->filePath(u"vault/profiles"_s);
+    lay(shown(u"gmail"_s), someProfile("mail"));
+    lay(shown(u"chat"_s), someProfile("chat"));
+    QVERIFY(mount.isServing());
+    const auto takeAway = [&]
+    {
+        if (isKilled) { ::kill(pid_t(mount.helper()), SIGKILL); }
+        QProcess::execute(u"/usr/bin/fusermount3"_s, { u"-u"_s, u"-z"_s, m_shown });
+        // The worst that can be there: somebody has given the folder below its rights back.
+        QTRY_VERIFY(::chmod(QFile::encodeName(m_shown).constData(), 0700) == 0 && namesIn(m_shown).isEmpty());
+    };
+    if (after < 0) { takeAway(); }
+    GiveBack one = giveBack();
+    int count = 0;
+    one.reached = [&](Step step) { if (int(step) == after && ++count == 1) { takeAway(); } return true; };
+    QCOMPARE(one.copyAll().outcome, Outcome::Failed);
+    QTRY_VERIFY(!mount.isServing());
 }
 
 void tst_vault_giveback::noticesAWrongByte()

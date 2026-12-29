@@ -67,6 +67,21 @@ bool FolderCopy::isThere(const Path& path)
     return fs::symlink_status(path, error).type() != fs::file_type::not_found;
 }
 
+bool FolderCopy::isMarked(const Path& profile)
+{
+    std::error_code error;
+    return fs::exists(fs::symlink_status(profile / DeleteMark, error));
+}
+
+/** A link to nowhere or to itself is nothing that could be kept. But what only can't be reached right now is not nothing. */
+fs::file_type FolderCopy::kindOf(const fs::directory_entry& entry, int& error)
+{
+    std::error_code what;
+    const fs::file_type kind = entry.status(what).type();
+    error = kind == fs::file_type::none && what.value() != ELOOP ? what.value() : 0;
+    return kind;
+}
+
 /** Only a mark, or what is downloaded again anyway. The network cache is the larger half of most profiles. */
 bool FolderCopy::isLeftOut(const Path& name, int depth)
 {
@@ -77,6 +92,7 @@ FolderCopy::Size& FolderCopy::Size::operator+=(const Size& more)
 {
     bytes += more.bytes;
     files += more.files;
+    error = error != 0 ? error : more.error;
     return *this;
 }
 
@@ -88,16 +104,18 @@ FolderCopy::Size FolderCopy::sizeOf(const Path& folder, bool any, int depth)
     {
         if (isLeftOut(entry->path().filename(), depth)) { continue; }
         std::error_code ignored;
-        if (entry->is_regular_file(ignored))
+        Size more;
+        const fs::file_type kind = kindOf(*entry, more.error);
+        if (kind == fs::file_type::regular)
         {
-            size.bytes += qint64(entry->file_size(ignored));
-            ++size.files;
+            std::error_code unknown;
+            const auto bytes = entry->file_size(unknown);
+            more = { unknown ? 0 : qint64(bytes), 1, unknown.value() };
         }
-        else if (entry->is_directory(ignored) && !entry->is_symlink(ignored))
-        {
-            size += sizeOf(entry->path(), any, depth + 1);
-        }
+        else if (kind == fs::file_type::directory && !entry->is_symlink(ignored)) { more = sizeOf(entry->path(), any, depth + 1); }
+        size += more;
     }
+    if (size.error == 0) { size.error = error.value(); }
     return size;
 }
 
@@ -157,15 +175,17 @@ bool FolderCopy::copy(const Path& from, const Path& to, int depth)
     {
         const fs::path name = entry->path().filename();
         if (isLeftOut(name, depth)) { continue; }
-        std::error_code ignored;
-        const fs::file_status status = entry->status(ignored); // Of what a link leads to.
-        if (fs::is_directory(status))
+        int unknown = 0;
+        const fs::file_type kind = kindOf(*entry, unknown);
+        if (unknown != 0) { return fail(entry->path(), unknown); }
+        if (kind == fs::file_type::directory)
         {
             // It could lead back here. Whoever has made it keeps the profile as it is.
+            std::error_code ignored;
             if (entry->is_symlink(ignored)) { return fail(entry->path(), ELOOP); }
             if (!copy(entry->path(), to / name, depth + 1)) { return false; }
         }
-        else if (fs::is_regular_file(status))
+        else if (kind == fs::file_type::regular)
         {
             if (!copyFile(entry->path(), to / name)) { return false; }
         }
@@ -212,10 +232,11 @@ bool FolderCopy::compare(const Path& from, const Path& to, int depth)
     {
         const fs::path name = entry->path().filename();
         if (isLeftOut(name, depth)) { continue; }
-        std::error_code ignored;
-        const fs::file_status status = entry->status(ignored);
-        if (fs::is_directory(status) && !compare(entry->path(), to / name, depth + 1)) { return false; }
-        if (fs::is_regular_file(status) && !compareFile(entry->path(), to / name)) { return false; }
+        int unknown = 0;
+        const fs::file_type kind = kindOf(*entry, unknown);
+        if (unknown != 0) { return fail(entry->path(), unknown); }
+        if (kind == fs::file_type::directory && !compare(entry->path(), to / name, depth + 1)) { return false; }
+        if (kind == fs::file_type::regular && !compareFile(entry->path(), to / name)) { return false; }
     }
     return !error || fail(from, error.value());
 }

@@ -1166,6 +1166,7 @@ QString SelfTest::openHub()
     EngineOptions wishes { m_vault->root() };
     wishes.rootOf = [this](const QString& folder) { return m_vault->rootOf(folder); };
     wishes.store = m_vault->store();
+    wishes.isMounted = m_vault->isMounted();
     std::unique_ptr<Engine> engine = Engine::create(wishes, &error);
     if (!engine) { return error; }
 
@@ -2295,7 +2296,10 @@ QString SelfTest::turnsItOffAndOn()
     };
 
     if (const QString problem = endHub(); !problem.isEmpty()) { return problem; }
-    if (!m_vault->turnOff()) { return u"it could not be written down that the encryption is to stop"_s; }
+    std::optional<bool> isNoted;
+    QObject::connect(m_vault.get(), &ProfileVault::turnedOff, m_vault.get(), [&isNoted](bool needsStart) { isNoted = needsStart; });
+    m_vault->turnOff();
+    if (!waitFor([&]() { return isNoted.has_value(); }) || !*isNoted) { return u"it could not be written down that the encryption is to stop"_s; }
     expect({ m_a, m_b });
     QElapsedTimer taken;
     taken.start();

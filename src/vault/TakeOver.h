@@ -82,8 +82,9 @@ public:
     using Path = std::filesystem::path;
     /** Whether a profile in the clear takes the place of an encrypted one of the same name. */
     static bool counts(const Path& plain, const Path& encrypted);
-    /** Those that hold something, by the name of their folder. Not those that were to be deleted. */
-    static QStringList profilesIn(const Path& root);
+    /** Those that hold something, by the name of their folder, and those that can't be looked into: they are none of their own, but whoever does
+     *  something with one hears of it. Not those that were to be deleted. `error`: not 0, there may be more. */
+    static QStringList profilesIn(const Path& root, int* error = nullptr);
 
     std::function<bool(Step)> reached;                      ///< False: be gone, as if killed.
 

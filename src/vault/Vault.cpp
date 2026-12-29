@@ -70,6 +70,19 @@ void Vault::makeNew()
     openWith([](VaultKeeper& keeper) { return keeper.makeNew(); });
 }
 
+void Vault::keepInFile(MasterKeys keys)
+{
+    run([this, keys = std::move(keys)](VaultKeeper& keeper)
+    {
+        const bool isDone = keeper.keepInFile(keys);
+        QMetaObject::invokeMethod(this, [this, isDone, place = keeper.place()]
+        {
+            if (isDone) { setPlace(place); }
+            emit kept(isDone);
+        }, Qt::QueuedConnection);
+    });
+}
+
 void Vault::dissolve()
 {
     run([](VaultKeeper& keeper) { keeper.dissolve(); });

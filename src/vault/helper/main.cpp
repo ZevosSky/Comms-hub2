@@ -12,6 +12,7 @@
 
 #include <openssl/crypto.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cerrno>
 #include <chrono>
@@ -152,8 +153,22 @@ void report(Outcome outcome, std::size_t place, const std::string& said)
     [[maybe_unused]] const ssize_t sent = ::send(mount::SocketNumber, &report, sizeof report, MSG_NOSIGNAL);
 }
 
+/** Nobody else has the other end, and whoever does has given them to us. */
+void sendOrderBack(const MasterKeys& keys)
+{
+    mount::Order order;
+    order.count = std::uint32_t(std::min(keys.size(), mount::MostKeys));
+    for (std::size_t i = 0; i < order.count; ++i)
+    {
+        order.keys[i].id = keys[i].id;
+        std::memcpy(order.keys[i].bytes, keys[i].key.data(), SecretKey::Bytes);
+    }
+    [[maybe_unused]] const ssize_t sent = ::send(mount::SocketNumber, &order, sizeof order, MSG_NOSIGNAL);
+    wipe(&order, sizeof order);
+}
+
 /** Until Comms Hub has gone, or somebody has taken the mount away. What is open would go on working then, but nothing else. */
-void waitForTheEnd(const char* place)
+void waitForTheEnd(const char* place, const MasterKeys& keys)
 {
     // -1, if this system hides it: then only the last file that is closed tells us.
     pollfd waiting[] { { mount::SocketNumber, POLLIN, 0 }, { ::open("/proc/self/mounts", O_RDONLY | O_CLOEXEC), POLLPRI, 0 } };
@@ -162,9 +177,10 @@ void waitForTheEnd(const char* place)
         if (::poll(waiting, std::size(waiting), -1) < 0) { continue; }
         if (waiting[0].revents != 0)
         {
-            char nothing = 0;
-            const ssize_t got = ::recv(mount::SocketNumber, &nothing, sizeof nothing, 0);
+            char word = 0;
+            const ssize_t got = ::recv(mount::SocketNumber, &word, sizeof word, 0);
             if (got == 0 || (got < 0 && errno != EINTR)) { return; }
+            if (got > 0 && word == mount::AskForOrder) { sendOrderBack(keys); }
         }
         if (waiting[1].revents != 0 && !isMounted(place)) { return; }
     }
@@ -246,7 +262,7 @@ int main(int count, char* arguments[])
     handOver.start(arguments[place]);
     report(Outcome::Serving, std::size_t(place - 3), {});
 
-    waitForTheEnd(arguments[place]);
+    waitForTheEnd(arguments[place], server->keys());
     ::shutdown(mount::SocketNumber, SHUT_RDWR);             // If Comms Hub is still there, it has to learn of it.
     fusermount::takeAway(arguments[place]);
     // Usually the last file is closed a moment later. But a browser can hang, or Comms Hub itself wait for us with a file open. What

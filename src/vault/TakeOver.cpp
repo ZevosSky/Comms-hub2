@@ -69,17 +69,21 @@ TakeOver::TakeOver(Folders folders, std::function<bool()> goOn)
 
 QStringList TakeOver::waiting() const { return profilesIn(m_plain); }
 
-QStringList TakeOver::profilesIn(const Path& root)
+QStringList TakeOver::profilesIn(const Path& root, int* error)
 {
     QStringList names;
-    std::error_code error;
-    for (fs::directory_iterator entry(root, error), end; !error && entry != end; entry.increment(error))
+    std::error_code end;
+    for (fs::directory_iterator entry(root, end), none; !end && entry != none; entry.increment(end))
     {
         const std::string name = entry->path().filename().native();
-        std::error_code ignored;
-        if (!FolderCopy::isProfileName(name) || !entry->is_directory(ignored) || isThere(entry->path() / FolderCopy::DeleteMark)) { continue; }
-        if (FolderCopy::sizeOf(entry->path(), true).files > 0) { names.append(QFile::decodeName(name.c_str())); }
+        int unknown = 0;
+        const fs::file_type kind = FolderCopy::kindOf(*entry, unknown);
+        const bool isFolder = kind == fs::file_type::directory || unknown != 0;
+        if (!FolderCopy::isProfileName(name) || !isFolder || FolderCopy::isMarked(entry->path())) { continue; }
+        const FolderCopy::Size size = FolderCopy::sizeOf(entry->path(), true);
+        if (size.files > 0 || size.error != 0) { names.append(QFile::decodeName(name.c_str())); }
     }
+    if (error) { *error = end == std::errc::no_such_file_or_directory ? 0 : end.value(); }
     return names;
 }
 
@@ -115,7 +119,9 @@ TakeOver::Result TakeOver::take(const QString& name)
     if (!m_copy.copy(from, coming)) { return giveUp(); }
     if (!isReached(Step::Copied)) { return { Outcome::Stopped, 0, {} }; }
     if (!m_copy.compare(from, coming)) { return giveUp(); }
-    // The files are closed, so all of it has gone through the helper. Now it goes to the disk, all at once.
+    // The files are closed, so all of it has gone through the helper. Now it goes to the disk, all at once. EVERYTHING OF THE OLD PROFILE DEPENDS ON
+    // THIS: it is deleted below, and without this line a power cut can leave empty files under the new names. No usual test notices that, and
+    // an ordinary ext4 hides it as well. tests/powercut does not, with the mount option ",noauto_da_alloc".
     if (!m_copy.syncDisk(m_stored)) { return giveUp(); }
     if (!m_goOn()) { return giveUp(); }                     // That can have taken a while.
     if (!isReached(Step::Compared)) { return { Outcome::Stopped, 0, {} }; }
@@ -191,7 +197,7 @@ void TakeOver::clearAway()
     std::vector<fs::path> doomed;
     for (fs::directory_iterator entry(m_plain, error), end; !error && entry != end; entry.increment(error))
     {
-        if (FolderCopy::isProfileName(entry->path().filename().native()) && isThere(entry->path() / FolderCopy::DeleteMark)) { doomed.push_back(entry->path()); }
+        if (FolderCopy::isProfileName(entry->path().filename().native()) && FolderCopy::isMarked(entry->path())) { doomed.push_back(entry->path()); }
     }
     for (const fs::path& folder : doomed) { m_copy.throwAway(m_plain, folder); }
 

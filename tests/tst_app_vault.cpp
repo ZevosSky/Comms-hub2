@@ -108,6 +108,16 @@ public:
         loop.exec();
         return isDone;
     }
+    /** False: there is nothing for the next start to do. */
+    bool turnOff()
+    {
+        QEventLoop loop;
+        bool needsStart = false;
+        QObject::connect(vault.get(), &ProfileVault::turnedOff, &loop, [&](bool needs) { needsStart = needs; loop.quit(); });
+        vault->turnOff();
+        loop.exec();
+        return needsStart;
+    }
     /** From now on it is asked for. Empty: not any more. */
     bool setPassphrase(const QString& passphrase, const QString& before = {}) const
     {
@@ -521,9 +531,11 @@ private slots:
         QSignalSpy stopped(&vault, &ProfileVault::stopped);
         QTest::qWait(100);
         QCOMPARE(stopped.size(), 0);
+        QVERIFY(vault.isMounted() && !vault.hasStopped());
         QVERIFY(vault.helperProcess() > 0);
         QCOMPARE(::kill(pid_t(vault.helperProcess()), SIGKILL), 0);
         QTRY_COMPARE(stopped.size(), 1);
+        QVERIFY(vault.hasStopped());
         QCOMPARE(contentOf(computer.start().root() + u"/mail/data/Cookies"_s), "signed in");
     }
 
@@ -837,12 +849,45 @@ private slots:
                 keyring.restart();
             }
             QCOMPARE(computer.start().state().key.place, KeyPlace::GnomeKeyring);
-            QVERIFY(computer.vault->turnOff());
+            QVERIFY(computer.turnOff());
             computer.start();
             QVERIFY(computer.vault->state().hasLeft && computer.vault->state().inClear == InClear::Off);
             QTRY_VERIFY(!QFile::exists(computer.data() + u"/vault"_s));
             QCOMPARE(keyring.items.size(), 0);
             QCOMPARE(contentOf(computer.plain(u"mail/data/Cookies"_s)), "signed in to mail");
+        }
+    }
+
+    /** Somebody has reset it while the program runs, or it is locked by the next start: turned off, no sign-in depends on it any more. */
+    void turnsOffWithoutTheKeyring()
+    {
+        if (!canMount()) { QSKIP("This system has no fuse3."); }
+        if (!hasBus) { QSKIP("needs the dbus-daemon program"); }
+        for (const bool isReset : { true, false })
+        {
+            PretendKeyring keyring;
+            Computer computer;
+            computer.patience = {};
+            computer.signIn(u"mail"_s);
+            for (int start = 0; start < 2; ++start)
+            {
+                computer.start();
+                computer.vault->takeOver({});
+                QTRY_VERIFY(computer.vault->state().waiting.isEmpty());
+                QTRY_COMPARE(keyring.items.size(), 1);
+                computer.stop();
+                keyring.restart();
+            }
+            QCOMPARE(computer.start().state().key.place, KeyPlace::GnomeKeyring);
+            if (isReset) { keyring.items.clear(); }
+            QVERIFY(computer.turnOff());
+            if (!isReset) { keyring.collections[u"login"_s] = true; }
+            computer.start();
+            QVERIFY(computer.vault->state().hasLeft && computer.vault->state().inClear == InClear::Off);
+            QCOMPARE(keyring.questions, 0);
+            QCOMPARE(contentOf(computer.plain(u"mail/data/Cookies"_s)), "signed in to mail");
+            if (isReset) { QTRY_VERIFY(!QFile::exists(computer.data() + u"/vault"_s)); }
+            QTRY_VERIFY(QDir(computer.data()).entryList({ u"trial-*"_s }).isEmpty() && QDir(computer.keys()).isEmpty());
         }
     }
 
@@ -1066,7 +1111,7 @@ private slots:
         QCOMPARE(QDir(vault.root()), QDir(computer.plain()));
         QVERIFY(vault.obstacle().problem != VaultMount::Problem::None); // So nobody is asked whether he wants it.
         // Nothing is encrypted, so whoever has changed his mind need not start the program again.
-        QVERIFY(!vault.turnOff());
+        QVERIFY(!computer.turnOff());
         QCOMPARE(vault.state().inClear, InClear::Off);
         QTRY_VERIFY(!QFile::exists(computer.data() + u"/vault"_s));
         QVERIFY(QDir(computer.keys()).isEmpty());

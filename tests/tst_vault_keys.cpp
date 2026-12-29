@@ -189,6 +189,9 @@ private slots:
     void aPassphraseTakesTheOldKeyAway();
     void whatIsTurnedOffTakesItsKeyAlong();
     void whatIsTurnedOffLeavesTheKeyOfAnother();
+    void aNewVaultTakesTheOldKeysAlong();
+    void aFileForTheNextStart_data();
+    void aFileForTheNextStart();
     void aWalletThatSaysItIsLocked();
     void aKeyringWithoutPassword();
     void leavingInTheMiddle();
@@ -212,7 +215,7 @@ private:
     /** From now on there is something to lose. */
     void encryptSomething() const;
     /** False: something is left, and it is to be tried again. */
-    bool dissolve(bool isLast = false) const { return aside([&] { return VaultKeeper(places(), m_never).dissolve(isLast); }); }
+    bool dissolve() const { return aside([&] { return VaultKeeper(places(), m_never).dissolve(); }); }
     void compareKeys(const MasterKeys& keys) const { QVERIFY2(same(keys, m_keys), "These are other keys"); }
 
     std::unique_ptr<QTemporaryDir> m_folder;
@@ -1033,7 +1036,10 @@ void TestVaultKeys::endedAnywhere()
             {
                 QJsonObject json = QJsonDocument::fromJson(after.value(name)).object();
                 QJsonObject how = json.value(u"unlock"_s).toObject();
-                how.insert(u"old"_s, QJsonDocument::fromJson(before.value(name)).object().value(u"unlock"_s));
+                const QJsonObject vaultBefore = QJsonDocument::fromJson(before.value(name)).object();
+                QJsonObject old = vaultBefore.value(u"unlock"_s).toObject();
+                old.insert(u"id"_s, vaultBefore.value(u"id"_s));
+                how.insert(u"old"_s, QJsonArray { old });
                 json.insert(u"unlock"_s, how);
                 noted.insert(name, QJsonDocument(json).toJson());
             }
@@ -1186,8 +1192,14 @@ void TestVaultKeys::whatIsTurnedOffTakesItsKeyAlong()
     // Not for ever.
     putTree(m_folder->path(), before);
     keyring.end();
+    QFile note(path(u"vault/turned-off"_s));
+    const auto decidedBefore = [&](int days) { return note.open(QIODevice::ReadWrite) && note.setFileTime(QDateTime::currentDateTime().addDays(-days), QFile::FileModificationTime); };
+    QVERIFY(decidedBefore(30));
+    note.close();
     QVERIFY(!dissolve());
-    QVERIFY(dissolve(true));
+    QVERIFY(decidedBefore(31));
+    note.close();
+    QVERIFY(dissolve());
     QCOMPARE(treeOf(m_folder->path()), Tree());
 }
 
@@ -1211,6 +1223,113 @@ void TestVaultKeys::whatIsTurnedOffLeavesTheKeyOfAnother()
     const Started now = start();
     QCOMPARE(now.answer.state, State::Open);
     compareKeys(now.answer.keys);
+}
+
+/** Off and on again while the keyring is away. Nobody else knows of the keys of before, so the new vault sees to them. */
+void TestVaultKeys::aNewVaultTakesTheOldKeysAlong()
+{
+    PretendKeyring keyring;
+    start();
+    keyring.restart();
+    QCOMPARE(start().after.place, KeyPlace::GnomeKeyring);
+    const auto again = [&]
+    {
+        QVERIFY(VaultFiles(path(u"vault"_s)).setLeaving(VaultFiles::Leaving::Decided));
+        QVERIFY(!dissolve());
+        const VaultAnswer made = aside([&] { return VaultKeeper(places(), m_never).makeNew(); });
+        QCOMPARE(made.state, State::Open);
+        m_keys = made.keys;
+    };
+    keyring.end();
+    again();
+    again();                                                // Its own key is in a file, and goes. That from before is still noted.
+    QCOMPARE(unlock().value(u"old"_s).toArray().size(), 1);
+    encryptSomething();
+    QCOMPARE(keyring.items.size(), 1);
+    QCOMPARE(treeOf(m_folder->path()).keys().filter(u".key"_s).size(), 1);
+
+    keyring.start();
+    compareKeys(start().answer.keys);
+    QVERIFY(!unlock().contains(u"old"_s));
+    QCOMPARE(keyring.items.size(), 1);                      // The new one, on trial.
+    keyring.restart();
+    QCOMPARE(start().after.place, KeyPlace::GnomeKeyring);
+    QCOMPARE(keyring.items.size(), 1);
+    keyring.restart();
+    compareKeys(start().answer.keys);
+
+    // The same, and a passphrase before the keyring is back. That one can have been what the new vault was given, too.
+    keyring.end();
+    again();
+    encryptSomething();
+    QVERIFY(change(u"passphrase"_s));
+    QVERIFY(unlock().contains(u"old"_s));
+    keyring.start();
+    compareKeys(start(u"passphrase"_s).answer.keys);
+    QVERIFY(!unlock().contains(u"old"_s));
+    QCOMPARE(keyring.items.size(), 0);
+}
+
+void TestVaultKeys::aFileForTheNextStart_data()
+{
+    QTest::addColumn<QString>("meanwhile");
+    QTest::newRow("nothing") << QString();
+    QTest::newRow("the keyring is reset") << u"reset"_s;
+    QTest::newRow("it is locked") << u"locked"_s;
+    QTest::newRow("it has gone") << u"gone"_s;
+}
+
+/** What turning it off does first. From then on the keyring has no say, and asks nobody, but gets rid of its key in the end. */
+void TestVaultKeys::aFileForTheNextStart()
+{
+    QFETCH(QString, meanwhile);
+    for (const bool isProved : { false, true })
+    {
+        init();
+        PretendKeyring keyring;
+        m_keys = start().answer.keys;
+        encryptSomething();
+        if (isProved)
+        {
+            keyring.restart();
+            QCOMPARE(start().after.place, KeyPlace::GnomeKeyring);
+        }
+        if (meanwhile == "reset"_L1) { keyring.items.clear(); }
+        const auto keep = [&](const MasterKeys& keys) { return aside([&] { return VaultKeeper(places(), m_never).keepInFile(keys); }); };
+        const Tree before = treeOf(m_folder->path());
+        QVERIFY(!keep({}));                                 // Whoever had them does not answer.
+        QCOMPARE(treeOf(m_folder->path()), before);
+        QVERIFY(keep(m_keys));
+        if (meanwhile == "locked"_L1) { keyring.collections[u"login"_s] = true; }
+        if (meanwhile == "gone"_L1) { keyring.end(); }
+        QVERIFY(VaultFiles(path(u"vault"_s)).setLeaving(VaultFiles::Leaving::Wanted));
+        const Started now = start();
+        QCOMPARE(now.answer.state, State::Open);
+        compareKeys(now.answer.keys);
+        QCOMPARE(keyring.questions, 0);
+        QCOMPARE(QFileInfo(now.answer.file).permissions() & (QFile::ReadGroup | QFile::ReadOther), QFile::Permissions());
+
+        // It did not work. All goes on, and the key gets back to where it was.
+        const Tree noted = treeOf(m_folder->path());
+        const auto items = keyring.items;
+        QVERIFY(VaultFiles(path(u"vault"_s)).setLeaving(VaultFiles::Leaving::No));
+        keyring.collections[u"login"_s] = false;
+        if (meanwhile == "gone"_L1) { keyring.start(); }
+        compareKeys(start().answer.keys);
+        keyring.restart();
+        QCOMPARE(start().after.place, KeyPlace::GnomeKeyring);
+        QCOMPARE(keyring.items.size(), 1);
+        QVERIFY(!unlock().contains(u"old"_s));
+        compareKeys(start().answer.keys);
+
+        // It did, and nothing is left of any of them.
+        putTree(m_folder->path(), noted);
+        keyring.items = items;
+        QVERIFY(VaultFiles(path(u"vault"_s)).setLeaving(VaultFiles::Leaving::Decided));
+        QVERIFY(dissolve());
+        QCOMPARE(keyring.items.size(), 0);
+        QCOMPARE(treeOf(m_folder->path()), Tree());
+    }
 }
 
 void TestVaultKeys::aWalletThatSaysItIsLocked()

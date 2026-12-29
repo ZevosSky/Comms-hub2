@@ -28,6 +28,7 @@
 #include <malloc.h>
 #endif
 #ifdef Q_OS_UNIX
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -72,6 +73,20 @@ bool makePrivateFolder(const QString& path)
     return true;
 }
 
+/** Whether it is still what comms-hub-vault shows, and not the folder below that. */
+bool isMounted(const QString& path)
+{
+#ifdef Q_OS_UNIX
+    struct stat now {};
+    struct stat above {};
+    return ::stat(QFile::encodeName(path).constData(), &now) == 0 && ::stat(QFile::encodeName(QFileInfo(path).path()).constData(), &above) == 0
+        && now.st_dev != above.st_dev;
+#else
+    Q_UNUSED(path)
+    return false;
+#endif
+}
+
 /** What bears the mark is deleted at the next start, if not before. */
 void markForDeletion(const QString& path)
 {
@@ -109,7 +124,8 @@ std::unique_ptr<Engine> Engine::create(const EngineOptions& options, QString* er
     if (!script.open(QIODevice::ReadOnly)) { return fail(u"Comms Hub is incomplete: guest.js is missing."_s); }
 
     const QString root = QDir(options.profileRoot).absolutePath();
-    if (options.profileRoot.isEmpty() || !makePrivateFolder(root))
+    if (options.isMounted && !isMounted(root)) { return fail(u"The encrypted folder has gone: %1"_s.arg(root)); }
+    if (options.profileRoot.isEmpty() || (!options.isMounted && !makePrivateFolder(root)))
     {
         return fail(u"The folder for sign-in data could not be created: %1"_s.arg(root));
     }

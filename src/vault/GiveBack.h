@@ -7,6 +7,9 @@
  * whoever is interrupted starts over. From then on the copies count, and finish() gives them their names, if need be at the next start. Only
  * after that may anything encrypted be deleted.
  *
+ * WHAT LIES ON THE DISK SAYS WHICH ONES THERE ARE, and not the mount: names are not encrypted. When the helper has gone, the folder that it
+ * showed can be empty without any error, and whoever believed that would delete every sign-in. The same for what can't be looked into.
+ *
  * Where an older Comms Hub has made a profile of the same name meanwhile, the rule of TakeOver.h says which one counts. The other one goes.
  *
  * Nobody may use a profile from before copyAll() until after finish(). Everything here waits for the disk.
@@ -14,6 +17,7 @@
 #pragma once
 
 #include "vault/FolderCopy.h"
+#include "vault/TakeOver.h"
 
 #include <QString>
 #include <QStringList>
@@ -38,8 +42,8 @@ public:
         QString why {};                                     ///< Of the system, in English.
     };
 
-    /** `plain`: where the profiles belong. `shown`: the encrypted ones, as the mount shows them. `goOn` is asked again and again. */
-    GiveBack(const QString& plain, const QString& shown, std::function<bool()> goOn);
+    /** `goOn` is asked again and again. False: stop where you are. */
+    GiveBack(const TakeOver::Folders& folders, std::function<bool()> goOn);
 
     /** 0: there is room enough for all of them. Otherwise so much has to be free. */
     qint64 missing() const;
@@ -55,12 +59,14 @@ public:
 private:
     using Path = FolderCopy::Path;
 
-    QStringList profiles() const;
-    static qint64 neededFor(const Path& root, const QStringList& names);
+    /** Those of `all` that are to be copied. */
+    QStringList wanted(const QStringList& all) const;
+    bool isShown(const QString& name);
     bool isReached(Step step) const { return !reached || reached(step); }
 
     const Path m_plain;
     const Path m_shown;
+    const Path m_stored;
     const Path m_beside;                                    ///< The copies. In the folder of the profiles, which can be on a disk of its own.
     const std::function<bool()> m_goOn;
     FolderCopy m_copy;

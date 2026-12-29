@@ -171,8 +171,18 @@ void HubApp::stopEncrypting()
 {
     ProfileVault* const vault = m_options.vault;
     if (!vault->mayChange() || protection().isChanging || !protection().isWanted()) { return; }
-    const bool wasOn = protection().isOn();                 // Only then the user has been asked.
-    if (vault->turnOff()) { restartForVault(wasOn); }
+    m_wasAskedToStop = protection().isOn();                 // There is nothing to say about what never came to be.
+    m_vaultAsked.start();
+    vault->turnOff();
+    scheduleRender();
+}
+
+void HubApp::onDecrypting(bool needsStart)
+{
+    const bool wasQuick = m_vaultAsked.isValid() && !m_vaultAsked.hasExpired(AtOnceMs);
+    m_vaultAsked.invalidate();
+    scheduleRender();
+    if (needsStart) { restartForVault(wasQuick && m_wasAskedToStop); }
     else if (protection().isWanted()) { tellHindrance(words::keyNotChanged({}, false)); }
 }
 

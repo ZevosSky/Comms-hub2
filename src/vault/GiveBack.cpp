@@ -5,7 +5,6 @@
 #include "vault/GiveBack.h"
 
 #include "vault/PrivateFile.h"
-#include "vault/TakeOver.h"
 
 #include <QFile>
 
@@ -27,17 +26,17 @@ constexpr const char* Beside = ".back";
 
 } // namespace
 
-GiveBack::GiveBack(const QString& plain, const QString& shown, std::function<bool()> goOn)
-    : m_plain(FolderCopy::pathOf(plain)), m_shown(FolderCopy::pathOf(shown)), m_beside(m_plain / Beside), m_goOn(std::move(goOn)), m_copy(m_goOn)
+GiveBack::GiveBack(const TakeOver::Folders& folders, std::function<bool()> goOn)
+    : m_plain(FolderCopy::pathOf(folders.plain)), m_shown(FolderCopy::pathOf(folders.shown)), m_stored(FolderCopy::pathOf(folders.stored)),
+      m_beside(m_plain / Beside), m_goOn(std::move(goOn)), m_copy(m_goOn)
 {
 }
 
-/** Those that are to be copied: not where one lies in the clear already and counts. */
-QStringList GiveBack::profiles() const
+QStringList GiveBack::wanted(const QStringList& all) const
 {
-    QStringList names = TakeOver::profilesIn(m_shown);
+    QStringList names = all;
     const QStringList there = TakeOver::profilesIn(m_plain);
-    names.removeIf([&](const QString& name)
+    names.removeIf([&](const QString& name)                 // One lies in the clear already, and counts.
     {
         const Path one = FolderCopy::pathOf(name);
         return there.contains(name) && TakeOver::counts(m_plain / one, m_shown / one);
@@ -45,16 +44,19 @@ QStringList GiveBack::profiles() const
     return names;
 }
 
-qint64 GiveBack::neededFor(const Path& root, const QStringList& names)
+bool GiveBack::isShown(const QString& name)
 {
-    FolderCopy::Size all;
-    for (const QString& name : names) { all += FolderCopy::sizeOf(root / FolderCopy::pathOf(name)); }
-    return all.needed();
+    const Path one = m_shown / FolderCopy::pathOf(name);
+    std::error_code error;
+    if (fs::is_directory(fs::status(one, error))) { return true; }
+    return m_copy.fail(one, error ? error.value() : ENOTDIR);
 }
 
 qint64 GiveBack::missing() const
 {
-    const qint64 needed = neededFor(m_shown, profiles());
+    FolderCopy::Size size;
+    for (const QString& name : wanted(TakeOver::profilesIn(m_stored))) { size += FolderCopy::sizeOf(m_shown / FolderCopy::pathOf(name)); }
+    const qint64 needed = size.needed();
     return FolderCopy::hasRoom(FolderCopy::isThere(m_plain) ? m_plain : m_plain.parent_path(), needed) ? 0 : needed;
 }
 
@@ -65,14 +67,27 @@ GiveBack::Result GiveBack::copyAll()
     undo();                                                 // From a time before, when somebody has ended it.
     if (!isReached(Step::Emptied)) { return { .outcome = Outcome::Stopped }; }
 
-    const QStringList names = profiles();
-    const qint64 needed = neededFor(m_shown, names);
+    qint64 needed = 0;
     const auto failed = [&](const QString& name) -> Result
     {
         if (!m_goOn()) { return { .outcome = Outcome::Stopped }; }
         if (m_copy.isFull()) { return { .outcome = Outcome::NoRoom, .needed = needed }; }
         return { .outcome = Outcome::Failed, .profile = name, .why = m_copy.why() };
     };
+    int error = 0;
+    const QStringList all = TakeOver::profilesIn(m_stored, &error);
+    if (error != 0) { m_copy.fail(m_stored, error); return failed({}); }
+    const QStringList names = wanted(all);
+    FolderCopy::Size size;
+    for (const QString& name : all)
+    {
+        if (!isShown(name)) { return failed(name); }
+        const Path one = m_shown / FolderCopy::pathOf(name);
+        const FolderCopy::Size more = FolderCopy::sizeOf(one);
+        if (more.error != 0) { m_copy.fail(one, more.error); return failed(name); }
+        if (names.contains(name)) { size += more; }
+    }
+    needed = size.needed();
     // One that is still there could not be deleted, and what is in it would count later.
     if (!makePrivateFolder(QFile::decodeName(m_plain.c_str())) || ::mkdir(m_beside.c_str(), S_IRWXU) != 0) { m_copy.fail(m_plain, errno); return failed({}); }
     if (!FolderCopy::hasRoom(m_plain, needed)) { return { .outcome = Outcome::NoRoom, .needed = needed }; }
@@ -83,13 +98,24 @@ GiveBack::Result GiveBack::copyAll()
         if (!m_copy.copy(m_shown / one, m_beside / one)) { return failed(name); }
         if (!isReached(Step::Copied)) { return { .outcome = Outcome::Stopped }; }
     }
-    if (!m_copy.syncDisk(m_plain)) { return failed({}); }
+    if (!m_copy.syncDisk(m_plain)) { return failed({}); }   // All that is encrypted is deleted after this: see TakeOver::take().
     if (!isReached(Step::OnDisk)) { return { .outcome = Outcome::Stopped }; }
     for (const QString& name : names)
     {
         const Path one = FolderCopy::pathOf(name);
         if (!m_copy.compare(m_shown / one, m_beside / one)) { return failed(name); }
         if (!isReached(Step::Compared)) { return { .outcome = Outcome::Stopped }; }
+    }
+    // Had the helper gone at any time, it would still be so. And there are as many files as on the disk itself, whatever it has said.
+    for (const QString& name : all) { if (!isShown(name)) { return failed(name); } }
+    for (const QString& name : names)
+    {
+        const Path one = FolderCopy::pathOf(name);
+        const FolderCopy::Size before = FolderCopy::sizeOf(m_stored / one);
+        const FolderCopy::Size after = FolderCopy::sizeOf(m_beside / one);
+        if (before.error == 0 && after.error == 0 && before.files == after.files) { continue; }
+        m_copy.fail(m_stored / one, before.error != 0 ? before.error : after.error != 0 ? after.error : EIO);
+        return failed(name);
     }
     if (!m_goOn()) { return { .outcome = Outcome::Stopped }; }
     return {};

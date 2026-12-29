@@ -218,6 +218,37 @@ VaultMount::Result VaultMount::start(const QString& vault, const MasterKeys& key
     return {};
 }
 
+bool VaultMount::isServing() const
+{
+    pollfd end { m_socket, POLLIN, 0 };
+    if (m_socket < 0 || ::poll(&end, 1, 0) != 0) { return false; }
+    struct stat now {};
+    struct stat above {};
+    return ::stat(QFile::encodeName(m_path).constData(), &now) == 0 && ::stat(QFile::encodeName(QFileInfo(m_path).path()).constData(), &above) == 0
+        && now.st_dev != above.st_dev;
+}
+
+MasterKeys VaultMount::keys() const
+{
+    constexpr int KeysMs = 2000;                            // It takes no more than a moment, or there is no helper any more.
+    MasterKeys keys;
+    if (!isServing() || ::send(m_socket, &mount::AskForOrder, 1, MSG_NOSIGNAL) != 1) { return keys; }
+    mount::Order order;
+    pollfd waiting { m_socket, POLLIN, 0 };
+    int ready = 0;
+    while ((ready = ::poll(&waiting, 1, KeysMs)) < 0 && errno == EINTR) {}
+    const bool isGood = ready > 0 && ::recv(m_socket, &order, sizeof order, MSG_DONTWAIT) == ssize_t(sizeof order) && order.version == mount::Version
+        && order.count <= mount::MostKeys;
+    for (std::size_t i = 0; isGood && i < order.count; ++i)
+    {
+        MasterKey key { order.keys[i].id, {} };
+        std::memcpy(key.key.data(), order.keys[i].bytes, SecretKey::Bytes);
+        keys.push_back(key);
+    }
+    wipe(&order, sizeof order);
+    return keys;
+}
+
 void VaultMount::end()
 {
     if (m_socket >= 0) { ::close(m_socket); }

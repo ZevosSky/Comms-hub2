@@ -303,6 +303,7 @@ private:
     void onRoomFound(qint64 missing);
     void restartForVault(bool isAsked);
     void stopEncrypting();
+    void onDecrypting(bool needsStart);
     void eraseProfile(const QString& id, std::function<void(bool)> done);
     void followLoginItem();                  ///< The switch shows what the system will really do.
     // HubAppUpdates.cpp
@@ -408,7 +409,8 @@ private:
     QPointer<PassphraseBox> m_passphraseBox;
     std::optional<PassphraseStep> m_keyStep; ///< What is being done with the key right now.
     QString m_vaultHindrance;               ///< See DiskProtection::hindrance.
-    QElapsedTimer m_vaultAsked;             ///< Valid while the encryption is being turned on, or somebody looks whether there is room without it.
+    QElapsedTimer m_vaultAsked;             ///< Valid while the encryption is being turned on or off, or somebody looks whether there is room without it.
+    bool m_wasAskedToStop = false;          ///< The user, before it is turned off.
     std::unique_ptr<DockStage> m_stage;     ///< Both exist only in dock mode.
     std::unique_ptr<DockUi> m_dock;
 

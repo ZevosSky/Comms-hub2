@@ -33,6 +33,7 @@
 #include <QProcess>
 #include <QPushButton>
 #include <QRandomGenerator>
+#include <QScopeGuard>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
@@ -141,12 +142,14 @@ VaultPlaces placesIn(const QString& data)
 // -------------------------------------------------------------------------------------------------------------- a program
 
 std::atomic<int> stepsLeft = 0;                             ///< 0: it is not to be killed.
+std::function<void()> atStep;                               ///< Something else happens there.
 std::atomic<int> pauseMs = 0;                               ///< For whoever wants to see it at work.
 double textScale = 1.0;
 
 void step()
 {
     if (pauseMs > 0) { QThread::msleep(static_cast<unsigned long>(pauseMs)); }
+    if (atStep) { atStep(); }
     if (stepsLeft == 0 || --stepsLeft != 0) { return; }
 #ifdef Q_OS_WIN
     TerminateProcess(GetCurrentProcess(), 77);
@@ -204,6 +207,16 @@ public:
         vault->turnOn();
         loop.exec();
         return isDone;
+    }
+    /** False: there is nothing for the next start to do. */
+    bool turnOff()
+    {
+        QEventLoop loop;
+        bool needsStart = false;
+        QObject::connect(vault.get(), &ProfileVault::turnedOff, &loop, [&](bool needs) { needsStart = needs; loop.quit(); });
+        vault->turnOff();
+        loop.exec();
+        return needsStart;
     }
     /** Every app has been opened and sleeps again. False: something still lies in the clear. */
     bool encryptAll()
@@ -287,7 +300,7 @@ int live(const QStringList& arguments)
     }
     if ((wish == "off"_L1 || wish == "turn"_L1) && isOn)
     {
-        if (!program->vault->turnOff()) { return Unexpected; }
+        if (!program->turnOff()) { return Unexpected; }
         program.reset();
         program.emplace(data);
         if (!program->open() || program->now().inClear != InClear::Off) { return Unexpected; }
@@ -514,7 +527,7 @@ private slots:
                 program.change(Mail, mail = "mail, round " + QByteArray::number(round));
                 QVERIFY(program.encryptAll());
                 QCOMPARE(program.now().isLeaving, false);
-                QVERIFY(program->turnOff());
+                QVERIFY(program.turnOff());
                 QVERIFY(program.now().isLeaving && program.now().inClear != InClear::Off); // Nothing has happened to it yet.
                 QCOMPARE(leaving(), Leaving::Wanted);
             }
@@ -541,7 +554,7 @@ private slots:
         QVERIFY(program->turnOn());
         QVERIFY((*program)->isThere());
         (*program)->turnOn();                               // It is.
-        const bool needsRestart = (*program)->turnOff();
+        const bool needsRestart = program->turnOff();
 #ifdef Q_OS_LINUX
         QVERIFY(!needsRestart);
         QCOMPARE(program->now().inClear, InClear::Off);
@@ -598,7 +611,7 @@ private slots:
                 QCOMPARE(program.filesOf(Mail), someProfile("mail"));
                 QCOMPARE(program.filesOf(Chat), someProfile("chat"));
                 if (then == 0) { QCOMPARE(program.now().inClear == InClear::Off, at != Leaving::No || !QFile::exists(data(u"vault"_s))); }
-                if (program.now().inClear != InClear::Off) { QVERIFY(program->turnOff()); }
+                if (program.now().inClear != InClear::Off) { QVERIFY(program.turnOff()); }
             }
             {
                 Program program(data());
@@ -658,7 +671,7 @@ private slots:
             Program program(data());
             QVERIFY(!program.open() && program.now().stage == Stage::NeedsPassphrase);
             QVERIFY(program.open(u"right"_s));
-            QVERIFY(program->turnOff());
+            QVERIFY(program.turnOff());
         }
         {
             Program program(data());
@@ -723,7 +736,7 @@ private slots:
             {
                 Program program(data());
                 QVERIFY(program.open());
-                QVERIFY(program->turnOff());
+                QVERIFY(program.turnOff());
             }
             Program program(data());
             QVERIFY(program.open());
@@ -756,6 +769,113 @@ private slots:
         QVERIFY(!QFile::exists(data(u"vault"_s)));
     }
 
+#ifdef Q_OS_LINUX
+    /** The same, and the program is killed at every step. Wherever that is: what the settings call encrypted lies nowhere in the clear. */
+    void killedWhileItCanNotBeGivenBack()
+    {
+        if (::geteuid() == 0) { QSKIP("Root can read everything."); }
+        const QString file = u"vault/profiles/%1/data/Local Storage/leveldb/000003.log"_s.arg(ProfileVault::folderOf(Chat));
+        int last = 1;
+        for (int code = 77; code == 77; ++last)
+        {
+            QVERIFY(last < 50);
+            init();
+            encrypt();
+            if (QTest::currentTestFailed()) { return; }
+            QVERIFY(QFile::setPermissions(data(file), QFile::Permissions()));
+            code = lifeOf(data(), last, u"off"_s);
+            QVERIFY(leaving() != Leaving::Decided);
+            if (leaving() == Leaving::No) { QVERIFY2(namesIn(data(u"profiles"_s)).isEmpty(), "In the clear after step " + QByteArray::number(last)); }
+        }
+        qInfo("Killed at each of %d steps.", last - 2);
+        QVERIFY(last > 4);
+        QVERIFY(QFile::setPermissions(data(file), QFile::ReadOwner | QFile::WriteOwner));
+        verifyEncrypted("mail", "chat");
+    }
+
+    /** What an end at the wrong moment has left goes at the next start, although nobody wants to stop any more. */
+    void copiesInTheClearDoNotStay()
+    {
+        encrypt();
+        for (const auto& [path, bytes] : someProfile("mail").asKeyValueRange()) { put(data(u"profiles/.back/mail/"_s + path), bytes); }
+        verifyEncrypted("mail", "chat");
+        QCOMPARE(namesIn(data(u"profiles"_s)), QStringList());
+    }
+
+    void theHelperEndsWhileItIsTurnedOff_data()
+    {
+        QTest::addColumn<bool>("isKilled");
+        QTest::newRow("killed") << true;
+        QTest::newRow("its folder is taken away") << false;
+    }
+
+    /** At each step. Either all are back, or all are still encrypted and the apps go on with them at this very start. */
+    void theHelperEndsWhileItIsTurnedOff()
+    {
+        QFETCH(bool, isKilled);
+        int failures = 0;
+        for (int last = 1, isOver = 0; !isOver; ++last)
+        {
+            QVERIFY(last < 50);
+            init();
+            encrypt();
+            {
+                Program program(data());
+                QVERIFY(program.open() && program.turnOff());
+            }
+            if (QTest::currentTestFailed()) { return; }
+            Program program(data());
+            int count = 0;
+            atStep = [&]
+            {
+                if (++count != last) { return; }
+                const qint64 helper = program->helperProcess();
+                const QStringList places = namesIn(m_folder->path() + u"/runtime/comms-hub-native"_s);
+                if (helper == 0 || places.size() != 1) { return; }
+                if (isKilled) { ::kill(pid_t(helper), SIGKILL); }
+                QProcess::execute(u"/usr/bin/fusermount3"_s, { u"-u"_s, u"-z"_s, m_folder->path() + u"/runtime/comms-hub-native/"_s + places.constFirst() });
+            };
+            const auto end = qScopeGuard([] { atStep = {}; });
+            QVERIFY(program.open());
+            const auto where = qScopeGuard([&] { if (QTest::currentTestFailed()) { qWarning() << "At step" << last; } });
+            const bool isOff = program.now().inClear == InClear::Off;
+            QVERIFY(isOff || program.now().inClear == InClear::No);
+            QCOMPARE(program.filesOf(Mail), someProfile("mail"));
+            QCOMPARE(program.filesOf(Chat), someProfile("chat"));
+            if (isOff) { QVERIFY(program.waitUntilGone()); isOver = count < last; continue; }
+            ++failures;
+            QVERIFY(program.now().notGiven && program.now().notGiven->folder.isEmpty()); // It was no profile's fault.
+            QCOMPARE(program.now().notGiven->why, u"comms-hub-vault has stopped"_s);
+            QVERIFY(!program->hasStopped() && program->helperProcess() != 0);
+            QCOMPARE(leaving(), Leaving::No);
+            QCOMPARE(namesIn(data(u"profiles"_s)), QStringList());
+        }
+        qInfo("It could not go on %d times.", failures);
+        QVERIFY(failures > 3);
+    }
+
+    /** One that can't be looked at is not the same as none. */
+    void oneThatCanNotBeLookedAt()
+    {
+        if (::geteuid() == 0) { QSKIP("Root can read everything."); }
+        encrypt();
+        const QString closed = data(u"vault/profiles/"_s + ProfileVault::folderOf(Mail));
+        {
+            Program program(data());
+            QVERIFY(program.open() && program.turnOff());
+        }
+        QVERIFY(QFile::setPermissions(closed, QFile::Permissions()));
+        {
+            Program program(data());
+            QVERIFY(program.open());
+            QCOMPARE(program.now().inClear, InClear::No);
+            QVERIFY(program.now().notGiven && program.now().notGiven->folder == ProfileVault::folderOf(Mail));
+        }
+        QVERIFY(QFile::setPermissions(closed, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        verifyEncrypted("mail", "chat");
+    }
+#endif
+
     /** A version that may still have to give way to the one before brings nothing back, or that one would find two of each. */
     void notWhileAVersionIsOnTrial()
     {
@@ -764,7 +884,7 @@ private slots:
             Program program(data());
             program->leaveForNextTime();
             QVERIFY(program.open());
-            QVERIFY(!program->mayChange() && !program->turnOff());
+            QVERIFY(!program->mayChange() && !program.turnOff());
             QCOMPARE(leaving(), Leaving::No);
             Hub hub(program, data());
             QVERIFY(hub.now().isOnTrial);
@@ -773,7 +893,7 @@ private slots:
             QVERIFY(!boxInFront());
             program->goOn();
             QVERIFY(!hub.now().isOnTrial);
-            QVERIFY(program->turnOff());
+            QVERIFY(program.turnOff());
         }
         // The new version comes with the start that was to do it.
         {
@@ -813,7 +933,7 @@ private slots:
         {
             Program program(data());
             QVERIFY(program.open());
-            QVERIFY(program->turnOff());
+            QVERIFY(program.turnOff());
         }
         signIn(Mail, "somebody who has only looked");
         QVERIFY(lifeOf(data(), 0, u"start"_s) == 0);
@@ -975,7 +1095,7 @@ private slots:
             QCOMPARE(hub.now().hindrance, hub.message());
             QVERIFY(!boxInFront() && !hub.now().isChanging && leaving() == Leaving::No);
             hub.app.reset();
-            QVERIFY(program->turnOff());                    // The room was there, and has gone meanwhile.
+            QVERIFY(program.turnOff());                    // The room was there, and has gone meanwhile.
         }
         {
             Program program(data());
@@ -1061,7 +1181,7 @@ private slots:
             QTRY_VERIFY(boxInFront());
             save(boxInFront(), byPassphrase ? u"box-decrypt-passphrase"_s : u"box-decrypt"_s);
             QVERIFY(!press(u"Cancel"_s).isEmpty());
-            if (byPassphrase) { QVERIFY(program->turnOff()); }
+            if (byPassphrase) { QVERIFY(program.turnOff()); }
         }
         Program program(data());
         pauseMs = 400;                                      // Nobody is told of what takes a moment.

@@ -12,6 +12,9 @@
  * that a backup of that one does not have it.
  *
  * NEVER A SECOND KEY. As long as anything lies in the vault that only its key can open, no new one is made, whatever is missing.
+ *
+ * NO KEY STAYS BEHIND. A place that could not be reached when its key was to be deleted is noted in vault.json, under "old", and asked again at
+ * the next starts. The next vault takes over what the one before has noted.
  */
 #pragma once
 
@@ -19,6 +22,7 @@
 #include "vault/SecretKey.h"
 #include "vault/VaultFile.h"
 
+#include <QJsonArray>
 #include <QString>
 
 #include <atomic>
@@ -108,25 +112,35 @@ public:
      *  from where it was. If a keyring is locked at that moment, settle() does it later. */
     VaultChange usePassphrase(const SecretText& passphrase, const SecretText& before = {});
     VaultChange useThisComputer(const SecretText& before = {});
+    /** For a start that is to need nothing but the disk. A keyring may be locked or gone by then, or have been reset while the program was
+     *  running. `masters`: from whoever has them, because this does not ask for the key of now. Does nothing for a passphrase. False: all
+     *  is as before. */
+    bool keepInFile(const MasterKeys& masters);
 
     /** Once no profile is in it any more (VaultFiles::Leaving::Decided): deletes the vault with its key, wherever that is, and needs no
      *  passphrase for it. True: nothing is left. False: a keyring that has the key does not answer, for example, and it is worth calling
-     *  this again at the next start. `isLast`: it is not, so the key is left behind if need be. It opens nothing any more. */
-    bool dissolve(bool isLast = false);
+     *  this again at the next start. */
+    bool dissolve() { return dissolve(nullptr); }
 
 private:
     /** What is there. Nothing: there is no vault, or none that is worth keeping. */
     std::optional<VaultAnswer> openWhatIsThere(const SecretText& passphrase);
     VaultChange toChange(const std::optional<VaultAnswer>& now) const;
-    VaultAnswer make();
+    VaultAnswer make(const QJsonArray& old = {});
+    /** `left`: gets the keys that could not be deleted, and the vault goes all the same. */
+    bool dissolve(QJsonArray* left);
     bool keepOnThisComputer(const QString& vault, SecretKey& key, QJsonObject& unlock);
     /** `id`: a new one from now on. Empty: the same as before. */
     bool moveTo(const MasterKeys& masters, const SecretKey& key, QJsonObject unlock, const QString& id = {});
     bool isCopy() const;
     bool becomeItsOwn();
     bool settleKeyring();
-    bool forgetKey(const QJsonObject& unlock);
+    bool forgetKey(const QString& id, const QJsonObject& unlock);
+    /** Those that could not be deleted. */
+    QJsonArray forgetKeys(const QJsonArray& all);
     void forgetOld();
+    /** The keys of the vaults before this one, and with `isWithOwn` its own as well. */
+    static QJsonArray oldOf(const VaultFile& file, bool isWithOwn);
     KeyAnswer fetch(const VaultFile& file, const SecretText& passphrase, const KeyCheck& fits, SecretKey& key);
 
     const VaultPlaces m_places;

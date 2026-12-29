@@ -52,6 +52,7 @@ struct VaultFile
     QByteArray toJson() const;
 
     static QString newId();                                 ///< Empty: there were no random numbers to be had.
+    static bool isId(const QString& text);
     /** Whenever `unlock` gets another "by", too: that is sealed with them. */
     bool wrap(const MasterKeys& masters, const SecretKey& with);
     /** Not set: this is not the key, or somebody has changed the file. All of them or none. */

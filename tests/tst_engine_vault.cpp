@@ -298,7 +298,7 @@ int openPage(std::unique_ptr<ProfileFolder>& profiles, const QString& folder, co
     std::printf("helper %lld\n", static_cast<long long>(profiles->helper()));
     std::fflush(stdout);
     QString error;
-    std::unique_ptr<Engine> engine = Engine::create({ profiles->path() }, &error);
+    std::unique_ptr<Engine> engine = Engine::create({ .profileRoot = profiles->path(), .isMounted = profiles->helper() != 0 }, &error);
     if (!engine) { std::printf("no engine: %s\n", qPrintable(error)); return 1; }
     Delegate delegate;
     Service service;
@@ -972,6 +972,20 @@ private slots:
     }
 
 #ifdef COMMSHUB_DBUS
+    /** The mount has gone before the engine was there. What is in its place is closed, and stays so: a page would sign in there in the clear. */
+    void nobodyWritesWhereTheMountWas()
+    {
+        const QTemporaryDir folder;
+        const QString root = folder.filePath(u"shown"_s);
+        const auto owner = QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner;
+        QString error;
+        QVERIFY(!Engine::create({ .profileRoot = root, .isMounted = true }, &error));
+        QVERIFY(!error.isEmpty() && !QFileInfo::exists(root));
+        QVERIFY(QDir().mkdir(root) && QFile::setPermissions(root, QFile::ReadOwner));
+        QVERIFY(!Engine::create({ .profileRoot = root, .isMounted = true }, &error));
+        QCOMPARE(QFileInfo(root).permissions() & owner, QFile::Permissions(QFile::ReadOwner));
+    }
+
     /** Whatever becomes of it, no page opens without what was there, and once the keyring is as it was everything is there again. */
     void theKeyringComesAndGoes()
     {

@@ -2,9 +2,9 @@
  * @file MountTalk.h
  * @brief What Comms Hub and its helper comms-hub-vault (Linux) say to each other, over a pair of sockets nobody else has.
  *
- * Comms Hub sends one Order, the helper answers with one Report, and that is all. From then on the socket only stands for the other
- * side: once Comms Hub's end is closed, by the end of its process or because it starts itself again, the helper takes the folder
- * away, writes what is still on its way and ends.
+ * Comms Hub sends one Order, and the helper answers with one Report. From then on the socket stands for the other side: once Comms Hub's
+ * end is closed, by the end of its process or because it starts itself again, the helper takes the folder away, writes what is still on
+ * its way and ends. Until then Comms Hub, which keeps no key, may ask for the Order again: see VaultKeeper::keepInFile().
  */
 #pragma once
 
@@ -33,6 +33,9 @@ struct Order
         std::uint8_t bytes[32];
     } keys[MostKeys];                                       ///< The last one is for new files.
 };
+
+/** The only thing that Comms Hub says after the Order. */
+constexpr char AskForOrder = 'k';
 
 enum class Outcome : std::uint32_t
 {

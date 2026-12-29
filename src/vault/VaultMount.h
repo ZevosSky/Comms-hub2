@@ -59,6 +59,11 @@ public:
     bool waitForEnd(int timeoutMs);
 
     bool isOpen() const { return m_socket >= 0; }
+    /** Whether the folder is still there. Without the helper, or once somebody has taken the mount away, there is a closed one in its place, and
+     *  what lies in that could look like nothing at all. For any thread, as long as nobody calls start() or end(). */
+    bool isServing() const;
+    /** What start() was given. The helper still has it, and Comms Hub itself keeps none. Empty: it does not answer. */
+    MasterKeys keys() const;
     const QString& path() const { return m_path; }
     /** Can be read, and gives nothing, once the helper has ended by itself. */
     int socket() const { return m_socket; }

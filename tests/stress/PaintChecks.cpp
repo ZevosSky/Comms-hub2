@@ -68,12 +68,14 @@ public:
     void sendTestAlert(const QString&) override {}
     void reload(bool) override {}
     void reloadService(const QString&) override {}
+    void startAfresh(const QString&) override {}
     void goBack() override {}
     void goForward() override {}
     void goHome() override {}
     void find(const QString&, bool) override {}
     void openDevTools() override {}
     void changeSettings(const Settings&) override {}
+    void askForPassphrase(PassphraseStep) override {}
     void enterDockMode() override {}
     void enterFullMode() override {}
     void checkForUpdates() override {}

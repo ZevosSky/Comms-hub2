@@ -329,11 +329,13 @@ void TestVaultKeys::aChangeNeverBeginsAnew()
     start();                                                // Nothing is encrypted yet, or this program has not seen it yet.
     const Tree made = treeOf(m_folder->path());
     QCOMPARE(changed({}), VaultChange::Done);
+#ifndef Q_OS_WIN                                            // There is nothing to lose: what Windows encrypts is in vault.json itself.
     lose("home");
     const Tree before = treeOf(m_folder->path());
     QCOMPARE(changed(u"passphrase"_s), VaultChange::Failed);
     QCOMPARE(changed({}), VaultChange::Failed);
     QCOMPARE(treeOf(m_folder->path()), before);
+#endif
     lose("vault");
     QCOMPARE(changed(u"passphrase"_s), VaultChange::Failed);
     QCOMPARE(treeOf(m_folder->path()), Tree());

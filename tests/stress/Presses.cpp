@@ -143,12 +143,14 @@ public:
     void sendTestAlert(const QString&) override {}
     void reload(bool) override { page(u"reload"_s, m_facts.settings.activeServiceId); }
     void reloadService(const QString& id) override { page(u"reload"_s, id); }
+    void startAfresh(const QString&) override { isSure = false; }
     void goBack() override { page(u"back"_s, m_facts.settings.activeServiceId); }
     void goForward() override { page(u"forward"_s, m_facts.settings.activeServiceId); }
     void goHome() override { isSure = false; }
     void find(const QString&, bool) override {}
     void openDevTools() override {}
     void changeSettings(const Settings& settings) override { m_facts.settings = settings; }
+    void askForPassphrase(PassphraseStep) override { isSure = false; }
     void enterDockMode() override { isSure = false; }
     void enterFullMode() override { isSure = false; }
     void checkForUpdates() override {}

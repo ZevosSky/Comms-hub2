@@ -169,6 +169,14 @@ int StoredFile::write(std::uint64_t at, const std::uint8_t* data, std::size_t by
     const std::int64_t now = this->length();
     if (now < 0) { return int(now); }
     const std::uint64_t length = std::uint64_t(now);
+    const std::uint64_t end = at + bytes;
+    const int error = at > length && length < m_accepted ? -ENOSPC : store(at, data, bytes, length, space);
+    if (error != 0 && end > length) { m_accepted = std::max(m_accepted, end); }
+    return error;
+}
+
+int StoredFile::store(std::uint64_t at, const std::uint8_t* data, std::size_t bytes, std::uint64_t length, Space& space)
+{
     if (!m_cipher)
     {
         if (const int error = makeOurs(); error != 0) { return error; }
@@ -246,10 +254,13 @@ int StoredFile::setLength(std::uint64_t length)
     if (length == 0)
     {
         m_cipher.reset();                                   // What comes next gets a new salt.
+        m_accepted = 0;
         return cutOff(m_number, 0);
     }
     const std::int64_t now = this->length();
     if (now < 0) { return int(now); }
+    if (length > std::uint64_t(now) && std::uint64_t(now) < m_accepted) { return -ENOSPC; }
+    m_accepted = 0;
     if (length == std::uint64_t(now)) { return 0; }
     if (!m_cipher)
     {

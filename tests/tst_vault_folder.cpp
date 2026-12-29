@@ -125,6 +125,7 @@ private slots:
     void isEmptyWhenTheFirstBlockIsLost();
     void keepsItsHandsOffWhatItCannotRead();
     void saysWhenThereIsNoRoom();
+    void storesNothingBehindAGap();
 
     // The messages of the kernel, played by the test.
     void looksAtEveryMessage();
@@ -139,6 +140,7 @@ private slots:
     void deletesNothingBeforeItHasWhatWasWritten_data();
     void deletesNothingBeforeItHasWhatWasWritten();
     void waitsNotForEverToDelete();
+    void leavesNoGapWhenThereWasNoRoom();
     void goesOnWithWhatIsOpen();
     void takesTheRestOfWhatIsNeverClosed();
     void showsALostFileAsEmpty();
@@ -383,6 +385,39 @@ void tst_vault_folder::saysWhenThereIsNoRoom()
     QVERIFY(file->read(0, 9000, m_space, found) == 8192 && std::equal(found, found + 8192, data));
     QCOMPARE(fresh->write(0, data, 10, m_space), 0);
     QCOMPARE(fresh->read(0, 9000, m_space, found), 10);
+}
+
+/** What was missing once may be brought again, but nothing goes behind it before. */
+void tst_vault_folder::storesNothingBehindAGap()
+{
+    const MasterKeys keys = someKeys();
+    const QByteArray bytes(8192, 'x');
+    const auto* const data = reinterpret_cast<const uint8_t*>(bytes.constData());
+    const auto file = openStored(m_folder->filePath(u"f"_s), keys);
+    QCOMPARE(file->write(0, data, 100, m_space), 0);
+    QCOMPARE(file->write(20000, data, 100, m_space), 0);    // A hole that a program makes is none of ours.
+    QVERIFY(!file->isShort());
+    QCOMPARE(file->setLength(4096), 0);
+    const auto failToWrite = [&] { const SizeLimit limit(4096 + 4096 + 2048); return file->write(4096, data, 8192, m_space) < 0; };
+    QVERIFY(failToWrite());
+    QVERIFY(file->isShort());
+    const qint64 length = file->length();
+    QVERIFY(length >= 4096 && length <= 4096 + 2048);
+
+    QVERIFY(file->write(12288, data, 4096, m_space) < 0);
+    QVERIFY(file->setLength(16384) < 0);
+    QCOMPARE(file->write(0, data, 200, m_space), 0);        // Further to the front it goes on.
+    QCOMPARE(file->length(), length);
+    QVERIFY(file->isShort());
+    for (const int at : { 4096, 12288 }) { QCOMPARE(file->write(uint64_t(at), data, 8192, m_space), 0); }
+    QCOMPARE(file->length(), 20480);
+    QVERIFY(!file->isShort());
+
+    QCOMPARE(file->setLength(4096), 0);
+    QVERIFY(failToWrite());
+    QCOMPARE(file->setLength(4000), 0);                     // Whoever cuts it off there knows how long it is.
+    QVERIFY(!file->isShort());
+    QCOMPARE(file->write(12288, data, 4096, m_space), 0);
 }
 
 // ------------------------------------------------------------------------------------------------------------ messages
@@ -782,6 +817,44 @@ void tst_vault_folder::waitsNotForEverToDelete()
     QCOMPARE(QDir(shown.path()).entryList(QDir::Files), QStringList());
     QCOMPARE(::kill(other, SIGKILL), 0);
     QVERIFY(write(top + u"last"_s, "text") && QFile::remove(top + u"last"_s));
+}
+
+/** The disk is full for a while, and a program that never asks writes on. With a gap in it, a database would count as damaged later on. */
+void tst_vault_folder::leavesNoGapWhenThereWasNoRoom()
+{
+    QByteArray written;
+    {
+        VaultMount shown;
+        if (!mount(shown)) { return; }
+        const QByteArray path = QFile::encodeName(shown.path() + u"/log"_s);
+        const auto append = [&](int from, int to)
+        {
+            const int log = ::open(path.constData(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
+            for (int i = from; i < to; ++i)
+            {
+                const QByteArray piece(4096, char('a' + i));
+                written += piece;
+                if (::write(log, piece.constData(), std::size_t(piece.size())) != ssize_t(piece.size())) { return false; }
+            }
+            const bool isOnDisk = ::fdatasync(log) == 0;
+            ::close(log);
+            return isOnDisk;
+        };
+        QVERIFY(append(0, 2));
+        const pid_t helper = pid_t(shown.helper());
+        rlimit before {};
+        QCOMPARE(::prlimit(helper, RLIMIT_FSIZE, nullptr, &before), 0);
+        const rlimit full { rlim_t(FileCipher::storedLength(3 * 4096)), before.rlim_max };
+        QCOMPARE(::prlimit(helper, RLIMIT_FSIZE, &full, nullptr), 0);
+        QVERIFY(!append(2, 6));
+        QCOMPARE(::prlimit(helper, RLIMIT_FSIZE, &before, nullptr), 0);
+        QVERIFY(!append(6, 8));                             // Whoever asks hears it, also now.
+    }
+    VaultMount next;
+    if (!mount(next)) { return; }
+    const QByteArray stored = read(next.path() + u"/log"_s);
+    QVERIFY2(stored.size() >= 3 * 4096 && stored.size() < written.size(), qPrintable(QString::number(stored.size())));
+    QVERIFY(written.startsWith(stored));
 }
 
 /** T8: at the end the browser may still write, when nobody can open anything any more. */

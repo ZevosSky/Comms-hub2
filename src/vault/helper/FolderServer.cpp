@@ -609,7 +609,7 @@ int FolderServer::release(const Request& request)
 {
     const NodePtr node = find(request.head.nodeid);
     if (!node || node->opens == 0) { return 0; }
-    if (--node->opens == 0) { node->file.reset(); }
+    if (--node->opens == 0 && !node->file->isShort()) { node->file.reset(); }
     --m_open;
     return 0;
 }

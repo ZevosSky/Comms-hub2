@@ -7,6 +7,10 @@
  * have lost its first block in a power cut. Such a file is shown as an empty one: the engine makes a new database of that, but would
  * keep every new sign-in only in its memory if it found a file full of zeros.
  *
+ * NO GAPS. What is written here the kernel has accepted long ago. If the disk is full, the program does not hear of it before its next
+ * sync, and writes on. Once there is room again, that would lie behind a gap, and a database that finds one throws away all it has. So
+ * nothing is stored behind a piece that is missing: what there is stays the beginning of what was written, as after a kill.
+ *
  * A file without contents has no header either. It gets one, with a new salt, with the first bytes.
  */
 #pragma once
@@ -53,12 +57,15 @@ public:
     int number() const { return m_number; }
     /** Of the contents. */
     std::int64_t length() const;
+    /** The kernel takes it for longer than it is, for as long as it knows the file. So long this has to be remembered, also when nobody has it open. */
+    bool isShort() const { return m_accepted > 0 && length() < std::int64_t(m_accepted); }
     /** The same without opening it for more. `now` is what the system says about it. */
     static std::uint64_t lengthOf(int folder, const char* path, const struct stat& now);
 
 private:
     explicit StoredFile(int number, const MasterKeys& keys) : m_number(number), m_keys(keys) {}
 
+    int store(std::uint64_t at, const std::uint8_t* data, std::size_t bytes, std::uint64_t length, Space& space);
     int makeOurs();
     int closeEnd(std::uint64_t length);
 
@@ -66,6 +73,8 @@ private:
     const MasterKeys& m_keys;
     /** Not set: there is no header, and whatever may lie there can't be read any more. */
     std::optional<FileCipher> m_cipher;
+    /** How long the file would be if there had been room for everything. 0: there always was. */
+    std::uint64_t m_accepted = 0;
 };
 
 } // namespace hub

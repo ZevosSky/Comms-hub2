@@ -54,23 +54,26 @@ QString helperProgram()
     return {};
 }
 
+/** One name for one data folder, so that what a crash has left is found again. Empty: this system has no runtime folder for us. */
+QString runtimePlace(const QString& vault)
+{
+    const QString runtime = qEnvironmentVariable("XDG_RUNTIME_DIR");
+    struct stat now {};
+    if (!QDir::isAbsolutePath(runtime) || QFileInfo(runtime).ownerId() != ::geteuid() || ::stat(QFile::encodeName(vault).constData(), &now) != 0) { return {}; }
+    return runtime + "/comms-hub-native/"_L1 + QString::number(now.st_dev, 16) + u'-' + QString::number(now.st_ino, 16);
+}
+
 /**
  * Where the folder is shown, the best place first. Not in the home folder: a program that makes a backup, searches or counts would find
- * it there and be refused. One name for one data folder, so that what a crash has left is found again.
+ * it there and be refused.
  */
 QStringList places(const QString& vault)
 {
     QFile mounts(u"/proc/self/mountinfo"_s);
     const QByteArray known = mounts.open(QIODevice::ReadOnly) ? mounts.readAll() : QByteArray();
     QStringList all;
-    const QString runtime = qEnvironmentVariable("XDG_RUNTIME_DIR");
-    const QString parent = runtime + "/comms-hub-native"_L1;
-    struct stat now {};
-    if (QDir::isAbsolutePath(runtime) && QFileInfo(runtime).ownerId() == ::geteuid() && ::stat(QFile::encodeName(vault).constData(), &now) == 0
-        && makePrivateFolder(parent))
-    {
-        all += VaultMount::placesFor(parent + u'/' + QString::number(now.st_dev, 16) + u'-' + QString::number(now.st_ino, 16), known);
-    }
+    const QString best = runtimePlace(vault);
+    if (!best.isEmpty() && makePrivateFolder(QFileInfo(best).path())) { all += VaultMount::placesFor(best, known); }
     return all += VaultMount::placesFor(vault + "/open"_L1, known);
 }
 
@@ -152,6 +155,16 @@ QStringList VaultMount::placesFor(const QString& wanted, const QByteArray& mount
     QStringList all { wanted };
     while (taken.contains(QFile::encodeName(all.constLast()))) { all.append(wanted + u'-' + QString::number(all.size() + 1)); }
     return all;
+}
+
+bool VaultMount::removePlaces(const QString& vault)
+{
+    const QString best = runtimePlace(vault);
+    if (best.isEmpty()) { return true; }
+    // Both only when they are empty, and nothing is mounted there.
+    if (::rmdir(QFile::encodeName(best).constData()) != 0 && errno != ENOENT) { return false; }
+    QDir().rmdir(QFileInfo(best).path());
+    return true;
 }
 
 VaultMount::Result VaultMount::start(const QString& vault, const MasterKeys& keys)

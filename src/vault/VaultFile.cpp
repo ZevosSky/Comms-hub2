@@ -7,6 +7,7 @@
 #include "vault/Crypto.h"
 #include "vault/PrivateFile.h"
 
+#include <QDateTime>
 #include <QDir>
 #include <QFileInfo>
 #include <QJsonArray>
@@ -19,6 +20,7 @@
 #include <filesystem>
 #include <limits>
 #include <system_error>
+#include <vector>
 
 using namespace Qt::StringLiterals;
 
@@ -35,6 +37,10 @@ constexpr qsizetype WrappedBytes = SecretKey::Bytes + crypto::TagBytes;
 
 constexpr QLatin1StringView FileName { "vault.json" };
 constexpr QLatin1StringView GoodName { "vault.good.json" };
+constexpr QLatin1StringView WantedName { "turn-off" };
+constexpr QLatin1StringView DecidedName { "turned-off" };
+constexpr QLatin1StringView Lock { "lock" };                ///< Of the helper on Linux.
+constexpr QLatin1StringView Open { "open" };                ///< Where it shows the folder on systems without a runtime folder. Nothing is stored there.
 
 /** Exactly that long, or nothing. */
 QByteArray bytesFrom(const QJsonValue& value, qsizetype length)
@@ -139,7 +145,7 @@ std::optional<MasterKeys> VaultFile::unwrap(const SecretKey& with) const
     return masters;
 }
 
-VaultFiles::VaultFiles(QString folder) : m_folder(std::move(folder)) {}
+VaultFiles::VaultFiles(QString folder, std::function<void()> reached) : m_folder(std::move(folder)), m_reached(std::move(reached)) {}
 
 QString VaultFiles::path(bool good) const
 {
@@ -206,8 +212,8 @@ bool VaultFiles::hasData() const
         }
         return error && error != std::errc::no_such_file_or_directory;
     };
-    // `open` is where the folder is shown on systems without a runtime folder. Nothing is stored there.
-    static const QSet<QString> ours { FileName, GoodName, FileName + ".new"_L1, GoodName + ".new"_L1, u"lock"_s, u"open"_s };
+    static const QSet<QString> ours { FileName, GoodName, WantedName, DecidedName, FileName + ".new"_L1, GoodName + ".new"_L1,
+                                      WantedName + ".new"_L1, DecidedName + ".new"_L1, Lock, Open };
     return holds(QFileInfo(m_folder).filesystemFilePath(), [&](const fs::path& entry)
     {
         const QString name = QString::fromStdU16String(entry.filename().u16string());
@@ -216,6 +222,102 @@ bool VaultFiles::hasData() const
         const bool isClear = std::ranges::any_of(clear, [&](const QString& ending) { return name.endsWith(ending); });
         return name == "profiles"_L1 ? holds(entry, [](const fs::path&) { return true; }) : !isClear && !ours.contains(name);
     });
+}
+
+bool VaultFiles::isThere() const
+{
+    if (!QFileInfo::exists(m_folder)) { return false; }
+    // What was begun and never came to anything is none, and neither is what the system did not let us delete.
+    const QDir folder(m_folder);
+    const QStringList names = folder.entryList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot);
+    return std::ranges::any_of(names, [&](const QString& name)
+    {
+        if (name == "profiles"_L1) { return !QDir(folder.filePath(name)).isEmpty(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot); }
+        return name != Lock && name != Open && !name.endsWith(".json.new"_L1) && !name.endsWith("-off.new"_L1);
+    }) || (names.isEmpty() && hasData());                   // It can't be looked at.
+}
+
+QString VaultFiles::path(Leaving mark) const { return QDir(m_folder).filePath(mark == Leaving::Decided ? DecidedName : WantedName); }
+
+VaultFiles::Leaving VaultFiles::leaving() const
+{
+    return QFileInfo::exists(path(Leaving::Decided)) ? Leaving::Decided : QFileInfo::exists(path(Leaving::Wanted)) ? Leaving::Wanted : Leaving::No;
+}
+
+bool VaultFiles::setLeaving(Leaving now) const
+{
+    if (now == Leaving::No)
+    {
+        // That it is decided has to go first, and surely: what is encrypted counts again, and would be deleted.
+        const bool isGone = deletePrivateFile(path(Leaving::Decided)) && deletePrivateFile(path(Leaving::Wanted));
+        sendFolderToDisk(m_folder);
+        return isGone;
+    }
+    const bool isWritten = writePrivateFile(path(now), now == Leaving::Decided ? "The profiles are not encrypted any more. What is still here can be deleted.\n"
+                                                                               : "The next start of Comms Hub stops encrypting the profiles.\n");
+    step();
+    return isWritten;
+}
+
+qint64 VaultFiles::leavingFor() const { return QFileInfo(path(Leaving::Decided)).lastModified().daysTo(QDateTime::currentDateTime()); }
+
+bool VaultFiles::clear() const
+{
+    namespace fs = std::filesystem;
+    if (leaving() != Leaving::Decided) { return false; }
+    const QSet<QString> last { FileName, GoodName, WantedName, DecidedName, Lock, Open };
+    std::error_code error;
+    std::vector<fs::path> doomed;
+    for (fs::directory_iterator entry(QFileInfo(m_folder).filesystemFilePath(), error), end; !error && entry != end; entry.increment(error))
+    {
+        if (!last.contains(QString::fromStdU16String(entry->path().filename().u16string()))) { doomed.push_back(entry->path()); }
+    }
+    bool isClear = !error;
+    for (const fs::path& path : doomed)
+    {
+        fs::remove_all(path, error);                        // Follows no link.
+        isClear = isClear && !error;
+        step();
+    }
+    return isClear;
+}
+
+bool VaultFiles::remove() const
+{
+    // The mark last: as long as it is there, whoever is interrupted here goes on, and nobody takes the rest for a vault.
+    const QStringList files { path(false), path(true), path(Leaving::Wanted), path(Leaving::Decided) };
+    if (!clear()) { return false; }
+    for (const QString& file : files)
+    {
+        if (!deletePrivateFile(file)) { return false; }
+        step();
+    }
+    sendFolderToDisk(m_folder);
+    const QDir folder(m_folder);
+    QFile::remove(folder.filePath(Lock));
+    folder.rmdir(Open);                                     // Dead, but still there until the user logs out, where nobody may take a mount away.
+    QDir().rmdir(m_folder);
+    return true;
+}
+
+void VaultFiles::removeEmpty() const
+{
+    if (hasData()) { return; }
+    for (const QString& file : { path(false), path(true) }) { deletePrivateFile(file); }
+    QDir().rmdir(m_folder);
+}
+
+void VaultFiles::removeRemains() const
+{
+    if (!QFileInfo::exists(m_folder) || isThere()) { return; }
+    const QDir folder(m_folder);
+    for (const QString& name : QStringList { Lock, FileName + ".new"_L1, GoodName + ".new"_L1, WantedName + ".new"_L1, DecidedName + ".new"_L1 })
+    {
+        QFile::remove(folder.filePath(name));
+    }
+    folder.rmdir(Open);
+    folder.rmdir(u"profiles"_s);
+    QDir().rmdir(m_folder);
 }
 
 } // namespace hub

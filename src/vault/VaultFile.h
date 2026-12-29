@@ -22,6 +22,7 @@
 #include <QList>
 #include <QString>
 
+#include <functional>
 #include <optional>
 
 namespace hub
@@ -61,7 +62,8 @@ struct VaultFile
 class VaultFiles
 {
 public:
-    explicit VaultFiles(QString folder);
+    /** `reached`: for the tests, which end the program wherever it is called. */
+    explicit VaultFiles(QString folder, std::function<void()> reached = {});
 
     /** Those that can be read, vault.json first, and once if they are the same. */
     QList<VaultFile> read() const;
@@ -76,11 +78,39 @@ public:
      *  folder can't be looked at, or holds something that this version does not know. */
     bool hasData() const;
 
+    /**
+     * THIS IS THE SWITCH. The profiles are encrypted when there is a vault, and no line in the settings says so a second time: that could be
+     * lost, or come from another copy. Without the folder it costs one look at the disk.
+     */
+    bool isThere() const;
+    /** How far the user's wish to have no vault any more has come. */
+    enum class Leaving
+    {
+        No,
+        Wanted,                                             ///< The next start brings all profiles back. Until then everything is as before.
+        Decided,                                            ///< All of them are back and count. What is still here is only to be deleted.
+    };
+    Leaving leaving() const;
+    bool setLeaving(Leaving now) const;                     ///< True: it is on the disk.
+    qint64 leavingFor() const;                              ///< How many days ago that was Decided.
+    /** Everything but vault.json, its copy and what leaving() needs. Only once that is Decided. False: something is still there. */
+    bool clear() const;
+    /** And then the rest. False: something is still there. */
+    bool remove() const;
+    /** For a vault that could not be made: nothing of it stays. Does nothing where anything is encrypted. */
+    void removeEmpty() const;
+    /** Without a vault: what is left of one, because somebody has ended the program right then. */
+    void removeRemains() const;
+
 private:
     QString path(bool good) const;
+    QString path(Leaving mark) const;
     std::optional<VaultFile> read(bool good) const;
 
+    void step() const { if (m_reached) { m_reached(); } }
+
     QString m_folder;
+    std::function<void()> m_reached;
 };
 
 } // namespace hub

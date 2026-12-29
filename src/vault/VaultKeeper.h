@@ -22,6 +22,7 @@
 #include <QString>
 
 #include <atomic>
+#include <functional>
 #include <optional>
 
 namespace hub
@@ -32,8 +33,10 @@ struct VaultPlaces
     QString folder;                                         ///< Of vault.json and everything that is encrypted.
     /** What stands before "<id>.key", see KeyFile. */
     QString keyFile;
-    QString trialKeyFile;                                   ///< The same, where there is no better place.
+    QString trialKeyFile;                                   ///< The same, where there is no better place. Empty: the keeper finds one.
     KeyringPatience patience;
+    bool hasKeyring = true;                                 ///< False: none is asked. For the self-test, whose key is worth nothing.
+    std::function<void()> reached {};                       ///< For the tests, which end the program wherever this is called on the way out.
 
     static VaultPlaces standard(const QString& dataFolder);
 };
@@ -92,6 +95,8 @@ public:
      *  20 s at the very worst. Later: with a key file nothing but the disk, with a keyring up to 20 s until it is there, and for the
      *  user up to 10 minutes. */
     VaultAnswer open(const SecretText& passphrase = {});
+    /** The same where the user wants a vault and there is none. What is left of one that was given up goes first, or this is NotYet. */
+    VaultAnswer makeNew();
 
     /** After open(): the trial of a keyring, and clearing away. Asks nobody anything. Up to 20 s when a keyring falls silent. True:
      *  the place has changed, see place(). */
@@ -103,6 +108,11 @@ public:
      *  from where it was. If a keyring is locked at that moment, settle() does it later. */
     VaultChange usePassphrase(const SecretText& passphrase, const SecretText& before = {});
     VaultChange useThisComputer(const SecretText& before = {});
+
+    /** Once no profile is in it any more (VaultFiles::Leaving::Decided): deletes the vault with its key, wherever that is, and needs no
+     *  passphrase for it. True: nothing is left. False: a keyring that has the key does not answer, for example, and it is worth calling
+     *  this again at the next start. `isLast`: it is not, so the key is left behind if need be. It opens nothing any more. */
+    bool dissolve(bool isLast = false);
 
 private:
     /** What is there. Nothing: there is no vault, or none that is worth keeping. */

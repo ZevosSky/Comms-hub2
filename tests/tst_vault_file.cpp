@@ -128,6 +128,7 @@ private slots:
     void nowhereToWrite();
     void aFullDiskChangesNothing();
     void privateFiles();
+    void whatNobodyWantsAnyMore();
 
 #ifdef Q_OS_UNIX
     void contentsOfAFile();
@@ -601,6 +602,48 @@ void TestVaultFile::privateFiles()
 #endif
     QVERIFY(deletePrivateFile(path));
     QVERIFY(deletePrivateFile(path));
+}
+
+/** The marks of whoever wants no encryption any more, and what may be deleted when. */
+void TestVaultFile::whatNobodyWantsAnyMore()
+{
+    using Leaving = VaultFiles::Leaving;
+    const VaultFiles files(vault());
+    QCOMPARE(open().state, VaultAnswer::State::Open);
+    const QString profile = vault(u"profiles/mail/data"_s);
+    QVERIFY(QDir().mkpath(profile) && writePrivateFile(profile + u"/Cookies"_s, "encrypted"));
+    QVERIFY(files.isThere() && files.hasData() && files.leaving() == Leaving::No);
+
+    // As long as it is only a wish, nothing goes.
+    QVERIFY(files.setLeaving(Leaving::Wanted));
+    QCOMPARE(files.leaving(), Leaving::Wanted);
+    QVERIFY(!files.clear() && !files.remove() && files.hasData());
+    files.removeRemains();
+    QVERIFY(files.isThere() && files.hasData());
+    QVERIFY(files.setLeaving(Leaving::No));
+    QCOMPARE(files.leaving(), Leaving::No);
+
+    // Decided, and then it did not work after all. Both marks go.
+    QVERIFY(files.setLeaving(Leaving::Wanted) && files.setLeaving(Leaving::Decided));
+    QCOMPARE(files.leaving(), Leaving::Decided);
+    QVERIFY(files.setLeaving(Leaving::No));
+    QCOMPARE(files.leaving(), Leaving::No);
+    QCOMPARE(open().state, VaultAnswer::State::Open);
+
+    QVERIFY(files.setLeaving(Leaving::Decided));
+    QVERIFY(files.clear() && !files.hasData());
+    QVERIFY(files.isThere() && files.leaving() == Leaving::Decided); // With what is needed to find the key.
+    QVERIFY(files.remove());
+    QVERIFY(!QFileInfo::exists(vault()));
+
+    // Ended by force at the very end, or a copy of which somebody has deleted the files: that is no vault.
+    QVERIFY(QDir().mkpath(vault(u"open"_s)) && QDir().mkpath(vault(u"profiles"_s)) && writePrivateFile(vault(u"lock"_s), {}));
+    files.removeRemains();
+    QVERIFY(!QFileInfo::exists(vault()));
+    // But what is encrypted stays, although nothing here can open it.
+    QVERIFY(QDir().mkpath(profile) && writePrivateFile(profile + u"/Cookies"_s, "encrypted"));
+    files.removeRemains();
+    QVERIFY(QFileInfo::exists(profile + u"/Cookies"_s));
 }
 
 #ifdef Q_OS_UNIX

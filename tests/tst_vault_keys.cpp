@@ -187,6 +187,8 @@ private slots:
     void killedAnywhere_data();
     void killedAnywhere();
     void aPassphraseTakesTheOldKeyAway();
+    void whatIsTurnedOffTakesItsKeyAlong();
+    void whatIsTurnedOffLeavesTheKeyOfAnother();
     void aWalletThatSaysItIsLocked();
     void aKeyringWithoutPassword();
     void leavingInTheMiddle();
@@ -209,6 +211,8 @@ private:
     QJsonObject unlock() const;
     /** From now on there is something to lose. */
     void encryptSomething() const;
+    /** False: something is left, and it is to be tried again. */
+    bool dissolve(bool isLast = false) const { return aside([&] { return VaultKeeper(places(), m_never).dissolve(isLast); }); }
     void compareKeys(const MasterKeys& keys) const { QVERIFY2(same(keys, m_keys), "These are other keys"); }
 
     std::unique_ptr<QTemporaryDir> m_folder;
@@ -1145,6 +1149,68 @@ void TestVaultKeys::aPassphraseTakesTheOldKeyAway()
     QCOMPARE(keyring.items.size(), 0);
     QVERIFY(!unlock().contains(u"old"_s));
     QCOMPARE(keyring.questions, 0);
+}
+
+/** The encryption was turned off, and nothing is encrypted any more. */
+void TestVaultKeys::whatIsTurnedOffTakesItsKeyAlong()
+{
+    PretendKeyring keyring;
+    m_keys = start().answer.keys;
+    encryptSomething();
+    keyring.restart();
+    QCOMPARE(start().after.place, KeyPlace::GnomeKeyring);
+    const VaultFiles files(path(u"vault"_s));
+    QVERIFY(!dissolve());                                   // Nobody has decided anything.
+    QVERIFY(files.hasData());
+    QCOMPARE(keyring.items.size(), 1);
+
+    // The keyring is locked, or not there at all: nobody is asked, and it is tried again. What was encrypted is gone at once.
+    QVERIFY(files.setLeaving(VaultFiles::Leaving::Decided));
+    keyring.collections[u"login"_s] = true;
+    QVERIFY(!dissolve());
+    QVERIFY(files.isThere() && !files.hasData());
+    QCOMPARE(files.leaving(), VaultFiles::Leaving::Decided);
+    keyring.end();
+    QVERIFY(!dissolve());
+    QVERIFY(files.isThere());
+    QCOMPARE(keyring.questions, 0);
+    const Tree before = treeOf(m_folder->path());
+
+    keyring.collections[u"login"_s] = false;
+    keyring.start();
+    QVERIFY(dissolve());
+    QCOMPARE(keyring.items.size(), 0);
+    QCOMPARE(treeOf(m_folder->path()), Tree());
+    QVERIFY(!QFileInfo::exists(path(u"vault"_s)));
+
+    // Not for ever.
+    putTree(m_folder->path(), before);
+    keyring.end();
+    QVERIFY(!dissolve());
+    QVERIFY(dissolve(true));
+    QCOMPARE(treeOf(m_folder->path()), Tree());
+}
+
+/** A copy of the folder, and the encryption is turned off there. The first one still has to find its key. */
+void TestVaultKeys::whatIsTurnedOffLeavesTheKeyOfAnother()
+{
+    PretendKeyring keyring;
+    m_keys = start().answer.keys;
+    encryptSomething();
+    keyring.restart();
+    QCOMPARE(start().after.place, KeyPlace::GnomeKeyring);
+    putTree(path(u"copy"_s), treeOf(path(u"vault"_s)));
+    m_vault = u"copy"_s;
+    const VaultFiles copy(path(u"copy"_s));
+    QVERIFY(copy.setLeaving(VaultFiles::Leaving::Decided));
+    QVERIFY(dissolve());
+    QVERIFY(!QFileInfo::exists(path(u"copy"_s)));
+    QCOMPARE(keyring.items.size(), 1);
+
+    m_vault = u"vault"_s;
+    const Started now = start();
+    QCOMPARE(now.answer.state, State::Open);
+    compareKeys(now.answer.keys);
 }
 
 void TestVaultKeys::aWalletThatSaysItIsLocked()

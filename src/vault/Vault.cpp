@@ -41,11 +41,11 @@ void Vault::setPlace(const VaultAnswer& place)
 
 // What a worker has found out comes to this thread as an event. When this object goes, such an event goes with it, and the keys in it.
 
-void Vault::open(const SecretText& passphrase)
+void Vault::openWith(std::function<VaultAnswer(VaultKeeper&)> way)
 {
-    run([this, passphrase](VaultKeeper& keeper)
+    run([this, way = std::move(way)](VaultKeeper& keeper)
     {
-        const auto answer = std::make_shared<VaultAnswer>(keeper.open(passphrase));
+        const auto answer = std::make_shared<VaultAnswer>(way(keeper));
         QMetaObject::invokeMethod(this, [this, answer]
         {
             m_answer = std::move(*answer);
@@ -58,6 +58,21 @@ void Vault::open(const SecretText& passphrase)
             emit moved();
         }, Qt::QueuedConnection);
     });
+}
+
+void Vault::open(const SecretText& passphrase)
+{
+    openWith([passphrase](VaultKeeper& keeper) { return keeper.open(passphrase); });
+}
+
+void Vault::makeNew()
+{
+    openWith([](VaultKeeper& keeper) { return keeper.makeNew(); });
+}
+
+void Vault::dissolve()
+{
+    run([](VaultKeeper& keeper) { keeper.dissolve(); });
 }
 
 void Vault::usePassphrase(const SecretText& passphrase, const SecretText& before)

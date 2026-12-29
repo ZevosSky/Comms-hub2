@@ -48,6 +48,9 @@ public:
     /** Where to show it, one after the other. Some systems do not let us take a mount away again, for example without /etc/mtab. It then
      *  stays there, dead, until the user logs out, and each start needs a place of its own. `mountInfo`: /proc/self/mountinfo. */
     static QStringList placesFor(const QString& wanted, const QByteArray& mountInfo);
+    /** Nobody needs a place for this vault any more. An empty folder stays there after each mount, see mountAt() in the helper. False: something
+     *  is still mounted there, by one that was killed and whose helper writes the last of it. */
+    static bool removePlaces(const QString& vault);
     /** Shows `<vault>/profiles`, `vault` being the folder of vault.json. Waits: mostly 20 ms, and up to 15 s for a helper from before. */
     Result start(const QString& vault, const MasterKeys& keys);
     /** Nothing in there may be open any more. Files that are go on working, but nothing new can be opened. */

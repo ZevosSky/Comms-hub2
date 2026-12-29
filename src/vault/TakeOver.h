@@ -15,6 +15,8 @@
  */
 #pragma once
 
+#include "vault/FolderCopy.h"
+
 #include <QString>
 #include <QStringList>
 
@@ -56,7 +58,7 @@ public:
     /** `goOn` is asked again and again. False: stop where you are. */
     TakeOver(Folders folders, std::function<bool()> goOn);
 
-    /** Profiles in the clear that hold something, by the name of their folder. Not those that were to be deleted. */
+    /** Profiles in the clear, see profilesIn(). */
     QStringList waiting() const;
     /** Whether take() would let the one in the clear count, and not an encrypted one of the same name. */
     bool wouldCount(const QString& name) const;
@@ -73,32 +75,27 @@ public:
     /** Whether forget() would find anything. */
     bool hasMore(const QString& name, bool isPlain) const;
 
-    /** An empty file with this name in a profile: it is to be deleted. The engine does the same. */
-    static constexpr QLatin1StringView DeleteMark { "delete-me" };
     static constexpr int AsideDays = 30;
     /** So long an older Comms Hub has to use its own profile for that one to count. */
     static constexpr int OlderDays = 7;
 
+    using Path = std::filesystem::path;
+    /** Whether a profile in the clear takes the place of an encrypted one of the same name. */
+    static bool counts(const Path& plain, const Path& encrypted);
+    /** Those that hold something, by the name of their folder. Not those that were to be deleted. */
+    static QStringList profilesIn(const Path& root);
+
     std::function<bool(Step)> reached;                      ///< False: be gone, as if killed.
 
 private:
-    using Path = std::filesystem::path;
-
-    bool copy(const Path& from, const Path& to, int depth);
-    bool copyFile(const Path& from, const Path& to);
-    bool compare(const Path& from, const Path& to, int depth);
-    bool compareFile(const Path& from, const Path& to);
-    bool fail(const Path& path, int error);
     bool isReached(Step step) const { return !reached || reached(step); }
-    bool throwAway(const Path& root, const Path& folder);
     std::vector<Path> beside(const QString& name) const;
 
     const Path m_plain;
     const Path m_shown;
     const Path m_stored;
     const std::function<bool()> m_goOn;
-    int m_error = 0;
-    std::string m_why;
+    FolderCopy m_copy;
 };
 
 } // namespace hub

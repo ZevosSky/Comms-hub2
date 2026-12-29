@@ -57,16 +57,24 @@ bool moveOver(const QString& from, const QString& to)
     if (std::rename(QFile::encodeName(from).constData(), QFile::encodeName(to).constData()) != 0) { return false; }
     // Until the folder is on the disk as well, a power cut can bring the old name back. Some file systems can't do this and
     // need not, and what is written is written.
-    if (const int folder = ::open(QFile::encodeName(QFileInfo(to).path()).constData(), O_RDONLY | O_DIRECTORY | O_CLOEXEC); folder >= 0)
-    {
-        ::fsync(folder);
-        ::close(folder);
-    }
+    sendFolderToDisk(QFileInfo(to).path());
     return true;
 #endif
 }
 
 } // namespace
+
+void sendFolderToDisk(const QString& path)
+{
+#ifdef Q_OS_WIN
+    Q_UNUSED(path);                                         // Windows sees to that itself, and to the order.
+#else
+    const int folder = ::open(QFile::encodeName(path).constData(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (folder < 0) { return; }
+    ::fsync(folder);
+    ::close(folder);
+#endif
+}
 
 bool makePrivateFolder(const QString& path)
 {

@@ -44,6 +44,9 @@ constexpr QLatin1StringView Trial { "trial" };              ///< What SecretServ
 constexpr QLatin1StringView Forgot { "forgot" };            ///< The keyring has lost the key once. It gets none again.
 constexpr QLatin1StringView Old { "old" };                  ///< A place that may still have the key from before the passphrase.
 
+/** Then a keyring that never answers has gone for good. */
+constexpr qint64 DissolvingDays = 30;
+
 constexpr QLatin1StringView Path { "path" };
 constexpr QLatin1StringView Number { "number" };            ///< The disk's own name for a folder. It stays the same when that is moved.
 
@@ -77,6 +80,18 @@ VaultPlaces VaultPlaces::standard(const QString& dataFolder)
     places.folder = dataFolder + "/vault"_L1;
 #ifndef Q_OS_WIN
     places.keyFile = QStandardPaths::writableLocation(QStandardPaths::GenericStateLocation) + "/comms-hub-native/"_L1;
+#endif
+    return places;
+}
+
+namespace
+{
+
+/** Only here, and not in standard(): who has nothing encrypted has nothing to do with it. */
+VaultPlaces withTrialPlace(VaultPlaces places)
+{
+#ifndef Q_OS_WIN
+    if (!places.trialKeyFile.isEmpty()) { return places; }
     // Stays when the computer is switched off, unlike /tmp. Where that is not so, it would go at the same moment as what a keyring has kept only
     // in memory.
     const QByteArray disk = QStorageInfo(u"/var/tmp"_s).fileSystemType();
@@ -85,7 +100,10 @@ VaultPlaces VaultPlaces::standard(const QString& dataFolder)
     return places;
 }
 
-VaultKeeper::VaultKeeper(VaultPlaces places, const std::atomic<bool>& stop) : m_places(std::move(places)), m_stop(stop), m_files(m_places.folder) {}
+} // namespace
+
+VaultKeeper::VaultKeeper(VaultPlaces places, const std::atomic<bool>& stop)
+    : m_places(withTrialPlace(std::move(places))), m_stop(stop), m_files(m_places.folder, m_places.reached) {}
 
 VaultKeeper::~VaultKeeper() = default;
 
@@ -143,6 +161,17 @@ VaultAnswer VaultKeeper::open(const SecretText& passphrase)
 {
     std::optional<VaultAnswer> found = openWhatIsThere(passphrase);
     return found ? std::move(*found) : make();
+}
+
+VaultAnswer VaultKeeper::makeNew()
+{
+    if (m_files.leaving() == VaultFiles::Leaving::Decided) { dissolve(true); }
+    VaultAnswer made;
+    made.state = VaultAnswer::State::NotYet;
+    // With that note still there, the next start would delete what is encrypted by then.
+    if (m_files.leaving() == VaultFiles::Leaving::No) { made = open(); }
+    if (made.state == VaultAnswer::State::NotYet) { m_files.removeEmpty(); }
+    return made;
 }
 
 std::optional<VaultAnswer> VaultKeeper::openWhatIsThere(const SecretText& passphrase)
@@ -225,7 +254,7 @@ bool VaultKeeper::keepOnThisComputer(const QString& vault, SecretKey& key, QJson
 #else
     QJsonObject lent;
 #ifdef COMMSHUB_DBUS
-    SecretService(m_stop, m_places.patience).keep(vault, key, lent);
+    if (m_places.hasKeyring) { SecretService(m_stop, m_places.patience).keep(vault, key, lent); }
 #endif
     QStringList places { m_places.keyFile };
     if (!lent.isEmpty()) { places.prepend(m_places.trialKeyFile); }
@@ -278,6 +307,11 @@ bool VaultKeeper::becomeItsOwn()
 bool VaultKeeper::settle()
 {
     if (!m_isOpen) { return false; }
+    if (m_files.leaving() != VaultFiles::Leaving::No)       // No new place for a key that is about to go.
+    {
+        m_key = SecretKey();
+        return false;
+    }
     bool hasMoved = false;
 #ifndef Q_OS_WIN
     if (isCopy()) { hasMoved = becomeItsOwn(); }
@@ -288,7 +322,7 @@ bool VaultKeeper::settle()
         if (!m_file.unlock.contains(Old) && m_files.areEqual()) { KeyFile({ m_places.keyFile, m_places.trialKeyFile }).forget(m_file.id, {}); }
     }
 #ifdef COMMSHUB_DBUS
-    else { hasMoved = settleKeyring(); }
+    else if (m_places.hasKeyring) { hasMoved = settleKeyring(); }
 #endif
 #endif
     m_key = SecretKey();
@@ -398,6 +432,24 @@ VaultChange VaultKeeper::useThisComputer(const SecretText& before)
     const QString id = isCopy() ? VaultFile::newId() : m_file.id;
     const bool isKept = crypto::random(key.data(), SecretKey::Bytes) && keepOnThisComputer(id, key, unlock) && moveTo(now->keys, key, unlock, id);
     return isKept ? VaultChange::Done : VaultChange::Failed;
+}
+
+bool VaultKeeper::dissolve(bool isLast)
+{
+    if (!m_files.clear()) { return false; }
+    bool isGone = true;
+    for (const VaultFile& copy : m_files.read())
+    {
+        m_file = copy;
+        if (isCopy()) { continue; }                         // The other one needs the key.
+        const QJsonObject old = copy.unlock.value(Old).toObject();
+        isGone = forgetKey(copy.unlock) && (old.isEmpty() || forgetKey(old)) && isGone;
+        if (m_places.reached) { m_places.reached(); }
+    }
+    isLast = isLast || m_files.leavingFor() > DissolvingDays;
+    if (!isGone && !isLast) { return false; }
+    if (m_places.keyFile.endsWith(u'/')) { QDir().rmdir(QDir::cleanPath(m_places.keyFile)); } // Only when it is empty.
+    return m_files.remove();
 }
 
 QString asidePlaceFor(const QString& folder)

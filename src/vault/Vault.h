@@ -34,9 +34,11 @@ public:
     /** opened() comes in any case, and never before this returns. How long that may take: see VaultKeeper::open(). Later the key
      *  may move by itself, see moved(). */
     void open(const SecretText& passphrase = {});
+    void makeNew();                                         ///< Then opened() comes as well.
     /** Then changed() comes. `before`: the passphrase of now, if there is one. */
     void usePassphrase(const SecretText& passphrase, const SecretText& before = {});
     void useThisComputer(const SecretText& before = {});
+    void dissolve();                                        ///< See VaultKeeper::dissolve(). It has its turn after everything else.
 
     const VaultAnswer& answer() const { return m_answer; }
     /** For whoever has given them to where they are needed. The rest of the answer stays. */
@@ -50,6 +52,7 @@ signals:
 
 private:
     void run(std::function<void(VaultKeeper&)> work);
+    void openWith(std::function<VaultAnswer(VaultKeeper&)> way);
     void setPlace(const VaultAnswer& place);
 
     VaultPlaces m_places;

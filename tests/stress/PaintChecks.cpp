@@ -225,6 +225,7 @@ void compareWithNew(const HubApp& hub, PaintReport& report)
     facts.settings.systemTitleBar = !window->windowFlags().testFlag(Qt::FramelessWindowHint);
     fresh->setMinimumSize(window->minimumSize().boundedTo(window->size())); // A small screen can press a window below its least size.
     fresh->resize(window->size());
+    fresh->setContentsMargins(window->contentsMargins());   // Maximised on Windows its edges are out of sight, and stay empty.
     window->render(withOwnFigures(facts, *window, 2000));   // Far from both, so that no figure is kept.
     window->render(facts);
     QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);

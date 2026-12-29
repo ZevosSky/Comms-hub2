@@ -50,6 +50,13 @@ public:
     void compareSince();
     /** Something else is about to happen that may change it. */
     void forgetSince() { m_since.reset(); }
+    /**
+     * This app was told to hide. Its page is asked first, so it can go a moment later, and a press that comes in between has nothing to do with
+     * it. Holds for one time, and for exactly what hiding changes.
+     */
+    void hidesLater(const QString& app) { m_hiding.insert(app); }
+    /** Whatever was told to hide by now is not awaited any more. */
+    void forgetHiding() { m_hiding.clear(); }
     /** Whether the main window was asked to close since the last call. */
     bool takeCloseAsked() { return std::exchange(m_closeAsked, false); }
     /** A link was handed to the system. */
@@ -89,6 +96,7 @@ private:
     class Foretell;
 
     static QString changes(const Facts& wanted, const Facts& found);
+    static void hide(Facts& facts, const QString& app);
 
     Facts facts() const;
     /** Changes `facts` to what they should be after a click on this button. False: that cannot be told, or not at once. */
@@ -133,6 +141,7 @@ private:
     QSet<const QObject*> m_unsure;                          ///< Questions that got something just when they began to take it.
     std::optional<Facts> m_since;                           ///< As the last press has left everything.
     QString m_sinceWhat;                                    ///< The button of that press.
+    QSet<QString> m_hiding;                                 ///< Apps that were told to hide and were still there at the last press.
     quint64 m_turn = 0;                                     ///< Counts looked-at events, to notice one inside another.
     int m_links = 0;
     QList<qint64> m_linksAt;                                ///< When.

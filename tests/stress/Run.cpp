@@ -158,6 +158,7 @@ int Run::exec()
         }
         for (const Complaint& one : std::as_const(found)) { std::printf("step %-5d %-18s %s\n", m_step, qPrintable(one.rule), qPrintable(one.text)); }
         atTheEnds += found;
+        m_presses->forgetHiding();
         m_home.reset();
         m_heaps.clear();
         m_known.clear();
@@ -327,6 +328,7 @@ void Run::happen(const Step& step)
     if (step.event == "screen size"_L1 || step.event == "second start"_L1) { own.emplace(*m_watch); }
     m_presses->compareSince();
     m_presses->forgetSince();
+    if (step.event == "hide app"_L1) { m_presses->hidesLater(step.app); }
     m_world->happen(step.event, step.app, step.value);
 }
 
@@ -494,6 +496,7 @@ Task Run::countAtHome(Findings& findings, bool isHome)
     HubConfig start = m_life->startSettings();
     start.settings.readyUpdate = hub()->config().config().settings.readyUpdate; // Not a setting: what the user has heard already.
     m_presses->forgetSince();
+    m_presses->forgetHiding();
     hub()->changeSettings(start.settings);
     // An app with an unsent message or a call does not fall asleep, not even when told to. One that is hidden has no page.
     HubConfig alone = start;

@@ -100,6 +100,11 @@ should have left out, or a second click that hits what has come to the place of 
 - ten links in five seconds are enough,
 - starting at login is for the standard profile only.
 
+An app that is told to hide asks its page first, and goes up to some seconds later. When another button was pressed in the meantime, that
+is no second effect of this press: of an app that was told to hide it is expected once that it goes, with what belongs to it, and that the
+first app takes its place if it was the open one. Any other change after a press is still `press-wrong`, and so is an app that goes and was
+not told to.
+
 On Windows other programs are on the screen as well, the taskbar at least, and a press beside the window can start one of them. A
 press or a key that goes to such a program says nothing of ours. So nothing is pressed below the taskbar, and at home the window lies
 beside it with all of its frame. On the way back and at the end our window is fetched when another one has come in front, as a press

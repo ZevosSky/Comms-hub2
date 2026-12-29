@@ -44,6 +44,7 @@
 #include "Lab.h"
 
 #include "vault/Dpapi.h"
+#include "vault/ProfileStore.h"
 #include "vault/SealedProfile.h"
 
 #include <bcrypt.h>
@@ -884,6 +885,8 @@ void whatTheOrderStands()
         CreateDirectoryW(where.live.c_str(), nullptr);
         fill(where.live, 9, 200'000);
         writeAll(token(where.live), signIn);
+        // Every Comms Hub leaves this cookie. Without it the folder counts as one that Edge has made by itself.
+        writeAll(where.live + L"\\Network\\Cookies", "SQLite format 3 " + std::string(hub::MarkHost));
     };
     const auto written = [&](const Pretended& where) { return readAll(token(where.live)).value_or("nothing"); };
     const auto leftover = [](const Pretended& where) // What Edge may write after the end.
@@ -948,6 +951,24 @@ void whatTheOrderStands()
         const bool isBack = startsAgain(where);
         decides("a folder that Edge made anew, without cookies, does not hide the encrypted file", isAway && isBack && written(where) == First,
                 written(where));
+    }
+    {
+        // As in question C.
+        const Pretended where(L"itself");
+        anew(where, First);
+        const bool isAway = where.profile().putAway().outcome == Outcome::Done && !exists(where.live);
+        CreateDirectoryW(where.live.c_str(), nullptr);
+        fill(where.live, 9, 20'000);
+        const bool isStillAway = where.profile().putAway().outcome == Outcome::Done && !exists(where.live);
+        fill(where.live, 9, 20'000);
+        std::string whileHeld;
+        {
+            const File held(where.live + L"\\Network\\Cookies", GENERIC_READ, 0, OPEN_EXISTING);
+            whileHeld = told(where.profile().getBack());
+        }
+        const bool isBack = startsAgain(where);
+        decides("nor does one that Edge has filled by itself", isAway && isStillAway && isBack && written(where) == First,
+                std::format("{}, while Edge had it: {}", written(where), whileHeld));
     }
 }
 

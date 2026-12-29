@@ -16,6 +16,7 @@
 #include <QFile>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <condition_variable>
 #include <cstring>
@@ -38,6 +39,8 @@ using For = disk::File::For;
 
 /** Nobody has signed in where there is none, and Edge makes it with the profile. */
 const Path SealedProfile::Proof { "Network/Cookies" };
+/** While Edge writes to it, or was ended by force, the end of it can be in the second one. */
+constexpr std::array CookieFiles { "Network/Cookies", "Network/Cookies-journal", "Network/Cookies-wal" };
 /** Not encrypted but only renamed: compiled scripts and shaders, and the addresses of the scripts. Edge makes them anew if they are gone. */
 const std::vector<Path> SealedProfile::Code { "Code Cache", "GPUCache", "DawnGraphiteCache", "DawnWebGPUCache", "ShaderCache" };
 
@@ -47,6 +50,8 @@ namespace
 constexpr std::size_t ReadBytes = 256 * 1024;
 /** What the threads have not written yet may take this much memory. */
 constexpr std::size_t MostWaiting = 16 * 1024 * 1024;
+constexpr auto LookPause = std::chrono::milliseconds(100);
+constexpr int MostLooks = 20;
 constexpr int LongestPauseMs = 2560;                        ///< See disk::moveSurely().
 
 /** As it stands in the encrypted file. */
@@ -304,6 +309,73 @@ std::uint64_t SealedProfile::bytes() const
     return std::accumulate(found.begin(), found.end(), std::uint64_t(0), [](std::uint64_t sum, const disk::Entry& entry) { return sum + entry.size; });
 }
 
+// ------------------------------------------------------------------------------------------------------------------- our cookie
+
+namespace
+{
+
+/** Finds a word that comes in pieces. */
+class Search
+{
+public:
+    bool isIn(const void* data, std::size_t bytes)
+    {
+        m_text.append(static_cast<const char*>(data), bytes);
+        const bool isFound = m_text.find(MarkHost) != m_text.npos;
+        const std::size_t kept = std::min(m_text.size(), MarkHost.size() - 1);
+        m_text.erase(0, m_text.size() - kept);
+        return isFound;
+    }
+
+private:
+    std::string m_text;
+};
+
+} // namespace
+
+std::optional<bool> SealedProfile::isMarked(const Path& folder)
+{
+    bool isWhole = true;
+    ClearBytes part(ReadBytes);
+    for (const char* const name : CookieFiles)
+    {
+        File file(folder / name, For::Reading);
+        if (!file) { isWhole = isWhole && !disk::exists(folder / name); continue; }
+        Search search;
+        std::size_t got = 0;
+        do
+        {
+            if (!file.read(part.data(), part.size(), got)) { isWhole = false; break; }
+            if (search.isIn(part.data(), got)) { return true; }
+        } while (got == part.size());
+    }
+    return isWhole ? std::optional(false) : std::nullopt;
+}
+
+bool SealedProfile::isMarkedInside(const Path& sealed) const
+{
+    SealedReader reader(sealed, m_keys);
+    Index index;
+    bool isFound = false;
+    Search search;
+    if (!readIndex(reader, index)) { return false; }
+    readContents(reader, index, [&](const Item& item, const SealedReader::Part& part, bool isFirst, bool)
+    {
+        if (isFirst) { search = {}; }
+        const Path name = pathOf(item.name);
+        const bool isOne = std::ranges::any_of(CookieFiles, [&name](const char* one) { return name == Path(one); });
+        isFound = isOne && search.isIn(part.data, part.bytes);
+        return !isFound;
+    });
+    return isFound;
+}
+
+bool SealedProfile::isWorse() const
+{
+    // Once. Should a later Edge refuse our cookie, everything after that would be thrown away again and again.
+    return disk::exists(m_open) && !disk::exists(m_failed) && isMarked(m_live) == false && isMarkedInside(m_open);
+}
+
 // ------------------------------------------------------------------------------------------------------------------ putting away
 
 /** The renaming comes first: Windows refuses it as long as anybody has one of the files open, and afterwards nobody finds them any more.
@@ -311,10 +383,13 @@ std::uint64_t SealedProfile::bytes() const
 SealedProfile::Result SealedProfile::putAway(const std::function<bool()>& goOn)
 {
     if (m_keys.empty()) { return { Outcome::NoKey, 0, {} }; }
-    if (!counts()) { return { Outcome::NotNow, 0, {} }; }
+    const auto isAway = [this] { return Result { isSealed() ? Outcome::Done : Outcome::NotNow, 0, {} }; };
+    if (!counts()) { return isAway(); }
     // Somebody keeps this profile elsewhere. Only the link could be moved and deleted, and all the files would stay readable.
     if (disk::isLink(m_live)) { fail(m_live, disk::OnlyALink); return failed(); }
     check();
+    if (counts() && isWorse()) { static_cast<void>(goBack()); }
+    if (!counts()) { return isAway(); }                     // It was not the right one.
     if (wipeFolder(m_rest) > 0) { return { Outcome::NotNow, 0, {} }; }
     step(Step::Emptied);
     // An old one may not win over the folder that is renamed next.
@@ -447,12 +522,16 @@ bool SealedProfile::isSame(File& file, const SealedReader::Part& part, bool isLa
 SealedProfile::Result SealedProfile::getBack()
 {
     m_error = 0;
-    if (!counts() && !disk::exists(m_sealed) && restCounts() && !takeBack()) { return failed(); }
-    if (counts())
+    // Somebody is reading the cookies, such as a virus scanner, and until then nobody can say which of them counts.
+    for (int n = 0; n < MostLooks && !counts() && hasCookies() && !isMarked(m_live); ++n) { std::this_thread::sleep_for(LookPause); }
+    if (!counts() && hasCookies() && !isMarked(m_live))
     {
-        check();
-        return {};
+        fail(Proof, disk::InUse);
+        return failed();
     }
+    if (!counts() && !disk::exists(m_sealed) && restCounts() && !takeBack()) { return failed(); }
+    if (counts()) { check(); }
+    if (counts()) { return {}; }                            // It can have shown that the one before it is better.
     if (!disk::exists(m_sealed))
     {
         if (!disk::exists(m_open)) { return {}; }           // An app that was never opened.
@@ -633,6 +712,7 @@ void SealedProfile::check()
     // Ended right after the renaming, or an older Comms Hub was here in between.
     if (disk::exists(m_sealed) && disk::moveSurely(m_sealed, m_open) != 0) { return; }
     if (!disk::exists(m_open)) { return; }
+    if (isWorse() && goBack() == Outcome::Done) { return; }
     Index index;
     {
         SealedReader reader(m_open, m_keys);
@@ -725,11 +805,14 @@ void SealedProfile::settle()
     wipeFolder(m_failed);
 }
 
-bool SealedProfile::goBack()
+SealedProfile::Outcome SealedProfile::goBack()
 {
-    if (!counts() || isSettled() || disk::exists(m_failed) || disk::moveSurely(m_live, m_failed) != 0) { return false; }
+    if (!counts() || isSettled() || disk::exists(m_failed)) { return Outcome::Failed; }
+    if (const int error = disk::moveSurely(m_live, m_failed)) { return disk::isInUse(error) ? Outcome::NotNow : Outcome::Failed; }
     m_isKnown = false;
-    return true;                                            // Now there is nothing left but `.open`, so that one counts.
+    // Now there is nothing left but `.open`. Under this name it counts even if the browser makes the folder anew.
+    if (!disk::exists(m_sealed)) { static_cast<void>(disk::moveSurely(m_open, m_sealed)); }
+    return Outcome::Done;
 }
 
 bool SealedProfile::setAside()
@@ -741,7 +824,7 @@ void SealedProfile::tidy()
 {
     disk::remove(m_new, false);
     for (const Path* folder : { &m_coming, &m_beside, &m_over }) { wipeFolder(*folder); }
-    if (!disk::exists(m_open)) { wipeFolder(m_failed); }
+    if (!disk::exists(m_open) && !disk::exists(m_sealed)) { wipeFolder(m_failed); } // Else it says that going back was tried.
     if (!counts() && !disk::exists(m_sealed))
     {
         if (restCounts()) { takeBack(); }                   // Ended before it was decided.
@@ -803,7 +886,9 @@ bool SealedProfile::takeBack()
     if (!makeWay()) { return false; }
     moveCode(m_code, m_rest);
     const int error = disk::moveSurely(m_rest, m_live);
-    return error == 0 || fail(m_live, error);
+    if (error) { return fail(m_live, error); }
+    wipeFolder(m_over);
+    return true;
 }
 
 /** How much of it is still there. The cookies go first, so half a folder never counts as a whole one. Whoever has put a link into it, or in

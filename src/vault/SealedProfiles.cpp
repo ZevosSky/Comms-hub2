@@ -179,7 +179,7 @@ void SealedProfiles::run(Task task, const QString& profile, Answer answer)
         case Task::Settle: one.sealed.settle(); return {};
         case Task::GoBack:
             if (one.sealed.isTaken()) { return { Outcome::NotNow }; }
-            return { one.sealed.goBack() ? Outcome::Done : Outcome::Failed };
+            return { one.sealed.goBack() };
         case Task::Forget: return { one.sealed.forget() ? Outcome::Done : Outcome::Failed };
         case Task::PutAway: break;
         }

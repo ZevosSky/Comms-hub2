@@ -100,12 +100,15 @@ QByteArray noise(qsizetype bytes, quint32 seed)
     return QByteArray(reinterpret_cast<const char*>(numbers.data()), bytes);
 }
 
+/** The host of our cookie. What the browser has made by itself has none. */
+const QByteArray Mark(MarkHost.data(), MarkHost.size());
+
 /** As Edge leaves it, in small. */
 QMap<QString, QByteArray> someFiles(const QByteArray& account, bool isSmall)
 {
     const QByteArray secret = QByteArray(Marker.data(), Marker.size()) + ' ' + account;
     QMap<QString, QByteArray> files {
-        { Cookies, "SQLite format 3 " + secret + noise(9000, 1) }, { u"Network/Cookies-journal"_s, {} }, { u"Preferences"_s, "{}" },
+        { Cookies, "SQLite format 3 " + secret + noise(9000, 1) + Mark }, { u"Network/Cookies-journal"_s, {} }, { u"Preferences"_s, "{}" },
         { u"Local Storage/leveldb/CURRENT"_s, "MANIFEST-000001\n" }, { u"Local Storage/leveldb/000003.log"_s, secret + noise(40'000, 2) },
         { u"Cache/Cache_Data/index"_s, noise(3000, 3) }, { Cached + u"1"_s, secret + noise(20'000, 4) }, { Cached + u"2"_s, noise(1'300'000, 5) },
         { Store + u"/821ac2799954061e_0"_s, secret + noise(5000, 6) }, { Store + u"/index-dir/the-real-index"_s, noise(200, 7) },
@@ -206,6 +209,11 @@ private slots:
     void leavesTheChangesOfTheBrowserAlone();
     void prefersWhatAnOlderVersionHasLeft();
     void aFolderWithoutCookiesHidesNothing();
+    void whatTheBrowserMakesByItselfHidesNothing_data();
+    void whatTheBrowserMakesByItselfHidesNothing();
+    void neverPutsAnEmptyOneInThePlaceOfTheRightOne_data();
+    void neverPutsAnEmptyOneInThePlaceOfTheRightOne();
+    void whoeverReadsTheCookiesIsWaitedFor();
     void anOldFileNeverWins();
     void somebodyElseHasIt();
     void refusesWhatWasChanged();
@@ -419,7 +427,7 @@ void tst_vault_sealed::canEndAnywhere()
             if (!isSealed) { QCOMPARE(one.getBack().outcome, Outcome::Done); }
         }
         const bool isRepair = role.startsWith("repair"_L1);
-        if (role.endsWith("again"_L1) || isRepair) { QVERIFY(write(live(Cookies), "a newer sign-in")); }
+        if (role.endsWith("again"_L1) || isRepair) { QVERIFY(write(live(Cookies), "a newer sign-in " + Mark)); }
         const Tree before = lasting(isSealed ? Tree() : treeOf(live()));
         if (role == "beside"_L1) { QVERIFY(write(live(u"History-journal"_s), "rest")); }
         if (isRepair)
@@ -507,7 +515,7 @@ void tst_vault_sealed::canEndAgainAndAgain()
         if (random.bounded(2) == 0)
         {
             const QByteArray news = QByteArray::number(round);
-            QVERIFY(write(live(Cookies), "sign-in " + news));
+            QVERIFY(write(live(Cookies), "sign-in " + news + ' ' + Mark));
             QVERIFY(write(live(Cached + u'2'), "answer " + news) && write(live(u"Local Storage/leveldb/%1.log"_s.arg(round)), news));
             QVERIFY(round % 4 != 0 || QFile::remove(live(Cached + u'1')) || !expected.contains(Cached + u'1'));
             expected = lasting(treeOf(live()));
@@ -592,7 +600,7 @@ void tst_vault_sealed::notWrittenYetWhenThePcWentOff()
     }
     if (isUsed)
     {
-        QVERIFY(write(live(Cookies), "a newer sign-in"));
+        QVERIFY(write(live(Cookies), "a newer sign-in " + Mark));
         QVERIFY(write(live(u"Cache/Cache_Data/index"_s), "changed"));
         QVERIFY(write(live(Store + u"/index-dir/the-real-index"_s), "changed"));
     }
@@ -683,8 +691,116 @@ void tst_vault_sealed::aFolderWithoutCookiesHidesNothing()
     QCOMPARE(one.putAway().outcome, Outcome::Done);
     QVERIFY(write(live(u"History-journal"_s), "rest"));
     QVERIFY(one.isSealed() && one.needsGettingBack());
-    QCOMPARE(one.putAway().outcome, Outcome::NotNow);
+    QCOMPARE(one.putAway().outcome, Outcome::Done);         // It is away already.
     startAgain(before);
+}
+
+void tst_vault_sealed::whatTheBrowserMakesByItselfHidesNothing_data()
+{
+    QTest::addColumn<int>("endedAt");                       // While it was put away. 0: it got through.
+    QTest::newRow("encrypted") << 0;
+    QTest::newRow("on its way into the file") << 4;
+}
+
+/** A new Edge opens what was open when the last one was ended by force. The profile is encrypted, so Edge makes its folder anew, cookies and all. */
+void tst_vault_sealed::whatTheBrowserMakesByItselfHidesNothing()
+{
+    QFETCH(int, endedAt);
+    for (const auto* const first : { "get back", "put away", "tidy", "give back" })
+    {
+        init();
+        QVERIFY(lay(live(), "mail"));
+        const Tree before = lasting(treeOf(live()));
+        QCOMPARE(work(u"away"_s, endedAt), endedAt == 0 ? 0 : Killed);
+        QVERIFY(!QFileInfo::exists(live()) && QFileInfo::exists(beside(endedAt == 0 ? ".sealed" : ".rest")));
+        QVERIFY(write(live(Cookies), "SQLite format 3 " + noise(9000, 20)) && write(live(u"Preferences"_s), "{}"));
+        SealedProfile one = profile();
+        QVERIFY(!one.isInTheClear() && one.isOnlyHere() && one.needsGettingBack());
+        if (first == "put away"_L1) { QCOMPARE(one.putAway().outcome, endedAt == 0 ? Outcome::Done : Outcome::NotNow); }
+        if (first == "tidy"_L1) { one.tidy(); }
+        if (first == "give back"_L1) { QCOMPARE(one.giveBack().outcome, Outcome::Done); }
+        if (first == "get back"_L1) { QCOMPARE(one.getBack().outcome, Outcome::Done); }
+        startAgain(before);
+        if (QTest::currentTestFailed()) { qWarning("%s", first); return; }
+        // And again, although an empty one has been thrown away before.
+        QCOMPARE(one.putAway().outcome, Outcome::Done);
+        QVERIFY(write(beside(".failed/Preferences"), "{}") && write(live(Cookies), "SQLite format 3 " + noise(9000, 20)));
+        SealedProfile next = profile();
+        QCOMPARE(next.putAway().outcome, Outcome::Done);
+        QVERIFY(next.isSealed());
+        startAgain(before);
+        if (QTest::currentTestFailed()) { qWarning("again, %s", first); return; }
+    }
+}
+
+void tst_vault_sealed::neverPutsAnEmptyOneInThePlaceOfTheRightOne_data()
+{
+    QTest::addColumn<bool>("isNextStart");
+    QTest::newRow("in the same run") << false;
+    QTest::newRow("at the next start") << true;
+}
+
+/** It came back, and then it had to go away while the browser still held an empty one. What is encrypted next must not be that. */
+void tst_vault_sealed::neverPutsAnEmptyOneInThePlaceOfTheRightOne()
+{
+    QFETCH(bool, isNextStart);
+    for (const bool isGivenBack : { false, true })
+    {
+        init();
+        QVERIFY(lay(live(), "mail"));
+        const Tree before = lasting(treeOf(live()));
+        auto one = std::make_unique<SealedProfile>(placesIn(m_folder->path()), keysOf(5));
+        QCOMPARE(one->putAway().outcome, Outcome::Done);
+        QCOMPARE(one->getBack().outcome, Outcome::Done);
+        QVERIFY(!one->isSettled());
+        QVERIFY(write(live(Cookies), "SQLite format 3 " + noise(9000, 20)));
+        if (isNextStart)
+        {
+            one = std::make_unique<SealedProfile>(placesIn(m_folder->path()), keysOf(5));
+            one->tidy();
+        }
+        QCOMPARE((isGivenBack && isNextStart ? one->giveBack() : one->putAway()).outcome, Outcome::Done);
+        if (!isGivenBack) { QVERIFY(one->isSealed()); }
+        QCOMPARE(read(beside(".failed/") + Cookies).size(), 9016);
+        startAgain(before);
+        if (QTest::currentTestFailed()) { return; }
+    }
+
+    // Our cookie never stays there, for whatever reason: then all that was done since would be thrown away each time.
+    init();
+    QVERIFY(lay(live(), "mail"));
+    SealedProfile one = profile();
+    QCOMPARE(one.putAway().outcome, Outcome::Done);
+    for (const auto* const next : { "first", "second" })
+    {
+        QCOMPARE(one.getBack().outcome, Outcome::Done);
+        QVERIFY(write(live(Cookies), next));
+        QCOMPARE(one.putAway().outcome, Outcome::Done);
+    }
+    QCOMPARE(one.getBack().outcome, Outcome::Done);
+    QCOMPARE(read(live(Cookies)), "second");
+}
+
+/** Until then nobody knows whether an older Comms Hub has made them, or the browser by itself. */
+void tst_vault_sealed::whoeverReadsTheCookiesIsWaitedFor()
+{
+#ifdef Q_OS_WIN
+    const auto hold = [this] { return CreateFileW(live(Cookies).toStdWString().c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr); };
+    const auto letGo = [](HANDLE file) { CloseHandle(file); };
+#else
+    if (::geteuid() == 0) { QSKIP("Everybody lets root read"); }
+    const auto hold = [this] { return QFile::setPermissions(live(Cookies), {}); };
+    const auto letGo = [this](bool) { QFile::setPermissions(live(Cookies), QFile::ReadOwner | QFile::WriteOwner); };
+#endif
+    QVERIFY(lay(live(), "before"));
+    QCOMPARE(profile().putAway().outcome, Outcome::Done);
+    QVERIFY(lay(live(), "after"));
+    const Tree after = lasting(treeOf(live()));
+    const auto held = hold();
+    const SealedProfile::Result result = profile().getBack();
+    QVERIFY(result.outcome == Outcome::Failed && !result.why.isEmpty());
+    letGo(held);
+    startAgain(after);
 }
 
 /** The encrypted file could not become `.open`, so it lies beside the folder that was made of it. */
@@ -697,7 +813,7 @@ void tst_vault_sealed::anOldFileNeverWins()
     QCOMPARE(one.getBack().outcome, Outcome::Done);
     QVERIFY(QFileInfo::exists(beside(".sealed")) && !one.isSettled());
     QVERIFY(QDir(beside(".open")).removeRecursively());
-    QVERIFY(write(live(Cookies), "a newer sign-in"));
+    QVERIFY(write(live(Cookies), "a newer sign-in " + Mark));
     const Tree before = lasting(treeOf(live()));
     bool isAsked = false;
     one.reached = [&](Step step)
@@ -1139,7 +1255,7 @@ void tst_vault_sealed::goesBackToTheOneBefore()
     QVERIFY(lay(live(), "mail", true));
     const Tree before = treeOf(live());
     SealedProfile one = profile();
-    QVERIFY(!one.goBack());                                 // There is none before it.
+    QCOMPARE(one.goBack(), Outcome::Failed);                // There is none before it.
     QCOMPARE(one.putAway().outcome, Outcome::Done);
     QCOMPARE(one.getBack().outcome, Outcome::Done);
     // Whatever is wrong with it, down to a disk that has said "written" of everything and has written nothing.
@@ -1147,16 +1263,16 @@ void tst_vault_sealed::goesBackToTheOneBefore()
     {
         if (!thing.isFolder) { QVERIFY(write(live(name), QByteArray(thing.bytes.size(), '\0'))); }
     }
-    QVERIFY(one.goBack());
+    QCOMPARE(one.goBack(), Outcome::Done);
     QVERIFY(one.needsGettingBack());
     QCOMPARE(one.getBack().outcome, Outcome::Done);
     QCOMPARE(treeOf(live()), lasting(before));             // Compiled scripts of a folder that did not work are not wanted either.
     QCOMPARE(read(beside(".failed/") + Cookies), QByteArray(before[Cookies].bytes.size(), '\0'));
-    QVERIFY(!one.goBack());                                 // Once is enough.
+    QCOMPARE(one.goBack(), Outcome::Failed);                // Once is enough.
     QCOMPARE(read(live(Cookies)), before[Cookies].bytes);
     one.settle();
     QCOMPARE(namesBeside(), QStringList());                 // That folder was not encrypted.
-    QVERIFY(!one.goBack());
+    QCOMPARE(one.goBack(), Outcome::Failed);
 }
 
 /** Only waking counts. Right after the start of the PC everything takes long. */
@@ -1164,15 +1280,11 @@ void tst_vault_sealed::remembersWhatTakesLong()
 {
     QVERIFY(lay(live(), "mail", true));
     bool isSlow = true;
-    const auto slowOne = [&]
-    {
-        SealedProfile one = profile();
-        one.reached = [&](Step step) { if (step == Step::Begun && isSlow) { QThread::msleep(SealedProfile::SlowMs + 50); } };
-        return one;
-    };
+    const auto takesLong = [&](Step step) { if (step == Step::Begun && isSlow) { QThread::msleep(SealedProfile::SlowMs + 50); } };
     QCOMPARE(profile().putAway().outcome, Outcome::Done);
     {
-        SealedProfile first = slowOne();
+        SealedProfile first = profile();
+        first.reached = takesLong;
         QCOMPARE(first.getBack().outcome, Outcome::Done);
         QVERIFY(!first.isSlow());
         QCOMPARE(first.putAway().outcome, Outcome::Done);
@@ -1181,7 +1293,8 @@ void tst_vault_sealed::remembersWhatTakesLong()
         QVERIFY(read(beside(".slow")).toDouble() == 0 && read(beside(".slow")).endsWith(" ms\n"));
         QCOMPARE(first.putAway().outcome, Outcome::Done);   // At "Quit".
     }
-    SealedProfile next = slowOne();
+    SealedProfile next = profile();
+    next.reached = takesLong;
     next.tidy();
     QCOMPARE(next.getBack().outcome, Outcome::Done);
     QVERIFY(next.isSlow());                                 // Still.
@@ -1312,7 +1425,7 @@ void tst_vault_sealed::whatWasInTheClearIsNotUndone()
         QCOMPARE(one.putAway().outcome, Outcome::Done);
         QCOMPARE(one.getBack().outcome, Outcome::Done);
     }
-    QVERIFY(write(live(Cookies), "a newer sign-in"));
+    QVERIFY(write(live(Cookies), "a newer sign-in " + Mark));
     const Tree before = lasting(treeOf(live()));
     SealedProfile one = profile();
     QCOMPARE(one.giveBack().outcome, Outcome::Done);

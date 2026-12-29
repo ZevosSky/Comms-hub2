@@ -20,13 +20,15 @@
  * | `.slow`      | getting it back took longer than a second. How long is in it                                          |
  *
  * WHICH ONE COUNTS. No second truth is ever stored in another file. The first of these:
- *  1. The folder, if it has the file of the cookies. It comes and goes by a single renaming, so it is always whole. That holds for one
- *     that an older Comms Hub has made, too, and then it has the newer sign-in. Without cookies it is only what the browser has written
- *     after the end.
+ *  1. The folder, if it has the file of the cookies, and our own cookie in there if one of the next two is there as well. It comes and goes by
+ *     a single renaming, so it is always whole. That holds for one that an older Comms Hub has made, too, and then it has the newer sign-in.
+ *     Without cookies it is only what the browser has written after the end. Without ours the browser has made it anew by itself: a new Edge
+ *     opens every profile that was open when the last one was ended by force, whether its folder is there or not (seen on Windows).
  *  2. `.sealed`.
  *  3. `.rest`, if it has the file of the cookies, which is the first one to be deleted, and only once `.sealed` is there.
  *  4. `.open`.
  * "The encrypted file counts if it is there" would throw away a sign-in made with an older Comms Hub in between.
+ * And before `.open` goes, or another file takes its place: if that one has our cookie and the folder has not, it is `.open` that is right.
  *
  * LINKS are never followed, neither by what is deleted nor by what is written: another program may have put them there. A profile that is
  * one, or has one in it, is used as it is and never encrypted.
@@ -52,8 +54,10 @@
 
 #include <QString>
 
+#include <atomic>
 #include <functional>
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -128,8 +132,8 @@ public:
 
     /** SettleMs after getBack(), if the profile has turned out to be good. Then `.open` is not needed any more. */
     void settle();
-    /** The folder does not work, although nobody else has it: the one before it takes its place, once. False: there is none. */
-    bool goBack();
+    /** The folder does not work: the one before it takes its place, once. NotNow: somebody has it open. Failed: there is none before it. */
+    Outcome goBack();
     /** After Damaged, and with the user's word: the next getBack() makes room for an empty profile. The file is kept. */
     bool setAside();
 
@@ -187,7 +191,13 @@ private:
     /** `isFirst` and `isLast`: a large file comes in several parts. False: enough. */
     using EachPart = std::function<bool(const Item& item, const SealedReader::Part& part, bool isFirst, bool isLast)>;
 
-    bool counts() const { return disk::exists(m_live / Proof); }
+    bool counts() const { return hasCookies() && (m_isKnown || !(disk::exists(m_sealed) || restCounts()) || isMarked(m_live).value_or(false)); }
+    bool hasCookies() const { return disk::exists(m_live / Proof); }
+    /** Whether our cookie is in there. Not set: somebody else has the file. */
+    static std::optional<bool> isMarked(const Path& folder);
+    bool isMarkedInside(const Path& sealed) const;
+    /** The browser has lost what was in there, or never had it open. */
+    bool isWorse() const;
     bool restCounts() const { return !isLinked(m_rest) && disk::exists(m_rest / Proof); }
     /** Its cookies are somebody else's. */
     static bool isLinked(const Path& folder) { return disk::isLink(folder) || disk::isLink((folder / Proof).parent_path()); }
@@ -232,7 +242,7 @@ private:
     const Path m_slow;
     const Path m_beside;                                    ///< Instead of `.coming`, where the profiles are on another disk.
 
-    bool m_isKnown = false;                                 ///< The folder is whole: made or checked since the program began.
+    std::atomic<bool> m_isKnown = false;                    ///< The folder is whole: made or checked since the program began.
     bool m_isGiven = false;                                 ///< giveBack() has made the folder.
     bool m_hasSlept = false;                                ///< putAway() was. What takes long at a start says nothing about waking.
     std::uint64_t m_needed = 0;

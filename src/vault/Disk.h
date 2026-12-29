@@ -47,17 +47,19 @@ int remove(const Path& path, bool isFolder);                ///< Not there: fine
 int removeLink(const Path& path);                           ///< For one that isLink().
 std::uint64_t freeBytes(const Path& path);                  ///< The largest number if nobody knows.
 
-// Two of our own that say it best with a number of the system.
+// Some of our own that say it best with a number of the system.
 #ifdef _WIN32
 inline constexpr int NotTheSame = 23;                       ///< ERROR_CRC
 inline constexpr int NoSuchName = 123;                      ///< ERROR_INVALID_NAME
 inline constexpr int OnlyALink = 1920;                      ///< ERROR_CANT_ACCESS_FILE
 inline constexpr int OtherDisk = 17;                        ///< ERROR_NOT_SAME_DEVICE
+inline constexpr int InUse = 32;                            ///< ERROR_SHARING_VIOLATION
 #else
 inline constexpr int NotTheSame = 5;                        ///< EIO
 inline constexpr int NoSuchName = 84;                       ///< EILSEQ
 inline constexpr int OnlyALink = 40;                        ///< ELOOP
 inline constexpr int OtherDisk = 18;                        ///< EXDEV
+inline constexpr int InUse = 16;                            ///< EBUSY
 #endif
 bool isFull(int error);                                     ///< No room, or not as much for this user.
 bool isInUse(int error);                                    ///< Somebody else has it.

@@ -229,6 +229,7 @@ private slots:
     void waitsForTheOneBefore();
     void goesAroundWhatStaysMounted();
     void clearsAwayWhatIsDeadElsewhere();
+    void isNotOverWhenAnAnswerIsLate();
     void comesBackAfterAKill_data();
     void comesBackAfterAKill();
     void endsWhenItsMountIsTakenAway();
@@ -1156,6 +1157,30 @@ void tst_vault_folder::clearsAwayWhatIsDeadElsewhere()
     QVERIFY(!QFileInfo::exists(place));
     shown.end();
     QVERIFY(shown.waitForEnd(5000));
+}
+
+/** The helper was stopped for a while as it was asked for its keys. What it says later is not its end, and Comms Hub would start again. */
+void tst_vault_folder::isNotOverWhenAnAnswerIsLate()
+{
+    VaultMount shown;
+    if (!mount(shown)) { return; }
+    const pid_t helper = pid_t(shown.helper());
+    QCOMPARE(shown.keys().size(), std::size_t(1));
+    QCOMPARE(::kill(helper, SIGSTOP), 0);
+    const auto goOn = qScopeGuard([&] { ::kill(helper, SIGCONT); });
+    QVERIFY(shown.keys().empty());
+    QCOMPARE(::kill(helper, SIGCONT), 0);
+    pollfd waiting { shown.socket(), POLLIN, 0 };
+    int found = 0;
+    do { found = ::poll(&waiting, 1, 10000); } while (found < 0 && errno == EINTR);
+    QCOMPARE(found, 1);
+    QVERIFY(shown.isServing());
+    QVERIFY(!shown.hasEnded());
+    QCOMPARE(::poll(&waiting, 1, 0), 0);                    // Thrown away.
+    QCOMPARE(shown.keys().size(), std::size_t(1));
+    QCOMPARE(::kill(helper, SIGKILL), 0);
+    do { found = ::poll(&waiting, 1, 10000); } while (found < 0 && errno == EINTR);
+    QVERIFY(shown.hasEnded() && !shown.isServing());
 }
 
 /** T8: by the user, or by a system that takes the runtime folder away. The browser must not go on in the folder below, and what it writes from

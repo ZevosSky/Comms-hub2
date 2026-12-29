@@ -536,6 +536,7 @@ void ProfileVault::mounted(const QStringList& waiting, const QStringList& counti
     auto* const watch = new QSocketNotifier(m_mount->socket(), QSocketNotifier::Read, this);
     connect(watch, &QSocketNotifier::activated, this, [this, watch]
     {
+        if (!m_mount->hasEnded()) { return; }
         watch->setEnabled(false);
         qCWarning(lcVault) << "comms-hub-vault has stopped.";
         emit stopped();

@@ -8,6 +8,7 @@
 #include "vault/MountTalk.h"
 #include "vault/helper/Fusermount.h"
 #include "vault/helper/FolderServer.h"
+#include "vault/helper/HandOver.h"
 
 #include <openssl/crypto.h>
 
@@ -49,6 +50,7 @@ constexpr auto QuietAfterwards = 1'000ms;
 void closeUp()
 {
     for (const int number : { SIGTERM, SIGINT, SIGHUP, SIGQUIT, SIGPIPE, SIGXFSZ }) { std::signal(number, SIG_IGN); }
+    std::signal(SIGCHLD, SIG_DFL);                          // Or the number of HandOver's process could become somebody else's.
     // Nobody reads the key out of our memory, and it gets into no file.
     const rlimit none { 0, 0 };
     ::setrlimit(RLIMIT_CORE, &none);
@@ -109,13 +111,18 @@ bool lock(const char* path)
     return true;                                            // It stays open, and locked, until we end.
 }
 
-/** The kernel still knows the folder of a helper that was killed, and may even answer for it. */
+/** The kernel still knows the folder of a helper that was killed, and may even answer for it. It is asked for no more than it knows by
+ *  itself, because we could be the one who has to answer, see HandOver.h. */
 bool isMounted(const std::string& place)
 {
-    struct stat now {};
-    struct stat above {};
-    if (::lstat(place.c_str(), &now) != 0) { return errno == ENOTCONN; }
-    return ::lstat(place.substr(0, place.rfind('/')).c_str(), &above) == 0 && above.st_dev != now.st_dev;
+    struct statx now {};
+    struct statx above {};
+    const auto look = [](const std::string& path, struct statx& found)
+    {
+        return ::statx(AT_FDCWD, path.c_str(), AT_SYMLINK_NOFOLLOW | AT_STATX_DONT_SYNC, STATX_TYPE, &found) == 0;
+    };
+    if (!look(place, now)) { return errno == ENOTCONN; }
+    return look(place.substr(0, place.rfind('/')), above) && (above.stx_dev_major != now.stx_dev_major || above.stx_dev_minor != now.stx_dev_minor);
 }
 
 fusermount::Mounted mountAt(const char* place)
@@ -187,6 +194,7 @@ bool waitUntil(const FolderServer& server, std::chrono::milliseconds quiet, cons
 int main(int count, char* arguments[])
 {
     closeUp();
+    const HandOver handOver;
     MasterKeys keys;
     const pid_t owner = receiveOrder(keys);
     if (owner == 0 || count < 4)
@@ -221,7 +229,7 @@ int main(int count, char* arguments[])
         return 1;
     }
 
-    const auto server = std::make_unique<FolderServer>(folder, mounted.device, std::move(keys), owner);
+    const auto server = std::make_unique<FolderServer>(folder, mounted.device, std::move(keys), owner, &handOver);
     if (!server->greet())
     {
         fusermount::takeAway(arguments[place]);
@@ -235,7 +243,7 @@ int main(int count, char* arguments[])
         isServing = false;
         ::shutdown(mount::SocketNumber, SHUT_RDWR);         // For the thread that waits for the end.
     });
-    const int top = ::open(arguments[place], O_RDONLY | O_DIRECTORY | O_CLOEXEC); // For later: then nobody can open anything any more.
+    handOver.start(arguments[place]);
     report(Outcome::Serving, std::size_t(place - 3), {});
 
     waitForTheEnd(arguments[place]);
@@ -244,8 +252,8 @@ int main(int count, char* arguments[])
     // Usually the last file is closed a moment later. But a browser can hang, or Comms Hub itself wait for us with a file open. What
     // the kernel still keeps of such a file would be lost with us.
     waitUntil(*server, QuietEnd, [&] { return !isServing || !server->hasOpenFiles(); });
-    ::syncfs(top);
-    ::close(top);
+    handOver.finish();
+    waitUntil(*server, QuietAfterwards, [&] { return !isServing || handOver.isOver(); });
     // If another program has made itself a copy of all mounts, the kernel never tells us that it is over.
     if (!waitUntil(*server, QuietAfterwards, [&] { return !isServing; })) { ::_exit(0); }
     ::prctl(PR_SET_DUMPABLE, 1);                            // For the sanitizers, which look for leaks now. The key goes first.

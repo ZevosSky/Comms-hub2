@@ -7,7 +7,8 @@
  * long a file is and how old, anybody may know who knows its name, for the encrypted file says the same.
  *
  * WRITES GO THROUGH THE KERNEL'S CACHE (FUSE_WRITEBACK_CACHE). Without it a write takes long enough for a kill to hit the middle of it, and
- * LevelDB would find half a record, call its database damaged, and the browser would throw it away.
+ * LevelDB would find half a record, call its database damaged, and the browser would throw it away. HandOver.h says how it soon gets to us
+ * nevertheless.
  *
  * ONE THING AFTER THE OTHER. The kernel hands in the parts of a file in their order, and that way they reach the system. Several threads
  * would write a later part before an earlier one, and if we were killed just then, there would be a hole in the file. Only a sync
@@ -26,6 +27,7 @@
 #include <memory>
 #include <mutex>
 #include <queue>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -37,12 +39,14 @@ struct fuse_attr;
 namespace hub
 {
 
+class HandOver;
+
 class FolderServer
 {
 public:
     /** `folder` is an open handle of the encrypted folder, `device` what fusermount3 has given us. Both are ours from now on. `owner`: the
-     *  process that may look. */
-    FolderServer(int folder, int device, MasterKeys keys, pid_t owner);
+     *  process that may look. `handOver` may as well, and hears of each folder where somebody opens a file to write. */
+    FolderServer(int folder, int device, MasterKeys keys, pid_t owner, const HandOver* handOver = nullptr);
     ~FolderServer();
     FolderServer(const FolderServer&) = delete;
     FolderServer& operator=(const FolderServer&) = delete;
@@ -81,6 +85,7 @@ private:
     int enter(const NodePtr& folder, const char* name, void* entry, NodePtr* found);
     void leave(const Node& folder, const char* name);
     void forget(std::uint64_t id, std::uint64_t count);
+    void isOpened(Node& node, std::uint32_t flags);
 
     int lookUp(const Request& request, Answer& answer);
     int getAttributes(const Request& request, Answer& answer);
@@ -104,11 +109,13 @@ private:
     const MasterKeys m_keys;
     const pid_t m_owner;
     const uid_t m_user;
+    const HandOver* const m_handOver;
 
     std::map<std::uint64_t, NodePtr> m_nodes;               ///< What the kernel knows, by the number we have given it.
     std::map<std::pair<std::uint64_t, std::string>, std::uint64_t> m_names; ///< By folder and name.
     std::map<std::uint64_t, std::vector<Listed>> m_listings;
     std::uint64_t m_lastNumber;
+    std::set<std::uint64_t> m_writtenIn;                    ///< Folders that m_handOver knows of.
 
     std::mutex m_mutex;                                     ///< For the syncs.
     std::condition_variable m_wake;

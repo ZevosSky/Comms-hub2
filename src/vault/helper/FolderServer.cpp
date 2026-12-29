@@ -4,6 +4,8 @@
  */
 #include "vault/helper/FolderServer.h"
 
+#include "vault/helper/HandOver.h"
+
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
@@ -126,8 +128,8 @@ struct FolderServer::Sync
     bool dataOnly;
 };
 
-FolderServer::FolderServer(int folder, int device, MasterKeys keys, pid_t owner)
-    : m_folder(folder), m_device(device), m_keys(std::move(keys)), m_owner(owner), m_user(::getuid()), m_lastNumber(RootNumber)
+FolderServer::FolderServer(int folder, int device, MasterKeys keys, pid_t owner, const HandOver* handOver)
+    : m_folder(folder), m_device(device), m_keys(std::move(keys)), m_owner(owner), m_user(::getuid()), m_handOver(handOver), m_lastNumber(RootNumber)
 {
     auto top = std::make_shared<Node>();
     top->number = RootNumber;
@@ -219,8 +221,8 @@ void FolderServer::serve()
 bool FolderServer::mayAsk(const Request& request) const
 {
     // Signal 0 is none and only asks whether there is such a thread in that process. It works without /proc, which can be hidden.
-    // The helper itself opens the top, once.
-    return request.head.uid == m_user && (::syscall(SYS_tgkill, m_owner, pid_t(request.head.pid), 0) == 0 || pid_t(request.head.pid) == ::getpid());
+    return request.head.uid == m_user && (::syscall(SYS_tgkill, m_owner, pid_t(request.head.pid), 0) == 0
+                                          || (m_handOver && pid_t(request.head.pid) == m_handOver->process()));
 }
 
 void FolderServer::handle(const Request& request, Answer& answer)
@@ -349,6 +351,7 @@ void FolderServer::forget(std::uint64_t id, std::uint64_t count)
     node.lookups -= std::min(count, node.lookups);
     if (node.lookups > 0) { return; }
     if (!node.isGone) { m_names.erase({ node.folder->number, node.name }); }
+    m_writtenIn.erase(id);
     m_nodes.erase(found);
 }
 
@@ -487,6 +490,15 @@ int FolderServer::room(Answer& answer) const
 
 // --------------------------------------------------------------------------------------------------------------- files
 
+void FolderServer::isOpened(Node& node, std::uint32_t flags)
+{
+    ++node.opens;
+    ++m_open;
+    const bool isToWrite = (flags & O_ACCMODE) != O_RDONLY && !node.isGone;
+    if (!m_handOver || !isToWrite || m_writtenIn.contains(node.folder->number)) { return; }
+    if (m_handOver->watch(pathOf(*node.folder))) { m_writtenIn.insert(node.folder->number); }
+}
+
 int FolderServer::open(const Request& request, Answer& answer)
 {
     const NodePtr node = find(request.head.nodeid);
@@ -495,8 +507,8 @@ int FolderServer::open(const Request& request, Answer& answer)
     {
         if (const int error = StoredFile::open(m_folder, pathOf(*node).c_str(), m_keys, node->file); error != 0) { return error; }
     }
-    ++node->opens;
-    ++m_open;
+    const auto* const given = request.as<fuse_open_in>();
+    isOpened(*node, given ? given->flags : 0);
     answer.say<fuse_open_out>().open_flags = FOPEN_KEEP_CACHE; // Nobody else has changed it.
     return 0;
 }
@@ -523,8 +535,7 @@ int FolderServer::create(const Request& request, Answer& answer)
     NodePtr node;
     if (const int error = enter(folder, name, &both.entry, &node); error != 0) { return error; }
     if (!node->file) { node->file = std::move(file); }
-    ++node->opens;
-    ++m_open;
+    isOpened(*node, given->flags);
     both.open.open_flags = FOPEN_KEEP_CACHE;
     return 0;
 }

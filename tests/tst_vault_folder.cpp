@@ -135,6 +135,7 @@ private slots:
     void letsNobodyElseIn();
     void letsUsInWithClosedMemory();
     void keepsAWriteWithoutTheHelper();
+    void hasEverythingAMomentLater();
     void goesOnWithWhatIsOpen();
     void takesTheRestOfWhatIsNeverClosed();
     void showsALostFileAsEmpty();
@@ -688,6 +689,35 @@ void tst_vault_folder::keepsAWriteWithoutTheHelper()
     ::close(file);
     QVERIFY(isKept);
     QCOMPARE(read(shown.path() + u"/f"_s), "one two");
+}
+
+/** T7: and in the vault a moment later, not when the kernel comes to it by itself, after 5 seconds or more. A renamed file is there at
+ *  once, and Chromium lost what pages keep as files (OPFS) with every seventh kill of the helper: a name without contents. */
+void tst_vault_folder::hasEverythingAMomentLater()
+{
+    constexpr int SoonMs = 3000;
+    VaultMount shown;
+    if (!mount(shown)) { return; }
+    const auto sizeOf = [this](const char* name) { return QFileInfo(stored(QString::fromLatin1(name))).size(); };
+    QVERIFY(QDir(shown.path()).mkpath(u"a/b"_s));
+    const auto openIn = [&](const char* name) { return ::open(QFile::encodeName(shown.path() + u'/' + QString::fromLatin1(name)).constData(), O_RDWR | O_CREAT | O_CLOEXEC, 0600); };
+    const int top = openIn("f");
+    const int deep = openIn("a/b/f");
+    QVERIFY(top >= 0 && deep >= 0);
+    qint64 expected = qint64(FileHeader::Bytes);
+    // Again and again, also after a while of quiet, and in a folder that has been given another name.
+    for (int round = 0; round < 3; ++round)
+    {
+        const QByteArray more(8192, char('a' + round));
+        for (const int file : { top, deep }) { QCOMPARE(::write(file, more.constData(), std::size_t(more.size())), ssize_t(more.size())); }
+        expected += more.size();
+        QTRY_VERIFY_WITH_TIMEOUT(sizeOf("f") >= expected, SoonMs);
+        QTRY_VERIFY_WITH_TIMEOUT(sizeOf(round < 2 ? "a/b/f" : "c/b/f") >= expected, SoonMs);
+        QTest::qWait(200);
+        if (round == 1) { QVERIFY(QDir(shown.path()).rename(u"a"_s, u"c"_s)); }
+    }
+    ::close(top);
+    ::close(deep);
 }
 
 /** T8: at the end the browser may still write, when nobody can open anything any more. */

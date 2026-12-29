@@ -477,13 +477,8 @@ Task Run::countAtHome(Findings& findings, bool isHome)
     hub()->config().update([&](HubConfig& config) { config = alone; });
     hub()->config().update([&](HubConfig& config) { config = start; });
     hub()->goHome();                                        // Its page may be somewhere else by now, and says so.
-    if (MainWindow* window = hub()->mainWindow())
-    {
-        window->showNormal();
-        window->resize(HomeSize.boundedTo(window->screen()->availableSize())); // What lies under the taskbar cannot be pressed.
-    }
-    co_await Pause { 400 };
-    co_await untilRest(findings);
+    if (MainWindow* window = hub()->mainWindow()) { window->showNormal(); }
+    co_await fitIntoScreen(findings);
     if (!hub() || m_life->isEnding()) { co_return; }
     // Written a moment after the last change, and the place of a window counts as one.
     QList<Complaint> file = lookAtSettingsFile(hub()->config().config(), m_life->dataFolder());
@@ -532,6 +527,31 @@ Task Run::countAtHome(Findings& findings, bool isHome)
     {
         findings.complaints.append({ u"more-memory"_s, u"%1 KB more than the first time at home"_s.arg((m_heaps.constLast() - m_heaps.constFirst()) / 1024) });
     }
+}
+
+/**
+ * Home has one size, and all of it, the frame included, lies in the free part of the screen: what is below the taskbar cannot be pressed.
+ * The program changes to its own frame or to the system's a moment after it has got its settings, and that makes the inside larger or
+ * smaller. So the frame is measured when everything is at rest, and once more after every change.
+ */
+Task Run::fitIntoScreen(Findings& findings)
+{
+    QString place;
+    for (int i = 0; i < 4; ++i)
+    {
+        co_await Pause { 400 };
+        co_await untilRest(findings);
+        MainWindow* const window = hub() && !m_life->isEnding() ? hub()->mainWindow() : nullptr;
+        if (!window) { co_return; }
+        const QRect free = window->screen()->availableGeometry();
+        const QRect whole = window->frameGeometry();
+        const QSize wanted = HomeSize.boundedTo(free.size() - (whole.size() - window->size())).expandedTo(window->minimumSize());
+        if (window->size() == wanted && free.contains(whole)) { co_return; }
+        place = u"%1,%2 %3x%4, free are %5x%6"_s.arg(whole.x()).arg(whole.y()).arg(whole.width()).arg(whole.height()).arg(free.width()).arg(free.height());
+        window->resize(wanted);
+        if (!free.contains(QRect(whole.topLeft(), wanted + (whole.size() - window->size())))) { window->move(free.topLeft()); }
+    }
+    findings.notes.append(u"home does not fit into the screen: "_s + place);
 }
 
 /** The end: home, then the window's own close button, and "Quit" when the program asks. exec() writes it down. */

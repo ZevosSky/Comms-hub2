@@ -255,9 +255,14 @@ Target Actions::somewhere()
 {
     const QScreen* screen = QGuiApplication::primaryScreen();
     const QList<QWidget*> windows = windowsOnScreen();
-    QRect area = screen ? screen->geometry() : QRect(0, 0, 800, 600);
+    QRect area = screen ? screen->availableGeometry() : QRect(0, 0, 800, 600); // A press on the taskbar starts other programs.
     // The file dialog belongs to Qt and could change files.
-    if (!windows.isEmpty() && m_dice.chance(85)) { if (const QWidget* window = m_dice.oneOf(windows); windowKind(window) != "file dialog"_L1) { area = QRect(window->mapToGlobal(QPoint(0, 0)), window->size()); } }
+    if (!windows.isEmpty() && m_dice.chance(85))
+    {
+        const QWidget* const window = m_dice.oneOf(windows);
+        const QRect all = inReach(*window, { window->mapToGlobal(QPoint(0, 0)), window->size() });
+        if (windowKind(window) != "file dialog"_L1 && !all.isEmpty()) { area = all; }
+    }
     return { .point = { m_dice.in(area.left(), area.right()), m_dice.in(area.top(), area.bottom()) } };
 }
 

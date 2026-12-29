@@ -24,7 +24,7 @@ struct Control
 {
     QString name;
     QPointer<QWidget> widget;
-    QRect seen;                                             ///< What is in sight of it, on the screen.
+    QRect seen;                                             ///< What is in sight of it, on the screen. See inReach().
     ControlKind kind = ControlKind::Button;
     bool enabled = true;
 };
@@ -36,6 +36,8 @@ QString windowKind(const QWidget* window);
 
 /** The windows one can see, without tooltips. */
 QList<QWidget*> windowsOnScreen();
+/** This part of a window without what lies below the taskbar: that is on top of every window but the dock's and a menu, and gets the press. */
+QRect inReach(const QWidget& window, const QRect& part);
 /** Everything that takes a click. With a menu or a dialog open, what lies below them is left out unless `all`. */
 QList<Control> controlsOnScreen(bool all = false);
 std::optional<Control> findControl(const QString& name);

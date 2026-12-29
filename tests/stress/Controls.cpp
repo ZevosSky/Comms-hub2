@@ -22,6 +22,8 @@
 #include <QHash>
 #include <QLineEdit>
 #include <QMenu>
+#include <QRegion>
+#include <QScreen>
 #include <QScrollBar>
 #include <QTextEdit>
 
@@ -183,6 +185,15 @@ QList<QWidget*> windowsOnScreen()
     return windows;
 }
 
+QRect inReach(const QWidget& window, const QRect& part)
+{
+    static const QStringList below { u"main"_s, u"dialog"_s, u"box"_s, u"pop-out"_s, u"file dialog"_s, u"developer tools"_s };
+    if (window.isFullScreen() || !below.contains(windowKind(&window))) { return part; }
+    QRegion bars;
+    for (const QScreen* screen : QGuiApplication::screens()) { bars += QRegion(screen->geometry()) - screen->availableGeometry(); }
+    return bars.intersects(part) ? (QRegion(part) - bars).boundingRect() : part;
+}
+
 QList<Control> controlsOnScreen(bool all)
 {
     QList<QWidget*> windows = windowsOnScreen();
@@ -227,12 +238,13 @@ QList<Control> controlsOnScreen(bool all)
             if (!part->isVisible() || part->window() != window) { continue; }
             const std::optional<ControlKind> kind = kindOf(*part);
             if (!kind) { continue; }
-            const QRect seen = part->visibleRegion().boundingRect();
+            const QRect visible = part->visibleRegion().boundingRect();
+            const QRect seen = inReach(*window, { part->mapToGlobal(visible.topLeft()), visible.size() });
             if (seen.width() < 2 || seen.height() < 2) { continue; }
-            add(nameOf(part), part, { part->mapToGlobal(seen.topLeft()), seen.size() }, *kind, takesPresses(*part));
+            add(nameOf(part), part, seen, *kind, takesPresses(*part));
         }
         const QString kind = windowKind(window);
-        add(kind, window, { window->mapToGlobal(QPoint(0, 0)), window->size() }, ControlKind::Ground, true);
+        if (const QRect ground = inReach(*window, { window->mapToGlobal(QPoint(0, 0)), window->size() }); !ground.isEmpty()) { add(kind, window, ground, ControlKind::Ground, true); }
     }
     return controls;
 }

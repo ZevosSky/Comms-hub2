@@ -2,7 +2,8 @@
  * @file VaultFile.h
  * @brief vault.json: the master keys, encrypted with a key that is kept somewhere else, and where that is.
  *
- *     { "version": 1, "id": "<32 letters>", "unlock": { "by": "file", … }, "keys": [ { "id": 1, "nonce": "…", "wrapped": "…" } ] }
+ *     { "version": 1, "id": "<32 letters>", "folder": { "path": "…", "number": "…" }, "unlock": { "by": "file", … },
+ *       "keys": [ { "id": 1, "nonce": "…", "wrapped": "…" } ] }
  *
  * THE KEY CHECK. Each master key is sealed (AES-256-GCM), so a key that does not fit is noticed here and never gets as far as
  * opening a folder. Chromium takes what it reads with a wrong key for damaged, and empties the profile.
@@ -37,6 +38,8 @@ struct VaultFile
     };
 
     QString id;                                             ///< Tells this vault from every other one. 32 of 0-9 and a-f.
+    /** Where the vault was when it got its id. Somewhere else and another one: somebody has copied the whole folder. */
+    QJsonObject folder;
     QJsonObject unlock;                                     ///< "by" and what that place needs, see KeyStore.h.
     QList<Wrapped> keys;
 

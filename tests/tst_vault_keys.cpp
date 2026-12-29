@@ -178,6 +178,8 @@ private slots:
     void aLockedKeyringAsksOnce_data();
     void aLockedKeyringAsksOnce();
     void theKeyringComesLater();
+    void aCopyOfTheFolder_data();
+    void aCopyOfTheFolder();
     void theKeyIsNotThere();
     void goneInTheMiddle_data();
     void goneInTheMiddle();
@@ -195,6 +197,7 @@ private:
     VaultPlaces places() const
     {
         VaultPlaces all = placesIn(m_folder->path(), m_patience);
+        all.folder = path(m_vault);
         if (m_hasOnlyHome) { all.trialKeyFile = all.keyFile; }
         return all;
     }
@@ -211,6 +214,7 @@ private:
     std::unique_ptr<QTemporaryDir> m_folder;
     MasterKeys m_keys;
     KeyringPatience m_patience;                             ///< As in the program. Shorter where the keyring is to say nothing.
+    QString m_vault;                                        ///< The one that is opened. Another one is a copy of it.
     bool m_hasOnlyHome = false;                             ///< No other place would stay when the computer is switched off.
     std::atomic<bool> m_never = false;
 };
@@ -222,6 +226,7 @@ void TestVaultKeys::init()
     m_keys.clear();
     m_patience = {};
     m_hasOnlyHome = false;
+    m_vault = u"vault"_s;
 }
 
 Started TestVaultKeys::start(const QString& passphrase) const
@@ -248,7 +253,7 @@ VaultChange TestVaultKeys::changed(const QString& passphrase, const QString& bef
 
 QJsonObject TestVaultKeys::unlock() const
 {
-    QFile file(path(u"vault/vault.json"_s));
+    QFile file(path(m_vault + u"/vault.json"_s));
     return file.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(file.readAll()).object().value(u"unlock"_s).toObject() : QJsonObject();
 }
 
@@ -809,6 +814,72 @@ void TestVaultKeys::theKeyringComesLater()
     QCOMPARE(never.answer.why, KeyAnswer::NoAnswer);
     QVERIFY(clock.elapsed() >= 500);
     QVERIFY(clock.elapsed() < 10000);
+}
+
+void TestVaultKeys::aCopyOfTheFolder_data()
+{
+    QTest::addColumn<bool>("hasKeyring");
+    QTest::addColumn<int>("startsBefore");
+    QTest::addColumn<bool>("hasPassphrase");
+    QTest::newRow("key file") << false << 1 << false;
+    QTest::newRow("keyring on trial") << true << 1 << false;
+    QTest::newRow("keyring") << true << 2 << false;
+    QTest::newRow("passphrase") << true << 2 << true;
+}
+
+/** Somebody has made himself a second Comms Hub, or a backup that he now looks into. Both hold the same key. Whatever becomes of the key of
+ *  one of them, the other one still opens. */
+void TestVaultKeys::aCopyOfTheFolder()
+{
+    QFETCH(const bool, hasKeyring);
+    QFETCH(const int, startsBefore);
+    QFETCH(const bool, hasPassphrase);
+    const std::unique_ptr<PretendKeyring> keyring = hasKeyring ? std::make_unique<PretendKeyring>() : nullptr;
+    const auto restart = [&] { if (keyring) { keyring->restart(); } };
+    for (int i = 0; i < startsBefore; ++i)
+    {
+        const Started one = start();
+        if (i == 0) { m_keys = one.answer.keys; encryptSomething(); }
+        else { QCOMPARE(one.after.place, KeyPlace::GnomeKeyring); }
+        restart();
+    }
+    const QString first = hasPassphrase ? u"one passphrase"_s : QString();
+    if (hasPassphrase) { QVERIFY(change(first)); }
+    putTree(path(u"copy"_s), treeOf(path(u"vault"_s)));
+    const auto use = [&](const QString& vault, const QString& passphrase)
+    {
+        m_vault = vault;
+        const Started now = start(passphrase);
+        QCOMPARE(now.answer.state, State::Open);
+        compareKeys(now.answer.keys);
+    };
+
+    use(u"copy"_s, first);
+    use(u"vault"_s, first);
+    m_vault = u"copy"_s;
+    QVERIFY(change(u"another passphrase"_s, first));
+    use(u"copy"_s, u"another passphrase"_s);
+    use(u"vault"_s, first);
+    restart();
+    use(u"vault"_s, first);
+    // Back again, and now the other one.
+    m_vault = u"copy"_s;
+    QVERIFY(change({}, u"another passphrase"_s));
+    use(u"vault"_s, first);
+    if (hasPassphrase) { QVERIFY(change({}, first)); }
+    else { QVERIFY(change(u"one passphrase"_s) && change({}, u"one passphrase"_s)); }
+    for (int i = 0; i < 2; ++i)
+    {
+        restart();
+        use(u"copy"_s, {});
+        use(u"vault"_s, {});
+    }
+
+    // Only moved: it is the same, and there is no need for another key.
+    const qsizetype keys = keyring ? keyring->items.size() : 0;
+    QVERIFY(QDir(m_folder->path()).rename(u"vault"_s, u"moved"_s));
+    use(u"moved"_s, {});
+    if (keyring) { QCOMPARE(keyring->items.size(), keys); }
 }
 
 void TestVaultKeys::theKeyIsNotThere()

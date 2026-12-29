@@ -275,7 +275,8 @@ comms-hub [--hidden] [--profile-dir <path>] [--self-test] [--version] [--help]
   key, which is itself encrypted. While Comms Hub runs, its helper `comms-hub-vault` shows the profiles as a folder below
   `$XDG_RUNTIME_DIR` to Comms Hub alone.
   What opens `vault.json` is in the keyring of your desktop or, where none keeps it, in a file in `~/.local/state/comms-hub-native` (or
-  under `$XDG_STATE_HOME`). The settings say which it is. For a backup you need both, or a passphrase and this folder alone.
+  under `$XDG_STATE_HOME`). The settings say which it is. For a backup you need both, or a passphrase and this folder alone. A backup from
+  before you set a passphrase no longer opens: the key of that time is deleted.
 - `vault-aside-<date>` (Linux): what `vault` was before you started afresh. Nothing uses it. If the key or the passphrase turns up
   again, give it its old name back; otherwise delete it.
 - `profiles`: the same in the clear, on Windows and on a Linux that has no `fuse3` or does not let a program mount a folder, as in

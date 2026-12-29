@@ -7,6 +7,7 @@
 #include "vault/Crypto.h"
 #include "vault/KeyFile.h"
 #include "vault/Passphrase.h"
+#include "vault/PrivateFile.h"
 #ifdef Q_OS_WIN
 #include "vault/Dpapi.h"
 #elif defined(COMMSHUB_DBUS)
@@ -20,6 +21,10 @@
 #include <QStorageInfo>
 
 #include <utility>
+
+#ifndef Q_OS_WIN
+#include <sys/stat.h>
+#endif
 
 using namespace Qt::StringLiterals;
 
@@ -38,6 +43,21 @@ constexpr QLatin1StringView Instance { "instance" };        ///< Of the keyring 
 constexpr QLatin1StringView Trial { "trial" };              ///< What SecretService needs, while "by" is still the file.
 constexpr QLatin1StringView Forgot { "forgot" };            ///< The keyring has lost the key once. It gets none again.
 constexpr QLatin1StringView Old { "old" };                  ///< A place that may still have the key from before the passphrase.
+
+constexpr QLatin1StringView Path { "path" };
+constexpr QLatin1StringView Number { "number" };            ///< The disk's own name for a folder. It stays the same when that is moved.
+
+QJsonObject markOf(const QString& folder)
+{
+#ifdef Q_OS_WIN
+    Q_UNUSED(folder);
+    return {};                                              // The key is in the vault itself, and each copy has one.
+#else
+    struct stat found {};
+    if (::stat(QFile::encodeName(folder).constData(), &found) != 0) { return {}; }
+    return { { Path, QFileInfo(folder).canonicalFilePath() }, { Number, QString::number(qulonglong(found.st_ino)) } };
+#endif
+}
 
 } // namespace
 
@@ -169,6 +189,8 @@ VaultAnswer VaultKeeper::make()
     masters[0].id = 1;
     m_file = {};
     m_file.id = VaultFile::newId();
+    makePrivateFolder(m_places.folder);
+    m_file.folder = markOf(m_places.folder);
     const bool isMade = !m_file.id.isEmpty() && crypto::random(m_key.data(), SecretKey::Bytes) && crypto::random(masters[0].key.data(), SecretKey::Bytes)
         && keepOnThisComputer(m_file.id, m_key, m_file.unlock) && m_file.wrap(masters, m_key) && m_files.write(m_file, m_key);
     if (!isMade)
@@ -201,14 +223,44 @@ bool VaultKeeper::keepOnThisComputer(const QString& vault, SecretKey& key, QJson
 #endif
 }
 
-bool VaultKeeper::moveTo(const MasterKeys& masters, const SecretKey& key, QJsonObject unlock)
+bool VaultKeeper::moveTo(const MasterKeys& masters, const SecretKey& key, QJsonObject unlock, const QString& id)
 {
     VaultFile next = m_file;
     next.unlock = std::move(unlock);
+    if (!id.isEmpty())
+    {
+        next.id = id;
+        next.folder = markOf(m_places.folder);
+    }
     if (!next.wrap(masters, key) || !m_files.write(next, key)) { return false; }
     m_file = next;
     m_key = key;
     return true;
+}
+
+bool VaultKeeper::isCopy() const
+{
+    // Both have to be different. Some disks number their folders anew each time, and others may be reached by several paths.
+    const QJsonObject now = markOf(m_places.folder);
+    const auto isOther = [&](QLatin1StringView what) { return m_file.folder.contains(what) && now.contains(what) && m_file.folder.value(what) != now.value(what); };
+    return isOther(Path) && isOther(Number);
+}
+
+/** The other one may still need the key that they share. Whoever gave one of them a passphrase would lock the other. */
+bool VaultKeeper::becomeItsOwn()
+{
+    const auto masters = m_file.unwrap(m_key);
+    const QString id = VaultFile::newId();
+    if (!masters || id.isEmpty()) { return false; }
+    if (m_file.by() == ByPassphrase)
+    {
+        QJsonObject unlock = m_file.unlock;
+        unlock.remove(Old);
+        return moveTo(*masters, m_key, unlock, id);
+    }
+    SecretKey key;
+    QJsonObject unlock;
+    return crypto::random(key.data(), SecretKey::Bytes) && keepOnThisComputer(id, key, unlock) && moveTo(*masters, key, unlock, id);
 }
 
 bool VaultKeeper::settle()
@@ -216,7 +268,8 @@ bool VaultKeeper::settle()
     if (!m_isOpen) { return false; }
     bool hasMoved = false;
 #ifndef Q_OS_WIN
-    if (m_file.by() == ByPassphrase)
+    if (isCopy()) { hasMoved = becomeItsOwn(); }
+    else if (m_file.by() == ByPassphrase)
     {
         forgetOld();
         // From a way back to this computer that ended early. Such a key opens nothing, once both copies are the same.
@@ -314,9 +367,11 @@ VaultChange VaultKeeper::usePassphrase(const SecretText& passphrase, const Secre
     if (!Passphrase(passphrase).keep(m_file.id, key, unlock)) { return VaultChange::Failed; }
     // Noted before anything is deleted. What Windows gave us is no place but the key itself: it only must not stay in the file.
     const QString by = m_file.by();
-    if (by == File || by == Keyring) { unlock.insert(Old, m_file.unlock); }
+    const bool isShared = isCopy();
+    if (isShared) {}                                        // It is not ours to delete, see becomeItsOwn().
+    else if (by == File || by == Keyring) { unlock.insert(Old, m_file.unlock); }
     else if (m_file.unlock.contains(Old)) { unlock.insert(Old, m_file.unlock.value(Old)); }
-    if (!moveTo(now->keys, key, unlock)) { return VaultChange::Failed; }
+    if (!moveTo(now->keys, key, unlock, isShared ? VaultFile::newId() : QString())) { return VaultChange::Failed; }
     forgetOld();
     return VaultChange::Done;
 }
@@ -328,7 +383,8 @@ VaultChange VaultKeeper::useThisComputer(const SecretText& before)
     if (m_file.by() != ByPassphrase) { return VaultChange::Done; }
     SecretKey key;
     QJsonObject unlock;
-    const bool isKept = crypto::random(key.data(), SecretKey::Bytes) && keepOnThisComputer(m_file.id, key, unlock) && moveTo(now->keys, key, unlock);
+    const QString id = isCopy() ? VaultFile::newId() : m_file.id;
+    const bool isKept = crypto::random(key.data(), SecretKey::Bytes) && keepOnThisComputer(id, key, unlock) && moveTo(now->keys, key, unlock, id);
     return isKept ? VaultChange::Done : VaultChange::Failed;
 }
 

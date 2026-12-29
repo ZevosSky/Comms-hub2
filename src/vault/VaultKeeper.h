@@ -109,7 +109,10 @@ private:
     VaultChange toChange(const std::optional<VaultAnswer>& now) const;
     VaultAnswer make();
     bool keepOnThisComputer(const QString& vault, SecretKey& key, QJsonObject& unlock);
-    bool moveTo(const MasterKeys& masters, const SecretKey& key, QJsonObject unlock);
+    /** `id`: a new one from now on. Empty: the same as before. */
+    bool moveTo(const MasterKeys& masters, const SecretKey& key, QJsonObject unlock, const QString& id = {});
+    bool isCopy() const;
+    bool becomeItsOwn();
     bool settleKeyring();
     bool forgetKey(const QJsonObject& unlock);
     void forgetOld();

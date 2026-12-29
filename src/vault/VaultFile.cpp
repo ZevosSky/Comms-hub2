@@ -69,6 +69,7 @@ std::optional<VaultFile> VaultFile::fromJson(const QByteArray& json)
     const QJsonObject from = QJsonDocument::fromJson(json).object();
     VaultFile file;
     file.id = from.value("id"_L1).toString();
+    file.folder = from.value("folder"_L1).toObject();
     file.unlock = from.value("unlock"_L1).toObject();
     const QJsonArray keys = from.value("keys"_L1).toArray();
     if (from.value("version"_L1).toInt() != Version || !plain.match(file.id).hasMatch() || file.by().isEmpty()) { return std::nullopt; }
@@ -94,7 +95,7 @@ QByteArray VaultFile::toJson() const
         entries.append(QJsonObject { { "id"_L1, qint64(key.id) }, { "nonce"_L1, QString::fromLatin1(key.nonce.toBase64()) },
                                      { "wrapped"_L1, QString::fromLatin1(key.key.toBase64()) } });
     }
-    return QJsonDocument({ { "version"_L1, Version }, { "id"_L1, id }, { "unlock"_L1, unlock }, { "keys"_L1, entries } }).toJson();
+    return QJsonDocument({ { "version"_L1, Version }, { "id"_L1, id }, { "folder"_L1, folder }, { "unlock"_L1, unlock }, { "keys"_L1, entries } }).toJson();
 }
 
 QString VaultFile::newId()

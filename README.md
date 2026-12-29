@@ -3,8 +3,8 @@
 Gmail, Discord, Messenger, Slack, Teams and any other web app in one window, without Electron. An app that you do not use sleeps and gives its
 memory back.
 
-**There is no release yet.** This page describes the first one. So far everything has run with pages made for the tests: nobody has signed in to
-a real account with it.
+**There is no release yet.** This page describes the first one. So far it has run with pages made for the tests, and on Linux its engine has also
+opened the public sign-in pages of some services. Nobody has signed in to a real account with it.
 
 ## Before you install it
 

@@ -51,7 +51,7 @@ on:
         type: string
         default: ""
       stress_before:
-        description: With "stress", the whole hash of an older commit. Its tests/stress runs as well, between two runs of this branch's
+        description: With "stress", the whole hash of an older commit. Its tests/stress runs as well, before this branch's
         type: string
         default: ""
 
@@ -220,8 +220,8 @@ jobs:
           Move-Item build/stress.exe build/stress-before.exe
           git checkout HEAD -- tests/stress
           Move-Item build/stress-now.exe build/stress.exe
-      # With "stress_before" first as it is now, then as it was, and then once more as it is now: on the screen that the old one has left,
-      # with whatever it has opened there.
+      # With "stress_before" first as it was: a press on the taskbar opens a program only as long as that is not open, so the older test needs
+      # the screen as a build has it. The one of this branch then has to cope with whatever the older one has left there.
       - name: Run the stress test
         if: env.WHAT == 'stress'
         timeout-minutes: 35
@@ -240,7 +240,7 @@ jobs:
           windeployqt --release build/comms-hub.dll | Out-Null
           $common = "--input", "system", "--own-screen", "--pages", "web"
           $failed = 0
-          foreach ($way in $(if ($env:BEFORE) { "now", "before", "again" } else { "now" })) {
+          foreach ($way in $(if ($env:BEFORE) { "before", "now" } else { "now" })) {
             $program = if ($way -eq "before") { "build/stress-before.exe" } else { "build/stress.exe" }
             tests/windows/crashes.ps1 keep $program
             foreach ($one in -split $env:STRESS) {

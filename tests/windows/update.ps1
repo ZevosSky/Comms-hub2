@@ -78,6 +78,14 @@ function Find-Named([string]$name) {
     }
     return $null
 }
+function Get-Names {
+    $all = [Windows.Automation.AutomationElement]
+    $ofHub = [Windows.Automation.PropertyCondition]::new($all::ProcessIdProperty, (Get-Hub).Id)
+    $names = foreach ($window in $all::RootElement.FindAll('Children', $ofHub)) {
+        foreach ($one in $window.FindAll('Descendants', [Windows.Automation.Condition]::TrueCondition)) { if ($one.Current.Name) { "'$($one.Current.Name)'" } }
+    }
+    return ($names | Select-Object -Unique -First 80) -join ' '
+}
 function Save-Picture([string]$name) {
     $size = [Windows.Forms.Screen]::PrimaryScreen.Bounds
     $picture = [Drawing.Bitmap]::new($size.Width, $size.Height)
@@ -139,6 +147,8 @@ function Remove-Copies([string]$version) {
         if (Test-Path "$root\$name") { Remove-Item "$root\$name" -Recurse -Force -ErrorAction SilentlyContinue }
     }
 }
+# An installer goes on when the program that has started it is killed. Then it is its version that counts, after all.
+function Wait-Setup { $null = Wait-Until { -not (Get-Process ([IO.Path]::GetFileNameWithoutExtension($setupName)) -ErrorAction SilentlyContinue) } 60 }
 function Wait-Prepared([string]$version) { Wait-Until { Test-State "current $version" } 150 }
 
 New-Item "$work\stages", "$work\pictures", $settings -ItemType Directory -Force | Out-Null
@@ -208,7 +218,9 @@ try {
     Say (Wait-Until { $hub = Get-Hub; $hub -and $hub.MainWindowHandle -ne 0 } 20) 'with its window, as before'
     "time from the click to the window: $([math]::Round($watch.Elapsed.TotalSeconds, 1)) s"
     Say ((Get-Hub).Path -eq "$root\comms-hub.exe") 'and from the same file as ever: the one that Windows remembers'
-    Say ([bool](Wait-Until { Find-Named 'Comms Hub is now 90.0.2.' } 15)) 'it says which one it is'
+    $isSaid = [bool](Wait-Until { Find-Named 'Comms Hub is now 90.0.2.' } 15)
+    Say $isSaid 'it says which one it is'
+    if (-not $isSaid) { "note what the window has: $(Get-Names)" }
     Save-Picture 'now'
     Say (Wait-Until { -not ((Get-State) -match 'tries') } 60) 'after half a minute it counts as one that works'
 
@@ -307,7 +319,11 @@ try {
     Publish '90.0.7'
     $answers = @{}
     foreach ($step in 1..8) {
-        if ($step % 4 -eq 1) { Remove-Copies '90.0.7' }
+        if ($step % 4 -eq 1) {                              # Nobody takes a version away that counts.
+            Wait-Setup
+            [IO.File]::WriteAllText("$root\state.txt", $good)
+            Remove-Copies '90.0.7'
+        }
         Start-Hub
         Start-Sleep -Milliseconds ($lookMs + (Get-Random -Maximum ([int](1500 * $setup.Seconds))))
         Get-Process comms-hub -ErrorAction SilentlyContinue | Stop-Process -Force
@@ -316,7 +332,8 @@ try {
         if (Test-State 'current 90.0.7') { [IO.File]::WriteAllText("$root\state.txt", $good) }
     }
     Test-Answers $answers
-    $null = Wait-Until { -not (Get-Process ([IO.Path]::GetFileNameWithoutExtension($setupName)) -ErrorAction SilentlyContinue) } 60
+    Wait-Setup
+    [IO.File]::WriteAllText("$root\state.txt", $good)
     Remove-Copies '90.0.7'
     $setup = Invoke-Setup '90.0.7'
     Say ($setup.Code -eq 0 -and (Get-Answer) -eq '0 Comms Hub 90.0.7 TEST UPDATES') "after all that the installer still works, code $($setup.Code)"

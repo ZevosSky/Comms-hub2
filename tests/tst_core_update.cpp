@@ -239,6 +239,30 @@ private slots:
         QCOMPARE(start(), u"old"_s);
     }
 
+    void whatEndsItFromOutsideIsNotItsFault_data()
+    {
+        QTest::addColumn<QByteArray>("signal");
+        QTest::addColumn<bool>("isItsFault");
+        QTest::newRow("no memory left") << QByteArray("KILL") << false;
+        QTest::newRow("the user logs out") << QByteArray("TERM") << false;
+        QTest::newRow("a crash") << QByteArray("SEGV") << true;
+        QTest::newRow("a failed check of its own") << QByteArray("ABRT") << true;
+    }
+
+    void whatEndsItFromOutsideIsNotItsFault()
+    {
+        QFETCH(const QByteArray, signal);
+        QFETCH(const bool, isItsFault);
+        make(m_root, "archive\n");
+        prepare("current 9.1.0\nbefore 9.0.0\ntries 0\n");
+        write(m_hidden / "bin/tst_core_update", "#!/bin/sh\nkill -" + signal + " $$\n");
+        QCOMPARE(start(), u"old"_s);
+        QCOMPARE(readState(m_root).failed, isItsFault ? std::string("9.1.0") : std::string());
+        std::filesystem::remove_all(m_hidden);
+        prepare("current 9.1.0\nbefore 9.0.0\ntries 0\n");
+        QCOMPARE(start(), isItsFault ? u"old"_s : u"new 1"_s); // The next start asks it again.
+    }
+
     void goesBackOnlyToTheVersionBefore()
     {
         make(m_root, "archive\n");

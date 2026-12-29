@@ -14,6 +14,7 @@
 #include <windows.h>
 #include <shlobj.h>
 #else
+#include <cerrno>
 #include <csignal>
 #include <fcntl.h>
 #include <linux/fs.h>
@@ -174,22 +175,31 @@ bool isPrivateFolder(const Path& path)
 namespace
 {
 
+enum class Answer { Runs, DoesNot, Unknown };
+
+/** The system runs out of memory, say, or the user logs out. That says nothing about the version, which is asked again at the next start. */
+bool isFromOutside(int signal)
+{
+    return signal == SIGKILL || signal == SIGTERM || signal == SIGHUP || signal == SIGINT;
+}
+
 /**
  * Whether the program there starts at all. It did when it was prepared, but since then the system may have lost a library, and one
  * that ends before its main() can neither count its tries nor go back.
  */
-bool answers(const Path& program)
+Answer ask(const Path& program)
 {
     posix_spawn_file_actions_t files;
-    if (::posix_spawn_file_actions_init(&files) != 0) { return false; }
+    if (::posix_spawn_file_actions_init(&files) != 0) { return Answer::Unknown; }
     for (const int one : { STDIN_FILENO, STDOUT_FILENO, STDERR_FILENO }) { ::posix_spawn_file_actions_addopen(&files, one, "/dev/null", O_RDWR, 0); }
     std::string name = program.string();
     char question[] = "--version";
     char* arguments[] = { name.data(), question, nullptr };
     pid_t child = 0;
-    const bool isStarted = ::posix_spawn(&child, name.c_str(), &files, nullptr, arguments, environ) == 0;
+    const int problem = ::posix_spawn(&child, name.c_str(), &files, nullptr, arguments, environ);
     ::posix_spawn_file_actions_destroy(&files);
-    if (!isStarted) { return false; }
+    if (problem == EAGAIN || problem == ENOMEM) { return Answer::Unknown; }
+    if (problem != 0) { return Answer::DoesNot; }
     int state = 0;
     for (int waited = 0; ::waitpid(child, &state, WNOHANG) == 0; ++waited)
     {
@@ -197,11 +207,12 @@ bool answers(const Path& program)
         {
             ::kill(child, SIGKILL);
             ::waitpid(child, &state, 0);
-            return true;
+            return Answer::Runs;
         }
         std::this_thread::sleep_for(AnswerPause);
     }
-    return WIFEXITED(state) && WEXITSTATUS(state) == 0;
+    if (WIFSIGNALED(state) && isFromOutside(WTERMSIG(state))) { return Answer::Unknown; }
+    return WIFEXITED(state) && WEXITSTATUS(state) == 0 ? Answer::Runs : Answer::DoesNot;
 }
 
 /** So it is not prepared once more, and the user hears of it. */
@@ -233,9 +244,9 @@ bool isOtherDue(const Copy& copy, const Path& otherProgram, const char* ownVersi
     const bool isPrepared = isVersion(other.current) && other.before == ownVersion && other.tries == 0 && !state.refuses(other.current)
         && compareNumbers(other.current, ownVersion) > 0;
     if (!isPrepared || hasForeignFiles(copy.root)) { return false; }
-    if (!answers(otherProgram))
+    if (const Answer answer = ask(otherProgram); answer != Answer::Runs)
     {
-        refuse(copy.root, other.current);
+        if (answer == Answer::DoesNot) { refuse(copy.root, other.current); }
         return false;
     }
     // This one says who it is, for the way back.

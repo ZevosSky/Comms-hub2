@@ -5534,6 +5534,8 @@ void TestAppHub::saysOnceWhichVersionRunsNow()
     const QString current = QString::fromLatin1(version());
     Fixture updated(last(u"1.0.0"_s), false, false, standard);
     QTRY_COMPARE(updated.message(), u"Comms Hub is now %1."_s.arg(current));
+    // The words are painted. A screen reader has to find them as well.
+    QVERIFY(std::ranges::any_of(updated.app->mainWindow()->findChildren<QWidget*>(), [&](const QWidget* one) { return one->isVisible() && one->accessibleName() == updated.message(); }));
     QCOMPARE(updated.app->snapshot().settings.lastVersion, current);
     for (const QString& nothingNew : { current, QString(), u"99.0.0"_s })
     {

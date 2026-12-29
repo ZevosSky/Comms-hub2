@@ -12,8 +12,9 @@
  * time as in an app that somebody has added by hand, with the engine's plain name. As long as Slack refuses that, it needs its exception.
  *
  * Where nothing can be typed in, no sign-in has come. Then the page is opened once more under the name that Slack gets, in an empty profile,
- * and the Google Chrome of the machine opens the address once, as it is, on the same screen. If that gets no further either, the reason is
- * not our engine, but maybe the network of GitHub's machines.
+ * and in the bare engine, without anything that the program sets ("--bare" and the address: a process of its own). The Google Chrome and the
+ * Firefox of the machine open the address once, as they are, on the same screen. If those get no further either, the reason is not our
+ * engine, but maybe the network of GitHub's machines. If only the bare engine does, it is a setting of ours.
  *
  * The pages run in the program's own engine library and with the package's Qt, so a site should see what it sees of the program. That is
  * not taken for granted: linux_lab.py opens a page of its own in both, in an app added by hand and in Slack, and compares. Its address is
@@ -30,6 +31,7 @@
 #include <QEventLoop>
 #include <QPixmap>
 #include <QProcess>
+#include <QProcessEnvironment>
 #include <QScreen>
 #include <QStandardPaths>
 #include <QTemporaryDir>
@@ -42,6 +44,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
 #include <memory>
 #include <optional>
 
@@ -54,7 +57,7 @@ namespace
 constexpr int MostMs = 45000;
 constexpr int StillMs = 8000; ///< After the last load. These pages draw themselves only then.
 constexpr int AnswerMs = 5000;
-constexpr int ChromeMs = 20000; ///< It does not say when it is done.
+constexpr int BrowserMs = 20000; ///< It does not say when it is done.
 constexpr int MostText = 4000;
 constexpr int PictureWidth = 960;
 constexpr qsizetype MostPictureBytes = 45 * 1024;
@@ -79,6 +82,33 @@ Service addedByHand()
     service.id = u"lab"_s;
     service.name = service.id;
     return service;
+}
+
+/** What a page shows and has seen. Empty: no answer. */
+QVariantList ask(QWebEnginePage& page)
+{
+    const auto seen = std::make_shared<QVariantList>();     // It may come when nobody waits for it any more.
+    page.runJavaScript(
+        u"(() => { const first = performance.getEntriesByType('navigation')[0]; return ["
+        "document.body ? document.body.innerText : '', navigator.userAgent, [...document.querySelectorAll('input')].some((one) => "
+        "['text', 'email', 'tel', 'password'].includes(one.type) && one.checkVisibility({ visibilityProperty: true })), "
+        "`${first?.responseStatus} by ${first?.nextHopProtocol}`]; })()"_s,
+        QWebEngineScript::ApplicationWorld, [seen](const QVariant& answer) { *seen = answer.toList(); });
+    QElapsedTimer waiting;
+    for (waiting.start(); seen->isEmpty() && !waiting.hasExpired(AnswerMs);) { runLoop(20); }
+    return *seen;
+}
+
+void tell(const QVariantList& seen, const QUrl& url, const QString& title)
+{
+    print(u"called itself: "_s + seen.value(1).toString());
+    // What comes behind the path are numbers of this one visit.
+    print(u"ended at: "_s + url.toString(QUrl::RemoveQuery | QUrl::RemoveFragment));
+    print(u"the server said: "_s + seen.value(3).toString());
+    print(u"title: "_s + title.simplified());
+    print(u"something to type in: "_s + (seen.value(2).toBool() ? u"yes"_s : u"no"_s));
+    const QString text = seen.isEmpty() ? u"(no answer)"_s : seen.value(0).toString().left(MostText);
+    for (const QString& line : text.split(u'\n', Qt::SkipEmptyParts)) { print(u"| "_s + line); }
 }
 
 /** Whatever a page asks for, nobody is there to say yes. */
@@ -140,7 +170,14 @@ public:
         const auto slack = std::ranges::find(builtInServices(), u"slack"_s, &Service::id);
         renamed.userAgent = userAgentFor(*slack, m_agent, QString::fromLatin1(qWebEngineChromiumSecurityPatchVersion()));
         if (renamed.userAgent != m_agent) { look(what + u" under the name that Slack gets"_s, renamed, address); }
-        lookInChrome(what, address);
+        lookInTheBareEngine(what, address);
+        const QTemporaryDir chrome;
+        lookIn(u"Google Chrome"_s, u"google-chrome"_s,
+            { u"--user-data-dir="_s + chrome.path(), u"--no-first-run"_s, u"--no-default-browser-check"_s, u"--password-store=basic"_s,
+              u"--window-position=0,0"_s, u"--window-size=1280,1000"_s }, what, address);
+        const QTemporaryDir firefox;
+        lookIn(u"Firefox"_s, u"firefox"_s,
+            { u"--no-remote"_s, u"--profile"_s, firefox.path(), u"--width"_s, u"1280"_s, u"--height"_s, u"1000"_s }, what, address);
     }
 
 private:
@@ -166,24 +203,14 @@ private:
         still.start();
         while (!all.hasExpired(MostMs) && (isLoading || !still.hasExpired(StillMs))) { runLoop(100); }
 
-        const auto seen = std::make_shared<QVariantList>(); // It may come when nobody waits for it any more.
-        view->widget()->findChild<QWebEngineView*>()->page()->runJavaScript(
-            u"[document.body ? document.body.innerText : '', navigator.userAgent, [...document.querySelectorAll('input')].some((one) => "
-            "['text', 'email', 'tel', 'password'].includes(one.type) && one.checkVisibility({ visibilityProperty: true }))]"_s,
-            QWebEngineScript::ApplicationWorld, [seen](const QVariant& answer) { *seen = answer.toList(); });
-        for (all.start(); seen->isEmpty() && !all.hasExpired(AnswerMs);) { runLoop(20); }
-        m_agent = seen->value(1).toString();
-        print(u"called itself: "_s + m_agent);
-        // What comes behind the path are numbers of this one visit.
-        print(u"ended at: "_s + view->url().toString(QUrl::RemoveQuery | QUrl::RemoveFragment) + (isLoading ? u", still loading"_s : QString()));
-        print(u"title: "_s + view->title().simplified());
-        print(u"something to type in: "_s + (seen->value(2).toBool() ? u"yes"_s : u"no"_s));
-        const QString text = seen->isEmpty() ? u"(no answer)"_s : seen->value(0).toString().left(MostText);
-        for (const QString& line : text.split(u'\n', Qt::SkipEmptyParts)) { print(u"| "_s + line); }
+        const QVariantList seen = ask(*view->widget()->findChild<QWebEngineView*>()->page());
+        m_agent = seen.value(1).toString();
+        if (isLoading) { print(u"It is still loading"_s); }
+        tell(seen, view->url(), view->title());
         printPicture(++m_number, what, window.grab().toImage());
 
         view->widget()->setParent(nullptr);                 // It belongs to the view, not to the window.
-        return seen->isEmpty() ? std::optional<bool>() : seen->value(2).toBool();
+        return seen.isEmpty() ? std::optional<bool>() : seen.value(2).toBool();
     }
 
     /** The next page of the same app gets an empty profile again. */
@@ -196,21 +223,31 @@ private:
         if (!*isGone) { print(u"Its profile is not gone: what comes next may have cookies from here"_s); }
     }
 
-    /** Only a picture comes of it: whoever wants its text has to drive it from outside, and a site can notice that. */
-    void lookInChrome(const QString& what, const QUrl& address)
+    void lookInTheBareEngine(const QString& what, const QUrl& address)
     {
-        print(u"\n======== %1 in Google Chrome: %2"_s.arg(what, address.toString()));
-        const QTemporaryDir profile;
-        QProcess chrome;
-        chrome.start(QStandardPaths::findExecutable(u"google-chrome"_s),
-            { u"--user-data-dir="_s + profile.path(), u"--no-first-run"_s, u"--no-default-browser-check"_s, u"--password-store=basic"_s,
-              u"--window-position=0,0"_s, u"--window-size=1280,1000"_s, address.toString() });
-        if (!chrome.waitForStarted()) { print(u"There is none here"_s); return; }
-        runLoop(ChromeMs);
-        if (chrome.state() == QProcess::NotRunning) { print(u"It has ended by itself"_s); return; }
-        printPicture(++m_number, what + u" in Google Chrome"_s, QGuiApplication::primaryScreen()->grabWindow().toImage());
-        chrome.terminate();
-        if (!chrome.waitForFinished(AnswerMs)) { chrome.kill(); chrome.waitForFinished(AnswerMs); }
+        print(u"\n======== %1 in the bare engine: %2"_s.arg(what, address.toString()));
+        QProcessEnvironment surroundings = QProcessEnvironment::systemEnvironment();
+        for (const char* ours : { "QTWEBENGINE_CHROMIUM_FLAGS", "QT_XCB_GL_INTEGRATION" }) { surroundings.remove(QLatin1StringView(ours)); }
+        QProcess bare;
+        bare.setProcessEnvironment(surroundings);
+        bare.setProcessChannelMode(QProcess::ForwardedChannels);
+        bare.start(QCoreApplication::applicationFilePath(), { u"--bare"_s, address.toString() });
+        if (!bare.waitForFinished(MostMs + 2 * AnswerMs)) { print(u"It does not end"_s); bare.kill(); bare.waitForFinished(AnswerMs); }
+        else if (bare.exitCode() != 0) { print(u"It has ended with %1"_s.arg(bare.exitCode())); }
+    }
+
+    /** Only a picture comes of it: whoever wants its text has to drive it from outside, and a site can notice that. */
+    void lookIn(const QString& name, const QString& program, const QStringList& arguments, const QString& what, const QUrl& address)
+    {
+        print(u"\n======== %1 in %2: %3"_s.arg(what, name, address.toString()));
+        QProcess browser;
+        browser.start(QStandardPaths::findExecutable(program), arguments + QStringList(address.toString()));
+        if (!browser.waitForStarted()) { print(u"There is none here"_s); return; }
+        runLoop(BrowserMs);
+        if (browser.state() == QProcess::NotRunning) { print(u"It has ended by itself"_s); return; }
+        printPicture(++m_number, what + u" in "_s + name, QGuiApplication::primaryScreen()->grabWindow().toImage());
+        browser.terminate();
+        if (!browser.waitForFinished(AnswerMs)) { browser.kill(); browser.waitForFinished(AnswerMs); }
     }
 
     Engine& m_engine;
@@ -252,10 +289,29 @@ int lookAtAll(const QStringList& arguments)
     return 0;
 }
 
+/** Qt WebEngine as it comes: a view of Qt's own, and nothing that the program sets. */
+int lookBare(int argc, char** argv)
+{
+    QApplication app(argc, argv);
+    QWebEngineView view;
+    view.resize(1280, 900);
+    view.show();
+    QElapsedTimer still;
+    bool isLoading = true;
+    QObject::connect(&view, &QWebEngineView::loadStarted, &view, [&] { isLoading = true; });
+    QObject::connect(&view, &QWebEngineView::loadFinished, &view, [&] { isLoading = false; still.start(); });
+    view.load(QUrl(QString::fromLocal8Bit(argv[2])));
+    QElapsedTimer all;
+    for (all.start(); !all.hasExpired(MostMs - AnswerMs) && (isLoading || !still.hasExpired(StillMs));) { runLoop(100); }
+    tell(ask(*view.page()), view.url(), view.title());
+    return 0;
+}
+
 } // namespace
 
 int main(int argc, char** argv)
 {
+    if (argc == 3 && std::strcmp(argv[1], "--bare") == 0) { return lookBare(argc, argv); }
     Engine::prepareProcess(argc, argv);
     QApplication app(argc, argv);
     QApplication::setQuitOnLastWindowClosed(false);

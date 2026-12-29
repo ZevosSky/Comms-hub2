@@ -547,6 +547,8 @@ ninja -C build stress
 QT_QPA_PLATFORM=offscreen tests/stress/tools/stress.py run --program build/stress --out <folder> --seeds 1-10
 ```
 
+Every build on GitHub does the same for about two minutes on Windows and on Linux, with real pages and a real mouse.
+
 A new ready-made app is one row in `src/core/Catalog.cpp` and a picture in `resources/icons`. The row says only what is known
 for sure to belong to that provider; `Catalog.h` says what must never be in one. The colour of its mark stands in
 `src/ui/Theme.cpp`, and what one should know before signing in, if anything, in `src/ui/Words.cpp`.

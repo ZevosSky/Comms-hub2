@@ -57,6 +57,7 @@ constexpr int QuestionRestMs = 680 + ClocksDifferMs;        ///< InputHold::Hold
 constexpr int MostLinks = 10;                               ///< app/LinkOpener.h.
 constexpr int LinksWithinMs = 5000;
 constexpr int RowRestMs = 500 + 80;
+constexpr int PanelChangesMs = 100;                         ///< Between the end of the old panel and the new one, with another look.
 constexpr int NarrowWidth = 1000;
 
 const PanelRow* rowAround(const QWidget& widget)
@@ -291,7 +292,18 @@ QString Presses::excuseForClick(const QAbstractButton& button, const Facts& want
 void Presses::watchRows(const QObject* receiver, const QEvent* event)
 {
     if (event->type() == QEvent::Move) { if (const auto* row = qobject_cast<const PanelRow*>(receiver); row && row->isVisible()) { m_rowsMovedAt = m_clock.elapsed(); } }
-    else if (event->type() == QEvent::Show) { if (qobject_cast<const PanelView*>(receiver)) { m_panelNewAt = m_clock.elapsed(); } }
+    else if (event->type() == QEvent::Show || event->type() == QEvent::Hide)
+    {
+        const auto* const panel = qobject_cast<const PanelView*>(receiver);
+        if (!panel) { return; }
+        const qint64 now = m_clock.elapsed();
+        if (event->type() == QEvent::Hide) { m_panelGoneAt = now; return; }
+        m_panelNewAt = now;
+        // One that takes the place of another, with another look, knows where the rows were. One that is opened does not, and for
+        // the first half second none of its rows takes a press.
+        const auto isOther = [panel](const QWidget* one) { return one != panel && one->isVisible() && qobject_cast<const PanelView*>(one); };
+        if (now - m_panelGoneAt > PanelChangesMs && std::ranges::none_of(QApplication::allWidgets(), isOther)) { m_rowPlaces.clear(); }
+    }
     else if (event->type() == QEvent::FocusIn)
     {
         if (const auto* widget = qobject_cast<const QWidget*>(receiver); widget && rowAround(*widget)) { m_focusLedAt = m_clock.elapsed(); }
@@ -354,8 +366,9 @@ void Presses::watchPress(QAbstractButton& button, QEvent* event, bool isTooEarly
     const QString name = nameOf(&button);
     const QPointer<QAbstractButton> still(&button);
     const quint64 turn = ++m_turn;
+    const bool wasDown = button.isDown();                   // Its question came to the front between a press and its release.
     *result = send();
-    if (!still || m_turn != turn || !still->isVisible()) { return; }
+    if (!still || m_turn != turn || !still->isVisible() || (wasDown && isTooEarly)) { return; }
     if (still->isDown())
     {
         // The rules work both ways: what they leave out must not be taken either.

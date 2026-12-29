@@ -110,6 +110,7 @@ private:
     QElapsedTimer m_clock;
     qint64 m_rowsMovedAt = -100000;                         ///< In the panel: a row came to another place.
     qint64 m_panelNewAt = -100000;
+    qint64 m_panelGoneAt = -100000;
     QHash<QString, QRect> m_rowPlaces;                      ///< In the window, when the last press came.
     qint64 m_rowTakenAt = -100000;                          ///< A command was pressed that takes its own row away.
     qint64 m_settingsLedAt = -100000;                       ///< "Go to the settings" was pressed, and the rows slide.

@@ -39,6 +39,15 @@ What stands behind `--` goes to the program:
 | `--pictures 25` | A picture every so many steps. There is one at every complaint in any case. |
 | `--theme type` | Otherwise the seed decides. |
 
+`run` has two options of its own for a machine that nobody watches. `--only-serious` ends with an error only when the program
+crashed, hung, did not begin, or a press was lost, was taken twice or did something it should not; everything else is still
+printed. `--print-trace` prints the trace of a run with a complaint, cut to what `replay` needs, so that a log is enough to
+play it again.
+
+Every build does that for about two minutes on Windows (real WebView2, SendInput) and on Ubuntu (real Qt WebEngine, XTEST),
+with seed 7, which is always the same, and one drawn from the number of the run. The step is called "Stress test" in
+`.github/workflows/build.yml`, and the log names both seeds.
+
 The time between two steps of the same seed depends on the computer, so the same seed can go another way after a while. The
 trace holds what was really done, and that is what `replay` plays.
 
@@ -67,10 +76,12 @@ complaints.
 | `quit-unasked`, `no-quit`, `left-behind`, `process-left`, `no-start` | It ends once, when it is told to, and nothing stays. |
 
 Some presses are left out by the program on purpose. The test knows each of these rules by its name, counts how often it was
-used (`leftOut` in the trace) and takes no other excuse. They are in `Presses.cpp`:
+used (`leftOut` in the trace) and takes no other excuse. It works the other way round as well: a question that takes a press it
+should have left out, or a second click that hits what has come to the place of the first, is `press-wrong`. The rules are in
+`Presses.cpp`:
 
 - rows of the panel have just moved, the panel was just led to the settings, or the keyboard to a row; in a panel that was made
-  anew only the rows that are somewhere else than before,
+  anew only the rows that are somewhere else than before; in one that was just opened all of them,
 - the second click of a double click on a button that takes a row away, or on whatever has come to the place of the first one,
 - a question that has just come takes no press; what counts is when the press was made, not when a busy program gets round to it,
 - ten links in five seconds are enough,

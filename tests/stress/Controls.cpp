@@ -26,6 +26,7 @@
 #include <QTextEdit>
 
 #include <algorithm>
+#include <tuple>
 
 using namespace Qt::StringLiterals;
 using namespace hub;

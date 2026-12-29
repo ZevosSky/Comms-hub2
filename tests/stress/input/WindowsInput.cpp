@@ -9,6 +9,8 @@
 #include <qt_windows.h>
 #include <dwmapi.h>
 
+#include <algorithm>
+
 using namespace Qt::StringLiterals;
 
 namespace stress

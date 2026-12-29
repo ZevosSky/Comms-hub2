@@ -8,6 +8,9 @@
 
 Beside what the program says of itself, this looks at how it ended, at what the sanitizers wrote, and for processes that are
 still there. Everything after "--" goes to the program, for example "--input system --pages web --blocked 250".
+
+For a build machine: with --only-serious the exit code speaks only of what SERIOUS names, and the rest is a warning; with
+--print-trace the steps of a run with complaints are printed as a trace that "replay" takes.
 """
 import argparse
 import concurrent.futures
@@ -21,6 +24,8 @@ import time
 import uuid
 
 MARK = "COMMSHUB_STRESS_RUN"
+# It ended, it did not answer, or a press did not do its job once. Everything else can be seen and has done no harm.
+SERIOUS = {"crash", "hang", "unfinished", "did not begin", "no-start", "sanitizer", "press-lost", "press-wrong", "clicked-twice", "switch-parity"}
 NOISE = re.compile(r"ERROR: (AddressSanitizer|LeakSanitizer)|runtime error:|^ASSERT|QObject::|QWidget::|QPainter::|QBackingStore|QWindow::", re.M)
 
 
@@ -100,6 +105,18 @@ def show(name, found):
         print(f"    {rule:18} step {steps[0]}{'' if len(steps) == 1 else f' and {len(steps) - 1} more'}: {text[:400]}", flush=True)
 
 
+def print_trace(folder):
+    """The steps without the states around them, so that a minute is some ten thousand letters."""
+    trace = pathlib.Path(folder) / "trace.jsonl"
+    print("---- the trace, for \"stress.py replay\"")
+    for line in lines_of(trace) if trace.exists() else []:
+        if "do" in line:
+            print(json.dumps({"step": line["step"], "do": line["do"]}))
+        elif "seed" in line:
+            print(json.dumps(line))
+    print("---- its end", flush=True)
+
+
 def seeds_of(text):
     for part in text.split(","):
         first, _, last = part.partition("-")
@@ -112,14 +129,21 @@ def command_run(arguments, options):
     def one(seed):
         return seed, run(arguments.program, pathlib.Path(arguments.out) / f"seed-{seed}", ["--seed", str(seed), *options], arguments.limit)
 
-    wrong = 0
+    wrong = grave = 0
+    print("seeds " + ", ".join(map(str, seeds)), flush=True)
     with concurrent.futures.ThreadPoolExecutor(arguments.jobs) as pool:
         for done in concurrent.futures.as_completed([pool.submit(one, seed) for seed in seeds]):
             seed, found = done.result()
+            is_grave = any(rule in SERIOUS for _, rule, _ in found)
             wrong += bool(found)
+            grave += is_grave
             show(f"seed {seed}", found)
-    print(f"{len(seeds)} runs, {wrong} with complaints")
-    return wrong != 0
+            if found and arguments.print_trace:
+                print_trace(pathlib.Path(arguments.out) / f"seed-{seed}")
+            if found and not is_grave and arguments.only_serious and os.environ.get("GITHUB_ACTIONS"):
+                print(f"::warning title=Stress test::Seed {seed}: only small complaints, {', '.join(sorted({rule for _, rule, _ in found}))}", flush=True)
+    print(f"{len(seeds)} runs, {wrong} with complaints" + (f", {grave} of them serious" if arguments.only_serious else ""))
+    return (grave if arguments.only_serious else wrong) != 0
 
 
 def command_spam(arguments, options):
@@ -204,6 +228,8 @@ def main():
         if name == "run":
             command.add_argument("--seeds", default="1")
             command.add_argument("--jobs", type=int, default=1)
+            command.add_argument("--only-serious", action="store_true", help="a small complaint is told, but does not count for the exit code")
+            command.add_argument("--print-trace", action="store_true", help="print the steps of each run with complaints")
         elif name == "spam":
             command.add_argument("control")
             command.add_argument("--count", type=int, default=200)
@@ -214,6 +240,8 @@ def main():
             command.add_argument("--rule", help="the complaint to keep; the first one if left out")
             command.add_argument("--again", type=int, default=2, help="how often a shorter trace may fail to show it")
     arguments = parser.parse_args(given)
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="backslashreplace") # Names of apps that a console of Windows cannot show.
     arguments.program = os.path.abspath(arguments.program)
     return int({"run": command_run, "spam": command_spam, "replay": command_replay, "shrink": command_shrink}[arguments.command](arguments, options))
 

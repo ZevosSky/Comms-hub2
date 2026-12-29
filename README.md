@@ -8,10 +8,10 @@ the pages. The pages themselves run in a browser engine that fits the system:
 | | Engine | Comes from |
 | --- | --- | --- |
 | Windows 10 and 11 | WebView2 (Edge) | Windows, which also keeps it up to date |
-| Linux | Qt WebEngine (Chromium) | the packages, which bring their own, or your distribution's Qt |
+| Linux | Qt WebEngine (Chromium) | the packages, which bring their own and renew it only with a new release. Your own build can take your distribution's |
 
-Both are Chromium. The services need it: calls, screen sharing and sign-in pages are made for it. What goes away is the
-second browser that Electron ships, its Node.js runtime, and the browser process that drew the app's own buttons.
+Both are Chromium. The services need it: calls, screen sharing and sign-in pages are made for it. What goes away is
+Electron's Node.js runtime, the browser process that drew the app's own buttons and, on Windows, the second browser that Electron ships.
 
 ## What is different from the Electron version
 
@@ -50,9 +50,10 @@ stands small on its icon.
 | GMX, WEB.DE | nothing to choose; opens at the front page after a sleep | no | no |
 | Fastmail | tick "Keep me logged in" | probably | probably |
 
-Apart from Gmail, none of this has been seen with a real account yet. It comes from the providers' help pages and from public
-reports. Where the app is not sure of a number, it shows none. Proton Mail gives none while "Show unread count in Favicon" is
-on in its settings. GMX opens at `www.gmx.net`: for a mailbox at gmx.com type that, or change the address to `www.gmx.com`.
+None of this has been seen with a real account yet. What the table says of Gmail comes from the Electron version, and the rest from
+the providers' help pages and from public reports. Where the app is not sure of a number, it shows none. Proton Mail gives none
+while "Show unread count in Favicon" is on in its settings. GMX opens at `www.gmx.net`: for a mailbox at gmx.com type that, or
+change the address to `www.gmx.com`.
 
 ## Look
 
@@ -138,7 +139,7 @@ installed it:
   outside of its folder, the menu entry and the AppArmor profile. Losing the power in the middle of an update has not been
   tried; ending the program at any moment is a test, see `tests/update/archive.py` and `tests/windows/update.ps1`.
 
-There is no release yet, so nothing of this has happened to anybody so far.
+So far this has happened in tests only, never with a release from GitHub.
 
 "What counts as a genuine release", under "Security", says what is checked before anything is unpacked or started.
 
@@ -222,7 +223,7 @@ folders each time and delete nothing.
 - `packaging/linux/build-packages.sh <output folder>` builds the bundle that carries its own Qt, as `.tar.gz`, `.deb` and
   `.rpm`, for systems with glibc 2.28 or later. It needs `sudo apt install python3 binutils dpkg rpm zstd`, and the first run
   downloads about 460 MB (2 GB unpacked): the compiler, Qt and everything below it, each held to the hash in `conda.lock`.
-- `packaging/linux/build-deb-system.sh <output folder>` packs the build above as a `.deb` of about 1 MB for the Debian or
+- `packaging/linux/build-deb-system.sh <output folder>` packs the build above as a `.deb` of less than 2 MB for the Debian or
   Ubuntu release it runs on. When it stops because the engine is too old, `--old-engine` builds the package all the same. A
   second package, `comms-hub-native-dock-wayland`, holds the module for the dock. It asks for exactly the Qt it was built with:
   after an update of Qt, build both again.
@@ -241,9 +242,12 @@ and later, prints the two AppArmor commands. Run it again after you move the fol
 
 ## Calls and streams
 
-Discord, Teams, Slack and Messenger run as their web versions, so they can do what those can do in a browser: calls, video,
-watching streams and sharing a screen or a window. On Linux a shared screen has no sound, because Qt WebEngine captures only
-the picture.
+Discord, Teams, Slack and Messenger run as their web versions, so what works is up to them and to the engine. Comms Hub gives them the
+camera, the microphone and, when you choose one, a screen or a window. So far this has been tried with pages made for the tests only.
+
+- **On Windows** the engine is Edge. Slack offers huddles in a browser only for Chrome and Firefox, by what its help says: do not count on them.
+- **On Linux** the packages of the releases have no H.264 and no AAC. So some videos and streams do not play, and Teams may show no camera. A shared
+  screen has no sound, because Qt WebEngine captures only the picture.
 
 On Wayland, sharing needs a Qt WebEngine that was built with PipeWire. Neither the bundled one nor that of Ubuntu 26.04 is,
 so the app refuses and says so. Use an X11 session, or a web browser for that call.

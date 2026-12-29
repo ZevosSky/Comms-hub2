@@ -456,9 +456,14 @@ int runHub(QApplication& app, const Wishes& wishes, hub::VaultMount* mount, Agai
     hub.start();
     QElapsedTimer sinceStart;
     sinceStart.start();
-    QTimer::singleShot(TrialMs, &hub, &hub::update::ranWell);
+    const auto ranWell = [&vault]
+    {
+        hub::update::ranWell();
+        if (!hub::update::isOnTrial()) { vault.goOn(); }
+    };
+    QTimer::singleShot(TrialMs, &hub, ranWell);
     const int result = QCoreApplication::exec();
-    if (sinceStart.hasExpired(ShortTrialMs)) { hub::update::ranWell(); }
+    if (sinceStart.hasExpired(ShortTrialMs)) { ranWell(); }
     else { hub::update::saidNothing(); }
     owned.reset();
 #ifdef Q_OS_WIN

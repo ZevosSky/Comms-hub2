@@ -368,7 +368,7 @@ comms-hub [--hidden] [--profile-dir <path>] [--self-test] [--version] [--help]
     it, unless you keep it on a disk without access rights, such as many USB sticks. As soon as the system can do it, the next start
     encrypts what lies here, one app after the other, and each app waits for that.
 
-The first start of a version that has installed itself encrypts nothing, because it may have to give way to the one before. An older
+A version that has just installed itself encrypts nothing at first, because it may have to give way to the one before. An older
 Comms Hub that does not know `vault` asks you to sign in again. On Windows what it stores then counts from there on. On Linux it counts
 only if you use it for more than a week; otherwise you find the sign-ins from before again. The other one stays for 30 days, as
 `vault/profiles/<app>.aside-…`.

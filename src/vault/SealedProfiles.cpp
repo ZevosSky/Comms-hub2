@@ -188,12 +188,13 @@ void SealedProfiles::putNext()
     m_waiting.pop_front();
     m_putting = next.profile;
     at(next.profile)->isWanted = false;
-    const auto put = [this, isElsewhere = m_elsewhere.contains(next.profile)](One& one) -> StoreResult
+    const auto put = [this, isElsewhere = m_elsewhere.contains(next.profile), isPaused = m_isPaused](One& one) -> StoreResult
     {
         using Outcome = StoreResult::Outcome;
         const auto goOn = [&] { return !one.isWanted && !m_isStopped; };
         if (!goOn()) { return { Outcome::Stopped }; }
         if (!one.sealed.isInTheClear()) { return {}; }
+        if (isPaused) { return { Outcome::NotNow }; }
         if (isElsewhere) { return { Outcome::Failed, 0, u"the browser keeps it in another folder"_s }; }
         if (one.sealed.isSlow()) { return { Outcome::TooLarge }; }
         if (one.sealed.isTaken()) { return { Outcome::NotNow }; }
@@ -276,7 +277,7 @@ void SealedProfiles::end(std::chrono::milliseconds within, std::function<void()>
     // Whatever waits for its turn is among them.
     m_waiting.clear();
     std::vector<std::shared_ptr<One>> all;
-    if (!m_keys.empty())
+    if (!m_keys.empty() && !m_isPaused)
     {
         for (const QString& name : everyName()) { if (!m_forgotten.contains(name) && !m_elsewhere.contains(name)) { all.push_back(at(name)); } }
     }

@@ -174,6 +174,8 @@ QStringList TakeOver::waiting() const
     return names;
 }
 
+bool TakeOver::wouldCount(const QString& name) const { return counts(m_plain / pathOf(name), m_shown / pathOf(name)); }
+
 bool TakeOver::fail(const Path& path, int error)
 {
     m_error = error;

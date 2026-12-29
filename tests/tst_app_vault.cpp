@@ -312,6 +312,40 @@ private slots:
         QCOMPARE(contentOf(another.rootOf(u"mail"_s) + u"/mail/data/Cookies"_s), "signed in to mail");
     }
 
+    /** Some are encrypted already, but the version before may be one that knows nothing of it. It has to find its own again. */
+    void aVersionThatMayGiveWayTakesNothingOver()
+    {
+        if (!canMount()) { QSKIP("This system has no fuse3."); }
+        Computer computer;
+        computer.signIn(u"mail"_s);
+        ProfileVault& first = computer.start();
+        QSignalSpy ready(&first, &ProfileVault::ready);
+        first.takeOver({});
+        QTRY_COMPARE(ready.size(), 1);
+
+        put(computer.plain(u"mail/data/Cookies"_s), "only looked");
+        computer.signIn(u"chat"_s);                         // Of that one nothing is encrypted yet.
+        ProfileVault& onTrial = computer.start(true, true);
+        QCOMPARE(onTrial.state().inClear, InClear::No);
+        QCOMPARE(onTrial.state().waiting, QStringList());
+        QCOMPARE(onTrial.state().leftInClear, QStringList { u"chat"_s });
+        QCOMPARE(contentOf(onTrial.rootOf(u"mail"_s) + u"/mail/data/Cookies"_s), "signed in to mail");
+        QCOMPARE(QDir(onTrial.rootOf(u"chat"_s)), QDir(computer.plain()));
+        onTrial.takeOver({ u"chat"_s });
+        onTrial.goOn();                                     // Not here: pages have them open by then.
+        computer.stop();                                    // Waits for whatever is on its way.
+        QCOMPARE(contentOf(computer.plain(u"mail/data/Cookies"_s)), "only looked");
+        QCOMPARE(contentOf(computer.plain(u"chat/data/Cookies"_s)), "signed in to chat");
+
+        ProfileVault& next = computer.start();
+        QSignalSpy taken(&next, &ProfileVault::ready);
+        QCOMPARE(next.state().waiting.size(), 2);
+        next.takeOver({});
+        QTRY_COMPARE(taken.size(), 2);
+        QCOMPARE(contentOf(next.root() + u"/mail/data/Cookies"_s), "signed in to mail");
+        QCOMPARE(contentOf(next.root() + u"/chat/data/Cookies"_s), "signed in to chat");
+    }
+
     void takesOverTheOneOnScreenFirst()
     {
         if (!canMount()) { QSKIP("This system has no fuse3."); }

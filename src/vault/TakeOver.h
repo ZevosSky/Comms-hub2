@@ -58,6 +58,8 @@ public:
 
     /** Profiles in the clear that hold something, by the name of their folder. Not those that were to be deleted. */
     QStringList waiting() const;
+    /** Whether take() would let the one in the clear count, and not an encrypted one of the same name. */
+    bool wouldCount(const QString& name) const;
     /** Afterwards the profile is encrypted, or it lies in the clear as before and can be used there. Kept: there is an encrypted one that
      *  counts, and the one in the clear, of no use to anybody, could not be put beside it. It is still there. */
     Result take(const QString& name);

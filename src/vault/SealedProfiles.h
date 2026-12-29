@@ -78,6 +78,9 @@ public:
     bool setAside(const QString& profile);
     const State& state() const { return m_state; }
 
+    /** From now on none is put away, or they are again. Whatever is encrypted still gets back. */
+    void pause(bool isPaused) { m_isPaused = isPaused; }
+
     /** The browser has gone, or is going: puts all of them away, the smallest first. `done` comes once. After this only stopEnd(). */
     void end(std::chrono::milliseconds within, std::function<void()> done);
     void stopEnd() { m_isStopped = true; }                  ///< Somebody waits for the program to be gone.
@@ -126,6 +129,7 @@ private:
     mutable std::map<QString, std::shared_ptr<One>> m_all;  ///< One for each profile, for as long as the program runs.
     std::deque<Waiting> m_waiting;                          ///< To be put away.
     QString m_putting;                                      ///< The one that is.
+    bool m_isPaused = false;
     std::atomic<bool> m_isStopped = false;
     std::atomic<bool> m_isOver = false;
     QThreadPool m_quick;                                    ///< Somebody waits for these. Last: they use the members above.

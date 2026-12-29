@@ -223,10 +223,16 @@ void ProfileVault::keyCame()
     {
         const VaultMount::Result result = m_mount->start(m_places.folder, keys);
         QStringList waiting;
-        if (result.problem == VaultMount::Problem::None) { waiting = TakeOver({ m_plain, m_mount->path(), {} }, {}).waiting(); }
-        QMetaObject::invokeMethod(this, [this, result, waiting]
+        QStringList counting;
+        if (result.problem == VaultMount::Problem::None)
         {
-            if (result.problem == VaultMount::Problem::None) { mounted(waiting); }
+            const TakeOver look({ m_plain, m_mount->path(), {} }, {});
+            waiting = look.waiting();
+            for (const QString& folder : std::as_const(waiting)) { if (look.wouldCount(folder)) { counting.append(folder); } }
+        }
+        QMetaObject::invokeMethod(this, [this, result, waiting, counting]
+        {
+            if (result.problem == VaultMount::Problem::None) { mounted(waiting, counting); }
             else { withoutMount(result); }
         }, Qt::QueuedConnection);
     });
@@ -237,6 +243,12 @@ void ProfileVault::keyCame()
     finish(VaultState::Stage::Ready, VaultState::InClear::WhileAwake);
 #endif
     m_vault.forgetKeys();
+}
+
+void ProfileVault::goOn()
+{
+    m_mayBegin = true;
+    if (m_store) { m_store->pause(false); }
 }
 
 void ProfileVault::setAside(const QString& folder)
@@ -277,9 +289,12 @@ void ProfileVault::withoutMount(const VaultMount::Result& result)
     finish(isInUse ? VaultState::Stage::NoMount : VaultState::Stage::Ready, isInUse ? VaultState::InClear::No : VaultState::InClear::NoMount);
 }
 
-void ProfileVault::mounted(const QStringList& waiting)
+/** `counting`: those of the waiting that hold the sign-ins, and not an encrypted one of the same name. */
+void ProfileVault::mounted(const QStringList& waiting, const QStringList& counting)
 {
-    m_state.waiting = waiting;
+    // Each can be used where it is as well, and there the version from before finds it again.
+    if (m_mayBegin) { m_state.waiting = waiting; }
+    else { m_state.leftInClear = counting; }
     // An older Comms Hub makes the folder anew, and its time is that of the last change in it.
     if (const QFileInfo plain(m_plain); plain.isDir()) { m_state.clearedAt = plain.lastModified(); }
     auto* const watch = new QSocketNotifier(m_mount->socket(), QSocketNotifier::Read, this);
@@ -294,7 +309,7 @@ void ProfileVault::mounted(const QStringList& waiting)
 
 void ProfileVault::takeOver(const QStringList& first)
 {
-    if (m_state.inClear != VaultState::InClear::No) { return; }
+    if (m_state.inClear != VaultState::InClear::No || !m_mayBegin) { return; }
     const auto isWaiting = [this](const QString& folder) { return m_state.waiting.contains(folder); };
     QStringList order;
     for (const QString& folder : first) { if (isWaiting(folder) && !order.contains(folder)) { order.append(folder); } }
@@ -377,6 +392,12 @@ qint64 ProfileVault::helperProcess() const
 void ProfileVault::open(const SecretText& passphrase)
 {
     m_state = {};
+    if (!m_mayBegin && !VaultFiles(m_places.folder).hasData())
+    {
+        makeStore({});
+        finish(VaultState::Stage::Ready, VaultState::InClear::NextTime);
+        return;
+    }
     m_vault.open(passphrase);
 }
 
@@ -386,6 +407,7 @@ void ProfileVault::makeStore(MasterKeys keys)
     m_store = std::make_unique<SealedProfiles>(SealedProfiles::Places { m_plain + "/EBWebView"_L1, u"WV2Profile_"_s, m_places.folder },
                                                std::move(keys), m_times);
     m_store->reached = m_reached;
+    m_store->pause(!m_mayBegin);
     connect(m_store.get(), &SealedProfiles::changed, this, [this]
     {
         const SealedProfiles::State& now = m_store->state();

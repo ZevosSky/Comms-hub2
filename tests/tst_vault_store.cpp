@@ -64,6 +64,7 @@ private slots:
     void cleansUpAfterTheLastRun();
     void withoutAKeyNothingIsLost();
     void aSlowOneIsPutAwayAtTheEnd();
+    void whilePausedNoneIsPutAway();
     void whatCannotBePutAwayIsSaid();
     void aDamagedOneIsKept();
     void whatIsForgottenStaysAway();
@@ -258,6 +259,25 @@ void tst_vault_store::aSlowOneIsPutAwayAtTheEnd()
     QVERIFY(end(*all));
     QVERIFY(!QFileInfo::exists(folderOf(Mail)));
     QVERIFY(QFileInfo::exists(beside(Mail) + u".sealed"_s));
+}
+
+/** A version that may have to give way to an older one. */
+void tst_vault_store::whilePausedNoneIsPutAway()
+{
+    QVERIFY(lay(Mail) && lay(Chat));
+    QCOMPARE(run(*store(), Task::PutAway, Mail), Outcome::Done);
+    const auto all = store();
+    all->pause(true);
+    QCOMPARE(run(*all, Task::GetBack, Mail), Outcome::Done);
+    QCOMPARE(read(cookiesOf(Mail)), "cookies of app-mail");
+    for (const QString& name : { Mail, Chat }) { QCOMPARE(run(*all, Task::PutAway, name), Outcome::NotNow); } // So it is asked again.
+    QCOMPARE(run(*all, Task::PutAway, Work), Outcome::Done); // Of that one there is nothing.
+    all->pause(false);
+    QCOMPARE(run(*all, Task::PutAway, Mail), Outcome::Done);
+    all->pause(true);
+    QVERIFY(end(*all));
+    QCOMPARE(read(cookiesOf(Chat)), "cookies of app-chat");
+    QCOMPARE(inTheVault(), QStringList { Mail + u".sealed"_s });
 }
 
 /** It stays in the clear, and that must not go unsaid. */

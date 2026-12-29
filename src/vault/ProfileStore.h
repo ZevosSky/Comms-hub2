@@ -22,7 +22,7 @@ struct StoreResult
     enum class Outcome
     {
         Done,
-        NotNow,                                             ///< Somebody has a file of it open, or there is no profile yet.
+        NotNow,                                             ///< Somebody has a file of it open, there is no profile yet, or none may be put away.
         Stopped,                                            ///< PutAway: see stop().
         NoRoom,                                             ///< `needed` bytes have to be free.
         Damaged,                                            ///< GetBack: the encrypted file cannot be read any more.

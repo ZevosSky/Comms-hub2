@@ -108,9 +108,11 @@ public:
 
     /**
      * Before open(): this version has only just come and may have to give way to the one before. That one may not know what is encrypted,
-     * and would ask for every sign-in. So as long as nothing is, this start leaves it at that.
+     * and would ask for every sign-in. So every profile that lies in the clear stays there.
      */
     void leaveForNextTime() { m_mayBegin = false; }
+    /** This version stays. On Windows they are encrypted from now on, if some have been before. Otherwise the next start begins with it. */
+    void goOn();
     /** For the self-test, and before open(). `reached`: see SealedProfiles. */
     void tryWith(const SealedProfiles::Times& times, std::function<void(SealedProfile::Step)> reached = {})
     {
@@ -166,7 +168,7 @@ private:
     void keyCame();
     void makeStore(MasterKeys keys);
     void withoutMount(const VaultMount::Result& result);
-    void mounted(const QStringList& waiting);
+    void mounted(const QStringList& waiting, const QStringList& counting);
     void startNext();
     void taken(const QString& folder, int outcome, qint64 needed, const QString& why);
 
@@ -174,7 +176,7 @@ private:
     const VaultPlaces m_places;
     VaultMount* const m_mount;
     VaultState m_state;
-    bool m_mayBegin = true;                                 ///< To encrypt, where nothing is yet.
+    bool m_mayBegin = true;                                 ///< To encrypt what is not. See leaveForNextTime().
     Vault m_vault;
     SealedProfiles::Times m_times;
     std::function<void(SealedProfile::Step)> m_reached;

@@ -1,8 +1,9 @@
 /**
  * @file tst_app_lostkey.cpp
  * @brief What is encrypted can't be opened any more. Nobody may be kept out of the program for good, and nothing may be deleted.
+ *        And a version that may have to give way to the one before encrypts nothing.
  *
- * On both systems, and on Windows with the real protection for the account.
+ * On both systems, and on Windows with the real protection for the account. More for Linux is in tst_app_vault.
  */
 #include "app/ProfileVault.h"
 #include "app/VaultQuestion.h"
@@ -22,6 +23,7 @@
 #include <QTest>
 #include <QTimer>
 
+#include <chrono>
 #include <functional>
 #include <memory>
 
@@ -192,6 +194,56 @@ private slots:
         QCOMPARE(contentOf(awake), "signed in");            // That app needs no key.
         QCOMPARE(folders().size(), 2);
         QCOMPARE(contentOf(encrypted(folders().last())), "encrypted");
+#else
+        QSKIP("Only there. For Linux see tst_app_vault.");
+#endif
+    }
+
+    void aVersionThatMayGiveWayEncryptsNothingOnWindows()
+    {
+#ifdef Q_OS_WIN
+        const QString mail = data(u"profiles/EBWebView/WV2Profile_app-mail/Network/Cookies"_s);
+        const auto start = [this](bool isOnTrial)
+        {
+            auto vault = vaultIn();
+            if (isOnTrial) { vault->leaveForNextTime(); }
+            open(*vault);
+            return vault;
+        };
+        const auto quit = [](ProfileVault& vault) { vault.end(std::chrono::seconds(20)); };
+        put(mail, "signed in");
+        {
+            const auto first = start(true);
+            QCOMPARE(first->state().stage, Stage::Ready);
+            QCOMPARE(first->state().inClear, VaultState::InClear::NextTime);
+            QVERIFY(first->store() && !QFile::exists(data(u"vault/vault.json"_s)));
+            first->goOn();                                  // It has no key, so not before the next start.
+            quit(*first);
+            QCOMPARE(contentOf(mail), "signed in");
+        }
+        quit(*start(false));
+        QVERIFY(QFile::exists(encrypted()) && !QFile::exists(mail));
+
+        // Now something is encrypted, and the next version comes. It opens that, and leaves it open.
+        const auto getBack = [](ProfileVault& vault)
+        {
+            QEventLoop loop;
+            auto outcome = StoreResult::Outcome::Failed;
+            vault.store()->run(ProfileStore::Task::GetBack, u"app-mail"_s, [&](const StoreResult& result) { outcome = result.outcome; loop.quit(); });
+            loop.exec();
+            return outcome;
+        };
+        {
+            const auto onTrial = start(true);
+            QCOMPARE(onTrial->state().inClear, VaultState::InClear::WhileAwake);
+            QCOMPARE(getBack(*onTrial), StoreResult::Outcome::Done);
+            quit(*onTrial);
+            QCOMPARE(contentOf(mail), "signed in");
+        }
+        const auto stays = start(true);
+        stays->goOn();
+        quit(*stays);
+        QVERIFY(QFile::exists(encrypted()) && !QFile::exists(mail));
 #else
         QSKIP("Only there. For Linux see tst_app_vault.");
 #endif

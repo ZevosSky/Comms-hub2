@@ -6,11 +6,17 @@
 #include "vault/SealedProfiles.h"
 
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QSemaphore>
 #include <QSignalSpy>
 #include <QTemporaryDir>
+#include <QTimer>
 #include <QtTest>
+
+#ifdef Q_OS_WIN
+#include <windows.h>
+#endif
 
 #include <cstring>
 #include <memory>
@@ -78,6 +84,7 @@ private slots:
     void givesAllBackOrNone();
     void needsRoomForAll();
     void goesOnWhereSomebodyHasEnded();
+    void waitsForAnEdgeThatIsEnding();
 
 private:
     QString folderOf(const QString& name) const { return m_folder->filePath(u"profiles/WV2Profile_"_s + name); }
@@ -334,6 +341,7 @@ void tst_vault_store::aDamagedOneIsKept()
     QCOMPARE(run(*all, Task::GetBack, Mail), Outcome::Done);
     QVERIFY(!QFileInfo::exists(folderOf(Mail)));
     QCOMPARE(read(beside(Mail) + u".damaged"_s), bad);
+    QCOMPARE(SealedProfiles::damaged(places()), QStringList { Mail });
     QCOMPARE(all->state().unreadable, QStringList());
     QCOMPARE(changed.size(), 2);
 }
@@ -496,18 +504,54 @@ void tst_vault_store::givesAllBackOrNone()
 void tst_vault_store::needsRoomForAll()
 {
     QCOMPARE(SealedProfiles::missingFor(places()), quint64(0));
+    // Nothing is encrypted yet, perhaps because the disk is full. That must not keep anybody from turning it off.
+    QVERIFY(lay(Chat));
+    QCOMPARE(SealedProfiles::neededFor(places()), quint64(0));
+    const auto all = store();
+    QCOMPARE(run(*all, Task::PutAway, Chat), Outcome::Done);
+    QVERIFY(SealedProfiles::neededFor(places()) > SealedProfile::SpareBytes);
 #ifdef Q_OS_WIN
     QSKIP("There files with holes are not made that easily.");
 #else
-    QVERIFY(lay(Chat));
-    const auto all = store();
-    QCOMPARE(run(*all, Task::PutAway, Chat), Outcome::Done);
     QVERIFY(write(beside(Mail) + u".sealed"_s, "x") && QFile::resize(beside(Mail) + u".sealed"_s, qint64(1) << 43));
     QVERIFY(SealedProfiles::missingFor(places()) > quint64(1) << 43);
     const SealedProfiles::Given given = giveBack(*all);
     QCOMPARE(given.result.outcome, Outcome::NoRoom);
     QCOMPARE(given.result.needed, SealedProfiles::missingFor(places()));
     QVERIFY(given.profile.isEmpty() && !QFileInfo::exists(folderOf(Chat)));
+#endif
+}
+
+/** One that has just ended holds the profile of the page that was open last for longer than three seconds. */
+void tst_vault_store::waitsForAnEdgeThatIsEnding()
+{
+#ifdef Q_OS_WIN
+    QVERIFY(lay(Mail) && lay(Chat));
+    {
+        const auto all = store();
+        for (const QString& name : { Mail, Chat }) { QCOMPARE(run(*all, Task::PutAway, name), Outcome::Done); }
+        QCOMPARE(run(*all, Task::GetBack, Mail), Outcome::Done); // Its app is awake.
+    }
+    const auto hold = [&] { return CreateFileW(QDir::toNativeSeparators(cookiesOf(Mail)).toStdWString().c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr); };
+    HANDLE file = hold();
+    QVERIFY(file != INVALID_HANDLE_VALUE);
+    {
+        // Longer than anybody wants to wait. Nothing has changed.
+        const auto hasty = std::make_unique<SealedProfiles>(places(), someKeys(), SealedProfiles::Times { .edgeTakesMs = 500 });
+        const SealedProfiles::Given given = giveBack(*hasty);
+        QCOMPARE(given.result.outcome, Outcome::NotNow);
+        QCOMPARE(given.profile, Mail);
+        QVERIFY(!QFileInfo::exists(folderOf(Chat)));
+    }
+    constexpr int HeldMs = 5'000;
+    QTimer::singleShot(HeldMs, qApp, [&] { CloseHandle(file); });
+    QElapsedTimer taken;
+    taken.start();
+    QCOMPARE(giveBack(*store()).result.outcome, Outcome::Done);
+    QVERIFY(taken.elapsed() >= HeldMs - 500);
+    for (const QString& name : { Mail, Chat }) { QCOMPARE(read(cookiesOf(name)), "cookies of " + name.toUtf8()); }
+#else
+    QSKIP("Only there an open file is in anybody's way.");
 #endif
 }
 

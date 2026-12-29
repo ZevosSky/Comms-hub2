@@ -48,6 +48,8 @@ constexpr int UnusedMs = 500;
 constexpr int NeverMs = 60'000;
 /** Between two looks whether a page has come that nobody waits for. */
 constexpr int ComingMs = 100;
+/** After the encryption was turned on. */
+constexpr int LookOnceMoreMs = 10'000;
 /** Before each new try. Nothing says what kept Edge from the file, so it gets more time every time. */
 constexpr std::array<int, ProfileKeeper::MaxTries> TryPausesMs { 250, 1'000, 2'000 };
 constexpr qint64 MaxMarksBytes = 64 * 1024;
@@ -130,6 +132,8 @@ void ProfileKeeper::keepWith(ProfileStore& store)
         profile.isInTheClear = true;
     }
     putAwayWhatIsNot();
+    // Edge can still be making a folder at this moment, for a page that failed or that nobody waits for any more.
+    later(LookOnceMoreMs, [this] { putAwayWhatIsNot(); });
 }
 
 ProfileKeeper::~ProfileKeeper()

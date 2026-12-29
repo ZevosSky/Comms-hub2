@@ -290,12 +290,25 @@ void SealedProfiles::note(const QString& profile, Task task, const StoreResult& 
 
 // ------------------------------------------------------------------------------------------------------- without encryption again
 
+std::uint64_t SealedProfiles::neededFor(const Places& places)
+{
+    std::uint64_t bytes = 0;
+    for (const QString& name : everyName(places)) { bytes += SealedProfile(placesOf(places, name), {}).encryptedBytes(); }
+    return bytes == 0 ? 0 : bytes + SealedProfile::SpareBytes;
+}
+
 std::uint64_t SealedProfiles::missingFor(const Places& places)
 {
-    std::uint64_t bytes = SealedProfile::SpareBytes;
-    for (const QString& name : everyName(places)) { bytes += SealedProfile(placesOf(places, name), {}).encryptedBytes(); }
+    const std::uint64_t bytes = neededFor(places);
     const disk::Path there = QFileInfo(QFileInfo::exists(places.profiles) ? places.profiles : places.vault).filesystemFilePath();
     return disk::freeBytes(there) >= bytes ? 0 : bytes;
+}
+
+QStringList SealedProfiles::damaged(const Places& places)
+{
+    QStringList names = everyName(places);
+    names.removeIf([&](const QString& name) { return !QFileInfo::exists(places.vault + u'/' + name + ".damaged"_L1); });
+    return names;
 }
 
 bool SealedProfiles::hasAny(const Places& places)
@@ -318,14 +331,15 @@ SealedProfiles::Given SealedProfiles::giveAllBack(const std::vector<std::pair<QS
 {
     using Outcome = StoreResult::Outcome;
     if (const std::uint64_t needed = missingFor(m_places); needed > 0) { return { {}, { Outcome::NoRoom, needed } }; }
+    const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(m_times.edgeTakesMs); // For all of them together.
     for (const auto& [name, one] : all)
     {
         const std::lock_guard turn(one->turn);
         makeTidy(*one);
-        StoreResult result { Outcome::NotNow };
-        for (int n = 0; result.outcome == Outcome::NotNow && n < MostPauses && !m_isStopped; ++n)
+        StoreResult result = one->sealed.giveBack();
+        while (result.outcome == Outcome::NotNow && std::chrono::steady_clock::now() < until && !m_isStopped)
         {
-            if (n > 0) { std::this_thread::sleep_for(Pause); }
+            std::this_thread::sleep_for(Pause);
             result = one->sealed.giveBack();
         }
         if (m_isStopped) { return { {}, { Outcome::Stopped } }; }

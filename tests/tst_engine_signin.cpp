@@ -1677,6 +1677,8 @@ void TestSignIn::holdsInTheseCasesToo_data()
     add("Edge refuses our cookie, and is slow to say so",
         { { Open, 0, 0, 1'000 }, { MarksAreRefused, 1, 0, 0 }, { Leave, 0, 0, 10 }, { Open, 0, 0, 1'000 }, { SignIn, 0, 0, 0 }, { Leave, 0, 0, 0 },
           { StoreIs, 0, 0, 3'585 }, { AnswersTake, 0, 2'900, 0 }, { OpenElsewhere, 0, 0, 179 }, { AnswersTake, 0, 10'100, 98'962 } });
+    add("the encryption is turned on while the folder of a page that failed is still being made",
+        { { NextPageFails, 0, 0, 0 }, { FileIsOpened, 1, 150, 0 }, { Erase, 1, 30, 82 }, { StoreComes, 0, 4'150, 0 } });
     add("broken before our cookie was ever there",
         { { StoreTakes, 1, 600, 5'000 }, { Open, 0, 0, 100 }, { AnswersTake, 1, 1'200, 580 }, { SignIn, 0, 0, 0 }, { Leave, 0, 0, 1'760 },
           { ProfileBreaks, 0, 0, 0 }, { StoreIs, 1, 0, 0 }, { Open, 0, 0, 249 }, { Leave, 0, 0, 10'000 } });

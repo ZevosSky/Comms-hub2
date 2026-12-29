@@ -576,6 +576,7 @@ SealedProfile::Result SealedProfile::giveBack()
     const Way before = std::exchange(way, { way.threads, Flush::Everything, true });
     Result result = getBack();
     way = before;
+    if (result.outcome == Outcome::Failed && disk::isInUse(m_error)) { result.outcome = Outcome::NotNow; }
     if (result.outcome != Outcome::Done || !counts()) { return result; }
     m_isGiven = m_isGiven || !wasInTheClear;
     // Got back earlier, without waiting for the disk. Who has it open can only be a browser that is ending.

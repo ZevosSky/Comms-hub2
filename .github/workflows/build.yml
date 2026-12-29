@@ -72,7 +72,7 @@ jobs:
           mt.exe -nologo "-inputresource:build\comms-hub.exe;#1" -out:manifest.xml
           if (-not (Select-String -Quiet PerMonitorV2 manifest.xml)) { throw "Not our manifest" }
       - name: Unit tests
-        timeout-minutes: 15
+        timeout-minutes: 20
         run: python tests/run.py build --timeout 240 -E "^tst_engine_views"
       # Under ctest the test programs print nothing here, so those that failed run again and write a file each.
       - name: What failed

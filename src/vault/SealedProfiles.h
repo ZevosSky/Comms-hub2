@@ -49,6 +49,7 @@ public:
     {
         int putAwayAfterMs = SealedProfile::SealAfterMs;
         int settleAfterMs = SealedProfile::SettleMs;
+        int edgeTakesMs = 20'000;                           ///< At most, until one that has just ended lets go of its files. See giveBack().
     };
     struct State
     {
@@ -94,8 +95,11 @@ public:
      * this object goes meanwhile, whoever comes next goes on.
      */
     void giveBack(std::function<void(const Given& given)> done);
+    /** So much has to be free for that. 0: nothing is encrypted, and whoever has no room left can turn it off all the same. */
+    static std::uint64_t neededFor(const Places& places);
     /** Whether there is room for that, or so much has to be free. Waits for the disk, a moment. */
     static std::uint64_t missingFor(const Places& places);
+    static QStringList damaged(const Places& places);       ///< Those that a file is kept of, see setAside().
     /** Whether there is anything that lies only here. */
     static bool hasAny(const Places& places);
 

@@ -145,7 +145,7 @@ It holds for whatever lies at that path, so do not use it for a folder that othe
 Two scripts make packages. Neither needs root. Both name what is missing before they start, use new work folders each time
 and delete nothing.
 
-- `packaging/linux/build-deb-system.sh <output folder>` packs that build as a `.deb` of under 1 MB for the Debian or
+- `packaging/linux/build-deb-system.sh <output folder>` packs that build as a `.deb` of under 2 MB for the Debian or
   Ubuntu release it runs on. Use this one where you can. It counts as newer than the bundle below, so moving over to it is
   a normal upgrade. A second package, `comms-hub-native-dock-wayland`, holds the module for the dock. It asks for exactly
   the Qt it was built with: after an update of Qt, build both again.
@@ -420,6 +420,7 @@ that nobody sees draw nothing (see Pace); and where there is no graphics card, n
   to restart it.
 - Without a graphics card (Linux), pages and windows are drawn without OpenGL, which would only be simulated and needs more
   than 100 MB for that. `--self-test` prints which way it is. Setting `QT_QUICK_BACKEND=rhi` brings OpenGL back.
+- On Linux the encryption is a small program of its own, `comms-hub-vault`. It takes about 4 MB.
 - The dock and the full window never exist at the same time, and only the theme in use is in memory. Dialogs, the find bar
   and the update check exist while they are in use.
 - Lists that a page could fill (notifications, questions, pop-outs, waiting messages) all have a limit.

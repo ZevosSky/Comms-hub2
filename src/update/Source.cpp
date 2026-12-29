@@ -16,7 +16,7 @@ namespace
 {
 
 // "-": nobody has written it down yet. Then nothing is proven, and release.yml stops and says which number belongs here.
-constexpr auto RepositoryId = "-";
+constexpr auto RepositoryId = "1513477487";
 
 const char* const builtIn[] = {
 #include "update/authorities.inc"

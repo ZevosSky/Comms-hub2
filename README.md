@@ -134,8 +134,7 @@ installed it:
   outside of its folder, the menu entry and the AppArmor profile. Losing the power in the middle of an update has not been
   tried; ending the program at any moment is a test, see `tests/update/archive.py` and `tests/windows/update.ps1`.
 
-There is no release yet, and `RepositoryId` in `src/update/Source.cpp` is still empty ("-"). Until the owner has filled that in,
-every copy only announces a new version, however it was installed.
+There is no release yet, so nothing of this has happened to anybody so far.
 
 "What counts as a genuine release", under "Security", says what is checked before anything is unpacked or started.
 
@@ -550,11 +549,11 @@ Once, in the settings of the repository on GitHub:
   token on your PC, and a classic one with the scope `repo` is one, too. So protect the account with a passkey and keep no token
   that you do not need.
 
-Two things in the files are still "-", and `release.yml` stops as long as one of them is:
+Two things in the files have to be right, and `release.yml` stops if one of them is missing ("-"):
 
 - `RepositoryId` in `src/update/Source.cpp`, the number that `gh api repos/ZevosSky/Comms-hub2 --jq .id` prints.
-- The hashes of Qt for Windows in `packaging/downloads.txt`. The step that fetches Qt in a run of `build.yml` prints the lines that
-  belong there, and `packaging/renew.py` writes them itself.
+- The hashes of Qt for Windows in `packaging/downloads.txt`. For another version of Qt the step that fetches it in a run of
+  `build.yml` prints the lines that belong there, and `packaging/renew.py` writes them itself.
 
 Then for each release:
 

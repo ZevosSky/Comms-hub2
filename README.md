@@ -370,9 +370,9 @@ comms-hub [--hidden] [--profile-dir <path>] [--self-test [--encrypt]] [--version
   its old name back; otherwise delete it.
 
 A version that has just installed itself changes nothing about this in its first half minute, because it may have to give way to the one
-before. An older Comms Hub that does not know `vault` asks you to sign in again. On Windows what it stores then counts from there on. On Linux it counts
-only if you use it for more than a week; otherwise you find the sign-ins from before again. The other one stays for 30 days, or until you
-turn the encryption off, as `vault/profiles/<app>.aside-…`.
+before. An older Comms Hub that does not know `vault` asks you to sign in again. On Windows what it stores then counts from there on. On
+Linux it counts only if you use it for more than a week; otherwise you find the sign-ins from before again. The other one stays for 30 days,
+or until you turn the encryption off, as `vault/profiles/<app>.aside-…`.
 
 "Remove app" can delete that app's profile as well. The built-in apps have "Sign out and clear data" instead: they stay,
 but their data goes. Gmail, Calendar and Tasks share one sign-in and are signed out together. If Comms Hub ends before the
@@ -670,7 +670,7 @@ installed already ask for just these.
 | `src/platform/dock/layer` | The module for the dock on Wayland, with the protocols it speaks |
 | `src/engine` | The interface to a browser engine, and its versions for WebView2 and Qt WebEngine |
 | `src/ui` | What is shown (the models), how it looks (`Theme`, `themes`), and the widgets by place |
-| `src/vault` | The key for encrypted profiles and the places where it is kept. For Linux also the encryption, the helper that shows the encrypted folder, and the move of older profiles into it. For Windows the encrypted file that a profile is while its app sleeps |
+| `src/vault` | The key for encrypted profiles and the places where it is kept. For Linux also the encryption, the helper that shows the encrypted folder, and the move of the profiles into it and back. For Windows the encrypted file that a profile is while its app sleeps |
 | `src/app` | The program: connects the three, and the desktop (tray, notifications, login item, updates) |
 | `src/update` | Which version starts and which one was the one before; whether a file of a release is genuine; in `root`, the program that installs one as root; in `tools`, the check for `release.yml` |
 | `src/starter` | `comms-hub.exe` for Windows: starts the newest version that works |

@@ -11,9 +11,9 @@
 #include <QPixmapCache>
 #include <QStyleHints>
 #include <QTransform>
-#include <QVarLengthArray>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <optional>
 
@@ -299,18 +299,18 @@ QImage render(const QSize& size, const QRectF& shape, double radius, const Body&
 struct Part
 {
     int from, length;
-    int to, fills;
+    int to, fills;                                          ///< 0: nothing. There are three only where the body is longer than its picture.
 };
 
 /** A body from `start` on that is `length` long, of a picture where it is `kept` long: both ends, and between them one line again and again. */
-QVarLengthArray<Part, 3> partsOf(int start, int length, int kept, int edge)
+std::array<Part, 3> partsOf(int start, int length, int kept, int edge)
 {
     const int all = kept + 2 * edge;
     const int first = start - edge;
-    if (kept == length) { return { { 0, all, first, all } }; }
+    if (kept == length) { return { { { 0, all, first, all }, {}, {} } }; }
     const int half = all / 2;
     const int second = start + length + edge - (all - half);
-    return { { 0, half, first, half }, { half, 1, first + half, second - first - half }, { half, all - half, second, all - half } };
+    return { { { 0, half, first, half }, { half, 1, first + half, second - first - half }, { half, all - half, second, all - half } } };
 }
 
 /** The painter in the pixels of the screen until the end of the scope. */
@@ -412,10 +412,14 @@ void paint(QPainter& painter, const QRectF& shape, double radius, const Body& bo
         if (body.isKept) { QPixmapCache::insert(key, kept); }
     }
     const OnScreen pixels(painter, screen);
-    const QVarLengthArray<Part, 3> rows = partsOf(whole.top(), whole.height(), tall, edge);
+    const std::array<Part, 3> rows = partsOf(whole.top(), whole.height(), tall, edge);
     for (const Part& column : partsOf(whole.left(), whole.width(), wide, edge))
     {
-        for (const Part& row : rows) { painter.drawPixmap(QRect(column.to, row.to, column.fills, row.fills), kept, QRect(column.from, row.from, column.length, row.length)); }
+        for (const Part& row : rows)
+        {
+            if (column.fills <= 0 || row.fills <= 0) { continue; }
+            painter.drawPixmap(QRect(column.to, row.to, column.fills, row.fills), kept, QRect(column.from, row.from, column.length, row.length));
+        }
     }
 }
 

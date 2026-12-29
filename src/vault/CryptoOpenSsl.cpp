@@ -4,6 +4,8 @@
  */
 #include "vault/Crypto.h"
 
+#include "vault/CryptoMemory.h"
+
 #include <openssl/core_names.h>
 #include <openssl/evp.h>
 #include <openssl/hmac.h>
@@ -47,6 +49,7 @@ std::unique_ptr<EVP_CIPHER_CTX, Free> begin(const SecretKey& key, const Nonce& n
 
 bool random(void* out, std::size_t bytes)
 {
+    mustBeOurs(out, bytes);
     return bytes <= MostAtOnce && RAND_bytes(static_cast<unsigned char*>(out), int(bytes)) == 1;
 }
 
@@ -62,6 +65,8 @@ bool fileKey(const SecretKey& master, const FileSalt& salt, std::uint8_t number,
 bool seal(const SecretKey& key, const Nonce& nonce, std::string_view with, const std::uint8_t* plain, std::size_t bytes, std::uint8_t* out)
 {
     if (bytes > MostAtOnce) { return false; }
+    mustBeOurs(plain, bytes);
+    mustBeOurs(out, bytes + TagBytes);
     const auto context = begin(key, nonce, with, true);
     int done = 0;
     int rest = 0;
@@ -75,6 +80,8 @@ bool open(const SecretKey& key, const Nonce& nonce, std::string_view with, const
     if (bytes < TagBytes || bytes > MostAtOnce) { return false; }
     const auto context = begin(key, nonce, with, false);
     const std::size_t length = bytes - TagBytes;
+    mustBeOurs(sealed, bytes);
+    mustBeOurs(out, length);
     std::array<std::uint8_t, TagBytes> tag;
     std::memcpy(tag.data(), sealed + length, tag.size());
     int done = 0;

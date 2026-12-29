@@ -44,3 +44,9 @@ else()
         target_sources(stress PRIVATE tests/stress/input/NoSystemInput.cpp)
     endif()
 endif()
+
+# Built by name as well: the program that opens the sign-in pages for .github/workflows/linux-lab.yml.
+if(TARGET Qt6::WebEngineWidgets)
+    add_executable(pages_lab EXCLUDE_FROM_ALL tests/lab/pages_lab.cpp resources/resources.qrc)
+    target_link_libraries(pages_lab PRIVATE hub_engine Qt6::WebEngineWidgets)
+endif()

@@ -688,7 +688,7 @@ installed already ask for just these.
 | `src/app` | The program: connects the three, and the desktop (tray, notifications, login item, updates) |
 | `src/update` | Which version starts and which one was the one before; whether a file of a release is genuine; in `root`, the program that installs one as root; in `tools`, the check for `release.yml` |
 | `src/starter` | `comms-hub.exe` for Windows: starts the newest version that works |
-| `tests` | Qt Test programs; `wayland` holds a small desktop for the dock, `windows` a test on a real one, `lab` questions to the real Edge and to Windows |
+| `tests` | Qt Test programs; `wayland` holds a small desktop for the dock, `windows` a test on a real one, `lab` questions to the real Edge, to Windows and to the finished Linux program |
 
 To run the tests with memory checking (GCC or Clang):
 

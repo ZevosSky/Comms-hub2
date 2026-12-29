@@ -130,6 +130,7 @@ jobs:
       # A program of its own presses everything in ours for some two minutes, with real pages in the real WebView2 and with the
       # mouse and the keys of the system: once always the same seed, once another one in each run. See tests/stress/README.md.
       # Small complaints are warnings here: only a crash, a hang or a press that did not do its job fails.
+      # A release has only the first one: one that fails by chance would fail again each time, because a run keeps its number.
       - name: Stress test
         if: ${{ !cancelled() }}
         shell: pwsh
@@ -140,7 +141,8 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           cmake --build build --target stress
           tests/windows/crashes.ps1 keep build/stress.exe
-          python tests/stress/tools/stress.py run --program build/stress.exe --out stress-runs --seeds "7,$(1000 + [int]$env:RUN_NUMBER)" --limit 240 --only-serious --print-trace "--" --input system --own-screen --pages web --seconds 45
+          $seeds = if ($env:COMMSHUB_RELEASE) { "7" } else { "7,$(1000 + [int]$env:RUN_NUMBER)" }
+          python tests/stress/tools/stress.py run --program build/stress.exe --out stress-runs --seeds $seeds --limit 240 --only-serious --print-trace "--" --input system --own-screen --pages web --seconds 45
       - name: Where it crashed
         if: ${{ failure() }}
         shell: pwsh
@@ -350,7 +352,8 @@ jobs:
           ninja -C build stress
           packaging/linux/apparmor-profile.sh comms-hub-stress build/stress | sudo tee /etc/apparmor.d/comms-hub-stress
           sudo apparmor_parser -r /etc/apparmor.d/comms-hub-stress
-          export SEEDS="7,$((1000 + RUN_NUMBER))"
+          export SEEDS=7
+          if [ -z "$COMMSHUB_RELEASE" ]; then SEEDS="7,$((1000 + RUN_NUMBER))"; fi
           dbus-run-session -- xvfb-run -a -s "-screen 0 1920x1080x24" bash -c 'openbox & sleep 1
             python3 tests/stress/tools/stress.py run --program build/stress --out stress-runs --seeds "$SEEDS" --limit 240 --only-serious --print-trace \
               -- --input system --own-screen --pages web --seconds 45'

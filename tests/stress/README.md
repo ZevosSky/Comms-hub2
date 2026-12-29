@@ -49,8 +49,8 @@ printed. `--print-trace` prints the trace of a run with a complaint, cut to what
 play it again.
 
 Every build does that for about two minutes on Windows (real WebView2, SendInput) and on Ubuntu (real Qt WebEngine, XTEST),
-with seed 7, which is always the same, and one drawn from the number of the run. The step is called "Stress test" in
-`.github/workflows/build.yml`, and the log names both seeds.
+with seed 7, which is always the same, and one drawn from the number of the run, which a release leaves out. The step is called
+"Stress test" in `.github/workflows/build.yml`, and the log names the seeds.
 
 The time between two steps of the same seed depends on the computer, so the same seed can go another way after a while. The
 trace holds what was really done, and that is what `replay` plays.

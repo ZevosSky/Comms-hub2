@@ -48,6 +48,7 @@
 #include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QThread>
 #include <QTimer>
 #include <QVBoxLayout>
 #if __has_include(<QWebEngineView>)
@@ -75,9 +76,30 @@
 #include <signal.h>
 #include <unistd.h>
 #endif
+#ifdef Q_OS_LINUX
+#include <sys/syscall.h>
+
+#include <atomic>
+#endif
 
 using namespace Qt::StringLiterals;
 using namespace hub;
+
+#ifdef Q_OS_LINUX
+/** What the disk needs to write something out for good. An old one takes long under load. */
+static std::atomic<int> flushMs { 0 };
+// The engine finds these two before those of the C library.
+extern "C" Q_DECL_EXPORT int fsync(int file)
+{
+    QThread::msleep(static_cast<unsigned long>(flushMs));
+    return static_cast<int>(syscall(SYS_fsync, file));
+}
+extern "C" Q_DECL_EXPORT int fdatasync(int file)
+{
+    QThread::msleep(static_cast<unsigned long>(flushMs));
+    return static_cast<int>(syscall(SYS_fdatasync, file));
+}
+#endif
 
 namespace
 {
@@ -1170,6 +1192,34 @@ private slots:
             LOAD(view, m_site->url(u"/check"_s));
             EXPECT_TITLE(view, goesOn ? u"c:session=1"_s : u"c:"_s);
         }
+    }
+
+    /** The engine goes on writing after a profile has gone. A page that opened meanwhile had no cookie at all. */
+    void signInSurvivesAQuickWake()
+    {
+#ifdef Q_OS_LINUX
+        const auto restore = qScopeGuard([] { flushMs = 0; });
+        flushMs = 100;
+        m_site->page(u"/check"_s, "<script>document.title = 'c:' + document.cookie</script>");
+        const QString id = u"quick"_s;
+        for (const QByteArray number : { "1", "2", "3" })
+        {
+            m_site->page(u"/signin"_s, "<script>document.cookie = 'account=" + number + "; max-age=86400'; document.cookie = 'session=" + number
+                                           + "'; document.title = 'in " + number + "'</script>");
+            {
+                const Shown view(makeView(id));
+                LOAD(view, m_site->url(u"/signin"_s));
+                EXPECT_TITLE(view, u"in "_s + QString::fromLatin1(number));
+            }
+            m_engine->releaseProfile(id);
+            QTRY_COMPARE(liveProfiles(), 0);
+            const Shown view(makeView(id));
+            LOAD(view, m_site->url(u"/check"_s));
+            EXPECT_TITLE(view, u"c:account=%1; session=%1"_s.arg(QLatin1StringView(number)));
+        }
+#else
+        QSKIP("Written for Linux, where the test can make the disk slow.");
+#endif
     }
 
     void signInOutlastsAKill()

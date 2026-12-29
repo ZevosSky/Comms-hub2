@@ -305,6 +305,34 @@ jobs:
           if-no-files-found: error
           path: out/build/update-check
 
+  # The .rpm is made on Ubuntu. Before a release, and in a run by hand, it goes onto the systems that it is for: it is installed there, asked
+  # for its version, searched for missing libraries, and removed. The images are pinned like the actions, by the digest that
+  # "docker buildx imagetools inspect fedora:45" shows. What the package asks for comes from the distribution as it is on that day.
+  rpm:
+    name: The .rpm on ${{ matrix.system }}
+    needs: linux
+    if: inputs.release || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { system: Fedora, image: "fedora:45@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c" }
+          - { system: openSUSE, image: "opensuse/tumbleweed@sha256:e60c6a8a355441262817dc4bec5a1068ada8bb4f9d3de7ad75bd5c59e3c8ba90" } # Snapshot 20261228
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: comms-hub-native-linux
+          path: files
+      - name: Install, look, remove
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: docker run --rm -v "$PWD:/from:ro" "$IMAGE" /from/packaging/linux/try-rpm.sh "/from/$(ls files/*.rpm)"
+
   # A test, and no package for users: that the program works with the Qt and the engine of a distribution, which has other fixes and
   # H.264. Ubuntu's engine misses security fixes, hence --old-engine. A virtual machine and not a container, because the sandbox
   # and AppArmor belong to what is tested.

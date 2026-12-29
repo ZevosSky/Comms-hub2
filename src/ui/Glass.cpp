@@ -5,7 +5,6 @@
 #include "ui/Glass.h"
 
 #include <QDeadlineTimer>
-#include <QEasingCurve>
 #include <QGuiApplication>
 #include <QImage>
 #include <QPainter>
@@ -15,7 +14,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <numbers>
 #include <optional>
 
 #if __has_include(<QAccessibilityHints>)
@@ -341,24 +339,126 @@ void paintApart(QPainter& painter, const QRectF& area, const QString& key, const
     painter.drawPixmap(place.topLeft(), kept);
 }
 
-QRectF glide(const QRectF& from, const QRectF& to, double way)
+namespace
 {
-    if (way <= 0) { return from; }
-    if (way >= 1) { return to; }
-    constexpr double There = .78;                           // Of the way; in what is left it comes to rest.
-    constexpr double Most = 20;                             // It is a drop and not a rope, however far it goes.
-    const double moved = QEasingCurve(QEasingCurve::InOutCubic).valueForProgress(std::min(way / There, 1.0));
-    const double apart = std::hypot(to.center().x() - from.center().x(), to.center().y() - from.center().y());
-    const double most = std::min(Most, apart * .4);
-    const double stretch = way < There ? most * std::pow(std::sin(std::numbers::pi * way / There), 2)
-                                       : -most * .08 * std::sin(std::numbers::pi * (way - There) / (1 - There));
-    const auto between = [moved](double a, double b) { return a + (b - a) * moved; };
-    QSizeF size(between(from.width(), to.width()), between(from.height(), to.height()));
+
+/** A damped spring: `stiff` in radians a second, and below 1 it passes its place by a trace before it rests. */
+struct Spring
+{
+    double stiff;
+    double damped;
+
+    double fall() const { return stiff * damped; }
+    double swing() const { return stiff * std::sqrt(1 - damped * damped); }
+};
+constexpr Spring InFront { 22, .8 };
+constexpr Spring Behind { 15, .92 };
+
+} // namespace
+
+double Glide::Edge::now(double seconds) const
+{
+    const Spring& spring = leads ? InFront : Behind;
+    const double swing = spring.swing();
+    const double other = (speed + spring.fall() * away) / swing;
+    return to + std::exp(-spring.fall() * seconds) * (away * std::cos(swing * seconds) + other * std::sin(swing * seconds));
+}
+
+double Glide::Edge::pace(double seconds) const
+{
+    const Spring& spring = leads ? InFront : Behind;
+    const double swing = spring.swing();
+    const double other = (speed + spring.fall() * away) / swing;
+    return std::exp(-spring.fall() * seconds) * ((other * swing - spring.fall() * away) * std::cos(swing * seconds)
+                                                 - (away * swing + spring.fall() * other) * std::sin(swing * seconds));
+}
+
+void Glide::start(const QRectF& from, const QRectF& to)
+{
+    m_left = { .to = from.left() };
+    m_top = { .to = from.top() };
+    m_right = { .to = from.right() };
+    m_bottom = { .to = from.bottom() };
+    m_size = from.size();
+    send(to, to.center() - from.center());
+}
+
+void Glide::turn(double ms, const QRectF& to)
+{
+    const double seconds = ms / 1000;
+    const QRectF seen = at(ms);
+    const QSizeF usual = m_size + (m_to.size() - m_size) * done(ms);
+    const bool wasUpright = m_upright;
+    const bool forward = m_upright ? m_bottom.leads : m_right.leads;
+    for (Edge* edge : { &m_left, &m_top, &m_right, &m_bottom }) { *edge = { .to = edge->now(seconds), .speed = edge->pace(seconds) }; }
+    // The springs may be further apart than the drop is long, and at() measures from the one in front. If the other one is in
+    // front now, that one belongs where it is seen.
+    const QPointF way = to.center() - seen.center();
+    if (((m_upright ? way.y() : way.x()) > 0) != forward)
+    {
+        Edge& front = m_upright ? (forward ? m_top : m_bottom) : (forward ? m_left : m_right);
+        Edge& back = m_upright ? (forward ? m_bottom : m_top) : (forward ? m_right : m_left);
+        const double place = m_upright ? (forward ? seen.top() : seen.bottom()) : (forward ? seen.left() : seen.right());
+        back.to += place - front.to;
+        front.to = place;
+    }
+    m_size = usual;
+    send(to, way);
+    if (m_upright != wasUpright) { m_size = seen.size(); }
+}
+
+/** The edges stand where they are, and have their speed. */
+void Glide::send(const QRectF& to, const QPointF& way)
+{
+    m_to = to;
+    m_far = std::hypot(to.center().x() - (m_left.to + m_right.to) / 2, to.center().y() - (m_top.to + m_bottom.to) / 2);
+    m_upright = std::abs(way.y()) > std::abs(way.x());
+    const auto pull = [](Edge& edge, double place, bool leads)
+    {
+        edge.away = edge.to - place;
+        edge.to = place;
+        edge.leads = leads;
+    };
+    pull(m_left, to.left(), way.x() < 0);
+    pull(m_right, to.right(), way.x() > 0);
+    pull(m_top, to.top(), way.y() < 0);
+    pull(m_bottom, to.bottom(), way.y() > 0);
+}
+
+QRectF Glide::at(double ms) const
+{
+    constexpr double Most = 26;                             // It is a drop and not a rope, however far it goes.
+    if (ms >= Ms) { return m_to; }
+    const double seconds = std::max(ms, 0.0) / 1000;
+    const QRectF drawn(QPointF(m_left.now(seconds), m_top.now(seconds)), QPointF(m_right.now(seconds), m_bottom.now(seconds)));
+    const double share = done(ms);
+    const QSizeF usual = m_size + (m_to.size() - m_size) * share;
+    const double longer = m_upright ? drawn.height() - usual.height() : drawn.width() - usual.width();
+    const double stretch = Most * std::tanh(longer / Most);
     // What it gains in length it loses in width.
-    const bool upright = std::abs(to.center().y() - from.center().y()) > std::abs(to.center().x() - from.center().x());
-    size += upright ? QSizeF(-stretch * .22, stretch) : QSizeF(stretch, -stretch * .22);
-    const QPointF centre(between(from.center().x(), to.center().x()), between(from.center().y(), to.center().y()));
+    const QSizeF size = usual + (m_upright ? QSizeF(-stretch * .16, stretch) : QSizeF(stretch, -stretch * .16));
+    // What is too long is taken from its end: in front it stays where the spring has it.
+    const double back = (longer - stretch) / 2;
+    QPointF centre = drawn.center();
+    if (m_upright) { centre.ry() += m_bottom.leads ? back : -back; }
+    else { centre.rx() += m_right.leads ? back : -back; }
     return { centre - QPointF(size.width() / 2, size.height() / 2), size };
+}
+
+double Glide::left(double ms) const
+{
+    if (ms >= Ms) { return 0; }
+    const Edge& end = m_upright ? (m_top.leads ? m_bottom : m_top) : (m_left.leads ? m_right : m_left);
+    return std::abs(end.now(std::max(ms, 0.0) / 1000) - end.to);
+}
+
+double Glide::done(double ms) const
+{
+    if (ms >= Ms || m_far <= 0) { return 1; }
+    const double seconds = std::max(ms, 0.0) / 1000;
+    const QPointF centre((m_left.now(seconds) + m_right.now(seconds)) / 2, (m_top.now(seconds) + m_bottom.now(seconds)) / 2);
+    const QPointF still = m_to.center() - centre;
+    return std::clamp(1 - std::hypot(still.x(), still.y()) / m_far, 0.0, 1.0);
 }
 
 bool isUnwanted()

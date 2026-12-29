@@ -1154,6 +1154,25 @@ void TestVaultKeys::aPassphraseTakesTheOldKeyAway()
     compareKeys(start(u"passphrase"_s).answer.keys);
     QCOMPARE(keyring.items.size(), 0);
     QVERIFY(!unlock().contains(u"old"_s));
+
+    // The same, and the passphrase is given up again before the old key was deleted. The new one has its name, and has to stay.
+    QVERIFY(change({}, u"passphrase"_s));
+    keyring.restart();
+    QCOMPARE(start().after.place, KeyPlace::GnomeKeyring);
+    keyring.onCall = [&](const QString& method) { if (method == "GetSecret"_L1) { keyring.collections[u"login"_s] = true; } };
+    QVERIFY(change(u"passphrase"_s));
+    keyring.onCall = {};
+    keyring.collections[u"login"_s] = false;
+    QVERIFY(unlock().contains(u"old"_s));
+    QVERIFY(change({}, u"passphrase"_s));
+    for (int i = 0; i < 3; ++i)
+    {
+        compareKeys(start().answer.keys);
+        keyring.restart();
+    }
+    QCOMPARE(start().after.place, KeyPlace::GnomeKeyring);
+    QCOMPARE(keyring.items.size(), 1);
+    QVERIFY(!unlock().contains(u"old"_s));
     QCOMPARE(keyring.questions, 0);
 }
 

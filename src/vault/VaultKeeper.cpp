@@ -479,9 +479,7 @@ VaultChange VaultKeeper::useThisComputer(const SecretText& before)
     const bool isShared = isCopy();
     const QString id = isShared ? VaultFile::newId() : m_file.id;
     if (!crypto::random(key.data(), SecretKey::Bytes) || !keepOnThisComputer(id, key, unlock)) { return VaultChange::Failed; }
-    QJsonArray old = isShared ? QJsonArray() : oldOf(m_file, false);
-    for (qsizetype i = old.size() - 1; i >= 0; --i) { if (old[i][Id].toString() == id) { old.removeAt(i); } } // Those places are in use again.
-    if (!old.isEmpty()) { unlock.insert(Old, old); }
+    if (const QJsonArray old = oldOf(m_file, false); !isShared && !old.isEmpty()) { unlock.insert(Old, old); }
     return moveTo(now->keys, key, unlock, id) ? VaultChange::Done : VaultChange::Failed;
 }
 

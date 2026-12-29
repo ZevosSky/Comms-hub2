@@ -550,11 +550,12 @@ private slots:
         QVERIFY(computer.setPassphrase(u"right"_s));
         {
             VaultQuestion question(computer.prepare(), true, 60000);
-            bool hasAsked = false;
-            QTimer::singleShot(2500, &question, [&] { hasAsked = User::boxInFront(); question.call(); });
-            User user({ { Unlock, User::types(u"right"_s) } });
+            bool isTime = false;
+            bool isEarly = false;
+            QTimer::singleShot(1500, &question, [&] { isTime = true; question.call(); });
+            User user({ { Unlock, [&](Box& box) { isEarly = !isTime; User::types(u"right"_s)(box); } } });
             QVERIFY(question.open());
-            QVERIFY(user.isDone() && !hasAsked);
+            QVERIFY(user.isDone() && !isEarly);
             QVERIFY(question.isCalled());                   // Now the user is there, and wants to see the window.
         }
         {
@@ -706,9 +707,11 @@ private slots:
         const int questions = keyring.questions;
         {
             VaultQuestion question(computer.prepare(), false);
+            bool isTime = false;
             bool isInTheWay = false;
-            QTimer::singleShot(4500, &question, [&] { isInTheWay = User::boxInFront() || keyring.questions == questions; question.call(); });
-            User user({ { u"Waiting for your keyring"_s, User::clicks(u"Quit"_s), u"Your desktop asks for its password."_s } });
+            QTimer::singleShot(4500, &question, [&] { isTime = keyring.questions > questions; question.call(); });
+            User user({ { u"Waiting for your keyring"_s, [&](Box& box) { isInTheWay = !isTime; User::clicks(u"Quit"_s)(box); },
+                          u"Your desktop asks for its password."_s } });
             QVERIFY(!question.open());
             QVERIFY(user.isDone() && !isInTheWay);
         }
@@ -851,6 +854,15 @@ private slots:
         QTRY_VERIFY(!box());
         QCOMPARE(place(), KeyPlace::KeyFile);
         QCOMPARE(contentOf(vault.root() + u"/mail/data/Cookies"_s), "signed in");
+
+        // The window that the box belongs to goes, for example to the dock. There is no second box before the first one is answered.
+        app.askForPassphrase(PassphraseStep::Set);
+        fill({ u"third one"_s, u"third one"_s });
+        delete box();
+        app.askForPassphrase(PassphraseStep::Set);
+        QVERIFY(!box());
+        QTRY_COMPARE(place(), KeyPlace::Passphrase);
+        QTRY_COMPARE(message(), words::keyChanged(PassphraseStep::Set));
     }
 
     /** The program ends while it is being written, for example with the computer. */

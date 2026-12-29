@@ -267,6 +267,22 @@ private slots:
         shoot(&box, QStringLiteral("box-long"));
     }
 
+    void aBoxThatGetsItsTextLaterLooksTheSame()
+    {
+        struct Later : Box
+        {
+            Later() : Box(QStringLiteral("Comms Hub"), {}, {}, { QStringLiteral("Quit") }, nullptr) {}
+            using Box::setTexts;
+        };
+        Later later;
+        later.setTexts(QStringLiteral("Waiting"), QStringLiteral("For something."));
+        Box box(QStringLiteral("Comms Hub"), QStringLiteral("Waiting"), QStringLiteral("For something."), { QStringLiteral("Quit") }, nullptr);
+        QCOMPARE(later.sizeHint(), box.sizeHint());
+        later.setTexts(QStringLiteral("Waiting"), {});
+        Box bare(QStringLiteral("Comms Hub"), QStringLiteral("Waiting"), {}, { QStringLiteral("Quit") }, nullptr);
+        QCOMPARE(later.sizeHint(), bare.sizeHint());
+    }
+
     void aTextBoxAsksForOneLine()
     {
         Shell shell;

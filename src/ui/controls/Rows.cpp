@@ -222,9 +222,7 @@ void ChoiceRow::setOptions(const QStringList& options, int chosen)
             {
                 if (m_options.at(index)->hasFocus()) { m_head->setFocus(Qt::TabFocusReason); }
                 setOpen(false);
-                if (index == m_chosen) { return; }
-                if (m_chosen >= 0) { m_options.at(m_chosen)->setChecked(true); } // Until the choice has really changed. It may be refused.
-                emit this->chosen(index);
+                if (index != m_chosen) { emit this->chosen(index); }
             });
             m_options.append(button);
         }

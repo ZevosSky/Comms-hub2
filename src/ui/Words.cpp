@@ -332,7 +332,7 @@ QString keyNotChanged(PassphraseStep step, bool wrong)
 
 QString folderHadStopped()
 {
-    return QStringLiteral("The encrypted folder had stopped, so Comms Hub has started again. What you had typed and not sent may be gone.");
+    return QStringLiteral("Comms Hub had to start again. What you had not sent may be gone.");
 }
 
 QString fellAsleep(const Service& service)

@@ -53,6 +53,13 @@ QString protection(const DiskProtection& now);            ///< Below its heading
 /** Why the encrypted folder can't be opened on this system. One sentence. */
 QString obstacle(DiskProtection::Obstacle what, const QString& detail);
 QString whatHelps(DiskProtection::Obstacle what);         ///< One sentence more: "Install it and start Comms Hub again."
+/** What the user should know before that, one paragraph each. */
+QStringList beforeEncrypting();
+QStringList beforeDecrypting(bool byPassphrase);
+QString roomToDecrypt(qint64 bytes);                      ///< So much is missing.
+QString notEncrypted();                                   ///< The user has just asked for it.
+QString decrypted();                                      ///< Done, after a start.
+QString notDecrypted(const QString& name, qint64 neededBytes, const QString& why); ///< `name`: of the app that it failed at, or empty.
 QString encrypting(const QString& name);                  ///< On the app's page, meanwhile.
 QString keyChanged(PassphraseStep step);                  ///< Done.
 QString keyNotChanged(PassphraseStep step, bool wrong);   ///< `wrong`: the passphrase of now was not the right one.

@@ -323,6 +323,7 @@ private slots:
         QTest::newRow("dark") << true << 1.0;
         QTest::newRow("light") << false << 1.0;
         QTest::newRow("dark-150") << true << 1.5;
+        QTest::newRow("light-150") << false << 1.5;
         QTest::newRow("light-200") << false << 2.0;
     }
 
@@ -344,6 +345,13 @@ private slots:
         using Obstacle = DiskProtection::Obstacle;
         const QStringList names { u"Slack"_s, u"Microsoft Teams"_s, u"Google Calendar"_s, u"My own mail"_s };
         const std::initializer_list<std::pair<const char16_t*, DiskProtection>> states {
+            { u"off", { .state = State::Off } },
+            { u"off-on-trial", { .state = State::Off, .isOnTrial = true } },
+            { u"turning-on", { .state = State::Off, .isChanging = true } },
+            { u"no-package-asked", { .state = State::Off, .hindrance = words::obstacle(Obstacle::NoPackage, {}) + u' ' + words::whatHelps(Obstacle::NoPackage) } },
+            { u"not-decrypted", { .state = State::Encrypted, .key = Key::Keyring, .hindrance = words::notDecrypted(u"Google Calendar"_s, 0, u"it is damaged"_s) } },
+            { u"on-trial", { .state = State::Encrypted, .key = Key::Keyring, .isOnTrial = true } },
+            { u"leaving", { .state = State::Encrypted, .key = Key::Keyring, .isChanging = true, .isLeaving = true } },
             { u"keyring", { .state = State::Encrypted, .key = Key::Keyring } },
             { u"keyring-open", { .state = State::Encrypted, .key = Key::OpenKeyring, .hasTraces = true } },
             { u"file", { .state = State::Encrypted, .key = Key::File } },
@@ -376,7 +384,7 @@ private slots:
                 shell.app.draw();
                 settle();
                 QVERIFY(atRest(window));
-                QWidget* const group = row(window, protection.isOn() ? u"settings.openedWith"_s : u"settings.notEncrypted"_s);
+                QWidget* const group = row(window, u"settings.encrypt"_s);
                 QVERIFY(group);
                 QScrollArea* area = nullptr;
                 for (QWidget* parent = group; !area; parent = parent->parentWidget()) { area = qobject_cast<QScrollArea*>(parent); }

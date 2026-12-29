@@ -81,6 +81,17 @@ QStringList answer(ProfileVault& vault, QStringList presses, bool& goesOn, const
 }
 
 #ifdef Q_OS_WIN
+/** As the user does it in the settings. */
+bool turnOn(ProfileVault& vault)
+{
+    QEventLoop loop;
+    bool isDone = false;
+    QObject::connect(&vault, &ProfileVault::turnedOn, &loop, [&](bool done) { isDone = done; loop.quit(); });
+    vault.turnOn();
+    loop.exec();
+    return isDone;
+}
+
 class PageEngine final : public Engine
 {
 public:
@@ -182,6 +193,7 @@ private slots:
     {
 #ifdef Q_OS_WIN
         const QString awake = data(u"profiles/EBWebView/WV2Profile_app-chat/Network/Cookies"_s);
+        QVERIFY(turnOn(*vaultIn()));
         const auto vault = vaultIn();
         open(*vault);
         QCOMPARE(vault->state().stage, Stage::Ready);
@@ -231,10 +243,17 @@ private slots:
         const auto quit = [](ProfileVault& vault) { vault.end(std::chrono::seconds(20)); };
         put(mail, "signed in");
         {
+            const auto off = start(true);
+            QCOMPARE(off->state().inClear, VaultState::InClear::Off);
+            off->turnOn();                                  // Nobody can press it, and it would do nothing.
+            QVERIFY(!off->store() && !QFile::exists(data(u"vault"_s)));
+        }
+        QVERIFY(turnOn(*vaultIn()));
+        {
             const auto first = start(true);
             QCOMPARE(first->state().stage, Stage::Ready);
             QCOMPARE(first->state().inClear, VaultState::InClear::NextTime);
-            QVERIFY(first->store() && !QFile::exists(data(u"vault/vault.json"_s)));
+            QVERIFY(first->store());
             first->goOn();                                  // It has no key, so not before the next start.
             quit(*first);
             QCOMPARE(contentOf(mail), "signed in");
@@ -272,7 +291,7 @@ private slots:
 #ifdef Q_OS_WIN
         const auto cookies = [this](const QString& name) { return data(u"profiles/EBWebView/WV2Profile_%1/Network/Cookies"_s.arg(name)); };
         const auto vault = vaultIn();
-        open(*vault);
+        QVERIFY(turnOn(*vault));
         HubOptions options;
         options.dataFolder = m_folder->path();
         options.downloadFolder = m_folder->path();

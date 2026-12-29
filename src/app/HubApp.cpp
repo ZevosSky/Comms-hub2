@@ -280,6 +280,7 @@ void HubApp::start()
         m_config->update([&](HubConfig& config) { config.settings.toldOfOpenFolder = isOpen; });
     }
     if (!isOpen && m_config->loadProblem().isEmpty()) { tellWhatRuns(); }
+    tellOfVault();
     if (!m_updates->ready().isEmpty()) { onUpdateChanged(); }
 }
 
@@ -299,6 +300,8 @@ void HubApp::startPages()
     });
     connect(vault, &ProfileVault::changed, this, &HubApp::scheduleRender);
     connect(vault, &ProfileVault::keyChanged, this, &HubApp::onKeyChanged);
+    connect(vault, &ProfileVault::turnedOn, this, &HubApp::onEncrypted);
+    connect(vault, &ProfileVault::roomFound, this, &HubApp::onRoomFound);
     QStringList first { ProfileVault::folderOf(m_config->config().settings.activeServiceId) };
     for (const Service& service : m_config->config().services) { if (service.enabled && service.keepAlive) { first.append(ProfileVault::folderOf(service.id)); } }
     vault->takeOver(first);

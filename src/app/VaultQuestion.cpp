@@ -54,6 +54,9 @@ public:
         case VaultState::Waits::ForMount:
             setTexts(u"Another Comms Hub is still ending"_s, u"It writes the last of your apps' data. Then this one goes on by itself."_s);
             break;
+        case VaultState::Waits::ToGiveBack:
+            setTexts(u"Decrypting your sign-ins"_s, u"This can take a few minutes. If you quit now, the next start does it."_s);
+            break;
         }
     }
 };
@@ -128,7 +131,13 @@ void VaultQuestion::onOpened()
 
 void VaultQuestion::onChanged()
 {
-    if (m_vault.state().stage != VaultState::Stage::Opening || m_passphrase) { return; }
+    if (m_vault.state().stage != VaultState::Stage::Opening) { return; }
+    if (m_passphrase && m_vault.state().waits == VaultState::Waits::ToGiveBack)
+    {
+        m_passphrase->succeed();                            // It was right, and what comes now takes longer than a box can say "Opening…".
+        m_passphrase.release()->deleteLater();
+    }
+    if (m_passphrase) { return; }
     if (m_vault.state().waits == VaultState::Waits::ForUser)
     {
         m_patience.stop();
@@ -177,7 +186,8 @@ void VaultQuestion::askForPassphrase()
 {
     m_isHidden = false;
     if (m_tray) { m_tray.release()->deleteLater(); }        // It may be its own signal that has led here.
-    m_passphrase = std::make_unique<PassphraseBox>(PassphraseStep::Unlock, nullptr, m_reason);
+    const QString reason = m_vault.state().isLeaving ? u"This time it is to decrypt your sign-ins."_s : m_reason;
+    m_passphrase = std::make_unique<PassphraseBox>(PassphraseStep::Unlock, nullptr, reason);
     connect(m_passphrase.get(), &PassphraseBox::entered, this, [this](const QString& now) { m_vault.open(secretFrom(now)); });
     connect(m_passphrase.get(), &PassphraseBox::finished, this, [this](int answer) { if (answer == 0) { end(false); } });
     connect(m_passphrase.get(), &PassphraseBox::forgotten, this, [this]
@@ -218,7 +228,7 @@ bool VaultQuestion::startAfresh(QWidget* parent)
     const QString place = QDir::toNativeSeparators(asidePlaceFor(folder));
     const QString text = u"You sign in to all your apps again. The encrypted data is not deleted: it moves to %1."_s.arg(place);
     if (ask(parent, u"Start afresh?"_s, text, { u"Cancel"_s, u"Start afresh"_s }, 0) == 0) { return false; }
-    if (!putVaultAside(folder).isEmpty()) { return true; }
+    if (!m_vault.putAside().isEmpty()) { return true; }
     ask(parent, u"The encrypted data could not be moved"_s,
         u"Another program may be using the folder %1. Nothing was changed."_s.arg(QDir::toNativeSeparators(folder)), { u"Close"_s }, 0);
     return false;

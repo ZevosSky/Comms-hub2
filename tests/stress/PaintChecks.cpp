@@ -75,6 +75,7 @@ public:
     void find(const QString&, bool) override {}
     void openDevTools() override {}
     void changeSettings(const Settings&) override {}
+    void encryptSignIns(bool) override {}
     void askForPassphrase(PassphraseStep) override {}
     void enterDockMode() override {}
     void enterFullMode() override {}

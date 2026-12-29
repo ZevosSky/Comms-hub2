@@ -541,6 +541,7 @@ private slots:
             for (const Key key : { Key::Account, Key::Keyring, Key::OpenKeyring, Key::FileForNow, Key::File, Key::Passphrase }) { all.append({ .state = state, .key = key }); }
         }
         const qsizetype encrypted = all.size();
+        all.append({ .state = State::Off });
         all.append({ .state = State::NotHere });
         all.append({ .state = State::NoKeyPlace });
         all.append({ .state = State::NextTime });
@@ -558,12 +559,24 @@ private slots:
             notes.insert(shown.note);
             const bool isOn = i < encrypted;
             const bool byPassphrase = isOn && all.at(i).key == Key::Passphrase;
-            QCOMPARE(idsOf(&shown).join(u' '), !isOn ? QStringLiteral("settings.notEncrypted") : byPassphrase ? QStringLiteral("settings.openedWith settings.passphrase")
-                                                                                                              : QStringLiteral("settings.openedWith"));
+            const bool isOff = all.at(i).state == State::Off;
+            QStringList ids;
+            if (all.at(i).state != State::NotHere) { ids += QStringLiteral("settings.encrypt"); }
+            if (!isOn && !isOff) { ids += QStringLiteral("settings.notEncrypted"); }
+            if (isOn) { ids += QStringLiteral("settings.openedWith"); }
+            if (byPassphrase) { ids += QStringLiteral("settings.passphrase"); }
+            QCOMPARE(idsOf(&shown).join(u' '), ids.join(u' '));
             QCOMPARE(shown.note.contains(QStringLiteral("Stored encrypted")), isOn);
-            if (!isOn) { QCOMPARE(shown.items.first().text, QStringLiteral("Not encrypted")); }
-            else { QCOMPARE(shown.items.first().chosen, byPassphrase ? 1 : 0); }
+            if (all.at(i).state != State::NotHere)          // Also where it can't be done right now: the user wants it, and can stop wanting it.
+            {
+                QCOMPARE(shown.items.first().on, !isOff);
+                QVERIFY(shown.items.first().enabled);
+            }
+            if (isOn) { QCOMPARE(shown.items.at(1).chosen, byPassphrase ? 1 : 0); }
+            else if (!isOff) { QCOMPARE(shown.items.last().text, QStringLiteral("Not encrypted")); }
         }
+        const QString off = group({ .state = State::Off }).note;
+        QVERIFY2(off.size() < 90, qPrintable(off));         // One short line for everybody who does not want it.
         // What can be copied and opened is said, and what helps.
         for (const Key key : { Key::OpenKeyring, Key::File })
         {
@@ -581,9 +594,9 @@ private slots:
         now.neededBytes = qint64(3) << 30;
         now.hasTraces = true;
         const panel::Group busy = group(now);
-        QCOMPARE(idsOf(&busy).join(u' '), QStringLiteral("settings.openedWith settings.encrypting settings.leftOver"));
-        QCOMPARE(busy.items.at(1).detail, QStringLiteral("Slack, Te ams"));
-        QCOMPARE(busy.items.at(2).detail, QStringLiteral("Gmail"));
+        QCOMPARE(idsOf(&busy).join(u' '), QStringLiteral("settings.encrypt settings.openedWith settings.encrypting settings.leftOver"));
+        QCOMPARE(busy.items.at(2).detail, QStringLiteral("Slack, Te ams"));
+        QCOMPARE(busy.items.at(3).detail, QStringLiteral("Gmail"));
         QVERIFY2(busy.note.startsWith(plain) && busy.note.contains(QLocale().toString(3.0, 'f', 1)) && busy.note.contains(QStringLiteral("free parts of the disk")), qPrintable(busy.note));
         QVERIFY(busy.note.contains(QStringLiteral("The next start tries again.")));
         now.neededBytes = 0;
@@ -599,14 +612,35 @@ private slots:
         now.atQuit = { QStringLiteral("Teams"), QStringLiteral("Sla\nck") };
         now.unreadable = { QStringLiteral("Discord") };
         const panel::Group troubled = group(now);
-        QCOMPARE(idsOf(&troubled).join(u' '), QStringLiteral("settings.openedWith settings.leftOver settings.atQuit settings.unreadable"));
-        QCOMPARE(troubled.items.at(1).detail, QStringLiteral("Gmail"));
-        QCOMPARE(troubled.items.at(2).detail, QStringLiteral("Teams, Sla ck"));
-        QCOMPARE(troubled.items.at(3).detail, QStringLiteral("Discord"));
+        QCOMPARE(idsOf(&troubled).join(u' '), QStringLiteral("settings.encrypt settings.openedWith settings.leftOver settings.atQuit settings.unreadable"));
+        QCOMPARE(troubled.items.at(2).detail, QStringLiteral("Gmail"));
+        QCOMPARE(troubled.items.at(3).detail, QStringLiteral("Teams, Sla ck"));
+        QCOMPARE(troubled.items.at(4).detail, QStringLiteral("Discord"));
         QVERIFY2(troubled.note.startsWith(asleep) && troubled.note.contains(QStringLiteral("tries again when you quit")), qPrintable(troubled.note));
         QVERIFY(!troubled.note.contains(QStringLiteral("next start")));
         for (const char* part : { "encrypted only when you quit", "can't be opened" }) { QVERIFY2(troubled.note.contains(QLatin1StringView(part)), qPrintable(troubled.note)); }
         notes.insert(troubled.note);
+
+        const QString hindrance = QStringLiteral("The data of Slack could not be decrypted.");
+        notes.insert(group({ .state = State::Off, .hindrance = hindrance }).note);
+        QVERIFY(notes.contains(off + u' ' + hindrance));
+
+        // A new version that may still have to give way, and the wish to stop with it.
+        for (const State state : { State::Off, State::Encrypted, State::WhileAsleep, State::NextTime })
+        {
+            const QString before = group({ .state = state }).note;
+            const panel::Group tried = group({ .state = state, .isOnTrial = true });
+            QVERIFY(!tried.items.first().enabled);
+            QVERIFY2(tried.note.startsWith(before) && tried.note.contains(QStringLiteral("half a minute")), qPrintable(tried.note));
+            QCOMPARE(tried.items.size(), group({ .state = state }).items.size());
+            notes.insert(tried.note);
+        }
+        now = { .state = State::Encrypted, .key = Key::Passphrase, .isChanging = true, .isLeaving = true };
+        const panel::Group leaving = group(now);
+        QVERIFY2(leaving.note.contains(QStringLiteral("The next start decrypts them.")), qPrintable(leaving.note));
+        QVERIFY(!leaving.items.first().on);
+        for (const panel::Item& item : leaving.items) { QVERIFY(!item.enabled || !item.command.enabled); }
+        notes.insert(leaving.note);
 
         for (const QString& note : std::as_const(notes))
         {
@@ -616,7 +650,7 @@ private slots:
 
         // While it is being changed there is nothing more to choose.
         now = { .state = State::Encrypted, .key = Key::Passphrase, .isChanging = true };
-        QVERIFY(!group(now).items.at(0).enabled && !group(now).items.at(1).command.enabled);
+        QVERIFY(!group(now).items.at(0).enabled && !group(now).items.at(1).enabled && !group(now).items.at(2).command.enabled);
     }
 
     void withoutAnOpenApp()
@@ -681,6 +715,9 @@ private slots:
         QCOMPARE(act("settings.openedWith", passphrase), QString());
         QCOMPARE(act("settings.openedWith", thisComputer), QStringLiteral("passphrase %1").arg(int(PassphraseStep::Remove)));
         QCOMPARE(act("settings.passphrase", command), QStringLiteral("passphrase %1").arg(int(PassphraseStep::Change)));
+        QCOMPARE(act("settings.encrypt", itself), QStringLiteral("decrypt"));
+        app.snapshot.protection = { .state = DiskProtection::State::Off };
+        QCOMPARE(act("settings.encrypt", itself), QStringLiteral("encrypt"));
 
         QCOMPARE(act("settings.sleep", itself), QStringLiteral("settings"));
         QVERIFY(!app.snapshot.settings.memorySaver);

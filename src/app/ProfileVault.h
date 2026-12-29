@@ -1,11 +1,18 @@
 /**
  * @file ProfileVault.h
- * @brief Where the browser profiles are: in the encrypted folder, or in the clear as before where that is not possible.
+ * @brief Where the browser profiles are: in the clear, or in the encrypted folder once the user has asked for that.
  *
  *     ProfileVault vault(paths.profiles(), VaultPlaces::standard(paths.data), mount);
- *     vault.open();                            // opened() comes in any case. Only with Stage::Ready may there be an engine.
+ *     if (vault.isThere()) { vault.open(); }   // opened() comes in any case. Only with Stage::Ready may there be an engine.
  *     Engine::create({ vault.root(), …, [&](const QString& folder) { return vault.rootOf(folder); } })
  *     vault.takeOver();                        // Profiles from before. No page may open in one of state().waiting until ready() has come.
+ *
+ * ON OR OFF is no line in the settings. There is a vault, or there is none, see VaultFiles::isThere(). Without one everything below costs
+ * nothing and does nothing.
+ *  - turnOn() makes one. On Linux the profiles move into it at the next start, because the browser is told once where they are.
+ *  - turnOff() leaves a note in it. The next start opens it as always, and brings every profile back before there is an engine: GiveBack.h for
+ *    Linux, SealedProfiles::giveBack() for Windows. If one of them can't be brought back, all stay encrypted, and state().notGiven says why.
+ *    Otherwise a second note says that it is decided, and then the vault and its key are deleted, if need be at a later start.
  *
  * NEVER WITHOUT WHAT IS THERE. Once something is encrypted and can't be opened, the program does not start with empty profiles, whose
  * first sign-in would make a second truth. As long as nothing is, whatever is missing only means: go on in the clear, as before.
@@ -36,6 +43,7 @@
 #include <chrono>
 #include <functional>
 #include <memory>
+#include <optional>
 
 namespace hub
 {
@@ -58,6 +66,7 @@ struct VaultState
     enum class InClear
     {
         No,
+        Off,                                                ///< Nobody has asked for it.
         NotHere,                                            ///< Not on this system.
         NoMount,
         NoKeyPlace,
@@ -71,11 +80,23 @@ struct VaultState
         ForKey,                                             ///< A moment, or a keyring that is slow to answer.
         ForUser,                                            ///< The desktop asks for the password of the keyring.
         ForMount,                                           ///< A moment, or a Comms Hub from before that is still ending.
+        ToGiveBack,                                         ///< Everything is being decrypted.
+    };
+
+    /** The user wants no encryption any more, and it could not be done. All is as before. */
+    struct NotGiven
+    {
+        QString folder;                                     ///< Of the profile that can't be decrypted. Empty: that was not the reason.
+        qint64 neededBytes = 0;                             ///< Not 0: so much has to be free.
+        QString why;                                        ///< Of the system, in English. Mostly empty.
     };
 
     Stage stage = Stage::Opening;
     Waits waits = Waits::ForKey;
     InClear inClear = InClear::NotHere;
+    bool isLeaving = false;                                 ///< The next start brings all profiles back.
+    bool hasLeft = false;                                   ///< This one has.
+    std::optional<NotGiven> notGiven;                       ///< This one has tried.
     VaultMount::Problem mountProblem = VaultMount::Problem::None;
     QString mountDetail;                                    ///< Of the system, in English.
     VaultAnswer key;                                        ///< Everything but the keys themselves.
@@ -104,6 +125,22 @@ public:
     ProfileVault(const QString& plain, VaultPlaces places, VaultMount* mount, QObject* parent = nullptr);
     ~ProfileVault() override;
 
+    /** Whether there is anything to open. As long as there is not, state() is right without open(). One look at the disk. */
+    bool isThere() const;
+    /** Whether the user can have it on this system at all. */
+    bool isPossible() const { return m_state.inClear != VaultState::InClear::NotHere; }
+    /** Not while a new version may still have to give way to the one before, see leaveForNextTime(). */
+    bool mayChange() const { return m_mayBegin; }
+    /** Linux: what would be in the way, as far as that can be known without trying. */
+    VaultMount::Result obstacle() const;
+    /** Then turnedOn() comes, after some seconds if a keyring is silent. */
+    void turnOn();
+    /** Then roomFound() comes. */
+    void lookForRoom();
+    /** Not before mayChange(). True: the next start does it. False: there is nothing more to do, or it did not work and all is as before,
+     *  see state(). */
+    bool turnOff();
+
     /** How the profile of this app is called in all these lists. */
     static QString folderOf(const QString& serviceId);
 
@@ -131,6 +168,8 @@ public:
     static QString reason(VaultMount::Problem problem, const QString& detail);
 
     const QString& folder() const { return m_places.folder; } ///< Of everything that is encrypted, with its key.
+    /** "Start afresh": as putVaultAside(). The next open() makes a new vault, unless this system can't show one, or the user wants none. */
+    QString putAside();
     QString root() const;
     /** Where this profile is. The same from ready() on until the program ends. */
     QString rootOf(const QString& folder) const;
@@ -157,6 +196,9 @@ public:
 
 signals:
     void opened();
+    /** False: the key could not be kept. True: on Linux the next start begins with it. On Windows store() is there, for the engine. */
+    void turnedOn(bool isDone);
+    void roomFound(qint64 missing);                         ///< 0: there is enough. Otherwise so much has to be free.
     void ready(const QString& folder);                      ///< This profile may be used now, see rootOf().
     void changed();                                         ///< Something else in state().
     void keyChanged(VaultChange result);
@@ -167,6 +209,14 @@ private:
     QString noKey() const;
     void finish(VaultState::Stage stage, VaultState::InClear inClear);
     void keyCame();
+    void begin();
+    bool decide();
+    bool giveBack();
+    void notGivenBack(const VaultState::NotGiven& why);
+    void finishLeaving();
+    void left(bool isNews);
+    void dissolve();
+    SealedProfiles::Places sealedPlaces() const;
     void makeStore(MasterKeys keys);
     void withoutMount(const VaultMount::Result& result);
     void mounted(const QStringList& waiting, const QStringList& counting);
@@ -177,7 +227,9 @@ private:
     const VaultPlaces m_places;
     VaultMount* const m_mount;
     VaultState m_state;
-    bool m_mayBegin = true;                                 ///< To encrypt what is not. See leaveForNextTime().
+    bool m_mayBegin = true;                                 ///< To encrypt what is not, or to stop with it. See leaveForNextTime().
+    bool m_isTurningOn = false;
+    bool m_isToMake = false;                                ///< See putAside().
     Vault m_vault;
     SealedProfiles::Times m_times;
     std::function<void(SealedProfile::Step)> m_reached;
@@ -186,7 +238,8 @@ private:
     QString m_running;                                      ///< Being taken over right now.
     std::atomic<bool> m_stop = false;                       ///< The program ends.
     std::atomic<bool> m_skip = false;                       ///< The one that is being taken over is to be forgotten.
-    QThreadPool m_worker;                                   ///< One thread. Last: it uses the members above.
+    QThreadPool m_worker;                                   ///< One thread. Last: they use the members above.
+    QThreadPool m_looker;                                   ///< For a look that is not to wait for the profile that is being taken over.
 };
 
 } // namespace hub

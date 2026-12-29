@@ -261,6 +261,7 @@ QString protection(const DiskProtection& now)
     switch (now.state)
     {
     case State::Unknown: return {};
+    case State::Off: all = { QStringLiteral("Not encrypted: other programs that you run can read them from the disk.") }; break;
     case State::Encrypted: all = { QStringLiteral("Stored encrypted."), whoOpens(now.key) }; break;
     case State::WhileAsleep:
         all = { QStringLiteral("Stored encrypted once an app has slept for ten minutes, and after you quit. "
@@ -292,8 +293,52 @@ QString protection(const DiskProtection& now)
         all.append(QStringLiteral("What was stored before may still be found in free parts of the disk. "
                                   "It is of no use once you have signed out of your apps and in again."));
     }
+    all.append(now.hindrance);
+    if (now.isLeaving) { all.append(QStringLiteral("The next start decrypts them.")); }
+    if (now.isOnTrial && now.state != State::NotHere)
+    {
+        all.append(QStringLiteral("You can change this once the new version has run for half a minute."));
+    }
     all.removeAll(QString());
     return all.join(u' ');
+}
+
+QStringList beforeEncrypting()
+{
+#ifdef Q_OS_WIN
+    return { QStringLiteral("Programs that search the disk for sign-ins then find only those of the apps that are awake."),
+             QStringLiteral("If somebody else resets your Windows password, or you forget a passphrase set here, you sign in to every app again. "
+                            "Your apps and settings stay.") };
+#else
+    return { QStringLiteral("Programs that search the disk for sign-ins then find none that they can use."),
+             QStringLiteral("If you reset your keyring, or forget a passphrase set here, you sign in to every app again. "
+                            "Your apps and settings stay."),
+             QStringLiteral("Comms Hub starts again for this.") };
+#endif
+}
+
+QStringList beforeDecrypting(bool byPassphrase)
+{
+    return { QStringLiteral("Other programs that you run can read them again."),
+             byPassphrase ? QStringLiteral("Comms Hub starts again for this, and asks for your passphrase a last time.")
+                          : QStringLiteral("Comms Hub starts again for this.") };
+}
+
+QString roomToDecrypt(qint64 bytes)
+{
+    return QStringLiteral("To decrypt your sign-ins, %1 have to be free on the disk.").arg(QLocale().formattedDataSize(bytes, 1, QLocale::DataSizeTraditionalFormat));
+}
+
+QString notEncrypted() { return QStringLiteral("Nothing was encrypted: the key could not be saved. Perhaps the disk is full."); }
+QString decrypted() { return QStringLiteral("Your sign-ins are no longer encrypted."); }
+
+QString notDecrypted(const QString& name, qint64 neededBytes, const QString& why)
+{
+    if (neededBytes > 0) { return QStringLiteral("Your sign-ins stay encrypted. ") + roomToDecrypt(neededBytes); }
+    const QString reason = why.isEmpty() ? QString() : QStringLiteral(" (") + format::singleLine(why) + QStringLiteral(")");
+    if (name.isEmpty()) { return QStringLiteral("Your sign-ins could not be decrypted") + reason + QStringLiteral(". They stay encrypted."); }
+    return about(QStringLiteral("The data of "), name, QStringLiteral(" could not be decrypted")) + reason
+        + QStringLiteral(". All stays encrypted. If it goes on like this, clear the data of that app.");
 }
 
 QString obstacle(DiskProtection::Obstacle what, const QString& detail)

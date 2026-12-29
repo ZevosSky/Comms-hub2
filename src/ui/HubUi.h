@@ -59,6 +59,7 @@ struct DiskProtection
         Encrypted,
         WhileAsleep,               ///< Windows: those of the apps that are awake are not.
         // Not encrypted:
+        Off,                       ///< Nobody has asked for it.
         NotHere,                   ///< There is no way on this system.
         NoMount,                   ///< Linux: see `obstacle`.
         NoKeyPlace,                ///< The key could not be kept anywhere.
@@ -78,7 +79,10 @@ struct DiskProtection
 
     State state = State::Unknown;
     Key key = Key::File;
-    bool isChanging = false;       ///< The key, right now.
+    bool isChanging = false;       ///< The key, or whether there is any encryption, right now.
+    bool isLeaving = false;        ///< The user wants none any more, and the next start brings everything back.
+    QString hindrance {};          ///< What came in the way when it was last turned on or off, in whole sentences.
+    bool isOnTrial = false;        ///< A new version may still have to give way to the one before, which would not find what this one has changed.
     Obstacle obstacle = Obstacle::None;
     QString detail {};             ///< Of the obstacle, in the words of the system. Mostly empty.
     QStringList waiting {};        ///< Names of apps whose data from before is still being encrypted.
@@ -90,6 +94,7 @@ struct DiskProtection
     bool operator==(const DiskProtection&) const = default;
 
     bool isOn() const { return state == State::Encrypted || state == State::WhileAsleep; }
+    bool isWanted() const { return state != State::Unknown && state != State::Off && state != State::NotHere; }
 };
 
 enum class PassphraseStep { Set, Change, Remove, Unlock };
@@ -160,6 +165,7 @@ public:
     virtual void openDevTools() = 0;
 
     virtual void changeSettings(const Settings& settings) = 0;
+    virtual void encryptSignIns(bool on) = 0;                  ///< Asks first.
     virtual void askForPassphrase(PassphraseStep step) = 0;   ///< In a box, which can be cancelled.
     virtual void enterDockMode() = 0;
     virtual void enterFullMode() = 0;

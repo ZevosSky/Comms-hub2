@@ -79,6 +79,12 @@ int indexOf(const QVector<Option>& options, const QVariant& value)
 Group protectionGroup(const DiskProtection& now)
 {
     Group group { .id = u"settings.protection"_s, .title = u"Sign-ins on this disk"_s, .note = words::protection(now) };
+    if (now.state != DiskProtection::State::NotHere)
+    {
+        Item encrypt = switchItem(u"settings.encrypt"_s, u"Encrypt sign-ins"_s, now.isWanted() && !now.isLeaving, Verb::EncryptSignIns);
+        encrypt.enabled = !now.isChanging && !now.isOnTrial;
+        group.items.append(encrypt);
+    }
     if (now.isOn())
     {
         const bool byPassphrase = now.key == DiskProtection::Key::Passphrase;
@@ -93,7 +99,7 @@ Group protectionGroup(const DiskProtection& now)
                 .command = { .text = u"Change…"_s, .action = { Verb::ChangePassphrase }, .enabled = !now.isChanging, .accessibleName = u"Change passphrase"_s } });
         }
     }
-    else { group.items.append(factItem(u"settings.notEncrypted"_s, u"Not encrypted"_s, {})); }
+    else if (now.state != DiskProtection::State::Off) { group.items.append(factItem(u"settings.notEncrypted"_s, u"Not encrypted"_s, {})); }
     const auto list = [&](const QString& id, const QString& text, const QStringList& apps)
     {
         if (!apps.isEmpty()) { group.items.append({ .id = id, .kind = Kind::Fact, .text = text, .detail = namesOf(apps) }); }
@@ -495,6 +501,7 @@ bool perform(const Action& action, const HubSnapshot& snapshot, HubActions& acti
     case Verb::Theme: change([&](Settings& settings) { settings.theme = action.value.toString(); }); break;
     case Verb::SystemTitleBar: change([&](Settings& settings) { settings.systemTitleBar = on; }); break;
     case Verb::DockHeight: change([&](Settings& settings) { settings.dockHeight = stepDockHeight(settings.dockHeight, action.value.toInt()); }); break;
+    case Verb::EncryptSignIns: actions.encryptSignIns(on); break;
     case Verb::OpenedWith:
         if (on != (snapshot.protection.key == DiskProtection::Key::Passphrase)) { actions.askForPassphrase(on ? PassphraseStep::Set : PassphraseStep::Remove); }
         break;

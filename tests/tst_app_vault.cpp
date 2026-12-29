@@ -86,15 +86,27 @@ public:
         vault = std::make_unique<ProfileVault>(plain(), places, canMount ? &m_mount : nullptr);
         return *vault;
     }
+    /** Its user wants the encryption, and has said so, but not to a version on trial. */
     ProfileVault& start(bool canMount = true, bool isOnTrial = false)
     {
         prepare(canMount);
+        if (canMount && !isOnTrial && !vault->isThere() && turnOn()) { prepare(canMount); }
         if (isOnTrial) { vault->leaveForNextTime(); }
         QEventLoop loop;
         QObject::connect(vault.get(), &ProfileVault::opened, &loop, &QEventLoop::quit);
         vault->open();
         loop.exec();
         return *vault;
+    }
+    /** False: that did not work. Otherwise the next start does it. */
+    bool turnOn()
+    {
+        QEventLoop loop;
+        bool isDone = false;
+        QObject::connect(vault.get(), &ProfileVault::turnedOn, &loop, [&](bool done) { isDone = done; loop.quit(); });
+        vault->turnOn();
+        loop.exec();
+        return isDone;
     }
     /** From now on it is asked for. Empty: not any more. */
     bool setPassphrase(const QString& passphrase, const QString& before = {}) const
@@ -282,11 +294,23 @@ private slots:
         Computer computer;
         computer.signIn(u"mail"_s);
         put(computer.data() + u"/state"_s, "a file, so no key can be kept below it");
-        ProfileVault& vault = computer.start();
+        ProfileVault& vault = computer.prepare();
+        QVERIFY(!computer.turnOn());
         QCOMPARE(vault.state().stage, Stage::Ready);
-        QCOMPARE(vault.state().inClear, InClear::NoKeyPlace);
-        QCOMPARE(vault.rootOf(u"mail"_s), vault.root());
-        QCOMPARE(QDir(vault.root()), QDir(computer.plain()));
+        QCOMPARE(vault.state().inClear, InClear::Off);
+        QCOMPARE(QDir(vault.rootOf(u"mail"_s)), QDir(computer.plain()));
+        QVERIFY(!QFile::exists(computer.data() + u"/vault"_s)); // Or the next start would take it for a wish.
+
+        // It worked, and before anything was encrypted both the key and its file have gone.
+        QVERIFY(QFile::remove(computer.data() + u"/state"_s));
+        QVERIFY(computer.turnOn());
+        computer.stop();
+        QVERIFY(QDir(computer.keys()).removeRecursively());
+        put(computer.data() + u"/state"_s, "a file again");
+        ProfileVault& next = computer.start();
+        QCOMPARE(next.state().stage, Stage::Ready);
+        QCOMPARE(next.state().inClear, InClear::NoKeyPlace);
+        QCOMPARE(QDir(next.rootOf(u"mail"_s)), QDir(computer.plain()));
     }
 
     void aVersionThatMayGiveWayBeginsNothing()
@@ -294,13 +318,22 @@ private slots:
         if (!canMount()) { QSKIP("This system has no fuse3."); }
         Computer computer;
         computer.signIn(u"mail"_s);
+        ProfileVault& off = computer.start(true, true);
+        QCOMPARE(off.state().stage, Stage::Ready);
+        QCOMPARE(off.state().inClear, InClear::Off);
+        off.turnOn();                                       // Nobody can press it, and it would do nothing.
+        QTest::qWait(300);
+        QVERIFY(!QFile::exists(computer.data() + u"/vault"_s));
+
+        // Asked for in the version before, which was replaced at that very start.
+        computer.prepare();
+        QVERIFY(computer.turnOn());
         ProfileVault& first = computer.start(true, true);
         QCOMPARE(first.state().stage, Stage::Ready);
         QCOMPARE(first.state().inClear, InClear::NextTime);
         QCOMPARE(QDir(first.rootOf(u"mail"_s)), QDir(computer.plain()));
         first.takeOver({ u"mail"_s });
         QCOMPARE(contentOf(computer.plain(u"mail/data/Cookies"_s)), "signed in to mail");
-        QVERIFY(!QFile::exists(computer.data() + u"/vault"_s));
 
         ProfileVault& next = computer.start();
         QSignalSpy ready(&next, &ProfileVault::ready);
@@ -557,9 +590,11 @@ private slots:
     void nobodyIsAskedForNothing()
     {
         if (!canMount()) { QSKIP("This system has no fuse3."); }
-        for (const bool hidden : { false, true })
+        for (const auto& [isOn, hidden] : { std::pair(false, false), std::pair(false, true), std::pair(true, false), std::pair(true, true) })
         {
             Computer computer;
+            computer.prepare();
+            QCOMPARE(isOn && computer.turnOn(), isOn);
             VaultQuestion question(computer.prepare(), hidden);
             User user({});
             QVERIFY(question.open());
@@ -742,7 +777,75 @@ private slots:
         QVERIFY(mount.waitForEnd(10000));
     }
 
+    /** Whoever turns it on where it can't be done hears why, instead of a question. It is there as well once the message is gone. */
+    void saysWhatIsMissing()
+    {
+        if (canMount()) { QSKIP("This system has everything."); }
+        Computer computer;
+        Pages pages;
+        HubOptions options;
+        options.dataFolder = computer.data();
+        options.downloadFolder = computer.data();
+        options.desktopIntegration = false;
+        options.vault = &computer.prepare();
+        HubApp app(std::move(options), std::make_unique<PageEngine>(pages));
+        app.start();
+        app.encryptSignIns(true);
+        const QString message = app.mainWindow()->findChild<Messages*>()->text();
+        QVERIFY(!message.isEmpty() && !User::boxInFront());
+        QCOMPARE(app.snapshot().protection.hindrance, message);
+        QCOMPARE(app.snapshot().protection.state, DiskProtection::State::Off);
+        QVERIFY(words::protection(app.snapshot().protection).endsWith(message));
+        QVERIFY(!QFile::exists(computer.data() + u"/vault"_s));
+    }
+
 #ifdef COMMSHUB_DBUS
+    /** Whoever has not asked for it has nothing to do with a keyring, and whoever does not want it any more leaves nothing in one. */
+    void asksNoKeyringWhileItIsOff()
+    {
+        if (!canMount()) { QSKIP("This system has no fuse3."); }
+        if (!hasBus) { QSKIP("needs the dbus-daemon program"); }
+        PretendKeyring keyring;
+        Computer computer;
+        computer.patience = {};
+        computer.signIn(u"mail"_s);
+        for (int time = 0; time < 2; ++time)
+        {
+            {
+                keyring.calls.clear();
+                Pages pages;
+                HubOptions options;
+                options.dataFolder = computer.data();
+                options.downloadFolder = computer.data();
+                options.desktopIntegration = false;
+                options.vault = &computer.prepare();
+                QVERIFY(!options.vault->isThere());
+                HubApp app(std::move(options), std::make_unique<PageEngine>(pages));
+                app.start();
+                QTest::qWait(500);
+                QCOMPARE(keyring.calls, QStringList());
+                QCOMPARE(computer.vault->helperProcess(), 0);
+                QVERIFY(!QFile::exists(computer.data() + u"/vault"_s) && QDir(computer.keys()).isEmpty());
+            }
+            for (int start = 0; start < 2; ++start)
+            {
+                computer.start();
+                computer.vault->takeOver({});
+                QTRY_VERIFY(computer.vault->state().waiting.isEmpty());
+                QTRY_COMPARE(keyring.items.size(), 1);
+                computer.stop();
+                keyring.restart();
+            }
+            QCOMPARE(computer.start().state().key.place, KeyPlace::GnomeKeyring);
+            QVERIFY(computer.vault->turnOff());
+            computer.start();
+            QVERIFY(computer.vault->state().hasLeft && computer.vault->state().inClear == InClear::Off);
+            QTRY_VERIFY(!QFile::exists(computer.data() + u"/vault"_s));
+            QCOMPARE(keyring.items.size(), 0);
+            QCOMPARE(contentOf(computer.plain(u"mail/data/Cookies"_s)), "signed in to mail");
+        }
+    }
+
     void saysThatItWaitsForTheKeyring()
     {
         if (!canMount()) { QSKIP("This system has no fuse3."); }
@@ -961,7 +1064,12 @@ private slots:
         QCOMPARE(vault.state().inClear, InClear::NoMount);
         QVERIFY(vault.state().mountProblem != VaultMount::Problem::None);
         QCOMPARE(QDir(vault.root()), QDir(computer.plain()));
-        QVERIFY(!QFile::exists(computer.data() + u"/vault"_s));
+        QVERIFY(vault.obstacle().problem != VaultMount::Problem::None); // So nobody is asked whether he wants it.
+        // Nothing is encrypted, so whoever has changed his mind need not start the program again.
+        QVERIFY(!vault.turnOff());
+        QCOMPARE(vault.state().inClear, InClear::Off);
+        QTRY_VERIFY(!QFile::exists(computer.data() + u"/vault"_s));
+        QVERIFY(QDir(computer.keys()).isEmpty());
         // Not even with a key, once something is encrypted: a new sign-in would make a second truth.
         put(computer.stored(u"mail/data/Cookies"_s), "encrypted");
         ProfileVault& next = computer.start();
@@ -980,7 +1088,7 @@ private slots:
         QVERIFY(question.open());
         QVERIFY(user.isDone());
         QCOMPARE(last.state().stage, Stage::Ready);
-        QCOMPARE(last.state().inClear, InClear::NoMount);
+        QCOMPARE(last.state().inClear, InClear::Off);
         const QStringList aside = QDir(computer.data()).entryList({ u"vault-aside-*"_s }, QDir::Dirs);
         QCOMPARE(aside.size(), 1);
         QCOMPARE(contentOf(computer.data() + u'/' + aside.first() + u"/profiles/mail/data/Cookies"_s), "encrypted");

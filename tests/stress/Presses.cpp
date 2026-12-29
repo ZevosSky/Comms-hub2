@@ -150,6 +150,7 @@ public:
     void find(const QString&, bool) override {}
     void openDevTools() override {}
     void changeSettings(const Settings& settings) override { m_facts.settings = settings; }
+    void encryptSignIns(bool) override { isSure = false; }
     void askForPassphrase(PassphraseStep) override { isSure = false; }
     void enterDockMode() override { isSure = false; }
     void enterFullMode() override { isSure = false; }

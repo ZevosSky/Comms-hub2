@@ -6,6 +6,7 @@
 
 #include "app/ProfileVault.h"
 #include "core/ConfigStore.h"
+#include "engine/Engine.h"
 #include "ui/Words.h"
 #include "ui/dialogs/PassphraseBox.h"
 #include "vault/Passphrase.h"
@@ -13,6 +14,8 @@
 #include <QDir>
 
 #include <utility>
+
+using namespace Qt::StringLiterals;
 
 namespace hub
 {
@@ -22,6 +25,8 @@ namespace
 
 /** Until then the free parts of the disk are likely to be written over anyway, on most of them. */
 constexpr qint64 TracesDays = 30;
+/** Nobody has written anything new meanwhile. After a longer wait, for a keyring that wants its password, somebody may have. */
+constexpr qint64 AtOnceMs = 1500;
 
 DiskProtection::Key keyOf(const VaultAnswer& key)
 {
@@ -55,8 +60,13 @@ DiskProtection HubApp::protection() const
     if (!m_options.vault) { return now; }
     const VaultState& vault = m_options.vault->state();
     using State = DiskProtection::State;
+    now.hindrance = m_vaultHindrance;
+    now.isLeaving = vault.isLeaving;
+    now.isOnTrial = !m_options.vault->mayChange();
+    now.isChanging = m_keyStep.has_value() || m_vaultAsked.isValid() || vault.isLeaving;
     switch (vault.inClear)
     {
+    case VaultState::InClear::Off: now.state = State::Off; return now;
     case VaultState::InClear::No: now.state = State::Encrypted; break;
     case VaultState::InClear::WhileAwake: now.state = State::WhileAsleep; break;
     case VaultState::InClear::NotHere: now.state = State::NotHere; return now;
@@ -69,7 +79,6 @@ DiskProtection HubApp::protection() const
     case VaultState::InClear::NextTime: now.state = State::NextTime; return now;
     }
     now.key = keyOf(vault.key);
-    now.isChanging = m_keyStep.has_value();
     now.waiting = namesIn(vault.waiting);
     now.left = namesIn(vault.leftInClear);
     now.neededBytes = vault.neededBytes;
@@ -79,10 +88,109 @@ DiskProtection HubApp::protection() const
     return now;
 }
 
+// --------------------------------------------------------------------------------------------------------------- on and off
+
+void HubApp::tellOfVault()
+{
+    if (!m_options.vault) { return; }
+    const VaultState& vault = m_options.vault->state();
+    if (vault.hasLeft) { showStatus(words::decrypted()); }
+    if (!vault.notGiven) { return; }
+    const QStringList names = namesIn({ vault.notGiven->folder });
+    tellHindrance(words::notDecrypted(names.join(u", "_s), vault.notGiven->neededBytes, vault.notGiven->why));
+}
+
+void HubApp::tellHindrance(const QString& text)
+{
+    m_vaultHindrance = text;
+    showStatus(text, Tone::Error);
+    scheduleRender();
+}
+
+void HubApp::encryptSignIns(bool on)
+{
+    ProfileVault* const vault = m_options.vault;
+    if (!vault || !vault->mayChange() || protection().isChanging || on == protection().isWanted()) { return; }
+    m_vaultHindrance.clear();
+    scheduleRender();
+    if (!on)
+    {
+        if (!protection().isOn()) { stopEncrypting(); return; } // There is nothing to say about what never came to be.
+        m_vaultAsked.start();
+        vault->lookForRoom();
+        scheduleRender();
+        return;
+    }
+    const VaultMount::Result obstacle = vault->obstacle();
+    if (const DiskProtection::Obstacle what = obstacleOf(obstacle.problem); what != DiskProtection::Obstacle::None)
+    {
+        tellHindrance((words::obstacle(what, obstacle.detail) + u' ' + words::whatHelps(what)).trimmed());
+        return;
+    }
+    Leaving wish { .question = u"Encrypt your sign-ins?"_s, .button = u"Encrypt"_s, .details = words::beforeEncrypting() };
+#ifndef Q_OS_WIN
+    wish.pages = everyPage();
+    wish.downloads = m_running.size();
+#endif
+    wish.then = [this, vault]
+    {
+        if (!vault->mayChange() || protection().isChanging || protection().isWanted()) { return; }
+        m_vaultAsked.start();
+        vault->turnOn();
+        scheduleRender();
+    };
+    askIfBusy(wish);
+}
+
+void HubApp::onEncrypted(bool isDone)
+{
+    const bool wasQuick = m_vaultAsked.isValid() && !m_vaultAsked.hasExpired(AtOnceMs);
+    m_vaultAsked.invalidate();
+    scheduleRender();
+    if (!isDone) { tellHindrance(words::notEncrypted()); return; }
+#ifdef Q_OS_WIN
+    Q_UNUSED(wasQuick)
+    if (ProfileStore* const store = m_options.vault->store()) { m_engine->keepWith(*store); }
+#else
+    restartForVault(wasQuick);
+#endif
+}
+
+void HubApp::onRoomFound(qint64 missing)
+{
+    if (!m_vaultAsked.isValid()) { return; }
+    m_vaultAsked.invalidate();
+    scheduleRender();
+    if (missing > 0) { tellHindrance(words::roomToDecrypt(missing)); return; }
+    askIfBusy({ .question = u"Stop encrypting your sign-ins?"_s, .button = u"Stop encrypting"_s,
+                .details = words::beforeDecrypting(protection().key == DiskProtection::Key::Passphrase), .pages = everyPage(), .downloads = m_running.size(),
+                .then = [this] { stopEncrypting(); } });
+}
+
+void HubApp::stopEncrypting()
+{
+    ProfileVault* const vault = m_options.vault;
+    if (!vault->mayChange() || protection().isChanging || !protection().isWanted()) { return; }
+    const bool wasOn = protection().isOn();                 // Only then the user has been asked.
+    if (vault->turnOff()) { restartForVault(wasOn); }
+    else if (protection().isWanted()) { tellHindrance(words::keyNotChanged({}, false)); }
+}
+
+/** `isAsked`: just now, whether anything would be lost. */
+void HubApp::restartForVault(bool isAsked)
+{
+    const bool isHidden = dockMode() ? !m_dock : !m_main || !m_main->isVisible();
+    const auto restart = [this, isHidden] { leaveNow([this, isHidden] { emit restartRequested(isHidden); }); };
+    if (isAsked) { restart(); return; }
+    askIfBusy({ .question = u"Restart Comms Hub?"_s, .button = u"Restart"_s, .pages = everyPage(), .downloads = m_running.size(), .then = restart });
+}
+
+// --------------------------------------------------------------------------------------------------------------- passphrase
+
 void HubApp::askForPassphrase(PassphraseStep step)
 {
     ProfileVault* const vault = m_options.vault;
-    if (!vault || m_keyStep) { return; }
+    if (!vault || m_keyStep || vault->state().isLeaving) { return; }
     if (m_passphraseBox && m_passphraseBox->isVisible())    // One that was closed just now is about to go.
     {
         m_passphraseBox->raise();

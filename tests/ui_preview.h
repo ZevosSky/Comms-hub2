@@ -204,6 +204,7 @@ public:
         snapshot.settings = settings;
         note(QStringLiteral("settings"));
     }
+    void encryptSignIns(bool on) override { note(on ? QStringLiteral("encrypt") : QStringLiteral("decrypt")); }
     void askForPassphrase(hub::PassphraseStep step) override { note(QStringLiteral("passphrase %1").arg(int(step))); }
     void enterDockMode() override { note(QStringLiteral("dock")); }
     void enterFullMode() override { note(QStringLiteral("full")); }

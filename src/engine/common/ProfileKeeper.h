@@ -38,7 +38,8 @@
  *    That time counts for no other limit in here.
  *  - One that does not come back is refused, and never opened empty: the first sign-in there would be a second truth.
  *  - The knock tells the store as well. Found: what the profile was made of may go in a while. Missing to the last since it came back, and
- *    nobody else has the file: then the profile itself is broken, and what it was made of takes its place, once.
+ *    nobody else has the file: then the profile itself is broken, and what it was made of takes its place, once. As long as somebody has
+ *    one of its files open, nobody gets a page.
  *  - To delete a profile is to delete what the store has first, or it would come back.
  *
  * No Windows in here: clock, file and pages come from outside, so that the tests can play Edge.
@@ -145,7 +146,6 @@ public:
     static constexpr int PutAwayAgainMs = 60'000;           ///< When somebody had one of its files open.
     static constexpr int GoBackMs = 10'000;                 ///< For the browser to let go of a profile that is broken.
     static constexpr int GoBackAgainMs = 250;
-    static constexpr int MaxGoBacks = 3;
 
     explicit ProfileKeeper(World world);
     ~ProfileKeeper();                                       ///< Closes every page at once.
@@ -245,7 +245,7 @@ private:
         bool isProved = false;                              ///< Our cookie was still there when it had come back.
         bool isMarked = false;                              ///< It has got one, so it has what is new.
         bool willSettle = false;
-        int goBacks = 0;                                    ///< Once is enough, and a few tries for that.
+        bool hasGoneBack = false;                           ///< Once is enough.
         qint64 waited = 0;                                  ///< What the one before it has cost whoever waits.
         bool isToForget = false;                            ///< That did not work, and it may not come back.
         quint64 forgotten = 0;                              ///< Wishes up to this one were made before it was forgotten.

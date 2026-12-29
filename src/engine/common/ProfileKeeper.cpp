@@ -528,7 +528,7 @@ void ProfileKeeper::knocked(const QString& name, quint64 knock, std::optional<bo
         }
         Profile& profile = m_profiles[name];
         const bool isGood = profile.isProved || profile.isMarked;
-        if (m_store && !isGood && profile.goBacks < MaxGoBacks && m_store->canGoBack(name))
+        if (m_store && !isGood && !profile.hasGoneBack && m_store->canGoBack(name))
         {
             const bool isOpen = !std::ranges::all_of(profile.pages, &Page::lost)
                 || std::ranges::any_of(asked, [now = m_world.now()](const auto& one) { return now - one.second.at < NeverMs; });
@@ -910,7 +910,7 @@ void ProfileKeeper::done(const QString& name, Task task, const StoreResult& resu
         if (isDone)
         {
             ++profile.away;
-            if (profile.isMarked) { profile.goBacks = 0; }  // What is encrypted now has our cookie, and may be needed.
+            if (profile.isMarked) { profile.hasGoneBack = false; } // What is encrypted now has our cookie, and may be needed.
             profile.isProved = profile.isMarked = profile.willSettle = false;
         }
         return;
@@ -944,7 +944,7 @@ void ProfileKeeper::proved(const QString& name)
     Profile& profile = m_profiles[name];
     if (!m_store || !profile.isHere) { return; }
     profile.isProved = true;
-    profile.goBacks = 0;
+    profile.hasGoneBack = false;
     if (std::exchange(profile.willSettle, true)) { return; }
     later(m_store->settleAfterMs(), [this, name, away = profile.away]
     {
@@ -972,17 +972,16 @@ void ProfileKeeper::goBack(const QString& name, qint64 until)
         }
         Profile& known = m_profiles[name];
         known.task.reset();
-        ++known.goBacks;
-        if (result.outcome == StoreResult::Outcome::Done) { known.goBacks = MaxGoBacks; }
-        else if (result.outcome == StoreResult::Outcome::NotNow && known.goBacks < MaxGoBacks)
+        if (result.outcome == StoreResult::Outcome::NotNow)
         {
+            // As often as it takes: whoever got a page now would sign in to an empty profile, while the old sign-in is safe on the disk.
             known.waited = 0;
             refuseAll(name, InUse);
         }
         else
         {
-            known.goBacks = MaxGoBacks;
-            m_marks.remove(name);                           // It is as if there had been nothing to go back to.
+            known.hasGoneBack = true;
+            if (result.outcome != StoreResult::Outcome::Done) { m_marks.remove(name); } // It is as if there had been nothing to go back to.
         }
         settle(name);
     });

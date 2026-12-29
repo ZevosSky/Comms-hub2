@@ -10,10 +10,12 @@
 #include "ui/controls/Text.h"
 #include "ui/dialogs/Questions.h"
 #include "ui/dialogs/ServiceDialog.h"
+#include "ui/window/MessageStrip.h"
 #include "ui/window/Messages.h"
 #include "ui_driver.h"
 
 #include <QAbstractAnimation>
+#include <QAbstractButton>
 #include <QAccessible>
 #include <QContextMenuEvent>
 #include <QLabel>
@@ -344,6 +346,8 @@ private slots:
                                     line += QStringLiteral(" opens ") + dialog->windowTitle();
                                     dialog->reject();
                                 }
+                                // The panel takes no key for half a second after "Hide", as its button belongs to the next app then.
+                                if (shell.app.calls.join(u' ').startsWith(QLatin1String("enable "))) { QTest::qWait(600); }
                                 settle();
                             }
                             said.append(line);
@@ -783,6 +787,166 @@ private slots:
             Shell shell(true, { 1100, 700 });
             QTest::qWait(300);
             QCOMPARE(shell.window->isSidebarOpen(), open);
+        }
+        // Also when the text changes while the window is there, and nothing else is about to be drawn.
+        m_scale = 1.0;
+        use(Appearance::Dark);
+        Shell shell(true, { 1100, 700 });
+        for (const auto& [scale, open] : { std::pair(1.25, false), std::pair(1.0, true) })
+        {
+            m_scale = scale;
+            use(Appearance::Dark);
+            QCOMPARE(shell.window->isSidebarOpen(), open);
+            QTest::qWait(300);
+            QCOMPARE(shell.window->findChild<PanelView*>() != nullptr, open);
+        }
+    }
+
+    /** A dialog is made anew as well. Whatever had the keyboard has it again, and never nobody. */
+    void theKeyboardStaysInADialog()
+    {
+        for (const QString& app : { QString(), QStringLiteral("app-1") })
+        {
+            m_scale = 1.0;
+            use(Appearance::Dark);
+            Shell shell(false);
+            shell.window->editService(app);
+            auto* const dialog = shell.window->findChild<ServiceDialog*>();
+            QVERIFY(QTest::qWaitForWindowExposed(dialog));
+            const auto name = [&] { const QWidget* const one = dialog->focusWidget(); return one ? one->accessibleName() + u'|' + (qobject_cast<const QAbstractButton*>(one) ? static_cast<const QAbstractButton*>(one)->text() : QString()) : QStringLiteral("nobody"); };
+            const auto stops = [&]
+            {
+                int count = 0;
+                for (const QWidget* one : dialog->findChildren<QWidget*>()) { count += one->isVisible() && one->isEnabled() && one->focusPolicy() & Qt::TabFocus; }
+                return count;
+            };
+            QVERIFY(stops() > 2);
+            for (int stop = 0; stop < stops(); ++stop)
+            {
+                const QString before = name();
+                m_scale = m_scale == 1.0 ? 1.25 : 1.0;
+                use(Appearance::Dark);
+                settle();
+                QVERIFY2(dialog->focusWidget() && dialog->focusWidget()->isVisible(), qPrintable(before));
+                if (!app.isEmpty()) { QCOMPARE(name(), before); } // In the list of apps the field stands for "Cancel".
+                QTest::keyClick(dialog->focusWidget(), Qt::Key_Tab);
+            }
+            dialog->reject();
+        }
+    }
+
+    /** In the smallest window with the largest text a message still has room to be read, and leaves everything as it was. */
+    void aMessageHasRoom_data() { pictures_data(); }
+    void aMessageHasRoom()
+    {
+        QFETCH(QString, theme);
+        QFETCH(Appearance, appearance);
+        m_scale = 1.5;
+        use(appearance, theme);
+        for (const int width : { 800, 960, 1280 })
+        {
+            Shell shell(false, { width, 640 });
+            MainWindow* window = shell.window.get();
+            QTest::qWait(300);
+            auto* const title = window->findChild<TitleBarView*>();
+            auto* const strip = title->findChild<MessageStrip*>();
+            auto* const dock = buttonNamed(title, QStringLiteral("Dock mode"));
+            const auto places = [&] { QList<QRect> all; for (const QWidget* one : title->findChildren<QWidget*>(Qt::FindDirectChildrenOnly)) { all.append(one->geometry()); } return all; };
+            const QList<QRect> before = places();
+            window->showStatus(QStringLiteral("Gmail tried to open a site without a click."), Tone::Info, { QStringLiteral("Open"), [] {} });
+            settle();
+            const auto buttons = strip->findChildren<QAbstractButton*>();
+            QCOMPARE(buttons.size(), 2);
+            for (const QAbstractButton* button : buttons)
+            {
+                QVERIFY(button->isVisible());
+                QVERIFY2(strip->rect().contains(button->geometry()), qPrintable(QString::number(width)));
+            }
+            const int text = std::min(buttons.constFirst()->x(), buttons.constLast()->x());
+            QVERIFY2(text >= 100, qPrintable(QStringLiteral("%1: %2").arg(width).arg(text)));
+            for (const QWidget* one : title->findChildren<QWidget*>(Qt::FindDirectChildrenOnly))
+            {
+                if (one != strip && one->isVisible() && one->width() > 0) { QVERIFY2(!one->geometry().intersects(strip->geometry()), qPrintable(one->objectName() + one->accessibleName())); }
+            }
+            QVERIFY(dock->width() > 0);
+            click(buttonNamed(window, QStringLiteral("Dismiss message")));
+            QVERIFY(atRest(window));
+            QCOMPARE(places(), before);
+        }
+    }
+
+    /** The find bar gives up what the keyboard does as well before anything in it lies on something else. */
+    void theFindBarFitsIntoANarrowWindow_data() { pictures_data(); }
+    void theFindBarFitsIntoANarrowWindow()
+    {
+        QFETCH(QString, theme);
+        QFETCH(Appearance, appearance);
+        for (const double scale : { 1.0, 1.25, 1.5 })
+        {
+            m_scale = scale;
+            use(appearance, theme);
+            Shell shell(false, { 800, 640 });
+            MainWindow* window = shell.window.get();
+            FakePage page;
+            window->showPage(&page);
+            window->openFind();
+            QTest::keyClicks(window->focusWidget(), QStringLiteral("swap"));
+            window->setFindResult(2, 7);
+            auto* const bar = window->findChild<FindBarView*>();
+            const auto parts = [&]
+            {
+                QList<QWidget*> all = bar->findChildren<QWidget*>(Qt::FindDirectChildrenOnly);
+                all.removeIf([](const QWidget* one) { return !one->isVisible(); });
+                return all;
+            };
+            for (const bool open : { true, false })
+            {
+                if (window->isSidebarOpen() != open) { window->toggleSidebar(); }
+                QTest::qWait(500);
+                const QList<QWidget*> all = parts();
+                for (const QWidget* one : all)
+                {
+                    QVERIFY2(bar->rect().contains(one->geometry()), qPrintable(QStringLiteral("%1: %2").arg(scale).arg(one->accessibleName())));
+                    for (const QWidget* other : all) { QVERIFY2(one == other || !one->geometry().intersects(other->geometry()), qPrintable(QStringLiteral("%1: %2").arg(scale).arg(one->accessibleName()))); }
+                }
+                QVERIFY(buttonNamed(bar, QStringLiteral("Close find bar"))->isVisible());
+                QVERIFY(open || all.size() == 5);           // With the panel closed there is room for all.
+            }
+        }
+    }
+
+    /** What an app's page says when it did not load, beside the open panel in the smallest window. */
+    void aStateIsWholeInANarrowWindow_data() { pictures_data(); }
+    void aStateIsWholeInANarrowWindow()
+    {
+        QFETCH(QString, theme);
+        QFETCH(Appearance, appearance);
+        for (const double scale : { 1.0, 1.25, 1.5 })
+        {
+            m_scale = scale;
+            use(appearance, theme);
+            Shell shell(false, { 800, 640 });
+            MainWindow* window = shell.window.get();
+            window->showPlaceholder({ .title = QStringLiteral("Can't reach A rather long name of an app"), .body = QStringLiteral("The address was not found. Check your connection, then try again."),
+                                      .offer = PagePlaceholder::Offer::Retry, .error = QStringLiteral("ERR_NAME_NOT_RESOLVED"),
+                                      .address = QStringLiteral("https://mail.example.com/mail/u/0/#inbox"), .service = preview::sample().services.constFirst().service });
+            if (!window->isSidebarOpen()) { click(buttonNamed(window, QStringLiteral("Settings"))); }
+            QTest::qWait(500);
+            QVERIFY(window->isSidebarOpen());
+            auto* const state = window->findChild<PageStateView*>();
+            QVERIFY(state);
+            auto* const area = state->findChild<QScrollArea*>();
+            QCOMPARE(area->widget()->width(), area->viewport()->width()); // It can only be scrolled up and down.
+            for (const QWidget* one : state->findChildren<QWidget*>())
+            {
+                const auto* const button = qobject_cast<const QAbstractButton*>(one);
+                if (!one->isVisible() || !(button || qobject_cast<const Label*>(one))) { continue; }
+                const QRect place(one->mapTo(area->widget(), QPoint()), one->size());
+                const QString what = QStringLiteral("%1: %2").arg(scale).arg(button ? button->text() : static_cast<const Label*>(one)->text());
+                QVERIFY2(area->widget()->rect().contains(place), qPrintable(what));
+                if (button) { QVERIFY2(one->width() >= one->sizeHint().width(), qPrintable(what)); }
+                else { QVERIFY2(one->height() >= one->heightForWidth(one->width()), qPrintable(what)); }
+            }
         }
     }
 

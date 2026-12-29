@@ -215,6 +215,7 @@ void ServiceList::showEvent(QShowEvent*)
 bool ServiceList::eventFilter(QObject* watched, QEvent* event)
 {
     if (event->type() == QEvent::WindowStateChange) { runPulse(); }
+    if (event->type() == QEvent::WindowBlocked) { cancelDrag(); } // By a question. The release will not come any more.
     return QWidget::eventFilter(watched, event);
 }
 
@@ -344,7 +345,7 @@ AppTile::AppTile(ServiceList& list, const rail::Tile& tile)
     m_mark->jump(1);
     setFocusPolicy(Qt::NoFocus);
     setCursor(Qt::PointingHandCursor);
-    setOnce(true);                                          // In the dock a second click on the open app puts it away, and icons get double clicks.
+    setObjectName(tile.service.id);                         // For ClickRow: what it says changes with every message.
     setTexts(tile.description, tile.description);
 }
 

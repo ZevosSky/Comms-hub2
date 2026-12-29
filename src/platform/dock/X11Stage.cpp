@@ -44,6 +44,7 @@ public:
             if (losesNewWindows() && now.size() > 1 && now.first().window->isVisible()) { now.first().window->lower(); }
             if (std::exchange(m_askAgain, false) && !qGuiApp->focusWindow() && !m_askUntil.hasExpired()) { keepKeys(); }
         });
+        connect(m_desktop.get(), &X11Desktop::outOfOrder, this, &X11Stage::putInOrder);
         connect(qGuiApp, &QGuiApplication::focusWindowChanged, this, &X11Stage::followFocus);
     }
 
@@ -72,22 +73,31 @@ protected:
             if (!stays && window->isVisible()) { window->hide(); }
         }
         if (away) { return; }
+        QList<QWidget*> lowestFirst;
+        for (const Piece& piece : wanted) { lowestFirst.append(piece.window); }
+        m_desktop->setOrder(lowestFirst);
         for (const Piece& piece : wanted) { place(piece); } // In this order: with i3, one that gets to another screen is on top there.
         const bool newIsLowest = m_desktop->putsNewWindowsLowest();
         QList<Piece> order = wanted;
         if (newIsLowest) { std::ranges::reverse(order); }
         bool isLater = false;
+        bool isNew = false;
         for (const Piece& piece : std::as_const(order))
         {
+            // "Show the desktop" and the like. Who calls the dock wants to see it.
+            if (isCalled() && piece.window->isMinimized()) { piece.window->setWindowState(piece.window->windowState() & ~Qt::WindowMinimized); }
             if (!piece.window->isVisible())
             {
                 m_stands[piece.window].corrections = MaxCorrections;
                 piece.window->show();
+                isNew = true;
                 isLater = !newIsLowest;
             }
             else if (isLater) { piece.window->raise(); }    // Among our own only: a lower one has just been shown on top.
         }
         for (const Dialog& one : QList(m_dialogs)) { if (one.window) { m_desktop->bringBack(*one.window); } }
+        // One that was open before is below what has just been shown and still holds it: nobody would see why nothing works.
+        if (isNew) { raiseDialogs(); }
     }
 
     void giveKeys(QWidget& window, quint32 time) override
@@ -165,6 +175,16 @@ protected:
     }
 
 private:
+    void raiseDialogs() { for (QWidget* const dialog : openDialogs()) { m_desktop->raise(*dialog); } }
+
+    void putInOrder()
+    {
+        if (m_desktop->putsNewWindowsLowest()) { return; }  // i3 takes the wish to be in front for one to be used.
+        const QList<Piece> all = pieces();
+        for (const Piece& piece : all.sliced(std::min<qsizetype>(1, all.size()))) { if (piece.window->isVisible()) { m_desktop->raise(*piece.window); } }
+        raiseDialogs();
+    }
+
     struct Dialog
     {
         QPointer<QWidget> window;

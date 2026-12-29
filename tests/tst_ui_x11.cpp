@@ -549,6 +549,57 @@ private slots:
         QVERIFY(answered.isEmpty());
     }
 
+    void aQuestionThatComesBackIsInFrontAndTakesNoKeyboard_data()
+    {
+        QTest::addColumn<bool>("film");
+        QTest::newRow("folded") << false;
+        QTest::newRow("film") << true;
+    }
+
+    /** The question that was open still has to be answered first, but the user types elsewhere. */
+    void aQuestionThatComesBackIsInFrontAndTakesNoKeyboard()
+    {
+        QFETCH(const bool, film);
+        Stranger other;
+        const quint32 work = other.create({ 20, 20, 300, 200 });
+        QWidget handle;
+        DockStage::dress(handle, false);
+        Dock dock;
+        dock.open();
+        QVERIFY(QTest::qWaitForWindowExposed(&dock.page));
+        other.show(work);
+        QTRY_VERIFY(other.isActive(work) && !qGuiApp->focusWindow());
+        Sheet question(&dock.page);
+        question.setAskedByPage();
+        question.resize(300, 200);
+        question.open();
+        QVERIFY(QTest::qWaitForWindowExposed(&question));
+        QTRY_COMPARE(other.keysAt(), work);
+        // The strip is beside both. While the user is elsewhere KWin leaves the question below it.
+        const auto isInFront = [&] { return other.isAbove(idOf(question), idOf(dock.page)); };
+        QTRY_VERIFY(isInFront());
+
+        if (film)
+        {
+            const quint32 window = other.film();
+            QTRY_VERIFY(!other.isMapped(idOf(question)));
+            other.destroy(window);
+            QTRY_VERIFY(other.isMapped(idOf(question)));
+        }
+        else
+        {
+            dock.stage->arrange({ { .window = &handle, .spot = {}, .size = { 18, 112 }, .inset = {} } });
+            QTRY_VERIFY(!other.isMapped(idOf(dock.page)));
+            dock.open();
+        }
+        QTRY_VERIFY(other.isMapped(idOf(dock.page)));
+        QTRY_VERIFY(isInFront());
+        QTest::qWait(300);
+        QVERIFY(isInFront());
+        QVERIFY(!qGuiApp->focusWindow());
+        QCOMPARE(other.keysAt(), work);
+    }
+
     void aQuestionThatIsAnsweredBehindAFilmStaysAway()
     {
         Dock dock;
@@ -588,6 +639,9 @@ private slots:
             question.open();
             QVERIFY(QTest::qWaitForWindowExposed(&question));
             QVERIFY(other.read(idOf(question), "_NET_WM_WINDOW_TYPE").contains(dockType) && !above(question));
+            // But unlike the page, which stands for itself, it says whose it is: that keeps it above the page.
+            QCOMPARE(other.read(idOf(question), "WM_TRANSIENT_FOR"), QList<quint32> { idOf(dock.page) });
+            QCOMPARE(other.read(idOf(dock.page), "WM_TRANSIENT_FOR"), QList<quint32>());
             dock.stage->call();
             QTRY_VERIFY(above(dock.page) && above(question));
         }

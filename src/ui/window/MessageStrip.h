@@ -22,10 +22,13 @@ public:
     void setMessage(const std::optional<Message>& message);
     /** True at a button, so that a window can be moved by the rest. */
     bool isButtonAt(QPoint position) const;
+    /** With less room than this it can hardly be read. 0 without a message, when the last one has faded out. */
+    int leastWidth() const { return m_least; }
 
 signals:
     void accepted();
     void dismissed();
+    void emptied();                                         ///< The last message has faded out.
 
 protected:
     bool event(QEvent* event) override;
@@ -34,6 +37,7 @@ protected:
 
 private:
     void place();
+    int buttonsWidth() const;                               ///< With the gaps before them.
     QRect textRect() const;                                 ///< The room between the mark and the buttons.
     bool isFailure() const;
     QFont face() const;
@@ -41,6 +45,7 @@ private:
 
     std::optional<Message> m_message;
     QPixmap m_last;                                         ///< The message that is just going. Its buttons are gone already.
+    int m_least = 0;                                        ///< The least width of the present message, or of that one.
     TextButton* m_action;                                   // Children.
     SignButton* m_dismiss;
     Fade* m_shown;

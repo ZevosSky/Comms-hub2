@@ -70,6 +70,21 @@ QStringList enabledIds(const HubConfig& config)
     return ids;
 }
 
+/** A press, a key, or its release. */
+bool isInput(const QEvent& event)
+{
+    switch (event.type())
+    {
+    case QEvent::MouseButtonPress:
+    case QEvent::MouseButtonDblClick:
+    case QEvent::MouseButtonRelease:
+    case QEvent::ShortcutOverride:                          // Before the key: a shortcut does not become one.
+    case QEvent::KeyPress:
+    case QEvent::KeyRelease: return true;
+    default: return false;
+    }
+}
+
 /** Keeps the selection on an app that can be shown. */
 void repairSelection(HubConfig& config)
 {
@@ -607,6 +622,7 @@ void HubApp::presentPage()
 
 bool HubApp::eventFilter(QObject* watched, QEvent* event)
 {
+    if (watched->isWindowType() && isInput(*event)) { renderDue(); } // Before the window looks for the button that is meant.
     switch (event->type())
     {
     case QEvent::Quit:
@@ -755,6 +771,13 @@ void HubApp::render()
     if (PageHost* page = host()) { page->render(snapshot()); }
 }
 
+void HubApp::renderDue()
+{
+    if (!m_renderTimer.isActive()) { return; }
+    m_renderTimer.stop();
+    render();
+}
+
 HubSnapshot HubApp::snapshot() const
 {
     const HubConfig& config = m_config->config();
@@ -870,7 +893,7 @@ void HubApp::runShortcutAction(const Shortcut& shortcut)
     case Shortcut::Action::ZoomReset: setZoom(active, 1.0); break;
     case Shortcut::Action::Find:
         if (!hostWindow() || !m_films.isEmpty()) { reveal(); }
-        if (m_renderTimer.isActive()) { render(); }         // Else the bar is still the last app's, and goes with it.
+        renderDue();                                        // Else the bar is still the last app's, and goes with it.
         if (PageHost* page = host(); page && m_manager->activeView() && !page->openFind()) { m_manager->activeView()->pressFind(); }
         break;
     case Shortcut::Action::Back: goBack(); break;

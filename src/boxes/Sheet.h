@@ -13,6 +13,8 @@
 
 #include <QDialog>
 
+#include <optional>
+
 namespace hub
 {
 
@@ -49,11 +51,15 @@ protected:
     void showEvent(QShowEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
     void mousePressEvent(QMouseEvent* event) override;      ///< Its empty ground moves the window: there is no title bar.
+    void mouseMoveEvent(QMouseEvent* event) override;
+    void mouseReleaseEvent(QMouseEvent* event) override;
+    virtual void moveWithPointer();                         ///< From here on the window system does it.
 
 private:
     void cutCorners();
     bool isAboveDock() const;
 
+    std::optional<QPoint> m_pressedAt;                      ///< On the ground, as long as it is not being moved.
     QMetaObject::Connection m_whenBack;                     ///< While it waits for the user.
     int m_cornerRadius = 0;
     bool m_askedByPage = false;

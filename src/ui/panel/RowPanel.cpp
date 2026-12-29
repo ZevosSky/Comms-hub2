@@ -260,7 +260,7 @@ void RowPanel::render(const panel::Content& content)
     const bool moved = !first && order != m_order;
     m_order = order;
     // A new panel in a window that is open already: the user has just chosen another theme, with the pointer in the old one.
-    if (moved || (first && window()->isVisible())) { m_rest.setRemainingTime(RestMs); }
+    if (moved || (first && window()->isVisible())) { rest(); }
     m_rendering = false;
     arrange(!first);
     if (PanelRow* header = m_rows.value(QStringLiteral("app.header")); header && otherApp && !first) { renew(header, theme::current().motion().move); }
@@ -315,13 +315,32 @@ QList<QWidget*> RowPanel::tabStops() const
     return stops;
 }
 
+void RowPanel::rest()
+{
+    m_rest.setRemainingTime(RestMs);
+    m_there.clear();
+}
+
+QRect RowPanel::placeInWindow(const PanelRow* row) const
+{
+    return m_places.value(const_cast<PanelRow*>(row)).to.translated(m_scroll->viewport()->mapTo(window(), QPoint(0, -scrollPosition())));
+}
+
+QHash<QString, QRect> RowPanel::places() const
+{
+    QHash<QString, QRect> found;
+    for (auto row = m_rows.cbegin(); row != m_rows.cend(); ++row) { found.insert(row.key(), placeInWindow(row.value())); }
+    return found;
+}
+
 void RowPanel::act(PanelRow* row, const panel::Action& action)
 {
     // After a row went away another one is below the pointer. The keyboard means the row it is on, unless it was led there.
     const QWidget* focus = window()->focusWidget();
     const bool byKeyboard = focus && row->isAncestorOf(focus);
-    if (!(byKeyboard ? m_keyRest : m_rest).hasExpired()) { return; }
-    if (action.verb == Verb::Sleep || action.verb == Verb::Show || action.verb == Verb::Hide || action.verb == Verb::ResetPermissions) { m_rest.setRemainingTime(RestMs); }
+    const bool isWhereItWas = !byKeyboard && m_there.contains(row->item().id) && m_there.value(row->item().id) == placeInWindow(row);
+    if (!(byKeyboard ? m_keyRest : m_rest).hasExpired() && !isWhereItWas) { return; }
+    if (action.verb == Verb::Sleep || action.verb == Verb::Show || action.verb == Verb::Hide || action.verb == Verb::ResetPermissions) { rest(); }
     if (action.verb == Verb::Hide) { m_keyRest.setRemainingTime(RestMs); } // The same button then belongs to the next app.
     if (m_holds && !byKeyboard && action.verb == Verb::Open) { m_held = { row->item().id, QCursor::pos(), m_places.value(row).to.top() - scrollPosition(), scrollPosition() }; }
     emit triggered(action);
@@ -579,7 +598,7 @@ void RowPanel::placeFoot()
 
 void RowPanel::goToSettings()
 {
-    m_rest.setRemainingTime(RestMs);                        // Switches come to where the heading was.
+    rest();                                                 // Switches come to where the heading was.
     m_way->jump(scrollPosition());
     m_way->go(settingsTop() - SectionTop, theme::current().motion().slide, theme::current().motion().out);
 }

@@ -173,6 +173,33 @@ inline void click(QWidget* widget)
     QTest::mouseClick(hit, Qt::LeftButton, {}, hit->mapFrom(widget, widget->rect().center()));
 }
 
+/** Clicks on one place of the screen, on whatever is there each time, as fast as asked for and the way the window system does. */
+class Hand
+{
+public:
+    explicit Hand(const QWidget* widget) : Hand(widget->mapToGlobal(widget->rect().center())) {}
+    explicit Hand(const QPoint& place) : m_place(place) {}
+
+    void click(int msAfterTheLast = 100)
+    {
+        QTest::lastMouseTimestamp += msAfterTheLast;
+        send(QEvent::MouseButtonPress);
+        send(QEvent::MouseButtonRelease);
+    }
+
+private:
+    void send(QEvent::Type type) const
+    {
+        const QWidget* const window = QApplication::topLevelAt(m_place);
+        if (!window) { return; }
+        const bool down = type == QEvent::MouseButtonPress;
+        qt_handleMouseEvent(window->windowHandle(), window->mapFromGlobal(m_place), m_place, down ? Qt::LeftButton : Qt::NoButton, Qt::LeftButton, type, {}, QTest::lastMouseTimestamp);
+        QCoreApplication::processEvents();
+    }
+
+    QPoint m_place;
+};
+
 /** Every text that is on the screen as a child widget says it, for "does it say so anywhere". */
 template <typename Widget> bool shows(QWidget* root, const QString& text)
 {

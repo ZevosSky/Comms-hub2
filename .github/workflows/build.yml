@@ -141,6 +141,20 @@ jobs:
             if (-not $ended -or $p.ExitCode -ne 0) { "$folder failed, " + $(if ($ended) { "code $($p.ExitCode)" } else { "not done after 6 minutes" }); $failed = 1 }
           }
           exit $failed
+      # A program of its own presses everything in ours for some two minutes, with real pages in the real WebView2 and with the
+      # mouse and the keys of the system: once always the same seed, once another one in each run. See tests/stress/README.md.
+      # Small complaints are warnings here: only a crash, a hang or a press that did not do its job fails.
+      - name: Stress test
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        timeout-minutes: 14
+        env:
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          cmake --build build --target stress
+          tests/windows/crashes.ps1 keep build/stress.exe
+          python tests/stress/tools/stress.py run --program build/stress.exe --out stress-runs --seeds "7,$(1000 + [int]$env:RUN_NUMBER)" --limit 240 --only-serious --print-trace "--" --input system --own-screen --pages web --seconds 45
       - name: Where it crashed
         if: ${{ failure() }}
         shell: pwsh
@@ -152,6 +166,8 @@ jobs:
           name: windows-logs
           path: |
             self-test-*.txt
+            stress-runs/*/trace.jsonl
+            stress-runs/*/*.png
             build/Testing/Temporary/LastTest.log
             build/comms-hub.pdb
           retention-days: 14
@@ -316,7 +332,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y cmake ninja-build g++ dpkg-dev libxcb1-dev libwayland-dev qt6-base-dev qt6-base-private-dev \
-            qt6-svg-dev qt6-webengine-dev qt6-qpa-plugins qt6-svg-plugins qt6-image-formats-plugins xvfb xauth dbus-x11 openbox
+            qt6-svg-dev qt6-webengine-dev qt6-qpa-plugins qt6-svg-plugins qt6-image-formats-plugins xvfb xauth dbus-x11 openbox \
+            libxcb-xtest0-dev x11-xserver-utils
       - name: Tests, with the real engine
         run: |
           cmake -G Ninja -S . -B build -DCMAKE_BUILD_TYPE=Release -DCOMMSHUB_WERROR=ON
@@ -338,3 +355,16 @@ jobs:
           name: test-only-ubuntu-26.04
           path: out/*.deb
           retention-days: 5
+      # As on Windows, here with Qt WebEngine and under a window manager. Last, so that the package is there in any case.
+      - name: Stress test
+        timeout-minutes: 14
+        env:
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          ninja -C build stress
+          packaging/linux/apparmor-profile.sh comms-hub-stress build/stress | sudo tee /etc/apparmor.d/comms-hub-stress
+          sudo apparmor_parser -r /etc/apparmor.d/comms-hub-stress
+          export SEEDS="7,$((1000 + RUN_NUMBER))"
+          dbus-run-session -- xvfb-run -a -s "-screen 0 1920x1080x24" bash -c 'openbox & sleep 1
+            python3 tests/stress/tools/stress.py run --program build/stress --out stress-runs --seeds "$SEEDS" --limit 240 --only-serious --print-trace \
+              -- --input system --own-screen --pages web --seconds 45'

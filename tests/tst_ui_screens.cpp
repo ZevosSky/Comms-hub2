@@ -5,6 +5,7 @@
 #include "Screens.h"
 #include "platform/ScreenWatch.h"
 
+#include <QMenu>
 #include <QSignalSpy>
 #include <QTest>
 #include <QWidget>
@@ -56,6 +57,21 @@ private slots:
         QTest::qWait(1700);
         QCOMPARE(changed.count(), 2);
         QCOMPARE(settled.count(), 1);
+    }
+
+    void aMenuDoesNotStayOutsideTheScreen()
+    {
+        NEED_SCREENS({ Left });
+        ScreenWatch watch;
+        QMenu menu;
+        for (const QString& name : { u"One"_s, u"Two"_s, u"Three"_s }) { menu.addAction(name); }
+        menu.popup({ 300, 650 });
+        QVERIFY(QTest::qWaitForWindowExposed(&menu));
+        screens::set({ { Left.name, { 0, 0, 1600, 900 } } });
+        QTest::qWait(50);
+        QVERIFY(menu.isVisible());                          // It still fits.
+        screens::set({ { Left.name, { 0, 0, 1280, 660 } } });
+        QTRY_VERIFY(!menu.isVisible());
     }
 
     void everyKindOfChangeIsHeard()

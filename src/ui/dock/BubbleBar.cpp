@@ -115,7 +115,7 @@ void BubbleBar::render(const BubbleBarState& state)
     if (state.service) { m_picture->setService(*state.service); }
     m_name->setPlain(state.name.isEmpty() ? QStringLiteral("Comms Hub") : format::singleLine(state.name));
     m_back->setVisible(state.hasApp);
-    m_back->setEnabled(state.canGoBack);
+    m_back->setUseful(state.canGoBack);
     m_reload->setVisible(state.hasApp);
     m_zoom->setVisible(state.hasApp);
     m_zoom->setValue(QString::number(state.zoomPercent) + u'%', {});

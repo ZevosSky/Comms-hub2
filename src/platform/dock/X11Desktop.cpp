@@ -69,7 +69,7 @@ X11Desktop::X11Desktop(xcb_connection_t* connection, bool listens) : m_x(connect
         "_NET_WM_STATE", "_NET_WM_DESKTOP", "_NET_WM_WINDOW_TYPE", "_NET_WM_STRUT", "_NET_WM_STRUT_PARTIAL",
         "_NET_WM_STATE_STICKY", "_NET_WM_STATE_ABOVE", "_NET_WM_STATE_SKIP_TASKBAR", "_NET_WM_STATE_SKIP_PAGER",
         "_NET_WM_STATE_FULLSCREEN", "_NET_WM_STATE_HIDDEN", "_NET_WM_STATE_MAXIMIZED_HORZ", "_NET_WM_STATE_MAXIMIZED_VERT",
-        "_NET_WM_STATE_DEMANDS_ATTENTION", "_NET_WM_WINDOW_TYPE_DESKTOP", "_NET_WM_WINDOW_TYPE_DOCK",
+        "_NET_WM_STATE_DEMANDS_ATTENTION", "_NET_WM_WINDOW_TYPE_DESKTOP", "_NET_WM_WINDOW_TYPE_DOCK", "_NET_WM_WINDOW_TYPE_NORMAL",
         "_NET_WM_USER_TIME", "_COMMS_HUB_NOW" };
     static_assert(std::size(names) == AtomCount);
     xcb_intern_atom_cookie_t asked[AtomCount];
@@ -97,9 +97,32 @@ X11Desktop::~X11Desktop()
 
 void X11Desktop::adopt(QWidget& window)
 {
+    prepareEachTime(window);
+    // Qt says of a tool window without an owner that it belongs to all windows of the program (ICCCM 4.1.2.6). KWin and Xfce's
+    // would minimise the dock with whichever of them the user minimises, and as it is in no taskbar nobody could bring it back.
+    // For the desktop it is a window of its own, and of the same type as before: i3 lets that one float.
+    QWindow* const handle = window.windowHandle();
+    handle->setFlags((handle->flags() & ~Qt::WindowType_Mask) | Qt::Window);
+    window.setAttribute(Qt::WA_X11NetWmWindowTypeUtility);
+}
+
+void X11Desktop::prepareEachTime(QWidget& window)
+{
     m_windows.removeIf([](const QPointer<QWidget>& one) { return one.isNull(); });
     m_windows.append(&window);
     window.installEventFilter(this);
+}
+
+void X11Desktop::raise(QWidget& window)
+{
+    if (const QWindow* const owner = window.windowHandle()->transientParent(); owner && owner->handle())
+    {
+        // KWin forgets whose dialog it is when the owner is hidden, and leaves it in the layer below the dock. Said again, it listens.
+        const quint32 id = quint32(owner->winId());
+        xcb_change_property(m_x, XCB_PROP_MODE_REPLACE, quint32(window.winId()), XCB_ATOM_WM_TRANSIENT_FOR, XCB_ATOM_WINDOW, 32, 1, &id);
+    }
+    window.raise();
+    xcb_flush(m_x);                                         // Qt leaves that to the next event.
 }
 
 void X11Desktop::proveAgain(QWidget& window)
@@ -112,7 +135,8 @@ void X11Desktop::proveAgain(QWidget& window)
 void X11Desktop::adoptDialog(QWidget& dialog)
 {
     if (!m_isMutter) { return; }
-    if (!m_windows.contains(&dialog)) { adopt(dialog); }
+    // Unlike a window of the dock it has an owner, and the window manager has to know which.
+    if (!m_windows.contains(&dialog)) { prepareEachTime(dialog); }
     prepare(quint32(dialog.winId()));
 }
 
@@ -166,7 +190,8 @@ void X11Desktop::prepare(quint32 window)
 {
     const quint32 states[] = { m_atoms[StateSticky], m_atoms[StateSkipTaskbar], m_atoms[StateSkipPager], m_atoms[StateAbove] };
     const quint32 count = m_isMutter && !m_lifted ? 3 : 4;  // Mutter would keep a dock that says "above" over films as well.
-    if (m_isMutter) { xcb_change_property(m_x, XCB_PROP_MODE_REPLACE, window, m_atoms[WindowType], XCB_ATOM_ATOM, 32, 1, &m_atoms[TypeDock]); }
+    // To Xfce's a tool window belongs to the whole program even if it does not say so.
+    if (m_isMutter || m_isXfwm) { xcb_change_property(m_x, XCB_PROP_MODE_REPLACE, window, m_atoms[WindowType], XCB_ATOM_ATOM, 32, 1, &m_atoms[m_isMutter ? TypeDock : TypeNormal]); }
     xcb_change_property(m_x, XCB_PROP_MODE_REPLACE, window, m_atoms[WmDesktop], XCB_ATOM_CARDINAL, 32, 1, &AllDesktops);
     xcb_change_property(m_x, XCB_PROP_MODE_REPLACE, window, m_atoms[WmState], XCB_ATOM_ATOM, 32, count, states);
     m_unproven.insert(window);
@@ -395,8 +420,10 @@ void X11Desktop::look()
     m_covered = covered;
 
     const bool dealtWith = prove(all);
+    const bool isMixedUp = isOutOfOrder(all);
     xcb_flush(m_x);
     if (dealtWith) { emit windowDealtWith(); }
+    if (isMixedUp) { emit outOfOrder(); }
     if (moved) { emit changed(); }
 }
 
@@ -453,6 +480,7 @@ void X11Desktop::meetManager()
     const QByteArray name = x11::managerName(m_x);          // Cinnamon's says "Mutter (Muffin)" and behaves like the others.
     if (name.isEmpty()) { return; }
     m_managerName = name;
+    m_isXfwm = name == "Xfwm4";
     m_isMutter = name.startsWith("GNOME Shell") || (name.startsWith("Mutter") && !name.contains("Muffin"));
 }
 
@@ -474,6 +502,22 @@ bool X11Desktop::prove(const QList<Client>& clients)
         found = true;
     }
     return found;
+}
+
+/** GNOME's window manager puts the page below its own edge when a window that was opened from it closes. */
+bool X11Desktop::isOutOfOrder(const QList<Client>& clients)
+{
+    qsizetype last = -1;
+    bool wrong = false;
+    for (const Client& one : clients)
+    {
+        const auto found = std::ranges::find_if(m_windows, [&](const QPointer<QWidget>& window) { return window && window->windowHandle() && window->winId() == one.id; });
+        const qsizetype place = found == m_windows.end() ? -1 : m_order.indexOf(found->get());
+        if (place < 0) { continue; }
+        wrong = wrong || place < last;
+        last = place;
+    }
+    return !std::exchange(m_wasOutOfOrder, wrong) && wrong;
 }
 
 QList<X11Desktop::Panel> X11Desktop::panelsOf(const QList<Client>& clients) const

@@ -4,12 +4,14 @@
  */
 #include "boxes/Box.h"
 #include "boxes/SecurityKeyBox.h"
+#include "boxes/SourceList.h"
 #include "ui/Motion.h"
 #include "ui/controls/Text.h"
 #include "ui/dialogs/ServiceDialog.h"
 #include "ui/window/Messages.h"
 #include "ui_driver.h"
 
+#include <QBoxLayout>
 #include <QClipboard>
 #include <QLineEdit>
 #include <QListWidget>
@@ -18,6 +20,9 @@
 #include <QScreen>
 #include <QScrollBar>
 #include <QSignalSpy>
+#include <QStringListModel>
+#include <QStackedWidget>
+#include <QStandardItemModel>
 #include <QTemporaryDir>
 #include <QWindow>
 
@@ -246,6 +251,40 @@ private slots:
         delete box;
     }
 
+    /** A click on the ground of a dialog asks the desktop for nothing. Pulling does, once. */
+    void theGroundMovesTheDialogOnlyWhenPulled()
+    {
+        class Watched : public Sheet
+        {
+        public:
+            using Sheet::Sheet;
+            int moves = 0;
+        protected:
+            void moveWithPointer() override { ++moves; }
+        };
+        Watched sheet(nullptr);
+        QLabel text(QStringLiteral("Text"), &sheet);        // It passes on what it has no use for.
+        text.setGeometry(20, 20, 200, 40);
+        sheet.resize(300, 200);
+        sheet.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&sheet));
+        QWindow* const window = sheet.windowHandle();
+        for (const QPoint& at : { QPoint(100, 120), QPoint(60, 40) })
+        {
+            sheet.moves = 0;
+            for (int i = 0; i < 3; ++i) { QTest::mouseClick(window, Qt::LeftButton, {}, at); }
+            QTest::mouseMove(window, at + QPoint(60, 0));   // Without a button.
+            QCOMPARE(sheet.moves, 0);
+            const auto pull = [&](const QPoint& to) { qt_handleMouseEvent(window, to, sheet.mapToGlobal(to), Qt::LeftButton, Qt::NoButton, QEvent::MouseMove, {}, ++QTest::lastMouseTimestamp); QCoreApplication::processEvents(); };
+            QTest::mousePress(window, Qt::LeftButton, {}, at);
+            pull(at + QPoint(2, 0));
+            QCOMPARE(sheet.moves, 0);
+            for (int way = 20; way < 60; way += 10) { pull(at + QPoint(way, 0)); }
+            QCOMPARE(sheet.moves, 1);
+            QTest::mouseRelease(window, Qt::LeftButton, {}, at + QPoint(60, 0));
+        }
+    }
+
     void aLongTextLeavesTheButtonsOnTheScreen()
     {
         Shell shell;
@@ -271,6 +310,89 @@ private slots:
         QTest::keySequence(&box, QKeySequence::Copy);
         QVERIFY(QGuiApplication::clipboard()->text().endsWith(text));
         shoot(&box, QStringLiteral("box-long"));
+    }
+
+    /** Windows close while somebody looks for the one to share. */
+    void whatIsGoneIsNoLongerChosen()
+    {
+        Shell shell;
+        QStandardItemModel windows;
+        for (const char* name : { "Bank", "Letter", "Diary" }) { windows.appendRow(new QStandardItem(QLatin1String(name))); }
+        struct ListBox : Box { using Box::Box; using Box::body; };
+        ListBox box(QStringLiteral("Share"), QStringLiteral("Which one?"), QString(), { QStringLiteral("Cancel"), QStringLiteral("Share") }, shell.window.get());
+        auto* const list = new SourceList(&box);
+        list->setModel(&windows);
+        box.body().addWidget(list);
+        list->hide();                                       // Behind another tab, where Qt measures the rows before it has the style sheet.
+        box.open();
+        QVERIFY(QTest::qWaitForWindowExposed(&box));
+        settle();
+        list->show();
+        settle();
+        const auto chosen = [&]
+        {
+            const QModelIndexList rows = list->selectionModel()->selectedIndexes();
+            return rows.isEmpty() ? QString() : rows.constFirst().data().toString();
+        };
+        const auto pick = [&](int row) { QTest::mouseClick(list->viewport(), Qt::LeftButton, {}, list->visualRect(windows.index(row, 0)).center()); };
+        QCOMPARE(chosen(), QString());
+        QCOMPARE(list->visualRect(windows.index(1, 0)).height(), list->sizeHintForRow(1)); // As high as they are painted.
+        QCOMPARE(list->visualRect(windows.index(1, 0)).top(), list->sizeHintForRow(0));
+        pick(1);
+        QCOMPARE(chosen(), QStringLiteral("Letter"));
+        windows.removeRow(0);                               // Another one: nothing changes.
+        QCOMPARE(chosen(), QStringLiteral("Letter"));
+        windows.removeRow(0);
+        QCOMPARE(windows.rowCount(), 1);
+        QCOMPARE(chosen(), QString());                      // Not the diary.
+        QVERIFY(!list->currentIndex().isValid());
+        pick(0);
+        QCOMPARE(chosen(), QStringLiteral("Diary"));
+        windows.clear();
+        QCOMPARE(chosen(), QString());
+    }
+
+    /** Qt puts the rows of a list in place before it knows the style sheet, if there are rows by then. */
+    void rowsAreWhereTheyArePainted()
+    {
+        class ListBox : public Box
+        {
+        public:
+            explicit ListBox(QWidget* parent) : Box(QStringLiteral("List"), QStringLiteral("List"), {}, { QStringLiteral("Cancel"), QStringLiteral("OK") }, parent)
+            {
+                m_pages = new QStackedWidget(this);
+                m_pages->setFixedHeight(200);
+                for (QStringListModel& model : m_models)
+                {
+                    model.setStringList({ QStringLiteral("One"), QStringLiteral("Two"), QStringLiteral("Three") });
+                    auto* const list = new SourceList(this);
+                    list->setModel(&model);
+                    m_pages->addWidget(list);
+                    m_lists.append(list);
+                }
+                body().addWidget(m_pages);
+            }
+            QStringListModel m_models[2];
+            QStackedWidget* m_pages;
+            QList<SourceList*> m_lists;
+        };
+        ListBox box(nullptr);
+        box.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&box));
+        for (int page = 0; page < 2; ++page)
+        {
+            box.m_pages->setCurrentIndex(page);
+            settle();
+            const QAbstractItemModel& model = box.m_models[page];
+            const SourceList& list = *box.m_lists.at(page);
+            for (int row = 0; row < 3; ++row)
+            {
+                const QRect place = list.visualRect(model.index(row, 0));
+                QCOMPARE(place.height(), list.sizeHintForRow(row));
+                QCOMPARE(place.top(), row * place.height());
+                QCOMPARE(list.indexAt(place.center()).row(), row);
+            }
+        }
     }
 
     void aTextBoxAsksForOneLine()

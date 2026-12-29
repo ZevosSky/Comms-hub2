@@ -46,6 +46,7 @@ public:
 private:
     class Picture;
     void showPictures();
+    void takeFocus();
 
     const AppFormLook m_look;
     AppForm m_form;                                         ///< As rendered last; the fields hold what is newer.

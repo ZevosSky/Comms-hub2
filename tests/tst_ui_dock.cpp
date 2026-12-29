@@ -6,6 +6,8 @@
 #include "core/Geometry.h"
 #include "ui_driver.h"
 
+#include <QDialog>
+
 #include <algorithm>
 
 using namespace hub;
@@ -148,9 +150,9 @@ private slots:
             const QList<QWidget*> windows = windowsOf(desk.stage.last());
             const auto at = std::find_if(windows.crbegin(), windows.crend(), [&](const QWidget* one) { return one->geometry().contains(mouse); });
             QVERIFY(at != windows.crend());
-            QTest::mouseClick((*at)->windowHandle(), Qt::LeftButton, {}, (*at)->mapFromGlobal(mouse));
+            QTest::mouseClick((*at)->windowHandle(), Qt::LeftButton, {}, (*at)->mapFromGlobal(mouse), 10); // Milliseconds after the last.
         };
-        click(handle);
+        hit();
         QVERIFY(desk.dock->isExpanded());
         QCOMPARE(desk.stage.last().first().window, handle); // Below all of the dock, until the click cannot become a double click.
         QCOMPARE(desk.stage.last().size(), 4);
@@ -162,6 +164,7 @@ private slots:
 
         // Then the handle goes, and the strip listens.
         QTRY_VERIFY(!handle->isVisible());
+        QTest::lastMouseTimestamp += QApplication::doubleClickInterval();
         QCOMPARE(desk.stage.last().size(), 3);
         const AppTile* const one = tile(topLevel(Strip), u"slack"_s);
         QTest::mouseClick(topLevel(Strip)->windowHandle(), Qt::LeftButton, {}, one->mapTo(topLevel(Strip), one->rect().center()));
@@ -179,7 +182,9 @@ private slots:
         // Opened in another way it is there at once.
         desk.dock->expand();
         QCOMPARE(desk.stage.last().size(), 3);
-        QVERIFY(!topLevel(Strip)->findChild<DockStripView*>()->testAttribute(Qt::WA_TransparentForMouseEvents));
+        desk.app.calls.clear();
+        click(tile(topLevel(Strip), u"discord"_s));
+        QCOMPARE(desk.app.calls, QStringList { u"select discord"_s });
     }
 
     /** GNOME loses a window now and then that is shown right after others have gone. So the handle never goes there. */
@@ -230,13 +235,13 @@ private slots:
     {
         Dock desk;
         desk.dock->setActive(true);
-        AppTile* const slack = tile(topLevel(Strip), u"slack"_s);
+        Hand slack(tile(topLevel(Strip), u"slack"_s));
         desk.app.calls.clear();
-        click(slack);
-        QTest::mouseDClick(slack, Qt::LeftButton);
+        slack.click();
+        slack.click();
         QCOMPARE(desk.app.calls, QStringList { u"select slack"_s });
         QVERIFY(desk.dock->isExpanded());
-        click(slack);
+        slack.click(1000);
         QVERIFY(!desk.dock->isExpanded());
     }
 
@@ -302,6 +307,37 @@ private slots:
         bubble->activateWindow();
         QTRY_COMPARE(QApplication::focusWidget(), &page);
         desk.dock->showPage(nullptr);
+    }
+
+    void aDoubleClickDoesOneThing()
+    {
+        Dock desk;
+        desk.dock->setActive(true);
+        desk.dock->collapse();
+        const QPoint place = topLevel(Handle)->geometry().center();
+        const QString before = desk.app.snapshot.activeId;
+        Hand handle(place);                                 // The dock comes out below it, with an app or its ground there.
+        handle.click();
+        QVERIFY(desk.dock->isExpanded());
+        QWidget* strip = topLevel(Strip);
+        QWidget* there = strip->childAt(strip->mapFromGlobal(place));
+        while (there && !qobject_cast<AppTile*>(there)) { there = there->parentWidget(); }
+        QVERIFY(there);                                     // Else this looks at nothing.
+        handle.click();
+        handle.click();
+        QCOMPARE(desk.app.snapshot.activeId, before);
+        QVERIFY(desk.dock->isExpanded());
+
+        // An app that is not open yet: the first click opens it, and the second one would fold the dock again.
+        AppTile* discord = tile(strip, u"discord"_s);
+        Hand app(discord);
+        app.click();
+        app.click();
+        app.click();
+        QCOMPARE(desk.app.snapshot.activeId, u"discord"_s);
+        QVERIFY(desk.dock->isExpanded());
+        app.click(1000);
+        QVERIFY(!desk.dock->isExpanded());
     }
 
     void ourOwnFilmHidesIt_data()
@@ -485,6 +521,37 @@ private slots:
         pull.drop();
         QVERIFY(!outline());
         QVERIFY(!desk.app.calls.contains(u"settings"_s));
+    }
+
+    void aPullEndsWithAQuestion()
+    {
+        Dock desk;
+        desk.dock->setActive(true);
+        QStringList sizes;
+        QObject::connect(desk.dock.get(), &DockUi::bubbleResized, desk.dock.get(), [&](const QSize& size) { sizes.append(QStringLiteral("%1x%2").arg(size.width()).arg(size.height())); });
+        const auto ask = [] { QDialog question; question.setModal(true); question.show(); settle(); };
+        Pull pull(topLevel(Strip));
+        pull.to({ 1800, 100 });
+        QVERIFY(outline());
+        ask();
+        QVERIFY(!outline());
+        pull.drop();
+        QVERIFY(!desk.app.calls.contains(u"settings"_s));
+
+        QWidget* const bubble = topLevel(Bubble);
+        QTRY_VERIFY(!bubble->visibleRegion().isEmpty());
+        const QSize before = seen(bubble).size();
+        const bool atTheLeft = seen(bubble).center().x() < 960;
+        const QPoint edge(atTheLeft ? bubble->width() - 2 : 2, bubble->height() / 2);
+        QTest::mousePress(bubble, Qt::LeftButton, {}, edge);
+        QTest::mouseMove(bubble, edge + QPoint(atTheLeft ? 60 : -60, 0));
+        ask();
+        QTRY_COMPARE(seen(bubble).size(), before);
+        sizes.clear();
+        QTest::mouseMove(bubble, edge + QPoint(atTheLeft ? 90 : -90, 0)); // Nobody holds it any more.
+        QTest::mouseRelease(bubble, Qt::LeftButton, {}, edge);
+        QCOMPARE(sizes, QStringList());
+        QCOMPARE(seen(bubble).size(), before);
     }
 
     void theDockMayGoInTheMiddleOfAPull_data()

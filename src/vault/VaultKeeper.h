@@ -22,7 +22,7 @@
 #include <QString>
 
 #include <atomic>
-#include <memory>
+#include <optional>
 
 namespace hub
 {
@@ -72,6 +72,14 @@ struct VaultAnswer
     MasterKeys keys;                                        ///< Only when it is open.
 };
 
+/** What came of changing what opens the vault. Whatever it is, the vault opens: with the new one, or as before. */
+enum class VaultChange
+{
+    Done,
+    WrongPassphrase,                                        ///< The one of now, that is.
+    Failed,                                                 ///< The key of now is not to be had, or the new one could not be kept.
+};
+
 class VaultKeeper
 {
 public:
@@ -90,12 +98,15 @@ public:
     /** What is known now, without the keys. */
     VaultAnswer place() const;
 
-    /** Both open the vault once more, with `before` if a passphrase opens it now. False: nothing has changed. The old key is deleted
+    /** Both open the vault once more, with `before` if a passphrase opens it now, and never make a new one. The old key is deleted
      *  from where it was. If a keyring is locked at that moment, settle() does it later. */
-    bool usePassphrase(const SecretText& passphrase, const SecretText& before = {});
-    bool useThisComputer(const SecretText& before = {});
+    VaultChange usePassphrase(const SecretText& passphrase, const SecretText& before = {});
+    VaultChange useThisComputer(const SecretText& before = {});
 
 private:
+    /** What is there. Nothing: there is no vault, or none that is worth keeping. */
+    std::optional<VaultAnswer> openWhatIsThere(const SecretText& passphrase);
+    VaultChange toChange(const std::optional<VaultAnswer>& now) const;
     VaultAnswer make();
     bool keepOnThisComputer(const QString& vault, SecretKey& key, QJsonObject& unlock);
     bool moveTo(const MasterKeys& masters, const SecretKey& key, QJsonObject unlock);
@@ -113,6 +124,8 @@ private:
     bool m_hasNoPassword = false;
 };
 
+/** Where putVaultAside() would move it. */
+QString asidePlaceFor(const QString& folder);
 /** "Start afresh": moves the folder aside, with everything in it. Its key stays where it is. Returns the new place, or an empty text
  *  if it could not be moved. As quick as renaming a folder. */
 QString putVaultAside(const QString& folder);

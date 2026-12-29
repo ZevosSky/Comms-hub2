@@ -17,6 +17,7 @@
 #include <QEventLoop>
 #include <QFile>
 #include <QMap>
+#include <QScopeGuard>
 #include <QStandardPaths>
 #include <QTimer>
 
@@ -276,7 +277,7 @@ public:
     }
 
     /** With one, if it has to be. */
-    KeyAnswer unlock(const QString& path, const QString& collection, int patienceMs)
+    KeyAnswer unlock(const QString& path, const QString& collection, int patienceMs, const std::function<void(bool)>& onQuestion = {})
     {
         const QString owner = ownerOf(Service);
         const QDBusMessage answer = call(Root, ServiceFace, u"Unlock"_s, { QVariant::fromValue(QList { QDBusObjectPath(path) }) });
@@ -293,6 +294,8 @@ public:
         ask.setArguments({ QString() });
         // Some answer at once and some only when the user has, so its answer says nothing.
         const QDBusPendingCall asked = m_bus.asyncCall(ask, patienceMs);
+        if (onQuestion) { onQuestion(true); }
+        const auto closed = qScopeGuard([&] { if (onQuestion) { onQuestion(false); } });
         for (;;)
         {
             if (until([&] { return question.isDismissed.has_value(); }, QDeadlineTimer(StillThereMs))) { break; }
@@ -453,7 +456,7 @@ KeyAnswer SecretService::fetch(const QString& vault, const QJsonObject&, const K
         const QString item = found.locked.value(0);
         const QString collection = item.isEmpty() ? talk.defaultCollection() : item.section(u'/', 0, -2);
         if (item.isEmpty() && (collection.isEmpty() || talk.isLocked(collection) == false)) { return answer; }
-        const KeyAnswer opened = talk.unlock(item.isEmpty() ? collection : item, collection, m_patience.questionMs);
+        const KeyAnswer opened = talk.unlock(item.isEmpty() ? collection : item, collection, m_patience.questionMs, m_patience.onQuestion);
         if (opened != KeyAnswer::Here) { return opened; }
         talk.wait(m_patience.appearMs);
     }

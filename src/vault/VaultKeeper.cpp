@@ -107,6 +107,12 @@ VaultAnswer VaultKeeper::place() const
 
 VaultAnswer VaultKeeper::open(const SecretText& passphrase)
 {
+    std::optional<VaultAnswer> found = openWhatIsThere(passphrase);
+    return found ? std::move(*found) : make();
+}
+
+std::optional<VaultAnswer> VaultKeeper::openWhatIsThere(const SecretText& passphrase)
+{
     m_isOpen = false;
     const QList<VaultFile> copies = m_files.read();
     if (copies.isEmpty() && m_files.hasData())
@@ -149,7 +155,7 @@ VaultAnswer VaultKeeper::open(const SecretText& passphrase)
         if (got == KeyAnswer::Refused) { break; }           // Nobody is asked twice.
     }
     // A vault without anything in it is no loss, and no reason to keep anybody out.
-    if (copies.isEmpty() || (failed.state == VaultAnswer::State::NoKey && !m_stop && !m_files.hasData())) { return make(); }
+    if (copies.isEmpty() || (failed.state == VaultAnswer::State::NoKey && !m_stop && !m_files.hasData())) { return std::nullopt; }
     return failed;
 }
 
@@ -289,42 +295,51 @@ void VaultKeeper::forgetOld()
     if (m_files.write(next, m_key)) { m_file = next; }
 }
 
-bool VaultKeeper::usePassphrase(const SecretText& passphrase, const SecretText& before)
+VaultChange VaultKeeper::toChange(const std::optional<VaultAnswer>& now) const
 {
-    const VaultAnswer now = open(before);
-    if (now.state != VaultAnswer::State::Open) { return false; }
+    if (now && now->state == VaultAnswer::State::Open) { return VaultChange::Done; }
+    return now && now->state == VaultAnswer::State::NeedsPassphrase ? VaultChange::WrongPassphrase : VaultChange::Failed;
+}
+
+VaultChange VaultKeeper::usePassphrase(const SecretText& passphrase, const SecretText& before)
+{
+    const std::optional<VaultAnswer> now = openWhatIsThere(before);
+    if (const VaultChange opened = toChange(now); opened != VaultChange::Done) { return opened; }
     SecretKey key;
     QJsonObject unlock;
-    if (!Passphrase(passphrase).keep(m_file.id, key, unlock)) { return false; }
+    if (!Passphrase(passphrase).keep(m_file.id, key, unlock)) { return VaultChange::Failed; }
     // Noted before anything is deleted. What Windows gave us is no place but the key itself: it only must not stay in the file.
     const QString by = m_file.by();
     if (by == File || by == Keyring) { unlock.insert(Old, m_file.unlock); }
     else if (m_file.unlock.contains(Old)) { unlock.insert(Old, m_file.unlock.value(Old)); }
-    if (!moveTo(now.keys, key, unlock)) { return false; }
+    if (!moveTo(now->keys, key, unlock)) { return VaultChange::Failed; }
     forgetOld();
-    return true;
+    return VaultChange::Done;
 }
 
-bool VaultKeeper::useThisComputer(const SecretText& before)
+VaultChange VaultKeeper::useThisComputer(const SecretText& before)
 {
-    const VaultAnswer now = open(before);
-    if (now.state != VaultAnswer::State::Open) { return false; }
-    if (m_file.by() != ByPassphrase) { return true; }
+    const std::optional<VaultAnswer> now = openWhatIsThere(before);
+    if (const VaultChange opened = toChange(now); opened != VaultChange::Done) { return opened; }
+    if (m_file.by() != ByPassphrase) { return VaultChange::Done; }
     SecretKey key;
     QJsonObject unlock;
-    return crypto::random(key.data(), SecretKey::Bytes) && keepOnThisComputer(m_file.id, key, unlock) && moveTo(now.keys, key, unlock);
+    const bool isKept = crypto::random(key.data(), SecretKey::Bytes) && keepOnThisComputer(m_file.id, key, unlock) && moveTo(now->keys, key, unlock);
+    return isKept ? VaultChange::Done : VaultChange::Failed;
+}
+
+QString asidePlaceFor(const QString& folder)
+{
+    const QString name = folder + "-aside-"_L1 + QDate::currentDate().toString(Qt::ISODate);
+    QString place = name;
+    for (int number = 2; QFileInfo::exists(place); ++number) { place = name + u'-' + QString::number(number); }
+    return place;
 }
 
 QString putVaultAside(const QString& folder)
 {
-    const QString name = folder + "-aside-"_L1 + QDate::currentDate().toString(Qt::ISODate);
-    for (int number = 1; number <= 99; ++number)
-    {
-        const QString place = number == 1 ? name : name + u'-' + QString::number(number);
-        if (QFileInfo::exists(place)) { continue; }
-        return QDir().rename(folder, place) ? place : QString();
-    }
-    return {};
+    const QString place = asidePlaceFor(folder);
+    return QDir().rename(folder, place) ? place : QString();
 }
 
 } // namespace hub

@@ -10,6 +10,9 @@
 namespace hub
 {
 
+/** From a field that somebody has typed in. What the field itself has copied cannot be overwritten. */
+SecretText secretFrom(const QString& typed);
+
 class Passphrase final : public KeyStore
 {
 public:

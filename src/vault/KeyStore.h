@@ -38,6 +38,8 @@ struct KeyringPatience
     int quickMs = 3000;                                     ///< For everything that asks nobody: as long as one connection may take.
     int appearMs = 20'000;                                  ///< When the key is needed: after signing in the keyring may still be on its way.
     int questionMs = 600'000;                               ///< For the user, when it is locked.
+    /** The desktop's own window has come (true), or has gone again. On the thread that waits for it. */
+    std::function<void(bool open)> onQuestion {};
 };
 
 /** Whether a key opens the vault. */

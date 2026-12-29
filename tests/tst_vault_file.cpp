@@ -534,9 +534,9 @@ void TestVaultFile::aFullDiskChangesNothing()
     for (const rlim_t limit : { 0, 1, 63, 64, 200, 300 })
     {
         limitTo(limit);
-        const bool changed = VaultKeeper(places(), m_never).usePassphrase(passphrase);
+        const VaultChange changed = VaultKeeper(places(), m_never).usePassphrase(passphrase);
         limitTo(whole.rlim_cur);
-        QVERIFY(!changed);
+        QCOMPARE(changed, VaultChange::Failed);
         QCOMPARE(everythingIn(m_folder->path()), before);
         QVERIFY(same(open().keys, first.keys));
     }

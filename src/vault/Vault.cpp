@@ -13,6 +13,7 @@ namespace hub
 Vault::Vault(VaultPlaces places, QObject* parent) : QObject(parent), m_places(std::move(places))
 {
     m_worker.setMaxThreadCount(1);
+    m_places.patience.onQuestion = [this](bool open) { QMetaObject::invokeMethod(this, [this, open] { emit asking(open); }, Qt::QueuedConnection); };
 }
 
 Vault::~Vault()
@@ -63,11 +64,11 @@ void Vault::usePassphrase(const SecretText& passphrase, const SecretText& before
 {
     run([this, passphrase, before](VaultKeeper& keeper)
     {
-        const bool done = keeper.usePassphrase(passphrase, before);
-        QMetaObject::invokeMethod(this, [this, done, place = keeper.place()]
+        const VaultChange result = keeper.usePassphrase(passphrase, before);
+        QMetaObject::invokeMethod(this, [this, result, place = keeper.place()]
         {
-            if (done) { setPlace(place); }
-            emit changed(done);
+            if (result == VaultChange::Done) { setPlace(place); }
+            emit changed(result);
         }, Qt::QueuedConnection);
     });
 }
@@ -76,11 +77,11 @@ void Vault::useThisComputer(const SecretText& before)
 {
     run([this, before](VaultKeeper& keeper)
     {
-        const bool done = keeper.useThisComputer(before);
-        QMetaObject::invokeMethod(this, [this, done, place = keeper.place()]
+        const VaultChange result = keeper.useThisComputer(before);
+        QMetaObject::invokeMethod(this, [this, result, place = keeper.place()]
         {
-            if (done) { setPlace(place); }
-            emit changed(done);
+            if (result == VaultChange::Done) { setPlace(place); }
+            emit changed(result);
         }, Qt::QueuedConnection);
     });
 }

@@ -45,13 +45,14 @@ public:
 signals:
     void opened();
     void moved();                                           ///< Another place in answer(), for the words.
-    void changed(bool done);                                ///< False: everything is as it was.
+    void changed(VaultChange result);
+    void asking(bool open);                                 ///< The desktop's own window for the keyring has come, or has gone again.
 
 private:
     void run(std::function<void(VaultKeeper&)> work);
     void setPlace(const VaultAnswer& place);
 
-    const VaultPlaces m_places;
+    VaultPlaces m_places;
     std::atomic<bool> m_stop = false;
     VaultAnswer m_answer;
     QThreadPool m_worker;                                   ///< One thread, so one after the other. Last: it uses the members above.

@@ -9,10 +9,10 @@
 #include "vault/PrivateFile.h"
 #include "vault/Vault.h"
 #ifdef COMMSHUB_DBUS
-#include "Helper.h"
 #include "PretendKeyring.h"
 #endif
 #ifdef Q_OS_UNIX
+#include "Helper.h"
 #include <csignal>
 #include <sys/stat.h>
 #endif
@@ -31,11 +31,46 @@
 
 #include <algorithm>
 #include <optional>
+#ifdef Q_OS_LINUX
+#include <fcntl.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
 
 using namespace hub;
 using namespace Qt::StringLiterals;
 
 using State = VaultAnswer::State;
+
+#ifdef Q_OS_LINUX
+/**
+ * What the program does to its files, for killedWhileItChanges(): it ends before the step with the number `lastStep`. The system's
+ * own functions of these names are not asked in this program, nor by the libraries in it.
+ */
+static int lastStep = 0;                                    // 0: never.
+static int steps = 0;
+
+static void takeStep()
+{
+    if (++steps == lastStep) { ::raise(SIGKILL); }
+}
+
+extern "C" int rename(const char* from, const char* to) noexcept
+{
+    takeStep();
+    return int(::syscall(SYS_renameat, AT_FDCWD, from, AT_FDCWD, to));
+}
+extern "C" int unlink(const char* path) noexcept
+{
+    takeStep();
+    return int(::syscall(SYS_unlinkat, AT_FDCWD, path, 0));
+}
+extern "C" int fsync(int file)
+{
+    takeStep();
+    return int(::syscall(SYS_fsync, file));
+}
+#endif
 
 namespace
 {
@@ -82,7 +117,7 @@ VaultPlaces placesIn(const QString& folder, KeyringPatience patience = {})
     return { folder + "/vault"_L1, folder + "/home/state/"_L1, folder + "/tmp/trial-"_L1, patience };
 }
 
-constexpr KeyringPatience Short { 400, 600, 1200 };
+const KeyringPatience Short { 400, 600, 1200 };
 
 /** On a thread of its own, because ours is the keyring. */
 template <class Work>
@@ -115,12 +150,18 @@ private slots:
     void init();
 
     void aPassphrase();
+    void aPassphraseInAnyLetters();
     void aPassphraseThatCannotBeTyped();
+    void aChangeNeverBeginsAnew();
     void backToThisComputer();
     void whatIsLockedAsksOnly();
     void theWindowsDoNotWait();
 #ifdef Q_OS_WIN
     void windowsKeepsIt();
+#endif
+#ifdef Q_OS_LINUX
+    void killedWhileItChanges_data();
+    void killedWhileItChanges();
 #endif
 #ifdef Q_OS_UNIX
     void noKeyringNoQuestion();
@@ -153,7 +194,9 @@ private:
     VaultPlaces places() const { return placesIn(m_folder->path(), m_patience); }
     /** One start of the program. */
     Started start(const QString& passphrase = {}) const;
-    bool change(const QString& passphrase, const QString& before = {}) const; ///< Empty: back to this computer.
+    /** Empty: back to this computer. */
+    VaultChange changed(const QString& passphrase, const QString& before = {}) const;
+    bool change(const QString& passphrase, const QString& before = {}) const { return changed(passphrase, before) == VaultChange::Done; }
     QJsonObject unlock() const;
     /** From now on there is something to lose. */
     void encryptSomething() const;
@@ -178,20 +221,20 @@ Started TestVaultKeys::start(const QString& passphrase) const
     return aside([&]
     {
         VaultKeeper keeper(places(), m_never);
-        Started started { keeper.open(passphrase.toStdU16String().c_str()), false, {} };
+        Started started { keeper.open(secretFrom(passphrase)), false, {} };
         started.hasMoved = keeper.settle();
         started.after = keeper.place();
         return started;
     });
 }
 
-bool TestVaultKeys::change(const QString& passphrase, const QString& before) const
+VaultChange TestVaultKeys::changed(const QString& passphrase, const QString& before) const
 {
     return aside([&]
     {
         VaultKeeper keeper(places(), m_never);
-        const SecretText old(before.toStdU16String().c_str());
-        return passphrase.isEmpty() ? keeper.useThisComputer(old) : keeper.usePassphrase(passphrase.toStdU16String().c_str(), old);
+        const SecretText old = secretFrom(before);
+        return passphrase.isEmpty() ? keeper.useThisComputer(old) : keeper.usePassphrase(secretFrom(passphrase), old);
     });
 }
 
@@ -234,13 +277,56 @@ void TestVaultKeys::aPassphrase()
     }
 
     const Tree before = treeOf(m_folder->path());
-    QVERIFY(!change(u"another one"_s, u"wrong"_s));
-    QVERIFY(!change(u"another one"_s));
-    QVERIFY(!change({}, u"wrong"_s));
+    QCOMPARE(changed(u"another one"_s, u"wrong"_s), VaultChange::WrongPassphrase);
+    QCOMPARE(changed(u"another one"_s), VaultChange::WrongPassphrase);
+    QCOMPARE(changed({}, u"wrong"_s), VaultChange::WrongPassphrase);
     QCOMPARE(treeOf(m_folder->path()), before);
     QVERIFY(change(u"another one"_s, u"Grüße 1"_s));
     QCOMPARE(start(u"Grüße 1"_s).answer.state, State::NeedsPassphrase);
     compareKeys(start(u"another one"_s).answer.keys);
+}
+
+/** As long as it likes, and as another keyboard writes the same letters. */
+void TestVaultKeys::aPassphraseInAnyLetters()
+{
+    m_keys = start().answer.keys;
+    encryptSomething();
+    const QString endless = QString(30'000, u'x') + u"y"_s; // About as much as the field takes.
+    struct Way { QString set; QString typed; QString wrong; };
+    QString before;
+    for (const Way& way : { Way { endless, endless, endless.chopped(1) }, Way { u"правильная лошадь"_s, u"правильная лошадь"_s, u"Правильная лошадь"_s },
+                            Way { u"正しい馬の電池"_s, u"正しい馬の電池"_s, u"正しい馬の電地"_s }, Way { u"حصان صحيح"_s, u"حصان صحيح"_s, u"حصانصحيح"_s },
+                            Way { u"한국어 암호"_s, u"한국어 암호"_s.normalized(QString::NormalizationForm_D), u"한국어 암허"_s },
+                            Way { u"１２３４ａｂｃｄ"_s, u"1234abcd"_s, u"1234abce"_s }, Way { u"🐎🔋📎🐎🔋📎🐎🔋"_s, u"🐎🔋📎🐎🔋📎🐎🔋"_s, u"🐎🔋📎🐎🔋📎🐎📎"_s },
+                            Way { u"  two spaces  "_s, u"  two spaces  "_s, u"two spaces"_s } })
+    {
+        QVERIFY2(change(way.set, before), qPrintable(way.set.left(8)));
+        const Started right = start(way.typed);
+        QVERIFY2(right.answer.state == State::Open, qPrintable(way.set.left(8)));
+        compareKeys(right.answer.keys);
+        QCOMPARE(start(way.wrong).answer.state, State::NeedsPassphrase);
+        before = way.typed;
+    }
+}
+
+/** Its folder is mounted with the keys that it has now. Others would make everything that is written from here on unreadable. */
+void TestVaultKeys::aChangeNeverBeginsAnew()
+{
+    const auto lose = [this](const char* what) { QVERIFY2(QDir(path(QString::fromLatin1(what))).removeRecursively(), what); };
+    start();                                                // Nothing is encrypted yet, or this program has not seen it yet.
+    const Tree made = treeOf(m_folder->path());
+    QCOMPARE(changed({}), VaultChange::Done);
+    lose("home");
+    const Tree before = treeOf(m_folder->path());
+    QCOMPARE(changed(u"passphrase"_s), VaultChange::Failed);
+    QCOMPARE(changed({}), VaultChange::Failed);
+    QCOMPARE(treeOf(m_folder->path()), before);
+    lose("vault");
+    QCOMPARE(changed(u"passphrase"_s), VaultChange::Failed);
+    QCOMPARE(treeOf(m_folder->path()), Tree());
+    putTree(m_folder->path(), made);
+    QCOMPARE(changed(u"passphrase"_s), VaultChange::Done);
+    QCOMPARE(changed(u"another one"_s, u"wrong"_s), VaultChange::WrongPassphrase);
 }
 
 void TestVaultKeys::aPassphraseThatCannotBeTyped()
@@ -328,11 +414,76 @@ void TestVaultKeys::theWindowsDoNotWait()
     QVERIFY(clock.elapsed() < 100);
     QTRY_COMPARE_WITH_TIMEOUT(opened.count(), 3, 20000);
     QCOMPARE(changed.count(), 2);
-    QVERIFY(changed.at(0).at(0).toBool() && changed.at(1).at(0).toBool());
+    for (const QVariantList& one : changed) { QCOMPARE(one.at(0).value<VaultChange>(), VaultChange::Done); }
     QCOMPARE(vault.answer().state, State::Open);
     QVERIFY(vault.answer().place != KeyPlace::Passphrase);
     compareKeys(vault.answer().keys);
 }
+
+#ifdef Q_OS_LINUX
+/** killedWhileItChanges() ends this one. */
+static int runChange(int argc, char** argv)
+{
+    QCoreApplication app(argc, argv);
+    const QStringList arguments = QCoreApplication::arguments();
+    const std::atomic<bool> never = false;
+    VaultKeeper keeper(placesIn(arguments.value(2)), never);
+    lastStep = arguments.value(3).toInt();
+    const SecretText before = secretFrom(arguments.value(4));
+    const SecretText after = secretFrom(arguments.value(5));
+    return (after.empty() ? keeper.useThisComputer(before) : keeper.usePassphrase(after, before)) == VaultChange::Done ? 0 : 1;
+}
+
+void TestVaultKeys::killedWhileItChanges_data()
+{
+    QTest::addColumn<QString>("before");
+    QTest::addColumn<QString>("after");
+    QTest::addRow("set") << QString() << u"new"_s;
+    QTest::addRow("change") << u"old"_s << u"new"_s;
+    QTest::addRow("remove") << u"old"_s << QString();
+}
+
+/** For real, before each thing that it does to a file. What opened it so far does so still, or what is new does already. */
+void TestVaultKeys::killedWhileItChanges()
+{
+    QFETCH(QString, before);
+    QFETCH(QString, after);
+    m_keys = start().answer.keys;
+    encryptSomething();
+    if (!before.isEmpty()) { QVERIFY(change(before)); }
+    const Tree tree = treeOf(m_folder->path());
+    int withNew = 0;
+    for (int at = 1; at < 60; ++at)
+    {
+        putTree(m_folder->path(), tree);
+        QProcess program;
+        startSelf(program, { u"--change"_s, m_folder->path(), QString::number(at), before, after });
+        QVERIFY(program.waitForFinished(60000));
+        const bool wasKilled = program.exitStatus() == QProcess::CrashExit;
+        Started now = start(after);
+        const bool isNew = now.answer.state == State::Open && (now.after.place == KeyPlace::Passphrase) == !after.isEmpty();
+        if (!isNew) { now = start(before); }
+        QVERIFY2(now.answer.state == State::Open, qPrintable(QString::number(at)));
+        compareKeys(now.answer.keys);
+        QVERIFY(isNew || withNew == 0);                     // Once it holds, it holds.
+        withNew += isNew ? 1 : 0;
+        // Whichever of the two it is: at the next start both files say the same, and nothing that opens it lies beside a passphrase.
+        const Tree settled = treeOf(m_folder->path());
+        QCOMPARE(settled.value(u"vault/vault.json"_s), settled.value(u"vault/vault.good.json"_s));
+        if (!(isNew ? after : before).isEmpty())
+        {
+            for (const QString& file : settled.keys()) { QVERIFY2(!file.endsWith(".key"_L1), qPrintable(QString::number(at))); }
+        }
+        if (!wasKilled)
+        {
+            QCOMPARE(program.exitCode(), 0);
+            QVERIFY(isNew && at > 6 && withNew > 1);
+            return;
+        }
+    }
+    QFAIL("It never came to its end.");
+}
+#endif
 
 #ifdef Q_OS_WIN
 void TestVaultKeys::windowsKeepsIt()
@@ -995,7 +1146,11 @@ int runStart(int argc, char** argv)
     const std::atomic<bool> never = false;
     VaultKeeper keeper(placesIn(arguments.value(2)), never);
     const QString passphrase = arguments.value(3);
-    if (!passphrase.isEmpty()) { return keeper.usePassphrase(passphrase.toStdU16String().c_str()) ? 0 : 1; }
+    if (!passphrase.isEmpty())
+    {
+        keeper.open();
+        return keeper.usePassphrase(secretFrom(passphrase)) == VaultChange::Done ? 0 : 1;
+    }
     if (keeper.open().state != State::Open) { return 1; }
     keeper.settle();
     return 0;
@@ -1004,6 +1159,9 @@ int runStart(int argc, char** argv)
 
 int main(int argc, char** argv)
 {
+#ifdef Q_OS_LINUX
+    if (argc >= 6 && qstrcmp(argv[1], "--change") == 0) { return runChange(argc, argv); }
+#endif
 #ifdef COMMSHUB_DBUS
     if (argc >= 3 && qstrcmp(argv[1], "--start") == 0) { return runStart(argc, argv); }
     // Nobody's real keyring: a bus of our own, or none.

@@ -63,6 +63,11 @@ void wipeText(const Text& text)
 
 } // namespace
 
+SecretText secretFrom(const QString& typed)
+{
+    return SecretText(reinterpret_cast<const char16_t*>(typed.utf16()), std::size_t(typed.size()));
+}
+
 Passphrase::Passphrase(const SecretText& text)
 {
     if (text.empty()) { return; }

@@ -17,6 +17,7 @@
 #include "app/HubApp.h"
 #include "boxes/Box.h"
 #include "core/ConfigStore.h"
+#include "core/Geometry.h"
 #include "core/ServiceManager.h"
 #include "ui/ThemeHost.h"
 #include "ui/Windows.h"
@@ -53,6 +54,9 @@ constexpr int LateMs = 600;                                ///< When no press ha
 constexpr int FastestSeenMs = 15;                           ///< Presses closer than this do not all get through a window manager of X11.
 constexpr qint64 HeapMayGrow = 3 * 1024 * 1024;
 constexpr QSize HomeSize(1280, 800);
+constexpr int FitTries = 3;
+
+QString placeOf(const QRect& rect) { return u"%1,%2 %3x%4"_s.arg(rect.x()).arg(rect.y()).arg(rect.width()).arg(rect.height()); }
 
 /** Helps to judge whatever has to do with time. */
 QString howBusy()
@@ -165,6 +169,12 @@ int Run::exec()
         m_heaps.clear();
         m_known.clear();
         if (!m_life->begin(&problem)) { atTheEnds.append({ u"no-start"_s, problem }); break; }
+        // Nobody can have moved it yet, and where it was saved may have been too large or on a larger screen.
+        for (const Complaint& one : lookAtPlace(*hub(), u"At a new start after step %1"_s.arg(m_step)))
+        {
+            std::printf("step %-5d %-18s %s\n", m_step, qPrintable(one.rule), qPrintable(one.text));
+            atTheEnds.append(one);
+        }
     }
     m_watch.reset();
     m_complaints += int(atTheEnds.size());
@@ -186,7 +196,7 @@ bool Run::goesOn() const
 Task Run::run()
 {
     co_await Pause { 600 };
-    QList<Complaint> atFirst = hub() ? lookAtFirstPlace(*hub()) : QList<Complaint>();
+    QList<Complaint> atFirst = hub() ? lookAtPlace(*hub(), u"At the first start"_s, 0) : QList<Complaint>();
     Actions actions(m_dice, *m_world);
     Tour tour(m_options.count, m_options.every);
     while (goesOn())
@@ -501,6 +511,9 @@ Task Run::countAtHome(Findings& findings, bool isHome)
     start.settings.readyUpdate = hub()->config().config().settings.readyUpdate; // Not a setting: what the user has heard already.
     m_presses->forgetSince();
     m_presses->forgetHiding();
+    // The outside of the window stays as it is when the program changes to its own frame, so then it is still beside the taskbar.
+    const bool isOtherFrame = hub()->config().config().settings.systemTitleBar != start.settings.systemTitleBar;
+    const QString before = isOtherFrame && isBesideTaskbar(*hub()).value_or(false) ? placeOf(hub()->mainWindow()->frameGeometry()) : QString();
     hub()->changeSettings(start.settings);
     // An app with an unsent message or a call does not fall asleep, not even when told to. One that is hidden has no page.
     HubConfig alone = start;
@@ -509,7 +522,7 @@ Task Run::countAtHome(Findings& findings, bool isHome)
     hub()->config().update([&](HubConfig& config) { config = start; });
     hub()->goHome();                                        // Its page may be somewhere else by now, and says so.
     if (MainWindow* window = hub()->mainWindow()) { window->showNormal(); }
-    co_await fitIntoScreen(findings);
+    co_await fitIntoScreen(findings, before);
     if (!hub() || m_life->isEnding()) { co_return; }
     // Written a moment after the last change, and the place of a window counts as one.
     QList<Complaint> file = lookAtSettingsFile(hub()->config().config(), m_life->dataFolder());
@@ -564,11 +577,11 @@ Task Run::countAtHome(Findings& findings, bool isHome)
  * Home has one size, and all of it, the frame included, lies in the free part of the screen: what is below the taskbar cannot be pressed.
  * The program changes to its own frame or to the system's a moment after it has got its settings, and that makes the inside larger or
  * smaller. So the frame is measured when everything is at rest, and once more after every change.
+ * `before`: where the window was beside the taskbar with another frame than now. Empty: it had this one, or was not.
  */
-Task Run::fitIntoScreen(Findings& findings)
+Task Run::fitIntoScreen(Findings& findings, QString before)
 {
-    QString place;
-    for (int i = 0; i < 4; ++i)
+    for (int i = 0;; ++i)
     {
         co_await Pause { 400 };
         co_await untilRest(findings);
@@ -576,13 +589,26 @@ Task Run::fitIntoScreen(Findings& findings)
         if (!window) { co_return; }
         const QRect free = window->screen()->availableGeometry();
         const QRect whole = window->frameGeometry();
-        const QSize wanted = HomeSize.boundedTo(free.size() - (whole.size() - window->size())).expandedTo(window->minimumSize());
+        const QSize frame = whole.size() - window->size();
+        if (i == 0 && !before.isEmpty())
+        {
+            // Up to here only the program has touched it.
+            findings.notes.append(u"another frame: %1 before, %2 now"_s.arg(before, placeOf(whole)));
+            findings.complaints += lookAtPlace(*hub(), u"By itself, with another frame and %1 before,"_s.arg(before));
+        }
+        const QSize wanted = HomeSize.boundedTo(free.size() - frame).expandedTo(window->minimumSize());
         if (window->size() == wanted && free.contains(whole)) { co_return; }
-        place = u"%1,%2 %3x%4, free are %5x%6"_s.arg(whole.x()).arg(whole.y()).arg(whole.width()).arg(whole.height()).arg(free.width()).arg(free.height());
+        if (i == FitTries)
+        {
+            findings.notes.append(u"home does not fit into the screen: %1, free are %2"_s.arg(placeOf(whole), placeOf(free)));
+            // Where the smallest window has room it is the program that holds against it.
+            const bool hasRoom = geometry::MainMinimum.boundedTo(free.size() - frame) == geometry::MainMinimum;
+            if (hasRoom) { findings.complaints += lookAtPlace(*hub(), u"Told to be smaller and in the corner"_s); }
+            co_return;
+        }
         window->resize(wanted);
-        if (!free.contains(QRect(whole.topLeft(), wanted + (whole.size() - window->size())))) { window->move(free.topLeft()); }
+        if (!free.contains(QRect(whole.topLeft(), wanted + frame))) { window->move(free.topLeft()); }
     }
-    findings.notes.append(u"home does not fit into the screen: "_s + place);
 }
 
 /**

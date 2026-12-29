@@ -87,7 +87,7 @@ private:
     Task goHome(Findings& findings);
     Task fetchBack(Findings& findings);
     Task countAtHome(Findings& findings, bool isHome);
-    Task fitIntoScreen(Findings& findings);
+    Task fitIntoScreen(Findings& findings, QString before);
     Task quit();
 
     void spamEnds(const Step& step, const QString& hit, std::optional<bool> before, Findings& findings);

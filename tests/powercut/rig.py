@@ -32,7 +32,7 @@ def prepare_system(kind):
     fcntl.ioctl(lo, 0x8914, struct.pack("16sh", b"lo", flags | 1))
     run("mount", "-t", "tmpfs", "-o", "size=16m,mode=1777", "tmpfs", "/var/tmp")
     given = os.environ.get("POWERCUT_FUSERMOUNT")
-    if kind == "vault" and given:
+    if kind != "plain" and given:
         run("mount", "-t", "overlay", "overlay", "-o", f"lowerdir={given}:/usr/bin", "/usr/bin")
     if kind == "plain" and os.path.exists("/usr/bin/fusermount3"):
         run("mount", "--bind", "/dev/null", "/usr/bin/fusermount3")

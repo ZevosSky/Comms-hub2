@@ -263,6 +263,9 @@ Task Run::play(Step step, Findings& findings)
         }
     }
     m_presses->watchTyping(nullptr);
+    // A page of WebView2 is a window of another program. A shortcut that is pressed on it comes back a moment later, also after the press that
+    // followed it, and would count as a second effect of that press.
+    if (!step.keys.isEmpty() && QGuiApplication::platformName() == "windows"_L1) { m_presses->forgetSince(); }
     if (step.action == "compose"_L1) { compose(step.text); }
     co_await Pause { 1 };
 

@@ -1045,7 +1045,9 @@ void tst_vault_folder::endsWhenItsMountIsTakenAway()
     QVERIFY(open.open(QIODevice::WriteOnly) && open.write("text") == 4 && open.flush());
     QCOMPARE(QProcess::execute(u"fusermount3"_s, { u"-u"_s, u"-z"_s, path }), 0);
     pollfd waiting { shown.socket(), POLLIN, 0 };
-    QCOMPARE(::poll(&waiting, 1, 5000), 1);
+    int found = 0;
+    do { found = ::poll(&waiting, 1, 5000); } while (found < 0 && errno == EINTR); // Qt hears late of the program that has ended.
+    QCOMPARE(found, 1);
     QVERIFY(::geteuid() == 0 || !write(path + u"/f"_s, "text"));
     open.write("more");                                     // It may work or not.
     open.close();

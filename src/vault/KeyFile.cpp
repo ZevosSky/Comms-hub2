@@ -23,6 +23,16 @@ namespace
 
 constexpr QLatin1StringView Ending { ".key" };
 
+/** Systems clear away what is older than a month in the folder where a key on trial lies, and Comms Hub may run or rest for longer. */
+void keepFromClearing(const QString& path)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadWrite | QIODevice::ExistingOnly)) { return; }
+    const QDateTime late = QDateTime::currentDateTime().addYears(1);
+    file.setFileTime(late, QFile::FileModificationTime);
+    file.setFileTime(late, QFile::FileAccessTime);
+}
+
 } // namespace
 
 QStringList KeyFile::filesOf(const QString& vault, const QJsonObject& unlock) const
@@ -43,6 +53,7 @@ bool KeyFile::keep(const QString& vault, SecretKey& key, QJsonObject& unlock)
     {
         const QString file = place + vault + Ending;
         if (!makePrivateFolder(QFileInfo(file).path()) || !writePrivateFile(file, text)) { continue; }
+        keepFromClearing(file);
         unlock = { { "by"_L1, "file"_L1 }, { "file"_L1, file } };
         return true;
     }
@@ -65,11 +76,7 @@ KeyAnswer KeyFile::fetch(const QString& vault, const QJsonObject& unlock, const 
         key = *found;
         // Whoever has copied the file back from somewhere may have given it other rights.
         QFile::setPermissions(path, QFile::ReadOwner | QFile::WriteOwner);
-        // Systems clear away what nobody has used for a month in the folder where a key on trial lies.
-        if (QFile file(path); file.open(QIODevice::ReadWrite | QIODevice::ExistingOnly))
-        {
-            file.setFileTime(QDateTime::currentDateTime(), QFile::FileModificationTime);
-        }
+        keepFromClearing(path);
         return KeyAnswer::Here;
     }
     return answer;

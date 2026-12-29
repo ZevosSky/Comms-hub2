@@ -32,7 +32,7 @@ struct VaultPlaces
     QString folder;                                         ///< Of vault.json and everything that is encrypted.
     /** What stands before "<id>.key", see KeyFile. */
     QString keyFile;
-    QString trialKeyFile;
+    QString trialKeyFile;                                   ///< The same, where there is no better place.
     KeyringPatience patience;
 
     static VaultPlaces standard(const QString& dataFolder);

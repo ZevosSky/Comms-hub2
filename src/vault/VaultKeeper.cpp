@@ -17,6 +17,7 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QStandardPaths>
+#include <QStorageInfo>
 
 #include <utility>
 
@@ -46,7 +47,10 @@ VaultPlaces VaultPlaces::standard(const QString& dataFolder)
     places.folder = dataFolder + "/vault"_L1;
 #ifndef Q_OS_WIN
     places.keyFile = QStandardPaths::writableLocation(QStandardPaths::GenericStateLocation) + "/comms-hub-native/"_L1;
-    places.trialKeyFile = u"/var/tmp/comms-hub-native-"_s;  // Stays when the computer is switched off, unlike /tmp.
+    // Stays when the computer is switched off, unlike /tmp. Where that is not so, it would go at the same moment as what a keyring has kept only
+    // in memory.
+    const QByteArray disk = QStorageInfo(u"/var/tmp"_s).fileSystemType();
+    places.trialKeyFile = disk == "tmpfs" || disk == "ramfs" ? places.keyFile : u"/var/tmp/comms-hub-native-"_s;
 #endif
     return places;
 }
@@ -264,7 +268,7 @@ bool VaultKeeper::settleKeyring()
     if (!KeyFile({ m_places.keyFile }).keep(m_file.id, m_key, unlock)) { return false; }
     unlock.insert(Forgot, true);
     if (!moveTo(*masters, m_key, unlock)) { return false; }
-    KeyFile({ m_places.trialKeyFile }).forget(m_file.id, {});
+    if (m_places.trialKeyFile != m_places.keyFile) { KeyFile({ m_places.trialKeyFile }).forget(m_file.id, {}); }
     return true;
 }
 #endif

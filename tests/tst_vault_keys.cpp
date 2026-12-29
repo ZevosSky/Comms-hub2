@@ -172,6 +172,7 @@ private slots:
     void nobodyIsAskedAtTheFirstStart_data();
     void nobodyIsAskedAtTheFirstStart();
     void aFileMovesOnceTheKeyringIsOpen();
+    void aKeyringThatForgets_data();
     void aKeyringThatForgets();
     void theKeyringOutlivesTheFile();
     void aLockedKeyringAsksOnce_data();
@@ -191,7 +192,12 @@ private slots:
 
 private:
     QString path(const QString& name) const { return m_folder->filePath(name); }
-    VaultPlaces places() const { return placesIn(m_folder->path(), m_patience); }
+    VaultPlaces places() const
+    {
+        VaultPlaces all = placesIn(m_folder->path(), m_patience);
+        if (m_hasOnlyHome) { all.trialKeyFile = all.keyFile; }
+        return all;
+    }
     /** One start of the program. */
     Started start(const QString& passphrase = {}) const;
     /** Empty: back to this computer. */
@@ -205,6 +211,7 @@ private:
     std::unique_ptr<QTemporaryDir> m_folder;
     MasterKeys m_keys;
     KeyringPatience m_patience;                             ///< As in the program. Shorter where the keyring is to say nothing.
+    bool m_hasOnlyHome = false;                             ///< No other place would stay when the computer is switched off.
     std::atomic<bool> m_never = false;
 };
 
@@ -214,6 +221,7 @@ void TestVaultKeys::init()
     QVERIFY(m_folder->isValid());
     m_keys.clear();
     m_patience = {};
+    m_hasOnlyHome = false;
 }
 
 Started TestVaultKeys::start(const QString& passphrase) const
@@ -576,6 +584,9 @@ void TestVaultKeys::aKeyringIsOnTrialFirst()
     QCOMPARE(first.answer.state, State::Open);
     QCOMPARE(first.answer.place, KeyPlace::KeyFileOnTrial);
     QVERIFY(first.answer.file.startsWith(path(u"tmp/trial-"_s)));
+    // Systems clear away what is older than a month there, and it may take longer until the keyring is started again.
+    const auto isSafe = [&] { return QFileInfo(first.answer.file).lastModified() > QDateTime::currentDateTime().addMonths(6); };
+    QVERIFY(isSafe());
     QVERIFY(!QFileInfo::exists(path(u"home"_s)));           // A copy of the home folder does not have the key.
     m_keys = first.answer.keys;
     encryptSomething();
@@ -678,8 +689,17 @@ void TestVaultKeys::aFileMovesOnceTheKeyringIsOpen()
     QCOMPARE(keyring.questions, 0);
 }
 
+void TestVaultKeys::aKeyringThatForgets_data()
+{
+    QTest::addColumn<bool>("hasOnlyHome");
+    QTest::newRow("a place for the trial") << false;
+    QTest::newRow("no other place than the home folder") << true;
+}
+
 void TestVaultKeys::aKeyringThatForgets()
 {
+    QFETCH(const bool, hasOnlyHome);
+    m_hasOnlyHome = hasOnlyHome;
     // It keeps everything as long as it runs, and gives it back over any connection. Whoever trusts that has lost it all.
     PretendKeyring keyring;
     keyring.forgetsWhenItEnds = true;
@@ -695,7 +715,7 @@ void TestVaultKeys::aKeyringThatForgets()
     QVERIFY(second.hasMoved);
     QCOMPARE(second.after.place, KeyPlace::KeyFile);
     QVERIFY(second.after.file.startsWith(path(u"home/state/"_s))); // Where nobody clears away what is old.
-    QVERIFY(!QFileInfo::exists(first.answer.file));
+    QCOMPARE(QFileInfo::exists(first.answer.file), hasOnlyHome);
 
     keyring.calls.clear();
     const Started third = start();

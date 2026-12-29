@@ -384,7 +384,8 @@ with the names and addresses of your apps. What an older version had stored in t
 the disk. It is of no use once you have signed out of your apps and in again.
 
 Where the system has no `fuse3`, or does not let a program mount a folder, the profiles are not encrypted, and the settings say so. If they
-were encrypted before, Comms Hub says what is missing and offers to start afresh, without them. On Windows they are not encrypted either, except the cookies, by Edge.
+were encrypted before, Comms Hub says what is missing and offers to start afresh, without them. On Windows they are not encrypted either,
+except the cookies, by Edge.
 
 ## Memory
 

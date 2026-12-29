@@ -2008,7 +2008,7 @@ QString SelfTest::asksForAPassword()
     });
     person.start(50);
     m_hub->selectService(m_a);
-    expect({ m_a });
+    m_server.take(m_a, u"loaded"_s);                        // Not expect(): this page is there, and waits for what it is to do.
     const std::optional<QString> result = ask(m_a, "private", u"private"_s);
     const QString asked = boxes.join(u", "_s);
     if (!result || !hear(m_a, u"loaded"_s))

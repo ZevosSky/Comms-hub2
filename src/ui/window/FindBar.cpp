@@ -36,6 +36,7 @@ FindBar::FindBar(const FindBarLook& look, QWidget* parent) : FindBarView(parent)
     m_next->setEnabled(false);
     m_signs = { m_previous, m_next, close };
     for (SignButton* button : std::as_const(m_signs)) { button->setRingAround(); }
+    for (SignButton* step : { m_previous, m_next }) { step->setPaired(); }
 
     auto* layout = new QHBoxLayout(this);
     layout->setContentsMargins(look.margins - QMargins(m_input->room(), 0, 0, 0));
@@ -129,6 +130,7 @@ void FindBar::paintEvent(QPaintEvent*)
 {
     QPainter painter(this);
     painter.fillRect(rect(), theme::current().findsOnSheet() ? theme::colours().group : theme::colours().frame);
+    if (theme::current().hasShelves()) { theme::current().paintShelf(painter, theme::current().shelfOf(m_previous->geometry(), m_next->geometry(), true)); }
     for (const SignButton* button : std::as_const(m_signs)) { button->paintRing(painter); }
 }
 

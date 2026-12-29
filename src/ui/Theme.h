@@ -29,6 +29,7 @@
 #include <functional>
 #include <memory>
 
+class QPaintEvent;
 class QPainter;
 class QWidget;
 
@@ -145,6 +146,7 @@ struct ControlState
     bool down = false;
     bool focus = false;         ///< From the keyboard.
     bool chosen = false;
+    bool paired = false;        ///< One of two on a shelf that is no higher than they are.
     double warmth = -1.0;       ///< How far the ground has come from rest (0) by `over` (1) to `down` (2). -1: it does not move.
 };
 
@@ -262,6 +264,28 @@ public:
     /** That drop on the frame. `below` draws what it passes over; without it the drop is at rest, and its words or picture are drawn on it. */
     virtual void paintDrop(QPainter&, const QRectF& /*shape*/, double /*radius*/, const DropLook& /*look*/ = {}, const std::function<void(QPainter&)>& /*below*/ = {}) const {}
 
+    /**
+     * What is pressed again and again lies on a shelf: one body for a few signs, or a word, that belong together. It floats, so
+     * the panel reaches up below the title bar and down below the heading of the settings, and its rows go under the shelves
+     * there. Else both end where the rows do.
+     */
+    virtual bool hasShelves() const { return false; }
+    /** `trace`: of the app that all on it is about; invalid for none. `below` draws what lies under it, if that is more than the frame. */
+    virtual void paintShelf(QPainter&, const QRectF& /*shape*/, const QColor& /*trace*/ = {}, const std::function<void(QPainter&)>& /*below*/ = {}) const {}
+    /** The one that signs from `first` to `last` lie on. In a row, beside a value, it is as high as they are and nothing goes under it. */
+    QRectF shelfOf(const QRect& first, const QRect& last, bool inRow = false) const
+    {
+        const double rim = inRow ? -1 : 3;
+        return QRectF(first.united(last)).adjusted(inRow ? 0 : -rim, -rim, inRow ? 0 : rim, rim);
+    }
+    static constexpr int ShelfSees = 20;                    ///< `below` is asked for so much around it, for the rim shows what comes.
+    int panelRise() const { return hasShelves() ? titleBarHeight() : 0; } ///< So far the panel reaches up below the title bar.
+
+    /** The ground of a menu is painted by the theme, which then has none in its style sheet. */
+    virtual bool drawsMenus() const { return false; }
+    /** `body`: within the room for a shadow. `chosen`: where the mark of the entry is by now, and `share` 0 .. 1 how much there is of it. */
+    virtual void paintMenu(QPainter&, const QRectF& /*body*/, const QRectF& /*chosen*/, double /*share*/) const {}
+
     /** For what Qt draws itself: menus, tooltips, questions and the dialogs of the page engine. */
     virtual QPalette palette() const;
     virtual QString styleSheet() const;
@@ -313,6 +337,9 @@ QColor warmed(const ControlState& state, const QColor& rest, const QColor& over,
 /** `share` of `over` on top of `base`. */
 QColor mix(const QColor& base, const QColor& over, double share);
 void fillRounded(QPainter& painter, const QRectF& rect, double radius, const QColor& colour);
+
+/** To be called for a glass at `area`: something small has changed below it. All that is bent or blurred may show that, so all of it is painted. */
+void paintWhole(QWidget& widget, const QPaintEvent& event, const QRect& area);
 
 /** Reads a short message out in a screen reader. Does nothing when none is running. */
 void announce(QWidget* source, const QString& text, bool urgent);

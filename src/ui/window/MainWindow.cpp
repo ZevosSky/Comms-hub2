@@ -329,7 +329,9 @@ private:
         const int panel = theme.panelWidth();
         m_title->setGeometry(all.x(), all.y(), all.width(), theme.titleBarHeight());
         m_rail->setGeometry(all.x(), top, rail, below);
-        if (m_panel) { m_panel->setGeometry(all.x() + rail, top, panel, below); }
+        const int rise = theme.panelRise();
+        if (m_panel) { m_panel->setGeometry(all.x() + rail, top - rise, panel, below + rise); }
+        m_title->setBelow(rise > 0 ? m_panel.get() : nullptr);
         // On its way over the panel the page keeps its size, and gets the smaller one when it has arrived.
         const int taken = m_model && !m_spread->isMoving() ? panel : 0;
         const QRect room(all.x() + rail + taken, top, std::max(0, all.width() - rail - taken - m.inset), std::max(0, below - m.inset));

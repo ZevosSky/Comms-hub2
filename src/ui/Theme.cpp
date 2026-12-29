@@ -21,6 +21,7 @@
 #include <QAccessible>
 #include <QApplication>
 #include <QFontMetricsF>
+#include <QPaintEvent>
 #include <QPainter>
 #include <QPainterPath>
 
@@ -66,6 +67,13 @@ void fillRounded(QPainter& painter, const QRectF& rect, double radius, const QCo
     const double limit = std::min(rect.width(), rect.height()) / 2.0;
     painter.drawRoundedRect(rect, std::min(radius, limit), std::min(radius, limit));
     painter.restore();
+}
+
+void paintWhole(QWidget& widget, const QPaintEvent& event, const QRect& area)
+{
+    if ((QRegion(area) - event.region()).isEmpty()) { return; }
+    // What can't be seen is in no event, and asking for it would never end.
+    if (!((QRegion(area) & widget.visibleRegion()) - event.region()).isEmpty()) { widget.update(area); }
 }
 
 void announce(QWidget* source, const QString& text, bool urgent)

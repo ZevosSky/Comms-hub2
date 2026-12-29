@@ -62,7 +62,9 @@ protected:
     {
         const Theme& theme = theme::current();
         QPainter painter(this);
-        painter.fillRect(rect().adjusted(1, 0, -1, 0), theme.colours().frame); // The dock's line may run there.
+        const QRect ground = rect().adjusted(1, 0, -1, 0);  // The dock's line may run there.
+        if (theme.hasShelves()) { Veil::paint(painter, ground, theme.colours().frame, m_up, height() - Fades); } // As the panel beside it.
+        else { painter.fillRect(ground, theme.colours().frame); }
         const QSizeF count = m_text.isEmpty() ? QSizeF() : theme.countSize(m_text);
         const int side = theme.measure(14);
         double x = (width() - side - (m_text.isEmpty() ? 0 : count.width() + 2)) / 2;
@@ -73,6 +75,8 @@ protected:
     }
 
 private:
+    static constexpr int Fades = 9;                         ///< In so many pixels a tile goes away, in a theme where nothing is cut off.
+
     bool m_up;
     bool m_needed = false;
     bool m_clicked = false;                                 ///< Since the pointer came.

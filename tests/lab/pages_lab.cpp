@@ -2,23 +2,27 @@
  * @file pages_lab.cpp
  * @brief Looks at the public sign-in pages of some services, as somebody sees them who has never signed in. Linux only.
  *
- *  pages_lab <address> [slack | google | teams | discord | messenger]...
+ *  pages_lab <address> [slack | google | teams | discord | messenger | messages]...
  *
  * Nothing in it is a test: the log is the result. Nobody signs in, and nothing is typed or clicked. Each page is opened once, in an empty
  * profile, and left alone for a while. Then the log says where it has led to and what its title is, shows the text that is to be seen,
- * behind "|", and a small picture in the form of tests/windows/Report.h.
+ * behind "|", and a small picture in the form of tests/windows/Report.h. It also says whether the program would take the app for signed out.
  *
  * Each app is the program's own built-in one, so it is told what the program tells it: see userAgentFor(). Slack's two pages come a second
  * time as in an app that somebody has added by hand, with the engine's plain name. As long as Slack refuses that, it needs its exception.
+ * "messages" is Google Messages as "+" offers it: the page of somebody whose phone is not paired yet.
  *
  * Where nothing can be typed in, no sign-in has come. Then the Google Chrome of the machine opens the address once, as it is, on the same
- * screen. If that gets no further either, the reason is not our engine, but maybe the network of GitHub's machines.
+ * screen. If that gets no further either, the reason is not our engine, but maybe the network of GitHub's machines. Google Messages may have
+ * nothing to type in at all, but a button or a code for the phone, so there the two pictures are to be compared.
  *
  * The pages run in the program's own engine library and with the package's Qt, so a site should see what it sees of the program. That is
  * not taken for granted: linux_lab.py opens a page of its own in both, in an app added by hand and in Slack, and compares. Its address is
  * <address> with "lab" or "slack" behind it.
  */
+#include "core/Catalog.h"
 #include "core/ConfigStore.h"
+#include "core/UrlPolicy.h"
 #include "engine/Engine.h"
 #include "engine/WebView.h"
 
@@ -75,6 +79,16 @@ Service addedByHand()
     Service service;
     service.id = u"lab"_s;
     service.name = service.id;
+    return service;
+}
+
+/** What "+" makes of the row in the program's table. */
+Service googleMessages()
+{
+    const catalog::App& app = *catalog::forAddress(QUrl(u"https://messages.google.com/web/"_s));
+    Service service = addedByHand();
+    service.name = app.name;
+    service.url = app.address;
     return service;
 }
 
@@ -167,6 +181,7 @@ private:
         // What comes behind the path are numbers of this one visit.
         print(u"ended at: "_s + view->url().toString(QUrl::RemoveQuery | QUrl::RemoveFragment) + (isLoading ? u", still loading"_s : QString()));
         print(u"title: "_s + view->title().simplified());
+        print(u"counts as signed out: "_s + (url::isSignInPage(view->url(), service) ? u"yes"_s : u"no"_s));
         print(u"something to type in: "_s + (seen->value(2).toBool() ? u"yes"_s : u"no"_s));
         const QString text = seen->isEmpty() ? u"(no answer)"_s : seen->value(0).toString().left(MostText);
         for (const QString& line : text.split(u'\n', Qt::SkipEmptyParts)) { print(u"| "_s + line); }
@@ -228,6 +243,7 @@ int lookAtAll(const QStringList& arguments)
     for (const QString& name : arguments.sliced(2))
     {
         if (name == "google"_L1) { pages.lookForSignIn(u"Google"_s, added, QUrl(u"https://accounts.google.com/"_s)); continue; }
+        if (name == "messages"_L1) { const Service texts = googleMessages(); pages.lookForSignIn(texts.name, texts, texts.url); continue; }
         const auto app = std::ranges::find(builtIn, name, &Service::id);
         if (app == builtIn.end()) { print(u"There is no such page: "_s + name); return 2; }
         pages.lookForSignIn(app->name, *app, app->url);
@@ -248,7 +264,7 @@ int main(int argc, char** argv)
     Engine::prepareProcess(argc, argv);
     QApplication app(argc, argv);
     QApplication::setQuitOnLastWindowClosed(false);
-    if (argc < 2) { print(u"pages_lab <address> [slack | google | teams | discord | messenger]..."_s); return 2; }
+    if (argc < 2) { print(u"pages_lab <address> [slack | google | teams | discord | messenger | messages]..."_s); return 2; }
     int result = 1;
     // Inside the event loop, as in the app: a page is taken down in another way once there is none.
     QTimer::singleShot(0, &app, [&]

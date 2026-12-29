@@ -19,7 +19,7 @@ on:
       pages:
         description: Whose sign-in pages. Empty means none, and then only the program itself is asked
         type: string
-        default: slack google teams discord messenger
+        default: slack google teams discord messenger messages
       drawing:
         description: Also the self-tests with each way to draw
         type: boolean
@@ -51,7 +51,7 @@ jobs:
         run: |
           if ! [[ "$RUN" =~ ^[0-9]*$ ]]; then echo "::error::The number of a run"; exit 1; fi
           for name in $PAGES; do
-            case "$name" in slack|google|teams|discord|messenger) ;; *) echo "::error::There is no such page"; exit 1 ;; esac
+            case "$name" in slack|google|teams|discord|messenger|messages) ;; *) echo "::error::There is no such page"; exit 1 ;; esac
           done
           if [ -z "$RUN" ]; then
             RUN=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow build.yml --branch main --status success --limit 50 \

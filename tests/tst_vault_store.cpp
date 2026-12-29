@@ -532,17 +532,24 @@ void tst_vault_store::waitsForAnEdgeThatIsEnding()
         for (const QString& name : { Mail, Chat }) { QCOMPARE(run(*all, Task::PutAway, name), Outcome::Done); }
         QCOMPARE(run(*all, Task::GetBack, Mail), Outcome::Done); // Its app is awake.
     }
-    const auto hold = [&] { return CreateFileW(QDir::toNativeSeparators(cookiesOf(Mail)).toStdWString().c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr); };
-    HANDLE file = hold();
-    QVERIFY(file != INVALID_HANDLE_VALUE);
+    const auto hold = [](const QString& path)
     {
-        // Longer than anybody wants to wait. Nothing has changed.
+        return CreateFileW(QDir::toNativeSeparators(path).toStdWString().c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+    };
+    // Longer than anybody wants to wait. Nothing has changed. A virus scanner can hold the encrypted one just as well.
+    for (const auto& [name, path] : { std::pair(Chat, beside(Chat) + u".sealed"_s), std::pair(Mail, cookiesOf(Mail)) })
+    {
+        const HANDLE held = hold(path);
+        QVERIFY2(held != INVALID_HANDLE_VALUE, qPrintable(path));
         const auto hasty = std::make_unique<SealedProfiles>(places(), someKeys(), SealedProfiles::Times { .edgeTakesMs = 500 });
         const SealedProfiles::Given given = giveBack(*hasty);
+        CloseHandle(held);
         QCOMPARE(given.result.outcome, Outcome::NotNow);
-        QCOMPARE(given.profile, Mail);
+        QCOMPARE(given.profile, name);
         QVERIFY(!QFileInfo::exists(folderOf(Chat)));
     }
+    const HANDLE file = hold(cookiesOf(Mail));
+    QVERIFY(file != INVALID_HANDLE_VALUE);
     constexpr int HeldMs = 5'000;
     QTimer::singleShot(HeldMs, qApp, [&] { CloseHandle(file); });
     QElapsedTimer taken;

@@ -356,9 +356,9 @@ comms-hub [--hidden] [--profile-dir <path>] [--self-test [--encrypt]] [--version
 - `profiles`: one browser profile per app, with its sign-ins, its storage and its cache. **Whoever can read this folder can use your
   accounts.** On Windows Edge encrypts the cookies in it, but not what pages store, and opens it for no other program that uses Edge while
   Comms Hub runs. On Linux only your user can open it, unless you keep it on a disk without access rights, such as many USB sticks.
-- `vault`: the same encrypted. It is there only while "Encrypt sign-ins" is on, and whenever it is there Comms Hub uses it, whatever
+- `vault`: the same encrypted. It is there while "Encrypt sign-ins" is on, and as long as it holds profiles Comms Hub uses them, whatever
   `hub-config.json` says. `vault.json` in it holds the key, which is itself encrypted. The settings say what opens it. When that is not to
-  be had, Comms Hub says so, and you can start afresh.
+  be had, Comms Hub says so, and you can start afresh. Turned off, it stays without profiles until your keyring has deleted the key.
   - Linux: while Comms Hub runs, its helper `comms-hub-vault` shows the profiles as a folder below `$XDG_RUNTIME_DIR` to Comms Hub alone.
     `profiles` is empty but for those that are still waiting to be encrypted.
     What opens `vault.json` is in the keyring of your desktop or, where none keeps it, in a file in `~/.local/state/comms-hub-native` (or

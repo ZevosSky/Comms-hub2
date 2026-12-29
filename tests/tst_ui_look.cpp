@@ -1483,6 +1483,34 @@ private slots:
         }
     }
 
+    /** The battery saver begins, and one thing in the window is painted. Then nothing keeps its glass. */
+    void plainGroundsComeEverywhereAtOnce()
+    {
+        glass::setUnwanted(false);
+        use(Appearance::Dark, QStringLiteral("type"));
+        Shell shell(true, { 1280, 800 });
+        for (ServiceRow& entry : shell.app.snapshot.services) { if (entry.state.status == ServiceStatus::Loading) { entry.state.status = ServiceStatus::Idle; } }
+        shell.app.draw();
+        QTest::qWait(500);
+        QWidget* const foot = buttonNamed(shell.window.get(), QStringLiteral("Go to the settings"));
+        QVERIFY(foot);
+        for (const bool plain : { true, false })
+        {
+            PaintCounter counter;
+            foot->installEventFilter(&counter);
+            glass::setUnwanted(plain);
+            shell.window->findChild<TitleBarView*>()->update();
+            QTRY_VERIFY(counter.paints > 0);
+            foot->removeEventFilter(&counter);
+        }
+        QTest::qWait(300);
+        PaintCounter counter;
+        qApp->installEventFilter(&counter);
+        QTest::qWait(300);
+        qApp->removeEventFilter(&counter);
+        QCOMPARE(counter.paints, 0);
+    }
+
     /** One picture is kept for all sizes of a body: its corners, and between them one line again and again. It is what the whole one would be. */
     void aKeptPictureIsThatOfEverySize()
     {

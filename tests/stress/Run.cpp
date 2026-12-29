@@ -468,7 +468,7 @@ Task Run::countAtHome(Findings& findings, bool isHome)
     if (MainWindow* window = hub()->mainWindow())
     {
         window->showNormal();
-        window->resize(HomeSize);
+        window->resize(HomeSize.boundedTo(window->screen()->availableSize())); // What lies under the taskbar cannot be pressed.
     }
     co_await Pause { 400 };
     co_await untilRest(findings);

@@ -148,7 +148,7 @@ function Get-Visits { @((Read-Shared "$work\page.txt") -split "`n" | Where-Objec
 
 # From the first page to "Finish", which starts the program. With $isRunning a running program is in the way first.
 function Install-ByHand([string]$setup, [string]$picture, [switch]$isRunning) {
-    $before = (Get-Visits).Count
+    $before = @(Get-Visits).Count
     $p = Start-Process $setup -PassThru
     $null = $p.Handle
     Push $p.Id 'Install'
@@ -163,18 +163,19 @@ function Install-ByHand([string]$setup, [string]$picture, [switch]$isRunning) {
     Save-Picture "$picture, finished"
     Push $p.Id 'Finish'
     Say ($p.WaitForExit(60000) -and $p.ExitCode -eq 0) "the installer ends with 0 and not $(if ($p.HasExited) { $p.ExitCode })"
-    Say (Wait-Until { (Get-Visits).Count -gt $before } 60) 'the program starts by itself and shows its page'
+    Say (Wait-Until { @(Get-Visits).Count -gt $before } 60) 'the program starts by itself and shows its page'
     Start-Sleep 3
     Save-Picture "$picture, the program"
 }
 function Test-Program([string]$library, [string]$visit) {
     $from = @((Get-Hub).Modules | Where-Object { $_.FileName -like "$root\*" } | ForEach-Object { $_.FileName.Substring($root.Length + 1) })
     Say ($from -contains $library) "it runs from $library, and not only from: $(($from | Select-Object -First 4) -join ' ')"
-    $last = (Get-Visits)[-1]
+    $last = @(Get-Visits)[-1]
     Say ($last -like "$visit,*") "the page finds it $visit, and says: $last"
     $config = Get-Content "$settings\hub-config.json" -Raw | ConvertFrom-Json
     $page = $config.services | Where-Object id -eq 'main'
-    Say ($page.enabled -and $page.name -eq 'Practice' -and -not $config.settings.closeToTray) 'its settings are the same'
+    # What is as usual is not written down.
+    Say ($page.enabled -ne $false -and $page.name -eq 'Practice' -and -not $config.settings.closeToTray) 'its settings are the same'
 }
 function Get-Files { @(Get-ChildItem $root -Recurse -File | ForEach-Object { $_.FullName.Substring($root.Length + 1) }) }
 
@@ -203,7 +204,7 @@ try {
     Test-Program $library 'not signed in'
     Stop-Hub
     Start-Process $shortcut
-    $null = Wait-Until { (Get-Visits).Count -ge 2 } 60
+    $null = Wait-Until { @(Get-Visits).Count -ge 2 } 60
     Test-Program $library 'signed in'
 
     '==== the newer one over it, while it runs'
@@ -219,9 +220,9 @@ try {
 
     '==== started again by the shortcut, as the next day'
     Stop-Hub
-    $before = (Get-Visits).Count
+    $before = @(Get-Visits).Count
     Start-Process $shortcut
-    Say (Wait-Until { (Get-Visits).Count -gt $before } 60) 'it starts'
+    Say (Wait-Until { @(Get-Visits).Count -gt $before } 60) 'it starts'
     Test-Program "$folder\comms-hub.dll" 'signed in'
 
     '==== the same one once more: every build that is tried by hand has the same number'
@@ -243,9 +244,14 @@ try {
     '==== removed'
     Start-Process "$root\uninstall.exe"
     # It goes on from a copy of itself, so that it can delete itself.
-    $null = Wait-Until { Get-Process 'Un_*' -ErrorAction SilentlyContinue } 30
-    $un = Get-Process 'Un_*' -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($un) { Push $un.Id 'Uninstall'; Push $un.Id 'Close' } else { Say $false 'the uninstaller is there' }
+    function Find-Uninstaller { Get-Process | Where-Object { $_.Path -like "$env:TEMP\*" -and $_.MainWindowTitle -like '*Comms Hub*' } | Select-Object -First 1 }
+    $null = Wait-Until { Find-Uninstaller } 30
+    $un = Find-Uninstaller
+    if (-not $un) { throw "The uninstaller is not there. There are: $((Get-Process | Where-Object MainWindowTitle | ForEach-Object { "$($_.Path) '$($_.MainWindowTitle)'" }) -join ', ')" }
+    Push $un.Id 'Uninstall'
+    $null = Wait-Until { Test-Button $un.Id 'Close' } 60
+    Save-Picture 'removed'
+    Push $un.Id 'Close'
     $gone = Wait-Until { -not (Test-Path $root) } 30
     Say $gone "its folder is gone$(if (-not $gone) { ': ' + ((Get-Files | Select-Object -First 12) -join ' ') })"
     Say (-not (Test-Path $shortcut) -and -not (Test-Path $uninstallKey)) 'and the shortcut, and what Windows knows of it'

@@ -416,11 +416,12 @@ The pages are treated as untrusted, even the ones you signed in to.
     them goes on, so that a stray click does not answer it. The button on the left is always the one that changes nothing.
   - "Site permissions: Reset" in the panel, or "Reset site permissions" in the app's right-click menu, makes every other site
     ask again. One that is recording goes on until it stops or you reload the app.
-- **Servers on this PC and in your network.** On Windows a page from the internet, the app's own included, has to ask before it
-  talks to them, if Edge has that check. On Linux it cannot ask and is refused, except that a WebSocket connection still
-  reaches this PC. The package that uses the engine of your system has this protection only if that engine knows it; the one
-  of Ubuntu 26.04 does not. A company sign-in that needs a helper program on the PC, such as Okta FastPass, therefore works
-  on Windows after a yes and not with the Linux download, and neither does a page of your network that another page shows
+- **Servers on this PC and in your network.** On Windows a page from the internet, the app's own included, reaches them without
+  asking, as far as such a server lets it: Edge 158 asked nobody when this was tried, not even with the switches for that check.
+  If a later Edge asks, Comms Hub passes the question on to you. On Linux it cannot ask, and such a page is refused, except that
+  a WebSocket connection still reaches this PC. The package that uses the engine of your system has this protection only if that
+  engine knows it; the one of Ubuntu 26.04 does not. A company sign-in that needs a helper program on the PC, such as Okta
+  FastPass, therefore does not work with the Linux download, and neither does a page of your network that another page shows
   inside itself. Being sent on to a sign-in page in your network works, and so does an app whose own address is on this PC
   or in your network.
 - **Your Windows password.** A server in the same network can ask who is signed in to the PC, and Edge would answer by itself

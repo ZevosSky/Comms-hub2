@@ -665,11 +665,15 @@ Two things in the files have to be right, and `release.yml` stops if one of them
 
 Then for each release:
 
-1. Raise the version in `CMakeLists.txt` and `packaging/windows/comms-hub.rc`, commit, and push the tag `v<version>`.
+1. Raise the version in `CMakeLists.txt` and `packaging/windows/comms-hub.rc`, commit, and push it to `main`. Wait until the Build
+   workflow is green, and only then push the tag `v<version>`: a tag stays, so its number is used up even if the build fails.
 2. GitHub builds and tests everything and then waits for you: approve it in the run of the workflow.
 3. It signs, and then asks the code of the new program on Linux and Windows whether it would take these files. If not, there is no
    release.
 4. Look at the draft and publish it.
+
+A bad version is out? Tick "Set as a pre-release" on it, and programs that have not fetched it yet are no longer offered it. Then
+repair it and release a higher number: whoever has the bad one gets only that. This has not been tried yet.
 
 Do not rename the repository, its owner, `release.yml` or the environment, and keep the repository public: programs that are
 installed already ask for just these.

@@ -7,6 +7,8 @@
  */
 #pragma once
 
+#include "ui/Glass.h"
+
 #include <QMenu>
 #include <QPointer>
 #include <QRectF>
@@ -36,9 +38,8 @@ private:
 
     QMenu& m_menu;
     QPointer<QAction> m_chosen;
-    QRectF m_from;
-    QRectF m_to;
-    Tween* m_way;                                           ///< Between the two.
+    glass::Glide m_glide;
+    Tween* m_way;                                           ///< The time of it, 0 .. 1.
     Tween* m_shown;                                         ///< How much there is of the drop. None before the first entry is chosen.
 };
 

@@ -449,6 +449,30 @@ private slots:
         }
     }
 
+    /** It looks like a tab that can be pulled out, so that opens it. Pulled away from another place, the strip only stays where it is. */
+    void theHandleCanBePulledOut()
+    {
+        Dock desk;
+        desk.app.snapshot.settings.dockCorner = DockCorner::BottomLeft;
+        desk.app.draw();
+        desk.dock->setActive(true, false);
+        const auto pullAtHome = [](QWidget* grip)
+        {
+            const QPoint from = grip->mapToGlobal(grip->rect().center());
+            Pull pull(grip);
+            pull.to(from + QPoint(150, 0));
+            QVERIFY(outline());
+            pull.drop();
+        };
+        pullAtHome(topLevel(Handle));
+        QVERIFY(!outline());
+        QVERIFY(desk.dock->isExpanded());
+        QVERIFY(!desk.app.calls.contains(u"settings"_s));
+        pullAtHome(topLevel(Strip));
+        QVERIFY(desk.dock->isExpanded());
+        QCOMPARE(desk.app.snapshot.settings.dockCorner, DockCorner::BottomLeft);
+    }
+
     void theSignsCanBePulledAndPressed()
     {
         Dock desk;

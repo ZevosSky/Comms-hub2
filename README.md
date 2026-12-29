@@ -77,8 +77,8 @@ the system asks for reduced motion. The drops, and what the signs lie on, are dr
 transparency effects off, in high contrast, in a remote session and with the battery saver on, they are plain grounds with a
 line around them.
 
-The app brings its own fonts, [Hanken Grotesk](https://github.com/marcologous/hanken-grotesk) and [Familjen
-Grotesk](https://github.com/Familjen-Sthlm/Familjen-Grotesk), both under the SIL Open Font License.
+The app brings its own fonts, [Hanken Grotesk](https://github.com/marcologous/hanken-grotesk) for what is read and [Barlow
+Condensed](https://github.com/jpt/barlow) for titles, both under the SIL Open Font License.
 
 ## Packages
 
@@ -232,8 +232,8 @@ Anywhere else the button is switched off and says why.
 - **Its place.** Pull the strip, or the handle of the folded dock, to any corner of any screen. The corner button goes
   from corner to corner and on to the next screen. When its screen is unplugged the dock moves to another one, and it goes
   home when the screen returns. So do the other windows, also after a restart.
-- **Folded.** Escape, "Collapse" or a click on the open app leaves only the handle at the edge of the screen. A red dot on it
-  says that something is unread, and its tooltip how much.
+- **Folded.** Escape, "Collapse" or a click on the open app leaves only the handle at the edge of the screen. Click it, or pull it
+  out, and the dock is back. A red dot on it says that something is unread, and its tooltip how much.
 - **Films and games.** While another program fills the dock's screen, the dock is away, and comes back by itself. "Show
   dock" in the tray's menu, a second start or a click on an alert brings it above.
 - **The keyboard** stays where it is when the dock opens. The first click into the dock takes it.

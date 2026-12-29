@@ -7,6 +7,7 @@
  */
 #pragma once
 
+#include "ui/Glass.h"
 #include "ui/Motion.h"
 
 namespace hub
@@ -18,7 +19,6 @@ class Drop : public QWidget
 
 public:
     using Paint = std::function<void(QPainter&)>;
-    static constexpr int GlideMs = 340;
 
     /** Both paint in the parent's coordinates: `below` what the drop passes over, `above` what stays clear of it. */
     Drop(QWidget* parent, double radius, Paint below, Paint above = {});
@@ -33,19 +33,19 @@ protected:
 
 private:
     void follow();
+    double time() const;                                    ///< Since it left, in milliseconds.
     double bend() const;
     QColor trace() const;
 
     double m_radius;
     Paint m_below;
     Paint m_above;
-    QRectF m_from;
-    QRectF m_to;
+    glass::Glide m_glide;
     QRectF m_now;
     QColor m_fromTrace;
     QColor m_toTrace;
     double m_fromBend = 0.0;
-    Tween* m_way;                                           ///< 0 .. 1. A child of the parent, which is what can be seen when it starts.
+    Tween* m_way;                                           ///< The time, 0 .. 1. A child of the parent, which is what can be seen when it starts.
 };
 
 } // namespace hub

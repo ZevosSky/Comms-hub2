@@ -158,7 +158,7 @@ public:
     }
 
 private:
-    QFont answerFont() const { return m_item.megabytes < 0 ? theme::current().font(m_answer) : theme::current().figureFont(m_answer); }
+    QFont answerFont() const { return theme::current().font(m_answer); }
 
     /** How much lower a line of this font begins than the name's, for both to stand on one baseline. */
     int drop(const QFont& font, Text text) const

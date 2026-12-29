@@ -4,7 +4,6 @@
  */
 #include "ui/MenuGround.h"
 
-#include "ui/Glass.h"
 #include "ui/Motion.h"
 #include "ui/Theme.h"
 
@@ -38,7 +37,7 @@ bool MenuGround::eventFilter(QObject* watched, QEvent* event)
 
 QRectF MenuGround::drop() const
 {
-    return glass::glide(m_from, m_to, m_way->value());
+    return m_glide.at(m_way->value() * glass::Glide::Ms);
 }
 
 void MenuGround::follow()
@@ -54,14 +53,18 @@ void MenuGround::follow()
         return;
     }
     const bool isThere = m_shown->value() > 0;
-    m_from = isThere ? drop() : QRectF();
-    m_to = m_menu.actionGeometry(chosen);
+    const QRectF place = m_menu.actionGeometry(chosen);
     if (isThere)
     {
+        m_glide.turn(m_way->value() * glass::Glide::Ms, place);
         m_way->jump(0);
-        m_way->go(1, motion.move, QEasingCurve::Linear);    // The way of a drop has its own curve.
+        m_way->go(1, qRound(glass::Glide::Ms), QEasingCurve::Linear); // The curve is in the glide itself.
     }
-    else { m_way->jump(1); }
+    else
+    {
+        m_glide.start(place, place);
+        m_way->jump(1);
+    }
     if (m_shown->target() < 1 || !isThere) { m_shown->go(1, motion.quick, QEasingCurve::Linear); }
 }
 

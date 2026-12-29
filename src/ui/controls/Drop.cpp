@@ -26,11 +26,11 @@ void Drop::go(const QRectF& from, const QRectF& to, const QColor& fromTrace, con
     m_fromBend = isMoving() ? bend() : 0.0;
     m_fromTrace = isMoving() ? trace() : fromTrace;
     m_toTrace = toTrace;
-    m_from = isMoving() ? m_now : from;
-    m_to = to;
+    if (isMoving()) { m_glide.turn(time(), to); }
+    else { m_glide.start(from, to); }
     m_way->jump(0);
-    m_now = m_from;
-    m_way->go(1, GlideMs, QEasingCurve::Linear, [this] { stop(); }); // The curve is in the glide itself.
+    m_now = m_glide.at(0);
+    m_way->go(1, qRound(glass::Glide::Ms), QEasingCurve::Linear, [this] { stop(); }); // The curve is in the glide itself.
     if (!isMoving()) { return; }
     follow();
     raise();
@@ -49,22 +49,28 @@ void Drop::follow()
 {
     if (!isMoving()) { return; }
     constexpr int Room = 8;                                 // For the shadow.
-    m_now = glass::glide(m_from, m_to, m_way->value());
+    m_now = m_glide.at(time());
     setGeometry(m_now.adjusted(-Room, -Room, Room, Room).toAlignedRect() & parentWidget()->rect());
     update();
 }
 
-/** At rest nothing is bent. So the bend comes as it leaves and has gone when it arrives, each in this share of the way. */
+double Drop::time() const
+{
+    return m_way->value() * glass::Glide::Ms;
+}
+
+/** At rest nothing is bent. So the bend comes as it leaves, and goes with the last of the way, when its end draws in over the new place. */
 double Drop::bend() const
 {
-    constexpr double Share = .2;
-    const double way = m_way->value();
-    return std::min(m_fromBend + (1 - m_fromBend) * std::min(way / Share, 1.0), std::min((1 - way) / Share, 1.0));
+    constexpr double Comes = 50;
+    constexpr double Goes = 12;
+    const double now = time();
+    return std::min(m_fromBend + (1 - m_fromBend) * std::min(now / Comes, 1.0), std::min(m_glide.left(now) / theme::current().measure(Goes), 1.0));
 }
 
 QColor Drop::trace() const
 {
-    return m_fromTrace.isValid() && m_toTrace.isValid() ? theme::mix(m_fromTrace, m_toTrace, m_way->value()) : m_toTrace;
+    return m_fromTrace.isValid() && m_toTrace.isValid() ? theme::mix(m_fromTrace, m_toTrace, m_glide.done(time())) : m_toTrace;
 }
 
 void Drop::paintEvent(QPaintEvent*)

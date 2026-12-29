@@ -60,8 +60,41 @@ void paint(QPainter& painter, const QRectF& shape, double radius, const Body& bo
  */
 void paintApart(QPainter& painter, const QRectF& area, const QString& key, const Below& draw);
 
-/** Where a drop is on its way from one place to another, `way` 0 .. 1: it stretches as it goes and settles as it arrives. */
-QRectF glide(const QRectF& from, const QRectF& to, double way);
+/**
+ * The way of a drop from one place to another. Each edge hangs on a spring of its own, and the one in front has the stiffer one:
+ * so the drop answers at once, grows long while it is fast, and is caught up with by its own end as it settles. Sent somewhere
+ * else on the way it keeps its speed.
+ */
+class Glide
+{
+public:
+    static constexpr double Ms = 460;                       ///< Then it rests. Nine tenths of the way take less than half of that.
+
+    void start(const QRectF& from, const QRectF& to);
+    void turn(double ms, const QRectF& to);                 ///< From where it is by then. That is its new beginning.
+    QRectF at(double ms) const;
+    double left(double ms) const;                           ///< How far its end still has to go, in logical pixels.
+    double done(double ms) const;                           ///< The share of the way, for a colour that changes with it.
+
+private:
+    struct Edge
+    {
+        double to = 0;
+        double away = 0;                                    ///< At the beginning, and with which speed, in pixels a second.
+        double speed = 0;
+        bool leads = false;
+
+        double now(double seconds) const;
+        double pace(double seconds) const;
+    };
+    void send(const QRectF& to, const QPointF& way);
+
+    Edge m_left, m_top, m_right, m_bottom;
+    QSizeF m_size;                                          ///< At the beginning.
+    QRectF m_to;
+    double m_far = 0;
+    bool m_upright = true;
+};
 
 /** The system asks for plain grounds: high contrast, no transparency, a remote session or a battery that has to last. */
 bool isUnwanted();

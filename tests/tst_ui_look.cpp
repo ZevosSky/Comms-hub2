@@ -1505,7 +1505,7 @@ private slots:
         box.open();
         const auto* text = box.findChild<PlainText*>(QStringLiteral("boxText"));
         QVERIFY(text);
-        QCOMPARE(text->heightForWidth(text->width()), theme::current().measure(28));
+        QCOMPARE(text->heightForWidth(text->width()), theme::current().measure(32));
         box.reject();
     }
 
@@ -1539,24 +1539,51 @@ private slots:
         shell.window->showPage(nullptr);
     }
 
-    /** From here to there in one piece: never backwards but for the last bit, never thin, never longer than a drop can be. */
+    /** From here to there in one piece: at once under way, never thin, never longer than a drop can be, and softly at rest. */
     void aGlideIsThatOfADrop()
     {
         const QRectF from(8, 2, 44, 44);
         for (const QRectF& to : { QRectF(8, 50, 44, 44), QRectF(8, 290, 44, 44), QRectF(120, 2, 90, 44) })
         {
-            QCOMPARE(glass::glide(from, to, 0), from);
-            QCOMPARE(glass::glide(from, to, 1), to);
-            const QLineF way(from.center(), to.center());
+            glass::Glide glide;
+            glide.start(from, to);
+            QVERIFY(QLineF(glide.at(0).topLeft(), from.topLeft()).length() < .01 && QLineF(glide.at(0).bottomRight(), from.bottomRight()).length() < .01);
+            QCOMPARE(glide.at(glass::Glide::Ms), to);
+            const double way = QLineF(from.center(), to.center()).length();
             double before = 0;
-            for (int step = 1; step <= 100; ++step)
+            for (int ms = 1; ms < int(glass::Glide::Ms); ++ms)
             {
-                const QRectF now = glass::glide(from, to, step / 100.0);
-                const double done = QLineF(from.center(), now.center()).length() / way.length();
-                QVERIFY(done >= before - 1e-9 && done <= 1 + 1e-9);
+                const QRectF now = glide.at(ms);
+                const double done = QLineF(from.center(), now.center()).length() / way;
+                QVERIFY2(done >= before - .002 && done <= 1.02, qPrintable(QStringLiteral("%1 ms: %2").arg(ms).arg(done)));
+                QVERIFY(done - before < .02);               // No leap between two pictures.
                 before = done;
                 QVERIFY(now.width() >= 38 && now.height() >= 38);
-                QVERIFY(now.width() <= std::max(from.width(), to.width()) + 21 && now.height() <= 65);
+                QVERIFY(now.width() <= std::max(from.width(), to.width()) + 27 && now.height() <= 71);
+            }
+            QVERIFY(QLineF(from.center(), glide.at(50).center()).length() > .15 * way);
+            QVERIFY(QLineF(to.center(), glide.at(200).center()).length() < .12 * way);
+            const QRectF last = glide.at(glass::Glide::Ms - 1);
+            QVERIFY(QLineF(last.topLeft(), to.topLeft()).length() < .3 && QLineF(last.bottomRight(), to.bottomRight()).length() < .3);
+        }
+    }
+
+    /** Somebody presses the next one while it is on its way: it neither jumps nor stands still. */
+    void aGlideThatIsSentElsewhereKeepsItsSpeed()
+    {
+        const QRectF from(8, 2, 44, 44);
+        for (const double when : { 20.0, 60.0, 110.0, 180.0 })
+        {
+            for (const QRectF& next : { QRectF(8, 290, 44, 44), QRectF(8, 2, 44, 44), QRectF(8, 50, 44, 44) })
+            {
+                glass::Glide glide;
+                glide.start(from, { 8, 146, 44, 44 });
+                const QRectF there = glide.at(when);
+                const double pace = there.center().y() - glide.at(when - 1).center().y();
+                glide.turn(when, next);
+                QVERIFY2(std::abs(glide.at(0).center().y() - there.center().y()) < 4, qPrintable(QStringLiteral("%1 ms: %2").arg(when).arg(glide.at(0).center().y() - there.center().y())));
+                QVERIFY(std::abs(glide.at(1).center().y() - glide.at(0).center().y() - pace) < .5);
+                QCOMPARE(glide.at(glass::Glide::Ms), next);
             }
         }
     }

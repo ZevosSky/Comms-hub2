@@ -224,8 +224,6 @@ public:
     virtual QPoint sheetPosition(const QSize& sheet, const QRect& window, const QRect& page, const QRect& screen) const;
 
     virtual QFont font(Text text, bool strong = false) const;
-    /** Of figures that stand below each other, in rows whose names have the size `text`. */
-    virtual QFont figureFont(Text text) const { return font(text); }
     virtual QFont buttonFont(ButtonLook look) const;
     virtual QFont tabFont(bool chosen) const;
     int buttonHeight(ButtonLook look) const;

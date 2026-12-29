@@ -104,11 +104,13 @@ constexpr auto StoppedAt = "COMMSHUB_VAULT_STOPPED";        ///< When the folder
 constexpr qint64 OftenSeconds = 60;
 
 int signalSockets[2] = { -1, -1 };
+volatile std::sig_atomic_t isToldToEnd = 0;
 
 /** Only write() is allowed in a signal handler. The event loop reads the other end. */
 void onSignal(int)
 {
     const int error = errno;
+    isToldToEnd = 1;
     const char byte = 1;
     [[maybe_unused]] const ssize_t written = ::write(signalSockets[0], &byte, 1);
     errno = error;
@@ -129,6 +131,12 @@ void exitOnSignals(QObject* context)
     action.sa_flags = SA_RESTART;
     sigemptyset(&action.sa_mask);
     for (const int number : { SIGINT, SIGTERM, SIGHUP }) { sigaction(number, &action, nullptr); }
+}
+
+/** The event loop has ended, and nobody hears of them any more. */
+void endOnSignals()
+{
+    for (const int number : { SIGINT, SIGTERM, SIGHUP }) { std::signal(number, SIG_DFL); }
 }
 #endif
 
@@ -221,7 +229,7 @@ void choosePlatform(QList<QByteArray>& arguments)
  * The same program once more, in the same process and as it was started. `program` is its file. The link leads there, too, but the
  * process would then be called "exe".
  */
-int startAgain(const QByteArray& program, QList<QByteArray> arguments, const Again& again)
+[[noreturn]] void startAgain(const QByteArray& program, QList<QByteArray> arguments, const Again& again)
 {
     // The engine's helpers end when nobody talks to them any more, and the one that shows the profiles when it has written the last of
     // them. The program that starts now would never ask for them, and they would stay as dead entries of its own.
@@ -230,6 +238,10 @@ int startAgain(const QByteArray& program, QList<QByteArray> arguments, const Aga
         if (const int number = open.toInt(); number > STDERR_FILENO) { ::close(number); }
     }
     for (int i = 0; i < 100 && ::waitpid(-1, nullptr, WNOHANG) >= 0; ++i) { std::this_thread::sleep_for(std::chrono::milliseconds(20)); }
+    endOnSignals();
+    // Only now, when it was to start again already. The session ends, for example. And at once: libraries that tidy up behind us would wait
+    // for threads that have lost their files above.
+    if (isToldToEnd) { ::_exit(0); }
     arguments.removeAll("--hidden");
     if (again.hidden) { arguments.insert(1, "--hidden"); }
     std::vector<char*> pointers;
@@ -240,7 +252,7 @@ int startAgain(const QByteArray& program, QList<QByteArray> arguments, const Aga
     ::execv(program.constData(), pointers.data());
     ::execv("/proc/self/exe", pointers.data());             // The file is gone: an update is under way.
     std::fprintf(stderr, "Comms Hub: could not start again: %s\n", std::strerror(errno));
-    return 1;
+    ::_exit(1);
 }
 #endif
 
@@ -375,7 +387,7 @@ int run(int& argc, char** argv, bool platformIsNamed, hub::VaultMount* mount, Ag
     const int result = runHub(app, wishes, mount, again);
     if (!again.stoppedTwice) { return result; }
 #ifndef Q_OS_WIN
-    for (const int number : { SIGINT, SIGTERM, SIGHUP }) { std::signal(number, SIG_DFL); } // Nobody hears of them any more.
+    endOnSignals();
 #endif
     hub::Box box(u"Comms Hub"_s, u"Comms Hub had to end"_s,
                  u"The encrypted folder with your apps' data has stopped twice. Your pages were closed to keep that data whole."_s,
@@ -421,6 +433,7 @@ int main(int argc, char** argv)
     hub::VaultMount* const vault = nullptr;
 #endif
     const int result = run(count, pointers.data(), namesPlatform(started), vault, again);
-    return again.isWanted ? startAgain(program, started, again) : result;
+    if (again.isWanted) { startAgain(program, started, again); }
+    return result;
 #endif
 }

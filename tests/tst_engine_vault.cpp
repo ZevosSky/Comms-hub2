@@ -700,6 +700,22 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(hub.state(), QProcess::NotRunning, LoadMs);
     }
 
+    /** Whoever is about to start itself again hears nothing, and at the end of a session nobody says it twice. */
+    void endsWhenToldToWhileItStartsAgain()
+    {
+        signIn();
+        for (const int waitMs : { 0, 40, 80, 120 })
+        {
+            QProcess hub;
+            startHub(hub);
+            QVERIFY(waitForVisit(int(m_site->told.size()) + 1));
+            end(helperOf(hub.processId()), SIGKILL);
+            QTest::qWait(waitMs);
+            hub.terminate();
+            QTRY_COMPARE_WITH_TIMEOUT(hub.state(), QProcess::NotRunning, LoadMs);
+        }
+    }
+
     void twoStartsAtOnce()
     {
         signIn();

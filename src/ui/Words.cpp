@@ -580,6 +580,10 @@ QString advice(const QUrl& address)
     if (is("icloud")) { return QStringLiteral("Tick “Keep me signed in”, or it soon asks again. It gives no unread count here, and its alerts may not arrive."); }
     if (is("proton")) { return QStringLiteral("Tick “Keep me signed in”, or it asks again after a sleep."); }
     if (is("fastmail")) { return QStringLiteral("Tick “Keep me logged in”, or it asks again after a sleep."); }
+    if (is("google-messages"))
+    {
+        return QStringLiteral("Pair it with the Messages app of your Android phone, which has to stay online. Tick “Remember this computer” if you see it.");
+    }
     if (!is("gmx") && !is("webde")) { return {}; }
     const QString silent = QStringLiteral("It gives no unread count and no alerts here.");
     const QString host = address.host();

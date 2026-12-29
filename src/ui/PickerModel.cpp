@@ -62,8 +62,8 @@ Fit fitOf(const catalog::App& app, const QString& typed)
     QStringList all = wordsOf(app.name);
     for (const QStringView word : app.words) { all += wordsOf(word.toString()); }
     if (begins(all, wordsOf(typed))) { return Fit::Inside; }
-    if (!app.offered || typed.size() < 3) { return Fit::None; }
-    all += { u"mail"_s, u"email"_s };                       // What all of them are.
+    if (!app.offered || app.isChat || typed.size() < 3) { return Fit::None; }
+    all += { u"mail"_s, u"email"_s };                       // What all the others are.
     return begins(all, wordsOf(typed)) ? Fit::Kind : Fit::None;
 }
 
@@ -123,9 +123,10 @@ Row anyApp(const QUrl& address)
     return row;
 }
 
+/** All under one heading: one more for each kind would push the hidden ones out of a low window. */
 Group readyMade(const HubSnapshot& snapshot)
 {
-    Group group { .title = u"Mail"_s };
+    Group group { .title = u"Mail and messages"_s };
     for (const catalog::App& app : catalog::all()) { if (app.offered) { group.rows.append(offer(app, snapshot, app.address)); } }
     return group;
 }
@@ -294,7 +295,7 @@ Content content(const HubSnapshot& snapshot, const QString& typed)
 {
     Content content;
     content.groups.append(readyMade(snapshot));
-    content.description = QString::number(content.groups.front().rows.size()) + u" ready-made mail apps below"_s;
+    content.description = QString::number(content.groups.front().rows.size()) + u" ready-made apps below"_s;
     if (Group hidden = hiddenApps(snapshot); !hidden.rows.isEmpty()) { content.groups.append(std::move(hidden)); }
     content.hint = u"Anything else: type or paste its web address above."_s;
     const QString text = typed.trimmed();

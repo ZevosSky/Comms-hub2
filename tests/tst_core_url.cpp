@@ -461,6 +461,7 @@ void CoreUrlTest::readyMadeApps()
     const Service teams = service(u"app-5"_s, u"https://teams.microsoft.com/v2/"_s);
     const Service custom = service(u"app-6"_s, u"https://example.com/"_s);
     const Service gmail = service(u"app-7"_s, u"https://mail.google.com/mail/u/1/"_s);
+    const Service texts = service(u"app-8"_s, u"https://messages.google.com/web/"_s);
     const QUrl moved = web(u"https://outlook.cloud.microsoft/mail/"_s);
     const QUrl company = web(u"https://login.company.example/adfs/ls/"_s);
 
@@ -489,6 +490,9 @@ void CoreUrlTest::readyMadeApps()
         { yahoo, "https://mail.yahoo.co.jp/", {}, false },
         { gmx, "https://bap.navigator.gmx.net/mail?sid=1", {}, true },
         { gmx, "https://c.gmx.net/@1/x", {}, false },
+        { texts, "https://messages.google.com/web/conversations/1", {}, true },
+        { texts, "https://sites.google.com/view/x", {}, false },
+        { texts, "https://docs.google.com/forms/d/x", {}, false },
         // Those that were there before keep their whole site, whoever typed them.
         { gmail, "https://meet.google.com/abc", {}, true },
         { teams, "https://teams.live.com/v2/", {}, true },
@@ -509,6 +513,8 @@ void CoreUrlTest::readyMadeApps()
         { proton, "https://account.proton.me/mail", false },
         { gmx, "https://navigator.gmx.net/mail", true },
         { yahoo, "https://consent.yahoo.example/", false },
+        { texts, "https://messages.google.com/web/conversations", true },
+        { texts, "https://messages.google.com/web/authentication", false },
         // Anywhere else as before: nobody knows where a stranger's app lives.
         { custom, "https://app.other.example/", true },
         { custom, "https://mail.proton.me/u/0/inbox", true },
@@ -587,6 +593,14 @@ void CoreUrlTest::readyMadeSignIn()
         { "https://app.fastmail.com/", "https://app.fastmail.com/login/", true },
         { "https://app.fastmail.com/", "https://app.fastmail.com/mail/Inbox/", false },
         { "https://www.icloud.com/mail/", "https://www.icloud.com/", false },
+        { "https://messages.google.com/web/", "https://messages.google.com/web/welcome?x=1", true },
+        { "https://messages.google.com/web/", "https://messages.google.com/web/authentication", true },
+        { "https://messages.google.com/web/", "https://accounts.google.com/v3/signin/identifier", true },
+        { "https://messages.google.com/web/", "https://messages.google.com/web/", false },
+        { "https://messages.google.com/web/", "https://messages.google.com/web/conversations", false },
+        { "https://messages.google.com/web/", "https://messages.google.com/web/conversations/welcome", false },
+        { "https://messages.google.com/web/", "https://messages.google.com/web/settings", false },
+        { "https://mail.google.com/mail/", "https://messages.google.com/web/authentication", false },
         { "https://www.gmx.net/", "https://www.gmx.net/", false },
         { "https://example.com/", "https://account.proton.me/login", false },
     };
@@ -615,6 +629,8 @@ void CoreUrlTest::readyMadeWindows()
         { "https://www.gmx.net/", "https://deref-gmx.net/mail/client/x", false },
         { "https://web.de/", "https://deref-web.de/mail/client/x", false },
         { "https://app.fastmail.com/", "https://www.fastmailusercontent.com/x", false },
+        { "https://messages.google.com/web/", "https://accounts.google.com/v3/signin/identifier", true },
+        { "https://messages.google.com/web/", "https://www.google.com/url?q=https://example.com/", false }, // A link in a text.
         { "https://example.com/", "https://account.proton.me/", false },
     };
     for (const Case& one : cases)

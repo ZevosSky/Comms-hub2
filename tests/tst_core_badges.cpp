@@ -113,6 +113,9 @@ void CoreBadgesTest::title_data()
     site(u"(2026+) Example Chat"_s, 2026);
     site(u"(0) Example Chat"_s, 0);
     site(u"Dana messaged you"_s, Nothing);
+    // Nobody has seen yet what this one's title says of unread texts, so it is read like any other page's.
+    row(u"custom"_s, u"https://messages.google.com/web/"_s, u"(2) Google Messages for web"_s, 2);
+    row(u"custom"_s, u"https://messages.google.com/web/"_s, u"Google Messages for web"_s, 0);
     // The format is chosen by host, and a look-alike host is just another site.
     row(u"custom"_s, u"https://notdiscord.com/"_s, u"(2026) Chat"_s, 0);
     row(u"custom"_s, u"https://discord.com.example.org/"_s, u"(2026) Chat"_s, 0);

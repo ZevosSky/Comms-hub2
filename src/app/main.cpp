@@ -94,7 +94,7 @@ enum class Then { End, StartVisible, StartHidden, StartAfterFailure };
 /** From "everything is saved" to the end of the last page. It usually takes a fraction of a second. */
 constexpr std::chrono::seconds LongestEnd(8);
 /** Then the profiles are encrypted: a second for one of 20 MB on a slow PC, some ten for one of 300, and Edge may still be ending. What is not
- *  done by then is done after the next start. */
+ *  done by then is done after the next start, and that one says so. */
 constexpr std::chrono::minutes LongestEncrypting(3);
 
 /** Not while Windows itself ends, which waits for nobody. After the next start they are encrypted as well. */

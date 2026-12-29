@@ -387,7 +387,7 @@ SealedProfile::Result SealedProfile::putAway(const std::function<bool()>& goOn)
     check();
     if (counts() && isWorse()) { static_cast<void>(goBack()); }
     if (!counts()) { return isAway(); }                     // It was not the right one.
-    if (wipeFolder(m_rest) > 0) { return { Outcome::NotNow, 0, {} }; }
+    if (wipeFolder(m_rest) > 0) { fail(m_rest, disk::InUse); return failed(Outcome::NotNow); }
     step(Step::Emptied);
     // An old one may not win over the folder that is renamed next.
     if (const int error = disk::exists(m_sealed) ? disk::move(m_sealed, m_open) : 0) { fail(m_sealed, error); return failed(); }

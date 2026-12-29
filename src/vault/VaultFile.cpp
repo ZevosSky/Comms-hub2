@@ -218,7 +218,8 @@ bool VaultFiles::hasData() const
         return error && error != std::errc::no_such_file_or_directory;
     };
     static const QSet<QString> ours { FileName, GoodName, WantedName, DecidedName, FileName + ".new"_L1, GoodName + ".new"_L1,
-                                      WantedName + ".new"_L1, DecidedName + ".new"_L1, Lock, Open };
+                                      WantedName + ".new"_L1, DecidedName + ".new"_L1, Lock, Open,
+                                      u"not-encrypted"_s, u"not-encrypted.new"_s }; // See SealedProfiles::leftAtEnd().
     return holds(QFileInfo(m_folder).filesystemFilePath(), [&](const fs::path& entry)
     {
         const QString name = QString::fromStdU16String(entry.filename().u16string());

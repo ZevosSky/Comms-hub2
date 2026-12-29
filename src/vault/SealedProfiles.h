@@ -57,6 +57,7 @@ public:
         QStringList onlyAtEnd;                              ///< TooLarge.
         QStringList noRoom;                                 ///< Those stay in the clear.
         QStringList failed;                                 ///< Those, too: a link in the profile, for example. The log says why.
+        QStringList inUse;                                  ///< Those for now: somebody else has a file of them open.
         quint64 needed = 0;                                 ///< For the largest of those.
         QStringList unreadable;                             ///< Damaged, or without its key. No page has them.
         bool operator==(const State&) const = default;
@@ -104,9 +105,14 @@ public:
     /** Whether there is anything that lies only here. */
     static bool hasAny(const Places& places);
 
-    /** The browser has gone, or is going: puts all of them away, the smallest first. `done` comes once. After this only stopEnd(). */
+    /** The browser has gone, or is going: puts all of them away, the smallest first. `done` comes once. After this only stopEnd().
+     *  Which ones it had to do is in a file until they are done, for leftAtEnd(). */
     void end(std::chrono::milliseconds within, std::function<void()> done);
     void stopEnd() { m_isStopped = true; }                  ///< Somebody waits for the program to be gone.
+
+    /** Those that the last end() left in the clear: somebody had them open all the time, or the PC went off. Not if stopEnd() came. Says it
+     *  once, and only before any other call. */
+    static QStringList leftAtEnd(const Places& places);
 
     /** Whether it can be one that the engine has made. Everything else in these folders is left alone. */
     static bool isName(const QString& profile);

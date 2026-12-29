@@ -971,7 +971,7 @@ private slots:
         QTest::qWait(300);
         auto* const strip = window->findChild<TitleBarView*>()->findChild<MessageStrip*>();
         for (const QString& text : { words::obstacleBriefly(Obstacle::NoPackage), words::obstacleBriefly(Obstacle::Refused), words::notEncryptedBriefly(), words::noRoomBriefly(),
-                                     words::notDecryptedBriefly(), words::folderHadStoppedBriefly(), words::decrypted() })
+                                     words::notDecryptedBriefly(), words::leftAtQuitBriefly(), words::folderHadStoppedBriefly(), words::decrypted() })
         {
             window->findChild<Messages*>()->dismiss();
             window->showStatus(text, Tone::Error, {});

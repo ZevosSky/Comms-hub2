@@ -561,7 +561,7 @@ run again. A profile that takes long to open is encrypted only when you quit. Th
 Windows' own device encryption against a stolen PC.
 
 If a profile could not be encrypted, for want of room on the disk for example, it stays as it is and its app works on. The settings name
-such apps.
+such apps. On Windows the next start says which ones stayed unencrypted after you quit.
 
 It does not protect you from
 

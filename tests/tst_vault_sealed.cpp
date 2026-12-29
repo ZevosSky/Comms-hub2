@@ -1394,6 +1394,7 @@ void tst_vault_sealed::needsNoKeyForWhatIsClear()
     {
         QVERIFY(write(beside(ending), "x"));
     }
+    for (const char* const name : { "vault/not-encrypted", "vault/not-encrypted.new" }) { QVERIFY(write(m_folder->filePath(QLatin1StringView(name)), "x")); }
     QVERIFY(!files.hasData());
     for (const char* const ending : { ".sealed", ".open" })
     {

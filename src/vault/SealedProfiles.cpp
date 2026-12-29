@@ -4,6 +4,8 @@
  */
 #include "vault/SealedProfiles.h"
 
+#include "vault/PrivateFile.h"
+
 #include <QDir>
 #include <QFileInfo>
 #include <QLoggingCategory>
@@ -29,6 +31,8 @@ Q_LOGGING_CATEGORY(signIns, "hub.signins", QtInfoMsg)
 constexpr int QuickThreads = 2;                             ///< Each getBack() has eight of its own.
 constexpr auto Pause = std::chrono::milliseconds(100);
 constexpr int MostPauses = 30;                              ///< For a virus scanner that reads what is to be deleted.
+constexpr QLatin1StringView LeftName { "not-encrypted" };   ///< In the vault's folder, see leftAtEnd(). VaultFiles::hasData() knows it as well.
+constexpr qsizetype LongestList = 1024 * 1024;
 
 const char* wordFor(ProfileStore::Task task)
 {
@@ -264,6 +268,7 @@ void SealedProfiles::note(const QString& profile, Task task, const StoreResult& 
     if (task == Task::Settle || task == Task::GoBack) { return; }
 
     const State before = m_state;
+    m_state.inUse.removeAll(profile);                       // Whoever gets it back uses it himself.
     if (task != Task::PutAway) { m_state.unreadable.removeAll(profile); }
     if (task == Task::GetBack)
     {
@@ -275,6 +280,7 @@ void SealedProfiles::note(const QString& profile, Task task, const StoreResult& 
     m_state.failed.removeAll(profile);
     m_needed.remove(profile);
     if (result.outcome == Outcome::TooLarge) { m_state.onlyAtEnd.append(profile); }
+    if (result.outcome == Outcome::NotNow && !result.why.isEmpty()) { m_state.inUse.append(profile); } // Without a reason: paused.
     if (task == Task::PutAway && result.outcome == Outcome::Failed)
     {
         m_state.failed.append(profile);
@@ -409,7 +415,15 @@ void SealedProfiles::putAllAway(const std::vector<std::pair<QString, std::shared
         makeTidy(*one);                                     // What was being encrypted when somebody ended the program lies in `.rest`, and in the clear.
         if (one->sealed.isInTheClear()) { left.push_back({ name, one, one->sealed.bytes() }); }
     }
+    if (left.empty()) { return; }
     std::ranges::sort(left, {}, &Left::bytes);
+    // Before the first one: this program may be ended at any moment, and the PC may go off.
+    const QString list = m_places.vault + u'/' + LeftName;
+    QByteArray names;
+    for (const Left& one : left) { names += one.name.toUtf8() + '\n'; }
+    static_cast<void>(writePrivateFile(list, names));
+
+    bool isAnyInTheClear = false;
     const auto patience = std::chrono::milliseconds(m_times.giveUpAfterMs);
     for (auto giveUpAt = Clock::now() + patience; !left.empty() && goOn() && Clock::now() < giveUpAt;)
     {
@@ -421,14 +435,36 @@ void SealedProfiles::putAllAway(const std::vector<std::pair<QString, std::shared
             const StoreResult result = next.one->sealed.putAway(goOn);
             if (result.outcome == Outcome::NotNow) { return false; }
             // Nobody sees the settings any more, so the log has to say it.
-            if (result.outcome != Outcome::Done) { qCWarning(signIns).noquote() << next.name << "is not encrypted:" << wordFor(result.outcome) << result.why; }
+            if (result.outcome != Outcome::Done)
+            {
+                qCWarning(signIns).noquote() << next.name << "is not encrypted:" << wordFor(result.outcome) << result.why;
+                isAnyInTheClear = true;
+            }
             return true;
         });
         if (left.size() < before) { giveUpAt = Clock::now() + patience; }
         if (!left.empty() && goOn()) { std::this_thread::sleep_for(Pause); }
     }
-    if (m_isStopped) { return; }
+    // Whoever starts the program again at once knows that there was no time for it.
+    if (m_isStopped || (left.empty() && !isAnyInTheClear)) { deletePrivateFile(list); return; }
     for (const Left& one : left) { qCWarning(signIns).noquote() << one.name << "is not encrypted: somebody has it open, or there was no time"; }
+}
+
+QStringList SealedProfiles::leftAtEnd(const Places& places)
+{
+    const QString list = places.vault + u'/' + LeftName;
+    SecretBytes text;
+    if (readPrivateFile(list, LongestList, text) != FileReading::Ok) { return {}; }
+    deletePrivateFile(list);
+    QStringList names = QString::fromUtf8(text.data(), qsizetype(text.size())).split(u'\n', Qt::SkipEmptyParts);
+    names.removeIf([&](const QString& name)
+    {
+        if (!isName(name)) { return true; }
+        // It may have been done all the same, or be on its way: that lies in the clear as well.
+        const SealedProfile one(placesOf(places, name), {});
+        return one.isSealed() || !(one.isInTheClear() || one.isOnlyHere());
+    });
+    return names;
 }
 
 } // namespace hub

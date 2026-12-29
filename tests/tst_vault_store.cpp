@@ -115,7 +115,9 @@ private slots:
     void theEndCanBeStopped();
     void theEndWaitsForTheBrowser();
     void asksForNoMoreThanItReads();
-    void theEndGivesUpSomeTime();
+    void whoeverHasItIsSaid();
+    void theEndLeavesWordOfWhatItLeaves();
+    void theWordIsThereBeforeAnythingElse();
     void givesAllBack();
     void givesAllBackOrNone();
     void whatCannotBeSeenIsNotGone_data();
@@ -333,6 +335,7 @@ void tst_vault_store::whilePausedNoneIsPutAway()
     QCOMPARE(read(cookiesOf(Mail)), "cookies of app-mail");
     for (const QString& name : { Mail, Chat }) { QCOMPARE(run(*all, Task::PutAway, name), Outcome::NotNow); } // So it is asked again.
     QCOMPARE(run(*all, Task::PutAway, Work), Outcome::Done); // Of that one there is nothing.
+    QCOMPARE(all->state().inUse, QStringList());            // Nobody is to blame for that.
     all->pause(false);
     QCOMPARE(run(*all, Task::PutAway, Mail), Outcome::Done);
     all->pause(true);
@@ -522,8 +525,31 @@ void tst_vault_store::asksForNoMoreThanItReads()
     QCOMPARE(asked, 0);
 }
 
-/** One that somebody holds is in nobody else's way, and does not keep the program for ever. */
-void tst_vault_store::theEndGivesUpSomeTime()
+/** While its app sleeps, and the settings name it. */
+void tst_vault_store::whoeverHasItIsSaid()
+{
+    QVERIFY(lay(Mail));
+    const auto all = store();
+    QSignalSpy changed(all.get(), &SealedProfiles::changed);
+    {
+        const Holder holder(folderOf(Mail), beside(Mail));
+        if (!holder.isHolding()) { QSKIP("Root can delete everything."); }
+        QCOMPARE(run(*all, Task::PutAway, Mail), Outcome::NotNow);
+        QCOMPARE(all->state().inUse, QStringList { Mail });
+        QCOMPARE(run(*all, Task::PutAway, Mail), Outcome::NotNow);
+        QCOMPARE(changed.size(), 1);
+        QCOMPARE(run(*all, Task::GetBack, Mail), Outcome::Done); // Its app is awake.
+        QCOMPARE(all->state().inUse, QStringList());
+        QCOMPARE(run(*all, Task::PutAway, Mail), Outcome::NotNow);
+        QCOMPARE(read(cookiesOf(Mail)), "cookies of app-mail");
+    }
+    QCOMPARE(run(*all, Task::PutAway, Mail), Outcome::Done);
+    QCOMPARE(all->state().inUse, QStringList());
+    QCOMPARE(inTheVault(), QStringList { Mail + u".sealed"_s });
+}
+
+/** Nobody sees the settings any more when that happens, so the next start has to say it. */
+void tst_vault_store::theEndLeavesWordOfWhatItLeaves()
 {
     QVERIFY(lay(Mail, 100) && lay(Chat));
     {
@@ -532,14 +558,38 @@ void tst_vault_store::theEndGivesUpSomeTime()
         const auto all = std::make_unique<SealedProfiles>(places(), someKeys(), SealedProfiles::Times { .giveUpAfterMs = 1'000 });
         QElapsedTimer timer;
         timer.start();
-        QVERIFY(end(*all));
+        QVERIFY(end(*all));                                 // The first one is in nobody's way.
         QCOMPARE_LT(timer.elapsed(), 10'000);
         QCOMPARE_GE(timer.elapsed(), 1'000);
         QVERIFY(QFileInfo::exists(beside(Chat) + u".sealed"_s) && !QFileInfo::exists(folderOf(Chat)));
         QCOMPARE(read(cookiesOf(Mail)), "cookies of app-mail");
+        QCOMPARE(SealedProfiles::leftAtEnd(places()), QStringList { Mail });
+        QCOMPARE(SealedProfiles::leftAtEnd(places()), QStringList()); // Once.
     }
     QVERIFY(end(*store()));
-    QCOMPARE(inTheVault(), QStringList({ Chat + u".sealed"_s, Mail + u".sealed"_s }));
+    QCOMPARE(inTheVault(), QStringList({ Chat + u".sealed"_s, Mail + u".sealed"_s })); // It takes its word back.
+    QCOMPARE(SealedProfiles::leftAtEnd(places()), QStringList());
+}
+
+/** The PC goes off, or somebody ends the program. */
+void tst_vault_store::theWordIsThereBeforeAnythingElse()
+{
+    QVERIFY(lay(Mail, 100) && lay(Chat) && lay(Work));
+    const QString word = m_folder->filePath(u"vault/not-encrypted"_s);
+    std::atomic<int> without = 0;
+    const auto all = store();
+    all->reached = [&](Step) { without += QFileInfo::exists(word) ? 0 : 1; };
+    QVERIFY(end(*all));
+    QCOMPARE(without, 0);
+    QVERIFY(!QFileInfo::exists(word));
+
+    // One was done, one is on its way, one has not begun, one was removed, and one is no name of ours.
+    for (const QString& name : { Mail, Work }) { QCOMPARE(run(*all, Task::GetBack, name), Outcome::Done); }
+    for (const QString& name : { Mail, Work }) { QCOMPARE(run(*all, Task::Settle, name), Outcome::Done); }
+    QVERIFY(QDir().rename(folderOf(Mail), beside(Mail) + u".rest"_s));
+    QVERIFY(write(word, Mail.toUtf8() + "\napp-chat\napp-gone\n../../app-mail\n" + Work.toUtf8() + '\n'));
+    QCOMPARE(SealedProfiles::leftAtEnd(places()), QStringList({ Mail, Work }));
+    QVERIFY(!QFileInfo::exists(word));
 }
 
 void tst_vault_store::givesAllBack()

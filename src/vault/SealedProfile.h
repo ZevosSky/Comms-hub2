@@ -123,9 +123,9 @@ public:
 
     std::uint64_t bytes() const;                            ///< Of the folder.
 
-    /** NotNow: somebody has a file of it open, which takes most of a second to see, or there is no profile yet. Everything but Done: the
-     *  folder is as it was, or getBack() brings it. `goOn` is asked before every file. False: undo it, now, and it has to stay with that.
-     *  Then this is Stopped. */
+    /** NotNow: somebody has a file of it open, which takes most of a second to see, and then there is a reason in it, or there is no profile
+     *  yet. Everything but Done: the folder is as it was, or getBack() brings it. `goOn` is asked before every file. False: undo it, now, and
+     *  it has to stay with that. Then this is Stopped. */
     Result putAway(const std::function<bool()>& goOn = {});
     /** Done: the browser can have the profile, also one that it has yet to make. Damaged: see setAside(). */
     Result getBack();

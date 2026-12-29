@@ -366,7 +366,15 @@ QString notEncrypted() { return QStringLiteral("Nothing was encrypted: the key c
 QString decrypted() { return QStringLiteral("Your sign-ins are no longer encrypted."); }
 QString noRoomBriefly() { return QStringLiteral("Not enough room on the disk."); }
 QString notEncryptedBriefly() { return QStringLiteral("Nothing was encrypted."); }
+QString leftAtQuitBriefly() { return QStringLiteral("Not everything was encrypted: see the settings."); }
 QString notDecryptedBriefly() { return QStringLiteral("Still encrypted: see the settings."); }
+
+QString leftAtQuit(const QStringList& names)
+{
+    return QStringLiteral("When you quit the last time, ") + listed(names)
+        + QStringLiteral(" stayed unencrypted. Another program may have had the files open, or the PC went off too soon. "
+                         "Comms Hub tries again while the app sleeps, and when you quit.");
+}
 
 QString notDecrypted(const QString& why)
 {

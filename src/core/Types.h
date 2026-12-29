@@ -35,7 +35,7 @@ struct Service
     bool keepAlive = false;
     bool badgeFromTitle = true; ///< False for apps whose title never carries a count (Slack).
     double zoom = 1.0;          ///< 0.5 .. 2.0
-    QString userAgent;          ///< Empty: the engine's cleaned default.
+    QString userAgent;          ///< Empty: the engine's own, see userAgentFor().
     NotificationSettings notifications;
     bool toldOfSleep = false;   ///< The user has heard that it sends no alerts while it sleeps.
     bool operator==(const Service&) const = default;

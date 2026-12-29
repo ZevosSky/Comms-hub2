@@ -5,16 +5,20 @@
  *  pages_lab <address> [slack | google | teams | discord | messenger]...
  *
  * Nothing in it is a test: the log is the result. Nobody signs in, and nothing is typed or clicked. Each page is opened once, in an empty
- * profile of its own, and left alone for a while. Then the log says where it has led to and what its title is, shows the text that
- * is to be seen, behind "|", and a small picture in the form of tests/windows/Report.h.
+ * profile, and left alone for a while. Then the log says where it has led to and what its title is, shows the text that is to be seen,
+ * behind "|", and a small picture in the form of tests/windows/Report.h.
  *
- * By Slack's help pages Chrome 140 is too old, and that is what this engine calls itself. So Slack's two pages come a second time, with the
- * number up to which the engine has the security fixes. Only the name changes then: the client hints go on saying 140.
+ * Each app is the program's own built-in one, so it is told what the program tells it: see userAgentFor(). Slack's two pages come a second
+ * time as in an app that somebody has added by hand, with the engine's plain name. As long as Slack refuses that, it needs its exception.
+ *
+ * Where nothing can be typed in, no sign-in has come. Then the Google Chrome of the machine opens the address once, as it is, on the same
+ * screen. If that gets no further either, the reason is not our engine, but maybe the network of GitHub's machines.
  *
  * The pages run in the program's own engine library and with the package's Qt, so a site should see what it sees of the program. That is
- * not taken for granted: linux_lab.py opens <address> in both and compares.
+ * not taken for granted: linux_lab.py opens a page of its own in both, in an app added by hand and in Slack, and compares. Its address is
+ * <address> with "lab" or "slack" behind it.
  */
-#include "core/Catalog.h"
+#include "core/ConfigStore.h"
 #include "engine/Engine.h"
 #include "engine/WebView.h"
 
@@ -23,17 +27,20 @@
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QPixmap>
-#include <QRegularExpression>
+#include <QProcess>
+#include <QScreen>
+#include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QVBoxLayout>
 #include <QWebEnginePage>
 #include <QWebEngineScript>
 #include <QWebEngineView>
-#include <QtWebEngineCore/qtwebenginecoreglobal.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <memory>
+#include <optional>
 
 using namespace Qt::StringLiterals;
 using namespace hub;
@@ -44,6 +51,7 @@ namespace
 constexpr int MostMs = 45000;
 constexpr int StillMs = 8000; ///< After the last load. These pages draw themselves only then.
 constexpr int AnswerMs = 5000;
+constexpr int ChromeMs = 20000; ///< It does not say when it is done.
 constexpr int MostText = 4000;
 constexpr int PictureWidth = 960;
 constexpr qsizetype MostPictureBytes = 45 * 1024;
@@ -59,6 +67,15 @@ void runLoop(int ms)
     QEventLoop loop;
     QTimer::singleShot(ms, &loop, &QEventLoop::quit);
     loop.exec();
+}
+
+/** For addresses that are none of the program's own apps. */
+Service addedByHand()
+{
+    Service service;
+    service.id = u"lab"_s;
+    service.name = service.id;
+    return service;
 }
 
 /** Whatever a page asks for, nobody is there to say yes. */
@@ -103,15 +120,23 @@ class Pages
 public:
     explicit Pages(Engine& engine) : m_engine(engine) {}
 
-    /** `userAgent`: empty for the program's own. Returns the one that the page has seen. */
-    QString look(const QString& what, const QUrl& address, const QString& userAgent = {})
+    /** Opens it as a page of that app. Returns whether there is something to type in, and nothing when the page has not answered. */
+    std::optional<bool> look(const QString& what, const Service& service, const QUrl& address)
     {
         print(u"\n======== %1: %2"_s.arg(what, address.toString()));
-        Service service;
-        service.id = u"lab%1"_s.arg(++m_number);            // Which also names its profile.
-        service.name = service.id;
-        service.url = address;
-        service.userAgent = userAgent;
+        const std::optional<bool> hasFields = open(what, service, address);
+        clear(service.id);
+        return hasFields;
+    }
+
+    void lookForSignIn(const QString& what, const Service& service, const QUrl& address)
+    {
+        if (!look(what, service, address).value_or(false)) { lookInChrome(what, address); }
+    }
+
+private:
+    std::optional<bool> open(const QString& what, const Service& service, const QUrl& address)
+    {
         const std::unique_ptr<WebView> view = m_engine.createView(service, m_nobody);
         if (!view) { print(u"The engine gives no page"_s); return {}; }
         QWidget window;
@@ -133,23 +158,51 @@ public:
         while (!all.hasExpired(MostMs) && (isLoading || !still.hasExpired(StillMs))) { runLoop(100); }
 
         const auto seen = std::make_shared<QVariantList>(); // It may come when nobody waits for it any more.
-        view->widget()->findChild<QWebEngineView*>()->page()->runJavaScript(u"[document.body ? document.body.innerText : '', navigator.userAgent]"_s,
+        view->widget()->findChild<QWebEngineView*>()->page()->runJavaScript(
+            u"[document.body ? document.body.innerText : '', navigator.userAgent, [...document.querySelectorAll('input')].some((one) => "
+            "['text', 'email', 'tel', 'password'].includes(one.type) && one.checkVisibility({ visibilityProperty: true }))]"_s,
             QWebEngineScript::ApplicationWorld, [seen](const QVariant& answer) { *seen = answer.toList(); });
         for (all.start(); seen->isEmpty() && !all.hasExpired(AnswerMs);) { runLoop(20); }
-        const QString agent = seen->value(1).toString();
-        print(u"called itself: "_s + agent);
+        print(u"called itself: "_s + seen->value(1).toString());
         // What comes behind the path are numbers of this one visit.
         print(u"ended at: "_s + view->url().toString(QUrl::RemoveQuery | QUrl::RemoveFragment) + (isLoading ? u", still loading"_s : QString()));
         print(u"title: "_s + view->title().simplified());
+        print(u"something to type in: "_s + (seen->value(2).toBool() ? u"yes"_s : u"no"_s));
         const QString text = seen->isEmpty() ? u"(no answer)"_s : seen->value(0).toString().left(MostText);
         for (const QString& line : text.split(u'\n', Qt::SkipEmptyParts)) { print(u"| "_s + line); }
-        printPicture(m_number, what, window.grab().toImage());
+        printPicture(++m_number, what, window.grab().toImage());
 
         view->widget()->setParent(nullptr);                 // It belongs to the view, not to the window.
-        return agent;
+        return seen->isEmpty() ? std::optional<bool>() : seen->value(2).toBool();
     }
 
-private:
+    /** The next page of the same app gets an empty profile again. */
+    void clear(const QString& id)
+    {
+        const auto isGone = std::make_shared<bool>(false);
+        m_engine.deleteProfileData(id, [isGone](bool ok) { *isGone = ok; });
+        QElapsedTimer waiting;
+        for (waiting.start(); !*isGone && !waiting.hasExpired(AnswerMs);) { runLoop(20); }
+        if (!*isGone) { print(u"Its profile is not gone: what comes next may have cookies from here"_s); }
+    }
+
+    /** Only a picture comes of it: whoever wants its text has to drive it from outside, and a site can notice that. */
+    void lookInChrome(const QString& what, const QUrl& address)
+    {
+        print(u"\n======== %1 in Google Chrome: %2"_s.arg(what, address.toString()));
+        const QTemporaryDir profile;
+        QProcess chrome;
+        chrome.start(QStandardPaths::findExecutable(u"google-chrome"_s),
+            { u"--user-data-dir="_s + profile.path(), u"--no-first-run"_s, u"--no-default-browser-check"_s, u"--password-store=basic"_s,
+              u"--window-position=0,0"_s, u"--window-size=1280,1000"_s, address.toString() });
+        if (!chrome.waitForStarted()) { print(u"There is none here"_s); return; }
+        runLoop(ChromeMs);
+        if (chrome.state() == QProcess::NotRunning) { print(u"It has ended by itself"_s); return; }
+        printPicture(++m_number, what + u" in Google Chrome"_s, QGuiApplication::primaryScreen()->grabWindow().toImage());
+        chrome.terminate();
+        if (!chrome.waitForFinished(AnswerMs)) { chrome.kill(); chrome.waitForFinished(AnswerMs); }
+    }
+
     Engine& m_engine;
     Nobody m_nobody;
     int m_number = 0;
@@ -164,23 +217,25 @@ int lookAtAll(const QStringList& arguments)
     print(engine->description());
 
     Pages pages(*engine);
-    const QString own = pages.look(u"Our own page"_s, QUrl(arguments.at(1)));
-    if (own.isEmpty()) { return 1; }
-    const QString fixes = QString::fromLatin1(qWebEngineChromiumSecurityPatchVersion()).section(u'.', 0, 0);
-    const QString newer = QString(own).replace(QRegularExpression(u"Chrome/\\d+"_s), u"Chrome/"_s + fixes);
+    const QList<Service>& builtIn = builtInServices();
+    const Service added = addedByHand();
+    for (const Service& service : { added, *std::ranges::find(builtIn, u"slack"_s, &Service::id) })
+    {
+        if (!pages.look(u"Our own page, as "_s + service.id, service, QUrl(arguments.at(1) + service.id)).has_value()) { return 1; }
+    }
 
     const QUrl slackSignIn(u"https://slack.com/signin"_s);
     for (const QString& name : arguments.sliced(2))
     {
-        if (name == "google"_L1) { pages.look(u"Google"_s, QUrl(u"https://accounts.google.com/"_s)); continue; }
-        const catalog::App* const app = catalog::byKey(name);
-        if (!app) { print(u"There is no such page: "_s + name); return 2; }
-        if (name != "slack"_L1) { pages.look(app->name, app->address); continue; }
-        for (const QString& agent : { QString(), newer })
+        if (name == "google"_L1) { pages.lookForSignIn(u"Google"_s, added, QUrl(u"https://accounts.google.com/"_s)); continue; }
+        const auto app = std::ranges::find(builtIn, name, &Service::id);
+        if (app == builtIn.end()) { print(u"There is no such page: "_s + name); return 2; }
+        pages.lookForSignIn(app->name, *app, app->url);
+        if (name == "slack"_L1)
         {
-            const QString as = agent.isEmpty() ? QString() : u" as Chrome %1"_s.arg(fixes);
-            pages.look(u"Slack's sign-in"_s + as, slackSignIn, agent);
-            pages.look(u"Slack"_s + as, app->address, agent);
+            pages.lookForSignIn(u"Slack's sign-in"_s, *app, slackSignIn);
+            pages.look(u"Slack with the engine's plain name"_s, added, app->url);
+            pages.look(u"Slack's sign-in with the engine's plain name"_s, added, slackSignIn);
         }
     }
     return 0;

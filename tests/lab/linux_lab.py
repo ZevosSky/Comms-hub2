@@ -4,7 +4,8 @@
   linux_lab.py <comms-hub> [<pages_lab> <page>...]
 
 For .github/workflows/linux-lab.yml. The program opens a page of this script, which asks the browser and sends the answers back here: nobody can
-look into the program's pages from outside. Then pages_lab, see there, opens the same page, and after it the sign-in pages.
+look into the program's pages from outside. It does so twice, in an app that was added by hand and in its own Slack, which is told another
+version of the browser. Then pages_lab, see there, opens the same page in both ways, and after it the sign-in pages.
 The log is the result. It fails when a page of ours does not come, or when the two do not say the same of themselves: then the sign-in
 pages would not have seen what they see of the program. Needs an X server and a user other than root.
 """
@@ -20,6 +21,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 SECONDS = 60
+APPS = {"lab": "an app that was added by hand", "slack": "its own Slack"}
 PAGE = r"""<!doctype html>
 <meta charset="utf-8">
 <title>What are you?</title>
@@ -85,22 +87,28 @@ class Handler(http.server.BaseHTTPRequestHandler):
             news.notify_all()
 
 
-def ask_program(program, address, home):
-    """Starts it with that page as its only app, until the page has answered."""
-    data = home / "data"
+def ask_program(program, app, address, home):
+    """Starts it with that page as the address of its only app, until the page has answered."""
+    data = home / app
     data.mkdir(mode=0o700)
-    others = [{"id": one, "enabled": False} for one in "gmail calendar tasks discord messenger slack teams".split()]
-    page = {"id": "lab", "name": "Lab", "url": address, "enabled": True}
-    (data / "hub-config.json").write_text(json.dumps({"version": 1, "services": [*others, page], "settings": {"activeServiceId": "lab"}}))
+    others = [{"id": one, "enabled": False} for one in "gmail calendar tasks discord messenger slack teams".split() if one != app]
+    page = {"id": app, "name": app, "url": f"{address}program-{app}", "enabled": True}
+    (data / "hub-config.json").write_text(json.dumps({"version": 1, "services": [*others, page], "settings": {"activeServiceId": app}}))
     running = subprocess.Popen([program, "--profile-dir", data])
     with news:
-        news.wait_for(lambda: "program" in said, SECONDS)
+        news.wait_for(lambda: f"program-{app}" in said, SECONDS)
     running.terminate()
     try:
         running.wait(30)
     except subprocess.TimeoutExpired:
         running.kill()
         running.wait()
+    if f"program-{app}" not in said:
+        sys.exit("The program has not opened our page as " + APPS[app])
+
+
+def difference(one, other):
+    return "\n".join(difflib.unified_diff(said.get(one, "").splitlines(), said.get(other, "").splitlines(), one, other, lineterm="", n=0))
 
 
 def main():
@@ -110,18 +118,19 @@ def main():
     address = f"http://127.0.0.1:{server.server_port}/?who="
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as home:
         os.environ["HOME"] = home
-        ask_program(program, address + "program", Path(home))
-        if "program" not in said:
-            sys.exit("The program has not opened our page")
-        print("What the finished program says of itself:", said["program"], sep="\n", flush=True)
+        for app in APPS:
+            ask_program(program, app, address, Path(home))
+        print("What the finished program says of itself:", said["program-lab"], sep="\n")
+        print("What it says otherwise in its own Slack:", difference("program-lab", "program-slack") or "nothing", sep="\n", flush=True)
         if not lab:
             return
-        code = subprocess.run([lab[0], address + "lab", *lab[1:]]).returncode
+        code = subprocess.run([lab[0], address + "pages-", *lab[1:]]).returncode
     if code:
         sys.exit(f"pages_lab has ended with {code}")
-    if said.get("lab") != said["program"]:
-        print(*difflib.unified_diff(said["program"].splitlines(), said.get("lab", "").splitlines(), "program", "pages_lab", lineterm=""), sep="\n")
-        sys.exit("pages_lab does not say the same of itself as the program, so the pages above have not seen the program's name")
+    for app in APPS:
+        if wrong := difference(f"program-{app}", f"pages-{app}"):
+            print(wrong)
+            sys.exit(f"pages_lab does not say the same of itself as the program as {APPS[app]}, so the pages above have not seen the program's name")
     print("\npages_lab has said the same of itself, word for word")
 
 

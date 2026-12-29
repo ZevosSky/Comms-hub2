@@ -4,6 +4,7 @@
  */
 #include "engine/qtwebengine/ProfileHost.h"
 
+#include "core/EngineAge.h"
 #include "core/UrlPolicy.h"
 #include "engine/qtwebengine/LivePage.h"
 
@@ -23,6 +24,7 @@
 #include <QWebEngineScript>
 #include <QWebEngineScriptCollection>
 #include <QWebEngineSettings>
+#include <QtWebEngineCore/qtwebenginecoreglobal.h>
 #include <QtWebEngineCoreVersion>
 #include <algorithm>
 #include <limits>
@@ -231,10 +233,10 @@ ProfileHost::~ProfileHost()
     cancelDownloads();
 }
 
-void ProfileHost::setUserAgent(const QString& userAgent)
+void ProfileHost::setUserAgent(const Service& service)
 {
-    const QString wanted = userAgent.isEmpty() ? m_defaultUserAgent : userAgent;
-    // The client hints (Sec-CH-UA) go on naming Chromium. QWebEngineClientHints has a switch for them, but it does nothing
+    const QString wanted = userAgentFor(service, m_defaultUserAgent, QString::fromLatin1(qWebEngineChromiumSecurityPatchVersion()));
+    // The client hints (Sec-CH-UA) go on naming Chromium and its own version. QWebEngineClientHints has a switch for them, but it does nothing
     // in Qt WebEngine 6.12, so a user agent of another browser is only half a disguise.
     if (wanted != m_profile->httpUserAgent()) { m_profile->setHttpUserAgent(wanted); }
 }

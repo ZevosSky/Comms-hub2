@@ -51,6 +51,7 @@
 #include <QThread>
 #include <QTimer>
 #include <QVBoxLayout>
+#include <QVersionNumber>
 #if __has_include(<QWebEngineView>)
 #include "engine/qtwebengine/FullScreenWindow.h"
 #include "engine/qtwebengine/Processes.h"
@@ -63,6 +64,7 @@
 #include <QWebEngineSettings>
 #include <QWebEngineView>
 #include <QWebEngineWebAuthUxRequest>
+#include <QtWebEngineCore/qtwebenginecoreglobal.h>
 #endif
 
 #include <algorithm>
@@ -857,6 +859,62 @@ private slots:
         const Shown view(makeView(custom));
         LOAD(view, m_site->url(u"/hello"_s));
         QVERIFY(m_site->request(u"/hello"_s).contains("User-Agent: " + custom.userAgent.toLatin1() + "\r\n"));
+    }
+
+    /** See userAgentFor(). Every request of an app and every script in it has to name the same version, from the first one on. */
+    void onlySlackIsToldTheVersionOfTheFixes()
+    {
+#if __has_include(<QWebEngineView>)
+        const auto fetches = [](const QByteArray& path) { return "fetch('" + path + "', { headers: { 'Scripts-See': navigator.userAgent } })"; };
+        m_site->page(u"/page"_s, "<title>page</title><script>" + fetches("/by-page") + "; open('/window'); navigator.serviceWorker.register('/worker')</script>");
+        m_site->page(u"/window"_s, "<title>window</title><script>" + fetches("/by-window") + "</script>");
+        m_site->answer(u"/worker"_s, "HTTP/1.1 200 OK\r\nContent-Type: text/javascript\r\n", "oninstall = (e) => e.waitUntil(" + fetches("/by-worker") + ")");
+        const QSet<QString> all { u"/page"_s, u"/by-page"_s, u"/window"_s, u"/by-window"_s, u"/worker"_s, u"/by-worker"_s };
+
+        QSet<QString> asked;
+        QSet<QString> names;
+        m_site->onRequest = [&](const QString& path)
+        {
+            asked.insert(path);
+            for (const QString& line : QString::fromLatin1(m_site->request(path)).split(u"\r\n"_s))
+            {
+                const QString header = line.section(u": "_s, 0, 0).toLower();
+                if (header == "user-agent"_L1 || header == "scripts-see"_L1) { names.insert(line.section(u": "_s, 1)); }
+            }
+        };
+        const auto opens = [&](const QString& id, const QString& path, const QSet<QString>& awaited)
+        {
+            asked.clear();
+            names.clear();
+            std::unique_ptr<Shown> popup;
+            m_delegate.onNewWindow = [&](WebView&, const std::shared_ptr<NewWindowRequest>& request)
+            {
+                popup = std::make_unique<Shown>(makeView(id));
+                request->accept(popup->view.get());
+            };
+            const Shown view(makeView(id));
+            view->load(m_site->url(path));
+            return QTest::qWaitFor([&] { return asked.contains(awaited); }, LoadMs);
+        };
+
+        QVERIFY(opens(u"beta"_s, u"/page"_s, all));
+        QCOMPARE(names.size(), 1);
+        const QString own = *names.cbegin();
+        const auto named = [](int version) { return u" Chrome/%1."_s.arg(version); };
+        const int engine = QVersionNumber::fromString(QLatin1StringView(qWebEngineChromiumVersion())).majorVersion();
+        const int fixes = QVersionNumber::fromString(QLatin1StringView(qWebEngineChromiumSecurityPatchVersion())).majorVersion();
+        QVERIFY2(own.contains(named(engine)), qPrintable(own));
+
+        const QSet<QString> told { QString(own).replace(named(engine), named(std::max(engine, fixes))) };
+        QVERIFY(opens(u"slack"_s, u"/page"_s, all));
+        QCOMPARE(names, told);
+        m_engine->releaseProfile(u"slack"_s);               // It falls asleep, and the next page gets a new profile.
+        QTRY_COMPARE(liveProfiles(), 1);
+        QVERIFY(opens(u"slack"_s, u"/window"_s, { u"/window"_s, u"/by-window"_s }));
+        QCOMPARE(names, told);
+#else
+        QSKIP("Edge names its own version to every app.");
+#endif
     }
 
     void failuresAreTold()

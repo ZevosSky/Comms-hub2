@@ -2,8 +2,9 @@ name: Linux lab
 
 # By hand only, for what the Build workflow does not ask. It takes the package that one run of that workflow has built, and asks two things.
 # With "pages": what the finished program calls itself, which films and sounds its engine can play, and what the public sign-in pages of some
-# services show it. Nobody signs in, nothing is typed, and each page is opened once; Slack's also as a newer Chrome. The log has their text and
-# small pictures and is the result. How to read it is at the top of tests/lab/linux_lab.py and pages_lab.cpp.
+# services show it. Nobody signs in, nothing is typed, and each page is opened once; Slack's also with the engine's plain name, and one that
+# shows no sign-in also in the Google Chrome of the machine. The log has their text and small pictures and is the result. How to read it is at
+# the top of tests/lab/linux_lab.py and pages_lab.cpp.
 # With "drawing": the self-test of the installed .deb and of the unpacked archive with each way to draw, and which graphics libraries were
 # loaded meanwhile. See the top of tests/lab/drawing_lab.py.
 # pages_lab is built here, from the branch that this is started on, and runs with the engine of the package. So start it on the branch that
@@ -91,7 +92,7 @@ jobs:
       # What strangers have written comes into the log here, so GitHub takes no commands from it.
       - name: What it is, what it plays, and the sign-in pages
         id: pages
-        timeout-minutes: 15
+        timeout-minutes: 20
         env:
           PAGES: ${{ inputs.pages }}
         run: |

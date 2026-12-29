@@ -271,7 +271,7 @@ std::unique_ptr<WebView> QtWebEngineEngine::createView(const Service& service, W
 {
     std::shared_ptr<ProfileHost> host = hostFor(profileOf(service.id));
     if (!host) { return nullptr; }
-    host->setUserAgent(service.userAgent);
+    host->setUserAgent(service);
     clearStartEnvironment(); // The first profile has started the engine, and that has read all of it by now.
     closeMemory();           // Never before that, see there. Its sandbox stands by now, and the first page brings the first sign-in.
     return std::make_unique<QtWebView>(std::move(host), service, delegate);

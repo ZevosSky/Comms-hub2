@@ -23,6 +23,7 @@ namespace hub
 {
 
 class LivePage;
+struct Service;
 
 /** The names the engine knows the installed dictionaries by, for `languages` in their order. */
 QStringList dictionariesFor(const QStringList& languages, const QStringList& folders);
@@ -44,8 +45,8 @@ public:
     ~ProfileHost() override;
 
     QWebEngineProfile& profile() { return *m_profile; }
-    /** Empty: the engine's own identity, as an ordinary Chromium. */
-    void setUserAgent(const QString& userAgent);
+    /** For one of the apps that use this profile, before it gets a page. See userAgentFor(). */
+    void setUserAgent(const Service& service);
 
     void writeCookies();
     void signInLeft(); ///< A page has left a sign-in page: written once, a little later.
@@ -76,7 +77,7 @@ private:
     void endDownload(QWebEngineDownloadRequest* download, const QPointer<LivePage>& source, bool ok);
     LivePage* pageShowing(const QUrl& origin) const;
 
-    QString m_defaultUserAgent;
+    QString m_defaultUserAgent;         ///< The engine's own identity, as an ordinary Chromium.
     std::unique_ptr<QWebEngineProfile> m_profile;
     std::unique_ptr<QObject> m_notices; ///< Parent of the notifications a click can still reach, oldest first.
     QList<LivePage*> m_pages;           ///< Not owned. Each removes itself.

@@ -3,8 +3,8 @@
 Gmail, Discord, Messenger, Slack, Teams and any other web app in one window, without Electron. An app that you do not use sleeps and gives its
 memory back.
 
-**There is no release yet.** This page describes the first one. So far everything has run with pages made for the tests: nobody has signed in to
-a real account with it.
+**There is no release yet.** This page describes the first one. So far it has run with pages made for the tests, and on Linux its engine has also
+opened the public sign-in pages of some services. Nobody has signed in to a real account with it.
 
 ## Before you install it
 
@@ -17,7 +17,9 @@ a real account with it.
   `sudo zypper install --allow-unsigned-rpm ~/Downloads/comms-hub-native-<version>-1.x86_64.rpm`. The package is not signed, and without that option
   zypper stops. So compare the file first: "Packages" says how. **Other Linux:** the `.tar.gz`, with a `README.txt`.
 - **Linux is a preview.** No H.264 video and no AAC sound, so some clips do not play and Teams may show no camera. No spell checking, no sharing of the
-  screen on Wayland. Only a new release renews the web engine. It calls itself Chrome 140: Slack or others may refuse that as too old (not tried).
+  screen on Wayland. Only a new release renews the web engine. It calls itself Chrome 140, which Slack refuses as too old. So the built-in
+  Slack alone is told the version of the engine's security fixes. Then its sign-in page comes (tried without an account), but Slack can refuse it any
+  day.
 - **Sign in once to each app,** and keep the program you use now until that has worked. Have your second factors and Messenger's PIN at hand, and expect
   mails about a new device.
 - **An app that sleeps sends no alerts.** It falls asleep ten minutes after you have gone to another app, and after a start of Comms Hub it sends none

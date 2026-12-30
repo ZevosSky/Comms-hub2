@@ -40,6 +40,12 @@ private slots:
         QTest::newRow("codes") << QByteArray("run %% %c --at=%k %i %f%F x%uy") << QStringList { u"run"_s, u"%"_s, u"WeChat"_s, u"--at=/apps/wechat.desktop"_s, u"xy"_s };
         QTest::newRow("no shell") << QByteArray("run a;b $(id) `id` >x | &") << QStringList { u"run"_s, u"a;b"_s, u"$(id)"_s, u"`id`"_s, u">x"_s, u"|"_s, u"&"_s };
         QTest::newRow("spaces") << QByteArray("  run   \t a  ") << QStringList { u"run"_s, u"a"_s };
+        // Not in the specification, but the menus of the desktops start them. The first is how a package for Arch Linux is said to do it.
+        QTest::newRow("other quotes") << QByteArray("env 'QT_QPA_PLATFORM=wayland;xcb' /usr/bin/wechat %U") << QStringList { u"env"_s, u"QT_QPA_PLATFORM=wayland;xcb"_s, u"/usr/bin/wechat"_s };
+        QTest::newRow("a folder in other quotes") << QByteArray("'/opt/We Chat/wechat' '' a'b c'd") << QStringList { u"/opt/We Chat/wechat"_s, QString(u""_s), u"ab cd"_s };
+        QTest::newRow("quotes in quotes") << QByteArray(R"(run "it's" 'a"b' 'c\\d')") << QStringList { u"run"_s, u"it's"_s, u"a\"b"_s, uR"(c\d)"_s };
+        QTest::newRow("a space without quotes") << QByteArray(R"(/opt/We\\ Chat/wechat a)") << QStringList { u"/opt/We Chat/wechat"_s, u"a"_s };
+        QTest::newRow("open other quotes") << QByteArray("run it's") << QStringList();
         QTest::newRow("open quotes") << QByteArray("run \"a b") << QStringList();
         QTest::newRow("unknown code") << QByteArray("run %z") << QStringList();
         QTest::newRow("half a code") << QByteArray("run %") << QStringList();

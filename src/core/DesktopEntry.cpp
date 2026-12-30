@@ -85,21 +85,22 @@ QStringList commandOf(const QString& line, const QString& name, const QString& f
     QStringList command;
     QString word;
     bool isWord = false;                                    // An argument has begun. "" is one too, "%U" alone is none.
-    bool isQuoted = false;
+    QChar quote;                                            // The one that is open. '...' the specification does not know, but desktops do.
     for (qsizetype i = 0; i < line.size(); ++i)
     {
         const QChar letter = line[i];
-        if (letter == u'"')
+        if (quote.isNull() ? letter == u'"' || letter == u'\'' : letter == quote)
         {
-            isQuoted = !isQuoted;
+            quote = quote.isNull() ? letter : QChar();
             isWord = true;
         }
-        else if (isQuoted && letter == u'\\')
+        else if (quote != u'\'' && letter == u'\\')
         {
             if (++i == line.size()) { return {}; }
             word += line[i];
+            isWord = true;
         }
-        else if (!isQuoted && (letter == u' ' || letter == u'\t'))
+        else if (quote.isNull() && (letter == u' ' || letter == u'\t'))
         {
             if (isWord) { command.append(word); }
             word.clear();
@@ -118,7 +119,7 @@ QStringList commandOf(const QString& line, const QString& name, const QString& f
             isWord = true;
         }
     }
-    if (isQuoted) { return {}; }
+    if (!quote.isNull()) { return {}; }
     if (isWord) { command.append(word); }
     return command;
 }

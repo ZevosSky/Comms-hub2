@@ -247,7 +247,10 @@ private slots:
         }
         putAbove(edge);                                     // All of them stay on top, and still nobody would see the question.
         QVERIFY(!isRight());
+        stage->standBack(true);                             // For the file chooser. It would get below the page.
         stage->arrange(all);
+        QVERIFY(!isRight());
+        stage->standBack(false);
         QVERIFY(isRight());
         putAbove(first);                                    // The user may put one question in front of the other,
         putAbove(strip);                                    // and where the strip stands does not matter: nothing to do.

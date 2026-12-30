@@ -77,6 +77,7 @@ private:
      *  Where the strip stands does not matter: it has a place of its own, and a click into the page puts that in front. */
     void putInOrder()
     {
+        if (isBack()) { return; }                           // The file chooser is not in the list and would get below the page.
         const QList<Piece> all = pieces();
         const auto page = std::ranges::find_if(all, &Piece::takesKeys);
         if (page == all.end()) { return; }                  // Folded.

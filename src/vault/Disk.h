@@ -66,7 +66,9 @@ bool isInUse(int error);                                    ///< Somebody else h
 bool isBroken(int error);                                   ///< The disk does not give it any more, and will not later.
 std::string words(int error);
 
-/** Whether anybody else has the file open. It is not opened for that, which could be in a browser's way. Linux does not say: false. */
+/** Whether anybody else has the file open. It is not opened for that, which could be in a browser's way. Linux does not say: false.
+ *  Windows goes through what the other programs have open to find out: a millisecond on one PC, 40 on another that had some 230,000 handles.
+ *  So this is for one file, never for all of a folder. For those, see move(). */
 bool isTaken(const Path& path);
 
 /** Not for two threads at once. */

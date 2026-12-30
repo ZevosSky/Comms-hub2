@@ -97,6 +97,7 @@ void HubApp::tellOfVault()
     if (!m_options.vault) { return; }
     const VaultState& vault = m_options.vault->state();
     if (vault.hasLeft) { showStatus(words::decrypted()); }
+    if (const QStringList names = namesIn(vault.leftAtEnd); !names.isEmpty()) { tellHindrance(words::leftAtQuitBriefly(), words::leftAtQuit(names)); }
     if (!vault.notGiven) { return; }
     const VaultState::NotGiven& why = *vault.notGiven;
     if (why.neededBytes > 0) { tellHindrance(words::noRoomBriefly(), words::roomToDecrypt(why.neededBytes)); return; }

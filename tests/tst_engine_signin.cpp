@@ -386,6 +386,31 @@ struct Fixture
     std::unique_ptr<ProfileKeeper> keeper;
 };
 
+/** Puts a profile away unless somebody else has it. */
+struct SimpleStore final : ProfileStore
+{
+    explicit SimpleStore(Edge& world) : edge(world) {}
+    void run(Task task, const QString&, Answer answer) override
+    {
+        StoreResult result { task == Task::PutAway && isHeld ? StoreResult::Outcome::NotNow : StoreResult::Outcome::Done };
+        result.isRestLeft = task == Task::PutAway && isRestHeld;
+        if (task == Task::PutAway) { triedAt.append(edge.now); isAway = !isHeld && !isRestHeld; }
+        edge.later.emplace(edge.now + 5, [answer = std::move(answer), result] { answer(result); });
+    }
+    void stop(const QString&) override {}
+    bool canGoBack(const QString&) const override { return false; }
+    QStringList inTheClear() const override { return {}; }
+    void found(const QString&, const QString&) override {}
+    int putAwayAfterMs() const override { return 600'000; }
+    int settleAfterMs() const override { return 300'000; }
+
+    Edge& edge;
+    bool isHeld = false;
+    bool isRestHeld = false;                                ///< What it was made of, once it is encrypted.
+    bool isAway = false;
+    QList<qint64> triedAt;
+};
+
 } // namespace
 
 class TestSignIn : public QObject
@@ -440,6 +465,8 @@ private slots:
     void onlyTheLastReadingCounts_data();
     void onlyTheLastReadingCounts();
     void anErasingPageIsAlone();
+    void aProfileThatSomebodyHasIsPutAwaySoonAfter_data();
+    void aProfileThatSomebodyHasIsPutAwaySoonAfter();
 
     void aDroppedSessionComesBack_data();
     void aDroppedSessionComesBack();
@@ -1811,6 +1838,38 @@ void TestSignIn::holdsInTheseCasesToo_data()
     add("a profile breaks, and the disk fails as well",
         { { Open, 1, 0, 0 }, { ScannerIsFirst, 0, 5, 1'000 }, { SignIn, 1, 0, 0 }, { Leave, 1, 0, 5'000 }, { Open, 0, 0, 270 }, { ProfileBreaks, 0, 0, 0 },
           { StoreIs, 3, 0, 0 }, { MarksAreRefused, 1, 0, 5'000 } });
+}
+
+void TestSignIn::aProfileThatSomebodyHasIsPutAwaySoonAfter_data()
+{
+    QTest::addColumn<bool>("isEncrypted");
+    QTest::newRow("the profile") << false;
+    QTest::newRow("what it was made of") << true;
+}
+
+/** "Ten minutes after an app falls asleep", say the settings. A virus scanner that is there at that moment may not make many more of it. */
+void TestSignIn::aProfileThatSomebodyHasIsPutAwaySoonAfter()
+{
+    QFETCH(bool, isEncrypted);
+    Fixture test;
+    SimpleStore store(test.edge);
+    bool& isHeld = isEncrypted ? store.isRestHeld : store.isHeld;
+    test.keeper->keepWith(store);
+    test.keeper->close(test.awake(), End::Closed);
+    const qint64 asleep = test.edge.now;
+    isHeld = true;
+    test.edge.run(625'000);
+    QVERIFY(!store.isAway && !store.triedAt.isEmpty());
+    QCOMPARE_LT(store.triedAt.constFirst() - asleep, 610'000);
+    QCOMPARE_GE(store.triedAt.constFirst() - asleep, 600'000);
+    QCOMPARE_LE(store.triedAt.size(), 3);                   // And nobody is kept busy by that.
+    isHeld = false;
+    test.edge.run(11'000);
+    QVERIFY2(store.isAway, qPrintable(u"%1 tries, the last one %2 s after it fell asleep"_s.arg(store.triedAt.size()).arg((store.triedAt.constLast() - asleep) / 1000)));
+    const qsizetype tries = store.triedAt.size();
+    test.edge.run(60'000);
+    QCOMPARE(store.triedAt.size(), tries);                  // And then it is left alone.
+    test.keeper.reset();                                    // Before the store.
 }
 
 void TestSignIn::holdsInTheseCasesToo()

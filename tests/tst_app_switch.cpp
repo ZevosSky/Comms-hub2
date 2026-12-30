@@ -1088,6 +1088,36 @@ private slots:
         CloseHandle(file);
     }
 
+    /** At "Quit" nobody sees the settings any more. */
+    void theNextStartNamesWhatStayedInTheClear()
+    {
+        for (const QString& app : { u"slack"_s, u"gmail"_s }) { signIn(app, "somebody"); }
+        encrypt();
+        if (QTest::currentTestFailed()) { return; }
+        {
+            Program program(data(), { .giveUpAfterMs = 500 });
+            QVERIFY(program.open() && program.now().leftAtEnd.isEmpty());
+            for (const QString& app : { u"slack"_s, u"gmail"_s }) { QCOMPARE(program.filesOf(app), someProfile("somebody")); }
+            const HANDLE file = CreateFileW(QDir::toNativeSeparators(data(folderOf(u"slack"_s) + u"/Network/Preferences"_s)).toStdWString().c_str(), GENERIC_READ,
+                                            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+            QVERIFY(file != INVALID_HANDLE_VALUE);
+            program->end(std::chrono::milliseconds(LongMs));
+            CloseHandle(file);
+        }
+        {
+            Program program(data());
+            QVERIFY(program.open());
+            Hub hub(program, data());
+            QTRY_COMPARE(hub.message(), words::leftAtQuitBriefly());
+            QCOMPARE(hub.now().hindrance, words::leftAtQuit({ u"Slack"_s }));
+            hub.app.reset();
+            QVERIFY(program.encryptAll());
+        }
+        Program program(data());
+        QVERIFY(program.open() && program.now().leftAtEnd.isEmpty());
+        QCOMPARE(program.filesOf(u"slack"_s), someProfile("somebody"));
+    }
+
     /** It was kept in case somebody can read it after all, and nobody else will say that it goes. */
     void saysThatADamagedFileGoes()
     {

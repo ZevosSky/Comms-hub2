@@ -50,12 +50,14 @@ public:
         int putAwayAfterMs = SealedProfile::SealAfterMs;
         int settleAfterMs = SealedProfile::SettleMs;
         int edgeTakesMs = 20'000;                           ///< At most, until one that has just ended lets go of its files. See giveBack().
+        int giveUpAfterMs = 60'000;                         ///< In end(): nobody has let go of any profile for so long.
     };
     struct State
     {
         QStringList onlyAtEnd;                              ///< TooLarge.
         QStringList noRoom;                                 ///< Those stay in the clear.
         QStringList failed;                                 ///< Those, too: a link in the profile, for example. The log says why.
+        QStringList inUse;                                  ///< Those for now, or something of them: somebody else has a file of them open.
         quint64 needed = 0;                                 ///< For the largest of those.
         QStringList unreadable;                             ///< Damaged, or without its key. No page has them.
         bool operator==(const State&) const = default;
@@ -103,9 +105,14 @@ public:
     /** Whether there is anything that lies only here. */
     static bool hasAny(const Places& places);
 
-    /** The browser has gone, or is going: puts all of them away, the smallest first. `done` comes once. After this only stopEnd(). */
+    /** The browser has gone, or is going: puts all of them away, the smallest first. `done` comes once. After this only stopEnd().
+     *  Which ones it had to do is in a file until they are done, for leftAtEnd(). */
     void end(std::chrono::milliseconds within, std::function<void()> done);
     void stopEnd() { m_isStopped = true; }                  ///< Somebody waits for the program to be gone.
+
+    /** Those that the last end() left in the clear, or something of them: somebody had them open all the time, the PC went off, or see found().
+     *  Not if stopEnd() came. Says it once, and only before any other call. */
+    static QStringList leftAtEnd(const Places& places);
 
     /** Whether it can be one that the engine has made. Everything else in these folders is left alone. */
     static bool isName(const QString& profile);
@@ -141,7 +148,8 @@ private:
     void note(const QString& profile, Task task, const StoreResult& result);
     Given giveAllBack(const std::vector<std::pair<QString, std::shared_ptr<One>>>& all) const;
     static Given notGiven(const Places& places);            ///< Done: everything that lies here encrypted is in the clear as well.
-    void putAllAway(const std::vector<std::pair<QString, std::shared_ptr<One>>>& all, std::chrono::steady_clock::time_point until) const;
+    void putAllAway(const std::vector<std::pair<QString, std::shared_ptr<One>>>& all, const QStringList& elsewhere,
+                    std::chrono::steady_clock::time_point until) const;
 
     const Places m_places;
     const MasterKeys m_keys;

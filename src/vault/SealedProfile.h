@@ -29,6 +29,7 @@
  *  4. `.open`.
  * "The encrypted file counts if it is there" would throw away a sign-in made with an older Comms Hub in between.
  * And before `.open` goes, or another file takes its place: if that one has our cookie and the folder has not, it is `.open` that is right.
+ * That is asked once nobody can change the folder any more, and as long as there is no answer, nothing takes the place of `.open`.
  *
  * LINKS are never followed, neither by what is deleted nor by what is written: another program may have put them there. A profile that is
  * one, or has one in it, is used as it is and never encrypted.
@@ -40,6 +41,18 @@
  *  - those are left to the system, which takes seconds for them. `.open` stays for SettleMs. If it is still there at the next start, the
  *    PC may have gone off in between. Then the next getBack() or putAway() compares, and what the system had not written (it would be
  *    zeros) is written again. Which files the browser has changed since shows in their times, and those are left alone.
+ *
+ * WHO HAS IT is not asked before it is put away. The renaming of the folder is the question: Windows refuses it as long as anybody has a file
+ * below open, however he shares it. Nobody can come in between, as he could between a question and the renaming, and afterwards nobody finds
+ * the files any more. It costs nothing, while asking who has a file open can take 40 ms for each: a quarter of a minute for a profile. He may
+ * let go between any two tries, so nothing may rest on an earlier one that was refused. Should the answer be wrong all the same, no sign-in is
+ * lost by that:
+ *  - Every file is opened twice after that, to be read and to be compared, both times so that Windows refuses it if anybody can write there.
+ *    Then the folder goes back, and this is NotNow.
+ *  - What is encrypted is compared with the files before it counts, and the files are deleted only after that.
+ *  - Whoever still has a file in his memory but not open could write there unseen. Cookies and the pages' databases are not written that way.
+ * Only the file of the cookies is asked for, and only if it has to be read before the renaming, once after a start: a browser that came just
+ * then would be refused it.
  *
  * WHEN. tidy() at the start, for every profile. getBack() before the browser gets it. settle() SettleMs later, if the sign-in was there.
  * putAway() SealAfterMs after the last page has gone, unless isSlow(), and always at "Quit". The caller sees to it that no page has the
@@ -99,31 +112,33 @@ public:
 
     SealedProfile(const Places& places, MasterKeys keys);
 
-    // These five are quick, and right as long as none of the others is running.
+    // These are quick, and right as long as none of the others is running.
     /** getBack() has something to do, and before that no page may get the profile. */
     bool needsGettingBack() const;
     bool isSealed() const { return !counts() && disk::exists(m_sealed); }
     bool isOnlyHere() const { return !counts() && (disk::exists(m_sealed) || restCounts()); } ///< Whoever deletes what lies beside loses it.
     /** It is worth putAway(). */
     bool isInTheClear() const { return counts(); }
+    /** Or what was the folder is: it is on its way into the file, or was to be deleted. */
+    bool isReadable() const { return counts() || isHalfway() || (disk::exists(m_sealed) && disk::exists(m_rest)); }
     /** Only at "Quit": whoever wakes it would wait for longer than a second. */
     bool isSlow() const { return disk::exists(m_slow); }
     /** False: getBack() was here, and settle() is still to come. */
     bool isSettled() const { return !disk::exists(m_open) && !(counts() && disk::exists(m_sealed)); }
 
-    /** Whether anybody has a file of it open. They are not opened for that. A tenth of a second at most. */
-    bool isTaken() const;
     std::uint64_t bytes() const;                            ///< Of the folder.
 
-    /** NotNow: somebody has a file of it open, or there is no profile yet. Everything but Done: the folder is as it was, or getBack()
-     *  brings it. `goOn` is asked before every file. False: undo it, now, and it has to stay with that. Then this is Stopped. */
+    /** NotNow: somebody has a file of it open, which takes most of a second to see, and then there is a reason in it, or there is no profile
+     *  yet. Everything but Done: the folder is as it was, or getBack() brings it, or the next putAway() goes on with it. `goOn` is asked before
+     *  every file. False: undo it, now, and it has to stay with that. Then this is Stopped. */
     Result putAway(const std::function<bool()>& goOn = {});
     /** Done: the browser can have the profile, also one that it has yet to make. Damaged: see setAside(). */
     Result getBack();
 
     /**
      * For a user who wants no encryption any more, while nobody has the profile: as getBack(), but what comes out of the file is compared with it
-     * before it counts, and when this is Done all of it is on the disk. The encrypted file stays, as `.open`.
+     * before it counts, and when this is Done all of it is on the disk, and what is encrypted has nothing that the folder has not. That file
+     * stays, as `.open`.
      */
     Result giveBack();
     /** Undoes giveBack(), before anybody has used the profile: it is encrypted as it was. */
@@ -149,6 +164,9 @@ public:
     /** For the tests, which end the program at every one of them, and the lab. Several threads call it at once. */
     enum class Step
     {
+        Asked,                                                                                                // Next, who has a file open.
+        Searched,                                                                                             // Next, `.open` for our cookie.
+        WentBack,                                                                                             // The folder is `.failed` now.
         Emptied, PutAside, Taken, CodeMoved, FileRead, Written, Compared, Sealed, OldDeleted, FileDeleted,  // putAway()
         Begun, FileWritten, Unpacked, HandedOver, Renamed, Kept, Repaired,                                    // getBack()
         Cleared,
@@ -195,10 +213,14 @@ private:
     bool hasCookies() const { return disk::exists(m_live / Proof); }
     /** Whether our cookie is in there. Not set: somebody else has the file. */
     static std::optional<bool> isMarked(const Path& folder);
-    bool isMarkedInside(const Path& sealed) const;
-    /** The browser has lost what was in there, or never had it open. */
-    bool isWorse() const;
+    /** Not set: it cannot be read now, or not with our keys. Then fail() was here, as for the next one. */
+    std::optional<bool> isMarkedInside(const Path& sealed);
+    /** The browser has lost what is in `.open`, or never had it open. Not set: nobody can say that now, and `.open` has to stay. */
+    std::optional<bool> isWorse(const Path& folder);
+    Outcome goBackFrom(const Path& folder);
     bool restCounts() const { return !isLinked(m_rest) && disk::exists(m_rest / Proof); }
+    /** It was taken, and could neither be encrypted nor get its name back. */
+    bool isHalfway() const { return !counts() && !disk::exists(m_sealed) && restCounts(); }
     /** Its cookies are somebody else's. */
     static bool isLinked(const Path& folder) { return disk::isLink(folder) || disk::isLink((folder / Proof).parent_path()); }
 
@@ -223,6 +245,7 @@ private:
     void step(Step at) const { if (reached) { reached(at); } }
     bool fail(const Path& what, int error);
     Result failed(Outcome outcome = Outcome::Failed) const;
+    Result refused() const { return failed(disk::isInUse(m_error) ? Outcome::NotNow : Outcome::Failed); }
     Result failed(const SealedReader& reader, const Path& what);
 
     static const Path Proof;

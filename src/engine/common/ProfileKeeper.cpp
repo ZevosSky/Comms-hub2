@@ -905,9 +905,9 @@ void ProfileKeeper::done(const QString& name, Task task, const StoreResult& resu
         profile.isInTheClear = true;
         return;
     case Task::PutAway:
-        // Whatever else kept it from being put away will still be there in a minute. It gets another chance once somebody has used it.
-        profile.isInTheClear = result.outcome == Outcome::NotNow || result.outcome == Outcome::Stopped;
-        if (result.outcome == Outcome::NotNow) { profile.putAwayAt = m_world.now() + PutAwayAgainMs; }
+        // Whatever else kept it from being put away will not go so soon. It gets another chance once somebody has used it.
+        profile.isInTheClear = result.outcome == Outcome::NotNow || result.outcome == Outcome::Stopped || result.isRestLeft;
+        if (result.outcome == Outcome::NotNow || result.isRestLeft) { profile.putAwayAt = m_world.now() + PutAwayAgainMs; }
         if (isDone)
         {
             ++profile.away;

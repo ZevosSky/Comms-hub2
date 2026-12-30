@@ -104,7 +104,8 @@ struct VaultState
     VaultAnswer key;                                        ///< Everything but the keys themselves.
 
     QStringList waiting;                                    ///< Folders of profiles from before, still to be taken over. Their apps wait.
-    /** Those that could not be. They are used as before, and the next start tries again. On Windows: once the app sleeps again. */
+    /** Those that could not be. They are used as before, and the next start tries again. On Windows: once the app sleeps again, or in a
+     *  moment if only somebody else has a file of it open. */
     QStringList leftInClear;
     qint64 neededBytes = 0;                                 ///< Not 0: so much has to be free for one of them.
     /** When the last thing that lay in the clear was deleted. Its traces can still be in free parts of the disk. */
@@ -112,6 +113,7 @@ struct VaultState
     /** Windows: too large. To wake them would take too long, so they are encrypted only when the program ends. */
     QStringList onlyAtEnd;
     QStringList unreadable;                                 ///< Windows: what is encrypted of these is damaged, or its key is not there.
+    QStringList leftAtEnd;                                  ///< Windows: they were to be encrypted when the program ended the last time, and were not.
 };
 
 /** For the words. */

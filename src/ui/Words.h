@@ -69,6 +69,8 @@ QString roomToDecrypt(qint64 bytes);                      ///< So much is missin
 QString noRoomBriefly();
 QString notEncrypted();                                   ///< The user has just asked for it.
 QString notEncryptedBriefly();
+QString leftAtQuit(const QStringList& names);             ///< Windows, at the next start: these stayed as they were. `names`: the apps.
+QString leftAtQuitBriefly();
 QString decrypted();                                      ///< Done, after a start.
 QString notDecrypted(const QString& why);                 ///< It has nothing to do with an app. `why` without a full stop.
 QString inUse(const QStringList& names);                  ///< That was why. `names`: the apps that share the profile it failed at.

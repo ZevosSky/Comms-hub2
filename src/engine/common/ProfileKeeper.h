@@ -144,7 +144,7 @@ public:
     static constexpr int CopyMs = 300'000;
     static constexpr int WriteMs = 900;
     static constexpr int WriteAgainMs = 60'000;             ///< A browser that was too slow is not waited for a second time.
-    static constexpr int PutAwayAgainMs = 60'000;           ///< When somebody had one of its files open.
+    static constexpr int PutAwayAgainMs = 10'000;           ///< When somebody had one of its files open. A try costs next to nothing.
     static constexpr int GoBackMs = 10'000;                 ///< For the browser to let go of a profile that is broken.
     static constexpr int GoBackAgainMs = 250;
 

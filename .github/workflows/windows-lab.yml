@@ -10,6 +10,9 @@ name: Windows lab
 # in, the program ends, and they come back again. The lines "a browser with two apps was ended by force" have the counts. It fails at the first
 # loss, and the lines before that say what lies on the disk: see src/app/SelfTestStorage.h. "storage-before" is the same without the remedy of
 # src/engine/common/StorageLogs.h. There a FAIL is what is expected, so the run fails only if the program did not come to its end.
+# With "full" the PC is filled first, as some users' are: 480 programs that have 250,000 things open. The log says what that costs whoever
+# puts a profile away, and what of it is slow: questions H and M at the top of tests/lab/disk_lab.cpp. Then the encrypted self-test runs in
+# that company. In about a quarter of an hour with the build, and it fails when the self-test does, or something that H and M decide says NO.
 # Or some groups of the desktop test run with the program of this branch, in about a quarter of an hour. Their names are in
 # Test::groups() in tests/windows/desktop_test.cpp, how to read the lines is at its top, and small pictures are in the log.
 # Or Windows and Edge are asked how safe the sign-ins are, on the disk ("disk") and from other programs ("access"), and which protections
@@ -28,7 +31,7 @@ on:
   workflow_dispatch:
     inputs:
       questions:
-        description: Letters of the questions, A to L, or "all" (19 minutes). F to J take 7, K takes 4, L takes 5 and is best asked alone. Or "self-test", "storage" or "storage-before"
+        description: Letters of the questions, A to L, or "all" (19 minutes). F to J take 7, K takes 4, L takes 5 and is best asked alone. Or "self-test", "full", "storage" or "storage-before"
         type: string
         default: FGHIJ
       desktop:
@@ -102,7 +105,8 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: ${{ inputs.update && 75 || inputs.stress && 60 || 40 }}
     env:
-      WHAT: ${{ inputs.update && 'update' || inputs.stress && 'stress' || inputs.security != 'no' && 'security' || inputs.desktop && 'desktop' || inputs.questions == 'self-test' && 'self-test' || startsWith(inputs.questions, 'storage') && 'storage' || 'lab' }}
+      WHAT: ${{ inputs.update && 'update' || inputs.stress && 'stress' || inputs.security != 'no' && 'security' || inputs.desktop && 'desktop'
+        || (inputs.questions == 'self-test' || inputs.questions == 'full') && inputs.questions || startsWith(inputs.questions, 'storage') && 'storage' || 'lab' }}
       NEEDS_STAGE: ${{ inputs.update || inputs.security == 'no' && inputs.desktop != '' || inputs.security == 'hardening' || inputs.security == 'all' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -146,8 +150,8 @@ jobs:
             exit 0
           fi
           if [ -z "$DESKTOP" ]; then
-            if ! [[ "$QUESTIONS" =~ ^([A-La-l]+|all|self-test|storage|storage-before)$ ]]; then
-              echo "::error::Letters from A to L, \"all\", \"self-test\", \"storage\" or \"storage-before\""; exit 1
+            if ! [[ "$QUESTIONS" =~ ^([A-La-l]+|all|self-test|full|storage|storage-before)$ ]]; then
+              echo "::error::Letters from A to L, \"all\", \"self-test\", \"full\", \"storage\" or \"storage-before\""; exit 1
             fi
             exit 0
           fi
@@ -177,7 +181,8 @@ jobs:
         env:
           TARGETS: ${{ inputs.update && 'comms-hub broken_update' || inputs.stress && 'comms-hub stress' || inputs.security == 'all' && 'disk_lab access_lab hardening_lab comms-hub' || inputs.security == 'hardening' && 'hardening_lab comms-hub'
             || inputs.security != 'no' && format('{0}_lab', inputs.security) || inputs.desktop && 'comms-hub desktop-test tst_ui_window_home'
-            || (inputs.questions == 'self-test' || startsWith(inputs.questions, 'storage')) && 'comms-hub' || 'webview2_lab' }}
+            || (inputs.questions == 'self-test' || startsWith(inputs.questions, 'storage')) && 'comms-hub' || inputs.questions == 'full' && 'comms-hub disk_lab'
+            || 'webview2_lab' }}
         run: |
           $qt = $env:QT_FOLDER
           $more = @()
@@ -194,18 +199,48 @@ jobs:
           cmake --build build --target @targets
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           "$qt/bin" | Out-File -Append $env:GITHUB_PATH
+      # The machine comes with its virus scanner switched off. On the PCs of users it is on, and most of what files cost is its work.
+      - name: Switch the virus scanner on
+        if: env.WHAT == 'security' || env.WHAT == 'full'
+        timeout-minutes: 3
+        shell: pwsh
+        run: |
+          try {
+            Set-MpPreference -DisableRealtimeMonitoring $false
+            Remove-MpPreference -ExclusionPath 'C:\', 'D:\'
+            Start-Sleep 5
+            "Virus scanner on: $((Get-MpComputerStatus).RealTimeProtectionEnabled), leaves out: $((Get-MpPreference).ExclusionPath -join ' ')"
+          } catch { "Virus scanner: not known, $_" }
+      - name: What a full PC costs
+        if: env.WHAT == 'full'
+        timeout-minutes: 8
+        shell: pwsh
+        run: |
+          build/disk_lab.exe HM | Tee-Object full.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $bad = Select-String -CaseSensitive '^(CONTROL .* : WRONG|DECIDES .* : NO \()' full.txt
+          $good = Select-String -CaseSensitive '^DECIDES M a profile stays where it is .* : yes \(' full.txt
+          if ($bad -or -not $good) { "::error::Not everything is as it has to be: look for WRONG and NO, and whether M has an answer"; exit 1 }
       - name: Self-test
-        if: env.WHAT == 'self-test'
+        if: ${{ !cancelled() && (env.WHAT == 'self-test' || env.WHAT == 'full') }}
         timeout-minutes: 18
         shell: pwsh
         env:
-          COMMSHUB_SELF_TEST_WAKINGS: 200
+          COMMSHUB_SELF_TEST_WAKINGS: ${{ env.WHAT == 'self-test' && '200' || '' }}
         run: |
           packaging/windows/webview2-runtime.ps1
           windeployqt --release build/comms-hub.dll | Out-Null
           tests/windows/crashes.ps1 keep
           $failed = 0
-          foreach ($way in "--self-test", "--self-test --encrypt") {
+          $ways = "--self-test", "--self-test --encrypt"
+          if ($env:WHAT -eq 'full') {
+            $ways = @("--self-test --encrypt")
+            $company = Start-Process build/disk_lab.exe Z -PassThru -RedirectStandardOutput company.txt # Ends by itself after nine minutes.
+            for ($n = 0; $n -lt 90 -and -not (Select-String -Quiet "FULL:" company.txt); $n++) { Start-Sleep 1 }
+            Get-Content company.txt
+            if (-not (Select-String -Quiet "^FULL:" company.txt)) { "::error::The PC did not get full"; $failed = 1 }
+          }
+          foreach ($way in $ways) {
             $p = Start-Process build/comms-hub.exe $way -PassThru -RedirectStandardOutput self-test.txt
             $null = $p.Handle # Without this the exit code stays empty.
             $ended = $p.WaitForExit(360000)
@@ -215,6 +250,7 @@ jobs:
             if ($ended -and $p.ExitCode -ne 0) { tests/windows/crashes.ps1 again -Arguments $way }
             if (-not $ended -or $p.ExitCode -ne 0) { $failed = 1 }
           }
+          if ($company) { $company.Kill($true) }
           exit $failed
       # Each of them ends by itself after five minutes at the latest. At the first loss nothing more is started: all that is known then is in the log.
       - name: Storage after an end by force
@@ -344,7 +380,6 @@ jobs:
           path: ${{ runner.temp }}/update/pictures
           retention-days: 14
       # One after the other, because they share a folder. They end by themselves after 19, 8 and 5 minutes at the latest.
-      # The machine comes with its virus scanner switched off. On the PCs of users it is on, and most of what files cost is its work.
       - name: Ask the security questions
         if: env.WHAT == 'security'
         timeout-minutes: 30
@@ -355,12 +390,6 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $false
           packaging/windows/webview2-runtime.ps1
-          try {
-            Set-MpPreference -DisableRealtimeMonitoring $false
-            Remove-MpPreference -ExclusionPath 'C:\', 'D:\'
-            Start-Sleep 5
-            "Virus scanner on: $((Get-MpComputerStatus).RealTimeProtectionEnabled), leaves out: $((Get-MpPreference).ExclusionPath -join ' ')"
-          } catch { "Virus scanner: not known, $_" }
           $failed = 0
           foreach ($one in $(if ($env:SECURITY -eq 'all') { 'disk', 'access', 'hardening' } else { $env:SECURITY })) {
             $folder = 'build'

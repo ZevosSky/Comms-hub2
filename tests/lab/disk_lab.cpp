@@ -5,8 +5,8 @@
  *
  * Who asks, for how long, how to read the lines, and why this program can look at nothing but what it has made itself: see Lab.h.
  *
- * QUESTIONS (disk_lab.exe [letters]; without letters all of them, in about 15 minutes). What puts away and gets back here is the program's
- * own class, src/vault/SealedProfile.h, with a key that the lab has made up.
+ * QUESTIONS (disk_lab.exe [letters]; without letters all of them but H, M and Z, in about 15 minutes). What puts away and gets back here is
+ * the program's own class, src/vault/SealedProfile.h, with a key that the lab has made up.
  *  W  What lies where. Which stores of a page can be read as text in the files, while it is open and after it was closed? Which key does
  *     Edge use for cookies: the one that every program of the user can use ("encrypted_key", v10), or one for Edge alone
  *     ("app_bound_encrypted_key", v20)? And what is in "Code Cache", which the app would leave unencrypted?
@@ -19,6 +19,17 @@
  *     Decides everything. "goes on" fails, "browser ended" does not: put away only when Comms Hub quits. Both fail: never.
  *     And when the PC goes off before Windows has written the files that nobody waited for: what Edge would find then is made by hand, zeros
  *     instead of the contents. The next start has to repair that, and may not take what Edge itself has done for such a file.
+ *  H  A full PC. The way to see that nobody has a profile any more took a tenth of a second on GitHub's machine, and fifteen seconds on a
+ *     PC with 500 programs and 230,000 handles. What makes such a question slow: handles, handles of files, views of files, or programs?
+ *     Each is added alone. Then all of them, and the profiles are put away as at "Quit". What does the renaming cost there, which Windows
+ *     refuses as long as anybody has a file below open?
+ *     Decides how the program asks, and whether "Quit" can keep its word. The time may jump with one of them, or only grow: then "on a PC with
+ *     500 programs" says what that makes there. Far below 40 ms, and neither handles nor programs were all that made it slow.
+ *  M  Is the renaming right, then? Is it refused as long as anybody can read or write a file below, though he shares it with everybody? What
+ *     if he has only the attributes of one, or a folder ("folder"), or has one in memory and its handle closed, and writes there ("view")?
+ *     And is anybody refused a file because the renaming was tried? What still lies in ".rest" was encrypted and can be read all the same.
+ *     Decides whether the renaming can take the place of the question. Read "opening them says something else" of question O with it: if the
+ *     question knows of files that are only mapped, that number is how many of those Edge has.
  *  T  What getting back costs, by the size and the number of the files, with 1, 4, 8 and 16 threads, and with nothing, what lasts, or
  *     everything taken to the disk before the folder is used. What the app does is asked three times: "back within". The parts of the time are
  *     of all threads together. Whether the virus scanner was on is in the log of the workflow.
@@ -38,10 +49,14 @@
  *  K  Can another program of the user open what CryptProtectData gave this one? We expect that it can, and the README says so.
  *  D  Dumps. A page crashes, and then a program that shows pages, with and without WerSetFlags(NOHEAP). Is there a dump, and what of the
  *     page is in it? Decides whether the app has to delete Edge's dumps at its start.
+ *  Z  No question. Makes the PC as full as for H, says "FULL" and keeps it like that for nine minutes or until somebody ends it: company for
+ *     the self-test of the program.
  *
  * WHAT A CONTROL MEANS
  *  - W: the search has to find a plain file and a wide one, and the names of cookies, which are never encrypted. Else "nothing" means nothing.
  *  - S: with nothing put back everything must be lost, or Edge had kept it somewhere else. And with nothing repaired something must be.
+ *  - H: the PC has to be as full as it was meant to be, or its figures are those of an empty one.
+ *  - M: whoever opens a file for himself alone has to be in somebody's way, or the lab would not notice it of the renaming either.
  *  - P: what nobody has flushed has to wait in the memory of Windows at first, or it was asked for the wrong number.
  *  - X: the wrong order ("deleted before it was decided") must lose something, or the lab would not notice a loss.
  */
@@ -51,10 +66,14 @@
 #include "vault/Dpapi.h"
 #include "vault/ProfileStore.h"
 #include "vault/SealedProfile.h"
+#include "vault/SealedProfiles.h"
 
 #include <bcrypt.h>
+#include <psapi.h>
 #include <wincrypt.h>
 
+#include <QCoreApplication>
+#include <QEventLoop>
 #include <QJsonDocument>
 #include <QJsonObject>
 
@@ -74,6 +93,7 @@ namespace
 constexpr double FreeMs = 20'000;    ///< The longest wait until Edge lets go of a profile.
 constexpr double CostMs = 200'000;   ///< No new measurement after this.
 constexpr double WrittenMs = 60'000; ///< Until Windows has written what nobody has flushed.
+constexpr double FullMs = 540'000;   ///< For the self-test in a full PC.
 
 // ------------------------------------------------------------------------------------------------------------ looking at files
 
@@ -1039,6 +1059,355 @@ void whatTheOrderStands()
     }
 }
 
+// ------------------------------------------------------------------------------------------------------- H, M and Z: a full PC
+
+constexpr auto ReadyName = L"Local\\webview2-lab-ready";
+constexpr DWORD ForAll = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+
+std::wstring keptFile() { return home() + L"\\kept\\IndexedDB\\1.ldb"; }
+
+void sayReady()
+{
+    const HANDLE ready = OpenSemaphoreW(SEMAPHORE_MODIFY_STATE, FALSE, ReadyName);
+    ReleaseSemaphore(ready, 1, nullptr);
+    CloseHandle(ready);
+}
+
+/** In another program: has so many things of one kind, until it is ended. */
+int hold(const std::vector<std::string>& words)
+{
+    int count = 0;
+    if (words.size() != 2 || std::from_chars(words[1].data(), words[1].data() + words[1].size(), count).ec != std::errc()) { return NoSuchRole; }
+    const std::wstring path = longPath(home() + L"\\held.txt");
+    const auto openIt = [&] { return CreateFileW(path.c_str(), GENERIC_READ, ForAll, nullptr, OPEN_EXISTING, 0, nullptr); };
+    const HANDLE section = words[0] == "views" ? CreateFileMappingW(openIt(), nullptr, PAGE_READONLY, 0, 0, nullptr) : nullptr;
+    for (int n = 0; n < count; ++n)
+    {
+        if (words[0] == "events") { CreateEventW(nullptr, TRUE, FALSE, nullptr); }
+        else if (words[0] == "files") { openIt(); }
+        else if (words[0] == "views") { MapViewOfFile(section, FILE_MAP_READ, 0, 0, 0); }
+    }
+    sayReady();
+    Sleep(INFINITE);
+    return 0;
+}
+
+/** In another program: has one file of the profile in this way, until it is ended. */
+int keep(const std::vector<std::string>& words)
+{
+    const std::string way = words.empty() ? "" : words[0];
+    const std::wstring folder = keptFile().substr(0, keptFile().rfind(L'\\'));
+    const DWORD access = way == "reading" ? GENERIC_READ
+                       : way == "attributes" || way == "folder" ? FILE_READ_ATTRIBUTES : GENERIC_READ | GENERIC_WRITE;
+    File file(way == "folder" ? folder : keptFile(), access, ForAll, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS);
+    if (!file) { return 1; }
+    volatile char* view = nullptr;
+    if (way == "view")
+    {
+        const HANDLE section = CreateFileMappingW(file.get(), nullptr, PAGE_READWRITE, 0, 0, nullptr);
+        view = static_cast<volatile char*>(MapViewOfFile(section, FILE_MAP_WRITE, 0, 0, 0));
+        CloseHandle(section);
+        file.close();
+        if (!view) { return 1; }
+    }
+    sayReady();
+    for (char n = 0;; n = static_cast<char>(n + 1))
+    {
+        if (view) { *view = n; }
+        Sleep(view ? 1 : 1'000);
+    }
+}
+
+/** In another program: opens the file of the cookies again and again, as SQLite does it, and counts how often that is refused. */
+int visit(const std::vector<std::string>&)
+{
+    int all = 0;
+    int refused = 0;
+    sayReady();
+    for (const double from = now(); now() - from < 3'000; ++all)
+    {
+        const File file(home() + L"\\kept\\Network\\Cookies", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, OPEN_EXISTING);
+        refused += file ? 0 : 1;
+    }
+    writeAll(home() + L"\\visits.txt", std::format("{} of {}", refused, all));
+    return refused == 0 ? 0 : 1;
+}
+
+struct Some
+{
+    std::string role;
+    int programs = 0;
+};
+
+/** Other programs that have much open, or little. They end with this. */
+class Crowd
+{
+public:
+    explicit Crowd(const std::vector<Some>& all)
+    {
+        const HANDLE ready = CreateSemaphoreW(nullptr, 0, 10'000, ReadyName);
+        for (const Some& some : all)
+        {
+            for (int n = 0; n < some.programs; ++n)
+            {
+                const PROCESS_INFORMATION made = startProgram(ownPath(), "--as " + some.role);
+                if (!made.hProcess) { continue; }
+                CloseHandle(made.hThread);
+                m_programs.push_back(made.hProcess);
+            }
+        }
+        for (std::size_t n = 0; n < m_programs.size(); ++n) { m_isThere = m_isThere && WaitForSingleObject(ready, 60'000) == WAIT_OBJECT_0; }
+        CloseHandle(ready);
+    }
+    ~Crowd()
+    {
+        for (const HANDLE one : m_programs) { TerminateProcess(one, 0); }
+        for (const HANDLE one : m_programs) { WaitForSingleObject(one, 20'000); CloseHandle(one); }
+    }
+    Crowd(const Crowd&) = delete;
+    Crowd& operator=(const Crowd&) = delete;
+
+    bool isThere() const { return m_isThere && !m_programs.empty(); }
+    bool isOver() const { return std::ranges::all_of(m_programs, [](HANDLE one) { return WaitForSingleObject(one, 0) == WAIT_OBJECT_0; }); }
+
+private:
+    std::vector<HANDLE> m_programs;
+    bool m_isThere = true;
+};
+
+/** As the PC on which it was slow. */
+const std::vector<Some> FullPc { { "hold events 30000", 4 }, { "hold files 40000", 2 }, { "hold views 5000", 2 }, { "hold nothing 0", 330 } };
+
+struct Fullness
+{
+    DWORD programs = 0;
+    DWORD handles = 0;
+
+    Fullness()
+    {
+        PERFORMANCE_INFORMATION info {};
+        info.cb = sizeof info;
+        GetPerformanceInfo(&info, sizeof info);
+        programs = info.ProcessCount;
+        handles = info.HandleCount;
+    }
+    std::string words() const { return std::format("{} programs with {} handles", programs, handles); }
+    bool isEnough() const { return programs > 400 && handles > 230'000; }
+};
+
+/** Does it often. The quickest, the middle and the slowest, in milliseconds. */
+template <class Work>
+std::string often(int times, const Work& work, double* middle = nullptr)
+{
+    std::vector<double> all;
+    const double begin = now();
+    for (int n = 0; n < times && now() - begin < 5'000; ++n)
+    {
+        const double from = now();
+        work(n);
+        all.push_back(now() - from);
+    }
+    std::ranges::sort(all);
+    if (middle) { *middle = all[all.size() / 2]; }
+    return std::format("{:.2f} ms ({:.2f} to {:.2f}, {} times)", all[all.size() / 2], all.front(), all.back(), all.size());
+}
+
+/** Of this program, in milliseconds, all threads together. */
+double processorTime()
+{
+    FILETIME begun {};
+    FILETIME ended {};
+    FILETIME spent[2] {};
+    GetProcessTimes(GetCurrentProcess(), &begun, &ended, &spent[0], &spent[1]);
+    double all = 0;
+    for (const FILETIME& one : spent) { all += static_cast<double>((std::uint64_t { one.dwHighDateTime } << 32) | one.dwLowDateTime) / 10'000; }
+    return all;
+}
+
+/** What each way to ask costs just now. */
+double waysToAsk(const std::wstring& folder, const std::string& when)
+{
+    const std::vector<std::wstring> files = filesIn(folder);
+    const auto path = [&](int n) { return folder + L"\\" + files[static_cast<std::size_t>(n) * 7 % files.size()]; };
+    const std::wstring away = folder + L"-away";
+    double middle = 0;
+    const std::string asking = often(40, [&](int n) { static_cast<void>(hub::disk::isTaken(path(n))); }, &middle);
+    const std::string opening = often(40, [&](int n) { static_cast<void>(isTakenByOpening(path(n))); });
+    int refused = 0;
+    std::string refusing;
+    {
+        const File inTheWay(path(3), GENERIC_READ, ForAll, OPEN_EXISTING);
+        refusing = often(40, [&](int) { refused += hub::disk::move(folder, away) == 0 ? 0 : 1; });
+    }
+    if (exists(away)) { static_cast<void>(hub::disk::move(away, folder)); }
+    const std::string renaming = often(20, [&](int)
+    {
+        static_cast<void>(hub::disk::move(folder, away));
+        static_cast<void>(hub::disk::move(away, folder));
+    });
+    answer(when, std::format("{}. Who has one file open: {}. Opening one file: {}. A renaming that is refused: {}, refused {} times. There and back: {}",
+                             Fullness().words(), asking, opening, refusing, refused, renaming));
+    return middle;
+}
+
+/** The way it was: every file of the profile is asked for, once. */
+void everyFile(const std::wstring& folder, const std::string& when)
+{
+    const std::vector<std::wstring> files = filesIn(folder);
+    const double from = now();
+    const double spent = processorTime();
+    std::size_t done = 0;
+    for (; done < files.size() && now() - from < 20'000; ++done) { static_cast<void>(hub::disk::isTaken(folder + L"\\" + files[done])); }
+    answer(when + ": asking for every file of a profile", std::format("{} of {} files in {:.0f} ms, {:.0f} ms of processor time", done, files.size(),
+                                                                      now() - from, processorTime() - spent));
+}
+
+/** As the program at "Quit". */
+void quitWith(const std::string& when)
+{
+    struct Load { const char* name; int megabytes; int files; };
+    constexpr Load Loads[] { { "app-one", 3, 80 }, { "app-two", 17, 240 }, { "app-three", 17, 350 }, { "app-four", 60, 600 },
+                             { "app-five", 200, 900 } };
+    const std::wstring profiles = fresh(L"quit");
+    const std::wstring vault = fresh(L"quit-vault");
+    for (const Load& load : Loads)
+    {
+        const std::wstring folder = profiles + L"\\WV2Profile_" + widen(load.name);
+        CreateDirectoryW(folder.c_str(), nullptr);
+        fill(folder, load.files, static_cast<std::size_t>(load.megabytes) * 1'100'000 / static_cast<std::size_t>(load.files));
+    }
+    hub::MasterKeys keys(1);
+    keys[0].id = 1;
+    std::memset(keys[0].key.data(), 7, hub::SecretKey::Bytes);
+    hub::SealedProfiles all({ QString::fromStdWString(profiles), QStringLiteral("WV2Profile_"), QString::fromStdWString(vault) }, std::move(keys));
+    const double from = now();
+    const double spent = processorTime();
+    QEventLoop waiting;
+    all.end(std::chrono::seconds(60), [&waiting] { waiting.quit(); });
+    waiting.exec();
+    const double taken = now() - from;
+    std::string away;
+    int count = 0;
+    for (const Load& load : Loads)
+    {
+        if (exists(profiles + L"\\WV2Profile_" + widen(load.name)) || !exists(vault + L"\\" + widen(load.name) + L".sealed")) { continue; }
+        away += std::format("{}{} MB in {} files", away.empty() ? "" : ", ", load.megabytes, load.files);
+        ++count;
+    }
+    decides(when + ": five profiles are encrypted within 20 s after \"Quit\"", count == 5 && taken < 20'000,
+            std::format("{} of 5 in {:.0f} ms, {:.0f} ms of processor time: {}", count, taken, processorTime() - spent, away.empty() ? "none" : away));
+}
+
+void whatAFullPcCosts()
+{
+    int count = 1;
+    char name[] = "disk_lab";
+    char* values[] { name, nullptr };
+    const QCoreApplication forItsEvents(count, values);
+    writeAll(home() + L"\\held.txt", std::string(4096, 'x'));
+    const Pretended where(L"full");
+    fill(where.live, 350, 55'000);
+
+    struct Added { std::string words; std::vector<Some> more; int count; };
+    const std::vector<Added> steps {
+        { "250,000 events more, in 5 programs", { { "hold events 50000", 5 } }, 250'000 },
+        { "250,000 open files more, in 5 programs", { { "hold files 50000", 5 } }, 250'000 },
+        { "30,000 views of a file more, in 5 programs", { { "hold views 6000", 5 } }, 30'000 },
+        { "330 programs more that do nothing", { { "hold nothing 0", 330 } }, 330 },
+    };
+    const Fullness empty;
+    const double before = waysToAsk(where.live, "as it is");
+    std::vector<double> each;                               // What one more of them costs, in milliseconds.
+    std::string story = std::format("as it is {:.2f} ms", before);
+    bool isFull = true;
+    for (const Added& step : steps)
+    {
+        const Crowd crowd(step.more);
+        isFull = isFull && crowd.isThere();
+        const double cost = waysToAsk(where.live, step.words);
+        each.push_back((std::max)(0.0, cost - before) / step.count);
+        story += std::format("; {} {:.2f} ms", step.words, cost);
+    }
+    story += std::format("; as it is once more {:.2f} ms", waysToAsk(where.live, "as it is, once more"));
+    answer("one question who has a file open", story);
+    const double handles = (std::max)(0.0, 230'000.0 - empty.handles);
+    const double programs = (std::max)(0.0, 500.0 - empty.programs);
+    answer("on a PC with 500 programs and 230,000 handles that makes",
+           std::format("{:.1f} ms if the handles are of events, {:.1f} if they are of files, and {:.1f} of either for the programs. It was 40 on one",
+                       before + handles * each[0] + programs * each[3], before + handles * each[1] + programs * each[3], programs * each[3]));
+    everyFile(where.live, "as it is");
+    quitWith("as it is");
+
+    const Crowd crowd(FullPc);
+    const Fullness full;
+    control("the PC is as full as the one on which it was slow", isFull && crowd.isThere() && full.isEnough(), full.words());
+    waysToAsk(where.live, "a full PC");
+    everyFile(where.live, "a full PC");
+    SealedProfile store = where.profile();
+    const std::string putting = often(1, [&](int) { static_cast<void>(store.putAway()); });
+    answer("a full PC: one profile is put away", std::format("{}, {}", store.isSealed() ? "done" : "NOT DONE", putting));
+    quitWith("a full PC");
+}
+
+void whatTheRenamingSees()
+{
+    const std::wstring cookies = home() + L"\\kept\\Network\\Cookies";
+    int stayed = 0;
+    std::string story;
+    constexpr const char* Ways[] { "reading", "writing", "attributes", "folder", "view" };
+    for (const std::string way : Ways)
+    {
+        const Pretended where(L"kept");
+        fill(where.live, 9, 40'000);
+        const std::string before = sum(where.live);
+        const Crowd one({ { "keep " + way, 1 } });
+        control("another program has it: " + way, one.isThere());
+        const std::string asking = yes(hub::disk::isTaken(keptFile()));
+        const std::string opening = yes(isTakenByOpening(keptFile()));
+        const double from = now();
+        SealedProfile store = where.profile();
+        const auto result = store.putAway();
+        const std::string rest = exists(where.beside + L".rest") ? "something" : "nothing";
+        const std::string seen = std::format("{} after {:.0f} ms, the question says {}, opening it says {}, in .rest is {}{}", told(result), now() - from, asking,
+                                             opening, rest, result.isRestLeft ? ", and the program knows it" : "");
+        const bool isWhole = result.outcome == Outcome::NotNow && sum(where.live) == before;
+        if (way == "reading" || way == "writing")
+        {
+            stayed += isWhole ? 1 : 0;
+            story += std::format("{}{}: {}", story.empty() ? "" : "; ", way, seen);
+        }
+        else { answer("somebody has only this: " + way, std::format("{}, and it is {}", seen, isWhole ? "untouched" : "not untouched")); }
+    }
+    decides("a profile stays where it is as long as anybody can read or write a file of it", stayed == 2, story);
+
+    const Pretended where(L"kept");
+    fill(where.live, 9, 40'000);
+    int tries = 0;
+    {
+        const File inTheWay(keptFile(), GENERIC_READ, ForAll, OPEN_EXISTING);
+        const Crowd one({ { "visit", 1 } });
+        for (; !one.isOver(); ++tries) { static_cast<void>(hub::disk::move(where.live, where.live + L"-away")); }
+    }
+    const std::string whileRenaming = readAll(home() + L"\\visits.txt").value_or("nothing");
+    decides("nobody is refused a file because the renaming was tried", tries > 100 && whileRenaming.starts_with("0 of ") && whileRenaming != "0 of 0",
+            std::format("{} visits refused, {} renamings tried meanwhile", whileRenaming, tries));
+    {
+        const Crowd one({ { "visit", 1 } });
+        while (!one.isOver()) { static_cast<void>(isTakenByOpening(cookies)); }
+    }
+    const std::string whileOpening = readAll(home() + L"\\visits.txt").value_or("0 of 0");
+    control("whoever opens the file for himself alone is in somebody's way", !whileOpening.starts_with("0 of "), whileOpening + " visits refused");
+}
+
+void keepItFull()
+{
+    writeAll(home() + L"\\held.txt", std::string(4096, 'x'));
+    const Crowd crowd(FullPc);
+    const Fullness full;
+    say(std::format("{}: {}", crowd.isThere() && full.isEnough() ? "FULL" : "NOT FULL", full.words()));
+    pause(FullMs);
+}
+
 // --------------------------------------------------------------------------------------------------------- R, K and D
 
 std::string rightsOf(const std::wstring& folder)
@@ -1227,7 +1596,9 @@ void whatADumpHolds()
 
 int main(int count, char** values)
 {
-    return run(count, values, 19,
+    char usual[] = "CNWOSTPXYRKD"; // The others are for a run of their own, see the workflow.
+    char* all[] { values[0], usual };
+    return run(count > 1 ? count : 2, count > 1 ? values : all, 19,
                { { 'C', 240, true, whatACrashOpens },
                  { 'N', 240, true, whatOurRemedyDoes },
                  { 'W', 90, true, whatLiesWhere },
@@ -1237,8 +1608,11 @@ int main(int count, char** values)
                  { 'P', 120, false, whenWindowsWrites },
                  { 'X', 120, false, whatACrashDoes },
                  { 'Y', 30, false, whatTheOrderStands },
+                 { 'H', 300, false, whatAFullPcCosts },
+                 { 'M', 90, false, whatTheRenamingSees },
+                 { 'Z', 600, false, keepItFull },
                  { 'R', 90, true, whoMayRead },
                  { 'K', 30, false, whoHasTheKey },
                  { 'D', 180, true, whatADumpHolds } },
-               { { "die", dieAt }, { "unwrap", unwrapIt }, { "crash", crash } });
+               { { "die", dieAt }, { "unwrap", unwrapIt }, { "crash", crash }, { "hold", hold }, { "keep", keep }, { "visit", visit } });
 }

@@ -675,7 +675,7 @@ private slots:
         QCOMPARE(troubled.items.at(2).detail, QStringLiteral("Gmail"));
         QCOMPARE(troubled.items.at(3).detail, QStringLiteral("Teams, Sla ck"));
         QCOMPARE(troubled.items.at(4).detail, QStringLiteral("Discord"));
-        QVERIFY2(troubled.note.startsWith(asleep) && troubled.note.contains(QStringLiteral("tries again when you quit")), qPrintable(troubled.note));
+        QVERIFY2(troubled.note.startsWith(asleep) && troubled.note.contains(QStringLiteral("tries again later, and when you quit")), qPrintable(troubled.note));
         QVERIFY(!troubled.note.contains(QStringLiteral("next start")));
         QVERIFY2(troubled.note.contains(QStringLiteral("can't be opened")), qPrintable(troubled.note));
         notes.insert(troubled.note);
@@ -759,6 +759,8 @@ private slots:
         QVERIFY2(own.contains(QStringLiteral("the data of My own can't")) && own.contains(QStringLiteral("remove that app with its data")), qPrintable(own));
         const QString held = words::inUse({ QStringLiteral("Alpha") });
         QVERIFY2(held.contains(QStringLiteral("a file of Alpha open")) && held.contains(QStringLiteral("in a moment")) && !held.contains(QStringLiteral("clear")), qPrintable(held));
+        const QString left = words::leftAtQuit({ QStringLiteral("Gmail"), QStringLiteral("My\nown") });
+        QVERIFY2(left.contains(QStringLiteral("Gmail and My own stayed unencrypted")) && left.contains(QStringLiteral("tries again")), qPrintable(left));
 
 #ifdef Q_OS_WIN
         QVERIFY(words::beforeDecrypting(false, {}).constFirst().contains(QStringLiteral("ask again"))); // They would, and nobody may be surprised.

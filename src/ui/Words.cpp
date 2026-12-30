@@ -308,7 +308,8 @@ QString protection(const DiskProtection& now)
         const QString needed = QLocale().formattedDataSize(now.neededBytes, 1, QLocale::DataSizeTraditionalFormat);
         all.append(now.neededBytes > 0 ? QStringLiteral("To encrypt the rest, %1 have to be free on the disk.").arg(needed)
                                        : QStringLiteral("The rest could not be encrypted."));
-        all.append(now.state == State::WhileAsleep ? QStringLiteral("Comms Hub tries again when you quit.") : QStringLiteral("The next start tries again."));
+        // In ten seconds if only somebody has its files open, else once the app has been used, see ProfileKeeper.
+        all.append(now.state == State::WhileAsleep ? QStringLiteral("Comms Hub tries again later, and when you quit.") : QStringLiteral("The next start tries again."));
     }
     if (!now.unreadable.isEmpty()) { all.append(QStringLiteral("Some can't be opened: the pages of those apps say why.")); }
     if (now.hasTraces)
@@ -367,7 +368,15 @@ QString notEncrypted() { return QStringLiteral("Nothing was encrypted: the key c
 QString decrypted() { return QStringLiteral("Your sign-ins are no longer encrypted."); }
 QString noRoomBriefly() { return QStringLiteral("Not enough room on the disk."); }
 QString notEncryptedBriefly() { return QStringLiteral("Nothing was encrypted."); }
+QString leftAtQuitBriefly() { return QStringLiteral("Not everything was encrypted: see the settings."); }
 QString notDecryptedBriefly() { return QStringLiteral("Still encrypted: see the settings."); }
+
+QString leftAtQuit(const QStringList& names)
+{
+    return QStringLiteral("When you quit the last time, ") + listed(names)
+        + QStringLiteral(" stayed unencrypted. Another program may have had the files open, or the PC went off too soon. "
+                         "Comms Hub tries again while the app sleeps, and when you quit.");
+}
 
 QString notDecrypted(const QString& why)
 {

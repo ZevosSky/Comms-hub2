@@ -80,7 +80,7 @@ screen at that moment, and not after the driver had put things right.
 | `crash`, `sanitizer`, `message`, `hang`, `blocked` | It ended, the sanitizers or Qt had something to say, nobody answered. |
 | `unfinished`, `did not begin` | Said by `stress.py`: the time was up while it still worked, or an option was wrong. |
 | `press-ignored`, `press-lost`, `press-wrong`, `clicked-twice`, `press-not-arrived`, `switch-parity` | One press does its job exactly once. |
-| `marks`, `page`, `title`, `mode`, `theme`, `panel-setting`, `settings-file` | Everything says the same about which app is open and what is set, the file as well. |
+| `marks`, `page`, `title`, `mode`, `theme`, `panel-setting`, `settings-file` | Everything says the same about which app is open and what is set, the file as well. `page` is also said when the page does not fill its place. On Windows it then names where the page's own window should be, where Windows has it and where Qt does. |
 | `double-box`, `double-window`, `strange-window`, `window-place`, `window-hidden` | One box for one thing, no window that nobody asked for, none out of reach. Below the taskbar the program puts none by itself: not at a start, not when the frame is another one, not when it was told to be smaller, and no question or dialog is larger than what is free. |
 | `grab-left`, `button-stuck`, `hover-left`, `focus`, `focus-jumped` | Nothing holds the mouse or the keyboard, and the keyboard stays where somebody types. |
 | `cut-text`, `overlap`, `covered` | |

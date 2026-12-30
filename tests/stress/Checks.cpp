@@ -10,6 +10,7 @@
 
 #include "ConfigDiff.h"
 #include "Controls.h"
+#include "input/Input.h"
 
 #include "app/HubApp.h"
 #include "core/ConfigStore.h"
@@ -37,6 +38,8 @@
 #include <QWindow>
 
 #include <algorithm>
+#include <cstdlib>
+#include <optional>
 
 using namespace Qt::StringLiterals;
 using namespace hub;
@@ -88,7 +91,34 @@ const QWidget* viewAround(const QWidget& widget)
     return nullptr;
 }
 
-void checkWhatIsOpen(const HubApp& hub, const State& state, Notes& notes)
+/**
+ * On Windows a page has a window of its own, and then three have to agree: the widget, Qt's idea of that window, and Windows. Which of
+ * them is wrong says who moved it and who was not told, so a complaint names them all.
+ */
+void checkPlaceOfPage(const PageArea& area, const Input& input, Notes& notes)
+{
+    const QWidget& page = *area.page();
+    const QWidget& top = *area.window();
+    if (page.parentWidget() != &area) { return; }           // Another window has it.
+    bool isThere = page.geometry() == area.rect();
+    QString more;
+    const QWindow* const own = page.testAttribute(Qt::WA_NativeWindow) && !top.isMinimized() ? page.windowHandle() : nullptr;
+    if (const std::optional<InnerWindow> real = own ? input.inner(*own) : std::nullopt)
+    {
+        const double scale = page.devicePixelRatioF();
+        const QRect wanted((QPointF(area.mapTo(&top, QPoint(0, 0))) * scale).toPoint(), (QSizeF(area.size()) * scale).toSize());
+        const QPoint corner = real->place.topLeft() - wanted.topLeft();
+        const QSize size = real->place.size() - wanted.size();
+        const bool isInTop = top.windowHandle() && real->around == top.windowHandle()->winId();
+        isThere = isThere && isInTop && corner.manhattanLength() <= 2 * scale && std::abs(size.width()) + std::abs(size.height()) <= 2 * scale;
+        more = u"; its window should be at %1, Windows has it at %2 and Qt at %3, %4, in %5 %6, at a scale of %7"_s
+                   .arg(placeOf(wanted), placeOf(real->place), placeOf(own->geometry()), real->isSeen ? u"seen"_s : u"hidden"_s,
+                        isInTop ? u"the right window"_s : u"another window"_s, real->aroundTold, QString::number(scale));
+    }
+    notes.check(isThere, "page", u"The page is %1 and its place %2"_s.arg(placeOf(page.geometry()), placeOf(area.rect())) + more);
+}
+
+void checkWhatIsOpen(const HubApp& hub, const State& state, const Input& input, Notes& notes)
 {
     const HubConfig& config = hub.config().config();
     const auto open = std::ranges::find(config.services, state.open, &Service::id);
@@ -107,10 +137,7 @@ void checkWhatIsOpen(const HubApp& hub, const State& state, Notes& notes)
         WebView* const view = isShown ? hub.services().view(state.open) : nullptr;
         const QString wanted = view && !service.blank ? state.open : u"-"_s;
         notes.check(state.page == wanted, "page", u"%1 is open, the page should be %2 and is %3"_s.arg(quoted(state.open), quoted(wanted), quoted(state.page)));
-        if (state.page == wanted && wanted != "-"_L1)
-        {
-            notes.check(area->page()->size() == area->size(), "page", u"The page is %1 and its place %2"_s.arg(placeOf(area->page()->geometry()), placeOf(area->geometry())));
-        }
+        if (state.page == wanted && wanted != "-"_L1) { checkPlaceOfPage(*area, input, notes); }
         for (const QString& id : state.loaded)
         {
             WebView* const other = hub.services().view(id);
@@ -319,10 +346,10 @@ bool isAtRest(const HubApp& hub)
     return true;
 }
 
-QList<Complaint> lookAround(const HubApp& hub, const State& state)
+QList<Complaint> lookAround(const HubApp& hub, const State& state, const Input& input)
 {
     Notes notes;
-    checkWhatIsOpen(hub, state, notes);
+    checkWhatIsOpen(hub, state, input, notes);
     checkWindows(hub, state, notes);
     checkInput(state, notes);
     for (const QWidget* window : windowsOnScreen())

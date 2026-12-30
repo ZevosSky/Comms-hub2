@@ -52,6 +52,9 @@ const QWidget* topOf(const QWidget* window)
 /** A question has to be answered before anybody can click in this window. Qt knows, and does not say. */
 bool waitsForAnswer(const QWidget* window)
 {
+    // Pages ask when they like, so there can be several. The latest never waits for the others, or nobody could answer any.
+    const QWidget* const latest = QApplication::activeModalWidget();
+    if (!latest || isWithin(window, latest)) { return false; }
     const QWidgetList all = QApplication::topLevelWidgets();
     return std::ranges::any_of(all, [window](const QWidget* question)
     {

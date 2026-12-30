@@ -643,6 +643,44 @@ private slots:
         QCOMPARE(shell.app.calls, QStringList { u"settings"_s });
     }
 
+    /** Pages ask when they like, so several can be open above one window. The latest lies on top, and is the one that the mouse can answer. */
+    void ofSeveralQuestionsTheLatestIsAnswered()
+    {
+        Shell shell;
+        shell.window->editService(QString());
+        settle();
+        const QPointer<ServiceDialog> form = shell.window->findChild<ServiceDialog*>();
+        QVERIFY(form && form->isVisible());
+        Box first(u"Comms Hub"_s, u"Allow the microphone?"_s, {}, { u"No"_s, u"Yes"_s }, shell.window.get());
+        Box second(u"Comms Hub"_s, u"Leave this page?"_s, {}, { u"Stay"_s, u"Leave"_s }, shell.window.get());
+        for (Box* question : { &first, &second })
+        {
+            question->setWindowModality(Qt::WindowModal);
+            question->show();
+            settle();
+        }
+        const auto press = [](QAbstractButton* button)
+        {
+            bridge::act(faceOf(button), QAccessibleActionInterface::pressAction());
+            QTest::qWait(150);
+        };
+        QAbstractButton* const cancel = buttonNamed(form, u"Cancel"_s) ? buttonNamed(form, u"Cancel"_s) : buttonNamed(form, u"Close"_s);
+        QVERIFY(cancel);
+        press(cancel);
+        press(first.buttons().at(1));
+        QVERIFY(form && form->isVisible() && first.isVisible() && second.isVisible());
+        press(second.buttons().at(1));
+        QCOMPARE(second.result(), 1);
+        QVERIFY(!second.isVisible() && first.isVisible());
+        press(cancel);
+        QVERIFY(form && form->isVisible());
+        press(first.buttons().at(1));
+        QCOMPARE(first.result(), 1);
+        QVERIFY(!first.isVisible());
+        press(cancel);
+        QVERIFY(!form || !form->isVisible());
+    }
+
     void aSpokenWordIsLookedFor()
     {
         Shell shell;

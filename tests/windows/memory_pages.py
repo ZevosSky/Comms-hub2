@@ -121,6 +121,10 @@ def moving_picture():
     return data + b"\x3B"
 
 
+class Server(http.server.ThreadingHTTPServer):
+    request_queue_size = 100                                # Five by default. Windows turns the next one away, and a page without a picture is not whole.
+
+
 class Pages:
     """The server, and what the pages have said."""
 
@@ -166,7 +170,7 @@ class Pages:
             def log_message(self, *_):
                 pass
 
-        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Answers)
+        self.server = Server(("127.0.0.1", 0), Answers)
         self.server.handle_error = lambda *_: None          # A page that is closed breaks its connection off.
         self.port = self.server.server_address[1]
         threading.Thread(target=self.server.serve_forever, daemon=True).start()

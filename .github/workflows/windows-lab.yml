@@ -299,7 +299,7 @@ jobs:
     needs: lab
     if: inputs.memory
     runs-on: windows-2025
-    timeout-minutes: 35
+    timeout-minutes: 50
     strategy:
       fail-fast: false
       matrix:
@@ -318,7 +318,9 @@ jobs:
         run: |
           curl --fail --silent --show-error --location --proto '=https' --retry 3 --output old-setup.exe \
             https://github.com/ZevosSky/personal-comms-hub/releases/download/v1.4.0/Comms.Hub.Setup.1.4.0.exe
+      # Its limit is below that of the job, which would end everything, and the figures and pictures that are there would be lost.
       - name: Both, one after the other
+        timeout-minutes: 38
         shell: pwsh
         env:
           ROUND: ${{ matrix.round }}

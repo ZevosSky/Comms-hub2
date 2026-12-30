@@ -18,13 +18,16 @@ THE FIGURES are in MB (1024 x 1024 bytes). Each is the middle of 15 looks in 45 
              task manager shows this one. Windows and Edge can take pages of a process out of the memory that are not in use. They are missing
              here then, but not in the next one. The new program asks Edge to do that with pages that nobody sees.
   asked for  What all processes have asked for and Windows has to have room for, in the memory or in its page file (private bytes, commit).
-  shared     Memory that several of them have together, counted once. One look, at the end.
+  shared     Memory that several of them have together, counted once. One look, at the end. Windows counts those that have a page only up to
+             seven: what more of them have comes out too large, and what another program has as well counts only in part.
   together   "private" and "shared": the closest to what the figures from Linux say.
   files      Program files and others that lie in the memory for them, counted once. One look. Many are Windows' own, which other programs
              need as well, and Windows can drop them at any time. So they are in no other figure.
   whole PC   How much more of the memory of the whole PC is in use than just before the start. Whatever else Windows does at that time is
              in it, so it is no result. But it shows whether processes were forgotten, and pages that were only taken from a process and
              not yet written away still count here.
+  whole PC asked for  The same of what was asked for, with the shared memory in it. Nothing is missing here because it was moved out of the
+             memory, so it says whether "private" of the one that keeps its hidden pages small is too good.
 All processes count: what the program has started and what names its folder on the command line. Those of Edge are not all its children.
 
 Lines begin with "run" for a figure, "draws" for what a program draws with, "note" for what is only told, and "WRONG". There is no figure
@@ -57,12 +60,12 @@ WINDOW = {"x": 60, "y": 40, "width": 1200, "height": 800}
 APPS = [f"a{i}" for i in range(10)]
 KINDS = ("chat", "mail", "light")                           # In turn.
 STATES = ("1 app", "5 awake", "10 awake", "10, one awake")
-FIGURES = ("private", "asked for", "shared", "together", "files", "whole PC")
+FIGURES = ("private", "asked for", "shared", "together", "files", "whole PC", "whole PC asked for")
 PROGRAMS = ("old", "new")
 SLEEP_MINUTES = 5                                           # The shortest that both offer.
 
 # Seconds, with the looks at their end. The two in the middle together, with the way between them, have to be over before the first apps sleep.
-SETTLE = {"1 app": 75, "5 awake": 110, "10 awake": 110, "10, one awake": 75}
+SETTLE = {"1 app": 75, "5 awake": 100, "10 awake": 100, "10, one awake": 75}
 LOOKS, LOOK_EVERY = 15, 3
 START_SECONDS, PAGE_SECONDS, ANSWER_SECONDS = 90, 40, 30
 END_SECONDS = 40
@@ -181,7 +184,9 @@ class Run:
         for kind in sorted({kind for look in looks for kind in look["kinds"]}):
             ones = [look["kinds"].get(kind, [0, 0, 0]) for look in looks]
             kinds[kind] = [statistics.median(one[i] for one in ones) for i in range(3)]
-        for kind, least in {"program": 1, "gpu-process": 1, "renderer": len(awake)}.items():
+        # A process that is not found makes the figure only smaller. The old program's own surface is a page as well, the new one has Edge below it.
+        needed = {"program": 1, "gpu-process": 1} | ({"renderer": len(awake) + 1} if self.program == "old" else {"renderer": len(awake), "browser": 1})
+        for kind, least in needed.items():
             if kinds.get(kind, [0])[0] < least:
                 raise Wrong(f"of the kind {kind} there are {kinds.get(kind, [0])[0]:.0f} processes and not {least} or more")
         one = middle | {"shared": shared, "files": files, "together": middle["private"] + shared, "kinds": kinds,
@@ -331,13 +336,13 @@ def table(folder):
     for machine in {json.dumps(one["machine"], sort_keys=True) for one in rounds}:
         print(f"Machine: {machine}")
     print()
-    print(f"{'':14s} {'':10s} {'old':>18s} {'new':>18s} {'new - old':>18s}")
+    print(f"{'':14s} {'':18s} {'old':>18s} {'new':>18s} {'new - old':>18s}")
     for state in STATES:
         for name in FIGURES:
             values = {program: [run["states"][state][name] for run in runs[program]] for program in PROGRAMS}
             # Within a round, so on the same machine.
             more = [one["runs"]["new"]["states"][state][name] - one["runs"]["old"]["states"][state][name] for one in rounds if len(one["runs"]) == 2]
-            print(f"{state if name == FIGURES[0] else '':14s} {name:10s} {spread(values['old']):>18s} {spread(values['new']):>18s} {spread(more, '+') if more else '-':>18s}")
+            print(f"{state if name == FIGURES[0] else '':14s} {name:18s} {spread(values['old']):>18s} {spread(values['new']):>18s} {spread(more, '+') if more else '-':>18s}")
         print()
     print("Private memory by the kind of process, the middle of the runs. \"program\" is the one that was started, \"browser\" Edge's own.")
     for state in STATES:
@@ -353,14 +358,24 @@ def table(folder):
     for program in PROGRAMS:
         for told in sorted({f"engine {run['draws']['engine']}, {way_of_drawing(run['draws'])}. {json.dumps(run['draws']['with'], sort_keys=True)}" for run in runs[program]}):
             print(f"{program} {told}")
+    if len({way_of_drawing(run["draws"]) for program in PROGRAMS for run in runs[program]}) > 1:
+        print("They do NOT all draw the same way. A part of the difference comes from that and not from the programs.")
     print()
     print("private: in the memory, of one process alone (private working set). asked for: also what Windows has moved out of it (private bytes, commit).")
     print("shared: common to several of them, once. together: private and shared. files: program files in the memory, once, in no other figure.")
     print("whole PC: how much more is in use than before the start, with whatever else Windows did. The top of tests/windows/memory.py says more.")
+    sizes = {program: sorted({tuple(state["page"]) for run in runs[program] for state in run["states"].values()}) for program in PROGRAMS}
+    print("The page in view: " + ", ".join(f"{program} {' and '.join(f'{width}x{height}' for width, height in sizes[program])}" for program in PROGRAMS))
+    wrong = []
+    areas = [width * height for program in PROGRAMS for width, height in sizes[program]]
+    if min(areas) < 0.9 * max(areas):
+        wrong.append("the pages were not of the same size")
     missing = [f"{ROUNDS - counts[program]} of {program}" for program in PROGRAMS if counts[program] < ROUNDS]
     if missing:
-        say("WRONG", f"runs are missing: {', '.join(missing)}")
-    return 1 if missing else 0
+        wrong.append(f"runs are missing: {', '.join(missing)}")
+    for one in wrong:
+        say("WRONG", one)
+    return 1 if wrong else 0
 
 
 def main():

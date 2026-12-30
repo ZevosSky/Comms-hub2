@@ -4,6 +4,7 @@ import collections
 import contextlib
 import ctypes
 import mmap
+import os
 import re
 import subprocess
 import time
@@ -267,7 +268,7 @@ class Group:
     def shared(self):
         """
         What several processes have together, in MB and counted once: memory that they share, and files. Of a page of shared memory
-        Windows says how many have it, so each of them counts its part. A page of a file is known by its name and place.
+        Windows says how many have it, up to seven, so each of them counts its part. A page of a file is known by its name and place.
         """
         memory, files = 0.0, collections.defaultdict(set)
         for process in self.alive():
@@ -408,8 +409,10 @@ def picture(file):
     """Of the whole screen, for whoever wants to see what was measured or why it was not. Nothing depends on it."""
     script = (f"Add-Type -AssemblyName System.Drawing; $picture = New-Object System.Drawing.Bitmap({size_of_screen(0)}, {size_of_screen(1)}); "
               f"[System.Drawing.Graphics]::FromImage($picture).CopyFromScreen(0, 0, 0, 0, $picture.Size); $picture.Save('{file}')")
+    # The step runs in PowerShell 7 and hands down where its modules are. The older one of Windows finds them first and cannot load them.
+    around = {name: value for name, value in os.environ.items() if name.upper() != "PSMODULEPATH"}
     with contextlib.suppress(OSError, subprocess.SubprocessError):
-        subprocess.run(["powershell", "-NoProfile", "-Command", script], check=False, timeout=60, stdin=subprocess.DEVNULL)
+        subprocess.run(["powershell", "-NoProfile", "-Command", script], check=False, timeout=60, stdin=subprocess.DEVNULL, env=around)
 
 
 # ------------------------------------------------------------------------------------------------------------- windows and the keyboard

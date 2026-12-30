@@ -65,7 +65,10 @@ void HubApp::openProgram(const QString& id)
     });
 }
 
-/** The dock would lie above the other program's window. It folds a little later: the second half of a double click must not go to what is behind it. */
+/**
+ * The dock would lie above the other program's window. It folds a little later: the second half of a double click must not go to what is
+ * behind it.
+ */
 void HubApp::stepAside()
 {
     if (dockMode() && m_dock) { m_stepAside.start(std::max(StepAsideMs, QApplication::doubleClickInterval())); }

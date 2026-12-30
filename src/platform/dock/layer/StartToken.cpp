@@ -36,8 +36,10 @@ constexpr int PatienceMs = 500;                             ///< The program sha
  */
 wl_surface* askingSurface(const QWaylandDisplay& display, const QWindow* ours)
 {
-    const QWaylandWindow* const pressed = display.lastInputWindow();
-    for (const QWindow* window : { static_cast<const QWindow*>(QGuiApplication::focusWindow()), pressed ? static_cast<const QWindow*>(pressed->window()) : nullptr, ours })
+    const QWindow* const withKeyboard = QGuiApplication::focusWindow();
+    const QWaylandWindow* const last = display.lastInputWindow();
+    const QWindow* const pressed = last ? last->window() : nullptr;
+    for (const QWindow* window : { withKeyboard, pressed, ours })
     {
         if (!window || !window->isVisible() || window->type() == Qt::Popup) { continue; }
         const auto* const found = dynamic_cast<QWaylandWindow*>(window->handle());
@@ -86,7 +88,8 @@ const xdg_activation_token_v1_listener StartToken::Listener = {
 
 } // namespace hub::layer
 
-extern "C" Q_DECL_EXPORT bool commsHubStartToken(const char* qtVersion, const char* thisHeader, const QWindow* ours, std::function<void(const QString&)>&& answer)
+extern "C" Q_DECL_EXPORT bool commsHubStartToken(const char* qtVersion, const char* thisHeader, const QWindow* ours,
+                                                std::function<void(const QString&)>&& answer)
 {
     if (qstrcmp(qtVersion, QT_VERSION_STR) != 0 || qstrcmp(thisHeader, COMMSHUB_LAYER_HEADER) != 0) { return false; }
     const auto* const integration = QtWaylandClient::QWaylandIntegration::instance();

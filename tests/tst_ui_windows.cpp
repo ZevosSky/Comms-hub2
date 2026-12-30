@@ -35,6 +35,8 @@ constexpr UINT AppBarMessage = WM_APP + 1;
 HWND handleOf(const QWidget& window) { return reinterpret_cast<HWND>(window.winId()); }
 bool isOnTop(const QWidget& window) { return GetWindowLongPtrW(handleOf(window), GWL_EXSTYLE) & WS_EX_TOPMOST; }
 void takeFromTop(const QWidget& window) { SetWindowPos(handleOf(window), HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); }
+bool isAbove(const QWidget& upper, const QWidget& lower) { return WindowsDesktop::isInOrder({ handleOf(lower), handleOf(upper) }); }
+void putAbove(const QWidget& window) { WindowsDesktop::putOnTop(handleOf(window)); }
 void taskbarSays(HWND to, bool film) { SendMessageW(to, AppBarMessage, ABN_FULLSCREENAPP, film); }
 
 /** Another program with a window in front, until it is destroyed. */
@@ -191,6 +193,69 @@ private slots:
         QVERIFY(page.isVisible());
         stage->arrange({});
         QVERIFY(!page.isVisible());
+    }
+
+    /** Below the edge a question looks as if it were not there, and the page waits for its answer. */
+    void aQuestionIsAboveTheDock()
+    {
+        ScreenWatch screens;
+        const std::unique_ptr<DockStage> stage = DockStage::create(screens, nullptr);
+        QVERIFY(stage);
+        QWidget edge;
+        QWidget page;
+        QWidget strip;
+        DockStage::dress(edge, false);
+        edge.setWindowFlag(Qt::WindowTransparentForInput);
+        DockStage::dress(page, true);
+        DockStage::dress(strip, false);
+        const auto pieceOf = [](QWidget& window, const QSize& size, int x)
+        {
+            return DockStage::Piece { .window = &window, .spot = { {}, DockCorner::BottomLeft }, .size = size, .inset = { x, 20 }, .takesKeys = false };
+        };
+        QList<DockStage::Piece> all { pieceOf(edge, { 400, 300 }, 60), pieceOf(page, { 400, 300 }, 60), pieceOf(strip, { 60, 300 }, 0) };
+        all[1].takesKeys = true;
+        stage->arrange(all);
+        QVERIFY(isAbove(page, edge) && isOnTop(strip));
+
+        // One that is there already, and the page asks once more, as after a wrong password.
+        QDialog first(&page);
+        QDialog second(&page);
+        edge.setObjectName(u"edge"_s);
+        page.setObjectName(u"page"_s);
+        strip.setObjectName(u"strip"_s);
+        first.setObjectName(u"first question"_s);
+        second.setObjectName(u"second question"_s);
+        for (QDialog* const question : { &first, &second })
+        {
+            question->setWindowModality(Qt::WindowModal);
+            question->resize(200, 100);
+            question->show();
+            question->raise();
+            QVERIFY(isOnTop(*question));
+            QVERIFY(QTest::qWaitForWindowExposed(question));
+            QTRY_VERIFY(isAbove(page, edge) && isAbove(first, page) && isAbove(*question, page));
+            QVERIFY(isOnTop(strip));
+        }
+
+        const auto isRight = [&] { return isAbove(page, edge) && isAbove(first, page) && isAbove(second, page) && isOnTop(strip); };
+        for (const QWidget* const one : { &edge, &page, &strip, static_cast<QWidget*>(&first), static_cast<QWidget*>(&second) })
+        {
+            takeFromTop(*one);                              // Windows or another program did it.
+            QVERIFY(!isRight());
+            stage->arrange(all);
+            QVERIFY2(isRight(), qPrintable(one->objectName()));
+        }
+        putAbove(edge);                                     // All of them stay on top, and still nobody would see the question.
+        QVERIFY(!isRight());
+        stage->standBack(true);                             // For the file chooser. It would get below the page.
+        stage->arrange(all);
+        QVERIFY(!isRight());
+        stage->standBack(false);
+        QVERIFY(isRight());
+        putAbove(first);                                    // The user may put one question in front of the other,
+        putAbove(strip);                                    // and where the strip stands does not matter: nothing to do.
+        stage->arrange(all);
+        QVERIFY(isAbove(strip, first) && isAbove(first, second));
     }
 
     /** The keyboard is in a window of Edge inside the page then, and Qt does not hear that it leaves. */

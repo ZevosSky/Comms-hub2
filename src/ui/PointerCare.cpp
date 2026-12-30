@@ -24,6 +24,7 @@ bool PointerCare::eventFilter(QObject* watched, QEvent* event)
     if (watched->isWindowType())
     {
         if (event->isSinglePointEvent()) { m_place = static_cast<QSinglePointEvent*>(event)->globalPosition().toPoint(); }
+        if (event->type() == QEvent::WindowBlocked) { endPress(*watched); }
         return false;
     }
     if ((event->type() == QEvent::Show && !event->spontaneous()) || event->type() == QEvent::Leave)
@@ -50,15 +51,37 @@ bool PointerCare::eventFilter(QObject* watched, QEvent* event)
     case QEvent::WindowBlocked:
         if (auto* const button = qobject_cast<QAbstractButton*>(watched)) { button->setDown(false); }
         break;
+    case QEvent::MouseButtonPress:
+    case QEvent::MouseButtonDblClick:
+        if (const auto* const widget = qobject_cast<QWidget*>(watched)) { m_pressed = widget->window(); }
+        break;
     case QEvent::Move:
     case QEvent::Resize:
     case QEvent::ZOrderChange:
     case QEvent::MouseButtonRelease:                        // While a button is held nothing else is entered.
+        if (event->type() == QEvent::MouseButtonRelease && !static_cast<QMouseEvent*>(event)->buttons()) { m_pressed = nullptr; }
         if (auto* const widget = qobject_cast<QWidget*>(watched)) { lookLater(widget->window()); }
         break;
     default: break;
     }
     return false;
+}
+
+/**
+ * QWidgetWindow drops what was pressed when any window is stopped, and nothing that is held hears of the pointer any more until the
+ * next press. The dock's strip is a window of its own beside the page: an app or the strip itself that was just being pulled would
+ * stay like that, and the next click would drop it there.
+ */
+void PointerCare::endPress(const QObject& stopped)
+{
+    const QPointer<QWidget> window = std::exchange(m_pressed, nullptr);
+    if (!window || window->windowHandle() == &stopped) { return; } // That one hears it from Qt.
+    // As if the question had stopped it as well, for a moment: whoever waits for a release knows what to do then.
+    for (const QEvent::Type type : { QEvent::WindowBlocked, QEvent::WindowUnblocked })
+    {
+        QEvent event(type);
+        if (window) { QCoreApplication::sendEvent(window, &event); }
+    }
 }
 
 /**

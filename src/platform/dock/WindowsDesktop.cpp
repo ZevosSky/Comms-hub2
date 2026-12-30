@@ -10,6 +10,7 @@
 
 #include <shellapi.h>
 
+#include <algorithm>
 #include <cwchar>
 #include <utility>
 
@@ -52,6 +53,8 @@ bool fills(HWND window, const RECT& monitor)
     if (!window || !IsWindowVisible(window) || IsIconic(window) || !GetWindowRect(window, &area)) { return false; }
     return area.left <= monitor.left && area.top <= monitor.top && area.right >= monitor.right && area.bottom >= monitor.bottom;
 }
+
+bool staysOnTop(HWND window) { return (GetWindowLongPtrW(window, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0; }
 
 } // namespace
 
@@ -126,11 +129,32 @@ bool WindowsDesktop::isCovered(const QScreen& screen)
     return fills(m_film, monitor.rcMonitor);
 }
 
-
 bool WindowsDesktop::keepOnTop(HWND window)
 {
-    if (!window || (GetWindowLongPtrW(window, GWL_EXSTYLE) & WS_EX_TOPMOST)) { return false; }
+    return window && !staysOnTop(window) && putOnTop(window);
+}
+
+bool WindowsDesktop::putOnTop(HWND window)
+{
     return SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+}
+
+bool WindowsDesktop::isInOrder(const QList<HWND>& lowestFirst)
+{
+    struct Search
+    {
+        const QList<HWND>* wanted = nullptr;
+        QList<HWND> found;
+    };
+    Search search { &lowestFirst, {} };
+    // All in one go: walking from one to the next need not end while they move.
+    EnumWindows([](HWND one, LPARAM to) -> BOOL
+    {
+        auto& in = *reinterpret_cast<Search*>(to);
+        if (in.wanted->contains(one)) { in.found.prepend(one); } // They come from the top.
+        return TRUE;
+    }, reinterpret_cast<LPARAM>(&search));
+    return search.found == lowestFirst && std::ranges::all_of(lowestFirst, staysOnTop);
 }
 
 } // namespace hub

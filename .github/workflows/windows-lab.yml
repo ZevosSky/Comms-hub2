@@ -9,7 +9,10 @@ name: Windows lab
 # With "storage" the self-test does one thing only, for twenty minutes: two apps sign in, their browser is ended by force, they come back, sign
 # in, the program ends, and they come back again. The lines "a browser with two apps was ended by force" have the counts. It fails at the first
 # loss, and the lines before that say what lies on the disk: see src/app/SelfTestStorage.h. "storage-before" is the same without the remedy of
-# src/engine/common/StorageLogs.h. There a FAIL is what is expected, so the run fails only if the program did not come to its end.
+# src/engine/common/StorageLogs.h. There a FAIL is what is expected, so the run fails only if the program did not come to its end. Its last
+# check puts half a record into the list of files of the first app, and one into the log of the second. Without the remedy the first one should
+# miss what it stored only once at the second start, and the second one its newest value. An app that misses nothing says that Edge does not do
+# what Chromium's source says, and the lines after it say what lies on the disk.
 # Or some groups of the desktop test run with the program of this branch, in about a quarter of an hour. Their names are in
 # Test::groups() in tests/windows/desktop_test.cpp, how to read the lines is at its top, and small pictures are in the log.
 # Or Windows and Edge are asked how safe the sign-ins are, on the disk ("disk") and from other programs ("access"), and which protections

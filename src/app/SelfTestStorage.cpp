@@ -168,13 +168,16 @@ QStringList describeStorage(const QString& profileFolder, const QStringList& val
     return lines;
 }
 
-bool cutStorageShort(const QString& profileFolder)
+bool cutStorageShort(const QString& profileFolder, Cut where)
 {
     // A sum, the length and the kind of a record of 200 bytes, and then nothing.
     static constexpr std::array<char, 7> Half { '\x12', '\x34', '\x56', '\x78', '\xC8', '\0', '\1' };
     const QString database = storageOf(profileFolder).constFirst();
-    const LogEnd end = endOfLog(database);
+    const LogEnd end = where == Cut::Log ? endOfLog(database) : endOfList(database);
     if (end.log.isEmpty() || isDatabaseOpen(database)) { return false; }
+    // LevelDB writes to its list when it has begun a new log. So there is one, and the next start has to write to the list again. No number is
+    // as high as this one yet.
+    if (where == Cut::List && !QFile(database + u"/900000.log"_s).open(QIODevice::WriteOnly)) { return false; }
 #ifdef Q_OS_WIN
     // For nobody else, so Windows refuses it as long as anybody has it open.
     const HANDLE file = CreateFileW(whole(end.log).c_str(), FILE_APPEND_DATA, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);

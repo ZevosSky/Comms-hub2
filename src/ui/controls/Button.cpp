@@ -64,8 +64,9 @@ void ShellButton::setTexts(const QString& accessibleName, const QString& toolTip
 void ShellButton::setUseful(bool useful)
 {
     if (isUseful() == useful) { return; }
-    m_isSpent = !useful && hasFocus();
+    m_isSpent = !useful && window()->focusWidget() == this; // Also behind a question, from where the keyboard comes back.
     if (m_isSpent) { setDown(false); }                  // It may be held, and repeat itself.
+    if (isEnabled()) { accessible::tell(*this, accessible::Change::Useful); } // Else Qt does.
     setEnabled(useful || m_isSpent);
     update();
 }
@@ -209,6 +210,7 @@ void SignButton::setChosen(bool chosen)
 {
     if (m_chosen == chosen) { return; }
     m_chosen = chosen;
+    accessible::tell(*this, accessible::Change::On);
     update();
 }
 
@@ -216,7 +218,7 @@ void SignButton::paintEvent(QPaintEvent*)
 {
     const Theme& theme = theme::current();
     ControlState state = controlState();
-    state.chosen = m_chosen;
+    state.chosen = m_chosen.value_or(false);
     state.paired = m_paired;
     QPainter painter(this);
     theme.paintButton(painter, rect(), m_look, state);

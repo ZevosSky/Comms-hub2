@@ -141,6 +141,7 @@ private:
     Step* m_less;
     Step* m_more;
     int m_column = 0;
+    bool m_isAsked = false;                             ///< Somebody has pressed, and the value has not changed yet.
 };
 
 namespace rows

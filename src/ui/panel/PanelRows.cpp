@@ -246,8 +246,7 @@ protected:
             m_command->setGlyph(glyphOf(command.action.verb));
             m_command->setTexts(command.accessibleName.isEmpty() ? command.text : command.accessibleName, command.tip);
             m_command->setOnce(m_isApp);
-            // Where the keyboard is it stays: from a button that goes off Qt hands the focus on, perhaps to a switch.
-            m_command->setEnabled(command.enabled || window()->focusWidget() == m_command);
+            m_command->setUseful(command.enabled);
         }
         m_command->setVisible(!command.text.isEmpty());
         place();

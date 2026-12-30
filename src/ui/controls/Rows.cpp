@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 namespace hub
 {
@@ -167,6 +168,7 @@ public:
         update();
     }
     const QString& label() const { return m_label; }
+    accessible::Painted painted() const override { return { .isOpen = m_choice->isOpen() }; }
 
 protected:
     void paintEvent(QPaintEvent*) override
@@ -200,6 +202,7 @@ ChoiceRow::ChoiceRow(const QString& text, QWidget* parent)
     : QWidget(parent), m_head(new Head(text, this)), m_list(new QWidget(this)), m_spread(new Tween(this, [this](double) { place(); emit heightChanged(); }))
 {
     m_list->hide();
+    m_list->setAccessibleName(text);
     m_head->installEventFilter(this);
     connect(m_head, &QPushButton::clicked, this, [this] { setOpen(!m_open); });
 }
@@ -248,6 +251,7 @@ void ChoiceRow::setOpen(bool open)
     m_open = open;
     emit openChanged(open);                                 // Before it grows, so whoever places it knows why, or closes it again.
     if (m_open != open) { return; }
+    accessible::tell(*m_head, accessible::Change::Open);
     if (open)
     {
         m_list->show();
@@ -364,6 +368,8 @@ public:
         update();
     }
     const QString& value() const { return m_value; }
+    void setButton(bool isButton) { m_isButton = isButton; }
+    accessible::Painted painted() const override { return { .isText = !m_isButton }; }
     QSize sizeHint() const override { return { widthOf(m_value, isEnabled()), theme::current().buttonHeight(ButtonLook::Command) }; }
     static int widthOf(const QString& value, bool canReset)
     {
@@ -390,6 +396,7 @@ protected:
 private:
     static constexpr int SignGap = 6;
     QString m_value;
+    bool m_isButton = false;                            ///< A press can set it back, if not always.
 };
 
 StepperRow::StepperRow(const QString& text, bool vertical, QWidget* parent)
@@ -397,9 +404,11 @@ StepperRow::StepperRow(const QString& text, bool vertical, QWidget* parent)
       m_less(new Step(vertical ? Glyph::Previous : Glyph::Minus, true, this)), m_more(new Step(vertical ? Glyph::Next : Glyph::Plus, false, this))
 {
     m_value->setEnabled(false);
-    connect(m_less, &QPushButton::clicked, this, [this] { emit stepped(-1); });
-    connect(m_more, &QPushButton::clicked, this, [this] { emit stepped(1); });
-    connect(m_value, &QPushButton::clicked, this, &StepperRow::resetRequested);
+    setAccessibleName(text);
+    m_value->setAccessibleDescription(text);
+    connect(m_less, &QPushButton::clicked, this, [this] { m_isAsked = true; emit stepped(-1); });
+    connect(m_more, &QPushButton::clicked, this, [this] { m_isAsked = true; emit stepped(1); });
+    connect(m_value, &QPushButton::clicked, this, [this] { m_isAsked = true; emit resetRequested(); });
 }
 
 void StepperRow::setValue(const QString& value, const QString& toolTip)
@@ -408,6 +417,7 @@ void StepperRow::setValue(const QString& value, const QString& toolTip)
     if (this->toolTip() != tip) { setToolTip(tip); }
     if (m_value->value() == value) { return; }
     m_value->setValue(value);
+    if (std::exchange(m_isAsked, false)) { theme::announce(this, value, false); } // Whoever pressed is on the sign, and that says nothing new.
     place();
     updateGeometry();
 }
@@ -416,6 +426,9 @@ void StepperRow::setSteps(const QString& lessName, const QString& lessTip, bool 
 {
     m_less->setTexts(lessName, lessTip);
     m_more->setTexts(moreName, moreTip);
+    // "Lower" alone could be anything. A tip that says more than the name is what they are to hear.
+    m_less->setAccessibleDescription(lessTip == lessName ? m_label : QString());
+    m_more->setAccessibleDescription(moreTip == moreName ? m_label : QString());
     m_less->setUseful(canLess);                         // At the end of the range the keyboard stays. The other step would lead back.
     m_more->setUseful(canMore);
 }
@@ -423,6 +436,7 @@ void StepperRow::setSteps(const QString& lessName, const QString& lessTip, bool 
 void StepperRow::setReset(const QString& name, bool canReset)
 {
     m_value->setTexts(m_value->value() + (name.isEmpty() ? QString() : QStringLiteral(", ") + name), canReset ? name : QString());
+    m_value->setButton(!name.isEmpty());
     if (m_value->isEnabled() == canReset) { return; }
     m_value->setEnabled(canReset);
     place();

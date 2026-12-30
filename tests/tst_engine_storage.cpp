@@ -83,7 +83,7 @@ QMap<QString, QByteArray> filesIn(const QString& folder)
     for (QDirIterator all(folder, QDir::Files | QDir::Hidden, QDirIterator::Subdirectories); all.hasNext();)
     {
         QFile file(all.next());
-        files.insert(QDir(folder).relativeFilePath(file.fileName()), file.open(QIODevice::ReadOnly) ? file.readAll() : "?");
+        files.insert(QDir(folder).relativeFilePath(file.fileName()), file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray("?"));
     }
     return files;
 }

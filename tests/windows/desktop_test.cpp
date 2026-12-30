@@ -1803,6 +1803,8 @@ private:
     static std::string hex(COLORREF c) { return print("#%02x%02x%02x", GetRValue(c), GetGValue(c), GetBValue(c)); }
     static int brightness(COLORREF c) { return (GetRValue(c) * 3 + GetGValue(c) * 6 + GetBValue(c)) / 10; }
 
+    static constexpr COLORREF Behind = RGB(0, 200, 0);
+
     struct Moment
     {
         double ms = 0;                   ///< Since the window was there.
@@ -1856,8 +1858,12 @@ private:
     void watchAppearing(const std::string& step, const std::function<void()>& appear, bool mayBeBlack)
     {
         // Windows lets a window appear little by little, and what is behind shines through: a light window is never darker than this.
-        const Stranger behind(L"Behind", primary().rcWork, WS_EX_TOOLWINDOW, RGB(0, 200, 0));
-        SetWindowPos(behind.handle(), HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        // It lies above all other windows. Below them the console of GitHub's machine was what shone through, and that is nearly black.
+        const Stranger behind(L"Behind", primary().rcWork, WS_EX_TOOLWINDOW, Behind);
+        for (const HWND above : { HWND_TOPMOST, HWND_NOTOPMOST })
+        {
+            SetWindowPos(behind.handle(), above, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        }
         pause(500);
         std::atomic<bool> over = false;
         std::vector<Moment> moments;
@@ -1881,6 +1887,7 @@ private:
         }
         m_report.decides(step + print(": %zu pictures in %.0f ms. The middle of the window", moments.size(), moments.back().ms) + colours);
         m_report.show(step + print(", the darkest picture, after %.0f ms", worst->ms), worst->picture, Album::Why::Chosen);
+        m_report.check(moments.back().middle != Behind, step + ": the window comes before what was there", "its middle is still " + hex(Behind));
         if (!mayBeBlack) { m_report.check(worst->black < 25, step + ": the window is never black", print("%d %% of it were, after %.0f ms", worst->black, worst->ms)); }
     }
 

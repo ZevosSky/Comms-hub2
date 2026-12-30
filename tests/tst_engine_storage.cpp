@@ -120,6 +120,7 @@ private slots:
     void beginsANewLog();
     void leavesWhatIsWhole();
     void leavesWhatItCannotHelp();
+    void needsRoomOnTheDisk();
     void countsEveryNumber();
 };
 
@@ -267,6 +268,39 @@ void EngineStorage::leavesWhatItCannotHelp()
     makeDatabase(profile + Storage, Whole, Half);
     QCOMPARE(endOfList(profile + Storage).log, profile + Storage + u"/MANIFEST-000001"_s);
     QCOMPARE(endOfList(profile + Storage).brokenAt, Whole.size());
+}
+
+/** LevelDB opens such a database on a full disk, but not one with a new log, and then Chromium deletes localStorage. IndexedDB it does not. */
+void EngineStorage::needsRoomOnTheDisk()
+{
+    const QTemporaryDir folder;
+    const QString profile = folder.path();
+    makeDatabase(profile + Storage, Half);
+    makeDatabase(profile + Site, Half);
+    const auto isFull = [](const QString&) { return qint64(0); };
+    QTest::ignoreMessage(QtWarningMsg, QRegularExpression(u"^app-chat .* too little room on the disk: all of it stays as it is$"_s));
+    QTest::ignoreMessage(QtWarningMsg, QRegularExpression(u"^app-chat a browser was ended .* begins a new log$"_s));
+    QCOMPARE(beginNewLogs(profile, u"app-chat"_s, isFull), 1);
+    QVERIFY(QFile::exists(profile + Site + u"/000004.log"_s));
+    const QMap<QString, QByteArray> before = filesIn(profile);
+    int asked = 0;
+    for (const qint64 room : { qint64(0), qint64(100'000), qint64(64 * 1024 * 1024) + Half.size() - 1 })
+    {
+        const auto freeBytes = [&](const QString& database) { asked += database == profile + Storage ? 1 : 100; return room; };
+        QTest::ignoreMessage(QtWarningMsg, QRegularExpression(u"^app-chat .* too little room on the disk: all of it stays as it is$"_s));
+        QCOMPARE(beginNewLogs(profile, u"app-chat"_s, freeBytes), 0);
+        QCOMPARE(filesIn(profile), before);
+    }
+    QCOMPARE(asked, 3);
+    // As soon as there is room again, or if nobody can say.
+    for (const qint64 room : { qint64(64 * 1024 * 1024) + Half.size(), qint64(-1) })
+    {
+        QTest::ignoreMessage(QtWarningMsg, QRegularExpression(u"^app-chat a browser was ended .* begins a new log$"_s));
+        QCOMPARE(beginNewLogs(profile, u"app-chat"_s, [room](const QString&) { return room; }), 1);
+        QVERIFY(QFile::remove(profile + Storage + u"/000004.log"_s));
+    }
+    QVERIFY(freeBytesFor(profile) > 0);
+    QCOMPARE(freeBytesFor(profile + u"/none"_s), -1);
 }
 
 /** Tables, lists and logs share them. */

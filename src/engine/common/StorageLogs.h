@@ -17,6 +17,12 @@
  * writes there again. So an empty file with the next number is all it takes. LevelDB does the same whenever a log is full, so it is prepared
  * for that at any moment, also after another end by force. Nothing that is there is changed or deleted in here.
  *
+ * A FULL DISK leaves half records by itself. LevelDB alone can open such a database without writing anything, but after the new log it has to
+ * write a table first. If it can't, it refuses.
+ *  - After that Chromium deletes localStorage, whatever the reason was. So that stays as it is until there is room again.
+ *  - IndexedDB it deletes only if that is broken. The page has none while the disk is full, and then has everything. Without the new log it
+ *    would go on behind the half record, and be broken at a later start.
+ *
  * What was being written is lost once, as before. The list of tables (MANIFEST) can be cut off in the same way, though it is written far more
  * seldom. A new log makes LevelDB write there at once, so then everything stays as it is, and the database may be lost as before: LevelDB
  * refuses it at the start after its next write there, and Chromium deletes it. With a LevelDB that wrote all the time and was ended at any
@@ -30,6 +36,8 @@
 #include <QByteArray>
 #include <QString>
 #include <QStringList>
+
+#include <functional>
 
 namespace hub
 {
@@ -54,8 +62,11 @@ LogEnd endOfList(const QString& database);
 /** The folders of the databases in which the pages of a profile store something: localStorage, and IndexedDB for each site. They may not be there. */
 QStringList storageOf(const QString& profileFolder);
 
+/** How much this user can still write to the disk with this folder. -1: nobody knows. */
+qint64 freeBytesFor(const QString& folder);
+
 /** Before a browser gets this profile, and while none has it. Costs a few small reads. Returns how many databases have got a new log.
- *  `profile`: its name, for the program's own log. */
-int beginNewLogs(const QString& profileFolder, const QString& profile);
+ *  `profile`: its name, for the program's own log. `freeBytes`: only the tests have a disk of their own. */
+int beginNewLogs(const QString& profileFolder, const QString& profile, const std::function<qint64(const QString&)>& freeBytes = &freeBytesFor);
 
 } // namespace hub

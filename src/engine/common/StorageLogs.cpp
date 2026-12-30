@@ -8,6 +8,7 @@
 #include <QFile>
 #include <QLoggingCategory>
 #include <QRegularExpression>
+#include <QStorageInfo>
 #include <QStringList>
 
 #include <algorithm>
@@ -31,6 +32,8 @@ constexpr qsizetype HeaderBytes = 7; // Four for the sum, two for the length, on
 enum Kind : std::uint8_t { Full = 1, First = 2, Middle = 3, Last = 4 };
 
 constexpr qint64 MostOfCurrent = 64;
+constexpr QLatin1StringView LocalStorage("/Local Storage/leveldb");
+constexpr qint64 SpareBytes = 64 * 1024 * 1024; ///< An estimate: LevelDB writes a few MB at most, but the browser itself writes at the same time.
 
 std::uint8_t byteAt(const QByteArray& bytes, qsizetype at)
 {
@@ -97,11 +100,12 @@ Files filesOf(const QString& database)
     return files;
 }
 
-bool beginNewLog(const QString& database, const QString& profile)
+bool beginNewLog(const QString& database, const QString& profile, const std::function<qint64(const QString&)>& freeBytes)
 {
     const Files files = filesOf(database);
     if (files.newestLog.isEmpty()) { return false; }
-    const bool isLogWhole = endOf(files.newestLog).brokenAt < 0;
+    const LogEnd log = endOf(files.newestLog);
+    const bool isLogWhole = log.brokenAt < 0;
     const LogEnd list = endOfList(database);
     if (isLogWhole && list.brokenAt < 0) { return false; }
     // Neither the name of the database, which has a site in it, nor what is in there.
@@ -113,6 +117,12 @@ bool beginNewLog(const QString& database, const QString& profile)
     {
         // Should LevelDB refuse the database later, Chromium deletes all of it, also what LevelDB has said about it. So this has to say it.
         note(u"and the list of its files is not whole%1: all of it stays as it is"_s.arg(isLogWhole ? QString() : u" either"_s));
+        return false;
+    }
+    // What is in the log becomes a table. For IndexedDB it is better to wait for room than to go on without the new log.
+    if (const qint64 room = database.endsWith(LocalStorage) ? freeBytes(database) : -1; room >= 0 && room < SpareBytes + log.bytes)
+    {
+        note(u"and there is too little room on the disk: all of it stays as it is"_s);
         return false;
     }
     QFile next(database + u'/' + QString::number(files.highest + 1).rightJustified(6, u'0') + u".log"_s);
@@ -164,7 +174,7 @@ LogEnd endOfList(const QString& database)
 
 QStringList storageOf(const QString& profileFolder)
 {
-    QStringList databases { profileFolder + u"/Local Storage/leveldb"_s };
+    QStringList databases { profileFolder + LocalStorage };
     const QDir sites(profileFolder + u"/IndexedDB"_s);
     for (const QString& site : sites.entryList({ u"*.leveldb"_s }, QDir::Dirs | QDir::NoDotAndDotDot)) { databases.append(sites.filePath(site)); }
     // Frames of other sites have theirs apart, and so has whatever a site has put into a bucket of its own.
@@ -176,10 +186,16 @@ QStringList storageOf(const QString& profileFolder)
     return databases;
 }
 
-int beginNewLogs(const QString& profileFolder, const QString& profile)
+qint64 freeBytesFor(const QString& folder)
+{
+    const QStorageInfo disk(folder);
+    return disk.bytesTotal() > 0 ? disk.bytesAvailable() : -1; // Some have nothing to say about it, and say 0 of 0.
+}
+
+int beginNewLogs(const QString& profileFolder, const QString& profile, const std::function<qint64(const QString&)>& freeBytes)
 {
     const QStringList databases = storageOf(profileFolder);
-    return static_cast<int>(std::ranges::count_if(databases, [&](const QString& database) { return beginNewLog(database, profile); }));
+    return static_cast<int>(std::ranges::count_if(databases, [&](const QString& database) { return beginNewLog(database, profile, freeBytes); }));
 }
 
 } // namespace hub

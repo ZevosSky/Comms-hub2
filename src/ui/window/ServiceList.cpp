@@ -374,7 +374,14 @@ AppTile::AppTile(ServiceList& list, const rail::Tile& tile)
     setFocusPolicy(Qt::NoFocus);
     setCursor(Qt::PointingHandCursor);
     setObjectName(tile.service.id);                         // For ClickRow: what it says changes with every message.
-    setTexts(tile.description, tile.description);
+    describe();
+}
+
+void AppTile::describe()
+{
+    setTexts(m_tile.description, m_tile.description);
+    // Else only the plate says so.
+    if (const QString place = m_tile.open ? QStringLiteral("open") : QString(); accessibleDescription() != place) { setAccessibleDescription(place); }
 }
 
 void AppTile::render(const rail::Tile& tile)
@@ -384,7 +391,7 @@ void AppTile::render(const rail::Tile& tile)
     const bool marked = !m_tile.badge.isEmpty() || m_tile.trouble;
     const bool rested = m_tile.resting;
     m_tile = tile;
-    setTexts(tile.description, tile.description);
+    describe();
     if (rested != tile.resting) { m_rest->go(tile.resting ? 1 : 0, motion.slide, motion.out); }
     if (!marked && (!tile.badge.isEmpty() || tile.trouble))
     {

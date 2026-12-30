@@ -6,9 +6,9 @@ bottom.
 Comms Hub shows Gmail, Google Calendar and Tasks, Discord, Messenger, Slack, Teams and other web apps in one window. It is a C++20 program with
 Qt 6 and Microsoft's WebView2 (Edge). It replaces an Electron app of the same name, version 1.4.0, which may be installed here as well.
 
-GitHub's machines run the unit tests, the self-test, the desktop test and a stress test with every build. Do not repeat those. Your job is what
-those machines cannot show: a real graphics card, real monitors, a PC on which much else runs, standby, real memory use, and, with the owner at
-the keyboard, real accounts.
+GitHub's machines run the unit tests, the self-test, the desktop test and a stress test with every build. Of those only the self-test is worth
+doing here as well. Your job is what those machines cannot show: a real graphics card, real monitors, a virus scanner, a PC on which much else
+runs, standby, real memory use, and, with the owner at the keyboard, real accounts.
 
 **Where this stands:** the first look with an empty folder was done on 2026-12-29, on a PC with one screen. Part 1 is what it left open, and takes
 half an hour. **Part 2 is new: the real accounts, a second monitor, the memory.** The installer, the update and "Start at login" come later, with
@@ -18,13 +18,14 @@ a practice release.
 
 1. **The owner signs in, you never do.** Never type, ask for, read or write down a password, a code, a PIN or a passkey. What you read or see goes
    to the company that runs you, and into your log. So once an account is open, take no picture of the screen and read no page, also not by
-   accessibility, unless the owner says yes to that very one: ask them what they see.
+   accessibility, unless the owner says yes to that very one: ask them what they see. Before that, a picture shows Comms Hub's window only.
 2. **A sign-in that is refused is not tried a second time,** not on another way either. Refused means that the service does not want this program
    or suspects something: "may not be secure", "unusual activity", "too many tries". Write down the words and go on with the next app. A password
    that was mistyped the owner may correct once.
 3. **No Comms Hub with real accounts is ended by force,** old or new, by nobody: it can lose sign-ins and messages. It ends only with "Quit Comms
-   Hub" in the menu of its tray icon. If it hangs, leave it alone, write down since when, and ask the owner. Elsewhere end only what you started yourself, by
-   its process id, and never `msedgewebview2.exe` by its name: Teams, Outlook and Windows use it too.
+   Hub" in the menu of its tray icon, and when it then asks a question, the owner answers it. If it hangs, leave it alone, write down since
+   when, and ask the owner. Elsewhere end only what you started yourself, by its process id, and never `msedgewebview2.exe` by its name: Teams,
+   Outlook and Windows use it too.
 4. **Where real accounts are,** leave "Encrypt sign-ins" as it is, in a new folder off, and never use "Remove app", "Sign out and clear data",
    "Forgotten?" or "Start afresh".
 5. **Do not open what holds sign-ins or addresses:** no file in `%LOCALAPPDATA%\Comms Hub Native`, in `%LOCALAPPDATA%\Comms Hub Trial` or in the
@@ -54,7 +55,8 @@ gh run download <run id> -R ZevosSky/Comms-hub2 -n comms-hub-native-windows -D "
 Expand-Archive "$folder\package-<run id>\Comms-Hub-Native-windows-x64.zip" "$folder\zip-<run id>"
 ```
 
-The first look had run 52582512500. If this is the same one, nothing is new: leave out the rest of Part 1.
+The first look had run 52582512500. If this is the same one, leave out 1.2 and the first two rows of 1.3: nothing is new there. The other rows
+were not done then, so they are worth it with any build.
 
 These are the only commands of `gh` that you need. If it is not there or not signed in, the owner downloads the artifact with the browser. Leave
 `Comms-Hub-Native-Setup.exe` where it is. Note the run id, the commit and the SHA-256 of the .zip (`Get-FileHash`), Windows' version, whether the
@@ -78,7 +80,7 @@ Right: exit code 0 and a last line "Every check passed". Keep the file of one th
 
 ### 1.3 What was wrong or open the first time
 
-- Quit every other Comms Hub first, or have the owner do it: the tray icons look the same.
+- First the owner quits every other Comms Hub: the tray icons look the same, and you could quit the wrong one.
 - **Never start this copy without `--profile-dir`,** also not by a double click. It would open the owner's own folder with the sign-ins.
 
 ```powershell
@@ -93,6 +95,7 @@ Start-Process "$folder\zip-<run id>\comms-hub.exe" "--profile-dir `"$folder\empt
 | 4 | **By hand:** the tray icon: open, close the window with "Keep running when closed" on, open, quit | Ten seconds after "Quit", with the encryption off, `comms-hub.exe` and its Edge are gone. Go by the process ids |
 | 5 | "Find in page" (Ctrl+F) with a word that is on the sign-in page | It is marked, and the bar counts it |
 | 6 | Start it three times and watch, with the system's title bar as well | No black or white flash. The title bar is as dark or light as the program |
+| 7 | The virus scanner's own history (Defender: Windows Security, Protection history) | Nothing about these files, and all that the .zip holds is still in its folder |
 
 ## Part 2: with the owner, with real accounts
 
@@ -122,7 +125,7 @@ The phone for the second step and Messenger's PIN should be at hand. Mails about
 | | What the owner does | What to write down |
 | --- | --- | --- |
 | 1 | **Gmail**: sign in | Is it refused ("This browser or app may not be secure"), before or after the password? **This decides whether there can be a release.** The exact words, and the address up to the first `?` |
-| 2 | Calendar and Tasks | Already signed in through Gmail? |
+| 2 | Calendar and Tasks, but not if Google has refused Gmail: it is the same sign-in | Already signed in through Gmail? |
 | 3 | **Slack**: sign in with the code from the mail, start a huddle | Does the huddle want Chrome or Firefox? The exact words. Does a second workspace open here or in the browser? |
 | 4 | **Messenger**: sign in, then a call | Does everything stay in the window? **Without the PIN, stop at the question for it:** a reset can cost the older chats |
 | 5 | **Discord**: sign in, join a voice channel | Hear and be heard; watch a stream; share a window, then a screen |

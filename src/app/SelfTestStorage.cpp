@@ -13,6 +13,7 @@
 #include <QRegularExpression>
 
 #include <algorithm>
+#include <array>
 
 #ifdef Q_OS_WIN
 #include "vault/Disk.h"
@@ -161,6 +162,27 @@ QStringList describeStorage(const QString& profileFolder, const QStringList& val
         for (const QString& line : describeDatabase(database, values)) { lines.append(u"  "_s + line); }
     }
     return lines;
+}
+
+bool cutStorageShort(const QString& profileFolder)
+{
+    // A sum, the length and the kind of a record of 200 bytes, and then nothing.
+    static constexpr std::array<char, 7> Half { '\x12', '\x34', '\x56', '\x78', '\xC8', '\0', '\1' };
+    const QString database = storageOf(profileFolder).constFirst();
+    const LogEnd end = endOfLog(database);
+    if (end.log.isEmpty() || isDatabaseOpen(database)) { return false; }
+#ifdef Q_OS_WIN
+    // For nobody else, so Windows refuses it as long as anybody has it open.
+    const HANDLE file = CreateFileW(whole(end.log).c_str(), FILE_APPEND_DATA, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) { return false; }
+    DWORD written = 0;
+    const bool isDone = WriteFile(file, Half.data(), DWORD(Half.size()), &written, nullptr) && written == Half.size();
+    CloseHandle(file);
+    return isDone;
+#else
+    QFile file(end.log);
+    return file.open(QIODevice::WriteOnly | QIODevice::Append) && file.write(Half.data(), Half.size()) == qint64(Half.size());
+#endif
 }
 
 } // namespace hub

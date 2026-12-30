@@ -760,6 +760,9 @@ The engine tests need a display and a user other than root and, on Ubuntu 23.10 
 `build-test/comms-hub`, `build-test/tst_engine_views`, `build-test/tst_engine_devtools`, `build-test/tst_engine_vault` and
 `build-test/tst_app_mail`, made as in "Build on Linux". Those for the encrypted folder are skipped without `fuse3`.
 
+- `COMMSHUB_SELF_TEST_STORAGE=mended build-test/comms-hub --self-test` ends the browser by force (on Linux only the pages) and starts
+  again for three minutes, and says at the first loss what lies on the disk. With `unmended` Comms Hub does nothing about it. On GitHub's
+  Windows: `windows-lab.yml` with "storage".
 - `COMMSHUB_TEST_MOUNT=1 build-test/tst_engine_views` runs all tests of the engine on the encrypted folder.
 - `COMMSHUB_TEST_KILLS=40 build-test/tst_engine_vault losesNothingToAKill` ends the browser, the helper and both by force while a page
   writes, 40 times each. For before a release; the usual run does it twice.

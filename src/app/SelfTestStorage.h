@@ -28,4 +28,8 @@ bool isDatabaseOpen(const QString& database);
 /** `profileFolder`: as StorageLogs.h has it. `values`: of every sign-in so far, the first one first. */
 QStringList describeStorage(const QString& profileFolder, const QStringList& values);
 
+/** Leaves half a record at the end of the log of localStorage, as a browser does that is ended between two calls. False: it can't be done as
+ *  long as somebody has the database open, or there is none. */
+bool cutStorageShort(const QString& profileFolder);
+
 } // namespace hub

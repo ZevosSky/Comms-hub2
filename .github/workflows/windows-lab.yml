@@ -4,6 +4,10 @@ name: Windows lab
 # The real Edge is asked what its documentation leaves open. That checks nothing, and its log is the result. The questions, and
 # how to read the lines, are at the top of tests/lab/webview2_lab.cpp.
 # With "self-test" the program is built instead, and only its self-test runs: ten minutes in place of half an hour.
+# With "storage" the self-test does one thing only, for twenty minutes: two apps sign in, their browser is ended by force, they come back, sign
+# in, the program ends, and they come back again. The lines "a browser with two apps was ended by force" have the counts. It fails at the first
+# loss, and the lines before that say what lies on the disk: see src/app/SelfTestStorage.h. "storage-before" is the same without the remedy of
+# src/engine/common/StorageLogs.h. There a FAIL is what is expected, so the run fails only if the program did not come to its end.
 # Or some groups of the desktop test run with the program of this branch, in about a quarter of an hour. Their names are in
 # Test::groups() in tests/windows/desktop_test.cpp, how to read the lines is at its top, and small pictures are in the log.
 # Or Windows and Edge are asked how safe the sign-ins are, on the disk ("disk") and from other programs ("access"), and which protections
@@ -22,7 +26,7 @@ on:
   workflow_dispatch:
     inputs:
       questions:
-        description: Letters of the questions, A to L, or "all" (19 minutes). F to J take 7, K takes 4, L takes 5 and is best asked alone. Or "self-test"
+        description: Letters of the questions, A to L, or "all" (19 minutes). F to J take 7, K takes 4, L takes 5 and is best asked alone. Or "self-test", "storage" or "storage-before"
         type: string
         default: FGHIJ
       desktop:
@@ -96,7 +100,7 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: ${{ inputs.update && 75 || inputs.stress && 60 || 40 }}
     env:
-      WHAT: ${{ inputs.update && 'update' || inputs.stress && 'stress' || inputs.security != 'no' && 'security' || inputs.desktop && 'desktop' || inputs.questions == 'self-test' && 'self-test' || 'lab' }}
+      WHAT: ${{ inputs.update && 'update' || inputs.stress && 'stress' || inputs.security != 'no' && 'security' || inputs.desktop && 'desktop' || inputs.questions == 'self-test' && 'self-test' || startsWith(inputs.questions, 'storage') && 'storage' || 'lab' }}
       NEEDS_STAGE: ${{ inputs.update || inputs.security == 'no' && inputs.desktop != '' || inputs.security == 'hardening' || inputs.security == 'all' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -140,7 +144,9 @@ jobs:
             exit 0
           fi
           if [ -z "$DESKTOP" ]; then
-            if ! [[ "$QUESTIONS" =~ ^([A-La-l]+|all|self-test)$ ]]; then echo "::error::Letters from A to L, \"all\" or \"self-test\""; exit 1; fi
+            if ! [[ "$QUESTIONS" =~ ^([A-La-l]+|all|self-test|storage|storage-before)$ ]]; then
+              echo "::error::Letters from A to L, \"all\", \"self-test\", \"storage\" or \"storage-before\""; exit 1
+            fi
             exit 0
           fi
           known=$(grep -oE '\{ "[a-z-]+", &Test::' tests/windows/desktop_test.cpp | cut -d'"' -f2)
@@ -169,7 +175,7 @@ jobs:
         env:
           TARGETS: ${{ inputs.update && 'comms-hub broken_update' || inputs.stress && 'comms-hub stress' || inputs.security == 'all' && 'disk_lab access_lab hardening_lab comms-hub' || inputs.security == 'hardening' && 'hardening_lab comms-hub'
             || inputs.security != 'no' && format('{0}_lab', inputs.security) || inputs.desktop && 'comms-hub desktop-test tst_ui_window_home'
-            || inputs.questions == 'self-test' && 'comms-hub' || 'webview2_lab' }}
+            || (inputs.questions == 'self-test' || startsWith(inputs.questions, 'storage')) && 'comms-hub' || 'webview2_lab' }}
         run: |
           $qt = $env:QT_FOLDER
           $more = @()
@@ -206,6 +212,35 @@ jobs:
             if (-not $ended -or $p.ExitCode -ne 0) { $failed = 1 }
           }
           exit $failed
+      # Each of them ends by itself after five minutes at the latest. At the first loss nothing more is started: all that is known then is in the log.
+      - name: Storage after an end by force
+        if: env.WHAT == 'storage'
+        timeout-minutes: 24
+        shell: pwsh
+        env:
+          COMMSHUB_SELF_TEST_STORAGE: ${{ inputs.questions == 'storage-before' && 'unmended' || 'mended' }}
+        run: |
+          packaging/windows/webview2-runtime.ps1
+          windeployqt --release build/comms-hub.dll | Out-Null
+          tests/windows/crashes.ps1 keep
+          $before = $env:COMMSHUB_SELF_TEST_STORAGE -eq "unmended"
+          $lost = @{}
+          foreach ($way in "--self-test", "--self-test --encrypt", "--self-test", "--self-test --encrypt") {
+            if ($lost[$way]) { continue }
+            "======== $way, $env:COMMSHUB_SELF_TEST_STORAGE"
+            $p = Start-Process build/comms-hub.exe $way -PassThru -RedirectStandardOutput self-test.txt
+            $null = $p.Handle # Without this the exit code stays empty.
+            $ended = $p.WaitForExit(330000)
+            if (-not $ended) { $p.Kill($true) }
+            Get-Content self-test.txt
+            if (-not $ended) { "not done after five minutes and a half"; exit 1 }
+            "code $($p.ExitCode)"
+            if ($p.ExitCode -notin 0, 1) { tests/windows/crashes.ps1 show; exit 1 }
+            if ($p.ExitCode -and -not $before) { exit 1 }
+            # What is to come after it is not worth the time, unless it is about the other way.
+            if (Select-String -Quiet "^FAIL  what two apps have stored" self-test.txt) { $lost[$way] = $true }
+          }
+          exit 0
       # In the same folder: only what is another file there is compiled again.
       - name: The stress test as it was
         if: env.WHAT == 'stress' && inputs.stress_before != ''

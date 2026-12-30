@@ -337,7 +337,8 @@ private slots:
         hear();
         ask(*this);
         QTRY_COMPARE(answers.size(), 3);
-        QCOMPARE(desktop->questions().value(2).role, Role::Window);
+        QCOMPARE(desktop->questions().last().serial, desktop->pressed()); // Ours. Qt has asked for the new window itself.
+        QCOMPARE(desktop->questions().last().role, Role::Window);
         desktop->activate(false);
         QTRY_VERIFY(!qGuiApp->focusWindow());
         window.close();

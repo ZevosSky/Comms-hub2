@@ -305,7 +305,7 @@ public:
             if (!face) { return; }
             QString what;
             if (event->type() == QAccessible::Announcement) { what = u"says "_s + static_cast<QAccessibleAnnouncementEvent*>(event)->message(); }
-            else if (event->type() == QAccessible::Selection) { what = u"chosen"_s; }
+            else if (event->type() == QAccessible::SelectionAdd) { what = u"chosen"_s; } // The only one of its kind that Qt's bridge on Windows passes on.
             else if (event->type() == QAccessible::StateChanged)
             {
                 const QAccessible::State changed = static_cast<QAccessibleStateChangeEvent*>(event)->changedStates();

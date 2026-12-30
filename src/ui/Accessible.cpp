@@ -74,7 +74,7 @@ public:
         if (!qobject_cast<QRadioButton*>(button)) { return; }
         QObject::connect(button, &QAbstractButton::toggled, button, [button](bool on)
         {
-            QAccessibleEvent chosen(button, QAccessible::Selection);
+            QAccessibleEvent chosen(button, QAccessible::SelectionAdd); // Selection alone Qt does not pass on there.
             if (on) { QAccessible::updateAccessibility(&chosen); }
         });
 #endif

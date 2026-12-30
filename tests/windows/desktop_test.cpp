@@ -892,6 +892,98 @@ private:
     IUIAutomation* m_automation = nullptr;
 };
 
+/** Hears which of several was chosen, as a screen reader is told of it. Windows wants a thread for that which does nothing else. */
+class Ear
+{
+public:
+    explicit Ear(HWND window) : m_thread([this, window] { listen(window); }) { until([this] { return m_isSet.load(); }, 10000); }
+    ~Ear()
+    {
+        SetEvent(m_over);
+        m_thread.join();
+        CloseHandle(m_over);
+    }
+    Ear(const Ear&) = delete;
+    Ear& operator=(const Ear&) = delete;
+
+    bool isListening() const { return m_isListening; }
+    bool hasHeard(const std::wstring& name) const { return m_heard->has(name); }
+
+private:
+    class Names
+    {
+    public:
+        void add(const std::wstring& name) { const std::lock_guard lock(m_mutex); m_names.insert(name); }
+        bool has(const std::wstring& name) const { const std::lock_guard lock(m_mutex); return m_names.contains(name); }
+
+    private:
+        mutable std::mutex m_mutex;
+        std::set<std::wstring> m_names;
+    };
+
+    class Handler final : public IUIAutomationEventHandler
+    {
+    public:
+        explicit Handler(std::shared_ptr<Names> heard) : m_heard(std::move(heard)) {}
+        ULONG STDMETHODCALLTYPE AddRef() override { return ++m_count; }
+        ULONG STDMETHODCALLTYPE Release() override
+        {
+            const ULONG left = --m_count;
+            if (left == 0) { delete this; }
+            return left;
+        }
+        HRESULT STDMETHODCALLTYPE QueryInterface(REFIID wanted, void** found) override
+        {
+            if (!found) { return E_POINTER; }
+            const bool isOurs = wanted == __uuidof(IUnknown) || wanted == __uuidof(IUIAutomationEventHandler);
+            *found = isOurs ? static_cast<IUIAutomationEventHandler*>(this) : nullptr;
+            if (isOurs) { AddRef(); }
+            return isOurs ? S_OK : E_NOINTERFACE;
+        }
+        HRESULT STDMETHODCALLTYPE HandleAutomationEvent(IUIAutomationElement* sender, EVENTID) override
+        {
+            BSTR name = nullptr;
+            if (sender && SUCCEEDED(sender->get_CachedName(&name)) && name) { m_heard->add(name); }
+            SysFreeString(name);
+            return S_OK;
+        }
+
+    private:
+        std::atomic<ULONG> m_count { 1 };
+        std::shared_ptr<Names> m_heard;                     ///< One that comes late may find nobody else.
+    };
+
+    void listen(HWND window)
+    {
+        CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        {
+            IUIAutomation* made = nullptr;
+            IUIAutomationElement* top = nullptr;
+            IUIAutomationCacheRequest* names = nullptr;
+            CoCreateInstance(CLSID_CUIAutomation, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&made));
+            const Held<IUIAutomation> automation(made);
+            if (automation) { automation->ElementFromHandle(window, &top); }
+            const Held<IUIAutomationElement> root(top);
+            if (automation) { automation->CreateCacheRequest(&names); }
+            const Held<IUIAutomationCacheRequest> withName(names);
+            const Held<Handler> handler(new Handler(m_heard));
+            constexpr auto Everything = static_cast<TreeScope>(TreeScope_Element | TreeScope_Children | TreeScope_Descendants);
+            m_isListening = root && withName && SUCCEEDED(withName->AddProperty(UIA_NamePropertyId))
+                && SUCCEEDED(automation->AddAutomationEventHandler(UIA_SelectionItem_ElementSelectedEventId, root.get(), Everything, withName.get(), handler.get()));
+            m_isSet = true;
+            WaitForSingleObject(m_over, INFINITE);
+            if (m_isListening) { automation->RemoveAutomationEventHandler(UIA_SelectionItem_ElementSelectedEventId, root.get(), handler.get()); }
+        }
+        CoUninitialize();
+    }
+
+    const std::shared_ptr<Names> m_heard = std::make_shared<Names>();
+    const HANDLE m_over = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    std::atomic<bool> m_isSet { false };
+    std::atomic<bool> m_isListening { false };
+    std::thread m_thread;                                   ///< The last: it uses the others.
+};
+
 /** A plain window of the test itself, as another program would have it. */
 class Stranger
 {
@@ -2281,12 +2373,15 @@ private:
 
         // Of several values one holds, by both ways that Windows offers.
         const std::array<std::pair<const wchar_t*, const char*>, 3> looks { { { L"Light", "light" }, { L"Dark", "dark" }, { L"System", "system" } } };
+        const Ear ear(main);
+        if (!ear.isListening()) { m_report.skip("access: whether Windows tells of a choice can't be heard here"); }
         for (const auto& [name, word] : looks)
         {
             const bool toggles = name == looks[1].first;
             if (!takes(name, toggles ? Way::Toggle : Way::Select, toggles ? "Toggle" : "SelectionItem.Select")) { continue; }
             const std::string step = narrow(name) + ":";
             saved(step, print("\"appearance\": \"%s\"", word));
+            if (ear.isListening()) { comes("access: " + step + " Windows tells who listens that it was chosen", [&, chosen = name] { return ear.hasHeard(chosen); }); }
             settle();
             for (const auto& one : looks) { is(step, one.first, one.first == name ? "chosen" : "not chosen"); }
         }

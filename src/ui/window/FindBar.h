@@ -57,6 +57,7 @@ private:
     SignButton* m_previous;
     SignButton* m_next;
     QList<SignButton*> m_signs;                             ///< All of them.
+    bool m_isGiven = false;                                 ///< The program itself puts the word there.
 };
 
 } // namespace hub

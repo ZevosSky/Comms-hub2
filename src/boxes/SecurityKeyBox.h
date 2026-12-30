@@ -50,6 +50,7 @@ private:
     void askForTouch(bool late);
     void refresh();
     void setWaiting(bool waiting);
+    int chosenAccount() const;                              ///< -1: none.
 
     QString m_site;
     State m_state;

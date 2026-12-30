@@ -1,6 +1,7 @@
 /**
  * @file desktop_test.cpp
- * @brief Drives the packed program on a real Windows desktop: resolutions, scales, snap, tray, Explorer, other windows on top, "Leave this page?".
+ * @brief Drives the packed program on a real Windows desktop: resolutions, scales, snap, tray, Explorer, other windows on top, "Leave this page?",
+ * and the settings as a screen reader presses them.
  *
  *     desktop-test <comms-hub.exe> <folder for pictures and report> --yes [--screen 1920x1080] [--only <group>,<group>]
  *     desktop-test <comms-hub.exe> <folder for pictures and report> --yes --displays      (only what needs two monitors)
@@ -758,7 +759,11 @@ bool hasAnyPage(DWORD process)
     return search.found;
 }
 
-/** Finds buttons by the name a screen reader would say, and clicks them with the mouse. */
+/** Lets go of what COM has handed out. */
+struct Release { void operator()(IUnknown* one) const { if (one) { one->Release(); } } };
+template <typename Kind> using Held = std::unique_ptr<Kind, Release>;
+
+/** Finds buttons by the name a screen reader would say. Clicks them with the mouse, or presses them as a screen reader does. */
 class Fingers
 {
 public:
@@ -769,26 +774,40 @@ public:
 
     std::optional<RECT> find(HWND window, const wchar_t* name) const
     {
-        std::optional<RECT> place;
-        if (!m_automation) { return place; }
-        IUIAutomationElement *root = nullptr, *element = nullptr;
-        IUIAutomationCondition* condition = nullptr;
-        VARIANT value;
-        VariantInit(&value);
-        value.vt = VT_BSTR;
-        value.bstrVal = SysAllocString(name);
-        if (SUCCEEDED(m_automation->ElementFromHandle(window, &root)) && root
-            && SUCCEEDED(m_automation->CreatePropertyCondition(UIA_NamePropertyId, value, &condition)) && condition
-            && SUCCEEDED(root->FindFirst(TreeScope_Descendants, condition, &element)) && element)
+        const auto one = element(window, name);
+        RECT r {};
+        if (one && SUCCEEDED(one->get_CurrentBoundingRectangle(&r)) && !IsRectEmpty(&r)) { return r; }
+        return {};
+    }
+
+    /** What Narrator, NVDA and Voice Access can ask of a control. */
+    enum class Way { Invoke, Toggle, Select };
+    /** False: there is no such control, or it knows no such way. */
+    bool press(HWND window, const wchar_t* name, Way way) const
+    {
+        const auto one = element(window, name);
+        if (!one) { return false; }
+        switch (way)
         {
-            RECT r {};
-            if (SUCCEEDED(element->get_CurrentBoundingRectangle(&r)) && !IsRectEmpty(&r)) { place = r; }
+        case Way::Invoke: { const auto can = pattern<IUIAutomationInvokePattern>(*one, UIA_InvokePatternId); return can && SUCCEEDED(can->Invoke()); }
+        case Way::Toggle: { const auto can = pattern<IUIAutomationTogglePattern>(*one, UIA_TogglePatternId); return can && SUCCEEDED(can->Toggle()); }
+        case Way::Select: { const auto can = pattern<IUIAutomationSelectionItemPattern>(*one, UIA_SelectionItemPatternId); return can && SUCCEEDED(can->Select()); }
         }
-        VariantClear(&value);
-        if (element) { element->Release(); }
-        if (condition) { condition->Release(); }
-        if (root) { root->Release(); }
-        return place;
+        return false;
+    }
+    /** How it says that it stands: "on", "off", "chosen", "not chosen", each perhaps with ", disabled". Empty: there is none. */
+    std::string stateOf(HWND window, const wchar_t* name) const
+    {
+        const auto one = element(window, name);
+        if (!one) { return {}; }
+        std::string state = "no state";
+        BOOL chosen = FALSE, enabled = TRUE;
+        ToggleState on = ToggleState_Off;
+        // One of several has both ways.
+        if (const auto item = pattern<IUIAutomationSelectionItemPattern>(*one, UIA_SelectionItemPatternId); item && SUCCEEDED(item->get_CurrentIsSelected(&chosen))) { state = chosen ? "chosen" : "not chosen"; }
+        else if (const auto turns = pattern<IUIAutomationTogglePattern>(*one, UIA_TogglePatternId); turns && SUCCEEDED(turns->get_CurrentToggleState(&on))) { state = on == ToggleState_On ? "on" : "off"; }
+        if (SUCCEEDED(one->get_CurrentIsEnabled(&enabled)) && !enabled) { state += ", disabled"; }
+        return state;
     }
     /** What there is instead, for a button that was not found. */
     std::string names(HWND window) const
@@ -853,7 +872,142 @@ public:
     }
 
 private:
+    Held<IUIAutomationElement> element(HWND window, const wchar_t* name) const
+    {
+        if (!m_automation) { return {}; }
+        IUIAutomationElement* root = nullptr;
+        IUIAutomationCondition* condition = nullptr;
+        IUIAutomationElementArray* all = nullptr;
+        VARIANT value;
+        VariantInit(&value);
+        value.vt = VT_BSTR;
+        value.bstrVal = SysAllocString(name);
+        if (SUCCEEDED(m_automation->ElementFromHandle(window, &root)) && root
+            && SUCCEEDED(m_automation->CreatePropertyCondition(UIA_NamePropertyId, value, &condition)) && condition)
+        {
+            root->FindAll(TreeScope_Descendants, condition, &all);
+        }
+        // Windows adds some of its own to a window, such as the menu "System". They are the second choice.
+        Held<IUIAutomationElement> found;
+        bool isOurs = false;
+        int length = 0;
+        if (all) { all->get_Length(&length); }
+        for (int i = 0; i < length && !isOurs; ++i)
+        {
+            IUIAutomationElement* one = nullptr;
+            if (FAILED(all->GetElement(i, &one)) || !one) { continue; }
+            BSTR from = nullptr;
+            isOurs = SUCCEEDED(one->get_CurrentFrameworkId(&from)) && from && wcscmp(from, L"Qt") == 0;
+            SysFreeString(from);
+            if (isOurs || !found) { found.reset(one); }
+            else { one->Release(); }
+        }
+        if (all) { all->Release(); }
+        VariantClear(&value);
+        if (condition) { condition->Release(); }
+        if (root) { root->Release(); }
+        return found;
+    }
+    template <typename Pattern> static Held<Pattern> pattern(IUIAutomationElement& control, PATTERNID id)
+    {
+        Pattern* found = nullptr;
+        control.GetCurrentPatternAs(id, IID_PPV_ARGS(&found));
+        return Held<Pattern>(found);
+    }
+
     IUIAutomation* m_automation = nullptr;
+};
+
+/** Hears which of several was chosen, as a screen reader is told of it. Windows wants a thread for that which does nothing else. */
+class Ear
+{
+public:
+    explicit Ear(HWND window) : m_thread([this, window] { listen(window); }) { until([this] { return m_isSet.load(); }, 10000); }
+    ~Ear()
+    {
+        SetEvent(m_over);
+        m_thread.join();
+        CloseHandle(m_over);
+    }
+    Ear(const Ear&) = delete;
+    Ear& operator=(const Ear&) = delete;
+
+    bool isListening() const { return m_isListening; }
+    bool hasHeard(const std::wstring& name) const { return m_heard->has(name); }
+
+private:
+    class Names
+    {
+    public:
+        void add(const std::wstring& name) { const std::lock_guard lock(m_mutex); m_names.insert(name); }
+        bool has(const std::wstring& name) const { const std::lock_guard lock(m_mutex); return m_names.contains(name); }
+
+    private:
+        mutable std::mutex m_mutex;
+        std::set<std::wstring> m_names;
+    };
+
+    class Handler final : public IUIAutomationEventHandler
+    {
+    public:
+        explicit Handler(std::shared_ptr<Names> heard) : m_heard(std::move(heard)) {}
+        ULONG STDMETHODCALLTYPE AddRef() override { return ++m_count; }
+        ULONG STDMETHODCALLTYPE Release() override
+        {
+            const ULONG left = --m_count;
+            if (left == 0) { delete this; }
+            return left;
+        }
+        HRESULT STDMETHODCALLTYPE QueryInterface(REFIID wanted, void** found) override
+        {
+            if (!found) { return E_POINTER; }
+            const bool isOurs = wanted == __uuidof(IUnknown) || wanted == __uuidof(IUIAutomationEventHandler);
+            *found = isOurs ? static_cast<IUIAutomationEventHandler*>(this) : nullptr;
+            if (isOurs) { AddRef(); }
+            return isOurs ? S_OK : E_NOINTERFACE;
+        }
+        HRESULT STDMETHODCALLTYPE HandleAutomationEvent(IUIAutomationElement* sender, EVENTID) override
+        {
+            BSTR name = nullptr;
+            if (sender && SUCCEEDED(sender->get_CachedName(&name)) && name) { m_heard->add(name); }
+            SysFreeString(name);
+            return S_OK;
+        }
+
+    private:
+        std::atomic<ULONG> m_count { 1 };
+        std::shared_ptr<Names> m_heard;                     ///< One that comes late may find nobody else.
+    };
+
+    void listen(HWND window)
+    {
+        CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        {
+            IUIAutomation* made = nullptr;
+            IUIAutomationElement* top = nullptr;
+            IUIAutomationCacheRequest* names = nullptr;
+            CoCreateInstance(CLSID_CUIAutomation, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&made));
+            const Held<IUIAutomation> automation(made);
+            if (automation) { automation->ElementFromHandle(window, &top); }
+            const Held<IUIAutomationElement> root(top);
+            if (automation) { automation->CreateCacheRequest(&names); }
+            const Held<IUIAutomationCacheRequest> withName(names);
+            const Held<Handler> handler(new Handler(m_heard));
+            constexpr auto Everything = static_cast<TreeScope>(TreeScope_Element | TreeScope_Children | TreeScope_Descendants);
+            m_isListening = root && withName && SUCCEEDED(withName->AddProperty(UIA_NamePropertyId))
+                && SUCCEEDED(automation->AddAutomationEventHandler(UIA_SelectionItem_ElementSelectedEventId, root.get(), Everything, withName.get(), handler.get()));
+            m_isSet = true;
+            WaitForSingleObject(m_over, INFINITE);
+            if (m_isListening) { automation->RemoveAutomationEventHandler(UIA_SelectionItem_ElementSelectedEventId, root.get(), handler.get()); }
+        }
+        CoUninitialize();
+    }
+
+    const std::shared_ptr<Names> m_heard = std::make_shared<Names>();
+    const HANDLE m_over = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    std::atomic<bool> m_isSet { false };
+    std::atomic<bool> m_isListening { false };
+    std::thread m_thread;                                   ///< The last: it uses the others.
 };
 
 /** A plain window of the test itself, as another program would have it. */
@@ -914,7 +1068,9 @@ public:
     {
         static const std::vector<Group> All {
             { "start", &Test::start }, { "first-pictures", &Test::firstPictures }, { "title-bar", &Test::titleBar }, { "modes", &Test::everyMode },
-            { "states", &Test::states }, { "maximised", &Test::maximised }, { "scales", &Test::everyScale }, { "film", &Test::film }, { "leaving", &Test::leaving }, { "popout", &Test::popout }, { "dialog", &Test::dialog }, { "tray", &Test::toTray },
+            { "states", &Test::states }, { "maximised", &Test::maximised }, { "scales", &Test::everyScale }, { "film", &Test::film },
+            { "leaving", &Test::leaving }, { "popout", &Test::popout }, { "dialog", &Test::dialog }, { "access", &Test::access },
+            { "tray", &Test::toTray },
             { "explorer", &Test::withoutExplorer }, { "leaks", &Test::fullLeaks }, { "quit", &Test::quitting }, { "dock", &Test::dock }, { "dock-modes", &Test::dockModes },
             { "dock-scales", &Test::dockScales }, { "dock-folded", &Test::dockFolded }, { "dock-leaks", &Test::dockLeaks } };
         return All;
@@ -2365,6 +2521,109 @@ private:
         press({ VK_ESCAPE });
         comes("dialog: Escape closes it", [&] { return !m_program->window(Kind::Dialog); });
         comes("dialog: the main window has the keyboard again", [&] { return GetForegroundWindow() == main; }, &inFrontIs);
+    }
+
+    /** What the program has saved. */
+    std::string settingsFile() const
+    {
+        std::string all;
+        if (FILE* const file = _wfopen((m_profile + L"\\hub-config.json").c_str(), L"rb"))
+        {
+            char part[4096];
+            for (size_t read = 0; (read = fread(part, 1, sizeof part, file)) > 0;) { all.append(part, read); }
+            fclose(file);
+        }
+        return all;
+    }
+
+    /**
+     * The settings without mouse and keyboard, pressed as Narrator, NVDA and voice control do it. What a control says must be what
+     * the program has saved, and a question comes as it does after a click.
+     */
+    void access()
+    {
+        using Way = Fingers::Way;
+        if (!session(Full)) { return; }
+        if (m_wine) { m_report.skip("access: Wine does not find any button by its name"); return; }
+        const HWND main = mainWindow();
+        const wchar_t* const Idle = L"Put idle apps to sleep";
+        const auto state = [&](const wchar_t* name) { return m_fingers.stateOf(main, name); };
+        const auto is = [&](const std::string& what, const wchar_t* name, const std::string& wanted)
+        {
+            return comes("access: " + what + " \"" + narrow(name) + "\" says \"" + wanted + "\"", [&] { return state(name) == wanted; }, [&] { return "it says \"" + state(name) + "\""; });
+        };
+        const auto saved = [&](const std::string& what, const std::string& wanted)
+        {
+            return comes("access: " + what + " the settings file has " + wanted, [&] { return settingsFile().find(wanted) != std::string::npos; }, [&]
+            {
+                const std::string all = settingsFile(), key = wanted.substr(0, wanted.find(':'));
+                const size_t at = all.find(key);
+                return at == std::string::npos ? std::string("it says nothing of it") : "it has " + all.substr(at, all.find('\n', at) - at);
+            });
+        };
+        const auto takes = [&](const wchar_t* name, Way way, const char* how)
+        {
+            pause(700);                                     // For half a second after a row has moved, the panel takes a click for a mistake.
+            return check(m_fingers.press(main, name, way), "access: \"" + narrow(name) + "\" takes " + how, m_fingers.names(main));
+        };
+
+        const bool wasClosed = state(Idle).empty();
+        if (wasClosed && !takes(L"Settings", Way::Invoke, "Invoke")) { return; }
+        if (!comes("access: the settings open", [&] { return !state(Idle).empty(); }, [&] { return m_fingers.names(main); })) { return; }
+        settle();
+
+        // A switch, there and back.
+        if (!is("before,", Idle, "on")) { return; }
+        for (const bool on : { false, true })
+        {
+            const std::string step = on ? "turned on," : "turned off,";
+            if (!takes(Idle, Way::Toggle, "Toggle")) { return; }
+            saved(step, on ? "\"memorySaver\": true" : "\"memorySaver\": false");
+            is(step, Idle, on ? "on" : "off");
+            if (on) { continue; }
+            // What it switches off does nothing, whoever presses it.
+            is(step, L"30 min", "not chosen, disabled");
+            m_fingers.press(main, L"30 min", Way::Select);
+            pause(1500);
+            saved(step, "\"sleepAfterMinutes\": 10");
+        }
+
+        // Of several values one holds, by both ways that Windows offers.
+        const std::array<std::pair<const wchar_t*, const char*>, 3> looks { { { L"Light", "light" }, { L"Dark", "dark" }, { L"System", "system" } } };
+        const Ear ear(main);
+        if (!ear.isListening()) { m_report.skip("access: whether Windows tells of a choice can't be heard here"); }
+        for (const auto& [name, word] : looks)
+        {
+            const bool toggles = name == looks[1].first;
+            if (!takes(name, toggles ? Way::Toggle : Way::Select, toggles ? "Toggle" : "SelectionItem.Select")) { continue; }
+            const std::string step = narrow(name) + ":";
+            saved(step, print("\"appearance\": \"%s\"", word));
+            if (ear.isListening()) { comes("access: " + step + " Windows tells who listens that it was chosen", [&, chosen = name] { return ear.hasHeard(chosen); }); }
+            settle();
+            for (const auto& one : looks) { is(step, one.first, one.first == name ? "chosen" : "not chosen"); }
+        }
+
+        // The one that asks first. Until the answer, and after a "no", nothing has changed.
+        const wchar_t* const Encrypt = L"Encrypt sign-ins (trial)";
+        const std::string before = state(Encrypt);
+        if (before == "on" || before == "off")
+        {
+            if (!takes(Encrypt, Way::Toggle, "Toggle")) { return; }
+            if (!comes("access: \"" + narrow(Encrypt) + "\" asks first", [&] { return m_program->window(Kind::Question).has_value(); }, [&] { return "it says \"" + state(Encrypt) + "\""; })) { return; }
+            is("while the question is open,", Encrypt, before);
+            const HWND question = m_program->window(Kind::Question)->handle;
+            // The window behind it waits, as it does for the mouse.
+            m_fingers.press(main, Idle, Way::Toggle);
+            pause(1500);
+            is("while the question is open,", Idle, "on");
+            check(m_fingers.press(question, L"Cancel", Way::Invoke), "access: the question can be answered", m_fingers.names(question));
+            comes("access: the question goes", [&] { return !m_program->window(Kind::Question); });
+            pause(1500);
+            is("after a no,", Encrypt, before);
+        }
+        else { m_report.skip("access: whether the sign-ins are encrypted can't be chosen here: \"" + before + "\""); }
+        if (wasClosed && takes(L"Close the settings", Way::Invoke, "Invoke")) { comes("access: the settings close", [&] { return state(Idle).empty(); }); }
+        look("access", plain());
     }
 
     /** A page in full screen fills the screen, also after the screen has changed under it. */

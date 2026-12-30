@@ -165,13 +165,20 @@ void SecurityKeyBox::setWaiting(bool waiting)
     if (waiting) { buttons().at(Go)->setEnabled(false); }
 }
 
+int SecurityKeyBox::chosenAccount() const
+{
+    // The one with the mark. The current one is where the keyboard is, and a screen reader chooses without going there.
+    const QList<QListWidgetItem*> chosen = m_accounts->selectedItems();
+    return chosen.isEmpty() ? -1 : m_accounts->row(chosen.constFirst());
+}
+
 void SecurityKeyBox::refresh()
 {
     const bool complete = [this]
     {
         switch (m_state.step)
         {
-        case Step::Account: return m_accounts->currentRow() >= 0 && !m_accounts->selectedItems().isEmpty();
+        case Step::Account: return chosenAccount() >= 0;
         case Step::Pin: return !m_pin->text().isEmpty();
         case Step::NewPin: return m_pin->text().size() >= m_state.minimumLength && m_pin->text() == m_repeated->text();
         default: return true;
@@ -187,7 +194,7 @@ void SecurityKeyBox::done(int answer)
     setWaiting(true); // Until the key has answered.
     switch (m_state.step)
     {
-    case Step::Account: emit accountChosen(m_accounts->currentRow()); break;
+    case Step::Account: emit accountChosen(chosenAccount()); break;
     case Step::Pin:
     case Step::NewPin:
     {

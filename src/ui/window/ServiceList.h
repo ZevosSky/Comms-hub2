@@ -113,6 +113,8 @@ protected:
     void contextMenuEvent(QContextMenuEvent* event) override;
 
 private:
+    void describe();                                        ///< In words.
+
     ServiceList& m_list;                                    ///< The parent, so it outlives this tile.
     rail::Tile m_tile;
     Tween* m_rest;                                          ///< 0 awake .. 1 asleep. Children, as the next.

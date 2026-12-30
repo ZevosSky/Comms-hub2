@@ -7,6 +7,7 @@
  */
 #pragma once
 
+#include "ui/Accessible.h"
 #include "ui/Icons.h"
 #include "ui/Motion.h"
 #include "ui/Theme.h"
@@ -55,6 +56,8 @@ public:
      */
     void setUseful(bool useful);
     bool isUseful() const { return isEnabled() && !m_isSpent; }
+    /** For those who can't see it. Whoever paints more than a word and a ground says so here, and calls accessible::tell(). */
+    virtual accessible::Painted painted() const { return {}; }
 
     /** The ring of the keyboard's focus lies around the button, with a gap. The parent leaves RingRoom and calls paintRing(). */
     static constexpr int RingRoom = 4;
@@ -120,7 +123,8 @@ class SignButton : public ShellButton
 
 public:
     SignButton(Glyph glyph, const QString& accessibleName, const QString& toolTip, QWidget* parent, QSize size = {}, int glyphSide = 0);
-    void setChosen(bool chosen);
+    void setChosen(bool chosen);                        ///< Only for a sign that is a switch.
+    accessible::Painted painted() const override { return { .isOn = m_chosen }; }
     void setPaired() { m_paired = true; }               ///< It shares a shelf with the one beside it, where the theme has shelves.
 
     QSize sizeHint() const override { return m_size; }
@@ -136,7 +140,7 @@ private:
     Glyph m_glyph;
     QSize m_size;
     int m_glyphSide;
-    bool m_chosen = false;
+    std::optional<bool> m_chosen;                       ///< None: it is no switch.
     bool m_paired = false;
 };
 

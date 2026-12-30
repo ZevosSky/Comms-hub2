@@ -9,6 +9,7 @@
 #include <QBoxLayout>
 #include <QKeyEvent>
 #include <QPainter>
+#include <QScopedValueRollback>
 
 namespace hub
 {
@@ -59,8 +60,9 @@ FindBar::FindBar(const FindBarLook& look, QWidget* parent) : FindBarView(parent)
     {
         if (text.isEmpty()) { setResult(0, -1); }
         else { for (SignButton* step : { m_previous, m_next }) { step->setEnabled(true); } } // Another word: it may be there again.
+        // Not textEdited(): what somebody dictates comes in the same way as a word that the program puts there.
+        if (!m_isGiven) { m_delay.start(); }
     });
-    connect(m_input, &QLineEdit::textEdited, this, [this] { m_delay.start(); });
     connect(m_previous, &QPushButton::clicked, this, [this] { search(false); });
     connect(m_next, &QPushButton::clicked, this, [this] { search(true); });
     connect(close, &QPushButton::clicked, this, &FindBar::closed);
@@ -76,6 +78,7 @@ void FindBar::setAppName(const QString& name)
 
 void FindBar::setText(const QString& text)
 {
+    const QScopedValueRollback given(m_isGiven, true);
     if (m_input->text() != text) { m_input->setText(text); }
 }
 

@@ -4632,6 +4632,11 @@ void TestAppHub::refusesSleepInACall()
     agree();
     QTRY_COMPARE(hub.message(), u"one can't sleep right now: it is in a call or sharing."_s);
     QVERIFY(popup);
+    hub.page(u"one"_s)->guest = {};                         // Silent, it still holds what it said before.
+    agree();
+    QTRY_COMPARE(hub.message(), u"one can't sleep right now: it holds an unsent message."_s);
+    Fixture::settle();
+    QVERIFY(popup);
     hub.page(u"one"_s)->guest = { true, false, 0, false };
     popup->guest = { true, false, 1, false };
     agree();

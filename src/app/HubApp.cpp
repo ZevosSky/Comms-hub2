@@ -1249,7 +1249,7 @@ void HubApp::sleepClosingPopups(const QString& id)
         for (const Asked& one : pages)
         {
             if (!one.page || !refusal.isEmpty()) { continue; }
-            const Protection why = heldBy(one.guest);
+            const Protection why = atStake(one);
             if (one.page == own) { refusal = words::refusal(why); }
             else if (why == Protection::Capture) { refusal = u"one of its windows is in a call or sharing"_s; }
             // A window that is too busy to answer may hold anything.

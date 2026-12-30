@@ -4,8 +4,8 @@
  *        would be lost. The same before a form is sent for the second time.
  *
  * Only what the user asks for comes through here. The end of the session, a signal and a page that closes its own window
- * never ask. A page that does not answer in time is no reason to ask either, but what some of its frames have said is, what it
- * has said before, and so is an open box of its own: it stands still behind that and can say nothing.
+ * never ask. A page that does not answer in time is no reason to ask either, but what some of its frames have said is, and so is
+ * what it has said before, and an open box of its own: it stands still behind that and can say nothing.
  */
 #include "app/HubApp.h"
 

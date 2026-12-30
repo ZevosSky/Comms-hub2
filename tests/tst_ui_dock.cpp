@@ -578,6 +578,60 @@ private slots:
         QCOMPARE(seen(bubble).size(), before);
     }
 
+    void aQuestionOverThePageEndsAPressInTheStrip_data()
+    {
+        QTest::addColumn<QString>("on");
+        QTest::addColumn<QPoint>("way");
+        QTest::newRow("held") << u"discord"_s << QPoint();
+        QTest::newRow("an app dragged") << u"discord"_s << QPoint(0, 120);
+        QTest::newRow("the dock pulled") << QString() << QPoint(-600, -300);
+    }
+
+    /** The question stops the page only, so the strip hears nothing of it. Qt forgets the press all the same, in every window. */
+    void aQuestionOverThePageEndsAPressInTheStrip()
+    {
+        QFETCH(const QString, on);
+        QFETCH(const QPoint, way);
+        Dock desk;
+        desk.dock->setActive(true);
+        QWidget* const strip = topLevel(Strip);
+        const QStringList order = railOrder(strip);
+        AppTile* const app = tile(strip, u"discord"_s);
+        QAbstractButton* const sign = buttonNamed(strip, u"Move to the next corner"_s);
+        QVERIFY(app && sign);
+        QWidget* const held = on.isEmpty() ? static_cast<QWidget*>(sign) : app;
+        const QPoint place = held->mapTo(strip, held->rect().center());
+        const DockCorner corner = desk.app.snapshot.settings.dockCorner;
+        desk.app.calls.clear();
+
+        // To the window, as the system does it: which widget gets what is what Qt forgets.
+        QWindow* const window = strip->windowHandle();
+        QTest::mousePress(window, Qt::LeftButton, {}, place);
+        QVERIFY(on.isEmpty() || app->isDown());
+        if (!way.isNull()) { QTest::mouseMove(window, place + way); }
+        QCOMPARE(app->cursor().shape() == Qt::ClosedHandCursor, !on.isEmpty() && !way.isNull());
+        QCOMPARE(outline() != nullptr, on.isEmpty());
+        {
+            QDialog question(topLevel(Bubble));
+            question.open();
+            QVERIFY(QTest::qWaitForWindowExposed(&question));
+            QTest::mouseMove(window, place + way + QPoint(0, 5));
+            QTest::mouseRelease(window, Qt::LeftButton, {}, place + way);
+            QVERIFY(!app->isDown() && !sign->isDown());
+            QCOMPARE(app->cursor().shape(), Qt::PointingHandCursor);
+            QVERIFY(!outline());
+            QCOMPARE(desk.app.calls, QStringList());
+
+            // The strip can still be used, and what was held does what it always does.
+            QTest::mouseClick(window, Qt::LeftButton, {}, app->mapTo(strip, app->rect().center()));
+            QCOMPARE(desk.app.calls.count(u"select discord"_s), 1);
+        }
+        QCOMPARE(railOrder(strip), order);
+        QCOMPARE(desk.app.snapshot.settings.dockCorner, corner);
+        QTest::mouseClick(window, Qt::LeftButton, {}, sign->mapTo(strip, sign->rect().center()));
+        QVERIFY(desk.app.snapshot.settings.dockCorner != corner);
+    }
+
     void theDockMayGoInTheMiddleOfAPull_data()
     {
         QTest::addColumn<bool>("open");

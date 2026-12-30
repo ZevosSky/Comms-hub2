@@ -41,8 +41,8 @@ public:
     QSize minimumSizeHint() const override { return sizeHint(); }
 
 signals:
-    void activated(const QString& id);                      ///< Clicked, or pressed with the keyboard.
-    void triggered(const hub::panel::Action& action);       ///< From the menu.
+    void activated(const QString& id);                      ///< An app was clicked, or pressed with the keyboard.
+    void triggered(const hub::panel::Action& action);       ///< From the menu, or a press on a program.
     void revealRequested(const QRect& area);                ///< Keep this part of the list visible while it scrolls.
     void contentChanged();                                  ///< Counts, order or number of tiles.
 

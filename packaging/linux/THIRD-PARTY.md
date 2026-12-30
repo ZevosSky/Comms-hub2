@@ -13,9 +13,9 @@ The program itself contains two fonts under the SIL Open Font License 1.1: Hanke
 https://github.com/marcologous/hanken-grotesk, and Barlow Condensed (`OFL-BarlowCondensed.txt`), from
 https://github.com/jpt/barlow.
 
-Its module for the dock on Wayland, `bin/libdocklayer.so`, contains code that wayland-scanner made from three protocol
+Its module for the dock on Wayland, `bin/libdocklayer.so`, contains code that wayland-scanner made from four protocol
 descriptions: wlr-layer-shell and wlr-foreign-toplevel-management of the wlroots project
-(https://gitlab.freedesktop.org/wlroots/wlr-protocols) and xdg-shell of Wayland
+(https://gitlab.freedesktop.org/wlroots/wlr-protocols), xdg-activation and xdg-shell of Wayland
 (https://gitlab.freedesktop.org/wayland/wayland-protocols). All allow any use as long as their notices come along
 (`wayland-protocols.txt`).
 

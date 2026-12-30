@@ -16,6 +16,7 @@
 #include "core/NotificationPolicy.h"
 #include "core/ServiceManager.h"
 #include "engine/Engine.h"
+#include "platform/OtherProgram.h"
 #include "ui/HubUi.h"
 #include "ui/Windows.h"
 
@@ -78,6 +79,9 @@ struct HubOptions
     bool desktopIntegration = true;
     bool standardProfile = false;            ///< Not a test folder: "Start at login" and the automatic update check apply.
     std::function<bool(const QUrl&)> launch; ///< Hands a link to the system. Empty: QDesktopServices.
+    /** Where another program is, and starting it. Empty: platform/OtherProgram.h. */
+    std::function<std::optional<FoundProgram>(const programs::Program&)> findProgram;
+    std::function<bool(const FoundProgram&, const QString& leave)> startProgram;
     /** What the desktop offers for the dock. Empty: DockStage::create() and DockStage::platformForDock(). */
     std::function<std::unique_ptr<DockStage>(ScreenWatch&, QString*)> dockStage;
     std::function<QByteArray()> dockPlatform; ///< Gives nothing where the user has chosen Qt's platform.
@@ -130,6 +134,9 @@ public:
     void resetPermissions(const QString& id) override;
     void openInBrowser(const QString& id) override;
     void sendTestAlert(const QString& id) override;
+    void addProgram(const QString& id) override;
+    void openProgram(const QString& id) override;
+    void removeProgram(const QString& id) override;
     void reload(bool bypassCache) override;
     void reloadService(const QString& id) override;
     void startAfresh(const QString& id) override;
@@ -307,6 +314,10 @@ private:
     void onDecrypting(bool needsStart);
     void eraseProfile(const QString& id, std::function<void(bool)> done);
     void followLoginItem();                  ///< The switch shows what the system will really do.
+    // HubAppPrograms.cpp
+    std::optional<FoundProgram> whereIs(const programs::Program& program) const;
+    void tellNotInstalled(const programs::Program& program, const QString& text);
+    void stepAside();
     // HubAppUpdates.cpp
     struct News { QString text; Tone tone = Tone::Info; StatusAction action; };
     void startUpdates();
@@ -350,7 +361,7 @@ private:
     void updateService(const QString& id, const std::function<void(Service&)>& edit);
 
     // Messages
-    void showStatus(const QString& text, Tone tone = Tone::Info, const StatusAction& action = {});
+    void showStatus(const QString& text, Tone tone = Tone::Info, const StatusAction& action = {}, const QString& about = {});
     bool showToast(Toast toast, bool evenWhenOff = false);
     void showFoldedToasts();
     void openLink(const QUrl& url, const QString& source, const QString& appName, bool clicked = true);
@@ -438,6 +449,7 @@ private:
     QHash<QString, Refused> m_refused;
     RateLimiter m_refusedNotices { 5, 600000 };
     RateLimiter m_downloadNotices { 1, 60000 };
+    RateLimiter m_programStarts { 1, 5000 };
     DownloadGate m_downloadGate;
     QHash<QString, Held> m_held;
     QHash<QString, qint64> m_emptyWindowUntil; ///< The user allowed one empty window without a click, until then.
@@ -463,6 +475,7 @@ private:
     QTimer m_silenceTimer;                  ///< Runs while an app has just come to a sign-in page.
     QTimer m_trayGuard;                     ///< Runs while the app is only reachable through the tray, and while it waits for one.
     QTimer m_quietTimer;                    ///< Runs while the engine is outdated.
+    QTimer m_stepAside;                     ///< The dock folds at its end, because another program was opened from it.
     int m_quietChecks = 0;                  ///< How many in a row found nobody in the app.
     QDateTime m_warnOutdatedAt;
     bool m_startHidden = false;

@@ -4,6 +4,7 @@
  */
 #pragma once
 
+#include "core/Programs.h"
 #include "ui/Motion.h"
 #include "ui/Windows.h"
 
@@ -147,6 +148,9 @@ public:
         QVector<hub::ServiceRow> next;
         for (const QString& id : ids) { if (const hub::ServiceRow* found = snapshot.find(id)) { next.append(*found); } }
         snapshot.services = next;
+        QStringList services;
+        for (const hub::ServiceRow& entry : next) { services.append(entry.service.id); }
+        snapshot.programs = hub::programs::placedBy(ids, services, snapshot.programs);
         note(QStringLiteral("reorder ") + ids.join(u','));
     }
     QString saveService(const hub::ServiceDraft& draft) override
@@ -191,6 +195,17 @@ public:
     void resetPermissions(const QString& id) override { note(QStringLiteral("resetPermissions ") + id); }
     void openInBrowser(const QString& id) override { note(QStringLiteral("browser ") + id); }
     void sendTestAlert(const QString& id) override { note(QStringLiteral("testAlert ") + id); }
+    void addProgram(const QString& id) override
+    {
+        if (const auto* program = hub::programs::byId(id)) { snapshot.programs.append({ program->key, int(snapshot.services.size()) }); }
+        note(QStringLiteral("add ") + id);
+    }
+    void openProgram(const QString& id) override { note(QStringLiteral("open ") + id); }
+    void removeProgram(const QString& id) override
+    {
+        snapshot.programs.removeIf([&](const hub::ProgramEntry& entry) { return hub::programs::idOf(entry.key) == id; });
+        note(QStringLiteral("drop ") + id);
+    }
     void reload(bool bypassCache) override { note(QStringLiteral("reload %1").arg(bypassCache)); }
     void reloadService(const QString& id) override { note(QStringLiteral("reload ") + id); }
     void startAfresh(const QString& id) override { note(QStringLiteral("start afresh ") + id); }

@@ -446,16 +446,30 @@ private:
     bool m_film = true;                                     ///< There may be one.
 };
 
-} // namespace
+/** The full path, so that no search path and no variable has a say in what is loaded. */
+QString moduleFile() { return QCoreApplication::applicationDirPath() + u"/" COMMSHUB_DOCK_MODULE_DIR "/libdocklayer.so"_s; }
 
-std::unique_ptr<layer::Shell> loadLayerShell(const QString& file, const char* qtVersion)
+QFunctionPointer fromModule(const QString& file, const char* function)
 {
     // All of its symbols at once: one that this Qt lacks is an answer here and the end of the program later. It stays loaded,
     // because Qt keeps pointers to its tables.
     QLibrary module(file);
     module.setLoadHints(QLibrary::ResolveAllSymbolsHint | QLibrary::PreventUnloadHint);
-    const auto create = reinterpret_cast<layer::CreateShell>(module.resolve(layer::CreateShellName));
+    return module.resolve(function);
+}
+
+} // namespace
+
+std::unique_ptr<layer::Shell> loadLayerShell(const QString& file, const char* qtVersion)
+{
+    const auto create = reinterpret_cast<layer::CreateShell>(fromModule(file, layer::CreateShellName));
     return std::unique_ptr<layer::Shell>(create ? create(qtVersion, COMMSHUB_LAYER_HEADER) : nullptr);
+}
+
+bool askStartToken(const QWindow* ours, std::function<void(const QString&)> answer)
+{
+    const auto ask = reinterpret_cast<layer::AskStartToken>(fromModule(moduleFile(), layer::AskStartTokenName));
+    return ask && ask(qVersion(), COMMSHUB_LAYER_HEADER, ours, std::move(answer));
 }
 
 std::unique_ptr<DockStage> makeLayerStage(ScreenWatch& screens, std::unique_ptr<layer::Shell> shell)
@@ -472,8 +486,7 @@ QString moduleIsMissing()
 
 std::unique_ptr<DockStage> createLayerStage(ScreenWatch& screens, QString& problem)
 {
-    // The full path, so that no search path and no variable has a say in what is loaded.
-    std::unique_ptr<layer::Shell> shell = loadLayerShell(QCoreApplication::applicationDirPath() + u"/" COMMSHUB_DOCK_MODULE_DIR "/libdocklayer.so"_s);
+    std::unique_ptr<layer::Shell> shell = loadLayerShell(moduleFile());
     if (shell && shell->available()) { return makeLayerStage(screens, std::move(shell)); }
     problem = shell ? desktopHasNoWay() : moduleIsMissing();
     return nullptr;

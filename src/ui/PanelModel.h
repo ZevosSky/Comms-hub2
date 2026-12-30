@@ -27,13 +27,14 @@ enum class Verb
     AppPopups, UnreadCount, StayAwake, TestAlert, Zoom, Move,
     AllPopups, IdleSleep, SleepAfter, SlowPages, Appearance, Theme, SystemTitleBar, DockHeight,
     EncryptSignIns, OpenedWith, ChangePassphrase, KeepRunning, AtLogin, InTray, AskDownloads, CheckForUpdates, OpenUpdate, InstallUpdate,
-    RestartForUpdate, InstallUpdates
+    RestartForUpdate, InstallUpdates,
+    OpenProgram, RemoveProgram
 };
 
 struct Action
 {
     Verb verb = Verb::None;
-    QString app {};             ///< An app's id, or empty.
+    QString app {};             ///< An app's id or a program's, or empty.
     /** Switches: the new bool. Choices: the option's value. Steppers: -1, +1, or invalid for "back to normal". */
     QVariant value {};
     bool operator==(const Action&) const = default;

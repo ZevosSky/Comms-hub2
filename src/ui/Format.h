@@ -32,10 +32,10 @@ QString shortHost(const QUrl& url, int limit = 60);
 QString menuText(const QString& text);                    ///< For QAction and buttons: "&" stays a character.
 QString toolTip(const QString& text);                     ///< QToolTip guesses at rich text; this removes the guess.
 
-QStringList enabledIds(const QVector<ServiceRow>& rows);
-/** The full order after moving `id` one place among the visible apps; hidden apps keep their slots. */
-std::optional<QStringList> moveAmongVisible(const QVector<ServiceRow>& rows, const QString& id, int direction);
-/** The full order after dropping `id` at `index` of the visible apps counted without it. Nullopt: no change. */
-std::optional<QStringList> dropAmongVisible(const QVector<ServiceRow>& rows, const QString& id, int index);
+QStringList railIds(const HubSnapshot& snapshot);         ///< What one sees in the rail, in its order: the shown apps and the programs.
+/** The full order after moving `id` one place among the visible ones; hidden apps keep their slots. */
+std::optional<QStringList> moveAmongVisible(const HubSnapshot& snapshot, const QString& id, int direction);
+/** The full order after dropping `id` at `index` of the visible ones counted without it. Nullopt: no change. */
+std::optional<QStringList> dropAmongVisible(const HubSnapshot& snapshot, const QString& id, int index);
 
 } // namespace hub::format

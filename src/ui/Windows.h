@@ -50,8 +50,8 @@ public:
      */
     virtual void showPlaceholder(const PagePlaceholder& content, QWidget* coming = nullptr) = 0;
     virtual void render(const HubSnapshot& snapshot) = 0;
-    /** Announced to screen readers, goes by itself. One with a button stays longer. */
-    virtual void showStatus(const QString& text, Tone tone, const StatusAction& action = {}) = 0;
+    /** Announced to screen readers, goes by itself. One with a button stays longer. `about`: takes the place of the last one about the same. */
+    virtual void showStatus(const QString& text, Tone tone, const StatusAction& action = {}, const QString& about = {}) = 0;
     virtual bool hasStatus() const = 0;                               ///< One is there now.
     /** False: it was open and had the keyboard. Then it closes, and the key is meant for the page. */
     virtual bool openFind() = 0;

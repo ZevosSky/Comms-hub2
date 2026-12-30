@@ -30,13 +30,16 @@
 #include "app/WakeWatcher.h"
 #include "boxes/Box.h"
 #include "core/ConfigStore.h"
+#include "core/Programs.h"
 #include "core/Version.h"
 #include "platform/OwnMemory.h"
 #include "platform/SureEnd.h"
 #include "platform/VirtualDesktop.h"
 #include "ui/ClickRow.h"
+#include "ui/Format.h"
 #include "ui/Icons.h"
 #include "ui/Motion.h"
+#include "ui/RailModel.h"
 #include "ui/ThemeHost.h"
 #include "ui/Words.h"
 #include "ui/controls/Text.h"
@@ -262,6 +265,12 @@ void offerDock(HubOptions& options, QPointer<FakeDockStage>& stage)
     options.dockPlatform = [] { return QByteArray(); };
 }
 
+/** For a test that needs none: no page is made then. */
+void withoutApps(HubConfig& config)
+{
+    for (Service& service : config.services) { service.enabled = false; }
+}
+
 /** The app with three apps of its own ("one", "two", "three") and every built-in one hidden. */
 class Fixture
 {
@@ -305,6 +314,8 @@ public:
         options.startHidden = startHidden;
         options.launch = [this](const QUrl& url) { launched.append(url); return true; };
         options.quietCheckMs = 5;
+        options.findProgram = [this](const programs::Program&) { return installed; };
+        options.startProgram = [this](const FoundProgram& program, const QString&) { started.append(program.file); return programStarts; };
         if (tune) { tune(options); }
         auto made = std::make_unique<FakeEngine>(log);
         engine = made.get();
@@ -394,6 +405,9 @@ public:
     EngineLog log; ///< Outlives the app.
     FakeEngine* engine = nullptr;
     QList<QUrl> launched;
+    std::optional<FoundProgram> installed; ///< What stands for another program, whichever is looked for.
+    QStringList started;
+    bool programStarts = true;
     int quits = 0;
     std::unique_ptr<HubApp> app;
 
@@ -995,6 +1009,12 @@ private slots:
     void savesApps();
     void removesApps();
     void hidesBuiltInApps();
+    void anotherProgramIsOnlyStarted();
+    void aProgramThatIsNotThere();
+    void aProgramIsStartedOncePerPress();
+    void aProgramKeepsItsPlaceInTheRail();
+    void theDockStepsAsideForAnotherProgram();
+    void theDockStaysForAnApp();
     void asksBeforeClosingPopupsForSleep();
     void refusesSleepInACall();
     void refusesSleepWithAnUnsavedPopup();
@@ -4627,6 +4647,174 @@ void TestAppHub::hidesBuiltInApps()
     QCOMPARE(after.id, builtIn.id);
     QVERIFY(!after.enabled);
     QVERIFY(hub.log.deleted.isEmpty());
+}
+
+/** One press on its button starts it. Nothing is loaded for it, and the open app stays the open one. */
+void TestAppHub::anotherProgramIsOnlyStarted()
+{
+    const QString id = u"program:wechat"_s;
+    Fixture hub;
+    hub.installed = FoundProgram { u"/opt/wechat/wechat"_s, {}, u"/opt/wechat"_s };
+    hub.app->openProgram(id);                               // It has no button yet.
+    QVERIFY(hub.started.isEmpty());
+
+    hub.app->addProgram(id);
+    QCOMPARE(hub.message(), u"Added WeChat."_s);
+    QCOMPARE(hub.app->config().config().programs, (QList<ProgramEntry> { { u"wechat"_s, int(hub.app->config().config().services.size()) } }));
+    QVERIFY(hub.started.isEmpty());                         // Adding is not opening.
+    const int unread = rail::unread(hub.app->snapshot());
+
+    // With the number that it has in the rail, like an app.
+    Page* const page = hub.page(u"one"_s);
+    QVERIFY(hub.app->keyPressed(*page, Qt::Key_4, Qt::ControlModifier, false));
+    QTRY_COMPARE(hub.started, QStringList { u"/opt/wechat/wechat"_s });
+    QCOMPARE(hub.message(), u"Opening WeChat…"_s);
+    QCOMPARE(hub.app->config().config().settings.activeServiceId, u"one"_s);
+    QCOMPARE(hub.app->services().loadedIds(), QStringList { u"one"_s });
+    QCOMPARE(rail::unread(hub.app->snapshot()), unread);
+    QVERIFY(hub.launched.isEmpty());
+
+    // From app to app one passes it by, since nothing of it could be shown. Forward from the last one is the first one.
+    hub.app->selectService(u"three"_s);
+    QTRY_VERIFY(hub.page(u"three"_s));
+    QVERIFY(hub.app->keyPressed(*hub.page(u"three"_s), Qt::Key_Tab, Qt::ControlModifier, false));
+    QTRY_COMPARE(hub.app->config().config().settings.activeServiceId, u"one"_s);
+    QCOMPARE(hub.started.size(), 1);
+
+    hub.app->removeProgram(id);
+    QVERIFY(hub.app->config().config().programs.isEmpty());
+    hub.app->addProgram(u"program:other"_s);                // Only what the source code names.
+    hub.app->addProgram(u"/bin/sh"_s);
+    QVERIFY(hub.app->config().config().programs.isEmpty());
+}
+
+void TestAppHub::aProgramThatIsNotThere()
+{
+    const QString id = u"program:wechat"_s;
+    Fixture hub(withoutApps);
+    hub.app->addProgram(id);                                // The button comes all the same: it may be installed later.
+    QCOMPARE(hub.message(), u"Added WeChat, but it is not installed on this computer."_s);
+    QCOMPARE(hub.app->config().config().programs.size(), 1);
+    QVERIFY(hub.launched.isEmpty());                        // The browser opens for a press only.
+    QVERIFY(QTest::qWaitFor([&] { return hub.pressInMessage(u"Get WeChat"_s); }));
+    QCOMPARE(hub.launched, QList<QUrl> { programs::byId(id)->page });
+    QVERIFY(hub.launched.first().scheme() == "https"_L1);
+
+    QTRY_VERIFY(!hub.pressInMessage(u"Get WeChat"_s));     // The line is done with.
+    hub.launched.clear();
+    hub.app->openProgram(id);                               // A press on the button says the same.
+    QCOMPARE(hub.message(), u"WeChat is not installed on this computer."_s);
+    QVERIFY(QTest::qWaitFor([&] { return hub.pressInMessage(u"Get WeChat"_s); }));
+    QCOMPARE(hub.launched.size(), 1);
+    QVERIFY(hub.started.isEmpty());
+
+    // Meanwhile it is installed, but does not start. The next press tries again at once, and then the old line is over.
+    hub.app->openProgram(id);
+    QCOMPARE(hub.message(), u"WeChat is not installed on this computer."_s);
+    hub.installed = FoundProgram { u"/usr/bin/wechat"_s, {}, u"/"_s };
+    hub.programStarts = false;
+    hub.app->openProgram(id);
+    QTRY_COMPARE(hub.started.size(), 1);
+    QCOMPARE(hub.message(), u"WeChat could not be started."_s);
+    hub.programStarts = true;
+    hub.app->openProgram(id);
+    QTRY_COMPARE(hub.started.size(), 2);
+    QCOMPARE(hub.message(), u"Opening WeChat…"_s);
+    QCOMPARE(hub.log.views.created, 0);
+}
+
+void TestAppHub::aProgramIsStartedOncePerPress()
+{
+    Fixture hub(withoutApps);
+    hub.installed = FoundProgram { u"/usr/bin/wechat"_s, {}, u"/"_s };
+    hub.app->addProgram(u"program:wechat"_s);
+    for (int press = 0; press < 5; ++press) { hub.app->openProgram(u"program:wechat"_s); }
+    Fixture::settle();
+    QCOMPARE(hub.started.size(), 1);
+    // Somebody who sees nothing yet presses again. That says that it is on its way, and does not start a second one.
+    hub.app->mainWindow()->findChild<Messages*>()->dismiss();
+    QTest::qWait(2500);
+    hub.app->openProgram(u"program:wechat"_s);
+    QCOMPARE(hub.message(), u"Opening WeChat…"_s);
+    Fixture::settle();
+    QCOMPARE(hub.started.size(), 1);
+    QTest::qWait(2700);
+    hub.app->openProgram(u"program:wechat"_s);              // It is asked to show its window again.
+    QTRY_COMPARE(hub.started.size(), 2);
+    QCOMPARE(hub.log.views.created, 0);
+}
+
+void TestAppHub::aProgramKeepsItsPlaceInTheRail()
+{
+    Fixture hub;
+    hub.app->addProgram(u"program:wechat"_s);
+    const auto order = [&] { return format::railIds(hub.app->snapshot()).join(u' '); };
+    QCOMPARE(order(), u"one two three program:wechat"_s);
+    QStringList next;
+    for (const Service& service : hub.app->config().config().services)
+    {
+        if (service.id == "three"_L1) { next.append(u"program:wechat"_s); }
+        next.append(service.id);
+    }
+    hub.app->reorderServices(next);
+    QCOMPARE(order(), u"one two program:wechat three"_s);
+    hub.app->removeService(u"one"_s, true);
+    QCOMPARE(order(), u"two program:wechat three"_s);
+    hub.app->removeService(u"three"_s, true);
+    QCOMPARE(order(), u"two program:wechat"_s);
+
+    ConfigStore store(hub.folder.path(), {});
+    hub.app.reset();
+    store.load();
+    QCOMPARE(store.config().programs, (QList<ProgramEntry> { { u"wechat"_s, int(store.config().services.size()) } }));
+}
+
+/** It lies above every other window, also above the one that is asked for. */
+void TestAppHub::theDockStepsAsideForAnotherProgram()
+{
+    QPointer<FakeDockStage> stage;
+    Fixture hub([](HubConfig& config) { withoutApps(config); config.settings.windowMode = WindowMode::Dock; }, false, false,
+                [&](HubOptions& options) { offerDock(options, stage); });
+    hub.installed = FoundProgram { u"/usr/bin/wechat"_s, {}, u"/"_s };
+    hub.app->addProgram(u"program:wechat"_s);
+    hub.app->reveal();
+    const qsizetype open = stage->last().size();
+    QVERIFY(open > 1);
+    hub.programStarts = false;
+    hub.app->openProgram(u"program:wechat"_s);
+    QTRY_COMPARE(hub.started.size(), 1);
+    QTest::qWait(1500);
+    QCOMPARE(stage->last().size(), open);                   // It has to say why nothing came.
+    hub.programStarts = true;
+    hub.app->openProgram(u"program:wechat"_s);
+    QTRY_COMPARE(hub.started.size(), 2);
+    QTest::qWait(QApplication::doubleClickInterval());
+    QCOMPARE(stage->last().size(), open);                   // The second half of a double click would go to what is behind it.
+    QTRY_COMPARE(stage->last().size(), 1);
+
+    // Too early for another start, but the dock is in the way as before.
+    hub.app->reveal();
+    QCOMPARE(stage->last().size(), open);
+    hub.app->openProgram(u"program:wechat"_s);
+    QTRY_COMPARE(stage->last().size(), 1);
+    QCOMPARE(hub.started.size(), 2);
+    QCOMPARE(hub.log.views.created, 0);
+}
+
+/** Whoever has gone on to an app in that second still has the dock before him. */
+void TestAppHub::theDockStaysForAnApp()
+{
+    QPointer<FakeDockStage> stage;
+    Fixture hub([](HubConfig& config) { config.settings.windowMode = WindowMode::Dock; }, false, false, [&](HubOptions& options) { offerDock(options, stage); });
+    hub.installed = FoundProgram { u"/usr/bin/wechat"_s, {}, u"/"_s };
+    hub.app->addProgram(u"program:wechat"_s);
+    hub.app->reveal();
+    const qsizetype open = stage->last().size();
+    hub.app->openProgram(u"program:wechat"_s);
+    QTRY_COMPARE(hub.started.size(), 1);
+    hub.app->selectService(u"two"_s);
+    QTest::qWait(1500);
+    QCOMPARE(stage->last().size(), open);
 }
 
 void TestAppHub::asksBeforeClosingPopupsForSleep()

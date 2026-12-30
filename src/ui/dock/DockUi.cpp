@@ -781,10 +781,10 @@ public:
         else { place(); }
     }
 
-    void showStatus(const QString& text, Tone tone, const StatusAction& action) override
+    void showStatus(const QString& text, Tone tone, const StatusAction& action, const QString& about) override
     {
         // Folded up, nothing can be read: the application then says a failure in an alert, see HubApp::showStatus().
-        if (window()) { m_bubble->messages().show(text, tone, action); }
+        if (window()) { m_bubble->messages().show(text, tone, action, about); }
     }
 
     bool hasStatus() const override { return m_bubble && m_bubble->messages().current(); }

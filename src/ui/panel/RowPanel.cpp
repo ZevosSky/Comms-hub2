@@ -438,8 +438,9 @@ void RowPanel::act(PanelRow* row, const panel::Action& action)
     const bool byKeyboard = hasKeyboard(row);
     // The foot may have given it to a row that is still below the edge. Then a first key shows which one it is.
     if (byKeyboard && row == m_unseen && row->visibleRegion().isEmpty()) { m_scroll->reveal(m_places.value(row).to, FocusMargin); return; }
-    if (action.verb == Verb::Sleep || action.verb == Verb::Show || action.verb == Verb::Hide || action.verb == Verb::ResetPermissions) { rest(); }
-    if (action.verb == Verb::Hide) { m_keyRest.setRemainingTime(RestMs); } // The same button then belongs to the next app.
+    const bool goes = action.verb == Verb::Hide || action.verb == Verb::RemoveProgram;
+    if (goes || action.verb == Verb::Sleep || action.verb == Verb::Show || action.verb == Verb::ResetPermissions) { rest(); }
+    if (goes) { m_keyRest.setRemainingTime(RestMs); } // The next press would be for another app.
     if (m_holds && !byKeyboard && action.verb == Verb::Open) { m_held = { row->item().id, QCursor::pos(), m_places.value(row).to.top() - scrollPosition(), scrollPosition() }; }
     emit triggered(action);
 }

@@ -104,6 +104,7 @@ enum class PassphraseStep { Set, Change, Remove, Unlock };
 struct HubSnapshot
 {
     QVector<ServiceRow> services;  ///< Every service in rail order, hidden built-ins included.
+    QList<ProgramEntry> programs;  ///< Between them. Where an app has its id they have programs::idOf().
     QString activeId;
     Settings settings;
     qint64 totalMemoryBytes = -1;
@@ -143,7 +144,7 @@ public:
     virtual ~HubActions() = default;
 
     virtual void selectService(const QString& id) = 0;
-    virtual void reorderServices(const QStringList& ids) = 0;
+    virtual void reorderServices(const QStringList& ids) = 0;   ///< All of the rail, programs too.
     /** Returns an error to show in the dialog, or an empty string when saved. */
     virtual QString saveService(const ServiceDraft& draft) = 0;
     virtual void removeService(const QString& id, bool deleteData) = 0; ///< Built-ins are hidden instead.
@@ -156,6 +157,11 @@ public:
     virtual void resetPermissions(const QString& id) = 0;
     virtual void openInBrowser(const QString& id) = 0;
     virtual void sendTestAlert(const QString& id) = 0;
+
+    // Of core/Programs.h, by their ids. Another program does the rest.
+    virtual void addProgram(const QString& id) = 0;             ///< Into the rail, at the end. One that is there already is opened.
+    virtual void openProgram(const QString& id) = 0;
+    virtual void removeProgram(const QString& id) = 0;          ///< Its button. The program itself stays as it is.
 
     virtual void reload(bool bypassCache) = 0;                 ///< The selected app.
     virtual void reloadService(const QString& id) = 0;         ///< Any app that is loaded.

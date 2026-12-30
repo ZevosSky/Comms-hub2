@@ -14,6 +14,7 @@ Gmail, Discord, Messenger, Slack, Teams and any other web app in one window. An 
 - **An app that sleeps sends no alerts.** It falls asleep ten minutes after you have gone to another app, and after a start of Comms Hub it sends none until you open it. "Stay awake for alerts" in its right-click menu prevents both.
 - **Texts of an Android phone:** "+" offers Google Messages. You sign in with the Google account of the phone and confirm it there. It has not been tried with a phone yet.
 - **What goes out.** Comms Hub asks GitHub for new versions, which shows GitHub your IP address and the language of your system. On Windows the pages run in Edge: its Microsoft Defender SmartScreen [sends Microsoft](https://learn.microsoft.com/legal/microsoft-edge/privacy#smartscreen) information about pages and downloads, and Edge sends diagnostic data, how much is a setting of Windows ([privacy statement](https://aka.ms/privacy)).
+- **WeChat:** "+" offers a button that opens WeChat's own program, if it is installed. It has not been tried with the real one yet.
 - **Something does not work?** [Open an issue](https://github.com/ZevosSky/Comms-hub2/issues) with your system and the version. Everybody can read it: no pictures of your messages. An answer may take time.
 
 To compare the file on Windows: in PowerShell this has to print the number that `SHA256SUMS` has for it, in capitals.

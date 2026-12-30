@@ -347,6 +347,9 @@ Its limits:
   the right-click menu is Edge's own.)
 - **A download** whose connection breaks goes on by itself if the connection is back within a minute.
 - **Ctrl+F** searches the page. Pressed again in the search bar, it goes to the page, for apps with a search of their own.
+- **WeChat.** "+" also offers a button for WeChat's own program: a click starts the one that is installed or asks it to come to
+  the front, which has not been tried with the real one yet. It finds one that was installed for all users on Windows, and one from
+  a package or Flathub on Linux. Any other, such as an AppImage or one for a single user on Windows, counts as not installed.
 - **Tray.** On GNOME a tray icon needs the AppIndicator extension, which Ubuntu includes. Without a tray the app never
   hides: closing the window quits, and a hidden start shows up minimised. A tray that appears later is used from then on.
   If the tray goes away while the window is hidden, as on GNOME when the screen is locked, the window waits in the taskbar

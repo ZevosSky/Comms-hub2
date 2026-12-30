@@ -9,4 +9,5 @@
 
 #include "wlr-foreign-toplevel-management-unstable-v1-code.h"
 #include "wlr-layer-shell-unstable-v1-code.h"
+#include "xdg-activation-v1-code.h"
 #include "xdg-shell-code.h"

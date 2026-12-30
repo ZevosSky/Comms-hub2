@@ -10,6 +10,7 @@
 #include "ui/HubUi.h"
 
 namespace hub::catalog { struct App; }
+namespace hub::programs { struct Program; }
 
 namespace hub::words
 {
@@ -35,6 +36,7 @@ QString waits(const QString& name);                        ///< "Slack is waitin
 QString downloading(qsizetype count);                     ///< "A download is running."
 QString describeBadge(const ServiceRow& row);             ///< "12 unread", "1 new alert", or empty.
 QString describe(const ServiceRow& row);                  ///< Tooltip and accessible name of an app in the rail or dock.
+QString describe(const programs::Program& program);       ///< The same for another program.
 QString silent(const Service& service, bool signedOut);   ///< "Teams is signed out. Messages do not arrive."
 
 QString downloadProblem(DownloadProblem problem);         ///< One sentence, or empty when nobody knows.
@@ -87,6 +89,9 @@ QString dataLeft(const QString& name);                    ///< Its profile is to
 QString notCleared(const QString& name);                  ///< The same for an app that stays.
 QString sentTest(const QString& name);
 QString noTest(const QString& name, bool offForAll);
+QString notInstalled(const QString& name);                ///< Another program, with a button to its maker's page.
+QString addedNotInstalled(const QString& name);           ///< The same when its button has just come: it has come all the same.
+QString notStarted(const QString& name);
 
 // About adding an app.
 QString fullName(const catalog::App& app);                ///< Where one cannot see what stands beside it: "Outlook for work or school".

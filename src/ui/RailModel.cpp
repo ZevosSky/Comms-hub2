@@ -5,6 +5,8 @@
 #include "ui/RailModel.h"
 
 #include "core/Badges.h"
+#include "core/Programs.h"
+#include "ui/Format.h"
 #include "ui/Words.h"
 
 #include <algorithm>
@@ -18,9 +20,16 @@ using panel::Verb;
 QVector<Tile> tiles(const HubSnapshot& snapshot)
 {
     QVector<Tile> result;
-    for (const ServiceRow& row : snapshot.services)
+    for (const QString& id : format::railIds(snapshot))
     {
-        if (!row.service.enabled) { continue; }
+        const ServiceRow* const app = snapshot.find(id);
+        if (!app)
+        {
+            const programs::Program& program = *programs::byId(id);
+            result.append({ .service = programs::picture(program), .badge = {}, .isProgram = true, .description = words::describe(program) });
+            continue;
+        }
+        const ServiceRow& row = *app;
         const words::Condition now = words::condition(row);
         const bool signedOutAsleep = now == words::Condition::SignedOut && !row.state.hasView;
         result.append({ .service = row.service, .badge = row.badge > 0 ? badges::format(row.badge) : QString(),
@@ -32,6 +41,10 @@ QVector<Tile> tiles(const HubSnapshot& snapshot)
 
 QVector<MenuEntry> menu(const HubSnapshot& snapshot, const QString& id)
 {
+    if (const programs::Program* program = programs::byId(id))
+    {
+        return { { .text = u"Open "_s + program->name, .action = { Verb::OpenProgram, id } }, {}, { .text = u"Remove"_s, .action = { Verb::RemoveProgram, id } } };
+    }
     const ServiceRow* row = snapshot.find(id);
     if (!row) { return {}; }
     const Service& service = row->service;

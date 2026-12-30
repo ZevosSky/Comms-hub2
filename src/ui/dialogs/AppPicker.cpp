@@ -245,11 +245,12 @@ AppPickerSheet::Places AppPickerSheet::placesOf(const QVector<picker::Group>& gr
     return places;
 }
 
-/** The names of the ready-made apps are never cut. One that somebody else has thought of can be. */
+/** The names of what comes with the program are never cut. One that somebody else has thought of can be. */
 int AppPickerSheet::columnsFor(const QVector<picker::Group>& groups) const
 {
     const int half = (width() - m_look.margins.left() - m_look.margins.right()) / 2;
-    const auto fits = [&](const picker::Row& row) { return row.kind != picker::Row::Kind::Offer || Entry::naturalWidth(row) <= half; };
+    using Kind = picker::Row::Kind;
+    const auto fits = [&](const picker::Row& row) { return (row.kind != Kind::Offer && row.kind != Kind::Program) || Entry::naturalWidth(row) <= half; };
     return std::ranges::all_of(groups, [&](const picker::Group& group) { return std::ranges::all_of(group.rows, fits); }) ? 2 : 1;
 }
 

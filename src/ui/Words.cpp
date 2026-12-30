@@ -6,6 +6,7 @@
 
 #include "core/Badges.h"
 #include "core/Catalog.h"
+#include "core/Programs.h"
 #include "ui/Format.h"
 
 #include <QLocale>
@@ -563,6 +564,11 @@ QString noTest(const QString& name, bool offForAll)
     return offForAll ? QStringLiteral("No test alert: pop-up alerts are off for all apps.")
                      : about(QStringLiteral("No test alert: pop-up alerts are off for "), name, QStringLiteral("."));
 }
+
+QString describe(const programs::Program& program) { return program.name + QStringLiteral(": opens its own window"); }
+QString notInstalled(const QString& name) { return about({}, name, QStringLiteral(" is not installed on this computer.")); }
+QString addedNotInstalled(const QString& name) { return about(QStringLiteral("Added "), name, QStringLiteral(", but it is not installed on this computer.")); }
+QString notStarted(const QString& name) { return about({}, name, QStringLiteral(" could not be started.")); }
 
 QString fullName(const catalog::App& app)
 {

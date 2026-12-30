@@ -62,13 +62,13 @@ QString Messages::text() const
     return index < 0 ? QString() : m_entries.at(index).text;
 }
 
-void Messages::show(const QString& text, Tone tone, const StatusAction& action)
+void Messages::show(const QString& text, Tone tone, const StatusAction& action, const QString& about)
 {
     const QString line = format::singleLine(text);
     if (line.isEmpty()) { return; }
-    m_entries.removeIf([&](const Entry& entry) { return entry.text == line && entry.tone == tone; });
+    m_entries.removeIf([&](const Entry& entry) { return (entry.text == line && entry.tone == tone) || (!about.isEmpty() && entry.about == about); });
     const bool lasting = tone == Tone::Error || !action.label.isEmpty();
-    m_entries.append({ line, tone, action, monotonicMs() + (lasting ? ErrorMs : InfoMs) });
+    m_entries.append({ line, tone, action, about, monotonicMs() + (lasting ? ErrorMs : InfoMs) });
     if (m_entries.size() > MaximumEntries) { m_entries.removeFirst(); }
     refresh();
     theme::announce(m_window, line, tone == Tone::Error);

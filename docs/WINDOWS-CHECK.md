@@ -168,6 +168,19 @@ This is the reason for the program, so **report the figures whichever way they c
    once by its id. Old: `Comms Hub.exe` and its children. New: `comms-hub.exe`, every `msedgewebview2.exe` whose command line holds
    `--webview-exe-name=comms-hub.exe`, and their children. Print no command lines: they hold paths and names. Compare one sum with the Task Manager.
 
+### 2.6 WeChat's own program
+
+Only if the owner has it on this PC already. Comms Hub offers a button for it, and nobody has tried that with the real one yet. Take no picture of
+its window and read nothing in it.
+
+1. "+", then "WeChat". "Added WeChat." means that it was found. If it says that WeChat is not installed, look how Windows has it on its list:
+   `reg query HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall /s /f Weixin`, once more with `/reg:32` at the end, then both with `WeChat`, and
+   the four again with `HKCU`. Note the name of the entry and its `InstallLocation`, `DisplayIcon` and `UninstallString`.
+2. Press its icon while WeChat is not running, while it is behind other windows, while it is minimised, and after its window was closed. Each time
+   its window must come to the front, from the full window and from the dock. A second window or a second sign-in is wrong.
+3. The owner quits WeChat. Press the icon again and again until its window is there. How long does it take, and how many come?
+4. In the dock, with another program's window behind it, double-click the icon. Nothing may happen in that other window.
+
 ## Part 3: later, only when the owner calls you for it
 
 - **The next day:** still signed in everywhere, above all at Google and Slack? Mails about a sign-in?

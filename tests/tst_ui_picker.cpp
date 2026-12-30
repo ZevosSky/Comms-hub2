@@ -3,6 +3,7 @@
  * @brief Adding an app: what a word finds, without a widget, and then the sheet with the mouse and the keyboard.
  */
 #include "core/Catalog.h"
+#include "core/Programs.h"
 #include "core/ConfigStore.h"
 #include "core/Geometry.h"
 #include "ui/PickerModel.h"
@@ -128,8 +129,9 @@ private slots:
         QCOMPARE(content.groups.at(0).title, QStringLiteral("Mail and messages"));
         QCOMPARE(namesOf(content), QStringList({ QStringLiteral("Gmail"), QStringLiteral("Outlook"), QStringLiteral("Outlook for work"), QStringLiteral("Yahoo Mail"),
                                                  QStringLiteral("iCloud Mail"), QStringLiteral("Proton Mail"), QStringLiteral("AOL Mail"), QStringLiteral("GMX"),
-                                                 QStringLiteral("WEB.DE"), QStringLiteral("Fastmail"), QStringLiteral("Google Messages"), QStringLiteral("Tasks") }));
-        QCOMPARE(content.description, QStringLiteral("11 ready-made apps below"));
+                                                 QStringLiteral("WEB.DE"), QStringLiteral("Fastmail"), QStringLiteral("Google Messages"), QStringLiteral("WeChat"),
+                                                 QStringLiteral("Tasks") }));
+        QCOMPARE(content.description, QStringLiteral("12 ready-made apps below"));
         QCOMPARE(content.hint, QStringLiteral("Anything else: type or paste its web address above."));
         const QVector<const picker::Row*> rows = content.rows();
         QCOMPARE(rows.at(0)->spoken, QStringLiteral("Gmail, added"));
@@ -137,8 +139,9 @@ private slots:
         QCOMPARE(rows.at(3)->note, QStringLiteral("added"));
         QCOMPARE(rows.at(5)->note, QString());
         QCOMPARE(rows.at(10)->spoken, QStringLiteral("Google Messages"));
-        QCOMPARE(rows.at(11)->spoken, QStringLiteral("Tasks, hidden, shows it again"));
-        QCOMPARE(rows.at(11)->app, QStringLiteral("tasks"));
+        QCOMPARE(rows.at(11)->spoken, QStringLiteral("WeChat, opens its own window"));
+        QCOMPARE(rows.at(12)->spoken, QStringLiteral("Tasks, hidden, shows it again"));
+        QCOMPARE(rows.at(12)->app, QStringLiteral("tasks"));
 
         // Nothing hidden: no group for it. Spaces are nothing typed.
         HubSnapshot all = seven();
@@ -233,6 +236,9 @@ private slots:
         finds("messages.google.com/web/conversations", { "Google Messages" });
         finds("messages.google.com.evil.example", { "messages.google.com.evil.example" });
         for (const char* apples : { "imessage", "iMsg" }) { finds(apples, { QString::fromUtf8(apples) }); } // It has no page on the web.
+        for (const char* wechat : { "wechat", "WeC", "we chat", "chat", "weixin", "微信", "tencent" }) { finds(wechat, { "WeChat" }); }
+        finds("we", { "WEB.DE", "WeChat" });
+        finds("web.wechat.com", { "web.wechat.com" });      // Its page is an address like any other.
         // Names nobody knows. None of them is the address of a computer in the house.
         for (const char* name : { "ail", "whatsapp", "intranet", "1", "my wiki", "St. Mary", "a/b testing", "Dr.: notes" }) { finds(name, { QString::fromUtf8(name) }); }
         // Addresses.
@@ -402,15 +408,18 @@ private slots:
     void iconsAreDrawnAndDiffer()
     {
         QCOMPARE(iconLibrary().size(), 8);                  // The form's pictures, and what an older version knows.
+        QStringList keys;
+        for (const catalog::App& app : catalog::all()) { keys.append(app.key); }
+        for (const programs::Program& program : programs::all()) { keys.append(program.key); }
         QVector<QImage> drawn;
-        for (const catalog::App& app : catalog::all())
+        for (const QString& key : std::as_const(keys))
         {
-            QFile file(QStringLiteral(":/icons/%1.svg").arg(app.key));
-            QVERIFY2(file.open(QIODevice::ReadOnly), app.key.data());
+            QFile file(QStringLiteral(":/icons/%1.svg").arg(key));
+            QVERIFY2(file.open(QIODevice::ReadOnly), qPrintable(key));
             const QByteArray svg = file.readAll();
-            for (const char* beyondTiny : { "<filter", "<mask", "<clipPath", "<style", "<image", "<script", "href=\"http" }) { QVERIFY2(!svg.contains(beyondTiny), app.key.data()); }
+            for (const char* beyondTiny : { "<filter", "<mask", "<clipPath", "<style", "<image", "<script", "href=\"http" }) { QVERIFY2(!svg.contains(beyondTiny), qPrintable(key)); }
             Service service;
-            service.icon = QStringLiteral("builtin:") + app.key;
+            service.icon = QStringLiteral("builtin:") + key;
             const QImage image = servicePixmap(service, {}, 24, 1.0, {}).toImage().convertToFormat(QImage::Format_ARGB32);
             QCOMPARE(image.size(), QSize(24, 24));
             for (qsizetype other = 0; other < drawn.size(); ++other)
@@ -425,7 +434,7 @@ private slots:
                         if (std::abs(a.red() - b.red()) + std::abs(a.green() - b.green()) + std::abs(a.blue() - b.blue()) + std::abs(a.alpha() - b.alpha()) > 90) { ++different; }
                     }
                 }
-                QVERIFY2(different > 90, qPrintable(app.name + QStringLiteral(" and ") + catalog::all()[size_t(other)].name + QStringLiteral(": %1").arg(different)));
+                QVERIFY2(different > 90, qPrintable(key + QStringLiteral(" and ") + keys.at(other) + QStringLiteral(": %1").arg(different)));
             }
             drawn.append(image);
         }
@@ -630,6 +639,38 @@ private slots:
         QVERIFY(adding.shell.app.lastDraft.id.isEmpty());
     }
 
+    /** There is no form for it: nothing can be named or typed that would lead anywhere else. */
+    void aProgramGoesStraightIntoTheRail()
+    {
+        Adding adding;
+        adding.clickOn("WeChat, opens its own window");
+        QVERIFY(!adding.dialog);
+        QCOMPARE(adding.shell.app.calls, QStringList { QStringLiteral("add program:wechat") });
+        QCOMPARE(adding.shell.app.snapshot.programs.size(), 1);
+
+        // Once more by the keyboard. There is one button for it, however often one asks.
+        const picker::Content content = picker::content(adding.shell.app.snapshot, QStringLiteral("wechat"));
+        QCOMPARE(content.found.size(), 1);
+        QCOMPARE(content.found.front().note, QStringLiteral("added"));
+        QCOMPARE(content.heard, QStringLiteral("WeChat, added, opens its own window, 1 match"));
+        Adding again(adding.shell.app.snapshot);
+        again.type(QStringLiteral("wechat"));
+        again.press(Qt::Key_Return);
+        settle();
+        QVERIFY(!again.dialog);
+        QCOMPARE(again.shell.app.calls, QStringList { QStringLiteral("add program:wechat") });
+    }
+
+    /** Half of the sheet is enough for each of them. */
+    void theyStandInTwoColumns()
+    {
+        Adding adding;
+        QSet<int> columns;
+        for (const QAbstractButton* row : adding.rows()) { columns.insert(row->x()); }
+        QCOMPARE(columns.size(), 2);
+        adding.dialog->reject();
+    }
+
     void anyOtherAddress()
     {
         Adding adding;
@@ -828,7 +869,7 @@ private slots:
         const int height = adding.dialog->height();
         adding.field()->clear();
         QCOMPARE(adding.dialog->height(), height);
-        QCOMPARE(adding.rows().size(), 12);
+        QCOMPARE(adding.rows().size(), 13);
         adding.press(Qt::Key_Escape);
         settle();
         QVERIFY(!adding.dialog);
@@ -846,7 +887,7 @@ private slots:
     void theKeyboardAlone()
     {
         Adding adding;
-        QCOMPARE(adding.field()->accessibleDescription(), QStringLiteral("11 ready-made apps below"));
+        QCOMPARE(adding.field()->accessibleDescription(), QStringLiteral("12 ready-made apps below"));
         // One stop for the list, however long it is.
         adding.press(Qt::Key_Tab);
         QCOMPARE(adding.focus(), QStringLiteral("Gmail, added"));
@@ -897,7 +938,7 @@ private slots:
     void rowsAreButtonsForAScreenReader()
     {
         Adding adding;
-        QCOMPARE(adding.rows().size(), 12);
+        QCOMPARE(adding.rows().size(), 13);
         for (QAbstractButton* row : adding.rows())
         {
             QAccessibleInterface* spoken = QAccessible::queryAccessibleInterface(row);
@@ -917,11 +958,11 @@ private slots:
         adding.shell.app.setServiceEnabled(QStringLiteral("tasks"), true);
         QVERIFY(!buttonNamed(adding.dialog, QStringLiteral("Tasks, hidden, shows it again")));
         QVERIFY(buttonNamed(adding.dialog, QStringLiteral("Tasks, added")));
-        QCOMPARE(adding.rows().size(), 3);                  // It, Teams, and what one has one's texts in.
+        QCOMPARE(adding.rows().size(), 4);                  // It, Teams, what one has one's texts in, and what Tencent makes.
         QCOMPARE(adding.field()->text(), QStringLiteral("t"));
         QVERIFY(adding.field()->hasFocus() || adding.dialog->focusWidget() == adding.field());
         adding.field()->clear();
-        QCOMPARE(adding.rows().size(), 11);
+        QCOMPARE(adding.rows().size(), 12);
 
         // The one with the keyboard goes: the field takes over.
         adding.shell.app.setServiceEnabled(QStringLiteral("tasks"), false);

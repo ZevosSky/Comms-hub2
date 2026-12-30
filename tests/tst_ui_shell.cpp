@@ -1042,6 +1042,21 @@ private slots:
         shell.app.onCall = {};
         QTest::qWait(550);
 
+        // Another program's button goes with its row, and the keyboard is led to an app. It must not open that.
+        shell.app.addProgram(QStringLiteral("program:wechat"));
+        shell.app.draw();
+        settle();
+        QTest::qWait(550);
+        shell.app.calls.clear();
+        row(window, QStringLiteral("apps.program:wechat"))->command()->setFocus(Qt::TabFocusReason);
+        space();
+        settle();
+        QVERIFY(!row(window, QStringLiteral("apps.program:wechat")));
+        space();
+        QCOMPARE(shell.app.calls, QStringList { QStringLiteral("drop program:wechat") });
+        QTest::qWait(550);
+        panel->setScrollPosition(0);
+
         // The way to the settings, with the keyboard and with the mouse: at each of these heights a switch arrives below the pointer.
         const Settings before = shell.app.snapshot.settings;
         foot()->setFocus(Qt::TabFocusReason);
@@ -1692,6 +1707,50 @@ private slots:
         QCOMPARE(shell.app.calls, QStringList());
     }
 
+    /** Between the apps, with the same hand. But it is never the open one, and it asks for nothing but its program. */
+    void aProgramInTheRail()
+    {
+        Shell shell(true);
+        shell.app.snapshot.programs = { { QStringLiteral("wechat"), 1 } };
+        shell.app.draw();
+        settle();
+        MainWindow* window = shell.window.get();
+        const QString id = QStringLiteral("program:wechat");
+        QCOMPARE(railOrder(window).join(u','), QStringLiteral("gmail,program:wechat,discord,slack,teams,app-1,app-2"));
+        AppTile* wechat = tile(window, id);
+        QCOMPARE(wechat->accessibleName(), QStringLiteral("WeChat: opens its own window"));
+        shoot(window, QStringLiteral("program"));
+
+        shell.app.calls.clear();
+        QTest::mouseClick(wechat, Qt::LeftButton);
+        wechat->setFocus();
+        QTest::keyClick(wechat, Qt::Key_Return);
+        QCOMPARE(shell.app.calls, QStringList({ QStringLiteral("open program:wechat"), QStringLiteral("open program:wechat") }));
+        QCOMPARE(shell.app.snapshot.activeId, QStringLiteral("gmail"));
+
+        shell.app.calls.clear();
+        QTest::keyClick(wechat, Qt::Key_Up, Qt::AltModifier);
+        QCOMPARE(railOrder(window).first(3).join(u','), QStringLiteral("program:wechat,gmail,discord"));
+        QTest::keyClick(wechat, Qt::Key_Down, Qt::AltModifier);
+        QTest::keyClick(wechat, Qt::Key_Down, Qt::AltModifier);
+        settle();
+        QCOMPARE(railOrder(window).first(3).join(u','), QStringLiteral("gmail,discord,program:wechat"));
+        QCOMPARE(shell.app.calls.size(), 3);
+        QCOMPARE(shell.app.snapshot.programs, (QList<ProgramEntry> { { QStringLiteral("wechat"), 2 } }));
+
+        // From the panel: its row opens it, and its command takes it away.
+        PanelRow* entry = row(window, QStringLiteral("apps.program:wechat"));
+        QVERIFY(entry && entry->command());
+        shell.app.calls.clear();
+        QTRY_VERIFY((click(entry->findChild<QAbstractButton*>()), !shell.app.calls.isEmpty())); // Rows that have just come wait a moment.
+        QCOMPARE(shell.app.calls.first(), QStringLiteral("open program:wechat"));
+        click(entry->command());
+        QCOMPARE(shell.app.calls.last(), QStringLiteral("drop program:wechat"));
+        settle();
+        QVERIFY(!tile(window, id));
+        QCOMPARE(railOrder(window).size(), 6);
+    }
+
     void railMenu()
     {
         Shell shell;
@@ -2034,6 +2093,16 @@ private slots:
         shell.app.snapshot.services.append(preview::row(QStringLiteral("last"), QStringLiteral("Last"), QStringLiteral("https://x.example/"), QStringLiteral("builtin:globe"), ServiceStatus::Loading));
         open("last");
         QTRY_VERIFY(inSight("last"));
+        // The button of another program never belongs to the open app. It comes at the end as well, and is shown once.
+        rail->setScrollPosition(0);
+        shell.app.addProgram(QStringLiteral("program:wechat"));
+        shell.app.draw();
+        QTRY_VERIFY(inSight("program:wechat"));
+        rail->setScrollPosition(0);
+        shell.app.snapshot.services[2].badge = 10;
+        shell.app.draw();
+        settle();
+        QCOMPARE(rail->scrollPosition(), 0);
     }
 
     /** The mark of an app that loads moves for somebody who can see it. */
@@ -2222,6 +2291,17 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(messages->text().isEmpty(), 6000);
         QVERIFY(atRest(shell.window.get()));                // It has faded out.
         QVERIFY(!buttonNamed(shell.window.get(), QStringLiteral("Dismiss message")));
+
+        // What was said about something is over once there is something newer to say about it, an error too. Others stay.
+        shell.window->showStatus(QStringLiteral("Couldn't reload"), Tone::Error);
+        shell.window->showStatus(QStringLiteral("WeChat could not be started."), Tone::Error, {}, QStringLiteral("wechat"));
+        QCOMPARE(messages->text(), QStringLiteral("WeChat could not be started."));
+        shell.window->showStatus(QStringLiteral("Opening WeChat"), Tone::Info, {}, QStringLiteral("wechat"));
+        QCOMPARE(messages->text(), QStringLiteral("Couldn't reload"));
+        messages->dismiss();
+        QCOMPARE(messages->text(), QStringLiteral("Opening WeChat"));
+        messages->dismiss();
+        QCOMPARE(messages->text(), QString());
 
         // One that offers something: the button acts once, and the message goes with it.
         int opened = 0;

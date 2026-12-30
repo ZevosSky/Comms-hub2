@@ -1,5 +1,6 @@
 # libdocklayer.so, the dock's part for Wayland desktops with wlr-layer-shell. A module of its own, because it uses Qt's private
-# headers and so fits one version of Qt. The program builds and runs without it, and says then why the dock is not there.
+# headers and so fits one version of Qt. The program builds and runs without it, and says then why the dock is not there. WeChat, which
+# it starts, may have to stay behind other windows then.
 # Included by the main CMakeLists.txt, so paths count from the top folder.
 set(layer_folder ${CMAKE_CURRENT_SOURCE_DIR}/src/platform/dock/layer)
 # Where the program looks for it, and nowhere else. Beside itself, which holds for a build and for the bundle; a package for
@@ -56,7 +57,7 @@ endif()
 set(layer_generated ${CMAKE_CURRENT_BINARY_DIR}/layer)
 file(MAKE_DIRECTORY ${layer_generated})
 set(layer_protocols)
-foreach(protocol wlr-layer-shell-unstable-v1 wlr-foreign-toplevel-management-unstable-v1 xdg-shell)
+foreach(protocol wlr-layer-shell-unstable-v1 wlr-foreign-toplevel-management-unstable-v1 xdg-activation-v1 xdg-shell)
     set(xml ${layer_folder}/${protocol}.xml)
     set(out ${layer_generated}/${protocol})
     add_custom_command(OUTPUT ${out}-client.h ${out}-code.h DEPENDS ${xml} VERBATIM
@@ -66,7 +67,7 @@ foreach(protocol wlr-layer-shell-unstable-v1 wlr-foreign-toplevel-management-uns
 endforeach()
 
 add_library(docklayer MODULE ${layer_folder}/LayerShell.cpp ${layer_folder}/LayerShell.h ${layer_folder}/FilmWatch.cpp ${layer_folder}/FilmWatch.h ${layer_folder}/Protocols.cpp
-    ${layer_folder}/Protocols.h ${layer_protocols})
+    ${layer_folder}/Protocols.h ${layer_folder}/StartToken.cpp ${layer_protocols})
 set_target_properties(docklayer PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
 set_source_files_properties(${layer_protocols} PROPERTIES SKIP_AUTOMOC ON)
 target_include_directories(docklayer SYSTEM PRIVATE ${layer_generated})
@@ -79,7 +80,7 @@ find_path(COMMSHUB_WAYLAND_SERVER wayland-server.h HINTS ${Qt6WaylandClient_INCL
 find_library(COMMSHUB_WAYLAND_SERVER_LIBRARY wayland-server)
 mark_as_advanced(COMMSHUB_WAYLAND_SERVER COMMSHUB_WAYLAND_SERVER_LIBRARY)
 if(layer_tests AND COMMSHUB_WAYLAND_SERVER AND COMMSHUB_WAYLAND_SERVER_LIBRARY)
-    foreach(protocol wlr-layer-shell-unstable-v1 wlr-foreign-toplevel-management-unstable-v1 xdg-shell)
+    foreach(protocol wlr-layer-shell-unstable-v1 wlr-foreign-toplevel-management-unstable-v1 xdg-activation-v1 xdg-shell)
         add_custom_command(OUTPUT ${layer_generated}/${protocol}-server.h DEPENDS ${layer_folder}/${protocol}.xml VERBATIM
             COMMAND ${COMMSHUB_WAYLAND_SCANNER} server-header ${layer_folder}/${protocol}.xml ${layer_generated}/${protocol}-server.h)
         list(APPEND layer_protocols ${layer_generated}/${protocol}-server.h)

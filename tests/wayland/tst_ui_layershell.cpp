@@ -7,11 +7,13 @@
  */
 #include "Desktop.h"
 #include "boxes/Sheet.h"
+#include "platform/OtherProgram.h"
 #include "platform/ScreenWatch.h"
 #include "platform/dock/LayerStage.h"
 #include "platform/dock/Stages.h"
 
 #include <QApplication>
+#include <QElapsedTimer>
 #include <QMenu>
 #include <QPainter>
 #include <QSignalSpy>
@@ -115,6 +117,7 @@ private slots:
         desktop->offerPlasma(false);
         desktop->offerLayerShell(4);
         desktop->offerWindows(false);
+        desktop->offerLeave(Desktop::Leave::None);
         desktop->film({});
         hear();
         QCOMPARE(desktop->on(Role::Layer).size(), 0);
@@ -285,6 +288,92 @@ private slots:
             QVERIFY(sheet.isVisible());
             sheet.close();
         }
+    }
+
+    /** A program that a press in the dock starts comes to the front only with the desktop's word for it. Qt asks for ordinary windows only. */
+    void theDesktopIsAskedForAnotherProgram()
+    {
+        QStringList answers;
+        Dock dock;
+        const auto ask = [&](const QObject& context) { askLeave(&context, &dock.page, [&](const QString& leave) { answers.append(leave); }); };
+        ask(*this);
+        QCOMPARE(answers, QStringList { QString() });       // This one knows nothing of it. Nobody waits.
+        answers.clear();
+
+        dock.show();
+        QVERIFY(Dock::there());
+        desktop->offerLeave(Desktop::Leave::Given);
+        hear();
+        desktop->click({ 5, 5 }, Role::Layer, 1);
+        hear();
+        ask(*this);
+        QTRY_COMPARE(answers, QStringList { u"leave-1"_s });
+        const Desktop::Question question = desktop->questions().value(0);
+        QVERIFY(question.serial != 0 && question.seat);
+        QCOMPARE(question.serial, desktop->pressed());
+        QCOMPARE(question.role, Role::Layer);
+        QCOMPARE(question.size, dock.strip.size());
+
+        // From a menu of the strip. It has closed by then, and the desktop would not know who asks.
+        {
+            QMenu menu(&dock.strip);
+            menu.addAction(u"Open WeChat"_s, this, [&] { ask(*this); });
+            menu.popup(dock.strip.mapToGlobal(QPoint(5, 5)));
+            QVERIFY(QTest::qWaitFor([] { return desktop->on(Role::Popup).value(0).picture; }));
+            desktop->click(menu.actionGeometry(menu.actions().constFirst()).center(), Role::Popup);
+            QTRY_COMPARE(answers.size(), 2);
+            QCOMPARE(desktop->questions().value(1).serial, desktop->pressed());
+            QCOMPARE(desktop->questions().value(1).size, dock.size);
+        }
+
+        // Plasma up to 6.4 listens only to the window with the keyboard. The strip never has it.
+        Page window;
+        window.resize(200, 200);
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        desktop->activate(true);
+        QTRY_COMPARE(qGuiApp->focusWindow(), window.windowHandle());
+        desktop->click({ 5, 5 }, Role::Layer, 1);
+        hear();
+        ask(*this);
+        QTRY_COMPARE(answers.size(), 3);
+        QCOMPARE(desktop->questions().last().serial, desktop->pressed()); // Ours. Qt has asked for the new window itself.
+        QCOMPARE(desktop->questions().last().role, Role::Window);
+        desktop->activate(false);
+        QTRY_VERIFY(!qGuiApp->focusWindow());
+        window.close();
+
+        // Its word for "no" is not one to hand on.
+        desktop->offerLeave(Desktop::Leave::Refused);
+        hear();
+        answers.clear();
+        ask(*this);
+        QTRY_COMPARE(answers, QStringList { QString() });
+
+        // One that never answers. The program starts all the same, and only once.
+        desktop->offerLeave(Desktop::Leave::Silent);
+        hear();
+        const auto held = [] { const QMap<QByteArray, int> all = desktop->objects(); return QPair(all.value("xdg_activation_v1"), all.value("xdg_activation_token_v1")); };
+        const QPair before(held().first, 0);                // Qt has one of the first kind for itself.
+        answers.clear();
+        QElapsedTimer clock;
+        clock.start();
+        ask(*this);
+        QVERIFY(answers.isEmpty());
+        QTRY_COMPARE(answers, QStringList { QString() });
+        QVERIFY(clock.elapsed() < 3000);
+        QTest::qWait(100);
+        QCOMPARE(answers.size(), 1);
+
+        // Whoever has asked is gone before the answer.
+        {
+            const QObject context;
+            ask(context);
+        }
+        QTest::qWait(700);
+        QCOMPARE(answers.size(), 1);
+        hear();
+        QCOMPARE(held(), before);
     }
 
     void aHundredOpeningsLeaveNothing()

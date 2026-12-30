@@ -1381,6 +1381,8 @@ QString SelfTest::openHub()
     options.downloadFolder = m_folder->filePath(u"downloads"_s);
     options.desktopIntegration = false;
     options.launch = [this](const QUrl& url) { m_launched.append(url); return true; };
+    options.findProgram = [](const programs::Program&) { return std::optional<FoundProgram>(); };
+    options.startProgram = [](const FoundProgram&, const QString&) { return false; };
     m_engine = engine.get();
     m_hub = std::make_unique<HubApp>(std::move(options), std::move(engine));
     m_wasOpen = true;

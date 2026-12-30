@@ -24,6 +24,7 @@
 #include "core/Badges.h"
 #include "core/ConfigStore.h"
 #include "core/Geometry.h"
+#include "core/Programs.h"
 #include "core/Shortcuts.h"
 #include "core/UrlPolicy.h"
 #include "core/Version.h"
@@ -64,10 +65,25 @@ constexpr int RestartAnswerMs = 3000;
 constexpr int MaxNameLength = 80;
 constexpr int SignInsBackstopMs = 1000; ///< The engine has promised to be done by then.
 
+QStringList idsOf(const QList<Service>& services)
+{
+    QStringList ids;
+    for (const Service& service : services) { ids.append(service.id); }
+    return ids;
+}
+
 QStringList enabledIds(const HubConfig& config)
 {
     QStringList ids;
     for (const Service& service : config.services) { if (service.enabled) { ids.append(service.id); } }
+    return ids;
+}
+
+/** What one sees in the rail, in its order. */
+QStringList railIds(const HubConfig& config)
+{
+    QStringList ids = programs::railOrder(idsOf(config.services), config.programs);
+    for (const Service& service : config.services) { if (!service.enabled) { ids.removeOne(service.id); } }
     return ids;
 }
 
@@ -183,6 +199,8 @@ HubApp::HubApp(HubOptions options, std::unique_ptr<Engine> engine)
     connect(m_engine.get(), &Engine::outdated, this, &HubApp::onEngineOutdated);
     m_quietTimer.setInterval(m_options.quietCheckMs);
     connect(&m_quietTimer, &QTimer::timeout, this, &HubApp::restartEngineWhenQuiet);
+    m_stepAside.setSingleShot(true);
+    connect(&m_stepAside, &QTimer::timeout, this, [this]() { if (dockMode() && m_dock) { m_dock->collapse(); } });
 }
 
 HubApp::~HubApp()
@@ -194,6 +212,7 @@ HubApp::~HubApp()
     m_silenceTimer.stop();
     m_trayGuard.stop();
     m_quietTimer.stop();
+    m_stepAside.stop();
     if (QCoreApplication* app = QCoreApplication::instance()) { app->removeEventFilter(this); }
 
     // Whoever could still call back goes quiet first.
@@ -543,6 +562,7 @@ void HubApp::applyWindowMode(bool hidden)
             connect(m_stage.get(), &DockStage::dialogOpens, this, &HubApp::leaveFullScreen);
             connect(m_dock.get(), &DockUi::expandedChanged, this, [this](bool expanded)
             {
+                m_stepAside.stop();
                 if (expanded) { markSeen(m_config->config().settings.activeServiceId); }
             });
             connect(m_dock.get(), &DockUi::bubbleResized, this, [this](const QSize& size)
@@ -886,6 +906,7 @@ HubSnapshot HubApp::snapshot() const
         row.hasRememberedPermissions = !config.permissions.value(service.id).isEmpty();
         shot.services.append(row);
     }
+    shot.programs = config.programs;
     shot.activeId = config.settings.activeServiceId;
     shot.settings = config.settings;
     shot.totalMemoryBytes = m_memoryTotal;
@@ -964,7 +985,8 @@ void HubApp::runShortcutAction(const Shortcut& shortcut)
     switch (shortcut.action)
     {
     case Shortcut::Action::SelectIndex:
-        if (shortcut.value < ids.size()) { activate(ids.at(shortcut.value)); }
+        if (const QString id = railIds(config).value(shortcut.value); programs::byId(id)) { openProgram(id); }
+        else { activate(id); }
         break;
     case Shortcut::Action::Cycle:
         if (!ids.isEmpty())
@@ -994,10 +1016,10 @@ void HubApp::runShortcutAction(const Shortcut& shortcut)
 
 // ---------------------------------------------------------------------------------------------------------- messages
 
-void HubApp::showStatus(const QString& text, Tone tone, const StatusAction& action)
+void HubApp::showStatus(const QString& text, Tone tone, const StatusAction& action, const QString& about)
 {
     if (m_closing || text.isEmpty()) { return; }
-    if (hostWindow()) { host()->showStatus(text, tone, action); return; }
+    if (hostWindow()) { host()->showStatus(text, tone, action, about); return; }
     // Nobody would see an error in a hidden window. Plain news is not worth a notification.
     if (tone == Tone::Error) { showToast({ {}, u"status"_s, u"Comms Hub"_s, text, true, {}, {} }); }
 }
@@ -1031,6 +1053,7 @@ void HubApp::activate(const QString& id)
 {
     const Service* wanted = service(id);
     if (!wanted || !wanted->enabled) { return; }
+    m_stepAside.stop();                                     // The user stays here after all.
     uncoverPage();
     m_config->update([&](HubConfig& config) { config.settings.activeServiceId = id; });
     if (m_options.vault) { m_options.vault->takeNext(ProfileVault::folderOf(id)); }
@@ -1055,6 +1078,7 @@ void HubApp::reorderServices(const QStringList& ids)
         // Apps the list does not name keep their place behind the ones it does; unknown names are ignored.
         const auto place = [&](const Service& service) { const qsizetype at = ids.indexOf(service.id); return at < 0 ? ids.size() : at; };
         std::stable_sort(config.services.begin(), config.services.end(), [&](const Service& a, const Service& b) { return place(a) < place(b); });
+        config.programs = programs::placedBy(ids, idsOf(config.services), config.programs);
     });
 }
 
@@ -1155,7 +1179,9 @@ void HubApp::removeNow(const QString& id, bool deleteData)
     m_sleepAsked.remove(id);
     m_config->update([&](HubConfig& config)
     {
+        const QStringList before = programs::railOrder(idsOf(config.services), config.programs);
         config.services.removeIf([&](const Service& service) { return service.id == id; });
+        config.programs = programs::placedBy(before, idsOf(config.services), config.programs);
         config.permissions.remove(id);
         repairSelection(config);
     });

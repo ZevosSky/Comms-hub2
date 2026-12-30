@@ -6,211 +6,189 @@ bottom.
 Comms Hub shows Gmail, Google Calendar and Tasks, Discord, Messenger, Slack, Teams and other web apps in one window. It is a C++20 program with
 Qt 6 and Microsoft's WebView2 (Edge). It replaces an Electron app of the same name, version 1.4.0, which may be installed here as well.
 
-GitHub's machines run the unit tests, the self-test, the desktop test and a stress test with every build. **Do not repeat those, and build
-nothing.** Your job is what those machines cannot show: a real graphics card, real monitors, this PC's virus scanner, standby, real memory use,
-and, with the owner at the keyboard, real accounts.
+GitHub's machines run the unit tests, the self-test, the desktop test and a stress test with every build. Of those only the self-test is worth
+doing here as well. Your job is what those machines cannot show: a real graphics card, real monitors, a virus scanner, a PC on which much else
+runs, standby, real memory use, and, with the owner at the keyboard, real accounts.
 
-The installer, the update and "Start at login" are **not** part of this round. They come later, with a practice release.
+**Where this stands:** the first look with an empty folder was done on 2026-12-29, on a PC with one screen. Part 1 is what it left open, and takes
+half an hour. **Part 2 is new: the real accounts, a second monitor, the memory.** The installer, the update and "Start at login" come later, with
+a practice release.
 
 ## Rules
 
-1. **The owner signs in, you do not.** Never type, ask for, read or write down a password, a code, a PIN or a passkey.
-   What you read or see goes to the company that runs you, and into your log. So once an account is open, take no picture of the screen and read
-   no page, unless the owner says yes to that very one: ask them what they see. Before that, take pictures of Comms Hub's window only.
-2. **Do not open what holds sign-ins or addresses:** no file in `%LOCALAPPDATA%\Comms Hub Native`, in `%LOCALAPPDATA%\Comms Hub Trial` or in the
-   old app's folder, `%APPDATA%\Comms Hub`. You may list sizes and dates of folders.
-3. **Run nothing from the repository:** no script, no test, no `desktop-test.exe`. The package from 1.1 is all you need. The others take over the
-   mouse and the keyboard, change the resolution and other settings, restart Explorer, or install and remove Comms Hub. Some refuse to run
-   outside GitHub. Do not get around that, for example by setting `GITHUB_ACTIONS`.
-4. **Install, delete and uninstall nothing,** neither the old app nor the new one nor their folders. Create new folders only below
-   `%TEMP%\comms-hub-check` and as 2.1 says, and leave them for the owner to delete.
-5. **Change nothing about the PC or the accounts:** no drivers, no registry, no scheduled task, no Windows settings. If a check needs a setting,
-   ask the owner to change it, and to put it back. **But no protection is switched off, not by the owner either:** virus scanner and its
-   quarantine, SmartScreen, Smart App Control, two-step sign-in. What they prevent is a result.
-6. **End only programs that you started yourself,** and those by their process id. A Comms Hub with the owner's accounts, old or new, is only ever
-   quit from its tray icon ("Quit Comms Hub"), also when you have started it: ended by force it can lose sign-ins and messages. If it hangs, ask
-   the owner. Never end `msedgewebview2.exe` by its name: Teams, Outlook and Windows use it too.
-7. **In every Comms Hub with the owner's accounts** leave "Encrypt sign-ins" as it is, and never use "Remove app", "Sign out and clear data",
+1. **The owner signs in, you never do.** Never type, ask for, read or write down a password, a code, a PIN or a passkey. What you read or see goes
+   to the company that runs you, and into your log. So once an account is open, take no picture of the screen and read no page, also not by
+   accessibility, unless the owner says yes to that very one: ask them what they see. Before that, a picture shows Comms Hub's window only.
+2. **A sign-in that is refused is not tried a second time,** not on another way either. Refused means that the service does not want this program
+   or suspects something: "may not be secure", "unusual activity", "too many tries". Write down the words and go on with the next app. A password
+   that was mistyped the owner may correct once.
+3. **No Comms Hub with real accounts is ended by force,** old or new, by nobody: it can lose sign-ins and messages. It ends only with "Quit Comms
+   Hub" in the menu of its tray icon, and when it then asks a question, the owner answers it. If it hangs, leave it alone, write down since
+   when, and ask the owner. Elsewhere end only what you started yourself, by its process id, and never `msedgewebview2.exe` by its name: Teams,
+   Outlook and Windows use it too.
+4. **Where real accounts are,** leave "Encrypt sign-ins" as it is, in a new folder off, and never use "Remove app", "Sign out and clear data",
    "Forgotten?" or "Start afresh".
-8. **Publish nothing.** No issue, no commit, no upload, and start no workflow: with `gh` only the two commands in 1.1. The result is one file on
-   this PC, see "The report".
+5. **Do not open what holds sign-ins or addresses:** no file in `%LOCALAPPDATA%\Comms Hub Native`, in `%LOCALAPPDATA%\Comms Hub Trial` or in the
+   old app's folder, `%APPDATA%\Comms Hub`. You may list sizes and dates of folders.
+6. **Run no script and no test from the repository,** above all not `desktop-test.exe` and the stress test: they take over the mouse and the
+   keyboard, change settings, restart Explorer, or install and remove Comms Hub. You need no build either, only the package from 1.1. A small
+   script of your own that only reads is fine, below `%TEMP%\comms-hub-check`.
+7. **Install, delete and uninstall nothing,** and change nothing about the PC: no drivers, no registry, no scheduled task. If a check needs a
+   setting, the owner changes it and puts it back. No protection is switched off, not by the owner either: virus scanner and its quarantine,
+   SmartScreen, Smart App Control, two-step sign-in. What they prevent is a result.
+8. **Publish nothing.** The result is one file on this PC, see "The report".
 9. If something looks like lost data or a lost sign-in: stop, touch nothing else, and tell the owner.
 
-## Before you start
+**The mouse and the keyboard belong to the owner.** While they work, press buttons by accessibility (UI Automation) or with clicks that are sent
+to the window, and never bring a window to the front. That shows less than a hand does, so say in the report which of the two it was, and when
+something does nothing, have the owner press it before you call it broken. What needs a real mouse is marked **by hand**: ask for ten minutes in
+which either the owner does it or the PC is yours.
 
-Write into the report:
+## Part 1: an empty folder, nobody signs in
 
-- Windows' edition and build, processor, memory, graphics cards with their driver versions, each monitor's resolution and scale, whether this is
-  a laptop and on battery.
-- The version of the WebView2 runtime.
-- Whether Smart App Control is on: `(Get-MpComputerStatus).SmartAppControlState`, if your Windows knows it. Which virus scanner is active.
-- Whether the old Comms Hub is installed, whether it starts with Windows, and whether it is open.
-- Whether the new one is already installed: `%LOCALAPPDATA%\Programs\Comms Hub Native`. If so, leave it alone, and ask the owner whether they
-  have signed in to anything in it.
-
-## Part 1: what you can do alone
-
-### 1.1 Fetch the program
-
-```powershell
-gh run list -R ZevosSky/Comms-hub2 --workflow build.yml --branch main --status success --limit 1
-gh run download <run id> -R ZevosSky/Comms-hub2 -n comms-hub-native-windows -D "$env:TEMP\comms-hub-check\package"
-```
-
-It holds `Comms-Hub-Native-windows-x64.zip`, which you need, and `Comms-Hub-Native-Setup.exe`, which stays where it is. If `gh` is not there or not
-signed in, do not install it and do not sign in: ask the owner to download the artifact with the browser. Note the run id, the commit, and the
-SHA-256 of the .zip (`Get-FileHash`). Unpack it to `%TEMP%\comms-hub-check\zip`.
-
-### 1.2 The self-test
-
-It uses a temporary profile, shows no window, speaks only to servers on 127.0.0.1 and takes five minutes at most. It touches no other Comms Hub.
-Run it three times without and once with encryption. Together that is some ten minutes, and 24 at most: run it in the background if your shell
-ends a command earlier.
+### 1.1 The program
 
 ```powershell
 $folder = "$env:TEMP\comms-hub-check"
-foreach ($run in 1, 2, 3, 'encrypt') {
-    $arguments = if ($run -eq 'encrypt') { '--self-test', '--encrypt' } else { , '--self-test' }
-    $p = Start-Process "$folder\zip\comms-hub.exe" $arguments -PassThru -RedirectStandardOutput "$folder\self-test-$run.txt"
+gh run list -R ZevosSky/Comms-hub2 --workflow build.yml --branch main --status success --limit 1
+gh run download <run id> -R ZevosSky/Comms-hub2 -n comms-hub-native-windows -D "$folder\package-<run id>"
+Expand-Archive "$folder\package-<run id>\Comms-Hub-Native-windows-x64.zip" "$folder\zip-<run id>"
+```
+
+The first look had run 52582512500. If this is the same one, leave out 1.2 and the first two rows of 1.3: nothing is new there. The other rows
+were not done then, so they are worth it with any build.
+
+These are the only commands of `gh` that you need. If it is not there or not signed in, the owner downloads the artifact with the browser. Leave
+`Comms-Hub-Native-Setup.exe` where it is. Note the run id, the commit and the SHA-256 of the .zip (`Get-FileHash`), Windows' version, whether the
+PC is on battery, the memory, the graphics cards, each monitor's resolution and scale, the version of the WebView2 runtime, and how many processes
+and handles there are (`Get-Process | Measure-Object HandleCount -Sum`).
+
+### 1.2 The self-test
+
+It has a temporary folder, shows no window and speaks only to servers on this PC. It disturbs no other Comms Hub, and none disturbs it. But run
+one at a time and start nothing large beside it: every step has a limit of time, and the whole has 290 seconds.
+
+```powershell
+foreach ($run in '--self-test', '--self-test --encrypt') {
+    $p = Start-Process "$folder\zip-<run id>\comms-hub.exe" $run -PassThru -RedirectStandardOutput "$folder\$($run -replace '\W').txt"
     $null = $p.Handle                       # Without this the exit code stays empty.
-    $ended = $p.WaitForExit(360000)
-    "$run : $(if ($ended) { "exit code $($p.ExitCode)" } else { "not done after 6 minutes, process id $($p.Id)" })"
+    "$run : $(if ($p.WaitForExit(360000)) { "exit code $($p.ExitCode)" } else { "not done after 6 minutes, process id $($p.Id)" })"
 }
 ```
 
-Right: exit code 0, no line with `FAIL`, and a last line "Every check passed". If the exit code is empty, that last line counts. Otherwise keep the
-whole file. If a run has not ended, look which process still runs and write that down before you end the one that you started.
+Right: exit code 0 and a last line "Every check passed". Keep the file of one that failed, and run that one once more.
 
-### 1.3 The virus scanner
+### 1.3 What was wrong or open the first time
 
-Has it said anything about these files, slowed them down or taken one away? Look at its own history (for Defender: Windows Security, Protection
-history), and compare the files in the `zip` folder with those in the .zip.
-
-### 1.4 First look, with an empty folder
-
+- First the owner quits every other Comms Hub: the tray icons look the same, and you could quit the wrong one.
 - **Never start this copy without `--profile-dir`,** also not by a double click. It would open the owner's own folder with the sign-ins.
-- First ask the owner to quit every other Comms Hub: the tray icons look the same, and you could quit the wrong one.
-- Before you move the mouse or type, ask the owner to leave the PC to you. Look before each key that this window is in front. Otherwise you type
-  into the owner's work.
 
 ```powershell
-Start-Process "$env:TEMP\comms-hub-check\zip\comms-hub.exe" "--profile-dir `"$env:TEMP\comms-hub-check\empty`"" -PassThru    # Note the id.
+Start-Process "$folder\zip-<run id>\comms-hub.exe" "--profile-dir `"$folder\empty-<run id>`"" -PassThru    # Note the id.
 ```
 
-The built-in apps appear, with the settings of a new installation. Nobody signs in here. If you can see the screen, look yourself; otherwise ask
-the owner to look with you.
-
-- Does the window come up at once, sharp, and without a white or black flash? Are the texts sharp on every monitor?
-- Do the sign-in pages of all apps appear, without black areas, flicker or wrong colours, also while you scroll? This is the first time that the
-  program draws with a real graphics card, so **look at this closely**. Note in the Task Manager whether Edge's GPU process uses the card.
-- Settings (gear or Ctrl+,): light and dark, the two looks, every switch once. Is anything cut off or hard to read? "Start at login" says "not
-  available here". "Encrypt sign-ins" may be tried in this folder: switched off again, it makes Comms Hub start again. Leave it off.
-- Resize the window slowly by each edge, maximise it, and snap it to the left and right (Win+arrow keys). Does the page follow without a gap?
-- "Find in page" (Ctrl+F), zoom (Ctrl+plus, Ctrl+minus, Ctrl+0), back and forward, reload.
-- Switch on "Keep running when closed" (it is off in a new folder, and then closing the window quits). Close the window: it goes to the tray.
-  Open it from there. Then quit from the tray. After ten seconds its `comms-hub.exe` must be gone, and every `msedgewebview2.exe` whose command
-  line names `comms-hub-check`. Go by the process ids: Comms Hub shuts other programs out, so its path may read as empty.
+| | What to do | Right is |
+| --- | --- | --- |
+| 1 | Settings: press switches and choices, once by accessibility and once by a click | Both do the same, and it is still so after a new start. Of a choice only one is marked |
+| 2 | Open five apps, turn "Encrypt sign-ins" on, quit from the tray | How long is `comms-hub.exe` still there? After that, `empty-<run id>\vault` has a `.sealed` file for each app that was opened, one for all of Google's. Then turn it off again |
+| 3 | **By hand:** Win+arrow left and right, and pull each edge slowly | The window fills half of the screen, and the page follows without a gap |
+| 4 | **By hand:** the tray icon: open, close the window with "Keep running when closed" on, open, quit | Ten seconds after "Quit", with the encryption off, `comms-hub.exe` and its Edge are gone. Go by the process ids |
+| 5 | "Find in page" (Ctrl+F) with a word that is on the sign-in page | It is marked, and the bar counts it |
+| 6 | Start it three times and watch, with the system's title bar as well | No black or white flash. The title bar is as dark or light as the program |
+| 7 | The virus scanner's own history (Defender: Windows Security, Protection history) | Nothing about these files, and all that the .zip holds is still in its folder |
 
 ## Part 2: with the owner, with real accounts
 
-It takes about two hours, on one day or two. The owner does the clicking and typing where accounts are concerned; you say what comes next, and
-write down what they tell you. The old app stays installed and signed in. Whether it goes one day is for the owner to decide, not for you.
+About two hours, on one day or two. The owner clicks and types, you say what comes next and write down what they tell you. The old app stays
+installed and signed in.
 
-- **The owner says first which accounts take part.** One of an employer or a school only if its rules allow such a program. In doubt, leave it
-  out. If a sign-in wants to register or manage this PC, stop there. For Google a second account is best.
-- **Calls, huddles and test messages reach real people.** Only to a second account of the owner, or to somebody who has agreed beforehand. Before
-  the owner shares a screen or the camera, they close what the others must not see.
+Before it starts, the owner decides:
+
+- **Which accounts take part.** One of an employer or a school only if its rules allow such a program. If a sign-in wants to register or manage
+  this PC, stop there. For Google a second account is best.
+- **Who gets the calls and the test messages:** a second account of their own, or somebody who has agreed. Before a screen or the camera is shared,
+  they close what others must not see.
 
 ### 2.1 Start
 
-If the owner has already signed in to something in the new Comms Hub, go on with that one, started as they started it. Otherwise use the .zip with
-a folder of its own, which stays when this round is over:
+If the owner has already signed in to something in the new Comms Hub, go on with that one, started as they started it. Otherwise, with a folder that
+stays when this round is over:
 
 ```powershell
-Start-Process "$env:TEMP\comms-hub-check\zip\comms-hub.exe" "--profile-dir `"$env:LOCALAPPDATA\Comms Hub Trial`"" -PassThru
+Start-Process "$folder\zip-<run id>\comms-hub.exe" "--profile-dir `"$env:LOCALAPPDATA\Comms Hub Trial`"" -PassThru
 ```
 
 ### 2.2 The accounts, the most important first
 
-Two-step sign-in, phone and, for Messenger, the PIN for encrypted chats should be at hand. Mails about a "new device" are to be expected.
-Without the PIN, stop at Messenger's question for it: a reset can cost the older chats. **If a service refuses a sign-in, stop there and look for no
-way around it:** too many tries can lock the account.
+The phone for the second step and Messenger's PIN should be at hand. Mails about a "new device" are to be expected.
 
-| | What to do | What to look for |
+| | What the owner does | What to write down |
 | --- | --- | --- |
-| 1 | **Gmail**: sign in | "Couldn't sign you in. This browser or app may not be secure", before or after the password. **This decides whether there can be a release.** Write down the exact words, and the address up to the first `?` |
-| 2 | Calendar and Tasks | Already signed in through Gmail? |
-| 3 | **Slack**: sign in with the code from the mail; then start a huddle | Slack may say that a huddle needs Chrome or Firefox. That is suspected: exact words, please. A second workspace: does it open here or in the browser? |
-| 4 | **Messenger**: sign in with the second step | Does everything stay in the window? Is the PIN asked for, and do older chats appear? A voice or video call |
-| 5 | **Discord**: sign in, join a voice channel | Hear and be heard; watch a stream; share a window, then a whole screen |
-| 6 | **Teams**: sign in | A banner about the browser? A call with camera and shared screen |
-| 7 | A sign-in page with a passkey | The window for passkeys comes only after a click, never by itself |
-| 8 | The unread number on each app's icon | Against the number in the app itself, with none and with some unread |
-| 9 | **Google Messages,** if the owner has an Android phone whose texts are in that app: "+", "Google Messages", pair it | Where does it stop, if it does? Exact words, and the address up to the first `?`. Once paired, the panel must not say "Signed out". The unread number as in row 8; paired still after a sleep and a new start? |
+| 1 | **Gmail**: sign in | Is it refused ("This browser or app may not be secure"), before or after the password? **This decides whether there can be a release.** The exact words, and the address up to the first `?` |
+| 2 | Calendar and Tasks, but not if Google has refused Gmail: it is the same sign-in | Already signed in through Gmail? |
+| 3 | **Slack**: sign in with the code from the mail, start a huddle | Does the huddle want Chrome or Firefox? The exact words. Does a second workspace open here or in the browser? |
+| 4 | **Messenger**: sign in, then a call | Does everything stay in the window? **Without the PIN, stop at the question for it:** a reset can cost the older chats |
+| 5 | **Discord**: sign in, join a voice channel | Hear and be heard; watch a stream; share a window, then a screen |
+| 6 | **Teams**: sign in, then a call | A banner about the browser? Camera and shared screen |
+| 7 | A sign-in page with a passkey | The window for passkeys comes only after a click |
+| 8 | Look at the numbers on the apps' icons | The same as in the app, with none and with some unread? |
+| 9 | **Google Messages,** if the owner has an Android phone whose texts are in that app, and not if Google has refused Gmail: "+", "Google Messages", sign in with the phone's Google account, confirm on the phone | Where does it stop, if it does? The exact words, and the address up to the first `?`. Once signed in, the panel must not say "Signed out" |
 
-### 2.3 Sleep, alerts and a new start
+### 2.3 Drafts, sleep, alerts and a new start
 
-1. "Put idle apps to sleep" must be on, and "Stay awake for alerts" off for Gmail. "Sleep after" says how long it takes, usually 10 minutes. The owner
-   starts a new mail in Gmail, without a recipient, types two lines, and leaves it for two minutes longer than that, with another app open. Gmail
-   must stay awake, and the panel must say "unsent message". **If the text is gone, stop and report it.** The owner discards this one mail
-   afterwards.
-2. Let the other apps fall asleep (after that time, or with "Sleep" in the list of apps) and wake them. Signed in everywhere?
-3. Switch on "Stay awake for alerts" for one app; a new installation has it off for all. Open another app, then have a message sent to the first.
-   Does Windows show an alert? Leave it until it goes by itself. Is it still in Windows' list of notifications? (Expected on Windows 11: no.) A
-   click on another one: does the right app open?
-4. Quit from the tray and start it again the same way. Signed in everywhere?
-5. Save the report first. The owner saves their work, puts the PC into standby for some minutes, with Comms Hub open, and wakes it. Do the pages
-   come back by themselves? Black areas?
+1. **An unsent message.** "Put idle apps to sleep" is on, and "Stay awake for alerts" off for Gmail. The owner starts a mail without a recipient,
+   types two lines, opens another app, and leaves it two minutes longer than "Sleep after" says. Gmail stays awake, and the list of apps says
+   "unsent message". Now "Quit" from the tray: it has to ask, and the owner presses "Cancel". The text is still there? **If not, stop and report
+   it.** Then they discard this mail.
+2. **Sleep.** The other apps fall asleep (after that time, or with "Sleep" in the list of apps) and wake. Signed in everywhere?
+3. **Alerts.** "Stay awake for alerts" on for one app, another app open, a message to the first. Is there an alert? Is it in Windows' list
+   of notifications afterwards? (Expected: no.) Does a click on another one open the right app?
+4. **A new start.** Quit from the tray, start it again the same way. Signed in everywhere?
+5. **Standby.** Save the report. The owner saves their work, puts the PC into standby for some minutes with Comms Hub open, and wakes it. Do the
+   pages come back by themselves? Black areas?
 
-### 2.4 Monitors and the dock
+### 2.4 A second monitor, by hand
 
-1. Move the window from one monitor to another, slowly, above all between monitors of different scale. Right size, sharp, no gap?
-2. Dock mode (the button in the title bar): pull the strip to every corner of every monitor. Fold it, pull it out again. Is it above other
-   windows? Does it get out of the way of a film or a game that fills the screen, and come back?
-3. The owner unplugs a monitor on which the window or the dock is, and plugs it in again. Both must stay within reach and return home.
-4. The owner changes the scale of one monitor while Comms Hub is open, and back again.
+1. Move the window slowly from one monitor to the other and back, best with different scales. Right size, sharp, no gap?
+2. Dock mode (the button in the title bar): pull the strip to the corners of both monitors, fold it, pull it out. Does it stay above other windows,
+   and get out of the way of a film that fills the screen?
+3. Unplug the monitor that has the window, then the one that has the dock, and plug it in again. Both stay within reach and return.
+4. Change the scale of one monitor while Comms Hub is open, and back.
 
 ### 2.5 Memory, the old app against the new one
 
-Only when the owner is signed in to the same apps in both. It is the reason for this program, so measure carefully, and **report the figures
-whichever way they come out**.
+This is the reason for the program, so **report the figures whichever way they come out**. Only with the same apps signed in in both.
 
-- Ask the owner to close other large programs. Only one of the two may run at a time.
-- For each program: start it, open the same apps one after the other, return to the first, wait three minutes without touching it, then take ten
-  looks, six seconds apart, and note the middle one. Quit it from the tray. Do that at least three times for each, in turn: old, new, new, old,
-  old, new. Click only on the icons of the apps, never in a page.
-- Two states: all apps awake; and all but one asleep. An app sleeps once it was not used for the time under "Sleep after", or at once with "Sleep" in
-  the list of apps. One that is set to stay awake never does ("Stay awake for alerts", in the old app "Keep alive in background"): ask the owner to
-  switch that off in both, and back on afterwards. The list shows which apps are awake: look before and after each measurement.
-- **All processes count, each once, by its id.** Old: `Comms Hub.exe` and its children. New: `comms-hub.exe` and every `msedgewebview2.exe` whose
-  command line holds `--webview-exe-name=comms-hub.exe`, with their children. Print no command lines, neither into the report nor for yourself: they
-  hold paths and names.
-- Two figures for each: the sum of the **private working set** (`WorkingSetPrivate` of `Win32_PerfRawData_PerfProc_Process`, which the Task Manager
-  shows as well) and the sum of the **private bytes** (`PrivateMemorySize64`). Also the number of processes.
-- Write a small script that only reads for this, below `%TEMP%\comms-hub-check`, and compare its sum once with the Task Manager.
+1. Close other large programs. Switch off "Stay awake for alerts" (in the old app "Keep alive in background") in both, and note where it was on, to
+   put it back. Only one of the two runs at a time.
+2. One run: start it, open the same apps one after the other, return to the first, touch nothing for three minutes. Then take ten looks, six
+   seconds apart, and keep the middle one. Then all but the first to "Sleep" in the list of apps, three minutes, ten looks. Quit from the tray.
+3. Six runs: old, new, new, old, old, new. The list of apps shows which ones are awake: look before and after each measurement.
+4. **What counts:** the sums of `WorkingSetPrivate` and of `PrivateBytes` from `Win32_PerfRawData_PerfProc_Process`, and the number of processes, each
+   once by its id. Old: `Comms Hub.exe` and its children. New: `comms-hub.exe`, every `msedgewebview2.exe` whose command line holds
+   `--webview-exe-name=comms-hub.exe`, and their children. Print no command lines: they hold paths and names. Compare one sum with the Task Manager.
 
-## Part 3: later
-
-Only when the owner calls you for it. Set up nothing that starts by itself.
+## Part 3: later, only when the owner calls you for it
 
 - **The next day:** still signed in everywhere, above all at Google and Slack? Mails about a sign-in?
-- **During a week of normal use,** as often as the owner likes: the two memory figures, the number of handles (`HandleCount`) of all its processes,
-  and the size of the folder with the sign-ins. Do they keep growing? Did it crash, or did an app lose its sign-in?
+- **During a week of normal use:** the two sums of 2.5, the number of handles, and the size of the folder with the sign-ins. Do they keep growing?
+  Did it crash, or did an app lose its sign-in?
 
 ## The report
 
-One file, `%USERPROFILE%\Documents\comms-hub-windows-report.md`. It must be fit for other eyes: no names, no mail addresses, no text of messages,
-no names of workspaces, servers or contacts, no user or PC name (write `%USERPROFILE%`), no pictures with private content.
+One file, `%USERPROFILE%\Documents\comms-hub-windows-report.md`. Write into it after each step. It must be fit for other eyes: no names, no mail
+addresses, no text of messages, no names of workspaces, servers or contacts, no user or PC name (write `%USERPROFILE%`), no private pictures.
 
 1. **In three sentences:** can this PC use it every day, and what is the worst thing you found?
-2. The PC, and which build (run id, commit, SHA-256).
-3. A table: number of the check, `right` / `wrong` / `not done`, and one line about it. **Say plainly what was not done, and why.** Nothing counts as
-   right that nobody looked at.
-4. For everything wrong: what was done, what was expected, what happened, whether it happens again (try three times, but never a sign-in, and not
-   where data is at risk), the exact words of a message, and the time.
-5. The memory table, with every single run.
+2. The PC and the build, as noted in 1.1.
+3. A table: number of the check, `right` / `wrong` / `not done`, pressed by hand or not, and one line about it. **Nothing counts as right that nobody
+   looked at.**
+4. For everything wrong: what was done, expected and seen, the exact words, the time, and whether it happens again (three times, but never a sign-in,
+   and not where data is at risk). Keep apart what you saw, what you measured and what you suspect: a cause that was not measured is a guess.
+5. The memory, with every single run.
 
-Then tell the owner that it is ready, and let them read it before they pass it on.
+Then tell the owner that it is ready. They read it before anybody else does. The repository is public: if they want it there, they say so, and
+leave out what would point to this PC.
 
 ## Known already, so only confirm it
 
@@ -218,5 +196,5 @@ Then tell the owner that it is ready, and let them read it before they pass it o
 - The old app and the new one can both alert if both run.
 - If two apps had an alert within ten seconds, a click opens Comms Hub, but no particular app.
 - Sign-ins are not taken over from the old app, and with `--profile-dir` its list of apps and its settings are not either.
-- "Check now" beside the version ends with "the check failed", because there is no release yet.
+- "Start at login" is not available in a copy with a folder of its own. "Check now" beside the version fails as long as there is no release.
 - The program is not signed, so Windows may warn, or refuse it with Smart App Control on. If it refuses, that is a result: stop there.

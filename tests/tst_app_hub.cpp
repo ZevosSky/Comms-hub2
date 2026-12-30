@@ -999,6 +999,7 @@ private slots:
     void refusesSleepWithAnUnsavedPopup();
     void quittingAsksOnlyWhenSomethingWouldBeLost();
     void aHungFrameHidesNothingWhenQuitting();
+    void quittingRemembersWhatASlowPageHolds();
     void quittingAsksWhenAPageWaitsForAnAnswer();
     void quittingWaitsForNoPage();
     void aQuestionAboutLeavingComesOnceAndIsSeen();
@@ -4631,6 +4632,11 @@ void TestAppHub::refusesSleepInACall()
     agree();
     QTRY_COMPARE(hub.message(), u"one can't sleep right now: it is in a call or sharing."_s);
     QVERIFY(popup);
+    hub.page(u"one"_s)->guest = {};                         // Silent, it still holds what it said before.
+    agree();
+    QTRY_COMPARE(hub.message(), u"one can't sleep right now: it holds an unsent message."_s);
+    Fixture::settle();
+    QVERIFY(popup);
     hub.page(u"one"_s)->guest = { true, false, 0, false };
     popup->guest = { true, false, 1, false };
     agree();
@@ -4721,6 +4727,38 @@ void TestAppHub::aHungFrameHidesNothingWhenQuitting()
     hub.app->quit();
     QCOMPARE(openQuestions().size(), 0);
     QCOMPARE(hub.quits, 1);
+}
+
+/** The list of apps says "unsent message", and the page is too slow to say it once more. */
+void TestAppHub::quittingRemembersWhatASlowPageHolds()
+{
+    Fixture hub;
+    hub.page(u"one"_s)->reportCommit(OneHome);
+    hub.app->selectService(u"two"_s);
+    for (const auto& [guest, words] : { std::pair(GuestState { true, true, 0, false }, u"one holds an unsent message."_s),
+                                        std::pair(GuestState { true, false, 0, true }, u"one says it has something unsaved."_s) })
+    {
+        hub.page(u"one"_s)->guest = guest;
+        hub.app->sleepService(u"one"_s);
+        QTRY_VERIFY(hub.message().startsWith(u"one can't sleep right now"_s));
+        hub.page(u"one"_s)->guest = {};
+        hub.app->quit();
+        QCOMPARE(openQuestions().size(), 1);
+        QCOMPARE(openQuestions().first()->detail(), words);
+        QVERIFY(press(u"Cancel"_s));
+        Fixture::settle();
+        QCOMPARE(hub.quits, 0);
+    }
+
+    // Its own word counts more, and so does the page that came after it.
+    hub.page(u"one"_s)->guest = { true, false, 0, false };
+    hub.app->quit();
+    QCOMPARE(hub.quits, 1);
+    hub.page(u"one"_s)->guest = {};
+    hub.page(u"one"_s)->reportCommit(OneHome);
+    hub.app->quit();
+    QCOMPARE(openQuestions().size(), 0);
+    QCOMPARE(hub.quits, 2);
 }
 
 /** It stands still behind its box, perhaps "Leave this page?", and cannot say what it holds. */

@@ -185,7 +185,8 @@ So far this has happened in tests only, never with a release from GitHub.
 
 ## Build on Windows
 
-So far the Windows version has run on a build machine with Windows Server 2025 and one screen, not yet on anybody's PC.
+So far the Windows version has run on a build machine with Windows Server 2025, and once on a PC with Windows 11, with one screen each and without
+real accounts.
 
 You need:
 
@@ -336,8 +337,9 @@ Its limits:
 
 - **Quitting**, closing a pop-out, hiding or removing an app and changing its address ask first when something would be
   lost: a call, an unsent message, something unsaved or a download. They also ask when a page waits for an answer, because it
-  cannot say then what it holds. Logging out and shutting down do not ask, except perhaps on KDE Plasma with Wayland, which
-  may close the window like you would.
+  cannot say then what it holds. A page that is too slow to answer holds what it said last, as long as the list of apps shows
+  it. Logging out and shutting down do not ask, except perhaps on KDE Plasma with Wayland, which may close the window like you
+  would.
 - **A page that did not load** is tried again by itself: soon when there is no connection, otherwise every ten minutes, and
   within seconds when the network is back or the PC wakes up. A page that hangs is replaced when you press Reload or Home.
 - **Reload** asks first when the page came from a form, such as an order or a payment, because that would be sent again. A
@@ -380,7 +382,8 @@ comms-hub [--hidden] [--profile-dir <path>] [--self-test [--encrypt]] [--version
   anywhere else, shows no window, and takes five minutes at most. It prints one `PASS` or `FAIL` line per check, writes the
   same lines to a log file whose path is on the first line, and exits with 0 only when everything passed. A log without a
   last line means that the test hung and was ended. If it ends after "next: an https page", a part of the NSS library is
-  missing.
+  missing. It may run beside Comms Hub and beside another self-test: each has its own folder, ports and pages. But on a very busy PC
+  the time may not be enough, and then checks fail that are fine.
 - `--self-test --encrypt` does the same with encrypted sign-ins, and fails where this PC can't encrypt them. Your keyring is not asked.
 
   A Windows program with windows has no console of its own. The results appear when the output goes to a pipe or a file
@@ -719,8 +722,9 @@ in the draft. Before the first release, also delete the paragraph "There is no r
 Then for each release:
 
 1. Raise the version in `CMakeLists.txt` and `packaging/windows/comms-hub.rc`, commit, and push it to `main`. Then start the Build
-   workflow for `main` by hand. That run takes the place of the one from the push and also installs the `.rpm` on Fedora and openSUSE, as
-   the release will. Only when it is green push the tag `v<version>`: a tag stays, so a mistake found after it has used up the number.
+   workflow for `main` by hand. That run takes the place of the one from the push. It also installs the `.rpm` on Fedora and openSUSE and
+   compiles everything with Visual Studio 2022, as the release will. Only when it is green push the tag `v<version>`: a tag stays, so a
+   mistake found after it has used up the number.
 2. GitHub builds and tests everything and then waits for you: approve it in the run of the workflow.
 3. It signs, and then asks the code of the new program on Linux and Windows whether it would take these files. If not, there is no
    release.

@@ -32,6 +32,7 @@ constexpr int QuickThreads = 2;                             ///< Each getBack() 
 constexpr auto Pause = std::chrono::milliseconds(100);
 constexpr int MostPauses = 30;                              ///< For a virus scanner that reads what is to be deleted.
 constexpr QLatin1StringView LeftName { "not-encrypted" };   ///< In the vault's folder, see leftAtEnd(). VaultFiles::hasData() knows it as well.
+constexpr QLatin1StringView Elsewhere { " elsewhere" };     ///< In that file, behind the name of one that the browser keeps where we do not look.
 constexpr qsizetype LongestList = 1024 * 1024;
 
 const char* wordFor(ProfileStore::Task task)
@@ -208,13 +209,16 @@ void SealedProfiles::putNext()
         using Outcome = StoreResult::Outcome;
         const auto goOn = [&] { return !one.isWanted && !m_isStopped; };
         if (!goOn()) { return { Outcome::Stopped }; }
-        if (!one.sealed.isInTheClear()) { return {}; }
+        if (!one.sealed.isReadable()) { return {}; }
         if (isPaused) { return { Outcome::NotNow }; }
         if (isElsewhere) { return { Outcome::Failed, 0, u"the browser keeps it in another folder"_s }; }
-        if (one.sealed.isSlow()) { return { Outcome::TooLarge }; }
-        const StoreResult result = one.sealed.putAway(goOn);
-        if (result.outcome != Outcome::Done) { return result; }
-        for (int n = 0; n < MostPauses && goOn() && one.sealed.clearAway(goOn) > 0; ++n) { std::this_thread::sleep_for(Pause); }
+        if (one.sealed.isInTheClear() && one.sealed.isSlow()) { return { Outcome::TooLarge }; }
+        StoreResult result = one.sealed.putAway(goOn);
+        for (int n = 0; n < MostPauses && goOn() && result.isRestLeft; ++n)
+        {
+            std::this_thread::sleep_for(Pause);
+            result.isRestLeft = one.sealed.clearAway(goOn) > 0;
+        }
         return result;
     };
     start(m_slow, 0, next.profile, put, [this, next](const StoreResult& result)
@@ -280,7 +284,8 @@ void SealedProfiles::note(const QString& profile, Task task, const StoreResult& 
     m_state.failed.removeAll(profile);
     m_needed.remove(profile);
     if (result.outcome == Outcome::TooLarge) { m_state.onlyAtEnd.append(profile); }
-    if (result.outcome == Outcome::NotNow && !result.why.isEmpty()) { m_state.inUse.append(profile); } // Without a reason: paused.
+    // Without a reason: paused.
+    if ((result.outcome == Outcome::NotNow && !result.why.isEmpty()) || result.isRestLeft) { m_state.inUse.append(profile); }
     if (task == Task::PutAway && result.outcome == Outcome::Failed)
     {
         m_state.failed.append(profile);
@@ -385,19 +390,22 @@ void SealedProfiles::end(std::chrono::milliseconds within, std::function<void()>
     // Whatever waits for its turn is among them.
     m_waiting.clear();
     std::vector<std::pair<QString, std::shared_ptr<One>>> all;
+    QStringList elsewhere;
     if (!m_keys.empty() && !m_isPaused)
     {
         for (const QString& name : everyName(m_places)) { if (!m_forgotten.contains(name) && !m_elsewhere.contains(name)) { all.emplace_back(name, at(name)); } }
+        elsewhere = QSet<QString>(m_elsewhere).subtract(m_forgotten).values();
     }
-    m_slow.start([this, all = std::move(all), until = std::chrono::steady_clock::now() + within, done = std::move(done)]
+    m_slow.start([this, all = std::move(all), elsewhere, until = std::chrono::steady_clock::now() + within, done = std::move(done)]
     {
-        putAllAway(all, until);
+        putAllAway(all, elsewhere, until);
         QMetaObject::invokeMethod(this, [done] { done(); }, Qt::QueuedConnection);
     });
 }
 
 /** The browser may still be ending, and lets go of one profile after the other. */
-void SealedProfiles::putAllAway(const std::vector<std::pair<QString, std::shared_ptr<One>>>& all, std::chrono::steady_clock::time_point until) const
+void SealedProfiles::putAllAway(const std::vector<std::pair<QString, std::shared_ptr<One>>>& all, const QStringList& elsewhere,
+                                std::chrono::steady_clock::time_point until) const
 {
     using Outcome = StoreResult::Outcome;
     using Clock = std::chrono::steady_clock;
@@ -413,17 +421,18 @@ void SealedProfiles::putAllAway(const std::vector<std::pair<QString, std::shared
     {
         const std::lock_guard turn(one->turn);
         makeTidy(*one);                                     // What was being encrypted when somebody ended the program lies in `.rest`, and in the clear.
-        if (one->sealed.isInTheClear()) { left.push_back({ name, one, one->sealed.bytes() }); }
+        if (one->sealed.isReadable()) { left.push_back({ name, one, one->sealed.bytes() }); }
     }
-    if (left.empty()) { return; }
+    if (left.empty() && elsewhere.isEmpty()) { return; }
     std::ranges::sort(left, {}, &Left::bytes);
     // Before the first one: this program may be ended at any moment, and the PC may go off.
     const QString list = m_places.vault + u'/' + LeftName;
     QByteArray names;
     for (const Left& one : left) { names += one.name.toUtf8() + '\n'; }
-    static_cast<void>(writePrivateFile(list, names));
+    for (const QString& name : elsewhere) { names += name.toUtf8() + Elsewhere.data() + '\n'; }
+    if (!writePrivateFile(list, names)) { qCWarning(signIns).noquote() << LeftName << "can't be written: the next start will not say what stayed in the clear"; }
 
-    bool isAnyInTheClear = false;
+    bool isAnyInTheClear = !elsewhere.isEmpty();
     const auto patience = std::chrono::milliseconds(m_times.giveUpAfterMs);
     for (auto giveUpAt = Clock::now() + patience; !left.empty() && goOn() && Clock::now() < giveUpAt;)
     {
@@ -433,7 +442,7 @@ void SealedProfiles::putAllAway(const std::vector<std::pair<QString, std::shared
             if (!goOn()) { return false; }
             const std::lock_guard turn(next.one->turn);
             const StoreResult result = next.one->sealed.putAway(goOn);
-            if (result.outcome == Outcome::NotNow) { return false; }
+            if (result.outcome == Outcome::NotNow || result.isRestLeft) { return false; }
             // Nobody sees the settings any more, so the log has to say it.
             if (result.outcome != Outcome::Done)
             {
@@ -456,15 +465,15 @@ QStringList SealedProfiles::leftAtEnd(const Places& places)
     SecretBytes text;
     if (readPrivateFile(list, LongestList, text) != FileReading::Ok) { return {}; }
     deletePrivateFile(list);
-    QStringList names = QString::fromUtf8(text.data(), qsizetype(text.size())).split(u'\n', Qt::SkipEmptyParts);
-    names.removeIf([&](const QString& name)
+    QStringList left;
+    for (QString& name : QString::fromUtf8(text.data(), qsizetype(text.size())).split(u'\n', Qt::SkipEmptyParts))
     {
-        if (!isName(name)) { return true; }
-        // It may have been done all the same, or be on its way: that lies in the clear as well.
-        const SealedProfile one(placesOf(places, name), {});
-        return one.isSealed() || !(one.isInTheClear() || one.isOnlyHere());
-    });
-    return names;
+        const bool isElsewhere = name.endsWith(Elsewhere);
+        if (isElsewhere) { name.chop(Elsewhere.size()); }
+        // It may have been done all the same.
+        if (isName(name) && (isElsewhere || SealedProfile(placesOf(places, name), {}).isReadable())) { left.append(name); }
+    }
+    return left;
 }
 
 } // namespace hub

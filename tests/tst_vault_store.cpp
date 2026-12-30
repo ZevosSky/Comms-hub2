@@ -3,6 +3,7 @@
  * @brief All the profiles that are encrypted while their apps sleep: who waits for whom, and what is left at the end. What happens to the files
  *        of a single one is in tst_vault_sealed.cpp.
  */
+#include "InTheWay.h"
 #include "vault/SealedProfiles.h"
 
 #include <QDir>
@@ -23,6 +24,7 @@
 #include <atomic>
 #include <cstring>
 #include <memory>
+#include <optional>
 #include <thread>
 
 using namespace hub;
@@ -58,37 +60,6 @@ MasterKeys someKeys()
     return keys;
 }
 
-/** Somebody who has a profile open, for as long as this lives. */
-class Holder
-{
-public:
-#ifdef Q_OS_WIN
-    Holder(const QString& folder, const QString&)
-        : m_file(CreateFileW(QDir::toNativeSeparators(folder + u"/Cache/data"_s).toStdWString().c_str(), GENERIC_READ,
-                             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr))
-    {
-    }
-    ~Holder() { CloseHandle(m_file); }
-    bool isHolding() const { return m_file != INVALID_HANDLE_VALUE; }
-
-private:
-    const HANDLE m_file;
-#else
-    // Here nobody can be in the way of a renaming. What the profile is renamed to can be, if it cannot be deleted.
-    Holder(const QString&, const QString& beside) : m_folder(beside + u".rest/kept"_s)
-    {
-        m_isHolding = write(m_folder + u"/file"_s, "x") && QFile::setPermissions(m_folder, QFile::ReadOwner | QFile::ExeOwner);
-    }
-    ~Holder() { QFile::setPermissions(m_folder, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner); }
-    bool isHolding() const { return m_isHolding && ::geteuid() != 0; } // Root can delete everything.
-
-private:
-    const QString m_folder;
-    bool m_isHolding = false;
-#endif
-    Q_DISABLE_COPY_MOVE(Holder)
-};
-
 } // namespace
 
 class tst_vault_store : public QObject
@@ -118,6 +89,9 @@ private slots:
     void whoeverHasItIsSaid();
     void theEndLeavesWordOfWhatItLeaves();
     void theWordIsThereBeforeAnythingElse();
+    void whatItWasMadeOfGoesAsWell();
+    void goesOnWhereItCouldNotGoBack();
+    void looksOnceForOurCookie();
     void givesAllBack();
     void givesAllBackOrNone();
     void whatCannotBeSeenIsNotGone_data();
@@ -129,11 +103,12 @@ private slots:
 private:
     QString folderOf(const QString& name) const { return m_folder->filePath(u"profiles/WV2Profile_"_s + name); }
     QString cookiesOf(const QString& name) const { return folderOf(name) + u"/Network/Cookies"_s; }
+    QString dataOf(const QString& name) const { return folderOf(name) + u"/Cache/data"_s; }
     QString beside(const QString& name) const { return m_folder->filePath(u"vault/"_s + name); }
     QStringList inTheVault() const { return QDir(m_folder->filePath(u"vault"_s)).entryList(QDir::AllEntries | QDir::NoDotAndDotDot, QDir::Name); }
     bool lay(const QString& name, qsizetype bytes = 5'000) const
     {
-        return write(cookiesOf(name), "cookies of " + name.toUtf8()) && write(folderOf(name) + u"/Cache/data"_s, QByteArray(bytes, 'x'));
+        return write(cookiesOf(name), "cookies of " + name.toUtf8()) && write(dataOf(name), QByteArray(bytes, 'x'));
     }
     std::unique_ptr<SealedProfiles> store(MasterKeys keys = someKeys()) const
     {
@@ -423,8 +398,11 @@ void tst_vault_store::anotherFolderThanExpected()
     const auto all = store();
     all->found(Mail, QDir::toNativeSeparators(folderOf(Mail)));
     all->found(Chat, m_folder->filePath(u"profiles/Profile 7"_s));
+    all->found(Work, m_folder->filePath(u"profiles/Profile 8"_s)); // Of that one we have nothing.
     QCOMPARE(run(*all, Task::PutAway, Chat), Outcome::Failed);
     QVERIFY(end(*all));
+    const QStringList left = SealedProfiles::leftAtEnd(places()); // Nobody can say that they are encrypted.
+    QCOMPARE(QSet<QString>(left.cbegin(), left.cend()), QSet<QString>({ Chat, Work }));
     QCOMPARE(inTheVault(), QStringList { Mail + u".sealed"_s });
     QVERIFY(QFileInfo::exists(cookiesOf(Chat)));
 }
@@ -474,13 +452,11 @@ void tst_vault_store::theEndCanBeStopped()
 
 void tst_vault_store::theEndWaitsForTheBrowser()
 {
-#ifndef Q_OS_WIN
-    QSKIP("Here nobody can keep a file from anybody");
-#else
+    if (!InTheWay::isPossible()) { QSKIP("Here nobody can be in the way."); }
     QVERIFY(lay(Mail) && lay(Chat));
-    QFile held(cookiesOf(Mail));
-    QVERIFY(held.open(QIODevice::ReadWrite));
-    QTimer::singleShot(700, &held, [&] { held.close(); });
+    std::optional<InTheWay> browser(std::in_place, cookiesOf(Mail));
+    QVERIFY(browser->isThere());
+    browser->letGoAfter(std::chrono::milliseconds(700));
     QVERIFY(end(*store()));
     QCOMPARE(inTheVault(), QStringList({ Chat + u".sealed"_s, Mail + u".sealed"_s }));
 
@@ -488,16 +464,16 @@ void tst_vault_store::theEndWaitsForTheBrowser()
     const auto next = store();
     QCOMPARE(run(*next, Task::GetBack, Chat), Outcome::Done);
     QCOMPARE(run(*next, Task::GetBack, Mail), Outcome::Done);
-    QVERIFY(held.open(QIODevice::ReadWrite));
+    browser.emplace(cookiesOf(Mail));
+    QVERIFY(browser->isThere());
     QCOMPARE(run(*next, Task::PutAway, Mail), Outcome::NotNow);
     QElapsedTimer timer;
     timer.start();
     QVERIFY(end(*next, std::chrono::milliseconds(1'500)));
     QCOMPARE_LT(timer.elapsed(), 10'000);
     QVERIFY(QFileInfo::exists(beside(Chat) + u".sealed"_s));
-    held.close();
+    browser.reset();
     QCOMPARE(read(cookiesOf(Mail)), "cookies of app-mail");
-#endif
 }
 
 /** Each of these questions can take 40 ms, on a PC on which much is running. */
@@ -532,12 +508,13 @@ void tst_vault_store::asksForNoMoreThanItReads()
 /** While its app sleeps, and the settings name it. */
 void tst_vault_store::whoeverHasItIsSaid()
 {
+    if (!InTheWay::isPossible()) { QSKIP("Here nobody can be in the way."); }
     QVERIFY(lay(Mail));
     const auto all = store();
     QSignalSpy changed(all.get(), &SealedProfiles::changed);
     {
-        const Holder holder(folderOf(Mail), beside(Mail));
-        if (!holder.isHolding()) { QSKIP("Root can delete everything."); }
+        const InTheWay somebody(dataOf(Mail));
+        QVERIFY(somebody.isThere());
         QCOMPARE(run(*all, Task::PutAway, Mail), Outcome::NotNow);
         QCOMPARE(all->state().inUse, QStringList { Mail });
         QCOMPARE(run(*all, Task::PutAway, Mail), Outcome::NotNow);
@@ -555,10 +532,11 @@ void tst_vault_store::whoeverHasItIsSaid()
 /** Nobody sees the settings any more when that happens, so the next start has to say it. */
 void tst_vault_store::theEndLeavesWordOfWhatItLeaves()
 {
+    if (!InTheWay::isPossible()) { QSKIP("Here nobody can be in the way."); }
     QVERIFY(lay(Mail, 100) && lay(Chat));
     {
-        const Holder holder(folderOf(Mail), beside(Mail));
-        if (!holder.isHolding()) { QSKIP("Root can delete everything."); }
+        const InTheWay somebody(dataOf(Mail));
+        QVERIFY(somebody.isThere());
         const auto all = std::make_unique<SealedProfiles>(places(), someKeys(), SealedProfiles::Times { .giveUpAfterMs = 1'000 });
         QElapsedTimer timer;
         timer.start();
@@ -573,6 +551,13 @@ void tst_vault_store::theEndLeavesWordOfWhatItLeaves()
     QVERIFY(end(*store()));
     QCOMPARE(inTheVault(), QStringList({ Chat + u".sealed"_s, Mail + u".sealed"_s })); // It takes its word back.
     QCOMPARE(SealedProfiles::leftAtEnd(places()), QStringList());
+
+    // Where it cannot leave any, the log has to say so.
+    QCOMPARE(run(*store(), Task::GetBack, Mail), Outcome::Done);
+    QVERIFY(QDir().mkpath(m_folder->filePath(u"vault/not-encrypted/in the way"_s)));
+    QTest::ignoreMessage(QtWarningMsg, QRegularExpression(u"not-encrypted can't be written"_s));
+    QVERIFY(end(*store()));
+    QVERIFY(QFileInfo::exists(beside(Mail) + u".sealed"_s) && !QFileInfo::exists(folderOf(Mail)));
 }
 
 /** The PC goes off, or somebody ends the program. */
@@ -594,6 +579,117 @@ void tst_vault_store::theWordIsThereBeforeAnythingElse()
     QVERIFY(write(word, Mail.toUtf8() + "\napp-chat\napp-gone\n../../app-mail\n" + Work.toUtf8() + '\n'));
     QCOMPARE(SealedProfiles::leftAtEnd(places()), QStringList({ Mail, Work }));
     QVERIFY(!QFileInfo::exists(word));
+}
+
+/** Somebody, such as a virus scanner, has the cookies open that are to be deleted once they are encrypted. Until then anybody can read them. */
+void tst_vault_store::whatItWasMadeOfGoesAsWell()
+{
+    if (!InTheWay::isPossible()) { QSKIP("Here nobody can be in the way."); }
+    const QString there = beside(Mail) + u".rest/Network/Cookies"_s;
+    std::optional<InTheWay> somebody;
+    const auto open = [&](SealedProfiles& all, int letsGoAfterMs = 0)
+    {
+        all.reached = [&, letsGoAfterMs](Step step)
+        {
+            if (step != Step::Sealed) { return; }
+            somebody.emplace(there);
+            if (letsGoAfterMs > 0) { somebody->letGoAfter(std::chrono::milliseconds(letsGoAfterMs)); }
+        };
+    };
+    const auto isAllGone = [&] { return inTheVault() == QStringList { Mail + u".sealed"_s }; };
+    const SealedProfiles::Times hasty { .giveUpAfterMs = 500 };
+
+    // At the end, for a moment, and for as long as that lasts.
+    QVERIFY(lay(Mail));
+    auto all = std::make_unique<SealedProfiles>(places(), someKeys(), hasty);
+    open(*all, 300);
+    QVERIFY(end(*all));
+    QVERIFY2(isAllGone(), qPrintable(inTheVault().join(u' ')));
+    QCOMPARE(run(*store(), Task::GetBack, Mail), Outcome::Done);
+    all = std::make_unique<SealedProfiles>(places(), someKeys(), hasty);
+    open(*all);
+    QVERIFY(end(*all));
+    QVERIFY(somebody->isThere());
+    QCOMPARE(read(there), "cookies of app-mail");
+    QCOMPARE(SealedProfiles::leftAtEnd(places()), QStringList { Mail });
+    somebody.reset();
+    QVERIFY(end(*store()));                                 // Whoever ends next deletes them.
+    QVERIFY2(isAllGone(), qPrintable(inTheVault().join(u' ')));
+
+    // And while its app sleeps.
+    all = store();
+    open(*all);
+    QCOMPARE(run(*all, Task::GetBack, Mail), Outcome::Done);
+    std::optional<StoreResult> first;
+    all->run(Task::PutAway, Mail, [&](const StoreResult& result) { first = result; });
+    QTRY_VERIFY_WITH_TIMEOUT(first.has_value(), 20'000);
+    QVERIFY(first->outcome == Outcome::Done && first->isRestLeft);
+    QCOMPARE(all->state().inUse, QStringList { Mail });
+    somebody.reset();
+    QCOMPARE(run(*all, Task::PutAway, Mail), Outcome::Done);
+    QCOMPARE(all->state().inUse, QStringList());
+    QVERIFY2(isAllGone(), qPrintable(inTheVault().join(u' ')));
+}
+
+/** It was taken and could not be encrypted, and somebody was in the way when it was to go back. "There is nothing to do" would be wrong. */
+void tst_vault_store::goesOnWhereItCouldNotGoBack()
+{
+    if (!InTheWay::isPossible()) { QSKIP("Here nobody can be in the way."); }
+    for (const bool isEnd : { false, true })
+    {
+        init();
+        QVERIFY(lay(Mail));
+        const auto all = store();
+        std::optional<InTheWay> somebody;
+        all->reached = [&](Step step)
+        {
+            if (step != Step::Written || somebody) { return; }
+            somebody.emplace(beside(Mail) + u".rest/Cache/data"_s);
+            QFile::remove(beside(Mail) + u".new"_s);
+            write(beside(Mail) + u".new"_s, "not what was written");
+        };
+        QCOMPARE(run(*all, Task::PutAway, Mail), Outcome::Failed);
+        QVERIFY(somebody && somebody->isThere());
+        QCOMPARE(inTheVault(), QStringList { Mail + u".rest"_s });
+        QCOMPARE(run(*all, Task::PutAway, Mail), Outcome::NotNow);
+        QCOMPARE(all->state().inUse, QStringList { Mail });
+        somebody->letGo();
+        if (isEnd) { QVERIFY(end(*all)); }
+        else { QCOMPARE(run(*all, Task::PutAway, Mail), Outcome::Done); }
+        QCOMPARE(inTheVault(), QStringList { Mail + u".sealed"_s });
+        QCOMPARE(run(*store(), Task::GetBack, Mail), Outcome::Done);
+        QCOMPARE(read(cookiesOf(Mail)), "cookies of app-mail");
+    }
+}
+
+/** Through all of the encrypted file, which can be large. Not in every round while somebody has the profile open. */
+void tst_vault_store::looksOnceForOurCookie()
+{
+    if (!InTheWay::isPossible()) { QSKIP("Here nobody can be in the way."); }
+    QVERIFY(lay(Mail));                                     // Ours is not in there.
+    const auto all = std::make_unique<SealedProfiles>(places(), someKeys(), SealedProfiles::Times { .giveUpAfterMs = 2'500 });
+    std::atomic<int> searched = 0;
+    std::atomic<int> rounds = 0;
+    all->reached = [&](Step step)
+    {
+        searched += step == Step::Searched ? 1 : 0;
+        rounds += step == Step::PutAside ? 1 : 0;
+    };
+    QCOMPARE(run(*all, Task::PutAway, Mail), Outcome::Done);
+    QCOMPARE(run(*all, Task::GetBack, Mail), Outcome::Done);
+    rounds = 0;
+    {
+        const InTheWay somebody(dataOf(Mail));
+        QVERIFY(somebody.isThere());
+        QVERIFY(end(*all));
+    }
+    QCOMPARE_GE(rounds, 3);
+    QCOMPARE(searched, 0);
+    const auto next = store();                              // At the first try of every run it is needed.
+    next->reached = all->reached;
+    QVERIFY(end(*next));
+    QCOMPARE_LE(searched, 2);
+    QCOMPARE(inTheVault(), QStringList { Mail + u".sealed"_s });
 }
 
 void tst_vault_store::givesAllBack()

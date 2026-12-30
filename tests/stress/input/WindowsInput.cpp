@@ -80,14 +80,23 @@ QString nameOfProgram(DWORD process)
     return isKnown ? QString::fromWCharArray(path, int(length)).section(u'\\', -1) : QString();
 }
 
+QString titleOf(HWND window)
+{
+    wchar_t title[256] {};
+    InternalGetWindowText(window, title, 256);              // Does not ask the window, which may be busy.
+    return QString::fromWCharArray(title);
+}
+
 ScreenWindow described(HWND window)
 {
-    wchar_t kind[256] {}, title[256] {};
+    wchar_t kind[256] {};
     GetClassNameW(window, kind, 256);
-    InternalGetWindowText(window, title, 256);              // Does not ask the window, which may be busy.
     const RECT place = placeOf(window).value_or(RECT {});
-    return { nameOfProgram(programOf(window)), QString::fromWCharArray(kind), QString::fromWCharArray(title),
-        QRect(place.left, place.top, place.right - place.left, place.bottom - place.top), isOurs(window), GetForegroundWindow() == window };
+    const HWND owner = GetWindow(window, GW_OWNER);
+    return { .program = nameOfProgram(programOf(window)), .kind = QString::fromWCharArray(kind), .title = titleOf(window),
+        .place = QRect(place.left, place.top, place.right - place.left, place.bottom - place.top), .isOurs = isOurs(window),
+        .isInFront = GetForegroundWindow() == window, .isAlwaysOnTop = (GetWindowLongPtrW(window, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0,
+        .owner = owner ? titleOf(owner) : QString() };
 }
 
 bool isExtended(WORD code) { return (code >= VK_PRIOR && code <= VK_DOWN) || code == VK_INSERT || code == VK_DELETE || code == VK_LWIN || code == VK_APPS; }

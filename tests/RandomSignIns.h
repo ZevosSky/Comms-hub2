@@ -106,6 +106,7 @@ enum class Does
     StoreIs,        ///< `who`: 0 as it should be, 1 without room, 2 kept from the files by somebody, 3 failing, 4 slow with large profiles.
     ProfileBreaks,  ///< Of a profile that nobody has. Its files are there, and Edge finds nothing in them.
     StoreComes,     ///< There was none until now: the user turns the encryption on.
+    EntriesAreLost, ///< At the next start nobody knows any more which profiles have our cookie.
     Count
 };
 
@@ -131,7 +132,7 @@ inline QString nameOf(Does does)
         "Open", "OpenElsewhere", "Leave", "Crash", "SignIn", "LeaveSignIn", "ChangeSession", "Forget", "Erase", "WriteAll", "MoveToNewEdge",
         "Restart", "Kill", "BrowserEnds", "Standby", "PagesTake", "NextPageFails", "AnswersTake", "AnswersAre", "FileIsFree", "FileIsOpened",
         "ComingPagesHold", "StoresHeal", "ScannerReads", "ScannerIsFirst", "MarksAreRefused", "MarkIsLost", "FileIsBarred", "SharedPagesDrop",
-        "StoreTakes", "StoreIs", "ProfileBreaks", "StoreComes" };
+        "StoreTakes", "StoreIs", "ProfileBreaks", "StoreComes", "EntriesAreLost" };
     static_assert(Names.size() == static_cast<std::size_t>(Does::Count));
     return QString::fromLatin1(Names.at(static_cast<std::size_t>(does)));
 }
@@ -385,7 +386,8 @@ private:
         bool wasTold = false;
         bool isUntold = false;                              ///< Edge had nothing to say about it, or not in time.
         bool isLastTry = false;                             ///< It has none, and nor had the ones before.
-        bool mayGoBack = false;                             ///< There is something that the profile was made of.
+        bool mayGoBack = false;                             ///< There is something that the profile was made of,
+        bool couldBeHelped = false;                         ///< when the page came.
         qint64 restoredAt = -1;
         bool isRefused = false;                             ///< What it was given back.
     };
@@ -407,7 +409,7 @@ private:
             return names;
         }
         void found(const QString&, const QString&) override {}
-        void proved(const QString&) override {}
+        void proved(const QString& profile) override { play.named(profile).hasGoneBack = false; }
         int putAwayAfterMs() const override { return PutAwayMs; }
         int settleAfterMs() const override { return SettleMs; }
 
@@ -436,6 +438,11 @@ private:
     void start()
     {
         m_isEnding = false;
+        if (std::exchange(m_losesEntries, false))
+        {
+            QFile::remove(m_marksFile);
+            for (Profile& profile : m_profiles) { profile.isMarkKnown = profile.mayBeExpected = false; }
+        }
         m_browser = ++m_browsers;
         m_otherBrowser = ++m_browsers;
         m_keeper = std::make_unique<ProfileKeeper>(ProfileKeeper::World {
@@ -598,6 +605,7 @@ private:
             if (std::exchange(m_hasStore, true)) { break; }
             m_keeper->keepWith(m_store);
             break;
+        case Does::EntriesAreLost: m_losesEntries = true; break;
         case Does::Count: break;
         }
     }
@@ -1085,6 +1093,7 @@ private:
         }
         const auto page = std::make_shared<Page>(*this, life);
         page->isMarkKnown = profile.isMarkKnown;
+        page->couldBeHelped = canBeHelped(profile);
         life->isMarkKnown = life->isMarkKnown || profile.isMarkKnown;
         created(0, page);
     }
@@ -1180,8 +1189,7 @@ private:
                 const bool wasEnough = profile.misses > ProfileKeeper::MaxTries && m_now - profile.missedSince >= TriesTakeMs;
                 page.isLastTry = found == false && (wasEnough || profile.waited >= ProfileKeeper::RetryUntilMs - GateSlackMs);
                 profile.isGivenUp = profile.isGivenUp || page.isLastTry;
-                page.mayGoBack = m_hasStore && profile.exists && profile.madeOf && !profile.hasGoneBack && !profile.isDoubtful && !profile.isProven && !profile.isConfirmed
-                    && !profile.isBelieved;
+                page.mayGoBack = canBeHelped(profile);
                 if (page.isLastTry && !page.life->isSeenHeld)
                 {
                     // It is not expected again before it is confirmed, unless nobody took this page.
@@ -1318,6 +1326,12 @@ private:
 
     // --------------------------------------------------------------------------------------------------------- the store
 
+    /** It has lost our cookie, and what it was made of has not. Only once until Edge has shown the cookie again. */
+    static bool canBeHelped(const Profile& profile)
+    {
+        return profile.exists && !profile.isMarked && profile.madeOf && profile.madeOf->isMarked && !profile.hasGoneBack && !profile.isDoubtful;
+    }
+
     /** Whether Edge has it, or may still open it. */
     bool isWithEdge(const Profile& profile) const
     {
@@ -1368,13 +1382,16 @@ private:
         const bool isDone = outcome == Outcome::Done;
         profile.isRefused = !isDone && (job.task == Task::GetBack || job.task == Task::Forget);
         // Edge deletes what is left of an erased one when it ends.
-        profile.staysClear = job.task == Task::PutAway ? !isDone && outcome != Outcome::NotNow && outcome != Outcome::Stopped
+        profile.staysClear = job.task == Task::PutAway ? outcome == Outcome::TooLarge
                            : profile.staysClear || (job.task == Task::Forget && isDone);
         if (job.task == Task::GoBack) { profile.isKeptBusy = profile.mustGoBack = outcome == Outcome::NotNow; }
         else if (isDone && job.task != Task::GetBack) { profile.mustGoBack = false; }
         if (job.task == Task::GetBack && outcome == Outcome::Done) { profile.isGivenUp = false; }
+        StoreResult result { outcome };
+        result.hasOurs = job.task == Task::GetBack && isDone && profile.exists && profile.madeOf && profile.isMarked;
+        profile.mayBeExpected = profile.mayBeExpected || result.hasOurs;
         const Inside inside(m_insideEdge);
-        job.answer({ outcome });
+        job.answer(result);
     }
 
     Outcome decide(Profile& profile, Task task)
@@ -1404,14 +1421,16 @@ private:
             putAway(profile);
             return Outcome::Done;
         case Task::Settle:
+            if (!profile.isMarked) { return Outcome::Done; } // It looks into the file as well, and then nothing goes.
             if (!profile.isProven && !profile.isBelieved) { fault(u"what a profile was made of goes before that has proved good"_s); }
             profile.madeOf.reset();
             profile.hasGoneBack = false;
             return Outcome::Done;
         case Task::GoBack:
-            if (profile.isProven || profile.isConfirmed || !profile.isGivenUp) { fault(u"it goes back, though the profile is good"_s); }
+            if (!profile.isGivenUp) { fault(u"it goes back, though the profile is good"_s); }
             if (isBarred || isHeld(profile, m_now)) { return Outcome::NotNow; }
-            if (!profile.madeOf || profile.hasGoneBack || m_storeIs == Outcome::Failed) { return Outcome::Failed; }
+            if (!profile.madeOf || profile.hasGoneBack || profile.isMarked) { return Outcome::Failed; }
+            if (m_storeIs == Outcome::Failed) { return Outcome::NotNow; } // There is something, so nobody gets a page until it works.
             profile.exists = profile.isMarked = profile.isBroken = false;
             profile.lasting = 0;
             profile.left = profile.madeOf->lasting;
@@ -1613,10 +1632,9 @@ private:
             life.misses = profile.misses;
             if (life.hasTried && !life.hasFile) { missed(life); }
             if (life.isLess && !isEraser) { less(life); }
-            // On a disk that fails nobody can. What it was made of stays for the next start.
-            const bool canGoBack = page.mayGoBack && m_storeIs != Outcome::Failed;
-            if (page.isLastTry && canGoBack && life.hasFile && life.isLess) { fault(u"a profile is broken, and nobody takes what it was made of"_s); }
-            const bool isEmptied = profile.mustGoBack && profile.madeOf && !isEraser && life.hasFile && life.isLess;
+            if (page.isLastTry && page.mayGoBack && life.hasFile && life.isLess) { fault(u"a profile is broken, and nobody takes what it was made of"_s); }
+            // Nor may anybody get it without a question.
+            const bool isEmptied = (profile.mustGoBack || (page.knockedAt < 0 && page.couldBeHelped)) && profile.madeOf && !isEraser && life.hasFile && life.isLess;
             if (isEmptied) { fault(u"an app gets an empty profile, and the one that works is still there"_s); }
             if (page.isLastTry && life.isSeenHeld) { fault(u"a page is handed out that is known to be signed out"_s); }
         }
@@ -1792,6 +1810,7 @@ private:
     Store m_store { *this };
     int m_storeTakes = 60;
     Outcome m_storeIs = Outcome::Done;
+    bool m_losesEntries = false;
     int m_programs = 0;                                     ///< What an earlier one was doing never comes to its end.
 
     std::unique_ptr<ProfileKeeper> m_keeper;
@@ -1859,6 +1878,7 @@ inline std::vector<Step> sequence(quint32 seed)
                    : std::max(oneOf({ ProfileKeeper::KnockMs, ProfileKeeper::RestoreMs, ProfileKeeper::GiveUpMs, pagesTake }) - 20, 0) + random.bounded(60);
     }
     if (hasStore && random.bounded(4) == 0) { steps.at(static_cast<std::size_t>(random.bounded(static_cast<int>(steps.size())))).does = Does::StoreComes; }
+    if (hasStore && random.bounded(4) == 0) { steps.at(static_cast<std::size_t>(1 + random.bounded(static_cast<int>(steps.size()) - 1))).does = Does::EntriesAreLost; }
     return steps;
 }
 

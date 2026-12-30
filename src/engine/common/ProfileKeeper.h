@@ -37,9 +37,10 @@
  *  - Nothing opens in a profile before the store has said that it is there. Whoever wants one that is being put away gets it back at once.
  *    That time counts for no other limit in here.
  *  - One that does not come back is refused, and never opened empty: the first sign-in there would be a second truth.
- *  - The knock tells the store as well. Found: what the profile was made of may go in a while. Missing to the last since it came back, and
- *    nobody else has the file: then the profile itself is broken, and what it was made of takes its place, once. As long as somebody has
- *    one of its files open, nobody gets a page.
+ *  - The knock tells the store as well. Found, and once more in a while: what the profile was made of may go. Missing to the last, and
+ *    nobody else has the file: then the profile itself is broken, and what it was made of takes its place, once, until our cookie is found
+ *    again. The store looks into the file before that, and leaves one alone that has the cookie. As long as somebody has one of its files
+ *    open, nobody gets a page.
  *  - To delete a profile is to delete what the store has first, or it would come back.
  *
  * No Windows in here: clock, file and pages come from outside, so that the tests can play Edge.
@@ -242,8 +243,8 @@ private:
         bool isInTheClear = false;                          ///< It is worth putting away.
         std::optional<qint64> putAwayAt;                    ///< While nobody has it.
         bool isResting = false;                             ///< Somebody will look at that.
-        quint64 away = 0;                                   ///< How often it was put away. For the next three, which are about the folder since.
-        bool isProved = false;                              ///< Our cookie was still there when it had come back.
+        quint64 away = 0;                                   ///< How often it was put away. For the next two, which are about the folder since.
+        bool hasOurs = false;                               ///< The store has seen our cookie in it when it came back.
         bool isMarked = false;                              ///< It has got one, so it has what is new.
         bool willSettle = false;
         bool hasGoneBack = false;                           ///< Once is enough.
@@ -295,7 +296,9 @@ private:
     bool isBack(const QString& name);
     void start(const QString& name, Task task);
     void done(const QString& name, Task task, const StoreResult& result);
+    void expectNoMark(const QString& name);
     void proved(const QString& name);
+    void settleIfGood(const QString& name);
     void goBack(const QString& name, qint64 until);
     void rest(const QString& name);
 

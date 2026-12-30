@@ -392,14 +392,19 @@ struct SimpleStore final : ProfileStore
     explicit SimpleStore(Edge& world) : edge(world) {}
     void run(Task task, const QString&, Answer answer) override
     {
-        StoreResult result { task == Task::PutAway && isHeld ? StoreResult::Outcome::NotNow : StoreResult::Outcome::Done };
+        StoreResult result { task == Task::PutAway ? (isHeld ? StoreResult::Outcome::NotNow : putAwayIs)
+                             : task == Task::GetBack ? getBackIs : StoreResult::Outcome::Done };
         result.isRestLeft = task == Task::PutAway && isRestHeld;
-        if (task == Task::PutAway) { triedAt.append(edge.now); isAway = !isHeld && !isRestHeld; }
+        result.hasWritten = task == Task::PutAway && hasWritten;
+        result.hasOurs = task == Task::GetBack && hasOurs;
+        wentBack += task == Task::GoBack ? 1 : 0;
+        if (task == Task::PutAway) { triedAt.append(edge.now); isAway = result.outcome == StoreResult::Outcome::Done && !isRestHeld; }
+        settled += task == Task::Settle ? 1 : 0;
         edge.later.emplace(edge.now + 5, [answer = std::move(answer), result] { answer(result); });
     }
     void stop(const QString&) override {}
-    bool canGoBack(const QString&) const override { return false; }
-    void proved(const QString&) override {}
+    bool canGoBack(const QString&) const override { return hasOurs; }
+    void proved(const QString&) override { ++foundAgain; }
     QStringList inTheClear() const override { return {}; }
     void found(const QString&, const QString&) override {}
     int putAwayAfterMs() const override { return 600'000; }
@@ -409,6 +414,13 @@ struct SimpleStore final : ProfileStore
     bool isHeld = false;
     bool isRestHeld = false;                                ///< What it was made of, once it is encrypted.
     bool isAway = false;
+    bool hasWritten = false;
+    bool hasOurs = false;                                   ///< Our cookie was in the file when that came back, and there is one before it.
+    int wentBack = 0;
+    StoreResult::Outcome putAwayIs = StoreResult::Outcome::Done;
+    StoreResult::Outcome getBackIs = StoreResult::Outcome::Done;
+    int settled = 0;
+    int foundAgain = 0;                                     ///< Our cookie.
     QList<qint64> triedAt;
 };
 
@@ -468,6 +480,11 @@ private slots:
     void anErasingPageIsAlone();
     void aProfileThatSomebodyHasIsPutAwaySoonAfter_data();
     void aProfileThatSomebodyHasIsPutAwaySoonAfter();
+    void whatCannotBePutAwayIsTriedAgainInAWhile_data();
+    void whatCannotBePutAwayIsTriedAgainInAWhile();
+    void whatDidNotComeBackIsClearedAway();
+    void settlesOnlyWhatIsStillGood();
+    void asksForOurCookieIfTheStoreHasSeenIt();
 
     void aDroppedSessionComesBack_data();
     void aDroppedSessionComesBack();
@@ -1839,6 +1856,12 @@ void TestSignIn::holdsInTheseCasesToo_data()
     add("a profile breaks, and the disk fails as well",
         { { Open, 1, 0, 0 }, { ScannerIsFirst, 0, 5, 1'000 }, { SignIn, 1, 0, 0 }, { Leave, 1, 0, 5'000 }, { Open, 0, 0, 270 }, { ProfileBreaks, 0, 0, 0 },
           { StoreIs, 3, 0, 0 }, { MarksAreRefused, 1, 0, 5'000 } });
+    add("found, asleep for a moment, and broken when it is opened again",
+        { { StoreTakes, 1, 60, 5'000 }, { Open, 0, 0, 1'000 }, { SignIn, 0, 0, 0 }, { Leave, 0, 0, 8'000 }, { Open, 0, 0, 500 }, { Leave, 0, 0, 2'700 },
+          { ProfileBreaks, 0, 0, 0 }, { Open, 0, 0, 5'000 } });
+    add("found, and broken when the browser has crashed",
+        { { StoreTakes, 1, 60, 5'000 }, { Open, 0, 0, 1'000 }, { SignIn, 0, 0, 0 }, { Leave, 0, 0, 8'000 }, { Open, 0, 0, 500 }, { BrowserEnds, 0, 0, 10 },
+          { Leave, 0, 0, 2'700 }, { ProfileBreaks, 0, 0, 0 }, { Open, 0, 0, 5'000 } });
 }
 
 void TestSignIn::aProfileThatSomebodyHasIsPutAwaySoonAfter_data()
@@ -1871,6 +1894,102 @@ void TestSignIn::aProfileThatSomebodyHasIsPutAwaySoonAfter()
     test.edge.run(60'000);
     QCOMPARE(store.triedAt.size(), tries);                  // And then it is left alone.
     test.keeper.reset();                                    // Before the store.
+}
+
+void TestSignIn::whatCannotBePutAwayIsTriedAgainInAWhile_data()
+{
+    using Outcome = StoreResult::Outcome;
+    QTest::addColumn<int>("outcome");
+    QTest::addColumn<bool>("hasWritten");
+    QTest::newRow("no room") << int(Outcome::NoRoom) << false;
+    QTest::newRow("failed") << int(Outcome::Failed) << false;
+    QTest::newRow("a file that nobody may read") << int(Outcome::NotNow) << true;
+}
+
+/** "Comms Hub tries again later", say the settings. But most of the work was done by then, and all day long that would be gigabytes. */
+void TestSignIn::whatCannotBePutAwayIsTriedAgainInAWhile()
+{
+    QFETCH(int, outcome);
+    QFETCH(bool, hasWritten);
+    Fixture test;
+    SimpleStore store(test.edge);
+    test.keeper->keepWith(store);
+    test.keeper->close(test.awake(), End::Closed);
+    store.putAwayIs = StoreResult::Outcome(outcome);
+    store.hasWritten = hasWritten;
+    test.edge.run(3'605'000);
+    QCOMPARE_GE(store.triedAt.size(), 5);
+    QCOMPARE_LE(store.triedAt.size(), 6);
+    store.putAwayIs = StoreResult::Outcome::Done;
+    store.hasWritten = false;
+    test.edge.run(610'000);
+    QVERIFY(store.isAway);
+    const qsizetype tries = store.triedAt.size();
+    // One that is too large waits for the end of the program.
+    store.putAwayIs = StoreResult::Outcome::TooLarge;
+    test.keeper->close(test.awake(), End::Closed);
+    test.edge.run(3'605'000);
+    QCOMPARE(store.triedAt.size(), tries + 1);
+    test.keeper.reset();                                    // Before the store.
+}
+
+/** What has come out of the file by then lies there, and anybody can read it. */
+void TestSignIn::whatDidNotComeBackIsClearedAway()
+{
+    Fixture test;
+    SimpleStore store(test.edge);
+    test.keeper->keepWith(store);
+    test.keeper->close(test.awake(), End::Closed);
+    test.edge.run(610'000);
+    QVERIFY(store.isAway);
+    store.getBackIs = StoreResult::Outcome::Failed;
+    test.open();
+    test.edge.run(1'000);
+    QCOMPARE(test.edge.log.last(), u"failed"_s);
+    const qsizetype tries = store.triedAt.size();
+    test.edge.run(610'000);
+    QCOMPARE(store.triedAt.size(), tries + 1);
+    test.keeper.reset();                                    // Before the store.
+}
+
+/** Our cookie was there when the page opened. Whether what the profile was made of may go is asked again, and by then it can be another answer. */
+void TestSignIn::settlesOnlyWhatIsStillGood()
+{
+    for (const auto* const what : { "good", "lost", "mute", "asleep" })
+    {
+        Fixture test;
+        SimpleStore store(test.edge);
+        test.keeper->keepWith(store);
+        test.keeper->close(test.awake(), End::Closed);
+        test.edge.run(610'000);
+        const int before = store.foundAgain;
+        const quint64 id = test.awake();
+        QCOMPARE(store.foundAgain, before + 1);             // Going back can be needed once more after this.
+        if (what == "lost"_L1) { test.edge.stores[Fixture::Name].isMarked = false; }
+        if (what == "mute"_L1) { test.edge.isMute = true; }
+        if (what == "asleep"_L1) { test.keeper->close(id, End::Closed); }
+        test.edge.run(300'000);
+        QVERIFY2(store.settled == (what == "good"_L1 ? 1 : 0), what);
+        test.keeper.reset();                                // Before the store.
+    }
+}
+
+/** Edge has emptied the profile as it opened it, and the file that says where our cookie is was lost. With ours in there the empty one would
+ *  look like the right one from then on. */
+void TestSignIn::asksForOurCookieIfTheStoreHasSeenIt()
+{
+    for (const bool hasOurs : { true, false })
+    {
+        Fixture test;
+        SimpleStore store(test.edge);
+        store.hasOurs = hasOurs;
+        test.keeper->keepWith(store);
+        test.open();
+        test.edge.run(60'000);
+        QCOMPARE(store.wentBack, hasOurs ? 1 : 0);
+        QCOMPARE(test.pages.size(), 1U);
+        test.keeper.reset();                                // Before the store.
+    }
 }
 
 void TestSignIn::holdsInTheseCasesToo()

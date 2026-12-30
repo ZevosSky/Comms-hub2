@@ -236,7 +236,7 @@ void ProfileKeeper::forget(const QString& profile)
 
 void ProfileKeeper::emptied(const QString& profile)
 {
-    m_marks.remove(profile);
+    expectNoMark(profile);
     drop(profile);
 }
 
@@ -437,7 +437,8 @@ void ProfileKeeper::created(const QString& name, const void* browser, quint64 st
     opening->isForgotten = !asked.empty() && asked.mapped().isForgotten;
     if (isShared) { change(name); }
     else if (profile.wishes.empty() || profile.wishes.front().wish.browser != opening->browser) { ready(name); }
-    else if (m_marks.contains(name)) { knock(name); }
+    // The file of the entries can be lost, and our cookie in a profile that is empty by now would make it look like the right one.
+    else if (m_marks.contains(name) || profile.hasOurs) { knock(name); }
     else
     {
         // A new profile, or one from before there were marks. A slow Edge may need seconds to answer, and the answer tells nothing.
@@ -527,8 +528,8 @@ void ProfileKeeper::knocked(const QString& name, quint64 knock, std::optional<bo
             return;
         }
         Profile& profile = m_profiles[name];
-        const bool isGood = profile.isProved || profile.isMarked;
-        if (m_store && !isGood && !profile.hasGoneBack && m_store->canGoBack(name))
+        // Also if it was there earlier in this run. Only the file can tell which of the two is the newer one, and the store looks into it.
+        if (m_store && !profile.hasGoneBack && m_store->canGoBack(name))
         {
             const bool isOpen = !std::ranges::all_of(profile.pages, &Page::lost)
                 || std::ranges::any_of(asked, [now = m_world.now()](const auto& one) { return now - one.second.at < NeverMs; });
@@ -543,7 +544,7 @@ void ProfileKeeper::knocked(const QString& name, quint64 knock, std::optional<bo
             goBack(name, m_world.now() + GoBackMs);
             return;
         }
-        m_marks.remove(name); // Should our cookie alone be gone, it costs these tries only once.
+        expectNoMark(name);                                 // Should our cookie alone be gone, it costs these tries only once.
     }
     else { proved(name); }
     mark(name);
@@ -896,23 +897,23 @@ void ProfileKeeper::done(const QString& name, Task task, const StoreResult& resu
     {
     case Task::GetBack:
         profile.trouble = result;
-        if (!isDone)
-        {
-            refuseAll(name, NotBack);
-            return;
-        }
-        profile.isHere = true;
-        profile.isInTheClear = true;
+        profile.isInTheClear = true;                        // Also if that did not work: what came out of the file may still lie there.
+        profile.hasOurs = result.hasOurs;
+        if (isDone) { profile.isHere = true; }
+        else { refuseAll(name, NotBack); }
         return;
     case Task::PutAway:
-        // Whatever else kept it from being put away will not go so soon. It gets another chance once somebody has used it.
-        profile.isInTheClear = result.outcome == Outcome::NotNow || result.outcome == Outcome::Stopped || result.isRestLeft;
-        if (result.outcome == Outcome::NotNow || result.isRestLeft) { profile.putAwayAt = m_world.now() + PutAwayAgainMs; }
+        // One that is too large waits for "Quit".
+        profile.isInTheClear = (!isDone && result.outcome != Outcome::TooLarge) || result.isRestLeft;
+        // Somebody lets go of a file in a moment. Whatever else kept it from being put away does not go so soon, and one that has been written
+        // for nothing would be written all day long: these wait as long as after their last page.
+        if ((result.outcome == Outcome::NotNow && !result.hasWritten) || result.isRestLeft) { profile.putAwayAt = m_world.now() + PutAwayAgainMs; }
+        else if (result.outcome != Outcome::Stopped) { profile.putAwayAt.reset(); }
         if (isDone)
         {
             ++profile.away;
             if (profile.isMarked) { profile.hasGoneBack = false; } // What is encrypted now has our cookie, and may be needed.
-            profile.isProved = profile.isMarked = profile.willSettle = false;
+            profile.isMarked = profile.willSettle = false;
         }
         return;
     case Task::Forget:
@@ -939,20 +940,42 @@ void ProfileKeeper::done(const QString& name, Task task, const StoreResult& resu
     }
 }
 
+void ProfileKeeper::expectNoMark(const QString& name)
+{
+    m_marks.remove(name);
+    m_profiles[name].hasOurs = false;
+}
+
 /** Our cookie is there, so the profile is what it was. */
 void ProfileKeeper::proved(const QString& name)
 {
     Profile& profile = m_profiles[name];
     if (!m_store || !profile.isHere) { return; }
-    profile.isProved = true;
     profile.hasGoneBack = false;
+    m_store->proved(name);
     if (std::exchange(profile.willSettle, true)) { return; }
     later(m_store->settleAfterMs(), [this, name, away = profile.away]
     {
         Profile& known = m_profiles[name];
         if (known.away != away) { return; }                 // That has got rid of it as well.
         known.willSettle = false;
-        if (known.isHere && !known.task) { start(name, Task::Settle); }
+        settleIfGood(name);
+    });
+}
+
+/** The browser can have lost everything since, and then what the profile was made of is all there is. Nobody else may look into the file while
+ *  a page has it. Without a page, or an answer, nothing is settled: the next PutAway looks into the file before it gets rid of anything. */
+void ProfileKeeper::settleIfGood(const QString& name)
+{
+    const std::vector<Page>& pages = m_profiles[name].pages;
+    const auto isOne = [](const Page& page) { return page.purpose == Purpose::Page && !page.lost && page.state != State::Crashed; };
+    const auto open = std::ranges::find_if(pages, isOne);
+    if (open == pages.end()) { return; }
+    const auto page = open->page;
+    page->findMark([this, name, away = m_profiles[name].away](std::optional<bool> found)
+    {
+        const Profile& profile = m_profiles[name];
+        if (found.value_or(false) && profile.isHere && !profile.task && profile.away == away) { start(name, Task::Settle); }
     });
 }
 
@@ -982,7 +1005,7 @@ void ProfileKeeper::goBack(const QString& name, qint64 until)
         else
         {
             known.hasGoneBack = true;
-            if (result.outcome != StoreResult::Outcome::Done) { m_marks.remove(name); } // It is as if there had been nothing to go back to.
+            if (result.outcome != StoreResult::Outcome::Done) { expectNoMark(name); } // It is as if there had been nothing to go back to.
         }
         settle(name);
     });

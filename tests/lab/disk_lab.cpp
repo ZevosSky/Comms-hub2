@@ -23,10 +23,11 @@
  *     PC with 500 programs and 230,000 handles. What makes such a question slow: handles, handles of files, views of files, or programs?
  *     Each is added alone. Then all of them, and the profiles are put away as at "Quit". What does the renaming cost there, which Windows
  *     refuses as long as anybody has a file below open?
- *     Decides how the program asks, and whether "Quit" can keep its word.
+ *     Decides how the program asks, and whether "Quit" can keep its word. The time may jump with one of them, or only grow: then "on a PC with
+ *     500 programs" says what that makes there. Far below 40 ms, and neither handles nor programs were all that made it slow.
  *  M  Is the renaming right, then? Is it refused as long as anybody can read or write a file below, though he shares it with everybody? What
  *     if he has only the attributes of one, or a folder ("folder"), or has one in memory and its handle closed, and writes there ("view")?
- *     And is anybody refused a file because the renaming was tried?
+ *     And is anybody refused a file because the renaming was tried? What still lies in ".rest" was encrypted and can be read all the same.
  *     Decides whether the renaming can take the place of the question. Read "opening them says something else" of question O with it: if the
  *     question knows of files that are only mapped, that number is how many of those Edge has.
  *  T  What getting back costs, by the size and the number of the files, with 1, 4, 8 and 16 threads, and with nothing, what lasts, or
@@ -1191,6 +1192,7 @@ struct Fullness
         handles = info.HandleCount;
     }
     std::string words() const { return std::format("{} programs with {} handles", programs, handles); }
+    bool isEnough() const { return programs > 400 && handles > 230'000; }
 };
 
 /** Does it often. The quickest, the middle and the slowest, in milliseconds. */
@@ -1306,31 +1308,39 @@ void whatAFullPcCosts()
     const Pretended where(L"full");
     fill(where.live, 350, 55'000);
 
-    struct Added { std::string words; std::vector<Some> more; };
+    struct Added { std::string words; std::vector<Some> more; int count; };
     const std::vector<Added> steps {
-        { "250,000 events more, in 5 programs", { { "hold events 50000", 5 } } },
-        { "250,000 open files more, in 5 programs", { { "hold files 50000", 5 } } },
-        { "30,000 views of a file more, in 5 programs", { { "hold views 6000", 5 } } },
-        { "330 programs more that do nothing", { { "hold nothing 0", 330 } } },
+        { "250,000 events more, in 5 programs", { { "hold events 50000", 5 } }, 250'000 },
+        { "250,000 open files more, in 5 programs", { { "hold files 50000", 5 } }, 250'000 },
+        { "30,000 views of a file more, in 5 programs", { { "hold views 6000", 5 } }, 30'000 },
+        { "330 programs more that do nothing", { { "hold nothing 0", 330 } }, 330 },
     };
+    const Fullness empty;
     const double before = waysToAsk(where.live, "as it is");
+    std::vector<double> each;                               // What one more of them costs, in milliseconds.
     std::string story = std::format("as it is {:.2f} ms", before);
     bool isFull = true;
     for (const Added& step : steps)
     {
         const Crowd crowd(step.more);
         isFull = isFull && crowd.isThere();
-        story += std::format("; {} {:.2f} ms", step.words, waysToAsk(where.live, step.words));
+        const double cost = waysToAsk(where.live, step.words);
+        each.push_back((std::max)(0.0, cost - before) / step.count);
+        story += std::format("; {} {:.2f} ms", step.words, cost);
     }
     story += std::format("; as it is once more {:.2f} ms", waysToAsk(where.live, "as it is, once more"));
     answer("one question who has a file open", story);
+    const double handles = (std::max)(0.0, 230'000.0 - empty.handles);
+    const double programs = (std::max)(0.0, 500.0 - empty.programs);
+    answer("on a PC with 500 programs and 230,000 handles that makes",
+           std::format("{:.1f} ms if the handles are of events, {:.1f} if they are of files, and {:.1f} of either for the programs. It was 40 on one",
+                       before + handles * each[0] + programs * each[3], before + handles * each[1] + programs * each[3], programs * each[3]));
     everyFile(where.live, "as it is");
     quitWith("as it is");
 
     const Crowd crowd(FullPc);
     const Fullness full;
-    control("the PC is as full as the one on which it was slow", isFull && crowd.isThere() && full.programs > 400 && full.handles > 230'000,
-            full.words());
+    control("the PC is as full as the one on which it was slow", isFull && crowd.isThere() && full.isEnough(), full.words());
     waysToAsk(where.live, "a full PC");
     everyFile(where.live, "a full PC");
     SealedProfile store = where.profile();
@@ -1357,7 +1367,9 @@ void whatTheRenamingSees()
         const double from = now();
         SealedProfile store = where.profile();
         const auto result = store.putAway();
-        const std::string seen = std::format("{} after {:.0f} ms, the question says {}, opening it says {}", told(result), now() - from, asking, opening);
+        const std::string rest = exists(where.beside + L".rest") ? "something" : "nothing";
+        const std::string seen = std::format("{} after {:.0f} ms, the question says {}, opening it says {}, in .rest is {}{}", told(result), now() - from, asking,
+                                             opening, rest, result.isRestLeft ? ", and the program knows it" : "");
         const bool isWhole = result.outcome == Outcome::NotNow && sum(where.live) == before;
         if (way == "reading" || way == "writing")
         {
@@ -1391,7 +1403,8 @@ void keepItFull()
 {
     writeAll(home() + L"\\held.txt", std::string(4096, 'x'));
     const Crowd crowd(FullPc);
-    say(std::format("{}: {}", crowd.isThere() ? "FULL" : "NOT FULL", Fullness().words()));
+    const Fullness full;
+    say(std::format("{}: {}", crowd.isThere() && full.isEnough() ? "FULL" : "NOT FULL", full.words()));
     pause(FullMs);
 }
 

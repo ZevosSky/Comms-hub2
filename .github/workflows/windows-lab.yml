@@ -6,7 +6,7 @@ name: Windows lab
 # With "self-test" the program is built instead, and only its self-test runs: ten minutes in place of half an hour.
 # With "full" the PC is filled first, as some users' are: 480 programs that have 250,000 things open. The log says what that costs whoever
 # puts a profile away, and what of it is slow: questions H and M at the top of tests/lab/disk_lab.cpp. Then the encrypted self-test runs in
-# that company. In about a quarter of an hour with the build, and it fails when the self-test does.
+# that company. In about a quarter of an hour with the build, and it fails when the self-test does, or something that H and M decide says NO.
 # Or some groups of the desktop test run with the program of this branch, in about a quarter of an hour. Their names are in
 # Test::groups() in tests/windows/desktop_test.cpp, how to read the lines is at its top, and small pictures are in the log.
 # Or Windows and Edge are asked how safe the sign-ins are, on the disk ("disk") and from other programs ("access"), and which protections
@@ -206,7 +206,12 @@ jobs:
         if: env.WHAT == 'full'
         timeout-minutes: 8
         shell: pwsh
-        run: build/disk_lab.exe HM
+        run: |
+          build/disk_lab.exe HM | Tee-Object full.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $bad = Select-String -CaseSensitive '^(CONTROL .* : WRONG|DECIDES .* : NO \()' full.txt
+          $good = Select-String -CaseSensitive '^DECIDES M a profile stays where it is .* : yes \(' full.txt
+          if ($bad -or -not $good) { "::error::Not everything is as it has to be: look for WRONG and NO, and whether M has an answer"; exit 1 }
       - name: Self-test
         if: ${{ !cancelled() && (env.WHAT == 'self-test' || env.WHAT == 'full') }}
         timeout-minutes: 18

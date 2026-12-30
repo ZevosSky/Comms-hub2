@@ -52,11 +52,13 @@ private:
     void apply(const TitleBarState& state);
     SignButton* sign(Glyph glyph, const QString& name, const QString& tip, TitleCommand command);
     void place();
-    /** Where there is hardly any room, "Home" and "Find in page" go. Not from under the keyboard. */
-    bool isNeeded(const SignButton* sign) const;
-    int nameStart(bool all) const;                          ///< Behind all signs, or those that are needed.
-    QRectF signsShelf() const;                              ///< Of those that are there.
+    /** Where there is hardly any room, "Home" and "Find in page" go, and then the others. None from under the keyboard. */
+    enum class Signs { All, Few, None };
+    bool isShown(const SignButton* sign, Signs which) const;
+    int nameStart(Signs which) const;                       ///< Behind them.
+    QRectF signsShelf() const;                              ///< Of those that are there. Empty: there are none.
     QRectF shelf() const;                                   ///< Of the signs and the name, as wide as it is by now. Empty: there is none.
+    bool isOverRows() const;                                ///< Of the panel, scrolled up below it.
     void paintShelves(QPainter& painter, const QPaintEvent& event);
 
     const TitleBarLook m_look;

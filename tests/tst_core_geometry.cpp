@@ -9,6 +9,7 @@
 
 #include <cmath>
 #include <limits>
+#include <tuple>
 
 using namespace hub;
 
@@ -317,9 +318,25 @@ private slots:
         const QRect laptop(0, 0, 1280, 688);
         QCOMPARE(restore(std::nullopt, { laptop }), QRect(0, 31, 1280, 657));
         const QRect tiny(10, 20, 700, 500);
-        QCOMPARE(restore(std::nullopt, { tiny }), QRect(QPoint(10, 51), geometry::MainMinimum));
+        QCOMPARE(restore(std::nullopt, { tiny }), QRect(10, 51, 700, 469));
+        QCOMPARE(restore(std::nullopt, { QRect(10, 20, 500, 300) }), QRect(QPoint(10, 51), geometry::MainMinimum)); // Never smaller.
         QCOMPARE(restore(std::nullopt, {}), QRect(QPoint(0, 0), geometry::MainDefault));
         QCOMPARE(restore(std::nullopt, { QRect(), laptop }), QRect(0, 31, 1280, 657));
+    }
+
+    /** Where Windows puts it with Win and the arrows. */
+    void theMainWindowCanBeSnapped()
+    {
+        constexpr int Taskbar = 48;
+        constexpr QSize Frame { 2, geometry::TitleBar + 1 }; // The system's, where there is one: a line at the sides and below.
+        // 1920 x 1080 at 125 and 150 %, 1920 x 1200 at 125 %, 1280 x 800, and 1920 x 1080 at 100 % in three columns.
+        for (const auto& [screen, columns, rows] : { std::tuple(QSize(1536, 864), 2, 2), std::tuple(QSize(1280, 720), 2, 2), std::tuple(QSize(1536, 960), 2, 2),
+                                                     std::tuple(QSize(1280, 800), 2, 2), std::tuple(QSize(1920, 1080), 3, 1) })
+        {
+            const QSize part(screen.width() / columns, (screen.height() - Taskbar) / rows);
+            const QSize least = geometry::MainMinimum + Frame;
+            QVERIFY2(least.width() <= part.width() && least.height() <= part.height(), qPrintable(QStringLiteral("%1 x %2").arg(part.width()).arg(part.height())));
+        }
     }
 
     void theTitleBarStaysOnTheScreen()
@@ -366,7 +383,7 @@ private slots:
             QCOMPARE(restore(WindowPlacement { bounds, false }, { primary }), centred);
         }
         // Smaller than the minimum is still a position worth keeping.
-        QCOMPARE(restore(WindowPlacement { QRect(200, 100, 300, 200), false }, { primary }), QRect(200, 100, 800, 560));
+        QCOMPARE(restore(WindowPlacement { QRect(200, 100, 300, 200), false }, { primary }), QRect(QPoint(200, 100), geometry::MainMinimum));
     }
 
     void aWindowOfTheDockStandsBesideIt()

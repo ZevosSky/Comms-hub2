@@ -937,6 +937,7 @@ private slots:
     void anArrivingPageTakesTheFocusOnlyFromWhereItWas();
     void anAppThatFallsAsleepLeavesTheKeyboard_data();
     void anAppThatFallsAsleepLeavesTheKeyboard();
+    void aPageBehindTheSettingsWaits();
     void popupsAreWholeOnEveryScreen();
     void thePagesHearOfLightAndDarkFirst();
     void explainsAPageThatIsOffline();
@@ -3109,6 +3110,50 @@ void TestAppHub::anAppThatFallsAsleepLeavesTheKeyboard()
     QVERIFY(!front->widget()->hasFocus());
     QVERIFY(QApplication::focusWidget());
     QVERIFY(before - focuses <= 1);                         // Closing the search gives the page its focus back.
+}
+
+/** In a very narrow window the open settings are in the place of the page. */
+void TestAppHub::aPageBehindTheSettingsWaits()
+{
+    Fixture hub;
+    MainWindow* window = hub.app->mainWindow();
+    if (!QTest::qWaitForWindowActive(window, 2000)) { QSKIP("needs an active window"); }
+    for (const QString& id : { u"one"_s, u"two"_s })
+    {
+        hub.app->selectService(id);
+        Page* page = hub.page(id);
+        page->widget()->setFocusPolicy(Qt::StrongFocus);
+        page->reportCommit(page->url());
+        QTRY_VERIFY(page->widget()->hasFocus());
+    }
+    window->resize(window->minimumSize());
+    window->toggleSidebar();
+    QTRY_VERIFY(window->isPageCovered() && !hub.page(u"two"_s)->widget()->hasFocus());
+
+    // The open app is hidden in the settings. The next one is there then, and must not get what is typed.
+    Page* one = hub.page(u"one"_s);
+    const int focuses = one->focuses;
+    hub.app->setServiceEnabled(u"two"_s, false);
+    QTRY_VERIFY(hub.app->config().config().settings.activeServiceId == "one"_L1 && one->widget()->isVisible());
+    hub.settle();
+    QCOMPARE(one->focuses, focuses);
+    QVERIFY(!one->widget()->hasFocus());
+    QVERIFY(window->isPageCovered());
+
+    // A key that is meant for it brings it back, and with it the keyboard.
+    QTest::keyClick(window, Qt::Key_Left, Qt::AltModifier);
+    QTRY_COMPARE(one->backs, 1);
+    QVERIFY(!window->isPageCovered());
+    QTRY_VERIFY(one->widget()->hasFocus());
+
+    // And so does an app that has just been added.
+    window->toggleSidebar();
+    QTRY_VERIFY(window->isPageCovered());
+    ServiceDraft draft;
+    draft.name = u"four"_s;
+    draft.address = u"https://four.example.com/"_s;
+    QCOMPARE(hub.app->saveService(draft), QString());
+    QVERIFY(!window->isPageCovered());
 }
 
 void TestAppHub::popupsAreWholeOnEveryScreen()

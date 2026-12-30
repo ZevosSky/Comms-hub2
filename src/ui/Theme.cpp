@@ -371,7 +371,8 @@ void Theme::paintTab(QPainter& painter, const QRectF& rect, const QString& text,
 QRectF Theme::plateOf(const QRectF& tile) const
 {
     const double side = measure(m_measures.plate);
-    return { tile.center().x() - side / 2, tile.center().y() - side / 2, side, side };
+    const double height = std::min(side, tile.height() - 2);
+    return { tile.center().x() - side / 2, tile.center().y() - height / 2, side, height };
 }
 
 void Theme::paintPlate(QPainter& painter, const QRectF& tile, const ControlState& state, const Service*) const

@@ -346,6 +346,7 @@ private:
     bool runShortcut(int qtKey, Qt::KeyboardModifiers modifiers, bool autoRepeat);
     void runShortcutAction(const Shortcut& shortcut);
     void activate(const QString& id);                  ///< Selects an app without bringing a window up.
+    void uncoverPage();                                ///< The user asks for the page, and the settings may be in its place.
     void updateService(const QString& id, const std::function<void(Service&)>& edit);
 
     // Messages

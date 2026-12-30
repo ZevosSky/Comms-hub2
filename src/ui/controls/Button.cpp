@@ -148,23 +148,26 @@ void TextButton::setGlyph(Glyph glyph)
     update();
 }
 
-void TextButton::setSignOnly(bool signOnly)
+void TextButton::setSignOnly(bool signOnly, int side)
 {
-    if (m_signOnly == signOnly) { return; }
+    if (m_signOnly == signOnly && m_loneSide == side) { return; }
     m_signOnly = signOnly;
+    m_loneSide = side;
     updateGeometry();
     update();
 }
 
-int TextButton::signSide() const
+int TextButton::signSide(bool withWord) const
 {
-    return m_glyph == Glyph::None || m_look == ButtonLook::Main ? 0 : theme::current().measure(theme::measures().commandGlyph);
+    if (m_glyph == Glyph::None || m_look == ButtonLook::Main) { return 0; }
+    const int usual = theme::current().measure(theme::measures().commandGlyph);
+    return usual > 0 || withWord ? usual : m_loneSide;
 }
 
 int TextButton::widthOf(bool withWord) const
 {
     const Theme& theme = theme::current();
-    const int sign = signSide();
+    const int sign = signSide(withWord);
     const int rest = 2 * theme.buttonPadding(m_look) + sign;
     if (!withWord && sign > 0) { return rest; }
     return rest + int(std::lround(QFontMetricsF(theme.buttonFont(m_look)).horizontalAdvance(m_word))) + (sign > 0 ? SignGap : 0);
@@ -183,7 +186,8 @@ void TextButton::paintEvent(QPaintEvent*)
     QPainter painter(this);
     theme.paintButton(painter, rect(), m_look, state);
     QRectF area = rect();
-    if (const int sign = signSide(); sign > 0)
+    const int sign = signSide(!m_signOnly);
+    if (sign > 0)
     {
         const double left = (width() - sizeHint().width()) / 2.0 + theme.buttonPadding(m_look);
         drawGlyph(painter, m_glyph, QRectF(left, (height() - sign) / 2.0, sign, sign), ink);
@@ -192,7 +196,7 @@ void TextButton::paintEvent(QPaintEvent*)
     }
     painter.setFont(theme.buttonFont(m_look));
     painter.setPen(ink);
-    painter.drawText(area, (signSide() > 0 ? Qt::AlignVCenter | Qt::AlignLeft : Qt::AlignCenter) | Qt::TextSingleLine, m_word);
+    painter.drawText(area, (sign > 0 ? Qt::AlignVCenter | Qt::AlignLeft : Qt::AlignCenter) | Qt::TextSingleLine, m_word);
 }
 
 SignButton::SignButton(Glyph glyph, const QString& accessibleName, const QString& toolTip, QWidget* parent, QSize size, int glyphSide)

@@ -4,6 +4,7 @@
  */
 #include "core/Catalog.h"
 #include "core/ConfigStore.h"
+#include "core/Geometry.h"
 #include "ui/PickerModel.h"
 #include "ui/Words.h"
 #include "ui/controls/Input.h"
@@ -974,8 +975,9 @@ private slots:
 
     void everySizeOfWindowAndText()
     {
-        for (const QSize window : { QSize(800, 560), QSize(800, 600), QSize(1440, 960) })
+        for (const QSize window : { geometry::MainMinimum, QSize(800, 560), QSize(800, 600), QSize(1440, 960) })
         {
+            const bool tight = window == geometry::MainMinimum; // There it may stand out of the window, for two rows and a half.
             for (const double scale : { 1.0, 1.25, 1.5 })
             {
                 withText(scale);
@@ -986,9 +988,9 @@ private slots:
                 auto* scroll = adding.picker()->findChild<QScrollArea*>();
                 const int row = theme::current().measure(34);
                 const bool low = scroll->verticalScrollBar()->maximum() > 0;
-                QVERIFY2(adding.dialog->height() <= room, qPrintable(what));
-                QVERIFY2(scroll->viewport()->height() >= 3 * row, qPrintable(what)); // The heading and two apps.
-                if (scale == 1.0 && window.height() > 560) { QVERIFY2(!low, qPrintable(what)); } // Only in the lowest one of all it scrolls.
+                QVERIFY2(adding.dialog->height() <= (tight ? theme::current().measure(310) : room), qPrintable(what));
+                QVERIFY2(scroll->viewport()->height() * 2 >= (tight ? 5 : 6) * row, qPrintable(what)); // The heading and two apps.
+                if (scale == 1.0 && window.height() > 560) { QVERIFY2(!low, qPrintable(what)); } // Only in the lowest ones it scrolls.
 
                 // Nothing is cut off, nothing lies on something else, and the last one can be reached.
                 const QList<QAbstractButton*> rows = adding.rows();

@@ -2292,6 +2292,17 @@ private slots:
         QVERIFY(atRest(shell.window.get()));                // It has faded out.
         QVERIFY(!buttonNamed(shell.window.get(), QStringLiteral("Dismiss message")));
 
+        // What was said about something is over once there is something newer to say about it, an error too. Others stay.
+        shell.window->showStatus(QStringLiteral("Couldn't reload"), Tone::Error);
+        shell.window->showStatus(QStringLiteral("WeChat could not be started."), Tone::Error, {}, QStringLiteral("wechat"));
+        QCOMPARE(messages->text(), QStringLiteral("WeChat could not be started."));
+        shell.window->showStatus(QStringLiteral("Opening WeChat"), Tone::Info, {}, QStringLiteral("wechat"));
+        QCOMPARE(messages->text(), QStringLiteral("Couldn't reload"));
+        messages->dismiss();
+        QCOMPARE(messages->text(), QStringLiteral("Opening WeChat"));
+        messages->dismiss();
+        QCOMPARE(messages->text(), QString());
+
         // One that offers something: the button acts once, and the message goes with it.
         int opened = 0;
         const QString offer = QStringLiteral("Gmail tried to open a-rather-long-name-of-a-site.example.org without a click.");

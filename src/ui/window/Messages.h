@@ -20,7 +20,7 @@ class Messages : public QObject
 
 public:
     explicit Messages(QWidget* window);
-    void show(const QString& text, Tone tone, const StatusAction& action = {});
+    void show(const QString& text, Tone tone, const StatusAction& action = {}, const QString& about = {});
     std::optional<Message> current() const;
     QString text() const;                                   ///< Of the present one, or empty.
 
@@ -36,6 +36,7 @@ private:
         QString text;
         Tone tone = Tone::Info;
         StatusAction action;
+        QString about;                                      ///< A later one about the same takes its place. Empty: it stands for itself.
         qint64 expiresAt = 0;
     };
 

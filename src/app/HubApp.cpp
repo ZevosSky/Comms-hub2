@@ -199,6 +199,8 @@ HubApp::HubApp(HubOptions options, std::unique_ptr<Engine> engine)
     connect(m_engine.get(), &Engine::outdated, this, &HubApp::onEngineOutdated);
     m_quietTimer.setInterval(m_options.quietCheckMs);
     connect(&m_quietTimer, &QTimer::timeout, this, &HubApp::restartEngineWhenQuiet);
+    m_stepAside.setSingleShot(true);
+    connect(&m_stepAside, &QTimer::timeout, this, [this]() { if (dockMode() && m_dock) { m_dock->collapse(); } });
 }
 
 HubApp::~HubApp()
@@ -210,6 +212,7 @@ HubApp::~HubApp()
     m_silenceTimer.stop();
     m_trayGuard.stop();
     m_quietTimer.stop();
+    m_stepAside.stop();
     if (QCoreApplication* app = QCoreApplication::instance()) { app->removeEventFilter(this); }
 
     // Whoever could still call back goes quiet first.
@@ -559,6 +562,7 @@ void HubApp::applyWindowMode(bool hidden)
             connect(m_stage.get(), &DockStage::dialogOpens, this, &HubApp::leaveFullScreen);
             connect(m_dock.get(), &DockUi::expandedChanged, this, [this](bool expanded)
             {
+                m_stepAside.stop();
                 if (expanded) { markSeen(m_config->config().settings.activeServiceId); }
             });
             connect(m_dock.get(), &DockUi::bubbleResized, this, [this](const QSize& size)
@@ -1010,10 +1014,10 @@ void HubApp::runShortcutAction(const Shortcut& shortcut)
 
 // ---------------------------------------------------------------------------------------------------------- messages
 
-void HubApp::showStatus(const QString& text, Tone tone, const StatusAction& action)
+void HubApp::showStatus(const QString& text, Tone tone, const StatusAction& action, const QString& about)
 {
     if (m_closing || text.isEmpty()) { return; }
-    if (hostWindow()) { host()->showStatus(text, tone, action); return; }
+    if (hostWindow()) { host()->showStatus(text, tone, action, about); return; }
     // Nobody would see an error in a hidden window. Plain news is not worth a notification.
     if (tone == Tone::Error) { showToast({ {}, u"status"_s, u"Comms Hub"_s, text, true, {}, {} }); }
 }
@@ -1047,6 +1051,7 @@ void HubApp::activate(const QString& id)
 {
     const Service* wanted = service(id);
     if (!wanted || !wanted->enabled) { return; }
+    m_stepAside.stop();                                     // The user stays here after all.
     m_config->update([&](HubConfig& config) { config.settings.activeServiceId = id; });
     if (m_options.vault) { m_options.vault->takeNext(ProfileVault::folderOf(id)); }
     markSeen(id);

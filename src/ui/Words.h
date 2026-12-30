@@ -90,6 +90,7 @@ QString notCleared(const QString& name);                  ///< The same for an a
 QString sentTest(const QString& name);
 QString noTest(const QString& name, bool offForAll);
 QString notInstalled(const QString& name);                ///< Another program, with a button to its maker's page.
+QString addedNotInstalled(const QString& name);           ///< The same when its button has just come: it has come all the same.
 QString notStarted(const QString& name);
 
 // About adding an app.

@@ -567,6 +567,7 @@ QString noTest(const QString& name, bool offForAll)
 
 QString describe(const programs::Program& program) { return program.name + QStringLiteral(": opens its own window"); }
 QString notInstalled(const QString& name) { return about({}, name, QStringLiteral(" is not installed on this computer.")); }
+QString addedNotInstalled(const QString& name) { return about(QStringLiteral("Added "), name, QStringLiteral(", but it is not installed on this computer.")); }
 QString notStarted(const QString& name) { return about({}, name, QStringLiteral(" could not be started.")); }
 
 QString fullName(const catalog::App& app)

@@ -83,7 +83,7 @@ public:
         renderTitle();
     }
 
-    void showStatus(const QString& text, Tone tone, const StatusAction& action) override { m_messages->show(text, tone, action); }
+    void showStatus(const QString& text, Tone tone, const StatusAction& action, const QString& about) override { m_messages->show(text, tone, action, about); }
     bool hasStatus() const override { return m_messages->current().has_value(); }
     bool openFind() override { return m_pages->openFind(); }
     void setFindResult(int active, int total) override { m_pages->setFindResult(active, total); }

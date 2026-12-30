@@ -316,7 +316,8 @@ private:
     void followLoginItem();                  ///< The switch shows what the system will really do.
     // HubAppPrograms.cpp
     std::optional<FoundProgram> whereIs(const programs::Program& program) const;
-    void tellNotInstalled(const programs::Program& program);
+    void tellNotInstalled(const programs::Program& program, const QString& text);
+    void stepAside();
     // HubAppUpdates.cpp
     struct News { QString text; Tone tone = Tone::Info; StatusAction action; };
     void startUpdates();
@@ -359,7 +360,7 @@ private:
     void updateService(const QString& id, const std::function<void(Service&)>& edit);
 
     // Messages
-    void showStatus(const QString& text, Tone tone = Tone::Info, const StatusAction& action = {});
+    void showStatus(const QString& text, Tone tone = Tone::Info, const StatusAction& action = {}, const QString& about = {});
     bool showToast(Toast toast, bool evenWhenOff = false);
     void showFoldedToasts();
     void openLink(const QUrl& url, const QString& source, const QString& appName, bool clicked = true);
@@ -446,7 +447,7 @@ private:
     QHash<QString, Refused> m_refused;
     RateLimiter m_refusedNotices { 5, 600000 };
     RateLimiter m_downloadNotices { 1, 60000 };
-    RateLimiter m_programStarts { 1, 2000 };
+    RateLimiter m_programStarts { 1, 5000 };
     DownloadGate m_downloadGate;
     QHash<QString, Held> m_held;
     QHash<QString, qint64> m_emptyWindowUntil; ///< The user allowed one empty window without a click, until then.
@@ -472,6 +473,7 @@ private:
     QTimer m_silenceTimer;                  ///< Runs while an app has just come to a sign-in page.
     QTimer m_trayGuard;                     ///< Runs while the app is only reachable through the tray, and while it waits for one.
     QTimer m_quietTimer;                    ///< Runs while the engine is outdated.
+    QTimer m_stepAside;                     ///< The dock folds at its end, because another program was opened from it.
     int m_quietChecks = 0;                  ///< How many in a row found nobody in the app.
     QDateTime m_warnOutdatedAt;
     bool m_startHidden = false;

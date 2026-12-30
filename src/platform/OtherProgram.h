@@ -2,12 +2,12 @@
  * @file OtherProgram.h
  * @brief Finds the program of core/Programs.h on this computer and starts it, the way the desktop's own menu would.
  *
- * Only the system's registration counts, and of it the part that an installation writes. On Windows that is its entry in the list of
- * installed programs for all users, which takes an administrator to change. Not the "weixin:" scheme, whose command line is made to be
- * followed by text from a web page. On Linux it is the desktop entry.
+ * Only the system's registration counts. On Windows that is its entry in the list of installed programs for all users, which takes an
+ * administrator to change. Not the "weixin:" scheme, whose command line is made to be followed by text from a web page. On Linux it is
+ * the desktop entry that the menu would take: one in the user's own folder comes before the one of a package.
  *
- * A program that runs already gets started again and brings its own window to the front, as it does when its icon in the menu is
- * pressed. We look at nobody's windows or processes for that.
+ * A program that runs already gets started again, as with its icon in the menu. That it then brings its own window to the front is its own
+ * business, and with WeChat nobody has tried it yet. We look at nobody's windows or processes for that.
  */
 #pragma once
 

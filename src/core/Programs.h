@@ -53,8 +53,8 @@ QList<ProgramEntry> normalized(const QList<ProgramEntry>& raw, qsizetype service
 
 /**
  * The folder where a program is installed, from the values of its entry in Windows' list of programs. Any of them can be missing. In
- * their order: InstallLocation, DisplayIcon ("C:\X\x.exe,0"), UninstallString ("\"C:\X\Uninstall.exe\" /S"). Only folders on a drive of
- * this computer, never one on the network.
+ * their order: InstallLocation, DisplayIcon ("C:\X\x.exe,0"), UninstallString ("\"C:\X\Uninstall.exe\" /S"). Only folders on a drive with
+ * a letter, never "\\server\folder".
  */
 QStringList installFolders(const QString& location, const QString& icon, const QString& uninstaller);
 

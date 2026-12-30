@@ -188,6 +188,19 @@ whichever way they come out**.
   shows as well) and the sum of the **private bytes** (`PrivateMemorySize64`). Also the number of processes.
 - Write a small script that only reads for this, below `%TEMP%\comms-hub-check`, and compare its sum once with the Task Manager.
 
+### 2.6 WeChat's own program
+
+Only if the owner has it on this PC already. Comms Hub offers a button for it, and nobody has tried that with the real one yet. Take no picture of
+its window and read nothing in it.
+
+1. "+", then "WeChat". "Added WeChat." means that it was found. If it says that WeChat is not installed, look how Windows has it on its list:
+   `reg query HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall /s /f Weixin`, once more with `/reg:32` at the end, then both with `WeChat`, and
+   the four again with `HKCU`. Note the name of the entry and its `InstallLocation`, `DisplayIcon` and `UninstallString`.
+2. Press its icon while WeChat is not running, while it is behind other windows, while it is minimised, and after its window was closed. Each time
+   its window must come to the front, from the full window and from the dock. A second window or a second sign-in is wrong.
+3. The owner quits WeChat. Press the icon again and again until its window is there. How long does it take, and how many come?
+4. In the dock, with another program's window behind it, double-click the icon. Nothing may happen in that other window.
+
 ## Part 3: later
 
 Only when the owner calls you for it. Set up nothing that starts by itself.

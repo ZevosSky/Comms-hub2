@@ -11,6 +11,9 @@
  *  - It finds the newest value, but not what it stored once and long ago: that is the same, only that LevelDB has opened the database without a
  *    word, as it was before the half record.
  *  - It finds nothing, and nobody has the database open though the page is there: the browser keeps everything in memory only.
+ * With "storage-before" in the Windows lab nothing is done about half a record. After the last check there, which puts one into the list of files
+ * of the first app and one into the log of the second, the first should miss what it stored only once and the second its newest value, both at the
+ * second start. An app that misses nothing says that Edge does not do what Chromium's source says.
  * Only the values that the self-test has made up are ever looked for, and no content is printed.
  */
 #pragma once

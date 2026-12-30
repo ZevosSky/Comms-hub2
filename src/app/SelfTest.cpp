@@ -17,7 +17,8 @@
  * end the program by force while it does that, this one starts itself once more: see workAndEnd().
  *
  * A page that owes an answer: silenceOf() says what can be told from outside, and the page itself names the storage that keeps it waiting or
- * refuses. COMMSHUB_SELF_TEST_WAKINGS=200 lets an app with something in every storage wake so many times, for the labs.
+ * refuses. COMMSHUB_SELF_TEST_WAKINGS=200 lets an app with something in every storage wake so many times, or as often as there is time for:
+ * see storesAndWakes().
  */
 #include "app/SelfTest.h"
 
@@ -86,9 +87,11 @@ namespace
 constexpr int StepMs = 30000;      ///< The longest any single step may take. A page has needed 10 s on a slow machine.
 constexpr int StillMs = 10000;     ///< A page that says nothing for this long stands still.
 constexpr int RunMs = 290000;      ///< Steps stop waiting after this. Linux needs half a minute, a busy PC with Windows several times that.
+constexpr int TurnMs = 20;         ///< Between two looks whether something has happened.
 constexpr int AnswerMs = 3000;     ///< How long to ask for a page's processes when there may be none.
 constexpr int WatchdogMs = 300000; ///< The process is ended from another thread after this, whatever hangs.
-constexpr int LastTryMs = RunMs - 75000; ///< Nothing more is tried on a page that has failed. The checks after it need time as well.
+constexpr int LastRoundMs = RunMs - 110000; ///< No waking for the lab after this. What follows one that fails takes time, and so do the next checks.
+constexpr int LastTryMs = RunMs - 75000;    ///< And nothing more is tried on a page that has failed.
 constexpr int Cycles = 10;
 constexpr int Wakings = 10;
 constexpr int DoubleWakings = 5;
@@ -208,6 +211,18 @@ const commands = {
         await report("kept", await kept());
     },
     kept: async () => { await report("kept", await kept()); }, // Awaited, or nobody hears of an answer that did not arrive.
+    empty: async () => {
+        for (const one of await inTime("asking for the service workers", navigator.serviceWorker.getRegistrations())) {
+            await inTime("giving up the service worker", one.unregister());
+        }
+        await inTime("emptying Cache Storage", caches.delete("hub"));
+        await inTime("deleting IndexedDB", new Promise((done, failed) => {
+            const going = indexedDB.deleteDatabase("hub");
+            going.onsuccess = done;
+            going.onerror = () => failed(going.error);
+        }));
+        await report("empty", "done");
+    },
     signInBeside: async () => {
         await beside("/sign-in", {});
         beside("/report", { key: "beside" });
@@ -775,7 +790,7 @@ private:
 
     void print(const QString& line);
     void check(const QString& name, Check step);
-    bool waitFor(const std::function<bool()>& done, int timeoutMs = StepMs);
+    bool waitFor(const std::function<bool()>& done, int timeoutMs = StepMs, int turnMs = TurnMs);
     std::optional<QString> hear(const QString& app, const QString& key, int timeoutMs = StepMs);
     std::optional<QString> ask(const QString& app, const QByteArray& command, const QString& key, int timeoutMs = StepMs);
     QString silenceOf(const QString& app);
@@ -784,7 +799,7 @@ private:
     QStringList missing(const QString& app, const QString& found, bool isNewSession = false) const;
     static QString namesIn(const QString& found);
     QString keepsSession(const QString& app);
-    QString fallAsleep(const QString& app);
+    QString fallAsleep(const QString& app, int turnMs = TurnMs);
     QString comesBack(const QString& app, bool isNewSession = false);
     void expect(const QStringList& apps);
     bool click(const QString& app);
@@ -840,6 +855,7 @@ private:
     QString erasesData();
     QString keepsWhatIsStored();
     QString findsAll(const QString& app, const QString& all);
+    QString storesAndWakes(const QString& all, bool isToPause);
     bool wasBeside(const QString& app, qsizetype since) const;
     QString forgetsWhatIsEncrypted();
     QString endsInTheMiddle();
@@ -865,7 +881,7 @@ private:
     const QString m_mail = u"gmail"_s;             ///< These two come with the program and share one profile.
     const QString m_calendar = u"calendar"_s;
     QElapsedTimer m_clock;
-    qint64 m_longestTurn = 0;            ///< Of the event loop, 20 ms of which are on purpose.
+    qint64 m_longestTurn = 0;            ///< Of the event loop, TurnMs of which are on purpose.
     QFile m_log;
     int m_failures = 0;
     std::unique_ptr<QTemporaryDir> m_folder;
@@ -896,7 +912,7 @@ void SelfTest::print(const QString& line)
     m_log.flush();
 }
 
-bool SelfTest::waitFor(const std::function<bool()>& done, int timeoutMs)
+bool SelfTest::waitFor(const std::function<bool()>& done, int timeoutMs, int turnMs)
 {
     const qint64 end = std::min<qint64>(m_clock.elapsed() + timeoutMs, RunMs);
     while (!done())
@@ -905,7 +921,7 @@ bool SelfTest::waitFor(const std::function<bool()>& done, int timeoutMs)
         if (left <= 0) { return false; }
         // Never nested: this is the program's outermost loop, so deferred deletions run as they do in the app.
         QEventLoop loop;
-        QTimer::singleShot(static_cast<int>(std::min<qint64>(left, 20)), &loop, &QEventLoop::quit);
+        QTimer::singleShot(static_cast<int>(std::min<qint64>(left, turnMs)), &loop, &QEventLoop::quit);
         const qint64 before = m_clock.elapsed();
         loop.exec();
         m_longestTurn = std::max(m_longestTurn, m_clock.elapsed() - before);
@@ -1003,10 +1019,11 @@ void SelfTest::expect(const QStringList& apps)
 }
 
 /** Another app must be selected. */
-QString SelfTest::fallAsleep(const QString& app)
+QString SelfTest::fallAsleep(const QString& app, int turnMs)
 {
     m_hub->sleepService(app);
-    if (waitFor([&]() { return m_hub->services().state(app).status == ServiceStatus::Sleeping && !m_hub->services().view(app); })) { return {}; }
+    const auto isAsleep = [&]() { return m_hub->services().state(app).status == ServiceStatus::Sleeping && !m_hub->services().view(app); };
+    if (waitFor(isAsleep, StepMs, turnMs)) { return {}; }
     const ServiceState state = m_hub->services().state(app);
     return u"the app did not fall asleep (status %1, kept awake by %2, popups %3)"_s.arg(static_cast<int>(state.status))
         .arg(static_cast<int>(state.protection)).arg(m_hub->popupCount(app));
@@ -2298,22 +2315,20 @@ QString SelfTest::keepsWhatIsStored()
     print(u"      awake after %1 ms%2. Meanwhile and before, the windows stood still for %3 ms at most"_s
               .arg(QString::number(took), way, QString::number(m_longestTurn)));
     if (const QString problem = findsAll(m_b, all); !problem.isEmpty()) { return problem; }
-    // On Windows a page has been silent here, once in 25 runs. With a single waking in each of them nobody finds out why.
-    for (int round = 2; round <= m_storedWakings; ++round)
+
+    int rounds = 1;
+    int beside = 0;
+    for (; rounds < m_storedWakings && m_clock.elapsed() < LastRoundMs; ++rounds)
     {
-        s_notes.removeIf([](const QString& note) { return !note.contains("Edge has dropped"_L1); }); // Those of this one are enough.
-        m_hub->selectService(m_a);
-        QString problem = fallAsleep(m_b);
-        if (problem.isEmpty())
-        {
-            expect({ m_b });
-            m_hub->selectService(m_b);
-            problem = comesBack(m_b);
-        }
-        if (problem.isEmpty()) { problem = findsAll(m_b, all); }
-        if (!problem.isEmpty()) { return u"waking %1 of %2: %3"_s.arg(QString::number(round), QString::number(m_storedWakings), problem); }
+        s_notes.removeIf([](const QString& note) { return !note.contains("Edge has dropped"_L1); }); // Those of one waking are enough.
+        const QString problem = storesAndWakes(all, rounds % 2 == 0);
+        if (!problem.isEmpty()) { return u"waking %1: %2"_s.arg(QString::number(rounds + 1), problem); }
+        if (wasBeside(m_b, 0)) { ++beside; }
     }
-    if (m_storedWakings > 1) { print(u"      it woke %1 times, and had everything each time"_s.arg(m_storedWakings)); }
+    if (rounds > 1)
+    {
+        print(u"      it woke %1 times more, %2 of them with its old page still there, and had everything each time"_s.arg(rounds - 1).arg(beside));
+    }
     return {};
 }
 
@@ -2322,6 +2337,27 @@ bool SelfTest::wasBeside(const QString& app, qsizetype since) const
 {
     return std::none_of(s_notes.cbegin() + since, s_notes.cend(),
                         [&](const QString& note) { return note.contains(app) && note.contains("cookie file"_L1); });
+}
+
+/**
+ * For the lab. A page was silent here once, and it had come while the old one was still there. In two of three quick wakings that has gone by the
+ * time that waitFor() looks, so here it looks more often. And everything is stored as if for the first time, as it was then: half a second before.
+ */
+QString SelfTest::storesAndWakes(const QString& all, bool isToPause)
+{
+    if (ask(m_b, "empty", u"empty"_s) != "done"_L1) { return u"asked to empty its storage, the page gives "_s + silenceOf(m_b); }
+    m_server.take(m_b, u"loaded"_s);
+    m_server.tell(m_b, "leave");                            // The service worker has the old page until that goes.
+    if (!hear(m_b, u"loaded"_s)) { return u"the page did not reload, it gives "_s + silenceOf(m_b); }
+    const std::optional<QString> stored = ask(m_b, "store", u"kept"_s);
+    if (stored != all) { return u"the page could not store everything: \"%1\""_s.arg(stored ? *stored : silenceOf(m_b)); }
+    if (isToPause) { waitFor([]() { return false; }, StillMs / 20); }
+    m_hub->selectService(m_a);
+    if (const QString problem = fallAsleep(m_b, 1); !problem.isEmpty()) { return problem; }
+    expect({ m_b });
+    m_hub->selectService(m_b);
+    if (const QString problem = comesBack(m_b); !problem.isEmpty()) { return problem; }
+    return findsAll(m_b, all);
 }
 
 /** Says what a page that has just woken does not find. The check has failed then, and the lines before that say what would have helped a user. */

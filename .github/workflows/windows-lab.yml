@@ -4,7 +4,8 @@ name: Windows lab
 # The real Edge is asked what its documentation leaves open. That checks nothing, and its log is the result. The questions, and
 # how to read the lines, are at the top of tests/lab/webview2_lab.cpp.
 # With "self-test" the program is built instead, and only its self-test runs: ten minutes in place of half an hour. An app with something in
-# every storage of the browser then wakes 200 times and not once, for on Windows its page was silent once in 25 runs.
+# every storage of the browser then wakes not once but as often as there is time for, 200 times at most. For its page was silent once, in 25
+# runs. The log says how often it woke, and how often with its old page still there, as it was then: only these say something about it.
 # Or some groups of the desktop test run with the program of this branch, in about a quarter of an hour. Their names are in
 # Test::groups() in tests/windows/desktop_test.cpp, how to read the lines is at its top, and small pictures are in the log.
 # Or Windows and Edge are asked how safe the sign-ins are, on the disk ("disk") and from other programs ("access"), and which protections

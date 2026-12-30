@@ -307,7 +307,8 @@ QString protection(const DiskProtection& now)
         const QString needed = QLocale().formattedDataSize(now.neededBytes, 1, QLocale::DataSizeTraditionalFormat);
         all.append(now.neededBytes > 0 ? QStringLiteral("To encrypt the rest, %1 have to be free on the disk.").arg(needed)
                                        : QStringLiteral("The rest could not be encrypted."));
-        all.append(now.state == State::WhileAsleep ? QStringLiteral("Comms Hub tries again when you quit.") : QStringLiteral("The next start tries again."));
+        // In ten seconds if only somebody has its files open, else once the app has been used, see ProfileKeeper.
+        all.append(now.state == State::WhileAsleep ? QStringLiteral("Comms Hub tries again later, and when you quit.") : QStringLiteral("The next start tries again."));
     }
     if (!now.unreadable.isEmpty()) { all.append(QStringLiteral("Some can't be opened: the pages of those apps say why.")); }
     if (now.hasTraces)

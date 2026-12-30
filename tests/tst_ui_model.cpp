@@ -621,7 +621,7 @@ private slots:
         QCOMPARE(troubled.items.at(2).detail, QStringLiteral("Gmail"));
         QCOMPARE(troubled.items.at(3).detail, QStringLiteral("Teams, Sla ck"));
         QCOMPARE(troubled.items.at(4).detail, QStringLiteral("Discord"));
-        QVERIFY2(troubled.note.startsWith(asleep) && troubled.note.contains(QStringLiteral("tries again when you quit")), qPrintable(troubled.note));
+        QVERIFY2(troubled.note.startsWith(asleep) && troubled.note.contains(QStringLiteral("tries again later, and when you quit")), qPrintable(troubled.note));
         QVERIFY(!troubled.note.contains(QStringLiteral("next start")));
         QVERIFY2(troubled.note.contains(QStringLiteral("can't be opened")), qPrintable(troubled.note));
         notes.insert(troubled.note);

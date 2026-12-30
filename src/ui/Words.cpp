@@ -308,9 +308,10 @@ QString protection(const DiskProtection& now)
         const QString needed = QLocale().formattedDataSize(now.neededBytes, 1, QLocale::DataSizeTraditionalFormat);
         all.append(now.neededBytes > 0 ? QStringLiteral("To encrypt the rest, %1 have to be free on the disk.").arg(needed)
                                        : QStringLiteral("The rest could not be encrypted."));
-        // In ten seconds if only somebody has its files open, else once the app has been used, see ProfileKeeper.
+        // In ten seconds if only somebody has its files open, else in ten minutes, see ProfileKeeper.
         all.append(now.state == State::WhileAsleep ? QStringLiteral("Comms Hub tries again later, and when you quit.") : QStringLiteral("The next start tries again."));
     }
+    if (!now.elsewhere.isEmpty()) { all.append(QStringLiteral("Edge keeps the data of some apps in another folder than expected. There it is never encrypted.")); }
     if (!now.unreadable.isEmpty()) { all.append(QStringLiteral("Some can't be opened: the pages of those apps say why.")); }
     if (now.hasTraces)
     {
@@ -374,9 +375,11 @@ QString notDecryptedBriefly() { return QStringLiteral("Still encrypted: see the 
 QString leftAtQuit(const QStringList& names)
 {
     return QStringLiteral("When you quit the last time, ") + listed(names)
-        + QStringLiteral(" stayed unencrypted. Another program may have had the files open, or the PC went off too soon. "
-                         "Comms Hub tries again while the app sleeps, and when you quit.");
+        + QStringLiteral(" stayed unencrypted. Perhaps another program had the files open, there was not enough room on the disk, or the PC went off "
+                         "too soon. Comms Hub tries again while the app sleeps, and when you quit.");
 }
+
+QString removedApp() { return QStringLiteral("a removed app"); }
 
 QString notDecrypted(const QString& why)
 {

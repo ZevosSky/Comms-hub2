@@ -303,6 +303,7 @@ private:
     void startPages();
     QStringList appsIn(const QStringList& folders) const;
     QStringList namesIn(const QStringList& folders) const;
+    QStringList everyNameIn(const QStringList& folders) const; ///< Also if there is something of an app that was removed and left its data here.
     DiskProtection protection() const;
     void onKeyChanged(VaultChange result);
     void tellOfVault();                      ///< At the start: what has become of the wish to have no encryption any more.

@@ -573,7 +573,10 @@ run again. A profile that takes long to open is encrypted only when you quit. Th
 Windows' own device encryption against a stolen PC.
 
 If a profile could not be encrypted, for want of room on the disk for example, it stays as it is and its app works on. The settings name
-such apps. On Windows the next start says which ones stayed unencrypted after you quit.
+such apps. On Windows Comms Hub then tries again every ten minutes while the app sleeps, and within seconds if only another program had its
+files open. The next start says which ones stayed unencrypted after you quit, unless you have started Comms Hub again before it was done:
+then it has only been put off. Should Edge ever keep a profile in another folder than expected, that one is never encrypted, and the settings
+say so.
 
 It does not protect you from
 

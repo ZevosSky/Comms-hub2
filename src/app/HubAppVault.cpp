@@ -13,6 +13,7 @@
 
 #include <QDir>
 
+#include <algorithm>
 #include <utility>
 
 using namespace Qt::StringLiterals;
@@ -54,6 +55,13 @@ QStringList HubApp::namesIn(const QStringList& folders) const
     return names;
 }
 
+QStringList HubApp::everyNameIn(const QStringList& folders) const
+{
+    QStringList names = namesIn(folders);
+    if (std::ranges::any_of(folders, [this](const QString& folder) { return appsIn({ folder }).isEmpty(); })) { names.append(words::removedApp()); }
+    return names;
+}
+
 DiskProtection HubApp::protection() const
 {
     DiskProtection now;
@@ -61,6 +69,7 @@ DiskProtection HubApp::protection() const
     const VaultState& vault = m_options.vault->state();
     using State = DiskProtection::State;
     now.hindrance = m_vaultHindrance;
+    if (!vault.leftAtEnd.isEmpty()) { now.hindrance = (words::leftAtQuit(everyNameIn(vault.leftAtEnd)) + u' ' + m_vaultHindrance).trimmed(); }
     now.isLeaving = vault.isLeaving;
     now.isOnTrial = !m_options.vault->mayChange();
     now.isChanging = m_keyStep.has_value() || m_vaultAsked.isValid() || vault.isLeaving;
@@ -82,9 +91,10 @@ DiskProtection HubApp::protection() const
     }
     now.key = keyOf(vault.key);
     now.waiting = namesIn(vault.waiting);
-    now.left = namesIn(vault.leftInClear);
+    now.left = everyNameIn(vault.leftInClear);
     now.neededBytes = vault.neededBytes;
-    now.atQuit = namesIn(vault.onlyAtEnd);
+    now.atQuit = everyNameIn(vault.onlyAtEnd);
+    now.elsewhere = everyNameIn(vault.elsewhere);
     now.unreadable = namesIn(vault.unreadable);
     now.hasTraces = vault.clearedAt.isValid() && vault.clearedAt.daysTo(QDateTime::currentDateTime()) < TracesDays;
     return now;
@@ -97,7 +107,8 @@ void HubApp::tellOfVault()
     if (!m_options.vault) { return; }
     const VaultState& vault = m_options.vault->state();
     if (vault.hasLeft) { showStatus(words::decrypted()); }
-    if (const QStringList names = namesIn(vault.leftAtEnd); !names.isEmpty()) { tellHindrance(words::leftAtQuitBriefly(), words::leftAtQuit(names)); }
+    // Which ones stands in the settings, for as long as it is so.
+    if (!vault.leftAtEnd.isEmpty() || !vault.elsewhere.isEmpty()) { showStatus(words::leftAtQuitBriefly(), Tone::Error); }
     if (!vault.notGiven) { return; }
     const VaultState::NotGiven& why = *vault.notGiven;
     if (why.neededBytes > 0) { tellHindrance(words::noRoomBriefly(), words::roomToDecrypt(why.neededBytes)); return; }

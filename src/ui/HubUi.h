@@ -91,6 +91,7 @@ struct DiskProtection
     QStringList left {};           ///< And of those where that did not work.
     qint64 neededBytes = 0;        ///< Not 0: that was for want of so much room.
     QStringList atQuit {};         ///< Windows: those that take long to open. They are encrypted only when the program ends.
+    QStringList elsewhere {};      ///< Windows: those that Edge keeps where Comms Hub does not encrypt them.
     QStringList unreadable {};     ///< Windows: those whose data can't be opened. Their pages say why.
     bool hasTraces = false;        ///< Until lately something was there that was not encrypted.
     bool operator==(const DiskProtection&) const = default;

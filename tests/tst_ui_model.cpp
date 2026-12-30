@@ -679,6 +679,12 @@ private slots:
         QVERIFY(!troubled.note.contains(QStringLiteral("next start")));
         QVERIFY2(troubled.note.contains(QStringLiteral("can't be opened")), qPrintable(troubled.note));
         notes.insert(troubled.note);
+        now = { .state = State::WhileAsleep, .key = Key::Account, .elsewhere = { QStringLiteral("Gmail"), words::removedApp() } };
+        const panel::Group elsewhere = group(now);
+        QCOMPARE(idsOf(&elsewhere).join(u' '), QStringLiteral("settings.encrypt settings.openedWith settings.elsewhere"));
+        QCOMPARE(elsewhere.items.at(2).detail, QStringLiteral("Gmail, a removed app"));
+        QVERIFY2(elsewhere.note.contains(QStringLiteral("never encrypted")) && !elsewhere.note.contains(QStringLiteral("tries again")), qPrintable(elsewhere.note));
+        notes.insert(elsewhere.note);
 
         const QString hindrance = QStringLiteral("The data of Slack could not be decrypted.");
         notes.insert(group({ .state = State::Off, .hindrance = hindrance }).note);

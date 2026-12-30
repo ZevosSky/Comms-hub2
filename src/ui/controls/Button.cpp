@@ -66,8 +66,9 @@ void ShellButton::setUseful(bool useful)
     if (isUseful() == useful) { return; }
     m_isSpent = !useful && window()->focusWidget() == this; // Also behind a question, from where the keyboard comes back.
     if (m_isSpent) { setDown(false); }                  // It may be held, and repeat itself.
-    if (isEnabled()) { accessible::tell(*this, accessible::Change::Useful); } // Else Qt does.
+    const bool staysEnabled = isEnabled() == (useful || m_isSpent);
     setEnabled(useful || m_isSpent);
+    if (staysEnabled) { accessible::tell(*this, accessible::Change::Useful); } // Else Qt has.
     update();
 }
 

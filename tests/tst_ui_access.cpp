@@ -583,6 +583,17 @@ private slots:
         QTest::qWait(150);                                  // Qt's own way of pressing takes 100 ms.
         QCOMPARE(shell.app.calls, QStringList());
 
+        // Without the keyboard on it Qt says so, and nothing may have said the opposite before.
+        button->clearFocus();
+        shell.app.snapshot.services[0].state.canGoBack = true;
+        shell.app.draw();
+        ear.heard();
+        shell.app.snapshot.services[0].state.canGoBack = false;
+        shell.app.draw();
+        QVERIFY(!button->isEnabled());
+        const QStringList heard = ear.heard();
+        QVERIFY2(heard.contains(u"Back: disabled"_s) && !heard.contains(u"Back: enabled"_s), qPrintable(heard.join(u'\n')));
+
         // The same for a word in a row of the settings.
         QAccessibleInterface* const check = named(shell.window.get(), u"Check now"_s);
         static_cast<QWidget*>(check->object())->setFocus(Qt::TabFocusReason);

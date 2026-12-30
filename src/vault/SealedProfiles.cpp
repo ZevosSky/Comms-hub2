@@ -129,7 +129,7 @@ QStringList SealedProfiles::everyName(const Places& places)
 QStringList SealedProfiles::inTheClear() const
 {
     QStringList names = everyName(m_places);
-    names.removeIf([this](const QString& name) { return at(name)->sealed.isSealed(); });
+    names.removeIf([this](const QString& name) { const SealedProfile& one = at(name)->sealed; return one.isSealed() && !one.isReadable(); });
     return names;
 }
 

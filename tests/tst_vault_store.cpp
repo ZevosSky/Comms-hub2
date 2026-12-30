@@ -612,6 +612,7 @@ void tst_vault_store::whatItWasMadeOfGoesAsWell()
     QVERIFY(somebody->isThere());
     QCOMPARE(read(there), "cookies of app-mail");
     QCOMPARE(SealedProfiles::leftAtEnd(places()), QStringList { Mail });
+    QCOMPARE(store()->inTheClear(), QStringList { Mail });  // For ProfileKeeper, which has it put away again.
     somebody.reset();
     QVERIFY(end(*store()));                                 // Whoever ends next deletes them.
     QVERIFY2(isAllGone(), qPrintable(inTheVault().join(u' ')));

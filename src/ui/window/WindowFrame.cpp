@@ -34,6 +34,12 @@ Q_LOGGING_CATEGORY(lcFrame, "commshub.frame", QtWarningMsg)
 
 constexpr UINT FrameChanged = SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE;
 
+/** None in tests: their platform only counts its windows, and Windows takes a small number for the window of somebody else. */
+HWND handleOf(const QWidget& window)
+{
+    return QGuiApplication::platformName() == QLatin1String("windows") ? reinterpret_cast<HWND>(window.internalWinId()) : nullptr;
+}
+
 MONITORINFO infoOf(HMONITOR monitor)
 {
     MONITORINFO info {};
@@ -141,7 +147,7 @@ void WindowFrame::setOwn(bool own)
 #ifdef Q_OS_WIN
     // Qt gives the window a style that does not say "maximised" (6.11.2, WindowCreationData::applyWindowFlags). It would stay as
     // large as it is, over the edges of the screen, and take that for its normal size.
-    const HWND window = reinterpret_cast<HWND>(m_window->internalWinId());
+    const HWND window = handleOf(*m_window);
     WINDOWPLACEMENT before {};
     before.length = sizeof before;
     const bool isKept = window && IsWindowVisible(window) && GetWindowPlacement(window, &before) && before.showCmd != SW_SHOWNORMAL;
@@ -165,7 +171,7 @@ void WindowFrame::place()
 {
     prepare();
 #ifdef Q_OS_WIN
-    const HWND window = reinterpret_cast<HWND>(m_window->internalWinId());
+    const HWND window = handleOf(*m_window);
     if (!window || IsIconic(window)) { return; }
     // A maximised window lies over the edges of the screen by the width of the frame that it would have there. All of it is
     // ours, so what is in it has to keep away from the edges.
@@ -201,7 +207,7 @@ void WindowFrame::place()
 void WindowFrame::prepare()
 {
 #ifdef Q_OS_WIN
-    const HWND window = reinterpret_cast<HWND>(m_window->internalWinId());
+    const HWND window = handleOf(*m_window);
     if (!m_own || !window) { return; }
     // Qt makes a window without a frame a bare one. With these, snapping, the shadow and the animations are there again;
     // what they would draw is taken away in WM_NCCALCSIZE.
@@ -222,7 +228,7 @@ bool WindowFrame::toggleMaximized()
 {
 #ifdef Q_OS_WIN
     // Before 6.11.2, Qt maximises a window without a frame by moving it, and Windows does not know that it is maximised.
-    const HWND window = reinterpret_cast<HWND>(m_window->internalWinId());
+    const HWND window = handleOf(*m_window);
     if (!m_own || !IsWindow(window)) { return false; }
     ShowWindow(window, IsZoomed(window) ? SW_RESTORE : SW_MAXIMIZE);
     return true;

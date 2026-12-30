@@ -582,7 +582,7 @@ QString advice(const QUrl& address)
     if (is("fastmail")) { return QStringLiteral("Tick “Keep me logged in”, or it asks again after a sleep."); }
     if (is("google-messages"))
     {
-        return QStringLiteral("Pair it with the Google Messages app on your Android phone, which has to stay online. Tick “Remember this computer” if you see it.");
+        return QStringLiteral("Sign in with the Google account that Google Messages uses on your Android phone, and confirm it there. The phone has to stay online.");
     }
     if (!is("gmx") && !is("webde")) { return {}; }
     const QString silent = QStringLiteral("It gives no unread count and no alerts here.");

@@ -91,8 +91,8 @@ constexpr Place FastmailSignIn[] { { "app.fastmail.com"_L1, "/login"_L1 } };
 constexpr Mailbox FastmailMailboxes[] { { "fastmail.com"_L1 }, { "fastmail.fm"_L1 } };
 
 constexpr Place GoogleMessagesAt[] { { "messages.google.com"_L1 } };
-// Where the browser is paired with the phone. Without a phone there is nothing to wait for. Google's sign-in, which can come before
-// that, is known to every app. Others have written of both; from here nobody has seen them.
+// "/web/welcome" has nothing but "Sign in" in the United States, where Google has ended the pairing by a picture (seen in December 2026).
+// Of "/web/authentication", where that picture is elsewhere, others have written. Google's own sign-in is known to every app.
 constexpr Place GoogleMessagesSignIn[] { { "messages.google.com"_L1, "/web/welcome"_L1 }, { "messages.google.com"_L1, "/web/authentication"_L1 } };
 constexpr QStringView GoogleMessagesWords[] { u"messages", u"texts", u"text messages", u"texting", u"sms", u"mms", u"rcs", u"android", u"phone" };
 

@@ -4,6 +4,7 @@
  */
 #pragma once
 
+#include <QList>
 #include <QObject>
 
 #include <qt_windows.h>
@@ -31,6 +32,10 @@ public:
 
     /** Puts a window among those that stay on top again, if it is not. Never moves, shows or activates it. True if it did. */
     static bool keepOnTop(HWND window);
+    /** In front of all others that stay on top. Its owner and what it owns stay where they are. */
+    static bool putOnTop(HWND window);
+    /** Whether these windows are all among those that stay on top and stand in this order. Others may be in between. */
+    static bool isInOrder(const QList<HWND>& lowestFirst);
 
     HWND window() const { return m_window; }                ///< For tests: what the taskbar says goes there.
 

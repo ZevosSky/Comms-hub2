@@ -75,18 +75,23 @@ jobs:
       - name: Unit tests
         timeout-minutes: 25
         run: python tests/run.py build -j 2 --timeout 240 -E "^tst_engine_views"
-      # ctest runs the test programs without a desktop. This one knows more with one: what only Windows does to a window.
+      # ctest runs the test programs without a desktop. These know more with one: what only Windows does to a window.
       - name: Windows and their places, on the desktop
         if: ${{ !cancelled() }}
         timeout-minutes: 5
         shell: pwsh
         run: |
-          $p = Start-Process build/tst_ui_window_home.exe "-platform", "windows", "-o", "window-home.txt,txt" -PassThru
-          $null = $p.Handle # Without this the exit code stays empty.
-          $ended = $p.WaitForExit(200000)
-          if (-not $ended) { $p.Kill($true) }
-          Get-Content window-home.txt
-          if (-not $ended -or $p.ExitCode -ne 0) { exit 1 }
+          $failed = $false
+          foreach ($test in "tst_ui_window_home", "tst_ui_windows aQuestionIsAboveTheDock") {
+            $name, $only = -split $test
+            $p = Start-Process "build/$name.exe" "-platform windows -o $name.txt,txt $only" -PassThru
+            $null = $p.Handle # Without this the exit code stays empty.
+            $ended = $p.WaitForExit(140000)
+            if (-not $ended) { $p.Kill($true) }
+            Get-Content "$name.txt"
+            if (-not $ended -or $p.ExitCode -ne 0) { $failed = $true }
+          }
+          if ($failed) { exit 1 }
       - name: Stage and pack
         if: ${{ !cancelled() }}
         shell: pwsh

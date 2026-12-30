@@ -50,24 +50,52 @@ protected:
             else if (isLater) { piece.window->raise(); }    // Among our own only: a lower one has just been shown on top.
             // Windows or another program may have taken it out of the topmost ones. Looked at only when the dock is placed anyway,
             // never in answer to a rival: two programs doing that would never stop.
-            WindowsDesktop::keepOnTop(reinterpret_cast<HWND>(piece.window->winId()));
+            WindowsDesktop::keepOnTop(handleOf(*piece.window));
         }
         showDialogs(true);
         // One that was open before is below what has just been shown and still holds it: nobody would see why nothing works.
         if (isLater) { for (QWidget* const dialog : openDialogs()) { dialog->raise(); } }
+        putInOrder();
     }
 
     void giveKeys(QWidget& window, quint32) override { window.activateWindow(); }
+
+    void openSheet(QWidget& dialog) override
+    {
+        // Qt 6.12 makes it without its owner, so it is not among the windows that stay on top, although the page below it is.
+        WindowsDesktop::keepOnTop(handleOf(dialog));
+        // Showing and raising it can move its owner as well. Looked at once that is done.
+        QMetaObject::invokeMethod(this, &WindowsStage::putInOrder, Qt::QueuedConnection);
+    }
+
     void forget(const QWidget* window) override { m_ours.removeIf([window](const QWidget* one) { return one == window; }); }
 
 private:
+    static HWND handleOf(const QWidget& window) { return reinterpret_cast<HWND>(window.winId()); }
+
+    /** The edge paints its whole area, so above the page it hides that and a question on it, and still lets every click through.
+     *  Where the strip stands does not matter: it has a place of its own, and a click into the page puts that in front. */
+    void putInOrder()
+    {
+        const QList<Piece> all = pieces();
+        const auto page = std::ranges::find_if(all, &Piece::takesKeys);
+        if (page == all.end()) { return; }                  // Folded.
+        QList<HWND> windows;
+        for (const Piece& piece : all) { windows.append(handleOf(*piece.window)); }
+        QList<HWND> dialogs;
+        for (const QWidget* const dialog : openDialogs()) { dialogs.append(handleOf(*dialog)); }
+        const auto isAbovePage = [&page](HWND one) { return WindowsDesktop::isInOrder({ handleOf(*page->window), one }); };
+        if (WindowsDesktop::isInOrder(windows.first(page - all.begin() + 1)) && std::ranges::all_of(dialogs, isAbovePage)) { return; }
+        for (const HWND one : windows + dialogs) { WindowsDesktop::putOnTop(one); }
+    }
+
     /** A question of the page goes and comes with it. Windows does it behind Qt's back, for a dialog that is hidden would give its
      *  answer. */
     void showDialogs(bool on)
     {
         for (const QWidget* const one : openDialogs())
         {
-            const HWND window = reinterpret_cast<HWND>(one->winId());
+            const HWND window = handleOf(*one);
             if (bool(IsWindowVisible(window)) != on) { ShowWindow(window, on ? SW_SHOWNA : SW_HIDE); }
         }
     }

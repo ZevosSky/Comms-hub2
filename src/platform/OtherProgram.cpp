@@ -168,6 +168,12 @@ bool startProgram(const FoundProgram& program, const QString&)
     process.setProgram(program.file);
     process.setArguments(program.arguments);
     process.setWorkingDirectory(program.folder);
+    // Qt lets it have whatever a library in our process has opened for programs that it starts itself.
+    process.setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments* how)
+    {
+        how->inheritHandles = false;
+        how->startupInfo->dwFlags &= ~DWORD(STARTF_USESTDHANDLES); // They would have to be inherited.
+    });
     qint64 id = 0;
     if (!process.startDetached(&id)) { return false; }
     // Windows lets only the program in front, or the one that got the last click, hand the front on. That is us, for this moment.

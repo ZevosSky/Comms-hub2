@@ -318,6 +318,21 @@ private slots:
         registry.write(u"Weixin"_s, L"UninstallString", QString());
         QCOMPARE(whichOf(findProgram(weChat())), u"WeChat.exe"_s);
     }
+
+    /** What some library has opened for the programs that it starts itself is not for this one. Nobody could delete the file while that runs. */
+    void itGetsNoneOfOurFiles()
+    {
+        const Installed installed;
+        const QString path = QDir::toNativeSeparators(installed.folder.filePath(u"secret"_s));
+        SECURITY_ATTRIBUTES forAll { sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE };
+        const HANDLE secret = CreateFileW(path.toStdWString().c_str(), GENERIC_WRITE, 0, &forAll, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        QVERIFY(secret != INVALID_HANDLE_VALUE);
+        const bool isStarted = startProgram({ installed.file, {}, installed.program.path() }, {});
+        CloseHandle(secret);
+        QVERIFY(isStarted);
+        QCOMPARE(installed.nextNote()["what"_L1].toString(), u"started"_s); // And it stays until the end of this test.
+        QVERIFY(QFile::remove(path));
+    }
 #endif
 };
 

@@ -51,7 +51,7 @@ void askLeave(const QObject* context, const QWidget* ours, const std::function<v
 /** Starts it and does not wait for it. It gets none of our files, and it goes on when we end. `leave`: what askLeave() has brought. */
 bool startProgram(const FoundProgram& program, const QString& leave);
 
-/** Whoever is started from now on gets none of the files that we have open. Nothing to do on Windows. */
+/** Whoever is started from now on gets none of the files that we have open. Nothing to do on Windows, where each start says so for itself. */
 void keepFilesToOurselves();
 
 } // namespace hub

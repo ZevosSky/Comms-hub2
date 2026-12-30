@@ -124,19 +124,20 @@ private slots:
         const picker::Content content = picker::content(seven(), QString());
         QVERIFY(!content.searching);
         QCOMPARE(content.groups.size(), 2);
-        QCOMPARE(content.groups.at(0).title, QStringLiteral("Mail"));
+        QCOMPARE(content.groups.at(0).title, QStringLiteral("Mail and messages"));
         QCOMPARE(namesOf(content), QStringList({ QStringLiteral("Gmail"), QStringLiteral("Outlook"), QStringLiteral("Outlook for work"), QStringLiteral("Yahoo Mail"),
                                                  QStringLiteral("iCloud Mail"), QStringLiteral("Proton Mail"), QStringLiteral("AOL Mail"), QStringLiteral("GMX"),
-                                                 QStringLiteral("WEB.DE"), QStringLiteral("Fastmail"), QStringLiteral("Tasks") }));
-        QCOMPARE(content.description, QStringLiteral("10 ready-made mail apps below"));
+                                                 QStringLiteral("WEB.DE"), QStringLiteral("Fastmail"), QStringLiteral("Google Messages"), QStringLiteral("Tasks") }));
+        QCOMPARE(content.description, QStringLiteral("11 ready-made apps below"));
         QCOMPARE(content.hint, QStringLiteral("Anything else: type or paste its web address above."));
         const QVector<const picker::Row*> rows = content.rows();
         QCOMPARE(rows.at(0)->spoken, QStringLiteral("Gmail, added"));
         QCOMPARE(rows.at(2)->spoken, QStringLiteral("Outlook for work or school"));
         QCOMPARE(rows.at(3)->note, QStringLiteral("added"));
         QCOMPARE(rows.at(5)->note, QString());
-        QCOMPARE(rows.at(10)->spoken, QStringLiteral("Tasks, hidden, shows it again"));
-        QCOMPARE(rows.at(10)->app, QStringLiteral("tasks"));
+        QCOMPARE(rows.at(10)->spoken, QStringLiteral("Google Messages"));
+        QCOMPARE(rows.at(11)->spoken, QStringLiteral("Tasks, hidden, shows it again"));
+        QCOMPARE(rows.at(11)->app, QStringLiteral("tasks"));
 
         // Nothing hidden: no group for it. Spaces are nothing typed.
         HubSnapshot all = seven();
@@ -219,6 +220,18 @@ private slots:
         finds("microsoft", { "Outlook", "Outlook for work", "Teams" });
         finds("web de", { "WEB.DE" });
         finds("facebook", { "Messenger" });
+        // One's texts. "mail" does not mean them, see above.
+        for (const char* word : { "messages", "message", "google messages", "android messages", "text", "texts", "Text messages", "texting", "SMS", "mms", "rcs", "android", "phone" })
+        {
+            finds(word, { "Google Messages" });
+        }
+        finds("messenger", { "Messenger" });
+        finds("google", { "Tasks", "Calendar", "Tasks", "Google Messages", "Gmail" });
+        finds("google chat", { "google chat" });            // Something else of Google's.
+        finds("messages.google.com", { "Google Messages" });
+        finds("messages.google.com/web/conversations", { "Google Messages" });
+        finds("messages.google.com.evil.example", { "messages.google.com.evil.example" });
+        for (const char* apples : { "imessage", "iMsg" }) { finds(apples, { QString::fromUtf8(apples) }); } // It has no page on the web.
         // Names nobody knows. None of them is the address of a computer in the house.
         for (const char* name : { "ail", "whatsapp", "intranet", "1", "my wiki", "St. Mary", "a/b testing", "Dr.: notes" }) { finds(name, { QString::fromUtf8(name) }); }
         // Addresses.
@@ -335,6 +348,22 @@ private slots:
         QCOMPARE(start.draft.address, QString());
         QCOMPARE(start.draft.icon, QStringLiteral("builtin:globe"));
         QCOMPARE(begin("Gmail 2").draft.name, QStringLiteral("Gmail 2"));
+
+        // Nothing new gets into the settings for it.
+        start = begin("text messages");
+        QCOMPARE(start.draft.name, QStringLiteral("Google Messages"));
+        QCOMPARE(start.draft.address, QStringLiteral("https://messages.google.com/web/"));
+        QCOMPARE(start.draft.icon, QStringLiteral("builtin:globe"));
+        QVERIFY(!start.draft.keepAlive);                    // As Discord and Messenger begin.
+        for (const char* front : { "messages.google.com", "https://messages.google.com/", "http://messages.google.com" })
+        {
+            QCOMPARE(begin(front).draft.address, QStringLiteral("https://messages.google.com/web/"));
+        }
+        QCOMPARE(begin("https://messages.google.com/web/conversations/7").draft.address, QStringLiteral("https://messages.google.com/web/conversations/7"));
+
+        // The front page of a host may only tell about the app.
+        for (const char* front : { "discord.com", "https://discord.com/", "http://discord.com" }) { QCOMPARE(begin(front).draft.address, QStringLiteral("https://discord.com/app")); }
+        QCOMPARE(begin("https://mail.google.com/?x=1").draft.address, QStringLiteral("https://mail.google.com/?x=1"));
 
         // GMX has a front page for each country, and the one that is typed says which.
         QCOMPARE(begin("name@gmx.net").draft.address, QStringLiteral("https://www.gmx.net/"));
@@ -471,6 +500,12 @@ private slots:
                 service.icon = catalog::iconOf(app);
                 const QColor mark = theme::current().appColour(service);
                 if (!app.offered || app.key == QLatin1StringView("gmail")) { continue; }
+                // It has one in the table. All others get theirs by their name.
+                for (const char* other : { "a", "b", "c" })
+                {
+                    service.name = QLatin1String(other);
+                    QCOMPARE(theme::current().appColour(service), mark);
+                }
                 for (const QColor& ground : { colours.frame, colours.group, colours.chosen })
                 {
                     QVERIFY2(contrast(mark, ground) >= 3.0, qPrintable(app.name + QStringLiteral(" %1").arg(contrast(mark, ground))));
@@ -792,7 +827,7 @@ private slots:
         const int height = adding.dialog->height();
         adding.field()->clear();
         QCOMPARE(adding.dialog->height(), height);
-        QCOMPARE(adding.rows().size(), 11);
+        QCOMPARE(adding.rows().size(), 12);
         adding.press(Qt::Key_Escape);
         settle();
         QVERIFY(!adding.dialog);
@@ -810,7 +845,7 @@ private slots:
     void theKeyboardAlone()
     {
         Adding adding;
-        QCOMPARE(adding.field()->accessibleDescription(), QStringLiteral("10 ready-made mail apps below"));
+        QCOMPARE(adding.field()->accessibleDescription(), QStringLiteral("11 ready-made apps below"));
         // One stop for the list, however long it is.
         adding.press(Qt::Key_Tab);
         QCOMPARE(adding.focus(), QStringLiteral("Gmail, added"));
@@ -825,7 +860,7 @@ private slots:
         adding.press(Qt::Key_Down);
         QCOMPARE(adding.focus(), QStringLiteral("Outlook"));
         adding.press(Qt::Key_Right);
-        QCOMPARE(adding.focus(), QStringLiteral("AOL Mail"));
+        QCOMPARE(adding.focus(), QStringLiteral("GMX"));
         adding.press(Qt::Key_Left);
         QCOMPARE(adding.focus(), QStringLiteral("Outlook"));
         adding.press(Qt::Key_End);
@@ -833,10 +868,10 @@ private slots:
         adding.press(Qt::Key_Down);
         QCOMPARE(adding.focus(), QStringLiteral("Tasks, hidden, shows it again"));
         adding.press(Qt::Key_Up);
-        QCOMPARE(adding.focus(), QStringLiteral("iCloud Mail"));
+        QCOMPARE(adding.focus(), QStringLiteral("Proton Mail"));
         adding.press(Qt::Key_Tab);
         adding.press(Qt::Key_Backtab, Qt::ShiftModifier);
-        QCOMPARE(adding.focus(), QStringLiteral("iCloud Mail")); // Where one was.
+        QCOMPARE(adding.focus(), QStringLiteral("Proton Mail")); // Where one was.
         adding.press(Qt::Key_Home);
         QCOMPARE(adding.focus(), QStringLiteral("Gmail, added"));
         adding.press(Qt::Key_Up);
@@ -861,7 +896,7 @@ private slots:
     void rowsAreButtonsForAScreenReader()
     {
         Adding adding;
-        QCOMPARE(adding.rows().size(), 11);
+        QCOMPARE(adding.rows().size(), 12);
         for (QAbstractButton* row : adding.rows())
         {
             QAccessibleInterface* spoken = QAccessible::queryAccessibleInterface(row);
@@ -881,11 +916,11 @@ private slots:
         adding.shell.app.setServiceEnabled(QStringLiteral("tasks"), true);
         QVERIFY(!buttonNamed(adding.dialog, QStringLiteral("Tasks, hidden, shows it again")));
         QVERIFY(buttonNamed(adding.dialog, QStringLiteral("Tasks, added")));
-        QCOMPARE(adding.rows().size(), 2);                  // It and Teams.
+        QCOMPARE(adding.rows().size(), 3);                  // It, Teams, and what one has one's texts in.
         QCOMPARE(adding.field()->text(), QStringLiteral("t"));
         QVERIFY(adding.field()->hasFocus() || adding.dialog->focusWidget() == adding.field());
         adding.field()->clear();
-        QCOMPARE(adding.rows().size(), 10);
+        QCOMPARE(adding.rows().size(), 11);
 
         // The one with the keyboard goes: the field takes over.
         adding.shell.app.setServiceEnabled(QStringLiteral("tasks"), false);
@@ -939,7 +974,7 @@ private slots:
 
     void everySizeOfWindowAndText()
     {
-        for (const QSize window : { QSize(800, 560), QSize(1440, 960) })
+        for (const QSize window : { QSize(800, 560), QSize(800, 600), QSize(1440, 960) })
         {
             for (const double scale : { 1.0, 1.25, 1.5 })
             {
@@ -953,7 +988,7 @@ private slots:
                 const bool low = scroll->verticalScrollBar()->maximum() > 0;
                 QVERIFY2(adding.dialog->height() <= room, qPrintable(what));
                 QVERIFY2(scroll->viewport()->height() >= 3 * row, qPrintable(what)); // The heading and two apps.
-                if (scale == 1.0) { QVERIFY2(!low, qPrintable(what)); }
+                if (scale == 1.0 && window.height() > 560) { QVERIFY2(!low, qPrintable(what)); } // Only in the lowest one of all it scrolls.
 
                 // Nothing is cut off, nothing lies on something else, and the last one can be reached.
                 const QList<QAbstractButton*> rows = adding.rows();
@@ -964,7 +999,7 @@ private slots:
                     QVERIFY2(one->parentWidget()->rect().contains(one->geometry()), qPrintable(what + one->accessibleName()));
                     for (const QAbstractButton* other : rows) { QVERIFY2(one == other || !one->geometry().intersects(other->geometry()), qPrintable(what)); }
                 }
-                QCOMPARE(two, rows.at(1)->x() == rows.at(0)->x() && rows.at(5)->x() > rows.at(0)->x());
+                QCOMPARE(two, rows.at(1)->x() == rows.at(0)->x() && rows.at(6)->x() > rows.at(0)->x());
                 adding.press(Qt::Key_Down);
                 adding.press(Qt::Key_End);
                 const QRect last(rows.last()->mapTo(scroll->viewport(), QPoint(0, 0)), rows.last()->size());

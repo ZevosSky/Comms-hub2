@@ -146,6 +146,7 @@ way around it:** too many tries can lock the account.
 | 6 | **Teams**: sign in | A banner about the browser? A call with camera and shared screen |
 | 7 | A sign-in page with a passkey | The window for passkeys comes only after a click, never by itself |
 | 8 | The unread number on each app's icon | Against the number in the app itself, with none and with some unread |
+| 9 | **Google Messages,** if the owner has an Android phone whose texts are in that app: "+", "Google Messages", pair it | Where does it stop, if it does? Exact words, and the address up to the first `?`. Once paired, the panel must not say "Signed out". The unread number as in row 8; paired still after a sleep and a new start? |
 
 ### 2.3 Sleep, alerts and a new start
 

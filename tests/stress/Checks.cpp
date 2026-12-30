@@ -99,9 +99,9 @@ void checkPlaceOfPage(const PageArea& area, const Input& input, Notes& notes)
 {
     const QWidget& page = *area.page();
     const QWidget& top = *area.window();
-    if (page.parentWidget() != &area) { return; }           // Another window has it.
-    bool isThere = page.geometry() == area.rect();
-    QString more;
+    const QWidget* const around = page.parentWidget();
+    bool isThere = around == &area && page.geometry() == area.rect();
+    QString more = around == &area ? QString() : u"; it is not there but in %1"_s.arg(around ? nameOf(around) : u"no window"_s);
     const QWindow* const own = page.testAttribute(Qt::WA_NativeWindow) && !top.isMinimized() ? page.windowHandle() : nullptr;
     if (const std::optional<InnerWindow> real = own ? input.inner(*own) : std::nullopt)
     {
@@ -111,7 +111,7 @@ void checkPlaceOfPage(const PageArea& area, const Input& input, Notes& notes)
         const QSize size = real->place.size() - wanted.size();
         const bool isInTop = top.windowHandle() && real->around == top.windowHandle()->winId();
         isThere = isThere && isInTop && corner.manhattanLength() <= 2 * scale && std::abs(size.width()) + std::abs(size.height()) <= 2 * scale;
-        more = u"; its window should be at %1, Windows has it at %2 and Qt at %3, %4, in %5 %6, at a scale of %7"_s
+        more += u"; its window should be at %1, Windows has it at %2 and Qt at %3, %4, in %5 %6, at a scale of %7"_s
                    .arg(placeOf(wanted), placeOf(real->place), placeOf(own->geometry()), real->isSeen ? u"seen"_s : u"hidden"_s,
                         isInTop ? u"the right window"_s : u"another window"_s, real->aroundTold, QString::number(scale));
     }

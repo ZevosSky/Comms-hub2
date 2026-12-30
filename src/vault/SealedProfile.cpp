@@ -345,28 +345,46 @@ std::optional<bool> SealedProfile::isMarked(const Path& folder)
     return isWhole ? std::optional(false) : std::nullopt;
 }
 
-bool SealedProfile::isMarkedInside(const Path& sealed) const
+std::optional<bool> SealedProfile::isMarkedInside(const Path& sealed)
 {
+    step(Step::Searched);
     SealedReader reader(sealed, m_keys);
     Index index;
     bool isFound = false;
     Search search;
-    if (!readIndex(reader, index)) { return false; }
-    readContents(reader, index, [&](const Item& item, const SealedReader::Part& part, bool isFirst, bool)
+    const auto look = [&](const Item& item, const SealedReader::Part& part, bool isFirst, bool)
     {
         if (isFirst) { search = {}; }
         const Path name = pathOf(item.name);
         const bool isOne = std::ranges::any_of(CookieFiles, [&name](const char* one) { return name == Path(one); });
         isFound = isOne && search.isIn(part.data, part.bytes);
         return !isFound;
-    });
-    return isFound;
+    };
+    if (readIndex(reader, index)) { readContents(reader, index, look); }
+    if (isFound) { return true; }
+    switch (reader.problem())
+    {
+    case SealedReader::Problem::Disk:
+        if (disk::isBroken(reader.error())) { break; }
+        fail(sealed, reader.error());
+        return std::nullopt;
+    case SealedReader::Problem::NoKey:
+        m_error = 0;
+        m_why = "what it was made of needs another key";
+        return std::nullopt;
+    case SealedReader::Problem::None:
+    case SealedReader::Problem::Damaged: break;             // Nobody gets anything out of that one.
+    }
+    return false;
 }
 
-bool SealedProfile::isWorse() const
+std::optional<bool> SealedProfile::isWorse(const Path& folder)
 {
     // Once. Should a later Edge refuse our cookie, everything after that would be thrown away again and again.
-    return disk::exists(m_open) && !disk::exists(m_failed) && isMarked(m_live) == false && isMarkedInside(m_open);
+    if (!disk::exists(m_open) || disk::exists(m_failed)) { return false; }
+    const std::optional<bool> isHere = isMarked(folder);
+    if (!isHere) { fail(Proof, disk::InUse); return std::nullopt; }
+    return *isHere ? false : isMarkedInside(m_open);
 }
 
 // ------------------------------------------------------------------------------------------------------------------ putting away
@@ -375,17 +393,25 @@ bool SealedProfile::isWorse() const
 SealedProfile::Result SealedProfile::putAway(const std::function<bool()>& goOn)
 {
     if (m_keys.empty()) { return { Outcome::NoKey, 0, {} }; }
-    const auto isAway = [this] { return Result { isSealed() ? Outcome::Done : Outcome::NotNow, 0, {} }; };
+    const auto isAway = [&]() -> Result
+    {
+        if (!disk::exists(m_sealed) && !disk::exists(m_open)) { return { Outcome::NotNow, 0, {} }; } // There is none yet.
+        // Only under this name it counts whatever the browser makes.
+        if (const int error = disk::exists(m_sealed) ? 0 : disk::moveSurely(m_open, m_sealed)) { fail(m_open, error); return refused(); }
+        Result away;
+        away.isRestLeft = clearAway(goOn) > 0;
+        return away;
+    };
+    if (isHalfway() && !takeBack()) { return refused(); }   // The last one could not undo what it had begun.
     if (!counts()) { return isAway(); }
     // Somebody keeps this profile elsewhere. Only the link could be moved and deleted, and all the files would stay readable.
     if (disk::isLink(m_live)) { fail(m_live, disk::OnlyALink); return failed(); }
-    if (!isSettled())                                       // Then the cookies are read next.
+    if (!m_isKnown && !isSettled())                         // Then check() reads the cookies.
     {
         step(Step::Asked);
         if (disk::isTaken(m_live / Proof)) { fail(Proof, disk::InUse); return failed(Outcome::NotNow); }
     }
     check();
-    if (counts() && isWorse()) { static_cast<void>(goBack()); }
     if (!counts()) { return isAway(); }                     // It was not the right one.
     if (wipeFolder(m_rest) > 0) { fail(m_rest, disk::InUse); return failed(Outcome::NotNow); }
     step(Step::Emptied);
@@ -395,9 +421,18 @@ SealedProfile::Result SealedProfile::putAway(const std::function<bool()>& goOn)
     if (const int error = disk::moveSurely(m_live, m_rest)) // A virus scanner may be in it for a moment.
     {
         fail(m_live, error);
-        return failed(disk::isInUse(error) ? Outcome::NotNow : Outcome::Failed);
+        return refused();
     }
     step(Step::Taken);
+    m_isKnown = false;                                      // What the browser makes in its place now is something else.
+    const std::optional<bool> isLost = isWorse(m_rest);
+    if (isLost == true && goBackFrom(m_rest) == Outcome::Done) { return isAway(); }
+    if (isLost != false)
+    {
+        const Result notYet = refused();
+        m_isKnown = takeBack();
+        return notYet;
+    }
     wipeFolder(m_code);
     moveCode(m_rest, m_code);
     step(Step::CodeMoved);
@@ -412,16 +447,15 @@ SealedProfile::Result SealedProfile::putAway(const std::function<bool()>& goOn)
     {
         if (result.outcome == Outcome::Failed && disk::isInUse(m_error)) { result.outcome = Outcome::NotNow; }
         disk::remove(m_new, false);
-        takeBack();                                         // If somebody is in its way, it counts all the same, and getBack() tries again.
+        m_isKnown = takeBack();                             // If somebody is in its way, it counts all the same, and whoever comes next tries again.
         return result;
     }
     step(Step::Sealed);
     m_hasSlept = true;
-    m_isKnown = false;
     disk::remove(m_open, false);
     wipeFolder(m_failed);
     step(Step::OldDeleted);
-    clearAway(goOn);
+    result.isRestLeft = clearAway(goOn) > 0;
     return result;
 }
 
@@ -648,6 +682,10 @@ bool SealedProfile::unpack(SealedReader& reader, const Path& into)
 
 SealedProfile::Result SealedProfile::giveBack()
 {
+    // Whatever is encrypted is deleted after this, so getBack() must not be content with a folder that has lost something.
+    const std::optional<bool> isLost = counts() ? isWorse(m_live) : false;
+    if (isLost == true) { static_cast<void>(goBack()); }
+    if (isLost != false && counts()) { return refused(); }
     const bool wasInTheClear = counts();
     const Way before = std::exchange(way, { way.threads, Flush::Everything, true });
     Result result = getBack();
@@ -709,7 +747,7 @@ void SealedProfile::check()
     // Ended right after the renaming, or an older Comms Hub was here in between.
     if (disk::exists(m_sealed) && disk::moveSurely(m_sealed, m_open) != 0) { return; }
     if (!disk::exists(m_open)) { return; }
-    if (isWorse() && goBack() == Outcome::Done) { return; }
+    if (isWorse(m_live) == true && goBack() == Outcome::Done) { return; }
     Index index;
     {
         SealedReader reader(m_open, m_keys);
@@ -804,9 +842,15 @@ void SealedProfile::settle()
 
 SealedProfile::Outcome SealedProfile::goBack()
 {
-    if (!counts() || isSettled() || disk::exists(m_failed)) { return Outcome::Failed; }
-    if (const int error = disk::moveSurely(m_live, m_failed)) { return disk::isInUse(error) ? Outcome::NotNow : Outcome::Failed; }
+    return !counts() || isSettled() || disk::exists(m_failed) ? Outcome::Failed : goBackFrom(m_live);
+}
+
+/** Wherever it lies just now. */
+SealedProfile::Outcome SealedProfile::goBackFrom(const Path& folder)
+{
+    if (const int error = disk::moveSurely(folder, m_failed)) { fail(folder, error); return refused().outcome; }
     m_isKnown = false;
+    step(Step::WentBack);
     // Now there is nothing left but `.open`. Under this name it counts even if the browser makes the folder anew.
     if (!disk::exists(m_sealed)) { static_cast<void>(disk::moveSurely(m_open, m_sealed)); }
     return Outcome::Done;

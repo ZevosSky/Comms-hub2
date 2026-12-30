@@ -6,6 +6,7 @@
  * PC that goes off leaves behind is made by hand: Windows had the names, times and lengths on the disk by then, but not yet the contents.
  */
 #include "Helper.h"
+#include "InTheWay.h"
 #include "vault/SealedProfile.h"
 #include "vault/VaultFile.h"
 
@@ -15,14 +16,19 @@
 #include <QtTest>
 
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <memory>
+#include <optional>
 #include <thread>
+#include <utility>
 
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
 #else
 #include <csignal>
+#include <fcntl.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -187,6 +193,31 @@ bool link(const QString& place, const QString& target)
 
 SealedProfile::Places placesIn(const QString& folder) { return { folder + u"/profiles/mail"_s, folder + u"/vault/mail"_s }; }
 
+/** The cookies of a profile that the browser has made anew. */
+bool makeEmpty(const QString& folder) { return write(folder + u'/' + Cookies, "SQLite format 3 " + noise(9000, 20)); }
+
+/** Has a file for himself alone, wherever it is moved to meanwhile: nobody else can even read it. Not root. */
+class Alone
+{
+public:
+#ifdef Q_OS_WIN
+    explicit Alone(const QString& path) : m_file(CreateFileW(pathOf(path).c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr)) {}
+    ~Alone() { CloseHandle(m_file); }
+    bool isThere() const { return m_file != INVALID_HANDLE_VALUE; }
+
+private:
+    const HANDLE m_file;
+#else
+    explicit Alone(const QString& path) : m_file(::open(QFile::encodeName(path).constData(), O_RDONLY | O_CLOEXEC)) { ::fchmod(m_file, 0); }
+    ~Alone() { ::fchmod(m_file, 0600); ::close(m_file); }
+    bool isThere() const { return m_file != -1; }
+
+private:
+    const int m_file;
+#endif
+    Q_DISABLE_COPY_MOVE(Alone)
+};
+
 } // namespace
 
 class tst_vault_sealed : public QObject
@@ -213,6 +244,13 @@ private slots:
     void whatTheBrowserMakesByItselfHidesNothing();
     void neverPutsAnEmptyOneInThePlaceOfTheRightOne_data();
     void neverPutsAnEmptyOneInThePlaceOfTheRightOne();
+    void norWhenSomebodyLetsGoInBetween_data();
+    void norWhenSomebodyLetsGoInBetween();
+    void norWhenNobodyCanTell_data();
+    void norWhenNobodyCanTell();
+    void goesOnWhereItCouldNotGoBack_data();
+    void goesOnWhereItCouldNotGoBack();
+    void saysThatSomethingIsLeft();
     void seesOurCookieWhereverItLies_data();
     void seesOurCookieWhereverItLies();
     void whoeverReadsTheCookiesIsWaitedFor();
@@ -265,6 +303,7 @@ static int workIt(const QStringList& words)
     const int last = words.value(2).toInt();
     std::atomic<int> count = 0;
     SealedProfile one(placesIn(words.value(0)), keysOf(5));
+    if (words.value(1) == "empty"_L1 && (one.getBack().outcome != Outcome::Done || !makeEmpty(placesIn(words.value(0)).folder))) { return 1; }
     one.reached = [&](Step) { if (++count == last) { endAtOnce(Killed); } };
     if (words.value(1) == "tidy"_L1) { one.tidy(); return 0; }
     if (words.value(1) == "settle"_L1)
@@ -403,6 +442,7 @@ void tst_vault_sealed::canEndAnywhere_data()
     QTest::addColumn<int>("least");                         // Steps. Fewer: the test does not do what it says.
     QTest::newRow("putting away") << u"away"_s << 40;
     QTest::newRow("putting away one that is not settled yet") << u"again"_s << 40;
+    QTest::newRow("putting away one that has become empty") << u"empty"_s << 5;
     QTest::newRow("getting back") << u"back"_s << 16;
     QTest::newRow("getting back beside what Edge has made anew") << u"beside"_s << 18;
     QTest::newRow("getting back after the PC went off") << u"repair"_s << 2;
@@ -417,7 +457,7 @@ void tst_vault_sealed::canEndAnywhere()
 {
     QFETCH(QString, role);
     QFETCH(int, least);
-    const bool isSealed = QStringList({ u"back"_s, u"beside"_s, u"give"_s, u"undo"_s }).contains(role);
+    const bool isSealed = QStringList({ u"back"_s, u"beside"_s, u"give"_s, u"undo"_s, u"empty"_s }).contains(role);
     int step = 1;
     for (;; ++step)
     {
@@ -443,7 +483,7 @@ void tst_vault_sealed::canEndAnywhere()
             }
         }
         const bool isAway = role.endsWith("away"_L1) || role == "again"_L1;
-        const int code = work(isAway ? u"away"_s : role == "undo"_L1 ? role : role.startsWith("give"_L1) ? u"give"_s : u"back"_s, step);
+        const int code = work(isAway ? u"away"_s : role == "undo"_L1 || role == "empty"_L1 ? role : role.startsWith("give"_L1) ? u"give"_s : u"back"_s, step);
         if (code == 0) { break; }
         QCOMPARE(code, Killed);
         if (step % 3 == 0) { work(u"tidy"_s, 1 + step % 5); }
@@ -720,7 +760,7 @@ void tst_vault_sealed::whatTheBrowserMakesByItselfHidesNothing()
         QVERIFY(write(live(Cookies), "SQLite format 3 " + noise(9000, 20)) && write(live(u"Preferences"_s), "{}"));
         SealedProfile one = profile();
         QVERIFY(!one.isInTheClear() && one.isOnlyHere() && one.needsGettingBack());
-        if (first == "put away"_L1) { QCOMPARE(one.putAway().outcome, endedAt == 0 ? Outcome::Done : Outcome::NotNow); }
+        if (first == "put away"_L1) { QCOMPARE(one.putAway().outcome, Outcome::Done); }
         if (first == "tidy"_L1) { one.tidy(); }
         if (first == "give back"_L1) { QCOMPARE(one.giveBack().outcome, Outcome::Done); }
         if (first == "get back"_L1) { QCOMPARE(one.getBack().outcome, Outcome::Done); }
@@ -788,6 +828,155 @@ void tst_vault_sealed::neverPutsAnEmptyOneInThePlaceOfTheRightOne()
     }
     QCOMPARE(one->getBack().outcome, Outcome::Done);
     QCOMPARE(read(live(Cookies)), "second");
+}
+
+void tst_vault_sealed::norWhenSomebodyLetsGoInBetween_data()
+{
+    QTest::addColumn<bool>("isNextStart");
+    QTest::addColumn<bool>("isGivenBack");
+    QTest::addColumn<QList<int>>("times");                  // One renaming is tried for 0.6 s, and the next one may be another.
+    QTest::newRow("in the same run") << false << false << QList { 800, 1'000 };
+    QTest::newRow("at the next start") << true << false << QList { 900, 1'500, 1'700 };
+    QTest::newRow("given back for good") << true << true << QList { 300, 900 };
+}
+
+/** The empty one has a file that somebody is reading, so for a while it cannot make room for the right one. */
+void tst_vault_sealed::norWhenSomebodyLetsGoInBetween()
+{
+    if (!InTheWay::isPossible()) { QSKIP("Here nobody can be in the way."); }
+    QFETCH(bool, isNextStart);
+    QFETCH(bool, isGivenBack);
+    QFETCH(QList<int>, times);
+    for (const int time : std::as_const(times))
+    {
+        init();
+        QVERIFY(lay(live(), "mail", true));
+        const Tree before = lasting(treeOf(live()));
+        auto one = std::make_unique<SealedProfile>(placesIn(m_folder->path()), keysOf(5));
+        QCOMPARE(one->putAway().outcome, Outcome::Done);
+        QCOMPARE(one->getBack().outcome, Outcome::Done);
+        QVERIFY(makeEmpty(live()));
+        if (isNextStart)
+        {
+            one = std::make_unique<SealedProfile>(placesIn(m_folder->path()), keysOf(5));
+            one->tidy();
+        }
+        InTheWay somebody(live(u"Preferences"_s));
+        QVERIFY(somebody.isThere());
+        somebody.letGoAfter(std::chrono::milliseconds(time));
+        std::optional<Outcome> outcome;
+        for (int n = 0; n < 10 && outcome.value_or(Outcome::NotNow) == Outcome::NotNow; ++n) { outcome = (isGivenBack ? one->giveBack() : one->putAway()).outcome; }
+        QCOMPARE(outcome, Outcome::Done);
+        if (isGivenBack) { QVERIFY(QDir(m_folder->filePath(u"vault"_s)).removeRecursively()); } // As soon as all are given back.
+        startAgain(before);
+        if (QTest::currentTestFailed()) { qWarning("He had it for %d ms", time); return; }
+    }
+}
+
+void tst_vault_sealed::norWhenNobodyCanTell_data()
+{
+    QTest::addColumn<bool>("isTheOther");                   // What the folder was made of, or else what lies beside the cookies.
+    QTest::addColumn<bool>("isLater");
+    QTest::newRow("the folder, until it is taken") << false << false;
+    QTest::newRow("the folder, once it is taken") << false << true;
+    QTest::newRow("what it was made of, until it is taken") << true << false;
+    QTest::newRow("what it was made of, once it is taken") << true << true;
+}
+
+/** Whether the sign-in is in there, because somebody has a file for himself alone. */
+void tst_vault_sealed::norWhenNobodyCanTell()
+{
+#ifndef Q_OS_WIN
+    if (::geteuid() == 0) { QSKIP("Everybody lets root read"); }
+#endif
+    QFETCH(bool, isTheOther);
+    QFETCH(bool, isLater);
+    const QString journal = u"Network/Cookies-journal"_s;
+    QVERIFY(lay(live(), "mail", true));
+    const Tree before = lasting(treeOf(live()));
+    SealedProfile one = profile();
+    QCOMPARE(one.putAway().outcome, Outcome::Done);
+    QCOMPARE(one.getBack().outcome, Outcome::Done);
+    QVERIFY(makeEmpty(live()));
+    auto somebody = isLater ? nullptr : std::make_unique<Alone>(isTheOther ? beside(".open") : live(journal));
+    one.reached = [&](Step step)
+    {
+        if (step == Step::Taken) { somebody = isLater ? std::make_unique<Alone>(isTheOther ? beside(".open") : beside(".rest/") + journal) : nullptr; }
+    };
+    const SealedProfile::Result result = one.putAway();
+    one.reached = {};
+    if (isLater)
+    {
+        QVERIFY(somebody && somebody->isThere());
+        QVERIFY(result.outcome != Outcome::Done && !result.why.isEmpty());
+        QVERIFY(one.isInTheClear());
+        QCOMPARE(namesBeside(), QStringList { u"mail.open"_s });
+    }
+    somebody.reset();
+    QCOMPARE(one.putAway().outcome, Outcome::Done);
+    startAgain(before);
+}
+
+void tst_vault_sealed::goesOnWhereItCouldNotGoBack_data()
+{
+    QTest::addColumn<bool>("isMadeAnew");
+    QTest::newRow("nobody has touched it since") << false;
+    QTest::newRow("the browser has made an empty one") << true;
+}
+
+/** It was taken and could not be encrypted, and somebody was in the way when it was to go back. All that there is lies in `.rest` then. */
+void tst_vault_sealed::goesOnWhereItCouldNotGoBack()
+{
+    if (!InTheWay::isPossible()) { QSKIP("Here nobody can be in the way."); }
+    QFETCH(bool, isMadeAnew);
+    QVERIFY(lay(live(), "mail", true));
+    const Tree before = lasting(treeOf(live()));
+    SealedProfile one = profile();
+    std::unique_ptr<InTheWay> somebody;
+    one.reached = [&](Step step)
+    {
+        if (step != Step::Written) { return; }
+        somebody = std::make_unique<InTheWay>(beside(".rest/Preferences"));
+        QByteArray bytes = read(beside(".new"));
+        bytes[bytes.size() / 2] = char(bytes[bytes.size() / 2] ^ 1);
+        QVERIFY(write(beside(".new"), bytes));
+    };
+    QCOMPARE(one.putAway().outcome, Outcome::Failed);
+    one.reached = {};
+    QVERIFY(somebody && somebody->isThere());
+    QVERIFY(!one.isInTheClear() && !one.isSealed() && one.isReadable() && one.needsGettingBack());
+    const SealedProfile::Result second = one.putAway();
+    QVERIFY2(second.outcome == Outcome::NotNow && !second.why.isEmpty(), qPrintable(second.why));
+    somebody.reset();
+    if (isMadeAnew) { QVERIFY(makeEmpty(live())); }
+    QVERIFY(!one.isInTheClear());
+    QCOMPARE(one.putAway().outcome, Outcome::Done);
+    QVERIFY(one.isSealed() && !one.isReadable());
+    startAgain(before);
+}
+
+/** It is encrypted, and what it was made of can still be read. */
+void tst_vault_sealed::saysThatSomethingIsLeft()
+{
+    if (!InTheWay::isPossible()) { QSKIP("Here nobody can be in the way."); }
+    QVERIFY(lay(live(), "mail", true));
+    const Tree before = lasting(treeOf(live()));
+    SealedProfile one = profile();
+    std::unique_ptr<InTheWay> somebody;
+    one.reached = [&](Step step) { if (step == Step::Sealed) { somebody = std::make_unique<InTheWay>(beside(".rest/") + Cookies); } };
+    for (int n = 0; n < 2; ++n)
+    {
+        const SealedProfile::Result result = one.putAway();
+        QVERIFY(somebody && somebody->isThere());
+        QVERIFY(result.outcome == Outcome::Done && result.isRestLeft);
+        QVERIFY(one.isSealed() && one.isReadable() && !one.isInTheClear());
+    }
+    somebody.reset();
+    const SealedProfile::Result result = one.putAway();
+    QVERIFY(result.outcome == Outcome::Done && !result.isRestLeft);
+    QVERIFY(one.isSealed() && !one.isReadable());
+    QCOMPARE(namesBeside(), QStringList({ u"mail.code"_s, u"mail.sealed"_s }));
+    startAgain(before);
 }
 
 /** It may be in what SQLite keeps beside its file, or lie across two of the pieces that are read. Overlooked, the sign-ins would count as nothing. */
@@ -910,8 +1099,9 @@ void tst_vault_sealed::somebodyElseHasIt()
     }
     // The cookies would be read before the renaming, and whoever has them may not notice that.
     {
-        SealedProfile one = profile();
-        QVERIFY(one.putAway().outcome == Outcome::Done && one.getBack().outcome == Outcome::Done && !one.isSettled());
+        QVERIFY(profile().putAway().outcome == Outcome::Done && profile().getBack().outcome == Outcome::Done);
+        SealedProfile one = profile();                      // The next start.
+        QVERIFY(one.isInTheClear() && !one.isSettled());
         QProcess other;
         startSelf(other, { HoldSwitch, live(u"Network/Cookies"_s), u"sharing"_s });
         QVERIFY(other.waitForReadyRead(20'000));

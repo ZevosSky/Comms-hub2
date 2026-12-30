@@ -515,14 +515,18 @@ void tst_vault_store::asksForNoMoreThanItReads()
     QCOMPARE(asked, 0);
     for (const QString& name : { Mail, Chat }) { QCOMPARE(run(*all, Task::GetBack, name), Outcome::Done); }
     QCOMPARE(run(*all, Task::Settle, Mail), Outcome::Done);
-    // Only what the other one was made of is still there, and then the cookies are looked at.
     QVERIFY(end(*all));
     QCOMPARE(inTheVault(), QStringList({ Chat + u".sealed"_s, Mail + u".sealed"_s, Work + u".sealed"_s }));
-    QCOMPARE(asked, 1);
-    asked = 0;
-    QCOMPARE(run(*all, Task::GetBack, Mail), Outcome::Done);
+    for (const QString& name : { Mail, Chat, Work }) { QCOMPARE(run(*all, Task::GetBack, name), Outcome::Done); }
     QCOMPARE(run(*all, Task::GoBack, Mail), Outcome::Done);
+    QCOMPARE(run(*all, Task::Settle, Work), Outcome::Done);
     QCOMPARE(asked, 0);
+    // At the next start what one of them was made of is still there, and then its cookies are looked at while a browser could want them.
+    const auto next = store();
+    next->reached = all->reached;
+    QVERIFY(end(*next));
+    QCOMPARE(inTheVault(), QStringList({ Chat + u".sealed"_s, Mail + u".failed"_s, Mail + u".sealed"_s, Work + u".sealed"_s }));
+    QCOMPARE(asked, 1);
 }
 
 /** While its app sleeps, and the settings name it. */

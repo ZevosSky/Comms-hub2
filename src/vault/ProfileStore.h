@@ -41,6 +41,8 @@ struct StoreResult
     Outcome outcome = Outcome::Done;
     std::uint64_t needed = 0;
     QString why {};                                         ///< Of the system, in English.
+    /** PutAway was Done, but somebody has files open that were to be deleted after that. Another one deletes them. */
+    bool isRestLeft = false;
 };
 
 class ProfileStore

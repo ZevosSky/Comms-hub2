@@ -90,7 +90,7 @@ if(WIN32)
     target_link_libraries(hub_crypto PRIVATE bcrypt)
 else()
     find_package(OpenSSL 3.2 REQUIRED COMPONENTS Crypto)    # The one that Qt uses for the network. 3.2 brought Argon2.
-    target_sources(hub_crypto PRIVATE src/vault/CryptoOpenSsl.cpp src/vault/FileCipher.cpp src/vault/FileCipher.h)
+    target_sources(hub_crypto PRIVATE src/vault/CryptoOpenSsl.cpp src/vault/CryptoMemory.h src/vault/FileCipher.cpp src/vault/FileCipher.h)
     target_link_libraries(hub_crypto PRIVATE OpenSSL::Crypto)
 endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")

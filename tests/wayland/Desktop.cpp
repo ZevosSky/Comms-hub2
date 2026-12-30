@@ -81,7 +81,7 @@ struct Desktop::Books
     QList<wl_resource*> players;                            // One for each who has asked about windows: the one that may show a film.
     QByteArray film;                                        // The output with the film.
     wl_global* activation = nullptr;
-    bool gives = false;
+    Desktop::Leave leave = Desktop::Leave::None;
     QHash<wl_resource*, Desktop::Question> asked;
     QList<Desktop::Question> questions;
     uint32_t pressed = 0;
@@ -393,12 +393,18 @@ const struct xdg_activation_token_v1_interface Token = {
         question.seat = seat != nullptr;
     },
     .set_app_id = [](wl_client*, wl_resource*, const char*) {},
-    .set_surface = [](wl_client*, wl_resource* resource, wl_resource* surface) { of<Desktop::Books>(resource)->asked[resource].role = of<Known>(surface)->role; },
+    .set_surface = [](wl_client*, wl_resource* resource, wl_resource* surface)
+    {
+        Desktop::Question& question = of<Desktop::Books>(resource)->asked[resource];
+        question.role = of<Known>(surface)->role;
+        question.size = of<Known>(surface)->size;
+    },
     .commit = [](wl_client*, wl_resource* resource)
     {
         auto* const books = of<Desktop::Books>(resource);
         books->questions.append(books->asked.value(resource));
-        if (books->gives) { xdg_activation_token_v1_send_done(resource, "leave-" + QByteArray::number(books->questions.size())); }
+        if (books->leave == Desktop::Leave::Given) { xdg_activation_token_v1_send_done(resource, "leave-" + QByteArray::number(books->questions.size())); }
+        if (books->leave == Desktop::Leave::Refused) { xdg_activation_token_v1_send_done(resource, "not-granted-666"); }
     },
     .destroy = destroy,
 };
@@ -588,7 +594,7 @@ void Desktop::offerLeave(Leave leave)
     onItsThread([&]
     {
         if (m_books->activation) { wl_global_remove(std::exchange(m_books->activation, nullptr)); }
-        m_books->gives = leave == Leave::Given;
+        m_books->leave = leave;
         m_books->questions.clear();
         if (leave != Leave::None) { m_books->activation = wl_global_create(m_display, &xdg_activation_v1_interface, 1, m_books.get(), bindTo<&xdg_activation_v1_interface, &Activation>); }
     });
@@ -642,11 +648,11 @@ void Desktop::activate(bool yes)
     });
 }
 
-void Desktop::click(QPoint at)
+void Desktop::click(QPoint at, Role role, int which)
 {
     onItsThread([&]
     {
-        const auto found = std::ranges::find(m_books->known, Role::Layer, &Known::role);
+        const auto found = std::ranges::find_if(m_books->known, [&](const Known* surface) { return surface->role == role && which-- == 0; });
         if (found == m_books->known.end()) { return; }
         for (wl_resource* pointer : std::as_const(m_books->pointers))
         {

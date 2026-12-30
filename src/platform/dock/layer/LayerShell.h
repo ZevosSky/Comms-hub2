@@ -69,10 +69,10 @@ public:
 using CreateShell = Shell* (*)(const char* qtVersion, const char* thisHeader);
 inline constexpr char CreateShellName[] = "commsHubLayerShell";
 
-/** Asks the desktop for leave to come to the front, for a program that the user's last press starts. The answer comes later and once,
- *  and is empty when the desktop takes too long; none comes when the program ends first. False, and no answer: this desktop knows no
- *  such thing, or the module does not fit. Needs no layer shell. */
-using AskStartToken = bool (*)(const char* qtVersion, const char* thisHeader, std::function<void(const QString&)>&& answer);
+/** Asks the desktop for leave to come to the front, for a program that the user's last press starts. `ours`: the window that asks if
+ *  the pressed one has closed. The answer comes later and once, and is empty when the desktop says no or takes too long; none comes when
+ *  the program ends first. False, and no answer: this desktop knows no such thing, or the module does not fit. Needs no layer shell. */
+using AskStartToken = bool (*)(const char* qtVersion, const char* thisHeader, const QWindow* ours, std::function<void(const QString&)>&& answer);
 inline constexpr char AskStartTokenName[] = "commsHubStartToken";
 
 } // namespace hub::layer

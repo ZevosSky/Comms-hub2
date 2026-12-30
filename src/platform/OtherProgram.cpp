@@ -17,6 +17,7 @@
 #include <QPointer>
 #include <QProcessEnvironment>
 #include <QStandardPaths>
+#include <QWidget>
 
 #include <fcntl.h>
 #include <unistd.h>
@@ -79,10 +80,10 @@ std::optional<FoundProgram> findProgram(const programs::Program& program)
     return findProgramIn(folders, program);
 }
 
-void askLeave(const QObject* context, const std::function<void(const QString&)>& answer)
+void askLeave(const QObject* context, const QWidget* ours, const std::function<void(const QString&)>& answer)
 {
     const auto later = [context = QPointer(context), answer](const QString& leave) { if (context) { answer(leave); } };
-    if (!QGuiApplication::platformName().startsWith("wayland"_L1) || !askStartToken(later)) { answer({}); }
+    if (!QGuiApplication::platformName().startsWith("wayland"_L1) || !askStartToken(ours ? ours->windowHandle() : nullptr, later)) { answer({}); }
 }
 
 bool startProgram(const FoundProgram& program, const QString& leave)
@@ -156,7 +157,7 @@ std::optional<FoundProgram> findProgram(const programs::Program& program)
     return std::nullopt;
 }
 
-void askLeave(const QObject*, const std::function<void(const QString&)>& answer)
+void askLeave(const QObject*, const QWidget*, const std::function<void(const QString&)>& answer)
 {
     answer({});
 }

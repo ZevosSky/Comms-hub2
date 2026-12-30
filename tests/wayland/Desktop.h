@@ -48,9 +48,10 @@ public:
     {
         uint32_t serial = 0;                                ///< Of the press that it is about. 0: of none.
         bool seat = false;
-        Role role = Role::None;                             ///< Of the window that he names.
+        Role role = Role::None;                             ///< Of the window that he names. None: it has closed.
+        QSize size;                                         ///< The same.
     };
-    enum class Leave { None, Silent, Given };               ///< Knows nothing of that, or gives no answer, or gives a word for it.
+    enum class Leave { None, Silent, Given, Refused };      ///< Knows nothing of that, or gives no answer, or a word for it, or KWin's word for no.
 
     /** Before QApplication, which connects to it. */
     Desktop();
@@ -78,8 +79,8 @@ public:
 
     /** Gives the keyboard to the first ordinary window, or takes it away. */
     void activate(bool yes);
-    /** Of the mouse, on the first layer window: from the outside of all windows and back again. */
-    void click(QPoint at);
+    /** Of the mouse, on the window with that role that was made first, or on a later one: from the outside of all windows and back again. */
+    void click(QPoint at, Role role = Role::Layer, int which = 0);
 
     /** What is there with a role, the topmost last. */
     QList<Surface> surfaces();

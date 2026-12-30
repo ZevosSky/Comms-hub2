@@ -466,10 +466,10 @@ std::unique_ptr<layer::Shell> loadLayerShell(const QString& file, const char* qt
     return std::unique_ptr<layer::Shell>(create ? create(qtVersion, COMMSHUB_LAYER_HEADER) : nullptr);
 }
 
-bool askStartToken(std::function<void(const QString&)> answer)
+bool askStartToken(const QWindow* ours, std::function<void(const QString&)> answer)
 {
     const auto ask = reinterpret_cast<layer::AskStartToken>(fromModule(moduleFile(), layer::AskStartTokenName));
-    return ask && ask(qVersion(), COMMSHUB_LAYER_HEADER, std::move(answer));
+    return ask && ask(qVersion(), COMMSHUB_LAYER_HEADER, ours, std::move(answer));
 }
 
 std::unique_ptr<DockStage> makeLayerStage(ScreenWatch& screens, std::unique_ptr<layer::Shell> shell)

@@ -205,7 +205,7 @@ private slots:
     {
         if (QGuiApplication::platformName().startsWith("wayland"_L1)) { QSKIP("tst_ui_layershell has a desktop of its own for that"); }
         QStringList answers;
-        askLeave(this, [&](const QString& leave) { answers.append(leave); });
+        askLeave(this, nullptr, [&](const QString& leave) { answers.append(leave); });
         QCOMPARE(answers, QStringList { QString() });
     }
 

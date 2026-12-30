@@ -20,6 +20,8 @@
 #include <functional>
 #include <optional>
 
+class QWidget;
+
 namespace hub
 {
 
@@ -40,10 +42,11 @@ std::optional<FoundProgram> findProgramIn(const QStringList& folders, const prog
 #endif
 
 /**
- * Asks a Wayland desktop for its leave that a program started now comes to the front. Only for a press that the user has just made.
- * `answer` gets it, or an empty text where there is none to be had. At once or half a second later at most, unless `context` goes first.
+ * Asks a Wayland desktop for its leave that a program started now comes to the front. Only for a press that the user has just made. `ours`:
+ * the window that asks when the press has closed its own, a menu for example. `answer` gets it, or an empty text where there is none to be
+ * had. At once or half a second later at most, unless `context` goes first.
  */
-void askLeave(const QObject* context, const std::function<void(const QString&)>& answer);
+void askLeave(const QObject* context, const QWidget* ours, const std::function<void(const QString&)>& answer);
 
 /** Starts it and does not wait for it. It gets none of our files, and it goes on when we end. `leave`: what askLeave() has brought. */
 bool startProgram(const FoundProgram& program, const QString& leave);

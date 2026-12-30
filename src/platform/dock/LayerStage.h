@@ -17,7 +17,7 @@ std::unique_ptr<layer::Shell> loadLayerShell(const QString& file, const char* qt
 QString moduleIsMissing();
 
 /** See layer::AskStartToken. False, too, when there is no module. */
-bool askStartToken(std::function<void(const QString&)> answer);
+bool askStartToken(const QWindow* ours, std::function<void(const QString&)> answer);
 
 std::unique_ptr<DockStage> makeLayerStage(ScreenWatch& screens, std::unique_ptr<layer::Shell> shell);
 

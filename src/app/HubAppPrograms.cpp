@@ -47,7 +47,7 @@ void HubApp::openProgram(const QString& id)
     const std::optional<FoundProgram> found = whereIs(*program);
     if (!found) { tellNotInstalled(*program); return; }
     showStatus(u"Opening %1…"_s.arg(program->name));
-    askLeave(this, [this, program, found](const QString& leave)
+    askLeave(this, hostWindow(), [this, program, found](const QString& leave)
     {
         if (m_closing) { return; }
         if (!(m_options.startProgram ? m_options.startProgram(*found, leave) : startProgram(*found, leave)))

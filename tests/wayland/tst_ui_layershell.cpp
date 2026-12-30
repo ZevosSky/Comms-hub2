@@ -294,17 +294,17 @@ private slots:
     void theDesktopIsAskedForAnotherProgram()
     {
         QStringList answers;
-        const auto ask = [&](const QObject& context) { askLeave(&context, [&](const QString& leave) { answers.append(leave); }); };
+        Dock dock;
+        const auto ask = [&](const QObject& context) { askLeave(&context, &dock.page, [&](const QString& leave) { answers.append(leave); }); };
         ask(*this);
         QCOMPARE(answers, QStringList { QString() });       // This one knows nothing of it. Nobody waits.
         answers.clear();
 
-        Dock dock;
         dock.show();
         QVERIFY(Dock::there());
         desktop->offerLeave(Desktop::Leave::Given);
         hear();
-        desktop->click({ 5, 5 });
+        desktop->click({ 5, 5 }, Role::Layer, 1);
         hear();
         ask(*this);
         QTRY_COMPARE(answers, QStringList { u"leave-1"_s });
@@ -312,6 +312,42 @@ private slots:
         QVERIFY(question.serial != 0 && question.seat);
         QCOMPARE(question.serial, desktop->pressed());
         QCOMPARE(question.role, Role::Layer);
+        QCOMPARE(question.size, dock.strip.size());
+
+        // From a menu of the strip. It has closed by then, and the desktop would not know who asks.
+        {
+            QMenu menu(&dock.strip);
+            menu.addAction(u"Open WeChat"_s, this, [&] { ask(*this); });
+            menu.popup(dock.strip.mapToGlobal(QPoint(5, 5)));
+            QVERIFY(QTest::qWaitFor([] { return desktop->on(Role::Popup).value(0).picture; }));
+            desktop->click(menu.actionGeometry(menu.actions().constFirst()).center(), Role::Popup);
+            QTRY_COMPARE(answers.size(), 2);
+            QCOMPARE(desktop->questions().value(1).serial, desktop->pressed());
+            QCOMPARE(desktop->questions().value(1).size, dock.size);
+        }
+
+        // Plasma up to 6.4 listens only to the window with the keyboard. The strip never has it.
+        Page window;
+        window.resize(200, 200);
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        desktop->activate(true);
+        QTRY_COMPARE(qGuiApp->focusWindow(), window.windowHandle());
+        desktop->click({ 5, 5 }, Role::Layer, 1);
+        hear();
+        ask(*this);
+        QTRY_COMPARE(answers.size(), 3);
+        QCOMPARE(desktop->questions().value(2).role, Role::Window);
+        desktop->activate(false);
+        QTRY_VERIFY(!qGuiApp->focusWindow());
+        window.close();
+
+        // Its word for "no" is not one to hand on.
+        desktop->offerLeave(Desktop::Leave::Refused);
+        hear();
+        answers.clear();
+        ask(*this);
+        QTRY_COMPARE(answers, QStringList { QString() });
 
         // One that never answers. The program starts all the same, and only once.
         desktop->offerLeave(Desktop::Leave::Silent);

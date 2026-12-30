@@ -749,6 +749,65 @@ private slots:
         QCOMPARE(shell.app.calls, QStringList { u"sleep slack"_s });
         QVERIFY(!menu || !menu->isVisible());
     }
+
+    /** Windows offers Toggle for an entry with a mark, and Qt's own answers only to a press. */
+    void anEntryWithAMarkTurns()
+    {
+        Shell shell;
+        const auto open = [&]
+        {
+            shell.app.calls.clear();
+            bridge::act(faceOf(tile(shell.window.get(), u"slack"_s)), QAccessibleActionInterface::showMenuAction());
+            settle();
+            const QList<QMenu*> menus = shell.window->findChildren<QMenu*>();
+            const auto found = std::ranges::find_if(menus, &QMenu::isVisible);
+            return found == menus.end() ? nullptr : *found;
+        };
+        int marked = 0;
+        QMenu* menu = open();
+        QVERIFY(menu);
+        const int entries = int(menu->actions().size());
+        for (int i = 0; i < entries; ++i)
+        {
+            QAction* const action = menu->actions().at(i);
+            if (!action->isCheckable()) { continue; }
+            ++marked;
+            QAccessibleInterface& face = *faceOf(menu).child(i);
+            const QString what = nameOf(face);
+            QCOMPARE(what, action->text());
+            QCOMPARE(int(face.role()), int(QAccessible::MenuItem));
+            QCOMPARE(face.parent(), &faceOf(menu));
+            QCOMPARE(faceOf(menu).indexOfChild(&face), i);
+            QCOMPARE(face.rect(), menu->actionGeometry(action).translated(menu->mapToGlobal(QPoint(0, 0))));
+            QVERIFY(face.state().checkable && !face.state().disabled && !face.state().invisible);
+            QCOMPARE(bool(face.state().checked), action->isChecked());
+            const QMap<QString, QStringList> ways = bridge::waysOf(face);
+            QVERIFY(ways.contains(QAccessibleActionInterface::toggleAction()));
+
+            const HubSnapshot before = shell.app.snapshot;
+            QTest::mouseClick(menu, Qt::LeftButton, {}, menu->actionGeometry(action).center());
+            settle();
+            const QStringList clicked = shell.app.calls;
+            QVERIFY(!clicked.isEmpty());
+            for (const QString& way : ways.keys())
+            {
+                shell.app.snapshot = before;
+                shell.app.draw();
+                menu = open();
+                QVERIFY(menu);
+                bridge::act(*faceOf(menu).child(i), way);
+                settle();
+                QVERIFY2(shell.app.calls == clicked, qPrintable(what + u", by "_s + ways.value(way).join(u" or "_s) + u": "_s + shell.app.calls.join(u' ')));
+                QVERIFY(std::ranges::none_of(shell.window->findChildren<QMenu*>(), &QMenu::isVisible));
+            }
+            shell.app.snapshot = before;
+            shell.app.draw();
+            menu = open();
+            QVERIFY(menu);
+        }
+        QVERIFY(marked > 0);
+        menu->close();
+    }
 };
 
 QTEST_MAIN(TestUiAccess)

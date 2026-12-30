@@ -16,6 +16,10 @@
 #include <cstddef>
 #include <cstdint>
 
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#endif
+
 using namespace Qt::StringLiterals;
 
 namespace hub
@@ -60,6 +64,18 @@ std::uint32_t sumOf(const QByteArray& bytes, qsizetype from, qsizetype to)
     return ((sum >> 15) | (sum << 17)) + 0xA282EAD8U;
 }
 
+/** Where the record that begins here ends. -1: LevelDB can't read it. */
+qsizetype endOfRecord(const QByteArray& block, qsizetype at)
+{
+    if (block.size() - at < HeaderBytes) { return -1; }
+    const qsizetype end = at + HeaderBytes + byteAt(block, at + 4) + (byteAt(block, at + 5) << 8);
+    const std::uint8_t kind = byteAt(block, at + 6);
+    if (end > block.size() || kind < Full || kind > Last) { return -1; }
+    std::uint32_t sum = 0;
+    for (qsizetype index = 3; index >= 0; --index) { sum = (sum << 8) | byteAt(block, at + index); }
+    return sum == sumOf(block, at + HeaderBytes - 1, end) ? end : -1;
+}
+
 /** Without its path if it could not be read. */
 LogEnd endOf(const QString& log)
 {
@@ -70,8 +86,27 @@ LogEnd endOf(const QString& log)
     if (!file.seek(from)) { return {}; }
     const QByteArray block = file.read(BlockBytes);
     if (block.size() != end.bytes - from) { return {}; }
-    if (const qsizetype broken = brokenAt(block); broken >= 0) { end.brokenAt = from + broken; }
+    if (const qsizetype broken = brokenAt(block); broken >= 0)
+    {
+        end.brokenAt = from + broken;
+        for (qsizetype at = broken + 1; at < block.size() && !end.goesOn; ++at) { end.goesOn = endOfRecord(block, at) > 0; }
+    }
     return end;
+}
+
+/** Asked as LevelDB asks before it goes on in a file. */
+bool canBeAddedTo(const QString& path)
+{
+#ifdef Q_OS_WIN
+    // QFile would ask for more than that, and so could be refused when LevelDB is not.
+    const HANDLE file = CreateFileW(QDir::toNativeSeparators(path).toStdWString().c_str(), FILE_APPEND_DATA,
+                                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) { return GetLastError() != ERROR_ACCESS_DENIED; }
+    CloseHandle(file);
+    return true;
+#else
+    return QFile(path).open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::ExistingOnly);
+#endif
 }
 
 /** By the numbers in the names, which LevelDB gives out one after the other to files of every kind. */
@@ -105,31 +140,45 @@ bool beginNewLog(const QString& database, const QString& profile, const std::fun
     const Files files = filesOf(database);
     if (files.newestLog.isEmpty()) { return false; }
     const LogEnd log = endOf(files.newestLog);
-    const bool isLogWhole = log.brokenAt < 0;
     const LogEnd list = endOfList(database);
-    if (isLogWhole && list.brokenAt < 0) { return false; }
-    // Neither the name of the database, which has a site in it, nor what is in there.
+    if (log.brokenAt < 0 && list.brokenAt < 0) { return false; }
+    // Neither the name of the database, which has a site in it, nor what is in there. Should LevelDB refuse the database later, Chromium
+    // deletes all of it, also what LevelDB has said about it. So whatever can't be helped has to be said here.
     const auto note = [&profile](const QString& what)
     {
         qCWarning(signIns).noquote() << profile << "a browser was ended while it wrote what the pages store," << what;
     };
-    if (list.log.isEmpty() || list.brokenAt >= 0)
+    if (list.log.isEmpty())
     {
-        // Should LevelDB refuse the database later, Chromium deletes all of it, also what LevelDB has said about it. So this has to say it.
-        note(u"and the list of its files is not whole%1: all of it stays as it is"_s.arg(isLogWhole ? QString() : u" either"_s));
+        note(u"and the list of its files cannot be read: all of it stays as it is"_s);
         return false;
     }
-    // What is in the log becomes a table. For IndexedDB it is better to wait for room than to go on without the new log.
+    // Closed already: no browser has come as far as this database since the last time.
+    const bool isListOpen = list.brokenAt >= 0 && canBeAddedTo(list.log);
+    // What is in the log becomes a table. For IndexedDB it is better to wait for room than to go on without the remedies.
     if (const qint64 room = database.endsWith(LocalStorage) ? freeBytes(database) : -1; room >= 0 && room < SpareBytes + log.bytes)
     {
+        if (list.brokenAt >= 0 && !isListOpen) { QFile::setPermissions(list.log, QFileDevice::ReadOwner | QFileDevice::WriteOwner); }
         note(u"and there is too little room on the disk: all of it stays as it is"_s);
         return false;
     }
+    if (isListOpen)
+    {
+        QFile::setPermissions(list.log, QFileDevice::ReadOwner);
+        if (canBeAddedTo(list.log))
+        {
+            note(u"and the list of its files is not whole, but cannot be closed: all of it stays as it is"_s);
+            return false;
+        }
+        note(u"and begins a new list of its files%1"_s
+                 .arg(list.goesOn ? u", but one has gone on in the broken one, so all of it may be lost"_s : QString()));
+    }
+    if (log.brokenAt < 0) { return isListOpen; }
     QFile next(database + u'/' + QString::number(files.highest + 1).rightJustified(6, u'0') + u".log"_s);
     if (!next.open(QIODevice::WriteOnly | QIODevice::NewOnly))
     {
         note(u"and there can be no new log: "_s + next.errorString());
-        return false;
+        return isListOpen;
     }
     next.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
     note(u"and begins a new log"_s);
@@ -145,13 +194,9 @@ qsizetype brokenAt(const QByteArray& block)
     qsizetype at = 0;
     while (at < block.size() && BlockBytes - at >= HeaderBytes) // What is shorter at the end of a block stays empty.
     {
-        if (block.size() - at < HeaderBytes) { return at; }
-        const qsizetype end = at + HeaderBytes + byteAt(block, at + 4) + (byteAt(block, at + 5) << 8);
+        const qsizetype end = endOfRecord(block, at);
+        if (end < 0) { return at; }
         kind = byteAt(block, at + 6);
-        if (end > block.size() || kind < Full || kind > Last) { return at; }
-        std::uint32_t sum = 0;
-        for (qsizetype index = 3; index >= 0; --index) { sum = (sum << 8) | byteAt(block, at + index); }
-        if (sum != sumOf(block, at + HeaderBytes - 1, end)) { return at; }
         at = end;
     }
     return kind == Full || kind == Last ? -1 : block.size(); // The rest of that record would be in the next block.

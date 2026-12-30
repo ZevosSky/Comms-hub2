@@ -1,7 +1,8 @@
 /**
  * @file tst_engine_storage.cpp
- * @brief What the pages store after their browser was ended in the middle of a write: which logs of LevelDB can be used again, and that all
- *        the others get a new one beside them, with nothing else changed. It needs no engine. How LevelDB itself takes that is in the self-test.
+ * @brief What the pages store after their browser was ended in the middle of a write: which logs and lists of LevelDB can be used again, that
+ *        the other logs get a new one beside them, and that nobody can write to the other lists, with nothing else changed. It needs no engine.
+ *        How LevelDB itself takes that is in the self-test.
  */
 #include "engine/common/StorageLogs.h"
 
@@ -94,6 +95,33 @@ const auto Storage = u"/Local Storage/leveldb"_s;
 const auto Site = u"/IndexedDB/https_chat.example.com_0.indexeddb.leveldb"_s;
 const auto Frame = u"/WebStorage/17/IndexedDB/indexeddb.leveldb"_s;
 
+/** Windows deletes no file that can't be written to. */
+bool removeClosed(const QString& path)
+{
+    return QFile::setPermissions(path, QFile::ReadOwner | QFile::WriteOwner) && QFile::remove(path);
+}
+
+/** Root may write to every file. */
+bool canClose(const QString& folder)
+{
+    const QString path = folder + u"/closed"_s;
+    write(path, "x");
+    QFile::setPermissions(path, QFile::ReadOwner);
+    const bool isClosed = !QFile(path).open(QIODevice::WriteOnly | QIODevice::Append);
+    return removeClosed(path) && isClosed;
+}
+
+bool canBeAddedTo(const QString& path)
+{
+    return QFile(path).open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::ExistingOnly);
+}
+
+/** The test fails if the program does not say this. */
+void expectNote(const char* end)
+{
+    QTest::ignoreMessage(QtWarningMsg, QRegularExpression(u"^app-chat a browser was ended .* and %1$"_s.arg(QLatin1StringView(end))));
+}
+
 /** With a log of its own, and beside it whatever else lies there. */
 void makeDatabase(const QString& folder, const QByteArray& log, const QByteArray& list = Whole)
 {
@@ -121,6 +149,11 @@ private slots:
     void leavesWhatIsWhole();
     void leavesWhatItCannotHelp();
     void needsRoomOnTheDisk();
+    void closesABrokenList_data();
+    void closesABrokenList();
+    void knowsAListInWhichABrowserHasGoneOn();
+    void leavesAListThatCannotBeClosed();
+    void opensTheListOnAFullDisk();
     void countsEveryNumber();
 };
 
@@ -252,10 +285,6 @@ void EngineStorage::leavesWhatItCannotHelp()
         QCOMPARE(beginNewLogs(profile, u"app-chat"_s), 0);
         QCOMPARE(filesIn(profile), before);
     };
-    makeDatabase(profile + Storage, Half, Half);            // With a new log LevelDB would write into this list, behind the half record.
-    staysAsItIs();
-    makeDatabase(profile + Storage, Whole, Half);           // Nor can the next write there be kept from breaking it. But somebody has to say so.
-    staysAsItIs();
     for (const QByteArray& current : { QByteArray(), QByteArray("MANIFEST-000001"), QByteArray("MANIFEST-000009\n"), QByteArray("../MANIFEST-000001\n") })
     {
         makeDatabase(profile + Storage, Half);
@@ -301,6 +330,107 @@ void EngineStorage::needsRoomOnTheDisk()
     }
     QVERIFY(freeBytesFor(profile) > 0);
     QCOMPARE(freeBytesFor(profile + u"/none"_s), -1);
+}
+
+void EngineStorage::closesABrokenList_data()
+{
+    QTest::addColumn<QByteArray>("list");
+    QTest::newRow("half a record") << Half;
+    QTest::newRow("a part of one") << Whole + recordAt(Whole.size(), QByteArray(300, 'x')).first(200);
+    QTest::newRow("zeros") << Whole + QByteArray(300, '\0');
+    QTest::newRow("a long one, ended where the block ends")
+        << Whole + recordAt(Whole.size(), QByteArray(BlockBytes, 'x')).first(BlockBytes - Whole.size());
+}
+
+/** LevelDB then begins a new one by itself. */
+void EngineStorage::closesABrokenList()
+{
+    QFETCH(const QByteArray, list);
+    const QTemporaryDir folder;
+    if (!canClose(folder.path())) { QSKIP("Whoever runs this may write to every file."); }
+    const QString profile = folder.path() + u"/profile"_s;
+    makeDatabase(profile + Storage, Whole, list);
+    makeDatabase(profile + Site, Half, list);
+    makeDatabase(profile + Frame, Whole);
+    const auto listOf = [&profile](const QString& database) { return profile + database + u"/MANIFEST-000001"_s; };
+    QMap<QString, QByteArray> wanted = filesIn(profile);
+    wanted.insert(Site.sliced(1) + u"/000004.log"_s, {});
+    expectNote("begins a new list of its files");
+    expectNote("begins a new list of its files");
+    expectNote("begins a new log");
+    QCOMPARE(beginNewLogs(profile, u"app-chat"_s), 2);
+    QCOMPARE(filesIn(profile), wanted);
+    QVERIFY(!canBeAddedTo(listOf(Storage)) && !canBeAddedTo(listOf(Site)) && canBeAddedTo(listOf(Frame)));
+    QVERIFY(canBeAddedTo(profile + Storage + u"/000003.log"_s) && canBeAddedTo(profile + Site + u"/000004.log"_s));
+    // A browser that does not get as far as the database may come again and again, and it says so only once.
+    QCOMPARE(beginNewLogs(profile, u"app-chat"_s), 0);
+    QCOMPARE(filesIn(profile), wanted);
+    // Ended by force between the two steps.
+    QVERIFY(QFile::remove(profile + Site + u"/000004.log"_s));
+    expectNote("begins a new log");
+    QCOMPARE(beginNewLogs(profile, u"app-chat"_s), 1);
+    QCOMPARE(filesIn(profile), wanted);
+    QVERIFY(QDir(profile).removeRecursively());             // As the program does it with a profile.
+}
+
+/** As the program was before it closed such lists. Nothing can be done about it, but somebody has to say so. */
+void EngineStorage::knowsAListInWhichABrowserHasGoneOn()
+{
+    const QTemporaryDir folder;
+    if (!canClose(folder.path())) { QSKIP("Whoever runs this may write to every file."); }
+    const QString storage = folder.path() + Storage;
+    for (const QByteArray& end : { Half, Whole + recordAt(Whole.size(), "three").chopped(1), Whole + QByteArray(300, '\0') })
+    {
+        makeDatabase(storage, Whole, end);
+        QCOMPARE(endOfList(storage).log, storage + u"/MANIFEST-000001"_s);
+        QCOMPARE(endOfList(storage).brokenAt, Whole.size());
+        QVERIFY(!endOfList(storage).goesOn);
+        const QByteArray list = end + recordAt(end.size(), "four");
+        write(storage + u"/MANIFEST-000001"_s, list);
+        QCOMPARE(endOfList(storage).brokenAt, Whole.size());
+        QVERIFY(endOfList(storage).goesOn);
+        expectNote("begins a new list of its files, but one has gone on in the broken one, so all of it may be lost");
+        QCOMPARE(beginNewLogs(folder.path(), u"app-chat"_s), 1);
+        QCOMPARE(filesIn(storage).value(u"MANIFEST-000001"_s), list);
+        QVERIFY(removeClosed(storage + u"/MANIFEST-000001"_s));
+    }
+}
+
+/** With a new log LevelDB would write into this list at once, behind the half record. */
+void EngineStorage::leavesAListThatCannotBeClosed()
+{
+    const QTemporaryDir folder;
+    if (canClose(folder.path())) { QSKIP("Only root may write to every file."); }
+    const QString storage = folder.path() + Storage;
+    for (const QByteArray& log : { Whole, Half })
+    {
+        makeDatabase(storage, log, Half);
+        const QMap<QString, QByteArray> before = filesIn(storage);
+        expectNote("the list of its files is not whole, but cannot be closed: all of it stays as it is");
+        QCOMPARE(beginNewLogs(folder.path(), u"app-chat"_s), 0);
+        QCOMPARE(filesIn(storage), before);
+    }
+}
+
+/** There LevelDB can't begin a new one, so it has to go on in this one, though it was closed while there was room. */
+void EngineStorage::opensTheListOnAFullDisk()
+{
+    const QTemporaryDir folder;
+    if (!canClose(folder.path())) { QSKIP("Whoever runs this may write to every file."); }
+    const QString storage = folder.path() + Storage;
+    const auto isFull = [](const QString&) { return qint64(0); };
+    makeDatabase(storage, Whole, Half);
+    const QMap<QString, QByteArray> before = filesIn(storage);
+    for (int n = 0; n < 2; ++n)
+    {
+        expectNote("there is too little room on the disk: all of it stays as it is");
+        QCOMPARE(beginNewLogs(folder.path(), u"app-chat"_s, isFull), 0);
+        QVERIFY(canBeAddedTo(storage + u"/MANIFEST-000001"_s));
+        expectNote("begins a new list of its files");
+        QCOMPARE(beginNewLogs(folder.path(), u"app-chat"_s), 1);
+        QVERIFY(!canBeAddedTo(storage + u"/MANIFEST-000001"_s));
+    }
+    QCOMPARE(filesIn(storage), before);
 }
 
 /** Tables, lists and logs share them. */

@@ -6,18 +6,27 @@
 
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QLoggingCategory>
 #include <QRegularExpression>
 #include <QStorageInfo>
 #include <QStringList>
+#include <QThread>
 
 #include <algorithm>
 #include <array>
-#include <cstddef>
 #include <cstdint>
+#include <optional>
+#include <string>
 
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
+#else
+#include <cerrno>
+#include <csignal>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #endif
 
 using namespace Qt::StringLiterals;
@@ -37,7 +46,12 @@ enum Kind : std::uint8_t { Full = 1, First = 2, Middle = 3, Last = 4 };
 
 constexpr qint64 MostOfCurrent = 64;
 constexpr QLatin1StringView LocalStorage("/Local Storage/leveldb");
-constexpr qint64 SpareBytes = 64 * 1024 * 1024; ///< An estimate: LevelDB writes a few MB at most, but the browser itself writes at the same time.
+constexpr qint64 MostRead = 64 * 1024 * 1024;    ///< Far more than LevelDB lets a log or a list grow.
+/** For a table with what is in the log, and a new list. A tenth of it was enough in the trials, but the browser writes at the same time. */
+constexpr qint64 SpareBytes = 4 * 1024 * 1024;
+/** A process of a browser that has just been ended may have its files for a moment longer. */
+constexpr int MostTries = 10;
+constexpr int PauseMs = 20;
 
 std::uint8_t byteAt(const QByteArray& bytes, qsizetype at)
 {
@@ -64,49 +78,213 @@ std::uint32_t sumOf(const QByteArray& bytes, qsizetype from, qsizetype to)
     return ((sum >> 15) | (sum << 17)) + 0xA282EAD8U;
 }
 
-/** Where the record that begins here ends. -1: LevelDB can't read it. */
-qsizetype endOfRecord(const QByteArray& block, qsizetype at)
+/** Where the block ends that this lies in, also if the file ends before that. */
+qsizetype endOfBlock(qsizetype at) { return (at / BlockBytes + 1) * BlockBytes; }
+
+/** As its first bytes say. -1: this is no such record. */
+qsizetype saidEndOf(const QByteArray& bytes, qsizetype at)
 {
-    if (block.size() - at < HeaderBytes) { return -1; }
-    const qsizetype end = at + HeaderBytes + byteAt(block, at + 4) + (byteAt(block, at + 5) << 8);
-    const std::uint8_t kind = byteAt(block, at + 6);
-    if (end > block.size() || kind < Full || kind > Last) { return -1; }
+    if (bytes.size() - at < HeaderBytes) { return -1; }
+    const qsizetype end = at + HeaderBytes + byteAt(bytes, at + 4) + (byteAt(bytes, at + 5) << 8);
+    const std::uint8_t kind = byteAt(bytes, at + 6);
+    return end <= endOfBlock(at) && kind >= Full && kind <= Last ? end : -1;
+}
+
+/** Where the record that begins here ends. -1: LevelDB can't read it. */
+qsizetype endOfRecord(const QByteArray& bytes, qsizetype at)
+{
+    const qsizetype end = saidEndOf(bytes, at);
+    if (end < 0 || end > bytes.size()) { return -1; }
     std::uint32_t sum = 0;
-    for (qsizetype index = 3; index >= 0; --index) { sum = (sum << 8) | byteAt(block, at + index); }
-    return sum == sumOf(block, at + HeaderBytes - 1, end) ? end : -1;
+    for (qsizetype index = 3; index >= 0; --index) { sum = (sum << 8) | byteAt(bytes, at + index); }
+    return sum == sumOf(bytes, at + HeaderBytes - 1, end) ? end : -1;
+}
+
+struct Records
+{
+    qsizetype brokenAt = -1;                                ///< The first place of that kind.
+    qsizetype wholeUntil = 0;                               ///< The last one before it ends here. -1: it is no single one that is broken.
+};
+
+/** `bytes`: from the beginning of a block, which may be in the middle of a record. */
+Records recordsIn(const QByteArray& bytes)
+{
+    Records records;
+    bool isOpen = false;                                    // The next part of the record has to come.
+    for (qsizetype at = 0; at < bytes.size();)
+    {
+        if (endOfBlock(at) - at < HeaderBytes) { at = endOfBlock(at); continue; } // This little stays empty.
+        const qsizetype end = endOfRecord(bytes, at);
+        if (end < 0) { records.brokenAt = at; return records; }
+        const std::uint8_t kind = byteAt(bytes, at + 6);
+        const bool isNew = kind == Full || kind == First;
+        if (at > 0 && isNew == isOpen) { return { at, -1 }; } // Somebody has gone on behind a part.
+        isOpen = kind == First || kind == Middle;
+        if (!isOpen) { records.wholeUntil = end; }
+        at = end;
+    }
+    if (isOpen) { records.brokenAt = bytes.size(); }
+    return records;
+}
+
+/** What a browser leaves that was ended in the middle of a write: less than the record says of itself. After a power cut the rest may be zeros.
+ *  Whatever else LevelDB can't read is not ours to judge. Should it write in another way one day, for example, it is that. */
+bool isHalf(const QByteArray& bytes, qsizetype at)
+{
+    qsizetype end = bytes.size();
+    while (end > at && byteAt(bytes, end - 1) == 0) { --end; }
+    return end - at < HeaderBytes || end < saidEndOf(bytes, at);
 }
 
 /** Without its path if it could not be read. */
-LogEnd endOf(const QString& log)
+LogEnd endOf(const QString& path, bool isList)
 {
-    QFile file(log);
+    QFile file(path);
     if (!file.open(QIODevice::ReadOnly)) { return {}; }
-    LogEnd end { log, file.size() };
-    const qint64 from = end.bytes > 0 ? (end.bytes - 1) / BlockBytes * BlockBytes : 0;
-    if (!file.seek(from)) { return {}; }
-    const QByteArray block = file.read(BlockBytes);
-    if (block.size() != end.bytes - from) { return {}; }
-    if (const qsizetype broken = brokenAt(block); broken >= 0)
+    LogEnd end { path, file.size() };
+    const auto read = [&](qint64 from) -> std::optional<QByteArray>
     {
-        end.brokenAt = from + broken;
-        for (qsizetype at = broken + 1; at < block.size() && !end.goesOn; ++at) { end.goesOn = endOfRecord(block, at) > 0; }
-    }
+        const qint64 length = end.bytes - from;
+        if (length > MostRead || !file.seek(from)) { return std::nullopt; }
+        const QByteArray bytes = file.read(length);
+        return bytes.size() == length ? std::optional(bytes) : std::nullopt;
+    };
+    // LevelDB skips a broken block of a log, but it refuses a list for one.
+    const qint64 from = !isList && end.bytes > 0 ? (end.bytes - 1) / BlockBytes * BlockBytes : 0;
+    const std::optional<QByteArray> last = read(from);
+    if (!last) { return {}; }
+    const qsizetype broken = recordsIn(*last).brokenAt;
+    if (broken < 0) { return end; }
+    end.brokenAt = from + broken;
+    const std::optional<QByteArray> all = from > 0 ? read(0) : last;
+    if (!all) { return end; }
+    const Records records = recordsIn(*all);
+    if (records.brokenAt >= 0 && records.wholeUntil >= 0 && isHalf(*all, records.brokenAt)) { end.wholeUntil = records.wholeUntil; }
     return end;
 }
 
-/** Asked as LevelDB asks before it goes on in a file. */
-bool canBeAddedTo(const QString& path)
-{
 #ifdef Q_OS_WIN
-    // QFile would ask for more than that, and so could be refused when LevelDB is not.
-    const HANDLE file = CreateFileW(QDir::toNativeSeparators(path).toStdWString().c_str(), FILE_APPEND_DATA,
-                                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (file == INVALID_HANDLE_VALUE) { return GetLastError() != ERROR_ACCESS_DENIED; }
-    CloseHandle(file);
-    return true;
-#else
-    return QFile(path).open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::ExistingOnly);
+/** Longer than 260 characters, too. */
+std::wstring whole(const QString& path)
+{
+    const QString name = QDir::toNativeSeparators(path);
+    return (name.size() > 2 && name.at(1) == u':' ? u"\\\\?\\"_s + name : name).toStdWString();
+}
 #endif
+
+/** LevelDB's own lock. Whoever opens the database has to have it first, and Chromium tries again for a second. */
+class Lock
+{
+public:
+    explicit Lock(const QString& database);
+    ~Lock();
+    Q_DISABLE_COPY_MOVE(Lock)
+
+    int error() const { return m_error; }                   ///< The system's number. 0: it is ours.
+
+private:
+#ifdef Q_OS_WIN
+    HANDLE m_file = INVALID_HANDLE_VALUE;
+#else
+    int m_file = -1;
+#endif
+    int m_error = 0;
+};
+
+/** Takes off what `end` says, but only if nobody can write to the file: Chromium's lock goes with the browser, and another process of it has
+ *  the files. 0: done. Else the system's number, and nothing has changed. */
+int tryToCut(const LogEnd& end);
+
+#ifdef Q_OS_WIN
+
+constexpr int InUse = ERROR_SHARING_VIOLATION;
+
+Lock::Lock(const QString& database)
+    // Refused as long as anybody has it open.
+    : m_file(CreateFileW(whole(database + u"/LOCK"_s).c_str(), GENERIC_READ, 0, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr))
+{
+    if (m_file == INVALID_HANDLE_VALUE) { m_error = static_cast<int>(GetLastError()); }
+}
+
+Lock::~Lock()
+{
+    if (m_file != INVALID_HANDLE_VALUE) { CloseHandle(m_file); }
+}
+
+int tryToCut(const LogEnd& end)
+{
+    const HANDLE file = CreateFileW(whole(end.log).c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                                    FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) { return static_cast<int>(GetLastError()); }
+    LARGE_INTEGER size {};
+    LARGE_INTEGER rest {};
+    rest.QuadPart = end.wholeUntil;
+    int error = InUse;                                      // Somebody has just written there.
+    if (GetFileSizeEx(file, &size) && size.QuadPart == end.bytes)
+    {
+        error = SetFilePointerEx(file, rest, nullptr, FILE_BEGIN) && SetEndOfFile(file) ? 0 : static_cast<int>(GetLastError());
+    }
+    CloseHandle(file);
+    return error;
+}
+
+#else
+
+constexpr int InUse = EAGAIN;
+
+Lock::Lock(const QString& database)
+{
+    const QString name = database + u"/LOCK"_s;
+    if (isOpenHere(name)) { m_error = InUse; return; }
+    m_file = ::open(QFile::encodeName(name).constData(), O_RDWR | O_CREAT | O_CLOEXEC, S_IRUSR | S_IWUSR);
+    struct flock whole {};
+    whole.l_type = F_WRLCK;
+    whole.l_whence = SEEK_SET;
+    if (m_file < 0 || ::fcntl(m_file, F_SETLK, &whole) != 0) { m_error = errno == EACCES && m_file >= 0 ? InUse : errno; }
+}
+
+Lock::~Lock()
+{
+    if (m_file >= 0) { ::close(m_file); }
+}
+
+int tryToCut(const LogEnd& end)
+{
+    const QByteArray name = QFile::encodeName(end.log);
+    const int reader = ::open(name.constData(), O_RDONLY | O_CLOEXEC);
+    if (reader < 0) { return errno; }
+    // Linux gives such a lease only as long as nobody has the file open for writing. Whoever comes next would be announced by a signal, and the
+    // usual one ends the program.
+    const bool isAlone = ::fcntl(reader, F_SETSIG, SIGURG) == 0 && ::fcntl(reader, F_SETLEASE, F_RDLCK) == 0;
+    int error = isAlone ? 0 : errno;
+    if (isAlone) { ::fcntl(reader, F_SETLEASE, F_UNLCK); }
+    ::close(reader);
+    if (error != 0) { return error; }
+    const int file = ::open(name.constData(), O_WRONLY | O_CLOEXEC);
+    if (file < 0) { return errno; }
+    struct stat now {};
+    error = InUse;                                          // Somebody has just written there.
+    if (::fstat(file, &now) == 0 && now.st_size == end.bytes) { error = ::ftruncate(file, end.wholeUntil) == 0 ? 0 : errno; }
+    ::close(file);
+    return error;
+}
+
+#endif
+
+/** False: it can't be done, and nothing has changed. */
+bool cutOffHalf(const QString& database, const LogEnd& end)
+{
+    if (end.wholeUntil < 0) { return false; }
+    for (int tries = 1;; ++tries)
+    {
+        {
+            const Lock lock(database);
+            const int error = lock.error() != 0 ? lock.error() : tryToCut(end);
+            if (error == 0) { return true; }
+            if (error != InUse || tries == MostTries) { return false; }
+        }
+        QThread::msleep(PauseMs);
+    }
 }
 
 /** By the numbers in the names, which LevelDB gives out one after the other to files of every kind. */
@@ -135,11 +313,11 @@ Files filesOf(const QString& database)
     return files;
 }
 
-bool beginNewLog(const QString& database, const QString& profile, const std::function<qint64(const QString&)>& freeBytes)
+bool mend(const QString& database, const QString& profile, const std::function<qint64(const QString&)>& freeBytes)
 {
     const Files files = filesOf(database);
     if (files.newestLog.isEmpty()) { return false; }
-    const LogEnd log = endOf(files.newestLog);
+    const LogEnd log = endOf(files.newestLog, false);
     const LogEnd list = endOfList(database);
     if (log.brokenAt < 0 && list.brokenAt < 0) { return false; }
     // Neither the name of the database, which has a site in it, nor what is in there. Should LevelDB refuse the database later, Chromium
@@ -153,32 +331,36 @@ bool beginNewLog(const QString& database, const QString& profile, const std::fun
         note(u"and the list of its files cannot be read: all of it stays as it is"_s);
         return false;
     }
-    // Closed already: no browser has come as far as this database since the last time.
-    const bool isListOpen = list.brokenAt >= 0 && canBeAddedTo(list.log);
-    // What is in the log becomes a table. For IndexedDB it is better to wait for room than to go on without the remedies.
-    if (const qint64 room = database.endsWith(LocalStorage) ? freeBytes(database) : -1; room >= 0 && room < SpareBytes + log.bytes)
+    if (list.brokenAt >= 0)
     {
-        if (list.brokenAt >= 0 && !isListOpen) { QFile::setPermissions(list.log, QFileDevice::ReadOwner | QFileDevice::WriteOwner); }
-        note(u"and there is too little room on the disk: all of it stays as it is"_s);
-        return false;
-    }
-    if (isListOpen)
-    {
-        QFile::setPermissions(list.log, QFileDevice::ReadOwner);
-        if (canBeAddedTo(list.log))
+        if (list.wholeUntil <= 0)
         {
-            note(u"and the list of its files is not whole, but cannot be closed: all of it stays as it is"_s);
+            note(u"and another one has gone on in the list of its files, or that is damaged: all of it may be lost"_s);
             return false;
         }
-        note(u"and begins a new list of its files%1"_s
-                 .arg(list.goesOn ? u", but one has gone on in the broken one, so all of it may be lost"_s : QString()));
+        if (!cutOffHalf(database, list))
+        {
+            note(u"and the list of its files is not whole, but cannot be changed now: all of it stays as it is"_s);
+            return false;
+        }
+        note(u"and half a record is taken off the list of its files"_s);
+        if (log.brokenAt < 0) { return true; }
     }
-    if (log.brokenAt < 0) { return isListOpen; }
+    if (cutOffHalf(database, log))
+    {
+        note(u"and half a record is taken off its log"_s);
+        return true;
+    }
+    if (const qint64 room = database.endsWith(LocalStorage) ? freeBytes(database) : -1; room >= 0 && room < SpareBytes + 2 * log.bytes)
+    {
+        note(u"and there is too little room on the disk for a new log"_s);
+        return list.brokenAt >= 0;
+    }
     QFile next(database + u'/' + QString::number(files.highest + 1).rightJustified(6, u'0') + u".log"_s);
     if (!next.open(QIODevice::WriteOnly | QIODevice::NewOnly))
     {
         note(u"and there can be no new log: "_s + next.errorString());
-        return isListOpen;
+        return list.brokenAt >= 0;
     }
     next.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
     note(u"and begins a new log"_s);
@@ -187,25 +369,25 @@ bool beginNewLog(const QString& database, const QString& profile, const std::fun
 
 } // namespace
 
-/** As log::Reader does it, for which a wrong sum is a reason to skip the rest of the block. */
+#ifndef Q_OS_WIN
+bool isOpenHere(const QString& path)
+{
+    const QString real = QFileInfo(path).canonicalFilePath();
+    const QDir own(u"/proc/self/fd"_s);
+    const QStringList numbers = own.entryList(QDir::AllEntries | QDir::System | QDir::Hidden | QDir::NoDotAndDotDot);
+    return !real.isEmpty() && std::ranges::any_of(numbers, [&](const QString& number) { return QFile::symLinkTarget(own.filePath(number)) == real; });
+}
+#endif
+
 qsizetype brokenAt(const QByteArray& block)
 {
-    std::uint8_t kind = Full;
-    qsizetype at = 0;
-    while (at < block.size() && BlockBytes - at >= HeaderBytes) // What is shorter at the end of a block stays empty.
-    {
-        const qsizetype end = endOfRecord(block, at);
-        if (end < 0) { return at; }
-        kind = byteAt(block, at + 6);
-        at = end;
-    }
-    return kind == Full || kind == Last ? -1 : block.size(); // The rest of that record would be in the next block.
+    return recordsIn(block).brokenAt;
 }
 
 LogEnd endOfLog(const QString& database)
 {
     const QString log = filesOf(database).newestLog;
-    return log.isEmpty() ? LogEnd() : endOf(log);
+    return log.isEmpty() ? LogEnd() : endOf(log, false);
 }
 
 LogEnd endOfList(const QString& database)
@@ -214,7 +396,7 @@ LogEnd endOfList(const QString& database)
     QFile current(database + u"/CURRENT"_s);
     if (!current.open(QIODevice::ReadOnly)) { return {}; }
     const QRegularExpressionMatch match = name.match(QString::fromLatin1(current.read(MostOfCurrent)));
-    return match.hasMatch() ? endOf(database + u'/' + match.captured(1)) : LogEnd();
+    return match.hasMatch() ? endOf(database + u'/' + match.captured(1), true) : LogEnd();
 }
 
 QStringList storageOf(const QString& profileFolder)
@@ -240,7 +422,7 @@ qint64 freeBytesFor(const QString& folder)
 int beginNewLogs(const QString& profileFolder, const QString& profile, const std::function<qint64(const QString&)>& freeBytes)
 {
     const QStringList databases = storageOf(profileFolder);
-    return static_cast<int>(std::ranges::count_if(databases, [&](const QString& database) { return beginNewLog(database, profile, freeBytes); }));
+    return static_cast<int>(std::ranges::count_if(databases, [&](const QString& database) { return mend(database, profile, freeBytes); }));
 }
 
 } // namespace hub

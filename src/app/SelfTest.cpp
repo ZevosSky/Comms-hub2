@@ -113,7 +113,7 @@ constexpr int EndedInTheMiddle = 77;
 constexpr int OnceMoreMs = RunMs - 45000;  ///< After this nothing more is tried with an app that has lost something.
 constexpr int LastLossMs = RunMs - 100000; ///< No round of losesNothing() begins after this. What follows a loss takes time.
 constexpr QLatin1StringView EndedWhileWriting("ended while it wrote"); ///< In what beginNewLogs() notes,
-constexpr QLatin1StringView BeginsANew("begins a new ");              ///< and only if it has helped: a log, or a list of files.
+constexpr QLatin1StringView HalfIsOff("half a record is taken off");  ///< and only if that was half a record, and there is none any more.
 constexpr char WorkVariable[] = "COMMSHUB_SELF_TEST_WORK"; ///< See workAndEnd().
 constexpr char StorageVariable[] = "COMMSHUB_SELF_TEST_STORAGE"; ///< See losesNothing().
 constexpr int MaxRequestBytes = 32 * 1024;
@@ -2179,36 +2179,26 @@ QString SelfTest::endsAndStarts(const std::function<QString()>& between)
 /**
  * A browser that is ended by force is seldom just between two calls: see engine/common/StorageLogs.h. So here half a record is put behind what
  * the second app has stored, and one into the list of files of the first. The start after that has everything in any case, and it is the next one
- * that tells: without the remedies the second app would miss its newest value then, and the first app what it stored only once.
+ * that tells: without the remedy the second app would miss its newest value then, and the first app what it stored only once.
  */
 QString SelfTest::survivesHalfARecord()
 {
     if (const QString problem = showSecond(); !problem.isEmpty()) { return problem; }
     if (const QString problem = storesOnce(); !problem.isEmpty()) { return problem; }
-    const bool canCloseLists = OnWindows || !isEncrypting(); // The encrypted folder on Linux knows no rights, so there it is two logs.
-    const auto listOfFiles = [this]() { return QFileInfo(endOfList(storageOf(profileOf(m_a)).constFirst()).log).fileName(); };
-    QString broken;
     const QString first = endsAndStarts([&]()
     {
         for (const QString& app : { m_a, m_b })
         {
-            const Cut where = app == m_a && canCloseLists ? Cut::List : Cut::Log;
-            const bool isCut = waitFor([&]() { return cutStorageShort(profileOf(app), where); });
+            const bool isCut = waitFor([&]() { return cutStorageShort(profileOf(app), app == m_a ? Cut::List : Cut::Log); });
             if (!isCut) { return u"half a record could not be put behind what %1 has stored"_s.arg(app); }
         }
-        broken = listOfFiles();
         return QString();
     });
     if (!first.isEmpty()) { return u"the first start: "_s + first; }
-    const auto noticed = std::ranges::count_if(std::as_const(s_notes), [](const QString& note) { return note.contains(BeginsANew); });
+    const auto noticed = std::ranges::count_if(std::as_const(s_notes), [](const QString& note) { return note.contains(HalfIsOff); });
     if (m_isMended && noticed < 2) { return u"the program has noticed it with %1 of 2 apps"_s.arg(noticed); }
-    const QString second = endsAndStarts([&]()
-    {
-        const bool goesOn = m_isMended && canCloseLists && listOfFiles() == broken;
-        return goesOn ? u"the browser goes on in %1, though that is broken and nobody may write to it"_s.arg(broken) : QString();
-    });
-    if (!second.isEmpty()) { return u"the second start: "_s + second; }
-    // Without the remedies both should have lost something. Should Edge know better than LevelDB, its files say how.
+    if (const QString second = endsAndStarts([]() { return QString(); }); !second.isEmpty()) { return u"the second start: "_s + second; }
+    // Without the remedy both should have lost something. Should Edge know better than LevelDB, its files say how.
     if (!m_isMended) { for (const QString& app : { m_a, m_b }) { describeStorageOf(app); } }
     m_hub->setServiceEnabled(m_b, false);
     return {};

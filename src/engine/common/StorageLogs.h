@@ -13,33 +13,25 @@
  *  - IndexedDB is stricter. It takes the wrong sum for a broken database, deletes all of it, and begins with an empty one.
  * Zeros at the end, as a power cut leaves them, do the first to localStorage as well.
  *
- * THE WAY OUT. LevelDB goes on only in the newest log. What is in an older one it puts into a table, with its half record left out, and never
- * writes there again. So an empty file with the next number is all it takes. LevelDB does the same whenever a log is full, so it is prepared
- * for that at any moment, also after another end by force. No byte of what is there is changed or deleted in here.
- *
- * What was being written is lost once, as before.
- *
  * THE LIST OF FILES (MANIFEST) is written in the same way, only far more seldom, and LevelDB goes on behind half a record there as well. Then a
  * later start refuses the whole database, and Chromium deletes it. Or that start says nothing and opens it as it was before the half record: the
- * newest values are there, and what a page stored once and long ago, such as a sign-in, is gone. But as long as nobody has gone on in the list,
- * everything is still there, for LevelDB deletes old files only after the record about them. So again it only has to be kept from going on. It
- * needs the right to add something to the list, and without that it begins a new one, as it does when a list has become long. To take away the
- * right to write to the broken one is all that is done here. LevelDB deletes it as soon as the new one counts.
- *  - A new log makes LevelDB write to its list at once. So the list comes first, and if anybody may still write to it, there is no new log
- *    either: root may, and so may everybody in a folder that knows no rights, such as the encrypted one on Linux.
- *  - Nothing here helps against a list in which a browser has gone on already.
+ * newest values are there, and what a page stored once and long ago, such as a sign-in, is gone.
  *
- * A FULL DISK leaves half records by itself. LevelDB alone can open such a database without writing anything, but with either remedy it has to
- * write first. If it can't, it refuses.
- *  - After that Chromium deletes localStorage, whatever the reason was. So that stays as it is until there is room again.
- *  - IndexedDB it deletes only if that is broken. The page has none while the disk is full, and then has everything. Without the remedies it
- *    would go on behind the half record, and be broken at a later start.
+ * THE WAY OUT. At the first start after such an end LevelDB passes over the half record, and has everything. So it is taken off before that
+ * start, from the list and from the log. Then the files end as after an end that was none by force, and that start finds what it would have found
+ * without this. LevelDB has nothing to write for it, so it does not matter whether the disk is full or whether files have rights.
+ *  - Only half a record is taken off, or zeros. Whatever else can't be read stays: this program may be older than the browser.
+ *  - And only if nobody has the database, nor can write to the file: a moment later the half record could be a whole one.
+ * What was being written is lost once, as before.
+ *
+ * IF A BROWSER HAS GONE ON already behind half a record,
+ *  - a log gets an empty one with the next number beside it. What is in the older one LevelDB puts into a table, without what it can't read, and
+ *    never writes there again. It does the same whenever a log is full. But that has to be written before the database opens, and if there is no
+ *    room, LevelDB refuses. After that Chromium deletes localStorage, whatever the reason was. So without room there is no new log for that.
+ *  - nothing here helps with a list. The program only says so in its own log.
+ * It should be rare: the process in which Chromium writes all this may crash alone, and is started again without anybody asking this program.
  *
  * All of this was read in the source of Chromium 158 and tried with its LevelDB on Linux, ended after any number of bytes.
- *  - Of 800 ends in a log 799 cost something at a later start, and none with the new log.
- *  - Of 3731 ends in the list, one after each byte, 2755 cost the whole database at a later start, and some more an old value. With the remedies
- *    none of 22318 cost anything, though in most of these they were ended as well, before each of their steps.
- *  - The remedies do no harm either if they come while the database is open.
  */
 #pragma once
 
@@ -61,14 +53,20 @@ struct LogEnd
     QString log;                                            ///< Its path. Empty: there is none, or this is no database.
     qint64 bytes = 0;
     qint64 brokenAt = -1;                                   ///< As above, but from the start of the log. -1 as well if it can't be read.
-    bool goesOn = false;                                    ///< Whole records lie behind that place: a browser has written there since.
+    qint64 wholeUntil = -1;                                 ///< Only half a record or zeros lie behind this. -1: nothing is broken, or more is.
 };
 
 /** Of the log in which the next browser goes on. */
 LogEnd endOfLog(const QString& database);
 
-/** Of the list of files that counts, which is written like a log. */
+/** Of the list of files that counts, which is written like a log. `brokenAt` is the first such place in it, for LevelDB forgives none. */
 LogEnd endOfList(const QString& database);
+
+#ifndef Q_OS_WIN
+/** Whether this program itself has the file open. Then nobody in here may open it as well: whoever closes a file gives up every lock that his
+ *  program has on it. */
+bool isOpenHere(const QString& path);
+#endif
 
 /** The folders of the databases in which the pages of a profile store something: localStorage, and IndexedDB for each site. They may not be there. */
 QStringList storageOf(const QString& profileFolder);

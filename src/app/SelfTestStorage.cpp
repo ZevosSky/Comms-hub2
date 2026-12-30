@@ -132,12 +132,8 @@ bool isDatabaseOpen(const QString& database)
 #ifdef Q_OS_WIN
     return disk::isTaken(whole(database + u"/LOCK"_s));
 #else
-    // Whoever closes a file gives up every lock that his program has on it. So first of all: does this one have it?
-    const QString lock = QFileInfo(database + u"/LOCK"_s).canonicalFilePath();
-    if (lock.isEmpty()) { return false; }
-    const QDir own(u"/proc/self/fd"_s);
-    const QStringList numbers = own.entryList(QDir::AllEntries | QDir::System | QDir::Hidden | QDir::NoDotAndDotDot);
-    if (std::ranges::any_of(numbers, [&](const QString& number) { return QFile::symLinkTarget(own.filePath(number)) == lock; })) { return true; }
+    const QString lock = database + u"/LOCK"_s;
+    if (isOpenHere(lock)) { return true; }
     const int file = ::open(QFile::encodeName(lock).constData(), O_RDWR | O_CLOEXEC);
     if (file < 0) { return false; }
     struct flock asked {};

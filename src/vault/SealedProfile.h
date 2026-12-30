@@ -15,7 +15,7 @@
  * | `.open`      | the file that the folder was made of, until the folder has proved good and is surely on the disk      |
  * | `.code`      | compiled scripts and the like, never encrypted: see the list at the top of SealedProfile.cpp          |
  * | `.over`      | what the browser wrote where the folder had been                                                      |
- * | `.failed`    | a folder that did not work: see goBack()                                                              |
+ * | `.failed`    | an empty folder. It says that goBack() was here, and once is enough                                   |
  * | `.damaged`   | an encrypted file that could not be read: see setAside()                                              |
  * | `.slow`      | getting it back took longer than a second. How long is in it                                          |
  *
@@ -30,6 +30,8 @@
  * "The encrypted file counts if it is there" would throw away a sign-in made with an older Comms Hub in between.
  * And before `.open` goes, or another file takes its place: if that one has our cookie and the folder has not, it is `.open` that is right.
  * That is asked once nobody can change the folder any more, and as long as there is no answer, nothing takes the place of `.open`.
+ * The same goes for the folder. A browser that is ending has the cookies for itself, and until somebody can read them, they may be the newer
+ * ones: then nothing takes the place of the folder, neither `.rest` nor what comes out of a file.
  *
  * LINKS are never followed, neither by what is deleted nor by what is written: another program may have put them there. A profile that is
  * one, or has one in it, is used as it is and never encrypted.
@@ -119,8 +121,10 @@ public:
     bool isOnlyHere() const { return !counts() && (disk::exists(m_sealed) || restCounts()); } ///< Whoever deletes what lies beside loses it.
     /** It is worth putAway(). */
     bool isInTheClear() const { return counts(); }
-    /** Or what was the folder is: it is on its way into the file, or was to be deleted. */
-    bool isReadable() const { return counts() || isHalfway() || (disk::exists(m_sealed) && disk::exists(m_rest)); }
+    /** Or something of it is, wherever it lies: on its way into the file or out of it, or it was to be deleted and somebody had it open. */
+    bool isReadable() const;
+    /** Or else there is what the browser has made in its place, which has no sign-in. For putAway() as well, but no reason to warn anybody. */
+    bool isUntidy() const { return isReadable() || (disk::exists(m_sealed) && hasCookies()); }
     /** Only at "Quit": whoever wakes it would wait for longer than a second. */
     bool isSlow() const { return disk::exists(m_slow); }
     /** False: getBack() was here, and settle() is still to come. */
@@ -145,17 +149,23 @@ public:
     void undoGiveBack();
     std::uint64_t encryptedBytes() const { return counts() ? 0 : disk::size(m_sealed); } ///< What giveBack() needs about as much room for.
 
-    /** SettleMs after getBack(), if the profile has turned out to be good. Then `.open` is not needed any more. */
+    /** SettleMs after getBack(), if the browser finds our cookie: then `.open` is not needed any more. A page may have the profile meanwhile.
+     *  Does nothing if the cookie is not in the file, because the browser may only have it in its memory. */
     void settle();
-    /** The folder does not work: the one before it takes its place, once. NotNow: somebody has it open. Failed: there is none before it. */
+    /**
+     * The browser does not find our cookie in the folder any more: the one before it takes its place, once. NotNow: somebody has it open, or it
+     * has not worked yet. Failed: there is none before it, or the cookie is in the file all the same, and then the folder is the newer one.
+     */
     Outcome goBack();
+    /** The browser has found it: should it be gone once more, goBack() may help again. Quick, and nothing that a page has is touched. */
+    void proved() { disk::remove(m_failed, true); }
     /** After Damaged, and with the user's word: the next getBack() makes room for an empty profile. The file is kept. */
     bool setAside();
 
     /** At the start of the program, for every profile. */
     void tidy();
-    /** What is left of the folder after putAway(), because somebody was reading it. How many files still are. */
-    int clearAway(const std::function<bool()>& goOn = {});
+    /** Deletes what is left of the folder, because somebody was reading it. True: something isReadable() all the same. */
+    bool clearAway(const std::function<bool()>& goOn = {});
     /** The user wants everything gone. The folder itself is the browser's. True: nothing is left beside it. */
     bool forget();
 
@@ -166,7 +176,7 @@ public:
     {
         Asked,                                                                                                // Next, who has a file open.
         Searched,                                                                                             // Next, `.open` for our cookie.
-        WentBack,                                                                                             // The folder is `.failed` now.
+        WentBack,                                                                                             // It is `.open` that counts now.
         Emptied, PutAside, Taken, CodeMoved, FileRead, Written, Compared, Sealed, OldDeleted, FileDeleted,  // putAway()
         Begun, FileWritten, Unpacked, HandedOver, Renamed, Kept, Repaired,                                    // getBack()
         Cleared,
@@ -211,13 +221,14 @@ private:
 
     bool counts() const { return hasCookies() && (m_isKnown || !(disk::exists(m_sealed) || restCounts()) || isMarked(m_live).value_or(false)); }
     bool hasCookies() const { return disk::exists(m_live / Proof); }
+    static bool hasFiles(const Path& folder);
     /** Whether our cookie is in there. Not set: somebody else has the file. */
-    static std::optional<bool> isMarked(const Path& folder);
+    static std::optional<bool> isMarked(const Path& folder, disk::File::For how = disk::File::For::Reading);
     /** Not set: it cannot be read now, or not with our keys. Then fail() was here, as for the next one. */
     std::optional<bool> isMarkedInside(const Path& sealed);
     /** The browser has lost what is in `.open`, or never had it open. Not set: nobody can say that now, and `.open` has to stay. */
     std::optional<bool> isWorse(const Path& folder);
-    Outcome goBackFrom(const Path& folder);
+    bool preferTheOneBefore();
     bool restCounts() const { return !isLinked(m_rest) && disk::exists(m_rest / Proof); }
     /** It was taken, and could neither be encrypted nor get its name back. */
     bool isHalfway() const { return !counts() && !disk::exists(m_sealed) && restCounts(); }
@@ -229,6 +240,7 @@ private:
     bool compare(const Path& sealed, const Index& written, const Path& folder, const std::function<bool()>& goOn);
     bool toDisk(const Path& folder);
     static bool isSame(disk::File& file, const SealedReader::Part& part, bool isLast, ClearBytes& there);
+    Result bringBack();
     Result getBackOver(const Path& coming);
     bool unpack(SealedReader& reader, const Path& into);
     void noteTime();
@@ -267,7 +279,7 @@ private:
 
     std::atomic<bool> m_isKnown = false;                    ///< The folder is whole: made or checked since the program began.
     bool m_isGiven = false;                                 ///< giveBack() has made the folder.
-    bool m_hasSlept = false;                                ///< putAway() was. What takes long at a start says nothing about waking.
+    std::atomic<bool> m_hasSlept = false;                   ///< putAway() was. What takes long at a start says nothing about waking.
     std::uint64_t m_needed = 0;
     int m_error = 0;
     std::string m_why;

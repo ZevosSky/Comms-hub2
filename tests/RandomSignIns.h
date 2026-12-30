@@ -407,6 +407,7 @@ private:
             return names;
         }
         void found(const QString&, const QString&) override {}
+        void proved(const QString&) override {}
         int putAwayAfterMs() const override { return PutAwayMs; }
         int settleAfterMs() const override { return SettleMs; }
 

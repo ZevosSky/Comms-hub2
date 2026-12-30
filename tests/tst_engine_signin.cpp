@@ -399,6 +399,7 @@ struct SimpleStore final : ProfileStore
     }
     void stop(const QString&) override {}
     bool canGoBack(const QString&) const override { return false; }
+    void proved(const QString&) override {}
     QStringList inTheClear() const override { return {}; }
     void found(const QString&, const QString&) override {}
     int putAwayAfterMs() const override { return 600'000; }

@@ -275,14 +275,15 @@ bool isTaken(const Path& path)
 
 File::File(const Path& path, For what)
 {
-    const DWORD access = what == For::Reading ? GENERIC_READ : GENERIC_WRITE;
-    // Whoever reads lets others read, but nobody write.
+    const bool isRead = what == For::Reading || what == For::Looking;
+    const DWORD access = isRead ? GENERIC_READ : GENERIC_WRITE;
+    // Whoever reads lets others read, but nobody write. Whoever only looks is in nobody's way.
     const DWORD share = what == For::Reading ? FILE_SHARE_READ | FILE_SHARE_DELETE : what == For::Making ? 0
                                                                                         : FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
     const auto open = [&]
     {
         m_handle = CreateFileW(whole(path).c_str(), access, share, nullptr, what == For::Making ? CREATE_NEW : OPEN_EXISTING,
-                               what == For::Reading ? FILE_FLAG_SEQUENTIAL_SCAN : FILE_ATTRIBUTE_NORMAL, nullptr);
+                               isRead ? FILE_FLAG_SEQUENTIAL_SCAN : FILE_ATTRIBUTE_NORMAL, nullptr);
         return m_handle != None || fail();
     };
     // Windows flushes only what may be written, and somebody has marked it as read-only.
@@ -394,7 +395,7 @@ bool isBroken(int error) { return error == EIO; }
 bool isTaken(const Path&) { return false; }
 
 File::File(const Path& path, For what)
-    : m_handle(::open(path.c_str(), (what == For::Reading ? O_RDONLY : what == For::Making ? O_WRONLY | O_CREAT | O_EXCL : O_RDONLY) | O_CLOEXEC, 0600))
+    : m_handle(::open(path.c_str(), (what == For::Making ? O_WRONLY | O_CREAT | O_EXCL : O_RDONLY) | O_CLOEXEC, 0600))
 {
     if (m_handle == None) { fail(); }
 }

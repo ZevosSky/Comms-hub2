@@ -78,6 +78,9 @@ private slots:
     void aSlowOneIsPutAwayAtTheEnd();
     void whilePausedNoneIsPutAway();
     void whatCannotBePutAwayIsSaid();
+    void whatWasLeftIsForgottenOnceItIsDone();
+    void whoeverIsStillHeldChangesNothing();
+    void theEndDoesNotWriteItAgainAndAgain();
     void aDamagedOneIsKept();
     void whatIsForgottenStaysAway();
     void goesBackOnce();
@@ -108,8 +111,11 @@ private:
     QStringList inTheVault() const { return QDir(m_folder->filePath(u"vault"_s)).entryList(QDir::AllEntries | QDir::NoDotAndDotDot, QDir::Name); }
     bool lay(const QString& name, qsizetype bytes = 5'000) const
     {
-        return write(cookiesOf(name), "cookies of " + name.toUtf8()) && write(dataOf(name), QByteArray(bytes, 'x'));
+        return write(cookiesOf(name), "cookies of " + name.toUtf8()) && write(cookiesOf(name) + u"-journal"_s, QByteArray(MarkHost.data(), MarkHost.size()))
+            && write(dataOf(name), QByteArray(bytes, 'x'));
     }
+    /** The browser has made its cookies anew. */
+    bool empty(const QString& name) const { return QFile::remove(cookiesOf(name) + u"-journal"_s) && write(cookiesOf(name), "broken"); }
     std::unique_ptr<SealedProfiles> store(MasterKeys keys = someKeys()) const
     {
         return std::make_unique<SealedProfiles>(places(), std::move(keys));
@@ -254,7 +260,7 @@ void tst_vault_store::cleansUpAfterTheLastRun()
     QCOMPARE(run(*store(), Task::PutAway, Chat), Outcome::Done);
     QVERIFY(write(beside(Chat) + u".coming/Network/Cookies"_s, "half"));
     const auto all = store();
-    QCOMPARE(all->inTheClear(), QStringList({ Mail, Work }));
+    QCOMPARE(all->inTheClear(), QStringList({ Chat, Mail, Work })); // Of the first one only what never got its place.
     all->tidy();
     QTRY_COMPARE(inTheVault(), QStringList { Chat + u".sealed"_s });
     QCOMPARE(read(cookiesOf(Mail)), "cookies of app-mail");
@@ -327,15 +333,75 @@ void tst_vault_store::whatCannotBePutAwayIsSaid()
     const auto all = store();
     QSignalSpy changed(all.get(), &SealedProfiles::changed);
     all->found(Mail, u"C:\\somewhere\\Profile 7"_s);
+    all->found(Mail, u"C:\\somewhere\\Profile 7"_s);
+    QCOMPARE(all->state().elsewhere, QStringList { Mail });
     QCOMPARE(run(*all, Task::PutAway, Mail), Outcome::Failed);
-    QCOMPARE(all->state().failed, QStringList { Mail });
+    QCOMPARE(all->state().failed, QStringList());           // That would promise another try.
     QCOMPARE(run(*all, Task::PutAway, Mail), Outcome::Failed);
     QCOMPARE(changed.size(), 1);
     QCOMPARE(read(cookiesOf(Mail)), "cookies of app-mail");
-    // Once it is gone there is nothing to say any more.
-    QCOMPARE(run(*all, Task::Forget, Mail), Outcome::Done);
-    QCOMPARE(all->state().failed, QStringList());
-    QCOMPARE(changed.size(), 2);
+}
+
+/** Whatever it was at the end, it says nothing about today once it has worked. */
+void tst_vault_store::whatWasLeftIsForgottenOnceItIsDone()
+{
+    QVERIFY(lay(Mail) && lay(Chat));
+    const auto all = store();
+    QSignalSpy changed(all.get(), &SealedProfiles::changed);
+    all->remember({ .names = { Mail, Chat }, .elsewhere = { Work } });
+    QCOMPARE(run(*all, Task::PutAway, Mail), Outcome::Done);
+    QCOMPARE(all->state().leftAtEnd, QStringList { Chat });
+    QCOMPARE(all->state().elsewhere, QStringList { Work });
+    QCOMPARE(changed.size(), 1);
+    QCOMPARE(run(*all, Task::GetBack, Chat), Outcome::Done); // It is still in the clear.
+    QCOMPARE(all->state().leftAtEnd, QStringList { Chat });
+    QCOMPARE(run(*all, Task::Forget, Chat), Outcome::Done);
+    QCOMPARE(all->state().leftAtEnd, QStringList());
+    // The browser keeps it here again.
+    all->found(Work, folderOf(Work));
+    QCOMPARE(all->state().elsewhere, QStringList());
+    QCOMPARE(changed.size(), 3);
+}
+
+/** What the settings show may not jump about every ten seconds. */
+void tst_vault_store::whoeverIsStillHeldChangesNothing()
+{
+    if (!InTheWay::isPossible()) { QSKIP("Here nobody can be in the way."); }
+    QVERIFY(lay(Mail) && lay(Chat));
+    const auto all = store();
+    QSignalSpy changed(all.get(), &SealedProfiles::changed);
+    for (int round = 0; round < 3; ++round)
+    {
+        for (const QString& name : { Mail, Chat })
+        {
+            const InTheWay somebody(dataOf(name));
+            QCOMPARE(run(*all, Task::PutAway, name), Outcome::NotNow);
+        }
+        QCOMPARE(all->state().inUse, QStringList({ Mail, Chat }));
+        QCOMPARE(changed.size(), 2);
+    }
+}
+
+/** Such a try writes all of the profile, and "Quit" has time for hundreds of them. */
+void tst_vault_store::theEndDoesNotWriteItAgainAndAgain()
+{
+    if (!InTheWay::isPossible()) { QSKIP("Here nobody can be in the way."); }
+    QVERIFY(lay(Mail));
+    const auto all = std::make_unique<SealedProfiles>(places(), someKeys(), SealedProfiles::Times { .giveUpAfterMs = 1'500 });
+    std::atomic<int> written = 0;
+    std::optional<InTheWay> somebody;
+    all->reached = [&](Step step)
+    {
+        if (step == Step::Taken) { somebody.reset(); }      // A virus scanner that looks into every new file.
+        if (step != Step::Compared) { return; }
+        ++written;
+        somebody.emplace(beside(Mail) + u".new"_s);
+    };
+    QVERIFY(end(*all));
+    QVERIFY(somebody && somebody->isThere());
+    QCOMPARE(written, 1);
+    QCOMPARE(read(cookiesOf(Mail)), "cookies of app-mail");
+    QCOMPARE(SealedProfiles::leftAtEnd(places()).names, QStringList { Mail });
 }
 
 void tst_vault_store::aDamagedOneIsKept()
@@ -371,11 +437,17 @@ void tst_vault_store::whatIsForgottenStaysAway()
     QCOMPARE(inTheVault(), QStringList());
     QCOMPARE(run(*all, Task::GetBack, Mail), Outcome::Done);
     QVERIFY(!QFileInfo::exists(folderOf(Mail)));
-    // The folder of the other one is the browser's, which deletes it when it ends. Nobody is in its way.
-    QCOMPARE(run(*all, Task::Forget, Chat), Outcome::Done);
-    QVERIFY(end(*all));
-    QVERIFY(QFileInfo::exists(cookiesOf(Chat)));
-    QCOMPARE(inTheVault(), QStringList());
+    // The folder of the other one is the browser's, which deletes it when it ends. If it cannot, all of it can still be read.
+    for (const bool isDeleted : { true, false })
+    {
+        QCOMPARE(run(*all, Task::Forget, Chat), Outcome::Done);
+        QVERIFY(end(*all));
+        QVERIFY(QFileInfo::exists(cookiesOf(Chat)));
+        QCOMPARE(inTheVault(), QStringList { u"not-encrypted"_s });
+        if (isDeleted) { QVERIFY(QDir(folderOf(Chat)).removeRecursively()); }
+        QCOMPARE(SealedProfiles::leftAtEnd(places()).names, isDeleted ? QStringList() : QStringList { Chat });
+        QVERIFY(lay(Chat));
+    }
 }
 
 void tst_vault_store::goesBackOnce()
@@ -385,7 +457,8 @@ void tst_vault_store::goesBackOnce()
     QCOMPARE(run(*all, Task::GoBack, Mail), Outcome::Failed); // There is nothing yet.
     QCOMPARE(run(*all, Task::PutAway, Mail), Outcome::Done);
     QCOMPARE(run(*all, Task::GetBack, Mail), Outcome::Done);
-    QVERIFY(write(cookiesOf(Mail), "broken"));
+    QCOMPARE(run(*all, Task::GoBack, Mail), Outcome::Failed); // It is as good as the one before.
+    QVERIFY(empty(Mail));
     QCOMPARE(run(*all, Task::GoBack, Mail), Outcome::Done);
     QCOMPARE(run(*all, Task::GetBack, Mail), Outcome::Done);
     QCOMPARE(read(cookiesOf(Mail)), "cookies of app-mail");
@@ -401,8 +474,9 @@ void tst_vault_store::anotherFolderThanExpected()
     all->found(Work, m_folder->filePath(u"profiles/Profile 8"_s)); // Of that one we have nothing.
     QCOMPARE(run(*all, Task::PutAway, Chat), Outcome::Failed);
     QVERIFY(end(*all));
-    const QStringList left = SealedProfiles::leftAtEnd(places()); // Nobody can say that they are encrypted.
-    QCOMPARE(QSet<QString>(left.cbegin(), left.cend()), QSet<QString>({ Chat, Work }));
+    const SealedProfiles::LeftBehind left = SealedProfiles::leftAtEnd(places()); // Nobody can say that they are encrypted.
+    QCOMPARE(QSet<QString>(left.elsewhere.cbegin(), left.elsewhere.cend()), QSet<QString>({ Chat, Work }));
+    QCOMPARE(left.names, QStringList());
     QCOMPARE(inTheVault(), QStringList { Mail + u".sealed"_s });
     QVERIFY(QFileInfo::exists(cookiesOf(Chat)));
 }
@@ -494,6 +568,7 @@ void tst_vault_store::asksForNoMoreThanItReads()
     QVERIFY(end(*all));
     QCOMPARE(inTheVault(), QStringList({ Chat + u".sealed"_s, Mail + u".sealed"_s, Work + u".sealed"_s }));
     for (const QString& name : { Mail, Chat, Work }) { QCOMPARE(run(*all, Task::GetBack, name), Outcome::Done); }
+    QVERIFY(empty(Mail));
     QCOMPARE(run(*all, Task::GoBack, Mail), Outcome::Done);
     QCOMPARE(run(*all, Task::Settle, Work), Outcome::Done);
     QCOMPARE(asked, 0);
@@ -545,12 +620,12 @@ void tst_vault_store::theEndLeavesWordOfWhatItLeaves()
         QCOMPARE_GE(timer.elapsed(), 1'000);
         QVERIFY(QFileInfo::exists(beside(Chat) + u".sealed"_s) && !QFileInfo::exists(folderOf(Chat)));
         QCOMPARE(read(cookiesOf(Mail)), "cookies of app-mail");
-        QCOMPARE(SealedProfiles::leftAtEnd(places()), QStringList { Mail });
-        QCOMPARE(SealedProfiles::leftAtEnd(places()), QStringList()); // Once.
+        QCOMPARE(SealedProfiles::leftAtEnd(places()).names, QStringList { Mail });
+        QCOMPARE(SealedProfiles::leftAtEnd(places()).names, QStringList()); // Once.
     }
     QVERIFY(end(*store()));
     QCOMPARE(inTheVault(), QStringList({ Chat + u".sealed"_s, Mail + u".sealed"_s })); // It takes its word back.
-    QCOMPARE(SealedProfiles::leftAtEnd(places()), QStringList());
+    QCOMPARE(SealedProfiles::leftAtEnd(places()).names, QStringList());
 
     // Where it cannot leave any, the log has to say so.
     QCOMPARE(run(*store(), Task::GetBack, Mail), Outcome::Done);
@@ -577,7 +652,7 @@ void tst_vault_store::theWordIsThereBeforeAnythingElse()
     for (const QString& name : { Mail, Work }) { QCOMPARE(run(*all, Task::Settle, name), Outcome::Done); }
     QVERIFY(QDir().rename(folderOf(Mail), beside(Mail) + u".rest"_s));
     QVERIFY(write(word, Mail.toUtf8() + "\napp-chat\napp-gone\n../../app-mail\n" + Work.toUtf8() + '\n'));
-    QCOMPARE(SealedProfiles::leftAtEnd(places()), QStringList({ Mail, Work }));
+    QCOMPARE(SealedProfiles::leftAtEnd(places()).names, QStringList({ Mail, Work }));
     QVERIFY(!QFileInfo::exists(word));
 }
 
@@ -611,7 +686,7 @@ void tst_vault_store::whatItWasMadeOfGoesAsWell()
     QVERIFY(end(*all));
     QVERIFY(somebody->isThere());
     QCOMPARE(read(there), "cookies of app-mail");
-    QCOMPARE(SealedProfiles::leftAtEnd(places()), QStringList { Mail });
+    QCOMPARE(SealedProfiles::leftAtEnd(places()).names, QStringList { Mail });
     QCOMPARE(store()->inTheClear(), QStringList { Mail });  // For ProfileKeeper, which has it put away again.
     somebody.reset();
     QVERIFY(end(*store()));                                 // Whoever ends next deletes them.
@@ -667,7 +742,7 @@ void tst_vault_store::goesOnWhereItCouldNotGoBack()
 void tst_vault_store::looksOnceForOurCookie()
 {
     if (!InTheWay::isPossible()) { QSKIP("Here nobody can be in the way."); }
-    QVERIFY(lay(Mail));                                     // Ours is not in there.
+    QVERIFY(lay(Mail) && empty(Mail));                      // Ours is not in there.
     const auto all = std::make_unique<SealedProfiles>(places(), someKeys(), SealedProfiles::Times { .giveUpAfterMs = 2'500 });
     std::atomic<int> searched = 0;
     std::atomic<int> rounds = 0;

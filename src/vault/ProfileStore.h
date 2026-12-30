@@ -43,6 +43,9 @@ struct StoreResult
     QString why {};                                         ///< Of the system, in English.
     /** PutAway was Done, but somebody has files open that were to be deleted after that. Another one deletes them. */
     bool isRestLeft = false;
+    /** GetBack was Done, there is something to go back to, and our cookie is in the profile. Whoever does not find it there then has lost it. */
+    bool hasOurs = false;
+    bool hasWritten = false;                                ///< PutAway was not Done, but nearly all of the work was. So not again at once.
 };
 
 class ProfileStore
@@ -64,6 +67,8 @@ public:
     virtual void stop(const QString& profile) = 0;
     /** Quick, and right while nothing runs for this profile. */
     virtual bool canGoBack(const QString& profile) const = 0;
+    /** The browser has found our cookie: should it be gone once more, GoBack may help again. Quick, while nothing runs for this profile. */
+    virtual void proved(const QString& profile) = 0;
     /** Those that are not encrypted, at the start: the last run did not get to them, or an older version made them. */
     virtual QStringList inTheClear() const = 0;
     /** Where the browser says that it keeps it. */

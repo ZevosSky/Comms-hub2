@@ -58,6 +58,8 @@ public:
         QStringList noRoom;                                 ///< Those stay in the clear.
         QStringList failed;                                 ///< Those, too: a link in the profile, for example. The log says why.
         QStringList inUse;                                  ///< Those for now, or something of them: somebody else has a file of them open.
+        QStringList elsewhere;                              ///< And those for good, see found(). Until then those of the last run.
+        QStringList leftAtEnd;                              ///< See LeftBehind. One that has been encrypted since is not in here any more.
         quint64 needed = 0;                                 ///< For the largest of those.
         QStringList unreadable;                             ///< Damaged, or without its key. No page has them.
         bool operator==(const State&) const = default;
@@ -74,6 +76,7 @@ public:
     void run(Task task, const QString& profile, Answer answer) override;
     void stop(const QString& profile) override;
     bool canGoBack(const QString& profile) const override;
+    void proved(const QString& profile) override;
     QStringList inTheClear() const override;
     void found(const QString& profile, const QString& folder) override;
     int putAwayAfterMs() const override { return m_times.putAwayAfterMs; }
@@ -110,9 +113,16 @@ public:
     void end(std::chrono::milliseconds within, std::function<void()> done);
     void stopEnd() { m_isStopped = true; }                  ///< Somebody waits for the program to be gone.
 
-    /** Those that the last end() left in the clear, or something of them: somebody had them open all the time, the PC went off, or see found().
-     *  Not if stopEnd() came. Says it once, and only before any other call. */
-    static QStringList leftAtEnd(const Places& places);
+    /** What the last end() left in the clear, or something of it. */
+    struct LeftBehind
+    {
+        QStringList names;                                  ///< Somebody had them open all the time, there was no room, or the PC went off.
+        QStringList elsewhere;                              ///< See found().
+    };
+    /** Not if stopEnd() came. Says it once, and only before any other call. */
+    static LeftBehind leftAtEnd(const Places& places);
+    /** For state(). */
+    void remember(const LeftBehind& left);
 
     /** Whether it can be one that the engine has made. Everything else in these folders is left alone. */
     static bool isName(const QString& profile);
@@ -148,7 +158,7 @@ private:
     void note(const QString& profile, Task task, const StoreResult& result);
     Given giveAllBack(const std::vector<std::pair<QString, std::shared_ptr<One>>>& all) const;
     static Given notGiven(const Places& places);            ///< Done: everything that lies here encrypted is in the clear as well.
-    void putAllAway(const std::vector<std::pair<QString, std::shared_ptr<One>>>& all, const QStringList& elsewhere,
+    void putAllAway(const std::vector<std::pair<QString, std::shared_ptr<One>>>& all, const QStringList& elsewhere, const QStringList& forgotten,
                     std::chrono::steady_clock::time_point until) const;
 
     const Places m_places;

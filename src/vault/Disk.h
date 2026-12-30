@@ -78,6 +78,7 @@ public:
     enum class For
     {
         Reading,
+        Looking,                                            ///< The same, though somebody else may write to it.
         Making,                                             ///< It may not be there yet, and nobody else gets it meanwhile.
         Flushing,                                           ///< One that is there. Nothing is written.
     };

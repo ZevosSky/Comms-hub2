@@ -289,8 +289,11 @@ void ProfileVault::keyCame()
     m_state.waits = VaultState::Waits::ForMount;
     emit changed();
 #elif defined(Q_OS_WIN)
-    m_state.leftAtEnd = SealedProfiles::leftAtEnd(sealedPlaces());
+    const SealedProfiles::LeftBehind left = SealedProfiles::leftAtEnd(sealedPlaces());
     makeStore(m_vault.answer().keys);
+    m_store->remember(left);
+    m_state.leftAtEnd = left.names;
+    m_state.elsewhere = left.elsewhere;
     if (!m_state.isLeaving || !m_mayBegin || !giveBack()) { finish(VaultState::Stage::Ready, VaultState::InClear::WhileAwake); }
 #endif
     m_vault.forgetKeys();
@@ -715,6 +718,8 @@ void ProfileVault::makeStore(MasterKeys keys)
         m_state.neededBytes = qint64(now.needed);
         m_state.onlyAtEnd = now.onlyAtEnd;
         m_state.unreadable = now.unreadable;
+        m_state.leftAtEnd = now.leftAtEnd;
+        m_state.elsewhere = now.elsewhere;
         emit changed();
     });
     m_store->tidy();

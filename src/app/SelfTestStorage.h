@@ -6,7 +6,8 @@
  *  - It finds an older value, and the newest is in the log all the same, behind a place where that is broken: a browser was ended in the middle
  *    of a write, and whatever is stored is lost at every start. See engine/common/StorageLogs.h.
  *  - It finds an older value, the newest is nowhere, and no log is broken: the browser has not written it.
- *  - It finds nothing, and the files are new: the browser has thrown the database away. Its own log says why.
+ *  - It finds nothing, and the files are new: the browser has thrown the database away, with LevelDB's own log. A line of the program before
+ *    that says so if the list of files was broken: a browser was ended in the middle of a write there, and nothing is done about that yet.
  *  - It finds nothing, and nobody has the database open though the page is there: the browser keeps everything in memory only.
  * Only the values that the self-test has made up are ever looked for, and no content is printed.
  */

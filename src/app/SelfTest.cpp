@@ -105,7 +105,8 @@ constexpr int PutAwayMs = 500;     ///< Until an app that sleeps is encrypted, a
 constexpr int EndedInTheMiddle = 77;
 constexpr int OnceMoreMs = RunMs - 45000;  ///< After this nothing more is tried with an app that has lost something.
 constexpr int LastLossMs = RunMs - 100000; ///< No round of losesNothing() begins after this. What follows a loss takes time.
-constexpr QLatin1StringView EndedWhileWriting("ended while it wrote"); ///< In what beginNewLogs() notes.
+constexpr QLatin1StringView EndedWhileWriting("ended while it wrote"); ///< In what beginNewLogs() notes,
+constexpr QLatin1StringView BeginsNewLog("begins a new log");         ///< and only if it has helped.
 constexpr char WorkVariable[] = "COMMSHUB_SELF_TEST_WORK"; ///< See workAndEnd().
 constexpr char StorageVariable[] = "COMMSHUB_SELF_TEST_STORAGE"; ///< See losesNothing().
 constexpr int MaxRequestBytes = 32 * 1024;
@@ -756,7 +757,7 @@ private:
     QString survivesCycles();
     QString survivesCrash();
     QString survivesHalfARecord();
-    struct Losses { int ends = 0; int broken = 0; int newest = 0; };
+    struct Losses { int ends = 0; int logs = 0; int lists = 0; int newest = 0; };
     QString endsByForce(Losses& seen);
     QString losesNothing();
     QString showSecond();
@@ -2061,7 +2062,7 @@ QString SelfTest::survivesHalfARecord()
         return QString();
     });
     if (!first.isEmpty()) { return u"the first start: "_s + first; }
-    const auto noticed = std::ranges::count_if(std::as_const(s_notes), [](const QString& note) { return note.contains(EndedWhileWriting); });
+    const auto noticed = std::ranges::count_if(std::as_const(s_notes), [](const QString& note) { return note.contains(BeginsNewLog); });
     if (m_isMended && noticed < 2) { return u"the program has noticed it with %1 of 2 apps"_s.arg(noticed); }
     if (const QString second = endsAndStarts([]() { return QString(); }); !second.isEmpty()) { return u"the second start: "_s + second; }
     m_hub->setServiceEnabled(m_b, false);
@@ -2087,11 +2088,15 @@ QString SelfTest::endsByForce(Losses& seen)
     {
         const QString database = storageOf(profileOf(app)).constFirst();
         if (!waitFor([&]() { return !isDatabaseOpen(database); })) { return u"somebody still has open what %1 has stored"_s.arg(app); }
-        const LogEnd end = endOfLog(database);
-        if (end.brokenAt < 0) { continue; }
-        ++seen.broken;
-        print(u"      end %1, after %2 ms: %3's log is broken at %4 of %5 bytes"_s
-                  .arg(QString::number(seen.ends), QString::number(pause), app, QString::number(end.brokenAt), QString::number(end.bytes)));
+        const auto count = [&](const QString& what, const LogEnd& end, int& broken)
+        {
+            if (end.brokenAt < 0) { return; }
+            ++broken;
+            print(u"      end %1, after %2 ms: %3's %4 is broken at %5 of %6 bytes"_s.arg(QString::number(seen.ends), QString::number(pause), app, what,
+                                                                                         QString::number(end.brokenAt), QString::number(end.bytes)));
+        };
+        count(u"log"_s, endOfLog(database), seen.logs);
+        count(u"list of files"_s, endOfList(database), seen.lists);
     }
 
     expect({ m_a, m_b });
@@ -2137,9 +2142,10 @@ QString SelfTest::losesNothing()
         s_notes.removeIf([](const QString& note) { return !note.contains(EndedWhileWriting); }); // Those of one round are enough.
         problem = endsByForce(seen);
     }
-    print(u"      %1, %2: a browser with two apps was ended by force %3 times. %4 logs were broken then, and %5 times an app had its newest value"_s
+    print(u"      %1, %2: a browser with two apps was ended by force %3 times. %4 logs and %5 lists of files were broken then, "
+          "and %6 times an app had its newest value"_s
               .arg(m_isMended ? u"mended"_s : u"unmended"_s, isEncrypting() ? u"encrypted"_s : u"not encrypted"_s, QString::number(seen.ends),
-                   QString::number(seen.broken), QString::number(seen.newest)));
+                   QString::number(seen.logs), QString::number(seen.lists), QString::number(seen.newest)));
     return problem;
 }
 

@@ -18,7 +18,9 @@
  * for that at any moment, also after another end by force. Nothing that is there is changed or deleted in here.
  *
  * What was being written is lost once, as before. The list of tables (MANIFEST) can be cut off in the same way, though it is written far more
- * seldom. A new log makes LevelDB write there at once, so then everything stays as it is, and the database may be lost as before.
+ * seldom. A new log makes LevelDB write there at once, so then everything stays as it is, and the database may be lost as before: LevelDB
+ * refuses it at the start after its next write there, and Chromium deletes it. With a LevelDB that wrote all the time and was ended at any
+ * moment, there were some fifteen broken logs for each broken list.
  *
  * All of this was read in the source of Chromium 158 and tried with its LevelDB, ended after any number of bytes. Of 800 ends in a log 799 cost
  * something at a later start, and none with the new log. An empty log that comes while the database is open does it no harm either.
@@ -45,6 +47,9 @@ struct LogEnd
 
 /** Of the log in which the next browser goes on. */
 LogEnd endOfLog(const QString& database);
+
+/** Of the list of tables that counts, which is written like a log. */
+LogEnd endOfList(const QString& database);
 
 /** The folders of the databases in which the pages of a profile store something: localStorage, and IndexedDB for each site. They may not be there. */
 QStringList storageOf(const QString& profileFolder);

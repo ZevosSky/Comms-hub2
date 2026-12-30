@@ -92,6 +92,7 @@ const QByteArray Whole = logWith({ "one", "two" });
 const QByteArray Half = Whole + recordAt(Whole.size(), "three").first(HeaderBytes);
 const auto Storage = u"/Local Storage/leveldb"_s;
 const auto Site = u"/IndexedDB/https_chat.example.com_0.indexeddb.leveldb"_s;
+const auto Frame = u"/WebStorage/17/IndexedDB/indexeddb.leveldb"_s;
 
 /** With a log of its own, and beside it whatever else lies there. */
 void makeDatabase(const QString& folder, const QByteArray& log, const QByteArray& list = Whole)
@@ -205,15 +206,15 @@ void EngineStorage::beginsANewLog()
     const QString profile = folder.path();
     makeDatabase(profile + Storage, Half);
     makeDatabase(profile + Site, Half);
+    makeDatabase(profile + Frame, Half);
+    QVERIFY(QDir().mkpath(profile + u"/WebStorage/18"_s));  // Without a database.
     QMap<QString, QByteArray> wanted = filesIn(profile);
-    wanted.insert(Storage.sliced(1) + u"/000004.log"_s, {});
-    wanted.insert(Site.sliced(1) + u"/000004.log"_s, {});
+    for (const QString& database : { Storage, Site, Frame }) { wanted.insert(database.sliced(1) + u"/000004.log"_s, {}); }
     QCOMPARE(endOfLog(profile + Storage).log, profile + Storage + u"/000003.log"_s);
     QCOMPARE(endOfLog(profile + Storage).bytes, Half.size());
     QCOMPARE(endOfLog(profile + Storage).brokenAt, Whole.size());
-    QTest::ignoreMessage(QtWarningMsg, QRegularExpression(u"^app-chat a browser was ended .* begins a new log$"_s));
-    QTest::ignoreMessage(QtWarningMsg, QRegularExpression(u"^app-chat a browser was ended .* begins a new log$"_s));
-    QCOMPARE(beginNewLogs(profile, u"app-chat"_s), 2);
+    for (int n = 0; n < 3; ++n) { QTest::ignoreMessage(QtWarningMsg, QRegularExpression(u"^app-chat a browser was ended .* begins a new log$"_s)); }
+    QCOMPARE(beginNewLogs(profile, u"app-chat"_s), 3);
     QCOMPARE(filesIn(profile), wanted);
     QCOMPARE(endOfLog(profile + Storage).brokenAt, -1);
     // A browser that does not get as far as the database may come again and again.
@@ -252,6 +253,8 @@ void EngineStorage::leavesWhatItCannotHelp()
     };
     makeDatabase(profile + Storage, Half, Half);            // With a new log LevelDB would write into this list, behind the half record.
     staysAsItIs();
+    makeDatabase(profile + Storage, Whole, Half);           // Nor can the next write there be kept from breaking it. But somebody has to say so.
+    staysAsItIs();
     for (const QByteArray& current : { QByteArray(), QByteArray("MANIFEST-000001"), QByteArray("MANIFEST-000009\n"), QByteArray("../MANIFEST-000001\n") })
     {
         makeDatabase(profile + Storage, Half);
@@ -260,6 +263,10 @@ void EngineStorage::leavesWhatItCannotHelp()
     }
     QVERIFY(QFile::remove(profile + Storage + u"/CURRENT"_s));
     staysAsItIs();
+    QCOMPARE(endOfList(profile + Storage).log, QString());
+    makeDatabase(profile + Storage, Whole, Half);
+    QCOMPARE(endOfList(profile + Storage).log, profile + Storage + u"/MANIFEST-000001"_s);
+    QCOMPARE(endOfList(profile + Storage).brokenAt, Whole.size());
 }
 
 /** Tables, lists and logs share them. */

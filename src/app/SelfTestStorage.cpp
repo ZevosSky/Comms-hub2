@@ -100,6 +100,10 @@ QStringList describeDatabase(const QString& database, const QStringList& values)
         lines.append(u"%1 is broken at %2. Before that it has %3, and behind it %4"_s
                          .arg(QFileInfo(end.log).fileName(), QString::number(at), signInsIn(log.first(at), values), signInsIn(log.sliced(at), values)));
     }
+    if (const LogEnd list = endOfList(database); list.brokenAt >= 0)
+    {
+        lines.append(u"%1 is broken at %2"_s.arg(QFileInfo(list.log).fileName(), QString::number(list.brokenAt)));
+    }
     return lines + ownLog(database, u"LOG.old"_s) + ownLog(database, u"LOG"_s);
 }
 

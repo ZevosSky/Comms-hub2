@@ -97,30 +97,22 @@ Files filesOf(const QString& database)
     return files;
 }
 
-/** The list of tables that counts. */
-bool isListWhole(const QString& database)
-{
-    static const QRegularExpression name(u"^(MANIFEST-\\d+)\\n$"_s);
-    QFile current(database + u"/CURRENT"_s);
-    if (!current.open(QIODevice::ReadOnly)) { return false; }
-    const QRegularExpressionMatch match = name.match(QString::fromLatin1(current.read(MostOfCurrent)));
-    if (!match.hasMatch()) { return false; }
-    const LogEnd list = endOf(database + u'/' + match.captured(1));
-    return !list.log.isEmpty() && list.brokenAt < 0;
-}
-
 bool beginNewLog(const QString& database, const QString& profile)
 {
     const Files files = filesOf(database);
-    if (files.newestLog.isEmpty() || endOf(files.newestLog).brokenAt < 0) { return false; }
+    if (files.newestLog.isEmpty()) { return false; }
+    const bool isLogWhole = endOf(files.newestLog).brokenAt < 0;
+    const LogEnd list = endOfList(database);
+    if (isLogWhole && list.brokenAt < 0) { return false; }
     // Neither the name of the database, which has a site in it, nor what is in there.
     const auto note = [&profile](const QString& what)
     {
         qCWarning(signIns).noquote() << profile << "a browser was ended while it wrote what the pages store," << what;
     };
-    if (!isListWhole(database))
+    if (list.log.isEmpty() || list.brokenAt >= 0)
     {
-        note(u"and its list of files is not whole either: all of it stays as it is"_s);
+        // Should LevelDB refuse the database later, Chromium deletes all of it, also what LevelDB has said about it. So this has to say it.
+        note(u"and the list of its files is not whole%1: all of it stays as it is"_s.arg(isLogWhole ? QString() : u" either"_s));
         return false;
     }
     QFile next(database + u'/' + QString::number(files.highest + 1).rightJustified(6, u'0') + u".log"_s);
@@ -161,11 +153,26 @@ LogEnd endOfLog(const QString& database)
     return log.isEmpty() ? LogEnd() : endOf(log);
 }
 
+LogEnd endOfList(const QString& database)
+{
+    static const QRegularExpression name(u"^(MANIFEST-\\d+)\\n$"_s);
+    QFile current(database + u"/CURRENT"_s);
+    if (!current.open(QIODevice::ReadOnly)) { return {}; }
+    const QRegularExpressionMatch match = name.match(QString::fromLatin1(current.read(MostOfCurrent)));
+    return match.hasMatch() ? endOf(database + u'/' + match.captured(1)) : LogEnd();
+}
+
 QStringList storageOf(const QString& profileFolder)
 {
     QStringList databases { profileFolder + u"/Local Storage/leveldb"_s };
     const QDir sites(profileFolder + u"/IndexedDB"_s);
     for (const QString& site : sites.entryList({ u"*.leveldb"_s }, QDir::Dirs | QDir::NoDotAndDotDot)) { databases.append(sites.filePath(site)); }
+    // Frames of other sites have theirs apart, and so has whatever a site has put into a bucket of its own.
+    const QDir buckets(profileFolder + u"/WebStorage"_s);
+    for (const QString& bucket : buckets.entryList(QDir::Dirs | QDir::NoDotAndDotDot))
+    {
+        databases.append(buckets.filePath(bucket) + u"/IndexedDB/indexeddb.leveldb"_s);
+    }
     return databases;
 }
 

@@ -5,8 +5,11 @@
  */
 #pragma once
 
+#include <QElapsedTimer>
 #include <QPointer>
 #include <QWidget>
+
+#include <optional>
 
 #include <windows.h>
 
@@ -53,12 +56,15 @@ protected:
 private:
     void watchWindows();
     void followParents();
+    std::optional<QRect> missedPlace() const;               ///< Where our window belongs, if it is seen and somewhere else.
+    void keepPlace();
     void setShown(bool shown);
     void onFocusChanged(const QWidget* now);
 
     const Kind m_kind;
     QPointer<QWindow> m_watchedWindow;
     QPointer<QWidget> m_watchedTopLevel;
+    QElapsedTimer m_moved;                                  ///< Since somebody else has moved our window.
     bool m_shown = false;
 };
 

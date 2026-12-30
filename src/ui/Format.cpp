@@ -39,7 +39,6 @@ QString breakable(const QString& line)
     return broken;
 }
 
-/** Writes a new visible order back into the full one: hidden ids stay where they are. */
 /** Everything that has a place in the rail, hidden apps too. */
 QStringList fullOrder(const HubSnapshot& snapshot)
 {
@@ -55,6 +54,7 @@ bool isVisible(const HubSnapshot& snapshot, const QString& id)
     return row ? row->service.enabled : programs::byId(id) != nullptr;
 }
 
+/** Writes a new visible order back into the full one: hidden ids stay where they are. */
 QStringList mergeVisibleOrder(const HubSnapshot& snapshot, const QStringList& visible)
 {
     QStringList merged = fullOrder(snapshot);

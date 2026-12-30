@@ -1042,6 +1042,21 @@ private slots:
         shell.app.onCall = {};
         QTest::qWait(550);
 
+        // Another program's button goes with its row, and the keyboard is led to an app. It must not open that.
+        shell.app.addProgram(QStringLiteral("program:wechat"));
+        shell.app.draw();
+        settle();
+        QTest::qWait(550);
+        shell.app.calls.clear();
+        row(window, QStringLiteral("apps.program:wechat"))->command()->setFocus(Qt::TabFocusReason);
+        space();
+        settle();
+        QVERIFY(!row(window, QStringLiteral("apps.program:wechat")));
+        space();
+        QCOMPARE(shell.app.calls, QStringList { QStringLiteral("drop program:wechat") });
+        QTest::qWait(550);
+        panel->setScrollPosition(0);
+
         // The way to the settings, with the keyboard and with the mouse: at each of these heights a switch arrives below the pointer.
         const Settings before = shell.app.snapshot.settings;
         foot()->setFocus(Qt::TabFocusReason);
@@ -2078,6 +2093,16 @@ private slots:
         shell.app.snapshot.services.append(preview::row(QStringLiteral("last"), QStringLiteral("Last"), QStringLiteral("https://x.example/"), QStringLiteral("builtin:globe"), ServiceStatus::Loading));
         open("last");
         QTRY_VERIFY(inSight("last"));
+        // The button of another program never belongs to the open app. It comes at the end as well, and is shown once.
+        rail->setScrollPosition(0);
+        shell.app.addProgram(QStringLiteral("program:wechat"));
+        shell.app.draw();
+        QTRY_VERIFY(inSight("program:wechat"));
+        rail->setScrollPosition(0);
+        shell.app.snapshot.services[2].badge = 10;
+        shell.app.draw();
+        settle();
+        QCOMPARE(rail->scrollPosition(), 0);
     }
 
     /** The mark of an app that loads moves for somebody who can see it. */

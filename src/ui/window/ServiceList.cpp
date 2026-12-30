@@ -69,6 +69,8 @@ void ServiceList::render(const HubSnapshot& snapshot)
     bool changed = false;
     bool counted = false;
     qsizetype position = 0;
+    const bool isFirst = m_tiles.isEmpty();
+    int newProgram = -1;
     const QVector<rail::Tile> tiles = rail::tiles(snapshot);
     for (const rail::Tile& tile : tiles)
     {
@@ -86,6 +88,7 @@ void ServiceList::render(const HubSnapshot& snapshot)
             m_tiles.insert(position, made);
             made->show();
             changed = true;
+            if (tile.isProgram && !isFirst) { newProgram = int(position); }
         }
         else if (found != begin)
         {
@@ -122,6 +125,8 @@ void ServiceList::render(const HubSnapshot& snapshot)
     const QString open = m_open < 0 ? QString() : m_tiles.at(m_open)->id();
     if (std::exchange(m_openId, open) != open && m_open >= 0 && !m_dragged) { reveal(m_open); }
     if (!changed) { return; }
+    // It never becomes the open one, so nothing else would show the user what he has just added.
+    if (newProgram >= 0) { reveal(newProgram); return; }
     const auto focused = std::ranges::find_if(m_tiles, [](const AppTile* tile) { return tile->hasFocus(); });
     if (focused != m_tiles.end()) { reveal(int(focused - m_tiles.begin())); }
 }

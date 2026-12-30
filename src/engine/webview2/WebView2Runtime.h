@@ -87,7 +87,7 @@ class Runtime final : public QObject
 public:
     using Opened = std::function<void(HRESULT result, ICoreWebView2Controller* controller)>;
 
-    Runtime(LoaderApi loader, QString userDataFolder, ProfileStore* store = nullptr, Guest guest = Guest::No);
+    Runtime(LoaderApi loader, QString userDataFolder, ProfileStore* store = nullptr, Guest guest = Guest::No, bool beginsNewLogs = true);
     ~Runtime() override;
 
     void keepWith(ProfileStore& store);        ///< See Engine::keepWith().
@@ -162,6 +162,7 @@ private:
     const QString m_userDataFolder;
     ProfileStore* m_store;                     ///< Null: the profiles stay as they are.
     const Guest m_guest;
+    const bool m_beginsNewLogs;                ///< See EngineOptions.
     HWND m_parking = nullptr;
     std::shared_ptr<Browser> m_browser;
     std::shared_ptr<Browser> m_leaving; ///< Its process is still ending. Meanwhile there is no m_browser.

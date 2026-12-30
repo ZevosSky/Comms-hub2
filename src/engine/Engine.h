@@ -28,6 +28,7 @@ struct EngineOptions
      *  closed folder, so that nobody writes into it in the clear. Then create() fails. */
     bool isMounted = false;
     bool isGuest = false; ///< Only for the self-test, with Edge: as another program would open the folder. It is content to share it.
+    bool beginsNewLogs = true; ///< Only the self-test turns it off, to see what a browser that was ended by force does without: StorageLogs.h.
 };
 
 class Engine : public QObject

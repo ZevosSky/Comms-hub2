@@ -1,0 +1,178 @@
+/**
+ * @file StorageLogs.cpp
+ * @brief See StorageLogs.h.
+ */
+#include "engine/common/StorageLogs.h"
+
+#include <QDir>
+#include <QFile>
+#include <QLoggingCategory>
+#include <QRegularExpression>
+#include <QStringList>
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+
+using namespace Qt::StringLiterals;
+
+namespace hub
+{
+
+namespace
+{
+
+Q_LOGGING_CATEGORY(signIns, "hub.signins", QtInfoMsg)
+
+// db/log_format.h of LevelDB. No record goes beyond the end of a block: it goes on in the next one, as another part.
+constexpr qsizetype BlockBytes = 32 * 1024;
+constexpr qsizetype HeaderBytes = 7; // Four for the sum, two for the length, one for the kind.
+enum Kind : std::uint8_t { Full = 1, First = 2, Middle = 3, Last = 4 };
+
+constexpr qint64 MostOfCurrent = 64;
+
+std::uint8_t byteAt(const QByteArray& bytes, qsizetype at)
+{
+    return static_cast<std::uint8_t>(bytes.at(at));
+}
+
+/** CRC-32C, turned as LevelDB does it before it writes one down. */
+std::uint32_t sumOf(const QByteArray& bytes, qsizetype from, qsizetype to)
+{
+    static constexpr auto Table = []
+    {
+        std::array<std::uint32_t, 256> table {};
+        for (std::uint32_t index = 0; index < table.size(); ++index)
+        {
+            std::uint32_t value = index;
+            for (int bit = 0; bit < 8; ++bit) { value = (value >> 1) ^ ((value & 1U) != 0 ? 0x82F63B78U : 0U); }
+            table[index] = value;
+        }
+        return table;
+    }();
+    std::uint32_t sum = 0xFFFFFFFFU;
+    for (qsizetype at = from; at < to; ++at) { sum = Table[(sum ^ byteAt(bytes, at)) & 0xFFU] ^ (sum >> 8); }
+    sum ^= 0xFFFFFFFFU;
+    return ((sum >> 15) | (sum << 17)) + 0xA282EAD8U;
+}
+
+/** Without its path if it could not be read. */
+LogEnd endOf(const QString& log)
+{
+    QFile file(log);
+    if (!file.open(QIODevice::ReadOnly)) { return {}; }
+    LogEnd end { log, file.size() };
+    const qint64 from = end.bytes > 0 ? (end.bytes - 1) / BlockBytes * BlockBytes : 0;
+    if (!file.seek(from)) { return {}; }
+    const QByteArray block = file.read(BlockBytes);
+    if (block.size() != end.bytes - from) { return {}; }
+    if (const qsizetype broken = brokenAt(block); broken >= 0) { end.brokenAt = from + broken; }
+    return end;
+}
+
+/** By the numbers in the names, which LevelDB gives out one after the other to files of every kind. */
+struct Files
+{
+    QString newestLog;                     ///< Its path. Empty: there is none, or this is no database.
+    quint64 highest = 0;
+};
+
+Files filesOf(const QString& database)
+{
+    static const QRegularExpression numbered(u"^(?:MANIFEST-(\\d{1,15})|(\\d{1,15})\\.[a-z]+)$"_s);
+    const QDir folder(database);
+    Files files;
+    quint64 newest = 0;
+    for (const QString& name : folder.entryList(QDir::Files | QDir::Hidden | QDir::System))
+    {
+        const QRegularExpressionMatch match = numbered.match(name);
+        if (!match.hasMatch()) { continue; }
+        const quint64 number = match.captured(match.lastCapturedIndex()).toULongLong();
+        files.highest = std::max(files.highest, number);
+        if (!name.endsWith(".log"_L1) || number < newest) { continue; }
+        newest = number;
+        files.newestLog = folder.filePath(name);
+    }
+    return files;
+}
+
+/** The list of tables that counts. */
+bool isListWhole(const QString& database)
+{
+    static const QRegularExpression name(u"^(MANIFEST-\\d+)\\n$"_s);
+    QFile current(database + u"/CURRENT"_s);
+    if (!current.open(QIODevice::ReadOnly)) { return false; }
+    const QRegularExpressionMatch match = name.match(QString::fromLatin1(current.read(MostOfCurrent)));
+    if (!match.hasMatch()) { return false; }
+    const LogEnd list = endOf(database + u'/' + match.captured(1));
+    return !list.log.isEmpty() && list.brokenAt < 0;
+}
+
+bool beginNewLog(const QString& database, const QString& profile)
+{
+    const Files files = filesOf(database);
+    if (files.newestLog.isEmpty() || endOf(files.newestLog).brokenAt < 0) { return false; }
+    // Neither the name of the database, which has a site in it, nor what is in there.
+    const auto note = [&profile](const QString& what)
+    {
+        qCWarning(signIns).noquote() << profile << "a browser was ended while it wrote what the pages store," << what;
+    };
+    if (!isListWhole(database))
+    {
+        note(u"and its list of files is not whole either: all of it stays as it is"_s);
+        return false;
+    }
+    QFile next(database + u'/' + QString::number(files.highest + 1).rightJustified(6, u'0') + u".log"_s);
+    if (!next.open(QIODevice::WriteOnly | QIODevice::NewOnly))
+    {
+        note(u"and there can be no new log: "_s + next.errorString());
+        return false;
+    }
+    next.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    note(u"and begins a new log"_s);
+    return true;
+}
+
+} // namespace
+
+/** As log::Reader does it, for which a wrong sum is a reason to skip the rest of the block. */
+qsizetype brokenAt(const QByteArray& block)
+{
+    std::uint8_t kind = Full;
+    qsizetype at = 0;
+    while (at < block.size() && BlockBytes - at >= HeaderBytes) // What is shorter at the end of a block stays empty.
+    {
+        if (block.size() - at < HeaderBytes) { return at; }
+        const qsizetype end = at + HeaderBytes + byteAt(block, at + 4) + (byteAt(block, at + 5) << 8);
+        kind = byteAt(block, at + 6);
+        if (end > block.size() || kind < Full || kind > Last) { return at; }
+        std::uint32_t sum = 0;
+        for (qsizetype index = 3; index >= 0; --index) { sum = (sum << 8) | byteAt(block, at + index); }
+        if (sum != sumOf(block, at + HeaderBytes - 1, end)) { return at; }
+        at = end;
+    }
+    return kind == Full || kind == Last ? -1 : block.size(); // The rest of that record would be in the next block.
+}
+
+LogEnd endOfLog(const QString& database)
+{
+    const QString log = filesOf(database).newestLog;
+    return log.isEmpty() ? LogEnd() : endOf(log);
+}
+
+QStringList storageOf(const QString& profileFolder)
+{
+    QStringList databases { profileFolder + u"/Local Storage/leveldb"_s };
+    const QDir sites(profileFolder + u"/IndexedDB"_s);
+    for (const QString& site : sites.entryList({ u"*.leveldb"_s }, QDir::Dirs | QDir::NoDotAndDotDot)) { databases.append(sites.filePath(site)); }
+    return databases;
+}
+
+int beginNewLogs(const QString& profileFolder, const QString& profile)
+{
+    const QStringList databases = storageOf(profileFolder);
+    return static_cast<int>(std::ranges::count_if(databases, [&](const QString& database) { return beginNewLog(database, profile); }));
+}
+
+} // namespace hub

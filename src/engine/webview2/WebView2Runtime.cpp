@@ -5,6 +5,7 @@
 #include "engine/webview2/WebView2Runtime.h"
 
 #include "engine/common/LastOpened.h"
+#include "engine/common/StorageLogs.h"
 #include "engine/webview2/WebView2Store.h"
 #include "update/Copy.h"
 
@@ -222,8 +223,9 @@ bool isFolderTaken(HRESULT result)
     return result == E_UNEXPECTED || result == HRESULT_FROM_WIN32(ERROR_INVALID_STATE);
 }
 
-Runtime::Runtime(LoaderApi loader, QString userDataFolder, ProfileStore* store, Guest guest)
-    : m_loader(loader), m_userDataFolder(QDir::toNativeSeparators(std::move(userDataFolder))), m_store(store), m_guest(guest)
+Runtime::Runtime(LoaderApi loader, QString userDataFolder, ProfileStore* store, Guest guest, bool beginsNewLogs)
+    : m_loader(loader), m_userDataFolder(QDir::toNativeSeparators(std::move(userDataFolder))), m_store(store), m_guest(guest),
+      m_beginsNewLogs(beginsNewLogs)
 {
     // A real top-level window, not a message-only one: Edge cannot move a controller out of HWND_MESSAGE again.
     m_parking = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"STATIC", L"", WS_POPUP, 0, 0, 1, 1, nullptr,
@@ -489,19 +491,26 @@ void Runtime::closeRetired()
     for (const auto& [opened, end] : std::exchange(m_retired, {})) { m_profiles->close(opened, end); }
 }
 
+/** If nobody has them, Edge gets them next. So that is the moment for what has to be done before. */
 CookieFile Runtime::look(const QString& profile) const
 {
-    if (const auto known = m_folders.constFind(profile); known != m_folders.cend()) { return lookAtSignIns(*known); }
-    // The program before this one may still be ending. Edge puts words of its own before the name, so any folder that ends
-    // like this may be the one, and it is better to wait for one too many.
-    const QDir folders(m_userDataFolder + u"\\EBWebView"_s);
-    CookieFile found = CookieFile::Missing;
-    for (const QString& name : folders.entryList({ u'*' + profile }, QDir::Dirs | QDir::NoDotAndDotDot))
+    QStringList folders;
+    if (const auto known = m_folders.constFind(profile); known != m_folders.cend()) { folders.append(*known); }
+    else
     {
-        const CookieFile one = lookAtSignIns(QDir::toNativeSeparators(folders.filePath(name)));
+        // The program before this one may still be ending. Edge puts words of its own before the name, so any folder that ends
+        // like this may be the one, and it is better to wait for one too many.
+        const QDir all(m_userDataFolder + u"\\EBWebView"_s);
+        for (const QString& name : all.entryList({ u'*' + profile }, QDir::Dirs | QDir::NoDotAndDotDot)) { folders.append(QDir::toNativeSeparators(all.filePath(name))); }
+    }
+    CookieFile found = CookieFile::Missing;
+    for (const QString& folder : std::as_const(folders))
+    {
+        const CookieFile one = lookAtSignIns(folder);
         if (one == CookieFile::Held) { return one; }
         if (one != CookieFile::Missing) { found = one; }
     }
+    if (m_beginsNewLogs) { for (const QString& folder : std::as_const(folders)) { beginNewLogs(folder, profile); } }
     return found;
 }
 

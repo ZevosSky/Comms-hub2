@@ -69,6 +69,8 @@ public:
     using PageHost::render;                   ///< QWidget has a render() as well.
     virtual void toggleSidebar() = 0;
     virtual bool isSidebarOpen() const = 0;   ///< In a narrow window this differs from the saved setting.
+    virtual bool isPageCovered() const = 0;   ///< In a very narrow window the open sidebar is in the place of the page.
+    virtual void uncoverPage() = 0;           ///< The user asks for a page: then that sidebar closes.
     /** Whether a window with these settings draws its own title bar here, before there is one. */
     static bool drawsOwnTitleBar(const Settings& settings);
 

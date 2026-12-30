@@ -589,6 +589,10 @@ QString advice(const QUrl& address)
     if (is("icloud")) { return QStringLiteral("Tick “Keep me signed in”, or it soon asks again. It gives no unread count here, and its alerts may not arrive."); }
     if (is("proton")) { return QStringLiteral("Tick “Keep me signed in”, or it asks again after a sleep."); }
     if (is("fastmail")) { return QStringLiteral("Tick “Keep me logged in”, or it asks again after a sleep."); }
+    if (is("google-messages"))
+    {
+        return QStringLiteral("Sign in with the Google account that Google Messages uses on your Android phone, and confirm it there. The phone has to stay online.");
+    }
     if (!is("gmx") && !is("webde")) { return {}; }
     const QString silent = QStringLiteral("It gives no unread count and no alerts here.");
     const QString host = address.host();

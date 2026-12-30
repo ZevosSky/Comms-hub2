@@ -7,6 +7,7 @@
  * page.
  */
 #include "core/Geometry.h"
+#include "platform/FirstGround.h"
 #include "ui/Format.h"
 #include "ui/ThemeHost.h"
 #include "ui/Windows.h"
@@ -30,6 +31,7 @@ namespace
 {
 
 constexpr int NarrowWidth = 1000;                           // Below it, at a text size of 100 %, the panel starts closed and its state is not saved.
+constexpr int LeastPage = 320;                              // What every web page is expected to manage with. Beside the panel it gets that or nothing.
 
 QVector<panel::Option> themeOptions()
 {
@@ -45,7 +47,7 @@ public:
         : m_actions(actions), m_messages(new Messages(this)),
           m_frame(new WindowFrame(this, { [this](QPoint at) { return hit(at); },
                                           [this](bool over, bool down) { m_title->setMaximizeState(over, down); }, [this] { toggleMaximized(); } })),
-          m_spread(new Tween(this, [this](double) { place(); }))
+          m_ground(new FirstGround(this, [] { return theme::colours().frame; })), m_spread(new Tween(this, [this](double) { place(); }))
     {
         setWindowTitle(QStringLiteral("Comms Hub"));
         setMinimumSize(geometry::MainMinimum);
@@ -85,7 +87,11 @@ public:
 
     void showStatus(const QString& text, Tone tone, const StatusAction& action) override { m_messages->show(text, tone, action); }
     bool hasStatus() const override { return m_messages->current().has_value(); }
-    bool openFind() override { return m_pages->openFind(); }
+    bool openFind() override
+    {
+        uncoverPage();
+        return m_pages->openFind();
+    }
     void setFindResult(int active, int total) override { m_pages->setFindResult(active, total); }
 
     void render(const HubSnapshot& snapshot) override
@@ -123,6 +129,8 @@ public:
     }
 
     bool isSidebarOpen() const override { return m_model.has_value(); }
+    bool isPageCovered() const override { return m_model && isPanelAlone(); }
+    void uncoverPage() override { if (isPageCovered()) { togglePanel(); } }
 
     void toggleSidebar() override
     {
@@ -188,12 +196,15 @@ protected:
     }
     bool focusNextPrevChild(bool next) override
     {
-        orderTabStops(stopsOf(m_title.get()) + stopsOf(m_rail.get()) + (m_panel ? m_panel->tabStops() : QList<QWidget*>()) + stopsOf(m_pages->findBar()));
+        const QList<QWidget*> stops = stopsOf(m_title.get()) + stopsOf(m_rail.get()) + (m_panel ? m_panel->tabStops() : QList<QWidget*>());
+        // Past a page that nobody sees, and not through it: an engine may take the keyboard a moment later than Qt has given it.
+        if (isPageCovered()) { return goToNextStop(stops, focusWidget(), next); }
+        orderTabStops(stops + stopsOf(m_pages->findBar()));
         return MainWindow::focusNextPrevChild(next);
     }
     bool nativeEvent(const QByteArray& type, void* message, qintptr* result) override
     {
-        return m_frame->nativeEvent(message, result) || MainWindow::nativeEvent(type, message, result);
+        return m_ground->nativeEvent(message, result) || m_frame->nativeEvent(message, result) || MainWindow::nativeEvent(type, message, result);
     }
 
     void paintEvent(QPaintEvent*) override
@@ -212,7 +223,7 @@ private:
         connect(m_title.get(), &TitleBarView::messageAccepted, m_messages, &Messages::accept);
         connect(m_title.get(), &TitleBarView::messageDismissed, m_messages, &Messages::dismiss);
         m_rail = theme.createRail(m_actions, this);
-        connect(m_rail.get(), &RailView::activated, this, [this](const QString& id) { m_actions.selectService(id); });
+        connect(m_rail.get(), &RailView::activated, this, [this](const QString& id) { uncoverPage(); m_actions.selectService(id); });
         connect(m_rail.get(), &RailView::addRequested, this, [this] { editService(QString()); });
         connect(m_rail.get(), &RailView::settingsRequested, this, [this] { togglePanel(); });
         connect(m_rail.get(), &RailView::triggered, this, [this](const panel::Action& action) { perform(action); });
@@ -292,6 +303,9 @@ private:
 
     void run(TitleCommand command)
     {
+        const bool isForPage = command != TitleCommand::DockMode && command != TitleCommand::Minimize && command != TitleCommand::Maximize && command != TitleCommand::Close;
+        const bool wasCovered = isPageCovered();
+        if (isForPage) { uncoverPage(); }
         switch (command)
         {
         case TitleCommand::Back: m_actions.goBack(); break;
@@ -299,7 +313,7 @@ private:
         case TitleCommand::Home: m_actions.goHome(); break;
         case TitleCommand::Reload: m_actions.reload(false); break;
         case TitleCommand::Find:
-            if (m_pages->isFindOpen()) { m_pages->closeFind(); }
+            if (m_pages->isFindOpen() && !wasCovered) { m_pages->closeFind(); }
             else { m_pages->openFind(); }
             break;
         case TitleCommand::DockMode: m_actions.enterDockMode(); break;
@@ -327,17 +341,28 @@ private:
         const int top = all.y() + theme.titleBarHeight();
         const int below = all.y() + all.height() - top;
         const int rail = theme.measure(m.rail);
-        const int panel = theme.panelWidth();
+        const bool isAlone = isPanelAlone();
+        const int panel = isAlone ? all.width() - rail : theme.panelWidth();
         m_title->setGeometry(all.x(), all.y(), all.width(), theme.titleBarHeight());
         m_rail->setGeometry(all.x(), top, rail, below);
         const int rise = theme.panelRise();
         if (m_panel) { m_panel->setGeometry(all.x() + rail, top - rise, panel, below + rise); }
         m_title->setBelow(rise > 0 ? m_panel.get() : nullptr);
-        // On its way over the panel the page keeps its size, and gets the smaller one when it has arrived.
-        const int taken = m_model && !m_spread->isMoving() ? panel : 0;
+        // On its way over the panel the page keeps its size, and gets the smaller one when it has arrived. Behind the edge of the
+        // window it keeps it for good.
+        const int taken = m_model && !m_spread->isMoving() && !isAlone ? panel : 0;
         const QRect room(all.x() + rail + taken, top, std::max(0, all.width() - rail - taken - m.inset), std::max(0, below - m.inset));
         m_pages->setGeometry(geometry::wholePixels(room, devicePixelRatioF()).translated(qRound(m_spread->value() * panel) - taken, 0));
         m_title->setTextStart(m_narrow ? 0 : rail + panel);
+        // What is typed must not go to a page that nobody sees.
+        if (m_panel && m_panel->isVisible() && isPageCovered() && m_pages->isAncestorOf(focusWidget())) { m_panel->setFocus(Qt::OtherFocusReason); }
+    }
+
+    /** In a very narrow window the open panel takes all the room beside the rail, and the page is behind the window's edge. */
+    bool isPanelAlone() const
+    {
+        const Theme& theme = theme::current();
+        return contentsRect().width() - theme.measure(theme.measures().rail) - theme.panelWidth() - theme.measures().inset < LeastPage;
     }
 
     void togglePanel()
@@ -392,7 +417,7 @@ private:
         {
             m_model.reset();
             const QWidget* focus = focusWidget();
-            if (focus && m_panel->isAncestorOf(focus)) { m_pages->area().setFocus(Qt::OtherFocusReason); }
+            if (focus && (focus == m_panel.get() || m_panel->isAncestorOf(focus))) { m_pages->area().setFocus(Qt::OtherFocusReason); }
             m_panel->setAttribute(Qt::WA_TransparentForMouseEvents); // Nothing in it can be pressed while the page covers it, see makePanel().
             m_panelAt = m_panel->scrollPosition();
             m_panel->leave();
@@ -436,6 +461,7 @@ private:
     // Children, owned by Qt's parent link.
     Messages* m_messages;
     WindowFrame* m_frame;
+    FirstGround* m_ground;
     PageFrame* m_pages = nullptr;
     Tween* m_spread;                                        ///< How far the page has made room for the panel, 0 .. 1.
     int m_panelAt = 0;                                      ///< Where the panel was scrolled to when it was closed.

@@ -4,6 +4,8 @@
  */
 #include "vault/FileCipher.h"
 
+#include "vault/CryptoMemory.h"
+
 #include <openssl/evp.h>
 
 #include <algorithm>
@@ -96,6 +98,7 @@ FileCipher& FileCipher::operator=(FileCipher&&) noexcept = default;
 bool FileCipher::run(bool encrypt, std::uint8_t* data, std::uint64_t at, std::size_t bytes)
 {
     if (!m_contexts || at % UnitBytes || bytes % BlockBytes) { return false; }
+    crypto::mustBeOurs(data, bytes);
     EVP_CIPHER_CTX* const context = encrypt ? m_contexts->encrypt : m_contexts->decrypt;
     for (std::size_t done = 0; done < bytes; done += UnitBytes)
     {

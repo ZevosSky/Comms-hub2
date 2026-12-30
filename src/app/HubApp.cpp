@@ -632,8 +632,10 @@ void HubApp::presentPage()
         const QWidget* focus = QApplication::focusWidget();
         const bool inPage = focus == view->widget() || view->widget()->isAncestorOf(focus);
         const bool stays = std::exchange(m_awaited, {}) == active && focus && !inPage && focus != m_focusBefore;
-        // This also runs when another app has fallen asleep, and then nobody has asked for this page.
-        if (const QWidget* window = hostWindow(); isNew && !stays && window && window->isActiveWindow()) { view->focusPage(); }
+        // This also runs when another app has fallen asleep, and then nobody has asked for this page. Behind the settings nobody
+        // sees who gets what is typed; there it has to wait until it is uncovered.
+        const bool isCovered = !dockMode() && m_main && m_main->isPageCovered();
+        if (const QWidget* window = hostWindow(); isNew && !stays && !isCovered && window && window->isActiveWindow()) { view->focusPage(); }
         if (const Service* owner = isNew ? service(active) : nullptr) { offerHeldDownloads(*owner); }
         return;
     }
@@ -695,8 +697,8 @@ bool HubApp::eventFilter(QObject* watched, QEvent* event)
             break;
         }
         const Qt::MouseButton button = static_cast<QMouseEvent*>(event)->button();
-        if (button == Qt::BackButton) { goBack(); return true; }
-        if (button == Qt::ForwardButton) { goForward(); return true; }
+        if (button == Qt::BackButton) { uncoverPage(); goBack(); return true; }
+        if (button == Qt::ForwardButton) { uncoverPage(); goForward(); return true; }
         break;
     }
     case QEvent::WindowActivate:
@@ -972,8 +974,8 @@ void HubApp::runShortcutAction(const Shortcut& shortcut)
             activate(ids.at(next));
         }
         break;
-    case Shortcut::Action::Reload: reload(false); break;
-    case Shortcut::Action::HardReload: reload(true); break;
+    case Shortcut::Action::Reload: uncoverPage(); reload(false); break;
+    case Shortcut::Action::HardReload: uncoverPage(); reload(true); break;
     case Shortcut::Action::ZoomIn: setZoom(active, zoom + 0.1); break;
     case Shortcut::Action::ZoomOut: setZoom(active, zoom - 0.1); break;
     case Shortcut::Action::ZoomReset: setZoom(active, 1.0); break;
@@ -982,8 +984,8 @@ void HubApp::runShortcutAction(const Shortcut& shortcut)
         renderDue();                                        // Else the bar is still the last app's, and goes with it.
         if (PageHost* page = host(); page && m_manager->activeView() && !page->openFind()) { m_manager->activeView()->pressFind(); }
         break;
-    case Shortcut::Action::Back: goBack(); break;
-    case Shortcut::Action::Forward: goForward(); break;
+    case Shortcut::Action::Back: uncoverPage(); goBack(); break;
+    case Shortcut::Action::Forward: uncoverPage(); goForward(); break;
     case Shortcut::Action::DevTools: openDevTools(); break;
     case Shortcut::Action::ToggleSettings: if (m_main) { m_main->toggleSidebar(); } break;
     case Shortcut::Action::Swallow: break;
@@ -1029,9 +1031,15 @@ void HubApp::activate(const QString& id)
 {
     const Service* wanted = service(id);
     if (!wanted || !wanted->enabled) { return; }
+    uncoverPage();
     m_config->update([&](HubConfig& config) { config.settings.activeServiceId = id; });
     if (m_options.vault) { m_options.vault->takeNext(ProfileVault::folderOf(id)); }
     markSeen(id);
+}
+
+void HubApp::uncoverPage()
+{
+    if (m_main) { m_main->uncoverPage(); }
 }
 
 void HubApp::selectService(const QString& id)
@@ -1115,6 +1123,7 @@ QString HubApp::saveService(const ServiceDraft& draft)
         });
         showStatus(u"Saved %1."_s.arg(wanted.name));
     };
+    if (isNew && next.enabled) { uncoverPage(); }
     if (isNew) { showStatus(u"Added %1."_s.arg(next.name)); }
     else if (!closes) { finish(); }
     else
@@ -1249,7 +1258,7 @@ void HubApp::sleepClosingPopups(const QString& id)
         for (const Asked& one : pages)
         {
             if (!one.page || !refusal.isEmpty()) { continue; }
-            const Protection why = heldBy(one.guest);
+            const Protection why = atStake(one);
             if (one.page == own) { refusal = words::refusal(why); }
             else if (why == Protection::Capture) { refusal = u"one of its windows is in a call or sharing"_s; }
             // A window that is too busy to answer may hold anything.

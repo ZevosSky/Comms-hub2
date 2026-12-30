@@ -5,6 +5,7 @@
 #include "ui/window/TitleBar.h"
 
 #include "ui/Format.h"
+#include "ui/controls/Scroll.h"
 
 #include <QPaintEvent>
 #include <QPainter>
@@ -20,7 +21,12 @@ namespace
 constexpr int HomeSign = 2;                                 // Places in the row of signs.
 constexpr int FindSign = 4;
 constexpr int MessageRoom = 260;                            // Beside less than this no sign stays that need not.
+constexpr int MessageLeast = 200;                           // And beside less than this none at all.
+constexpr int NameRoom = 80;                                // Beside less than this the button for the dock has no word.
+constexpr int NameLeast = 40;                               // Less says nothing: three dots.
 constexpr int BehindName = 14;                              // From there to the end of the shelf.
+constexpr int BetweenShelves = 8;
+constexpr int GroundFades = 6;                              // Of the ground below a message, at the lower edge.
 }
 
 /** Minimise, maximise or restore, close. Not a Tab stop, as in every window: the keyboard has the system's own keys. */
@@ -115,7 +121,7 @@ TitleBar::TitleBar(const TitleBarLook& look, QWidget* parent) : TitleBarView(par
     says(m_close, TitleCommand::Close);
     connect(m_message, &MessageStrip::accepted, this, &TitleBar::messageAccepted);
     connect(m_message, &MessageStrip::dismissed, this, &TitleBar::messageDismissed);
-    connect(m_message, &MessageStrip::emptied, this, &TitleBar::place);
+    connect(m_message, &MessageStrip::emptied, this, [this] { place(); update(); });
     apply({});
 }
 
@@ -164,6 +170,7 @@ void TitleBar::showMessage(const std::optional<Message>& message)
 {
     m_message->setMessage(message);
     place();
+    update();                                               // Its ground comes and goes with it.
 }
 
 void TitleBar::setTextStart(int x)
@@ -186,18 +193,18 @@ void TitleBar::resizeEvent(QResizeEvent*)
     m_shelfEnd->jump(m_shelfEnd->target());
 }
 
-bool TitleBar::isNeeded(const SignButton* sign) const
+bool TitleBar::isShown(const SignButton* sign, Signs which) const
 {
-    return (sign != m_signs.at(HomeSign) && sign != m_signs.at(FindSign)) || sign->hasFocus();
+    if (!m_state.hasApp) { return false; }
+    return which == Signs::All || sign->hasFocus() || (which == Signs::Few && sign != m_signs.at(HomeSign) && sign != m_signs.at(FindSign));
 }
 
-int TitleBar::nameStart(bool all) const
+int TitleBar::nameStart(Signs which) const
 {
-    int x = m_state.ownFrame ? theme::current().measure(theme::measures().rail) : 0;
-    if (!m_state.hasApp) { return x + m_look.alone; }
-    x += m_look.signs + m_look.name - m_look.signGap;
-    for (const SignButton* sign : std::as_const(m_signs)) { if (all || isNeeded(sign)) { x += sign->sizeHint().width() + m_look.signGap; } }
-    return x;
+    const int start = m_state.ownFrame ? theme::current().measure(theme::measures().rail) : 0;
+    int signs = 0;
+    for (const SignButton* sign : std::as_const(m_signs)) { if (isShown(sign, which)) { signs += sign->sizeHint().width() + m_look.signGap; } }
+    return start + (signs > 0 ? m_look.signs + signs - m_look.signGap + m_look.name : m_look.alone);
 }
 
 void TitleBar::place()
@@ -213,34 +220,40 @@ void TitleBar::place()
             button->setGeometry(right, 0, 46, height());
         }
     }
-    // In a narrow window a message comes first, as in the dock: the button does without its word, two signs that have keys as
-    // well go, and then the name.
+    // In a narrow window a message comes first, as in the dock: the name goes, the button does without its word, two signs that
+    // have keys as well go, then the other signs and at last the button. Without a message the name comes before that word.
     const int least = m_message->leastWidth();
-    m_dock->setSignOnly(least > 0 && right - 2 * m_look.dock - m_dock->widthWithWord() - nameStart(true) < least);
+    const int behind = theme.hasShelves() ? theme.measure(BehindName) : 0;
+    const int wanted = least > 0 ? least : theme.measure(NameRoom) + behind;
+    m_dock->setSignOnly(right - 2 * m_look.dock - m_dock->widthWithWord() - nameStart(Signs::All) < wanted, theme.measure(theme.measures().signGlyph));
     const QSize dock = m_dock->sizeHint();
     const QRect dockPlace(right - m_look.dock - dock.width(), middle - dock.height() / 2, dock.width(), dock.height());
-    if (theme.hasShelves() && m_dock->geometry() != dockPlace) { update(); } // Its shelf goes with it, and the old edge would stay.
+    int last = dockPlace.x() - m_look.dock;
+    const auto fits = [&](Signs which, int room) { return last - nameStart(which) >= std::min(least, theme.measure(room)); };
+    const Signs which = fits(Signs::All, MessageRoom) ? Signs::All : least == 0 || fits(Signs::Few, MessageLeast) ? Signs::Few : Signs::None;
+    const bool hasDock = least == 0 || m_dock->hasFocus() || fits(which, MessageLeast);
+    if (!hasDock) { last = right - m_look.dock; }
+    if (theme.hasShelves() && (m_dock->geometry() != dockPlace || m_dock->isHidden() == hasDock)) { update(); } // Its shelf goes with it, and the old edge would stay.
     m_dock->setGeometry(dockPlace);
-    const int last = m_dock->x() - m_look.dock;
-    const bool all = least == 0 || last - nameStart(true) >= std::min(least, theme.measure(MessageRoom));
+    m_dock->setVisible(hasDock);
     int x = m_look.signs + (m_state.ownFrame ? theme.measure(theme.measures().rail) : 0);
     for (SignButton* button : std::as_const(m_signs))
     {
-        const bool stays = m_state.hasApp && (all || isNeeded(button));
+        const bool stays = isShown(button, which);
         button->setVisible(stays);
         if (!stays) { continue; }
         const QSize size = button->sizeHint();
         button->setGeometry(x, middle - size.height() / 2, size.width(), size.height());
         x += size.width() + m_look.signGap;
     }
-    x = nameStart(all);
+    x = nameStart(which);
     const QSize name = m_name->sizeHint();
-    const int behind = theme.hasShelves() ? theme.measure(BehindName) : 0;
-    int wide = m_name->isHidden() ? 0 : std::clamp(std::min(width() * 26 / 100 - 24, last - x), 0, name.width());
-    if (least > 0 && last - x - wide - behind - m_look.message < least) { wide = 0; }
-    if (theme.hasShelves() && m_state.hasApp)
+    const int room = last - x - (behind > 0 ? behind + BetweenShelves : 0);
+    int wide = m_name->isHidden() ? 0 : std::clamp(std::min(width() * 26 / 100 - 24, room), 0, name.width());
+    if (wide < std::min(name.width(), theme.measure(NameLeast)) || (least > 0 && last - x - wide - behind - m_look.message < least)) { wide = 0; }
+    if (const QRectF signs = signsShelf(); !signs.isEmpty())
     {
-        const double signsEnd = signsShelf().right();
+        const double signsEnd = signs.right();
         const double end = m_state.showName && wide > 0 ? x + wide - 1 + behind : signsEnd;
         if (m_shelfEnd->value() < signsEnd) { m_shelfEnd->jump(end); } // The first time.
         else { m_shelfEnd->go(end, theme.motion().slide, theme.motion().out); }
@@ -256,28 +269,33 @@ void TitleBar::place()
 
 QRectF TitleBar::signsShelf() const
 {
-    const auto last = std::ranges::find_if(m_signs.crbegin(), m_signs.crend(), [](const SignButton* one) { return !one->isHidden(); });
-    return theme::current().shelfOf(m_signs.front()->geometry(), (last == m_signs.crend() ? m_signs.front() : *last)->geometry());
+    const auto isThere = [](const SignButton* one) { return !one->isHidden(); };
+    const auto first = std::ranges::find_if(m_signs, isThere);
+    if (first == m_signs.cend() || !theme::current().hasShelves()) { return {}; }
+    return theme::current().shelfOf((*first)->geometry(), (*std::ranges::find_if(m_signs.crbegin(), m_signs.crend(), isThere))->geometry());
 }
 
 QRectF TitleBar::shelf() const
 {
-    if (!m_state.hasApp || !theme::current().hasShelves()) { return {}; }
     QRectF shelf = signsShelf();
-    shelf.setRight(m_shelfEnd->value());
+    if (!shelf.isEmpty()) { shelf.setRight(m_shelfEnd->value()); }
     return shelf;
+}
+
+bool TitleBar::isOverRows() const
+{
+    return m_below && m_below->isVisibleTo(window()) && m_below->scrollPosition() > 0;
 }
 
 void TitleBar::paintShelves(QPainter& painter, const QPaintEvent& event)
 {
     const Theme& theme = theme::current();
     if (!theme.hasShelves()) { return; }
-    theme.paintShelf(painter, theme.shelfOf(m_dock->geometry(), m_dock->geometry()));
+    if (!m_dock->isHidden()) { theme.paintShelf(painter, theme.shelfOf(m_dock->geometry(), m_dock->geometry())); }
     const QRectF shelf = this->shelf();
-    const bool covers = m_below && m_below->isVisibleTo(window()) && m_below->scrollPosition() > 0;
     if (shelf.isEmpty()) { return; }
     const QColor trace = m_state.service ? theme.appColour(*m_state.service) : QColor();
-    if (!covers)
+    if (!isOverRows())
     {
         theme.paintShelf(painter, shelf, trace);
         return;
@@ -295,6 +313,8 @@ void TitleBar::paintShelves(QPainter& painter, const QPaintEvent& event)
 void TitleBar::paintEvent(QPaintEvent* event)
 {
     QPainter painter(this);
+    // In a narrow window a message lies over the panel, and rows that are scrolled below it would be read together with it.
+    if (isOverRows() && m_message->leastWidth() > 0) { Veil::paint(painter, m_message->geometry(), theme::colours().frame, true, height() - GroundFades); }
     paintShelves(painter, *event);
     for (const SignButton* button : std::as_const(m_signs)) { button->paintRing(painter); }
     m_dock->paintRing(painter);

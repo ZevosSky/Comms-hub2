@@ -5,6 +5,7 @@
 #include "core/ConfigStore.h"
 
 #include "core/Catalog.h"
+#include "core/Geometry.h"
 
 #include <QBuffer>
 #include <QDataStream>
@@ -563,7 +564,7 @@ private slots:
     {
         const auto placed = [](const char* json) { return configFromJson(parse(json)).mainWindow; };
         QCOMPARE(placed(R"({"mainWindow":{"x":10.4,"y":-5.6,"width":300,"height":99999,"maximized":1}})"),
-                 std::optional(WindowPlacement { QRect(10, -6, 800, 20000), false }));
+                 std::optional(WindowPlacement { QRect(10, -6, geometry::MainMinimum.width(), 20000), false }));
         QVERIFY(!placed(R"({"mainWindow":{"x":0,"y":0,"width":0,"height":600}})"));
         QVERIFY(!placed(R"({"mainWindow":{"x":"1","y":0,"width":900,"height":600}})"));
         QVERIFY(!placed(R"({"mainWindow":{"x":1e7,"y":0,"width":900,"height":600}})"));

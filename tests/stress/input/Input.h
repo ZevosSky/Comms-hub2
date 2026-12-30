@@ -29,6 +29,8 @@ struct ScreenWindow
     QRect place {};                                         ///< With its frame.
     bool isOurs = false;
     bool isInFront = false;                                 ///< It has the keyboard.
+    bool isAlwaysOnTop = false;                             ///< Windows only, as the next.
+    QString owner {};                                       ///< The title of the window that this one belongs to.
     QString told() const;                                   ///< In one line, for the trace.
 };
 

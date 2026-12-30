@@ -54,6 +54,17 @@ QRect clientOf(HWND window)
     return QRect(corner.x, corner.y, client.right, client.bottom);
 }
 
+/**
+ * Whether the system's title bar is a dark one. Qt says so when it makes a window and when the palette changes, but not of a window
+ * without a frame, and not when that one gets the frame later (6.12.1, QWindowsWindow::setDarkBorder and setWindowFlags).
+ */
+void setTitleBarColour(HWND window, const QPalette& palette)
+{
+    constexpr DWORD DarkMode = 20;                          // DWMWA_USE_IMMERSIVE_DARK_MODE, which not every header knows.
+    const BOOL dark = palette.color(QPalette::WindowText).lightness() > palette.color(QPalette::Window).lightness();
+    DwmSetWindowAttribute(window, DarkMode, &dark, sizeof dark);
+}
+
 /** Who moves the window and where to, for whoever has to find out on a computer of somebody else. */
 void tell(const MSG& msg)
 {
@@ -153,7 +164,11 @@ void WindowFrame::setOwn(bool own)
     if (QWindow* handle = m_window->windowHandle()) { handle->setFlags(m_window->windowFlags()); }
 #ifdef Q_OS_WIN
     // Nobody else tells Windows to ask once more how much of the window is ours, and the system's title bar would have no room.
-    if (window && !own) { SetWindowPos(window, nullptr, 0, 0, 0, 0, FrameChanged); }
+    if (window && !own)
+    {
+        setTitleBarColour(window, m_window->palette());
+        SetWindowPos(window, nullptr, 0, 0, 0, 0, FrameChanged);
+    }
 #endif
     place();
 #ifdef Q_OS_WIN

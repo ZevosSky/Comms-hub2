@@ -90,6 +90,12 @@ constexpr Place FastmailAt[] { { "app.fastmail.com"_L1 } };
 constexpr Place FastmailSignIn[] { { "app.fastmail.com"_L1, "/login"_L1 } };
 constexpr Mailbox FastmailMailboxes[] { { "fastmail.com"_L1 }, { "fastmail.fm"_L1 } };
 
+constexpr Place GoogleMessagesAt[] { { "messages.google.com"_L1 } };
+// "/web/welcome" has nothing but "Sign in" in the United States, where Google has ended the pairing by a picture (seen in December 2026).
+// Of "/web/authentication", where that picture is elsewhere, others have written. Google's own sign-in is known to every app.
+constexpr Place GoogleMessagesSignIn[] { { "messages.google.com"_L1, "/web/welcome"_L1 }, { "messages.google.com"_L1, "/web/authentication"_L1 } };
+constexpr QStringView GoogleMessagesWords[] { u"messages", u"texts", u"text messages", u"texting", u"sms", u"mms", u"rcs", u"android", u"phone" };
+
 constexpr Place CalendarAt[] { { "calendar.google.com"_L1 } };
 constexpr QLatin1StringView CalendarSisters[] { "https://calendar.google.com"_L1 };
 
@@ -168,6 +174,9 @@ std::span<const App> all()
           .mailboxes = WebdeMailboxes, .title = Title::None, .onlyNamed = true, .wakesAtHome = true, .offered = true },
         { .key = "fastmail"_L1, .name = u"Fastmail"_s, .address = QUrl(u"https://app.fastmail.com/"_s), .at = FastmailAt,
           .signIn = FastmailSignIn, .mailboxes = FastmailMailboxes, .title = Title::InboxFirst, .onlyNamed = true, .offered = true },
+        // It has a sign-in of its own, like every app that is added: the phone may belong to another account than Gmail.
+        { .key = "google-messages"_L1, .name = u"Google Messages"_s, .address = QUrl(u"https://messages.google.com/web/"_s), .at = GoogleMessagesAt,
+          .signIn = GoogleMessagesSignIn, .words = GoogleMessagesWords, .onlyNamed = true, .offered = true, .isChat = true },
 
         { .key = "calendar"_L1, .name = u"Calendar"_s, .address = QUrl(u"https://calendar.google.com/calendar/u/0/r"_s), .at = CalendarAt,
           .sisters = CalendarSisters, .signIn = GoogleSignIn, .words = GoogleWords },

@@ -89,7 +89,8 @@ public:
     TextButton(const QString& text, ButtonLook look, QWidget* parent, Glyph glyph = Glyph::None);
     void setWord(const QString& text);                  ///< Plain text: an "&" stays one.
     void setGlyph(Glyph glyph);
-    void setSignOnly(bool signOnly);                    ///< Where there is no room for the word. It needs a tooltip then.
+    /** Where there is no room for the word. It needs a tooltip then. `side`: of its sign, in a theme that shows words alone. */
+    void setSignOnly(bool signOnly, int side = 0);
     const QString& word() const { return m_word; }
     int widthWithWord() const { return widthOf(true); } ///< Also while it shows none.
     int widthAsSign() const { return widthOf(false); }  ///< The reverse.
@@ -102,13 +103,14 @@ protected:
     void paintEvent(QPaintEvent* event) override;
 
 private:
-    int signSide() const;                               ///< 0: the theme shows words alone.
+    int signSide(bool withWord) const;                  ///< 0: there is a word alone.
     int widthOf(bool withWord) const;
 
     QString m_word;
     ButtonLook m_look;
     Glyph m_glyph;
     bool m_signOnly = false;
+    int m_loneSide = 0;
 };
 
 /** A sign without a word: it always has a name and a tooltip instead. Its size is the theme's, unless one is given, and grows with the text. */

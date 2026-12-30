@@ -346,6 +346,7 @@ private:
     bool runShortcut(int qtKey, Qt::KeyboardModifiers modifiers, bool autoRepeat);
     void runShortcutAction(const Shortcut& shortcut);
     void activate(const QString& id);                  ///< Selects an app without bringing a window up.
+    void uncoverPage();                                ///< The user asks for the page, and the settings may be in its place.
     void updateService(const QString& id, const std::function<void(Service&)>& edit);
 
     // Messages
@@ -372,6 +373,7 @@ private:
     qsizetype downloadsOf(const QStringList& serviceIds) const;
     qsizetype downloadsLost(const QStringList& serviceIds) const; ///< The same, where they end with the app's pages.
     static Protection heldBy(const GuestState& guest);       ///< What a page said it would lose. None also when it said nothing.
+    Protection atStake(const Asked& one) const;              ///< The same, and for an app that said nothing now what it has said before.
     void askPages(const QList<WebView*>& pages, int answerMs, std::function<void(const QList<Asked>&)> done);
     void askIfBusy(const Leaving& leaving);
     void askToClose(PopupWindow& window);

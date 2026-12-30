@@ -211,14 +211,19 @@ bool Presses::foresee(const QAbstractButton& button, Facts& facts) const
     QStringList loaded = m_pages.asked().isEmpty() ? QStringList() : hub.services().loadedIds();
     loaded.removeIf([&](const QString& id) { return hub.services().state(id).blank; });
     Foretell foretell(facts, loaded);
+    // In a very narrow window the settings are in the place of the page, and close when somebody asks for it.
+    const bool isCovered = hub.mainWindow() && hub.mainWindow()->isPageCovered();
+    const auto asksForPage = [&] { facts.panel = facts.panel && !isCovered; };
     if (const PanelRow* row = rowAround(button))
     {
         const panel::Action action = actionOf(*row, button);
         if (action.verb == panel::Verb::None) { return true; }  // Opens a list of values: nothing changes.
+        if (action.verb == panel::Verb::Open) { asksForPage(); }
         return panel::perform(action, hub.snapshot(), foretell) && foretell.isSure;
     }
     if (const auto* tile = qobject_cast<const AppTile*>(&button))
     {
+        asksForPage();
         foretell.selectService(tile->id());
         return foretell.isSure;
     }
@@ -232,10 +237,10 @@ bool Presses::foresee(const QAbstractButton& button, Facts& facts) const
         return true;
     }
     if (!partAround<TitleBarView>(button) && !partAround<BubbleBarView>(button)) { return false; }
-    if (label == "Back"_L1) { foretell.goBack(); return foretell.isSure; }
-    if (label == "Forward"_L1) { foretell.goForward(); return foretell.isSure; }
-    if (label == "Reload"_L1) { foretell.reload(false); return foretell.isSure; }
-    if (label == "Find in page"_L1) { facts.find = !facts.find; return true; }
+    if (label == "Back"_L1) { asksForPage(); foretell.goBack(); return foretell.isSure; }
+    if (label == "Forward"_L1) { asksForPage(); foretell.goForward(); return foretell.isSure; }
+    if (label == "Reload"_L1) { asksForPage(); foretell.reload(false); return foretell.isSure; }
+    if (label == "Find in page"_L1) { asksForPage(); facts.find = !facts.find || isCovered; return true; }
     return false;
 }
 

@@ -9,6 +9,7 @@
 #include "Screens.h"
 
 #include "core/Geometry.h"
+#include "platform/FirstGround.h"
 #include "platform/InnerSize.h"
 #include "platform/ScreenWatch.h"
 #include "ui/Windows.h"
@@ -16,6 +17,7 @@
 #include "ui/window/WindowFrame.h"
 #include "ui/window/WindowHome.h"
 
+#include <QPainter>
 #include <QSignalSpy>
 #include <QTest>
 #include <QWidget>
@@ -83,6 +85,39 @@ private:
     void changeEvent(QEvent* event) override { QWidget::changeEvent(event); if (event->type() == QEvent::WindowStateChange) { frame->place(); } }
     bool nativeEvent(const QByteArray& type, void* message, qintptr* result) override { return frame->nativeEvent(message, result) || QWidget::nativeEvent(type, message, result); }
 };
+
+/** One that has not drawn itself yet when it appears. */
+class Grounded : public QWidget
+{
+public:
+    FirstGround* const ground = new FirstGround(this, [] { return QColor(200, 150, 100); });
+
+private:
+    bool nativeEvent(const QByteArray& type, void* message, qintptr* result) override { return ground->nativeEvent(message, result) || QWidget::nativeEvent(type, message, result); }
+    void paintEvent(QPaintEvent*) override { QPainter(this).fillRect(rect(), QColor(10, 20, 30)); }
+};
+
+/** What Windows has of the window at a point of its inside. No other window can be before it. */
+QColor insideOf(HWND window, QPoint at)
+{
+    const HDC from = GetDC(window);
+    const COLORREF colour = GetPixel(from, at.x(), at.y());
+    ReleaseDC(window, from);
+    return { GetRValue(colour), GetGValue(colour), GetBValue(colour) };
+}
+
+/** What is on the screen above the inside of the window, left of the buttons and right of the title. */
+QColor titleBarOf(HWND window)
+{
+    RECT outside {};
+    GetWindowRect(window, &outside);
+    POINT inside {};
+    ClientToScreen(window, &inside);
+    const HDC screen = GetDC(nullptr);
+    const COLORREF colour = GetPixel(screen, (outside.left + outside.right) / 2, inside.y - (inside.y - outside.top) / 3);
+    ReleaseDC(nullptr, screen);
+    return { GetRValue(colour), GetGValue(colour), GetBValue(colour) };
+}
 
 /** With everything that Windows counts as the window. */
 QRect frameOf(HWND window)
@@ -615,6 +650,57 @@ private slots:
         ShowWindow(handle, SW_MAXIMIZE);
         QTRY_VERIFY(window.isMaximized());
         QCOMPARE(frameOf(handle), large);                   // It was as large as with this title bar from the start.
+#endif
+    }
+
+    /** Until the event loop comes to its first picture, which at a start takes a while. */
+    void aWindowIsNeverBlack()
+    {
+#ifndef Q_OS_WIN
+        QSKIP("no other system shows a window before its picture");
+#else
+        if (QGuiApplication::platformName() != QLatin1String("windows")) { QSKIP("needs the desktop"); }
+        Grounded window;
+        window.setGeometry(100, 100, 500, 400);
+        window.show();
+        const HWND handle = reinterpret_cast<HWND>(window.winId());
+        const QPoint middle(250, 200);
+        QCOMPARE(insideOf(handle, middle), QColor(200, 150, 100)); // No event has been handled yet.
+        QTRY_COMPARE(insideOf(handle, middle), QColor(10, 20, 30));
+        // And never again: it would flicker below what is drawn.
+        RedrawWindow(handle, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ERASENOW);
+        QCOMPARE(insideOf(handle, middle), QColor(10, 20, 30));
+#endif
+    }
+
+    void theSystemsTitleBarHasOurColour_data()
+    {
+        QTest::addColumn<bool>("dark");
+        QTest::newRow("dark") << true;
+        QTest::newRow("light") << false;
+    }
+    /** The user can switch to it while the window is there. */
+    void theSystemsTitleBarHasOurColour()
+    {
+#ifndef Q_OS_WIN
+        QSKIP("the window manager has its own colours");
+#else
+        if (QGuiApplication::platformName() != QLatin1String("windows")) { QSKIP("needs the desktop"); }
+        QFETCH(const bool, dark);
+        Framed window;
+        window.setWindowFlag(Qt::WindowStaysOnTopHint);
+        QPalette palette;
+        palette.setColor(QPalette::Window, dark ? Qt::black : Qt::white);
+        palette.setColor(QPalette::WindowText, dark ? Qt::white : Qt::black);
+        window.setPalette(palette);
+        window.frame->setOwn(true);
+        window.setGeometry(100, 100, 500, 400);
+        window.show();
+        QTest::qWait(RestedMs);
+        window.frame->setOwn(false);
+        QTest::qWait(RestedMs);
+        const QColor bar = titleBarOf(reinterpret_cast<HWND>(window.winId()));
+        QVERIFY2(dark ? bar.lightness() < 90 : bar.lightness() > 165, qPrintable(bar.name()));
 #endif
     }
 

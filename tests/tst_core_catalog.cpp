@@ -131,7 +131,7 @@ private slots:
         QStringList offered;
         for (const catalog::App& app : catalog::all()) { if (app.offered) { offered.append(app.name); } }
         QCOMPARE(offered, (QStringList { u"Gmail"_s, u"Outlook"_s, u"Outlook for work"_s, u"Yahoo Mail"_s, u"iCloud Mail"_s, u"Proton Mail"_s,
-                                         u"AOL Mail"_s, u"GMX"_s, u"WEB.DE"_s, u"Fastmail"_s }));
+                                         u"AOL Mail"_s, u"GMX"_s, u"WEB.DE"_s, u"Fastmail"_s, u"Google Messages"_s }));
     }
 
     /** The program's own apps have a row, whatever address the user has given them. */
@@ -174,6 +174,8 @@ private slots:
         row("https://app.fastmail.com/mail/Inbox/?u=1", "fastmail");
         row("https://www.facebook.com/messages/t/1", "messenger");
         row("https://teams.live.com/v2/", "teams");
+        row("https://messages.google.com/web/", "google-messages");
+        row("https://messages.google.com/web/conversations", "google-messages");
 
         // Others of the same company, and what strangers may have put there.
         row("https://yahoo.com/", "none");
@@ -186,6 +188,8 @@ private slots:
         row("https://outlook.com/", "none");
         row("https://nam01.safelinks.protection.outlook.com/", "none");
         row("https://www.facebook.com/", "none");
+        row("https://sites.google.com/", "none");
+        row("https://google.com/messages/", "none");
         // Look-alikes.
         row("https://mail.proton.me.evil.example/", "none");
         row("https://evil-yahoo.com/", "none");

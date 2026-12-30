@@ -818,6 +818,32 @@ public:
         if (root) { root->Release(); }
         return print("%d elements with these names: ", length) + (all.empty() ? "none" : all);
     }
+    /** For what the mouse cannot reach, such as a row of the settings that is scrolled out of sight. */
+    bool invoke(HWND window, const wchar_t* name) const
+    {
+        const auto once = [&]
+        {
+            bool done = false;
+            IUIAutomationElement *root = nullptr, *element = nullptr;
+            IUIAutomationCondition* condition = nullptr;
+            IUIAutomationInvokePattern* pattern = nullptr;
+            VARIANT value;
+            VariantInit(&value);
+            value.vt = VT_BSTR;
+            value.bstrVal = SysAllocString(name);
+            if (SUCCEEDED(m_automation->ElementFromHandle(window, &root)) && root
+                && SUCCEEDED(m_automation->CreatePropertyCondition(UIA_NamePropertyId, value, &condition)) && condition
+                && SUCCEEDED(root->FindFirst(TreeScope_Descendants, condition, &element)) && element
+                && SUCCEEDED(element->GetCurrentPatternAs(UIA_InvokePatternId, IID_PPV_ARGS(&pattern))) && pattern) { done = SUCCEEDED(pattern->Invoke()); }
+            VariantClear(&value);
+            if (pattern) { pattern->Release(); }
+            if (element) { element->Release(); }
+            if (condition) { condition->Release(); }
+            if (root) { root->Release(); }
+            return done;
+        };
+        return m_automation && until(once, 8000);
+    }
     bool click(HWND window, const wchar_t* name) const
     {
         std::optional<RECT> place;
@@ -887,8 +913,8 @@ public:
     static const std::vector<Group>& groups()
     {
         static const std::vector<Group> All {
-            { "start", &Test::start }, { "modes", &Test::everyMode }, { "states", &Test::states }, { "maximised", &Test::maximised }, { "scales", &Test::everyScale },
-            { "film", &Test::film }, { "leaving", &Test::leaving }, { "popout", &Test::popout }, { "dialog", &Test::dialog }, { "tray", &Test::toTray },
+            { "start", &Test::start }, { "first-pictures", &Test::firstPictures }, { "title-bar", &Test::titleBar }, { "modes", &Test::everyMode },
+            { "states", &Test::states }, { "maximised", &Test::maximised }, { "scales", &Test::everyScale }, { "film", &Test::film }, { "leaving", &Test::leaving }, { "popout", &Test::popout }, { "dialog", &Test::dialog }, { "tray", &Test::toTray },
             { "explorer", &Test::withoutExplorer }, { "leaks", &Test::fullLeaks }, { "quit", &Test::quitting }, { "dock", &Test::dock }, { "dock-modes", &Test::dockModes },
             { "dock-scales", &Test::dockScales }, { "dock-folded", &Test::dockFolded }, { "dock-leaks", &Test::dockLeaks } };
         return All;
@@ -1109,6 +1135,7 @@ private:
     {
         // What somebody who sees only the log should have seen.
         static const std::set<std::string> Chosen { "start-maximised", "maximised", "full-scale-150", "maximised-scale-150", "film-at once", "popout", "dialog",
+                                                    "title-bar-light", "title-bar-dark", "title-bar-switched-light", "title-bar-switched-dark", "snapped-quarter-at-150",
                                                     "tray-menu", "quit-question", "dock", "dock-folded", "dock-open-scale-150", "two-right", "two-right-maximised" };
         Picture picture = photograph();
         save(picture, m_report.folder() + wide(print("\\%02d-", ++m_step) + step + ".png"));
@@ -1354,7 +1381,7 @@ private:
         }
         const std::string text = "{\"version\":1,\"services\":[" + services
             + print(R"({"id":"main","name":"Page main","url":"http://127.0.0.1:%d/page?n=main","icon":"builtin:globe","enabled":true}],)", m_pages.port())
-            + print(R"("settings":{"activeServiceId":"main","windowMode":"%s","closeToTray":true,"launchAtLogin":false,"startMinimized":false},)", mode)
+            + print(R"("settings":{"activeServiceId":"main","windowMode":"%s","closeToTray":true,"launchAtLogin":false,"startMinimized":false%s},)", mode, m_looks.c_str())
             + print(R"("mainWindow":{"x":%d,"y":%d,"width":%d,"height":%d,"maximized":%s}})", Saved.x, Saved.y, Saved.width, Saved.height, maximised ? "true" : "false");
         if (FILE* const file = _wfopen((m_profile + L"\\hub-config.json").c_str(), L"wb")) { fwrite(text.data(), 1, text.size(), file); fclose(file); }
     }
@@ -1773,6 +1800,167 @@ private:
         waitForEnd("start-maximised");
     }
 
+    static std::string hex(COLORREF c) { return print("#%02x%02x%02x", GetRValue(c), GetGValue(c), GetBValue(c)); }
+    static int brightness(COLORREF c) { return (GetRValue(c) * 3 + GetGValue(c) * 6 + GetBValue(c)) / 10; }
+
+    struct Moment
+    {
+        double ms = 0;                   ///< Since the window was there.
+        Picture picture;                 ///< Empty: it was as the one before.
+        COLORREF middle = 0;
+        int black = 0;                   ///< How many of a hundred points of the window are.
+    };
+
+    /** From the moment on when the main window is there, as many pictures of it as Windows gives in a second and a half. */
+    static std::vector<Moment> firstMoments(const std::atomic<bool>& over)
+    {
+        const auto shown = []
+        {
+            HWND found = nullptr;
+            EnumWindows([](HWND window, LPARAM to) -> BOOL
+            {
+                if (!IsWindowVisible(window) || titleOf(window) != "Comms Hub" || !nameOfProcess(processOf(window)).starts_with("comms-hub.exe")) { return TRUE; }
+                *reinterpret_cast<HWND*>(to) = window;
+                return FALSE;
+            }, reinterpret_cast<LPARAM>(&found));
+            return found;
+        };
+        HWND window = nullptr;
+        while (!over && !(window = shown())) { Sleep(2); }
+        LARGE_INTEGER start, now, second;
+        QueryPerformanceFrequency(&second);
+        QueryPerformanceCounter(&start);
+        std::vector<Moment> all;
+        while (window && !over)
+        {
+            QueryPerformanceCounter(&now);
+            Moment moment;
+            moment.ms = static_cast<double>(now.QuadPart - start.QuadPart) * 1000.0 / static_cast<double>(second.QuadPart);
+            if (moment.ms > 1500) { break; }
+            const RECT place = frameOf(window);
+            if (IsRectEmpty(&place)) { Sleep(1); continue; }
+            moment.picture = photograph(place);
+            moment.middle = moment.picture.at((place.left + place.right) / 2, (place.top + place.bottom) / 2).value_or(0);
+            for (int i = 0; i < 100; ++i)
+            {
+                const auto colour = moment.picture.at(place.left + widthOf(place) * (2 * (i % 10) + 1) / 20, place.top + heightOf(place) * (2 * (i / 10) + 1) / 20);
+                if (colour && GetRValue(*colour) < 60 && GetBValue(*colour) < 60 && GetGValue(*colour) < 150) { ++moment.black; }
+            }
+            if (!all.empty() && moment.middle == all.back().middle && moment.black == all.back().black) { moment.picture = {}; }
+            all.push_back(std::move(moment));
+        }
+        return all;
+    }
+
+    /** Takes pictures while something makes the window appear, and says which colours came one after the other. */
+    void watchAppearing(const std::string& step, const std::function<void()>& appear, bool mayBeBlack)
+    {
+        // Windows lets a window appear little by little, and what is behind shines through: a light window is never darker than this.
+        const Stranger behind(L"Behind", primary().rcWork, WS_EX_TOOLWINDOW, RGB(0, 200, 0));
+        SetWindowPos(behind.handle(), HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        pause(500);
+        std::atomic<bool> over = false;
+        std::vector<Moment> moments;
+        std::thread eye([&] { moments = firstMoments(over); });
+        appear();
+        over = true;
+        eye.join();
+        if (moments.empty()) { m_report.skip(step + ": no picture was taken"); return; }
+        std::string colours;
+        const Moment* worst = &moments.front();
+        const Moment* told = nullptr;
+        int kept = 0;
+        for (const Moment& one : moments)
+        {
+            if (one.picture.pixels.empty()) { continue; }
+            if (++kept <= 12) { save(one.picture, m_report.folder() + wide(print("\\%02d-", m_step) + step + print("-after-%04.0f-ms.png", one.ms))); }
+            if (one.black > worst->black) { worst = &one; }
+            if (colours.size() > 700 || (told && one.middle == told->middle && std::abs(one.black - told->black) < 10)) { continue; }
+            told = &one;
+            colours += print("; after %.0f ms ", one.ms) + hex(one.middle) + (one.black ? print(" and %d %% of the window black", one.black) : "");
+        }
+        m_report.decides(step + print(": %zu pictures in %.0f ms. The middle of the window", moments.size(), moments.back().ms) + colours);
+        m_report.show(step + print(", the darkest picture, after %.0f ms", worst->ms), worst->picture, Album::Why::Chosen);
+        if (!mayBeBlack) { m_report.check(worst->black < 25, step + ": the window is never black", print("%d %% of it were, after %.0f ms", worst->black, worst->ms)); }
+    }
+
+    /** A window that is there before it has drawn itself is black, and in the light look one sees that at every start. */
+    void firstPictures()
+    {
+        if (m_wine) { m_report.skip("first-pictures: Wine shows windows in its own way"); return; }
+        m_looks = R"(,"appearance":"light")";
+        for (int round = 1; round <= 3; ++round)
+        {
+            endSession();
+            const std::string step = print("first-pictures-%d", round);
+            watchAppearing(step, [&] { begin(Full, plain(), step); }, false);
+        }
+        // Out of the tray it has been drawn before. Whether Windows still has that picture is not written anywhere.
+        if (const HWND main = mainWindow())
+        {
+            PostMessageW(main, WM_CLOSE, 0, 0);
+            if (comes("first-pictures-tray: the window goes to the tray", [&] { return !IsWindowVisible(main); }))
+            {
+                watchAppearing("first-pictures-tray", [&] { m_program->startAgain(); m_program->waitFor(Kind::Main); pause(1600); }, true);
+            }
+        }
+        m_looks.clear();
+        endSession();
+    }
+
+    /** The one of the system, between the title and the buttons. Nothing: it is not there. */
+    std::optional<COLORREF> titleBarOf(HWND window, const Picture& picture) const
+    {
+        const RECT frame = frameOf(window), client = clientOf(window);
+        if (client.top - frame.top < 20) { return {}; }
+        return picture.at((frame.left + frame.right) / 2, frame.top + (client.top - frame.top) / 2);
+    }
+
+    void checkTitleBar(const std::string& step, bool dark)
+    {
+        const HWND main = mainWindow();
+        front(main);
+        settle();
+        const Picture picture = snap(step);
+        const auto colour = titleBarOf(main, picture);
+        if (!check(colour.has_value(), step + ": the system's title bar is there", measuresOf(main))) { return; }
+        const RECT client = clientOf(main);
+        const auto ours = picture.at((client.left + client.right) / 2, client.top + 3);
+        m_report.decides(step + ": the system's title bar is " + hex(*colour) + ", and what we draw below it " + (ours ? hex(*ours) : std::string("not in the picture")));
+        check(dark ? brightness(*colour) < 90 : brightness(*colour) > 165, step + (dark ? ": it is dark" : ": it is light"), hex(*colour));
+    }
+
+    /** The system's title bar goes with the look: from the start, after the setting was switched, and when the look changes. */
+    void titleBar()
+    {
+        if (m_wine) { m_report.skip("title-bar: Wine has its own"); return; }
+        for (const bool dark : { false, true })
+        {
+            const std::string look = dark ? "dark" : "light";
+            const std::string settings = print(R"(,"appearance":"%s","systemTitleBar":)", look.c_str());
+            endSession();
+            m_looks = settings + "true";
+            if (begin(Full, plain(), "title-bar-start-" + look)) { checkTitleBar("title-bar-" + look, dark); }
+            endSession();
+            m_looks = settings + "false";
+            if (!begin(Full, plain(), "title-bar-own-" + look)) { break; }
+            const HWND main = mainWindow();
+            const std::string step = "title-bar-switched-" + look;
+            front(main);
+            if (!pressButton(main, L"Settings", step)) { break; }
+            settle();
+            if (!check(m_fingers.invoke(main, L"Use the system's title bar"), step + ": the setting is there", m_fingers.names(main))) { break; }
+            if (!comes(step + ": the title bar comes", [&] { return clientOf(main).top - frameOf(main).top >= 20; })) { break; }
+            checkTitleBar(step, dark);
+            const wchar_t* const other = dark ? L"Light" : L"Dark";
+            const std::string then = "title-bar-then-" + narrow(other);
+            if (m_fingers.invoke(main, other)) { checkTitleBar(then, !dark); }
+            else { m_report.skip(then + ": there is no such word in the settings"); }
+        }
+        m_looks.clear();
+        endSession();
+    }
+
     void everyMode()
     {
         if (!session(Full)) { return; }
@@ -1800,6 +1988,31 @@ private:
     {
         if (currentMode().width >= needed.width) { return; }
         for (const Mode& mode : offeredModes()) { if (mode.width >= needed.width) { switchTo(mode, 0); return; } }
+    }
+
+    /** Win and the arrows, one after the other. A window whose minimum is larger than the place that Windows has for it stands out of it. */
+    void snapTo(const std::string& step, std::initializer_list<WORD> arrows)
+    {
+        const HWND main = mainWindow();
+        ShowWindow(main, SW_RESTORE);
+        settle();
+        const RECT work = monitorOf(frameOf(main)).rcWork;
+        const long across = (work.left + work.right) / 2, along = (work.top + work.bottom) / 2;
+        RECT place = work;
+        for (const WORD arrow : arrows)
+        {
+            front(main);
+            press({ VK_LWIN, arrow });
+            settle();
+            press({ VK_ESCAPE }); // Closes Windows' offer of what to put beside it.
+            (arrow == VK_LEFT ? place.right : arrow == VK_RIGHT ? place.left : arrow == VK_UP ? place.bottom : place.top) = arrow == VK_LEFT || arrow == VK_RIGHT ? across : along;
+        }
+        const RECT now = frameOf(main);
+        const auto isAt = [](long is, long wanted, long edge) { return std::abs(is - wanted) <= (wanted == edge ? 1 : 2); };
+        check(isAt(now.left, place.left, work.left) && isAt(now.top, place.top, work.top) && isAt(now.right, place.right, work.right) && isAt(now.bottom, place.bottom, work.bottom),
+              step + ": it is where Windows puts it", print(now) + " instead of " + print(place) + " in " + print(work));
+        front(main);
+        look(step, plain());
     }
 
     void states()
@@ -1844,22 +2057,17 @@ private:
 
         if (m_wine || !FindWindowW(L"Shell_TrayWnd", nullptr)) { m_report.skip("states: snapping needs Windows' own shell"); return; }
         roomyMode({ 1920, 1080 });
-        for (const auto& [key, name] : { std::pair { WORD(VK_LEFT), "left" }, std::pair { WORD(VK_RIGHT), "right" } })
+        snapTo("snapped-left", { VK_LEFT });
+        snapTo("snapped-right", { VK_RIGHT });
+        // At 150 percent half of 1920 is 640 for a program and a quarter 640 x 336, as on many a laptop.
+        for (const auto& [percent, step] : offeredScales("snapped"))
         {
-            ShowWindow(main, SW_RESTORE);
-            settle();
-            front(main);
-            press({ VK_LWIN, key });
-            settle();
-            press({ VK_ESCAPE }); // Closes Windows' offer of what to put in the other half.
-            const RECT work = monitorOf(frameOf(main)).rcWork, now = frameOf(main);
-            const long half = (work.left + work.right) / 2;
-            const bool snapped = key == VK_LEFT ? std::abs(now.left - work.left) <= 1 : std::abs(now.right - work.right) <= 1;
-            check(snapped && std::abs(now.top - work.top) <= 1 && std::abs(now.bottom - work.bottom) <= 1 && std::abs((key == VK_LEFT ? now.right : now.left) - half) <= 2,
-                  print("states: snaps to the %s half", name), print(now) + " in " + print(work));
-            front(main);
-            look(print("snapped-%s", name), plain());
+            if ((percent != 125 && percent != 150) || !scaleTo(percent, step, "snapped")) { continue; }
+            snapTo(print("snapped-left-at-%d", percent), { VK_LEFT });
+            snapTo(print("snapped-quarter-at-%d", percent), { VK_LEFT, VK_UP });
         }
+        scaleBack();
+        settle();
         ShowWindow(main, SW_RESTORE);
         if (!(currentMode() == was)) { switchBack(); }
         settle();
@@ -2708,6 +2916,7 @@ private:
     std::wstring m_file, m_profile;
     std::unique_ptr<Program> m_program;
     std::string m_mode;                ///< Of the running program: Full or Dock.
+    std::string m_looks;               ///< More settings for the programs that are started next.
     RECT m_place {};                   ///< Of the main window when the group began.
     bool m_displays = false, m_wine = false;
     bool m_wineDraws = true;           ///< Until the mode changes or a foreign window comes, Wine's pictures are right.

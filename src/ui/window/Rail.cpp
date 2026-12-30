@@ -29,7 +29,7 @@ protected:
         state.chosen = m_chosen;
         QPainter painter(this);
         theme.paintPlate(painter, rect(), state, nullptr);
-        const int side = theme.measure(20);
+        const double side = std::min(double(theme.measure(20)), height() * .7); // In a low window there is less room, see Rail::place().
         QRectF place(0, 0, side, side);
         place.moveCenter(QRectF(rect()).center());
         drawGlyph(painter, m_glyph, place, theme.buttonText(ButtonLook::Sign, state));
@@ -72,10 +72,15 @@ void Rail::place()
 {
     const int pitch = ServiceList::pitch();
     const int foot = 6;
-    const int list = m_apps->heightWithin(std::max(pitch, height() - 2 * pitch - foot));
+    // Where the list goes on at both ends, its arrows take a row and a half, and one app has to be in sight between them. In a low
+    // window the two signs give way for that, down to little more than what is drawn on them.
+    const int enough = m_apps->heightWithin(2 * pitch + pitch / 2);
+    const int sign = std::clamp((height() - foot - enough) / 2, theme::current().measure(22), pitch);
+    const int room = std::max(pitch, height() - 2 * sign - foot);
+    const int list = sign < pitch ? std::min(enough, room) : m_apps->heightWithin(room);
     m_apps->setGeometry(0, 0, width(), list);
-    m_add->setGeometry(0, list, width(), pitch);
-    m_settings->setGeometry(0, height() - foot - pitch, width(), pitch);
+    m_add->setGeometry(0, list, width(), sign);
+    m_settings->setGeometry(0, height() - foot - sign, width(), sign);
 }
 
 } // namespace hub

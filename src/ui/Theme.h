@@ -253,7 +253,7 @@ public:
     virtual void paintTilePicture(QPainter& painter, const QRectF& rect, const rail::Tile& tile, const ControlState& state, const TileMotion& motion) const;
     virtual void paintTileMarks(QPainter& painter, const QRectF& rect, const rail::Tile& tile, const ControlState& state, const TileMotion& motion) const;
     virtual void paintPlate(QPainter& painter, const QRectF& tile, const ControlState& state, const Service* service) const;
-    QRectF plateOf(const QRectF& tile) const;                   ///< Where that plate lies.
+    QRectF plateOf(const QRectF& tile) const;                   ///< Where that plate lies. A low tile has a flat one.
 
     /**
      * What marks the chosen one among several, an app in the rail or a word of a choice, is a clear drop: at rest it lies below

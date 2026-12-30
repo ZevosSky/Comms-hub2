@@ -701,7 +701,11 @@ void Run::look(Findings& findings)
 {
     if (!findings.seen.isEmpty()) { return; }
     QJsonArray screen;
-    for (const ScreenWindow& one : m_player->input().windows()) { screen.append(one.told() + (one.isOurs ? u" (ours)"_s : QString()) + (one.isInFront ? u" (in front)"_s : QString())); }
+    for (const ScreenWindow& one : m_player->input().windows())
+    {
+        screen.append(one.told() + (one.isOurs ? u" (ours)"_s : QString()) + (one.isInFront ? u" (in front)"_s : QString())
+            + (one.isAlwaysOnTop ? u" (always on top)"_s : QString()) + (one.owner.isEmpty() ? QString() : u" (belongs to \"%1\")"_s.arg(one.owner.simplified().left(60))));
+    }
     const QString name = u"%1"_s.arg(m_step, 5, 10, '0'_L1);
     findings.seen = { { "state"_L1, toJson(stateOf(hub(), *m_pages)) }, { "picture"_L1, m_trace.picture(name, false) }, { "forLog"_L1, m_trace.pictureForLog(name) } };
     if (!screen.isEmpty()) { findings.seen.insert("screen"_L1, screen); }

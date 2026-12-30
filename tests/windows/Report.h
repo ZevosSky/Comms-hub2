@@ -80,13 +80,12 @@ struct Picture
     }
 };
 
-/** The whole desktop, all monitors. */
-inline Picture photograph()
+/** A part of the desktop. */
+inline Picture photograph(const RECT& area)
 {
     Picture picture;
-    const int left = GetSystemMetrics(SM_XVIRTUALSCREEN), top = GetSystemMetrics(SM_YVIRTUALSCREEN);
-    const int width = GetSystemMetrics(SM_CXVIRTUALSCREEN), height = GetSystemMetrics(SM_CYVIRTUALSCREEN);
-    picture.area = { left, top, left + width, top + height };
+    const int left = area.left, top = area.top, width = widthOf(area), height = heightOf(area);
+    picture.area = area;
     picture.pixels.resize(static_cast<size_t>(width) * static_cast<size_t>(height));
     const HDC screen = GetDC(nullptr);
     const HDC memory = CreateCompatibleDC(screen);
@@ -101,6 +100,13 @@ inline Picture photograph()
     DeleteDC(memory);
     ReleaseDC(nullptr, screen);
     return picture;
+}
+
+/** The whole desktop, all monitors. */
+inline Picture photograph()
+{
+    const int left = GetSystemMetrics(SM_XVIRTUALSCREEN), top = GetSystemMetrics(SM_YVIRTUALSCREEN);
+    return photograph(RECT { left, top, left + GetSystemMetrics(SM_CXVIRTUALSCREEN), top + GetSystemMetrics(SM_CYVIRTUALSCREEN) });
 }
 
 /** The picture's own pixels, borrowed. */
@@ -155,7 +161,7 @@ public:
 private:
     static constexpr int Width = 960;
     static constexpr size_t MostBytesEach = 45 * 1024;
-    static constexpr size_t MostBytes = 800 * 1024;
+    static constexpr size_t MostBytes = 1000 * 1024;
 
     /** Empty when it cannot be made small enough. */
     static std::string shrunk(const Picture& picture)
@@ -214,7 +220,7 @@ private:
     std::vector<Small> m_pictures;
     std::set<std::string> m_known;
     size_t m_bytes = 0;
-    int m_leftForChosen = 14, m_leftForFailures = 14;
+    int m_leftForChosen = 20, m_leftForFailures = 14;
 };
 
 // ---------------------------------------------------------------- lines

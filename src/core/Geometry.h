@@ -16,7 +16,9 @@
 namespace hub::geometry
 {
 
-inline constexpr QSize MainMinimum { 800, 560 };
+/** Inside the frame. With the system's frame around it this fits into half of a screen that is 1280 wide, or into a quarter of
+ *  1280 x 720: a small laptop, or 1920 x 1080 at 150 %. A window that is larger than that cannot be snapped there. */
+inline constexpr QSize MainMinimum { 600, 300 };
 inline constexpr QSize MainDefault { 1440, 960 };
 /** Room for a title bar of the system above the main window. Windows needs 31 at every scale, others are about as high. */
 inline constexpr int TitleBar = 31;

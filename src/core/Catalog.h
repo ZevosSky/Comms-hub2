@@ -1,6 +1,6 @@
 /**
  * @file Catalog.h
- * @brief The ready-made apps: one row each for the seven that come with the program and for the mail providers behind "+".
+ * @brief The ready-made apps: one row each for the seven that come with the program and for those that "+" offers.
  *
  * A row is found by the address somebody typed, as a whole host over https. Never by a name, a picture, an id, or by where a
  * page went. So an app that was added by hand has the same rules, and a look-alike has none.
@@ -60,6 +60,7 @@ struct App
     bool onlyNamed = false;                ///< Its site holds other things, too: only the hosts named here are its own.
     bool wakesAtHome = false;              ///< Inner addresses expire: a new page opens at the app's own address.
     bool offered = false;                  ///< In the resting list. The table's order is the list's order.
+    bool isChat = false;                   ///< Messages and not mail: who looks for "mail" does not mean it.
 };
 
 std::span<const App> all();

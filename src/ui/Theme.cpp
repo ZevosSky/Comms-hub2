@@ -90,15 +90,15 @@ void announce(QWidget* source, const QString& text, bool urgent)
 namespace
 {
 
-/** The mark of a mail app that came from "+". Taken from its picture, and readable on the plate of the open app. */
-struct MailColour
+/** The mark of an app that came from "+". Taken from its picture, and readable on the plate of the open app. */
+struct OfferedColour
 {
     QLatin1StringView key;
     QRgb dark;
     QRgb light;
 };
 
-constexpr MailColour MailColours[] = {
+constexpr OfferedColour OfferedColours[] = {
     { QLatin1StringView("outlook"), 0xff5aa9ee, 0xff1668b8 },
     { QLatin1StringView("outlook-work"), 0xff7cbcf2, 0xff0a4a8a },
     { QLatin1StringView("yahoo"), 0xffa98bff, 0xff5f01d1 },
@@ -108,6 +108,7 @@ constexpr MailColour MailColours[] = {
     { QLatin1StringView("gmx"), 0xff7f9fe8, 0xff1c449b },
     { QLatin1StringView("webde"), 0xffffd500, 0xff7a6400 },
     { QLatin1StringView("fastmail"), 0xff5fb4f5, 0xff14406b },
+    { QLatin1StringView("google-messages"), 0xff45c4b0, 0xff0f766e },
 };
 
 QEasingCurve bezier(QPointF first, QPointF second)
@@ -208,7 +209,7 @@ QColor Theme::appColour(const Service& service) const
 {
     if (const catalog::App* app = catalog::rowOf(service))
     {
-        for (const MailColour& mail : MailColours) { if (app->key == mail.key) { return QColor(m_setting.dark ? mail.dark : mail.light); } }
+        for (const OfferedColour& own : OfferedColours) { if (app->key == own.key) { return QColor(m_setting.dark ? own.dark : own.light); } }
     }
     const std::pair<QLatin1StringView, QRgb> known[] = {
         { QLatin1StringView("gmail"), m_appColours.gmail }, { QLatin1StringView("calendar"), m_appColours.calendar }, { QLatin1StringView("tasks"), m_appColours.tasks },
@@ -370,7 +371,8 @@ void Theme::paintTab(QPainter& painter, const QRectF& rect, const QString& text,
 QRectF Theme::plateOf(const QRectF& tile) const
 {
     const double side = measure(m_measures.plate);
-    return { tile.center().x() - side / 2, tile.center().y() - side / 2, side, side };
+    const double height = std::min(side, tile.height() - 2);
+    return { tile.center().x() - side / 2, tile.center().y() - height / 2, side, height };
 }
 
 void Theme::paintPlate(QPainter& painter, const QRectF& tile, const ControlState& state, const Service*) const

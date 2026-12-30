@@ -75,18 +75,23 @@ jobs:
       - name: Unit tests
         timeout-minutes: 25
         run: python tests/run.py build -j 2 --timeout 240 -E "^tst_engine_views"
-      # ctest runs the test programs without a desktop. This one knows more with one: what only Windows does to a window.
+      # ctest runs the test programs without a desktop. These know more with one: what only Windows does to a window.
       - name: Windows and their places, on the desktop
         if: ${{ !cancelled() }}
         timeout-minutes: 5
         shell: pwsh
         run: |
-          $p = Start-Process build/tst_ui_window_home.exe "-platform", "windows", "-o", "window-home.txt,txt" -PassThru
-          $null = $p.Handle # Without this the exit code stays empty.
-          $ended = $p.WaitForExit(200000)
-          if (-not $ended) { $p.Kill($true) }
-          Get-Content window-home.txt
-          if (-not $ended -or $p.ExitCode -ne 0) { exit 1 }
+          $failed = $false
+          foreach ($test in "tst_ui_window_home", "tst_ui_windows aQuestionIsAboveTheDock") {
+            $name, $only = -split $test
+            $p = Start-Process "build/$name.exe" "-platform windows -o $name.txt,txt $only" -PassThru
+            $null = $p.Handle # Without this the exit code stays empty.
+            $ended = $p.WaitForExit(140000)
+            if (-not $ended) { $p.Kill($true) }
+            Get-Content "$name.txt"
+            if (-not $ended -or $p.ExitCode -ne 0) { $failed = $true }
+          }
+          if ($failed) { exit 1 }
       - name: Stage and pack
         if: ${{ !cancelled() }}
         shell: pwsh
@@ -305,6 +310,44 @@ jobs:
           name: update-check-linux
           if-no-files-found: error
           path: out/build/update-check
+
+  # README.md says that Visual Studio 2022 is enough, but the job "windows" has a newer compiler, which is silent about things that the one of
+  # 2022 warns of. This only compiles, with the last one of 2022, which the machine has beside its own: some ten minutes beside the other jobs.
+  # Nothing that is shipped comes from it and what it finds are warnings, so before a release and in a run by hand is often enough.
+  windows-2022:
+    name: Compiles with Visual Studio 2022
+    if: inputs.release || github.event_name == 'workflow_dispatch'
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Compiler
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.14.44.17.14.x86.x64 -property installationPath
+          if (-not $vs) { throw "This machine no longer has the compiler of Visual Studio 2022" }
+          cmd /c "call `"$vs\VC\Auxiliary\Build\vcvars64.bat`" -vcvars_ver=14.44 >nul && set" | ForEach-Object {
+            $name, $value = $_ -split '=', 2
+            if ([Environment]::GetEnvironmentVariable($name) -cne $value) { "$name=$value" >> $env:GITHUB_ENV }
+          }
+      - name: Get Qt and the WebView2 SDK
+        shell: bash
+        timeout-minutes: 15
+        run: |
+          pip install --disable-pip-version-check --require-hashes --only-binary=:all: -r packaging/windows/aqtinstall.txt
+          python packaging/windows/get-qt.py "$RUNNER_TEMP/qt"
+          python packaging/fetch.py webview2 "$RUNNER_TEMP/webview2"
+      # Also what no other build here compiles with warnings as errors: the labs.
+      - name: Build
+        shell: pwsh
+        timeout-minutes: 30
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ("$env:VCToolsVersion" -notlike "14.44.*") { throw "Not the compiler of Visual Studio 2022, but $env:VCToolsVersion" }
+          cmake -G Ninja -S . -B build -DCMAKE_CXX_COMPILER=cl -DCMAKE_BUILD_TYPE=Release -DCOMMSHUB_WERROR=ON "-DCMAKE_PREFIX_PATH=$env:QT_FOLDER" "-DCOMMSHUB_WEBVIEW2_SDK=$env:RUNNER_TEMP/webview2"
+          cmake --build build --target all desktop-test update-check stress webview2_lab disk_lab access_lab hardening_lab broken_update -- -k 0
 
   # The .rpm is made on Ubuntu. Before a release, and in a run by hand, it goes onto the systems that it is for: it is installed there, asked
   # for its version, searched for missing libraries, and removed. The images are pinned like the actions, by the digest that

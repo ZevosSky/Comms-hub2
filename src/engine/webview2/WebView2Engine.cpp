@@ -216,7 +216,8 @@ std::unique_ptr<Engine> Engine::create(const EngineOptions& options, QString* er
             QDir::toNativeSeparators(options.profileRoot)));
     }
 
-    auto runtime = std::make_shared<Runtime>(*loader, options.profileRoot, options.store, options.isGuest ? Guest::Yes : Guest::No);
+    auto runtime = std::make_shared<Runtime>(*loader, options.profileRoot, options.store, options.isGuest ? Guest::Yes : Guest::No,
+                                             options.beginsNewLogs && !options.isGuest);
     if (FAILED(runtime->apartmentResult()) || !runtime->parkingWindow()) { return refuse(describeError(E_HANDLE)); }
 
     // Asked first, because creating the environment reports a missing runtime only with a bare error code.

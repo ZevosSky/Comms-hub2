@@ -4,6 +4,7 @@
  */
 #include "boxes/Box.h"
 #include "core/Catalog.h"
+#include "core/Geometry.h"
 #include "ui/Glass.h"
 #include "ui/Motion.h"
 #include "ui/Words.h"
@@ -28,6 +29,7 @@
 #include <QPixmapCache>
 #include <QRandomGenerator>
 #include <QScrollBar>
+#include <QSet>
 #include <QStyleHints>
 #include <QTimer>
 
@@ -119,6 +121,20 @@ void countBlocks()
                                                                             [](const volatile void* block) { if (block) { --s_blocks; } });
     QVERIFY(s_counting > 0);
 #endif
+}
+
+/** More apps than a low window has room for, and one with a long name is open. */
+HubSnapshot crowded()
+{
+    HubSnapshot snapshot = preview::sample();
+    snapshot.services.first().service.name = QStringLiteral("A rather long name of an app that is open");
+    for (int index = 0; index < 6; ++index)
+    {
+        ServiceRow extra = preview::row(QStringLiteral("x%1").arg(index), QStringLiteral("Extra"), QStringLiteral("https://x.example/"), QStringLiteral("builtin:globe"), ServiceStatus::Idle);
+        extra.badge = index == 4 ? 41 : 0;
+        snapshot.services.append(extra);
+    }
+    return snapshot;
 }
 
 } // namespace
@@ -901,7 +917,7 @@ private slots:
         }
     }
 
-    /** In the smallest window with the largest text a message still has room to be read, and leaves everything as it was. */
+    /** In a small window with the largest text a message still has room to be read, and leaves everything as it was. */
     void aMessageHasRoom_data() { pictures_data(); }
     void aMessageHasRoom()
     {
@@ -961,7 +977,7 @@ private slots:
         }
     }
 
-    /** What is said of the encryption is there as a whole in the smallest window, for the settings are closed then. */
+    /** What is said of the encryption is there as a whole in a small window, for the settings are closed then. */
     void whatIsSaidOfTheEncryptionFits()
     {
         using Obstacle = DiskProtection::Obstacle;
@@ -1020,7 +1036,7 @@ private slots:
         }
     }
 
-    /** What an app's page says when it did not load, beside the open panel in the smallest window. */
+    /** What an app's page says when it did not load, beside the open panel in a small window. */
     void aStateIsWholeInANarrowWindow_data() { pictures_data(); }
     void aStateIsWholeInANarrowWindow()
     {
@@ -2279,6 +2295,277 @@ private slots:
         dock.dock->collapse();
         save(topLevel(Handle), "13-trigger");
         dock.dock->showPage(nullptr);
+    }
+
+    void everythingFitsIntoTheSmallestWindow_data() { pictures_data(); }
+    /** Nothing lies on anything else, and nothing outside, in the largest text as well. What there is no room for has gone. */
+    void everythingFitsIntoTheSmallestWindow()
+    {
+        QFETCH(QString, theme);
+        QFETCH(Appearance, appearance);
+        for (const auto& [scale, systemBar] : { std::pair(1.0, false), std::pair(1.25, false), std::pair(1.5, false), std::pair(1.5, true) })
+        {
+            m_scale = scale;
+            use(appearance, theme);
+            HubSnapshot snapshot = crowded();
+            snapshot.settings.systemTitleBar = systemBar;
+            Shell shell(false, geometry::MainMinimum, snapshot);
+            MainWindow* window = shell.window.get();
+            QCOMPARE(window->size(), geometry::MainMinimum);
+            FakePage page;
+            window->showPage(&page);
+            auto* const title = window->findChild<TitleBarView*>();
+            const auto apart = [&](const char* when)
+            {
+                QVERIFY(atRest(window));
+                settle();
+                for (const QWidget* part : { static_cast<QWidget*>(title), static_cast<QWidget*>(window->findChild<RailView*>()), static_cast<QWidget*>(window->findChild<FindBarView*>()) })
+                {
+                    if (!part || !part->isVisible() || !window->rect().contains(QRect(part->mapTo(window, QPoint()), part->size()))) { continue; }
+                    QList<QWidget*> all = part->findChildren<QWidget*>(Qt::FindDirectChildrenOnly);
+                    all.removeIf([](const QWidget* one) { return !one->isVisible() || one->size().isEmpty(); });
+                    QVERIFY(all.size() >= 3);
+                    for (const QWidget* one : std::as_const(all))
+                    {
+                        const auto say = [&] { return QStringLiteral("%1 at %2, %3 (%4)").arg(QLatin1String(when)).arg(scale).arg(QLatin1String(one->metaObject()->className()), one->accessibleName()); };
+                        QVERIFY2(part->rect().contains(one->geometry()), qPrintable(say()));
+                        for (const QWidget* other : std::as_const(all)) { QVERIFY2(one == other || !one->geometry().intersects(other->geometry()), qPrintable(say() + u'/' + other->accessibleName())); }
+                    }
+                }
+            };
+            apart("nothing special");
+            for (const auto& [text, offer] : { std::pair(QStringLiteral("Gmail tried to open a site without a click."), QStringLiteral("Open")),
+                                               std::pair(QStringLiteral("A security update of the browser engine is waiting. Quit Comms Hub and start it again to use it."), QString()) })
+            {
+                window->showStatus(text, offer.isEmpty() ? Tone::Error : Tone::Info, { offer, [] {} });
+                apart("with a message");
+                if (QTest::currentTestFailed()) { return; }
+                int beside = title->findChild<MessageStrip*>()->width();
+                for (const QAbstractButton* button : title->findChild<MessageStrip*>()->findChildren<QAbstractButton*>())
+                {
+                    if (!button->isVisible()) { continue; }
+                    QVERIFY(title->findChild<MessageStrip*>()->rect().contains(button->geometry()));
+                    beside = std::min(beside, button->x());
+                }
+                QVERIFY2(beside >= theme::current().measure(125), qPrintable(QStringLiteral("%1: %2").arg(scale).arg(beside))); // Some words in two lines.
+                QVERIFY(buttonNamed(title, QStringLiteral("Dismiss message")));
+                window->findChild<Messages*>()->dismiss();
+            }
+            window->openFind();
+            window->setFindResult(2, 7);
+            apart("with the find bar");
+            if (QTest::currentTestFailed()) { return; }
+            QVERIFY(buttonNamed(window, QStringLiteral("Dock mode")) && buttonNamed(window, QStringLiteral("Reload")));
+
+            // Every app comes into sight between the arrows of the list, and the two signs below it stay whole.
+            QSet<QString> seen;
+            for (int turn = 0; turn < 30; ++turn)
+            {
+                QVERIFY(atRest(window));
+                for (AppTile* one : window->findChildren<AppTile*>())
+                {
+                    const QWidget* const hit = window->childAt(one->mapTo(window, one->rect().center()));
+                    if (one->isVisible() && (hit == one || one->isAncestorOf(hit))) { seen.insert(one->id()); }
+                }
+                QAbstractButton* down = nullptr;
+                for (QAbstractButton* one : window->findChild<RailView*>()->findChildren<QAbstractButton*>())
+                {
+                    const bool isArrow = one->isVisible() && one->isEnabled() && one->accessibleName().startsWith(QStringLiteral("More apps"));
+                    if (isArrow && (!down || one->y() > down->y())) { down = one; }
+                }
+                if (!down || (turn > 0 && down->y() == 0)) { break; }
+                QTest::mouseClick(down, Qt::LeftButton);
+            }
+            const auto enabled = std::ranges::count_if(snapshot.services, [](const ServiceRow& each) { return each.service.enabled; });
+            QVERIFY2(seen.size() == enabled, qPrintable(QStringLiteral("%1: %2 of %3").arg(scale).arg(seen.size()).arg(enabled)));
+            page.setParent(nullptr);
+        }
+    }
+
+    void theSettingsTakeThePlaceOfThePage_data() { pictures_data(); }
+    /** Where a page would get less than any can manage with beside them, it waits at its size until it is asked for. */
+    void theSettingsTakeThePlaceOfThePage()
+    {
+        QFETCH(QString, theme);
+        QFETCH(Appearance, appearance);
+        for (const double scale : { 1.0, 1.5 })
+        {
+            m_scale = scale;
+            use(appearance, theme);
+            Shell shell(false, geometry::MainMinimum);
+            MainWindow* window = shell.window.get();
+            FakePage page;
+            window->showPage(&page);
+            page.setFocus();
+            QVERIFY(atRest(window));
+            const QSize whole = page.size();
+            const auto placeOf = [&](const QWidget* one) { return QRect(one->mapTo(window, QPoint()), one->size()); };
+            const auto covered = [&] { return atRest(window) && placeOf(&page).left() >= window->width() && page.size() == whole; };
+            const auto back = [&] { return atRest(window) && !window->isSidebarOpen() && window->rect().contains(placeOf(&page)) && page.size() == whole; };
+            const auto open = [&] { click(buttonNamed(window, QStringLiteral("Settings"))); settle(); };
+            QVERIFY(back());
+            open();
+            QVERIFY(covered());
+            const auto panel = [&] { return window->findChild<PanelView*>(); };
+            QCOMPARE(placeOf(panel()).right(), window->rect().right());
+            QCOMPARE(panel()->x(), window->findChild<RailView*>()->width());
+            // What is typed now is not for the page, and Tab does not lead there.
+            QVERIFY(!page.hasFocus());
+            window->showPlaceholder({ .title = QStringLiteral("Gmail didn't load"), .offer = PagePlaceholder::Offer::Retry, .service = shell.app.snapshot.services.constFirst().service }, &page);
+            QTRY_VERIFY(window->findChild<PageStateView*>());
+            // Not for a moment either: an engine takes the keyboard on its own time.
+            QStringList behind;
+            QObject listener;
+            connect(qApp, &QApplication::focusChanged, &listener, [&](QWidget*, const QWidget* now)
+            {
+                if (now && window->isAncestorOf(now) && placeOf(now).left() >= window->width()) { behind.append(QLatin1String(now->metaObject()->className())); }
+            });
+            for (QWidget* shown : { static_cast<QWidget*>(nullptr), static_cast<QWidget*>(&page) })
+            {
+                if (shown) { window->showPage(shown); }
+                for (const Qt::Key key : { Qt::Key_Tab, Qt::Key_Backtab })
+                {
+                    QSet<const QWidget*> stops;
+                    for (int stop = 0; stop < 60; ++stop)
+                    {
+                        QTest::keyClick(window->focusWidget() ? window->focusWidget() : window, key);
+                        QVERIFY(window->focusWidget() && window->rect().contains(placeOf(window->focusWidget()).center()));
+                        stops.insert(window->focusWidget());
+                    }
+                    QVERIFY2(behind.isEmpty(), qPrintable(behind.join(u' ')));
+                    for (const char* name : { "Settings", "Close the settings", "Dock mode", "Add an app" })
+                    {
+                        const QWidget* const one = buttonNamed(window, QString::fromLatin1(name));
+                        QVERIFY2(!one || !(one->focusPolicy() & Qt::TabFocus) || stops.contains(one), name);
+                    }
+                }
+            }
+            qApp->disconnect(&listener);
+            // Whatever asks for the page brings it back: its app in the rail, moving in it, the search.
+            click(tile(window, shell.app.snapshot.activeId));
+            QVERIFY(back());
+            open();
+            click(tile(window, QStringLiteral("slack")));
+            QVERIFY(back());
+            open();
+            click(buttonNamed(window, QStringLiteral("Reload")));
+            QVERIFY(back());
+            open();
+            window->openFind();
+            QVERIFY(atRest(window) && !window->isSidebarOpen() && window->findChild<FindBarView*>()->isVisible());
+            QTest::keyClick(window->focusWidget(), Qt::Key_Escape);
+            open();
+            click(buttonNamed(window, QStringLiteral("Close the settings")));
+            QVERIFY(back());
+            QVERIFY(page.hasFocus());
+            // With more room it stands beside them, and it goes when the room does.
+            open();
+            window->resize(theme::current().measure(980), 700);
+            QVERIFY(atRest(window) && window->isSidebarOpen() && page.width() >= 320 && window->rect().contains(placeOf(&page)));
+            QCOMPARE(placeOf(panel()).width(), theme::current().panelWidth());
+            page.setFocus();
+            window->resize(geometry::MainMinimum);
+            QVERIFY(covered() && !page.hasFocus());
+            page.setParent(nullptr);
+        }
+    }
+
+    /** Behind the settings nobody sees an open find bar: there "Find in page" leads back to it and does not close it. */
+    void findLeadsBackToItsBar()
+    {
+        for (const char* theme : { "soft", "type" })
+        {
+            use(Appearance::Dark, QString::fromLatin1(theme));
+            Shell shell(false, { 700, 560 });
+            MainWindow* window = shell.window.get();
+            FakePage page;
+            window->showPage(&page);
+            window->openFind();
+            const auto isFindOpen = [&] { const auto* bar = window->findChild<FindBarView*>(); return bar && bar->isVisible() && bar->isEnabled(); };
+            QVERIFY(atRest(window) && isFindOpen());
+            window->toggleSidebar();
+            QVERIFY(atRest(window) && window->isPageCovered());
+            click(buttonNamed(window, QStringLiteral("Find in page")));
+            QVERIFY(atRest(window) && !window->isPageCovered() && isFindOpen());
+            click(buttonNamed(window, QStringLiteral("Find in page")));
+            QVERIFY(atRest(window) && !isFindOpen());
+            page.setParent(nullptr);
+        }
+    }
+
+    void aMessageLiesOnNoRows_data() { pictures_data(); }
+    /** In a narrow window it is above the panel, whose rows go on below the title bar in one of the looks. */
+    void aMessageLiesOnNoRows()
+    {
+        QFETCH(QString, theme);
+        QFETCH(Appearance, appearance);
+        for (const double scale : { 1.0, 1.25, 1.5 })
+        {
+            m_scale = scale;
+            use(appearance, theme);
+            Shell shell(false, geometry::MainMinimum, crowded());
+            MainWindow* window = shell.window.get();
+            window->toggleSidebar();
+            const auto say = [&] { window->showStatus(QStringLiteral("The file couldn't be saved: the disk is full."), Tone::Error); return atRest(window); };
+            QVERIFY(say());
+            auto* const strip = window->findChild<MessageStrip*>();
+            QRect words(strip->mapTo(window, QPoint()), strip->size());
+            words.setBottom(words.bottom() - 6);            // There its ground begins to fade.
+            const auto picture = [&](int position)
+            {
+                window->findChild<PanelView*>()->setScrollPosition(position);
+                return say() ? window->grab(words).toImage() : QImage(); // Said again: a slow machine takes longer than it stays.
+            };
+            const QImage alone = picture(0);
+            QVERIFY(!alone.isNull());
+            for (int position = 12; position <= 96; position += 12) { QVERIFY2(picture(position) == alone, qPrintable(QStringLiteral("%1 at %2").arg(position).arg(scale))); }
+        }
+    }
+
+    void theSmallestWindowInPictures_data() { pictures_data(); }
+    /** At its minimum: what may fold there, and what lies beside or below what. */
+    void theSmallestWindowInPictures()
+    {
+        if (qEnvironmentVariableIsEmpty("COMMSHUB_SHOTS")) { QSKIP("COMMSHUB_SHOTS is not set."); }
+        QFETCH(QString, theme);
+        QFETCH(Appearance, appearance);
+        const QString folder = QString::fromLatin1(QTest::currentDataTag());
+        QVERIFY(QDir(qEnvironmentVariable("COMMSHUB_SHOTS")).mkpath(folder));
+        FakePage page;
+        for (const double scale : { 1.0, 1.25, 1.5 })
+        {
+            m_scale = scale;
+            use(appearance, theme);
+            Shell shell(false, geometry::MainMinimum, crowded());
+            MainWindow* window = shell.window.get();
+            const auto save = [&](const char* name) { shoot(window, QStringLiteral("%1/small%2-%3").arg(folder).arg(int(scale * 100)).arg(QLatin1String(name))); };
+            window->showPage(&page);
+            save("closed");
+            window->showStatus(QStringLiteral("Gmail tried to open a site without a click."), Tone::Info, { QStringLiteral("Open"), [] {} });
+            save("message");
+            window->findChild<Messages*>()->dismiss();
+            window->openFind();
+            QTest::keyClicks(window->focusWidget(), QStringLiteral("swap"));
+            window->setFindResult(2, 7);
+            save("find");
+            QTest::keyClick(window->focusWidget(), Qt::Key_Escape);
+            window->toggleSidebar();
+            save("open");
+            window->showStatus(QStringLiteral("The file couldn't be saved: the disk is full."), Tone::Error);
+            save("open-message");
+            window->toggleSidebar();
+            window->showPlaceholder({ .title = QStringLiteral("Can't reach A rather long name of an app"), .body = QStringLiteral("The address was not found. Check your connection, then try again."),
+                                      .offer = PagePlaceholder::Offer::Retry, .error = QStringLiteral("ERR_NAME_NOT_RESOLVED"),
+                                      .address = QStringLiteral("https://mail.example.com/mail/u/0/#inbox"), .service = preview::sample().services.constFirst().service });
+            save("state");
+            window->editService({});
+            const QPointer<ServiceDialog> dialog = window->findChild<ServiceDialog*>();
+            QVERIFY(dialog);
+            shoot(dialog, QStringLiteral("%1/small%2-%3").arg(folder).arg(int(scale * 100)).arg(QStringLiteral("add")));
+            dialog->close();
+            settle();
+            page.setParent(nullptr);
+        }
     }
 
     void windowPictures_data() { pictures_data(); }

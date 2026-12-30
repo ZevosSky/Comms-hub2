@@ -89,6 +89,12 @@ the providers' help pages and from public reports. Where the app is not sure of 
 while "Show unread count in Favicon" is on in its settings. GMX opens at `www.gmx.net`: for a mailbox at gmx.com type that, or
 change the address to `www.gmx.com`.
 
+## Texts
+
+"+" also offers Google Messages, Google's own web page for the texts of an Android phone; it has not been tried with a phone yet.
+You pair it with the app of the same name on the phone, which has to stay online; some phones come with another one for texts. The sign-in
+is its own, not Gmail's. iMessage has no web page, so it cannot be added.
+
 ## Look
 
 The gear, or Ctrl+, opens the panel: the open app first, then all apps, then the settings. Their heading stands at the
@@ -179,7 +185,8 @@ So far this has happened in tests only, never with a release from GitHub.
 
 ## Build on Windows
 
-So far the Windows version has run on a build machine with Windows Server 2025 and one screen, not yet on anybody's PC.
+So far the Windows version has run on a build machine with Windows Server 2025, and once on a PC with Windows 11, with one screen each and without
+real accounts.
 
 You need:
 
@@ -330,8 +337,9 @@ Its limits:
 
 - **Quitting**, closing a pop-out, hiding or removing an app and changing its address ask first when something would be
   lost: a call, an unsent message, something unsaved or a download. They also ask when a page waits for an answer, because it
-  cannot say then what it holds. Logging out and shutting down do not ask, except perhaps on KDE Plasma with Wayland, which
-  may close the window like you would.
+  cannot say then what it holds. A page that is too slow to answer holds what it said last, as long as the list of apps shows
+  it. Logging out and shutting down do not ask, except perhaps on KDE Plasma with Wayland, which may close the window like you
+  would.
 - **A page that did not load** is tried again by itself: soon when there is no connection, otherwise every ten minutes, and
   within seconds when the network is back or the PC wakes up. A page that hangs is replaced when you press Reload or Home.
 - **Reload** asks first when the page came from a form, such as an order or a payment, because that would be sent again. A
@@ -374,7 +382,8 @@ comms-hub [--hidden] [--profile-dir <path>] [--self-test [--encrypt]] [--version
   anywhere else, shows no window, and takes five minutes at most. It prints one `PASS` or `FAIL` line per check, writes the
   same lines to a log file whose path is on the first line, and exits with 0 only when everything passed. A log without a
   last line means that the test hung and was ended. If it ends after "next: an https page", a part of the NSS library is
-  missing.
+  missing. It may run beside Comms Hub and beside another self-test: each has its own folder, ports and pages. But on a very busy PC
+  the time may not be enough, and then checks fail that are fine.
 - `--self-test --encrypt` does the same with encrypted sign-ins, and fails where this PC can't encrypt them. Your keyring is not asked.
 
   A Windows program with windows has no console of its own. The results appear when the output goes to a pipe or a file
@@ -622,6 +631,8 @@ that nobody sees draw nothing (see Pace); and where there is no graphics card, n
 - A new sign-in is written to the disk a few seconds after you have left a known sign-in page, and before the computer
   sleeps. After a power cut within the first minute a site may still ask again: some keep their sign-in in a storage of their
   own (`localStorage`), and no program can tell the browser when to write that.
+  If the browser is ended by force just while it writes there, that one change is lost and, as a rule, nothing after it: Comms Hub looks
+  for such a place before the browser starts again. Else the browser may lose whatever the app keeps there, at one start after the other.
 - On Windows a download no longer keeps an app awake once you close the pop-out that started it. An app may take a few
   seconds to open again right after it was closed: Edge has to let go of its sign-in first. If another program holds it, such
   as a backup, the app says so instead of opening signed out, and is tried again.
@@ -712,8 +723,9 @@ in the draft. Before the first release, also delete the paragraph "There is no r
 Then for each release:
 
 1. Raise the version in `CMakeLists.txt` and `packaging/windows/comms-hub.rc`, commit, and push it to `main`. Then start the Build
-   workflow for `main` by hand. That run takes the place of the one from the push and also installs the `.rpm` on Fedora and openSUSE, as
-   the release will. Only when it is green push the tag `v<version>`: a tag stays, so a mistake found after it has used up the number.
+   workflow for `main` by hand. That run takes the place of the one from the push. It also installs the `.rpm` on Fedora and openSUSE and
+   compiles everything with Visual Studio 2022, as the release will. Only when it is green push the tag `v<version>`: a tag stays, so a
+   mistake found after it has used up the number.
 2. GitHub builds and tests everything and then waits for you: approve it in the run of the workflow.
 3. It signs, and then asks the code of the new program on Linux and Windows whether it would take these files. If not, there is no
    release.
@@ -759,6 +771,9 @@ The engine tests need a display and a user other than root and, on Ubuntu 23.10 
 `build-test/comms-hub`, `build-test/tst_engine_views`, `build-test/tst_engine_devtools`, `build-test/tst_engine_vault` and
 `build-test/tst_app_mail`, made as in "Build on Linux". Those for the encrypted folder are skipped without `fuse3`.
 
+- `COMMSHUB_SELF_TEST_STORAGE=mended build-test/comms-hub --self-test` ends the browser by force (on Linux only the pages) and starts
+  again for three minutes, and says at the first loss what lies on the disk. With `unmended` Comms Hub does nothing about it. On GitHub's
+  Windows: `windows-lab.yml` with "storage".
 - `COMMSHUB_TEST_MOUNT=1 build-test/tst_engine_views` runs all tests of the engine on the encrypted folder.
 - `COMMSHUB_TEST_KILLS=40 build-test/tst_engine_vault losesNothingToAKill` ends the browser, the helper and both by force while a page
   writes, 40 times each. For before a release; the usual run does it twice.

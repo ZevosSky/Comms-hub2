@@ -56,6 +56,11 @@ SecretKey keyOf(int first)
 QByteArray hex(const void* data, std::size_t bytes) { return QByteArray(static_cast<const char*>(data), qsizetype(bytes)).toHex(); }
 QByteArray hex(const SecretKey& key) { return hex(key.data(), SecretKey::Bytes); }
 
+#ifdef Q_OS_UNIX
+/** Where these bytes are now. Never kept: an assignment gives the memory back, and libcrypto would go on writing there. */
+std::uint8_t* raw(QByteArray& bytes) { return reinterpret_cast<std::uint8_t*>(bytes.data()); }
+#endif
+
 /** A vault with these keys, under keyOf(9). */
 VaultFile vaultWith(const MasterKeys& masters)
 {
@@ -655,28 +660,29 @@ void TestVaultFile::contentsOfAFile()
     QByteArray plain(3 * 4096, '\0');
     for (qsizetype i = 0; i < plain.size(); ++i) { plain[i] = char(i * 7 + i / 256); }
     QByteArray bytes = plain;
-    auto* data = reinterpret_cast<std::uint8_t*>(bytes.data());
-    QVERIFY(cipher.encrypt(data, 0, std::size_t(bytes.size())));
+    QVERIFY(cipher.encrypt(raw(bytes), 0, std::size_t(bytes.size())));
     QCOMPARE(bytes.first(32).toHex(), "190f94abbe7da80e98e4595904e907a0a858d99aacfc14efe8ece434b2f1f24b"_ba);
     QCOMPARE(bytes.sliced(4096, 16).toHex(), "2220fcae92691ab0099445df3970dfda"_ba);
     QCOMPARE(bytes.sliced(8192, 16).toHex(), "ad910b50ed133ad4368cabd1cb512e65"_ba);
     QCOMPARE(bytes.last(16).toHex(), "a62a5b377347400082b4ce4e1e0d1776"_ba);
-    QVERIFY(cipher.decrypt(data, 0, std::size_t(bytes.size())));
+    QVERIFY(cipher.decrypt(raw(bytes), 0, std::size_t(bytes.size())));
     QCOMPARE(bytes, plain);
     // Far behind what fits into 32 bits.
     const std::uint64_t far = ((std::uint64_t(1) << 33) + 5) * 4096;
-    QVERIFY(cipher.encrypt(data, far, 32));
+    QVERIFY(cipher.encrypt(raw(bytes), far, 32));
     QCOMPARE(bytes.first(32).toHex(), "1028390c7ea2ffb09f2becd15cc99f9a6505d8a15f8ad13c29e7a39dd7297ce1"_ba);
     // Another file, another key.
     FileCipher other(keyOf(0), counting<crypto::FileSalt>(101));
     bytes = plain;
-    QVERIFY(other.encrypt(data, 0, 4096));
-    QVERIFY(bytes.first(16).toHex() != "190f94abbe7da80e98e4595904e907a0"_ba);
-    QVERIFY(!cipher.encrypt(data, 16, 16));                 // Not where a unit begins.
-    QVERIFY(!cipher.encrypt(data, 0, 17));
+    QVERIFY(other.encrypt(raw(bytes), 0, 4096));
+    QCOMPARE(bytes.first(16).toHex(), "75e393c450d090318abb5764e432e03e"_ba);
+    QCOMPARE(bytes.sliced(4080, 16).toHex(), "59c9e6dc89e817cc338dbe9588c4d7ae"_ba);
+    QCOMPARE(bytes.sliced(4096), plain.sliced(4096));       // Nothing behind what it was given.
+    QVERIFY(!cipher.encrypt(raw(bytes), 16, 16));           // Not where a unit begins.
+    QVERIFY(!cipher.encrypt(raw(bytes), 0, 17));
     FileCipher moved = std::move(other);
     QVERIFY(moved.isReady());
-    QVERIFY(!moved.decrypt(data, 4096, 15));
+    QVERIFY(!moved.decrypt(raw(bytes), 4096, 15));
 }
 
 void TestVaultFile::blocksStandForThemselves()
@@ -684,13 +690,12 @@ void TestVaultFile::blocksStandForThemselves()
     FileCipher cipher(keyOf(0), counting<crypto::FileSalt>(1));
     QByteArray plain(2 * 4096, 'a');
     QByteArray stored = plain;
-    auto* data = reinterpret_cast<std::uint8_t*>(stored.data());
-    QVERIFY(cipher.encrypt(data, 0, std::size_t(stored.size())));
+    QVERIFY(cipher.encrypt(raw(stored), 0, std::size_t(stored.size())));
 
     // A block in the middle of a unit, written by itself: begins with the unit, and what comes before does not count.
     QByteArray part(4096 / 2 + 16, '?');
     part.replace(2048, 16, QByteArray(16, 'b'));
-    QVERIFY(cipher.encrypt(reinterpret_cast<std::uint8_t*>(part.data()), 4096, std::size_t(part.size())));
+    QVERIFY(cipher.encrypt(raw(part), 4096, std::size_t(part.size())));
     stored.replace(4096 + 2048, 16, part.sliced(2048, 16));
     plain.replace(4096 + 2048, 16, QByteArray(16, 'b'));
     // Two that never reached the disk, and one that is torn.
@@ -699,7 +704,7 @@ void TestVaultFile::blocksStandForThemselves()
     stored.replace(4096 + 4080, 16, QByteArray(16, '\0'));
     plain.replace(4096 + 4080, 16, QByteArray(16, '\0'));
     stored[3 * 16 + 1] = char(stored.at(3 * 16 + 1) ^ 1);
-    QVERIFY(cipher.decrypt(data, 0, std::size_t(stored.size())));
+    QVERIFY(cipher.decrypt(raw(stored), 0, std::size_t(stored.size())));
     QVERIFY(stored.sliced(3 * 16, 16) != plain.sliced(3 * 16, 16));
     stored.replace(3 * 16, 16, plain.sliced(3 * 16, 16));
     QCOMPARE(stored, plain);

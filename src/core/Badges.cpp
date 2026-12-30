@@ -100,11 +100,18 @@ bool looksLikeYear(const QRegularExpressionMatch& match)
     return !match.capturedView(0).contains(u'+') && plain && digits.size() == 4 && year >= 1900 && year <= 2100;
 }
 
+/** "(212) 555-0100", as a phone number is written in America, and what a page of texts may well be called: an area code, not a count. */
+bool looksLikePhone(const QString& title)
+{
+    static const QRegularExpression phone = pattern(uR"(^\s*\([0-9]{3}\)\s*[0-9]{3}[-.\s\x{2010}-\x{2015}][0-9]{4}\b)"_s);
+    return phone.match(title).hasMatch();
+}
+
 std::optional<int> parseGeneric(const QString& title)
 {
     static const QRegularExpression inbox = pattern(uR"(^\s*inbox\s*\(([0-9][0-9.,\s]*)\))"_s);
     const QRegularExpressionMatch leading = matchLeading(title);
-    if (leading.hasMatch() && !looksLikeYear(leading)) { return toCount(leading.capturedView(1)); }
+    if (leading.hasMatch() && !looksLikeYear(leading) && !looksLikePhone(title)) { return toCount(leading.capturedView(1)); }
     const QRegularExpressionMatch counted = inbox.match(title);
     return counted.hasMatch() ? std::optional<int>(toCount(counted.capturedView(1))) : zeroUnlessTransient(title);
 }

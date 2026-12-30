@@ -6,6 +6,7 @@
 
 #include "core/ConfigStore.h"
 #include "core/EngineAge.h"
+#include "engine/common/StorageLogs.h"
 #include "engine/qtwebengine/LivePage.h"
 #include "engine/qtwebengine/Processes.h"
 #include "engine/qtwebengine/ProfileHost.h"
@@ -257,6 +258,7 @@ std::shared_ptr<ProfileHost> QtWebEngineEngine::hostFor(const QString& id)
     if (m_seen.contains(id)) { waitForLastWrites(folder); }
     // Not everything could be deleted, and now somebody may sign in here anew.
     QFile::remove(folder + u'/' + DeleteMark);
+    if (m_options.beginsNewLogs) { beginNewLogs(folder + u"/data"_s, profileFolderOf(id)); }
     slot.host = ProfileHost::open(profileFolderOf(id), folder, m_guestScript, !m_options.goesOn && !m_seen.contains(id));
     if (!slot.host) { m_slots.erase(id); return nullptr; }
     m_seen.insert(id);

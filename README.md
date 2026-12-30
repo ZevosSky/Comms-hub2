@@ -627,6 +627,8 @@ that nobody sees draw nothing (see Pace); and where there is no graphics card, n
 - A new sign-in is written to the disk a few seconds after you have left a known sign-in page, and before the computer
   sleeps. After a power cut within the first minute a site may still ask again: some keep their sign-in in a storage of their
   own (`localStorage`), and no program can tell the browser when to write that.
+  If the browser is ended by force just while it writes there, that one change is lost and, as a rule, nothing after it: Comms Hub looks
+  for such a place before the browser starts again. Else the browser may lose whatever the app keeps there, at one start after the other.
 - On Windows a download no longer keeps an app awake once you close the pop-out that started it. An app may take a few
   seconds to open again right after it was closed: Edge has to let go of its sign-in first. If another program holds it, such
   as a backup, the app says so instead of opening signed out, and is tried again.
@@ -764,6 +766,9 @@ The engine tests need a display and a user other than root and, on Ubuntu 23.10 
 `build-test/comms-hub`, `build-test/tst_engine_views`, `build-test/tst_engine_devtools`, `build-test/tst_engine_vault` and
 `build-test/tst_app_mail`, made as in "Build on Linux". Those for the encrypted folder are skipped without `fuse3`.
 
+- `COMMSHUB_SELF_TEST_STORAGE=mended build-test/comms-hub --self-test` ends the browser by force (on Linux only the pages) and starts
+  again for three minutes, and says at the first loss what lies on the disk. With `unmended` Comms Hub does nothing about it. On GitHub's
+  Windows: `windows-lab.yml` with "storage".
 - `COMMSHUB_TEST_MOUNT=1 build-test/tst_engine_views` runs all tests of the engine on the encrypted folder.
 - `COMMSHUB_TEST_KILLS=40 build-test/tst_engine_vault losesNothingToAKill` ends the browser, the helper and both by force while a page
   writes, 40 times each. For before a release; the usual run does it twice.

@@ -19,14 +19,21 @@
  * A page that owes an answer: silenceOf() says what can be told from outside, and the page itself names the storage that keeps it waiting or
  * refuses. COMMSHUB_SELF_TEST_WAKINGS=200 lets an app with something in every storage wake so many times, or as often as there is time for:
  * see storesAndWakes().
+ *
+ * If a page misses something, the lines before the FAIL say what it has instead and what lies on the disk: see SelfTestStorage.h. The lines
+ * after it say whether the same app keeps what it stores the next time. Each app counts its sign-ins, and theirs are the only values it ever has.
+ *
+ * COMMSHUB_SELF_TEST_STORAGE=mended or =unmended does something else, for the lab: see losesNothing().
  */
 #include "app/SelfTest.h"
 
 #include "app/HubApp.h"
 #include "app/ProfileVault.h"
+#include "app/SelfTestStorage.h"
 #include "boxes/Box.h"
 #include "core/ConfigStore.h"
 #include "core/Version.h"
+#include "engine/common/StorageLogs.h"
 #include "platform/OwnMemory.h"
 #include "vault/VaultMount.h"
 
@@ -44,6 +51,7 @@
 #include <QMouseEvent>
 #include <QProcess>
 #include <QPushButton>
+#include <QRandomGenerator>
 #include <QRegularExpression>
 #include <QSslCertificate>
 #include <QSslConfiguration>
@@ -102,8 +110,12 @@ constexpr int CopyMs = 500;        ///< For Edge to hand out the cookies of a pr
 constexpr int PutAwayMs = 500;     ///< Until an app that sleeps is encrypted, and really ten minutes.
 [[maybe_unused]] constexpr std::chrono::seconds EncryptAll(20);
 constexpr int EndedInTheMiddle = 77;
-constexpr qint64 MostPeeked = 64 * 1024 * 1024;
+constexpr int OnceMoreMs = RunMs - 45000;  ///< After this nothing more is tried with an app that has lost something.
+constexpr int LastLossMs = RunMs - 100000; ///< No round of losesNothing() begins after this. What follows a loss takes time.
+constexpr QLatin1StringView EndedWhileWriting("ended while it wrote"); ///< In what beginNewLogs() notes,
+constexpr QLatin1StringView BeginsNewLog("begins a new log");         ///< and only if it has helped.
 constexpr char WorkVariable[] = "COMMSHUB_SELF_TEST_WORK"; ///< See workAndEnd().
+constexpr char StorageVariable[] = "COMMSHUB_SELF_TEST_STORAGE"; ///< See losesNothing().
 constexpr int MaxRequestBytes = 32 * 1024;
 constexpr int MaxSockets = 64;
 #ifdef Q_OS_WIN
@@ -114,26 +126,6 @@ constexpr bool OnWindows = false;
 constexpr int Rebuildings = OnWindows ? 6 : 1; ///< With a pop-out open. Edge once dropped the session cookies in one of two.
 
 constexpr char DownloadBytes[] = "Comms Hub self-test download\n";
-
-/** What is in a file, or nothing if the browser has it for itself alone. It can do with it whatever it wants meanwhile. */
-QByteArray peek(const QString& path)
-{
-#ifdef Q_OS_WIN
-    const QString whole = u"\\\\?\\"_s + QDir::toNativeSeparators(path);
-    const HANDLE file = CreateFileW(reinterpret_cast<const wchar_t*>(whole.utf16()), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                                    nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (file == INVALID_HANDLE_VALUE) { return {}; }
-    LARGE_INTEGER size {};
-    DWORD got = 0;
-    QByteArray bytes(GetFileSizeEx(file, &size) ? qsizetype(std::min<LONGLONG>(size.QuadPart, MostPeeked)) : 0, Qt::Uninitialized);
-    if (!ReadFile(file, bytes.data(), DWORD(bytes.size()), &got, nullptr)) { got = 0; }
-    CloseHandle(file);
-    return bytes.first(got);
-#else
-    QFile file(path);
-    return file.open(QIODevice::ReadOnly) ? file.read(MostPeeked) : QByteArray();
-#endif
-}
 
 /** Asks for commands until the server goes away. `app` tells the two apps apart; everything else about them is equal. */
 constexpr char PageHtml[] = R"html(<!doctype html>
@@ -798,6 +790,11 @@ private:
     /** What of its last sign-in an app has not got, in words. Empty when all is there. */
     QStringList missing(const QString& app, const QString& found, bool isNewSession = false) const;
     static QString namesIn(const QString& found);
+    QString signInOf(const QString& app, const QString& value) const;
+    QString profileOf(const QString& app) const;
+    void describeLoss(const QString& app, const QString& found);
+    void describeStorageOf(const QString& app);
+    void triesOnceMore();
     QString keepsSession(const QString& app);
     QString fallAsleep(const QString& app, int turnMs = TurnMs);
     QString comesBack(const QString& app, bool isNewSession = false);
@@ -840,6 +837,12 @@ private:
     QString sleepsAndWakes();
     QString survivesCycles();
     QString survivesCrash();
+    QString survivesHalfARecord();
+    struct Losses { int ends = 0; int logs = 0; int lists = 0; int newest = 0; };
+    QString endsByForce(Losses& seen);
+    QString losesNothing();
+    QString showSecond();
+    QString endsAndStarts(const std::function<QString()>& between);
     QString wakesAtOnce();
     QString judgeNotes();
     QString wakesTwo();
@@ -890,6 +893,10 @@ private:
     QList<QUrl> m_launched;              ///< Links the app handed to "the system".
     QHash<qint64, quint64> m_pageProcesses; ///< Every process that ever served a page, and when it began.
     QHash<QString, QString> m_signedIn;  ///< What each app had after it signed in last: cookies|localStorage.
+    QHash<QString, QStringList> m_values; ///< Of each app: what it has stored at each of its sign-ins, in this order.
+    QStringList m_lost;                  ///< The apps that have missed something in this check.
+    const QString m_storage = qEnvironmentVariable(StorageVariable);
+    const bool m_isMended = m_storage != "unmended"_L1; ///< See EngineOptions::beginsNewLogs.
     bool m_isToldOfTheFile = false;
     const bool m_isToEncrypt;
     const int m_storedWakings = std::max(1, qEnvironmentVariableIntValue("COMMSHUB_SELF_TEST_WAKINGS")); ///< See keepsWhatIsStored().
@@ -967,6 +974,7 @@ QString SelfTest::signIn(const QString& app)
         return u"%1 could not store its session: \"%2\" (status %3) %4"_s.arg(app, found).arg(static_cast<int>(state.status)).arg(state.error);
     }
     m_signedIn.insert(app, found);
+    m_values[app].append(value);
     return {};
 }
 
@@ -993,6 +1001,75 @@ QString SelfTest::namesIn(const QString& found)
     return u"%1 cookies (%2)"_s.arg(names.size()).arg(names.join(u' '));
 }
 
+/** Which of its sign-ins a value is from, in words. The value itself says nothing to anybody. */
+QString SelfTest::signInOf(const QString& app, const QString& value) const
+{
+    const QStringList all = m_values.value(app);
+    const qsizetype index = value.isEmpty() ? -1 : all.lastIndexOf(value);
+    return value.isEmpty() ? u"nothing"_s : index < 0 ? u"something else"_s : u"that of sign-in %1 of %2"_s.arg(index + 1).arg(all.size());
+}
+
+/** The folder in which the engine keeps it. It may not be there. */
+QString SelfTest::profileOf(const QString& app) const
+{
+    const QString folder = ProfileVault::folderOf(app);
+#ifdef Q_OS_WIN
+    const QDir all(m_vault->rootOf(folder) + u"/EBWebView"_s);
+    return all.filePath(all.entryList({ u'*' + folder }, QDir::Dirs | QDir::NoDotAndDotDot).value(0, folder));
+#else
+    return m_vault->rootOf(folder) + u'/' + folder + u"/data"_s;
+#endif
+}
+
+/** Lost once and never kept again are two faults, and what lies on the disk tells still more of them apart. Nobody can ask that later. */
+void SelfTest::describeLoss(const QString& app, const QString& found)
+{
+    if (!m_lost.contains(app)) { m_lost.append(app); }
+    QString lasting;
+    QString session;
+    for (const QString& cookie : found.section(u'|', 0, 0).split(u"; "_s))
+    {
+        if (cookie.startsWith("hub="_L1)) { lasting = cookie.section(u'=', 1); }
+        if (cookie.startsWith("visit="_L1)) { session = cookie.section(u'=', 1); }
+    }
+    print(u"      %1 has as the lasting cookie %2, as the session cookie %3, in localStorage %4"_s
+              .arg(app, signInOf(app, lasting), signInOf(app, session), signInOf(app, found.section(u'|', 1))));
+    describeStorageOf(app);
+}
+
+void SelfTest::describeStorageOf(const QString& app)
+{
+    if (!m_vault) { return; }
+    for (const QString& line : describeStorage(profileOf(app), m_values.value(app))) { print(u"        "_s + line); }
+}
+
+/** After a check in which apps have missed something. It has failed, whatever comes out here. */
+void SelfTest::triesOnceMore()
+{
+    const QStringList apps = std::exchange(m_lost, {});
+    const auto tell = [&](const QString& what) { print(u"      %1, signed in once more, ended and started: %2"_s.arg(apps.join(u" and "_s), what)); };
+    if (!m_hub) { tell(u"not tried, for the program does not run"_s); return; }
+    if (m_clock.elapsed() >= OnceMoreMs) { tell(u"not tried, for there is no time left"_s); return; }
+    s_notes.clear();
+    for (const QString& app : apps) { if (const QString problem = signIn(app); !problem.isEmpty()) { tell(problem); return; } }
+    if (const QString problem = endHub(); !problem.isEmpty()) { tell(problem); return; }
+#ifdef Q_OS_WIN
+    if (isEncrypting()) { m_vault->end(EncryptAll); }
+#endif
+    expect(apps);
+    if (const QString problem = openHub(); !problem.isEmpty()) { tell(problem); return; }
+    QStringList problems;
+    for (const QString& app : apps)
+    {
+        m_hub->selectService(app);
+        if (const QString problem = comesBack(app, true); !problem.isEmpty()) { problems.append(app + u": "_s + problem); }
+    }
+    notePages();
+    m_lost.clear();
+    tell(problems.isEmpty() ? u"everything is there, so it was lost once"_s : problems.join(u"; "_s) + u". So it is not kept any more"_s);
+    for (const QString& note : std::as_const(s_notes)) { print(u"      "_s + note); }
+}
+
 /** An app whose page is still the same has its sign-in, or gets it back at once. */
 QString SelfTest::keepsSession(const QString& app)
 {
@@ -1005,6 +1082,7 @@ QString SelfTest::keepsSession(const QString& app)
         return missing(app, found).isEmpty();
     }, BackMs);
     if (hasAll && asked > 1) { print(u"      %1 had lost part of its sign-in, and got it back"_s.arg(app)); }
+    if (!hasAll) { describeLoss(app, found); }
     return hasAll ? QString() : missing(app, found).join(u" and "_s) + u" missing"_s;
 }
 
@@ -1040,6 +1118,7 @@ QString SelfTest::comesBack(const QString& app, bool isNewSession)
         return u"no page was opened (status %1) %2"_s.arg(static_cast<int>(state.status)).arg(state.error);
     }
     const QStringList words = missing(app, *found, isNewSession);
+    if (!words.isEmpty()) { describeLoss(app, *found); }
     return words.isEmpty() ? QString() : words.join(u" and "_s) + u" missing"_s;
 }
 
@@ -1143,6 +1222,7 @@ void SelfTest::keepNote(QtMsgType type, const QMessageLogContext& context, const
 void SelfTest::check(const QString& name, Check step)
 {
     s_notes.clear();
+    m_lost.clear();
     const qint64 start = m_clock.elapsed();
     QString problem;
     if (m_wasOpen && !m_hub)                                // The check before this one has failed in the middle.
@@ -1158,11 +1238,14 @@ void SelfTest::check(const QString& name, Check step)
     }
     if (problem.isEmpty()) { problem = (this->*step)(); }
     if (!problem.isEmpty()) { ++m_failures; }
+    if (!problem.isEmpty() && step == &SelfTest::keepsWhatIsStored && m_lost.isEmpty()) { describeStorageOf(m_b); }
     const QString seconds = QString::number(static_cast<double>(m_clock.elapsed() - start) / 1000.0, 'f', 1);
     print(problem.isEmpty() ? u"PASS  %1 (%2 s)"_s.arg(name, seconds) : u"FAIL  %1 (%2 s): %3"_s.arg(name, seconds, problem));
     if (!problem.isEmpty() && m_clock.elapsed() >= RunMs) { print(u"      the time of the whole test was up, so nothing was waited for any more"_s); }
-    // This one always: it is seldom, and nobody else would ever hear that the program had to help.
-    for (const QString& note : std::as_const(s_notes)) { if (!problem.isEmpty() || note.contains("Edge has dropped"_L1)) { print(u"      "_s + note); } }
+    // These always: they are seldom, and nobody else would ever hear that the program had to help.
+    const auto hasHelped = [](const QString& note) { return note.contains("Edge has dropped"_L1) || note.contains(EndedWhileWriting); };
+    for (const QString& note : std::as_const(s_notes)) { if (!problem.isEmpty() || hasHelped(note)) { print(u"      "_s + note); } }
+    if (!problem.isEmpty() && !m_lost.isEmpty()) { triesOnceMore(); }
 }
 
 // ------------------------------------------------------------------------------------------------------------ checks
@@ -1280,6 +1363,7 @@ QString SelfTest::openHub()
     wishes.rootOf = [this](const QString& folder) { return m_vault->rootOf(folder); };
     wishes.store = m_vault->store();
     wishes.isMounted = m_vault->isMounted();
+    wishes.beginsNewLogs = m_isMended;
     std::unique_ptr<Engine> engine = Engine::create(wishes, &error);
     if (!engine) { return error; }
 
@@ -2018,13 +2102,153 @@ QString SelfTest::survivesCrash()
             return u"the app %1 did not come back: "_s.arg(app == m_b ? u"on screen"_s : u"in the background"_s) + m_hub->services().state(app).error;
         }
         QStringList words = missing(app, *found);
-        // Nobody can have Edge write that. It does so by itself, within a minute or when the page closes.
-        if (OnWindows && words.removeAll(u"localStorage"_s) > 0) { print(u"      %1 has lost its latest localStorage"_s.arg(app)); }
-        if (!words.isEmpty()) { problems.append(u"%1 has lost %2"_s.arg(app, words.join(u" and "_s))); }
+        // Nobody can have Edge write that. It does so by itself, within a minute or when the page closes. But the one before came from the disk.
+        const QStringList values = m_values.value(app);
+        if (OnWindows && found->section(u'|', 1) == values.value(values.size() - 2) && words.removeAll(u"localStorage"_s) > 0)
+        {
+            print(u"      %1 has lost its latest localStorage, and has the one before it"_s.arg(app));
+        }
+        if (!words.isEmpty()) { describeLoss(app, *found); problems.append(u"%1 has lost %2"_s.arg(app, words.join(u" and "_s))); }
     }
     notePages();
-    m_hub->setServiceEnabled(m_b, false);
+    if (problems.isEmpty()) { m_hub->setServiceEnabled(m_b, false); } // Else both are to sign in once more.
     return problems.join(u"; "_s);
+}
+
+/** Whatever the check before has left of it. */
+QString SelfTest::showSecond()
+{
+    m_hub->selectService(m_a);
+    m_hub->setServiceEnabled(m_b, false);                   // It asks the page first.
+    const auto isGone = [&]() { return m_hub->services().state(m_b).status == ServiceStatus::Disabled && !m_hub->services().view(m_b); };
+    if (!waitFor(isGone)) { return u"the page of the second app did not close"_s; }
+    expect({ m_b });
+    m_hub->setServiceEnabled(m_b, true);
+    m_hub->selectService(m_b);
+    return hear(m_b, u"loaded"_s) ? QString() : u"the second app did not load"_s;
+}
+
+/** The program ends as usual, with both apps signed in anew, and starts again. `between`: says what went wrong. */
+QString SelfTest::endsAndStarts(const std::function<QString()>& between)
+{
+    for (const QString& app : { m_a, m_b }) { if (const QString problem = signIn(app); !problem.isEmpty()) { return problem; } }
+    if (const QString problem = endHub(); !problem.isEmpty()) { return problem; }
+    if (const QString problem = between(); !problem.isEmpty()) { return problem; }
+    expect({ m_a, m_b });
+    if (const QString problem = openHub(); !problem.isEmpty()) { return problem; }
+    QStringList problems;
+    for (const QString& app : { m_b, m_a })
+    {
+        m_hub->selectService(app);
+        if (const QString problem = comesBack(app, true); !problem.isEmpty()) { problems.append(app + u": "_s + problem); }
+    }
+    notePages();
+    return problems.join(u"; "_s);
+}
+
+/**
+ * A browser that is ended by force is seldom just between two calls: see engine/common/StorageLogs.h. So here half a record is put behind what
+ * both apps have stored. The first start after that has everything in any case, and it is the second one that tells.
+ */
+QString SelfTest::survivesHalfARecord()
+{
+    if (const QString problem = showSecond(); !problem.isEmpty()) { return problem; }
+    const QString first = endsAndStarts([&]()
+    {
+        for (const QString& app : { m_a, m_b })
+        {
+            if (!waitFor([&]() { return cutStorageShort(profileOf(app)); })) { return u"half a record could not be put behind what %1 has stored"_s.arg(app); }
+        }
+        return QString();
+    });
+    if (!first.isEmpty()) { return u"the first start: "_s + first; }
+    const auto noticed = std::ranges::count_if(std::as_const(s_notes), [](const QString& note) { return note.contains(BeginsNewLog); });
+    if (m_isMended && noticed < 2) { return u"the program has noticed it with %1 of 2 apps"_s.arg(noticed); }
+    if (const QString second = endsAndStarts([]() { return QString(); }); !second.isEmpty()) { return u"the second start: "_s + second; }
+    // Without the new logs something should have been lost. Should Edge know better than LevelDB, its files say how.
+    if (!m_isMended) { for (const QString& app : { m_a, m_b }) { describeStorageOf(app); } }
+    m_hub->setServiceEnabled(m_b, false);
+    return {};
+}
+
+/** One browser ended by force together with the program, and a start; then a normal end, and another start. */
+QString SelfTest::endsByForce(Losses& seen)
+{
+    for (const QString& app : { m_a, m_b }) { if (const QString problem = signIn(app); !problem.isEmpty()) { return problem; } }
+    m_hub->saveNow();
+    // Edge writes what pages store after five seconds, or in its last moment.
+    const int pause = seen.ends % 4 == 3 ? QRandomGenerator::global()->bounded(4500, 5500) : QRandomGenerator::global()->bounded(CopyMs, CopyMs + 200);
+    waitFor([]() { return false; }, pause);
+    QSet<qint64> pages;
+    for (const QString& app : { m_a, m_b }) { for (const qint64 pid : processesOf(app)) { pages.insert(pid); } }
+    if (pages.isEmpty()) { return u"the pages had no processes"_s; }
+    for (const qint64 pid : std::as_const(pages)) { endBrowserOf(pid); }
+    m_hub.reset();                                          // At once, or it would open the page on screen anew.
+    ++seen.ends;
+    if (!processesGone(pages)) { return u"the pages could not be ended"_s; }
+    for (const QString& app : { m_a, m_b })
+    {
+        const QString database = storageOf(profileOf(app)).constFirst();
+        if (!waitFor([&]() { return !isDatabaseOpen(database); })) { return u"somebody still has open what %1 has stored"_s.arg(app); }
+        const auto count = [&](const QString& what, const LogEnd& end, int& broken)
+        {
+            if (end.brokenAt < 0) { return; }
+            ++broken;
+            print(u"      end %1, after %2 ms: %3's %4 is broken at %5 of %6 bytes"_s.arg(QString::number(seen.ends), QString::number(pause), app, what,
+                                                                                         QString::number(end.brokenAt), QString::number(end.bytes)));
+        };
+        count(u"log"_s, endOfLog(database), seen.logs);
+        count(u"list of files"_s, endOfList(database), seen.lists);
+    }
+
+    expect({ m_a, m_b });
+    if (const QString problem = openHub(); !problem.isEmpty()) { return problem; }
+    QStringList problems;
+    for (const QString& app : { m_b, m_a })
+    {
+        m_hub->selectService(app);
+        const std::optional<QString> found = hear(app, u"loaded"_s);
+        if (!found) { return app + u" did not come back: "_s + m_hub->services().state(app).error; }
+        const QString value = found->section(u'|', 1);
+        const QStringList& values = m_values[app];
+        if (value == values.constLast()) { ++seen.newest; continue; }
+        if (value == values.value(values.size() - 2)) { continue; } // The page had got it from the disk, so that much has to be there.
+        describeLoss(app, *found);
+        problems.append(u"%1 has in localStorage %2"_s.arg(app, signInOf(app, value)));
+    }
+    notePages();
+    if (!problems.isEmpty()) { return u"after an end by force, "_s + problems.join(u"; "_s); }
+    const QString problem = endsAndStarts([&]()
+    {
+#ifdef Q_OS_WIN
+        if (isEncrypting()) { m_vault->end(EncryptAll); }
+#endif
+        return QString();
+    });
+    return problem.isEmpty() ? QString() : u"after an end by force, a start and a normal end, "_s + problem;
+}
+
+/**
+ * For the lab, as often as there is time for, until the first loss. What a page has stored in the last seconds before the end by force may be
+ * lost, once. "unmended" is what Edge makes of it alone, and "mended" is with beginNewLogs().
+ */
+QString SelfTest::losesNothing()
+{
+    if (const QString problem = showSecond(); !problem.isEmpty()) { return problem; }
+    // So that what an app had before an end by force has always come from the disk.
+    if (const QString problem = endsAndStarts([]() { return QString(); }); !problem.isEmpty()) { return u"before any end by force, "_s + problem; }
+    Losses seen;
+    QString problem;
+    while (problem.isEmpty() && m_clock.elapsed() < LastLossMs)
+    {
+        s_notes.removeIf([](const QString& note) { return !note.contains(EndedWhileWriting); }); // Those of one round are enough.
+        problem = endsByForce(seen);
+    }
+    print(u"      %1, %2: a browser with two apps was ended by force %3 times. %4 logs and %5 lists of files were broken then, "
+          "and %6 times an app had its newest value"_s
+              .arg(m_isMended ? u"mended"_s : u"unmended"_s, isEncrypting() ? u"encrypted"_s : u"not encrypted"_s, QString::number(seen.ends),
+                   QString::number(seen.logs), QString::number(seen.lists), QString::number(seen.newest)));
+    return problem;
 }
 
 QString SelfTest::refusesCertificate()
@@ -2266,11 +2490,7 @@ QStringList SelfTest::filesWith(const QString& folder, const QString& word)
 /** Whatever a page can store. Asleep, nothing of it can be found on the disk, and awake the page has all of it again. */
 QString SelfTest::keepsWhatIsStored()
 {
-    if (!waitFor([&]() { return !m_hub->services().view(m_b); })) { return u"the page before this one did not close"_s; }
-    m_server.take(m_b, u"loaded"_s);
-    m_hub->setServiceEnabled(m_b, true);
-    m_hub->selectService(m_b);
-    if (!hear(m_b, u"loaded"_s)) { return u"the app did not load"_s; }
+    if (const QString problem = showSecond(); !problem.isEmpty()) { return problem; }
     if (const QString problem = signIn(m_b); !problem.isEmpty()) { return problem; }
     const QString word = m_signedIn.value(m_b).section(u'|', 1);
     const QString all = u"%1|%1|worker"_s.arg(word);
@@ -2582,7 +2802,13 @@ int SelfTest::run()
     check(u"pictures of every offered kind can be read"_s, &SelfTest::readsPictures);
     const int failuresBefore = m_failures;
     check(u"a page loads"_s, &SelfTest::startApp);
-    if (m_failures == failuresBefore)
+    if (m_failures == failuresBefore && !m_storage.isEmpty())
+    {
+        check(u"what two apps have stored is there after every end of their browser but its last seconds"_s, &SelfTest::losesNothing);
+        check(u"what two apps store is kept, though a browser was ended while it wrote"_s, &SelfTest::survivesHalfARecord);
+        check(u"the app closes cleanly with a pop-out open"_s, &SelfTest::closesCleanly);
+    }
+    else if (m_failures == failuresBefore)
     {
         if constexpr (!OnWindows) { check(u"pages are in their whole sandbox, and other programs are kept out"_s, &SelfTest::keepsProcessesApart); }
         check(u"two apps at one address have separate sessions"_s, &SelfTest::isolatesSessions);
@@ -2618,6 +2844,7 @@ int SelfTest::run()
         check(u"apps stay signed in when the engine is exchanged"_s, &SelfTest::changesTheEngine);
         check(u"ended and started again at once, the apps are signed in, three times over"_s, &SelfTest::startsAgain);
         check(u"apps come back signed in after their processes were ended by force"_s, &SelfTest::survivesCrash);
+        check(u"what two apps store is kept, though a browser was ended while it wrote"_s, &SelfTest::survivesHalfARecord);
         check((m_isToEncrypt ? u"an app that sleeps is encrypted, and wakes"_s : u"an app that sleeps wakes"_s) + u" with everything that it has stored"_s, &SelfTest::keepsWhatIsStored);
         if (OnWindows && m_isToEncrypt)
         {

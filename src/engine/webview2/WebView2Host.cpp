@@ -13,7 +13,7 @@
 namespace hub::webview2
 {
 
-constexpr int RestMs = 1000; ///< Whoever moves our window again within this time insists.
+constexpr int RestMs = 1000; ///< So long our window has to be left alone after somebody else has moved it.
 
 Host::Host(Kind kind) : QWidget(nullptr), m_kind(kind)
 {
@@ -28,6 +28,8 @@ Host::Host(Kind kind) : QWidget(nullptr), m_kind(kind)
         setAttribute(Qt::WA_QuitOnClose, false);
     }
     connect(qApp, &QApplication::focusChanged, this, [this](QWidget*, QWidget* now) { onFocusChanged(now); });
+    m_rest.setSingleShot(true);
+    connect(&m_rest, &QTimer::timeout, this, &Host::lookAgain);
 }
 
 Host::~Host()
@@ -216,9 +218,18 @@ void Host::keepPlace()
 {
     if (!missedPlace()) { return; }
     // Put back once, and then not before it was left alone for a while: two that both want the last word never end, for all to see.
-    const bool isNew = !m_moved.isValid() || m_moved.hasExpired(RestMs);
-    m_moved.start();
+    const bool isNew = !m_rest.isActive();
+    m_rest.start(RestMs);
     if (isNew) { followParents(); }
+}
+
+/** Not everybody who moves it twice insists, so it gets its place once more. Whoever takes it away even then may keep it. */
+void Host::lookAgain()
+{
+    m_hasLooked = !m_hasLooked && missedPlace();
+    if (!m_hasLooked) { return; }
+    m_rest.start(RestMs);
+    followParents();
 }
 
 void Host::setShown(bool shown)

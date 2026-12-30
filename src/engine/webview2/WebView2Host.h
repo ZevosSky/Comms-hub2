@@ -5,8 +5,8 @@
  */
 #pragma once
 
-#include <QElapsedTimer>
 #include <QPointer>
+#include <QTimer>
 #include <QWidget>
 
 #include <optional>
@@ -58,13 +58,15 @@ private:
     void followParents();
     std::optional<QRect> missedPlace() const;               ///< Where our window belongs, if it is seen and somewhere else.
     void keepPlace();
+    void lookAgain();
     void setShown(bool shown);
     void onFocusChanged(const QWidget* now);
 
     const Kind m_kind;
     QPointer<QWindow> m_watchedWindow;
     QPointer<QWidget> m_watchedTopLevel;
-    QElapsedTimer m_moved;                                  ///< Since somebody else has moved our window.
+    QTimer m_rest;                                          ///< Runs for a while after somebody else has moved our window.
+    bool m_hasLooked = false;                               ///< Again, once it was left alone. There is no third time.
     bool m_shown = false;
 };
 

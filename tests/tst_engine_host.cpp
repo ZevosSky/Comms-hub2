@@ -24,6 +24,7 @@ private slots:
     void movesWithTheWidgetsAboveIt();
     void aHiddenPageKeepsItsPlace();
     void goesBackToItsPlace();
+    void goesBackWhenLeftAlone();
     void givesInToWhoInsists();
 };
 
@@ -218,6 +219,27 @@ void TestHost::goesBackToItsPlace()
 #endif
 }
 
+/** Whoever moves it a few times and then no more does not insist. */
+void TestHost::goesBackWhenLeftAlone()
+{
+#ifdef Q_OS_WIN
+    Window window;
+    Host page(Host::Kind::Embedded);
+    window.hold(page);
+    window.resize(600, 400);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    QTRY_COMPARE(placeOf(page), window.place());
+    for (int i = 0; i < 3; ++i)
+    {
+        MoveWindow(page.nativeWindow(), 0, 0, 100 + i, 100, TRUE);
+        QTest::qWait(100);
+    }
+    QTRY_COMPARE(placeOf(page), window.place());
+    QCOMPARE(page.geometry(), window.area.rect());
+#endif
+}
+
 /** Two that both want to have the last word would pull at the page for ever. */
 void TestHost::givesInToWhoInsists()
 {
@@ -237,17 +259,22 @@ void TestHost::givesInToWhoInsists()
     MoveWindow(page.nativeWindow(), 0, 0, 100, 100, TRUE);
     QTest::qWait(400);
     QVERIFY2(moved < 10, qPrintable(QStringLiteral("It went back and forth %1 times").arg(moved)));
+    QTest::qWait(2500);                                     // It tries once more when it was left alone for a while, and no third time.
+    const int movedByThen = moved;
+    QTest::qWait(1500);
+    QCOMPARE(moved, movedByThen);
+    QVERIFY2(moved < 10, qPrintable(QStringLiteral("It went back and forth %1 times").arg(moved)));
     disconnect(rival);
     window.resize(640, 480);                                // Another size is another matter.
     QTRY_COMPARE(placeOf(page), window.place());
     QCOMPARE(page.geometry(), window.area.rect());
     QTest::qWait(1100);                                     // As is what somebody does later.
     MoveWindow(page.nativeWindow(), 0, 0, 100, 100, TRUE);
-    QTRY_COMPARE(placeOf(page), window.place());
+    QTRY_COMPARE_WITH_TIMEOUT(placeOf(page), window.place(), 500);
 
     Stubborn stubborn(page.nativeWindow(), 300);
     window.resize(700, 480);
-    QTest::qWait(400);
+    QTest::qWait(3500);
     QCOMPARE(placeOf(page).width(), 300);
     QVERIFY2(stubborn.asked < 10, qPrintable(QStringLiteral("It was asked %1 times").arg(stubborn.asked)));
 #endif

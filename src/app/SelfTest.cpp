@@ -2003,15 +2003,16 @@ QString SelfTest::survivesCrash()
             return u"the app %1 did not come back: "_s.arg(app == m_b ? u"on screen"_s : u"in the background"_s) + m_hub->services().state(app).error;
         }
         QStringList words = missing(app, *found);
-        // Nobody can have Edge write that. It does so by itself, within a minute or when the page closes.
-        if (OnWindows && words.removeAll(u"localStorage"_s) > 0)
+        // Nobody can have Edge write that. It does so by itself, within a minute or when the page closes. But the one before came from the disk.
+        const QStringList values = m_values.value(app);
+        if (OnWindows && found->section(u'|', 1) == values.value(values.size() - 2) && words.removeAll(u"localStorage"_s) > 0)
         {
-            print(u"      %1 has lost its latest localStorage, and has %2"_s.arg(app, signInOf(app, found->section(u'|', 1))));
+            print(u"      %1 has lost its latest localStorage, and has the one before it"_s.arg(app));
         }
         if (!words.isEmpty()) { describeLoss(app, *found); problems.append(u"%1 has lost %2"_s.arg(app, words.join(u" and "_s))); }
     }
     notePages();
-    m_hub->setServiceEnabled(m_b, false);
+    if (problems.isEmpty()) { m_hub->setServiceEnabled(m_b, false); } // Else both are to sign in once more.
     return problems.join(u"; "_s);
 }
 
@@ -2065,6 +2066,8 @@ QString SelfTest::survivesHalfARecord()
     const auto noticed = std::ranges::count_if(std::as_const(s_notes), [](const QString& note) { return note.contains(BeginsNewLog); });
     if (m_isMended && noticed < 2) { return u"the program has noticed it with %1 of 2 apps"_s.arg(noticed); }
     if (const QString second = endsAndStarts([]() { return QString(); }); !second.isEmpty()) { return u"the second start: "_s + second; }
+    // Without the new logs something should have been lost. Should Edge know better than LevelDB, its files say how.
+    if (!m_isMended) { for (const QString& app : { m_a, m_b }) { describeStorageOf(app); } }
     m_hub->setServiceEnabled(m_b, false);
     return {};
 }
@@ -2388,11 +2391,7 @@ QStringList SelfTest::filesWith(const QString& folder, const QString& word)
 /** Whatever a page can store. Asleep, nothing of it can be found on the disk, and awake the page has all of it again. */
 QString SelfTest::keepsWhatIsStored()
 {
-    if (!waitFor([&]() { return !m_hub->services().view(m_b); })) { return u"the page before this one did not close"_s; }
-    m_server.take(m_b, u"loaded"_s);
-    m_hub->setServiceEnabled(m_b, true);
-    m_hub->selectService(m_b);
-    if (!hear(m_b, u"loaded"_s)) { return u"the app did not load"_s; }
+    if (const QString problem = showSecond(); !problem.isEmpty()) { return problem; }
     if (const QString problem = signIn(m_b); !problem.isEmpty()) { return problem; }
     const QString word = m_signedIn.value(m_b).section(u'|', 1);
     const QString all = u"%1|%1|worker"_s.arg(word);

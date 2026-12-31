@@ -915,9 +915,17 @@ void tst_vault_sealed::norWhenNobodyCanTell()
     QCOMPARE(one.getBack().outcome, Outcome::Done);
     QVERIFY(makeEmpty(live()));
     auto somebody = isLater ? nullptr : std::make_unique<Alone>(isTheOther ? beside(".open") : live(journal));
+    std::unique_ptr<InTheWay> alsoInTheWay;                 // On Windows he is that anyway.
     one.reached = [&](Step step)
     {
-        if (step == Step::Taken) { somebody = isLater ? std::make_unique<Alone>(isTheOther ? beside(".open") : beside(".rest/") + journal) : nullptr; }
+        if (step != Step::Taken) { return; }
+        somebody.reset();
+        if (!isLater) { return; }
+        const QString file = isTheOther ? beside(".open") : beside(".rest/") + journal;
+        somebody = std::make_unique<Alone>(file);
+#ifndef Q_OS_WIN
+        alsoInTheWay = std::make_unique<InTheWay>(file);
+#endif
     };
     const SealedProfile::Result result = one.putAway();
     one.reached = {};
@@ -925,9 +933,13 @@ void tst_vault_sealed::norWhenNobodyCanTell()
     {
         QVERIFY(somebody && somebody->isThere());
         QVERIFY(result.outcome != Outcome::Done && !result.why.isEmpty());
-        QVERIFY(one.isInTheClear());
-        QCOMPARE(namesBeside(), QStringList { u"mail.open"_s });
+        // Whoever has a file of the folder keeps that from getting its name back. Then it lies beside, and may not count as encrypted there either.
+        const bool isBack = isTheOther || !InTheWay::isPossible();
+        QCOMPARE(one.isInTheClear(), isBack);
+        QVERIFY(one.isReadable() && !one.isSealed());
+        QCOMPARE(namesBeside(), isBack ? QStringList { u"mail.open"_s } : QStringList({ u"mail.open"_s, u"mail.rest"_s }));
     }
+    alsoInTheWay.reset();
     somebody.reset();
     QCOMPARE(one.putAway().outcome, Outcome::Done);
     startAgain(before);
@@ -1696,9 +1708,10 @@ void tst_vault_sealed::goesBackLaterWhateverIsInTheWay()
         QVERIFY(makeEmpty(live()));
         const QFile::Permissions usual = QFile::permissions(folder);
         QVERIFY(QFile::setPermissions(folder, QFile::ReadOwner | QFile::ExeOwner));
-        if (QFile(folder + u"/new"_s).open(QIODevice::WriteOnly)) { QSKIP("Windows lets one write there all the same."); }
+        const bool isRefused = !QFile(folder + u"/new"_s).open(QIODevice::WriteOnly);
         const Outcome refused = one.goBack();
-        QVERIFY(QFile::setPermissions(folder, usual));
+        QVERIFY(QFile::setPermissions(folder, usual));      // Else nobody could delete it.
+        if (!isRefused) { QSKIP("Windows lets one write there all the same."); }
         QCOMPARE(refused, Outcome::NotNow);
         QCOMPARE(one.goBack(), Outcome::Done);
         QCOMPARE(one.getBack().outcome, Outcome::Done);

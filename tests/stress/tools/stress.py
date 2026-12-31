@@ -188,23 +188,25 @@ def seeds_of(text):
 
 def command_run(arguments, options):
     seeds = list(seeds_of(arguments.seeds))
+    # One that is asked for several times has a folder for each: the next run begins while the last one is still being read.
+    folders = [pathlib.Path(arguments.out) / (f"seed-{seed}" + (f"-{seeds[:at].count(seed) + 1}" if seed in seeds[:at] else "")) for at, seed in enumerate(seeds)]
 
-    def one(seed):
-        return seed, run(arguments.program, pathlib.Path(arguments.out) / f"seed-{seed}", ["--seed", str(seed), *options], arguments.limit)
+    def one(seed, folder):
+        return seed, folder, run(arguments.program, folder, ["--seed", str(seed), *options], arguments.limit)
 
     wrong = grave = 0
     print("seeds " + ", ".join(map(str, seeds)), flush=True)
     with concurrent.futures.ThreadPoolExecutor(arguments.jobs) as pool:
-        for done in concurrent.futures.as_completed([pool.submit(one, seed) for seed in seeds]):
-            seed, found = done.result()
+        for done in concurrent.futures.as_completed([pool.submit(one, *both) for both in zip(seeds, folders)]):
+            seed, folder, found = done.result()
             is_grave = any(rule in SERIOUS for _, rule, _ in found)
             wrong += bool(found)
             grave += is_grave
-            show(f"seed {seed}", found)
+            show(folder.name.replace("-", " ", 1), found)
             if arguments.pictures_in_log or (found and arguments.print_trace):
-                tell_screen(pathlib.Path(arguments.out) / f"seed-{seed}", arguments.pictures_in_log)
+                tell_screen(folder, arguments.pictures_in_log)
             if found and arguments.print_trace:
-                print_trace(pathlib.Path(arguments.out) / f"seed-{seed}")
+                print_trace(folder)
             if found and not is_grave and arguments.only_serious and os.environ.get("GITHUB_ACTIONS"):
                 print(f"::warning title=Stress test::Seed {seed}: only small complaints, {', '.join(sorted({rule for _, rule, _ in found}))}", flush=True)
     print(f"{len(seeds)} runs, {wrong} with complaints" + (f", {grave} of them serious" if arguments.only_serious else ""))

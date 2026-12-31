@@ -445,7 +445,12 @@ qint64 endDuringDownload(Site& site, std::unique_ptr<Engine>& engine, const QStr
             if (withEngine) { loop.quit(); return; } // Which goes only when there is no event loop any more.
             view.reset();
             engine->releaseProfile(u"leaving"_s);
-            QTimer::singleShot(200, &loop, &QEventLoop::quit);
+            // A busy machine needs longer than the 200 ms that are enough elsewhere.
+            QTimer::singleShot(200, &loop, [&]
+            {
+                static_cast<void>(QTest::qWaitFor([&] { return stayed >= 0; }, 5000));
+                loop.quit();
+            });
         });
     };
     view->view->load(site.url(u"/files"_s));

@@ -385,7 +385,7 @@ Task Run::check(Findings& findings)
     const auto look = [this]
     {
         const LoopWatch::OwnWork own(*m_watch);
-        return lookAround(*hub(), stateOf(hub(), *m_pages));
+        return lookAround(*hub(), stateOf(hub(), *m_pages), m_player->input());
     };
     QList<Complaint> wrong = look();
     QElapsedTimer since;

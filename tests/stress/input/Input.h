@@ -34,6 +34,15 @@ struct ScreenWindow
     QString told() const;                                   ///< In one line, for the trace.
 };
 
+/** A window of ours that lies in another one, as a page does on Windows. */
+struct InnerWindow
+{
+    QRect place {};                                         ///< In the window around it, both in the system's own pixels.
+    WId around = 0;
+    QString aroundTold {};                                  ///< Its kind and title, for the trace.
+    bool isSeen = false;
+};
+
 /** What moves something is called from the player's thread only, questions from the one of the windows. Points are pixels of the whole desktop. */
 class Input
 {
@@ -52,6 +61,8 @@ public:
     virtual std::optional<QRegion> above(const QWindow& window) const { Q_UNUSED(window); return std::nullopt; }
     /** Where the system has the upper left corner of what is in this window, in its own pixels. Nothing: not known. */
     virtual std::optional<QPoint> corner(const QWindow& window) const { Q_UNUSED(window); return std::nullopt; }
+    /** What the system itself says about a window within one of ours. Nothing: not known, or it lies in none. */
+    virtual std::optional<InnerWindow> inner(const QWindow& window) const { Q_UNUSED(window); return std::nullopt; }
     /** Everything that is on the screen, the uppermost first. Empty: not known. */
     virtual QList<ScreenWindow> windows() const { return {}; }
     /** The window of another program that gets a press there. Nothing: it is one of ours, or nobody knows. */

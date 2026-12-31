@@ -1,6 +1,6 @@
 name: Windows lab
 
-# By hand only, for what nobody can find out without a real Windows. One of eight things:
+# By hand only, for what nobody can find out without a real Windows. One of nine things:
 # The real Edge is asked what its documentation leaves open. That checks nothing, and its log is the result. The questions, and
 # how to read the lines, are at the top of tests/lab/webview2_lab.cpp.
 # With "self-test" the program is built instead, and only its self-test runs: ten minutes in place of half an hour. An app with something in
@@ -27,6 +27,9 @@ name: Windows lab
 # an hour. The log says for each complaint which windows were on the screen, the taskbar among them, whose window got the presses, and has
 # a small picture. With "stress_before" the test of an older commit runs as well, with the same program: so one sees whether what a change
 # of the test should have cured was there before it, and not only that it is gone. It fails when the test of this branch complains.
+# Or, with "memory", this program and the Electron version 1.4.0, which it replaces, are measured beside each other: with one, five and
+# ten open apps and with one of ten awake. In about 35 minutes, on three machines at the same time. The job "Memory, all rounds" has the
+# table, and what the figures mean is at the top of tests/windows/memory.py. It fails when a page did not come up or a run is missing.
 on:
   workflow_dispatch:
     inputs:
@@ -49,6 +52,10 @@ on:
         default: ""
       update:
         description: Instead of all others, install the program and let it update itself. About 45 minutes
+        type: boolean
+        default: false
+      memory:
+        description: Instead of all others, how much memory this program needs and how much the Electron version did. About 35 minutes
         type: boolean
         default: false
       over:
@@ -101,13 +108,13 @@ jobs:
           exit $LASTEXITCODE
   lab:
     if: inputs.over == ''
-    name: ${{ inputs.update && 'Updates' || inputs.stress && 'Stress test' || inputs.security != 'no' && 'Security lab' || inputs.desktop && 'Desktop test' || 'WebView2 lab' }}
+    name: ${{ inputs.memory && 'Program for the memory' || inputs.update && 'Updates' || inputs.stress && 'Stress test' || inputs.security != 'no' && 'Security lab' || inputs.desktop && 'Desktop test' || 'WebView2 lab' }}
     runs-on: windows-2025
     timeout-minutes: ${{ inputs.update && 75 || inputs.stress && 60 || 40 }}
     env:
-      WHAT: ${{ inputs.update && 'update' || inputs.stress && 'stress' || inputs.security != 'no' && 'security' || inputs.desktop && 'desktop'
+      WHAT: ${{ inputs.memory && 'memory' || inputs.update && 'update' || inputs.stress && 'stress' || inputs.security != 'no' && 'security' || inputs.desktop && 'desktop'
         || (inputs.questions == 'self-test' || inputs.questions == 'full') && inputs.questions || startsWith(inputs.questions, 'storage') && 'storage' || 'lab' }}
-      NEEDS_STAGE: ${{ inputs.update || inputs.security == 'no' && inputs.desktop != '' || inputs.security == 'hardening' || inputs.security == 'all' }}
+      NEEDS_STAGE: ${{ inputs.memory || inputs.update || inputs.security == 'no' && inputs.desktop != '' || inputs.security == 'hardening' || inputs.security == 'all' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -122,9 +129,14 @@ jobs:
           LETTERS: ${{ inputs.letters }}
           STRESS: ${{ inputs.stress }}
           BEFORE: ${{ inputs.stress_before }}
+          UPDATE: ${{ inputs.update }}
         run: |
           if ! [[ "$LETTERS" =~ ^[A-Z]*$ ]]; then echo "::error::Only capital letters"; exit 1; fi
           if [ -n "$BEFORE" ] && [ "$WHAT" != stress ]; then echo "::error::\"stress_before\" goes only with \"stress\""; exit 1; fi
+          if [ "$WHAT" = memory ]; then
+            if [ -n "$DESKTOP$STRESS" ] || [ "$SECURITY" != no ] || [ "$UPDATE" = true ]; then echo "::error::\"memory\" goes with none of the others"; exit 1; fi
+            exit 0
+          fi
           if [ "$WHAT" = update ]; then
             if [ -n "$DESKTOP$STRESS" ] || [ "$SECURITY" != no ]; then echo "::error::\"update\" goes with none of the others"; exit 1; fi
             exit 0
@@ -179,7 +191,7 @@ jobs:
       - name: Build only what is asked for
         shell: pwsh
         env:
-          TARGETS: ${{ inputs.update && 'comms-hub broken_update' || inputs.stress && 'comms-hub stress' || inputs.security == 'all' && 'disk_lab access_lab hardening_lab comms-hub' || inputs.security == 'hardening' && 'hardening_lab comms-hub'
+          TARGETS: ${{ inputs.memory && 'comms-hub' || inputs.update && 'comms-hub broken_update' || inputs.stress && 'comms-hub stress' || inputs.security == 'all' && 'disk_lab access_lab hardening_lab comms-hub' || inputs.security == 'hardening' && 'hardening_lab comms-hub'
             || inputs.security != 'no' && format('{0}_lab', inputs.security) || inputs.desktop && 'comms-hub desktop-test tst_ui_window_home'
             || (inputs.questions == 'self-test' || startsWith(inputs.questions, 'storage')) && 'comms-hub' || inputs.questions == 'full' && 'comms-hub disk_lab'
             || 'webview2_lab' }}
@@ -361,6 +373,13 @@ jobs:
           $crt = Get-ChildItem "$env:VCToolsRedistDir/x64" -Directory -Filter "Microsoft.VC*.CRT" | Select-Object -First 1
           python packaging/windows/stage.py build/comms-hub.exe $env:QT_FOLDER "$env:RUNNER_TEMP/webview2" stage $crt.FullName
           packaging/windows/webview2-runtime.ps1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.WHAT == 'memory'
+        with:
+          name: memory-program
+          path: stage
+          retention-days: 1
+          if-no-files-found: error
       - name: Whole updates
         if: env.WHAT == 'update'
         timeout-minutes: 45
@@ -435,3 +454,60 @@ jobs:
           name: desktop-pictures
           path: pictures
           retention-days: 14
+  # On one machine the three rounds would take more than an hour. Each round has both programs, so they are compared on the same machine.
+  memory:
+    name: Memory, round ${{ matrix.round }}
+    needs: lab
+    if: inputs.memory
+    runs-on: windows-2025
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        round: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: memory-program
+          path: stage
+      # Which file it has to be is written down in memory.py, which looks before it starts anything.
+      - name: The Electron version
+        shell: bash
+        run: |
+          curl --fail --silent --show-error --location --proto '=https' --retry 3 --output old-setup.exe \
+            https://github.com/ZevosSky/personal-comms-hub/releases/download/v1.4.0/Comms.Hub.Setup.1.4.0.exe
+      # Its limit is below that of the job, which would end everything, and the figures and pictures that are there would be lost.
+      - name: Both, one after the other
+        timeout-minutes: 38
+        shell: pwsh
+        env:
+          ROUND: ${{ matrix.round }}
+        run: |
+          packaging/windows/webview2-runtime.ps1
+          python -u tests/windows/memory.py round $env:ROUND old-setup.exe stage/comms-hub.exe figures
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: memory-round-${{ matrix.round }}
+          path: figures
+          retention-days: 14
+  memory-table:
+    name: Memory, all rounds
+    needs: memory
+    if: ${{ !cancelled() && needs.memory.result != 'skipped' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: memory-round-*
+          path: figures
+      - name: The table
+        run: python3 tests/windows/memory.py table figures

@@ -22,11 +22,13 @@ class HubApp;
 namespace stress
 {
 
+class Input;
+
 /** Nothing slides, fades or loads. */
 bool isAtRest(const hub::HubApp& hub);
 
-/** Marks, page, title, boxes, windows, focus, texts and places. */
-QList<Complaint> lookAround(const hub::HubApp& hub, const State& state);
+/** Marks, page, title, boxes, windows, focus, texts and places. `input` is asked where the system has the page. */
+QList<Complaint> lookAround(const hub::HubApp& hub, const State& state, const Input& input);
 /** So far over the edge the program leaves a window where the user has put it. The same as in core/Home.cpp. */
 inline constexpr int EdgeSlack = 8;
 /** Whether the main window lies in the free part of its screen, beside the taskbar, with its title bar and without the border around a system's

@@ -172,6 +172,17 @@ public:
         return ClientToScreen(reinterpret_cast<HWND>(window.winId()), &place) ? std::optional(QPoint(place.x, place.y)) : std::nullopt;
     }
 
+    std::optional<InnerWindow> inner(const QWindow& window) const override
+    {
+        const HWND own = reinterpret_cast<HWND>(window.winId());
+        const HWND around = GetAncestor(own, GA_PARENT);
+        RECT place {};
+        if (!around || around == GetDesktopWindow() || !GetWindowRect(own, &place)) { return std::nullopt; }
+        MapWindowPoints(nullptr, around, reinterpret_cast<POINT*>(&place), 2);
+        return InnerWindow { .place = QRect(place.left, place.top, place.right - place.left, place.bottom - place.top), .around = WId(around),
+            .aroundTold = described(around).told(), .isSeen = IsWindowVisible(own) != FALSE };
+    }
+
     QList<ScreenWindow> windows() const override
     {
         QList<ScreenWindow> all;

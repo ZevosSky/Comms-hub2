@@ -177,6 +177,8 @@ function Test-Program([string]$library, [string]$visit) {
     # What is as usual is not written down.
     Say ($page.enabled -ne $false -and $page.name -eq 'Practice' -and -not $config.settings.closeToTray) 'its settings are the same'
 }
+# The folder with the program itself. The starter beside it reads this file.
+function Get-Current { ((Read-Shared "$root\state.txt") -split "`n" | Where-Object { $_ -like 'current *' }) -replace 'current ', '' }
 function Get-Files { @(Get-ChildItem $root -Recurse -File | ForEach-Object { $_.FullName.Substring($root.Length + 1) }) }
 
 New-Item $work, $settings -ItemType Directory -Force | Out-Null
@@ -210,10 +212,10 @@ try {
     '==== the newer one over it, while it runs'
     Install-ByHand $Newer 'newer' -isRunning
     $new = Get-Files
-    $folder = ((Read-Shared "$root\state.txt") -split "`n" | Where-Object { $_ -like 'current *' }) -replace 'current ', ''
+    $folder = Get-Current
     "note state: $((Read-Shared "$root\state.txt").Trim() -replace "`n", '; ')"
     Test-Program "$folder\comms-hub.dll" 'signed in'
-    $left = @($old | Where-Object { $_ -notin 'comms-hub.exe', 'uninstall.exe' -and $new -contains $_ -and $_ -notlike '2.0.0*' })
+    $left = @($old | Where-Object { $_ -notin 'comms-hub.exe', 'uninstall.exe', 'state.txt', 'state.lock' -and $new -contains $_ -and $_ -notlike '2.0.0*' })
     Say (-not $left) "nothing is left of the older one: $($left -join ' ')"
     $loose = @(Get-ChildItem $root | ForEach-Object Name)
     "note beside each other: $($loose -join ' ')"
@@ -227,17 +229,20 @@ try {
 
     '==== the same one once more: every build that is tried by hand has the same number'
     Install-ByHand $Newer 'again' -isRunning
-    $second = ((Read-Shared "$root\state.txt") -split "`n" | Where-Object { $_ -like 'current *' }) -replace 'current ', ''
+    $second = Get-Current
     Say ($second -ne $folder) "it has a folder of its own: $second"
     Test-Program "$second\comms-hub.dll" 'signed in'
 
     '==== back to the older one'
     Install-ByHand $Older 'back' -isRunning
-    Test-Program $library 'signed in'
+    # An early build knows nothing of folders and puts its files where it always did.
+    $back = if ($library -eq 'Qt6Core.dll') { $library } else { "$(Get-Current)\comms-hub.dll" }
+    Say ($back -notlike "$second\*") "it has not kept the newer one: $back"
+    Test-Program $back 'signed in'
 
     '==== and the newer one again'
     Install-ByHand $Newer 'newer again' -isRunning
-    $third = ((Read-Shared "$root\state.txt") -split "`n" | Where-Object { $_ -like 'current *' }) -replace 'current ', ''
+    $third = Get-Current
     Test-Program "$third\comms-hub.dll" 'signed in'
     Stop-Hub
 

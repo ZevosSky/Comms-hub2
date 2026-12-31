@@ -313,9 +313,9 @@ private slots:
         vault->store()->run(ProfileStore::Task::PutAway, u"app-discord"_s, [](const StoreResult&) {});
         vault->store()->run(ProfileStore::Task::GetBack, u"app-teams"_s, [](const StoreResult&) {});
         QTRY_COMPARE(now().atQuit, QStringList { u"Slack"_s });
-        QTRY_COMPARE(now().left, QStringList { u"Discord"_s });
+        QTRY_COMPARE(now().elsewhere, QStringList { u"Discord"_s });
         QTRY_COMPARE(now().unreadable, QStringList { u"Teams"_s });
-        QCOMPARE(now().neededBytes, 0);
+        QVERIFY(now().left.isEmpty() && now().neededBytes == 0);
         vault->store()->run(ProfileStore::Task::Forget, u"app-teams"_s, [](const StoreResult&) {});
         QTRY_VERIFY(now().unreadable.isEmpty());
 #else

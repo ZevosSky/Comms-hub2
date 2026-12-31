@@ -97,6 +97,7 @@ private slots:
     void whoeverHasItIsSaid();
     void theEndLeavesWordOfWhatItLeaves();
     void theWordIsThereBeforeAnythingElse();
+    void whatWasOnItsWayDoesNotMoveAside();
     void whatItWasMadeOfGoesAsWell();
     void goesOnWhereItCouldNotGoBack();
     void looksOnceForOurCookie();
@@ -793,6 +794,18 @@ void tst_vault_store::theWordIsThereBeforeAnythingElse()
     QVERIFY(write(word, Mail.toUtf8() + "\napp-chat\napp-gone\n../../app-mail\n" + Work.toUtf8() + '\n'));
     QCOMPARE(SealedProfiles::leftAtEnd(places()).names, QStringList({ Mail, Work }));
     QVERIFY(!QFileInfo::exists(word));
+}
+
+/** "Start afresh", after a run that was ended while it put one away and got another one back. Who asks for that says what moves is encrypted. */
+void tst_vault_store::whatWasOnItsWayDoesNotMoveAside()
+{
+    QVERIFY(lay(Mail) && lay(Chat));
+    QCOMPARE(run(*store(), Task::PutAway, Chat), Outcome::Done);
+    QVERIFY(QDir().rename(folderOf(Mail), beside(Mail) + u".rest"_s));
+    QVERIFY(write(beside(Chat) + u".coming/Network/Cookies"_s, "a token"));
+    SealedProfiles::tidyNow(places());
+    QCOMPARE(inTheVault(), QStringList { Chat + u".sealed"_s });
+    QCOMPARE(read(cookiesOf(Mail)), "cookies of app-mail");
 }
 
 /** Somebody, such as a virus scanner, has the cookies open that are to be deleted once they are encrypted. Until then anybody can read them. */

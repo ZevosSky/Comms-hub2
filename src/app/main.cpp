@@ -489,7 +489,11 @@ int runHub(QApplication& app, const Wishes& wishes, hub::VaultMount* mount, Agai
     else { hub::update::saidNothing(); }
     owned.reset();
 #ifdef Q_OS_WIN
-    if (again.then == Then::End && vault.store()) { encryptAll(vault, instance); }
+    if (again.then == Then::End && vault.store())
+    {
+        encryptAll(vault, instance);
+        paths.discardDumps();                               // A page that has crashed in this run may have left one, with what it had in memory.
+    }
 #endif
     return result;
 }

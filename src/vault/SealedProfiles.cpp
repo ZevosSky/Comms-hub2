@@ -364,6 +364,11 @@ bool SealedProfiles::hasAny(const Places& places)
     return std::ranges::any_of(everyName(places), [&](const QString& name) { return SealedProfile(placesOf(places, name), {}).isOnlyHere(); });
 }
 
+void SealedProfiles::tidyNow(const Places& places)
+{
+    for (const QString& name : everyName(places)) { SealedProfile(placesOf(places, name), {}).tidy(); }
+}
+
 void SealedProfiles::giveBack(std::function<void(const Given& given)> done)
 {
     std::vector<std::pair<QString, std::shared_ptr<One>>> all;

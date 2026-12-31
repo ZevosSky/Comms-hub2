@@ -304,6 +304,10 @@ void ProfileVault::keyCame()
 QString ProfileVault::putAside()
 {
     const bool isToEncrypt = isToEncryptAfresh();
+#ifdef Q_OS_WIN
+    // One that was on its way when the program ended is in there in the clear. It needs no key, and nobody would ever clear it away there.
+    SealedProfiles::tidyNow(sealedPlaces());
+#endif
     const QString place = putVaultAside(m_places.folder);
     m_isToMake = !place.isEmpty() && isToEncrypt;
     return place;

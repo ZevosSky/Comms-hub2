@@ -110,6 +110,8 @@ public:
     static QStringList damaged(const Places& places);       ///< Those that a file is kept of, see setAside().
     /** Whether there is anything that lies only here. */
     static bool hasAny(const Places& places);
+    /** Before the vault is moved aside: whatever of a profile lies in it in the clear gets back, or goes. Needs no key. Waits for the disk. */
+    static void tidyNow(const Places& places);
 
     /** The browser has gone, or is going: puts all of them away, the smallest first. `done` comes once. After this only stopEnd().
      *  Which ones it had to do is in a file until they are done, for leftAtEnd(). While paused, that is all. */

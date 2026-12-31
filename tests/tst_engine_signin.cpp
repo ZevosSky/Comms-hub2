@@ -5,6 +5,7 @@
 #include "engine/common/BrowserLife.h"
 #include "engine/common/LastOpened.h"
 #include "engine/common/ProfileKeeper.h"
+#include "engine/common/ProfilesToDelete.h"
 #include "engine/common/SessionCookies.h"
 #include "engine/common/SignInWatch.h"
 
@@ -17,6 +18,10 @@
 #include <QJsonObject>
 #include <QTemporaryDir>
 #include <QTest>
+
+#ifndef Q_OS_WIN
+#include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <map>
@@ -509,6 +514,9 @@ private slots:
     void theNextEdgeForgetsBoth();
     void whatIsNotUnderstoodStaysAsItIs_data();
     void whatIsNotUnderstoodStaysAsItIs();
+
+    void whoSignsInAnewIsNotDeleted_data();
+    void whoSignsInAnewIsNotDeleted();
 
     void holdsWhateverHappens();
     void holdsInTheseCasesToo_data();
@@ -1651,6 +1659,50 @@ void TestSignIn::whatIsNotUnderstoodStaysAsItIs()
 {
     QFETCH(const QByteArray, text);
     QCOMPARE(withoutLastOpened(text), std::nullopt);
+}
+
+void TestSignIn::whoSignsInAnewIsNotDeleted_data()
+{
+    QTest::addColumn<bool>("isAlone");
+    QTest::addColumn<bool>("isAtQuit");
+    QTest::newRow("a moment later") << true << false;
+    QTest::newRow("a moment later, and another one is still to go") << false << false;
+    QTest::newRow("at quit") << true << true;
+    QTest::newRow("at quit, and another one is still to go") << false << true;
+}
+
+/** The next start deletes what is in the list. The list can't be changed at the moment when somebody signs in again. */
+void TestSignIn::whoSignsInAnewIsNotDeleted()
+{
+#ifdef Q_OS_WIN
+    QSKIP("There a folder is not closed that easily.");
+#else
+    if (::geteuid() == 0) { QSKIP("Root can write everywhere."); }
+    QFETCH(const bool, isAlone);
+    QFETCH(const bool, isAtQuit);
+    const QTemporaryDir folder;
+    const QString file = folder.filePath(u"list"_s);
+    const auto mayWrite = [&](bool may)
+    {
+        return QFile::setPermissions(folder.path(), may ? QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner : QFile::ReadOwner | QFile::ExeOwner);
+    };
+    const QStringList others = isAlone ? QStringList() : QStringList { u"app-chat"_s };
+    auto list = std::make_unique<ProfilesToDelete>(file);
+    QCOMPARE(list->names(), QStringList());
+    list->add(u"app-mail"_s);
+    if (!isAlone) { list->add(u"app-chat"_s); }
+    QCOMPARE(ProfilesToDelete(file).names(), QStringList { u"app-mail"_s } + others);
+
+    QVERIFY(mayWrite(false));
+    list->remove(u"app-mail"_s);
+    QTest::qWait(700);
+    QCOMPARE(list->names(), others);
+    QCOMPARE(ProfilesToDelete(file).names(), QStringList { u"app-mail"_s } + others);
+    QVERIFY(mayWrite(true));
+    if (isAtQuit) { list.reset(); }
+    QTRY_COMPARE(ProfilesToDelete(file).names(), others);
+    QCOMPARE(QFile::exists(file), !isAlone);
+#endif
 }
 
 void TestSignIn::holdsWhateverHappens()

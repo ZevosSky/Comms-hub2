@@ -5,6 +5,7 @@
 #pragma once
 
 #include "engine/Engine.h"
+#include "engine/common/ProfilesToDelete.h"
 #include "engine/webview2/WebView2ProfileEraser.h"
 #include "engine/webview2/WebView2Runtime.h"
 
@@ -42,11 +43,9 @@ signals:
 
 private:
     void eraseProfile(const QString& name, std::function<void(bool)> done);
-    void saveUnfinished() const;
 
     const std::shared_ptr<Runtime> m_runtime; ///< Shared with the views. The last one to go closes the browser.
-    const QString m_unfinishedFile;
-    QStringList m_unfinished; ///< Profiles to delete until Edge confirms it. On disk too, for when the app ends before.
+    ProfilesToDelete m_unfinished;            ///< Until Edge confirms it.
     std::vector<std::unique_ptr<ProfileEraser>> m_erasers;
     int m_emptying = 0;       ///< Erasers of profiles that stay in use.
 };

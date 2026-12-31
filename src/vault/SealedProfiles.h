@@ -119,7 +119,7 @@ public:
         QStringList names;                                  ///< Somebody had them open all the time, there was no room, or the PC went off.
         QStringList elsewhere;                              ///< See found().
     };
-    /** Not if stopEnd() came. Says it once, and only before any other call. */
+    /** If stopEnd() came, only what is elsewhere. Says it once, and only before any other call. */
     static LeftBehind leftAtEnd(const Places& places);
     /** For state(). */
     void remember(const LeftBehind& left);

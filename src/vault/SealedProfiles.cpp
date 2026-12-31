@@ -138,7 +138,12 @@ QStringList SealedProfiles::everyName(const Places& places)
 QStringList SealedProfiles::inTheClear() const
 {
     QStringList names = everyName(m_places);
-    names.removeIf([this](const QString& name) { const SealedProfile& one = at(name)->sealed; return one.isSealed() && !one.isUntidy(); });
+    // Of one that was left at the end tidy() may have deleted the rest by now. Only its next Done takes that word back, so somebody has to ask.
+    names.removeIf([this](const QString& name)
+    {
+        const SealedProfile& one = at(name)->sealed;
+        return one.isSealed() && !one.isUntidy() && !m_state.leftAtEnd.contains(name);
+    });
     return names;
 }
 
@@ -268,8 +273,8 @@ void SealedProfiles::found(const QString& profile, const QString& folder)
         m_elsewhere.insert(profile);
         qCWarning(signIns).noquote() << profile << "is in another folder than expected and stays in the clear:" << name;
     }
-    // Once it was elsewhere, some of it still is.
-    if (put(m_state.elsewhere, profile, m_elsewhere.contains(profile))) { emit changed(); }
+    // Once it was elsewhere, some of it still is, until the browser has deleted it.
+    if (put(m_state.elsewhere, profile, m_elsewhere.contains(profile) && !m_forgotten.contains(profile))) { emit changed(); }
 }
 
 void SealedProfiles::remember(const LeftBehind& left)
@@ -312,6 +317,7 @@ void SealedProfiles::note(const QString& profile, Task task, const StoreResult& 
         if (isNew && m_state.failed.contains(profile)) { qCWarning(signIns).noquote() << profile << "is not encrypted:" << result.why; }
         if (result.outcome == Outcome::NoRoom) { m_needed.insert(profile, result.needed); } else { m_needed.remove(profile); }
         if (result.outcome == Outcome::Done && !result.isRestLeft) { put(m_state.leftAtEnd, profile, false); }
+        if (m_forgotten.contains(profile)) { put(m_state.elsewhere, profile, false); }
     }
     m_state.noRoom = m_needed.keys();
     m_state.noRoom.sort();
@@ -420,7 +426,7 @@ void SealedProfiles::end(std::chrono::milliseconds within, std::function<void()>
             if (m_forgotten.contains(name)) { forgotten.append(name); }
             else if (!m_elsewhere.contains(name)) { all.emplace_back(name, at(name)); }
         }
-        elsewhere = QSet<QString>(m_elsewhere).subtract(m_forgotten).values();
+        elsewhere = m_state.elsewhere;                      // Also those whose apps nobody has opened since the last time.
     }
     m_slow.start([this, all = std::move(all), elsewhere, forgotten, until = std::chrono::steady_clock::now() + within, done = std::move(done)]
     {
@@ -461,8 +467,9 @@ void SealedProfiles::putAllAway(const std::vector<std::pair<QString, std::shared
     QByteArray names;
     for (const Left& one : left) { names += one.name.toUtf8() + '\n'; }
     for (const QString& name : std::as_const(stays)) { names += name.toUtf8() + '\n'; }
-    for (const QString& name : elsewhere) { names += name.toUtf8() + Elsewhere.data() + '\n'; }
-    if (!writePrivateFile(list, names)) { qCWarning(signIns).noquote() << LeftName << "can't be written: the next start will not say what stayed in the clear"; }
+    QByteArray forGood;
+    for (const QString& name : elsewhere) { forGood += name.toUtf8() + Elsewhere.data() + '\n'; }
+    if (!writePrivateFile(list, names + forGood)) { qCWarning(signIns).noquote() << LeftName << "can't be written: the next start will not say what stayed in the clear"; }
 
     bool isAnyInTheClear = !elsewhere.isEmpty() || !stays.isEmpty();
     const auto patience = std::chrono::milliseconds(m_times.giveUpAfterMs);
@@ -484,7 +491,8 @@ void SealedProfiles::putAllAway(const std::vector<std::pair<QString, std::shared
         if (left.size() < before) { giveUpAt = Clock::now() + patience; }
         if (!left.empty() && goOn()) { std::this_thread::sleep_for(Pause); }
     }
-    // Whoever starts the program again at once knows that there was no time for it.
+    // Whoever starts the program again at once knows that there was no time for it. For what is elsewhere there never is.
+    if (m_isStopped && !forGood.isEmpty()) { writePrivateFile(list, forGood); return; }
     if (m_isStopped || (left.empty() && !isAnyInTheClear)) { deletePrivateFile(list); return; }
     for (const Left& one : left)
     {

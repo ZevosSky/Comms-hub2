@@ -79,6 +79,7 @@ private slots:
     void whilePausedNoneIsPutAway();
     void whatCannotBePutAwayIsSaid();
     void whatWasLeftIsForgottenOnceItIsDone();
+    void soIsWhatTheStartHasDeleted();
     void whoeverIsStillHeldChangesNothing();
     void theEndDoesNotWriteItAgainAndAgain();
     void aDamagedOneIsKept();
@@ -363,6 +364,25 @@ void tst_vault_store::whatWasLeftIsForgottenOnceItIsDone()
     QCOMPARE(changed.size(), 3);
 }
 
+/** Somebody had a file of the rest open at "Quit". After the start there is nothing left to do, and still ProfileKeeper has to come back to it. */
+void tst_vault_store::soIsWhatTheStartHasDeleted()
+{
+    QVERIFY(lay(Mail) && lay(Chat));
+    QCOMPARE(run(*store(), Task::PutAway, Mail), Outcome::Done);
+    QVERIFY(write(beside(Mail) + u".rest/Local Storage/leveldb/000003.log"_s, "a token"));
+    QVERIFY(write(m_folder->filePath(u"vault/not-encrypted"_s), Mail.toUtf8() + '\n' + Chat.toUtf8() + '\n'));
+    const SealedProfiles::LeftBehind left = SealedProfiles::leftAtEnd(places());
+    QCOMPARE(left.names, QStringList({ Mail, Chat }));
+    const auto all = store();
+    all->tidy();
+    all->remember(left);
+    QTRY_COMPARE(inTheVault(), QStringList { Mail + u".sealed"_s });
+    QCOMPARE(all->inTheClear(), QStringList({ Chat, Mail }));
+    QCOMPARE(run(*all, Task::PutAway, Mail), Outcome::Done);
+    QCOMPARE(all->state().leftAtEnd, QStringList { Chat });
+    QCOMPARE(all->inTheClear(), QStringList { Chat });
+}
+
 /** What the settings show may not jump about every ten seconds. */
 void tst_vault_store::whoeverIsStillHeldChangesNothing()
 {
@@ -479,6 +499,25 @@ void tst_vault_store::anotherFolderThanExpected()
     QCOMPARE(left.names, QStringList());
     QCOMPARE(inTheVault(), QStringList { Mail + u".sealed"_s });
     QVERIFY(QFileInfo::exists(cookiesOf(Chat)));
+
+    // The next runs do not open these apps, so nobody asks the browser again. One of them had no time at the end.
+    for (const bool isStopped : { false, true })
+    {
+        const auto next = store();
+        next->remember({ .names = {}, .elsewhere = { Work } });
+        if (isStopped) { next->stopEnd(); }
+        QVERIFY(end(*next));
+        QCOMPARE(SealedProfiles::leftAtEnd(places()).elsewhere, QStringList { Work });
+    }
+    // Until the user wants it gone.
+    const auto last = store();
+    last->remember({ .names = {}, .elsewhere = { Work } });
+    QCOMPARE(run(*last, Task::Forget, Work), Outcome::Done);
+    QCOMPARE(last->state().elsewhere, QStringList());
+    last->found(Work, m_folder->filePath(u"profiles/Profile 8"_s)); // The page that deletes it.
+    QCOMPARE(last->state().elsewhere, QStringList());
+    QVERIFY(end(*last));
+    QCOMPARE(SealedProfiles::leftAtEnd(places()).elsewhere, QStringList());
 }
 
 /** The run before was ended by force right after the profile had got out of the way. This one is over before it has tidied up. */

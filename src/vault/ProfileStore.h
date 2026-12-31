@@ -69,7 +69,7 @@ public:
     virtual bool canGoBack(const QString& profile) const = 0;
     /** The browser has found our cookie: should it be gone once more, GoBack may help again. Quick, while nothing runs for this profile. */
     virtual void proved(const QString& profile) = 0;
-    /** Those that are not encrypted, at the start: the last run did not get to them, or an older version made them. */
+    /** Those that are not encrypted, at the start: the last run did not get to them, or an older version made them. Whoever asks puts them away. */
     virtual QStringList inTheClear() const = 0;
     /** Where the browser says that it keeps it. */
     virtual void found(const QString& profile, const QString& folder) = 0;

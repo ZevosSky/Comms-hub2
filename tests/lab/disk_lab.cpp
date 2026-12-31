@@ -381,8 +381,8 @@ void putAway()
         double from = now();
         const auto away = store.putAway();
         const double awayMs = now() - from;
-        const int left = store.clearAway();
-        for (int round = 0; round < 50 && store.clearAway() > 0; ++round) { pause(100); }
+        const bool isLeft = store.clearAway();
+        for (int round = 0; round < 50 && store.clearAway(); ++round) { pause(100); }
         const bool isAway = away.outcome == Outcome::Done;
         const Scan hidden = scan(folder, marker);
         const bool isPlain = way.then == Then::Restore || way.then == Then::Nothing;
@@ -390,8 +390,8 @@ void putAway()
         if (way.then == Then::Restore)
         {
             decides(std::format("{}: put away, and nothing can be found any more", way.words), isAway && hidden.found.empty(),
-                    std::format("free after {}, {} in {:.0f} ms, {} files deleted later, readable then: {}", took(free), told(away), awayMs, left,
-                                hidden.words()));
+                    std::format("free after {}, {} in {:.0f} ms, something deleted later: {}, readable then: {}", took(free), told(away), awayMs,
+                                yes(isLeft), hidden.words()));
         }
         if (way.goesOn && isPlain)
         {
@@ -417,7 +417,8 @@ void putAway()
         if (way.then == Then::PowerOff || way.then == Then::PowerOffUnnoticed)
         {
             const int hurt = zeroWhatNobodyFlushed(profile);
-            if (way.then == Then::PowerOffUnnoticed) { store.settle(); }
+            // As settle() does it, which wants to see the cookie of a real Comms Hub in there first.
+            if (way.then == Then::PowerOffUnnoticed) { DeleteFileW((folder + L"\\app.open").c_str()); }
             SealedProfile next = sealedProfile(profile, folder + L"\\app"); // Of the next start.
             next.tidy();
             from = now();

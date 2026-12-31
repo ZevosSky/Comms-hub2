@@ -647,6 +647,9 @@ that nobody sees draw nothing (see Pace); and where there is no graphics card, n
   to restart it.
 - Without a graphics card (Linux), pages and windows are drawn without OpenGL, which would only be simulated and needs more
   than 100 MB for that. `--self-test` prints which way it is. Setting `QT_QUICK_BACKEND=rhi` brings OpenGL back.
+  An app that is awake but not in view keeps two pictures as large as its page there, and a third is made again when you open
+  it. The two follow the size of the page, and to a page another size would be a new layout: chats would lose their place. So
+  many apps awake in a very large window need much memory. Sleep helps.
 - On Linux the encryption, while it is on, is a small program of its own, `comms-hub-vault`. It takes about 4 MB.
 - The dock and the full window never exist at the same time, and only the theme in use is in memory. Dialogs, the find bar
   and the update check exist while they are in use.

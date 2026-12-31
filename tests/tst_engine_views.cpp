@@ -18,6 +18,7 @@
 #include <QClipboard>
 #include <QComboBox>
 #include <QDateTime>
+#include <QDeadlineTimer>
 #include <QDialog>
 #include <QDir>
 #include <QElapsedTimer>
@@ -58,6 +59,7 @@
 #include "engine/qtwebengine/ProfileHost.h"
 #include "platform/OwnMemory.h"
 
+#include <QQuickWidget>
 #include <QQuickWindow>
 #include <QWebEnginePage>
 #include <QWebEngineProfile>
@@ -3435,6 +3437,49 @@ private slots:
 #endif
     }
 
+    /** A click on another app's notification puts that app in front of the page, but not in front of the print box. */
+    void aPageBehindAnotherAppPrintsAsItLooks()
+    {
+#if __has_include(<QWebEngineView>)
+        const auto before = qScopeGuard([palette = QApplication::palette()] { QApplication::setPalette(palette); });
+        QPalette dark = QApplication::palette();
+        dark.setColor(QPalette::Window, QColor(10, 20, 30));
+        QApplication::setPalette(dark);
+        // What is on the sheet: every part of the file that can be unpacked. The rest has the time in it.
+        const auto sheet = [](const QString& path)
+        {
+            QFile file(path);
+            const QByteArray all = file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray(), begin = "stream\n";
+            QByteArray drawn;
+            if (!all.trimmed().endsWith("%%EOF")) { return drawn; } // It is still being written.
+            for (qsizetype at = all.indexOf(begin); at >= 0; at = all.indexOf(begin, at + 1))
+            {
+                if (all.sliced(0, at).endsWith("end")) { continue; }
+                const qsizetype from = at + begin.size();
+                drawn += qUncompress(QByteArray::fromHex("00100000") + all.sliced(from, all.indexOf("endstream", from) - from));
+            }
+            return drawn;
+        };
+        m_site->page(u"/bare"_s, "<title>bare</title>Words on paper<script>onload = () => { setTimeout(print, 500); }</script>");
+        QByteArray inView;
+        for (const bool behind : { false, true })
+        {
+            const Shown view(makeView());
+            view->load(m_site->url(u"/bare"_s));
+            QTRY_COMPARE_WITH_TIMEOUT(printBoxes().size(), 1, LoadMs);
+            QTRY_COMPARE(view->widget()->findChild<QWebEngineView*>()->page()->backgroundColor(), QColor(Qt::white)); // It has drawn.
+            view->widget()->setHidden(behind);
+            QTest::qWait(300);
+            const QString target = m_folder->filePath(behind ? u"behind.pdf"_s : u"seen.pdf"_s);
+            printTo(target);
+            QTRY_VERIFY_WITH_TIMEOUT(sheet(target).contains(" Tf"), LoadMs); // Text.
+            QTRY_VERIFY(printBoxes().isEmpty());
+            if (!behind) { inView = sheet(target); }
+            else { QCOMPARE(sheet(target), inView); }
+        }
+#endif
+    }
+
     void aFramePrintsToAFile()
     {
 #if __has_include(<QWebEngineView>)
@@ -4208,6 +4253,124 @@ private slots:
             }
             QVERIFY2(seen > 10, qPrintable(QString::number(seen)));
             QVERIFY2(wrong.isEmpty(), qPrintable(wrong.join(u", "_s)));
+        }
+    }
+
+    /** Without a graphics card a page as large as the screen takes tens of MB for each of its pictures. */
+    void aHiddenPageHasNoPictureInItsWidget()
+    {
+        if (QQuickWindow::sceneGraphBackend() != u"software"_s) { QSKIP("only without a graphics card"); }
+        m_site->page(u"/red"_s, "<title>red</title><body style='background:#f00'>");
+        const Shown view(makeView());
+        LOAD(view, m_site->url(u"/red"_s));
+        const auto hasPicture = [&]
+        {
+            auto* const canvas = view->widget()->findChild<QQuickWidget*>();
+            QImage image(canvas->size(), QImage::Format_RGB32);
+            image.fill(Qt::blue);
+            canvas->render(&image, {}, {}, QWidget::RenderFlags());
+            return image.pixelColor(300, 200) == QColor(255, 0, 0);
+        };
+        QTRY_VERIFY(hasPicture());
+        for (int round = 0; round < 3; ++round)
+        {
+            view->widget()->hide();
+            QTRY_VERIFY(!hasPicture());
+            QTest::qWait(300);
+            QVERIFY(!hasPicture());
+            view->widget()->show();
+            QVERIFY(hasPicture());                          // At once, not only when the event loop runs again.
+        }
+        // One that counted as visible before its window came.
+        view->widget()->hide();
+        view->widget()->findChild<QWebEngineView*>()->page()->setVisible(true);
+        QTRY_VERIFY(!hasPicture());
+        view->widget()->show();
+        QTRY_VERIFY(hasPicture());
+    }
+
+    /** Neither while it is hidden nor when it comes back, and not even when it loads itself anew in between. */
+    void aPageDoesNotLearnWhatBecomesOfItsPictures()
+    {
+        const QByteArray note = "<script>const sizes = new Set(), note = () => sizes.add(`${innerWidth}x${innerHeight}@${devicePixelRatio}`); note(); onresize = note;</script>";
+        m_site->page(u"/list"_s, "<title>0</title>" + note + "<body style='margin:0'><textarea id='text' style='position:fixed'></textarea><div style='height:9000px'></div><script>"
+                                 "let resized = 0; addEventListener('resize', () => ++resized); scrollTo(0, 4000); text.focus();"
+                                 "text.addEventListener('input', () => setInterval(() => { note();"
+                                 "document.title = `${[...sizes]} ${resized} ${scrollY} ${text.value} ${document.activeElement.id}`; }, 50), { once: true })</script>" + InputProbe);
+        m_site->page(u"/again"_s, "<title>0</title>" + note + "<script>const again = sessionStorage.again; sessionStorage.again = 1;"
+                                  "setTimeout(() => { if (again) { note(); document.title = `twice ${[...sizes]}`; } else { location.reload(); } }, 1500)</script>");
+        const Shown view(makeView());
+        LOAD(view, m_site->url(u"/list"_s));
+        QVERIFY(acceptsInput(*view.view));
+        QTest::keyClicks(inputOf(*view.view), u"typed"_s);
+        const QString size = u"%1x%2@%3"_s.arg(view->widget()->width()).arg(view->widget()->height()).arg(view->widget()->devicePixelRatio());
+        const QString before = size + u" 0 4000 typed text"_s;
+        EXPECT_TITLE(view, before);
+        for (const int hidden : { 100, 1500, 300 })
+        {
+            view->widget()->hide();
+            QTest::qWait(hidden);
+            QCOMPARE(view->title(), before);
+            view->widget()->show();
+            view->focusPage();
+            QTest::qWait(300);
+            QCOMPARE(view->title(), before);
+        }
+        QTest::keyClicks(inputOf(*view.view), u"more"_s);
+        EXPECT_TITLE(view, size + u" 0 4000 typedmore text"_s);
+
+        LOAD(view, m_site->url(u"/again"_s));
+        view->widget()->hide();
+        EXPECT_TITLE(view, u"twice "_s + size);
+    }
+
+    /** Most of them write in black. In a dark window the shell's colour below them would make that hard to read, for as long as the page is busy. */
+    void aPageWithoutAGroundOfItsOwnComesBackWhite()
+    {
+        const auto before = qScopeGuard([palette = QApplication::palette()] { QApplication::setPalette(palette); });
+        QPalette dark = QApplication::palette();
+        dark.setColor(QPalette::Window, QColor(10, 20, 30));
+        QApplication::setPalette(dark);
+        m_site->page(u"/red"_s, "<title>red</title><body style='background:#f00'>");
+        m_site->page(u"/bare"_s, "<title>bare</title>words<script>document.addEventListener('visibilitychange', () => { if (!document.hidden) {"
+                                 "setTimeout(() => { for (const end = performance.now() + 200; performance.now() < end;) {} }, 8); } })</script>");
+        QWidget window;
+        window.resize(640, 480);
+        window.show();
+        const std::unique_ptr<WebView> bare = makeView(), red = makeView();
+        const auto apart = qScopeGuard([&] { for (WebView* view : { bare.get(), red.get() }) { view->widget()->setParent(nullptr); } });
+        const auto show = [&](WebView& one, WebView& other)
+        {
+            other.widget()->hide();
+            one.widget()->setGeometry(window.rect());
+            one.widget()->show();
+        };
+        const auto look = [&window]
+        {
+            const QPoint place = window.mapToGlobal(QPoint(400, 300));
+            return QColor(window.screen()->grabWindow(0, place.x(), place.y(), 1, 1).toImage().pixel(0, 0));
+        };
+        for (WebView* view : { bare.get(), red.get() }) { view->widget()->setParent(&window); }
+        show(*bare, *red);
+        LOAD(bare, m_site->url(u"/bare"_s));
+        if (!QTest::qWaitFor([&] { return look() == QColor(Qt::white); }, 5000)) { QSKIP("needs a screen that can be read"); }
+        show(*red, *bare);
+        LOAD(red, m_site->url(u"/red"_s));
+        QTRY_COMPARE(look(), QColor(255, 0, 0));
+        for (int round = 0; round < 6; ++round)
+        {
+            show(*bare, *red);
+            QStringList seen;
+            for (const QDeadlineTimer end(500); !end.hasExpired();)
+            {
+                QCoreApplication::processEvents();
+                if (const QString color = look().name(); !seen.contains(color)) { seen.append(color); }
+            }
+            seen.removeAll(u"#ff0000"_s);
+            QVERIFY2(seen == QStringList(u"#ffffff"_s), qPrintable(u"%1: %2"_s.arg(round).arg(seen.join(u", "_s))));
+            show(*red, *bare);
+            QTRY_COMPARE(look(), QColor(255, 0, 0));
+            QTest::qWait(300);
         }
     }
 #endif

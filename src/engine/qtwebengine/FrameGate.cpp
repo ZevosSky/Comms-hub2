@@ -7,6 +7,7 @@
 #include "engine/qtwebengine/FrameGate.h"
 
 #include <QCoreApplication>
+#include <QMetaMethod>
 #include <QQuickItem>
 #include <QQuickWidget>
 #include <QQuickWindow>
@@ -25,6 +26,12 @@ namespace
 /** Five a second. The engine has three or four pictures under way, so something new is on the screen after less than a second. */
 constexpr int SlowMs = 200;
 constexpr int LastMs = 50; ///< Time for a picture that Qt was told of just before the page was hidden.
+constexpr const char* LetGo = "destroyFramebufferObject()"; ///< A private slot of Qt's widget: there is no public way.
+
+bool drawsInSoftware(const QQuickWidget& canvas)
+{
+    return canvas.quickWindow()->rendererInterface()->graphicsApi() == QSGRendererInterface::Software;
+}
 
 } // namespace
 
@@ -54,17 +61,19 @@ void FrameGate::setPace(Pace pace)
 
 bool FrameGate::repaint()
 {
-    if (std::exchange(m_kept, {}) != m_view.size() || !m_canvas || !m_item) { return false; }
+    const bool isKept = std::exchange(m_kept, {}) == m_view.size();
+    if (!m_canvas || !m_item || (!isKept && m_bare != m_canvas)) { return false; }
+    m_bare.clear();
     m_item->update();
     // A canvas that is asked to draw does so after the window. These two make it draw at once.
-    if (m_canvas->quickWindow()->rendererInterface()->graphicsApi() == QSGRendererInterface::Software)
+    if (drawsInSoftware(*m_canvas))
     {
         QResizeEvent same(m_canvas->size(), m_canvas->size());
         QCoreApplication::sendEvent(m_canvas, &same);
     }
     else { static_cast<void>(m_canvas->grabFramebuffer()); }
     m_canvas->update();
-    return true;
+    return isKept;
 }
 
 void FrameGate::follow()
@@ -98,6 +107,10 @@ void FrameGate::take()
     if (m_canvas->quickWindow()->size().isEmpty()) { return; } // It never was in sight, so there is no picture either.
     m_item->update();                                       // Or Qt sees nothing new and takes nothing.
     static_cast<void>(m_canvas->grabFramebuffer());
+    if (m_view.isVisible() || !drawsInSoftware(*m_canvas)) { return; }
+    const QMetaMethod slot = m_canvas->metaObject()->method(m_canvas->metaObject()->indexOfMethod(LetGo));
+    if (!slot.invoke(m_canvas, Qt::DirectConnection)) { return; } // Another Qt may do without it. Then the picture stays.
+    m_bare = m_canvas;
 }
 
 bool FrameGate::eventFilter(QObject* watched, QEvent* event)
@@ -109,6 +122,10 @@ bool FrameGate::eventFilter(QObject* watched, QEvent* event)
         // Queued: the canvas is not complete yet, or not gone yet.
         case QEvent::ChildAdded:
         case QEvent::ChildRemoved: QMetaObject::invokeMethod(this, &FrameGate::follow, Qt::QueuedConnection); break;
+        case QEvent::Show:
+            // For a page that counted as visible all the time. Any other is drawn before this, as soon as the engine shows it.
+            if (m_bare) { QMetaObject::invokeMethod(this, [this] { if (m_bare) { repaint(); } }, Qt::QueuedConnection); }
+            break;
         case QEvent::Hide:
             m_kept = m_view.parentWidget() && m_view.parentWidget()->isHidden() ? QSize() : m_view.size();
             QTimer::singleShot(LastMs, this, &FrameGate::take);

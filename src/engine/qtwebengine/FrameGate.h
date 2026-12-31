@@ -9,6 +9,9 @@
  *  - A hidden page: Qt never draws a widget that is hidden or can't be seen. So the last picture of a page that is hidden
  *    while something moves in it would never be taken, and the engine's compositor would look for that 60 times a second for
  *    as long as the page lives. It is taken here instead.
+ *  - The memory of a hidden page: without a graphics card three pictures of it lie in this process, the engine's, a copy that
+ *    Qt WebEngine makes, and the one in Qt's widget, which is drawn from the copy. The last one goes until the page is shown
+ *    again. The other two only change with the size of the page, and a page must not be told another size: chats lose their place.
  * If a new engine draws some other way, the gate does nothing, and pages run at full speed. Tests count the pictures and how
  * often the compositor wakes up.
  */
@@ -59,6 +62,7 @@ private:
     QElapsedTimer m_last;        ///< Since the last one was let through.
     Pace m_pace = Pace::Full;
     QSize m_kept;                ///< Of the page when it went out of sight with its window. Qt keeps the picture of one that is hidden by itself.
+    QPointer<QQuickWidget> m_bare; ///< The canvas whose picture has been let go.
 };
 
 } // namespace hub

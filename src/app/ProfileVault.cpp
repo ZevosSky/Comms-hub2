@@ -409,7 +409,7 @@ void ProfileVault::setAside(const QString& folder)
 
 void ProfileVault::end(std::chrono::milliseconds within)
 {
-    if (!m_store) { return; }
+    if (!m_store || m_state.isLeaving) { return; }          // The user wants it to stay in the clear, so nobody has to hear of it.
     QEventLoop waiting;
     m_store->end(within, [&waiting] { waiting.quit(); });
     waiting.exec();

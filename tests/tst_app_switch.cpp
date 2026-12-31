@@ -1074,7 +1074,8 @@ private slots:
             Program program(data());
             QVERIFY(program.open());
             QCOMPARE(program.filesOf(u"slack"_s), someProfile("slack")); // It is awake,
-            QVERIFY(program.turnOff());                                  // and the program has no time to encrypt it again.
+            QVERIFY(program.turnOff());                                  // and "Quit" does not encrypt it again, nor has to say so.
+            program->end(std::chrono::milliseconds(LongMs));
         }
         const HANDLE file = CreateFileW(QDir::toNativeSeparators(data(folderOf(u"slack"_s) + u'/' + Cookies)).toStdWString().c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
                                         OPEN_EXISTING, 0, nullptr);

@@ -84,8 +84,12 @@ private slots:
     void theEndDoesNotWriteItAgainAndAgain();
     void aDamagedOneIsKept();
     void whatIsForgottenStaysAway();
+    void whatIsForgottenIsGoneAtTheEnd();
+    void onlyWhatIsForgottenGoes();
     void goesBackOnce();
     void anotherFolderThanExpected();
+    void aFolderOfTheSameNameIsAnotherOne();
+    void whatIsElsewhereIsNotForgottenByAStart();
     void theEndFindsWhatWasBeingEncrypted();
     void theEndCanBeStopped();
     void theEndWaitsForTheBrowser();
@@ -323,7 +327,8 @@ void tst_vault_store::whilePausedNoneIsPutAway()
     all->pause(true);
     QVERIFY(end(*all));
     QCOMPARE(read(cookiesOf(Chat)), "cookies of app-chat");
-    QCOMPARE(inTheVault(), QStringList { Mail + u".sealed"_s });
+    QCOMPARE(inTheVault(), QStringList({ Mail + u".sealed"_s, u"not-encrypted"_s }));
+    QCOMPARE(SealedProfiles::leftAtEnd(places()).names, QStringList { Chat }); // The next start has to say so.
 }
 
 /** It stays in the clear, and that must not go unsaid. */
@@ -381,6 +386,11 @@ void tst_vault_store::soIsWhatTheStartHasDeleted()
     QCOMPARE(run(*all, Task::PutAway, Mail), Outcome::Done);
     QCOMPARE(all->state().leftAtEnd, QStringList { Chat });
     QCOMPARE(all->inTheClear(), QStringList { Chat });
+    // And one of which there is nothing at all any more.
+    all->remember({ .names = { Work }, .elsewhere = {} });
+    QCOMPARE(all->inTheClear(), QStringList({ Chat, Work }));
+    QCOMPARE(run(*all, Task::PutAway, Work), Outcome::Done);
+    QCOMPARE(all->state().leftAtEnd, QStringList());
 }
 
 /** What the settings show may not jump about every ten seconds. */
@@ -457,17 +467,59 @@ void tst_vault_store::whatIsForgottenStaysAway()
     QCOMPARE(inTheVault(), QStringList());
     QCOMPARE(run(*all, Task::GetBack, Mail), Outcome::Done);
     QVERIFY(!QFileInfo::exists(folderOf(Mail)));
-    // The folder of the other one is the browser's, which deletes it when it ends. If it cannot, all of it can still be read.
-    for (const bool isDeleted : { true, false })
+    QCOMPARE(run(*all, Task::Forget, Chat), Outcome::Done);
+    QVERIFY(QFileInfo::exists(cookiesOf(Chat)));            // The folder is the browser's as long as that runs.
+}
+
+/** An app that stays has an empty profile after that, and a browser may not have deleted all of the others. */
+void tst_vault_store::whatIsForgottenIsGoneAtTheEnd()
+{
+    QVERIFY(lay(Mail) && lay(Chat));
+    QVERIFY(QFile::remove(cookiesOf(Chat)));                // The browser has got as far as this.
+    const auto all = std::make_unique<SealedProfiles>(places(), someKeys(), SealedProfiles::Times { .giveUpAfterMs = 500 });
+    for (const QString& name : { Mail, Chat }) { QCOMPARE(run(*all, Task::Forget, name), Outcome::Done); }
+    QVERIFY(end(*all));
+    QVERIFY(!QFileInfo::exists(folderOf(Mail)) && !QFileInfo::exists(folderOf(Chat)));
+    QCOMPARE(inTheVault(), QStringList());
+
+    // Whatever somebody else holds is still there, and that is said.
+    if (!InTheWay::isPossible()) { QSKIP("Here nobody can be in the way."); }
+    QVERIFY(lay(Chat));
+    QCOMPARE(run(*all, Task::Forget, Chat), Outcome::Done);
     {
-        QCOMPARE(run(*all, Task::Forget, Chat), Outcome::Done);
+        const InTheWay somebody(dataOf(Chat));
+        QVERIFY(somebody.isThere());
         QVERIFY(end(*all));
-        QVERIFY(QFileInfo::exists(cookiesOf(Chat)));
-        QCOMPARE(inTheVault(), QStringList { u"not-encrypted"_s });
-        if (isDeleted) { QVERIFY(QDir(folderOf(Chat)).removeRecursively()); }
-        QCOMPARE(SealedProfiles::leftAtEnd(places()).names, isDeleted ? QStringList() : QStringList { Chat });
-        QVERIFY(lay(Chat));
     }
+    QVERIFY(!QFileInfo::exists(cookiesOf(Chat)) && QFileInfo::exists(dataOf(Chat)));
+    QCOMPARE(SealedProfiles::leftAtEnd(places()).names, QStringList { Chat });
+}
+
+void tst_vault_store::onlyWhatIsForgottenGoes()
+{
+    // A page has had it since.
+    QVERIFY(lay(Mail));
+    auto all = store();
+    QCOMPARE(run(*all, Task::Forget, Mail), Outcome::Done);
+    QCOMPARE(run(*all, Task::GetBack, Mail), Outcome::Done);
+    QVERIFY(end(*all));
+    QCOMPARE(inTheVault(), QStringList { Mail + u".sealed"_s });
+
+    // Forgetting it once more did not work. Then a page may get it without asking for it first.
+    if (!InTheWay::isPossible()) { QSKIP("Here nobody can be in the way."); }
+    all = store();
+    QCOMPARE(run(*all, Task::Forget, Mail), Outcome::Done);
+    QVERIFY(write(beside(Mail) + u".rest/Cache/data"_s, "x"));
+    {
+        const InTheWay somebody(beside(Mail) + u".rest/Cache/data"_s);
+        QVERIFY(somebody.isThere());
+        QVERIFY(run(*all, Task::Forget, Mail) != Outcome::Done);
+    }
+    QVERIFY(lay(Mail));
+    QVERIFY(end(*all));
+    QCOMPARE(inTheVault(), QStringList { Mail + u".sealed"_s });
+    QCOMPARE(run(*store(), Task::GetBack, Mail), Outcome::Done);
+    QCOMPARE(read(cookiesOf(Mail)), "cookies of app-mail");
 }
 
 void tst_vault_store::goesBackOnce()
@@ -497,7 +549,7 @@ void tst_vault_store::anotherFolderThanExpected()
     const SealedProfiles::LeftBehind left = SealedProfiles::leftAtEnd(places()); // Nobody can say that they are encrypted.
     QCOMPARE(QSet<QString>(left.elsewhere.cbegin(), left.elsewhere.cend()), QSet<QString>({ Chat, Work }));
     QCOMPARE(left.names, QStringList());
-    QCOMPARE(inTheVault(), QStringList { Mail + u".sealed"_s });
+    QCOMPARE(inTheVault(), QStringList({ Mail + u".sealed"_s, u"not-encrypted"_s }));
     QVERIFY(QFileInfo::exists(cookiesOf(Chat)));
 
     // The next runs do not open these apps, so nobody asks the browser again. One of them had no time at the end.
@@ -518,6 +570,54 @@ void tst_vault_store::anotherFolderThanExpected()
     QCOMPARE(last->state().elsewhere, QStringList());
     QVERIFY(end(*last));
     QCOMPARE(SealedProfiles::leftAtEnd(places()).elsewhere, QStringList());
+}
+
+/** As if an administrator had moved the folder of every browser. */
+void tst_vault_store::aFolderOfTheSameNameIsAnotherOne()
+{
+    const QString other = m_folder->filePath(u"moved/WV2Profile_"_s);
+    for (const bool isAlsoHere : { true, false })
+    {
+        QVERIFY((!isAlsoHere || lay(Mail)) && write(other + Mail + u"/Network/Cookies"_s, "a token"));
+        const auto all = store();
+        all->found(Mail, QDir::toNativeSeparators(other + Mail));
+        QCOMPARE(all->state().elsewhere, QStringList { Mail });
+        QCOMPARE(run(*all, Task::PutAway, Mail), Outcome::Failed);
+        QVERIFY(end(*all));
+        QCOMPARE(SealedProfiles::leftAtEnd(places()).elsewhere, QStringList { Mail });
+        QVERIFY(!isAlsoHere || QDir(folderOf(Mail)).removeRecursively());
+    }
+    // The same one, by another way.
+    QVERIFY(lay(Chat));
+    const auto all = store();
+    all->found(Chat, m_folder->filePath(u"vault/../profiles/WV2Profile_"_s + Chat));
+#ifndef Q_OS_WIN
+    QVERIFY(QFile::link(m_folder->filePath(u"profiles"_s), m_folder->filePath(u"way"_s)));
+    all->found(Chat, m_folder->filePath(u"way/WV2Profile_"_s + Chat));
+#endif
+    all->found(Work, folderOf(Work));                       // The browser has not made it yet.
+    QCOMPARE(all->state().elsewhere, QStringList());
+}
+
+/** Not every run gets as far as its end. */
+void tst_vault_store::whatIsElsewhereIsNotForgottenByAStart()
+{
+    QVERIFY(lay(Mail));
+    QVERIFY(write(m_folder->filePath(u"vault/not-encrypted"_s), Mail.toUtf8() + "\napp-chat elsewhere\n"));
+    QCOMPARE(SealedProfiles::leftAtEnd(places()).names, QStringList { Mail });
+    for (int start = 0; start < 2; ++start)
+    {
+        const SealedProfiles::LeftBehind left = SealedProfiles::leftAtEnd(places());
+        QCOMPARE(left.names, QStringList());
+        QCOMPARE(left.elsewhere, QStringList { Chat });
+    }
+    // The browser has it here again.
+    const auto all = store();
+    all->remember(SealedProfiles::leftAtEnd(places()));
+    all->found(Chat, folderOf(Chat));
+    QVERIFY(end(*all));
+    QCOMPARE(SealedProfiles::leftAtEnd(places()).elsewhere, QStringList());
+    QCOMPARE(inTheVault(), QStringList { Mail + u".sealed"_s });
 }
 
 /** The run before was ended by force right after the profile had got out of the way. This one is over before it has tidied up. */

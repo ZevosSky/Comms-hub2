@@ -67,6 +67,14 @@ const char* wordFor(StoreResult::Outcome outcome)
     return "";
 }
 
+/** In the file of what is left. */
+QByteArray linesFor(const QStringList& elsewhere)
+{
+    QByteArray lines;
+    for (const QString& name : elsewhere) { lines += name.toUtf8() + Elsewhere.data() + '\n'; }
+    return lines;
+}
+
 /** Into the list or out of it. Who is in it keeps his place, or two of them would change places at every try, and all that shows them. */
 bool put(QStringList& names, const QString& name, bool isIn)
 {
@@ -138,12 +146,9 @@ QStringList SealedProfiles::everyName(const Places& places)
 QStringList SealedProfiles::inTheClear() const
 {
     QStringList names = everyName(m_places);
+    names.removeIf([this](const QString& name) { return at(name)->sealed.isSealed() && !at(name)->sealed.isUntidy(); });
     // Of one that was left at the end tidy() may have deleted the rest by now. Only its next Done takes that word back, so somebody has to ask.
-    names.removeIf([this](const QString& name)
-    {
-        const SealedProfile& one = at(name)->sealed;
-        return one.isSealed() && !one.isUntidy() && !m_state.leftAtEnd.contains(name);
-    });
+    for (const QString& name : m_state.leftAtEnd) { put(names, name, true); }
     return names;
 }
 
@@ -266,15 +271,21 @@ void SealedProfiles::proved(const QString& profile) { at(profile)->sealed.proved
 
 void SealedProfiles::found(const QString& profile, const QString& folder)
 {
-    const QString name = QFileInfo(QDir::fromNativeSeparators(folder)).fileName();
-    const bool isElsewhere = name.compare(m_places.prefix + profile, Qt::CaseInsensitive) != 0;
+    const QFileInfo there(QDir::fromNativeSeparators(folder));
+    const QString name = there.fileName();
+    const QFileInfo expected(placesOf(m_places, profile).folder);
+    // Not by the text of the path, which can be written in several ways. But a folder of the same name can lie below another one.
+    std::error_code error;
+    const bool isAnother = there.exists()
+        && (!expected.exists() || (!std::filesystem::equivalent(there.filesystemFilePath(), expected.filesystemFilePath(), error) && !error));
+    const bool isElsewhere = isAnother || name.compare(m_places.prefix + profile, Qt::CaseInsensitive) != 0;
     if (isElsewhere && !m_elsewhere.contains(profile))
     {
         m_elsewhere.insert(profile);
         qCWarning(signIns).noquote() << profile << "is in another folder than expected and stays in the clear:" << name;
     }
     // Once it was elsewhere, some of it still is, until the browser has deleted it.
-    if (put(m_state.elsewhere, profile, m_elsewhere.contains(profile) && !m_forgotten.contains(profile))) { emit changed(); }
+    if (put(m_state.elsewhere, profile, m_elsewhere.contains(profile) && !at(profile)->isForgotten)) { emit changed(); }
 }
 
 void SealedProfiles::remember(const LeftBehind& left)
@@ -295,8 +306,8 @@ void SealedProfiles::note(const QString& profile, Task task, const StoreResult& 
 {
     using Outcome = StoreResult::Outcome;
     qCDebug(signIns).noquote() << profile << wordFor(task) << wordFor(result.outcome) << result.why;
-    if (task == Task::Forget && result.outcome == Outcome::Done) { m_forgotten.insert(profile); }
-    if (task == Task::GetBack) { m_forgotten.remove(profile); }
+    // If it could not be forgotten, a page may get it all the same.
+    if (task == Task::Forget || task == Task::GetBack) { at(profile)->isForgotten = task == Task::Forget && result.outcome == Outcome::Done; }
     if (task == Task::Settle || task == Task::GoBack) { return; }
 
     const State before = m_state;
@@ -317,7 +328,7 @@ void SealedProfiles::note(const QString& profile, Task task, const StoreResult& 
         if (isNew && m_state.failed.contains(profile)) { qCWarning(signIns).noquote() << profile << "is not encrypted:" << result.why; }
         if (result.outcome == Outcome::NoRoom) { m_needed.insert(profile, result.needed); } else { m_needed.remove(profile); }
         if (result.outcome == Outcome::Done && !result.isRestLeft) { put(m_state.leftAtEnd, profile, false); }
-        if (m_forgotten.contains(profile)) { put(m_state.elsewhere, profile, false); }
+        if (at(profile)->isForgotten) { put(m_state.elsewhere, profile, false); }
     }
     m_state.noRoom = m_needed.keys();
     m_state.noRoom.sort();
@@ -417,27 +428,22 @@ void SealedProfiles::end(std::chrono::milliseconds within, std::function<void()>
     // Whatever waits for its turn is among them.
     m_waiting.clear();
     std::vector<std::pair<QString, std::shared_ptr<One>>> all;
-    QStringList elsewhere;
-    QStringList forgotten;
-    if (!m_keys.empty() && !m_isPaused)
+    for (const QString& name : everyName(m_places))
     {
-        for (const QString& name : everyName(m_places))
-        {
-            if (m_forgotten.contains(name)) { forgotten.append(name); }
-            else if (!m_elsewhere.contains(name)) { all.emplace_back(name, at(name)); }
-        }
-        elsewhere = m_state.elsewhere;                      // Also those whose apps nobody has opened since the last time.
+        if (const auto one = at(name); one->isForgotten || !m_elsewhere.contains(name)) { all.emplace_back(name, one); }
     }
-    m_slow.start([this, all = std::move(all), elsewhere, forgotten, until = std::chrono::steady_clock::now() + within, done = std::move(done)]
+    // Elsewhere are also those whose apps nobody has opened since the last time.
+    m_slow.start([this, all = std::move(all), elsewhere = m_state.elsewhere, isPaused = m_isPaused,
+                  until = std::chrono::steady_clock::now() + within, done = std::move(done)]
     {
-        putAllAway(all, elsewhere, forgotten, until);
+        if (!m_keys.empty()) { putAllAway(all, elsewhere, isPaused, until); }
         QMetaObject::invokeMethod(this, [done] { done(); }, Qt::QueuedConnection);
     });
 }
 
 /** The browser may still be ending, and lets go of one profile after the other. */
-void SealedProfiles::putAllAway(const std::vector<std::pair<QString, std::shared_ptr<One>>>& all, const QStringList& elsewhere,
-                                const QStringList& forgotten, std::chrono::steady_clock::time_point until) const
+void SealedProfiles::putAllAway(const std::vector<std::pair<QString, std::shared_ptr<One>>>& all, const QStringList& elsewhere, bool isPaused,
+                                std::chrono::steady_clock::time_point until) const
 {
     using Outcome = StoreResult::Outcome;
     using Clock = std::chrono::steady_clock;
@@ -450,28 +456,25 @@ void SealedProfiles::putAllAway(const std::vector<std::pair<QString, std::shared
         Clock::time_point notBefore {};
     };
     const auto goOn = [&] { return !m_isStopped && Clock::now() < until; };
+    const auto isToDo = [](const One& one) { return one.isForgotten ? one.sealed.hasFolder() : one.sealed.isUntidy(); };
     std::vector<Left> left;
     for (const auto& [name, one] : all)
     {
         const std::lock_guard turn(one->turn);
         makeTidy(*one);                                     // What was being encrypted when the program was ended lies in `.rest`, and in the clear.
-        if (one->sealed.isUntidy()) { left.push_back({ name, one, one->sealed.bytes() }); }
+        if (isToDo(*one)) { left.push_back({ name, one, one->sealed.bytes() }); }
     }
-    // The user wants these gone, so they are not encrypted. But if the browser could not delete one, that has to be said.
-    QStringList stays = forgotten;
-    stays.removeIf([this](const QString& name) { return !SealedProfile(placesOf(m_places, name), {}).isReadable(); });
-    if (left.empty() && elsewhere.isEmpty() && stays.isEmpty()) { return; }
+    const QString list = m_places.vault + u'/' + LeftName;
+    if (left.empty() && elsewhere.isEmpty()) { deletePrivateFile(list); return; }
     std::ranges::sort(left, {}, &Left::bytes);
     // Before the first one: this program may be ended at any moment, and the PC may go off.
-    const QString list = m_places.vault + u'/' + LeftName;
     QByteArray names;
     for (const Left& one : left) { names += one.name.toUtf8() + '\n'; }
-    for (const QString& name : std::as_const(stays)) { names += name.toUtf8() + '\n'; }
-    QByteArray forGood;
-    for (const QString& name : elsewhere) { forGood += name.toUtf8() + Elsewhere.data() + '\n'; }
+    const QByteArray forGood = linesFor(elsewhere);
     if (!writePrivateFile(list, names + forGood)) { qCWarning(signIns).noquote() << LeftName << "can't be written: the next start will not say what stayed in the clear"; }
+    if (isPaused) { return; }
 
-    bool isAnyInTheClear = !elsewhere.isEmpty() || !stays.isEmpty();
+    bool isAnyInTheClear = !elsewhere.isEmpty();
     const auto patience = std::chrono::milliseconds(m_times.giveUpAfterMs);
     for (auto giveUpAt = Clock::now() + patience; !left.empty() && goOn() && Clock::now() < giveUpAt;)
     {
@@ -480,6 +483,7 @@ void SealedProfiles::putAllAway(const std::vector<std::pair<QString, std::shared
         {
             if (!goOn() || Clock::now() < next.notBefore) { return false; }
             const std::lock_guard turn(next.one->turn);
+            if (next.one->isForgotten) { return next.one->sealed.erase(); } // The user wants it gone, and no page has had it since.
             const StoreResult result = next.one->sealed.putAway(goOn);
             if (result.hasWritten) { next.notBefore = Clock::now() + std::exchange(next.pause, next.pause * 2); }
             if (result.outcome == Outcome::NotNow || result.outcome == Outcome::Done) { return !next.one->sealed.isUntidy(); }
@@ -496,7 +500,7 @@ void SealedProfiles::putAllAway(const std::vector<std::pair<QString, std::shared
     if (m_isStopped || (left.empty() && !isAnyInTheClear)) { deletePrivateFile(list); return; }
     for (const Left& one : left)
     {
-        if (!one.one->sealed.isReadable()) { continue; }
+        if (!one.one->isForgotten && !one.one->sealed.isReadable()) { continue; }
         qCWarning(signIns).noquote() << one.name << "is not encrypted: somebody has it open, or there was no time";
     }
 }
@@ -506,17 +510,19 @@ SealedProfiles::LeftBehind SealedProfiles::leftAtEnd(const Places& places)
     const QString list = places.vault + u'/' + LeftName;
     SecretBytes text;
     if (readPrivateFile(list, LongestList, text) != FileReading::Ok) { return {}; }
-    deletePrivateFile(list);
     LeftBehind left;
     for (QString& name : QString::fromUtf8(text.data(), qsizetype(text.size())).split(u'\n', Qt::SkipEmptyParts))
     {
         const bool isElsewhere = name.endsWith(Elsewhere);
         if (isElsewhere) { name.chop(Elsewhere.size()); }
         if (!isName(name)) { continue; }
+        const SealedProfile one(placesOf(places, name), {});
         if (isElsewhere) { left.elsewhere.append(name); }
-        // It may have been done all the same.
-        else if (SealedProfile(placesOf(places, name), {}).isReadable()) { left.names.append(name); }
+        // It may have been done all the same. Of one that was to be deleted anything can be left.
+        else if (one.isReadable() || one.hasFolder()) { left.names.append(name); }
     }
+    // Not every run ends with end().
+    if (left.elsewhere.isEmpty()) { deletePrivateFile(list); } else { writePrivateFile(list, linesFor(left.elsewhere)); }
     return left;
 }
 

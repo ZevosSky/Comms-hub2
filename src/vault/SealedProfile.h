@@ -125,6 +125,8 @@ public:
     bool isReadable() const;
     /** Or else there is what the browser has made in its place, which has no sign-in. For putAway() as well, but no reason to warn anybody. */
     bool isUntidy() const { return isReadable() || (disk::exists(m_sealed) && hasCookies()); }
+    /** There is something in the folder, whether that counts or not. */
+    bool hasFolder() const { return hasFiles(m_live); }
     /** Only at "Quit": whoever wakes it would wait for longer than a second. */
     bool isSlow() const { return disk::exists(m_slow); }
     /** False: getBack() was here, and settle() is still to come. */
@@ -168,6 +170,8 @@ public:
     bool clearAway(const std::function<bool()>& goOn = {});
     /** The user wants everything gone. The folder itself is the browser's. True: nothing is left beside it. */
     bool forget();
+    /** And that folder as well, once the browser has ended. True: nothing is left. */
+    bool erase();
 
     const Cost& cost() const { return m_cost; }             ///< Of the last getBack().
 

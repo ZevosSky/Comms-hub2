@@ -57,7 +57,7 @@ public:
         PutAway,                                            ///< Also when there is nothing to put away. Whatever the answer: GetBack comes next.
         Settle,                                             ///< It has proved good, and what it was made of is not needed any more.
         GoBack,                                             ///< It has not, and what it was made of takes its place. See canGoBack().
-        Forget,                                             ///< The user wants it gone. The folder itself is the browser's.
+        Forget,                                             ///< The user wants it gone. The folder itself is the browser's until that has ended.
     };
     using Answer = std::function<void(const StoreResult& result)>;
 

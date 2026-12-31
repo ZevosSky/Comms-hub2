@@ -8,7 +8,10 @@
  * come or not.
  *
  * WHICH FOLDER. Edge keeps the profile "app-x" in a folder of the name `prefix` + "app-x" (asked for in the lab). A later Edge may do
- * otherwise. Then found() says so, and that profile is never put away: as before, and nothing is lost.
+ * otherwise, or an administrator has moved all of them. Then found() says so, and that profile is never put away: as before, and nothing is lost.
+ *
+ * WHAT THE USER WANTS GONE. Forget deletes what is encrypted, and the browser its folder, as far as it can. What is left of that when the browser
+ * has ended is deleted at the end, unless a page has had the profile since.
  */
 #pragma once
 
@@ -109,7 +112,7 @@ public:
     static bool hasAny(const Places& places);
 
     /** The browser has gone, or is going: puts all of them away, the smallest first. `done` comes once. After this only stopEnd().
-     *  Which ones it had to do is in a file until they are done, for leftAtEnd(). */
+     *  Which ones it had to do is in a file until they are done, for leftAtEnd(). While paused, that is all. */
     void end(std::chrono::milliseconds within, std::function<void()> done);
     void stopEnd() { m_isStopped = true; }                  ///< Somebody waits for the program to be gone.
 
@@ -119,7 +122,7 @@ public:
         QStringList names;                                  ///< Somebody had them open all the time, there was no room, or the PC went off.
         QStringList elsewhere;                              ///< See found().
     };
-    /** If stopEnd() came, only what is elsewhere. Says it once, and only before any other call. */
+    /** If stopEnd() came, only what is elsewhere. Says it once, but that one until end() knows better. Only before any other call. */
     static LeftBehind leftAtEnd(const Places& places);
     /** For state(). */
     void remember(const LeftBehind& left);
@@ -141,6 +144,7 @@ private:
         SealedProfile sealed;
         bool isTidy = false;
         std::atomic<bool> isWanted = false;                 ///< See stop().
+        std::atomic<bool> isForgotten = false;              ///< Nothing of it is worth keeping until a page has it again.
     };
     struct Waiting
     {
@@ -158,7 +162,7 @@ private:
     void note(const QString& profile, Task task, const StoreResult& result);
     Given giveAllBack(const std::vector<std::pair<QString, std::shared_ptr<One>>>& all) const;
     static Given notGiven(const Places& places);            ///< Done: everything that lies here encrypted is in the clear as well.
-    void putAllAway(const std::vector<std::pair<QString, std::shared_ptr<One>>>& all, const QStringList& elsewhere, const QStringList& forgotten,
+    void putAllAway(const std::vector<std::pair<QString, std::shared_ptr<One>>>& all, const QStringList& elsewhere, bool isPaused,
                     std::chrono::steady_clock::time_point until) const;
 
     const Places m_places;
@@ -167,7 +171,6 @@ private:
     State m_state;
     QHash<QString, quint64> m_needed;                       ///< By those of State::noRoom.
     QSet<QString> m_elsewhere;                              ///< See found().
-    QSet<QString> m_forgotten;                              ///< Nothing of these is worth keeping until a page has them again.
     mutable std::map<QString, std::shared_ptr<One>> m_all;  ///< One for each profile, for as long as the program runs.
     std::deque<Waiting> m_waiting;                          ///< To be put away.
     QString m_putting;                                      ///< The one that is.

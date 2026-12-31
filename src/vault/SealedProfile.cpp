@@ -944,6 +944,12 @@ bool SealedProfile::forget()
     return std::ranges::none_of(all, [](const Path* path) { return disk::exists(*path); });
 }
 
+bool SealedProfile::erase()
+{
+    const bool isGone = forget();
+    return wipeFolder(m_live) == 0 && isGone;
+}
+
 bool SealedProfile::isCode(const Path& name) { return std::ranges::find(Code, *name.begin()) != Code.end(); }
 
 /** What `to` has of that is the newer one. */

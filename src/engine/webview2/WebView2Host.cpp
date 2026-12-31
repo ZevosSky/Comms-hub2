@@ -13,6 +13,8 @@
 namespace hub::webview2
 {
 
+constexpr int RestMs = 1000; ///< So long our window has to be left alone after somebody else has moved it.
+
 Host::Host(Kind kind) : QWidget(nullptr), m_kind(kind)
 {
     // A window of its own, without turning the whole widget tree above it into native windows.
@@ -26,6 +28,8 @@ Host::Host(Kind kind) : QWidget(nullptr), m_kind(kind)
         setAttribute(Qt::WA_QuitOnClose, false);
     }
     connect(qApp, &QApplication::focusChanged, this, [this](QWidget*, QWidget* now) { onFocusChanged(now); });
+    m_rest.setSingleShot(true);
+    connect(&m_rest, &QTimer::timeout, this, &Host::lookAgain);
 }
 
 Host::~Host()
@@ -99,6 +103,11 @@ bool Host::eventFilter(QObject* watched, QEvent* event)
             emit nativeWindowClosing();
         }
         else { emit nativeWindowChanged(); }
+    }
+    else if (watched == m_watchedWindow && (event->type() == QEvent::Move || event->type() == QEvent::Resize) && !isWindow())
+    {
+        keepPlace();
+        return true;                                        // Qt would give the widget the place that the window has now.
     }
     else if (watched == m_watchedTopLevel && event->type() == QEvent::Move) { emit positionChanged(); }
     else if (event->type() == QEvent::Move && watched->isWidgetType() && static_cast<QWidget*>(watched)->isAncestorOf(this)) { followParents(); }
@@ -188,11 +197,39 @@ void Host::followParents()
 {
     // Qt moves a native window with its own widget, but not when a widget above it, which has no window, moves
     // without a change of size (seen with Qt 6.11.2 and 6.12.1), nor when only the scale changes. The page would stay as it was.
-    QWindow* const own = windowHandle();
+    if (const std::optional<QRect> place = missedPlace()) { windowHandle()->setGeometry(*place); }
+}
+
+std::optional<QRect> Host::missedPlace() const
+{
+    const QWindow* const own = windowHandle();
     const QWidget* const owner = nativeParentWidget();
-    if (!own || !owner || isWindow() || !isVisible()) { return; }
+    if (!own || !owner || isWindow() || !isVisible()) { return std::nullopt; } // A hidden one goes there when it is shown.
     const QRect place(mapTo(owner, QPoint()), size());
-    if (own->geometry() != place) { own->setGeometry(place); }
+    return own->geometry() == place ? std::nullopt : std::optional(place);
+}
+
+/**
+ * Our window has been given another place, and Qt has just read about it. The place of a page is what the widgets around it say, never
+ * the other way round. While it is hidden Qt tells its window nothing, so an old place comes back from there: that of a dock which had
+ * no size yet, when an app that still opens is taken along to it. The page then stood in the corner of the dock for good.
+ */
+void Host::keepPlace()
+{
+    if (!missedPlace()) { return; }
+    // Put back once, and then not before it was left alone for a while: two that both want the last word never end, for all to see.
+    const bool isNew = !m_rest.isActive();
+    m_rest.start(RestMs);
+    if (isNew) { followParents(); }
+}
+
+/** Not everybody who moves it twice insists, so it gets its place once more. Whoever takes it away even then may keep it. */
+void Host::lookAgain()
+{
+    m_hasLooked = !m_hasLooked && missedPlace();
+    if (!m_hasLooked) { return; }
+    m_rest.start(RestMs);
+    followParents();
 }
 
 void Host::setShown(bool shown)

@@ -95,9 +95,11 @@
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
+#include <fstream>
 #include <functional>
 #include <memory>
 #include <optional>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -651,10 +653,62 @@ int runHolder(int argc, char** argv)
 }
 
 #ifdef Q_OS_LINUX
+/** Whether sixteen of these letters in a row lie anywhere in what this process can write to, apart from the stack. */
+bool isInMemory(char letter)
+{
+    const int memory = ::open("/proc/self/mem", O_RDONLY | O_CLOEXEC); // Through the system: some pages would end the program.
+    std::ifstream maps("/proc/self/maps");
+    std::array<char, 4096> page {};
+    bool isThere = memory < 0;
+    for (std::string line; std::getline(maps, line);)
+    {
+        unsigned long from = 0;
+        unsigned long to = 0;
+        char rights[3] {};
+        if (std::sscanf(line.c_str(), "%lx-%lx %2s", &from, &to, rights) != 3 || rights != "rw"_ba || line.ends_with("[stack]")) { continue; }
+        int inARow = 0;
+        for (; from < to; from += page.size())
+        {
+            const ssize_t size = ::pread(memory, page.data(), page.size(), static_cast<off_t>(from));
+            for (ssize_t i = 0; i < size; ++i)
+            {
+                inARow = page[static_cast<size_t>(i)] == letter ? inARow + 1 : 0;
+                isThere = isThere || inARow == 16;          // Of the last eight bytes of a piece the C library makes its own use.
+            }
+        }
+    }
+    ::close(memory);
+    return isThere;
+}
+
+/** Many pieces of the size, full of the letter, and given back. Volatile, or the compiler leaves out what nobody reads. */
+void giveBack(size_t size, char letter)
+{
+    std::array<void*, 40> pieces {};
+    for (void*& piece : pieces)
+    {
+        piece = std::malloc(size);
+        std::fill_n(static_cast<volatile char*>(piece), size, letter);
+    }
+    for (void* const piece : pieces) { std::free(piece); }
+}
+
+/** Large pieces between small ones that stay, as a graphics driver asks for them. Whether the system has the large ones back. */
+bool givesHolesBack()
+{
+    const qint64 own = QCoreApplication::applicationPid();
+    const qint64 before = processMemory(own);
+    std::array<std::pair<void*, void*>, 200> pieces {};
+    for (auto& [large, small] : pieces) { large = std::malloc(200000); small = std::malloc(2000); }
+    for (const auto& [large, small] : pieces) { std::free(large); }
+    const qint64 after = processMemory(own);
+    for (const auto& [large, small] : pieces) { std::free(small); }
+    return after - before < 5000000;
+}
+
 /** For leavesNothingInFreedMemory(): what the program does first, and later, tried out in a process of its own. */
 int runGuarded()
 {
-    constexpr char Secret = 'S';
     rlimit started {};
     rlimit now {};
     const rlimit wished { 4096, RLIM_INFINITY };
@@ -664,17 +718,10 @@ int runGuarded()
     guardMemory();
     ::getrlimit(RLIMIT_CORE, &now);
     std::fputs(now.rlim_cur == 0 && now.rlim_max == started.rlim_max ? "no core file, " : "core files, ", stdout);
-    // The next block of the size gets the same place, and with it whatever the last one has left there.
-    constexpr size_t Size = 100000;
-    const auto take = [] { return static_cast<volatile char*>(std::malloc(Size)); };
-    volatile char* block = take();
-    for (size_t i = 0; i < Size; ++i) { block[i] = Secret; }
-    std::free(const_cast<char*>(block));
-    block = take();
-    bool isThere = false;
-    for (size_t i = 0; i < Size; ++i) { isThere = isThere || block[i] == Secret; }
-    std::free(const_cast<char*>(block));
-    std::fputs(isThere ? "still there, " : "overwritten, ", stdout);
+    giveBack(5000, 'm');
+    giveBack(200000, 'l');
+    std::fputs(isInMemory('m') || isInMemory('l') ? "still there, " : "overwritten, ", stdout);
+    std::fputs(givesHolesBack() ? "holes given back, " : "holes stay taken, ", stdout);
     closeMemory();                                          // Programs that are started from here now have what the user has set.
     ::getrlimit(RLIMIT_CORE, &now);
     std::puts(now.rlim_cur == started.rlim_cur ? "core files again" : "no core files for others");
@@ -1400,9 +1447,13 @@ void TestAppHub::leavesNothingInFreedMemory()
 {
 #if defined(Q_OS_LINUX) && !defined(__SANITIZE_ADDRESS__)
     QProcess guarded;
+    // Whoever has set these for his PC has another C library, so to speak.
+    QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
+    for (const QString& name : environment.keys()) { if (name.startsWith("MALLOC_"_L1) || name == "GLIBC_TUNABLES"_L1) { environment.remove(name); } }
+    guarded.setProcessEnvironment(environment);
     startSelf(guarded, { u"--guarded"_s });
     QVERIFY(guarded.waitForFinished(20000));
-    QCOMPARE(guarded.readAllStandardOutput(), "no core file, overwritten, core files again\n");
+    QCOMPARE(guarded.readAllStandardOutput(), "no core file, overwritten, holes given back, core files again\n");
 #else
     QSKIP("Linux only, and the sanitizers bring a heap of their own");
 #endif

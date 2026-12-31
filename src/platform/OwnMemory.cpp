@@ -57,6 +57,14 @@ namespace
 /** What freed memory is filled with. Any number but 0, which switches it off. */
 constexpr int Filling = 85;
 
+/**
+ * From this size on a piece gets pages of its own, and the system has them back at once when it is freed. The C library starts with the
+ * same size but raises it by itself, up to 32 MB. The holes that large pieces then leave in the heap stay taken, with the filling in
+ * them: with a simulated graphics card about 90 MB when ten apps were open. Without a card the pictures of pages are such pieces.
+ * This also keeps the C library from raising the other limit, from which on it gives back what is free at the end of the heap.
+ */
+constexpr int LargePiece = 128 * 1024;
+
 bool isWanted = false;                                      ///< closeMemory() has been called.
 int openings = 0;
 rlimit ownCoreLimit {};                                     ///< As this program was started.
@@ -94,6 +102,7 @@ void guardMemory()
     limitCoreFiles(true);
 #ifdef __GLIBC__
     mallopt(M_PERTURB, Filling);
+    mallopt(M_MMAP_THRESHOLD, LargePiece);
 #endif
 }
 

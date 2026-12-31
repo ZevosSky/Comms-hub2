@@ -113,7 +113,7 @@ constexpr int EndedInTheMiddle = 77;
 constexpr int OnceMoreMs = RunMs - 45000;  ///< After this nothing more is tried with an app that has lost something.
 constexpr int LastLossMs = RunMs - 100000; ///< No round of losesNothing() begins after this. What follows a loss takes time.
 constexpr QLatin1StringView EndedWhileWriting("ended while it wrote"); ///< In what beginNewLogs() notes,
-constexpr QLatin1StringView BeginsNewLog("begins a new log");         ///< and only if it has helped.
+constexpr QLatin1StringView HalfIsOff("half a record is taken off");  ///< and only if that was half a record, and there is none any more.
 constexpr char WorkVariable[] = "COMMSHUB_SELF_TEST_WORK"; ///< See workAndEnd().
 constexpr char StorageVariable[] = "COMMSHUB_SELF_TEST_STORAGE"; ///< See losesNothing().
 constexpr int MaxRequestBytes = 32 * 1024;
@@ -188,6 +188,11 @@ const commands = {
         localStorage.setItem("hub", value);
         report("signedIn", stored());
     },
+    storeOnce: () => {
+        localStorage.setItem("once", app + "." + Math.random().toString(36).slice(2));
+        commands.once();
+    },
+    once: () => report("once", localStorage.getItem("once") ?? "nothing"),
     store: async () => {
         const base = await inTime("opening IndexedDB", database());
         await inTime("writing to IndexedDB", new Promise((done, failed) => {
@@ -850,6 +855,8 @@ private:
     QString endsByForce(Losses& seen);
     QString losesNothing();
     QString showSecond();
+    QString storesOnce();
+    QString stillHas(const QString& app);
     QString endsAndStarts(const std::function<QString()>& between);
     QString wakesAtOnce();
     QString judgeNotes();
@@ -900,6 +907,7 @@ private:
     UntrustedServer m_untrusted;
     QList<QUrl> m_launched;              ///< Links the app handed to "the system".
     QHash<qint64, quint64> m_pageProcesses; ///< Every process that ever served a page, and when it began.
+    QHash<QString, QString> m_once;      ///< What each app has stored by storesOnce().
     QHash<QString, QString> m_signedIn;  ///< What each app had after it signed in last: cookies|localStorage.
     QHash<QString, QStringList> m_values; ///< Of each app: what it has stored at each of its sign-ins, in this order.
     QStringList m_lost;                  ///< The apps that have missed something in this check.
@@ -2141,6 +2149,27 @@ QString SelfTest::showSecond()
     return hear(m_b, u"loaded"_s) ? QString() : u"the second app did not load"_s;
 }
 
+/** In both apps, and nobody touches it again. Many a sign-in is like that. */
+QString SelfTest::storesOnce()
+{
+    for (const QString& app : { m_a, m_b })
+    {
+        m_once.insert(app, ask(app, "storeOnce", u"once"_s).value_or(QString()));
+        if (!m_once.value(app).startsWith(app + u'.')) { return u"%1 could not store something once"_s.arg(app); }
+    }
+    return {};
+}
+
+/** LevelDB may have the newest values in its log and still have lost this, see engine/common/StorageLogs.h. Says what went wrong. */
+QString SelfTest::stillHas(const QString& app)
+{
+    const QString found = ask(app, "once", u"once"_s).value_or(u"no answer"_s);
+    if (found == m_once.value(app)) { return {}; }
+    if (!m_lost.contains(app)) { m_lost.append(app); }
+    describeStorageOf(app);
+    return u"what it stored only once is missing in localStorage (%1)"_s.arg(found);
+}
+
 /** The program ends as usual, with both apps signed in anew, and starts again. `between`: says what went wrong. */
 QString SelfTest::endsAndStarts(const std::function<QString()>& between)
 {
@@ -2153,7 +2182,8 @@ QString SelfTest::endsAndStarts(const std::function<QString()>& between)
     for (const QString& app : { m_b, m_a })
     {
         m_hub->selectService(app);
-        if (const QString problem = comesBack(app, true); !problem.isEmpty()) { problems.append(app + u": "_s + problem); }
+        const QString missed = comesBack(app, true);
+        if (const QString problem = missed.isEmpty() ? stillHas(app) : missed; !problem.isEmpty()) { problems.append(app + u": "_s + problem); }
     }
     notePages();
     return problems.join(u"; "_s);
@@ -2161,24 +2191,27 @@ QString SelfTest::endsAndStarts(const std::function<QString()>& between)
 
 /**
  * A browser that is ended by force is seldom just between two calls: see engine/common/StorageLogs.h. So here half a record is put behind what
- * both apps have stored. The first start after that has everything in any case, and it is the second one that tells.
+ * the second app has stored, and one into the list of files of the first. The start after that has everything in any case, and it is the next one
+ * that tells: without the remedy the second app would miss its newest value then, and the first app what it stored only once.
  */
 QString SelfTest::survivesHalfARecord()
 {
     if (const QString problem = showSecond(); !problem.isEmpty()) { return problem; }
+    if (const QString problem = storesOnce(); !problem.isEmpty()) { return problem; }
     const QString first = endsAndStarts([&]()
     {
         for (const QString& app : { m_a, m_b })
         {
-            if (!waitFor([&]() { return cutStorageShort(profileOf(app)); })) { return u"half a record could not be put behind what %1 has stored"_s.arg(app); }
+            const bool isCut = waitFor([&]() { return cutStorageShort(profileOf(app), app == m_a ? Cut::List : Cut::Log); });
+            if (!isCut) { return u"half a record could not be put behind what %1 has stored"_s.arg(app); }
         }
         return QString();
     });
     if (!first.isEmpty()) { return u"the first start: "_s + first; }
-    const auto noticed = std::ranges::count_if(std::as_const(s_notes), [](const QString& note) { return note.contains(BeginsNewLog); });
+    const auto noticed = std::ranges::count_if(std::as_const(s_notes), [](const QString& note) { return note.contains(HalfIsOff); });
     if (m_isMended && noticed < 2) { return u"the program has noticed it with %1 of 2 apps"_s.arg(noticed); }
     if (const QString second = endsAndStarts([]() { return QString(); }); !second.isEmpty()) { return u"the second start: "_s + second; }
-    // Without the new logs something should have been lost. Should Edge know better than LevelDB, its files say how.
+    // Without the remedy both should have lost something. Should Edge know better than LevelDB, its files say how.
     if (!m_isMended) { for (const QString& app : { m_a, m_b }) { describeStorageOf(app); } }
     m_hub->setServiceEnabled(m_b, false);
     return {};
@@ -2224,10 +2257,14 @@ QString SelfTest::endsByForce(Losses& seen)
         if (!found) { return app + u" did not come back: "_s + m_hub->services().state(app).error; }
         const QString value = found->section(u'|', 1);
         const QStringList& values = m_values[app];
-        if (value == values.constLast()) { ++seen.newest; continue; }
-        if (value == values.value(values.size() - 2)) { continue; } // The page had got it from the disk, so that much has to be there.
-        describeLoss(app, *found);
-        problems.append(u"%1 has in localStorage %2"_s.arg(app, signInOf(app, value)));
+        if (value == values.constLast()) { ++seen.newest; }
+        else if (value != values.value(values.size() - 2))  // The page had got it from the disk, so that much has to be there.
+        {
+            describeLoss(app, *found);
+            problems.append(u"%1 has in localStorage %2"_s.arg(app, signInOf(app, value)));
+            continue;
+        }
+        if (const QString problem = stillHas(app); !problem.isEmpty()) { problems.append(app + u": "_s + problem); }
     }
     notePages();
     if (!problems.isEmpty()) { return u"after an end by force, "_s + problems.join(u"; "_s); }
@@ -2248,6 +2285,7 @@ QString SelfTest::endsByForce(Losses& seen)
 QString SelfTest::losesNothing()
 {
     if (const QString problem = showSecond(); !problem.isEmpty()) { return problem; }
+    if (const QString problem = storesOnce(); !problem.isEmpty()) { return problem; }
     // So that what an app had before an end by force has always come from the disk.
     if (const QString problem = endsAndStarts([]() { return QString(); }); !problem.isEmpty()) { return u"before any end by force, "_s + problem; }
     Losses seen;

@@ -11,6 +11,7 @@
 
 #include <QDir>
 #include <QDirIterator>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QMap>
 #include <QTemporaryDir>
@@ -22,6 +23,7 @@
 #include <cstring>
 #include <memory>
 #include <thread>
+#include <vector>
 
 using namespace Qt::StringLiterals;
 using namespace hub;
@@ -139,8 +141,14 @@ private slots:
     void takesOffEveryCut();
     void takesOffNothingElse_data();
     void takesOffNothingElse();
+    void looksOnlyAtTheEnd_data();
+    void looksOnlyAtTheEnd();
+    void saysWhatIsLost();
     void leavesWhatSomebodyHasOpen();
+    void waitsAMoment_data();
     void waitsAMoment();
+    void looksAtTheLogAgain();
+    void waitsOnlyOnce();
     void needsNoRoom();
     void worksInTheEncryptedFolder();
     void beginsANewLog();
@@ -315,9 +323,6 @@ void EngineStorage::takesOffNothingElse_data()
     other = Whole + recordAt(Whole.size(), "three").first(HeaderBytes);
     other[Whole.size() + 5] = '\xFF';
     QTest::newRow("one that is longer than a block") << other;
-    // The first part of a long one, and then somebody has gone on. The sums are all right.
-    other = Whole + recordAt(Whole.size(), QByteArray(BlockBytes, 'x')).first(BlockBytes - Whole.size());
-    QTest::newRow("the first part of one, and a whole one with zeros at its end") << other + recordAt(other.size(), QByteArray("four\0\0", 6)) + "half";
 }
 
 /** Whatever lies there may be somebody's sign-in, or written by a browser that this program does not know yet. */
@@ -346,12 +351,77 @@ void EngineStorage::takesOffNothingElse()
         QCOMPARE(beginNewLogs(folder.path(), u"app-chat"_s), 0);
         QCOMPARE(filesIn(storage), wanted);
     }
-    // LevelDB forgives a list nothing in an earlier block either.
-    QByteArray list = file;
-    while (list.size() < 2 * BlockBytes) { list += recordAt(list.size(), QByteArray(5000, 'x')); }
-    write(storage + u"/MANIFEST-000001"_s, list);
-    QVERIFY(endOfList(storage).brokenAt > 0 && endOfList(storage).brokenAt <= BlockBytes);
-    QCOMPARE(endOfList(storage).wholeUntil, -1);
+}
+
+void EngineStorage::looksOnlyAtTheEnd_data()
+{
+    QTest::addColumn<QByteArray>("file");
+    const QByteArray zeros = Whole + QByteArray(BlockBytes - Whole.size(), '\0');
+    QTest::newRow("zeros up to the end of a block") << zeros + recordAt(zeros.size(), "behind");
+    const QByteArray before = logWith({ QByteArray(BlockBytes - 2 * HeaderBytes, 'x') });
+    QTest::newRow("the first part of one, without a byte of it") << before + recordAt(before.size(), "three").first(HeaderBytes)
+                                                                       + recordAt(BlockBytes, "behind");
+    // These two LevelDB does not forgive a list. For a log it matters only to IndexedDB.
+    const QByteArray part = Whole + recordAt(Whole.size(), QByteArray(BlockBytes, 'x')).first(BlockBytes - Whole.size());
+    QTest::newRow("the first part of one, and one with zeros at its end") << part + recordAt(part.size(), QByteArray("behind\0\0", 8));
+    QByteArray damaged = logWith({ QByteArray(BlockBytes, 'x'), "behind" });
+    damaged[100] = 'y';
+    QTest::newRow("a wrong sum") << damaged;
+}
+
+/** Something was wrong long ago, and browsers have gone on in the next block. */
+void EngineStorage::looksOnlyAtTheEnd()
+{
+    QFETCH(const QByteArray, file);
+    const QByteArray half = recordAt(file.size(), "three").first(HeaderBytes);
+    QVERIFY(file.size() > BlockBytes);
+    QTest::failOnWarning();
+    const QTemporaryDir folder;
+    const QString storage = folder.path() + Storage;
+    makeDatabase(storage, file, file);
+    const QMap<QString, QByteArray> before = filesIn(storage);
+    QCOMPARE(endOfList(storage).brokenAt, -1);
+    QCOMPARE(beginNewLogs(folder.path(), u"app-chat"_s), 0);
+    QCOMPARE(filesIn(storage), before);
+    makeDatabase(storage, file + half, file + half);
+    QCOMPARE(endOfList(storage).brokenAt, file.size());
+    QCOMPARE(endOfList(storage).wholeUntil, file.size());
+    expectNote("half a record is taken off the list of its files");
+    expectNote("half a record is taken off its log");
+    QCOMPARE(beginNewLogs(folder.path(), u"app-chat"_s), 1);
+    QCOMPARE(filesIn(storage), before);
+    // A list like that must not keep the log from getting help.
+    makeDatabase(storage, GoneOn, file);
+    expectNote("begins a new log");
+    QCOMPARE(beginNewLogs(folder.path(), u"app-chat"_s), 1);
+    QCOMPARE(filesIn(storage).value(u"MANIFEST-000001"_s), file);
+    QVERIFY(QFile::exists(storage + u"/000004.log"_s));
+}
+
+/** A page was told that it is stored. */
+void EngineStorage::saysWhatIsLost()
+{
+    QTest::failOnWarning();
+    const QTemporaryDir folder;
+    const QString storage = folder.path() + Storage;
+    // Half a long one, and then whole ones that end before it would.
+    QByteArray file = Whole + recordAt(Whole.size(), QByteArray(300, 'x')).first(HeaderBytes + 5);
+    file += recordAt(file.size(), "a sign-in");
+    makeDatabase(storage, file, file);
+    QVERIFY(endOfLog(storage).hasWholeBehind);
+    QCOMPARE(endOfLog(storage).wholeUntil, Whole.size());
+    expectNote("half a record is taken off the list of its files, and what another one has put behind it: LevelDB does not find that, so it is lost");
+    expectNote("half a record is taken off its log, and what another one has put behind it: LevelDB does not find that, so it is lost");
+    QCOMPARE(beginNewLogs(folder.path(), u"app-chat"_s), 1);
+    QCOMPARE(filesIn(storage).value(u"000003.log"_s), Whole);
+    QCOMPARE(filesIn(storage).value(u"MANIFEST-000001"_s), Whole);
+    makeDatabase(storage, GoneOn);
+    QVERIFY(!endOfLog(storage).hasWholeBehind);
+    expectNote("another one has gone on in its log, or that is damaged: some of it may be lost, and begins a new log");
+    QCOMPARE(beginNewLogs(folder.path(), u"app-chat"_s), 1);
+    // Of half a record alone nothing is lost but what was being written.
+    makeDatabase(storage, Whole + recordAt(Whole.size(), QByteArray(300, 'x')).first(200));
+    QVERIFY(!endOfLog(storage).hasWholeBehind);
 }
 
 /** What looks like half a record may be a whole one a moment later. */
@@ -387,17 +457,93 @@ void EngineStorage::leavesWhatSomebodyHasOpen()
     QCOMPARE(filesIn(storage).value(u"000003.log"_s), Whole);
 }
 
+void EngineStorage::waitsAMoment_data()
+{
+    QTest::addColumn<QByteArray>("written");
+    QTest::addColumn<bool>("isMapped");
+    QTest::newRow("for a browser that writes nothing more") << QByteArray() << false;
+    QTest::newRow("for one that ends in another half record") << QByteArray("th") << false;
+    QTest::newRow("for one that ends the record") << QByteArray("three") << false;
+    // Windows does not let anybody take something off such a file.
+    QTest::newRow("for whoever looks for viruses") << QByteArray() << true;
+}
+
+/** `written`: what somebody else still writes before he is gone. */
 void EngineStorage::waitsAMoment()
 {
+    QFETCH(const QByteArray, written);
+    QFETCH(const bool, isMapped);
+    QTest::failOnWarning();
+    const bool isWhole = written == "three";
+    for (const QString& name : { u"/MANIFEST-000001"_s, u"/000003.log"_s })
+    {
+        const QTemporaryDir folder;
+        const QString storage = folder.path() + Storage;
+        makeDatabase(storage, Whole);
+        write(storage + name, Half);
+        QMap<QString, QByteArray> wanted = filesIn(storage);
+        wanted[name.sliced(1)] = isWhole ? Half + written : Whole;
+        auto open = std::make_unique<QFile>(storage + name);
+        QVERIFY(open->open(isMapped ? QIODevice::ReadOnly : QIODevice::WriteOnly | QIODevice::Append | QIODevice::ExistingOnly));
+        QVERIFY(!isMapped || open->map(0, Half.size()));
+        std::jthread closes([&open, &written]
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(30));
+            if (!written.isEmpty()) { open->write(written); }
+            open.reset();
+        });
+        const bool isLog = name.endsWith(u".log"_s);
+        if (!isWhole) { expectNote(isLog ? "half a record is taken off its log" : "half a record is taken off the list of its files"); }
+        QCOMPARE(beginNewLogs(folder.path(), u"app-chat"_s), isWhole ? 0 : 1);
+        closes.join();
+        QCOMPARE(filesIn(storage), wanted);
+    }
+}
+
+/** While this waits for the list, a browser is ended in the middle of a write to the log. */
+void EngineStorage::looksAtTheLogAgain()
+{
+    QTest::failOnWarning();
     const QTemporaryDir folder;
     const QString storage = folder.path() + Storage;
     makeDatabase(storage, Whole, Half);
-    auto open = std::make_unique<QFile>(storage + u"/MANIFEST-000001"_s);
-    QVERIFY(open->open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::ExistingOnly));
-    std::jthread closes([&open] { std::this_thread::sleep_for(std::chrono::milliseconds(30)); open.reset(); });
+    QFile list(storage + u"/MANIFEST-000001"_s);
+    QFile log(storage + u"/000003.log"_s);
+    for (QFile* file : { &list, &log }) { QVERIFY(file->open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::ExistingOnly)); }
+    std::jthread ends([&]
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        log.write(Half.sliced(Whole.size()));
+        log.close();
+        list.close();
+    });
     expectNote("half a record is taken off the list of its files");
+    expectNote("half a record is taken off its log");
     QCOMPARE(beginNewLogs(folder.path(), u"app-chat"_s), 1);
+    ends.join();
     QCOMPARE(filesIn(storage).value(u"MANIFEST-000001"_s), Whole);
+    QCOMPARE(filesIn(storage).value(u"000003.log"_s), Whole);
+}
+
+/** The windows of the program stand still for that long. */
+void EngineStorage::waitsOnlyOnce()
+{
+    constexpr int Many = 30;
+    const QTemporaryDir folder;
+    std::vector<std::unique_ptr<QFile>> locks;
+    for (int n = 0; n < Many; ++n)
+    {
+        const QString site = folder.path() + u"/IndexedDB/https_%1.example.com_0.indexeddb.leveldb"_s.arg(n);
+        makeDatabase(site, Whole, Half);
+        locks.push_back(std::make_unique<QFile>(site + u"/LOCK"_s));
+        QVERIFY(locks.back()->open(QIODevice::ReadWrite | QIODevice::ExistingOnly));
+        expectNote("the list of its files is not whole, but cannot be changed now: all of it stays as it is");
+    }
+    QElapsedTimer timer;
+    timer.start();
+    QCOMPARE(beginNewLogs(folder.path(), u"app-chat"_s), 0);
+    // It would be more than five seconds if it waited for each of them.
+    QVERIFY2(timer.elapsed() < 2500, qPrintable(u"%1 ms"_s.arg(timer.elapsed())));
 }
 
 /** A full disk leaves half records by itself. */

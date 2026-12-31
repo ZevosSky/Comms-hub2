@@ -16,12 +16,17 @@
  * THE LIST OF FILES (MANIFEST) is written in the same way, only far more seldom, and LevelDB goes on behind half a record there as well. Then a
  * later start refuses the whole database, and Chromium deletes it. Or that start says nothing and opens it as it was before the half record: the
  * newest values are there, and what a page stored once and long ago, such as a sign-in, is gone.
+ * What cannot be read may also lie further back in a list. Some of that LevelDB passes over without a word, such as zeros up to the end of these
+ * 32 KB, and lives on. For the rest it refuses the list, whatever is done here. So of a list, too, only the last 32 KB say whether it needs help.
  *
  * THE WAY OUT. At the first start after such an end LevelDB passes over the half record, and has everything. So it is taken off before that
  * start, from the list and from the log. Then the files end as after an end that was none by force, and that start finds what it would have found
  * without this. LevelDB has nothing to write for it, so it does not matter whether the disk is full or whether files have rights.
  *  - Only half a record is taken off, or zeros. Whatever else can't be read stays: this program may be older than the browser.
  *  - And only if nobody has the database, nor can write to the file: a moment later the half record could be a whole one.
+ *  - Whole records go with it if another browser has put them behind a half one that says it is longer than all of them. A page was told that they
+ *    are stored, but LevelDB takes them for the rest of the half one and never finds them. They are lost in any case, and the program's own log
+ *    says so.
  * What was being written is lost once, as before.
  *
  * IF A BROWSER HAS GONE ON already behind half a record,
@@ -52,14 +57,16 @@ struct LogEnd
 {
     QString log;                                            ///< Its path. Empty: there is none, or this is no database.
     qint64 bytes = 0;
-    qint64 brokenAt = -1;                                   ///< As above, but from the start of the log. -1 as well if it can't be read.
-    qint64 wholeUntil = -1;                                 ///< Only half a record or zeros lie behind this. -1: nothing is broken, or more is.
+    qint64 brokenAt = -1;                                   ///< In its last 32 KB, but from the start of the log. -1 as well if it can't be read.
+    qint64 wholeUntil = -1;                                 ///< Behind this lies what LevelDB takes for half a record, or zeros. -1: nothing is
+                                                            ///< broken, or more is.
+    bool hasWholeBehind = false;                            ///< There are whole records in that half one, from another browser.
 };
 
 /** Of the log in which the next browser goes on. */
 LogEnd endOfLog(const QString& database);
 
-/** Of the list of files that counts, which is written like a log. `brokenAt` is the first such place in it, for LevelDB forgives none. */
+/** Of the list of files that counts, which is written like a log. */
 LogEnd endOfList(const QString& database);
 
 #ifndef Q_OS_WIN
@@ -74,7 +81,8 @@ QStringList storageOf(const QString& profileFolder);
 /** How much this user can still write to the disk with this folder. -1: nobody knows. */
 qint64 freeBytesFor(const QString& folder);
 
-/** Before a browser gets this profile, and while none has it. Costs a few small reads. Returns how many databases it has helped.
+/** Before a browser gets this profile, and while none has it. Costs a few small reads, and 0.2 s at most of waiting if somebody still has a database
+ *  that needs help. Returns how many it has helped.
  *  `profile`: its name, for the program's own log. `freeBytes`: only the tests have a disk of their own. */
 int beginNewLogs(const QString& profileFolder, const QString& profile, const std::function<qint64(const QString&)>& freeBytes = &freeBytesFor);
 

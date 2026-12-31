@@ -239,6 +239,8 @@ private:
         else if (what == 3) { breaks(name); }
         else if (what == 4)
         {
+            // ProfileKeeper has asked a page for our cookie right before that, so it never does this with an empty one that nobody can look into.
+            if (m_held != -1 && !m_expected[name].isExact) { return; }
             note(u"settled "_s + name);
             ask(Task::Settle, name);
         }

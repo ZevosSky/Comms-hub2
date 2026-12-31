@@ -256,6 +256,7 @@ private slots:
     void whatAnEarlierOneHasLeftCounts();
     void goesOnWhereItCouldNotGoBack_data();
     void goesOnWhereItCouldNotGoBack();
+    void aNewSignInDoesNotLoseToTheOldOne();
     void saysThatSomethingIsLeft();
     void seesOurCookieWhereverItLies_data();
     void seesOurCookieWhereverItLies();
@@ -1081,6 +1082,28 @@ void tst_vault_sealed::goesOnWhereItCouldNotGoBack()
     QCOMPARE(one.putAway().outcome, Outcome::Done);
     QVERIFY(one.isSealed() && !one.isReadable());
     startAgain(before);
+}
+
+/** Without our cookie, which the browser may have refused, only what lies beside a folder says whether it counts. */
+void tst_vault_sealed::aNewSignInDoesNotLoseToTheOldOne()
+{
+    if (!InTheWay::isPossible()) { QSKIP("Here nobody can be in the way."); }
+    QVERIFY(lay(live(), "mail", true) && makeEmpty(live()));
+    const QByteArray before = read(live(Cookies));
+    QCOMPARE(profile().putAway().outcome, Outcome::Done);
+    {
+        const InTheWay somebody(beside(".sealed"));
+        QVERIFY(somebody.isThere());
+        SealedProfile one = profile();
+        if (one.getBack().outcome == Outcome::Done) { QVERIFY(write(live(Cookies), "signed in anew")); }
+        else { QVERIFY(!QFileInfo::exists(live()) && !one.isReadable()); }
+    }
+    // The program was ended by force.
+    const QByteArray newest = QFileInfo::exists(live()) ? read(live(Cookies)) : before;
+    SealedProfile next = profile();
+    next.tidy();
+    QCOMPARE(next.getBack().outcome, Outcome::Done);
+    QCOMPARE(read(live(Cookies)), newest);
 }
 
 /** It is encrypted, and what it was made of can still be read. */

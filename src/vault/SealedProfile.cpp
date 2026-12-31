@@ -627,8 +627,16 @@ SealedProfile::Result SealedProfile::getBackOver(const Path& coming)
         return failed();
     }
     step(Step::Renamed);
+    m_isKnown = false;
+    const int held = disk::moveSurely(m_sealed, m_open);
+    // Then the folder counts all the same. But without our cookie it does not at the next start, and a new sign-in in it would be lost.
+    if (disk::exists(m_sealed) && !counts())
+    {
+        fail(m_sealed, held);
+        wipeFolder(m_live);
+        return failed();
+    }
     m_isKnown = true;
-    static_cast<void>(disk::moveSurely(m_sealed, m_open));  // If that fails, the folder counts all the same.
     m_cost.renaming = msSince(renaming);
     m_cost.all = msSince(from);
     step(Step::Kept);

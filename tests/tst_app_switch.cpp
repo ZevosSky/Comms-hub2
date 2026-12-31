@@ -1099,7 +1099,7 @@ private slots:
             QVERIFY(program.open() && program.now().leftAtEnd.isEmpty());
             for (const QString& app : { u"slack"_s, u"gmail"_s }) { QCOMPARE(program.filesOf(app), someProfile("somebody")); }
             const HANDLE file = CreateFileW(QDir::toNativeSeparators(data(folderOf(u"slack"_s) + u"/Network/Preferences"_s)).toStdWString().c_str(), GENERIC_READ,
-                                            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+                                            FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
             QVERIFY(file != INVALID_HANDLE_VALUE);
             program->end(std::chrono::milliseconds(LongMs));
             CloseHandle(file);

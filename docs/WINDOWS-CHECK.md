@@ -10,11 +10,15 @@ GitHub's machines run the unit tests, the self-test, the desktop test and a stre
 doing here as well. Your job is what those machines cannot show: a real graphics card, real monitors, a virus scanner, a PC on which much else
 runs, standby, real memory use, and, with the owner at the keyboard, real accounts.
 
-**Where this stands:** the first look with an empty folder was done on 2026-12-29, on a PC with one screen and with run 52582512500. It found five
-faults ([issue 1](https://github.com/ZevosSky/Comms-hub2/issues/1)). All five have been worked on since, and on GitHub's machines they are gone. **Whether
-they are gone on a real PC is what part 1 is for now,** above all the self-test with `--encrypt`, which failed there two times out of two. It takes
-about 45 minutes. **Part 2 has never been done: the real accounts, a second monitor, the memory.** The update comes later, with a practice release.
-Installing and "Start at login" are on the owner's list.
+**Where this stands:** the second look was on 2027-01-01, with run 53087915622 (build 57), on a PC with one screen: [the report](WINDOWS-REPORT-2027-01-01.md). Of the five
+faults of the first one ([issue 1](https://github.com/ZevosSky/Comms-hub2/issues/1)) four are gone; the build with Visual Studio 2022 was not tried. Google, Discord and
+Messenger let the owner sign in. What is left, the most important first:
+
+1. Whether those sign-ins last, over a new start and over night. The owner sees that alone. Ask them.
+2. What was wrong the second time and can be seen with an empty folder: 7, 9 and 10 in 1.3. And the graphics process, 1.4.
+3. Of part 2 nearly all: alerts, sleep, standby, calls, Slack, Teams, a second monitor.
+
+The update comes later, with a practice release. Installing and "Start at login" are on the owner's list.
 
 ## Rules
 
@@ -25,9 +29,9 @@ Installing and "Start at login" are on the owner's list.
    or suspects something: "may not be secure", "unusual activity", "too many tries". Write down the words and go on with the next app. A password
    that was mistyped the owner may correct once.
 3. **No Comms Hub with real accounts is ended by force,** old or new, by nobody: it can lose sign-ins and messages. It ends only with "Quit Comms
-   Hub" in the menu of its tray icon, and when it then asks a question, the owner answers it. If it hangs, leave it alone, write down since
-   when, and ask the owner. Elsewhere end only what you started yourself, by its process id, and never `msedgewebview2.exe` by its name: Teams,
-   Outlook and Windows use it too.
+   Hub" in the menu of its tray icon, or with the X of its window while "Keep running when closed" is off. When it then asks a question, the owner
+   answers it. If it hangs, leave it alone, write down since when, and ask the owner. Elsewhere end only what you started yourself, by its
+   process id, and never `msedgewebview2.exe` by its name: Teams, Outlook and Windows use it too.
 4. **Where real accounts are,** leave "Encrypt sign-ins" as it is, in a new folder off, and never use "Remove app", "Sign out and clear data",
    "Forgotten?" or "Start afresh".
 5. **Do not open what holds sign-ins or addresses:** no file in `%LOCALAPPDATA%\Comms Hub Native`, in `%LOCALAPPDATA%\Comms Hub Trial` or in the
@@ -46,6 +50,17 @@ to the window, and never bring a window to the front. That shows less than a han
 something does nothing, have the owner press it before you call it broken. What needs a real mouse is marked **by hand**: ask for ten minutes in
 which either the owner does it or the PC is yours.
 
+## For whoever checks next
+
+- `comms-hub.exe` hides its path and its command line, so go by the process id that `Start-Process` gave you. In Windows' counters write `pid_<id>_*`:
+  `pid_<id>*` also takes longer ids.
+- Started by a script in the background, its window opens behind the one in front. That is Windows' rule. Click a window of your own first and start
+  the program from there, or you do not see how it comes up.
+- A window of any other program that fills the screen counts as a film, one of your own too. The dock is away as long as it is there.
+- Single pictures miss what stands for less than a tenth of a second. Every picture of the screen can be had by Windows' Desktop Duplication.
+- The sums by process leave out shared memory. So note what the whole PC has promised as well (`\Memory\Committed Bytes`), before the start and after.
+- The same run twice was up to 150 MB apart. One of each kind shows nothing.
+
 ## Part 1: an empty folder, nobody signs in
 
 ### 1.1 The program
@@ -57,7 +72,7 @@ gh run download <run id> -R ZevosSky/Comms-hub2 -n comms-hub-native-windows -D "
 Expand-Archive "$folder\package-<run id>\Comms-Hub-Native-windows-x64.zip" "$folder\zip-<run id>"
 ```
 
-Take run 53087915622 (build 57) or a newer one. An older build does not have all the repairs, nor `--no-gpu`.
+Take the newest one. What the second look found has been worked on since, so run 53087915622 (build 57) is too old.
 
 These are the only commands of `gh` that you need. If it is not there or not signed in, the owner downloads the artifact with the browser. Leave
 `Comms-Hub-Native-Setup.exe` where it is. Note the run id, the commit and the SHA-256 of the .zip (`Get-FileHash`), Windows' version, whether the
@@ -80,7 +95,9 @@ foreach ($run in '--self-test', '--self-test --encrypt') {
 Right: exit code 0 and a last line "Every check passed". Keep the file of one that failed, and run that one once more. If `--encrypt` fails again, note
 how many processes and handles there were: the cause was that Windows needs long to say who has a file open when very many are.
 
-### 1.3 What was wrong or open the first time
+### 1.3 What was wrong or open before
+
+1, 3 to 6 and 8 were right the second time: again only if there is time left. 2 was right too, but done only once. 9 and 10 are new.
 
 - First the owner quits every other Comms Hub: the tray icons look the same, and you could quit the wrong one.
 - **Never start this copy without `--profile-dir`,** also not by a double click. It would open the owner's own folder with the sign-ins.
@@ -97,13 +114,32 @@ Start-Process "$folder\zip-<run id>\comms-hub.exe" "--profile-dir `"$folder\empt
 | 4 | **By hand:** "Dock mode" while an app is still opening, and back to the full window | The page fills its place both times |
 | 5 | **By hand:** the tray icon: open, close the window with "Keep running when closed" on, open, quit | Ten seconds after "Quit", with the encryption off, `comms-hub.exe` and its Edge are gone. Go by the process ids |
 | 6 | "Find in page" (Ctrl+F) with a word that is on the sign-in page | It is marked, and the bar counts it |
-| 7 | Start it three times and watch, with the system's title bar as well | No black or white flash. The title bar is as dark or light as the program |
+| 7 | With "Use the system's title bar" on, in the dark look: start it three times so that it comes up in front, and keep every picture of the screen | No white or black below the title bar. In build 57 it was white for 17 to 48 ms |
 | 8 | The virus scanner's own history (Defender: Windows Security, Protection history) | Nothing about these files, and all that the .zip holds is still in its folder |
+| 9 | Open five apps and wait until they have loaded. Go from one to another twenty times by the icons at the left, then the same in the dock in the dark look, and there fold it and open it again five times. Keep every picture of the screen | One page after the other, and no white. In build 57 the last notice ("Opening Teams") stood in between for 49 to 84 ms, in the dock plain white |
+| 10 | A page whose server on this PC asks for a name and a password (status 401, `WWW-Authenticate: Basic`, a short page in the answer), added with "+". While four self-tests run (only here more than one), "Reload" eight times, more than 20 s apart, each time after "Cancel" in the question | The question comes each time, and nothing says that the page failed. In build 57 none came three times of 16 |
+
+### 1.4 The graphics process
+
+In the second look it had 254 to 362 MB of private working set, with five sign-in pages on a screen of 3840x2400: a third to a half of the whole. Nobody knows whether
+that is the pages or the size of the window. No build machine can say, for none has a graphics card. No account is needed. "Put idle apps to sleep" is off, and a page
+that stands still is in front, the same one each time. Three rounds of each, in turns. Quit and start it again before each round, so that only one app is awake. That
+takes about two hours, in which nobody uses the PC and no other window covers this one: a page that nobody sees may stop drawing.
+
+1. **One page or five, in a window of the same size.** Open one app, touch nothing for three minutes, measure. Then open four more, go back to the first and measure
+   after three minutes, and again when the four have been out of sight for twenty minutes.
+2. **A small or a large window,** with one page: as small as it gets, then as large as the screen, then small again, three minutes each. Note the size in pixels. Does it give back what the
+   large one took?
+
+To measure: ten looks, six seconds apart, and the middle one counts. `WorkingSetPrivate` and `PrivateBytes` from `Win32_PerfRawData_PerfProc_Process` for the one
+`msedgewebview2.exe` of this copy whose command line holds `--type=gpu-process`, the same for all its processes together, and of the graphics process
+`\GPU Process Memory(pid_<id>_*)\Dedicated Usage` and `Shared Usage`. Say which card it was (a laptop has two), the size of the window and the scale. Print
+no command lines: they hold paths and names.
 
 ## Part 2: with the owner, with real accounts
 
-About two hours, on one day or two. The owner clicks and types, you say what comes next and write down what they tell you. The old app stays
-installed and signed in.
+About two hours, on one day or two. The owner clicks and types, you say what comes next and write down what they tell you. If the old app
+is still there, it stays as it is.
 
 Before it starts, the owner decides:
 
@@ -123,7 +159,8 @@ Start-Process "$folder\zip-<run id>\comms-hub.exe" "--profile-dir `"$env:LOCALAP
 
 ### 2.2 The accounts, the most important first
 
-The phone for the second step and Messenger's PIN should be at hand. Mails about a "new device" are to be expected.
+The phone for the second step and Messenger's PIN should be at hand. Mails about a "new device" are to be expected. **Done on 2027-01-01,** each without a refusal: 1, 2 and
+the sign-ins of 4 and 5. If one of them asks again, that is a result.
 
 | | What the owner does | What to write down |
 | --- | --- | --- |
@@ -134,7 +171,7 @@ The phone for the second step and Messenger's PIN should be at hand. Mails about
 | 5 | **Discord**: sign in, join a voice channel | Hear and be heard; watch a stream; share a window, then a screen |
 | 6 | **Teams**: sign in, then a call | A banner about the browser? Camera and shared screen |
 | 7 | A sign-in page with a passkey | The window for passkeys comes only after a click |
-| 8 | Look at the numbers on the apps' icons | The same as in the app, with none and with some unread? |
+| 8 | Look at the numbers on the icons of Gmail, Discord and Teams | The same as in the app, with none and with some unread? Messenger and Slack have only the number of new alerts |
 | 9 | **Google Messages,** if the owner has an Android phone whose texts are in that app, and not if Google has refused Gmail: "+", "Google Messages", sign in with the phone's Google account, confirm on the phone | Where does it stop, if it does? The exact words, and the address up to the first `?`. Once signed in, the panel must not say "Signed out" |
 
 ### 2.3 Drafts, sleep, alerts and a new start
@@ -145,8 +182,9 @@ The phone for the second step and Messenger's PIN should be at hand. Mails about
    it.** Then they discard this mail.
 2. **Sleep.** The other apps fall asleep (after that time, or with "Sleep" in the list of apps) and wake. Signed in everywhere?
 3. **Alerts.** "Stay awake for alerts" on for one app, another app open, a message to the first. Is there an alert? Is it in Windows' list
-   of notifications afterwards? (Expected: no.) Does a click on another one open the right app?
-4. **A new start.** Quit from the tray, start it again the same way. Signed in everywhere?
+   of notifications afterwards? (Expected: no.) Does a click on another one open the right app? The same with Messenger: perhaps none ever
+   comes. Is any about something other than a message?
+4. **A new start.** Quit, start it again the same way. Signed in everywhere?
 5. **Standby.** Save the report. The owner saves their work, puts the PC into standby for some minutes with Comms Hub open, and wakes it. Do the
    pages come back by themselves? Black areas?
 
@@ -158,31 +196,19 @@ The phone for the second step and Messenger's PIN should be at hand. Mails about
 3. Unplug the monitor that has the window, then the one that has the dock, and plug it in again. Both stay within reach and return.
 4. Change the scale of one monitor while Comms Hub is open, and back.
 
-### 2.5 Memory, the old app against the new one
+### 2.5 Memory with real accounts
 
-This is the reason for the program, so **report the figures whichever way they come out**. Only with the same apps signed in in both.
+1. So far this was measured once, with two pages awake. Measure again with the apps that the owner really uses, as in 1.4, and note which are awake.
+2. **The old app beside the new one,** only if the owner wants it installed again. It is the reason for the program, so **report the figures whichever way they come
+   out**. The same apps are signed in in both, "Stay awake for alerts" (in the old app "Keep alive in background") is off in both; note where it was on, to put it back. Only one
+   of the two runs at a time.
+   - One run: start it, open the same apps one after the other, return to the first, touch nothing for three minutes, ten looks as in 1.4. Then all but the first to "Sleep" in
+     the list of apps, three minutes, ten looks. Quit. Six runs: old, new, new, old, old, new.
+   - Old: `Comms Hub.exe` and its children. New: `comms-hub.exe`, every `msedgewebview2.exe` whose command line holds `--webview-exe-name=comms-hub.exe`, and their
+     children, each once by its id. Print no command lines: they hold paths and names. Compare one sum with the Task Manager.
 
-1. Close other large programs. Switch off "Stay awake for alerts" (in the old app "Keep alive in background") in both, and note where it was on, to
-   put it back. Only one of the two runs at a time.
-2. One run: start it, open the same apps one after the other, return to the first, touch nothing for three minutes. Then take ten looks, six
-   seconds apart, and keep the middle one. Then all but the first to "Sleep" in the list of apps, three minutes, ten looks. Quit from the tray.
-3. Six runs: old, new, new, old, old, new. The list of apps shows which ones are awake: look before and after each measurement.
-4. **What counts:** the sums of `WorkingSetPrivate` and of `PrivateBytes` from `Win32_PerfRawData_PerfProc_Process`, and the number of processes, each
-   once by its id. Old: `Comms Hub.exe` and its children. New: `comms-hub.exe`, every `msedgewebview2.exe` whose command line holds
-   `--webview-exe-name=comms-hub.exe`, and their children. Print no command lines: they hold paths and names. Compare one sum with the Task Manager.
-5. **The graphics process by itself,** in every run: the same two figures for the one whose command line holds `--type=gpu-process`, and what Windows says of
-   it in the counters `\GPU Process Memory(pid_<id>*)\Dedicated Usage` and `\GPU Process Memory(pid_<id>*)\Shared Usage`. It is the most that drawing without the
-   graphics card could save, and no build machine has a card. Say which card it was: a laptop has two.
-
-**Then the new one alone, with and without hardware acceleration.** `--no-gpu` beside the other options draws without the card until the next start; the settings then
-say "no GPU" by the version. It needs run 53087915622 or a newer one. Its self-test first, with an empty folder as in 1.2: `--self-test --no-gpu`.
-
-1. Six runs as above, with, without, without, with, with, without, and the window as large as the owner uses it. Note its size and the scale: without the card, pictures of
-   the whole page lie in ordinary memory, so the size decides much.
-2. In each, beside the memory by kind of process: the processor time of all processes together during one minute of rest, and during one minute in which a film or a stream plays
-   in the open app. The same minute of the same film each time.
-3. The owner looks and says: does scrolling in a long chat or the stream stutter, is the text as sharp, are there white or black areas?
-4. On a laptop, both cards: which one does Edge use (`\GPU Engine(*)\Utilization Percentage`, by process id), and does the large one wake up for Comms Hub at all?
+**With and without hardware acceleration: answered, no switch.** Over the whole PC no saving showed, and without the card a film kept almost two processor cores busy and lost
+more than half of its pictures. `--no-gpu` stays, for a driver that makes trouble.
 
 ### 2.6 WeChat's own program
 
@@ -200,7 +226,7 @@ its window and read nothing in it.
 ## Part 3: later, only when the owner calls you for it
 
 - **The next day:** still signed in everywhere, above all at Google and Slack? Mails about a sign-in?
-- **During a week of normal use:** the two sums of 2.5, the number of handles, and the size of the folder with the sign-ins. Do they keep growing?
+- **During a week of normal use:** the two sums of 1.4, the number of handles, and the size of the folder with the sign-ins. Do they keep growing?
   Did it crash, or did an app lose its sign-in?
 
 ## The report
@@ -223,6 +249,7 @@ leave out what would point to this PC.
 
 - An app that has not been used for ten minutes sleeps and sends no alerts, unless "Stay awake for alerts" is on for it.
 - The old app and the new one can both alert if both run.
+- In a page Escape belongs to the page. It folds the dock only while the keyboard is on one of the dock's own buttons.
 - If two apps had an alert within ten seconds, a click opens Comms Hub, but no particular app.
 - Sign-ins are not taken over from the old app, and with `--profile-dir` its list of apps and its settings are not either.
 - "Start at login" is not available in a copy with a folder of its own. "Check now" beside the version fails as long as there is no release.

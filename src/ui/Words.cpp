@@ -252,6 +252,13 @@ QString silent(const Service& service, bool signedOut)
         + (hasReminders(service) ? QStringLiteral("Reminders") : QStringLiteral("Messages")) + QStringLiteral(" do not arrive."));
 }
 
+QString unread(int count) { return QString::number(count) + QStringLiteral(" unread"); }
+
+QString notChecked(const QString& name)
+{
+    return about({}, name, QStringLiteral(" can't be checked right now. Comms Hub keeps trying."));
+}
+
 QString closing(const Settings& settings)
 {
     if (settings.closeToTray)

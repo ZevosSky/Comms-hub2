@@ -99,6 +99,7 @@ public:
      * If the user opens the app or has it stay awake, this very page goes on as its ordinary one, and stateChanged() says so.
      */
     bool look(const QString& id);
+    bool canLook(const QString& id) const;         ///< Whether it would.
     void endLook(const QString& id, LookEnd end = LookEnd::Plain);
     /** From look() until the page is closed, or goes on as the ordinary one. */
     bool isLooking(const QString& id) const;

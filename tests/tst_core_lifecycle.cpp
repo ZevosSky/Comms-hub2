@@ -3137,8 +3137,9 @@ void LifecycleTest::whoCanBeChecked()
         Checked h;
         prepare(h);
         const int views = h.views.created;
+        const bool isPossible = h.manager->canLook(u"a"_s);
         const bool first = h.look();
-        if (first != (h.views.created == views + 1) || first != h.manager->isLooking(u"a"_s)) { return u"it lies"_s; }
+        if (first != isPossible || first != (h.views.created == views + 1) || first != h.manager->isLooking(u"a"_s)) { return u"it lies"_s; }
         if (!undo) { return first ? u"yes"_s : u"no"_s; }
         undo(h);
         return (first ? u"yes, "_s : u"no, "_s) + (h.look() ? u"yes"_s : u"no"_s);

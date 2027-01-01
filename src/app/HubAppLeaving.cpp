@@ -229,6 +229,7 @@ void HubApp::quitNow()
 void HubApp::leaveNow(std::function<void()> then)
 {
     if (m_closing) { return; }
+    m_isLeaving = true;
     // First of all, so that nothing that hangs from here on can cost it.
     m_config->flush();
     // Windows' own Save As box runs a loop that does not end with Qt's.
@@ -319,6 +320,11 @@ void HubApp::clearNow(const QString& id)
     m_config->update([&](HubConfig& config) { for (const QString& one : ids) { config.permissions.remove(one); } });
     // None of them may open again before the old sign-in is gone, or it would live on in the new page.
     m_manager->lock(ids);
+    for (const QString& one : ids)
+    {
+        setUnread(one, 0);
+        m_looks.forget(one);
+    }
 
     eraseProfile(id, [self = QPointer<HubApp>(this), profile, ids, name](bool ok)
     {

@@ -93,7 +93,14 @@ DiskProtection HubApp::protection() const
     now.waiting = namesIn(vault.waiting);
     now.left = everyNameIn(vault.leftInClear);
     now.neededBytes = vault.neededBytes;
-    now.atQuit = everyNameIn(vault.onlyAtEnd);
+    QStringList atEnd = vault.onlyAtEnd;
+    if (now.state == State::WhileAsleep)
+    {
+        // Between two checks there is not enough time for it.
+        for (const Service& service : m_config->config().services) { if (isChecked(service)) { atEnd.append(ProfileVault::folderOf(service.id)); } }
+        atEnd.removeDuplicates();
+    }
+    now.atQuit = everyNameIn(atEnd);
     now.elsewhere = everyNameIn(vault.elsewhere);
     now.unreadable = namesIn(vault.unreadable);
     now.hasTraces = vault.clearedAt.isValid() && vault.clearedAt.daysTo(QDateTime::currentDateTime()) < TracesDays;

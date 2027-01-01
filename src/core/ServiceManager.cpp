@@ -1347,12 +1347,17 @@ void ServiceManager::unlock(const QStringList& ids)
     d->settle();
 }
 
+bool ServiceManager::canLook(const QString& id) const
+{
+    const Entry* const entry = d->find(id);
+    if (!entry || !entry->service.enabled || !catalog::checks(entry->service) || entry->locked || entry->signedOutAt) { return false; }
+    return !entry->look && entry->serial == 0 && entry->popups == 0 && !d->isActive(*entry) && !d->leaving.contains(id);
+}
+
 bool ServiceManager::look(const QString& id)
 {
+    if (!canLook(id)) { return false; }
     Entry* const entry = d->find(id);
-    if (!entry || !catalog::checks(entry->service) || entry->locked || entry->signedOutAt) { return false; }
-    if (entry->look || entry->serial != 0 || entry->popups > 0 || d->isActive(*entry) || d->leaving.contains(id)) { return false; }
-
     auto page = std::make_unique<Entry>();
     page->service = entry->service;
     page->visited = entry->visited;

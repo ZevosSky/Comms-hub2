@@ -131,6 +131,7 @@ void HubApp::onViewCreated(const QString& id, WebView* view)
     connect(view, &WebView::loadingChanged, this, [this, id, view, loading](bool now)
     {
         *loading = now;
+        m_looks.loading(id, now, monotonicMs());
         if (!now) { readTitle(id, *view, view->title()); }
     });
     connect(view, &WebView::urlChanged, this, [this, id, view, loading] { if (!*loading) { readTitle(id, *view, view->title()); } });
@@ -139,14 +140,15 @@ void HubApp::onViewCreated(const QString& id, WebView* view)
     followFullScreen(*view);
     m_pace->add(*view);
     connect(view, &WebView::urlChanged, this, &HubApp::scheduleRender);
-    connect(view, &WebView::navigationCommitted, this, [this, id](const QUrl& address)
+    connect(view, &WebView::navigationCommitted, this, [this, id, view](const QUrl& address)
     {
         m_refused.remove(id);
         dropHeldDownloads(id);
         // Away from the mailbox, on a page about cookies or a company's sign-in, nobody knows what is unread.
         const Service* owner = service(id);
         const catalog::App* const app = owner ? catalog::forAddress(owner->url) : nullptr;
-        if (app && !catalog::isHome(address, *app)) { setUnread(id, 0); }
+        if (owner) { m_looks.wentTo(*owner, address); }
+        if (app && !catalog::isHome(address, *app) && !isLook(*view)) { setUnread(id, 0); }
     });
     connect(view, &WebView::findResult, this, [this, view](int active, int total)
     {
@@ -158,13 +160,19 @@ void HubApp::onViewCreated(const QString& id, WebView* view)
 void HubApp::readTitle(const QString& id, const WebView& view, const QString& title)
 {
     const Service* owner = service(id);
+    if (!owner) { return; }
+    m_looks.wentTo(*owner, view.url());
     // A sign-in page counts nothing.
-    if (!owner || url::isSignInPage(view.url(), *owner)) { return; }
+    if (url::isSignInPage(view.url(), *owner)) { return; }
     // A provider's rule reads that provider's titles only: not those of a company's sign-in page on the way there.
     const catalog::App* const app = owner->builtIn ? nullptr : catalog::forAddress(owner->url);
     if (app && !catalog::isHome(view.url(), *app)) { return; }
     // No count in this title (a thread, a flashing "X messaged you"): keep the last one.
-    if (const std::optional<int> count = badges::parseTitle(title, *owner)) { setUnread(id, *count); }
+    const std::optional<int> count = badges::parseTitle(title, *owner);
+    if (!count) { return; }
+    m_looks.counted(id, *count, monotonicMs());
+    // What a check has read is worth nothing before its end.
+    if (!isLook(view)) { setUnread(id, *count); }
 }
 
 void HubApp::setUnread(const QString& id, int count)
@@ -176,14 +184,22 @@ void HubApp::setUnread(const QString& id, int count)
 
 void HubApp::onViewClosing(const QString& id, WebView* view)
 {
+    if (isLook(*view))
+    {
+        view->disconnect(this);                             // It lives on for a moment, and by then whatever it says would be the app's own word.
+        m_looks.drop(id);
+        followChecks();
+        return;
+    }
+    m_looks.pageClosed(id, monotonicMs());
     if (PageHost* page = host(); page && view->widget() && view->widget()->parentWidget())
     {
         // One that gave way to another page a moment ago is still in the window as well, out of sight.
         if (view == m_presented || id == m_config->config().settings.activeServiceId) { page->showPage(nullptr); }
         else { view->widget()->setParent(nullptr); }
     }
-    // The page takes its count with it; alerts nobody has looked at stay.
-    setUnread(id, 0);
+    // The page takes its count with it, unless somebody goes on counting; alerts nobody has looked at stay.
+    if (const Service* const owner = service(id); !owner || !isChecked(*owner)) { setUnread(id, 0); }
     m_refused.remove(id);
     dropHeldDownloads(id);
     // Its pop-outs lose their opener. Queued because the manager is in the middle of its own work.
@@ -451,6 +467,8 @@ std::optional<PermissionBroker::Request> HubApp::requestOf(WebView& source, cons
     const QString id = serviceIdFor(source);
     const Service* owner = service(id);
     if (m_closing || !owner || !owner->enabled) { return std::nullopt; }
+    // Nobody knows that a check is going on. Alerts are another matter: a refusal would be news to the page.
+    if (isLook(source) && permission != Permission::Notifications) { return std::nullopt; }
     const Popup* popup = popupFor(source);
     PermissionBroker::Request request;
     request.serviceId = id;
@@ -481,6 +499,7 @@ void HubApp::notification(WebView& source, WebNotification notification)
     const Service* owner = service(id);
     // Only the app's own site may speak in its name: not an embedded page, not a site the app has moved to.
     if (m_closing || !owner || !owner->enabled || !isOwnSite(notification.origin, *owner)) { return; }
+    m_looks.alerted(id, monotonicMs());
     // Counted before the limits on what pops up: what is held back is the last that one hears of it.
     if (!isViewing(id) && m_attention.value(id).unseenAlerts < MaxUnseen)
     {
@@ -541,7 +560,7 @@ QString HubApp::downloadPath(WebView& source, const QString& suggestedName, cons
 {
     const QString id = serviceIdFor(source);
     const Service* const owner = service(id);
-    if (m_closing || !owner) { return {}; }
+    if (m_closing || !owner || isLook(source)) { return {}; }
     const QUrl origin = originOfFile(from.url);
     const QString site = format::shortHost(origin);
     if (const QString sender = senderOf(origin, isOwnSite(origin, *owner)); !m_downloadGate.admit(id, sender, from.isUnasked, monotonicMs()))
@@ -577,7 +596,7 @@ QString HubApp::downloadPath(WebView& source, const QString& suggestedName, cons
 void HubApp::moreDownloads(WebView& source, const QUrl& origin, std::function<void(bool)> answer)
 {
     const Service* const owner = service(serviceIdFor(source));
-    if (m_closing || !owner) { answer(false); return; }
+    if (m_closing || !owner || isLook(source)) { answer(false); return; }
     // Several files after one click look the same to Edge, so the app itself is not asked about.
     const QString sender = senderOf(origin, isOwnSite(origin, *owner));
     if (sender.isEmpty() || m_downloadGate.isAllowed(owner->id, sender)) { answer(true); return; }

@@ -104,6 +104,7 @@
 #include <vector>
 
 #ifndef Q_OS_WIN
+#include <dlfcn.h>
 #include <fcntl.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
@@ -681,16 +682,70 @@ bool isInMemory(char letter)
     return isThere;
 }
 
+/** One way to ask for a piece of memory and to give it back. */
+struct Way
+{
+    void* (*take)(size_t size);
+    void (*give)(void* piece, size_t size);
+};
+
+constexpr Way OfC { [](size_t size) { return std::malloc(size); }, [](void* piece, size_t) { std::free(piece); } };
+
+constexpr auto Wide = std::align_val_t(64);
+
+/** Every form of operator delete that there is. */
+constexpr std::array OfCpp {
+    Way { [](size_t size) { return ::operator new(size); }, [](void* piece, size_t) { ::operator delete(piece); } },
+    Way { [](size_t size) { return ::operator new(size); }, [](void* piece, size_t size) { ::operator delete(piece, size); } },
+    Way { [](size_t size) { return ::operator new(size); }, [](void* piece, size_t) { ::operator delete(piece, std::nothrow); } },
+    Way { [](size_t size) { return ::operator new[](size); }, [](void* piece, size_t) { ::operator delete[](piece); } },
+    Way { [](size_t size) { return ::operator new[](size); }, [](void* piece, size_t size) { ::operator delete[](piece, size); } },
+    Way { [](size_t size) { return ::operator new[](size); }, [](void* piece, size_t) { ::operator delete[](piece, std::nothrow); } },
+    Way { [](size_t size) { return ::operator new(size, Wide); }, [](void* piece, size_t) { ::operator delete(piece, Wide); } },
+    Way { [](size_t size) { return ::operator new(size, Wide); }, [](void* piece, size_t size) { ::operator delete(piece, size, Wide); } },
+    Way { [](size_t size) { return ::operator new(size, Wide); }, [](void* piece, size_t) { ::operator delete(piece, Wide, std::nothrow); } },
+    Way { [](size_t size) { return ::operator new[](size, Wide); }, [](void* piece, size_t) { ::operator delete[](piece, Wide); } },
+    Way { [](size_t size) { return ::operator new[](size, Wide); }, [](void* piece, size_t size) { ::operator delete[](piece, size, Wide); } },
+    Way { [](size_t size) { return ::operator new[](size, Wide); }, [](void* piece, size_t) { ::operator delete[](piece, Wide, std::nothrow); } },
+};
+
 /** Many pieces of the size, full of the letter, and given back. Volatile, or the compiler leaves out what nobody reads. */
-void giveBack(size_t size, char letter)
+void giveBack(const Way& way, size_t size, char letter)
 {
     std::array<void*, 40> pieces {};
     for (void*& piece : pieces)
     {
-        piece = std::malloc(size);
+        piece = way.take(size);
         std::fill_n(static_cast<volatile char*>(piece), size, letter);
     }
+    for (void* const piece : pieces) { way.give(piece, size); }
+}
+
+/** The forms after which something stays readable, a letter for each. "libraries": what those give back goes past the program's own operator. */
+std::string leftByCpp()
+{
+    std::string left;
+    for (char letter = 'a'; const Way& way : OfCpp)
+    {
+        for (const size_t size : { 100, 1000, 5000, 200000 }) { giveBack(way, size, letter); }
+        if (isInMemory(letter)) { left += letter; }         // At once: the next ones get the same pieces.
+        ++letter;
+    }
+    void (*const own)(void*) = &::operator delete;
+    if (::dlsym(RTLD_DEFAULT, "_ZdlPv") != reinterpret_cast<void*>(own)) { left += " libraries"; }
+    return left;
+}
+
+/** Whether memory is really there that somebody asks for and never uses. */
+bool takesWhatNobodyUses()
+{
+    const qint64 own = QCoreApplication::applicationPid();
+    const qint64 before = processMemory(own);
+    std::array<void* volatile, 200> pieces {};              // Volatile, or the compiler asks for nothing.
+    for (void* volatile& piece : pieces) { piece = std::malloc(100000); }
+    const qint64 after = processMemory(own);
     for (void* const piece : pieces) { std::free(piece); }
+    return after - before > 5000000;
 }
 
 /** Large pieces between small ones that stay, as a graphics driver asks for them. Whether the system has the large ones back. */
@@ -699,7 +754,12 @@ bool givesHolesBack()
     const qint64 own = QCoreApplication::applicationPid();
     const qint64 before = processMemory(own);
     std::array<std::pair<void*, void*>, 200> pieces {};
-    for (auto& [large, small] : pieces) { large = std::malloc(200000); small = std::malloc(2000); }
+    for (auto& [large, small] : pieces)
+    {
+        large = std::malloc(200000);
+        small = std::malloc(2000);
+        for (size_t at = 0; at < 200000; at += 4096) { static_cast<volatile char*>(large)[at] = 1; }
+    }
     for (const auto& [large, small] : pieces) { std::free(large); }
     const qint64 after = processMemory(own);
     for (const auto& [large, small] : pieces) { std::free(small); }
@@ -718,13 +778,35 @@ int runGuarded()
     guardMemory();
     ::getrlimit(RLIMIT_CORE, &now);
     std::fputs(now.rlim_cur == 0 && now.rlim_max == started.rlim_max ? "no core file, " : "core files, ", stdout);
-    giveBack(5000, 'm');
-    giveBack(200000, 'l');
-    std::fputs(isInMemory('m') || isInMemory('l') ? "still there, " : "overwritten, ", stdout);
-    std::fputs(givesHolesBack() ? "holes given back, " : "holes stay taken, ", stdout);
+    // Twice: after the first time the C library would keep pieces of that size, if nobody had told it otherwise.
+    std::fputs(givesHolesBack() && givesHolesBack() ? "holes given back, " : "holes stay taken, ", stdout);
+    std::fputs(takesWhatNobodyUses() ? "unused memory taken, " : "unused memory free, ", stdout);
+    const std::string left = leftByCpp();
+    std::fputs(left.empty() ? "C++ overwritten, " : ("C++ still there: " + left + ", ").c_str(), stdout);
+    overwriteAllFreed();
+    giveBack(OfC, 5000, 'm');
+    giveBack(OfC, 200000, 'n');
+    std::fputs(isInMemory('m') || isInMemory('n') ? "still there, " : "overwritten, ", stdout);
     closeMemory();                                          // Programs that are started from here now have what the user has set.
     ::getrlimit(RLIMIT_CORE, &now);
     std::puts(now.rlim_cur == started.rlim_cur ? "core files again" : "no core files for others");
+    return 0;
+}
+
+/** Whoever has set these for his PC has another C library, so to speak. */
+[[maybe_unused]] QProcessEnvironment withPlainHeap()          // The sanitizers bring a heap of their own.
+{
+    QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
+    for (const QString& name : environment.keys()) { if (name.startsWith("MALLOC_"_L1) || name == "GLIBC_TUNABLES"_L1) { environment.remove(name); } }
+    return environment;
+}
+
+/** For noticesWhatComesBackTwice(). A small piece, which the C library keeps for this thread. Volatile, or the compiler sees it. */
+int runTwice()
+{
+    guardMemory();
+    void* volatile piece = ::operator new(100);
+    for (int i = 0; i < 2; ++i) { ::operator delete(piece); }
     return 0;
 }
 #endif
@@ -926,6 +1008,7 @@ private slots:
     void readsOwnMemory();
     void estimatesWhatIsClosed();
     void leavesNothingInFreedMemory();
+    void noticesWhatComesBackTwice();
     void keepsOthersOutOfItsMemory();
     void theDesktopSeesWhoAsks();
     void deletesOldDumps();
@@ -1447,15 +1530,27 @@ void TestAppHub::leavesNothingInFreedMemory()
 {
 #if defined(Q_OS_LINUX) && !defined(__SANITIZE_ADDRESS__)
     QProcess guarded;
-    // Whoever has set these for his PC has another C library, so to speak.
-    QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
-    for (const QString& name : environment.keys()) { if (name.startsWith("MALLOC_"_L1) || name == "GLIBC_TUNABLES"_L1) { environment.remove(name); } }
-    guarded.setProcessEnvironment(environment);
+    guarded.setProcessEnvironment(withPlainHeap());
     startSelf(guarded, { u"--guarded"_s });
     QVERIFY(guarded.waitForFinished(20000));
-    QCOMPARE(guarded.readAllStandardOutput(), "no core file, overwritten, holes given back, core files again\n");
+    QCOMPARE(guarded.readAllStandardOutput(), "no core file, holes given back, unused memory free, C++ overwritten, overwritten, core files again\n");
 #else
     QSKIP("Linux only, and the sanitizers bring a heap of their own");
+#endif
+}
+
+/** The C library ends a program that gives the same piece back twice. It must still see that under what overwrites the piece. */
+void TestAppHub::noticesWhatComesBackTwice()
+{
+#if defined(__GLIBC__) && !defined(__SANITIZE_ADDRESS__)
+    QProcess twice;
+    twice.setProcessEnvironment(withPlainHeap());
+    startSelf(twice, { u"--twice"_s });
+    QVERIFY(twice.waitForFinished(20000));
+    QCOMPARE(twice.exitStatus(), QProcess::CrashExit);
+    QVERIFY2(twice.readAllStandardError().contains("double free"), "it ended, but for another reason");
+#else
+    QSKIP("Only for glibc's own allocator.");
 #endif
 }
 
@@ -6889,6 +6984,7 @@ int main(int argc, char** argv)
     if (argc == 2 && qstrcmp(argv[1], "--holder") == 0) { return runHolder(argc, argv); }
 #ifdef Q_OS_LINUX
     if (argc == 2 && qstrcmp(argv[1], "--guarded") == 0) { return runGuarded(); }
+    if (argc == 2 && qstrcmp(argv[1], "--twice") == 0) { return runTwice(); }
 #endif
     if (argc == 2 && qstrcmp(argv[1], "--popups") == 0) { return runPopups(argc, argv); }
     if (!qEnvironmentVariableIsSet("QT_QPA_PLATFORM") && !qEnvironmentVariableIsSet("DISPLAY")) { qputenv("QT_QPA_PLATFORM", "offscreen"); }

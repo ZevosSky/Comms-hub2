@@ -117,6 +117,8 @@ const QString EndPrintingSwitch = u"--end-while-printing"_s;
 /** With a folder and an address: signs in there and is killed. */
 const QString KilledSwitch = u"--signed-in-and-killed"_s;
 const QString StaySwitch = u"--stay-with-a-page"_s;
+/** With a folder, and "loads", "another" or "goes": says by its exit code whether freed memory is overwritten soon after that. */
+const QString FreedSwitch = u"--what-is-freed-after"_s;
 
 /** A camera and a microphone that Chromium plays itself: the tests ask for them, and most machines have neither. */
 constexpr char FakeDevices[] = " --use-fake-device-for-media-stream";
@@ -4872,6 +4874,30 @@ private slots:
 #endif
     }
 
+    /** See overwriteAllFreed(). In a program of its own, because it happens only once. */
+    void overwritesFreedMemoryOnce_data()
+    {
+        QTest::addColumn<QString>("what");
+        QTest::newRow("its first page has loaded") << u"loads"_s;
+        QTest::newRow("another has, and the first never does") << u"another"_s;
+        QTest::newRow("a page goes") << u"goes"_s;
+    }
+
+    void overwritesFreedMemoryOnce()
+    {
+#if defined(__GLIBC__) && !defined(__SANITIZE_ADDRESS__)
+        QFETCH(const QString, what);
+        QProcess app;
+        app.setProcessChannelMode(QProcess::ForwardedChannels);
+        startSelf(app, { FreedSwitch, m_folder->filePath(u"freed"_s), what });
+        QTRY_COMPARE_WITH_TIMEOUT(app.state(), QProcess::NotRunning, 60000);
+        QCOMPARE(app.exitStatus(), QProcess::NormalExit);
+        QCOMPARE(app.exitCode(), 0);
+#else
+        QSKIP("Only for glibc's own allocator.");
+#endif
+    }
+
     void pageCanGoJustAsItsScreenQuestionArrives()
     {
         if (cannotShare()) { QSKIP("This engine cannot share a screen on Wayland."); }
@@ -4997,6 +5023,48 @@ int stayWithAPage()
     return QApplication::exec();
 }
 
+#if defined(__GLIBC__) && !defined(__SANITIZE_ADDRESS__)
+int lookAtFreedMemoryAfter(const QString& folder, const QString& what)
+{
+    // The C library then also fills what it hands out, and that can be looked at.
+    const auto isFilled = []
+    {
+        void* const volatile piece = std::malloc(50000);    // Volatile, or the compiler warns: nobody has written there.
+        const auto* const bytes = static_cast<const volatile unsigned char*>(piece);
+        const bool filled = bytes[20000] != 0 && bytes[20000] == bytes[30000] && bytes[20000] == bytes[30001];
+        std::free(piece);
+        return filled;
+    };
+    const ProfileFolder profiles(folder);
+    Site site;
+    site.page(u"/hello"_s, "<title>hello</title>hello");
+    site.delay(u"/never"_s, 600000);
+    QString error;
+    std::unique_ptr<Engine> engine = Engine::create({ profiles.path() }, &error);
+    if (!engine) { qWarning("%s", qPrintable(error)); return 1; }
+    Delegate delegate;
+    auto first = std::make_unique<Shown>(engine->createView(service(u"first"_s), delegate));
+    if (isFilled()) { qWarning("Before there is a page."); return 1; }
+    const QString path = what == "loads"_L1 ? u"/hello"_s : u"/never"_s;
+    (*first)->load(site.url(path));
+    if (!QTest::qWaitFor([&] { return !site.request(path).isEmpty(); }, LoadMs)) { qWarning("Nobody asks for the page."); return 1; }
+    if (what == "goes"_L1)
+    {
+        first.reset();
+        return QTest::qWaitFor(isFilled, 1000) ? 0 : 1;
+    }
+    std::unique_ptr<Shown> second;
+    if (what == "another"_L1)
+    {
+        second = std::make_unique<Shown>(engine->createView(service(u"second"_s), delegate));
+        (*second)->load(site.url(u"/hello"_s));
+    }
+    const Shown& loading = second ? *second : *first;
+    if (!QTest::qWaitFor([&] { return loading->title() == u"hello"_s; }, LoadMs)) { qWarning("It does not load."); return 1; }
+    return QTest::qWaitFor(isFilled, 8000) ? 0 : 1;         // In any case it comes 15 seconds after the first page was asked for.
+}
+#endif
+
 int endWhilePrinting()
 {
 #if __has_include(<QWebEngineView>)
@@ -5040,6 +5108,12 @@ int main(int argc, char** argv)
     }
 #endif
     if (QCoreApplication::arguments().contains(StaySwitch)) { return stayWithAPage(); }
+#if defined(__GLIBC__) && !defined(__SANITIZE_ADDRESS__)
+    if (const qsizetype at = QCoreApplication::arguments().indexOf(FreedSwitch); at > 0)
+    {
+        return lookAtFreedMemoryAfter(QCoreApplication::arguments().value(at + 1), QCoreApplication::arguments().value(at + 2));
+    }
+#endif
     EngineViews tests;
     // Inside the event loop, as in the app: a page is taken down in another way once there is none.
     int result = 1;

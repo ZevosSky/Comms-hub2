@@ -7,12 +7,14 @@
 #include "engine/common/GraphicsCard.h"
 #ifdef _WIN32
 #include "boxes/Box.h"
+#include "core/ServiceManager.h"
 #include "engine/common/SignInDialog.h"
 #include "engine/webview2/WebView2ProfileEraser.h"
 #include "engine/webview2/WebView2View.h"
 #endif
 
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QScopeGuard>
 #include <QTemporaryDir>
@@ -484,6 +486,7 @@ private slots:
     void theQuestionGoesWithItsPage();
     void aBoxThatIsDestroyedIsANo();
     void aPageIsMutedBeforeItGoesAnywhere();
+    void aCheckTakesNoHeldCookiesForASignOut();
 };
 
 void TestEdge::initTestCase()
@@ -1294,6 +1297,69 @@ void TestEdge::aPageIsMutedBeforeItGoesAnywhere()
         view.setMuted(!isMuted);
         QCOMPARE(said, isMuted ? (QList<BOOL> { TRUE, FALSE }) : QList<BOOL> { TRUE });
     }
+#endif
+}
+
+/** A backup or a virus scanner has them. Then Edge comes with none, and its page would look signed out. So there is no page, and no answer. */
+void TestEdge::aCheckTakesNoHeldCookiesForASignOut()
+{
+#ifdef Q_OS_WIN
+    QTemporaryDir folder;
+    const QString profile = QString::fromWCharArray(Profile);
+    const QString inside = folder.path() + u"/EBWebView/"_s + profile + u"/Network/"_s;
+    QVERIFY(QDir().mkpath(inside));
+    QFile known(folder.path() + u"/profiles-opened.txt"_s); // Those in which our cookie was the last time.
+    QVERIFY(known.open(QIODevice::WriteOnly) && known.write(profile.toUtf8()) > 0);
+    known.close();
+    HANDLE held = CreateFileW(QDir::toNativeSeparators(inside + u"Cookies"_s).toStdWString().c_str(), GENERIC_READ, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
+    QVERIFY(held != INVALID_HANDLE_VALUE);
+    const auto letGo = [&held] { if (held != INVALID_HANDLE_VALUE) { CloseHandle(std::exchange(held, INVALID_HANDLE_VALUE)); } };
+    const auto atLast = qScopeGuard(letGo);
+
+    Edge edge;
+    Fake cookies { S_OK };
+    Fake list;
+    Fake ours;
+    edge.page.gives(&ICoreWebView2_2::get_CookieManager, cookies);
+    cookies.on(&ICoreWebView2CookieManager::GetCookies, [&list](LPCWSTR, ICoreWebView2GetCookiesCompletedHandler* waits)
+    {
+        return waits->Invoke(S_OK, list.as<ICoreWebView2CookieList>());
+    });
+    list.on(&ICoreWebView2CookieList::get_Count, [&held](UINT* count) { *count = held == INVALID_HANDLE_VALUE ? 1 : 0; return S_OK; });
+    list.on(&ICoreWebView2CookieList::GetValueAtIndex, [&ours](UINT, ICoreWebView2Cookie** cookie)
+    {
+        *cookie = ours.as<ICoreWebView2Cookie>();
+        (*cookie)->AddRef();
+        return S_OK;
+    });
+    ours.gives(&ICoreWebView2Cookie::get_Domain, L"opened.comms-hub.invalid");
+    edge.page.on(&ICoreWebView2::Navigate, [](LPCWSTR) { return S_OK; });
+
+    Delegate delegate;
+    const auto runtime = std::make_shared<Runtime>(Edge::loader(), folder.path());
+    QElapsedTimer clock;
+    clock.start();
+    ServiceManager manager([&](const Service& service) { return std::make_unique<View>(runtime, profile, service, delegate); },
+                           [&clock] { return clock.elapsed(); });
+    HubConfig config;
+    Service mail;
+    mail.id = u"mail"_s;
+    mail.url = QUrl(u"https://mail.google.com/"_s);
+    mail.shortChecks = true;
+    config.services = { mail };
+    manager.sync(config);
+    QStringList broke;
+    connect(&manager, &ServiceManager::lookBroke, this, [&broke](const QString& id) { broke.append(id); });
+    QVERIFY(manager.look(mail.id));
+    QTRY_COMPARE_WITH_TIMEOUT(broke, QStringList { mail.id }, 40'000); // Edge's file is waited for first.
+    QVERIFY(!manager.isLooking(mail.id));
+    QVERIFY(!manager.state(mail.id).signedOut);
+    QCOMPARE(edge.page.calls(&ICoreWebView2::Navigate), 0);
+
+    letGo();
+    QVERIFY(QTest::qWaitFor([&] { return manager.look(mail.id); })); // When the last page has gone.
+    QTRY_COMPARE_WITH_TIMEOUT(edge.page.calls(&ICoreWebView2::Navigate), 1, 20'000);
+    QCOMPARE(broke.size(), 1);
 #endif
 }
 

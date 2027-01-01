@@ -72,9 +72,10 @@ jobs:
         run: |
           mt.exe -nologo "-inputresource:build\comms-hub.exe;#1" -out:manifest.xml
           if (-not (Select-String -Quiet PerMonitorV2 manifest.xml)) { throw "Not our manifest" }
+      # These two need a real Edge in a real window. For the checks there is "checks" in the Windows lab.
       - name: Unit tests
         timeout-minutes: 25
-        run: python tests/run.py build -j 2 --timeout 240 -E "^tst_engine_views"
+        run: python tests/run.py build -j 2 --timeout 240 -E "^tst_engine_(views|checks)"
       # ctest runs the test programs without a desktop. These know more with one: what only Windows does to a window.
       - name: Windows and their places, on the desktop
         if: ${{ !cancelled() }}
@@ -398,7 +399,7 @@ jobs:
         run: |
           cmake -G Ninja -S . -B build -DCMAKE_BUILD_TYPE=Release -DCOMMSHUB_WERROR=ON
           ninja -C build
-          packaging/linux/apparmor-profile.sh comms-hub-build build/comms-hub build/tst_engine_views build/tst_engine_devtools build/tst_engine_vault build/tst_app_mail | sudo tee /etc/apparmor.d/comms-hub-build
+          packaging/linux/apparmor-profile.sh comms-hub-build build/comms-hub build/tst_engine_views build/tst_engine_checks build/tst_engine_devtools build/tst_engine_vault build/tst_app_mail | sudo tee /etc/apparmor.d/comms-hub-build
           sudo apparmor_parser -r /etc/apparmor.d/comms-hub-build
           dbus-run-session -- xvfb-run -a -s "-screen 0 1920x1080x24" bash -c 'openbox & python3 tests/run.py build -j 2'
           for more in "" --encrypt; do dbus-run-session -- xvfb-run -a build/comms-hub --self-test $more; done

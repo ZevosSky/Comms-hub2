@@ -197,6 +197,25 @@ private slots:
     }
 
 #ifndef Q_OS_WIN
+    /** A link in the folder leads to the user's own files, and the list names them as if they lay here. */
+    void removesNothingBehindALink()
+    {
+        const QTemporaryDir folder;
+        const Path root = Path(folder.path().toStdString()) / "2.1.0";
+        const Path mine = Path(folder.path().toStdString()) / "mine";
+        for (const Path& file : { mine / "keep.txt", mine / "deep/keep.txt", root / "bin/comms-hub", root / "out/keep.txt", root / "out/deep/keep.txt" })
+        {
+            write(file, "text");
+        }
+        list(root);
+        std::filesystem::remove_all(root / "out");
+        std::filesystem::create_directory_symlink(mine, root / "out");
+        QVERIFY(!removeVersion(root, "bin/comms-hub"));
+        QVERIFY(!std::filesystem::exists(root / "bin/comms-hub"));
+        QVERIFY(!removeVersion(root, "out/keep.txt"));      // The one that goes first is no exception.
+        QVERIFY(std::filesystem::exists(mine / "keep.txt") && std::filesystem::exists(mine / "deep/keep.txt"));
+    }
+
     // The rest starts this test program itself, as the program of an archive. See main() for what it does there.
     void init()
     {

@@ -117,6 +117,17 @@ bool isOwnNote(const Path& name)
     return text == ListFile || text == EarlyListFile || text == StateFile || text == "state.new" || text == "state.lock";
 }
 
+/** Whether the way to a file leads over a link. Then it is not in this folder, whatever the list says, and may be the user's. */
+bool isBehindALink(const Path& folder, const Path& name)
+{
+    std::error_code error;
+    for (Path up = name.parent_path(); !up.empty(); up = up.parent_path())
+    {
+        if (std::filesystem::is_symlink(folder / up, error)) { return true; }
+    }
+    return false;
+}
+
 } // namespace
 
 std::optional<std::string> readText(const Path& path)
@@ -251,7 +262,7 @@ bool removeVersion(const Path& folder, const Path& first)
 {
     std::optional<std::vector<Listed>> files = readList(folder / ListFile);
     if (!files) { files = readList(folder / EarlyListFile); }
-    if (!files) { return false; }
+    if (!files || isBehindALink(folder, first)) { return false; }
     std::error_code error;
     std::filesystem::remove(folder / first, error);
     if (error) { return false; }
@@ -260,6 +271,7 @@ bool removeVersion(const Path& folder, const Path& first)
     bool isLeft = false;
     for (const Listed& file : *files)
     {
+        if (isBehindALink(folder, file.name)) { isLeft = true; continue; }
         std::filesystem::remove(folder / file.name, error);
         isLeft = isLeft || error;
         for (Path up = file.name.parent_path(); !up.empty(); up = up.parent_path()) { folders.insert(up); }

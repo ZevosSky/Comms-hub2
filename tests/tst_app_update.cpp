@@ -4,6 +4,7 @@
  *
  * What a proof is worth has a test of its own (tst_update_proof.cpp). Here one is only a yes or a no.
  */
+#include "Helper.h"
 #include "app/SpareSignIns.h"
 #include "app/Updater.h"
 #include "core/Version.h"
@@ -42,6 +43,9 @@ using Status = UpdateInfo::Status;
 
 namespace
 {
+
+/** With a folder and a file: unpacks that archive beside that version, instead of running the tests. */
+const QString UnpackSwitch = u"--unpack"_s;
 
 QByteArray sha256(const QByteArray& data) { return QCryptographicHash::hash(data, QCryptographicHash::Sha256); }
 
@@ -1083,6 +1087,30 @@ private slots:
         QVERIFY(way.prepared().isEmpty() && !std::filesystem::exists(copy().hidden));
     }
 
+    /** A tar that went on alone would write into the folder while the next start clears it away. */
+    void unpackingEndsWithTheProgram()
+    {
+#ifdef Q_OS_LINUX
+        write(path(u"/whole.tar.xz"_s), archive());
+        const SlowXz xz(path(u"/places"_s));
+        QProcess program;
+        startSelf(program, { UnpackSwitch, m_root, path(u"/whole.tar.xz"_s) });
+        QTRY_VERIFY(QFile::exists(path(u"/.comms-hub-native.update/bin/package.txt"_s)));
+        const QByteArray tar = read(u"/proc/%1/task/%1/children"_s.arg(program.processId())).trimmed();
+        const auto isRunning = [&tar]()
+        {
+            const QByteArray state = read(u"/proc/%1/stat"_s.arg(QString::fromLatin1(tar)));
+            return state.contains(" (tar) ") && !state.contains(" (tar) Z");
+        };
+        QVERIFY2(isRunning(), tar);
+        program.kill();
+        QVERIFY(program.waitForFinished());
+        QTRY_VERIFY(!isRunning());
+#else
+        QSKIP("Linux only");
+#endif
+    }
+
     void whereAnArchiveCannotBeReplaced()
     {
         write(m_root + u"/data/config.json"_s, "{}");
@@ -1154,6 +1182,14 @@ private slots:
             QCOMPARE(read(path(u"/got"_s)), "9.1.0\n" + length + proof + package);
             QCOMPARE(read(path(u"/said"_s)), QByteArray("1/helper\n"));
         }
+    }
+
+public:
+    /** For unpackingEndsWithTheProgram(), in a program of its own. */
+    static int unpack(const QString& root, const QString& archive)
+    {
+        ArchiveWay way(update::copyAt(update::Path((root + u"/bin/comms-hub"_s).toStdString())));
+        return run(way, read(archive)).isEmpty() ? 0 : 1;
     }
 
 private:
@@ -1241,5 +1277,13 @@ private:
 #endif
 };
 
-QTEST_GUILESS_MAIN(TestAppUpdate)
+int main(int argc, char** argv)
+{
+    QCoreApplication app(argc, argv);
+#ifndef Q_OS_WIN
+    if (const QStringList given = QCoreApplication::arguments(); given.value(1) == UnpackSwitch) { return TestAppUpdate::unpack(given.value(2), given.value(3)); }
+#endif
+    TestAppUpdate test;
+    return QTest::qExec(&test, argc, argv);
+}
 #include "tst_app_update.moc"

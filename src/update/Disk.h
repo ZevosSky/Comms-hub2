@@ -50,7 +50,7 @@ bool hasForeignFiles(const Path& folder);
 
 /**
  * Deletes what the list of this folder names, then the folders that are empty by then, and no more. `first` goes first: it is the file
- * that a running copy holds, and as long as it cannot be deleted, nothing is.
+ * that a running copy holds, and as long as it cannot be deleted, nothing is. What lies behind a link stays, and so does the folder then.
  */
 bool removeVersion(const Path& folder, const Path& first);
 

@@ -14,11 +14,13 @@
 #include <QtEndian>
 
 #include <chrono>
+#include <csignal>
 #include <functional>
 #include <future>
 #include <thread>
 
 #include <fcntl.h>
+#include <sys/prctl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -61,7 +63,8 @@ qint64 sizeOf(const QString& folder)
 }
 
 /**
- * Runs a program that reads the open file `input` from where it stands. -1: nothing. `isTooMuch` is asked all the while, and ends it.
+ * Runs a program that reads the open file `input` from where it stands. -1: nothing. `isTooMuch` is for one that writes: it is asked all the
+ * while, and ends it. Such a one also ends with us, however that happens: alone it would write into what the next start clears away.
  * Its exit code, or -1 without one.
  */
 int run(const QString& program, const QStringList& arguments, int input, int limitMs, const std::atomic_bool& stop, QByteArray* output = nullptr,
@@ -70,7 +73,11 @@ int run(const QString& program, const QStringList& arguments, int input, int lim
     QProcess process;
     process.setProcessChannelMode(QProcess::ForwardedErrorChannel);
     if (!output) { process.setStandardOutputFile(QProcess::nullDevice()); }
-    process.setChildProcessModifier([input]() { if (input >= 0) { ::dup2(input, STDIN_FILENO); } });
+    process.setChildProcessModifier([input, endsWithUs = static_cast<bool>(isTooMuch)]()
+    {
+        if (input >= 0) { ::dup2(input, STDIN_FILENO); }
+        if (endsWithUs) { ::prctl(PR_SET_PDEATHSIG, SIGKILL); } // It counts from this thread, which waits below.
+    });
     process.start(program, arguments);
     if (!process.waitForStarted()) { return -1; }
     for (int waited = 0; !process.waitForFinished(StopCheckMs) && process.state() != QProcess::NotRunning; waited += StopCheckMs)

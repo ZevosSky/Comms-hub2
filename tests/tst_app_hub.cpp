@@ -44,6 +44,7 @@
 #include "ui/Words.h"
 #include "ui/controls/Text.h"
 #include "ui/window/Messages.h"
+#include "ui/window/PageFrame.h"
 #include "ui/window/WindowHome.h"
 
 #include <QApplication>
@@ -1200,6 +1201,8 @@ private slots:
     void thePageStaysInFrontOfItsEdge();
     void aCalledWindowComesToThisDesktop();
     void theOpenAppIsTheOneThatIsSeen();
+    void anAppThatGoesWhileItOpens_data();
+    void anAppThatGoesWhileItOpens();
     void aPageBesideOtherWorkIsSlowed_data();
     void aPageBesideOtherWorkIsSlowed();
     void aPopOutIsSlowedOnItsOwn();
@@ -6730,6 +6733,36 @@ void TestAppHub::theOpenAppIsTheOneThatIsSeen()
     hub.app->selectService(QString());
     Fixture::settle();
     for (const auto& page : hub.log.views.all) { QCOMPARE(page->paces.last() != Pace::Hidden, page == hub.app->services().activeView()); }
+}
+
+void TestAppHub::anAppThatGoesWhileItOpens_data()
+{
+    QTest::addColumn<bool>("removed");
+    QTest::newRow("removed") << true;
+    QTest::newRow("hidden") << false;
+}
+
+/** The one that is open then has its page on the screen, and keeps it when the other one's page has gone. */
+void TestAppHub::anAppThatGoesWhileItOpens()
+{
+    QFETCH(const bool, removed);
+    Fixture hub;
+    Page* const one = hub.page(u"one"_s);
+    one->reportCommit(OneHome);
+    Fixture::settle();
+    const auto* const area = hub.app->mainWindow()->findChild<PageArea*>();
+    QVERIFY(area);
+    hub.app->selectService(u"two"_s);
+    Fixture::settle();
+    QVERIFY(area->showsState());                            // "Opening two"
+    if (removed) { hub.app->removeService(u"two"_s, false); }
+    else { hub.app->setServiceEnabled(u"two"_s, false); }
+    QTRY_COMPARE(hub.log.views.live, 1);
+    Fixture::settle();
+    QCOMPARE(hub.app->snapshot().activeId, u"one"_s);
+    QCOMPARE(area->page(), one->widget());
+    QVERIFY(one->widget()->isVisible());
+    QVERIFY(!area->showsState());
 }
 
 void TestAppHub::aPageBesideOtherWorkIsSlowed_data()

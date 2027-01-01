@@ -5,9 +5,10 @@
  */
 #pragma once
 
+#include "platform/NativePage.h"
+
 #include <QPointer>
 #include <QTimer>
-#include <QWidget>
 
 #include <optional>
 
@@ -18,7 +19,7 @@ class QWindow;
 namespace hub::webview2
 {
 
-class Host final : public QWidget
+class Host final : public NativePage
 {
     Q_OBJECT
 
@@ -43,6 +44,7 @@ signals:
     void shownChanged(bool shown);
     void keyboardEntered(Qt::FocusReason reason);
     void closeRequested();              ///< Alt+F4 on a full-screen page.
+    void enabledChanged();              ///< A page that only waits for the next one to draw is not enabled.
 
 protected:
     bool event(QEvent* event) override;
@@ -52,6 +54,7 @@ protected:
     void hideEvent(QHideEvent* event) override;
     void focusInEvent(QFocusEvent* event) override;
     void closeEvent(QCloseEvent* event) override;
+    void changeEvent(QEvent* event) override;
 
 private:
     void watchWindows();
@@ -61,6 +64,7 @@ private:
     void lookAgain();
     void setShown(bool shown);
     void onFocusChanged(const QWidget* now);
+    void giveKeyboardBack();                                ///< To the window around the page.
 
     const Kind m_kind;
     QPointer<QWindow> m_watchedWindow;

@@ -141,7 +141,10 @@ void checkWhatIsOpen(const HubApp& hub, const State& state, const Input& input, 
         for (const QString& id : state.loaded)
         {
             WebView* const other = hub.services().view(id);
-            if (id != state.open && other && other->widget()) { notes.check(!other->widget()->isVisible(), "page", u"The page of %1 is on the screen as well"_s.arg(quoted(id))); }
+            // One that is disabled only waits until the open one has drawn.
+            if (id == state.open || !other || !other->widget()) { continue; }
+            const bool isSeen = other->widget()->isVisible() && other->widget()->isEnabled();
+            notes.check(!isSeen, "page", u"The page of %1 is on the screen as well"_s.arg(quoted(id)));
         }
     }
 

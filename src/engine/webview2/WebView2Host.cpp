@@ -15,7 +15,7 @@ namespace hub::webview2
 
 constexpr int RestMs = 1000; ///< So long our window has to be left alone after somebody else has moved it.
 
-Host::Host(Kind kind) : QWidget(nullptr), m_kind(kind)
+Host::Host(Kind kind) : NativePage(nullptr), m_kind(kind)
 {
     // A window of its own, without turning the whole widget tree above it into native windows.
     setAttribute(Qt::WA_DontCreateNativeAncestors);
@@ -163,7 +163,11 @@ void Host::onFocusChanged(const QWidget* now)
 {
     // Qt has no focus widget while the page has the keyboard, so there may be no focus-out event to rely on. When
     // another widget of this window takes Qt's focus (the find bar), Windows must be told to stop typing into the page.
-    if (!now || now == this || now->window() != window() || !holdsKeyboard()) { return; }
+    if (now && now != this && now->window() == window() && holdsKeyboard()) { giveKeyboardBack(); }
+}
+
+void Host::giveKeyboardBack()
+{
     if (QWindow* const top = window()->windowHandle()) { top->requestActivate(); }
 }
 
@@ -172,6 +176,17 @@ void Host::closeEvent(QCloseEvent* event)
     // The view decides: closing a full-screen page only leaves full screen, and the embedded one is not a window.
     event->ignore();
     if (m_kind == Kind::FullScreen) { emit closeRequested(); }
+}
+
+void Host::changeEvent(QEvent* event)
+{
+    QWidget::changeEvent(event);
+    if (event->type() != QEvent::EnabledChange) { return; }
+    // Clicks go to the page without Qt. Windows passes by a child that it knows as disabled, and gives them to what lies below. The
+    // keyboard it leaves where it is.
+    if (const HWND window = nativeWindow()) { EnableWindow(window, isEnabled()); }
+    if (!isEnabled() && holdsKeyboard()) { giveKeyboardBack(); }
+    emit enabledChanged();
 }
 
 void Host::watchWindows()

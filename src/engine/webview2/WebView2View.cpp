@@ -597,6 +597,7 @@ void View::watch(Host* host)
         if (host == activeHost()) { enterPage(reason); }
     });
     connect(host, &Host::closeRequested, this, &View::leaveFullScreen);
+    connect(host, &Host::enabledChanged, this, [this] { if (m_stage == Stage::Ready) { applyPace(); } });
 }
 
 Host* View::activeHost() const
@@ -658,7 +659,19 @@ void View::updateVisibility()
     m_visible = visible;
     m_controller->put_IsVisible(visible ? TRUE : FALSE);
     m_ground->setVisible(visible);
+    if (visible) { awaitPicture(); }
     if (visible && host->hasFocus()) { enterPage(Qt::OtherFocusReason); }
+}
+
+/** Edge tells nobody when it has drawn. By the time it asks the page for a third frame, the first one should be on the screen. */
+void View::awaitPicture()
+{
+    const QString script = u"new Promise(done => { let left = 3; "
+                           "const next = () => { if (left-- > 0) { requestAnimationFrame(next); } else { done(1); } }; next(); })"_s;
+    m_frames.run(script, [this, now = ++m_timesShown](const QJsonValue& drawn)
+    {
+        if (drawn.toInt() == 1 && now == m_timesShown && m_visible && m_host) { emit m_host->drawn(); }
+    });
 }
 
 bool View::isInFront() const
@@ -703,7 +716,7 @@ void View::onFullScreenChanged()
         return;
     }
     if (m_fullScreen) { return; }
-    if (!m_host || !m_host->isShown() || !isUserHere())     // Nor may it take the screen from another program.
+    if (!m_host || !m_host->isShown() || !m_host->isEnabled() || !isUserHere()) // Nor may it take the screen from another program.
     {
         leaveFullScreen();
         return;
@@ -1584,13 +1597,16 @@ void View::setPace(Pace pace)
     if (std::exchange(m_pace, pace) != pace && m_stage == Stage::Ready) { applyPace(); }
 }
 
-/** Edge has nothing for a slow page. One that is hidden trims its memory; that it stops drawing comes with its window, see updateVisibility(). */
+/**
+ * Edge has nothing for a slow page. One that is hidden trims its memory, but not its picture while that stands in for the next page's. That it
+ * stops drawing comes with its window, see updateVisibility().
+ */
 void View::applyPace()
 {
     if (const auto memory = m_page.as<ICoreWebView2_19>())
     {
-        memory->put_MemoryUsageTargetLevel(m_pace == Pace::Hidden ? COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
-                                                                : COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL);
+        const bool trims = m_pace == Pace::Hidden && m_host && m_host->isEnabled();
+        memory->put_MemoryUsageTargetLevel(trims ? COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW : COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL);
     }
 }
 

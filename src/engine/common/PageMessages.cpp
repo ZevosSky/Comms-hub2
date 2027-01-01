@@ -34,6 +34,7 @@ protected:
         switch (event->type())
         {
         case QEvent::Hide:
+        case QEvent::EnabledChange:
         case QEvent::ParentChange:
         case QEvent::WindowStateChange:
             // Later: a page also changes its place without going, and comes back within the same turn.
@@ -53,10 +54,11 @@ private:
 
 bool isInFront(const QWidget& page, const QWidget* fullScreen)
 {
-    // The window an app is shown in holds its page, and lets go of it when another app comes to the front.
+    // The window an app is shown in holds its page, and lets go of it when another app comes to the front. Until that has drawn, this one may
+    // still be seen, but it is disabled.
     const QWidget* const host = page.parentWidget();
     const QWidget& place = fullScreen ? *fullScreen : host ? *host : page;
-    return place.isVisible() && !place.window()->isMinimized();
+    return page.isEnabled() && place.isVisible() && !place.window()->isMinimized();
 }
 
 PageMessages::PageMessages(Page page, std::function<qint64()> clock) : m_page(std::move(page)), m_clock(std::move(clock)) {}

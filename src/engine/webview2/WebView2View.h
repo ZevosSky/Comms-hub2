@@ -116,6 +116,7 @@ private:
     void park();
     void updateBounds();
     void updateVisibility();
+    void awaitPicture();
     bool isInFront() const;
     void enterPage(Qt::FocusReason reason);
     void onGotFocus();
@@ -202,6 +203,7 @@ private:
     QUrl m_pendingUrl;                ///< Latest address asked for before the page was ready.
     std::optional<HeldWindow> m_heldWindow;
     bool m_visible = false;
+    int m_timesShown = 0;
     Pace m_pace = Pace::Full;
     std::optional<double> m_zoom;     ///< What the app asked for. Unset: the browser's own zoom is left alone.
 

@@ -254,6 +254,10 @@ private slots:
         m_wire->inquiry->evaluate(u"6 * 7"_s, [&](const QJsonValue& result) { value = result; });
         QTRY_VERIFY_WITH_TIMEOUT(value.has_value(), WaitMs);
         QCOMPARE(value->toInt(), 42);
+        value.reset();
+        m_wire->inquiry->evaluate(u"new Promise(done => { setTimeout(() => { done(43); }, 50); })"_s, [&](const QJsonValue& result) { value = result; });
+        QTRY_VERIFY_WITH_TIMEOUT(value.has_value(), WaitMs);
+        QCOMPARE(value->toInt(), 43);                       // Not the promise, but what it ends with.
 
         QCOMPARE(script(u"navigator.userActivation.hasBeenActive"_s), QVariant(false));
         script(u"for (let i = 0; i < frames.length; ++i) { frames[i].postMessage('clicked?', '*'); } f.contentWindow.postMessage('clicked?', '*');"_s);

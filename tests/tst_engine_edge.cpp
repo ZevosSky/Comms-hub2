@@ -408,6 +408,7 @@ private slots:
     void aFolderThatStaysTakenIsNoReasonToGiveUp();
     void aTypedPasswordIsSent();
     void aPasswordIsNotAskedForAnybody();
+    void saysWhenThePageHasDrawn();
 };
 
 void TestEdge::initTestCase()
@@ -885,6 +886,63 @@ void TestEdge::aPasswordIsNotAskedForAnybody()
     edge.processEnds(COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED);
     QTRY_VERIFY(!box());
     QVERIFY(open.isRefused());
+#endif
+}
+
+/** Until then the page before it lies over it, which may not lose its picture either. */
+void TestEdge::saysWhenThePageHasDrawn()
+{
+#ifdef Q_OS_WIN
+    QTemporaryDir folder;
+    Edge edge;
+    Delegate delegate;
+    QList<COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL> levels;
+    edge.page.on(&ICoreWebView2_19::put_MemoryUsageTargetLevel, [&](COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL level) { levels.append(level); return S_OK; });
+    auto runtime = std::make_shared<Runtime>(Edge::loader(), folder.path());
+    Service service;
+    auto view = std::make_unique<View>(runtime, QString::fromWCharArray(Profile), service, delegate);
+    auto* const page = qobject_cast<NativePage*>(view->widget());
+    QVERIFY(page);
+    int drawn = 0;
+    connect(page, &NativePage::drawn, this, [&drawn] { ++drawn; });
+    view->load(QUrl(QString::fromWCharArray(Address)));
+    QTRY_COMPARE(edge.page.calls(&ICoreWebView2::Navigate), 1);
+
+    const auto asked = [&] { return edge.sent.filter(u"requestAnimationFrame(next)"_s).size(); };
+    const auto answer = [&](LPCWSTR json)
+    {
+        for (const auto& waits : std::exchange(edge.unanswered, {})) { waits->Invoke(S_OK, json); }
+    };
+    constexpr auto Drawn = L"{\"result\":{\"type\":\"number\",\"value\":1}}";
+    QCOMPARE(asked(), 0);
+    page->show();
+    QCOMPARE(asked(), 1);
+    QVERIFY(edge.sent.filter(u"requestAnimationFrame(next)"_s).constFirst().contains(u"\"awaitPromise\":true"_s));
+    QCOMPARE(drawn, 0);
+    answer(Drawn);
+    QCOMPARE(drawn, 1);
+
+    page->hide();
+    page->show();
+    page->hide();
+    answer(Drawn);                                          // Nothing of it is on the screen.
+    QCOMPARE(drawn, 1);
+    page->show();
+    answer(L"{}");                                          // Its document has gone in the meantime.
+    QCOMPARE(drawn, 1);
+    QCOMPARE(asked(), 3);
+
+    levels.clear();
+    page->setEnabled(false);                                // Another page comes, and this one is seen for a moment longer.
+    view->setPace(Pace::Hidden);
+    QVERIFY(!levels.contains(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW));
+    page->hide();
+    page->setEnabled(true);
+    QCOMPARE(levels.constLast(), COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW);
+    view->setPace(Pace::Full);
+    QCOMPARE(levels.constLast(), COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL);
+    view.reset();
+    runtime.reset();
 #endif
 }
 

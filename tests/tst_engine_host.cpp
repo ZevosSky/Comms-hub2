@@ -5,6 +5,7 @@
 #ifdef _WIN32
 #include "engine/webview2/WebView2Host.h"
 #endif
+#include "platform/FirstGround.h"
 
 #include <QAbstractNativeEventFilter>
 #include <QTest>
@@ -26,6 +27,9 @@ private slots:
     void goesBackToItsPlace();
     void goesBackWhenLeftAlone();
     void givesInToWhoInsists();
+    void aClickPassesByADisabledPage();
+    void theGroundReachesBelowAPage();
+    void theGroundIsThereEachTime();
 };
 
 #ifdef Q_OS_WIN
@@ -277,6 +281,130 @@ void TestHost::givesInToWhoInsists()
     QTest::qWait(3500);
     QCOMPARE(placeOf(page).width(), 300);
     QVERIFY2(stubborn.asked < 10, qPrintable(QStringLiteral("It was asked %1 times").arg(stubborn.asked)));
+#endif
+}
+
+/** A page that gives way lies over the next one until that has drawn. Whoever clicks there means the next one. */
+void TestHost::aClickPassesByADisabledPage()
+{
+#ifdef Q_OS_WIN
+    Window window;
+    Host before(Host::Kind::Embedded);
+    Host next(Host::Kind::Embedded);
+    window.setWindowFlag(Qt::WindowStaysOnTopHint);
+    window.hold(before);
+    window.hold(next);
+    window.resize(600, 400);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    QTRY_COMPARE(placeOf(next), window.place());
+    RECT r {};
+    GetWindowRect(before.nativeWindow(), &r);
+    const auto hit = [middle = POINT { (r.left + r.right) / 2, (r.top + r.bottom) / 2 }] { return WindowFromPoint(middle); };
+    QCOMPARE(hit(), next.nativeWindow());                   // The last one that came is on top.
+    next.lower();
+    QCOMPARE(hit(), before.nativeWindow());
+    before.setEnabled(false);
+    QVERIFY(IsWindowVisible(before.nativeWindow()));
+    QCOMPARE(hit(), next.nativeWindow());
+    before.setEnabled(true);
+    QCOMPARE(hit(), before.nativeWindow());
+#endif
+}
+
+#ifdef Q_OS_WIN
+namespace
+{
+
+/** Has a colour from the start, and a page that draws nothing. */
+class Grounded : public Window
+{
+public:
+    Host page { Host::Kind::Embedded };
+
+    Grounded()
+    {
+        hold(page);
+        resize(600, 400);
+        // As Edge's own windows, which fill the page and are not asked to paint.
+        WNDCLASSW kind {};
+        kind.lpfnWndProc = DefWindowProcW;
+        kind.hInstance = GetModuleHandleW(nullptr);
+        kind.lpszClassName = L"Draws nothing";
+        RegisterClassW(&kind);
+        page.winId();
+        CreateWindowExW(0, kind.lpszClassName, L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS, 0, 0, 4000, 4000, page.nativeWindow(), nullptr,
+                        kind.hInstance, nullptr);
+    }
+
+    /** What the window itself has at a point, also below the page. */
+    QColor below(QPoint at) const
+    {
+        const HWND window = reinterpret_cast<HWND>(internalWinId());
+        const HDC from = GetDCEx(window, nullptr, DCX_CACHE);
+        const COLORREF colour = GetPixel(from, at.x(), at.y());
+        ReleaseDC(window, from);
+        return { GetRValue(colour), GetGValue(colour), GetBValue(colour) };
+    }
+
+private:
+    bool nativeEvent(const QByteArray& type, void* message, qintptr* result) override
+    {
+        return m_ground->nativeEvent(message, result) || Window::nativeEvent(type, message, result);
+    }
+
+    hub::FirstGround* const m_ground = new hub::FirstGround(this, [] { return QColor(200, 150, 100); });
+};
+
+} // namespace
+#endif
+
+/** What lies there is seen until the page has drawn: at first nothing at all, and later the last notice that stood there. */
+void TestHost::theGroundReachesBelowAPage()
+{
+#ifdef Q_OS_WIN
+    Grounded window;
+    window.show();
+    const QPoint middle = window.place().center();
+    const QPoint beside(window.place().left() / 2, middle.y());
+    QCOMPARE(window.below(middle), QColor(200, 150, 100));  // No event has been handled yet.
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    QTest::qWait(100);
+    QCOMPARE(window.below(middle), QColor(200, 150, 100));  // Qt has painted the rest.
+    const QColor painted = window.below(beside);
+    QVERIFY(painted != QColor(200, 150, 100));
+
+    hub::layGround(window.area, QColor(10, 20, 30));
+    QCOMPARE(window.below(middle), QColor(10, 20, 30));
+    QCOMPARE(window.below(window.place().topLeft()), QColor(10, 20, 30));
+    QCOMPARE(window.below(window.place().bottomRight()), QColor(10, 20, 30));
+    QCOMPARE(window.below(beside), painted);
+    window.hide();
+    hub::layGround(window.area, QColor(90, 90, 90));        // There is nothing to see, and nothing happens.
+#endif
+}
+
+/** The dock's window goes and comes again each time it is folded, and a start can be a minimised one. */
+void TestHost::theGroundIsThereEachTime()
+{
+#ifdef Q_OS_WIN
+    Grounded window;
+    const QColor ground(200, 150, 100);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    for (int round = 0; round < 2; ++round)
+    {
+        QTest::qWait(100);
+        window.hide();
+        QTest::qWait(100);
+        window.show();
+        QCOMPARE(window.below(window.place().center()), ground);
+    }
+    Grounded later;
+    later.showMinimized();
+    QTest::qWait(200);
+    later.showNormal();
+    QCOMPARE(later.below(later.place().center()), ground);
 #endif
 }
 

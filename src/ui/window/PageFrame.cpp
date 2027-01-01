@@ -6,6 +6,8 @@
 #include "ui/window/PageFrame.h"
 
 #include "core/Geometry.h"
+#include "platform/FirstGround.h"
+#include "platform/NativePage.h"
 #include "ui/Format.h"
 
 #include <QPainter>
@@ -21,6 +23,7 @@ namespace hub
 // ---- Page area
 
 constexpr int LeavingMs = 600; ///< More than enough for the last picture of a page.
+constexpr int PatienceMs = 500; ///< For the first one of the next. After that it is seen without, or a page that hangs would look like the one before it.
 
 PageArea::PageArea(HubActions& actions, const QString& emptyTitle, QWidget* parent)
     : QWidget(parent), m_actions(actions), m_emptyTitle(emptyTitle), m_wings(new QWidget(this))
@@ -29,6 +32,12 @@ PageArea::PageArea(HubActions& actions, const QString& emptyTitle, QWidget* pare
     setFocusPolicy(Qt::ClickFocus);                         // Not a Tab stop, but the place the focus rests while there is no page.
     m_letGo.setSingleShot(true);
     connect(&m_letGo, &QTimer::timeout, this, &PageArea::letGo);
+    m_patience.setSingleShot(true);
+    connect(&m_patience, &QTimer::timeout, this, [this]
+    {
+        layGround(*this, theme::colours().group);
+        uncover();
+    });
     refresh();
 }
 
@@ -64,15 +73,35 @@ private:
 PageArea::~PageArea()
 {
     releasePage();
+    uncover();
     letGo();
+}
+
+/** Only between two pages with windows of their own, and only where somebody sees them. */
+bool PageArea::coversNext(const QWidget* next) const
+{
+    return !m_before && isVisible() && qobject_cast<const NativePage*>(next)
+        && qobject_cast<const NativePage*>(m_page) && m_page->parentWidget() == this && m_page->isVisible();
+}
+
+/** The page before goes for good. */
+void PageArea::uncover()
+{
+    m_patience.stop();
+    const QPointer<QWidget> before = std::exchange(m_before, nullptr);
+    if (!before || before->parentWidget() != this) { return; }
+    before->hide();                                         // While it is disabled: no click is its own until it has gone.
+    before->setEnabled(true);
+    before->setParent(nullptr);
 }
 
 void PageArea::releasePage()
 {
+    // Also of one that is elsewhere by now: when it goes, this must not forget the page that is here then.
+    if (m_page) { disconnect(m_page, nullptr, this, nullptr); }
     // Another window may already have taken the page; then it is no longer ours to touch.
     if (m_page && m_page->parentWidget() == this)
     {
-        disconnect(m_page, nullptr, this, nullptr);
         hidePage();
         if (m_page && isVisible() && !m_page->testAttribute(Qt::WA_NativeWindow))
         {
@@ -90,15 +119,21 @@ void PageArea::letGo()
     for (QWidget* page : m_wings->findChildren<QWidget*>(Qt::FindDirectChildrenOnly)) { page->setParent(nullptr); }
 }
 
-void PageArea::hidePage()
+/** The keyboard goes from the page to this widget. */
+void PageArea::leavePage()
 {
     // Qt would hand the focus to the next button, which then shows a focus ring and takes the user's Space key.
     const QWidget* focus = window()->focusWidget();
     const bool hadFocus = focus && (focus == m_page || m_page->isAncestorOf(focus));
     const QPointer<QWidget> page = std::exchange(m_page, nullptr); // Unknown for a moment, or focusInEvent() returns it.
     if (hadFocus) { setFocus(Qt::OtherFocusReason); }
-    if (page) { page->hide(); }
     m_page = page;
+}
+
+void PageArea::hidePage()
+{
+    leavePage();
+    if (m_page) { m_page->hide(); }
 }
 
 void PageArea::focusInEvent(QFocusEvent* event)
@@ -109,13 +144,36 @@ void PageArea::focusInEvent(QFocusEvent* event)
 void PageArea::takePage(QWidget* page)
 {
     if (page == m_page && (!page || page->parentWidget() == this)) { return; }
-    releasePage();
+    const bool isBack = page && page == m_before && page->parentWidget() == this;
+    if (page && page == m_before) { m_before.clear(); }     // Also from elsewhere, or uncover() would take it away again.
+    if (coversNext(page) && !isBack)
+    {
+        disconnect(m_page, nullptr, this, nullptr);
+        leavePage();
+        if (m_page) { m_page->setEnabled(false); }
+        m_before = m_page;
+    }
+    else { releasePage(); }
     m_page = page;
-    if (!page) { return; }
-    page->setParent(this);                                  // Which hides it.
-    page->setGeometry(rect());
+    if (!page) { uncover(); return; }
+    if (!isBack)
+    {
+        page->setParent(this);                              // Which hides it.
+        page->setGeometry(rect());
+    }
     // The view can die on its own (a crashed renderer): fall back to the empty state, not to a hole.
-    connect(page, &QObject::destroyed, this, [this] { refresh(); });
+    connect(page, &QObject::destroyed, this, [this]
+    {
+        m_page.clear();                                     // A widget says so while this still knows it.
+        refresh();
+    });
+    const auto* const native = qobject_cast<NativePage*>(page);
+    if (!native) { uncover(); return; }
+    page->setEnabled(true);                                 // It may have been the page before, here or in another window.
+    connect(native, &NativePage::drawn, this, &PageArea::uncover);
+    if (!m_before) { m_patience.stop(); return; }
+    page->lower();
+    m_patience.start(PatienceMs);
 }
 
 void PageArea::showPage(QWidget* page)
@@ -173,12 +231,15 @@ void PageArea::refresh()
         retire(m_state);
         if (mine)
         {
+            // Nothing of ours reaches the place below such a page any more, so nothing may stand there that must not be seen again.
+            if (!m_before && m_page->isHidden() && qobject_cast<const NativePage*>(m_page)) { layGround(*this, theme::colours().group); }
             m_page->show();
             if (window()->focusWidget() == this) { m_page->setFocus(Qt::OtherFocusReason); }
         }
         return;
     }
     if (m_page && m_page->parentWidget() == this && !m_page->isHidden()) { hidePage(); }
+    uncover();                                              // Nothing can be painted over that one either.
     m_parting.reset();
     const PagePlaceholder next = content();
     const bool isNew = !m_state;
@@ -213,7 +274,10 @@ void PageArea::remake()
 
 void PageArea::resizeEvent(QResizeEvent*)
 {
-    if (m_page && m_page->parentWidget() == this) { m_page->setGeometry(rect()); }
+    for (QWidget* const page : { m_page.data(), m_before.data() })
+    {
+        if (page && page->parentWidget() == this) { page->setGeometry(rect()); }
+    }
     if (m_state) { m_state->setGeometry(rect()); }
 }
 

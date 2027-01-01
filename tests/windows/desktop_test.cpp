@@ -2251,6 +2251,7 @@ private:
         double apart = 0;                ///< The longest time between two of them: nothing here is more exact than that.
         double there = -1;               ///< After how long the new page was there, and nothing else. -1: never.
         double neither = 0, white = 0, written = 0; ///< For how long there was something else, in milliseconds.
+        double from = 0;                 ///< When that began.
         std::string colours;             ///< What it was.
     };
 
@@ -2289,6 +2290,7 @@ private:
             if (!isThere) { seam.there = -1; }
             else if (seam.there < 0) { seam.there = now.ms; }
             if (now.neither() <= 1) { continue; }
+            if (seam.colours.empty()) { seam.from = now.ms; }
             seam.neither += lasts;
             if (now.white > 1) { seam.white += lasts; }
             if (now.written > 0.05) { seam.written += lasts; }
@@ -2309,6 +2311,15 @@ private:
                       + (seam.there < 0 ? std::string("never came") : print("was there after %.0f ms", seam.there))
                       + (seam.neither > 0 ? print(". Neither page for %.0f ms", seam.neither) + seam.colours : std::string(", and nothing else was seen")));
         return seam;
+    }
+
+    static constexpr double Patience = 400;                 ///< The program's own is 500 ms.
+
+    /** One page after the other. Only after a while without a picture of the new one there may be the plain ground, but never white and never words. */
+    void checkSeam(const std::string& step, const Seam& seam)
+    {
+        m_report.check(seam.colours.empty() || (seam.white <= 0 && seam.written <= 0 && seam.from > Patience), step + ": between two pages there is nothing else",
+                       print("neither of them for %.0f ms", seam.neither) + seam.colours);
     }
 
     /** The button of an app in the rail or in the strip, also of one that was never opened. */
@@ -2380,7 +2391,8 @@ private:
             const bool toTwo = i % 2 == 0;
             const Seam seam = filmChange(print("%s-%d", where.c_str(), i), area, toTwo, 900, [&] { return clickAt(toTwo ? *two : *one); });
             times += print("%s%.0f", i == 1 ? "" : ", ", seam.neither);
-            if (seam.neither <= 0) { ++clean; }
+            if (seam.colours.empty()) { ++clean; }
+            checkSeam(print("%s-%d", where.c_str(), i), seam);
             white += seam.white;
             written += seam.written;
             came += (i == 1 ? "" : ", ") + (seam.there < 0 ? std::string("never") : print("%.0f", seam.there));
@@ -2389,6 +2401,8 @@ private:
         m_report.decides(where + print(": of %d changes between two open pages %d showed nothing but the two. Something else was there, in order: ", Changes, clean) + times
                          + print(" ms. Of that it was white for %.0f ms, and had words or signs for %.0f ms", white, written)
                          + ". The new page was there, and nothing else, after " + came + print(" ms, at best %.0f", soonest));
+        // After its patience the program shows the new page in any case. If that were the rule, nobody would hear that it has drawn.
+        m_report.check(soonest >= 0 && soonest < Patience, where + ": a page is seen as soon as it has drawn", "it was there after " + came + " ms");
 
         // Nobody waits until the last page is there.
         const Seam quick = filmChange(where + "-quick", area, false, 1200, [&]
@@ -2399,6 +2413,7 @@ private:
         });
         m_report.decides(where + print(": five changes, one every 70 ms. Neither page for %.0f ms, white for %.0f, words or signs for %.0f",
                                        quick.neither, quick.white, quick.written) + quick.colours);
+        checkSeam(where + "-quick", quick);
 
         // A page that is busy with itself draws nothing when it is shown again.
         m_pages.order("two", "hang");
@@ -2407,6 +2422,7 @@ private:
             const Seam hangs = filmChange(where + "-hangs", area, true, 1500, [&] { return clickAt(*two); });
             m_report.decides(where + print(": a page that hangs is shown. Neither page for %.0f ms, white for %.0f, words or signs for %.0f",
                                            hangs.neither, hangs.white, hangs.written) + hangs.colours);
+            checkSeam(where + "-hangs", hangs);
             until([&] { return !m_pages.last("two").holds; }, 10000);
         }
         else
@@ -2451,6 +2467,8 @@ private:
                                        "The new page got %d clicks and %d keys, the old one %d and %d", came,
                                        newAfter.clicks - newBefore.clicks, newAfter.keys - newBefore.keys, oldAfter.clicks - oldBefore.clicks, oldAfter.keys - oldBefore.keys)
                          + (both ? "" : ". One of them has said nothing since"));
+        check(oldAfter.clicks == oldBefore.clicks && oldAfter.keys == oldBefore.keys, where + ": the page that goes gets no click and no key any more");
+        check(newAfter.clicks > newBefore.clicks && newAfter.keys > newBefore.keys, where + ": the page that comes gets them");
     }
 
     /** Windows forgets what was in a window that is hidden, and the dock's page is hidden each time it is folded. Page one is open. */
@@ -2463,6 +2481,7 @@ private:
         const POINT handle { (trigger->frame.left + trigger->frame.right) / 2, (trigger->frame.top + trigger->frame.bottom) / 2 };
         const Seam opens = filmChange(where + "-unfolds", area, false, 1500, [&] { return clickAt(handle); });
         m_report.decides(where + print(": folded and opened again. Where the page belongs it was white for %.0f ms. Besides the page there was", opens.white) + opens.colours);
+        m_report.check(opens.white <= 0, where + ": the dock is not white when it opens again", print("white for %.0f ms", opens.white) + opens.colours);
     }
 
     /** The same for the main window. */
@@ -2500,6 +2519,7 @@ private:
         }
         m_report.decides(step + print(": %zu pictures in %.0f ms. The window was light for %.0f ms", moments.size(), moments.back().ms, light) + when);
         if (worst->light >= Many) { m_report.show(step + print(", the lightest picture, after %.0f ms", worst->ms), worst->picture, Album::Why::Chosen); }
+        m_report.check(worst->light < Many, step + ": the window is never light", print("%d %% of it were, after %.0f ms", worst->light, worst->ms));
     }
 
     /** What nobody is meant to see: an old notice or white between two pages, and a window that is white before it is dark, at a start or later. */

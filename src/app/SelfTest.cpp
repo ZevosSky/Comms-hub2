@@ -106,6 +106,9 @@ constexpr int DoubleWakings = 5;
 constexpr int SharedWakings = 2;
 constexpr int Restarts = 3;
 constexpr int BackMs = 3000;       ///< For session cookies that Edge drops while a page is open. The program notices, but a second later.
+constexpr int StaleMs = 2500;      ///< What is known of Edge's processes is never older, see Runtime::refreshProcesses().
+constexpr int BusyMs = 700;        ///< Long enough for an engine to read a short answer and to say all that it has to say about it.
+constexpr int ThinkMs = 500;       ///< Somebody reads a question.
 constexpr int CopyMs = 500;        ///< For Edge to hand out the cookies of a profile.
 constexpr int PutAwayMs = 500;     ///< Until an app that sleeps is encrypted, and really ten minutes.
 [[maybe_unused]] constexpr std::chrono::seconds EncryptAll(20);
@@ -359,6 +362,17 @@ fetch("/report?" + new URLSearchParams({ app, key: "private", value: "in" }), { 
 </script>
 )html";
 
+/** What the same server sends with its question, for who does not answer it. */
+constexpr char RefusedHtml[] = R"html(<!doctype html>
+<meta charset="utf-8">
+<title>Self-test refused</title>
+<script>
+"use strict";
+const app = new URLSearchParams(location.search).get("app");
+fetch("/report?" + new URLSearchParams({ app, key: "private", value: "out" }), { cache: "no-store" });
+</script>
+)html";
+
 /** Another host, and so another site. It wants what is typed to go to itself. */
 constexpr char StrangerHtml[] = R"html(<!doctype html>
 <meta charset="utf-8">
@@ -552,7 +566,13 @@ private:
         else if (path == "/private"_L1)
         {
             if (isSignedIn) { reply(socket, "text/html", PrivateHtml); }
-            else { reply(socket, "text/html", "no", "WWW-Authenticate: Basic realm=\"self-test\"\r\n", "401 Unauthorized"); }
+            else
+            {
+                reply(socket, "text/html", RefusedHtml, "WWW-Authenticate: Basic realm=\"self-test\"\r\n", "401 Unauthorized");
+                socket.flush();
+                // As on a busy PC: what the engine makes of it, the question and all the rest, reaches the program at once.
+                std::this_thread::sleep_for(std::chrono::milliseconds(BusyMs));
+            }
         }
         else if (path == "/sign-in"_L1)
         {
@@ -1740,9 +1760,15 @@ QString SelfTest::sleepsAndWakes()
     m_hub->reload(true);
     if (!hear(m_a, u"loaded"_s)) { return u"the page did not reload"_s; }
     notePages();
-    const QList<qint64> before = processesOf(m_a);
     m_hub->selectService(m_b);
-    if (before.isEmpty() || !isRunning(before.first())) { return u"the page's process cannot be seen"_s; }
+    // Right after a reload Edge may still name the process of the page before, which is about to end. So two answers have to agree.
+    QList<qint64> before;
+    const bool isSeen = waitFor([&]()
+    {
+        const QList<qint64> last = std::exchange(before, processesOf(m_a, AnswerMs));
+        return !before.isEmpty() && before == last && isRunning(before.first());
+    }, StepMs, OnWindows ? StaleMs : TurnMs);
+    if (!isSeen) { return u"the page's process cannot be seen"_s; }
     const QString besides = ask(m_a, "signInBeside", u"beside"_s).value_or(QString());
 
     // An app with a download stays awake, and Windows looks at a new file before it lets the download end.
@@ -2397,37 +2423,62 @@ QString SelfTest::asksOnScreen()
     return foreign == "null"_L1 ? QString() : u"the frame of another site got \"%1\""_s.arg(*foreign);
 }
 
+/** Somebody says no, sees what the server has for such people, reloads, and then knows the password. */
 QString SelfTest::asksForAPassword()
 {
     QStringList boxes;
+    QStringList behind;                                     // What the program said of the page meanwhile.
+    QPointer<Box> shown;
+    int came = 0;                                           // One that goes by itself is no answer, and the next one is one too many.
+    QElapsedTimer since;
     QTimer person;
-    QObject::connect(&person, &QTimer::timeout, &person, [&boxes]()
+    QObject::connect(&person, &QTimer::timeout, &person, [&]()
     {
         for (QWidget* const window : QApplication::topLevelWidgets())
         {
             Box* const box = qobject_cast<Box*>(window);
             if (!box || !box->isVisible()) { continue; }
+            if (box != shown) { shown = box; ++came; since.start(); }
+            if (since.elapsed() < ThinkMs) { return; }
             boxes.append(box->text());
+            behind.append(m_hub->services().state(m_a).error);
             for (QLineEdit* const field : box->findChildren<QLineEdit*>())
             {
                 field->setText(field->echoMode() == QLineEdit::Password ? u"secret"_s : u"ann"_s);
             }
-            box->buttons().constLast()->click();
+            (boxes.size() == 1 ? box->buttons().constFirst() : box->buttons().constLast())->click();
             return;
         }
     });
     person.start(50);
     m_hub->selectService(m_a);
     m_server.take(m_a, u"loaded"_s);                        // Not expect(): this page is there, and waits for what it is to do.
-    const std::optional<QString> result = ask(m_a, "private", u"private"_s);
-    const QString asked = boxes.join(u", "_s);
-    if (!result || !hear(m_a, u"loaded"_s))
+    const auto failed = [&](const QString& what)
     {
-        replacePage(m_a);
-        return u"the page was not let in, after these questions: \"%1\""_s.arg(asked);
+        const QString problem = u"%1, after these questions: \"%2\" (%3)"_s.arg(what, boxes.join(u", "_s), m_hub->services().state(m_a).error);
+        // Home first. A new page would open where this one is, and be asked again.
+        m_server.take(m_a, u"loaded"_s);
+        m_hub->goHome();
+        if (!hear(m_a, u"loaded"_s, StillMs)) { replacePage(m_a); }
+        return problem;
+    };
+    if (ask(m_a, "private", u"private"_s) != "out"_L1) { return failed(u"what the server shows after a no did not come"_s); }
+    const auto isShown = [&]()
+    {
+        const ServiceState state = m_hub->services().state(m_a);
+        return state.error.isEmpty() && !state.blank && state.status == ServiceStatus::Active;
+    };
+    if (!waitFor(isShown, StillMs)) { return failed(u"what the server shows after a no is not on the screen"_s); }
+    m_hub->reload(false);
+    if (hear(m_a, u"private"_s) != "in"_L1 || !hear(m_a, u"loaded"_s)) { return failed(u"the page was not let in"_s); }
+    const QString asked = boxes.join(u", "_s);
+    if (came != 2) { return u"%1 questions instead of two: %2"_s.arg(came).arg(asked); }
+    for (const QString& text : std::as_const(boxes))
+    {
+        if (!text.contains(m_server.address(m_a).authority())) { return u"the box does not say who asks: "_s + text; }
     }
-    if (boxes.size() != 1) { return u"%1 questions instead of one: %2"_s.arg(boxes.size()).arg(asked); }
-    return asked.contains(m_server.address(m_a).authority()) ? QString() : u"the box does not say who asks: "_s + asked;
+    behind.removeAll(QString());
+    return behind.isEmpty() ? QString() : u"while a question was open, the page was said to have failed: "_s + behind.join(u", "_s);
 }
 
 QString SelfTest::asksForThisComputer()

@@ -6,7 +6,7 @@ Gmail, Discord, Messenger, Slack, Teams and any other web app in one window. An 
 | Debian, Ubuntu | `sudo apt install ~/Downloads/comms-hub-native_<version>_amd64.deb` |
 | Fedora (installed on 45, not used there yet) | `sudo dnf install ~/Downloads/comms-hub-native-<version>-1.x86_64.rpm` |
 | openSUSE (installed on Tumbleweed, not used there yet) | `sudo zypper install --allow-unsigned-rpm ~/Downloads/comms-hub-native-<version>-1.x86_64.rpm`, once you have compared the file as below: it is not signed |
-| Other Linux | the `.tar.gz`, with a `README.txt` |
+| Other Linux | the `.tar.xz`, with a `README.txt` |
 
 - **Windows warns,** because the files are not signed: "Windows protected your PC". Compare the file first, as below, and only then choose "More info" and "Run anyway". Where Smart App Control is on, Windows 11 blocks the file. Leave it on, and use the apps in your browser.
 - **Linux is a preview.** No H.264 video and no AAC sound, so some clips do not play and Teams may show no camera. No spell checking, no sharing of the screen on Wayland. Only a new release renews the web engine. It calls itself Chrome 140, which Slack refuses as too old. So the built-in Slack alone is told the version of the engine's security fixes. Then its sign-in page comes (tried without an account), but Slack can refuse it any day. Discord has refused the engine on GitHub's machines ("Temporary Network Error"), where Chrome and Firefox got its sign-in page; nobody has tried it at home yet. If it happens to you, use Discord in your browser or its own program.

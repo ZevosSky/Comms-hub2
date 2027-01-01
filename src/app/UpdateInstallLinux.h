@@ -19,7 +19,8 @@ namespace hub
 class ArchiveWay : public UpdateWay
 {
 public:
-    explicit ArchiveWay(update::Copy copy);
+    /** `maxUnpacked`: in bytes. Some five times what a version takes. A small file can unpack to more than any disk has. */
+    explicit ArchiveWay(update::Copy copy, qint64 maxUnpacked = 2LL * 1024 * 1024 * 1024);
 
     /** Whether the folder is the user's own, with nothing in it that is not ours, and one that this disk can exchange. */
     static bool isPossible(const update::Copy& copy);
@@ -32,6 +33,7 @@ public:
     QString open(const QString& version, const QByteArray& proof) override;
     QIODevice* file() override { return &m_file; }
     QString folder() const override;
+    int room() const override { return 5; }                 // It unpacks to three and a half times its size.
     QString prepare(const QString& version, const QByteArray& sha256, const std::atomic_bool& stop, bool& isWrong) override;
     void close() override { m_file.close(); }
     void drop() override;
@@ -42,6 +44,7 @@ private:
     QString unpack(const QString& version, const QByteArray& sha256, const std::atomic_bool& stop, bool& isWrong);
 
     update::Copy m_copy;
+    qint64 m_maxUnpacked;
     QFile m_file;                                           ///< Has no name, so nobody can open it.
 };
 

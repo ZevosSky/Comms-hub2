@@ -76,6 +76,7 @@ if { [ "$1" = purge ] || [ "$1" = remove ]; } && [ ! -e /usr/share/comms-hub-nat
 fi
 EOF
     chmod 755 "$deb/DEBIAN/postinst" "$deb/DEBIAN/postrm"
+    # Not with -z9: the bundle would be 6 MB smaller, and dpkg would take 600 MB of memory to unpack it, in place of 250.
     dpkg-deb --root-owner-group -Zxz -b "$deb" "$2"
 }
 

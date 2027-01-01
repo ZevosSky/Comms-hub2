@@ -82,7 +82,7 @@ jobs:
         working-directory: files
         run: |
           ls -l
-          for kind in .deb .rpm .tar.gz .zip Setup.exe; do ls -- *"$kind" > /dev/null; done
+          for kind in .deb .rpm .tar.xz .zip Setup.exe; do ls -- *"$kind" > /dev/null; done
           sha256sum -- * > ../SHA256SUMS
           cat ../SHA256SUMS
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
@@ -137,7 +137,7 @@ jobs:
         run: |
           version=${GITHUB_REF_NAME#v}
           mkdir app deb
-          tar -xzf files/*.tar.gz -C app --strip-components=1
+          tar -xJf files/*.tar.xz -C app --strip-components=1
           dpkg-deb -x files/*.deb deb
           # A build for tests has these words in it and trusts another key.
           if grep -rlF "TEST UPDATES" app deb; then echo "::error::These are files of a build for tests"; exit 1; fi

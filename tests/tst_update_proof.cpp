@@ -388,7 +388,7 @@ void UpdateProofTest::ourSource()
 void UpdateProofTest::namesAndAddresses()
 {
     QCOMPARE(fileName(Package::WindowsInstaller, Version), Setup);
-    QCOMPARE(fileName(Package::Archive, Version), u"comms-hub-native-2.1.0-linux-x86_64.tar.gz"_s);
+    QCOMPARE(fileName(Package::Archive, Version), u"comms-hub-native-2.1.0-linux-x86_64.tar.xz"_s);
     QCOMPARE(fileName(Package::Deb, Version), u"comms-hub-native_2.1.0_amd64.deb"_s);
     QCOMPARE(fileName(Package::Rpm, Version), u"comms-hub-native-2.1.0-1.x86_64.rpm"_s);
     if (!Source::ours().isTest)

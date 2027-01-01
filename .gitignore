@@ -3,7 +3,7 @@
 /stage/
 *.deb
 *.rpm
-*.tar.gz
+*.tar.xz
 *.exe
 *.zip
 uninstall-files.nsh

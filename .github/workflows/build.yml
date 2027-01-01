@@ -227,7 +227,7 @@ jobs:
   linux:
     name: Linux (bundled Qt WebEngine)
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -235,7 +235,7 @@ jobs:
       - name: Desktop libraries
         run: |
           sudo apt-get update
-          sudo apt-get install --no-install-recommends -y rpm zstd xvfb xauth dbus-x11 fuse3
+          sudo apt-get install --no-install-recommends -y rpm zstd xz-utils xvfb xauth dbus-x11 fuse3
       - name: Build packages
         run: |
           packaging/linux/build-packages.sh "$PWD/out"
@@ -252,7 +252,7 @@ jobs:
       - name: Nothing of a build for tests is in the packages
         run: |
           mkdir looked
-          tar -xzf out/*.tar.gz -C looked
+          tar -xJf out/*.tar.xz -C looked
           dpkg-deb -x out/*.deb looked/deb
           if grep -rlF "TEST UPDATES" looked; then echo "::error::These are files of a build for tests"; exit 1; fi
       - name: The program that installs an update as root
@@ -266,7 +266,7 @@ jobs:
             -DCMAKE_MAKE_PROGRAM="$env/bin/ninja" -DCMAKE_CXX_COMPILER="$env/bin/x86_64-conda-linux-gnu-g++"
           "$env/bin/ninja" -C test-update install-update comms-hub
           sudo tests/update/root.sh test-update/install-update test-source
-      # The same build as the program of a .tar.gz that updates itself, also with broken versions and an end at any moment.
+      # The same build as the program of a .tar.xz that updates itself, also with broken versions and an end at any moment.
       - name: The archive updates itself
         if: ${{ !inputs.release }}
         timeout-minutes: 15
@@ -291,7 +291,7 @@ jobs:
       - name: Self-test of the unpacked archive
         run: |
           mkdir portable
-          tar -xzf out/*.tar.gz -C portable --strip-components=1
+          tar -xJf out/*.tar.xz -C portable --strip-components=1
           portable/install-launcher.sh
           portable/apparmor-profile.sh comms-hub-portable portable/bin/comms-hub portable/libexec/QtWebEngineProcess | sudo tee /etc/apparmor.d/comms-hub-portable
           sudo apparmor_parser -r /etc/apparmor.d/comms-hub-portable
@@ -302,7 +302,7 @@ jobs:
           path: |
             out/*.deb
             out/*.rpm
-            out/*.tar.gz
+            out/*.tar.xz
       # For release.yml, which asks it whether installed programs would take the release.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ inputs.release }}

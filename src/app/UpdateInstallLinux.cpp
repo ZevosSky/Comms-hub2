@@ -7,12 +7,14 @@
 #include "core/Version.h"
 
 #include <QDir>
+#include <QDirIterator>
 #include <QFileInfo>
 #include <QProcess>
 #include <QStandardPaths>
 #include <QtEndian>
 
 #include <chrono>
+#include <functional>
 #include <future>
 #include <thread>
 
@@ -47,8 +49,23 @@ bool openNameless(QFile& file, const QString& folder)
     return descriptor >= 0 && file.open(descriptor, QIODevice::ReadWrite, QFileDevice::AutoCloseHandle);
 }
 
-/** Runs a program that reads the open file `input` from where it stands. -1: nothing. Its exit code, or -1 without one. */
-int run(const QString& program, const QStringList& arguments, int input, int limitMs, const std::atomic_bool& stop, QByteArray* output = nullptr)
+/** The bytes of all files below a folder, where another program may just be writing. */
+qint64 sizeOf(const QString& folder)
+{
+    qint64 bytes = 0;
+    for (QDirIterator files(folder, QDir::Files | QDir::Hidden | QDir::NoSymLinks, QDirIterator::Subdirectories); files.hasNext();)
+    {
+        bytes += files.nextFileInfo().size();
+    }
+    return bytes;
+}
+
+/**
+ * Runs a program that reads the open file `input` from where it stands. -1: nothing. `isTooMuch` is asked all the while, and ends it.
+ * Its exit code, or -1 without one.
+ */
+int run(const QString& program, const QStringList& arguments, int input, int limitMs, const std::atomic_bool& stop, QByteArray* output = nullptr,
+        const std::function<bool()>& isTooMuch = {})
 {
     QProcess process;
     process.setProcessChannelMode(QProcess::ForwardedErrorChannel);
@@ -58,7 +75,7 @@ int run(const QString& program, const QStringList& arguments, int input, int lim
     if (!process.waitForStarted()) { return -1; }
     for (int waited = 0; !process.waitForFinished(StopCheckMs) && process.state() != QProcess::NotRunning; waited += StopCheckMs)
     {
-        if (stop || waited > limitMs)
+        if (stop || waited > limitMs || (isTooMuch && isTooMuch()))
         {
             process.kill();
             process.waitForFinished();
@@ -84,8 +101,8 @@ const update::Path& programName()
 
 // ------------------------------------------------------------------------------------------------------- the archive
 
-ArchiveWay::ArchiveWay(update::Copy copy)
-    : m_copy(std::move(copy))
+ArchiveWay::ArchiveWay(update::Copy copy, qint64 maxUnpacked)
+    : m_copy(std::move(copy)), m_maxUnpacked(maxUnpacked)
 {
 }
 
@@ -144,6 +161,8 @@ QString ArchiveWay::open(const QString&, const QByteArray&)
 {
     if (!isPossible(m_copy)) { return u"The folder of the program is not one that it can replace."_s; }
     if (isOnTrial()) { return u"This version has only just come. Try again in a minute."_s; }
+    // tar starts it, and looks for it in the same places. Asked before a hundred megabytes are fetched for nothing.
+    if (QStandardPaths::findExecutable(u"xz"_s).isEmpty()) { return u"It cannot be unpacked without the program xz."_s; }
     if (!clear() || ::mkdir(m_copy.hidden.c_str(), 0700) != 0) { return u"The folder beside the program's cannot be written."_s; }
     // Not every disk can exchange two folders, and only the next start would find out.
     const update::Path other = m_copy.hidden.string() + ".try";
@@ -173,11 +192,12 @@ QString ArchiveWay::unpack(const QString& version, const QByteArray& sha256, con
 
     ::lseek(m_file.handle(), 0, SEEK_SET);                  // Past QFile, which may have read ahead. tar goes on from here.
     const QString tar = QStandardPaths::findExecutable(u"tar"_s, { u"/usr/bin"_s, u"/bin"_s });
-    const QStringList arguments { u"-xz"_s, u"--strip-components=1"_s, u"--no-same-owner"_s, u"-C"_s, text(m_copy.hidden) };
-    if (tar.isEmpty() || run(tar, arguments, m_file.handle(), UnpackMs, stop) != 0)
-    {
-        return stop ? notUnpacked : u"It could not be unpacked. The disk may be full."_s;
-    }
+    const QStringList arguments { u"-xJ"_s, u"--strip-components=1"_s, u"--no-same-owner"_s, u"-C"_s, text(m_copy.hidden) };
+    const auto isTooLarge = [this]() { return sizeOf(text(m_copy.hidden)) > m_maxUnpacked; };
+    const bool isUnpacked = !tar.isEmpty() && run(tar, arguments, m_file.handle(), UnpackMs, stop, nullptr, isTooLarge) == 0;
+    if (stop) { return notUnpacked; }
+    if (isTooLarge()) { return u"It is far too large."_s; }
+    if (!isUnpacked) { return u"It could not be unpacked. The disk may be full."_s; }
     m_file.close();
 
     // Does it find all its libraries on this PC? The words are those of answeredOnConsole().

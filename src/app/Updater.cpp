@@ -268,7 +268,7 @@ void Updater::proofFetched(UpdateFetch::End end)
     if (!problem.isEmpty()) { stop(UpdateInfo::Status::InstallFailed, problem); return; }
     m_step = Step::File;
     UpdateWay& way = *m_parts.way;
-    m_fetch.start(update::addressOf(file, m_version, m_parts.source), way.maxBytes(), *way.file(), m_parts.source, way.folder());
+    m_fetch.start(update::addressOf(file, m_version, m_parts.source), way.maxBytes(), *way.file(), m_parts.source, way.folder(), way.room());
 }
 
 void Updater::fileFetched(UpdateFetch::End end)

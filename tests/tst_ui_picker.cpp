@@ -134,9 +134,9 @@ private slots:
         QCOMPARE(content.description, QStringLiteral("12 ready-made apps below"));
         QCOMPARE(content.hint, QStringLiteral("Anything else: type or paste its web address above."));
         const QVector<const picker::Row*> rows = content.rows();
-        QCOMPARE(rows.at(0)->spoken, QStringLiteral("Gmail, added"));
+        QCOMPARE(rows.at(0)->spoken, QStringLiteral("Gmail, one more"));
         QCOMPARE(rows.at(2)->spoken, QStringLiteral("Outlook for work or school"));
-        QCOMPARE(rows.at(3)->note, QStringLiteral("added"));
+        QCOMPARE(rows.at(3)->note, QStringLiteral("one more"));
         QCOMPARE(rows.at(5)->note, QString());
         QCOMPARE(rows.at(10)->spoken, QStringLiteral("Google Messages"));
         QCOMPARE(rows.at(11)->spoken, QStringLiteral("WeChat, opens its own window"));
@@ -156,8 +156,6 @@ private slots:
         QCOMPARE(both.groups.at(0).rows.at(0).kind, picker::Row::Kind::Offer);
         QCOMPARE(both.groups.at(0).rows.at(0).note, QStringLiteral("one more"));
         QCOMPARE(both.groups.at(1).rows.at(0).app, QStringLiteral("gmail"));
-        hidden.services.append(added("app-2", QStringLiteral("Second"), "https://mail.google.com/mail/"));
-        QCOMPARE(picker::content(hidden, {}).rows().at(0)->note, QStringLiteral("added"));
     }
 
     void aHiddenOneIsFoundFirst_data()
@@ -313,7 +311,7 @@ private slots:
 
         // What Enter takes. "o" and "ou" find as many, but not the same.
         QCOMPARE(say("proton").heard, QStringLiteral("Proton Mail, 1 match"));
-        QCOMPARE(say("yahoo").heard, QStringLiteral("Yahoo Mail, added, 1 match"));
+        QCOMPARE(say("yahoo").heard, QStringLiteral("Yahoo Mail, one more, 1 match"));
         QCOMPARE(say("outlook").heard, QStringLiteral("Outlook, 2 matches"));
         QCOMPARE(say("example.com").heard, QStringLiteral("Taken as a web address"));
         QCOMPARE(say("my wiki").heard, QStringLiteral("Nothing ready-made by that name. Enter takes it as a name, and the web address comes next."));
@@ -661,14 +659,20 @@ private slots:
         QCOMPARE(again.shell.app.calls, QStringList { QStringLiteral("add program:wechat") });
     }
 
-    /** Half of the sheet is enough for each of them. */
+    /** Half of the sheet is enough for each of them, also for somebody who has them all. */
     void theyStandInTwoColumns()
     {
-        Adding adding;
-        QSet<int> columns;
-        for (const QAbstractButton* row : adding.rows()) { columns.insert(row->x()); }
-        QCOMPARE(columns.size(), 2);
-        adding.dialog->reject();
+        HubSnapshot all = seven();
+        for (const catalog::App& app : catalog::all()) { all.services.append(added(app.key.data(), app.name, app.address.toString().toLatin1().constData())); }
+        for (const HubSnapshot& snapshot : { seven(), all })
+        {
+            Adding adding(snapshot);
+            QSet<int> columns;
+            for (const QAbstractButton* row : adding.rows()) { columns.insert(row->x()); }
+            QCOMPARE(columns.size(), 2);
+            adding.dialog->reject();
+            settle();
+        }
     }
 
     void anyOtherAddress()
@@ -818,7 +822,7 @@ private slots:
     {
         {
             Adding adding;
-            adding.clickOn("Gmail, added");
+            adding.clickOn("Gmail, one more");
             settle();
             QCOMPARE(adding.field(0)->text(), QStringLiteral("Gmail 2"));
             QVERIFY(shows<Label>(adding.dialog, QStringLiteral("You already have Gmail.")));
@@ -890,7 +894,7 @@ private slots:
         QCOMPARE(adding.field()->accessibleDescription(), QStringLiteral("12 ready-made apps below"));
         // One stop for the list, however long it is.
         adding.press(Qt::Key_Tab);
-        QCOMPARE(adding.focus(), QStringLiteral("Gmail, added"));
+        QCOMPARE(adding.focus(), QStringLiteral("Gmail, one more"));
         adding.press(Qt::Key_Tab);
         QCOMPARE(adding.focus(), QStringLiteral("Close"));
         adding.press(Qt::Key_Tab);
@@ -898,7 +902,7 @@ private slots:
 
         // Arrows go where they point: two columns, read downwards.
         adding.press(Qt::Key_Down);
-        QCOMPARE(adding.focus(), QStringLiteral("Gmail, added"));
+        QCOMPARE(adding.focus(), QStringLiteral("Gmail, one more"));
         adding.press(Qt::Key_Down);
         QCOMPARE(adding.focus(), QStringLiteral("Outlook"));
         adding.press(Qt::Key_Right);
@@ -915,7 +919,7 @@ private slots:
         adding.press(Qt::Key_Backtab, Qt::ShiftModifier);
         QCOMPARE(adding.focus(), QStringLiteral("Proton Mail")); // Where one was.
         adding.press(Qt::Key_Home);
-        QCOMPARE(adding.focus(), QStringLiteral("Gmail, added"));
+        QCOMPARE(adding.focus(), QStringLiteral("Gmail, one more"));
         adding.press(Qt::Key_Up);
         QCOMPARE(adding.focus(), QStringLiteral("Name or web address"));
 
@@ -957,7 +961,7 @@ private slots:
         // Meanwhile it is shown, from another window; then it goes.
         adding.shell.app.setServiceEnabled(QStringLiteral("tasks"), true);
         QVERIFY(!buttonNamed(adding.dialog, QStringLiteral("Tasks, hidden, shows it again")));
-        QVERIFY(buttonNamed(adding.dialog, QStringLiteral("Tasks, added")));
+        QVERIFY(buttonNamed(adding.dialog, QStringLiteral("Tasks, one more")));
         QCOMPARE(adding.rows().size(), 4);                  // It, Teams, what one has one's texts in, and what Tencent makes.
         QCOMPARE(adding.field()->text(), QStringLiteral("t"));
         QVERIFY(adding.field()->hasFocus() || adding.dialog->focusWidget() == adding.field());
@@ -1005,7 +1009,7 @@ private slots:
     void aDoubleClick()
     {
         Adding adding;
-        QAbstractButton* gmail = buttonNamed(adding.dialog, QStringLiteral("Gmail, added"));
+        QAbstractButton* gmail = buttonNamed(adding.dialog, QStringLiteral("Gmail, one more"));
         const QPoint at = gmail->mapTo(adding.dialog, gmail->rect().center());
         click(gmail);
         QCOMPARE(adding.dialog->childAt(at), nullptr);

@@ -793,9 +793,11 @@ The engine tests need a display and a user other than root and, on Ubuntu 23.10 
   switches nothing off.
 
 Qt WebEngine has a deadlock: on Linux the whole program can stop for ever while an app is opened. That needs pages that are drawn without
-"native buffers", above all with Nvidia's own driver. `freeze_lab` brings it about within seconds, in Qt's own views and in those of
-Comms Hub, so that it can be shown that something helps. Its script runs all of it in 15 minutes at most and ends with a table. It is no part of
-`ctest` and needs `gdb`, `Xvfb`, such a profile as above, and for the way through Vulkan the package `mesa-vulkan-drivers`:
+"native buffers", above all with Nvidia's own driver. Comms Hub keeps clear of it: until a new page has its first picture, which takes about a
+tenth of a second, the other pages keep the picture they have (`OpeningGate`). They wait for five seconds at most, so a first picture that takes
+longer leaves the danger as it was. `freeze_lab` brings the freeze about within seconds in Qt's own views, and shows that those of Comms Hub do
+not freeze. Its script runs all of it in 15 minutes at most and ends with a table. It is no part of `ctest` and needs `gdb`, `Xvfb`, such a
+profile as above, and for the way through Vulkan the package `mesa-vulkan-drivers`:
 
 ```bash
 ninja -C build-test freeze_lab

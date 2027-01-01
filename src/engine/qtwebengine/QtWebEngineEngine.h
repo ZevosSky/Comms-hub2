@@ -5,6 +5,7 @@
 #pragma once
 
 #include "engine/Engine.h"
+#include "engine/qtwebengine/OpeningGate.h"
 
 #include <QSemaphore>
 #include <QSet>
@@ -12,6 +13,7 @@
 #include <QTimer>
 
 #include <map>
+#include <optional>
 #include <vector>
 
 namespace hub
@@ -63,6 +65,7 @@ private:
 
     const EngineOptions m_options;                ///< Its profileRoot is an absolute path.
     QString m_guestScript;
+    std::optional<OpeningGate> m_openings;        ///< With a graphics card.
     std::map<QString, Slot> m_slots;              ///< Only profiles that are alive or being released.
     QSet<QString> m_seen;                         ///< Ids used since the start. Bounded by the number of apps.
     std::map<QString, std::vector<Done>> m_removals; ///< By id: data to delete once the profile is gone.

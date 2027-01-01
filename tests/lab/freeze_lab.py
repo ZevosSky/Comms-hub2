@@ -13,13 +13,14 @@ server of its own (Xvfb):
 --here leaves these out and runs on the screen and the graphics card that are there, which is what counts with Nvidia's driver.
 
 "by chance" holds nothing. In the other rows the graphics thread, and no other, waits 300 ms before it asks for the lock. Where it is about to enter
-a page, that freezes within a few openings. Where it is about to take one out, it does not: Chromium closes a page with a call that the main
-thread waits for, so nothing is drawn meanwhile. When such a row freezes all the same, it is by chance and against the next "bind".
+a page, that freezes Qt's own views ("bare") within a few openings. Where it is about to take one out, it does not: Chromium closes a page with a
+call that the main thread waits for, so nothing is drawn meanwhile. When such a row freezes all the same, it is by chance and against the next
+"bind". The program's views ("ours") must not freeze in any row: src/engine/qtwebengine/OpeningGate.h says what they do about it.
 
 Each row is run --runs times, as long as --minutes are not over. --only takes the rows that have all of these words in their name, such as
 "--only vulkan,ours,chance". A freeze counts only when gdb has seen both threads in their waits; --stacks keeps what it saw.
-Needs gdb, Xvfb unless --here, and a user other than root, because the sandbox stays on. Ends with 0 when every row has frozen that holds the
-thread before it enters a page, and otherwise with 1: then the lab shows nothing, or the time was over, or the freeze is repaired.
+Needs gdb, Xvfb unless --here, and a user other than root, because the sandbox stays on. Ends with 0 when every row of "bare" has frozen that holds
+the thread before it enters a page, and none of "ours". Otherwise with 1: then the lab shows nothing, the time was over, or the program can freeze.
 """
 import argparse
 import collections
@@ -39,6 +40,8 @@ STAY = 60                           # For gdb. The program is ended as soon as t
 START_AND_END = 60
 PROVES_NOTHING = 4                  # As freeze_lab.cpp has it.
 ENOUGH_CLOSINGS = 30
+# Between two openings in the program's views. Entries that are held must not queue up: it waits no longer than five seconds for a first picture.
+CALM_MS = 1000
 # Name, event, where it is held.
 EVENTS = [
     ("opens a page", "open", "bind"),
@@ -52,7 +55,7 @@ EVENTS = [
 MAIN = re.compile(r"QBasicMutex::lockInternal\(\).*\n.* in (?:QtWebEngineCore::NativeSkiaOutputDevice::Buffer::(endPresent|skImage)\(\)"
                   r"|\?\? \(\) from \S*libQt6WebEngineCore)")
 GRAPHICS = re.compile(r"QtWebEngineCore::Compositor::(bind|unbind)\(")
-Row = collections.namedtuple("Row", "name way options must_freeze")
+Row = collections.namedtuple("Row", "name way options ours must_freeze")
 Outcome = collections.namedtuple("Outcome", "words openings waits way")
 
 
@@ -60,10 +63,11 @@ def rows(ways):
     for way in ways:
         for views in ([], ["--ours"]):
             name = f"{way}, {'ours' if views else 'bare'}"
-            yield Row(f"{name}, by chance", way, [*views, "--event", "open"], False)
+            yield Row(f"{name}, by chance", way, [*views, "--event", "open"], bool(views), False)
             for words, event, place in EVENTS:
-                most = ["--openings", str(ENOUGH_CLOSINGS)] if place == "unbind" else []
-                yield Row(f"{name}, {words}", way, [*views, "--event", event, "--hold", str(HOLD_MS), "--at", place, *most], place == "bind")
+                more = ["--openings", str(ENOUGH_CLOSINGS)] if place == "unbind" else ["--every", str(CALM_MS)] if views else []
+                yield Row(f"{name}, {words}", way, [*views, "--event", event, "--hold", str(HOLD_MS), "--at", place, *more], bool(views),
+                          place == "bind" and not views)
 
 
 def surroundings(way, vulkan):
@@ -210,8 +214,10 @@ def main():
         count = f"{frozen.total()} of {len(outcomes)}" if outcomes else "no time"
         print(f"{row.name:{width}}  {count:<8}  {sum(one.openings for one in outcomes):>11}  {'; '.join(filter(None, [where, others]))}".rstrip())
     missed = [row.name for row, outcomes in table if row.must_freeze and outcomes and not any(one.waits for one in outcomes)]
-    print(f"\nHeld before it entered a page and not frozen: {'; '.join(missed) or 'none'}")
-    sys.exit(1 if missed or not all(outcomes for _, outcomes in table) else 0)
+    broken = [row.name for row, outcomes in table if row.ours and any(one.words.startswith("frozen") for one in outcomes)]
+    print(f"\nQt's own views, held before they entered a page and not frozen: {'; '.join(missed) or 'none'}")
+    print(f"The program's views, frozen: {'; '.join(broken) or 'none'}")
+    sys.exit(1 if missed or broken or not all(outcomes for _, outcomes in table) else 0)
 
 
 if __name__ == "__main__":

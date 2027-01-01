@@ -171,6 +171,7 @@ std::unique_ptr<Engine> Engine::create(const EngineOptions& options, QString* er
 
 QtWebEngineEngine::QtWebEngineEngine(EngineOptions options, const QString& guestScript) : m_options(std::move(options)), m_guestScript(guestScript)
 {
+    if (QQuickWindow::sceneGraphBackend() != "software"_L1) { m_openings.emplace(); }
     m_disk.setMaxThreadCount(1);
     emptyTrash(); // Left behind when the app was closed during a removal.
 #ifdef __GLIBC__

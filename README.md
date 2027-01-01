@@ -29,7 +29,8 @@ signed in from day to day is not known yet.
   uninstall it and delete its folder, `%APPDATA%\Comms Hub` or `~/.config/Comms Hub`. That holds a second set of your sign-ins. `Comms Hub Native` is
   this program and its folder.
 - **An app that sleeps sends no alerts.** It falls asleep ten minutes after you have gone to another app, and after a start of Comms Hub it sends none
-  until you open it. "Stay awake for alerts" in its right-click menu prevents both.
+  until you open it. "Stay awake for alerts" in its right-click menu prevents both. Gmail can be checked every five minutes instead, on trial: see
+  "Gmail, checked every five minutes".
 - **An independent hobby project,** not connected with Google, Microsoft, Discord, Slack, Meta or any other service. They can refuse it at any time.
 - **What goes out.** Comms Hub asks GitHub for new versions, after each start and then once a day. GitHub sees your IP address and the language of your
   system, as with any visit. On Windows the pages run in Edge: its Microsoft Defender SmartScreen
@@ -646,8 +647,9 @@ that nobody sees draw nothing (see Pace); and where there is no graphics card, n
 - "Sleep" in the panel or in an app's menu does it at once, also while the app plays sound. While it is in a call or
   sharing, holds an unsent message or something unsaved, there is no "Sleep", but the reason stands in its place.
 - A sleeping app cannot send you alerts, and Calendar's reminders wait too: set it to "Stay awake for alerts" if you rely
-  on them. Such an app tells you once when it has been signed out for two minutes or did not load three times in a row. One
-  that is signed out has no alerts to send: it sleeps even with "Stay awake for alerts", and says so.
+  on them. For Gmail there is something in between, see below. An app that stays awake tells you once when it has been
+  signed out for two minutes or did not load three times in a row. One that is signed out has no alerts to send: it sleeps
+  even with "Stay awake for alerts", and says so.
   The first time an app with pop-up alerts falls asleep by itself, a line at the top of the window says so, with a button that
   keeps it awake: once for each app, when you are in the window, and at most one an hour.
 - An app behind a separate sign-in, such as a company's, starts over once after it has been idle. Only then does Comms Hub
@@ -682,6 +684,34 @@ that nobody sees draw nothing (see Pace); and where there is no graphics card, n
 
 Every object has one owner, which the type shows: `std::unique_ptr`, a Qt parent, or a borrowed `QPointer`. On exit
 pages go first, then their profiles, the engine and the program.
+
+### Gmail, checked every five minutes
+
+On trial, and for Gmail only, a second Gmail too: "When not in use" in the panel, or the app's right-click menu, has "Check every 5 min". Gmail then falls
+asleep after the time at "Sleep after", also with "Put idle apps to sleep" off. Every five minutes its page opens out of sight for about 20 seconds, its
+unread number is read, and the page closes. If there are more than before, you get an alert: "7 unread", but not who has written. Until you open it, that
+page gets no sound, asks nothing, downloads nothing and opens no window.
+
+**What it is good for:** it saves memory. Whether it saves battery is not known. Model pages on Linux, no real mailbox: awake, a light one held 57 MB and a heavy one
+161 MB. Checked, that makes 5 and 11 MB on average. One check took 0.6 to 1.6 seconds of processor time.
+
+What it can't do, compared with "Stay awake":
+
+- Alerts come about five minutes late.
+- It compares numbers and knows no mails. If you read one mail on the phone and a new one comes before the next check, the number is the same, and there is no
+  alert. Another message in a conversation that was unread already probably changes nothing either. With tabs in the inbox, Gmail counts "Primary" alone.
+- The first check after a start of Comms Hub only learns the number. What came before it, over night for example, is on the icon, without an alert.
+- A mail that arrives just while Gmail falls asleep may be in the number on the icon only.
+- There are no checks without a network, on a metered one, with the battery saver of Windows on or with little memory left, and the panel says so. It does not say
+  that there are none while no app at all is open and, on Windows, when nobody has used the PC for an hour.
+- Signed out, it is not checked. Comms Hub says that once, and goes on when you have opened Gmail and are signed in there, also if you have signed in again
+  through Calendar or Tasks.
+- If three checks in a row read nothing, Comms Hub says so and tries once an hour. So it is with Gmail in a language whose word for "Inbox" it does not know.
+- If Comms Hub or its browser is ended by force during a check, Gmail's newest sign-in can be lost, as with any open page.
+- With the encryption on Windows, Gmail and the apps that share its sign-in are encrypted only when you quit. The settings name them.
+
+Nobody has tried it for long with a real account. If Google asks you to sign in again or warns you of something unusual, choose "Sleep" and please
+[say so](https://github.com/ZevosSky/Comms-hub2/issues).
 
 ## Pace
 
@@ -798,8 +828,8 @@ that, on GitHub's Windows: `.github/workflows/windows-lab.yml` with "update". `C
 changes the good proof so many times by chance and looks for one that still counts.
 
 The engine tests need a display and a user other than root and, on Ubuntu 23.10 and later, an AppArmor profile for
-`build-test/comms-hub`, `build-test/tst_engine_views`, `build-test/tst_engine_devtools`, `build-test/tst_engine_vault` and
-`build-test/tst_app_mail`, made as in "Build on Linux". Those for the encrypted folder are skipped without `fuse3`.
+`build-test/comms-hub`, `build-test/tst_engine_views`, `build-test/tst_engine_devtools`, `build-test/tst_engine_vault`,
+`build-test/tst_engine_checks` and `build-test/tst_app_mail`, made as in "Build on Linux". Those for the encrypted folder are skipped without `fuse3`.
 
 - `COMMSHUB_SELF_TEST_STORAGE=mended build-test/comms-hub --self-test` ends the browser by force (on Linux only the pages) and starts
   again for three minutes, and says at the first loss what lies on the disk. With `unmended` Comms Hub does nothing about it. On GitHub's
@@ -807,6 +837,10 @@ The engine tests need a display and a user other than root and, on Ubuntu 23.10 
 - `COMMSHUB_TEST_MOUNT=1 build-test/tst_engine_views` runs all tests of the engine on the encrypted folder.
 - `COMMSHUB_TEST_KILLS=40 build-test/tst_engine_vault losesNothingToAKill` ends the browser, the helper and both by force while a page
   writes, 40 times each. For before a release; the usual run does it twice.
+- `COMMSHUB_TEST_CHECKS=300 build-test/tst_engine_checks losesNoSignIn` checks a sleeping mail so many times as the program does it, in twelve minutes,
+  against a model service that refuses an old sign-in. `COMMSHUB_TEST_KILLS=40 build-test/tst_engine_checks outlastsAnEndByForce` ends the program by force
+  during 40 checks. The usual run does a few of each, in shorter times, in two minutes. On GitHub's Windows: `windows-lab.yml` with "checks" for both, in
+  about half an hour, and with "M" for what 300 openings cost Edge: cookies that are old or gone, and memory.
 - `tests/powercut/README.md` says how to find out what a power cut leaves of the encrypted profiles, beside plain ones. That needs root, and
   switches nothing off.
 

@@ -51,11 +51,29 @@ Nothing of this has ever been tried with a real camera, microphone or stream.
 | 13 | Discord in the dock: the stream goes on while you work in another program | It stays above the other windows and does not stutter |
 | 14 | A Slack huddle, a Teams call, a Messenger call | It works, or it says which browser it wants. Note the words |
 
-## 4. Could a chat be checked every five minutes? (10 minutes for each app)
+## 4. Gmail, checked every five minutes: a trial (half an hour, then a week)
 
-Planned: an app that sleeps, and is opened out of sight every five minutes to read its unread number. Gmail comes first. Discord and Teams open with a chat in
-front, and that might mark its newest message as read. Today's program can show whether it does: an app that stays awake opens in the same way when Comms Hub starts.
-You need a second account, or somebody who helps.
+**Only when lines 4 to 6 are right.** Gmail is opened again and again for this. As long as it is not certain that sign-ins last, nobody could say what has lost one.
+
+Open Gmail, then the settings: "When not in use", "Check every 5 min". From then on it sleeps when you use something else, and every five minutes its page opens out of
+sight for about 20 seconds, only to read its unread number. Best with a second Gmail account first ("+", "Gmail").
+
+| | Do this | Right is |
+| --- | --- | --- |
+| 19 | Open another app. After a quarter of an hour send yourself a mail | An alert within seven minutes. Its number is the one that Gmail shows, and a click opens the inbox |
+| 20 | Read that mail on the phone | The number on the icon follows, after eleven minutes at the latest |
+| 21 | Click Gmail in the very moment an alert comes, three times in all | It opens within seconds and is signed in |
+| 22 | The next morning, with the PC left on | Gmail, Calendar and Tasks are still signed in, and no mail from Google about unusual activity. **If not, choose "Sleep" and report it** |
+| 23 | The same for a week with your own account | As in 22. Then the trial is over |
+| 24 | In the Task Manager, the memory of Comms Hub with all its Edge, in the morning and in the evening. On a laptop also the battery over an hour, once with "Stay awake" and once with "Check every 5 min" | Write the figures down. They decide whether anybody may say that it saves battery |
+| 25 | A call or a stream for a quarter of an hour | It does not stutter every five minutes |
+
+When nobody has touched the PC for an hour, the checks wait. So none at night is right.
+
+## 5. Could a chat be checked, too? (10 minutes for each app)
+
+Discord and Teams open with a chat in front, and that might mark its newest message as read. Today's program can show whether it does: an app that stays awake opens in
+the same way when Comms Hub starts. You need a second account, or somebody who helps.
 
 | | Do this | Right is |
 | --- | --- | --- |
@@ -65,22 +83,22 @@ You need a second account, or somebody who helps.
 
 Afterwards switch "Stay awake for alerts" off again, if you do not want it.
 
-## 5. Windows and monitors (10 minutes)
+## 6. Windows and monitors (10 minutes)
 
 - Change the scale or the resolution while Comms Hub is open, and back.
 - With a second monitor: move the window and the dock across, best between different scales. Unplug the monitor that they are on, and plug it in again. Both stay
   within reach and go back.
 
-## 6. Memory (5 minutes)
+## 7. Memory (5 minutes)
 
-The settings show the memory of each app ("MB in use"). Note it for Gmail, Discord and the others after five minutes, and which of them have "Stay awake for alerts"
-on. With real accounts only one sum has been measured so far, and an app that stays awake keeps all of it all day.
+The settings show the memory of each app ("MB in use"). Note it for Gmail, Discord and the others after five minutes, and which of them stay awake. With real accounts
+only one sum has been measured so far, and an app that stays awake keeps all of it all day.
 
 The old program beside the new one has never been measured on a real PC. That is worth it only if you want to install the old one again: open the same apps in
 one, wait three minutes, read "Memory" in the Task Manager for the whole group, quit it, and do the same with the other. Edge's part may stand in a group of its own
 ("WebView2"). Report the figures whichever way they come out.
 
-## 7. What needs your eye (10 minutes)
+## 8. What needs your eye (10 minutes)
 
 These have no right or wrong. What you think of them decides.
 
@@ -92,7 +110,7 @@ These have no right or wrong. What you think of them decides.
   folds it only while the keyboard is outside of the page, so mostly not. Do you miss that?
 - **The line that says an app is asleep.** It comes at most once an hour. Useful, or in the way?
 
-## 8. If you have them
+## 9. If you have them
 
 - **Google Messages,** with an Android phone that has the app of that name: "+", "Google Messages". Where does it stop, if it does?
 - **WeChat,** if its program is on the PC: "+", "WeChat". Its button has to bring WeChat to the front, when it is closed, minimised or behind other windows.

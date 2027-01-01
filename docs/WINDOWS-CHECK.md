@@ -17,6 +17,7 @@ Messenger let the owner sign in. What is left, the most important first:
 1. Whether those sign-ins last, over a new start and over night. The owner sees that alone. Ask them.
 2. What was wrong the second time and can be seen with an empty folder: 7, 9 and 10 in 1.3. And the graphics process, 1.4.
 3. Of part 2 nearly all: alerts, sleep, standby, calls, Slack, Teams, a second monitor.
+4. Gmail checked every five minutes, 2.7. It is new and has run on no Windows yet, and it comes only after the first point is answered with yes.
 
 The update comes later, with a practice release. Installing and "Start at login" are on the owner's list.
 
@@ -176,7 +177,7 @@ the sign-ins of 4 and 5. If one of them asks again, that is a result.
 
 ### 2.3 Drafts, sleep, alerts and a new start
 
-1. **An unsent message.** "Put idle apps to sleep" is on, and "Stay awake for alerts" off for Gmail. The owner starts a mail without a recipient,
+1. **An unsent message.** "Put idle apps to sleep" is on, and "Stay awake for alerts" off in Gmail's menu. The owner starts a mail without a recipient,
    types two lines, opens another app, and leaves it two minutes longer than "Sleep after" says. Gmail stays awake, and the list of apps says
    "unsent message". Now "Quit" from the tray: it has to ask, and the owner presses "Cancel". The text is still there? **If not, stop and report
    it.** Then they discard this mail.
@@ -223,6 +224,30 @@ its window and read nothing in it.
 3. The owner quits WeChat. Press the icon again and again until its window is there. How long does it take, and how many come?
 4. In the dock, with another program's window behind it, double-click the icon. Nothing may happen in that other window.
 
+### 2.7 Gmail, checked every five minutes
+
+**Only when Gmail has stayed signed in over a new start and over a night.** Otherwise nobody can say what has lost a sign-in. What the owner looks at is part 4 of their list;
+that the number, the alert and the sign-in are right they see alone. Before it starts, the owner says which Gmail takes part, best that of a second account. This is
+what you can measure meanwhile:
+
+"When not in use" in Gmail's settings has "Sleep", "Check every 5 min" and "Stay awake". A check opens Gmail out of sight for about 20 seconds, every five minutes, as
+long as another app is open. So there should be one more `msedgewebview2.exe` with `--type=renderer` for that time, and no window and no sound.
+
+1. **When.** Look once a second for 30 minutes which processes of this copy there are, and note when one comes and goes. Five minutes from one to the next? How long does each
+   stay, and do all go again?
+2. **Memory and processor time,** with the same other app in front, which stands still: 30 minutes each of "Sleep", "Check every 5 min", "Stay awake", then the same once
+   more in turns. Every six seconds one look as in 1.4 at the sum of all processes, its middle and its highest value, and the processor time that they used together.
+   Do not take it from "MB in use" in the settings: that does not tell the page of a check apart.
+3. **Does it grow?** Handles, processes, and the memory of Edge's main process, every ten minutes over a day.
+4. **When it must not.** The owner turns on Windows' battery saver, and later marks the network as metered; they put both back. Within half a minute the settings say "Checks paused:
+   battery saver." or "metered network.", and no page opens. After that the checks go on by themselves. They also stop when nobody has touched the PC for an hour,
+   and go on within half a minute when somebody is back. The settings do not say that.
+5. **Standby** for 15 minutes. The first check comes only when there is a network again.
+6. **With a film or a call in another app:** does it lose pictures whenever a check begins? Note the times of both.
+
+Rule 3 holds here above all: a program that is ended by force during a check can lose the newest sign-in of Gmail. Is Gmail asked to sign in again, or does Google
+send a mail about unusual activity, then "Sleep" is chosen at once, and that is the result.
+
 ## Part 3: later, only when the owner calls you for it
 
 - **The next day:** still signed in everywhere, above all at Google and Slack? Mails about a sign-in?
@@ -247,7 +272,7 @@ leave out what would point to this PC.
 
 ## Known already, so only confirm it
 
-- An app that has not been used for ten minutes sleeps and sends no alerts, unless "Stay awake for alerts" is on for it.
+- An app that has not been used for ten minutes sleeps and sends no alerts, unless "Stay awake for alerts" is on for it. Gmail can be checked meanwhile, see 2.7.
 - The old app and the new one can both alert if both run.
 - In a page Escape belongs to the page. It folds the dock only while the keyboard is on one of the dock's own buttons.
 - If two apps had an alert within ten seconds, a click opens Comms Hub, but no particular app.

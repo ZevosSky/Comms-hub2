@@ -22,7 +22,8 @@ private:
     {
         return u"Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/%1 Safari/537.36"_s.arg(version);
     }
-    static Service slack() { return *std::ranges::find(builtInServices(), u"slack"_s, &Service::id); }
+    static Service builtIn(QStringView id) { return *std::ranges::find(builtInServices(), id, &Service::id); }
+    static Service slack() { return builtIn(u"slack"); }
 
 private slots:
     void lacksFixes_data()
@@ -82,22 +83,70 @@ private slots:
         QTEST(userAgentFor(slack(), own, fixes), "told");
     }
 
-    void everyOtherAppIsToldTheOwnVersion()
+    void theAddressDecides_data()
+    {
+        QTest::addColumn<QString>("address");
+        QTest::addColumn<bool>("isSlack");
+        QTest::newRow("as it is built in") << u"https://app.slack.com/client"_s << true;
+        QTest::newRow("a workspace") << u"https://acme.slack.com/"_s << true;
+        QTest::newRow("a workspace of a company") << u"https://acme.enterprise.slack.com/"_s << true;
+        QTest::newRow("the site alone") << u"https://slack.com"_s << true;
+        QTest::newRow("its sign-in") << u"https://slack.com/signin#/"_s << true;
+        QTest::newRow("its usual port") << u"https://app.slack.com:443/client"_s << true;
+        QTest::newRow("capitals") << u"HTTPS://Acme.SLACK.Com/"_s << true;
+        QTest::newRow("a dot at the end") << u"https://acme.slack.com./"_s << true;
+        QTest::newRow("http") << u"http://acme.slack.com/"_s << false;
+        QTest::newRow("a name that ends like it") << u"https://evilslack.com/"_s << false;
+        QTest::newRow("a name that begins like it") << u"https://slack.com.example/"_s << false;
+        QTest::newRow("another ending") << u"https://slack.co/"_s << false;
+        QTest::newRow("as a user name") << u"https://slack.com@127.0.0.1/"_s << false;
+        QTest::newRow("as a path") << u"https://127.0.0.1/app.slack.com/client"_s << false;
+        QTest::newRow("as a question") << u"https://127.0.0.1/?to=https://app.slack.com/"_s << false;
+        QTest::newRow("another site") << u"https://mail.proton.me/"_s << false;
+        QTest::newRow("none") << QString() << false;
+    }
+
+    void theAddressDecides()
+    {
+        QFETCH(QString, address);
+        QFETCH(bool, isSlack);
+        const QString own = agent(u"140.0.0.0"_s);
+        const QString told = isSlack ? agent(u"158.0.0.0"_s) : own;
+        Service added;
+        added.id = u"app-0123456789abcdef"_s;
+        added.url = QUrl(address);
+        QCOMPARE(userAgentFor(added, own, u"158.0.8127.89"), told);
+        Service moved = slack();                            // The built-in one can be given another address as well.
+        moved.url = added.url;
+        QCOMPARE(userAgentFor(moved, own, u"158.0.8127.89"), told);
+    }
+
+    void theOtherBuiltInAppsAreToldTheOwnVersion()
     {
         const QString own = agent(u"140.0.0.0"_s);
         for (const Service& service : builtInServices())
         {
             if (service.id != "slack"_L1) { QCOMPARE(userAgentFor(service, own, u"158.0.8127.89"), own); }
         }
-        Service added;                                      // By hand, with Slack's own address.
-        added.id = u"work"_s;
-        added.url = slack().url;
-        QCOMPARE(userAgentFor(added, own, u"158.0.8127.89"), own);
+    }
+
+    /** They share their profile, so what one of them is told the pages of the others would be told as well. */
+    void anAppThatSharesItsProfileIsNotTold()
+    {
+        const QString own = agent(u"140.0.0.0"_s);
+        for (const QStringView id : { u"gmail", u"calendar", u"tasks", u"discord" })
+        {
+            Service moved = builtIn(id);
+            moved.url = slack().url;
+            QCOMPARE(userAgentFor(moved, own, u"158.0.8127.89"), id == u"discord" ? agent(u"158.0.0.0"_s) : own);
+        }
     }
 
     void anAppsOwnUserAgentWins()
     {
-        for (Service service : { slack(), Service() })
+        Service added;
+        added.url = QUrl(u"https://acme.slack.com/"_s);
+        for (Service service : { slack(), added, Service() })
         {
             service.userAgent = u"Mozilla/5.0 Chrome/120.0.0.0"_s;
             QCOMPARE(userAgentFor(service, agent(u"140.0.0.0"_s), u"158.0.8127.89"), service.userAgent);

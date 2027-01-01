@@ -18,10 +18,10 @@ opened the public sign-in pages of some services. Nobody has signed in to a real
   zypper stops. So compare the file first: "Packages" says how. On both it has been installed, started once without a window and removed (Fedora 45,
   openSUSE Tumbleweed), but nobody has used it there. **Other Linux:** the `.tar.gz`, with a `README.txt`.
 - **Linux is a preview.** No H.264 video and no AAC sound, so some clips do not play and Teams may show no camera. No spell checking, no sharing of the
-  screen on Wayland. Only a new release renews the web engine. It calls itself Chrome 140, which Slack refuses as too old. So the built-in
-  Slack alone is told the version of the engine's security fixes. Then its sign-in page comes (tried without an account), but Slack can refuse it any
-  day. Discord has refused the engine under either name with "Temporary Network Error", where Chrome and Firefox got its sign-in page. That was on
-  GitHub's machines; nobody has tried it at home yet. If it happens to you, use Discord in your browser or its own program.
+  screen on Wayland. Only a new release renews the web engine. It calls itself Chrome 140, which Slack refuses as too old. So apps at Slack's
+  own address, and no others, are told the version of the engine's security fixes. Then its sign-in page comes (tried without an account), but
+  Slack can refuse it any day. Discord has refused the engine under either name with "Temporary Network Error", where Chrome and Firefox got its
+  sign-in page. That was on GitHub's machines; nobody has tried it at home yet. If it happens to you, use Discord in your browser or its own program.
 - **Sign in once to each app,** and keep the program you use now until that has worked. Have your second factors and Messenger's PIN at hand, and expect
   mails about a new device.
 - **An app that sleeps sends no alerts.** It falls asleep ten minutes after you have gone to another app, and after a start of Comms Hub it sends none

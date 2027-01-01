@@ -904,9 +904,13 @@ private slots:
 #if __has_include(<QWebEngineView>)
         const auto fetches = [](const QByteArray& path) { return "fetch('" + path + "', { headers: { 'Scripts-See': navigator.userAgent } })"; };
         m_site->page(u"/page"_s, "<title>page</title><script>" + fetches("/by-page") + "; open('/window'); navigator.serviceWorker.register('/worker')</script>");
-        m_site->page(u"/window"_s, "<title>window</title><script>" + fetches("/by-window") + "</script>");
+        m_site->page(u"/window"_s, "<title>window</title><script>" + fetches("/by-window") + "; onclick = () => " + fetches("/by-window-later") + "</script>");
         m_site->answer(u"/worker"_s, "HTTP/1.1 200 OK\r\nContent-Type: text/javascript\r\n", "oninstall = (e) => e.waitUntil(" + fetches("/by-worker") + ")");
+        // Another worker, for a profile that has the first one already.
+        m_site->page(u"/moved"_s, "<title>moved</title><script>" + fetches("/by-moved") + "; navigator.serviceWorker.register('/worker-2')</script>");
+        m_site->answer(u"/worker-2"_s, "HTTP/1.1 200 OK\r\nContent-Type: text/javascript\r\n", "oninstall = (e) => e.waitUntil(" + fetches("/by-worker-2") + ")");
         const QSet<QString> all { u"/page"_s, u"/by-page"_s, u"/window"_s, u"/by-window"_s, u"/worker"_s, u"/by-worker"_s };
+        const QSet<QString> afterMove { u"/moved"_s, u"/by-moved"_s, u"/worker-2"_s, u"/by-worker-2"_s };
 
         QSet<QString> asked;
         QSet<QString> names;
@@ -919,36 +923,69 @@ private slots:
                 if (header == "user-agent"_L1 || header == "scripts-see"_L1) { names.insert(line.section(u": "_s, 1)); }
             }
         };
-        const auto opens = [&](const QString& id, const QString& path, const QSet<QString>& awaited)
+        // The pages come from here, whatever address the app has.
+        const auto at = [](const QString& id, const QString& address)
+        {
+            Service app = service(id);
+            app.url = QUrl(address);
+            return app;
+        };
+        std::unique_ptr<Shown> popup;
+        std::unique_ptr<Shown> shown;
+        const auto opens = [&](const Service& app, const QString& path, const QSet<QString>& awaited)
         {
             asked.clear();
             names.clear();
-            std::unique_ptr<Shown> popup;
-            m_delegate.onNewWindow = [&](WebView&, const std::shared_ptr<NewWindowRequest>& request)
+            m_delegate.onNewWindow = [&, app](WebView&, const std::shared_ptr<NewWindowRequest>& request)
             {
-                popup = std::make_unique<Shown>(makeView(id));
+                popup = std::make_unique<Shown>(makeView(app));
                 request->accept(popup->view.get());
             };
-            const Shown view(makeView(id));
-            view->load(m_site->url(path));
+            shown.reset();                                  // As the app does it: the old page goes, and the next one comes at once.
+            shown = std::make_unique<Shown>(makeView(app));
+            shown->view->load(m_site->url(path));
             return QTest::qWaitFor([&] { return asked.contains(awaited); }, LoadMs);
         };
 
-        QVERIFY(opens(u"beta"_s, u"/page"_s, all));
+        const Service example = at(u"beta"_s, u"https://example.com/"_s);
+        QVERIFY(opens(example, u"/page"_s, all));
         QCOMPARE(names.size(), 1);
         const QString own = *names.cbegin();
         const auto named = [](int version) { return u" Chrome/%1."_s.arg(version); };
         const int engine = QVersionNumber::fromString(QLatin1StringView(qWebEngineChromiumVersion())).majorVersion();
         const int fixes = QVersionNumber::fromString(QLatin1StringView(qWebEngineChromiumSecurityPatchVersion())).majorVersion();
         QVERIFY2(own.contains(named(engine)), qPrintable(own));
-
         const QSet<QString> told { QString(own).replace(named(engine), named(std::max(engine, fixes))) };
-        QVERIFY(opens(u"slack"_s, u"/page"_s, all));
+
+        // The user gives the same app another address. Its profile lives on, and so does a window that it has opened.
+        QVERIFY(opens(at(u"beta"_s, u"https://acme.slack.com/"_s), u"/moved"_s, afterMove));
         QCOMPARE(names, told);
-        m_engine->releaseProfile(u"slack"_s);               // It falls asleep, and the next page gets a new profile.
-        QTRY_COMPARE(liveProfiles(), 1);
-        QVERIFY(opens(u"slack"_s, u"/window"_s, { u"/window"_s, u"/by-window"_s }));
+        QCOMPARE(liveProfiles(), 1);
+        asked.clear();
+        names.clear();
+        QTRY_VERIFY_WITH_TIMEOUT((QTest::mouseClick(inputOf(*popup->view), Qt::LeftButton), QTest::qWait(50), asked.contains(u"/by-window-later"_s)), LoadMs);
         QCOMPARE(names, told);
+        QVERIFY(opens(example, u"/window"_s, { u"/window"_s, u"/by-window"_s }));
+        QCOMPARE(names, QSet<QString> { own });
+        const auto sleeps = [&](const QString& id)
+        {
+            popup.reset();
+            shown.reset();
+            m_engine->releaseProfile(id);
+            return QTest::qWaitFor([&] { return liveProfiles() == 0; }, LoadMs);
+        };
+        QVERIFY(sleeps(u"beta"_s));                         // Or its workers ask for themselves now and then, among the others.
+
+        for (const QString& id : { u"slack"_s, u"work"_s })
+        {
+            const Service slack = at(id, u"https://app.slack.com/client"_s);
+            QVERIFY(opens(slack, u"/page"_s, all));
+            QCOMPARE(names, told);
+            QVERIFY(sleeps(id));                            // And the next page gets a new profile.
+            QVERIFY(opens(slack, u"/window"_s, { u"/window"_s, u"/by-window"_s }));
+            QCOMPARE(names, told);
+            QVERIFY(sleeps(id));
+        }
 #else
         QSKIP("Edge names its own version to every app.");
 #endif

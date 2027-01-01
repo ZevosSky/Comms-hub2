@@ -9,7 +9,7 @@
  * behind "|", and a small picture in the form of tests/windows/Report.h. It also says whether the program would take the app for signed out.
  *
  * Each app is the program's own built-in one, so it is told what the program tells it: see userAgentFor(). Slack's two pages come a second
- * time as in an app that somebody has added by hand, with the engine's plain name. As long as Slack refuses that, it needs its exception.
+ * time with the engine's plain name, as an app gets it whose address is not Slack's. As long as Slack refuses that, it needs its exception.
  * "messages" is Google Messages as "+" offers it: the page of somebody whose phone is not paired yet.
  *
  * Where nothing can be typed in, no sign-in has come. Then the page is opened once more under the name that Slack gets, in an empty profile,
@@ -19,8 +19,8 @@
  * nothing to type in at all, but a button that leads to Google's sign-in, so there the pictures are to be compared.
  *
  * The pages run in the program's own engine library and with the package's Qt, so a site should see what it sees of the program. That is
- * not taken for granted: linux_lab.py opens a page of its own in both, in an app added by hand and in Slack, and compares. Its address is
- * <address> with "lab" or "slack" behind it.
+ * not taken for granted: linux_lab.py opens a page of its own in both, in an app added by hand, and compares. Its address is <address> with
+ * "lab" behind it. With "slack" behind it the page comes here alone, as in Slack.
  */
 #include "core/Catalog.h"
 #include "core/ConfigStore.h"
@@ -79,7 +79,7 @@ void runLoop(int ms)
     loop.exec();
 }
 
-/** For addresses that are none of the program's own apps. */
+/** For addresses that are none of the program's own apps. It has none itself, so it gets the engine's plain name wherever it goes. */
 Service addedByHand()
 {
     Service service;

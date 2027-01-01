@@ -60,6 +60,7 @@ public:
     void leaveFullScreen() override;
     void forgetPermissions() override;
     void setPace(Pace pace) override;
+    void setMuted(bool muted) override;
     void queryGuestState(bool askUnload, int timeoutMs, std::function<void(GuestState)> callback) override;
     QList<qint64> processIds() const override;
     bool isInCall() const override;

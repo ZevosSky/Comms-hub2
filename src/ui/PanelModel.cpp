@@ -240,7 +240,9 @@ Section Model::appSection(const HubSnapshot& snapshot) const
     background.items.append(snapshot.settings.notificationsEnabled
         ? switchItem(u"app.popups"_s, u"Pop-up alerts"_s, service.notifications.desktopEnabled, Verb::AppPopups, id)
         : factItem(u"app.popups"_s, u"Pop-up alerts"_s, u"off for all apps"_s));
-    background.items.append(switchItem(u"app.unread"_s, u"Unread count on the icon"_s, service.notifications.badgeEnabled, Verb::UnreadCount, id));
+    background.items.append(badges::isCounted(service)
+        ? switchItem(u"app.unread"_s, u"Unread count on the icon"_s, service.notifications.badgeEnabled, Verb::UnreadCount, id)
+        : factItem(u"app.unread"_s, u"Unread count on the icon"_s, u"only new alerts"_s));
     background.items.append(switchItem(u"app.awake"_s, u"Stay awake for alerts"_s, service.keepAlive, Verb::StayAwake, id,
         row->state.signedOut ? u"Signed out: no alerts until you sign in."_s
         : words::hasReminders(service) ? u"Without this, reminders wait while the app sleeps."_s : QString()));

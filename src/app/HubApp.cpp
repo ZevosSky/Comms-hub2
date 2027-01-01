@@ -1,7 +1,7 @@
 /**
  * @file HubApp.cpp
  * @brief Construction and shutdown, windows, and what the widgets ask for. The pages' side is in HubAppPages.cpp, the
- *        questions before something is closed for good are in HubAppLeaving.cpp.
+ *        questions before something is closed for good are in HubAppLeaving.cpp, the short checks in HubAppChecks.cpp.
  */
 #include "app/HubApp.h"
 
@@ -42,6 +42,7 @@
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPointer>
+#include <QScopedValueRollback>
 #include <QTimer>
 #include <QUuid>
 
@@ -112,7 +113,8 @@ void repairSelection(HubConfig& config)
 } // namespace
 
 HubApp::HubApp(HubOptions options, std::unique_ptr<Engine> engine)
-    : m_options(std::move(options)), m_screens(std::make_unique<ScreenWatch>()), m_engine(std::move(engine))
+    : m_options(std::move(options)), m_screens(std::make_unique<ScreenWatch>()), m_engine(std::move(engine)),
+      m_looks(monotonicMs(), m_options.lookTimes)
 {
     m_config = std::make_unique<ConfigStore>(m_options.dataFolder, m_options.electronFolder);
     m_prompts = std::make_unique<Prompts>();
@@ -154,8 +156,15 @@ HubApp::HubApp(HubOptions options, std::unique_ptr<Engine> engine)
         connect(m_notifier.get(), &Notifier::openRequested, this, &HubApp::reveal);
         connect(m_wake.get(), &WakeWatcher::retryWorthwhile, m_manager.get(), &ServiceManager::retryFailed);
         connect(m_wake.get(), &WakeWatcher::retryWorthwhile, this, &HubApp::checkForUpdatesAgain);
+        connect(m_wake.get(), &WakeWatcher::retryWorthwhile, this, [this]()
+        {
+            m_isGoingToSleep = false;
+            m_looks.retry(monotonicMs());
+            beatChecks();
+        });
         connect(m_wake.get(), &WakeWatcher::goingToSleep, this, [this]()
         {
+            m_isGoingToSleep = true;
             m_engine->writeSignIns([wake = QPointer<WakeWatcher>(m_wake.get())]() { if (wake) { wake->letSleep(); } });
         });
     }
@@ -169,6 +178,7 @@ HubApp::HubApp(HubOptions options, std::unique_ptr<Engine> engine)
     connect(m_manager.get(), &ServiceManager::stateChanged, this, &HubApp::onServiceState);
     connect(m_manager.get(), &ServiceManager::sleepRefused, this, &HubApp::onSleepRefused);
     connect(m_manager.get(), &ServiceManager::fellAsleep, this, &HubApp::onFellAsleep);
+    connect(m_manager.get(), &ServiceManager::lookBroke, this, &HubApp::onCheckBroke);
     connect(m_manager.get(), &ServiceManager::viewCreated, this, &HubApp::onViewCreated);
     connect(m_manager.get(), &ServiceManager::viewClosing, this, &HubApp::onViewClosing);
     connect(m_manager.get(), &ServiceManager::viewCreated, m_memory.get(), &MemoryStats::changed);
@@ -196,6 +206,7 @@ HubApp::HubApp(HubOptions options, std::unique_ptr<Engine> engine)
     connect(&m_trayGuard, &QTimer::timeout, this, &HubApp::watchTray);
     m_silenceTimer.setSingleShot(true);
     connect(&m_silenceTimer, &QTimer::timeout, this, [this]() { for (const QString& id : m_silence.keys()) { watchSilence(id); } });
+    connect(&m_lookTimer, &QTimer::timeout, this, &HubApp::beatChecks);
     connect(m_engine.get(), &Engine::outdated, this, &HubApp::onEngineOutdated);
     m_quietTimer.setInterval(m_options.quietCheckMs);
     connect(&m_quietTimer, &QTimer::timeout, this, &HubApp::restartEngineWhenQuiet);
@@ -210,6 +221,7 @@ HubApp::~HubApp()
     m_renderTimer.stop();
     m_foldTimer.stop();
     m_silenceTimer.stop();
+    m_lookTimer.stop();
     m_trayGuard.stop();
     m_quietTimer.stop();
     m_stepAside.stop();
@@ -410,6 +422,7 @@ void HubApp::saveNow()
     if (m_mainHome) { m_mainHome->takeNow(); }
     m_config->flush();
 
+    const QScopedValueRollback leaving(m_isLeaving, true);
     // The browser may be ended together with us, before it has written the latest sign-ins.
     QEventLoop waiting;
     bool isWritten = false;
@@ -451,7 +464,8 @@ void HubApp::restartEngineWhenQuiet()
         showStatus(u"A security update of the browser engine is waiting. Quit Comms Hub and start it again to use it."_s, Tone::Error);
     }
     m_quietChecks = isInUse() ? 0 : m_quietChecks + 1;
-    if (m_quietChecks < QuietChecksToRestart) { return; }
+    // The page of a check may be renewing its sign-in. The next time it is gone.
+    if (m_quietChecks < QuietChecksToRestart || !m_looks.running().isEmpty()) { return; }
     m_quietChecks = 0;
 
     // As before sleep, every page may object, and one that does not answer does. A page in error has nothing to lose.
@@ -767,7 +781,11 @@ void HubApp::onConfigChanged()
     if (m_tray && m_dockWay.problem.isEmpty()) { m_tray->setDockItem(dockMode() ? Tray::DockItem::Show : Tray::DockItem::Enter); }
     m_pace->setMaySlow(config.settings.slowUnusedPages && m_engine->canSlowPages());
     m_updates->setByItself(config.settings.installUpdates);
+    m_looks.setApps(config.services, monotonicMs());
     m_manager->sync(config);
+    // The number of a sleeping app is worth something only as long as somebody reads it again.
+    for (const Service& service : config.services) { if (!isChecked(service) && !m_manager->view(service.id)) { setUnread(service.id, 0); } }
+    followChecks();
     updateAttention();
     updateMemorySampling();
     scheduleRender();
@@ -775,6 +793,7 @@ void HubApp::onConfigChanged()
 
 void HubApp::onServiceState(const QString& id)
 {
+    followTakeover(id);
     const ServiceState state = m_manager->state(id);
     // What the last page counted is not known any more. Alerts did arrive, so they stay.
     if (state.signedOut) { setUnread(id, 0); }
@@ -805,7 +824,7 @@ void HubApp::watchSilence(const QString& id)
     const qint64 now = monotonicMs();
     if (!state.signedOut) { silence.signedOutAt.reset(); }
     else if (!silence.signedOutAt) { silence.signedOutAt = now; }
-    if (silence.told || !owner->keepAlive) { return; }
+    if (silence.told || !(owner->keepAlive || (state.signedOut && isChecked(*owner)))) { return; }
 
     // A page that is tried again by itself gets two more attempts, a sign-in page the time to pass by.
     const qint64 left = silence.signedOutAt ? *silence.signedOutAt + m_options.signedOutMs - now : 0;
@@ -813,9 +832,13 @@ void HubApp::watchSilence(const QString& id)
     const bool gone = silence.signedOutAt && left <= 0;
     if (!gone && !(failed && (state.givenUp || silence.failures >= AttemptsBeforeAlert))) { return; }
     silence.told = true;
-    if (isViewing(id)) { return; } // The page says it itself.
-    const QString text = words::silent(*owner, gone);
-    const bool shown = owner->notifications.desktopEnabled
+    if (!isViewing(id)) { tellSilence(*owner, words::silent(*owner, gone)); } // Else the page says it itself.
+}
+
+void HubApp::tellSilence(const Service& owner, const QString& text)
+{
+    const QString id = owner.id;
+    const bool shown = owner.notifications.desktopEnabled
         && showToast({ id, u"silent"_s, u"Comms Hub"_s, text, true, [this, id]() { activate(id); reveal(); }, {} });
     if (!shown) { showStatus(text); }
 }
@@ -843,7 +866,7 @@ const Service* HubApp::unsaidSleeper() const
     for (const QString& id : m_dozedOff)
     {
         const Service* owner = service(id);
-        if (!owner || owner->toldOfSleep || !owner->notifications.desktopEnabled || !words::hasAlerts(*owner)) { continue; }
+        if (!owner || owner->toldOfSleep || !owner->notifications.desktopEnabled || !words::hasAlerts(*owner) || isChecked(*owner)) { continue; }
         // Since then it may have been opened, put to sleep by the user or hidden.
         const ServiceState state = m_manager->state(id);
         if (state.status == ServiceStatus::Sleeping && !state.manuallySlept && !state.signedOut) { return owner; }
@@ -1135,7 +1158,7 @@ QString HubApp::saveService(const ServiceDraft& draft)
     });
     if (!service(next.id)) { return u"There is no room for another app. Remove one first."_s; }
     m_config->removeUnusedIcons();
-    const auto finish = [this, wanted, isOtherSite]()
+    const auto finish = [this, wanted, moves, isOtherSite]()
     {
         if (!service(wanted.id)) { return; }
         if (!wanted.enabled) { forgetAlerts(wanted.id); }
@@ -1146,6 +1169,7 @@ QString HubApp::saveService(const ServiceDraft& draft)
             service.enabled = wanted.enabled;
             service.keepAlive = wanted.keepAlive;
         });
+        if (moves) { setUnread(wanted.id, 0); }
         showStatus(u"Saved %1."_s.arg(wanted.name));
     };
     if (isNew && next.enabled) { uncoverPage(); }

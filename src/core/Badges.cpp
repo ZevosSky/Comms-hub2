@@ -41,7 +41,7 @@ int toCount(QStringView digits)
     return count;
 }
 
-/** "(3) Discord | #general", "[12] Chat", "(99+) Messenger". */
+/** "(3) Discord | #general", "[12] Chat", "(99+) WhatsApp". */
 QRegularExpressionMatch matchLeading(const QString& title)
 {
     static const QRegularExpression leading = pattern(uR"(^\s*[(\[]\s*([0-9][0-9.,\s]*)\+?\s*[)\]])"_s);
@@ -84,7 +84,7 @@ std::optional<int> parseGmail(const QString& title)
     return isInbox(label) ? std::optional<int>(0) : std::nullopt;
 }
 
-/** Discord, Messenger, Teams and WhatsApp put the count first and drop it when everything is read. */
+/** Discord, Teams and WhatsApp put the count first and drop it when everything is read. */
 std::optional<int> parseLeading(const QString& title)
 {
     const QRegularExpressionMatch match = matchLeading(title);
@@ -191,9 +191,11 @@ Format formatFor(const Service& service)
         return host == domain || (host.endsWith(domain) && host.at(host.size() - domain.size() - 1) == u'.');
     };
     if (host == "mail.google.com"_L1 || (host.isEmpty() && service.id == "gmail"_L1)) { return Format::Gmail; }
-    if (isOn("slack.com"_L1) || (host.isEmpty() && service.id == "slack"_L1)) { return Format::None; }
-    static constexpr QLatin1StringView leading[] { "discord.com"_L1, "facebook.com"_L1, "messenger.com"_L1, "teams.microsoft.com"_L1,
-                                                   "teams.live.com"_L1, "teams.cloud.microsoft"_L1, "whatsapp.com"_L1 };
+    // The number in Facebook's titles has its own notifications in it, on the page with the messages as well. Its other addresses lead there.
+    static constexpr QLatin1StringView silent[] { "slack.com"_L1, "facebook.com"_L1, "messenger.com"_L1, "fb.com"_L1, "fb.me"_L1, "m.me"_L1 };
+    if (std::ranges::any_of(silent, isOn) || (host.isEmpty() && service.id == "slack"_L1)) { return Format::None; }
+    static constexpr QLatin1StringView leading[] { "discord.com"_L1, "teams.microsoft.com"_L1, "teams.live.com"_L1, "teams.cloud.microsoft"_L1,
+                                                   "whatsapp.com"_L1 };
     return std::ranges::any_of(leading, isOn) ? Format::Leading : Format::Generic;
 }
 
@@ -221,6 +223,14 @@ std::optional<int> parseTitle(const QString& title, const Service& service)
     case Format::None: break;
     }
     return std::nullopt;
+}
+
+bool isCounted(const Service& service)
+{
+    const catalog::App* const app = catalog::forAddress(service.url);
+    const catalog::Title title = app ? app->title : catalog::Title::AsBefore;
+    const bool hasFormat = title == catalog::Title::AsBefore ? formatFor(service) != Format::None : title != catalog::Title::None;
+    return service.badgeFromTitle && hasFormat;
 }
 
 QString format(int count)

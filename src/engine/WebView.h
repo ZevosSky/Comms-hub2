@@ -184,6 +184,8 @@ public:
      * (messages still arrive) but the engine trims its memory. One that has not been told anything runs at full speed.
      */
     virtual void setPace(Pace pace) = 0;
+    /** Nobody hears the page, whatever it plays, until this is called with false. Good before the first load() and across pages. */
+    virtual void setMuted(bool) {}
 
     /**
      * Asks every frame. The callback runs once, unless this view is destroyed first: after timeoutMs in which nothing was heard

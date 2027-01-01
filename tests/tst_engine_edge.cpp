@@ -7,12 +7,14 @@
 #include "engine/common/GraphicsCard.h"
 #ifdef _WIN32
 #include "boxes/Box.h"
+#include "core/ServiceManager.h"
 #include "engine/common/SignInDialog.h"
 #include "engine/webview2/WebView2ProfileEraser.h"
 #include "engine/webview2/WebView2View.h"
 #endif
 
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QScopeGuard>
 #include <QTemporaryDir>
@@ -25,6 +27,7 @@ using namespace Qt::StringLiterals;
 #include <array>
 #include <cstring>
 #include <cwchar>
+#include <list>
 #include <map>
 #include <set>
 #include <type_traits>
@@ -209,6 +212,8 @@ struct Edge
         page.tells(&ICoreWebView2_4::add_DownloadStarting, downloadStarting);
         page.tells(&ICoreWebView2_24::add_NotificationReceived, notificationReceived);
         page.tells(&ICoreWebView2::add_NavigationStarting, navigationStarting);
+        page.tells(&ICoreWebView2::add_ContentLoading, contentLoading);
+        page.tells(&ICoreWebView2::add_NavigationCompleted, navigationCompleted);
         page.tells(&ICoreWebView2_10::add_BasicAuthenticationRequested, passwordRequested);
         page.on(&ICoreWebView2::CallDevToolsProtocolMethod, [this](LPCWSTR method, LPCWSTR with, ICoreWebView2CallDevToolsProtocolMethodCompletedHandler* waits)
         {
@@ -288,6 +293,24 @@ struct Edge
         return args.calls(&ICoreWebView2NavigationStartingEventArgs::put_Cancel) == 0;
     }
 
+    /** A document has come. `own`: one of Edge's, because there is none of the server's. */
+    void documentComes(bool own)
+    {
+        Fake args;
+        args.gives(&ICoreWebView2ContentLoadingEventArgs::get_IsErrorPage, own ? TRUE : FALSE);
+        event([&] { contentLoading->Invoke(page.as<ICoreWebView2>(), args.as<ICoreWebView2ContentLoadingEventArgs>()); });
+    }
+
+    /** All of it, and this is what the server said. */
+    void navigationEnds(int status)
+    {
+        Fake args;
+        args.gives(&ICoreWebView2NavigationCompletedEventArgs::get_NavigationId, navigations);
+        args.gives(&ICoreWebView2NavigationCompletedEventArgs::get_IsSuccess, status < 400 ? TRUE : FALSE);
+        args.gives(&ICoreWebView2NavigationCompletedEventArgs2::get_HttpStatusCode, status);
+        event([&] { navigationCompleted->Invoke(page.as<ICoreWebView2>(), args.as<ICoreWebView2NavigationCompletedEventArgs>()); });
+    }
+
     /** To what the app has asked over DevTools. */
     void answer(HRESULT result)
     {
@@ -332,6 +355,8 @@ struct Edge
     Fake box;
     Fake boxWaits;
     ComPtr<ICoreWebView2NavigationStartingEventHandler> navigationStarting;
+    ComPtr<ICoreWebView2ContentLoadingEventHandler> contentLoading;
+    ComPtr<ICoreWebView2NavigationCompletedEventHandler> navigationCompleted;
     ComPtr<ICoreWebView2BasicAuthenticationRequestedEventHandler> passwordRequested;
     ComPtr<ICoreWebView2ProcessFailedEventHandler> processFailed;
     ComPtr<ICoreWebView2PermissionRequestedEventHandler> permissionRequested;
@@ -382,6 +407,50 @@ struct Asking
     QString given;
 };
 
+/** A page in a window that does with it what the program does: it lies behind words until it has come, and is taken out once it has failed. */
+struct Opened
+{
+    explicit Opened(Edge& of) : edge(of)
+    {
+        edge.page.on(&ICoreWebView2::Navigate, [](LPCWSTR) { return S_OK; });
+        edge.page.gives(&ICoreWebView2::get_Source, Address);
+        view.widget()->setParent(&window);
+        view.widget()->hide();                              // Or it would be shown with the window.
+        window.show();
+        QObject::connect(&view, &WebView::loadingChanged, &window, [this](bool on) { isLoading = on; });
+        QObject::connect(&view, &WebView::navigationCommitted, &window, [this] { ++documents; view.widget()->show(); });
+        QObject::connect(&view, &WebView::loadFailed, &window, [this](LoadFailure, const QString& message)
+        {
+            failures.append(message);
+            view.widget()->setParent(nullptr);
+        });
+        view.load(QUrl(QString::fromWCharArray(Address)));
+    }
+    ~Opened() { view.widget()->setParent(nullptr); }
+
+    bool isThere() { return QTest::qWaitFor([&] { return edge.page.calls(&ICoreWebView2::Navigate) == 1; }); }
+    SignInDialog* box() { return view.widget()->findChild<SignInDialog*>(); }
+    void answer(const QString& word)
+    {
+        for (QLineEdit* const field : box()->findChildren<QLineEdit*>()) { field->setText(word); }
+        box()->accept();
+    }
+    Asking& serverAsks() { return asked.emplace_back(edge, L"https://edge.invalid/mail", L"Basic realm=\"mail\""); }
+
+    Edge& edge;
+    std::list<Asking> asked; ///< Longer there than the page, which may still have an answer for them.
+    QTemporaryDir folder;
+    Delegate delegate;
+    QWidget window;
+    View view { std::make_shared<Runtime>(Edge::loader(), folder.path()), QString::fromWCharArray(Profile), Service {}, delegate };
+    bool isLoading = false;
+    int documents = 0;
+    QStringList failures;
+};
+
+constexpr auto New = COREWEBVIEW2_NAVIGATION_KIND_NEW_DOCUMENT;
+constexpr auto Again = COREWEBVIEW2_NAVIGATION_KIND_RELOAD;
+
 } // namespace
 
 #endif
@@ -410,6 +479,16 @@ private slots:
     void aFolderThatStaysTakenIsNoReasonToGiveUp();
     void aTypedPasswordIsSent();
     void aPasswordIsNotAskedForAnybody();
+    void saysWhenThePageHasDrawn();
+    void theQuestionComesWhateverEdgeSaysFirst_data();
+    void theQuestionComesWhateverEdgeSaysFirst();
+    void anErrorWithoutAPageIsTold();
+    void wrongPasswordsEndWithThePageOfTheServer();
+    void aReloadKeepsTheQuestion();
+    void theQuestionGoesWithItsPage();
+    void aBoxThatIsDestroyedIsANo();
+    void aPageIsMutedBeforeItGoesAnywhere();
+    void aCheckTakesNoHeldCookiesForASignOut();
 };
 
 void TestEdge::initTestCase()
@@ -561,7 +640,6 @@ void TestEdge::pageEnds()
 void TestEdge::aReloadSendsNoFormUnasked()
 {
 #ifdef Q_OS_WIN
-    constexpr auto Again = COREWEBVIEW2_NAVIGATION_KIND_RELOAD;
     QTemporaryDir folder;
     Edge edge;
     edge.page.on(&ICoreWebView2::Navigate, [](LPCWSTR) { return S_OK; });
@@ -573,7 +651,7 @@ void TestEdge::aReloadSendsNoFormUnasked()
     view.load(QUrl(QString::fromWCharArray(Address)));
     QTRY_COMPARE(edge.page.calls(&ICoreWebView2::Navigate), 1);
     const auto reloads = [&edge] { return edge.sent.filter(u"Page.reload"_s); };
-    QVERIFY(edge.mayGo(COREWEBVIEW2_NAVIGATION_KIND_NEW_DOCUMENT, true)); // The form is sent for the first time.
+    QVERIFY(edge.mayGo(New, true));                         // The form is sent for the first time.
 
     view.reload(false);
     QVERIFY(!edge.mayGo(Again, true));
@@ -582,7 +660,7 @@ void TestEdge::aReloadSendsNoFormUnasked()
     view.reloadWithForm(false);
     QVERIFY(edge.mayGo(Again, true));
     view.reload(true);
-    QVERIFY(edge.mayGo(COREWEBVIEW2_NAVIGATION_KIND_NEW_DOCUMENT, true)); // The page was faster with a form of its own.
+    QVERIFY(edge.mayGo(New, true));                         // The page was faster with a form of its own.
     QVERIFY(!edge.mayGo(Again, true));
     QTRY_COMPARE(held, (QList<bool> { false, true }));
     QVERIFY(edge.mayGo(Again, true));                       // Not ours, but from Edge's menu or the page itself.
@@ -942,6 +1020,403 @@ void TestEdge::aPasswordIsNotAskedForAnybody()
     edge.processEnds(COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED);
     QTRY_VERIFY(!box());
     QVERIFY(open.isRefused());
+#endif
+}
+
+/** Until then the page before it lies over it, which may not lose its picture either. */
+void TestEdge::saysWhenThePageHasDrawn()
+{
+#ifdef Q_OS_WIN
+    QTemporaryDir folder;
+    Edge edge;
+    Delegate delegate;
+    QList<COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL> levels;
+    edge.page.on(&ICoreWebView2_19::put_MemoryUsageTargetLevel, [&](COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL level) { levels.append(level); return S_OK; });
+    auto runtime = std::make_shared<Runtime>(Edge::loader(), folder.path());
+    Service service;
+    auto view = std::make_unique<View>(runtime, QString::fromWCharArray(Profile), service, delegate);
+    auto* const page = qobject_cast<NativePage*>(view->widget());
+    QVERIFY(page);
+    int drawn = 0;
+    connect(page, &NativePage::drawn, this, [&drawn] { ++drawn; });
+    view->load(QUrl(QString::fromWCharArray(Address)));
+    QTRY_COMPARE(edge.page.calls(&ICoreWebView2::Navigate), 1);
+
+    const auto asked = [&] { return edge.sent.filter(u"requestAnimationFrame(next)"_s).size(); };
+    const auto answer = [&](LPCWSTR json)
+    {
+        for (const auto& waits : std::exchange(edge.unanswered, {})) { waits->Invoke(S_OK, json); }
+    };
+    constexpr auto Drawn = L"{\"result\":{\"type\":\"number\",\"value\":1}}";
+    QCOMPARE(asked(), 0);
+    page->show();
+    QCOMPARE(asked(), 1);
+    QVERIFY(edge.sent.filter(u"requestAnimationFrame(next)"_s).constFirst().contains(u"\"awaitPromise\":true"_s));
+    QCOMPARE(drawn, 0);
+    answer(Drawn);
+    QCOMPARE(drawn, 1);
+
+    page->hide();
+    page->show();
+    page->hide();
+    answer(Drawn);                                          // Nothing of it is on the screen.
+    QCOMPARE(drawn, 1);
+    page->show();
+    answer(L"{}");                                          // Its document has gone in the meantime.
+    QCOMPARE(drawn, 1);
+    QCOMPARE(asked(), 3);
+
+    levels.clear();
+    page->setEnabled(false);                                // Another page comes, and this one is seen for a moment longer.
+    view->setPace(Pace::Hidden);
+    QVERIFY(!levels.contains(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW));
+    page->hide();
+    page->setEnabled(true);
+    QCOMPARE(levels.constLast(), COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW);
+    view->setPace(Pace::Full);
+    QCOMPARE(levels.constLast(), COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL);
+    view.reset();
+    runtime.reset();
+#endif
+}
+
+/**
+ * Edge ends the navigation as failed, with an empty page, and asks. On a PC that has much to do all of it arrives at once, and then the order
+ * of things in the program is another one.
+ */
+void TestEdge::theQuestionComesWhateverEdgeSaysFirst_data()
+{
+#ifdef Q_OS_WIN
+    QTest::addColumn<QString>("order"); // p: the empty page, e: the end, q: the question, a space: the program gets to do something
+    QTest::newRow("question, end") << u"pqe"_s;
+    QTest::newRow("question, its box, end") << u"pq e"_s;
+    QTest::newRow("end, question") << u"peq"_s;
+    QTest::newRow("end, and a while later the question") << u"pe q"_s;
+    QTest::newRow("question before all others") << u"qpe"_s;
+#endif
+}
+
+void TestEdge::theQuestionComesWhateverEdgeSaysFirst()
+{
+#ifdef Q_OS_WIN
+    QFETCH(QString, order);
+    Edge edge;
+    Opened page(edge);
+    QVERIFY2(page.isThere(), qPrintable(page.failures.join(u'\n')));
+    QVERIFY(edge.mayGo(New, false));
+    Asking* server = nullptr;
+    for (const QChar step : std::as_const(order))
+    {
+        if (step == u'p') { edge.documentComes(true); }
+        else if (step == u'e') { edge.navigationEnds(401); }
+        else if (step == u'q') { server = &page.serverAsks(); }
+        else { QTest::qWait(300); }
+    }
+    QTRY_VERIFY(page.box());
+    QVERIFY(!server->isCancelled);
+    QTest::qWait(100);
+    QVERIFY(page.box());
+    QVERIFY2(page.failures.isEmpty(), qPrintable(page.failures.join(u'\n')));
+    QVERIFY(page.isLoading);
+
+    // After a no Edge loads it again, and this time shows what the server has sent.
+    page.box()->reject();
+    QTRY_VERIFY(server->isRefused());
+    QVERIFY(edge.mayGo(Again, false));
+    edge.documentComes(false);
+    edge.navigationEnds(401);
+    QVERIFY(!page.isLoading);
+    QCOMPARE(page.documents, 1);
+    QVERIFY(page.view.widget()->isVisible());
+
+    // Whoever wants to be asked after all reloads.
+    page.view.reload(false);
+    QTRY_VERIFY(edge.sent.join(u'\n').contains(u"Page.reload"_s));
+    QVERIFY(edge.mayGo(Again, false));
+    edge.documentComes(true);
+    edge.navigationEnds(401);
+    page.serverAsks();
+    QTRY_VERIFY(page.box());
+    QVERIFY(page.failures.isEmpty());
+#endif
+}
+
+void TestEdge::anErrorWithoutAPageIsTold()
+{
+#ifdef Q_OS_WIN
+    const QString alone = u"The site answered with error 401 and nothing else."_s;
+    {
+        Edge edge;
+        Opened page(edge);
+        QVERIFY2(page.isThere(), qPrintable(page.failures.join(u'\n')));
+        QVERIFY(edge.mayGo(New, false));
+        edge.documentComes(true);
+        edge.navigationEnds(500);
+        QCOMPARE(page.failures, QStringList { u"The site answered with error 500 and nothing else."_s });
+        QVERIFY(!page.isLoading);
+    }
+    {
+        // Nobody asks: the server has not said what it wants.
+        Edge edge;
+        Opened page(edge);
+        QVERIFY2(page.isThere(), qPrintable(page.failures.join(u'\n')));
+        QVERIFY(edge.mayGo(New, false));
+        edge.documentComes(true);
+        edge.navigationEnds(401);
+        QVERIFY(page.failures.isEmpty());
+        QTRY_COMPARE(page.failures, QStringList { alone });
+        QVERIFY(!page.isLoading);
+    }
+    {
+        // It asks, and has nothing to show to whoever does not answer.
+        Edge edge;
+        Opened page(edge);
+        QVERIFY2(page.isThere(), qPrintable(page.failures.join(u'\n')));
+        QVERIFY(edge.mayGo(New, false));
+        edge.documentComes(true);
+        edge.navigationEnds(401);
+        const Asking& server = page.serverAsks();
+        QTRY_VERIFY(page.box());
+        page.box()->reject();
+        QTRY_VERIFY(server.isRefused());
+        QVERIFY(edge.mayGo(Again, false));
+        edge.documentComes(true);
+        edge.navigationEnds(401);
+        QTRY_COMPARE(page.failures, QStringList { alone });
+        QVERIFY(!page.isLoading);
+        QTest::qWait(3500);
+        QCOMPARE(page.failures.size(), 1);
+    }
+#endif
+}
+
+void TestEdge::wrongPasswordsEndWithThePageOfTheServer()
+{
+#ifdef Q_OS_WIN
+    Edge edge;
+    Opened page(edge);
+    QVERIFY2(page.isThere(), qPrintable(page.failures.join(u'\n')));
+    for (int attempt = 0; attempt < 3; ++attempt)
+    {
+        QVERIFY(edge.mayGo(attempt == 0 ? New : Again, false));
+        edge.documentComes(true);
+        const Asking& server = page.serverAsks();
+        edge.navigationEnds(401);
+        QTRY_VERIFY(page.box());
+        page.answer(u"wrong"_s);
+        QTRY_COMPARE(server.isCancelled, false);
+        QCOMPARE(server.given, u"wrong:wrong"_s);
+        QTRY_VERIFY(!page.box());
+    }
+    QVERIFY(edge.mayGo(Again, false));
+    edge.documentComes(true);
+    const Asking& oneTooMany = page.serverAsks();
+    edge.navigationEnds(401);
+    QTRY_VERIFY(oneTooMany.isRefused());
+    QVERIFY(!page.box());
+    QVERIFY(edge.mayGo(Again, false));
+    edge.documentComes(false);
+    edge.navigationEnds(401);
+    QCOMPARE(page.documents, 1);
+    QVERIFY(!page.isLoading);
+    QVERIFY(page.failures.isEmpty());
+#endif
+}
+
+void TestEdge::aReloadKeepsTheQuestion()
+{
+#ifdef Q_OS_WIN
+    Edge edge;
+    Opened page(edge);
+    QVERIFY2(page.isThere(), qPrintable(page.failures.join(u'\n')));
+    QVERIFY(edge.mayGo(New, false));
+    edge.documentComes(true);
+    edge.navigationEnds(401);
+    const Asking& first = page.serverAsks();
+    QTRY_VERIFY(page.box());
+    QTest::qWait(3500); // However long somebody thinks about it.
+    QVERIFY(page.box());
+    QVERIFY(page.isLoading);
+    page.view.reload(false);
+    QCOMPARE(edge.page.calls(&ICoreWebView2::Navigate), 2); // Not a reload, which would be one of the empty page.
+    QVERIFY(edge.mayGo(New, false));
+    edge.documentComes(true);
+    edge.navigationEnds(401);
+    const Asking& second = page.serverAsks();
+    QTest::qWait(100);
+    QCOMPARE(page.view.widget()->findChildren<SignInDialog*>().size(), 1);
+    page.answer(u"ann"_s);
+    QTRY_COMPARE(second.given, u"ann:ann"_s);
+    QCOMPARE(second.isCancelled, false);
+    QCOMPARE(first.given, second.given);
+    QVERIFY(edge.mayGo(Again, false));
+    edge.documentComes(false);
+    edge.navigationEnds(200);
+    QVERIFY(!page.isLoading);
+    QVERIFY(page.failures.isEmpty());
+#endif
+}
+
+void TestEdge::theQuestionGoesWithItsPage()
+{
+#ifdef Q_OS_WIN
+    Edge edge;
+    Opened page(edge);
+    QVERIFY2(page.isThere(), qPrintable(page.failures.join(u'\n')));
+    QVERIFY(edge.mayGo(New, false));
+    edge.documentComes(true);
+    const Asking& first = page.serverAsks();
+    edge.navigationEnds(401);
+    QTRY_VERIFY(page.box());
+    page.window.showMinimized(); // To look the password up.
+    QTest::qWait(50);
+    page.window.showNormal();
+    QTest::qWait(50);
+    QVERIFY(page.box() && page.box()->isVisible());
+    QVERIFY(!first.isCancelled);
+
+    // Another app comes to the front. Until its page has drawn, this one is still seen, but disabled.
+    page.view.widget()->show();
+    page.view.widget()->setEnabled(false);
+    QTRY_VERIFY(!page.box());
+    QVERIFY(first.isRefused());
+    QVERIFY(page.view.widget()->isVisible());
+    page.view.widget()->setParent(nullptr);
+    page.view.widget()->setEnabled(true);
+
+    // It does so between Edge's question and the box.
+    page.view.widget()->setParent(&page.window);
+    QVERIFY(edge.mayGo(Again, false));
+    edge.documentComes(true);
+    const Asking& second = page.serverAsks();
+    QVERIFY(!second.isCancelled);
+    page.view.widget()->setParent(nullptr);
+    edge.navigationEnds(401);
+    QTRY_VERIFY(second.isRefused());
+    QVERIFY(!page.box());
+
+    // Now the app itself goes, to a page that asks for nothing.
+    page.view.widget()->setParent(&page.window);
+    QVERIFY(edge.mayGo(Again, false));
+    edge.documentComes(true);
+    edge.navigationEnds(401);
+    const Asking& third = page.serverAsks();
+    QTRY_VERIFY(page.box());
+    QVERIFY(edge.mayGo(New, false));
+    edge.documentComes(false);
+    QVERIFY(third.isRefused());
+    QTRY_VERIFY(!page.box());
+    edge.navigationEnds(200);
+    QVERIFY(!page.isLoading);
+    QVERIFY(page.failures.isEmpty());
+#endif
+}
+
+/** As with the window that it belongs to. Then it does not say that it has finished, and nothing else would end the loading. */
+void TestEdge::aBoxThatIsDestroyedIsANo()
+{
+#ifdef Q_OS_WIN
+    Edge edge;
+    Opened page(edge);
+    QVERIFY2(page.isThere(), qPrintable(page.failures.join(u'\n')));
+    QVERIFY(edge.mayGo(New, false));
+    edge.documentComes(true);
+    edge.navigationEnds(401);
+    const Asking& server = page.serverAsks();
+    QTRY_VERIFY(page.box());
+    QTest::qWait(3500);                                     // Longer than the program waits for a question.
+    delete page.box();
+    QVERIFY(server.isRefused());
+    QTRY_COMPARE(page.failures.size(), 1);
+    QVERIFY(!page.isLoading);
+#endif
+}
+
+void TestEdge::aPageIsMutedBeforeItGoesAnywhere()
+{
+#ifdef Q_OS_WIN
+    for (const bool isMuted : { false, true })
+    {
+        QTemporaryDir folder;
+        Edge edge;
+        QList<BOOL> said;
+        QList<BOOL> atFirst { -1 };
+        edge.page.on(&ICoreWebView2_8::put_IsMuted, [&](BOOL muted) { said.append(muted); return S_OK; });
+        edge.page.on(&ICoreWebView2::Navigate, [&](LPCWSTR) { atFirst = said; return S_OK; });
+        Delegate delegate;
+        const auto runtime = std::make_shared<Runtime>(Edge::loader(), folder.path());
+        View view(runtime, QString::fromWCharArray(Profile), Service {}, delegate);
+        if (isMuted) { view.setMuted(true); }
+        view.load(QUrl(QString::fromWCharArray(Address)));
+        QTRY_COMPARE(edge.page.calls(&ICoreWebView2::Navigate), 1);
+        QCOMPARE(atFirst, isMuted ? QList<BOOL> { TRUE } : QList<BOOL>());
+        view.setMuted(!isMuted);
+        view.setMuted(!isMuted);
+        QCOMPARE(said, isMuted ? (QList<BOOL> { TRUE, FALSE }) : QList<BOOL> { TRUE });
+    }
+#endif
+}
+
+/** A backup or a virus scanner has them. Then Edge comes with none, and its page would look signed out. So there is no page, and no answer. */
+void TestEdge::aCheckTakesNoHeldCookiesForASignOut()
+{
+#ifdef Q_OS_WIN
+    QTemporaryDir folder;
+    const QString profile = QString::fromWCharArray(Profile);
+    const QString inside = folder.path() + u"/EBWebView/"_s + profile + u"/Network/"_s;
+    QVERIFY(QDir().mkpath(inside));
+    QFile known(folder.path() + u"/profiles-opened.txt"_s); // Those in which our cookie was the last time.
+    QVERIFY(known.open(QIODevice::WriteOnly) && known.write(profile.toUtf8()) > 0);
+    known.close();
+    HANDLE held = CreateFileW(QDir::toNativeSeparators(inside + u"Cookies"_s).toStdWString().c_str(), GENERIC_READ, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
+    QVERIFY(held != INVALID_HANDLE_VALUE);
+    const auto letGo = [&held] { if (held != INVALID_HANDLE_VALUE) { CloseHandle(std::exchange(held, INVALID_HANDLE_VALUE)); } };
+    const auto atLast = qScopeGuard(letGo);
+
+    Edge edge;
+    Fake cookies { S_OK };
+    Fake list;
+    Fake ours;
+    edge.page.gives(&ICoreWebView2_2::get_CookieManager, cookies);
+    cookies.on(&ICoreWebView2CookieManager::GetCookies, [&list](LPCWSTR, ICoreWebView2GetCookiesCompletedHandler* waits)
+    {
+        return waits->Invoke(S_OK, list.as<ICoreWebView2CookieList>());
+    });
+    list.on(&ICoreWebView2CookieList::get_Count, [&held](UINT* count) { *count = held == INVALID_HANDLE_VALUE ? 1 : 0; return S_OK; });
+    list.on(&ICoreWebView2CookieList::GetValueAtIndex, [&ours](UINT, ICoreWebView2Cookie** cookie)
+    {
+        *cookie = ours.as<ICoreWebView2Cookie>();
+        (*cookie)->AddRef();
+        return S_OK;
+    });
+    ours.gives(&ICoreWebView2Cookie::get_Domain, L"opened.comms-hub.invalid");
+    edge.page.on(&ICoreWebView2::Navigate, [](LPCWSTR) { return S_OK; });
+
+    Delegate delegate;
+    const auto runtime = std::make_shared<Runtime>(Edge::loader(), folder.path());
+    QElapsedTimer clock;
+    clock.start();
+    ServiceManager manager([&](const Service& service) { return std::make_unique<View>(runtime, profile, service, delegate); },
+                           [&clock] { return clock.elapsed(); });
+    HubConfig config;
+    Service mail;
+    mail.id = u"mail"_s;
+    mail.url = QUrl(u"https://mail.google.com/"_s);
+    mail.shortChecks = true;
+    config.services = { mail };
+    manager.sync(config);
+    QStringList broke;
+    connect(&manager, &ServiceManager::lookBroke, this, [&broke](const QString& id) { broke.append(id); });
+    QVERIFY(manager.look(mail.id));
+    QTRY_COMPARE_WITH_TIMEOUT(broke, QStringList { mail.id }, 40'000); // Edge's file is waited for first.
+    QVERIFY(!manager.isLooking(mail.id));
+    QVERIFY(!manager.state(mail.id).signedOut);
+    QCOMPARE(edge.page.calls(&ICoreWebView2::Navigate), 0);
+
+    letGo();
+    QVERIFY(QTest::qWaitFor([&] { return manager.look(mail.id); })); // When the last page has gone.
+    QTRY_COMPARE_WITH_TIMEOUT(edge.page.calls(&ICoreWebView2::Navigate), 1, 20'000);
+    QCOMPARE(broke.size(), 1);
 #endif
 }
 

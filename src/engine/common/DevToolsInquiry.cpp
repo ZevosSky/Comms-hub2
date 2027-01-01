@@ -77,7 +77,9 @@ void DevToolsInquiry::evaluate(const QString& script, std::function<void(const Q
     {
         if (!since.expired()) { answer(result ? result->value("result"_L1)["value"_L1] : QJsonValue()); }
     };
-    if (!m_send({}, u"Runtime.evaluate"_s, evaluation(script), reply))
+    QJsonObject parameters = evaluation(script);
+    parameters.insert(u"awaitPromise"_s, true);
+    if (!m_send({}, u"Runtime.evaluate"_s, parameters, reply))
     {
         QMetaObject::invokeMethod(this, [reply] { reply(nullptr); }, Qt::QueuedConnection);
     }

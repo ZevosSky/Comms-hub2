@@ -83,20 +83,19 @@ void CoreBadgesTest::title_data()
     discord(u"(2024) Discord"_s, 2024);
     discord(u"Discord (3)"_s, 0);
     discord(u"(99999999999999999999) Discord"_s, 99999);
-    const auto messenger = [&](const QString& title, int expected) { row(u"messenger"_s, u"https://www.facebook.com/messages/"_s, title, expected); };
-    messenger(u"(1) Messenger | Facebook"_s, 1);
-    messenger(u"Messenger | Facebook"_s, 0);
-    messenger(u"Bob Smith messaged you"_s, Nothing);
-    messenger(u"Bob sent you a message"_s, Nothing);
-    messenger(u"Bob sent an attachment"_s, Nothing);
-    messenger(u"New Messages!"_s, Nothing);
-    messenger(u"Newsmessages"_s, 0);
+    const auto whatsapp = [&](const QString& title, int expected) { row(u"custom"_s, u"https://web.whatsapp.com/"_s, title, expected); };
+    whatsapp(u"(4) WhatsApp"_s, 4);
+    whatsapp(u"WhatsApp"_s, 0);
+    whatsapp(u"Bob Smith messaged you"_s, Nothing);
+    whatsapp(u"Bob sent you a message"_s, Nothing);
+    whatsapp(u"Bob sent an attachment"_s, Nothing);
+    whatsapp(u"New Messages!"_s, Nothing);
+    whatsapp(u"Newsmessages"_s, 0);
     const auto teams = [&](const QString& title, int expected) { row(u"teams"_s, u"https://teams.microsoft.com/v2/"_s, title, expected); };
     teams(u"(2) Chat | Microsoft Teams"_s, 2);
     teams(u"Chat | Microsoft Teams"_s, 0);
     teams(u"Alice is calling"_s, Nothing);
     row(u"teams"_s, u"https://teams.cloud.microsoft/"_s, u"(2026) Chat"_s, 2026);
-    row(u"custom"_s, u"https://web.whatsapp.com/"_s, u"(4) WhatsApp"_s, 4);
 
     // Other apps: a leading count or an inbox count, never a number in the middle of a title.
     const auto site = [&](const QString& title, int expected) { row(u"custom"_s, u"https://chat.example.com/"_s, title, expected); };
@@ -128,6 +127,8 @@ void CoreBadgesTest::title_data()
     // The format is chosen by host, and a look-alike host is just another site.
     row(u"custom"_s, u"https://notdiscord.com/"_s, u"(2026) Chat"_s, 0);
     row(u"custom"_s, u"https://discord.com.example.org/"_s, u"(2026) Chat"_s, 0);
+    row(u"custom"_s, u"https://notfacebook.com/"_s, u"(3) Chat"_s, 3);
+    row(u"custom"_s, u"https://team.me/"_s, u"(3) Chat"_s, 3);
 }
 
 void CoreBadgesTest::title()
@@ -141,14 +142,29 @@ void CoreBadgesTest::title()
 
 void CoreBadgesTest::appsWithoutTitleCounts()
 {
-    const Service slack = service(u"slack"_s, u"https://app.slack.com/client"_s);
-    QCOMPARE(badges::parseTitle(u"Slack | general | Acme"_s, slack), std::nullopt);
-    QCOMPARE(badges::parseTitle(u"(2) anything"_s, slack), std::nullopt);
+    // Facebook's own notifications are in the number of its titles, and none of them is a message.
+    for (const char* address : { "https://app.slack.com/client", "https://www.facebook.com/messages/", "https://www.facebook.com/messages/t/1", "https://www.facebook.com/",
+                                 "https://facebook.com/messages/", "https://m.facebook.com/", "https://www.messenger.com/", "https://messenger.com/t/1",
+                                 "https://fb.com/messages/", "https://www.fb.com/", "https://m.me/somebody", "https://fb.me/somebody",
+                                 "https://outlook.live.com/mail/0/" })
+    {
+        const Service silent = service(u"custom"_s, QString::fromLatin1(address));
+        QVERIFY2(!badges::isCounted(silent), address);
+        for (const QString& title : { u"(2) anything"_s, u"(1) Messenger | Facebook"_s, u"(20+) Facebook"_s, u"Messenger | Facebook"_s, u"Slack | general | Acme"_s })
+        {
+            QCOMPARE(badges::parseTitle(title, silent), std::nullopt);
+        }
+    }
+    for (const char* address : { "https://mail.google.com/mail/", "https://discord.com/app", "https://mail.yahoo.com/", "https://chat.example.com/" })
+    {
+        QVERIFY2(badges::isCounted(service(u"custom"_s, QString::fromLatin1(address))), address);
+    }
 
     Service quiet = service(u"custom"_s, u"https://chat.example.com/"_s);
     QCOMPARE(badges::parseTitle(u"(2) anything"_s, quiet), std::optional<int>(2));
     quiet.badgeFromTitle = false;
     QCOMPARE(badges::parseTitle(u"(2) anything"_s, quiet), std::nullopt);
+    QVERIFY(!badges::isCounted(quiet));
 }
 
 void CoreBadgesTest::onlyTheStartIsRead()

@@ -252,6 +252,13 @@ QString silent(const Service& service, bool signedOut)
         + (hasReminders(service) ? QStringLiteral("Reminders") : QStringLiteral("Messages")) + QStringLiteral(" do not arrive."));
 }
 
+QString unread(int count) { return QString::number(count) + QStringLiteral(" unread"); }
+
+QString notChecked(const QString& name)
+{
+    return about({}, name, QStringLiteral(" can't be checked right now. Comms Hub keeps trying."));
+}
+
 QString closing(const Settings& settings)
 {
     if (settings.closeToTray)
@@ -609,6 +616,7 @@ QString advice(const QUrl& address)
     if (is("icloud")) { return QStringLiteral("Tick “Keep me signed in”, or it soon asks again. It gives no unread count here, and its alerts may not arrive."); }
     if (is("proton")) { return QStringLiteral("Tick “Keep me signed in”, or it asks again after a sleep."); }
     if (is("fastmail")) { return QStringLiteral("Tick “Keep me logged in”, or it asks again after a sleep."); }
+    if (is("messenger")) { return QStringLiteral("It gives no unread count here, and its alerts may not arrive."); }
     if (is("google-messages"))
     {
         return QStringLiteral("Sign in with the Google account that Google Messages uses on your Android phone, and confirm it there. The phone has to stay online.");

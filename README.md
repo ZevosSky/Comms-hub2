@@ -4,7 +4,8 @@ Gmail, Discord, Messenger, Slack, Teams and any other web app in one window, wit
 memory back.
 
 **There is no release yet.** This page describes the first one. So far it has run with pages made for the tests, and on Linux its engine has also
-opened the public sign-in pages of some services. Nobody has signed in to a real account with it.
+opened the public sign-in pages of some services. On one PC with Windows 11 Google, Discord and Messenger have let somebody sign in. Whether they stay
+signed in from day to day is not known yet.
 
 ## Before you install it
 
@@ -73,8 +74,8 @@ Electron's Node.js runtime, the browser process that drew the app's own buttons 
 address only finds the provider and is not kept. Each is the provider's own web page, and you sign in there. An app you once
 added by hand at such an address is treated the same.
 
-For a second account, pick the provider again. It gets a sign-in of its own, and what its name adds ("Yahoo work", "Gmail 2")
-stands small on its icon.
+For a second account, pick the provider again, where it says "one more". It gets a sign-in of its own, and what its
+name adds ("Yahoo work", "Gmail 2") stands small on its icon.
 
 | | When you sign in | Unread count | Alerts, while it is awake |
 | --- | --- | --- | --- |
@@ -87,8 +88,8 @@ stands small on its icon.
 | GMX, WEB.DE | nothing to choose; opens at the front page after a sleep | no | no |
 | Fastmail | tick "Keep me logged in" | probably | probably |
 
-None of this has been seen with a real account yet. What the table says of Gmail comes from the Electron version, and the rest from
-the providers' help pages and from public reports. Where the app is not sure of a number, it shows none. Proton Mail gives none
+Of all this only the sign-in to Gmail has been seen with a real account. What the table says of Gmail comes from the Electron
+version, and the rest from the providers' help pages and from public reports. Where the app is not sure of a number, it shows none. Proton Mail gives none
 while "Show unread count in Favicon" is on in its settings. GMX opens at `www.gmx.net`: for a mailbox at gmx.com type that, or
 change the address to `www.gmx.com`.
 
@@ -188,8 +189,7 @@ So far this has happened in tests only, never with a release from GitHub.
 
 ## Build on Windows
 
-So far the Windows version has run on a build machine with Windows Server 2025, and once on a PC with Windows 11, with one screen each and without
-real accounts.
+So far the Windows version has run on a build machine with Windows Server 2025 and on one PC with Windows 11, with one screen each.
 
 You need:
 
@@ -318,8 +318,9 @@ Anywhere else the button is switched off and says why.
 - **Its place.** Pull the strip, or the handle of the folded dock, to any corner of any screen. The corner button goes
   from corner to corner and on to the next screen. When its screen is unplugged the dock moves to another one, and it goes
   home when the screen returns. So do the other windows, also after a restart.
-- **Folded.** Escape, "Collapse" or a click on the open app leaves only the handle at the edge of the screen. Click it, or pull it
-  out, and the dock is back. A red dot on it says that something is unread, and its tooltip how much.
+- **Folded.** "Collapse" or a click on the open app leaves only the handle at the edge of the screen. Escape does that only while the
+  keyboard is outside of the page: inside, the key is the page's. Click the handle, or pull it out, and the dock is back. A red dot
+  on it says that something is unread, and its tooltip how much.
 - **Films and games.** While another program fills the dock's screen, the dock is away, and comes back by itself. "Show
   dock" in the tray's menu, a second start or a click on an alert brings it above.
 - **The keyboard** stays where it is when the dock opens. The first click into the dock takes it.
@@ -328,7 +329,7 @@ Anywhere else the button is switched off and says why.
 
 Its limits:
 
-- So far no real second monitor has been tried, on no system, and Windows only on a build machine with one screen: the
+- So far no real second monitor has been tried, on no system, and Windows only with one screen: the other
   desktops above ran in a lab with virtual screens. Hyprland, niri and COSMIC should work as Sway does, but have not been tried.
 - i3 cannot show the dock above a film.
 - With GNOME, Sway, labwc and Wayfire you have to click into the page again after a dialog or the page's own full screen has
@@ -360,7 +361,13 @@ Its limits:
 - **WeChat.** "+" also offers a button for WeChat's own program: a click starts the one that is installed or asks it to come to
   the front, which has not been tried with the real one yet. It finds one that was installed for all users on Windows, and one from
   a package or Flathub on Linux. Any other, such as an AppImage or one for a single user on Windows, counts as not installed.
-- **Tray.** On GNOME a tray icon needs the AppIndicator extension, which Ubuntu includes. Without a tray the app never
+- **Numbers on the icons.** What is unread, if the title of the page says it, as with Gmail, Discord and Teams. Slack's does not, and
+  the number in Messenger's has Facebook's own notifications in it. So these two show how many alerts are new since you last looked.
+  From Messenger perhaps none comes: as makers of similar programs found, its page sends alerts only when it is installed as an app
+  of its own. So leave the alerts of your phone on.
+- **Tray.** On Windows the icon is by the clock, as a rule behind the arrow there, and "Quit Comms Hub" is in its menu. The X of the
+  window quits too, as long as "Keep running when closed" is off, as it is at first.
+- **Tray on Linux.** On GNOME a tray icon needs the AppIndicator extension, which Ubuntu includes. Without a tray the app never
   hides: closing the window quits, and a hidden start shows up minimised. A tray that appears later is used from then on.
   If the tray goes away while the window is hidden, as on GNOME when the screen is locked, the window waits in the taskbar
   and is hidden again when the tray returns.
@@ -391,7 +398,8 @@ comms-hub [--hidden] [--profile-dir <path>] [--no-gpu] [--self-test [--encrypt]]
   others can open it, it says so.
 - `--no-gpu` draws without the graphics card until the next start, for a driver that makes trouble and to see what the card costs. On Windows
   the settings then say "no GPU" by the version. It need not be the lighter way: on Linux each app that is awake then keeps two pictures as
-  large as its page in ordinary memory, and the processor has to decode films and calls. Not tried on a PC with a graphics card yet.
+  large as its page in ordinary memory, and the processor has to decode films and calls. On a PC with a graphics card and Windows no saving of
+  memory showed, and a film kept almost two processor cores busy and lost more than half of its pictures. So the settings have no switch for it.
 - `--version` prints the version, on Linux also that of the web engine and up to where it has the security fixes.
 - `--self-test` proves that the engine and the app work together on this PC. It runs the real app with a temporary
   profile against small web servers on 127.0.0.1 (on Linux also one whose certificate must be refused), loads nothing from

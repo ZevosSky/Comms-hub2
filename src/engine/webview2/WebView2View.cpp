@@ -73,6 +73,8 @@ constexpr qsizetype MaxFindLength = 500;
 constexpr std::size_t MaxOpenDecisions = 32;
 /** A page that wants camera and microphone makes Edge ask twice in a row; the person should be asked once. */
 constexpr int MediaRequestsMs = 60;
+/** So long Edge may take to ask for a password after its empty page has come. Both together took up to 1.5 s on a busy PC. */
+constexpr int QuestionMs = 3000;
 /** Edge restores a site's own zoom right after a new document starts; later changes come from Ctrl and the wheel. */
 constexpr qint64 ZoomSettleMs = 250;
 constexpr double ZoomTolerance = 0.001;
@@ -205,6 +207,12 @@ View::View(std::shared_ptr<Runtime> runtime, QString profile, const Service& ser
     m_mediaTimer.setSingleShot(true);
     m_mediaTimer.setInterval(MediaRequestsMs);
     connect(&m_mediaTimer, &QTimer::timeout, this, &View::askMediaRequests);
+    m_questionTimer.setSingleShot(true);
+    m_questionTimer.setInterval(QuestionMs);
+    connect(&m_questionTimer, &QTimer::timeout, this, [this]
+    {
+        if (m_untold && !m_passwordBox) { endLoading(std::exchange(m_untold, std::nullopt)); }
+    });
     connect(&m_downloads, &DownloadList::finished, this,
             [this](const QString& path, bool ok, DownloadProblem problem) { m_delegate.downloadFinished(*this, path, ok, problem); });
     connect(m_runtime.get(), &Runtime::environmentReady, this, [this]
@@ -490,6 +498,7 @@ void View::onReady()
     m_creationTimer.stop();
     if (m_zoom) { m_controller->put_ZoomFactor(*m_zoom); }
     applyPace();
+    if (m_muted) { m_page->put_IsMuted(TRUE); }
     attach();
     if (m_heldWindow) { openHeldWindow(); }
     if (!m_pendingUrl.isEmpty()) { navigate(std::exchange(m_pendingUrl, {})); }
@@ -600,6 +609,7 @@ void View::watch(Host* host)
         if (host == activeHost()) { enterPage(reason); }
     });
     connect(host, &Host::closeRequested, this, &View::leaveFullScreen);
+    connect(host, &Host::enabledChanged, this, [this] { if (m_stage == Stage::Ready) { applyPace(); } });
 }
 
 Host* View::activeHost() const
@@ -661,7 +671,19 @@ void View::updateVisibility()
     m_visible = visible;
     m_controller->put_IsVisible(visible ? TRUE : FALSE);
     m_ground->setVisible(visible);
+    if (visible) { awaitPicture(); }
     if (visible && host->hasFocus()) { enterPage(Qt::OtherFocusReason); }
+}
+
+/** Edge tells nobody when it has drawn. By the time it asks the page for a third frame, the first one should be on the screen. */
+void View::awaitPicture()
+{
+    const QString script = u"new Promise(done => { let left = 3; "
+                           "const next = () => { if (left-- > 0) { requestAnimationFrame(next); } else { done(1); } }; next(); })"_s;
+    m_frames.run(script, [this, now = ++m_timesShown](const QJsonValue& drawn)
+    {
+        if (drawn.toInt() == 1 && now == m_timesShown && m_visible && m_host) { emit m_host->drawn(); }
+    });
 }
 
 bool View::isInFront() const
@@ -706,7 +728,7 @@ void View::onFullScreenChanged()
         return;
     }
     if (m_fullScreen) { return; }
-    if (!m_host || !m_host->isShown() || !isUserHere())     // Nor may it take the screen from another program.
+    if (!m_host || !m_host->isShown() || !m_host->isEnabled() || !isUserHere()) // Nor may it take the screen from another program.
     {
         leaveFullScreen();
         return;
@@ -920,6 +942,7 @@ void View::onNavigationStarting(ICoreWebView2NavigationStartingEventArgs* borrow
     m_isErrorPage = false;
     m_isLeaving = true;
     m_refusal->setLoading();
+    m_untold.reset();
     setLoading(true);
 }
 
@@ -982,6 +1005,7 @@ void View::onContentLoading(ICoreWebView2ContentLoadingEventArgs* args)
     m_messages.documentChanged();
     m_isErrorPage = readFlag(args, &ICoreWebView2ContentLoadingEventArgs::get_IsErrorPage);
     if (m_isErrorPage) { return; }
+    withdrawPasswordBox();      // Somebody has gone to another page instead. The one that asks is an error page for Edge, see below.
     m_failedUrl.clear();
     m_refusal->forget();
     m_ground->setCommitted();
@@ -1007,9 +1031,30 @@ void View::onNavigationCompleted(ICoreWebView2NavigationCompletedEventArgs* args
         m_ground->setLoaded();
         m_refusal->setLoaded(m_becameDownload ? 0 : httpStatusOf(args));
     }
+    if (failure && failure->mayBeQuestion)
+    {
+        m_untold = failure;
+        m_ground->setWindowGone();                          // That page is empty, so its white would only be a flash.
+        waitForQuestion();
+    }
+    else { endLoading(failure); }
+}
+
+void View::endLoading(const std::optional<Failure>& failure)
+{
     const QPointer<View> self(this);
     setLoading(false);
     if (self && failure) { emit loadFailed(failure->kind, failure->message); }
+}
+
+/**
+ * When a server wants a name and a password, Edge ends the navigation as failed, with an empty page, and asks for them before it says
+ * so or after. Whatever the answer, it then loads the page once more, and after a no that is what the server had sent. So all of this
+ * is still loading. An app that heard of a failure would take the page out of its window, and out of sight no question may come up.
+ */
+void View::waitForQuestion()
+{
+    if (m_untold) { m_questionTimer.start(); }
 }
 
 std::optional<View::Failure> View::failureOf(ICoreWebView2NavigationCompletedEventArgs* args) const
@@ -1023,7 +1068,7 @@ std::optional<View::Failure> View::failureOf(ICoreWebView2NavigationCompletedEve
     if (http >= 400 && m_isErrorPage)
     {
         const LoadFailure kind = http == RefusalWatch::Refused ? LoadFailure::Refused : LoadFailure::Other;
-        return Failure { kind, u"The site answered with error %1 and nothing else."_s.arg(http) };
+        return Failure { kind, u"The site answered with error %1 and nothing else."_s.arg(http), http == 401 };
     }
     if (http >= 400 || (http > 0 && status == COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN)) { return std::nullopt; }
     switch (status)
@@ -1057,7 +1102,7 @@ std::optional<View::Failure> View::failureOf(ICoreWebView2NavigationCompletedEve
     case COREWEBVIEW2_WEB_ERROR_STATUS_VALID_PROXY_AUTHENTICATION_REQUIRED:
         return Failure { LoadFailure::Other, u"The network's proxy server asks for a password, which Comms Hub does not send."_s };
     case COREWEBVIEW2_WEB_ERROR_STATUS_VALID_AUTHENTICATION_CREDENTIALS_REQUIRED:
-        return Failure { LoadFailure::Other, u"This page needs a user name and a password. Reload it to be asked for them."_s };
+        return Failure { LoadFailure::Other, u"This page needs a user name and a password. Reload it to be asked for them."_s, true };
     case COREWEBVIEW2_WEB_ERROR_STATUS_REDIRECT_FAILED:
         return Failure { LoadFailure::Redirects, u"The site redirected too often."_s };
     default: // Edge has no name for it. What is left is nearly always a connection that broke off.
@@ -1347,6 +1392,7 @@ void View::onPasswordRequest(ICoreWebView2BasicAuthenticationRequestedEventArgs*
         args->put_Cancel(TRUE);
         return;
     }
+    waitForQuestion();                                      // For what comes of it, from now on.
     auto decision = remember(deferDecision<ICoreWebView2BasicAuthenticationRequestedEventArgs>(
         args, [](ICoreWebView2BasicAuthenticationRequestedEventArgs* request, bool yes) { request->put_Cancel(yes ? FALSE : TRUE); }));
     if (!decision) { return; }
@@ -1369,7 +1415,7 @@ void View::askForPassword(const SignInDialog::Question& question, PasswordReques
     }
     if (!isInFront() || !m_passwords.take(QString(), static_cast<qint64>(GetTickCount64()))) { return; }
     leaveFullScreen();
-    auto* const box = new SignInDialog(question, m_host);
+    auto* const box = new SignInDialog(question, *m_host);
     m_passwordBox = box;
     m_passwordHost = question.host;
     m_passwordRequests.push_back(std::move(request));
@@ -1379,9 +1425,16 @@ void View::askForPassword(const SignInDialog::Question& question, PasswordReques
         m_passwordBox.clear();
         if (button == 1) { givePassword(box->user(), box->password()); }
         else { m_passwordRequests.clear(); }
+        waitForQuestion();
     });
     // One that goes down with the window it belongs to does not say that it has finished.
-    connect(box, &QObject::destroyed, this, [this] { if (!m_passwordBox) { m_passwordRequests.clear(); } });
+    connect(box, &QObject::destroyed, this, [this, box]
+    {
+        if (m_passwordBox && m_passwordBox != box) { return; }  // Another one is open. This one is still in the pointer: a widget says so early.
+        m_passwordBox.clear();
+        m_passwordRequests.clear();
+        waitForQuestion();
+    });
     box->show();
     box->raise();
 }
@@ -1407,6 +1460,7 @@ void View::withdrawPasswordBox()
         box->deleteLater();
     }
     m_passwordRequests.clear();
+    m_untold.reset();
 }
 
 /** What was to come does not. Edge need not say so, since nothing has failed. */
@@ -1587,14 +1641,22 @@ void View::setPace(Pace pace)
     if (std::exchange(m_pace, pace) != pace && m_stage == Stage::Ready) { applyPace(); }
 }
 
-/** Edge has nothing for a slow page. One that is hidden trims its memory; that it stops drawing comes with its window, see updateVisibility(). */
+/**
+ * Edge has nothing for a slow page. One that is hidden trims its memory, but not its picture while that stands in for the next page's. That it
+ * stops drawing comes with its window, see updateVisibility().
+ */
 void View::applyPace()
 {
     if (const auto memory = m_page.as<ICoreWebView2_19>())
     {
-        memory->put_MemoryUsageTargetLevel(m_pace == Pace::Hidden ? COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
-                                                                : COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL);
+        const bool trims = m_pace == Pace::Hidden && m_host && m_host->isEnabled();
+        memory->put_MemoryUsageTargetLevel(trims ? COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW : COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL);
     }
+}
+
+void View::setMuted(bool muted)
+{
+    if (std::exchange(m_muted, muted) != muted && m_stage == Stage::Ready) { m_page->put_IsMuted(muted ? TRUE : FALSE); }
 }
 
 void View::queryGuestState(bool askUnload, int timeoutMs, std::function<void(GuestState)> callback)

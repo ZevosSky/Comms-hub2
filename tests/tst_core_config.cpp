@@ -191,6 +191,7 @@ private slots:
         custom.keepAlive = true;
         custom.notifications = { false, false };
         custom.toldOfSleep = true;
+        custom.shortChecks = true;
         config.services.prepend(custom);
         config.services[2].enabled = false;
         config.services[3].name = u"Chats"_s;
@@ -241,6 +242,20 @@ private slots:
         const QJsonArray stored = configToJson(config)[u"services"_s].toArray();
         QCOMPARE(stored.at(0).toObject(), parse(R"({"id":"discord","toldOfSleep":true})"));
         QCOMPARE(stored.at(1).toObject(), parse(R"({"id":"slack","zoom":1.2})"));
+    }
+
+    void shortChecksAreOffUntilSomebodyWantsThem()
+    {
+        // Gmail's entry is as a version from before this writes it, Discord has both, and Teams' is damaged.
+        const HubConfig config = configFromJson(parse(R"({"services":[{"id":"gmail","zoom":1.2},{"id":"discord","keepAlive":true,"shortChecks":true},
+                                                                      {"id":"slack","shortChecks":true},{"id":"teams","shortChecks":"yes"}]})"));
+        QVERIFY(!service(config, u"gmail"_s).shortChecks && !service(config, u"teams"_s).shortChecks && !service(config, u"calendar"_s).shortChecks);
+        QVERIFY(service(config, u"discord"_s).shortChecks && service(config, u"discord"_s).keepAlive);
+        QVERIFY(service(config, u"slack"_s).shortChecks && !service(config, u"slack"_s).keepAlive);
+        const QJsonArray stored = configToJson(config)[u"services"_s].toArray();
+        QCOMPARE(stored.at(0).toObject(), parse(R"({"id":"gmail","zoom":1.2})"));
+        QCOMPARE(stored.at(1).toObject(), parse(R"({"id":"discord","keepAlive":true,"shortChecks":true})"));
+        QCOMPARE(stored.at(2).toObject(), parse(R"({"id":"slack","shortChecks":true})"));
     }
 
     void themeAndAppearance()

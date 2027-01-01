@@ -76,6 +76,7 @@ public:
     int findKeys = 0;
     QList<double> zooms;
     QList<Pace> paces;
+    QList<bool> mutes;
 
     // ---- What an engine would report. The view must survive every one of these. -------------------------------
 
@@ -137,6 +138,7 @@ public:
     void focusPage() override {}
     void forgetPermissions() override { ++forgotten; }
     void setPace(Pace pace) override { paces.append(pace); }
+    void setMuted(bool muted) override { mutes.append(muted); }
     void queryGuestState(bool askUnload, int, std::function<void(GuestState)> callback) override
     {
         during([&]

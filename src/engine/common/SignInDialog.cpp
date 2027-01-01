@@ -4,6 +4,8 @@
  */
 #include "engine/common/SignInDialog.h"
 
+#include "engine/common/PageMessages.h"
+
 #include <QAuthenticator>
 #include <QBoxLayout>
 #include <QGridLayout>
@@ -32,10 +34,10 @@ QString explain(const SignInDialog::Question& question)
 
 } // namespace
 
-SignInDialog::SignInDialog(const Question& question, QWidget* parent)
+SignInDialog::SignInDialog(const Question& question, QWidget& page)
     : Box(u"Sign in - %1"_s.arg(question.serviceName),
           (question.isProxy ? u"The proxy %1 asks for a user name and password"_s : u"%1 asks for a user name and password"_s).arg(question.host),
-          explain(question), { u"Cancel"_s, u"Sign in"_s }, parent)
+          explain(question), { u"Cancel"_s, u"Sign in"_s }, &page)
 {
     setObjectName(u"signInDialog"_s);
     setWindowModality(Qt::WindowModal);
@@ -66,11 +68,13 @@ SignInDialog::SignInDialog(const Question& question, QWidget* parent)
 
     // The page waits for the answer, so a question nobody is there to answer must not stay for ever.
     QTimer::singleShot(2min, this, &QDialog::reject);
+    // Nor lie in front of another app. Who only minimises the window, to look the password up, finds it as it was.
+    watchSight(page, *this, [this, &page] { if (!isInFront(page, nullptr) && !page.window()->isMinimized()) { reject(); } });
 }
 
-void SignInDialog::ask(const Question& question, QAuthenticator& answer, QWidget& parent)
+void SignInDialog::ask(const Question& question, QAuthenticator& answer, QWidget& page)
 {
-    const QPointer<SignInDialog> dialog(new SignInDialog(question, &parent));
+    const QPointer<SignInDialog> dialog(new SignInDialog(question, page));
     const bool accepted = dialog->exec() == 1;
     if (!dialog || !accepted)
     {

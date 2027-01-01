@@ -23,7 +23,12 @@
 namespace hub
 {
 
-/** Holds the borrowed page, or a PageStateView when there is nothing to show. */
+class NativePage;
+
+/**
+ * Holds the borrowed page, or a PageStateView when there is nothing to show. A page that draws in a window of its own comes below
+ * the one before it, which is seen until the new one has its picture. Clicks and keys are the new one's from the start.
+ */
 class PageArea : public QWidget
 {
     Q_OBJECT
@@ -49,7 +54,10 @@ protected:
 private:
     class Parting;
     void takePage(QWidget* page);
+    bool coversNext(const QWidget* next) const;
+    void uncover();
     void releasePage();
+    void leavePage();
     void letGo();
     void hidePage();
     void refresh();
@@ -59,6 +67,8 @@ private:
     QString m_emptyTitle;
     QPointer<QWidget> m_page;                               ///< Borrowed. Ours only while its parent is this widget.
     std::optional<PagePlaceholder> m_placeholder;
+    QPointer<QWidget> m_before;                             ///< The page before, while it still lies over m_page. Borrowed as well.
+    QTimer m_patience;                                      ///< Runs as long as that.
     QWidget* m_wings;                                       ///< Never seen. Holds pages that were on show for a moment longer.
     QTimer m_letGo;
     std::unique_ptr<PageStateView> m_state;                 ///< Exists only while it is shown.

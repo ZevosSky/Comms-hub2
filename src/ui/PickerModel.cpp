@@ -89,18 +89,15 @@ std::optional<QUrl> mailboxAt(const catalog::App& app, const QString& domain, bo
     return found->front.isEmpty() || partly ? app.address : QUrl(QString(found->front));
 }
 
-/** Always one more: an app that is there already can only be shown again by its own row. */
+/** Always one more, with a sign-in of its own: an app that is there already can only be shown again by its own row. */
 Row offer(const catalog::App& app, const HubSnapshot& snapshot, const QUrl& address)
 {
     Row row { .name = app.name, .spoken = words::fullName(app), .address = address };
     row.picture.icon = u"builtin:"_s + app.key;
-    for (const ServiceRow& other : snapshot.services)
-    {
-        if (catalog::rowOf(other.service) != &app) { continue; }
-        row.note = other.service.enabled ? u"added"_s : u"one more"_s;
-        if (other.service.enabled) { break; }
-    }
-    if (!row.note.isEmpty()) { row.spoken += u", "_s + row.note; }
+    const bool isThere = std::ranges::any_of(snapshot.services, [&](const ServiceRow& other) { return catalog::rowOf(other.service) == &app; });
+    if (!isThere) { return row; }
+    row.note = u"one more"_s;                               // And not "added": a press does something.
+    row.spoken += u", "_s + row.note;
     return row;
 }
 

@@ -44,6 +44,7 @@
 #include "ui/Words.h"
 #include "ui/controls/Text.h"
 #include "ui/window/Messages.h"
+#include "ui/window/PageFrame.h"
 #include "ui/window/WindowHome.h"
 
 #include <QApplication>
@@ -1121,6 +1122,7 @@ private slots:
     void countsWhatIsHeldBack();
     void aHiddenAppTakesItsAlertsAlong();
     void countsUnreadInTitles();
+    void messengerCountsOnlyItsAlerts();
     void signingOutClearsTheUnreadNumber();
     void aProvidersTitlesAreReadAtHomeOnly();
     void showsWhereThePageReallyIs();
@@ -1183,6 +1185,27 @@ private slots:
     void saysItOnlyWhenNobodyIsDisturbed();
     void saysOnceThatAnAppFellAsleep();
     void anAppThatFellAsleepUnseenIsToldOfLater();
+    void aCheckTellsOfNewMail();
+    void theNumberStaysWhileItIsRead();
+    void whatTakesTheNumberAway_data();
+    void whatTakesTheNumberAway();
+    void clearingEndsACheckAndItsNumber();
+    void aCheckGetsNothingThatIsForTheUser();
+    void aPageThatTellsOfItsMailIsEnough();
+    void whatPausesTheChecks_data();
+    void whatPausesTheChecks();
+    void nothingIsCheckedWithoutAnOpenApp();
+    void nothingIsCheckedRightAfterTheStart();
+    void openingAnAppTakesItsCheckOver_data();
+    void openingAnAppTakesItsCheckOver();
+    void checksThatReadNothingAreSaidOnce();
+    void aCheckFindsTheAppSignedOut();
+    void afterClearingNothingIsKnownOfTheAccount();
+    void noCheckEndsWhileThePcSleeps();
+    void noCheckBeginsWhileTheProgramEnds();
+    void oneCheckAtATimeAndWhatEndsIt();
+    void anAppThatIsNotCheckedIsLeftAlone_data();
+    void anAppThatIsNotCheckedIsLeftAlone();
     void saysNothingOfASleepThatCostsNoAlerts();
     void theDockSaysThatAnAppFellAsleep();
     void restartsForAnUpdateTheWayItWas();
@@ -1200,6 +1223,8 @@ private slots:
     void thePageStaysInFrontOfItsEdge();
     void aCalledWindowComesToThisDesktop();
     void theOpenAppIsTheOneThatIsSeen();
+    void anAppThatGoesWhileItOpens_data();
+    void anAppThatGoesWhileItOpens();
     void aPageBesideOtherWorkIsSlowed_data();
     void aPageBesideOtherWorkIsSlowed();
     void aPopOutIsSlowedOnItsOwn();
@@ -4374,6 +4399,28 @@ void TestAppHub::countsUnreadInTitles()
     QTRY_VERIFY(hub.log.released.contains(u"one"_s));
 }
 
+/** The number in Facebook's titles has its own notifications in it. */
+void TestAppHub::messengerCountsOnlyItsAlerts()
+{
+    Fixture hub([](HubConfig& config)
+    {
+        for (Service& own : config.services) { if (own.id == u"messenger"_s) { own.enabled = true; } }
+        config.settings.activeServiceId = u"messenger"_s;
+    });
+    Page* page = hub.page(u"messenger"_s);
+    const QUrl home(u"https://www.facebook.com/messages/"_s);
+    page->reportCommit(home);
+    page->reportTitle(u"(3) Messenger | Facebook"_s);
+    QCOMPARE(hub.badge(u"messenger"_s), 0);
+    hub.app->selectService(u"two"_s);
+    QTRY_VERIFY(hub.page(u"two"_s));
+    page->reportTitle(u"(4) Messenger | Facebook"_s);
+    QCOMPARE(hub.badge(u"messenger"_s), 0);
+    hub.notify(u"messenger"_s, home);
+    QCOMPARE(hub.badge(u"messenger"_s), 1);
+    QVERIFY(hub.app->snapshot().find(u"messenger"_s)->badgeIsAlerts);
+}
+
 void TestAppHub::showsWhereThePageReallyIs()
 {
     Fixture hub;
@@ -6227,6 +6274,765 @@ void TestAppHub::anAppThatFellAsleepUnseenIsToldOfLater()
     QVERIFY(isToldOf(u"two"_s, hub) && !isToldOf(u"one"_s, hub));
 }
 
+// ------------------------------------------------------------------------------------------------------- short checks
+
+namespace
+{
+
+const QUrl MailInbox(u"https://mail.google.com/mail/u/0/"_s);
+const QUrl MailSignIn(u"https://accounts.google.com/v3/signin/identifier"_s);
+
+/** "mail" is a second Gmail, and its number is read while it sleeps. "one" stays open. */
+void withMail(HubConfig& config)
+{
+    Service mail;
+    mail.id = u"mail"_s;
+    mail.name = u"Mail"_s;
+    mail.url = QUrl(u"https://mail.google.com/mail/"_s);
+    mail.icon = u"builtin:globe"_s;
+    mail.shortChecks = true;
+    config.services.append(mail);
+}
+
+/** One check after the other, and each is over as soon as its page has loaded and has said a number. Without one it goes on and on. */
+void checkAllTheTime(HubOptions& options)
+{
+    options.lookTimes = { .afterStart = 0, .afterPage = 0, .every = 20, .whenStuck = 3'600'000, .settled = 0, .steady = 0, .limit = 3'600'000,
+                          .nobodyHere = 3'600'000, .beat = 5, .fastBeat = 5 };
+    options.surroundings = [] { return Surroundings(); };
+}
+
+QString inboxTitle(int unread)
+{
+    return (unread > 0 ? u"Inbox (%1)"_s.arg(unread) : u"Inbox"_s) + u" - name@example.com - Gmail"_s;
+}
+
+/** The page of the check that is going on, or else of the next one. Null: there is none. */
+Page* checkOf(const Fixture& hub, const QString& id = u"mail"_s, int waitMs = 5000)
+{
+    if (!QTest::qWaitFor([&] { return hub.app->services().isLooking(id); }, waitMs)) { return nullptr; }
+    return static_cast<Page*>(hub.log.views.last());
+}
+
+/** The next check finds this number. False: there was none, or it did not end. */
+bool reads(const Fixture& hub, int unread, const QString& id = u"mail"_s)
+{
+    const QPointer<Page> page = checkOf(hub, id);
+    if (!page) { return false; }
+    page->onDestroy = [last = static_cast<test::FakeWebView*>(page)] { last->reportTitle(inboxTitle(99)); }; // Too late to count.
+    page->reportCommit(MailInbox);
+    page->reportTitle(inboxTitle(unread));
+    return QTest::qWaitFor([&] { return page.isNull(); });
+}
+
+/** What the next page of the app is asked to load. */
+QUrl opensAt(const Fixture& hub, const QString& id)
+{
+    hub.app->selectService(id);
+    const WebView* const page = hub.app->services().view(id);
+    return page ? static_cast<const Page*>(page)->loads.value(0) : QUrl();
+}
+
+} // namespace
+
+void TestAppHub::aCheckTellsOfNewMail()
+{
+#ifdef COMMSHUB_DBUS
+    if (!QDBusConnection::sessionBus().isConnected()) { QSKIP("needs the dbus-daemon program"); }
+    NotificationServer server(false);
+    Fixture hub(withMail, false, true, checkAllTheTime);
+    struct Step { int found; int shown; const char* alert; };
+    QStringList alerts;
+    for (const Step& step : { Step { 3, 3, "" }, Step { 3, 3, "" }, Step { 7, 7, "7 unread" }, Step { 7, 7, "" }, Step { 5, 5, "" }, Step { 0, 5, "" },
+                              Step { 6, 6, "6 unread" }, Step { 0, 6, "" }, Step { 0, 0, "" }, Step { 132, 132, "132 unread" } })
+    {
+        const int before = hub.badge(u"mail"_s);
+        Page* const page = checkOf(hub);
+        QVERIFY(page);
+        page->reportCommit(MailInbox);
+        page->reportTitle(inboxTitle(step.found));
+        QCOMPARE(hub.badge(u"mail"_s), before);             // Not before the page has had its time.
+        // For everybody else the app is asleep.
+        QVERIFY(!hub.page(u"mail"_s));
+        QCOMPARE(hub.app->services().state(u"mail"_s).status, ServiceStatus::Unloaded);
+        QCOMPARE(hub.app->services().loadedIds(), QStringList { u"one"_s });
+        QVERIFY(reads(hub, step.found));
+        QCOMPARE(hub.badge(u"mail"_s), step.shown);
+        if (*step.alert) { alerts.append(QString::fromLatin1(step.alert)); }
+        QTRY_COMPARE(server.bodies, alerts);
+    }
+    QCOMPARE(server.titles, (QStringList { u"Mail"_s, u"Mail"_s, u"Mail"_s }));
+    QCOMPARE(server.replaced.last(), server.lastId);        // There is never more than one of them.
+    QCOMPARE(hub.app->config().config().settings.activeServiceId, u"one"_s);
+
+    emit server.ActionInvoked(server.lastId, u"default"_s);
+    QTRY_COMPARE(hub.app->config().config().settings.activeServiceId, u"mail"_s);
+    QVERIFY(hub.page(u"mail"_s));
+#else
+    QSKIP("built without D-Bus");
+#endif
+}
+
+void TestAppHub::theNumberStaysWhileItIsRead()
+{
+    const QUrl deep(u"https://mail.google.com/mail/u/0/#inbox/42"_s);
+    Surroundings now;
+    Fixture hub(withMail, false, false, [&](HubOptions& options) { checkAllTheTime(options); options.surroundings = [&] { return now; }; });
+    const auto readsOnce = [&](int unread)
+    {
+        now.isOffline = false;
+        const bool hasBegun = checkOf(hub);
+        now.isOffline = true;                               // Or the next one would be there before we look at anything.
+        return hasBegun && reads(hub, unread);
+    };
+    QVERIFY(readsOnce(9));
+    const auto leaveIt = [&](int unread)
+    {
+        hub.app->selectService(u"mail"_s);
+        hub.page(u"mail"_s)->reportCommit(MailInbox);
+        hub.page(u"mail"_s)->reportTitle(inboxTitle(unread));
+        QCOMPARE(hub.badge(u"mail"_s), unread);
+        hub.page(u"mail"_s)->reportUrl(deep);
+        hub.page(u"mail"_s)->reportTitle(u"A subject - name@example.com - Gmail"_s);
+        hub.app->selectService(u"two"_s);
+        hub.page(u"two"_s)->reportCommit(QUrl(u"https://two.example.com/"_s));
+        hub.page(u"two"_s)->reportTitle(u"(2) Two"_s);
+        QCOMPARE(hub.badge(u"two"_s), 2);
+        hub.app->selectService(u"one"_s);
+        hub.app->sleepService(u"mail"_s);
+        hub.app->sleepService(u"two"_s);
+        QCOMPARE(hub.app->services().loadedIds(), QStringList { u"one"_s });
+        QCOMPARE(hub.badge(u"two"_s), 0);                   // Of this one nobody reads anything any more.
+        QCOMPARE(hub.badge(u"mail"_s), unread);
+    };
+    leaveIt(5);
+    QVERIFY(readsOnce(5));
+    QCOMPARE(hub.badge(u"mail"_s), 5);
+    QCOMPARE(opensAt(hub, u"mail"_s), deep);                // Nothing new, so the user finds what he has left.
+    leaveIt(5);
+    QVERIFY(readsOnce(6));
+    QCOMPARE(hub.badge(u"mail"_s), 6);
+    QCOMPARE(opensAt(hub, u"mail"_s), QUrl(u"https://mail.google.com/mail/"_s));
+
+    // Nobody misses an alert, so it can fall asleep without a word.
+    hub.app->config().update([](HubConfig& config) { for (Service& service : config.services) { service.toldOfSleep = service.id != "mail"_L1; } });
+    QVERIFY(bringToFront(hub.app->mainWindow()));
+    while (!hub.message().isEmpty()) { hub.app->mainWindow()->findChild<Messages*>()->dismiss(); }
+    sleepAllBut(u"one"_s, hub);
+    comeBack(hub);
+    Fixture::settle();
+    QCOMPARE(hub.message(), QString());
+    QVERIFY(!isToldOf(u"mail"_s, hub));
+}
+
+void TestAppHub::whatTakesTheNumberAway_data()
+{
+    using Change = std::function<void(HubApp&)>;
+    QTest::addColumn<Change>("change");
+    const auto edit = [](const std::function<void(HubConfig&, Service&)>& what) -> Change
+    {
+        return [what](HubApp& app)
+        {
+            app.config().update([&](HubConfig& config)
+            {
+                for (Service& service : config.services) { if (service.id == "mail"_L1) { what(config, service); } }
+            });
+        };
+    };
+    QTest::newRow("it is not checked any more") << edit([](HubConfig&, Service& mail) { mail.shortChecks = false; });
+    QTest::newRow("there is nothing to check for") << edit([](HubConfig&, Service& mail) { mail.notifications = { false, false }; });
+    QTest::newRow("no alerts for all") << edit([](HubConfig& config, Service& mail)
+    {
+        config.settings.notificationsEnabled = false;
+        mail.notifications.badgeEnabled = false;
+    });
+    QTest::newRow("hidden") << Change([](HubApp& app) { app.setServiceEnabled(u"mail"_s, false); });
+    QTest::newRow("another mailbox") << Change([](HubApp& app)
+    {
+        ServiceDraft draft;
+        draft.id = u"mail"_s;
+        draft.name = u"Mail"_s;
+        draft.address = u"https://mail.google.com/mail/u/1/"_s;
+        QCOMPARE(app.saveService(draft), QString());
+    });
+}
+
+void TestAppHub::whatTakesTheNumberAway()
+{
+    QFETCH(const std::function<void(HubApp&)>, change);
+    Fixture hub(withMail, false, false, checkAllTheTime);
+    QVERIFY(reads(hub, 5));
+    QCOMPARE(hub.badge(u"mail"_s), 5);
+    change(*hub.app);
+    Fixture::settle();
+    // Shown again or not, this number means nothing any more.
+    hub.app->config().update([](HubConfig& config)
+    {
+        for (Service& service : config.services)
+        {
+            if (service.id == "mail"_L1) { service.enabled = true; service.notifications.badgeEnabled = true; }
+        }
+    });
+    QCOMPARE(hub.badge(u"mail"_s), 0);
+}
+
+void TestAppHub::clearingEndsACheckAndItsNumber()
+{
+    Fixture hub([](HubConfig& config)
+    {
+        for (Service& service : config.services) { if (service.id == "gmail"_L1) { service.enabled = true; service.shortChecks = true; } }
+    }, false, false, checkAllTheTime);
+    QVERIFY(reads(hub, 5, u"gmail"_s));
+    QCOMPARE(hub.badge(u"gmail"_s), 5);
+    const QPointer<Page> page = checkOf(hub, u"gmail"_s);
+    QVERIFY(page);
+    hub.app->clearData(u"gmail"_s);
+    QVERIFY(press(u"Sign out and clear"_s));
+    QTRY_COMPARE(hub.log.deleted, QStringList { u"gmail"_s });
+    QTRY_VERIFY(!page);
+    QCOMPARE(hub.badge(u"gmail"_s), 0);
+    const int made = hub.log.views.created;
+    QTest::qWait(60);
+    QCOMPARE(hub.log.views.created, made);                  // The old sign-in is not gone yet.
+    std::exchange(hub.log.answerDeletion, {})(true);
+    QVERIFY(checkOf(hub, u"gmail"_s));
+}
+
+void TestAppHub::aCheckGetsNothingThatIsForTheUser()
+{
+    Fixture hub(withMail, false, false, checkAllTheTime);
+    const QUrl own(u"https://mail.google.com"_s);
+    Page* const page = checkOf(hub);
+    QVERIFY(page);
+    page->reportCommit(MailInbox);
+    const auto isGiven = [&](Permission permission)
+    {
+        std::optional<bool> given;
+        hub.app->permission(*page, own, permission, [&given](bool yes) { given = yes; });
+        if (given) { return *given; }
+        QTest::qFail("It was asked about.", __FILE__, __LINE__);
+        return true;
+    };
+    const auto saves = [&](bool isUnasked) { return hub.app->downloadPath(*page, u"a.pdf"_s, { own, isUnasked, {} }); };
+    const auto savesMore = [&]
+    {
+        std::optional<bool> given;
+        hub.app->moreDownloads(*page, own, [&given](bool yes) { given = yes; });
+        return given.value_or(false);
+    };
+    for (const Permission one : { Permission::Camera, Permission::Microphone, Permission::CameraAndMicrophone, Permission::ScreenCapture,
+                                  Permission::ClipboardRead, Permission::ThisComputer, Permission::LocalNetwork })
+    {
+        QVERIFY2(!isGiven(one), qPrintable(QString::number(static_cast<int>(one))));
+    }
+    QVERIFY(isGiven(Permission::Notifications));
+    QCOMPARE(hub.app->screenAsker(*page, own), QString());
+    QCOMPARE(saves(false), QString());
+    QCOMPARE(saves(true), QString());
+    QVERIFY(!savesMore());
+    QVERIFY(!hub.app->isDownloading(u"mail"_s));
+    for (const char* const address : { "https://mail.google.com/mail/u/0/popout", "https://example.org/", "about:blank" })
+    {
+        QVERIFY2(!hub.unasked(u"mail"_s, QUrl(QString::fromLatin1(address)), page), address);
+    }
+    hub.app->externalLink(*page, QUrl(u"mailto:name@example.com"_s), false);
+    Fixture::settle();
+    QCOMPARE(hub.launched, QList<QUrl>());
+    QCOMPARE(hub.app->popupCount(u"mail"_s), 0);
+    QCOMPARE(openQuestions().size(), 0);
+
+    // All that was only for the check. Of what it has refused nobody hears later, either.
+    hub.app->selectService(u"mail"_s);
+    QCOMPARE(hub.page(u"mail"_s), page);
+    Fixture::settle();
+    QCOMPARE(hub.message(), QString());
+    QVERIFY(isGiven(Permission::Camera));
+    QVERIFY(savesMore());
+    QVERIFY(!saves(false).isEmpty());
+}
+
+void TestAppHub::aPageThatTellsOfItsMailIsEnough()
+{
+#ifdef COMMSHUB_DBUS
+    if (!QDBusConnection::sessionBus().isConnected()) { QSKIP("needs the dbus-daemon program"); }
+    NotificationServer server(false);
+    Fixture hub(withMail, false, true, checkAllTheTime);
+    QVERIFY(reads(hub, 3));
+    Page* const page = checkOf(hub);
+    QVERIFY(page);
+    page->reportCommit(MailInbox);
+    WebNotification notification;
+    notification.title = u"Somebody"_s;
+    notification.body = u"Hello"_s;
+    notification.origin = QUrl(u"https://mail.google.com"_s);
+    hub.app->notification(*page, std::move(notification));
+    QVERIFY(reads(hub, 4));
+    QCOMPARE(hub.badge(u"mail"_s), 4);
+    QVERIFY(reads(hub, 5));
+    QTRY_COMPARE(server.bodies, (QStringList { u"Hello"_s, u"5 unread"_s }));
+
+    // With a message open the title says no number, so the alert comes alone. Nor is that one told twice.
+    const int alerts = static_cast<int>(server.bodies.size());
+    hub.app->selectService(u"mail"_s);
+    hub.page(u"mail"_s)->reportCommit(MailInbox);
+    hub.page(u"mail"_s)->reportTitle(inboxTitle(5));
+    hub.page(u"mail"_s)->reportTitle(u"A subject - name@example.com - Gmail"_s);
+    hub.app->selectService(u"one"_s);
+    hub.notify(u"mail"_s, QUrl(u"https://mail.google.com"_s));
+    hub.app->sleepService(u"mail"_s);
+    QVERIFY(reads(hub, 6));
+    QCOMPARE(hub.badge(u"mail"_s), 6);
+    QTest::qWait(50);
+    QCOMPARE(server.bodies.size(), alerts + 1);
+    QVERIFY(reads(hub, 7));
+    QTRY_COMPARE(server.bodies.mid(alerts), (QStringList { u"Hello"_s, u"7 unread"_s }));
+    server.bodies.resize(alerts);
+    QVERIFY(reads(hub, 5));
+
+    // The switches for alerts hold for these as well.
+    hub.app->setServiceNotifications(u"mail"_s, { .desktopEnabled = false, .badgeEnabled = true });
+    QVERIFY(reads(hub, 6));
+    hub.app->setServiceNotifications(u"mail"_s, { .desktopEnabled = true, .badgeEnabled = true });
+    hub.app->config().update([](HubConfig& config) { config.settings.notificationsEnabled = false; });
+    QVERIFY(reads(hub, 7));
+    QCOMPARE(hub.badge(u"mail"_s), 7);
+    QTest::qWait(50);
+    QCOMPARE(server.bodies.size(), 2);
+#else
+    QSKIP("built without D-Bus");
+#endif
+}
+
+void TestAppHub::whatPausesTheChecks_data()
+{
+    QTest::addColumn<Surroundings>("computer");
+    QTest::addColumn<bool>("isMemoryShort");
+    QTest::addColumn<LookPause>("pause");
+    QTest::newRow("no network") << Surroundings { .isOffline = true } << false << LookPause::NoNetwork;
+    QTest::newRow("a network that costs") << Surroundings { .isMetered = true } << false << LookPause::Metered;
+    QTest::newRow("battery saver") << Surroundings { .savesBattery = true } << false << LookPause::BatterySaver;
+    QTest::newRow("nobody is there") << Surroundings { .unusedFor = 3'600'000 } << false << LookPause::Unsaid;
+    QTest::newRow("little memory") << Surroundings {} << true << LookPause::LittleMemory;
+}
+
+void TestAppHub::whatPausesTheChecks()
+{
+    QFETCH(const Surroundings, computer);
+    QFETCH(const bool, isMemoryShort);
+    QFETCH(const LookPause, pause);
+    constexpr qint64 Gigabyte = 1024 * 1024 * 1024;
+    Surroundings now = computer;
+    SystemMemory memory { 8 * Gigabyte, isMemoryShort ? Gigabyte / 2 : 4 * Gigabyte };
+    Fixture hub(withMail, false, false, [&](HubOptions& options)
+    {
+        checkAllTheTime(options);
+        options.surroundings = [&] { return now; };
+        options.systemMemory = [&] { return memory; };
+    });
+    QTRY_COMPARE(hub.app->lookPause(), pause);
+    QVERIFY(!checkOf(hub, u"mail"_s, 60));
+    QCOMPARE(hub.log.views.created, 1);
+
+    now = {};
+    memory.available = 4 * Gigabyte;
+    QVERIFY(checkOf(hub));
+    QCOMPARE(hub.app->lookPause(), LookPause::None);
+    // One that has begun is not cut short.
+    now = computer;
+    if (isMemoryShort) { memory.available = Gigabyte / 2; }
+    QTest::qWait(30);
+    QVERIFY(reads(hub, 5));
+    QCOMPARE(hub.badge(u"mail"_s), 5);
+    QTRY_COMPARE(hub.app->lookPause(), pause);
+    QCOMPARE(hub.badge(u"mail"_s), 5);                      // It stays what it was.
+}
+
+void TestAppHub::nothingIsCheckedWithoutAnOpenApp()
+{
+    Surroundings now { .isOffline = true };
+    Fixture hub(withMail, false, false, [&](HubOptions& options) { checkAllTheTime(options); options.surroundings = [&] { return now; }; });
+    hub.log.refused = u"one"_s;
+    hub.page(u"one"_s)->reportCrash(u"killed"_s);
+    hub.app->reload(false);                                 // After this one nobody tries again by himself.
+    QTRY_COMPARE(hub.log.views.live, 0);
+    now = {};
+    QTRY_COMPARE(hub.app->lookPause(), LookPause::Unsaid);
+    QVERIFY(!checkOf(hub, u"mail"_s, 60));
+    hub.log.refused.clear();
+    hub.app->reload(false);
+    QVERIFY(checkOf(hub));
+}
+
+void TestAppHub::nothingIsCheckedRightAfterTheStart()
+{
+    QElapsedTimer since;
+    since.start();
+    Fixture hub(withMail, false, false, [](HubOptions& options) { checkAllTheTime(options); options.lookTimes.afterStart = 700; });
+    QVERIFY(checkOf(hub));
+    QCOMPARE_GE(since.elapsed(), 700);
+    // Nor after the app's own page.
+    Fixture later(withMail, false, false, [](HubOptions& options) { checkAllTheTime(options); options.lookTimes.afterPage = 700; });
+    later.app->selectService(u"mail"_s);
+    later.app->selectService(u"one"_s);
+    QTest::qWait(1000);
+    later.app->sleepService(u"mail"_s);
+    since.start();
+    QVERIFY(!later.page(u"mail"_s));
+    QVERIFY(checkOf(later));
+    QCOMPARE_GE(since.elapsed(), 690);                      // The two clocks do not tick together.
+}
+
+void TestAppHub::openingAnAppTakesItsCheckOver_data()
+{
+    QTest::addColumn<bool>("isOpened");
+    QTest::newRow("opened") << true;
+    QTest::newRow("stays awake") << false;
+}
+
+void TestAppHub::openingAnAppTakesItsCheckOver()
+{
+    QFETCH(const bool, isOpened);
+    Fixture hub(withMail, false, false, [](HubOptions& options) { checkAllTheTime(options); options.lookTimes.settled = 3'600'000; });
+    Page* const page = checkOf(hub);
+    QVERIFY(page);
+    page->reportCommit(MailInbox);
+    page->reportTitle(inboxTitle(3));
+    QCOMPARE(hub.badge(u"mail"_s), 0);
+    const int made = hub.log.views.created;
+    if (isOpened) { hub.app->selectService(u"mail"_s); }
+    else { hub.app->setKeepAlive(u"mail"_s, true); }
+    QCOMPARE(hub.page(u"mail"_s), page);
+    QCOMPARE(hub.badge(u"mail"_s), 3);
+    QCOMPARE(page->mutes, (QList<bool> { true, false }));
+    QCOMPARE(page->widget()->window() == hub.app->mainWindow(), isOpened);
+    page->reportTitle(inboxTitle(4));                       // From now on it is a page like any other.
+    QCOMPARE(hub.badge(u"mail"_s), 4);
+    QTest::qWait(60);
+    QCOMPARE(hub.log.views.created, made);
+    QCOMPARE(hub.page(u"mail"_s), page);
+
+    const QPointer<Page> own = page;
+    hub.app->selectService(u"one"_s);
+    hub.app->setKeepAlive(u"mail"_s, false);
+    hub.app->sleepService(u"mail"_s);
+    QTRY_VERIFY(!own);
+    QCOMPARE(hub.badge(u"mail"_s), 4);
+    QVERIFY(checkOf(hub));
+}
+
+void TestAppHub::checksThatReadNothingAreSaidOnce()
+{
+#ifdef COMMSHUB_DBUS
+    if (!QDBusConnection::sessionBus().isConnected() || !QDBusConnection::systemBus().isConnected()) { QSKIP("needs the dbus-daemon program"); }
+    NotificationServer server(false);
+    SleepManager system;
+    QVERIFY(server.registered && system.registered);
+    Fixture hub(withMail, false, true, checkAllTheTime);
+    const QString text = u"Mail can't be checked right now. Comms Hub keeps trying."_s;
+    QVERIFY(reads(hub, 5));
+    const auto fails = [&]
+    {
+        const QPointer<Page> page = checkOf(hub);
+        if (!page) { return false; }
+        page->reportFailure(LoadFailure::Network, u"net::ERR_TIMED_OUT"_s);
+        return QTest::qWaitFor([&] { return page.isNull(); });
+    };
+    for (int i = 1; i <= 3; ++i)
+    {
+        QCOMPARE(hub.badge(u"mail"_s), 5);
+        QCOMPARE(server.bodies, QStringList());
+        QVERIFY(fails());
+    }
+    QTRY_COMPARE(server.bodies, QStringList { text });
+    QCOMPARE(hub.badge(u"mail"_s), 0);
+    QCOMPARE(hub.app->services().state(u"mail"_s).status, ServiceStatus::Unloaded); // Nobody has opened it, so nothing is wrong with it.
+    QVERIFY(!checkOf(hub, u"mail"_s, 100));                 // Now it has an hour.
+
+    // The PC goes to sleep and comes back: one at once, as soon as there is a network again.
+    QTRY_VERIFY(system.isAskedToWait());
+    emit system.PrepareForSleep(true);
+    QTRY_COMPARE(hub.app->lookPause(), LookPause::Unsaid);
+    emit system.PrepareForSleep(false);
+    QVERIFY(!checkOf(hub, u"mail"_s, 1000));
+    QVERIFY(checkOf(hub, u"mail"_s, 20000));
+    QVERIFY(fails());
+    QTest::qWait(50);
+    QCOMPARE(server.bodies.size(), 1);
+
+    // An app that may not send alerts says it in the window.
+    Fixture quiet([](HubConfig& config)
+    {
+        withMail(config);
+        config.services.last().notifications.desktopEnabled = false;
+    }, false, false, checkAllTheTime);
+    for (int i = 1; i <= 2; ++i)
+    {
+        Page* const page = checkOf(quiet);
+        QVERIFY(page);
+        page->reportCrash(u"killed"_s);
+        QTRY_VERIFY(!quiet.app->services().isLooking(u"mail"_s));
+    }
+    QCOMPARE(quiet.message(), QString());
+    quiet.log.refused = u"mail"_s;                          // This one fails before it has begun.
+    QTRY_COMPARE(quiet.message(), text);
+#else
+    QSKIP("built without D-Bus");
+#endif
+}
+
+void TestAppHub::aCheckFindsTheAppSignedOut()
+{
+#ifdef COMMSHUB_DBUS
+    if (!QDBusConnection::sessionBus().isConnected()) { QSKIP("needs the dbus-daemon program"); }
+    NotificationServer server(false);
+    Fixture hub(withMail, false, true, [](HubOptions& options)
+    {
+        checkAllTheTime(options);
+        options.lookTimes.limit = 1500;
+        options.signedOutMs = 30;
+    });
+    QVERIFY(reads(hub, 5));
+    const QPointer<Page> page = checkOf(hub);
+    QVERIFY(page);
+    page->reportCommit(MailSignIn);
+    page->reportTitle(u"(1) Sign in"_s);
+    QTest::qWait(100);
+    QCOMPARE(hub.badge(u"mail"_s), 5);                      // It may be renewing its sign-in, so not before the end.
+    QVERIFY(page && server.bodies.isEmpty());
+    QTRY_VERIFY(!page);
+    QTRY_COMPARE(server.bodies, QStringList { u"Mail is signed out. Messages do not arrive."_s });
+    QCOMPARE(hub.badge(u"mail"_s), 0);
+    QVERIFY(hub.app->services().state(u"mail"_s).signedOut);
+    QVERIFY(!checkOf(hub, u"mail"_s, 200));
+    QCOMPARE(server.bodies.size(), 1);
+
+    // As soon as somebody has signed in, all is as before.
+    hub.app->selectService(u"mail"_s);
+    hub.page(u"mail"_s)->reportCommit(MailSignIn);
+    hub.page(u"mail"_s)->reportCommit(MailInbox);
+    hub.page(u"mail"_s)->reportTitle(inboxTitle(2));
+    hub.app->selectService(u"one"_s);
+    hub.app->sleepService(u"mail"_s);
+    QVERIFY(reads(hub, 4));
+    QCOMPARE(hub.badge(u"mail"_s), 4);
+    QTRY_COMPARE(server.bodies.value(1), u"4 unread"_s);
+#else
+    QSKIP("built without D-Bus");
+#endif
+}
+
+void TestAppHub::afterClearingNothingIsKnownOfTheAccount()
+{
+#ifdef COMMSHUB_DBUS
+    if (!QDBusConnection::sessionBus().isConnected()) { QSKIP("needs the dbus-daemon program"); }
+    NotificationServer server(false);
+    Fixture hub([](HubConfig& config)
+    {
+        for (Service& service : config.services)
+        {
+            if (service.id == "gmail"_L1) { service.enabled = true; service.shortChecks = true; }
+            if (service.id == "calendar"_L1) { service.enabled = true; }
+        }
+    }, false, true, [](HubOptions& options)
+    {
+        checkAllTheTime(options);
+        options.lookTimes.limit = 1500;
+        options.signedOutMs = 30;
+    });
+    QVERIFY(reads(hub, 3, u"gmail"_s));
+    hub.app->clearData(u"gmail"_s);
+    QVERIFY(press(u"Sign out and clear"_s));
+    QTRY_COMPARE(hub.log.deleted, QStringList { u"gmail"_s });
+    std::exchange(hub.log.answerDeletion, {})(true);
+
+    // Somebody else signs in, and that through the calendar: Gmail has no page that could tell of it.
+    QVERIFY(reads(hub, 40, u"gmail"_s));
+    QCOMPARE(hub.badge(u"gmail"_s), 40);
+    QVERIFY(reads(hub, 41, u"gmail"_s));
+    QTRY_COMPARE(server.bodies, QStringList { u"41 unread"_s });
+
+    // The next time nobody has asked to be signed out.
+    Page* const page = checkOf(hub, u"gmail"_s);
+    QVERIFY(page);
+    page->reportCommit(MailSignIn);
+    QTRY_COMPARE(server.bodies.value(1), u"Gmail is signed out. Messages do not arrive."_s);
+#else
+    QSKIP("built without D-Bus");
+#endif
+}
+
+void TestAppHub::noCheckEndsWhileThePcSleeps()
+{
+#ifdef COMMSHUB_DBUS
+    if (!QDBusConnection::systemBus().isConnected()) { QSKIP("needs the dbus-daemon program"); }
+    SleepManager system;
+    QVERIFY(system.registered);
+    Fixture hub(withMail, false, true, [](HubOptions& options) { checkAllTheTime(options); options.lookTimes.limit = 1000; });
+    QTRY_VERIFY(system.isAskedToWait());
+    const QPointer<Page> page = checkOf(hub);
+    QVERIFY(page);
+    emit system.PrepareForSleep(true);
+    QTRY_VERIFY(!system.isAskedToWait());                   // The program has heard of it.
+    page->reportCommit(MailInbox);
+    page->reportTitle(inboxTitle(3));
+    QTest::qWait(1500);
+    QVERIFY(page);
+    emit system.PrepareForSleep(false);
+    QTest::qWait(1000);
+    QVERIFY(page);                                          // There is no network yet.
+    QTRY_VERIFY_WITH_TIMEOUT(!page, 20000);
+    QCOMPARE(hub.badge(u"mail"_s), 3);
+#else
+    QSKIP("built without D-Bus");
+#endif
+}
+
+void TestAppHub::noCheckBeginsWhileTheProgramEnds()
+{
+    Surroundings now { .isOffline = true };
+    Fixture hub(withMail, false, false, [&](HubOptions& options) { checkAllTheTime(options); options.surroundings = [&] { return now; }; });
+    hub.log.holdsWrites = true;
+    // The session is ending, or somebody else has kept it from that.
+    QTimer::singleShot(0, hub.app.get(), [&]
+    {
+        now = {};
+        QTest::qWait(60);
+        QVERIFY(!hub.app->services().isLooking(u"mail"_s));
+        hub.log.answerWrite();
+    });
+    hub.app->saveNow();
+    QVERIFY(reads(hub, 3));
+    now.isOffline = true;
+    if (const QPointer<Page> last = checkOf(hub, u"mail"_s, 50)) { QVERIFY(reads(hub, 3)); }
+
+    hub.app->quit();
+    QTRY_COMPARE(hub.log.writes, 2);
+    now = {};
+    QVERIFY(!checkOf(hub, u"mail"_s, 60));
+    QCOMPARE(hub.quits, 0);
+    hub.log.answerWrite();
+    QCOMPARE(hub.quits, 1);
+}
+
+void TestAppHub::oneCheckAtATimeAndWhatEndsIt()
+{
+    Fixture hub([](HubConfig& config)
+    {
+        withMail(config);
+        withMail(config);
+        config.services.last().id = u"second"_s;
+    }, false, false, checkAllTheTime);
+    // In turns, whoever has waited longest. Never both.
+    for (int i = 0; i < 3; ++i)
+    {
+        QVERIFY(reads(hub, 1, u"mail"_s));
+        QVERIFY(reads(hub, 2, u"second"_s));
+        QCOMPARE_LE(hub.log.views.live, 2);
+    }
+    // One that is open is left out, and nobody waits for it.
+    hub.app->selectService(u"mail"_s);
+    for (int i = 0; i < 3; ++i) { QVERIFY(reads(hub, 2, u"second"_s)); }
+    hub.app->selectService(u"one"_s);
+    hub.app->sleepService(u"mail"_s);
+    while (!checkOf(hub, u"mail"_s, 50)) { QVERIFY(reads(hub, 2, u"second"_s)); } // Whose turn it still is.
+    const auto endsIt = [&](const QString& id, const std::function<void()>& what)
+    {
+        const QPointer<Page> page = checkOf(hub, id);
+        if (!page) { return false; }
+        what();
+        return QTest::qWaitFor([&] { return page.isNull() && !hub.app->services().isLooking(id); });
+    };
+    QVERIFY(endsIt(u"mail"_s, [&] { hub.app->setServiceEnabled(u"mail"_s, false); }));
+    QVERIFY(endsIt(u"second"_s, [&] { hub.app->removeService(u"second"_s, true); }));
+    QCOMPARE(hub.log.deleted, QStringList { u"second"_s });
+    hub.app->setServiceEnabled(u"mail"_s, true);
+    QVERIFY(reads(hub, 3));
+
+    // A newer engine has to begin without any page of the old one, and it can wait.
+    QPointer<Page> page = checkOf(hub);
+    QVERIFY(page);
+    bool wasLooking = true;
+    hub.engine->onRestart = [&] { wasLooking = hub.app->services().isLooking(u"mail"_s); };
+    hub.app->mainWindow()->hide();
+    hub.updateEngine();
+    QTest::qWait(200);
+    QVERIFY(page);
+    QCOMPARE(hub.log.restarts, 0);
+    QVERIFY(reads(hub, 3));
+    for (int i = 0; i < 50 && hub.log.restarts == 0; ++i) { QVERIFY(reads(hub, 3)); }
+    QCOMPARE(hub.log.restarts, 1);
+    QVERIFY(!wasLooking);
+    QVERIFY(reads(hub, 4));
+    QCOMPARE(hub.badge(u"mail"_s), 4);
+
+    // The program ends in the middle of one, and the page has a last word.
+    page = checkOf(hub);
+    QVERIFY(page);
+    page->onDestroy = [last = static_cast<test::FakeWebView*>(page)]
+    {
+        last->reportCommit(MailSignIn);
+        last->reportTitle(inboxTitle(99));
+    };
+    hub.app.reset();
+    QVERIFY(!page);
+    QCOMPARE(hub.log.views.live, 0);
+    QCOMPARE(hub.log.views.destroyedWhileBusy, 0);
+}
+
+void TestAppHub::anAppThatIsNotCheckedIsLeftAlone_data()
+{
+    using Edit = std::function<void(HubConfig&, Service&)>;
+    QTest::addColumn<Edit>("edit");
+    QTest::addColumn<bool>("isAsked");                      ///< Whether anything goes on at all.
+    QTest::newRow("as it always was") << Edit([](HubConfig&, Service& mail) { mail.shortChecks = false; }) << false;
+    QTest::newRow("stays awake") << Edit([](HubConfig&, Service& mail) { mail.keepAlive = true; }) << false;
+    QTest::newRow("not one of these") << Edit([](HubConfig&, Service& mail) { mail.url = QUrl(u"https://discord.com/app"_s); }) << false;
+    QTest::newRow("hidden") << Edit([](HubConfig&, Service& mail) { mail.enabled = false; }) << false;
+    QTest::newRow("nothing to check for") << Edit([](HubConfig& config, Service& mail)
+    {
+        config.settings.notificationsEnabled = false;
+        mail.notifications.badgeEnabled = false;
+    }) << true;
+}
+
+void TestAppHub::anAppThatIsNotCheckedIsLeftAlone()
+{
+    using Edit = std::function<void(HubConfig&, Service&)>;
+    QFETCH(const Edit, edit);
+    QFETCH(const bool, isAsked);
+    int asked = 0;
+    Fixture hub([&](HubConfig& config)
+    {
+        withMail(config);
+        Service mail = config.services.takeLast();
+        edit(config, mail);
+        config.services.append(mail);
+    }, false, false, [&](HubOptions& options)
+    {
+        checkAllTheTime(options);
+        options.surroundings = [&asked] { ++asked; return Surroundings(); };
+    });
+    const bool isAwake = hub.app->services().view(u"mail"_s);
+    const int made = hub.log.views.created;
+    QVERIFY(!checkOf(hub, u"mail"_s, 150));
+    QCOMPARE(hub.log.views.created, made);
+    QCOMPARE(asked > 0, isAsked);
+    QCOMPARE(hub.app->lookPause(), LookPause::None);
+    if (isAwake || !hub.app->snapshot().find(u"mail"_s)->service.enabled) { return; }
+
+    // Its number goes with its page.
+    hub.app->selectService(u"mail"_s);
+    hub.page(u"mail"_s)->reportCommit(hub.page(u"mail"_s)->service.url);
+    hub.page(u"mail"_s)->reportTitle(hub.page(u"mail"_s)->service.url.host() == "discord.com"_L1 ? u"(5) Discord"_s : inboxTitle(5));
+    hub.app->selectService(u"one"_s);
+    hub.app->setServiceNotifications(u"mail"_s, { .desktopEnabled = !isAsked, .badgeEnabled = true });
+    QCOMPARE(hub.badge(u"mail"_s), 5);
+    hub.app->setServiceNotifications(u"mail"_s, { .desktopEnabled = true, .badgeEnabled = !isAsked });
+    hub.app->sleepService(u"mail"_s);
+    hub.app->setServiceNotifications(u"mail"_s, { .desktopEnabled = true, .badgeEnabled = true });
+    QCOMPARE(hub.badge(u"mail"_s), 0);
+}
+
 void TestAppHub::saysNothingOfASleepThatCostsNoAlerts()
 {
     for (const bool forAll : { false, true })
@@ -6730,6 +7536,36 @@ void TestAppHub::theOpenAppIsTheOneThatIsSeen()
     hub.app->selectService(QString());
     Fixture::settle();
     for (const auto& page : hub.log.views.all) { QCOMPARE(page->paces.last() != Pace::Hidden, page == hub.app->services().activeView()); }
+}
+
+void TestAppHub::anAppThatGoesWhileItOpens_data()
+{
+    QTest::addColumn<bool>("removed");
+    QTest::newRow("removed") << true;
+    QTest::newRow("hidden") << false;
+}
+
+/** The one that is open then has its page on the screen, and keeps it when the other one's page has gone. */
+void TestAppHub::anAppThatGoesWhileItOpens()
+{
+    QFETCH(const bool, removed);
+    Fixture hub;
+    Page* const one = hub.page(u"one"_s);
+    one->reportCommit(OneHome);
+    Fixture::settle();
+    const auto* const area = hub.app->mainWindow()->findChild<PageArea*>();
+    QVERIFY(area);
+    hub.app->selectService(u"two"_s);
+    Fixture::settle();
+    QVERIFY(area->showsState());                            // "Opening two"
+    if (removed) { hub.app->removeService(u"two"_s, false); }
+    else { hub.app->setServiceEnabled(u"two"_s, false); }
+    QTRY_COMPARE(hub.log.views.live, 1);
+    Fixture::settle();
+    QCOMPARE(hub.app->snapshot().activeId, u"one"_s);
+    QCOMPARE(area->page(), one->widget());
+    QVERIFY(one->widget()->isVisible());
+    QVERIFY(!area->showsState());
 }
 
 void TestAppHub::aPageBesideOtherWorkIsSlowed_data()

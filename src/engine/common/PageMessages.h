@@ -31,6 +31,8 @@ class Box;
 
 /** Whoever has the app open has this page before them, though it may still be hidden behind words until it has loaded. */
 bool isInFront(const QWidget& page, const QWidget* fullScreen);
+/** Runs `look` when the page may have gone out of sight, for as long as its box is open. */
+void watchSight(QWidget& page, QWidget& box, std::function<void()> look);
 
 class PageMessages
 {

@@ -30,7 +30,7 @@ struct Row
 
     Kind kind = Kind::Offer;
     QString name;
-    QString note {};            ///< Small, behind the name: "added", "hidden", "one more".
+    QString note {};            ///< Small, behind the name: "one more", "hidden", and "added" of a program.
     QString spoken {};          ///< The whole row for a screen reader.
     QString app {};             ///< The id of the hidden one, or of the program.
     QUrl address {};            ///< Of the others: what the form begins with. Empty for words.

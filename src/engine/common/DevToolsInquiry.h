@@ -48,7 +48,10 @@ public:
 
     /** As WebView::queryGuestState(). `callback` never runs from inside this call. */
     void query(bool askUnload, int timeoutMs, std::function<void(GuestState)> callback);
-    /** Runs a script in the main frame. `answer` gets its value, or nothing. It may never run, as when the page hangs. */
+    /**
+     * Runs a script in the main frame. `answer` gets its value, for a promise the one it ends with, or nothing. It may never run, as
+     * when the page hangs.
+     */
     void evaluate(const QString& script, std::function<void(const QJsonValue& value)> answer);
     /** Forgets everything that was asked. No callback and no answer runs after this. */
     void clear();

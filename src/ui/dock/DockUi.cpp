@@ -12,6 +12,7 @@
  */
 #include "boxes/Corners.h"
 #include "core/Geometry.h"
+#include "platform/FirstGround.h"
 #include "platform/dock/DockStage.h"
 #include "ui/ClickRow.h"
 #include "ui/Format.h"
@@ -349,7 +350,8 @@ class BubbleWindow : public QWidget
 {
 public:
     BubbleWindow(HubActions& actions, const Asks& asks)
-        : m_actions(actions), m_asks(asks), m_messages(new Messages(this)), m_grip(new Grip(this)), m_way(new Tween(this, [this](double) { place(); }))
+        : m_actions(actions), m_asks(asks), m_messages(new Messages(this)), m_grip(new Grip(this)),
+          m_ground(new FirstGround(this, [] { return theme::colours().frame; })), m_way(new Tween(this, [this](double) { place(); }))
     {
         DockStage::dress(*this, true);
         // Wayland does not cut a window to a shape, but every one can be see-through there.
@@ -423,6 +425,12 @@ public:
     }
 
 protected:
+    /** Once it is shown with a page in it, Qt paints everything but the place of the page. */
+    bool nativeEvent(const QByteArray& type, void* message, qintptr* result) override
+    {
+        return m_ground->nativeEvent(message, result) || QWidget::nativeEvent(type, message, result);
+    }
+
     bool event(QEvent* event) override
     {
         if (event->type() == QEvent::DevicePixelRatioChange) { place(); }
@@ -621,6 +629,7 @@ private:
     Messages* m_messages;                         // Children, owned by Qt's parent link.
     PageFrame* m_frame = nullptr;
     Grip* m_grip;
+    FirstGround* m_ground;
     Tween* m_way;                                 ///< 0: still partly under the strip, 1: there.
     BubbleEdge m_edge;
     RoundCorners m_corners;

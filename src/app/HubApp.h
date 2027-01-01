@@ -13,6 +13,7 @@
 #include "app/PermissionBroker.h"
 #include "app/PopupGate.h"
 #include "app/Updater.h"
+#include "core/Looks.h"
 #include "core/NotificationPolicy.h"
 #include "core/ServiceManager.h"
 #include "engine/Engine.h"
@@ -97,6 +98,8 @@ struct HubOptions
     int spareAfterMs = 60000;                ///< Not used for this long, an app goes when the memory runs short.
     int signedOutMs = 120000;                ///< Renewing a session passes through a sign-in page. Only one that stays means signed out.
     int sleepLineMs = 60 * 60 * 1000;        ///< Between two lines about apps that have fallen asleep. They do it one soon after the other.
+    LookTimes lookTimes;                     ///< Of the short checks. Only tests have others.
+    std::function<Surroundings()> surroundings; ///< Empty: the computer's own. Pages, sleep and memory are added to either.
 };
 
 class HubApp : public QObject, public HubActions, public WebViewDelegate
@@ -119,6 +122,8 @@ public:
     /** Windows and links refused because nobody clicked. */
     int refusedCount(const QString& serviceId) const { return m_refused.value(serviceId).count; }
     bool isDownloading(const QString& serviceId) const;
+    /** Why no short check began when that was last asked. None also as long as no app is checked. */
+    LookPause lookPause() const { return m_lookPause; }
     HubSnapshot snapshot() const;
 
     // HubActions
@@ -344,6 +349,16 @@ private:
     const Service* unsaidSleeper() const;    ///< Whose sleep is to be told right now. Null: nobody's, or this is not the moment.
     void tellOfSleep();
     void watchSilence(const QString& id);
+    void tellSilence(const Service& owner, const QString& text);
+    // HubAppChecks.cpp
+    bool isChecked(const Service& service) const;      ///< Its number is read while it sleeps, and that is good for something.
+    bool isLook(const WebView& view) const;            ///< The page of a check, which nobody has asked for and nobody sees.
+    Surroundings surroundings() const;
+    void followChecks();
+    void beatChecks();
+    void followTakeover(const QString& id);
+    void onChecked(const Looks::Found& found);
+    void onCheckBroke(const QString& id);
     void scheduleRender();
     void render();
     void renderDue();                        ///< What is still to be drawn, now: whoever presses means what is so, and not what was.
@@ -467,6 +482,9 @@ private:
     quint64 m_leavingTurn = 0;
     QSet<QString> m_clearing;               ///< Profiles that are being deleted. Their apps stay closed until then.
     QHash<QString, Silence> m_silence;      ///< At most one for each app.
+    Looks m_looks;
+    LookPause m_lookPause = LookPause::None;
+    bool m_isGoingToSleep = false;          ///< The PC. Until its network is back.
     QPointer<WebView> m_searched;           ///< The page whose find highlight still has to be cleared.
     QPointer<WebView> m_presented;          ///< The page in the window. Null: the shell's own words are there instead.
     QString m_awaited;                      ///< The app whose page those words stand for,
@@ -475,6 +493,7 @@ private:
     QTimer m_renderTimer;
     QTimer m_foldTimer;
     QTimer m_silenceTimer;                  ///< Runs while an app has just come to a sign-in page.
+    QTimer m_lookTimer;                     ///< Runs while any app is checked.
     QTimer m_trayGuard;                     ///< Runs while the app is only reachable through the tray, and while it waits for one.
     QTimer m_quietTimer;                    ///< Runs while the engine is outdated.
     QTimer m_stepAside;                     ///< The dock folds at its end, because another program was opened from it.
@@ -487,6 +506,7 @@ private:
     std::optional<News> m_news;             ///< Waits for the user to be back.
     QDateTime m_readyToldAt;                ///< When this start has announced the one in Settings::readyUpdate.
     QString m_alteredTold;                  ///< The version that is not what was built, once the user knows.
+    bool m_isLeaving = false;               ///< The sign-ins are being written, and then the program ends. No check may open a page any more.
     bool m_closing = false;
 };
 

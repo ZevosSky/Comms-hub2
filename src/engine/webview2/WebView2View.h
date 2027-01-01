@@ -64,6 +64,7 @@ public:
     void focusPage() override;
     void leaveFullScreen() override;
     void setPace(Pace pace) override;
+    void setMuted(bool muted) override;
     void queryGuestState(bool askUnload, int timeoutMs, std::function<void(GuestState)> callback) override;
     QList<qint64> processIds() const override;
 
@@ -85,6 +86,7 @@ private:
     {
         LoadFailure kind = LoadFailure::Other;
         QString message;
+        bool mayBeQuestion = false; ///< The server may want a name and a password. Edge calls that a failure as well.
     };
 
     struct MediaRequest
@@ -116,6 +118,7 @@ private:
     void park();
     void updateBounds();
     void updateVisibility();
+    void awaitPicture();
     bool isInFront() const;
     void enterPage(Qt::FocusReason reason);
     void onGotFocus();
@@ -133,6 +136,8 @@ private:
     void onContentLoading(ICoreWebView2ContentLoadingEventArgs* args);
     void onNavigationCompleted(ICoreWebView2NavigationCompletedEventArgs* args);
     std::optional<Failure> failureOf(ICoreWebView2NavigationCompletedEventArgs* args) const;
+    void endLoading(const std::optional<Failure>& failure);
+    void waitForQuestion();
     void onExternalScheme(ICoreWebView2LaunchingExternalUriSchemeEventArgs* args);
     void updateUrl();
     void updateHistory();
@@ -202,7 +207,9 @@ private:
     QUrl m_pendingUrl;                ///< Latest address asked for before the page was ready.
     std::optional<HeldWindow> m_heldWindow;
     bool m_visible = false;
+    int m_timesShown = 0;
     Pace m_pace = Pace::Full;
+    bool m_muted = false;
     std::optional<double> m_zoom;     ///< What the app asked for. Unset: the browser's own zoom is left alone.
 
     QUrl m_url;
@@ -221,6 +228,8 @@ private:
     UINT64 m_appNavigation = 0;       ///< The last navigation the app itself asked for.
     QUrl m_appTarget;                 ///< Its address, until Edge announces it.
     QUrl m_failedUrl;
+    std::optional<Failure> m_untold;  ///< What the app hears when the question does not come. See waitForQuestion().
+    QTimer m_questionTimer;
     bool m_holdsForm = false;         ///< The next reload is ours, and may not send a form again.
     bool m_bypassesCache = false;     ///< That reload.
     QElapsedTimer m_documentAge;

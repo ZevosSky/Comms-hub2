@@ -10,6 +10,7 @@
 #include "app/ProfileVault.h"
 #include "app/VaultQuestion.h"
 #include "boxes/Box.h"
+#include "core/ConfigStore.h"
 #include "engine/Engine.h"
 #include "ui/ThemeHost.h"
 #include "vault/VaultKeeper.h"
@@ -318,6 +319,16 @@ private slots:
         QVERIFY(now().left.isEmpty() && now().neededBytes == 0);
         vault->store()->run(ProfileStore::Task::Forget, u"app-teams"_s, [](const StoreResult&) {});
         QTRY_VERIFY(now().unreadable.isEmpty());
+
+        // Between two checks there is no time to encrypt it, nor those that share its sign-in.
+        const auto check = [&app](bool on)
+        {
+            app.config().update([on](HubConfig& config) { for (Service& service : config.services) { if (service.id == "gmail"_L1) { service.shortChecks = on; } } });
+        };
+        check(true);
+        QCOMPARE(now().atQuit, (QStringList { u"Gmail"_s, u"Calendar"_s, u"Tasks"_s, u"Slack"_s }));
+        app.setServiceEnabled(u"gmail"_s, false);
+        QTRY_COMPARE(now().atQuit, QStringList { u"Slack"_s });
 #else
         QSKIP("Only there. For Linux see tst_app_vault.");
 #endif

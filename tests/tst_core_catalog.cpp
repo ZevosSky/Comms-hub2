@@ -12,6 +12,7 @@
 #include <QTest>
 
 #include <algorithm>
+#include <functional>
 
 using namespace hub;
 using namespace Qt::StringLiterals;
@@ -256,6 +257,47 @@ private slots:
         QVERIFY(!url::isSignInPage(QUrl(u"https://account.proton.me/login"_s), fake));
         QCOMPARE(int(url::decideNewWindow(QUrl(u"https://account.proton.me/x"_s), landing, fake)), int(url::WindowDecision::External));
         QCOMPARE(badges::parseTitle(u"(7) Spam | name@example.com | Proton Mail"_s, fake), std::optional<int>(7)); // As for any page.
+    }
+
+    void onlyGmailIsChecked()
+    {
+        QStringList checked;
+        for (const catalog::App& app : catalog::all())
+        {
+            Service service = own(app.address.toString());
+            QVERIFY2(!catalog::checks(service), app.key.data());    // Nobody has asked for it.
+            service.shortChecks = true;
+            if (catalog::checks(service)) { checked.append(app.key); }
+        }
+        QCOMPARE(checked, QStringList { u"gmail"_s });
+
+        for (Service service : builtInServices())
+        {
+            service.shortChecks = true;
+            QCOMPARE(catalog::checks(service), service.id == u"gmail"_s);
+        }
+    }
+
+    void whatDecidesWhetherAnAppIsChecked()
+    {
+        const auto checks = [](const std::function<void(Service&)>& change)
+        {
+            Service gmail = builtInServices().first();
+            gmail.shortChecks = true;
+            change(gmail);
+            return catalog::checks(gmail);
+        };
+        QVERIFY(checks([](Service&) {}));
+        QVERIFY(checks([](Service& gmail) { gmail.url = QUrl(u"https://mail.google.com/mail/u/1/"_s); }));
+        QVERIFY(checks([](Service& gmail) { gmail = own(u"https://mail.google.com/mail/u/1/"_s); gmail.shortChecks = true; })); // A second one.
+        // The built-in one keeps its row with any address, but that is not Gmail any more.
+        QVERIFY(!checks([](Service& gmail) { gmail.url = QUrl(u"https://example.com/"_s); }));
+        QVERIFY(!checks([](Service& gmail) { gmail.keepAlive = true; }));
+        QVERIFY(!checks([](Service& gmail) { gmail.badgeFromTitle = false; }));
+        // Nobody would hear of what it finds.
+        QVERIFY(!checks([](Service& gmail) { gmail.notifications = { false, false }; }));
+        QVERIFY(checks([](Service& gmail) { gmail.notifications = { false, true }; }));
+        QVERIFY(checks([](Service& gmail) { gmail.notifications = { true, false }; }));
     }
 };
 

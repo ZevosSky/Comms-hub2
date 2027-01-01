@@ -38,6 +38,7 @@ struct Service
     QString userAgent;          ///< Empty: the engine's own, see userAgentFor().
     NotificationSettings notifications;
     bool toldOfSleep = false;   ///< The user has heard that it sends no alerts while it sleeps.
+    bool shortChecks = false;   ///< Its unread number is to be read every few minutes while it sleeps. Ask catalog::checks().
     bool operator==(const Service&) const = default;
 };
 

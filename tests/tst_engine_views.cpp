@@ -1184,6 +1184,28 @@ private slots:
         QCOMPARE(m_delegate.externalByUser, (QList<bool> { false, true }));
     }
 
+    void aMutedPageStaysMuted()
+    {
+#if __has_include(<QWebEngineView>)
+        const Shown view(makeView());
+        const QWebEnginePage* const page = view->widget()->findChild<QWebEngineView*>()->page();
+        LOAD(view, m_site->url(u"/hello"_s));
+        QVERIFY(!page->isAudioMuted());
+
+        const Shown silent(makeView());
+        silent->setMuted(true);                             // Before there is anything that could make a sound.
+        const QWebEnginePage* const silentPage = silent->widget()->findChild<QWebEngineView*>()->page();
+        LOAD(silent, m_site->url(u"/hello"_s));
+        QVERIFY(silentPage->isAudioMuted());
+        LOAD(silent, m_site->url(u"/hello"_s, u"localhost"_s));
+        QVERIFY(silentPage->isAudioMuted());
+        silent->setMuted(false);
+        QVERIFY(!silentPage->isAudioMuted());
+#else
+        QSKIP("tst_engine_edge has the other one.");
+#endif
+    }
+
     void aRefusedNavigationIsNoNewDocument()
     {
 #if __has_include(<QWebEngineView>)

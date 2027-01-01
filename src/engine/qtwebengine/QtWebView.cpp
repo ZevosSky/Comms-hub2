@@ -564,6 +564,11 @@ void QtWebView::setPace(Pace pace)
     m_pace = pace;
 }
 
+void QtWebView::setMuted(bool muted)
+{
+    m_live->page().setAudioMuted(muted);
+}
+
 void QtWebView::queryGuestState(bool askUnload, int timeoutMs, std::function<void(GuestState)> callback)
 {
     const PageMessages& messages = m_live->page().messages();

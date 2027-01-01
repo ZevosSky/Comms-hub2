@@ -64,6 +64,7 @@ public:
     void focusPage() override;
     void leaveFullScreen() override;
     void setPace(Pace pace) override;
+    void setMuted(bool muted) override;
     void queryGuestState(bool askUnload, int timeoutMs, std::function<void(GuestState)> callback) override;
     QList<qint64> processIds() const override;
 
@@ -208,6 +209,7 @@ private:
     bool m_visible = false;
     int m_timesShown = 0;
     Pace m_pace = Pace::Full;
+    bool m_muted = false;
     std::optional<double> m_zoom;     ///< What the app asked for. Unset: the browser's own zoom is left alone.
 
     QUrl m_url;

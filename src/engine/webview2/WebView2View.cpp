@@ -498,6 +498,7 @@ void View::onReady()
     m_creationTimer.stop();
     if (m_zoom) { m_controller->put_ZoomFactor(*m_zoom); }
     applyPace();
+    if (m_muted) { m_page->put_IsMuted(TRUE); }
     attach();
     if (m_heldWindow) { openHeldWindow(); }
     if (!m_pendingUrl.isEmpty()) { navigate(std::exchange(m_pendingUrl, {})); }
@@ -1648,6 +1649,11 @@ void View::applyPace()
         const bool trims = m_pace == Pace::Hidden && m_host && m_host->isEnabled();
         memory->put_MemoryUsageTargetLevel(trims ? COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW : COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL);
     }
+}
+
+void View::setMuted(bool muted)
+{
+    if (std::exchange(m_muted, muted) != muted && m_stage == Stage::Ready) { m_page->put_IsMuted(muted ? TRUE : FALSE); }
 }
 
 void View::queryGuestState(bool askUnload, int timeoutMs, std::function<void(GuestState)> callback)

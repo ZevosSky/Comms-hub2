@@ -483,6 +483,7 @@ private slots:
     void aReloadKeepsTheQuestion();
     void theQuestionGoesWithItsPage();
     void aBoxThatIsDestroyedIsANo();
+    void aPageIsMutedBeforeItGoesAnywhere();
 };
 
 void TestEdge::initTestCase()
@@ -1268,6 +1269,31 @@ void TestEdge::aBoxThatIsDestroyedIsANo()
     QVERIFY(server.isRefused());
     QTRY_COMPARE(page.failures.size(), 1);
     QVERIFY(!page.isLoading);
+#endif
+}
+
+void TestEdge::aPageIsMutedBeforeItGoesAnywhere()
+{
+#ifdef Q_OS_WIN
+    for (const bool isMuted : { false, true })
+    {
+        QTemporaryDir folder;
+        Edge edge;
+        QList<BOOL> said;
+        QList<BOOL> atFirst { -1 };
+        edge.page.on(&ICoreWebView2_8::put_IsMuted, [&](BOOL muted) { said.append(muted); return S_OK; });
+        edge.page.on(&ICoreWebView2::Navigate, [&](LPCWSTR) { atFirst = said; return S_OK; });
+        Delegate delegate;
+        const auto runtime = std::make_shared<Runtime>(Edge::loader(), folder.path());
+        View view(runtime, QString::fromWCharArray(Profile), Service {}, delegate);
+        if (isMuted) { view.setMuted(true); }
+        view.load(QUrl(QString::fromWCharArray(Address)));
+        QTRY_COMPARE(edge.page.calls(&ICoreWebView2::Navigate), 1);
+        QCOMPARE(atFirst, isMuted ? QList<BOOL> { TRUE } : QList<BOOL>());
+        view.setMuted(!isMuted);
+        view.setMuted(!isMuted);
+        QCOMPARE(said, isMuted ? (QList<BOOL> { TRUE, FALSE }) : QList<BOOL> { TRUE });
+    }
 #endif
 }
 

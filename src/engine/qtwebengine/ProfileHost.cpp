@@ -5,6 +5,7 @@
 #include "engine/qtwebengine/ProfileHost.h"
 
 #include "core/EngineAge.h"
+#include "core/Languages.h"
 #include "core/UrlPolicy.h"
 #include "engine/qtwebengine/LivePage.h"
 
@@ -83,7 +84,7 @@ DownloadProblem problemOf(const QWebEngineDownloadRequest& download)
     }
 }
 
-/** The user's languages, best first, as web pages expect them ("de-AT,de,en"). */
+/** The user's languages for the spell checker, best first. With the writing as well: some dictionaries have it in their name. */
 QStringList userLanguages()
 {
     QStringList languages;
@@ -189,7 +190,8 @@ ProfileHost::ProfileHost(std::unique_ptr<QWebEngineProfile> profile, const QStri
     m_profile->setHttpCacheType(QWebEngineProfile::DiskHttpCache);
     m_profile->setHttpCacheMaximumSize(HttpCacheBytes);
     m_profile->setPushServiceEnabled(false);
-    m_profile->setHttpAcceptLanguage(userLanguages().join(u','));
+    // For navigator.languages the engine takes the numbers out again.
+    m_profile->setHttpAcceptLanguage(acceptLanguage(languagesForSites(QLocale::system().uiLanguages(QLocale::TagSeparator::Dash))));
 
     // An app that sleeps loses its profile object, and with it cookies that live only in memory: the user would have to
     // sign in again. So they go to disk, and are dropped when Comms Hub starts, which is when a browser would.

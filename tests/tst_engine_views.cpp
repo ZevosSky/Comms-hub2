@@ -9,6 +9,7 @@
 #include "ProfileFolder.h"
 #include "Screens.h"
 #include "boxes/Box.h"
+#include "core/Languages.h"
 #include "core/ServiceManager.h"
 #include "engine/Engine.h"
 #include "engine/WebView.h"
@@ -28,6 +29,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListView>
+#include <QLocale>
 #include <QMenu>
 #include <QMessageBox>
 #include <QNetworkInterface>
@@ -1695,6 +1697,30 @@ private slots:
         view.reset();
         QTest::qWait(500);
         QCOMPARE(calls, 0);
+    }
+
+    /** Which languages those are for which system: tst_core_languages.cpp. */
+    void sitesAreToldTheLanguages()
+    {
+#if __has_include(<QWebEngineView>)
+        // Workers that several pages share, and service workers, are told only one.
+        m_site->page(u"/languages"_s, "<script>new SharedWorker('/worker').port.onmessage = said => fetch('/asked').then(() => {"
+                                      "document.title = navigator.language + ' ' + navigator.languages + ' ' + said.data; });</script>");
+        m_site->answer(u"/worker"_s, "HTTP/1.1 200 OK\r\nContent-Type: text/javascript\r\n", "onconnect = page => page.ports[0].postMessage(navigator.language);");
+        m_site->page(u"/asked"_s, "x");
+        const Shown view(makeView());
+        LOAD(view, m_site->url(u"/languages"_s));
+        const QStringList told = languagesForSites(QLocale::system().uiLanguages(QLocale::TagSeparator::Dash));
+        const QString engines = QLocale().bcp47Name();
+        const QString toWorkers = told.constFirst() == "en-US"_L1 || engines == "en-POSIX"_L1 ? u"en-US"_s : engines;
+        EXPECT_TITLE(view, QStringList({ told.constFirst(), told.join(u','), toWorkers }).join(u' '));
+        for (const QString& path : { u"/languages"_s, u"/asked"_s })
+        {
+            QVERIFY2(m_site->request(path).contains("\r\nAccept-Language: " + acceptLanguage(told).toLatin1() + "\r\n"), m_site->request(path));
+        }
+#else
+        QSKIP("Edge asks Windows by itself.");
+#endif
     }
 
     void findsDictionaries()

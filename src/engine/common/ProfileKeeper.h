@@ -33,6 +33,12 @@
  * THE BROWSER ENDS by itself, and every page with it. Nobody can ask it any more, so a copy of the session cookies is taken
  * now and then while a page is open.
  *
+ * THE LAST BROWSER takes no page any more in its last moments, and is still there. That is so after an end by force as well. Whoever asks for a
+ * page then gets a new one, and that opens by itself what the last one had open (LastOpened.h). It makes an encrypted profile anew, and keeps it.
+ * So with a store nobody asks for the first page before the last browser has gone. If that stays, nobody gets a page. And not before that list is
+ * empty: a virus scanner may have the file just then. But if the list stays as it is, the page comes all the same after ListMs. Nobody knows that
+ * the browser will find an encrypted profile in it, and a file that can never be written must not keep every app shut.
+ *
  * NOBODY HAS THE PROFILE, and for a while nobody has wanted it: then World::store encrypts it, if there is one.
  *  - Nothing opens in a profile before the store has said that it is there. Whoever wants one that is being put away gets it back at once.
  *    That time counts for no other limit in here.
@@ -65,6 +71,7 @@ namespace hub
 {
 
 enum class CookieFile { Free, Held, Missing, Unknown };
+enum class LastBrowser { Gone, There, Listed };             ///< Listed: it has gone, and the next one still opens by itself what it had open.
 
 /** An open page, as far as its profile goes. Answers may never come, and none comes after close(). */
 class KeptPage
@@ -107,6 +114,7 @@ public:
         SessionVault::Cipher cipher;
         QString marksFile;
         ProfileStore* store = nullptr;                      ///< Null: the profiles stay as they are.
+        std::function<LastBrowser()> last = nullptr;        ///< See THE LAST BROWSER. Empties its list if it can.
     };
 
     enum class Purpose { Page, Erasing };                   ///< Erasing: to delete what is in the profile. Nothing opens beside it.
@@ -117,6 +125,8 @@ public:
     static constexpr long InUse = -2'147'024'864;
     /** The store could not get the profile back, see trouble(). Windows calls it ERROR_FILE_CORRUPT. */
     static constexpr long NotBack = -2'147'023'504;
+    /** The last browser has not gone. Edge says it with the same number, E_UNEXPECTED. */
+    static constexpr long LastThere = -2'147'418'113;
 
     struct Wish
     {
@@ -128,6 +138,7 @@ public:
     };
 
     static constexpr qint64 GateMs = 10'000;                ///< Somebody else may keep the file for hours. The knock then decides.
+    static constexpr qint64 ListMs = 2'000;                 ///< For the list of the last browser. A virus scanner is done by then.
     static constexpr int KnockMs = 10'000;                  ///< Edge has read the whole file before it answers. A slow computer took three seconds.
     static constexpr int MaxTries = 3;                      ///< After the first.
     static constexpr int MaxRenewals = 5;                   ///< Of a page that has a session nobody may go on with.
@@ -206,6 +217,8 @@ private:
         qint64 waited = 0;                                  ///< Without the time that Edge took to make the pages.
         qint64 waitedHere = 0;                              ///< At the gate since the last try.
         CookieFile file = CookieFile::Unknown;              ///< When the gate was passed.
+        LastBrowser last = LastBrowser::Gone;               ///< At the last look,
+        std::optional<qint64> listedAt;                     ///< and when there was first only its list.
         int tries = 0;
         quint64 askedFor = 0;                               ///< The wish that Edge was asked for a page for, and when.
         qint64 askedAt = 0;
@@ -267,7 +280,8 @@ private:
     bool passesGate(const QString& name, Profile& profile, Opening& opening);
     void created(const QString& name, const void* browser, quint64 step, long result, const std::shared_ptr<KeptPage>& page);
     void fail(const QString& name, quint64 askedFor, long result);
-    void refuse(const QString& name);
+    LastBrowser lastBrowser() const;
+    void refuse(const QString& name, long result = InUse);
     void refuseAll(const QString& name, long result);
     void knock(const QString& name);
     void knocked(const QString& name, quint64 knock, std::optional<bool> found);

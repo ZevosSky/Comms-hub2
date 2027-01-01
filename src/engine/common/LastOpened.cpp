@@ -65,28 +65,31 @@ std::optional<QByteArray> withoutLastOpened(const QByteArray& localState)
     return text == localState ? std::nullopt : text;
 }
 
-void forgetLastOpened(const QString& userDataFolder)
+bool forgetLastOpened(const QString& userDataFolder)
 {
     const QString name = userDataFolder + u"/EBWebView/Local State"_s;
+    if (!QFile::exists(name)) { return true; }
     QFile file(name);
-    if (!file.open(QIODevice::ReadOnly) || file.size() > MaxBytes)
+    const bool isOpen = file.open(QIODevice::ReadOnly);
+    const bool isTooLarge = isOpen && file.size() > MaxBytes;
+    const QByteArray before = isOpen && !isTooLarge ? file.readAll() : QByteArray();
+    if (!isOpen || (!isTooLarge && (file.error() != QFileDevice::NoError || before.size() != file.size())))
     {
         qCDebug(signIns).noquote() << "What the last browser had open can't be read:" << file.errorString();
-        return;
+        return false;
     }
-    const QByteArray before = file.readAll();
-    const bool isWhole = file.error() == QFileDevice::NoError && before.size() == file.size();
     file.close();
-    const std::optional<QByteArray> after = isWhole ? withoutLastOpened(before) : std::nullopt;
+    const std::optional<QByteArray> after = withoutLastOpened(before);
     if (!after)
     {
         qCDebug(signIns) << "The last browser has left nothing open, or its list is not understood";
-        return;
+        return true;
     }
     QSaveFile changed(name);
     const bool isDone = changed.open(QIODevice::WriteOnly) && changed.write(*after) == after->size() && changed.commit();
     if (isDone) { qCDebug(signIns) << "The next browser does not open by itself what the last one had open"; }
-    else { qCWarning(signIns).noquote() << "The next browser opens by itself what the last one had open:" << changed.errorString(); }
+    else { qCDebug(signIns).noquote() << "What the last browser had open can't be forgotten yet:" << changed.errorString(); }
+    return isDone;
 }
 
 } // namespace hub

@@ -42,12 +42,25 @@ const char* wordFor(CookieFile file)
     return "unknown";
 }
 
+const char* wordsFor(LastBrowser last)
+{
+    switch (last)
+    {
+    case LastBrowser::Gone: break;
+    case LastBrowser::There: return "waits for the last browser to end";
+    case LastBrowser::Listed: return "waits until what the last browser had open is forgotten";
+    }
+    return "waits for the last browser no more";
+}
+
 /** After a page was made, also when it is closed at once. Edge may not have opened the file yet, and must not find us at it. */
 constexpr int UnusedMs = 500;
 /** A page that has not come by then never does. */
 constexpr int NeverMs = 60'000;
 /** Between two looks whether a page has come that nobody waits for. */
 constexpr int ComingMs = 100;
+/** Between two tries to empty a list. Each of them writes the whole file. */
+constexpr qint64 ListAgainMs = 100;
 /** After the encryption was turned on. */
 constexpr int LookOnceMoreMs = 10'000;
 /** Before each new try. Nothing says what kept Edge from the file, so it gets more time every time. */
@@ -370,6 +383,19 @@ void ProfileKeeper::serve(const QString& name)
     });
 }
 
+/** Gone as well while any profile has a page, or one on its way: then the browser that is there is ours, and takes the next one as well. */
+LastBrowser ProfileKeeper::lastBrowser() const
+{
+    if (!m_store || !m_world.last) { return LastBrowser::Gone; }
+    const bool isOurs = std::ranges::any_of(m_profiles, [now = m_world.now()](const auto& entry)
+    {
+        const Profile& profile = entry.second;
+        return !std::ranges::all_of(profile.pages, &Page::lost) || (profile.opening && profile.opening->page)
+            || std::ranges::any_of(profile.asked, [now](const auto& one) { return now - one.second.at < NeverMs; });
+    });
+    return isOurs ? LastBrowser::Gone : m_world.last();
+}
+
 bool ProfileKeeper::passesGate(const QString& name, Profile& profile, Opening& opening)
 {
     const qint64 now = m_world.now();
@@ -381,14 +407,24 @@ bool ProfileKeeper::passesGate(const QString& name, Profile& profile, Opening& o
     }
     // A page of the browser that is being left has it open, and that one must not find us at the file either.
     const bool mayLook = now >= profile.notBefore && std::ranges::all_of(profile.pages, &Page::lost);
-    opening.file = mayLook ? m_world.look(name) : CookieFile::Held;
-    const qint64 left = std::max(std::min(GateMs - opening.waitedHere, RetryUntilMs - opening.waited), profile.notBefore - now);
+    const LastBrowser last = mayLook ? lastBrowser() : LastBrowser::Gone;
+    if (mayLook && last != std::exchange(opening.last, last)) { HUB_NOTE(name) << wordsFor(last); }
+    if (last == LastBrowser::Listed && !opening.listedAt) { opening.listedAt = now; }
+    const qint64 listLeft = last == LastBrowser::Listed ? *opening.listedAt + ListMs - now : 0;
+    opening.file = mayLook && last != LastBrowser::There && listLeft <= 0 ? m_world.look(name) : CookieFile::Held;
+    const qint64 left = std::max({ std::min(GateMs - opening.waitedHere, RetryUntilMs - opening.waited), profile.notBefore - now, listLeft });
+    if (last == LastBrowser::There && left <= 0)
+    {
+        refuse(name, LastThere);
+        return false;
+    }
     if (opening.file != CookieFile::Held || left <= 0)
     {
         HUB_NOTE(name) << "cookie file" << wordFor(opening.file) << "after" << opening.waitedHere << "ms, try" << opening.tries + 1;
         return true;
     }
-    const qint64 wait = std::min(std::max(profile.notBefore - now, lookAgainMs(opening.waitedHere)), left);
+    const qint64 again = std::max(lookAgainMs(opening.waitedHere), last == LastBrowser::Listed ? ListAgainMs : 0);
+    const qint64 wait = std::min(std::max(profile.notBefore - now, again), left);
     later(static_cast<int>(wait), [this, name, wait, step = nextStep(opening)]
     {
         Opening* const waiting = current(name, step);
@@ -463,14 +499,14 @@ void ProfileKeeper::fail(const QString& name, quint64 askedFor, long result)
 }
 
 /** For everybody who waits for this profile, or each of them would wait as long again. */
-void ProfileKeeper::refuse(const QString& name)
+void ProfileKeeper::refuse(const QString& name, long result)
 {
     Profile& profile = m_profiles[name];
-    HUB_NOTE(name) << "refused, somebody else has the file";
+    HUB_NOTE(name) << (result == LastThere ? "refused, the last browser is still there" : "refused, somebody else has the file");
     profile.notBefore = m_world.now() + UnusedMs;
     const auto page = std::exchange(profile.opening, std::nullopt)->page;
-    page->close();
-    refuseAll(name, InUse);
+    if (page) { page->close(); }
+    refuseAll(name, result);
     settle(name);
 }
 

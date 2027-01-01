@@ -24,7 +24,8 @@ namespace hub
 std::optional<QByteArray> withoutLastOpened(const QByteArray& localState);
 
 /** Before a browser starts for this folder, and never while one runs. In this file lies the key of all cookies, so it is written only when
- *  it has to be, in one step, and nothing else in it may change. */
-void forgetLastOpened(const QString& userDataFolder);
+ *  it has to be, in one step, and nothing else in it may change. False: a list is there, and somebody else has the file, so once more may help.
+ *  True as well if there is nothing to forget, or nothing that we know. */
+bool forgetLastOpened(const QString& userDataFolder);
 
 } // namespace hub

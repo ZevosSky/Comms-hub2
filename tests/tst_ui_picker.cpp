@@ -393,9 +393,9 @@ private slots:
         for (const catalog::App& app : catalog::all())
         {
             const QString said = words::advice(app.address);
-            QCOMPARE(said.isEmpty(), !app.offered || app.key == QLatin1StringView("gmail"));
+            QCOMPARE(said.isEmpty(), app.key == QLatin1StringView("gmail") || (!app.offered && app.title != catalog::Title::None));
             // What is said must agree with what the program does.
-            if (app.offered) { QCOMPARE(said.contains(QStringLiteral("no unread count")), app.title == catalog::Title::None); }
+            QCOMPARE(said.contains(QStringLiteral("no unread count")), app.title == catalog::Title::None);
             QVERIFY(said.size() < 140);
         }
         QVERIFY(advice("https://www.gmx.net/").endsWith(QStringLiteral("change the address to www.gmx.com.")));

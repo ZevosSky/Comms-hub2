@@ -1122,6 +1122,7 @@ private slots:
     void countsWhatIsHeldBack();
     void aHiddenAppTakesItsAlertsAlong();
     void countsUnreadInTitles();
+    void messengerCountsOnlyItsAlerts();
     void signingOutClearsTheUnreadNumber();
     void aProvidersTitlesAreReadAtHomeOnly();
     void showsWhereThePageReallyIs();
@@ -4375,6 +4376,28 @@ void TestAppHub::countsUnreadInTitles()
     QTRY_VERIFY(!hub.page(u"one"_s));
     QTRY_COMPARE(hub.badge(u"one"_s), 0);
     QTRY_VERIFY(hub.log.released.contains(u"one"_s));
+}
+
+/** The number in Facebook's titles has its own notifications in it. */
+void TestAppHub::messengerCountsOnlyItsAlerts()
+{
+    Fixture hub([](HubConfig& config)
+    {
+        for (Service& own : config.services) { if (own.id == u"messenger"_s) { own.enabled = true; } }
+        config.settings.activeServiceId = u"messenger"_s;
+    });
+    Page* page = hub.page(u"messenger"_s);
+    const QUrl home(u"https://www.facebook.com/messages/"_s);
+    page->reportCommit(home);
+    page->reportTitle(u"(3) Messenger | Facebook"_s);
+    QCOMPARE(hub.badge(u"messenger"_s), 0);
+    hub.app->selectService(u"two"_s);
+    QTRY_VERIFY(hub.page(u"two"_s));
+    page->reportTitle(u"(4) Messenger | Facebook"_s);
+    QCOMPARE(hub.badge(u"messenger"_s), 0);
+    hub.notify(u"messenger"_s, home);
+    QCOMPARE(hub.badge(u"messenger"_s), 1);
+    QVERIFY(hub.app->snapshot().find(u"messenger"_s)->badgeIsAlerts);
 }
 
 void TestAppHub::showsWhereThePageReallyIs()

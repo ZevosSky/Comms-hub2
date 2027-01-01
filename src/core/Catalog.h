@@ -42,7 +42,7 @@ enum class Title
     Unread,     ///< "(3 unread) - name@example.com - <name>"
     InboxBar,   ///< "(3) Inbox | name@example.com | <name>"
     InboxFirst, ///< "(3) Inbox - ..."
-    None,       ///< It does not, so no number in it means anything.
+    None,       ///< It does not, or its number counts other things, too. No number in it means anything.
 };
 
 struct App

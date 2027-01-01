@@ -2,6 +2,7 @@
  * @file tst_ui_model.cpp
  * @brief What the interface says and in which order, without a single widget: panel, rail, menus and messages.
  */
+#include "core/ConfigStore.h"
 #include "ui/Format.h"
 #include "ui/PanelModel.h"
 #include "ui/RailModel.h"
@@ -318,6 +319,22 @@ private slots:
             for (const panel::Group& group : section.groups) { ids += idsOf(&group); }
         }
         QCOMPARE(ids.removeDuplicates(), 0);
+    }
+
+    /** A switch for a count that never comes would do nothing. */
+    void appsWithoutACountSaySo()
+    {
+        HubSnapshot snapshot = preview::mockup();
+        for (const Service& own : builtInServices())
+        {
+            find(snapshot, own.id.toLatin1().constData()).service = own;
+            snapshot.activeId = own.id;
+            const panel::Content content = contentOf(snapshot);
+            const panel::Item* unread = content.find(QStringLiteral("app.unread"));
+            const bool counts = own.id == QStringLiteral("gmail") || own.id == QStringLiteral("discord") || own.id == QStringLiteral("teams");
+            QCOMPARE(unread->kind, counts ? panel::Kind::Switch : panel::Kind::Fact);
+            QCOMPARE(unread->value, counts ? QString() : QStringLiteral("only new alerts"));
+        }
     }
 
     void troubleComesFirst()

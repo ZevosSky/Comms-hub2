@@ -185,7 +185,7 @@ std::span<const App> all()
         { .key = "discord"_L1, .name = u"Discord"_s, .address = QUrl(u"https://discord.com/app"_s), .at = DiscordAt, .sisters = DiscordSisters,
           .signIn = DiscordSignIn },
         { .key = "messenger"_L1, .name = u"Messenger"_s, .address = QUrl(u"https://www.facebook.com/messages/"_s), .at = MessengerAt,
-          .sisters = MessengerSisters, .signIn = MessengerSignIn, .words = FacebookWords },
+          .sisters = MessengerSisters, .signIn = MessengerSignIn, .words = FacebookWords, .title = Title::None },
         { .key = "slack"_L1, .name = u"Slack"_s, .address = QUrl(u"https://app.slack.com/client"_s), .at = SlackAt, .sisters = SlackSisters,
           .signIn = SlackSignIn },
         // Signs in at login.microsoftonline.com, which every app knows.

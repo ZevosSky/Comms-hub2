@@ -94,6 +94,20 @@ Less memory and nothing that stutters: then a switch in the settings is worth it
 - **Google Messages,** with an Android phone that has the app of that name: "+", "Google Messages". Where does it stop, if it does?
 - **WeChat,** if its program is on the PC: "+", "WeChat". Its button has to bring WeChat to the front, when it is closed, minimised or behind other windows.
 
+## 8. Could a chat be checked every five minutes? (10 minutes for each app)
+
+Planned: an app that sleeps, and is opened out of sight every five minutes to read its unread number. Gmail comes first. Discord, Teams and Messenger open with a chat in
+front, and that might mark its newest message as read. Today's program can show whether it does: an app that stays awake opens in the same way when Comms Hub starts.
+You need a second account, or somebody who helps.
+
+| | Do this | Right is |
+| --- | --- | --- |
+| 15 | Open the chat with the second account, right-click the app, "Stay awake for alerts". Open Gmail, then "Quit Comms Hub" in the tray's menu. Write to yourself from the second account. Start Comms Hub and leave that app alone for two minutes | A number on its icon, and the second account sees no "seen" |
+| 16 | Look at yourself from the second account meanwhile | Note whether you are shown as online, and for how long |
+| 17 | Now open the app | The message is still marked as unread |
+
+Afterwards switch "Stay awake for alerts" off again, if you do not want it.
+
 ## What to report
 
 The number of the line and one sentence are enough: "3: Slack signed in, but asked again after the restart." For a refusal the exact words help most. This repository is

@@ -335,6 +335,15 @@ if(BUILD_TESTING AND TARGET Qt6::Test)
             endif()
             if(COMMSHUB_ENGINE STREQUAL "webview2") # One test plays the part of Edge.
                 target_include_directories(${name} SYSTEM PRIVATE "${COMMSHUB_WEBVIEW2_SDK}/build/native/include" $<$<BOOL:${MINGW}>:${CMAKE_CURRENT_SOURCE_DIR}/cmake/mingw>)
+                # It sends Edge to a service of its own. Edge ignores switches from the environment in an elevated program, as on GitHub's PCs.
+                if(name STREQUAL "tst_engine_checks")
+                    add_library(runtime_with_switches OBJECT src/engine/webview2/WebView2Runtime.cpp)
+                    set_target_properties(runtime_with_switches PROPERTIES AUTOMOC OFF) # Qt's part of it comes with hub_engine.
+                    target_compile_definitions(runtime_with_switches PRIVATE COMMSHUB_TEST_SWITCHES)
+                    target_include_directories(runtime_with_switches SYSTEM PRIVATE $<TARGET_PROPERTY:hub_engine,INCLUDE_DIRECTORIES>)
+                    target_link_libraries(runtime_with_switches PRIVATE hub_platform)
+                    target_sources(${name} PRIVATE $<TARGET_OBJECTS:runtime_with_switches>)
+                endif()
             endif()
         elseif(name MATCHES "^tst_ui_")
             target_link_libraries(${name} PRIVATE hub_ui hub_xcb Qt6::Test)

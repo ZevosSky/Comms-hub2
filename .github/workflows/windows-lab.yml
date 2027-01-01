@@ -304,12 +304,16 @@ jobs:
         shell: pwsh
         run: |
           packaging/windows/webview2-runtime.ps1
+          Copy-Item "$env:RUNNER_TEMP/webview2/build/native/x64/WebView2Loader.dll" build # Only the program and the questions bring it along.
           $env:COMMSHUB_TEST_CHECKS = 300
           $many = Start-Process build/tst_engine_checks.exe "-o many.txt,txt losesNoSignIn" -PassThru
           $env:COMMSHUB_TEST_CHECKS = ""
           $env:COMMSHUB_TEST_KILLS = 40
           $all = Start-Process build/tst_engine_checks.exe "-o all.txt,txt" -PassThru
           $null = $many.Handle, $all.Handle # Without this the exit codes stay empty.
+          Start-Sleep 15
+          "How Edge was started, if its pages do not come:"
+          Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | Where-Object CommandLine -notmatch '--type=' | ForEach-Object CommandLine
           $end = (Get-Date).AddMinutes(24) # On Linux the 300 take 12.
           $failed = 0
           foreach ($p in $all, $many) {

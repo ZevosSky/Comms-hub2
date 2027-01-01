@@ -15,6 +15,7 @@
  * times. COMMSHUB_TEST_KILLS=40: that many ends by force.
  */
 #include "Helper.h"
+#include "TestCertificate.h"
 #include "core/Badges.h"
 #include "core/Catalog.h"
 #include "core/Looks.h"
@@ -32,10 +33,9 @@
 #include <QProcess>
 #include <QRandomGenerator>
 #include <QScopeGuard>
-#include <QSslCertificate>
 #include <QSslConfiguration>
-#include <QSslKey>
 #include <QSslServer>
+#include <QSslSocket>
 #include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QTest>
@@ -100,25 +100,15 @@ constexpr int MailAccount = 1;
 
 // ---- The service ------------------------------------------------------------------------------------------------------
 
-/** Made for this test only: a certificate that nobody vouches for. */
-constexpr char TestKey[] =
-    "-----BEGIN PRIVATE KEY-----\n"
-    "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgf45wCM9npzoZWZgu\n"
-    "0dPQivlrxMB3PYDG1OxbCAN5M4GhRANCAARovyt9xfY2rvOgeO/hNpp1lo1nNPRG\n"
-    "gM6zaugkDzAIR1rnfBVlTgdEuuU1A5o7nSY/OkRx2kbYpK997Dg3AJai\n"
-    "-----END PRIVATE KEY-----\n";
-constexpr char TestCertificate[] =
-    "-----BEGIN CERTIFICATE-----\n"
-    "MIIBkDCCATagAwIBAgIUUmgnhLfCMnrxRTi5CAyriGMf1i4wCgYIKoZIzj0EAwIw\n"
-    "FDESMBAGA1UEAwwJMTI3LjAuMC4xMCAXDTI2MTIyNzA2MjQ0OVoYDzIxMjYxMjAz\n"
-    "MDYyNDQ5WjAUMRIwEAYDVQQDDAkxMjcuMC4wLjEwWTATBgcqhkjOPQIBBggqhkjO\n"
-    "PQMBBwNCAARovyt9xfY2rvOgeO/hNpp1lo1nNPRGgM6zaugkDzAIR1rnfBVlTgdE\n"
-    "uuU1A5o7nSY/OkRx2kbYpK997Dg3AJaio2QwYjAdBgNVHQ4EFgQU22qQ5mz9NSdK\n"
-    "+bYPJnLS8aL7U3QwHwYDVR0jBBgwFoAU22qQ5mz9NSdK+bYPJnLS8aL7U3QwDwYD\n"
-    "VR0TAQH/BAUwAwEB/zAPBgNVHREECDAGhwR/AAABMAoGCCqGSM49BAMCA0gAMEUC\n"
-    "IF3IDYVfLeu4S301WF7TZy5g/v3F55ksXsSKhu8yiQDQAiEAptF9ndnFJcl+gD2c\n"
-    "EtXBP+v4jf3j0KwQlHUsOQOYgFE=\n"
-    "-----END CERTIFICATE-----\n";
+/** Counts also whoever goes again before a word of https. */
+class CountingServer final : public QSslServer
+{
+public:
+    int calls = 0;
+
+protected:
+    void incomingConnection(qintptr socket) override { ++calls; QSslServer::incomingConnection(socket); }
+};
 
 /** What it has kept it shows first. Then the number, and only then it gets its new sign-in. */
 constexpr char MailPage[] = R"html(<!doctype html><title>Gmail</title><script>
@@ -196,10 +186,12 @@ public:
     MailService()
     {
         QSslConfiguration tls = QSslConfiguration::defaultConfiguration();
-        tls.setPrivateKey(QSslKey(TestKey, QSsl::Ec));
-        tls.setLocalCertificate(QSslCertificate(TestCertificate));
+        tls.setPrivateKey(test::certificateKey());
+        tls.setLocalCertificate(test::certificate());
         m_server.setSslConfiguration(tls);
         m_server.listen(QHostAddress::LocalHost);
+        QObject::connect(&m_server, &QSslServer::startedEncryptionHandshake, &m_server, [this] { ++m_handshakes; });
+        QObject::connect(&m_server, &QSslServer::errorOccurred, &m_server, [this](QSslSocket* socket) { m_trouble = socket->errorString(); });
         QObject::connect(&m_server, &QTcpServer::pendingConnectionAvailable, &m_server, [this]
         {
             while (QTcpSocket* socket = m_server.nextPendingConnection())
@@ -218,6 +210,12 @@ public:
     /** The address of a mail has the number of its account, but a check goes to the front page: there the sign-in says who it is. */
     Account& of(int number) { return m_accounts.try_emplace(number, number).first->second; }
     void clear() { m_accounts.clear(); }
+    /** For an engine that does not come: whether it has called at all. */
+    QString heard() const
+    {
+        return u"it is at port %1 and had %2 callers, %3 of them with https, and %4 requests, %5"_s.arg(m_server.isListening() ? port() : 0).arg(m_server.calls)
+            .arg(m_handshakes).arg(m_requests).arg(m_trouble.isEmpty() ? u"no trouble"_s : u"trouble: "_s + m_trouble);
+    }
 
     bool isForgiving = false;                               ///< It lets everybody in, and only writes down who has what.
     int stranger = 0;                                       ///< The account of whoever comes without any sign-in.
@@ -226,6 +224,7 @@ public:
 private:
     void answer(QTcpSocket& socket, const QByteArray& request)
     {
+        ++m_requests;
         const QUrl target(QString::fromLatin1(request.split(' ').value(1)));
         QByteArray host;
         QHash<QByteArray, int> cookies;
@@ -317,7 +316,10 @@ private:
         });
     }
 
-    QSslServer m_server;
+    CountingServer m_server;
+    int m_handshakes = 0;
+    int m_requests = 0;
+    QString m_trouble;                                      ///< The last that has kept a caller from being heard.
     std::map<int, Account> m_accounts;
 };
 
@@ -533,7 +535,11 @@ private:
         std::unique_ptr<Engine> engine = engineIn(m_folder->path() + u"/profiles"_s);
         QVERIFY(engine);
         m_hub = std::make_unique<Hub>(std::move(engine), times);
-        QVERIFY2(asksOnlyUs(*m_hub), "The engine does not ask the service of this test.");
+        const bool isOurs = asksOnlyUs(*m_hub);
+        const ServiceState state = m_hub->manager().state(Other);
+        const WebView* const page = m_hub->of(Other).page;
+        QVERIFY2(isOurs, qPrintable(u"The engine does not ask the service of this test: %1. Its page: \"%2\" at %3, status %4, %5"_s.arg(
+            m_service.heard(), page ? page->title() : u"none"_s, page ? page->url().toString() : QString(), QString::number(int(state.status)), state.error)));
     }
 
     /** Several apps, whose new sign-ins come sooner and later after the number, are checked again and again. */
@@ -637,6 +643,14 @@ private slots:
 #ifdef Q_OS_UNIX
         if (geteuid() == 0) { QSKIP("The engine keeps its sandbox, so it does not run as root."); }
 #endif
+        // First without an engine: whatever fails after this is not the fault of the service.
+        QSslSocket caller;
+        caller.setPeerVerifyMode(QSslSocket::VerifyNone);
+        caller.connectToHostEncrypted(u"127.0.0.1"_s, m_service.port());
+        if (!QTest::qWaitFor([&caller] { return caller.isEncrypted(); }, LoadMs))
+        {
+            QFAIL(qPrintable(u"The service can't be called with https: %1, %2"_s.arg(caller.errorString(), m_service.heard())));
+        }
     }
     void init()
     {
@@ -894,7 +908,7 @@ int main(int argc, char** argv)
     const QByteArray port = child > 0 ? arguments.value(child + 2).toLatin1() : QByteArray::number(service.port());
     // Read when the engine starts, which is later than this.
 #ifdef Q_OS_WIN
-    constexpr const char* Switches = "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS";
+    constexpr const char* Switches = "COMMSHUB_TEST_SWITCHES"; // See CMakeLists.txt.
 #else
     constexpr const char* Switches = "QTWEBENGINE_CHROMIUM_FLAGS";
 #endif

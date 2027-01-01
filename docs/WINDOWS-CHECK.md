@@ -17,7 +17,7 @@ Messenger let the owner sign in. What is left, the most important first:
 1. Whether those sign-ins last, over a new start and over night. The owner sees that alone. Ask them.
 2. What was wrong the second time and can be seen with an empty folder: 7, 9 and 10 in 1.3. And the graphics process, 1.4.
 3. Of part 2 nearly all: alerts, sleep, standby, calls, Slack, Teams, a second monitor.
-4. Gmail checked every five minutes, 2.7. It is new and has run on no Windows yet, and it comes only after the first point is answered with yes.
+4. Gmail checked every five minutes, 2.7. It has run on GitHub's Windows with a model service, on no real PC and with no real Gmail, and it comes only after the first point is answered with yes.
 
 The update comes later, with a practice release. Installing and "Start at login" are on the owner's list.
 
